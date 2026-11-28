@@ -352,26 +352,29 @@ func retainedProviderEvidence(stage string, request ExecutionRequest) (patch, ag
 }
 
 func validateRetainedProviderCost(stage, agentDir string, request ExecutionRequest, original *pierTaskResult) error {
+	customRunner := isCustomRunnerRequest(request)
 	switch request.Model.Adapter {
 	case adapterCodex:
-		_, err := codexAttemptCost(stage)
+		_, err := codexAttemptCostForMode(stage, customRunner)
 		return err
 	case adapterClaudeCode:
 		var cost *float64
-		if original != nil {
-			cost = original.AgentResult.CostUSD
-		}
-		if cost == nil {
-			var err error
-			cost, err = retainedClaudeCoordinatorCost(agentDir)
-			if err != nil {
-				return err
+		if !customRunner {
+			if original != nil {
+				cost = original.AgentResult.CostUSD
+			}
+			if cost == nil {
+				var err error
+				cost, err = retainedClaudeCoordinatorCost(agentDir)
+				if err != nil {
+					return err
+				}
 			}
 		}
-		_, err := treatmentClaudeCost(stage, cost)
+		_, err := treatmentClaudeCostForMode(stage, cost, customRunner)
 		return err
 	case adapterAntigravity, adapterGrok:
-		_, err := streamProviderAttemptCost(stage, request.Model.Adapter, request.Model.RuntimeIdentifier)
+		_, err := streamProviderAttemptCostForMode(stage, request.Model.Adapter, request.Model.RuntimeIdentifier, customRunner)
 		return err
 	default:
 		return fmt.Errorf("unsupported retained provider %q", request.Model.Adapter)

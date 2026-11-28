@@ -25,7 +25,7 @@ const (
 )
 
 func validTreatmentMode(mode string) bool {
-	return mode == TreatmentInstructionsOnly || mode == TreatmentInstructionsAndSkills
+	return mode == TreatmentInstructionsOnly || mode == TreatmentInstructionsAndSkills || mode == TreatmentCustomRunner
 }
 
 const (
@@ -84,6 +84,7 @@ const (
 	studyInputInstructions        = "instructions"
 	studyInputSkills              = "skills"
 	studyInputEntryPrompt         = "entry_prompt"
+	studyInputRunner              = "runner"
 	skillsAgentTimeoutFactor      = 4.0
 )
 
@@ -120,6 +121,7 @@ func benchmarkProvider(adapter string) (providerDescriptor, error) {
 const (
 	TreatmentInstructionsOnly      = "instructions-only"
 	TreatmentInstructionsAndSkills = "instructions-and-skills"
+	TreatmentCustomRunner          = "custom-runner"
 )
 
 // Model defines a published model family and its native Pier adapter.

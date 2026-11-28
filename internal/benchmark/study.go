@@ -79,6 +79,7 @@ type StudyExperimentProgress struct {
 	Identity              string
 	AgentLayer            bool
 	Skills                bool
+	CustomRunner          bool
 	RequiredDispatchRoles []string
 	DispatchTargets       []StudyDispatchTargetProgress
 	Completed             int
@@ -105,7 +106,12 @@ type studyExperiment struct {
 	Skills                string   `toml:"skills"`
 	SkillsSource          string   `toml:"skills_source"`
 	EntryPrompt           string   `toml:"entry_prompt"`
+	Runner                string   `toml:"runner"`
 	RequiredDispatchRoles []string `toml:"required_dispatch_roles"`
+}
+
+func experimentUsesAgentLayer(experiment studyExperiment) bool {
+	return experiment.Config != "" || experiment.Instructions != "" || experiment.Skills != "" || experiment.Runner != ""
 }
 
 type preparedStudyExperiment struct {
@@ -135,6 +141,7 @@ type studyExperimentInputs struct {
 	Skills       string
 	SkillsSource string
 	EntryPrompt  string
+	Runner       string
 }
 
 func (study preparedStudy) cleanupInputs() {
@@ -813,7 +820,7 @@ func completedRuntimePreflight(request ExecutionRequest, hostArchitecture string
 func stageStudyExperimentBundles(repoRoot string, prepared *preparedStudy) ([]*TreatmentBundle, error) {
 	bundles := make([]*TreatmentBundle, len(prepared.experiments))
 	for index, experiment := range prepared.experiments {
-		if experiment.Config == "" && experiment.Instructions == "" && experiment.Skills == "" {
+		if !experimentUsesAgentLayer(experiment.studyExperiment) {
 			continue
 		}
 		bundle, err := BuildStudyTreatmentBundle(repoRoot, experiment)
@@ -831,7 +838,7 @@ func stageStudyExperimentBundles(repoRoot string, prepared *preparedStudy) ([]*T
 
 func studyDeclaresTreatment(prepared *preparedStudy) bool {
 	for _, experiment := range prepared.experiments {
-		if experiment.Config != "" || experiment.Instructions != "" || experiment.Skills != "" {
+		if experimentUsesAgentLayer(experiment.studyExperiment) {
 			return true
 		}
 	}
@@ -1681,7 +1688,7 @@ func studyProgress(prepared preparedStudy, _ StudyOptions) StudyOutcome {
 	}
 	outcome := StudyOutcome{StudyID: prepared.studyID, SelectionID: prepared.selectionID}
 	for _, experiment := range prepared.experiments {
-		agentLayer := experiment.Config != "" || experiment.Instructions != "" || experiment.Skills != ""
+		agentLayer := experimentUsesAgentLayer(experiment.studyExperiment)
 		if !agentLayer {
 			outcome.HasBareExperiment = true
 			if experiment.model.PublishedIdentifier == prepared.selection.Selector.Model && experiment.effort == prepared.selection.Selector.Reasoning {
@@ -1691,9 +1698,14 @@ func studyProgress(prepared preparedStudy, _ StudyOptions) StudyOutcome {
 		}
 		workflow := StudyExperimentProgress{
 			Name: experiment.Name, Identity: experiment.identity, AgentLayer: agentLayer, Skills: experiment.Skills != "",
+			CustomRunner:          experiment.Runner != "",
 			RequiredDispatchRoles: append([]string(nil), experiment.RequiredDispatchRoles...), Required: required, Missing: required,
 		}
-		if workflow.Skills && len(workflow.RequiredDispatchRoles) > 0 {
+		if workflow.CustomRunner {
+			workflow.DispatchTargets = []StudyDispatchTargetProgress{{
+				Agent: dispatchAgent(experiment.model), Model: dispatchModel(experiment.model), ReasoningEffort: experiment.effort,
+			}}
+		} else if workflow.Skills && len(workflow.RequiredDispatchRoles) > 0 {
 			config := defaultTreatmentDispatchConfig(experiment.model, experiment.effort)
 			for _, role := range workflow.RequiredDispatchRoles {
 				switch role {
@@ -1794,6 +1806,11 @@ func prepareStudy(options StudyOptions) (preparedStudy, error) {
 		if experiment.Model != modelNameForPublished(model.PublishedIdentifier) || experiment.Reasoning != effort {
 			return preparedStudy{}, fmt.Errorf("benchmark experiment %q has an invalid explicit model or reasoning", experiment.Name)
 		}
+		if experiment.Runner != "" {
+			if err := validateCustomRunnerExperimentDeclaration(experiment); err != nil {
+				return preparedStudy{}, fmt.Errorf("benchmark experiment %q: %w", experiment.Name, err)
+			}
+		}
 		roles, err := canonicalizeRequiredDispatchRoles(experiment.RequiredDispatchRoles, experiment.Skills != "")
 		if err != nil {
 			return preparedStudy{}, fmt.Errorf("benchmark experiment %q: %w", experiment.Name, err)
@@ -1880,8 +1897,27 @@ func canonicalizeRequiredDispatchRoles(roles []string, hasSkills bool) ([]string
 	return normalized, nil
 }
 
+func validateCustomRunnerExperimentDeclaration(experiment studyExperiment) error {
+	if experiment.Config == "" {
+		return fmt.Errorf("runner requires config")
+	}
+	if experiment.Skills != "" {
+		return fmt.Errorf("runner cannot be combined with skills")
+	}
+	if experiment.SkillsSource != "" {
+		return fmt.Errorf("runner cannot be combined with skills_source")
+	}
+	if experiment.EntryPrompt != "" {
+		return fmt.Errorf("runner cannot be combined with entry_prompt")
+	}
+	if experiment.RequiredDispatchRoles != nil {
+		return fmt.Errorf("runner cannot be combined with required_dispatch_roles")
+	}
+	return nil
+}
+
 func snapshotStudyExperimentInputs(snapshotRoot string, index int, base string, experiment studyExperiment) (studyExperimentInputs, error) {
-	usesLayer := experiment.Config != "" || experiment.Instructions != "" || experiment.Skills != ""
+	usesLayer := experimentUsesAgentLayer(experiment)
 	if usesLayer && experiment.Config == "" {
 		return studyExperimentInputs{}, fmt.Errorf("agent layer inputs require config")
 	}
@@ -1903,6 +1939,7 @@ func snapshotStudyExperimentInputs(snapshotRoot string, index int, base string, 
 		{studyInputSkills, experiment.Skills, true, func(path string) { inputs.Skills = path }},
 		{"skills-source", experiment.SkillsSource, false, func(path string) { inputs.SkillsSource = path }},
 		{studyInputEntryPrompt, experiment.EntryPrompt, false, func(path string) { inputs.EntryPrompt = path }},
+		{studyInputRunner, experiment.Runner, true, func(path string) { inputs.Runner = path }},
 	} {
 		if input.value == "" {
 			continue
@@ -1921,13 +1958,16 @@ func snapshotStudyExperimentInputs(snapshotRoot string, index int, base string, 
 				return studyExperimentInputs{}, fmt.Errorf("%s: must be a directory", input.name)
 			}
 			var copyErr error
-			if input.name == studyInputSkills && experiment.SkillsSource != "" {
+			switch {
+			case input.name == studyInputSkills && experiment.SkillsSource != "":
 				provenance, err := resolveStudyPath(base, experiment.SkillsSource)
 				if err != nil {
 					return studyExperimentInputs{}, fmt.Errorf("skills-source: %w", err)
 				}
 				copyErr = copyFrozenSkillsSource(provenance, source, destination, inputs.Instructions)
-			} else {
+			case input.name == studyInputRunner:
+				copyErr = copyRunnerSnapshotTree(source, destination, maxStudyRunnerBytes)
+			default:
 				copyErr = copyRequiredTree(source, destination)
 			}
 			if copyErr != nil {
@@ -1983,6 +2023,14 @@ func validateExperimentInputs(inputs studyExperimentInputs) (map[string]string, 
 			return nil, err
 		}
 	}
+	var runnerArchive []byte
+	if inputs.Runner != "" {
+		var err error
+		runnerArchive, err = packRunnerArchive(inputs.Runner, maxStudyRunnerBytes)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", studyInputRunner, err)
+		}
+	}
 	hashes := map[string]string{}
 	for _, input := range []struct {
 		name, path string
@@ -1990,7 +2038,7 @@ func validateExperimentInputs(inputs studyExperimentInputs) (map[string]string, 
 	}{
 		{"config", inputs.Config, false}, {studyInputInstructions, inputs.Instructions, true},
 		{studyInputSkills, inputs.Skills, true}, {studyInputEntryPrompt, inputs.EntryPrompt, false},
-		{"skills-source", inputs.SkillsSource, false},
+		{"skills-source", inputs.SkillsSource, false}, {studyInputRunner, inputs.Runner, true},
 	} {
 		if input.path == "" {
 			continue
@@ -1998,9 +2046,12 @@ func validateExperimentInputs(inputs studyExperimentInputs) (map[string]string, 
 		var digest string
 		var contents []byte
 		var err error
-		if input.directory {
+		switch {
+		case input.name == studyInputRunner:
+			digest = digestBytes(runnerArchive)
+		case input.directory:
 			digest, err = treeDigest(input.path)
-		} else {
+		default:
 			contents, err = readRegularNonempty(input.path)
 			if err == nil {
 				digest = digestBytes(contents)

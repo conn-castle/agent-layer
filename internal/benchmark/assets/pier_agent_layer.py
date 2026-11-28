@@ -10,12 +10,14 @@ from __future__ import annotations
 import base64
 import importlib.metadata
 import inspect
+import io
 import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import urllib.error
 import urllib.request
@@ -44,6 +46,15 @@ REMOTE_CLAUDE_MCP_PREFLIGHT = "/tmp/agent-layer-claude-mcp-preflight.txt"
 REMOTE_ANTIGRAVITY_MCP_PREFLIGHT = "/tmp/agent-layer-antigravity-mcp-preflight.json"
 REMOTE_GROK_MCP_PREFLIGHT = "/tmp/agent-layer-grok-mcp-preflight.json"
 REMOTE_DISPATCH_OPTIONS_PREFLIGHT = "/tmp/agent-layer-dispatch-options-preflight.json"
+REMOTE_RUNNER_DIR = "/opt/agent-layer-benchmark-runner"
+REMOTE_RUNNER_STATE_DIR = "/tmp/agent-layer-benchmark-run"
+REMOTE_RUNNER_TASK_FILE = f"{REMOTE_RUNNER_STATE_DIR}/task.md"
+REMOTE_RUNNER_PGID_FILE = f"{REMOTE_RUNNER_STATE_DIR}/runner.pgid"
+REMOTE_RUNNER_STDOUT = "custom-runner.stdout"
+REMOTE_RUNNER_STDERR = "custom-runner.stderr"
+RUNNER_ARCHIVE_FILENAME = "runner.tar.gz"
+RUNNER_INLINE_CHUNK_CHARS = 61440
+RUNNER_MAX_INSTALL_CHUNKS = 50
 # BEGIN GENERATED PATHS
 REMOTE_WORKING = f"{REMOTE_WORKSPACE}/.agent-layer/working"
 REMOTE_RUN_DIRS = f"{REMOTE_WORKSPACE}/.agent-layer/state/runs {REMOTE_WORKSPACE}/.agent-layer/tmp/runs"
@@ -586,6 +597,8 @@ class _AgentLayerTreatment:
             if not value:
                 raise RuntimeError(f"Configured MCP credential {name} is unavailable")
             self._credential_env[name] = value
+        self._dispatch_config = None
+        self._runner_archive: Path | None = None
         if treatment_mode == "bare":
             if treatment_bundle or self._required_dispatch_roles or self._credential_names:
                 raise RuntimeError("Bare benchmark adapter received treatment state")
@@ -593,12 +606,11 @@ class _AgentLayerTreatment:
             return
         if self._treatment_bundle is None or not self._treatment_bundle.is_dir():
             raise RuntimeError("Agent Layer benchmark treatment bundle is missing")
-        if treatment_mode not in {"instructions-only", "instructions-and-skills"}:
+        if treatment_mode not in {"instructions-only", "instructions-and-skills", "custom-runner"}:
             raise RuntimeError(f"Unsupported Agent Layer benchmark treatment mode: {treatment_mode}")
         if treatment_agent not in {"claude", "codex", "antigravity", "grok"} or not treatment_model or not treatment_reasoning_effort:
             raise RuntimeError("Agent Layer benchmark workflow target is incomplete")
-        self._dispatch_config = None
-        if treatment_mode == "instructions-and-skills":
+        if treatment_mode in {"instructions-and-skills", "custom-runner"}:
             try:
                 self._dispatch_config = json.loads(
                     (self._treatment_bundle / "dispatch-targets.json").read_text(encoding="utf-8")
@@ -607,7 +619,95 @@ class _AgentLayerTreatment:
                 raise RuntimeError("Agent Layer benchmark dispatch targets are unavailable") from error
             if self._dispatch_config.get("schema") != "agent-layer-benchmark-dispatch-v2":
                 raise RuntimeError("Agent Layer benchmark dispatch target schema is invalid")
+        if treatment_mode == "custom-runner":
+            if self._required_dispatch_roles:
+                raise RuntimeError("Agent Layer custom-runner mode does not accept required_dispatch_roles")
+            runner_archive = self._treatment_bundle / RUNNER_ARCHIVE_FILENAME
+            if not runner_archive.is_file() or runner_archive.is_symlink():
+                raise RuntimeError(f"Agent Layer custom-runner bundle is missing {RUNNER_ARCHIVE_FILENAME}")
+            self._runner_archive = runner_archive
         super().__init__(*args, **kwargs)
+
+    def _read_custom_runner_archive_b64(self) -> tuple[str, bool]:
+        """Load the pre-packed Go runner.tar.gz archive directly for Dockerfile installation."""
+        if self._runner_archive is None or not self._runner_archive.is_file():
+            raise RuntimeError(f"Agent Layer custom-runner archive {RUNNER_ARCHIVE_FILENAME} is missing")
+        raw = self._runner_archive.read_bytes()
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+            has_setup = any(
+                m.isreg() and m.name.removeprefix("./") == "setup" for m in archive.getmembers()
+            )
+        return base64.b64encode(raw).decode("ascii"), has_setup
+
+    def _custom_runner_install_steps(self) -> list[InstallStep]:
+        """Build root InstallSteps that materialize runner/ and execute optional setup."""
+        encoded, has_setup = self._read_custom_runner_archive_b64()
+        chunks = [
+            encoded[offset : offset + RUNNER_INLINE_CHUNK_CHARS]
+            for offset in range(0, len(encoded), RUNNER_INLINE_CHUNK_CHARS)
+        ]
+        if len(chunks) > RUNNER_MAX_INSTALL_CHUNKS:
+            raise RuntimeError(
+                f"Compressed custom-runner directory requires {len(chunks)} Dockerfile chunks "
+                f"(maximum {RUNNER_MAX_INSTALL_CHUNKS}); install large binaries or dependencies "
+                "inside runner/setup instead of bundling them"
+            )
+        exec_paths = f"{REMOTE_RUNNER_DIR}/run" + (f" {REMOTE_RUNNER_DIR}/setup" if has_setup else "")
+        steps: list[InstallStep] = []
+        if len(chunks) == 1:
+            steps.append(
+                InstallStep(
+                    user="root",
+                    run=(
+                        f"set -eu; rm -rf {REMOTE_RUNNER_DIR} && mkdir -p {REMOTE_RUNNER_DIR} && "
+                        f"printf '%s' '{chunks[0]}' | base64 -d | tar -xzf - -C {REMOTE_RUNNER_DIR} && "
+                        f"chown -R root:root {REMOTE_RUNNER_DIR} && "
+                        f"chmod -R a+rX,go-w {REMOTE_RUNNER_DIR} && "
+                        f"chmod 0755 {exec_paths}"
+                    ),
+                )
+            )
+        else:
+            parts_dir = "/tmp/agent-layer-runner-parts"
+            for index, chunk in enumerate(chunks):
+                prefix = f"rm -rf {parts_dir} && mkdir -p {parts_dir} && " if index == 0 else ""
+                steps.append(
+                    InstallStep(
+                        user="root",
+                        run=f"set -eu; {prefix}printf '%s' '{chunk}' > {parts_dir}/{index:04d}",
+                    )
+                )
+            steps.append(
+                InstallStep(
+                    user="root",
+                    run=(
+                        f"set -eu; rm -rf {REMOTE_RUNNER_DIR} && mkdir -p {REMOTE_RUNNER_DIR} && "
+                        f"cat {parts_dir}/* | base64 -d | tar -xzf - -C {REMOTE_RUNNER_DIR} && "
+                        f"rm -rf {parts_dir} && "
+                        f"chown -R root:root {REMOTE_RUNNER_DIR} && "
+                        f"chmod -R a+rX,go-w {REMOTE_RUNNER_DIR} && "
+                        f"chmod 0755 {exec_paths}"
+                    ),
+                )
+            )
+        if has_setup:
+            # Build-time setup intentionally runs as root before runtime egress
+            # proxy lockdown and without credential_names/secrets.
+            steps.append(
+                InstallStep(
+                    user="root",
+                    run=f"set -eu; cd {REMOTE_RUNNER_DIR} && {REMOTE_RUNNER_DIR}/setup",
+                )
+            )
+        return steps
+
+    def _with_custom_runner_install_steps(self, spec: AgentInstallSpec) -> AgentInstallSpec:
+        if self._treatment_mode != "custom-runner":
+            return spec
+        return spec.model_copy(update={"steps": [*spec.steps, *self._custom_runner_install_steps()]})
+
+    def install_spec(self) -> AgentInstallSpec:
+        return self._with_custom_runner_install_steps(super().install_spec())
 
     def _record_provider_checkpoint(self, context=None) -> None:
         """Publish agent completion before Pier starts pre-artifacts/verification."""
@@ -646,21 +746,22 @@ class _AgentLayerTreatment:
         if self._treatment_mode == "bare":
             return
         await environment.upload_dir(self._treatment_bundle, REMOTE_BUNDLE)
-        if self._codex_credentials_path:
-            if not self._codex_credentials_path.is_file():
-                raise RuntimeError("Codex benchmark credential file is missing")
-            await self.exec_as_agent(
-                environment,
-                command=f"mkdir -p {Path(PIER_CODEX_AUTH).parent}",
-            )
-            await environment.upload_file(self._codex_credentials_path, PIER_CODEX_AUTH)
-        if self._claude_credentials_path:
-            if not self._claude_credentials_path.is_file():
-                raise RuntimeError("Claude benchmark credential file is missing")
-            await environment.upload_file(
-                self._claude_credentials_path,
-                str(EnvironmentPaths.agent_dir / "sessions" / ".credentials.json"),
-            )
+        if self._treatment_mode != "custom-runner":
+            if self._codex_credentials_path:
+                if not self._codex_credentials_path.is_file():
+                    raise RuntimeError("Codex benchmark credential file is missing")
+                await self.exec_as_agent(
+                    environment,
+                    command=f"mkdir -p {Path(PIER_CODEX_AUTH).parent}",
+                )
+                await environment.upload_file(self._codex_credentials_path, PIER_CODEX_AUTH)
+            if self._claude_credentials_path:
+                if not self._claude_credentials_path.is_file():
+                    raise RuntimeError("Claude benchmark credential file is missing")
+                await environment.upload_file(
+                    self._claude_credentials_path,
+                    str(EnvironmentPaths.agent_dir / "sessions" / ".credentials.json"),
+                )
         install = (
             f"mkdir -p {REMOTE_WORKSPACE}/docs {REMOTE_WORKING} "
             f"&& test ! -f {REMOTE_BUNDLE}/AGENTS.md || cp -a {REMOTE_BUNDLE}/AGENTS.md {REMOTE_WORKSPACE}/AGENTS.md "
@@ -717,7 +818,8 @@ class _AgentLayerTreatment:
             finally:
                 if temporary:
                     Path(temporary).unlink(missing_ok=True)
-        if self._treatment_mode != "instructions-and-skills":
+        has_dispatch_policy = self._treatment_mode in {"instructions-and-skills", "custom-runner"}
+        if not has_dispatch_policy:
             # Runtime installation is not a skill feature. Config-only and
             # instructions-only projections can contain normal MCP servers.
             await self.exec_as_root(
@@ -740,7 +842,7 @@ class _AgentLayerTreatment:
                 environment,
                 command=f"cd {REMOTE_WORKSPACE} && /usr/local/bin/al sync",
             )
-        if self._treatment_mode == "instructions-and-skills":
+        if has_dispatch_policy:
             role_targets = [
                 *self._dispatch_config["plan_reviewers"],
                 self._dispatch_config["implementer"],
@@ -788,101 +890,98 @@ class _AgentLayerTreatment:
                 environment,
                 command=f"cd {REMOTE_WORKSPACE} && /usr/local/bin/al-real sync",
             )
-            if self._treatment_agent == "codex":
-                # Link Pier's credential into the shared home and fail before
-                # the paid coordinator starts if it is unavailable.
-                await self.exec_as_agent(
-                    environment,
-                    command=(
-                        f"if ! test -r {PIER_CODEX_AUTH}; then "
-                        "echo 'Codex benchmark dispatch credential is unavailable' >&2; exit 1; fi "
-                        f"&& mkdir -p $(dirname {REMOTE_CODEX_AUTH}) "
-                        f"&& ln -sfn {PIER_CODEX_AUTH} {REMOTE_CODEX_AUTH} "
-                        f"&& test -r {REMOTE_CODEX_AUTH}"
-                    ),
-                )
-                await self.exec_as_agent(
-                    environment,
-                    command=(
-                        f"cd {REMOTE_WORKSPACE} && mkdir -p \"$CODEX_HOME\" && "
-                        "if [ -s ~/.nvm/nvm.sh ]; then . ~/.nvm/nvm.sh; fi; "
-                        f"codex mcp get agent-layer --json > {REMOTE_CODEX_MCP_PREFLIGHT} && "
-                        f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['codex']}' "
-                        f"{REMOTE_CODEX_MCP_PREFLIGHT} >/dev/null || "
-                        f"{{ echo 'Codex Agent Dispatch MCP preflight failed' >&2; "
-                        f"test ! -f {REMOTE_CODEX_MCP_PREFLIGHT} || "
-                        f"cat {REMOTE_CODEX_MCP_PREFLIGHT} >&2; exit 1; }}"
-                    ),
-                    env=self.build_process_env(
-                        {"CODEX_HOME": REMOTE_CODEX_HOME}
-                    ),
-                )
-            elif self._treatment_agent == "claude":
-                # Unlike Codex's configuration-only inspection, Claude's MCP
-                # command also starts the approved project server and reports
-                # its health. Require the shared project entry it reports on;
-                # its text output joins the launcher arguments with spaces, so
-                # validate the generated .mcp.json entry itself.
-                await self.exec_as_agent(
-                    environment,
-                    command=(
-                        f"cd {REMOTE_WORKSPACE} && "
-                        f"claude mcp get agent-layer > {REMOTE_CLAUDE_MCP_PREFLIGHT} && "
-                        f"grep -Eq '^[[:space:]]*Status: .* Connected$' "
-                        f"{REMOTE_CLAUDE_MCP_PREFLIGHT} && "
-                        f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['file']}' .mcp.json >/dev/null || "
-                        f"{{ echo 'Claude Agent Dispatch MCP preflight failed' >&2; "
-                        "jq '.mcpServers[\"agent-layer\"]' .mcp.json >&2; "
-                        f"test ! -f {REMOTE_CLAUDE_MCP_PREFLIGHT} || "
-                        f"cat {REMOTE_CLAUDE_MCP_PREFLIGHT} >&2; exit 1; }}"
-                    ),
-                )
-            elif self._treatment_agent == "antigravity":
-                # With --gemini_dir set to the contained home, agy 1.5.18's
-                # `mcp list` reports no servers even when this file exists.
-                # Check the config that agy migrates on first launch. The
-                # protocol preflight below starts the configured server.
-                await self.exec_as_agent(
-                    environment,
-                    command=(
-                        f"cd {REMOTE_WORKSPACE} && "
-                        f"cp .agy/antigravity-cli/mcp_config.json {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} && "
-                        f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['file']}' "
-                        f"{REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} >/dev/null || "
-                        f"{{ echo 'Antigravity Agent Dispatch MCP preflight failed' >&2; "
-                        f"test ! -f {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} || "
-                        f"cat {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} >&2; exit 1; }}"
-                    ),
-                )
-            elif self._treatment_agent == "grok":
-                await self.exec_as_agent(
-                    environment,
-                    command=(
-                        f"cd {REMOTE_WORKSPACE} && grok mcp list --json "
-                        f"> {REMOTE_GROK_MCP_PREFLIGHT} && "
-                        f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['grok']}' "
-                        f"{REMOTE_GROK_MCP_PREFLIGHT} >/dev/null || "
-                        f"{{ echo 'Grok Agent Dispatch MCP preflight failed' >&2; "
-                        f"test ! -f {REMOTE_GROK_MCP_PREFLIGHT} || "
-                        f"cat {REMOTE_GROK_MCP_PREFLIGHT} >&2; exit 1; }}"
-                    ),
-                    env=self.build_process_env({"GROK_HOME": f"{REMOTE_WORKSPACE}/.grok-config"}),
-                )
-            else:
-                raise RuntimeError(f"unsupported treatment MCP provider {self._treatment_agent!r}")
+            if self._treatment_mode == "instructions-and-skills":
+                if self._treatment_agent == "codex":
+                    # Link Pier's credential into the shared home and fail before
+                    # the paid coordinator starts if it is unavailable.
+                    await self.exec_as_agent(
+                        environment,
+                        command=(
+                            f"if ! test -r {PIER_CODEX_AUTH}; then "
+                            "echo 'Codex benchmark dispatch credential is unavailable' >&2; exit 1; fi "
+                            f"&& mkdir -p $(dirname {REMOTE_CODEX_AUTH}) "
+                            f"&& ln -sfn {PIER_CODEX_AUTH} {REMOTE_CODEX_AUTH} "
+                            f"&& test -r {REMOTE_CODEX_AUTH}"
+                        ),
+                    )
+                    await self.exec_as_agent(
+                        environment,
+                        command=(
+                            f"cd {REMOTE_WORKSPACE} && mkdir -p \"$CODEX_HOME\" && "
+                            "if [ -s ~/.nvm/nvm.sh ]; then . ~/.nvm/nvm.sh; fi; "
+                            f"codex mcp get agent-layer --json > {REMOTE_CODEX_MCP_PREFLIGHT} && "
+                            f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['codex']}' "
+                            f"{REMOTE_CODEX_MCP_PREFLIGHT} >/dev/null || "
+                            f"{{ echo 'Codex Agent Dispatch MCP preflight failed' >&2; "
+                            f"test ! -f {REMOTE_CODEX_MCP_PREFLIGHT} || "
+                            f"cat {REMOTE_CODEX_MCP_PREFLIGHT} >&2; exit 1; }}"
+                        ),
+                        env=self.build_process_env(
+                            {"CODEX_HOME": REMOTE_CODEX_HOME}
+                        ),
+                    )
+                elif self._treatment_agent == "claude":
+                    # Unlike Codex's configuration-only inspection, Claude's MCP
+                    # command also starts the approved project server and reports
+                    # its health. Require the shared project entry it reports on;
+                    # its text output joins the launcher arguments with spaces, so
+                    # validate the generated .mcp.json entry itself.
+                    await self.exec_as_agent(
+                        environment,
+                        command=(
+                            f"cd {REMOTE_WORKSPACE} && "
+                            f"claude mcp get agent-layer > {REMOTE_CLAUDE_MCP_PREFLIGHT} && "
+                            f"grep -Eq '^[[:space:]]*Status: .* Connected$' "
+                            f"{REMOTE_CLAUDE_MCP_PREFLIGHT} && "
+                            f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['file']}' .mcp.json >/dev/null || "
+                            f"{{ echo 'Claude Agent Dispatch MCP preflight failed' >&2; "
+                            "jq '.mcpServers[\"agent-layer\"]' .mcp.json >&2; "
+                            f"test ! -f {REMOTE_CLAUDE_MCP_PREFLIGHT} || "
+                            f"cat {REMOTE_CLAUDE_MCP_PREFLIGHT} >&2; exit 1; }}"
+                        ),
+                    )
+                elif self._treatment_agent == "antigravity":
+                    # With --gemini_dir set to the contained home, agy 1.5.18's
+                    # `mcp list` reports no servers even when this file exists.
+                    # Check the config that agy migrates on first launch. The
+                    # protocol preflight below starts the configured server.
+                    await self.exec_as_agent(
+                        environment,
+                        command=(
+                            f"cd {REMOTE_WORKSPACE} && "
+                            f"cp .agy/antigravity-cli/mcp_config.json {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} && "
+                            f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['file']}' "
+                            f"{REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} >/dev/null || "
+                            f"{{ echo 'Antigravity Agent Dispatch MCP preflight failed' >&2; "
+                            f"test ! -f {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} || "
+                            f"cat {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} >&2; exit 1; }}"
+                        ),
+                    )
+                elif self._treatment_agent == "grok":
+                    await self.exec_as_agent(
+                        environment,
+                        command=(
+                            f"cd {REMOTE_WORKSPACE} && grok mcp list --json "
+                            f"> {REMOTE_GROK_MCP_PREFLIGHT} && "
+                            f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['grok']}' "
+                            f"{REMOTE_GROK_MCP_PREFLIGHT} >/dev/null || "
+                            f"{{ echo 'Grok Agent Dispatch MCP preflight failed' >&2; "
+                            f"test ! -f {REMOTE_GROK_MCP_PREFLIGHT} || "
+                            f"cat {REMOTE_GROK_MCP_PREFLIGHT} >&2; exit 1; }}"
+                        ),
+                        env=self.build_process_env({"GROK_HOME": f"{REMOTE_WORKSPACE}/.grok-config"}),
+                    )
+                else:
+                    raise RuntimeError(f"unsupported treatment MCP provider {self._treatment_agent!r}")
             # Exercise the other side of the coordinator/dispatch boundary
             # before a paid trial: the exact bundled Agent Layer binary must
             # expose the configured target. A setup failure is infrastructure,
             # not a task result.
-            provider_shell_setup = (
-                "if [ -s ~/.nvm/nvm.sh ]; then . ~/.nvm/nvm.sh; fi; "
-                if self._treatment_agent == "codex"
-                else ""
-            )
+            provider_shell_setup = self._provider_shell_setup()
             await self.exec_as_agent(
                 environment,
                 command=(
-                    f"{provider_shell_setup}/usr/local/bin/al dispatch options "
+                    f"{provider_shell_setup}cd {REMOTE_WORKSPACE} && /usr/local/bin/al dispatch options "
                     f"> {REMOTE_DISPATCH_OPTIONS_PREFLIGHT} && "
                     f"jq -e --arg agent '{self._treatment_agent}' "
                     "'any(.agents[]; .agent == $agent and .available == true)' "
@@ -966,16 +1065,29 @@ for s in json.load(open(p, encoding="utf-8")).get("servers", []):
     async def _collect_evidence(self, environment):
         evidence_dir = EnvironmentPaths.agent_dir / "agent-layer-dispatch"
         dispatch_sessions_dir = EnvironmentPaths.agent_dir / "sessions" / "agent-layer-dispatch"
+        cancel_script = f'''import json, subprocess
+from pathlib import Path
+
+terminal = {{"completed", "failed", "cancelled", "interrupted"}}
+for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
+    root = Path(runs_dir)
+    if not root.is_dir():
+        continue
+    for record_path in sorted(root.glob("*/dispatch.json")):
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if record.get("state") in terminal:
+            continue
+        target = record.get("id") or record.get("name") or record_path.parent.name
+        if target:
+            subprocess.run(["al", "dispatch", "cancel", str(target)], check=False, stdout=subprocess.DEVNULL)
+'''
+        encoded_cancel = base64.b64encode(cancel_script.encode("utf-8")).decode("ascii")
         await self.exec_as_agent(
             environment,
-            command=(
-                f"for runs in {REMOTE_RUN_DIRS}; do test -d \"$runs\" || continue; "
-                "find \"$runs\" -mindepth 2 -maxdepth 2 "
-                "-name dispatch.json -exec sh -c '"
-                "test \"$(jq -r .state \"$1\")\" != running || "
-                "al dispatch cancel \"$(jq -r .name \"$1\")\" >/dev/null"
-                "' sh {} \\;; done"
-            ),
+            command=f"printf '%s' '{encoded_cancel}' | base64 -d | python3",
         )
         if self._treatment_agent == "codex" and self._treatment_mode != "bare":
             # Pier has copied the shared session tree and removed its /tmp home
@@ -1113,6 +1225,340 @@ for s in json.load(open(p, encoding="utf-8")).get("servers", []):
         await self._write_spec_file(environment, instruction)
         return self._workflow_instruction(instruction)
 
+    def _provider_shell_setup(self) -> str:
+        if self._treatment_agent == "codex":
+            return "if [ -s ~/.nvm/nvm.sh ]; then . ~/.nvm/nvm.sh; fi; "
+        if self._treatment_agent == "claude":
+            return 'export PATH="$HOME/.local/bin:$PATH"; '
+        return ""
+
+    async def _upload_agent_file(self, environment, local_path: Path, remote_path: str, mode: str = "0600") -> None:
+        """Upload a host file and ensure the container agent user owns it with `mode`."""
+        await environment.upload_file(local_path, remote_path)
+        if getattr(environment, "default_user", None) is not None:
+            await self.exec_as_root(
+                environment,
+                command=f"chown {shlex.quote(str(environment.default_user))} {shlex.quote(remote_path)}",
+            )
+        await self.exec_as_agent(
+            environment,
+            command=f"chmod {mode} {shlex.quote(remote_path)}",
+        )
+
+    async def _stage_provider_credentials(self, environment) -> dict[str, str]:
+        """Stage provider credentials and return the runtime environment needed by the provider."""
+        if self._treatment_agent == "codex":
+            if not self._codex_credentials_path or not self._codex_credentials_path.is_file():
+                raise RuntimeError("Codex benchmark credential file is missing")
+            await self.exec_as_agent(
+                environment,
+                command=f"mkdir -p {Path(PIER_CODEX_AUTH).parent} {REMOTE_PROJECT_CODEX_HOME}",
+            )
+            await self._upload_agent_file(environment, self._codex_credentials_path, PIER_CODEX_AUTH)
+            await self.exec_as_agent(
+                environment,
+                command=(
+                    f"mkdir -p $(dirname {REMOTE_CODEX_AUTH}) && "
+                    f"ln -sfn {PIER_CODEX_AUTH} {REMOTE_CODEX_AUTH} && "
+                    f"test -r {REMOTE_CODEX_AUTH}"
+                ),
+            )
+            return {"CODEX_HOME": REMOTE_CODEX_HOME}
+        if self._treatment_agent == "claude":
+            if not self._claude_credentials_path or not self._claude_credentials_path.is_file():
+                raise RuntimeError("Claude benchmark credential file is missing")
+            claude_config_dir = (EnvironmentPaths.agent_dir / "sessions").as_posix()
+            remote_credentials = f"{claude_config_dir}/.credentials.json"
+            await self.exec_as_agent(
+                environment,
+                command=(
+                    f"mkdir -p {shlex.quote(claude_config_dir)}/debug "
+                    f"{shlex.quote(claude_config_dir)}/projects/-app "
+                    f"{shlex.quote(claude_config_dir)}/shell-snapshots "
+                    f"{shlex.quote(claude_config_dir)}/statsig "
+                    f"{shlex.quote(claude_config_dir)}/todos "
+                    f"{shlex.quote(claude_config_dir)}/skills"
+                ),
+            )
+            await self._upload_agent_file(environment, self._claude_credentials_path, remote_credentials)
+            return {
+                "CLAUDE_CONFIG_DIR": claude_config_dir,
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "IS_SANDBOX": "1",
+            }
+        if self._treatment_agent == "antigravity":
+            if not self._antigravity_credentials_path or not self._antigravity_credentials_path.is_file():
+                raise RuntimeError("Antigravity benchmark requires the Agent Layer OAuth profile")
+            remote_credential = f"{REMOTE_WORKSPACE}/.agy/antigravity-cli/antigravity-oauth-token"
+            settings_path = f"{REMOTE_WORKSPACE}/.agy/antigravity-cli/settings.json"
+            settings_script = f'''import json, os
+path = {settings_path!r}
+os.makedirs(os.path.dirname(path), exist_ok=True)
+try:
+    with open(path, encoding="utf-8") as stream:
+        value = json.load(stream)
+except FileNotFoundError:
+    value = {{}}
+if not isinstance(value, dict):
+    raise RuntimeError("Antigravity settings are not a JSON object")
+value.pop("modelProvider", None)
+with open(path, "w", encoding="utf-8") as stream:
+    json.dump(value, stream, indent=2, sort_keys=True)
+    stream.write("\\n")
+'''
+            encoded_settings = base64.b64encode(settings_script.encode("utf-8")).decode("ascii")
+            await self.exec_as_agent(
+                environment,
+                command=f"printf '%s' '{encoded_settings}' | base64 -d | python3",
+            )
+            await self._upload_agent_file(environment, self._antigravity_credentials_path, remote_credential)
+            return {"AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
+        if self._treatment_agent == "grok":
+            if not self._grok_credentials_path or not self._grok_credentials_path.is_file():
+                raise RuntimeError("Grok benchmark credential file is missing")
+            grok_home = f"{REMOTE_WORKSPACE}/.grok-config"
+            await self.exec_as_agent(
+                environment,
+                command=f"mkdir -p {grok_home} && chmod 0700 {grok_home}",
+            )
+            await self._upload_agent_file(environment, self._grok_credentials_path, f"{grok_home}/auth.json")
+            return {"GROK_HOME": grok_home, "GROK_MEMORY": "0", "GROK_CLAUDE_AGENTS_ENABLED": "false"}
+        raise RuntimeError(f"unsupported benchmark credential provider {self._treatment_agent!r}")
+
+    async def _cleanup_provider_credentials(self, environment) -> None:
+        """Best-effort removal of staged credentials before artifact export."""
+        if self._treatment_agent == "codex":
+            await self.exec_as_agent(
+                environment,
+                command=f"rm -rf {Path(PIER_CODEX_AUTH).parent} {REMOTE_CODEX_AUTH} {REMOTE_PROJECT_CODEX_HOME}/auth.json",
+            )
+        elif self._treatment_agent == "claude":
+            remote_credentials = (EnvironmentPaths.agent_dir / "sessions" / ".credentials.json").as_posix()
+            await self.exec_as_agent(environment, command=f"rm -f {shlex.quote(remote_credentials)}")
+        elif self._treatment_agent == "antigravity":
+            await self.exec_as_agent(
+                environment,
+                command=f"rm -f {REMOTE_WORKSPACE}/.agy/antigravity-cli/antigravity-oauth-token",
+            )
+        elif self._treatment_agent == "grok":
+            await self.exec_as_agent(
+                environment,
+                command=f"rm -f {REMOTE_WORKSPACE}/.grok-config/auth.json",
+            )
+
+    async def _preflight_provider_models(self, environment, provider_env: dict[str, str]) -> None:
+        """Capture native model discovery output for Antigravity/Grok preflight."""
+        models_path = str(EnvironmentPaths.agent_dir / "model-discovery.txt")
+        if self._treatment_agent == "antigravity":
+            await self.exec_as_agent(
+                environment,
+                command=(
+                    f"AGY_CLI_DISABLE_AUTO_UPDATE=1 agy --gemini_dir={REMOTE_WORKSPACE}/.agy models "
+                    f"> {shlex.quote(models_path)}"
+                ),
+            )
+        elif self._treatment_agent == "grok":
+            await self.exec_as_agent(
+                environment,
+                command=(
+                    f"grok --no-auto-update --sandbox {AgentLayerGrok.SANDBOX_PROFILE} models "
+                    f"> {shlex.quote(models_path)}"
+                ),
+                env=self.build_process_env(provider_env),
+            )
+
+    def _custom_runner_command(self, stdout_path: str, stderr_path: str) -> str:
+        """Build the agent-user command that launches runner/run with file logs and post-exit truncation."""
+        entry_cmd = f"{self._provider_shell_setup()}exec {shlex.quote(REMOTE_RUNNER_DIR + '/run')}"
+        wrapper = f'''import os, signal, subprocess, time
+from pathlib import Path
+
+cap = {STREAM_BYTE_CAP}
+stdout_path = {stdout_path!r}
+stderr_path = {stderr_path!r}
+pgid_path = Path({REMOTE_RUNNER_PGID_FILE!r})
+marker = b"\\n[truncated: output exceeded byte limit]\\n"
+
+def _open_log(path):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    return os.fdopen(fd, "wb")
+
+out_log = _open_log(stdout_path)
+try:
+    err_log = _open_log(stderr_path)
+except Exception:
+    out_log.close()
+    raise
+try:
+    proc = subprocess.Popen(
+        ["bash", "-c", {entry_cmd!r}],
+        cwd={REMOTE_WORKSPACE!r},
+        stdin=subprocess.DEVNULL,
+        stdout=out_log,
+        stderr=err_log,
+        start_new_session=True,
+    )
+except Exception:
+    out_log.close()
+    err_log.close()
+    raise
+pgid_path.parent.mkdir(parents=True, exist_ok=True)
+pgid_path.write_text(f"{{proc.pid}}\\n", encoding="utf-8")
+rc = 1
+try:
+    rc = proc.wait()
+finally:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            os.killpg(proc.pid, 0)
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    out_log.close()
+    err_log.close()
+    for path in (stdout_path, stderr_path):
+        try:
+            if os.path.getsize(path) > cap:
+                fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+                with os.fdopen(fd, "r+b") as handle:
+                    handle.truncate(cap)
+                    handle.seek(cap)
+                    handle.write(marker)
+        except OSError:
+            pass
+raise SystemExit(rc)
+'''
+        encoded = base64.b64encode(wrapper.encode("utf-8")).decode("ascii")
+        bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
+        return f"python3 -I -c {shlex.quote(bootstrap)}"
+
+    async def _terminate_runner_process_group(self, environment, *, ignore_errors: bool = False) -> None:
+        """Terminate the runner process group recorded in runner.pgid."""
+        script = f'''import os, signal, time
+from pathlib import Path
+
+pgid_path = Path({REMOTE_RUNNER_PGID_FILE!r})
+if not pgid_path.is_file():
+    raise SystemExit(0)
+raw = pgid_path.read_text(encoding="utf-8").strip()
+pgid = int(raw) if raw.isdigit() else 0
+if pgid > 1:
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline:
+            os.killpg(pgid, 0)
+            time.sleep(0.1)
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+pgid_path.unlink(missing_ok=True)
+'''
+        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
+        try:
+            await self.exec_as_agent(
+                environment,
+                command=f"python3 -I -c {shlex.quote(bootstrap)}",
+            )
+        except Exception:
+            if not ignore_errors:
+                raise
+
+    async def _verify_custom_runner_dispatches(self, environment) -> None:
+        """Require at least one completed dispatch record and zero non-completed records."""
+        script = f'''import json
+from pathlib import Path
+
+completed = 0
+non_completed = []
+for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
+    root = Path(runs_dir)
+    if not root.is_dir():
+        continue
+    for record_path in sorted(root.glob("*/dispatch.json")):
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise SystemExit(f"unreadable dispatch record {{record_path}}: {{error}}")
+        state = record.get("state")
+        run_id = record.get("id") or record_path.parent.name
+        if state == "completed":
+            completed += 1
+        else:
+            non_completed.append(f"{{run_id}}={{state!r}}")
+if non_completed:
+    raise SystemExit("custom runner left non-completed dispatch record(s): " + ", ".join(non_completed))
+if completed < 1:
+    raise SystemExit("custom runner completed without any completed dispatch record")
+'''
+        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        await self.exec_as_agent(
+            environment,
+            command=f"printf '%s' '{encoded}' | base64 -d | python3",
+        )
+
+    async def _run_custom_runner(self, instruction: str, environment) -> None:
+        """Run an external custom runner that drives providers via locked `al dispatch`."""
+        await self._prepare(instruction, environment)
+        try:
+            provider_env = await self._stage_provider_credentials(environment)
+            if self._preflight_only:
+                await self._preflight_provider_models(environment, provider_env)
+                if self._treatment_agent in {"antigravity", "grok"}:
+                    await self._preflight_retained_stream_validator(environment, self._treatment_agent)
+                return
+            await self.exec_as_agent(
+                environment,
+                command=(
+                    f"mkdir -p {REMOTE_RUNNER_STATE_DIR} {shlex.quote(str(EnvironmentPaths.agent_dir))} && "
+                    f"chmod 0700 {REMOTE_RUNNER_STATE_DIR}"
+                ),
+            )
+            local_task = None
+            try:
+                with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as stream:
+                    stream.write(instruction)
+                    local_task = stream.name
+                await self._upload_agent_file(environment, Path(local_task), REMOTE_RUNNER_TASK_FILE, mode="0600")
+            finally:
+                if local_task:
+                    Path(local_task).unlink(missing_ok=True)
+            runner_env = self.build_process_env(
+                {
+                    **provider_env,
+                    "AL_BENCHMARK_TASK_FILE": REMOTE_RUNNER_TASK_FILE,
+                    "AL_BENCHMARK_AGENT": self._treatment_agent,
+                    "AL_BENCHMARK_MODEL": self._treatment_model,
+                    "AL_BENCHMARK_REASONING_EFFORT": self._treatment_reasoning_effort,
+                }
+            )
+            stdout_path = str(EnvironmentPaths.agent_dir / REMOTE_RUNNER_STDOUT)
+            stderr_path = str(EnvironmentPaths.agent_dir / REMOTE_RUNNER_STDERR)
+            await self.exec_as_agent(
+                environment,
+                command=self._custom_runner_command(stdout_path, stderr_path),
+                env=runner_env,
+            )
+            await self._terminate_runner_process_group(environment)
+            await self._verify_custom_runner_dispatches(environment)
+            self._provider_completed = True
+        finally:
+            await self._terminate_runner_process_group(environment, ignore_errors=True)
+            try:
+                await self.exec_as_agent(environment, command=f"rm -rf {REMOTE_RUNNER_STATE_DIR}")
+            except Exception:
+                pass
+            try:
+                await self._cleanup_provider_credentials(environment)
+            except Exception:
+                pass
+            await self._finish_run(environment)
+
 
 def _bounded_json_lines(payload: str, *, label: str, byte_cap: int = STREAM_BYTE_CAP):
     """Decode one provider stream without accepting unbounded/malformed output."""
@@ -1241,18 +1687,20 @@ class _AgentLayerStreamAgent(_AgentLayerTreatment, BaseInstalledAgent):
             f"{install}; "
             f"/usr/local/bin/{self.BINARY} --version | grep -F {shlex.quote(self.PINNED_VERSION)} >/dev/null"
         )
-        return AgentInstallSpec(
-            agent_name=self.name(), version=self.PINNED_VERSION,
-            steps=[InstallStep(user="root", run=command)],
-            verification_command=self.get_version_command(),
-            metadata={
-                "pin": self.PINNED_VERSION,
-                "linux_amd64_artifact": url,
-                "checksum_algorithm": checksum_algorithm,
-                "checksum": digest,
-                "checksum_provenance": checksum_provenance,
-                "network_allowlist": ["storage.googleapis.com"],
-            },
+        return self._with_custom_runner_install_steps(
+            AgentInstallSpec(
+                agent_name=self.name(), version=self.PINNED_VERSION,
+                steps=[InstallStep(user="root", run=command)],
+                verification_command=self.get_version_command(),
+                metadata={
+                    "pin": self.PINNED_VERSION,
+                    "linux_amd64_artifact": url,
+                    "checksum_algorithm": checksum_algorithm,
+                    "checksum": digest,
+                    "checksum_provenance": checksum_provenance,
+                    "network_allowlist": ["storage.googleapis.com"],
+                },
+            )
         )
 
     def populate_context_post_run(self, context) -> None:
@@ -1345,52 +1793,23 @@ class AgentLayerAntigravity(_AgentLayerStreamAgent):
         return "antigravity"
 
     async def run(self, instruction, environment, context):
-        remote_credential = f"{REMOTE_WORKSPACE}/.agy/antigravity-cli/antigravity-oauth-token"
+        if self._treatment_mode == "custom-runner":
+            await self._run_custom_runner(instruction, environment)
+            return
         effective = await self._prepare(self.render_instruction(instruction), environment)
         try:
             if len(effective.encode("utf-8")) > ANTIGRAVITY_PROMPT_BYTE_CAP:
                 raise RuntimeError(
                     f"Antigravity benchmark prompt exceeds {ANTIGRAVITY_PROMPT_BYTE_CAP} byte limit"
                 )
-            if not self._antigravity_credentials_path or not self._antigravity_credentials_path.is_file():
-                raise RuntimeError("Antigravity benchmark requires the Agent Layer OAuth profile")
-            settings_path = f"{REMOTE_WORKSPACE}/.agy/antigravity-cli/settings.json"
-            settings_script = f'''import json, os
-path = {settings_path!r}
-os.makedirs(os.path.dirname(path), exist_ok=True)
-try:
-    with open(path, encoding="utf-8") as stream:
-        value = json.load(stream)
-except FileNotFoundError:
-    value = {{}}
-if not isinstance(value, dict):
-    raise RuntimeError("Antigravity settings are not a JSON object")
-value.pop("modelProvider", None)
-with open(path, "w", encoding="utf-8") as stream:
-    json.dump(value, stream, indent=2, sort_keys=True)
-    stream.write("\\n")
-'''
-            encoded_settings = base64.b64encode(settings_script.encode("utf-8")).decode("ascii")
-            await self.exec_as_agent(
-                environment,
-                command=f"printf '%s' '{encoded_settings}' | base64 -d | python3",
-            )
-            await environment.upload_file(self._antigravity_credentials_path, remote_credential)
-            await self.exec_as_agent(environment, command=f"chmod 0600 {remote_credential}")
+            provider_env = await self._stage_provider_credentials(environment)
             if self._preflight_only:
                 # Transport native output only. The host validates it with
                 # Agent Layer's shared Go model parser before paid execution.
-                models_path = str(EnvironmentPaths.agent_dir / "model-discovery.txt")
-                await self.exec_as_agent(
-                    environment,
-                    command=(
-                        f"AGY_CLI_DISABLE_AUTO_UPDATE=1 agy --gemini_dir={REMOTE_WORKSPACE}/.agy models "
-                        f"> {shlex.quote(models_path)}"
-                    ),
-                )
+                await self._preflight_provider_models(environment, provider_env)
                 await self._preflight_retained_stream_validator(environment, "antigravity")
                 return
-            env = self.build_process_env({"AGY_CLI_DISABLE_AUTO_UPDATE": "1"})
+            env = self.build_process_env(provider_env)
             stream_path = str(EnvironmentPaths.agent_dir / self.OUTPUT_NAME)
             diagnostics_path = str(EnvironmentPaths.agent_dir / "antigravity.stderr")
             # Pier owns the hard execution deadline. The long client deadline
@@ -1407,7 +1826,7 @@ with open(path, "w", encoding="utf-8") as stream:
             self._provider_completed = True
         finally:
             try:
-                await self.exec_as_agent(environment, command=f"rm -f {remote_credential}")
+                await self._cleanup_provider_credentials(environment)
             except Exception:
                 pass
             await self._finish_run(environment)
@@ -1427,41 +1846,26 @@ class AgentLayerGrok(_AgentLayerStreamAgent):
         return "grok"
 
     async def run(self, instruction, environment, context):
+        if self._treatment_mode == "custom-runner":
+            await self._run_custom_runner(instruction, environment)
+            return
         effective = await self._prepare(self.render_instruction(instruction), environment)
         try:
-            if not self._grok_credentials_path or not self._grok_credentials_path.is_file():
-                raise RuntimeError("Grok benchmark credential file is missing")
+            provider_env = await self._stage_provider_credentials(environment)
+            env = self.build_process_env(provider_env)
+            if self._preflight_only:
+                await self._preflight_provider_models(environment, provider_env)
+                await self._preflight_retained_stream_validator(environment, "grok")
+                return
             session = str(uuid.uuid4())
             prompt_path = "/tmp/agent-layer-grok-prompt.txt"
-            grok_home = f"{REMOTE_WORKSPACE}/.grok-config"
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as stream:
                 stream.write(effective)
                 local_prompt = stream.name
             try:
-                await self.exec_as_agent(
-                    environment,
-                    command=f"mkdir -p {grok_home} && chmod 0700 {grok_home}",
-                )
                 await environment.upload_file(Path(local_prompt), prompt_path)
-                await environment.upload_file(self._grok_credentials_path, f"{grok_home}/auth.json")
-                await self.exec_as_agent(
-                    environment,
-                    command=f"chmod 0600 {grok_home}/auth.json",
-                )
             finally:
                 Path(local_prompt).unlink(missing_ok=True)
-            env = self.build_process_env({"GROK_HOME": grok_home, "GROK_MEMORY": "0", "GROK_CLAUDE_AGENTS_ENABLED": "false"})
-            if self._preflight_only:
-                models_path = str(EnvironmentPaths.agent_dir / "model-discovery.txt")
-                await self.exec_as_agent(
-                    environment,
-                    command=(
-                        f"grok --no-auto-update --sandbox {self.SANDBOX_PROFILE} models > {shlex.quote(models_path)}"
-                    ),
-                    env=env,
-                )
-                await self._preflight_retained_stream_validator(environment, "grok")
-                return
             stream_path = str(EnvironmentPaths.agent_dir / self.OUTPUT_NAME)
             diagnostics_path = str(EnvironmentPaths.agent_dir / "grok.stderr")
             provider_command = (
@@ -1478,7 +1882,7 @@ class AgentLayerGrok(_AgentLayerStreamAgent):
         finally:
             # The credential is private process setup state, never run evidence.
             try:
-                await self.exec_as_agent(environment, command=f"rm -f {REMOTE_WORKSPACE}/.grok-config/auth.json")
+                await self._cleanup_provider_credentials(environment)
             except Exception:
                 pass
             await self._finish_run(environment)
@@ -1513,6 +1917,9 @@ class AgentLayerCodex(_AgentLayerTreatment, Codex):
         return session_dirs[0]
 
     async def run(self, instruction, environment, context):
+        if self._treatment_mode == "custom-runner":
+            await self._run_custom_runner(instruction, environment)
+            return
         effective = await self._prepare(instruction, environment)
         if self._preflight_only:
             await self._collect_evidence(environment)
@@ -1525,7 +1932,8 @@ class AgentLayerCodex(_AgentLayerTreatment, Codex):
             await self._finish_run(environment)
 
     def populate_context_post_run(self, context) -> None:
-        super().populate_context_post_run(context)
+        if self._treatment_mode != "custom-runner":
+            super().populate_context_post_run(context)
         self._record_provider_checkpoint(context)
 
 
@@ -1533,6 +1941,9 @@ class AgentLayerClaudeCode(_AgentLayerTreatment, ClaudeCode):
     """Pier Claude Code adapter with one immutable Agent Layer treatment."""
 
     async def run(self, instruction, environment, context):
+        if self._treatment_mode == "custom-runner":
+            await self._run_custom_runner(instruction, environment)
+            return
         effective = await self._prepare(instruction, environment)
         if self._preflight_only:
             await self._collect_evidence(environment)
@@ -1545,7 +1956,8 @@ class AgentLayerClaudeCode(_AgentLayerTreatment, ClaudeCode):
             await self._finish_run(environment)
 
     def populate_context_post_run(self, context) -> None:
-        super().populate_context_post_run(context)
+        if self._treatment_mode != "custom-runner":
+            super().populate_context_post_run(context)
         self._record_provider_checkpoint(context)
 
 

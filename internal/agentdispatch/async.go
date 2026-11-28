@@ -70,6 +70,23 @@ func Start(opts StartOptions) error {
 	if err := checkDispatchStateAllowed(opts.Root, depthState, requestedMaxDepth); err != nil {
 		return err
 	}
+	policy, err := loadBenchmarkPolicy(env)
+	if err != nil {
+		return err
+	}
+	requested, ok := lookupTarget(opts.Agent)
+	if !ok {
+		return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, opts.Agent))
+	}
+	if policy.active {
+		model := strings.TrimSpace(opts.Model)
+		effort := strings.TrimSpace(opts.ReasoningEffort)
+		if err := policy.constrainStart(requested.Name, &model, &effort); err != nil {
+			return exitError(ExitUsage, err.Error())
+		}
+		opts.Model = model
+		opts.ReasoningEffort = effort
+	}
 	// If launching a start reservation at nonzero depth, enforce any cap stored
 	// on that reservation before reading the prompt or waiting on beforeProvider.
 	// Only real start reservations apply here so non-reservation targets keep
@@ -95,10 +112,6 @@ func Start(opts StartOptions) error {
 	promptText, err := resolvePromptSource(opts.Context, opts.Prompt, opts.PromptFile)
 	if err != nil {
 		return err
-	}
-	requested, ok := lookupTarget(opts.Agent)
-	if !ok {
-		return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, opts.Agent))
 	}
 	if opts.beforeProvider != nil {
 		release, err := opts.beforeProvider(opts.Context, requested.Name)

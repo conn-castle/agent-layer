@@ -15,6 +15,19 @@ import (
 // maxStudySelectionBytes bounds the website-exported selection artifact.
 const maxStudySelectionBytes = 4 << 20
 
+// maxStudyRunnerBytes bounds the total uncompressed regular-file size of a
+// custom-runner directory. The packed gzipped tar archive staged as
+// runner.tar.gz must also fit within maxStudyRunnerArchiveB64Bytes, matching
+// RUNNER_INLINE_CHUNK_CHARS and RUNNER_MAX_INSTALL_CHUNKS in
+// assets/pier_agent_layer.py.
+const (
+	maxStudyRunnerBytes           = 4 << 20
+	runnerArchiveFile             = "runner.tar.gz"
+	runnerInlineChunkChars        = 61440
+	runnerMaxInstallChunks        = 50
+	maxStudyRunnerArchiveB64Bytes = runnerInlineChunkChars * runnerMaxInstallChunks
+)
+
 // benchmarkPlanTask is the immutable task allocation shared by the study
 // scheduler and readiness checks. It deliberately has no legacy-plan fields.
 type benchmarkPlanTask struct {

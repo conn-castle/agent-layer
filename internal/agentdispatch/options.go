@@ -90,17 +90,27 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	if err != nil {
 		return nil, exitError(ExitConfig, err.Error())
 	}
+	policy, err := loadBenchmarkPolicy(env)
+	if err != nil {
+		return nil, err
+	}
 	versionLookup := req.VersionLookup
 	ctx := req.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	options := &OptionsResponse{
-		Agents: buildTargetOptions(
+	var agents []AgentOption
+	if policy.active {
+		agents = policy.buildTargetOptions(ctx, project.Config, lookPath, versionLookup)
+	} else {
+		agents = buildTargetOptions(
 			project.Config,
 			agentoptions.DiscoveryRequest{Context: ctx, Project: project, Env: env, LookPath: lookPath, Live: true, Cleanup: req.Cleanup},
 			versionLookup,
-		),
+		)
+	}
+	options := &OptionsResponse{
+		Agents:       agents,
 		Reservations: &ReservationOptions{Start: true, Continue: true},
 	}
 	if ctx.Err() != nil {

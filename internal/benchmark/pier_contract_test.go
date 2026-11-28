@@ -498,3 +498,299 @@ for case in json.load(open(sys.argv[2])):
 		t.Fatalf("MCP preflight rejected a generated launcher: %v\n%s", err, output)
 	}
 }
+
+func TestCustomRunnerAdapterAndSimplifiedDispatchGateContracts(t *testing.T) {
+	tmp := t.TempDir()
+	adapterData, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateData, err := treatmentAssets.ReadFile("assets/al_dispatch_gate.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapterPath := filepath.Join(tmp, "pier_agent_layer.py")
+	gatePath := filepath.Join(tmp, "al_dispatch_gate.py")
+	if err := os.WriteFile(adapterPath, adapterData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gatePath, gateData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import asyncio, base64, gzip, importlib.util, io, json, os, re, shlex, subprocess, sys, tarfile, tempfile, time
+from pathlib import Path
+
+# 1. Simplified al_dispatch_gate exports policy, bypasses version dispatch, and preserves all args.
+adapter_path, gate_path = sys.argv[1], sys.argv[2]
+gate_spec = importlib.util.spec_from_file_location("al_dispatch_gate", gate_path)
+gate_mod = importlib.util.module_from_spec(gate_spec)
+gate_spec.loader.exec_module(gate_mod)
+with tempfile.TemporaryDirectory() as td:
+    constraints = Path(td) / "constraints.json"
+    constraints.write_text(json.dumps({"targets": [{"agent": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "low"}]}))
+    gate_mod.CONSTRAINTS = constraints
+    os.environ["AL_DEV_SOURCE_ROOT"] = "/should/be/cleared"
+    captured = {}
+    def fake_execv(path, argv):
+        captured["path"] = path
+        captured["argv"] = argv
+        captured["env"] = os.environ.get("AL_BENCHMARK_DISPATCH_TARGETS")
+        captured["bypass"] = os.environ.get("AL_DEV_BYPASS_VERSION_DISPATCH")
+        captured["src_root"] = os.environ.get("AL_DEV_SOURCE_ROOT")
+    gate_mod.os.execv = fake_execv
+    sys.argv = ["al", "-q", "dispatch", "start", "--model", "locked", "--model", "other"]
+    gate_mod.main()
+    assert captured["path"] == gate_mod.REAL_AL
+    assert captured["argv"] == [gate_mod.REAL_AL, "-q", "dispatch", "start", "--model", "locked", "--model", "other"]
+    assert json.loads(captured["env"]) == [{"agent": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "low"}]
+    assert captured["bypass"] == "1" and captured["src_root"] is None
+
+# 2. pier_agent_layer custom-runner install_spec reads pre-packed runner.tar.gz directly (zero re-packing, no secrets).
+spec = importlib.util.spec_from_file_location("pier_agent_layer", adapter_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+with tempfile.TemporaryDirectory() as td:
+    bundle = Path(td) / "bundle"
+    bundle.mkdir(parents=True)
+    archive_buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=archive_buf, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as archive:
+            d = tarfile.TarInfo(name="empty-dir")
+            d.type = tarfile.DIRTYPE
+            d.mode = 0o755
+            archive.addfile(d)
+            for name, payload, mode in (
+                ("run", b"#!/bin/sh\necho ok\n", 0o755),
+                ("setup", b"#!/bin/sh\necho setup\n", 0o755),
+                ("bin/drive.sh", b"#!/bin/sh\necho helper\n", 0o755),
+                ("note.txt", b"plain\n", 0o644),
+                ("blob.bin", os.urandom((2 << 20) - 2048), 0o644),
+            ):
+                info = tarfile.TarInfo(name=name)
+                info.size = len(payload)
+                info.mode = mode
+                archive.addfile(info, io.BytesIO(payload))
+    (bundle / "runner.tar.gz").write_bytes(archive_buf.getvalue())
+    (bundle / "dispatch-targets.json").write_text(json.dumps({
+        "schema": "agent-layer-benchmark-dispatch-v2",
+        "plan_reviewers": [{"agent": "grok", "model": "grok-4.5", "reasoning_effort": "low"}],
+        "implementer": {"agent": "grok", "model": "grok-4.5", "reasoning_effort": "low"},
+        "code_reviewer": {"agent": "grok", "model": "grok-4.5", "reasoning_effort": "low"},
+    }))
+    cred = Path(td) / "auth.json"
+    cred.write_text('{"token":"secret"}')
+    os.environ["CUSTOM_SECRET"] = "must-not-enter-dockerfile"
+    agent = mod.AgentLayerGrok(
+        logs_dir=Path(td) / "logs", model_name="grok-4.5", version=mod.AgentLayerGrok.PINNED_VERSION,
+        treatment_bundle=str(bundle), treatment_mode="custom-runner",
+        treatment_agent="grok", treatment_model="grok-4.5", treatment_reasoning_effort="low",
+        credential_names="CUSTOM_SECRET", grok_credentials_path=str(cred),
+    )
+    install = agent.install_spec()
+    assert len(install.steps) <= mod.RUNNER_MAX_INSTALL_CHUNKS + 3, len(install.steps)
+    assert install.steps[-1].user == "root" and "/opt/agent-layer-benchmark-runner/setup" in install.steps[-1].run
+    for step in install.steps:
+        assert "must-not-enter-dockerfile" not in step.run and step.env is None
+        assert len(step.run) < 65536 and ">>" not in step.run
+    encoded, has_setup = agent._read_custom_runner_archive_b64()
+    assert has_setup and base64.b64decode(encoded) == (bundle / "runner.tar.gz").read_bytes()
+    # Dotfile .setup must NOT be misidentified as setup.
+    dot_buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=dot_buf, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as archive:
+            for name, payload in (("run", b"#!/bin/sh\nexit 0\n"), (".setup", b"not setup\n")):
+                info = tarfile.TarInfo(name=name)
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+    dot_path = Path(td) / "dot-runner.tar.gz"
+    dot_path.write_bytes(dot_buf.getvalue())
+    orig_archive = agent._runner_archive
+    agent._runner_archive = dot_path
+    _, dot_has_setup = agent._read_custom_runner_archive_b64()
+    agent._runner_archive = orig_archive
+    assert not dot_has_setup
+
+    # 3. Direct file-redirected _custom_runner_command + os.killpg _terminate_runner_process_group:
+    # returns promptly when a background sleep inherits stdout/stderr, truncates oversized logs,
+    # refuses symlink log targets via O_NOFOLLOW, and kills a live process group via /bin/sh teardown.
+    exec_root = Path(td) / "exec"
+    exec_root.mkdir()
+    bg_pid_file = exec_root / "bg.pid"
+    pgid_file = exec_root / "runner.pgid"
+    (exec_root / "run").write_text(
+        f"#!/bin/sh\n"
+        f"sleep 30 &\necho $! > {bg_pid_file}\n"
+        f"python3 -c 'print(\"x\" * 500)'\n"
+        f"echo errline >&2\n"
+        f"exit 0\n"
+    )
+    os.chmod(exec_root / "run", 0o755)
+    mod.REMOTE_RUNNER_DIR = str(exec_root)
+    mod.REMOTE_WORKSPACE = str(exec_root)
+    mod.REMOTE_RUNNER_PGID_FILE = str(pgid_file)
+    mod.STREAM_BYTE_CAP = 64
+
+    symlink_target = exec_root / "untouched.txt"
+    symlink_target.write_text("KEEP")
+    bad_err = exec_root / "bad.stderr"
+    os.symlink(symlink_target, bad_err)
+    bad_res = subprocess.run(
+        agent._custom_runner_command(str(exec_root / "bad.stdout"), str(bad_err)),
+        shell=True, executable="/bin/sh", text=True, capture_output=True, timeout=5,
+    )
+    assert bad_res.returncode != 0 and symlink_target.read_text() == "KEEP"
+
+    out_file, err_file = exec_root / "runner.stdout", exec_root / "runner.stderr"
+    started = time.monotonic()
+    res = subprocess.run(
+        agent._custom_runner_command(str(out_file), str(err_file)),
+        shell=True, executable="/bin/sh", text=True, capture_output=True, timeout=5,
+    )
+    elapsed = time.monotonic() - started
+    assert res.returncode == 0 and elapsed < 3.0, (res.returncode, elapsed, res.stderr)
+    assert "[truncated: output exceeded byte limit]" in out_file.read_text()
+    assert "errline" in err_file.read_text() and pgid_file.is_file()
+
+    def _is_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        stat_path = Path(f"/proc/{pid}/stat")
+        if stat_path.is_file():
+            data = stat_path.read_text(encoding="utf-8", errors="replace")
+            rparen = data.rfind(")")
+            if rparen != -1 and data[rparen + 2 :].split()[0] == "Z":
+                return False
+        return True
+
+    bg_pid = int(bg_pid_file.read_text().strip())
+    assert not _is_alive(bg_pid), f"same-group helper {bg_pid} survived wrapper finally"
+
+    # Real _terminate_runner_process_group via /bin/sh kills a live process group and unlinks runner.pgid.
+    async def run_shell(environment, command, **kwargs):
+        env = {**os.environ, **(kwargs.get("env") or {})}
+        completed = subprocess.run(command, shell=True, executable="/bin/sh", env=env, text=True, capture_output=True)
+        if completed.returncode != 0:
+            raise RuntimeError(completed.stderr.strip() or completed.stdout.strip())
+    agent.exec_as_agent = run_shell
+    sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    pgid_file.write_text(f"{sleeper.pid}\n", encoding="utf-8")
+    asyncio.run(agent._terminate_runner_process_group(object()))
+    sleeper.wait(timeout=5)
+    assert not _is_alive(sleeper.pid) and not pgid_file.exists()
+
+    # 4. Real _collect_evidence cancels non-terminal dispatches (starting, pending, running) and skips completed.
+    runs_dir = exec_root / "runs"
+    mod.REMOTE_RUN_DIRS = str(runs_dir)
+    fake_bin = exec_root / "fakebin"
+    fake_bin.mkdir()
+    cancelled_log = exec_root / "cancelled.txt"
+    fake_al = fake_bin / "al"
+    fake_al.write_text(f"#!/bin/sh\nif [ \"$1\" = dispatch ] && [ \"$2\" = cancel ]; then echo \"$3\" >> {cancelled_log}; fi\n")
+    os.chmod(fake_al, 0o755)
+    for rid, state in (("r-start", "starting"), ("r-pend", "pending"), ("r-run", "running"), ("r-done", "completed")):
+        (runs_dir / rid).mkdir(parents=True, exist_ok=True)
+        (runs_dir / rid / "dispatch.json").write_text(json.dumps({"id": rid, "state": state}))
+    orig_path = os.environ.get("PATH", "")
+    os.environ["PATH"] = f"{fake_bin}:{orig_path}"
+    try:
+        cancel_calls = []
+        async def only_cancel_exec(environment, command, **kwargs):
+            if not cancel_calls:
+                cancel_calls.append(command)
+                await run_shell(environment, command, **kwargs)
+        agent.exec_as_agent = only_cancel_exec
+        agent._workspace_submission = lambda env, op: asyncio.sleep(0)
+        asyncio.run(agent._collect_evidence(object()))
+    finally:
+        os.environ["PATH"] = orig_path
+    cancelled = set(cancelled_log.read_text().splitlines())
+    assert cancelled == {"r-start", "r-pend", "r-run"}, cancelled
+
+    # 5. _verify_custom_runner_dispatches postcondition.
+    agent.exec_as_agent = run_shell
+    verify_dir = exec_root / "verify-runs"
+    mod.REMOTE_RUN_DIRS = str(verify_dir)
+    for state, expect_ok in ((None, False), ("running", False), ("completed", True)):
+        if state is not None:
+            (verify_dir / "r1").mkdir(parents=True, exist_ok=True)
+            (verify_dir / "r1" / "dispatch.json").write_text(json.dumps({"id": "r1", "state": state}))
+        ok = True
+        try:
+            asyncio.run(agent._verify_custom_runner_dispatches(object()))
+        except RuntimeError:
+            ok = False
+        assert ok == expect_ok, (state, ok)
+
+    # 6. Lifecycle & preflight (works with default_user=None, passes env via exec_as_agent, never exec_as_root).
+    events = []
+    class FakeEnv:
+        default_user = None
+        async def upload_file(self, src, dst):
+            events.append(("upload", dst))
+    async def run_case(preflight, fail_postcond=False, fail_teardown=False):
+        events.clear()
+        agent._preflight_only = preflight
+        agent._provider_completed = False
+        kill_attempts = 0
+        async def fake_prepare(instr, env):
+            events.append(("prepare", instr))
+            return instr
+        async def fake_exec_agent(environment, command, **kwargs):
+            nonlocal kill_attempts
+            env = kwargs.get("env") or {}
+            if "AL_BENCHMARK_TASK_FILE" in env:
+                events.append(("run_runner", env["AL_BENCHMARK_AGENT"], env["AL_BENCHMARK_MODEL"], env["AL_BENCHMARK_REASONING_EFFORT"]))
+            elif "python3 -I -c" in command:
+                kill_attempts += 1
+                events.append(("kill_pgid", kill_attempts))
+                if fail_teardown and kill_attempts == 1:
+                    raise RuntimeError("teardown failed")
+            elif "models >" in command:
+                events.append(("model_discovery",))
+            elif "rm -f" in command and "auth.json" in command:
+                events.append(("cleanup_cred",))
+        async def fake_exec_root(environment, command, **kwargs):
+            raise AssertionError(f"custom runner must not invoke exec_as_root: {command}")
+        async def fake_stream_preflight(environment, provider):
+            events.append(("stream_preflight", provider))
+        async def fake_verify(env):
+            events.append(("verify_dispatches",))
+            if fail_postcond:
+                raise RuntimeError("no completed dispatch")
+        async def fake_finish(env):
+            events.append(("finish_run", agent._provider_completed))
+        agent._prepare = fake_prepare
+        agent.exec_as_agent = fake_exec_agent
+        agent.exec_as_root = fake_exec_root
+        agent._preflight_retained_stream_validator = fake_stream_preflight
+        agent._verify_custom_runner_dispatches = fake_verify
+        agent._finish_run = fake_finish
+        await agent.run("verbatim task", FakeEnv(), None)
+    asyncio.run(run_case(True))
+    assert ("model_discovery",) in events and ("stream_preflight", "grok") in events and not any(e[0] == "run_runner" for e in events), events
+    postcond_err = None
+    try:
+        asyncio.run(run_case(False, fail_postcond=True))
+    except RuntimeError as exc:
+        postcond_err = exc
+    assert postcond_err is not None and "no completed dispatch" in str(postcond_err) and ("verify_dispatches",) in events, (postcond_err, events)
+    assert ("finish_run", False) in events and events.index(("kill_pgid", 1)) < events.index(("finish_run", False)), events
+    teardown_err = None
+    try:
+        asyncio.run(run_case(False, fail_teardown=True))
+    except RuntimeError as exc:
+        teardown_err = exc
+    assert teardown_err is not None and "teardown failed" in str(teardown_err), teardown_err
+    assert ("kill_pgid", 1) in events and ("kill_pgid", 2) in events and ("finish_run", False) in events and ("verify_dispatches",) not in events, events
+    asyncio.run(run_case(False, fail_postcond=False))
+    assert ("run_runner", "grok", "grok-4.5", "low") in events and ("finish_run", True) in events, events
+    assert events.index(("run_runner", "grok", "grok-4.5", "low")) < events.index(("kill_pgid", 1)) < events.index(("verify_dispatches",)) < events.index(("cleanup_cred",)) < events.index(("finish_run", True)), events
+`
+	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, adapterPath, gatePath) // #nosec G204 -- pinned Pier tests checked-in adapter & gate.
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("custom-runner adapter/gate contract failed: %v\n%s", err, output)
+	}
+}
