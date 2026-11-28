@@ -2023,8 +2023,11 @@ func validateExperimentInputs(inputs studyExperimentInputs) (map[string]string, 
 			return nil, err
 		}
 	}
+	var runnerArchive []byte
 	if inputs.Runner != "" {
-		if err := validateRunnerDirectory(inputs.Runner, maxStudyRunnerBytes); err != nil {
+		var err error
+		runnerArchive, err = packRunnerArchive(inputs.Runner, maxStudyRunnerBytes)
+		if err != nil {
 			return nil, fmt.Errorf("%s: %w", studyInputRunner, err)
 		}
 	}
@@ -2043,9 +2046,12 @@ func validateExperimentInputs(inputs studyExperimentInputs) (map[string]string, 
 		var digest string
 		var contents []byte
 		var err error
-		if input.directory {
+		switch {
+		case input.name == studyInputRunner:
+			digest = digestBytes(runnerArchive)
+		case input.directory:
 			digest, err = treeDigest(input.path)
-		} else {
+		default:
 			contents, err = readRegularNonempty(input.path)
 			if err == nil {
 				digest = digestBytes(contents)
@@ -2108,95 +2114,40 @@ func treeDigest(root string) (string, error) {
 		return "", fmt.Errorf("must be a directory")
 	}
 	hash := sha256.New()
-	type fileEntry struct {
-		relative   string
-		slashPath  string
-		executable bool
-	}
-	var files []fileEntry
-	var dirs []string
+	var paths []string
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
 		if entry.IsDir() {
-			if relative != "." {
-				dirs = append(dirs, filepath.ToSlash(relative))
-			}
 			return nil
 		}
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("contains non-regular file %s", path)
 		}
-		fileInfo, infoErr := entry.Info()
-		if infoErr != nil {
-			return infoErr
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
 		}
-		files = append(files, fileEntry{
-			relative:   relative,
-			slashPath:  filepath.ToSlash(relative),
-			executable: fileInfo.Mode()&0o111 != 0,
-		})
+		paths = append(paths, relative)
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	if len(files) == 0 {
+	if len(paths) == 0 {
 		return "", fmt.Errorf("must not be empty")
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].slashPath < files[j].slashPath })
-	for _, item := range files {
-		data, err := os.ReadFile(filepath.Join(root, item.relative)) // #nosec G304 -- relative was collected from WalkDir below the validated root.
+	sort.Strings(paths)
+	for _, relative := range paths {
+		data, err := os.ReadFile(filepath.Join(root, relative)) // #nosec G304 -- relative was collected from WalkDir below the validated root.
 		if err != nil {
 			return "", err
 		}
-		hash.Write([]byte("f\x00"))
-		hash.Write([]byte(item.slashPath))
-		hash.Write([]byte{0})
-		if item.executable {
-			hash.Write([]byte("1"))
-		} else {
-			hash.Write([]byte("0"))
-		}
+		hash.Write([]byte(filepath.ToSlash(relative)))
 		hash.Write([]byte{0})
 		hash.Write(data)
 		hash.Write([]byte{0})
 	}
-	for _, dir := range emptyDirPaths(dirs, func(i int) string { return files[i].slashPath }, len(files)) {
-		hash.Write([]byte("d\x00"))
-		hash.Write([]byte(dir))
-		hash.Write([]byte{0})
-	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
-}
-
-func emptyDirPaths(dirs []string, filePathAt func(int) string, fileCount int) []string {
-	if len(dirs) == 0 {
-		return nil
-	}
-	nonEmpty := make(map[string]bool, len(dirs))
-	markAncestors := func(clean string) {
-		for idx := strings.LastIndex(clean, "/"); idx > 0; idx = strings.LastIndex(clean[:idx], "/") {
-			nonEmpty[clean[:idx]] = true
-		}
-	}
-	for i := 0; i < fileCount; i++ {
-		markAncestors(filePathAt(i))
-	}
-	for _, dir := range dirs {
-		markAncestors(dir)
-	}
-	var empty []string
-	for _, dir := range dirs {
-		if !nonEmpty[dir] {
-			empty = append(empty, dir)
-		}
-	}
-	sort.Strings(empty)
-	return empty
 }

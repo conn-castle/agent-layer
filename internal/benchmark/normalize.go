@@ -789,12 +789,17 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 	}
 	seenRuns := make(map[string]bool, len(paths))
 	seenSessions := make(map[string]bool, len(dispatchSessions))
+	hasStdoutFile := make(map[string]bool, len(paths))
+	zeroUsageStdoutRuns := make(map[string]bool)
 	for _, path := range paths {
 		runID := strings.TrimSuffix(filepath.Base(path), stdoutArtifactExtension)
+		hasStdoutFile[runID] = true
 		runInfo, knownRun := runs[runID]
 		sessionID, cost, parseErr := parseClaudeSessionCost(path)
 		if parseErr != nil {
-			if knownRun && dispatchRunIsCallerCancelled(runInfo) && errors.Is(parseErr, errClaudeBillingNoResultBeforeUsage) {
+			if knownRun && errors.Is(parseErr, errClaudeBillingNoResultBeforeUsage) &&
+				(dispatchRunIsCallerCancelled(runInfo) || (!customRunner && runInfo.state != "" && runInfo.state != dispatchRunStateCompleted)) {
+				zeroUsageStdoutRuns[runID] = true
 				continue
 			}
 			return treatmentCost{}, parseErr
@@ -842,6 +847,10 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 	var missingRuns []string
 	for runID, info := range runs {
 		if seenRuns[runID] || dispatchRunIsCallerCancelled(info) {
+			continue
+		}
+		if !customRunner && info.state != "" && info.state != dispatchRunStateCompleted &&
+			seenSessions[info.sessionID] && (!hasStdoutFile[runID] || zeroUsageStdoutRuns[runID]) {
 			continue
 		}
 		missingRuns = append(missingRuns, runID)
@@ -1339,6 +1348,11 @@ func priceUsageBands(provider, label string, entry pricingModel, ordinaryInput, 
 
 var errClaudeBillingNoResultBeforeUsage = errors.New("claude billing evidence has no terminal result before usage")
 
+func hasJSONValue(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
 func parseClaudeSessionCost(path string) (string, float64, error) {
 	file, err := os.Open(path) // #nosec G304 -- path was discovered below the restricted attempt stage.
 	if err != nil {
@@ -1364,12 +1378,28 @@ func parseClaudeSessionCost(path string) (string, float64, error) {
 			Message      *struct {
 				Usage json.RawMessage `json:"usage"`
 			} `json:"message"`
+			Event *struct {
+				Type    string          `json:"type"`
+				Usage   json.RawMessage `json:"usage"`
+				Message *struct {
+					Usage json.RawMessage `json:"usage"`
+				} `json:"message"`
+			} `json:"event"`
 		}
 		if err := json.Unmarshal(line, &event); err != nil {
 			return "", 0, fmt.Errorf("decode Claude billing evidence %s: %w", filepath.Base(path), err)
 		}
-		if event.Type == "assistant" || len(event.Usage) > 0 || (event.Message != nil && len(event.Message.Usage) > 0) {
+		if event.Type == "assistant" || hasJSONValue(event.Usage) || (event.Message != nil && hasJSONValue(event.Message.Usage)) {
 			sawInferenceEvent = true
+		}
+		if event.Type == "stream_event" && event.Event != nil {
+			switch event.Event.Type {
+			case "message_start", "content_block_start", "content_block_delta", "message_delta":
+				sawInferenceEvent = true
+			}
+			if hasJSONValue(event.Event.Usage) || (event.Event.Message != nil && hasJSONValue(event.Event.Message.Usage)) {
+				sawInferenceEvent = true
+			}
 		}
 		if event.Type != "result" {
 			continue
@@ -1556,7 +1586,7 @@ func isClaudeDispatchedSidechainFile(path string, dispatchSessions map[string][]
 		// Allow pure Claude metadata snapshot/summary records only when they
 		// carry neither session identity nor message/usage payloads.
 		if (event.Type == "summary" || event.Type == "file-history-snapshot") &&
-			event.SessionID == "" && event.IsSidechain == nil && len(event.Message) == 0 && len(event.Usage) == 0 {
+			event.SessionID == "" && event.IsSidechain == nil && !hasJSONValue(event.Message) && !hasJSONValue(event.Usage) {
 			continue
 		}
 		if event.IsSidechain == nil || !*event.IsSidechain || event.SessionID == "" || len(dispatchSessions[event.SessionID]) == 0 {

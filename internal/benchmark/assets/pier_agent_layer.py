@@ -8,13 +8,13 @@ Pier agents continue to own provider authentication and result accounting.
 from __future__ import annotations
 
 import base64
-import gzip
 import importlib.metadata
 import inspect
 import io
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -49,11 +49,12 @@ REMOTE_GROK_MCP_PREFLIGHT = "/tmp/agent-layer-grok-mcp-preflight.json"
 REMOTE_DISPATCH_OPTIONS_PREFLIGHT = "/tmp/agent-layer-dispatch-options-preflight.json"
 REMOTE_RUNNER_DIR = "/opt/agent-layer-benchmark-runner"
 REMOTE_RUNNER_STATE_DIR = "/tmp/agent-layer-benchmark-run"
-REMOTE_RUNNER_CONTROL_PREFIX = "/tmp/agent-layer-benchmark-control"
 REMOTE_RUNNER_TASK_FILE = f"{REMOTE_RUNNER_STATE_DIR}/task.md"
 REMOTE_RUNNER_STDOUT = "custom-runner.stdout"
 REMOTE_RUNNER_STDERR = "custom-runner.stderr"
+RUNNER_ARCHIVE_FILENAME = "runner.tar.gz"
 RUNNER_TOKEN_ENV = "AL_BENCHMARK_RUNNER_TOKEN"
+RUNNER_KILL_TOKEN_ENV = "AL_BENCHMARK_KILL_TOKEN"
 RUNNER_INLINE_CHUNK_CHARS = 61440
 RUNNER_MAX_INSTALL_CHUNKS = 50
 # BEGIN GENERATED PATHS
@@ -599,7 +600,8 @@ class _AgentLayerTreatment:
                 raise RuntimeError(f"Configured MCP credential {name} is unavailable")
             self._credential_env[name] = value
         self._dispatch_config = None
-        self._runner_dir: Path | None = None
+        self._runner_archive: Path | None = None
+        self._runner_token: str | None = None
         if treatment_mode == "bare":
             if treatment_bundle or self._required_dispatch_roles or self._credential_names:
                 raise RuntimeError("Bare benchmark adapter received treatment state")
@@ -623,62 +625,39 @@ class _AgentLayerTreatment:
         if treatment_mode == "custom-runner":
             if self._required_dispatch_roles:
                 raise RuntimeError("Agent Layer custom-runner mode does not accept required_dispatch_roles")
-            runner_dir = self._treatment_bundle / "runner"
-            if not runner_dir.is_dir() or not (runner_dir / "run").is_file():
-                raise RuntimeError("Agent Layer custom-runner bundle is missing runner/run")
-            self._runner_dir = runner_dir
+            runner_archive = self._treatment_bundle / RUNNER_ARCHIVE_FILENAME
+            if not runner_archive.is_file() or runner_archive.is_symlink():
+                raise RuntimeError(f"Agent Layer custom-runner bundle is missing {RUNNER_ARCHIVE_FILENAME}")
+            self._runner_archive = runner_archive
         super().__init__(*args, **kwargs)
 
-    def _build_custom_runner_archive_b64(self) -> tuple[str, bool]:
-        """Pack runner/ deterministically for root-owned Dockerfile materialization."""
-        if self._runner_dir is None or not self._runner_dir.is_dir():
-            raise RuntimeError("Agent Layer custom-runner directory is missing")
-        dirs: list[Path] = []
-        files: list[Path] = []
-        for path in self._runner_dir.rglob("*"):
-            if path.is_symlink():
-                raise RuntimeError(f"Custom runner contains non-regular file: {path.relative_to(self._runner_dir)}")
-            if path.is_dir():
-                dirs.append(path)
-            elif path.is_file():
-                files.append(path)
-            else:
-                raise RuntimeError(f"Custom runner contains non-regular file: {path.relative_to(self._runner_dir)}")
-        dirs.sort(key=lambda item: item.relative_to(self._runner_dir).as_posix())
-        files.sort(key=lambda item: item.relative_to(self._runner_dir).as_posix())
-        buffer = io.BytesIO()
-        with gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as gz:
-            with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as archive:
-                for path in dirs:
-                    info = tarfile.TarInfo(name=path.relative_to(self._runner_dir).as_posix())
-                    info.type = tarfile.DIRTYPE
-                    info.mtime = 0
-                    info.uid = 0
-                    info.gid = 0
-                    info.uname = "root"
-                    info.gname = "root"
-                    info.mode = 0o755
-                    archive.addfile(info)
-                for path in files:
-                    rel = path.relative_to(self._runner_dir).as_posix()
-                    data = path.read_bytes()
-                    info = tarfile.TarInfo(name=rel)
-                    info.size = len(data)
-                    info.mtime = 0
-                    info.uid = 0
-                    info.gid = 0
-                    info.uname = "root"
-                    info.gname = "root"
-                    is_exec = rel in {"run", "setup"} or bool(path.stat().st_mode & 0o111)
-                    info.mode = 0o755 if is_exec else 0o644
-                    archive.addfile(info, io.BytesIO(data))
-        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-        has_setup = (self._runner_dir / "setup").is_file()
-        return encoded, has_setup
+    def _read_custom_runner_archive_b64(self) -> tuple[str, bool]:
+        """Load the pre-packed Go runner.tar.gz archive directly for Dockerfile installation."""
+        if self._runner_archive is None or not self._runner_archive.is_file():
+            raise RuntimeError(f"Agent Layer custom-runner archive {RUNNER_ARCHIVE_FILENAME} is missing")
+        raw = self._runner_archive.read_bytes()
+        regular_members: set[str] = set()
+        try:
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+                for member in archive.getmembers():
+                    name = member.name.lstrip("./")
+                    parts = Path(name).parts
+                    if member.name.startswith("/") or ".." in parts:
+                        raise RuntimeError(f"Custom runner archive contains unsafe path: {member.name}")
+                    if member.isreg():
+                        regular_members.add(name)
+                    elif not member.isdir():
+                        raise RuntimeError(f"Custom runner archive contains non-regular member: {member.name}")
+        except (OSError, tarfile.TarError) as error:
+            raise RuntimeError(f"Custom runner archive {RUNNER_ARCHIVE_FILENAME} is invalid: {error}") from error
+        if "run" not in regular_members:
+            raise RuntimeError("Custom runner archive is missing entry file run")
+        encoded = base64.b64encode(raw).decode("ascii")
+        return encoded, "setup" in regular_members
 
     def _custom_runner_install_steps(self) -> list[InstallStep]:
         """Build root InstallSteps that materialize runner/ and execute optional setup."""
-        encoded, has_setup = self._build_custom_runner_archive_b64()
+        encoded, has_setup = self._read_custom_runner_archive_b64()
         chunks = [
             encoded[offset : offset + RUNNER_INLINE_CHUNK_CHARS]
             for offset in range(0, len(encoded), RUNNER_INLINE_CHUNK_CHARS)
@@ -1404,92 +1383,20 @@ with open(path, "w", encoding="utf-8") as stream:
                 env=self.build_process_env(provider_env),
             )
 
-    @staticmethod
-    def _root_python_command(script: str) -> str:
-        """Run a Python script under a sanitized root environment without agent PATH."""
-        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
-        bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
-        return f"/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin python3 -I -c {shlex.quote(bootstrap)}"
-
-    @staticmethod
-    def _require_non_root_agent_user(environment) -> str:
-        """Require an explicit non-root container user before launching a custom runner."""
-        user = getattr(environment, "default_user", None)
-        if user is None:
-            raise RuntimeError("Custom runner requires a non-root container default_user")
-        spec = str(user).strip()
-        user_part = spec.partition(":")[0].strip()
-        if not user_part or user_part == "root" or (user_part.isdigit() and int(user_part) == 0):
-            raise RuntimeError(f"Refusing to run custom runner as privileged user {spec!r}")
-        return spec
-
-    def _custom_runner_command(
-        self,
-        stdout_path: str,
-        stderr_path: str,
-        agent_user: str,
-        runner_env: dict[str, str],
-        control_dir: str,
-        runner_token: str,
-    ) -> str:
-        """Build the sanitized root supervisor command that launches runner/run as agent_user."""
-        spec = str(agent_user or "").strip()
-        user_part = spec.partition(":")[0].strip()
-        if not user_part or user_part == "root" or (user_part.isdigit() and int(user_part) == 0):
-            raise RuntimeError(f"Refusing to run custom runner as privileged user {spec!r}")
+    def _custom_runner_command(self, stdout_path: str, stderr_path: str) -> str:
+        """Build the agent-user command that launches runner/run with live bounded log streaming."""
         entry_cmd = f"{self._provider_shell_setup()}exec {shlex.quote(REMOTE_RUNNER_DIR + '/run')}"
-        wrapper = f'''import grp, json, os, pwd, selectors, subprocess, sys, time
+        wrapper = f'''import os, selectors, signal, subprocess, time
 from pathlib import Path
 
 cap = {STREAM_BYTE_CAP}
-control_dir = Path({control_dir!r})
-pgid_path = control_dir / "runner.pgid"
-staged_out = control_dir / "stdout"
-staged_err = control_dir / "stderr"
 stdout_path = {stdout_path!r}
 stderr_path = {stderr_path!r}
-drop_user = {spec!r}
-runner_token = {runner_token!r}
-agent_env = {runner_env!r}
 
-os.mkdir(control_dir, 0o700)
-popen_kwargs = {{}}
-child_env = dict(agent_env)
-target_uid = os.geteuid()
-if os.geteuid() == 0:
-    user_part, _, group_part = drop_user.partition(":")
-    if user_part.isdigit():
-        uid = int(user_part)
-        try:
-            pw = pwd.getpwuid(uid)
-        except KeyError:
-            pw = None
-    else:
-        pw = pwd.getpwnam(user_part)
-        uid = pw.pw_uid
-    if uid == 0:
-        raise SystemExit("refusing to run custom runner as uid 0")
-    if group_part:
-        gid = int(group_part) if group_part.isdigit() else grp.getgrnam(group_part).gr_gid
-    elif pw is not None:
-        gid = pw.pw_gid
-    else:
-        gid = uid
-    extra_groups = os.getgrouplist(pw.pw_name, gid) if pw is not None else [gid]
-    popen_kwargs = {{"user": uid, "group": gid, "extra_groups": extra_groups}}
-    target_uid = uid
-    if pw is not None:
-        child_env.setdefault("HOME", pw.pw_dir)
-        child_env.setdefault("USER", pw.pw_name)
-        child_env.setdefault("LOGNAME", pw.pw_name)
-    else:
-        for key, bad in (("HOME", "/root"), ("USER", "root"), ("LOGNAME", "root")):
-            if child_env.get(key) == bad:
-                child_env.pop(key, None)
-else:
-    child_env.setdefault("PATH", os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"))
-child_env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
-child_env[{RUNNER_TOKEN_ENV!r}] = runner_token
+def _open_log(path):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    return os.fdopen(fd, "wb")
 
 proc = subprocess.Popen(
     ["bash", "-c", {entry_cmd!r}],
@@ -1497,23 +1404,12 @@ proc = subprocess.Popen(
     stdin=subprocess.DEVNULL,
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
-    env=child_env,
     start_new_session=True,
-    **popen_kwargs,
 )
-meta = json.dumps({{"pgid": proc.pid, "uid": target_uid, "token": runner_token}}) + "\\n"
-fd = os.open(pgid_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as handle:
-    handle.write(meta)
-
-def _open_staged(path):
-    sfd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    return os.fdopen(sfd, "wb")
-
 sel = selectors.DefaultSelector()
 streams = {{
-    proc.stdout: [_open_staged(staged_out), 0, False],
-    proc.stderr: [_open_staged(staged_err), 0, False],
+    proc.stdout: [_open_log(stdout_path), 0, False],
+    proc.stderr: [_open_log(stderr_path), 0, False],
 }}
 for pipe in streams:
     sel.register(pipe, selectors.EVENT_READ)
@@ -1559,56 +1455,57 @@ finally:
             pass
         state[0].close()
     sel.close()
-    writer_code = (
-        "import os, shutil, sys; "
-        "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644); "
-        "f = os.fdopen(fd, 'wb'); shutil.copyfileobj(sys.stdin.buffer, f); f.close()"
-    )
-    for src_path, dst_path in ((staged_out, stdout_path), (staged_err, stderr_path)):
-        try:
-            with open(src_path, "rb") as src_handle:
-                subprocess.run(
-                    [sys.executable, "-I", "-c", writer_code, dst_path],
-                    stdin=src_handle,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    env={{"PATH": "/usr/bin:/bin"}},
-                    check=False,
-                    **popen_kwargs,
-                )
-        except OSError:
-            pass
+    if proc.poll() is not None:
+        proc.wait()
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            os.killpg(proc.pid, 0)
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 raise SystemExit(proc.wait())
 '''
-        return self._root_python_command(wrapper)
+        encoded = base64.b64encode(wrapper.encode("utf-8")).decode("ascii")
+        bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
+        return f"python3 -I -c {shlex.quote(bootstrap)}"
 
-    async def _terminate_runner_process_group(self, environment, control_dir: str | None = None) -> None:
-        """Terminate the runner process group and any detached helpers via root-owned control state."""
-        target_control = control_dir if control_dir is not None else getattr(self, "_runner_control_dir", None)
-        if not target_control:
+    async def _terminate_runner_process_group(self, environment, token: str | None = None) -> None:
+        """Terminate any surviving runner processes and detached helpers using same-UID /proc token matching."""
+        kill_token = token if token is not None else getattr(self, "_runner_token", None)
+        if not kill_token:
             return
-        script = f'''import json, os, shutil, signal, stat, time
+        script = f'''import os, signal, time
 from pathlib import Path
 
-control_dir = Path({target_control!r})
-pgid = 0
-target_uid = None
-token = ""
-verified_control = False
-try:
-    st = os.lstat(control_dir)
-    if stat.S_ISDIR(st.st_mode) and (os.geteuid() != 0 or st.st_uid == 0):
-        verified_control = True
-        pgid_path = control_dir / "runner.pgid"
-        fd = os.open(pgid_path, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, "r", encoding="utf-8") as handle:
-            meta = json.loads(handle.read())
-        pgid = int(meta.get("pgid") or 0)
-        uid_val = meta.get("uid")
-        target_uid = int(uid_val) if uid_val is not None else None
-        token = str(meta.get("token") or "")
-except (OSError, ValueError, TypeError, json.JSONDecodeError):
-    pass
+token = os.environ.get({RUNNER_KILL_TOKEN_ENV!r}, "")
+if not token or not os.path.isdir("/proc"):
+    raise SystemExit(0)
+
+needle = f"{RUNNER_TOKEN_ENV}={{token}}".encode("utf-8")
+self_pid = os.getpid()
+self_pgrp = os.getpgrp()
+
+def _ancestors() -> set[int]:
+    seen = {{self_pid}}
+    cur = self_pid
+    while cur > 1:
+        try:
+            data = Path(f"/proc/{{cur}}/stat").read_text(encoding="utf-8", errors="replace")
+            rparen = data.rfind(")")
+            if rparen == -1:
+                break
+            fields = data[rparen + 2 :].split()
+            ppid = int(fields[1]) if len(fields) > 1 else 0
+        except (OSError, ValueError):
+            break
+        if ppid <= 1 or ppid in seen:
+            break
+        seen.add(ppid)
+        cur = ppid
+    return seen
 
 def _is_zombie(pid: int) -> bool:
     try:
@@ -1621,80 +1518,69 @@ def _is_zombie(pid: int) -> bool:
         return True
     return False
 
-def _find_token_pids() -> list[int]:
-    if not token or not os.path.isdir("/proc"):
-        return []
-    needle = f"{RUNNER_TOKEN_ENV}={{token}}".encode("utf-8")
-    self_pid = os.getpid()
-    found = []
+protected = _ancestors()
+
+def _find_targets() -> tuple[list[int], set[int]]:
+    pids = []
+    pgids = set()
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
         pid = int(entry)
-        if pid == self_pid or _is_zombie(pid):
+        if pid in protected or _is_zombie(pid):
             continue
         try:
-            if target_uid is not None and os.stat(f"/proc/{{pid}}").st_uid != target_uid:
-                continue
             env_bytes = Path(f"/proc/{{pid}}/environ").read_bytes()
         except OSError:
             continue
         if needle in env_bytes.split(b"\\x00"):
-            found.append(pid)
-    return found
-
-def _pgid_alive() -> bool:
-    if pgid <= 1:
-        return False
-    try:
-        os.killpg(pgid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    if os.path.isdir("/proc"):
-        for entry in os.listdir("/proc"):
-            if not entry.isdigit():
-                continue
-            pid = int(entry)
+            pids.append(pid)
             try:
-                if os.getpgid(pid) == pgid and not _is_zombie(pid):
-                    return True
+                pgid = os.getpgid(pid)
+                if pgid > 1 and pgid != self_pgrp:
+                    pgids.add(pgid)
             except OSError:
-                continue
-        return False
-    return True
+                pass
+    return pids, pgids
 
-def _signal_all(sig: int) -> None:
-    if pgid > 1:
+def _signal_targets(pids: list[int], pgids: set[int], sig: int) -> None:
+    for pgid in pgids:
         try:
             os.killpg(pgid, sig)
         except ProcessLookupError:
             pass
-    for pid in _find_token_pids():
+    for pid in pids:
         try:
             os.kill(pid, sig)
         except ProcessLookupError:
             pass
 
-if pgid > 1 or token:
-    _signal_all(signal.SIGTERM)
+pids, pgids = _find_targets()
+if pids or pgids:
+    _signal_targets(pids, pgids, signal.SIGTERM)
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
-        if not _pgid_alive() and not _find_token_pids():
+        pids, pgids = _find_targets()
+        if not pids and not pgids:
             break
         time.sleep(0.1)
-    _signal_all(signal.SIGKILL)
-if verified_control:
-    shutil.rmtree(control_dir, ignore_errors=True)
+    pids, pgids = _find_targets()
+    if pids or pgids:
+        _signal_targets(pids, pgids, signal.SIGKILL)
 '''
+        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
         try:
-            await self.exec_as_root(environment, command=self._root_python_command(script))
+            await self.exec_as_agent(
+                environment,
+                command=f"python3 -I -c {shlex.quote(bootstrap)}",
+                env={RUNNER_KILL_TOKEN_ENV: kill_token},
+            )
         except Exception:
             pass
         finally:
-            if control_dir is None:
-                self._runner_control_dir = None
+            if token is None:
+                self._runner_token = None
 
     async def _verify_custom_runner_dispatches(self, environment) -> None:
         """Require at least one completed dispatch record and zero non-completed records."""
@@ -1739,7 +1625,6 @@ if completed < 1:
                 if self._treatment_agent in {"antigravity", "grok"}:
                     await self._preflight_retained_stream_validator(environment, self._treatment_agent)
                 return
-            agent_user = self._require_non_root_agent_user(environment)
             await self.exec_as_agent(
                 environment,
                 command=(
@@ -1756,6 +1641,8 @@ if completed < 1:
             finally:
                 if local_task:
                     Path(local_task).unlink(missing_ok=True)
+            runner_token = secrets.token_hex(16)
+            self._runner_token = runner_token
             runner_env = self.build_process_env(
                 {
                     **provider_env,
@@ -1763,18 +1650,15 @@ if completed < 1:
                     "AL_BENCHMARK_AGENT": self._treatment_agent,
                     "AL_BENCHMARK_MODEL": self._treatment_model,
                     "AL_BENCHMARK_REASONING_EFFORT": self._treatment_reasoning_effort,
+                    RUNNER_TOKEN_ENV: runner_token,
                 }
             )
             stdout_path = str(EnvironmentPaths.agent_dir / REMOTE_RUNNER_STDOUT)
             stderr_path = str(EnvironmentPaths.agent_dir / REMOTE_RUNNER_STDERR)
-            control_dir = f"{REMOTE_RUNNER_CONTROL_PREFIX}-{uuid.uuid4().hex}"
-            runner_token = uuid.uuid4().hex
-            self._runner_control_dir = control_dir
-            await self.exec_as_root(
+            await self.exec_as_agent(
                 environment,
-                command=self._custom_runner_command(
-                    stdout_path, stderr_path, agent_user, runner_env, control_dir, runner_token
-                ),
+                command=self._custom_runner_command(stdout_path, stderr_path),
+                env=runner_env,
             )
             await self._terminate_runner_process_group(environment)
             await self._verify_custom_runner_dispatches(environment)
