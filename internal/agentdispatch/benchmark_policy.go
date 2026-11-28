@@ -49,13 +49,18 @@ func loadBenchmarkPolicy(env []string) (benchmarkPolicy, error) {
 	for i := range targets {
 		target := targets[i]
 		target.Agent = strings.TrimSpace(target.Agent)
-		if meta, ok := lookupTarget(target.Agent); ok {
-			target.Agent = meta.Name
-		}
 		target.Model = strings.TrimSpace(target.Model)
 		target.Effort = strings.TrimSpace(target.Effort)
-		if target.Agent == "" || target.Model == "" || target.Effort == "" || seen[target] {
-			return benchmarkPolicy{}, exitError(ExitConfig, "benchmark dispatch target policy contains an incomplete or duplicate target")
+		if target.Agent == "" || target.Model == "" || target.Effort == "" {
+			return benchmarkPolicy{}, exitError(ExitConfig, "benchmark dispatch target policy contains an incomplete target")
+		}
+		meta, ok := lookupTarget(target.Agent)
+		if !ok {
+			return benchmarkPolicy{}, exitError(ExitConfig, fmt.Sprintf("benchmark dispatch target policy contains unknown agent %q", target.Agent))
+		}
+		target.Agent = meta.Name
+		if seen[target] {
+			return benchmarkPolicy{}, exitError(ExitConfig, "benchmark dispatch target policy contains a duplicate target")
 		}
 		seen[target] = true
 		targets[i] = target

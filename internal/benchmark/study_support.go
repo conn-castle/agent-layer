@@ -16,8 +16,9 @@ import (
 const maxStudySelectionBytes = 4 << 20
 
 // maxStudyRunnerBytes bounds the total size of a custom-runner directory so
-// its build-time Dockerfile materialization stays safely bounded.
-const maxStudyRunnerBytes = 4 << 20
+// even an incompressible 2 MiB runner archive fits within the Dockerfile chunk
+// ceiling in assets/pier_agent_layer.py.
+const maxStudyRunnerBytes = 2 << 20
 
 // benchmarkPlanTask is the immutable task allocation shared by the study
 // scheduler and readiness checks. It deliberately has no legacy-plan fields.

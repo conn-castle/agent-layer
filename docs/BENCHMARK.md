@@ -188,7 +188,7 @@ runner = "runner"
 Mode and input rules:
 
 - `runner` selects treatment mode `custom-runner`, requires `config`, allows optional `instructions`, and rejects `skills`, `skills_source`, `entry_prompt`, and `required_dispatch_roles`.
-- The directory must remain within the study directory, contain only regular files within the 4 MiB total size cap, include a non-empty `run` entry file, and may include an optional non-empty `setup` entry file alongside sibling lockfiles or helper files.
+- The directory must remain within the study directory, contain only regular files within the 2 MiB total size cap, include a non-empty `run` entry file, and may include an optional non-empty `setup` entry file alongside sibling lockfiles or helper files (executable bits on helper scripts are preserved).
 
 Build-time installation and pinning expectations:
 

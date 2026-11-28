@@ -381,7 +381,7 @@ func formatBenchmarkWorkflow(experiment bench.StudyExperimentProgress) string {
 			for _, target := range experiment.DispatchTargets {
 				parts = append(parts, fmt.Sprintf("agent=%s, model=%s, reasoning=%s", target.Agent, target.Model, target.ReasoningEffort))
 			}
-			return fmt.Sprintf("  workflow: custom runner; locked dispatch target: %s", strings.Join(parts, ", "))
+			return fmt.Sprintf("  workflow: custom runner; locked dispatch target: %s", strings.Join(parts, "; "))
 		}
 		return "  workflow: custom runner; dispatches locked to study target"
 	case !experiment.Skills:

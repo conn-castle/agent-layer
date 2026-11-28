@@ -32,6 +32,16 @@ func TestCustomRunnerStudyValidationAndBundleStaging(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(runnerDir, "helper.txt"), []byte("v1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(runnerDir, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	helperScript := filepath.Join(runnerDir, "bin", "drive.sh")
+	if err := os.WriteFile(helperScript, []byte("#!/bin/sh\necho hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(helperScript, 0o700); err != nil { // #nosec G302 -- executable helper script test fixture.
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(studyDir, "instructions"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -77,9 +87,13 @@ runner = "runner"
 	if bundle.Manifest.Mode != TreatmentCustomRunner || len(bundle.Manifest.RequiredRoles) != 0 {
 		t.Fatalf("unexpected bundle manifest: %+v", bundle.Manifest)
 	}
-	for _, rel := range []string{"runner/run", "runner/setup", "runner/helper.txt", "dispatch-targets.json", "adapter/al_dispatch_gate.py"} {
-		if _, err := os.Stat(filepath.Join(bundle.Root, rel)); err != nil {
+	for _, rel := range []string{"runner/run", "runner/setup", "runner/helper.txt", "runner/bin/drive.sh", "dispatch-targets.json", "adapter/al_dispatch_gate.py"} {
+		info, err := os.Stat(filepath.Join(bundle.Root, rel))
+		if err != nil {
 			t.Fatalf("bundle missing %s: %v", rel, err)
+		}
+		if rel == "runner/bin/drive.sh" && info.Mode()&0o111 == 0 {
+			t.Fatalf("staged helper lost execute bit: mode=%o", info.Mode())
 		}
 	}
 	stagedConfig, err := os.ReadFile(filepath.Join(bundle.Root, ".agent-layer", "config.toml"))
@@ -119,8 +133,20 @@ runner = "runner"
 	if _, err := prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: badPath}); err == nil || !strings.Contains(err.Error(), "non-empty regular file") {
 		t.Fatalf("empty run entry file error = %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(missingRunDir, "run"), []byte("#!/bin/sh\nexit 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(missingRunDir, ".env.local"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: badPath}); err == nil || !strings.Contains(err.Error(), "contains forbidden content") {
+		t.Fatalf("forbidden runner file error = %v", err)
+	}
 	if err := validateRunnerDirectory(runnerDir, 4); err == nil || !strings.Contains(err.Error(), "maximum total size") {
 		t.Fatalf("oversized runner error = %v", err)
+	}
+	if maxStudyRunnerBytes != 2<<20 {
+		t.Fatalf("maxStudyRunnerBytes = %d, want %d", maxStudyRunnerBytes, 2<<20)
 	}
 }
 
@@ -152,15 +178,53 @@ func TestCustomRunnerCostAccountingConformanceAndPreflight(t *testing.T) {
 	if claudeCost.coordinator.maximum != 0 || math.Abs(claudeCost.child.minimum-1.0) > 1e-9 || claudeCost.invocations != 2 {
 		t.Fatalf("Claude custom-runner cost = %+v", claudeCost)
 	}
-	rogueClaude := filepath.Join(claudeStage, "jobs", "task", "agent", "sessions", "projects", "-app", "rogue.jsonl")
-	if err := os.MkdirAll(filepath.Dir(rogueClaude), 0o700); err != nil {
+	// Genuine Claude sidechain subagent log tied to a dispatched parent session is allowed.
+	sidechainClaude := filepath.Join(claudeStage, "jobs", "task", "agent", "sessions", "projects", "-app", "agent-sub1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(sidechainClaude), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(sidechainClaude, []byte(`{"isSidechain":true,"sessionId":"sess-shared","type":"assistant"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := treatmentClaudeCostForMode(claudeStage, &bogusCoordinator, true); err != nil {
+		t.Fatalf("dispatched Claude sidechain log rejected: %v", err)
+	}
+	rogueClaude := filepath.Join(claudeStage, "jobs", "task", "agent", "sessions", "projects", "-app", "rogue.jsonl")
 	if err := os.WriteFile(rogueClaude, []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := treatmentClaudeCostForMode(claudeStage, &bogusCoordinator, true); err == nil || !strings.Contains(err.Error(), "unexpected non-dispatch session") {
 		t.Fatalf("rogue Claude session error = %v", err)
+	}
+
+	// 1b. Claude non-custom-runner: completed run A + caller-cancelled continuation run B sharing provider_session_id passes, while unbilled completed run fails.
+	claudeCancelStage := t.TempDir()
+	cancelDispatchDir := filepath.Join(claudeCancelStage, "jobs", "task", "agent", dispatchEvidenceDir)
+	if err := os.MkdirAll(cancelDispatchDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cancelDispatchDir, "run-a.json"), []byte(`{"id":"run-a","provider_session_id":"sess-1","state":"completed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cancelDispatchDir, "run-a.stdout"), []byte(`{"type":"result","session_id":"sess-1","total_cost_usd":0.25}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cancelDispatchDir, "run-b.json"), []byte(`{"id":"run-b","provider_session_id":"sess-1","state":"cancelled","terminal_reason":"cancelled by caller"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cancelDispatchDir, "run-b.stdout"), []byte(`{"type":"assistant"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	coordCost := 0.50
+	cancelCost, err := treatmentClaudeCostForMode(claudeCancelStage, &coordCost, false)
+	if err != nil || math.Abs(cancelCost.total.minimum-0.75) > 1e-9 || cancelCost.invocations != 2 {
+		t.Fatalf("Claude caller-cancelled continuation cost = %+v, err=%v", cancelCost, err)
+	}
+	if err := os.WriteFile(filepath.Join(cancelDispatchDir, "run-c.json"), []byte(`{"id":"run-c","provider_session_id":"sess-1","state":"completed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := treatmentClaudeCostForMode(claudeCancelStage, &coordCost, false); err == nil || !strings.Contains(err.Error(), "missing billing evidence") {
+		t.Fatalf("unbilled completed Claude run error = %v", err)
 	}
 
 	// 2. Codex custom-runner: attributes dispatched sessions to child and rejects undispatched sessions.

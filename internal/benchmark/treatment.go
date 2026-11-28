@@ -694,6 +694,10 @@ func rewriteTreatmentFile(restricted *os.Root, path string, entry fs.DirEntry, r
 }
 
 func copyRequiredFile(source, destination string) error {
+	info, err := os.Stat(source)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", source, err)
+	}
 	data, err := os.ReadFile(source) // #nosec G304 -- source is an explicit study input or verified evidence path.
 	if err != nil {
 		return fmt.Errorf("read %s: %w", source, err)
@@ -701,7 +705,11 @@ func copyRequiredFile(source, destination string) error {
 	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(destination, data, 0o600) // #nosec G703 -- destination is constructed from the controlled temporary bundle root.
+	mode := fs.FileMode(0o600)
+	if info.Mode()&0o111 != 0 {
+		mode = 0o700
+	}
+	return os.WriteFile(destination, data, mode) // #nosec G703 -- destination is constructed from the controlled temporary bundle root.
 }
 
 func copyRequiredTree(source, destination string) error {
@@ -761,6 +769,14 @@ func validateRunnerDirectory(root string, maxBytes int64) error {
 		}
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("contains non-regular file %s", path)
+		}
+		relative, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return relErr
+		}
+		clean := filepath.ToSlash(filepath.Join(studyInputRunner, relative))
+		if isForbiddenTreatmentPath(clean) {
+			return fmt.Errorf("contains forbidden content %s", filepath.ToSlash(relative))
 		}
 		fileInfo, infoErr := entry.Info()
 		if infoErr != nil {
@@ -969,6 +985,16 @@ func checksumForReleaseAsset(sums []byte, asset string) (string, error) {
 	return "", fmt.Errorf("released checksums do not contain %s", asset)
 }
 
+func isForbiddenTreatmentPath(clean string) bool {
+	return (strings.Contains(clean, ".env") && clean != agentLayerEnvPath) ||
+		strings.HasPrefix(clean, ".agent-layer/state/") ||
+		projectpaths.Contains(projectpaths.LegacyTmp, clean) ||
+		projectpaths.Contains(projectpaths.Cache, clean) ||
+		projectpaths.Contains(projectpaths.Working, clean) ||
+		projectpaths.Contains(projectpaths.Worktrees, clean) ||
+		projectpaths.Contains(projectpaths.Runs, clean)
+}
+
 func treatmentManifest(root, mode string, requiredRoles []string, dispatchConfig ...TreatmentDispatchConfig) (TreatmentManifest, error) {
 	if !validTreatmentMode(mode) {
 		return TreatmentManifest{}, fmt.Errorf("unsupported benchmark treatment mode %q", mode)
@@ -989,9 +1015,7 @@ func treatmentManifest(root, mode string, requiredRoles []string, dispatchConfig
 			return err
 		}
 		clean := filepath.ToSlash(relative)
-		if (strings.Contains(clean, ".env") && clean != agentLayerEnvPath) || strings.HasPrefix(clean, ".agent-layer/state/") || projectpaths.Contains(projectpaths.LegacyTmp, clean) ||
-			projectpaths.Contains(projectpaths.Cache, clean) || projectpaths.Contains(projectpaths.Working, clean) ||
-			projectpaths.Contains(projectpaths.Worktrees, clean) || projectpaths.Contains(projectpaths.Runs, clean) {
+		if isForbiddenTreatmentPath(clean) {
 			return fmt.Errorf("forbidden treatment content %s", clean)
 		}
 		data, err := os.ReadFile(path) // #nosec G122,G304 -- path is a regular file found below the controlled treatment bundle.

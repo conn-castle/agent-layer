@@ -49,12 +49,13 @@ REMOTE_GROK_MCP_PREFLIGHT = "/tmp/agent-layer-grok-mcp-preflight.json"
 REMOTE_DISPATCH_OPTIONS_PREFLIGHT = "/tmp/agent-layer-dispatch-options-preflight.json"
 REMOTE_RUNNER_DIR = "/opt/agent-layer-benchmark-runner"
 REMOTE_RUNNER_STATE_DIR = "/tmp/agent-layer-benchmark-run"
+REMOTE_RUNNER_CONTROL_DIR = "/tmp/agent-layer-benchmark-control"
 REMOTE_RUNNER_TASK_FILE = f"{REMOTE_RUNNER_STATE_DIR}/task.md"
-REMOTE_RUNNER_PGID_FILE = f"{REMOTE_RUNNER_STATE_DIR}/runner.pgid"
+REMOTE_RUNNER_PGID_FILE = f"{REMOTE_RUNNER_CONTROL_DIR}/runner.pgid"
 REMOTE_RUNNER_STDOUT = "custom-runner.stdout"
 REMOTE_RUNNER_STDERR = "custom-runner.stderr"
-RUNNER_INLINE_CHUNK_CHARS = 49152
-RUNNER_MAX_INSTALL_CHUNKS = 48
+RUNNER_INLINE_CHUNK_CHARS = 61440
+RUNNER_MAX_INSTALL_CHUNKS = 50
 # BEGIN GENERATED PATHS
 REMOTE_WORKING = f"{REMOTE_WORKSPACE}/.agent-layer/working"
 REMOTE_RUN_DIRS = f"{REMOTE_WORKSPACE}/.agent-layer/state/runs {REMOTE_WORKSPACE}/.agent-layer/tmp/runs"
@@ -632,18 +633,32 @@ class _AgentLayerTreatment:
         """Pack runner/ deterministically for root-owned Dockerfile materialization."""
         if self._runner_dir is None or not self._runner_dir.is_dir():
             raise RuntimeError("Agent Layer custom-runner directory is missing")
+        dirs: list[Path] = []
         files: list[Path] = []
         for path in self._runner_dir.rglob("*"):
             if path.is_symlink():
                 raise RuntimeError(f"Custom runner contains non-regular file: {path.relative_to(self._runner_dir)}")
-            if path.is_file():
+            if path.is_dir():
+                dirs.append(path)
+            elif path.is_file():
                 files.append(path)
-            elif not path.is_dir():
+            else:
                 raise RuntimeError(f"Custom runner contains non-regular file: {path.relative_to(self._runner_dir)}")
+        dirs.sort(key=lambda item: item.relative_to(self._runner_dir).as_posix())
         files.sort(key=lambda item: item.relative_to(self._runner_dir).as_posix())
         buffer = io.BytesIO()
         with gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as gz:
             with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as archive:
+                for path in dirs:
+                    info = tarfile.TarInfo(name=path.relative_to(self._runner_dir).as_posix())
+                    info.type = tarfile.DIRTYPE
+                    info.mtime = 0
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = "root"
+                    info.gname = "root"
+                    info.mode = 0o755
+                    archive.addfile(info)
                 for path in files:
                     rel = path.relative_to(self._runner_dir).as_posix()
                     data = path.read_bytes()
@@ -654,7 +669,8 @@ class _AgentLayerTreatment:
                     info.gid = 0
                     info.uname = "root"
                     info.gname = "root"
-                    info.mode = 0o755 if rel in {"run", "setup"} else 0o644
+                    is_exec = rel in {"run", "setup"} or bool(path.stat().st_mode & 0o111)
+                    info.mode = 0o755 if is_exec else 0o644
                     archive.addfile(info, io.BytesIO(data))
         encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
         has_setup = (self._runner_dir / "setup").is_file()
@@ -1086,16 +1102,29 @@ for s in json.load(open(p, encoding="utf-8")).get("servers", []):
     async def _collect_evidence(self, environment):
         evidence_dir = EnvironmentPaths.agent_dir / "agent-layer-dispatch"
         dispatch_sessions_dir = EnvironmentPaths.agent_dir / "sessions" / "agent-layer-dispatch"
+        cancel_script = f'''import json, subprocess
+from pathlib import Path
+
+terminal = {{"completed", "failed", "cancelled", "interrupted"}}
+for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
+    root = Path(runs_dir)
+    if not root.is_dir():
+        continue
+    for record_path in sorted(root.glob("*/dispatch.json")):
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if record.get("state") in terminal:
+            continue
+        target = record.get("id") or record.get("name") or record_path.parent.name
+        if target:
+            subprocess.run(["al", "dispatch", "cancel", str(target)], check=False, stdout=subprocess.DEVNULL)
+'''
+        encoded_cancel = base64.b64encode(cancel_script.encode("utf-8")).decode("ascii")
         await self.exec_as_agent(
             environment,
-            command=(
-                f"for runs in {REMOTE_RUN_DIRS}; do test -d \"$runs\" || continue; "
-                "find \"$runs\" -mindepth 2 -maxdepth 2 "
-                "-name dispatch.json -exec sh -c '"
-                "test \"$(jq -r .state \"$1\")\" != running || "
-                "al dispatch cancel \"$(jq -r .name \"$1\")\" >/dev/null"
-                "' sh {} \\;; done"
-            ),
+            command=f"printf '%s' '{encoded_cancel}' | base64 -d | python3",
         )
         if self._treatment_agent == "codex" and self._treatment_mode != "bare":
             # Pier has copied the shared session tree and removed its /tmp home
@@ -1375,39 +1404,87 @@ with open(path, "w", encoding="utf-8") as stream:
                 env=self.build_process_env(provider_env),
             )
 
-    def _custom_runner_command(self, stdout_path: str, stderr_path: str) -> str:
-        """Build the command that launches runner/run in its own process group with bounded truncation."""
-        wrapper = f'''import os, selectors, subprocess
+    def _custom_runner_command(self, stdout_path: str, stderr_path: str, agent_user: str | None = None) -> str:
+        """Build the root-supervised command that launches runner/run as the agent user."""
+        entry_cmd = f"{self._provider_shell_setup()}exec {shlex.quote(REMOTE_RUNNER_DIR + '/run')}"
+        wrapper = f'''import grp, os, pwd, selectors, subprocess, time
 from pathlib import Path
 
 cap = {STREAM_BYTE_CAP}
+control_dir = Path({REMOTE_RUNNER_CONTROL_DIR!r})
 pgid_path = Path({REMOTE_RUNNER_PGID_FILE!r})
 stdout_path = Path({stdout_path!r})
 stderr_path = Path({stderr_path!r})
+control_dir.mkdir(parents=True, exist_ok=True)
+os.chmod(control_dir, 0o700)
 stdout_path.parent.mkdir(parents=True, exist_ok=True)
 stderr_path.parent.mkdir(parents=True, exist_ok=True)
 
+drop_user = {agent_user!r}
+popen_kwargs = {{}}
+child_env = os.environ.copy()
+owner = None
+if drop_user and os.geteuid() == 0:
+    user_part, _, group_part = str(drop_user).partition(":")
+    if user_part.isdigit():
+        uid = int(user_part)
+        try:
+            pw = pwd.getpwuid(uid)
+        except KeyError:
+            pw = None
+    else:
+        pw = pwd.getpwnam(user_part)
+        uid = pw.pw_uid
+    if group_part:
+        gid = int(group_part) if group_part.isdigit() else grp.getgrnam(group_part).gr_gid
+    elif pw is not None:
+        gid = pw.pw_gid
+    else:
+        gid = uid
+    if uid != 0:
+        extra_groups = os.getgrouplist(pw.pw_name, gid) if pw is not None else [gid]
+        popen_kwargs = {{"user": uid, "group": gid, "extra_groups": extra_groups}}
+        owner = (uid, gid)
+        if pw is not None:
+            child_env["HOME"] = pw.pw_dir
+            child_env["USER"] = pw.pw_name
+            child_env["LOGNAME"] = pw.pw_name
+
 proc = subprocess.Popen(
-    [{REMOTE_RUNNER_DIR + "/run"!r}],
+    ["bash", "-c", {entry_cmd!r}],
     cwd={REMOTE_WORKSPACE!r},
     stdin=subprocess.DEVNULL,
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
+    env=child_env,
     start_new_session=True,
+    **popen_kwargs,
 )
-pgid_path.write_text(f"{{proc.pid}}\\n", encoding="utf-8")
+fd = os.open(pgid_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as handle:
+    handle.write(f"{{proc.pid}}\\n")
 
 sel = selectors.DefaultSelector()
 streams = {{
     proc.stdout: [open(stdout_path, "wb"), 0, False],
     proc.stderr: [open(stderr_path, "wb"), 0, False],
 }}
+if owner is not None:
+    os.chown(stdout_path, owner[0], owner[1])
+    os.chown(stderr_path, owner[0], owner[1])
 for pipe in streams:
     sel.register(pipe, selectors.EVENT_READ)
 marker = b"\\n[truncated: output exceeded byte limit]\\n"
+exit_deadline = None
 try:
     while sel.get_map():
-        for key, _ in sel.select():
+        now = time.monotonic()
+        if exit_deadline is None and proc.poll() is not None:
+            exit_deadline = now + 0.2
+        if exit_deadline is not None and now >= exit_deadline:
+            break
+        timeout = 0.1 if exit_deadline is None else max(0.0, exit_deadline - now)
+        for key, _ in sel.select(timeout=timeout):
             pipe = key.fileobj
             chunk = os.read(pipe.fileno(), 65536)
             if not chunk:
@@ -1428,28 +1505,52 @@ try:
                 state[2] = True
                 state[0].flush()
 finally:
-    for state in streams.values():
+    for pipe, state in streams.items():
+        try:
+            sel.unregister(pipe)
+        except Exception:
+            pass
+        try:
+            pipe.close()
+        except Exception:
+            pass
         state[0].close()
+    sel.close()
 raise SystemExit(proc.wait())
 '''
         encoded = base64.b64encode(wrapper.encode("utf-8")).decode("ascii")
-        return f"{self._provider_shell_setup()}printf '%s' '{encoded}' | base64 -d | python3"
+        return f"printf '%s' '{encoded}' | base64 -d | python3"
 
     async def _terminate_runner_process_group(self, environment) -> None:
-        """Terminate the runner process group before cancelling straggler dispatches."""
-        script = (
-            f"if test -f {REMOTE_RUNNER_PGID_FILE}; then "
-            f"pgid=$(tr -dc '0-9' < {REMOTE_RUNNER_PGID_FILE}); "
-            "if test -n \"$pgid\" && test \"$pgid\" -gt 1; then "
-            "kill -TERM -- \"-$pgid\" 2>/dev/null || true; "
-            "i=0; while test \"$i\" -lt 25 && kill -0 -- \"-$pgid\" 2>/dev/null; do "
-            "sleep 0.2; i=$((i + 1)); done; "
-            "kill -KILL -- \"-$pgid\" 2>/dev/null || true; "
-            "fi; fi; "
-            f"rm -rf {REMOTE_RUNNER_STATE_DIR}"
-        )
+        """Terminate the runner process group via root-owned PGID before cancelling dispatches."""
+        script = f'''import os, shutil, signal, time
+from pathlib import Path
+
+pgid_path = Path({REMOTE_RUNNER_PGID_FILE!r})
+try:
+    raw = pgid_path.read_text(encoding="utf-8").strip() if pgid_path.is_file() else ""
+    pgid = int(raw) if raw.isdigit() else 0
+except OSError:
+    pgid = 0
+if pgid > 1:
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            os.killpg(pgid, 0)
+            time.sleep(0.1)
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+shutil.rmtree({REMOTE_RUNNER_CONTROL_DIR!r}, ignore_errors=True)
+shutil.rmtree({REMOTE_RUNNER_STATE_DIR!r}, ignore_errors=True)
+'''
+        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
         try:
-            await self.exec_as_agent(environment, command=script)
+            await self.exec_as_root(
+                environment,
+                command=f"printf '%s' '{encoded}' | base64 -d | python3",
+            )
         except Exception:
             pass
 
@@ -1493,6 +1594,8 @@ if completed < 1:
             provider_env = await self._stage_provider_credentials(environment)
             if self._preflight_only:
                 await self._preflight_provider_models(environment, provider_env)
+                if self._treatment_agent in {"antigravity", "grok"}:
+                    await self._preflight_retained_stream_validator(environment, self._treatment_agent)
                 return
             await self.exec_as_agent(
                 environment,
@@ -1518,11 +1621,14 @@ if completed < 1:
             )
             stdout_path = str(EnvironmentPaths.agent_dir / REMOTE_RUNNER_STDOUT)
             stderr_path = str(EnvironmentPaths.agent_dir / REMOTE_RUNNER_STDERR)
-            await self.exec_as_agent(
+            await self.exec_as_root(
                 environment,
-                command=self._custom_runner_command(stdout_path, stderr_path),
+                command=self._custom_runner_command(
+                    stdout_path, stderr_path, getattr(environment, "default_user", None)
+                ),
                 env=runner_env,
             )
+            await self._terminate_runner_process_group(environment)
             await self._verify_custom_runner_dispatches(environment)
             self._provider_completed = True
         finally:

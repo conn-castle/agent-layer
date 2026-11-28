@@ -518,10 +518,10 @@ func TestCustomRunnerAdapterAndSimplifiedDispatchGateContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := `
-import asyncio, importlib.util, json, os, subprocess, sys, tempfile
+import asyncio, base64, gzip, importlib.util, io, json, os, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 
-# 1. Simplified al_dispatch_gate exports AL_BENCHMARK_DISPATCH_TARGETS and preserves all args.
+# 1. Simplified al_dispatch_gate exports policy, bypasses version dispatch, and preserves all args.
 adapter_path, gate_path = sys.argv[1], sys.argv[2]
 gate_spec = importlib.util.spec_from_file_location("al_dispatch_gate", gate_path)
 gate_mod = importlib.util.module_from_spec(gate_spec)
@@ -530,28 +530,37 @@ with tempfile.TemporaryDirectory() as td:
     constraints = Path(td) / "constraints.json"
     constraints.write_text(json.dumps({"targets": [{"agent": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "low"}]}))
     gate_mod.CONSTRAINTS = constraints
+    os.environ["AL_DEV_SOURCE_ROOT"] = "/should/be/cleared"
     captured = {}
     def fake_execv(path, argv):
         captured["path"] = path
         captured["argv"] = argv
         captured["env"] = os.environ.get("AL_BENCHMARK_DISPATCH_TARGETS")
+        captured["bypass"] = os.environ.get("AL_DEV_BYPASS_VERSION_DISPATCH")
+        captured["src_root"] = os.environ.get("AL_DEV_SOURCE_ROOT")
     gate_mod.os.execv = fake_execv
     sys.argv = ["al", "-q", "dispatch", "start", "--model", "locked", "--model", "other"]
     gate_mod.main()
     assert captured["path"] == gate_mod.REAL_AL
     assert captured["argv"] == [gate_mod.REAL_AL, "-q", "dispatch", "start", "--model", "locked", "--model", "other"]
     assert json.loads(captured["env"]) == [{"agent": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "low"}]
+    assert captured["bypass"] == "1" and captured["src_root"] is None
 
-# 2. pier_agent_layer custom-runner install_spec chunking, setup without secrets, and run lifecycle.
+# 2. pier_agent_layer custom-runner install_spec (2 MiB incompressible + exec helper + empty dir + no secrets).
 spec = importlib.util.spec_from_file_location("pier_agent_layer", adapter_path)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 with tempfile.TemporaryDirectory() as td:
     bundle = Path(td) / "bundle"
-    (bundle / "runner").mkdir(parents=True)
+    (bundle / "runner" / "bin").mkdir(parents=True)
+    (bundle / "runner" / "empty-dir").mkdir(parents=True)
     (bundle / "runner" / "run").write_text("#!/bin/sh\necho ok\n")
     (bundle / "runner" / "setup").write_text("#!/bin/sh\necho setup\n")
-    (bundle / "runner" / "blob.bin").write_bytes(os.urandom(55000))
+    helper = bundle / "runner" / "bin" / "drive.sh"
+    helper.write_text("#!/bin/sh\necho helper\n")
+    os.chmod(helper, 0o755)
+    (bundle / "runner" / "note.txt").write_text("plain\n")
+    (bundle / "runner" / "blob.bin").write_bytes(os.urandom((2 << 20) - 2048))
     (bundle / "dispatch-targets.json").write_text(json.dumps({
         "schema": "agent-layer-benchmark-dispatch-v2",
         "plan_reviewers": [{"agent": "grok", "model": "grok-4.5", "reasoning_effort": "low"}],
@@ -568,38 +577,99 @@ with tempfile.TemporaryDirectory() as td:
         credential_names="CUSTOM_SECRET", grok_credentials_path=str(cred),
     )
     install = agent.install_spec()
-    # Base step + chunked part files (no append copy-up) + unpack + root setup step; no secrets in steps.
-    assert len(install.steps) >= 5, len(install.steps)
+    assert len(install.steps) <= mod.RUNNER_MAX_INSTALL_CHUNKS + 3, len(install.steps)
     assert install.steps[-1].user == "root" and "/opt/agent-layer-benchmark-runner/setup" in install.steps[-1].run
     for step in install.steps:
         assert "must-not-enter-dockerfile" not in step.run and step.env is None
-        assert len(step.run) < 60000 and ">>" not in step.run
+        assert len(step.run) < 65536 and ">>" not in step.run
+    encoded, has_setup = agent._build_custom_runner_archive_b64()
+    assert has_setup
+    with tarfile.open(fileobj=gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(encoded))), mode="r:") as archive:
+        members = {m.name: m for m in archive.getmembers()}
+        assert members["empty-dir"].isdir()
+        assert members["bin/drive.sh"].mode == 0o755
+        assert members["note.txt"].mode == 0o644
 
-    # Execute real _custom_runner_command (PGID + truncation without fatal exit) & _verify_custom_runner_dispatches.
+    # 3. Real _custom_runner_command + _terminate_runner_process_group via /bin/sh:
+    # child spawns background sleep holding stdout/stderr open and exits 0; command must return promptly,
+    # store PGID in 0700/0600 control dir, and teardown must kill the background sleep cleanly.
     exec_root = Path(td) / "exec"
     exec_root.mkdir()
-    (exec_root / "run").write_text("#!/bin/sh\npython3 -c 'print(\"x\" * 500)'\n")
+    bg_pid_file = exec_root / "bg.pid"
+    (exec_root / "run").write_text(
+        f"#!/bin/sh\nsleep 30 &\necho $! > {bg_pid_file}\npython3 -c 'print(\"x\" * 500)'\nexit 0\n"
+    )
     os.chmod(exec_root / "run", 0o755)
+    control_dir = exec_root / "control"
+    state_dir = exec_root / "state"
+    state_dir.mkdir()
     mod.REMOTE_RUNNER_DIR = str(exec_root)
     mod.REMOTE_WORKSPACE = str(exec_root)
-    mod.REMOTE_RUNNER_PGID_FILE = str(exec_root / "runner.pgid")
+    mod.REMOTE_RUNNER_CONTROL_DIR = str(control_dir)
+    mod.REMOTE_RUNNER_STATE_DIR = str(state_dir)
+    mod.REMOTE_RUNNER_PGID_FILE = str(control_dir / "runner.pgid")
     mod.STREAM_BYTE_CAP = 64
     out_file, err_file = exec_root / "runner.stdout", exec_root / "runner.stderr"
-    res = subprocess.run(agent._custom_runner_command(str(out_file), str(err_file)), shell=True, text=True, capture_output=True)
-    assert res.returncode == 0, res.stderr
-    assert "[truncated: output exceeded byte limit]" in out_file.read_text() and int((exec_root / "runner.pgid").read_text().strip()) > 1
-
-    runs_dir = exec_root / "runs"
-    mod.REMOTE_RUN_DIRS = str(runs_dir)
+    started = time.monotonic()
+    res = subprocess.run(agent._custom_runner_command(str(out_file), str(err_file)), shell=True, text=True, capture_output=True, timeout=5)
+    elapsed = time.monotonic() - started
+    assert res.returncode == 0 and elapsed < 3.0, (res.returncode, elapsed, res.stderr)
+    assert "[truncated: output exceeded byte limit]" in out_file.read_text()
+    assert (control_dir.stat().st_mode & 0o777) == 0o700
+    assert ((control_dir / "runner.pgid").stat().st_mode & 0o777) == 0o600
+    bg_pid = int(bg_pid_file.read_text().strip())
+    os.kill(bg_pid, 0)  # background helper is still alive before teardown
     async def run_shell(environment, command, **kwargs):
-        completed = subprocess.run(command, shell=True, text=True, capture_output=True)
+        completed = subprocess.run(command, shell=True, executable="/bin/sh", text=True, capture_output=True)
         if completed.returncode != 0:
             raise RuntimeError(completed.stderr.strip() or completed.stdout.strip())
+    agent.exec_as_root = run_shell
     agent.exec_as_agent = run_shell
+    asyncio.run(agent._terminate_runner_process_group(object()))
+    alive = True
+    try:
+        os.kill(bg_pid, 0)
+    except ProcessLookupError:
+        alive = False
+    assert not alive, f"background helper {bg_pid} survived teardown"
+    assert not control_dir.exists() and not state_dir.exists()
+
+    # 4. Real _collect_evidence cancels non-terminal dispatches (starting, pending, running) and skips completed.
+    runs_dir = exec_root / "runs"
+    mod.REMOTE_RUN_DIRS = str(runs_dir)
+    fake_bin = exec_root / "fakebin"
+    fake_bin.mkdir()
+    cancelled_log = exec_root / "cancelled.txt"
+    fake_al = fake_bin / "al"
+    fake_al.write_text(f"#!/bin/sh\nif [ \"$1\" = dispatch ] && [ \"$2\" = cancel ]; then echo \"$3\" >> {cancelled_log}; fi\n")
+    os.chmod(fake_al, 0o755)
+    for rid, state in (("r-start", "starting"), ("r-pend", "pending"), ("r-run", "running"), ("r-done", "completed")):
+        (runs_dir / rid).mkdir(parents=True, exist_ok=True)
+        (runs_dir / rid / "dispatch.json").write_text(json.dumps({"id": rid, "state": state}))
+    orig_path = os.environ.get("PATH", "")
+    os.environ["PATH"] = f"{fake_bin}:{orig_path}"
+    try:
+        cancel_calls = []
+        async def only_cancel_exec(environment, command, **kwargs):
+            if not cancel_calls:
+                cancel_calls.append(command)
+                await run_shell(environment, command, **kwargs)
+        agent.exec_as_agent = only_cancel_exec
+        agent._workspace_submission = lambda env, op: asyncio.sleep(0)
+        asyncio.run(agent._collect_evidence(object()))
+    finally:
+        os.environ["PATH"] = orig_path
+    cancelled = set(cancelled_log.read_text().splitlines())
+    assert cancelled == {"r-start", "r-pend", "r-run"}, cancelled
+
+    # 5. _verify_custom_runner_dispatches postcondition.
+    agent.exec_as_agent = run_shell
+    verify_dir = exec_root / "verify-runs"
+    mod.REMOTE_RUN_DIRS = str(verify_dir)
     for state, expect_ok in ((None, False), ("running", False), ("completed", True)):
         if state is not None:
-            (runs_dir / "r1").mkdir(parents=True, exist_ok=True)
-            (runs_dir / "r1" / "dispatch.json").write_text(json.dumps({"id": "r1", "state": state}))
+            (verify_dir / "r1").mkdir(parents=True, exist_ok=True)
+            (verify_dir / "r1" / "dispatch.json").write_text(json.dumps({"id": "r1", "state": state}))
         ok = True
         try:
             asyncio.run(agent._verify_custom_runner_dispatches(object()))
@@ -607,9 +677,10 @@ with tempfile.TemporaryDirectory() as td:
             ok = False
         assert ok == expect_ok, (state, ok)
 
-    # Preflight executes model discovery without running runner/run.
+    # 6. Lifecycle & preflight (including retained stream validator for Grok).
     events = []
     class FakeEnv:
+        default_user = "dev"
         async def upload_file(self, src, dst):
             events.append(("upload", dst))
     async def run_case(preflight, fail_postcond=False):
@@ -619,15 +690,18 @@ with tempfile.TemporaryDirectory() as td:
         async def fake_prepare(instr, env):
             events.append(("prepare", instr))
             return instr
-        async def fake_exec(environment, command, **kwargs):
-            if "AL_BENCHMARK_TASK_FILE" in (kwargs.get("env") or {}):
-                events.append(("run_runner", kwargs["env"]["AL_BENCHMARK_AGENT"], kwargs["env"]["AL_BENCHMARK_MODEL"], kwargs["env"]["AL_BENCHMARK_REASONING_EFFORT"]))
-            elif "models >" in command:
+        async def fake_exec_agent(environment, command, **kwargs):
+            if "models >" in command:
                 events.append(("model_discovery",))
-            elif "kill -TERM" in command:
-                events.append(("kill_pgid",))
             elif "rm -f" in command and "auth.json" in command:
                 events.append(("cleanup_cred",))
+        async def fake_exec_root(environment, command, **kwargs):
+            if "AL_BENCHMARK_TASK_FILE" in (kwargs.get("env") or {}):
+                events.append(("run_runner", kwargs["env"]["AL_BENCHMARK_AGENT"], kwargs["env"]["AL_BENCHMARK_MODEL"], kwargs["env"]["AL_BENCHMARK_REASONING_EFFORT"]))
+            elif "base64 -d | python3" in command:
+                events.append(("kill_pgid",))
+        async def fake_stream_preflight(environment, provider):
+            events.append(("stream_preflight", provider))
         async def fake_verify(env):
             events.append(("verify_dispatches",))
             if fail_postcond:
@@ -635,7 +709,9 @@ with tempfile.TemporaryDirectory() as td:
         async def fake_finish(env):
             events.append(("finish_run", agent._provider_completed))
         agent._prepare = fake_prepare
-        agent.exec_as_agent = fake_exec
+        agent.exec_as_agent = fake_exec_agent
+        agent.exec_as_root = fake_exec_root
+        agent._preflight_retained_stream_validator = fake_stream_preflight
         agent._verify_custom_runner_dispatches = fake_verify
         agent._finish_run = fake_finish
         try:
@@ -643,12 +719,12 @@ with tempfile.TemporaryDirectory() as td:
         except RuntimeError:
             pass
     asyncio.run(run_case(True))
-    assert ("model_discovery",) in events and not any(e[0] == "run_runner" for e in events), events
+    assert ("model_discovery",) in events and ("stream_preflight", "grok") in events and not any(e[0] == "run_runner" for e in events), events
     asyncio.run(run_case(False, fail_postcond=True))
     assert ("finish_run", False) in events and events.index(("kill_pgid",)) < events.index(("finish_run", False)), events
     asyncio.run(run_case(False, fail_postcond=False))
     assert ("run_runner", "grok", "grok-4.5", "low") in events and ("finish_run", True) in events, events
-    assert events.index(("kill_pgid",)) < events.index(("cleanup_cred",)) < events.index(("finish_run", True)), events
+    assert events.index(("run_runner", "grok", "grok-4.5", "low")) < events.index(("kill_pgid",)) < events.index(("verify_dispatches",)) < events.index(("cleanup_cred",)) < events.index(("finish_run", True)), events
 `
 	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, adapterPath, gatePath) // #nosec G204 -- pinned Pier tests checked-in adapter & gate.
 	if output, err := command.CombinedOutput(); err != nil {

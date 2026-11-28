@@ -750,11 +750,11 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 	if err != nil {
 		return treatmentCost{}, err
 	}
-	runToSession, err := dispatchRunToSessionMap(stage)
+	runs, err := dispatchRunRecords(stage)
 	if err != nil {
 		return treatmentCost{}, err
 	}
-	if customRunner && len(runToSession) == 0 {
+	if customRunner && len(runs) == 0 {
 		return treatmentCost{}, fmt.Errorf("claude custom-runner treatment has no completed dispatch sessions")
 	}
 	paths, err := stageJobFiles(stage, false, func(path string, _ fs.DirEntry) bool {
@@ -767,16 +767,19 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 	seenSessions := make(map[string]bool, len(dispatchSessions))
 	for _, path := range paths {
 		runID := strings.TrimSuffix(filepath.Base(path), stdoutArtifactExtension)
+		runInfo, knownRun := runs[runID]
 		sessionID, cost, parseErr := parseClaudeSessionCost(path)
 		if parseErr != nil {
+			if knownRun && dispatchRunIsCallerCancelled(runInfo) {
+				continue
+			}
 			return treatmentCost{}, parseErr
 		}
-		expectedSessionID, knownRun := runToSession[runID]
 		if !knownRun || len(dispatchSessions[sessionID]) == 0 {
 			return treatmentCost{}, fmt.Errorf("claude dispatch billing session %q has no matching dispatch record", sessionID)
 		}
-		if expectedSessionID != sessionID {
-			return treatmentCost{}, fmt.Errorf("claude dispatch billing run %q belongs to session %q, but dispatch record expects %q", runID, sessionID, expectedSessionID)
+		if runInfo.sessionID != sessionID {
+			return treatmentCost{}, fmt.Errorf("claude dispatch billing run %q belongs to session %q, but dispatch record expects %q", runID, sessionID, runInfo.sessionID)
 		}
 		if seenRuns[runID] {
 			return treatmentCost{}, fmt.Errorf("claude dispatch billing run %q is duplicated", runID)
@@ -786,25 +789,34 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 		result.child.add(costRange{minimum: cost, maximum: cost})
 		result.invocations++
 	}
-	if len(seenSessions) != len(dispatchSessions) {
-		return treatmentCost{}, fmt.Errorf(
-			"claude treatment has billing evidence for %d of %d dispatch sessions",
-			len(seenSessions),
-			len(dispatchSessions),
-		)
+	requiredSessions := 0
+	for sessionID, records := range dispatchSessions {
+		if dispatchRecordsProveCallerCancellation(records) {
+			continue
+		}
+		requiredSessions++
+		if !seenSessions[sessionID] {
+			return treatmentCost{}, fmt.Errorf(
+				"claude treatment has billing evidence for %d of %d dispatch sessions",
+				len(seenSessions),
+				requiredSessions,
+			)
+		}
 	}
-	if len(seenRuns) != len(runToSession) {
-		return treatmentCost{}, fmt.Errorf(
-			"claude treatment has billing evidence for %d of %d dispatch runs",
-			len(seenRuns),
-			len(runToSession),
-		)
+	for runID, info := range runs {
+		if seenRuns[runID] || dispatchRunIsCallerCancelled(info) {
+			continue
+		}
+		if !customRunner && info.state != "" && info.state != dispatchRunStateCompleted && seenSessions[info.sessionID] {
+			continue
+		}
+		return treatmentCost{}, fmt.Errorf("claude treatment is missing billing evidence for dispatch run %q", runID)
 	}
 	if customRunner && result.invocations == 0 {
 		return treatmentCost{}, fmt.Errorf("claude custom-runner treatment has no billed child invocations")
 	}
 	if customRunner {
-		unexpected, err := stageJobFiles(stage, false, func(path string, entry fs.DirEntry) bool {
+		candidates, err := stageJobFiles(stage, false, func(path string, entry fs.DirEntry) bool {
 			if !entry.Type().IsRegular() {
 				return false
 			}
@@ -820,8 +832,17 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 		if err != nil {
 			return treatmentCost{}, fmt.Errorf("inspect Claude custom-runner session evidence: %w", err)
 		}
-		if len(unexpected) > 0 {
-			return treatmentCost{}, fmt.Errorf("claude custom-runner treatment has unexpected non-dispatch session evidence %s", filepath.Base(unexpected[0]))
+		for _, path := range candidates {
+			if filepath.Ext(path) == jsonlArtifactExtension {
+				sidechain, checkErr := isClaudeDispatchedSidechainFile(path, dispatchSessions)
+				if checkErr != nil {
+					return treatmentCost{}, fmt.Errorf("inspect Claude custom-runner session %s: %w", filepath.Base(path), checkErr)
+				}
+				if sidechain {
+					continue
+				}
+			}
+			return treatmentCost{}, fmt.Errorf("claude custom-runner treatment has unexpected non-dispatch session evidence %s", filepath.Base(path))
 		}
 	}
 	result.total = result.coordinator
@@ -1385,8 +1406,18 @@ func dispatchProviderSessions(stage string) (map[string][]dispatchProviderSessio
 	return sessions, err
 }
 
-func dispatchRunToSessionMap(stage string) (map[string]string, error) {
-	mapping := make(map[string]string)
+type dispatchRunRecord struct {
+	sessionID      string
+	state          string
+	terminalReason string
+}
+
+func dispatchRunIsCallerCancelled(record dispatchRunRecord) bool {
+	return record.state == "cancelled" && record.terminalReason == "cancelled by caller"
+}
+
+func dispatchRunRecords(stage string) (map[string]dispatchRunRecord, error) {
+	records := make(map[string]dispatchRunRecord)
 	err := walkStageJobFiles(stage, false, func(path string, entry fs.DirEntry) error {
 		if !isDispatchRecord(path, entry) {
 			return nil
@@ -1398,6 +1429,8 @@ func dispatchRunToSessionMap(stage string) (map[string]string, error) {
 		var record struct {
 			ID                string `json:"id"`
 			ProviderSessionID string `json:"provider_session_id"`
+			State             string `json:"state"`
+			TerminalReason    string `json:"terminal_reason"`
 		}
 		if err := json.Unmarshal(data, &record); err != nil {
 			return err
@@ -1409,10 +1442,69 @@ func dispatchRunToSessionMap(stage string) (map[string]string, error) {
 		if runID == "" {
 			runID = strings.TrimSuffix(entry.Name(), ".json")
 		}
-		mapping[runID] = record.ProviderSessionID
+		records[runID] = dispatchRunRecord{
+			sessionID:      record.ProviderSessionID,
+			state:          record.State,
+			terminalReason: record.TerminalReason,
+		}
 		return nil
 	})
-	return mapping, err
+	return records, err
+}
+
+func dispatchRunToSessionMap(stage string) (map[string]string, error) {
+	records, err := dispatchRunRecords(stage)
+	if err != nil {
+		return nil, err
+	}
+	mapping := make(map[string]string, len(records))
+	for runID, record := range records {
+		mapping[runID] = record.sessionID
+	}
+	return mapping, nil
+}
+
+// isClaudeDispatchedSidechainFile reports whether a top-level Claude project
+// transcript whose filename stem is not a dispatched session ID is a genuine
+// sidechain subagent log whose events belong exclusively to a dispatched parent
+// session.
+func isClaudeDispatchedSidechainFile(path string, dispatchSessions map[string][]dispatchProviderSession) (bool, error) {
+	file, err := os.Open(path) // #nosec G304 -- path was discovered below the restricted attempt stage.
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	matchedParent := false
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var event struct {
+			SessionID   string `json:"sessionId"`
+			IsSidechain *bool  `json:"isSidechain"`
+		}
+		if err := json.Unmarshal(line, &event); err != nil {
+			return false, nil
+		}
+		if event.IsSidechain != nil && !*event.IsSidechain {
+			return false, nil
+		}
+		if event.SessionID != "" {
+			if len(dispatchSessions[event.SessionID]) == 0 {
+				return false, nil
+			}
+			if event.IsSidechain != nil && *event.IsSidechain {
+				matchedParent = true
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return false, err
+	}
+	return matchedParent, nil
 }
 
 func isDispatchPreflightEvidence(name string) bool {

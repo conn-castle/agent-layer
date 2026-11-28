@@ -617,7 +617,7 @@ func TestMCPBenchmarkPolicyLocksTheExecutionTarget(t *testing.T) {
 // and constrains both direct and reservation-backed Start calls (including normalized
 // agent names and default injection).
 func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
-	for _, raw := range []string{"", "not-json", "[]", `[{"agent":"codex","model":"m"}]`} {
+	for _, raw := range []string{"", "not-json", "[]", `[{"agent":"codex","model":"m"}]`, `[{"agent":"unknown-agent","model":"m","reasoning_effort":"low"}]`} {
 		if _, err := loadBenchmarkPolicy([]string{benchmarkPolicyTargetsEnv + "=" + raw}); err == nil {
 			t.Fatalf("expected error for malformed policy %q", raw)
 		} else {
@@ -681,6 +681,16 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 		}()
 		return launchedWorker{gate: w, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
 	}
+	// Disallowed target under benchmark policy fails immediately before opening PromptFile.
+	err = Start(StartOptions{
+		Root: root, WorkDir: root, Agent: "claude", PromptFile: filepath.Join(root, "does-not-exist.txt"),
+		Env: singleTargetEnv, LookPath: alwaysFound,
+	})
+	requireDispatchExitCode(t, err, ExitUsage)
+	if !strings.Contains(err.Error(), "benchmark dispatch constraint") {
+		t.Fatalf("disallowed target with missing prompt file returned %v, want benchmark dispatch constraint", err)
+	}
+
 	// Off-target model on a reservation is rejected before launching.
 	err = Start(StartOptions{
 		Root: root, WorkDir: root, Agent: "CODEX", Model: "other", Prompt: "hi",
