@@ -905,11 +905,12 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 }
 
 func validPierImageReference(ref, project string) bool {
+	normalized := strings.TrimPrefix(ref, "docker.io/library/")
 	for _, suffix := range []string{"-main:latest", "-pier-egress-proxy:latest"} {
-		if ref == project+suffix {
+		if normalized == project+suffix {
 			return true
 		}
-		if rest, ok := strings.CutPrefix(ref, project+"__verifier__"); ok {
+		if rest, ok := strings.CutPrefix(normalized, project+"__verifier__"); ok {
 			if mid, ok := strings.CutSuffix(rest, suffix); ok && dockerImageSuffixPattern.MatchString(mid) {
 				return true
 			}

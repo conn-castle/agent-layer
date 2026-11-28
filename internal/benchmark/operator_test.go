@@ -188,7 +188,7 @@ func TestStudyTreatmentPreflightReclaimsImagesEvenOnFailure(t *testing.T) {
 	err := runner.runTask(context.Background(), "task", []studyRuntimePreflight{
 		{experiment: "first", request: ExecutionRequest{EvidenceDir: evidenceDir, Arm: "first"}},
 		{experiment: "second", request: ExecutionRequest{EvidenceDir: evidenceDir, Arm: "second"}},
-	}, nil, false)
+	}, nil)
 	if !errors.Is(err, preflightFailure) {
 		t.Fatalf("preflight failure = %v", err)
 	}
@@ -199,7 +199,7 @@ func TestStudyTreatmentPreflightReclaimsImagesEvenOnFailure(t *testing.T) {
 	err = runner.runTask(context.Background(), "task", []studyRuntimePreflight{
 		{experiment: "first", request: ExecutionRequest{EvidenceDir: evidenceDir, Arm: "first"}},
 		{experiment: "second", request: ExecutionRequest{EvidenceDir: evidenceDir, Arm: "second"}},
-	}, nil, false)
+	}, nil)
 	if !errors.Is(err, preflightFailure) {
 		t.Fatalf("retry preflight failure = %v", err)
 	}
@@ -237,7 +237,7 @@ func TestStudyTreatmentPreflightDoesNotPersistReceiptWhenCleanupFails(t *testing
 	request := ExecutionRequest{EvidenceDir: evidenceDir, Arm: "arm", Task: "task"}
 	work := []studyRuntimePreflight{{experiment: "arm", request: request}}
 	runner := &runtimePreflightRunner{reclaimTaskImages: true, checkout: "checkout", required: 1, hostArchitecture: "amd64"}
-	err := runner.runTask(context.Background(), "task", work, nil, false)
+	err := runner.runTask(context.Background(), "task", work, nil)
 	if !errors.Is(err, cleanupFailure) {
 		t.Fatalf("cleanup failure = %v", err)
 	}
@@ -252,7 +252,7 @@ func TestStudyTreatmentPreflightDoesNotPersistReceiptWhenCleanupFails(t *testing
 		t.Fatalf("cleanup failure persisted receipts: %#v", entries)
 	}
 	runner.completed = 0
-	if err := runner.runTask(context.Background(), "task", work, nil, false); err != nil {
+	if err := runner.runTask(context.Background(), "task", work, nil); err != nil {
 		t.Fatal(err)
 	}
 	if preflightCalls != 2 || cleanupCalls != 2 {
@@ -308,8 +308,10 @@ func TestStudyTreatmentPreflightReclaimsImageAfterCancellation(t *testing.T) {
 		reclaimStudyTaskImages = originalCleanup
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	preflightTreatmentRuntime = func(ctx context.Context, _ ExecutionRequest) error { return ctx.Err() }
+	preflightTreatmentRuntime = func(ctx context.Context, _ ExecutionRequest) error {
+		cancel()
+		return ctx.Err()
+	}
 	loadStudyTaskReadiness = func(string, string) (loadedTaskReadiness, error) {
 		return loadedTaskReadiness{pinnedImage: "task-image"}, nil
 	}
@@ -322,12 +324,16 @@ func TestStudyTreatmentPreflightReclaimsImageAfterCancellation(t *testing.T) {
 		return nil
 	}
 	runner := &runtimePreflightRunner{reclaimTaskImages: true, checkout: "checkout", required: 1, hostArchitecture: "amd64"}
-	err := runner.runTask(ctx, "task", []studyRuntimePreflight{{experiment: "arm", request: ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "arm"}}}, nil, false)
+	err := runner.runTask(ctx, "task", []studyRuntimePreflight{{experiment: "arm", request: ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "arm"}}}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("preflight cancellation = %v", err)
 	}
 	if !cleaned {
 		t.Fatal("task image was not reclaimed after cancellation")
+	}
+	cleaned = false
+	if err := runner.runTask(ctx, "task", []studyRuntimePreflight{{experiment: "arm", request: ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "arm"}}}, nil); !errors.Is(err, context.Canceled) || cleaned {
+		t.Fatalf("pre-canceled task ran cleanup: err=%v cleaned=%t", err, cleaned)
 	}
 }
 
@@ -606,11 +612,12 @@ func TestStudyRuntimePreflightsKeyReceiptsByDockerHostArchitecture(t *testing.T)
 }
 
 func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
-	origArch, origPreflight, origLoad, origCleanup := dockerHostArchitecture, preflightTreatmentRuntime, loadStudyTaskReadiness, reclaimStudyTaskImages
+	origArch, origPreflight, origLoad, origCleanup, origDisk := dockerHostArchitecture, preflightTreatmentRuntime, loadStudyTaskReadiness, reclaimStudyTaskImages, readinessDiskCapacity
 	t.Cleanup(func() {
-		dockerHostArchitecture, preflightTreatmentRuntime, loadStudyTaskReadiness, reclaimStudyTaskImages = origArch, origPreflight, origLoad, origCleanup
+		dockerHostArchitecture, preflightTreatmentRuntime, loadStudyTaskReadiness, reclaimStudyTaskImages, readinessDiskCapacity = origArch, origPreflight, origLoad, origCleanup, origDisk
 	})
 	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
+	readinessDiskCapacity = func(context.Context) (int64, error) { return 16 << 30, nil }
 
 	tasks := []benchmarkPlanTask{{ID: "t1"}, {ID: "t2"}, {ID: "t3"}}
 	mkWork := func(dir string) [][]studyRuntimePreflight {
@@ -620,11 +627,17 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 			{{experiment: "arm", request: ExecutionRequest{EvidenceDir: dir, Arm: "arm", Task: "t3"}}},
 		}
 	}
+	// t1 and t2 share canonical repo@sha256:aaa under different tags and run
+	// serially in one group while t3 runs concurrently in a second group.
 	loadStudyTaskReadiness = func(_ string, task string) (loadedTaskReadiness, error) {
-		if task == "t3" {
+		switch task {
+		case "t1":
+			return loadedTaskReadiness{pinnedImage: "repo:v1@sha256:aaa", agentImage: "ov1", overlay: []byte("FROM x")}, nil
+		case "t2":
+			return loadedTaskReadiness{pinnedImage: "repo:v2@sha256:aaa", agentImage: "repo:v2@sha256:aaa"}, nil
+		default:
 			return loadedTaskReadiness{pinnedImage: "unique-t3"}, nil
 		}
-		return loadedTaskReadiness{pinnedImage: "shared-t12"}, nil
 	}
 	var reclaimed []string
 	var reclaimMu sync.Mutex
@@ -636,7 +649,7 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 	}
 	work, started, release := mkWork(t.TempDir()), make(chan struct{}, 2), make(chan struct{})
 	preflightTreatmentRuntime = func(_ context.Context, req ExecutionRequest) error {
-		if req.Task != "t3" {
+		if req.Task == "t1" || req.Task == "t3" {
 			started <- struct{}{}
 			<-release
 		}
@@ -644,11 +657,13 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 	}
 	go func() { <-started; <-started; close(release) }()
 	var last StudyProgress
-	if err := preflightStudyRuntimes(context.Background(), StudyOptions{OnProgress: func(p StudyProgress) { last = p }}, tasks, work, 2, true, "checkout"); err != nil || last.Completed != 3 || last.Required != 3 {
+	if err := preflightStudyRuntimes(context.Background(), StudyOptions{ResourcePreflight: true, OnProgress: func(p StudyProgress) { last = p }}, tasks, work, 2, true, "checkout"); err != nil || last.Completed != 3 || last.Required != 3 {
 		t.Fatalf("parallel success: err=%v last=%#v", err, last)
 	}
-	if strings.Join(reclaimed, ",") != "unique-t3,shared-t12" {
-		t.Fatalf("parallel reclamation = %v, want unique-t3 then single deferred shared-t12", reclaimed)
+	for _, want := range []string{"ov1", "repo:v1@sha256:aaa", "repo:v2@sha256:aaa", "unique-t3"} {
+		if !strings.Contains(strings.Join(reclaimed, ","), want) {
+			t.Fatalf("reclaimed=%v missing %q", reclaimed, want)
+		}
 	}
 	for _, item := range work {
 		if cached, _, _, err := completedRuntimePreflight(item[0].request, "amd64"); err != nil || !cached {
@@ -656,6 +671,29 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 		}
 	}
 
+	// Automatic concurrency scales down on tight disk and non-amd64 daemon;
+	// explicit parallel concurrency fails loudly on tight disk.
+	readinessDiskCapacity = func(context.Context) (int64, error) { return 5 << 30, nil }
+	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
+	if err := preflightStudyRuntimes(context.Background(), StudyOptions{ResourcePreflight: true}, tasks, mkWork(t.TempDir()), 2, true, "checkout"); err == nil || !strings.Contains(err.Error(), "--task-concurrency 1") {
+		t.Fatalf("explicit tight-disk err = %v", err)
+	}
+	if err := preflightStudyRuntimes(context.Background(), StudyOptions{ResourcePreflight: true, AutomaticTaskConcurrency: true}, tasks, mkWork(t.TempDir()), 2, true, "checkout"); err != nil {
+		t.Fatalf("auto tight-disk fallback err = %v", err)
+	}
+	dockerHostArchitecture = func(context.Context) (string, error) { return "arm64", nil }
+	var armOrder []string
+	preflightTreatmentRuntime = func(_ context.Context, req ExecutionRequest) error {
+		armOrder = append(armOrder, req.Task)
+		return nil
+	}
+	if err := preflightStudyRuntimes(context.Background(), StudyOptions{AutomaticTaskConcurrency: true}, tasks, mkWork(t.TempDir()), 2, false, ""); err != nil || strings.Join(armOrder, ",") != "t1,t2,t3" {
+		t.Fatalf("arm64 daemon serial cap: err=%v order=%v", err, armOrder)
+	}
+	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
+
+	// Worker failure cancels sibling and preserves completed receipt; parent
+	// cancellation preserves both cause and cleanup error.
 	work, boom, t2Blocked := mkWork(t.TempDir()), errors.New("boom"), make(chan struct{})
 	preflightTreatmentRuntime = func(ctx context.Context, req ExecutionRequest) error {
 		switch req.Task {
@@ -679,8 +717,9 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 		t.Fatalf("receipts after cancel: t1=(%t,%v) t2=(%t,%v)", c1, e1, c2, e2)
 	}
 
-	cause := errors.New("parent canceled")
+	cause, cleanupBoom := errors.New("parent canceled"), errors.New("cleanup boom")
 	parentCtx, cancelParent := context.WithCancelCause(context.Background())
+	reclaimStudyTaskImages = func(context.Context, loadedTaskReadiness) error { return cleanupBoom }
 	calls := 0
 	preflightTreatmentRuntime = func(_ context.Context, _ ExecutionRequest) error {
 		calls++
@@ -691,8 +730,8 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 		{experiment: "a", request: ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "a", Task: "t1"}},
 		{experiment: "b", request: ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "b", Task: "t1"}},
 	}}
-	if err := preflightStudyRuntimes(parentCtx, StudyOptions{}, tasks[:1], twoArms, 2, false, ""); !errors.Is(err, cause) || calls != 1 {
-		t.Fatalf("parent cancel: err=%v calls=%d", err, calls)
+	if err := preflightStudyRuntimes(parentCtx, StudyOptions{}, tasks[:1], twoArms, 2, true, "checkout"); !errors.Is(err, cause) || !errors.Is(err, cleanupBoom) || calls != 1 {
+		t.Fatalf("parent cancel+cleanup: err=%v calls=%d", err, calls)
 	}
 }
 

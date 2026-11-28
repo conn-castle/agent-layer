@@ -208,8 +208,11 @@ func TestCleanupPierDockerResourcesUsesExactComposeProject(t *testing.T) {
 	if strings.Join(calls, "\n") != strings.Join(expected, "\n") {
 		t.Fatalf("Docker cleanup calls = %#v", calls)
 	}
-	if validPierImageReference("unrelated__abc1234-main:latest", "example-task__abc1234") || validPierImageReference("example-task__abc1234__verifier__bad/img-main:latest", "example-task__abc1234") {
-		t.Fatal("accepted foreign or malformed Pier image reference")
+	if !validPierImageReference("docker.io/library/example-task__abc1234-pier-egress-proxy:latest", "example-task__abc1234") ||
+		validPierImageReference("docker.io/other/example-task__abc1234-main:latest", "example-task__abc1234") ||
+		validPierImageReference("unrelated__abc1234-main:latest", "example-task__abc1234") ||
+		validPierImageReference("example-task__abc1234__verifier__bad/img-main:latest", "example-task__abc1234") {
+		t.Fatal("unexpected Pier image reference validation result")
 	}
 }
 

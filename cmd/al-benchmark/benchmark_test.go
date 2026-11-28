@@ -415,8 +415,8 @@ func TestBenchmarkRunDescribesAutomaticPaidConcurrencyAsPolicy(t *testing.T) {
 func TestBenchmarkRunDryRunUsesAutomaticNonProviderConcurrency(t *testing.T) {
 	original, want := runStudy, bench.AutomaticTaskConcurrency(false)
 	runStudy = func(_ context.Context, options bench.StudyOptions, _ bench.TaskExecutor) (bench.StudyOutcome, error) {
-		if !options.DryRun || options.TaskConcurrency != want {
-			t.Fatalf("dry-run options = %#v, want concurrency %d", options, want)
+		if !options.DryRun || !options.AutomaticTaskConcurrency || options.TaskConcurrency != want {
+			t.Fatalf("dry-run options = %#v, want automatic concurrency %d", options, want)
 		}
 		outcome := bench.StudyOutcome{Missing: 2, ExecutionTimeoutSum: 3 * time.Hour}
 		return outcome, options.OnPrepared(outcome)
