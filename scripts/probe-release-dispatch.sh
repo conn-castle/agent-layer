@@ -195,6 +195,55 @@ def load_result_text(run_dir):
     p = run_dir / "result.md"
     return p.read_text().strip() if p.exists() else ""
 
+def resolve_events_path(rec, run_dir):
+    if not run_dir:
+        return None
+    raw = (rec or {}).get("events_path") or ""
+    if raw:
+        p = pathlib.Path(raw)
+        return p if p.is_absolute() else (run_dir / p)
+    return run_dir / "provider.events"
+
+def validate_antigravity_events(rec, run_dir, expected_sid, label):
+    ev_path = resolve_events_path(rec, run_dir)
+    if not ev_path or not ev_path.exists():
+        return f"missing {label} events file ({ev_path.name if ev_path else 'provider.events'})"
+    saw_session = False
+    saw_usage = False
+    saw_complete = False
+    for line_no, raw_line in enumerate(ev_path.read_text().splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            return f"invalid JSONL in {label} {ev_path.name} line {line_no}: {exc.msg}"
+        if not isinstance(obj, dict):
+            return f"non-object JSONL record in {label} {ev_path.name} line {line_no}"
+        kind = obj.get("Kind")
+        if kind == "session" and obj.get("SessionID") == expected_sid:
+            saw_session = True
+        elif kind == "progress" and obj.get("Activity") == "usage":
+            usage = obj.get("Usage")
+            if isinstance(usage, dict) and len(usage) > 0:
+                saw_usage = True
+        elif kind == "complete":
+            saw_complete = True
+    missing = []
+    if not saw_session:
+        missing.append("session")
+    if not saw_usage:
+        missing.append("usage")
+    if not saw_complete:
+        missing.append("complete")
+    if missing:
+        return f"missing structured ACP {'/'.join(missing)} event in {label} {ev_path.name}"
+    return ""
+
+def sanitize_table_cell(text):
+    return " ".join(str(text).replace("|", "\\|").splitlines())
+
 print("\n=== Agent Dispatch Release Probe Evidence ===")
 print(f"- Executable SHA-256: `{probe_sha}`")
 print("```text")
@@ -204,13 +253,14 @@ print("| Provider | Configured target | Fresh invocation | Continue invocation |
 print("| --- | --- | --- | --- | --- | --- |")
 
 any_failed = False
+verbatim_answers = []
 for agent in options["agents"]:
     name = agent["agent"]
     model = (agent.get("model") or {}).get("configured") or "default"
     effort = (agent.get("reasoning_effort") or {}).get("configured") or "-"
     target = f"`{model}` / `{effort}`" if effort != "-" else f"`{model}`"
     if not agent.get("available"):
-        reason = agent.get("unavailable_reason") or "unavailable"
+        reason = sanitize_table_cell(agent.get("unavailable_reason") or "unavailable")
         print(f"| `{name}` | {target} | untested | untested | — | untested ({reason}) |")
         continue
 
@@ -228,6 +278,8 @@ for agent in options["agents"]:
     cont_sid = ""
     cont_ans = ""
     cont_ok = False
+    cont_rec = None
+    cont_dir = None
     if cont_path.exists() and cont_wait_path.exists():
         cont_j = json.loads(cont_path.read_text())
         cont_wait = json.loads(cont_wait_path.read_text())
@@ -252,19 +304,14 @@ for agent in options["agents"]:
 
     extra_err = ""
     if name == "antigravity" and fresh_ok and cont_ok and sid_ok:
-        # Verify structured ACP terminal evidence and usage exist in events.jsonl.
-        for label, rdir in (("fresh", fresh_dir), ("continue", cont_dir)):
-            ev_path = rdir / "events.jsonl" if rdir else None
-            if not ev_path or not ev_path.exists():
-                extra_err = f"missing {label} events.jsonl"
-                break
-            ev_text = ev_path.read_text()
-            if fresh_sid not in ev_text or '"usage"' not in ev_text:
-                extra_err = f"missing structured ACP session/usage in {label} events"
+        # Verify structured ACP session, terminal usage, and complete events in recorded events_path.
+        for label, rec, rdir in (("fresh", fresh_rec, fresh_dir), ("continue", cont_rec, cont_dir)):
+            extra_err = validate_antigravity_events(rec, rdir, fresh_sid, label)
+            if extra_err:
                 break
 
     if fresh_ok and cont_ok and sid_ok and not extra_err:
-        status_str = f"PASS (`{fresh_ans}` / `{cont_ans}`)"
+        status_str = "PASS"
     else:
         any_failed = True
         reasons = []
@@ -276,9 +323,22 @@ for agent in options["agents"]:
             reasons.append(f"session mismatch ({fresh_sid!r} != {cont_sid!r})")
         if extra_err:
             reasons.append(extra_err)
-        status_str = "FAIL (" + "; ".join(reasons) + ")"
+        status_str = "FAIL (" + sanitize_table_cell("; ".join(reasons)) + ")"
 
+    verbatim_answers.append((name, fresh_id, fresh_ans, cont_id, cont_ans))
     print(f"| `{name}` | {target} | `{fresh_id}` | `{cont_id}` | `{fresh_sid or '—'}` | {status_str} |")
+
+if verbatim_answers:
+    print("\n### Verbatim Probe Answers")
+    for name, fresh_id, fresh_ans, cont_id, cont_ans in verbatim_answers:
+        print(f"\n- `{name}` fresh (`{fresh_id}`):")
+        print("~~~~text")
+        print(fresh_ans)
+        print("~~~~")
+        print(f"- `{name}` continue (`{cont_id}`):")
+        print("~~~~text")
+        print(cont_ans)
+        print("~~~~")
 
 if any_failed:
     sys.exit(1)

@@ -53,28 +53,32 @@ run_release_actor_guard_tests() {
   fi
 
   local rc=0
-  if GITHUB_REF="refs/heads/main" GITHUB_ACTOR="nicholasjconn" RELEASE_ACTORS="nicholasjconn, other-admin" \
+  if GITHUB_REF="refs/heads/main" GITHUB_ACTOR="nicholasjconn" GITHUB_TRIGGERING_ACTOR="nicholasjconn" \
+     RELEASE_ACTORS="nicholasjconn, other-admin" \
      /bin/bash "$step_script" >"$fixture/ok.out" 2>&1; then
-    pass "release-security: actor guard accepts allowlisted actor on main"
+    pass "release-security: actor guard accepts allowlisted actor and triggering actor on main"
   else
-    fail "release-security: actor guard rejected valid allowlisted actor"
+    fail "release-security: actor guard rejected valid allowlisted actors"
     cat "$fixture/ok.out"
   fi
 
-  local case_name ref actor allowed
-  for case_name in wrong-branch unlisted-actor substring-actor empty-allowlist empty-actor; do
+  local case_name ref actor trig allowed
+  for case_name in wrong-branch unlisted-actor unlisted-triggering-actor substring-actor empty-allowlist empty-actor empty-triggering-actor; do
     ref="refs/heads/main"
     actor="nicholasjconn"
+    trig="nicholasjconn"
     allowed="nicholasjconn"
     case "$case_name" in
       wrong-branch) ref="refs/heads/feature" ;;
       unlisted-actor) actor="contributor" ;;
-      substring-actor) actor="nicholas"; allowed="nicholasjconn" ;;
+      unlisted-triggering-actor) trig="contributor" ;;
+      substring-actor) actor="nicholas"; trig="nicholas"; allowed="nicholasjconn" ;;
       empty-allowlist) allowed="" ;;
       empty-actor) actor="" ;;
+      empty-triggering-actor) trig="" ;;
     esac
     rc=0
-    GITHUB_REF="$ref" GITHUB_ACTOR="$actor" RELEASE_ACTORS="$allowed" \
+    GITHUB_REF="$ref" GITHUB_ACTOR="$actor" GITHUB_TRIGGERING_ACTOR="$trig" RELEASE_ACTORS="$allowed" \
       /bin/bash "$step_script" >"$fixture/$case_name.out" 2>&1 || rc=$?
     if [[ "$rc" -ne 0 ]]; then
       pass "release-security: actor guard rejects $case_name"
@@ -169,9 +173,10 @@ run_verify_release_ci_tests() {
 set -euo pipefail
 if [[ "$1 $2" == "run list" ]]; then
   shift 2
-  workflow="" branch="" commit="" event="" status="" limit=20 fields="" jq_expr=""
+  repo="" workflow="" branch="" commit="" event="" status="" limit=20 fields="" jq_expr=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --repo) repo="$2" ;;
       --workflow) workflow="$2" ;;
       --branch) branch="$2" ;;
       --commit) commit="$2" ;;
@@ -184,6 +189,10 @@ if [[ "$1 $2" == "run list" ]]; then
     esac
     shift 2
   done
+  if [[ -z "$repo" ]]; then
+    echo "ERROR: --repo is required on gh run list" >&2
+    exit 2
+  fi
   if [[ -n "$status" ]]; then
     echo "ERROR: --status must not be used" >&2
     exit 2
@@ -205,15 +214,64 @@ if [[ "$1 $2" == "run list" ]]; then
   exit 0
 fi
 
+if [[ "$1 $2" == "run watch" ]]; then
+  shift 2
+  repo="" run_id="" exit_status=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --repo) repo="$2"; shift 2 ;;
+      --exit-status) exit_status=1; shift ;;
+      *) run_id="$1"; shift ;;
+    esac
+  done
+  [[ -n "$repo" && -n "$run_id" && "$exit_status" -eq 1 ]] || { echo "invalid gh run watch args" >&2; exit 2; }
+  printf 'watched:%s:%s\n' "$repo" "$run_id" >>"${TEST_WATCH_LOG}"
+  exit 0
+fi
+
+if [[ "$1 $2" == "run view" ]]; then
+  shift 2
+  repo="" run_id=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --repo) repo="$2"; shift 2 ;;
+      --json|--jq) shift 2 ;;
+      *) run_id="$1"; shift ;;
+    esac
+  done
+  [[ -n "$repo" && -n "$run_id" ]] || { echo "invalid gh run view args" >&2; exit 2; }
+  echo "${TEST_WATCH_CONCLUSION:-success}"
+  exit 0
+fi
+
 if [[ "$1" == "api" ]]; then
-  endpoint="$2"
+  shift
+  if [[ "${1:-}" == "--paginate" ]]; then
+    shift
+  fi
+  endpoint="$1"
   case "$endpoint" in
     *"/commits/"*"/pulls")
       if [[ "$endpoint" == *"/commits/${TEST_PR_HEAD_SHA}/pulls" ]]; then
+        if [[ "${TEST_FAIL_HEAD_PULLS:-0}" == "1" ]]; then
+          echo "mock API failure on head pulls" >&2
+          exit 1
+        fi
         cat "$TEST_HEAD_PULLS"
       else
+        if [[ "${TEST_FAIL_COMMIT_PULLS:-0}" == "1" ]]; then
+          echo "mock API failure on commit pulls" >&2
+          exit 1
+        fi
         cat "$TEST_COMMIT_PULLS"
       fi
+      ;;
+    *"/issues/"*"/events"*)
+      if [[ "${TEST_FAIL_EVENTS:-0}" == "1" ]]; then
+        echo "mock API failure on issue events" >&2
+        exit 1
+      fi
+      cat "$TEST_PR_EVENTS"
       ;;
     *"/actions/workflows/ci.yml/runs"*)
       if [[ "$endpoint" == *"status="* ]]; then
@@ -236,16 +294,25 @@ EOF
 
   run_verify_case() {
     local name="$1" commit="$2" expected="$3" expected_out="$4"
+    shift 4
+    local extra_args=("$@")
     local rc=0
+    : >"$fixture/watch.log"
     (
       cd "$repo_dir"
       PATH="$mock_bin:$PATH" \
         TEST_PUSH_RUNS="$fixture/push_runs.json" \
         TEST_COMMIT_PULLS="$fixture/commit_pulls.json" \
         TEST_HEAD_PULLS="$fixture/head_pulls.json" \
+        TEST_PR_EVENTS="$fixture/pr_events.json" \
         TEST_PR_RUNS="$fixture/pr_runs.json" \
         TEST_PR_HEAD_SHA="$pr_head_sha" \
-        /bin/bash "$script" --commit "$commit" --repo "conn-castle/agent-layer"
+        TEST_WATCH_LOG="$fixture/watch.log" \
+        TEST_FAIL_COMMIT_PULLS="${TEST_FAIL_COMMIT_PULLS:-0}" \
+        TEST_FAIL_HEAD_PULLS="${TEST_FAIL_HEAD_PULLS:-0}" \
+        TEST_FAIL_EVENTS="${TEST_FAIL_EVENTS:-0}" \
+        TEST_WATCH_CONCLUSION="${TEST_WATCH_CONCLUSION:-success}" \
+        /bin/bash "$script" --commit "$commit" --repo "conn-castle/agent-layer" "${extra_args[@]}"
     ) >"$fixture/$name.out" 2>"$fixture/$name.err" || rc=$?
     if [[ "$rc" -ne "$expected" ]]; then
       fail "verify-release-ci: $name exited $rc (expected $expected)"
@@ -262,17 +329,19 @@ EOF
   default_pr_runs=$(jq -cn --arg sha "$pr_head_sha" '{
     workflow_runs: [{
       id: 901, event: "pull_request", status: "completed", conclusion: "success",
+      created_at: "2026-11-28T00:45:50Z",
       head_sha: $sha, head_branch: "release/v9.8.7",
       head_repository: { full_name: "conn-castle/agent-layer" },
       pull_requests: [], html_url: "https://example.invalid/runs/901"
     }]
   }')
   default_commit_pulls=$(jq -cn --arg merge "$clean_merge_sha" --arg head "$pr_head_sha" '[{
-    number: 580, merged_at: "2026-11-28T01:01:48Z", merge_commit_sha: $merge,
+    number: 580, created_at: "2026-11-28T00:24:27Z", merged_at: "2026-11-28T01:01:48Z", merge_commit_sha: $merge,
     base: { ref: "main", repo: { full_name: "conn-castle/agent-layer" } },
     head: { ref: "release/v9.8.7", sha: $head, repo: { full_name: "conn-castle/agent-layer" } }
   }]')
   default_head_pulls="$default_commit_pulls"
+  echo '[]' >"$fixture/pr_events.json"
 
   # 1. Exact push CI passes (including after >20 failed runs).
   jq -cn --arg sha "$clean_merge_sha" '
@@ -298,46 +367,85 @@ EOF
   printf '%s\n' "$default_pr_runs" >"$fixture/pr_runs.json"
   run_verify_case "clean-merge-pr-success" "$clean_merge_sha" 0 "Using exact-tree same-repo PR #580 ci.yml: https://example.invalid/runs/901"
 
-  # 4. Squash merge with identical tree & ancestor passes.
+  # 4. Failed post-merge push CI on main is NOT bypassed by green PR CI.
+  jq -cn --arg sha "$clean_merge_sha" '[{
+    databaseId: 535, workflow: "ci.yml", headBranch: "main", headSha: $sha, event: "push",
+    status: "completed", conclusion: "failure", url: "https://example.invalid/runs/535"
+  }]' >"$fixture/push_runs.json"
+  run_verify_case "reject-failed-push-ci-despite-green-pr" "$clean_merge_sha" 1 ""
+  echo '[]' >"$fixture/push_runs.json"
+
+  # 5. Squash merge with identical tree & ancestor passes.
   jq -cn --arg merge "$squash_sha" --arg head "$pr_head_sha" '[{
-    number: 581, merged_at: "2026-11-28T01:01:48Z", merge_commit_sha: $merge,
+    number: 581, created_at: "2026-11-28T00:24:27Z", merged_at: "2026-11-28T01:01:48Z", merge_commit_sha: $merge,
     base: { ref: "main", repo: { full_name: "conn-castle/agent-layer" } },
     head: { ref: "release/v9.8.7", sha: $head, repo: { full_name: "conn-castle/agent-layer" } }
   }]' >"$fixture/commit_pulls.json"
+  cp "$fixture/commit_pulls.json" "$fixture/head_pulls.json"
   run_verify_case "clean-squash-pr-success" "$squash_sha" 0 "Using exact-tree same-repo PR #581 ci.yml: https://example.invalid/runs/901"
 
-  # 5. Fork PR is rejected even with matching tree and green run.
+  # Restore default head pulls for remaining cases.
+  printf '%s\n' "$default_head_pulls" >"$fixture/head_pulls.json"
+
+  # 6. Fork PR is rejected even with matching tree and green run.
   jq '.[0].head.repo.full_name = "attacker/agent-layer"' <<<"$default_commit_pulls" >"$fixture/commit_pulls.json"
   run_verify_case "reject-fork-pr" "$clean_merge_sha" 1 ""
 
-  # 6. Skewed merge (tree != PR head, main advanced) is rejected.
+  # 7. Skewed merge (tree != PR head, main advanced) is rejected.
   jq -cn --arg merge "$skewed_merge_sha" --arg head "$pr_head_sha" '[{
-    number: 582, merged_at: "2026-11-28T01:01:48Z", merge_commit_sha: $merge,
+    number: 582, created_at: "2026-11-28T00:24:27Z", merged_at: "2026-11-28T01:01:48Z", merge_commit_sha: $merge,
     base: { ref: "main", repo: { full_name: "conn-castle/agent-layer" } },
     head: { ref: "release/v9.8.7", sha: $head, repo: { full_name: "conn-castle/agent-layer" } }
   }]' >"$fixture/commit_pulls.json"
   run_verify_case "reject-skewed-merge" "$skewed_merge_sha" 1 ""
 
-  # 7. Same tree after main moved (first parent not ancestor of PR head) is rejected.
+  # 8. Same tree after main moved (first parent not ancestor of PR head) is rejected.
   jq -cn --arg merge "$moved_same_tree_sha" --arg head "$pr_head_sha" '[{
-    number: 583, merged_at: "2026-11-28T01:01:48Z", merge_commit_sha: $merge,
+    number: 583, created_at: "2026-11-28T00:24:27Z", merged_at: "2026-11-28T01:01:48Z", merge_commit_sha: $merge,
     base: { ref: "main", repo: { full_name: "conn-castle/agent-layer" } },
     head: { ref: "release/v9.8.7", sha: $head, repo: { full_name: "conn-castle/agent-layer" } }
   }]' >"$fixture/commit_pulls.json"
   run_verify_case "reject-main-advanced-before-merge" "$moved_same_tree_sha" 1 ""
 
-  # 8. Ambiguous PR targeting non-main branch sharing same head_sha is rejected.
+  # 9. Ambiguous PR targeting non-main branch sharing same head_sha is rejected.
   printf '%s\n' "$default_commit_pulls" >"$fixture/commit_pulls.json"
   jq '. + [{number: 599, base: { ref: "other-branch", repo: { full_name: "conn-castle/agent-layer" } }}]' <<<"$default_head_pulls" >"$fixture/head_pulls.json"
   run_verify_case "reject-ambiguous-non-main-pr" "$clean_merge_sha" 1 ""
 
-  # 9. PR CI run from a fork head_repository or failed conclusion is rejected.
+  # 10. API failures fail closed (never substitute empty array).
   printf '%s\n' "$default_head_pulls" >"$fixture/head_pulls.json"
+  TEST_FAIL_HEAD_PULLS=1 run_verify_case "reject-head-pulls-api-failure" "$clean_merge_sha" 1 ""
+  TEST_FAIL_COMMIT_PULLS=1 run_verify_case "reject-commit-pulls-api-failure" "$clean_merge_sha" 1 ""
+  TEST_FAIL_EVENTS=1 run_verify_case "reject-events-api-failure" "$clean_merge_sha" 1 ""
+
+  # 11. Retargeted PR: run created before base_ref_changed is rejected; run after is accepted.
+  echo '[{"event":"base_ref_changed","created_at":"2026-11-28T00:50:00Z"}]' >"$fixture/pr_events.json"
+  run_verify_case "reject-retargeted-pr-older-run" "$clean_merge_sha" 1 ""
+  echo '[{"event":"base_ref_changed","created_at":"2026-11-28T00:30:00Z"}]' >"$fixture/pr_events.json"
+  run_verify_case "accept-retargeted-pr-newer-run" "$clean_merge_sha" 0 "Using exact-tree same-repo PR #580 ci.yml: https://example.invalid/runs/901"
+  echo '[]' >"$fixture/pr_events.json"
+
+  # 12. PR run whose populated pull_requests entry targets another base or ran before PR creation is rejected.
+  jq '.workflow_runs[0].pull_requests = [{number: 580, base: {ref: "other"}}]' <<<"$default_pr_runs" >"$fixture/pr_runs.json"
+  run_verify_case "reject-pr-run-non-main-base" "$clean_merge_sha" 1 ""
+  jq '.workflow_runs[0].created_at = "2026-11-28T00:10:00Z"' <<<"$default_pr_runs" >"$fixture/pr_runs.json"
+  run_verify_case "reject-pr-run-before-pr-created" "$clean_merge_sha" 1 ""
+
+  # 13. PR CI run from a fork head_repository or failed conclusion is rejected.
   jq '.workflow_runs[0].head_repository.full_name = "attacker/agent-layer"' <<<"$default_pr_runs" >"$fixture/pr_runs.json"
   run_verify_case "reject-fork-ci-run" "$clean_merge_sha" 1 ""
-
   jq '.workflow_runs[0].conclusion = "failure"' <<<"$default_pr_runs" >"$fixture/pr_runs.json"
   run_verify_case "reject-failed-pr-ci" "$clean_merge_sha" 1 ""
+
+  # 14. --wait-active waits on active PR CI when push CI is absent.
+  jq '.workflow_runs[0].status = "in_progress" | .workflow_runs[0].conclusion = null' <<<"$default_pr_runs" >"$fixture/pr_runs.json"
+  run_verify_case "wait-active-pr-ci-success" "$clean_merge_sha" 0 "Using exact-tree same-repo PR #580 ci.yml: https://example.invalid/runs/901" --wait-active
+  if grep -Fxq "watched:conn-castle/agent-layer:901" "$fixture/watch.log"; then
+    pass "verify-release-ci: --wait-active watched active PR CI run with --repo"
+  else
+    fail "verify-release-ci: expected --wait-active to watch active PR CI run 901"
+    cat "$fixture/watch.log"
+  fi
 
   rm -rf "$fixture"
 }
@@ -361,18 +469,20 @@ run_release_workflow_security_tests() {
   fi
 
   if grep -q 'cancel-in-progress: \${{ github\.event_name == '\''pull_request'\'' }}' "$ci_workflow" &&
+     grep -q '|| github\.sha }}' "$ci_workflow" &&
      grep -q 'run: make release-vuln-check DIST_DIR=dist' "$ci_workflow"; then
-    pass "ci-security: ci.yml cancels superseded PR runs and runs govulncheck on Linux"
+    pass "ci-security: ci.yml cancels superseded PR runs, isolates push runs by SHA, and runs govulncheck on Linux"
   else
-    fail "ci-security: ci.yml must cancel superseded PR runs and run govulncheck"
+    fail "ci-security: ci.yml must cancel superseded PR runs, isolate push runs by SHA, and run govulncheck"
   fi
 
   if grep -q '^  workflow_dispatch:$' "$workflow" &&
      ! grep -q '^  push:$' "$workflow" &&
-     grep -q 'default: true' <<<"$(sed -n '/      rehearsal:/,/^concurrency:/p' "$workflow")"; then
-    pass "release-security: workflow_dispatch-only trigger with safe rehearsal default"
+     grep -q 'default: true' <<<"$(sed -n '/      rehearsal:/,/      expected_commit:/p' "$workflow")" &&
+     grep -q '^      expected_commit:$' "$workflow"; then
+    pass "release-security: workflow_dispatch-only trigger with safe rehearsal default and expected_commit binding"
   else
-    fail "release-security: release.yml must use workflow_dispatch only with rehearsal defaulting to true"
+    fail "release-security: release.yml must use workflow_dispatch only with rehearsal defaulting to true and expected_commit input"
   fi
 
   local readiness_job build_job website_job publish_job
@@ -391,10 +501,11 @@ run_release_workflow_security_tests() {
     job_body=$(release_workflow_job "$workflow" "$job_name")
     if grep -q '^    environment: release$' <<<"$job_body" &&
        grep -q '^      - name: Verify authorized release actor and branch$' <<<"$job_body" &&
+       grep -q 'GITHUB_TRIGGERING_ACTOR' <<<"$job_body" &&
        ! grep -Eq '^[[:space:]]+contents: write$' <<<"$job_body"; then
-      pass "release-security: $job_name uses release environment, actor guard, and least-privilege token"
+      pass "release-security: $job_name uses release environment, actor+triggering-actor guard, and least-privilege token"
     else
-      fail "release-security: $job_name must use release environment, actor guard, and read-only GITHUB_TOKEN contents"
+      fail "release-security: $job_name must use release environment, actor+triggering-actor guard, and read-only GITHUB_TOKEN contents"
     fi
   done
 
@@ -406,6 +517,13 @@ run_release_workflow_security_tests() {
     pass "release-security: build-release and build-website run in parallel after readiness and both gate publish"
   else
     fail "release-security: job dependency graph is invalid"
+  fi
+
+  if grep -q 'permission-contents: read' <<<"$(release_workflow_step "$website_job" "Create GitHub App token for website repo")" &&
+     ! grep -q 'permission-contents: write' <<<"$(release_workflow_step "$website_job" "Create GitHub App token for website repo")"; then
+    pass "release-security: build-website requests read-only token for agent-layer-web"
+  else
+    fail "release-security: build-website must use permission-contents: read"
   fi
 
   if ! grep -q 'run: make ci' <<<"$build_job"; then
@@ -422,7 +540,7 @@ run_release_workflow_security_tests() {
   fi
 
   local step
-  for step in "Create annotated tag and publish release" "Checkout agent-layer-web for publication" \
+  for step in "Create annotated tag and publish release" \
               "Commit and push website update" "Verify release assets are available" "Create PR in tap repo"; do
     if grep -q "^        if: env.REHEARSAL != 'true'$" <<<"$(release_workflow_step "$publish_job" "$step")"; then
       pass "release-rehearsal: $step is disabled in rehearsal"
@@ -430,6 +548,12 @@ run_release_workflow_security_tests() {
       fail "release-rehearsal: $step must be disabled in rehearsal"
     fi
   done
+
+  if grep -q "persist-credentials: \${{ env.REHEARSAL != 'true' }}" <<<"$(release_workflow_step "$publish_job" "Checkout agent-layer-web")"; then
+    pass "release-rehearsal: Checkout agent-layer-web disables persisted credentials in rehearsal"
+  else
+    fail "release-rehearsal: Checkout agent-layer-web must disable persisted credentials in rehearsal"
+  fi
 
   local certificate_step build_step scan_step
   certificate_step=$(release_workflow_step "$build_job" "Import Developer ID cert")
@@ -462,22 +586,25 @@ run_release_workflow_security_tests() {
   if [[ -n "$validate_line" && -n "$build_line" && -n "$scan_line" && -n "$notarize_line" && -n "$upload_line" ]] &&
      (( validate_line < build_line && build_line < scan_line && scan_line < notarize_line && notarize_line < upload_line )) &&
      grep -Eq '^[[:space:]]+run: make release-vuln-check DIST_DIR=dist[[:space:]]*$' <<<"$scan_step" &&
-     grep -q 'retention-days: 1' <<<"$(release_workflow_step "$build_job" "Upload dist artifacts for downstream jobs")"; then
-    pass "release-security: vulnerability scan gates notarization and 1-day artifact upload"
+     grep -q 'retention-days: 7' <<<"$(release_workflow_step "$build_job" "Upload dist artifacts for downstream jobs")" &&
+     grep -q 'retention-days: 7' <<<"$(release_workflow_step "$website_job" "Upload staged website bundle")"; then
+    pass "release-security: vulnerability scan gates notarization and 7-day artifact uploads"
   else
     fail "release-security: build/scan/notarize/upload ordering or artifact retention is invalid"
   fi
 
-  local verify_line formula_line tag_publish_line
+  local verify_line pairing_line stage_web_line formula_line tag_publish_line
   verify_line=$(release_step_line "$publish_job" "Verify dist integrity and Linux smoke test")
+  pairing_line=$(release_step_line "$publish_job" "Validate release App secret pairing")
+  stage_web_line=$(release_step_line "$publish_job" "Stage website update for publication")
   formula_line=$(release_step_line "$publish_job" "Validate rendered formula syntax and checksums")
   tag_publish_line=$(release_step_line "$publish_job" "Create annotated tag and publish release")
 
-  if [[ -n "$verify_line" && -n "$formula_line" && -n "$tag_publish_line" ]] &&
-     (( verify_line < tag_publish_line && formula_line < tag_publish_line )); then
-    pass "release-security: Linux smoke test and formula validation precede tag creation and publication"
+  if [[ -n "$verify_line" && -n "$pairing_line" && -n "$stage_web_line" && -n "$formula_line" && -n "$tag_publish_line" ]] &&
+     (( verify_line < tag_publish_line && pairing_line < tag_publish_line && stage_web_line < tag_publish_line && formula_line < tag_publish_line )); then
+    pass "release-security: smoke test, App secret pairing, website staging, and formula validation precede tag creation"
   else
-    fail "release-security: Linux smoke test and formula validation must precede tag creation and publication"
+    fail "release-security: smoke test, App secret pairing, website staging, and formula validation must precede tag creation"
   fi
 
   run_release_actor_guard_tests "$workflow"

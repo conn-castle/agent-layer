@@ -20,6 +20,9 @@ if [[ "${TEST_SCENARIO}" == ci-failed ]]; then
   echo "ERROR: No successful CI run" >&2
   exit 1
 fi
+if [[ "${TEST_SCENARIO}" == main-moved-before-dispatch ]]; then
+  touch "${TEST_FIXTURE}/main.moved"
+fi
 echo "Using exact-tree same-repo PR #580 ci.yml: https://example.invalid/runs/901"
 EOF
   chmod +x "$fixture/scripts/verify-release-ci.sh"
@@ -37,8 +40,18 @@ case "$*" in
     fi
     ;;
   "rev-parse HEAD") echo "${TEST_HEAD_SHA}" ;;
-  "ls-remote --exit-code origin refs/heads/main") printf '%s\trefs/heads/main\n' "${TEST_REMOTE_SHA}" ;;
+  "ls-remote --exit-code origin refs/heads/main")
+    if [[ -f "${TEST_FIXTURE}/main.moved" ]]; then
+      printf '3333333333333333333333333333333333333333\trefs/heads/main\n'
+    else
+      printf '%s\trefs/heads/main\n' "${TEST_REMOTE_SHA}"
+    fi
+    ;;
   "ls-remote --tags origin refs/tags/"*)
+    if [[ "${TEST_SCENARIO}" == tag-lookup-failed ]]; then
+      echo "fatal: could not read from remote repository" >&2
+      exit 128
+    fi
     if [[ "${TEST_SCENARIO}" == tag-exists ]]; then
       printf '9999999999999999999999999999999999999999\trefs/tags/v9.8.7\n'
     fi
@@ -61,10 +74,11 @@ case "$*" in
     echo "conn-castle/agent-layer"
     ;;
   "run list "*"--json databaseId,status,conclusion"*)
-    workflow="" branch="" commit="" event="" limit=20 fields="" jq_expr=""
+    repo="" workflow="" branch="" commit="" event="" limit=20 fields="" jq_expr=""
     shift 2
     while [[ $# -gt 0 ]]; do
       case "$1" in
+        --repo) repo="$2" ;;
         --workflow) workflow="$2" ;;
         --branch) branch="$2" ;;
         --commit) commit="$2" ;;
@@ -76,6 +90,7 @@ case "$*" in
       esac
       shift 2
     done
+    [[ -n "$repo" ]] || { echo "ERROR: --repo is required on gh run list" >&2; exit 2; }
     runs='[]'
     if [[ "${TEST_SCENARIO}" == rehearsal-cached ]]; then
       runs='[{"databaseId":70,"status":"completed","conclusion":"success","displayTitle":"Release rehearsal v9.8.7"}]'
@@ -92,17 +107,17 @@ case "$*" in
       | map(with_entries(select(.key as $key | $keys | index($key))))
     ' <<<"$runs" | jq -r "$jq_expr"
     ;;
-  "workflow run release.yml --ref main -f release_tag=v9.8.7 -f rehearsal="*)
+  "workflow run release.yml --repo "*" --ref main -f release_tag=v9.8.7 -f rehearsal="*" -f expected_commit="*)
     touch "${TEST_FIXTURE}/release.dispatched"
     ;;
-  "run watch "*" --exit-status")
+  "run watch --repo "*" --exit-status")
     touch "${TEST_FIXTURE}/run.watched"
     ;;
-  "run view "*" --json conclusion --jq .conclusion")
+  "run view --repo "*" --json conclusion --jq .conclusion")
     if [[ "${TEST_SCENARIO}" == run-failed ]]; then echo failure; else echo success; fi
     ;;
-  "run view "*" --json url --jq .url")
-    echo "https://example.invalid/runs/$3"
+  "run view --repo "*" --json url --jq .url")
+    echo "https://example.invalid/runs/$5"
     ;;
   *) echo "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
@@ -115,26 +130,38 @@ EOF
     local version="${3-v9.8.7}"
     local rehearsal="${4:-0}"
     local script_name="${5:-release.sh}"
-    rm -f "$fixture/release.dispatched" "$fixture/run.watched"
+    local repo_override="${6:-}"
+    rm -f "$fixture/release.dispatched" "$fixture/run.watched" "$fixture/main.moved"
     : >"$log"
     PATH="$mock_bin:$PATH" TEST_HEAD_SHA="$head_sha" TEST_REMOTE_SHA="$remote_sha" \
       TEST_GH_LOG="$log" TEST_FIXTURE="$fixture" TEST_SCENARIO="$scenario" \
       TEST_REHEARSAL="$rehearsal" AL_RELEASE_REHEARSAL="$rehearsal" AL_VERSION="$version" \
+      AL_RELEASE_REPO="$repo_override" \
       /bin/bash "$fixture/scripts/$script_name" >"$fixture/$scenario.out" 2>"$fixture/$scenario.err"
   }
 
   if run_release_helper publish-ok "$head_sha" "v9.8.7" "0" &&
-     grep -q '^workflow run release.yml --ref main -f release_tag=v9.8.7 -f rehearsal=false$' "$log" &&
-     grep -q '^run watch 72 --exit-status$' "$log" &&
+     grep -q "^workflow run release.yml --repo conn-castle/agent-layer --ref main -f release_tag=v9.8.7 -f rehearsal=false -f expected_commit=${head_sha}$" "$log" &&
+     grep -q '^run watch --repo conn-castle/agent-layer 72 --exit-status$' "$log" &&
      grep -q 'Published v9.8.7 at ' "$fixture/publish-ok.out"; then
-    pass "release-helper: dispatches single-run release with rehearsal=false and watches to completion"
+    pass "release-helper: dispatches single-run release with --repo, expected_commit, and rehearsal=false"
   else
     fail "release-helper: publish path failed"
     cat "$fixture/publish-ok.out" "$fixture/publish-ok.err" "$log"
   fi
 
+  if run_release_helper repo-override "$head_sha" "v9.8.7" "0" "release.sh" "custom-org/custom-repo" &&
+     grep -q "^workflow run release.yml --repo custom-org/custom-repo --ref main -f release_tag=v9.8.7 -f rehearsal=false -f expected_commit=${head_sha}$" "$log" &&
+     grep -q '^run watch --repo custom-org/custom-repo 72 --exit-status$' "$log" &&
+     grep -q 'https://github.com/custom-org/custom-repo/releases/tag/v9.8.7' "$fixture/repo-override.out"; then
+    pass "release-helper: forwards AL_RELEASE_REPO consistently to every gh command"
+  else
+    fail "release-helper: AL_RELEASE_REPO override did not apply consistently"
+    cat "$fixture/repo-override.out" "$fixture/repo-override.err" "$log"
+  fi
+
   if run_release_helper rehearsal-ok "$head_sha" "v9.8.7" "1" "certify-release.sh" &&
-     grep -q '^workflow run release.yml --ref main -f release_tag=v9.8.7 -f rehearsal=true$' "$log" &&
+     grep -q "^workflow run release.yml --repo conn-castle/agent-layer --ref main -f release_tag=v9.8.7 -f rehearsal=true -f expected_commit=${head_sha}$" "$log" &&
      grep -q 'Signed release rehearsal passed for v9.8.7' "$fixture/rehearsal-ok.out"; then
     pass "release-helper: certify-release.sh compatibility wrapper dispatches rehearsal=true"
   else
@@ -155,6 +182,19 @@ EOF
     fail "release-helper: must reject an already-existing tag before CI/workflow calls"
   else
     pass "release-helper: rejects an already-existing tag before workflow calls"
+  fi
+
+  if run_release_helper tag-lookup-failed "$head_sha" "v9.8.7" "0" || [[ -s "$log" ]]; then
+    fail "release-helper: must abort when git ls-remote --tags fails"
+  else
+    pass "release-helper: aborts loudly when remote tag lookup fails"
+  fi
+
+  if run_release_helper main-moved-before-dispatch "$head_sha" "v9.8.7" "0" || grep -q '^workflow run' "$log" ||
+     ! grep -q 'origin/main advanced' "$fixture/main-moved-before-dispatch.err"; then
+    fail "release-helper: must abort dispatch if origin/main moves after CI check"
+  else
+    pass "release-helper: aborts dispatch if origin/main advances before workflow run"
   fi
 
   if run_release_helper unpushed "2222222222222222222222222222222222222222" "v9.8.7" "0" || [[ -s "$log" ]] ||

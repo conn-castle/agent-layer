@@ -40,7 +40,8 @@ remote_sha="$(git ls-remote --exit-code origin refs/heads/main | awk 'NR == 1 { 
 [[ -n "${remote_sha}" ]] || die "could not resolve origin/main"
 [[ "${head_sha}" == "${remote_sha}" ]] || die "HEAD ${head_sha} is not the pushed origin/main commit ${remote_sha}"
 
-if [[ -n "$(git ls-remote --tags origin "refs/tags/${release_tag}")" ]]; then
+existing_tag="$(git ls-remote --tags origin "refs/tags/${release_tag}")"
+if [[ -n "${existing_tag}" ]]; then
   die "release tag ${release_tag} already exists on origin; recover partial publication by re-running failed jobs on the existing workflow run rather than starting a new build"
 fi
 
@@ -61,6 +62,7 @@ refresh_release_run() {
   local state
   state="$(
     gh run list \
+      --repo "${repo}" \
       --workflow release.yml \
       --branch main \
       --commit "${head_sha}" \
@@ -86,13 +88,22 @@ refresh_release_run
 
 if [[ "${run_state}" == "success" ]]; then
   echo "release.yml (${expected_title}) already succeeded for ${head_sha}:"
-  gh run view "${run_id}" --json url --jq '.url'
+  gh run view --repo "${repo}" "${run_id}" --json url --jq '.url'
 else
   active_run=""
   [[ "${run_state}" == "active" ]] && active_run="${run_id}"
   if [[ -z "${active_run}" ]]; then
+    # Re-verify origin/main immediately before dispatch and bind the workflow run
+    # to expected_commit so an intervening push cannot be published unmonitored.
+    current_remote_sha="$(git ls-remote --exit-code origin refs/heads/main | awk 'NR == 1 { print $1 }')"
+    [[ "${current_remote_sha}" == "${head_sha}" ]] || die "origin/main advanced from ${head_sha} to ${current_remote_sha} before dispatch; pull and re-run"
     echo "Dispatching release.yml for ${head_sha} (${expected_title}, rehearsal=${rehearsal_flag})."
-    gh workflow run release.yml --ref main -f "release_tag=${release_tag}" -f "rehearsal=${rehearsal_flag}"
+    gh workflow run release.yml \
+      --repo "${repo}" \
+      --ref main \
+      -f "release_tag=${release_tag}" \
+      -f "rehearsal=${rehearsal_flag}" \
+      -f "expected_commit=${head_sha}"
     for _ in $(seq 1 30); do
       refresh_release_run
       if [[ "${run_state}" == "active" || "${run_state}" == "success" ]]; then
@@ -104,11 +115,11 @@ else
   fi
 
   [[ -n "${active_run}" ]] || die "could not find an active or successful release.yml run for ${head_sha} (${expected_title})"
-  gh run watch "${active_run}" --exit-status
-  conclusion="$(gh run view "${active_run}" --json conclusion --jq '.conclusion')"
+  gh run watch --repo "${repo}" "${active_run}" --exit-status
+  conclusion="$(gh run view --repo "${repo}" "${active_run}" --json conclusion --jq '.conclusion')"
   [[ "${conclusion}" == "success" ]] || die "release.yml run ${active_run} concluded ${conclusion}"
   echo "release.yml (${expected_title}) succeeded for ${head_sha}:"
-  gh run view "${active_run}" --json url --jq '.url'
+  gh run view --repo "${repo}" "${active_run}" --json url --jq '.url'
 fi
 
 [[ -z "$(git status --porcelain)" && "$(git rev-parse HEAD)" == "${head_sha}" && "$(git ls-remote --exit-code origin refs/heads/main | awk 'NR == 1 { print $1 }')" == "${head_sha}" ]] \
