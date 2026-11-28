@@ -250,10 +250,14 @@ func newBenchmarkRunCmd() *cobra.Command {
 				printBenchmarkArchitectureWarning(cmd.OutOrStdout())
 			}
 			if taskConcurrency == 0 {
-				if recoveryOnly {
+				switch {
+				case recoveryOnly:
 					taskConcurrency = 1
 					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "[setup] Recovery-only mode: no provider or verifier process will be started.")
-				} else {
+				case dryRun:
+					taskConcurrency = bench.AutomaticTaskConcurrency(false)
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[setup] Automatic dry-run task concurrency: %d (use --task-concurrency to override).\n", taskConcurrency)
+				default:
 					taskConcurrency = bench.AutomaticTaskConcurrency(true)
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[setup] Automatic paid task concurrency: %d (serialized by safety policy; use --task-concurrency to override).\n", taskConcurrency)
 				}

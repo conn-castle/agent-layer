@@ -366,7 +366,7 @@ func TestStudyRuntimePreflightsGroupArmsByTaskAndReclaimOnce(t *testing.T) {
 	var progress []StudyProgress
 	err := preflightStudyRuntimes(context.Background(), StudyOptions{OnProgress: func(event StudyProgress) {
 		progress = append(progress, event)
-	}}, tasks, work, true, "checkout")
+	}}, tasks, work, 1, true, "checkout")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,7 +567,7 @@ func TestStudyRuntimePreflightsFailWhenDockerArchitectureIsUnknown(t *testing.T)
 	err := preflightStudyRuntimes(context.Background(), StudyOptions{}, []benchmarkPlanTask{{ID: "task"}}, [][]studyRuntimePreflight{{{
 		experiment: "arm",
 		request:    ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "arm"},
-	}}}, false, "")
+	}}}, 1, false, "")
 	if !errors.Is(err, lookupErr) {
 		t.Fatalf("architecture failure = %v", err)
 	}
@@ -588,7 +588,7 @@ func TestStudyRuntimePreflightsKeyReceiptsByDockerHostArchitecture(t *testing.T)
 	request := ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "arm", Task: "task"}
 	if err := preflightStudyRuntimes(context.Background(), StudyOptions{}, []benchmarkPlanTask{{ID: "task"}}, [][]studyRuntimePreflight{{{
 		experiment: "arm", request: request,
-	}}}, false, ""); err != nil {
+	}}}, 1, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	cached, receipt, _, err := completedRuntimePreflight(request, "s390x")
@@ -598,6 +598,62 @@ func TestStudyRuntimePreflightsKeyReceiptsByDockerHostArchitecture(t *testing.T)
 	cached, _, _, err = completedRuntimePreflight(request, "amd64")
 	if err != nil || cached {
 		t.Fatalf("different Docker host architecture reused receipt: cached %t err %v", cached, err)
+	}
+}
+
+func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
+	origArch, origPreflight := dockerHostArchitecture, preflightTreatmentRuntime
+	t.Cleanup(func() { dockerHostArchitecture, preflightTreatmentRuntime = origArch, origPreflight })
+	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
+
+	tasks := []benchmarkPlanTask{{ID: "t1"}, {ID: "t2"}, {ID: "t3"}}
+	mkWork := func(dir string) [][]studyRuntimePreflight {
+		return [][]studyRuntimePreflight{
+			{{experiment: "arm", request: ExecutionRequest{EvidenceDir: dir, Arm: "arm", Task: "t1"}}},
+			{{experiment: "arm", request: ExecutionRequest{EvidenceDir: dir, Arm: "arm", Task: "t2"}}},
+			{{experiment: "arm", request: ExecutionRequest{EvidenceDir: dir, Arm: "arm", Task: "t3"}}},
+		}
+	}
+	work, started, release := mkWork(t.TempDir()), make(chan struct{}, 2), make(chan struct{})
+	preflightTreatmentRuntime = func(_ context.Context, req ExecutionRequest) error {
+		if req.Task != "t3" {
+			started <- struct{}{}
+			<-release
+		}
+		return nil
+	}
+	go func() { <-started; <-started; close(release) }()
+	var last StudyProgress
+	if err := preflightStudyRuntimes(context.Background(), StudyOptions{OnProgress: func(p StudyProgress) { last = p }}, tasks, work, 2, false, ""); err != nil || last.Completed != 3 || last.Required != 3 {
+		t.Fatalf("parallel success: err=%v last=%#v", err, last)
+	}
+	for _, item := range work {
+		if cached, _, _, err := completedRuntimePreflight(item[0].request, "amd64"); err != nil || !cached {
+			t.Fatalf("missing receipt %s: cached=%t err=%v", item[0].request.Task, cached, err)
+		}
+	}
+
+	work, boom, t2Blocked := mkWork(t.TempDir()), errors.New("boom"), make(chan struct{})
+	preflightTreatmentRuntime = func(ctx context.Context, req ExecutionRequest) error {
+		switch req.Task {
+		case "t1":
+			return nil
+		case "t2":
+			close(t2Blocked)
+			<-ctx.Done()
+			return ctx.Err()
+		default:
+			<-t2Blocked
+			return boom
+		}
+	}
+	if err := preflightStudyRuntimes(context.Background(), StudyOptions{}, tasks, work, 2, false, ""); !errors.Is(err, boom) {
+		t.Fatalf("parallel failure = %v, want %v", err, boom)
+	}
+	c1, _, _, e1 := completedRuntimePreflight(work[0][0].request, "amd64")
+	c2, _, _, e2 := completedRuntimePreflight(work[1][0].request, "amd64")
+	if e1 != nil || !c1 || e2 != nil || c2 {
+		t.Fatalf("receipts after cancel: t1=(%t,%v) t2=(%t,%v)", c1, e1, c2, e2)
 	}
 }
 

@@ -860,13 +860,16 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 			return fmt.Errorf("remove Pier %ss for project %s: %w: %s", resource.name, project, removeErr, strings.TrimSpace(string(removeOutput)))
 		}
 	}
-	// Pier asks Compose to build a uniquely named main image for every trial.
-	// Compose down does not remove that image, so leaving it behind makes image
-	// storage grow linearly even though the trial's containers are gone.
+	// Pier asks Compose to build uniquely named main and pier-egress-proxy
+	// images for every trial. Compose down does not remove those images, so
+	// leaving them behind makes image storage grow linearly even though the
+	// trial's containers are gone.
 	var imageIDs []string
 	for _, imageReference := range []string{
 		project + "-main:latest",
 		project + "__verifier__*-main:latest",
+		project + "-pier-egress-proxy:latest",
+		project + "__verifier__*-pier-egress-proxy:latest",
 	} {
 		output, listErr := runBenchmarkDockerCommand(
 			ctx,
@@ -884,7 +887,9 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 			if !dockerResourceIDPattern.MatchString(id) {
 				return fmt.Errorf("inspect Pier image ownership: Docker returned invalid ID %q for project %s", id, project)
 			}
-			imageIDs = append(imageIDs, id)
+			if !slices.Contains(imageIDs, id) {
+				imageIDs = append(imageIDs, id)
+			}
 		}
 	}
 	if len(imageIDs) > 0 {
