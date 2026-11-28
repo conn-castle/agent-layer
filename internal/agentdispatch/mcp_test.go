@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -575,20 +576,14 @@ func TestMCPPromptFileKeepsLiteralPath(t *testing.T) {
 }
 
 // TestMCPBenchmarkPolicyLocksTheExecutionTarget proves a benchmark container's
-// root-owned policy reaches the MCP surface. Without it, a coordinator could
-// select an arbitrary model through MCP and invalidate treatment comparability.
+// root-owned policy enforces targets through the unified Go BuildOptions and
+// Start paths for both CLI and MCP callers.
 func TestMCPBenchmarkPolicyLocksTheExecutionTarget(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	policy, err := loadBenchmarkPolicy([]string{
-		benchmarkPolicyAgentEnv + "=" + AgentClaude,
-		benchmarkPolicyModelEnv + "=locked-model",
-		benchmarkPolicyEffortEnv + "=low",
-	})
-	if err != nil {
-		t.Fatalf("load benchmark policy: %v", err)
+	policyEnv := []string{
+		benchmarkPolicyTargetsEnv + `=[{"agent":"claude","model":"locked-model","reasoning_effort":"low"}]`,
 	}
-	tools := newMCPTestTools(root)
-	tools.policy = policy
+	tools := newMCPTestTools(root, policyEnv...)
 	session := newMCPTestSession(t, tools)
 
 	data, err := json.Marshal(callMCPTool(t, session, ToolOptions, map[string]any{}).StructuredContent)
@@ -599,70 +594,119 @@ func TestMCPBenchmarkPolicyLocksTheExecutionTarget(t *testing.T) {
 	if err := json.Unmarshal(data, &options); err != nil {
 		t.Fatal(err)
 	}
-	if len(options.Agents) != 1 || options.Agents[0].Agent != AgentClaude {
-		t.Fatalf("dispatch_options under benchmark policy = %#v, want only claude", options.Agents)
+	if len(options.Agents) != 1 || options.Agents[0].Agent != AgentClaude || options.Agents[0].Model.Configured != "locked-model" {
+		t.Fatalf("dispatch_options under benchmark policy = %#v", options.Agents)
 	}
-	if got := options.Agents[0].Model.Configured; got != "locked-model" {
-		t.Fatalf("locked model = %q, want %q", got, "locked-model")
+	if options.Reservations != nil {
+		t.Fatalf("MCP dispatch_options unexpectedly exposed reservations: %#v", options.Reservations)
 	}
 
-	result := callMCPTool(t, session, ToolStart, StartInput{Agent: AgentCodex, Prompt: "hello"})
-	if !result.IsError || !strings.Contains(toolResultText(result), "benchmark dispatch constraint") {
-		t.Fatalf("expected a benchmark constraint error, got %q", toolResultText(result))
-	}
-	result = callMCPTool(t, session, ToolStart, StartInput{Agent: AgentClaude, Model: "other", Prompt: "hello"})
-	if !result.IsError || !strings.Contains(toolResultText(result), "benchmark dispatch constraint") {
-		t.Fatalf("expected a locked-model error, got %q", toolResultText(result))
+	for _, input := range []StartInput{
+		{Agent: AgentCodex, Prompt: "hello"},
+		{Agent: AgentClaude, Model: "other", Prompt: "hello"},
+	} {
+		result := callMCPTool(t, session, ToolStart, input)
+		if !result.IsError || !strings.Contains(toolResultText(result), "benchmark dispatch constraint") {
+			t.Fatalf("expected a benchmark constraint error for %#v, got %q", input, toolResultText(result))
+		}
 	}
 }
 
-// TestBenchmarkPolicyRejectsPartialExport proves an incomplete policy fails
-// loudly at server construction rather than silently disabling enforcement.
-func TestBenchmarkPolicyRejectsPartialExport(t *testing.T) {
-	_, err := loadBenchmarkPolicy([]string{benchmarkPolicyAgentEnv + "=" + AgentClaude})
-	requireDispatchExitCode(t, err, ExitConfig)
-}
+// TestBenchmarkPolicyEnforcedInBuildOptionsAndStart proves AL_BENCHMARK_DISPATCH_TARGETS
+// enforces real availability, preserves CLI capabilities, rejects malformed policies,
+// and constrains both direct and reservation-backed Start calls (including normalized
+// agent names and default injection).
+func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
+	for _, raw := range []string{"", "not-json", "[]", `[{"agent":"codex","model":"m"}]`} {
+		if _, err := loadBenchmarkPolicy([]string{benchmarkPolicyTargetsEnv + "=" + raw}); err == nil {
+			t.Fatalf("expected error for malformed policy %q", raw)
+		} else {
+			requireDispatchExitCode(t, err, ExitConfig)
+		}
+	}
 
-// TestBenchmarkPolicyInjectsLockedDefaults proves an MCP start that omits model
-// and effort still records the exact treatment identity.
-func TestBenchmarkPolicyInjectsLockedDefaults(t *testing.T) {
-	policy, err := loadBenchmarkPolicy([]string{
-		benchmarkPolicyAgentEnv + "=" + AgentCodex,
-		benchmarkPolicyModelEnv + "=gpt-locked",
-		benchmarkPolicyEffortEnv + "=high",
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	policyEnv := []string{
+		benchmarkPolicyTargetsEnv + `=[{"agent":"codex","model":"gpt-luna","reasoning_effort":"high"},{"agent":"claude","model":"claude-locked","reasoning_effort":"low"}]`,
+	}
+	var lookedUpMu sync.Mutex
+	var lookedUp []string
+	opts, err := BuildOptions(OptionsRequest{
+		Root: root,
+		Env:  policyEnv,
+		LookPath: func(binary string) (string, error) {
+			lookedUpMu.Lock()
+			lookedUp = append(lookedUp, binary)
+			lookedUpMu.Unlock()
+			if binary == "codex" {
+				return "/usr/bin/codex", nil
+			}
+			return "", errors.New("missing")
+		},
+		VersionLookup: func(_, agent string) (string, error) { return supportedProviderVersions[agent], nil },
 	})
+	if err != nil {
+		t.Fatalf("BuildOptions: %v", err)
+	}
+	if opts.Reservations == nil || !opts.Reservations.Start || !opts.Reservations.Continue {
+		t.Fatalf("CLI BuildOptions missing reservations: %#v", opts.Reservations)
+	}
+	if len(opts.Agents) != 2 || !opts.Agents[0].Available || opts.Agents[1].Available || opts.Agents[1].UnavailableReason == "" {
+		t.Fatalf("BuildOptions real availability mismatch: %#v", opts.Agents)
+	}
+	if slices.Contains(lookedUp, "grok") || slices.Contains(lookedUp, "agy") {
+		t.Fatalf("BuildOptions probed non-policy binaries: %v", lookedUp)
+	}
+
+	singleTargetEnv := []string{
+		benchmarkPolicyTargetsEnv + `=[{"agent":"codex","model":"gpt-locked","reasoning_effort":"high"}]`,
+	}
+	var resBuf bytes.Buffer
+	if err := Reserve(ReserveOptions{Root: root, Stdout: &resBuf, Env: []string{}}); err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	var reserved Result
+	if err := json.Unmarshal(resBuf.Bytes(), &reserved); err != nil {
+		t.Fatal(err)
+	}
+	launcher := func(string, string, string) (launchedWorker, error) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			return launchedWorker{}, err
+		}
+		go func() {
+			defer func() { _ = r.Close() }()
+			var b [1]byte
+			_, _ = r.Read(b[:])
+		}()
+		return launchedWorker{gate: w, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
+	}
+	// Off-target model on a reservation is rejected before launching.
+	err = Start(StartOptions{
+		Root: root, WorkDir: root, Agent: "CODEX", Model: "other", Prompt: "hi",
+		Reservation: &reserved.Handle, Env: singleTargetEnv, LookPath: alwaysFound,
+		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		launchWorker:  launcher,
+	})
+	requireDispatchExitCode(t, err, ExitUsage)
+
+	// Normalized uppercase agent with omitted model/effort injects locked defaults into the reserved session.
+	var startBuf bytes.Buffer
+	err = Start(StartOptions{
+		Root: root, WorkDir: root, Agent: "CODEX", Prompt: "hi",
+		Reservation: &reserved.Handle, Stdout: &startBuf, Env: singleTargetEnv, LookPath: alwaysFound,
+		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		launchWorker:  launcher,
+	})
+	if err != nil {
+		t.Fatalf("Start reservation under policy: %v", err)
+	}
+	session, err := loadSession(root, reserved.Handle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, model, effort := AgentCodex, "", ""
-	if err := policy.constrainStart(&agent, &model, &effort); err != nil {
-		t.Fatalf("constrain start: %v", err)
-	}
-	if model != "gpt-locked" || effort != "high" {
-		t.Fatalf("injected selection = %q/%q, want gpt-locked/high", model, effort)
-	}
-}
-
-func TestBenchmarkPolicyAllowsOnlyConfiguredTargetTuples(t *testing.T) {
-	policy, err := loadBenchmarkPolicy([]string{
-		benchmarkPolicyTargetsEnv + `=[{"agent":"codex","model":"gpt-luna","reasoning_effort":"high"},{"agent":"codex","model":"gpt-terra","reasoning_effort":"low"}]`,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	options := &OptionsResponse{}
-	policy.constrainOptions(options)
-	if len(options.Agents) != 1 || len(options.Agents[0].Model.Suggestions) != 2 ||
-		len(options.Agents[0].ReasoningEffort.Suggestions) != 2 {
-		t.Fatalf("multi-target options = %#v", options.Agents)
-	}
-	agent, model, effort := AgentCodex, "gpt-luna", "high"
-	if err := policy.constrainStart(&agent, &model, &effort); err != nil {
-		t.Fatalf("configured tuple rejected: %v", err)
-	}
-	model, effort = "gpt-luna", "low"
-	if err := policy.constrainStart(&agent, &model, &effort); err == nil {
-		t.Fatal("unconfigured model/effort cross-product was accepted")
+	if session.Model != "gpt-locked" || session.ReasoningEffort != "high" {
+		t.Fatalf("injected reservation defaults = %q/%q, want gpt-locked/high", session.Model, session.ReasoningEffort)
 	}
 }
 

@@ -33,6 +33,28 @@ func dispatchTargetConfigured(target TreatmentDispatchTarget) bool {
 	return target.Agent != "" && target.Model != "" && target.ReasoningEffort != ""
 }
 
+func configuredDispatchTargets(config TreatmentDispatchConfig) ([]TreatmentDispatchTarget, error) {
+	candidates := make([]TreatmentDispatchTarget, 0, len(config.PlanReviewers)+2)
+	candidates = append(candidates, config.PlanReviewers...)
+	candidates = append(candidates, config.Implementer, config.CodeReviewer)
+	var unique []TreatmentDispatchTarget
+	seen := make(map[TreatmentDispatchTarget]bool, len(candidates))
+	for _, target := range candidates {
+		if !dispatchTargetConfigured(target) {
+			return nil, fmt.Errorf("dispatch config contains an incomplete target")
+		}
+		if seen[target] {
+			continue
+		}
+		seen[target] = true
+		unique = append(unique, target)
+	}
+	if len(unique) == 0 {
+		return nil, fmt.Errorf("dispatch config has no configured targets")
+	}
+	return unique, nil
+}
+
 type dispatchSlot struct {
 	role   string
 	target TreatmentDispatchTarget

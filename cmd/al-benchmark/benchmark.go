@@ -375,6 +375,15 @@ func formatBenchmarkWorkflow(experiment bench.StudyExperimentProgress) string {
 	switch {
 	case !experiment.AgentLayer:
 		return "  workflow: bare provider; no Agent Layer skills or dispatches"
+	case experiment.CustomRunner:
+		if len(experiment.DispatchTargets) > 0 {
+			parts := make([]string, 0, len(experiment.DispatchTargets))
+			for _, target := range experiment.DispatchTargets {
+				parts = append(parts, fmt.Sprintf("agent=%s, model=%s, reasoning=%s", target.Agent, target.Model, target.ReasoningEffort))
+			}
+			return fmt.Sprintf("  workflow: custom runner; locked dispatch target: %s", strings.Join(parts, ", "))
+		}
+		return "  workflow: custom runner; dispatches locked to study target"
 	case !experiment.Skills:
 		return "  workflow: Agent Layer treatment without skills; no dispatch workflow"
 	case len(experiment.RequiredDispatchRoles) == 0:

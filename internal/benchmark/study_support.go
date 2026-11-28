@@ -15,6 +15,10 @@ import (
 // maxStudySelectionBytes bounds the website-exported selection artifact.
 const maxStudySelectionBytes = 4 << 20
 
+// maxStudyRunnerBytes bounds the total size of a custom-runner directory so
+// its build-time Dockerfile materialization stays safely bounded.
+const maxStudyRunnerBytes = 4 << 20
+
 // benchmarkPlanTask is the immutable task allocation shared by the study
 // scheduler and readiness checks. It deliberately has no legacy-plan fields.
 type benchmarkPlanTask struct {

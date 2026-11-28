@@ -498,3 +498,160 @@ for case in json.load(open(sys.argv[2])):
 		t.Fatalf("MCP preflight rejected a generated launcher: %v\n%s", err, output)
 	}
 }
+
+func TestCustomRunnerAdapterAndSimplifiedDispatchGateContracts(t *testing.T) {
+	tmp := t.TempDir()
+	adapterData, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateData, err := treatmentAssets.ReadFile("assets/al_dispatch_gate.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapterPath := filepath.Join(tmp, "pier_agent_layer.py")
+	gatePath := filepath.Join(tmp, "al_dispatch_gate.py")
+	if err := os.WriteFile(adapterPath, adapterData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gatePath, gateData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import asyncio, importlib.util, json, os, subprocess, sys, tempfile
+from pathlib import Path
+
+# 1. Simplified al_dispatch_gate exports AL_BENCHMARK_DISPATCH_TARGETS and preserves all args.
+adapter_path, gate_path = sys.argv[1], sys.argv[2]
+gate_spec = importlib.util.spec_from_file_location("al_dispatch_gate", gate_path)
+gate_mod = importlib.util.module_from_spec(gate_spec)
+gate_spec.loader.exec_module(gate_mod)
+with tempfile.TemporaryDirectory() as td:
+    constraints = Path(td) / "constraints.json"
+    constraints.write_text(json.dumps({"targets": [{"agent": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "low"}]}))
+    gate_mod.CONSTRAINTS = constraints
+    captured = {}
+    def fake_execv(path, argv):
+        captured["path"] = path
+        captured["argv"] = argv
+        captured["env"] = os.environ.get("AL_BENCHMARK_DISPATCH_TARGETS")
+    gate_mod.os.execv = fake_execv
+    sys.argv = ["al", "-q", "dispatch", "start", "--model", "locked", "--model", "other"]
+    gate_mod.main()
+    assert captured["path"] == gate_mod.REAL_AL
+    assert captured["argv"] == [gate_mod.REAL_AL, "-q", "dispatch", "start", "--model", "locked", "--model", "other"]
+    assert json.loads(captured["env"]) == [{"agent": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "low"}]
+
+# 2. pier_agent_layer custom-runner install_spec chunking, setup without secrets, and run lifecycle.
+spec = importlib.util.spec_from_file_location("pier_agent_layer", adapter_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+with tempfile.TemporaryDirectory() as td:
+    bundle = Path(td) / "bundle"
+    (bundle / "runner").mkdir(parents=True)
+    (bundle / "runner" / "run").write_text("#!/bin/sh\necho ok\n")
+    (bundle / "runner" / "setup").write_text("#!/bin/sh\necho setup\n")
+    (bundle / "runner" / "blob.bin").write_bytes(os.urandom(55000))
+    (bundle / "dispatch-targets.json").write_text(json.dumps({
+        "schema": "agent-layer-benchmark-dispatch-v2",
+        "plan_reviewers": [{"agent": "grok", "model": "grok-4.5", "reasoning_effort": "low"}],
+        "implementer": {"agent": "grok", "model": "grok-4.5", "reasoning_effort": "low"},
+        "code_reviewer": {"agent": "grok", "model": "grok-4.5", "reasoning_effort": "low"},
+    }))
+    cred = Path(td) / "auth.json"
+    cred.write_text('{"token":"secret"}')
+    os.environ["CUSTOM_SECRET"] = "must-not-enter-dockerfile"
+    agent = mod.AgentLayerGrok(
+        logs_dir=Path(td) / "logs", model_name="grok-4.5", version=mod.AgentLayerGrok.PINNED_VERSION,
+        treatment_bundle=str(bundle), treatment_mode="custom-runner",
+        treatment_agent="grok", treatment_model="grok-4.5", treatment_reasoning_effort="low",
+        credential_names="CUSTOM_SECRET", grok_credentials_path=str(cred),
+    )
+    install = agent.install_spec()
+    # Base step + chunked part files (no append copy-up) + unpack + root setup step; no secrets in steps.
+    assert len(install.steps) >= 5, len(install.steps)
+    assert install.steps[-1].user == "root" and "/opt/agent-layer-benchmark-runner/setup" in install.steps[-1].run
+    for step in install.steps:
+        assert "must-not-enter-dockerfile" not in step.run and step.env is None
+        assert len(step.run) < 60000 and ">>" not in step.run
+
+    # Execute real _custom_runner_command (PGID + truncation without fatal exit) & _verify_custom_runner_dispatches.
+    exec_root = Path(td) / "exec"
+    exec_root.mkdir()
+    (exec_root / "run").write_text("#!/bin/sh\npython3 -c 'print(\"x\" * 500)'\n")
+    os.chmod(exec_root / "run", 0o755)
+    mod.REMOTE_RUNNER_DIR = str(exec_root)
+    mod.REMOTE_WORKSPACE = str(exec_root)
+    mod.REMOTE_RUNNER_PGID_FILE = str(exec_root / "runner.pgid")
+    mod.STREAM_BYTE_CAP = 64
+    out_file, err_file = exec_root / "runner.stdout", exec_root / "runner.stderr"
+    res = subprocess.run(agent._custom_runner_command(str(out_file), str(err_file)), shell=True, text=True, capture_output=True)
+    assert res.returncode == 0, res.stderr
+    assert "[truncated: output exceeded byte limit]" in out_file.read_text() and int((exec_root / "runner.pgid").read_text().strip()) > 1
+
+    runs_dir = exec_root / "runs"
+    mod.REMOTE_RUN_DIRS = str(runs_dir)
+    async def run_shell(environment, command, **kwargs):
+        completed = subprocess.run(command, shell=True, text=True, capture_output=True)
+        if completed.returncode != 0:
+            raise RuntimeError(completed.stderr.strip() or completed.stdout.strip())
+    agent.exec_as_agent = run_shell
+    for state, expect_ok in ((None, False), ("running", False), ("completed", True)):
+        if state is not None:
+            (runs_dir / "r1").mkdir(parents=True, exist_ok=True)
+            (runs_dir / "r1" / "dispatch.json").write_text(json.dumps({"id": "r1", "state": state}))
+        ok = True
+        try:
+            asyncio.run(agent._verify_custom_runner_dispatches(object()))
+        except RuntimeError:
+            ok = False
+        assert ok == expect_ok, (state, ok)
+
+    # Preflight executes model discovery without running runner/run.
+    events = []
+    class FakeEnv:
+        async def upload_file(self, src, dst):
+            events.append(("upload", dst))
+    async def run_case(preflight, fail_postcond=False):
+        events.clear()
+        agent._preflight_only = preflight
+        agent._provider_completed = False
+        async def fake_prepare(instr, env):
+            events.append(("prepare", instr))
+            return instr
+        async def fake_exec(environment, command, **kwargs):
+            if "AL_BENCHMARK_TASK_FILE" in (kwargs.get("env") or {}):
+                events.append(("run_runner", kwargs["env"]["AL_BENCHMARK_AGENT"], kwargs["env"]["AL_BENCHMARK_MODEL"], kwargs["env"]["AL_BENCHMARK_REASONING_EFFORT"]))
+            elif "models >" in command:
+                events.append(("model_discovery",))
+            elif "kill -TERM" in command:
+                events.append(("kill_pgid",))
+            elif "rm -f" in command and "auth.json" in command:
+                events.append(("cleanup_cred",))
+        async def fake_verify(env):
+            events.append(("verify_dispatches",))
+            if fail_postcond:
+                raise RuntimeError("no completed dispatch")
+        async def fake_finish(env):
+            events.append(("finish_run", agent._provider_completed))
+        agent._prepare = fake_prepare
+        agent.exec_as_agent = fake_exec
+        agent._verify_custom_runner_dispatches = fake_verify
+        agent._finish_run = fake_finish
+        try:
+            await agent.run("verbatim task", FakeEnv(), None)
+        except RuntimeError:
+            pass
+    asyncio.run(run_case(True))
+    assert ("model_discovery",) in events and not any(e[0] == "run_runner" for e in events), events
+    asyncio.run(run_case(False, fail_postcond=True))
+    assert ("finish_run", False) in events and events.index(("kill_pgid",)) < events.index(("finish_run", False)), events
+    asyncio.run(run_case(False, fail_postcond=False))
+    assert ("run_runner", "grok", "grok-4.5", "low") in events and ("finish_run", True) in events, events
+    assert events.index(("kill_pgid",)) < events.index(("cleanup_cred",)) < events.index(("finish_run", True)), events
+`
+	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, adapterPath, gatePath) // #nosec G204 -- pinned Pier tests checked-in adapter & gate.
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("custom-runner adapter/gate contract failed: %v\n%s", err, output)
+	}
+}

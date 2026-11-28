@@ -1,0 +1,252 @@
+package benchmark
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCustomRunnerStudyValidationAndBundleStaging(t *testing.T) {
+	repo := t.TempDir()
+	studyDir := filepath.Join(repo, "study")
+	if err := writeJSON(filepath.Join(studyDir, "selection.json"), matrixSelectionFixture()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(studyDir, "treatment"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = writeStudyTreatmentConfig(t, filepath.Join(studyDir, "treatment"))
+	runnerDir := filepath.Join(studyDir, "runner")
+	if err := os.MkdirAll(runnerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runnerDir, "run"), []byte("#!/bin/sh\nexit 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runnerDir, "setup"), []byte("#!/bin/sh\necho setup\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runnerDir, "helper.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(studyDir, "instructions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(studyDir, "instructions", "00_rules.md"), []byte("be thorough\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeStudy := func(body string) string {
+		path := filepath.Join(studyDir, "study.toml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	validPath := writeStudy(`selection = "selection.json"
+
+[[experiments]]
+name = "custom"
+model = "luna"
+reasoning = "low"
+config = "treatment/config.toml"
+instructions = "instructions"
+runner = "runner"
+`)
+	prepared, err := prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: validPath})
+	if err != nil {
+		t.Fatalf("prepareStudy valid custom-runner: %v", err)
+	}
+	defer prepared.cleanupInputs()
+	if prepared.experiments[0].inputHashes[studyInputRunner] == "" {
+		t.Fatalf("missing runner digest: %#v", prepared.experiments[0].inputHashes)
+	}
+	progress := studyProgress(prepared, StudyOptions{})
+	if !progress.Experiments[0].CustomRunner || len(progress.Experiments[0].DispatchTargets) != 1 {
+		t.Fatalf("custom-runner progress = %#v", progress.Experiments[0])
+	}
+
+	bundle, err := BuildStudyTreatmentBundle(repo, prepared.experiments[0])
+	if err != nil {
+		t.Fatalf("BuildStudyTreatmentBundle: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(bundle.Root) }()
+	if bundle.Manifest.Mode != TreatmentCustomRunner || len(bundle.Manifest.RequiredRoles) != 0 {
+		t.Fatalf("unexpected bundle manifest: %+v", bundle.Manifest)
+	}
+	for _, rel := range []string{"runner/run", "runner/setup", "runner/helper.txt", "dispatch-targets.json", "adapter/al_dispatch_gate.py"} {
+		if _, err := os.Stat(filepath.Join(bundle.Root, rel)); err != nil {
+			t.Fatalf("bundle missing %s: %v", rel, err)
+		}
+	}
+	stagedConfig, err := os.ReadFile(filepath.Join(bundle.Root, ".agent-layer", "config.toml"))
+	if err != nil || !strings.Contains(string(stagedConfig), "local_config_dir = true") {
+		t.Fatalf("Codex custom-runner config missing local_config_dir: %v\n%s", err, stagedConfig)
+	}
+
+	for _, tc := range []struct {
+		name, extra, want string
+	}{
+		{"missing config", `runner = "runner"`, "runner requires config"},
+		{"with skills", "config = \"treatment/config.toml\"\nrunner = \"runner\"\nskills = \"instructions\"", "runner cannot be combined with skills"},
+		{"with skills_source", "config = \"treatment/config.toml\"\nrunner = \"runner\"\nskills_source = \"treatment/config.toml\"", "runner cannot be combined with skills_source"},
+		{"with entry_prompt", "config = \"treatment/config.toml\"\nrunner = \"runner\"\nentry_prompt = \"treatment/config.toml\"", "runner cannot be combined with entry_prompt"},
+		{"with required_dispatch_roles", "config = \"treatment/config.toml\"\nrunner = \"runner\"\nrequired_dispatch_roles = []", "runner cannot be combined with required_dispatch_roles"},
+	} {
+		path := writeStudy(fmt.Sprintf("selection = \"selection.json\"\n\n[[experiments]]\nname = %q\nmodel = \"luna\"\nreasoning = \"low\"\n%s\n", tc.name, tc.extra))
+		if _, err := prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: path}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: got %v, want %q", tc.name, err, tc.want)
+		}
+	}
+
+	missingRunDir := filepath.Join(studyDir, "bad-runner")
+	if err := os.MkdirAll(missingRunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(missingRunDir, "helper.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badPath := writeStudy("selection = \"selection.json\"\n\n[[experiments]]\nname = \"bad\"\nmodel = \"luna\"\nreasoning = \"low\"\nconfig = \"treatment/config.toml\"\nrunner = \"bad-runner\"\n")
+	if _, err := prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: badPath}); err == nil || !strings.Contains(err.Error(), "entry file named run") {
+		t.Fatalf("missing run entry file error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(missingRunDir, "run"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: badPath}); err == nil || !strings.Contains(err.Error(), "non-empty regular file") {
+		t.Fatalf("empty run entry file error = %v", err)
+	}
+	if err := validateRunnerDirectory(runnerDir, 4); err == nil || !strings.Contains(err.Error(), "maximum total size") {
+		t.Fatalf("oversized runner error = %v", err)
+	}
+}
+
+func TestCustomRunnerCostAccountingConformanceAndPreflight(t *testing.T) {
+	// 1. Claude custom-runner: ignores Pier coordinator cost and sums multi-turn dispatch continue.
+	claudeStage := t.TempDir()
+	dispatchDir := filepath.Join(claudeStage, "jobs", "task", "agent", dispatchEvidenceDir)
+	if err := os.MkdirAll(dispatchDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []struct {
+		id   string
+		cost float64
+	}{{"run-1", 0.40}, {"run-2", 0.60}} {
+		rec := fmt.Sprintf(`{"id":%q,"provider_session_id":"sess-shared","state":"completed"}`, run.id)
+		out := fmt.Sprintf(`{"type":"result","session_id":"sess-shared","total_cost_usd":%.2f}`+"\n", run.cost)
+		if err := os.WriteFile(filepath.Join(dispatchDir, run.id+".json"), []byte(rec), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dispatchDir, run.id+".stdout"), []byte(out), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bogusCoordinator := 99.0
+	claudeCost, err := treatmentClaudeCostForMode(claudeStage, &bogusCoordinator, true)
+	if err != nil {
+		t.Fatalf("treatmentClaudeCostForMode: %v", err)
+	}
+	if claudeCost.coordinator.maximum != 0 || math.Abs(claudeCost.child.minimum-1.0) > 1e-9 || claudeCost.invocations != 2 {
+		t.Fatalf("Claude custom-runner cost = %+v", claudeCost)
+	}
+	rogueClaude := filepath.Join(claudeStage, "jobs", "task", "agent", "sessions", "projects", "-app", "rogue.jsonl")
+	if err := os.MkdirAll(filepath.Dir(rogueClaude), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rogueClaude, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := treatmentClaudeCostForMode(claudeStage, &bogusCoordinator, true); err == nil || !strings.Contains(err.Error(), "unexpected non-dispatch session") {
+		t.Fatalf("rogue Claude session error = %v", err)
+	}
+
+	// 2. Codex custom-runner: attributes dispatched sessions to child and rejects undispatched sessions.
+	codexSession := `{"type":"session_meta","payload":{"id":"sess-1"}}` + "\n" +
+		`{"type":"turn_context","payload":{"model":"gpt-5.6-luna"}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":100},"total_token_usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":100}}}}` + "\n"
+	codexStage := writeCodexCostStage(t,
+		map[string][]byte{"s1.jsonl": []byte(codexSession)},
+		map[string][]byte{"run-1.json": []byte(`{"id":"run-1","provider_session_id":"sess-1","state":"completed"}`)},
+	)
+	codexCost, err := codexAttemptCostForMode(codexStage, true)
+	if err != nil || codexCost.coordinator.maximum != 0 || codexCost.child.minimum <= 0 || codexCost.invocations != 1 {
+		t.Fatalf("Codex custom-runner cost = %+v, err=%v", codexCost, err)
+	}
+	rogueCodex := strings.ReplaceAll(codexSession, "sess-1", "rogue-codex")
+	if err := os.WriteFile(filepath.Join(codexStage, "jobs", "job", "agent", "sessions", "s2.jsonl"), []byte(rogueCodex), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codexAttemptCostForMode(codexStage, true); err == nil || !strings.Contains(err.Error(), "unexpected Codex session") {
+		t.Fatalf("rogue Codex session error = %v", err)
+	}
+
+	// 3. Stream provider custom-runner: expects 0 coordinator sessions and >= 1 completed child.
+	streamStage := t.TempDir()
+	streamDispatch := filepath.Join(streamStage, "jobs", "task", "agent", dispatchEvidenceDir)
+	if err := os.MkdirAll(streamDispatch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(streamDispatch, "r1.json"), []byte(`{"id":"r1","provider_session_id":"g1","state":"completed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	streamData := `{"type":"usage","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":0}}` + "\n" +
+		`{"type":"end","sessionId":"g1","stopReason":"end_turn","total_cost_usd":0.12}` + "\n"
+	if err := os.WriteFile(filepath.Join(streamDispatch, "r1.stdout"), []byte(streamData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	streamCost, err := streamProviderAttemptCostForMode(streamStage, adapterGrok, modelGrok45, true)
+	if err != nil || streamCost.coordinator.maximum != 0 || math.Abs(streamCost.child.minimum-0.12) > 1e-9 {
+		t.Fatalf("Grok custom-runner cost = %+v, err=%v", streamCost, err)
+	}
+
+	// 4. Conformance: passes with locked fresh top-level + resume without model; fails on off-target model.
+	model, effort, _ := ParseModelSelection("luna:low")
+	req := ExecutionRequest{
+		Arm: ArmTreatment, Model: model, Effort: effort, Task: "t1", TaskChecksum: "chk",
+		Bundle: &TreatmentBundle{Manifest: TreatmentManifest{
+			Mode: TreatmentCustomRunner, DispatchConfig: defaultTreatmentDispatchConfig(model, effort),
+		}},
+	}
+	confStage := t.TempDir()
+	confDir := filepath.Join(confStage, "jobs", "t1", "agent", dispatchEvidenceDir)
+	if err := os.MkdirAll(confDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(confDir, "r1.json"), []byte(`{"id":"r1","agent":"codex","model":"gpt-5.6-luna","reasoning_effort":"low","mode":"fresh","state":"completed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(confDir, "r2.json"), []byte(`{"id":"r2","agent":"codex","mode":"resume","state":"completed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := dispatchConformance(confStage, req); err != nil || !ok {
+		t.Fatalf("valid custom-runner conformance = %t, %v", ok, err)
+	}
+	if err := os.WriteFile(filepath.Join(confDir, "r3.json"), []byte(`{"id":"r3","agent":"codex","model":"other-model","reasoning_effort":"low","mode":"fresh","state":"completed","parent_run_id":"r1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := dispatchConformance(confStage, req); err != nil || ok {
+		t.Fatalf("off-target custom-runner conformance = %t, %v, want false", ok, err)
+	}
+
+	// 5. Preflight: custom-runner requires dispatch-options-preflight.json without provider MCP evidence.
+	preflightStage := t.TempDir()
+	trialDir := filepath.Join(preflightStage, "jobs", "job", "t1")
+	if err := os.MkdirAll(filepath.Join(trialDir, "agent", dispatchEvidenceDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(trialDir, "result.json"), []byte(`{"task_checksum":"chk","exception_info":null}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePierTreatmentPreflight(preflightStage, req); err == nil {
+		t.Fatal("expected preflight failure without dispatch-options-preflight.json")
+	}
+	if err := os.WriteFile(filepath.Join(trialDir, "agent", dispatchEvidenceDir, dispatchOptionsPreflightFile), []byte(`{"agents":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePierTreatmentPreflight(preflightStage, req); err != nil {
+		t.Fatalf("custom-runner preflight failed despite dispatch-options-preflight.json: %v", err)
+	}
+}

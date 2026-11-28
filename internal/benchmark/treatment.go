@@ -290,7 +290,10 @@ func validatePinnedStudyBundle(bundle *TreatmentBundle) error {
 func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperiment) (*TreatmentBundle, error) {
 	targetArch := benchmarkTaskContainerArchitecture
 	mode := TreatmentInstructionsOnly
-	if experiment.Skills != "" {
+	switch {
+	case experiment.Runner != "":
+		mode = TreatmentCustomRunner
+	case experiment.Skills != "":
 		mode = TreatmentInstructionsAndSkills
 	}
 	stageParent := filepath.Join(repoRoot, projectpaths.Cache)
@@ -381,7 +384,7 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	if err != nil {
 		return nil, err
 	}
-	if mode == TreatmentInstructionsAndSkills && experiment.model.Adapter == adapterCodex {
+	if (mode == TreatmentInstructionsAndSkills || mode == TreatmentCustomRunner) && experiment.model.Adapter == adapterCodex {
 		orderedConfig, err = configureStudyCodexHome(orderedConfig)
 		if err != nil {
 			return nil, err
@@ -410,9 +413,21 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 			return nil, err
 		}
 	}
+	if mode == TreatmentCustomRunner {
+		if experiment.inputs.Runner == "" {
+			return nil, fmt.Errorf("study input snapshot is missing runner")
+		}
+		if err := validateRunnerDirectory(experiment.inputs.Runner, maxStudyRunnerBytes); err != nil {
+			return nil, fmt.Errorf("validate study runner: %w", err)
+		}
+		if err := copyBoundedRequiredTree(experiment.inputs.Runner, filepath.Join(root, studyInputRunner), maxStudyRunnerBytes); err != nil {
+			return nil, fmt.Errorf("stage study runner: %w", err)
+		}
+	}
+	hasDispatchPolicy := mode == TreatmentInstructionsAndSkills || mode == TreatmentCustomRunner
 	dispatch := defaultTreatmentDispatchConfig(experiment.model, experiment.effort)
 	roles := append([]string(nil), experiment.RequiredDispatchRoles...)
-	if mode != TreatmentInstructionsAndSkills {
+	if !hasDispatchPolicy {
 		dispatch = TreatmentDispatchConfig{}
 		roles = nil
 	} else {
@@ -423,8 +438,12 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 		if err := os.WriteFile(filepath.Join(root, "dispatch-targets.json"), append(data, '\n'), 0o600); err != nil {
 			return nil, err
 		}
-		if _, err := expectedDispatchSlots(roles, dispatch); err != nil {
-			return nil, err
+		if mode == TreatmentInstructionsAndSkills {
+			if _, err := expectedDispatchSlots(roles, dispatch); err != nil {
+				return nil, err
+			}
+		} else {
+			roles = nil
 		}
 	}
 	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
@@ -438,7 +457,7 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	if err := os.WriteFile(adapterPath, adapter, 0o600); err != nil {
 		return nil, err
 	}
-	if mode == TreatmentInstructionsAndSkills {
+	if hasDispatchPolicy {
 		gate, err := treatmentAssets.ReadFile("assets/al_dispatch_gate.py")
 		if err != nil {
 			return nil, err
@@ -500,7 +519,7 @@ func configureStudyCodexHome(content string) (string, error) {
 	agents, _ := config["agents"].(map[string]any)
 	codex, _ := agents["codex"].(map[string]any)
 	if codex == nil || codex["enabled"] != true {
-		return "", fmt.Errorf("benchmark Codex skills treatment requires agents.codex.enabled = true")
+		return "", fmt.Errorf("benchmark Codex dispatch treatment requires agents.codex.enabled = true")
 	}
 	if codex["local_config_dir"] == true {
 		return content, nil
@@ -686,6 +705,10 @@ func copyRequiredFile(source, destination string) error {
 }
 
 func copyRequiredTree(source, destination string) error {
+	return copyBoundedRequiredTree(source, destination, 0)
+}
+
+func copyBoundedRequiredTree(source, destination string, maxBytes int64) error {
 	info, err := os.Stat(source)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", source, err)
@@ -693,6 +716,7 @@ func copyRequiredTree(source, destination string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("required projection %s is not a directory", source)
 	}
+	var totalBytes int64
 	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -708,8 +732,67 @@ func copyRequiredTree(source, destination string) error {
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("effective projection contains non-regular file %s", path)
 		}
+		if maxBytes > 0 {
+			fileInfo, infoErr := entry.Info()
+			if infoErr != nil {
+				return infoErr
+			}
+			totalBytes += fileInfo.Size()
+			if totalBytes > maxBytes {
+				return fmt.Errorf("directory exceeds maximum total size of %d bytes", maxBytes)
+			}
+		}
 		return copyRequiredFile(path, target)
 	})
+}
+
+func validateRunnerDirectory(root string, maxBytes int64) error {
+	info, err := os.Lstat(root)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("must be a directory")
+	}
+	var totalBytes int64
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return walkErr
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("contains non-regular file %s", path)
+		}
+		fileInfo, infoErr := entry.Info()
+		if infoErr != nil {
+			return infoErr
+		}
+		totalBytes += fileInfo.Size()
+		if maxBytes > 0 && totalBytes > maxBytes {
+			return fmt.Errorf("exceeds maximum total size of %d bytes", maxBytes)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	runInfo, err := os.Lstat(filepath.Join(root, "run"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("must contain an entry file named run")
+		}
+		return fmt.Errorf("inspect run entry file: %w", err)
+	}
+	if !runInfo.Mode().IsRegular() || runInfo.Size() == 0 {
+		return fmt.Errorf("entry file run must be a non-empty regular file")
+	}
+	if setupInfo, err := os.Lstat(filepath.Join(root, "setup")); err == nil {
+		if !setupInfo.Mode().IsRegular() || setupInfo.Size() == 0 {
+			return fmt.Errorf("optional setup entry file must be a non-empty regular file")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect setup entry file: %w", err)
+	}
+	return nil
 }
 
 func buildDevelopmentLinuxBinary(sourceRoot, root, targetArch string) (string, string, error) {

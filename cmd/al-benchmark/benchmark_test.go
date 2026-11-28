@@ -356,6 +356,10 @@ func TestFormatBenchmarkWorkflowDisclosesEffectiveContract(t *testing.T) {
 		want       string
 	}{
 		{name: "bare", experiment: bench.StudyExperimentProgress{}, want: "bare provider; no Agent Layer skills or dispatches"},
+		{name: "custom runner", experiment: bench.StudyExperimentProgress{
+			AgentLayer: true, CustomRunner: true,
+			DispatchTargets: []bench.StudyDispatchTargetProgress{{Agent: "codex", Model: "gpt-5.6-luna", ReasoningEffort: "low"}},
+		}, want: "custom runner; locked dispatch target: agent=codex, model=gpt-5.6-luna, reasoning=low"},
 		{name: "treatment without skills", experiment: bench.StudyExperimentProgress{AgentLayer: true}, want: "treatment without skills; no dispatch workflow"},
 		{name: "unconstrained skills", experiment: bench.StudyExperimentProgress{AgentLayer: true, Skills: true}, want: "single-agent execution is allowed"},
 		{name: "mandatory dispatches", experiment: bench.StudyExperimentProgress{

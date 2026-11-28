@@ -100,6 +100,19 @@ func Start(opts StartOptions) error {
 	if !ok {
 		return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, opts.Agent))
 	}
+	policy, err := loadBenchmarkPolicy(env)
+	if err != nil {
+		return err
+	}
+	if policy.active {
+		model := strings.TrimSpace(opts.Model)
+		effort := strings.TrimSpace(opts.ReasoningEffort)
+		if err := policy.constrainStart(requested.Name, &model, &effort); err != nil {
+			return exitError(ExitUsage, err.Error())
+		}
+		opts.Model = model
+		opts.ReasoningEffort = effort
+	}
 	if opts.beforeProvider != nil {
 		release, err := opts.beforeProvider(opts.Context, requested.Name)
 		if err != nil {

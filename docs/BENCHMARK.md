@@ -171,6 +171,40 @@ The task line distinguishes a task-specific failure from Docker capacity, regist
 
 Treatment bundles exclude project memory and personal context. Declared benchmark instructions must therefore be self-contained; instructions that reference excluded project-state documents such as `CONTEXT.md`, `DECISIONS.md`, or `MEMORY.md`, or paths beneath `guides/`, fail before provider execution instead of producing treatment-only failed reads.
 
+## Custom runner arms
+
+An experiment in `study.toml` may declare `runner = "<relative-dir>"` to benchmark an external orchestrator or workflow engine that drives the study's locked provider through `al dispatch` inside the DeepSWE container:
+
+```toml
+[[experiments]]
+name = "custom-orchestrator"
+model = "codex/gpt-5.6-luna"
+reasoning = "low"
+config = "treatment/config.toml"
+instructions = "treatment/official-instructions" # optional
+runner = "runner"
+```
+
+Mode and input rules:
+
+- `runner` selects treatment mode `custom-runner`, requires `config`, allows optional `instructions`, and rejects `skills`, `skills_source`, `entry_prompt`, and `required_dispatch_roles`.
+- The directory must remain within the study directory, contain only regular files within the 4 MiB total size cap, include a non-empty `run` entry file, and may include an optional non-empty `setup` entry file alongside sibling lockfiles or helper files.
+
+Build-time installation and pinning expectations:
+
+- During Docker image build (before runtime egress proxy lockdown), `runner/` is materialized into root-owned, non-agent-writable `/opt/agent-layer-benchmark-runner` with executable permissions on `run` (and `setup` when present).
+- When `setup` is present, Pier runs it as `root` from `/opt/agent-layer-benchmark-runner` during image build without secrets (`credential_names` are never passed into build steps, and the generated Dockerfile is retained in trial artifacts).
+- Pin every tool, interpreter, and dependency version installed by `setup` (using exact versions, lockfiles, and digests) so image builds remain reproducible across runs.
+
+Runtime execution, container `PATH`, and accounting:
+
+- At runtime, the adapter stages provider credentials, writes the verbatim task prompt outside `/app` to `$AL_BENCHMARK_TASK_FILE`, and executes `/opt/agent-layer-benchmark-runner/run` as the `agent` user in `/app` in its own process group with `AL_BENCHMARK_TASK_FILE`, `AL_BENCHMARK_AGENT`, `AL_BENCHMARK_MODEL`, and `AL_BENCHMARK_REASONING_EFFORT` set.
+- Pier forces `PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin` via `--agent-env` (with `~/.nvm` sourced for Codex and `$HOME/.local/bin` prepended for Claude). Install runner executables into `/usr/local/bin` during `setup` or invoke them via explicit paths inside `run`.
+- `al` inside the container exports the root-owned locked target policy (`AL_BENCHMARK_DISPATCH_TARGETS`) to the Go runtime, so `al dispatch options` and `al dispatch start` (including leading root flags, duplicate flags, and `--reservation`) enforce the exact study target and return real availability, reservation, and quota capabilities.
+- Runner stdout/stderr are captured as bounded diagnostic artifacts (`custom-runner.stdout`, `custom-runner.stderr`, truncated on overflow rather than failing the process). On teardown, the adapter terminates the runner's process group before cancelling straggler dispatches, removes staged credentials, and collects dispatch evidence, provider sessions, and workspace patches.
+- Before recording provider completion, the adapter requires at least one completed dispatch record and zero non-completed records. Cost accounting attributes all billed provider sessions to dispatched children (zero coordinator cost), and conformance requires at least one completed fresh top-level dispatch on the locked target, all dispatch records completed, and all model-bearing records on the locked target.
+- `--dry-run` preflight runs build-time `setup`, provider credential staging, Antigravity/Grok `model-discovery.txt` capture, configured MCP transport preflight, and `al dispatch options` without invoking `runner/run` or provider-coordinator MCP checks.
+
 ## Registry availability and verification
 
 DeepSWE execution still depends on its upstream digest-pinned ECR images. Readiness and execution preflight the selected study tasks; `--task` can narrow an explicit audit. An unfiltered `al-benchmark readiness` audits the full catalog and can download many gigabytes. Run it only deliberately on a host with sufficient Docker disk. Cached receipts do not guarantee that a later cold image pull will succeed.

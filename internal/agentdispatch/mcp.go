@@ -65,7 +65,6 @@ type dispatchToolServer struct {
 	waitTimeout      time.Duration
 	toolTimeout      time.Duration
 	progressInterval time.Duration
-	policy           benchmarkPolicy
 	discoveryOnce    sync.Once
 	discoveryGate    chan struct{}
 	discoveryCleanup *agentoptions.DiscoveryCleanup
@@ -162,8 +161,7 @@ func newDispatchToolServer(opts MCPServerOptions) (*dispatchToolServer, error) {
 	if err != nil {
 		return nil, exitError(ExitConfig, err.Error())
 	}
-	policy, err := loadBenchmarkPolicy(env)
-	if err != nil {
+	if _, err := loadBenchmarkPolicy(env); err != nil {
 		return nil, err
 	}
 	tools := &dispatchToolServer{
@@ -176,7 +174,6 @@ func newDispatchToolServer(opts MCPServerOptions) (*dispatchToolServer, error) {
 		toolTimeout:      config.DispatchMCPToolTimeout(project.Config),
 		progressInterval: mcpProgressInterval,
 		snapshot:         versiondispatch.RunningFromImageCache(),
-		policy:           policy,
 		discoveryCleanup: opts.discoveryCleanup,
 	}
 	if tools.workDir == "" {
@@ -304,7 +301,6 @@ func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolR
 	}
 	options.Reservations = nil
 	options.Server = s.serverCode()
-	s.policy.constrainOptions(options)
 	return nil, options, nil
 }
 
@@ -312,16 +308,11 @@ func (s *dispatchToolServer) handleStart(ctx context.Context, _ *mcp.CallToolReq
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	agent := strings.TrimSpace(input.Agent)
-	model := strings.TrimSpace(input.Model)
-	effort := strings.TrimSpace(input.ReasoningEffort)
-	if err := s.policy.constrainStart(&agent, &model, &effort); err != nil {
-		return nil, nil, err
-	}
 	var out bytes.Buffer
 	err := Start(StartOptions{
-		Context: ctx, Root: s.root, WorkDir: s.workDir, Agent: agent, Model: model,
-		ReasoningEffort: effort, Role: strings.TrimSpace(input.Role), Skill: strings.TrimSpace(input.Skill),
+		Context: ctx, Root: s.root, WorkDir: s.workDir, Agent: strings.TrimSpace(input.Agent),
+		Model: strings.TrimSpace(input.Model), ReasoningEffort: strings.TrimSpace(input.ReasoningEffort),
+		Role: strings.TrimSpace(input.Role), Skill: strings.TrimSpace(input.Skill),
 		MaxDepth: input.MaxDepth, Prompt: input.Prompt, PromptFile: input.PromptFile,
 		Stdout: &out, Stderr: io.Discard, Env: s.env,
 		beforeProvider: s.acquireProvider,

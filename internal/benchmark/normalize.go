@@ -29,6 +29,7 @@ const (
 	grokMCPPreflightEvidence        = "grok-mcp-preflight.json"
 	dispatchOptionsPreflightFile    = "dispatch-options-preflight.json"
 	stdoutArtifactExtension         = ".stdout"
+	jsonlArtifactExtension          = ".jsonl"
 	shortContextBand                = "short_context"
 	longContextBand                 = "long_context"
 )
@@ -143,20 +144,21 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 		return AttemptResult{}, err
 	}
 	if request.Model.Adapter == adapterCodex || request.Model.Adapter == adapterAntigravity || request.Model.Adapter == adapterGrok || request.Arm == ArmTreatment {
+		customRunner := isCustomRunnerRequest(request)
 		var costs treatmentCost
 		var costErr error
 		switch request.Model.Adapter {
 		case adapterCodex:
-			costs, costErr = codexAttemptCost(stage)
+			costs, costErr = codexAttemptCostForMode(stage, customRunner)
 			result.CostKind = costKindProviderUsage
 			if costs.total.minimum != costs.total.maximum {
 				result.CostKind += "-range"
 			}
 		case adapterClaudeCode:
-			costs, costErr = treatmentClaudeCost(stage, raw.AgentResult.CostUSD)
+			costs, costErr = treatmentClaudeCostForMode(stage, raw.AgentResult.CostUSD, customRunner)
 			result.CostKind = costKindProviderTotal
 		case adapterAntigravity, adapterGrok:
-			costs, costErr = streamProviderAttemptCost(stage, request.Model.Adapter, request.Model.RuntimeIdentifier)
+			costs, costErr = streamProviderAttemptCostForMode(stage, request.Model.Adapter, request.Model.RuntimeIdentifier, customRunner)
 			if costs.providerReported {
 				result.CostKind = costKindProviderTotal
 			} else {
@@ -239,6 +241,33 @@ func pierTaskResultMissing(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, errPierTaskResultAbsent)
 }
 
+func isCustomRunnerRequest(request ExecutionRequest) bool {
+	return request.Bundle != nil && request.Bundle.Manifest.Mode == TreatmentCustomRunner
+}
+
+func requirePreflightEvidenceFiles(stage string, required ...string) error {
+	want := make(map[string]bool, len(required))
+	for _, name := range required {
+		want[name] = true
+	}
+	evidence, err := stageJobFiles(stage, false, func(_ string, entry fs.DirEntry) bool {
+		return want[entry.Name()]
+	})
+	if err != nil {
+		return fmt.Errorf("inspect runtime preflight evidence: %w", err)
+	}
+	evidenceCounts := make(map[string]int, len(required))
+	for _, path := range evidence {
+		evidenceCounts[filepath.Base(path)]++
+	}
+	for _, name := range required {
+		if evidenceCounts[name] != 1 {
+			return fmt.Errorf("treatment runtime preflight did not preserve %s", name)
+		}
+	}
+	return nil
+}
+
 func validatePierTreatmentPreflight(stage string, request ExecutionRequest) error {
 	raw, err := readPierTaskResult(stage, request)
 	if err != nil {
@@ -252,30 +281,24 @@ func validatePierTreatmentPreflight(stage string, request ExecutionRequest) erro
 			return err
 		}
 	}
-	if request.Bundle != nil && request.Bundle.Manifest.Mode == TreatmentInstructionsAndSkills {
-		provider, err := benchmarkProvider(request.Model.Adapter)
-		if err != nil {
-			return err
-		}
-		required := provider.PreflightEvidence
-		evidence, err := stageJobFiles(stage, false, func(_ string, entry fs.DirEntry) bool {
-			return entry.Name() == required || entry.Name() == dispatchOptionsPreflightFile
-		})
-		if err != nil {
-			return fmt.Errorf("inspect runtime preflight evidence: %w", err)
-		}
-		evidenceCounts := make(map[string]int, 2)
-		for _, path := range evidence {
-			evidenceCounts[filepath.Base(path)]++
-		}
-		for _, name := range []string{required, dispatchOptionsPreflightFile} {
-			if evidenceCounts[name] != 1 {
-				return fmt.Errorf("treatment runtime preflight did not preserve %s", name)
+	if request.Bundle != nil {
+		switch request.Bundle.Manifest.Mode {
+		case TreatmentInstructionsAndSkills:
+			provider, err := benchmarkProvider(request.Model.Adapter)
+			if err != nil {
+				return err
+			}
+			if err := requirePreflightEvidenceFiles(stage, provider.PreflightEvidence, dispatchOptionsPreflightFile); err != nil {
+				return err
+			}
+		case TreatmentCustomRunner:
+			if err := requirePreflightEvidenceFiles(stage, dispatchOptionsPreflightFile); err != nil {
+				return err
 			}
 		}
 	}
 	providerSessions, err := stageJobFiles(stage, false, func(path string, _ fs.DirEntry) bool {
-		return filepath.Ext(path) == ".jsonl" &&
+		return filepath.Ext(path) == jsonlArtifactExtension &&
 			strings.Contains(path, string(filepath.Separator)+"agent"+string(filepath.Separator)+"sessions"+string(filepath.Separator))
 	})
 	if err != nil {
@@ -442,6 +465,9 @@ func dispatchConformance(stage string, request ExecutionRequest) (bool, error) {
 	if request.Bundle.Manifest.Mode == TreatmentInstructionsOnly {
 		return len(paths) == 0 && len(required) == 0, nil
 	}
+	if request.Bundle.Manifest.Mode == TreatmentCustomRunner {
+		return customRunnerDispatchConformance(paths, required, request.Bundle.Manifest.DispatchConfig)
+	}
 	if request.Bundle.Manifest.Mode != TreatmentInstructionsAndSkills {
 		return false, nil
 	}
@@ -496,6 +522,75 @@ func dispatchConformance(stage string, request ExecutionRequest) (bool, error) {
 func dispatchRecordMatchesSlot(record dispatchConformanceRecord, slot dispatchSlot) bool {
 	return record.Role == slot.role && record.Agent == slot.target.Agent &&
 		record.Model == slot.target.Model && record.ReasoningEffort == slot.target.ReasoningEffort
+}
+
+func customRunnerDispatchConformance(paths, required []string, config TreatmentDispatchConfig) (bool, error) {
+	if len(required) != 0 || len(paths) == 0 {
+		return false, nil
+	}
+	targets, err := configuredDispatchTargets(config)
+	if err != nil {
+		return false, err
+	}
+	seenIDs := make(map[string]bool, len(paths))
+	hasFreshTopLevel := false
+	for _, path := range paths {
+		data, err := os.ReadFile(path) // #nosec G122,G304 -- path was discovered below the restricted attempt stage.
+		if err != nil {
+			return false, fmt.Errorf("read treatment dispatch evidence: %w", err)
+		}
+		var record dispatchConformanceRecord
+		if err := json.Unmarshal(data, &record); err != nil {
+			return false, fmt.Errorf("decode treatment dispatch evidence: %w", err)
+		}
+		if record.ID == "" || record.State != dispatchRunStateCompleted {
+			return false, nil
+		}
+		if seenIDs[record.ID] {
+			return false, fmt.Errorf("treatment dispatch lifecycle %q is duplicated", record.ID)
+		}
+		seenIDs[record.ID] = true
+		if !dispatchRecordMatchesAgent(record, targets) {
+			return false, nil
+		}
+		if (record.Model != "" || record.Mode == dispatchRunModeFresh) && !dispatchRecordMatchesTarget(record, targets) {
+			return false, nil
+		}
+		if record.Model == "" && record.ReasoningEffort != "" && !dispatchRecordMatchesAgentEffort(record, targets) {
+			return false, nil
+		}
+		if record.Mode == dispatchRunModeFresh && record.ParentRunID == "" && dispatchRecordMatchesTarget(record, targets) {
+			hasFreshTopLevel = true
+		}
+	}
+	return hasFreshTopLevel, nil
+}
+
+func dispatchRecordMatchesAgent(record dispatchConformanceRecord, targets []TreatmentDispatchTarget) bool {
+	for _, target := range targets {
+		if record.Agent == target.Agent {
+			return true
+		}
+	}
+	return false
+}
+
+func dispatchRecordMatchesAgentEffort(record dispatchConformanceRecord, targets []TreatmentDispatchTarget) bool {
+	for _, target := range targets {
+		if record.Agent == target.Agent && record.ReasoningEffort == target.ReasoningEffort {
+			return true
+		}
+	}
+	return false
+}
+
+func dispatchRecordMatchesTarget(record dispatchConformanceRecord, targets []TreatmentDispatchTarget) bool {
+	for _, target := range targets {
+		if record.Agent == target.Agent && record.Model == target.Model && record.ReasoningEffort == target.ReasoningEffort {
+			return true
+		}
+	}
+	return false
 }
 
 func submittedPatchBytes(stage string, treatment bool) (int64, error) {
@@ -563,12 +658,16 @@ type treatmentCost struct {
 }
 
 func codexAttemptCost(stage string) (treatmentCost, error) {
+	return codexAttemptCostForMode(stage, false)
+}
+
+func codexAttemptCostForMode(stage string, customRunner bool) (treatmentCost, error) {
 	pricing, err := loadBenchmarkPricing()
 	if err != nil {
 		return treatmentCost{}, err
 	}
 	sessions, err := stageJobFiles(stage, false, func(path string, _ fs.DirEntry) bool {
-		return filepath.Ext(path) == ".jsonl" && strings.Contains(filepath.ToSlash(path), "/agent/sessions/")
+		return filepath.Ext(path) == jsonlArtifactExtension && strings.Contains(filepath.ToSlash(path), "/agent/sessions/")
 	})
 	if err != nil {
 		return treatmentCost{}, fmt.Errorf("find Codex provider sessions: %w", err)
@@ -579,6 +678,9 @@ func codexAttemptCost(stage string) (treatmentCost, error) {
 	dispatchSessions, err := dispatchProviderSessions(stage)
 	if err != nil {
 		return treatmentCost{}, err
+	}
+	if customRunner && len(dispatchSessions) == 0 {
+		return treatmentCost{}, fmt.Errorf("custom-runner benchmark attempt has no Codex dispatch session evidence")
 	}
 	var result treatmentCost
 	sessionIDs := make(map[string]bool, len(sessions))
@@ -603,6 +705,12 @@ func codexAttemptCost(stage string) (treatmentCost, error) {
 		if len(dispatchSessions[usage.id]) > 0 {
 			usage.isChild = true
 		}
+		if customRunner && !usage.isChild {
+			return treatmentCost{}, fmt.Errorf(
+				"custom-runner benchmark attempt has unexpected Codex session %q without a matching dispatch record",
+				usage.id,
+			)
+		}
 		result.total.add(usage.cost)
 		if usage.isChild {
 			result.child.add(usage.cost)
@@ -619,16 +727,35 @@ func codexAttemptCost(stage string) (treatmentCost, error) {
 			)
 		}
 	}
+	if customRunner && result.invocations == 0 {
+		return treatmentCost{}, fmt.Errorf("custom-runner benchmark attempt has no completed Codex child sessions")
+	}
 	return result, nil
 }
 
 func treatmentClaudeCost(stage string, coordinator *float64) (treatmentCost, error) {
-	if coordinator == nil || *coordinator < 0 {
-		return treatmentCost{}, fmt.Errorf("claude treatment coordinator cost is unavailable")
+	return treatmentClaudeCostForMode(stage, coordinator, false)
+}
+
+func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner bool) (treatmentCost, error) {
+	var result treatmentCost
+	if !customRunner {
+		if coordinator == nil || *coordinator < 0 {
+			return treatmentCost{}, fmt.Errorf("claude treatment coordinator cost is unavailable")
+		}
+		result.coordinator = costRange{minimum: *coordinator, maximum: *coordinator}
+		result.invocations = 1
 	}
 	dispatchSessions, err := dispatchProviderSessions(stage)
 	if err != nil {
 		return treatmentCost{}, err
+	}
+	runToSession, err := dispatchRunToSessionMap(stage)
+	if err != nil {
+		return treatmentCost{}, err
+	}
+	if customRunner && len(runToSession) == 0 {
+		return treatmentCost{}, fmt.Errorf("claude custom-runner treatment has no completed dispatch sessions")
 	}
 	paths, err := stageJobFiles(stage, false, func(path string, _ fs.DirEntry) bool {
 		return parentDirIs(path, dispatchEvidenceDir) && filepath.Ext(path) == stdoutArtifactExtension
@@ -636,32 +763,66 @@ func treatmentClaudeCost(stage string, coordinator *float64) (treatmentCost, err
 	if err != nil {
 		return treatmentCost{}, fmt.Errorf("find Claude dispatch billing evidence: %w", err)
 	}
-	result := treatmentCost{
-		coordinator: costRange{minimum: *coordinator, maximum: *coordinator},
-		invocations: 1,
-	}
-	seen := make(map[string]bool, len(paths))
+	seenRuns := make(map[string]bool, len(paths))
+	seenSessions := make(map[string]bool, len(dispatchSessions))
 	for _, path := range paths {
+		runID := strings.TrimSuffix(filepath.Base(path), stdoutArtifactExtension)
 		sessionID, cost, parseErr := parseClaudeSessionCost(path)
 		if parseErr != nil {
 			return treatmentCost{}, parseErr
 		}
-		if len(dispatchSessions[sessionID]) == 0 {
+		expectedSessionID, knownRun := runToSession[runID]
+		if !knownRun || len(dispatchSessions[sessionID]) == 0 {
 			return treatmentCost{}, fmt.Errorf("claude dispatch billing session %q has no matching dispatch record", sessionID)
 		}
-		if seen[sessionID] {
-			return treatmentCost{}, fmt.Errorf("claude dispatch billing session %q is duplicated", sessionID)
+		if expectedSessionID != sessionID {
+			return treatmentCost{}, fmt.Errorf("claude dispatch billing run %q belongs to session %q, but dispatch record expects %q", runID, sessionID, expectedSessionID)
 		}
-		seen[sessionID] = true
+		if seenRuns[runID] {
+			return treatmentCost{}, fmt.Errorf("claude dispatch billing run %q is duplicated", runID)
+		}
+		seenRuns[runID] = true
+		seenSessions[sessionID] = true
 		result.child.add(costRange{minimum: cost, maximum: cost})
 		result.invocations++
 	}
-	if len(seen) != len(dispatchSessions) {
+	if len(seenSessions) != len(dispatchSessions) {
 		return treatmentCost{}, fmt.Errorf(
 			"claude treatment has billing evidence for %d of %d dispatch sessions",
-			len(seen),
+			len(seenSessions),
 			len(dispatchSessions),
 		)
+	}
+	if len(seenRuns) != len(runToSession) {
+		return treatmentCost{}, fmt.Errorf(
+			"claude treatment has billing evidence for %d of %d dispatch runs",
+			len(seenRuns),
+			len(runToSession),
+		)
+	}
+	if customRunner && result.invocations == 0 {
+		return treatmentCost{}, fmt.Errorf("claude custom-runner treatment has no billed child invocations")
+	}
+	if customRunner {
+		unexpected, err := stageJobFiles(stage, false, func(path string, entry fs.DirEntry) bool {
+			if !entry.Type().IsRegular() {
+				return false
+			}
+			if entry.Name() == "claude-code.txt" && parentDirIs(path, benchmarkAgentDir) {
+				return true
+			}
+			if filepath.Ext(entry.Name()) == jsonlArtifactExtension && filepath.Base(filepath.Dir(filepath.Dir(path))) == "projects" {
+				sessionID := strings.TrimSuffix(entry.Name(), jsonlArtifactExtension)
+				return len(dispatchSessions[sessionID]) == 0
+			}
+			return false
+		})
+		if err != nil {
+			return treatmentCost{}, fmt.Errorf("inspect Claude custom-runner session evidence: %w", err)
+		}
+		if len(unexpected) > 0 {
+			return treatmentCost{}, fmt.Errorf("claude custom-runner treatment has unexpected non-dispatch session evidence %s", filepath.Base(unexpected[0]))
+		}
 	}
 	result.total = result.coordinator
 	result.total.add(result.child)
@@ -673,6 +834,10 @@ func treatmentClaudeCost(stage string, coordinator *float64) (treatmentCost, err
 // subscription total: Antigravity reports usage rather than subscription cost,
 // and Grok is reconstructed from the provider's request usage records.
 func streamProviderAttemptCost(stage, provider, model string) (treatmentCost, error) {
+	return streamProviderAttemptCostForMode(stage, provider, model, false)
+}
+
+func streamProviderAttemptCostForMode(stage, provider, model string, customRunner bool) (treatmentCost, error) {
 	pricing, err := loadBenchmarkPricing()
 	if err != nil {
 		return treatmentCost{}, err
@@ -842,7 +1007,14 @@ func streamProviderAttemptCost(stage, provider, model string) (treatmentCost, er
 			return treatmentCost{}, fmt.Errorf("%s dispatch session %q has no captured provider usage evidence", provider, id)
 		}
 	}
-	if coordinatorSessions != 1 {
+	if customRunner {
+		if coordinatorSessions != 0 {
+			return treatmentCost{}, fmt.Errorf("custom-runner benchmark attempt has %d %s coordinator usage sessions; expected zero", coordinatorSessions, provider)
+		}
+		if len(dispatch) == 0 {
+			return treatmentCost{}, fmt.Errorf("custom-runner benchmark attempt has no completed %s dispatch sessions", provider)
+		}
+	} else if coordinatorSessions != 1 {
 		return treatmentCost{}, fmt.Errorf("benchmark attempt has %d %s coordinator usage sessions; expected exactly one", coordinatorSessions, provider)
 	}
 	if result.invocations == 0 {
