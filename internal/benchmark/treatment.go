@@ -1,9 +1,12 @@
 package benchmark
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -95,14 +98,16 @@ type TreatmentManifest struct {
 	Mode                   string                  `json:"mode"`
 	AgentTimeoutMultiplier float64                 `json:"agent_timeout_multiplier"`
 	Files                  []TreatmentFile         `json:"files"`
+	EmptyDirs              []string                `json:"empty_dirs,omitempty"`
 	RequiredRoles          []string                `json:"required_dispatch_roles"`
 	DispatchConfig         TreatmentDispatchConfig `json:"dispatch_config,omitempty"`
 }
 
 // TreatmentFile is the content-addressed declaration for one injected file.
 type TreatmentFile struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
+	Path       string `json:"path"`
+	SHA256     string `json:"sha256"`
+	Executable bool   `json:"executable,omitempty"`
 }
 
 // studyTreatmentPin is the immutable pin written by the study runner. It is
@@ -265,7 +270,7 @@ func validatePinnedStudyBundle(bundle *TreatmentBundle) error {
 		return fmt.Errorf("rehash pinned study bundle: %w", err)
 	}
 	hash, err := hashCanonical(manifest)
-	if err != nil || hash != bundle.ManifestHash || !slices.Equal(manifest.Files, bundle.Manifest.Files) {
+	if err != nil || hash != bundle.ManifestHash || !slices.Equal(manifest.Files, bundle.Manifest.Files) || !slices.Equal(manifest.EmptyDirs, bundle.Manifest.EmptyDirs) {
 		return fmt.Errorf("pinned study bundle content differs from immutable manifest")
 	}
 	for _, item := range []struct{ path, want, label string }{{bundle.AdapterPath, bundle.AdapterSHA256, "adapter"}, {bundle.LinuxBinary, bundle.LinuxBinarySHA256, "runtime"}} {
@@ -694,9 +699,19 @@ func rewriteTreatmentFile(restricted *os.Root, path string, entry fs.DirEntry, r
 }
 
 func copyRequiredFile(source, destination string) error {
-	info, err := os.Stat(source)
-	if err != nil {
-		return fmt.Errorf("read %s: %w", source, err)
+	return copyTreeFile(source, destination, false)
+}
+
+func copyTreeFile(source, destination string, preserveExec bool) error {
+	mode := fs.FileMode(0o600)
+	if preserveExec {
+		info, err := os.Stat(source)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", source, err)
+		}
+		if info.Mode()&0o111 != 0 {
+			mode = 0o700
+		}
 	}
 	data, err := os.ReadFile(source) // #nosec G304 -- source is an explicit study input or verified evidence path.
 	if err != nil {
@@ -705,11 +720,10 @@ func copyRequiredFile(source, destination string) error {
 	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
 		return err
 	}
-	mode := fs.FileMode(0o600)
-	if info.Mode()&0o111 != 0 {
-		mode = 0o700
+	if err := os.WriteFile(destination, data, mode); err != nil { // #nosec G703 -- destination is constructed from the controlled temporary bundle root.
+		return err
 	}
-	return os.WriteFile(destination, data, mode) // #nosec G703 -- destination is constructed from the controlled temporary bundle root.
+	return os.Chmod(destination, mode) // #nosec G302 -- explicit 0600 or 0700 owner-only mode for staged inputs and evidence.
 }
 
 func copyRequiredTree(source, destination string) error {
@@ -750,7 +764,7 @@ func copyBoundedRequiredTree(source, destination string, maxBytes int64) error {
 				return fmt.Errorf("directory exceeds maximum total size of %d bytes", maxBytes)
 			}
 		}
-		return copyRequiredFile(path, target)
+		return copyTreeFile(path, target, true)
 	})
 }
 
@@ -808,7 +822,106 @@ func validateRunnerDirectory(root string, maxBytes int64) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect setup entry file: %w", err)
 	}
+	archiveB64Len, err := customRunnerArchiveB64Size(root)
+	if err != nil {
+		return fmt.Errorf("measure packed archive size: %w", err)
+	}
+	if archiveB64Len > maxStudyRunnerArchiveB64Bytes {
+		return fmt.Errorf(
+			"packed archive exceeds Dockerfile install limit (%d base64 bytes > %d); install large binaries or dependencies in runner/setup instead",
+			archiveB64Len,
+			maxStudyRunnerArchiveB64Bytes,
+		)
+	}
 	return nil
+}
+
+// customRunnerArchiveB64Size mirrors _build_custom_runner_archive_b64 in
+// assets/pier_agent_layer.py so study validation enforces the exact Dockerfile
+// chunk ceiling before image build.
+func customRunnerArchiveB64Size(root string) (int, error) {
+	var dirs []string
+	var files []string
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if relative != "." {
+				dirs = append(dirs, filepath.ToSlash(relative))
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("contains non-regular file %s", path)
+		}
+		files = append(files, filepath.ToSlash(relative))
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	sort.Strings(dirs)
+	sort.Strings(files)
+	var buf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return 0, err
+	}
+	tw := tar.NewWriter(gz)
+	const runnerArchiveOwner = "root"
+	for _, dir := range dirs {
+		if err := tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeDir,
+			Name:     dir,
+			Mode:     0o755,
+			Uname:    runnerArchiveOwner,
+			Gname:    runnerArchiveOwner,
+			Format:   tar.FormatPAX,
+		}); err != nil {
+			return 0, err
+		}
+	}
+	for _, rel := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		info, statErr := os.Lstat(full)
+		if statErr != nil {
+			return 0, statErr
+		}
+		data, readErr := os.ReadFile(full) // #nosec G304 -- validated regular file below runner root.
+		if readErr != nil {
+			return 0, readErr
+		}
+		mode := int64(0o644)
+		if rel == commandRun || rel == "setup" || info.Mode()&0o111 != 0 {
+			mode = 0o755
+		}
+		if err := tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeReg,
+			Name:     rel,
+			Size:     int64(len(data)),
+			Mode:     mode,
+			Uname:    runnerArchiveOwner,
+			Gname:    runnerArchiveOwner,
+			Format:   tar.FormatPAX,
+		}); err != nil {
+			return 0, err
+		}
+		if _, err := tw.Write(data); err != nil {
+			return 0, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return 0, err
+	}
+	if err := gz.Close(); err != nil {
+		return 0, err
+	}
+	return base64.StdEncoding.EncodedLen(buf.Len()), nil
 }
 
 func buildDevelopmentLinuxBinary(sourceRoot, root, targetArch string) (string, string, error) {
@@ -985,8 +1098,21 @@ func checksumForReleaseAsset(sums []byte, asset string) (string, error) {
 	return "", fmt.Errorf("released checksums do not contain %s", asset)
 }
 
+func isForbiddenEnvPath(clean string) bool {
+	if clean == agentLayerEnvPath {
+		return false
+	}
+	for _, segment := range strings.Split(clean, "/") {
+		lower := strings.ToLower(segment)
+		if lower == ".env" || strings.HasPrefix(lower, ".env.") || lower == ".envrc" {
+			return true
+		}
+	}
+	return false
+}
+
 func isForbiddenTreatmentPath(clean string) bool {
-	return (strings.Contains(clean, ".env") && clean != agentLayerEnvPath) ||
+	return isForbiddenEnvPath(clean) ||
 		strings.HasPrefix(clean, ".agent-layer/state/") ||
 		projectpaths.Contains(projectpaths.LegacyTmp, clean) ||
 		projectpaths.Contains(projectpaths.Cache, clean) ||
@@ -1000,23 +1126,31 @@ func treatmentManifest(root, mode string, requiredRoles []string, dispatchConfig
 		return TreatmentManifest{}, fmt.Errorf("unsupported benchmark treatment mode %q", mode)
 	}
 	files := make([]TreatmentFile, 0)
+	var dirs []string
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("treatment contains non-regular file %s", path)
 		}
 		relative, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
+		if entry.IsDir() {
+			if relative != "." {
+				dirs = append(dirs, filepath.ToSlash(relative))
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("treatment contains non-regular file %s", path)
+		}
 		clean := filepath.ToSlash(relative)
 		if isForbiddenTreatmentPath(clean) {
 			return fmt.Errorf("forbidden treatment content %s", clean)
+		}
+		fileInfo, infoErr := entry.Info()
+		if infoErr != nil {
+			return infoErr
 		}
 		data, err := os.ReadFile(path) // #nosec G122,G304 -- path is a regular file found below the controlled treatment bundle.
 		if err != nil {
@@ -1025,13 +1159,18 @@ func treatmentManifest(root, mode string, requiredRoles []string, dispatchConfig
 		if clean == agentLayerEnvPath && string(data) != "# Intentionally empty; provider authentication is injected separately.\n" {
 			return fmt.Errorf("forbidden treatment content %s", clean)
 		}
-		files = append(files, TreatmentFile{Path: clean, SHA256: digestBytes(data)})
+		files = append(files, TreatmentFile{
+			Path:       clean,
+			SHA256:     digestBytes(data),
+			Executable: fileInfo.Mode()&0o111 != 0,
+		})
 		return nil
 	})
 	if err != nil {
 		return TreatmentManifest{}, err
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	emptyDirs := emptyDirPaths(dirs, func(i int) string { return files[i].Path }, len(files))
 	roles := append([]string(nil), requiredRoles...)
 	sort.Strings(roles)
 	manifest := TreatmentManifest{
@@ -1040,7 +1179,7 @@ func treatmentManifest(root, mode string, requiredRoles []string, dispatchConfig
 		// Bare, instructions-only, skills-only, and full experiments all receive
 		// the same sufficient multi-agent allowance.
 		AgentTimeoutMultiplier: skillsAgentTimeoutFactor,
-		Files:                  files, RequiredRoles: roles,
+		Files:                  files, EmptyDirs: emptyDirs, RequiredRoles: roles,
 	}
 	if len(dispatchConfig) > 0 {
 		manifest.DispatchConfig = dispatchConfig[0]

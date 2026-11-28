@@ -626,6 +626,8 @@ func submittedPatchBytes(stage string, treatment bool) (int64, error) {
 type codexSessionUsage struct {
 	id               string
 	isChild          bool
+	isNativeSubagent bool
+	parentThreadID   string
 	hasCompleteUsage bool
 	cost             costRange
 }
@@ -684,6 +686,7 @@ func codexAttemptCostForMode(stage string, customRunner bool) (treatmentCost, er
 	}
 	var result treatmentCost
 	sessionIDs := make(map[string]bool, len(sessions))
+	parsed := make([]codexSessionUsage, 0, len(sessions))
 	for _, path := range sessions {
 		usage, err := parseCodexSessionCost(path, pricing)
 		if err != nil {
@@ -693,6 +696,27 @@ func codexAttemptCostForMode(stage string, customRunner bool) (treatmentCost, er
 			return treatmentCost{}, fmt.Errorf("codex provider session %q is duplicated", usage.id)
 		}
 		sessionIDs[usage.id] = true
+		parsed = append(parsed, usage)
+	}
+	verifiedCustomChildren := make(map[string]bool, len(dispatchSessions))
+	if customRunner {
+		for id := range dispatchSessions {
+			verifiedCustomChildren[id] = true
+		}
+		for changed := true; changed; {
+			changed = false
+			for _, usage := range parsed {
+				if verifiedCustomChildren[usage.id] || !usage.isNativeSubagent || usage.parentThreadID == "" {
+					continue
+				}
+				if verifiedCustomChildren[usage.parentThreadID] {
+					verifiedCustomChildren[usage.id] = true
+					changed = true
+				}
+			}
+		}
+	}
+	for _, usage := range parsed {
 		if !usage.hasCompleteUsage {
 			if !dispatchRecordsProveCallerCancellation(dispatchSessions[usage.id]) {
 				return treatmentCost{}, fmt.Errorf(
@@ -705,7 +729,7 @@ func codexAttemptCostForMode(stage string, customRunner bool) (treatmentCost, er
 		if len(dispatchSessions[usage.id]) > 0 {
 			usage.isChild = true
 		}
-		if customRunner && !usage.isChild {
+		if customRunner && !verifiedCustomChildren[usage.id] {
 			return treatmentCost{}, fmt.Errorf(
 				"custom-runner benchmark attempt has unexpected Codex session %q without a matching dispatch record",
 				usage.id,
@@ -754,7 +778,7 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 	if err != nil {
 		return treatmentCost{}, err
 	}
-	if customRunner && len(runs) == 0 {
+	if customRunner && len(dispatchSessions) == 0 {
 		return treatmentCost{}, fmt.Errorf("claude custom-runner treatment has no completed dispatch sessions")
 	}
 	paths, err := stageJobFiles(stage, false, func(path string, _ fs.DirEntry) bool {
@@ -770,16 +794,19 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 		runInfo, knownRun := runs[runID]
 		sessionID, cost, parseErr := parseClaudeSessionCost(path)
 		if parseErr != nil {
-			if knownRun && dispatchRunIsCallerCancelled(runInfo) {
+			if knownRun && dispatchRunIsCallerCancelled(runInfo) && errors.Is(parseErr, errClaudeBillingNoResultBeforeUsage) {
 				continue
 			}
 			return treatmentCost{}, parseErr
 		}
-		if !knownRun || len(dispatchSessions[sessionID]) == 0 {
+		if !knownRun {
 			return treatmentCost{}, fmt.Errorf("claude dispatch billing session %q has no matching dispatch record", sessionID)
 		}
-		if runInfo.sessionID != sessionID {
+		if runInfo.sessionID != "" && runInfo.sessionID != sessionID {
 			return treatmentCost{}, fmt.Errorf("claude dispatch billing run %q belongs to session %q, but dispatch record expects %q", runID, sessionID, runInfo.sessionID)
+		}
+		if len(dispatchSessions[sessionID]) == 0 && (!dispatchRunIsCallerCancelled(runInfo) || runInfo.sessionID != "") {
+			return treatmentCost{}, fmt.Errorf("claude dispatch billing session %q has no matching dispatch record", sessionID)
 		}
 		if seenRuns[runID] {
 			return treatmentCost{}, fmt.Errorf("claude dispatch billing run %q is duplicated", runID)
@@ -790,27 +817,38 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 		result.invocations++
 	}
 	requiredSessions := 0
+	billedRequiredSessions := 0
+	var missingSessions []string
 	for sessionID, records := range dispatchSessions {
 		if dispatchRecordsProveCallerCancellation(records) {
 			continue
 		}
 		requiredSessions++
-		if !seenSessions[sessionID] {
-			return treatmentCost{}, fmt.Errorf(
-				"claude treatment has billing evidence for %d of %d dispatch sessions",
-				len(seenSessions),
-				requiredSessions,
-			)
+		if seenSessions[sessionID] {
+			billedRequiredSessions++
+		} else {
+			missingSessions = append(missingSessions, sessionID)
 		}
 	}
+	if len(missingSessions) > 0 {
+		sort.Strings(missingSessions)
+		return treatmentCost{}, fmt.Errorf(
+			"claude treatment has billing evidence for %d of %d dispatch sessions (missing %q)",
+			billedRequiredSessions,
+			requiredSessions,
+			missingSessions[0],
+		)
+	}
+	var missingRuns []string
 	for runID, info := range runs {
 		if seenRuns[runID] || dispatchRunIsCallerCancelled(info) {
 			continue
 		}
-		if !customRunner && info.state != "" && info.state != dispatchRunStateCompleted && seenSessions[info.sessionID] {
-			continue
-		}
-		return treatmentCost{}, fmt.Errorf("claude treatment is missing billing evidence for dispatch run %q", runID)
+		missingRuns = append(missingRuns, runID)
+	}
+	if len(missingRuns) > 0 {
+		sort.Strings(missingRuns)
+		return treatmentCost{}, fmt.Errorf("claude treatment is missing billing evidence for dispatch run %q", missingRuns[0])
 	}
 	if customRunner && result.invocations == 0 {
 		return treatmentCost{}, fmt.Errorf("claude custom-runner treatment has no billed child invocations")
@@ -1299,6 +1337,8 @@ func priceUsageBands(provider, label string, entry pricingModel, ordinaryInput, 
 	return result, nil
 }
 
+var errClaudeBillingNoResultBeforeUsage = errors.New("claude billing evidence has no terminal result before usage")
+
 func parseClaudeSessionCost(path string) (string, float64, error) {
 	file, err := os.Open(path) // #nosec G304 -- path was discovered below the restricted attempt stage.
 	if err != nil {
@@ -1307,27 +1347,44 @@ func parseClaudeSessionCost(path string) (string, float64, error) {
 	defer func() { _ = file.Close() }()
 	var sessionID string
 	var totalCost *float64
+	sawResult := false
+	sawInferenceEvent := false
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
-		var event struct {
-			Type         string   `json:"type"`
-			SessionID    string   `json:"session_id"`
-			TotalCostUSD *float64 `json:"total_cost_usd"`
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
 		}
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+		var event struct {
+			Type         string          `json:"type"`
+			SessionID    string          `json:"session_id"`
+			TotalCostUSD *float64        `json:"total_cost_usd"`
+			Usage        json.RawMessage `json:"usage"`
+			Message      *struct {
+				Usage json.RawMessage `json:"usage"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(line, &event); err != nil {
 			return "", 0, fmt.Errorf("decode Claude billing evidence %s: %w", filepath.Base(path), err)
+		}
+		if event.Type == "assistant" || len(event.Usage) > 0 || (event.Message != nil && len(event.Message.Usage) > 0) {
+			sawInferenceEvent = true
 		}
 		if event.Type != "result" {
 			continue
 		}
-		if sessionID != "" {
+		if sawResult {
 			return "", 0, fmt.Errorf("claude billing evidence %s has multiple terminal results", filepath.Base(path))
 		}
+		sawResult = true
 		sessionID, totalCost = event.SessionID, event.TotalCostUSD
 	}
 	if err := scanner.Err(); err != nil {
 		return "", 0, err
+	}
+	if !sawResult && !sawInferenceEvent {
+		return "", 0, fmt.Errorf("%s: %w", filepath.Base(path), errClaudeBillingNoResultBeforeUsage)
 	}
 	if sessionID == "" || totalCost == nil || *totalCost < 0 {
 		return "", 0, fmt.Errorf("claude billing evidence %s has no complete terminal cost", filepath.Base(path))
@@ -1435,18 +1492,19 @@ func dispatchRunRecords(stage string) (map[string]dispatchRunRecord, error) {
 		if err := json.Unmarshal(data, &record); err != nil {
 			return err
 		}
-		if record.ProviderSessionID == "" {
+		info := dispatchRunRecord{
+			sessionID:      record.ProviderSessionID,
+			state:          record.State,
+			terminalReason: record.TerminalReason,
+		}
+		if info.sessionID == "" && !dispatchRunIsCallerCancelled(info) {
 			return nil
 		}
 		runID := record.ID
 		if runID == "" {
 			runID = strings.TrimSuffix(entry.Name(), ".json")
 		}
-		records[runID] = dispatchRunRecord{
-			sessionID:      record.ProviderSessionID,
-			state:          record.State,
-			terminalReason: record.TerminalReason,
-		}
+		records[runID] = info
 		return nil
 	})
 	return records, err
@@ -1459,6 +1517,9 @@ func dispatchRunToSessionMap(stage string) (map[string]string, error) {
 	}
 	mapping := make(map[string]string, len(records))
 	for runID, record := range records {
+		if record.sessionID == "" {
+			continue
+		}
 		mapping[runID] = record.sessionID
 	}
 	return mapping, nil
@@ -1483,23 +1544,25 @@ func isClaudeDispatchedSidechainFile(path string, dispatchSessions map[string][]
 			continue
 		}
 		var event struct {
-			SessionID   string `json:"sessionId"`
-			IsSidechain *bool  `json:"isSidechain"`
+			Type        string          `json:"type"`
+			SessionID   string          `json:"sessionId"`
+			IsSidechain *bool           `json:"isSidechain"`
+			Message     json.RawMessage `json:"message"`
+			Usage       json.RawMessage `json:"usage"`
 		}
 		if err := json.Unmarshal(line, &event); err != nil {
 			return false, nil
 		}
-		if event.IsSidechain != nil && !*event.IsSidechain {
+		// Allow pure Claude metadata snapshot/summary records only when they
+		// carry neither session identity nor message/usage payloads.
+		if (event.Type == "summary" || event.Type == "file-history-snapshot") &&
+			event.SessionID == "" && event.IsSidechain == nil && len(event.Message) == 0 && len(event.Usage) == 0 {
+			continue
+		}
+		if event.IsSidechain == nil || !*event.IsSidechain || event.SessionID == "" || len(dispatchSessions[event.SessionID]) == 0 {
 			return false, nil
 		}
-		if event.SessionID != "" {
-			if len(dispatchSessions[event.SessionID]) == 0 {
-				return false, nil
-			}
-			if event.IsSidechain != nil && *event.IsSidechain {
-				matchedParent = true
-			}
-		}
+		matchedParent = true
 	}
 	if err := scanner.Err(); err != nil {
 		return false, err
@@ -1572,7 +1635,16 @@ func parseCodexSessionCost(path string, pricing benchmarkPricing) (codexSessionU
 				result.id = event.Payload.ID
 				source, _ := event.Payload.Source.(map[string]any)
 				if subagent, ok := source["subagent"].(map[string]any); ok {
-					_, result.isChild = subagent["thread_spawn"]
+					if spawn, ok := subagent["thread_spawn"].(map[string]any); ok {
+						result.isChild = true
+						result.isNativeSubagent = true
+						if parentID, ok := spawn["parent_thread_id"].(string); ok {
+							result.parentThreadID = parentID
+						}
+					} else if _, ok := subagent["thread_spawn"]; ok {
+						result.isChild = true
+						result.isNativeSubagent = true
+					}
 				}
 			}
 		case "turn_context":

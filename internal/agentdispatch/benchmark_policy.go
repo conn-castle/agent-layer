@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -104,12 +105,14 @@ func (p benchmarkPolicy) buildTargetOptions(ctx context.Context, cfg config.Conf
 					_, available, reason = discoverTarget(ctx, targetMeta, lookPath, lookup)
 				}
 			}
+			modelMeta := agentoptions.Resolve(cfg, agent, agentoptions.KindModel, agentoptions.DiscoveryRequest{Live: false})
+			effortMeta := agentoptions.Resolve(cfg, agent, agentoptions.KindReasoningEffort, agentoptions.DiscoveryRequest{Live: false})
 			result[i] = AgentOption{
 				Agent:             agent,
 				Available:         available,
 				UnavailableReason: reason,
-				Model:             FieldOption{OverrideSupported: true, Configured: models[0], Suggestions: models},
-				ReasoningEffort:   FieldOption{OverrideSupported: true, Configured: efforts[0], Suggestions: efforts},
+				Model:             FieldOption{OverrideSupported: modelMeta.OverrideSupported, Configured: models[0], Suggestions: models},
+				ReasoningEffort:   FieldOption{OverrideSupported: effortMeta.OverrideSupported, Configured: efforts[0], Suggestions: efforts},
 				SessionMCPServers: sessionMCP,
 				SubscriptionQuota: subscriptionQuotaCapability(agent),
 			}

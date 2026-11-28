@@ -49,11 +49,11 @@ REMOTE_GROK_MCP_PREFLIGHT = "/tmp/agent-layer-grok-mcp-preflight.json"
 REMOTE_DISPATCH_OPTIONS_PREFLIGHT = "/tmp/agent-layer-dispatch-options-preflight.json"
 REMOTE_RUNNER_DIR = "/opt/agent-layer-benchmark-runner"
 REMOTE_RUNNER_STATE_DIR = "/tmp/agent-layer-benchmark-run"
-REMOTE_RUNNER_CONTROL_DIR = "/tmp/agent-layer-benchmark-control"
+REMOTE_RUNNER_CONTROL_PREFIX = "/tmp/agent-layer-benchmark-control"
 REMOTE_RUNNER_TASK_FILE = f"{REMOTE_RUNNER_STATE_DIR}/task.md"
-REMOTE_RUNNER_PGID_FILE = f"{REMOTE_RUNNER_CONTROL_DIR}/runner.pgid"
 REMOTE_RUNNER_STDOUT = "custom-runner.stdout"
 REMOTE_RUNNER_STDERR = "custom-runner.stderr"
+RUNNER_TOKEN_ENV = "AL_BENCHMARK_RUNNER_TOKEN"
 RUNNER_INLINE_CHUNK_CHARS = 61440
 RUNNER_MAX_INSTALL_CHUNKS = 50
 # BEGIN GENERATED PATHS
@@ -1404,28 +1404,60 @@ with open(path, "w", encoding="utf-8") as stream:
                 env=self.build_process_env(provider_env),
             )
 
-    def _custom_runner_command(self, stdout_path: str, stderr_path: str, agent_user: str | None = None) -> str:
-        """Build the root-supervised command that launches runner/run as the agent user."""
+    @staticmethod
+    def _root_python_command(script: str) -> str:
+        """Run a Python script under a sanitized root environment without agent PATH."""
+        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
+        return f"/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin python3 -I -c {shlex.quote(bootstrap)}"
+
+    @staticmethod
+    def _require_non_root_agent_user(environment) -> str:
+        """Require an explicit non-root container user before launching a custom runner."""
+        user = getattr(environment, "default_user", None)
+        if user is None:
+            raise RuntimeError("Custom runner requires a non-root container default_user")
+        spec = str(user).strip()
+        user_part = spec.partition(":")[0].strip()
+        if not user_part or user_part == "root" or (user_part.isdigit() and int(user_part) == 0):
+            raise RuntimeError(f"Refusing to run custom runner as privileged user {spec!r}")
+        return spec
+
+    def _custom_runner_command(
+        self,
+        stdout_path: str,
+        stderr_path: str,
+        agent_user: str,
+        runner_env: dict[str, str],
+        control_dir: str,
+        runner_token: str,
+    ) -> str:
+        """Build the sanitized root supervisor command that launches runner/run as agent_user."""
+        spec = str(agent_user or "").strip()
+        user_part = spec.partition(":")[0].strip()
+        if not user_part or user_part == "root" or (user_part.isdigit() and int(user_part) == 0):
+            raise RuntimeError(f"Refusing to run custom runner as privileged user {spec!r}")
         entry_cmd = f"{self._provider_shell_setup()}exec {shlex.quote(REMOTE_RUNNER_DIR + '/run')}"
-        wrapper = f'''import grp, os, pwd, selectors, subprocess, time
+        wrapper = f'''import grp, json, os, pwd, selectors, subprocess, sys, time
 from pathlib import Path
 
 cap = {STREAM_BYTE_CAP}
-control_dir = Path({REMOTE_RUNNER_CONTROL_DIR!r})
-pgid_path = Path({REMOTE_RUNNER_PGID_FILE!r})
-stdout_path = Path({stdout_path!r})
-stderr_path = Path({stderr_path!r})
-control_dir.mkdir(parents=True, exist_ok=True)
-os.chmod(control_dir, 0o700)
-stdout_path.parent.mkdir(parents=True, exist_ok=True)
-stderr_path.parent.mkdir(parents=True, exist_ok=True)
+control_dir = Path({control_dir!r})
+pgid_path = control_dir / "runner.pgid"
+staged_out = control_dir / "stdout"
+staged_err = control_dir / "stderr"
+stdout_path = {stdout_path!r}
+stderr_path = {stderr_path!r}
+drop_user = {spec!r}
+runner_token = {runner_token!r}
+agent_env = {runner_env!r}
 
-drop_user = {agent_user!r}
+os.mkdir(control_dir, 0o700)
 popen_kwargs = {{}}
-child_env = os.environ.copy()
-owner = None
-if drop_user and os.geteuid() == 0:
-    user_part, _, group_part = str(drop_user).partition(":")
+child_env = dict(agent_env)
+target_uid = os.geteuid()
+if os.geteuid() == 0:
+    user_part, _, group_part = drop_user.partition(":")
     if user_part.isdigit():
         uid = int(user_part)
         try:
@@ -1435,20 +1467,29 @@ if drop_user and os.geteuid() == 0:
     else:
         pw = pwd.getpwnam(user_part)
         uid = pw.pw_uid
+    if uid == 0:
+        raise SystemExit("refusing to run custom runner as uid 0")
     if group_part:
         gid = int(group_part) if group_part.isdigit() else grp.getgrnam(group_part).gr_gid
     elif pw is not None:
         gid = pw.pw_gid
     else:
         gid = uid
-    if uid != 0:
-        extra_groups = os.getgrouplist(pw.pw_name, gid) if pw is not None else [gid]
-        popen_kwargs = {{"user": uid, "group": gid, "extra_groups": extra_groups}}
-        owner = (uid, gid)
-        if pw is not None:
-            child_env["HOME"] = pw.pw_dir
-            child_env["USER"] = pw.pw_name
-            child_env["LOGNAME"] = pw.pw_name
+    extra_groups = os.getgrouplist(pw.pw_name, gid) if pw is not None else [gid]
+    popen_kwargs = {{"user": uid, "group": gid, "extra_groups": extra_groups}}
+    target_uid = uid
+    if pw is not None:
+        child_env.setdefault("HOME", pw.pw_dir)
+        child_env.setdefault("USER", pw.pw_name)
+        child_env.setdefault("LOGNAME", pw.pw_name)
+    else:
+        for key, bad in (("HOME", "/root"), ("USER", "root"), ("LOGNAME", "root")):
+            if child_env.get(key) == bad:
+                child_env.pop(key, None)
+else:
+    child_env.setdefault("PATH", os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"))
+child_env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+child_env[{RUNNER_TOKEN_ENV!r}] = runner_token
 
 proc = subprocess.Popen(
     ["bash", "-c", {entry_cmd!r}],
@@ -1460,18 +1501,20 @@ proc = subprocess.Popen(
     start_new_session=True,
     **popen_kwargs,
 )
-fd = os.open(pgid_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+meta = json.dumps({{"pgid": proc.pid, "uid": target_uid, "token": runner_token}}) + "\\n"
+fd = os.open(pgid_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as handle:
-    handle.write(f"{{proc.pid}}\\n")
+    handle.write(meta)
+
+def _open_staged(path):
+    sfd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    return os.fdopen(sfd, "wb")
 
 sel = selectors.DefaultSelector()
 streams = {{
-    proc.stdout: [open(stdout_path, "wb"), 0, False],
-    proc.stderr: [open(stderr_path, "wb"), 0, False],
+    proc.stdout: [_open_staged(staged_out), 0, False],
+    proc.stderr: [_open_staged(staged_err), 0, False],
 }}
-if owner is not None:
-    os.chown(stdout_path, owner[0], owner[1])
-    os.chown(stderr_path, owner[0], owner[1])
 for pipe in streams:
     sel.register(pipe, selectors.EVENT_READ)
 marker = b"\\n[truncated: output exceeded byte limit]\\n"
@@ -1516,43 +1559,142 @@ finally:
             pass
         state[0].close()
     sel.close()
+    writer_code = (
+        "import os, shutil, sys; "
+        "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644); "
+        "f = os.fdopen(fd, 'wb'); shutil.copyfileobj(sys.stdin.buffer, f); f.close()"
+    )
+    for src_path, dst_path in ((staged_out, stdout_path), (staged_err, stderr_path)):
+        try:
+            with open(src_path, "rb") as src_handle:
+                subprocess.run(
+                    [sys.executable, "-I", "-c", writer_code, dst_path],
+                    stdin=src_handle,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env={{"PATH": "/usr/bin:/bin"}},
+                    check=False,
+                    **popen_kwargs,
+                )
+        except OSError:
+            pass
 raise SystemExit(proc.wait())
 '''
-        encoded = base64.b64encode(wrapper.encode("utf-8")).decode("ascii")
-        return f"printf '%s' '{encoded}' | base64 -d | python3"
+        return self._root_python_command(wrapper)
 
-    async def _terminate_runner_process_group(self, environment) -> None:
-        """Terminate the runner process group via root-owned PGID before cancelling dispatches."""
-        script = f'''import os, shutil, signal, time
+    async def _terminate_runner_process_group(self, environment, control_dir: str | None = None) -> None:
+        """Terminate the runner process group and any detached helpers via root-owned control state."""
+        target_control = control_dir if control_dir is not None else getattr(self, "_runner_control_dir", None)
+        if not target_control:
+            return
+        script = f'''import json, os, shutil, signal, stat, time
 from pathlib import Path
 
-pgid_path = Path({REMOTE_RUNNER_PGID_FILE!r})
+control_dir = Path({target_control!r})
+pgid = 0
+target_uid = None
+token = ""
+verified_control = False
 try:
-    raw = pgid_path.read_text(encoding="utf-8").strip() if pgid_path.is_file() else ""
-    pgid = int(raw) if raw.isdigit() else 0
-except OSError:
-    pgid = 0
-if pgid > 1:
+    st = os.lstat(control_dir)
+    if stat.S_ISDIR(st.st_mode) and (os.geteuid() != 0 or st.st_uid == 0):
+        verified_control = True
+        pgid_path = control_dir / "runner.pgid"
+        fd = os.open(pgid_path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            meta = json.loads(handle.read())
+        pgid = int(meta.get("pgid") or 0)
+        uid_val = meta.get("uid")
+        target_uid = int(uid_val) if uid_val is not None else None
+        token = str(meta.get("token") or "")
+except (OSError, ValueError, TypeError, json.JSONDecodeError):
+    pass
+
+def _is_zombie(pid: int) -> bool:
     try:
-        os.killpg(pgid, signal.SIGTERM)
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            os.killpg(pgid, 0)
-            time.sleep(0.1)
-        os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-shutil.rmtree({REMOTE_RUNNER_CONTROL_DIR!r}, ignore_errors=True)
-shutil.rmtree({REMOTE_RUNNER_STATE_DIR!r}, ignore_errors=True)
-'''
-        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        data = Path(f"/proc/{{pid}}/stat").read_text(encoding="utf-8", errors="replace")
+        rparen = data.rfind(")")
+        if rparen != -1:
+            fields = data[rparen + 2 :].split()
+            return bool(fields) and fields[0] == "Z"
+    except OSError:
+        return True
+    return False
+
+def _find_token_pids() -> list[int]:
+    if not token or not os.path.isdir("/proc"):
+        return []
+    needle = f"{RUNNER_TOKEN_ENV}={{token}}".encode("utf-8")
+    self_pid = os.getpid()
+    found = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid == self_pid or _is_zombie(pid):
+            continue
         try:
-            await self.exec_as_root(
-                environment,
-                command=f"printf '%s' '{encoded}' | base64 -d | python3",
-            )
+            if target_uid is not None and os.stat(f"/proc/{{pid}}").st_uid != target_uid:
+                continue
+            env_bytes = Path(f"/proc/{{pid}}/environ").read_bytes()
+        except OSError:
+            continue
+        if needle in env_bytes.split(b"\\x00"):
+            found.append(pid)
+    return found
+
+def _pgid_alive() -> bool:
+    if pgid <= 1:
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    if os.path.isdir("/proc"):
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            try:
+                if os.getpgid(pid) == pgid and not _is_zombie(pid):
+                    return True
+            except OSError:
+                continue
+        return False
+    return True
+
+def _signal_all(sig: int) -> None:
+    if pgid > 1:
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            pass
+    for pid in _find_token_pids():
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            pass
+
+if pgid > 1 or token:
+    _signal_all(signal.SIGTERM)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if not _pgid_alive() and not _find_token_pids():
+            break
+        time.sleep(0.1)
+    _signal_all(signal.SIGKILL)
+if verified_control:
+    shutil.rmtree(control_dir, ignore_errors=True)
+'''
+        try:
+            await self.exec_as_root(environment, command=self._root_python_command(script))
         except Exception:
             pass
+        finally:
+            if control_dir is None:
+                self._runner_control_dir = None
 
     async def _verify_custom_runner_dispatches(self, environment) -> None:
         """Require at least one completed dispatch record and zero non-completed records."""
@@ -1597,9 +1739,13 @@ if completed < 1:
                 if self._treatment_agent in {"antigravity", "grok"}:
                     await self._preflight_retained_stream_validator(environment, self._treatment_agent)
                 return
+            agent_user = self._require_non_root_agent_user(environment)
             await self.exec_as_agent(
                 environment,
-                command=f"mkdir -p {REMOTE_RUNNER_STATE_DIR} && chmod 0700 {REMOTE_RUNNER_STATE_DIR}",
+                command=(
+                    f"mkdir -p {REMOTE_RUNNER_STATE_DIR} {shlex.quote(str(EnvironmentPaths.agent_dir))} && "
+                    f"chmod 0700 {REMOTE_RUNNER_STATE_DIR}"
+                ),
             )
             local_task = None
             try:
@@ -1621,18 +1767,24 @@ if completed < 1:
             )
             stdout_path = str(EnvironmentPaths.agent_dir / REMOTE_RUNNER_STDOUT)
             stderr_path = str(EnvironmentPaths.agent_dir / REMOTE_RUNNER_STDERR)
+            control_dir = f"{REMOTE_RUNNER_CONTROL_PREFIX}-{uuid.uuid4().hex}"
+            runner_token = uuid.uuid4().hex
+            self._runner_control_dir = control_dir
             await self.exec_as_root(
                 environment,
                 command=self._custom_runner_command(
-                    stdout_path, stderr_path, getattr(environment, "default_user", None)
+                    stdout_path, stderr_path, agent_user, runner_env, control_dir, runner_token
                 ),
-                env=runner_env,
             )
             await self._terminate_runner_process_group(environment)
             await self._verify_custom_runner_dispatches(environment)
             self._provider_completed = True
         finally:
             await self._terminate_runner_process_group(environment)
+            try:
+                await self.exec_as_agent(environment, command=f"rm -rf {REMOTE_RUNNER_STATE_DIR}")
+            except Exception:
+                pass
             try:
                 await self._cleanup_provider_credentials(environment)
             except Exception:

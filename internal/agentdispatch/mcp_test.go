@@ -627,7 +627,7 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	policyEnv := []string{
-		benchmarkPolicyTargetsEnv + `=[{"agent":"codex","model":"gpt-luna","reasoning_effort":"high"},{"agent":"claude","model":"claude-locked","reasoning_effort":"low"}]`,
+		benchmarkPolicyTargetsEnv + `=[{"agent":"codex","model":"gpt-luna","reasoning_effort":"high"},{"agent":"antigravity","model":"gemini-locked","reasoning_effort":"low"}]`,
 	}
 	var lookedUpMu sync.Mutex
 	var lookedUp []string
@@ -654,7 +654,11 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 	if len(opts.Agents) != 2 || !opts.Agents[0].Available || opts.Agents[1].Available || opts.Agents[1].UnavailableReason == "" {
 		t.Fatalf("BuildOptions real availability mismatch: %#v", opts.Agents)
 	}
-	if slices.Contains(lookedUp, "grok") || slices.Contains(lookedUp, "agy") {
+	if !opts.Agents[0].Model.OverrideSupported || !opts.Agents[0].ReasoningEffort.OverrideSupported ||
+		!opts.Agents[1].Model.OverrideSupported || opts.Agents[1].ReasoningEffort.OverrideSupported {
+		t.Fatalf("BuildOptions override support mismatch: %#v", opts.Agents)
+	}
+	if slices.Contains(lookedUp, "grok") || slices.Contains(lookedUp, "claude") {
 		t.Fatalf("BuildOptions probed non-policy binaries: %v", lookedUp)
 	}
 

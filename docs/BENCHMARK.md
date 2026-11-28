@@ -188,7 +188,7 @@ runner = "runner"
 Mode and input rules:
 
 - `runner` selects treatment mode `custom-runner`, requires `config`, allows optional `instructions`, and rejects `skills`, `skills_source`, `entry_prompt`, and `required_dispatch_roles`.
-- The directory must remain within the study directory, contain only regular files within the 2 MiB total size cap, include a non-empty `run` entry file, and may include an optional non-empty `setup` entry file alongside sibling lockfiles or helper files (executable bits on helper scripts are preserved).
+- The directory must remain within the study directory, contain only regular files within the 4 MiB total uncompressed size cap whose deterministic `tar.gz` archive fits within the Dockerfile install chunk ceiling (3,072,000 Base64 characters across 50 chunks; install large binaries or dependencies inside `runner/setup`), include a non-empty `run` entry file, and may include an optional non-empty `setup` entry file alongside sibling lockfiles or helper files (executable bits on helper scripts and empty directories are preserved).
 
 Build-time installation and pinning expectations:
 

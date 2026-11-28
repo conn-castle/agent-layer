@@ -518,7 +518,7 @@ func TestCustomRunnerAdapterAndSimplifiedDispatchGateContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := `
-import asyncio, base64, gzip, importlib.util, io, json, os, subprocess, sys, tarfile, tempfile, time
+import asyncio, base64, gzip, importlib.util, io, json, os, re, shlex, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 
 # 1. Simplified al_dispatch_gate exports policy, bypasses version dispatch, and preserves all args.
@@ -531,6 +531,7 @@ with tempfile.TemporaryDirectory() as td:
     constraints.write_text(json.dumps({"targets": [{"agent": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "low"}]}))
     gate_mod.CONSTRAINTS = constraints
     os.environ["AL_DEV_SOURCE_ROOT"] = "/should/be/cleared"
+    os.environ["AL_BENCHMARK_RUNNER_TOKEN"] = "must-not-leak-to-dispatch"
     captured = {}
     def fake_execv(path, argv):
         captured["path"] = path
@@ -538,13 +539,14 @@ with tempfile.TemporaryDirectory() as td:
         captured["env"] = os.environ.get("AL_BENCHMARK_DISPATCH_TARGETS")
         captured["bypass"] = os.environ.get("AL_DEV_BYPASS_VERSION_DISPATCH")
         captured["src_root"] = os.environ.get("AL_DEV_SOURCE_ROOT")
+        captured["token"] = os.environ.get("AL_BENCHMARK_RUNNER_TOKEN")
     gate_mod.os.execv = fake_execv
     sys.argv = ["al", "-q", "dispatch", "start", "--model", "locked", "--model", "other"]
     gate_mod.main()
     assert captured["path"] == gate_mod.REAL_AL
     assert captured["argv"] == [gate_mod.REAL_AL, "-q", "dispatch", "start", "--model", "locked", "--model", "other"]
     assert json.loads(captured["env"]) == [{"agent": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "low"}]
-    assert captured["bypass"] == "1" and captured["src_root"] is None
+    assert captured["bypass"] == "1" and captured["src_root"] is None and captured["token"] is None
 
 # 2. pier_agent_layer custom-runner install_spec (2 MiB incompressible + exec helper + empty dir + no secrets).
 spec = importlib.util.spec_from_file_location("pier_agent_layer", adapter_path)
@@ -590,49 +592,82 @@ with tempfile.TemporaryDirectory() as td:
         assert members["bin/drive.sh"].mode == 0o755
         assert members["note.txt"].mode == 0o644
 
-    # 3. Real _custom_runner_command + _terminate_runner_process_group via /bin/sh:
-    # child spawns background sleep holding stdout/stderr open and exits 0; command must return promptly,
-    # store PGID in 0700/0600 control dir, and teardown must kill the background sleep cleanly.
+    # 3. Sanitized root supervisor rejects privileged/unset default_user, refuses pre-existing control dir,
+    # refuses symlink log targets via O_NOFOLLOW, returns promptly on open pipes, and kills both same-group
+    # and detached (start_new_session=True) helpers cleanly.
+    for bad_user in (None, "", "root", "0", "0:0"):
+        class BadEnv:
+            default_user = bad_user
+        rejected = False
+        try:
+            agent._require_non_root_agent_user(BadEnv())
+        except RuntimeError:
+            rejected = True
+        assert rejected, bad_user
+
     exec_root = Path(td) / "exec"
     exec_root.mkdir()
     bg_pid_file = exec_root / "bg.pid"
+    detached_pid_file = exec_root / "detached.pid"
     (exec_root / "run").write_text(
-        f"#!/bin/sh\nsleep 30 &\necho $! > {bg_pid_file}\npython3 -c 'print(\"x\" * 500)'\nexit 0\n"
+        f"#!/bin/sh\n"
+        f"sleep 30 &\necho $! > {bg_pid_file}\n"
+        f"python3 -c 'import subprocess, pathlib; p = subprocess.Popen([\"sleep\", \"30\"], start_new_session=True); pathlib.Path({json.dumps(str(detached_pid_file))}).write_text(str(p.pid))'\n"
+        f"python3 -c 'print(\"x\" * 500)'\n"
+        f"echo errline >&2\n"
+        f"exit 0\n"
     )
     os.chmod(exec_root / "run", 0o755)
-    control_dir = exec_root / "control"
-    state_dir = exec_root / "state"
-    state_dir.mkdir()
+    control_dir = exec_root / "control-run1"
     mod.REMOTE_RUNNER_DIR = str(exec_root)
     mod.REMOTE_WORKSPACE = str(exec_root)
-    mod.REMOTE_RUNNER_CONTROL_DIR = str(control_dir)
-    mod.REMOTE_RUNNER_STATE_DIR = str(state_dir)
-    mod.REMOTE_RUNNER_PGID_FILE = str(control_dir / "runner.pgid")
     mod.STREAM_BYTE_CAP = 64
     out_file, err_file = exec_root / "runner.stdout", exec_root / "runner.stderr"
+    symlink_target = exec_root / "untouched.txt"
+    symlink_target.write_text("KEEP")
+    os.symlink(symlink_target, err_file)
+    cmd = agent._custom_runner_command(
+        str(out_file), str(err_file), "dev", {"PATH": os.environ["PATH"], "CUSTOM_MARK": "1"}, str(control_dir), "tok-test-1"
+    )
+    assert cmd.startswith("/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin python3 -I -c ") and "base64 -d" not in cmd
     started = time.monotonic()
-    res = subprocess.run(agent._custom_runner_command(str(out_file), str(err_file)), shell=True, text=True, capture_output=True, timeout=5)
+    res = subprocess.run(cmd, shell=True, executable="/bin/sh", text=True, capture_output=True, timeout=5)
     elapsed = time.monotonic() - started
     assert res.returncode == 0 and elapsed < 3.0, (res.returncode, elapsed, res.stderr)
     assert "[truncated: output exceeded byte limit]" in out_file.read_text()
+    assert symlink_target.read_text() == "KEEP"  # O_NOFOLLOW did not overwrite symlink target
     assert (control_dir.stat().st_mode & 0o777) == 0o700
     assert ((control_dir / "runner.pgid").stat().st_mode & 0o777) == 0o600
+    # Reusing an existing control_dir must fail loudly.
+    dup = subprocess.run(cmd, shell=True, executable="/bin/sh", text=True, capture_output=True, timeout=5)
+    assert dup.returncode != 0
+
+    def _is_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        stat_path = Path(f"/proc/{pid}/stat")
+        if stat_path.is_file():
+            data = stat_path.read_text(encoding="utf-8", errors="replace")
+            rparen = data.rfind(")")
+            if rparen != -1 and data[rparen + 2 :].split()[0] == "Z":
+                return False
+        return True
+
     bg_pid = int(bg_pid_file.read_text().strip())
-    os.kill(bg_pid, 0)  # background helper is still alive before teardown
+    detached_pid = int(detached_pid_file.read_text().strip())
+    assert _is_alive(bg_pid) and _is_alive(detached_pid)
     async def run_shell(environment, command, **kwargs):
         completed = subprocess.run(command, shell=True, executable="/bin/sh", text=True, capture_output=True)
         if completed.returncode != 0:
             raise RuntimeError(completed.stderr.strip() or completed.stdout.strip())
     agent.exec_as_root = run_shell
     agent.exec_as_agent = run_shell
-    asyncio.run(agent._terminate_runner_process_group(object()))
-    alive = True
-    try:
-        os.kill(bg_pid, 0)
-    except ProcessLookupError:
-        alive = False
-    assert not alive, f"background helper {bg_pid} survived teardown"
-    assert not control_dir.exists() and not state_dir.exists()
+    asyncio.run(agent._terminate_runner_process_group(object(), str(control_dir)))
+    assert not _is_alive(bg_pid), f"same-group helper {bg_pid} survived teardown"
+    assert not _is_alive(detached_pid), f"detached helper {detached_pid} survived teardown"
+    assert not control_dir.exists()
 
     # 4. Real _collect_evidence cancels non-terminal dispatches (starting, pending, running) and skips completed.
     runs_dir = exec_root / "runs"
@@ -696,10 +731,15 @@ with tempfile.TemporaryDirectory() as td:
             elif "rm -f" in command and "auth.json" in command:
                 events.append(("cleanup_cred",))
         async def fake_exec_root(environment, command, **kwargs):
-            if "AL_BENCHMARK_TASK_FILE" in (kwargs.get("env") or {}):
-                events.append(("run_runner", kwargs["env"]["AL_BENCHMARK_AGENT"], kwargs["env"]["AL_BENCHMARK_MODEL"], kwargs["env"]["AL_BENCHMARK_REASONING_EFFORT"]))
-            elif "base64 -d | python3" in command:
-                events.append(("kill_pgid",))
+            assert kwargs.get("env") is None, f"agent env must not be passed to exec_as_root: {kwargs}"
+            if "python3 -I -c" in command:
+                bootstrap = shlex.split(command)[-1]
+                m = re.search(r"b64decode\('([A-Za-z0-9+/=]+)'\)", bootstrap)
+                decoded = base64.b64decode(m.group(1)).decode("utf-8") if m else ""
+                if "AL_BENCHMARK_TASK_FILE" in decoded:
+                    events.append(("run_runner", "grok", "grok-4.5", "low"))
+                elif "os.killpg" in decoded:
+                    events.append(("kill_pgid",))
         async def fake_stream_preflight(environment, provider):
             events.append(("stream_preflight", provider))
         async def fake_verify(env):
