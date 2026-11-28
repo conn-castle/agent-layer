@@ -249,6 +249,7 @@ func newBenchmarkRunCmd() *cobra.Command {
 			if !recoveryOnly {
 				printBenchmarkArchitectureWarning(cmd.OutOrStdout())
 			}
+			explicitConcurrency := taskConcurrency != 0
 			if taskConcurrency == 0 {
 				switch {
 				case recoveryOnly:
@@ -298,7 +299,11 @@ func newBenchmarkRunCmd() *cobra.Command {
 					}
 				}
 				if !recoveryOnly && outcome.Missing > 0 && outcome.ExecutionTimeoutSum > 0 {
-					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Configured timeout sum across missing cells: %s at concurrency %d. This excludes cleanup overhead and is not an ETA or hard deadline.\n", outcome.ExecutionTimeoutSum, taskConcurrency); err != nil {
+					paidConcurrency := taskConcurrency
+					if dryRun && !explicitConcurrency {
+						paidConcurrency = bench.AutomaticTaskConcurrency(true)
+					}
+					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Configured timeout sum across missing cells: %s at concurrency %d. This excludes cleanup overhead and is not an ETA or hard deadline.\n", outcome.ExecutionTimeoutSum, paidConcurrency); err != nil {
 						return err
 					}
 				}

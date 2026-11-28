@@ -627,9 +627,10 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 			return matrixPreparation{}, err
 		}
 	}
+	reclaimPreflightImages := options.ReclaimTaskImages && (options.DryRun || options.TaskConcurrency == 1)
 	if options.ResourcePreflight {
 		emitStudyProgress(options, StudyProgress{Phase: "resources", Message: "Checking Docker disk capacity before image pulls"})
-		if err := preflightStudyDisk(ctx, preflightTasks, options.ReclaimTaskImages && options.TaskConcurrency == 1); err != nil {
+		if err := preflightStudyDisk(ctx, preflightTasks, reclaimPreflightImages, options.TaskConcurrency); err != nil {
 			return matrixPreparation{}, err
 		}
 	}
@@ -642,9 +643,8 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 	if err != nil {
 		return matrixPreparation{}, err
 	}
-	reclaimTaskImages := options.ReclaimTaskImages && preparation.taskConcurrency == 1
 	checkout := ""
-	if reclaimTaskImages {
+	if reclaimPreflightImages {
 		checkout, err = ensurePinnedBenchmarkCheckout(ctx, options.RepoRoot)
 		if err != nil {
 			return matrixPreparation{}, err
@@ -660,7 +660,7 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 		}
 	}
 	work := scheduleStudyRuntimePreflights(options.RepoRoot, preflightTasks, checksums, environments, preparation.arms)
-	if err := preflightStudyRuntimes(ctx, options, preflightTasks, work, preparation.taskConcurrency, reclaimTaskImages, checkout); err != nil {
+	if err := preflightStudyRuntimes(ctx, options, preflightTasks, work, preparation.taskConcurrency, reclaimPreflightImages, checkout); err != nil {
 		return matrixPreparation{}, err
 	}
 	if err := writeStudyManifest(prepared, preparation); err != nil {
@@ -686,8 +686,12 @@ func filterBenchmarkPlanTasks(tasks []benchmarkPlanTask, filter []string) []benc
 	return filtered
 }
 
-func preflightStudyDisk(ctx context.Context, tasks []benchmarkPlanTask, reclaimTaskImages bool) error {
-	return preflightReadinessDisk(ctx, tasks, !reclaimTaskImages)
+func preflightStudyDisk(ctx context.Context, tasks []benchmarkPlanTask, reclaimTaskImages bool, maxConcurrent int) error {
+	imageCount := len(tasks)
+	if reclaimTaskImages {
+		imageCount = min(imageCount, max(1, maxConcurrent))
+	}
+	return preflightDiskForImages(ctx, len(tasks), imageCount)
 }
 
 // scheduleStudyRuntimePreflights preserves per-arm environment deduplication,
@@ -725,43 +729,85 @@ func preflightStudyRuntimes(ctx context.Context, options StudyOptions, tasks []b
 	if err != nil {
 		return err
 	}
+	runner := &runtimePreflightRunner{
+		options: options, reclaimTaskImages: reclaimTaskImages, checkout: checkout,
+		required: required, hostArchitecture: hostArchitecture,
+	}
 	if taskConcurrency <= 1 {
-		completed := 0
-		var last StudyProgress
 		for taskIndex, taskWork := range work {
 			if len(taskWork) == 0 {
 				continue
 			}
-			if err := preflightStudyTaskRuntimes(ctx, tasks[taskIndex].ID, taskWork, reclaimTaskImages, checkout, &completed, required, options, hostArchitecture); err != nil {
+			if err := runner.runTask(ctx, tasks[taskIndex].ID, taskWork, nil, false); err != nil {
 				return err
 			}
-			last = StudyProgress{Phase: runtimePreflightProgressPhase, Message: runtimePreflightProgressMessage, Task: tasks[taskIndex].ID, Experiment: taskWork[len(taskWork)-1].experiment, Completed: completed, Required: required}
 		}
-		emitStudyProgress(options, last)
+		emitStudyProgress(options, runner.last)
 		return nil
 	}
-	return preflightStudyRuntimesParallel(ctx, options, tasks, work, taskConcurrency, reclaimTaskImages, checkout, required, hostArchitecture)
+	return runner.runParallel(ctx, tasks, work, taskConcurrency)
 }
 
-func preflightStudyRuntimesParallel(ctx context.Context, options StudyOptions, tasks []benchmarkPlanTask, work [][]studyRuntimePreflight, taskConcurrency int, reclaimTaskImages bool, checkout string, required int, hostArchitecture string) error {
+type deferredRuntimePreflightCleanup struct {
+	task      string
+	readiness loadedTaskReadiness
+	pending   []pendingRuntimePreflightReceipt
+}
+
+type runtimePreflightRunner struct {
+	options           StudyOptions
+	reclaimTaskImages bool
+	checkout          string
+	required          int
+	hostArchitecture  string
+
+	mu        sync.Mutex
+	completed int
+	last      StudyProgress
+	firstErr  error
+	deferred  []deferredRuntimePreflightCleanup
+}
+
+func (r *runtimePreflightRunner) emitStart(task, experiment string) {
+	r.mu.Lock()
+	emitStudyProgress(r.options, StudyProgress{
+		Phase: runtimePreflightProgressPhase, Message: runtimePreflightProgressMessage,
+		Task: task, Experiment: experiment, Completed: r.completed, Required: r.required,
+	})
+	r.mu.Unlock()
+}
+
+func (r *runtimePreflightRunner) recordComplete(task, experiment string) {
+	r.mu.Lock()
+	r.completed++
+	r.last = StudyProgress{
+		Phase: runtimePreflightProgressPhase, Message: runtimePreflightProgressMessage,
+		Task: task, Experiment: experiment, Completed: r.completed, Required: r.required,
+	}
+	r.mu.Unlock()
+}
+
+func (r *runtimePreflightRunner) runParallel(ctx context.Context, tasks []benchmarkPlanTask, work [][]studyRuntimePreflight, taskConcurrency int) error {
 	indices := make([]int, 0, len(work))
 	for taskIndex, taskWork := range work {
 		if len(taskWork) > 0 {
 			indices = append(indices, taskIndex)
 		}
 	}
+	var preloaded map[int]loadedTaskReadiness
+	var imageUsers map[string]int
+	if r.reclaimTaskImages {
+		var err error
+		preloaded, imageUsers, err = preloadParallelPreflightReadiness(tasks, work, indices, r.checkout, r.hostArchitecture)
+		if err != nil {
+			return err
+		}
+	}
 	workers := min(taskConcurrency, len(indices))
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	queue := make(chan int)
-	var (
-		progressMu sync.Mutex
-		errMu      sync.Mutex
-		firstErr   error
-		completed  int
-		last       StudyProgress
-		wg         sync.WaitGroup
-	)
+	var wg sync.WaitGroup
 	for range workers {
 		wg.Add(1)
 		go func() {
@@ -770,33 +816,18 @@ func preflightStudyRuntimesParallel(ctx context.Context, options StudyOptions, t
 				if runCtx.Err() != nil {
 					return
 				}
-				task := tasks[taskIndex].ID
-				taskWork := work[taskIndex]
-				err := preflightStudyTaskRuntimesWithProgress(runCtx, task, taskWork, reclaimTaskImages, checkout, hostArchitecture,
-					func(experiment string) {
-						progressMu.Lock()
-						emitStudyProgress(options, StudyProgress{
-							Phase: runtimePreflightProgressPhase, Message: runtimePreflightProgressMessage,
-							Task: task, Experiment: experiment, Completed: completed, Required: required,
-						})
-						progressMu.Unlock()
-					},
-					func(experiment string) {
-						progressMu.Lock()
-						completed++
-						last = StudyProgress{
-							Phase: runtimePreflightProgressPhase, Message: runtimePreflightProgressMessage,
-							Task: task, Experiment: experiment, Completed: completed, Required: required,
-						}
-						progressMu.Unlock()
-					},
-				)
-				if err != nil {
-					errMu.Lock()
-					if firstErr == nil {
-						firstErr = err
+				var readinessPtr *loadedTaskReadiness
+				deferReclaim := false
+				if readiness, ok := preloaded[taskIndex]; ok {
+					readinessPtr = &readiness
+					deferReclaim = sharesReadinessImage(readiness, imageUsers)
+				}
+				if err := r.runTask(runCtx, tasks[taskIndex].ID, work[taskIndex], readinessPtr, deferReclaim); err != nil {
+					r.mu.Lock()
+					if r.firstErr == nil {
+						r.firstErr = err
 					}
-					errMu.Unlock()
+					r.mu.Unlock()
 					cancel()
 					return
 				}
@@ -813,14 +844,84 @@ send:
 	}
 	close(queue)
 	wg.Wait()
-	if firstErr != nil {
-		return firstErr
+	deferredErr := r.reclaimDeferred(ctx)
+	if ctx.Err() != nil && (r.firstErr == nil || errors.Is(r.firstErr, context.Canceled)) {
+		return errors.Join(context.Cause(ctx), deferredErr)
 	}
-	if err := context.Cause(ctx); err != nil {
+	if err := errors.Join(r.firstErr, deferredErr); err != nil {
 		return err
 	}
-	emitStudyProgress(options, last)
+	emitStudyProgress(r.options, r.last)
 	return nil
+}
+
+func preloadParallelPreflightReadiness(tasks []benchmarkPlanTask, work [][]studyRuntimePreflight, indices []int, checkout, hostArchitecture string) (map[int]loadedTaskReadiness, map[string]int, error) {
+	preloaded := make(map[int]loadedTaskReadiness, len(indices))
+	imageUsers := make(map[string]int, len(indices))
+	for _, taskIndex := range indices {
+		needsPreflight := false
+		for _, item := range work[taskIndex] {
+			cached, _, _, err := completedRuntimePreflight(item.request, hostArchitecture)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !cached {
+				needsPreflight = true
+				break
+			}
+		}
+		if !needsPreflight {
+			continue
+		}
+		readiness, err := loadStudyTaskReadiness(checkout, tasks[taskIndex].ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		preloaded[taskIndex] = readiness
+		if readiness.pinnedImage != "" {
+			imageUsers[readiness.pinnedImage]++
+		}
+		if readiness.agentImage != "" && readiness.agentImage != readiness.pinnedImage {
+			imageUsers[readiness.agentImage]++
+		}
+	}
+	return preloaded, imageUsers, nil
+}
+
+func sharesReadinessImage(readiness loadedTaskReadiness, imageUsers map[string]int) bool {
+	if readiness.pinnedImage != "" && imageUsers[readiness.pinnedImage] > 1 {
+		return true
+	}
+	return readiness.agentImage != "" && imageUsers[readiness.agentImage] > 1
+}
+
+func (r *runtimePreflightRunner) reclaimDeferred(ctx context.Context) error {
+	if len(r.deferred) == 0 {
+		return nil
+	}
+	type imageKey struct{ pinned, agent string }
+	cleaned := make(map[imageKey]error, len(r.deferred))
+	var errs []error
+	for _, entry := range r.deferred {
+		key := imageKey{pinned: entry.readiness.pinnedImage, agent: entry.readiness.agentImage}
+		reclaimErr, seen := cleaned[key]
+		if !seen {
+			cleanupCtx, cancelCleanup := detachedBenchmarkCleanupContext(ctx)
+			reclaimErr = reclaimStudyTaskImages(cleanupCtx, entry.readiness)
+			cancelCleanup()
+			cleaned[key] = reclaimErr
+			if reclaimErr != nil {
+				errs = append(errs, fmt.Errorf("reclaim task images after runtime preflights for %q: %w", entry.task, reclaimErr))
+			}
+		}
+		if reclaimErr != nil {
+			continue
+		}
+		if commitErr := commitRuntimePreflightReceipts(entry.task, entry.pending); commitErr != nil {
+			errs = append(errs, commitErr)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 type pendingRuntimePreflightReceipt struct {
@@ -838,22 +939,17 @@ func commitRuntimePreflightReceipts(task string, pending []pendingRuntimePreflig
 	return nil
 }
 
-func preflightStudyTaskRuntimes(ctx context.Context, task string, work []studyRuntimePreflight, reclaimTaskImages bool, checkout string, completed *int, required int, options StudyOptions, hostArchitecture string) error {
-	return preflightStudyTaskRuntimesWithProgress(ctx, task, work, reclaimTaskImages, checkout, hostArchitecture,
-		func(experiment string) {
-			emitStudyProgress(options, StudyProgress{Phase: runtimePreflightProgressPhase, Message: runtimePreflightProgressMessage, Task: task, Experiment: experiment, Completed: *completed, Required: required})
-		},
-		func(string) {
-			(*completed)++
-		},
-	)
-}
-
-func preflightStudyTaskRuntimesWithProgress(ctx context.Context, task string, work []studyRuntimePreflight, reclaimTaskImages bool, checkout, hostArchitecture string, onStart, onComplete func(experiment string)) (err error) {
+func (r *runtimePreflightRunner) runTask(ctx context.Context, task string, work []studyRuntimePreflight, preloaded *loadedTaskReadiness, deferReclaim bool) (err error) {
 	var cleanupReadiness *loadedTaskReadiness
 	var pending []pendingRuntimePreflightReceipt
 	defer func() {
 		if cleanupReadiness != nil {
+			if deferReclaim {
+				r.mu.Lock()
+				r.deferred = append(r.deferred, deferredRuntimePreflightCleanup{task: task, readiness: *cleanupReadiness, pending: pending})
+				r.mu.Unlock()
+				return
+			}
 			cleanupCtx, cancelCleanup := detachedBenchmarkCleanupContext(ctx)
 			cleanupErr := reclaimStudyTaskImages(cleanupCtx, *cleanupReadiness)
 			cancelCleanup()
@@ -865,10 +961,15 @@ func preflightStudyTaskRuntimesWithProgress(ctx context.Context, task string, wo
 		err = errors.Join(err, commitRuntimePreflightReceipts(task, pending))
 	}()
 	installCleanup := func() error {
-		if !reclaimTaskImages || cleanupReadiness != nil {
+		if !r.reclaimTaskImages || cleanupReadiness != nil {
 			return nil
 		}
-		readiness, loadErr := loadStudyTaskReadiness(checkout, task)
+		if preloaded != nil {
+			readiness := *preloaded
+			cleanupReadiness = &readiness
+			return nil
+		}
+		readiness, loadErr := loadStudyTaskReadiness(r.checkout, task)
 		if loadErr != nil {
 			return loadErr
 		}
@@ -876,31 +977,31 @@ func preflightStudyTaskRuntimesWithProgress(ctx context.Context, task string, wo
 		return nil
 	}
 	for _, item := range work {
-		cached, receipt, receiptPath, receiptErr := completedRuntimePreflight(item.request, hostArchitecture)
+		cached, receipt, receiptPath, receiptErr := completedRuntimePreflight(item.request, r.hostArchitecture)
 		if receiptErr != nil {
 			return receiptErr
 		}
 		if cached {
-			onComplete(item.experiment)
+			r.recordComplete(task, item.experiment)
 			continue
-		}
-		if !reclaimTaskImages && ctx.Err() != nil {
-			return ctx.Err()
 		}
 		if cleanupErr := installCleanup(); cleanupErr != nil {
 			return cleanupErr
+		}
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
 		}
 		eventID, eventErr := NewEventID()
 		if eventErr != nil {
 			return fmt.Errorf("create runtime preflight event for experiment %q task %q: %w", item.experiment, task, eventErr)
 		}
 		item.request.EventID = eventID
-		onStart(item.experiment)
+		r.emitStart(task, item.experiment)
 		if preflightErr := preflightTreatmentRuntime(ctx, item.request); preflightErr != nil {
 			return fmt.Errorf("preflight experiment %q task %q runtime: %w", item.experiment, task, preflightErr)
 		}
 		pending = append(pending, pendingRuntimePreflightReceipt{experiment: item.experiment, path: receiptPath, receipt: receipt})
-		onComplete(item.experiment)
+		r.recordComplete(task, item.experiment)
 	}
 	return nil
 }

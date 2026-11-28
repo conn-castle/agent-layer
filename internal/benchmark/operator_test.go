@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -51,11 +52,14 @@ func TestStudyDiskPreflightAccountsForDisabledReclamation(t *testing.T) {
 	original := readinessDiskCapacity
 	readinessDiskCapacity = func(context.Context) (int64, error) { return 5 << 30, nil }
 	t.Cleanup(func() { readinessDiskCapacity = original })
-	tasks := make([]benchmarkPlanTask, 2)
-	if err := preflightStudyDisk(context.Background(), tasks, true); err != nil {
+	tasks := make([]benchmarkPlanTask, 3)
+	if err := preflightStudyDisk(context.Background(), tasks, true, 1); err != nil {
 		t.Fatalf("bounded serial plan rejected: %v", err)
 	}
-	if err := preflightStudyDisk(context.Background(), tasks, false); err == nil || !strings.Contains(err.Error(), "need about 8.0 GiB") {
+	if err := preflightStudyDisk(context.Background(), tasks, true, 2); err == nil || !strings.Contains(err.Error(), "need about 8.0 GiB") {
+		t.Fatalf("bounded parallel dry-run capacity error = %v", err)
+	}
+	if err := preflightStudyDisk(context.Background(), tasks[:2], false, 2); err == nil || !strings.Contains(err.Error(), "need about 8.0 GiB") {
 		t.Fatalf("retained parallel plan capacity error = %v", err)
 	}
 }
@@ -179,28 +183,28 @@ func TestStudyTreatmentPreflightReclaimsImagesEvenOnFailure(t *testing.T) {
 		}
 		return nil
 	}
-	completed := 0
 	evidenceDir := t.TempDir()
-	err := preflightStudyTaskRuntimes(context.Background(), "task", []studyRuntimePreflight{
+	runner := &runtimePreflightRunner{reclaimTaskImages: true, checkout: "checkout", required: 2, hostArchitecture: "amd64"}
+	err := runner.runTask(context.Background(), "task", []studyRuntimePreflight{
 		{experiment: "first", request: ExecutionRequest{EvidenceDir: evidenceDir, Arm: "first"}},
 		{experiment: "second", request: ExecutionRequest{EvidenceDir: evidenceDir, Arm: "second"}},
-	}, true, "checkout", &completed, 2, StudyOptions{}, "amd64")
+	}, nil, false)
 	if !errors.Is(err, preflightFailure) {
 		t.Fatalf("preflight failure = %v", err)
 	}
-	if preflightCalls != 2 || completed != 1 || cleanupCalls != 1 {
-		t.Fatalf("preflights=%d completed=%d cleanup=%d", preflightCalls, completed, cleanupCalls)
+	if preflightCalls != 2 || runner.completed != 1 || cleanupCalls != 1 {
+		t.Fatalf("preflights=%d completed=%d cleanup=%d", preflightCalls, runner.completed, cleanupCalls)
 	}
-	completed = 0
-	err = preflightStudyTaskRuntimes(context.Background(), "task", []studyRuntimePreflight{
+	runner.completed = 0
+	err = runner.runTask(context.Background(), "task", []studyRuntimePreflight{
 		{experiment: "first", request: ExecutionRequest{EvidenceDir: evidenceDir, Arm: "first"}},
 		{experiment: "second", request: ExecutionRequest{EvidenceDir: evidenceDir, Arm: "second"}},
-	}, true, "checkout", &completed, 2, StudyOptions{}, "amd64")
+	}, nil, false)
 	if !errors.Is(err, preflightFailure) {
 		t.Fatalf("retry preflight failure = %v", err)
 	}
-	if preflightCalls != 3 || completed != 1 || cleanupCalls != 2 {
-		t.Fatalf("retry preflights=%d completed=%d cleanup=%d", preflightCalls, completed, cleanupCalls)
+	if preflightCalls != 3 || runner.completed != 1 || cleanupCalls != 2 {
+		t.Fatalf("retry preflights=%d completed=%d cleanup=%d", preflightCalls, runner.completed, cleanupCalls)
 	}
 }
 
@@ -232,8 +236,8 @@ func TestStudyTreatmentPreflightDoesNotPersistReceiptWhenCleanupFails(t *testing
 	evidenceDir := t.TempDir()
 	request := ExecutionRequest{EvidenceDir: evidenceDir, Arm: "arm", Task: "task"}
 	work := []studyRuntimePreflight{{experiment: "arm", request: request}}
-	completed := 0
-	err := preflightStudyTaskRuntimes(context.Background(), "task", work, true, "checkout", &completed, 1, StudyOptions{}, "amd64")
+	runner := &runtimePreflightRunner{reclaimTaskImages: true, checkout: "checkout", required: 1, hostArchitecture: "amd64"}
+	err := runner.runTask(context.Background(), "task", work, nil, false)
 	if !errors.Is(err, cleanupFailure) {
 		t.Fatalf("cleanup failure = %v", err)
 	}
@@ -247,8 +251,8 @@ func TestStudyTreatmentPreflightDoesNotPersistReceiptWhenCleanupFails(t *testing
 	if len(entries) != 0 {
 		t.Fatalf("cleanup failure persisted receipts: %#v", entries)
 	}
-	completed = 0
-	if err := preflightStudyTaskRuntimes(context.Background(), "task", work, true, "checkout", &completed, 1, StudyOptions{}, "amd64"); err != nil {
+	runner.completed = 0
+	if err := runner.runTask(context.Background(), "task", work, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if preflightCalls != 2 || cleanupCalls != 2 {
@@ -317,8 +321,8 @@ func TestStudyTreatmentPreflightReclaimsImageAfterCancellation(t *testing.T) {
 		cleaned = true
 		return nil
 	}
-	completed := 0
-	err := preflightStudyTaskRuntimes(ctx, "task", []studyRuntimePreflight{{experiment: "arm", request: ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "arm"}}}, true, "checkout", &completed, 1, StudyOptions{}, "amd64")
+	runner := &runtimePreflightRunner{reclaimTaskImages: true, checkout: "checkout", required: 1, hostArchitecture: "amd64"}
+	err := runner.runTask(ctx, "task", []studyRuntimePreflight{{experiment: "arm", request: ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "arm"}}}, nil, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("preflight cancellation = %v", err)
 	}
@@ -602,8 +606,10 @@ func TestStudyRuntimePreflightsKeyReceiptsByDockerHostArchitecture(t *testing.T)
 }
 
 func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
-	origArch, origPreflight := dockerHostArchitecture, preflightTreatmentRuntime
-	t.Cleanup(func() { dockerHostArchitecture, preflightTreatmentRuntime = origArch, origPreflight })
+	origArch, origPreflight, origLoad, origCleanup := dockerHostArchitecture, preflightTreatmentRuntime, loadStudyTaskReadiness, reclaimStudyTaskImages
+	t.Cleanup(func() {
+		dockerHostArchitecture, preflightTreatmentRuntime, loadStudyTaskReadiness, reclaimStudyTaskImages = origArch, origPreflight, origLoad, origCleanup
+	})
 	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 
 	tasks := []benchmarkPlanTask{{ID: "t1"}, {ID: "t2"}, {ID: "t3"}}
@@ -613,6 +619,20 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 			{{experiment: "arm", request: ExecutionRequest{EvidenceDir: dir, Arm: "arm", Task: "t2"}}},
 			{{experiment: "arm", request: ExecutionRequest{EvidenceDir: dir, Arm: "arm", Task: "t3"}}},
 		}
+	}
+	loadStudyTaskReadiness = func(_ string, task string) (loadedTaskReadiness, error) {
+		if task == "t3" {
+			return loadedTaskReadiness{pinnedImage: "unique-t3"}, nil
+		}
+		return loadedTaskReadiness{pinnedImage: "shared-t12"}, nil
+	}
+	var reclaimed []string
+	var reclaimMu sync.Mutex
+	reclaimStudyTaskImages = func(_ context.Context, readiness loadedTaskReadiness) error {
+		reclaimMu.Lock()
+		reclaimed = append(reclaimed, readiness.pinnedImage)
+		reclaimMu.Unlock()
+		return nil
 	}
 	work, started, release := mkWork(t.TempDir()), make(chan struct{}, 2), make(chan struct{})
 	preflightTreatmentRuntime = func(_ context.Context, req ExecutionRequest) error {
@@ -624,8 +644,11 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 	}
 	go func() { <-started; <-started; close(release) }()
 	var last StudyProgress
-	if err := preflightStudyRuntimes(context.Background(), StudyOptions{OnProgress: func(p StudyProgress) { last = p }}, tasks, work, 2, false, ""); err != nil || last.Completed != 3 || last.Required != 3 {
+	if err := preflightStudyRuntimes(context.Background(), StudyOptions{OnProgress: func(p StudyProgress) { last = p }}, tasks, work, 2, true, "checkout"); err != nil || last.Completed != 3 || last.Required != 3 {
 		t.Fatalf("parallel success: err=%v last=%#v", err, last)
+	}
+	if strings.Join(reclaimed, ",") != "unique-t3,shared-t12" {
+		t.Fatalf("parallel reclamation = %v, want unique-t3 then single deferred shared-t12", reclaimed)
 	}
 	for _, item := range work {
 		if cached, _, _, err := completedRuntimePreflight(item[0].request, "amd64"); err != nil || !cached {
@@ -654,6 +677,22 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 	c2, _, _, e2 := completedRuntimePreflight(work[1][0].request, "amd64")
 	if e1 != nil || !c1 || e2 != nil || c2 {
 		t.Fatalf("receipts after cancel: t1=(%t,%v) t2=(%t,%v)", c1, e1, c2, e2)
+	}
+
+	cause := errors.New("parent canceled")
+	parentCtx, cancelParent := context.WithCancelCause(context.Background())
+	calls := 0
+	preflightTreatmentRuntime = func(_ context.Context, _ ExecutionRequest) error {
+		calls++
+		cancelParent(cause)
+		return nil
+	}
+	twoArms := [][]studyRuntimePreflight{{
+		{experiment: "a", request: ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "a", Task: "t1"}},
+		{experiment: "b", request: ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "b", Task: "t1"}},
+	}}
+	if err := preflightStudyRuntimes(parentCtx, StudyOptions{}, tasks[:1], twoArms, 2, false, ""); !errors.Is(err, cause) || calls != 1 {
+		t.Fatalf("parent cancel: err=%v calls=%d", err, calls)
 	}
 }
 

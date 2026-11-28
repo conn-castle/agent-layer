@@ -66,9 +66,10 @@ const (
 )
 
 var (
-	dockerResourceIDPattern = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
-	dockerVolumeNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]+$`)
-	dockerImageIDPattern    = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	dockerResourceIDPattern  = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
+	dockerVolumeNamePattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]+$`)
+	dockerImageIDPattern     = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	dockerImageSuffixPattern = regexp.MustCompile(`^[a-z0-9_.-]*$`)
 )
 
 type parsedSelection struct {
@@ -863,8 +864,9 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 	// Pier asks Compose to build uniquely named main and pier-egress-proxy
 	// images for every trial. Compose down does not remove those images, so
 	// leaving them behind makes image storage grow linearly even though the
-	// trial's containers are gone.
-	var imageIDs []string
+	// trial's containers are gone. Remove by repository:tag rather than image
+	// ID so shared base/proxy layers tagged by multiple trials untag cleanly.
+	var imageRefs []string
 	for _, imageReference := range []string{
 		project + "-main:latest",
 		project + "__verifier__*-main:latest",
@@ -874,32 +876,46 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 		output, listErr := runBenchmarkDockerCommand(
 			ctx,
 			dockerImageResource, "ls", "--filter", "reference="+imageReference,
-			dockerFormatFlag, "{{.ID}}",
+			dockerFormatFlag, "{{.Repository}}:{{.Tag}}",
 		)
 		if listErr != nil {
 			return fmt.Errorf("list Pier images for project %s: %w: %s", project, listErr, strings.TrimSpace(string(output)))
 		}
 		for _, line := range strings.Split(string(output), "\n") {
-			id := strings.TrimSpace(line)
-			if id == "" {
+			ref := strings.TrimSpace(line)
+			if ref == "" {
 				continue
 			}
-			if !dockerResourceIDPattern.MatchString(id) {
-				return fmt.Errorf("inspect Pier image ownership: Docker returned invalid ID %q for project %s", id, project)
+			if !validPierImageReference(ref, project) {
+				return fmt.Errorf("inspect Pier image ownership: Docker returned invalid image reference %q for project %s", ref, project)
 			}
-			if !slices.Contains(imageIDs, id) {
-				imageIDs = append(imageIDs, id)
+			if !slices.Contains(imageRefs, ref) {
+				imageRefs = append(imageRefs, ref)
 			}
 		}
 	}
-	if len(imageIDs) > 0 {
-		arguments := append([]string{dockerImageResource, "rm"}, imageIDs...)
+	if len(imageRefs) > 0 {
+		arguments := append([]string{dockerImageResource, "rm"}, imageRefs...)
 		removeOutput, removeErr := runBenchmarkDockerCommand(ctx, arguments...)
 		if removeErr != nil {
 			return fmt.Errorf("remove Pier images for project %s: %w: %s", project, removeErr, strings.TrimSpace(string(removeOutput)))
 		}
 	}
 	return nil
+}
+
+func validPierImageReference(ref, project string) bool {
+	for _, suffix := range []string{"-main:latest", "-pier-egress-proxy:latest"} {
+		if ref == project+suffix {
+			return true
+		}
+		if rest, ok := strings.CutPrefix(ref, project+"__verifier__"); ok {
+			if mid, ok := strings.CutSuffix(rest, suffix); ok && dockerImageSuffixPattern.MatchString(mid) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func identifyPierComposeProject(stage string, request ExecutionRequest) (string, error) {

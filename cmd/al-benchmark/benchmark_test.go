@@ -418,14 +418,15 @@ func TestBenchmarkRunDryRunUsesAutomaticNonProviderConcurrency(t *testing.T) {
 		if !options.DryRun || options.TaskConcurrency != want {
 			t.Fatalf("dry-run options = %#v, want concurrency %d", options, want)
 		}
-		return bench.StudyOutcome{}, nil
+		outcome := bench.StudyOutcome{Missing: 2, ExecutionTimeoutSum: 3 * time.Hour}
+		return outcome, options.OnPrepared(outcome)
 	}
 	t.Cleanup(func() { runStudy = original })
 	root, output := newRootCmd(), &bytes.Buffer{}
 	root.SetArgs([]string{"run", "study.toml", "--dry-run"})
 	root.SetOut(output)
 	root.SetErr(output)
-	if err := root.Execute(); err != nil || !strings.Contains(output.String(), "Automatic dry-run task concurrency:") {
+	if err := root.Execute(); err != nil || !strings.Contains(output.String(), "Automatic dry-run task concurrency:") || !strings.Contains(output.String(), "at concurrency 1") {
 		t.Fatalf("err=%v output=%q", err, output.String())
 	}
 }

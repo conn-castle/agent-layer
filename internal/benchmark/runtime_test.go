@@ -170,15 +170,16 @@ func TestCleanupPierDockerResourcesUsesExactComposeProject(t *testing.T) {
 			return []byte("abcdef012345\texample-task__abc1234__verifier__trial\n"), nil
 		case `volume ls --format {{.Name}}\t{{.Label "com.docker.compose.project"}}`:
 			return nil, nil
-		case `image ls --filter reference=example-task__abc1234-main:latest --format {{.ID}}`:
-			return []byte("fedcba987654\n"), nil
-		case `image ls --filter reference=example-task__abc1234__verifier__*-main:latest --format {{.ID}}`:
-			return []byte("111111111111\n"), nil
-		case `image ls --filter reference=example-task__abc1234-pier-egress-proxy:latest --format {{.ID}}`:
-			return []byte("222222222222\n"), nil
-		case `image ls --filter reference=example-task__abc1234__verifier__*-pier-egress-proxy:latest --format {{.ID}}`:
-			return []byte("333333333333\n"), nil
-		case "rm --force 0123456789ab", "network rm abcdef012345", "image rm fedcba987654 111111111111 222222222222 333333333333":
+		case `image ls --filter reference=example-task__abc1234-main:latest --format {{.Repository}}:{{.Tag}}`:
+			return []byte("example-task__abc1234-main:latest\n"), nil
+		case `image ls --filter reference=example-task__abc1234__verifier__*-main:latest --format {{.Repository}}:{{.Tag}}`:
+			return []byte("example-task__abc1234__verifier__trial-main:latest\n"), nil
+		case `image ls --filter reference=example-task__abc1234-pier-egress-proxy:latest --format {{.Repository}}:{{.Tag}}`:
+			return []byte("example-task__abc1234-pier-egress-proxy:latest\nexample-task__abc1234-pier-egress-proxy:latest\n"), nil
+		case `image ls --filter reference=example-task__abc1234__verifier__*-pier-egress-proxy:latest --format {{.Repository}}:{{.Tag}}`:
+			return []byte("example-task__abc1234__verifier__trial-pier-egress-proxy:latest\n"), nil
+		case "rm --force 0123456789ab", "network rm abcdef012345",
+			"image rm example-task__abc1234-main:latest example-task__abc1234__verifier__trial-main:latest example-task__abc1234-pier-egress-proxy:latest example-task__abc1234__verifier__trial-pier-egress-proxy:latest":
 			return nil, nil
 		default:
 			return nil, fmt.Errorf("unexpected Docker command %q", call)
@@ -198,14 +199,17 @@ func TestCleanupPierDockerResourcesUsesExactComposeProject(t *testing.T) {
 		`network ls --format {{.ID}}\t{{.Label "com.docker.compose.project"}}`,
 		"network rm abcdef012345",
 		`volume ls --format {{.Name}}\t{{.Label "com.docker.compose.project"}}`,
-		`image ls --filter reference=example-task__abc1234-main:latest --format {{.ID}}`,
-		`image ls --filter reference=example-task__abc1234__verifier__*-main:latest --format {{.ID}}`,
-		`image ls --filter reference=example-task__abc1234-pier-egress-proxy:latest --format {{.ID}}`,
-		`image ls --filter reference=example-task__abc1234__verifier__*-pier-egress-proxy:latest --format {{.ID}}`,
-		"image rm fedcba987654 111111111111 222222222222 333333333333",
+		`image ls --filter reference=example-task__abc1234-main:latest --format {{.Repository}}:{{.Tag}}`,
+		`image ls --filter reference=example-task__abc1234__verifier__*-main:latest --format {{.Repository}}:{{.Tag}}`,
+		`image ls --filter reference=example-task__abc1234-pier-egress-proxy:latest --format {{.Repository}}:{{.Tag}}`,
+		`image ls --filter reference=example-task__abc1234__verifier__*-pier-egress-proxy:latest --format {{.Repository}}:{{.Tag}}`,
+		"image rm example-task__abc1234-main:latest example-task__abc1234__verifier__trial-main:latest example-task__abc1234-pier-egress-proxy:latest example-task__abc1234__verifier__trial-pier-egress-proxy:latest",
 	}
 	if strings.Join(calls, "\n") != strings.Join(expected, "\n") {
 		t.Fatalf("Docker cleanup calls = %#v", calls)
+	}
+	if validPierImageReference("unrelated__abc1234-main:latest", "example-task__abc1234") || validPierImageReference("example-task__abc1234__verifier__bad/img-main:latest", "example-task__abc1234") {
+		t.Fatal("accepted foreign or malformed Pier image reference")
 	}
 }
 

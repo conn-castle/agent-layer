@@ -77,7 +77,7 @@ This step is optional because `benchmark run` performs the same required task pr
 al benchmark run benchmark-study/study.toml --dry-run
 ```
 
-The dry run validates and snapshots all declared inputs, checks tools and provider authentication, prepares the treatment, certifies missing task environments, and reports cached versus missing cells. Successful task-and-experiment runtime preflights are stored as content-addressed receipts and reused by later identical dry runs. It never performs provider inference.
+The dry run validates and snapshots all declared inputs, checks tools and provider authentication, prepares the treatment, certifies missing task environments, and reports cached versus missing cells. On native `linux/amd64` hosts, dry-run runtime preflight runs tasks in parallel by default while reclaiming each task's images when finished (deferring any image shared across concurrent tasks until preflight completes); on emulated architectures it stays serial. Pass `--task` to scope runtime preflight to specific task(s) without changing study identity. Successful task-and-experiment runtime preflights are stored as content-addressed receipts and reused by later identical dry runs. It never performs provider inference.
 
 ### 4. Run or resume
 
@@ -133,7 +133,7 @@ al benchmark run benchmark-study/study.toml --recover-only
 al benchmark run benchmark-study/study.toml --task-concurrency 2
 ```
 
-`--recover-only` first inspects retained checkpoints and finalizes only evidence-backed terminal candidate test timeouts; it skips every ordinary missing cell and every replayable infrastructure/interrupted verifier state. It can also regenerate a report for a compatible completed study from that study's immutable manifest, treatment pins, and cell evidence without restaging current treatment inputs. If neither kind of compatible retained study exists, the command fails instead of certifying task images or creating a new study. `--task` and worker count affect only the current invocation; they do not change study identity or report membership. A run concurrency greater than one is an explicit throughput override and disables task-image reclamation because concurrent cells may still be using the same image.
+`--recover-only` first inspects retained checkpoints and finalizes only evidence-backed terminal candidate test timeouts; it skips every ordinary missing cell and every replayable infrastructure/interrupted verifier state. It can also regenerate a report for a compatible completed study from that study's immutable manifest, treatment pins, and cell evidence without restaging current treatment inputs. If neither kind of compatible retained study exists, the command fails instead of certifying task images or creating a new study. `--task` and worker count affect only the current invocation (scoping runtime preflight and cell execution); they do not change study identity or report membership. A paid run concurrency greater than one is an explicit throughput override and disables task-image reclamation because concurrent cells may still be using the same image.
 
 Readiness also supports deterministic sharding and per-task timeouts:
 
