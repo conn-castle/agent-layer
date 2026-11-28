@@ -14,7 +14,6 @@ import io
 import json
 import os
 import re
-import secrets
 import shlex
 import shutil
 import subprocess
@@ -50,11 +49,10 @@ REMOTE_DISPATCH_OPTIONS_PREFLIGHT = "/tmp/agent-layer-dispatch-options-preflight
 REMOTE_RUNNER_DIR = "/opt/agent-layer-benchmark-runner"
 REMOTE_RUNNER_STATE_DIR = "/tmp/agent-layer-benchmark-run"
 REMOTE_RUNNER_TASK_FILE = f"{REMOTE_RUNNER_STATE_DIR}/task.md"
+REMOTE_RUNNER_PGID_FILE = f"{REMOTE_RUNNER_STATE_DIR}/runner.pgid"
 REMOTE_RUNNER_STDOUT = "custom-runner.stdout"
 REMOTE_RUNNER_STDERR = "custom-runner.stderr"
 RUNNER_ARCHIVE_FILENAME = "runner.tar.gz"
-RUNNER_TOKEN_ENV = "AL_BENCHMARK_RUNNER_TOKEN"
-RUNNER_KILL_TOKEN_ENV = "AL_BENCHMARK_KILL_TOKEN"
 RUNNER_INLINE_CHUNK_CHARS = 61440
 RUNNER_MAX_INSTALL_CHUNKS = 50
 # BEGIN GENERATED PATHS
@@ -601,7 +599,6 @@ class _AgentLayerTreatment:
             self._credential_env[name] = value
         self._dispatch_config = None
         self._runner_archive: Path | None = None
-        self._runner_token: str | None = None
         if treatment_mode == "bare":
             if treatment_bundle or self._required_dispatch_roles or self._credential_names:
                 raise RuntimeError("Bare benchmark adapter received treatment state")
@@ -636,26 +633,11 @@ class _AgentLayerTreatment:
         if self._runner_archive is None or not self._runner_archive.is_file():
             raise RuntimeError(f"Agent Layer custom-runner archive {RUNNER_ARCHIVE_FILENAME} is missing")
         raw = self._runner_archive.read_bytes()
-        regular_members: set[str] = set()
-        try:
-            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
-                for member in archive.getmembers():
-                    name = member.name
-                    while name.startswith("./"):
-                        name = name[2:]
-                    parts = Path(name).parts
-                    if member.name.startswith("/") or ".." in parts:
-                        raise RuntimeError(f"Custom runner archive contains unsafe path: {member.name}")
-                    if member.isreg():
-                        regular_members.add(name)
-                    elif not member.isdir():
-                        raise RuntimeError(f"Custom runner archive contains non-regular member: {member.name}")
-        except (OSError, tarfile.TarError) as error:
-            raise RuntimeError(f"Custom runner archive {RUNNER_ARCHIVE_FILENAME} is invalid: {error}") from error
-        if "run" not in regular_members:
-            raise RuntimeError("Custom runner archive is missing entry file run")
-        encoded = base64.b64encode(raw).decode("ascii")
-        return encoded, "setup" in regular_members
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+            has_setup = any(
+                m.isreg() and m.name.removeprefix("./") == "setup" for m in archive.getmembers()
+            )
+        return base64.b64encode(raw).decode("ascii"), has_setup
 
     def _custom_runner_install_steps(self) -> list[InstallStep]:
         """Build root InstallSteps that materialize runner/ and execute optional setup."""
@@ -1386,14 +1368,16 @@ with open(path, "w", encoding="utf-8") as stream:
             )
 
     def _custom_runner_command(self, stdout_path: str, stderr_path: str) -> str:
-        """Build the agent-user command that launches runner/run with live bounded log streaming."""
+        """Build the agent-user command that launches runner/run with file logs and post-exit truncation."""
         entry_cmd = f"{self._provider_shell_setup()}exec {shlex.quote(REMOTE_RUNNER_DIR + '/run')}"
-        wrapper = f'''import os, selectors, signal, subprocess, time
+        wrapper = f'''import os, signal, subprocess, time
 from pathlib import Path
 
 cap = {STREAM_BYTE_CAP}
 stdout_path = {stdout_path!r}
 stderr_path = {stderr_path!r}
+pgid_path = Path({REMOTE_RUNNER_PGID_FILE!r})
+marker = b"\\n[truncated: output exceeded byte limit]\\n"
 
 def _open_log(path):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -1411,67 +1395,20 @@ try:
         ["bash", "-c", {entry_cmd!r}],
         cwd={REMOTE_WORKSPACE!r},
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdout=out_log,
+        stderr=err_log,
         start_new_session=True,
     )
 except Exception:
     out_log.close()
     err_log.close()
     raise
-sel = selectors.DefaultSelector()
-streams = {{
-    proc.stdout: [out_log, 0, False],
-    proc.stderr: [err_log, 0, False],
-}}
-for pipe in streams:
-    sel.register(pipe, selectors.EVENT_READ)
-marker = b"\\n[truncated: output exceeded byte limit]\\n"
-exit_deadline = None
+pgid_path.parent.mkdir(parents=True, exist_ok=True)
+pgid_path.write_text(f"{{proc.pid}}\\n", encoding="utf-8")
+rc = 1
 try:
-    while sel.get_map():
-        now = time.monotonic()
-        if exit_deadline is None and proc.poll() is not None:
-            exit_deadline = now + 0.2
-        if exit_deadline is not None and now >= exit_deadline:
-            break
-        timeout = 0.1 if exit_deadline is None else max(0.0, exit_deadline - now)
-        for key, _ in sel.select(timeout=timeout):
-            pipe = key.fileobj
-            chunk = os.read(pipe.fileno(), 65536)
-            if not chunk:
-                sel.unregister(pipe)
-                pipe.close()
-                continue
-            state = streams[pipe]
-            if state[1] < cap:
-                take = chunk[: cap - state[1]]
-                state[0].write(take)
-                state[1] += len(take)
-                if len(take) < len(chunk) and not state[2]:
-                    state[0].write(marker)
-                    state[2] = True
-                state[0].flush()
-            elif not state[2]:
-                state[0].write(marker)
-                state[2] = True
-                state[0].flush()
-    if proc.poll() is None:
-        proc.wait()
+    rc = proc.wait()
 finally:
-    for pipe, state in streams.items():
-        try:
-            sel.unregister(pipe)
-        except Exception:
-            pass
-        try:
-            pipe.close()
-        except Exception:
-            pass
-        state[0].close()
-    sel.close()
-    if proc.poll() is not None:
-        proc.wait()
     try:
         os.killpg(proc.pid, signal.SIGTERM)
         deadline = time.monotonic() + 1.0
@@ -1481,127 +1418,45 @@ finally:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-raise SystemExit(proc.wait())
+    out_log.close()
+    err_log.close()
+    for path in (stdout_path, stderr_path):
+        try:
+            if os.path.getsize(path) > cap:
+                fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+                with os.fdopen(fd, "r+b") as handle:
+                    handle.truncate(cap)
+                    handle.seek(cap)
+                    handle.write(marker)
+        except OSError:
+            pass
+raise SystemExit(rc)
 '''
         encoded = base64.b64encode(wrapper.encode("utf-8")).decode("ascii")
         bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
         return f"python3 -I -c {shlex.quote(bootstrap)}"
 
-    async def _terminate_runner_process_group(
-        self, environment, token: str | None = None, *, ignore_errors: bool = False
-    ) -> None:
-        """Terminate surviving runner process groups and token-bearing detached helpers.
-
-        Same-group helpers (including env-scrubbed descendants) are terminated via
-        process-group signals in the wrapper and here via os.getpgid; detached
-        start_new_session=True helpers carrying AL_BENCHMARK_RUNNER_TOKEN are matched
-        via same-UID /proc/<pid>/environ. Dispatched `al` workers strip the token in
-        al_dispatch_gate.py and are cancelled separately in _collect_evidence.
-        """
-        kill_token = token if token is not None else getattr(self, "_runner_token", None)
-        if not kill_token:
-            return
+    async def _terminate_runner_process_group(self, environment, *, ignore_errors: bool = False) -> None:
+        """Terminate the runner process group recorded in runner.pgid."""
         script = f'''import os, signal, time
 from pathlib import Path
 
-token = os.environ.get({RUNNER_KILL_TOKEN_ENV!r}, "")
-if not token or not os.path.isdir("/proc"):
+pgid_path = Path({REMOTE_RUNNER_PGID_FILE!r})
+if not pgid_path.is_file():
     raise SystemExit(0)
-
-needle = f"{RUNNER_TOKEN_ENV}={{token}}".encode("utf-8")
-self_pid = os.getpid()
-self_pgrp = os.getpgrp()
-
-def _ancestors() -> set[int]:
-    seen = {{self_pid}}
-    cur = self_pid
-    while cur > 1:
-        try:
-            data = Path(f"/proc/{{cur}}/stat").read_text(encoding="utf-8", errors="replace")
-            rparen = data.rfind(")")
-            if rparen == -1:
-                break
-            fields = data[rparen + 2 :].split()
-            ppid = int(fields[1]) if len(fields) > 1 else 0
-        except (OSError, ValueError):
-            break
-        if ppid <= 1 or ppid in seen:
-            break
-        seen.add(ppid)
-        cur = ppid
-    return seen
-
-def _is_zombie(pid: int) -> bool:
+raw = pgid_path.read_text(encoding="utf-8").strip()
+pgid = int(raw) if raw.isdigit() else 0
+if pgid > 1:
     try:
-        data = Path(f"/proc/{{pid}}/stat").read_text(encoding="utf-8", errors="replace")
-        rparen = data.rfind(")")
-        if rparen != -1:
-            fields = data[rparen + 2 :].split()
-            return bool(fields) and fields[0] == "Z"
-    except OSError:
-        return True
-    return False
-
-protected = _ancestors()
-
-def _find_targets() -> tuple[list[int], set[int]]:
-    pids = []
-    pgids = set()
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
-        pid = int(entry)
-        if pid in protected or _is_zombie(pid):
-            continue
-        try:
-            env_bytes = Path(f"/proc/{{pid}}/environ").read_bytes()
-        except OSError:
-            continue
-        if needle in env_bytes.split(b"\\x00"):
-            pids.append(pid)
-            try:
-                pgid = os.getpgid(pid)
-                if pgid > 1 and pgid != self_pgrp:
-                    pgids.add(pgid)
-            except OSError:
-                pass
-    return pids, pgids
-
-def _signal_targets(pids: list[int], pgids: set[int], sig: int) -> None:
-    for pgid in pgids:
-        try:
-            os.killpg(pgid, sig)
-        except ProcessLookupError:
-            pass
-    for pid in pids:
-        try:
-            os.kill(pid, sig)
-        except ProcessLookupError:
-            pass
-
-pids, pgids = _find_targets()
-if pids or pgids:
-    _signal_targets(pids, pgids, signal.SIGTERM)
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        pids, pgids = _find_targets()
-        if not pids and not pgids:
-            break
-        time.sleep(0.1)
-    pids, pgids = _find_targets()
-    if pids or pgids:
-        _signal_targets(pids, pgids, signal.SIGKILL)
-        kill_deadline = time.monotonic() + 5.0
-        while time.monotonic() < kill_deadline:
-            pids, pgids = _find_targets()
-            if not pids and not pgids:
-                break
+        os.killpg(pgid, signal.SIGTERM)
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline:
+            os.killpg(pgid, 0)
             time.sleep(0.1)
-        pids, pgids = _find_targets()
-        if pids or pgids:
-            raise SystemExit(
-                f"runner teardown left surviving targets: pids={{sorted(pids)}} pgids={{sorted(pgids)}}"
-            )
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+pgid_path.unlink(missing_ok=True)
 '''
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
         bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
@@ -1609,14 +1464,10 @@ if pids or pgids:
             await self.exec_as_agent(
                 environment,
                 command=f"python3 -I -c {shlex.quote(bootstrap)}",
-                env={RUNNER_KILL_TOKEN_ENV: kill_token},
             )
         except Exception:
             if not ignore_errors:
                 raise
-            return
-        if token is None:
-            self._runner_token = None
 
     async def _verify_custom_runner_dispatches(self, environment) -> None:
         """Require at least one completed dispatch record and zero non-completed records."""
@@ -1677,8 +1528,6 @@ if completed < 1:
             finally:
                 if local_task:
                     Path(local_task).unlink(missing_ok=True)
-            runner_token = secrets.token_hex(16)
-            self._runner_token = runner_token
             runner_env = self.build_process_env(
                 {
                     **provider_env,
@@ -1686,7 +1535,6 @@ if completed < 1:
                     "AL_BENCHMARK_AGENT": self._treatment_agent,
                     "AL_BENCHMARK_MODEL": self._treatment_model,
                     "AL_BENCHMARK_REASONING_EFFORT": self._treatment_reasoning_effort,
-                    RUNNER_TOKEN_ENV: runner_token,
                 }
             )
             stdout_path = str(EnvironmentPaths.agent_dir / REMOTE_RUNNER_STDOUT)

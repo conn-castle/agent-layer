@@ -39,9 +39,6 @@ def main() -> None:
     # any .agent-layer/al.version pin inside the evaluated task repository.
     os.environ["AL_DEV_BYPASS_VERSION_DISPATCH"] = "1"
     os.environ.pop("AL_DEV_SOURCE_ROOT", None)
-    # Strip any custom-runner process tracking token so dispatched workers stay
-    # governed solely by `al dispatch cancel`.
-    os.environ.pop("AL_BENCHMARK_RUNNER_TOKEN", None)
     os.execv(REAL_AL, [REAL_AL, *sys.argv[1:]])
 
 

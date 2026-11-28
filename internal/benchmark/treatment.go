@@ -767,11 +767,6 @@ func copyBoundedRequiredTree(source, destination string, maxBytes int64, preserv
 	})
 }
 
-func validateRunnerDirectory(root string, maxBytes int64) error {
-	_, err := packRunnerArchive(root, maxBytes)
-	return err
-}
-
 // packRunnerArchive validates a custom-runner directory and packs it into one
 // deterministic gzipped tar archive shared by study identity hashing, size
 // enforcement, bundle staging, and Dockerfile materialization.
@@ -1081,23 +1076,8 @@ func checksumForReleaseAsset(sums []byte, asset string) (string, error) {
 	return "", fmt.Errorf("released checksums do not contain %s", asset)
 }
 
-func isForbiddenEnvPath(clean string) bool {
-	if clean == agentLayerEnvPath {
-		return false
-	}
-	for _, segment := range strings.Split(clean, "/") {
-		part := strings.ToLower(segment)
-		if part == ".env" || part == ".envrc" ||
-			strings.HasPrefix(part, ".env.") || strings.HasPrefix(part, ".env-") || strings.HasPrefix(part, ".env_") ||
-			strings.HasSuffix(part, ".env") || strings.Contains(part, ".env.") || strings.Contains(part, ".env-") || strings.Contains(part, ".env_") {
-			return true
-		}
-	}
-	return false
-}
-
 func isForbiddenTreatmentPath(clean string) bool {
-	return isForbiddenEnvPath(clean) ||
+	return (strings.Contains(clean, ".env") && clean != agentLayerEnvPath) ||
 		strings.HasPrefix(clean, ".agent-layer/state/") ||
 		projectpaths.Contains(projectpaths.LegacyTmp, clean) ||
 		projectpaths.Contains(projectpaths.Cache, clean) ||

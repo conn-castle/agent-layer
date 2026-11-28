@@ -531,7 +531,6 @@ with tempfile.TemporaryDirectory() as td:
     constraints.write_text(json.dumps({"targets": [{"agent": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "low"}]}))
     gate_mod.CONSTRAINTS = constraints
     os.environ["AL_DEV_SOURCE_ROOT"] = "/should/be/cleared"
-    os.environ["AL_BENCHMARK_RUNNER_TOKEN"] = "must-not-leak-to-dispatch"
     captured = {}
     def fake_execv(path, argv):
         captured["path"] = path
@@ -539,14 +538,13 @@ with tempfile.TemporaryDirectory() as td:
         captured["env"] = os.environ.get("AL_BENCHMARK_DISPATCH_TARGETS")
         captured["bypass"] = os.environ.get("AL_DEV_BYPASS_VERSION_DISPATCH")
         captured["src_root"] = os.environ.get("AL_DEV_SOURCE_ROOT")
-        captured["token"] = os.environ.get("AL_BENCHMARK_RUNNER_TOKEN")
     gate_mod.os.execv = fake_execv
     sys.argv = ["al", "-q", "dispatch", "start", "--model", "locked", "--model", "other"]
     gate_mod.main()
     assert captured["path"] == gate_mod.REAL_AL
     assert captured["argv"] == [gate_mod.REAL_AL, "-q", "dispatch", "start", "--model", "locked", "--model", "other"]
     assert json.loads(captured["env"]) == [{"agent": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "low"}]
-    assert captured["bypass"] == "1" and captured["src_root"] is None and captured["token"] is None
+    assert captured["bypass"] == "1" and captured["src_root"] is None
 
 # 2. pier_agent_layer custom-runner install_spec reads pre-packed runner.tar.gz directly (zero re-packing, no secrets).
 spec = importlib.util.spec_from_file_location("pier_agent_layer", adapter_path)
@@ -613,31 +611,16 @@ with tempfile.TemporaryDirectory() as td:
     agent._runner_archive = orig_archive
     assert not dot_has_setup
 
-    # Early-EOF runner that closes stdout/stderr before finishing must be awaited to completion, not killed.
-    eof_root = Path(td) / "eof-exec"
-    eof_root.mkdir()
-    eof_marker = eof_root / "finished.ok"
-    (eof_root / "run").write_text(f"#!/bin/sh\nexec >/dev/null 2>&1\nsleep 0.15\necho done > {eof_marker}\nexit 0\n")
-    os.chmod(eof_root / "run", 0o755)
-    mod.REMOTE_RUNNER_DIR = str(eof_root)
-    mod.REMOTE_WORKSPACE = str(eof_root)
-    eof_res = subprocess.run(
-        agent._custom_runner_command(str(eof_root / "out"), str(eof_root / "err")),
-        shell=True, executable="/bin/sh", text=True, capture_output=True, timeout=5,
-    )
-    assert eof_res.returncode == 0 and eof_marker.is_file(), (eof_res.returncode, eof_res.stderr)
-
-    # 3. Real exec_as_agent _custom_runner_command + same-UID token _terminate_runner_process_group:
-    # streams logs live via O_NOFOLLOW, keeps tokens/secrets out of cmdline, returns promptly on open pipes,
-    # kills same-group helpers in wrapper finally, and kills detached (start_new_session=True) helpers via /proc token.
+    # 3. Direct file-redirected _custom_runner_command + os.killpg _terminate_runner_process_group:
+    # returns promptly when a background sleep inherits stdout/stderr, truncates oversized logs,
+    # refuses symlink log targets via O_NOFOLLOW, and kills a live process group via /bin/sh teardown.
     exec_root = Path(td) / "exec"
     exec_root.mkdir()
     bg_pid_file = exec_root / "bg.pid"
-    detached_pid_file = exec_root / "detached.pid"
+    pgid_file = exec_root / "runner.pgid"
     (exec_root / "run").write_text(
         f"#!/bin/sh\n"
         f"sleep 30 &\necho $! > {bg_pid_file}\n"
-        f"python3 -c 'import subprocess, pathlib; p = subprocess.Popen([\"sleep\", \"30\"], start_new_session=True); pathlib.Path({json.dumps(str(detached_pid_file))}).write_text(str(p.pid))'\n"
         f"python3 -c 'print(\"x\" * 500)'\n"
         f"echo errline >&2\n"
         f"exit 0\n"
@@ -645,28 +628,29 @@ with tempfile.TemporaryDirectory() as td:
     os.chmod(exec_root / "run", 0o755)
     mod.REMOTE_RUNNER_DIR = str(exec_root)
     mod.REMOTE_WORKSPACE = str(exec_root)
+    mod.REMOTE_RUNNER_PGID_FILE = str(pgid_file)
     mod.STREAM_BYTE_CAP = 64
 
-    # Symlink log target is refused via O_NOFOLLOW without overwriting target.
     symlink_target = exec_root / "untouched.txt"
     symlink_target.write_text("KEEP")
     bad_err = exec_root / "bad.stderr"
     os.symlink(symlink_target, bad_err)
-    bad_cmd = agent._custom_runner_command(str(exec_root / "bad.stdout"), str(bad_err))
-    bad_res = subprocess.run(bad_cmd, shell=True, executable="/bin/sh", text=True, capture_output=True, timeout=5)
+    bad_res = subprocess.run(
+        agent._custom_runner_command(str(exec_root / "bad.stdout"), str(bad_err)),
+        shell=True, executable="/bin/sh", text=True, capture_output=True, timeout=5,
+    )
     assert bad_res.returncode != 0 and symlink_target.read_text() == "KEEP"
 
     out_file, err_file = exec_root / "runner.stdout", exec_root / "runner.stderr"
-    runner_token = "tok-test-live-1234"
-    cmd = agent._custom_runner_command(str(out_file), str(err_file))
-    assert runner_token not in cmd and "CUSTOM_SECRET" not in cmd
-    child_env = {**os.environ, mod.RUNNER_TOKEN_ENV: runner_token}
     started = time.monotonic()
-    res = subprocess.run(cmd, shell=True, executable="/bin/sh", env=child_env, text=True, capture_output=True, timeout=5)
+    res = subprocess.run(
+        agent._custom_runner_command(str(out_file), str(err_file)),
+        shell=True, executable="/bin/sh", text=True, capture_output=True, timeout=5,
+    )
     elapsed = time.monotonic() - started
     assert res.returncode == 0 and elapsed < 3.0, (res.returncode, elapsed, res.stderr)
     assert "[truncated: output exceeded byte limit]" in out_file.read_text()
-    assert "errline" in err_file.read_text()
+    assert "errline" in err_file.read_text() and pgid_file.is_file()
 
     def _is_alive(pid: int) -> bool:
         try:
@@ -682,23 +666,20 @@ with tempfile.TemporaryDirectory() as td:
         return True
 
     bg_pid = int(bg_pid_file.read_text().strip())
-    detached_pid = int(detached_pid_file.read_text().strip())
     assert not _is_alive(bg_pid), f"same-group helper {bg_pid} survived wrapper finally"
+
+    # Real _terminate_runner_process_group via /bin/sh kills a live process group and unlinks runner.pgid.
     async def run_shell(environment, command, **kwargs):
         env = {**os.environ, **(kwargs.get("env") or {})}
         completed = subprocess.run(command, shell=True, executable="/bin/sh", env=env, text=True, capture_output=True)
         if completed.returncode != 0:
             raise RuntimeError(completed.stderr.strip() or completed.stdout.strip())
     agent.exec_as_agent = run_shell
-    if os.path.isdir("/proc"):
-        assert _is_alive(detached_pid)
-        asyncio.run(agent._terminate_runner_process_group(object(), runner_token))
-        assert not _is_alive(detached_pid), f"detached helper {detached_pid} survived token teardown"
-    else:
-        try:
-            os.kill(detached_pid, 9)
-        except ProcessLookupError:
-            pass
+    sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    pgid_file.write_text(f"{sleeper.pid}\n", encoding="utf-8")
+    asyncio.run(agent._terminate_runner_process_group(object()))
+    sleeper.wait(timeout=5)
+    assert not _is_alive(sleeper.pid) and not pgid_file.exists()
 
     # 4. Real _collect_evidence cancels non-terminal dispatches (starting, pending, running) and skips completed.
     runs_dir = exec_root / "runs"
@@ -761,11 +742,9 @@ with tempfile.TemporaryDirectory() as td:
             nonlocal kill_attempts
             env = kwargs.get("env") or {}
             if "AL_BENCHMARK_TASK_FILE" in env:
-                assert env.get(mod.RUNNER_TOKEN_ENV) and env[mod.RUNNER_TOKEN_ENV] not in command
                 events.append(("run_runner", env["AL_BENCHMARK_AGENT"], env["AL_BENCHMARK_MODEL"], env["AL_BENCHMARK_REASONING_EFFORT"]))
-            elif mod.RUNNER_KILL_TOKEN_ENV in env:
+            elif "python3 -I -c" in command:
                 kill_attempts += 1
-                assert env[mod.RUNNER_KILL_TOKEN_ENV] not in command
                 events.append(("kill_pgid", kill_attempts))
                 if fail_teardown and kill_attempts == 1:
                     raise RuntimeError("teardown failed")
@@ -806,7 +785,6 @@ with tempfile.TemporaryDirectory() as td:
         teardown_err = exc
     assert teardown_err is not None and "teardown failed" in str(teardown_err), teardown_err
     assert ("kill_pgid", 1) in events and ("kill_pgid", 2) in events and ("finish_run", False) in events and ("verify_dispatches",) not in events, events
-    assert agent._runner_token is None
     asyncio.run(run_case(False, fail_postcond=False))
     assert ("run_runner", "grok", "grok-4.5", "low") in events and ("finish_run", True) in events, events
     assert events.index(("run_runner", "grok", "grok-4.5", "low")) < events.index(("kill_pgid", 1)) < events.index(("verify_dispatches",)) < events.index(("cleanup_cred",)) < events.index(("finish_run", True)), events

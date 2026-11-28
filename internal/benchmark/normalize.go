@@ -774,7 +774,7 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 	if err != nil {
 		return treatmentCost{}, err
 	}
-	runs, err := dispatchRunRecords(stage)
+	runToSession, err := dispatchRunToSessionMap(stage)
 	if err != nil {
 		return treatmentCost{}, err
 	}
@@ -789,29 +789,18 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 	}
 	seenRuns := make(map[string]bool, len(paths))
 	seenSessions := make(map[string]bool, len(dispatchSessions))
-	hasStdoutFile := make(map[string]bool, len(paths))
-	zeroUsageStdoutRuns := make(map[string]bool)
 	for _, path := range paths {
 		runID := strings.TrimSuffix(filepath.Base(path), stdoutArtifactExtension)
-		hasStdoutFile[runID] = true
-		runInfo, knownRun := runs[runID]
 		sessionID, cost, parseErr := parseClaudeSessionCost(path)
 		if parseErr != nil {
-			if knownRun && errors.Is(parseErr, errClaudeBillingNoResultBeforeUsage) &&
-				(dispatchRunIsCallerCancelled(runInfo) || (!customRunner && runInfo.state != "" && runInfo.state != dispatchRunStateCompleted)) {
-				zeroUsageStdoutRuns[runID] = true
-				continue
-			}
 			return treatmentCost{}, parseErr
 		}
-		if !knownRun {
+		expectedSessionID, knownRun := runToSession[runID]
+		if !knownRun || len(dispatchSessions[sessionID]) == 0 {
 			return treatmentCost{}, fmt.Errorf("claude dispatch billing session %q has no matching dispatch record", sessionID)
 		}
-		if runInfo.sessionID != "" && runInfo.sessionID != sessionID {
-			return treatmentCost{}, fmt.Errorf("claude dispatch billing run %q belongs to session %q, but dispatch record expects %q", runID, sessionID, runInfo.sessionID)
-		}
-		if len(dispatchSessions[sessionID]) == 0 && (!dispatchRunIsCallerCancelled(runInfo) || runInfo.sessionID != "") {
-			return treatmentCost{}, fmt.Errorf("claude dispatch billing session %q has no matching dispatch record", sessionID)
+		if expectedSessionID != sessionID {
+			return treatmentCost{}, fmt.Errorf("claude dispatch billing run %q belongs to session %q, but dispatch record expects %q", runID, sessionID, expectedSessionID)
 		}
 		if seenRuns[runID] {
 			return treatmentCost{}, fmt.Errorf("claude dispatch billing run %q is duplicated", runID)
@@ -844,21 +833,8 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 			missingSessions[0],
 		)
 	}
-	var missingRuns []string
-	for runID, info := range runs {
-		if seenRuns[runID] || dispatchRunIsCallerCancelled(info) {
-			continue
-		}
-		if !customRunner && info.state != "" && info.state != dispatchRunStateCompleted && seenSessions[info.sessionID] {
-			if zeroUsageStdoutRuns[runID] || (!hasStdoutFile[runID] && dispatchRunProvesPrelaunchFailure(info)) {
-				continue
-			}
-		}
-		missingRuns = append(missingRuns, runID)
-	}
-	if len(missingRuns) > 0 {
-		sort.Strings(missingRuns)
-		return treatmentCost{}, fmt.Errorf("claude treatment is missing billing evidence for dispatch run %q", missingRuns[0])
+	if customRunner && len(seenRuns) != len(runToSession) {
+		return treatmentCost{}, fmt.Errorf("claude custom-runner treatment has billing evidence for %d of %d dispatch runs", len(seenRuns), len(runToSession))
 	}
 	if customRunner && result.invocations == 0 {
 		return treatmentCost{}, fmt.Errorf("claude custom-runner treatment has no billed child invocations")
@@ -1347,13 +1323,6 @@ func priceUsageBands(provider, label string, entry pricingModel, ordinaryInput, 
 	return result, nil
 }
 
-var errClaudeBillingNoResultBeforeUsage = errors.New("claude billing evidence has no terminal result before usage")
-
-func hasJSONValue(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
-}
-
 func parseClaudeSessionCost(path string) (string, float64, error) {
 	file, err := os.Open(path) // #nosec G304 -- path was discovered below the restricted attempt stage.
 	if err != nil {
@@ -1362,66 +1331,27 @@ func parseClaudeSessionCost(path string) (string, float64, error) {
 	defer func() { _ = file.Close() }()
 	var sessionID string
 	var totalCost *float64
-	sawResult := false
-	sawInferenceEvent := false
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
 		var event struct {
-			Type         string          `json:"type"`
-			SessionID    string          `json:"session_id"`
-			TotalCostUSD *float64        `json:"total_cost_usd"`
-			Usage        json.RawMessage `json:"usage"`
-			Message      *struct {
-				Usage json.RawMessage `json:"usage"`
-			} `json:"message"`
-			Event *struct {
-				Type    string          `json:"type"`
-				Usage   json.RawMessage `json:"usage"`
-				Message *struct {
-					Usage json.RawMessage `json:"usage"`
-				} `json:"message"`
-			} `json:"event"`
+			Type         string   `json:"type"`
+			SessionID    string   `json:"session_id"`
+			TotalCostUSD *float64 `json:"total_cost_usd"`
 		}
-		if line[0] != '{' {
-			return "", 0, fmt.Errorf("decode Claude billing evidence %s: expected JSON object", filepath.Base(path))
-		}
-		if err := json.Unmarshal(line, &event); err != nil {
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
 			return "", 0, fmt.Errorf("decode Claude billing evidence %s: %w", filepath.Base(path), err)
-		}
-		if event.Type == "" {
-			return "", 0, fmt.Errorf("decode Claude billing evidence %s: missing event type", filepath.Base(path))
-		}
-		if event.Type == "assistant" || hasJSONValue(event.Usage) || (event.Message != nil && hasJSONValue(event.Message.Usage)) {
-			sawInferenceEvent = true
-		}
-		if event.Type == "stream_event" && event.Event != nil {
-			switch event.Event.Type {
-			case "message_start", "content_block_start", "content_block_delta", "message_delta":
-				sawInferenceEvent = true
-			}
-			if hasJSONValue(event.Event.Usage) || (event.Event.Message != nil && hasJSONValue(event.Event.Message.Usage)) {
-				sawInferenceEvent = true
-			}
 		}
 		if event.Type != "result" {
 			continue
 		}
-		if sawResult {
+		if sessionID != "" {
 			return "", 0, fmt.Errorf("claude billing evidence %s has multiple terminal results", filepath.Base(path))
 		}
-		sawResult = true
 		sessionID, totalCost = event.SessionID, event.TotalCostUSD
 	}
 	if err := scanner.Err(); err != nil {
 		return "", 0, err
-	}
-	if !sawResult && !sawInferenceEvent {
-		return "", 0, fmt.Errorf("%s: %w", filepath.Base(path), errClaudeBillingNoResultBeforeUsage)
 	}
 	if sessionID == "" || totalCost == nil || *totalCost < 0 {
 		return "", 0, fmt.Errorf("claude billing evidence %s has no complete terminal cost", filepath.Base(path))
@@ -1500,29 +1430,8 @@ func dispatchProviderSessions(stage string) (map[string][]dispatchProviderSessio
 	return sessions, err
 }
 
-type dispatchRunRecord struct {
-	sessionID            string
-	state                string
-	terminalReason       string
-	recoveryState        string
-	providerLaunchIntent bool
-	pid                  int
-}
-
-func dispatchRunIsCallerCancelled(record dispatchRunRecord) bool {
-	return record.state == "cancelled" && record.terminalReason == "cancelled by caller"
-}
-
-func dispatchRunProvesPrelaunchFailure(record dispatchRunRecord) bool {
-	return record.state != "" &&
-		record.state != dispatchRunStateCompleted &&
-		record.recoveryState == "retry_safe" &&
-		!record.providerLaunchIntent &&
-		record.pid == 0
-}
-
-func dispatchRunRecords(stage string) (map[string]dispatchRunRecord, error) {
-	records := make(map[string]dispatchRunRecord)
+func dispatchRunToSessionMap(stage string) (map[string]string, error) {
+	mapping := make(map[string]string)
 	err := walkStageJobFiles(stage, false, func(path string, entry fs.DirEntry) error {
 		if !isDispatchRecord(path, entry) {
 			return nil
@@ -1532,51 +1441,23 @@ func dispatchRunRecords(stage string) (map[string]dispatchRunRecord, error) {
 			return err
 		}
 		var record struct {
-			ID                   string `json:"id"`
-			ProviderSessionID    string `json:"provider_session_id"`
-			State                string `json:"state"`
-			TerminalReason       string `json:"terminal_reason"`
-			RecoveryState        string `json:"recovery_state"`
-			ProviderLaunchIntent bool   `json:"provider_launch_intent"`
-			PID                  int    `json:"pid"`
+			ID                string `json:"id"`
+			ProviderSessionID string `json:"provider_session_id"`
 		}
 		if err := json.Unmarshal(data, &record); err != nil {
 			return err
 		}
-		info := dispatchRunRecord{
-			sessionID:            record.ProviderSessionID,
-			state:                record.State,
-			terminalReason:       record.TerminalReason,
-			recoveryState:        record.RecoveryState,
-			providerLaunchIntent: record.ProviderLaunchIntent,
-			pid:                  record.PID,
-		}
-		if info.sessionID == "" && !dispatchRunIsCallerCancelled(info) {
+		if record.ProviderSessionID == "" {
 			return nil
 		}
 		runID := record.ID
 		if runID == "" {
 			runID = strings.TrimSuffix(entry.Name(), ".json")
 		}
-		records[runID] = info
+		mapping[runID] = record.ProviderSessionID
 		return nil
 	})
-	return records, err
-}
-
-func dispatchRunToSessionMap(stage string) (map[string]string, error) {
-	records, err := dispatchRunRecords(stage)
-	if err != nil {
-		return nil, err
-	}
-	mapping := make(map[string]string, len(records))
-	for runID, record := range records {
-		if record.sessionID == "" {
-			continue
-		}
-		mapping[runID] = record.sessionID
-	}
-	return mapping, nil
+	return mapping, err
 }
 
 // isClaudeDispatchedSidechainFile reports whether a top-level Claude project
@@ -1610,7 +1491,7 @@ func isClaudeDispatchedSidechainFile(path string, dispatchSessions map[string][]
 		// Allow pure Claude metadata snapshot/summary records only when they
 		// carry neither session identity nor message/usage payloads.
 		if (event.Type == "summary" || event.Type == "file-history-snapshot") &&
-			event.SessionID == "" && event.IsSidechain == nil && !hasJSONValue(event.Message) && !hasJSONValue(event.Usage) {
+			event.SessionID == "" && event.IsSidechain == nil && len(event.Message) == 0 && len(event.Usage) == 0 {
 			continue
 		}
 		if event.IsSidechain == nil || !*event.IsSidechain || event.SessionID == "" || len(dispatchSessions[event.SessionID]) == 0 {

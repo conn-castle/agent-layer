@@ -74,13 +74,11 @@ func Start(opts StartOptions) error {
 	if err != nil {
 		return err
 	}
-	var requested targetMeta
+	requested, ok := lookupTarget(opts.Agent)
+	if !ok {
+		return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, opts.Agent))
+	}
 	if policy.active {
-		var ok bool
-		requested, ok = lookupTarget(opts.Agent)
-		if !ok {
-			return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, opts.Agent))
-		}
 		model := strings.TrimSpace(opts.Model)
 		effort := strings.TrimSpace(opts.ReasoningEffort)
 		if err := policy.constrainStart(requested.Name, &model, &effort); err != nil {
@@ -114,13 +112,6 @@ func Start(opts StartOptions) error {
 	promptText, err := resolvePromptSource(opts.Context, opts.Prompt, opts.PromptFile)
 	if err != nil {
 		return err
-	}
-	if !policy.active {
-		var ok bool
-		requested, ok = lookupTarget(opts.Agent)
-		if !ok {
-			return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, opts.Agent))
-		}
 	}
 	if opts.beforeProvider != nil {
 		release, err := opts.beforeProvider(opts.Context, requested.Name)
