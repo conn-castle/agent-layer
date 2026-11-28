@@ -118,9 +118,14 @@ else
   fi
 
   [[ -n "${active_run}" ]] || die "could not find an active or successful release.yml run for ${head_sha} (${expected_title})"
-  gh run watch --repo "${repo}" "${active_run}" --exit-status || true
-  conclusion="$(gh run view --repo "${repo}" "${active_run}" --json conclusion --jq '.conclusion')"
-  [[ "${conclusion}" == "success" ]] || die "release.yml run ${active_run} concluded ${conclusion}"
+  watch_rc=0
+  gh run watch --repo "${repo}" "${active_run}" --exit-status || watch_rc=$?
+  run_summary="$(gh run view --repo "${repo}" "${active_run}" --json status,conclusion --jq '"\(.status // "")|\(.conclusion // "")"')"
+  IFS='|' read -r final_status conclusion <<<"${run_summary}"
+  if [[ "${final_status}" != "completed" ]]; then
+    die "watching release.yml run ${active_run} stopped while status is ${final_status:-unknown} (watch rc=${watch_rc}); re-run make release to resume monitoring"
+  fi
+  [[ "${conclusion}" == "success" ]] || die "release.yml run ${active_run} concluded ${conclusion:-unknown}"
   echo "release.yml (${expected_title}) succeeded for ${head_sha}:"
   gh run view --repo "${repo}" "${active_run}" --json url --jq '.url'
 fi

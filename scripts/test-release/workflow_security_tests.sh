@@ -386,17 +386,20 @@ EOF
   run_verify_case "reject-failed-push-ci-despite-green-pr" "$clean_merge_sha" 1 ""
   echo '[]' >"$fixture/push_runs.json"
 
-  # 5. Squash merge with identical tree & ancestor passes even when head_pulls returns [] (real GitHub behavior).
+  # 5. Squash merge with identical tree & ancestor requires positive PR attribution when head_pulls omits closed PRs.
   jq -cn --arg merge "$squash_sha" --arg head "$pr_head_sha" '[{
     number: 581, created_at: "2026-11-28T00:24:27Z", merged_at: "2026-11-28T01:01:48Z", merge_commit_sha: $merge,
     base: { ref: "main", repo: { full_name: "conn-castle/agent-layer" } },
     head: { ref: "release/v9.8.7", sha: $head, repo: { full_name: "conn-castle/agent-layer" } }
   }]' >"$fixture/commit_pulls.json"
   echo '[]' >"$fixture/head_pulls.json"
-  run_verify_case "clean-squash-pr-success" "$squash_sha" 0 "Using exact-tree same-repo PR #581 ci.yml: https://example.invalid/runs/901"
+  run_verify_case "reject-unattributed-squash-pr" "$squash_sha" 1 ""
+  jq '.workflow_runs[0].pull_requests = [{number: 581, base: {ref: "main"}}]' <<<"$default_pr_runs" >"$fixture/pr_runs.json"
+  run_verify_case "clean-squash-pr-attributed-success" "$squash_sha" 0 "Using exact-tree same-repo PR #581 ci.yml: https://example.invalid/runs/901"
 
-  # Restore default head pulls for remaining cases.
+  # Restore default head pulls and PR runs for remaining cases.
   printf '%s\n' "$default_head_pulls" >"$fixture/head_pulls.json"
+  printf '%s\n' "$default_pr_runs" >"$fixture/pr_runs.json"
 
   # 6. Fork PR is rejected even with matching tree and green run.
   jq '.[0].head.repo.full_name = "attacker/agent-layer"' <<<"$default_commit_pulls" >"$fixture/commit_pulls.json"

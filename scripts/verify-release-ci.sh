@@ -139,7 +139,7 @@ check_clean_merge_pr_ci() {
   [[ -n "${candidate_lines}" ]] || return 0
 
   local cand_num cand_sha cand_branch cand_created_at cand_merged_at
-  local pr_tree require_cand_in_head_pulls head_pulls_json head_pulls_ok events_json last_retarget_at runs_json run_match
+  local pr_tree is_true_merge head_pulls_json head_pulls_ok events_json last_retarget_at runs_json run_match
   local r_state r_id r_url
   while IFS=$'\t' read -r cand_num cand_sha cand_branch cand_created_at cand_merged_at; do
     [[ -n "${cand_num}" && -n "${cand_sha}" && -n "${cand_branch}" && -n "${cand_created_at}" && -n "${cand_merged_at}" ]] || continue
@@ -159,12 +159,14 @@ check_clean_merge_pr_ci() {
 
     # Fail closed: fetch all pages of PRs sharing this head SHA and verify zero
     # target any branch other than main. For true merges (where cand_sha is on
-    # main), GitHub includes the merged candidate PR in this endpoint; for squash
-    # and rebase merges, GitHub returns only open PRs (often []), so only require
-    # cand_num presence when cand_sha is an ancestor of commit.
-    require_cand_in_head_pulls="false"
+    # main), GitHub includes all associated PRs (including closed/merged ones),
+    # so require cand_num presence and allow empty workflow_runs[].pull_requests
+    # (which GitHub clears after merge). For squash/rebase merges, GitHub's
+    # commits/<cand_sha>/pulls omits closed PRs, so require positive PR
+    # attribution in workflow_runs[].pull_requests (otherwise fall back to push CI).
+    is_true_merge="false"
     if git merge-base --is-ancestor "${cand_sha}" "${commit}" 2>/dev/null; then
-      require_cand_in_head_pulls="true"
+      is_true_merge="true"
     fi
 
     if ! head_pulls_json="$(gh api --paginate "repos/${repo}/commits/${cand_sha}/pulls?per_page=100")"; then
@@ -172,10 +174,10 @@ check_clean_merge_pr_ci() {
       continue
     fi
     if ! head_pulls_ok="$(
-      jq -rs --arg repo "${repo}" --argjson pr_num "${cand_num}" --argjson require_cand "${require_cand_in_head_pulls}" '
+      jq -rs --arg repo "${repo}" --argjson pr_num "${cand_num}" --argjson is_true_merge "${is_true_merge}" '
         if all(.[]; type == "array") then
           (add // []) as $all
-          | (if $require_cand then
+          | (if $is_true_merge then
                ([$all[] | select(.number == $pr_num and .base.repo.full_name == $repo and .base.ref == "main")] | length) >= 1
              else true end)
           and (([$all[] | select(.base.repo.full_name == $repo and .base.ref != "main")] | length) == 0)
@@ -220,6 +222,7 @@ check_clean_merge_pr_ci() {
         --arg head_branch "${cand_branch}" \
         --arg repo "${repo}" \
         --argjson pr_num "${cand_num}" \
+        --argjson is_true_merge "${is_true_merge}" \
         --arg pr_created_at "${cand_created_at}" \
         --arg pr_merged_at "${cand_merged_at}" \
         --arg last_retarget_at "${last_retarget_at}" '
@@ -234,8 +237,8 @@ check_clean_merge_pr_ci() {
             and .created_at <= $pr_merged_at
             and ($last_retarget_at == "" or .created_at > $last_retarget_at)
             and (
-              (.pull_requests | length == 0)
-              or ([.pull_requests[] | select(.number == $pr_num and (.base.ref == null or .base.ref == "main"))] | length > 0)
+              ([.pull_requests[] | select(.number == $pr_num and (.base.ref == null or .base.ref == "main"))] | length > 0)
+              or ($is_true_merge and (.pull_requests | length == 0))
             )
           ))
         | ([.[] | select(.conclusion == "success")][0]) as $success

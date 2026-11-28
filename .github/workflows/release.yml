@@ -587,31 +587,42 @@ jobs:
             base_sha="$(tr -d '[:space:]' < "${repo_root}/website-update/base_sha.txt")"
           fi
 
-          guard_not_older_than_published_site() {
-            python3 - "${RELEASE_TAG}" "${repo_root}/agent-layer-web/versions.json" <<'PY'
-          import json, pathlib, re, sys
+          guard_no_newer_release_added() {
+            python3 - "${RELEASE_TAG}" "${repo_root}/agent-layer-web" "${base_sha}" <<'PY'
+          import json, pathlib, re, subprocess, sys
           tag = sys.argv[1].lstrip("v")
           target = tuple(int(x) for x in tag.split("."))
-          vpath = pathlib.Path(sys.argv[2])
+          web_dir = pathlib.Path(sys.argv[2])
+          base_sha = sys.argv[3].strip()
+          vpath = web_dir / "versions.json"
           if not vpath.exists():
               sys.exit(0)
-          versions = json.loads(vpath.read_text())
-          newer = []
-          for raw in versions:
-              m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(raw))
-              if m:
-                  v = tuple(int(g) for g in m.groups())
-                  if v > target:
-                      newer.append(str(raw))
-          if newer:
-              print(f"::error::agent-layer-web already publishes newer release(s) {newer}; refusing to overwrite with older release v{tag}.", file=sys.stderr)
+          def parse_newer(raw_json):
+              out = set()
+              for item in json.loads(raw_json):
+                  m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(item))
+                  if m and tuple(int(g) for g in m.groups()) > target:
+                      out.add(str(item))
+              return out
+          current_newer = parse_newer(vpath.read_text())
+          base_newer = set()
+          if base_sha:
+              proc = subprocess.run(
+                  ["git", "-c", "core.hooksPath=/dev/null", "-C", str(web_dir), "show", f"{base_sha}:versions.json"],
+                  capture_output=True, text=True
+              )
+              if proc.returncode == 0 and proc.stdout.strip():
+                  base_newer = parse_newer(proc.stdout)
+          added_newer = sorted(current_newer - base_newer)
+          if added_newer:
+              print(f"::error::agent-layer-web gained newer release(s) {added_newer} after build-website; refusing to overwrite with older release v{tag}.", file=sys.stderr)
               sys.exit(1)
           PY
           }
 
           regenerate_website() {
             echo "Regenerating and validating website update against current agent-layer-web/main..."
-            guard_not_older_than_published_site
+            guard_no_newer_release_added
             (
               cd "${repo_root}/agent-layer-web"
               npm ci
@@ -629,11 +640,11 @@ jobs:
             python3 "${repo_root}/scripts/check-website-assets.py" "${repo_root}/agent-layer-web/build"
             (
               cd "${repo_root}/agent-layer-web"
-              git add -A
-              if git diff --cached --quiet; then
+              git -c core.hooksPath=/dev/null add -A
+              if git -c core.hooksPath=/dev/null diff --cached --quiet; then
                 echo "no-changes" > "${state_file}"
               else
-                git commit -m "Publish site for ${RELEASE_TAG}"
+                git -c core.hooksPath=/dev/null commit -m "Publish site for ${RELEASE_TAG}"
                 echo "ready" > "${state_file}"
               fi
             )
@@ -645,7 +656,7 @@ jobs:
 
           current_sha="$(git rev-parse HEAD)"
           printf '%s\n' "${current_sha}" > "${base_file}"
-          guard_not_older_than_published_site
+          guard_no_newer_release_added
 
           if [[ -f "${repo_root}/website-update/no-changes" ]]; then
             if [[ -n "${base_sha}" && "${current_sha}" == "${base_sha}" ]]; then
@@ -664,8 +675,8 @@ jobs:
           fi
 
           if [[ -n "${base_sha}" && "${current_sha}" == "${base_sha}" ]]; then
-            git fetch "${bundle_path}" HEAD:refs/heads/staged-release
-            git cherry-pick staged-release
+            git -c core.hooksPath=/dev/null fetch "${bundle_path}" HEAD:refs/heads/staged-release
+            git -c core.hooksPath=/dev/null cherry-pick staged-release
             echo "Staged website bundle applied cleanly on unchanged base ${current_sha}."
             echo "ready" > "${state_file}"
             exit 0
@@ -816,40 +827,65 @@ jobs:
           repo_root="$(pwd)"
           stage_state="$(tr -d '[:space:]' < "${RUNNER_TEMP}/website-stage-state")"
           staged_base_sha="$(tr -d '[:space:]' < "${RUNNER_TEMP}/website-stage-base-sha")"
+          build_base_sha=""
+          if [[ -f "${repo_root}/website-update/base_sha.txt" ]]; then
+            build_base_sha="$(tr -d '[:space:]' < "${repo_root}/website-update/base_sha.txt")"
+          fi
+
+          auth_b64="$(printf 'x-access-token:%s' "${WEB_PUSH_TOKEN}" | base64 -w0)"
+          echo "::add-mask::${auth_b64}"
 
           git_web_auth() {
-            local auth_b64
-            auth_b64="$(printf 'x-access-token:%s' "${WEB_PUSH_TOKEN}" | base64 -w0)"
-            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_b64}" "$@"
+            git -c core.hooksPath=/dev/null \
+              -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_b64}" \
+              "$@"
           }
 
-          guard_not_older_than_published_site() {
-            env -u WEB_PUSH_TOKEN python3 - "${RELEASE_TAG}" "${repo_root}/agent-layer-web/versions.json" <<'PY'
-          import json, pathlib, re, sys
+          git_no_token() {
+            env -u WEB_PUSH_TOKEN git -c core.hooksPath=/dev/null "$@"
+          }
+
+          guard_no_newer_release_added() {
+            env -u WEB_PUSH_TOKEN python3 - "${RELEASE_TAG}" "${repo_root}/agent-layer-web" "${build_base_sha:-${staged_base_sha}}" <<'PY'
+          import json, pathlib, re, subprocess, sys
           tag = sys.argv[1].lstrip("v")
           target = tuple(int(x) for x in tag.split("."))
-          vpath = pathlib.Path(sys.argv[2])
+          web_dir = pathlib.Path(sys.argv[2])
+          base_sha = sys.argv[3].strip()
+          vpath = web_dir / "versions.json"
           if not vpath.exists():
               sys.exit(0)
-          versions = json.loads(vpath.read_text())
-          newer = []
-          for raw in versions:
-              m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(raw))
-              if m:
-                  v = tuple(int(g) for g in m.groups())
-                  if v > target:
-                      newer.append(str(raw))
-          if newer:
-              print(f"::error::agent-layer-web already publishes newer release(s) {newer}; refusing to overwrite with older release v{tag}.", file=sys.stderr)
+          def parse_newer(raw_json):
+              out = set()
+              for item in json.loads(raw_json):
+                  m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(item))
+                  if m and tuple(int(g) for g in m.groups()) > target:
+                      out.add(str(item))
+              return out
+          current_newer = parse_newer(vpath.read_text())
+          base_newer = set()
+          if base_sha:
+              proc = subprocess.run(
+                  ["git", "-c", "core.hooksPath=/dev/null", "-C", str(web_dir), "show", f"{base_sha}:versions.json"],
+                  capture_output=True, text=True
+              )
+              if proc.returncode == 0 and proc.stdout.strip():
+                  base_newer = parse_newer(proc.stdout)
+          added_newer = sorted(current_newer - base_newer)
+          if added_newer:
+              print(f"::error::agent-layer-web gained newer release(s) {added_newer} after build-website; refusing to overwrite with older release v{tag}.", file=sys.stderr)
               sys.exit(1)
           PY
           }
 
-          # Regenerate and validate against latest origin/main without exposing WEB_PUSH_TOKEN to npm or go.
+          # Regenerate and validate against latest origin/main without exposing WEB_PUSH_TOKEN
+          # or enabling repo-controlled git hooks. Sets refresh_state to "no-changes" or "ready".
+          refresh_state=""
           refresh_and_validate_website() {
-            git reset --hard origin/main
-            git clean -fd
-            guard_not_older_than_published_site
+            refresh_state=""
+            git_no_token reset --hard origin/main
+            git_no_token clean -fd
+            guard_no_newer_release_added
             env -u WEB_PUSH_TOKEN npm ci
             (
               cd "${repo_root}"
@@ -859,26 +895,26 @@ jobs:
             )
             env -u WEB_PUSH_TOKEN npm run build
             env -u WEB_PUSH_TOKEN python3 "${repo_root}/scripts/check-website-assets.py" "${repo_root}/agent-layer-web/build"
-            git add -A
-            if git diff --cached --quiet; then
-              echo "no-changes"
+            git_no_token add -A
+            if git_no_token diff --cached --quiet; then
+              refresh_state="no-changes"
               return 0
             fi
-            git commit -m "Publish site for ${RELEASE_TAG}" >/dev/null
-            echo "ready"
+            git_no_token commit -m "Publish site for ${RELEASE_TAG}"
+            refresh_state="ready"
           }
 
           cd "${repo_root}/agent-layer-web"
           if [[ "${stage_state}" == "no-changes" ]]; then
             git_web_auth fetch origin main
-            remote_main_sha="$(git rev-parse origin/main)"
+            remote_main_sha="$(git_no_token rev-parse origin/main)"
             if [[ "${remote_main_sha}" == "${staged_base_sha}" ]]; then
               echo "No website changes to push (origin/main unchanged at ${remote_main_sha})."
               exit 0
             fi
             echo "agent-layer-web/main moved before push (${staged_base_sha} -> ${remote_main_sha}); re-checking content..."
-            refreshed="$(refresh_and_validate_website)"
-            if [[ "${refreshed}" == "no-changes" ]]; then
+            refresh_and_validate_website
+            if [[ "${refresh_state}" == "no-changes" ]]; then
               echo "Verified current origin/main already contains ${RELEASE_TAG} website content."
               exit 0
             fi
@@ -893,8 +929,8 @@ jobs:
             fi
             echo "Push failed (attempt ${attempt}/3). Fetching origin/main and regenerating/validating..."
             git_web_auth fetch origin main
-            refreshed="$(refresh_and_validate_website)"
-            if [[ "${refreshed}" == "no-changes" ]]; then
+            refresh_and_validate_website
+            if [[ "${refresh_state}" == "no-changes" ]]; then
               echo "Verified current origin/main already contains ${RELEASE_TAG} website content."
               exit 0
             fi

@@ -119,12 +119,18 @@ case "$*" in
     ;;
   "run watch --repo "*" --exit-status")
     touch "${TEST_FIXTURE}/run.watched"
-    if [[ "${TEST_SCENARIO}" == run-failed ]]; then
+    if [[ "${TEST_SCENARIO}" == run-failed || "${TEST_SCENARIO}" == watch-interrupted ]]; then
       exit 1
     fi
     ;;
-  "run view --repo "*" --json conclusion --jq .conclusion")
-    if [[ "${TEST_SCENARIO}" == run-failed ]]; then echo failure; else echo success; fi
+  "run view --repo "*" --json status,conclusion --jq "*)
+    if [[ "${TEST_SCENARIO}" == run-failed ]]; then
+      echo "completed|failure"
+    elif [[ "${TEST_SCENARIO}" == watch-interrupted ]]; then
+      echo "in_progress|"
+    else
+      echo "completed|success"
+    fi
     ;;
   "run view --repo "*" --json url --jq .url")
     echo "https://example.invalid/runs/$5"
@@ -165,7 +171,7 @@ EOF
      grep -q '^api repos/custom-org/custom-repo/git/ref/heads/main --jq .object.sha$' "$log" &&
      grep -q "^workflow run release.yml --repo custom-org/custom-repo --ref main -f release_tag=v9.8.7 -f rehearsal=false -f expected_commit=${head_sha}$" "$log" &&
      grep -q '^run watch --repo custom-org/custom-repo 72 --exit-status$' "$log" &&
-     grep -q '^run view --repo custom-org/custom-repo 72 --json conclusion --jq .conclusion$' "$log" &&
+     grep -q '^run view --repo custom-org/custom-repo 72 --json status,conclusion ' "$log" &&
      grep -q '^run view --repo custom-org/custom-repo 72 --json url --jq .url$' "$log" &&
      ! grep -q 'conn-castle/agent-layer' "$log" &&
      grep -q 'https://github.com/custom-org/custom-repo/releases/tag/v9.8.7' "$fixture/repo-override.out"; then
@@ -244,6 +250,13 @@ EOF
     fail "release-helper: must fail when dispatched workflow concludes failure"
   else
     pass "release-helper: propagates workflow failure after non-zero gh run watch"
+  fi
+
+  if run_release_helper watch-interrupted "$head_sha" "v9.8.7" "0" ||
+     ! grep -q 'stopped while status is in_progress' "$fixture/watch-interrupted.err"; then
+    fail "release-helper: must report in-progress status if gh run watch is interrupted"
+  else
+    pass "release-helper: reports clear diagnostic if gh run watch stops while run is still in_progress"
   fi
 
   if run_release_helper dirty-after-run "$head_sha" "v9.8.7" "0" ||
