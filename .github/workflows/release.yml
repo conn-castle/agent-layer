@@ -567,7 +567,7 @@ jobs:
           token: ${{ steps.web-app-token.outputs.token }}
           path: agent-layer-web
           fetch-depth: 0
-          persist-credentials: ${{ env.REHEARSAL != 'true' }}
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -580,14 +580,42 @@ jobs:
           set -euo pipefail
           repo_root="$(pwd)"
           state_file="${RUNNER_TEMP}/website-stage-state"
+          base_file="${RUNNER_TEMP}/website-stage-base-sha"
           bundle_path="${repo_root}/website-update/website-update.bundle"
           base_sha=""
           if [[ -f "${repo_root}/website-update/base_sha.txt" ]]; then
             base_sha="$(tr -d '[:space:]' < "${repo_root}/website-update/base_sha.txt")"
           fi
 
+          guard_not_older_than_published_site() {
+            python3 - "${RELEASE_TAG}" "${repo_root}/agent-layer-web/versions.json" <<'PY'
+          import json, pathlib, re, sys
+          tag = sys.argv[1].lstrip("v")
+          target = tuple(int(x) for x in tag.split("."))
+          vpath = pathlib.Path(sys.argv[2])
+          if not vpath.exists():
+              sys.exit(0)
+          versions = json.loads(vpath.read_text())
+          newer = []
+          for raw in versions:
+              m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(raw))
+              if m:
+                  v = tuple(int(g) for g in m.groups())
+                  if v > target:
+                      newer.append(str(raw))
+          if newer:
+              print(f"::error::agent-layer-web already publishes newer release(s) {newer}; refusing to overwrite with older release v{tag}.", file=sys.stderr)
+              sys.exit(1)
+          PY
+          }
+
           regenerate_website() {
             echo "Regenerating and validating website update against current agent-layer-web/main..."
+            guard_not_older_than_published_site
+            (
+              cd "${repo_root}/agent-layer-web"
+              npm ci
+            )
             (
               cd "${repo_root}"
               AL_NO_NETWORK=1 go run ./cmd/publish-site \
@@ -596,7 +624,6 @@ jobs:
             )
             (
               cd "${repo_root}/agent-layer-web"
-              npm ci
               npm run build
             )
             python3 "${repo_root}/scripts/check-website-assets.py" "${repo_root}/agent-layer-web/build"
@@ -616,13 +643,10 @@ jobs:
           git config user.name "agent-layer-bot"
           git config user.email "agent-layer-bot@users.noreply.github.com"
 
-          if git log -n 20 --format=%s | grep -Fxq "Publish site for ${RELEASE_TAG}"; then
-            echo "Website commit for ${RELEASE_TAG} is already on origin/main."
-            echo "already-published" > "${state_file}"
-            exit 0
-          fi
-
           current_sha="$(git rev-parse HEAD)"
+          printf '%s\n' "${current_sha}" > "${base_file}"
+          guard_not_older_than_published_site
+
           if [[ -f "${repo_root}/website-update/no-changes" ]]; then
             if [[ -n "${base_sha}" && "${current_sha}" == "${base_sha}" ]]; then
               echo "No website changes to publish (base SHA unchanged)."
@@ -647,20 +671,8 @@ jobs:
             exit 0
           fi
 
-          echo "agent-layer-web/main moved since build-website (${base_sha:-unknown} -> ${current_sha}); trying staged bundle..."
-          git fetch "${bundle_path}" HEAD:refs/heads/staged-release
-          if git cherry-pick staged-release; then
-            echo "Staged website bundle applied cleanly on updated agent-layer-web/main; re-validating build..."
-            npm ci
-            npm run build
-            python3 "${repo_root}/scripts/check-website-assets.py" "${repo_root}/agent-layer-web/build"
-            echo "ready" > "${state_file}"
-          else
-            git cherry-pick --abort || true
-            git reset --hard "${current_sha}"
-            git clean -fd
-            regenerate_website
-          fi
+          echo "agent-layer-web/main moved since build-website (${base_sha:-unknown} -> ${current_sha}); regenerating against current main..."
+          regenerate_website
 
       - name: Checkout homebrew tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -668,7 +680,7 @@ jobs:
           repository: conn-castle/homebrew-tap
           token: ${{ steps.app-token.outputs.token }}
           path: homebrew-tap
-          persist-credentials: ${{ env.REHEARSAL != 'true' }}
+          persist-credentials: false
 
       - name: Update binary formula
         run: |
@@ -797,45 +809,94 @@ jobs:
 
       - name: Commit and push website update
         if: env.REHEARSAL != 'true'
+        env:
+          WEB_PUSH_TOKEN: ${{ steps.web-app-token.outputs.token }}
         run: |
           set -euo pipefail
           repo_root="$(pwd)"
           stage_state="$(tr -d '[:space:]' < "${RUNNER_TEMP}/website-stage-state")"
-          if [[ "${stage_state}" == "already-published" || "${stage_state}" == "no-changes" ]]; then
-            echo "Website stage state is ${stage_state}; skipping push."
-            exit 0
-          fi
+          staged_base_sha="$(tr -d '[:space:]' < "${RUNNER_TEMP}/website-stage-base-sha")"
+
+          git_web_auth() {
+            local auth_b64
+            auth_b64="$(printf 'x-access-token:%s' "${WEB_PUSH_TOKEN}" | base64 -w0)"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_b64}" "$@"
+          }
+
+          guard_not_older_than_published_site() {
+            env -u WEB_PUSH_TOKEN python3 - "${RELEASE_TAG}" "${repo_root}/agent-layer-web/versions.json" <<'PY'
+          import json, pathlib, re, sys
+          tag = sys.argv[1].lstrip("v")
+          target = tuple(int(x) for x in tag.split("."))
+          vpath = pathlib.Path(sys.argv[2])
+          if not vpath.exists():
+              sys.exit(0)
+          versions = json.loads(vpath.read_text())
+          newer = []
+          for raw in versions:
+              m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(raw))
+              if m:
+                  v = tuple(int(g) for g in m.groups())
+                  if v > target:
+                      newer.append(str(raw))
+          if newer:
+              print(f"::error::agent-layer-web already publishes newer release(s) {newer}; refusing to overwrite with older release v{tag}.", file=sys.stderr)
+              sys.exit(1)
+          PY
+          }
+
+          # Regenerate and validate against latest origin/main without exposing WEB_PUSH_TOKEN to npm or go.
+          refresh_and_validate_website() {
+            git reset --hard origin/main
+            git clean -fd
+            guard_not_older_than_published_site
+            env -u WEB_PUSH_TOKEN npm ci
+            (
+              cd "${repo_root}"
+              env -u WEB_PUSH_TOKEN AL_NO_NETWORK=1 go run ./cmd/publish-site \
+                --tag "${RELEASE_TAG}" \
+                --repo-b-dir "agent-layer-web"
+            )
+            env -u WEB_PUSH_TOKEN npm run build
+            env -u WEB_PUSH_TOKEN python3 "${repo_root}/scripts/check-website-assets.py" "${repo_root}/agent-layer-web/build"
+            git add -A
+            if git diff --cached --quiet; then
+              echo "no-changes"
+              return 0
+            fi
+            git commit -m "Publish site for ${RELEASE_TAG}" >/dev/null
+            echo "ready"
+          }
 
           cd "${repo_root}/agent-layer-web"
+          if [[ "${stage_state}" == "no-changes" ]]; then
+            git_web_auth fetch origin main
+            remote_main_sha="$(git rev-parse origin/main)"
+            if [[ "${remote_main_sha}" == "${staged_base_sha}" ]]; then
+              echo "No website changes to push (origin/main unchanged at ${remote_main_sha})."
+              exit 0
+            fi
+            echo "agent-layer-web/main moved before push (${staged_base_sha} -> ${remote_main_sha}); re-checking content..."
+            refreshed="$(refresh_and_validate_website)"
+            if [[ "${refreshed}" == "no-changes" ]]; then
+              echo "Verified current origin/main already contains ${RELEASE_TAG} website content."
+              exit 0
+            fi
+          fi
+
           for attempt in 1 2 3; do
-            if git push origin main; then
+            if git_web_auth push origin main; then
               exit 0
             fi
-            echo "Push failed (attempt ${attempt}/3). Fetching origin/main and refreshing..."
-            git fetch origin main
-            if git log -n 20 --format=%s origin/main | grep -Fxq "Publish site for ${RELEASE_TAG}"; then
-              echo "Website commit for ${RELEASE_TAG} is already on origin/main."
-              exit 0
+            if [[ "${attempt}" -eq 3 ]]; then
+              break
             fi
-            if ! git rebase origin/main; then
-              git rebase --abort || true
-              git reset --hard origin/main
-              git clean -fd
-              (
-                cd "${repo_root}"
-                AL_NO_NETWORK=1 go run ./cmd/publish-site \
-                  --tag "${RELEASE_TAG}" \
-                  --repo-b-dir "agent-layer-web"
-              )
-              npm ci
-              npm run build
-              python3 "${repo_root}/scripts/check-website-assets.py" "${repo_root}/agent-layer-web/build"
-              git add -A
-              if git diff --cached --quiet; then
-                echo "No website changes remaining after refresh."
-                exit 0
-              fi
-              git commit -m "Publish site for ${RELEASE_TAG}"
+            echo "Push failed (attempt ${attempt}/3). Fetching origin/main and regenerating/validating..."
+            git_web_auth fetch origin main
+            refreshed="$(refresh_and_validate_website)"
+            if [[ "${refreshed}" == "no-changes" ]]; then
+              echo "Verified current origin/main already contains ${RELEASE_TAG} website content."
+              exit 0
             fi
             sleep 2
           done

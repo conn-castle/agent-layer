@@ -6,7 +6,8 @@
 #   2. When push CI has not failed (push state is none or active), a clean-merge
 #      exact-tree same-repo PR whose pull_request ci.yml run passed:
 #      - The commit's merged PR has base=main and same-repo head (never a fork),
-#      - Every PR associated with the PR head SHA targets main (and the candidate PR is present),
+#      - Every PR associated with the PR head SHA (across all pages) targets main
+#        (and for true merge commits, includes the candidate PR itself),
 #      - git tree(commit) == git tree(pr_head_sha) (computed locally from git),
 #      - commit^1 is an ancestor of pr_head_sha (main did not advance past PR),
 #      - A successful pull_request ci.yml run exists for exact pr_head_sha,
@@ -112,14 +113,15 @@ check_clean_merge_pr_ci() {
   [[ -n "${release_tree}" ]] || return 0
 
   local pulls_json candidate_lines
-  if ! pulls_json="$(gh api "repos/${repo}/commits/${commit}/pulls")"; then
+  if ! pulls_json="$(gh api --paginate "repos/${repo}/commits/${commit}/pulls?per_page=100")"; then
     echo "WARN: failed to query associated PRs for commit ${commit}; skipping PR CI fast path" >&2
     return 0
   fi
-  candidate_lines="$(
-    jq -r --arg commit "${commit}" --arg repo "${repo}" '
-      if type == "array" then
-        .[]
+  if ! candidate_lines="$(
+    jq -rs --arg commit "${commit}" --arg repo "${repo}" '
+      if all(.[]; type == "array") then
+        (add // [])
+        | .[]
         | select(
             .merged_at != null
             and .created_at != null
@@ -131,11 +133,13 @@ check_clean_merge_pr_ci() {
         | "\(.number)\t\(.head.sha)\t\(.head.ref)\t\(.created_at)\t\(.merged_at)"
       else empty end
     ' <<<"${pulls_json}"
-  )"
+  )"; then
+    return 0
+  fi
   [[ -n "${candidate_lines}" ]] || return 0
 
   local cand_num cand_sha cand_branch cand_created_at cand_merged_at
-  local pr_tree head_pulls_json head_pulls_ok events_json last_retarget_at runs_json run_match
+  local pr_tree require_cand_in_head_pulls head_pulls_json head_pulls_ok events_json last_retarget_at runs_json run_match
   local r_state r_id r_url
   while IFS=$'\t' read -r cand_num cand_sha cand_branch cand_created_at cand_merged_at; do
     [[ -n "${cand_num}" && -n "${cand_sha}" && -n "${cand_branch}" && -n "${cand_created_at}" && -n "${cand_merged_at}" ]] || continue
@@ -153,34 +157,51 @@ check_clean_merge_pr_ci() {
     # Verify main did not advance past the PR head before merge.
     git merge-base --is-ancestor "${first_parent}" "${cand_sha}" 2>/dev/null || continue
 
-    # Fail closed: verify head-SHA PR lookup succeeds, includes cand_num,
-    # and has zero PRs targeting any branch other than main.
-    if ! head_pulls_json="$(gh api "repos/${repo}/commits/${cand_sha}/pulls")"; then
+    # Fail closed: fetch all pages of PRs sharing this head SHA and verify zero
+    # target any branch other than main. For true merges (where cand_sha is on
+    # main), GitHub includes the merged candidate PR in this endpoint; for squash
+    # and rebase merges, GitHub returns only open PRs (often []), so only require
+    # cand_num presence when cand_sha is an ancestor of commit.
+    require_cand_in_head_pulls="false"
+    if git merge-base --is-ancestor "${cand_sha}" "${commit}" 2>/dev/null; then
+      require_cand_in_head_pulls="true"
+    fi
+
+    if ! head_pulls_json="$(gh api --paginate "repos/${repo}/commits/${cand_sha}/pulls?per_page=100")"; then
       echo "WARN: failed to query PRs for head commit ${cand_sha}; rejecting PR #${cand_num} candidate" >&2
       continue
     fi
-    head_pulls_ok="$(
-      jq -r --arg repo "${repo}" --argjson pr_num "${cand_num}" '
-        if type == "array" then
-          (([.[] | select(.number == $pr_num and .base.repo.full_name == $repo and .base.ref == "main")] | length) >= 1)
-          and (([.[] | select(.base.repo.full_name == $repo and .base.ref != "main")] | length) == 0)
+    if ! head_pulls_ok="$(
+      jq -rs --arg repo "${repo}" --argjson pr_num "${cand_num}" --argjson require_cand "${require_cand_in_head_pulls}" '
+        if all(.[]; type == "array") then
+          (add // []) as $all
+          | (if $require_cand then
+               ([$all[] | select(.number == $pr_num and .base.repo.full_name == $repo and .base.ref == "main")] | length) >= 1
+             else true end)
+          and (([$all[] | select(.base.repo.full_name == $repo and .base.ref != "main")] | length) == 0)
         else false end
       ' <<<"${head_pulls_json}"
-    )"
+    )"; then
+      continue
+    fi
     [[ "${head_pulls_ok}" == "true" ]] || continue
 
-    # Fail closed: check PR issue events for base_ref_changed so an older run
-    # created before a PR was retargeted to main cannot certify main's tree.
+    # Fail closed: check all pages of PR issue events for base_ref_changed so an
+    # older run created before a PR was retargeted to main cannot certify main's tree.
     if ! events_json="$(gh api --paginate "repos/${repo}/issues/${cand_num}/events?per_page=100")"; then
       echo "WARN: failed to query issue events for PR #${cand_num}; rejecting PR candidate" >&2
       continue
     fi
     if ! last_retarget_at="$(
       jq -rs '
-        if (all(.[]; type == "array")) then
-          (add // [])
-          | [ .[] | select(.event == "base_ref_changed" and (.created_at | type == "string")) | .created_at ]
-          | if length > 0 then max else "" end
+        if all(.[]; type == "array") then
+          (add // []) as $all
+          | if any($all[]; .event == "base_ref_changed" and (.created_at | type != "string")) then
+              "INVALID"
+            else
+              [$all[] | select(.event == "base_ref_changed") | .created_at]
+              | if length > 0 then max else "" end
+            end
         else "INVALID" end
       ' <<<"${events_json}"
     )"; then
@@ -193,7 +214,7 @@ check_clean_merge_pr_ci() {
       echo "WARN: failed to query pull_request ci.yml runs for ${cand_sha}; rejecting PR #${cand_num} candidate" >&2
       continue
     fi
-    run_match="$(
+    if ! run_match="$(
       jq -r \
         --arg head_sha "${cand_sha}" \
         --arg head_branch "${cand_branch}" \
@@ -223,7 +244,9 @@ check_clean_merge_pr_ci() {
           elif $active != null then "active|\($active.id)|\($active.html_url)"
           else "none||" end
       ' <<<"${runs_json}"
-    )"
+    )"; then
+      continue
+    fi
     IFS='|' read -r r_state r_id r_url <<<"${run_match}"
     if [[ "${r_state}" == "success" ]]; then
       pr_state="success"
@@ -260,6 +283,15 @@ pr_run_id=""
 pr_run_url=""
 check_clean_merge_pr_ci
 if [[ "${pr_state}" == "success" ]]; then
+  # Re-check push CI so a push failure that finished during PR queries is never bypassed.
+  check_push_ci
+  if [[ "${push_state}" == "success" ]]; then
+    echo "Using exact-commit push ci.yml: ${push_url}"
+    exit 0
+  fi
+  if [[ "${push_state}" == "completed" ]]; then
+    die "Push-event ci.yml on main for commit ${commit} completed without succeeding; refusing to bypass failed push CI with PR CI."
+  fi
   echo "Using exact-tree same-repo PR #${pr_number} ci.yml: ${pr_run_url}"
   exit 0
 fi
@@ -267,15 +299,23 @@ fi
 if [[ "${wait_active}" == "1" ]]; then
   if [[ "${push_state}" == "none" && "${pr_state}" == "active" ]]; then
     echo "Waiting for active exact-tree PR #${pr_number} CI run ${pr_run_id} for ${commit}."
-    gh run watch --repo "${repo}" "${pr_run_id}" --exit-status
-    conclusion="$(gh run view --repo "${repo}" "${pr_run_id}" --json conclusion --jq '.conclusion')"
-    [[ "${conclusion}" == "success" ]] || die "PR CI verification ${pr_run_id} concluded ${conclusion}"
+    pr_watch_rc=0
+    gh run watch --repo "${repo}" "${pr_run_id}" --exit-status || pr_watch_rc=$?
+    conclusion="$(gh run view --repo "${repo}" "${pr_run_id}" --json conclusion --jq '.conclusion' 2>/dev/null || true)"
     check_push_ci
+    if [[ "${push_state}" == "success" ]]; then
+      echo "Using exact-commit push ci.yml: ${push_url}"
+      exit 0
+    fi
     if [[ "${push_state}" == "completed" ]]; then
       die "Push-event ci.yml on main for commit ${commit} completed without succeeding while waiting on PR CI."
     fi
-    echo "Using exact-tree same-repo PR #${pr_number} ci.yml: ${pr_run_url}"
-    exit 0
+    if [[ "${pr_watch_rc}" -eq 0 && "${conclusion}" == "success" ]]; then
+      echo "Using exact-tree same-repo PR #${pr_number} ci.yml: ${pr_run_url}"
+      exit 0
+    fi
+    echo "PR CI run ${pr_run_id} concluded ${conclusion:-unknown} (rc=${pr_watch_rc}); falling back to push-event ci.yml." >&2
+    pr_state="failed"
   fi
 
   if [[ "${push_state}" == "none" && "${push_wait_seconds}" -gt 0 ]]; then
@@ -295,7 +335,7 @@ if [[ "${wait_active}" == "1" ]]; then
 
   if [[ "${push_state}" == "active" ]]; then
     echo "Waiting for full push CI run ${push_id} for ${commit}."
-    gh run watch --repo "${repo}" "${push_id}" --exit-status
+    gh run watch --repo "${repo}" "${push_id}" --exit-status || true
     conclusion="$(gh run view --repo "${repo}" "${push_id}" --json conclusion --jq '.conclusion')"
     [[ "${conclusion}" == "success" ]] || die "CI verification ${push_id} concluded ${conclusion}"
     echo "Using exact-commit push ci.yml: ${push_url}"

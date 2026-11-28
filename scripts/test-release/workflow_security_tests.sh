@@ -40,51 +40,53 @@ release_workflow_run_script() {
 }
 
 run_release_actor_guard_tests() {
-  local workflow="$1" readiness_job fixture step_script
-  readiness_job=$(release_workflow_job "$workflow" "release-readiness")
+  local workflow="$1" job_name job_body fixture step_script
   fixture=$(mktemp -d "$tmp_dir/actor-guard.XXXXXX")
-  step_script="$fixture/actor.sh"
-  release_workflow_run_script "$readiness_job" "Verify authorized release actor and branch" >"$step_script"
 
-  if [[ ! -s "$step_script" ]]; then
-    fail "release-security: actor guard script is missing"
-    rm -rf "$fixture"
-    return
-  fi
+  for job_name in release-readiness build-release build-website publish; do
+    job_body=$(release_workflow_job "$workflow" "$job_name")
+    step_script="$fixture/actor-${job_name}.sh"
+    release_workflow_run_script "$job_body" "Verify authorized release actor and branch" >"$step_script"
 
-  local rc=0
-  if GITHUB_REF="refs/heads/main" GITHUB_ACTOR="nicholasjconn" GITHUB_TRIGGERING_ACTOR="nicholasjconn" \
-     RELEASE_ACTORS="nicholasjconn, other-admin" \
-     /bin/bash "$step_script" >"$fixture/ok.out" 2>&1; then
-    pass "release-security: actor guard accepts allowlisted actor and triggering actor on main"
-  else
-    fail "release-security: actor guard rejected valid allowlisted actors"
-    cat "$fixture/ok.out"
-  fi
-
-  local case_name ref actor trig allowed
-  for case_name in wrong-branch unlisted-actor unlisted-triggering-actor substring-actor empty-allowlist empty-actor empty-triggering-actor; do
-    ref="refs/heads/main"
-    actor="nicholasjconn"
-    trig="nicholasjconn"
-    allowed="nicholasjconn"
-    case "$case_name" in
-      wrong-branch) ref="refs/heads/feature" ;;
-      unlisted-actor) actor="contributor" ;;
-      unlisted-triggering-actor) trig="contributor" ;;
-      substring-actor) actor="nicholas"; trig="nicholas"; allowed="nicholasjconn" ;;
-      empty-allowlist) allowed="" ;;
-      empty-actor) actor="" ;;
-      empty-triggering-actor) trig="" ;;
-    esac
-    rc=0
-    GITHUB_REF="$ref" GITHUB_ACTOR="$actor" GITHUB_TRIGGERING_ACTOR="$trig" RELEASE_ACTORS="$allowed" \
-      /bin/bash "$step_script" >"$fixture/$case_name.out" 2>&1 || rc=$?
-    if [[ "$rc" -ne 0 ]]; then
-      pass "release-security: actor guard rejects $case_name"
-    else
-      fail "release-security: actor guard must reject $case_name"
+    if [[ ! -s "$step_script" ]]; then
+      fail "release-security: actor guard script is missing in $job_name"
+      continue
     fi
+
+    local rc=0
+    if GITHUB_REF="refs/heads/main" GITHUB_ACTOR="nicholasjconn" GITHUB_TRIGGERING_ACTOR="nicholasjconn" \
+       RELEASE_ACTORS="nicholasjconn, other-admin" \
+       /bin/bash "$step_script" >"$fixture/ok-${job_name}.out" 2>&1; then
+      pass "release-security: $job_name actor guard accepts allowlisted actor and triggering actor on main"
+    else
+      fail "release-security: $job_name actor guard rejected valid allowlisted actors"
+      cat "$fixture/ok-${job_name}.out"
+    fi
+
+    local case_name ref actor trig allowed
+    for case_name in wrong-branch unlisted-actor unlisted-triggering-actor substring-actor empty-allowlist empty-actor empty-triggering-actor; do
+      ref="refs/heads/main"
+      actor="nicholasjconn"
+      trig="nicholasjconn"
+      allowed="nicholasjconn"
+      case "$case_name" in
+        wrong-branch) ref="refs/heads/feature" ;;
+        unlisted-actor) actor="contributor" ;;
+        unlisted-triggering-actor) trig="contributor" ;;
+        substring-actor) actor="nicholas"; trig="nicholas"; allowed="nicholasjconn" ;;
+        empty-allowlist) allowed="" ;;
+        empty-actor) actor="" ;;
+        empty-triggering-actor) trig="" ;;
+      esac
+      rc=0
+      GITHUB_REF="$ref" GITHUB_ACTOR="$actor" GITHUB_TRIGGERING_ACTOR="$trig" RELEASE_ACTORS="$allowed" \
+        /bin/bash "$step_script" >"$fixture/${job_name}-${case_name}.out" 2>&1 || rc=$?
+      if [[ "$rc" -ne 0 ]]; then
+        pass "release-security: $job_name actor guard rejects $case_name"
+      else
+        fail "release-security: $job_name actor guard must reject $case_name"
+      fi
+    done
   done
 
   rm -rf "$fixture"
@@ -197,6 +199,10 @@ if [[ "$1 $2" == "run list" ]]; then
     echo "ERROR: --status must not be used" >&2
     exit 2
   fi
+  push_file="$TEST_PUSH_RUNS"
+  if [[ -n "${TEST_PUSH_RUNS_AFTER_WATCH:-}" && -s "${TEST_WATCH_LOG}" ]]; then
+    push_file="$TEST_PUSH_RUNS_AFTER_WATCH"
+  fi
   jq --arg workflow "$workflow" --arg branch "$branch" --arg commit "$commit" \
      --arg event "$event" --argjson limit "$limit" --arg fields "$fields" '
     map(select(
@@ -210,7 +216,7 @@ if [[ "$1 $2" == "run list" ]]; then
     | map(if has("responseHeadBranch") then .headBranch = .responseHeadBranch else . end)
     | ($fields | split(",")) as $keys
     | map(with_entries(select(.key as $key | $keys | index($key))))
-  ' "$TEST_PUSH_RUNS" | jq -r "$jq_expr"
+  ' "$push_file" | jq -r "$jq_expr"
   exit 0
 fi
 
@@ -226,6 +232,9 @@ if [[ "$1 $2" == "run watch" ]]; then
   done
   [[ -n "$repo" && -n "$run_id" && "$exit_status" -eq 1 ]] || { echo "invalid gh run watch args" >&2; exit 2; }
   printf 'watched:%s:%s\n' "$repo" "$run_id" >>"${TEST_WATCH_LOG}"
+  if [[ "${TEST_WATCH_RC:-0}" -ne 0 ]]; then
+    exit "${TEST_WATCH_RC}"
+  fi
   exit 0
 fi
 
@@ -251,8 +260,8 @@ if [[ "$1" == "api" ]]; then
   fi
   endpoint="$1"
   case "$endpoint" in
-    *"/commits/"*"/pulls")
-      if [[ "$endpoint" == *"/commits/${TEST_PR_HEAD_SHA}/pulls" ]]; then
+    *"/commits/"*"/pulls"*)
+      if [[ "$endpoint" == *"/commits/${TEST_PR_HEAD_SHA}/pulls"* ]]; then
         if [[ "${TEST_FAIL_HEAD_PULLS:-0}" == "1" ]]; then
           echo "mock API failure on head pulls" >&2
           exit 1
@@ -302,17 +311,19 @@ EOF
       cd "$repo_dir"
       PATH="$mock_bin:$PATH" \
         TEST_PUSH_RUNS="$fixture/push_runs.json" \
+        TEST_PUSH_RUNS_AFTER_WATCH="${TEST_PUSH_RUNS_AFTER_WATCH:-}" \
         TEST_COMMIT_PULLS="$fixture/commit_pulls.json" \
         TEST_HEAD_PULLS="$fixture/head_pulls.json" \
         TEST_PR_EVENTS="$fixture/pr_events.json" \
         TEST_PR_RUNS="$fixture/pr_runs.json" \
         TEST_PR_HEAD_SHA="$pr_head_sha" \
         TEST_WATCH_LOG="$fixture/watch.log" \
+        TEST_WATCH_RC="${TEST_WATCH_RC:-0}" \
         TEST_FAIL_COMMIT_PULLS="${TEST_FAIL_COMMIT_PULLS:-0}" \
         TEST_FAIL_HEAD_PULLS="${TEST_FAIL_HEAD_PULLS:-0}" \
         TEST_FAIL_EVENTS="${TEST_FAIL_EVENTS:-0}" \
         TEST_WATCH_CONCLUSION="${TEST_WATCH_CONCLUSION:-success}" \
-        /bin/bash "$script" --commit "$commit" --repo "conn-castle/agent-layer" "${extra_args[@]}"
+        /bin/bash "$script" --commit "$commit" --repo "conn-castle/agent-layer" ${extra_args[@]+"${extra_args[@]}"}
     ) >"$fixture/$name.out" 2>"$fixture/$name.err" || rc=$?
     if [[ "$rc" -ne "$expected" ]]; then
       fail "verify-release-ci: $name exited $rc (expected $expected)"
@@ -375,13 +386,13 @@ EOF
   run_verify_case "reject-failed-push-ci-despite-green-pr" "$clean_merge_sha" 1 ""
   echo '[]' >"$fixture/push_runs.json"
 
-  # 5. Squash merge with identical tree & ancestor passes.
+  # 5. Squash merge with identical tree & ancestor passes even when head_pulls returns [] (real GitHub behavior).
   jq -cn --arg merge "$squash_sha" --arg head "$pr_head_sha" '[{
     number: 581, created_at: "2026-11-28T00:24:27Z", merged_at: "2026-11-28T01:01:48Z", merge_commit_sha: $merge,
     base: { ref: "main", repo: { full_name: "conn-castle/agent-layer" } },
     head: { ref: "release/v9.8.7", sha: $head, repo: { full_name: "conn-castle/agent-layer" } }
   }]' >"$fixture/commit_pulls.json"
-  cp "$fixture/commit_pulls.json" "$fixture/head_pulls.json"
+  echo '[]' >"$fixture/head_pulls.json"
   run_verify_case "clean-squash-pr-success" "$squash_sha" 0 "Using exact-tree same-repo PR #581 ci.yml: https://example.invalid/runs/901"
 
   # Restore default head pulls for remaining cases.
@@ -399,18 +410,23 @@ EOF
   }]' >"$fixture/commit_pulls.json"
   run_verify_case "reject-skewed-merge" "$skewed_merge_sha" 1 ""
 
-  # 8. Same tree after main moved (first parent not ancestor of PR head) is rejected.
+  # 8. Same tree after main moved (first parent not ancestor of PR head) is rejected (with matching head_pulls to isolate ancestry check).
   jq -cn --arg merge "$moved_same_tree_sha" --arg head "$pr_head_sha" '[{
     number: 583, created_at: "2026-11-28T00:24:27Z", merged_at: "2026-11-28T01:01:48Z", merge_commit_sha: $merge,
     base: { ref: "main", repo: { full_name: "conn-castle/agent-layer" } },
     head: { ref: "release/v9.8.7", sha: $head, repo: { full_name: "conn-castle/agent-layer" } }
   }]' >"$fixture/commit_pulls.json"
+  cp "$fixture/commit_pulls.json" "$fixture/head_pulls.json"
   run_verify_case "reject-main-advanced-before-merge" "$moved_same_tree_sha" 1 ""
+  printf '%s\n' "$default_head_pulls" >"$fixture/head_pulls.json"
 
-  # 9. Ambiguous PR targeting non-main branch sharing same head_sha is rejected.
+  # 9. Ambiguous PR targeting non-main branch sharing same head_sha is rejected (including on page 2).
   printf '%s\n' "$default_commit_pulls" >"$fixture/commit_pulls.json"
   jq '. + [{number: 599, base: { ref: "other-branch", repo: { full_name: "conn-castle/agent-layer" } }}]' <<<"$default_head_pulls" >"$fixture/head_pulls.json"
   run_verify_case "reject-ambiguous-non-main-pr" "$clean_merge_sha" 1 ""
+
+  printf '%s\n%s\n' "$default_head_pulls" '[{"number":600,"base":{"ref":"other-branch","repo":{"full_name":"conn-castle/agent-layer"}}}]' >"$fixture/head_pulls.json"
+  run_verify_case "reject-paginated-non-main-pr" "$clean_merge_sha" 1 ""
 
   # 10. API failures fail closed (never substitute empty array).
   printf '%s\n' "$default_head_pulls" >"$fixture/head_pulls.json"
@@ -418,9 +434,11 @@ EOF
   TEST_FAIL_COMMIT_PULLS=1 run_verify_case "reject-commit-pulls-api-failure" "$clean_merge_sha" 1 ""
   TEST_FAIL_EVENTS=1 run_verify_case "reject-events-api-failure" "$clean_merge_sha" 1 ""
 
-  # 11. Retargeted PR: run created before base_ref_changed is rejected; run after is accepted.
+  # 11. Retargeted PR: run created before base_ref_changed or malformed event is rejected; run after is accepted.
   echo '[{"event":"base_ref_changed","created_at":"2026-11-28T00:50:00Z"}]' >"$fixture/pr_events.json"
   run_verify_case "reject-retargeted-pr-older-run" "$clean_merge_sha" 1 ""
+  echo '[{"event":"base_ref_changed","created_at":null}]' >"$fixture/pr_events.json"
+  run_verify_case "reject-malformed-retarget-event" "$clean_merge_sha" 1 ""
   echo '[{"event":"base_ref_changed","created_at":"2026-11-28T00:30:00Z"}]' >"$fixture/pr_events.json"
   run_verify_case "accept-retargeted-pr-newer-run" "$clean_merge_sha" 0 "Using exact-tree same-repo PR #580 ci.yml: https://example.invalid/runs/901"
   echo '[]' >"$fixture/pr_events.json"
@@ -437,7 +455,7 @@ EOF
   jq '.workflow_runs[0].conclusion = "failure"' <<<"$default_pr_runs" >"$fixture/pr_runs.json"
   run_verify_case "reject-failed-pr-ci" "$clean_merge_sha" 1 ""
 
-  # 14. --wait-active waits on active PR CI when push CI is absent.
+  # 14. --wait-active waits on active PR CI when push CI is absent; falls back to push CI if PR CI fails.
   jq '.workflow_runs[0].status = "in_progress" | .workflow_runs[0].conclusion = null' <<<"$default_pr_runs" >"$fixture/pr_runs.json"
   run_verify_case "wait-active-pr-ci-success" "$clean_merge_sha" 0 "Using exact-tree same-repo PR #580 ci.yml: https://example.invalid/runs/901" --wait-active
   if grep -Fxq "watched:conn-castle/agent-layer:901" "$fixture/watch.log"; then
@@ -446,6 +464,13 @@ EOF
     fail "verify-release-ci: expected --wait-active to watch active PR CI run 901"
     cat "$fixture/watch.log"
   fi
+
+  jq -cn --arg sha "$clean_merge_sha" '[{
+    databaseId: 777, workflow: "ci.yml", headBranch: "main", headSha: $sha, event: "push",
+    status: "completed", conclusion: "success", url: "https://example.invalid/runs/777"
+  }]' >"$fixture/push_runs_after_watch.json"
+  TEST_WATCH_RC=1 TEST_WATCH_CONCLUSION="failure" TEST_PUSH_RUNS_AFTER_WATCH="$fixture/push_runs_after_watch.json" \
+    run_verify_case "wait-active-pr-fails-fallback-push-success" "$clean_merge_sha" 0 "Using exact-commit push ci.yml: https://example.invalid/runs/777" --wait-active
 
   rm -rf "$fixture"
 }
@@ -501,11 +526,10 @@ run_release_workflow_security_tests() {
     job_body=$(release_workflow_job "$workflow" "$job_name")
     if grep -q '^    environment: release$' <<<"$job_body" &&
        grep -q '^      - name: Verify authorized release actor and branch$' <<<"$job_body" &&
-       grep -q 'GITHUB_TRIGGERING_ACTOR' <<<"$job_body" &&
        ! grep -Eq '^[[:space:]]+contents: write$' <<<"$job_body"; then
-      pass "release-security: $job_name uses release environment, actor+triggering-actor guard, and least-privilege token"
+      pass "release-security: $job_name uses release environment, actor guard, and least-privilege token"
     else
-      fail "release-security: $job_name must use release environment, actor+triggering-actor guard, and read-only GITHUB_TOKEN contents"
+      fail "release-security: $job_name must use release environment, actor guard, and read-only GITHUB_TOKEN contents"
     fi
   done
 
@@ -549,10 +573,11 @@ run_release_workflow_security_tests() {
     fi
   done
 
-  if grep -q "persist-credentials: \${{ env.REHEARSAL != 'true' }}" <<<"$(release_workflow_step "$publish_job" "Checkout agent-layer-web")"; then
-    pass "release-rehearsal: Checkout agent-layer-web disables persisted credentials in rehearsal"
+  if grep -q 'persist-credentials: false' <<<"$(release_workflow_step "$publish_job" "Checkout agent-layer-web")" &&
+     grep -q 'persist-credentials: false' <<<"$(release_workflow_step "$publish_job" "Checkout homebrew tap")"; then
+    pass "release-security: publish checkouts never persist write-scoped credentials to disk"
   else
-    fail "release-rehearsal: Checkout agent-layer-web must disable persisted credentials in rehearsal"
+    fail "release-security: publish checkouts must set persist-credentials: false"
   fi
 
   local certificate_step build_step scan_step

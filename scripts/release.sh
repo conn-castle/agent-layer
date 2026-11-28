@@ -93,10 +93,13 @@ else
   active_run=""
   [[ "${run_state}" == "active" ]] && active_run="${run_id}"
   if [[ -z "${active_run}" ]]; then
-    # Re-verify origin/main immediately before dispatch and bind the workflow run
-    # to expected_commit so an intervening push cannot be published unmonitored.
-    current_remote_sha="$(git ls-remote --exit-code origin refs/heads/main | awk 'NR == 1 { print $1 }')"
-    [[ "${current_remote_sha}" == "${head_sha}" ]] || die "origin/main advanced from ${head_sha} to ${current_remote_sha} before dispatch; pull and re-run"
+    # Re-verify refs/heads/main on both origin and the target repository immediately
+    # before dispatch and bind the workflow run to expected_commit so an intervening
+    # push cannot be published unmonitored.
+    current_origin_sha="$(git ls-remote --exit-code origin refs/heads/main | awk 'NR == 1 { print $1 }')"
+    [[ "${current_origin_sha}" == "${head_sha}" ]] || die "origin/main advanced from ${head_sha} to ${current_origin_sha} before dispatch; pull and re-run"
+    target_main_sha="$(gh api "repos/${repo}/git/ref/heads/main" --jq '.object.sha')"
+    [[ "${target_main_sha}" == "${head_sha}" ]] || die "${repo} refs/heads/main is ${target_main_sha}, not expected ${head_sha}; refusing dispatch"
     echo "Dispatching release.yml for ${head_sha} (${expected_title}, rehearsal=${rehearsal_flag})."
     gh workflow run release.yml \
       --repo "${repo}" \
@@ -115,7 +118,7 @@ else
   fi
 
   [[ -n "${active_run}" ]] || die "could not find an active or successful release.yml run for ${head_sha} (${expected_title})"
-  gh run watch --repo "${repo}" "${active_run}" --exit-status
+  gh run watch --repo "${repo}" "${active_run}" --exit-status || true
   conclusion="$(gh run view --repo "${repo}" "${active_run}" --json conclusion --jq '.conclusion')"
   [[ "${conclusion}" == "success" ]] || die "release.yml run ${active_run} concluded ${conclusion}"
   echo "release.yml (${expected_title}) succeeded for ${head_sha}:"

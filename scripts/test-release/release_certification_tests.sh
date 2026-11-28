@@ -73,6 +73,13 @@ case "$*" in
   "repo view --json nameWithOwner --jq .nameWithOwner")
     echo "conn-castle/agent-layer"
     ;;
+  "api repos/"*"/git/ref/heads/main --jq .object.sha")
+    if [[ "${TEST_SCENARIO}" == target-repo-main-mismatch ]]; then
+      echo "4444444444444444444444444444444444444444"
+    else
+      echo "${TEST_HEAD_SHA}"
+    fi
+    ;;
   "run list "*"--json databaseId,status,conclusion"*)
     repo="" workflow="" branch="" commit="" event="" limit=20 fields="" jq_expr=""
     shift 2
@@ -112,6 +119,9 @@ case "$*" in
     ;;
   "run watch --repo "*" --exit-status")
     touch "${TEST_FIXTURE}/run.watched"
+    if [[ "${TEST_SCENARIO}" == run-failed ]]; then
+      exit 1
+    fi
     ;;
   "run view --repo "*" --json conclusion --jq .conclusion")
     if [[ "${TEST_SCENARIO}" == run-failed ]]; then echo failure; else echo success; fi
@@ -151,8 +161,13 @@ EOF
   fi
 
   if run_release_helper repo-override "$head_sha" "v9.8.7" "0" "release.sh" "custom-org/custom-repo" &&
+     grep -q '^run list --repo custom-org/custom-repo ' "$log" &&
+     grep -q '^api repos/custom-org/custom-repo/git/ref/heads/main --jq .object.sha$' "$log" &&
      grep -q "^workflow run release.yml --repo custom-org/custom-repo --ref main -f release_tag=v9.8.7 -f rehearsal=false -f expected_commit=${head_sha}$" "$log" &&
      grep -q '^run watch --repo custom-org/custom-repo 72 --exit-status$' "$log" &&
+     grep -q '^run view --repo custom-org/custom-repo 72 --json conclusion --jq .conclusion$' "$log" &&
+     grep -q '^run view --repo custom-org/custom-repo 72 --json url --jq .url$' "$log" &&
+     ! grep -q 'conn-castle/agent-layer' "$log" &&
      grep -q 'https://github.com/custom-org/custom-repo/releases/tag/v9.8.7' "$fixture/repo-override.out"; then
     pass "release-helper: forwards AL_RELEASE_REPO consistently to every gh command"
   else
@@ -197,6 +212,13 @@ EOF
     pass "release-helper: aborts dispatch if origin/main advances before workflow run"
   fi
 
+  if run_release_helper target-repo-main-mismatch "$head_sha" "v9.8.7" "0" "release.sh" "custom-org/custom-repo" || grep -q '^workflow run' "$log" ||
+     ! grep -q 'custom-org/custom-repo refs/heads/main is 4444444444444444444444444444444444444444' "$fixture/target-repo-main-mismatch.err"; then
+    fail "release-helper: must abort dispatch if target repo main differs from HEAD"
+  else
+    pass "release-helper: aborts dispatch if target repo refs/heads/main differs from HEAD"
+  fi
+
   if run_release_helper unpushed "2222222222222222222222222222222222222222" "v9.8.7" "0" || [[ -s "$log" ]] ||
      ! grep -q 'is not the pushed origin/main commit' "$fixture/unpushed.err"; then
     fail "release-helper: must reject an unpushed main commit"
@@ -221,7 +243,7 @@ EOF
      ! grep -q 'concluded failure' "$fixture/run-failed.err"; then
     fail "release-helper: must fail when dispatched workflow concludes failure"
   else
-    pass "release-helper: propagates workflow failure"
+    pass "release-helper: propagates workflow failure after non-zero gh run watch"
   fi
 
   if run_release_helper dirty-after-run "$head_sha" "v9.8.7" "0" ||

@@ -174,7 +174,7 @@ rm -rf -- "${probe_bin_dir}"
 # Validate all probe artifacts against docs/RELEASE.md criteria and print markdown summary.
 eval_status=0
 python3 - "${root_dir}" "${work_dir}" "${probe_sha}" <<'PY' || eval_status=$?
-import json, pathlib, sys
+import json, pathlib, re, sys
 
 root = pathlib.Path(sys.argv[1])
 work = pathlib.Path(sys.argv[2])
@@ -328,17 +328,23 @@ for agent in options["agents"]:
     verbatim_answers.append((name, fresh_id, fresh_ans, cont_id, cont_ans))
     print(f"| `{name}` | {target} | `{fresh_id}` | `{cont_id}` | `{fresh_sid or '—'}` | {status_str} |")
 
+def markdown_fence(text):
+    longest = max((len(m.group(0)) for m in re.finditer(r"~+", str(text))), default=0)
+    return "~" * max(4, longest + 1)
+
 if verbatim_answers:
     print("\n### Verbatim Probe Answers")
     for name, fresh_id, fresh_ans, cont_id, cont_ans in verbatim_answers:
+        fresh_fence = markdown_fence(fresh_ans)
+        cont_fence = markdown_fence(cont_ans)
         print(f"\n- `{name}` fresh (`{fresh_id}`):")
-        print("~~~~text")
+        print(f"{fresh_fence}text")
         print(fresh_ans)
-        print("~~~~")
+        print(fresh_fence)
         print(f"- `{name}` continue (`{cont_id}`):")
-        print("~~~~text")
+        print(f"{cont_fence}text")
         print(cont_ans)
-        print("~~~~")
+        print(cont_fence)
 
 if any_failed:
     sys.exit(1)
