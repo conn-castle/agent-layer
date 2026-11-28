@@ -597,6 +597,35 @@ with tempfile.TemporaryDirectory() as td:
         assert len(step.run) < 65536 and ">>" not in step.run
     encoded, has_setup = agent._read_custom_runner_archive_b64()
     assert has_setup and base64.b64decode(encoded) == (bundle / "runner.tar.gz").read_bytes()
+    # Dotfile .setup must NOT be misidentified as setup.
+    dot_buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=dot_buf, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as archive:
+            for name, payload in (("run", b"#!/bin/sh\nexit 0\n"), (".setup", b"not setup\n")):
+                info = tarfile.TarInfo(name=name)
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+    dot_path = Path(td) / "dot-runner.tar.gz"
+    dot_path.write_bytes(dot_buf.getvalue())
+    orig_archive = agent._runner_archive
+    agent._runner_archive = dot_path
+    _, dot_has_setup = agent._read_custom_runner_archive_b64()
+    agent._runner_archive = orig_archive
+    assert not dot_has_setup
+
+    # Early-EOF runner that closes stdout/stderr before finishing must be awaited to completion, not killed.
+    eof_root = Path(td) / "eof-exec"
+    eof_root.mkdir()
+    eof_marker = eof_root / "finished.ok"
+    (eof_root / "run").write_text(f"#!/bin/sh\nexec >/dev/null 2>&1\nsleep 0.15\necho done > {eof_marker}\nexit 0\n")
+    os.chmod(eof_root / "run", 0o755)
+    mod.REMOTE_RUNNER_DIR = str(eof_root)
+    mod.REMOTE_WORKSPACE = str(eof_root)
+    eof_res = subprocess.run(
+        agent._custom_runner_command(str(eof_root / "out"), str(eof_root / "err")),
+        shell=True, executable="/bin/sh", text=True, capture_output=True, timeout=5,
+    )
+    assert eof_res.returncode == 0 and eof_marker.is_file(), (eof_res.returncode, eof_res.stderr)
 
     # 3. Real exec_as_agent _custom_runner_command + same-UID token _terminate_runner_process_group:
     # streams logs live via O_NOFOLLOW, keeps tokens/secrets out of cmdline, returns promptly on open pipes,
@@ -720,21 +749,26 @@ with tempfile.TemporaryDirectory() as td:
         default_user = None
         async def upload_file(self, src, dst):
             events.append(("upload", dst))
-    async def run_case(preflight, fail_postcond=False):
+    async def run_case(preflight, fail_postcond=False, fail_teardown=False):
         events.clear()
         agent._preflight_only = preflight
         agent._provider_completed = False
+        kill_attempts = 0
         async def fake_prepare(instr, env):
             events.append(("prepare", instr))
             return instr
         async def fake_exec_agent(environment, command, **kwargs):
+            nonlocal kill_attempts
             env = kwargs.get("env") or {}
             if "AL_BENCHMARK_TASK_FILE" in env:
                 assert env.get(mod.RUNNER_TOKEN_ENV) and env[mod.RUNNER_TOKEN_ENV] not in command
                 events.append(("run_runner", env["AL_BENCHMARK_AGENT"], env["AL_BENCHMARK_MODEL"], env["AL_BENCHMARK_REASONING_EFFORT"]))
             elif mod.RUNNER_KILL_TOKEN_ENV in env:
+                kill_attempts += 1
                 assert env[mod.RUNNER_KILL_TOKEN_ENV] not in command
-                events.append(("kill_pgid",))
+                events.append(("kill_pgid", kill_attempts))
+                if fail_teardown and kill_attempts == 1:
+                    raise RuntimeError("teardown failed")
             elif "models >" in command:
                 events.append(("model_discovery",))
             elif "rm -f" in command and "auth.json" in command:
@@ -755,17 +789,27 @@ with tempfile.TemporaryDirectory() as td:
         agent._preflight_retained_stream_validator = fake_stream_preflight
         agent._verify_custom_runner_dispatches = fake_verify
         agent._finish_run = fake_finish
-        try:
-            await agent.run("verbatim task", FakeEnv(), None)
-        except RuntimeError:
-            pass
+        await agent.run("verbatim task", FakeEnv(), None)
     asyncio.run(run_case(True))
     assert ("model_discovery",) in events and ("stream_preflight", "grok") in events and not any(e[0] == "run_runner" for e in events), events
-    asyncio.run(run_case(False, fail_postcond=True))
-    assert ("finish_run", False) in events and events.index(("kill_pgid",)) < events.index(("finish_run", False)), events
+    postcond_err = None
+    try:
+        asyncio.run(run_case(False, fail_postcond=True))
+    except RuntimeError as exc:
+        postcond_err = exc
+    assert postcond_err is not None and "no completed dispatch" in str(postcond_err) and ("verify_dispatches",) in events, (postcond_err, events)
+    assert ("finish_run", False) in events and events.index(("kill_pgid", 1)) < events.index(("finish_run", False)), events
+    teardown_err = None
+    try:
+        asyncio.run(run_case(False, fail_teardown=True))
+    except RuntimeError as exc:
+        teardown_err = exc
+    assert teardown_err is not None and "teardown failed" in str(teardown_err), teardown_err
+    assert ("kill_pgid", 1) in events and ("kill_pgid", 2) in events and ("finish_run", False) in events and ("verify_dispatches",) not in events, events
+    assert agent._runner_token is None
     asyncio.run(run_case(False, fail_postcond=False))
     assert ("run_runner", "grok", "grok-4.5", "low") in events and ("finish_run", True) in events, events
-    assert events.index(("run_runner", "grok", "grok-4.5", "low")) < events.index(("kill_pgid",)) < events.index(("verify_dispatches",)) < events.index(("cleanup_cred",)) < events.index(("finish_run", True)), events
+    assert events.index(("run_runner", "grok", "grok-4.5", "low")) < events.index(("kill_pgid", 1)) < events.index(("verify_dispatches",)) < events.index(("cleanup_cred",)) < events.index(("finish_run", True)), events
 `
 	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, adapterPath, gatePath) // #nosec G204 -- pinned Pier tests checked-in adapter & gate.
 	if output, err := command.CombinedOutput(); err != nil {

@@ -849,9 +849,10 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 		if seenRuns[runID] || dispatchRunIsCallerCancelled(info) {
 			continue
 		}
-		if !customRunner && info.state != "" && info.state != dispatchRunStateCompleted &&
-			seenSessions[info.sessionID] && (!hasStdoutFile[runID] || zeroUsageStdoutRuns[runID]) {
-			continue
+		if !customRunner && info.state != "" && info.state != dispatchRunStateCompleted && seenSessions[info.sessionID] {
+			if zeroUsageStdoutRuns[runID] || (!hasStdoutFile[runID] && dispatchRunProvesPrelaunchFailure(info)) {
+				continue
+			}
 		}
 		missingRuns = append(missingRuns, runID)
 	}
@@ -1386,8 +1387,14 @@ func parseClaudeSessionCost(path string) (string, float64, error) {
 				} `json:"message"`
 			} `json:"event"`
 		}
+		if line[0] != '{' {
+			return "", 0, fmt.Errorf("decode Claude billing evidence %s: expected JSON object", filepath.Base(path))
+		}
 		if err := json.Unmarshal(line, &event); err != nil {
 			return "", 0, fmt.Errorf("decode Claude billing evidence %s: %w", filepath.Base(path), err)
+		}
+		if event.Type == "" {
+			return "", 0, fmt.Errorf("decode Claude billing evidence %s: missing event type", filepath.Base(path))
 		}
 		if event.Type == "assistant" || hasJSONValue(event.Usage) || (event.Message != nil && hasJSONValue(event.Message.Usage)) {
 			sawInferenceEvent = true
@@ -1494,13 +1501,24 @@ func dispatchProviderSessions(stage string) (map[string][]dispatchProviderSessio
 }
 
 type dispatchRunRecord struct {
-	sessionID      string
-	state          string
-	terminalReason string
+	sessionID            string
+	state                string
+	terminalReason       string
+	recoveryState        string
+	providerLaunchIntent bool
+	pid                  int
 }
 
 func dispatchRunIsCallerCancelled(record dispatchRunRecord) bool {
 	return record.state == "cancelled" && record.terminalReason == "cancelled by caller"
+}
+
+func dispatchRunProvesPrelaunchFailure(record dispatchRunRecord) bool {
+	return record.state != "" &&
+		record.state != dispatchRunStateCompleted &&
+		record.recoveryState == "retry_safe" &&
+		!record.providerLaunchIntent &&
+		record.pid == 0
 }
 
 func dispatchRunRecords(stage string) (map[string]dispatchRunRecord, error) {
@@ -1514,18 +1532,24 @@ func dispatchRunRecords(stage string) (map[string]dispatchRunRecord, error) {
 			return err
 		}
 		var record struct {
-			ID                string `json:"id"`
-			ProviderSessionID string `json:"provider_session_id"`
-			State             string `json:"state"`
-			TerminalReason    string `json:"terminal_reason"`
+			ID                   string `json:"id"`
+			ProviderSessionID    string `json:"provider_session_id"`
+			State                string `json:"state"`
+			TerminalReason       string `json:"terminal_reason"`
+			RecoveryState        string `json:"recovery_state"`
+			ProviderLaunchIntent bool   `json:"provider_launch_intent"`
+			PID                  int    `json:"pid"`
 		}
 		if err := json.Unmarshal(data, &record); err != nil {
 			return err
 		}
 		info := dispatchRunRecord{
-			sessionID:      record.ProviderSessionID,
-			state:          record.State,
-			terminalReason: record.TerminalReason,
+			sessionID:            record.ProviderSessionID,
+			state:                record.State,
+			terminalReason:       record.TerminalReason,
+			recoveryState:        record.RecoveryState,
+			providerLaunchIntent: record.ProviderLaunchIntent,
+			pid:                  record.PID,
 		}
 		if info.sessionID == "" && !dispatchRunIsCallerCancelled(info) {
 			return nil

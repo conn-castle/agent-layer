@@ -189,6 +189,14 @@ runner = "runner"
 	if info, err := os.Stat(evidenceCopy); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("copyRequiredFile mode = %o, err=%v, want 0600", info.Mode().Perm(), err)
 	}
+	// copyRequiredTree (used for skills/instructions) must NOT copy execute bits.
+	skillsCopy := filepath.Join(repo, "skills-copy")
+	if err := copyRequiredTree(filepath.Join(runnerDir, "bin"), skillsCopy); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(skillsCopy, "drive.sh")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("copyRequiredTree mode = %o, err=%v, want 0600", info.Mode().Perm(), err)
+	}
 	stagedConfig, err := os.ReadFile(filepath.Join(bundle.Root, ".agent-layer", "config.toml"))
 	if err != nil || !strings.Contains(string(stagedConfig), "local_config_dir = true") {
 		t.Fatalf("Codex custom-runner config missing local_config_dir: %v\n%s", err, stagedConfig)
@@ -347,8 +355,8 @@ func TestCustomRunnerCostAccountingConformanceAndPreflight(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cancelDispatchDir, "run-nosess.stdout"), []byte(""), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Startup-failed continuation sharing an already-billed session with no stdout is exempted.
-	if err := os.WriteFile(filepath.Join(cancelDispatchDir, "run-fail-startup.json"), []byte(`{"id":"run-fail-startup","provider_session_id":"sess-1","state":"failed"}`), 0o600); err != nil {
+	// Pre-launch failed continuation (retry_safe, no launch intent, pid=0) sharing an already-billed session with no stdout is exempted.
+	if err := os.WriteFile(filepath.Join(cancelDispatchDir, "run-fail-startup.json"), []byte(`{"id":"run-fail-startup","provider_session_id":"sess-1","state":"failed","recovery_state":"retry_safe"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	coordCost := 0.50
@@ -356,9 +364,11 @@ func TestCustomRunnerCostAccountingConformanceAndPreflight(t *testing.T) {
 	if err != nil || math.Abs(cancelCost.total.minimum-0.75) > 1e-9 || cancelCost.invocations != 2 {
 		t.Fatalf("Claude caller-cancelled/startup-failed continuation cost = %+v, err=%v", cancelCost, err)
 	}
-	// Corrupted JSON, assistant inference, or partial stream_event inference on a cancelled run must fail loudly.
+	// Corrupted JSON, non-object JSON, missing event type, assistant inference, or partial stream_event inference on a cancelled run must fail loudly.
 	for _, badBody := range []string{
 		"not-json\n",
+		"null\n",
+		"{}\n",
 		`{"type":"assistant"}` + "\n",
 		`{"type":"stream_event","event":{"type":"content_block_delta"}}` + "\n",
 	} {
@@ -370,6 +380,16 @@ func TestCustomRunnerCostAccountingConformanceAndPreflight(t *testing.T) {
 		}
 	}
 	if err := os.WriteFile(filepath.Join(cancelDispatchDir, "run-b.stdout"), []byte(`{"type":"system","subtype":"init"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Arbitrary failed continuation without pre-launch proof and missing stdout must fail loudly.
+	if err := os.WriteFile(filepath.Join(cancelDispatchDir, "run-fail-unknown.json"), []byte(`{"id":"run-fail-unknown","provider_session_id":"sess-1","state":"failed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := treatmentClaudeCostForMode(claudeCancelStage, &coordCost, false); err == nil || !strings.Contains(err.Error(), "missing billing evidence") {
+		t.Fatalf("unproven failed Claude continuation error = %v", err)
+	}
+	if err := os.Remove(filepath.Join(cancelDispatchDir, "run-fail-unknown.json")); err != nil {
 		t.Fatal(err)
 	}
 	// Failed continuation that emitted inference output without terminal billing must fail loudly.

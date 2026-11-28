@@ -698,20 +698,10 @@ func rewriteTreatmentFile(restricted *os.Root, path string, entry fs.DirEntry, r
 }
 
 func copyRequiredFile(source, destination string) error {
-	return copyTreeFile(source, destination, false)
+	return copyFileWithMode(source, destination, 0o600)
 }
 
-func copyTreeFile(source, destination string, preserveExec bool) error {
-	mode := fs.FileMode(0o600)
-	if preserveExec {
-		info, err := os.Stat(source)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", source, err)
-		}
-		if info.Mode()&0o111 != 0 {
-			mode = 0o700
-		}
-	}
+func copyFileWithMode(source, destination string, mode fs.FileMode) error {
 	data, err := os.ReadFile(source) // #nosec G304 -- source is an explicit study input or verified evidence path.
 	if err != nil {
 		return fmt.Errorf("read %s: %w", source, err)
@@ -726,10 +716,14 @@ func copyTreeFile(source, destination string, preserveExec bool) error {
 }
 
 func copyRequiredTree(source, destination string) error {
-	return copyBoundedRequiredTree(source, destination, 0)
+	return copyBoundedRequiredTree(source, destination, 0, false)
 }
 
-func copyBoundedRequiredTree(source, destination string, maxBytes int64) error {
+func copyRunnerSnapshotTree(source, destination string, maxBytes int64) error {
+	return copyBoundedRequiredTree(source, destination, maxBytes, true)
+}
+
+func copyBoundedRequiredTree(source, destination string, maxBytes int64, preserveExec bool) error {
 	info, err := os.Stat(source)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", source, err)
@@ -753,17 +747,23 @@ func copyBoundedRequiredTree(source, destination string, maxBytes int64) error {
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("effective projection contains non-regular file %s", path)
 		}
-		if maxBytes > 0 {
+		mode := fs.FileMode(0o600)
+		if maxBytes > 0 || preserveExec {
 			fileInfo, infoErr := entry.Info()
 			if infoErr != nil {
 				return infoErr
 			}
-			totalBytes += fileInfo.Size()
-			if totalBytes > maxBytes {
-				return fmt.Errorf("directory exceeds maximum total size of %d bytes", maxBytes)
+			if maxBytes > 0 {
+				totalBytes += fileInfo.Size()
+				if totalBytes > maxBytes {
+					return fmt.Errorf("directory exceeds maximum total size of %d bytes", maxBytes)
+				}
+			}
+			if preserveExec && fileInfo.Mode()&0o111 != 0 {
+				mode = 0o700
 			}
 		}
-		return copyTreeFile(path, target, true)
+		return copyFileWithMode(path, target, mode)
 	})
 }
 

@@ -1966,7 +1966,7 @@ func snapshotStudyExperimentInputs(snapshotRoot string, index int, base string, 
 				}
 				copyErr = copyFrozenSkillsSource(provenance, source, destination, inputs.Instructions)
 			case input.name == studyInputRunner:
-				copyErr = copyBoundedRequiredTree(source, destination, maxStudyRunnerBytes)
+				copyErr = copyRunnerSnapshotTree(source, destination, maxStudyRunnerBytes)
 			default:
 				copyErr = copyRequiredTree(source, destination)
 			}

@@ -640,7 +640,9 @@ class _AgentLayerTreatment:
         try:
             with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
                 for member in archive.getmembers():
-                    name = member.name.lstrip("./")
+                    name = member.name
+                    while name.startswith("./"):
+                        name = name[2:]
                     parts = Path(name).parts
                     if member.name.startswith("/") or ".." in parts:
                         raise RuntimeError(f"Custom runner archive contains unsafe path: {member.name}")
@@ -1398,18 +1400,29 @@ def _open_log(path):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
     return os.fdopen(fd, "wb")
 
-proc = subprocess.Popen(
-    ["bash", "-c", {entry_cmd!r}],
-    cwd={REMOTE_WORKSPACE!r},
-    stdin=subprocess.DEVNULL,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    start_new_session=True,
-)
+out_log = _open_log(stdout_path)
+try:
+    err_log = _open_log(stderr_path)
+except Exception:
+    out_log.close()
+    raise
+try:
+    proc = subprocess.Popen(
+        ["bash", "-c", {entry_cmd!r}],
+        cwd={REMOTE_WORKSPACE!r},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+except Exception:
+    out_log.close()
+    err_log.close()
+    raise
 sel = selectors.DefaultSelector()
 streams = {{
-    proc.stdout: [_open_log(stdout_path), 0, False],
-    proc.stderr: [_open_log(stderr_path), 0, False],
+    proc.stdout: [out_log, 0, False],
+    proc.stderr: [err_log, 0, False],
 }}
 for pipe in streams:
     sel.register(pipe, selectors.EVENT_READ)
@@ -1443,6 +1456,8 @@ try:
                 state[0].write(marker)
                 state[2] = True
                 state[0].flush()
+    if proc.poll() is None:
+        proc.wait()
 finally:
     for pipe, state in streams.items():
         try:
@@ -1472,8 +1487,17 @@ raise SystemExit(proc.wait())
         bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
         return f"python3 -I -c {shlex.quote(bootstrap)}"
 
-    async def _terminate_runner_process_group(self, environment, token: str | None = None) -> None:
-        """Terminate any surviving runner processes and detached helpers using same-UID /proc token matching."""
+    async def _terminate_runner_process_group(
+        self, environment, token: str | None = None, *, ignore_errors: bool = False
+    ) -> None:
+        """Terminate surviving runner process groups and token-bearing detached helpers.
+
+        Same-group helpers (including env-scrubbed descendants) are terminated via
+        process-group signals in the wrapper and here via os.getpgid; detached
+        start_new_session=True helpers carrying AL_BENCHMARK_RUNNER_TOKEN are matched
+        via same-UID /proc/<pid>/environ. Dispatched `al` workers strip the token in
+        al_dispatch_gate.py and are cancelled separately in _collect_evidence.
+        """
         kill_token = token if token is not None else getattr(self, "_runner_token", None)
         if not kill_token:
             return
@@ -1567,6 +1591,17 @@ if pids or pgids:
     pids, pgids = _find_targets()
     if pids or pgids:
         _signal_targets(pids, pgids, signal.SIGKILL)
+        kill_deadline = time.monotonic() + 5.0
+        while time.monotonic() < kill_deadline:
+            pids, pgids = _find_targets()
+            if not pids and not pgids:
+                break
+            time.sleep(0.1)
+        pids, pgids = _find_targets()
+        if pids or pgids:
+            raise SystemExit(
+                f"runner teardown left surviving targets: pids={{sorted(pids)}} pgids={{sorted(pgids)}}"
+            )
 '''
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
         bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
@@ -1577,10 +1612,11 @@ if pids or pgids:
                 env={RUNNER_KILL_TOKEN_ENV: kill_token},
             )
         except Exception:
-            pass
-        finally:
-            if token is None:
-                self._runner_token = None
+            if not ignore_errors:
+                raise
+            return
+        if token is None:
+            self._runner_token = None
 
     async def _verify_custom_runner_dispatches(self, environment) -> None:
         """Require at least one completed dispatch record and zero non-completed records."""
@@ -1664,7 +1700,7 @@ if completed < 1:
             await self._verify_custom_runner_dispatches(environment)
             self._provider_completed = True
         finally:
-            await self._terminate_runner_process_group(environment)
+            await self._terminate_runner_process_group(environment, ignore_errors=True)
             try:
                 await self.exec_as_agent(environment, command=f"rm -rf {REMOTE_RUNNER_STATE_DIR}")
             except Exception:
