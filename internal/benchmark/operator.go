@@ -128,7 +128,7 @@ func preflightDiskForImages(ctx context.Context, taskCount, imageCount int) erro
 	}
 	required := int64(imageCount) * estimatedTaskImageBytes
 	if available < required {
-		return fmt.Errorf("insufficient Docker disk for %d benchmark task image(s): need about %s, %s available; reduce the study/task scope or allow automatic image reclamation", taskCount, formatBytes(required), formatBytes(available))
+		return fmt.Errorf("insufficient Docker disk for %d benchmark task image(s): need about %s, %s available; reduce the study/task scope, allow automatic image reclamation, or pass --task-concurrency 1", taskCount, formatBytes(required), formatBytes(available))
 	}
 	return nil
 }
