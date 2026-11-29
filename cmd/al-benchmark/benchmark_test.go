@@ -426,8 +426,57 @@ func TestBenchmarkRunDryRunUsesAutomaticNonProviderConcurrency(t *testing.T) {
 	root.SetArgs([]string{"run", "study.toml", "--dry-run"})
 	root.SetOut(output)
 	root.SetErr(output)
-	if err := root.Execute(); err != nil || !strings.Contains(output.String(), "Automatic dry-run task concurrency:") || !strings.Contains(output.String(), "at concurrency 1") {
+	if err := root.Execute(); err != nil || !strings.Contains(output.String(), "Automatic dry-run task concurrency:") || !strings.Contains(output.String(), "host RAM") || !strings.Contains(output.String(), "at concurrency 1") {
 		t.Fatalf("err=%v output=%q", err, output.String())
+	}
+}
+
+func TestBenchmarkRunImageRetentionAndReclaimFlag(t *testing.T) {
+	origRun, origRetention := runStudy, resolveTaskImageRetention
+	t.Cleanup(func() { runStudy, resolveTaskImageRetention = origRun, origRetention })
+	var gotReclaim bool
+	runStudy = func(_ context.Context, options bench.StudyOptions, _ bench.TaskExecutor) (bench.StudyOutcome, error) {
+		gotReclaim = options.ReclaimTaskImages
+		return bench.StudyOutcome{}, nil
+	}
+	resolveTaskImageRetention = func(_ context.Context, _ string, _ []string, force bool) bench.TaskImageRetentionPolicy {
+		if force {
+			return bench.TaskImageRetentionPolicy{Reclaim: true, Forced: true}
+		}
+		return bench.TaskImageRetentionPolicy{Reclaim: false, AvailableBytes: 200 << 30, HasDiskInfo: true}
+	}
+	root, out := newRootCmd(), &bytes.Buffer{}
+	root.SetArgs([]string{"run", "study.toml", "--dry-run", "--task-concurrency", "1"})
+	root.SetOut(out)
+	root.SetErr(out)
+	if err := root.Execute(); err != nil || gotReclaim || !strings.Contains(out.String(), "retained across runs") {
+		t.Fatalf("auto retain: err=%v reclaim=%t out=%q", err, gotReclaim, out.String())
+	}
+	out.Reset()
+	root = newRootCmd()
+	root.SetArgs([]string{"run", "study.toml", "--dry-run", "--task-concurrency", "1", "--reclaim-task-images"})
+	root.SetOut(out)
+	root.SetErr(out)
+	if err := root.Execute(); err != nil || !gotReclaim || !strings.Contains(out.String(), "--reclaim-task-images") {
+		t.Fatalf("forced reclaim: err=%v reclaim=%t out=%q", err, gotReclaim, out.String())
+	}
+	for _, badArgs := range [][]string{
+		{"run", "study.toml", "--recover-only", "--reclaim-task-images"},
+		{"run", "study.toml", "--task-concurrency", "2", "--reclaim-task-images"},
+	} {
+		root = newRootCmd()
+		root.SetArgs(badArgs)
+		if err := root.Execute(); err == nil {
+			t.Fatalf("args %v unexpectedly succeeded", badArgs)
+		}
+	}
+	out.Reset()
+	root = newRootCmd()
+	root.SetArgs([]string{"run", "study.toml", "--task-concurrency", "2"})
+	root.SetOut(out)
+	root.SetErr(out)
+	if err := root.Execute(); err != nil || gotReclaim || !strings.Contains(out.String(), "parallel paid execution") {
+		t.Fatalf("parallel paid retention: err=%v reclaim=%t out=%q", err, gotReclaim, out.String())
 	}
 }
 

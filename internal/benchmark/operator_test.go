@@ -510,6 +510,123 @@ func TestAutomaticTaskConcurrencyIsAlwaysSafe(t *testing.T) {
 			t.Fatalf("automatic workers(provider=%t) = %d", providerCalls, workers)
 		}
 	}
+	origMem := hostTotalMemoryBytes
+	t.Cleanup(func() { hostTotalMemoryBytes = origMem })
+	hostTotalMemoryBytes = func() (int64, error) { return 0, errors.New("unavailable") }
+	if got := AutomaticTaskConcurrency(false); got != 1 {
+		t.Fatalf("fallback workers on RAM detection error = %d, want 1", got)
+	}
+	for _, tc := range []struct {
+		cpus int
+		ram  int64
+		want int
+	}{
+		{12, 24<<30 + 700<<20, 1},
+		{12, 31<<30 + 200<<20, 2},
+		{12, 46<<30 + 800<<20, 3},
+		{16, 62<<30 + 500<<20, 4},
+		{32, 128 << 30, 4},
+	} {
+		if got := automaticDryRunConcurrency(tc.cpus, tc.ram, nil); got != tc.want {
+			t.Fatalf("automaticDryRunConcurrency(%d, %d) = %d, want %d", tc.cpus, tc.ram, got, tc.want)
+		}
+	}
+	memBytes, err := parseProcMemInfoTotalBytes([]byte("MemTotal:       25935104 kB\nMemFree: 100 kB\n"))
+	if err != nil || memBytes != 25935104<<10 {
+		t.Fatalf("parseProcMemInfoTotalBytes = %d, %v", memBytes, err)
+	}
+	if _, err := parseProcMemInfoTotalBytes([]byte("MemFree: 100 kB\n")); err == nil {
+		t.Fatal("missing MemTotal should fail")
+	}
+}
+
+func TestResolveStudyTaskImageRetentionPolicy(t *testing.T) {
+	origDisk := readinessDiskCapacity
+	t.Cleanup(func() { readinessDiskCapacity = origDisk })
+	root := t.TempDir()
+	data, err := json.Marshal(matrixSelectionFixture())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "selection.json"), data, 0o600))
+	studyPath := filepath.Join(root, "study.toml")
+	require.NoError(t, os.WriteFile(studyPath, []byte("selection = \"selection.json\"\n"), 0o600))
+
+	readinessDiskCapacity = func(context.Context) (int64, error) { return 90 << 30, nil }
+	policy := ResolveStudyTaskImageRetention(context.Background(), studyPath, nil, false)
+	if policy.Reclaim || !strings.Contains(FormatTaskImageRetentionSetup(policy), "retained across runs") {
+		t.Fatalf("ample disk policy = %#v (%q)", policy, FormatTaskImageRetentionSetup(policy))
+	}
+	forced := ResolveStudyTaskImageRetention(context.Background(), studyPath, nil, true)
+	if !forced.Reclaim || !forced.Forced || !strings.Contains(FormatTaskImageRetentionSetup(forced), "--reclaim-task-images") {
+		t.Fatalf("forced policy = %#v", forced)
+	}
+	readinessDiskCapacity = func(context.Context) (int64, error) { return 80 << 30, nil }
+	tight := ResolveStudyTaskImageRetention(context.Background(), studyPath, nil, false)
+	if !tight.Reclaim || !tight.HasDiskInfo || !strings.Contains(FormatTaskImageRetentionSetup(tight), "88.0 GiB") {
+		t.Fatalf("tight disk policy = %#v (%q)", tight, FormatTaskImageRetentionSetup(tight))
+	}
+	readinessDiskCapacity = func(context.Context) (int64, error) { return 0, errors.New("no docker") }
+	unknown := ResolveStudyTaskImageRetention(context.Background(), studyPath, nil, false)
+	if !unknown.Reclaim || unknown.HasDiskInfo {
+		t.Fatalf("unknown disk policy = %#v", unknown)
+	}
+}
+
+func TestPreflightDefersReclaimToPaidExecutionWithoutLeaking(t *testing.T) {
+	origArch, origPreflight, origLoad, origCleanup := dockerHostArchitecture, preflightTreatmentRuntime, loadStudyTaskReadiness, reclaimStudyTaskImages
+	t.Cleanup(func() {
+		dockerHostArchitecture, preflightTreatmentRuntime, loadStudyTaskReadiness, reclaimStudyTaskImages = origArch, origPreflight, origLoad, origCleanup
+	})
+	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
+	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
+	loadStudyTaskReadiness = func(_ string, task string) (loadedTaskReadiness, error) {
+		return loadedTaskReadiness{contract: taskReadinessContract{Task: task}, pinnedImage: "img-" + task}, nil
+	}
+	var reclaimed []string
+	reclaimStudyTaskImages = func(_ context.Context, r loadedTaskReadiness) error {
+		reclaimed = append(reclaimed, r.pinnedImage)
+		return nil
+	}
+	tasks := []benchmarkPlanTask{{ID: "first-task"}}
+	work := [][]studyRuntimePreflight{{{experiment: "arm", request: ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "arm", Task: "first-task"}}}}
+	retainedTask, retainedReadiness, err := preflightStudyRuntimesWithRetention(context.Background(), StudyOptions{}, tasks, work, 1, true, "checkout", "first-task")
+	require.NoError(t, err)
+	if retainedTask != "first-task" || retainedReadiness == nil || len(reclaimed) != 0 {
+		t.Fatalf("retained=(%q,%#v) reclaimed=%v", retainedTask, retainedReadiness, reclaimed)
+	}
+	// Handing off to serialTaskReclaimingExecutor reuses the image for first-task and reclaims once on close.
+	exec := &serialTaskReclaimingExecutor{
+		delegate:   taskExecutorFunc(func(context.Context, ExecutionRequest) (AttemptResult, error) { return AttemptResult{}, nil }),
+		readiness:  map[string]loadedTaskReadiness{"first-task": *retainedReadiness},
+		activeTask: retainedTask,
+	}
+	_, err = exec.Execute(context.Background(), ExecutionRequest{Task: "first-task"})
+	require.NoError(t, err)
+	require.Empty(t, reclaimed)
+	require.NoError(t, exec.close(context.Background()))
+	require.Equal(t, []string{"img-first-task"}, reclaimed)
+
+	// If a later already-cached task errors (corrupt receipt), the deferred image is reclaimed immediately.
+	reclaimed = nil
+	evDir := t.TempDir()
+	secondReq := ExecutionRequest{EvidenceDir: evDir, Arm: "arm", Task: "second-task"}
+	_, secondReceipt, secondPath, err := completedRuntimePreflight(secondReq, "amd64")
+	require.NoError(t, err)
+	require.NoError(t, writeJSON(secondPath, secondReceipt))
+	preflightTreatmentRuntime = func(_ context.Context, req ExecutionRequest) error {
+		if req.Task == "first-task" {
+			// Corrupt second-task's receipt after first-task succeeds so the pre-scan saw it cached.
+			return os.WriteFile(secondPath, []byte("{corrupt"), 0o600)
+		}
+		return nil
+	}
+	twoTasks := []benchmarkPlanTask{{ID: "first-task"}, {ID: "second-task"}}
+	twoWork := [][]studyRuntimePreflight{
+		{{experiment: "arm", request: ExecutionRequest{EvidenceDir: evDir, Arm: "arm", Task: "first-task"}}},
+		{{experiment: "arm", request: secondReq}},
+	}
+	_, _, err = preflightStudyRuntimesWithRetention(context.Background(), StudyOptions{}, twoTasks, twoWork, 1, true, "checkout", "first-task")
+	require.Error(t, err)
+	require.Equal(t, []string{"img-first-task"}, reclaimed)
 }
 
 func TestStudyTaskIDsReadsSelectionWithoutTreatmentSetup(t *testing.T) {

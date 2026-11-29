@@ -60,6 +60,7 @@ func prepareTaskStartup(checkout, task, stage string) ([]string, error) {
 		pierEnvironmentKwarg, "pinned_image=" + readiness.pinnedImage,
 		pierEnvironmentKwarg, "verifier_source_root=" + verifierSource,
 		pierEnvironmentKwarg, "verifier_context=" + verifierContext,
+		pierEnvironmentKwarg, "task_id=" + task,
 	}
 	if agentReadinessPath != "" {
 		arguments = append(arguments, pierEnvironmentKwarg, "agent_readiness_script="+agentReadinessPath)

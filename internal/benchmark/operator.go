@@ -11,12 +11,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 )
 
-const estimatedTaskImageBytes int64 = 4 << 30
+const (
+	estimatedTaskImageBytes         int64 = 4 << 30
+	dryRunMemoryBytesPerWorker      int64 = 16 << 30
+	dryRunMemorySlackBytes          int64 = 2 << 30
+	taskImageRetentionHeadroomBytes int64 = 80 << 30
+)
 
 // TaskContainerEmulationWarning describes the expensive cross-architecture
 // execution path only when the host cannot run the certified task containers
@@ -34,7 +42,9 @@ func taskContainerEmulationWarning(hostArchitecture string) string {
 
 // AutomaticTaskConcurrency chooses a conservative worker count. DeepSWE's
 // certified amd64 containers are emulated on ARM hosts, where parallel task
-// execution is usually slower and substantially more failure-prone.
+// execution is usually slower and substantially more failure-prone. On native
+// amd64 hosts, dry-run concurrency is bounded by both CPU count and host RAM
+// to avoid swap and NVMe starvation when building multi-GiB task images.
 func AutomaticTaskConcurrency(providerCalls bool) int {
 	if providerCalls {
 		// Provider cells are long-running, expensive, and each owns a large task
@@ -45,15 +55,82 @@ func AutomaticTaskConcurrency(providerCalls bool) int {
 	if runtime.GOARCH != benchmarkTaskContainerArchitecture {
 		return 1
 	}
-	workers := runtime.NumCPU() / 4
-	if workers < 1 {
-		workers = 1
+	totalBytes, err := hostTotalMemoryBytes()
+	return automaticDryRunConcurrency(runtime.NumCPU(), totalBytes, err)
+}
+
+func automaticDryRunConcurrency(numCPU int, totalMemoryBytes int64, memErr error) int {
+	if memErr != nil || totalMemoryBytes <= 0 {
+		return 1
 	}
-	limit := 4
-	if workers > limit {
-		workers = limit
+	cpuWorkers := max(1, numCPU/4)
+	// Add 2 GiB slack so Linux hosts whose /proc/meminfo MemTotal excludes
+	// kernel/firmware reservations (e.g. ~31.2 GiB on 32 GiB RAM, ~62.5 GiB on
+	// 64 GiB RAM) land in the intended 16 GiB-per-worker bucket.
+	effectiveBytes := totalMemoryBytes
+	if effectiveBytes <= math.MaxInt64-dryRunMemorySlackBytes {
+		effectiveBytes += dryRunMemorySlackBytes
 	}
-	return workers
+	ramWorkers := max(1, int(effectiveBytes/dryRunMemoryBytesPerWorker))
+	return min(cpuWorkers, ramWorkers, 4)
+}
+
+func detectHostTotalMemoryBytes() (int64, error) {
+	switch runtime.GOOS {
+	case platformLinux:
+		data, err := os.ReadFile("/proc/meminfo") // #nosec G304 -- fixed Linux kernel memory info path.
+		if err != nil {
+			return 0, err
+		}
+		return parseProcMemInfoTotalBytes(data)
+	case platformDarwin:
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		output, err := exec.CommandContext(ctx, "sysctl", "-n", "hw.memsize").Output() // #nosec G204 -- fixed read-only host memory lookup.
+		if err != nil {
+			return 0, err
+		}
+		total, err := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64)
+		if err != nil || total <= 0 {
+			return 0, errors.New("sysctl hw.memsize reported an invalid total memory size")
+		}
+		return total, nil
+	default:
+		return 0, fmt.Errorf("host memory detection is unsupported on %s", runtime.GOOS)
+	}
+}
+
+func parseProcMemInfoTotalBytes(data []byte) (int64, error) {
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "MemTotal:" {
+			continue
+		}
+		value, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || value <= 0 {
+			return 0, errors.New("/proc/meminfo reported an invalid MemTotal value")
+		}
+		var multiplier int64 = 1
+		if len(fields) >= 3 {
+			switch fields[2] {
+			case "B":
+				multiplier = 1
+			case "kB":
+				multiplier = 1 << 10
+			case "mB":
+				multiplier = 1 << 20
+			case "gB":
+				multiplier = 1 << 30
+			default:
+				return 0, fmt.Errorf("/proc/meminfo reported unsupported MemTotal unit %q", fields[2])
+			}
+		}
+		if value > math.MaxInt64/multiplier {
+			return 0, errors.New("/proc/meminfo MemTotal overflows int64")
+		}
+		return value * multiplier, nil
+	}
+	return 0, errors.New("/proc/meminfo did not contain MemTotal")
 }
 
 // StudyTaskIDs returns the exact task membership declared by a study's
@@ -96,6 +173,7 @@ type dockerDesktopSettings struct {
 var (
 	readinessDiskCapacity  = detectDockerDiskAvailable
 	dockerHostArchitecture = detectDockerHostArchitecture
+	hostTotalMemoryBytes   = detectHostTotalMemoryBytes
 )
 
 func detectDockerHostArchitecture(ctx context.Context) (string, error) {
@@ -204,6 +282,72 @@ func detectDockerDiskAvailable(ctx context.Context) (int64, error) {
 		return available, nil
 	}
 	return 0, fmt.Errorf("docker disk capacity detection is unsupported on %s", runtime.GOOS)
+}
+
+// TaskImageRetentionPolicy describes whether task images should be retained
+// across runs or reclaimed after each task.
+type TaskImageRetentionPolicy struct {
+	Reclaim        bool
+	Forced         bool
+	AvailableBytes int64
+	RequiredBytes  int64
+	HasDiskInfo    bool
+}
+
+// ResolveStudyTaskImageRetention automatically keeps task images when Docker
+// has at least 80 GiB of free headroom remaining after the study's task images,
+// unless forceReclaim is set or disk capacity cannot be checked.
+func ResolveStudyTaskImageRetention(ctx context.Context, studyPath string, selectedTasks []string, forceReclaim bool) TaskImageRetentionPolicy {
+	if forceReclaim {
+		return TaskImageRetentionPolicy{Reclaim: true, Forced: true}
+	}
+	taskCount := countUniqueNonEmpty(selectedTasks)
+	if taskCount == 0 {
+		studyTasks, err := StudyTaskIDs(studyPath)
+		if err != nil {
+			return TaskImageRetentionPolicy{Reclaim: true}
+		}
+		taskCount = len(studyTasks)
+	}
+	available, err := readinessDiskCapacity(ctx)
+	if err != nil {
+		return TaskImageRetentionPolicy{Reclaim: true}
+	}
+	required := taskImageRetentionHeadroomBytes + int64(taskCount)*estimatedTaskImageBytes
+	return TaskImageRetentionPolicy{
+		Reclaim:        available < required,
+		AvailableBytes: available,
+		RequiredBytes:  required,
+		HasDiskInfo:    true,
+	}
+}
+
+// FormatTaskImageRetentionSetup formats a concise operator-facing setup line
+// describing the resolved task image retention policy.
+func FormatTaskImageRetentionSetup(policy TaskImageRetentionPolicy) string {
+	switch {
+	case policy.Forced:
+		return "[setup] Task images: reclaimed after each task (--reclaim-task-images)."
+	case !policy.Reclaim:
+		return fmt.Sprintf("[setup] Task images: retained across runs for faster re-runs (%s Docker disk available; use --reclaim-task-images to reclaim after each task).", formatBytes(policy.AvailableBytes))
+	case policy.HasDiskInfo:
+		return fmt.Sprintf("[setup] Task images: reclaimed after each task (%s Docker disk available; need at least %s to retain).", formatBytes(policy.AvailableBytes), formatBytes(policy.RequiredBytes))
+	default:
+		return "[setup] Task images: reclaimed after each task (Docker disk headroom unavailable)."
+	}
+}
+
+func countUniqueNonEmpty(items []string) int {
+	if len(items) == 0 {
+		return 0
+	}
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if item != "" {
+			seen[item] = struct{}{}
+		}
+	}
+	return len(seen)
 }
 
 func formatBytes(value int64) string {

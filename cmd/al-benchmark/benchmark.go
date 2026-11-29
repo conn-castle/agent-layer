@@ -26,6 +26,7 @@ var (
 	checkReadiness                              = bench.CheckAllTaskReadiness
 	initStudy                                   = bench.InitStudy
 	benchmarkArchitectureWarning                = bench.TaskContainerEmulationWarning
+	resolveTaskImageRetention                   = bench.ResolveStudyTaskImageRetention
 	benchmarkHeartbeatClock      benchmarkClock = wallBenchmarkClock{}
 )
 
@@ -232,6 +233,7 @@ func newBenchmarkInitCmd() *cobra.Command {
 func newBenchmarkRunCmd() *cobra.Command {
 	var dryRun bool
 	var recoveryOnly bool
+	var reclaimTaskImages bool
 	var taskConcurrency int
 	var tasks []string
 	command := &cobra.Command{
@@ -241,6 +243,12 @@ func newBenchmarkRunCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if dryRun && recoveryOnly {
 				return fmt.Errorf("--dry-run and --recover-only cannot be combined")
+			}
+			if recoveryOnly && reclaimTaskImages {
+				return fmt.Errorf("--reclaim-task-images and --recover-only cannot be combined")
+			}
+			if !dryRun && !recoveryOnly && taskConcurrency > 1 && reclaimTaskImages {
+				return fmt.Errorf("--reclaim-task-images requires serial paid execution (--task-concurrency 1)")
 			}
 			root, err := resolveRepoRoot()
 			if err != nil {
@@ -259,10 +267,21 @@ func newBenchmarkRunCmd() *cobra.Command {
 				case dryRun:
 					taskConcurrency = bench.AutomaticTaskConcurrency(false)
 					automaticDryRunConcurrency = true
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[setup] Automatic dry-run task concurrency: %d (scales down for non-amd64 Docker daemons or tight Docker disk; use --task-concurrency to override).\n", taskConcurrency)
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[setup] Automatic dry-run task concurrency: %d (bounded by CPU and host RAM; scales down for non-amd64 Docker daemons or tight Docker disk; use --task-concurrency to override).\n", taskConcurrency)
 				default:
 					taskConcurrency = bench.AutomaticTaskConcurrency(true)
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[setup] Automatic paid task concurrency: %d (serialized by safety policy; use --task-concurrency to override).\n", taskConcurrency)
+				}
+			}
+			effectiveReclaimTaskImages := true
+			if !recoveryOnly {
+				if !dryRun && taskConcurrency > 1 {
+					effectiveReclaimTaskImages = false
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[setup] Task images: retained for parallel paid execution (task concurrency %d; use --task-concurrency 1 to reclaim after each task).\n", taskConcurrency)
+				} else {
+					retention := resolveTaskImageRetention(cmd.Context(), args[0], tasks, reclaimTaskImages)
+					effectiveReclaimTaskImages = retention.Reclaim
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), bench.FormatTaskImageRetentionSetup(retention))
 				}
 			}
 			var outputMu sync.Mutex
@@ -277,7 +296,7 @@ func newBenchmarkRunCmd() *cobra.Command {
 			options := bench.StudyOptions{
 				RepoRoot: root, StudyPath: args[0], DryRun: dryRun, RecoveryOnly: recoveryOnly,
 				TaskConcurrency: taskConcurrency, AutomaticTaskConcurrency: automaticDryRunConcurrency,
-				Tasks: tasks, ResourcePreflight: true, ReclaimTaskImages: true,
+				Tasks: tasks, ResourcePreflight: true, ReclaimTaskImages: effectiveReclaimTaskImages,
 			}
 			options.OnProgress = func(progress bench.StudyProgress) {
 				outputMu.Lock()
@@ -378,6 +397,7 @@ func newBenchmarkRunCmd() *cobra.Command {
 	}
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "validate and preflight without inference calls")
 	command.Flags().BoolVar(&recoveryOnly, "recover-only", false, "finalize retained terminal verifier test timeouts or regenerate a completed study report without provider or verifier execution")
+	command.Flags().BoolVar(&reclaimTaskImages, "reclaim-task-images", false, "reclaim task images after each task regardless of available Docker disk headroom")
 	command.Flags().IntVar(&taskConcurrency, "task-concurrency", 0, "parallel task cells, from 1 to 8 (default: automatic)")
 	command.Flags().StringArrayVar(&tasks, "task", nil, "execute only this selected task; repeatable")
 	return command

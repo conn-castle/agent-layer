@@ -20,6 +20,8 @@ func TestReadinessAuditRemovesEachImageBeforeStartingTheNextTask(t *testing.T) {
 			switch {
 			case len(arguments) > 2 && arguments[0] == commandRun:
 				events = append(events, "run:"+arguments[len(arguments)-2])
+			case len(arguments) > 1 && arguments[0] == "image" && arguments[1] == "ls":
+				return nil, nil
 			case len(arguments) > 3 && arguments[0] == "image" && arguments[1] == "rm":
 				events = append(events, "remove:"+arguments[3])
 			default:
@@ -90,6 +92,44 @@ func TestReadinessAuditImageRemovalFailsLoudly(t *testing.T) {
 	err := removeTaskReadinessImages(context.Background(), loadedTaskReadiness{pinnedImage: "registry.example/task@sha256:" + strings.Repeat("1", 64)})
 	if err == nil || !strings.Contains(err.Error(), "remove exact task images") || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("image removal error = %v", err)
+	}
+}
+
+func TestRemoveTaskReadinessImagesReclaimsExactCachedTags(t *testing.T) {
+	digest := strings.Repeat("a", 24)
+	mainPrefix := cachedTaskImageTagPrefix(cachedMainImageRepository, "foo")
+	verifierPrefix := cachedTaskImageTagPrefix(cachedVerifierImageRepository, "foo")
+	siblingPrefix := cachedTaskImageTagPrefix(cachedMainImageRepository, "foo-bar")
+	var removed []string
+	installReadinessTestBoundaries(t, auditContractsFixture(),
+		func(_ context.Context, args ...string) ([]byte, error) {
+			if len(args) > 3 && args[0] == "image" && args[1] == "ls" {
+				if strings.Contains(args[3], cachedMainImageRepository) {
+					return []byte(mainPrefix + digest + "\n" + siblingPrefix + digest + "\n"), nil
+				}
+				return []byte(verifierPrefix + digest + "\n"), nil
+			}
+			if len(args) > 3 && args[0] == "image" && args[1] == "rm" {
+				removed = append(removed, args[3:]...)
+				return nil, nil
+			}
+			return nil, nil
+		})
+	pinned := "registry.example/task@sha256:" + strings.Repeat("1", 64)
+	if err := removeTaskReadinessImages(context.Background(), loadedTaskReadiness{
+		contract: taskReadinessContract{Task: "foo"}, pinnedImage: pinned,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := mainPrefix + digest + "," + verifierPrefix + digest + "," + pinned
+	if got := strings.Join(removed, ","); got != want {
+		t.Fatalf("removed = %q, want %q", got, want)
+	}
+	if cachedTaskImageTagPrefix(cachedMainImageRepository, "foo--bar") == cachedTaskImageTagPrefix(cachedMainImageRepository, "foo-bar") {
+		t.Fatal("distinct task IDs foo--bar and foo-bar collided")
+	}
+	if slug := sanitizeCachedImageTaskSlug(strings.Repeat("A", 120)); len(slug) != 90 || slug != strings.Repeat("a", 90) {
+		t.Fatalf("long slug = %q (len %d)", slug, len(slug))
 	}
 }
 
@@ -200,7 +240,7 @@ func TestReadinessAuditReportsProgressAndBoundsTaskRuntime(t *testing.T) {
 	installAuditCheckout(t, checkout)
 	installReadinessTestBoundaries(t, auditContractsFixture("first-task", "second-task"),
 		func(ctx context.Context, arguments ...string) ([]byte, error) {
-			if len(arguments) > 1 && arguments[0] == "image" && arguments[1] == "rm" {
+			if len(arguments) > 1 && arguments[0] == "image" && (arguments[1] == "rm" || arguments[1] == "ls") {
 				return nil, nil
 			}
 			<-ctx.Done()
