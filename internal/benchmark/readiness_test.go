@@ -195,6 +195,12 @@ func TestPlanTaskCertificationReturnsOnlyCompleteEnvironmentSet(t *testing.T) {
 	if len(identities) != 2 || identities["first-task"] == "" || identities["second-task"] == "" || runs != 2 || imageRemovals != 2 {
 		t.Fatalf("identities=%#v readiness runs=%d image removals=%d", identities, runs, imageRemovals)
 	}
+	if _, err := certifyPlanTaskEnvironmentsWithCleanup(withTaskCertificationReclaim(context.Background(), false), repoRoot, checkout, tasks, checksums); err != nil {
+		t.Fatal(err)
+	}
+	if imageRemovals != 2 {
+		t.Fatalf("retained certification still removed images: imageRemovals=%d", imageRemovals)
+	}
 
 	readinessContracts = fstest.MapFS{}
 	if _, err := certifyPlanTaskEnvironmentsWithCleanup(context.Background(), repoRoot, checkout, tasks, checksums); err == nil ||

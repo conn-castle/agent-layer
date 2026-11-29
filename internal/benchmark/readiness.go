@@ -176,12 +176,24 @@ func readTaskDockerImage(path string) (string, error) {
 	return taskDefinition.Environment.DockerImage, nil
 }
 
-// certifyPlanTaskEnvironmentsWithCleanup retains durable receipts but removes
-// task images after each one-time certification. Study execution may pull an
-// image again when it actually needs it; preparation itself cannot become an
-// unbounded Docker cache warmer.
+type taskCertificationReclaimContextKey struct{}
+
+func withTaskCertificationReclaim(ctx context.Context, reclaim bool) context.Context {
+	return context.WithValue(ctx, taskCertificationReclaimContextKey{}, reclaim)
+}
+
+func taskCertificationReclaim(ctx context.Context) bool {
+	if value, ok := ctx.Value(taskCertificationReclaimContextKey{}).(bool); ok {
+		return value
+	}
+	return true
+}
+
+// certifyPlanTaskEnvironmentsWithCleanup retains durable receipts and removes
+// task images after each certification when reclamation is enabled.
 func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, checkout string, tasks []benchmarkPlanTask, checksums map[string]string) (map[string]string, error) {
 	identities := make(map[string]string, len(tasks))
+	reclaim := taskCertificationReclaim(ctx)
 	var failures []error
 	for _, task := range tasks {
 		readiness, loadErr := loadTaskReadiness(checkout, task.ID)
@@ -190,7 +202,10 @@ func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, check
 			continue
 		}
 		identity, certifyErr := certifyTaskEnvironment(ctx, repoRoot, checkout, task.ID, checksums[task.ID])
-		cleanupErr := removeTaskReadinessImages(ctx, readiness)
+		var cleanupErr error
+		if reclaim {
+			cleanupErr = removeTaskReadinessImages(ctx, readiness)
+		}
 		if err := errors.Join(certifyErr, cleanupErr); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", task.ID, err))
 			continue

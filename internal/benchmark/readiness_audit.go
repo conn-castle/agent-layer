@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -27,7 +28,12 @@ const (
 	readinessStatusValidated = "validated"
 	readinessStatusCertified = "certified"
 	readinessStatusBlocked   = "blocked"
+
+	cachedMainImageRepository     = "al-benchmark-main"
+	cachedVerifierImageRepository = "al-benchmark-verifier"
 )
+
+var cachedTaskImageDigestSuffixPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
 
 // ReadinessAuditOptions configures the non-paid audit of every task in the
 // pinned DeepSWE checkout.
@@ -240,10 +246,80 @@ func checkTaskReadinessWithBoundedDisk(ctx context.Context, options ReadinessAud
 	return summarizeReadinessAudit(results), nil
 }
 
+// sanitizeCachedImageTaskSlug mirrors _sanitize_tag_slug in
+// assets/pier_task_environment.py so cached task images can be reclaimed by
+// exact task prefix without colliding with sibling task names.
+func sanitizeCachedImageTaskSlug(task string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(task) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if len(slug) > 103 {
+		slug = strings.TrimRight(slug[:103], "-")
+	}
+	if slug == "" {
+		return "task"
+	}
+	return slug
+}
+
+func listCachedTaskImages(ctx context.Context, task string) ([]string, error) {
+	if task == "" {
+		return nil, nil
+	}
+	slug := sanitizeCachedImageTaskSlug(task)
+	var refs []string
+	for _, repo := range []string{cachedMainImageRepository, cachedVerifierImageRepository} {
+		prefix := repo + ":" + slug + "-"
+		output, err := runTaskReadinessCommand(
+			ctx, dockerImageResource, "ls",
+			"--filter", "reference="+prefix+"*",
+			dockerFormatFlag, "{{.Repository}}:{{.Tag}}",
+		)
+		if err != nil {
+			return nil, fmt.Errorf("list cached benchmark images for %s: %w: %s", task, err, strings.TrimSpace(string(output)))
+		}
+		for _, line := range strings.Split(string(output), "\n") {
+			ref := strings.TrimSpace(line)
+			if ref == "" {
+				continue
+			}
+			normalized := strings.TrimPrefix(ref, "docker.io/library/")
+			suffix, ok := strings.CutPrefix(normalized, prefix)
+			if !ok || !cachedTaskImageDigestSuffixPattern.MatchString(suffix) {
+				continue
+			}
+			if !slices.Contains(refs, ref) {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	return refs, nil
+}
+
 func removeTaskReadinessImages(ctx context.Context, readiness loadedTaskReadiness) error {
-	images := []string{readiness.pinnedImage}
-	if len(readiness.overlay) > 0 {
-		images = append([]string{readiness.agentImage}, images...)
+	cached, err := listCachedTaskImages(ctx, readiness.contract.Task)
+	if err != nil {
+		return err
+	}
+	images := make([]string, 0, len(cached)+2)
+	images = append(images, cached...)
+	if len(readiness.overlay) > 0 && readiness.agentImage != "" {
+		images = append(images, readiness.agentImage)
+	}
+	if readiness.pinnedImage != "" {
+		images = append(images, readiness.pinnedImage)
+	}
+	if len(images) == 0 {
+		return nil
 	}
 	arguments := append([]string{dockerImageResource, "rm", dockerForceFlag}, images...)
 	output, err := runTaskReadinessCommand(ctx, arguments...)

@@ -861,11 +861,11 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 			return fmt.Errorf("remove Pier %ss for project %s: %w: %s", resource.name, project, removeErr, strings.TrimSpace(string(removeOutput)))
 		}
 	}
-	// Pier asks Compose to build uniquely named main and pier-egress-proxy
-	// images for every trial. Compose down does not remove those images, so
-	// leaving them behind makes image storage grow linearly even though the
-	// trial's containers are gone. Remove by repository:tag rather than image
-	// ID so shared base/proxy layers tagged by multiple trials untag cleanly.
+	// CertifiedDockerEnvironment tags reusable builds under al-benchmark-*
+	// (managed by task-image retention/reclamation), while Pier's default
+	// Compose build path creates uniquely named per-trial <project>-* images.
+	// Remove only per-trial images by repository:tag so shared al-benchmark-*
+	// and pinned base images remain intact.
 	var imageRefs []string
 	for _, imageReference := range []string{
 		project + "-main:latest",

@@ -73,15 +73,17 @@ type matrixPublishedTaskVariance struct {
 }
 
 type matrixPreparation struct {
-	selection       matrixSelection
-	taskConcurrency int
-	selectionID     string
-	stateDir        string
-	tasks           []benchmarkPlanTask
-	checksums       map[string]string
-	environments    map[string]string
-	authentication  map[string]AuthenticationPreflight
-	arms            []matrixArm
+	selection                  matrixSelection
+	taskConcurrency            int
+	selectionID                string
+	stateDir                   string
+	tasks                      []benchmarkPlanTask
+	checksums                  map[string]string
+	environments               map[string]string
+	authentication             map[string]AuthenticationPreflight
+	arms                       []matrixArm
+	retainedPreflightTask      string
+	retainedPreflightReadiness *loadedTaskReadiness
 }
 
 type matrixArm struct {
