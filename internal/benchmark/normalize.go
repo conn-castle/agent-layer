@@ -1722,7 +1722,7 @@ func priceCodexRequest(label, model string, usage codexTokenUsage, pricing bench
 		usage.CachedInputTokens < 0 || usage.OutputTokens < 0 {
 		return costRange{}, nil, fmt.Errorf("codex usage %s has invalid token usage", label)
 	}
-	entry, ok := pricing.Providers[adapterCodex][model]
+	entry, ok := pricing.Providers[adapterCodex][pricingModelKey(adapterCodex, model)]
 	if !ok {
 		return costRange{}, nil, fmt.Errorf("codex usage %s has no pricing for model %q", label, model)
 	}

@@ -636,6 +636,9 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 	if found {
 		return cached, nil
 	}
+	if err := validateStudyPricing(*prepared); err != nil {
+		return matrixPreparation{}, err
+	}
 	if err := preflightBenchmark(selections); err != nil {
 		return matrixPreparation{}, err
 	}
@@ -2384,9 +2387,6 @@ func prepareStudy(options StudyOptions) (preparedStudy, error) {
 		prepared.experiments = append(prepared.experiments, preparedStudyExperiment{
 			studyExperiment: experiment, model: model, effort: effort, identity: identity, inputHashes: hashes, inputs: inputs,
 		})
-	}
-	if err := validateStudyPricing(prepared); err != nil {
-		return preparedStudy{}, err
 	}
 	keepInputs = true
 	return prepared, nil

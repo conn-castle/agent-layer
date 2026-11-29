@@ -728,9 +728,6 @@ func TestAntigravityStreamCostRequiresOneSuccessfulCoordinatorTerminal(t *testin
 }
 
 func TestRunStudyPricingPreflightFailsFastBeforeExecution(t *testing.T) {
-	origPreflight := preflightBenchmark
-	t.Cleanup(func() { preflightBenchmark = origPreflight })
-
 	for _, tc := range []struct {
 		model, reasoning, provider, key string
 		dryRun                          bool
@@ -758,6 +755,15 @@ func TestRunStudyPricingPreflightFailsFastBeforeExecution(t *testing.T) {
 		})
 	}
 
+	t.Run("recovery-only skips pricing preflight", func(t *testing.T) {
+		root := t.TempDir()
+		writeBareStudy(t, root, "codex/gpt-99-missing", "high")
+		exec := &studyWorkflowExecutor{}
+		_, err := RunStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), RecoveryOnly: true}, exec)
+		require.ErrorContains(t, err, "recovery-only mode found no retained terminal verifier timeout or complete study to recover")
+		require.Empty(t, exec.requests())
+	})
+
 	for _, okCase := range []struct{ model, reasoning string }{
 		{"claude/claude-future-9", "high"},
 		{"codex/gpt-6.2-sol", "high"},
@@ -769,6 +775,7 @@ func TestRunStudyPricingPreflightFailsFastBeforeExecution(t *testing.T) {
 		writeBareStudy(t, root, okCase.model, okCase.reasoning)
 		prepared, err := prepareStudy(StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")})
 		require.NoError(t, err, okCase.model)
+		require.NoError(t, validateStudyPricing(prepared), okCase.model)
 		prepared.cleanupInputs()
 	}
 }
@@ -779,6 +786,12 @@ func TestPricingRateValidationAndCurrentModels(t *testing.T) {
 
 	// Spot-check newly added Codex, Grok, and Antigravity rates (short + long context).
 	writes := 10000
+	_, codexShort, err := priceCodexRequest("fixture", "openai/gpt-6.2-sol", codexTokenUsage{
+		InputTokens: 272000, CachedInputTokens: 100000, CacheWriteInputTokens: &writes, OutputTokens: 10000,
+	}, pricing)
+	require.NoError(t, err)
+	require.InDelta(t, (162000*2.00+10000*2.50+100000*0.10+10000*10.00)/1e6, *codexShort, 1e-10)
+
 	_, codexLong, err := priceCodexRequest("fixture", "gpt-6.2-sol", codexTokenUsage{
 		InputTokens: 272001, CachedInputTokens: 100000, CacheWriteInputTokens: &writes, OutputTokens: 10000,
 	}, pricing)
@@ -791,6 +804,13 @@ func TestPricingRateValidationAndCurrentModels(t *testing.T) {
 	}, pricing)
 	require.NoError(t, err)
 	require.InDelta(t, (200001*6.00+10000*18.00)/1e6, grokLong.minimum, 1e-10)
+
+	agIn, agCached := 100000, 20000
+	agShort, err := priceStreamRequest("fixture", adapterAntigravity, "gemini-4-neon-xhigh", streamTokenUsage{
+		InputTokens: &agIn, OutputTokens: &out, CacheReadInputTokens: &agCached, CacheCreationTokens: &zero,
+	}, pricing)
+	require.NoError(t, err)
+	require.InDelta(t, (80000*3.00+20000*0.15+10000*15.00)/1e6, agShort.minimum, 1e-10)
 
 	// Malformed pricing entries fail at load time (missing short_context key or long_context band).
 	missingShortKey := "unit_tokens: 1000000\nproviders:\n" +
