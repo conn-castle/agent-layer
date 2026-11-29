@@ -726,3 +726,82 @@ func TestAntigravityStreamCostRequiresOneSuccessfulCoordinatorTerminal(t *testin
 		t.Fatalf("duplicated Antigravity terminal accepted: %v", err)
 	}
 }
+
+func TestRunStudyPricingPreflightFailsFastBeforeExecution(t *testing.T) {
+	origPreflight := preflightBenchmark
+	t.Cleanup(func() { preflightBenchmark = origPreflight })
+
+	for _, tc := range []struct {
+		model, reasoning, provider, key string
+		dryRun                          bool
+	}{
+		{"codex/gpt-99-missing", "high", adapterCodex, "gpt-99-missing", true},
+		{"grok/grok-99-missing", "high", adapterGrok, "grok-99-missing", false},
+		{"antigravity/gemini-99-high", "high", adapterAntigravity, "gemini-99-high", true},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			root := t.TempDir()
+			preparedCalls := stubStudyInfrastructure(t, root)
+			preflightBenchmark = func([]parsedSelection) error {
+				t.Fatal("preflight ran before pricing validation")
+				return nil
+			}
+			writeBareStudy(t, root, tc.model, tc.reasoning)
+			exec := &studyWorkflowExecutor{}
+			_, err := RunStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: tc.dryRun}, exec)
+			require.Error(t, err)
+			require.ErrorContains(t, err, `"Bare"`)
+			require.ErrorContains(t, err, tc.provider)
+			require.ErrorContains(t, err, tc.key)
+			require.Zero(t, *preparedCalls)
+			require.Empty(t, exec.requests())
+		})
+	}
+
+	for _, okCase := range []struct{ model, reasoning string }{
+		{"claude/claude-future-9", "high"},
+		{"codex/gpt-6.2-sol", "high"},
+		{"grok/grok-4.7-build-fast", "high"},
+		{"antigravity/gemini-4-neon-xhigh", "xhigh"},
+		{"antigravity/claude-opus-5-5-high", "high"},
+	} {
+		root := t.TempDir()
+		writeBareStudy(t, root, okCase.model, okCase.reasoning)
+		prepared, err := prepareStudy(StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")})
+		require.NoError(t, err, okCase.model)
+		prepared.cleanupInputs()
+	}
+}
+
+func TestPricingRateValidationAndCurrentModels(t *testing.T) {
+	pricing, err := loadBenchmarkPricing()
+	require.NoError(t, err)
+
+	// Spot-check newly added Codex, Grok, and Antigravity rates (short + long context).
+	writes := 10000
+	_, codexLong, err := priceCodexRequest("fixture", "gpt-6.2-sol", codexTokenUsage{
+		InputTokens: 272001, CachedInputTokens: 100000, CacheWriteInputTokens: &writes, OutputTokens: 10000,
+	}, pricing)
+	require.NoError(t, err)
+	require.InDelta(t, (162001*4.00+10000*5.00+100000*0.20+10000*15.00)/1e6, *codexLong, 1e-10)
+
+	in, out, cached, zero := 200001, 10000, 0, 0
+	grokLong, err := priceStreamRequest("fixture", adapterGrok, "grok-4.7-build-fast", streamTokenUsage{
+		InputTokens: &in, OutputTokens: &out, CacheReadInputTokens: &cached, CacheCreationTokens: &zero,
+	}, pricing)
+	require.NoError(t, err)
+	require.InDelta(t, (200001*6.00+10000*18.00)/1e6, grokLong.minimum, 1e-10)
+
+	// Malformed pricing entries fail at load time (missing short_context key or long_context band).
+	missingShortKey := "unit_tokens: 1000000\nproviders:\n" +
+		"  codex: {m: {effective_from: 2026-11-29, source_url: https://example.test, reasoning_output: included_in_output, long_context_threshold_tokens: 0, rates: {short_context: {uncached_input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 0.1}}}}\n" +
+		"  grok: {m: {effective_from: 2026-11-29, source_url: https://example.test, reasoning_output: included_in_output, long_context_threshold_tokens: 0, rates: {short_context: {uncached_input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 0.1, output_tokens: 2}}}}\n" +
+		"  antigravity: {m: {effective_from: 2026-11-29, source_url: https://example.test, reasoning_output: included_in_output, long_context_threshold_tokens: 0, rates: {short_context: {uncached_input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 0.1, output_tokens: 2}}}}\n"
+	_, err = parseBenchmarkPricing([]byte(missingShortKey))
+	require.ErrorContains(t, err, "incomplete short_context rates")
+
+	missingLongBand := strings.Replace(missingShortKey, "cache_read_input_tokens: 0.1}}", "cache_read_input_tokens: 0.1, output_tokens: 2}}", 1)
+	missingLongBand = strings.Replace(missingLongBand, "long_context_threshold_tokens: 0", "long_context_threshold_tokens: 200000", 1)
+	_, err = parseBenchmarkPricing([]byte(missingLongBand))
+	require.ErrorContains(t, err, "incomplete long_context rates")
+}

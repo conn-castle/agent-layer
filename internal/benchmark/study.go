@@ -2385,6 +2385,9 @@ func prepareStudy(options StudyOptions) (preparedStudy, error) {
 			studyExperiment: experiment, model: model, effort: effort, identity: identity, inputHashes: hashes, inputs: inputs,
 		})
 	}
+	if err := validateStudyPricing(prepared); err != nil {
+		return preparedStudy{}, err
+	}
 	keepInputs = true
 	return prepared, nil
 }
