@@ -196,6 +196,35 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 	}
 }
 
+func TestRunStudyTaskFilterPreflightsOnlyRequestedTaskAndPreservesIdentity(t *testing.T) {
+	root := t.TempDir()
+	writeParsedBareStudy(t, root, "luna:low")
+	stubStudyInfrastructure(t, root)
+	origAuth, origDisk := validateBenchmarkAuthentication, readinessDiskCapacity
+	t.Cleanup(func() { validateBenchmarkAuthentication, readinessDiskCapacity = origAuth, origDisk })
+	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
+		return map[string]AuthenticationPreflight{}, nil
+	}
+	readinessDiskCapacity = func(context.Context) (int64, error) { return 5 << 30, nil }
+	var preflighted []string
+	preflightTreatmentRuntime = func(_ context.Context, req ExecutionRequest) error {
+		preflighted = append(preflighted, req.Task)
+		return nil
+	}
+	studyPath := filepath.Join(root, "study.toml")
+	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, Tasks: []string{"unknown"}}, nil); err == nil || len(preflighted) != 0 {
+		t.Fatalf("unknown task filter: err=%v preflighted=%v", err, preflighted)
+	}
+	filtered, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, Tasks: []string{"second-task"}, TaskConcurrency: 2, ResourcePreflight: true}, nil)
+	if err != nil || strings.Join(preflighted, ",") != "second-task" {
+		t.Fatalf("filtered dry run: err=%v preflighted=%v", err, preflighted)
+	}
+	full, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, TaskConcurrency: 1}, nil)
+	if err != nil || full.StudyID != filtered.StudyID || strings.Join(preflighted, ",") != "second-task,first-task" {
+		t.Fatalf("full dry run: err=%v filtered=%s full=%s preflighted=%v", err, filtered.StudyID, full.StudyID, preflighted)
+	}
+}
+
 func TestRecoveryOnlyFailsWithoutPreparingTasksWhenNoRecoverableStudyExists(t *testing.T) {
 	root := t.TempDir()
 	selectionData, err := json.Marshal(matrixSelectionFixture())

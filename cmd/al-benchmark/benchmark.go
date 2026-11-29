@@ -249,11 +249,18 @@ func newBenchmarkRunCmd() *cobra.Command {
 			if !recoveryOnly {
 				printBenchmarkArchitectureWarning(cmd.OutOrStdout())
 			}
+			explicitConcurrency := taskConcurrency != 0
+			automaticDryRunConcurrency := false
 			if taskConcurrency == 0 {
-				if recoveryOnly {
+				switch {
+				case recoveryOnly:
 					taskConcurrency = 1
 					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "[setup] Recovery-only mode: no provider or verifier process will be started.")
-				} else {
+				case dryRun:
+					taskConcurrency = bench.AutomaticTaskConcurrency(false)
+					automaticDryRunConcurrency = true
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[setup] Automatic dry-run task concurrency: %d (scales down for non-amd64 Docker daemons or tight Docker disk; use --task-concurrency to override).\n", taskConcurrency)
+				default:
 					taskConcurrency = bench.AutomaticTaskConcurrency(true)
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[setup] Automatic paid task concurrency: %d (serialized by safety policy; use --task-concurrency to override).\n", taskConcurrency)
 				}
@@ -269,7 +276,8 @@ func newBenchmarkRunCmd() *cobra.Command {
 			}
 			options := bench.StudyOptions{
 				RepoRoot: root, StudyPath: args[0], DryRun: dryRun, RecoveryOnly: recoveryOnly,
-				TaskConcurrency: taskConcurrency, Tasks: tasks, ResourcePreflight: true, ReclaimTaskImages: true,
+				TaskConcurrency: taskConcurrency, AutomaticTaskConcurrency: automaticDryRunConcurrency,
+				Tasks: tasks, ResourcePreflight: true, ReclaimTaskImages: true,
 			}
 			options.OnProgress = func(progress bench.StudyProgress) {
 				outputMu.Lock()
@@ -294,7 +302,11 @@ func newBenchmarkRunCmd() *cobra.Command {
 					}
 				}
 				if !recoveryOnly && outcome.Missing > 0 && outcome.ExecutionTimeoutSum > 0 {
-					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Configured timeout sum across missing cells: %s at concurrency %d. This excludes cleanup overhead and is not an ETA or hard deadline.\n", outcome.ExecutionTimeoutSum, taskConcurrency); err != nil {
+					paidConcurrency := taskConcurrency
+					if dryRun && !explicitConcurrency {
+						paidConcurrency = bench.AutomaticTaskConcurrency(true)
+					}
+					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Configured timeout sum across missing cells: %s at concurrency %d. This excludes cleanup overhead and is not an ETA or hard deadline.\n", outcome.ExecutionTimeoutSum, paidConcurrency); err != nil {
 						return err
 					}
 				}

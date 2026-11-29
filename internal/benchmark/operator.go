@@ -111,20 +111,24 @@ func detectDockerHostArchitecture(ctx context.Context) (string, error) {
 }
 
 func preflightReadinessDisk(ctx context.Context, tasks []benchmarkPlanTask, keepImages bool) error {
-	if len(tasks) == 0 {
+	imageCount := len(tasks)
+	if !keepImages && imageCount > 1 {
+		imageCount = 1
+	}
+	return preflightDiskForImages(ctx, len(tasks), imageCount)
+}
+
+func preflightDiskForImages(ctx context.Context, taskCount, imageCount int) error {
+	if taskCount == 0 || imageCount == 0 {
 		return nil
 	}
 	available, err := readinessDiskCapacity(ctx)
 	if err != nil {
 		return fmt.Errorf("determine Docker disk capacity before pulling benchmark images: %w", err)
 	}
-	imageCount := len(tasks)
-	if !keepImages && imageCount > 1 {
-		imageCount = 1
-	}
 	required := int64(imageCount) * estimatedTaskImageBytes
 	if available < required {
-		return fmt.Errorf("insufficient Docker disk for %d benchmark task image(s): need about %s, %s available; reduce the study/task scope or allow automatic image reclamation", len(tasks), formatBytes(required), formatBytes(available))
+		return fmt.Errorf("insufficient Docker disk for %d benchmark task image(s): need about %s, %s available; reduce the study/task scope, allow automatic image reclamation, or pass --task-concurrency 1", taskCount, formatBytes(required), formatBytes(available))
 	}
 	return nil
 }

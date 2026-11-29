@@ -396,7 +396,7 @@ func TestBenchmarkRunDescribesAutomaticPaidConcurrencyAsPolicy(t *testing.T) {
 	}
 	t.Cleanup(func() { runStudy = original })
 	root := newRootCmd()
-	root.SetArgs([]string{"run", "study.toml", "--dry-run"})
+	root.SetArgs([]string{"run", "study.toml"})
 	var output bytes.Buffer
 	root.SetOut(&output)
 	root.SetErr(&output)
@@ -409,6 +409,25 @@ func TestBenchmarkRunDescribesAutomaticPaidConcurrencyAsPolicy(t *testing.T) {
 		!strings.Contains(got, "Configured timeout sum across missing cells: 3h0m0s at concurrency 1") ||
 		!strings.Contains(got, "not an ETA") {
 		t.Fatalf("automatic paid concurrency output = %q", got)
+	}
+}
+
+func TestBenchmarkRunDryRunUsesAutomaticNonProviderConcurrency(t *testing.T) {
+	original, want := runStudy, bench.AutomaticTaskConcurrency(false)
+	runStudy = func(_ context.Context, options bench.StudyOptions, _ bench.TaskExecutor) (bench.StudyOutcome, error) {
+		if !options.DryRun || !options.AutomaticTaskConcurrency || options.TaskConcurrency != want {
+			t.Fatalf("dry-run options = %#v, want automatic concurrency %d", options, want)
+		}
+		outcome := bench.StudyOutcome{Missing: 2, ExecutionTimeoutSum: 3 * time.Hour}
+		return outcome, options.OnPrepared(outcome)
+	}
+	t.Cleanup(func() { runStudy = original })
+	root, output := newRootCmd(), &bytes.Buffer{}
+	root.SetArgs([]string{"run", "study.toml", "--dry-run"})
+	root.SetOut(output)
+	root.SetErr(output)
+	if err := root.Execute(); err != nil || !strings.Contains(output.String(), "Automatic dry-run task concurrency:") || !strings.Contains(output.String(), "at concurrency 1") {
+		t.Fatalf("err=%v output=%q", err, output.String())
 	}
 }
 
