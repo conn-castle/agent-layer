@@ -1722,9 +1722,10 @@ func priceCodexRequest(label, model string, usage codexTokenUsage, pricing bench
 		usage.CachedInputTokens < 0 || usage.OutputTokens < 0 {
 		return costRange{}, nil, fmt.Errorf("codex usage %s has invalid token usage", label)
 	}
-	entry, ok := pricing.Providers[adapterCodex][pricingModelKey(adapterCodex, model)]
+	key := pricingModelKey(adapterCodex, model)
+	entry, ok := pricing.Providers[adapterCodex][key]
 	if !ok {
-		return costRange{}, nil, fmt.Errorf("codex usage %s has no pricing for model %q", label, model)
+		return costRange{}, nil, fmt.Errorf("codex usage %s has no pricing for model %q", label, key)
 	}
 	band := shortContextBand
 	if entry.LongContextThresholdTokens > 0 && usage.InputTokens > entry.LongContextThresholdTokens {
@@ -1732,7 +1733,7 @@ func priceCodexRequest(label, model string, usage codexTokenUsage, pricing bench
 	}
 	rates, ok := extractPricingBandRates(entry.Rates[band])
 	if !ok {
-		return costRange{}, nil, fmt.Errorf("codex usage %s has incomplete %s pricing for model %q", label, band, model)
+		return costRange{}, nil, fmt.Errorf("codex usage %s has incomplete %s pricing for model %q", label, band, key)
 	}
 	uncached := usage.InputTokens - usage.CachedInputTokens
 	fixed := float64(usage.CachedInputTokens)*rates.cacheRead +

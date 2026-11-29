@@ -757,10 +757,17 @@ func TestRunStudyPricingPreflightFailsFastBeforeExecution(t *testing.T) {
 
 	t.Run("recovery-only skips pricing preflight", func(t *testing.T) {
 		root := t.TempDir()
+		preparedCalls := stubStudyInfrastructure(t, root)
+		preflightBenchmark = func([]parsedSelection) error {
+			t.Fatal("preflight ran in recovery-only mode")
+			return nil
+		}
 		writeBareStudy(t, root, "codex/gpt-99-missing", "high")
 		exec := &studyWorkflowExecutor{}
 		_, err := RunStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), RecoveryOnly: true}, exec)
 		require.ErrorContains(t, err, "recovery-only mode found no retained terminal verifier timeout or complete study to recover")
+		require.NotContains(t, err.Error(), "pricing")
+		require.Zero(t, *preparedCalls)
 		require.Empty(t, exec.requests())
 	})
 
