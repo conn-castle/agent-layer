@@ -97,14 +97,17 @@ func TestReadinessAuditImageRemovalFailsLoudly(t *testing.T) {
 
 func TestRemoveTaskReadinessImagesReclaimsExactCachedTags(t *testing.T) {
 	digest := strings.Repeat("a", 24)
+	mainPrefix := cachedTaskImageTagPrefix(cachedMainImageRepository, "foo")
+	verifierPrefix := cachedTaskImageTagPrefix(cachedVerifierImageRepository, "foo")
+	siblingPrefix := cachedTaskImageTagPrefix(cachedMainImageRepository, "foo-bar")
 	var removed []string
 	installReadinessTestBoundaries(t, auditContractsFixture(),
 		func(_ context.Context, args ...string) ([]byte, error) {
 			if len(args) > 3 && args[0] == "image" && args[1] == "ls" {
 				if strings.Contains(args[3], cachedMainImageRepository) {
-					return []byte("al-benchmark-main:foo-" + digest + "\nal-benchmark-main:foo-bar-" + digest + "\n"), nil
+					return []byte(mainPrefix + digest + "\n" + siblingPrefix + digest + "\n"), nil
 				}
-				return []byte("al-benchmark-verifier:foo-" + digest + "\n"), nil
+				return []byte(verifierPrefix + digest + "\n"), nil
 			}
 			if len(args) > 3 && args[0] == "image" && args[1] == "rm" {
 				removed = append(removed, args[3:]...)
@@ -118,11 +121,14 @@ func TestRemoveTaskReadinessImagesReclaimsExactCachedTags(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := "al-benchmark-main:foo-" + digest + ",al-benchmark-verifier:foo-" + digest + "," + pinned
+	want := mainPrefix + digest + "," + verifierPrefix + digest + "," + pinned
 	if got := strings.Join(removed, ","); got != want {
 		t.Fatalf("removed = %q, want %q", got, want)
 	}
-	if slug := sanitizeCachedImageTaskSlug(strings.Repeat("A", 120)); len(slug) != 103 || slug != strings.Repeat("a", 103) {
+	if cachedTaskImageTagPrefix(cachedMainImageRepository, "foo--bar") == cachedTaskImageTagPrefix(cachedMainImageRepository, "foo-bar") {
+		t.Fatal("distinct task IDs foo--bar and foo-bar collided")
+	}
+	if slug := sanitizeCachedImageTaskSlug(strings.Repeat("A", 120)); len(slug) != 90 || slug != strings.Repeat("a", 90) {
 		t.Fatalf("long slug = %q (len %d)", slug, len(slug))
 	}
 }

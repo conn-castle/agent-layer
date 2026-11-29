@@ -2,6 +2,8 @@ package benchmark
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -247,8 +249,9 @@ func checkTaskReadinessWithBoundedDisk(ctx context.Context, options ReadinessAud
 }
 
 // sanitizeCachedImageTaskSlug mirrors _sanitize_tag_slug in
-// assets/pier_task_environment.py so cached task images can be reclaimed by
-// exact task prefix without colliding with sibling task names.
+// assets/pier_task_environment.py. Paired with the 12-hex SHA-256 of the raw
+// task ID, every valid task ID maps to a unique prefix within Docker's 128-char
+// tag limit (90 + 1 + 12 + 1 + 24 = 128).
 func sanitizeCachedImageTaskSlug(task string) string {
 	var b strings.Builder
 	lastDash := false
@@ -262,8 +265,8 @@ func sanitizeCachedImageTaskSlug(task string) string {
 		}
 	}
 	slug := strings.Trim(b.String(), "-")
-	if len(slug) > 103 {
-		slug = strings.TrimRight(slug[:103], "-")
+	if len(slug) > 90 {
+		slug = strings.TrimRight(slug[:90], "-")
 	}
 	if slug == "" {
 		return "task"
@@ -272,7 +275,8 @@ func sanitizeCachedImageTaskSlug(task string) string {
 }
 
 func cachedTaskImageTagPrefix(repo, task string) string {
-	return repo + ":" + sanitizeCachedImageTaskSlug(task) + "-"
+	sum := sha256.Sum256([]byte(task))
+	return repo + ":" + sanitizeCachedImageTaskSlug(task) + "-" + hex.EncodeToString(sum[:6]) + "-"
 }
 
 // listCachedTaskImages finds task-scoped al-benchmark-main and
@@ -327,12 +331,14 @@ func removeTaskReadinessImages(ctx context.Context, readiness loadedTaskReadines
 	if len(images) == 0 {
 		return nil
 	}
-	arguments := append([]string{dockerImageResource, "rm", dockerForceFlag}, images...)
-	output, err := runTaskReadinessCommand(ctx, arguments...)
-	if err != nil && !strings.Contains(strings.ToLower(string(output)), "no such image") {
-		return fmt.Errorf("remove exact task images: %w: %s", err, strings.TrimSpace(string(output)))
+	var errs []error
+	for _, image := range images {
+		output, err := runTaskReadinessCommand(ctx, dockerImageResource, "rm", dockerForceFlag, image)
+		if err != nil && !strings.Contains(strings.ToLower(string(output)), "no such image") {
+			errs = append(errs, fmt.Errorf("remove exact task images (%s): %w: %s", image, err, strings.TrimSpace(string(output))))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func summarizeReadinessAudit(results []ReadinessAuditTask) ReadinessAuditOutcome {

@@ -244,6 +244,12 @@ func newBenchmarkRunCmd() *cobra.Command {
 			if dryRun && recoveryOnly {
 				return fmt.Errorf("--dry-run and --recover-only cannot be combined")
 			}
+			if recoveryOnly && reclaimTaskImages {
+				return fmt.Errorf("--reclaim-task-images and --recover-only cannot be combined")
+			}
+			if !dryRun && !recoveryOnly && taskConcurrency > 1 && reclaimTaskImages {
+				return fmt.Errorf("--reclaim-task-images requires serial paid execution (--task-concurrency 1)")
+			}
 			root, err := resolveRepoRoot()
 			if err != nil {
 				return err
@@ -269,9 +275,14 @@ func newBenchmarkRunCmd() *cobra.Command {
 			}
 			effectiveReclaimTaskImages := true
 			if !recoveryOnly {
-				retention := resolveTaskImageRetention(cmd.Context(), args[0], tasks, reclaimTaskImages)
-				effectiveReclaimTaskImages = retention.Reclaim
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), bench.FormatTaskImageRetentionSetup(retention))
+				if !dryRun && taskConcurrency > 1 {
+					effectiveReclaimTaskImages = false
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[setup] Task images: retained for parallel paid execution (task concurrency %d; use --task-concurrency 1 to reclaim after each task).\n", taskConcurrency)
+				} else {
+					retention := resolveTaskImageRetention(cmd.Context(), args[0], tasks, reclaimTaskImages)
+					effectiveReclaimTaskImages = retention.Reclaim
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), bench.FormatTaskImageRetentionSetup(retention))
+				}
 			}
 			var outputMu sync.Mutex
 			progressState := newBenchmarkProgressState()

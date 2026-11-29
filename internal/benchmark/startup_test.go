@@ -336,6 +336,27 @@ async def main():
         env.cmds.clear()
         await env.stop(delete=True)
         assert env.cmds == [["down", "--volumes", "--remove-orphans"]], env.cmds
+        # Directory permission change must invalidate build context hash.
+        sub = env_dir / "sub"; sub.mkdir(mode=0o755); os.chmod(sub, 0o755)
+        h1 = mod._hash_build_context(env_dir)
+        os.chmod(sub, 0o700)
+        assert mod._hash_build_context(env_dir) != h1
+        # Recover if cached tag disappears between inspection and compose up.
+        env.cmds.clear()
+        state = {"present": True, "failed_once": False}
+        async def flaky_exists(tag): return state["present"]
+        orig_run = env._run_docker_compose_command
+        async def flaky_run(cmd, **kw):
+            await orig_run(cmd, **kw)
+            if cmd[:2] == ["up", "--no-build"] and not state["failed_once"]:
+                state["failed_once"] = True; state["present"] = False
+                raise RuntimeError("image missing")
+            if cmd[0] == "build":
+                state["present"] = True
+        env._image_exists = flaky_exists
+        env._run_docker_compose_command = flaky_run
+        await env.start(force_build=False)
+        assert ["build", "main"] in env.cmds and env.cmds[-1] == ["up", "--no-build", "--detach", "--wait"], env.cmds
         if mod.fcntl is not None:
             lock_tag = "al-benchmark-egress-proxy:canceltest"
             lock_path = mod._cached_image_lock_path(lock_tag)

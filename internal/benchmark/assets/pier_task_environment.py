@@ -34,7 +34,7 @@ REMOTE_STARTUP_SCRIPT = "/tmp/agent-layer-task-startup.sh"
 CACHED_MAIN_IMAGE_REPO = "al-benchmark-main"
 CACHED_VERIFIER_IMAGE_REPO = "al-benchmark-verifier"
 CACHED_PROXY_IMAGE_REPO = "al-benchmark-egress-proxy"
-MAX_TAG_SLUG_LENGTH = 103
+MAX_TAG_SLUG_LENGTH = 90
 
 
 def _sanitize_tag_slug(name: str) -> str:
@@ -43,6 +43,13 @@ def _sanitize_tag_slug(name: str) -> str:
     if len(slug) > MAX_TAG_SLUG_LENGTH:
         slug = slug[:MAX_TAG_SLUG_LENGTH].rstrip("-")
     return slug or "task"
+
+
+def _cached_task_tag_prefix(repo: str, task_id: str) -> str:
+    """Return a collision-free <repo>:<slug>-<id_hash[:12]>- prefix matching Go."""
+    slug = _sanitize_tag_slug(task_id)
+    id_hash = hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:12]
+    return f"{repo}:{slug}-{id_hash}-"
 
 
 def _cached_image_lock_dir() -> Path:
@@ -91,7 +98,8 @@ def _hash_tree(root: Path, current: Path, digest: hashlib._Hash) -> None:
             target = os.readlink(path).encode("utf-8")
             digest.update(b"L\0" + rel + b"\0" + target + b"\0")
         elif kind == stat.S_IFDIR:
-            digest.update(b"D\0" + rel + b"\0")
+            perm = f"{stat.S_IMODE(st.st_mode):04o}".encode("ascii")
+            digest.update(b"D\0" + rel + b"\0" + perm + b"\0")
             _hash_tree(root, path, digest)
         elif kind == stat.S_IFREG:
             perm = f"{stat.S_IMODE(st.st_mode):04o}".encode("ascii")
@@ -176,7 +184,7 @@ class CertifiedDockerEnvironment(DockerEnvironment):
 
     @property
     def _docker_compose_paths(self) -> list[Path]:
-        paths = super()._docker_compose_paths
+        paths = list(super()._docker_compose_paths)
         if self._image_cache_compose_path is not None:
             paths.append(self._image_cache_compose_path)
         return paths
@@ -187,13 +195,13 @@ class CertifiedDockerEnvironment(DockerEnvironment):
             if self._is_agent_environment
             else CACHED_VERIFIER_IMAGE_REPO
         )
-        slug = _sanitize_tag_slug(self._task_id or self.environment_name)
+        prefix = _cached_task_tag_prefix(repo, self._task_id or self.environment_name)
         digest = _hash_build_context(
             context_dir,
             "windows" if self._is_windows_container else "linux",
             "agent" if self._is_agent_environment else "verifier",
         )
-        return f"{repo}:{slug}-{digest[:24]}"
+        return f"{prefix}{digest[:24]}"
 
     @classmethod
     @contextlib.asynccontextmanager
@@ -237,8 +245,34 @@ class CertifiedDockerEnvironment(DockerEnvironment):
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        await process.wait()
+        try:
+            await process.wait()
+        except BaseException:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            raise
         return process.returncode == 0
+
+    async def _ensure_cached_images(
+        self, cached_services: dict[str, str], *, force_build: bool
+    ) -> None:
+        self._image_cache_compose_path = None
+        for service, tag in cached_services.items():
+            async with self._acquire_image_build_lock(tag):
+                if force_build or not await self._image_exists(tag):
+                    if self._image_cache_compose_path is None:
+                        self._image_cache_compose_path = (
+                            self._write_image_cache_compose(
+                                cached_services, pull_never=set()
+                            )
+                        )
+                    await self._run_docker_compose_command(
+                        self._build_command(force_build=force_build) + [service]
+                    )
+        self._image_cache_compose_path = self._write_image_cache_compose(
+            cached_services, pull_never=set(cached_services)
+        )
 
     def _write_image_cache_compose(
         self, cached_services: dict[str, str], pull_never: set[str]
@@ -285,22 +319,7 @@ class CertifiedDockerEnvironment(DockerEnvironment):
             )
 
         if cached_services:
-            self._image_cache_compose_path = None
-            for service, tag in cached_services.items():
-                async with self._acquire_image_build_lock(tag):
-                    if force_build or not await self._image_exists(tag):
-                        if self._image_cache_compose_path is None:
-                            self._image_cache_compose_path = (
-                                self._write_image_cache_compose(
-                                    cached_services, pull_never=set()
-                                )
-                            )
-                        await self._run_docker_compose_command(
-                            self._build_command(force_build=force_build) + [service]
-                        )
-            self._image_cache_compose_path = self._write_image_cache_compose(
-                cached_services, pull_never=set(cached_services)
-            )
+            await self._ensure_cached_images(cached_services, force_build=force_build)
 
         image_to_check = (
             self.task_env_config.docker_image
@@ -315,9 +334,28 @@ class CertifiedDockerEnvironment(DockerEnvironment):
         except RuntimeError:
             pass
 
-        await self._run_docker_compose_command(
-            ["up", "--no-build", "--detach", "--wait"]
-        )
+        try:
+            await self._run_docker_compose_command(
+                ["up", "--no-build", "--detach", "--wait"]
+            )
+        except RuntimeError:
+            if not cached_services:
+                raise
+            missing = [
+                service
+                for service, tag in cached_services.items()
+                if not await self._image_exists(tag)
+            ]
+            if not missing:
+                raise
+            # Recover if a concurrent invocation reclaimed a cached tag between
+            # cache inspection and container creation.
+            await self._ensure_cached_images(cached_services, force_build=False)
+            if image_to_check:
+                await self._validate_image_os(image_to_check)
+            await self._run_docker_compose_command(
+                ["up", "--no-build", "--detach", "--wait"]
+            )
 
         if not self._is_windows_container:
             await self.exec(

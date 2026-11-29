@@ -179,17 +179,17 @@ func readTaskDockerImage(path string) (string, error) {
 type taskCertificationRetentionContextKey struct{}
 
 type taskCertificationRetentionPolicy struct {
-	reclaimAll  bool
-	retainTasks map[string]bool
+	reclaimAll    bool
+	selectedTasks map[string]bool
 }
 
 func withTaskCertificationRetention(ctx context.Context, reclaimAll bool, selectedTasks []string) context.Context {
 	policy := taskCertificationRetentionPolicy{reclaimAll: reclaimAll}
-	if !reclaimAll && len(selectedTasks) > 0 {
-		policy.retainTasks = make(map[string]bool, len(selectedTasks))
+	if len(selectedTasks) > 0 {
+		policy.selectedTasks = make(map[string]bool, len(selectedTasks))
 		for _, task := range selectedTasks {
 			if task != "" {
-				policy.retainTasks[task] = true
+				policy.selectedTasks[task] = true
 			}
 		}
 	}
@@ -210,9 +210,9 @@ func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, check
 	identities := make(map[string]string, len(tasks))
 	policy := taskCertificationRetention(ctx)
 	retainedBases := map[string]bool{}
-	if !policy.reclaimAll && len(policy.retainTasks) > 0 {
+	if !policy.reclaimAll && len(policy.selectedTasks) > 0 {
 		for _, task := range tasks {
-			if !policy.retainTasks[task.ID] {
+			if !policy.selectedTasks[task.ID] {
 				continue
 			}
 			if readiness, err := loadTaskReadiness(checkout, task.ID); err == nil && readiness.pinnedImage != "" {
@@ -229,9 +229,14 @@ func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, check
 		}
 		identity, fromCache, certifyErr := certifyTaskEnvironmentStatus(ctx, repoRoot, checkout, task.ID, checksums[task.ID])
 		var cleanupErr error
+		unselected := len(policy.selectedTasks) > 0 && !policy.selectedTasks[task.ID]
 		if policy.reclaimAll {
-			cleanupErr = removeTaskReadinessImages(ctx, readiness)
-		} else if len(policy.retainTasks) > 0 && !policy.retainTasks[task.ID] && (certifyErr != nil || !fromCache) {
+			// When a --task filter is active, do not reach outside scope to wipe
+			// previously cached images for an unselected task that hit its receipt.
+			if !unselected || certifyErr != nil || !fromCache {
+				cleanupErr = removeTaskReadinessImages(ctx, readiness)
+			}
+		} else if unselected && (certifyErr != nil || !fromCache) {
 			reclaimReadiness := readiness
 			if retainedBases[canonicalPinnedImageRef(reclaimReadiness.pinnedImage)] {
 				reclaimReadiness.pinnedImage = ""

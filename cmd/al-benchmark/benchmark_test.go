@@ -460,6 +460,24 @@ func TestBenchmarkRunImageRetentionAndReclaimFlag(t *testing.T) {
 	if err := root.Execute(); err != nil || !gotReclaim || !strings.Contains(out.String(), "--reclaim-task-images") {
 		t.Fatalf("forced reclaim: err=%v reclaim=%t out=%q", err, gotReclaim, out.String())
 	}
+	for _, badArgs := range [][]string{
+		{"run", "study.toml", "--recover-only", "--reclaim-task-images"},
+		{"run", "study.toml", "--task-concurrency", "2", "--reclaim-task-images"},
+	} {
+		root = newRootCmd()
+		root.SetArgs(badArgs)
+		if err := root.Execute(); err == nil {
+			t.Fatalf("args %v unexpectedly succeeded", badArgs)
+		}
+	}
+	out.Reset()
+	root = newRootCmd()
+	root.SetArgs([]string{"run", "study.toml", "--task-concurrency", "2"})
+	root.SetOut(out)
+	root.SetErr(out)
+	if err := root.Execute(); err != nil || gotReclaim || !strings.Contains(out.String(), "parallel paid execution") {
+		t.Fatalf("parallel paid retention: err=%v reclaim=%t out=%q", err, gotReclaim, out.String())
+	}
 }
 
 func TestBenchmarkRunRecoveryOnlyDoesNotAuthorizeExecution(t *testing.T) {
