@@ -176,24 +176,41 @@ func readTaskDockerImage(path string) (string, error) {
 	return taskDefinition.Environment.DockerImage, nil
 }
 
-type taskCertificationReclaimContextKey struct{}
+type taskCertificationRetentionContextKey struct{}
 
-func withTaskCertificationReclaim(ctx context.Context, reclaim bool) context.Context {
-	return context.WithValue(ctx, taskCertificationReclaimContextKey{}, reclaim)
+type taskCertificationRetentionPolicy struct {
+	reclaimAll  bool
+	retainTasks map[string]bool
 }
 
-func taskCertificationReclaim(ctx context.Context) bool {
-	if value, ok := ctx.Value(taskCertificationReclaimContextKey{}).(bool); ok {
-		return value
+func withTaskCertificationRetention(ctx context.Context, reclaimAll bool, selectedTasks []string) context.Context {
+	policy := taskCertificationRetentionPolicy{reclaimAll: reclaimAll}
+	if !reclaimAll && len(selectedTasks) > 0 {
+		policy.retainTasks = make(map[string]bool, len(selectedTasks))
+		for _, task := range selectedTasks {
+			if task != "" {
+				policy.retainTasks[task] = true
+			}
+		}
 	}
-	return true
+	return context.WithValue(ctx, taskCertificationRetentionContextKey{}, policy)
+}
+
+func shouldReclaimCertifiedTask(ctx context.Context, task string) bool {
+	policy, ok := ctx.Value(taskCertificationRetentionContextKey{}).(taskCertificationRetentionPolicy)
+	if !ok || policy.reclaimAll {
+		return true
+	}
+	if len(policy.retainTasks) == 0 {
+		return false
+	}
+	return !policy.retainTasks[task]
 }
 
 // certifyPlanTaskEnvironmentsWithCleanup retains durable receipts and removes
-// task images after each certification when reclamation is enabled.
+// task images after each certification when reclamation is enabled for that task.
 func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, checkout string, tasks []benchmarkPlanTask, checksums map[string]string) (map[string]string, error) {
 	identities := make(map[string]string, len(tasks))
-	reclaim := taskCertificationReclaim(ctx)
 	var failures []error
 	for _, task := range tasks {
 		readiness, loadErr := loadTaskReadiness(checkout, task.ID)
@@ -203,7 +220,7 @@ func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, check
 		}
 		identity, certifyErr := certifyTaskEnvironment(ctx, repoRoot, checkout, task.ID, checksums[task.ID])
 		var cleanupErr error
-		if reclaim {
+		if shouldReclaimCertifiedTask(ctx, task.ID) {
 			cleanupErr = removeTaskReadinessImages(ctx, readiness)
 		}
 		if err := errors.Join(certifyErr, cleanupErr); err != nil {

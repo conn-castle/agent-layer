@@ -522,9 +522,9 @@ func TestAutomaticTaskConcurrencyIsAlwaysSafe(t *testing.T) {
 		want int
 	}{
 		{12, 24<<30 + 700<<20, 1},
-		{12, 32 << 30, 2},
-		{12, 48 << 30, 3},
-		{16, 64 << 30, 4},
+		{12, 31<<30 + 200<<20, 2},
+		{12, 46<<30 + 800<<20, 3},
+		{16, 62<<30 + 500<<20, 4},
 		{32, 128 << 30, 4},
 	} {
 		if got := automaticDryRunConcurrency(tc.cpus, tc.ram, nil); got != tc.want {
@@ -603,6 +603,29 @@ func TestPreflightDefersReclaimToPaidExecutionWithoutLeaking(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, reclaimed)
 	require.NoError(t, exec.close(context.Background()))
+	require.Equal(t, []string{"img-first-task"}, reclaimed)
+
+	// If a later already-cached task errors (corrupt receipt), the deferred image is reclaimed immediately.
+	reclaimed = nil
+	evDir := t.TempDir()
+	secondReq := ExecutionRequest{EvidenceDir: evDir, Arm: "arm", Task: "second-task"}
+	_, secondReceipt, secondPath, err := completedRuntimePreflight(secondReq, "amd64")
+	require.NoError(t, err)
+	require.NoError(t, writeJSON(secondPath, secondReceipt))
+	preflightTreatmentRuntime = func(_ context.Context, req ExecutionRequest) error {
+		if req.Task == "first-task" {
+			// Corrupt second-task's receipt after first-task succeeds so the pre-scan saw it cached.
+			return os.WriteFile(secondPath, []byte("{corrupt"), 0o600)
+		}
+		return nil
+	}
+	twoTasks := []benchmarkPlanTask{{ID: "first-task"}, {ID: "second-task"}}
+	twoWork := [][]studyRuntimePreflight{
+		{{experiment: "arm", request: ExecutionRequest{EvidenceDir: evDir, Arm: "arm", Task: "first-task"}}},
+		{{experiment: "arm", request: secondReq}},
+	}
+	_, _, err = preflightStudyRuntimesWithRetention(context.Background(), StudyOptions{}, twoTasks, twoWork, 1, true, "checkout", "first-task")
+	require.Error(t, err)
 	require.Equal(t, []string{"img-first-task"}, reclaimed)
 }
 

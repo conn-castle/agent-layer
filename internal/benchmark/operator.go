@@ -22,6 +22,7 @@ import (
 const (
 	estimatedTaskImageBytes         int64 = 4 << 30
 	dryRunMemoryBytesPerWorker      int64 = 16 << 30
+	dryRunMemorySlackBytes          int64 = 2 << 30
 	taskImageRetentionHeadroomBytes int64 = 80 << 30
 )
 
@@ -63,7 +64,14 @@ func automaticDryRunConcurrency(numCPU int, totalMemoryBytes int64, memErr error
 		return 1
 	}
 	cpuWorkers := max(1, numCPU/4)
-	ramWorkers := max(1, int(totalMemoryBytes/dryRunMemoryBytesPerWorker))
+	// Add 2 GiB slack so Linux hosts whose /proc/meminfo MemTotal excludes
+	// kernel/firmware reservations (e.g. ~31.2 GiB on 32 GiB RAM, ~62.5 GiB on
+	// 64 GiB RAM) land in the intended 16 GiB-per-worker bucket.
+	effectiveBytes := totalMemoryBytes
+	if effectiveBytes <= math.MaxInt64-dryRunMemorySlackBytes {
+		effectiveBytes += dryRunMemorySlackBytes
+	}
+	ramWorkers := max(1, int(effectiveBytes/dryRunMemoryBytesPerWorker))
 	return min(cpuWorkers, ramWorkers, 4)
 }
 

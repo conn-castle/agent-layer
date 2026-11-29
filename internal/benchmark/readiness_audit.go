@@ -271,14 +271,20 @@ func sanitizeCachedImageTaskSlug(task string) string {
 	return slug
 }
 
+func cachedTaskImageTagPrefix(repo, task string) string {
+	return repo + ":" + sanitizeCachedImageTaskSlug(task) + "-"
+}
+
+// listCachedTaskImages finds task-scoped al-benchmark-main and
+// al-benchmark-verifier tags for one task. The shared al-benchmark-egress-proxy
+// image is intentionally excluded so concurrent runs can reuse it safely.
 func listCachedTaskImages(ctx context.Context, task string) ([]string, error) {
 	if task == "" {
 		return nil, nil
 	}
-	slug := sanitizeCachedImageTaskSlug(task)
 	var refs []string
 	for _, repo := range []string{cachedMainImageRepository, cachedVerifierImageRepository} {
-		prefix := repo + ":" + slug + "-"
+		prefix := cachedTaskImageTagPrefix(repo, task)
 		output, err := runTaskReadinessCommand(
 			ctx, dockerImageResource, "ls",
 			"--filter", "reference="+prefix+"*",

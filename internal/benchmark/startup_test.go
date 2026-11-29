@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -90,6 +91,7 @@ hidden-test-command
 		pierEnvironmentImportPath,
 		taskEnvironmentClass,
 		pierEnvironmentKwarg,
+		"task_id=" + task,
 		"readiness_script=" + filepath.Join(stage, "task-readiness.sh"),
 		"pinned_image=public.ecr.aws/d3j8x8q7/swe-bench-202605:kh71gkadwafw4ry4r6g37era0182qpms-v1.1@sha256:8fc7209012a27d12aeaa96f4bd30579442c2817c64bca45bf10e634950892486",
 		"verifier_source_root=" + filepath.Join(checkout, "tasks", task, "tests"),
@@ -254,5 +256,96 @@ unterminated
 	}
 	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
 		t.Fatalf("startup validation executed task commands: %v", statErr)
+	}
+}
+
+func TestCertifiedDockerEnvironmentCachingAndStopContract(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 unavailable")
+	}
+	stage := t.TempDir()
+	adapterPath := filepath.Join(stage, "pier_task_environment.py")
+	if err := os.WriteFile(adapterPath, pierTaskEnvironment, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	task := "expr-try-catch-errors"
+	wantPrefix := cachedTaskImageTagPrefix(cachedMainImageRepository, task)
+	script := `
+import asyncio, importlib.util, json, os, sys, tempfile, types
+from pathlib import Path
+
+agent_setup = types.ModuleType("pier.environments.agent_setup")
+agent_setup.EGRESS_PROXY_SERVICE = "pier-egress-proxy"
+docker_mod = types.ModuleType("pier.environments.docker.docker")
+class FakeDockerEnv:
+    def __init__(self, *, environment_dir, environment_name, session_id, trial_paths, task_env_config, **kw):
+        self.environment_dir, self.environment_name, self.session_id = Path(environment_dir), environment_name, session_id
+        self.trial_paths, self.task_env_config = trial_paths, task_env_config
+        self._uses_compose = self._is_windows_container = self._use_prebuilt = self._keep_containers = False
+        self._agent_build_context_dir = self._egress_proxy_compose_path = self._mounts_json = None
+        self.agent_install_spec = object()
+        self._env_vars = types.SimpleNamespace(main_image_name="")
+        self._env_paths = types.SimpleNamespace(agent_dir="/logs/agent", verifier_dir="/logs/verifier")
+        self.logger = types.SimpleNamespace(info=lambda *a: None, warning=lambda *a: None)
+        self.cmds = []
+    @property
+    def _docker_compose_paths(self): return []
+    def _prepare_agent_build_context(self): pass
+    def _prepare_egress_proxy_compose(self): pass
+    def _write_resources_compose_file(self): return None
+    def _validate_daemon_mode(self): pass
+    def _build_command(self, *, force_build): return ["build", "--no-cache"] if force_build else ["build"]
+    async def _validate_image_os(self, image): self.checked_image = image
+    async def _run_docker_compose_command(self, cmd, **kw): self.cmds.append(list(cmd))
+    async def prepare_logs_for_host(self): pass
+    def _cleanup_resources_compose_file(self): pass
+    async def upload_file(self, src, dst): pass
+    async def exec(self, cmd, **kw): return types.SimpleNamespace(return_code=0, stdout="", stderr="")
+docker_mod.DockerEnvironment = FakeDockerEnv
+for name, mod in [("pier", types.ModuleType("pier")), ("pier.environments", types.ModuleType("pier.environments")),
+                  ("pier.environments.docker", types.ModuleType("pier.environments.docker")),
+                  ("pier.environments.agent_setup", agent_setup), ("pier.environments.docker.docker", docker_mod)]:
+    sys.modules[name] = mod
+
+spec = importlib.util.spec_from_file_location("pier_task_environment", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+
+async def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        readiness = root / "r.sh"; readiness.write_text("#!/bin/bash\ntrue\n")
+        env_dir = root / "env"; env_dir.mkdir(); (env_dir / "Dockerfile").write_text("FROM scratch\n")
+        vsrc = root / "vsrc"; vsrc.mkdir(); vctx = root / "vctx"; vctx.mkdir()
+        tdir = root / "trial"; tdir.mkdir()
+        env = mod.CertifiedDockerEnvironment(
+            environment_dir=env_dir, environment_name="datacurve/" + sys.argv[2], session_id="s1",
+            trial_paths=types.SimpleNamespace(trial_dir=tdir), task_env_config=types.SimpleNamespace(docker_image="base"),
+            task_id=sys.argv[2], readiness_script=str(readiness), pinned_image="base@sha256:" + "a"*64,
+            verifier_source_root=str(vsrc), verifier_context=str(vctx),
+        )
+        async def exists(tag): return True
+        env._image_exists = exists
+        await env.start(force_build=False)
+        assert env._env_vars.main_image_name.startswith(sys.argv[3]), env._env_vars.main_image_name
+        assert env.checked_image == env._env_vars.main_image_name
+        assert env.cmds == [["down", "--remove-orphans"], ["up", "--no-build", "--detach", "--wait"]], env.cmds
+        override = json.loads((tdir / "docker-compose-image-cache.json").read_text())
+        assert override["services"]["main"]["pull_policy"] == "never", override
+        env.cmds.clear()
+        await env.stop(delete=True)
+        assert env.cmds == [["down", "--volumes", "--remove-orphans"]], env.cmds
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(env_dir / "pipe")
+            try:
+                mod._hash_build_context(env_dir)
+                raise AssertionError("FIFO should have been rejected")
+            except RuntimeError as exc:
+                assert "Unsupported special file" in str(exc)
+
+asyncio.run(main())
+`
+	cmd := exec.CommandContext(t.Context(), "python3", "-c", script, adapterPath, task, wantPrefix) // #nosec G204 -- fixed local Python contract test.
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("CertifiedDockerEnvironment contract failed: %v\n%s", err, output)
 	}
 }

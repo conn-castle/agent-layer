@@ -667,7 +667,7 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 		}
 	}
 	emitStudyProgress(options, StudyProgress{Phase: "tasks", Message: "Preparing and certifying task environments"})
-	checksums, environments, err := prepareBenchmarkTaskSet(withTaskCertificationReclaim(ctx, options.ReclaimTaskImages), options.RepoRoot, tasks)
+	checksums, environments, err := prepareBenchmarkTaskSet(withTaskCertificationRetention(ctx, options.ReclaimTaskImages, options.Tasks), options.RepoRoot, tasks)
 	if err != nil {
 		return matrixPreparation{}, err
 	}
@@ -851,6 +851,16 @@ func preflightStudyRuntimesWithRetention(ctx context.Context, options StudyOptio
 				continue
 			}
 			if err := runner.runTask(ctx, tasks[taskIndex].ID, taskWork, nil, nil); err != nil {
+				if runner.retainedReadiness != nil {
+					cleanupCtx, cancelCleanup := detachedBenchmarkCleanupContext(ctx)
+					cleanupErr := reclaimStudyTaskImages(cleanupCtx, *runner.retainedReadiness)
+					cancelCleanup()
+					if cleanupErr != nil {
+						err = errors.Join(err, fmt.Errorf("reclaim retained preflight task image for %s: %w", runner.retainedTask, cleanupErr))
+					}
+					runner.retainedTask = ""
+					runner.retainedReadiness = nil
+				}
 				return "", nil, err
 			}
 		}

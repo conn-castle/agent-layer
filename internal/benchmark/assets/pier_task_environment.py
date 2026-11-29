@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shlex
+import stat
+import tempfile
+from collections.abc import AsyncIterator
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
 
 from pier.environments.agent_setup import EGRESS_PROXY_SERVICE
 from pier.environments.docker.docker import DockerEnvironment
@@ -18,6 +27,10 @@ REMOTE_READINESS_SCRIPT = "/tmp/agent-layer-task-readiness.sh"
 REMOTE_AGENT_READINESS_SCRIPT = "/tmp/agent-layer-task-agent-readiness.sh"
 REMOTE_STARTUP_SCRIPT = "/tmp/agent-layer-task-startup.sh"
 
+# Task-scoped cached builds (al-benchmark-main, al-benchmark-verifier) are
+# keyed by canonical task_id so Go task reclamation can remove them cleanly.
+# al-benchmark-egress-proxy is intentionally shared across tasks and concurrent
+# processes and is never removed by per-task reclamation.
 CACHED_MAIN_IMAGE_REPO = "al-benchmark-main"
 CACHED_VERIFIER_IMAGE_REPO = "al-benchmark-verifier"
 CACHED_PROXY_IMAGE_REPO = "al-benchmark-egress-proxy"
@@ -32,24 +45,47 @@ def _sanitize_tag_slug(name: str) -> str:
     return slug or "task"
 
 
+def _cached_image_lock_path(tag: str) -> Path:
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    digest = hashlib.sha256(tag.encode("utf-8")).hexdigest()[:32]
+    return Path(tempfile.gettempdir()) / f"al-benchmark-image-build-{uid}-{digest}.lock"
+
+
+def _open_and_lock(path: Path) -> int:
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def _hash_tree(root: Path, current: Path, digest: hashlib._Hash) -> None:
     for name in sorted(os.listdir(current)):
         path = current / name
         rel = path.relative_to(root).as_posix().encode("utf-8")
-        if path.is_symlink():
+        st = os.lstat(path)
+        kind = stat.S_IFMT(st.st_mode)
+        if kind == stat.S_IFLNK:
             target = os.readlink(path).encode("utf-8")
             digest.update(b"L\0" + rel + b"\0" + target + b"\0")
-        elif path.is_dir():
+        elif kind == stat.S_IFDIR:
             digest.update(b"D\0" + rel + b"\0")
             _hash_tree(root, path, digest)
-        else:
-            st = path.stat()
-            mode = b"x" if (st.st_mode & 0o111) else b"-"
-            digest.update(b"F\0" + rel + b"\0" + mode + b"\0" + f"{st.st_size}\0".encode("ascii"))
+        elif kind == stat.S_IFREG:
+            perm = f"{stat.S_IMODE(st.st_mode):04o}".encode("ascii")
+            digest.update(
+                b"F\0" + rel + b"\0" + perm + b"\0" + f"{st.st_size}\0".encode("ascii")
+            )
             with path.open("rb") as handle:
                 while chunk := handle.read(65536):
                     digest.update(chunk)
             digest.update(b"\0")
+        else:
+            raise RuntimeError(
+                f"Unsupported special file in Docker build context: {path}"
+            )
 
 
 def _hash_build_context(context_dir: Path, *extra_tokens: str) -> str:
@@ -73,6 +109,7 @@ class CertifiedDockerEnvironment(DockerEnvironment):
         *args: object,
         readiness_script: str,
         pinned_image: str,
+        task_id: str | None = None,
         agent_context: str | None = None,
         agent_readiness_script: str | None = None,
         startup_script: str | None = None,
@@ -81,6 +118,7 @@ class CertifiedDockerEnvironment(DockerEnvironment):
         **kwargs: object,
     ) -> None:
         """Pin the task image and record its task-owned environment programs."""
+        self._task_id = task_id
         self._readiness_script = Path(readiness_script)
         if not self._readiness_script.is_file():
             raise RuntimeError("Task readiness program is missing")
@@ -129,13 +167,29 @@ class CertifiedDockerEnvironment(DockerEnvironment):
             if self._is_agent_environment
             else CACHED_VERIFIER_IMAGE_REPO
         )
-        slug = _sanitize_tag_slug(self.environment_name)
+        slug = _sanitize_tag_slug(self._task_id or self.environment_name)
         digest = _hash_build_context(
             context_dir,
             "windows" if self._is_windows_container else "linux",
             "agent" if self._is_agent_environment else "verifier",
         )
         return f"{repo}:{slug}-{digest[:24]}"
+
+    @classmethod
+    @contextlib.asynccontextmanager
+    async def _acquire_image_build_lock(cls, tag: str) -> AsyncIterator[None]:
+        async with cls._cached_image_locks.setdefault(tag, asyncio.Lock()):
+            if fcntl is None:
+                yield
+                return
+            fd = await asyncio.to_thread(_open_and_lock, _cached_image_lock_path(tag))
+            try:
+                yield
+            finally:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
 
     @staticmethod
     def _cached_proxy_image_tag(proxy_dir: Path) -> str:
@@ -203,8 +257,7 @@ class CertifiedDockerEnvironment(DockerEnvironment):
         if cached_services:
             self._image_cache_compose_path = None
             for service, tag in cached_services.items():
-                lock = self._cached_image_locks.setdefault(tag, asyncio.Lock())
-                async with lock:
+                async with self._acquire_image_build_lock(tag):
                     if force_build or not await self._image_exists(tag):
                         if self._image_cache_compose_path is None:
                             self._image_cache_compose_path = (

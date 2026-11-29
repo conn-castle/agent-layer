@@ -195,11 +195,17 @@ func TestPlanTaskCertificationReturnsOnlyCompleteEnvironmentSet(t *testing.T) {
 	if len(identities) != 2 || identities["first-task"] == "" || identities["second-task"] == "" || runs != 2 || imageRemovals != 2 {
 		t.Fatalf("identities=%#v readiness runs=%d image removals=%d", identities, runs, imageRemovals)
 	}
-	if _, err := certifyPlanTaskEnvironmentsWithCleanup(withTaskCertificationReclaim(context.Background(), false), repoRoot, checkout, tasks, checksums); err != nil {
+	if _, err := certifyPlanTaskEnvironmentsWithCleanup(withTaskCertificationRetention(context.Background(), false, nil), repoRoot, checkout, tasks, checksums); err != nil {
 		t.Fatal(err)
 	}
 	if imageRemovals != 2 {
 		t.Fatalf("retained certification still removed images: imageRemovals=%d", imageRemovals)
+	}
+	if _, err := certifyPlanTaskEnvironmentsWithCleanup(withTaskCertificationRetention(context.Background(), false, []string{"first-task"}), repoRoot, checkout, tasks, checksums); err != nil {
+		t.Fatal(err)
+	}
+	if imageRemovals != 3 {
+		t.Fatalf("filtered retention must reclaim unselected task only: imageRemovals=%d, want 3", imageRemovals)
 	}
 
 	readinessContracts = fstest.MapFS{}
