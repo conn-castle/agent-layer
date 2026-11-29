@@ -45,20 +45,40 @@ def _sanitize_tag_slug(name: str) -> str:
     return slug or "task"
 
 
+def _cached_image_lock_dir() -> Path:
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg_runtime:
+        base = Path(xdg_runtime)
+        try:
+            st = os.lstat(base)
+            if (
+                stat.S_ISDIR(st.st_mode)
+                and (uid is None or st.st_uid == uid)
+                and os.access(base, os.W_OK | os.X_OK)
+            ):
+                lock_dir = base / "al-benchmark-locks"
+            else:
+                lock_dir = None
+        except OSError:
+            lock_dir = None
+    else:
+        lock_dir = None
+    if lock_dir is None:
+        suffix = f"-{uid}" if uid is not None else ""
+        lock_dir = Path(tempfile.gettempdir()) / f"al-benchmark-locks{suffix}"
+    os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+    st = os.lstat(lock_dir)
+    if not stat.S_ISDIR(st.st_mode) or (uid is not None and st.st_uid != uid):
+        raise RuntimeError(f"Unsafe image build lock directory: {lock_dir}")
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        os.chmod(lock_dir, 0o700)
+    return lock_dir
+
+
 def _cached_image_lock_path(tag: str) -> Path:
-    uid = os.getuid() if hasattr(os, "getuid") else 0
     digest = hashlib.sha256(tag.encode("utf-8")).hexdigest()[:32]
-    return Path(tempfile.gettempdir()) / f"al-benchmark-image-build-{uid}-{digest}.lock"
-
-
-def _open_and_lock(path: Path) -> int:
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
+    return _cached_image_lock_dir() / f"{digest}.lock"
 
 
 def _hash_tree(root: Path, current: Path, digest: hashlib._Hash) -> None:
@@ -182,12 +202,22 @@ class CertifiedDockerEnvironment(DockerEnvironment):
             if fcntl is None:
                 yield
                 return
-            fd = await asyncio.to_thread(_open_and_lock, _cached_image_lock_path(tag))
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(_cached_image_lock_path(tag), flags, 0o600)
+            locked = False
             try:
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                        break
+                    except BlockingIOError:
+                        await asyncio.sleep(0.2)
                 yield
             finally:
                 try:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    if locked:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
                 finally:
                     os.close(fd)
 

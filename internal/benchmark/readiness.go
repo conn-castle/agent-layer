@@ -196,21 +196,30 @@ func withTaskCertificationRetention(ctx context.Context, reclaimAll bool, select
 	return context.WithValue(ctx, taskCertificationRetentionContextKey{}, policy)
 }
 
-func shouldReclaimCertifiedTask(ctx context.Context, task string) bool {
+func taskCertificationRetention(ctx context.Context) taskCertificationRetentionPolicy {
 	policy, ok := ctx.Value(taskCertificationRetentionContextKey{}).(taskCertificationRetentionPolicy)
-	if !ok || policy.reclaimAll {
-		return true
+	if !ok {
+		return taskCertificationRetentionPolicy{reclaimAll: true}
 	}
-	if len(policy.retainTasks) == 0 {
-		return false
-	}
-	return !policy.retainTasks[task]
+	return policy
 }
 
 // certifyPlanTaskEnvironmentsWithCleanup retains durable receipts and removes
 // task images after each certification when reclamation is enabled for that task.
 func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, checkout string, tasks []benchmarkPlanTask, checksums map[string]string) (map[string]string, error) {
 	identities := make(map[string]string, len(tasks))
+	policy := taskCertificationRetention(ctx)
+	retainedBases := map[string]bool{}
+	if !policy.reclaimAll && len(policy.retainTasks) > 0 {
+		for _, task := range tasks {
+			if !policy.retainTasks[task.ID] {
+				continue
+			}
+			if readiness, err := loadTaskReadiness(checkout, task.ID); err == nil && readiness.pinnedImage != "" {
+				retainedBases[canonicalPinnedImageRef(readiness.pinnedImage)] = true
+			}
+		}
+	}
 	var failures []error
 	for _, task := range tasks {
 		readiness, loadErr := loadTaskReadiness(checkout, task.ID)
@@ -218,10 +227,16 @@ func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, check
 			failures = append(failures, fmt.Errorf("%s: %w", task.ID, loadErr))
 			continue
 		}
-		identity, certifyErr := certifyTaskEnvironment(ctx, repoRoot, checkout, task.ID, checksums[task.ID])
+		identity, fromCache, certifyErr := certifyTaskEnvironmentStatus(ctx, repoRoot, checkout, task.ID, checksums[task.ID])
 		var cleanupErr error
-		if shouldReclaimCertifiedTask(ctx, task.ID) {
+		if policy.reclaimAll {
 			cleanupErr = removeTaskReadinessImages(ctx, readiness)
+		} else if len(policy.retainTasks) > 0 && !policy.retainTasks[task.ID] && (certifyErr != nil || !fromCache) {
+			reclaimReadiness := readiness
+			if retainedBases[canonicalPinnedImageRef(reclaimReadiness.pinnedImage)] {
+				reclaimReadiness.pinnedImage = ""
+			}
+			cleanupErr = removeTaskReadinessImages(ctx, reclaimReadiness)
 		}
 		if err := errors.Join(certifyErr, cleanupErr); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", task.ID, err))
@@ -236,20 +251,25 @@ func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, check
 }
 
 func certifyTaskEnvironment(ctx context.Context, repoRoot, checkout, task, taskChecksum string) (string, error) {
+	identity, _, err := certifyTaskEnvironmentStatus(ctx, repoRoot, checkout, task, taskChecksum)
+	return identity, err
+}
+
+func certifyTaskEnvironmentStatus(ctx context.Context, repoRoot, checkout, task, taskChecksum string) (string, bool, error) {
 	if len(taskChecksum) != 64 {
-		return "", fmt.Errorf("benchmark task %s has no valid task checksum for environment certification", task)
+		return "", false, fmt.Errorf("benchmark task %s has no valid task checksum for environment certification", task)
 	}
 	readiness, err := loadTaskReadiness(checkout, task)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	agentImage, err := ensureTaskAgentImage(ctx, repoRoot, task, readiness)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	receipt, identity, err := taskEnvironmentCertificationIdentity(readiness, task, taskChecksum)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	receiptPath := filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "environment-certifications", identity+".json")
 	if data, readErr := os.ReadFile(receiptPath); readErr == nil { // #nosec G304 -- content-addressed private benchmark state.
@@ -259,25 +279,25 @@ func certifyTaskEnvironment(ctx context.Context, repoRoot, checkout, task, taskC
 		// receipt can only bypass the runtime check for the immutable pinned
 		// image used directly by contracts without an overlay.
 		if len(readiness.overlay) == 0 && json.Unmarshal(data, &existing) == nil && existing == receipt {
-			return identity, nil
+			return identity, true, nil
 		}
 	} else if !errors.Is(readErr, os.ErrNotExist) {
-		return "", fmt.Errorf("read benchmark task %s environment certification: %w", task, readErr)
+		return "", false, fmt.Errorf("read benchmark task %s environment certification: %w", task, readErr)
 	}
 	stageRoot := filepath.Join(repoRoot, projectpaths.Cache)
 	if err := os.MkdirAll(stageRoot, 0o700); err != nil {
-		return "", fmt.Errorf("create task readiness staging root: %w", err)
+		return "", false, fmt.Errorf("create task readiness staging root: %w", err)
 	}
 	stage, err := os.MkdirTemp(stageRoot, "task-readiness-")
 	if err != nil {
-		return "", fmt.Errorf("create task readiness staging directory: %w", err)
+		return "", false, fmt.Errorf("create task readiness staging directory: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
 	checkPath := filepath.Join(stage, "check.sh")
 	certificationCheck := append(append([]byte(nil), readiness.check...), '\n')
 	certificationCheck = append(certificationCheck, readiness.agentCheck...)
 	if err := os.WriteFile(checkPath, certificationCheck, 0o600); err != nil {
-		return "", fmt.Errorf("materialize benchmark task %s readiness program: %w", task, err)
+		return "", false, fmt.Errorf("materialize benchmark task %s readiness program: %w", task, err)
 	}
 	output, runErr := runTaskReadinessCommand(ctx,
 		commandRun, "--rm", "--network", "none",
@@ -285,12 +305,12 @@ func certifyTaskEnvironment(ctx context.Context, repoRoot, checkout, task, taskC
 		"--entrypoint", "/bin/bash", agentImage, "/opt/agent-layer/readiness.sh",
 	)
 	if runErr != nil {
-		return "", fmt.Errorf("benchmark task %s environment readiness failed before provider execution: %w: %s", task, runErr, strings.TrimSpace(string(output)))
+		return "", false, fmt.Errorf("benchmark task %s environment readiness failed before provider execution: %w: %s", task, runErr, strings.TrimSpace(string(output)))
 	}
 	if err := writeJSON(receiptPath, receipt); err != nil {
-		return "", fmt.Errorf("record benchmark task %s environment certification: %w", task, err)
+		return "", false, fmt.Errorf("record benchmark task %s environment certification: %w", task, err)
 	}
-	return identity, nil
+	return identity, false, nil
 }
 
 func ensureTaskAgentImage(ctx context.Context, repoRoot, task string, readiness loadedTaskReadiness) (string, error) {

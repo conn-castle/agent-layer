@@ -313,6 +313,8 @@ mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 async def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        xdg = root / "xdg"; xdg.mkdir(mode=0o700)
+        os.environ["XDG_RUNTIME_DIR"] = str(xdg)
         readiness = root / "r.sh"; readiness.write_text("#!/bin/bash\ntrue\n")
         env_dir = root / "env"; env_dir.mkdir(); (env_dir / "Dockerfile").write_text("FROM scratch\n")
         vsrc = root / "vsrc"; vsrc.mkdir(); vctx = root / "vctx"; vctx.mkdir()
@@ -334,6 +336,22 @@ async def main():
         env.cmds.clear()
         await env.stop(delete=True)
         assert env.cmds == [["down", "--volumes", "--remove-orphans"]], env.cmds
+        if mod.fcntl is not None:
+            lock_tag = "al-benchmark-egress-proxy:canceltest"
+            lock_path = mod._cached_image_lock_path(lock_tag)
+            assert (os.lstat(lock_path.parent).st_mode & 0o777) == 0o700
+            holder = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            mod.fcntl.flock(holder, mod.fcntl.LOCK_EX | mod.fcntl.LOCK_NB)
+            async def acquire():
+                async with env._acquire_image_build_lock(lock_tag):
+                    return True
+            try:
+                await asyncio.wait_for(acquire(), timeout=0.05)
+                raise AssertionError("lock wait should have timed out")
+            except asyncio.TimeoutError:
+                pass
+            mod.fcntl.flock(holder, mod.fcntl.LOCK_UN); os.close(holder)
+            assert await asyncio.wait_for(acquire(), timeout=1.0) is True
         if hasattr(os, "mkfifo"):
             os.mkfifo(env_dir / "pipe")
             try:

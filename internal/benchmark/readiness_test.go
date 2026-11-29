@@ -201,11 +201,36 @@ func TestPlanTaskCertificationReturnsOnlyCompleteEnvironmentSet(t *testing.T) {
 	if imageRemovals != 2 {
 		t.Fatalf("retained certification still removed images: imageRemovals=%d", imageRemovals)
 	}
+	// Already-certified unselected task is NOT wiped in filtered retain mode.
 	if _, err := certifyPlanTaskEnvironmentsWithCleanup(withTaskCertificationRetention(context.Background(), false, []string{"first-task"}), repoRoot, checkout, tasks, checksums); err != nil {
 		t.Fatal(err)
 	}
+	if imageRemovals != 2 {
+		t.Fatalf("cached unselected task was wiped in filtered retain mode: imageRemovals=%d", imageRemovals)
+	}
+	// Uncertified unselected task IS reclaimed in filtered retain mode (distinct base).
+	if _, err := certifyPlanTaskEnvironmentsWithCleanup(withTaskCertificationRetention(context.Background(), false, []string{"first-task"}), t.TempDir(), checkout, tasks, checksums); err != nil {
+		t.Fatal(err)
+	}
 	if imageRemovals != 3 {
-		t.Fatalf("filtered retention must reclaim unselected task only: imageRemovals=%d, want 3", imageRemovals)
+		t.Fatalf("uncertified unselected task must be reclaimed: imageRemovals=%d, want 3", imageRemovals)
+	}
+	// Uncertified unselected task sharing a base image with the selected task preserves the shared base.
+	sharedCheckout := t.TempDir()
+	sharedImage := auditTaskImage("first-task")
+	writeReadinessTaskFixture(t, sharedCheckout, "first-task", sharedImage, "#!/bin/bash\ntrue\n")
+	writeReadinessTaskFixture(t, sharedCheckout, "second-task", sharedImage, "#!/bin/bash\ntrue\n")
+	sharedFS := auditContractsFixture("first-task").(fstest.MapFS)
+	sharedFS["readiness/"+DeepSWECommit+"/second-task/contract.json"] = &fstest.MapFile{
+		Data: []byte(`{"schema":"deepswe-task-readiness-v1","task":"second-task","image":"` + sharedImage + `","image_digest":"` + testReadinessDigest + `","check":"check.sh"}`),
+	}
+	sharedFS["readiness/"+DeepSWECommit+"/second-task/check.sh"] = &fstest.MapFile{Data: []byte("#!/bin/bash\ntrue\n")}
+	readinessContracts = sharedFS
+	if _, err := certifyPlanTaskEnvironmentsWithCleanup(withTaskCertificationRetention(context.Background(), false, []string{"first-task"}), t.TempDir(), sharedCheckout, tasks, checksums); err != nil {
+		t.Fatal(err)
+	}
+	if imageRemovals != 3 {
+		t.Fatalf("shared base image with selected task was removed: imageRemovals=%d, want 3", imageRemovals)
 	}
 
 	readinessContracts = fstest.MapFS{}
