@@ -1308,15 +1308,11 @@ func priceUsageBands(provider, label string, entry pricingModel, ordinaryInput, 
 	}
 	result := costRange{minimum: math.Inf(1), maximum: math.Inf(-1)}
 	for _, band := range bands {
-		rates := entry.Rates[band]
-		inputRate, inputOK := rates["uncached_input_tokens"]
-		cacheRate, cacheOK := rates["cache_read_input_tokens"]
-		creationRate, creationOK := rates["cache_creation_input_tokens"]
-		outputRate, outputOK := rates["output_tokens"]
-		if !inputOK || !cacheOK || !creationOK || !outputOK {
+		rates, ok := extractPricingBandRates(entry.Rates[band])
+		if !ok {
 			return costRange{}, fmt.Errorf("%s usage %s has incomplete %s pricing", provider, label, band)
 		}
-		value := (float64(ordinaryInput)*inputRate + float64(cached)*cacheRate + float64(creation)*creationRate + float64(output)*outputRate) / float64(unit)
+		value := (float64(ordinaryInput)*rates.uncachedInput + float64(cached)*rates.cacheRead + float64(creation)*rates.cacheCreation + float64(output)*rates.output) / float64(unit)
 		result.minimum = math.Min(result.minimum, value)
 		result.maximum = math.Max(result.maximum, value)
 	}
@@ -1372,11 +1368,100 @@ type pricingModel struct {
 	Rates                      map[string]map[string]float64 `yaml:"rates"`
 }
 
+type pricingBandRates struct {
+	uncachedInput float64
+	cacheCreation float64
+	cacheRead     float64
+	output        float64
+}
+
+func extractPricingBandRates(rates map[string]float64) (pricingBandRates, bool) {
+	uncached, uncachedOK := rates["uncached_input_tokens"]
+	creation, creationOK := rates["cache_creation_input_tokens"]
+	cacheRead, cacheReadOK := rates["cache_read_input_tokens"]
+	output, outputOK := rates["output_tokens"]
+	if !uncachedOK || !creationOK || !cacheReadOK || !outputOK {
+		return pricingBandRates{}, false
+	}
+	for _, value := range []float64{uncached, creation, cacheRead, output} {
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+			return pricingBandRates{}, false
+		}
+	}
+	return pricingBandRates{
+		uncachedInput: uncached,
+		cacheCreation: creation,
+		cacheRead:     cacheRead,
+		output:        output,
+	}, true
+}
+
+func validatePricingEntryRates(provider, model string, entry pricingModel) error {
+	if entry.LongContextThresholdTokens < 0 {
+		return fmt.Errorf("benchmark pricing %s/%s has negative long_context_threshold_tokens", provider, model)
+	}
+	requiredBands := []string{shortContextBand}
+	if entry.LongContextThresholdTokens > 0 {
+		requiredBands = append(requiredBands, longContextBand)
+	}
+	for _, band := range requiredBands {
+		if _, ok := extractPricingBandRates(entry.Rates[band]); !ok {
+			return fmt.Errorf("benchmark pricing %s/%s has incomplete %s rates", provider, model, band)
+		}
+	}
+	return nil
+}
+
+func pricingRequired(provider string) bool {
+	switch provider {
+	case adapterCodex, adapterGrok, adapterAntigravity:
+		return true
+	default:
+		return false
+	}
+}
+
+func pricingModelKey(provider, model string) string {
+	if provider == adapterCodex {
+		return strings.TrimPrefix(model, "openai/")
+	}
+	return model
+}
+
+func validatePricingModel(pricing benchmarkPricing, provider, model string) error {
+	if !pricingRequired(provider) {
+		return nil
+	}
+	key := pricingModelKey(provider, model)
+	entry, ok := pricing.Providers[provider][key]
+	if !ok {
+		return fmt.Errorf("missing pricing for %s model %q in internal/benchmark/assets/pricing.yaml", provider, key)
+	}
+	return validatePricingEntryRates(provider, key, entry)
+}
+
+func validateStudyPricing(prepared preparedStudy) error {
+	pricing, err := loadBenchmarkPricing()
+	if err != nil {
+		return err
+	}
+	for _, experiment := range prepared.experiments {
+		if err := validatePricingModel(pricing, experiment.model.Adapter, experiment.model.RuntimeIdentifier); err != nil {
+			return fmt.Errorf("benchmark experiment %q: %w", experiment.Name, err)
+		}
+	}
+	return nil
+}
+
 func loadBenchmarkPricing() (benchmarkPricing, error) {
 	data, err := treatmentAssets.ReadFile("assets/pricing.yaml")
 	if err != nil {
 		return benchmarkPricing{}, fmt.Errorf("read embedded benchmark pricing: %w", err)
 	}
+	return parseBenchmarkPricing(data)
+}
+
+func parseBenchmarkPricing(data []byte) (benchmarkPricing, error) {
 	var pricing benchmarkPricing
 	if err := yaml.Unmarshal(data, &pricing); err != nil {
 		return benchmarkPricing{}, fmt.Errorf("decode embedded benchmark pricing: %w", err)
@@ -1389,6 +1474,9 @@ func loadBenchmarkPricing() (benchmarkPricing, error) {
 		for model, entry := range models {
 			if entry.EffectiveFrom == "" || entry.SourceURL == "" || entry.ReasoningOutput != "included_in_output" {
 				return benchmarkPricing{}, fmt.Errorf("embedded benchmark pricing %s/%s is missing source or reasoning provenance", provider, model)
+			}
+			if err := validatePricingEntryRates(provider, model, entry); err != nil {
+				return benchmarkPricing{}, err
 			}
 		}
 	}
@@ -1634,36 +1722,33 @@ func priceCodexRequest(label, model string, usage codexTokenUsage, pricing bench
 		usage.CachedInputTokens < 0 || usage.OutputTokens < 0 {
 		return costRange{}, nil, fmt.Errorf("codex usage %s has invalid token usage", label)
 	}
-	entry, ok := pricing.Providers[adapterCodex][model]
+	key := pricingModelKey(adapterCodex, model)
+	entry, ok := pricing.Providers[adapterCodex][key]
 	if !ok {
-		return costRange{}, nil, fmt.Errorf("codex usage %s has no pricing for model %q", label, model)
+		return costRange{}, nil, fmt.Errorf("codex usage %s has no pricing for model %q", label, key)
 	}
-	band := "short_context"
+	band := shortContextBand
 	if entry.LongContextThresholdTokens > 0 && usage.InputTokens > entry.LongContextThresholdTokens {
-		band = "long_context"
+		band = longContextBand
 	}
-	rates := entry.Rates[band]
-	uncachedRate, uncachedOK := rates["uncached_input_tokens"]
-	cacheCreationRate, creationOK := rates["cache_creation_input_tokens"]
-	cachedRate, cachedOK := rates["cache_read_input_tokens"]
-	outputRate, outputOK := rates["output_tokens"]
-	if !uncachedOK || !creationOK || !cachedOK || !outputOK {
-		return costRange{}, nil, fmt.Errorf("codex usage %s has incomplete %s pricing for model %q", label, band, model)
+	rates, ok := extractPricingBandRates(entry.Rates[band])
+	if !ok {
+		return costRange{}, nil, fmt.Errorf("codex usage %s has incomplete %s pricing for model %q", label, band, key)
 	}
 	uncached := usage.InputTokens - usage.CachedInputTokens
-	fixed := float64(usage.CachedInputTokens)*cachedRate +
-		float64(usage.OutputTokens)*outputRate
+	fixed := float64(usage.CachedInputTokens)*rates.cacheRead +
+		float64(usage.OutputTokens)*rates.output
 	cost := costRange{
-		minimum: (float64(uncached)*math.Min(uncachedRate, cacheCreationRate) + fixed) / float64(pricing.UnitTokens),
-		maximum: (float64(uncached)*math.Max(uncachedRate, cacheCreationRate) + fixed) / float64(pricing.UnitTokens),
+		minimum: (float64(uncached)*math.Min(rates.uncachedInput, rates.cacheCreation) + fixed) / float64(pricing.UnitTokens),
+		maximum: (float64(uncached)*math.Max(rates.uncachedInput, rates.cacheCreation) + fixed) / float64(pricing.UnitTokens),
 	}
 	if usage.CacheWriteInputTokens == nil || *usage.CacheWriteInputTokens < 0 ||
 		usage.InputTokens < usage.CachedInputTokens+*usage.CacheWriteInputTokens {
 		return cost, nil, nil
 	}
 	ordinaryInput := usage.InputTokens - usage.CachedInputTokens - *usage.CacheWriteInputTokens
-	exact := (float64(ordinaryInput)*uncachedRate +
-		float64(*usage.CacheWriteInputTokens)*cacheCreationRate + fixed) /
+	exact := (float64(ordinaryInput)*rates.uncachedInput +
+		float64(*usage.CacheWriteInputTokens)*rates.cacheCreation + fixed) /
 		float64(pricing.UnitTokens)
 	return cost, &exact, nil
 }
