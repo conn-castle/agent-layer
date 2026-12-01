@@ -60,7 +60,11 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 // writeCodexConfigForWorkspace writes the disposable project layer under
 // workspaceRoot and, in linked Git worktrees with local_config_dir enabled,
 // also patches main's shared CODEX_HOME config when main's home is effective
-// (for Codex CLI or VS Code) or main's .codex already exists.
+// (for Codex CLI or VS Code) or main's .codex already exists. Whenever it
+// refreshes main's shared home for the Codex CLI it also refreshes main's
+// approval rules: native Codex loads rules from its home as well as from
+// trusted project layers, so a command removed from commands.allow would
+// otherwise stay approved through main's stale default.rules.
 func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) error {
 	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
 	if err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled, nil); err != nil {
@@ -81,7 +85,13 @@ func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, 
 	if err != nil {
 		return err
 	}
-	return writeCodexConfigAtTarget(sys, configRoot, configRoot, workspaceRoot, project, project.ConfigPlaceholderEnv(), codexEnabled, []string{wtTrusted})
+	if err := writeCodexConfigAtTarget(sys, configRoot, configRoot, workspaceRoot, project, project.ConfigPlaceholderEnv(), codexEnabled, []string{wtTrusted}); err != nil {
+		return err
+	}
+	if !codexEnabled {
+		return nil
+	}
+	return writeCodexRules(sys, configRoot, project)
 }
 
 func writeCodexConfigAtTarget(
@@ -275,10 +285,13 @@ func buildCodexManagedConfigAtTarget(
 	// independent of worktree-rooted development executables so main and sibling
 	// worktrees never execute a deleted worktree's dev binary. Worktree-local
 	// disposable layers (<workspaceRoot>/.codex/config.toml) honor dev builds
-	// rooted in either checkout.
-	devRoot := configRoot
+	// rooted in either checkout. The MCP builders below take the target root and
+	// configRoot as their two provenance roots, which yields main only for the
+	// shared home and worktree plus main for the worktree layer. The HerdR hook
+	// pairs configRoot with hookDevRoot for the same result.
+	hookDevRoot := configRoot
 	if filepath.Clean(targetRoot) != filepath.Clean(configRoot) {
-		devRoot = workspaceRoot
+		hookDevRoot = workspaceRoot
 	}
 	if herdREnabled {
 		var command string
@@ -311,7 +324,7 @@ func buildCodexManagedConfigAtTarget(
 	}
 	var resolved []projection.ResolvedMCPServer
 	if config.HasProviderPassthroughKey(agentSpecific, config.CodexMCPServersKey) {
-		builtIn, ok, err := projection.RootedBuiltInDispatchServerForRoots(project.Config, projection.ClientCodex, targetRoot, devRoot, launcherOpts)
+		builtIn, ok, err := projection.RootedBuiltInDispatchServerForRoots(project.Config, projection.ClientCodex, targetRoot, configRoot, launcherOpts)
 		if err != nil {
 			return codexManagedConfig{}, err
 		}
@@ -332,7 +345,7 @@ func buildCodexManagedConfigAtTarget(
 			project.Config,
 			placeholderEnv,
 			projection.ClientCodex,
-			devRoot,
+			configRoot,
 			projection.ClientPlaceholderResolver("${%s}"),
 			launcherOpts,
 		)
@@ -369,7 +382,7 @@ func buildCodexManagedConfigAtTarget(
 		TrustedRoot:       trustedRoot,
 		ExtraTrustedRoots: extraTrustedRoots,
 		ProjectRoot:       configRoot,
-		WorkspaceRoot:     devRoot,
+		WorkspaceRoot:     hookDevRoot,
 		AgentSpecific:     agentSpecific,
 		ChimeEnabled:      chimeEnabled,
 		HerdREnabled:      herdREnabled,

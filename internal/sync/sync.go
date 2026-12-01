@@ -209,9 +209,12 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		)
 	} else {
 		steps = append(steps,
-			func() error { return cleanAntigravityOutputs(sys, workspaceRoot) },
+			// Clean the roots the writers above target: settings, MCP config, and
+			// the HerdR hook live in main's shared .agy home; the chime plugin is
+			// workspace-local.
+			func() error { return cleanAntigravityOutputs(sys, configRoot) },
 			func() error { return cleanAntigravityChimePlugin(sys, workspaceRoot) },
-			func() error { return cleanAgyHerdRHook(sys, workspaceRoot) },
+			func() error { return cleanAgyHerdRHook(sys, configRoot) },
 		)
 	}
 

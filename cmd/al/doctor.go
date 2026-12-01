@@ -61,7 +61,10 @@ func newDoctorCmd() *cobra.Command {
 
 			if roots.LinkedWorktree {
 				_, _ = fmt.Fprintf(out, messages.DoctorHealthCheckWorktreeFmt, roots.WorkspaceRoot, roots.ConfigRoot)
-				if !quiet {
+				// The notice is informational, so it honors both quiet settings
+				// like `al sync` and the launchers do. The header above still
+				// names both roots, and doctor's diagnostics are unaffected.
+				if !quiet && !quietFromConfigRoot(roots.ConfigRoot) {
 					if notice := clients.FormatLinkedWorktreeNotice(roots); notice != "" {
 						_, _ = fmt.Fprintln(out, notice)
 					}

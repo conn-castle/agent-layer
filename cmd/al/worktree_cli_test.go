@@ -138,6 +138,24 @@ func TestWorktreeCLI_RefusalsAllowedNoticesAndDoctor(t *testing.T) {
 			t.Fatalf("doctor output missing %q:\n%s", want, docOut)
 		}
 	}
+
+	// Doctor's notice honors -q and warnings.noise_mode = "quiet"; its header
+	// still names both roots.
+	quietDocOut, _, _ := runCLICmd(t, wtDir, "-q", "doctor")
+	configPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
+	cfg, err := os.ReadFile(configPath) // #nosec G304 -- test-owned fixture path.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, append(cfg, []byte("[warnings]\nnoise_mode = \"quiet\"\n")...), 0o600); err != nil { // #nosec G703 -- test-owned fixture path.
+		t.Fatal(err)
+	}
+	configQuietDocOut, _, _ := runCLICmd(t, wtDir, "doctor")
+	for name, out := range map[string]string{"-q": quietDocOut, "noise_mode": configQuietDocOut} {
+		if strings.Contains(out, "Linked Git worktree:") || !strings.Contains(out, mainDir) || !strings.Contains(out, wtDir) {
+			t.Fatalf("doctor with quiet %s: want both roots and no notice:\n%s", name, out)
+		}
+	}
 }
 
 func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {

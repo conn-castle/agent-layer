@@ -588,6 +588,12 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 	slices.Reverse(dirs)
 	projects := table(native, "projects")
 	trust := setting(table(projects, projectRoot), "trust_level")
+	if trust == "" {
+		// A home that trusts only the main checkout still loads a linked
+		// worktree's project layers, matching the linked-worktree trust check.
+		// Explicit entries for the worktree root or any closer directory win.
+		trust = codexMainCheckoutTrust(s, projects)
+	}
 	for _, dir := range dirs {
 		if explicit := setting(table(projects, dir), "trust_level"); explicit != "" {
 			trust = explicit
@@ -610,6 +616,20 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 		native = mergeSettings(native, layer)
 	}
 	return native, failure{}
+}
+
+// codexMainCheckoutTrust returns the trust level the selected Codex home
+// records for the main checkout's Git root when the source runs in a linked Git
+// worktree, and "" otherwise.
+func codexMainCheckoutTrust(s credentialSource, projects map[string]any) string {
+	if s.root == "" || s.workspaceRoot == "" || clients.SamePath(s.root, s.workspaceRoot) {
+		return ""
+	}
+	mainRoot := clients.ResolvePath(s.root)
+	if gitRoot, found, err := root.FindGitRoot(mainRoot); err == nil && found {
+		mainRoot = gitRoot
+	}
+	return setting(table(projects, mainRoot), "trust_level")
 }
 
 func codexStoredCredential(ctx context.Context, settings codexSettings, read keyringReader) ([]byte, failure) {

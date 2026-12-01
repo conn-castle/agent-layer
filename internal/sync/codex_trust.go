@@ -10,6 +10,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -89,7 +90,7 @@ func CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot string, en
 		}
 	}
 	if vscodeEnabled && config.CodexLocalConfigDirEnabled(agents.Codex) {
-		if mainHome := cleanTrustPath(filepath.Join(configRoot, ".codex")); len(homes) == 0 || homes[0] != mainHome {
+		if mainHome := cleanTrustPath(filepath.Join(configRoot, providerhome.CodexDirName)); len(homes) == 0 || !providerhome.SamePath(homes[0], mainHome) {
 			homes = append(homes, mainHome)
 		}
 	}
@@ -104,7 +105,7 @@ func CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot string, en
 
 func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *CodexTrustPrerequisite {
 	canonicalWS := cleanTrustPath(workspaceRoot)
-	isManagedMain := effectiveHome == cleanTrustPath(filepath.Join(configRoot, ".codex"))
+	isManagedMain := providerhome.SamePath(effectiveHome, filepath.Join(configRoot, providerhome.CodexDirName))
 	configPath := filepath.Join(effectiveHome, "config.toml")
 	prereq := func(untrusted bool) *CodexTrustPrerequisite {
 		return &CodexTrustPrerequisite{CodexHome: effectiveHome, ConfigPath: configPath, WorkspaceRoot: canonicalWS, Untrusted: untrusted, ManagedMainHome: isManagedMain}
@@ -150,29 +151,21 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 
 func codexHomeTargetsMain(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) bool {
 	return config.CodexLocalConfigDirEnabled(cfg) &&
-		effectiveCodexHome(configRoot, workspaceRoot, env, projectEnv, cfg) == cleanTrustPath(filepath.Join(configRoot, ".codex"))
+		providerhome.SamePath(effectiveCodexHome(configRoot, workspaceRoot, env, projectEnv, cfg), filepath.Join(configRoot, providerhome.CodexDirName))
 }
 
+// effectiveCodexHome returns the home native Codex loads config.toml from. It
+// applies providerhome.SelectCodex, the same selection the Codex launcher and
+// headless dispatch apply to the child environment, so the trust check never
+// inspects a different home than the one Codex starts with. Relative CODEX_HOME
+// values resolve from the process working directory, exactly as at launch.
 func effectiveCodexHome(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) string {
-	mainHome, wtHome := cleanTrustPath(filepath.Join(configRoot, ".codex")), cleanTrustPath(filepath.Join(workspaceRoot, ".codex"))
-	raw := lookupEnvWithProject(env, projectEnv, "CODEX_HOME")
-	isLocal := func(raw, selected string) bool {
-		return selected == mainHome || selected == wtHome || filepath.Clean(raw) == ".codex"
-	}
-	if config.CodexLocalConfigDirEnabled(cfg) {
-		if raw == "" {
-			return mainHome
-		}
-		if selected := cleanTrustPath(raw); isLocal(raw, selected) {
-			return mainHome
-		} else {
-			return selected
-		}
-	}
-	if raw != "" {
-		if selected := cleanTrustPath(raw); !isLocal(raw, selected) {
-			return selected
-		}
+	// BuildEnv lets a non-empty process value win and fills a missing or empty
+	// one from the project env, so an empty result means CODEX_HOME is unset.
+	current := lookupEnvWithProject(env, projectEnv, "CODEX_HOME")
+	selection := providerhome.SelectCodex(configRoot, workspaceRoot, current, current != "", config.CodexLocalConfigDirEnabled(cfg))
+	if selection.Export && selection.Home != "" {
+		return cleanTrustPath(selection.Home)
 	}
 	homeDir := lookupEnvWithProject(env, projectEnv, "HOME")
 	if strings.TrimSpace(homeDir) == "" {
@@ -181,7 +174,7 @@ func effectiveCodexHome(configRoot, workspaceRoot string, env []string, projectE
 			return ""
 		}
 	}
-	return cleanTrustPath(filepath.Join(homeDir, ".codex"))
+	return cleanTrustPath(filepath.Join(homeDir, providerhome.CodexDirName))
 }
 
 func lookupEnvWithProject(env []string, projectEnv map[string]string, key string) string {
@@ -196,18 +189,8 @@ func lookupEnvWithProject(env []string, projectEnv map[string]string, key string
 	return projectEnv[key]
 }
 
+// cleanTrustPath canonicalizes a path for trust comparisons, resolving symlinks
+// in every existing component, including the parents of a missing leaf.
 func cleanTrustPath(path string) string {
-	if path == "" {
-		return ""
-	}
-	if !filepath.IsAbs(path) {
-		if abs, err := filepath.Abs(path); err == nil {
-			path = abs
-		}
-	}
-	cleaned := filepath.Clean(path)
-	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
-		return filepath.Clean(resolved)
-	}
-	return cleaned
+	return providerhome.Canonical(path)
 }

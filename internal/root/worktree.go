@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/gitenv"
@@ -186,16 +187,20 @@ func walkProjectRoots(origStart, candidate, physical string) (ProjectRoots, bool
 
 func classifyGitFile(dir, candidate, physical string) (worktreeBoundary, error) {
 	gitPath := filepath.Join(dir, gitDir)
-	out, err := gitOutput(dir, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
-	if err != nil {
-		return worktreeBoundary{}, fmt.Errorf("invalid linked Git worktree metadata at %s: %w", gitPath, err)
+	// One rev-parse per path: a combined, newline-separated listing cannot be
+	// split reliably when a checkout path itself contains a newline.
+	var paths [3]string
+	for i, flag := range []string{"--show-toplevel", "--git-dir", "--git-common-dir"} {
+		out, err := gitOutput(dir, "rev-parse", flag)
+		if err != nil {
+			return worktreeBoundary{}, fmt.Errorf("invalid linked Git worktree metadata at %s: %w", gitPath, err)
+		}
+		if paths[i] = trimGitLine(out); paths[i] == "" {
+			return worktreeBoundary{}, fmt.Errorf("unexpected git rev-parse %s output for %s", flag, gitPath)
+		}
 	}
-	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(out, "\r\n", "\n"), "\n"), "\n")
-	if len(lines) != 3 {
-		return worktreeBoundary{}, fmt.Errorf("unexpected git rev-parse output for %s", gitPath)
-	}
-	worktreeRoot := canonicalPath(dir, lines[0])
-	if canonicalPath(dir, lines[1]) == canonicalPath(dir, lines[2]) {
+	worktreeRoot := canonicalPath(dir, paths[0])
+	if canonicalPath(dir, paths[1]) == canonicalPath(dir, paths[2]) {
 		return worktreeBoundary{}, nil
 	}
 	entries, err := listWorktrees(dir)
@@ -262,30 +267,70 @@ func checkAgentLayerDir(dir string) (bool, error) {
 	return false, fmt.Errorf(messages.RootCheckPathFmt, candidate, err)
 }
 
+// gitUsageExitCode is the status git exits with when it rejects its arguments.
+const gitUsageExitCode = 129
+
+// listWorktrees lists the repository's worktrees, main worktree first. It asks
+// git for NUL-terminated records so paths are read verbatim, including ones
+// with leading or trailing whitespace or embedded newlines. Git older than 2.36
+// rejects -z; those versions fall back to the line-based listing, which cannot
+// represent a path containing a newline.
 func listWorktrees(dir string) ([]worktreeEntry, error) {
-	out, err := gitOutput(dir, "worktree", "list", "--porcelain")
+	out, err := gitOutput(dir, "worktree", "list", "--porcelain", "-z")
+	separator := "\x00"
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == gitUsageExitCode {
+		out, err = gitOutput(dir, "worktree", "list", "--porcelain")
+		separator = "\n"
+		if runtime.GOOS == "windows" {
+			out = strings.ReplaceAll(out, "\r\n", "\n")
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
+	return parseWorktreeList(out, separator), nil
+}
+
+// parseWorktreeList parses `git worktree list --porcelain` output whose
+// attribute lines end in separator and whose records end in an empty line.
+func parseWorktreeList(out, separator string) []worktreeEntry {
 	var entries []worktreeEntry
-	for _, block := range strings.Split(strings.TrimSpace(strings.ReplaceAll(out, "\r\n", "\n")), "\n\n") {
-		if block == "" {
+	var e worktreeEntry
+	inRecord := false
+	flush := func() {
+		if inRecord {
+			entries = append(entries, e)
+		}
+		e, inRecord = worktreeEntry{}, false
+	}
+	for _, line := range strings.Split(out, separator) {
+		if line == "" {
+			flush()
 			continue
 		}
-		var e worktreeEntry
-		for _, line := range strings.Split(block, "\n") {
-			switch {
-			case strings.HasPrefix(line, "worktree "):
-				e.path = strings.TrimPrefix(line, "worktree ")
-			case line == "bare":
-				e.bare = true
-			case line == "prunable" || strings.HasPrefix(line, "prunable "):
-				e.prunable = true
-			}
+		inRecord = true
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			e.path = strings.TrimPrefix(line, "worktree ")
+		case line == "bare":
+			e.bare = true
+		case line == "prunable" || strings.HasPrefix(line, "prunable "):
+			e.prunable = true
 		}
-		entries = append(entries, e)
 	}
-	return entries, nil
+	flush()
+	return entries
+}
+
+// trimGitLine removes only the line terminator git appends to a path it
+// prints, so paths with leading or trailing whitespace survive verbatim.
+func trimGitLine(out string) string {
+	out = strings.TrimSuffix(out, "\n")
+	if runtime.GOOS == "windows" {
+		out = strings.TrimSuffix(out, "\r")
+	}
+	return out
 }
 
 func gitOutput(dir string, args ...string) (string, error) {
@@ -301,8 +346,9 @@ func gitOutput(dir string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-func canonicalPath(base, raw string) string {
-	path := strings.TrimSpace(raw)
+// canonicalPath resolves a path printed by git against base. The path is used
+// verbatim: Git paths may legitimately begin or end with whitespace.
+func canonicalPath(base, path string) string {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(base, path)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
 
@@ -20,7 +21,7 @@ import (
 var execFunc = clients.ExecHandoff
 
 // HomeDirName is the repo-local CODEX_HOME directory under the project root.
-const HomeDirName = ".codex"
+const HomeDirName = providerhome.CodexDirName
 
 // Launch starts the Codex CLI with the configured options.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
@@ -59,31 +60,27 @@ func ConfigureEnvironment(root string, env []string, cfg config.CodexConfig, war
 // bare shorthand and redirecting worktree CODEX_HOME overrides away from
 // workspaceRoot/.codex.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.CodexConfig, warning io.Writer) []string {
-	if workspaceRoot == "" {
-		workspaceRoot = configRoot
-	}
-	if !config.CodexLocalConfigDirEnabled(cfg) {
-		return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, "CODEX_HOME", HomeDirName)
-	}
-
-	expected := filepath.Join(configRoot, HomeDirName)
 	current, ok := clients.GetEnv(env, "CODEX_HOME")
-	if !ok || current == "" {
-		return clients.SetUniqueEnv(env, "CODEX_HOME", expected)
+	localConfigDir := config.CodexLocalConfigDirEnabled(cfg)
+	if !ok && !localConfigDir {
+		return env
 	}
-	selected := clients.ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, HomeDirName)
-	worktreeHome := filepath.Join(workspaceRoot, HomeDirName)
-	if workspaceRoot != "" && !clients.SamePath(configRoot, workspaceRoot) && clients.SamePath(selected, worktreeHome) {
-		if warning != nil && !clients.IsHomeShorthand(current, HomeDirName) {
+	// providerhome.SelectCodex is shared with the linked-worktree trust check so
+	// both always agree on the home native Codex loads.
+	selection := providerhome.SelectCodex(configRoot, workspaceRoot, current, ok, localConfigDir)
+	if !selection.Export {
+		return clients.UnsetEnv(env, "CODEX_HOME")
+	}
+	if warning != nil {
+		expected := filepath.Join(configRoot, HomeDirName)
+		switch {
+		case selection.WorktreeRedirect && !clients.IsHomeShorthand(current, HomeDirName):
 			_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, "CODEX_HOME", current, expected)
+		case selection.Foreign:
+			_, _ = fmt.Fprintf(warning, messages.ClientsCodexHomeWarningFmt, current, expected)
 		}
-		return clients.SetUniqueEnv(env, "CODEX_HOME", expected)
 	}
-	env = clients.SetUniqueEnv(env, "CODEX_HOME", selected)
-	if !clients.SamePath(selected, expected) && warning != nil {
-		_, _ = fmt.Fprintf(warning, messages.ClientsCodexHomeWarningFmt, current, expected)
-	}
-	return env
+	return clients.SetUniqueEnv(env, "CODEX_HOME", selection.Home)
 }
 
 // EnsureSelectedHome creates the repo-local CODEX_HOME when local config is

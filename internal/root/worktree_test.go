@@ -3,6 +3,8 @@ package root
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -168,5 +170,57 @@ func TestLiveLinkedWorktreeHelpers(t *testing.T) {
 	testutil.RunGit(t, mainDir, "worktree", "remove", "--force", wtDir)
 	if HasLiveLinkedWorktrees(mainDir) {
 		t.Fatal("expected HasLiveLinkedWorktrees false after worktree removal")
+	}
+}
+
+// Git paths are data: a checkout whose name ends in a space or contains a
+// newline must resolve to itself, never to a trimmed or truncated sibling.
+func TestFindProjectRootsPreservesGitPathsVerbatim(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows file names cannot end in a space or contain a newline")
+	}
+	base := t.TempDir()
+	mainDir := testutil.InitGitRepo(t, filepath.Join(base, "main checkout "))
+	if err := os.MkdirAll(filepath.Join(mainDir, ".agent-layer"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	// The trimmed spelling exists too, so a trimmed path would resolve silently.
+	if err := os.MkdirAll(filepath.Join(base, "main checkout", ".agent-layer"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	testutil.AddWorktree(t, mainDir, filepath.Join(base, "feature"), "feat-trimmed")
+
+	for i, name := range []string{"feature ", " feature", "feature\nbranch"} {
+		wtDir := testutil.AddWorktree(t, mainDir, filepath.Join(base, name), "feat-verbatim-"+string(rune('a'+i)))
+		roots, found, err := FindProjectRoots(wtDir)
+		if err != nil || !found || !roots.LinkedWorktree {
+			t.Fatalf("FindProjectRoots(%q) = (%+v, %t, %v), want linked found", wtDir, roots, found, err)
+		}
+		if roots.WorkspaceRoot != wtDir || roots.WorktreeRoot != wtDir || roots.ConfigRoot != mainDir {
+			t.Fatalf("FindProjectRoots(%q) altered Git paths: %+v (main %q)", wtDir, roots, mainDir)
+		}
+	}
+	if !HasLiveLinkedWorktrees(mainDir) {
+		t.Fatal("HasLiveLinkedWorktrees missed worktrees with unusual names")
+	}
+}
+
+func TestParseWorktreeList(t *testing.T) {
+	want := []worktreeEntry{{path: "/repo/main "}, {path: "/repo/wt", prunable: true}, {path: "/repo/bare", bare: true}}
+	for name, separator := range map[string]string{"nul": "\x00", "line": "\n"} {
+		t.Run(name, func(t *testing.T) {
+			lines := []string{
+				"worktree /repo/main ", "HEAD abc", "branch refs/heads/main", "",
+				"worktree /repo/wt", "HEAD def", "detached", "prunable gitdir file points to non-existent location", "",
+				"worktree /repo/bare", "bare", "",
+			}
+			out := ""
+			for _, line := range lines {
+				out += line + separator
+			}
+			if got := parseWorktreeList(out, separator); !reflect.DeepEqual(got, want) {
+				t.Fatalf("parseWorktreeList = %+v, want %+v", got, want)
+			}
+		})
 	}
 }
