@@ -18,7 +18,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/imagelease"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -29,19 +28,18 @@ const (
 )
 
 type workerRequest struct {
-	Root             string                        `json:"root"`
-	WorkspaceRoot    string                        `json:"workspace_root,omitempty"`
-	WorkDir          string                        `json:"work_dir"`
-	WorktreeIdentity *projectroot.WorktreeIdentity `json:"worktree_identity,omitempty"`
-	RunID            string                        `json:"run_id"`
-	Mode             string                        `json:"mode"`
-	Prompt           []byte                        `json:"prompt"`
-	Depth            int                           `json:"depth"`
-	MaxDepth         int                           `json:"max_depth,omitempty"`
-	Model            string                        `json:"model"`
-	Effort           string                        `json:"effort"`
-	Skill            string                        `json:"skill,omitempty"`
-	TargetPinned     bool                          `json:"target_pinned,omitempty"`
+	Root          string `json:"root"`
+	WorkspaceRoot string `json:"workspace_root,omitempty"`
+	WorkDir       string `json:"work_dir"`
+	RunID         string `json:"run_id"`
+	Mode          string `json:"mode"`
+	Prompt        []byte `json:"prompt"`
+	Depth         int    `json:"depth"`
+	MaxDepth      int    `json:"max_depth,omitempty"`
+	Model         string `json:"model"`
+	Effort        string `json:"effort"`
+	Skill         string `json:"skill,omitempty"`
+	TargetPinned  bool   `json:"target_pinned,omitempty"`
 }
 
 type launchedWorker struct {
@@ -130,7 +128,7 @@ func Start(opts StartOptions) error {
 	if err != nil {
 		return err
 	}
-	workspaceRoot, workDir, worktreeIdentity, err := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir, opts.expectedWorktreeIdentity)
+	workspaceRoot, workDir, err := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
 	if err != nil {
 		return err
 	}
@@ -138,7 +136,6 @@ func Start(opts StartOptions) error {
 	runOpts := opts.runOptions(promptText, sessionMCP)
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
-	runOpts.ExpectedWorktreeIdentity = worktreeIdentity
 	runOpts.Env = env
 	project, target, version, prompt, err := prepareStart(runOpts, requested, stderr, depthState.Depth, explicitCap)
 	if err != nil {
@@ -169,16 +166,13 @@ func Start(opts StartOptions) error {
 	session.ReasoningEffort = opts.ReasoningEffort
 	session.MaxDepth = explicitCap
 	session.SessionMCPServers = sessionMCP
-	if worktreeIdentity != nil {
-		session.OriginWorkspaceRoot = workspaceRoot
-		session.OriginWorkDir = workDir
-		session.OriginWorktreeIdentity = worktreeIdentity
-	}
+	session.OriginWorkspaceRoot = workspaceRoot
+	session.OriginWorkDir = workDir
 	if err := persistSession(opts.Root, session); err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err)
 	}
 	request := workerRequest{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, WorktreeIdentity: worktreeIdentity,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir,
 		RunID: run.Record.ID, Mode: dispatchModeFresh, Prompt: prompt, Depth: depthState.Depth + 1,
 		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
 	}
@@ -202,11 +196,6 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 	var prompt []byte
 	err := sync.WithLockedProjectForWorkspace(sync.RealSystem{}, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
 		project = loaded
-		if opts.ExpectedWorktreeIdentity != nil {
-			if _, _, _, verr := validateStartWorkspace(opts.Root, workspaceRoot, opts.WorkDir, opts.ExpectedWorktreeIdentity); verr != nil {
-				return verr
-			}
-		}
 		if depthErr := checkDispatchDepthCap(project.Config, depth, caps...); depthErr != nil {
 			return depthErr
 		}
@@ -297,7 +286,7 @@ func Continue(opts ContinueOptions) error {
 	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
 		return err
 	}
-	workspaceRoot, workDir, worktreeIdentity, err := validateContinuationOrigin(opts.Root, opts, session)
+	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)
 	if err != nil {
 		return err
 	}
@@ -310,7 +299,7 @@ func Continue(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, ExpectedWorktreeIdentity: worktreeIdentity, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
 	if err != nil {
@@ -333,7 +322,7 @@ func Continue(opts ContinueOptions) error {
 		return finishRejectedResume(run, err, writeRunRecord)
 	}
 	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
-	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, worktreeIdentity, run.Record.ID, session, prompt, depthState.Depth, workerCap)
+	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, run.Record.ID, session, prompt, depthState.Depth, workerCap)
 	return publishInvocation(opts.Context, opts.Root, run, session, request, writerOrDiscard(opts.Stdout), opts.launchWorker)
 }
 
@@ -346,9 +335,9 @@ func continuationMode(session Session) string {
 
 // continuationWorkerRequest builds the worker request shared by ordinary and
 // reserved continuations so both inherit identical session configuration.
-func continuationWorkerRequest(configRoot, workspaceRoot, workDir string, worktreeIdentity *projectroot.WorktreeIdentity, runID string, session Session, prompt []byte, depth int, maxDepth int) workerRequest {
+func continuationWorkerRequest(configRoot, workspaceRoot, workDir string, runID string, session Session, prompt []byte, depth int, maxDepth int) workerRequest {
 	return workerRequest{
-		Root: configRoot, WorkspaceRoot: workspaceRoot, WorkDir: workDir, WorktreeIdentity: worktreeIdentity, RunID: runID,
+		Root: configRoot, WorkspaceRoot: workspaceRoot, WorkDir: workDir, RunID: runID,
 		Mode: continuationMode(session), Prompt: prompt, Depth: depth + 1, MaxDepth: maxDepth,
 		Model: session.Model, Effort: session.ReasoningEffort, TargetPinned: session.TargetPinned,
 	}
@@ -566,7 +555,7 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 	if err := hydrateSessionMCPServers(root, &session); err != nil {
 		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
 	}
-	workspaceRoot, workDir, err := validateWorkerWorktreeOrigin(root, request.WorkspaceRoot, request.WorkDir, session, request.WorktreeIdentity)
+	workspaceRoot, workDir, err := validateWorkerWorktreeOrigin(root, request.WorkspaceRoot, request.WorkDir, session)
 	if err != nil {
 		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
 	}

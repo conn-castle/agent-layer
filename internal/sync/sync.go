@@ -117,12 +117,6 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		workspaceRoot = configRoot
 	}
 	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
-	guardWorkspace := func(target string, allowLeafSymlink bool) error {
-		if !linked {
-			return nil
-		}
-		return ensureWorkspacePathContained(sys, workspaceRoot, target, allowLeafSymlink)
-	}
 
 	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(configRoot, workspaceRoot); err != nil {
 		return nil, err
@@ -138,9 +132,6 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	agents := project.Config.Agents
 	steps := []func() error{
 		func() error {
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".gitignore"), false); err != nil {
-				return err
-			}
 			warning, err := updateGitignoreForWorkspace(sys, configRoot, workspaceRoot)
 			if err != nil {
 				return err
@@ -160,79 +151,31 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		func() error {
 			return writeInstructionShimsForWorkspace(sys, configRoot, workspaceRoot, project.Instructions)
 		},
-		func() error {
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".codex", "AGENTS.md"), false); err != nil {
-				return err
-			}
-			return cleanCodexInstructions(sys, workspaceRoot)
-		},
-		func() error {
-			if err := guardWorkspace(filepath.Join(workspaceRoot, "CLAUDE.md"), false); err != nil {
-				return err
-			}
-			return cleanClaudeRootInstructions(sys, workspaceRoot)
-		},
-		func() error {
-			if linked {
-				for _, legacy := range config.LegacySkillProjections {
-					parts := append([]string{workspaceRoot}, legacy.Dir...)
-					if err := guardWorkspace(filepath.Join(parts...), false); err != nil {
-						return err
-					}
-				}
-			}
-			return cleanLegacySkillOutputs(sys, workspaceRoot)
-		},
+		func() error { return cleanCodexInstructions(sys, workspaceRoot) },
+		func() error { return cleanClaudeRootInstructions(sys, workspaceRoot) },
+		func() error { return cleanLegacySkillOutputs(sys, workspaceRoot) },
 	)
 
 	sharedSkills := config.SharedAgentSkillsEnabled(agents)
 	claudeEnabled := config.IsAgentEnabled(agents.Claude.Enabled)
 	claudeVSCodeEnabled := config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
 	if sharedSkills && (claudeEnabled || claudeVSCodeEnabled) {
-		steps = append(steps, func() error {
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".agents", "skills"), false); err != nil {
-				return err
-			}
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".claude", "skills"), false); err != nil {
-				return err
-			}
-			return writeLinkedSkillRoots(sys, workspaceRoot, project.Skills)
-		})
+		steps = append(steps, func() error { return writeLinkedSkillRoots(sys, workspaceRoot, project.Skills) })
 	} else {
 		if sharedSkills {
-			steps = append(steps, func() error {
-				if err := guardWorkspace(filepath.Join(workspaceRoot, ".agents", "skills"), false); err != nil {
-					return err
-				}
-				return WriteAgentSkills(sys, workspaceRoot, project.Skills)
-			})
+			steps = append(steps, func() error { return WriteAgentSkills(sys, workspaceRoot, project.Skills) })
 		}
 		if claudeEnabled || claudeVSCodeEnabled {
-			steps = append(steps, func() error {
-				if err := guardWorkspace(filepath.Join(workspaceRoot, ".claude", "skills"), false); err != nil {
-					return err
-				}
-				return WriteClaudeSkills(sys, workspaceRoot, project.Skills)
-			})
+			steps = append(steps, func() error { return WriteClaudeSkills(sys, workspaceRoot, project.Skills) })
 		} else {
-			steps = append(steps, func() error {
-				if err := guardWorkspace(filepath.Join(workspaceRoot, ".claude", "skills"), false); err != nil {
-					return err
-				}
-				return cleanClaudeSkills(sys, workspaceRoot)
-			})
+			steps = append(steps, func() error { return cleanClaudeSkills(sys, workspaceRoot) })
 		}
 	}
 
 	// Replace Claude links with standalone copies (or remove them) before
 	// deleting their shared targets. On failure, leave those targets available.
 	if !sharedSkills {
-		steps = append(steps, func() error {
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".agents", "skills"), false); err != nil {
-				return err
-			}
-			return cleanSharedAgentSkills(sys, workspaceRoot)
-		})
+		steps = append(steps, func() error { return cleanSharedAgentSkills(sys, workspaceRoot) })
 	}
 
 	// VS Code block — granular split:
@@ -242,88 +185,42 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	vscodeEnabled := config.IsAgentEnabled(agents.VSCode.Enabled)
 
 	if vscodeEnabled || claudeVSCodeEnabled {
-		steps = append(steps,
-			func() error {
-				if err := guardWorkspace(filepath.Join(workspaceRoot, ".vscode", "settings.json"), false); err != nil {
-					return err
-				}
-				return writeVSCodeSettings(sys, workspaceRoot, project)
-			},
-		)
+		steps = append(steps, func() error { return writeVSCodeSettings(sys, workspaceRoot, project) })
 	}
 	if vscodeEnabled {
-		steps = append(steps,
-			func() error {
-				if err := guardWorkspace(filepath.Join(workspaceRoot, ".vscode", "mcp.json"), false); err != nil {
-					return err
-				}
-				return writeVSCodeMCPConfig(sys, workspaceRoot, project)
-			},
-		)
+		steps = append(steps, func() error { return writeVSCodeMCPConfig(sys, workspaceRoot, project) })
 		if !linked {
 			steps = append(steps, func() error { return launchers.WriteVSCodeLaunchers(sys, configRoot) })
 		}
 	}
 
 	if config.IsAgentEnabled(agents.CopilotCLI.Enabled) {
-		steps = append(steps,
-			func() error {
-				if err := guardWorkspace(filepath.Join(workspaceRoot, ".copilot", "mcp-config.json"), false); err != nil {
-					return err
-				}
-				return writeCopilotMCPConfig(sys, workspaceRoot, project)
-			},
-		)
+		steps = append(steps, func() error { return writeCopilotMCPConfig(sys, workspaceRoot, project) })
 	} else {
-		steps = append(steps, func() error {
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".copilot", "mcp-config.json"), false); err != nil {
-				return err
-			}
-			return cleanCopilotOutputs(sys, workspaceRoot)
-		})
+		steps = append(steps, func() error { return cleanCopilotOutputs(sys, workspaceRoot) })
 	}
 
 	if config.IsAgentEnabled(agents.Antigravity.Enabled) {
 		steps = append(steps,
 			func() error { return writeAntigravitySettings(sys, configRoot, project) },
 			func() error { return writeAntigravityMCPConfig(sys, configRoot, project) },
-			func() error {
-				if err := guardWorkspace(antigravityChimePluginDir(workspaceRoot), false); err != nil {
-					return err
-				}
-				return writeAntigravityChimePlugin(sys, workspaceRoot, project)
-			},
+			func() error { return writeAntigravityChimePlugin(sys, workspaceRoot, project) },
 			func() error { return writeAgyHerdRHook(sys, configRoot) },
 		)
 	} else {
 		steps = append(steps,
 			func() error { return cleanAntigravityOutputs(sys, workspaceRoot) },
-			func() error {
-				if err := guardWorkspace(antigravityChimePluginDir(workspaceRoot), false); err != nil {
-					return err
-				}
-				return cleanAntigravityChimePlugin(sys, workspaceRoot)
-			},
+			func() error { return cleanAntigravityChimePlugin(sys, workspaceRoot) },
 			func() error { return cleanAgyHerdRHook(sys, workspaceRoot) },
 		)
 	}
 
 	if config.IsAgentEnabled(agents.Grok.Enabled) {
 		steps = append(steps,
-			func() error {
-				if err := guardWorkspace(filepath.Join(workspaceRoot, ".grok", "config.toml"), false); err != nil {
-					return err
-				}
-				return writeGrokConfig(sys, workspaceRoot, project)
-			},
+			func() error { return writeGrokConfig(sys, workspaceRoot, project) },
 			func() error { return writeGrokTrustedFoldersForWorkspace(sys, configRoot, workspaceRoot) },
 			func() error { return writeGrokHomeClaudeCompat(sys, configRoot) },
-			func() error {
-				if err := guardWorkspace(grokChimeHookPath(workspaceRoot), false); err != nil {
-					return err
-				}
-				return writeGrokChimeHook(sys, workspaceRoot, project)
-			},
+			func() error { return writeGrokChimeHook(sys, workspaceRoot, project) },
 			func() error {
 				command, err := herdrCommandForWorkspace("grok", configRoot, workspaceRoot)
 				if err != nil {
@@ -334,15 +231,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		)
 	} else {
 		steps = append(steps,
-			func() error {
-				if err := guardWorkspace(filepath.Join(workspaceRoot, ".grok", "config.toml"), false); err != nil {
-					return err
-				}
-				if err := guardWorkspace(grokChimeHookPath(workspaceRoot), false); err != nil {
-					return err
-				}
-				return cleanGrokOutputs(sys, workspaceRoot)
-			},
+			func() error { return cleanGrokOutputs(sys, workspaceRoot) },
 			func() error { return cleanProviderHerdRHook(sys, workspaceRoot, "grok") },
 		)
 	}
@@ -350,88 +239,38 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	// Claude settings fire when claude OR claude_vscode is enabled.
 	if claudeEnabled || claudeVSCodeEnabled {
 		steps = append(steps,
-			func() error {
-				if err := guardWorkspace(claudeStatuslinePath(workspaceRoot), false); err != nil {
-					return err
-				}
-				return writeClaudeStatuslineForWorkspace(sys, configRoot, workspaceRoot, project)
-			},
-			func() error {
-				if err := guardWorkspace(filepath.Join(workspaceRoot, claudeDirectory, "settings.json"), false); err != nil {
-					return err
-				}
-				return writeClaudeSettingsForWorkspace(sys, configRoot, workspaceRoot, project)
-			},
+			func() error { return writeClaudeStatuslineForWorkspace(sys, configRoot, workspaceRoot, project) },
+			func() error { return writeClaudeSettingsForWorkspace(sys, configRoot, workspaceRoot, project) },
 		)
 	} else {
 		steps = append(steps,
-			func() error {
-				if err := guardWorkspace(filepath.Join(workspaceRoot, claudeDirectory, "settings.json"), false); err != nil {
-					return err
-				}
-				return cleanClaudeChimeHook(sys, workspaceRoot)
-			},
-			func() error {
-				if err := guardWorkspace(filepath.Join(workspaceRoot, claudeDirectory, "settings.json"), false); err != nil {
-					return err
-				}
-				return cleanClaudeHerdRHook(sys, workspaceRoot)
-			},
+			func() error { return cleanClaudeChimeHook(sys, workspaceRoot) },
+			func() error { return cleanClaudeHerdRHook(sys, workspaceRoot) },
 		)
 	}
 
 	// The native project MCP file is shared by Claude and Muse. Remove only
 	// tracked entries from the historical Muse settings, retaining user state.
 	if claudeEnabled || claudeVSCodeEnabled || config.IsAgentEnabled(agents.Muse.Enabled) {
-		steps = append(steps, func() error {
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".mcp.json"), false); err != nil {
-				return err
-			}
-			return writeMCPConfig(sys, workspaceRoot, project)
-		})
+		steps = append(steps, func() error { return writeMCPConfig(sys, workspaceRoot, project) })
 	} else {
-		steps = append(steps, func() error {
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".mcp.json"), false); err != nil {
-				return err
-			}
-			return cleanMCPConfig(sys, workspaceRoot)
-		})
+		steps = append(steps, func() error { return cleanMCPConfig(sys, workspaceRoot) })
 	}
 	steps = append(steps,
 		func() error { return cleanMuseSettings(sys, workspaceRoot) },
-		func() error {
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".muse", "hooks.json"), false); err != nil {
-				return err
-			}
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".muse", "agent-layer-policy.json"), false); err != nil {
-				return err
-			}
-			return writeMuseApprovalsForWorkspace(sys, configRoot, workspaceRoot, project)
-		},
+		func() error { return writeMuseApprovalsForWorkspace(sys, configRoot, workspaceRoot, project) },
 	)
 
 	codexEnabled := config.IsAgentEnabled(agents.Codex.Enabled)
 	if codexEnabled || vscodeEnabled {
-		steps = append(steps,
-			func() error {
-				return writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled, vscodeEnabled)
-			},
-		)
+		steps = append(steps, func() error {
+			return writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled, vscodeEnabled)
+		})
 	}
 	if codexEnabled {
-		steps = append(steps, func() error {
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".codex", "rules", "default.rules"), false); err != nil {
-				return err
-			}
-			return writeCodexRules(sys, workspaceRoot, project)
-		})
+		steps = append(steps, func() error { return writeCodexRules(sys, workspaceRoot, project) })
 	} else if !vscodeEnabled {
-		steps = append(steps, func() error {
-			if err := guardWorkspace(filepath.Join(workspaceRoot, ".codex", "config.toml"), false); err != nil {
-				return err
-			}
-			return cleanCodexChimeHook(sys, workspaceRoot)
-		})
+		steps = append(steps, func() error { return cleanCodexChimeHook(sys, workspaceRoot) })
 	}
 
 	if err := runStepsContext(ctx, steps); err != nil {

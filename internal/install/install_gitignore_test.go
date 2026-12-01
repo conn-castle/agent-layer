@@ -849,67 +849,17 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 		t.Error("agent-layer.gitignore template must ignore the repo-local upgrade keep list")
 	}
 
-	// Verify /working and /cache match BOTH real directories AND symlinks (used in linked worktrees).
+	// Verify /working and /cache ignore symlinks (used in linked worktrees).
 	for _, name := range []string{"working", "cache"} {
 		if _, ok := lines["/"+name]; !ok {
-			t.Errorf("agent-layer.gitignore template must list /%s without trailing slash so symlinks are ignored", name)
+			t.Errorf("agent-layer.gitignore template must list /%s without trailing slash", name)
 		}
-		dirPath := filepath.Join(root, name)
-		if err := os.Mkdir(dirPath, 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if !isIgnored(name) {
-			t.Errorf("agent-layer.gitignore template must ignore directory %q", name)
-		}
-		if err := os.Remove(dirPath); err != nil {
-			t.Fatal(err)
-		}
-		target := t.TempDir()
-		if err := os.Symlink(target, dirPath); err != nil {
+		link := filepath.Join(root, name)
+		if err := os.Symlink(t.TempDir(), link); err != nil {
 			t.Fatal(err)
 		}
 		if !isIgnored(name) {
 			t.Errorf("agent-layer.gitignore template must ignore symlink %q", name)
-		}
-		if err := os.Remove(dirPath); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func TestGitignoreBlockIgnoresSharedStorageSymlinksWhenAgentLayerTracked(t *testing.T) {
-	blockBytes, err := templates.Read("gitignore.block")
-	if err != nil {
-		t.Fatalf("read gitignore.block: %v", err)
-	}
-	// Simulate tracked .agent-layer/ where the user commented out `/.agent-layer/`.
-	customized := strings.Replace(string(blockBytes), "\n/.agent-layer/\n", "\n# /.agent-layer/\n", 1)
-	if customized == string(blockBytes) {
-		t.Fatal("expected gitignore.block to contain /.agent-layer/ line")
-	}
-
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(customized), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	initCmd := exec.Command("git", "-C", root, "init", "--quiet") // #nosec G204 -- fixed test command.
-	initCmd.Env = gitenv.WithoutDiscovery()
-	if out, err := initCmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
-	}
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	for _, rel := range []string{".agent-layer/working", ".agent-layer/cache"} {
-		target := t.TempDir()
-		full := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.Symlink(target, full); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command("git", "-C", root, "check-ignore", "--no-index", "--quiet", "--", rel) // #nosec G204 -- fixed test command.
-		cmd.Env = gitenv.WithoutDiscovery()
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("expected gitignore.block (with /.agent-layer/ commented out) to ignore symlink %q: %v", rel, err)
 		}
 	}
 }

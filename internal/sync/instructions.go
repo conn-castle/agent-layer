@@ -48,19 +48,6 @@ func writeInstructionShimsForWorkspace(sys System, configRoot, workspaceRoot str
 	header := instructionHeader
 	if linked {
 		header = linkedInstructionHeader(configRoot)
-		for _, check := range []struct {
-			path             string
-			allowLeafSymlink bool
-		}{
-			{filepath.Join(workspaceRoot, "AGENTS.md"), false},
-			{filepath.Join(workspaceRoot, ClaudeInstructionsPath), true},
-			{filepath.Join(workspaceRoot, claudeDirectory, "rules", "agent-layer.md"), false},
-			{filepath.Join(workspaceRoot, ".github", "copilot-instructions.md"), false},
-		} {
-			if err := ensureWorkspacePathContained(sys, workspaceRoot, check.path, check.allowLeafSymlink); err != nil {
-				return err
-			}
-		}
 	}
 	if _, err := inspectClaudeInstructionDestination(sys, workspaceRoot); err != nil {
 		return err

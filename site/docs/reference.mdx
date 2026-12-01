@@ -542,12 +542,12 @@ args = ["-y", "@modelcontextprotocol/server-filesystem@2026.1.14", "${AL_REPO_RO
 
 ## Linked Git worktrees
 
-When invoked inside a linked Git worktree (`git worktree add`, nested under `.agent-layer/worktrees/` or located elsewhere), Agent Layer resolves two roots from Git filesystem metadata without shelling out to `git` and while ignoring inherited `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_COMMON_DIR` overrides:
+When invoked inside a linked Git worktree (`git worktree add`, nested under `.agent-layer/worktrees/` or located elsewhere), Agent Layer resolves two roots via `git` while ignoring inherited `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_COMMON_DIR` overrides:
 
 - **Configuration root (`ConfigRoot`, main checkout):** owns `.agent-layer/` configuration (`config.toml`, `instructions/`, `skills/`, `commands.allow`, `gitignore.block`, `.env`, `al.version`), repo-local provider homes (`.claude-config/`, `.codex/`, `.agy/`, `.grok-config/`), durable state (`.agent-layer/state/`), and shared `.agent-layer/working/` & `.agent-layer/cache/`.
 - **Workspace root (`WorkspaceRoot`, linked worktree):** owns disposable generated workspace files (`AGENTS.md`, `.claude/CLAUDE.md`, `.github/copilot-instructions.md`, `.mcp.json`, `.claude/`, `.codex/` project layer, `.grok/`, `.muse/`, `.vscode/`, `.copilot/`, `.agents/`, `.gitignore`) with `${AL_REPO_ROOT}` bound to the worktree.
 
-Ordinary checkouts, subdirectories, initialized or deinitialized submodules, and bare-repo worktrees continue to behave as standalone checkouts. Malformed, dangling, or ambiguous linked-worktree metadata (such as `--separate-git-dir` without `core.worktree`) fails closed with zero writes. Version dispatch reads `<main>/.agent-layer/al.version` and requires `1.6.0` or newer on the main checkout.
+Ordinary checkouts, subdirectories, submodules, and bare-repo worktrees continue to behave as standalone checkouts. Malformed or dangling linked-worktree `.git` gitfiles fail closed with zero writes. Version dispatch reads `<main>/.agent-layer/al.version` and requires `1.6.0` or newer on the main checkout.
 
 ### Provider-specific linked-worktree behavior
 

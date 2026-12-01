@@ -359,26 +359,7 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 		if !HasFailResultForCheck(results, messages.DoctorCheckNameSkills) {
 			results = appendImportedSkills(results, partial)
 		}
-		for _, w := range alsync.AntigravityHTTPMCPWorktreeWarnings(partial) {
-			results = append(results, Result{
-				Status:         StatusWarn,
-				CheckName:      messages.DoctorCheckNameConfig,
-				Message:        w.Message,
-				Recommendation: w.Fix,
-			})
-		}
-		if partial.IsLinkedWorktree() {
-			for _, prereq := range alsync.CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), partial.Env, partial.Config.Agents) {
-				results = append(results, Result{
-					Status:         StatusWarn,
-					CheckName:      messages.DoctorCheckNameConfig,
-					Message:        prereq.Message(),
-					Recommendation: prereq.Fix(),
-				})
-			}
-		}
-
-		return results, partial
+		return appendLinkedWorktreeConfigWarnings(results, partial, configRoot, workspaceRoot), partial
 	}
 
 	results = append(results, Result{
@@ -386,6 +367,11 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 		CheckName: messages.DoctorCheckNameConfig,
 		Message:   messages.DoctorConfigLoaded,
 	})
+	results = appendLinkedWorktreeConfigWarnings(results, cfg, configRoot, workspaceRoot)
+	return appendImportedSkills(results, cfg), cfg
+}
+
+func appendLinkedWorktreeConfigWarnings(results []Result, cfg *config.ProjectConfig, configRoot, workspaceRoot string) []Result {
 	for _, w := range alsync.AntigravityHTTPMCPWorktreeWarnings(cfg) {
 		results = append(results, Result{
 			Status:         StatusWarn,
@@ -404,7 +390,7 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 			})
 		}
 	}
-	return appendImportedSkills(results, cfg), cfg
+	return results
 }
 
 // appendImportedSkills adds the imported skill tier to cfg.Skills with the same

@@ -63,11 +63,6 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 // (for Codex CLI or VS Code) or main's .codex already exists.
 func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) error {
 	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
-	if linked {
-		if err := ensureWorkspacePathContained(sys, workspaceRoot, filepath.Join(workspaceRoot, ".codex", "config.toml"), false); err != nil {
-			return err
-		}
-	}
 	if err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled, nil); err != nil {
 		return err
 	}

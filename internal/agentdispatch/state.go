@@ -23,7 +23,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
-	projectroot "github.com/conn-castle/agent-layer/internal/root"
 )
 
 const (
@@ -59,26 +58,25 @@ var (
 // transcripts remain provider-owned; this record contains only the alias
 // needed for explicit continuation.
 type Session struct {
-	Name                      string                        `json:"name"`
-	Agent                     string                        `json:"agent"`
-	Model                     string                        `json:"model,omitempty"`
-	ReasoningEffort           string                        `json:"reasoning_effort,omitempty"`
-	TargetPinned              bool                          `json:"target_pinned,omitempty"`
-	MaxDepth                  int                           `json:"max_depth,omitempty"`
-	ProviderSessionID         string                        `json:"provider_session_id,omitempty"`
-	SessionMCPID              string                        `json:"session_mcp_id,omitempty"`
-	SessionMCPDigest          string                        `json:"session_mcp_digest,omitempty"`
-	SessionMCPServers         []SessionMCPServer            `json:"-"`
-	CreatedAt                 time.Time                     `json:"created_at"`
-	LastUsedAt                time.Time                     `json:"last_used_at"`
-	State                     string                        `json:"state,omitempty"`
-	RunID                     string                        `json:"run_id,omitempty"`
-	ActiveRunID               string                        `json:"active_run_id,omitempty"`
-	ActiveClaimKnown          bool                          `json:"active_claim_known,omitempty"`
-	ContinuationReservationID string                        `json:"continuation_reservation_id,omitempty"`
-	OriginWorkspaceRoot       string                        `json:"origin_workspace_root,omitempty"`
-	OriginWorkDir             string                        `json:"origin_work_dir,omitempty"`
-	OriginWorktreeIdentity    *projectroot.WorktreeIdentity `json:"origin_worktree_identity,omitempty"`
+	Name                      string             `json:"name"`
+	Agent                     string             `json:"agent"`
+	Model                     string             `json:"model,omitempty"`
+	ReasoningEffort           string             `json:"reasoning_effort,omitempty"`
+	TargetPinned              bool               `json:"target_pinned,omitempty"`
+	MaxDepth                  int                `json:"max_depth,omitempty"`
+	ProviderSessionID         string             `json:"provider_session_id,omitempty"`
+	SessionMCPID              string             `json:"session_mcp_id,omitempty"`
+	SessionMCPDigest          string             `json:"session_mcp_digest,omitempty"`
+	SessionMCPServers         []SessionMCPServer `json:"-"`
+	CreatedAt                 time.Time          `json:"created_at"`
+	LastUsedAt                time.Time          `json:"last_used_at"`
+	State                     string             `json:"state,omitempty"`
+	RunID                     string             `json:"run_id,omitempty"`
+	ActiveRunID               string             `json:"active_run_id,omitempty"`
+	ActiveClaimKnown          bool               `json:"active_claim_known,omitempty"`
+	ContinuationReservationID string             `json:"continuation_reservation_id,omitempty"`
+	OriginWorkspaceRoot       string             `json:"origin_workspace_root,omitempty"`
+	OriginWorkDir             string             `json:"origin_work_dir,omitempty"`
 }
 
 // RunRecord is private, recoverable dispatch evidence. It never contains the

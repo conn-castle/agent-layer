@@ -690,18 +690,8 @@ func prepareTargetProjection(project *config.ProjectConfig, workspaceRoot string
 
 	var err error
 	if target.SharedSkillProject {
-		if project != nil && project.IsLinkedWorktree() {
-			if err := sync.EnsureWorkspacePathContained(sync.RealSystem{}, workspaceRoot, filepath.Join(projectionRoot, ".agents", "skills"), false); err != nil {
-				return "", syncRunExitError(err)
-			}
-		}
 		err = sync.WriteAgentSkills(sync.RealSystem{}, projectionRoot, project.Skills)
 	} else {
-		if project != nil && project.IsLinkedWorktree() {
-			if err := sync.EnsureWorkspacePathContained(sync.RealSystem{}, workspaceRoot, filepath.Join(projectionRoot, ".claude", "skills"), false); err != nil {
-				return "", syncRunExitError(err)
-			}
-		}
 		err = sync.WriteClaudeSkills(sync.RealSystem{}, projectionRoot, project.Skills)
 	}
 	if err != nil {

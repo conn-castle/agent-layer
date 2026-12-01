@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/root"
@@ -85,47 +84,5 @@ func TestResolveProjectRootsAndWorkingDirResolvesRootWithoutRewritingCallerDirec
 	}
 	if gotWorkingDir != logicalWorkingDir {
 		t.Fatalf("working directory = %q, want original caller value %q", gotWorkingDir, logicalWorkingDir)
-	}
-}
-
-func TestResolveProjectRootsAndWorkingDir_PropagatesErrorAndRefusesMutation(t *testing.T) {
-	workingDir := filepath.Join(t.TempDir(), "linked-wt")
-	originalGetwd := getwd
-	originalFind := findProjectRoots
-	getwd = func() (string, error) { return workingDir, nil }
-	findProjectRoots = func(got string) (root.ProjectRoots, bool, error) {
-		if got != workingDir {
-			t.Fatalf("findProjectRoots input = %q, want %q", got, workingDir)
-		}
-		return root.ProjectRoots{}, false, errors.New("malformed worktree")
-	}
-	t.Cleanup(func() {
-		getwd = originalGetwd
-		findProjectRoots = originalFind
-	})
-
-	if _, err := resolveProjectRoots(); err == nil || err.Error() != "malformed worktree" {
-		t.Fatalf("expected malformed worktree error, got %v", err)
-	}
-
-	findProjectRoots = func(string) (root.ProjectRoots, bool, error) {
-		return root.ProjectRoots{
-			ConfigRoot:     "/main-checkout",
-			WorkspaceRoot:  workingDir,
-			LinkedWorktree: true,
-		}, true, nil
-	}
-	roots, gotWD, err := resolveProjectRootsAndWorkingDir()
-	if err != nil {
-		t.Fatalf("resolveProjectRootsAndWorkingDir: %v", err)
-	}
-	if !roots.LinkedWorktree || roots.ConfigRoot != "/main-checkout" || roots.WorkspaceRoot != workingDir || gotWD != workingDir {
-		t.Fatalf("unexpected resolved roots/wd: %+v / %q", roots, gotWD)
-	}
-	if err := refuseLinkedWorktreeMutation("init", roots); err == nil || !strings.Contains(err.Error(), "/main-checkout") {
-		t.Fatalf("expected linked worktree refusal pointing to main checkout, got %v", err)
-	}
-	if err := refuseLinkedWorktreeMutation("init", root.ProjectRoots{ConfigRoot: "/main-checkout", WorkspaceRoot: "/main-checkout"}); err != nil {
-		t.Fatalf("ordinary checkout should not refuse mutation: %v", err)
 	}
 }

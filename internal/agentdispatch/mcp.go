@@ -16,7 +16,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/config"
-	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
@@ -62,18 +61,17 @@ type MCPServerOptions struct {
 // dispatchToolServer holds the resolved per-process configuration shared by
 // every tool handler.
 type dispatchToolServer struct {
-	root                   string
-	workspaceRoot          string
-	originWorktreeIdentity *projectroot.WorktreeIdentity
-	version                string
-	workDir                string
-	env                    []string
-	waitTimeout            time.Duration
-	toolTimeout            time.Duration
-	progressInterval       time.Duration
-	discoveryOnce          sync.Once
-	discoveryGate          chan struct{}
-	discoveryCleanup       *agentoptions.DiscoveryCleanup
+	root             string
+	workspaceRoot    string
+	version          string
+	workDir          string
+	env              []string
+	waitTimeout      time.Duration
+	toolTimeout      time.Duration
+	progressInterval time.Duration
+	discoveryOnce    sync.Once
+	discoveryGate    chan struct{}
+	discoveryCleanup *agentoptions.DiscoveryCleanup
 	// start is the release selection at server start; freshness compares it.
 	start       releaseSelection
 	development developmentSelection
@@ -164,15 +162,12 @@ func newDispatchToolServer(opts MCPServerOptions) (*dispatchToolServer, error) {
 		env = os.Environ()
 	}
 	workspaceRoot := effectiveWorkspaceRoot(root, opts.WorkspaceRoot)
-	var originIdentity *projectroot.WorktreeIdentity
 	if isLinkedWorkspace(root, workspaceRoot) {
 		roots, wtErr := verifyLiveLinkedWorktree(root, workspaceRoot)
 		if wtErr != nil {
 			return nil, wtErr
 		}
 		workspaceRoot = roots.WorkspaceRoot
-		id := roots.WorktreeIdentity
-		originIdentity = &id
 	}
 	project, err := config.LoadProjectConfigForWorkspace(root, workspaceRoot)
 	if err != nil {
@@ -182,9 +177,8 @@ func newDispatchToolServer(opts MCPServerOptions) (*dispatchToolServer, error) {
 		return nil, err
 	}
 	tools := &dispatchToolServer{
-		root:                   root,
-		workspaceRoot:          workspaceRoot,
-		originWorktreeIdentity: originIdentity,
+		root:          root,
+		workspaceRoot: workspaceRoot,
 		// MCP initialization includes display metadata; CLI selection uses the version alone.
 		version:          strings.SplitN(opts.Version, " ", 2)[0],
 		workDir:          opts.WorkDir,
@@ -305,26 +299,9 @@ func guard[In, Out any](timeout time.Duration, handler mcp.ToolHandlerFor[In, Ou
 	}
 }
 
-func (s *dispatchToolServer) checkWorkspaceIdentity() error {
-	if s.originWorktreeIdentity == nil {
-		return nil
-	}
-	roots, err := verifyLiveLinkedWorktree(s.root, s.workspaceRoot)
-	if err != nil {
-		return exitError(ExitUnavailable, fmt.Sprintf("linked worktree at %s is no longer available (%v); reconnect the agent-layer MCP server; wait, inspect, output and cancel remain available", s.workspaceRoot, err))
-	}
-	if !roots.WorktreeIdentity.SameInstance(*s.originWorktreeIdentity) {
-		return exitError(ExitUnavailable, fmt.Sprintf("linked worktree at %s was removed or recreated since this dispatch server connected; reconnect the agent-layer MCP server; wait, inspect, output and cancel remain available", s.workspaceRoot))
-	}
-	return nil
-}
-
 func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolRequest, _ OptionsInput) (*mcp.CallToolResult, *OptionsResponse, error) {
 	if err := s.checkFreshness(); err != nil {
 		return nil, nil, err
-	}
-	if err := s.checkWorkspaceIdentity(); err != nil {
-		return nil, nil, toolError(err)
 	}
 	release, err := s.acquireDiscovery(ctx)
 	if err != nil {
@@ -347,9 +324,6 @@ func (s *dispatchToolServer) handleStart(ctx context.Context, _ *mcp.CallToolReq
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	if err := s.checkWorkspaceIdentity(); err != nil {
-		return nil, nil, toolError(err)
-	}
 	var out bytes.Buffer
 	err := Start(StartOptions{
 		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
@@ -358,8 +332,7 @@ func (s *dispatchToolServer) handleStart(ctx context.Context, _ *mcp.CallToolReq
 		Role: strings.TrimSpace(input.Role), Skill: strings.TrimSpace(input.Skill),
 		MaxDepth: input.MaxDepth, Prompt: input.Prompt, PromptFile: input.PromptFile,
 		Stdout: &out, Stderr: io.Discard, Env: s.env,
-		beforeProvider:           s.acquireProvider,
-		expectedWorktreeIdentity: s.originWorktreeIdentity,
+		beforeProvider: s.acquireProvider,
 	})
 	return decodeResult(&out, err)
 }
@@ -380,17 +353,13 @@ func (s *dispatchToolServer) handleContinue(ctx context.Context, _ *mcp.CallTool
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	if err := s.checkWorkspaceIdentity(); err != nil {
-		return nil, nil, toolError(err)
-	}
 	var out bytes.Buffer
 	err := Continue(ContinueOptions{
 		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
 		WorkDir: s.workDir, Handle: strings.TrimSpace(input.Handle),
 		Prompt: input.Prompt, PromptFile: input.PromptFile,
 		Stdout: &out, Stderr: io.Discard, Env: s.env,
-		beforeProvider:           s.acquireProvider,
-		expectedWorktreeIdentity: s.originWorktreeIdentity,
+		beforeProvider: s.acquireProvider,
 	})
 	return decodeResult(&out, err)
 }

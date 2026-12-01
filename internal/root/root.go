@@ -60,13 +60,8 @@ func FindRepoRoot(start string) (string, error) {
 	}
 	starts := distinctStartPaths(logical, physical)
 
-	if boundaryRoot, ok := detectBareWorktreeBoundary(starts, physical); ok {
-		if foundDir, found, ferr := findAgentLayerRootBounded(physical, boundaryRoot); ferr != nil {
-			return "", ferr
-		} else if found {
-			return foundDir, nil
-		}
-		return boundaryRoot, nil
+	if bareRoot, ok := findBareWorktreeRepoRoot(starts, physical); ok {
+		return bareRoot, nil
 	}
 
 	for _, candidate := range starts {

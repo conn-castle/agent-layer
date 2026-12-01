@@ -25,13 +25,23 @@ import (
 )
 
 var (
-	checkInstructions               = warnings.CheckInstructions
-	checkInstructionsForWorkspace   = warnings.CheckInstructionsForWorkspace
+	checkInstructions             = warnings.CheckInstructions
+	checkInstructionsForWorkspace = func(configRoot, workspaceRoot string, threshold *int) ([]warnings.Warning, error) {
+		if configRoot == workspaceRoot {
+			return checkInstructions(configRoot, threshold)
+		}
+		return warnings.CheckInstructionsForWorkspace(configRoot, workspaceRoot, threshold)
+	}
 	measureInstructions             = warnings.MeasureInstructions
-	measureInstructionsForWorkspace = warnings.MeasureInstructionsForWorkspace
-	checkMCPServers                 = warnings.CheckMCPServers
-	checkPolicy                     = warnings.CheckPolicy
-	checkModels                     = doctor.CheckModelsWithProgress
+	measureInstructionsForWorkspace = func(configRoot, workspaceRoot string) (int, string, error) {
+		if configRoot == workspaceRoot {
+			return measureInstructions(configRoot)
+		}
+		return warnings.MeasureInstructionsForWorkspace(configRoot, workspaceRoot)
+	}
+	checkMCPServers = warnings.CheckMCPServers
+	checkPolicy     = warnings.CheckPolicy
+	checkModels     = doctor.CheckModelsWithProgress
 )
 
 func newDoctorCmd() *cobra.Command {
@@ -167,12 +177,7 @@ func newDoctorCmd() *cobra.Command {
 				}
 
 				// Instructions check
-				var instWarnings []warnings.Warning
-				if roots.LinkedWorktree {
-					instWarnings, err = checkInstructionsForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot, cfg.Config.Warnings.InstructionTokenThreshold)
-				} else {
-					instWarnings, err = checkInstructions(roots.ConfigRoot, cfg.Config.Warnings.InstructionTokenThreshold)
-				}
+				instWarnings, err := checkInstructionsForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot, cfg.Config.Warnings.InstructionTokenThreshold)
 				if err != nil {
 					_, _ = fmt.Fprintln(out, color.RedString(messages.DoctorInstructionsCheckFailedFmt, err))
 					hasFail = true
@@ -181,11 +186,7 @@ func newDoctorCmd() *cobra.Command {
 				}
 				// Measure instructions for the size summary (independent of the threshold check
 				// above, which is skipped entirely when the threshold is disabled).
-				if roots.LinkedWorktree {
-					instTokens, instSubject, instErr = measureInstructionsForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
-				} else {
-					instTokens, instSubject, instErr = measureInstructions(roots.ConfigRoot)
-				}
+				instTokens, instSubject, instErr = measureInstructionsForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
 
 				// MCP check (Doctor runs discovery)
 				enabledServerIDs := projection.EffectiveEnabledServerIDs(cfg.Config)
