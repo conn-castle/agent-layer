@@ -39,6 +39,13 @@ func WithoutDiscovery() []string {
 	return withoutDiscovery(os.Environ())
 }
 
+// FilterDiscovery returns a copy of environ with every Git repository-discovery
+// variable removed, while preserving Git credentials, transport settings, and
+// configuration overrides.
+func FilterDiscovery(environ []string) []string {
+	return withoutDiscovery(environ)
+}
+
 // withoutDiscovery filters an explicit environment, so the behavior is testable
 // without mutating the process.
 func withoutDiscovery(environ []string) []string {

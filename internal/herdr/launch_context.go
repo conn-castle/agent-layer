@@ -33,6 +33,7 @@ type launchContext struct {
 	PID           int     `json:"pid"`
 	ProcessStart  string  `json:"process_start"`
 	ProjectRoot   string  `json:"project_root"`
+	WorkspaceRoot string  `json:"workspace_root,omitempty"`
 	Provider      string  `json:"provider"`
 	SocketPath    string  `json:"socket_path"`
 	LaunchCWD     string  `json:"launch_cwd,omitempty"`
@@ -45,6 +46,13 @@ type launchContext struct {
 // CaptureLaunch binds session hooks to an AL terminal launch in this project.
 // It stores identity and the effective provider home; recovery reapplies project configuration.
 func CaptureLaunch(root, runDir string, env []string, provider string) error {
+	return CaptureLaunchForWorkspace(root, root, runDir, env, provider)
+}
+
+// CaptureLaunchForWorkspace binds session hooks to an AL terminal launch whose
+// run records live in configRoot (main checkout) while the provider runs in
+// workspaceRoot (the linked worktree, or configRoot for ordinary checkouts).
+func CaptureLaunchForWorkspace(configRoot, workspaceRoot, runDir string, env []string, provider string) error {
 	values := environment(env)
 	if values[EnvEnabled] != "1" {
 		return nil
@@ -52,9 +60,19 @@ func CaptureLaunch(root, runDir string, env []string, provider string) error {
 	if values[EnvSocketPath] == "" || values[EnvPaneID] == "" {
 		return errors.New("HerdR launch context is incomplete (need HERDR_ENV=1, HERDR_SOCKET_PATH, and HERDR_PANE_ID)")
 	}
-	canonicalRoot, canonicalRunDir, err := canonicalRunDirectory(root, runDir)
+	canonicalRoot, canonicalRunDir, err := canonicalRunDirectory(configRoot, runDir)
 	if err != nil {
 		return err
+	}
+	canonicalWorkspace := ""
+	if workspaceRoot != "" {
+		resolvedWorkspace, wErr := canonicalDirectory(workspaceRoot)
+		if wErr != nil {
+			return fmt.Errorf("resolve HerdR workspace root: %w", wErr)
+		}
+		if resolvedWorkspace != canonicalRoot {
+			canonicalWorkspace = resolvedWorkspace
+		}
 	}
 	pid := os.Getpid()
 	_, start, err := processLineage(pid)
@@ -62,13 +80,14 @@ func CaptureLaunch(root, runDir string, env []string, provider string) error {
 		return fmt.Errorf("identify HerdR launch process %d: %w", pid, err)
 	}
 	context := launchContext{
-		Version:      1,
-		PID:          pid,
-		ProcessStart: start,
-		ProjectRoot:  canonicalRoot,
-		Provider:     provider,
-		SocketPath:   values[EnvSocketPath],
-		PaneID:       values[EnvPaneID],
+		Version:       1,
+		PID:           pid,
+		ProcessStart:  start,
+		ProjectRoot:   canonicalRoot,
+		WorkspaceRoot: canonicalWorkspace,
+		Provider:      provider,
+		SocketPath:    values[EnvSocketPath],
+		PaneID:        values[EnvPaneID],
 	}
 	if key := providerHomeKey(provider); key != "" {
 		home := values[key]
@@ -392,7 +411,14 @@ func validateLaunchContext(context launchContext, root, provider string) error {
 	if context.Version != 1 || context.PID <= 1 || context.ProcessStart == "" || context.Provider != provider || context.ProjectRoot != root {
 		return errors.New("unexpected identity")
 	}
-	if !validSocketPath(context.SocketPath, context.LaunchCWD, root) || !safePaneID(context.PaneID) {
+	socketRoot := root
+	if context.WorkspaceRoot != "" {
+		if !filepath.IsAbs(context.WorkspaceRoot) || filepath.Clean(context.WorkspaceRoot) != context.WorkspaceRoot {
+			return errors.New("invalid HerdR workspace root")
+		}
+		socketRoot = context.WorkspaceRoot
+	}
+	if !validSocketPath(context.SocketPath, context.LaunchCWD, socketRoot) || !safePaneID(context.PaneID) {
 		return errors.New("invalid HerdR socket or pane")
 	}
 	if context.ProviderHome != nil && ((*context.ProviderHome != "" && !filepath.IsAbs(*context.ProviderHome)) || providerHomeKey(provider) == "") {

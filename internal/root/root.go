@@ -15,24 +15,14 @@ const (
 )
 
 // FindAgentLayerRoot walks upward from start until it finds a directory containing .agent-layer/.
+// In a linked Git worktree, it resolves the main checkout's configuration root.
 // It returns the root path, whether it was found, and any error encountered.
 func FindAgentLayerRoot(start string) (string, bool, error) {
-	logical, physical, err := resolveStartPaths(start)
-	if err != nil {
+	roots, found, err := FindProjectRoots(start)
+	if err != nil || !found {
 		return "", false, err
 	}
-	for _, candidate := range distinctStartPaths(logical, physical) {
-		root, found, err := findAgentLayerRoot(candidate)
-		if err != nil || !found {
-			if err != nil {
-				return "", false, err
-			}
-			continue
-		}
-		resolved, err := resolveFoundRoot(start, root)
-		return resolved, true, err
-	}
-	return "", false, nil
+	return roots.ConfigRoot, true, nil
 }
 
 func findAgentLayerRoot(start string) (string, bool, error) {
@@ -60,12 +50,19 @@ func findAgentLayerRoot(start string) (string, bool, error) {
 
 // FindRepoRoot returns the repo root for initialization.
 // It prefers an existing .agent-layer directory, then a .git directory or file, and falls back to start.
+// Recognized bare-repo worktree boundaries stop lookup at their boundary so
+// initialization targets that standalone worktree instead of an outer repo,
+// while initialized submodules keep ordinary unbounded lookup.
 func FindRepoRoot(start string) (string, error) {
 	logical, physical, err := resolveStartPaths(start)
 	if err != nil {
 		return "", err
 	}
 	starts := distinctStartPaths(logical, physical)
+
+	if bareRoot, ok := findBareWorktreeRepoRoot(starts, physical); ok {
+		return bareRoot, nil
+	}
 
 	for _, candidate := range starts {
 		root, found, err := findAgentLayerRoot(candidate)

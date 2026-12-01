@@ -25,7 +25,7 @@ func CheckMusePolicy(ctx context.Context, cfg *config.ProjectConfig) (results []
 	if err != nil {
 		return musePolicyWarning(err)
 	}
-	root, err := filepath.EvalSymlinks(cfg.Root)
+	root, err := filepath.EvalSymlinks(cfg.EffectiveWorkspaceRoot())
 	if err != nil {
 		return musePolicyWarning(err)
 	}

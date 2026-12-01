@@ -1,0 +1,176 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/install"
+	"github.com/conn-castle/agent-layer/internal/testutil"
+)
+
+func setupWorktreeCLIRepo(t *testing.T) (mainDir, wtDir string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("AL_WORKSPACE_ROOT", "")
+	t.Setenv("AL_MCP_WORKING_DIR", "")
+
+	base := t.TempDir()
+	mainDir = testutil.InitGitRepo(t, filepath.Join(base, "main"))
+	if err := install.Run(mainDir, install.Options{System: install.RealSystem{}}); err != nil {
+		t.Fatalf("install.Run: %v", err)
+	}
+	cfg := `[approvals]
+mode = "all"
+[agents.claude]
+enabled = true
+[agents.claude_vscode]
+enabled = false
+[agents.codex]
+enabled = true
+local_config_dir = true
+[agents.antigravity]
+enabled = true
+[agents.grok]
+enabled = false
+[agents.muse]
+enabled = false
+[agents.vscode]
+enabled = false
+[agents.copilot_cli]
+enabled = false
+[[mcp.servers]]
+id = "repo-fs"
+enabled = true
+clients = ["antigravity"]
+transport = "stdio"
+command = "/bin/echo"
+args = ["${AL_REPO_ROOT}"]
+env = { TOKEN = "${AL_SECRET_TOKEN}" }
+`
+	if err := os.WriteFile(filepath.Join(mainDir, ".agent-layer", "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mainDir, ".agent-layer", ".env"), []byte("AL_SECRET_TOKEN=cli-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testutil.RunGit(t, mainDir, "add", ".gitignore")
+	testutil.RunGit(t, mainDir, "commit", "--quiet", "-m", "init al")
+	wtDir = testutil.AddWorktree(t, mainDir, filepath.Join(base, "wt"), "feat-cli")
+	return mainDir, wtDir
+}
+
+func runCLICmd(t *testing.T, dir string, args ...string) (string, string, error) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	var err error
+	testutil.WithWorkingDir(t, dir, func() {
+		err = execute(context.Background(), append([]string{"al"}, args...), &stdout, &stderr)
+	})
+	return stdout.String(), stderr.String(), err
+}
+
+func TestWorktreeCLI_RefusalsAllowedNoticesAndDoctor(t *testing.T) {
+	mainDir, wtDir := setupWorktreeCLIRepo(t)
+
+	// Mutating setup commands refuse cleanly in a linked worktree and direct to main.
+	for _, args := range [][]string{
+		{"init", "--no-wizard"},
+		{"init", "--here", "--no-wizard"},
+		{"upgrade", "--yes", "--apply-managed-updates"},
+		{"upgrade", "rollback", "snap-1"},
+		{"upgrade", "repair-gitignore-block"},
+		{"wizard"},
+		{"skills", "pull"},
+		{"instructions", "pull"},
+	} {
+		_, _, err := runCLICmd(t, wtDir, args...)
+		if err == nil || !strings.Contains(err.Error(), mainDir) {
+			t.Fatalf("al %v in worktree: err=%v, want refusal naming %s", args, err, mainDir)
+		}
+	}
+
+	// Read-only subcommands succeed in a linked worktree.
+	for _, args := range [][]string{
+		{"upgrade", "plan"},
+		{"upgrade", "rollback", "--list"},
+		{"skills", "status"},
+		{"instructions", "status"},
+	} {
+		if _, stderr, err := runCLICmd(t, wtDir, args...); err != nil {
+			t.Fatalf("read-only al %v failed: %v (stderr=%s)", args, err, stderr)
+		}
+	}
+
+	// Sync emits linked-worktree notice (noting inactive branch config.toml when present), suppressed by -q.
+	if err := os.MkdirAll(filepath.Join(wtDir, ".agent-layer"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, ".agent-layer", "config.toml"), []byte("# inactive\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := runCLICmd(t, wtDir, "sync")
+	if err != nil {
+		t.Fatalf("al sync in worktree: %v (stderr=%s)", err, stderr)
+	}
+	if !strings.Contains(stderr, mainDir) || !strings.Contains(stderr, "inactive") {
+		t.Fatalf("expected linked-worktree notice with mainDir and inactive note, got: %q", stderr)
+	}
+
+	_, quietStderr, err := runCLICmd(t, wtDir, "-q", "sync")
+	if err != nil {
+		t.Fatalf("al -q sync: %v (stderr=%s)", err, quietStderr)
+	}
+	if strings.Contains(quietStderr, mainDir) {
+		t.Fatalf("expected -q to suppress linked-worktree notice, got: %q", quietStderr)
+	}
+
+	// Doctor reports both roots, loads config from main, and prints the linked-worktree notice.
+	docOut, _, _ := runCLICmd(t, wtDir, "doctor")
+	for _, want := range []string{mainDir, wtDir, "Linked Git worktree:", "[OK]   Config"} {
+		if !strings.Contains(docOut, want) {
+			t.Fatalf("doctor output missing %q:\n%s", want, docOut)
+		}
+	}
+
+	// Doctor's notice honors -q and warnings.noise_mode = "quiet"; its header
+	// still names both roots.
+	quietDocOut, _, _ := runCLICmd(t, wtDir, "-q", "doctor")
+	configPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
+	cfg, err := os.ReadFile(configPath) // #nosec G304 -- test-owned fixture path.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, append(cfg, []byte("[warnings]\nnoise_mode = \"quiet\"\n")...), 0o600); err != nil { // #nosec G703 -- test-owned fixture path.
+		t.Fatal(err)
+	}
+	configQuietDocOut, _, _ := runCLICmd(t, wtDir, "doctor")
+	for name, out := range map[string]string{"-q": quietDocOut, "noise_mode": configQuietDocOut} {
+		if strings.Contains(out, "Linked Git worktree:") || !strings.Contains(out, mainDir) || !strings.Contains(out, wtDir) {
+			t.Fatalf("doctor with quiet %s: want both roots and no notice:\n%s", name, out)
+		}
+	}
+}
+
+func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
+	mainDir, wtDir := setupWorktreeCLIRepo(t)
+	if _, _, err := runCLICmd(t, wtDir, "sync"); err != nil {
+		t.Fatalf("sync worktree: %v", err)
+	}
+
+	call := testutil.CaptureExec(t, &mcpExecSyscall, nil)
+	t.Setenv(config.EnvWorkspaceRoot, wtDir)
+	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
+		t.Fatalf("__mcp-exec failed: %v", err)
+	}
+	call.AssertCalled(t, "/bin/echo", []string{"/bin/echo", wtDir})
+	if !strings.Contains(strings.Join(call.Env, "\n"), "TOKEN=cli-secret") {
+		t.Fatalf("__mcp-exec env missing resolved secret TOKEN=cli-secret")
+	}
+}

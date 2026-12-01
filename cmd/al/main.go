@@ -267,12 +267,17 @@ func hasQuietFlag(args []string) bool {
 }
 
 func quietFromConfig(cwd string) bool {
-	rootDir, found, err := findAgentLayerRoot(cwd)
+	roots, found, err := findProjectRoots(cwd)
 	if err != nil || !found {
 		return false
 	}
-	paths := config.DefaultPaths(rootDir)
-	cfg, err := config.LoadConfigLenient(paths.ConfigPath)
+	return quietFromConfigRoot(roots.ConfigRoot)
+}
+
+// quietFromConfigRoot reports whether configRoot's config.toml sets
+// warnings.noise_mode = "quiet". An unreadable config is not quiet.
+func quietFromConfigRoot(configRoot string) bool {
+	cfg, err := config.LoadConfigLenient(config.DefaultPaths(configRoot).ConfigPath)
 	if err != nil {
 		return false
 	}

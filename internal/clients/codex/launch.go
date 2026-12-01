@@ -13,6 +13,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
 
@@ -20,7 +21,7 @@ import (
 var execFunc = clients.ExecHandoff
 
 // HomeDirName is the repo-local CODEX_HOME directory under the project root.
-const HomeDirName = ".codex"
+const HomeDirName = providerhome.CodexDirName
 
 // Launch starts the Codex CLI with the configured options.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
@@ -31,13 +32,13 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, "codex", err)
 	}
 
-	env = ConfigureEnvironment(cfg.Root, env, cfg.Config.Agents.Codex, os.Stderr)
+	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Codex, os.Stderr)
 	if err := EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Codex); err != nil {
 		return err
 	}
 
 	if runInfo != nil {
-		if err := herdr.CaptureLaunch(cfg.Root, runInfo.Dir, env, "codex"); err != nil {
+		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "codex"); err != nil {
 			return fmt.Errorf("prepare Codex HerdR recovery: %w", err)
 		}
 	}
@@ -51,21 +52,35 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 // ConfigureEnvironment applies the Codex environment rules shared by the
 // interactive launcher, headless Agent Dispatch, and model discovery.
 func ConfigureEnvironment(root string, env []string, cfg config.CodexConfig, warning io.Writer) []string {
-	if !config.CodexLocalConfigDirEnabled(cfg) {
-		return clients.ClearStaleHome(root, env, "CODEX_HOME", HomeDirName)
-	}
+	return ConfigureEnvironmentForWorkspace(root, root, env, cfg, warning)
+}
 
-	expected := filepath.Join(root, HomeDirName)
+// ConfigureEnvironmentForWorkspace applies Codex environment rules with
+// repo-local CODEX_HOME anchored to configRoot (main checkout) while resolving
+// bare shorthand and redirecting worktree CODEX_HOME overrides away from
+// workspaceRoot/.codex.
+func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.CodexConfig, warning io.Writer) []string {
 	current, ok := clients.GetEnv(env, "CODEX_HOME")
-	if !ok || current == "" {
-		return clients.SetUniqueEnv(env, "CODEX_HOME", expected)
+	localConfigDir := config.CodexLocalConfigDirEnabled(cfg)
+	if !ok && !localConfigDir {
+		return env
 	}
-	selected := clients.ResolveRelativeHome(root, current, HomeDirName)
-	env = clients.SetUniqueEnv(env, "CODEX_HOME", selected)
-	if !clients.SamePath(selected, expected) && warning != nil {
-		_, _ = fmt.Fprintf(warning, messages.ClientsCodexHomeWarningFmt, current, expected)
+	// providerhome.SelectCodex is shared with the linked-worktree trust check so
+	// both always agree on the home native Codex loads.
+	selection := providerhome.SelectCodex(configRoot, workspaceRoot, current, ok, localConfigDir)
+	if !selection.Export {
+		return clients.UnsetEnv(env, "CODEX_HOME")
 	}
-	return env
+	if warning != nil {
+		expected := filepath.Join(configRoot, HomeDirName)
+		switch {
+		case selection.WorktreeRedirect && !clients.IsHomeShorthand(current, HomeDirName):
+			_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, "CODEX_HOME", current, expected)
+		case selection.Foreign:
+			_, _ = fmt.Fprintf(warning, messages.ClientsCodexHomeWarningFmt, current, expected)
+		}
+	}
+	return clients.SetUniqueEnv(env, "CODEX_HOME", selection.Home)
 }
 
 // EnsureSelectedHome creates the repo-local CODEX_HOME when local config is

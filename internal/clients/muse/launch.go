@@ -53,13 +53,13 @@ func Launch(project *config.ProjectConfig, runInfo *run.Info, env []string, pass
 	if err != nil {
 		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, ExecutableName, err)
 	}
-	args := BaseArgs(project.Root, project.Config)
+	args := BaseArgs(project.EffectiveWorkspaceRoot(), project.Config)
 	args = clients.MergeArgs(args, passArgs, nil,
 		[]string{flagWorkspace, flagModel, flagReasoningEffort, flagApprovalMode, flagApprovalJudge})
 	if runInfo != nil {
 		// The sanitised native hooks need the pane and source identity. Recovery
 		// reruns canonical project configuration; it never replays launch flags.
-		if err := herdr.CaptureLaunch(project.Root, runInfo.Dir, env, "muse"); err != nil {
+		if err := herdr.CaptureLaunchForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), runInfo.Dir, env, "muse"); err != nil {
 			return fmt.Errorf("prepare Muse HerdR recovery: %w", err)
 		}
 	}

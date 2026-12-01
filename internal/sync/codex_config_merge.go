@@ -41,12 +41,14 @@ const (
 )
 
 type codexManagedConfig struct {
-	Content       string
-	TrustedRoot   string
-	ProjectRoot   string
-	AgentSpecific map[string]any
-	ChimeEnabled  bool
-	HerdREnabled  bool
+	Content           string
+	TrustedRoot       string
+	ExtraTrustedRoots []string
+	ProjectRoot       string
+	WorkspaceRoot     string
+	AgentSpecific     map[string]any
+	ChimeEnabled      bool
+	HerdREnabled      bool
 }
 
 type codexTomlEditor struct {
@@ -142,7 +144,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	if strings.TrimSpace(existing) == "" {
 		return managed.Content, nil
 	}
-	if err := validateCodexExistingShapes(path, existingMap, managedMap, managed.TrustedRoot); err != nil {
+	if err := validateCodexExistingShapes(path, existingMap, managedMap, managed.TrustedRoot, managed.ExtraTrustedRoots...); err != nil {
 		return "", err
 	}
 
@@ -267,7 +269,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	if _, err := editor.applyCodexChimeHook(path, managed.ChimeEnabled); err != nil {
 		return "", err
 	}
-	if _, err := editor.applyCodexHerdRHook(path, managed.HerdREnabled, managed.ProjectRoot); err != nil {
+	if _, err := editor.applyCodexHerdRHook(path, managed.HerdREnabled, managed.ProjectRoot, managed.WorkspaceRoot); err != nil {
 		return "", err
 	}
 	if fragment := extractNamespaceLines(managed.Content, []string{config.CodexMCPServersKey}); len(fragment) > 0 {
@@ -342,7 +344,7 @@ func cleanCodexChimeHook(sys System, root string) error {
 	return nil
 }
 
-func validateCodexExistingShapes(path string, existing map[string]any, managed map[string]any, trustedRoot string) error {
+func validateCodexExistingShapes(path string, existing map[string]any, managed map[string]any, trustedRoot string, extraTrustedRoots ...string) error {
 	for _, managedPath := range [][]string{{codexFeaturesKey}, {codexTUIKey}, {codexProjectsKey}} {
 		if value, ok := valueAtPath(existing, managedPath); ok {
 			if _, table := value.(map[string]any); !table {
@@ -350,9 +352,14 @@ func validateCodexExistingShapes(path string, existing map[string]any, managed m
 			}
 		}
 	}
-	if value, ok := valueAtPath(existing, []string{codexProjectsKey, trustedRoot}); ok {
-		if _, table := value.(map[string]any); !table {
-			return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, "projects."+tomlpatch.FormatKey(trustedRoot))
+	for _, rootPath := range append([]string{trustedRoot}, extraTrustedRoots...) {
+		if rootPath == "" {
+			continue
+		}
+		if value, ok := valueAtPath(existing, []string{codexProjectsKey, rootPath}); ok {
+			if _, table := value.(map[string]any); !table {
+				return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, "projects."+tomlpatch.FormatKey(rootPath))
+			}
 		}
 	}
 	// A managed root scalar that we will write (e.g. model) cannot coexist with an

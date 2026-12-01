@@ -72,13 +72,20 @@ func codexContextsWithPaintWait(root string, records []launchContext, hookID str
 	if len(records) == 0 {
 		return nil, false, nil
 	}
-	titleDisabled, err := codexProjectTitleDisabled(root)
-	if err != nil {
-		return nil, false, err
+	eligible := make([]launchContext, 0, len(records))
+	for _, record := range records {
+		titleDisabled, err := codexLaunchTitleDisabled(root, record)
+		if err != nil {
+			return nil, false, err
+		}
+		if !titleDisabled {
+			eligible = append(eligible, record)
+		}
 	}
-	if titleDisabled {
+	if len(eligible) == 0 {
 		return nil, false, nil
 	}
+	records = eligible
 
 	// A first main prompt can arrive before its title is painted. A title that
 	// already names another thread is definitive, and child/background events
@@ -162,6 +169,25 @@ func codexTitlePaintDeadline(deadline time.Time) time.Time {
 		return deadline
 	}
 	return retryUntil
+}
+
+// codexLaunchTitleDisabled checks the applicable Codex config for one launch
+// record: workspaceRoot/.codex/config.toml when the launch ran in a linked
+// worktree and that config exists, falling back to root/.codex/config.toml.
+func codexLaunchTitleDisabled(root string, record launchContext) (bool, error) {
+	if record.WorkspaceRoot != "" {
+		if canonicalWS, err := canonicalDirectory(record.WorkspaceRoot); err == nil {
+			wsPath := filepath.Join(canonicalWS, ".codex", "config.toml")
+			data, readErr := os.ReadFile(wsPath) // #nosec G304 -- canonical launch workspace root and fixed Codex path.
+			if readErr == nil {
+				return CodexTitleDisabled(data)
+			}
+			if !os.IsNotExist(readErr) {
+				return false, fmt.Errorf("read Codex terminal title configuration: %w", readErr)
+			}
+		}
+	}
+	return codexProjectTitleDisabled(root)
 }
 
 // codexProjectTitleDisabled reads the same project-local generated/native

@@ -86,11 +86,11 @@ func runDispatchQuota(cmd *cobra.Command, options dispatchQuotaFlags, query func
 	defer cancel()
 	var req quota.Request
 	if selection.NeedsProject() {
-		root, workDir, err := resolveRepoRootAndWorkingDir()
+		roots, workDir, err := resolveProjectRootsAndWorkingDir()
 		if err != nil {
 			return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitConfig, Message: "dispatch quota requires a readable Agent Layer project"})
 		}
-		project, err := config.LoadProjectConfig(root)
+		project, err := config.LoadProjectConfigForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
 		if err != nil {
 			return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitConfig, Message: "dispatch quota could not load project configuration"})
 		}

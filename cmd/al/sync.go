@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/sync"
@@ -23,9 +24,10 @@ func newSyncCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   messages.SyncUse,
 		Short: messages.SyncShort,
+		Long:  messages.SyncLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
@@ -33,7 +35,7 @@ func newSyncCmd() *cobra.Command {
 			// Only base configuration is read here. The skill sources sync
 			// projects are loaded inside the project lock by sync.Run so a
 			// concurrent `al skills` mutation cannot be observed half-applied.
-			cfg, err := config.LoadConfigFS(os.DirFS(root), root, config.DefaultPaths(root).ConfigPath)
+			cfg, err := config.LoadConfigFS(os.DirFS(roots.ConfigRoot), roots.ConfigRoot, config.DefaultPaths(roots.ConfigRoot).ConfigPath)
 			if err != nil {
 				return err
 			}
@@ -42,10 +44,15 @@ func newSyncCmd() *cobra.Command {
 			if effectiveQuiet {
 				stderr = io.Discard
 			}
+			if roots.LinkedWorktree {
+				if notice := clients.FormatLinkedWorktreeNotice(roots); notice != "" {
+					_, _ = fmt.Fprintln(stderr, notice)
+				}
+			}
 			if cfg.Warnings.VersionUpdateOnSync != nil && *cfg.Warnings.VersionUpdateOnSync {
 				updatewarn.WarnIfOutdated(commandContext(cmd), Version, stderr)
 			}
-			result, err := sync.RunContext(commandContext(cmd), root)
+			result, err := sync.RunForWorkspaceContext(commandContext(cmd), roots.ConfigRoot, roots.WorkspaceRoot)
 			if err != nil {
 				return err
 			}

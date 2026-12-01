@@ -62,6 +62,15 @@ func newInitCmd() *cobra.Command {
 		Short: messages.InitShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			wd, err := getwd()
+			if err != nil {
+				return err
+			}
+			if wtRoots, isLinked, err := detectLinkedWorktree(wd); err != nil {
+				return err
+			} else if isLinked {
+				return refuseLinkedWorktreeMutation(messages.InitUse, wtRoots)
+			}
 			root, cwd, err := resolveInitRoot(here)
 			if err != nil {
 				return err

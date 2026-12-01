@@ -86,7 +86,8 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
-	project, err := config.LoadProjectConfig(root)
+	workspaceRoot := effectiveWorkspaceRoot(root, req.WorkspaceRoot)
+	project, err := config.LoadProjectConfigForWorkspace(root, workspaceRoot)
 	if err != nil {
 		return nil, exitError(ExitConfig, err.Error())
 	}

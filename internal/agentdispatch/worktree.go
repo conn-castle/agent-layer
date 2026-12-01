@@ -1,0 +1,158 @@
+package agentdispatch
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/config"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
+	"github.com/conn-castle/agent-layer/internal/sync"
+)
+
+func effectiveWorkspaceRoot(configRoot, workspaceRoot string) string {
+	if strings.TrimSpace(workspaceRoot) != "" {
+		return workspaceRoot
+	}
+	return configRoot
+}
+
+func isLinkedWorkspace(configRoot, workspaceRoot string) bool {
+	return configRoot != "" && workspaceRoot != "" && !clients.SamePath(configRoot, workspaceRoot)
+}
+
+func validateWorkspaceWorkDir(workspaceRoot, workDir string) (string, error) {
+	ws, err := canonicalExistingDir(workspaceRoot)
+	if err != nil {
+		return "", wrapExitError(ExitUnavailable, fmt.Sprintf("dispatch workspace %s is unavailable", workspaceRoot), err)
+	}
+	if strings.TrimSpace(workDir) == "" {
+		return ws, nil
+	}
+	wd, err := canonicalExistingDir(workDir)
+	if err != nil {
+		return "", wrapExitError(ExitUnavailable, fmt.Sprintf("dispatch working directory %s is unavailable", workDir), err)
+	}
+	rel, err := filepath.Rel(ws, wd)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", exitError(ExitUnavailable, fmt.Sprintf("dispatch working directory %s resolves outside linked worktree %s", workDir, ws))
+	}
+	return wd, nil
+}
+
+func canonicalExistingDir(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", path)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Clean(abs), nil
+}
+
+func validateStartWorkspace(configRoot, workspaceRoot, workDir string) (string, string, error) {
+	ws := effectiveWorkspaceRoot(configRoot, workspaceRoot)
+	if !isLinkedWorkspace(configRoot, ws) {
+		return configRoot, workDir, nil
+	}
+	roots, err := verifyLiveLinkedWorktree(configRoot, ws)
+	if err != nil {
+		return "", "", err
+	}
+	canonicalWorkDir, err := validateWorkspaceWorkDir(roots.WorkspaceRoot, workDir)
+	if err != nil {
+		return "", "", err
+	}
+	return roots.WorkspaceRoot, canonicalWorkDir, nil
+}
+
+func validateContinuationOrigin(configRoot string, opts ContinueOptions, session Session) (string, string, error) {
+	if session.OriginWorkspaceRoot == "" || clients.SamePath(session.OriginWorkspaceRoot, configRoot) {
+		callerInMain := !isLinkedWorkspace(configRoot, effectiveWorkspaceRoot(configRoot, opts.WorkspaceRoot))
+		if callerInMain && opts.WorkDir != "" {
+			return configRoot, opts.WorkDir, nil
+		}
+		if session.OriginWorkDir != "" {
+			return configRoot, session.OriginWorkDir, nil
+		}
+		if callerInMain {
+			return configRoot, opts.WorkDir, nil
+		}
+		return configRoot, configRoot, nil
+	}
+	roots, err := verifyLiveLinkedWorktree(configRoot, session.OriginWorkspaceRoot)
+	if err != nil {
+		return "", "", exitError(ExitUnavailable, fmt.Sprintf("cannot continue dispatch conversation %q: original linked worktree %s is no longer available (%v)", session.Name, session.OriginWorkspaceRoot, err))
+	}
+	candidateWorkDir := session.OriginWorkDir
+	if opts.WorkspaceRoot != "" && clients.SamePath(opts.WorkspaceRoot, session.OriginWorkspaceRoot) && opts.WorkDir != "" {
+		candidateWorkDir = opts.WorkDir
+	}
+	canonicalWorkDir, err := validateWorkspaceWorkDir(roots.WorkspaceRoot, candidateWorkDir)
+	if err != nil {
+		return "", "", exitError(ExitUnavailable, fmt.Sprintf("cannot continue dispatch conversation %q: %v", session.Name, err))
+	}
+	return roots.WorkspaceRoot, canonicalWorkDir, nil
+}
+
+func validateWorkerWorktreeOrigin(configRoot, workspaceRoot, workDir string, session Session) (string, string, error) {
+	targetWorkspace := effectiveWorkspaceRoot(configRoot, workspaceRoot)
+	if session.OriginWorkspaceRoot != "" {
+		if !clients.SamePath(targetWorkspace, session.OriginWorkspaceRoot) {
+			return "", "", exitError(ExitUnavailable, fmt.Sprintf("dispatch worker workspace %s does not match conversation origin %s", targetWorkspace, session.OriginWorkspaceRoot))
+		}
+		if clients.SamePath(session.OriginWorkspaceRoot, configRoot) {
+			return configRoot, workDir, nil
+		}
+		targetWorkspace = session.OriginWorkspaceRoot
+	} else if !isLinkedWorkspace(configRoot, targetWorkspace) {
+		return configRoot, workDir, nil
+	}
+	roots, err := verifyLiveLinkedWorktree(configRoot, targetWorkspace)
+	if err != nil {
+		return "", "", exitError(ExitUnavailable, fmt.Sprintf("dispatch worker linked worktree %s is unavailable: %v", targetWorkspace, err))
+	}
+	canonicalWorkDir, err := validateWorkspaceWorkDir(roots.WorkspaceRoot, workDir)
+	if err != nil {
+		return "", "", err
+	}
+	return roots.WorkspaceRoot, canonicalWorkDir, nil
+}
+
+func verifyLiveLinkedWorktree(configRoot, workspaceRoot string) (projectroot.ProjectRoots, error) {
+	roots, found, err := projectroot.FindProjectRoots(workspaceRoot)
+	if err != nil {
+		return projectroot.ProjectRoots{}, wrapExitError(ExitUnavailable, fmt.Sprintf("inspect linked worktree %s", workspaceRoot), err)
+	}
+	if !found || !roots.LinkedWorktree {
+		return projectroot.ProjectRoots{}, exitError(ExitUnavailable, fmt.Sprintf("%s is not a live linked Git worktree for %s", workspaceRoot, configRoot))
+	}
+	if !clients.SamePath(roots.ConfigRoot, configRoot) || !clients.SamePath(roots.WorkspaceRoot, workspaceRoot) {
+		return projectroot.ProjectRoots{}, exitError(ExitUnavailable, fmt.Sprintf("linked worktree %s does not belong to main checkout %s", workspaceRoot, configRoot))
+	}
+	return roots, nil
+}
+
+func checkCodexLinkedWorktreeTrust(project *config.ProjectConfig, agent string, env []string) error {
+	if project == nil || !project.IsLinkedWorktree() || agent != AgentCodex {
+		return nil
+	}
+	if env == nil {
+		env = os.Environ()
+	}
+	if prereq := sync.CheckLinkedWorktreeCodexTrust(project.Root, project.EffectiveWorkspaceRoot(), env, project.Env, project.Config.Agents.Codex); prereq != nil {
+		return exitError(ExitConfig, prereq.Error())
+	}
+	return nil
+}

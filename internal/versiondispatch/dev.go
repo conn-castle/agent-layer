@@ -20,11 +20,11 @@ func ConfigureDevelopmentEnvironment() error {
 	if err != nil {
 		return err
 	}
-	root, _, err := (RealSystem{}).FindAgentLayerRoot(cwd)
+	roots, _, err := (RealSystem{}).FindProjectRoots(cwd)
 	if err != nil {
 		return err
 	}
-	path := DevelopmentExecutable(root)
+	path := DevelopmentExecutableForRoots(roots.ConfigRoot, roots.WorkspaceRoot)
 	if path == "" {
 		return nil
 	}
@@ -43,17 +43,33 @@ func ConfigureDevelopmentEnvironment() error {
 // configuration root. A Make session inherited by another project cannot opt it in.
 // Resolve symlinks so alternate spellings of the same root retain provenance.
 func DevelopmentExecutable(root string) string {
+	return DevelopmentExecutableForRoots(root)
+}
+
+// DevelopmentExecutableForRoots returns source selection when
+// AL_DEV_SOURCE_ROOT matches any of the supplied roots (for example, either the
+// main checkout ConfigRoot or the linked worktree WorkspaceRoot).
+func DevelopmentExecutableForRoots(roots ...string) string {
 	if strings.TrimSpace(os.Getenv(EnvDevelopmentBypassVersionDispatch)) == "" {
 		return ""
 	}
 	selectedRoot := os.Getenv(EnvDevelopmentSourceRoot)
-	if !filepath.IsAbs(root) || !filepath.IsAbs(selectedRoot) {
-		return ""
-	}
-	if !sameDevelopmentRoot(root, selectedRoot) {
+	if !sameDevelopmentRootAny(selectedRoot, roots...) {
 		return ""
 	}
 	return os.Getenv(EnvDevelopmentExecutable)
+}
+
+func sameDevelopmentRootAny(selected string, roots ...string) bool {
+	if !filepath.IsAbs(selected) {
+		return false
+	}
+	for _, root := range roots {
+		if sameDevelopmentRoot(root, selected) {
+			return true
+		}
+	}
+	return false
 }
 
 func sameDevelopmentRoot(a, b string) bool {
@@ -72,7 +88,13 @@ func sameDevelopmentRoot(a, b string) bool {
 // ValidateDevelopmentExecutable prevents projecting an unusable source selection.
 // Callers that write project outputs invoke it while holding the project lock.
 func ValidateDevelopmentExecutable(root string) error {
-	path := DevelopmentExecutable(root)
+	return ValidateDevelopmentExecutableForRoots(root)
+}
+
+// ValidateDevelopmentExecutableForRoots validates the selected development
+// executable when AL_DEV_SOURCE_ROOT matches any of the supplied roots.
+func ValidateDevelopmentExecutableForRoots(roots ...string) error {
+	path := DevelopmentExecutableForRoots(roots...)
 	if path == "" {
 		return nil
 	}

@@ -334,6 +334,13 @@ Terminal states are immutable. Continuing a terminal conversation creates a new 
 
 Only one invocation can run for a conversation at a time. Concurrent continuation attempts cannot start duplicate provider work.
 
+### Linked Git worktrees
+
+When a dispatch conversation starts inside a linked Git worktree, the provider runs in that worktree (and uses main's shared provider homes and `.env` secrets) while durable dispatch state, run logs, and immutable Markdown results live in the main checkout's `.agent-layer/state/`.
+
+- **Cross-checkout inspection and control:** `wait`, `inspect`, `output`, and `cancel` work from the main checkout or any other linked worktree, both while the originating worktree exists and after `git worktree remove --force`.
+- **Original-worktree continuation:** `continue` (including `continue --reservation`) from the main checkout or another worktree stays anchored to the original worktree and stored working directory. Agent Layer verifies that the originating linked worktree still exists and belongs to the main checkout and that the target working directory stays inside it; removing the worktree fails cleanly with `unavailable` (`exit 69`).
+
 ## Results and errors
 
 `start` and `continue` return the handle and initial state:

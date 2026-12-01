@@ -26,6 +26,7 @@ type System interface {
 	ExecBinary(path string, args []string, env []string) error
 	LookPath(file string) (string, error)
 	FindAgentLayerRoot(start string) (string, bool, error)
+	FindProjectRoots(start string) (root.ProjectRoots, bool, error)
 	Stderr() io.Writer
 	Stat(name string) (os.FileInfo, error)
 	Chmod(name string, mode os.FileMode) error
@@ -80,6 +81,11 @@ func (RealSystem) LookPath(file string) (string, error) {
 // FindAgentLayerRoot searches upwards from start for an .agent-layer directory.
 func (RealSystem) FindAgentLayerRoot(start string) (string, bool, error) {
 	return root.FindAgentLayerRoot(start)
+}
+
+// FindProjectRoots resolves both configuration and workspace roots from start.
+func (RealSystem) FindProjectRoots(start string) (root.ProjectRoots, bool, error) {
+	return root.FindProjectRoots(start)
 }
 
 // Stderr returns the standard error writer.

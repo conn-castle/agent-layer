@@ -75,6 +75,8 @@ type Session struct {
 	ActiveRunID               string             `json:"active_run_id,omitempty"`
 	ActiveClaimKnown          bool               `json:"active_claim_known,omitempty"`
 	ContinuationReservationID string             `json:"continuation_reservation_id,omitempty"`
+	OriginWorkspaceRoot       string             `json:"origin_workspace_root,omitempty"`
+	OriginWorkDir             string             `json:"origin_work_dir,omitempty"`
 }
 
 // RunRecord is private, recoverable dispatch evidence. It never contains the

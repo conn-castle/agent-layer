@@ -1,0 +1,606 @@
+package sync
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/pelletier/go-toml/v2"
+
+	"github.com/conn-castle/agent-layer/internal/install"
+	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/warnings"
+)
+
+const testWorktreeConfigTOML = `[approvals]
+mode = "all"
+[[instructions.local]]
+selectors = ["00_rules.md"]
+order = 10
+[agents.claude]
+enabled = true
+local_config_dir = true
+[agents.claude_vscode]
+enabled = false
+[agents.codex]
+enabled = true
+local_config_dir = true
+[agents.antigravity]
+enabled = true
+[agents.grok]
+enabled = true
+[agents.muse]
+enabled = true
+[agents.vscode]
+enabled = true
+[agents.copilot_cli]
+enabled = true
+[[mcp.servers]]
+id = "repo-fs"
+enabled = true
+transport = "stdio"
+command = "echo"
+args = ["${AL_REPO_ROOT}"]
+env = { TOKEN = "${AL_SECRET_TOKEN}" }
+[[mcp.servers]]
+id = "repo-http"
+enabled = true
+clients = ["antigravity"]
+transport = "http"
+url = "https://example.test/${AL_REPO_ROOT}"
+`
+
+func readTestFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path) // #nosec G304 -- test-owned fixture path.
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(b)
+}
+
+func setupLinkedWorktreeSyncRepo(t *testing.T, layout string) (mainDir, nestedWT, extWT string) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", "")
+
+	base := t.TempDir()
+	mainDir = testutil.InitGitRepo(t, filepath.Join(base, "main"))
+	if err := install.Run(mainDir, install.Options{System: install.RealSystem{}}); err != nil {
+		t.Fatalf("install.Run: %v", err)
+	}
+	for rel, body := range map[string]string{
+		".agent-layer/config.toml":              testWorktreeConfigTOML,
+		".agent-layer/.env":                     "AL_SECRET_TOKEN=secret-42\n",
+		".agent-layer/instructions/00_rules.md": "# Rules\nFollow rules.\n",
+	} {
+		if err := os.WriteFile(filepath.Join(mainDir, filepath.FromSlash(rel)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	switch layout {
+	case "tracked":
+		blockPath := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
+		updated := strings.Replace(readTestFile(t, blockPath), "\n/.agent-layer/\n", "\n# /.agent-layer/\n", 1)
+		if err := os.WriteFile(blockPath, []byte(updated), 0o600); err != nil { // #nosec G703 -- test-owned fixture path.
+			t.Fatal(err)
+		}
+		if err := install.EnsureGitignore(install.RealSystem{}, filepath.Join(mainDir, ".gitignore"), updated); err != nil {
+			t.Fatal(err)
+		}
+		testutil.RunGit(t, mainDir, "add", ".gitignore", ".agent-layer")
+	case "gitignored":
+		testutil.RunGit(t, mainDir, "add", ".gitignore")
+	case "partly-tracked":
+		testutil.RunGit(t, mainDir, "add", ".gitignore")
+		testutil.RunGit(t, mainDir, "add", "-f", ".agent-layer/instructions")
+	default:
+		t.Fatalf("unknown layout %q", layout)
+	}
+	testutil.RunGit(t, mainDir, "commit", "--quiet", "-m", layout)
+
+	if _, err := RunContext(context.Background(), mainDir); err != nil {
+		t.Fatalf("main sync: %v", err)
+	}
+	nestedWT = testutil.AddWorktree(t, mainDir, filepath.Join(mainDir, ".agent-layer", "worktrees", "wt-nested"), "feat-nested")
+	extWT = testutil.AddWorktree(t, mainDir, filepath.Join(base, "wt-ext"), "feat-ext")
+	return mainDir, nestedWT, extWT
+}
+
+func TestSyncLinkedWorktreeLayoutsAndSharedStorage(t *testing.T) {
+	for _, layout := range []string{"tracked", "gitignored", "partly-tracked"} {
+		t.Run(layout, func(t *testing.T) {
+			mainDir, nestedWT, extWT := setupLinkedWorktreeSyncRepo(t, layout)
+			mainAgentsBefore := readTestFile(t, filepath.Join(mainDir, "AGENTS.md"))
+
+			for _, wt := range []string{nestedWT, extWT} {
+				if _, err := RunForWorkspaceContext(context.Background(), mainDir, wt); err != nil {
+					t.Fatalf("sync worktree %s: %v", wt, err)
+				}
+				if !strings.Contains(readTestFile(t, filepath.Join(wt, "AGENTS.md")), "Main checkout: "+mainDir) {
+					t.Fatalf("worktree AGENTS.md missing main checkout header")
+				}
+				if !strings.Contains(readTestFile(t, filepath.Join(wt, ".mcp.json")), wt) {
+					t.Fatalf("worktree .mcp.json did not resolve AL_REPO_ROOT to %s", wt)
+				}
+				for _, forbidden := range []string{"open-vscode.command", "open-vscode.sh", ".claude-config", ".grok-config", ".agy", ".agent-layer/.env"} {
+					if _, err := os.Lstat(filepath.Join(wt, filepath.FromSlash(forbidden))); !os.IsNotExist(err) {
+						t.Fatalf("unexpected %s in worktree %s", forbidden, wt)
+					}
+				}
+				if status := testutil.RunGit(t, wt, "status", "--porcelain"); status != "" {
+					t.Fatalf("worktree %s git status dirty:\n%s", wt, status)
+				}
+			}
+
+			if readTestFile(t, filepath.Join(mainDir, "AGENTS.md")) != mainAgentsBefore {
+				t.Fatal("main AGENTS.md changed after worktree sync")
+			}
+			for rel, want := range map[string]string{".agent-layer/working/note.md": "keep", ".agent-layer/cache/item.bin": "cached"} {
+				if err := os.WriteFile(filepath.Join(extWT, filepath.FromSlash(rel)), []byte(want), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testutil.RunGit(t, mainDir, "worktree", "remove", "--force", extWT)
+			for rel, want := range map[string]string{".agent-layer/working/note.md": "keep", ".agent-layer/cache/item.bin": "cached"} {
+				if got := readTestFile(t, filepath.Join(mainDir, filepath.FromSlash(rel))); got != want {
+					t.Fatalf("shared %s lost after remove: got %q", rel, got)
+				}
+			}
+		})
+	}
+}
+
+func TestSyncLinkedWorktreeSharedStorageConflictAndWarnings(t *testing.T) {
+	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	localWorking := filepath.Join(extWT, ".agent-layer", "working")
+	if err := os.MkdirAll(localWorking, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	localFile := filepath.Join(localWorking, "local.txt")
+	if err := os.WriteFile(localFile, []byte("preserve-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err == nil {
+		t.Fatal("expected sync to fail on non-empty local working/ conflict")
+	}
+	if got := readTestFile(t, localFile); got != "preserve-me" {
+		t.Fatalf("conflict must preserve local file: got %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(mainDir, ".agent-layer", "gitignore.block"), []byte("/.agent-layer/working/\n/.agent-layer/cache/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var hasConflict, hasGitignore bool
+	for _, w := range InspectLinkedWorktreeWarnings(mainDir, extWT) {
+		hasConflict = hasConflict || w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict
+		hasGitignore = hasGitignore || w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
+	}
+	if !hasConflict || !hasGitignore {
+		t.Fatalf("expected conflict and outdated-gitignore warnings")
+	}
+}
+
+func TestSyncLinkedWorktreeConcurrentCodexTrustAndAntigravityMCP(t *testing.T) {
+	mainDir, nestedWT, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 3)
+	for _, ws := range []string{mainDir, nestedWT, extWT} {
+		wg.Add(1)
+		go func(target string) {
+			defer wg.Done()
+			_, err := RunForWorkspaceContext(context.Background(), mainDir, target)
+			errs <- err
+		}(ws)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent sync failed: %v", err)
+		}
+	}
+
+	mainCodexCfg := readTestFile(t, filepath.Join(mainDir, ".codex", "config.toml"))
+	for _, expected := range []string{mainDir, nestedWT, extWT} {
+		if !strings.Contains(mainCodexCfg, expected) {
+			t.Fatalf("main .codex/config.toml missing trust entry for %s", expected)
+		}
+	}
+
+	agyPath := filepath.Join(mainDir, ".agy", "antigravity-cli", "mcp_config.json")
+	checkAgyWrapped := func(wantWrapped bool) {
+		t.Helper()
+		var doc struct {
+			MCPServers map[string]struct {
+				Args []string `json:"args"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal([]byte(readTestFile(t, agyPath)), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(doc.MCPServers["repo-fs"].Args, " "), "__mcp-exec"); got != wantWrapped {
+			t.Fatalf("antigravity repo-fs wrapped=%t, want %t", got, wantWrapped)
+		}
+	}
+	checkAgyWrapped(true)
+
+	extCodexHome := filepath.Join(t.TempDir(), "ext-codex")
+	if err := os.MkdirAll(extCodexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", extCodexHome)
+	res, err := RunForWorkspaceContext(context.Background(), mainDir, extWT)
+	if err != nil {
+		t.Fatalf("sync with external CODEX_HOME: %v", err)
+	}
+	var hasTrustWarn, hasHTTPWarn bool
+	for _, w := range res.AllWarnings {
+		hasTrustWarn = hasTrustWarn || w.Code == warnings.CodeLinkedWorktreeCodexTrustRequired
+		hasHTTPWarn = hasHTTPWarn || w.Code == warnings.CodeLinkedWorktreeAntigravityHTTPMCP
+	}
+	if !hasTrustWarn || !hasHTTPWarn {
+		t.Fatalf("expected codex trust and agy HTTP warnings, got %+v", res.AllWarnings)
+	}
+	if err := os.WriteFile(filepath.Join(extCodexHome, "config.toml"), []byte("[projects.\""+extWT+"\"]\ntrust_level = \"trusted\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err = RunForWorkspaceContext(context.Background(), mainDir, extWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range res.AllWarnings {
+		if w.Code == warnings.CodeLinkedWorktreeCodexTrustRequired {
+			t.Fatalf("unexpected trust warning after trusting worktree: %+v", w)
+		}
+	}
+
+	testutil.RunGit(t, mainDir, "worktree", "remove", "--force", nestedWT)
+	testutil.RunGit(t, mainDir, "worktree", "remove", "--force", extWT)
+	if _, err := RunContext(context.Background(), mainDir); err != nil {
+		t.Fatal(err)
+	}
+	checkAgyWrapped(false)
+}
+
+// A linked-worktree sync refreshes everything it owns in main's shared provider
+// homes: revoked Codex approval rules and disabled Antigravity outputs must not
+// linger there until someone syncs from main.
+func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
+	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	const revoked = "zz-revoked-command"
+	allowPath := filepath.Join(mainDir, ".agent-layer", "commands.allow")
+	mainRules := filepath.Join(mainDir, ".codex", "rules", "default.rules")
+	agyMCP := filepath.Join(mainDir, ".agy", "antigravity-cli", "mcp_config.json")
+
+	if err := os.WriteFile(allowPath, []byte("git status\n"+revoked+" run\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunContext(context.Background(), mainDir); err != nil {
+		t.Fatalf("main sync: %v", err)
+	}
+	if !strings.Contains(readTestFile(t, mainRules), revoked) {
+		t.Fatalf("fixture: main rules missing %s", revoked)
+	}
+	if _, err := os.Stat(agyMCP); err != nil {
+		t.Fatalf("fixture: main Antigravity MCP config missing: %v", err)
+	}
+
+	if err := os.WriteFile(allowPath, []byte("git status\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
+	disabled := strings.Replace(testWorktreeConfigTOML, "[agents.antigravity]\nenabled = true", "[agents.antigravity]\nenabled = false", 1)
+	if err := os.WriteFile(configPath, []byte(disabled), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+		t.Fatalf("worktree sync: %v", err)
+	}
+
+	wtRules := filepath.Join(extWT, ".codex", "rules", "default.rules")
+	for _, rules := range []string{mainRules, wtRules} {
+		if content := readTestFile(t, rules); strings.Contains(content, revoked) || !strings.Contains(content, `"status"`) {
+			t.Fatalf("%s not refreshed from commands.allow:\n%s", rules, content)
+		}
+	}
+	if _, err := os.Lstat(agyMCP); !os.IsNotExist(err) {
+		t.Fatalf("main Antigravity MCP config survived disabling Antigravity from a worktree: %v", err)
+	}
+	if hooks, err := os.ReadFile(filepath.Join(mainDir, ".agy", "config", "hooks.json")); err == nil && strings.Contains(string(hooks), "herdr") { // #nosec G304 -- test-owned fixture path.
+		t.Fatalf("main Antigravity HerdR hook survived disabling Antigravity from a worktree:\n%s", hooks)
+	}
+
+	// Disabling Codex CLI (even with local_config_dir turned off) while VS Code
+	// remains enabled must clear generated rules in both the worktree and main
+	// so revoked approvals cannot persist, while preserving user-authored rules.
+	codexDisabled := strings.Replace(disabled, "[agents.codex]\nenabled = true\nlocal_config_dir = true", "[agents.codex]\nenabled = false\nlocal_config_dir = false", 1)
+	if err := os.WriteFile(configPath, []byte(codexDisabled), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+		t.Fatalf("worktree sync with codex disabled: %v", err)
+	}
+	for _, rules := range []string{mainRules, wtRules} {
+		if _, err := os.Lstat(rules); !os.IsNotExist(err) {
+			t.Fatalf("%s survived disabling Codex CLI while VS Code stays enabled: %v", rules, err)
+		}
+	}
+	if err := os.WriteFile(mainRules, []byte("# user-managed rule\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+		t.Fatalf("worktree sync preserving user rules: %v", err)
+	}
+	if got := readTestFile(t, mainRules); got != "# user-managed rule\n" {
+		t.Fatalf("user-authored %s modified: %q", mainRules, got)
+	}
+
+	// cleanCodexRules must follow in-root symlinked .codex directories without
+	// deleting generated rules outside the repository root.
+	symRoot := t.TempDir()
+	inRootCodex := filepath.Join(symRoot, "codex-target")
+	outRootCodex := filepath.Join(t.TempDir(), "codex-outside")
+	for _, tc := range []struct {
+		name, target string
+		wantRemoved  bool
+	}{
+		{"in-root symlink", inRootCodex, true},
+		{"out-of-root symlink", outRootCodex, false},
+	} {
+		if err := os.MkdirAll(filepath.Join(tc.target, "rules"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rules := filepath.Join(tc.target, "rules", "default.rules")
+		if err := os.WriteFile(rules, []byte(codexRulesGeneratedPrefix+"prefix_rule(pattern=[\"echo\"], decision=\"allow\")\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(filepath.Join(symRoot, ".codex"))
+		if err := os.Symlink(tc.target, filepath.Join(symRoot, ".codex")); err != nil {
+			t.Fatal(err)
+		}
+		if err := cleanCodexRules(RealSystem{}, symRoot); err != nil {
+			t.Fatalf("cleanCodexRules (%s): %v", tc.name, err)
+		}
+		_, err := os.Lstat(rules)
+		if removed := os.IsNotExist(err); removed != tc.wantRemoved {
+			t.Fatalf("%s: rules removed = %t, want %t (err=%v)", tc.name, removed, tc.wantRemoved, err)
+		}
+	}
+
+	// Disabling both Codex CLI and VS Code (with local_config_dir = true) from a
+	// linked worktree must clean managed HerdR/chime hooks from both roots.
+	if err := os.WriteFile(configPath, []byte(testWorktreeConfigTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+		t.Fatalf("re-enable codex sync: %v", err)
+	}
+	codexConfigs := []string{filepath.Join(mainDir, ".codex", "config.toml"), filepath.Join(extWT, ".codex", "config.toml")}
+	for _, cfg := range codexConfigs {
+		if content := readTestFile(t, cfg); !strings.Contains(content, codexHerdRBeginMarker) {
+			t.Fatalf("fixture: expected HerdR hook in %s before disabling", cfg)
+		}
+	}
+	bothDisabled := strings.Replace(
+		strings.Replace(disabled, "[agents.codex]\nenabled = true", "[agents.codex]\nenabled = false", 1),
+		"[agents.vscode]\nenabled = true", "[agents.vscode]\nenabled = false", 1,
+	)
+	if err := os.WriteFile(configPath, []byte(bothDisabled), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+		t.Fatalf("worktree sync with codex and vscode disabled: %v", err)
+	}
+	for _, cfg := range codexConfigs {
+		if content := readTestFile(t, cfg); strings.Contains(content, codexHerdRBeginMarker) {
+			t.Fatalf("HerdR hook survived disabling Codex and VS Code in %s:\n%s", cfg, content)
+		}
+	}
+}
+
+// The worktree's disposable Codex layer runs a development build rooted in
+// either checkout; main's shared home only ever runs one rooted in main.
+func TestSyncLinkedWorktreeCodexDevelopmentExecutableRoots(t *testing.T) {
+	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	source := filepath.Join(testutil.PhysicalPath(t, t.TempDir()), "al-dev-fixture")
+	if err := os.WriteFile(source, []byte("fixture"), 0o700); err != nil { // #nosec G306 -- executable development fixture.
+		t.Fatal(err)
+	}
+	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
+	t.Setenv("AL_DEV_EXECUTABLE", source)
+	// The HerdR hook names the executable too, so inspect only the built-in
+	// Agent Dispatch MCP launcher.
+	dispatchUses := func(root string) bool {
+		t.Helper()
+		var doc struct {
+			MCPServers map[string]struct {
+				Args []string `toml:"args"`
+			} `toml:"mcp_servers"`
+		}
+		if err := toml.Unmarshal([]byte(readTestFile(t, filepath.Join(root, ".codex", "config.toml"))), &doc); err != nil {
+			t.Fatal(err)
+		}
+		server, ok := doc.MCPServers[projection.BuiltInDispatchServerID]
+		if !ok {
+			t.Fatalf("%s Codex config has no built-in dispatch server", root)
+		}
+		return slices.Contains(server.Args, source)
+	}
+
+	for _, tc := range []struct {
+		name, devRoot string
+		wantMain      bool
+	}{
+		{"rooted in main", mainDir, true},
+		{"rooted in the worktree", extWT, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AL_DEV_SOURCE_ROOT", tc.devRoot)
+			if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+				t.Fatalf("worktree sync: %v", err)
+			}
+			if !dispatchUses(extWT) {
+				t.Fatal("worktree Codex layer dropped the development executable")
+			}
+			if got := dispatchUses(mainDir); got != tc.wantMain {
+				t.Fatalf("main shared Codex home runs the development executable = %t, want %t", got, tc.wantMain)
+			}
+		})
+	}
+}
+
+// al doctor must report every working/cache entry al sync refuses to overwrite.
+func TestInspectLinkedWorktreeWarningsMatchesSyncRefusals(t *testing.T) {
+	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	cache := filepath.Join(extWT, ".agent-layer", "cache")
+	conflict := func() bool {
+		for _, w := range InspectLinkedWorktreeWarnings(mainDir, extWT) {
+			if w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Before the first sync creates main's directories, and after it links
+	// them, the managed link is not a conflict.
+	if err := os.RemoveAll(filepath.Join(mainDir, ".agent-layer", "cache")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(cache), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(mainDir, ".agent-layer", "cache"), cache); err != nil {
+		t.Fatal(err)
+	}
+	if conflict() {
+		t.Fatal("link to main's not-yet-created directory reported as a conflict")
+	}
+	// A relative link through a missing intermediate directory (`missing/..`)
+	// cannot resolve to mainDir and must be rejected; a valid relative link is accepted.
+	relToMain, err := filepath.Rel(filepath.Dir(cache), filepath.Join(mainDir, ".agent-layer", "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, target string
+		wantConflict bool
+	}{
+		{"valid relative link to missing main", relToMain, false},
+		{"missing intermediate before dotdot", filepath.Dir(relToMain) + string(os.PathSeparator) + "missing" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "cache", true},
+	} {
+		if err := os.Remove(cache); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(tc.target, cache); err != nil {
+			t.Fatal(err)
+		}
+		if got := conflict(); got != tc.wantConflict {
+			t.Fatalf("%s: conflict = %t, want %t", tc.name, got, tc.wantConflict)
+		}
+	}
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(mainDir, ".agent-layer", "cache"), cache); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+		t.Fatalf("worktree sync: %v", err)
+	}
+	if conflict() {
+		t.Fatal("managed shared-storage links reported as a conflict")
+	}
+
+	elsewhere := t.TempDir()
+	for name, occupy := range map[string]func() error{
+		"unmanaged file":      func() error { return os.WriteFile(cache, []byte("local"), 0o600) },
+		"dangling symlink":    func() error { return os.Symlink(filepath.Join(elsewhere, "missing"), cache) },
+		"misdirected symlink": func() error { return os.Symlink(elsewhere, cache) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.Remove(cache); err != nil {
+				t.Fatal(err)
+			}
+			if err := occupy(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err == nil {
+				t.Fatal("expected sync to refuse the conflicting entry")
+			}
+			if !conflict() {
+				t.Fatal("al doctor inspection missed a conflict al sync refuses")
+			}
+		})
+	}
+
+	// Symlinks and non-directories at main's shared-storage path must also be
+	// refused by both sync and doctor regardless of what occupies the worktree.
+	mainCache := filepath.Join(mainDir, ".agent-layer", "cache")
+	for mainName, occupyMain := range map[string]func() error{
+		"main symlink to dir":   func() error { return os.Symlink(elsewhere, mainCache) },
+		"main dangling symlink": func() error { return os.Symlink(filepath.Join(elsewhere, "missing"), mainCache) },
+		"main regular file":     func() error { return os.WriteFile(mainCache, []byte("file"), 0o600) },
+	} {
+		for wtName, occupyWT := range map[string]func() error{
+			"worktree linked":    func() error { return os.Symlink(mainCache, cache) },
+			"worktree missing":   func() error { return nil },
+			"worktree empty dir": func() error { return os.Mkdir(cache, 0o750) },
+		} {
+			t.Run(mainName+"/"+wtName, func(t *testing.T) {
+				if err := os.RemoveAll(mainCache); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.RemoveAll(cache); err != nil {
+					t.Fatal(err)
+				}
+				if err := occupyMain(); err != nil {
+					t.Fatal(err)
+				}
+				if err := occupyWT(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err == nil {
+					t.Fatal("expected sync to refuse invalid main shared storage")
+				}
+				if !conflict() {
+					t.Fatal("al doctor inspection missed invalid main shared storage")
+				}
+			})
+		}
+	}
+
+	// A symlink or file at <workspaceRoot>/.agent-layer must also fail both sync and doctor.
+	if err := os.RemoveAll(mainCache); err != nil {
+		t.Fatal(err)
+	}
+	wsAgentLayer := filepath.Join(extWT, ".agent-layer")
+	for name, occupy := range map[string]func() error{
+		"worktree .agent-layer symlink": func() error { return os.Symlink(elsewhere, wsAgentLayer) },
+		"worktree .agent-layer file":    func() error { return os.WriteFile(wsAgentLayer, []byte("file"), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.RemoveAll(wsAgentLayer); err != nil {
+				t.Fatal(err)
+			}
+			if err := occupy(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err == nil {
+				t.Fatal("expected sync to refuse invalid worktree .agent-layer")
+			}
+			if !conflict() {
+				t.Fatal("al doctor inspection missed invalid worktree .agent-layer")
+			}
+		})
+	}
+}

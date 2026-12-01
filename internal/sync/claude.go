@@ -16,12 +16,16 @@ const claudeDirectory = ".claude"
 
 // writeClaudeSettings generates .claude/settings.json.
 func writeClaudeSettings(sys System, root string, project *config.ProjectConfig) error {
-	settings, err := buildClaudeSettings(root, project)
+	return writeClaudeSettingsForWorkspace(sys, root, root, project)
+}
+
+func writeClaudeSettingsForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
+	settings, err := buildClaudeSettingsForWorkspace(configRoot, workspaceRoot, project)
 	if err != nil {
 		return err
 	}
 
-	claudeDir := filepath.Join(root, claudeDirectory)
+	claudeDir := filepath.Join(workspaceRoot, claudeDirectory)
 	if err := sys.MkdirAll(claudeDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, claudeDir, err)
 	}
@@ -41,6 +45,10 @@ func writeClaudeSettings(sys System, root string, project *config.ProjectConfig)
 }
 
 func buildClaudeSettings(root string, project *config.ProjectConfig) (map[string]any, error) {
+	return buildClaudeSettingsForWorkspace(root, root, project)
+}
+
+func buildClaudeSettingsForWorkspace(configRoot, workspaceRoot string, project *config.ProjectConfig) (map[string]any, error) {
 	settings := make(map[string]any)
 	if allow := projection.ClaudeAllowRules(
 		project.Config,
@@ -64,7 +72,7 @@ func buildClaudeSettings(root string, project *config.ProjectConfig) (map[string
 	if config.ClaudeStatuslineEnabled(project.Config.Agents.Claude) {
 		settings["statusLine"] = map[string]any{
 			chimeHandlerTypeKey:    chimeHandlerCommandType,
-			chimeHandlerCommandKey: "bash " + shellSingleQuote(claudeStatuslinePath(root)),
+			chimeHandlerCommandKey: "bash " + shellSingleQuote(claudeStatuslinePath(workspaceRoot)),
 		}
 	}
 
@@ -84,7 +92,7 @@ func buildClaudeSettings(root string, project *config.ProjectConfig) (map[string
 		}
 	}
 	if config.IsAgentEnabled(project.Config.Agents.Claude.Enabled) {
-		if err := injectClaudeHerdRHookAtRoot(settings, root); err != nil {
+		if err := injectClaudeHerdRHookAtRoot(settings, configRoot, workspaceRoot); err != nil {
 			return nil, err
 		}
 	}

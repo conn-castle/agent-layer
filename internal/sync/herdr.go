@@ -37,6 +37,14 @@ const (
 // exact absolute source executable and bypass flag; release syncs use the
 // normal `al` resolution. This deliberately does not persist any other env.
 func herdrCommand(provider string, arguments ...string) (string, error) {
+	return herdrCommandWithDevRoots(provider, arguments, arguments)
+}
+
+func herdrCommandForWorkspace(provider, configRoot, workspaceRoot string) (string, error) {
+	return herdrCommandWithDevRoots(provider, []string{configRoot}, []string{configRoot, workspaceRoot})
+}
+
+func herdrCommandWithDevRoots(provider string, arguments []string, devRoots []string) (string, error) {
 	argumentsText := ""
 	for index, argument := range arguments {
 		if canonical, err := filepath.EvalSymlinks(argument); index == 0 && err == nil {
@@ -44,7 +52,7 @@ func herdrCommand(provider string, arguments ...string) (string, error) {
 		}
 		argumentsText += " " + shellSingleQuote(argument)
 	}
-	executable, err := canonicalHerdRDevelopmentExecutable(arguments...)
+	executable, err := canonicalHerdRDevelopmentExecutable(devRoots...)
 	if err != nil {
 		return "", err
 	}
@@ -56,11 +64,11 @@ func herdrCommand(provider string, arguments ...string) (string, error) {
 }
 
 // canonicalHerdRDevelopmentExecutable validates and canonicalizes root-scoped dev selection.
-func canonicalHerdRDevelopmentExecutable(root ...string) (string, error) {
-	if len(root) == 0 {
+func canonicalHerdRDevelopmentExecutable(roots ...string) (string, error) {
+	if len(roots) == 0 {
 		return "", nil
 	}
-	executable := versiondispatch.DevelopmentExecutable(root[0])
+	executable := versiondispatch.DevelopmentExecutableForRoots(roots...)
 	if executable == "" {
 		return "", nil
 	}
@@ -99,8 +107,9 @@ func isHerdRHandler(value any) bool {
 	return strings.HasSuffix(command, " # "+agentLayerHerdRMarker)
 }
 
-func injectClaudeHerdRHookAtRoot(settings map[string]any, root string) error {
-	command, err := herdrCommand("claude", root)
+func injectClaudeHerdRHookAtRoot(settings map[string]any, configRoot string, devRoots ...string) error {
+	roots := append([]string{configRoot}, devRoots...)
+	command, err := herdrCommandWithDevRoots("claude", []string{configRoot}, roots)
 	if err != nil {
 		return err
 	}
@@ -195,6 +204,9 @@ func writeAgyHerdRHook(sys System, root string) error {
 	} else if err := json.Unmarshal(data, &document); err != nil || document == nil {
 		return fmt.Errorf("invalid Antigravity hooks %s", path)
 	}
+	// Shared main-checkout Antigravity hooks stay independent of worktree-rooted
+	// development executables so main and sibling worktrees never exec a deleted
+	// worktree's dev binary.
 	command, err := herdrCommand(herdrAgyProvider, root)
 	if err != nil {
 		return err
@@ -376,7 +388,7 @@ func ensureHerdRHookPathContained(sys System, root, path string) error {
 	return nil
 }
 
-func injectMuseHerdRHook(document map[string]any, enabled bool, root string) error {
+func injectMuseHerdRHook(document map[string]any, enabled bool, configRoot string, devRoots ...string) error {
 	raw, exists := document[hooksKey]
 	hooks := map[string]any{}
 	if exists {
@@ -392,7 +404,8 @@ func injectMuseHerdRHook(document map[string]any, enabled bool, root string) err
 			return fmt.Errorf("muse hooks.%s: %w", event, err)
 		}
 		if enabled {
-			command, err := herdrCommand("muse", root)
+			roots := append([]string{configRoot}, devRoots...)
+			command, err := herdrCommandWithDevRoots("muse", []string{configRoot}, roots)
 			if err != nil {
 				return err
 			}
@@ -412,7 +425,7 @@ func injectMuseHerdRHook(document map[string]any, enabled bool, root string) err
 	return nil
 }
 
-func (e *codexTomlEditor) applyCodexHerdRHook(path string, enabled bool, root ...string) (bool, error) {
+func (e *codexTomlEditor) applyCodexHerdRHook(path string, enabled bool, roots ...string) (bool, error) {
 	// Markers inside multiline strings are user content, not an owned block.
 	start, end := -1, -1
 	var markerErr error
@@ -455,7 +468,11 @@ func (e *codexTomlEditor) applyCodexHerdRHook(path string, enabled bool, root ..
 	if e.rootInlineTableExists(hooksKey) {
 		return false, fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, hooksKey)
 	}
-	command, err := herdrCommand("codex", root...)
+	var args []string
+	if len(roots) > 0 && roots[0] != "" {
+		args = []string{roots[0]}
+	}
+	command, err := herdrCommandWithDevRoots("codex", args, roots)
 	if err != nil {
 		return false, err
 	}

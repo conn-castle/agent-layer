@@ -5,6 +5,7 @@ const (
 	// SyncUse is the sync command name.
 	SyncUse                                         = "sync"
 	SyncShort                                       = "Regenerate client outputs from .agent-layer"
+	SyncLong                                        = "Regenerate client configuration, instructions, skills, and launcher outputs from .agent-layer.\n\nIn a linked Git worktree, configuration and shared state (.env, provider homes, working/, cache/) are read from the main checkout while generated workspace files are written inside the linked worktree."
 	SyncCompletedWithWarnings                       = "sync completed with warnings"
 	SyncAgentEnabledFlagMissingFmt                  = "agent %s is missing enabled flag in config"
 	SyncAgentDisabledFmt                            = "agent %s is disabled in config"

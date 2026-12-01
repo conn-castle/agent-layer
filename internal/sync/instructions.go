@@ -11,7 +11,19 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
-const instructionHeader = "<!--\n  GENERATED FILE\n  Source: configured local and imported instructions (numeric order)\n  Regenerate: al sync\n-->\n\n"
+const (
+	instructionHeader            = "<!--\n  GENERATED FILE\n  Source: configured local and imported instructions (numeric order)\n  Regenerate: al sync\n-->\n\n"
+	linkedInstructionHeaderStart = "<!--\n  GENERATED FILE\n  Source: configured local and imported instructions (numeric order)\n  Main checkout: "
+	linkedInstructionHeaderEnd   = "\n  Regenerate: al sync\n-->\n\n"
+)
+
+func linkedInstructionHeader(configRoot string) string {
+	canonical := configRoot
+	if resolved, err := filepath.EvalSymlinks(configRoot); err == nil {
+		canonical = resolved
+	}
+	return linkedInstructionHeaderStart + filepath.Clean(canonical) + linkedInstructionHeaderEnd
+}
 
 // ClaudeInstructionsPath is the generated Claude instruction path relative to the project root.
 const ClaudeInstructionsPath = claudeDirectory + "/CLAUDE.md"
@@ -28,39 +40,49 @@ const ClaudeInstructionsTarget = "../AGENTS.md"
 // `f-delete-orphan-gemini-md` op removes any leftover GEMINI.md from
 // pre-0.10.2 repos.
 func writeInstructionShims(sys System, root string, instructions []config.InstructionFile) error {
-	if _, err := inspectClaudeInstructionDestination(sys, root); err != nil {
+	return writeInstructionShimsForWorkspace(sys, root, root, instructions)
+}
+
+func writeInstructionShimsForWorkspace(sys System, configRoot, workspaceRoot string, instructions []config.InstructionFile) error {
+	linked := configRoot != "" && filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
+	header := instructionHeader
+	if linked {
+		header = linkedInstructionHeader(configRoot)
+	}
+	if _, err := inspectClaudeInstructionDestination(sys, workspaceRoot); err != nil {
 		return err
 	}
-	if err := writeInstructionFile(sys, filepath.Join(root, "AGENTS.md"), instructions); err != nil {
+	if err := writeInstructionFileWithHeader(sys, filepath.Join(workspaceRoot, "AGENTS.md"), header, instructions); err != nil {
 		return err
 	}
-	claudeDir := filepath.Join(root, claudeDirectory)
+	claudeDir := filepath.Join(workspaceRoot, claudeDirectory)
 	if err := sys.MkdirAll(claudeDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, claudeDir, err)
 	}
-	if err := writeClaudeInstructions(sys, root, instructions); err != nil {
+	if err := writeClaudeInstructionsWithHeader(sys, workspaceRoot, header, instructions); err != nil {
 		return err
 	}
 	// The withdrawn Muse integration put this same content in Claude's rules
 	// directory, which Grok also loads. Remove only that generated copy.
-	if err := cleanClaudeRulesInstructions(sys, root); err != nil {
+	if err := cleanClaudeRulesInstructions(sys, workspaceRoot); err != nil {
 		return err
 	}
 
-	githubDir := filepath.Join(root, ".github")
+	githubDir := filepath.Join(workspaceRoot, ".github")
 	if err := sys.MkdirAll(githubDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, githubDir, err)
 	}
-	if err := writeInstructionFile(sys, filepath.Join(githubDir, "copilot-instructions.md"), instructions); err != nil {
+	if err := writeInstructionFileWithHeader(sys, filepath.Join(githubDir, "copilot-instructions.md"), header, instructions); err != nil {
 		return err
 	}
 
 	return nil
 }
 
-// writeClaudeInstructions shares the canonical file with Claude. Muse warns
-// about distinct AGENTS.md and CLAUDE.md files even when their contents match.
-func writeClaudeInstructions(sys System, root string, instructions []config.InstructionFile) error {
+// writeClaudeInstructionsWithHeader shares the canonical file with Claude.
+// Muse warns about distinct AGENTS.md and CLAUDE.md files even when their
+// contents match.
+func writeClaudeInstructionsWithHeader(sys System, root string, header string, instructions []config.InstructionFile) error {
 	path := filepath.Join(root, ClaudeInstructionsPath)
 	dir := filepath.Dir(path)
 	existingLink, err := inspectClaudeInstructionDestination(sys, root)
@@ -74,7 +96,7 @@ func writeClaudeInstructions(sys System, root string, instructions []config.Inst
 	if info.Mode()&os.ModeSymlink != 0 {
 		// Preserve the existing copy behavior for user-relocated Claude trees:
 		// ../AGENTS.md would resolve relative to their external directory.
-		return writeInstructionFile(sys, path, instructions)
+		return writeInstructionFileWithHeader(sys, path, header, instructions)
 	}
 	if existingLink {
 		return nil
@@ -158,8 +180,8 @@ func cleanClaudeRulesInstructions(sys System, root string) error {
 	return removeGeneratedInstructionShim(sys, path)
 }
 
-func writeInstructionFile(sys System, path string, instructions []config.InstructionFile) error {
-	content := buildInstructionShim(instructions)
+func writeInstructionFileWithHeader(sys System, path string, header string, instructions []config.InstructionFile) error {
+	content := buildInstructionShimWithHeader(header, instructions)
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
@@ -167,11 +189,15 @@ func writeInstructionFile(sys System, path string, instructions []config.Instruc
 }
 
 func buildInstructionShim(instructions []config.InstructionFile) string {
+	return buildInstructionShimWithHeader(instructionHeader, instructions)
+}
+
+func buildInstructionShimWithHeader(header string, instructions []config.InstructionFile) string {
 	if len(instructions) == 0 {
 		return ""
 	}
 	var builder strings.Builder
-	builder.WriteString(instructionHeader)
+	builder.WriteString(header)
 	for _, instruction := range instructions {
 		builder.WriteString("<!-- BEGIN: ")
 		builder.WriteString(instruction.Name)
@@ -240,5 +266,13 @@ func hasGeneratedMarker(sys System, path string) (bool, error) {
 }
 
 func hasInstructionHeader(data string) bool {
-	return strings.HasPrefix(data, instructionHeader) || strings.HasPrefix(data, "<!--\n  GENERATED FILE\n  Source: .agent-layer/instructions/*.md\n  Regenerate: al sync\n-->\n\n")
+	if strings.HasPrefix(data, instructionHeader) || strings.HasPrefix(data, "<!--\n  GENERATED FILE\n  Source: .agent-layer/instructions/*.md\n  Regenerate: al sync\n-->\n\n") {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(data, linkedInstructionHeaderStart); ok {
+		if pathLine, _, found := strings.Cut(rest, linkedInstructionHeaderEnd); found && strings.TrimSpace(pathLine) != "" && !strings.ContainsAny(pathLine, "\r\n") {
+			return true
+		}
+	}
+	return false
 }

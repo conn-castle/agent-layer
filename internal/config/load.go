@@ -28,7 +28,17 @@ var ErrConfigNeedsUpgrade = errors.New("config requires migration")
 
 // LoadProjectConfig reads and validates the full Agent Layer config from disk.
 func LoadProjectConfig(root string) (*ProjectConfig, error) {
-	return LoadProjectConfigFS(os.DirFS(root), root)
+	return LoadProjectConfigForWorkspace(root, root)
+}
+
+// LoadProjectConfigForWorkspace reads and validates the Agent Layer config from
+// configRoot while anchoring workspace-scoped built-ins (AL_REPO_ROOT) to
+// workspaceRoot.
+func LoadProjectConfigForWorkspace(configRoot, workspaceRoot string) (*ProjectConfig, error) {
+	if workspaceRoot == "" {
+		workspaceRoot = configRoot
+	}
+	return LoadProjectConfigForWorkspaceFS(os.DirFS(configRoot), configRoot, workspaceRoot)
 }
 
 // LoadTemplateConfig returns the embedded default config template as a validated Config.

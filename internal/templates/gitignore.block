@@ -1,5 +1,9 @@
 # Optional: keep uncommented to ignore .agent-layer/ config.
 /.agent-layer/
+# Keep working and cache ignored even when .agent-layer/ is tracked (no trailing
+# slash so symlinks in linked Git worktrees are ignored as well as directories).
+/.agent-layer/working
+/.agent-layer/cache
 # Optional: uncomment to ignore docs/agent-layer/ project memory.
 # Edit .agent-layer/gitignore.block (not .gitignore) to change this entry.
 # /docs/agent-layer/

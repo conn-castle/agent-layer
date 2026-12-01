@@ -25,7 +25,8 @@ var (
 // Launch starts VS Code, optionally setting CODEX_HOME, GROK_HOME, and/or
 // CLAUDE_CONFIG_DIR based on the enabled agent extensions.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
-	if err := runPreflight(cfg.Root); err != nil {
+	workspaceRoot := cfg.EffectiveWorkspaceRoot()
+	if err := runPreflight(workspaceRoot); err != nil {
 		return err
 	}
 
@@ -36,9 +37,13 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 			return err
 		}
 	} else if !config.CodexLocalConfigDirEnabled(cfg.Config.Agents.Codex) {
-		env = codex.ConfigureEnvironment(cfg.Root, env, cfg.Config.Agents.Codex, nil)
+		env = codex.ConfigureEnvironmentForWorkspace(cfg.Root, workspaceRoot, env, cfg.Config.Agents.Codex, nil)
 	} else if current, ok := clients.GetEnv(env, "CODEX_HOME"); ok {
-		env = clients.SetUniqueEnv(env, "CODEX_HOME", clients.ResolveRelativeHome(cfg.Root, current, codex.HomeDirName))
+		selected := clients.ResolveRelativeHomeForWorkspace(cfg.Root, workspaceRoot, current, codex.HomeDirName)
+		if workspaceRoot != "" && !clients.SamePath(cfg.Root, workspaceRoot) && clients.SamePath(selected, filepath.Join(workspaceRoot, codex.HomeDirName)) {
+			selected = filepath.Join(cfg.Root, codex.HomeDirName)
+		}
+		env = clients.SetUniqueEnv(env, "CODEX_HOME", selected)
 		if err := codex.EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Codex); err != nil {
 			return err
 		}
@@ -48,9 +53,9 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		if err := grok.EnsureHome(cfg.Root); err != nil {
 			return err
 		}
-		env = grok.ConfigureEnvironment(cfg.Root, env, cfg.Config.Agents.Grok, os.Stderr)
+		env = grok.ConfigureEnvironmentForWorkspace(cfg.Root, workspaceRoot, env, cfg.Config.Agents.Grok, os.Stderr)
 	} else {
-		env = grok.ClearStaleHome(cfg.Root, env)
+		env = grok.ClearStaleHomeForWorkspace(cfg.Root, workspaceRoot, env)
 	}
 
 	localConfigDir := cfg.Config.Agents.Claude.LocalConfigDir != nil && *cfg.Config.Agents.Claude.LocalConfigDir
@@ -58,7 +63,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		claudeConfigDir := filepath.Join(cfg.Root, ".claude-config")
 		env = clients.SetUniqueEnv(env, "CLAUDE_CONFIG_DIR", claudeConfigDir)
 	} else {
-		env = claude.ClearStaleConfigDir(cfg.Root, env)
+		env = claude.ClearStaleConfigDirForWorkspace(cfg.Root, workspaceRoot, env)
 	}
 
 	args := append([]string{}, passArgs...)
@@ -66,7 +71,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		args = append(args, ".")
 	}
 	cmd := exec.Command("code", args...)
-	cmd.Dir = cfg.Root
+	cmd.Dir = workspaceRoot
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

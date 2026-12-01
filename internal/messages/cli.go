@@ -26,7 +26,7 @@ const (
 
 	// InitUse is the init command name.
 	InitUse   = "init"
-	InitShort = "Initialize Agent Layer in this repository"
+	InitShort = "Initialize Agent Layer in this repository (run in the main checkout for linked Git worktrees)"
 	// InitAlreadyInitialized is returned when init is invoked on an already-initialized repo.
 	InitAlreadyInitialized = "agent layer is already initialized (or partially initialized) in this repository; run 'al upgrade' to upgrade or repair templates"
 	// InitAlreadyInitializedAncestorFmt is returned when init walks up to an ancestor that is already initialized,
@@ -39,7 +39,7 @@ const (
 	InitFlagHere     = "Install in the current directory without walking up to an ancestor .agent-layer/ or .git"
 
 	UpgradeUse                            = "upgrade"
-	UpgradeShort                          = "Apply template-managed updates and update the repo pin"
+	UpgradeShort                          = "Apply template-managed updates and update the repo pin (run apply/rollback in the main checkout for linked Git worktrees)"
 	UpgradePlanUse                        = "plan"
 	UpgradePlanShort                      = "Show a dry-run upgrade plan without writing files"
 	UpgradePrefetchUse                    = "prefetch"
@@ -250,7 +250,7 @@ const (
 
 	// WizardUse is the wizard command name.
 	WizardUse                    = "wizard"
-	WizardShort                  = "Interactive setup wizard"
+	WizardShort                  = "Interactive setup wizard (run in the main checkout for linked Git worktrees)"
 	WizardLong                   = "Run the interactive setup wizard for this repository."
 	WizardRequiresTerminal       = "wizard requires an interactive terminal"
 	WizardProfileFlagHelp        = "Run wizard in non-interactive profile mode using a profile config TOML file"
@@ -293,7 +293,7 @@ const (
 
 	DispatchUse                          = "dispatch"
 	DispatchShort                        = "Run asynchronous headless agent conversations"
-	DispatchLong                         = "Discover targets, read subscription quota, or start, wait for, inspect, read output from, continue, and cancel asynchronous agent conversations. Every successful command emits one JSON object; completed results are durable Markdown files."
+	DispatchLong                         = "Discover targets, read subscription quota, or start, wait for, inspect, read output from, continue, and cancel asynchronous agent conversations. Every successful command emits one JSON object; completed results are durable Markdown files. In linked Git worktrees, conversations run in the worktree while durable dispatch records and shared provider homes live in the main checkout; wait, inspect, output, and cancel work from any checkout, while continue stays anchored to the original worktree."
 	DispatchAgentFlag                    = "Exact target agent"
 	DispatchModelFlag                    = "Exact provider model"
 	DispatchReasoningEffortFlag          = "Exact provider reasoning effort"
@@ -335,12 +335,16 @@ const (
 	ClientsVSCodeCodeNotFoundFmt         = "vscode preflight failed: 'code' command not found on PATH: %w"
 	ClientsVSCodeManagedBlockConflictFmt = "vscode preflight failed: managed settings block conflict in %s (%s); run `al sync` to repair `.vscode/settings.json`"
 
-	HerdRProviderHomeInvalid         = "provider home is not absolute or provider has no home override"
-	ClientsCodexHomeWarningFmt       = "Warning: CODEX_HOME is set to %s; expected %s\n"
-	ClientsCodexHomeEnsureFailedFmt  = "prepare repo-local CODEX_HOME %s: %w"
-	ClientsCodexHomeNotDirectoryFmt  = "repo-local CODEX_HOME %s exists but is not a directory; move it aside or set agents.codex.local_config_dir = false"
-	ClientsClaudeConfigDirWarningFmt = "Warning: CLAUDE_CONFIG_DIR is set to %s; expected %s\n"
-	ClientsGrokHomeWarningFmt        = "Warning: overriding inherited GROK_HOME=%s with repo-local %s\n"
+	HerdRProviderHomeInvalid           = "provider home is not absolute or provider has no home override"
+	ClientsCodexHomeWarningFmt         = "Warning: CODEX_HOME is set to %s; expected %s\n"
+	ClientsCodexHomeEnsureFailedFmt    = "prepare repo-local CODEX_HOME %s: %w"
+	ClientsCodexHomeNotDirectoryFmt    = "repo-local CODEX_HOME %s exists but is not a directory; move it aside or set agents.codex.local_config_dir = false"
+	ClientsClaudeConfigDirWarningFmt   = "Warning: CLAUDE_CONFIG_DIR is set to %s; expected %s\n"
+	ClientsGrokHomeWarningFmt          = "Warning: overriding inherited GROK_HOME=%s with repo-local %s\n"
+	ClientsWorktreeHomeRedirectWarning = "Warning: redirecting worktree %s=%s to main checkout %s\n"
+	LinkedWorktreeNoticeFmt            = "Linked Git worktree: using .agent-layer/ config and shared state from main checkout %s"
+	LinkedWorktreeNoticeWithConfigFmt  = "Linked Git worktree: using .agent-layer/ config and shared state from main checkout %s (inactive .agent-layer/config.toml in this worktree is ignored until merged)"
+	LinkedWorktreeMutationRefusedFmt   = "`al %s` cannot modify .agent-layer/ configuration from a linked Git worktree; run it in the main checkout: %s"
 )
 
 // Skill import command messages.
@@ -357,7 +361,10 @@ upstream state lives in .agent-layer/skills.lock.json.
 Add, pull, reset, push, and diff (when a requested side is remote) contact
 remote repositories. Remove also contacts a remote when its block retains a
 positive selector; removing the last positive selector stays local. Status,
-resolve, 'al sync', and agent launch stay local.`
+resolve, 'al sync', and agent launch stay local.
+
+In linked Git worktrees, read-only 'status' and 'diff' inspect the main
+checkout's configuration; mutating subcommands must be run in the main checkout.`
 
 	SkillsAddUse   = "add <repository> <selector>..."
 	SkillsAddShort = "Import skills from a Git repository"

@@ -1,7 +1,9 @@
 package config
 
 import (
+	"maps"
 	"math"
+	"path/filepath"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/skilltree"
@@ -356,5 +358,41 @@ type ProjectConfig struct {
 	Instructions  []InstructionFile
 	Skills        []Skill
 	CommandsAllow []string
-	Root          string
+	// Root is the configuration root (main checkout in linked Git worktrees).
+	Root string
+	// WorkspaceRoot is the active workspace root (linked worktree when linked;
+	// empty or equal to Root in ordinary checkouts).
+	WorkspaceRoot string
+}
+
+// EffectiveWorkspaceRoot returns WorkspaceRoot when set, otherwise Root.
+func (p *ProjectConfig) EffectiveWorkspaceRoot() string {
+	if p == nil {
+		return ""
+	}
+	if p.WorkspaceRoot != "" {
+		return p.WorkspaceRoot
+	}
+	return p.Root
+}
+
+// IsLinkedWorktree reports whether WorkspaceRoot differs from Root.
+func (p *ProjectConfig) IsLinkedWorktree() bool {
+	if p == nil || p.WorkspaceRoot == "" || p.Root == "" {
+		return false
+	}
+	return filepath.Clean(p.WorkspaceRoot) != filepath.Clean(p.Root)
+}
+
+// ConfigPlaceholderEnv returns PlaceholderEnv with AL_REPO_ROOT anchored to
+// the configuration root (main checkout) for shared main-home config files.
+func (p *ProjectConfig) ConfigPlaceholderEnv() map[string]string {
+	merged := maps.Clone(p.PlaceholderEnv())
+	if merged == nil {
+		merged = make(map[string]string, 1)
+	}
+	if p != nil && p.Root != "" {
+		merged[BuiltinRepoRootEnvVar] = p.Root
+	}
+	return merged
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,9 +109,9 @@ func unsupportedAuth(reason string) failure {
 }
 
 type credentialSource struct {
-	root, workDir, file, model string
-	env                        []string
-	config                     map[string]any
+	root, workspaceRoot, workDir, file, model string
+	env                                       []string
+	config                                    map[string]any
 }
 
 func loadCredential(ctx context.Context, req Request, source Source) (credential, failure) {
@@ -120,17 +121,18 @@ func loadCredential(ctx context.Context, req Request, source Source) (credential
 	s := credentialSource{file: source.File, workDir: req.WorkDir}
 	if source.File == "" {
 		s.root = req.Project.Root
+		s.workspaceRoot = req.Project.EffectiveWorkspaceRoot()
 		s.model = source.ConfiguredModel
 		s.env = clients.BuildEnv(req.Env, req.Project.Env, nil)
 		switch source.Agent {
 		case agentCodex:
-			s.env = codex.ConfigureEnvironment(s.root, s.env, req.Project.Config.Agents.Codex, nil)
+			s.env = codex.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, req.Project.Config.Agents.Codex, nil)
 			s.config = req.Project.Config.Agents.Codex.AgentSpecific
 		case agentClaude:
-			s.env = claude.ConfigureEnvironment(s.root, s.env, req.Project.Config.Agents.Claude, nil)
+			s.env = claude.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, req.Project.Config.Agents.Claude, nil)
 			s.config = req.Project.Config.Agents.Claude.AgentSpecific
 		case agentGrok:
-			s.env = grok.ConfigureEnvironment(s.root, s.env, req.Project.Config.Agents.Grok, nil)
+			s.env = grok.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, req.Project.Config.Agents.Grok, nil)
 		case agentAntigravity:
 			s.config = req.Project.Config.Agents.Antigravity.AgentSpecific
 		}
@@ -568,13 +570,14 @@ func codexWorkspaceIDs(raw any) ([]string, bool) {
 }
 
 func codexProjectSettings(s credentialSource, home string, native map[string]any) (map[string]any, failure) {
-	cwd := clients.ResolvePath(textFrom(s.workDir, s.root))
+	workspaceRoot := textFrom(s.workspaceRoot, s.root)
+	cwd := clients.ResolvePath(textFrom(s.workDir, workspaceRoot))
 	projectRoot, found, err := root.FindGitRoot(cwd)
 	if err != nil {
 		return nil, unsupportedAuth("provider_settings_unreadable")
 	}
 	if !found {
-		projectRoot = clients.ResolvePath(s.root)
+		projectRoot = clients.ResolvePath(workspaceRoot)
 	}
 	dirs := []string{}
 	for dir := cwd; ; dir = filepath.Dir(dir) {
@@ -585,9 +588,15 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 	}
 	slices.Reverse(dirs)
 	projects := table(native, "projects")
-	trust := setting(table(projects, projectRoot), "trust_level")
+	trust := codexTrustLevel(projects, projectRoot)
+	if trust == "" && found {
+		// A home that trusts only the main checkout still loads a linked
+		// worktree's project layers, matching the linked-worktree trust check.
+		// Explicit entries for the worktree root or any closer directory win.
+		trust = codexMainCheckoutTrust(s, projectRoot, projects)
+	}
 	for _, dir := range dirs {
-		if explicit := setting(table(projects, dir), "trust_level"); explicit != "" {
+		if explicit := codexTrustLevel(projects, dir); explicit != "" {
 			trust = explicit
 		}
 		folder := filepath.Join(dir, codex.HomeDirName)
@@ -598,7 +607,7 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 		if fail := settingsFile(filepath.Join(folder, nativeConfig), &layer); fail.status != "" {
 			return nil, fail
 		}
-		if dir == clients.ResolvePath(s.root) {
+		if clients.SamePath(dir, workspaceRoot) {
 			layer = mergeSettings(layer, s.config)
 		}
 		// These auth-routing fields are user/system-only in the native loader.
@@ -608,6 +617,50 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 		native = mergeSettings(native, layer)
 	}
 	return native, failure{}
+}
+
+// codexMainCheckoutTrust returns the trust level the selected Codex home
+// records for the main checkout's Git root when projectRoot is the linked
+// worktree's own Git root (not an independent nested Git repository), and ""
+// otherwise.
+func codexMainCheckoutTrust(s credentialSource, projectRoot string, projects map[string]any) string {
+	if s.root == "" || s.workspaceRoot == "" || clients.SamePath(s.root, s.workspaceRoot) {
+		return ""
+	}
+	wtGitRoot, found, err := root.FindGitRoot(clients.ResolvePath(s.workspaceRoot))
+	if err != nil || !found || !clients.SamePath(projectRoot, wtGitRoot) {
+		return ""
+	}
+	gitInfo, err := os.Stat(filepath.Join(projectRoot, ".git"))
+	if err != nil || !gitInfo.Mode().IsRegular() {
+		return ""
+	}
+	mainRoot := clients.ResolvePath(s.root)
+	if gitRoot, found, err := root.FindGitRoot(mainRoot); err == nil && found {
+		mainRoot = gitRoot
+	}
+	return codexTrustLevel(projects, mainRoot)
+}
+
+func codexTrustLevel(projects map[string]any, dir string) string {
+	if level := setting(table(projects, dir), "trust_level"); level != "" {
+		return level
+	}
+	var matched string
+	for _, key := range slices.Sorted(maps.Keys(projects)) {
+		if !clients.SamePath(key, dir) {
+			continue
+		}
+		level := setting(table(projects, key), "trust_level")
+		if level == "" {
+			continue
+		}
+		if level != "trusted" {
+			return level
+		}
+		matched = level
+	}
+	return matched
 }
 
 func codexStoredCredential(ctx context.Context, settings codexSettings, read keyringReader) ([]byte, failure) {

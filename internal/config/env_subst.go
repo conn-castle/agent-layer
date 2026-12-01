@@ -62,6 +62,11 @@ func SubstituteEnvVarsWith(input string, env map[string]string, replacer EnvVarR
 // BuiltinRepoRootEnvVar is the built-in placeholder for the repo root path.
 const BuiltinRepoRootEnvVar = "AL_REPO_ROOT"
 
+// EnvWorkspaceRoot carries the resolved active workspace root to child
+// processes and shared-home MCP launchers. It is an internal runtime marker,
+// not a config placeholder (see IsBuiltInEnvVar).
+const EnvWorkspaceRoot = "AL_WORKSPACE_ROOT"
+
 // WithBuiltInEnv returns a copy of env with built-in values added.
 // env is the parsed .env map; repoRoot should be the absolute repo root path.
 func WithBuiltInEnv(env map[string]string, repoRoot string) map[string]string {

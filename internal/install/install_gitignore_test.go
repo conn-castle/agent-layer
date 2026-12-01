@@ -848,6 +848,20 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 	if !isIgnored(UpgradeKeepListFileName) {
 		t.Error("agent-layer.gitignore template must ignore the repo-local upgrade keep list")
 	}
+
+	// Verify /working and /cache ignore symlinks (used in linked worktrees).
+	for _, name := range []string{"working", "cache"} {
+		if _, ok := lines["/"+name]; !ok {
+			t.Errorf("agent-layer.gitignore template must list /%s without trailing slash", name)
+		}
+		link := filepath.Join(root, name)
+		if err := os.Symlink(t.TempDir(), link); err != nil {
+			t.Fatal(err)
+		}
+		if !isIgnored(name) {
+			t.Errorf("agent-layer.gitignore template must ignore symlink %q", name)
+		}
+	}
 }
 
 func TestRepairGitignoreBlock_ReadBlockError(t *testing.T) {

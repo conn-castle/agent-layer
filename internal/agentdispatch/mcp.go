@@ -43,6 +43,9 @@ const mcpProgressInterval = 30 * time.Second
 type MCPServerOptions struct {
 	// Root is the Agent Layer configuration root.
 	Root string
+	// WorkspaceRoot is the active workspace root (linked worktree root when
+	// invoked in a linked worktree, or Root in an ordinary checkout).
+	WorkspaceRoot string
 	// WorkDir is the caller's working directory, which differs from Root when a
 	// linked worktree uses an ancestor checkout's configuration.
 	WorkDir string
@@ -59,6 +62,7 @@ type MCPServerOptions struct {
 // every tool handler.
 type dispatchToolServer struct {
 	root             string
+	workspaceRoot    string
 	version          string
 	workDir          string
 	env              []string
@@ -157,7 +161,15 @@ func newDispatchToolServer(opts MCPServerOptions) (*dispatchToolServer, error) {
 	if env == nil {
 		env = os.Environ()
 	}
-	project, err := config.LoadProjectConfig(root)
+	workspaceRoot := effectiveWorkspaceRoot(root, opts.WorkspaceRoot)
+	if isLinkedWorkspace(root, workspaceRoot) {
+		roots, wtErr := verifyLiveLinkedWorktree(root, workspaceRoot)
+		if wtErr != nil {
+			return nil, wtErr
+		}
+		workspaceRoot = roots.WorkspaceRoot
+	}
+	project, err := config.LoadProjectConfigForWorkspace(root, workspaceRoot)
 	if err != nil {
 		return nil, exitError(ExitConfig, err.Error())
 	}
@@ -165,7 +177,8 @@ func newDispatchToolServer(opts MCPServerOptions) (*dispatchToolServer, error) {
 		return nil, err
 	}
 	tools := &dispatchToolServer{
-		root: root,
+		root:          root,
+		workspaceRoot: workspaceRoot,
 		// MCP initialization includes display metadata; CLI selection uses the version alone.
 		version:          strings.SplitN(opts.Version, " ", 2)[0],
 		workDir:          opts.WorkDir,
@@ -177,13 +190,13 @@ func newDispatchToolServer(opts MCPServerOptions) (*dispatchToolServer, error) {
 		discoveryCleanup: opts.discoveryCleanup,
 	}
 	if tools.workDir == "" {
-		tools.workDir = root
+		tools.workDir = workspaceRoot
 	}
 	// Capture while the executing path is still available on platforms without
 	// procfs, before provider discovery can overlap an executable replacement.
 	currentBuildIdentity()
-	tools.start = selectRelease(root, tools.version)
-	tools.development = selectDevelopment(root, tools.snapshot)
+	tools.start = selectReleaseForRoots(root, workspaceRoot, tools.version)
+	tools.development = selectDevelopmentForRoots(root, workspaceRoot, tools.snapshot)
 	return tools, nil
 }
 
@@ -295,7 +308,10 @@ func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolR
 		return nil, nil, toolError(err)
 	}
 	defer release()
-	options, err := BuildOptions(OptionsRequest{Context: ctx, Root: s.root, Env: s.env, Cleanup: s.discoveryCleanup})
+	options, err := BuildOptions(OptionsRequest{
+		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
+		Env: s.env, Cleanup: s.discoveryCleanup,
+	})
 	if err != nil {
 		return nil, nil, toolError(err)
 	}
@@ -310,7 +326,8 @@ func (s *dispatchToolServer) handleStart(ctx context.Context, _ *mcp.CallToolReq
 	}
 	var out bytes.Buffer
 	err := Start(StartOptions{
-		Context: ctx, Root: s.root, WorkDir: s.workDir, Agent: strings.TrimSpace(input.Agent),
+		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
+		WorkDir: s.workDir, Agent: strings.TrimSpace(input.Agent),
 		Model: strings.TrimSpace(input.Model), ReasoningEffort: strings.TrimSpace(input.ReasoningEffort),
 		Role: strings.TrimSpace(input.Role), Skill: strings.TrimSpace(input.Skill),
 		MaxDepth: input.MaxDepth, Prompt: input.Prompt, PromptFile: input.PromptFile,
@@ -338,7 +355,8 @@ func (s *dispatchToolServer) handleContinue(ctx context.Context, _ *mcp.CallTool
 	}
 	var out bytes.Buffer
 	err := Continue(ContinueOptions{
-		Context: ctx, Root: s.root, WorkDir: s.workDir, Handle: strings.TrimSpace(input.Handle),
+		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
+		WorkDir: s.workDir, Handle: strings.TrimSpace(input.Handle),
 		Prompt: input.Prompt, PromptFile: input.PromptFile,
 		Stdout: &out, Stderr: io.Discard, Env: s.env,
 		beforeProvider: s.acquireProvider,

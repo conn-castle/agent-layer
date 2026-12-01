@@ -13,6 +13,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
+	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 const antigravityClientID = "antigravity"
@@ -326,20 +328,58 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 	cfg := &antigravityMCPConfig{
 		Servers: make(map[string]antigravityMCPServer),
 	}
+	// Antigravity shares .agy/.../mcp_config.json across main and linked
+	// worktrees. Resolve against ConfigPlaceholderEnv and keep shared-home
+	// launchers independent of worktree-rooted dev executables (dev selection
+	// uses project.Root only). Wrap stdio servers referencing ${AL_REPO_ROOT}
+	// via `al __mcp-exec` ONLY when running in a linked worktree or when main
+	// currently has live linked worktrees, preserving direct projections for
+	// ordinary standalone repositories.
+	//
 	// Antigravity documents no per-server tool-timeout key, so the built-in
 	// server is projected with its documented fields only; its server-side
 	// guard is the recovery bound here too.
-	resolved, err := projection.EffectiveMCPServers(
+	wrapRepoRootStdio := project.Root != "" && (project.IsLinkedWorktree() || projectroot.HasLiveLinkedWorktrees(project.Root))
+	if wrapRepoRootStdio {
+		options.SharedHome = true
+	}
+	configEnv := project.ConfigPlaceholderEnv()
+	resolved, err := projection.EffectiveMCPServersForRoots(
 		project.Config,
-		project.PlaceholderEnv(),
+		configEnv,
 		antigravityClientID,
+		project.Root,
 		projection.ClientPlaceholderResolver("${%s}"),
 		options,
 	)
 	if err != nil {
 		return nil, err
 	}
+	repoRootStdio := make(map[string]bool)
+	if wrapRepoRootStdio {
+		for _, server := range project.Config.MCP.Servers {
+			if config.IsAgentEnabled(server.Enabled) &&
+				server.AppliesToClient(antigravityClientID) &&
+				server.Transport == config.TransportStdio &&
+				projection.ServerReferencesRepoRoot(server) {
+				repoRootStdio[server.ID] = true
+			}
+		}
+	}
 	for _, server := range resolved {
+		if repoRootStdio[server.ID] {
+			wrapped, wrapErr := projection.RootedMCPExecServer(
+				antigravityClientID,
+				server.ID,
+				project.Root,
+				project.Root,
+				options,
+			)
+			if wrapErr != nil {
+				return nil, wrapErr
+			}
+			server = wrapped
+		}
 		entry := antigravityMCPServer{
 			Command:   server.Command,
 			Args:      server.Args,
@@ -350,6 +390,34 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 		cfg.Servers[server.ID] = entry
 	}
 	return cfg, nil
+}
+
+// AntigravityHTTPMCPWorktreeWarnings reports any enabled Antigravity HTTP MCP
+// servers that reference ${AL_REPO_ROOT} when running in a linked Git worktree,
+// since Antigravity's shared .agy/mcp_config.json cannot vary HTTP URLs or
+// headers per worktree.
+func AntigravityHTTPMCPWorktreeWarnings(project *config.ProjectConfig) []warnings.Warning {
+	if project == nil || !project.IsLinkedWorktree() || !config.IsAgentEnabled(project.Config.Agents.Antigravity.Enabled) {
+		return nil
+	}
+	var out []warnings.Warning
+	for _, server := range project.Config.MCP.Servers {
+		if !config.IsAgentEnabled(server.Enabled) || !server.AppliesToClient(antigravityClientID) {
+			continue
+		}
+		if server.Transport != config.TransportHTTP || !projection.ServerReferencesRepoRoot(server) {
+			continue
+		}
+		out = append(out, warnings.Warning{
+			Code:     warnings.CodeLinkedWorktreeAntigravityHTTPMCP,
+			Subject:  server.ID,
+			Message:  fmt.Sprintf(messages.WarningsLinkedWorktreeAntigravityHTTPMCPFmt, server.ID),
+			Fix:      messages.WarningsLinkedWorktreeAntigravityHTTPMCPFix,
+			Source:   warnings.SourceInternal,
+			Severity: warnings.SeverityWarning,
+		})
+	}
+	return out
 }
 
 // cleanAntigravityOutputs removes Agent Layer-managed Antigravity files.

@@ -143,6 +143,8 @@ Codex and Claude isolation are opt-in (default `false`) because always-on isolat
 
 If none of these apply, the default shared provider config works fine and keeps one shared profile across repositories.
 
+In linked Git worktrees (`git worktree add`), repo-local provider homes (`.claude-config/`, `.codex/`, `.agy/`, `.grok-config/`), `.agent-layer/` configuration, and `.agent-layer/state/` remain anchored to the main checkout so logins and history stay shared while each worktree gets isolated generated workspace files. See [Linked Git worktrees](./reference.mdx#linked-git-worktrees).
+
 ## Approvals and safety
 
 Approvals control whether an agent can execute shell commands and MCP tools without prompting. Each repository can choose its own autonomy level.
@@ -327,7 +329,7 @@ Start with one or two servers, verify with `al doctor`, then expand. It is easie
 
 Agent Dispatch lets an agent, person, or script start a headless provider conversation and coordinate it asynchronously. Starting work returns a handle immediately; callers use that handle to wait for a result, continue the same conversation, or cancel active work. Independent handles make parallel delegation possible without coupling the conversations. Valid dispatch targets are Codex, Claude, Antigravity, Grok, and Muse; enabled clients can call the tools when their runtime exposes Agent Layer's generated MCP server. Antigravity's current probe baseline does not yet expose those tools, so run `al probe agy` before relying on it as a caller.
 
-Agents access dispatch through Agent Layer's built-in `agent-layer` MCP server, while humans and scripts use matching `al dispatch` commands. Both use the same lifecycle and results. See [Agent Dispatch](./agent-dispatch.mdx) for the tools, commands, states, timeouts, and configuration.
+Agents access dispatch through Agent Layer's built-in `agent-layer` MCP server, while humans and scripts use matching `al dispatch` commands. Both use the same lifecycle and results. In linked Git worktrees, conversations run in the worktree while durable state lives in the main checkout (`wait`, `inspect`, `output`, and `cancel` work from any checkout even after worktree removal, while `continue` stays anchored to the original live worktree). See [Agent Dispatch](./agent-dispatch.mdx) for the tools, commands, states, timeouts, and configuration.
 
 ## Project memory
 

@@ -11,36 +11,53 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
-func TestRootedMCPWorkingDir(t *testing.T) {
-	// Production passes the symlink-resolved root from resolveRepoRootAndWorkingDir,
-	// while the client's cwd may still use the logical path (e.g. macOS /var vs /private/var).
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".agent-layer"), 0o750); err != nil {
+func TestRootedMCPWorkspace(t *testing.T) {
+	base := t.TempDir()
+	root := testutil.InitGitRepo(t, filepath.Join(base, "main"))
+	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	root := canonicalPath(dir)
-	subdir := filepath.Join(dir, "nested")
-	if err := os.Mkdir(subdir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if got := rootedMCPWorkingDir(root, root, subdir); got != subdir {
-		t.Fatalf("same-project working dir = %q, want %q", got, subdir)
+	wtA := testutil.AddWorktree(t, root, filepath.Join(base, "wt-a"), "branch-a")
+	wtB := testutil.AddWorktree(t, root, filepath.Join(base, "wt-b"), "branch-b")
+	subdir, spaced, wtASub, wtBSub, agyHome := filepath.Join(root, "nested"), filepath.Join(root, "nested "), filepath.Join(wtA, "sub"), filepath.Join(wtB, "sub"), filepath.Join(root, ".agy")
+	for _, d := range []string{subdir, spaced, wtASub, wtBSub, agyHome} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
 	}
 	outside := t.TempDir()
-	if got := rootedMCPWorkingDir(root, root, outside); got != root {
-		t.Fatalf("unrelated working dir = %q, want fallback %q", got, root)
+
+	for _, tc := range []struct {
+		name, fbWS, fbWD, envWS, mcpWD, wantWS, wantWD string
+		fbLinked, sharedHome                           bool
+	}{
+		{"same-project", root, root, "", subdir, root, subdir, false, false},
+		{"outside", root, root, "", outside, root, root, false, false},
+		{"relative", root, root, "", "relative", root, root, false, false},
+		{"spaced", root, root, "", spaced, root, spaced, false, false},
+		{"shared-env-over-main", root, root, wtA, root, wtA, wtA, false, true},
+		{"shared-env-refines-sub", root, root, wtA, wtASub, wtA, wtASub, false, true},
+		{"shared-provider-home-neutral", root, root, wtA, agyHome, wtA, wtA, false, true},
+		{"shared-cwd-fallback", root, root, "", wtBSub, wtB, wtBSub, false, true},
+		{"main-local-overrides-stale-env", root, root, wtA, subdir, root, subdir, false, false},
+		{"wt-local-ignores-other-env", wtB, wtB, wtA, wtBSub, wtB, wtBSub, true, false},
+		{"wt-local-neutral-cwd", wtB, wtB, root, outside, wtB, wtB, true, false},
+	} {
+		ws, wd, err := rootedMCPWorkspace(root, tc.fbWS, tc.fbWD, tc.fbLinked, tc.sharedHome, tc.envWS, tc.mcpWD)
+		if err != nil || ws != tc.wantWS || wd != tc.wantWD {
+			t.Fatalf("%s: got (%q, %q, %v), want (%q, %q, nil)", tc.name, ws, wd, err, tc.wantWS, tc.wantWD)
+		}
 	}
-	if got := rootedMCPWorkingDir(root, root, "relative"); got != root {
-		t.Fatalf("relative working dir = %q, want fallback %q", got, root)
-	}
-	spaced := filepath.Join(dir, "nested ")
-	if err := os.Mkdir(spaced, 0o750); err != nil {
+
+	brokenWT := t.TempDir()
+	if err := os.WriteFile(filepath.Join(brokenWT, ".git"), []byte("gitdir: /nonexistent/.git/worktrees/broken\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := rootedMCPWorkingDir(root, root, spaced); got != spaced {
-		t.Fatalf("whitespace-suffixed working dir = %q, want %q", got, spaced)
+	if _, _, err := rootedMCPWorkspace(root, root, root, false, true, brokenWT, outside); err == nil {
+		t.Fatal("expected fail-closed error on malformed linked-worktree metadata")
 	}
 }
 

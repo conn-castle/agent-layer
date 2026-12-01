@@ -5,8 +5,10 @@ const (
 	// DoctorUse is the doctor command name.
 	DoctorUse   = "doctor"
 	DoctorShort = "Check for missing secrets, disabled servers, and common misconfigurations"
+	DoctorLong  = "Check repository health, configuration, secrets, agents, skills, instructions, and MCP servers.\n\nIn a linked Git worktree, configuration and secrets are validated from the main checkout while workspace outputs, shared working/cache links, and Muse ownership are inspected for the linked worktree."
 
-	DoctorHealthCheckFmt = "🏥 Checking Agent Layer health in %s...\n"
+	DoctorHealthCheckFmt         = "🏥 Checking Agent Layer health in %s...\n"
+	DoctorHealthCheckWorktreeFmt = "🏥 Checking Agent Layer health in %s (config from %s)...\n"
 
 	DoctorCheckNameStructure  = "Structure"
 	DoctorCheckNameConfig     = "Config"
