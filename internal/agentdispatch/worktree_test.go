@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,10 +34,127 @@ func runGitDispatch(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// isolatedWorktreeEnv builds a minimal, hermetic environment without copying
+// ambient provider-home overrides or unrelated AL_* secrets from os.Environ().
+func isolatedWorktreeEnv(binDir, homeDir, xdgDir, logPath string, extra ...string) []string {
+	env := []string{
+		"PATH=" + testPath(binDir),
+		"HOME=" + homeDir,
+		"XDG_CONFIG_HOME=" + xdgDir,
+		clients.EnvDispatchActive + "=0",
+	}
+	if tmpDir := os.Getenv("TMPDIR"); tmpDir != "" {
+		env = append(env, "TMPDIR="+tmpDir)
+	}
+	if logPath != "" {
+		env = append(env, "AL_TEST_LOG="+logPath)
+	}
+	return append(env, extra...)
+}
+
+// writeWorktreeDispatchStub writes a provider stub that records only an
+// explicit allowlist of non-sensitive diagnostic fields (never wildcard AL_*
+// env dumps or raw secret values).
+func writeWorktreeDispatchStub(t *testing.T, binDir, name, bodyScript string) {
+	t.Helper()
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	version := supportedProviderVersions[map[string]string{
+		"claude": AgentClaude,
+		"codex":  AgentCodex,
+		"agy":    AgentAntigravity,
+		"grok":   AgentGrok,
+		"muse":   AgentMuse,
+	}[name]]
+	drainStdin := "cat >/dev/null"
+	if name == "agy" || name == "grok" || name == "muse" {
+		drainStdin = ""
+	}
+	content := fmt.Sprintf(`#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  printf '%%s\n' %q
+  exit 0
+fi
+if [ %q = "muse" ] && [ "${1:-}" = "serve" ]; then
+  while IFS= read -r line; do
+    id="$(printf '%%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
+    case "$line" in
+      *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%%s,"result":{"schema":{"version":1}}}\n' "$id" ;;
+      *'"id":'*) printf '{"jsonrpc":"2.0","id":%%s,"result":{"approvals":[],"userInputs":[]}}\n' "$id" ;;
+    esac
+  done
+  exit 0
+fi
+if [ -n "${AL_TEST_LOG:-}" ]; then
+  secret_leaked="no"
+  {
+    i=0
+    for arg in "$@"; do
+      case "$arg" in
+        *main-dispatch-secret*)
+          secret_leaked="yes"
+          echo "ARG_${i}=<REDACTED_SECRET>"
+          ;;
+        *)
+          echo "ARG_${i}=${arg}"
+          ;;
+      esac
+      i=$((i + 1))
+    done
+    echo "ARG_SECRET_LEAKED=${secret_leaked}"
+    if [ "${AL_SECRET_TOKEN:-}" = "main-dispatch-secret" ]; then
+      echo "AL_SECRET_TOKEN_MATCH=yes"
+    else
+      echo "AL_SECRET_TOKEN_MATCH=no"
+    fi
+    printf 'AL_REPO_ROOT=%%s\n' "${AL_REPO_ROOT:-}"
+    printf 'AL_WORKSPACE_ROOT=%%s\n' "${AL_WORKSPACE_ROOT:-}"
+    printf 'CODEX_HOME=%%s\n' "${CODEX_HOME:-}"
+    printf 'CLAUDE_CONFIG_DIR=%%s\n' "${CLAUDE_CONFIG_DIR:-}"
+    printf 'GROK_HOME=%%s\n' "${GROK_HOME:-}"
+    printf 'PWD=%%s\nGIT_TOP=%%s\n' "$PWD" "$(git rev-parse --show-toplevel)"
+  } >> "$AL_TEST_LOG"
+fi
+%s
+if [ %q = "codex" ]; then
+  printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n'
+fi
+%s
+if [ %q = "claude" ]; then
+  session=""
+  previous=""
+  for arg in "$@"; do
+    if [ "$previous" = "session" ] || [ "$previous" = "resume" ]; then
+      session="$arg"
+      previous=""
+      continue
+    fi
+    case "$arg" in
+      --session-id) previous="session" ;;
+      --resume) previous="resume" ;;
+    esac
+  done
+  printf '{"type":"result","session_id":"%%s","result":"ok","is_error":false}\n' "$session"
+fi
+if [ %q = "codex" ]; then
+  printf '{"type":"turn.completed"}\n'
+fi
+`, version, name, drainStdin, name, bodyScript, name, name)
+	if err := os.WriteFile(filepath.Join(binDir, name), []byte(content), 0o700); err != nil { // #nosec G306 -- test stub executable.
+		t.Fatalf("write stub %s: %v", name, err)
+	}
+}
+
 func setupLinkedWorktreeDispatchRepo(t *testing.T, monorepoSubdir string) (configRoot, workspaceRoot, mainGitRoot, wtGitRoot string) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("GROK_HOME", "")
+	t.Setenv("AL_REPO_ROOT", "")
+	t.Setenv("AL_WORKSPACE_ROOT", "")
 	t.Setenv(clients.EnvDispatchActive, "0")
 	t.Setenv(clients.EnvDispatchMaxDepth, "")
 
@@ -195,8 +313,7 @@ func TestDispatchLinkedWorktree_AllFiveProvidersAndMonorepo(t *testing.T) {
 		{
 			agent:  AgentClaude,
 			binary: "claude",
-			script: `printf 'PWD=%s\nGIT_TOP=%s\n' "$PWD" "$(git rev-parse --show-toplevel)" >> "$AL_TEST_LOG"
-session=""
+			script: `session=""
 prev=""
 for arg in "$@"; do
   if [ "$prev" = "s" ]; then session="$arg"; prev=""; continue; fi
@@ -208,26 +325,22 @@ printf '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"cla
 		{
 			agent:  AgentCodex,
 			binary: "codex",
-			script: `printf 'PWD=%s\nGIT_TOP=%s\n' "$PWD" "$(git rev-parse --show-toplevel)" >> "$AL_TEST_LOG"
-printf '{"type":"item.completed","item":{"type":"agent_message","text":"codex wt ok"}}\n'`,
+			script: `printf '{"type":"item.completed","item":{"type":"agent_message","text":"codex wt ok"}}\n'`,
 		},
 		{
 			agent:  AgentAntigravity,
 			binary: "agy",
-			script: `printf 'PWD=%s\nGIT_TOP=%s\n' "$PWD" "$(git rev-parse --show-toplevel)" >> "$AL_TEST_LOG"
-` + antigravityStructuredOK,
+			script: antigravityStructuredOK,
 		},
 		{
 			agent:  AgentGrok,
 			binary: "grok",
-			script: `printf 'PWD=%s\nGIT_TOP=%s\n' "$PWD" "$(git rev-parse --show-toplevel)" >> "$AL_TEST_LOG"
-` + antigravityStructuredOK,
+			script: antigravityStructuredOK,
 		},
 		{
 			agent:  AgentMuse,
 			binary: "muse",
-			script: `printf 'PWD=%s\nGIT_TOP=%s\n' "$PWD" "$(git rev-parse --show-toplevel)" >> "$AL_TEST_LOG"
-while [ "$#" -gt 0 ]; do
+			script: `while [ "$#" -gt 0 ]; do
   case "$1" in
     --session-id) session="$2"; shift ;;
   esac
@@ -237,6 +350,13 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"run.terminal.completed","payload":{"kind":"run_terminal","command_id":"r1","run_stream":{"kind":"run","id":"r1"},"terminal":"completed","text":"muse wt ok"}}\n' "$session"`,
 		},
 	}
+
+	// Prove the fixture stays hermetic even when the outer environment exports
+	// harmless provider-home overrides and an unrelated AL_* credential.
+	t.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), "ambient-codex"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "ambient-claude"))
+	t.Setenv("GROK_HOME", filepath.Join(t.TempDir(), "ambient-grok"))
+	t.Setenv("AL_AMBIENT_UNRELATED_SECRET", "must-never-appear-in-logs")
 
 	for _, monorepo := range []string{"", filepath.Join("packages", "app")} {
 		suiteName := "standard"
@@ -254,12 +374,12 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 				t.Fatal(err)
 			}
 
-			// Verify BuildOptions succeeds for the linked worktree.
+			// Verify BuildOptions succeeds for the linked worktree with hermetic env.
 			optsResp, err := BuildOptions(OptionsRequest{
 				Context:       context.Background(),
 				Root:          configRoot,
 				WorkspaceRoot: workspaceRoot,
-				Env:           os.Environ(),
+				Env:           isolatedWorktreeEnv(t.TempDir(), os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"), ""),
 				LookPath:      alwaysFound,
 				VersionLookup: func(_, agent string) (string, error) { return supportedProviderVersions[agent], nil },
 			})
@@ -271,51 +391,22 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 				t.Run(p.agent, func(t *testing.T) {
 					binDir := t.TempDir()
 					logPath := filepath.Join(t.TempDir(), p.agent+".log")
-					if p.agent == AgentMuse {
-						museScript := `#!/bin/sh
-if [ "${1:-}" = "--version" ]; then
-  printf '%s\n' "` + supportedProviderVersions[AgentMuse] + `"
-  exit 0
-fi
-if [ "${1:-}" = "serve" ]; then
-  while IFS= read -r line; do
-    id="$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
-    case "$line" in
-      *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"schema":{"version":1}}}\n' "$id" ;;
-      *'"id":'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"approvals":[],"userInputs":[]}}\n' "$id" ;;
-    esac
-  done
-  exit 0
-fi
-{
-  i=0
-  for arg in "$@"; do
-    echo "ARG_${i}=${arg}"
-    i=$((i + 1))
-  done
-  env | grep -E '^(AL_|CODEX_HOME|CLAUDE_CONFIG_DIR|CLAUDE_CODE_|AGY_CLI|GROK_)' | sort || true
-  printf 'PWD=%s\nGIT_TOP=%s\n' "$PWD" "$(git rev-parse --show-toplevel)"
-} >> "$AL_TEST_LOG"
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --session-id) session="$2"; shift ;;
-  esac
-  shift
-done
-printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"session.run.linked","payload":{"kind":"session_run_linked","command_id":"r1","run_stream":{"kind":"run","id":"r1"}}}\n' "$session"
-printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"run.terminal.completed","payload":{"kind":"run_terminal","command_id":"r1","run_stream":{"kind":"run","id":"r1"},"terminal":"completed","text":"muse wt ok"}}\n' "$session"
-`
-						if err := os.WriteFile(filepath.Join(binDir, "muse"), []byte(museScript), 0o700); err != nil { // #nosec G306 -- test stub executable.
-							t.Fatal(err)
-						}
-					} else {
-						writeDispatchStub(t, binDir, p.binary, p.script)
-					}
+					writeWorktreeDispatchStub(t, binDir, p.binary, p.script)
 					t.Setenv("PATH", testPath(binDir))
 					t.Setenv("AL_TEST_LOG", logPath)
 					t.Setenv("GIT_DIR", "/poison/git")
 					t.Setenv("GIT_WORK_TREE", "/poison/wt")
 					t.Setenv("AL_REPO_ROOT", "/poison/root")
+
+					providerEnv := isolatedWorktreeEnv(
+						binDir,
+						os.Getenv("HOME"),
+						os.Getenv("XDG_CONFIG_HOME"),
+						logPath,
+						"GIT_DIR=/poison/git",
+						"GIT_WORK_TREE=/poison/wt",
+						"AL_REPO_ROOT=/poison/root",
+					)
 
 					var mcpConfigs []string
 					// Non-ACP providers (claude, codex, muse) don't require an ACP client-side
@@ -331,7 +422,7 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 						Agent:         p.agent,
 						Prompt:        "check linked worktree",
 						MCPConfigs:    mcpConfigs,
-						Env:           os.Environ(),
+						Env:           providerEnv,
 						LookPath:      mockLookPath(binDir),
 						VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[p.agent], nil },
 					})
@@ -354,6 +445,10 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 					}
 					logText := string(logBytes)
 
+					if strings.Contains(logText, "must-never-appear-in-logs") {
+						t.Fatalf("%s stub log leaked unrelated ambient secret", p.agent)
+					}
+
 					// Verify workspace cwd, real git rev-parse toplevel, env hygiene, main secret, and main homes.
 					if !strings.Contains(logText, "PWD="+workSub) {
 						t.Fatalf("%s did not run in worktree subdir %s:\n%s", p.agent, workSub, logText)
@@ -364,7 +459,7 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 					if !strings.Contains(logText, "AL_REPO_ROOT="+workspaceRoot) || !strings.Contains(logText, "AL_WORKSPACE_ROOT="+workspaceRoot) {
 						t.Fatalf("%s missing worktree AL_REPO_ROOT / AL_WORKSPACE_ROOT:\n%s", p.agent, logText)
 					}
-					if !strings.Contains(logText, "AL_SECRET_TOKEN=main-dispatch-secret") {
+					if !strings.Contains(logText, "AL_SECRET_TOKEN_MATCH=yes") {
 						t.Fatalf("%s missing main .env secret:\n%s", p.agent, logText)
 					}
 					switch p.agent {
@@ -377,10 +472,8 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 							t.Fatalf("codex did not use main CODEX_HOME:\n%s", logText)
 						}
 						// Mixed ${AL_REPO_ROOT}+secret MUST stay absent from Codex argv!
-						for _, line := range strings.Split(logText, "\n") {
-							if strings.HasPrefix(line, "ARG_") && strings.Contains(line, "main-dispatch-secret") {
-								t.Fatalf("codex leaked secret onto argv: %s", line)
-							}
+						if !strings.Contains(logText, "ARG_SECRET_LEAKED=no") {
+							t.Fatalf("codex leaked secret onto argv:\n%s", logText)
 						}
 					case AgentAntigravity:
 						if !strings.Contains(logText, "--gemini_dir="+filepath.Join(configRoot, ".agy")) {
@@ -429,14 +522,14 @@ func TestDispatchLinkedWorktree_CrossCheckoutLifecycleContinuationIdentityAndSym
 
 	binDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "codex.log")
-	writeDispatchStub(t, binDir, "codex", `printf 'PWD=%s\nGIT_TOP=%s\n' "$PWD" "$(git rev-parse --show-toplevel)" >> "$AL_TEST_LOG"
-printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'`)
+	writeWorktreeDispatchStub(t, binDir, "codex", `printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'`)
 	t.Setenv("PATH", testPath(binDir))
 	t.Setenv("AL_TEST_LOG", logPath)
+	baseEnv := isolatedWorktreeEnv(binDir, os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"), logPath)
 
 	// 1. Reserve + Start via --reservation in wtSub.
 	var reserveOut bytes.Buffer
-	if err := Reserve(ReserveOptions{Root: configRoot, Stdout: &reserveOut, Env: os.Environ()}); err != nil {
+	if err := Reserve(ReserveOptions{Root: configRoot, Stdout: &reserveOut, Env: baseEnv}); err != nil {
 		t.Fatalf("Reserve: %v", err)
 	}
 	var reserved Result
@@ -450,7 +543,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
 		Agent:         AgentCodex,
 		Reservation:   &reserved.Handle,
 		Prompt:        "turn 1",
-		Env:           os.Environ(),
+		Env:           baseEnv,
 		LookPath:      mockLookPath(binDir),
 		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
 	})
@@ -467,10 +560,19 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
 		t.Fatalf("Output from main: %v", err)
 	}
 
+	// 2b. In-place `git worktree repair` (with worktree.useRelativePaths=true) rewrites
+	// .git and admin gitdir mtimes while preserving worktree instance identity -> Continue MUST still succeed!
+	runGitDispatch(t, mainGitRoot, "config", "worktree.useRelativePaths", "true")
+	runGitDispatch(t, mainGitRoot, "worktree", "repair", wtGitRoot)
+
 	// 3. Cross-checkout Continue (ordinary) from main, with poisoned GIT_* env -> MUST still run in original wtSub!
 	if err := os.Truncate(logPath, 0); err != nil {
 		t.Fatal(err)
 	}
+	poisonedEnv := isolatedWorktreeEnv(binDir, os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"), logPath,
+		"GIT_DIR="+filepath.Join(mainGitRoot, ".git"),
+		"GIT_WORK_TREE="+mainGitRoot,
+	)
 	t.Setenv("GIT_DIR", filepath.Join(mainGitRoot, ".git"))
 	t.Setenv("GIT_WORK_TREE", mainGitRoot)
 	cont1 := continueAndRunWorkerInTest(t, ContinueOptions{
@@ -479,7 +581,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
 		WorkDir:       configRoot,
 		Handle:        started.Handle,
 		Prompt:        "turn 2 from main",
-		Env:           os.Environ(),
+		Env:           poisonedEnv,
 		LookPath:      mockLookPath(binDir),
 		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
 	})
@@ -495,7 +597,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
 	}
 	contHandle := started.Handle
 	var contResOut bytes.Buffer
-	if err := Reserve(ReserveOptions{Root: configRoot, ContinueHandle: &contHandle, Stdout: &contResOut, Env: os.Environ()}); err != nil {
+	if err := Reserve(ReserveOptions{Root: configRoot, ContinueHandle: &contHandle, Stdout: &contResOut, Env: baseEnv}); err != nil {
 		t.Fatalf("Reserve --continue: %v", err)
 	}
 	var contRes Result
@@ -508,7 +610,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
 		WorkDir:       otherWT,
 		Reservation:   &contRes.InvocationID,
 		Prompt:        "turn 3 from wt-b",
-		Env:           os.Environ(),
+		Env:           baseEnv,
 		LookPath:      mockLookPath(binDir),
 		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
 	})
@@ -531,7 +633,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
 		WorkDir:       configRoot,
 		Handle:        started.Handle,
 		Prompt:        "must fail on symlink escape",
-		Env:           os.Environ(),
+		Env:           baseEnv,
 		LookPath:      mockLookPath(binDir),
 		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
 		launchWorker:  fakeWorkerLauncher(nil),
@@ -558,7 +660,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
 		Handle:        started.Handle,
 		Prompt:        "worker boundary check",
 		Stdout:        &queuedOut,
-		Env:           os.Environ(),
+		Env:           baseEnv,
 		LookPath:      mockLookPath(binDir),
 		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
 		launchWorker: func(string, string, string) (launchedWorker, error) {
@@ -590,7 +692,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
 
 	// 7. Remove original worktree: wait, inspect, output, and cancel (on a pending reservation) still succeed from main!
 	var pendingResOut bytes.Buffer
-	if err := Reserve(ReserveOptions{Root: configRoot, Stdout: &pendingResOut, Env: os.Environ()}); err != nil {
+	if err := Reserve(ReserveOptions{Root: configRoot, Stdout: &pendingResOut, Env: baseEnv}); err != nil {
 		t.Fatal(err)
 	}
 	var pendingRes Result
@@ -617,7 +719,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
 		}},
 		{"cancel", func() error {
 			var b bytes.Buffer
-			return Cancel(CancelRequest{Root: configRoot, Handle: pendingRes.Handle, Stdout: &b, Env: os.Environ()})
+			return Cancel(CancelRequest{Root: configRoot, Handle: pendingRes.Handle, Stdout: &b, Env: baseEnv})
 		}},
 	} {
 		if err := check.fn(); err != nil {
@@ -636,10 +738,206 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
 		WorkDir:       configRoot,
 		Handle:        started.Handle,
 		Prompt:        "must fail on recreated worktree identity mismatch",
-		Env:           os.Environ(),
+		Env:           baseEnv,
 		LookPath:      mockLookPath(binDir),
 		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
 		launchWorker:  fakeWorkerLauncher(nil),
 	})
 	requireDispatchExitCode(t, err, ExitUnavailable)
+}
+
+func TestDispatchLinkedWorktree_SubdirSkillProjectionSymlinkContainment(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		agent     string
+		binary    string
+		parentDir string
+	}{
+		{name: "codex_shared_agents_symlink", agent: AgentCodex, binary: "codex", parentDir: ".agents"},
+		{name: "claude_skills_symlink", agent: AgentClaude, binary: "claude", parentDir: ".claude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configRoot, workspaceRoot, _, _ := setupLinkedWorktreeDispatchRepo(t, "")
+			workSub := filepath.Join(workspaceRoot, "sub")
+			if err := os.MkdirAll(workSub, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			outside := t.TempDir()
+			sentinel := filepath.Join(outside, "skills", "sentinel")
+			if err := os.MkdirAll(filepath.Dir(sentinel), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(sentinel, []byte("do-not-delete\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(workSub, tc.parentDir)); err != nil {
+				t.Fatal(err)
+			}
+
+			binDir := t.TempDir()
+			writeWorktreeDispatchStub(t, binDir, tc.binary, `printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'`)
+			env := isolatedWorktreeEnv(binDir, os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"), "")
+			err := Start(StartOptions{
+				Root:          configRoot,
+				WorkspaceRoot: workspaceRoot,
+				WorkDir:       workSub,
+				Agent:         tc.agent,
+				Prompt:        "must fail closed on symlinked skill parent",
+				Env:           env,
+				LookPath:      mockLookPath(binDir),
+				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[tc.agent], nil },
+				launchWorker:  fakeWorkerLauncher(nil),
+			})
+			if err == nil {
+				t.Fatalf("expected Start(%s) in subdir with symlinked %s to fail closed", tc.agent, tc.parentDir)
+			}
+			got, readErr := os.ReadFile(sentinel) // #nosec G304 -- test-owned external sentinel path.
+			if readErr != nil || string(got) != "do-not-delete\n" {
+				t.Fatalf("external sentinel %s was modified or deleted: err=%v content=%q", sentinel, readErr, got)
+			}
+		})
+	}
+}
+
+func TestDispatchLinkedWorktree_CodexExternalHomeTrustGate(t *testing.T) {
+	configRoot, workspaceRoot, _, _ := setupLinkedWorktreeDispatchRepo(t, "")
+	foreignCodex := filepath.Join(t.TempDir(), "foreign-codex")
+	if err := os.MkdirAll(foreignCodex, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "codex.log")
+	writeWorktreeDispatchStub(t, binDir, "codex", `printf '{"type":"item.completed","item":{"type":"agent_message","text":"trusted ok"}}\n'`)
+	t.Setenv("PATH", testPath(binDir))
+	t.Setenv("AL_TEST_LOG", logPath)
+	t.Setenv("CODEX_HOME", foreignCodex)
+
+	env := isolatedWorktreeEnv(binDir, os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"), logPath, "CODEX_HOME="+foreignCodex)
+
+	// 1. Untrusted foreign CODEX_HOME fails closed BEFORE starting Codex.
+	err := Start(StartOptions{
+		Root:          configRoot,
+		WorkspaceRoot: workspaceRoot,
+		WorkDir:       workspaceRoot,
+		Agent:         AgentCodex,
+		Prompt:        "must fail untrusted foreign home",
+		Env:           env,
+		LookPath:      mockLookPath(binDir),
+		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		launchWorker:  fakeWorkerLauncher(nil),
+	})
+	requireDispatchExitCode(t, err, ExitConfig)
+	if !strings.Contains(err.Error(), filepath.Join(foreignCodex, "config.toml")) || !strings.Contains(err.Error(), workspaceRoot) {
+		t.Fatalf("expected actionable trust prerequisite naming foreign config and worktree, got: %v", err)
+	}
+	if _, statErr := os.Stat(logPath); !os.IsNotExist(statErr) {
+		t.Fatalf("Codex stub was unexpectedly executed while foreign CODEX_HOME was untrusted")
+	}
+
+	// 2. Trusting the worktree in foreignCodex/config.toml allows dispatch to run with the preserved foreign CODEX_HOME.
+	trustTOML := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", workspaceRoot)
+	if err := os.WriteFile(filepath.Join(foreignCodex, "config.toml"), []byte(trustTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started := startAndRunWorkerInTest(t, StartOptions{
+		Root:          configRoot,
+		WorkspaceRoot: workspaceRoot,
+		WorkDir:       workspaceRoot,
+		Agent:         AgentCodex,
+		Prompt:        "now trusted",
+		Env:           env,
+		LookPath:      mockLookPath(binDir),
+		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+	})
+	if started.Handle == "" {
+		t.Fatal("expected non-empty handle after trusting foreign CODEX_HOME")
+	}
+	logBytes, err := os.ReadFile(logPath) // #nosec G304 -- test-owned log path.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logBytes), "CODEX_HOME="+foreignCodex) {
+		t.Fatalf("expected Codex to preserve foreign CODEX_HOME=%s:\n%s", foreignCodex, logBytes)
+	}
+}
+
+func TestDispatchLinkedWorktree_ConnectedMCPServerRejectsReplacedWorktree(t *testing.T) {
+	configRoot, workspaceRoot, mainGitRoot, wtGitRoot := setupLinkedWorktreeDispatchRepo(t, "")
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "codex.log")
+	writeWorktreeDispatchStub(t, binDir, "codex", `printf '{"type":"item.completed","item":{"type":"agent_message","text":"mcp initial"}}\n'`)
+	t.Setenv("PATH", testPath(binDir))
+	t.Setenv("AL_TEST_LOG", logPath)
+
+	env := isolatedWorktreeEnv(binDir, os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"), logPath)
+	tools, err := newDispatchToolServer(MCPServerOptions{
+		Root:          configRoot,
+		WorkspaceRoot: workspaceRoot,
+		WorkDir:       workspaceRoot,
+		Version:       "dev",
+		Env:           env,
+	})
+	if err != nil {
+		t.Fatalf("newDispatchToolServer: %v", err)
+	}
+	if tools.originWorktreeIdentity == nil {
+		t.Fatal("expected newDispatchToolServer to capture originWorktreeIdentity for linked worktree")
+	}
+	session := newMCPTestSession(t, tools)
+
+	// Start one real conversation via Start+RunWorker so we have a durable handle to inspect post-removal.
+	started := startAndRunWorkerInTest(t, StartOptions{
+		Root:          configRoot,
+		WorkspaceRoot: workspaceRoot,
+		WorkDir:       workspaceRoot,
+		Agent:         AgentCodex,
+		Prompt:        "seed durable handle",
+		Env:           env,
+		LookPath:      mockLookPath(binDir),
+		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+	})
+
+	// In-place `git worktree repair` keeps the connected MCP server's identity valid!
+	runGitDispatch(t, mainGitRoot, "config", "worktree.useRelativePaths", "true")
+	runGitDispatch(t, mainGitRoot, "worktree", "repair", wtGitRoot)
+	if err := tools.checkWorkspaceIdentity(); err != nil {
+		t.Fatalf("checkWorkspaceIdentity failed after in-place git worktree repair: %v", err)
+	}
+
+	// Force-remove wt and recreate a brand new worktree at the EXACT SAME path while MCP stays connected.
+	runGitDispatch(t, mainGitRoot, "worktree", "remove", "--force", wtGitRoot)
+	runGitDispatch(t, mainGitRoot, "worktree", "add", "--quiet", "-b", "wt-mcp-replaced", wtGitRoot)
+	if err := os.Remove(logPath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+
+	// State-changing provider work (dispatch_start, dispatch_options, dispatch_continue) MUST fail cleanly!
+	startRes := callMCPTool(t, session, ToolStart, StartInput{Agent: AgentCodex, Prompt: "must reject replacement"})
+	if !startRes.IsError || !strings.Contains(toolResultText(startRes), "removed or recreated") {
+		t.Fatalf("expected dispatch_start on replaced worktree to fail with identity mismatch, got: %+v (%s)", startRes, toolResultText(startRes))
+	}
+	optRes := callMCPTool(t, session, ToolOptions, OptionsInput{})
+	if !optRes.IsError || !strings.Contains(toolResultText(optRes), "removed or recreated") {
+		t.Fatalf("expected dispatch_options on replaced worktree to fail with identity mismatch, got: %+v (%s)", optRes, toolResultText(optRes))
+	}
+	// Zero projections written into the replacement worktree and zero provider invocations!
+	for _, unexpected := range []string{"AGENTS.md", ".mcp.json", filepath.Join(".codex", "config.toml")} {
+		if _, statErr := os.Stat(filepath.Join(workspaceRoot, unexpected)); !os.IsNotExist(statErr) {
+			t.Fatalf("connected MCP server wrote %s into replacement worktree", unexpected)
+		}
+	}
+	if _, statErr := os.Stat(logPath); !os.IsNotExist(statErr) {
+		t.Fatal("connected MCP server unexpectedly executed provider in replacement worktree")
+	}
+
+	// Durable control tools (inspect, output, wait) MUST remain available on the same connected server.
+	if inspRes := callMCPTool(t, session, ToolInspect, SelectorInput{Handle: started.Handle}); inspRes.IsError {
+		t.Fatalf("durable dispatch_inspect failed after worktree replacement: %s", toolResultText(inspRes))
+	}
+	if outRes := callMCPTool(t, session, ToolOutput, OutputInput{Handle: started.Handle, Artifact: "final_answer"}); outRes.IsError {
+		t.Fatalf("durable dispatch_output failed after worktree replacement: %s", toolResultText(outRes))
+	}
+	if waitRes := callMCPTool(t, session, ToolWait, WaitInput{Handle: started.Handle}); waitRes.IsError {
+		t.Fatalf("durable dispatch_wait failed after worktree replacement: %s", toolResultText(waitRes))
+	}
 }

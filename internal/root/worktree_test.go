@@ -416,16 +416,27 @@ func TestFindProjectRoots_SeparateGitDirLayouts(t *testing.T) {
 		runGit(t, mainDir, "add", "README.md")
 		runGit(t, mainDir, "commit", "--quiet", "-m", "init")
 		writeAgentLayer(t, mainDir, true)
-		writeAgentLayer(t, holderDir, true) // Trap: must never resolve to holderDir!
 
 		wtDir := filepath.Join(base, "wt")
 		runGit(t, mainDir, "worktree", "add", "--quiet", "-b", "holder-wt", wtDir)
 		writeAgentLayer(t, wtDir, true) // Trap: must never fall back to wtDir!
 
-		// Without core.worktree: holder/.git is the metadata dir (holder has no .git file,
-		// and holder/.git is a directory). Wait: when holder/.git is a directory inside holder,
-		// without core.worktree Git itself treats holder as the worktree only if holder/.git is
-		// inside holder; if we set core.worktree = mainDir, it MUST select mainDir (not holder)!
+		// Before setting core.worktree (with holder acting as metadata container
+		// without .agent-layer/): must NOT fall back to wtDir's inactive branch copy!
+		preRoots, preFound, preErr := FindProjectRoots(wtDir)
+		if preErr != nil {
+			t.Fatalf("pre-core.worktree FindProjectRoots(%s) unexpected error: %v", wtDir, preErr)
+		}
+		if preFound {
+			t.Fatalf("pre-core.worktree FindProjectRoots(%s) unexpectedly found %+v", wtDir, preRoots)
+		}
+		if !preRoots.LinkedWorktree {
+			t.Fatalf("pre-core.worktree expected LinkedWorktree=true, got %+v", preRoots)
+		}
+
+		// With core.worktree = mainDir, even when holderDir also has a trap
+		// .agent-layer/, discovery MUST select mainDir (never holderDir or wtDir).
+		writeAgentLayer(t, holderDir, true) // Trap: must never resolve to holderDir!
 		runGit(t, mainDir, "config", "core.worktree", mainDir)
 		roots, found, err := FindProjectRoots(wtDir)
 		if err != nil || !found || !roots.LinkedWorktree {
@@ -635,4 +646,171 @@ func TestFindProjectRoots_FailClosedFaultInjection(t *testing.T) {
 			t.Fatal("expected fail-closed error for FIFO .git")
 		}
 	})
+}
+
+func TestFindProjectRoots_StandaloneBoundariesStopFallbackAndInit(t *testing.T) {
+	t.Run("nested_bare_worktree_without_local_config", func(t *testing.T) {
+		base := t.TempDir()
+		outer := filepath.Join(base, "outer")
+		initGitRepoWithCommit(t, outer)
+		writeAgentLayer(t, outer, true)
+
+		seed := filepath.Join(base, "bare-seed")
+		initGitRepoWithCommit(t, seed)
+		bareRepo := filepath.Join(base, "bare.git")
+		runGit(t, base, "clone", "--quiet", "--bare", seed, bareRepo)
+
+		nestedBareWT := filepath.Join(outer, "nested-bare-wt")
+		runGit(t, bareRepo, "worktree", "add", "--quiet", nestedBareWT, "HEAD")
+		nestedSub := filepath.Join(nestedBareWT, "sub")
+		if err := os.MkdirAll(nestedSub, 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		// Must NOT cross the bare-repo worktree boundary into outer's .agent-layer/.
+		if roots, found, err := FindProjectRoots(nestedSub); err != nil || found {
+			t.Fatalf("FindProjectRoots(nestedBareWT/sub) = (%+v, %t, %v), want found=false", roots, found, err)
+		}
+		// FindRepoRoot (for `al init`) must stop at nestedBareWT, NOT outer.
+		gotInitRoot, err := FindRepoRoot(nestedSub)
+		if err != nil {
+			t.Fatalf("FindRepoRoot(nestedBareWT/sub): %v", err)
+		}
+		if want := testutil.PhysicalPath(t, nestedBareWT); gotInitRoot != want {
+			t.Fatalf("FindRepoRoot(nestedBareWT/sub) = %q, want %q (not outer %q)", gotInitRoot, want, testutil.PhysicalPath(t, outer))
+		}
+	})
+
+	t.Run("initialized_submodule_without_local_config_in_main_and_worktree", func(t *testing.T) {
+		base := t.TempDir()
+		subOrigin := filepath.Join(base, "sub-origin")
+		initGitRepoWithCommit(t, subOrigin)
+
+		mainDir := filepath.Join(base, "main")
+		initGitRepoWithCommit(t, mainDir)
+		writeAgentLayer(t, mainDir, true)
+		runGit(t, mainDir, "add", ".agent-layer")
+		runGit(t, mainDir, "commit", "--quiet", "-m", "track al")
+		runGit(t, mainDir, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", subOrigin, "deps/sub")
+		runGit(t, mainDir, "commit", "--quiet", "-m", "add submodule")
+
+		wtDir := filepath.Join(base, "wt")
+		runGit(t, mainDir, "worktree", "add", "--quiet", "-b", "sub-wt", wtDir)
+		runGit(t, wtDir, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--quiet")
+
+		for _, subDir := range []string{filepath.Join(mainDir, "deps", "sub"), filepath.Join(wtDir, "deps", "sub")} {
+			subNested := filepath.Join(subDir, "pkg")
+			if err := os.MkdirAll(subNested, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if roots, found, err := FindProjectRoots(subNested); err != nil || found {
+				t.Fatalf("FindProjectRoots(%s) = (%+v, %t, %v), want found=false", subNested, roots, found, err)
+			}
+			gotInitRoot, err := FindRepoRoot(subNested)
+			if err != nil {
+				t.Fatalf("FindRepoRoot(%s): %v", subNested, err)
+			}
+			if want := testutil.PhysicalPath(t, subDir); gotInitRoot != want {
+				t.Fatalf("FindRepoRoot(%s) = %q, want submodule root %q", subNested, gotInitRoot, want)
+			}
+		}
+	})
+
+	t.Run("nested_plain_clone_inside_linked_worktree_maps_to_main", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			tracked bool
+			nested  bool
+		}{
+			{name: "tracked_external", tracked: true, nested: false},
+			{name: "gitignored_external", tracked: false, nested: false},
+			{name: "gitignored_nested_under_main", tracked: false, nested: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				base := t.TempDir()
+				mainDir := filepath.Join(base, "main")
+				initGitRepoWithCommit(t, mainDir)
+				writeAgentLayer(t, mainDir, true)
+				if tc.tracked {
+					runGit(t, mainDir, "add", ".agent-layer")
+					runGit(t, mainDir, "commit", "--quiet", "-m", "track al")
+				}
+
+				wtDir := filepath.Join(base, "ext-wt")
+				if tc.nested {
+					wtDir = filepath.Join(mainDir, ".agent-layer", "worktrees", "nested-wt")
+				}
+				runGit(t, mainDir, "worktree", "add", "--quiet", "-b", "clone-wt", wtDir)
+
+				nestedClone := filepath.Join(wtDir, "vendor", "plain-clone")
+				initGitRepoWithCommit(t, nestedClone)
+				sub := filepath.Join(nestedClone, "src")
+				if err := os.MkdirAll(sub, 0o750); err != nil {
+					t.Fatal(err)
+				}
+
+				roots, found, err := FindProjectRoots(sub)
+				if err != nil || !found || !roots.LinkedWorktree {
+					t.Fatalf("FindProjectRoots(nested clone in worktree) = (%+v, %t, %v), want linked worktree", roots, found, err)
+				}
+				if wantMain := testutil.PhysicalPath(t, mainDir); roots.ConfigRoot != wantMain {
+					t.Fatalf("ConfigRoot = %q, want %q", roots.ConfigRoot, wantMain)
+				}
+				if wantWT := testutil.PhysicalPath(t, wtDir); roots.WorkspaceRoot != wantWT {
+					t.Fatalf("WorkspaceRoot = %q, want %q", roots.WorkspaceRoot, wantWT)
+				}
+			})
+		}
+	})
+}
+
+func TestWorktreeIdentityStableAcrossRepairAndRejectsRecreate(t *testing.T) {
+	base := t.TempDir()
+	mainDir := filepath.Join(base, "main")
+	initGitRepoWithCommit(t, mainDir)
+	writeAgentLayer(t, mainDir, true)
+
+	if HasLiveLinkedWorktrees(mainDir) {
+		t.Fatal("expected HasLiveLinkedWorktrees=false before adding any worktree")
+	}
+
+	wtDir := filepath.Join(base, "wt")
+	runGit(t, mainDir, "worktree", "add", "--quiet", "-b", "repair-wt", wtDir)
+	if !HasLiveLinkedWorktrees(mainDir) {
+		t.Fatal("expected HasLiveLinkedWorktrees=true after adding linked worktree")
+	}
+
+	before, found, err := FindProjectRoots(wtDir)
+	if err != nil || !found || !before.LinkedWorktree {
+		t.Fatalf("FindProjectRoots before repair = (%+v, %t, %v)", before, found, err)
+	}
+
+	// Rewriting .git and admin gitdir via `git worktree repair` (with
+	// worktree.useRelativePaths=true) updates file mtimes while keeping the
+	// same live worktree instance.
+	runGit(t, mainDir, "config", "worktree.useRelativePaths", "true")
+	runGit(t, mainDir, "worktree", "repair", wtDir)
+
+	afterRepair, found, err := FindProjectRoots(wtDir)
+	if err != nil || !found || !afterRepair.LinkedWorktree {
+		t.Fatalf("FindProjectRoots after repair = (%+v, %t, %v)", afterRepair, found, err)
+	}
+	if !before.WorktreeIdentity.SameInstance(afterRepair.WorktreeIdentity) {
+		t.Fatalf("WorktreeIdentity changed across in-place git worktree repair: before=%+v after=%+v", before.WorktreeIdentity, afterRepair.WorktreeIdentity)
+	}
+
+	// Force-removing and recreating a brand new worktree at the exact same path
+	// MUST NOT match the previous WorktreeIdentity.
+	runGit(t, mainDir, "worktree", "remove", "--force", wtDir)
+	if HasLiveLinkedWorktrees(mainDir) {
+		t.Fatal("expected HasLiveLinkedWorktrees=false after removing only linked worktree")
+	}
+	runGit(t, mainDir, "worktree", "add", "--quiet", "-b", "recreated-wt", wtDir)
+	afterRecreate, found, err := FindProjectRoots(wtDir)
+	if err != nil || !found || !afterRecreate.LinkedWorktree {
+		t.Fatalf("FindProjectRoots after recreate = (%+v, %t, %v)", afterRecreate, found, err)
+	}
+	if before.WorktreeIdentity.SameInstance(afterRecreate.WorktreeIdentity) {
+		t.Fatalf("WorktreeIdentity falsely matched recreated worktree: before=%+v recreated=%+v", before.WorktreeIdentity, afterRecreate.WorktreeIdentity)
+	}
 }

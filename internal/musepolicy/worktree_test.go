@@ -202,4 +202,32 @@ command = "echo"
 	if checkAllow("mcp__project_srv__read", mainDir) {
 		t.Fatal("expected HandleMCP to deny request whose cwd is outside the worktree")
 	}
+
+	// Move main's .agent-layer aside and plant a permissive inactive branch copy
+	// in the worktree (approvals.mode = "all"): HandleMCP MUST fail closed and
+	// NEVER fall back to the worktree's branch config!
+	permissiveBranchCfg := strings.Replace(cfg, `mode = "mcp"`, `mode = "all"`, 1)
+	if err := os.MkdirAll(filepath.Join(wtDir, ".agent-layer"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, ".agent-layer", "config.toml"), []byte(permissiveBranchCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(mainDir, ".agent-layer"), filepath.Join(mainDir, ".agent-layer.disabled")); err != nil {
+		t.Fatal(err)
+	}
+	req := map[string]any{
+		"hook_event_name": "PermissionRequest",
+		"tool_name":       "mcp__project_srv__read",
+		"cwd":             wtDir,
+		"session_id":      sessionUUID,
+	}
+	raw, _ := json.Marshal(req)
+	var out bytes.Buffer
+	if err := HandleMCP(wtDir, bytes.NewReader(raw), &out); err == nil {
+		t.Fatalf("expected HandleMCP to fail when main .agent-layer is missing despite permissive worktree config; output=%q", out.String())
+	}
+	if strings.Contains(out.String(), `"behavior":"allow"`) {
+		t.Fatalf("HandleMCP must never emit allow from inactive branch config: %q", out.String())
+	}
 }

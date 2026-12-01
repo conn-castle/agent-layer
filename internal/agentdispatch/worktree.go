@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/config"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
+	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
 func effectiveWorkspaceRoot(configRoot, workspaceRoot string) string {
@@ -100,8 +102,10 @@ func canonicalPathWithinDir(root, target string) bool {
 // validateStartWorkspace validates the target workspace and workDir for Start
 // or startReservation. For a linked worktree, it verifies live linked-worktree
 // ownership against configRoot, validates physical workDir containment, and
-// returns the captured WorktreeIdentity to persist on the session.
-func validateStartWorkspace(configRoot, workspaceRoot, workDir string) (resolvedWorkspace, resolvedWorkDir string, identity *projectroot.WorktreeIdentity, err error) {
+// returns the captured WorktreeIdentity to persist on the session. When
+// expectedIdentity is non-nil (for example from a connected MCP server), the
+// live worktree instance must match it.
+func validateStartWorkspace(configRoot, workspaceRoot, workDir string, expectedIdentity *projectroot.WorktreeIdentity) (resolvedWorkspace, resolvedWorkDir string, identity *projectroot.WorktreeIdentity, err error) {
 	ws := effectiveWorkspaceRoot(configRoot, workspaceRoot)
 	if !isLinkedWorkspace(configRoot, ws) {
 		return configRoot, workDir, nil, nil
@@ -109,6 +113,9 @@ func validateStartWorkspace(configRoot, workspaceRoot, workDir string) (resolved
 	roots, err := verifyLiveLinkedWorktree(configRoot, ws)
 	if err != nil {
 		return "", "", nil, err
+	}
+	if expectedIdentity != nil && !roots.WorktreeIdentity.SameInstance(*expectedIdentity) {
+		return "", "", nil, exitError(ExitUnavailable, fmt.Sprintf("linked worktree at %s was removed or recreated since this dispatch server connected; reconnect the agent-layer MCP server to start new work", ws))
 	}
 	canonicalWorkDir, err := validateWorkspaceWorkDir(roots.WorkspaceRoot, workDir)
 	if err != nil {
@@ -118,6 +125,23 @@ func validateStartWorkspace(configRoot, workspaceRoot, workDir string) (resolved
 	return roots.WorkspaceRoot, canonicalWorkDir, &id, nil
 }
 
+// checkCodexLinkedWorktreeTrust fails closed before launching headless Codex in
+// a linked Git worktree when an external (user-level or explicit foreign)
+// CODEX_HOME does not trust the worktree, since native Codex would silently
+// drop the worktree's approvals, rules, and project MCP layer.
+func checkCodexLinkedWorktreeTrust(project *config.ProjectConfig, agent string, env []string) error {
+	if project == nil || !project.IsLinkedWorktree() || agent != AgentCodex {
+		return nil
+	}
+	if env == nil {
+		env = os.Environ()
+	}
+	if prereq := sync.CheckLinkedWorktreeCodexTrust(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex); prereq != nil {
+		return exitError(ExitConfig, prereq.Error())
+	}
+	return nil
+}
+
 // validateContinuationOrigin enforces that a conversation started in a linked
 // Git worktree always continues inside that exact live worktree instance (same
 // WorktreeIdentity) with a physically contained working directory.
@@ -125,7 +149,7 @@ func validateContinuationOrigin(configRoot string, opts ContinueOptions, session
 	if session.OriginWorkspaceRoot == "" {
 		ws := effectiveWorkspaceRoot(configRoot, opts.WorkspaceRoot)
 		if isLinkedWorkspace(configRoot, ws) {
-			return validateStartWorkspace(configRoot, ws, opts.WorkDir)
+			return validateStartWorkspace(configRoot, ws, opts.WorkDir, nil)
 		}
 		return configRoot, opts.WorkDir, nil, nil
 	}
@@ -133,7 +157,7 @@ func validateContinuationOrigin(configRoot string, opts ContinueOptions, session
 	if err != nil {
 		return "", "", nil, exitError(ExitUnavailable, fmt.Sprintf("cannot continue dispatch conversation %q: original linked worktree %s is no longer available (%v)", session.Name, session.OriginWorkspaceRoot, err))
 	}
-	if session.OriginWorktreeIdentity == nil || roots.WorktreeIdentity != *session.OriginWorktreeIdentity {
+	if session.OriginWorktreeIdentity == nil || !roots.WorktreeIdentity.SameInstance(*session.OriginWorktreeIdentity) {
 		return "", "", nil, exitError(ExitUnavailable, fmt.Sprintf("cannot continue dispatch conversation %q: linked worktree at %s was removed or recreated and no longer matches the original worktree", session.Name, session.OriginWorkspaceRoot))
 	}
 	candidateWorkDir := session.OriginWorkDir
@@ -174,7 +198,7 @@ func validateWorkerWorktreeOrigin(configRoot, workspaceRoot, workDir string, ses
 	if identity == nil {
 		identity = session.OriginWorktreeIdentity
 	}
-	if identity == nil || roots.WorktreeIdentity != *identity {
+	if identity == nil || !roots.WorktreeIdentity.SameInstance(*identity) {
 		return "", "", exitError(ExitUnavailable, fmt.Sprintf("dispatch worker linked worktree at %s no longer matches its original worktree identity", targetWorkspace))
 	}
 	canonicalWorkDir, err := validateWorkspaceWorkDir(roots.WorkspaceRoot, workDir)

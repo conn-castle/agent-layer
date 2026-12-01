@@ -24,15 +24,27 @@ const (
 )
 
 // WorktreeIdentity fingerprints one specific linked Git worktree instance so
-// callers can detect removal and recreation at the same filesystem path.
+// callers can detect removal and recreation at the same filesystem path while
+// remaining stable across in-place `git worktree repair` metadata rewrites.
 type WorktreeIdentity struct {
 	AdminDir         string `json:"admin_dir"`
 	RootNode         string `json:"root_node,omitempty"`
-	GitFileNode      string `json:"git_file_node,omitempty"`
-	GitFileMtimeNS   int64  `json:"git_file_mtime_ns"`
 	AdminDirNode     string `json:"admin_dir_node,omitempty"`
+	CommonDirNode    string `json:"commondir_node,omitempty"`
 	CommonDirMtimeNS int64  `json:"commondir_mtime_ns"`
-	BackPtrMtimeNS   int64  `json:"backptr_mtime_ns"`
+}
+
+// SameInstance reports whether id and other identify the same live linked Git
+// worktree instance.
+func (id WorktreeIdentity) SameInstance(other WorktreeIdentity) bool {
+	if id.AdminDir == "" || other.AdminDir == "" {
+		return false
+	}
+	return id.AdminDir == other.AdminDir &&
+		id.RootNode == other.RootNode &&
+		id.AdminDirNode == other.AdminDirNode &&
+		id.CommonDirNode == other.CommonDirNode &&
+		id.CommonDirMtimeNS == other.CommonDirMtimeNS
 }
 
 // ProjectRoots describes the resolved configuration root (main checkout) and
@@ -53,6 +65,21 @@ type linkedWorktreeMatch struct {
 	startInWT    string
 }
 
+type gitBoundaryKind int
+
+const (
+	gitBoundaryNone gitBoundaryKind = iota
+	gitBoundaryOrdinaryDir
+	gitBoundaryLinkedWorktree
+	gitBoundaryStandaloneGitFile
+)
+
+type gitBoundaryMatch struct {
+	kind         gitBoundaryKind
+	boundaryRoot string
+	linked       linkedWorktreeMatch
+}
+
 // FindProjectRoots resolves Agent Layer's configuration root and workspace root
 // from start using filesystem metadata only (never invoking git or reading
 // GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR).
@@ -63,46 +90,239 @@ func FindProjectRoots(start string) (ProjectRoots, bool, error) {
 	}
 	starts := distinctStartPaths(logical, physical)
 
-	// Step 1: Check linked-worktree boundaries across all start candidates
-	// before applying the ordinary unbounded .agent-layer/ lookup, so a logical
-	// symlink into a linked worktree is not shadowed by an ordinary ancestor.
+	// Step 1: Check linked-worktree and recognized standalone gitfile
+	// boundaries (bare-repo worktrees and initialized submodules) across all
+	// start candidates before ordinary lookup, so a logical symlink into a
+	// linked worktree or standalone checkout is not shadowed by an outer
+	// checkout.
+	var standaloneBoundary *gitBoundaryMatch
 	for _, candidate := range starts {
-		match, isLinked, err := detectLinkedWorktreeFromCandidate(candidate, physical)
+		boundary, err := detectGitBoundaryFromCandidate(candidate, physical)
 		if err != nil {
 			return ProjectRoots{}, false, err
+		}
+		switch boundary.kind {
+		case gitBoundaryLinkedWorktree:
+			return resolveLinkedProjectRoots(boundary.linked)
+		case gitBoundaryStandaloneGitFile:
+			if standaloneBoundary == nil {
+				b := boundary
+				standaloneBoundary = &b
+			}
+		}
+	}
+	if standaloneBoundary != nil {
+		return findBoundedStandaloneProjectRoots(standaloneBoundary.boundaryRoot, physical)
+	}
+
+	// Step 2: Ordinary / standalone lookup preserving existing unbounded walk
+	// for ordinary checkouts and nested plain clones, while mapping any
+	// enclosing live linked worktree to its main-checkout config root instead
+	// of activating a branch copy or escaping to main as WorkspaceRoot.
+	for _, candidate := range starts {
+		roots, found, err := findOrdinaryOrEnclosingLinkedRoots(start, candidate, physical)
+		if err != nil {
+			return ProjectRoots{}, false, err
+		}
+		if found || roots.LinkedWorktree {
+			return roots, found, nil
+		}
+	}
+	return ProjectRoots{}, false, nil
+}
+
+// HasLiveLinkedWorktrees reports whether the Git repository containing dir
+// currently has at least one live linked Git worktree on disk (using pure
+// filesystem metadata, never invoking git).
+func HasLiveLinkedWorktrees(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	_, physical, err := resolveStartPaths(dir)
+	if err != nil {
+		return false
+	}
+	commonDir, ok := findCommonGitDirForCheck(physical)
+	if !ok {
+		return false
+	}
+	worktreesDir := filepath.Join(commonDir, worktreesDirName)
+	entries, err := os.ReadDir(worktreesDir)
+	if err != nil || len(entries) == 0 {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		adminDir := filepath.Join(worktreesDir, entry.Name())
+		rawBackPtr, err := readSingleLineMetadataFile(filepath.Join(adminDir, worktreeBackPtrFile))
+		if err != nil {
+			continue
+		}
+		backPtrPath := rawBackPtr
+		if !filepath.IsAbs(backPtrPath) {
+			backPtrPath = filepath.Join(adminDir, backPtrPath)
+		}
+		if _, err := os.Stat(filepath.Clean(backPtrPath)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func findCommonGitDirForCheck(start string) (string, bool) {
+	dir := start
+	for {
+		gitPath := filepath.Join(dir, gitDir)
+		info, err := os.Stat(gitPath)
+		if err == nil {
+			if info.IsDir() {
+				return gitPath, true
+			}
+			if info.Mode().IsRegular() {
+				target, rerr := readGitFileTarget(gitPath)
+				if rerr != nil {
+					return "", false
+				}
+				gitDirPath := target
+				if !filepath.IsAbs(gitDirPath) {
+					gitDirPath = filepath.Join(dir, gitDirPath)
+				}
+				gitDirPath = filepath.Clean(gitDirPath)
+				if rawCommon, cerr := readSingleLineMetadataFile(filepath.Join(gitDirPath, worktreeCommonFile)); cerr == nil {
+					commonPath := rawCommon
+					if !filepath.IsAbs(commonPath) {
+						commonPath = filepath.Join(gitDirPath, commonPath)
+					}
+					return filepath.Clean(commonPath), true
+				}
+				return gitDirPath, true
+			}
+			return "", false
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		dir = parent
+	}
+}
+
+func findBoundedStandaloneProjectRoots(boundaryRoot string, physicalStart string) (ProjectRoots, bool, error) {
+	foundDir, found, err := findAgentLayerRootBounded(physicalStart, boundaryRoot)
+	if err != nil || !found {
+		return ProjectRoots{}, false, err
+	}
+	return ProjectRoots{
+		ConfigRoot:    foundDir,
+		WorkspaceRoot: foundDir,
+	}, true, nil
+}
+
+func findAgentLayerRootBounded(start string, boundaryRoot string) (string, bool, error) {
+	cur := start
+	if cur == "" || !pathWithinBoundary(boundaryRoot, cur) {
+		cur = boundaryRoot
+	}
+	for {
+		candidate := filepath.Join(cur, agentLayerDir)
+		info, err := os.Stat(candidate)
+		if err == nil {
+			if !info.IsDir() {
+				return "", false, fmt.Errorf(messages.RootPathNotDirFmt, candidate)
+			}
+			resolved, rerr := filepath.EvalSymlinks(cur)
+			if rerr != nil {
+				return "", false, fmt.Errorf(messages.RootResolvePathFmt, cur, rerr)
+			}
+			return filepath.Clean(resolved), true, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", false, fmt.Errorf(messages.RootCheckPathFmt, candidate, err)
+		}
+		if sameCanonicalPath(cur, boundaryRoot) {
+			return "", false, nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false, nil
+		}
+		cur = parent
+	}
+}
+
+func findOrdinaryOrEnclosingLinkedRoots(origStart string, candidate string, physicalStart string) (ProjectRoots, bool, error) {
+	dir := candidate
+	for {
+		// Check whether this ancestor directory is itself a linked Git worktree
+		// BEFORE accepting an .agent-layer/ at this directory or walking past
+		// it into an outer main checkout.
+		match, isLinked, linkErr := inspectLinkedWorktreeAtDir(dir, physicalStart)
+		if linkErr != nil {
+			return ProjectRoots{}, false, linkErr
 		}
 		if isLinked {
 			return resolveLinkedProjectRoots(match)
 		}
-	}
 
-	// Step 2: Ordinary / standalone lookup preserving exact existing unbounded walk.
-	for _, candidate := range starts {
-		foundDir, found, err := findAgentLayerRoot(candidate)
-		if err != nil {
-			return ProjectRoots{}, false, err
+		agentLayerPath := filepath.Join(dir, agentLayerDir)
+		info, err := os.Stat(agentLayerPath)
+		if err == nil {
+			if !info.IsDir() {
+				return ProjectRoots{}, false, fmt.Errorf(messages.RootPathNotDirFmt, agentLayerPath)
+			}
+			resolved, rerr := resolveFoundRoot(origStart, dir)
+			if rerr != nil {
+				return ProjectRoots{}, false, rerr
+			}
+			return ProjectRoots{
+				ConfigRoot:    resolved,
+				WorkspaceRoot: resolved,
+			}, true, nil
 		}
-		if !found {
-			continue
+		if !errors.Is(err, os.ErrNotExist) {
+			return ProjectRoots{}, false, fmt.Errorf(messages.RootCheckPathFmt, agentLayerPath, err)
 		}
-		resolved, err := resolveFoundRoot(start, foundDir)
-		if err != nil {
-			return ProjectRoots{}, false, err
+
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ProjectRoots{}, false, nil
 		}
-		// Never mistake a linked worktree's inactive branch .agent-layer/ for a
-		// standalone checkout (for example when walking out of an uninitialized
-		// submodule living inside a linked worktree).
-		if _, insideLinked, linkErr := detectLinkedWorktreeFromCandidate(resolved, resolved); linkErr != nil {
-			return ProjectRoots{}, false, linkErr
-		} else if insideLinked {
-			continue
-		}
-		return ProjectRoots{
-			ConfigRoot:    resolved,
-			WorkspaceRoot: resolved,
-		}, true, nil
+		dir = parent
 	}
-	return ProjectRoots{}, false, nil
+}
+
+func inspectLinkedWorktreeAtDir(dir string, physicalStart string) (linkedWorktreeMatch, bool, error) {
+	gitPath := filepath.Join(dir, gitDir)
+	linfo, lerr := os.Lstat(gitPath)
+	if lerr != nil {
+		if errors.Is(lerr, os.ErrNotExist) {
+			return linkedWorktreeMatch{}, false, nil
+		}
+		return linkedWorktreeMatch{}, false, fmt.Errorf(messages.RootCheckPathFmt, gitPath, lerr)
+	}
+	info := linfo
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		var serr error
+		info, serr = os.Stat(gitPath)
+		if serr != nil {
+			return linkedWorktreeMatch{}, false, fmt.Errorf(messages.RootCheckPathFmt, gitPath, serr)
+		}
+	}
+	if !info.Mode().IsRegular() {
+		return linkedWorktreeMatch{}, false, nil
+	}
+	boundary, err := inspectGitFile(dir, gitPath)
+	if err != nil || boundary.kind != gitBoundaryLinkedWorktree {
+		return linkedWorktreeMatch{}, false, err
+	}
+	match := boundary.linked
+	match.startInWT = computeStartInWorktree(match.worktreeRoot, dir, physicalStart)
+	return match, true, nil
 }
 
 // DetectLinkedWorktree reports whether start lies inside a linked Git worktree
@@ -115,12 +335,12 @@ func DetectLinkedWorktree(start string) (ProjectRoots, bool, error) {
 		return ProjectRoots{}, false, err
 	}
 	for _, candidate := range distinctStartPaths(logical, physical) {
-		match, isLinked, err := detectLinkedWorktreeFromCandidate(candidate, physical)
+		boundary, err := detectGitBoundaryFromCandidate(candidate, physical)
 		if err != nil {
 			return ProjectRoots{}, false, err
 		}
-		if isLinked {
-			roots, _, err := resolveLinkedProjectRoots(match)
+		if boundary.kind == gitBoundaryLinkedWorktree {
+			roots, _, err := resolveLinkedProjectRoots(boundary.linked)
 			if err != nil {
 				return ProjectRoots{}, false, err
 			}
@@ -128,6 +348,23 @@ func DetectLinkedWorktree(start string) (ProjectRoots, bool, error) {
 		}
 	}
 	return ProjectRoots{}, false, nil
+}
+
+// detectStandaloneGitFileBoundary returns the canonical checkout root when
+// start lies inside a recognized bare-repo worktree or initialized submodule
+// (or separate-git-dir checkout), without failing on uninitialized or synthetic
+// gitfiles so FindRepoRoot retains existing fallback behavior.
+func detectStandaloneGitFileBoundary(starts []string, physicalStart string) (string, bool) {
+	for _, candidate := range starts {
+		boundary, err := detectGitBoundaryFromCandidate(candidate, physicalStart)
+		if err != nil {
+			continue
+		}
+		if boundary.kind == gitBoundaryStandaloneGitFile {
+			return boundary.boundaryRoot, true
+		}
+	}
+	return "", false
 }
 
 // IsLiveLinkedWorktreeRoot reports whether dir is either the Git root of a live
@@ -157,8 +394,8 @@ func IsLiveLinkedWorktreeRoot(dir string) bool {
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		match, isLinked, err := inspectGitFile(candidate, gitPath)
-		if err == nil && isLinked && sameCanonicalPath(match.worktreeRoot, physical) {
+		boundary, err := inspectGitFile(candidate, gitPath)
+		if err == nil && boundary.kind == gitBoundaryLinkedWorktree && sameCanonicalPath(boundary.linked.worktreeRoot, physical) {
 			return true
 		}
 	}
@@ -221,7 +458,17 @@ func resolveLinkedProjectRoots(match linkedWorktreeMatch) (ProjectRoots, bool, e
 	}, false, nil
 }
 
-func detectLinkedWorktreeFromCandidate(candidate string, physicalStart string) (linkedWorktreeMatch, bool, error) {
+func computeStartInWorktree(worktreeRoot, candidate, physicalStart string) string {
+	if pathWithinBoundary(worktreeRoot, physicalStart) {
+		return physicalStart
+	}
+	if resolvedCand, rerr := filepath.EvalSymlinks(candidate); rerr == nil && pathWithinBoundary(worktreeRoot, resolvedCand) {
+		return resolvedCand
+	}
+	return worktreeRoot
+}
+
+func detectGitBoundaryFromCandidate(candidate string, physicalStart string) (gitBoundaryMatch, error) {
 	dir := candidate
 	for {
 		gitPath := filepath.Join(dir, gitDir)
@@ -230,12 +477,12 @@ func detectLinkedWorktreeFromCandidate(candidate string, physicalStart string) (
 			if errors.Is(lerr, os.ErrNotExist) {
 				parent := filepath.Dir(dir)
 				if parent == dir {
-					return linkedWorktreeMatch{}, false, nil
+					return gitBoundaryMatch{}, nil
 				}
 				dir = parent
 				continue
 			}
-			return linkedWorktreeMatch{}, false, fmt.Errorf(messages.RootCheckPathFmt, gitPath, lerr)
+			return gitBoundaryMatch{}, fmt.Errorf(messages.RootCheckPathFmt, gitPath, lerr)
 		}
 
 		info := linfo
@@ -244,39 +491,45 @@ func detectLinkedWorktreeFromCandidate(candidate string, physicalStart string) (
 			info, serr = os.Stat(gitPath)
 			if serr != nil {
 				// A dangling or looping .git symlink cannot be classified safely.
-				return linkedWorktreeMatch{}, false, fmt.Errorf(messages.RootCheckPathFmt, gitPath, serr)
+				return gitBoundaryMatch{}, fmt.Errorf(messages.RootCheckPathFmt, gitPath, serr)
 			}
 		}
 
 		if info.IsDir() {
-			// Ordinary checkout boundary.
-			return linkedWorktreeMatch{}, false, nil
+			// Ordinary checkout boundary (or nested plain clone).
+			return gitBoundaryMatch{kind: gitBoundaryOrdinaryDir, boundaryRoot: dir}, nil
 		}
 		if !info.Mode().IsRegular() {
-			return linkedWorktreeMatch{}, false, fmt.Errorf(messages.RootPathNotDirOrFileFmt, gitPath)
+			return gitBoundaryMatch{}, fmt.Errorf(messages.RootPathNotDirOrFileFmt, gitPath)
 		}
 
-		match, isLinked, err := inspectGitFile(dir, gitPath)
-		if err != nil || !isLinked {
-			return linkedWorktreeMatch{}, false, err
+		boundary, err := inspectGitFile(dir, gitPath)
+		if err != nil {
+			return gitBoundaryMatch{}, err
 		}
-		startInWT := physicalStart
-		if !pathWithinBoundary(match.worktreeRoot, startInWT) {
-			if resolvedCand, rerr := filepath.EvalSymlinks(candidate); rerr == nil && pathWithinBoundary(match.worktreeRoot, resolvedCand) {
-				startInWT = resolvedCand
-			} else {
-				startInWT = match.worktreeRoot
+		switch boundary.kind {
+		case gitBoundaryLinkedWorktree:
+			boundary.linked.startInWT = computeStartInWorktree(boundary.linked.worktreeRoot, candidate, physicalStart)
+			return boundary, nil
+		case gitBoundaryStandaloneGitFile:
+			return boundary, nil
+		default:
+			// Broken or non-worktree gitfile whose target does not exist (such
+			// as a dangling nested submodule gitfile): continue walking upward
+			// so it neither fails closed nor bricks the enclosing checkout.
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				return gitBoundaryMatch{}, nil
 			}
+			dir = parent
 		}
-		match.startInWT = startInWT
-		return match, true, nil
 	}
 }
 
-func inspectGitFile(dir string, gitFilePath string) (linkedWorktreeMatch, bool, error) {
+func inspectGitFile(dir string, gitFilePath string) (gitBoundaryMatch, error) {
 	rawTarget, err := readGitFileTarget(gitFilePath)
 	if err != nil {
-		return linkedWorktreeMatch{}, false, err
+		return gitBoundaryMatch{}, err
 	}
 	gitDirPath := rawTarget
 	if !filepath.IsAbs(gitDirPath) {
@@ -292,9 +545,9 @@ func inspectGitFile(dir string, gitFilePath string) (linkedWorktreeMatch, bool, 
 	linfo, lerr := os.Lstat(gitDirPath)
 	if lerr != nil {
 		if lexicallyClaimsWorktree {
-			return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: gitdir %s is inaccessible: %w", gitFilePath, gitDirPath, lerr)
+			return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: gitdir %s is inaccessible: %w", gitFilePath, gitDirPath, lerr)
 		}
-		return linkedWorktreeMatch{}, false, nil
+		return gitBoundaryMatch{}, nil
 	}
 	info := linfo
 	if linfo.Mode()&os.ModeSymlink != 0 {
@@ -302,56 +555,66 @@ func inspectGitFile(dir string, gitFilePath string) (linkedWorktreeMatch, bool, 
 		info, serr = os.Stat(gitDirPath)
 		if serr != nil {
 			if lexicallyClaimsWorktree {
-				return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: gitdir %s is dangling or unreadable: %w", gitFilePath, gitDirPath, serr)
+				return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: gitdir %s is dangling or unreadable: %w", gitFilePath, gitDirPath, serr)
 			}
-			return linkedWorktreeMatch{}, false, nil
+			return gitBoundaryMatch{}, nil
 		}
 	}
 	if !info.IsDir() {
 		if lexicallyClaimsWorktree {
-			return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: gitdir %s is not a directory", gitFilePath, gitDirPath)
+			return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: gitdir %s is not a directory", gitFilePath, gitDirPath)
 		}
-		return linkedWorktreeMatch{}, false, nil
+		return gitBoundaryMatch{}, nil
 	}
 
 	realGitDir, err := filepath.EvalSymlinks(gitDirPath)
 	if err != nil {
 		if lexicallyClaimsWorktree {
-			return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: resolve gitdir %s: %w", gitFilePath, gitDirPath, err)
+			return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: resolve gitdir %s: %w", gitFilePath, gitDirPath, err)
 		}
-		return linkedWorktreeMatch{}, false, nil
+		return gitBoundaryMatch{}, nil
 	}
 	realGitDir = filepath.Clean(realGitDir)
 
 	commonMetaPath := filepath.Join(realGitDir, worktreeCommonFile)
 	backPtrMetaPath := filepath.Join(realGitDir, worktreeBackPtrFile)
 
-	commonLInfo, commonLErr := os.Lstat(commonMetaPath)
+	_, commonLErr := os.Lstat(commonMetaPath)
 	if commonLErr != nil && !errors.Is(commonLErr, os.ErrNotExist) {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: inspect %s: %w", gitFilePath, commonMetaPath, commonLErr)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: inspect %s: %w", gitFilePath, commonMetaPath, commonLErr)
 	}
-	backPtrLInfo, backPtrLErr := os.Lstat(backPtrMetaPath)
+	_, backPtrLErr := os.Lstat(backPtrMetaPath)
 	if backPtrLErr != nil && !errors.Is(backPtrLErr, os.ErrNotExist) {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: inspect %s: %w", gitFilePath, backPtrMetaPath, backPtrLErr)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: inspect %s: %w", gitFilePath, backPtrMetaPath, backPtrLErr)
 	}
 
 	claimsLinkedWorktree := commonLErr == nil || backPtrLErr == nil || filepath.Base(filepath.Dir(realGitDir)) == worktreesDirName
 	if !claimsLinkedWorktree {
-		// Standalone checkout with a gitfile (initialized submodule or --separate-git-dir main checkout).
-		return linkedWorktreeMatch{}, false, nil
+		// Recognized standalone checkout with a live gitfile (initialized
+		// submodule or --separate-git-dir main checkout). Keep it bounded as a
+		// standalone checkout so lookups and `al init` do not escape into an
+		// enclosing repository.
+		realDir, rerr := filepath.EvalSymlinks(dir)
+		if rerr != nil {
+			return gitBoundaryMatch{}, fmt.Errorf(messages.RootResolvePathFmt, dir, rerr)
+		}
+		return gitBoundaryMatch{
+			kind:         gitBoundaryStandaloneGitFile,
+			boundaryRoot: filepath.Clean(realDir),
+		}, nil
 	}
 
 	// From this point on, the gitfile claims linked-worktree metadata; fail closed on every violation.
 	if commonLErr != nil {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: missing %s", gitFilePath, commonMetaPath)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: missing %s", gitFilePath, commonMetaPath)
 	}
 	if backPtrLErr != nil {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: missing %s", gitFilePath, backPtrMetaPath)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: missing %s", gitFilePath, backPtrMetaPath)
 	}
 
 	rawCommonDir, err := readSingleLineMetadataFile(commonMetaPath)
 	if err != nil {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: %w", gitFilePath, err)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: %w", gitFilePath, err)
 	}
 	commonDirPath := rawCommonDir
 	if !filepath.IsAbs(commonDirPath) {
@@ -360,11 +623,11 @@ func inspectGitFile(dir string, gitFilePath string) (linkedWorktreeMatch, bool, 
 	commonDirPath = filepath.Clean(commonDirPath)
 	commonStat, err := os.Stat(commonDirPath)
 	if err != nil || !commonStat.IsDir() {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: commondir %s is not a readable directory", gitFilePath, commonDirPath)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: commondir %s is not a readable directory", gitFilePath, commonDirPath)
 	}
 	realCommonDir, err := filepath.EvalSymlinks(commonDirPath)
 	if err != nil {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: resolve commondir %s: %w", gitFilePath, commonDirPath, err)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: resolve commondir %s: %w", gitFilePath, commonDirPath, err)
 	}
 	realCommonDir = filepath.Clean(realCommonDir)
 
@@ -372,17 +635,17 @@ func inspectGitFile(dir string, gitFilePath string) (linkedWorktreeMatch, bool, 
 	expectedWorktreesDir := filepath.Join(realCommonDir, worktreesDirName)
 	wtDirInfo, err := os.Stat(expectedWorktreesDir)
 	if err != nil || !wtDirInfo.IsDir() {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: %s is missing a worktrees directory", gitFilePath, realCommonDir)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: %s is missing a worktrees directory", gitFilePath, realCommonDir)
 	}
 	adminParentInfo, err := os.Stat(filepath.Dir(realGitDir))
 	if err != nil || !os.SameFile(adminParentInfo, wtDirInfo) {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: admin directory %s is not owned by common directory %s", gitFilePath, realGitDir, realCommonDir)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: admin directory %s is not owned by common directory %s", gitFilePath, realGitDir, realCommonDir)
 	}
 
 	// Validate the gitdir back-pointer matches this checkout's .git file.
 	rawBackPtr, err := readSingleLineMetadataFile(backPtrMetaPath)
 	if err != nil {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: %w", gitFilePath, err)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: %w", gitFilePath, err)
 	}
 	backPtrPath := rawBackPtr
 	if !filepath.IsAbs(backPtrPath) {
@@ -391,48 +654,57 @@ func inspectGitFile(dir string, gitFilePath string) (linkedWorktreeMatch, bool, 
 	backPtrPath = filepath.Clean(backPtrPath)
 	backPtrStat, err := os.Stat(backPtrPath)
 	if err != nil {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: back-pointer %s is inaccessible: %w", gitFilePath, backPtrPath, err)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: back-pointer %s is inaccessible: %w", gitFilePath, backPtrPath, err)
 	}
 	gitFileStat, err := os.Stat(gitFilePath)
 	if err != nil || !os.SameFile(backPtrStat, gitFileStat) {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: back-pointer %s does not match checkout .git file", gitFilePath, backPtrPath)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: back-pointer %s does not match checkout .git file", gitFilePath, backPtrPath)
 	}
 
 	// Parse <realCommonDir>/config for [core] bare and worktree.
 	configPath := filepath.Join(realCommonDir, gitConfigFileName)
 	coreCfg, err := readGitCoreConfig(configPath)
 	if err != nil {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: %w", gitFilePath, err)
-	}
-	if coreCfg.bare {
-		// Bare-repo worktree: behaves as a standalone checkout.
-		return linkedWorktreeMatch{}, false, nil
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: %w", gitFilePath, err)
 	}
 
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return linkedWorktreeMatch{}, false, fmt.Errorf(messages.RootResolvePathFmt, dir, err)
+		return gitBoundaryMatch{}, fmt.Errorf(messages.RootResolvePathFmt, dir, err)
 	}
 	realDir = filepath.Clean(realDir)
 
+	if coreCfg.bare {
+		// Bare-repo worktree: recognized standalone checkout boundary so it
+		// stays standalone even when nested under another initialized checkout.
+		return gitBoundaryMatch{
+			kind:         gitBoundaryStandaloneGitFile,
+			boundaryRoot: realDir,
+		}, nil
+	}
+
 	realMainRoot, err := resolveMainCheckoutRoot(gitFilePath, realCommonDir, coreCfg.worktree)
 	if err != nil {
-		return linkedWorktreeMatch{}, false, err
+		return gitBoundaryMatch{}, err
 	}
 	if sameCanonicalPath(realMainRoot, realDir) {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("invalid linked Git worktree metadata at %s: worktree root matches main checkout %s", gitFilePath, realMainRoot)
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: worktree root matches main checkout %s", gitFilePath, realMainRoot)
 	}
 
-	identity, err := captureWorktreeIdentity(realDir, gitFilePath, realGitDir, commonLInfo, backPtrLInfo)
+	identity, err := captureWorktreeIdentity(realDir, realGitDir, commonMetaPath)
 	if err != nil {
-		return linkedWorktreeMatch{}, false, fmt.Errorf("capture linked Git worktree identity at %s: %w", gitFilePath, err)
+		return gitBoundaryMatch{}, fmt.Errorf("capture linked Git worktree identity at %s: %w", gitFilePath, err)
 	}
 
-	return linkedWorktreeMatch{
-		worktreeRoot: realDir,
-		mainRoot:     realMainRoot,
-		identity:     identity,
-	}, true, nil
+	return gitBoundaryMatch{
+		kind:         gitBoundaryLinkedWorktree,
+		boundaryRoot: realDir,
+		linked: linkedWorktreeMatch{
+			worktreeRoot: realDir,
+			mainRoot:     realMainRoot,
+			identity:     identity,
+		},
+	}, nil
 }
 
 func resolveMainCheckoutRoot(gitFilePath string, realCommonDir string, coreWorktree string) (string, error) {
@@ -461,19 +733,11 @@ func resolveMainCheckoutRoot(gitFilePath string, realCommonDir string, coreWorkt
 		return "", fmt.Errorf("ambiguous linked Git worktree metadata at %s: separate common git directory %s does not set core.worktree; configure core.worktree or use a standard main checkout", gitFilePath, realCommonDir)
 	}
 
+	// realCommonDir is already canonicalized and verified to be a directory
+	// named ".git" with bare=false and no core.worktree. Git's own worktree
+	// metadata stores no separate reverse pointer in that layout and treats
+	// filepath.Dir(realCommonDir) as the main checkout.
 	candidateMain := filepath.Dir(realCommonDir)
-	mainGitPath := filepath.Join(candidateMain, gitDir)
-	mainGitLInfo, err := os.Lstat(mainGitPath)
-	if err != nil {
-		return "", fmt.Errorf("invalid linked Git worktree metadata at %s: inspect main %s: %w", gitFilePath, mainGitPath, err)
-	}
-	if mainGitLInfo.Mode()&os.ModeSymlink != 0 || !mainGitLInfo.IsDir() {
-		return "", fmt.Errorf("invalid linked Git worktree metadata at %s: main %s must be a real directory", gitFilePath, mainGitPath)
-	}
-	commonStat, err := os.Stat(realCommonDir)
-	if err != nil || !os.SameFile(mainGitLInfo, commonStat) {
-		return "", fmt.Errorf("invalid linked Git worktree metadata at %s: main %s does not match common directory %s", gitFilePath, mainGitPath, realCommonDir)
-	}
 	realMainRoot, err := filepath.EvalSymlinks(candidateMain)
 	if err != nil {
 		return "", fmt.Errorf("invalid linked Git worktree metadata at %s: resolve main checkout %s: %w", gitFilePath, candidateMain, err)
@@ -526,12 +790,8 @@ func verifyMainReverseMapping(gitFilePath string, realMainRoot string, realCommo
 	return fmt.Errorf("invalid linked Git worktree metadata at %s: main %s is neither directory nor regular file", gitFilePath, mainGitPath)
 }
 
-func captureWorktreeIdentity(realWorktreeRoot, gitFilePath, realGitDir string, commonLInfo, backPtrLInfo os.FileInfo) (WorktreeIdentity, error) {
+func captureWorktreeIdentity(realWorktreeRoot, realGitDir, commonMetaPath string) (WorktreeIdentity, error) {
 	rootInfo, err := os.Lstat(realWorktreeRoot)
-	if err != nil {
-		return WorktreeIdentity{}, err
-	}
-	gitFileInfo, err := os.Lstat(gitFilePath)
 	if err != nil {
 		return WorktreeIdentity{}, err
 	}
@@ -539,14 +799,16 @@ func captureWorktreeIdentity(realWorktreeRoot, gitFilePath, realGitDir string, c
 	if err != nil {
 		return WorktreeIdentity{}, err
 	}
+	commonInfo, err := os.Stat(commonMetaPath)
+	if err != nil {
+		return WorktreeIdentity{}, err
+	}
 	return WorktreeIdentity{
 		AdminDir:         realGitDir,
 		RootNode:         fileNodeIdentity(rootInfo),
-		GitFileNode:      fileNodeIdentity(gitFileInfo),
-		GitFileMtimeNS:   gitFileInfo.ModTime().UnixNano(),
 		AdminDirNode:     fileNodeIdentity(adminDirInfo),
-		CommonDirMtimeNS: commonLInfo.ModTime().UnixNano(),
-		BackPtrMtimeNS:   backPtrLInfo.ModTime().UnixNano(),
+		CommonDirNode:    fileNodeIdentity(commonInfo),
+		CommonDirMtimeNS: commonInfo.ModTime().UnixNano(),
 	}, nil
 }
 

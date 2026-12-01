@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 )
 
 const (
@@ -133,6 +134,7 @@ type runOptions struct {
 	Skill             string
 	Prompt            string
 	SessionMCPServers []SessionMCPServer
+	Env               []string
 	LookPath          func(string) (string, error)
 	// VersionLookup reads the installed provider version. Production uses the
 	// provider's --version output; tests may inject exact fixture evidence.
@@ -180,6 +182,9 @@ type StartOptions struct {
 	launchWorker  workerLauncher
 	// beforeProvider holds an optional credential barrier through publication.
 	beforeProvider func(context.Context, string) (func(), error)
+	// expectedWorktreeIdentity, when set (by a long-lived MCP server), pins the
+	// start to the exact linked-worktree instance captured at server startup.
+	expectedWorktreeIdentity *projectroot.WorktreeIdentity
 }
 
 // ReserveOptions configures one reservation of a not-yet-started conversation

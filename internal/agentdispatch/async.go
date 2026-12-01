@@ -130,7 +130,7 @@ func Start(opts StartOptions) error {
 	if err != nil {
 		return err
 	}
-	workspaceRoot, workDir, worktreeIdentity, err := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
+	workspaceRoot, workDir, worktreeIdentity, err := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir, opts.expectedWorktreeIdentity)
 	if err != nil {
 		return err
 	}
@@ -138,6 +138,7 @@ func Start(opts StartOptions) error {
 	runOpts := opts.runOptions(promptText, sessionMCP)
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
+	runOpts.Env = env
 	project, target, version, prompt, err := prepareStart(runOpts, requested, stderr, depthState.Depth, explicitCap)
 	if err != nil {
 		return err
@@ -209,6 +210,9 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 			return prepareErr
 		}
 		if err := prepareProjection(project, opts.Root, workspaceRoot, stderr); err != nil {
+			return err
+		}
+		if err := checkCodexLinkedWorktreeTrust(project, target.Name, opts.Env); err != nil {
 			return err
 		}
 		projectionRoot, err := prepareTargetProjection(project, workspaceRoot, opts.WorkDir, target)
@@ -301,7 +305,7 @@ func Continue(opts ContinueOptions) error {
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
-		LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
+		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
 	if err != nil {
 		return err
@@ -567,6 +571,9 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 	target, ok := lookupTarget(record.Agent)
 	if !ok {
 		return failWorkerBeforeExecution(root, runID, exitError(ExitConfig, fmt.Sprintf("unsupported dispatch provider %q", record.Agent)))
+	}
+	if err := checkCodexLinkedWorktreeTrust(project, target.Name, os.Environ()); err != nil {
+		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
 	}
 	maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 	return executeDispatch(dispatchExecution{

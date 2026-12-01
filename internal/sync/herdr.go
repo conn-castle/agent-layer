@@ -190,12 +190,8 @@ func cleanClaudeHerdRHook(sys System, root string) error {
 }
 
 func writeAgyHerdRHook(sys System, root string) error {
-	return writeAgyHerdRHookForWorkspace(sys, root, root)
-}
-
-func writeAgyHerdRHookForWorkspace(sys System, configRoot, workspaceRoot string) error {
-	path := filepath.Join(configRoot, ".agy", "config", "hooks.json")
-	if err := ensureHerdRHookPathContained(sys, configRoot, path); err != nil {
+	path := filepath.Join(root, ".agy", "config", "hooks.json")
+	if err := ensureHerdRHookPathContained(sys, root, path); err != nil {
 		return err
 	}
 	var document map[string]any
@@ -208,7 +204,10 @@ func writeAgyHerdRHookForWorkspace(sys System, configRoot, workspaceRoot string)
 	} else if err := json.Unmarshal(data, &document); err != nil || document == nil {
 		return fmt.Errorf("invalid Antigravity hooks %s", path)
 	}
-	command, err := herdrCommandForWorkspace(herdrAgyProvider, configRoot, workspaceRoot)
+	// Shared main-checkout Antigravity hooks stay independent of worktree-rooted
+	// development executables so main and sibling worktrees never exec a deleted
+	// worktree's dev binary.
+	command, err := herdrCommand(herdrAgyProvider, root)
 	if err != nil {
 		return err
 	}

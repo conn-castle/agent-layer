@@ -153,12 +153,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	}
 	if linked {
 		steps = append(steps, func() error {
-			storageWarnings, err := syncLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot)
-			if err != nil {
-				return err
-			}
-			extraWarnings = append(extraWarnings, storageWarnings...)
-			return nil
+			return syncLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot)
 		})
 	}
 	steps = append(steps,
@@ -298,7 +293,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 				}
 				return writeAntigravityChimePlugin(sys, workspaceRoot, project)
 			},
-			func() error { return writeAgyHerdRHookForWorkspace(sys, configRoot, workspaceRoot) },
+			func() error { return writeAgyHerdRHook(sys, configRoot) },
 		)
 	} else {
 		steps = append(steps,
@@ -419,7 +414,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	if codexEnabled || vscodeEnabled {
 		steps = append(steps,
 			func() error {
-				return writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled, vscodeEnabled)
+				return writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled)
 			},
 		)
 	}
@@ -452,6 +447,11 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		}
 		if warning != nil {
 			extraWarnings = append(extraWarnings, *warning)
+		}
+	}
+	if linked && (codexEnabled || vscodeEnabled) {
+		if prereq := CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot, os.Environ(), agents.Codex); prereq != nil {
+			extraWarnings = append(extraWarnings, prereq.Warning())
 		}
 	}
 	extraWarnings = append(extraWarnings, AntigravityHTTPMCPWorktreeWarnings(project)...)

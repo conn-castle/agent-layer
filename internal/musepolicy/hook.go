@@ -86,7 +86,12 @@ func HandleMCP(root string, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("resolve Muse approval configuration root: %w", err)
 	}
-	if found {
+	if roots.LinkedWorktree {
+		if !found {
+			return fmt.Errorf("read current Muse approval configuration: linked worktree %s requires main checkout %s to contain .agent-layer/config.toml", canonical, roots.ConfigRoot)
+		}
+		configRoot = roots.ConfigRoot
+	} else if found {
 		configRoot = roots.ConfigRoot
 	}
 	data, err := os.ReadFile(filepath.Join(configRoot, ".agent-layer", "config.toml")) // #nosec G304 -- configRoot is the validated canonical project configuration root.

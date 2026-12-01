@@ -19,50 +19,46 @@ var linkedWorktreeSharedDirs = []string{
 
 // syncLinkedWorktreeSharedStorage ensures <workspaceRoot>/.agent-layer/working
 // and <workspaceRoot>/.agent-layer/cache symlink to the validated real
-// directories in <configRoot>/.agent-layer/. Existing non-empty real
-// directories in the worktree are preserved with a warning instead of failing
-// sync or deleting data; unmanaged symlinks or regular files fail loudly.
-func syncLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot string) ([]warnings.Warning, error) {
+// directories in <configRoot>/.agent-layer/. Pre-existing non-empty real
+// directories, unmanaged symlinks, and regular files are preserved untouched
+// and fail loudly with an actionable conflict so neither quiet launches nor
+// dispatch proceed without shared storage.
+func syncLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot string) error {
 	mainAgentLayer := filepath.Join(configRoot, ".agent-layer")
 	mainALInfo, err := sys.Lstat(mainAgentLayer)
 	if err != nil {
-		return nil, fmt.Errorf("inspect main checkout .agent-layer %s: %w", mainAgentLayer, err)
+		return fmt.Errorf("inspect main checkout .agent-layer %s: %w", mainAgentLayer, err)
 	}
 	if mainALInfo.Mode()&os.ModeSymlink != 0 || !mainALInfo.IsDir() {
-		return nil, fmt.Errorf("main checkout %s must be a real directory, not a symlink or file", mainAgentLayer)
+		return fmt.Errorf("main checkout %s must be a real directory, not a symlink or file", mainAgentLayer)
 	}
 
 	wtAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
 	if err := ensureRealDirectory(sys, wtAgentLayer); err != nil {
-		return nil, fmt.Errorf("prepare worktree .agent-layer %s: %w", wtAgentLayer, err)
+		return fmt.Errorf("prepare worktree .agent-layer %s: %w", wtAgentLayer, err)
 	}
 
-	var out []warnings.Warning
 	for _, relPath := range linkedWorktreeSharedDirs {
 		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
 		if err := ensureRealDirectory(sys, mainDir); err != nil {
-			return nil, fmt.Errorf("prepare main shared storage %s: %w", mainDir, err)
+			return fmt.Errorf("prepare main shared storage %s: %w", mainDir, err)
 		}
 		canonicalTarget, err := filepath.EvalSymlinks(mainDir)
 		if err != nil {
-			return nil, fmt.Errorf("resolve main shared storage %s: %w", mainDir, err)
+			return fmt.Errorf("resolve main shared storage %s: %w", mainDir, err)
 		}
 		canonicalTarget = filepath.Clean(canonicalTarget)
 		mainInfo, err := sys.Stat(canonicalTarget)
 		if err != nil || !mainInfo.IsDir() {
-			return nil, fmt.Errorf("main shared storage %s is not an accessible directory", canonicalTarget)
+			return fmt.Errorf("main shared storage %s is not an accessible directory", canonicalTarget)
 		}
 
 		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
-		warning, err := publishLinkedWorktreeSharedLink(sys, relPath, linkPath, canonicalTarget, mainInfo)
-		if err != nil {
-			return nil, err
-		}
-		if warning != nil {
-			out = append(out, *warning)
+		if err := publishLinkedWorktreeSharedLink(sys, linkPath, canonicalTarget, mainInfo); err != nil {
+			return err
 		}
 	}
-	return out, nil
+	return nil
 }
 
 func ensureRealDirectory(sys System, dir string) error {
@@ -85,39 +81,38 @@ func ensureRealDirectory(sys System, dir string) error {
 	return nil
 }
 
-func publishLinkedWorktreeSharedLink(sys System, relPath, linkPath, canonicalTarget string, mainInfo os.FileInfo) (*warnings.Warning, error) {
+func publishLinkedWorktreeSharedLink(sys System, linkPath, canonicalTarget string, mainInfo os.FileInfo) error {
 	const maxAttempts = 4
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		info, err := sys.Lstat(linkPath)
 		if err != nil {
 			if !os.IsNotExist(err) {
-				return nil, fmt.Errorf("inspect linked worktree shared storage %s: %w", linkPath, err)
+				return fmt.Errorf("inspect linked worktree shared storage %s: %w", linkPath, err)
 			}
 			if symlinkErr := sys.Symlink(canonicalTarget, linkPath); symlinkErr != nil {
 				if errors.Is(symlinkErr, os.ErrExist) {
 					continue
 				}
-				return nil, fmt.Errorf("link %s -> %s: %w", linkPath, canonicalTarget, symlinkErr)
+				return fmt.Errorf("link %s -> %s: %w", linkPath, canonicalTarget, symlinkErr)
 			}
-			return nil, nil
+			return nil
 		}
 
 		if info.Mode()&os.ModeSymlink != 0 {
 			targetInfo, statErr := sys.Stat(linkPath)
 			if statErr == nil && os.SameFile(targetInfo, mainInfo) {
-				return nil, nil
+				return nil
 			}
-			return nil, fmt.Errorf("refusing to overwrite unmanaged or dangling symlink at %s (expected target %s)", linkPath, canonicalTarget)
+			return fmt.Errorf("refusing to overwrite unmanaged or dangling symlink at %s (expected target %s)", linkPath, canonicalTarget)
 		}
 
 		if info.IsDir() {
 			entries, readErr := sys.ReadDir(linkPath)
 			if readErr != nil {
-				return nil, fmt.Errorf("read linked worktree directory %s: %w", linkPath, readErr)
+				return fmt.Errorf("read linked worktree directory %s: %w", linkPath, readErr)
 			}
 			if len(entries) > 0 {
-				w := linkedWorktreeSharedStorageConflictWarning(relPath, linkPath, canonicalTarget)
-				return &w, nil
+				return linkedWorktreeSharedStorageConflictError(linkPath, canonicalTarget)
 			}
 			if removeErr := sys.Remove(linkPath); removeErr != nil {
 				if os.IsNotExist(removeErr) {
@@ -125,23 +120,26 @@ func publishLinkedWorktreeSharedLink(sys System, relPath, linkPath, canonicalTar
 				}
 				// Directory may have become non-empty concurrently; re-check before failing.
 				if reEntries, reErr := sys.ReadDir(linkPath); reErr == nil && len(reEntries) > 0 {
-					w := linkedWorktreeSharedStorageConflictWarning(relPath, linkPath, canonicalTarget)
-					return &w, nil
+					return linkedWorktreeSharedStorageConflictError(linkPath, canonicalTarget)
 				}
-				return nil, fmt.Errorf("remove empty directory %s before linking shared storage: %w", linkPath, removeErr)
+				return fmt.Errorf("remove empty directory %s before linking shared storage: %w", linkPath, removeErr)
 			}
 			if symlinkErr := sys.Symlink(canonicalTarget, linkPath); symlinkErr != nil {
 				if errors.Is(symlinkErr, os.ErrExist) {
 					continue
 				}
-				return nil, fmt.Errorf("link %s -> %s: %w", linkPath, canonicalTarget, symlinkErr)
+				return fmt.Errorf("link %s -> %s: %w", linkPath, canonicalTarget, symlinkErr)
 			}
-			return nil, nil
+			return nil
 		}
 
-		return nil, fmt.Errorf("refusing to overwrite unmanaged file at %s (expected shared storage link to %s)", linkPath, canonicalTarget)
+		return fmt.Errorf("refusing to overwrite unmanaged file at %s (expected shared storage link to %s)", linkPath, canonicalTarget)
 	}
-	return nil, fmt.Errorf("could not publish shared storage link at %s after concurrent modifications", linkPath)
+	return fmt.Errorf("could not publish shared storage link at %s after concurrent modifications", linkPath)
+}
+
+func linkedWorktreeSharedStorageConflictError(linkPath, mainTarget string) error {
+	return fmt.Errorf("%s %s", fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageConflictFmt, linkPath, mainTarget), messages.WarningsLinkedWorktreeSharedStorageConflictFix)
 }
 
 func linkedWorktreeSharedStorageConflictWarning(relPath, linkPath, mainTarget string) warnings.Warning {
@@ -235,10 +233,14 @@ func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.
 	return out
 }
 
-// ensureWorkspacePathContained verifies that targetPath lies strictly inside
+// EnsureWorkspacePathContained verifies that targetPath lies strictly inside
 // workspaceRoot and does not traverse any symlink or non-directory ancestor
 // between workspaceRoot and targetPath. When allowLeafSymlink is false, a
 // symlink at targetPath itself is also rejected.
+func EnsureWorkspacePathContained(sys System, workspaceRoot, targetPath string, allowLeafSymlink bool) error {
+	return ensureWorkspacePathContained(sys, workspaceRoot, targetPath, allowLeafSymlink)
+}
+
 func ensureWorkspacePathContained(sys System, workspaceRoot, targetPath string, allowLeafSymlink bool) error {
 	root := filepath.Clean(workspaceRoot)
 	target := filepath.Clean(targetPath)

@@ -88,16 +88,16 @@ func TestCaptureAndHandleExternalLinkedWorktreeWithRelativeSocket(t *testing.T) 
 	if err := HandleForRoot(providerMuse, mainDir, strings.NewReader(payload), &stdout, &stderr, env); err != nil {
 		t.Fatalf("HandleForRoot failed: %v (stderr=%s)", err, stderr.String())
 	}
+	waitFakeHerdR(t, done)
 	select {
 	case req := <-reports:
 		params, _ := req["params"].(map[string]any)
 		if got := stringValue(params["agent_session_id"]); got != "wt-session-123" {
 			t.Fatalf("reported agent_session_id = %q, want wt-session-123", got)
 		}
-	case <-done:
+	default:
 		t.Fatal("fakeHerdR ended before report")
 	}
-	<-done
 
 	// Per-record Codex terminal_title check: disable title in extWT only, keep enabled in main.
 	if err := os.MkdirAll(filepath.Join(mainDir, ".codex"), 0o750); err != nil {

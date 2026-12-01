@@ -52,6 +52,7 @@ func runMCPExec(client, serverID string) error {
 		roots.ConfigRoot,
 		roots.WorkspaceRoot,
 		workingDir,
+		roots.LinkedWorktree,
 		os.Getenv(config.EnvWorkspaceRoot),
 		os.Getenv(dispatchMCPWorkingDirEnv),
 	)

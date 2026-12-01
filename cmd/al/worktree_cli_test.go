@@ -554,7 +554,63 @@ printf '{"type":"turn.completed"}\n'
 		}
 	}
 
-	// 3. Malformed linked-worktree metadata in AL_MCP_WORKING_DIR or AL_WORKSPACE_ROOT fails closed (never routes to main).
+	// 3. Worktree-local launcher (<wtB>/.mcp.json) with conflicting inherited AL_WORKSPACE_ROOT=<wtA>
+	//    MUST still operate in wtB (never routed to wtA!).
+	var wtBMCP struct {
+		MCPServers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(readTestFile(t, filepath.Join(wtB, ".mcp.json")), &wtBMCP); err != nil {
+		t.Fatalf("parse wtB .mcp.json: %v", err)
+	}
+	wtBBuiltIn := wtBMCP.MCPServers["agent-layer"]
+	if wtBBuiltIn.Command == "" {
+		t.Fatal("missing built-in agent-layer MCP server in wtB .mcp.json")
+	}
+	{
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		cmd := exec.Command(wtBBuiltIn.Command, wtBBuiltIn.Args...) // #nosec G204 -- projected launcher under test.
+		cmd.Dir = wtB
+		cmd.Env = cleanCLIEnv(append(agyEnv, "AL_WORKSPACE_ROOT="+wtA)...)
+		session, err := mcp.NewClient(&mcp.Implementation{Name: "conflict-ws-test", Version: "1.0"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+		if err != nil {
+			cancel()
+			t.Fatalf("connect wtB worktree-local launcher with conflicting AL_WORKSPACE_ROOT=wtA: %v", err)
+		}
+		callRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "dispatch_start",
+			Arguments: map[string]any{"agent": "codex", "prompt": "verify wtB local launcher overrides inherited wtA"},
+		})
+		_ = session.Close()
+		cancel()
+		if err != nil || callRes == nil || callRes.IsError {
+			t.Fatalf("wtB worktree-local dispatch_start with AL_WORKSPACE_ROOT=wtA failed: err=%v res=%+v", err, callRes)
+		}
+		var handle string
+		for _, c := range callRes.Content {
+			if tcContent, ok := c.(*mcp.TextContent); ok {
+				var r agentdispatch.Result
+				if json.Unmarshal([]byte(tcContent.Text), &r) == nil && r.Handle != "" {
+					handle = r.Handle
+				}
+			}
+		}
+		if handle == "" {
+			t.Fatalf("no handle returned from wtB dispatch_start: %+v", callRes.Content)
+		}
+		_, waitErr, wCode := runALSubprocess(t, alBin, mainDir, agyEnv, "dispatch", "wait", handle)
+		if wCode != 0 {
+			t.Fatalf("wait %s failed (%d): %s", handle, wCode, waitErr)
+		}
+		ansOut, _, oCode := runALSubprocess(t, alBin, mainDir, agyEnv, "dispatch", "output", handle, "--artifact", "final_answer")
+		if oCode != 0 || !strings.Contains(ansOut, "RAN_IN="+wtB) {
+			t.Fatalf("wtB local launcher with inherited AL_WORKSPACE_ROOT=wtA ran in wrong dir: code=%d out=%q (want RAN_IN=%s)", oCode, ansOut, wtB)
+		}
+	}
+
+	// 4. Malformed linked-worktree metadata in AL_MCP_WORKING_DIR or AL_WORKSPACE_ROOT fails closed (never routes to main).
 	brokenWT := t.TempDir()
 	if err := os.WriteFile(filepath.Join(brokenWT, ".git"), []byte("gitdir: /nonexistent/.git/worktrees/corrupt\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -663,25 +719,43 @@ url = "https://example.com/${AL_REPO_ROOT}/sse"
 		}
 	})
 
-	// 3. `al sync` emits notice (and -q suppresses it), plus `al doctor` reports dual roots + warnings.
-	// Seed a non-empty local .agent-layer/working/dir so both sync and doctor report the shared-storage conflict warning!
-	if err := os.MkdirAll(filepath.Join(wtA, ".agent-layer", "working"), 0o750); err != nil {
+	// 3. Pre-existing non-empty .agent-layer/working/ MUST fail sync (including -q)
+	//    and quiet launches loudly while preserving local notes untouched, and
+	//    `al doctor` reports the conflict cleanly.
+	localNotePath := filepath.Join(wtA, ".agent-layer", "working", "local.txt")
+	if err := os.MkdirAll(filepath.Dir(localNotePath), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(wtA, ".agent-layer", "working", "local.txt"), []byte("keep\n"), 0o600); err != nil {
+	if err := os.WriteFile(localNotePath, []byte("keep\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	_, syncErr, _ := runALSubprocess(t, alBin, wtA, baseEnv, "sync")
-	if !strings.Contains(syncErr, "Linked Git worktree:") || !strings.Contains(syncErr, mainDir) {
-		t.Fatalf("al sync missing linked-worktree notice on stderr: %q", syncErr)
+	stubBinDir := t.TempDir()
+	claudeCanary := filepath.Join(t.TempDir(), "claude-ran")
+	writeExecTestFile(t, filepath.Join(stubBinDir, "claude"), "#!/bin/sh\ntouch \""+claudeCanary+"\"\nexit 0\n")
+	launchEnv := []string{
+		"HOME=" + fakeHome,
+		"XDG_CONFIG_HOME=" + filepath.Join(filepath.Dir(fakeHome), "xdg"),
+		"PATH=" + filepath.Dir(alBin) + string(os.PathListSeparator) + stubBinDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
-	if !strings.Contains(syncErr, "LINKED_WORKTREE_SHARED_STORAGE_CONFLICT") || !strings.Contains(syncErr, "LINKED_WORKTREE_ANTIGRAVITY_HTTP_MCP") {
-		t.Fatalf("al sync missing expected linked-worktree warnings on stderr:\n%s", syncErr)
+
+	_, conflictErr, conflictCode := runALSubprocess(t, alBin, wtA, launchEnv, "sync")
+	if conflictCode == 0 || !strings.Contains(conflictErr, "is non-empty and was not linked") {
+		t.Fatalf("al sync with non-empty working/ expected conflict failure, got code=%d stderr=%q", conflictCode, conflictErr)
 	}
-	_, syncQuietErr, _ := runALSubprocess(t, alBin, wtA, baseEnv, "sync", "-q")
-	if strings.Contains(syncQuietErr, "Linked Git worktree:") {
-		t.Fatalf("al sync -q did not suppress linked-worktree notice: %q", syncQuietErr)
+	_, quietConflictErr, quietConflictCode := runALSubprocess(t, alBin, wtA, launchEnv, "sync", "-q")
+	if quietConflictCode == 0 || !strings.Contains(quietConflictErr, "is non-empty and was not linked") {
+		t.Fatalf("al sync -q with non-empty working/ must fail loudly with actionable conflict, got code=%d stderr=%q", quietConflictCode, quietConflictErr)
+	}
+	_, quietLaunchErr, quietLaunchCode := runALSubprocess(t, alBin, wtA, launchEnv, "claude", "-q")
+	if quietLaunchCode == 0 || !strings.Contains(quietLaunchErr, "is non-empty and was not linked") {
+		t.Fatalf("al claude -q with non-empty working/ must refuse to launch without sharing, got code=%d stderr=%q", quietLaunchCode, quietLaunchErr)
+	}
+	if _, statErr := os.Stat(claudeCanary); !os.IsNotExist(statErr) {
+		t.Fatal("al claude -q launched provider despite shared-storage conflict")
+	}
+	if got := string(readTestFile(t, localNotePath)); got != "keep\n" {
+		t.Fatalf("pre-existing local note was modified or lost: %q", got)
 	}
 
 	docOut, _, _ := runALSubprocess(t, alBin, wtA, baseEnv, "doctor")
@@ -697,6 +771,24 @@ url = "https://example.com/${AL_REPO_ROOT}/sse"
 	docQuietOut, _, _ := runALSubprocess(t, alBin, wtA, baseEnv, "doctor", "-q")
 	if strings.Contains(docQuietOut, "Linked Git worktree:") {
 		t.Fatalf("al doctor -q did not suppress linked-worktree notice:\n%s", docQuietOut)
+	}
+
+	// Resolve the conflict (simulating user moving the note to main and removing
+	// the local directory), then verify `al sync` emits notice + Antigravity HTTP
+	// warning and `al sync -q` suppresses the notice.
+	if err := os.RemoveAll(filepath.Dir(localNotePath)); err != nil {
+		t.Fatal(err)
+	}
+	_, syncErr, _ := runALSubprocess(t, alBin, wtA, baseEnv, "sync")
+	if !strings.Contains(syncErr, "Linked Git worktree:") || !strings.Contains(syncErr, mainDir) {
+		t.Fatalf("al sync missing linked-worktree notice on stderr: %q", syncErr)
+	}
+	if !strings.Contains(syncErr, "LINKED_WORKTREE_ANTIGRAVITY_HTTP_MCP") {
+		t.Fatalf("al sync missing expected Antigravity HTTP MCP warning on stderr:\n%s", syncErr)
+	}
+	_, syncQuietErr, _ := runALSubprocess(t, alBin, wtA, baseEnv, "sync", "-q")
+	if strings.Contains(syncQuietErr, "Linked Git worktree:") {
+		t.Fatalf("al sync -q did not suppress linked-worktree notice: %q", syncQuietErr)
 	}
 }
 

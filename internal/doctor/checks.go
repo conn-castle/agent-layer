@@ -180,8 +180,12 @@ func CheckStructureForWorkspace(configRoot, workspaceRoot string) []Result {
 	}
 	if filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
 		for _, w := range alsync.InspectLinkedWorktreeWarnings(configRoot, workspaceRoot) {
+			status := StatusWarn
+			if w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict {
+				status = StatusFail
+			}
 			results = append(results, Result{
-				Status:         StatusWarn,
+				Status:         status,
 				CheckName:      messages.DoctorCheckNameStructure,
 				Message:        w.Message,
 				Recommendation: w.Fix,
@@ -363,6 +367,16 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 				Recommendation: w.Fix,
 			})
 		}
+		if partial.IsLinkedWorktree() && (config.IsAgentEnabled(partial.Config.Agents.Codex.Enabled) || config.IsAgentEnabled(partial.Config.Agents.VSCode.Enabled)) {
+			if prereq := alsync.CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot, os.Environ(), partial.Config.Agents.Codex); prereq != nil {
+				results = append(results, Result{
+					Status:         StatusWarn,
+					CheckName:      messages.DoctorCheckNameConfig,
+					Message:        prereq.Message(),
+					Recommendation: prereq.Fix(),
+				})
+			}
+		}
 
 		return results, partial
 	}
@@ -379,6 +393,16 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 			Message:        w.Message,
 			Recommendation: w.Fix,
 		})
+	}
+	if cfg.IsLinkedWorktree() && (config.IsAgentEnabled(cfg.Config.Agents.Codex.Enabled) || config.IsAgentEnabled(cfg.Config.Agents.VSCode.Enabled)) {
+		if prereq := alsync.CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot, os.Environ(), cfg.Config.Agents.Codex); prereq != nil {
+			results = append(results, Result{
+				Status:         StatusWarn,
+				CheckName:      messages.DoctorCheckNameConfig,
+				Message:        prereq.Message(),
+				Recommendation: prereq.Fix(),
+			})
+		}
 	}
 	return appendImportedSkills(results, cfg), cfg
 }

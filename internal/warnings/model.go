@@ -22,6 +22,7 @@ const (
 	CodeLinkedWorktreeSharedStorageConflict = "LINKED_WORKTREE_SHARED_STORAGE_CONFLICT"
 	CodeLinkedWorktreeGitignoreOutdated     = "LINKED_WORKTREE_GITIGNORE_OUTDATED"
 	CodeLinkedWorktreeAntigravityHTTPMCP    = "LINKED_WORKTREE_ANTIGRAVITY_HTTP_MCP"
+	CodeLinkedWorktreeCodexTrustRequired    = "LINKED_WORKTREE_CODEX_TRUST_REQUIRED"
 )
 
 // Source labels where a warning originates.

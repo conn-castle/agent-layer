@@ -14,6 +14,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/run"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
 
 // execFunc is overridable for tests; on success it never returns.
@@ -34,6 +35,11 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Codex, os.Stderr)
 	if err := EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Codex); err != nil {
 		return err
+	}
+	if cfg.IsLinkedWorktree() {
+		if prereq := alsync.CheckLinkedWorktreeCodexTrust(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Codex); prereq != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "Warning: %s %s\n", prereq.Message(), prereq.Fix())
+		}
 	}
 
 	if runInfo != nil {

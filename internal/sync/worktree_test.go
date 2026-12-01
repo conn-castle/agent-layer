@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -103,15 +104,9 @@ func setupLinkedWorktreeSyncRepo(t *testing.T, layout string, configTOML string)
 		runGitSync(t, mainDir, "add", "README.md", ".gitignore")
 		runGitSync(t, mainDir, "commit", "--quiet", "-m", "gitignored init")
 	case "partly-tracked":
-		// Track only instructions/ and a file under working/ (no config.toml tracked).
-		if err := os.MkdirAll(filepath.Join(mainDir, ".agent-layer", "working"), 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(mainDir, ".agent-layer", "working", "tracked-note.txt"), []byte("tracked\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		// Track only instructions/ (no config.toml tracked).
 		runGitSync(t, mainDir, "add", "README.md", ".gitignore")
-		runGitSync(t, mainDir, "add", "-f", ".agent-layer/instructions/00_rules.md", ".agent-layer/working/tracked-note.txt")
+		runGitSync(t, mainDir, "add", "-f", ".agent-layer/instructions/00_rules.md")
 		runGitSync(t, mainDir, "commit", "--quiet", "-m", "partly-tracked init")
 	default:
 		t.Fatalf("unknown layout %q", layout)
@@ -189,43 +184,21 @@ env = { WORKSPACE = "${AL_REPO_ROOT}", SECRET_COMBO = "${AL_REPO_ROOT}:${AL_SECR
 			mainClaudeBefore := readSyncTestFile(t, filepath.Join(mainDir, ".claude", "settings.json"))
 
 			for _, wt := range []string{nestedWT, extWT} {
-				res, err := RunForWorkspaceContext(context.Background(), mainDir, wt)
+				_, err := RunForWorkspaceContext(context.Background(), mainDir, wt)
 				if err != nil {
 					t.Fatalf("RunForWorkspaceContext(%s, %s): %v", mainDir, wt, err)
 				}
 
-				// Partly-tracked repo has a tracked file in .agent-layer/working/ -> expect conflict warning, no deletion.
-				if layout == "partly-tracked" {
-					foundConflict := false
-					for _, w := range res.AllWarnings {
-						if w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict {
-							foundConflict = true
-						}
+				// Both working/ and cache/ linked to main; git status stays completely clean.
+				for _, rel := range []string{".agent-layer/working", ".agent-layer/cache"} {
+					p := filepath.Join(wt, filepath.FromSlash(rel))
+					info, err := os.Lstat(p)
+					if err != nil || info.Mode()&os.ModeSymlink == 0 {
+						t.Fatalf("expected %s to be a symlink to main, got err=%v", p, err)
 					}
-					if !foundConflict {
-						t.Fatalf("expected %s warning for partly-tracked repo with tracked file in working/, got %+v", warnings.CodeLinkedWorktreeSharedStorageConflict, res.AllWarnings)
-					}
-					data := readSyncTestFile(t, filepath.Join(wt, ".agent-layer", "working", "tracked-note.txt"))
-					if string(data) != "tracked\n" {
-						t.Fatalf("tracked file under working/ was modified: %q", data)
-					}
-					// cache/ was absent so it MUST still be linked to main!
-					cacheInfo, err := os.Lstat(filepath.Join(wt, ".agent-layer", "cache"))
-					if err != nil || cacheInfo.Mode()&os.ModeSymlink == 0 {
-						t.Fatalf("expected cache to be symlinked even when working was skipped: %v", err)
-					}
-				} else {
-					// Both working/ and cache/ linked to main; git status stays completely clean.
-					for _, rel := range []string{".agent-layer/working", ".agent-layer/cache"} {
-						p := filepath.Join(wt, filepath.FromSlash(rel))
-						info, err := os.Lstat(p)
-						if err != nil || info.Mode()&os.ModeSymlink == 0 {
-							t.Fatalf("expected %s to be a symlink to main, got err=%v", p, err)
-						}
-					}
-					if status := runGitSync(t, wt, "status", "--porcelain"); status != "" {
-						t.Fatalf("expected clean git status in %s worktree %s, got:\n%s", layout, wt, status)
-					}
+				}
+				if status := runGitSync(t, wt, "status", "--porcelain"); status != "" {
+					t.Fatalf("expected clean git status in %s worktree %s, got:\n%s", layout, wt, status)
 				}
 
 				// Instruction header in linked worktree MUST include Main checkout source.
@@ -608,5 +581,374 @@ func TestSyncLinkedWorktree_ConcurrentSyncPreservesAllTrustEntries(t *testing.T)
 		if !strings.Contains(string(grokTrust), target) {
 			t.Fatalf("main .grok-config/trusted_folders.toml lost trust entry for %s after concurrent sync:\n%s", target, grokTrust)
 		}
+	}
+}
+
+func TestSyncLinkedWorktree_NonEmptySharedStorageConflictFailsAndPreservesData(t *testing.T) {
+	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored", fullAllAgentsConfigTOML(""))
+	localNote := filepath.Join(extWT, ".agent-layer", "working", "preexisting-note.md")
+	if err := os.MkdirAll(filepath.Dir(localNote), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(localNote, []byte("precious local note\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := RunForWorkspaceContext(context.Background(), mainDir, extWT)
+	if err == nil {
+		t.Fatal("expected actionable conflict error when worktree .agent-layer/working is non-empty")
+	}
+	if !strings.Contains(err.Error(), filepath.Join(extWT, ".agent-layer", "working")) || !strings.Contains(err.Error(), filepath.Join(mainDir, ".agent-layer", "working")) {
+		t.Fatalf("conflict error missing actionable paths: %v", err)
+	}
+	// Pre-existing note MUST remain completely untouched.
+	if got := string(readSyncTestFile(t, localNote)); got != "precious local note\n" {
+		t.Fatalf("pre-existing note was modified or lost: %q", got)
+	}
+	// Once moved to main and local directory removed, sync establishes sharing cleanly.
+	if err := os.MkdirAll(filepath.Join(mainDir, ".agent-layer", "working"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(localNote, filepath.Join(mainDir, ".agent-layer", "working", "preexisting-note.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Dir(localNote)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+		t.Fatalf("sync after resolving shared-storage conflict: %v", err)
+	}
+	if info, err := os.Lstat(filepath.Join(extWT, ".agent-layer", "working")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected working to be symlinked after resolving conflict: err=%v", err)
+	}
+}
+
+func TestSyncAntigravityMCP_OrdinaryDirectProjectionVsLinkedWrapper(t *testing.T) {
+	extraMCP := `
+[[mcp.servers]]
+id = "local-tool"
+enabled = true
+transport = "stdio"
+command = "python3"
+args = ["${AL_REPO_ROOT}/tool.py"]
+`
+	base := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg"))
+	t.Setenv("HOME", filepath.Join(base, "home"))
+	if err := os.MkdirAll(filepath.Join(base, "home"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	mainDir := filepath.Join(base, "main")
+	if err := os.MkdirAll(mainDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	runGitSync(t, mainDir, "init", "--quiet")
+	writeSyncTestFile(t, filepath.Join(mainDir, "README.md"), "hello\n")
+	if err := install.Run(mainDir, install.Options{System: install.RealSystem{}}); err != nil {
+		t.Fatalf("install.Run: %v", err)
+	}
+	writeSyncTestFile(t, filepath.Join(mainDir, ".agent-layer", "config.toml"), fullAllAgentsConfigTOML(extraMCP))
+	writeSyncTestFile(t, filepath.Join(mainDir, ".agent-layer", ".env"), "AL_SECRET_TOKEN=s\n")
+	writeSyncTestFile(t, filepath.Join(mainDir, ".agent-layer", "instructions", "00_rules.md"), "# Rules\n")
+	runGitSync(t, mainDir, "add", "README.md", ".gitignore")
+	runGitSync(t, mainDir, "commit", "--quiet", "-m", "init")
+	mainDir = testutil.PhysicalPath(t, mainDir)
+
+	readLocalTool := func() (string, []string) {
+		t.Helper()
+		raw := readSyncTestFile(t, filepath.Join(mainDir, ".agy", "antigravity-cli", "mcp_config.json"))
+		var doc struct {
+			MCPServers map[string]struct {
+				Command string   `json:"command"`
+				Args    []string `json:"args"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		srv, ok := doc.MCPServers["local-tool"]
+		if !ok {
+			t.Fatalf("missing local-tool in %s", raw)
+		}
+		return srv.Command, srv.Args
+	}
+
+	// 1. Ordinary checkout with NO linked worktrees keeps direct projection!
+	if _, err := RunContext(context.Background(), mainDir); err != nil {
+		t.Fatalf("ordinary main sync: %v", err)
+	}
+	cmd, args := readLocalTool()
+	if cmd != "python3" || len(args) != 1 || args[0] != filepath.Join(mainDir, "tool.py") {
+		t.Fatalf("ordinary checkout regressed Antigravity MCP projection: cmd=%q args=%v, want python3 [%s]", cmd, args, filepath.Join(mainDir, "tool.py"))
+	}
+
+	// 2. Adding a linked worktree switches BOTH worktree sync and main sync to __mcp-exec
+	// so syncing main never clobbers overlapping worktree sessions.
+	wtDir := filepath.Join(base, "wt-a")
+	runGitSync(t, mainDir, "worktree", "add", "--quiet", "-b", "wt-a", wtDir)
+	wtDir = testutil.PhysicalPath(t, wtDir)
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, wtDir); err != nil {
+		t.Fatalf("worktree sync: %v", err)
+	}
+	cmd, args = readLocalTool()
+	if cmd != "/bin/sh" || !strings.Contains(strings.Join(args, " "), "__mcp-exec") {
+		t.Fatalf("linked worktree sync expected __mcp-exec wrapper, got cmd=%q args=%v", cmd, args)
+	}
+	if _, err := RunContext(context.Background(), mainDir); err != nil {
+		t.Fatalf("main sync while linked worktree exists: %v", err)
+	}
+	cmd, args = readLocalTool()
+	if cmd != "/bin/sh" || !strings.Contains(strings.Join(args, " "), "__mcp-exec") {
+		t.Fatalf("main sync with live linked worktree clobbered __mcp-exec wrapper: cmd=%q args=%v", cmd, args)
+	}
+
+	// 3. Removing the linked worktree restores the direct projection on next main sync.
+	runGitSync(t, mainDir, "worktree", "remove", "--force", wtDir)
+	if _, err := RunContext(context.Background(), mainDir); err != nil {
+		t.Fatalf("main sync after worktree removal: %v", err)
+	}
+	cmd, args = readLocalTool()
+	if cmd != "python3" || len(args) != 1 || args[0] != filepath.Join(mainDir, "tool.py") {
+		t.Fatalf("post-removal main sync did not restore direct projection: cmd=%q args=%v", cmd, args)
+	}
+}
+
+func TestSyncLinkedWorktree_SharedHomeLaunchersExcludeWorktreeDevExecutables(t *testing.T) {
+	extraMCP := `
+[[mcp.servers]]
+id = "local-tool"
+enabled = true
+transport = "stdio"
+command = "python3"
+args = ["${AL_REPO_ROOT}/tool.py"]
+`
+	mainDir, wtA, wtB := setupLinkedWorktreeSyncRepo(t, "gitignored", fullAllAgentsConfigTOML(extraMCP))
+	// Provide a stub installed `al` on PATH so shared launchers fall back to it cleanly.
+	installedBinDir := t.TempDir()
+	installedAL := filepath.Join(installedBinDir, "al")
+	writeSyncTestFile(t, installedAL, "#!/bin/sh\necho \"INSTALLED_AL:$*\"\n")
+	if err := os.Chmod(installedAL, 0o700); err != nil { // #nosec G302 -- test executable stub.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", installedBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("AL_INSTALLED_EXECUTABLE", "")
+
+	// Sync from wtA with a wtA-rooted dev executable, then from wtB with a wtB-rooted dev executable.
+	devA := filepath.Join(t.TempDir(), "dev-a-al")
+	devB := filepath.Join(t.TempDir(), "dev-b-al")
+	for _, dev := range []string{devA, devB} {
+		writeSyncTestFile(t, dev, "#!/bin/sh\necho \"DEV:"+dev+":$*\"\n")
+		if err := os.Chmod(dev, 0o700); err != nil { // #nosec G302 -- test executable stub.
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
+	t.Setenv("AL_DEV_SOURCE_ROOT", wtA)
+	t.Setenv("AL_DEV_EXECUTABLE", devA)
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, wtA); err != nil {
+		t.Fatalf("sync wtA with devA: %v", err)
+	}
+
+	t.Setenv("AL_DEV_SOURCE_ROOT", wtB)
+	t.Setenv("AL_DEV_EXECUTABLE", devB)
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, wtB); err != nil {
+		t.Fatalf("sync wtB with devB: %v", err)
+	}
+
+	// Shared main-checkout files MUST NOT embed either worktree's dev executable!
+	for _, sharedPath := range []string{
+		filepath.Join(mainDir, ".agy", "antigravity-cli", "mcp_config.json"),
+		filepath.Join(mainDir, ".agy", "config", "hooks.json"),
+		filepath.Join(mainDir, ".codex", "config.toml"),
+	} {
+		content := string(readSyncTestFile(t, sharedPath))
+		if strings.Contains(content, devA) || strings.Contains(content, devB) {
+			t.Fatalf("shared main file %s embedded worktree dev executable (devA=%s devB=%s):\n%s", sharedPath, devA, devB, content)
+		}
+	}
+
+	// Worktree-local disposable projections still honor their own worktree dev build.
+	if !strings.Contains(string(readSyncTestFile(t, filepath.Join(wtA, ".codex", "config.toml"))), devA) {
+		t.Fatalf("expected wtA worktree-local .codex/config.toml to honor devA")
+	}
+	if !strings.Contains(string(readSyncTestFile(t, filepath.Join(wtB, ".codex", "config.toml"))), devB) {
+		t.Fatalf("expected wtB worktree-local .codex/config.toml to honor devB")
+	}
+
+	// Delete devA and execute the shared Antigravity MCP launcher from both main and wtB:
+	// both must succeed using the installed `al` without breaking!
+	if err := os.Remove(devA); err != nil {
+		t.Fatal(err)
+	}
+	var agyDoc struct {
+		MCPServers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(readSyncTestFile(t, filepath.Join(mainDir, ".agy", "antigravity-cli", "mcp_config.json")), &agyDoc); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"agent-layer", "local-tool"} {
+		srv := agyDoc.MCPServers[id]
+		for _, launchDir := range []string{mainDir, wtB} {
+			cmd := exec.Command(srv.Command, srv.Args...) // #nosec G204 -- test executes generated launcher against stub al.
+			cmd.Dir = launchDir
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "INSTALLED_AL:") {
+				t.Fatalf("shared launcher %s from %s failed after devA removal: err=%v out=%s", id, launchDir, err, out)
+			}
+		}
+	}
+}
+
+func TestSyncLinkedWorktree_CodexExternalHomeTrustPrerequisiteAndNativeLoader(t *testing.T) {
+	extraMCP := `
+[[mcp.servers]]
+id = "wt-probe"
+enabled = true
+transport = "stdio"
+command = "/bin/echo"
+args = ["${AL_REPO_ROOT}/marker.txt"]
+`
+	hasWarning := func(ws []warnings.Warning, code string) bool {
+		for _, w := range ws {
+			if w.Code == code {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Default local_config_dir = true (CODEX_HOME = <main>/.codex): trusted automatically.
+	t.Run("local_config_dir_managed_home_native_loader", func(t *testing.T) {
+		t.Setenv("CODEX_HOME", "")
+		mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored", fullAllAgentsConfigTOML(extraMCP))
+		res, err := RunForWorkspaceContext(context.Background(), mainDir, extWT)
+		if err != nil {
+			t.Fatalf("sync linked worktree: %v", err)
+		}
+		if hasWarning(res.AllWarnings, warnings.CodeLinkedWorktreeCodexTrustRequired) {
+			t.Fatalf("unexpected trust warning when managed main .codex is effective: %+v", res.AllWarnings)
+		}
+		if codexBin, err := exec.LookPath("codex"); err == nil {
+			cmd := exec.Command(codexBin, "mcp", "list") // #nosec G204 -- invokes installed codex read-only to verify native config loading.
+			cmd.Dir = extWT
+			cmd.Env = append(gitenv.WithoutDiscovery(), "CODEX_HOME="+filepath.Join(mainDir, ".codex"))
+			out, runErr := cmd.CombinedOutput()
+			if runErr != nil {
+				t.Fatalf("native codex mcp list with managed main home failed: %v\n%s", runErr, out)
+			}
+			if !strings.Contains(string(out), "wt-probe") || !strings.Contains(string(out), filepath.Join(extWT, "marker.txt")) {
+				t.Fatalf("native codex did not load worktree project MCP from managed main home:\n%s", out)
+			}
+		}
+	})
+
+	// 2. Explicit foreign CODEX_HOME and user-level home (local_config_dir = false):
+	//    must surface actionable trust prerequisite until trusted in the selected home,
+	//    and once trusted native codex must load the worktree's project MCP.
+	for _, tc := range []struct {
+		name           string
+		localConfigDir bool
+	}{
+		{name: "foreign_codex_home_with_local_config_dir_true", localConfigDir: true},
+		{name: "user_codex_home_with_local_config_dir_false", localConfigDir: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fullAllAgentsConfigTOML(extraMCP)
+			if !tc.localConfigDir {
+				// Only flip Codex's local_config_dir (keep Claude's unchanged).
+				cfg = strings.Replace(cfg, "[agents.codex]\nenabled = true\nlocal_config_dir = true", "[agents.codex]\nenabled = true\nlocal_config_dir = false", 1)
+			}
+			mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored", cfg)
+			// Remove main/.codex if main sync created it so we also prove foreign override doesn't re-seed it.
+			_ = os.RemoveAll(filepath.Join(mainDir, ".codex"))
+
+			var selectedHome string
+			if tc.localConfigDir {
+				selectedHome = filepath.Join(t.TempDir(), "foreign-codex-home")
+				if err := os.MkdirAll(selectedHome, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("CODEX_HOME", selectedHome)
+			} else {
+				fakeHome := t.TempDir()
+				selectedHome = filepath.Join(fakeHome, ".codex")
+				if err := os.MkdirAll(selectedHome, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("HOME", fakeHome)
+				t.Setenv("CODEX_HOME", "")
+			}
+
+			// A. Untrusted external home -> emits actionable prerequisite naming config path + stanza.
+			res, err := RunForWorkspaceContext(context.Background(), mainDir, extWT)
+			if err != nil {
+				t.Fatalf("sync with untrusted external home: %v", err)
+			}
+			if _, statErr := os.Stat(filepath.Join(mainDir, ".codex")); !os.IsNotExist(statErr) {
+				t.Fatalf("external CODEX_HOME sync should not seed unused %s/.codex", mainDir)
+			}
+			if !hasWarning(res.AllWarnings, warnings.CodeLinkedWorktreeCodexTrustRequired) {
+				t.Fatalf("expected %s warning for untrusted external home %s, got %+v", warnings.CodeLinkedWorktreeCodexTrustRequired, selectedHome, res.AllWarnings)
+			}
+			var trustWarning warnings.Warning
+			for _, w := range res.AllWarnings {
+				if w.Code == warnings.CodeLinkedWorktreeCodexTrustRequired {
+					trustWarning = w
+				}
+			}
+			selectedCfgPath := filepath.Join(selectedHome, "config.toml")
+			if !strings.Contains(trustWarning.Message, selectedCfgPath) || !strings.Contains(trustWarning.Fix, extWT) {
+				t.Fatalf("trust warning missing selected config path or worktree stanza: %+v", trustWarning)
+			}
+
+			// Native Codex confirms untrusted external home omits worktree MCP.
+			codexBin, codexErr := exec.LookPath("codex")
+			if codexErr == nil {
+				cmd := exec.Command(codexBin, "mcp", "list") // #nosec G204 -- read-only native Codex verification.
+				cmd.Dir = extWT
+				cmd.Env = append(gitenv.WithoutDiscovery(), "CODEX_HOME="+selectedHome)
+				out, runErr := cmd.CombinedOutput()
+				if runErr != nil {
+					t.Fatalf("native codex mcp list (untrusted) failed: %v\n%s", runErr, out)
+				}
+				if strings.Contains(string(out), "wt-probe") {
+					t.Fatalf("expected untrusted external home to omit wt-probe, got:\n%s", out)
+				}
+			}
+
+			// B. Explicitly untrusted worktree even when main is trusted STILL warns.
+			untrustedCfg := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n[projects.%q]\ntrust_level = \"untrusted\"\n", mainDir, extWT)
+			writeSyncTestFile(t, selectedCfgPath, untrustedCfg)
+			if prereq := CheckLinkedWorktreeCodexTrust(mainDir, extWT, os.Environ(), config.CodexConfig{LocalConfigDir: &tc.localConfigDir}); prereq == nil || !prereq.Untrusted {
+				t.Fatalf("expected Untrusted prerequisite when worktree is explicitly untrusted, got %+v", prereq)
+			}
+
+			// C. Trusting the worktree in selectedHome/config.toml clears the warning AND native Codex loads wt-probe!
+			trustedCfg := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", extWT)
+			writeSyncTestFile(t, selectedCfgPath, trustedCfg)
+			resTrusted, err := RunForWorkspaceContext(context.Background(), mainDir, extWT)
+			if err != nil {
+				t.Fatalf("sync with trusted external home: %v", err)
+			}
+			if hasWarning(resTrusted.AllWarnings, warnings.CodeLinkedWorktreeCodexTrustRequired) {
+				t.Fatalf("unexpected trust warning after trusting %s in %s: %+v", extWT, selectedCfgPath, resTrusted.AllWarnings)
+			}
+			if codexErr == nil {
+				cmd := exec.Command(codexBin, "mcp", "list") // #nosec G204 -- read-only native Codex verification.
+				cmd.Dir = extWT
+				cmd.Env = append(gitenv.WithoutDiscovery(), "CODEX_HOME="+selectedHome)
+				out, runErr := cmd.CombinedOutput()
+				if runErr != nil {
+					t.Fatalf("native codex mcp list (trusted) failed: %v\n%s", runErr, out)
+				}
+				if !strings.Contains(string(out), "wt-probe") || !strings.Contains(string(out), filepath.Join(extWT, "marker.txt")) {
+					t.Fatalf("native codex did not load wt-probe from trusted external home:\n%s", out)
+				}
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
@@ -328,10 +329,12 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 		Servers: make(map[string]antigravityMCPServer),
 	}
 	// Antigravity shares .agy/.../mcp_config.json across main and linked
-	// worktrees. Resolve against ConfigPlaceholderEnv so the shared file is
-	// deterministic across checkouts, and wrap stdio servers referencing
-	// ${AL_REPO_ROOT} via `al __mcp-exec` so each session resolves its active
-	// workspace root at runtime without putting secrets on argv.
+	// worktrees. Resolve against ConfigPlaceholderEnv and keep shared-home
+	// launchers independent of worktree-rooted dev executables (dev selection
+	// uses project.Root only). Wrap stdio servers referencing ${AL_REPO_ROOT}
+	// via `al __mcp-exec` ONLY when running in a linked worktree or when main
+	// currently has live linked worktrees, preserving direct projections for
+	// ordinary standalone repositories.
 	//
 	// Antigravity documents no per-server tool-timeout key, so the built-in
 	// server is projected with its documented fields only; its server-side
@@ -341,29 +344,32 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 		project.Config,
 		configEnv,
 		antigravityClientID,
-		project.EffectiveWorkspaceRoot(),
+		project.Root,
 		projection.ClientPlaceholderResolver("${%s}"),
 		options,
 	)
 	if err != nil {
 		return nil, err
 	}
+	wrapRepoRootStdio := project.Root != "" && (project.IsLinkedWorktree() || projectroot.HasLiveLinkedWorktrees(project.Root))
 	repoRootStdio := make(map[string]bool)
-	for _, server := range project.Config.MCP.Servers {
-		if config.IsAgentEnabled(server.Enabled) &&
-			server.AppliesToClient(antigravityClientID) &&
-			server.Transport == config.TransportStdio &&
-			projection.ServerReferencesRepoRoot(server) {
-			repoRootStdio[server.ID] = true
+	if wrapRepoRootStdio {
+		for _, server := range project.Config.MCP.Servers {
+			if config.IsAgentEnabled(server.Enabled) &&
+				server.AppliesToClient(antigravityClientID) &&
+				server.Transport == config.TransportStdio &&
+				projection.ServerReferencesRepoRoot(server) {
+				repoRootStdio[server.ID] = true
+			}
 		}
 	}
 	for _, server := range resolved {
-		if repoRootStdio[server.ID] && project.Root != "" {
+		if repoRootStdio[server.ID] {
 			wrapped, wrapErr := projection.RootedMCPExecServer(
 				antigravityClientID,
 				server.ID,
 				project.Root,
-				project.EffectiveWorkspaceRoot(),
+				project.Root,
 				options,
 			)
 			if wrapErr != nil {
