@@ -13,14 +13,16 @@ import (
 )
 
 const (
-	gitFilePrefix        = "gitdir:"
-	maxGitMetadataBytes  = 64 * 1024
-	maxGitConfigBytes    = 1024 * 1024
-	worktreesDirName     = "worktrees"
-	worktreeCommonFile   = "commondir"
-	worktreeBackPtrFile  = "gitdir"
-	gitConfigFileName    = "config"
-	agentLayerConfigFile = "config.toml"
+	gitFilePrefix         = "gitdir:"
+	maxGitMetadataBytes   = 64 * 1024
+	maxGitConfigBytes     = 1024 * 1024
+	worktreesDirName      = "worktrees"
+	worktreeCommonFile    = "commondir"
+	worktreeBackPtrFile   = "gitdir"
+	gitHeadFileName       = "HEAD"
+	gitConfigFileName     = "config"
+	gitWorktreeConfigName = "config.worktree"
+	agentLayerConfigFile  = "config.toml"
 )
 
 // WorktreeIdentity fingerprints one specific linked Git worktree instance so
@@ -71,7 +73,7 @@ const (
 	gitBoundaryNone gitBoundaryKind = iota
 	gitBoundaryOrdinaryDir
 	gitBoundaryLinkedWorktree
-	gitBoundaryStandaloneGitFile
+	gitBoundaryBareWorktree
 )
 
 type gitBoundaryMatch struct {
@@ -90,12 +92,14 @@ func FindProjectRoots(start string) (ProjectRoots, bool, error) {
 	}
 	starts := distinctStartPaths(logical, physical)
 
-	// Step 1: Check linked-worktree and recognized standalone gitfile
-	// boundaries (bare-repo worktrees and initialized submodules) across all
-	// start candidates before ordinary lookup, so a logical symlink into a
-	// linked worktree or standalone checkout is not shadowed by an outer
-	// checkout.
-	var standaloneBoundary *gitBoundaryMatch
+	// Step 1: Check linked-worktree and bare-repo worktree boundaries across
+	// all start candidates before ordinary lookup, so a logical symlink into a
+	// linked worktree or bare-repo worktree is not shadowed by an outer
+	// checkout. Initialized submodules and separate-git-dir checkouts are
+	// classified as ordinary non-linked checkouts and keep Step 2's unbounded
+	// walk so submodules without their own .agent-layer/ inherit their
+	// enclosing repository.
+	var bareBoundary *gitBoundaryMatch
 	for _, candidate := range starts {
 		boundary, err := detectGitBoundaryFromCandidate(candidate, physical)
 		if err != nil {
@@ -104,15 +108,15 @@ func FindProjectRoots(start string) (ProjectRoots, bool, error) {
 		switch boundary.kind {
 		case gitBoundaryLinkedWorktree:
 			return resolveLinkedProjectRoots(boundary.linked)
-		case gitBoundaryStandaloneGitFile:
-			if standaloneBoundary == nil {
+		case gitBoundaryBareWorktree:
+			if bareBoundary == nil {
 				b := boundary
-				standaloneBoundary = &b
+				bareBoundary = &b
 			}
 		}
 	}
-	if standaloneBoundary != nil {
-		return findBoundedStandaloneProjectRoots(standaloneBoundary.boundaryRoot, physical)
+	if bareBoundary != nil {
+		return findBoundedStandaloneProjectRoots(bareBoundary.boundaryRoot, physical)
 	}
 
 	// Step 2: Ordinary / standalone lookup preserving existing unbounded walk
@@ -156,6 +160,9 @@ func HasLiveLinkedWorktrees(dir string) bool {
 			continue
 		}
 		adminDir := filepath.Join(worktreesDir, entry.Name())
+		if err := validateGitHeadFile(filepath.Join(adminDir, gitHeadFileName)); err != nil {
+			continue
+		}
 		rawBackPtr, err := readSingleLineMetadataFile(filepath.Join(adminDir, worktreeBackPtrFile))
 		if err != nil {
 			continue
@@ -350,17 +357,16 @@ func DetectLinkedWorktree(start string) (ProjectRoots, bool, error) {
 	return ProjectRoots{}, false, nil
 }
 
-// detectStandaloneGitFileBoundary returns the canonical checkout root when
-// start lies inside a recognized bare-repo worktree or initialized submodule
-// (or separate-git-dir checkout), without failing on uninitialized or synthetic
-// gitfiles so FindRepoRoot retains existing fallback behavior.
-func detectStandaloneGitFileBoundary(starts []string, physicalStart string) (string, bool) {
+// detectBareWorktreeBoundary returns the canonical checkout root when start
+// lies inside a recognized bare-repo worktree, without failing on broken
+// metadata so FindRepoRoot retains existing fallback behavior elsewhere.
+func detectBareWorktreeBoundary(starts []string, physicalStart string) (string, bool) {
 	for _, candidate := range starts {
 		boundary, err := detectGitBoundaryFromCandidate(candidate, physicalStart)
 		if err != nil {
 			continue
 		}
-		if boundary.kind == gitBoundaryStandaloneGitFile {
+		if boundary.kind == gitBoundaryBareWorktree {
 			return boundary.boundaryRoot, true
 		}
 	}
@@ -511,7 +517,7 @@ func detectGitBoundaryFromCandidate(candidate string, physicalStart string) (git
 		case gitBoundaryLinkedWorktree:
 			boundary.linked.startInWT = computeStartInWorktree(boundary.linked.worktreeRoot, candidate, physicalStart)
 			return boundary, nil
-		case gitBoundaryStandaloneGitFile:
+		case gitBoundaryBareWorktree, gitBoundaryOrdinaryDir:
 			return boundary, nil
 		default:
 			// Broken or non-worktree gitfile whose target does not exist (such
@@ -538,9 +544,12 @@ func inspectGitFile(dir string, gitFilePath string) (gitBoundaryMatch, error) {
 	gitDirPath = filepath.Clean(gitDirPath)
 
 	// Submodule gitfiles point under .../modules/<name> (even inside a linked
-	// worktree: .../.git/worktrees/<wt>/modules/<name>), never directly under
-	// .../worktrees/<name>.
-	lexicallyClaimsWorktree := filepath.Base(filepath.Dir(gitDirPath)) == worktreesDirName
+	// worktree: .../.git/worktrees/<wt>/modules/<name>), and ordinary
+	// --separate-git-dir checkouts may happen to live under a directory named
+	// "worktrees". Only treat a missing/dangling target as claiming a linked
+	// worktree when its grandparent is a verified Git common directory or a
+	// missing standard .git / *.git common directory.
+	lexicallyClaimsWorktree := parentClaimsLinkedWorktree(gitDirPath)
 
 	linfo, lerr := os.Lstat(gitDirPath)
 	if lerr != nil {
@@ -588,18 +597,19 @@ func inspectGitFile(dir string, gitFilePath string) (gitBoundaryMatch, error) {
 		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: inspect %s: %w", gitFilePath, backPtrMetaPath, backPtrLErr)
 	}
 
-	claimsLinkedWorktree := commonLErr == nil || backPtrLErr == nil || filepath.Base(filepath.Dir(realGitDir)) == worktreesDirName
+	claimsLinkedWorktree := commonLErr == nil || backPtrLErr == nil || parentClaimsLinkedWorktree(realGitDir)
 	if !claimsLinkedWorktree {
-		// Recognized standalone checkout with a live gitfile (initialized
-		// submodule or --separate-git-dir main checkout). Keep it bounded as a
-		// standalone checkout so lookups and `al init` do not escape into an
-		// enclosing repository.
+		// Recognized non-linked checkout with a live gitfile (initialized
+		// submodule or --separate-git-dir checkout). Stop Step 1 here so it is
+		// not mistaken for a linked worktree, while letting Step 2 preserve
+		// ordinary unbounded .agent-layer/ inheritance when the checkout has no
+		// .agent-layer/ of its own.
 		realDir, rerr := filepath.EvalSymlinks(dir)
 		if rerr != nil {
 			return gitBoundaryMatch{}, fmt.Errorf(messages.RootResolvePathFmt, dir, rerr)
 		}
 		return gitBoundaryMatch{
-			kind:         gitBoundaryStandaloneGitFile,
+			kind:         gitBoundaryOrdinaryDir,
 			boundaryRoot: filepath.Clean(realDir),
 		}, nil
 	}
@@ -610,6 +620,9 @@ func inspectGitFile(dir string, gitFilePath string) (gitBoundaryMatch, error) {
 	}
 	if backPtrLErr != nil {
 		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: missing %s", gitFilePath, backPtrMetaPath)
+	}
+	if err := validateGitHeadFile(filepath.Join(realGitDir, gitHeadFileName)); err != nil {
+		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: %w", gitFilePath, err)
 	}
 
 	rawCommonDir, err := readSingleLineMetadataFile(commonMetaPath)
@@ -661,9 +674,9 @@ func inspectGitFile(dir string, gitFilePath string) (gitBoundaryMatch, error) {
 		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: back-pointer %s does not match checkout .git file", gitFilePath, backPtrPath)
 	}
 
-	// Parse <realCommonDir>/config for [core] bare and worktree.
-	configPath := filepath.Join(realCommonDir, gitConfigFileName)
-	coreCfg, err := readGitCoreConfig(configPath)
+	// Parse <realCommonDir>/config (and <realCommonDir>/config.worktree when
+	// extensions.worktreeConfig is enabled) for [core] bare and worktree.
+	coreCfg, err := readGitCoreConfig(realCommonDir)
 	if err != nil {
 		return gitBoundaryMatch{}, fmt.Errorf("invalid linked Git worktree metadata at %s: %w", gitFilePath, err)
 	}
@@ -678,7 +691,7 @@ func inspectGitFile(dir string, gitFilePath string) (gitBoundaryMatch, error) {
 		// Bare-repo worktree: recognized standalone checkout boundary so it
 		// stays standalone even when nested under another initialized checkout.
 		return gitBoundaryMatch{
-			kind:         gitBoundaryStandaloneGitFile,
+			kind:         gitBoundaryBareWorktree,
 			boundaryRoot: realDir,
 		}, nil
 	}
@@ -895,11 +908,86 @@ func parseSingleMetadataLine(path string, data []byte) (string, error) {
 }
 
 type gitCoreConfig struct {
-	bare     bool
-	worktree string
+	bare           bool
+	worktree       string
+	worktreeConfig bool
 }
 
-func readGitCoreConfig(configPath string) (gitCoreConfig, error) {
+func parentClaimsLinkedWorktree(gitDirPath string) bool {
+	parent := filepath.Dir(gitDirPath)
+	if filepath.Base(parent) != worktreesDirName {
+		return false
+	}
+	grandparent := filepath.Dir(parent)
+	if grandparent == parent {
+		return false
+	}
+	if looksLikeGitCommonDir(grandparent) {
+		return true
+	}
+	// When the common directory itself no longer exists (e.g., a dangling
+	// gitfile pointing at /nonexistent/repo/.git/worktrees/wt1), treat
+	// standard .git / *.git common-dir naming as claiming a linked worktree.
+	if _, err := os.Stat(grandparent); errors.Is(err, os.ErrNotExist) {
+		base := filepath.Base(grandparent)
+		return base == gitDir || strings.HasSuffix(base, gitDir)
+	}
+	return false
+}
+
+func looksLikeGitCommonDir(dir string) bool {
+	hits := 0
+	if _, err := os.Lstat(filepath.Join(dir, gitHeadFileName)); err == nil {
+		hits++
+	}
+	if _, err := os.Lstat(filepath.Join(dir, gitConfigFileName)); err == nil {
+		hits++
+	}
+	if info, err := os.Stat(filepath.Join(dir, "objects")); err == nil && info.IsDir() {
+		hits++
+	}
+	return hits >= 2
+}
+
+func validateGitHeadFile(headPath string) error {
+	value, err := readSingleLineMetadataFile(headPath)
+	if err != nil {
+		return fmt.Errorf("invalid admin HEAD: %w", err)
+	}
+	if strings.HasPrefix(value, "ref:") {
+		ref := strings.TrimLeft(strings.TrimPrefix(value, "ref:"), " \t")
+		if !strings.HasPrefix(ref, "refs/") || len(ref) == len("refs/") {
+			return fmt.Errorf("malformed admin HEAD %s: symbolic ref must target a path under refs/", headPath)
+		}
+		for i := 0; i < len(ref); i++ {
+			if ref[i] <= 0x20 || ref[i] == 0x7f {
+				return fmt.Errorf("malformed admin HEAD %s: invalid character in symbolic ref", headPath)
+			}
+		}
+		return nil
+	}
+	if isGitObjectID(value) {
+		return nil
+	}
+	return fmt.Errorf("malformed admin HEAD %s: expected symbolic ref or 40/64-char hex object ID", headPath)
+}
+
+func isGitObjectID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		isHex := (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
+}
+
+func readGitCoreConfig(commonDir string) (gitCoreConfig, error) {
+	configPath := filepath.Join(commonDir, gitConfigFileName)
 	data, err := readBoundedRegularFile(configPath, maxGitConfigBytes)
 	if err != nil {
 		return gitCoreConfig{}, fmt.Errorf("read Git config %s: %w", configPath, err)
@@ -907,12 +995,35 @@ func readGitCoreConfig(configPath string) (gitCoreConfig, error) {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return gitCoreConfig{}, fmt.Errorf("malformed Git config %s: contains NUL byte", configPath)
 	}
-	return parseGitCoreConfig(configPath, string(data))
+	var out gitCoreConfig
+	if err := parseGitCoreConfigInto(configPath, string(data), true, &out); err != nil {
+		return gitCoreConfig{}, err
+	}
+	if !out.worktreeConfig {
+		return out, nil
+	}
+	wtConfigPath := filepath.Join(commonDir, gitWorktreeConfigName)
+	if _, err := os.Lstat(wtConfigPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return out, nil
+		}
+		return gitCoreConfig{}, fmt.Errorf("inspect Git worktree config %s: %w", wtConfigPath, err)
+	}
+	wtData, err := readBoundedRegularFile(wtConfigPath, maxGitConfigBytes)
+	if err != nil {
+		return gitCoreConfig{}, fmt.Errorf("read Git worktree config %s: %w", wtConfigPath, err)
+	}
+	if bytes.IndexByte(wtData, 0) >= 0 {
+		return gitCoreConfig{}, fmt.Errorf("malformed Git worktree config %s: contains NUL byte", wtConfigPath)
+	}
+	if err := parseGitCoreConfigInto(wtConfigPath, string(wtData), false, &out); err != nil {
+		return gitCoreConfig{}, err
+	}
+	return out, nil
 }
 
-func parseGitCoreConfig(configPath string, content string) (gitCoreConfig, error) {
-	var out gitCoreConfig
-	inCore := false
+func parseGitCoreConfigInto(configPath string, content string, readExtensions bool, out *gitCoreConfig) error {
+	section := ""
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
@@ -928,11 +1039,19 @@ func parseGitCoreConfig(configPath string, content string) (gitCoreConfig, error
 		if strings.HasPrefix(trimmed, "[") {
 			headerEnd := strings.IndexByte(trimmed, ']')
 			if headerEnd < 0 {
-				return gitCoreConfig{}, fmt.Errorf("malformed Git config %s: unterminated section header", configPath)
+				return fmt.Errorf("malformed Git config %s: unterminated section header", configPath)
 			}
 			header := strings.TrimSpace(trimmed[1:headerEnd])
-			// Ignore subsections such as [core "foo"]; only plain [core] applies.
-			inCore = strings.EqualFold(header, "core")
+			// Ignore subsections such as [core "foo"]; only plain [core] and
+			// [extensions] apply.
+			switch {
+			case strings.EqualFold(header, "core"):
+				section = "core"
+			case readExtensions && strings.EqualFold(header, "extensions"):
+				section = "extensions"
+			default:
+				section = ""
+			}
 			rest := strings.TrimSpace(trimmed[headerEnd+1:])
 			if rest == "" || strings.HasPrefix(rest, "#") || strings.HasPrefix(rest, ";") {
 				continue
@@ -940,12 +1059,30 @@ func parseGitCoreConfig(configPath string, content string) (gitCoreConfig, error
 			// Git allows a key=value on the same line immediately after [section].
 			trimmed = rest
 		}
-		if !inCore {
+		if section == "" {
 			continue
 		}
 		key, rawVal, hasEq := strings.Cut(trimmed, "=")
 		key = strings.TrimSpace(key)
 		if key == "" {
+			continue
+		}
+		if section == "extensions" {
+			if strings.EqualFold(key, "worktreeconfig") {
+				if !hasEq {
+					out.worktreeConfig = true
+					continue
+				}
+				val, err := parseGitConfigValue(rawVal)
+				if err != nil {
+					return fmt.Errorf("malformed Git config %s extensions.worktreeConfig: %w", configPath, err)
+				}
+				b, err := parseGitBool(val)
+				if err != nil {
+					return fmt.Errorf("malformed Git config %s extensions.worktreeConfig: %w", configPath, err)
+				}
+				out.worktreeConfig = b
+			}
 			continue
 		}
 		switch strings.ToLower(key) {
@@ -957,25 +1094,25 @@ func parseGitCoreConfig(configPath string, content string) (gitCoreConfig, error
 			}
 			val, err := parseGitConfigValue(rawVal)
 			if err != nil {
-				return gitCoreConfig{}, fmt.Errorf("malformed Git config %s core.bare: %w", configPath, err)
+				return fmt.Errorf("malformed Git config %s core.bare: %w", configPath, err)
 			}
 			b, err := parseGitBool(val)
 			if err != nil {
-				return gitCoreConfig{}, fmt.Errorf("malformed Git config %s core.bare: %w", configPath, err)
+				return fmt.Errorf("malformed Git config %s core.bare: %w", configPath, err)
 			}
 			out.bare = b
 		case "worktree":
 			if !hasEq {
-				return gitCoreConfig{}, fmt.Errorf("malformed Git config %s: core.worktree requires a value", configPath)
+				return fmt.Errorf("malformed Git config %s: core.worktree requires a value", configPath)
 			}
 			val, err := parseGitConfigValue(rawVal)
 			if err != nil {
-				return gitCoreConfig{}, fmt.Errorf("malformed Git config %s core.worktree: %w", configPath, err)
+				return fmt.Errorf("malformed Git config %s core.worktree: %w", configPath, err)
 			}
 			out.worktree = val
 		}
 	}
-	return out, nil
+	return nil
 }
 
 func hasOddTrailingBackslashesEvenCheck(line string) bool {

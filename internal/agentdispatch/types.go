@@ -126,16 +126,17 @@ type SessionMCPServer struct {
 // runOptions carries one prepared invocation's target and override inputs
 // between Start/Continue and the shared preparation helpers.
 type runOptions struct {
-	Root              string
-	WorkspaceRoot     string
-	WorkDir           string
-	Model             string
-	ReasoningEffort   string
-	Skill             string
-	Prompt            string
-	SessionMCPServers []SessionMCPServer
-	Env               []string
-	LookPath          func(string) (string, error)
+	Root                     string
+	WorkspaceRoot            string
+	WorkDir                  string
+	ExpectedWorktreeIdentity *projectroot.WorktreeIdentity
+	Model                    string
+	ReasoningEffort          string
+	Skill                    string
+	Prompt                   string
+	SessionMCPServers        []SessionMCPServer
+	Env                      []string
+	LookPath                 func(string) (string, error)
 	// VersionLookup reads the installed provider version. Production uses the
 	// provider's --version output; tests may inject exact fixture evidence.
 	VersionLookup func(path string, agent string) (string, error)
@@ -211,16 +212,17 @@ type ContinueOptions struct {
 	// record (by its returned invocation ID) instead of creating a new
 	// continuation. A set but empty selector names no reservation and launches
 	// nothing.
-	Reservation    *string
-	Prompt         string
-	PromptFile     string
-	Stdout         io.Writer
-	Stderr         io.Writer
-	Env            []string
-	LookPath       func(string) (string, error)
-	VersionLookup  func(path string, agent string) (string, error)
-	launchWorker   workerLauncher
-	beforeProvider func(context.Context, string) (func(), error)
+	Reservation              *string
+	Prompt                   string
+	PromptFile               string
+	Stdout                   io.Writer
+	Stderr                   io.Writer
+	Env                      []string
+	LookPath                 func(string) (string, error)
+	VersionLookup            func(path string, agent string) (string, error)
+	launchWorker             workerLauncher
+	beforeProvider           func(context.Context, string) (func(), error)
+	expectedWorktreeIdentity *projectroot.WorktreeIdentity
 }
 
 // Result is the provider-agnostic public response shared by every Agent

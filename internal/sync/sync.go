@@ -414,7 +414,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	if codexEnabled || vscodeEnabled {
 		steps = append(steps,
 			func() error {
-				return writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled)
+				return writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled, vscodeEnabled)
 			},
 		)
 	}
@@ -450,7 +450,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		}
 	}
 	if linked && (codexEnabled || vscodeEnabled) {
-		if prereq := CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot, os.Environ(), agents.Codex); prereq != nil {
+		for _, prereq := range CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), project.Env, agents) {
 			extraWarnings = append(extraWarnings, prereq.Warning())
 		}
 	}

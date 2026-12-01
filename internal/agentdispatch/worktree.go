@@ -107,7 +107,11 @@ func canonicalPathWithinDir(root, target string) bool {
 // live worktree instance must match it.
 func validateStartWorkspace(configRoot, workspaceRoot, workDir string, expectedIdentity *projectroot.WorktreeIdentity) (resolvedWorkspace, resolvedWorkDir string, identity *projectroot.WorktreeIdentity, err error) {
 	ws := effectiveWorkspaceRoot(configRoot, workspaceRoot)
-	if !isLinkedWorkspace(configRoot, ws) {
+	// When expectedIdentity is set (for example from a connected linked-worktree
+	// MCP server), NEVER short-circuit via SamePath/isLinkedWorkspace: if the
+	// removed worktree path was replaced by a symlink pointing to main, SamePath
+	// would report equal and let the start run in main instead of failing closed.
+	if expectedIdentity == nil && !isLinkedWorkspace(configRoot, ws) {
 		return configRoot, workDir, nil, nil
 	}
 	roots, err := verifyLiveLinkedWorktree(configRoot, ws)
@@ -136,7 +140,7 @@ func checkCodexLinkedWorktreeTrust(project *config.ProjectConfig, agent string, 
 	if env == nil {
 		env = os.Environ()
 	}
-	if prereq := sync.CheckLinkedWorktreeCodexTrust(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex); prereq != nil {
+	if prereq := sync.CheckLinkedWorktreeCodexTrust(project.Root, project.EffectiveWorkspaceRoot(), env, project.Env, project.Config.Agents.Codex); prereq != nil {
 		return exitError(ExitConfig, prereq.Error())
 	}
 	return nil
@@ -148,8 +152,8 @@ func checkCodexLinkedWorktreeTrust(project *config.ProjectConfig, agent string, 
 func validateContinuationOrigin(configRoot string, opts ContinueOptions, session Session) (workspaceRoot, workDir string, identity *projectroot.WorktreeIdentity, err error) {
 	if session.OriginWorkspaceRoot == "" {
 		ws := effectiveWorkspaceRoot(configRoot, opts.WorkspaceRoot)
-		if isLinkedWorkspace(configRoot, ws) {
-			return validateStartWorkspace(configRoot, ws, opts.WorkDir, nil)
+		if opts.expectedWorktreeIdentity != nil || isLinkedWorkspace(configRoot, ws) {
+			return validateStartWorkspace(configRoot, ws, opts.WorkDir, opts.expectedWorktreeIdentity)
 		}
 		return configRoot, opts.WorkDir, nil, nil
 	}

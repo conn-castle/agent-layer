@@ -503,54 +503,87 @@ printf '{"type":"turn.completed"}\n'
 		}
 	}
 
-	// 2. Neutral-cwd built-in `agent-layer` MCP launcher routing via AL_WORKSPACE_ROOT!
+	// 2. Shared-home MCP routing when spawned from BOTH a neutral cwd AND mainDir!
+	//    When a worktree session's child (either `al __mcp-exec` stdio wrapper OR
+	//    the built-in `agent-layer` dispatch server) starts from mainDir with
+	//    AL_WORKSPACE_ROOT=<wt>, the session workspace MUST win over spawn cwd.
+	wsMarker := agyDoc.MCPServers["marker-srv"]
+	if wsMarker.Command == "" {
+		t.Fatal("missing wrapped marker-srv MCP server in shared Antigravity mcp_config.json")
+	}
+	for _, tc := range []struct {
+		name, wt, wantMarker string
+	}{
+		{"wtA", wtA, "WT-A-MARKER|cli-top-secret|" + wtA},
+		{"wtB", wtB, "WT-B-MARKER|cli-top-secret|" + wtB},
+	} {
+		// Execute emitted Antigravity stdio wrapper (`al __mcp-exec`) from mainDir with AL_WORKSPACE_ROOT=tc.wt!
+		wrapperCmd := exec.Command(wsMarker.Command, wsMarker.Args...) // #nosec G204 -- projected wrapper under test.
+		wrapperCmd.Dir = mainDir
+		wrapperCmd.Env = cleanCLIEnv(append(agyEnv, "AL_WORKSPACE_ROOT="+tc.wt)...)
+		wrapperOut, wrapperErr := wrapperCmd.Output()
+		if wrapperErr != nil {
+			t.Fatalf("shared-home ws-marker wrapper from mainDir for %s failed: %v", tc.name, wrapperErr)
+		}
+		if got := strings.TrimSpace(string(wrapperOut)); got != tc.wantMarker {
+			t.Fatalf("shared-home ws-marker wrapper spawned from mainDir with AL_WORKSPACE_ROOT=%s returned %q, want %q", tc.wt, got, tc.wantMarker)
+		}
+	}
+
 	builtIn := agyDoc.MCPServers["agent-layer"]
 	if builtIn.Command == "" {
 		t.Fatal("missing built-in agent-layer MCP server in shared Antigravity mcp_config.json")
 	}
-	for _, tc := range []struct {
-		name, wt string
+	for _, spawnCWD := range []struct {
+		label, dir string
 	}{
-		{"wtA", wtA},
-		{"wtB", wtB},
+		{"neutral_cwd", neutralDir},
+		{"main_cwd", mainDir},
 	} {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		cmd := exec.Command(builtIn.Command, builtIn.Args...) // #nosec G204 -- projected launcher under test.
-		cmd.Dir = neutralDir                                  // Spawned from NEUTRAL cwd outside main and all worktrees!
-		cmd.Env = cleanCLIEnv(append(agyEnv, "AL_WORKSPACE_ROOT="+tc.wt)...)
-		session, err := mcp.NewClient(&mcp.Implementation{Name: "neutral-cwd-test", Version: "1.0"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
-		if err != nil {
+		for _, tc := range []struct {
+			name, wt string
+		}{
+			{"wtA", wtA},
+			{"wtB", wtB},
+		} {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			cmd := exec.Command(builtIn.Command, builtIn.Args...) // #nosec G204 -- projected launcher under test.
+			cmd.Dir = spawnCWD.dir
+			cmd.Env = cleanCLIEnv(append(agyEnv, "AL_WORKSPACE_ROOT="+tc.wt)...)
+			session, err := mcp.NewClient(&mcp.Implementation{Name: "shared-home-test", Version: "1.0"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+			if err != nil {
+				cancel()
+				t.Fatalf("connect built-in launcher from %s for %s: %v", spawnCWD.label, tc.name, err)
+			}
+			callRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "dispatch_start",
+				Arguments: map[string]any{"agent": "codex", "prompt": "verify shared-home routing"},
+			})
+			_ = session.Close()
 			cancel()
-			t.Fatalf("connect built-in launcher from neutral cwd for %s: %v", tc.name, err)
-		}
-		callRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-			Name:      "dispatch_start",
-			Arguments: map[string]any{"agent": "codex", "prompt": "verify neutral cwd routing"},
-		})
-		_ = session.Close()
-		cancel()
-		if err != nil || callRes == nil || callRes.IsError {
-			t.Fatalf("neutral-cwd dispatch_start for %s failed: err=%v res=%+v", tc.name, err, callRes)
-		}
-		var handle string
-		for _, c := range callRes.Content {
-			if tcContent, ok := c.(*mcp.TextContent); ok {
-				var r agentdispatch.Result
-				if json.Unmarshal([]byte(tcContent.Text), &r) == nil && r.Handle != "" {
-					handle = r.Handle
+			if err != nil || callRes == nil || callRes.IsError {
+				t.Fatalf("%s dispatch_start for %s failed: err=%v res=%+v", spawnCWD.label, tc.name, err, callRes)
+			}
+			var handle string
+			for _, c := range callRes.Content {
+				if tcContent, ok := c.(*mcp.TextContent); ok {
+					var r agentdispatch.Result
+					if json.Unmarshal([]byte(tcContent.Text), &r) == nil && r.Handle != "" {
+						handle = r.Handle
+					}
 				}
 			}
-		}
-		if handle == "" {
-			t.Fatalf("no handle returned from dispatch_start: %+v", callRes.Content)
-		}
-		_, waitErr, wCode := runALSubprocess(t, alBin, mainDir, agyEnv, "dispatch", "wait", handle)
-		if wCode != 0 {
-			t.Fatalf("wait %s failed (%d): %s", handle, wCode, waitErr)
-		}
-		ansOut, _, oCode := runALSubprocess(t, alBin, mainDir, agyEnv, "dispatch", "output", handle, "--artifact", "final_answer")
-		if oCode != 0 || !strings.Contains(ansOut, "RAN_IN="+tc.wt) {
-			t.Fatalf("neutral-cwd dispatch_start for %s ran in wrong dir: code=%d out=%q (want RAN_IN=%s)", tc.name, oCode, ansOut, tc.wt)
+			if handle == "" {
+				t.Fatalf("no handle returned from dispatch_start (%s): %+v", spawnCWD.label, callRes.Content)
+			}
+			_, waitErr, wCode := runALSubprocess(t, alBin, mainDir, agyEnv, "dispatch", "wait", handle)
+			if wCode != 0 {
+				t.Fatalf("wait %s failed (%d): %s", handle, wCode, waitErr)
+			}
+			ansOut, _, oCode := runALSubprocess(t, alBin, mainDir, agyEnv, "dispatch", "output", handle, "--artifact", "final_answer")
+			if oCode != 0 || !strings.Contains(ansOut, "RAN_IN="+tc.wt) {
+				t.Fatalf("%s dispatch_start for %s ran in wrong dir: code=%d out=%q (want RAN_IN=%s)", spawnCWD.label, tc.name, oCode, ansOut, tc.wt)
+			}
 		}
 	}
 
@@ -912,5 +945,65 @@ func TestLinkedWorktreeCLI_ExternalGitignoredDispatchReadOnlyProbeAndQuietConfig
 	wantTmp := filepath.Join(mainDir, ".agent-layer", "working")
 	if gotProbeTmp != wantTmp {
 		t.Fatalf("probeCommandRunner tmpRoot = %q, want %q", gotProbeTmp, wantTmp)
+	}
+}
+
+func TestWorktreeCLI_CodexQuietTrustWarningAndMissingAdminHeadZeroWrites(t *testing.T) {
+	alBin := buildTestALBinary(t)
+	mainDir, wtA, wtB, fakeHome := setupLinkedWorktreeCLIRepo(t, "")
+
+	// Switch Codex to user-level home (local_config_dir = false) with an untrusted
+	// fakeHome/.codex so `al codex` emits the linked-worktree trust prerequisite.
+	cfgPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
+	cfgBytes := readTestFile(t, cfgPath)
+	updatedCfg := strings.Replace(string(cfgBytes), "[agents.codex]\nenabled = true\nlocal_config_dir = true", "[agents.codex]\nenabled = true\nlocal_config_dir = false", 1)
+	if updatedCfg == string(cfgBytes) {
+		t.Fatalf("failed to toggle agents.codex.local_config_dir in test fixture")
+	}
+	if err := os.WriteFile(cfgPath, []byte(updatedCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stubBin := t.TempDir()
+	writeExecTestFile(t, filepath.Join(stubBin, "codex"), "#!/bin/sh\nexit 0\n")
+	baseEnv := []string{
+		"HOME=" + fakeHome,
+		"XDG_CONFIG_HOME=" + filepath.Join(filepath.Dir(fakeHome), "xdg"),
+		"PATH=" + stubBin + string(os.PathListSeparator) + filepath.Dir(alBin) + string(os.PathListSeparator) + os.Getenv("PATH"),
+	}
+
+	// 1. Non-quiet `al codex` emits the trust warning EXACTLY ONCE (not duplicated by launch.go).
+	_, stderrNormal, codeNormal := runALSubprocess(t, alBin, wtA, baseEnv, "codex")
+	if codeNormal != 0 {
+		t.Fatalf("al codex failed (%d): %s", codeNormal, stderrNormal)
+	}
+	trustMarker := "does not trust linked worktree"
+	if gotCount := strings.Count(stderrNormal, trustMarker); gotCount != 1 {
+		t.Fatalf("expected Codex trust warning exactly once in non-quiet `al codex`, got %d:\n%s", gotCount, stderrNormal)
+	}
+
+	// 2. Quiet `al -q codex` suppresses the Codex trust warning completely.
+	_, stderrQuiet, codeQuiet := runALSubprocess(t, alBin, wtA, baseEnv, "-q", "codex")
+	if codeQuiet != 0 {
+		t.Fatalf("al -q codex failed (%d): %s", codeQuiet, stderrQuiet)
+	}
+	if strings.Contains(stderrQuiet, trustMarker) {
+		t.Fatalf("expected `al -q codex` to suppress Codex trust warning, got:\n%s", stderrQuiet)
+	}
+
+	// 3. Removing admin HEAD in a real linked worktree makes `al sync -q` fail closed
+	//    with ZERO generated workspace files written!
+	adminHead := filepath.Join(mainDir, ".git", "worktrees", "wt-b", "HEAD")
+	if err := os.Remove(adminHead); err != nil {
+		t.Fatalf("remove admin HEAD %s: %v", adminHead, err)
+	}
+	_, stderrBroken, codeBroken := runALSubprocess(t, alBin, wtB, baseEnv, "sync", "-q")
+	if codeBroken == 0 {
+		t.Fatalf("expected `al sync -q` with missing admin HEAD to fail closed (stderr=%s)", stderrBroken)
+	}
+	for _, rel := range []string{"AGENTS.md", ".mcp.json", filepath.Join(".codex", "config.toml")} {
+		if _, statErr := os.Stat(filepath.Join(wtB, rel)); !os.IsNotExist(statErr) {
+			t.Fatalf("`al sync -q` wrote %s into worktree with missing admin HEAD", rel)
+		}
 	}
 }

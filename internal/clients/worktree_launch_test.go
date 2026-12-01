@@ -351,3 +351,98 @@ PY
 		t.Fatalf("runInfo.Dir = %q, want under main %q", capturedRunDir, mainDir)
 	}
 }
+
+func TestVSCodeLaunchInLinkedWorktree_ForeignCodexHomeSeedsMainCodex(t *testing.T) {
+	cfgTOML := `[approvals]
+mode = "all"
+
+[[instructions.local]]
+order = 0
+selectors = ["00_rules.md"]
+
+[agents.claude]
+enabled = false
+[agents.claude_vscode]
+enabled = false
+[agents.codex]
+enabled = false
+local_config_dir = true
+[agents.vscode]
+enabled = true
+[agents.antigravity]
+enabled = false
+[agents.copilot_cli]
+enabled = false
+[agents.grok]
+enabled = false
+[agents.muse]
+enabled = false
+
+[[mcp.servers]]
+id = "ws-tool"
+enabled = true
+transport = "stdio"
+command = "${AL_REPO_ROOT}/tool"
+`
+	mainDir, wtDir := setupLinkedWorktreeClientRepo(t, cfgTOML)
+	// Ensure <main>/.codex does NOT exist yet before first `al vscode` launch.
+	_ = os.RemoveAll(filepath.Join(mainDir, ".codex"))
+
+	foreignCodexHome := filepath.Join(t.TempDir(), "foreign-codex-home")
+	if err := os.MkdirAll(foreignCodexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", foreignCodexHome)
+
+	stubBin := t.TempDir()
+	captureFile := filepath.Join(t.TempDir(), "code-capture.json")
+	stubScript := `#!/bin/sh
+python3 - "$AL_TEST_CAPTURE" <<'PY'
+import json, os, sys
+with open(sys.argv[1], "w") as f:
+    json.dump({"codex_home": os.environ.get("CODEX_HOME", "")}, f)
+PY
+`
+	if err := os.WriteFile(filepath.Join(stubBin, "code"), []byte(stubScript), 0o755); err != nil { // #nosec G306 -- test stub executable.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("AL_TEST_CAPTURE", captureFile)
+
+	roots := projectroot.ProjectRoots{
+		ConfigRoot:     mainDir,
+		WorkspaceRoot:  wtDir,
+		LinkedWorktree: true,
+	}
+	var stderr bytes.Buffer
+	if err := clients.RunForWorkspaceWithStderr(context.Background(), roots, "vscode", func(cfg *config.Config) *bool { return cfg.Agents.VSCode.Enabled }, vscode.Launch, false, nil, "1.6.0", &stderr); err != nil {
+		t.Fatalf("first vscode launch in linked worktree with inherited foreign CODEX_HOME failed: %v", err)
+	}
+	// Because codex CLI is disabled and vscode uses <main>/.codex (which sync just seeded),
+	// there must be no spurious trust warning for the unused foreign home.
+	if strings.Contains(stderr.String(), foreignCodexHome) {
+		t.Fatalf("unexpected trust warning for unused foreign CODEX_HOME on vscode-only launch:\n%s", stderr.String())
+	}
+
+	raw, err := os.ReadFile(captureFile) // #nosec G304 -- test-owned capture file.
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cap struct {
+		CodexHome string `json:"codex_home"`
+	}
+	if err := json.Unmarshal(raw, &cap); err != nil {
+		t.Fatal(err)
+	}
+	wantMainCodex := filepath.Join(mainDir, ".codex")
+	if cap.CodexHome != wantMainCodex {
+		t.Fatalf("vscode CODEX_HOME = %q, want %q", cap.CodexHome, wantMainCodex)
+	}
+	mainCodexCfg, err := os.ReadFile(filepath.Join(wantMainCodex, "config.toml")) // #nosec G304 -- test-owned path.
+	if err != nil {
+		t.Fatalf("expected sync to seed %s/config.toml for vscode launch: %v", wantMainCodex, err)
+	}
+	if !strings.Contains(string(mainCodexCfg), wtDir) || !strings.Contains(string(mainCodexCfg), `trust_level = "trusted"`) {
+		t.Fatalf("seeded %s/config.toml missing trusted entry for %s:\n%s", wantMainCodex, wtDir, string(mainCodexCfg))
+	}
+}

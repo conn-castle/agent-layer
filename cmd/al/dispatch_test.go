@@ -39,60 +39,74 @@ func TestRootedMCPWorkspace(t *testing.T) {
 	if err := os.Mkdir(subdir, 0o750); err != nil {
 		t.Fatal(err)
 	}
+	wtASub := filepath.Join(wtA, "sub")
+	if err := os.Mkdir(wtASub, 0o750); err != nil {
+		t.Fatal(err)
+	}
 	wtBSub := filepath.Join(wtB, "sub")
 	if err := os.Mkdir(wtBSub, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if _, got, err := rootedMCPWorkspace(root, root, root, false, "", subdir); err != nil || got != subdir {
+	if _, got, err := rootedMCPWorkspace(root, root, root, false, false, "", subdir); err != nil || got != subdir {
 		t.Fatalf("same-project working dir = (%q, %v), want %q", got, err, subdir)
 	}
 	outside := t.TempDir()
-	if _, got, err := rootedMCPWorkspace(root, root, root, false, "", outside); err != nil || got != root {
+	if _, got, err := rootedMCPWorkspace(root, root, root, false, false, "", outside); err != nil || got != root {
 		t.Fatalf("unrelated working dir = (%q, %v), want fallback %q", got, err, root)
 	}
-	if _, got, err := rootedMCPWorkspace(root, root, root, false, "", "relative"); err != nil || got != root {
+	if _, got, err := rootedMCPWorkspace(root, root, root, false, false, "", "relative"); err != nil || got != root {
 		t.Fatalf("relative working dir = (%q, %v), want fallback %q", got, err, root)
 	}
 	spaced := filepath.Join(dir, "nested ")
 	if err := os.Mkdir(spaced, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if _, got, err := rootedMCPWorkspace(root, root, root, false, "", spaced); err != nil || got != spaced {
+	if _, got, err := rootedMCPWorkspace(root, root, root, false, false, "", spaced); err != nil || got != spaced {
 		t.Fatalf("whitespace-suffixed working dir = (%q, %v), want %q", got, err, spaced)
 	}
 
-	// Shared-home launcher ($1 = main) from neutral cwd uses AL_WORKSPACE_ROOT.
+	// Shared-home launcher ($1 = main, sharedHome = true) prefers validated
+	// AL_WORKSPACE_ROOT over spawn cwd (even when spawned from main or another
+	// worktree!), refining workDir only when cwd belongs to that same workspace.
 	neutral := t.TempDir()
-	ws, wd, err := rootedMCPWorkspace(root, root, root, false, wtARoot, neutral)
+	ws, wd, err := rootedMCPWorkspace(root, root, root, false, true, wtARoot, neutral)
 	if err != nil || ws != wtARoot || wd != wtARoot {
 		t.Fatalf("shared-home neutral cwd with AL_WORKSPACE_ROOT=wtA = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, wtARoot, wtARoot)
 	}
-	// Shared-home launcher spawned from main's own provider home (.agy) treats it as neutral.
+	ws, wd, err = rootedMCPWorkspace(root, root, root, false, true, wtARoot, dir)
+	if err != nil || ws != wtARoot || wd != wtARoot {
+		t.Fatalf("shared-home spawned from main with AL_WORKSPACE_ROOT=wtA = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, wtARoot, wtARoot)
+	}
+	ws, wd, err = rootedMCPWorkspace(root, root, root, false, true, wtARoot, wtASub)
+	if err != nil || ws != wtARoot || wd != wtASub {
+		t.Fatalf("shared-home spawned from wtA/sub with AL_WORKSPACE_ROOT=wtA = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, wtARoot, wtASub)
+	}
 	agyHome := filepath.Join(dir, ".agy")
 	if err := os.MkdirAll(agyHome, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	ws, wd, err = rootedMCPWorkspace(root, root, root, false, wtARoot, agyHome)
+	ws, wd, err = rootedMCPWorkspace(root, root, root, false, true, wtARoot, agyHome)
 	if err != nil || ws != wtARoot || wd != wtARoot {
 		t.Fatalf("shared-home provider-home cwd with AL_WORKSPACE_ROOT=wtA = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, wtARoot, wtARoot)
 	}
-	// Shared-home launcher spawned from wtB overrides stale inherited AL_WORKSPACE_ROOT=wtA.
-	ws, wd, err = rootedMCPWorkspace(root, root, root, false, wtARoot, wtBSub)
+	// Shared-home launcher with unset AL_WORKSPACE_ROOT falls back to spawn cwd.
+	ws, wd, err = rootedMCPWorkspace(root, root, root, false, true, "", wtBSub)
 	if err != nil || ws != wtBRoot || wd != wtBSub {
-		t.Fatalf("shared-home cwd wtB/sub with stale AL_WORKSPACE_ROOT=wtA = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, wtBRoot, wtBSub)
+		t.Fatalf("shared-home cwd wtB/sub without AL_WORKSPACE_ROOT = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, wtBRoot, wtBSub)
 	}
-	// Main launcher spawned from main overrides stale inherited AL_WORKSPACE_ROOT=wtA.
-	ws, wd, err = rootedMCPWorkspace(root, root, root, false, wtARoot, subdir)
+	// Checkout-local main launcher ($1 = main, sharedHome = false) spawned from
+	// main overrides stale inherited AL_WORKSPACE_ROOT=wtA.
+	ws, wd, err = rootedMCPWorkspace(root, root, root, false, false, wtARoot, subdir)
 	if err != nil || ws != root || wd != subdir {
-		t.Fatalf("main launcher cwd main/nested with stale AL_WORKSPACE_ROOT=wtA = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, root, subdir)
+		t.Fatalf("main checkout-local launcher cwd main/nested with stale AL_WORKSPACE_ROOT=wtA = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, root, subdir)
 	}
 	// Worktree-local launcher ($1 = wtB, fallbackLinked = true) NEVER lets inherited
 	// AL_WORKSPACE_ROOT=wtA or AL_WORKSPACE_ROOT=main override wtB (even from neutral cwd!).
-	ws, wd, err = rootedMCPWorkspace(root, wtBRoot, wtBRoot, true, wtARoot, wtBSub)
+	ws, wd, err = rootedMCPWorkspace(root, wtBRoot, wtBRoot, true, false, wtARoot, wtBSub)
 	if err != nil || ws != wtBRoot || wd != wtBSub {
 		t.Fatalf("worktree-local wtB with conflicting AL_WORKSPACE_ROOT=wtA = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, wtBRoot, wtBSub)
 	}
-	ws, wd, err = rootedMCPWorkspace(root, wtBRoot, wtBRoot, true, root, neutral)
+	ws, wd, err = rootedMCPWorkspace(root, wtBRoot, wtBRoot, true, false, root, neutral)
 	if err != nil || ws != wtBRoot || wd != wtBRoot {
 		t.Fatalf("worktree-local wtB neutral cwd with conflicting AL_WORKSPACE_ROOT=main = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, wtBRoot, wtBRoot)
 	}
@@ -102,13 +116,19 @@ func TestRootedMCPWorkspace(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(brokenWT, ".git"), []byte("gitdir: /nonexistent/.git/worktrees/broken\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := rootedMCPWorkspace(root, root, root, false, "", brokenWT); err == nil {
+	if _, _, err := rootedMCPWorkspace(root, root, root, false, false, "", brokenWT); err == nil {
 		t.Fatal("expected fail-closed error when AL_MCP_WORKING_DIR has malformed linked-worktree metadata")
 	}
-	if _, _, err := rootedMCPWorkspace(root, wtBRoot, wtBRoot, true, "", brokenWT); err == nil {
+	if _, _, err := rootedMCPWorkspace(root, root, root, false, true, "", brokenWT); err == nil {
+		t.Fatal("expected fail-closed error on shared-home launcher when AL_MCP_WORKING_DIR has malformed linked-worktree metadata")
+	}
+	if _, _, err := rootedMCPWorkspace(root, wtBRoot, wtBRoot, true, false, "", brokenWT); err == nil {
 		t.Fatal("expected fail-closed error on worktree-local launcher when AL_MCP_WORKING_DIR has malformed linked-worktree metadata")
 	}
-	if _, _, err := rootedMCPWorkspace(root, root, root, false, brokenWT, neutral); err == nil {
+	if _, _, err := rootedMCPWorkspace(root, root, root, false, true, brokenWT, dir); err == nil {
+		t.Fatal("expected fail-closed error on shared-home launcher when AL_WORKSPACE_ROOT has malformed linked-worktree metadata")
+	}
+	if _, _, err := rootedMCPWorkspace(root, root, root, false, false, brokenWT, neutral); err == nil {
 		t.Fatal("expected fail-closed error when AL_WORKSPACE_ROOT has malformed linked-worktree metadata")
 	}
 }

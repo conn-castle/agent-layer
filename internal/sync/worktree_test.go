@@ -623,6 +623,39 @@ func TestSyncLinkedWorktree_NonEmptySharedStorageConflictFailsAndPreservesData(t
 	}
 }
 
+func TestSyncLinkedWorktree_PartlyTrackedWorkingDirPreservedAndFailsClosed(t *testing.T) {
+	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "partly-tracked", fullAllAgentsConfigTOML(""))
+	trackedRel := filepath.Join(".agent-layer", "working", "tracked-note.md")
+	writeSyncTestFile(t, filepath.Join(mainDir, trackedRel), "tracked-branch-content\n")
+	runGitSync(t, mainDir, "add", "-f", trackedRel)
+	runGitSync(t, mainDir, "commit", "--quiet", "-m", "track file under .agent-layer/working")
+
+	partlyWT := filepath.Join(filepath.Dir(extWT), "wt-partly-tracked-working")
+	runGitSync(t, mainDir, "worktree", "add", "--quiet", "-b", "partly-working", partlyWT)
+	partlyWT = testutil.PhysicalPath(t, partlyWT)
+
+	_, err := RunForWorkspaceContext(context.Background(), mainDir, partlyWT)
+	if err == nil {
+		t.Fatal("expected sync to fail closed when worktree has Git-tracked files under .agent-layer/working/")
+	}
+	if !strings.Contains(err.Error(), "untrack") {
+		t.Fatalf("expected conflict error to mention untracking if Git-tracked, got: %v", err)
+	}
+	if got := string(readSyncTestFile(t, filepath.Join(partlyWT, trackedRel))); got != "tracked-branch-content\n" {
+		t.Fatalf("Git-tracked file under .agent-layer/working was modified: %q", got)
+	}
+	inspected := InspectLinkedWorktreeWarnings(mainDir, partlyWT)
+	foundConflict := false
+	for _, w := range inspected {
+		if w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict {
+			foundConflict = true
+		}
+	}
+	if !foundConflict {
+		t.Fatalf("expected InspectLinkedWorktreeWarnings to report %s for partly-tracked working dir, got %+v", warnings.CodeLinkedWorktreeSharedStorageConflict, inspected)
+	}
+}
+
 func TestSyncAntigravityMCP_OrdinaryDirectProjectionVsLinkedWrapper(t *testing.T) {
 	extraMCP := `
 [[mcp.servers]]
@@ -821,10 +854,16 @@ args = ["${AL_REPO_ROOT}/marker.txt"]
 		return false
 	}
 
-	// 1. Default local_config_dir = true (CODEX_HOME = <main>/.codex): trusted automatically.
+	// 1. Default local_config_dir = true (CODEX_HOME = <main>/.codex): trusted automatically,
+	//    and explicit managed-home `untrusted` is preserved by mergeCodexConfig, warned by sync,
+	//    and confirmed by native `codex mcp get` distinguishing main vs worktree project MCP.
 	t.Run("local_config_dir_managed_home_native_loader", func(t *testing.T) {
 		t.Setenv("CODEX_HOME", "")
 		mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored", fullAllAgentsConfigTOML(extraMCP))
+		// Sync main first so <main>/.codex/config.toml has wt-probe pointing to <main>/marker.txt.
+		if _, err := RunForWorkspaceContext(context.Background(), mainDir, mainDir); err != nil {
+			t.Fatalf("sync main: %v", err)
+		}
 		res, err := RunForWorkspaceContext(context.Background(), mainDir, extWT)
 		if err != nil {
 			t.Fatalf("sync linked worktree: %v", err)
@@ -832,32 +871,76 @@ args = ["${AL_REPO_ROOT}/marker.txt"]
 		if hasWarning(res.AllWarnings, warnings.CodeLinkedWorktreeCodexTrustRequired) {
 			t.Fatalf("unexpected trust warning when managed main .codex is effective: %+v", res.AllWarnings)
 		}
-		if codexBin, err := exec.LookPath("codex"); err == nil {
-			cmd := exec.Command(codexBin, "mcp", "list") // #nosec G204 -- invokes installed codex read-only to verify native config loading.
+		codexBin, codexErr := exec.LookPath("codex")
+		if codexErr == nil {
+			cmd := exec.Command(codexBin, "mcp", "get", "wt-probe") // #nosec G204 -- invokes installed codex read-only to verify native config loading.
 			cmd.Dir = extWT
 			cmd.Env = append(gitenv.WithoutDiscovery(), "CODEX_HOME="+filepath.Join(mainDir, ".codex"))
 			out, runErr := cmd.CombinedOutput()
 			if runErr != nil {
-				t.Fatalf("native codex mcp list with managed main home failed: %v\n%s", runErr, out)
+				t.Fatalf("native codex mcp get with managed main home failed: %v\n%s", runErr, out)
 			}
-			if !strings.Contains(string(out), "wt-probe") || !strings.Contains(string(out), filepath.Join(extWT, "marker.txt")) {
-				t.Fatalf("native codex did not load worktree project MCP from managed main home:\n%s", out)
+			if !strings.Contains(string(out), filepath.Join(extWT, "marker.txt")) {
+				t.Fatalf("native codex did not load worktree project MCP from trusted managed main home:\n%s", out)
+			}
+		}
+
+		// Explicitly mark extWT untrusted in managed <main>/.codex/config.toml.
+		mainCodexCfg := filepath.Join(mainDir, ".codex", "config.toml")
+		existingMainCfg := string(readSyncTestFile(t, mainCodexCfg))
+		updatedMainCfg := strings.Replace(existingMainCfg, fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"", extWT), fmt.Sprintf("[projects.%q]\ntrust_level = \"untrusted\"", extWT), 1)
+		if updatedMainCfg == existingMainCfg {
+			t.Fatalf("did not find trusted stanza for %s in managed %s:\n%s", extWT, mainCodexCfg, existingMainCfg)
+		}
+		writeSyncTestFile(t, mainCodexCfg, updatedMainCfg)
+
+		resUntrusted, err := RunForWorkspaceContext(context.Background(), mainDir, extWT)
+		if err != nil {
+			t.Fatalf("sync linked worktree with explicit managed-home untrusted: %v", err)
+		}
+		afterSyncMainCfg := string(readSyncTestFile(t, mainCodexCfg))
+		if !strings.Contains(afterSyncMainCfg, fmt.Sprintf("[projects.%q]\ntrust_level = \"untrusted\"", extWT)) {
+			t.Fatalf("al sync must preserve explicit managed-home untrusted entry:\n%s", afterSyncMainCfg)
+		}
+		if !hasWarning(resUntrusted.AllWarnings, warnings.CodeLinkedWorktreeCodexTrustRequired) {
+			t.Fatalf("expected %s warning for explicit managed-home untrusted entry, got %+v", warnings.CodeLinkedWorktreeCodexTrustRequired, resUntrusted.AllWarnings)
+		}
+		trueVal := true
+		if prereq := CheckLinkedWorktreeCodexTrust(mainDir, extWT, os.Environ(), nil, config.CodexConfig{LocalConfigDir: &trueVal}); prereq == nil || !prereq.Untrusted || !prereq.ManagedMainHome {
+			t.Fatalf("expected managed-home Untrusted prerequisite, got %+v", prereq)
+		}
+		if codexErr == nil {
+			cmd := exec.Command(codexBin, "mcp", "get", "wt-probe") // #nosec G204 -- read-only native Codex verification.
+			cmd.Dir = extWT
+			cmd.Env = append(gitenv.WithoutDiscovery(), "CODEX_HOME="+filepath.Join(mainDir, ".codex"))
+			out, runErr := cmd.CombinedOutput()
+			if runErr != nil {
+				t.Fatalf("native codex mcp get (managed untrusted) failed: %v\n%s", runErr, out)
+			}
+			if !strings.Contains(string(out), filepath.Join(mainDir, "marker.txt")) || strings.Contains(string(out), filepath.Join(extWT, "marker.txt")) {
+				t.Fatalf("expected managed-home untrusted worktree to fall back to main's wt-probe marker, got:\n%s", out)
 			}
 		}
 	})
 
-	// 2. Explicit foreign CODEX_HOME and user-level home (local_config_dir = false):
+	// 2. Explicit foreign CODEX_HOME (via shell OR project.Env) and
+	//    user-level home (local_config_dir = false):
 	//    must surface actionable trust prerequisite until trusted in the selected home,
 	//    and once trusted native codex must load the worktree's project MCP.
 	for _, tc := range []struct {
 		name           string
 		localConfigDir bool
+		fromProjectEnv bool
 	}{
-		{name: "foreign_codex_home_with_local_config_dir_true", localConfigDir: true},
-		{name: "user_codex_home_with_local_config_dir_false", localConfigDir: false},
+		{name: "foreign_codex_home_with_local_config_dir_true", localConfigDir: true, fromProjectEnv: false},
+		{name: "foreign_codex_home_from_project_env", localConfigDir: true, fromProjectEnv: true},
+		{name: "user_codex_home_with_local_config_dir_false", localConfigDir: false, fromProjectEnv: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := fullAllAgentsConfigTOML(extraMCP)
+			// Disable VS Code here so we isolate pure Codex CLI home selection
+			// (VS Code with local_config_dir=true intentionally seeds <main>/.codex).
+			cfg = strings.Replace(cfg, "[agents.vscode]\nenabled = true", "[agents.vscode]\nenabled = false", 1)
 			if !tc.localConfigDir {
 				// Only flip Codex's local_config_dir (keep Claude's unchanged).
 				cfg = strings.Replace(cfg, "[agents.codex]\nenabled = true\nlocal_config_dir = true", "[agents.codex]\nenabled = true\nlocal_config_dir = false", 1)
@@ -867,12 +950,18 @@ args = ["${AL_REPO_ROOT}/marker.txt"]
 			_ = os.RemoveAll(filepath.Join(mainDir, ".codex"))
 
 			var selectedHome string
+			var projectEnv map[string]string
 			if tc.localConfigDir {
 				selectedHome = filepath.Join(t.TempDir(), "foreign-codex-home")
 				if err := os.MkdirAll(selectedHome, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				t.Setenv("CODEX_HOME", selectedHome)
+				if tc.fromProjectEnv {
+					t.Setenv("CODEX_HOME", "")
+					projectEnv = map[string]string{"CODEX_HOME": selectedHome}
+				} else {
+					t.Setenv("CODEX_HOME", selectedHome)
+				}
 			} else {
 				fakeHome := t.TempDir()
 				selectedHome = filepath.Join(fakeHome, ".codex")
@@ -883,8 +972,22 @@ args = ["${AL_REPO_ROOT}/marker.txt"]
 				t.Setenv("CODEX_HOME", "")
 			}
 
+			runSync := func() (*Result, error) {
+				if !tc.fromProjectEnv {
+					return RunForWorkspaceContext(context.Background(), mainDir, extWT)
+				}
+				var out *Result
+				err := WithLockedProjectForWorkspace(RealSystem{}, mainDir, extWT, func(loaded *config.ProjectConfig) error {
+					loaded.Env["CODEX_HOME"] = selectedHome
+					var rerr error
+					out, rerr = RunLockedProjectForWorkspace(RealSystem{}, mainDir, extWT, loaded)
+					return rerr
+				})
+				return out, err
+			}
+
 			// A. Untrusted external home -> emits actionable prerequisite naming config path + stanza.
-			res, err := RunForWorkspaceContext(context.Background(), mainDir, extWT)
+			res, err := runSync()
 			if err != nil {
 				t.Fatalf("sync with untrusted external home: %v", err)
 			}
@@ -923,14 +1026,14 @@ args = ["${AL_REPO_ROOT}/marker.txt"]
 			// B. Explicitly untrusted worktree even when main is trusted STILL warns.
 			untrustedCfg := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n[projects.%q]\ntrust_level = \"untrusted\"\n", mainDir, extWT)
 			writeSyncTestFile(t, selectedCfgPath, untrustedCfg)
-			if prereq := CheckLinkedWorktreeCodexTrust(mainDir, extWT, os.Environ(), config.CodexConfig{LocalConfigDir: &tc.localConfigDir}); prereq == nil || !prereq.Untrusted {
+			if prereq := CheckLinkedWorktreeCodexTrust(mainDir, extWT, os.Environ(), projectEnv, config.CodexConfig{LocalConfigDir: &tc.localConfigDir}); prereq == nil || !prereq.Untrusted {
 				t.Fatalf("expected Untrusted prerequisite when worktree is explicitly untrusted, got %+v", prereq)
 			}
 
 			// C. Trusting the worktree in selectedHome/config.toml clears the warning AND native Codex loads wt-probe!
 			trustedCfg := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", extWT)
 			writeSyncTestFile(t, selectedCfgPath, trustedCfg)
-			resTrusted, err := RunForWorkspaceContext(context.Background(), mainDir, extWT)
+			resTrusted, err := runSync()
 			if err != nil {
 				t.Fatalf("sync with trusted external home: %v", err)
 			}

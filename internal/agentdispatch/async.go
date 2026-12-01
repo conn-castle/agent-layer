@@ -138,6 +138,7 @@ func Start(opts StartOptions) error {
 	runOpts := opts.runOptions(promptText, sessionMCP)
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
+	runOpts.ExpectedWorktreeIdentity = worktreeIdentity
 	runOpts.Env = env
 	project, target, version, prompt, err := prepareStart(runOpts, requested, stderr, depthState.Depth, explicitCap)
 	if err != nil {
@@ -201,6 +202,11 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 	var prompt []byte
 	err := sync.WithLockedProjectForWorkspace(sync.RealSystem{}, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
 		project = loaded
+		if opts.ExpectedWorktreeIdentity != nil {
+			if _, _, _, verr := validateStartWorkspace(opts.Root, workspaceRoot, opts.WorkDir, opts.ExpectedWorktreeIdentity); verr != nil {
+				return verr
+			}
+		}
 		if depthErr := checkDispatchDepthCap(project.Config, depth, caps...); depthErr != nil {
 			return depthErr
 		}
@@ -304,7 +310,7 @@ func Continue(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, ExpectedWorktreeIdentity: worktreeIdentity, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
 	if err != nil {

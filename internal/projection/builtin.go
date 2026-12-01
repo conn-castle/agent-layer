@@ -31,6 +31,12 @@ const (
 )
 
 const (
+	// EnvMCPSharedHome marks MCP server processes launched from a shared
+	// main-home configuration (such as Antigravity's .agy/.../mcp_config.json
+	// or main's shared .codex/config.toml when linked worktrees exist) so the
+	// session's AL_WORKSPACE_ROOT takes precedence over spawn cwd.
+	EnvMCPSharedHome = "AL_MCP_SHARED_HOME"
+
 	builtInDispatchCommand = "al"
 	builtInDispatchSubject = "dispatch"
 	builtInDispatchAction  = "mcp-server"
@@ -41,13 +47,14 @@ const (
 	// inherited the terminal PATH can start the server. Nested al calls find
 	// that directory only when no other al precedes it on the client PATH.
 	// Clients expand ${...} in argv, so the script avoids it.
-	builtInDispatchScript  = `AL_MCP_WORKING_DIR=$PWD; export AL_MCP_WORKING_DIR; cd "$1" || exit; if [ -n "$2" ]; then AL_DEV_EXECUTABLE=$2; AL_DEV_BYPASS_VERSION_DISPATCH=1; AL_DEV_SOURCE_ROOT=$1; export AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; exec "$2" dispatch mcp-server; fi; unset AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; if [ -x "$3" ]; then case ":$PATH:" in *":$4:"*) ;; "::") PATH=$4 ;; *) PATH=$PATH:$4 ;; esac; AL_INSTALLED_EXECUTABLE=$3; export PATH AL_INSTALLED_EXECUTABLE; exec "$3" dispatch mcp-server; fi; exec al dispatch mcp-server`
-	builtInDispatchArgZero = "agent-layer-mcp"
+	builtInDispatchScript       = `AL_MCP_WORKING_DIR=$PWD; export AL_MCP_WORKING_DIR; cd "$1" || exit; if [ -n "$2" ]; then AL_DEV_EXECUTABLE=$2; AL_DEV_BYPASS_VERSION_DISPATCH=1; AL_DEV_SOURCE_ROOT=$1; export AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; exec "$2" dispatch mcp-server; fi; unset AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; if [ -x "$3" ]; then case ":$PATH:" in *":$4:"*) ;; "::") PATH=$4 ;; *) PATH=$PATH:$4 ;; esac; AL_INSTALLED_EXECUTABLE=$3; export PATH AL_INSTALLED_EXECUTABLE; exec "$3" dispatch mcp-server; fi; exec al dispatch mcp-server`
+	builtInDispatchSharedScript = `AL_MCP_SHARED_HOME=1; export AL_MCP_SHARED_HOME; ` + builtInDispatchScript
+	builtInDispatchArgZero      = "agent-layer-mcp"
 	// mcpExecScript wraps workspace-aware stdio MCP servers inside shared-home
 	// configs (such as Antigravity's .agy/antigravity-cli/mcp_config.json) so
 	// ${AL_REPO_ROOT} resolves per-session without leaking secrets into argv.
 	// Clients expand ${...} in argv, so the script avoids ${...}.
-	mcpExecScript  = `AL_MCP_WORKING_DIR=$PWD; export AL_MCP_WORKING_DIR; cd "$1" || exit; if [ -n "$2" ]; then AL_DEV_EXECUTABLE=$2; AL_DEV_BYPASS_VERSION_DISPATCH=1; AL_DEV_SOURCE_ROOT=$1; export AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; exec "$2" __mcp-exec --client "$5" --server "$6"; fi; unset AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; if [ -x "$3" ]; then case ":$PATH:" in *":$4:"*) ;; "::") PATH=$4 ;; *) PATH=$PATH:$4 ;; esac; AL_INSTALLED_EXECUTABLE=$3; export PATH AL_INSTALLED_EXECUTABLE; exec "$3" __mcp-exec --client "$5" --server "$6"; fi; exec al __mcp-exec --client "$5" --server "$6"`
+	mcpExecScript  = `AL_MCP_SHARED_HOME=1; AL_MCP_WORKING_DIR=$PWD; export AL_MCP_SHARED_HOME AL_MCP_WORKING_DIR; cd "$1" || exit; if [ -n "$2" ]; then AL_DEV_EXECUTABLE=$2; AL_DEV_BYPASS_VERSION_DISPATCH=1; AL_DEV_SOURCE_ROOT=$1; export AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; exec "$2" __mcp-exec --client "$5" --server "$6"; fi; unset AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; if [ -x "$3" ]; then case ":$PATH:" in *":$4:"*) ;; "::") PATH=$4 ;; *) PATH=$PATH:$4 ;; esac; AL_INSTALLED_EXECUTABLE=$3; export PATH AL_INSTALLED_EXECUTABLE; exec "$3" __mcp-exec --client "$5" --server "$6"; fi; exec al __mcp-exec --client "$5" --server "$6"`
 	mcpExecArgZero = "agent-layer-mcp-exec"
 )
 
@@ -73,6 +80,11 @@ func BuiltInDispatchServer(cfg config.Config, client string) (ResolvedMCPServer,
 type DispatchLauncherOptions struct {
 	// OmitInstalledExecutable keeps host installation paths out of portable projections.
 	OmitInstalledExecutable bool
+	// SharedHome marks a launcher embedded in a shared main-home config
+	// (such as Antigravity's .agy/.../mcp_config.json or main's shared
+	// .codex/config.toml when linked worktrees exist) so session
+	// AL_WORKSPACE_ROOT takes precedence over spawn cwd.
+	SharedHome bool
 }
 
 // RootedBuiltInDispatchServer returns the built-in server with a launcher that
@@ -110,7 +122,11 @@ func RootedBuiltInDispatchServerForRoots(cfg config.Config, client string, targe
 		if installed != "" {
 			installedDir = filepath.Dir(installed)
 		}
-		builtIn.Args = []string{"-c", builtInDispatchScript, builtInDispatchArgZero, targetRoot, versiondispatch.DevelopmentExecutableForRoots(targetRoot, configRoot), installed, installedDir}
+		script := builtInDispatchScript
+		if options.SharedHome {
+			script = builtInDispatchSharedScript
+		}
+		builtIn.Args = []string{"-c", script, builtInDispatchArgZero, targetRoot, versiondispatch.DevelopmentExecutableForRoots(targetRoot, configRoot), installed, installedDir}
 	}
 	return builtIn, true, nil
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
+	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -39,6 +40,8 @@ func BuildEnv(base []string, projectEnv map[string]string, runInfo *run.Info) []
 	}
 	env = UnsetEnv(env, EnvDispatchActive)
 	env = UnsetEnv(env, EnvDispatchMaxDepth)
+	env = UnsetEnv(env, projection.EnvMCPSharedHome)
+	env = UnsetEnv(env, "AL_MCP_WORKING_DIR")
 	if runInfo != nil {
 		env = mergeEnv(env, map[string]string{
 			"AL_RUN_DIR": runInfo.Dir,

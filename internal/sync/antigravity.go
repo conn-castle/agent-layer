@@ -339,6 +339,10 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 	// Antigravity documents no per-server tool-timeout key, so the built-in
 	// server is projected with its documented fields only; its server-side
 	// guard is the recovery bound here too.
+	wrapRepoRootStdio := project.Root != "" && (project.IsLinkedWorktree() || projectroot.HasLiveLinkedWorktrees(project.Root))
+	if wrapRepoRootStdio {
+		options.SharedHome = true
+	}
 	configEnv := project.ConfigPlaceholderEnv()
 	resolved, err := projection.EffectiveMCPServersForRoots(
 		project.Config,
@@ -351,7 +355,6 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 	if err != nil {
 		return nil, err
 	}
-	wrapRepoRootStdio := project.Root != "" && (project.IsLinkedWorktree() || projectroot.HasLiveLinkedWorktrees(project.Root))
 	repoRootStdio := make(map[string]bool)
 	if wrapRepoRootStdio {
 		for _, server := range project.Config.MCP.Servers {

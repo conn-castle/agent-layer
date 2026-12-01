@@ -367,8 +367,8 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 				Recommendation: w.Fix,
 			})
 		}
-		if partial.IsLinkedWorktree() && (config.IsAgentEnabled(partial.Config.Agents.Codex.Enabled) || config.IsAgentEnabled(partial.Config.Agents.VSCode.Enabled)) {
-			if prereq := alsync.CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot, os.Environ(), partial.Config.Agents.Codex); prereq != nil {
+		if partial.IsLinkedWorktree() {
+			for _, prereq := range alsync.CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), partial.Env, partial.Config.Agents) {
 				results = append(results, Result{
 					Status:         StatusWarn,
 					CheckName:      messages.DoctorCheckNameConfig,
@@ -394,8 +394,8 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 			Recommendation: w.Fix,
 		})
 	}
-	if cfg.IsLinkedWorktree() && (config.IsAgentEnabled(cfg.Config.Agents.Codex.Enabled) || config.IsAgentEnabled(cfg.Config.Agents.VSCode.Enabled)) {
-		if prereq := alsync.CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot, os.Environ(), cfg.Config.Agents.Codex); prereq != nil {
+	if cfg.IsLinkedWorktree() {
+		for _, prereq := range alsync.CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), cfg.Env, cfg.Config.Agents) {
 			results = append(results, Result{
 				Status:         StatusWarn,
 				CheckName:      messages.DoctorCheckNameConfig,

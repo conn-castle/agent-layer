@@ -16,6 +16,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
@@ -59,8 +60,8 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 // writeCodexConfigForWorkspace writes the disposable project layer under
 // workspaceRoot and, in linked Git worktrees with local_config_dir enabled,
 // also patches main's shared CODEX_HOME config when main's home is effective
-// (or main's .codex already exists).
-func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled bool) error {
+// (for Codex CLI or VS Code) or main's .codex already exists.
+func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) error {
 	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
 	if linked {
 		if err := ensureWorkspacePathContained(sys, workspaceRoot, filepath.Join(workspaceRoot, ".codex", "config.toml"), false); err != nil {
@@ -78,7 +79,7 @@ func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, 
 	if _, err := sys.Stat(mainCodexDir); err == nil {
 		mainCodexExists = true
 	}
-	if !codexHomeTargetsMain(configRoot, workspaceRoot) && !mainCodexExists {
+	if !codexHomeTargetsMain(configRoot, workspaceRoot, os.Environ(), project.Env, project.Config.Agents.Codex) && !vscodeEnabled && !mainCodexExists {
 		return nil
 	}
 	wtTrusted, err := codexTrustedProjectRoot(workspaceRoot)
@@ -122,39 +123,6 @@ func writeCodexConfigAtTarget(
 	}
 
 	return nil
-}
-
-// codexHomeTargetsMain reports whether the process CODEX_HOME environment would
-// resolve to main's shared <configRoot>/.codex directory (rather than an
-// explicit foreign CODEX_HOME override).
-func codexHomeTargetsMain(configRoot, workspaceRoot string) bool {
-	current := os.Getenv("CODEX_HOME")
-	if current == "" {
-		return true
-	}
-	canonicalSame := func(a, b string) bool {
-		resolve := func(p string) string {
-			abs, err := filepath.Abs(p)
-			if err != nil {
-				return filepath.Clean(p)
-			}
-			if realPath, err := filepath.EvalSymlinks(abs); err == nil {
-				return filepath.Clean(realPath)
-			}
-			return filepath.Clean(abs)
-		}
-		return resolve(a) == resolve(b)
-	}
-	mainHome := filepath.Join(configRoot, ".codex")
-	wtHome := filepath.Join(workspaceRoot, ".codex")
-	cleaned := filepath.Clean(current)
-	if !filepath.IsAbs(current) && cleaned == ".codex" {
-		if _, err := os.Lstat(".codex"); os.IsNotExist(err) {
-			return true
-		}
-		return canonicalSame(cleaned, mainHome) || canonicalSame(cleaned, wtHome)
-	}
-	return canonicalSame(current, mainHome) || canonicalSame(current, wtHome)
 }
 
 // codexHerdRTitleDisabledWarning reads the just-synced project-local config,
@@ -342,9 +310,13 @@ func buildCodexManagedConfigAtTarget(
 		builder.WriteString(codexHerdREndMarker + "\n")
 	}
 
+	launcherOpts := dispatchLauncherOptions(sys)
+	if filepath.Clean(targetRoot) == filepath.Clean(configRoot) && (project.IsLinkedWorktree() || projectroot.HasLiveLinkedWorktrees(configRoot)) {
+		launcherOpts.SharedHome = true
+	}
 	var resolved []projection.ResolvedMCPServer
 	if config.HasProviderPassthroughKey(agentSpecific, config.CodexMCPServersKey) {
-		builtIn, ok, err := projection.RootedBuiltInDispatchServerForRoots(project.Config, projection.ClientCodex, targetRoot, devRoot, dispatchLauncherOptions(sys))
+		builtIn, ok, err := projection.RootedBuiltInDispatchServerForRoots(project.Config, projection.ClientCodex, targetRoot, devRoot, launcherOpts)
 		if err != nil {
 			return codexManagedConfig{}, err
 		}
@@ -367,7 +339,7 @@ func buildCodexManagedConfigAtTarget(
 			projection.ClientCodex,
 			devRoot,
 			projection.ClientPlaceholderResolver("${%s}"),
-			dispatchLauncherOptions(sys),
+			launcherOpts,
 		)
 		if err != nil {
 			return codexManagedConfig{}, err

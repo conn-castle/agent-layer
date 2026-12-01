@@ -13,12 +13,14 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 const (
 	dispatchStartCommand     = "start"
 	dispatchMCPServerCommand = "mcp-server"
-	dispatchMCPWorkingDirEnv = "AL_MCP_WORKING_DIR" //nolint:gosec // Internal working-directory metadata, not a credential.
+	dispatchMCPWorkingDirEnv = "AL_MCP_WORKING_DIR"        //nolint:gosec // Internal working-directory metadata, not a credential.
+	dispatchMCPSharedHomeEnv = projection.EnvMCPSharedHome //nolint:gosec // Internal MCP routing marker, not a credential.
 )
 
 func newDispatchCmd() *cobra.Command {
@@ -55,14 +57,16 @@ func newDispatchMCPServerCmd() *cobra.Command {
 				roots.WorkspaceRoot,
 				workingDir,
 				roots.LinkedWorktree,
+				os.Getenv(dispatchMCPSharedHomeEnv) == "1",
 				os.Getenv(config.EnvWorkspaceRoot),
 				os.Getenv(dispatchMCPWorkingDirEnv),
 			)
 			if err != nil {
 				return err
 			}
+			serverEnv := clients.UnsetEnv(clients.UnsetEnv(os.Environ(), dispatchMCPSharedHomeEnv), dispatchMCPWorkingDirEnv)
 			return dispatchCommandError(cmd, agentdispatch.RunMCPServer(cmd.Context(), agentdispatch.MCPServerOptions{
-				Root: roots.ConfigRoot, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Version: cmd.Root().Version, Env: os.Environ(),
+				Root: roots.ConfigRoot, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Version: cmd.Root().Version, Env: serverEnv,
 			}))
 		},
 	}
@@ -71,27 +75,33 @@ func newDispatchMCPServerCmd() *cobra.Command {
 // rootedMCPWorkspace resolves the active workspace root and working directory
 // for an MCP server or wrapper process started via a rooted launcher script.
 //
-// Routing rules distinguish worktree-local projections from main/shared-home
-// projections so an inherited AL_WORKSPACE_ROOT from another window or checkout
-// (for example a reused VS Code process) never overrides a worktree-local
-// launcher or an explicit client cwd inside another checkout of the same repo:
+// Routing rules distinguish worktree-local projections, shared-home
+// projections, and checkout-local main projections:
 //
 //  1. Worktree-local launcher (fallbackLinked == true, i.e. $1 is a linked
-//     worktree): keep fallbackWorkspace as the workspace root. Refine workDir
-//     to mcpWorkingDir only when mcpWorkingDir is inside fallbackWorkspace.
-//  2. Main / shared-home launcher (fallbackLinked == false, i.e. $1 is main):
-//     a. Prefer mcpWorkingDir (AL_MCP_WORKING_DIR) when absolute, belonging to
-//     configRoot, and not inside a shared repo-local provider home directory.
-//     b. Fall back to envWorkspaceRoot (AL_WORKSPACE_ROOT) when the client
-//     spawned from a neutral directory (or a shared provider home directory)
-//     and envWorkspaceRoot belongs to configRoot.
-//     c. Otherwise use fallbackWorkspace / fallbackWorkDir.
+//     worktree): keep fallbackWorkspace as the workspace root so an inherited
+//     AL_WORKSPACE_ROOT from another window or checkout never overrides it.
+//     Refine workDir to mcpWorkingDir only when mcpWorkingDir is inside
+//     fallbackWorkspace.
+//  2. Shared-home launcher (sharedHome == true, e.g. Antigravity's shared
+//     .agy/.../mcp_config.json or main's shared .codex/config.toml when linked
+//     worktrees exist): prefer the validated session workspace
+//     envWorkspaceRoot (AL_WORKSPACE_ROOT) before spawn cwd, refining workDir
+//     to mcpWorkingDir only when mcpWorkingDir belongs to that same workspace
+//     (and is not inside a shared provider home directory). Fall back to
+//     mcpWorkingDir when envWorkspaceRoot is unset or belongs to another repo,
+//     then to fallbackWorkspace.
+//  3. Checkout-local main launcher (fallbackLinked == false && !sharedHome,
+//     e.g. <main>/.mcp.json or <main>/.vscode/mcp.json): prefer mcpWorkingDir
+//     when belonging to configRoot (and not inside a shared provider home),
+//     falling back to envWorkspaceRoot for neutral spawn cwds, then
+//     fallbackWorkspace.
 //
 // Malformed linked-worktree metadata in an inspected environment variable
 // always fails closed instead of silently falling back to the main checkout.
 // Candidates are used verbatim because POSIX paths may legally begin or end
 // with whitespace.
-func rootedMCPWorkspace(configRoot, fallbackWorkspace, fallbackWorkDir string, fallbackLinked bool, envWorkspaceRoot, mcpWorkingDir string) (string, string, error) {
+func rootedMCPWorkspace(configRoot, fallbackWorkspace, fallbackWorkDir string, fallbackLinked bool, sharedHome bool, envWorkspaceRoot, mcpWorkingDir string) (string, string, error) {
 	if fallbackLinked {
 		workDir := fallbackWorkDir
 		if mcpWorkingDir != "" && filepath.IsAbs(mcpWorkingDir) {
@@ -104,6 +114,38 @@ func rootedMCPWorkspace(configRoot, fallbackWorkspace, fallbackWorkDir string, f
 			}
 		}
 		return fallbackWorkspace, workDir, nil
+	}
+
+	if sharedHome {
+		if envWorkspaceRoot != "" && filepath.IsAbs(envWorkspaceRoot) {
+			envRoots, envFound, envErr := findProjectRoots(envWorkspaceRoot)
+			if envErr != nil {
+				return "", "", envErr
+			}
+			if envFound && clients.SamePath(envRoots.ConfigRoot, configRoot) {
+				workDir := envRoots.WorkspaceRoot
+				if mcpWorkingDir != "" && filepath.IsAbs(mcpWorkingDir) {
+					mcpRoots, mcpFound, mcpErr := findProjectRoots(mcpWorkingDir)
+					if mcpErr != nil {
+						return "", "", mcpErr
+					}
+					if mcpFound && clients.SamePath(mcpRoots.WorkspaceRoot, envRoots.WorkspaceRoot) && !isSharedProviderHomeDir(configRoot, mcpWorkingDir) {
+						workDir = filepath.Clean(mcpWorkingDir)
+					}
+				}
+				return envRoots.WorkspaceRoot, workDir, nil
+			}
+		}
+		if mcpWorkingDir != "" && filepath.IsAbs(mcpWorkingDir) {
+			candidateRoots, found, err := findProjectRoots(mcpWorkingDir)
+			if err != nil {
+				return "", "", err
+			}
+			if found && clients.SamePath(candidateRoots.ConfigRoot, configRoot) && !isSharedProviderHomeDir(configRoot, mcpWorkingDir) {
+				return candidateRoots.WorkspaceRoot, filepath.Clean(mcpWorkingDir), nil
+			}
+		}
+		return fallbackWorkspace, fallbackWorkDir, nil
 	}
 
 	if mcpWorkingDir != "" && filepath.IsAbs(mcpWorkingDir) {

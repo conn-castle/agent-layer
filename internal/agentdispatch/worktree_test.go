@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -859,6 +862,56 @@ func TestDispatchLinkedWorktree_CodexExternalHomeTrustGate(t *testing.T) {
 	if !strings.Contains(string(logBytes), "CODEX_HOME="+foreignCodex) {
 		t.Fatalf("expected Codex to preserve foreign CODEX_HOME=%s:\n%s", foreignCodex, logBytes)
 	}
+
+	// 3. Foreign CODEX_HOME supplied via project.Env (not in base env) must also fail closed.
+	untrustedEnvHome := filepath.Join(t.TempDir(), "project-env-codex")
+	if err := os.MkdirAll(untrustedEnvHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	trueVal := true
+	envProject := &config.ProjectConfig{
+		Root:          configRoot,
+		WorkspaceRoot: workspaceRoot,
+		Env:           map[string]string{"CODEX_HOME": untrustedEnvHome},
+		Config:        config.Config{Agents: config.AgentsConfig{Codex: config.CodexConfig{LocalConfigDir: &trueVal}}},
+	}
+	if err := checkCodexLinkedWorktreeTrust(envProject, AgentCodex, isolatedWorktreeEnv(binDir, os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"), logPath)); err == nil {
+		t.Fatal("expected checkCodexLinkedWorktreeTrust to fail closed when project.Env supplies untrusted CODEX_HOME")
+	}
+
+	// 4. Managed main <configRoot>/.codex/config.toml explicitly marking workspaceRoot as
+	//    "untrusted" must be preserved across projection AND fail closed in dispatch start!
+	t.Setenv("CODEX_HOME", "")
+	cleanEnv := isolatedWorktreeEnv(binDir, os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"), logPath)
+	mainCodexDir := filepath.Join(configRoot, ".codex")
+	if err := os.MkdirAll(mainCodexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	untrustedManaged := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n[projects.%q]\ntrust_level = \"untrusted\"\n", configRoot, workspaceRoot)
+	if err := os.WriteFile(filepath.Join(mainCodexDir, "config.toml"), []byte(untrustedManaged), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(logPath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	err = Start(StartOptions{
+		Root:          configRoot,
+		WorkspaceRoot: workspaceRoot,
+		WorkDir:       workspaceRoot,
+		Agent:         AgentCodex,
+		Prompt:        "must fail managed-home explicit untrusted",
+		Env:           cleanEnv,
+		LookPath:      mockLookPath(binDir),
+		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		launchWorker:  fakeWorkerLauncher(nil),
+	})
+	requireDispatchExitCode(t, err, ExitConfig)
+	if !strings.Contains(err.Error(), "untrusted") {
+		t.Fatalf("expected untrusted error for managed main home, got: %v", err)
+	}
+	if _, statErr := os.Stat(logPath); !os.IsNotExist(statErr) {
+		t.Fatal("Codex stub unexpectedly ran while managed main home explicitly marked worktree untrusted")
+	}
 }
 
 func TestDispatchLinkedWorktree_ConnectedMCPServerRejectsReplacedWorktree(t *testing.T) {
@@ -939,5 +992,80 @@ func TestDispatchLinkedWorktree_ConnectedMCPServerRejectsReplacedWorktree(t *tes
 	}
 	if waitRes := callMCPTool(t, session, ToolWait, WaitInput{Handle: started.Handle}); waitRes.IsError {
 		t.Fatalf("durable dispatch_wait failed after worktree replacement: %s", toolResultText(waitRes))
+	}
+}
+
+func TestDispatchLinkedWorktree_ConnectedMCPPromptFIFOSymlinkToMainFailsClosed(t *testing.T) {
+	configRoot, workspaceRoot, mainGitRoot, wtGitRoot := setupLinkedWorktreeDispatchRepo(t, "")
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "codex.log")
+	writeWorktreeDispatchStub(t, binDir, "codex", `printf '{"type":"item.completed","item":{"type":"agent_message","text":"should never run"}}\n'`)
+	t.Setenv("PATH", testPath(binDir))
+	t.Setenv("AL_TEST_LOG", logPath)
+
+	// Remove main's AGENTS.md so we can verify zero writes occur in main if the
+	// removed worktree path is replaced by a symlink pointing to main.
+	mainAgentsMD := filepath.Join(configRoot, "AGENTS.md")
+	_ = os.Remove(mainAgentsMD)
+
+	env := isolatedWorktreeEnv(binDir, os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"), logPath)
+	tools, err := newDispatchToolServer(MCPServerOptions{
+		Root:          configRoot,
+		WorkspaceRoot: workspaceRoot,
+		WorkDir:       workspaceRoot,
+		Version:       "dev",
+		Env:           env,
+	})
+	if err != nil {
+		t.Fatalf("newDispatchToolServer: %v", err)
+	}
+	session := newMCPTestSession(t, tools)
+
+	fifoPath := testutil.MakeFIFO(t, filepath.Join(t.TempDir(), "prompt.fifo"), false)
+	type callOutcome struct {
+		res *mcp.CallToolResult
+	}
+	done := make(chan callOutcome, 1)
+	go func() {
+		res := callMCPTool(t, session, ToolStart, StartInput{
+			Agent:      AgentCodex,
+			PromptFile: fifoPath,
+		})
+		done <- callOutcome{res: res}
+	}()
+
+	// Opening the FIFO for writing blocks until Start's resolvePromptSource has
+	// already passed handleStart's initial checkWorkspaceIdentity and opened the
+	// FIFO for reading — deterministic synchronization with zero sleeps.
+	writer, err := os.OpenFile(fifoPath, os.O_WRONLY, 0) // #nosec G304 -- test-owned FIFO path.
+	if err != nil {
+		t.Fatalf("open prompt FIFO for writing: %v", err)
+	}
+
+	// While Start is blocked reading the FIFO, remove the linked worktree and
+	// replace its pathname with a symlink pointing directly at main!
+	runGitDispatch(t, mainGitRoot, "worktree", "remove", "--force", wtGitRoot)
+	if err := os.Symlink(mainGitRoot, wtGitRoot); err != nil {
+		_ = writer.Close()
+		t.Fatalf("symlink replaced worktree path to main: %v", err)
+	}
+
+	if _, err := writer.WriteString("prompt after worktree replaced by symlink to main\n"); err != nil {
+		_ = writer.Close()
+		t.Fatalf("write prompt FIFO: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close prompt FIFO: %v", err)
+	}
+
+	outcome := <-done
+	if outcome.res == nil || !outcome.res.IsError {
+		t.Fatalf("expected dispatch_start to fail closed when removed worktree became symlink to main, got: %+v (%s)", outcome.res, toolResultText(outcome.res))
+	}
+	if _, statErr := os.Stat(logPath); !os.IsNotExist(statErr) {
+		t.Fatal("provider unexpectedly launched in main after worktree path became symlink to main")
+	}
+	if _, statErr := os.Stat(mainAgentsMD); !os.IsNotExist(statErr) {
+		t.Fatal("AGENTS.md was unexpectedly written in main after worktree path became symlink to main")
 	}
 }

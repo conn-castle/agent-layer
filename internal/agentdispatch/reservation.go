@@ -226,7 +226,7 @@ func continueReservation(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, ExpectedWorktreeIdentity: worktreeIdentity, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
 	if err != nil {
@@ -309,6 +309,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 	runOpts := opts.runOptions(promptText, sessionMCP)
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
+	runOpts.ExpectedWorktreeIdentity = worktreeIdentity
 	runOpts.Env = env
 	project, target, version, prompt, err := prepareStart(runOpts, requested, stderr, depthState.Depth, explicitCap)
 	if err != nil {

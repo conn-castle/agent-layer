@@ -53,6 +53,7 @@ func runMCPExec(client, serverID string) error {
 		roots.WorkspaceRoot,
 		workingDir,
 		roots.LinkedWorktree,
+		true,
 		os.Getenv(config.EnvWorkspaceRoot),
 		os.Getenv(dispatchMCPWorkingDirEnv),
 	)
@@ -83,6 +84,7 @@ func runMCPExec(client, serverID string) error {
 		env = clients.SetUniqueEnv(env, clients.EnvDispatchMaxDepth, maxDepth)
 	}
 	env = clients.UnsetEnv(env, dispatchMCPWorkingDirEnv)
+	env = clients.UnsetEnv(env, dispatchMCPSharedHomeEnv)
 	envKeys := make([]string, 0, len(server.Env))
 	for k := range server.Env {
 		envKeys = append(envKeys, k)

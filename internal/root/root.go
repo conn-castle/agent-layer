@@ -50,8 +50,9 @@ func findAgentLayerRoot(start string) (string, bool, error) {
 
 // FindRepoRoot returns the repo root for initialization.
 // It prefers an existing .agent-layer directory, then a .git directory or file, and falls back to start.
-// Recognized standalone checkout boundaries (bare-repo worktrees and initialized submodules)
-// stop lookup at their boundary so initialization targets that checkout instead of an outer repo.
+// Recognized bare-repo worktree boundaries stop lookup at their boundary so
+// initialization targets that standalone worktree instead of an outer repo,
+// while initialized submodules keep ordinary unbounded lookup.
 func FindRepoRoot(start string) (string, error) {
 	logical, physical, err := resolveStartPaths(start)
 	if err != nil {
@@ -59,7 +60,7 @@ func FindRepoRoot(start string) (string, error) {
 	}
 	starts := distinctStartPaths(logical, physical)
 
-	if boundaryRoot, ok := detectStandaloneGitFileBoundary(starts, physical); ok {
+	if boundaryRoot, ok := detectBareWorktreeBoundary(starts, physical); ok {
 		if foundDir, found, ferr := findAgentLayerRootBounded(physical, boundaryRoot); ferr != nil {
 			return "", ferr
 		} else if found {

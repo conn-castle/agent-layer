@@ -15,15 +15,17 @@ import (
 )
 
 // CodexTrustPrerequisite describes a missing or untrusted project trust entry
-// in an external (user-level or explicit foreign) CODEX_HOME configuration.
+// in the effective CODEX_HOME configuration (whether managed <main>/.codex,
+// user-level ~/.codex, or an explicit foreign CODEX_HOME from shell or .env).
 // Native Codex ignores a linked worktree's disposable .codex/config.toml and
 // .codex/rules/default.rules layer until the workspace is trusted in the
 // selected CODEX_HOME's config.toml.
 type CodexTrustPrerequisite struct {
-	CodexHome     string
-	ConfigPath    string
-	WorkspaceRoot string
-	Untrusted     bool
+	CodexHome       string
+	ConfigPath      string
+	WorkspaceRoot   string
+	Untrusted       bool
+	ManagedMainHome bool
 }
 
 // Message returns a concise human-readable explanation of the trust prerequisite.
@@ -42,6 +44,9 @@ func (p *CodexTrustPrerequisite) Message() string {
 func (p *CodexTrustPrerequisite) Fix() string {
 	if p == nil {
 		return ""
+	}
+	if p.ManagedMainHome {
+		return fmt.Sprintf(messages.WarningsLinkedWorktreeCodexTrustManagedMainFixFmt, p.WorkspaceRoot, p.ConfigPath)
 	}
 	return fmt.Sprintf(messages.WarningsLinkedWorktreeCodexTrustRequiredFixFmt, p.WorkspaceRoot, p.ConfigPath)
 }
@@ -67,50 +72,101 @@ func (p *CodexTrustPrerequisite) Warning() warnings.Warning {
 	}
 }
 
-// CheckLinkedWorktreeCodexTrust inspects the effective external CODEX_HOME
-// (when local_config_dir is false or CODEX_HOME points to a foreign directory
-// outside main's .codex/) and returns a CodexTrustPrerequisite if native Codex
-// will skip loading workspaceRoot/.codex/config.toml and .codex/rules/.
-//
-// It returns nil when not in a linked worktree, when main's managed
-// <configRoot>/.codex is the effective CODEX_HOME, or when the effective
-// external CODEX_HOME already trusts the workspace (matching native Codex's
-// workspace -> worktree Git root -> main Git root trust lookup).
-func CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot string, env []string, cfg config.CodexConfig) *CodexTrustPrerequisite {
+// CheckLinkedWorktreeCodexTrust inspects the effective CODEX_HOME for Codex CLI
+// / headless Codex dispatch (combining env and projectEnv from main's
+// .agent-layer/.env with fill-missing semantics, and checking both managed
+// <configRoot>/.codex and external/user homes) and returns a
+// CodexTrustPrerequisite if native Codex will skip loading
+// workspaceRoot/.codex/config.toml and .codex/rules/.
+func CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) *CodexTrustPrerequisite {
 	if configRoot == "" || workspaceRoot == "" || filepath.Clean(configRoot) == filepath.Clean(workspaceRoot) {
 		return nil
 	}
-	effectiveHome, isExternal := effectiveExternalCodexHome(configRoot, workspaceRoot, env, cfg)
-	if !isExternal || effectiveHome == "" {
+	effectiveHome := effectiveCodexHome(configRoot, workspaceRoot, env, projectEnv, cfg)
+	if effectiveHome == "" {
 		return nil
 	}
+	return checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome)
+}
 
+// CheckLinkedWorktreeCodexTrustForAgents checks the effective CODEX_HOME(s)
+// selected by enabled Codex and VS Code launchers in a linked Git worktree,
+// deduplicating shared homes.
+func CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, agents config.AgentsConfig) []*CodexTrustPrerequisite {
+	if configRoot == "" || workspaceRoot == "" || filepath.Clean(configRoot) == filepath.Clean(workspaceRoot) {
+		return nil
+	}
+	codexEnabled := config.IsAgentEnabled(agents.Codex.Enabled)
+	vscodeEnabled := config.IsAgentEnabled(agents.VSCode.Enabled)
+	if !codexEnabled && !vscodeEnabled {
+		return nil
+	}
+	var homes []string
+	appendUnique := func(home string) {
+		if home == "" {
+			return
+		}
+		for _, existing := range homes {
+			if existing == home {
+				return
+			}
+		}
+		homes = append(homes, home)
+	}
+	if codexEnabled {
+		appendUnique(effectiveCodexHome(configRoot, workspaceRoot, env, projectEnv, agents.Codex))
+	}
+	if vscodeEnabled {
+		// internal/clients/vscode/launch.go selects <configRoot>/.codex whenever
+		// vscode is enabled and local_config_dir is true, even if a foreign
+		// CODEX_HOME is inherited; otherwise it follows Codex's effective home.
+		if config.CodexLocalConfigDirEnabled(agents.Codex) {
+			appendUnique(canonicalTrustPath(filepath.Join(configRoot, ".codex")))
+		} else {
+			appendUnique(effectiveCodexHome(configRoot, workspaceRoot, env, projectEnv, agents.Codex))
+		}
+	}
+	var out []*CodexTrustPrerequisite
+	for _, home := range homes {
+		if prereq := checkCodexTrustAtHome(configRoot, workspaceRoot, home); prereq != nil {
+			out = append(out, prereq)
+		}
+	}
+	return out
+}
+
+func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *CodexTrustPrerequisite {
 	canonicalWS := canonicalTrustPath(workspaceRoot)
+	mainHome := canonicalTrustPath(filepath.Join(configRoot, ".codex"))
+	isManagedMain := effectiveHome == mainHome
 	configPath := filepath.Join(effectiveHome, "config.toml")
 	trustChain := codexTrustLookupChain(configRoot, canonicalWS)
 
-	data, err := os.ReadFile(configPath) // #nosec G304 -- inspects user/foreign CODEX_HOME/config.toml read-only.
+	data, err := os.ReadFile(configPath) // #nosec G304 -- inspects effective CODEX_HOME/config.toml read-only.
 	if err != nil {
 		return &CodexTrustPrerequisite{
-			CodexHome:     effectiveHome,
-			ConfigPath:    configPath,
-			WorkspaceRoot: canonicalWS,
+			CodexHome:       effectiveHome,
+			ConfigPath:      configPath,
+			WorkspaceRoot:   canonicalWS,
+			ManagedMainHome: isManagedMain,
 		}
 	}
 	var doc map[string]any
 	if err := toml.Unmarshal(data, &doc); err != nil {
 		return &CodexTrustPrerequisite{
-			CodexHome:     effectiveHome,
-			ConfigPath:    configPath,
-			WorkspaceRoot: canonicalWS,
+			CodexHome:       effectiveHome,
+			ConfigPath:      configPath,
+			WorkspaceRoot:   canonicalWS,
+			ManagedMainHome: isManagedMain,
 		}
 	}
 	projects, _ := doc["projects"].(map[string]any)
 	if len(projects) == 0 {
 		return &CodexTrustPrerequisite{
-			CodexHome:     effectiveHome,
-			ConfigPath:    configPath,
-			WorkspaceRoot: canonicalWS,
+			CodexHome:       effectiveHome,
+			ConfigPath:      configPath,
+			WorkspaceRoot:   canonicalWS,
+			ManagedMainHome: isManagedMain,
 		}
 	}
 
@@ -137,17 +193,19 @@ func CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot string, env []strin
 			return nil
 		}
 		return &CodexTrustPrerequisite{
-			CodexHome:     effectiveHome,
-			ConfigPath:    configPath,
-			WorkspaceRoot: canonicalWS,
-			Untrusted:     level == "untrusted",
+			CodexHome:       effectiveHome,
+			ConfigPath:      configPath,
+			WorkspaceRoot:   canonicalWS,
+			Untrusted:       level == "untrusted",
+			ManagedMainHome: isManagedMain,
 		}
 	}
 
 	return &CodexTrustPrerequisite{
-		CodexHome:     effectiveHome,
-		ConfigPath:    configPath,
-		WorkspaceRoot: canonicalWS,
+		CodexHome:       effectiveHome,
+		ConfigPath:      configPath,
+		WorkspaceRoot:   canonicalWS,
+		ManagedMainHome: isManagedMain,
 	}
 }
 
@@ -180,70 +238,157 @@ func codexTrustLookupChain(configRoot, canonicalWS string) []string {
 	return chain
 }
 
-func effectiveExternalCodexHome(configRoot, workspaceRoot string, env []string, cfg config.CodexConfig) (string, bool) {
+// codexHomeTargetsMain reports whether Codex CLI's effective CODEX_HOME
+// (combining env and main's .agent-layer/.env) resolves to main's shared
+// <configRoot>/.codex directory rather than a foreign override or ~/.codex.
+func codexHomeTargetsMain(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) bool {
+	if !config.CodexLocalConfigDirEnabled(cfg) {
+		return false
+	}
+	mainHome := canonicalTrustPath(filepath.Join(configRoot, ".codex"))
+	return effectiveCodexHome(configRoot, workspaceRoot, env, projectEnv, cfg) == mainHome
+}
+
+// effectiveCodexHome resolves the canonical CODEX_HOME directory that Codex CLI
+// / headless Codex dispatch will use, matching clients.BuildEnv fill-missing
+// merging and codex.ConfigureEnvironmentForWorkspace home selection.
+func effectiveCodexHome(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) string {
+	merged := effectiveEnvWithProject(env, projectEnv)
 	mainHome := canonicalTrustPath(filepath.Join(configRoot, ".codex"))
 	wtHome := canonicalTrustPath(filepath.Join(workspaceRoot, ".codex"))
-	rawCodexHome, hasCodexHome := lastEnvValue(env, "CODEX_HOME")
+	rawCodexHome, hasCodexHome := firstEnvValue(merged, "CODEX_HOME")
 
 	if config.CodexLocalConfigDirEnabled(cfg) {
 		if !hasCodexHome || rawCodexHome == "" {
-			return "", false
+			return mainHome
 		}
-		cleaned := filepath.Clean(rawCodexHome)
-		if !filepath.IsAbs(rawCodexHome) && cleaned == ".codex" {
-			if _, err := os.Lstat(".codex"); os.IsNotExist(err) {
-				return "", false
-			}
+		selected := resolveCodexHomePath(configRoot, workspaceRoot, rawCodexHome)
+		if selected == mainHome || selected == wtHome {
+			return mainHome
 		}
-		resolved := canonicalTrustPath(rawCodexHome)
-		if resolved == mainHome || resolved == wtHome {
-			return "", false
-		}
-		return resolved, true
+		return selected
 	}
 
 	// local_config_dir = false: stale repo-local homes matching main or worktree
 	// are cleared, falling back to native ~/.codex.
 	if hasCodexHome && rawCodexHome != "" {
-		resolved := canonicalTrustPath(rawCodexHome)
-		if resolved != mainHome && resolved != wtHome {
-			return resolved, true
+		selected := resolveCodexHomePath(configRoot, workspaceRoot, rawCodexHome)
+		if selected != mainHome && selected != wtHome {
+			return selected
 		}
 	}
-	homeDir, ok := lastEnvValue(env, "HOME")
+	homeDir, ok := firstEnvValue(merged, "HOME")
 	if !ok || strings.TrimSpace(homeDir) == "" {
 		var err error
 		homeDir, err = os.UserHomeDir()
 		if err != nil || strings.TrimSpace(homeDir) == "" {
-			return "", false
+			return ""
 		}
 	}
-	return filepath.Join(filepath.Clean(homeDir), ".codex"), true
+	return canonicalTrustPath(filepath.Join(filepath.Clean(homeDir), ".codex"))
 }
 
-func lastEnvValue(env []string, key string) (string, bool) {
-	prefix := key + "="
-	val := ""
-	found := false
-	for _, entry := range env {
-		if strings.HasPrefix(entry, prefix) {
-			val = strings.TrimPrefix(entry, prefix)
-			found = true
+// effectiveEnvWithProject applies fill-missing merging from projectEnv
+// (main's .agent-layer/.env) onto baseEnv, matching clients.BuildEnv so a
+// non-empty base value wins while a missing or empty key is filled by .env.
+func effectiveEnvWithProject(baseEnv []string, projectEnv map[string]string) []string {
+	if len(projectEnv) == 0 {
+		return baseEnv
+	}
+	out := append([]string(nil), baseEnv...)
+	for key, val := range projectEnv {
+		if val == "" {
+			continue
+		}
+		prefix := key + "="
+		matched := false
+		for i, entry := range out {
+			if strings.HasPrefix(entry, prefix) {
+				matched = true
+				if strings.TrimPrefix(entry, prefix) == "" {
+					out[i] = prefix + val
+				}
+				break
+			}
+		}
+		if !matched {
+			out = append(out, prefix+val)
 		}
 	}
-	return val, found
+	return out
+}
+
+func resolveCodexHomePath(configRoot, workspaceRoot, current string) string {
+	if current == "" {
+		return ""
+	}
+	selected := canonicalTrustPath(current)
+	if filepath.IsAbs(current) {
+		return selected
+	}
+	mainHome := canonicalTrustPath(filepath.Join(configRoot, ".codex"))
+	wtHome := canonicalTrustPath(filepath.Join(workspaceRoot, ".codex"))
+	if isCodexHomeShorthand(current) {
+		if workspaceRoot != "" && selected == wtHome {
+			return mainHome
+		}
+		if _, err := os.Lstat(".codex"); os.IsNotExist(err) {
+			return mainHome
+		}
+	}
+	return selected
+}
+
+func isCodexHomeShorthand(current string) bool {
+	found := false
+	for _, part := range strings.FieldsFunc(current, func(r rune) bool { return r == '/' || r == rune(os.PathSeparator) }) {
+		switch part {
+		case ".":
+		case ".codex":
+			if found {
+				return false
+			}
+			found = true
+		default:
+			return false
+		}
+	}
+	return found
+}
+
+func firstEnvValue(env []string, key string) (string, bool) {
+	prefix := key + "="
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			return strings.TrimPrefix(entry, prefix), true
+		}
+	}
+	return "", false
 }
 
 func canonicalTrustPath(path string) string {
 	if path == "" {
 		return ""
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return filepath.Clean(path)
+	if !filepath.IsAbs(path) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return filepath.Clean(path)
+		}
+		path = cwd + string(os.PathSeparator) + path
 	}
-	if realPath, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(realPath)
+	return filepath.Clean(resolvePhysicalTrustPath(path))
+}
+
+func resolvePhysicalTrustPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
 	}
-	return filepath.Clean(abs)
+	trimmed := strings.TrimRight(path, string(os.PathSeparator))
+	parent, leaf := filepath.Split(trimmed)
+	if leaf == "" || parent == "" {
+		return path
+	}
+	resolvedParent := resolvePhysicalTrustPath(parent)
+	return strings.TrimRight(resolvedParent, string(os.PathSeparator)) + string(os.PathSeparator) + leaf
 }

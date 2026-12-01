@@ -389,7 +389,8 @@ func (s *dispatchToolServer) handleContinue(ctx context.Context, _ *mcp.CallTool
 		WorkDir: s.workDir, Handle: strings.TrimSpace(input.Handle),
 		Prompt: input.Prompt, PromptFile: input.PromptFile,
 		Stdout: &out, Stderr: io.Discard, Env: s.env,
-		beforeProvider: s.acquireProvider,
+		beforeProvider:           s.acquireProvider,
+		expectedWorktreeIdentity: s.originWorktreeIdentity,
 	})
 	return decodeResult(&out, err)
 }
