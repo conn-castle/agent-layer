@@ -306,7 +306,8 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 		t.Fatalf("worktree sync: %v", err)
 	}
 
-	for _, rules := range []string{mainRules, filepath.Join(extWT, ".codex", "rules", "default.rules")} {
+	wtRules := filepath.Join(extWT, ".codex", "rules", "default.rules")
+	for _, rules := range []string{mainRules, wtRules} {
 		if content := readTestFile(t, rules); strings.Contains(content, revoked) || !strings.Contains(content, `"status"`) {
 			t.Fatalf("%s not refreshed from commands.allow:\n%s", rules, content)
 		}
@@ -316,6 +317,31 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 	}
 	if hooks, err := os.ReadFile(filepath.Join(mainDir, ".agy", "config", "hooks.json")); err == nil && strings.Contains(string(hooks), "herdr") { // #nosec G304 -- test-owned fixture path.
 		t.Fatalf("main Antigravity HerdR hook survived disabling Antigravity from a worktree:\n%s", hooks)
+	}
+
+	// Disabling Codex CLI while VS Code remains enabled must clear generated
+	// rules in both the worktree and main's repo-local CODEX_HOME so revoked
+	// approvals cannot persist, while preserving user-authored rules.
+	codexDisabled := strings.Replace(disabled, "[agents.codex]\nenabled = true", "[agents.codex]\nenabled = false", 1)
+	if err := os.WriteFile(configPath, []byte(codexDisabled), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+		t.Fatalf("worktree sync with codex disabled: %v", err)
+	}
+	for _, rules := range []string{mainRules, wtRules} {
+		if _, err := os.Lstat(rules); !os.IsNotExist(err) {
+			t.Fatalf("%s survived disabling Codex CLI while VS Code stays enabled: %v", rules, err)
+		}
+	}
+	if err := os.WriteFile(mainRules, []byte("# user-managed rule\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+		t.Fatalf("worktree sync preserving user rules: %v", err)
+	}
+	if got := readTestFile(t, mainRules); got != "# user-managed rule\n" {
+		t.Fatalf("user-authored %s modified: %q", mainRules, got)
 	}
 }
 
@@ -424,5 +450,41 @@ func TestInspectLinkedWorktreeWarningsMatchesSyncRefusals(t *testing.T) {
 				t.Fatal("al doctor inspection missed a conflict al sync refuses")
 			}
 		})
+	}
+
+	// Symlinks and non-directories at main's shared-storage path must also be
+	// refused by both sync and doctor regardless of what occupies the worktree.
+	mainCache := filepath.Join(mainDir, ".agent-layer", "cache")
+	for mainName, occupyMain := range map[string]func() error{
+		"main symlink to dir":   func() error { return os.Symlink(elsewhere, mainCache) },
+		"main dangling symlink": func() error { return os.Symlink(filepath.Join(elsewhere, "missing"), mainCache) },
+		"main regular file":     func() error { return os.WriteFile(mainCache, []byte("file"), 0o600) },
+	} {
+		for wtName, occupyWT := range map[string]func() error{
+			"worktree linked":    func() error { return os.Symlink(mainCache, cache) },
+			"worktree missing":   func() error { return nil },
+			"worktree empty dir": func() error { return os.Mkdir(cache, 0o750) },
+		} {
+			t.Run(mainName+"/"+wtName, func(t *testing.T) {
+				if err := os.RemoveAll(mainCache); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.RemoveAll(cache); err != nil {
+					t.Fatal(err)
+				}
+				if err := occupyMain(); err != nil {
+					t.Fatal(err)
+				}
+				if err := occupyWT(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err == nil {
+					t.Fatal("expected sync to refuse invalid main shared storage")
+				}
+				if !conflict() {
+					t.Fatal("al doctor inspection missed invalid main shared storage")
+				}
+			})
+		}
 	}
 }

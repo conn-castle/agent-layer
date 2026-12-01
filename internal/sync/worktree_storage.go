@@ -38,21 +38,33 @@ func syncLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot strin
 	return nil
 }
 
-func ensureRealDirectory(sys System, dir string) (os.FileInfo, error) {
+func inspectRealDirectory(sys System, dir string) (os.FileInfo, bool, error) {
 	info, err := sys.Lstat(dir)
 	if os.IsNotExist(err) {
-		if mkErr := sys.MkdirAll(dir, 0o755); mkErr != nil {
-			return nil, mkErr
-		}
-		info, err = sys.Lstat(dir)
+		return nil, false, nil
 	}
+	if err != nil {
+		return nil, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, true, fmt.Errorf("%s must be a real directory, not a symlink or file", dir)
+	}
+	return info, true, nil
+}
+
+func ensureRealDirectory(sys System, dir string) (os.FileInfo, error) {
+	info, exists, err := inspectRealDirectory(sys, dir)
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("%s must be a real directory, not a symlink or file", dir)
+	if exists {
+		return info, nil
 	}
-	return info, nil
+	if mkErr := sys.MkdirAll(dir, 0o755); mkErr != nil {
+		return nil, mkErr
+	}
+	info, _, err = inspectRealDirectory(sys, dir)
+	return info, err
 }
 
 // sharedStorageState classifies what occupies a linked worktree's
@@ -186,8 +198,16 @@ func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.
 	for _, relPath := range linkedWorktreeSharedDirs {
 		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
 		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
+		if _, mainExists, mainErr := inspectRealDirectory(sys, mainDir); mainErr != nil {
+			if mainExists {
+				out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageMainInvalidFmt, mainDir), messages.WarningsLinkedWorktreeSharedStorageMainInvalidFix))
+			} else {
+				out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, mainDir, mainErr), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
+			}
+			continue
+		}
 		state, err := classifyLinkedWorktreeSharedEntry(sys, linkPath, func() bool {
-			return linkedWorktreeSharedLinkTargetsMain(linkPath, mainDir)
+			return linkedWorktreeSharedLinkTargetsMain(sys, linkPath, mainDir)
 		})
 		if err != nil {
 			out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, linkPath, err), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
@@ -207,17 +227,20 @@ func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.
 }
 
 // linkedWorktreeSharedLinkTargetsMain reports whether the symlink at linkPath
-// is the link `al sync` manages. Sync creates main's directory before linking,
-// so when that directory does not exist yet a link whose target names it is
-// still the managed link rather than a conflict.
-func linkedWorktreeSharedLinkTargetsMain(linkPath, mainDir string) bool {
-	if mainInfo, err := os.Stat(mainDir); err == nil {
-		targetInfo, statErr := os.Stat(linkPath)
-		return statErr == nil && os.SameFile(targetInfo, mainInfo)
-	} else if !os.IsNotExist(err) {
+// is the link `al sync` manages. Sync requires mainDir to be a real directory
+// (rejecting symlinks and non-directories) and creates it when missing, so a
+// link targeting a missing mainDir is accepted while a symlink or non-directory
+// at mainDir is rejected.
+func linkedWorktreeSharedLinkTargetsMain(sys System, linkPath, mainDir string) bool {
+	mainInfo, mainExists, err := inspectRealDirectory(sys, mainDir)
+	if err != nil {
 		return false
 	}
-	target, err := os.Readlink(linkPath)
+	if mainExists {
+		targetInfo, statErr := sys.Stat(linkPath)
+		return statErr == nil && os.SameFile(targetInfo, mainInfo)
+	}
+	target, err := sys.Readlink(linkPath)
 	if err != nil {
 		return false
 	}

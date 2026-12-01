@@ -588,11 +588,11 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 	slices.Reverse(dirs)
 	projects := table(native, "projects")
 	trust := setting(table(projects, projectRoot), "trust_level")
-	if trust == "" {
+	if trust == "" && found {
 		// A home that trusts only the main checkout still loads a linked
 		// worktree's project layers, matching the linked-worktree trust check.
 		// Explicit entries for the worktree root or any closer directory win.
-		trust = codexMainCheckoutTrust(s, projects)
+		trust = codexMainCheckoutTrust(s, projectRoot, projects)
 	}
 	for _, dir := range dirs {
 		if explicit := setting(table(projects, dir), "trust_level"); explicit != "" {
@@ -619,10 +619,19 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 }
 
 // codexMainCheckoutTrust returns the trust level the selected Codex home
-// records for the main checkout's Git root when the source runs in a linked Git
-// worktree, and "" otherwise.
-func codexMainCheckoutTrust(s credentialSource, projects map[string]any) string {
+// records for the main checkout's Git root when projectRoot is the linked
+// worktree's own Git root (not an independent nested Git repository), and ""
+// otherwise.
+func codexMainCheckoutTrust(s credentialSource, projectRoot string, projects map[string]any) string {
 	if s.root == "" || s.workspaceRoot == "" || clients.SamePath(s.root, s.workspaceRoot) {
+		return ""
+	}
+	wtGitRoot, found, err := root.FindGitRoot(clients.ResolvePath(s.workspaceRoot))
+	if err != nil || !found || !clients.SamePath(projectRoot, wtGitRoot) {
+		return ""
+	}
+	gitInfo, err := os.Stat(filepath.Join(projectRoot, ".git"))
+	if err != nil || !gitInfo.Mode().IsRegular() {
 		return ""
 	}
 	mainRoot := clients.ResolvePath(s.root)

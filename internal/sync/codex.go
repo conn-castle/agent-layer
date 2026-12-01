@@ -61,10 +61,12 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 // workspaceRoot and, in linked Git worktrees with local_config_dir enabled,
 // also patches main's shared CODEX_HOME config when main's home is effective
 // (for Codex CLI or VS Code) or main's .codex already exists. Whenever it
-// refreshes main's shared home for the Codex CLI it also refreshes main's
-// approval rules: native Codex loads rules from its home as well as from
-// trusted project layers, so a command removed from commands.allow would
-// otherwise stay approved through main's stale default.rules.
+// refreshes main's shared home it also keeps main's approval rules in sync
+// (writing them when Codex CLI is enabled and removing any Agent
+// Layer-generated rules file when Codex CLI is disabled): native Codex loads
+// rules from its home as well as from trusted project layers, so a command
+// removed from commands.allow would otherwise stay approved through main's
+// stale default.rules.
 func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) error {
 	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
 	if err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled, nil); err != nil {
@@ -89,7 +91,7 @@ func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, 
 		return err
 	}
 	if !codexEnabled {
-		return nil
+		return cleanCodexRules(sys, configRoot)
 	}
 	return writeCodexRules(sys, configRoot, project)
 }
@@ -156,6 +158,8 @@ func codexHerdRTitleDisabledWarning(sys System, root string) (*warnings.Warning,
 	}, nil
 }
 
+const codexRulesGeneratedPrefix = "# GENERATED FILE\n# Source: .agent-layer/commands.allow\n"
+
 // writeCodexRules generates .codex/rules/default.rules.
 func writeCodexRules(sys System, root string, project *config.ProjectConfig) error {
 	content := buildCodexRules(project)
@@ -170,6 +174,50 @@ func writeCodexRules(sys System, root string, project *config.ProjectConfig) err
 	path := filepath.Join(rulesDir, "default.rules")
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
+	}
+	return nil
+}
+
+// cleanCodexRules removes an Agent Layer-generated .codex/rules/default.rules
+// file without following symlinks or deleting user-authored rules.
+func cleanCodexRules(sys System, root string) error {
+	codexDir := filepath.Join(root, ".codex")
+	rulesDir := filepath.Join(codexDir, "rules")
+	for _, dir := range []string{codexDir, rulesDir} {
+		info, err := sys.Lstat(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return fmt.Errorf(messages.InstallFailedStatFmt, dir, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return nil
+		}
+	}
+	path := filepath.Join(rulesDir, "default.rules")
+	info, err := sys.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf(messages.InstallFailedStatFmt, path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	data, err := sys.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
+	}
+	if !strings.HasPrefix(string(data), codexRulesGeneratedPrefix) {
+		return nil
+	}
+	if err := sys.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
 	}
 	return nil
 }
@@ -740,10 +788,8 @@ func tomlInlineTable(values map[string]string) string {
 
 func buildCodexRules(project *config.ProjectConfig) string {
 	var builder strings.Builder
-	builder.WriteString("# GENERATED FILE\n")
-	builder.WriteString("# Source: .agent-layer/commands.allow\n")
-	builder.WriteString("# Regenerate: al sync\n")
-	builder.WriteString("\n")
+	builder.WriteString(codexRulesGeneratedPrefix)
+	builder.WriteString("# Regenerate: al sync\n\n")
 
 	approvals := projection.BuildApprovals(project.Config, project.CommandsAllow)
 	if !approvals.AllowCommands {
