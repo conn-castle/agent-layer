@@ -178,18 +178,29 @@ func writeCodexRules(sys System, root string, project *config.ProjectConfig) err
 }
 
 // cleanCodexRules removes an Agent Layer-generated .codex/rules/default.rules
-// file, following directory symlinks (matching writeCodexRules) without
-// removing file symlinks or user-authored rules.
+// file, following in-root directory symlinks without deleting outside root,
+// failing on broken/unreadable symlinks, or removing file symlinks or
+// user-authored rules.
 func cleanCodexRules(sys System, root string) error {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		realRoot = filepath.Clean(root)
+	}
 	codexDir := filepath.Join(root, ".codex")
 	rulesDir := filepath.Join(codexDir, "rules")
 	for _, dir := range []string{codexDir, rulesDir} {
-		info, err := sys.Stat(dir)
+		info, err := sys.Lstat(dir)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
 			}
 			return fmt.Errorf(messages.InstallFailedStatFmt, dir, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if !isInRootSymlinkDir(sys, realRoot, dir) {
+				return nil
+			}
+			continue
 		}
 		if !info.IsDir() {
 			return nil
@@ -220,6 +231,18 @@ func cleanCodexRules(sys System, root string) error {
 		return fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
 	}
 	return nil
+}
+
+func isInRootSymlinkDir(sys System, realRoot, dir string) bool {
+	resolved, evalErr := filepath.EvalSymlinks(dir)
+	if evalErr != nil {
+		return false
+	}
+	statInfo, statErr := sys.Stat(dir)
+	if statErr != nil || !statInfo.IsDir() {
+		return false
+	}
+	return resolved == realRoot || strings.HasPrefix(resolved, realRoot+string(os.PathSeparator))
 }
 
 func buildCodexManagedConfigWithSystem(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) (codexManagedConfig, error) {

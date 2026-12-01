@@ -344,43 +344,63 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 		t.Fatalf("user-authored %s modified: %q", mainRules, got)
 	}
 
-	// cleanCodexRules must follow symlinked .codex directories just like
-	// writeCodexRules while still refusing file symlinks.
+	// cleanCodexRules must follow in-root symlinked .codex directories without
+	// deleting generated rules outside the repository root.
 	symRoot := t.TempDir()
-	targetCodex := filepath.Join(t.TempDir(), "codex-target")
-	if err := os.MkdirAll(filepath.Join(targetCodex, "rules"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	symRules := filepath.Join(targetCodex, "rules", "default.rules")
-	if err := os.WriteFile(symRules, []byte(codexRulesGeneratedPrefix+"prefix_rule(pattern=[\"echo\"], decision=\"allow\")\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(targetCodex, filepath.Join(symRoot, ".codex")); err != nil {
-		t.Fatal(err)
-	}
-	if err := cleanCodexRules(RealSystem{}, symRoot); err != nil {
-		t.Fatalf("cleanCodexRules through symlinked .codex: %v", err)
-	}
-	if _, err := os.Lstat(symRules); !os.IsNotExist(err) {
-		t.Fatalf("generated rules inside symlinked .codex survived cleanup: %v", err)
+	inRootCodex := filepath.Join(symRoot, "codex-target")
+	outRootCodex := filepath.Join(t.TempDir(), "codex-outside")
+	for _, tc := range []struct {
+		name, target string
+		wantRemoved  bool
+	}{
+		{"in-root symlink", inRootCodex, true},
+		{"out-of-root symlink", outRootCodex, false},
+	} {
+		if err := os.MkdirAll(filepath.Join(tc.target, "rules"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rules := filepath.Join(tc.target, "rules", "default.rules")
+		if err := os.WriteFile(rules, []byte(codexRulesGeneratedPrefix+"prefix_rule(pattern=[\"echo\"], decision=\"allow\")\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(filepath.Join(symRoot, ".codex"))
+		if err := os.Symlink(tc.target, filepath.Join(symRoot, ".codex")); err != nil {
+			t.Fatal(err)
+		}
+		if err := cleanCodexRules(RealSystem{}, symRoot); err != nil {
+			t.Fatalf("cleanCodexRules (%s): %v", tc.name, err)
+		}
+		_, err := os.Lstat(rules)
+		if removed := os.IsNotExist(err); removed != tc.wantRemoved {
+			t.Fatalf("%s: rules removed = %t, want %t (err=%v)", tc.name, removed, tc.wantRemoved, err)
+		}
 	}
 
-	// Disabling both Codex CLI and VS Code from a linked worktree must clean
-	// managed HerdR/chime hooks from main's .codex/config.toml as well as the worktree's.
+	// Disabling both Codex CLI and VS Code (with local_config_dir = true) from a
+	// linked worktree must clean managed HerdR/chime hooks from both roots.
 	if err := os.WriteFile(configPath, []byte(testWorktreeConfigTOML), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
 		t.Fatalf("re-enable codex sync: %v", err)
 	}
-	bothDisabled := strings.Replace(codexDisabled, "[agents.vscode]\nenabled = true", "[agents.vscode]\nenabled = false", 1)
+	codexConfigs := []string{filepath.Join(mainDir, ".codex", "config.toml"), filepath.Join(extWT, ".codex", "config.toml")}
+	for _, cfg := range codexConfigs {
+		if content := readTestFile(t, cfg); !strings.Contains(content, codexHerdRBeginMarker) {
+			t.Fatalf("fixture: expected HerdR hook in %s before disabling", cfg)
+		}
+	}
+	bothDisabled := strings.Replace(
+		strings.Replace(disabled, "[agents.codex]\nenabled = true", "[agents.codex]\nenabled = false", 1),
+		"[agents.vscode]\nenabled = true", "[agents.vscode]\nenabled = false", 1,
+	)
 	if err := os.WriteFile(configPath, []byte(bothDisabled), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
 		t.Fatalf("worktree sync with codex and vscode disabled: %v", err)
 	}
-	for _, cfg := range []string{filepath.Join(mainDir, ".codex", "config.toml"), filepath.Join(extWT, ".codex", "config.toml")} {
+	for _, cfg := range codexConfigs {
 		if content := readTestFile(t, cfg); strings.Contains(content, codexHerdRBeginMarker) {
 			t.Fatalf("HerdR hook survived disabling Codex and VS Code in %s:\n%s", cfg, content)
 		}

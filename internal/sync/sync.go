@@ -279,7 +279,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		}
 		if !vscodeEnabled {
 			steps = append(steps, func() error { return cleanCodexChimeHook(sys, workspaceRoot) })
-			if linked {
+			if linked && config.CodexLocalConfigDirEnabled(agents.Codex) {
 				steps = append(steps, func() error { return cleanCodexChimeHook(sys, configRoot) })
 			}
 		}
