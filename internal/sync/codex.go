@@ -61,12 +61,11 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 // workspaceRoot and, in linked Git worktrees with local_config_dir enabled,
 // also patches main's shared CODEX_HOME config when main's home is effective
 // (for Codex CLI or VS Code) or main's .codex already exists. Whenever it
-// refreshes main's shared home it also keeps main's approval rules in sync
-// (writing them when Codex CLI is enabled and removing any Agent
-// Layer-generated rules file when Codex CLI is disabled): native Codex loads
-// rules from its home as well as from trusted project layers, so a command
-// removed from commands.allow would otherwise stay approved through main's
-// stale default.rules.
+// refreshes main's shared home for the Codex CLI it also refreshes main's
+// approval rules: native Codex loads rules from its home as well as from
+// trusted project layers, so a command removed from commands.allow would
+// otherwise stay approved through main's stale default.rules. When Codex CLI
+// is disabled, sync.go owns generated-rules cleanup in both roots.
 func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) error {
 	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
 	if err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled, nil); err != nil {
@@ -91,7 +90,7 @@ func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, 
 		return err
 	}
 	if !codexEnabled {
-		return cleanCodexRules(sys, configRoot)
+		return nil
 	}
 	return writeCodexRules(sys, configRoot, project)
 }
@@ -179,19 +178,20 @@ func writeCodexRules(sys System, root string, project *config.ProjectConfig) err
 }
 
 // cleanCodexRules removes an Agent Layer-generated .codex/rules/default.rules
-// file without following symlinks or deleting user-authored rules.
+// file, following directory symlinks (matching writeCodexRules) without
+// removing file symlinks or user-authored rules.
 func cleanCodexRules(sys System, root string) error {
 	codexDir := filepath.Join(root, ".codex")
 	rulesDir := filepath.Join(codexDir, "rules")
 	for _, dir := range []string{codexDir, rulesDir} {
-		info, err := sys.Lstat(dir)
+		info, err := sys.Stat(dir)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
 			}
 			return fmt.Errorf(messages.InstallFailedStatFmt, dir, err)
 		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if !info.IsDir() {
 			return nil
 		}
 	}

@@ -274,11 +274,14 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		steps = append(steps, func() error { return writeCodexRules(sys, workspaceRoot, project) })
 	} else {
 		steps = append(steps, func() error { return cleanCodexRules(sys, workspaceRoot) })
+		if linked {
+			steps = append(steps, func() error { return cleanCodexRules(sys, configRoot) })
+		}
 		if !vscodeEnabled {
-			if linked && config.CodexLocalConfigDirEnabled(agents.Codex) {
-				steps = append(steps, func() error { return cleanCodexRules(sys, configRoot) })
-			}
 			steps = append(steps, func() error { return cleanCodexChimeHook(sys, workspaceRoot) })
+			if linked {
+				steps = append(steps, func() error { return cleanCodexChimeHook(sys, configRoot) })
+			}
 		}
 	}
 

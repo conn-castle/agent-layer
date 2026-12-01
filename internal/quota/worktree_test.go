@@ -38,13 +38,18 @@ func TestCodexQuota_LinkedWorktreeLiveAgentSpecificOverlay(t *testing.T) {
 		Env:    map[string]string{config.BuiltinRepoRootEnvVar: wtDir},
 		Config: config.Config{Agents: config.AgentsConfig{Codex: config.CodexConfig{Enabled: testutil.BoolPtr(true), LocalConfigDir: testutil.BoolPtr(false)}}},
 	}
+	mainAlias := filepath.Join(base, "main-alias")
+	if err := os.Symlink(mainDir, mainAlias); err != nil {
+		t.Fatal(err)
+	}
 	trust := func(dir, level string) string {
 		return "[projects.\"" + dir + "\"]\ntrust_level = \"" + level + "\"\n"
 	}
 	// The overlay applies exactly when the selected home trusts the worktree,
-	// including through main's entry, which the linked-worktree trust check
-	// accepts. Closer explicit entries win, and an independent Git repository
-	// nested inside the worktree does not inherit outer main-checkout trust.
+	// including through main's entry (or a symlink alias to main), which the
+	// linked-worktree trust check accepts. Closer explicit entries win, and an
+	// independent Git repository nested inside the worktree does not inherit
+	// outer main-checkout trust.
 	for _, tc := range []struct {
 		name, workDir, nativeConfig string
 		proj                        *config.ProjectConfig
@@ -52,6 +57,8 @@ func TestCodexQuota_LinkedWorktreeLiveAgentSpecificOverlay(t *testing.T) {
 	}{
 		{"worktree trusted", wtDir, trust(wtDir, "trusted"), project, true},
 		{"only main trusted", wtDir, trust(mainDir, "trusted"), project, true},
+		{"only main symlink alias trusted", wtDir, trust(mainAlias, "trusted"), project, true},
+		{"main alias trusted but worktree untrusted", wtDir, trust(mainAlias, "trusted") + trust(wtDir, "untrusted"), project, false},
 		{"main trusted but worktree untrusted", wtDir, trust(mainDir, "trusted") + trust(wtDir, "untrusted"), project, false},
 		{"nothing trusted", wtDir, "", project, false},
 		{"nested repo with only main trusted", nestedRepo, trust(mainDir, "trusted"), nestedProject, false},

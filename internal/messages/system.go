@@ -142,6 +142,7 @@ const (
 	WarningsLinkedWorktreeSharedStorageUnreadableFix  = "Fix the path's permissions or remove it, then re-run `al sync`."
 	WarningsLinkedWorktreeSharedStorageMainInvalidFmt = "main checkout shared storage path %s must be a real directory, not a symlink or file; al sync refuses to link to it"
 	WarningsLinkedWorktreeSharedStorageMainInvalidFix = "Replace the main checkout path with a real directory (or remove it so `al sync` can create it), then re-run `al sync`."
+	WarningsLinkedWorktreeAgentLayerInvalidFmt        = "linked worktree path %s must be a real directory, not a symlink or file; al sync refuses to overwrite it"
 	WarningsLinkedWorktreeGitignoreOutdatedFmt        = "main checkout %s uses older gitignore patterns that do not ignore symlinked .agent-layer/working and .agent-layer/cache in linked Git worktrees"
 	WarningsLinkedWorktreeGitignoreOutdatedFixFmt     = "Run `al upgrade` or `al upgrade repair-gitignore-block` in %s, then re-run `al sync` in this worktree so `git status` stays clean."
 	WarningsLinkedWorktreeAntigravityHTTPMCPFmt       = "Antigravity HTTP MCP server %q references ${AL_REPO_ROOT}; Antigravity shares .agy/mcp_config.json across worktrees so HTTP URLs/headers resolve against the main checkout"

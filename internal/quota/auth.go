@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -638,7 +639,17 @@ func codexMainCheckoutTrust(s credentialSource, projectRoot string, projects map
 	if gitRoot, found, err := root.FindGitRoot(mainRoot); err == nil && found {
 		mainRoot = gitRoot
 	}
-	return setting(table(projects, mainRoot), "trust_level")
+	if level := setting(table(projects, mainRoot), "trust_level"); level != "" {
+		return level
+	}
+	for _, key := range slices.Sorted(maps.Keys(projects)) {
+		if clients.SamePath(key, mainRoot) {
+			if level := setting(table(projects, key), "trust_level"); level != "" {
+				return level
+			}
+		}
+	}
+	return ""
 }
 
 func codexStoredCredential(ctx context.Context, settings codexSettings, read keyringReader) ([]byte, failure) {

@@ -195,26 +195,35 @@ func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.
 		}
 	}
 	var out []warnings.Warning
-	for _, relPath := range linkedWorktreeSharedDirs {
-		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
-		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
-		if _, mainExists, mainErr := inspectRealDirectory(sys, mainDir); mainErr != nil {
-			if mainExists {
-				out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageMainInvalidFmt, mainDir), messages.WarningsLinkedWorktreeSharedStorageMainInvalidFix))
-			} else {
-				out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, mainDir, mainErr), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
+	wsAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
+	if _, wsExists, wsErr := inspectRealDirectory(sys, wsAgentLayer); wsErr != nil {
+		if wsExists {
+			out = append(out, conflict(".agent-layer", fmt.Sprintf(messages.WarningsLinkedWorktreeAgentLayerInvalidFmt, wsAgentLayer), messages.WarningsLinkedWorktreeSharedStorageReplaceFix))
+		} else {
+			out = append(out, conflict(".agent-layer", fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, wsAgentLayer, wsErr), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
+		}
+	} else {
+		for _, relPath := range linkedWorktreeSharedDirs {
+			linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
+			mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
+			if _, mainExists, mainErr := inspectRealDirectory(sys, mainDir); mainErr != nil {
+				if mainExists {
+					out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageMainInvalidFmt, mainDir), messages.WarningsLinkedWorktreeSharedStorageMainInvalidFix))
+				} else {
+					out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, mainDir, mainErr), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
+				}
+				continue
 			}
-			continue
-		}
-		state, err := classifyLinkedWorktreeSharedEntry(sys, linkPath, func() bool {
-			return linkedWorktreeSharedLinkTargetsMain(sys, linkPath, mainDir)
-		})
-		if err != nil {
-			out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, linkPath, err), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
-			continue
-		}
-		if message, fix, ok := sharedStorageConflict(state, linkPath, mainDir); ok {
-			out = append(out, conflict(relPath, message, fix))
+			state, err := classifyLinkedWorktreeSharedEntry(sys, linkPath, func() bool {
+				return linkedWorktreeSharedLinkTargetsMain(sys, linkPath, mainDir)
+			})
+			if err != nil {
+				out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, linkPath, err), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
+				continue
+			}
+			if message, fix, ok := sharedStorageConflict(state, linkPath, mainDir); ok {
+				out = append(out, conflict(relPath, message, fix))
+			}
 		}
 	}
 	if blockBytes, err := os.ReadFile(filepath.Join(configRoot, ".agent-layer", "gitignore.block")); err == nil { // #nosec G304 -- configRoot is resolved project config root.
@@ -241,11 +250,11 @@ func linkedWorktreeSharedLinkTargetsMain(sys System, linkPath, mainDir string) b
 		return statErr == nil && os.SameFile(targetInfo, mainInfo)
 	}
 	target, err := sys.Readlink(linkPath)
-	if err != nil {
+	if err != nil || target == "" {
 		return false
 	}
 	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(linkPath), target)
+		target = strings.TrimRight(filepath.Dir(linkPath), string(os.PathSeparator)) + string(os.PathSeparator) + target
 	}
-	return providerhome.Canonical(target) == providerhome.Canonical(mainDir)
+	return providerhome.SamePath(target, mainDir)
 }

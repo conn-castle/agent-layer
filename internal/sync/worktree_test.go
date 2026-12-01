@@ -319,10 +319,10 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 		t.Fatalf("main Antigravity HerdR hook survived disabling Antigravity from a worktree:\n%s", hooks)
 	}
 
-	// Disabling Codex CLI while VS Code remains enabled must clear generated
-	// rules in both the worktree and main's repo-local CODEX_HOME so revoked
-	// approvals cannot persist, while preserving user-authored rules.
-	codexDisabled := strings.Replace(disabled, "[agents.codex]\nenabled = true", "[agents.codex]\nenabled = false", 1)
+	// Disabling Codex CLI (even with local_config_dir turned off) while VS Code
+	// remains enabled must clear generated rules in both the worktree and main
+	// so revoked approvals cannot persist, while preserving user-authored rules.
+	codexDisabled := strings.Replace(disabled, "[agents.codex]\nenabled = true\nlocal_config_dir = true", "[agents.codex]\nenabled = false\nlocal_config_dir = false", 1)
 	if err := os.WriteFile(configPath, []byte(codexDisabled), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -342,6 +342,48 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 	}
 	if got := readTestFile(t, mainRules); got != "# user-managed rule\n" {
 		t.Fatalf("user-authored %s modified: %q", mainRules, got)
+	}
+
+	// cleanCodexRules must follow symlinked .codex directories just like
+	// writeCodexRules while still refusing file symlinks.
+	symRoot := t.TempDir()
+	targetCodex := filepath.Join(t.TempDir(), "codex-target")
+	if err := os.MkdirAll(filepath.Join(targetCodex, "rules"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	symRules := filepath.Join(targetCodex, "rules", "default.rules")
+	if err := os.WriteFile(symRules, []byte(codexRulesGeneratedPrefix+"prefix_rule(pattern=[\"echo\"], decision=\"allow\")\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetCodex, filepath.Join(symRoot, ".codex")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanCodexRules(RealSystem{}, symRoot); err != nil {
+		t.Fatalf("cleanCodexRules through symlinked .codex: %v", err)
+	}
+	if _, err := os.Lstat(symRules); !os.IsNotExist(err) {
+		t.Fatalf("generated rules inside symlinked .codex survived cleanup: %v", err)
+	}
+
+	// Disabling both Codex CLI and VS Code from a linked worktree must clean
+	// managed HerdR/chime hooks from main's .codex/config.toml as well as the worktree's.
+	if err := os.WriteFile(configPath, []byte(testWorktreeConfigTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+		t.Fatalf("re-enable codex sync: %v", err)
+	}
+	bothDisabled := strings.Replace(codexDisabled, "[agents.vscode]\nenabled = true", "[agents.vscode]\nenabled = false", 1)
+	if err := os.WriteFile(configPath, []byte(bothDisabled), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
+		t.Fatalf("worktree sync with codex and vscode disabled: %v", err)
+	}
+	for _, cfg := range []string{filepath.Join(mainDir, ".codex", "config.toml"), filepath.Join(extWT, ".codex", "config.toml")} {
+		if content := readTestFile(t, cfg); strings.Contains(content, codexHerdRBeginMarker) {
+			t.Fatalf("HerdR hook survived disabling Codex and VS Code in %s:\n%s", cfg, content)
+		}
 	}
 }
 
@@ -423,6 +465,35 @@ func TestInspectLinkedWorktreeWarningsMatchesSyncRefusals(t *testing.T) {
 	if conflict() {
 		t.Fatal("link to main's not-yet-created directory reported as a conflict")
 	}
+	// A relative link through a missing intermediate directory (`missing/..`)
+	// cannot resolve to mainDir and must be rejected; a valid relative link is accepted.
+	relToMain, err := filepath.Rel(filepath.Dir(cache), filepath.Join(mainDir, ".agent-layer", "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, target string
+		wantConflict bool
+	}{
+		{"valid relative link to missing main", relToMain, false},
+		{"missing intermediate before dotdot", filepath.Dir(relToMain) + string(os.PathSeparator) + "missing" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "cache", true},
+	} {
+		if err := os.Remove(cache); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(tc.target, cache); err != nil {
+			t.Fatal(err)
+		}
+		if got := conflict(); got != tc.wantConflict {
+			t.Fatalf("%s: conflict = %t, want %t", tc.name, got, tc.wantConflict)
+		}
+	}
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(mainDir, ".agent-layer", "cache"), cache); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err != nil {
 		t.Fatalf("worktree sync: %v", err)
 	}
@@ -486,5 +557,30 @@ func TestInspectLinkedWorktreeWarningsMatchesSyncRefusals(t *testing.T) {
 				}
 			})
 		}
+	}
+
+	// A symlink or file at <workspaceRoot>/.agent-layer must also fail both sync and doctor.
+	if err := os.RemoveAll(mainCache); err != nil {
+		t.Fatal(err)
+	}
+	wsAgentLayer := filepath.Join(extWT, ".agent-layer")
+	for name, occupy := range map[string]func() error{
+		"worktree .agent-layer symlink": func() error { return os.Symlink(elsewhere, wsAgentLayer) },
+		"worktree .agent-layer file":    func() error { return os.WriteFile(wsAgentLayer, []byte("file"), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.RemoveAll(wsAgentLayer); err != nil {
+				t.Fatal(err)
+			}
+			if err := occupy(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RunForWorkspaceContext(context.Background(), mainDir, extWT); err == nil {
+				t.Fatal("expected sync to refuse invalid worktree .agent-layer")
+			}
+			if !conflict() {
+				t.Fatal("al doctor inspection missed invalid worktree .agent-layer")
+			}
+		})
 	}
 }
