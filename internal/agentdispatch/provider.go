@@ -282,7 +282,7 @@ func buildProviderCommandForSession(
 	}
 	effectiveWorkDir := workDir
 	if effectiveWorkDir == "" {
-		effectiveWorkDir = project.Root
+		effectiveWorkDir = project.EffectiveWorkspaceRoot()
 	}
 	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, RunMode: mode, SessionMCPServers: sessionMCPServerNames(sessionMCP)}
 	switch target.Name {
@@ -365,7 +365,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 		}
 	}
 	command.Args = args
-	command.Env = claude.ConfigureEnvironment(project.Root, command.Env, project.Config.Agents.Claude, diagnostics)
+	command.Env = claude.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Claude, diagnostics)
 	command.Env = clients.UnsetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv)
 	command.Env = clients.SetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv, claudePrintBackgroundWaitCeilingValue)
 	command.SessionID = sessionID
@@ -418,7 +418,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 	}
 	args = append(args, "-")
 	command.Args = args
-	command.Env = codex.ConfigureEnvironment(project.Root, command.Env, project.Config.Agents.Codex, diagnostics)
+	command.Env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Codex, diagnostics)
 	if err := codex.EnsureSelectedHome(project.Root, command.Env, project.Config.Agents.Codex); err != nil {
 		return providerCommand{}, &ExitError{Code: ExitConfig, Err: err}
 	}
@@ -487,7 +487,7 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	if err := grok.EnsureHome(project.Root); err != nil {
 		return providerCommand{}, wrapExitError(ExitConfig, "prepare Grok home", err)
 	}
-	env := grok.ConfigureEnvironment(project.Root, command.Env, project.Config.Agents.Grok, diagnostics)
+	env := grok.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Grok, diagnostics)
 	switch {
 	case project.Config.Approvals.Mode == config.ApprovalModeYOLO:
 		env = clients.UnsetEnv(env, grokSandboxEnv)
@@ -520,7 +520,7 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 	if err != nil {
 		return providerCommand{}, err
 	}
-	args := []string{execSubcommand, "--json", promptFileFlag, promptPath, "--workspace", project.Root, "--trust-workspace", "--session-id", sessionID, "--user-input-auto-resolve"}
+	args := []string{execSubcommand, "--json", promptFileFlag, promptPath, "--workspace", project.EffectiveWorkspaceRoot(), "--trust-workspace", "--session-id", sessionID, "--user-input-auto-resolve"}
 	resolvedModel := resolveSetting(model, project.Config.Agents.Muse.Model, !targetPinned)
 	args = appendFlag(args, "--model", resolvedModel)
 	resolvedEffort := resolveSetting(effort, project.Config.Agents.Muse.ReasoningEffort, !targetPinned)

@@ -88,21 +88,39 @@ func ResolveHome(current string) string {
 // home when the caller-relative entry is absent. Other relative values retain
 // physical symlink-before-.. semantics; they are never lexically cleaned.
 func ResolveRelativeHome(root, current, name string) string {
+	return ResolveRelativeHomeForWorkspace(root, root, current, name)
+}
+
+// ResolveRelativeHomeForWorkspace is ResolveRelativeHome for dual-root linked
+// worktrees: bare shorthand (e.g. ".codex") at the worktree root resolves to
+// configRoot/<name> even when a disposable <workspaceRoot>/<name> directory
+// exists, while preserving caller-local subdirectory homes and explicit
+// non-shorthand relative overrides.
+func ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, name string) string {
 	selected := ResolveHome(current)
 	if current == "" || filepath.IsAbs(current) {
 		return selected
 	}
 	if homeShorthand(current, name) {
+		if workspaceRoot != "" && SamePath(selected, filepath.Join(workspaceRoot, name)) {
+			return filepath.Join(configRoot, name)
+		}
 		// Inspect the bare caller-relative entry without following it. Trailing
 		// dot components would traverse a dangling symlink and report it absent.
 		if _, err := os.Lstat(name); os.IsNotExist(err) {
-			return filepath.Join(root, name)
+			return filepath.Join(configRoot, name)
 		}
 	}
-	if expected := filepath.Join(root, name); SamePath(selected, expected) {
+	if expected := filepath.Join(configRoot, name); SamePath(selected, expected) {
 		return expected
 	}
 	return selected
+}
+
+// IsHomeShorthand reports whether current is a bare home-directory shorthand
+// spelling for name (such as ".codex", "./.codex", or ".codex/").
+func IsHomeShorthand(current, name string) bool {
+	return current != "" && !filepath.IsAbs(current) && homeShorthand(current, name)
 }
 
 // homeShorthand recognizes spelling variations without cleaning .. or other
@@ -127,12 +145,19 @@ func homeShorthand(current, name string) bool {
 // ClearStaleHome clears this project's managed home and normalizes any other
 // relative override before a child changes its working directory.
 func ClearStaleHome(root string, env []string, key, name string) []string {
+	return ClearStaleHomeForWorkspace(root, root, env, key, name)
+}
+
+// ClearStaleHomeForWorkspace clears an inherited home matching either
+// configRoot/<name> or workspaceRoot/<name>, while preserving and normalizing
+// unrelated overrides.
+func ClearStaleHomeForWorkspace(configRoot, workspaceRoot string, env []string, key, name string) []string {
 	current, ok := GetEnv(env, key)
 	if !ok {
 		return env
 	}
-	selected := ResolveRelativeHome(root, current, name)
-	if current != "" && SamePath(selected, filepath.Join(root, name)) {
+	selected := ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, name)
+	if current != "" && (SamePath(selected, filepath.Join(configRoot, name)) || (workspaceRoot != "" && SamePath(selected, filepath.Join(workspaceRoot, name)))) {
 		return UnsetEnv(env, key)
 	}
 	return SetUniqueEnv(env, key, selected)

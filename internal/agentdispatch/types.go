@@ -126,6 +126,7 @@ type SessionMCPServer struct {
 // between Start/Continue and the shared preparation helpers.
 type runOptions struct {
 	Root              string
+	WorkspaceRoot     string
 	WorkDir           string
 	Model             string
 	ReasoningEffort   string
@@ -148,6 +149,7 @@ type StartOptions struct {
 	// caller cancellation.
 	Context         context.Context
 	Root            string
+	WorkspaceRoot   string
 	WorkDir         string
 	Agent           string
 	Model           string
@@ -195,10 +197,11 @@ type ReserveOptions struct {
 // ContinueOptions configures one asynchronous continuation of a conversation.
 type ContinueOptions struct {
 	// Context cancels prompt-file preparation and guards publication; see StartOptions.Context.
-	Context context.Context
-	Root    string
-	WorkDir string
-	Handle  string
+	Context       context.Context
+	Root          string
+	WorkspaceRoot string
+	WorkDir       string
+	Handle        string
 	// Reservation, when set, launches an `al dispatch reserve --continue`
 	// record (by its returned invocation ID) instead of creating a new
 	// continuation. A set but empty selector names no reservation and launches
@@ -308,6 +311,7 @@ type OptionsRequest struct {
 	// Lookup callbacks may be invoked concurrently across providers.
 	Context       context.Context
 	Root          string
+	WorkspaceRoot string
 	Env           []string
 	Stdout        io.Writer
 	LookPath      func(string) (string, error)

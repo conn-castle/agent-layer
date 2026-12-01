@@ -16,7 +16,16 @@ import (
 // It is the single source for instruction sizing used by both CheckInstructions and the
 // doctor size summary. It returns an error only if the payload cannot be read.
 func MeasureInstructions(rootDir string) (int, string, error) {
-	content, subject, err := getInstructionPayload(rootDir)
+	return MeasureInstructionsForWorkspace(rootDir, rootDir)
+}
+
+// MeasureInstructionsForWorkspace sizes the generated AGENTS.md in workspaceRoot
+// when present, falling back to the ordered instruction sources in configRoot.
+func MeasureInstructionsForWorkspace(configRoot, workspaceRoot string) (int, string, error) {
+	if workspaceRoot == "" {
+		workspaceRoot = configRoot
+	}
+	content, subject, err := getInstructionPayloadForWorkspace(configRoot, workspaceRoot)
 	if err != nil {
 		return 0, "", err
 	}
@@ -27,10 +36,16 @@ func MeasureInstructions(rootDir string) (int, string, error) {
 // rootDir is the project root directory; threshold is the max token count (nil disables warnings).
 // It returns any warnings and an error if the payload cannot be read.
 func CheckInstructions(rootDir string, threshold *int) ([]Warning, error) {
+	return CheckInstructionsForWorkspace(rootDir, rootDir, threshold)
+}
+
+// CheckInstructionsForWorkspace checks instruction size using workspaceRoot's
+// generated AGENTS.md when present, falling back to configRoot's sources.
+func CheckInstructionsForWorkspace(configRoot, workspaceRoot string, threshold *int) ([]Warning, error) {
 	if threshold == nil {
 		return nil, nil
 	}
-	tokens, subject, err := MeasureInstructions(rootDir)
+	tokens, subject, err := MeasureInstructionsForWorkspace(configRoot, workspaceRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -52,25 +67,29 @@ func CheckInstructions(rootDir string, threshold *int) ([]Warning, error) {
 
 // getInstructionPayload returns the combined instruction content and the source subject.
 func getInstructionPayload(rootDir string) (string, string, error) {
-	// 1. Try AGENTS.md
-	agentsPath := filepath.Join(rootDir, "AGENTS.md")
+	return getInstructionPayloadForWorkspace(rootDir, rootDir)
+}
+
+func getInstructionPayloadForWorkspace(configRoot, workspaceRoot string) (string, string, error) {
+	// 1. Try AGENTS.md in workspaceRoot.
+	agentsPath := filepath.Join(workspaceRoot, "AGENTS.md")
 	if _, err := os.Stat(agentsPath); err == nil {
-		content, err := os.ReadFile(agentsPath) // #nosec G304 -- path is rootDir/AGENTS.md, joined from caller-resolved repo root.
+		content, err := os.ReadFile(agentsPath) // #nosec G304 -- path is workspaceRoot/AGENTS.md, joined from caller-resolved workspace root.
 		if err != nil {
 			return "", "", err
 		}
 		return string(content), "AGENTS.md", nil
 	}
 
-	// Without a generated artifact, size the same ordered source snapshot as sync.
-	cfg, err := config.LoadConfigLenient(config.DefaultPaths(rootDir).ConfigPath)
+	// Without a generated artifact, size the same ordered source snapshot as sync from configRoot.
+	cfg, err := config.LoadConfigLenient(config.DefaultPaths(configRoot).ConfigPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", err
 	}
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	files, err := config.LoadOrderedInstructionsFS(os.DirFS(rootDir), rootDir, cfg.Instructions)
+	files, err := config.LoadOrderedInstructionsFS(os.DirFS(configRoot), configRoot, cfg.Instructions)
 	if err != nil {
 		return "", "", err
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/skillvalidator"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/version"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -108,21 +109,32 @@ func parseCLIVersion(output string, prefixedRE *regexp.Regexp) string {
 
 // CheckStructure verifies that required and optional project directories are sane.
 func CheckStructure(root string) []Result {
+	return CheckStructureForWorkspace(root, root)
+}
+
+// CheckStructureForWorkspace verifies required .agent-layer/ in configRoot,
+// optional docs/agent-layer/ in workspaceRoot, and linked-worktree shared
+// storage / gitignore health warnings when workspaceRoot differs from configRoot.
+func CheckStructureForWorkspace(configRoot, workspaceRoot string) []Result {
+	if workspaceRoot == "" {
+		workspaceRoot = configRoot
+	}
 	var results []Result
 	paths := []struct {
+		baseRoot string
 		path     string
 		required bool
 	}{
-		{path: ".agent-layer", required: true},
-		{path: "docs/agent-layer", required: false},
+		{baseRoot: configRoot, path: ".agent-layer", required: true},
+		{baseRoot: workspaceRoot, path: "docs/agent-layer", required: false},
 	}
 
 	for _, entry := range paths {
-		fullPath := filepath.Join(root, entry.path)
+		fullPath := filepath.Join(entry.baseRoot, entry.path)
 		info, err := os.Stat(fullPath)
 		if err != nil {
 			if !entry.required && errors.Is(err, os.ErrNotExist) {
-				warnMissing, scanErr := instructionsReferencePath(root, entry.path)
+				warnMissing, scanErr := instructionsReferencePath(configRoot, entry.path)
 				if scanErr != nil {
 					results = append(results, Result{
 						Status:         StatusFail,
@@ -165,6 +177,16 @@ func CheckStructure(root string) []Result {
 			CheckName: messages.DoctorCheckNameStructure,
 			Message:   fmt.Sprintf(messages.DoctorDirExistsFmt, entry.path),
 		})
+	}
+	if filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
+		for _, w := range alsync.InspectLinkedWorktreeWarnings(configRoot, workspaceRoot) {
+			results = append(results, Result{
+				Status:         StatusWarn,
+				CheckName:      messages.DoctorCheckNameStructure,
+				Message:        w.Message,
+				Recommendation: w.Fix,
+			})
+		}
 	}
 	return results
 }
@@ -211,8 +233,17 @@ func instructionsReferencePath(root string, relPath string) (bool, error) {
 // The doctor orchestrator uses HasFailResultForCheck to skip the corresponding
 // standalone check when one of these results is present.
 func CheckConfig(root string) ([]Result, *config.ProjectConfig) {
+	return CheckConfigForWorkspace(root, root)
+}
+
+// CheckConfigForWorkspace validates configuration loaded from configRoot while
+// binding workspace placeholders (such as AL_REPO_ROOT) to workspaceRoot.
+func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *config.ProjectConfig) {
+	if workspaceRoot == "" {
+		workspaceRoot = configRoot
+	}
 	var results []Result
-	cfg, err := config.LoadProjectConfig(root)
+	cfg, err := config.LoadProjectConfigForWorkspace(configRoot, workspaceRoot)
 	if err != nil {
 		if !errors.Is(err, config.ErrConfigValidation) {
 			// Non-validation failure (env, instructions, skills, etc.) —
@@ -228,7 +259,7 @@ func CheckConfig(root string) ([]Result, *config.ProjectConfig) {
 
 		// Config has validation errors. Try lenient loading so downstream
 		// checks (secrets, agents) can still run.
-		configPath := filepath.Join(root, ".agent-layer", "config.toml")
+		configPath := filepath.Join(configRoot, ".agent-layer", "config.toml")
 		lenientCfg, lenientErr := config.LoadConfigLenient(configPath)
 		if lenientErr != nil {
 			// TOML syntax error or file unreadable — can't recover.
@@ -243,7 +274,7 @@ func CheckConfig(root string) ([]Result, *config.ProjectConfig) {
 
 		// Lenient loading succeeded — report the validation error but return
 		// a partial config so downstream checks can still run.
-		configRelPath := relPathForDoctor(root, configPath)
+		configRelPath := relPathForDoctor(configRoot, configPath)
 		message := fmt.Sprintf(messages.DoctorConfigLoadFailedFmt, err)
 		recommendation := messages.DoctorConfigLoadLenientRecommend
 		if errors.Is(err, config.ErrConfigNeedsUpgrade) {
@@ -263,7 +294,7 @@ func CheckConfig(root string) ([]Result, *config.ProjectConfig) {
 			Message:        message,
 			Recommendation: recommendation,
 		})
-		partial := &config.ProjectConfig{Config: *lenientCfg, Root: root}
+		partial := &config.ProjectConfig{Config: *lenientCfg, Root: configRoot, WorkspaceRoot: workspaceRoot}
 
 		// Best-effort: load .env so CheckSecrets can check against it.
 		// Always inject built-in env vars (e.g., AL_REPO_ROOT) so downstream
@@ -272,7 +303,7 @@ func CheckConfig(root string) ([]Result, *config.ProjectConfig) {
 		// environment), but a malformed/unreadable .env must be surfaced loudly:
 		// silently swallowing it produces a misleading "Missing secret" cascade
 		// from CheckSecrets that points at the wrong root cause.
-		envPath := filepath.Join(root, ".agent-layer", ".env")
+		envPath := filepath.Join(configRoot, ".agent-layer", ".env")
 		var env map[string]string
 		if loaded, envErr := config.LoadEnv(envPath); envErr == nil {
 			env = loaded
@@ -284,12 +315,12 @@ func CheckConfig(root string) ([]Result, *config.ProjectConfig) {
 				Recommendation: messages.DoctorEnvFileUnreadableRecommend,
 			})
 		}
-		partial.Env = config.WithBuiltInEnv(env, root)
+		partial.Env = config.WithBuiltInEnv(env, workspaceRoot)
 
 		// Best-effort: load skills so CheckSkills does not incorrectly report
 		// "No skills configured" when lenient config fallback is active.
-		paths := config.DefaultPaths(root)
-		skillsRelPath := relPathForDoctor(root, paths.SkillsDir)
+		paths := config.DefaultPaths(configRoot)
+		skillsRelPath := relPathForDoctor(configRoot, paths.SkillsDir)
 		skillsDirInfo, statErr := os.Stat(paths.SkillsDir)
 		switch {
 		case errors.Is(statErr, os.ErrNotExist):
@@ -324,6 +355,14 @@ func CheckConfig(root string) ([]Result, *config.ProjectConfig) {
 		if !HasFailResultForCheck(results, messages.DoctorCheckNameSkills) {
 			results = appendImportedSkills(results, partial)
 		}
+		for _, w := range alsync.AntigravityHTTPMCPWorktreeWarnings(partial) {
+			results = append(results, Result{
+				Status:         StatusWarn,
+				CheckName:      messages.DoctorCheckNameConfig,
+				Message:        w.Message,
+				Recommendation: w.Fix,
+			})
+		}
 
 		return results, partial
 	}
@@ -333,6 +372,14 @@ func CheckConfig(root string) ([]Result, *config.ProjectConfig) {
 		CheckName: messages.DoctorCheckNameConfig,
 		Message:   messages.DoctorConfigLoaded,
 	})
+	for _, w := range alsync.AntigravityHTTPMCPWorktreeWarnings(cfg) {
+		results = append(results, Result{
+			Status:         StatusWarn,
+			CheckName:      messages.DoctorCheckNameConfig,
+			Message:        w.Message,
+			Recommendation: w.Fix,
+		})
+	}
 	return appendImportedSkills(results, cfg), cfg
 }
 

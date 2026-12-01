@@ -11,6 +11,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 )
 
 const (
@@ -80,7 +81,15 @@ func HandleMCP(root string, input io.Reader, output io.Writer) error {
 	if !filepath.IsAbs(canonical) || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
 		return json.NewEncoder(output).Encode(response)
 	}
-	data, err := os.ReadFile(filepath.Join(canonical, ".agent-layer", "config.toml"))
+	configRoot := canonical
+	roots, found, err := projectroot.FindProjectRoots(canonical)
+	if err != nil {
+		return fmt.Errorf("resolve Muse approval configuration root: %w", err)
+	}
+	if found {
+		configRoot = roots.ConfigRoot
+	}
+	data, err := os.ReadFile(filepath.Join(configRoot, ".agent-layer", "config.toml")) // #nosec G304 -- configRoot is the validated canonical project configuration root.
 	if err != nil {
 		return fmt.Errorf("read current Muse approval configuration: %w", err)
 	}
@@ -104,7 +113,7 @@ func HandleMCP(root string, input io.Reader, output io.Writer) error {
 		}
 	}
 	if strings.TrimSpace(event.SessionID) != "" {
-		grant, ok, err := readSessionMCPGrant(canonical, strings.TrimSpace(event.SessionID))
+		grant, ok, err := readSessionMCPGrant(configRoot, strings.TrimSpace(event.SessionID))
 		if err != nil {
 			return err
 		}

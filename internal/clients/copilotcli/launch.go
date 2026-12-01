@@ -38,7 +38,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	}
 	// Native Copilot does not discover the generated project config, so load it
 	// explicitly for this session.
-	args = append(args, flagAdditionalMCPConfig, "@"+filepath.Join(cfg.Root, ".copilot", "mcp-config.json"))
+	args = append(args, flagAdditionalMCPConfig, "@"+filepath.Join(cfg.EffectiveWorkspaceRoot(), ".copilot", "mcp-config.json"))
 	// Native Copilot discovers the shared root file independently of its own
 	// projection. Exclude only generated IDs not selected for this client.
 	for _, id := range projection.RootMCPExclusions(cfg.Config, projection.ClientCopilot) {

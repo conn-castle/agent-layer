@@ -168,7 +168,11 @@ func executeDispatch(request dispatchExecution) error {
 			updated.SessionMCPServers = sessionMCP
 			session = updated
 		}
-		command.WorkDir = request.WorkDir
+		effectiveWorkDir := request.WorkDir
+		if effectiveWorkDir == "" {
+			effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
+		}
+		command.WorkDir = effectiveWorkDir
 		request.Run.Record.ProviderLogPath = command.LogPath
 		request.Run.Record.Model = command.Model
 		request.Run.Record.ReasoningEffort = command.Effort
@@ -633,10 +637,10 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	return target, version, prompt, nil
 }
 
-func prepareProjection(project *config.ProjectConfig, root string, stderr io.Writer) error {
+func prepareProjection(project *config.ProjectConfig, configRoot string, workspaceRoot string, stderr io.Writer) error {
 	// The caller holds the project lock and passes the one canonical snapshot
 	// used for prompt construction and every dispatch projection.
-	result, err := sync.RunLockedProject(sync.RealSystem{}, root, project)
+	result, err := sync.RunLockedProjectForWorkspace(sync.RealSystem{}, configRoot, workspaceRoot, project)
 	if err != nil {
 		return syncRunExitError(err)
 	}
@@ -657,19 +661,30 @@ func prepareProjection(project *config.ProjectConfig, root string, stderr io.Wri
 }
 
 // prepareTargetProjection makes the configured skills visible from the
-// provider launch directory. Dispatch state and the canonical generated
-// projection remain rooted at root; a distinct working directory receives a
-// derived target-specific projection so native skill references resolve there.
+// provider launch directory. Dispatch state stays rooted at ConfigRoot while
+// the canonical generated projection lives in workspaceRoot; a distinct working
+// directory receives a derived target-specific projection so native skill
+// references resolve there.
 //
 // The derived projection is built from the same locked combined source snapshot
 // ordinary sync uses, so user-managed and imported skills are equally visible
 // and a concurrent `al skills` mutation cannot be observed half-applied.
-func prepareTargetProjection(project *config.ProjectConfig, root string, workingDir string, target targetMeta) (string, error) {
+func prepareTargetProjection(project *config.ProjectConfig, workspaceRoot string, workingDir string, target targetMeta) (string, error) {
+	if workspaceRoot == "" && project != nil {
+		workspaceRoot = project.EffectiveWorkspaceRoot()
+	}
 	projectionRoot := workingDir
 	if projectionRoot == "" {
-		projectionRoot = root
+		projectionRoot = workspaceRoot
 	}
-	if filepath.Clean(projectionRoot) == filepath.Clean(root) {
+	if project != nil && project.IsLinkedWorktree() {
+		validated, err := validateWorkspaceWorkDir(workspaceRoot, projectionRoot)
+		if err != nil {
+			return "", err
+		}
+		projectionRoot = validated
+	}
+	if filepath.Clean(projectionRoot) == filepath.Clean(workspaceRoot) {
 		return projectionRoot, nil
 	}
 

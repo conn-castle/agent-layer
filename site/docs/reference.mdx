@@ -16,6 +16,7 @@ Agent Layer is explicit by design. It prefers failing fast over guessing, treats
 - [Configuration](#configuration)
 - [Environment variables](#environment-variables)
 - [CLI guide](#cli-guide)
+- [Linked Git worktrees](#linked-git-worktrees)
 - [Dispatch](#dispatch)
 - [Benchmark runner](#benchmark-runner)
 - [Skill import commands](#skill-import-commands)
@@ -526,7 +527,7 @@ AL_GITHUB_PERSONAL_ACCESS_TOKEN=your-token-here
 
 ### Built-in placeholder
 
-`${AL_REPO_ROOT}` is a built-in placeholder for the absolute repo root. Use it in MCP server command arguments or paths when you want runtime expansion.
+`${AL_REPO_ROOT}` is a built-in placeholder for the absolute active workspace root (the repository root in ordinary checkouts, or the linked Git worktree root — or monorepo project root inside that worktree — in linked worktrees). Use it in MCP server command arguments or paths when you want workspace-scoped expansion.
 
 Example:
 
@@ -538,6 +539,24 @@ transport = "stdio"
 command = "npx"
 args = ["-y", "@modelcontextprotocol/server-filesystem@2026.1.14", "${AL_REPO_ROOT}"]
 ```
+
+## Linked Git worktrees
+
+When invoked inside a linked Git worktree (`git worktree add`, nested under `.agent-layer/worktrees/` or located elsewhere), Agent Layer resolves two roots from Git filesystem metadata without shelling out to `git` and while ignoring inherited `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_COMMON_DIR` overrides:
+
+- **Configuration root (`ConfigRoot`, main checkout):** owns `.agent-layer/` configuration (`config.toml`, `instructions/`, `skills/`, `commands.allow`, `gitignore.block`, `.env`, `al.version`), repo-local provider homes (`.claude-config/`, `.codex/`, `.agy/`, `.grok-config/`), durable state (`.agent-layer/state/`), and shared `.agent-layer/working/` & `.agent-layer/cache/`.
+- **Workspace root (`WorkspaceRoot`, linked worktree):** owns disposable generated workspace files (`AGENTS.md`, `.claude/CLAUDE.md`, `.github/copilot-instructions.md`, `.mcp.json`, `.claude/`, `.codex/` project layer, `.grok/`, `.muse/`, `.vscode/`, `.copilot/`, `.agents/`, `.gitignore`) with `${AL_REPO_ROOT}` bound to the worktree.
+
+Ordinary checkouts, subdirectories, initialized or deinitialized submodules, and bare-repo worktrees continue to behave as standalone checkouts. Malformed, dangling, or ambiguous linked-worktree metadata (such as `--separate-git-dir` without `core.worktree`) fails closed with zero writes. Version dispatch reads `<main>/.agent-layer/al.version` and requires `1.6.0` or newer on the main checkout.
+
+### Provider-specific linked-worktree behavior
+
+- **Codex (`al codex`, `al vscode`, dispatch):** `<worktree>/.codex/config.toml` (`0600`) and `<worktree>/.codex/rules/default.rules` serve as a disposable per-worktree project layer resolving `${AL_REPO_ROOT}` to the worktree without passing secrets on provider argv. When `agents.codex.local_config_dir = true` and Codex targets the main repo-local home (or `al vscode` is enabled), `CODEX_HOME` stays anchored to `<main>/.codex`, and `al sync` additively trusts both `<main>` and `<worktree>` in `<main>/.codex/config.toml` while preserving foreign `CODEX_HOME` overrides.
+- **Antigravity (`al agy`, dispatch):** `<main>/.agy/` is shared across main and all worktrees. Stdio MCP servers referencing `${AL_REPO_ROOT}` are projected in `<main>/.agy/antigravity-cli/mcp_config.json` through a workspace-aware launcher (`al __mcp-exec`) that reads `AL_WORKSPACE_ROOT` / `AL_MCP_WORKING_DIR` at runtime without writing secrets to the shared file or argv. HTTP MCP servers referencing `${AL_REPO_ROOT}` emit a sync and `al doctor` warning because shared HTTP URLs/headers resolve against main.
+- **Shared `.agent-layer/working/` and `.agent-layer/cache/`:** `al sync` creates non-replacing symlinks from missing or empty worktree `.agent-layer/working` and `.agent-layer/cache` directories to main so retained work survives `git worktree remove --force`. Non-empty local worktree directories are left intact with a warning. Both `.agent-layer/gitignore.block` (`/.agent-layer/working`, `/.agent-layer/cache`) and `.agent-layer/.gitignore` (`/working`, `/cache`) omit trailing slashes so Git ignores both directories and symlinks. Pre-upgrade tracked-config repos emit a warning until you run `al upgrade` or `al upgrade repair-gitignore-block` in the main checkout.
+- **VS Code launchers:** `open-vscode.*` launchers are skipped in linked worktrees; run `al vscode` inside the worktree to open it with main's configured provider homes.
+- **Muse policy inspection:** `al doctor` and `musepolicy.Inspect` treat live linked worktrees (including monorepo project roots inside linked worktrees) as first-class workspaces rather than nested/throwaway copies; once a worktree is removed, the next Muse-enabled `al sync` prunes its orphaned command grants automatically.
+- **Notices and setup refusals:** `al sync`, `al doctor`, and launchers print a one-line notice naming the main checkout (and noting any inactive `<worktree>/.agent-layer/config.toml`), suppressed by `-q` or `warnings.noise_mode = "quiet"`. Mutating setup commands (`al init`, `al upgrade` apply/rollback/repair-gitignore-block, `al wizard`, and mutating `al skills` / `al instructions` subcommands) refuse cleanly in linked worktrees and direct you to the main checkout; read-only commands (`al doctor`, `al upgrade plan`, `al upgrade prefetch`, `al upgrade rollback --list`, `al skills status`/`diff`, `al instructions status`/`diff`) operate against the main checkout's configuration.
 
 ## CLI guide
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -52,17 +53,62 @@ const (
 // writeCodexConfigWithCLISettings projects shared Codex configuration while
 // allowing callers to exclude terminal-only settings for IDE-only use.
 func writeCodexConfigWithCLISettings(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) error {
-	managed, err := buildCodexManagedConfigWithSystem(sys, root, project, includeCLISettings)
+	return writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings, nil)
+}
+
+// writeCodexConfigForWorkspace writes the disposable project layer under
+// workspaceRoot and, in linked Git worktrees with local_config_dir enabled,
+// also patches main's shared CODEX_HOME config when main's home is effective
+// (or VS Code is enabled, or main's .codex already exists).
+func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) error {
+	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
+	if linked {
+		if err := ensureWorkspacePathContained(sys, workspaceRoot, filepath.Join(workspaceRoot, ".codex", "config.toml"), false); err != nil {
+			return err
+		}
+	}
+	if err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled, nil); err != nil {
+		return err
+	}
+	if !linked || !config.CodexLocalConfigDirEnabled(project.Config.Agents.Codex) {
+		return nil
+	}
+	mainCodexDir := filepath.Join(configRoot, ".codex")
+	mainCodexExists := false
+	if _, err := sys.Stat(mainCodexDir); err == nil {
+		mainCodexExists = true
+	}
+	if !codexHomeTargetsMain(configRoot, workspaceRoot) && !vscodeEnabled && !mainCodexExists {
+		return nil
+	}
+	wtTrusted, err := codexTrustedProjectRoot(workspaceRoot)
+	if err != nil {
+		return err
+	}
+	return writeCodexConfigAtTarget(sys, configRoot, configRoot, workspaceRoot, project, project.ConfigPlaceholderEnv(), codexEnabled, []string{wtTrusted})
+}
+
+func writeCodexConfigAtTarget(
+	sys System,
+	targetRoot string,
+	configRoot string,
+	workspaceRoot string,
+	project *config.ProjectConfig,
+	placeholderEnv map[string]string,
+	includeCLISettings bool,
+	extraTrustedRoots []string,
+) error {
+	managed, err := buildCodexManagedConfigAtTarget(sys, targetRoot, configRoot, workspaceRoot, project, placeholderEnv, includeCLISettings, extraTrustedRoots)
 	if err != nil {
 		return err
 	}
 
-	codexDir := filepath.Join(root, ".codex")
+	codexDir := filepath.Join(targetRoot, ".codex")
 	if err := sys.MkdirAll(codexDir, 0o700); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, codexDir, err)
 	}
 
-	path := filepath.Join(root, ".codex", "config.toml")
+	path := filepath.Join(targetRoot, ".codex", "config.toml")
 	existing, err := readExistingCodexConfig(sys, path)
 	if err != nil {
 		return err
@@ -76,6 +122,39 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 	}
 
 	return nil
+}
+
+// codexHomeTargetsMain reports whether the process CODEX_HOME environment would
+// resolve to main's shared <configRoot>/.codex directory (rather than an
+// explicit foreign CODEX_HOME override).
+func codexHomeTargetsMain(configRoot, workspaceRoot string) bool {
+	current := os.Getenv("CODEX_HOME")
+	if current == "" {
+		return true
+	}
+	canonicalSame := func(a, b string) bool {
+		resolve := func(p string) string {
+			abs, err := filepath.Abs(p)
+			if err != nil {
+				return filepath.Clean(p)
+			}
+			if realPath, err := filepath.EvalSymlinks(abs); err == nil {
+				return filepath.Clean(realPath)
+			}
+			return filepath.Clean(abs)
+		}
+		return resolve(a) == resolve(b)
+	}
+	mainHome := filepath.Join(configRoot, ".codex")
+	wtHome := filepath.Join(workspaceRoot, ".codex")
+	cleaned := filepath.Clean(current)
+	if !filepath.IsAbs(current) && cleaned == ".codex" {
+		if _, err := os.Lstat(".codex"); os.IsNotExist(err) {
+			return true
+		}
+		return canonicalSame(cleaned, mainHome) || canonicalSame(cleaned, wtHome)
+	}
+	return canonicalSame(current, mainHome) || canonicalSame(current, wtHome)
 }
 
 // codexHerdRTitleDisabledWarning reads the just-synced project-local config,
@@ -123,7 +202,20 @@ func writeCodexRules(sys System, root string, project *config.ProjectConfig) err
 }
 
 func buildCodexManagedConfigWithSystem(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) (codexManagedConfig, error) {
-	trustedRoot, err := codexTrustedProjectRoot(root)
+	return buildCodexManagedConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings, nil)
+}
+
+func buildCodexManagedConfigAtTarget(
+	sys System,
+	targetRoot string,
+	configRoot string,
+	workspaceRoot string,
+	project *config.ProjectConfig,
+	placeholderEnv map[string]string,
+	includeCLISettings bool,
+	extraTrustedRoots []string,
+) (codexManagedConfig, error) {
+	trustedRoot, err := codexTrustedProjectRoot(targetRoot)
 	if err != nil {
 		return codexManagedConfig{}, err
 	}
@@ -137,7 +229,7 @@ func buildCodexManagedConfigWithSystem(sys System, root string, project *config.
 		return codexManagedConfig{}, err
 	}
 
-	agentSpecific, _, err := codexAgentSpecificForOutput(sys, root, project.Config.Agents.Codex, includeCLISettings)
+	agentSpecific, _, err := codexAgentSpecificForOutput(sys, configRoot, project.Config.Agents.Codex, includeCLISettings)
 	if err != nil {
 		return codexManagedConfig{}, err
 	}
@@ -203,13 +295,21 @@ func buildCodexManagedConfigWithSystem(sys System, root string, project *config.
 	if err := appendCodexTrustedProject(&builder, trustedRoot, agentSpecific); err != nil {
 		return codexManagedConfig{}, err
 	}
+	for _, extraRoot := range extraTrustedRoots {
+		if extraRoot == "" || extraRoot == trustedRoot {
+			continue
+		}
+		if err := appendCodexTrustedProject(&builder, extraRoot, agentSpecific); err != nil {
+			return codexManagedConfig{}, err
+		}
+	}
 
 	if chimeEnabled {
 		appendCodexSectionBreak(&builder)
 		appendCodexChimeBlock(&builder)
 	}
 	if herdREnabled {
-		command, err := herdrCommand("codex", root)
+		command, err := herdrCommandForWorkspace("codex", configRoot, workspaceRoot)
 		if err != nil {
 			return codexManagedConfig{}, err
 		}
@@ -227,10 +327,13 @@ func buildCodexManagedConfigWithSystem(sys System, root string, project *config.
 		builder.WriteString(codexHerdREndMarker + "\n")
 	}
 
-	placeholderEnv := project.PlaceholderEnv()
+	otherRoot := configRoot
+	if targetRoot == configRoot {
+		otherRoot = workspaceRoot
+	}
 	var resolved []projection.ResolvedMCPServer
 	if config.HasProviderPassthroughKey(agentSpecific, config.CodexMCPServersKey) {
-		builtIn, ok, err := projection.RootedBuiltInDispatchServer(project.Config, projection.ClientCodex, root, dispatchLauncherOptions(sys))
+		builtIn, ok, err := projection.RootedBuiltInDispatchServerForRoots(project.Config, projection.ClientCodex, targetRoot, otherRoot, dispatchLauncherOptions(sys))
 		if err != nil {
 			return codexManagedConfig{}, err
 		}
@@ -247,10 +350,11 @@ func buildCodexManagedConfigWithSystem(sys System, root string, project *config.
 	} else {
 		// Use placeholder syntax for initial resolution (needed for bearer_token_env_var extraction).
 		var err error
-		resolved, err = projection.EffectiveMCPServers(
+		resolved, err = projection.EffectiveMCPServersForRoots(
 			project.Config,
 			placeholderEnv,
 			projection.ClientCodex,
+			otherRoot,
 			projection.ClientPlaceholderResolver("${%s}"),
 			dispatchLauncherOptions(sys),
 		)
@@ -283,12 +387,14 @@ func buildCodexManagedConfigWithSystem(sys System, root string, project *config.
 	}
 
 	return codexManagedConfig{
-		Content:       builder.String(),
-		TrustedRoot:   trustedRoot,
-		ProjectRoot:   root,
-		AgentSpecific: agentSpecific,
-		ChimeEnabled:  chimeEnabled,
-		HerdREnabled:  herdREnabled,
+		Content:           builder.String(),
+		TrustedRoot:       trustedRoot,
+		ExtraTrustedRoots: extraTrustedRoots,
+		ProjectRoot:       configRoot,
+		WorkspaceRoot:     workspaceRoot,
+		AgentSpecific:     agentSpecific,
+		ChimeEnabled:      chimeEnabled,
+		HerdREnabled:      herdREnabled,
 	}, nil
 }
 

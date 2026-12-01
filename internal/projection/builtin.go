@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -42,6 +43,12 @@ const (
 	// Clients expand ${...} in argv, so the script avoids it.
 	builtInDispatchScript  = `AL_MCP_WORKING_DIR=$PWD; export AL_MCP_WORKING_DIR; cd "$1" || exit; if [ -n "$2" ]; then AL_DEV_EXECUTABLE=$2; AL_DEV_BYPASS_VERSION_DISPATCH=1; AL_DEV_SOURCE_ROOT=$1; export AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; exec "$2" dispatch mcp-server; fi; unset AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; if [ -x "$3" ]; then case ":$PATH:" in *":$4:"*) ;; "::") PATH=$4 ;; *) PATH=$PATH:$4 ;; esac; AL_INSTALLED_EXECUTABLE=$3; export PATH AL_INSTALLED_EXECUTABLE; exec "$3" dispatch mcp-server; fi; exec al dispatch mcp-server`
 	builtInDispatchArgZero = "agent-layer-mcp"
+	// mcpExecScript wraps workspace-aware stdio MCP servers inside shared-home
+	// configs (such as Antigravity's .agy/antigravity-cli/mcp_config.json) so
+	// ${AL_REPO_ROOT} resolves per-session without leaking secrets into argv.
+	// Clients expand ${...} in argv, so the script avoids ${...}.
+	mcpExecScript  = `AL_MCP_WORKING_DIR=$PWD; export AL_MCP_WORKING_DIR; cd "$1" || exit; if [ -n "$2" ]; then AL_DEV_EXECUTABLE=$2; AL_DEV_BYPASS_VERSION_DISPATCH=1; AL_DEV_SOURCE_ROOT=$1; export AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; exec "$2" __mcp-exec --client "$5" --server "$6"; fi; unset AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; if [ -x "$3" ]; then case ":$PATH:" in *":$4:"*) ;; "::") PATH=$4 ;; *) PATH=$PATH:$4 ;; esac; AL_INSTALLED_EXECUTABLE=$3; export PATH AL_INSTALLED_EXECUTABLE; exec "$3" __mcp-exec --client "$5" --server "$6"; fi; exec al __mcp-exec --client "$5" --server "$6"`
+	mcpExecArgZero = "agent-layer-mcp-exec"
 )
 
 // BuiltInDispatchServer returns the derived Agent Dispatch MCP server for one
@@ -77,12 +84,19 @@ type DispatchLauncherOptions struct {
 // when nothing was recorded or the recorded entry is no longer executable.
 // Options can omit the installed entry when generating portable projections.
 func RootedBuiltInDispatchServer(cfg config.Config, client string, repoRoot string, options DispatchLauncherOptions) (ResolvedMCPServer, bool, error) {
+	return RootedBuiltInDispatchServerForRoots(cfg, client, repoRoot, repoRoot, options)
+}
+
+// RootedBuiltInDispatchServerForRoots returns the built-in server rooted at
+// targetRoot while validating/resolving development executables against both
+// targetRoot and configRoot (supporting main-rooted and worktree-rooted dev builds).
+func RootedBuiltInDispatchServerForRoots(cfg config.Config, client string, targetRoot string, configRoot string, options DispatchLauncherOptions) (ResolvedMCPServer, bool, error) {
 	builtIn, ok := BuiltInDispatchServer(cfg, client)
 	if !ok {
 		return ResolvedMCPServer{}, false, nil
 	}
-	if repoRoot != "" {
-		if err := versiondispatch.ValidateDevelopmentExecutable(repoRoot); err != nil {
+	if targetRoot != "" {
+		if err := versiondispatch.ValidateDevelopmentExecutableForRoots(targetRoot, configRoot); err != nil {
 			return ResolvedMCPServer{}, false, err
 		}
 		// Preserve the caller cwd for current binaries while keeping the actual al
@@ -96,9 +110,76 @@ func RootedBuiltInDispatchServer(cfg config.Config, client string, repoRoot stri
 		if installed != "" {
 			installedDir = filepath.Dir(installed)
 		}
-		builtIn.Args = []string{"-c", builtInDispatchScript, builtInDispatchArgZero, repoRoot, versiondispatch.DevelopmentExecutable(repoRoot), installed, installedDir}
+		builtIn.Args = []string{"-c", builtInDispatchScript, builtInDispatchArgZero, targetRoot, versiondispatch.DevelopmentExecutableForRoots(targetRoot, configRoot), installed, installedDir}
 	}
 	return builtIn, true, nil
+}
+
+// RootedMCPExecServer returns a workspace-aware stdio wrapper server that
+// invokes `al __mcp-exec --client <client> --server <serverID>` rooted at
+// configRoot so shared-home MCP configs resolve ${AL_REPO_ROOT} per active
+// session without embedding secrets into argv or the shared MCP config file.
+func RootedMCPExecServer(client, serverID, configRoot, workspaceRoot string, options DispatchLauncherOptions) (ResolvedMCPServer, error) {
+	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(configRoot, workspaceRoot); err != nil {
+		return ResolvedMCPServer{}, err
+	}
+	installed, installedDir := "", ""
+	if !options.OmitInstalledExecutable {
+		installed = InstalledExecutable()
+	}
+	if installed != "" {
+		installedDir = filepath.Dir(installed)
+	}
+	return ResolvedMCPServer{
+		ID:        serverID,
+		Transport: config.TransportStdio,
+		Command:   builtInDispatchShell,
+		Args: []string{
+			"-c",
+			mcpExecScript,
+			mcpExecArgZero,
+			configRoot,
+			versiondispatch.DevelopmentExecutableForRoots(configRoot, workspaceRoot),
+			installed,
+			installedDir,
+			client,
+			serverID,
+		},
+	}, nil
+}
+
+// ServerReferencesRepoRoot reports whether any field of server references the
+// built-in ${AL_REPO_ROOT} placeholder.
+func ServerReferencesRepoRoot(server config.MCPServer) bool {
+	containsRepoRoot := func(s string) bool {
+		return slices.Contains(envref.Names(s), config.BuiltinRepoRootEnvVar)
+	}
+	switch server.Transport {
+	case config.TransportHTTP:
+		if containsRepoRoot(server.URL) {
+			return true
+		}
+		for _, v := range server.Headers {
+			if containsRepoRoot(v) {
+				return true
+			}
+		}
+	case config.TransportStdio:
+		if containsRepoRoot(server.Command) {
+			return true
+		}
+		for _, arg := range server.Args {
+			if containsRepoRoot(arg) {
+				return true
+			}
+		}
+		for _, v := range server.Env {
+			if containsRepoRoot(v) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // InstalledExecutable returns the absolute installed al entry point that the
@@ -202,12 +283,19 @@ func clientAgentEnabled(cfg config.Config, client string) bool {
 // user's enabled servers plus the derived built-in Agent Dispatch server. A nil
 // resolver keeps resolved env values.
 func EffectiveMCPServers(cfg config.Config, env map[string]string, client string, resolver EnvVarResolver, options DispatchLauncherOptions) ([]ResolvedMCPServer, error) {
+	return EffectiveMCPServersForRoots(cfg, env, client, env[config.BuiltinRepoRootEnvVar], resolver, options)
+}
+
+// EffectiveMCPServersForRoots is EffectiveMCPServers with an explicit
+// configRoot so worktree-rooted development executables are honored alongside
+// main-rooted ones.
+func EffectiveMCPServersForRoots(cfg config.Config, env map[string]string, client string, configRoot string, resolver EnvVarResolver, options DispatchLauncherOptions) ([]ResolvedMCPServer, error) {
 	resolved, err := resolveServers(clientServers(cfg.MCP.Servers, client), env, resolver)
 	if err != nil {
 		return nil, err
 	}
 	sortServersByID(resolved)
-	builtIn, ok, err := RootedBuiltInDispatchServer(cfg, client, env[config.BuiltinRepoRootEnvVar], options)
+	builtIn, ok, err := RootedBuiltInDispatchServerForRoots(cfg, client, env[config.BuiltinRepoRootEnvVar], configRoot, options)
 	if err != nil {
 		return nil, err
 	}
@@ -344,6 +432,7 @@ func RootMCPExclusions(cfg config.Config, client string) []string {
 func BuiltInDispatchEnvVars() []string {
 	return []string{
 		"AL_DISPATCH_ACTIVE", "AL_DISPATCH_MAX_DEPTH", "AL_RUN_ID", "AL_RUN_DIR",
+		config.EnvWorkspaceRoot,
 		versiondispatch.EnvDevelopmentBypassVersionDispatch,
 		versiondispatch.EnvDevelopmentExecutable,
 	}

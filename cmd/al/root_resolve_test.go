@@ -4,51 +4,54 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/root"
 )
 
-func TestResolveRepoRoot_FindAgentLayerError(t *testing.T) {
-	original := findAgentLayerRoot
-	findAgentLayerRoot = func(string) (string, bool, error) {
-		return "", false, errors.New("find failed")
+func TestResolveProjectRoots_FindError(t *testing.T) {
+	original := findProjectRoots
+	findProjectRoots = func(string) (root.ProjectRoots, bool, error) {
+		return root.ProjectRoots{}, false, errors.New("find failed")
 	}
-	t.Cleanup(func() { findAgentLayerRoot = original })
+	t.Cleanup(func() { findProjectRoots = original })
 
-	_, err := resolveRepoRoot()
+	_, err := resolveProjectRoots()
 	if err == nil {
-		t.Fatal("expected resolveRepoRoot to propagate find error")
+		t.Fatal("expected resolveProjectRoots to propagate find error")
 	}
 	if err.Error() != "find failed" {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
-func TestResolveRepoRootAndWorkingDirPreservesCallerDirectory(t *testing.T) {
+func TestResolveProjectRootsAndWorkingDirPreservesCallerDirectory(t *testing.T) {
 	workingDir := filepath.Join(t.TempDir(), "linked-worktree")
 	originalGetwd := getwd
-	originalFind := findAgentLayerRoot
+	originalFind := findProjectRoots
 	getwd = func() (string, error) { return workingDir, nil }
-	findAgentLayerRoot = func(got string) (string, bool, error) {
+	findProjectRoots = func(got string) (root.ProjectRoots, bool, error) {
 		if got != workingDir {
 			t.Fatalf("find root input = %q, want %q", got, workingDir)
 		}
-		return "/config-root", true, nil
+		return root.ProjectRoots{ConfigRoot: "/config-root", WorkspaceRoot: workingDir, LinkedWorktree: true}, true, nil
 	}
 	t.Cleanup(func() {
 		getwd = originalGetwd
-		findAgentLayerRoot = originalFind
+		findProjectRoots = originalFind
 	})
 
-	root, gotWorkingDir, err := resolveRepoRootAndWorkingDir()
+	roots, gotWorkingDir, err := resolveProjectRootsAndWorkingDir()
 	if err != nil {
-		t.Fatalf("resolve root and working directory: %v", err)
+		t.Fatalf("resolve project roots and working directory: %v", err)
 	}
-	if root != "/config-root" || gotWorkingDir != workingDir {
-		t.Fatalf("resolved root/workdir = %q/%q", root, gotWorkingDir)
+	if roots.ConfigRoot != "/config-root" || roots.WorkspaceRoot != workingDir || gotWorkingDir != workingDir {
+		t.Fatalf("resolved roots/workdir = %+v / %q", roots, gotWorkingDir)
 	}
 }
 
-func TestResolveRepoRootAndWorkingDirResolvesRootWithoutRewritingCallerDirectory(t *testing.T) {
+func TestResolveProjectRootsAndWorkingDirResolvesRootWithoutRewritingCallerDirectory(t *testing.T) {
 	repo := t.TempDir()
 	if err := os.Mkdir(filepath.Join(repo, ".agent-layer"), 0o700); err != nil {
 		t.Fatalf("mkdir .agent-layer: %v", err)
@@ -69,18 +72,60 @@ func TestResolveRepoRootAndWorkingDirResolvesRootWithoutRewritingCallerDirectory
 	getwd = func() (string, error) { return logicalWorkingDir, nil }
 	t.Cleanup(func() { getwd = originalGetwd })
 
-	gotRoot, gotWorkingDir, err := resolveRepoRootAndWorkingDir()
+	gotRoots, gotWorkingDir, err := resolveProjectRootsAndWorkingDir()
 	if err != nil {
-		t.Fatalf("resolve root and working directory: %v", err)
+		t.Fatalf("resolve project roots and working directory: %v", err)
 	}
 	wantRoot, err := filepath.EvalSymlinks(repo)
 	if err != nil {
 		t.Fatalf("resolve expected repository root: %v", err)
 	}
-	if gotRoot != wantRoot {
-		t.Fatalf("resolved root = %q, want real root %q", gotRoot, wantRoot)
+	if gotRoots.ConfigRoot != wantRoot || gotRoots.WorkspaceRoot != wantRoot {
+		t.Fatalf("resolved roots = %+v, want real root %q", gotRoots, wantRoot)
 	}
 	if gotWorkingDir != logicalWorkingDir {
 		t.Fatalf("working directory = %q, want original caller value %q", gotWorkingDir, logicalWorkingDir)
+	}
+}
+
+func TestResolveProjectRootsAndWorkingDir_PropagatesErrorAndRefusesMutation(t *testing.T) {
+	workingDir := filepath.Join(t.TempDir(), "linked-wt")
+	originalGetwd := getwd
+	originalFind := findProjectRoots
+	getwd = func() (string, error) { return workingDir, nil }
+	findProjectRoots = func(got string) (root.ProjectRoots, bool, error) {
+		if got != workingDir {
+			t.Fatalf("findProjectRoots input = %q, want %q", got, workingDir)
+		}
+		return root.ProjectRoots{}, false, errors.New("malformed worktree")
+	}
+	t.Cleanup(func() {
+		getwd = originalGetwd
+		findProjectRoots = originalFind
+	})
+
+	if _, err := resolveProjectRoots(); err == nil || err.Error() != "malformed worktree" {
+		t.Fatalf("expected malformed worktree error, got %v", err)
+	}
+
+	findProjectRoots = func(string) (root.ProjectRoots, bool, error) {
+		return root.ProjectRoots{
+			ConfigRoot:     "/main-checkout",
+			WorkspaceRoot:  workingDir,
+			LinkedWorktree: true,
+		}, true, nil
+	}
+	roots, gotWD, err := resolveProjectRootsAndWorkingDir()
+	if err != nil {
+		t.Fatalf("resolveProjectRootsAndWorkingDir: %v", err)
+	}
+	if !roots.LinkedWorktree || roots.ConfigRoot != "/main-checkout" || roots.WorkspaceRoot != workingDir || gotWD != workingDir {
+		t.Fatalf("unexpected resolved roots/wd: %+v / %q", roots, gotWD)
+	}
+	if err := refuseLinkedWorktreeMutation("init", roots); err == nil || !strings.Contains(err.Error(), "/main-checkout") {
+		t.Fatalf("expected linked worktree refusal pointing to main checkout, got %v", err)
+	}
+	if err := refuseLinkedWorktreeMutation("init", root.ProjectRoots{ConfigRoot: "/main-checkout", WorkspaceRoot: "/main-checkout"}); err != nil {
+		t.Fatalf("ordinary checkout should not refuse mutation: %v", err)
 	}
 }

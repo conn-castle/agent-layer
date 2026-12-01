@@ -36,12 +36,16 @@ type grokTrustedFoldersFile struct {
 }
 
 func writeGrokTrustedFolders(sys System, root string) error {
-	absRoot, err := grokTrustedFolderRoot(root)
+	return writeGrokTrustedFoldersForWorkspace(sys, root, root)
+}
+
+func writeGrokTrustedFoldersForWorkspace(sys System, configRoot, workspaceRoot string) error {
+	absRoot, err := grokTrustedFolderRoot(workspaceRoot)
 	if err != nil {
 		return err
 	}
 
-	homeDir := filepath.Join(root, ".grok-config")
+	homeDir := filepath.Join(configRoot, ".grok-config")
 	if err := fsutil.EnsurePrivateDir(homeDir); err != nil {
 		return fmt.Errorf(messages.SyncGrokHomeEnsureFailedFmt, err)
 	}

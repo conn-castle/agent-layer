@@ -121,9 +121,9 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	if err := EnsureHome(cfg.Root); err != nil {
 		return err
 	}
-	env = ConfigureEnvironment(cfg.Root, env, cfg.Config.Agents.Grok, os.Stderr)
+	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Grok, os.Stderr)
 	if runInfo != nil {
-		if err := herdr.CaptureLaunch(cfg.Root, runInfo.Dir, env, "grok"); err != nil {
+		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "grok"); err != nil {
 			return fmt.Errorf("prepare Grok HerdR recovery: %w", err)
 		}
 	}
@@ -139,7 +139,17 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 // Callers that set GROK_HOME must call EnsureHome first so the Grok CLI
 // cannot create the isolated home with default 0755 permissions.
 func ConfigureEnvironment(root string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
-	env = ensureGrokHomeWithWarning(root, env, warning)
+	return ConfigureEnvironmentForWorkspace(root, root, env, cfg, warning)
+}
+
+// ConfigureEnvironmentForWorkspace applies Grok environment rules with
+// GROK_HOME anchored to configRoot (main checkout) while resolving shorthand
+// relative overrides against workspaceRoot.
+func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
+	if workspaceRoot == "" {
+		workspaceRoot = configRoot
+	}
+	env = ensureGrokHomeWithWarningForWorkspace(configRoot, workspaceRoot, env, warning)
 	env = clients.SetEnv(env, EnvClaudeAgents, "false")
 	if config.GrokDisableMemory(cfg) {
 		env = clients.SetEnv(env, EnvMemory, "0")
@@ -151,13 +161,19 @@ func ConfigureEnvironment(root string, env []string, cfg config.GrokConfig, warn
 // relative overrides absolute. Bare-name spellings fall back to .grok-config
 // under the project root only when the caller-relative entry is absent.
 func ClearStaleHome(root string, env []string) []string {
-	return clients.ClearStaleHome(root, env, EnvHome, homeDirName)
+	return ClearStaleHomeForWorkspace(root, root, env)
 }
 
-func ensureGrokHomeWithWarning(root string, env []string, warning io.Writer) []string {
-	expected := HomeDir(root)
+// ClearStaleHomeForWorkspace removes inherited GROK_HOME matching either
+// configRoot or workspaceRoot.
+func ClearStaleHomeForWorkspace(configRoot, workspaceRoot string, env []string) []string {
+	return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, homeDirName)
+}
+
+func ensureGrokHomeWithWarningForWorkspace(configRoot, workspaceRoot string, env []string, warning io.Writer) []string {
+	expected := HomeDir(configRoot)
 	current, ok := clients.GetEnv(env, EnvHome)
-	if ok && current != "" && !clients.SamePath(clients.ResolveRelativeHome(root, current, homeDirName), expected) && warning != nil {
+	if ok && current != "" && !clients.SamePath(clients.ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, homeDirName), expected) && warning != nil {
 		_, _ = fmt.Fprintf(warning, messages.ClientsGrokHomeWarningFmt, current, expected)
 	}
 	return clients.SetUniqueEnv(env, EnvHome, expected)

@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/doctor"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -24,28 +25,40 @@ import (
 )
 
 var (
-	checkInstructions   = warnings.CheckInstructions
-	measureInstructions = warnings.MeasureInstructions
-	checkMCPServers     = warnings.CheckMCPServers
-	checkPolicy         = warnings.CheckPolicy
-	checkModels         = doctor.CheckModelsWithProgress
+	checkInstructions               = warnings.CheckInstructions
+	checkInstructionsForWorkspace   = warnings.CheckInstructionsForWorkspace
+	measureInstructions             = warnings.MeasureInstructions
+	measureInstructionsForWorkspace = warnings.MeasureInstructionsForWorkspace
+	checkMCPServers                 = warnings.CheckMCPServers
+	checkPolicy                     = warnings.CheckPolicy
+	checkModels                     = doctor.CheckModelsWithProgress
 )
 
 func newDoctorCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   messages.DoctorUse,
 		Short: messages.DoctorShort,
+		Long:  messages.DoctorLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
 			out := cmd.OutOrStdout()
 			quiet, _ := cmd.Flags().GetBool("quiet")
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
 
-			_, _ = fmt.Fprintf(out, messages.DoctorHealthCheckFmt, root)
+			if roots.LinkedWorktree {
+				_, _ = fmt.Fprintf(out, messages.DoctorHealthCheckWorktreeFmt, roots.WorkspaceRoot, roots.ConfigRoot)
+				if !quiet {
+					if notice := clients.FormatLinkedWorktreeNotice(roots); notice != "" {
+						_, _ = fmt.Fprintln(out, notice)
+					}
+				}
+			} else {
+				_, _ = fmt.Fprintf(out, messages.DoctorHealthCheckFmt, roots.ConfigRoot)
+			}
 
 			hasFail := false
 			report := func(results ...doctor.Result) {
@@ -61,10 +74,10 @@ func newDoctorCmd() *cobra.Command {
 			}
 
 			// 1. Check Structure
-			report(doctor.CheckStructure(root)...)
+			report(doctor.CheckStructureForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)...)
 
 			// 2. Check Config
-			configResults, cfg := doctor.CheckConfig(root)
+			configResults, cfg := doctor.CheckConfigForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
 			report(configResults...)
 			// Start discovery alongside the remaining checks; no sync is needed.
 			var modelResults chan doctor.Result
@@ -88,7 +101,7 @@ func newDoctorCmd() *cobra.Command {
 
 			// 3. Check for stale flat-format skills (runs regardless of config load
 			// state, since flat-format skills cause config loading to fail).
-			report(doctor.CheckFlatFormatSkills(root)...)
+			report(doctor.CheckFlatFormatSkills(roots.ConfigRoot)...)
 
 			if cfg != nil {
 				// 4. Check Secrets.
@@ -154,7 +167,12 @@ func newDoctorCmd() *cobra.Command {
 				}
 
 				// Instructions check
-				instWarnings, err := checkInstructions(root, cfg.Config.Warnings.InstructionTokenThreshold)
+				var instWarnings []warnings.Warning
+				if roots.LinkedWorktree {
+					instWarnings, err = checkInstructionsForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot, cfg.Config.Warnings.InstructionTokenThreshold)
+				} else {
+					instWarnings, err = checkInstructions(roots.ConfigRoot, cfg.Config.Warnings.InstructionTokenThreshold)
+				}
 				if err != nil {
 					_, _ = fmt.Fprintln(out, color.RedString(messages.DoctorInstructionsCheckFailedFmt, err))
 					hasFail = true
@@ -163,7 +181,11 @@ func newDoctorCmd() *cobra.Command {
 				}
 				// Measure instructions for the size summary (independent of the threshold check
 				// above, which is skipped entirely when the threshold is disabled).
-				instTokens, instSubject, instErr = measureInstructions(root)
+				if roots.LinkedWorktree {
+					instTokens, instSubject, instErr = measureInstructionsForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
+				} else {
+					instTokens, instSubject, instErr = measureInstructions(roots.ConfigRoot)
+				}
 
 				// MCP check (Doctor runs discovery)
 				enabledServerIDs := projection.EffectiveEnabledServerIDs(cfg.Config)

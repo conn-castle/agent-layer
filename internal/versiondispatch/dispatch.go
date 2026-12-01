@@ -36,7 +36,8 @@ const (
 	sourceCurrent = "current"
 	sourcePin     = "pin"
 
-	quietFlagMinVersion = "0.8.7"
+	quietFlagMinVersion      = "0.8.7"
+	linkedWorktreeMinVersion = "1.6.0"
 
 	// installedEntryName is the only executable name recorded as an installed
 	// entry; generated launchers and nested calls invoke al by this name.
@@ -85,12 +86,13 @@ func maybeExecWithOptions(ctx context.Context, sys System, args []string, curren
 		return nil
 	}
 
-	rootDir, found, err := sys.FindAgentLayerRoot(cwd)
+	roots, found, err := sys.FindProjectRoots(cwd)
 	if err != nil {
 		return err
 	}
+	rootDir := roots.ConfigRoot
 
-	if development && sameDevelopmentRoot(rootDir, sys.Getenv(EnvDevelopmentSourceRoot)) {
+	if development && sameDevelopmentRootAny(sys.Getenv(EnvDevelopmentSourceRoot), roots.ConfigRoot, roots.WorkspaceRoot) {
 		devExe := sys.Getenv(EnvDevelopmentExecutable)
 		if devExe != "" && opts.runningImage != nil && opts.sameAs != nil && opts.sameAs(devExe) == nil {
 			return handOffToImage(ctx, sys, opts, args, current, true)
@@ -101,6 +103,9 @@ func maybeExecWithOptions(ctx context.Context, sys System, args []string, curren
 	requested, source, warning, overridePinned, hasOverridePinned, err := resolveRequestedVersion(sys, rootDir, found, current)
 	if err != nil {
 		return err
+	}
+	if roots.LinkedWorktree && !version.IsDev(requested) && !semverAtLeast(requested, linkedWorktreeMinVersion) {
+		return fmt.Errorf(messages.DispatchLinkedWorktreeVersionUnsupportedFmt, linkedWorktreeMinVersion, roots.ConfigRoot, requested, roots.ConfigRoot)
 	}
 	if requested == current {
 		// The image process prints the diagnostics below after its handoff.

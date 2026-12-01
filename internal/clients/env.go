@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -27,9 +29,14 @@ const (
 // the parent shell do not poison normal (non-dispatch) launches; the dispatch
 // flow re-sets both markers explicitly on the dispatched child.
 func BuildEnv(base []string, projectEnv map[string]string, runInfo *run.Info) []string {
-	env := UnsetEnv(base, versiondispatch.EnvShimActive)
+	env := gitenv.FilterDiscovery(base)
+	env = UnsetEnv(env, versiondispatch.EnvShimActive)
 	env = UnsetEnv(env, versiondispatch.EnvInstalledExecutable)
 	env = mergeEnvFillMissing(env, projectEnv)
+	if repoRoot := projectEnv[config.BuiltinRepoRootEnvVar]; repoRoot != "" {
+		env = SetUniqueEnv(env, config.BuiltinRepoRootEnvVar, repoRoot)
+		env = SetUniqueEnv(env, config.EnvWorkspaceRoot, repoRoot)
+	}
 	env = UnsetEnv(env, EnvDispatchActive)
 	env = UnsetEnv(env, EnvDispatchMaxDepth)
 	if runInfo != nil {

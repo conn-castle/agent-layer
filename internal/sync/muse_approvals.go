@@ -18,9 +18,15 @@ const (
 
 // writeMuseApprovals patches only our marked command hook, preserving user hooks. Native
 // command grants live in Muse's shared policy store but carry workspace scope.
+//
+//nolint:unparam // sys is kept for parity with writeMuseApprovalsForWorkspace and sync writers.
 func writeMuseApprovals(sys System, root string, project *config.ProjectConfig) error {
+	return writeMuseApprovalsForWorkspace(sys, root, root, project)
+}
+
+func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	enabled := config.IsAgentEnabled(project.Config.Agents.Muse.Enabled)
-	dir := filepath.Join(root, ".muse")
+	dir := filepath.Join(workspaceRoot, ".muse")
 	if info, err := sys.Lstat(dir); err == nil {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			if !enabled {
@@ -101,7 +107,7 @@ func writeMuseApprovals(sys System, root string, project *config.ProjectConfig) 
 	if !enabled && !owned && !herdROwned && receipt == nil {
 		return nil
 	}
-	canonical, err := filepath.EvalSymlinks(root)
+	canonical, err := filepath.EvalSymlinks(workspaceRoot)
 	if err != nil {
 		return err
 	}
@@ -178,7 +184,7 @@ func writeMuseApprovals(sys System, root string, project *config.ProjectConfig) 
 	} else {
 		delete(document, hooksKey)
 	}
-	if err := injectMuseHerdRHook(document, enabled, canonical); err != nil {
+	if err := injectMuseHerdRHook(document, enabled, configRoot, canonical); err != nil {
 		return err
 	}
 	if len(document) == 0 {

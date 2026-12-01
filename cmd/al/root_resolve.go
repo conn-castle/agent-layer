@@ -9,32 +9,42 @@ import (
 )
 
 var (
-	findAgentLayerRoot = root.FindAgentLayerRoot
-	findRepoRoot       = root.FindRepoRoot
+	findProjectRoots     = root.FindProjectRoots
+	detectLinkedWorktree = root.DetectLinkedWorktree
+	findRepoRoot         = root.FindRepoRoot
 )
 
-// resolveRepoRoot returns the repo root that contains .agent-layer or fails if missing.
-func resolveRepoRoot() (string, error) {
-	repoRoot, _, err := resolveRepoRootAndWorkingDir()
-	return repoRoot, err
+// resolveProjectRoots resolves both the Agent Layer configuration root and the
+// active workspace root (which differ in linked Git worktrees).
+func resolveProjectRoots() (root.ProjectRoots, error) {
+	roots, _, err := resolveProjectRootsAndWorkingDir()
+	return roots, err
 }
 
-// resolveRepoRootAndWorkingDir returns the Agent Layer configuration root and
-// the caller's actual working directory. They differ when a linked worktree
-// uses an ancestor checkout's .agent-layer configuration.
-func resolveRepoRootAndWorkingDir() (repoRoot string, workingDir string, err error) {
+// resolveProjectRootsAndWorkingDir returns the resolved project roots and the
+// caller's actual working directory.
+func resolveProjectRootsAndWorkingDir() (root.ProjectRoots, string, error) {
 	cwd, err := getwd()
 	if err != nil {
-		return "", "", err
+		return root.ProjectRoots{}, "", err
 	}
-	repoRoot, found, err := findAgentLayerRoot(cwd)
+	roots, found, err := findProjectRoots(cwd)
 	if err != nil {
-		return "", "", err
+		return root.ProjectRoots{}, "", err
 	}
 	if !found {
-		return "", "", fmt.Errorf(messages.RootMissingAgentLayer)
+		return root.ProjectRoots{}, "", fmt.Errorf(messages.RootMissingAgentLayer)
 	}
-	return repoRoot, cwd, nil
+	return roots, cwd, nil
+}
+
+// refuseLinkedWorktreeMutation returns an actionable refusal when a mutating
+// setup command is invoked inside a linked Git worktree.
+func refuseLinkedWorktreeMutation(command string, roots root.ProjectRoots) error {
+	if !roots.LinkedWorktree {
+		return nil
+	}
+	return fmt.Errorf(messages.LinkedWorktreeMutationRefusedFmt, command, roots.ConfigRoot)
 }
 
 // resolveInitRoot finds the candidate root for initialization and returns it alongside the absolute cwd.

@@ -58,53 +58,67 @@ func (s skillTreeFS) ReadFile(name string) ([]byte, error) {
 // LoadProjectConfigFS reads and validates the full Agent Layer config from an fs.FS rooted at repo root.
 // fsys is the filesystem to read from; root is used for error messages and built-in env values.
 func LoadProjectConfigFS(fsys fs.FS, root string) (*ProjectConfig, error) {
+	return LoadProjectConfigForWorkspaceFS(fsys, root, root)
+}
+
+// LoadProjectConfigForWorkspaceFS reads and validates the full Agent Layer
+// config from an fs.FS rooted at configRoot while anchoring workspace-scoped
+// built-ins (AL_REPO_ROOT) to workspaceRoot.
+func LoadProjectConfigForWorkspaceFS(fsys fs.FS, configRoot, workspaceRoot string) (*ProjectConfig, error) {
 	if fsys == nil {
 		return nil, fmt.Errorf(messages.ConfigFSRequired)
 	}
-	if root == "" {
+	if configRoot == "" {
 		return nil, fmt.Errorf(messages.ConfigRootRequired)
 	}
-	paths := DefaultPaths(root)
+	if workspaceRoot == "" {
+		workspaceRoot = configRoot
+	}
+	paths := DefaultPaths(configRoot)
 
-	cfg, err := LoadConfigFS(fsys, root, paths.ConfigPath)
+	cfg, err := LoadConfigFS(fsys, configRoot, paths.ConfigPath)
 	if err != nil {
 		return nil, err
 	}
 
-	return LoadProjectConfigWithConfigFS(fsys, root, cfg)
+	return LoadProjectConfigWithConfigForWorkspaceFS(fsys, configRoot, workspaceRoot, cfg)
 }
 
-// LoadProjectConfigWithConfigFS loads project sources using a proposed parsed config.
-// Callers must validate cfg and hold the project lock when checking a pending write.
-func LoadProjectConfigWithConfigFS(fsys fs.FS, root string, cfg *Config) (*ProjectConfig, error) {
+// LoadProjectConfigWithConfigForWorkspaceFS loads project sources from
+// configRoot using a proposed parsed config while setting WorkspaceRoot and
+// AL_REPO_ROOT to workspaceRoot.
+func LoadProjectConfigWithConfigForWorkspaceFS(fsys fs.FS, configRoot, workspaceRoot string, cfg *Config) (*ProjectConfig, error) {
 	if fsys == nil {
 		return nil, fmt.Errorf(messages.ConfigFSRequired)
 	}
-	if root == "" {
+	if configRoot == "" {
 		return nil, fmt.Errorf(messages.ConfigRootRequired)
+	}
+	if workspaceRoot == "" {
+		workspaceRoot = configRoot
 	}
 	if cfg == nil {
 		return nil, fmt.Errorf("config is required")
 	}
-	paths := DefaultPaths(root)
+	paths := DefaultPaths(configRoot)
 
-	env, err := LoadEnvFS(fsys, root, paths.EnvPath)
+	env, err := LoadEnvFS(fsys, configRoot, paths.EnvPath)
 	if err != nil {
 		return nil, err
 	}
-	env = WithBuiltInEnv(env, root)
+	env = WithBuiltInEnv(env, workspaceRoot)
 
-	instructions, err := LoadOrderedInstructionsFS(fsys, root, cfg.Instructions)
-	if err != nil {
-		return nil, err
-	}
-
-	skills, err := LoadSkillsFS(fsys, root, paths.SkillsDir)
+	instructions, err := LoadOrderedInstructionsFS(fsys, configRoot, cfg.Instructions)
 	if err != nil {
 		return nil, err
 	}
 
-	commandsAllow, err := LoadCommandsAllowFS(fsys, root, paths.CommandsAllow)
+	skills, err := LoadSkillsFS(fsys, configRoot, paths.SkillsDir)
+	if err != nil {
+		return nil, err
+	}
+
+	commandsAllow, err := LoadCommandsAllowFS(fsys, configRoot, paths.CommandsAllow)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +129,8 @@ func LoadProjectConfigWithConfigFS(fsys fs.FS, root string, cfg *Config) (*Proje
 		Instructions:  instructions,
 		Skills:        skills,
 		CommandsAllow: commandsAllow,
-		Root:          root,
+		Root:          configRoot,
+		WorkspaceRoot: workspaceRoot,
 	}, nil
 }
 

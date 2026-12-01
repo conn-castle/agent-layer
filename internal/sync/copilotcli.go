@@ -56,10 +56,11 @@ func buildCopilotMCPConfig(project *config.ProjectConfig, options projection.Dis
 		Servers: make(map[string]copilotMCPServer),
 	}
 
-	resolved, err := projection.EffectiveMCPServers(
+	resolved, err := projection.EffectiveMCPServersForRoots(
 		project.Config,
 		project.PlaceholderEnv(),
 		projection.ClientCopilot,
+		project.Root,
 		projection.ClientPlaceholderResolver("${%s}"),
 		options,
 	)

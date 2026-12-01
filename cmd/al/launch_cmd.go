@@ -101,7 +101,7 @@ func newLaunchCmd(spec launchSpec) *cobra.Command {
 		Long:               spec.long,
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
@@ -110,9 +110,9 @@ func newLaunchCmd(spec launchSpec) *cobra.Command {
 				return err
 			}
 			if noSync {
-				return clients.RunNoSyncWithStderr(root, spec.agent, spec.enabled, spec.launch, quiet, passArgs, cmd.ErrOrStderr())
+				return clients.RunNoSyncForWorkspaceWithStderr(roots, spec.agent, spec.enabled, spec.launch, quiet, passArgs, cmd.ErrOrStderr())
 			}
-			return clients.RunWithStderr(cmd.Context(), root, spec.agent, spec.enabled, spec.launch, quiet, passArgs, Version, cmd.ErrOrStderr())
+			return clients.RunForWorkspaceWithStderr(cmd.Context(), roots, spec.agent, spec.enabled, spec.launch, quiet, passArgs, Version, cmd.ErrOrStderr())
 		},
 	}
 	if spec.noSync {

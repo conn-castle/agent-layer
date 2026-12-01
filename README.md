@@ -795,6 +795,21 @@ Agent Layer creates Gitignored directories for retained work, generated cache fi
 
 ---
 
+## Linked Git worktrees
+
+Agent Layer supports linked Git worktrees (`git worktree add`, nested under `.agent-layer/worktrees/` or located elsewhere) with an isolated workspace and shared main-checkout configuration, authentication, and history:
+
+- **Detection & version pin prerequisite:** Linked worktrees are detected from Git filesystem metadata (no `git` subprocesses; inherited `GIT_DIR` / `GIT_WORK_TREE` / `GIT_COMMON_DIR` overrides are ignored). Ordinary checkouts, submodules, and bare-repo worktrees behave as standalone checkouts; malformed or dangling linked-worktree metadata fails closed with zero writes. Version dispatch reads `.agent-layer/al.version` from the main checkout; linked-worktree support requires the main checkout's pin to be `1.6.0` or newer (`al upgrade` in the main checkout).
+- **Main checkout owns config and shared state:** `.agent-layer/` configuration (`config.toml`, instructions, skills, `commands.allow`, `gitignore.block`, `.env`, `al.version`), repo-local provider homes (`.claude-config/`, `.codex/`, `.agy/`, `.grok-config/`), run/dispatch state (`.agent-layer/state/`), and shared `.agent-layer/working/` & `.agent-layer/cache/` live in the main checkout. Branch copies of `.agent-layer/` inside a worktree remain inactive until merged.
+- **Worktree owns generated workspace files:** `al sync` and `al <client>` write generated workspace files (`AGENTS.md`, `.mcp.json`, `.claude/`, `.codex/` project layer, `.grok/`, `.muse/`, `.vscode/`, `.copilot/`, `.agents/`, `.gitignore`) inside the worktree with `${AL_REPO_ROOT}` resolved to the worktree, without modifying main's workspace files. Generated instruction headers in linked worktrees note the main checkout source, and `open-vscode.*` launchers are skipped.
+- **Shared `.agent-layer/working/` and `.agent-layer/cache/`:** `al sync` symlinks missing or empty `.agent-layer/working` and `.agent-layer/cache` entries in the worktree to the main checkout so retained artifacts survive `git worktree remove --force`. Pre-existing non-empty worktree directories are preserved with a warning. For pre-existing tracked-`.agent-layer/` repos whose `gitignore.block` predates symlink-safe entries, run `al upgrade` or `al upgrade repair-gitignore-block` in the main checkout, then re-run `al sync` in the worktree.
+- **Visibility & setup refusals:** `al sync`, `al doctor`, and agent launchers print a one-line notice naming the main checkout (suppressed by `-q` or `warnings.noise_mode = "quiet"`). Mutating setup commands (`al init`, `al upgrade` apply/rollback/repair-gitignore-block, `al wizard`, and mutating `al skills` / `al instructions` subcommands) refuse cleanly in linked worktrees and direct you to run them in the main checkout.
+- **Cross-checkout `al dispatch`:** Conversations started in a worktree run in the worktree while durable dispatch records live in the main checkout. `wait`, `inspect`, `output`, and `cancel` work from any checkout (even after the worktree is removed); `continue` stays anchored to the original worktree and verifies its live worktree identity.
+
+See [Linked Git worktrees](site/docs/reference.mdx#linked-git-worktrees) for complete details.
+
+---
+
 ## CLI overview
 
 Common usage:

@@ -41,6 +41,15 @@ func newWizardCmd() *cobra.Command {
 		Long:  messages.WizardLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			wd, err := getwd()
+			if err != nil {
+				return err
+			}
+			if wtRoots, isLinked, err := detectLinkedWorktree(wd); err != nil {
+				return err
+			} else if isLinked {
+				return refuseLinkedWorktreeMutation(messages.WizardUse, wtRoots)
+			}
 			root, _, err := resolveInitRoot(false)
 			if err != nil {
 				return err

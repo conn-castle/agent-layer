@@ -83,10 +83,11 @@ func newProbeGrokCmd() *cobra.Command {
 
 func probeCommandRunner(execute probeExecution, nonZeroFormat string) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
-		root, err := resolveRepoRoot()
+		roots, err := resolveProjectRoots()
 		if err != nil {
 			return err
 		}
+		root := roots.ConfigRoot
 		result, exitCode, resultError, err := execute(cmd.Context(), root, filepath.Join(root, projectpaths.Working))
 		if err != nil {
 			return err

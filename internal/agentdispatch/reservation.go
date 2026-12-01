@@ -12,6 +12,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
@@ -212,6 +213,10 @@ func continueReservation(opts ContinueOptions) error {
 	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
 		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
+	workspaceRoot, workDir, worktreeIdentity, err := validateContinuationOrigin(opts.Root, opts, session)
+	if err != nil {
+		return reportReservationChangeOrErr(opts.Root, record.ID, err)
+	}
 	if opts.beforeProvider != nil {
 		release, err := opts.beforeProvider(opts.Context, target.Name)
 		if err != nil {
@@ -221,7 +226,7 @@ func continueReservation(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkDir: opts.WorkDir, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
 		LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
 	if err != nil {
@@ -254,7 +259,7 @@ func continueReservation(opts ContinueOptions) error {
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
 	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
-	request := continuationWorkerRequest(opts, record.ID, session, prompt, depthState.Depth, workerCap)
+	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, worktreeIdentity, record.ID, session, prompt, depthState.Depth, workerCap)
 	return publishInvocation(opts.Context, opts.Root, run, session, request, stdout, opts.launchWorker)
 }
 
@@ -296,8 +301,15 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 	if err != nil {
 		return err
 	}
+	workspaceRoot, workDir, worktreeIdentity, err := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
+	if err != nil {
+		return err
+	}
 	explicitCap := minPositive(depthState.MaxDepth, reservedCap, requestedMaxDepth)
-	project, target, version, prompt, err := prepareStart(opts.runOptions(promptText, sessionMCP), requested, stderr, depthState.Depth, explicitCap)
+	runOpts := opts.runOptions(promptText, sessionMCP)
+	runOpts.WorkspaceRoot = workspaceRoot
+	runOpts.WorkDir = workDir
+	project, target, version, prompt, err := prepareStart(runOpts, requested, stderr, depthState.Depth, explicitCap)
 	if err != nil {
 		return err
 	}
@@ -326,12 +338,16 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		return reportClaimedReservation(record)
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
-	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP)
+	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP, workspaceRoot, workDir, worktreeIdentity)
 	if err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: Session{Name: record.Name}}, err)
 	}
 	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
-	request := workerRequest{Root: opts.Root, WorkDir: opts.WorkDir, RunID: record.ID, Mode: dispatchModeFresh, Prompt: prompt, Depth: depthState.Depth + 1, MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill}
+	request := workerRequest{
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, WorktreeIdentity: worktreeIdentity,
+		RunID: record.ID, Mode: dispatchModeFresh, Prompt: prompt, Depth: depthState.Depth + 1,
+		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
+	}
 	return publishInvocation(opts.Context, opts.Root, run, session, request, stdout, opts.launchWorker)
 }
 
@@ -810,7 +826,7 @@ func claimReservation(root string, id string, launch func(*RunRecord)) (RunRecor
 // claimReservedSession keeps the run locked through the mapping update so a
 // cancelled or fenced reservation cannot reopen its conversation. Acquire the
 // session lock first, matching other session operations that reconcile runs.
-func claimReservedSession(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer) (Session, error) {
+func claimReservedSession(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer, originWorkspaceRoot string, originWorkDir string, originIdentity *projectroot.WorktreeIdentity) (Session, error) {
 	var claimed Session
 	err := withSessionLock(root, name, func() error {
 		return withRunLock(filepathForRun(root, runID), func() error {
@@ -831,6 +847,11 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 			session.Agent = agent
 			session.Model = model
 			session.ReasoningEffort = effort
+			if originIdentity != nil {
+				session.OriginWorkspaceRoot = originWorkspaceRoot
+				session.OriginWorkDir = originWorkDir
+				session.OriginWorktreeIdentity = originIdentity
+			}
 			if tightened := minPositive(session.MaxDepth, maxDepth); tightened > 0 {
 				session.MaxDepth = tightened
 			}

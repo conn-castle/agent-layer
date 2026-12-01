@@ -54,10 +54,11 @@ func buildVSCodeMCPConfig(project *config.ProjectConfig, options projection.Disp
 	}
 
 	// Transform to VS Code env syntax - VS Code resolves ${env:VAR} at runtime.
-	resolved, err := projection.EffectiveMCPServers(
+	resolved, err := projection.EffectiveMCPServersForRoots(
 		project.Config,
 		project.PlaceholderEnv(),
 		projection.ClientVSCode,
+		project.Root,
 		projection.ClientPlaceholderResolver("${env:%s}"),
 		options,
 	)

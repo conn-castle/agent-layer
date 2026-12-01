@@ -58,7 +58,7 @@ func executeFreshDispatch(req dispatchExecRequest) error {
 	if err != nil {
 		return err
 	}
-	if err := prepareProjection(project, req.Root, stderr); err != nil {
+	if err := prepareProjection(project, req.Root, req.Root, stderr); err != nil {
 		return err
 	}
 	projectionRoot, err := prepareTargetProjection(project, req.Root, req.WorkDir, target)
@@ -134,7 +134,7 @@ func executeContinueDispatch(req dispatchExecRequest, handle string) error {
 	if err != nil {
 		return err
 	}
-	if err := prepareProjection(project, req.Root, stderr); err != nil {
+	if err := prepareProjection(project, req.Root, req.Root, stderr); err != nil {
 		return err
 	}
 	if _, err := prepareTargetProjection(project, req.Root, req.WorkDir, target); err != nil {

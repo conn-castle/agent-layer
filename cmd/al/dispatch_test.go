@@ -14,7 +14,7 @@ import (
 )
 
 func TestRootedMCPWorkingDir(t *testing.T) {
-	// Production passes the symlink-resolved root from resolveRepoRootAndWorkingDir,
+	// Production passes the symlink-resolved root from resolveProjectRootsAndWorkingDir,
 	// while the client's cwd may still use the logical path (e.g. macOS /var vs /private/var).
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, ".agent-layer"), 0o750); err != nil {
@@ -41,6 +41,29 @@ func TestRootedMCPWorkingDir(t *testing.T) {
 	}
 	if got := rootedMCPWorkingDir(root, root, spaced); got != spaced {
 		t.Fatalf("whitespace-suffixed working dir = %q, want %q", got, spaced)
+	}
+
+	// Verify rootedMCPWorkspace with neutral cwd + AL_WORKSPACE_ROOT, subdir refinement,
+	// and fail-closed behavior on malformed linked-worktree metadata.
+	neutral := t.TempDir()
+	ws, wd, err := rootedMCPWorkspace(root, root, root, dir, neutral)
+	if err != nil || ws != root || wd != root {
+		t.Fatalf("neutral cwd with matching AL_WORKSPACE_ROOT = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, root, root)
+	}
+	ws, wd, err = rootedMCPWorkspace(root, root, root, dir, subdir)
+	if err != nil || ws != root || wd != subdir {
+		t.Fatalf("subdir refinement = (%q, %q, %v), want (%q, %q, nil)", ws, wd, err, root, subdir)
+	}
+
+	brokenWT := t.TempDir()
+	if err := os.WriteFile(filepath.Join(brokenWT, ".git"), []byte("gitdir: /nonexistent/.git/worktrees/broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rootedMCPWorkspace(root, root, root, "", brokenWT); err == nil {
+		t.Fatal("expected fail-closed error when AL_MCP_WORKING_DIR has malformed linked-worktree metadata")
+	}
+	if _, _, err := rootedMCPWorkspace(root, root, root, brokenWT, neutral); err == nil {
+		t.Fatal("expected fail-closed error when AL_WORKSPACE_ROOT has malformed linked-worktree metadata")
 	}
 }
 

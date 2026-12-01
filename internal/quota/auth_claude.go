@@ -127,8 +127,9 @@ func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) 
 	if fail := settingsFile(filepath.Join(home, "settings.json"), &settings); fail.status != "" {
 		return nil, nil, fail
 	}
-	project := filepath.Join(s.root, ".claude")
-	workspace := filepath.Join(textFrom(s.workDir, s.root), ".claude")
+	workspaceRoot := textFrom(s.workspaceRoot, s.root)
+	project := filepath.Join(workspaceRoot, ".claude")
+	workspace := filepath.Join(textFrom(s.workDir, workspaceRoot), ".claude")
 	if useDiskProject {
 		var layer map[string]any
 		if fail := settingsFile(filepath.Join(project, "settings.json"), &layer); fail.status != "" {

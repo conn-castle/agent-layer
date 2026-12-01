@@ -36,7 +36,7 @@ func (s credentialSource) native(lockDir, envKey, envValue string) *nativeCreden
 	if envKey != "" {
 		env = clients.SetUniqueEnv(env, envKey, envValue)
 	}
-	return &nativeCredential{lockDir: lockDir, dir: textFrom(s.workDir, s.root), env: env}
+	return &nativeCredential{lockDir: lockDir, dir: textFrom(s.workDir, s.workspaceRoot, s.root), env: env}
 }
 
 // Use an advisory lock on the directory inode, which stays stable across

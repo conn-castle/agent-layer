@@ -124,10 +124,11 @@ func buildGrokConfig(project *config.ProjectConfig, options projection.DispatchL
 
 	writeGrokPermission(&builder, project)
 
-	resolved, err := projection.EffectiveMCPServers(
+	resolved, err := projection.EffectiveMCPServersForRoots(
 		project.Config,
 		project.PlaceholderEnv(),
 		projection.ClientGrok,
+		project.Root,
 		projection.ClientPlaceholderResolver("${%s}"),
 		options,
 	)
@@ -165,7 +166,7 @@ func buildGrokConfig(project *config.ProjectConfig, options projection.DispatchL
 			clients = append(clients, projection.ClientClaude)
 		}
 		for _, client := range clients {
-			servers, err := projection.EffectiveMCPServers(project.Config, project.PlaceholderEnv(), client, projection.ClientPlaceholderResolver("${%s}"), options)
+			servers, err := projection.EffectiveMCPServersForRoots(project.Config, project.PlaceholderEnv(), client, project.Root, projection.ClientPlaceholderResolver("${%s}"), options)
 			if err != nil {
 				return "", err
 			}

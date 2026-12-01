@@ -33,6 +33,22 @@ func ClientPlaceholderResolver(clientSyntax string) EnvVarResolver {
 	}
 }
 
+// ResolveSingleClientServer resolves one enabled user MCP server for client.
+// Returns (server, false, nil) when no enabled server with serverID applies to client.
+func ResolveSingleClientServer(cfg config.Config, client, serverID string, env map[string]string, resolver EnvVarResolver) (ResolvedMCPServer, bool, error) {
+	for _, server := range clientServers(cfg.MCP.Servers, client) {
+		if server.ID != serverID {
+			continue
+		}
+		entry, err := resolveSingleServer(server, env, resolver)
+		if err != nil {
+			return ResolvedMCPServer{}, false, &MCPServerResolveError{ServerID: server.ID, Err: err}
+		}
+		return entry, true, nil
+	}
+	return ResolvedMCPServer{}, false, nil
+}
+
 // resolveServers resolves servers in order and fails on the first server that
 // cannot be resolved. A nil resolver keeps resolved env values.
 func resolveServers(servers []config.MCPServer, env map[string]string, resolver EnvVarResolver) ([]ResolvedMCPServer, error) {

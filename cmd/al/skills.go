@@ -70,11 +70,11 @@ func newSkillsDiffCmd() *cobra.Command {
 		Long:  messages.SkillsDiffLong,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
-			output, err := importService(cmd, root).Diff(cmd.Context(), args[0], from, to)
+			output, err := importService(cmd, roots.ConfigRoot).Diff(cmd.Context(), args[0], from, to)
 			if err != nil {
 				return err
 			}
@@ -94,11 +94,14 @@ func newSkillsResolveCmd() *cobra.Command {
 		Long:  messages.SkillsResolveLong,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
-			report, err := importService(cmd, root).Resolve(cmd.Context(), args[0])
+			if err := refuseLinkedWorktreeMutation(importCommandName(cmd)+" resolve", roots); err != nil {
+				return err
+			}
+			report, err := importService(cmd, roots.ConfigRoot).Resolve(cmd.Context(), args[0])
 			return finishSkillsOperation(cmd, "resolve", report, err)
 		},
 	}
@@ -112,14 +115,17 @@ func newSkillsResetCmd() *cobra.Command {
 		Long:  messages.SkillsResetLong,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
+				return err
+			}
+			if err := refuseLinkedWorktreeMutation(importCommandName(cmd)+" reset", roots); err != nil {
 				return err
 			}
 			if err := confirmSkillsMutation(cmd, "reset", fmt.Sprintf(importOutput(cmd, messages.SkillsResetConfirmFmt), args[0]), yes); err != nil {
 				return err
 			}
-			report, err := importService(cmd, root).Reset(cmd.Context(), args[0])
+			report, err := importService(cmd, roots.ConfigRoot).Reset(cmd.Context(), args[0])
 			return finishSkillsOperation(cmd, "reset", report, err)
 		},
 	}
@@ -136,8 +142,11 @@ func newSkillsAddCmd() *cobra.Command {
 		Long:  messages.SkillsAddLong,
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
+				return err
+			}
+			if err := refuseLinkedWorktreeMutation(importCommandName(cmd)+" add", roots); err != nil {
 				return err
 			}
 			if err := confirmSkillsMutation(cmd, "add", fmt.Sprintf(importOutput(cmd, messages.SkillsAddConfirmFmt), strings.Join(args[1:], ", "), args[0]), yes); err != nil {
@@ -149,7 +158,7 @@ func newSkillsAddCmd() *cobra.Command {
 				order, _ := cmd.Flags().GetInt("order")
 				opts.Order = &order
 			}
-			report, err := importService(cmd, root).Add(cmd.Context(), opts)
+			report, err := importService(cmd, roots.ConfigRoot).Add(cmd.Context(), opts)
 			return finishSkillsOperation(cmd, "add", report, err)
 		},
 	}
@@ -170,14 +179,17 @@ func newSkillsRemoveCmd() *cobra.Command {
 		Long:  messages.SkillsRemoveLong,
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
+				return err
+			}
+			if err := refuseLinkedWorktreeMutation(importCommandName(cmd)+" remove", roots); err != nil {
 				return err
 			}
 			if err := confirmSkillsMutation(cmd, "remove", fmt.Sprintf(importOutput(cmd, messages.SkillsRemoveConfirmFmt), args[1], args[0]), yes); err != nil {
 				return err
 			}
-			report, err := importService(cmd, root).Remove(cmd.Context(), args[0], args[1])
+			report, err := importService(cmd, roots.ConfigRoot).Remove(cmd.Context(), args[0], args[1])
 			return finishSkillsOperation(cmd, "remove", report, err)
 		},
 	}
@@ -192,12 +204,12 @@ func newSkillsStatusCmd() *cobra.Command {
 		Long:  messages.SkillsStatusLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
 			all, _ := cmd.Flags().GetBool("all")
-			status, err := importService(cmd, root).Status()
+			status, err := importService(cmd, roots.ConfigRoot).Status()
 			if err != nil {
 				return err
 			}
@@ -216,11 +228,14 @@ func newSkillsPullCmd() *cobra.Command {
 		Long:  messages.SkillsPullLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
-			report, err := importService(cmd, root).Pull(cmd.Context())
+			if err := refuseLinkedWorktreeMutation(importCommandName(cmd)+" pull", roots); err != nil {
+				return err
+			}
+			report, err := importService(cmd, roots.ConfigRoot).Pull(cmd.Context())
 			return finishSkillsOperation(cmd, "pull", report, err)
 		},
 	}
@@ -234,14 +249,17 @@ func newSkillsPushCmd() *cobra.Command {
 		Long:  messages.SkillsPushLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
+				return err
+			}
+			if err := refuseLinkedWorktreeMutation(importCommandName(cmd)+" push", roots); err != nil {
 				return err
 			}
 			if err := confirmSkillsMutation(cmd, "push", importOutput(cmd, messages.SkillsPushConfirm), yes); err != nil {
 				return err
 			}
-			report, err := importService(cmd, root).Push(cmd.Context())
+			report, err := importService(cmd, roots.ConfigRoot).Push(cmd.Context())
 			return finishSkillsOperation(cmd, "push", report, err)
 		},
 	}

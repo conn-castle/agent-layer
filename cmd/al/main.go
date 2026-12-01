@@ -267,11 +267,11 @@ func hasQuietFlag(args []string) bool {
 }
 
 func quietFromConfig(cwd string) bool {
-	rootDir, found, err := findAgentLayerRoot(cwd)
+	roots, found, err := findProjectRoots(cwd)
 	if err != nil || !found {
 		return false
 	}
-	paths := config.DefaultPaths(rootDir)
+	paths := config.DefaultPaths(roots.ConfigRoot)
 	cfg, err := config.LoadConfigLenient(paths.ConfigPath)
 	if err != nil {
 		return false

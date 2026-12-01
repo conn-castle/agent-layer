@@ -46,10 +46,14 @@ func newUpgradeCmd() *cobra.Command {
 			if diffLines <= 0 {
 				return fmt.Errorf(messages.UpgradeDiffLinesInvalidFmt, diffLines)
 			}
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
+			if err := refuseLinkedWorktreeMutation(messages.UpgradeUse, roots); err != nil {
+				return err
+			}
+			root := roots.ConfigRoot
 
 			policy, err := resolveUpgradeApplyPolicy(upgradeApplyInputs{
 				interactive:       isTerminal(),
@@ -138,10 +142,11 @@ func newUpgradeRollbackCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
+			root := roots.ConfigRoot
 			if list {
 				snapshots, err := install.ListUpgradeSnapshots(root, install.RealSystem{})
 				if err != nil {
@@ -156,6 +161,9 @@ func newUpgradeRollbackCmd() *cobra.Command {
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  - %s (%s, status: %s)\n", s.ID, s.CreatedAtUTC, s.Status)
 				}
 				return nil
+			}
+			if err := refuseLinkedWorktreeMutation(messages.UpgradeUse+" rollback", roots); err != nil {
+				return err
 			}
 			snapshotID := strings.TrimSpace(args[0])
 			if err := installRollbackUpgradeSnapshot(root, snapshotID, install.RollbackUpgradeSnapshotOptions{
@@ -204,10 +212,14 @@ func newUpgradeRepairGitignoreBlockCmd() *cobra.Command {
 		Short: messages.UpgradeRepairGitignoreShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
+			if err := refuseLinkedWorktreeMutation(messages.UpgradeUse+" "+messages.UpgradeRepairGitignoreUse, roots); err != nil {
+				return err
+			}
+			root := roots.ConfigRoot
 			if err := installRepairGitignoreBlock(root, install.RepairGitignoreBlockOptions{
 				System: install.RealSystem{},
 			}); err != nil {
@@ -576,10 +588,11 @@ func newUpgradePlanCmd(diffLines *int) *cobra.Command {
 			if *diffLines <= 0 {
 				return fmt.Errorf(messages.UpgradeDiffLinesInvalidFmt, *diffLines)
 			}
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
+			root := roots.ConfigRoot
 
 			targetPin, err := resolvePinVersionForInit(commandContext(cmd), pinVersion, Version)
 			if err != nil {

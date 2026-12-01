@@ -8,8 +8,8 @@ config.toml.bak
 state/
 sync.lock
 # BEGIN GENERATED PATHS
-/working/
-/cache/
+/working
+/cache
 /worktrees/
 /state/runs/
 # END GENERATED PATHS

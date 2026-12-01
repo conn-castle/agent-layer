@@ -10,6 +10,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
@@ -44,34 +46,82 @@ func newDispatchMCPServerCmd() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			root, workingDir, err := resolveRepoRootAndWorkingDir()
+			roots, workingDir, err := resolveProjectRootsAndWorkingDir()
 			if err != nil {
 				return err
 			}
-			workingDir = rootedMCPWorkingDir(root, workingDir, os.Getenv(dispatchMCPWorkingDirEnv))
+			workspaceRoot, workDir, err := rootedMCPWorkspace(
+				roots.ConfigRoot,
+				roots.WorkspaceRoot,
+				workingDir,
+				os.Getenv(config.EnvWorkspaceRoot),
+				os.Getenv(dispatchMCPWorkingDirEnv),
+			)
+			if err != nil {
+				return err
+			}
 			return dispatchCommandError(cmd, agentdispatch.RunMCPServer(cmd.Context(), agentdispatch.MCPServerOptions{
-				Root: root, WorkDir: workingDir, Version: cmd.Root().Version, Env: os.Environ(),
+				Root: roots.ConfigRoot, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Version: cmd.Root().Version, Env: os.Environ(),
 			}))
 		},
 	}
 }
 
+// rootedMCPWorkspace resolves the active workspace root and working directory
+// for an MCP server or wrapper process started via a rooted launcher script.
+//
+// Resolution priority:
+//  1. envWorkspaceRoot (AL_WORKSPACE_ROOT), when absolute and belonging to configRoot.
+//     If mcpWorkingDir (AL_MCP_WORKING_DIR) is also inside that workspace, workDir
+//     is refined to mcpWorkingDir to preserve subdirectory cwd.
+//  2. mcpWorkingDir (AL_MCP_WORKING_DIR), when absolute and belonging to configRoot.
+//  3. fallbackWorkspace / fallbackWorkDir when the client spawned outside the project.
+//
+// Malformed linked-worktree metadata in either environment variable always fails
+// closed instead of silently falling back to the main checkout. Candidates are
+// used verbatim because POSIX paths may legally begin or end with whitespace.
+func rootedMCPWorkspace(configRoot, fallbackWorkspace, fallbackWorkDir, envWorkspaceRoot, mcpWorkingDir string) (string, string, error) {
+	if envWorkspaceRoot != "" && filepath.IsAbs(envWorkspaceRoot) {
+		candidateRoots, found, err := findProjectRoots(envWorkspaceRoot)
+		if err != nil {
+			return "", "", err
+		}
+		if found && clients.SamePath(candidateRoots.ConfigRoot, configRoot) {
+			workspaceRoot := candidateRoots.WorkspaceRoot
+			workDir := workspaceRoot
+			if mcpWorkingDir != "" && filepath.IsAbs(mcpWorkingDir) {
+				mcpRoots, mcpFound, mcpErr := findProjectRoots(mcpWorkingDir)
+				if mcpErr != nil {
+					return "", "", mcpErr
+				}
+				if mcpFound && clients.SamePath(mcpRoots.WorkspaceRoot, workspaceRoot) {
+					workDir = filepath.Clean(mcpWorkingDir)
+				}
+			}
+			return workspaceRoot, workDir, nil
+		}
+	}
+	if mcpWorkingDir != "" && filepath.IsAbs(mcpWorkingDir) {
+		candidateRoots, found, err := findProjectRoots(mcpWorkingDir)
+		if err != nil {
+			return "", "", err
+		}
+		if found && clients.SamePath(candidateRoots.ConfigRoot, configRoot) {
+			return candidateRoots.WorkspaceRoot, filepath.Clean(mcpWorkingDir), nil
+		}
+	}
+	return fallbackWorkspace, fallbackWorkDir, nil
+}
+
 // rootedMCPWorkingDir preserves the MCP client's original cwd when it belongs
 // to the same Agent Layer project. Clients that start the server elsewhere use
-// the canonical root embedded by sync instead. The candidate is used verbatim:
-// POSIX paths may legally begin or end with whitespace.
+// the canonical root embedded by sync instead.
 func rootedMCPWorkingDir(root string, fallback string, candidate string) string {
-	if candidate == "" || !filepath.IsAbs(candidate) {
+	_, workDir, err := rootedMCPWorkspace(root, root, fallback, "", candidate)
+	if err != nil {
 		return fallback
 	}
-	candidateRoot, found, err := findAgentLayerRoot(candidate)
-	if err != nil || !found {
-		return fallback
-	}
-	if filepath.Clean(candidateRoot) != filepath.Clean(root) {
-		return fallback
-	}
-	return filepath.Clean(candidate)
+	return workDir
 }
 
 func newDispatchOptionsCmd() *cobra.Command {
@@ -82,12 +132,12 @@ func newDispatchOptionsCmd() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
 			return dispatchCommandError(cmd, agentdispatch.WriteOptions(agentdispatch.OptionsRequest{
-				Context: cmd.Context(), Root: root, Env: os.Environ(), Stdout: cmd.OutOrStdout(),
+				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot, Env: os.Environ(), Stdout: cmd.OutOrStdout(),
 			}))
 		},
 	}
@@ -102,11 +152,11 @@ func newDispatchReserveCmd() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
-			opts := agentdispatch.ReserveOptions{Root: root, Stdout: cmd.OutOrStdout(), Env: os.Environ()}
+			opts := agentdispatch.ReserveOptions{Root: roots.ConfigRoot, Stdout: cmd.OutOrStdout(), Env: os.Environ()}
 			// A present but empty --continue (such as an unset shell variable)
 			// must fail instead of allocating a fresh start reservation.
 			if cmd.Flags().Changed("continue") {
@@ -129,12 +179,12 @@ func newDispatchStartCmd() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			root, workingDir, err := resolveRepoRootAndWorkingDir()
+			roots, workingDir, err := resolveProjectRootsAndWorkingDir()
 			if err != nil {
 				return err
 			}
 			opts := agentdispatch.StartOptions{
-				Context: cmd.Context(), Root: root, WorkDir: workingDir, Agent: agent, Model: model,
+				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot, WorkDir: workingDir, Agent: agent, Model: model,
 				ReasoningEffort: effort, Role: role, Skill: skill, Prompt: prompt, PromptFile: promptFile,
 				MCPConfigs: mcpConfigs,
 				Stdout:     cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Env: os.Environ(),
@@ -171,12 +221,12 @@ func newDispatchWaitCmd() *cobra.Command {
 		Use: "wait <handle-or-invocation-id>", Short: messages.DispatchWaitShort, Long: messages.DispatchWaitLong,
 		Args: cobra.ExactArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
 			return dispatchCommandError(cmd, agentdispatch.Wait(agentdispatch.WaitRequest{
-				Context: cmd.Context(), Root: root, ID: args[0], Condition: condition, Stdout: cmd.OutOrStdout(),
+				Context: cmd.Context(), Root: roots.ConfigRoot, ID: args[0], Condition: condition, Stdout: cmd.OutOrStdout(),
 			}))
 		},
 	}
@@ -190,12 +240,12 @@ func newDispatchContinueCmd() *cobra.Command {
 		Use: "continue [<handle>]", Short: "Continue a terminal agent conversation or launch a continuation reservation",
 		Args: cobra.MaximumNArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, workingDir, err := resolveRepoRootAndWorkingDir()
+			roots, workingDir, err := resolveProjectRootsAndWorkingDir()
 			if err != nil {
 				return err
 			}
 			opts := agentdispatch.ContinueOptions{
-				Context: cmd.Context(), Root: root, WorkDir: workingDir, Prompt: prompt,
+				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot, WorkDir: workingDir, Prompt: prompt,
 				PromptFile: promptFile, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Env: os.Environ(),
 			}
 			if len(args) == 1 {
@@ -224,11 +274,11 @@ func newDispatchCancelCmd() *cobra.Command {
 		Use: "cancel <handle-or-invocation-id>", Short: "Cancel one running or unconfirmed invocation",
 		Args: cobra.ExactArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
-			return dispatchCommandError(cmd, agentdispatch.Cancel(agentdispatch.CancelRequest{Root: root, ID: args[0], Stdout: cmd.OutOrStdout(), Env: os.Environ()}))
+			return dispatchCommandError(cmd, agentdispatch.Cancel(agentdispatch.CancelRequest{Root: roots.ConfigRoot, ID: args[0], Stdout: cmd.OutOrStdout(), Env: os.Environ()}))
 		},
 	}
 }
@@ -238,11 +288,11 @@ func newDispatchInspectCmd() *cobra.Command {
 		Use: "inspect <handle-or-invocation-id>", Short: "Observe one invocation without waiting",
 		Args: cobra.ExactArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
-			return dispatchCommandError(cmd, agentdispatch.Inspect(agentdispatch.InspectRequest{Root: root, ID: args[0], Stdout: cmd.OutOrStdout()}))
+			return dispatchCommandError(cmd, agentdispatch.Inspect(agentdispatch.InspectRequest{Root: roots.ConfigRoot, ID: args[0], Stdout: cmd.OutOrStdout()}))
 		},
 	}
 }
@@ -255,12 +305,12 @@ func newDispatchOutputCmd() *cobra.Command {
 		Use: "output <handle-or-invocation-id>", Short: "Read bounded final or partial output",
 		Args: cobra.ExactArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, err := resolveRepoRoot()
+			roots, err := resolveProjectRoots()
 			if err != nil {
 				return err
 			}
 			return dispatchCommandError(cmd, agentdispatch.Output(agentdispatch.OutputRequest{
-				Root: root, ID: args[0], Artifact: artifact, Offset: offset, Tail: tail, Stdout: cmd.OutOrStdout(),
+				Root: roots.ConfigRoot, ID: args[0], Artifact: artifact, Offset: offset, Tail: tail, Stdout: cmd.OutOrStdout(),
 			}))
 		},
 	}

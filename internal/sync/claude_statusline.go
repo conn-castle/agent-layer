@@ -39,7 +39,11 @@ func legacyClaudeStatuslineSourcePath(root string) string {
 // a stale script does not linger. No release projected .claude/statusline.sh, so
 // that path is user-owned and never removed.
 func writeClaudeStatusline(sys System, root string, project *config.ProjectConfig) error {
-	dest := claudeStatuslinePath(root)
+	return writeClaudeStatuslineForWorkspace(sys, root, root, project)
+}
+
+func writeClaudeStatuslineForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
+	dest := claudeStatuslinePath(workspaceRoot)
 	if !config.ClaudeStatuslineEnabled(project.Config.Agents.Claude) {
 		if err := sys.Remove(dest); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf(messages.SyncRemoveFailedFmt, dest, err)
@@ -47,7 +51,8 @@ func writeClaudeStatusline(sys System, root string, project *config.ProjectConfi
 		return nil
 	}
 
-	data, err := ensureStatuslineSource(sys, root)
+	readOnlyLegacy := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
+	data, err := ensureStatuslineSourceWithMode(sys, configRoot, readOnlyLegacy)
 	if err != nil {
 		return err
 	}
@@ -60,12 +65,13 @@ func writeClaudeStatusline(sys System, root string, project *config.ProjectConfi
 	return nil
 }
 
-// ensureStatuslineSource returns the contents of
+// ensureStatuslineSourceWithMode returns the contents of
 // .agent-layer/claude-statusline.sh. It migrates the legacy
-// .agent-layer/statusline.sh source write-if-missing, but otherwise fails when
-// explicit statusline enablement has no source file. Wizard and upgrade own
-// template seeding so ordinary sync never creates user-owned sources silently.
-func ensureStatuslineSource(sys System, root string) ([]byte, error) {
+// .agent-layer/statusline.sh source write-if-missing (unless readOnlyLegacy is
+// true), and otherwise fails when explicit statusline enablement has no source
+// file. Wizard and upgrade own template seeding so ordinary sync never creates
+// user-owned sources silently.
+func ensureStatuslineSourceWithMode(sys System, root string, readOnlyLegacy bool) ([]byte, error) {
 	src := claudeStatuslineSourcePath(root)
 	data, err := sys.ReadFile(src)
 	if err == nil {
@@ -78,11 +84,13 @@ func ensureStatuslineSource(sys System, root string) ([]byte, error) {
 	legacySrc := legacyClaudeStatuslineSourcePath(root)
 	legacyData, legacyErr := sys.ReadFile(legacySrc)
 	if legacyErr == nil {
-		if err := sys.MkdirAll(filepath.Dir(src), 0o755); err != nil {
-			return nil, fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(src), err)
-		}
-		if err := sys.WriteFileAtomic(src, legacyData, 0o755); err != nil {
-			return nil, fmt.Errorf(messages.SyncWriteFileFailedFmt, src, err)
+		if !readOnlyLegacy {
+			if err := sys.MkdirAll(filepath.Dir(src), 0o755); err != nil {
+				return nil, fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(src), err)
+			}
+			if err := sys.WriteFileAtomic(src, legacyData, 0o755); err != nil {
+				return nil, fmt.Errorf(messages.SyncWriteFileFailedFmt, src, err)
+			}
 		}
 		return legacyData, nil
 	}

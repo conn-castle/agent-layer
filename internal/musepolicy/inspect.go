@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 )
 
 type policyDocument struct {
@@ -166,6 +167,9 @@ func Inspect(ctx context.Context, directory, currentRoot string) (Inspection, er
 		}
 		if state == ownershipUnknown {
 			result.Unknown = append(result.Unknown, entry)
+			continue
+		}
+		if projectroot.IsLiveLinkedWorktreeRoot(root) {
 			continue
 		}
 		path := filepath.ToSlash(root)

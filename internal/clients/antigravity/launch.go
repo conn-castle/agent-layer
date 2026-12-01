@@ -40,7 +40,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	}
 	args = clients.MergeArgs(args, passArgs, nil, nil)
 	if runInfo != nil {
-		if err := herdr.CaptureLaunch(cfg.Root, runInfo.Dir, env, "agy"); err != nil {
+		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "agy"); err != nil {
 			return fmt.Errorf("prepare Antigravity HerdR recovery: %w", err)
 		}
 	}

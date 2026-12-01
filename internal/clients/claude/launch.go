@@ -43,10 +43,10 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	}
 	args = clients.MergeArgs(args, passArgs, nil, []string{flagModel, flagEffort})
 
-	env = ConfigureEnvironment(cfg.Root, env, cfg.Config.Agents.Claude, os.Stderr)
+	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Claude, os.Stderr)
 
 	if runInfo != nil {
-		if err := herdr.CaptureLaunch(cfg.Root, runInfo.Dir, env, "claude"); err != nil {
+		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "claude"); err != nil {
 			return fmt.Errorf("prepare Claude HerdR recovery: %w", err)
 		}
 	}
@@ -66,27 +66,47 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 // interactive launching and headless Agent Dispatch. warning receives a
 // conflict message when a caller supplied a non-repository config directory.
 func ConfigureEnvironment(root string, env []string, cfg config.ClaudeConfig, warning io.Writer) []string {
-	if cfg.LocalConfigDir != nil && *cfg.LocalConfigDir {
-		return ensureClaudeConfigDirWithWarning(root, env, warning)
-	}
-	return ClearStaleConfigDir(root, env)
+	return ConfigureEnvironmentForWorkspace(root, root, env, cfg, warning)
 }
 
-// ClearStaleConfigDir removes this project's inherited CLAUDE_CONFIG_DIR and
-// makes other relative overrides absolute. Bare-name spellings fall back to
-// the project home from subfolders only when the caller-relative entry is absent.
-func ClearStaleConfigDir(root string, env []string) []string {
-	return clients.ClearStaleHome(root, env, "CLAUDE_CONFIG_DIR", configDirName)
+// ConfigureEnvironmentForWorkspace applies Claude environment rules with
+// repo-local homes anchored to configRoot (main checkout) while resolving
+// relative shorthand and stale home guards against workspaceRoot.
+func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.ClaudeConfig, warning io.Writer) []string {
+	if workspaceRoot == "" {
+		workspaceRoot = configRoot
+	}
+	if cfg.LocalConfigDir != nil && *cfg.LocalConfigDir {
+		return ensureClaudeConfigDirWithWarningForWorkspace(configRoot, workspaceRoot, env, warning)
+	}
+	return ClearStaleConfigDirForWorkspace(configRoot, workspaceRoot, env)
+}
+
+// ClearStaleConfigDirForWorkspace removes inherited CLAUDE_CONFIG_DIR matching
+// either configRoot or workspaceRoot.
+func ClearStaleConfigDirForWorkspace(configRoot, workspaceRoot string, env []string) []string {
+	return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, "CLAUDE_CONFIG_DIR", configDirName)
 }
 
 func ensureClaudeConfigDirWithWarning(root string, env []string, warning io.Writer) []string {
-	expected := filepath.Join(root, configDirName)
+	return ensureClaudeConfigDirWithWarningForWorkspace(root, root, env, warning)
+}
+
+func ensureClaudeConfigDirWithWarningForWorkspace(configRoot, workspaceRoot string, env []string, warning io.Writer) []string {
+	expected := filepath.Join(configRoot, configDirName)
 	current, ok := clients.GetEnv(env, "CLAUDE_CONFIG_DIR")
 	if !ok || current == "" {
 		return clients.SetUniqueEnv(env, "CLAUDE_CONFIG_DIR", expected)
 	}
 
-	selected := clients.ResolveRelativeHome(root, current, configDirName)
+	selected := clients.ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, configDirName)
+	worktreeHome := filepath.Join(workspaceRoot, configDirName)
+	if workspaceRoot != "" && !clients.SamePath(configRoot, workspaceRoot) && clients.SamePath(selected, worktreeHome) {
+		if warning != nil && !clients.IsHomeShorthand(current, configDirName) {
+			_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, "CLAUDE_CONFIG_DIR", current, expected)
+		}
+		return clients.SetUniqueEnv(env, "CLAUDE_CONFIG_DIR", expected)
+	}
 	env = clients.SetUniqueEnv(env, "CLAUDE_CONFIG_DIR", selected)
 	if !clients.SamePath(selected, expected) {
 		// Best-effort warning; a stderr write failure does not change the returned

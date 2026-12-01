@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/probe/antigravity"
+	"github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
@@ -361,8 +362,8 @@ func TestHasQuietFlag(t *testing.T) {
 }
 
 func TestIsQuiet(t *testing.T) {
-	root := t.TempDir()
-	agentLayerDir := filepath.Join(root, ".agent-layer")
+	rootDir := t.TempDir()
+	agentLayerDir := filepath.Join(rootDir, ".agent-layer")
 	if err := os.MkdirAll(agentLayerDir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -371,16 +372,16 @@ func TestIsQuiet(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	origFind := findAgentLayerRoot
-	findAgentLayerRoot = func(string) (string, bool, error) {
-		return root, true, nil
+	origFind := findProjectRoots
+	findProjectRoots = func(string) (root.ProjectRoots, bool, error) {
+		return root.ProjectRoots{ConfigRoot: rootDir, WorkspaceRoot: rootDir}, true, nil
 	}
-	t.Cleanup(func() { findAgentLayerRoot = origFind })
+	t.Cleanup(func() { findProjectRoots = origFind })
 
-	if got := isQuiet([]string{"al"}, root); !got {
+	if got := isQuiet([]string{"al"}, rootDir); !got {
 		t.Fatalf("expected quiet from config")
 	}
-	if got := isQuiet([]string{"al", "--quiet"}, root); !got {
+	if got := isQuiet([]string{"al", "--quiet"}, rootDir); !got {
 		t.Fatalf("expected quiet from flag")
 	}
 }

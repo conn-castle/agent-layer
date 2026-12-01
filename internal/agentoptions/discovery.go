@@ -239,9 +239,9 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 			}
 			args = append(args, modelsCommand)
 		case agentClaude:
-			env = claude.ConfigureEnvironment(project.Root, env, project.Config.Agents.Claude, nil)
+			env = claude.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Claude, nil)
 		case agentCodex:
-			env = codex.ConfigureEnvironment(project.Root, env, project.Config.Agents.Codex, nil)
+			env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex, nil)
 			if err := codex.EnsureSelectedHome(project.Root, env, project.Config.Agents.Codex); err != nil {
 				return nil, err
 			}
@@ -249,7 +249,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 			if err := grok.EnsureHome(project.Root); err != nil {
 				return nil, err
 			}
-			env = grok.ConfigureEnvironment(project.Root, env, project.Config.Agents.Grok, nil)
+			env = grok.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Grok, nil)
 		}
 	}
 	switch agent {
@@ -279,7 +279,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 	cmd.Env = env
 	cmd.Dir = req.workDir
 	if req.Project != nil {
-		cmd.Dir = req.Project.Root
+		cmd.Dir = req.Project.EffectiveWorkspaceRoot()
 	}
 	return cmd, nil
 }

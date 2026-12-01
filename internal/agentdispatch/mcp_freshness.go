@@ -26,8 +26,14 @@ type releaseSelection struct {
 
 // selectRelease resolves the selection the way a fresh server launch would.
 func selectRelease(root, version string) releaseSelection {
+	return selectReleaseForRoots(root, root, version)
+}
+
+// selectReleaseForRoots resolves the release selection across a config root and
+// an optional workspace root (for linked Git worktrees).
+func selectReleaseForRoots(configRoot, workspaceRoot, version string) releaseSelection {
 	selection := releaseSelection{}
-	selection.version, selection.source, selection.matches, selection.err = versiondispatch.ReleaseSelection(root, version)
+	selection.version, selection.source, selection.matches, selection.err = versiondispatch.ReleaseSelectionForRoots(configRoot, workspaceRoot, version)
 	if selection.err == nil && selection.source == versiondispatch.SourceCurrent && os.Getenv(versiondispatch.EnvShimActive) != "" {
 		// Version dispatch started this unpinned server from a cached path that
 		// never changes, so only the installed entry reveals a global update.
@@ -47,14 +53,15 @@ func selectRelease(root, version string) releaseSelection {
 // already admitted keeps this image; durable control operations remain available.
 func (s *dispatchToolServer) checkFreshness() error {
 	var err error
-	selection := versiondispatch.DevelopmentExecutable(s.root)
+	workspaceRoot := effectiveWorkspaceRoot(s.root, s.workspaceRoot)
+	selection := versiondispatch.DevelopmentExecutableForRoots(s.root, workspaceRoot)
 	switch {
 	case s.development.snapshot:
 		err = s.development.fresh()
 	case selection != "":
 		err = executableimage.SameAs(selection)
 	default:
-		current := selectRelease(s.root, s.version)
+		current := selectReleaseForRoots(s.root, workspaceRoot, s.version)
 		selection = current.version
 		err = s.start.fresh(current)
 	}
@@ -71,7 +78,8 @@ func (s *dispatchToolServer) checkProviderWork() error {
 	if err := s.checkFreshness(); err != nil {
 		return err
 	}
-	if err := versiondispatch.ValidateDevelopmentExecutable(s.root); err != nil {
+	workspaceRoot := effectiveWorkspaceRoot(s.root, s.workspaceRoot)
+	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(s.root, workspaceRoot); err != nil {
 		return fmt.Errorf("%w. No provider work was started and project projections were not changed. Restore that executable, or restore project projections and reconnect the agent-layer MCP server, then retry. Options, wait, inspect, output and cancel remain available", err)
 	}
 	return nil
@@ -118,9 +126,9 @@ type developmentSelection struct {
 	err      error
 }
 
-// selectDevelopment verifies that the running cache image matches the selected dev build at startup.
-func selectDevelopment(root string, snapshot bool) developmentSelection {
-	d := developmentSelection{path: versiondispatch.DevelopmentExecutable(root)}
+// selectDevelopmentForRoots verifies a development snapshot across config and workspace roots.
+func selectDevelopmentForRoots(configRoot, workspaceRoot string, snapshot bool) developmentSelection {
+	d := developmentSelection{path: versiondispatch.DevelopmentExecutableForRoots(configRoot, workspaceRoot)}
 	if d.path == "" || !snapshot {
 		return d
 	}
@@ -188,7 +196,8 @@ func (s *dispatchToolServer) serverCode() *ServerCode {
 	build := currentBuildIdentity()
 	code := &ServerCode{Version: s.version, SHA256: build.SHA256, Snapshot: s.snapshot}
 	if s.development.path != "" {
-		unusable := versiondispatch.ValidateDevelopmentExecutable(s.root) != nil
+		workspaceRoot := effectiveWorkspaceRoot(s.root, s.workspaceRoot)
+		unusable := versiondispatch.ValidateDevelopmentExecutableForRoots(s.root, workspaceRoot) != nil
 		replaced := unusable || s.development.changed()
 		code.Development = &DevelopmentCode{Executable: s.development.path, Replaced: replaced}
 		if unusable {

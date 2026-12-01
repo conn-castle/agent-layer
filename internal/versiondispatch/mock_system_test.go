@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/root"
 )
 
 // errNotMocked is returned when a testSystem method is called without a mock function set.
@@ -42,6 +44,7 @@ type testSystem struct {
 	ExecBinaryFunc         func(path string, args []string, env []string) error
 	LookPathFunc           func(file string) (string, error)
 	FindAgentLayerRootFunc func(start string) (string, bool, error)
+	FindProjectRootsFunc   func(start string) (root.ProjectRoots, bool, error)
 	StderrFunc             func() io.Writer
 	StatFunc               func(name string) (os.FileInfo, error)
 	ChmodFunc              func(name string, mode os.FileMode) error
@@ -101,6 +104,20 @@ func (s *testSystem) FindAgentLayerRoot(start string) (string, bool, error) {
 		return s.FindAgentLayerRootFunc(start)
 	}
 	return s.RealSystem.FindAgentLayerRoot(start)
+}
+
+func (s *testSystem) FindProjectRoots(start string) (root.ProjectRoots, bool, error) {
+	if s.FindProjectRootsFunc != nil {
+		return s.FindProjectRootsFunc(start)
+	}
+	if s.FindAgentLayerRootFunc != nil {
+		rootDir, found, err := s.FindAgentLayerRootFunc(start)
+		if err != nil || !found {
+			return root.ProjectRoots{}, false, err
+		}
+		return root.ProjectRoots{ConfigRoot: rootDir, WorkspaceRoot: rootDir}, true, nil
+	}
+	return s.RealSystem.FindProjectRoots(start)
 }
 
 func (s *testSystem) Stderr() io.Writer {
