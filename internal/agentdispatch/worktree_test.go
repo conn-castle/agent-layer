@@ -123,9 +123,31 @@ func testWorktreeEnv(binDir, homeDir, xdgDir, logPath string, extra ...string) [
 	return append(env, extra...)
 }
 
+func trackWorktreeDispatchWorkers(t *testing.T) (workerLauncher, func()) {
+	t.Helper()
+	var pids []int
+	wait := func() {
+		t.Helper()
+		// Terminal state and provider shutdown can precede the worker's final state writes.
+		for _, pid := range pids {
+			waitForDetachedWorker(t, pid)
+		}
+		pids = nil
+	}
+	t.Cleanup(wait)
+	return func(root, runID, logPath string) (launchedWorker, error) {
+		worker, err := launchDetachedWorker(root, runID, logPath)
+		if err == nil {
+			pids = append(pids, worker.pid)
+		}
+		return worker, err
+	}, wait
+}
+
 func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
 	t.Setenv("PATH", testPath(binDir))
+	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
 
 	providers := []struct {
 		agent, bin, body, wantMarker string
@@ -148,7 +170,7 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 			err := Start(StartOptions{
 				Context: context.Background(), Root: mainDir, WorkspaceRoot: wtDir, WorkDir: wtDir,
 				Agent: p.agent, Prompt: "hello", Stdout: &out, Stderr: &bytes.Buffer{},
-				Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath),
+				Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath), launchWorker: launchWorker,
 			})
 			if err != nil {
 				t.Fatalf("Start(%s): %v", p.agent, err)
@@ -182,6 +204,7 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	}
 
 	// Durable records survive worktree removal and remain readable via inspect/output from main.
+	waitForWorkers()
 	testutil.RunGit(t, mainDir, "worktree", "remove", "--force", wtDir)
 	for _, h := range handles {
 		if err := Inspect(InspectRequest{Root: mainDir, ID: h, Stdout: &bytes.Buffer{}}); err != nil {
@@ -198,6 +221,7 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	t.Setenv("PATH", testPath(binDir))
 	writeDispatchProviderStub(t, binDir, "claude", stubClaudeOK)
 	writeDispatchProviderStub(t, binDir, "codex", stubCodexOK)
+	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
 
 	// Untrusted external CODEX_HOME blocks headless Codex dispatch.
 	extCodex := filepath.Join(t.TempDir(), "ext-codex")
@@ -207,7 +231,7 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	err := Start(StartOptions{
 		Context: context.Background(), Root: mainDir, WorkspaceRoot: wtDir, WorkDir: wtDir,
 		Agent: AgentCodex, Prompt: "hello", Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
-		Env: testWorktreeEnv(binDir, homeDir, xdgDir, "", "CODEX_HOME="+extCodex),
+		Env: testWorktreeEnv(binDir, homeDir, xdgDir, "", "CODEX_HOME="+extCodex), launchWorker: launchWorker,
 	})
 	requireDispatchExitCode(t, err, ExitConfig)
 
@@ -220,7 +244,7 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 		if err := Start(StartOptions{
 			Context: context.Background(), Root: mainDir, WorkspaceRoot: ws, WorkDir: ws,
 			Agent: AgentClaude, Prompt: prompt, Stdout: &out, Stderr: &bytes.Buffer{},
-			Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath),
+			Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath), launchWorker: launchWorker,
 		}); err != nil {
 			t.Fatalf("Start(%s): %v", prompt, err)
 		}
@@ -241,7 +265,7 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 		if err := Continue(ContinueOptions{
 			Context: context.Background(), Root: mainDir, WorkspaceRoot: ws, WorkDir: ws,
 			Handle: handle, Prompt: prompt, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
-			Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath),
+			Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath), launchWorker: launchWorker,
 		}); err != nil {
 			t.Fatalf("Continue(%s): %v", prompt, err)
 		}
@@ -269,7 +293,7 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	if err := Start(StartOptions{
 		Context: context.Background(), Root: mainDir, WorkspaceRoot: wtDir, WorkDir: wtDir,
 		Agent: AgentGrok, Prompt: "slow", Stdout: &cancelStart, Stderr: &bytes.Buffer{},
-		Env: testWorktreeEnv(binDir, homeDir, xdgDir, ""),
+		Env: testWorktreeEnv(binDir, homeDir, xdgDir, ""), launchWorker: launchWorker,
 	}); err != nil {
 		t.Fatalf("Start slow grok: %v", err)
 	}
@@ -280,13 +304,21 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	if err := Cancel(CancelRequest{Root: mainDir, ID: slowRes.Handle, Stdout: &bytes.Buffer{}, Env: testWorktreeEnv(binDir, homeDir, xdgDir, "")}); err != nil {
 		t.Fatalf("Cancel from main: %v", err)
 	}
+	waitForWorkers()
+	cancelled, err := loadRunRecord(mainDir, slowRes.InvocationID)
+	if err != nil {
+		t.Fatalf("read cancelled invocation: %v", err)
+	}
+	if cancelled.State != dispatchStateCancelled || !cancelled.TerminationConfirmed {
+		t.Fatalf("cancelled invocation state = %q, termination confirmed = %t", cancelled.State, cancelled.TerminationConfirmed)
+	}
 
 	// Removing the worktree causes continue to fail with ExitUnavailable.
 	testutil.RunGit(t, mainDir, "worktree", "remove", "--force", wtDir)
 	err = Continue(ContinueOptions{
 		Context: context.Background(), Root: mainDir, WorkspaceRoot: mainDir, WorkDir: mainDir,
 		Handle: wtHandle, Prompt: "turn3", Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
-		Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath),
+		Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath), launchWorker: launchWorker,
 	})
 	requireDispatchExitCode(t, err, ExitUnavailable)
 }
