@@ -259,7 +259,7 @@ commands.clear()
 agent._treatment_mode = "instructions-only"
 agent._workspace_submission = capture_submission
 asyncio.run(agent._collect_evidence(object()))
-collect = next(index for index, command in enumerate(commands) if command.startswith("collect("))
+collect = next(index for index, command in enumerate(commands) if command.startswith("collect_with_diagnostic("))
 restore = next(index for index, command in enumerate(commands) if "agent-layer-original" in command)
 digest = next(index for index, command in enumerate(commands) if command.startswith("digest("))
 assert collect < restore < digest

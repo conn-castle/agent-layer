@@ -4,7 +4,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -47,6 +49,18 @@ def exercise(mode):
         git("init", "-q", "-b", "base")
         (root / ".gitignore").write_text("*.ignored\n.agent-layer/\n!nested-worktree/\n")
         (root / "file.txt").write_text("older\n")
+        with_symlinks = mode == "root-with-baseline-symlinks"
+        if with_symlinks:
+            with (root / ".gitignore").open("a") as ignore:
+                ignore.write("node_modules/\ntracked-link/\nforced-link/\nfile-link/\n"
+                             "replaced-dir/\nkept-link/\n!kept-link/\n")
+            (root / "packages/core").mkdir(parents=True)
+            (root / "packages/core/.gitignore").write_text("deps/\n")
+            (root / ".git/info/exclude").write_text(".venv/\n")
+            (root / "tracked-link").symlink_to("packages")
+            (root / "replaced-dir").mkdir()
+            (root / "replaced-dir/tracked.txt").touch()
+            git("add", "-f", "tracked-link", "replaced-dir/tracked.txt")
         (root / ".agent-layer").mkdir()
         (root / ".agent-layer" / "config").write_text("original\n")
         if provider_paths:
@@ -87,6 +101,21 @@ def exercise(mode):
             raise AssertionError("unrelated image branch was submitted")
         if mode in ("older-only", "root-with-older"):
             git("worktree", "add", "--detach", Path(path) / "older", older)
+        if with_symlinks:
+            baseline = root / ".agent-layer/worktrees/autocomplete-baseline"
+            git("worktree", "add", "--detach", baseline, base)
+            git("update-index", "--skip-worktree", ".gitignore", directory=baseline)
+            (baseline / ".gitignore").unlink()
+            (root / "node_modules").mkdir()
+            for name in ("node_modules", "packages/core/deps", ".venv"):
+                (baseline / name).symlink_to(root / "node_modules")
+            (root / "tracked-link").unlink()
+            for name in ("tracked-link", "forced-link", "kept-link"):
+                (root / name).symlink_to("node_modules")
+            (root / "file-link").symlink_to("file.txt")
+            shutil.rmtree(root / "replaced-dir")
+            (root / "replaced-dir").symlink_to("node_modules")
+            git("add", "-f", "forced-link")
         if mode not in ("empty", "older-only"):
             if mode.startswith("root") or mode in ("force-staged", "assume-unchanged", "skip-worktree", "provider-paths"):
                 solution = root
@@ -201,10 +230,12 @@ def exercise(mode):
                 if not fully_reverted and mode not in ("integrated-partially-reverted", "reverted-hunk"):
                     (root / "file.txt").write_text("conflicting root change\n")
                 conflicts = Path(path) / "conflicts"
+                diagnostic = Path(path) / "submission-error.txt"
                 try:
-                    submit.collect(conflicts)
+                    submit.collect_with_diagnostic(conflicts, diagnostic)
                 except RuntimeError as error:
                     assert "multiple different benchmark submissions" in str(error)
+                    assert diagnostic.read_text() == f"RuntimeError: {error}"
                     candidates = json.loads((conflicts / "sources.json").read_text())
                     assert len(candidates) == 2
                     patches = [(conflicts / f"{tree}.patch").read_bytes() for tree in candidates]
@@ -233,6 +264,8 @@ def exercise(mode):
         expected = [] if empty else [b"addition.txt", b"file.txt"]
         if mode == "force-staged":
             expected.append(b"forced.ignored")
+        if with_symlinks:
+            expected.extend([b"tracked-link", b"forced-link", b"kept-link", b"file-link", b"replaced-dir/tracked.txt"])
         if mode in ("removed-merged", "removed-squashed", "removed-cherry-picked",
                     "integrated-clean", "integrated-duplicate", "integrated-squashed"):
             expected.append(b"follow-up.txt")
@@ -244,7 +277,7 @@ def exercise(mode):
         if mode in ("root-amended-twice", "root-amended-follow-up"):
             assert b"+later improvement" in exported
 
-for mode in ("empty", "older-only", "root", "root-with-older", "root-amended", "root-amended-twice",
+for mode in ("empty", "older-only", "root", "root-with-older", "root-with-baseline-symlinks", "root-amended", "root-amended-twice",
              "root-amended-follow-up", "linked-amended", "removed-amended", "unrelated-root", "new-unrelated-root", "force-staged",
              "assume-unchanged", "skip-worktree", "provider-paths", "committed", "detached", "removed",
              "ambiguous", "removed-ambiguous", "removed-merged", "removed-squashed", "removed-cherry-picked",
@@ -271,6 +304,22 @@ func TestPierSubmissionRejectsMissingOrChangedPatch(t *testing.T) {
 	writeVerifierStageFile(t, stage, patch, "")
 	writeVerifierStageFile(t, stage, digest, digestBytes(nil)+"\n")
 	require.NoError(t, validatePierSubmission(stage))
+}
+
+func TestRetainedPierErrorSurfacesSubmissionCollectionFailure(t *testing.T) {
+	request, stage := retainedVerifierFailureFixture(t, "NonZeroAgentExitCodeError")
+	require.NoError(t, markPierProviderCompleted(request, time.Now().UTC()))
+	request.artifactSecrets = [][]byte{[]byte("fixture-secret")}
+	writeVerifierStageFile(t, stage, filepath.Join("jobs", "one", benchmarkAgentDir, submissionFailureFile),
+		"RuntimeError: multiple different benchmark submissions: /app, /app/fixture-secret")
+	submissionErr := validatePierSubmission(stage)
+	require.ErrorContains(t, submissionErr, "read benchmark submission digest")
+	_, durable, err := finalizePierExecution(request, stage, nil, nil, submissionErr)
+	require.False(t, durable)
+	err = retainedPierExecutionError(request, stage, err)
+	require.ErrorIs(t, err, submissionErr)
+	require.True(t, strings.HasPrefix(err.Error(), "collect benchmark submission: RuntimeError: multiple different benchmark submissions: /app, /app/[REDACTED]"))
+	require.Equal(t, 1, strings.Count(err.Error(), "; retained staging directory: "+stage))
 }
 
 func TestBareSubmissionCanEditRepositoryInstructions(t *testing.T) {

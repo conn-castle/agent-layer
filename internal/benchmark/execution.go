@@ -367,10 +367,7 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			if request.antigravityCredentialsPath != "" {
 				_ = os.Remove(request.antigravityCredentialsPath)
 			}
-			if err := sanitizePierArtifacts(request, stage); err != nil {
-				returnErr = errors.Join(returnErr, fmt.Errorf("sanitize retained Pier staging directory: %w", err))
-			}
-			returnErr = fmt.Errorf("%w; retained staging directory: %s", returnErr, stage)
+			returnErr = retainedPierExecutionError(request, stage, returnErr)
 		}
 	}()
 	if request.Model.Adapter == adapterAntigravity {
@@ -718,13 +715,22 @@ func retainPersistedProviderFailure(request ExecutionRequest, failure, cleanupEr
 		return false, nil
 	}
 	if submissionErr != nil {
-		return true, fmt.Errorf("verify submission for completed Pier event %s: %w; retained staging directory: %s",
-			checkpoint.EventID, errors.Join(submissionErr, failure, cleanupErr), checkpoint.StagePath)
+		return true, fmt.Errorf("verify submission for completed Pier event %s: %w",
+			checkpoint.EventID, errors.Join(submissionErr, failure, cleanupErr))
 	}
 	return true, fmt.Errorf(
-		"provider output for Pier event %s is persisted and its verifier did not succeed; the next identical run may replay only the verifier and never makes another provider call: %w; retained staging directory: %s",
-		checkpoint.EventID, errors.Join(failure, cleanupErr), checkpoint.StagePath,
+		"provider output for Pier event %s is persisted and its verifier did not succeed; the next identical run may replay only the verifier and never makes another provider call: %w",
+		checkpoint.EventID, errors.Join(failure, cleanupErr),
 	)
+}
+
+func retainedPierExecutionError(request ExecutionRequest, stage string, cause error) error {
+	if err := sanitizePierArtifacts(request, stage); err != nil {
+		cause = errors.Join(cause, fmt.Errorf("sanitize retained Pier staging directory: %w", err))
+	} else if detail := pierSubmissionFailure(stage); detail != "" {
+		cause = fmt.Errorf("collect benchmark submission: %s\n%w", detail, cause)
+	}
+	return fmt.Errorf("%w; retained staging directory: %s", cause, stage)
 }
 
 // benchmarkProcessEnvironment preserves non-secret host infrastructure while

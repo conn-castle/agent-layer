@@ -9,7 +9,10 @@ import (
 	"strings"
 )
 
-const submissionDigestFile = "submission.sha256"
+const (
+	submissionDigestFile  = "submission.sha256"
+	submissionFailureFile = "submission-error.txt"
+)
 
 // walkStageJobFiles calls visit for each non-directory below stage/jobs in lexical
 // walk order. Visit errors stop the walk and are returned unchanged; visitors must
@@ -80,6 +83,20 @@ func verifySubmissionDigest(patch, digest string) error {
 		return fmt.Errorf("benchmark model.patch differs from the collected Git submission")
 	}
 	return nil
+}
+
+func pierSubmissionFailure(stage string) string {
+	paths, err := stageJobFiles(stage, true, func(path string, entry fs.DirEntry) bool {
+		return entry.Type().IsRegular() && entry.Name() == submissionFailureFile && parentDirIs(path, benchmarkAgentDir)
+	})
+	if err != nil || len(paths) != 1 {
+		return ""
+	}
+	detail, err := os.ReadFile(paths[0]) // #nosec G304 -- regular diagnostic file discovered below the restricted attempt stage.
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(detail))
 }
 
 func isDispatchRecord(path string, entry fs.DirEntry) bool {

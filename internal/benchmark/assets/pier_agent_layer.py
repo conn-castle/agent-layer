@@ -205,6 +205,46 @@ class WorkspaceSubmission:
         for option in ("--no-assume-unchanged", "--no-skip-worktree"):
             self.git("update-index", option, "-z", "--stdin", input=b"")
 
+    def ignored_directory_symlinks(self, directory, env, index_only_ignore_dirs):
+        untracked = self.git("ls-files", "--others", "--exclude-standard", "-z",
+                             directory=directory, env=env)
+        symlinks = []
+        for raw in untracked.split(b"\0"):
+            path = os.fsdecode(raw)
+            link = directory / path
+            if link.is_symlink() and link.is_dir():
+                symlinks.append(path)
+        if not symlinks:
+            return []
+
+        # Git treats symlinks as files and rejects check-ignore on link/.
+        # Probe empty directories with the same ignore files. An empty index
+        # lets Git report ignored directories even when they had tracked children.
+        git_dir = os.fsdecode(self.git("rev-parse", "--absolute-git-dir", directory=directory).rstrip(b"\n"))
+        with tempfile.TemporaryDirectory() as temporary:
+            probe = Path(temporary) / "worktree"
+            for path in symlinks:
+                (probe / path).mkdir(parents=True, exist_ok=True)
+            for parent in {parent for path in symlinks for parent in Path(path).parents}:
+                relative = parent / ".gitignore"
+                ignore = directory / relative
+                if parent in index_only_ignore_dirs:
+                    (probe / relative).write_bytes(self.git("show", f":./{relative}", directory=directory, env=env))
+                elif not ignore.is_symlink() and ignore.is_file():
+                    shutil.copyfile(ignore, probe / relative)
+            probe_env = {**env, "GIT_INDEX_FILE": str(probe.with_name("index"))}
+            ignored = set(self.git(f"--git-dir={git_dir}", f"--work-tree={probe}",
+                                   "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z",
+                                   directory=directory, env=probe_env).split(b"\0"))
+        return [path for path in symlinks if os.fsencode(path) + b"/" in ignored]
+
+    def exclusion_glob(self, path):
+        # A literal prefix can match descendants or make git add treat an
+        # ignored directory as an explicit add. Put the first byte in a class.
+        encoded = os.fsencode(path)
+        tail = re.sub(rb"([\\*?\[])", rb"\\\1", encoded[1:])
+        return os.fsdecode(b"[\\" + encoded[:1] + b"]" + tail)
+
     def refresh_index(self, directory, env, nested):
         entries = self.git("ls-files", "-v", "-z", directory=directory, env=env)
         assumed, skipped = [], []
@@ -225,7 +265,8 @@ class WorkspaceSubmission:
             if paths:
                 self.git("update-index", option, "-z", "--stdin", directory=directory, env=env,
                          input=b"\0".join(paths) + b"\0")
-        exclusions = []
+        ignored_links = self.ignored_directory_symlinks(directory, env, index_only_ignore_dirs)
+        exclusions = [f":(exclude,glob){self.exclusion_glob(path)}" for path in ignored_links]
         for path in (*self.excluded_paths, *nested):
             # git add reads omitted .gitignore files from the index, but check-ignore doesn't.
             if index_only_ignore_dirs.isdisjoint(Path(path).parents):
@@ -239,12 +280,7 @@ class WorkspaceSubmission:
                         raise
                     exclusions.append(f":(exclude,literal){path}")
                     continue
-            # git add can treat a literal prefix into an ignored directory as
-            # an explicit add, even in an exclusion. Put the first byte in a
-            # character class to avoid the literal prefix.
-            encoded = os.fsencode(path)
-            tail = re.sub(rb"([\\*?\[])", rb"\\\1", encoded[1:])
-            glob = os.fsdecode(b"[\\" + encoded[:1] + b"]" + tail)
+            glob = self.exclusion_glob(path)
             exclusions.extend((f":(exclude,glob){glob}", f":(exclude,glob){glob}/**"))
         self.git("-c", "core.fsmonitor=false", "-c", "core.ignorestat=false",
                  "add", "-A", "--", ".", *exclusions, directory=directory, env=env)
@@ -384,6 +420,19 @@ class WorkspaceSubmission:
         commit = self.git("commit-tree", tree, "-p", base, "-m", "Complete benchmark task").decode().strip()
         # DeepSWE exports from HEAD. Leave the worktree and branch refs intact.
         self.git("update-ref", "--no-deref", "HEAD", commit, root_head)
+
+    def collect_with_diagnostic(self, conflicts, diagnostic):
+        try:
+            self.collect(conflicts)
+        except Exception as error:
+            # Pier may truncate the traceback it embeds in the trial result.
+            try:
+                Path(diagnostic).write_text(
+                    f"{type(error).__name__}: {error}"[:4096], encoding="utf-8", errors="backslashreplace",
+                )
+            except OSError:
+                pass
+            raise
 
     def digest(self, destination, require_changes):
         import hashlib
@@ -1184,7 +1233,8 @@ for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
                 ),
             )
         conflicts = str(EnvironmentPaths.agent_dir / "submission-conflicts")
-        await self._workspace_submission(environment, f"collect({conflicts!r})")
+        diagnostic = str(EnvironmentPaths.agent_dir / "submission-error.txt")
+        await self._workspace_submission(environment, f"collect_with_diagnostic({conflicts!r}, {diagnostic!r})")
         if self._treatment_mode != "bare":
             await self.exec_as_agent(
                 environment,
