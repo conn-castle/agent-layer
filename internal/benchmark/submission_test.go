@@ -1,7 +1,7 @@
 package benchmark
 
 import (
-	"errors"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,7 +24,9 @@ func runWorkspaceSubmissionScript(t *testing.T, script string, args ...string) {
 	require.NoError(t, os.WriteFile(adapter, source, 0o600))
 	const loadCollector = `
 import ast
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 source = ast.parse(Path(sys.argv[1]).read_text())
@@ -44,8 +46,7 @@ import json
 import os
 import re
 import shutil
-import subprocess
-import tempfile
+from unittest.mock import patch
 
 def exercise(mode):
     with tempfile.TemporaryDirectory() as path:
@@ -64,7 +65,8 @@ def exercise(mode):
         if with_symlinks:
             with (root / ".gitignore").open("a") as ignore:
                 ignore.write("node_modules/\ntracked-link/\nforced-link/\nfile-link/\n"
-                             "replaced-dir/\nkept-link/\n!kept-link/\n")
+                             "replaced-dir/\nkept-link/\n!kept-link/\n"
+                             "dangling-file-link/\ninaccessible-link/\n")
             (root / "packages/core").mkdir(parents=True)
             (root / "packages/core/.gitignore").write_text("deps/\n")
             (root / ".git/info/exclude").write_text(".venv/\n")
@@ -124,6 +126,8 @@ def exercise(mode):
             for name in ("tracked-link", "forced-link", "kept-link"):
                 (root / name).symlink_to("node_modules")
             (root / "file-link").symlink_to("file.txt")
+            (root / "dangling-file-link").symlink_to("not-yet-created.txt")
+            (root / "inaccessible-link").symlink_to("node_modules")
             shutil.rmtree(root / "replaced-dir")
             (root / "replaced-dir").symlink_to("node_modules")
             git("add", "-f", "forced-link")
@@ -245,8 +249,8 @@ def exercise(mode):
                 try:
                     submit.collect_with_diagnostic(conflicts, diagnostic)
                 except RuntimeError as error:
-                    assert "multiple different benchmark submissions" in str(error)
-                    assert diagnostic.read_text() == f"RuntimeError: {error}"
+                    assert "see submission-error.txt" in str(error)
+                    assert diagnostic.read_text().startswith("RuntimeError: multiple different benchmark submissions")
                     candidates = json.loads((conflicts / "sources.json").read_text())
                     assert len(candidates) == 2
                     patches = [(conflicts / f"{tree}.patch").read_bytes() for tree in candidates]
@@ -266,7 +270,17 @@ def exercise(mode):
                         assert any(b"+change introduced in the merge" in patch for patch in patches)
                     return
                 raise AssertionError("ambiguous changes were accepted")
-        submit.collect()
+        if with_symlinks:
+            original_is_dir = Path.is_dir
+            def is_dir(path):
+                if path == root / "inaccessible-link":
+                    raise PermissionError("fixture: cannot inspect symlink target")
+                return original_is_dir(path)
+
+            with patch.object(Path, "is_dir", is_dir):
+                submit.collect()
+        else:
+            submit.collect()
         exported = git("diff", "--binary", base, "HEAD")
         marker = Path(path) / "digest"
         empty = mode in ("empty", "older-only")
@@ -276,7 +290,8 @@ def exercise(mode):
         if mode == "force-staged":
             expected.append(b"forced.ignored")
         if with_symlinks:
-            expected.extend([b"tracked-link", b"forced-link", b"kept-link", b"file-link", b"replaced-dir/tracked.txt"])
+            expected.extend([b"tracked-link", b"forced-link", b"kept-link", b"file-link", b"replaced-dir/tracked.txt",
+                             b"dangling-file-link", b"inaccessible-link"])
         if mode in ("removed-merged", "removed-squashed", "removed-cherry-picked",
                     "integrated-clean", "integrated-duplicate", "integrated-squashed"):
             expected.append(b"follow-up.txt")
@@ -298,6 +313,60 @@ for mode in ("empty", "older-only", "root", "root-with-older", "root-with-baseli
     exercise(mode)
 `
 	runWorkspaceSubmissionScript(t, script)
+}
+
+func TestGitSubmissionReplacesStaleDiagnosticAndCapturesGitFailure(t *testing.T) {
+	runWorkspaceSubmissionScript(t, `
+from unittest.mock import patch
+
+root = Path(sys.argv[2])
+diagnostic = root / "submission-error.txt"
+git_args = ("rev-parse", "--verify", "refs/heads/missing")
+
+class FixtureSubmission(WorkspaceSubmission):
+    def collect(self, fail):
+        assert not diagnostic.exists()
+        if fail:
+            self.git(*git_args)
+
+submission = FixtureSubmission(root, ())
+submission.git("init", "-q", "-b", "main")
+diagnostic.write_text("stale")
+submission.collect_with_diagnostic(False, diagnostic)
+assert not diagnostic.exists()
+
+diagnostic.mkdir()
+with patch.object(submission, "collect") as collect:
+    submission.collect_with_diagnostic(False, diagnostic)
+    collect.assert_called_once_with(False)
+assert diagnostic.is_dir()
+diagnostic.rmdir()
+
+diagnostic.write_text("stale")
+try:
+    submission.collect_with_diagnostic(True, diagnostic)
+except RuntimeError as error:
+    assert "see submission-error.txt" in str(error)
+    assert diagnostic.read_text().splitlines()[-1].startswith("fatal: ")
+else:
+    raise AssertionError("Git collection failure did not propagate")
+
+with patch.object(Path, "open", side_effect=PermissionError):
+    try:
+        submission.collect_with_diagnostic(True, diagnostic)
+    except RuntimeError as error:
+        assert "submission-error.txt could not be written" in str(error)
+        assert not diagnostic.exists()
+    else:
+        raise AssertionError("collection with unwritable diagnostic unexpectedly succeeded")
+
+try:
+    submission.git(*git_args)
+except subprocess.CalledProcessError as error:
+    assert error.stderr is None
+else:
+    raise AssertionError("Git command outside collection unexpectedly succeeded")
+`, t.TempDir())
 }
 
 func TestPierSubmissionRejectsMissingOrChangedPatch(t *testing.T) {
@@ -331,9 +400,40 @@ func TestRetainedPierErrorSurfacesSubmissionCollectionFailure(t *testing.T) {
 	require.Equal(t, 1, strings.Count(err.Error(), "; retained staging directory: "+stage))
 }
 
+func TestRetainedPierErrorOmitsStaleSubmissionDiagnostic(t *testing.T) {
+	stage := t.TempDir()
+	request := ExecutionRequest{RepoRoot: t.TempDir()}
+	agentDir := filepath.Join("jobs", "one", benchmarkAgentDir)
+	writeVerifierStageFile(t, stage, filepath.Join(agentDir, submissionFailureFile), "stale diagnostic")
+	err := retainedPierExecutionError(request, stage, context.Canceled)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotContains(t, err.Error(), "stale diagnostic")
+
+	writeVerifierStageFile(t, stage, filepath.Join(agentDir, submissionDigestFile), digestBytes([]byte("candidate")))
+	submissionErr := validatePierSubmission(stage)
+	require.ErrorContains(t, submissionErr, "0 exported model patches")
+	err = retainedPierExecutionError(request, stage, submissionErr)
+	require.ErrorIs(t, err, submissionErr)
+	require.NotContains(t, err.Error(), "stale diagnostic")
+}
+
+func TestPierSubmissionFailureBoundsReadAndEscapesControls(t *testing.T) {
+	stage := t.TempDir()
+	path := filepath.Join("jobs", "one", benchmarkAgentDir, submissionFailureFile)
+	writeVerifierStageFile(t, stage, path, "fatal: escape \x1b[31m\r\nBidi \u202e and C1 \u009b")
+	require.Equal(t, `fatal: escape \x1b[31m\r\nBidi \u202e and C1 \u009b`, pierSubmissionFailure(stage))
+	writeVerifierStageFile(t, stage, path, strings.Repeat(" ", 64*1024)+"beyond the read limit")
+	require.Empty(t, pierSubmissionFailure(stage))
+
+	for _, marker := range []string{"[REDACTED]", "[PATH]"} {
+		prefix := strings.Repeat("é", submissionFailureDisplayLimit-len(marker)+1)
+		writeVerifierStageFile(t, stage, path, prefix+marker+" hidden tail")
+		require.Equal(t, prefix+"…", pierSubmissionFailure(stage))
+	}
+}
+
 func TestRetainedPierDiagnosticRedactsBeforeDisplayTruncation(t *testing.T) {
 	const (
-		limit            = 4096
 		errorPrefix      = "RuntimeError: "
 		credentialPrefix = "fixture-secret"
 		credential       = credentialPrefix + "-crossing-the-boundary"
@@ -344,9 +444,11 @@ func TestRetainedPierDiagnosticRedactsBeforeDisplayTruncation(t *testing.T) {
 	path := filepath.Join(stage, "jobs", "one", benchmarkAgentDir, submissionFailureFile)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	// Put only the credential prefix inside the old 4096-character limit.
-	padding := strings.Repeat("é", limit-len(errorPrefix)-len(credentialPrefix))
+	padding := strings.Repeat("é", submissionFailureDisplayLimit-len(errorPrefix)-len(credentialPrefix))
 	tail := strings.Repeat("x", 32) + diagnosticTail
 	runWorkspaceSubmissionScript(t, `
+import traceback
+
 class FailingSubmission(WorkspaceSubmission):
     def collect(self, conflicts):
         raise RuntimeError(sys.argv[3])
@@ -354,13 +456,15 @@ class FailingSubmission(WorkspaceSubmission):
 diagnostic = Path(sys.argv[2])
 try:
     FailingSubmission(diagnostic.parent, ()).collect_with_diagnostic(None, diagnostic)
-except RuntimeError:
-    pass
+except RuntimeError as error:
+    assert "see submission-error.txt" in str(error)
+    assert sys.argv[3] not in traceback.format_exc()
 else:
     raise AssertionError("collection failure did not propagate")
 `, path, padding+credential+tail)
 
-	cause := errors.New("collection failed")
+	cause := validatePierSubmission(stage)
+	require.ErrorContains(t, cause, "0 exported model patches")
 	err := retainedPierExecutionError(ExecutionRequest{
 		RepoRoot: t.TempDir(), artifactSecrets: [][]byte{[]byte(credential)},
 	}, stage, cause)
@@ -370,7 +474,7 @@ else:
 	require.False(t, strings.Contains(string(retained), credentialPrefix), "retained diagnostic contains a credential prefix")
 	require.Equal(t, errorPrefix+padding+redaction+tail, string(retained))
 	require.False(t, strings.Contains(err.Error(), credentialPrefix), "surfaced error contains a credential prefix")
-	display := errorPrefix + padding + redaction + tail[:len(credentialPrefix)-len(redaction)]
+	display := errorPrefix + padding + redaction + tail[:len(credentialPrefix)-len(redaction)-1] + "…"
 	require.ErrorContains(t, err, "collect benchmark submission: "+display+"\n"+cause.Error())
 }
 

@@ -399,8 +399,12 @@ func TestVerifierFailureAfterProviderCompletionIsRetainedAndNeverRetriedAtProvid
 	if durable || err == nil || !strings.Contains(err.Error(), "never makes another provider call") {
 		t.Fatalf("verifier failure finalization = durable=%t err=%v", durable, err)
 	}
-	if err := retainedPierExecutionError(request, stage, err); !strings.Contains(err.Error(), stage) {
-		t.Fatalf("verifier failure omitted retained stage: %v", err)
+	const stageSuffix = "; retained staging directory: "
+	if strings.Contains(err.Error(), stageSuffix) {
+		t.Fatalf("finalization added the staging suffix before the Execute defer: %v", err)
+	}
+	if err := retainedPierExecutionError(request, stage, err); strings.Count(err.Error(), stageSuffix+stage) != 1 {
+		t.Fatalf("verifier failure must name the retained stage once: %v", err)
 	}
 	destination, err := artifactDestination(request)
 	if err != nil {

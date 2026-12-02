@@ -591,6 +591,7 @@ func markPersistedProviderCompletion(stage string, request ExecutionRequest, com
 // run and records its immutable receipt. The returned flag reports whether the
 // event reached a receipt; when it is false the caller must retain the staging
 // directory because the checkpoint still references it for verifier replay.
+// The Execute defer uses retainedPierExecutionError to add the retained path once.
 func finalizePierExecution(request ExecutionRequest, stage string, commandErr, cleanupErr, submissionErr error) (AttemptResult, bool, error) {
 	if commandErr == nil && submissionErr != nil {
 		if retained, err := retainPersistedProviderFailure(request, nil, cleanupErr, submissionErr); retained {
@@ -727,8 +728,10 @@ func retainPersistedProviderFailure(request ExecutionRequest, failure, cleanupEr
 func retainedPierExecutionError(request ExecutionRequest, stage string, cause error) error {
 	if err := sanitizePierArtifacts(request, stage); err != nil {
 		cause = errors.Join(cause, fmt.Errorf("sanitize retained Pier staging directory: %w", err))
-	} else if detail := pierSubmissionFailure(stage); detail != "" {
-		cause = fmt.Errorf("collect benchmark submission: %s\n%w", detail, cause)
+	} else if errors.Is(cause, errMissingPierSubmissionEvidence) {
+		if detail := pierSubmissionFailure(stage); detail != "" {
+			cause = fmt.Errorf("collect benchmark submission: %s\n%w", detail, cause)
+		}
 	}
 	return fmt.Errorf("%w; retained staging directory: %s", cause, stage)
 }

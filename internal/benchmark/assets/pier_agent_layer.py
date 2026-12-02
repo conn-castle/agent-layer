@@ -103,10 +103,12 @@ class WorkspaceSubmission:
         self.excluded_paths = excluded_paths
         self.untracked_provider_paths = untracked_provider_paths
         self.snapshot_path = Path("/tmp/agent-layer-workspace.json")
+        self.capture_git_stderr = False
 
     def git(self, *args, directory=None, env=None, input=None):
         return subprocess.check_output(
-            ["git", "-C", directory or self.workspace, *args], env=env, input=input
+            ["git", "-C", directory or self.workspace, *args], env=env, input=input,
+            stderr=subprocess.PIPE if self.capture_git_stderr else None,
         )
 
     def is_ancestor(self, base, head):
@@ -210,10 +212,16 @@ class WorkspaceSubmission:
                              directory=directory, env=env)
         symlinks = []
         for raw in untracked.split(b"\0"):
+            if not raw:
+                continue
             path = os.fsdecode(raw)
             link = directory / path
-            if link.is_symlink() and link.is_dir():
-                symlinks.append(path)
+            try:
+                if link.is_symlink() and link.is_dir():
+                    symlinks.append(path)
+            except OSError:
+                # Git can stage a symlink without being able to inspect its target.
+                continue
         if not symlinks:
             return []
 
@@ -422,18 +430,31 @@ class WorkspaceSubmission:
         self.git("update-ref", "--no-deref", "HEAD", commit, root_head)
 
     def collect_with_diagnostic(self, conflicts, diagnostic):
+        diagnostic = Path(diagnostic)
+        try:
+            diagnostic.unlink(missing_ok=True)
+        except OSError:
+            # Stale diagnostic cleanup must not prevent submission collection.
+            pass
+        self.capture_git_stderr = True
         try:
             self.collect(conflicts)
         except Exception as error:
             # Pier may truncate the traceback it embeds in the trial result.
             # Keep the full diagnostic so artifact sanitization can redact complete credentials.
+            detail = f"{type(error).__name__}: {error}"
+            if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+                detail += "\n" + error.stderr.decode("utf-8", errors="backslashreplace").rstrip("\n")
             try:
-                Path(diagnostic).write_text(
-                    f"{type(error).__name__}: {error}", encoding="utf-8", errors="backslashreplace",
-                )
+                with tempfile.TemporaryDirectory(dir=diagnostic.parent) as temporary:
+                    pending = Path(temporary) / diagnostic.name
+                    pending.write_text(detail, encoding="utf-8", errors="backslashreplace")
+                    pending.replace(diagnostic)
             except OSError:
-                pass
-            raise
+                raise RuntimeError("benchmark submission collection failed and submission-error.txt could not be written") from None
+            raise RuntimeError("benchmark submission collection failed (see submission-error.txt)") from None
+        finally:
+            self.capture_git_stderr = False
 
     def digest(self, destination, require_changes):
         import hashlib

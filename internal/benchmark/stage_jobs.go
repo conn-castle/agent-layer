@@ -3,16 +3,24 @@ package benchmark
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
+var errMissingPierSubmissionEvidence = errors.New("missing benchmark submission evidence")
+
 const (
-	submissionDigestFile          = "submission.sha256"
-	submissionFailureFile         = "submission-error.txt"
+	submissionDigestFile  = "submission.sha256"
+	submissionFailureFile = "submission-error.txt"
+	// Match the original Python character limit. The display counts runes, including escapes.
 	submissionFailureDisplayLimit = 4096
+	submissionFailureRedaction    = "[REDACTED]"
+	submissionFailurePathMask     = "[PATH]"
 )
 
 // walkStageJobFiles calls visit for each non-directory below stage/jobs in lexical
@@ -63,12 +71,20 @@ func validatePierSubmission(stage string) error {
 	if err != nil {
 		return fmt.Errorf("find benchmark submission: %w", err)
 	}
+	if len(patches) == 0 {
+		return fmt.Errorf("%w: benchmark submission has 0 exported model patches, expected one", errMissingPierSubmissionEvidence)
+	}
 	if len(patches) != 1 {
 		return fmt.Errorf("benchmark submission has %d exported model patches, expected one", len(patches))
 	}
 	patch := patches[0]
-	agentDir := filepath.Join(filepath.Dir(filepath.Dir(patch)), benchmarkAgentDir)
-	return verifySubmissionDigest(patch, filepath.Join(agentDir, submissionDigestFile))
+	digest := filepath.Join(filepath.Dir(filepath.Dir(patch)), benchmarkAgentDir, submissionDigestFile)
+	err = verifySubmissionDigest(patch, digest)
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) && pathErr.Path == digest && errors.Is(pathErr, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %w", errMissingPierSubmissionEvidence, err)
+	}
+	return err
 }
 
 func verifySubmissionDigest(patch, digest string) error {
@@ -94,19 +110,69 @@ func pierSubmissionFailure(stage string) string {
 	if err != nil || len(paths) != 1 {
 		return ""
 	}
-	data, err := os.ReadFile(paths[0]) // #nosec G304 -- regular diagnostic file discovered below the restricted attempt stage.
+	// A digest in this trial means collection already advanced past writing the diagnostic.
+	digest := filepath.Join(filepath.Dir(paths[0]), submissionDigestFile)
+	if _, err := os.Lstat(digest); !errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	file, err := os.Open(paths[0]) // #nosec G304 -- regular diagnostic file discovered below the restricted attempt stage.
 	if err != nil {
 		return ""
 	}
-	detail := strings.TrimSpace(string(data))
-	remaining := submissionFailureDisplayLimit
-	for offset := range detail {
-		if remaining == 0 {
-			return detail[:offset]
-		}
-		remaining--
+	defer func() { _ = file.Close() }()
+	// Allow four bytes per rune plus lookahead for a redaction marker and EOF.
+	const readLimit = submissionFailureDisplayLimit*utf8.UTFMax + len(submissionFailureRedaction)
+	data, err := io.ReadAll(io.LimitReader(file, int64(readLimit)+1))
+	if err != nil {
+		return ""
 	}
-	return detail
+	readTruncated := len(data) > readLimit
+	return formatSubmissionFailureExcerpt(strings.TrimSpace(string(data)), readTruncated)
+}
+
+func formatSubmissionFailureExcerpt(detail string, truncated bool) string {
+	var display strings.Builder
+	remaining := submissionFailureDisplayLimit
+	truncationOffset := 0
+	for detail != "" {
+		piece, width, consumed := nextSubmissionFailureDisplayPiece(detail, truncated)
+		if consumed == 0 {
+			break
+		}
+		if width > remaining {
+			truncated = true
+			break
+		}
+		display.WriteString(piece)
+		detail = detail[consumed:]
+		remaining -= width
+		if remaining > 0 {
+			truncationOffset = display.Len()
+		}
+	}
+	if truncated && display.Len() > 0 {
+		return display.String()[:truncationOffset] + "…"
+	}
+	return display.String()
+}
+
+// Keep each redaction marker and control-character escape intact at the display boundary.
+func nextSubmissionFailureDisplayPiece(detail string, readTruncated bool) (piece string, width, consumed int) {
+	for _, marker := range [...]string{submissionFailureRedaction, submissionFailurePathMask} {
+		if strings.HasPrefix(detail, marker) {
+			return marker, len(marker), len(marker)
+		}
+		if readTruncated && strings.HasPrefix(marker, detail) {
+			return "", 0, 0
+		}
+	}
+	char, size := utf8.DecodeRuneInString(detail)
+	if strconv.IsPrint(char) {
+		return string(char), 1, size
+	}
+	quoted := strconv.QuoteRune(char)
+	escaped := quoted[1 : len(quoted)-1]
+	return escaped, len(escaped), size
 }
 
 func isDispatchRecord(path string, entry fs.DirEntry) bool {
