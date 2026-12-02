@@ -39,11 +39,12 @@ def exercise(mode):
         root = Path(path) / "app"
         root.mkdir()
         provider_paths = (".claude",) if mode == "provider-paths" else ()
-        submit = WorkspaceSubmission(root, [".agent-layer"], provider_paths)
+        ignored_exclusion = ":(glob)fixture[0].ignored"
+        submit = WorkspaceSubmission(root, [".agent-layer", ignored_exclusion], provider_paths)
         submit.snapshot_path = Path(path) / "baseline.json"
         git = submit.git
         git("init", "-q", "-b", "base")
-        (root / ".gitignore").write_text("*.ignored\n")
+        (root / ".gitignore").write_text("*.ignored\n.agent-layer/\n")
         (root / "file.txt").write_text("older\n")
         (root / ".agent-layer").mkdir()
         (root / ".agent-layer" / "config").write_text("original\n")
@@ -51,6 +52,7 @@ def exercise(mode):
             (root / ".claude").mkdir()
             (root / ".claude" / "tracked.json").write_text("{}\n")
         git("add", ".")
+        git("add", "-f", ".agent-layer/config")
         git("-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-qm", "Baseline")
         older = git("rev-parse", "HEAD").decode().strip()
         base_file = "one\ntwo\nthree\nfour\nfive\nsix\n" if mode in ("removed-context", "reverted-hunk") else "base\n"
@@ -69,6 +71,7 @@ def exercise(mode):
         assert git("log", "-1", "--format=%H", "main").decode().strip() == base
         (root / ".agent-layer" / "config").write_text("projection\n")
         (root / ".agent-layer" / "secret").write_text("excluded secret\n")
+        (root / ignored_exclusion).write_text("ignored projection\n")
         if mode == "new-unrelated-root":
             git("switch", "-c", "unrelated", older)
             git("commit", "--allow-empty", "-qm", "Unrelated agent branch")

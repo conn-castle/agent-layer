@@ -293,6 +293,24 @@ func TestStudySchedulerOrdersSerialJobsByTaskAcrossArmsAndRepetitions(t *testing
 	}
 }
 
+func TestStudySchedulerOrdersParallelJobsByAttempt(t *testing.T) {
+	tasks := []benchmarkPlanTask{{ID: "first-task", RepetitionsPerArm: 2}, {ID: "second-task", RepetitionsPerArm: 1}}
+	first, checksums, environments := schedulerArmFixture(t, tasks)
+	second := matrixArmFixture(filepath.Dir(first.StateDir), "second", ArmTreatment, first.Loaded.Model, first.Loaded.Effort, tasks)
+	jobs, err := missingStudyJobs(checksums, environments, []matrixArm{first, second}, nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, job := range jobs {
+		order = append(order, fmt.Sprintf("%s:%s:%d", job.arm.Label, job.cell.task, job.cell.attempt))
+	}
+	want := "scheduler:first-task:1,second:first-task:1,scheduler:second-task:1,second:second-task:1,scheduler:first-task:2,second:first-task:2"
+	if got := strings.Join(order, ","); got != want {
+		t.Fatalf("parallel job order = %q, want %q", got, want)
+	}
+}
+
 func TestStudySchedulerSerializesCompletionNotifications(t *testing.T) {
 	arm, checksums, environments := schedulerArmFixture(t, []benchmarkPlanTask{{ID: "first-task", RepetitionsPerArm: 1}, {ID: "second-task", RepetitionsPerArm: 1}})
 	executor := &schedulerExecutor{barrier: make(chan struct{}), started: make(chan struct{}, 2)}

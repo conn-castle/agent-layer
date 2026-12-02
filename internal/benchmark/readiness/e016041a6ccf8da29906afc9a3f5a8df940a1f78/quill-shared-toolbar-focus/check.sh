@@ -8,6 +8,5 @@ require_cmd Xvfb
 require_cmd junit-to-ctrf
 require_cmd node
 require_cmd npm
-require_cmd xauth
 require_cmd xvfb-run
 test "$before" = "$(git status --porcelain=v1 --untracked-files=all)" || { echo "readiness program modified /app" >&2; exit 1; }

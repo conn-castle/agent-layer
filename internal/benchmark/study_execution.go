@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -434,6 +436,40 @@ func studyCellRequest(repoRoot string, arm *matrixArm, task string, attempt int,
 	}
 }
 
+func missingStudyJobs(checksums, environments map[string]string, arms []matrixArm, tasks []string, concurrency int) ([]matrixJob, error) {
+	selected := map[string]bool{}
+	for _, task := range tasks {
+		selected[task] = true
+	}
+	var jobs []matrixJob
+	for taskIndex := range arms[0].Loaded.Plan.Tasks {
+		for index := range arms {
+			arm := &arms[index]
+			task := arm.Loaded.Plan.Tasks[taskIndex]
+			if len(selected) > 0 && !selected[task.ID] {
+				continue
+			}
+			for attempt := 1; attempt <= task.RepetitionsPerArm; attempt++ {
+				state, _, err := inspectStudyCell(*arm, task.ID, attempt, checksums[task.ID], environments[task.ID])
+				if err != nil {
+					return nil, err
+				}
+				if state == studyCellMissing {
+					jobs = append(jobs, matrixJob{arm: arm, cell: planCell{task: task.ID, attempt: attempt}})
+				}
+			}
+		}
+	}
+	// Serial runs keep each task's image until all its cells finish. Parallel
+	// runs prioritize each repetition across the full task and arm matrix.
+	if concurrency > 1 {
+		slices.SortStableFunc(jobs, func(a, b matrixJob) int {
+			return cmp.Compare(a.cell.attempt, b.cell.attempt)
+		})
+	}
+	return jobs, nil
+}
+
 func executeMatrix(ctx context.Context, repoRoot string, checksums, environments map[string]string, arms []matrixArm, tasks []string, concurrency int, executor TaskExecutor, onCellStart func(matrixJob), onCellComplete ...func(matrixJob, AttemptResult)) (returnErr error) {
 	if concurrency < 1 {
 		return fmt.Errorf("study execution requires at least one task worker, got %d", concurrency)
@@ -452,28 +488,9 @@ func executeMatrix(ctx context.Context, repoRoot string, checksums, environments
 	if len(onCellComplete) > 0 {
 		notify = onCellComplete[0]
 	}
-	selected := map[string]bool{}
-	for _, task := range tasks {
-		selected[task] = true
-	}
-	var jobs []matrixJob
-	for taskIndex := range arms[0].Loaded.Plan.Tasks {
-		for index := range arms {
-			arm := &arms[index]
-			task := arm.Loaded.Plan.Tasks[taskIndex]
-			if len(selected) > 0 && !selected[task.ID] {
-				continue
-			}
-			for attempt := 1; attempt <= task.RepetitionsPerArm; attempt++ {
-				state, _, err := inspectStudyCell(*arm, task.ID, attempt, checksums[task.ID], environments[task.ID])
-				if err != nil {
-					return err
-				}
-				if state == studyCellMissing {
-					jobs = append(jobs, matrixJob{arm: arm, cell: planCell{task: task.ID, attempt: attempt}})
-				}
-			}
-		}
+	jobs, err := missingStudyJobs(checksums, environments, arms, tasks, concurrency)
+	if err != nil {
+		return err
 	}
 	if len(jobs) == 0 {
 		return nil
