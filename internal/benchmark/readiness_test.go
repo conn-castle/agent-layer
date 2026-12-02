@@ -241,6 +241,22 @@ func TestPlanTaskCertificationReturnsOnlyCompleteEnvironmentSet(t *testing.T) {
 	}
 }
 
+func TestQuillReadinessChecksDisplayDependencies(t *testing.T) {
+	const task = "quill-shared-toolbar-focus"
+	const image = "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh73sgee6751fmh72hwwctyscx832frj-v1.1"
+	checkout := t.TempDir()
+	writeReadinessTaskFixture(t, checkout, task, image, "#!/bin/bash\n")
+	readiness, err := loadTaskReadiness(checkout, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := string(readiness.check)
+	if !strings.Contains(check, "require_cmd Xvfb") || strings.Contains(check, "require_cmd xvfb-run") ||
+		strings.Contains(check, "require_cmd xauth") || !strings.Contains(string(readiness.agentCheck), "command -v xauth") {
+		t.Fatal("the embedded Quill contract must check direct Xvfb in the base image and xauth in the agent image")
+	}
+}
+
 func TestTaskReadinessOverlayBuildsAndRunsIdenticallyThroughPier(t *testing.T) {
 	builds := 0
 	readinessRuns := 0
