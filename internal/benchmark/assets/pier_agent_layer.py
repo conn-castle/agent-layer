@@ -231,12 +231,11 @@ class WorkspaceSubmission:
                     raise
                 exclusions.append(f":(exclude,literal){path}")
             else:
-                if not self.git("--literal-pathspecs", "ls-files", "--", path,
-                                directory=directory, env=env):
-                    continue
                 # git add can treat a literal prefix into an ignored directory
                 # as an explicit add, even in an exclusion. Match the first
-                # byte in a character class to avoid the literal prefix.
+                # byte in a character class to avoid the literal prefix. Keep
+                # the exclusion even for untracked paths: git add can read
+                # sparse .gitignore rules from the index that check-ignore misses.
                 encoded = os.fsencode(path)
                 tail = re.sub(rb"([\\*?\[])", rb"\\\1", encoded[1:])
                 glob = os.fsdecode(b"[\\" + encoded[:1] + b"]" + tail)

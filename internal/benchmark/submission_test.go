@@ -45,7 +45,7 @@ def exercise(mode):
         submit.snapshot_path = Path(path) / "baseline.json"
         git = submit.git
         git("init", "-q", "-b", "base")
-        (root / ".gitignore").write_text("*.ignored\n.agent-layer/\n")
+        (root / ".gitignore").write_text("*.ignored\n.agent-layer/\n!nested-worktree/\n")
         (root / "file.txt").write_text("older\n")
         (root / ".agent-layer").mkdir()
         (root / ".agent-layer" / "config").write_text("original\n")
@@ -96,6 +96,11 @@ def exercise(mode):
             else:
                 solution = root / "nested-worktree"
                 git("worktree", "add", "-b", "solution", solution)
+                if mode == "committed":
+                    # git add reads the omitted .gitignore from the index, but check-ignore does not.
+                    (root / ".git/info/exclude").write_text("*.ignored\n.agent-layer/\nnested-worktree/\n")
+                    git("update-index", "--skip-worktree", ".gitignore")
+                    (root / ".gitignore").unlink()
             if mode in ("assume-unchanged", "skip-worktree"):
                 git("update-index", f"--{mode}", "file.txt", directory=solution)
             candidate_file = base_file.replace("five", "linked change") if mode == "removed-context" else "candidate\n"
