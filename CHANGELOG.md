@@ -3,6 +3,34 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.6.0 - 2026-12-02
+
+### Added
+- Agent Layer supports linked Git worktrees, including projects nested inside them. The main checkout supplies configuration, version pins, provider homes, and durable state. Sync generates files in the active worktree, binds `${AL_REPO_ROOT}` to its project root, and links missing or empty `working` and `cache` directories back to main. Setup commands that change shared configuration direct you to the main checkout (#590).
+- Dispatch runs in the originating worktree. You can `wait`, `inspect`, `output`, or `cancel` from any checkout, including after the originating worktree is removed. `continue` stays anchored to the original workspace and returns `unavailable` (exit 69) if it is gone (#590).
+- Benchmark experiments can use `runner = "<relative-dir>"` with `config` to run a custom workflow. The benchmark locks dispatch to the experiment's provider, model, and reasoning effort, including starts through reservations, and attributes costs to the dispatched children. `--dry-run` validates setup without invoking `runner/run` (#585).
+
+### Changed
+- Codex gets a per-worktree project layer. Sync adds worktree trust when using the main checkout's repo-local Codex home. With a user-level or foreign `CODEX_HOME`, review the trust guidance before dispatching. Shared Antigravity stdio MCP servers now resolve `${AL_REPO_ROOT}` against the active workspace at runtime. Sync and doctor warn when shared HTTP MCP servers use that placeholder because they resolve it against main (#590).
+- Linked worktrees can launch VS Code with `al vscode`. Sync skips generating `open-vscode.*` launchers there. Muse policy inspection recognizes live linked worktrees, and the next Muse-enabled sync prunes orphaned grants after a worktree is removed (#590).
+- Benchmark `--task` scopes runtime and disk preflights to the selected tasks. Dry runs can preflight concurrently, with automatic concurrency bounded by CPU, memory, and Docker disk capacity. Docker builds cache images by content and retain them when disk space allows. Use `--reclaim-task-images` to force cleanup during dry runs or serial paid runs (#586, #587).
+- Benchmark pricing covers additional Codex, Grok, and Antigravity models. Runs and dry runs that need to execute cells reject missing or invalid rates before runtime preflight or inference. Claude continues to use provider-reported cost (#588).
+- Parallel benchmark runs schedule missing cells by attempt across tasks and arms. Serial runs finish each task's cells together to reuse its image (#592).
+
+### Fixed
+- Benchmark Docker cleanup removes eligible Pier egress-proxy image tags alongside trial image tags (#586).
+- Benchmark patch collection works on Git 2.39 and newer, including for exclusions under ignored directories and nested checkouts with sparse ignore rules. Quill readiness checks for `Xvfb` in the base image and `xauth` in the agent overlay (#592).
+
+### Development
+- The release workflow validates CI, signed binaries, the website, and the Homebrew formula before creating an annotated tag and publishing. It supports an optional signed rehearsal and can use passing PR CI for eligible clean merges. Local release preparation uses the unsigned `make release-preflight` and the parallel live `make release-probe`. CI cancels superseded PR runs, reuses tool caches, and scans the release binaries on Linux (#583).
+
+### Upgrade notes
+- `safe auto` for the gitignore template updates that cover both directories and symlinks. Run `al upgrade plan` then `al upgrade` in the main checkout and reconnect existing Agent Layer MCP servers. Linked worktrees require the main checkout to use v1.6.0 or newer. If sync still warns about outdated worktree ignore rules, review the managed block or run `al upgrade repair-gitignore-block` from main. If a worktree already has non-empty local `working` or `cache` directories, move their contents to main and remove the local directories before syncing again.
+- `needs review` before downgrading. v1.6.0 writes `origin_workspace_root` and `origin_work_dir` to `.agent-layer/state/dispatch/<handle>.json`, including for new conversations in ordinary checkouts. Older binaries with strict session decoders can reject records with these fields. Use v1.6.0 or newer for those conversations.
+- `needs review` before resuming a benchmark study. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.6.0`. The shared Pier adapter changed in #585 and #592, which changes all study and arm identities, including bare arms. A normal run can repeat cells and incur provider charges. Use `--recover-only` to regenerate compatible completed reports or finalize evidence-backed terminal verifier timeouts without paid calls. Task filtering, resource and pricing preflights, and attempt ordering do not independently change study or arm identity (#586, #587, #588, #592).
+- `breaking/manual` when upgrading from before v1.5.0 with older dispatch provider CLIs. Update Antigravity to at least 1.5.1 and Grok to at least 1.0.25 before upgrading. Projects below v1.0.0 must first run `al upgrade` with the v1.0.0 executable.
+- `needs review` when upgrading from before v1.3.0. Review Muse ownership receipts before the first Muse-enabled sync. For upgrades from before v1.2.0, move hand-added Antigravity grants from native `permissions.allow` into `.agent-layer/commands.allow` before upgrading. See the migration table in the upgrade guide.
+
 ## v1.5.0 - 2026-11-28
 
 ### Added
