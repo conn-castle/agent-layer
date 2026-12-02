@@ -40,7 +40,8 @@ def exercise(mode):
         root.mkdir()
         provider_paths = (".claude",) if mode == "provider-paths" else ()
         ignored_exclusion = ":(glob)fixture[0].ignored"
-        submit = WorkspaceSubmission(root, [".agent-layer", ignored_exclusion], provider_paths)
+        projection = ".agent-layer/config" if mode == "root" else ".agent-layer"
+        submit = WorkspaceSubmission(root, [projection, ignored_exclusion], provider_paths)
         submit.snapshot_path = Path(path) / "baseline.json"
         git = submit.git
         git("init", "-q", "-b", "base")

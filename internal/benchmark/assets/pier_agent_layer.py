@@ -206,7 +206,6 @@ class WorkspaceSubmission:
             self.git("update-index", option, "-z", "--stdin", input=b"")
 
     def refresh_index(self, directory, env, nested):
-        directory = directory or self.workspace
         entries = self.git("ls-files", "-v", "-z", directory=directory, env=env)
         assumed, skipped = [], []
         for entry in entries.split(b"\0"):
@@ -222,28 +221,26 @@ class WorkspaceSubmission:
                          input=b"\0".join(paths) + b"\0")
         exclusions = []
         for path in (*self.excluded_paths, *nested):
-            # check-ignore takes paths as written. "./" protects a leading
-            # colon without using pathspec magic, which Git 2.39 rejects here.
+            # "./" protects a leading colon without literal pathspec magic,
+            # which check-ignore rejects.
             try:
                 self.git("check-ignore", "--no-index", "--quiet", "--", f"./{path}",
                          directory=directory, env=env)
             except subprocess.CalledProcessError as error:
                 if error.returncode != 1:
                     raise
+                exclusions.append(f":(exclude,literal){path}")
             else:
                 if not self.git("--literal-pathspecs", "ls-files", "--", path,
                                 directory=directory, env=env):
                     continue
-                if (directory / path).is_dir():
-                    # Git 2.39 treats a literal prefix into an ignored
-                    # directory as an explicit add, even in an exclusion.
-                    # Match its first byte in a character class to avoid that.
-                    encoded = os.fsencode(path)
-                    tail = re.sub(rb"([\\*?\[])", rb"\\\1", encoded[1:])
-                    glob = os.fsdecode(b"[\\" + encoded[:1] + b"]" + tail)
-                    exclusions.extend((f":(exclude,glob){glob}", f":(exclude,glob){glob}/**"))
-                    continue
-            exclusions.append(f":(exclude,literal){path}")
+                # git add can treat a literal prefix into an ignored directory
+                # as an explicit add, even in an exclusion. Match the first
+                # byte in a character class to avoid the literal prefix.
+                encoded = os.fsencode(path)
+                tail = re.sub(rb"([\\*?\[])", rb"\\\1", encoded[1:])
+                glob = os.fsdecode(b"[\\" + encoded[:1] + b"]" + tail)
+                exclusions.extend((f":(exclude,glob){glob}", f":(exclude,glob){glob}/**"))
         self.git("-c", "core.fsmonitor=false", "-c", "core.ignorestat=false",
                  "add", "-A", "--", ".", *exclusions, directory=directory, env=env)
 
