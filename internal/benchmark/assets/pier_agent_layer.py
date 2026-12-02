@@ -208,38 +208,44 @@ class WorkspaceSubmission:
     def refresh_index(self, directory, env, nested):
         entries = self.git("ls-files", "-v", "-z", directory=directory, env=env)
         assumed, skipped = [], []
+        index_only_ignore_dirs = set()
         for entry in entries.split(b"\0"):
             tag, path = entry[:1], entry[2:]
             if tag.islower():
                 assumed.append(path)
+            if tag.upper() != b"S":
+                continue
             # Keep omitted sparse paths out of the refresh.
-            if tag.upper() == b"S" and os.path.lexists(directory / os.fsdecode(path)):
+            index_path = Path(os.fsdecode(path))
+            if os.path.lexists(directory / index_path):
                 skipped.append(path)
+            elif index_path.name == ".gitignore":
+                index_only_ignore_dirs.add(index_path.parent)
         for option, paths in (("--no-assume-unchanged", assumed), ("--no-skip-worktree", skipped)):
             if paths:
                 self.git("update-index", option, "-z", "--stdin", directory=directory, env=env,
                          input=b"\0".join(paths) + b"\0")
         exclusions = []
         for path in (*self.excluded_paths, *nested):
-            # "./" protects a leading colon without literal pathspec magic,
-            # which check-ignore rejects.
-            try:
-                self.git("check-ignore", "--no-index", "--quiet", "--", f"./{path}",
-                         directory=directory, env=env)
-            except subprocess.CalledProcessError as error:
-                if error.returncode != 1:
-                    raise
-                exclusions.append(f":(exclude,literal){path}")
-            else:
-                # git add can treat a literal prefix into an ignored directory
-                # as an explicit add, even in an exclusion. Match the first
-                # byte in a character class to avoid the literal prefix. Keep
-                # the exclusion even for untracked paths: git add can read
-                # sparse .gitignore rules from the index that check-ignore misses.
-                encoded = os.fsencode(path)
-                tail = re.sub(rb"([\\*?\[])", rb"\\\1", encoded[1:])
-                glob = os.fsdecode(b"[\\" + encoded[:1] + b"]" + tail)
-                exclusions.extend((f":(exclude,glob){glob}", f":(exclude,glob){glob}/**"))
+            # git add reads omitted .gitignore files from the index, but check-ignore doesn't.
+            if index_only_ignore_dirs.isdisjoint(Path(path).parents):
+                # "./" protects a leading colon without literal pathspec magic,
+                # which check-ignore rejects.
+                try:
+                    self.git("check-ignore", "--no-index", "--quiet", "--", f"./{path}",
+                             directory=directory, env=env)
+                except subprocess.CalledProcessError as error:
+                    if error.returncode != 1:
+                        raise
+                    exclusions.append(f":(exclude,literal){path}")
+                    continue
+            # git add can treat a literal prefix into an ignored directory as
+            # an explicit add, even in an exclusion. Put the first byte in a
+            # character class to avoid the literal prefix.
+            encoded = os.fsencode(path)
+            tail = re.sub(rb"([\\*?\[])", rb"\\\1", encoded[1:])
+            glob = os.fsdecode(b"[\\" + encoded[:1] + b"]" + tail)
+            exclusions.extend((f":(exclude,glob){glob}", f":(exclude,glob){glob}/**"))
         self.git("-c", "core.fsmonitor=false", "-c", "core.ignorestat=false",
                  "add", "-A", "--", ".", *exclusions, directory=directory, env=env)
 

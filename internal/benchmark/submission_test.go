@@ -96,9 +96,9 @@ def exercise(mode):
             else:
                 solution = root / "nested-worktree"
                 git("worktree", "add", "-b", "solution", solution)
-                if mode == "committed":
-                    # git add reads the omitted .gitignore from the index, but check-ignore does not.
-                    (root / ".git/info/exclude").write_text("*.ignored\n.agent-layer/\nnested-worktree/\n")
+                if mode in ("committed", "ambiguous"):
+                    # The omitted .gitignore re-includes the worktree and ignores the projections.
+                    (root / ".git/info/exclude").write_text("nested-worktree/\n")
                     git("update-index", "--skip-worktree", ".gitignore")
                     (root / ".gitignore").unlink()
             if mode in ("assume-unchanged", "skip-worktree"):
@@ -208,6 +208,7 @@ def exercise(mode):
                     candidates = json.loads((conflicts / "sources.json").read_text())
                     assert len(candidates) == 2
                     patches = [(conflicts / f"{tree}.patch").read_bytes() for tree in candidates]
+                    assert all(b"new file mode 160000\n" not in patch for patch in patches)
                     if fully_reverted:
                         assert b"" in patches
                     elif mode == "reverted-hunk":
