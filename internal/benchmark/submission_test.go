@@ -1,6 +1,7 @@
 package benchmark
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGitSubmissionCollectsActualWorktreeChanges(t *testing.T) {
+func runWorkspaceSubmissionScript(t *testing.T, script string, args ...string) {
+	t.Helper()
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("Python 3 is required to exercise the container's Git collector")
@@ -20,21 +22,30 @@ func TestGitSubmissionCollectsActualWorktreeChanges(t *testing.T) {
 	require.NoError(t, err)
 	adapter := filepath.Join(t.TempDir(), "adapter.py")
 	require.NoError(t, os.WriteFile(adapter, source, 0o600))
-	const script = `
+	const loadCollector = `
 import ast
+import sys
+from pathlib import Path
+
+source = ast.parse(Path(sys.argv[1]).read_text())
+collector = next(node for node in source.body if isinstance(node, ast.ClassDef) and node.name == "WorkspaceSubmission")
+exec(compile(ast.Module(body=[collector], type_ignores=[]), sys.argv[1], "exec"))
+`
+	pythonArgs := append([]string{"-c", loadCollector + script, adapter}, args...)
+	command := exec.CommandContext(t.Context(), python, pythonArgs...) // #nosec G204 -- exercises the embedded submission collector in test fixtures.
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+}
+
+func TestGitSubmissionCollectsActualWorktreeChanges(t *testing.T) {
+	const script = `
 import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
-from pathlib import Path
-
-source = ast.parse(Path(sys.argv[1]).read_text())
-collector = next(node for node in source.body if isinstance(node, ast.ClassDef) and node.name == "WorkspaceSubmission")
-exec(compile(ast.Module(body=[collector], type_ignores=[]), sys.argv[1], "exec"))
 
 def exercise(mode):
     with tempfile.TemporaryDirectory() as path:
@@ -286,9 +297,7 @@ for mode in ("empty", "older-only", "root", "root-with-older", "root-with-baseli
              "removed-context", "removed-merge-extra"):
     exercise(mode)
 `
-	command := exec.CommandContext(t.Context(), python, "-c", script, adapter) // #nosec G204 -- exercises the embedded collector in disposable Git repositories.
-	output, err := command.CombinedOutput()
-	require.NoError(t, err, "%s", output)
+	runWorkspaceSubmissionScript(t, script)
 }
 
 func TestPierSubmissionRejectsMissingOrChangedPatch(t *testing.T) {
@@ -320,6 +329,49 @@ func TestRetainedPierErrorSurfacesSubmissionCollectionFailure(t *testing.T) {
 	require.ErrorIs(t, err, submissionErr)
 	require.True(t, strings.HasPrefix(err.Error(), "collect benchmark submission: RuntimeError: multiple different benchmark submissions: /app, /app/[REDACTED]"))
 	require.Equal(t, 1, strings.Count(err.Error(), "; retained staging directory: "+stage))
+}
+
+func TestRetainedPierDiagnosticRedactsBeforeDisplayTruncation(t *testing.T) {
+	const (
+		limit            = 4096
+		errorPrefix      = "RuntimeError: "
+		credentialPrefix = "fixture-secret"
+		credential       = credentialPrefix + "-crossing-the-boundary"
+		redaction        = "[REDACTED]"
+		diagnosticTail   = " end of diagnostic"
+	)
+	stage := t.TempDir()
+	path := filepath.Join(stage, "jobs", "one", benchmarkAgentDir, submissionFailureFile)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	// Put only the credential prefix inside the old 4096-character limit.
+	padding := strings.Repeat("é", limit-len(errorPrefix)-len(credentialPrefix))
+	tail := strings.Repeat("x", 32) + diagnosticTail
+	runWorkspaceSubmissionScript(t, `
+class FailingSubmission(WorkspaceSubmission):
+    def collect(self, conflicts):
+        raise RuntimeError(sys.argv[3])
+
+diagnostic = Path(sys.argv[2])
+try:
+    FailingSubmission(diagnostic.parent, ()).collect_with_diagnostic(None, diagnostic)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("collection failure did not propagate")
+`, path, padding+credential+tail)
+
+	cause := errors.New("collection failed")
+	err := retainedPierExecutionError(ExecutionRequest{
+		RepoRoot: t.TempDir(), artifactSecrets: [][]byte{[]byte(credential)},
+	}, stage, cause)
+	require.ErrorIs(t, err, cause)
+	retained, readErr := os.ReadFile(path) // #nosec G304 -- diagnostic path within the test-owned stage.
+	require.NoError(t, readErr)
+	require.False(t, strings.Contains(string(retained), credentialPrefix), "retained diagnostic contains a credential prefix")
+	require.Equal(t, errorPrefix+padding+redaction+tail, string(retained))
+	require.False(t, strings.Contains(err.Error(), credentialPrefix), "surfaced error contains a credential prefix")
+	display := errorPrefix + padding + redaction + tail[:len(credentialPrefix)-len(redaction)]
+	require.ErrorContains(t, err, "collect benchmark submission: "+display+"\n"+cause.Error())
 }
 
 func TestBareSubmissionCanEditRepositoryInstructions(t *testing.T) {

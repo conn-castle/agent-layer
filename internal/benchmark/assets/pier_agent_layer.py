@@ -426,9 +426,10 @@ class WorkspaceSubmission:
             self.collect(conflicts)
         except Exception as error:
             # Pier may truncate the traceback it embeds in the trial result.
+            # Keep the full diagnostic so artifact sanitization can redact complete credentials.
             try:
                 Path(diagnostic).write_text(
-                    f"{type(error).__name__}: {error}"[:4096], encoding="utf-8", errors="backslashreplace",
+                    f"{type(error).__name__}: {error}", encoding="utf-8", errors="backslashreplace",
                 )
             except OSError:
                 pass

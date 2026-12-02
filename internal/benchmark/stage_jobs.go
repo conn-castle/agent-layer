@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	submissionDigestFile  = "submission.sha256"
-	submissionFailureFile = "submission-error.txt"
+	submissionDigestFile          = "submission.sha256"
+	submissionFailureFile         = "submission-error.txt"
+	submissionFailureDisplayLimit = 4096
 )
 
 // walkStageJobFiles calls visit for each non-directory below stage/jobs in lexical
@@ -85,6 +86,7 @@ func verifySubmissionDigest(patch, digest string) error {
 	return nil
 }
 
+// pierSubmissionFailure reads a display excerpt from the sanitized stage.
 func pierSubmissionFailure(stage string) string {
 	paths, err := stageJobFiles(stage, true, func(path string, entry fs.DirEntry) bool {
 		return entry.Type().IsRegular() && entry.Name() == submissionFailureFile && parentDirIs(path, benchmarkAgentDir)
@@ -92,11 +94,19 @@ func pierSubmissionFailure(stage string) string {
 	if err != nil || len(paths) != 1 {
 		return ""
 	}
-	detail, err := os.ReadFile(paths[0]) // #nosec G304 -- regular diagnostic file discovered below the restricted attempt stage.
+	data, err := os.ReadFile(paths[0]) // #nosec G304 -- regular diagnostic file discovered below the restricted attempt stage.
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(detail))
+	detail := strings.TrimSpace(string(data))
+	remaining := submissionFailureDisplayLimit
+	for offset := range detail {
+		if remaining == 0 {
+			return detail[:offset]
+		}
+		remaining--
+	}
+	return detail
 }
 
 func isDispatchRecord(path string, entry fs.DirEntry) bool {
