@@ -12,11 +12,13 @@ import (
 	"unicode/utf8"
 )
 
-var errMissingPierSubmissionEvidence = errors.New("missing benchmark submission evidence")
+var errIncompletePierSubmissionEvidence = errors.New("incomplete benchmark submission evidence")
 
 const (
 	submissionDigestFile  = "submission.sha256"
 	submissionFailureFile = "submission-error.txt"
+	// Pier puts the final line of the collector's stderr in the trial exception message.
+	submissionFailurePublished = "RuntimeError: benchmark submission collection failed (see submission-error.txt)"
 	// Match the original Python character limit. The display counts runes, including escapes.
 	submissionFailureDisplayLimit = 4096
 	submissionFailureRedaction    = "[REDACTED]"
@@ -71,18 +73,15 @@ func validatePierSubmission(stage string) error {
 	if err != nil {
 		return fmt.Errorf("find benchmark submission: %w", err)
 	}
-	if len(patches) == 0 {
-		return fmt.Errorf("%w: benchmark submission has 0 exported model patches, expected one", errMissingPierSubmissionEvidence)
-	}
 	if len(patches) != 1 {
-		return fmt.Errorf("benchmark submission has %d exported model patches, expected one", len(patches))
+		return fmt.Errorf("%w: benchmark submission has %d exported model patches, expected one", errIncompletePierSubmissionEvidence, len(patches))
 	}
 	patch := patches[0]
 	digest := filepath.Join(filepath.Dir(filepath.Dir(patch)), benchmarkAgentDir, submissionDigestFile)
 	err = verifySubmissionDigest(patch, digest)
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) && pathErr.Path == digest && errors.Is(pathErr, fs.ErrNotExist) {
-		return fmt.Errorf("%w: %w", errMissingPierSubmissionEvidence, err)
+		return fmt.Errorf("%w: %w", errIncompletePierSubmissionEvidence, err)
 	}
 	return err
 }
@@ -102,8 +101,8 @@ func verifySubmissionDigest(patch, digest string) error {
 	return nil
 }
 
-// pierSubmissionFailure reads a display excerpt from the sanitized stage.
-func pierSubmissionFailure(stage string) string {
+// publishedPierSubmissionFailure finds a diagnostic that the trial confirms was published.
+func publishedPierSubmissionFailure(stage string) string {
 	paths, err := stageJobFiles(stage, true, func(path string, entry fs.DirEntry) bool {
 		return entry.Type().IsRegular() && entry.Name() == submissionFailureFile && parentDirIs(path, benchmarkAgentDir)
 	})
@@ -115,7 +114,22 @@ func pierSubmissionFailure(stage string) string {
 	if _, err := os.Lstat(digest); !errors.Is(err, fs.ErrNotExist) {
 		return ""
 	}
-	file, err := os.Open(paths[0]) // #nosec G304 -- regular diagnostic file discovered below the restricted attempt stage.
+	var trial struct {
+		ExceptionInfo struct {
+			Message string `json:"exception_message"`
+		} `json:"exception_info"`
+	}
+	result := filepath.Join(filepath.Dir(filepath.Dir(paths[0])), "result.json")
+	if err := readStudyJSON(result, &trial); err != nil ||
+		!strings.HasSuffix(strings.TrimSpace(trial.ExceptionInfo.Message), submissionFailurePublished) {
+		return ""
+	}
+	return paths[0]
+}
+
+// pierSubmissionFailure reads a display excerpt from the sanitized diagnostic.
+func pierSubmissionFailure(path string) string {
+	file, err := os.Open(path) // #nosec G304 -- regular diagnostic file discovered below the restricted attempt stage.
 	if err != nil {
 		return ""
 	}

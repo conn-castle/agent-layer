@@ -106,6 +106,8 @@ class WorkspaceSubmission:
         self.capture_git_stderr = False
 
     def git(self, *args, directory=None, env=None, input=None):
+        # During collection keep stderr out of Pier's truncated logs. A fatal
+        # Git error can carry it to the diagnostic file for host sanitization.
         return subprocess.check_output(
             ["git", "-C", directory or self.workspace, *args], env=env, input=input,
             stderr=subprocess.PIPE if self.capture_git_stderr else None,
@@ -432,7 +434,7 @@ class WorkspaceSubmission:
     def collect_with_diagnostic(self, conflicts, diagnostic):
         diagnostic = Path(diagnostic)
         try:
-            diagnostic.unlink(missing_ok=True)
+            diagnostic.unlink()
         except OSError:
             # Stale diagnostic cleanup must not prevent submission collection.
             pass
@@ -443,15 +445,22 @@ class WorkspaceSubmission:
             # Pier may truncate the traceback it embeds in the trial result.
             # Keep the full diagnostic so artifact sanitization can redact complete credentials.
             detail = f"{type(error).__name__}: {error}"
-            if isinstance(error, subprocess.CalledProcessError) and error.stderr:
-                detail += "\n" + error.stderr.decode("utf-8", errors="backslashreplace").rstrip("\n")
+            fallback = "benchmark submission collection failed"
+            if isinstance(error, subprocess.CalledProcessError):
+                fallback += f" (Git exit code {error.returncode})"
+                if error.stderr:
+                    detail += "\n" + error.stderr.decode("utf-8", errors="backslashreplace").rstrip("\n")
+            published = False
             try:
                 with tempfile.TemporaryDirectory(dir=diagnostic.parent) as temporary:
                     pending = Path(temporary) / diagnostic.name
                     pending.write_text(detail, encoding="utf-8", errors="backslashreplace")
                     pending.replace(diagnostic)
+                    published = True
             except OSError:
-                raise RuntimeError("benchmark submission collection failed and submission-error.txt could not be written") from None
+                pass
+            if not published:
+                raise RuntimeError(f"{fallback}; submission-error.txt could not be written") from None
             raise RuntimeError("benchmark submission collection failed (see submission-error.txt)") from None
         finally:
             self.capture_git_stderr = False

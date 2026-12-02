@@ -317,6 +317,7 @@ for mode in ("empty", "older-only", "root", "root-with-older", "root-with-baseli
 
 func TestGitSubmissionReplacesStaleDiagnosticAndCapturesGitFailure(t *testing.T) {
 	runWorkspaceSubmissionScript(t, `
+from contextlib import contextmanager
 from unittest.mock import patch
 
 root = Path(sys.argv[2])
@@ -332,7 +333,9 @@ class FixtureSubmission(WorkspaceSubmission):
 submission = FixtureSubmission(root, ())
 submission.git("init", "-q", "-b", "main")
 diagnostic.write_text("stale")
-submission.collect_with_diagnostic(False, diagnostic)
+unlink = Path.unlink
+with patch.object(Path, "unlink", lambda path: unlink(path)):
+    submission.collect_with_diagnostic(False, diagnostic)
 assert not diagnostic.exists()
 
 diagnostic.mkdir()
@@ -342,23 +345,29 @@ with patch.object(submission, "collect") as collect:
 assert diagnostic.is_dir()
 diagnostic.rmdir()
 
-diagnostic.write_text("stale")
-try:
-    submission.collect_with_diagnostic(True, diagnostic)
-except RuntimeError as error:
-    assert "see submission-error.txt" in str(error)
-    assert diagnostic.read_text().splitlines()[-1].startswith("fatal: ")
-else:
-    raise AssertionError("Git collection failure did not propagate")
-
-with patch.object(Path, "open", side_effect=PermissionError):
+def expect_failure(message):
     try:
         submission.collect_with_diagnostic(True, diagnostic)
     except RuntimeError as error:
-        assert "submission-error.txt could not be written" in str(error)
-        assert not diagnostic.exists()
+        assert message in f"{type(error).__name__}: {error}", str(error)
     else:
-        raise AssertionError("collection with unwritable diagnostic unexpectedly succeeded")
+        raise AssertionError("Git collection failure did not propagate")
+
+temporary_directory = tempfile.TemporaryDirectory
+@contextmanager
+def cleanup_fails(**kwargs):
+    with temporary_directory(**kwargs) as directory:
+        yield directory
+    raise OSError("fixture cleanup error")
+
+diagnostic.write_text("stale")
+with patch.object(tempfile, "TemporaryDirectory", cleanup_fails):
+    expect_failure(sys.argv[3])
+assert diagnostic.read_text().splitlines()[-1].startswith("fatal: ")
+
+with patch.object(Path, "open", side_effect=PermissionError):
+    expect_failure("Git exit code 128); submission-error.txt could not be written")
+assert not diagnostic.exists()
 
 try:
     submission.git(*git_args)
@@ -366,7 +375,7 @@ except subprocess.CalledProcessError as error:
     assert error.stderr is None
 else:
     raise AssertionError("Git command outside collection unexpectedly succeeded")
-`, t.TempDir())
+`, t.TempDir(), submissionFailurePublished)
 }
 
 func TestPierSubmissionRejectsMissingOrChangedPatch(t *testing.T) {
@@ -390,6 +399,7 @@ func TestRetainedPierErrorSurfacesSubmissionCollectionFailure(t *testing.T) {
 	request.artifactSecrets = [][]byte{[]byte("fixture-secret")}
 	writeVerifierStageFile(t, stage, filepath.Join("jobs", "one", benchmarkAgentDir, submissionFailureFile),
 		"RuntimeError: multiple different benchmark submissions: /app, /app/fixture-secret")
+	writeSubmissionFailureResult(t, stage, request.TaskChecksum, submissionFailurePublished)
 	submissionErr := validatePierSubmission(stage)
 	require.ErrorContains(t, submissionErr, "read benchmark submission digest")
 	_, durable, err := finalizePierExecution(request, stage, nil, nil, submissionErr)
@@ -400,11 +410,23 @@ func TestRetainedPierErrorSurfacesSubmissionCollectionFailure(t *testing.T) {
 	require.Equal(t, 1, strings.Count(err.Error(), "; retained staging directory: "+stage))
 }
 
+func TestFinalizePierReceiptFailurePreservesSubmissionError(t *testing.T) {
+	request, stage := retainedVerifierFailureFixture(t, "NonZeroAgentExitCodeError")
+	require.NoError(t, os.Mkdir(filepath.Join(stage, "execution-receipt.json"), 0o700))
+	submissionErr := validatePierSubmission(stage)
+	require.ErrorIs(t, submissionErr, errIncompletePierSubmissionEvidence)
+	_, durable, err := finalizePierExecution(request, stage, context.DeadlineExceeded, nil, submissionErr)
+	require.False(t, durable)
+	require.ErrorContains(t, err, "record completed Pier execution")
+	require.ErrorIs(t, err, submissionErr)
+}
+
 func TestRetainedPierErrorOmitsStaleSubmissionDiagnostic(t *testing.T) {
 	stage := t.TempDir()
 	request := ExecutionRequest{RepoRoot: t.TempDir()}
 	agentDir := filepath.Join("jobs", "one", benchmarkAgentDir)
 	writeVerifierStageFile(t, stage, filepath.Join(agentDir, submissionFailureFile), "stale diagnostic")
+	writeSubmissionFailureResult(t, stage, "", submissionFailurePublished)
 	err := retainedPierExecutionError(request, stage, context.Canceled)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotContains(t, err.Error(), "stale diagnostic")
@@ -415,20 +437,56 @@ func TestRetainedPierErrorOmitsStaleSubmissionDiagnostic(t *testing.T) {
 	err = retainedPierExecutionError(request, stage, submissionErr)
 	require.ErrorIs(t, err, submissionErr)
 	require.NotContains(t, err.Error(), "stale diagnostic")
+
+	require.NoError(t, os.Remove(filepath.Join(stage, agentDir, submissionDigestFile)))
+	writeSubmissionFailureResult(t, stage, "", "RuntimeError: benchmark submission collection failed; submission-error.txt could not be written")
+	err = retainedPierExecutionError(request, stage, submissionErr)
+	require.ErrorIs(t, err, submissionErr)
+	require.NotContains(t, err.Error(), "stale diagnostic")
+}
+
+func TestPreflightPierSubmissionErrorShowsOnlySanitizedDiagnostic(t *testing.T) {
+	stage := t.TempDir()
+	request := ExecutionRequest{RepoRoot: t.TempDir(), artifactSecrets: [][]byte{[]byte("fixture-secret")}}
+	writeVerifierStageFile(t, stage, filepath.Join("jobs", "one", benchmarkAgentDir, submissionFailureFile),
+		"git failed: fixture-secret")
+	writeSubmissionFailureResult(t, stage, "", submissionFailurePublished)
+	for _, trial := range []string{"one", "two"} {
+		writeVerifierStageFile(t, stage, filepath.Join("jobs", trial, benchmarkArtifactsDir, benchmarkModelPatchFile), "")
+	}
+	submissionErr := validatePierSubmission(stage)
+	require.ErrorContains(t, submissionErr, "2 exported model patches")
+	err := preflightPierSubmissionError(request, stage, submissionErr, context.Canceled, nil)
+	require.ErrorIs(t, err, submissionErr)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "collect benchmark submission: git failed: [REDACTED]")
+	require.NotContains(t, err.Error(), "fixture-secret")
+	require.NotContains(t, err.Error(), "retained staging directory")
+}
+
+func writeSubmissionFailureResult(t *testing.T, stage, checksum, message string) {
+	t.Helper()
+	require.NoError(t, writeJSON(filepath.Join(stage, "jobs", "one", "result.json"), map[string]any{
+		"task_checksum": checksum,
+		"exception_info": map[string]string{
+			"exception_type":    "NonZeroAgentExitCodeError",
+			"exception_message": "Command failed (exit 1): python3\nstdout: \nstderr: Traceback ...\n" + message + "\n",
+		},
+	}))
 }
 
 func TestPierSubmissionFailureBoundsReadAndEscapesControls(t *testing.T) {
 	stage := t.TempDir()
 	path := filepath.Join("jobs", "one", benchmarkAgentDir, submissionFailureFile)
 	writeVerifierStageFile(t, stage, path, "fatal: escape \x1b[31m\r\nBidi \u202e and C1 \u009b")
-	require.Equal(t, `fatal: escape \x1b[31m\r\nBidi \u202e and C1 \u009b`, pierSubmissionFailure(stage))
+	require.Equal(t, `fatal: escape \x1b[31m\r\nBidi \u202e and C1 \u009b`, pierSubmissionFailure(filepath.Join(stage, path)))
 	writeVerifierStageFile(t, stage, path, strings.Repeat(" ", 64*1024)+"beyond the read limit")
-	require.Empty(t, pierSubmissionFailure(stage))
+	require.Empty(t, pierSubmissionFailure(filepath.Join(stage, path)))
 
 	for _, marker := range []string{"[REDACTED]", "[PATH]"} {
 		prefix := strings.Repeat("é", submissionFailureDisplayLimit-len(marker)+1)
 		writeVerifierStageFile(t, stage, path, prefix+marker+" hidden tail")
-		require.Equal(t, prefix+"…", pierSubmissionFailure(stage))
+		require.Equal(t, prefix+"…", pierSubmissionFailure(filepath.Join(stage, path)))
 	}
 }
 
@@ -463,6 +521,7 @@ else:
     raise AssertionError("collection failure did not propagate")
 `, path, padding+credential+tail)
 
+	writeSubmissionFailureResult(t, stage, "", submissionFailurePublished)
 	cause := validatePierSubmission(stage)
 	require.ErrorContains(t, cause, "0 exported model patches")
 	err := retainedPierExecutionError(ExecutionRequest{
