@@ -173,8 +173,8 @@ func TestDeepSWEPreChangeAdapterIdentityAndStudyCacheReuse(t *testing.T) {
 	if err := readStudyJSON(filepath.Join(root, ".agent-layer", "state", "benchmarks", "deepswe", "studies", seeded.StudyID, "study-manifest.json"), &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if len(manifest.Arms) != 1 || manifest.Arms[0].Adapter != preChangeDeepSWEAdapterSHA256 {
-		t.Fatalf("manifest recorded adapter %+v, want %s", manifest.Arms, preChangeDeepSWEAdapterSHA256)
+	if len(manifest.Arms) != 1 || manifest.Arms[0].Adapter != preChangeDeepSWEAdapterSHA256 || manifest.VerifierContract != "" {
+		t.Fatalf("manifest recorded adapter %+v verifier=%q, want %s and empty verifier contract", manifest.Arms, manifest.VerifierContract, preChangeDeepSWEAdapterSHA256)
 	}
 
 	// Re-open the cached study through RunStudy with all execution/preflight hooks forbidden.
@@ -913,5 +913,148 @@ func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
 	}
 	if saved.TaskChecksum != harborChecksum || saved.VerifierOutcome != verifierOutcomeTestTimeout || saved.PrimaryScore() != 0 || saved.F2PTotal != 2 || saved.P2PTotal != 1 {
 		t.Fatalf("unexpected recovered SWE-rebench terminal timeout result: %+v", saved)
+	}
+}
+
+type sweRebenchStudyExecutor struct {
+	calls []ExecutionRequest
+}
+
+func (executor *sweRebenchStudyExecutor) Execute(_ context.Context, request ExecutionRequest) (AttemptResult, error) {
+	executor.calls = append(executor.calls, request)
+	if err := writePierExecutionReceipt(request, nil, nil); err != nil {
+		return AttemptResult{}, err
+	}
+	cost, duration, resolved := 0.25, 1.0, 1.0
+	now := time.Now().UTC()
+	return AttemptResult{
+		SchemaVersion: StorageSchemaVersion, BenchmarkSource: BenchmarkSourceSWERebenchV2,
+		EventID: request.EventID, Attempt: request.Attempt, Task: request.Task, Status: statusSuccess,
+		Resolved: &resolved, Reward: resolved, F2PPassed: 2, F2PTotal: 2, F2PScore: 1.0, P2PPassed: 1, P2PTotal: 1,
+		CostUSD: &cost, CostKind: costKindProviderReported, DurationSeconds: &duration,
+		TaskChecksum: request.TaskChecksum, EnvironmentIdentity: request.EnvironmentIdentity,
+		StartedAt: now, FinishedAt: now, Provider: request.Model.Adapter,
+		PublishedModel: request.Model.PublishedIdentifier, RuntimeModel: request.Model.RuntimeIdentifier,
+		ReasoningEffort: request.Effort, ProviderClientVersion: request.Model.ProviderClientVersion,
+		DispatchConformant: true, InvocationCount: 1,
+	}, nil
+}
+
+func TestSWERebenchCompletedStudyFastPathInvalidatesOnVerifierChange(t *testing.T) {
+	origDownload := runHarborDownloadCommand
+	origSpec := sweRebenchReleaseSpec
+	origReadinessCmd := runTaskReadinessCommand
+	origWrapper := sweRebenchPatchVerifierWrapper
+	origEnvAdapter := slices.Clone(pierTaskEnvironment)
+	t.Cleanup(func() {
+		runHarborDownloadCommand = origDownload
+		sweRebenchReleaseSpec = origSpec
+		runTaskReadinessCommand = origReadinessCmd
+		sweRebenchPatchVerifierWrapper = origWrapper
+		pierTaskEnvironment = origEnvAdapter
+	})
+
+	// Build a deterministic 2-task SWE-rebench Harbor release fixture.
+	digestA, digestB := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	refTasksDir := filepath.Join(t.TempDir(), "tasks")
+	if err := os.MkdirAll(refTasksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeSWERebenchTaskFixture(t, refTasksDir, "org__repo-1", digestA)
+	writeSWERebenchTaskFixture(t, refTasksDir, "org__repo-2", digestB)
+	refChecksums, err := computeHarborTaskChecksums(refTasksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweRebenchReleaseSpec = harborReleaseSpec{taskCount: 2, releaseDigest: computeHarborReleaseDigest(refChecksums)}
+	runHarborDownloadCommand = func(_ context.Context, _, outputDir string) ([]byte, error) {
+		exportRoot := filepath.Join(outputDir, SWERebenchV2DatasetName)
+		if err := os.MkdirAll(exportRoot, 0o700); err != nil {
+			return nil, err
+		}
+		writeSWERebenchTaskFixture(t, exportRoot, "org__repo-1", digestA)
+		writeSWERebenchTaskFixture(t, exportRoot, "org__repo-2", digestB)
+		return []byte("ok"), nil
+	}
+	runTaskReadinessCommand = func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) >= 2 && args[0] == "image" && args[1] == "inspect" {
+			return []byte("linux/amd64\n"), nil
+		}
+		return []byte("ready\n"), nil
+	}
+
+	root := t.TempDir()
+	sel := makeSWERebenchSelection("codex/gpt-5.6-sol", "medium", sweRebenchCostSourceEstimatedFromTokens, "codex", "gpt-5.6-sol", "medium", 1)
+	selRaw, err := json.Marshal(sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "selection.json"), selRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	studyPath := filepath.Join(root, "study.toml")
+	studyTOML := "selection = \"selection.json\"\n\n[[experiments]]\nname = \"bare\"\nmodel = \"codex/gpt-5.6-sol\"\nreasoning = \"medium\"\n"
+	if err := os.WriteFile(studyPath, []byte(studyTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"fixture"}`))
+	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
+	stubStudyInfrastructure(t, root)
+
+	// 1. Seed a complete SWE-rebench study via RunStudy.
+	exec1 := &sweRebenchStudyExecutor{}
+	seeded, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, exec1)
+	if err != nil {
+		t.Fatalf("seed SWE-rebench study: %v", err)
+	}
+	if len(exec1.calls) != 2 || seeded.Completed != 2 || seeded.Missing != 0 {
+		t.Fatalf("unexpected seeded SWE-rebench outcome: calls=%d outcome=%+v", len(exec1.calls), seeded)
+	}
+	wantContract, err := sweRebenchVerifierContractSHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seededManifest immutableStudyManifest
+	if err := readStudyJSON(filepath.Join(benchmarkStateRoot(root, BenchmarkSourceSWERebenchV2), "studies", seeded.StudyID, "study-manifest.json"), &seededManifest); err != nil {
+		t.Fatal(err)
+	}
+	if seededManifest.VerifierContract != wantContract {
+		t.Fatalf("seeded manifest VerifierContract = %q, want %q", seededManifest.VerifierContract, wantContract)
+	}
+
+	// 2. Unchanged binary reuses completed SWE-rebench study via fast path (no preflight, auth, or execution).
+	savedPreflight, savedPier := preflightBenchmark, verifyBenchmarkPier
+	preflightBenchmark = func([]parsedSelection) error { return fmt.Errorf("unexpected preflight on unchanged fast path") }
+	verifyBenchmarkPier = func(context.Context) error { return fmt.Errorf("unexpected pier verify on unchanged fast path") }
+	reuseExec := &sweRebenchStudyExecutor{}
+	reused, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, reuseExec)
+	preflightBenchmark, verifyBenchmarkPier = savedPreflight, savedPier
+	if err != nil {
+		t.Fatalf("unchanged completed SWE-rebench study was not reused: %v", err)
+	}
+	if len(reuseExec.calls) != 0 || reused.StudyID != seeded.StudyID {
+		t.Fatalf("expected fast-path reuse of %s with 0 calls, got study=%s calls=%d", seeded.StudyID, reused.StudyID, len(reuseExec.calls))
+	}
+
+	// 3. Mutating ONLY sweRebenchPatchVerifierWrapper invalidates the completed-study fast path.
+	sweRebenchPatchVerifierWrapper = origWrapper + "# wrapper v2\n"
+	exec2 := &sweRebenchStudyExecutor{}
+	rerunWrapper, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, exec2)
+	if err != nil {
+		t.Fatalf("RunStudy after wrapper change failed: %v", err)
+	}
+	if len(exec2.calls) != 2 || rerunWrapper.StudyID == seeded.StudyID {
+		t.Fatalf("wrapper change must bypass cached study %s and re-execute: got study=%s calls=%d", seeded.StudyID, rerunWrapper.StudyID, len(exec2.calls))
+	}
+
+	// 4. Mutating ONLY pierTaskEnvironment invalidates the completed-study fast path as well.
+	pierTaskEnvironment = append(slices.Clone(origEnvAdapter), []byte("\n# env adapter v2\n")...)
+	exec3 := &sweRebenchStudyExecutor{}
+	rerunEnv, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, exec3)
+	if err != nil {
+		t.Fatalf("RunStudy after environment adapter change failed: %v", err)
+	}
+	if len(exec3.calls) != 2 || rerunEnv.StudyID == seeded.StudyID || rerunEnv.StudyID == rerunWrapper.StudyID {
+		t.Fatalf("environment adapter change must bypass cached studies (%s, %s) and re-execute: got study=%s calls=%d", seeded.StudyID, rerunWrapper.StudyID, rerunEnv.StudyID, len(exec3.calls))
 	}
 }

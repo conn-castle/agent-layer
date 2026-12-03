@@ -153,14 +153,15 @@ func (study preparedStudy) cleanupInputs() {
 }
 
 type immutableStudyManifest struct {
-	SchemaVersion string             `json:"schema_version"`
-	StudyID       string             `json:"study_id"`
-	SelectionID   string             `json:"selection_id"`
-	Membership    []string           `json:"ordered_display_membership"`
-	Checksums     map[string]string  `json:"task_checksums"`
-	Environments  map[string]string  `json:"task_environment_identities"`
-	Resources     map[string]any     `json:"resource_contract"`
-	Arms          []studyArmContract `json:"arms"`
+	SchemaVersion    string             `json:"schema_version"`
+	StudyID          string             `json:"study_id"`
+	SelectionID      string             `json:"selection_id"`
+	Membership       []string           `json:"ordered_display_membership"`
+	Checksums        map[string]string  `json:"task_checksums"`
+	Environments     map[string]string  `json:"task_environment_identities"`
+	VerifierContract string             `json:"verifier_contract_sha256,omitempty"`
+	Resources        map[string]any     `json:"resource_contract"`
+	Arms             []studyArmContract `json:"arms"`
 }
 
 type studyArmContract struct {
@@ -179,6 +180,13 @@ type studyArmContract struct {
 
 func writeStudyManifest(study *preparedStudy, preparation matrixPreparation) error {
 	manifest := immutableStudyManifest{SchemaVersion: immutableStudyManifestSchema, StudyID: study.studyID, SelectionID: study.selectionID, Checksums: copyStringMap(preparation.checksums), Environments: copyStringMap(preparation.environments), Resources: studyResourceContract()}
+	if isSWERebenchSource(study.selection.benchmarkSource()) {
+		verifierContract, err := sweRebenchVerifierContractSHA256()
+		if err != nil {
+			return err
+		}
+		manifest.VerifierContract = verifierContract
+	}
 	for _, arm := range preparation.arms {
 		manifest.Membership = append(manifest.Membership, arm.Label)
 		contract := studyArmContract{
@@ -1806,7 +1814,7 @@ func manifestOnlyCachedStudyComplete(repoRoot string, prepared *preparedStudy, s
 	if err := readStudyJSON(filepath.Join(stateDir, "study-manifest.json"), &manifest); err != nil {
 		return false, fmt.Errorf("reread immutable study manifest %s: %w", filepath.Base(stateDir), err)
 	}
-	if !studyManifestDeclarationCompatible(manifest, prepared) {
+	if !studyManifestDeclarationCompatible(manifest, prepared) || !studyManifestVerifierContractMatches(manifest, prepared.selection.benchmarkSource()) {
 		return false, nil
 	}
 	probe := *prepared
@@ -1883,11 +1891,22 @@ func studyManifestDeclarationCompatible(manifest immutableStudyManifest, prepare
 	return true
 }
 
+func studyManifestVerifierContractMatches(manifest immutableStudyManifest, source string) bool {
+	if !isSWERebenchSource(source) {
+		return true
+	}
+	want, err := sweRebenchVerifierContractSHA256()
+	return err == nil && manifest.VerifierContract != "" && manifest.VerifierContract == want
+}
+
 func studyManifestBundleMatches(manifest immutableStudyManifest, prepared *preparedStudy, bundles []*TreatmentBundle) bool {
 	if len(manifest.Arms) != len(bundles) || len(prepared.experiments) != len(bundles) {
 		return false
 	}
 	source := prepared.selection.benchmarkSource()
+	if !studyManifestVerifierContractMatches(manifest, source) {
+		return false
+	}
 	for index, arm := range manifest.Arms {
 		bundle := bundles[index] // #nosec G602 -- all three parallel slices have equal lengths by the guard above.
 		adapterSHA256, err := executionAdapterSHA256ForSource(source, bundle)
@@ -1909,6 +1928,9 @@ func studyManifestBundleMatches(manifest immutableStudyManifest, prepared *prepa
 }
 
 func preparationFromCachedStudy(repoRoot string, prepared *preparedStudy, manifest immutableStudyManifest, stateDir string, bundles []*TreatmentBundle, tasks []benchmarkPlanTask, concurrency int) (matrixPreparation, error) {
+	if !studyManifestVerifierContractMatches(manifest, prepared.selection.benchmarkSource()) {
+		return matrixPreparation{}, fmt.Errorf("completed cached study %s verifier contract does not match current SWE-rebench verifier", filepath.Base(stateDir))
+	}
 	preparation, err := bindStudyPreparation(repoRoot, prepared, tasks, copyStringMap(manifest.Checksums), copyStringMap(manifest.Environments), bundles, nil, concurrency)
 	if err != nil {
 		return matrixPreparation{}, err

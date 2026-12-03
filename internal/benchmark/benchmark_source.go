@@ -356,6 +356,29 @@ func parseSWERebenchTaskImage(dockerfilePath string) (string, string, error) {
 	return image, digest, nil
 }
 
+// sweRebenchVerifierContractSHA256 returns the current binary's canonical
+// digest over the SWE-rebench readiness check, staged task.toml policy,
+// patch-only verifier wrapper, and embedded Pier task environment adapter.
+func sweRebenchVerifierContractSHA256() (string, error) {
+	canonicalTOML, err := stageSWERebenchTaskTOML([]byte("[environment]\nnetwork_mode = \"public\"\n"))
+	if err != nil {
+		return "", fmt.Errorf("compute SWE-rebench verifier contract: %w", err)
+	}
+	hash := sha256.New()
+	hash.Write([]byte(sweRebenchReadinessContractSchema))
+	hash.Write([]byte{0})
+	hash.Write([]byte(sweRebenchReadinessCheck))
+	hash.Write([]byte{0})
+	hash.Write(canonicalTOML)
+	hash.Write([]byte{0})
+	hash.Write([]byte(sweRebenchPatchVerifierWrapper))
+	hash.Write([]byte{0})
+	hash.Write(pierTaskEnvironment)
+	hash.Write([]byte{0})
+	hash.Write([]byte(sweRebenchEnvironmentAdapterPolicy))
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
 func loadSWERebenchTaskReadiness(datasetRoot, task string) (loadedTaskReadiness, error) {
 	if !validTaskNameForSource(BenchmarkSourceSWERebenchV2, task) {
 		return loadedTaskReadiness{}, fmt.Errorf("invalid SWE-rebench task %q", task)
@@ -373,6 +396,10 @@ func loadSWERebenchTaskReadiness(datasetRoot, task string) (loadedTaskReadiness,
 	if err != nil {
 		return loadedTaskReadiness{}, fmt.Errorf("stage SWE-rebench task %s %s: %w", task, taskTOMLFile, err)
 	}
+	verifierContract, err := sweRebenchVerifierContractSHA256()
+	if err != nil {
+		return loadedTaskReadiness{}, err
+	}
 	contract := taskReadinessContract{
 		Schema:      sweRebenchReadinessContractSchema,
 		Task:        task,
@@ -388,15 +415,9 @@ func loadSWERebenchTaskReadiness(datasetRoot, task string) (loadedTaskReadiness,
 	hash := sha256.New()
 	hash.Write(contractData)
 	hash.Write([]byte{0})
-	hash.Write(check)
-	hash.Write([]byte{0})
 	hash.Write(stagedTOML)
 	hash.Write([]byte{0})
-	hash.Write([]byte(sweRebenchPatchVerifierWrapper))
-	hash.Write([]byte{0})
-	hash.Write(pierTaskEnvironment)
-	hash.Write([]byte{0})
-	hash.Write([]byte(sweRebenchEnvironmentAdapterPolicy))
+	hash.Write([]byte(verifierContract))
 	contractHash := hex.EncodeToString(hash.Sum(nil))
 	pinnedImage := image + "@" + digest
 	return loadedTaskReadiness{
