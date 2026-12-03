@@ -251,36 +251,26 @@ func historicalPublishedModelIdentifiers() []string {
 	return identifiers
 }
 
-func validTaskName(task string) bool {
+func validTaskName(source, task string) bool {
 	if task == "" || len(task) > 160 {
 		return false
 	}
-	for _, character := range task {
-		if (character >= 'a' && character <= 'z') ||
-			(character >= '0' && character <= '9') ||
-			character == '-' {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-func validTaskNameForSource(source, task string) bool {
 	if !isSWERebenchSource(source) {
-		return validTaskName(task)
-	}
-	if task == "" || len(task) > 160 {
-		return false
+		for _, character := range task {
+			if (character >= 'a' && character <= 'z') ||
+				(character >= '0' && character <= '9') ||
+				character == '-' {
+				continue
+			}
+			return false
+		}
+		return true
 	}
 	for index, character := range task {
 		isAlnum := (character >= 'a' && character <= 'z') ||
 			(character >= 'A' && character <= 'Z') ||
 			(character >= '0' && character <= '9')
-		if isAlnum {
-			continue
-		}
-		if index > 0 && (character == '-' || character == '_') {
+		if isAlnum || (index > 0 && (character == '-' || character == '_')) {
 			continue
 		}
 		return false

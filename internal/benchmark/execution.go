@@ -317,7 +317,7 @@ func (PierExecutor) Preflight(ctx context.Context, request ExecutionRequest) err
 // Execute runs one task and promotes sanitized evidence before returning.
 func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (result AttemptResult, returnErr error) {
 	if request.RepoRoot == "" || request.EvidenceDir == "" || request.EventID == "" ||
-		request.Attempt < 1 || !validTaskNameForSource(request.BenchmarkSource, request.Task) ||
+		request.Attempt < 1 || !validTaskName(request.BenchmarkSource, request.Task) ||
 		(request.Arm != ArmBaseline && request.Arm != ArmTreatment) {
 		return AttemptResult{}, fmt.Errorf("invalid Pier execution request")
 	}
@@ -384,14 +384,14 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			return AttemptResult{}, fmt.Errorf("stage Antigravity OAuth profile: %w", err)
 		}
 	}
-	tasksRoot, pierChecksum, startupArguments, err := prepareTaskExecutionForSource(request.BenchmarkSource, checkout, request.Task, stage)
+	tasksRoot, pierChecksum, startupArguments, err := prepareTaskExecution(request.BenchmarkSource, checkout, request.Task, stage)
 	if err != nil {
 		return AttemptResult{}, err
 	}
 	if pierChecksum != "" {
 		request.expectedPierTaskChecksum = pierChecksum
 	}
-	timeouts, err := loadBenchmarkTaskTimeoutsForSource(request.BenchmarkSource, checkout, request.Task, request.AgentTimeoutMultiplier)
+	timeouts, err := loadBenchmarkTaskTimeouts(request.BenchmarkSource, checkout, request.Task, request.AgentTimeoutMultiplier)
 	if err != nil {
 		return AttemptResult{}, err
 	}
@@ -1066,13 +1066,9 @@ func treatmentPierArguments(request ExecutionRequest) ([]string, error) {
 		roles = strings.Join(request.Bundle.Manifest.RequiredRoles, ",")
 		credentials = strings.Join(request.Bundle.CredentialNames, ",")
 	}
-	importPath := "pier_agent_layer:" + className
-	if isSWERebenchSource(request.BenchmarkSource) {
-		importPath = "pier_agent_layer_swerebench:" + sweRebenchPierAgentClass(className)
-	}
 	arguments := []string{
 		"--agent-timeout-multiplier", strconv.FormatFloat(timeout, 'f', -1, 64),
-		"--agent-import-path", importPath,
+		"--agent-import-path", "pier_agent_layer:" + className,
 		pierAgentKwarg, "treatment_bundle=" + bundleRoot,
 		pierAgentKwarg, "treatment_mode=" + treatmentMode,
 		pierAgentKwarg, "required_dispatch_roles=" + roles,
@@ -1082,7 +1078,10 @@ func treatmentPierArguments(request ExecutionRequest) ([]string, error) {
 		pierAgentKwarg, "credential_names=" + credentials,
 	}
 	if isSWERebenchSource(request.BenchmarkSource) {
-		arguments = append(arguments, pierAgentKwarg, "remote_workspace=auto")
+		arguments = append(arguments,
+			pierAgentKwarg, "remote_workspace=auto",
+			pierAgentKwarg, "export_model_patch=true",
+		)
 	} else {
 		arguments = append(arguments, "--agent-env", "PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin")
 	}
@@ -1141,15 +1140,6 @@ func stagePierAgentLayerAdapter(request ExecutionRequest, stage string) (string,
 	if err := os.WriteFile(path, adapter, 0o600); err != nil {
 		return "", fmt.Errorf("stage bare Pier adapter: %w", err)
 	}
-	if isSWERebenchSource(request.BenchmarkSource) {
-		sweAdapter, readErr := treatmentAssets.ReadFile("assets/pier_agent_layer_swerebench.py")
-		if readErr != nil {
-			return "", fmt.Errorf("read embedded SWE-rebench Pier adapter: %w", readErr)
-		}
-		if err := os.WriteFile(filepath.Join(stage, "pier_agent_layer_swerebench.py"), sweAdapter, 0o600); err != nil {
-			return "", fmt.Errorf("stage bare SWE-rebench Pier adapter: %w", err)
-		}
-	}
 	return stage, nil
 }
 
@@ -1158,10 +1148,6 @@ func (request ExecutionRequest) pierTaskChecksum() string {
 		return request.expectedPierTaskChecksum
 	}
 	return request.TaskChecksum
-}
-
-func sweRebenchPierAgentClass(baseClass string) string {
-	return strings.Replace(baseClass, "AgentLayer", "AgentLayerSWERebench", 1)
 }
 
 func benchmarkAntigravityOAuthCredential(ctx context.Context, repoRoot string) ([]byte, error) {

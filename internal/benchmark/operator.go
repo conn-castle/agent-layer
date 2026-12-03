@@ -219,8 +219,8 @@ func preflightDiskForImages(ctx context.Context, taskCount, imageCount int) erro
 	return nil
 }
 
-func taskReadinessAlreadyCertifiedForSource(repoRoot, source, dataset, checkout, task, checksum string) (bool, error) {
-	readiness, err := loadTaskReadinessForSource(source, checkout, task)
+func taskReadinessAlreadyCertified(repoRoot string, target benchmarkTarget, checkout, task, checksum string) (bool, error) {
+	readiness, err := loadTaskReadiness(target.source, checkout, task)
 	if err != nil {
 		return false, err
 	}
@@ -230,11 +230,11 @@ func taskReadinessAlreadyCertifiedForSource(repoRoot, source, dataset, checkout,
 	if len(readiness.overlay) > 0 {
 		return false, nil
 	}
-	receipt, identity, err := taskEnvironmentCertificationIdentityForSource(source, dataset, readiness, task, checksum)
+	receipt, identity, err := taskEnvironmentCertificationIdentity(target, readiness, task, checksum)
 	if err != nil {
 		return false, err
 	}
-	data, err := os.ReadFile(filepath.Join(benchmarkStateRoot(repoRoot, source), "environment-certifications", identity+".json")) // #nosec G304 -- content-addressed private state.
+	data, err := os.ReadFile(filepath.Join(benchmarkStateRoot(repoRoot, target.source), "environment-certifications", identity+".json")) // #nosec G304 -- content-addressed private state.
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}

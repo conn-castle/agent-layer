@@ -23,7 +23,6 @@ const {
   lookupPricingModel,
   parsePricingYaml,
   resolveSelectorIdentity,
-  validateSWERebenchSelection,
   verifyAndHashParquetDirectory,
 } = require("./swe-rebench-deltaselect.js");
 
@@ -200,7 +199,6 @@ test("snapshot builder records provenance, rejects partial population by default
     budgetUsd: 100,
     repetitions: 2,
   });
-  validateSWERebenchSelection(grokPub.document);
   assert.equal(grokPub.document.selector.model, "grok/grok-4.5");
   assert.equal(grokPub.document.selector.reasoning, "none");
   assert.equal(grokPub.document.selector.costSource, COST_SOURCE_PUBLISHED);
@@ -247,7 +245,6 @@ test("selector validates model coherence, skips partial-cost cells, and rejects 
     repetitions: 2,
     manualExclusions: ["org__repo-1"],
   });
-  validateSWERebenchSelection(codex.document);
   assert.equal(codex.document.schema, SELECTION_SCHEMA);
   assert.equal(codex.document.dataset, DATASET);
   assert.equal(codex.document.snapshot.url, SOURCE_URL);
@@ -255,14 +252,6 @@ test("selector validates model coherence, skips partial-cost cells, and rejects 
   assert.ok(!codex.document.tasks.some((t) => t.id === "org__partial-cost-4"));
   assert.ok(!codex.document.tasks.some((t) => t.id === "org__repo-1"));
   assert.equal(codex.document.tasks.length, 2);
-
-  // validateSWERebenchSelection catches selector/publishedModel mismatch (mirroring Go).
-  const mismatched = structuredClone(codex.document);
-  mismatched.tasks[0].publishedVariance.publishedModel = "gemini-3.5-flash";
-  assert.throws(
-    () => validateSWERebenchSelection(mismatched),
-    /does not correspond to selector/,
-  );
 
   // Unavailable claude-code (fails closed on auth preflight) and unpriced configs are rejected.
   assert.throws(

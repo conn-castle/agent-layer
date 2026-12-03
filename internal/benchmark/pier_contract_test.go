@@ -357,10 +357,10 @@ with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as stream:
 	}
 }
 
-// TestMCPPreflightAcceptsGeneratedLaunchers runs the adapter's preflight jq
-// programs against the launchers a staged treatment bundle actually contains,
-// in each provider's preflight shape, and against launchers that break one
-// required property (#514).
+// TestMCPPreflightAcceptsGeneratedLaunchers runs the adapter's Python 3 MCP
+// preflight validator against the launchers a staged treatment bundle actually
+// contains, in each provider's preflight shape, and against launchers that
+// break one required property (#514).
 func TestMCPPreflightAcceptsGeneratedLaunchers(t *testing.T) {
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
@@ -481,17 +481,26 @@ func TestMCPPreflightAcceptsGeneratedLaunchers(t *testing.T) {
 	script := `
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+import tempfile
 
 spec = importlib.util.spec_from_file_location("pier_agent_layer", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-programs = module.AGENT_LAYER_MCP_PREFLIGHT_JQ
-assert not any("'" in program for program in programs.values()), programs
 for case in json.load(open(sys.argv[2])):
-    result = subprocess.run(["jq", "-e", programs[case["kind"]]], input=json.dumps(case["document"]), text=True, capture_output=True)
-    assert (result.returncode == 0) == case["want"], (case["name"], result.returncode, result.stderr)
+    got = module._validate_mcp_preflight_document(case["kind"], case["document"], module.REMOTE_WORKSPACE)
+    assert got == case["want"], (case["name"], got, case["want"])
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as handle:
+        json.dump(case["document"], handle)
+        doc_path = handle.name
+    try:
+        cmd = module._mcp_preflight_check_command(case["kind"], doc_path, module.REMOTE_WORKSPACE)
+        result = subprocess.run(cmd, shell=True, text=True, capture_output=True)
+        assert (result.returncode == 0) == case["want"], (case["name"], result.returncode, result.stderr)
+    finally:
+        os.unlink(doc_path)
 `
 	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, path, casesPath) // #nosec G204 -- embedded test loads the checked-in adapter against its pinned runtime.
 	if output, err := command.CombinedOutput(); err != nil {
@@ -797,14 +806,12 @@ with tempfile.TemporaryDirectory() as td:
 
 func TestSWERebenchDynamicWorkspaceEgressLockdownAndPatchExportContract(t *testing.T) {
 	dir := t.TempDir()
-	for _, asset := range []string{"pier_agent_layer.py", "pier_agent_layer_swerebench.py"} {
-		data, err := treatmentAssets.ReadFile("assets/" + asset)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, asset), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	data, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pier_agent_layer.py"), data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "pier_task_environment.py"), pierTaskEnvironment, 0o600); err != nil {
 		t.Fatal(err)
@@ -816,8 +823,7 @@ from pier.models.task.config import EnvironmentConfig, NetworkMode
 from pier.models.trial.paths import TrialPaths
 
 sys.path.insert(0, sys.argv[1])
-import pier_agent_layer as base
-import pier_agent_layer_swerebench as swe
+import pier_agent_layer as adapter
 import pier_task_environment as env_mod
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -843,15 +849,15 @@ with tempfile.TemporaryDirectory() as tmp:
         "agent_process_env": staticmethod(lambda env=None: env or {}),
         "exec": staticmethod(exec_in_repo),
     })()
-    swe_agent = swe.AgentLayerSWERebenchCodex(
+    swe_agent = adapter.AgentLayerCodex(
         logs_dir=root / "logs-auto", model_name="openai/gpt-5.6-sol",
         version="` + ExplicitCodexClientVersion + `",
         treatment_agent="codex", treatment_model="gpt-5.6-sol",
         treatment_reasoning_effort="medium", treatment_mode="bare",
-        remote_workspace="auto",
+        remote_workspace="auto", export_model_patch=True,
     )
     assert asyncio.run(swe_agent._resolve_workspace(fake_env)) == str(repo.resolve())
-    assert base.REMOTE_WORKSPACE == str(repo.resolve())
+    assert adapter.REMOTE_WORKSPACE == str(repo.resolve())
 
     spec = swe_agent.install_spec()
     nvm_step = next(s for s in spec.steps if "nvm/v0.40.2/install.sh" in s.run)
@@ -860,7 +866,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "nvm.sh" in symlink_step.run, symlink_step.run
 
     # 2. _MODEL_PATCH_EXPORT_SCRIPT clears agent-dropped artifacts and writes ONLY model.patch matching submission.sha256.
-    sub = base.WorkspaceSubmission(str(repo), [".agent-layer"])
+    sub = adapter.WorkspaceSubmission(str(repo), [".agent-layer"])
     sub.snapshot_path = root / "workspace.json"
     sub.snapshot()
     wt = repo / ".agent-layer" / "worktrees" / "fix-1"
@@ -874,8 +880,8 @@ with tempfile.TemporaryDirectory() as tmp:
     artifacts_dir = root / "artifacts"
     artifacts_dir.mkdir()
     (artifacts_dir / "hostile.txt").write_text("agent-poison")
-    export_run = subprocess.run(
-        [sys.executable, "-c", swe._MODEL_PATCH_EXPORT_SCRIPT, str(repo), str(artifacts_dir), str(sub.snapshot_path)],
+    subprocess.run(
+        [sys.executable, "-c", adapter._MODEL_PATCH_EXPORT_SCRIPT, str(repo), str(artifacts_dir), str(sub.snapshot_path)],
         check=True, text=True, capture_output=True,
     )
     assert [p.name for p in artifacts_dir.iterdir()] == ["model.patch"]
@@ -883,7 +889,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert hashlib.sha256(patch_bytes).hexdigest() == digest_file.read_text().strip()
     assert b"+fixed" in patch_bytes and b"-base" in patch_bytes
 
-    # 3. jq-free Python3 JSON preflight validators.
+    # 3. AgentLayerPatchReplay(patch_only=True) clears artifacts, uploads model.patch, and verifies SHA-256.
+    replay_uploaded = []
+    replay_cmds = []
+    async def replay_exec(command, **kwargs):
+        replay_cmds.append((command, kwargs))
+        return type("R", (), {"return_code": 0, "stdout": "", "stderr": ""})()
+    async def replay_upload(src, dst):
+        replay_uploaded.append((Path(src).name, dst))
+    replay_env = type("RE", (), {"exec": staticmethod(replay_exec), "upload_file": staticmethod(replay_upload)})()
+    replay_agent = adapter.AgentLayerPatchReplay(
+        logs_dir=root / "logs-replay", model_name="openai/gpt-5.6-sol",
+        replay_patch=str(artifacts_dir / "model.patch"), patch_only=True,
+    )
+    asyncio.run(replay_agent.run("", replay_env, None))
+    assert replay_uploaded == [("model.patch", "/logs/artifacts/model.patch")], replay_uploaded
+    assert len(replay_cmds) == 2 and replay_cmds[0][1].get("user") == "root" and replay_cmds[1][1].get("user") == "root"
+
+    # 4. Unconditional Python3 JSON preflight validators work without jq on PATH.
     codex_mcp = {
         "enabled": True,
         "transport": {
@@ -893,8 +916,8 @@ with tempfile.TemporaryDirectory() as tmp:
             "env_vars": ["CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"],
         },
     }
-    assert swe._validate_mcp_preflight_document("codex", codex_mcp, str(repo))
-    assert not swe._validate_mcp_preflight_document("codex", codex_mcp, "/app")
+    assert adapter._validate_mcp_preflight_document("codex", codex_mcp, str(repo))
+    assert not adapter._validate_mcp_preflight_document("codex", codex_mcp, "/app")
     disp_file = root / "dispatch-options.json"
     disp_file.write_text(json.dumps({"agents": [{"agent": "codex", "available": True}]}))
     no_jq_bin = root / "no-jq-bin"
@@ -903,10 +926,10 @@ with tempfile.TemporaryDirectory() as tmp:
         resolved = subprocess.run(["which", tool], check=True, text=True, capture_output=True).stdout.strip()
         os.symlink(resolved, no_jq_bin / tool)
     no_jq_env = {**os.environ, "PATH": str(no_jq_bin)}
-    assert subprocess.run(swe._dispatch_options_check_command("codex", str(disp_file)), shell=True, env=no_jq_env).returncode == 0
-    assert subprocess.run(swe._dispatch_options_check_command("claude", str(disp_file)), shell=True, env=no_jq_env).returncode != 0
+    assert subprocess.run(adapter._dispatch_options_check_command("codex", str(disp_file)), shell=True, env=no_jq_env).returncode == 0
+    assert subprocess.run(adapter._dispatch_options_check_command("claude", str(disp_file)), shell=True, env=no_jq_env).returncode != 0
 
-    # 4. CertifiedDockerEnvironment isolates /logs/verifier from agent container and runs separate prebuilt verifier.
+    # 5. CertifiedDockerEnvironment isolates /logs/verifier from agent container and runs separate prebuilt verifier.
     readiness = root / "readiness.sh"
     readiness.write_text("#!/bin/bash\nexit 0\n")
     task_root = root / "task"

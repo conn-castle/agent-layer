@@ -126,7 +126,7 @@ func prepareSWERebenchStagedTask(checkout, task, stage string) (tasksRoot, stage
 	return tasksRoot, stagedTaskDir, stagedChecksum, nil
 }
 
-func prepareTaskExecutionForSource(source, checkout, task, stage string) (tasksRoot, expectedPierChecksum string, arguments []string, err error) {
+func prepareTaskExecution(source, checkout, task, stage string) (tasksRoot, expectedPierChecksum string, arguments []string, err error) {
 	if !isSWERebenchSource(source) {
 		args, startupErr := prepareTaskStartup(checkout, task, stage)
 		if startupErr != nil {
@@ -165,7 +165,7 @@ func prepareTaskExecutionForSource(source, checkout, task, stage string) (tasksR
 // and any startup program shared with the selected task's verifier. It also
 // pins Pier to the readiness contract's immutable image identity.
 func prepareTaskStartup(checkout, task, stage string) ([]string, error) {
-	readiness, err := loadTaskReadiness(checkout, task)
+	readiness, err := loadTaskReadiness(BenchmarkSourceDeepSWE, checkout, task)
 	if err != nil {
 		return nil, err
 	}
@@ -294,32 +294,12 @@ func instrumentVerifierBuildEvidence(path string) error {
 	return os.WriteFile(path, data, 0o600) // #nosec G304,G703 -- path is inside the private copied verifier context.
 }
 
-func validatePlanTaskStartupsForSource(source, checkout string, tasks []benchmarkPlanTask) error {
-	if !isSWERebenchSource(source) {
-		return preflightTaskStartups(checkout, tasks)
-	}
-	var failures []error
-	for _, task := range tasks {
-		if _, err := loadSWERebenchTaskReadiness(checkout, task.ID); err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", task.ID, err))
-			continue
-		}
-		if _, _, err := readTaskStartup(checkout, task.ID); err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", task.ID, err))
-		}
-	}
-	if len(failures) > 0 {
-		return fmt.Errorf("selected benchmark task startup validation failed:\n%w", errors.Join(failures...))
-	}
-	return nil
-}
-
 // validatePlanTaskStartups parses every selected task's mandatory readiness
 // contract and optional startup definition without executing either program.
-func validatePlanTaskStartups(checkout string, tasks []benchmarkPlanTask) error {
+func validatePlanTaskStartups(source, checkout string, tasks []benchmarkPlanTask) error {
 	var failures []error
 	for _, task := range tasks {
-		if _, err := loadTaskReadiness(checkout, task.ID); err != nil {
+		if _, err := loadTaskReadiness(source, checkout, task.ID); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", task.ID, err))
 			continue
 		}

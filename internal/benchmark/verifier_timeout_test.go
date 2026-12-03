@@ -601,7 +601,7 @@ func TestRecoveryOnlyReconstructsTreatmentWorkflowForDispatchConformance(t *test
 		SchemaVersion: studyTreatmentPinSchema, PinID: bundleHash, Architecture: benchmarkTaskContainerArchitecture,
 		ManifestHash: bundleHash, Manifest: pinnedManifest, LinuxBinarySHA256: runtimeHash, AdapterSHA256: oldAdapter,
 	}
-	if err := writeJSON(filepath.Join(studyTreatmentPinRoot(request.RepoRoot, bundleHash), "pin.json"), pin); err != nil {
+	if err := writeJSON(filepath.Join(studyTreatmentPinRoot(request.RepoRoot, BenchmarkSourceDeepSWE, bundleHash), "pin.json"), pin); err != nil {
 		t.Fatal(err)
 	}
 	prepared := preparedStudy{

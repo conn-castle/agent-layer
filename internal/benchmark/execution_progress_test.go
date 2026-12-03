@@ -25,7 +25,7 @@ build_timeout_sec = 180
 	if err := os.WriteFile(filepath.Join(root, taskTOMLFile), []byte(document), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	timeouts, err := loadBenchmarkTaskTimeouts(checkout, "example-task", 4)
+	timeouts, err := loadBenchmarkTaskTimeouts(BenchmarkSourceDeepSWE, checkout, "example-task", 4)
 	if err != nil {
 		t.Fatal(err)
 	}

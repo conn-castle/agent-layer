@@ -292,7 +292,7 @@ func validateMatrixSelection(selection matrixSelection) error {
 	}
 	seen, excluded := map[string]bool{}, map[string]bool{}
 	for _, task := range selection.ManualExclusions {
-		if !validTaskName(task) || excluded[task] {
+		if !validTaskName(BenchmarkSourceDeepSWE, task) || excluded[task] {
 			return fmt.Errorf("benchmark selection contains invalid manual exclusions")
 		}
 		excluded[task] = true
@@ -300,7 +300,7 @@ func validateMatrixSelection(selection matrixSelection) error {
 	var weight, cost float64
 	var publishedConfigurationID string
 	for _, task := range selection.Tasks {
-		if !validTaskName(task.ID) || seen[task.ID] || excluded[task.ID] || task.Repetitions != selection.Selector.IterationsPerTask || task.Weight <= 0 || !finite(task.Weight) || !finite(task.Calibration.Intercept) || !finite(task.Calibration.Slope) || task.PublishedMeanCostUSD <= 0 || !finite(task.PublishedMeanCostUSD) {
+		if !validTaskName(BenchmarkSourceDeepSWE, task.ID) || seen[task.ID] || excluded[task.ID] || task.Repetitions != selection.Selector.IterationsPerTask || task.Weight <= 0 || !finite(task.Weight) || !finite(task.Calibration.Intercept) || !finite(task.Calibration.Slope) || task.PublishedMeanCostUSD <= 0 || !finite(task.PublishedMeanCostUSD) {
 			return fmt.Errorf("benchmark selection contains an invalid task allocation")
 		}
 		if selection.SchemaVersion == matrixSelectionSchemaVersion {
@@ -357,7 +357,7 @@ func validateSWERebenchMatrixSelection(selection matrixSelection) error {
 	}
 	seen, excluded := map[string]bool{}, map[string]bool{}
 	for _, task := range selection.ManualExclusions {
-		if !validTaskNameForSource(BenchmarkSourceSWERebenchV2, task) || excluded[task] {
+		if !validTaskName(BenchmarkSourceSWERebenchV2, task) || excluded[task] {
 			return fmt.Errorf("benchmark selection contains invalid manual exclusions")
 		}
 		excluded[task] = true
@@ -365,7 +365,7 @@ func validateSWERebenchMatrixSelection(selection matrixSelection) error {
 	var weight, cost float64
 	var publishedConfigurationID string
 	for _, task := range selection.Tasks {
-		if !validTaskNameForSource(BenchmarkSourceSWERebenchV2, task.ID) || seen[task.ID] || excluded[task.ID] ||
+		if !validTaskName(BenchmarkSourceSWERebenchV2, task.ID) || seen[task.ID] || excluded[task.ID] ||
 			task.Repetitions != selection.Selector.IterationsPerTask || task.Weight <= 0 || !finite(task.Weight) ||
 			!finite(task.Calibration.Intercept) || !finite(task.Calibration.Slope) ||
 			task.PublishedMeanCostUSD <= 0 || !finite(task.PublishedMeanCostUSD) {

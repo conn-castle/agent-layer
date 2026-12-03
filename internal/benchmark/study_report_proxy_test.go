@@ -228,10 +228,10 @@ func TestUnavailableInferenceReasonGuardsMismatchedTaskSlices(t *testing.T) {
 		Score: &score,
 		Tasks: []StudyTaskReport{{Task: "first-task", RepetitionsCompleted: 1}},
 	}
-	if canUseObservedInference(left, right) || canUsePublishedProxyInference(left, right) {
+	if canUseObservedInference(left, right) || canUsePublishedProxyInference(BenchmarkSourceDeepSWE, left, right) {
 		t.Fatal("mismatched task lists should not be inferable")
 	}
-	got := unavailableInferenceReason(left, right)
+	got := unavailableInferenceReason(BenchmarkSourceDeepSWE, left, right)
 	if got != "experiments do not share the same selected task list" {
 		t.Fatalf("reason = %q", got)
 	}
@@ -257,10 +257,10 @@ func TestCanUsePublishedProxyInferenceRejectsMixedConfigurationIdentities(t *tes
 	}
 	right := left
 	right.Name = "B"
-	if canUsePublishedProxyInference(left, right) {
+	if canUsePublishedProxyInference(BenchmarkSourceDeepSWE, left, right) {
 		t.Fatal("mixed published configuration identities were accepted")
 	}
-	got := unavailableInferenceReason(left, right)
+	got := unavailableInferenceReason(BenchmarkSourceDeepSWE, left, right)
 	if got != "published_proxy inference requires a single published configuration identity across every selected task" {
 		t.Fatalf("reason = %q", got)
 	}
@@ -288,7 +288,7 @@ func TestPublishedProxySharedVarianceMatchesApprovedGrokSensitivity(t *testing.T
 	}
 
 	left, right := grokSensitivityTasks()
-	moments, reason := publishedProxyMoments(left, right)
+	moments, reason := publishedProxyMoments(BenchmarkSourceDeepSWE, left, right)
 	if reason != "" {
 		t.Fatal(reason)
 	}

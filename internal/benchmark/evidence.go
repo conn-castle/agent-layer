@@ -79,7 +79,7 @@ func (result AttemptResult) Validate() error {
 		return fmt.Errorf("attempt result has unsupported benchmark source %q", result.BenchmarkSource)
 	}
 	if result.SchemaVersion != StorageSchemaVersion || result.EventID == "" ||
-		result.Attempt < 1 || !validTaskNameForSource(result.BenchmarkSource, result.Task) ||
+		result.Attempt < 1 || !validTaskName(result.BenchmarkSource, result.Task) ||
 		(result.Status != statusSuccess && result.Status != statusFailed) ||
 		result.TaskChecksum == "" || result.Provider == "" ||
 		result.PublishedModel == "" || result.RuntimeModel == "" ||

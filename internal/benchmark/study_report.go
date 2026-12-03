@@ -442,11 +442,11 @@ func compareStudyExperiments(left, right StudyExperimentReport, selection StudyS
 		moments, reason := observedWelchMoments(left.Tasks, right.Tasks)
 		return finishStudyComparison(comparison, left, right, inferenceSourceObserved, nil, moments, reason)
 	}
-	if canUsePublishedProxyInferenceForSource(selection.BenchmarkSource, left, right) {
-		moments, reason := publishedProxyMomentsForSource(selection.BenchmarkSource, left.Tasks, right.Tasks)
+	if canUsePublishedProxyInference(selection.BenchmarkSource, left, right) {
+		moments, reason := publishedProxyMoments(selection.BenchmarkSource, left.Tasks, right.Tasks)
 		return finishStudyComparison(comparison, left, right, inferenceSourcePublishedProxy, publishedProxyProvenance(left.Tasks, selection), moments, reason)
 	}
-	comparison.UnavailableReason = unavailableInferenceReasonForSource(selection.BenchmarkSource, left, right)
+	comparison.UnavailableReason = unavailableInferenceReason(selection.BenchmarkSource, left, right)
 	return comparison
 }
 
@@ -463,18 +463,14 @@ func canUseObservedInference(left, right StudyExperimentReport) bool {
 	return true
 }
 
-func canUsePublishedProxyInference(left, right StudyExperimentReport) bool {
-	return canUsePublishedProxyInferenceForSource(BenchmarkSourceDeepSWE, left, right)
-}
-
-func canUsePublishedProxyInferenceForSource(source string, left, right StudyExperimentReport) bool {
+func canUsePublishedProxyInference(source string, left, right StudyExperimentReport) bool {
 	if len(left.Tasks) == 0 || len(left.Tasks) != len(right.Tasks) {
 		return false
 	}
 	var reference *StudyPublishedVariance
 	for index := range left.Tasks {
 		a, b := left.Tasks[index], right.Tasks[index]
-		if a.RepetitionsCompleted < 1 || b.RepetitionsCompleted < 1 || !validStudyPublishedVarianceForSource(source, a.PublishedVariance) || !samePublishedVariance(a.PublishedVariance, b.PublishedVariance) {
+		if a.RepetitionsCompleted < 1 || b.RepetitionsCompleted < 1 || !validStudyPublishedVariance(source, a.PublishedVariance) || !samePublishedVariance(a.PublishedVariance, b.PublishedVariance) {
 			return false
 		}
 		if reference == nil {
@@ -488,7 +484,7 @@ func canUsePublishedProxyInferenceForSource(source string, left, right StudyExpe
 	return true
 }
 
-func validStudyPublishedVarianceForSource(source string, evidence *StudyPublishedVariance) bool {
+func validStudyPublishedVariance(source string, evidence *StudyPublishedVariance) bool {
 	if evidence == nil ||
 		evidence.SampleSize < 2 ||
 		!finite(evidence.SampleVariance) || evidence.SampleVariance < 0 ||
@@ -525,11 +521,7 @@ func samePublishedConfigurationIdentity(left, right *StudyPublishedVariance) boo
 		left.VarianceDenominator == right.VarianceDenominator
 }
 
-func unavailableInferenceReason(left, right StudyExperimentReport) string {
-	return unavailableInferenceReasonForSource(BenchmarkSourceDeepSWE, left, right)
-}
-
-func unavailableInferenceReasonForSource(source string, left, right StudyExperimentReport) string {
+func unavailableInferenceReason(source string, left, right StudyExperimentReport) string {
 	if len(left.Tasks) != len(right.Tasks) {
 		return "experiments do not share the same selected task list"
 	}
@@ -538,7 +530,7 @@ func unavailableInferenceReasonForSource(source string, left, right StudyExperim
 	var reference *StudyPublishedVariance
 	for index := range left.Tasks {
 		for _, evidence := range []*StudyPublishedVariance{left.Tasks[index].PublishedVariance, right.Tasks[index].PublishedVariance} {
-			if !validStudyPublishedVarianceForSource(source, evidence) {
+			if !validStudyPublishedVariance(source, evidence) {
 				continue
 			}
 			hasPublishedEvidence = true
@@ -594,11 +586,7 @@ func observedWelchMoments(left, right []StudyTaskReport) (pairwiseMoments, strin
 	return moments, ""
 }
 
-func publishedProxyMoments(left, right []StudyTaskReport) (pairwiseMoments, string) {
-	return publishedProxyMomentsForSource(BenchmarkSourceDeepSWE, left, right)
-}
-
-func publishedProxyMomentsForSource(source string, left, right []StudyTaskReport) (pairwiseMoments, string) {
+func publishedProxyMoments(source string, left, right []StudyTaskReport) (pairwiseMoments, string) {
 	var moments pairwiseMoments
 	for index := range left {
 		a, b := left[index], right[index]
@@ -611,7 +599,7 @@ func publishedProxyMomentsForSource(source string, left, right []StudyTaskReport
 		if a.RepetitionsCompleted < 1 || b.RepetitionsCompleted < 1 {
 			return pairwiseMoments{}, "published_proxy inference requires at least one completed repetition in each experiment"
 		}
-		if !validStudyPublishedVarianceForSource(source, a.PublishedVariance) || !samePublishedVariance(a.PublishedVariance, b.PublishedVariance) {
+		if !validStudyPublishedVariance(source, a.PublishedVariance) || !samePublishedVariance(a.PublishedVariance, b.PublishedVariance) {
 			return pairwiseMoments{}, "published_proxy inference requires complete pinned published sample size and variance for every selected task"
 		}
 		coefficient := a.EffectiveCoefficient

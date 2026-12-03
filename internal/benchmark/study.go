@@ -342,7 +342,7 @@ func RunStudy(ctx context.Context, options StudyOptions, executor TaskExecutor) 
 			return StudyOutcome{}, checkoutErr
 		}
 		for _, task := range preparation.tasks {
-			readiness, loadErr := loadStudyTaskReadinessForSource(source, checkout, task.ID)
+			readiness, loadErr := loadStudyTaskReadiness(source, checkout, task.ID)
 			if loadErr != nil {
 				return StudyOutcome{}, loadErr
 			}
@@ -534,13 +534,6 @@ var (
 	reclaimStudyTaskImages = removeTaskReadinessImages
 )
 
-func loadStudyTaskReadinessForSource(source, checkout, task string) (loadedTaskReadiness, error) {
-	if isSWERebenchSource(source) {
-		return loadSWERebenchTaskReadiness(checkout, task)
-	}
-	return loadStudyTaskReadiness(checkout, task)
-}
-
 // serialTaskReclaimingExecutor retains a task image across all of that task's
 // adjacent cells, then reclaims it before the serial scheduler starts the next
 // task. executeMatrix deliberately orders serial jobs by task.
@@ -693,7 +686,7 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 	emitStudyProgress(options, StudyProgress{Phase: "tasks", Message: "Preparing and certifying task environments"})
 	source := prepared.selection.benchmarkSource()
 	dataset := prepared.selection.benchmarkDataset()
-	checksums, environments, err := prepareBenchmarkTasksForSource(withTaskCertificationRetention(ctx, options.ReclaimTaskImages, options.Tasks), options.RepoRoot, source, dataset, tasks)
+	checksums, environments, err := prepareBenchmarkTaskSet(withTaskCertificationRetention(ctx, options.ReclaimTaskImages, options.Tasks), options.RepoRoot, benchmarkTarget{source: source, dataset: dataset}, tasks)
 	if err != nil {
 		return matrixPreparation{}, err
 	}
@@ -713,7 +706,7 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 		if err := ensureStudyArmManifest(prepared.selectionID, tasks, checksums, arm); err != nil {
 			return matrixPreparation{}, err
 		}
-		if err := reuseMatchingEvidenceForSource(options.RepoRoot, source, prepared.selectionID, tasks, checksums, environments, arm); err != nil {
+		if err := reuseMatchingEvidence(options.RepoRoot, source, prepared.selectionID, tasks, checksums, environments, arm); err != nil {
 			return matrixPreparation{}, fmt.Errorf("reuse immutable historical evidence for experiment %q: %w", arm.Label, err)
 		}
 	}
@@ -1107,7 +1100,7 @@ func (r *runtimePreflightRunner) prepareParallelGroups(tasks []benchmarkPlanTask
 		}
 		entry := preflightTaskEntry{task: task, work: taskWork}
 		if r.reclaimTaskImages {
-			readiness, err := loadStudyTaskReadinessForSource(r.source, r.checkout, task)
+			readiness, err := loadStudyTaskReadiness(r.source, r.checkout, task)
 			if err != nil {
 				return nil, err
 			}
@@ -1278,7 +1271,7 @@ func (r *runtimePreflightRunner) runTask(ctx context.Context, task string, work 
 			cleanupReadiness = &readiness
 			return nil
 		}
-		readiness, err := loadStudyTaskReadinessForSource(r.source, r.checkout, task)
+		readiness, err := loadStudyTaskReadiness(r.source, r.checkout, task)
 		if err != nil {
 			return err
 		}
@@ -1410,11 +1403,11 @@ func stageStudyExperimentBundles(repoRoot string, prepared *preparedStudy) ([]*T
 		if !experimentUsesAgentLayer(experiment.studyExperiment) {
 			continue
 		}
-		bundle, err := buildStudyTreatmentBundleForSource(source, repoRoot, experiment)
+		bundle, err := BuildStudyTreatmentBundle(repoRoot, experiment)
 		if err != nil {
 			return nil, fmt.Errorf("stage experiment %q: %w", experiment.Name, err)
 		}
-		bundle, err = pinStudyTreatmentBundleForSource(repoRoot, source, bundle)
+		bundle, err = pinStudyTreatmentBundle(repoRoot, source, bundle)
 		if err != nil {
 			return nil, fmt.Errorf("pin experiment %q effective bundle: %w", experiment.Name, err)
 		}
@@ -1693,7 +1686,7 @@ func restoreHistoricalStudyTreatmentProvenance(repoRoot, stateDir string, manife
 		if contract.Bundle == "" {
 			return fmt.Errorf("historical study %s arm %q has runtime provenance without a treatment manifest hash", filepath.Base(stateDir), contract.Name)
 		}
-		pinRoot := studyTreatmentPinRootForSource(repoRoot, preparation.selection.benchmarkSource(), contract.Bundle)
+		pinRoot := studyTreatmentPinRoot(repoRoot, preparation.selection.benchmarkSource(), contract.Bundle)
 		var pin studyTreatmentPin
 		if err := readStudyJSON(filepath.Join(pinRoot, "pin.json"), &pin); err != nil {
 			return fmt.Errorf("read historical study %s treatment pin %s: %w", filepath.Base(stateDir), contract.Bundle, err)
@@ -1909,7 +1902,7 @@ func studyManifestBundleMatches(manifest immutableStudyManifest, prepared *prepa
 	}
 	for index, arm := range manifest.Arms {
 		bundle := bundles[index] // #nosec G602 -- all three parallel slices have equal lengths by the guard above.
-		adapterSHA256, err := executionAdapterSHA256ForSource(source, bundle)
+		adapterSHA256, err := executionAdapterSHA256(bundle)
 		if err != nil || arm.Adapter != adapterSHA256 || arm.ProviderClientVersion != prepared.experiments[index].model.ProviderClientVersion {
 			return false
 		}
@@ -2021,7 +2014,7 @@ func bindStudyPreparation(repoRoot string, prepared *preparedStudy, tasks []benc
 	preparation := matrixPreparation{selection: prepared.selection, selectionID: prepared.selectionID, tasks: tasks, checksums: checksums, environments: environments, authentication: authentication, taskConcurrency: concurrency}
 	source := prepared.selection.benchmarkSource()
 	for index, experiment := range prepared.experiments {
-		adapterSHA256, err := executionAdapterSHA256ForSource(source, bundles[index])
+		adapterSHA256, err := executionAdapterSHA256(bundles[index])
 		if err != nil {
 			return matrixPreparation{}, err
 		}
@@ -2038,7 +2031,7 @@ func bindStudyPreparation(repoRoot string, prepared *preparedStudy, tasks []benc
 		loaded.Plan.Tasks = tasks
 		preparation.arms = append(preparation.arms, matrixArm{
 			ID: identity, Label: experiment.Name, Mode: mode,
-			BenchmarkSource: prepared.selection.benchmarkSource(), Dataset: prepared.selection.benchmarkDataset(),
+			BenchmarkSource: source, Dataset: prepared.selection.benchmarkDataset(),
 			Loaded: loaded, Bundle: bundles[index], AdapterSHA256: adapterSHA256,
 			AgentTimeoutMultiplier: skillsAgentTimeoutFactor, IgnoreProviderClientInManifest: true,
 		})
@@ -2060,17 +2053,13 @@ func bindStudyPreparation(repoRoot string, prepared *preparedStudy, tasks []benc
 }
 
 func executionAdapterSHA256(bundle *TreatmentBundle) (string, error) {
-	return executionAdapterSHA256ForSource(BenchmarkSourceDeepSWE, bundle)
-}
-
-func executionAdapterSHA256ForSource(source string, bundle *TreatmentBundle) (string, error) {
 	if bundle != nil {
 		if bundle.AdapterSHA256 == "" {
 			return "", fmt.Errorf("benchmark treatment bundle is missing its Pier adapter hash")
 		}
 		return bundle.AdapterSHA256, nil
 	}
-	return embeddedPierAdapterSHA256ForSource(source)
+	return embeddedPierAdapterSHA256()
 }
 
 func studyArmIdentity(selectionID, experimentIdentity string, checksums, environments map[string]string, bundle *TreatmentBundle, adapterSHA256, clientVersion string) (string, error) {
@@ -2095,8 +2084,8 @@ func studyResourceContract() map[string]any {
 // reuseMatchingEvidence reuses only arms requested by this study. It checks
 // sibling study compositions first, then compatible public matrix history;
 // private campaign state is never traversed.
-func reuseMatchingEvidenceForSource(repoRoot, source, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
-	if err := reuseMatchingStudyEvidenceForSource(repoRoot, source, selectionID, tasks, checksums, environments, destination); err != nil {
+func reuseMatchingEvidence(repoRoot, source, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
+	if err := reuseMatchingStudyEvidence(repoRoot, source, selectionID, tasks, checksums, environments, destination); err != nil {
 		return err
 	}
 	if isSWERebenchSource(source) {
@@ -2105,11 +2094,7 @@ func reuseMatchingEvidenceForSource(repoRoot, source, selectionID string, tasks 
 	return reuseMatchingMatrixEvidence(repoRoot, selectionID, tasks, checksums, environments, destination)
 }
 
-func reuseMatchingStudyEvidence(repoRoot, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
-	return reuseMatchingStudyEvidenceForSource(repoRoot, BenchmarkSourceDeepSWE, selectionID, tasks, checksums, environments, destination)
-}
-
-func reuseMatchingStudyEvidenceForSource(repoRoot, source, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
+func reuseMatchingStudyEvidence(repoRoot, source, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
 	root := filepath.Join(benchmarkStateRoot(repoRoot, source), "studies")
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {

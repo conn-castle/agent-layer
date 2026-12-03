@@ -46,6 +46,11 @@ git -C "$ws" merge-tree --write-tree --no-messages "$base" "$base" >/dev/null
 python3 -c 'import json'
 `
 
+type benchmarkTarget struct {
+	source  string
+	dataset string
+}
+
 type harborDatasetManifest struct {
 	Schema        string            `json:"schema"`
 	HarborVersion string            `json:"harbor_version"`
@@ -293,10 +298,10 @@ func computeHarborTaskChecksums(tasksDir string) (map[string]string, error) {
 			}
 			return nil, fmt.Errorf("harbor dataset tasks directory contains unexpected non-directory %s", entry.Name())
 		}
-		if !validTaskNameForSource(BenchmarkSourceSWERebenchV2, entry.Name()) {
+		if !validTaskName(BenchmarkSourceSWERebenchV2, entry.Name()) {
 			return nil, fmt.Errorf("harbor dataset contains invalid task name %q", entry.Name())
 		}
-		checksum, err := validateBenchmarkTaskTreeForSource(BenchmarkSourceSWERebenchV2, filepath.Dir(tasksDir), entry.Name())
+		checksum, err := validateBenchmarkTaskTree(BenchmarkSourceSWERebenchV2, filepath.Dir(tasksDir), entry.Name())
 		if err != nil {
 			return nil, fmt.Errorf("task %s: %w", entry.Name(), err)
 		}
@@ -380,7 +385,7 @@ func sweRebenchVerifierContractSHA256() (string, error) {
 }
 
 func loadSWERebenchTaskReadiness(datasetRoot, task string) (loadedTaskReadiness, error) {
-	if !validTaskNameForSource(BenchmarkSourceSWERebenchV2, task) {
+	if !validTaskName(BenchmarkSourceSWERebenchV2, task) {
 		return loadedTaskReadiness{}, fmt.Errorf("invalid SWE-rebench task %q", task)
 	}
 	taskDir := filepath.Join(datasetRoot, "tasks", task)

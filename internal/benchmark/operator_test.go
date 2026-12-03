@@ -175,7 +175,7 @@ func TestStudyTreatmentPreflightReclaimsImagesEvenOnFailure(t *testing.T) {
 		return nil
 	}
 	readiness := loadedTaskReadiness{pinnedImage: "registry.example/task@sha256:" + strings.Repeat("1", 64)}
-	loadStudyTaskReadiness = func(string, string) (loadedTaskReadiness, error) { return readiness, nil }
+	loadStudyTaskReadiness = func(string, string, string) (loadedTaskReadiness, error) { return readiness, nil }
 	reclaimStudyTaskImages = func(_ context.Context, got loadedTaskReadiness) error {
 		cleanupCalls++
 		if got.pinnedImage != readiness.pinnedImage {
@@ -223,7 +223,7 @@ func TestStudyTreatmentPreflightDoesNotPersistReceiptWhenCleanupFails(t *testing
 		preflightCalls++
 		return nil
 	}
-	loadStudyTaskReadiness = func(string, string) (loadedTaskReadiness, error) {
+	loadStudyTaskReadiness = func(string, string, string) (loadedTaskReadiness, error) {
 		return loadedTaskReadiness{pinnedImage: "task-image"}, nil
 	}
 	reclaimStudyTaskImages = func(context.Context, loadedTaskReadiness) error {
@@ -312,7 +312,7 @@ func TestStudyTreatmentPreflightReclaimsImageAfterCancellation(t *testing.T) {
 		cancel()
 		return ctx.Err()
 	}
-	loadStudyTaskReadiness = func(string, string) (loadedTaskReadiness, error) {
+	loadStudyTaskReadiness = func(string, string, string) (loadedTaskReadiness, error) {
 		return loadedTaskReadiness{pinnedImage: "task-image"}, nil
 	}
 	cleaned := false
@@ -365,7 +365,7 @@ func TestStudyRuntimePreflightsGroupArmsByTaskAndReclaimOnce(t *testing.T) {
 		return nil
 	}
 	var loaded, reclaimed []string
-	loadStudyTaskReadiness = func(_ string, task string) (loadedTaskReadiness, error) {
+	loadStudyTaskReadiness = func(_, _ string, task string) (loadedTaskReadiness, error) {
 		loaded = append(loaded, task)
 		return loadedTaskReadiness{pinnedImage: task}, nil
 	}
@@ -422,11 +422,11 @@ func TestStudyTaskPreparationEmitsItsOwnStage(t *testing.T) {
 	}
 	readinessDiskCapacity = func(context.Context) (int64, error) { return 9 << 30, nil }
 	var progress []StudyProgress
-	prepareBenchmarkTaskSet = func(ctx context.Context, gotRoot string, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	prepareBenchmarkTaskSet = func(ctx context.Context, gotRoot string, target benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		if len(progress) < 2 || progress[len(progress)-2].Message != "Checking Docker disk capacity before image pulls" || progress[len(progress)-1].Message != "Preparing and certifying task environments" {
 			t.Fatalf("task preparation inherited stale status: %#v", progress)
 		}
-		return originalPrepare(ctx, gotRoot, tasks)
+		return originalPrepare(ctx, gotRoot, target, tasks)
 	}
 	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ResourcePreflight: true, OnProgress: func(event StudyProgress) {
 		progress = append(progress, event)
@@ -485,7 +485,7 @@ func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) 
 		preflights = append(preflights, request.Bundle.ManifestHash+":"+request.Task)
 		return nil
 	}
-	loadStudyTaskReadiness = func(_ string, task string) (loadedTaskReadiness, error) {
+	loadStudyTaskReadiness = func(_, _ string, task string) (loadedTaskReadiness, error) {
 		return loadedTaskReadiness{pinnedImage: task}, nil
 	}
 	reclaimStudyTaskImages = func(_ context.Context, readiness loadedTaskReadiness) error {
@@ -578,7 +578,7 @@ func TestPreflightDefersReclaimToPaidExecutionWithoutLeaking(t *testing.T) {
 	})
 	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	loadStudyTaskReadiness = func(_ string, task string) (loadedTaskReadiness, error) {
+	loadStudyTaskReadiness = func(_, _ string, task string) (loadedTaskReadiness, error) {
 		return loadedTaskReadiness{contract: taskReadinessContract{Task: task}, pinnedImage: "img-" + task}, nil
 	}
 	var reclaimed []string
@@ -750,7 +750,7 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 		canonicalPinnedImageRef("foo@sha256:x") != canonicalPinnedImageRef("docker.io/library/foo:v1@sha256:x") {
 		t.Fatal("canonicalPinnedImageRef did not normalize docker.io/library prefix")
 	}
-	loadStudyTaskReadiness = func(_ string, task string) (loadedTaskReadiness, error) {
+	loadStudyTaskReadiness = func(_, _ string, task string) (loadedTaskReadiness, error) {
 		switch task {
 		case "t1":
 			return loadedTaskReadiness{pinnedImage: "docker.io/library/repo:v1@sha256:aaa", agentImage: "ov1", overlay: []byte("FROM x")}, nil

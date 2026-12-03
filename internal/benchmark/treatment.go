@@ -61,36 +61,15 @@ func (benchmarkSyncSystem) Now() time.Time {
 	return time.Unix(0, 0).UTC()
 }
 
-//go:embed assets/pier_agent_layer.py assets/pier_agent_layer_swerebench.py assets/al_dispatch_gate.py assets/pricing.yaml
+//go:embed assets/pier_agent_layer.py assets/al_dispatch_gate.py assets/pricing.yaml
 var treatmentAssets embed.FS
 
-func pierAdapterIdentityBytes(baseAdapter, sweAdapter []byte) string {
-	if len(sweAdapter) == 0 {
-		return digestBytes(baseAdapter)
-	}
-	return digestBytes([]byte(
-		"pier_agent_layer.py\x00" + digestBytes(baseAdapter) + "\n" +
-			"pier_agent_layer_swerebench.py\x00" + digestBytes(sweAdapter) + "\n",
-	))
-}
-
 func embeddedPierAdapterSHA256() (string, error) {
-	return embeddedPierAdapterSHA256ForSource(BenchmarkSourceDeepSWE)
-}
-
-func embeddedPierAdapterSHA256ForSource(source string) (string, error) {
-	baseAdapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
+	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
 	if err != nil {
 		return "", fmt.Errorf("read embedded Pier adapter: %w", err)
 	}
-	if !isSWERebenchSource(source) {
-		return pierAdapterIdentityBytes(baseAdapter, nil), nil
-	}
-	sweAdapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer_swerebench.py")
-	if err != nil {
-		return "", fmt.Errorf("read embedded SWE-rebench Pier adapter: %w", err)
-	}
-	return pierAdapterIdentityBytes(baseAdapter, sweAdapter), nil
+	return digestBytes(adapter), nil
 }
 
 // TreatmentBundle is the secret-free, immutable effective Agent Layer input.
@@ -151,11 +130,7 @@ type studyTreatmentPin struct {
 // before identity/evidence state is created. The pin is addressed solely by
 // its verified manifest content, so it can be reused without trusting a
 // mutable staging directory.
-func pinStudyTreatmentBundle(repoRoot string, bundle *TreatmentBundle) (*TreatmentBundle, error) {
-	return pinStudyTreatmentBundleForSource(repoRoot, BenchmarkSourceDeepSWE, bundle)
-}
-
-func pinStudyTreatmentBundleForSource(repoRoot, source string, bundle *TreatmentBundle) (*TreatmentBundle, error) {
+func pinStudyTreatmentBundle(repoRoot, source string, bundle *TreatmentBundle) (*TreatmentBundle, error) {
 	if bundle == nil || bundle.ManifestHash == "" {
 		return nil, fmt.Errorf("study treatment bundle is missing its manifest")
 	}
@@ -171,7 +146,7 @@ func pinStudyTreatmentBundleForSource(repoRoot, source string, bundle *Treatment
 	if err != nil || hash != bundle.ManifestHash {
 		return nil, fmt.Errorf("study treatment bundle content does not match its manifest")
 	}
-	root := studyTreatmentPinRootForSource(repoRoot, source, bundle.ManifestHash)
+	root := studyTreatmentPinRoot(repoRoot, source, bundle.ManifestHash)
 	pinPath := filepath.Join(root, "pin.json")
 	if _, err := os.Stat(pinPath); err == nil {
 		pinned, err := loadPinnedStudyTreatmentBundle(root, bundle)
@@ -214,11 +189,7 @@ func pinStudyTreatmentBundleForSource(repoRoot, source string, bundle *Treatment
 	return pinned, nil
 }
 
-func studyTreatmentPinRoot(repoRoot, manifestHash string) string {
-	return studyTreatmentPinRootForSource(repoRoot, BenchmarkSourceDeepSWE, manifestHash)
-}
-
-func studyTreatmentPinRootForSource(repoRoot, source, manifestHash string) string {
+func studyTreatmentPinRoot(repoRoot, source, manifestHash string) string {
 	return filepath.Join(benchmarkStateRoot(repoRoot, source), "study-pins", manifestHash)
 }
 
@@ -255,18 +226,12 @@ func studyTreatmentBundleFromPin(root string, pin studyTreatmentPin) (*Treatment
 		return nil, fmt.Errorf("study bundle pin %s has a corrupt immutable manifest", pin.ManifestHash)
 	}
 	bundleRoot := filepath.Join(root, "bundle")
-	adapterFile := "pier_agent_layer.py"
-	if slices.ContainsFunc(pin.Manifest.Files, func(file TreatmentFile) bool {
-		return file.Path == "adapter/pier_agent_layer_swerebench.py"
-	}) {
-		adapterFile = "pier_agent_layer_swerebench.py"
-	}
 	bundle := &TreatmentBundle{
 		Root:              bundleRoot,
 		Manifest:          pin.Manifest,
 		ManifestHash:      pin.ManifestHash,
 		LinuxArchitecture: pin.Architecture,
-		AdapterPath:       filepath.Join(bundleRoot, "adapter", adapterFile),
+		AdapterPath:       filepath.Join(bundleRoot, "adapter", "pier_agent_layer.py"),
 		AdapterSHA256:     pin.AdapterSHA256,
 		TemplatesCommit:   pin.TemplatesCommit,
 		TemplatesDirty:    pin.TemplatesDirty,
@@ -311,17 +276,7 @@ func validatePinnedStudyBundle(bundle *TreatmentBundle) error {
 		if readErr != nil {
 			return fmt.Errorf("read pinned adapter: %w", readErr)
 		}
-		var actualAdapterHash string
-		if filepath.Base(bundle.AdapterPath) == "pier_agent_layer_swerebench.py" {
-			baseData, baseErr := os.ReadFile(filepath.Join(filepath.Dir(bundle.AdapterPath), "pier_agent_layer.py")) // #nosec G304 -- sibling adapter inside validated pinned bundle.
-			if baseErr != nil {
-				return fmt.Errorf("read pinned base adapter: %w", baseErr)
-			}
-			actualAdapterHash = pierAdapterIdentityBytes(baseData, adapterData)
-		} else {
-			actualAdapterHash = pierAdapterIdentityBytes(adapterData, nil)
-		}
-		if !strings.EqualFold(bundle.AdapterSHA256, actualAdapterHash) {
+		if !strings.EqualFold(bundle.AdapterSHA256, digestBytes(adapterData)) {
 			return fmt.Errorf("pinned adapter bytes differ from immutable manifest")
 		}
 	}
@@ -342,10 +297,6 @@ func validatePinnedStudyBundle(bundle *TreatmentBundle) error {
 // and the runner assets embedded in this executable alone. Its runtime target
 // is the certified task container, not the machine preparing the study.
 func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperiment) (*TreatmentBundle, error) {
-	return buildStudyTreatmentBundleForSource(BenchmarkSourceDeepSWE, repoRoot, experiment)
-}
-
-func buildStudyTreatmentBundleForSource(source, repoRoot string, experiment preparedStudyExperiment) (*TreatmentBundle, error) {
 	targetArch := benchmarkTaskContainerArchitecture
 	mode := TreatmentInstructionsOnly
 	switch {
@@ -517,16 +468,6 @@ func buildStudyTreatmentBundleForSource(source, repoRoot string, experiment prep
 	if err := os.WriteFile(adapterPath, adapter, 0o600); err != nil {
 		return nil, err
 	}
-	if isSWERebenchSource(source) {
-		sweAdapter, readErr := treatmentAssets.ReadFile("assets/pier_agent_layer_swerebench.py")
-		if readErr != nil {
-			return nil, readErr
-		}
-		adapterPath = filepath.Join(adapterDir, "pier_agent_layer_swerebench.py")
-		if err := os.WriteFile(adapterPath, sweAdapter, 0o600); err != nil {
-			return nil, err
-		}
-	}
 	if hasDispatchPolicy {
 		gate, err := treatmentAssets.ReadFile("assets/al_dispatch_gate.py")
 		if err != nil {
@@ -573,7 +514,7 @@ func buildStudyTreatmentBundleForSource(source, repoRoot string, experiment prep
 	if err != nil {
 		return nil, err
 	}
-	adapterSHA256, err := embeddedPierAdapterSHA256ForSource(source)
+	adapterSHA256, err := embeddedPierAdapterSHA256()
 	if err != nil {
 		return nil, err
 	}

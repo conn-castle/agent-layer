@@ -993,7 +993,7 @@ func TestTreatmentManifestKeepsExplicitEmptyRolesByteCompatible(t *testing.T) {
 func TestStudyTreatmentPinRejectsMutatedPinMetadata(t *testing.T) {
 	repoRoot := t.TempDir()
 	bundle := minimalStudyTreatmentBundle(t)
-	pinned, err := pinStudyTreatmentBundle(repoRoot, bundle)
+	pinned, err := pinStudyTreatmentBundle(repoRoot, BenchmarkSourceDeepSWE, bundle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1014,7 +1014,7 @@ func TestStudyTreatmentPinRejectsMutatedPinMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := copyStudyTreatmentBundle(t, pinned)
-	if _, err := pinStudyTreatmentBundle(repoRoot, candidate); err == nil || !strings.Contains(err.Error(), "conflicts with immutable content") {
+	if _, err := pinStudyTreatmentBundle(repoRoot, BenchmarkSourceDeepSWE, candidate); err == nil || !strings.Contains(err.Error(), "conflicts with immutable content") {
 		t.Fatalf("mutated study pin was accepted: %v", err)
 	}
 }
@@ -1043,7 +1043,7 @@ func TestStudyTreatmentPinRejectsConcurrentPublisherMetadataConflict(t *testing.
 	}
 	t.Cleanup(func() { renameStudyTreatmentPin = originalRename })
 
-	if _, err := pinStudyTreatmentBundle(repoRoot, candidate); err == nil || !strings.Contains(err.Error(), "corrupt immutable metadata") {
+	if _, err := pinStudyTreatmentBundle(repoRoot, BenchmarkSourceDeepSWE, candidate); err == nil || !strings.Contains(err.Error(), "corrupt immutable metadata") {
 		t.Fatalf("concurrent conflicting study pin was accepted: %v", err)
 	}
 }

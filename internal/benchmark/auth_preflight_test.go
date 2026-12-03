@@ -351,7 +351,7 @@ func TestRunStudyRegeneratesCompleteCachedStudiesWithoutAuthentication(t *testin
 			verifyBenchmarkPier = func(context.Context) error {
 				return fmt.Errorf("cached regeneration reached Pier verification")
 			}
-			prepareBenchmarkTaskSet = func(context.Context, string, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+			prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 				return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
 			}
 			originalTreatment := preflightTreatmentRuntime
@@ -430,7 +430,7 @@ func TestRunStudyRejectsCorruptCachedEvidenceWithoutTaskSetup(t *testing.T) {
 	}
 
 	validateBenchmarkAuthentication = validateAuthentication
-	prepareBenchmarkTaskSet = func(context.Context, string, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		return nil, nil, fmt.Errorf("corrupt cached evidence reached task preparation")
 	}
 	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{}); err == nil || !strings.Contains(err.Error(), "inspect immutable study cell") {
@@ -509,7 +509,7 @@ func TestRunStudyRejectsMissingAndConflictingCachedArmManifests(t *testing.T) {
 			validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 				return nil, fmt.Errorf("cached regeneration reached authentication")
 			}
-			prepareBenchmarkTaskSet = func(context.Context, string, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+			prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 				return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
 			}
 			if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{}); err == nil || !strings.Contains(err.Error(), test.want) {
@@ -552,7 +552,7 @@ func TestRunStudyIgnoresUnrelatedMalformedReportsDuringCheapNarrowing(t *testing
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return nil, fmt.Errorf("cached regeneration reached authentication")
 	}
-	prepareBenchmarkTaskSet = func(context.Context, string, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
 	}
 	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
@@ -690,7 +690,7 @@ func TestRunStudyRegeneratesCompleteTreatmentStudyWithoutAuthentication(t *testi
 	verifyBenchmarkPier = func(context.Context) error {
 		return fmt.Errorf("cached regeneration reached Pier verification")
 	}
-	prepareBenchmarkTaskSet = func(context.Context, string, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
 	}
 	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
@@ -1256,11 +1256,11 @@ func TestRecoveryOnlyRegeneratesCompletedHistoricalTreatmentReportWithoutRestagi
 func TestRecoveryOnlyRejectsPinTemplateProvenanceThatConflictsWithStudyContract(t *testing.T) {
 	fixture := setupCompletedHistoricalTreatmentStudyForRecovery(t)
 	var pin studyTreatmentPin
-	if err := readStudyJSON(filepath.Join(studyTreatmentPinRoot(fixture.root, fixture.bundle.ManifestHash), "pin.json"), &pin); err != nil {
+	if err := readStudyJSON(filepath.Join(studyTreatmentPinRoot(fixture.root, BenchmarkSourceDeepSWE, fixture.bundle.ManifestHash), "pin.json"), &pin); err != nil {
 		t.Fatal(err)
 	}
 	pin.TemplatesCommit = strings.Repeat("d", 40)
-	if err := writeJSON(filepath.Join(studyTreatmentPinRoot(fixture.root, fixture.bundle.ManifestHash), "pin.json"), pin); err != nil {
+	if err := writeJSON(filepath.Join(studyTreatmentPinRoot(fixture.root, BenchmarkSourceDeepSWE, fixture.bundle.ManifestHash), "pin.json"), pin); err != nil {
 		t.Fatal(err)
 	}
 	removeStudyReport(t, fixture.root, fixture.first.StudyID)
@@ -1290,12 +1290,12 @@ func TestRecoveryOnlyOmitsUnauthenticatedLegacyTemplateProvenance(t *testing.T) 
 		t.Fatal(err)
 	}
 	var pin studyTreatmentPin
-	if err := readStudyJSON(filepath.Join(studyTreatmentPinRoot(fixture.root, hash), "pin.json"), &pin); err != nil {
+	if err := readStudyJSON(filepath.Join(studyTreatmentPinRoot(fixture.root, BenchmarkSourceDeepSWE, hash), "pin.json"), &pin); err != nil {
 		t.Fatal(err)
 	}
 	pin.TemplatesCommit = strings.Repeat("e", 40)
 	pin.TemplatesDirty = true
-	if err := writeJSON(filepath.Join(studyTreatmentPinRoot(fixture.root, hash), "pin.json"), pin); err != nil {
+	if err := writeJSON(filepath.Join(studyTreatmentPinRoot(fixture.root, BenchmarkSourceDeepSWE, hash), "pin.json"), pin); err != nil {
 		t.Fatal(err)
 	}
 	removeStudyReport(t, fixture.root, fixture.first.StudyID)
@@ -1321,7 +1321,7 @@ func TestRunStudyRejectsMultipleCompleteManifestOnlyMatches(t *testing.T) {
 	writeParsedBareStudy(t, root, "luna:low")
 	preparedCalls := stubStudyInfrastructure(t, root)
 	tag := "one"
-	prepareBenchmarkTaskSet = func(_ context.Context, gotRoot string, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	prepareBenchmarkTaskSet = func(_ context.Context, gotRoot string, _ benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		*preparedCalls++
 		if gotRoot != root {
 			return nil, nil, fmt.Errorf("unexpected task preparation root %q", gotRoot)
@@ -1645,7 +1645,7 @@ func setupCompletedHistoricalTreatmentStudyForRecovery(t *testing.T) completedHi
 	if err := readStudyJSON(first.JSONPath, &originalReport); err != nil {
 		t.Fatal(err)
 	}
-	pinRoot := studyTreatmentPinRoot(root, bundle.ManifestHash)
+	pinRoot := studyTreatmentPinRoot(root, BenchmarkSourceDeepSWE, bundle.ManifestHash)
 	pin := studyTreatmentPin{
 		SchemaVersion: studyTreatmentPinSchema, PinID: bundle.ManifestHash, Architecture: bundle.LinuxArchitecture,
 		ManifestHash: bundle.ManifestHash, Manifest: bundle.Manifest, LinuxBinarySHA256: bundle.LinuxBinarySHA256,
@@ -1696,7 +1696,7 @@ func blockCachedStudySidecars(t *testing.T) {
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return nil, fmt.Errorf("cached regeneration reached authentication")
 	}
-	prepareBenchmarkTaskSet = func(context.Context, string, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
 	}
 	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error {
@@ -1826,7 +1826,7 @@ func stubStudyInfrastructure(t *testing.T, root string) *int {
 	verifyBenchmarkPier = func(context.Context) error { return nil }
 	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	prepareBenchmarkTaskSet = func(_ context.Context, gotRoot string, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	prepareBenchmarkTaskSet = func(_ context.Context, gotRoot string, _ benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		preparedCalls++
 		if gotRoot != root {
 			return nil, nil, fmt.Errorf("unexpected task preparation root %q", gotRoot)

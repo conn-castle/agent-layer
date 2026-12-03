@@ -42,11 +42,7 @@ type benchmarkTaskTimeouts struct {
 	EnvironmentAttempts int
 }
 
-func loadBenchmarkTaskTimeouts(checkout, task string, agentMultiplier float64) (benchmarkTaskTimeouts, error) {
-	return loadBenchmarkTaskTimeoutsForSource(BenchmarkSourceDeepSWE, checkout, task, agentMultiplier)
-}
-
-func loadBenchmarkTaskTimeoutsForSource(source, checkout, task string, agentMultiplier float64) (benchmarkTaskTimeouts, error) {
+func loadBenchmarkTaskTimeouts(source, checkout, task string, agentMultiplier float64) (benchmarkTaskTimeouts, error) {
 	var document struct {
 		Agent struct {
 			TimeoutSeconds float64 `toml:"timeout_sec"`
@@ -111,7 +107,7 @@ func missingStudyCellsTimeoutSum(repoRoot string, preparation matrixPreparation)
 			if missing == 0 {
 				continue
 			}
-			timeouts, err := loadBenchmarkTaskTimeoutsForSource(source, checkout, task.ID, arm.AgentTimeoutMultiplier)
+			timeouts, err := loadBenchmarkTaskTimeouts(source, checkout, task.ID, arm.AgentTimeoutMultiplier)
 			if err != nil {
 				// Complete-study regeneration and cheap cached-state narrowing do
 				// not require a local task checkout. The ceiling is operator

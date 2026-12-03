@@ -138,59 +138,28 @@ func betaFraction(a, b, x float64) float64 {
 	return result
 }
 
-func prepareBenchmarkTasksForSource(ctx context.Context, repoRoot, source, dataset string, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-	if !isSWERebenchSource(source) {
-		return prepareBenchmarkTaskSet(ctx, repoRoot, tasks)
-	}
-	datasetRoot, err := ensurePinnedTaskRoot(ctx, repoRoot, source, dataset)
+func prepareBenchmarkTasks(ctx context.Context, repoRoot string, target benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	checkout, err := ensurePinnedTaskRoot(ctx, repoRoot, target.source, target.dataset)
 	if err != nil {
 		return nil, nil, err
 	}
 	checksums := make(map[string]string, len(tasks))
 	var validationErrors []error
 	for _, task := range tasks {
-		checksum, checksumErr := validateBenchmarkTaskTreeForSource(source, datasetRoot, task.ID)
+		checksum, checksumErr := validateBenchmarkTaskTree(target.source, checkout, task.ID)
 		if checksumErr != nil {
 			validationErrors = append(validationErrors, fmt.Errorf("%s: checksum task tree: %w", task.ID, checksumErr))
 			continue
 		}
 		checksums[task.ID] = checksum
 	}
-	if err := validatePlanTaskStartupsForSource(source, datasetRoot, tasks); err != nil {
+	if err := preflightTaskStartups(target.source, checkout, tasks); err != nil {
 		validationErrors = append(validationErrors, err)
 	}
 	if len(validationErrors) > 0 {
 		return nil, nil, fmt.Errorf("selected benchmark tasks failed static validation:\n%w", errors.Join(validationErrors...))
 	}
-	environments, err := certifyPlanTaskEnvironmentsWithCleanupForSource(ctx, repoRoot, source, dataset, datasetRoot, tasks, checksums)
-	if err != nil {
-		return nil, nil, err
-	}
-	return checksums, environments, nil
-}
-
-func prepareBenchmarkTasks(ctx context.Context, repoRoot string, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-	checkout, err := ensurePinnedBenchmarkCheckout(ctx, repoRoot)
-	if err != nil {
-		return nil, nil, err
-	}
-	checksums := make(map[string]string, len(tasks))
-	var validationErrors []error
-	for _, task := range tasks {
-		checksum, checksumErr := validateBenchmarkTaskTree(checkout, task.ID)
-		if checksumErr != nil {
-			validationErrors = append(validationErrors, fmt.Errorf("%s: checksum task tree: %w", task.ID, checksumErr))
-			continue
-		}
-		checksums[task.ID] = checksum
-	}
-	if err := preflightTaskStartups(checkout, tasks); err != nil {
-		validationErrors = append(validationErrors, err)
-	}
-	if len(validationErrors) > 0 {
-		return nil, nil, fmt.Errorf("selected benchmark tasks failed static validation:\n%w", errors.Join(validationErrors...))
-	}
-	environments, err := certifyBenchmarkTaskEnvironments(ctx, repoRoot, checkout, tasks, checksums)
+	environments, err := certifyBenchmarkTaskEnvironments(ctx, repoRoot, target, checkout, tasks, checksums)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -198,12 +167,8 @@ func prepareBenchmarkTasks(ctx context.Context, repoRoot string, tasks []benchma
 }
 
 // validateBenchmarkTaskTree validates the files required by the pinned
-// DeepSWE runner and returns the immutable task-tree checksum.
-func validateBenchmarkTaskTree(checkout, task string) (string, error) {
-	return validateBenchmarkTaskTreeForSource(BenchmarkSourceDeepSWE, checkout, task)
-}
-
-func validateBenchmarkTaskTreeForSource(source, checkout, task string) (string, error) {
+// benchmark runner and returns the immutable task-tree checksum.
+func validateBenchmarkTaskTree(source, checkout, task string) (string, error) {
 	root := filepath.Join(checkout, "tasks", task)
 	requiredFiles := []string{taskTOMLFile, taskInstructionFile, taskPreArtifactsFile, filepath.Join("tests", "test.sh")}
 	if isSWERebenchSource(source) {
