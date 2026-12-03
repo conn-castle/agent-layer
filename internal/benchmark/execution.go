@@ -114,6 +114,7 @@ type ExecutionRequest struct {
 	requireSubmissionDigest    bool
 	recoveryOnly               bool
 	verifierReplay             bool
+	expectedPierTaskChecksum   string
 	OnProgress                 func(ExecutionProgress)
 }
 
@@ -383,9 +384,12 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			return AttemptResult{}, fmt.Errorf("stage Antigravity OAuth profile: %w", err)
 		}
 	}
-	startupArguments, err := prepareTaskStartupForSource(request.BenchmarkSource, checkout, request.Task, stage)
+	tasksRoot, pierChecksum, startupArguments, err := prepareTaskExecutionForSource(request.BenchmarkSource, checkout, request.Task, stage)
 	if err != nil {
 		return AttemptResult{}, err
+	}
+	if pierChecksum != "" {
+		request.expectedPierTaskChecksum = pierChecksum
 	}
 	timeouts, err := loadBenchmarkTaskTimeoutsForSource(request.BenchmarkSource, checkout, request.Task, request.AgentTimeoutMultiplier)
 	if err != nil {
@@ -394,7 +398,7 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 
 	arguments := []string{
 		"--from", "datacurve-pier==" + PierVersion, "pier", commandRun,
-		"--path", filepath.Join(checkout, "tasks"),
+		"--path", tasksRoot,
 		"--model", request.Model.RuntimeIdentifier,
 		"--n-attempts", "1", "--n-concurrent", "1", "--max-retries", "0",
 		"--jobs-dir", filepath.Join(stage, "jobs"),
@@ -1062,9 +1066,13 @@ func treatmentPierArguments(request ExecutionRequest) ([]string, error) {
 		roles = strings.Join(request.Bundle.Manifest.RequiredRoles, ",")
 		credentials = strings.Join(request.Bundle.CredentialNames, ",")
 	}
+	importPath := "pier_agent_layer:" + className
+	if isSWERebenchSource(request.BenchmarkSource) {
+		importPath = "pier_agent_layer_swerebench:" + sweRebenchPierAgentClass(className)
+	}
 	arguments := []string{
 		"--agent-timeout-multiplier", strconv.FormatFloat(timeout, 'f', -1, 64),
-		"--agent-import-path", "pier_agent_layer:" + className,
+		"--agent-import-path", importPath,
 		pierAgentKwarg, "treatment_bundle=" + bundleRoot,
 		pierAgentKwarg, "treatment_mode=" + treatmentMode,
 		pierAgentKwarg, "required_dispatch_roles=" + roles,
@@ -1074,12 +1082,7 @@ func treatmentPierArguments(request ExecutionRequest) ([]string, error) {
 		pierAgentKwarg, "credential_names=" + credentials,
 	}
 	if isSWERebenchSource(request.BenchmarkSource) {
-		arguments = append(
-			arguments,
-			pierAgentKwarg, "remote_workspace=auto",
-			pierAgentKwarg, "export_model_patch=true",
-			pierAgentKwarg, "materialize_submission=true",
-		)
+		arguments = append(arguments, pierAgentKwarg, "remote_workspace=auto")
 	} else {
 		arguments = append(arguments, "--agent-env", "PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin")
 	}
@@ -1138,7 +1141,27 @@ func stagePierAgentLayerAdapter(request ExecutionRequest, stage string) (string,
 	if err := os.WriteFile(path, adapter, 0o600); err != nil {
 		return "", fmt.Errorf("stage bare Pier adapter: %w", err)
 	}
+	if isSWERebenchSource(request.BenchmarkSource) {
+		sweAdapter, readErr := treatmentAssets.ReadFile("assets/pier_agent_layer_swerebench.py")
+		if readErr != nil {
+			return "", fmt.Errorf("read embedded SWE-rebench Pier adapter: %w", readErr)
+		}
+		if err := os.WriteFile(filepath.Join(stage, "pier_agent_layer_swerebench.py"), sweAdapter, 0o600); err != nil {
+			return "", fmt.Errorf("stage bare SWE-rebench Pier adapter: %w", err)
+		}
+	}
 	return stage, nil
+}
+
+func (request ExecutionRequest) pierTaskChecksum() string {
+	if request.expectedPierTaskChecksum != "" {
+		return request.expectedPierTaskChecksum
+	}
+	return request.TaskChecksum
+}
+
+func sweRebenchPierAgentClass(baseClass string) string {
+	return strings.Replace(baseClass, "AgentLayer", "AgentLayerSWERebench", 1)
 }
 
 func benchmarkAntigravityOAuthCredential(ctx context.Context, repoRoot string) ([]byte, error) {

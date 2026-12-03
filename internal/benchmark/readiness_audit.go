@@ -537,7 +537,7 @@ func prepareTaskReadinessForSource(repoRoot, source, checkout, task string) (str
 		return "", fmt.Errorf("create readiness audit staging directory: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
-	if _, err := prepareTaskStartupForSource(source, checkout, task, stage); err != nil {
+	if _, _, _, err := prepareTaskExecutionForSource(source, checkout, task, stage); err != nil {
 		return "", fmt.Errorf("prepare task startup: %w", err)
 	}
 	return checksum, nil

@@ -35,6 +35,7 @@ type providerCheckpoint struct {
 func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest, checkpoint pierExecutionCheckpoint) (AttemptResult, error) {
 	request.executionCheckpointed = true
 	request.requireSubmissionDigest = checkpoint.RequireSubmissionDigest
+	request.expectedPierTaskChecksum = checkpoint.PierTaskChecksum
 	if _, err := os.Stat(checkpoint.StagePath); err != nil {
 		return AttemptResult{}, fmt.Errorf("retained Pier staging directory %s is unavailable; refusing a paid retry: %w", checkpoint.StagePath, err)
 	}
@@ -142,9 +143,15 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 		}
 	}()
 
-	startupArguments, err := prepareTaskStartupForSource(request.BenchmarkSource, checkout, request.Task, replayStage)
+	tasksRoot, pierChecksum, startupArguments, err := prepareTaskExecutionForSource(request.BenchmarkSource, checkout, request.Task, replayStage)
 	if err != nil {
 		return AttemptResult{}, retainedReplayError(replayStage, err)
+	}
+	if pierChecksum != "" {
+		if request.expectedPierTaskChecksum != "" && request.expectedPierTaskChecksum != pierChecksum {
+			return AttemptResult{}, retainedReplayError(replayStage, fmt.Errorf("staged SWE-rebench verifier wrapper checksum %q differs from retained checkpoint %q", pierChecksum, request.expectedPierTaskChecksum))
+		}
+		request.expectedPierTaskChecksum = pierChecksum
 	}
 	timeouts, err := loadBenchmarkTaskTimeoutsForSource(request.BenchmarkSource, checkout, request.Task, request.AgentTimeoutMultiplier)
 	if err != nil {
@@ -153,7 +160,7 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 	if request.OnProgress != nil {
 		request.OnProgress(ExecutionProgress{Phase: executionPhaseVerifier, StartedAt: time.Now().UTC(), EffectiveTimeout: timeouts.Verifier, MaximumAttempts: timeouts.VerifierAttempts})
 	}
-	adapterPath, err := stageEmbeddedPierAdapter(replayStage)
+	adapterPath, err := stageEmbeddedPierAdapterForSource(request.BenchmarkSource, replayStage)
 	if err != nil {
 		return AttemptResult{}, retainedReplayError(replayStage, err)
 	}
@@ -161,23 +168,20 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 	if err != nil {
 		return AttemptResult{}, retainedReplayError(replayStage, err)
 	}
+	replayAgentPath := "pier_agent_layer:AgentLayerPatchReplay"
+	if isSWERebenchSource(request.BenchmarkSource) {
+		replayAgentPath = "pier_agent_layer_swerebench:AgentLayerSWERebenchPatchReplay"
+	}
 	arguments := make([]string, 0, 25+len(startupArguments))
 	arguments = append(arguments,
 		"--from", "datacurve-pier=="+PierVersion, "pier", commandRun,
-		"--path", filepath.Join(checkout, "tasks"), "--model", request.Model.RuntimeIdentifier,
+		"--path", tasksRoot, "--model", request.Model.RuntimeIdentifier,
 		"--n-attempts", "1", "--n-concurrent", "1", "--max-retries", "0",
 		"--jobs-dir", filepath.Join(replayStage, "jobs"), "--job-name", request.EventID, "--yes",
 		"--include-task-name", request.Task,
-		"--agent-import-path", "pier_agent_layer:AgentLayerPatchReplay",
+		"--agent-import-path", replayAgentPath,
 		pierAgentKwarg, "replay_patch="+patch,
 	)
-	if isSWERebenchSource(request.BenchmarkSource) {
-		arguments = append(
-			arguments,
-			pierAgentKwarg, "remote_workspace=auto",
-			pierAgentKwarg, "export_model_patch=true",
-		)
-	}
 	arguments = append(arguments, startupArguments...)
 	command := exec.CommandContext(ctx, commandUVX, arguments...) // #nosec G204 -- identities and the retained patch are validated above.
 	finishCancellation := configureBenchmarkCommandCancellation(command)
@@ -544,7 +548,7 @@ func findPierResultPath(stage string, request ExecutionRequest) (string, error) 
 		if err := json.Unmarshal(data, &identity); err != nil {
 			return err
 		}
-		if identity.TaskChecksum == request.TaskChecksum {
+		if identity.TaskChecksum == request.pierTaskChecksum() {
 			paths = append(paths, filepath.Join(jobsPath, filepath.FromSlash(path)))
 		}
 		return nil
@@ -563,7 +567,7 @@ func fileExists(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func stageEmbeddedPierAdapter(stage string) (string, error) {
+func stageEmbeddedPierAdapterForSource(source, stage string) (string, error) {
 	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
 	if err != nil {
 		return "", fmt.Errorf("read embedded Pier adapter: %w", err)
@@ -571,6 +575,15 @@ func stageEmbeddedPierAdapter(stage string) (string, error) {
 	path := filepath.Join(stage, "pier_agent_layer.py")
 	if err := os.WriteFile(path, adapter, 0o600); err != nil {
 		return "", fmt.Errorf("stage verifier replay adapter: %w", err)
+	}
+	if isSWERebenchSource(source) {
+		sweAdapter, readErr := treatmentAssets.ReadFile("assets/pier_agent_layer_swerebench.py")
+		if readErr != nil {
+			return "", fmt.Errorf("read embedded SWE-rebench Pier adapter: %w", readErr)
+		}
+		if err := os.WriteFile(filepath.Join(stage, "pier_agent_layer_swerebench.py"), sweAdapter, 0o600); err != nil {
+			return "", fmt.Errorf("stage SWE-rebench verifier replay adapter: %w", err)
+		}
 	}
 	return stage, nil
 }

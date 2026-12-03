@@ -1394,15 +1394,16 @@ func completedRuntimePreflight(request ExecutionRequest, hostArchitecture string
 
 func stageStudyExperimentBundles(repoRoot string, prepared *preparedStudy) ([]*TreatmentBundle, error) {
 	bundles := make([]*TreatmentBundle, len(prepared.experiments))
+	source := prepared.selection.benchmarkSource()
 	for index, experiment := range prepared.experiments {
 		if !experimentUsesAgentLayer(experiment.studyExperiment) {
 			continue
 		}
-		bundle, err := BuildStudyTreatmentBundle(repoRoot, experiment)
+		bundle, err := buildStudyTreatmentBundleForSource(source, repoRoot, experiment)
 		if err != nil {
 			return nil, fmt.Errorf("stage experiment %q: %w", experiment.Name, err)
 		}
-		bundle, err = pinStudyTreatmentBundleForSource(repoRoot, prepared.selection.benchmarkSource(), bundle)
+		bundle, err = pinStudyTreatmentBundleForSource(repoRoot, source, bundle)
 		if err != nil {
 			return nil, fmt.Errorf("pin experiment %q effective bundle: %w", experiment.Name, err)
 		}
@@ -1883,9 +1884,10 @@ func studyManifestBundleMatches(manifest immutableStudyManifest, prepared *prepa
 	if len(manifest.Arms) != len(bundles) || len(prepared.experiments) != len(bundles) {
 		return false
 	}
+	source := prepared.selection.benchmarkSource()
 	for index, arm := range manifest.Arms {
 		bundle := bundles[index] // #nosec G602 -- all three parallel slices have equal lengths by the guard above.
-		adapterSHA256, err := executionAdapterSHA256(bundle)
+		adapterSHA256, err := executionAdapterSHA256ForSource(source, bundle)
 		if err != nil || arm.Adapter != adapterSHA256 || arm.ProviderClientVersion != prepared.experiments[index].model.ProviderClientVersion {
 			return false
 		}
@@ -1992,8 +1994,9 @@ func sameAuthenticationPreflight(left, right AuthenticationPreflight) bool {
 
 func bindStudyPreparation(repoRoot string, prepared *preparedStudy, tasks []benchmarkPlanTask, checksums, environments map[string]string, bundles []*TreatmentBundle, authentication map[string]AuthenticationPreflight, concurrency int) (matrixPreparation, error) {
 	preparation := matrixPreparation{selection: prepared.selection, selectionID: prepared.selectionID, tasks: tasks, checksums: checksums, environments: environments, authentication: authentication, taskConcurrency: concurrency}
+	source := prepared.selection.benchmarkSource()
 	for index, experiment := range prepared.experiments {
-		adapterSHA256, err := executionAdapterSHA256(bundles[index])
+		adapterSHA256, err := executionAdapterSHA256ForSource(source, bundles[index])
 		if err != nil {
 			return matrixPreparation{}, err
 		}
@@ -2032,13 +2035,17 @@ func bindStudyPreparation(repoRoot string, prepared *preparedStudy, tasks []benc
 }
 
 func executionAdapterSHA256(bundle *TreatmentBundle) (string, error) {
+	return executionAdapterSHA256ForSource(BenchmarkSourceDeepSWE, bundle)
+}
+
+func executionAdapterSHA256ForSource(source string, bundle *TreatmentBundle) (string, error) {
 	if bundle != nil {
 		if bundle.AdapterSHA256 == "" {
 			return "", fmt.Errorf("benchmark treatment bundle is missing its Pier adapter hash")
 		}
 		return bundle.AdapterSHA256, nil
 	}
-	return embeddedPierAdapterSHA256()
+	return embeddedPierAdapterSHA256ForSource(source)
 }
 
 func studyArmIdentity(selectionID, experimentIdentity string, checksums, environments map[string]string, bundle *TreatmentBundle, adapterSHA256, clientVersion string) (string, error) {

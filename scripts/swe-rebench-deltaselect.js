@@ -22,8 +22,75 @@ const BENCHMARK_SOURCE = "swe-rebench-v2";
 const DATASET = "ibragim-badertdinov/swe-rebench-07-2026@2026-07-r4";
 const SOURCE_URL =
   "https://huggingface.co/datasets/nebius/SWE-rebench-leaderboard-trajectories/tree/main/data/multilingual_2026_07";
-const PARQUET_API_URL =
-  "https://huggingface.co/api/datasets/nebius/SWE-rebench-leaderboard-trajectories/parquet/multilingual_2026_07/train";
+const HF_DATASET_REVISION = "ed7fa382d5a6bbdd1524a0fde184f76fc88982e8";
+const PINNED_PARQUET_SHARDS = Object.freeze([
+  {
+    filename: "train-00000-of-00009.parquet",
+    size: 16198531,
+    sha256: "9f6f2b18a795380c67ce35f13a4a3a4885f96dd4f4f7241b39c690deeb2438fe",
+  },
+  {
+    filename: "train-00001-of-00009.parquet",
+    size: 43751094,
+    sha256: "1f14cadb6fd6dc0b1cd11624d666b520998494f56ab763a0ab7287a69839c9ca",
+  },
+  {
+    filename: "train-00002-of-00009.parquet",
+    size: 13203908,
+    sha256: "87da2f64f7257560af6cffa00e437f36560d8b22e4d551d713617cd3f7fa1cf6",
+  },
+  {
+    filename: "train-00003-of-00009.parquet",
+    size: 16267684,
+    sha256: "97bea838e0ea9f553abc852ce7d00dfc17de93ddab21e75e51a7f0200f1466e2",
+  },
+  {
+    filename: "train-00004-of-00009.parquet",
+    size: 22072796,
+    sha256: "fc1dfef9e95b453c0a0fe96b745c66200623ca0a4365053f0bc42e698ce20284",
+  },
+  {
+    filename: "train-00005-of-00009.parquet",
+    size: 26796183,
+    sha256: "cd6d4e2b9a69a93f1744e050da4a307b3f4861112b9e70f8514b8b57f6cc7f92",
+  },
+  {
+    filename: "train-00006-of-00009.parquet",
+    size: 19510486,
+    sha256: "8e6f5f0c16def9a04a156b79aa78bf9f827d525be362b13c066e0458a9f2d9ad",
+  },
+  {
+    filename: "train-00007-of-00009.parquet",
+    size: 23200109,
+    sha256: "c417597e69b38e054963581b5d1e707b55007ab732fec979cda26ff5b8382697",
+  },
+  {
+    filename: "train-00008-of-00009.parquet",
+    size: 13088225,
+    sha256: "555969d3cc01037da83408a47846443f3dcc60fbb9d3d455f739aec3aec99bb3",
+  },
+]);
+const EXPECTED_TASK_COUNT = 111;
+const EXPECTED_TASK_SET_SHA256 =
+  "34fbeaa82b022acac9b89f2780bd569e4e910532855e0274b772adc00d8f3336";
+const EXPECTED_CONFIG_IDS = Object.freeze([
+  "claude-code",
+  "codex",
+  "cursor",
+  "deepseek-v4-pro",
+  "fable-5",
+  "glm-5.2",
+  "gpt-5.6-luna",
+  "gpt-5.6-sol",
+  "grok-4.5",
+  "mimo-v2.5-pro",
+  "minimax-m3",
+  "opus-5",
+  "qwen3.5-35b-a3b",
+  "qwen3.6-27b",
+  "qwen3.6-35b-a3b",
+  "sonnet-5",
+]);
 const COMPLETE_CELL_RUNS = 5;
 const SNAPSHOT_SCHEMA = "swe-rebench-deltaselect-snapshot";
 const SNAPSHOT_SCHEMA_VERSION = 1;
@@ -31,6 +98,14 @@ const SELECTION_SCHEMA = "swe-rebench-benchmark-selection";
 const SELECTION_SCHEMA_VERSION = 1;
 const COST_SOURCE_PUBLISHED = "published";
 const COST_SOURCE_ESTIMATED = "estimated_from_tokens";
+const SUPPORTED_SELECTOR_PROVIDERS = new Set([
+  "codex",
+  "claude",
+  "grok",
+  "antigravity",
+]);
+const CLAUDE_UNAVAILABLE_REASON =
+  "al-benchmark fails closed on Claude OAuth authentication preflight (no non-billing token verification command)";
 const DEFAULT_PRICING_PATH = path.resolve(
   __dirname,
   "../internal/benchmark/assets/pricing.yaml",
@@ -151,12 +226,6 @@ for shard in paths:
         out.write(json.dumps(record, separators=(",", ":")) + "\\n")
 `;
 
-/**
- * Require a non-empty string field.
- * @param {unknown} value candidate value
- * @param {string} context field context for errors
- * @returns {string} validated string
- */
 function requireString(value, context) {
   if (typeof value !== "string" || value.trim() === "") {
     throw new Error(`${context} must be a non-empty string.`);
@@ -284,33 +353,44 @@ function parsePricingYaml(yamlText) {
 }
 
 /**
- * Look up a canonical model in pricing.yaml.
+ * Look up an exact canonical model entry in pricing.yaml without crossing
+ * provider harnesses or mutating the model slug into a reasoning-suffixed key.
  * @param {{unitTokens:number,providers:Record<string,Record<string,object>>}} pricing parsed pricing
  * @param {string} canonicalModel canonical model identifier
- * @param {string} reasoning normalized reasoning effort
+ * @param {string} [scaffold=""] published scaffold identifier
  * @returns {{provider:string,modelKey:string,entry:object}|null} matched pricing entry
  */
-function lookupPricingModel(pricing, canonicalModel, reasoning) {
-  const providerOrder = ["codex", "grok", "antigravity"];
-  for (const provider of providerOrder) {
+function lookupPricingModel(pricing, canonicalModel, scaffold = "") {
+  let candidateProviders;
+  if (scaffold === "codex") {
+    candidateProviders = ["codex"];
+  } else if (scaffold === "grok") {
+    candidateProviders = ["grok"];
+  } else if (scaffold === "antigravity") {
+    candidateProviders = ["antigravity"];
+  } else if (
+    scaffold === "claude-code" ||
+    canonicalModel.startsWith("claude-")
+  ) {
+    return null;
+  } else if (canonicalModel.startsWith("gpt-")) {
+    candidateProviders = ["codex"];
+  } else if (canonicalModel.startsWith("grok-")) {
+    candidateProviders = ["grok"];
+  } else if (canonicalModel.startsWith("gemini-")) {
+    candidateProviders = ["antigravity"];
+  } else {
+    return null;
+  }
+
+  for (const provider of candidateProviders) {
     const models = pricing.providers[provider];
-    if (!models) continue;
-    if (Object.hasOwn(models, canonicalModel)) {
+    if (models && Object.hasOwn(models, canonicalModel)) {
       return {
         provider,
         modelKey: canonicalModel,
         entry: models[canonicalModel],
       };
-    }
-    if (reasoning && reasoning !== "n/a") {
-      const suffixed = `${canonicalModel}-${reasoning}`;
-      if (Object.hasOwn(models, suffixed)) {
-        return {
-          provider,
-          modelKey: suffixed,
-          entry: models[suffixed],
-        };
-      }
     }
   }
   return null;
@@ -362,7 +442,7 @@ function estimateTrialCostFromTokens(tokens, pricingEntry, unitTokens) {
     Number.isFinite(total) &&
     total === input + cachedInput + cacheCreation + output
   ) {
-    // Separate-counter convention (e.g. Claude): input already excludes cached/creation tokens.
+    // Separate-counter convention (e.g. Claude): input excludes cached/creation tokens.
     uncachedInput = input;
   } else if (
     Number.isFinite(total) &&
@@ -390,12 +470,13 @@ function estimateTrialCostFromTokens(tokens, pricingEntry, unitTokens) {
 }
 
 /**
- * Resolve the al-benchmark selector model/reasoning pair for a configuration.
+ * Resolve the al-benchmark selector model/reasoning pair for a configuration,
+ * independent of whether costs came from published usage.cost_usd or tokens.
  * @param {string} canonicalModel canonical model name
  * @param {string} scaffold published scaffold name
  * @param {string} reasoning normalized published reasoning effort
  * @param {{provider:string,modelKey:string}|null} pricingMatch matched pricing.yaml entry
- * @returns {{selectorModel:string|null,selectorReasoning:string|null}}
+ * @returns {{selectorModel:string|null,selectorReasoning:string|null,runnable:boolean,unavailableReason:string|null}}
  */
 function resolveSelectorIdentity(
   canonicalModel,
@@ -404,26 +485,46 @@ function resolveSelectorIdentity(
   pricingMatch,
 ) {
   const selectorReasoning = reasoning === "n/a" ? "none" : reasoning;
+  let selectorModel = null;
   if (pricingMatch) {
+    selectorModel = `${pricingMatch.provider}/${pricingMatch.modelKey}`;
+  } else if (
+    scaffold === "claude-code" ||
+    canonicalModel.startsWith("claude-")
+  ) {
+    selectorModel = `claude/${canonicalModel}`;
+  } else if (scaffold === "codex") {
+    selectorModel = `codex/${canonicalModel}`;
+  } else if (scaffold === "grok") {
+    selectorModel = `grok/${canonicalModel}`;
+  } else if (scaffold === "antigravity") {
+    selectorModel = `antigravity/${canonicalModel}`;
+  }
+
+  if (!selectorModel) {
     return {
-      selectorModel: `${pricingMatch.provider}/${pricingMatch.modelKey}`,
-      selectorReasoning,
+      selectorModel: null,
+      selectorReasoning: null,
+      runnable: false,
+      unavailableReason: "no supported al-benchmark provider/model mapping",
     };
   }
-  if (scaffold === "claude-code" || canonicalModel.startsWith("claude-")) {
+  if (selectorModel.startsWith("claude/")) {
     return {
-      selectorModel: `claude/${canonicalModel}`,
+      selectorModel,
       selectorReasoning,
+      runnable: false,
+      unavailableReason: CLAUDE_UNAVAILABLE_REASON,
     };
   }
-  return { selectorModel: null, selectorReasoning: null };
+  return {
+    selectorModel,
+    selectorReasoning,
+    runnable: true,
+    unavailableReason: null,
+  };
 }
 
-/**
- * Validate a SWE-rebench task identifier (matching Go validTaskNameForSource).
- * @param {string} task candidate task ID
- * @returns {boolean} true when valid
- */
 function isValidSWERebenchTaskId(task) {
   return (
     typeof task === "string" &&
@@ -438,9 +539,11 @@ function isValidSWERebenchTaskId(task) {
  * @param {Record<string, unknown>[]} rows extracted HF trajectory rows
  * @param {{unitTokens:number,providers:Record<string,Record<string,object>>}} pricing parsed pricing.yaml
  * @param {{sourceSha256:string,pricingSha256:string,retrievedAt:string,sourceUrl?:string}} provenance source provenance
+ * @param {{validatePinnedPopulation?:boolean}} [options] validation options (defaults to strict pinned 111x16x5 population)
  * @returns {Record<string, unknown>} generated snapshot
  */
-function buildSWERebenchSnapshot(rows, pricing, provenance) {
+function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
+  const validatePinnedPopulation = options.validatePinnedPopulation !== false;
   if (!Array.isArray(rows) || rows.length === 0) {
     throw new Error("SWE-rebench snapshot requires a non-empty rows array.");
   }
@@ -481,8 +584,14 @@ function buildSWERebenchSnapshot(rows, pricing, provenance) {
         ? row.reasoning_effort.trim()
         : "n/a";
     const runIndex = Number(row.run_index);
-    if (!Number.isInteger(runIndex) || runIndex < 0) {
-      throw new Error(`${trialId}.run_index must be a non-negative integer.`);
+    if (
+      !Number.isInteger(runIndex) ||
+      runIndex < 0 ||
+      runIndex >= COMPLETE_CELL_RUNS
+    ) {
+      throw new Error(
+        `${trialId}.run_index must be an integer from 0 through ${COMPLETE_CELL_RUNS - 1}.`,
+      );
     }
     let score;
     if (typeof row.resolved === "boolean") {
@@ -515,7 +624,7 @@ function buildSWERebenchSnapshot(rows, pricing, provenance) {
       }
     }
 
-    const pricingMatch = lookupPricingModel(pricing, canonicalModel, reasoning);
+    const pricingMatch = lookupPricingModel(pricing, canonicalModel, scaffold);
     let cost = null;
     let trialCostSource = null;
     if (
@@ -578,6 +687,50 @@ function buildSWERebenchSnapshot(rows, pricing, provenance) {
       cost,
       costSource: trialCostSource,
     });
+  }
+
+  // Validate complete balanced grid: every (task, config) cell must have all 5 repeats 0..4.
+  const sortedTaskIds = [...tasksMap.keys()].sort();
+  const sortedConfigIds = [...configsMap.keys()].sort();
+  if (validatePinnedPopulation) {
+    if (
+      sortedConfigIds.length !== EXPECTED_CONFIG_IDS.length ||
+      sortedConfigIds.some((id, index) => id !== EXPECTED_CONFIG_IDS[index])
+    ) {
+      throw new Error(
+        `SWE-rebench V2 snapshot requires all ${EXPECTED_CONFIG_IDS.length} pinned configurations (${EXPECTED_CONFIG_IDS.join(", ")}), found ${sortedConfigIds.length}.`,
+      );
+    }
+    const taskSetSha256 = crypto
+      .createHash("sha256")
+      .update(`${sortedTaskIds.join("\n")}\n`)
+      .digest("hex");
+    if (
+      sortedTaskIds.length !== EXPECTED_TASK_COUNT ||
+      taskSetSha256 !== EXPECTED_TASK_SET_SHA256
+    ) {
+      throw new Error(
+        `SWE-rebench V2 snapshot requires all ${EXPECTED_TASK_COUNT} pinned tasks (digest ${EXPECTED_TASK_SET_SHA256}), found ${sortedTaskIds.length} tasks (digest ${taskSetSha256}).`,
+      );
+    }
+  }
+  for (const taskId of sortedTaskIds) {
+    for (const configId of sortedConfigIds) {
+      const trials = cellsMap.get(`${taskId}\u0000${configId}`);
+      if (!trials || trials.length !== COMPLETE_CELL_RUNS) {
+        throw new Error(
+          `Incomplete SWE-rebench corpus: cell (${taskId}, ${configId}) has ${trials ? trials.length : 0} runs, expected ${COMPLETE_CELL_RUNS} (run_index 0..${COMPLETE_CELL_RUNS - 1}).`,
+        );
+      }
+      const indexes = trials.map((trial) => trial.runIndex).sort((a, b) => a - b);
+      for (let expected = 0; expected < COMPLETE_CELL_RUNS; expected += 1) {
+        if (indexes[expected] !== expected) {
+          throw new Error(
+            `Incomplete repeat indexes for cell (${taskId}, ${configId}): got [${indexes.join(", ")}].`,
+          );
+        }
+      }
+    }
   }
 
   const taskCells = new Map();
@@ -645,9 +798,14 @@ function buildSWERebenchSnapshot(rows, pricing, provenance) {
             config.model,
             config.scaffold,
             config.reasoning,
-            costSource === COST_SOURCE_ESTIMATED ? config.pricingMatch : null,
+            config.pricingMatch,
           )
-        : { selectorModel: null, selectorReasoning: null };
+        : {
+            selectorModel: null,
+            selectorReasoning: null,
+            runnable: false,
+            unavailableReason: "no published or token-estimated pricing",
+          };
       return {
         id: config.id,
         model: config.model,
@@ -656,13 +814,15 @@ function buildSWERebenchSnapshot(rows, pricing, provenance) {
         company: config.company,
         selectorModel: selector.selectorModel,
         selectorReasoning: selector.selectorReasoning,
+        runnable: selector.runnable,
+        unavailableReason: selector.unavailableReason,
         costSource,
         pricingProvider:
-          costSource === COST_SOURCE_ESTIMATED
+          costSource === COST_SOURCE_ESTIMATED && config.pricingMatch
             ? config.pricingMatch.provider
             : null,
         pricingModel:
-          costSource === COST_SOURCE_ESTIMATED
+          costSource === COST_SOURCE_ESTIMATED && config.pricingMatch
             ? config.pricingMatch.modelKey
             : null,
         trialCount: config.trialCount,
@@ -697,6 +857,9 @@ function buildSWERebenchSnapshot(rows, pricing, provenance) {
   const pricedConfigurationCount = configurations.filter(
     (config) => config.costSource !== null,
   ).length;
+  const runnableConfigurationCount = configurations.filter(
+    (config) => config.runnable === true,
+  ).length;
   const modelCount = new Set(configurations.map((config) => config.model)).size;
 
   return {
@@ -706,6 +869,7 @@ function buildSWERebenchSnapshot(rows, pricing, provenance) {
     dataset: DATASET,
     source: {
       url: sourceUrl,
+      revision: HF_DATASET_REVISION,
       retrievedAt: provenance.retrievedAt,
       sha256: provenance.sourceSha256,
       pricingSha256: provenance.pricingSha256,
@@ -714,6 +878,7 @@ function buildSWERebenchSnapshot(rows, pricing, provenance) {
       modelCount,
       configurationCount: configurations.length,
       pricedConfigurationCount,
+      runnableConfigurationCount,
       taskCount: tasks.length,
     },
     configurations,
@@ -750,6 +915,7 @@ function buildSWERebenchSnapshot(rows, pricing, provenance) {
 
 /**
  * Validate a generated SWE-rebench selection document against al-benchmark invariants.
+ * Mirrors Go validateSWERebenchMatrixSelection & validateSWERebenchPublishedTaskVariance.
  * @param {Record<string, unknown>} selection selection document
  * @returns {void}
  */
@@ -771,7 +937,6 @@ function validateSWERebenchSelection(selection) {
   if (
     !selector ||
     typeof selector.model !== "string" ||
-    !selector.model.includes("/") ||
     typeof selector.reasoning !== "string" ||
     selector.reasoning.trim() === "" ||
     !Number.isFinite(selector.budgetUsd) ||
@@ -783,6 +948,20 @@ function validateSWERebenchSelection(selection) {
       selector.costSource !== COST_SOURCE_ESTIMATED)
   ) {
     throw new Error("Selection selector fields are invalid.");
+  }
+  const slash = selector.model.indexOf("/");
+  const selectorProvider = slash > 0 ? selector.model.slice(0, slash) : "";
+  const selectorRuntimeModel =
+    slash > 0 ? selector.model.slice(slash + 1) : "";
+  if (
+    !SUPPORTED_SELECTOR_PROVIDERS.has(selectorProvider) ||
+    !selectorRuntimeModel ||
+    selectorRuntimeModel.trim() !== selectorRuntimeModel ||
+    /[\r\n\t]/.test(selectorRuntimeModel)
+  ) {
+    throw new Error(
+      `Selection selector.model ${JSON.stringify(selector.model)} must be <provider>/<model> with a supported provider.`,
+    );
   }
   if (
     !Number.isFinite(selection.estimatedPublishedSpendUsd) ||
@@ -838,6 +1017,14 @@ function validateSWERebenchSelection(selection) {
     ) {
       throw new Error(`Invalid publishedVariance for task ${task.id}.`);
     }
+    const reasoningMatches =
+      pv.publishedReasoning === selector.reasoning ||
+      (pv.publishedReasoning === "n/a" && selector.reasoning === "none");
+    if (pv.publishedModel !== selectorRuntimeModel || !reasoningMatches) {
+      throw new Error(
+        `Task ${task.id} publishedVariance (${pv.publishedModel}/${pv.publishedReasoning}) does not correspond to selector ${selector.model}/${selector.reasoning}.`,
+      );
+    }
     if (configId === null) configId = pv.configurationId;
     else if (pv.configurationId !== configId) {
       throw new Error(
@@ -876,17 +1063,34 @@ function buildSWERebenchSelection(snapshot, options) {
   const config = snapshot.configurations.find(
     (candidate) => candidate.id === options.configId,
   );
-  const pricedIds = snapshot.configurations
-    .filter((candidate) => candidate.costSource !== null)
+  const runnableIds = snapshot.configurations
+    .filter(
+      (candidate) =>
+        candidate.costSource !== null &&
+        candidate.selectorModel &&
+        !candidate.selectorModel.startsWith("claude/") &&
+        candidate.runnable !== false,
+    )
     .map((candidate) => candidate.id);
   if (!config) {
     throw new Error(
-      `Unknown configuration ${JSON.stringify(options.configId)}. Available priced configurations: ${pricedIds.join(", ")}.`,
+      `Unknown configuration ${JSON.stringify(options.configId)}. Runnable configurations: ${runnableIds.join(", ")}.`,
     );
   }
-  if (!config.costSource || !config.selectorModel || !config.selectorReasoning) {
+  if (!config.costSource) {
     throw new Error(
-      `Configuration ${JSON.stringify(config.id)} has no published or token-estimated pricing (costSource=null) and cannot be budget-selected. Priced configurations: ${pricedIds.join(", ")}.`,
+      `Configuration ${JSON.stringify(config.id)} has no published or token-estimated pricing (costSource=null) and cannot be budget-selected. Runnable configurations: ${runnableIds.join(", ")}.`,
+    );
+  }
+  if (!config.selectorModel || !config.selectorReasoning) {
+    throw new Error(
+      `Configuration ${JSON.stringify(config.id)} has pricing (costSource=${config.costSource}) but no supported al-benchmark provider/model mapping. Runnable configurations: ${runnableIds.join(", ")}.`,
+    );
+  }
+  if (config.runnable === false || config.selectorModel.startsWith("claude/")) {
+    const reason = config.unavailableReason || CLAUDE_UNAVAILABLE_REASON;
+    throw new Error(
+      `Configuration ${JSON.stringify(config.id)} (${config.selectorModel}:${config.selectorReasoning}) is unavailable for al-benchmark execution: ${reason}. Runnable configurations: ${runnableIds.join(", ")}.`,
     );
   }
   const budgetUsd = Number(options.budgetUsd);
@@ -1012,33 +1216,59 @@ function buildSWERebenchSelection(snapshot, options) {
   };
 }
 
+function sha256File(filePath) {
+  return crypto
+    .createHash("sha256")
+    .update(fs.readFileSync(filePath))
+    .digest("hex");
+}
+
 /**
- * Compute deterministic SHA-256 over sorted parquet shards in a directory.
+ * Verify that parquetDir contains the exact pinned 9-shard release and return
+ * a filename-invariant canonical SHA-256 digest of the shard set.
  * @param {string} parquetDir directory containing *.parquet files
  * @returns {string} lowercase 64-hex SHA-256 digest
  */
-function hashParquetDirectory(parquetDir) {
+function verifyAndHashParquetDirectory(parquetDir) {
   const entries = fs
     .readdirSync(parquetDir)
     .filter((name) => name.endsWith(".parquet"))
     .sort();
-  if (entries.length === 0) {
-    throw new Error(`No .parquet files found in ${parquetDir}.`);
+  if (entries.length !== PINNED_PARQUET_SHARDS.length) {
+    throw new Error(
+      `Parquet directory ${parquetDir} has ${entries.length} shard(s); expected all ${PINNED_PARQUET_SHARDS.length} pinned shards for revision ${HF_DATASET_REVISION}.`,
+    );
+  }
+  const expectedBySha = new Map(
+    PINNED_PARQUET_SHARDS.map((shard, index) => [shard.sha256, { shard, index }]),
+  );
+  const matchedIndexes = new Set();
+  for (const name of entries) {
+    const filePath = path.join(parquetDir, name);
+    const digest = sha256File(filePath);
+    const match = expectedBySha.get(digest);
+    if (!match) {
+      throw new Error(
+        `Parquet shard ${name} digest ${digest} does not match any pinned shard of revision ${HF_DATASET_REVISION}.`,
+      );
+    }
+    if (matchedIndexes.has(match.index)) {
+      throw new Error(`Duplicate pinned parquet shard digest ${digest} (${name}).`);
+    }
+    matchedIndexes.add(match.index);
+  }
+  if (matchedIndexes.size !== PINNED_PARQUET_SHARDS.length) {
+    throw new Error(
+      `Parquet directory ${parquetDir} is missing pinned shards for revision ${HF_DATASET_REVISION}.`,
+    );
   }
   const hash = crypto.createHash("sha256");
-  for (const name of entries) {
-    hash.update(name);
-    hash.update("\u0000");
-    hash.update(fs.readFileSync(path.join(parquetDir, name)));
+  for (const shard of PINNED_PARQUET_SHARDS) {
+    hash.update(`${shard.filename}\u0000${shard.sha256}\n`);
   }
   return hash.digest("hex");
 }
 
-/**
- * Extract compact trial rows from parquet shards using uvx + pyarrow.
- * @param {string} parquetDir directory containing *.parquet files
- * @returns {Record<string, unknown>[]} extracted rows
- */
 function extractParquetRows(parquetDir) {
   const result = childProcess.spawnSync(
     "uvx",
@@ -1060,39 +1290,33 @@ function extractParquetRows(parquetDir) {
 }
 
 /**
- * Download HF parquet shards for multilingual_2026_07 into cacheDir if absent.
+ * Download pinned HF parquet shards for multilingual_2026_07 into cacheDir and
+ * verify every shard's SHA-256 on both cache reuse and fresh download.
  * @param {string} cacheDir destination directory for parquet shards
- * @returns {Promise<string>} populated parquet directory
+ * @returns {Promise<string>} populated and verified parquet directory
  */
 async function ensureDownloadedParquetShards(cacheDir) {
   fs.mkdirSync(cacheDir, { recursive: true });
-  const response = await fetch(PARQUET_API_URL);
-  if (!response.ok) {
-    throw new Error(
-      `Failed to list HuggingFace parquet shards (${response.status} ${response.statusText}) from ${PARQUET_API_URL}.`,
-    );
-  }
-  const shardUrls = await response.json();
-  if (!Array.isArray(shardUrls) || shardUrls.length === 0) {
-    throw new Error(`Unexpected parquet shard listing from ${PARQUET_API_URL}.`);
-  }
-  for (const shardUrl of shardUrls) {
-    const filename = path.basename(new URL(shardUrl).pathname);
-    if (!filename.endsWith(".parquet")) {
-      throw new Error(`Unexpected shard URL: ${shardUrl}`);
-    }
-    const targetPath = path.join(cacheDir, filename);
-    if (fs.existsSync(targetPath) && fs.statSync(targetPath).size > 0) {
+  for (const shard of PINNED_PARQUET_SHARDS) {
+    const targetPath = path.join(cacheDir, shard.filename);
+    if (fs.existsSync(targetPath) && sha256File(targetPath) === shard.sha256) {
       continue;
     }
+    const shardUrl = `https://huggingface.co/datasets/nebius/SWE-rebench-leaderboard-trajectories/resolve/${HF_DATASET_REVISION}/data/multilingual_2026_07/${shard.filename}`;
     const shardResponse = await fetch(shardUrl);
     if (!shardResponse.ok) {
       throw new Error(
-        `Failed to download parquet shard ${shardUrl} (${shardResponse.status} ${shardResponse.statusText}).`,
+        `Failed to download pinned parquet shard ${shardUrl} (${shardResponse.status} ${shardResponse.statusText}).`,
+      );
+    }
+    const bytes = Buffer.from(await shardResponse.arrayBuffer());
+    const actualDigest = crypto.createHash("sha256").update(bytes).digest("hex");
+    if (actualDigest !== shard.sha256) {
+      throw new Error(
+        `Downloaded parquet shard ${shard.filename} digest ${actualDigest} does not match pinned ${shard.sha256}.`,
       );
     }
     const tempPath = `${targetPath}.tmp.${process.pid}`;
-    const bytes = Buffer.from(await shardResponse.arrayBuffer());
     fs.writeFileSync(tempPath, bytes);
     fs.renameSync(tempPath, targetPath);
   }
@@ -1107,11 +1331,6 @@ function usageText() {
   ].join("\n");
 }
 
-/**
- * Parse CLI arguments for build-snapshot or select subcommands.
- * @param {string[]} argv process.argv.slice(2)
- * @returns {Record<string, unknown>} parsed command options
- */
 function parseCliArgs(argv) {
   const command = argv[0];
   if (!command || command === "--help" || command === "-h") {
@@ -1232,7 +1451,7 @@ async function main(argv) {
     } else {
       const parquetDir =
         args.parquetDir ?? (await ensureDownloadedParquetShards(args.cacheDir));
-      sourceSha256 = hashParquetDirectory(parquetDir);
+      sourceSha256 = verifyAndHashParquetDirectory(parquetDir);
       rows = extractParquetRows(parquetDir);
     }
 
@@ -1256,6 +1475,8 @@ async function main(argv) {
             id: config.id,
             selectorModel: config.selectorModel,
             selectorReasoning: config.selectorReasoning,
+            runnable: config.runnable,
+            unavailableReason: config.unavailableReason,
             costSource: config.costSource,
             completeCostTaskCount: config.completeCostTaskCount,
             resolvedScore: config.resolvedScore,
@@ -1310,6 +1531,11 @@ module.exports = {
   COST_SOURCE_PUBLISHED,
   DATASET,
   DEFAULT_PRICING_PATH,
+  EXPECTED_CONFIG_IDS,
+  EXPECTED_TASK_COUNT,
+  EXPECTED_TASK_SET_SHA256,
+  HF_DATASET_REVISION,
+  PINNED_PARQUET_SHARDS,
   SELECTION_SCHEMA,
   SELECTION_SCHEMA_VERSION,
   SNAPSHOT_SCHEMA,
@@ -1321,5 +1547,7 @@ module.exports = {
   lookupPricingModel,
   parseCliArgs,
   parsePricingYaml,
+  resolveSelectorIdentity,
   validateSWERebenchSelection,
+  verifyAndHashParquetDirectory,
 };

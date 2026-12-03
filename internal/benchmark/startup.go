@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 const (
@@ -21,28 +23,123 @@ const (
 //go:embed assets/pier_task_environment.py
 var pierTaskEnvironment []byte
 
-func prepareTaskStartupForSource(source, checkout, task, stage string) ([]string, error) {
+const sweRebenchPatchVerifierWrapper = `#!/bin/bash
+set -euo pipefail
+REPO_DIR=""
+for candidate in "$PWD" /app /testbed /workspace /repo; do
+  if [ -n "$candidate" ] && git -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    REPO_DIR=$(git -C "$candidate" rev-parse --show-toplevel)
+    break
+  fi
+done
+if [ -z "$REPO_DIR" ]; then
+  echo "Unable to locate repository from $PWD" >&2
+  exit 1
+fi
+PATCH="/logs/artifacts/model.patch"
+if [ ! -f "$PATCH" ]; then
+  echo "Missing exported submission patch at $PATCH" >&2
+  exit 1
+fi
+if [ -s "$PATCH" ]; then
+  git -C "$REPO_DIR" apply --binary "$PATCH"
+fi
+exec bash /tests/upstream_test.sh
+`
+
+// prepareSWERebenchStagedTask materializes a deterministic per-attempt task
+// wrapper that runs Pier's verifier in a fresh separate container from the
+// digest-pinned image and grades strictly from /logs/artifacts/model.patch.
+func prepareSWERebenchStagedTask(checkout, task, stage string) (tasksRoot, stagedTaskDir, stagedChecksum string, err error) {
+	sourceTaskDir := filepath.Join(checkout, "tasks", task)
+	tasksRoot = filepath.Join(stage, "tasks")
+	stagedTaskDir = filepath.Join(tasksRoot, task)
+	if err = copyRequiredTree(sourceTaskDir, stagedTaskDir); err != nil {
+		return "", "", "", fmt.Errorf("stage SWE-rebench task %s: %w", task, err)
+	}
+	taskTOMLPath := filepath.Join(stagedTaskDir, taskTOMLFile)
+	rawTOML, err := os.ReadFile(taskTOMLPath) // #nosec G304 -- staged inside private attempt directory.
+	if err != nil {
+		return "", "", "", fmt.Errorf("read staged SWE-rebench task.toml: %w", err)
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(rawTOML, &doc); err != nil {
+		return "", "", "", fmt.Errorf("decode staged SWE-rebench task.toml: %w", err)
+	}
+	ensureTable := func(key string) map[string]any {
+		existing, ok := doc[key].(map[string]any)
+		if !ok || existing == nil {
+			existing = map[string]any{}
+			doc[key] = existing
+		}
+		return existing
+	}
+	verifier := ensureTable("verifier")
+	verifier["environment_mode"] = "separate"
+	verifier["network_mode"] = "no-network"
+	environment := ensureTable("environment")
+	environment["network_mode"] = "no-network"
+	updatedTOML, err := toml.Marshal(doc)
+	if err != nil {
+		return "", "", "", fmt.Errorf("encode staged SWE-rebench task.toml: %w", err)
+	}
+	if err := os.WriteFile(taskTOMLPath, updatedTOML, 0o600); err != nil {
+		return "", "", "", fmt.Errorf("write staged SWE-rebench task.toml: %w", err)
+	}
+	testsDir := filepath.Join(stagedTaskDir, "tests")
+	testScript := filepath.Join(testsDir, "test.sh")
+	upstreamScript := filepath.Join(testsDir, "upstream_test.sh")
+	if err := os.Rename(testScript, upstreamScript); err != nil {
+		return "", "", "", fmt.Errorf("preserve upstream SWE-rebench verifier script: %w", err)
+	}
+	if err := os.Chmod(upstreamScript, 0o700); err != nil { // #nosec G302 -- owner-only executable verifier script in private stage dir.
+		return "", "", "", fmt.Errorf("set permissions on upstream SWE-rebench verifier script: %w", err)
+	}
+	if err := os.WriteFile(testScript, []byte(sweRebenchPatchVerifierWrapper), 0o600); err != nil {
+		return "", "", "", fmt.Errorf("write SWE-rebench patch verifier wrapper: %w", err)
+	}
+	if err := os.Chmod(testScript, 0o700); err != nil { // #nosec G302 -- owner-only executable verifier wrapper in private stage dir.
+		return "", "", "", fmt.Errorf("chmod SWE-rebench patch verifier wrapper: %w", err)
+	}
+	stagedChecksum, err = TaskTreeChecksum(stagedTaskDir)
+	if err != nil {
+		return "", "", "", fmt.Errorf("checksum staged SWE-rebench task %s: %w", task, err)
+	}
+	return tasksRoot, stagedTaskDir, stagedChecksum, nil
+}
+
+func prepareTaskExecutionForSource(source, checkout, task, stage string) (tasksRoot, expectedPierChecksum string, arguments []string, err error) {
 	if !isSWERebenchSource(source) {
-		return prepareTaskStartup(checkout, task, stage)
+		args, startupErr := prepareTaskStartup(checkout, task, stage)
+		if startupErr != nil {
+			return "", "", nil, startupErr
+		}
+		return filepath.Join(checkout, "tasks"), "", args, nil
 	}
 	readiness, err := loadSWERebenchTaskReadiness(checkout, task)
 	if err != nil {
-		return nil, err
+		return "", "", nil, err
+	}
+	tasksRoot, stagedTaskDir, stagedChecksum, err := prepareSWERebenchStagedTask(checkout, task, stage)
+	if err != nil {
+		return "", "", nil, err
 	}
 	adapterPath := filepath.Join(stage, "pier_task_environment.py")
 	if err := os.WriteFile(adapterPath, pierTaskEnvironment, 0o600); err != nil {
-		return nil, fmt.Errorf("write Pier task environment adapter: %w", err)
+		return "", "", nil, fmt.Errorf("write Pier task environment adapter: %w", err)
 	}
 	readinessPath := filepath.Join(stage, "task-readiness.sh")
 	if err := os.WriteFile(readinessPath, readiness.check, 0o600); err != nil {
-		return nil, fmt.Errorf("write task readiness program: %w", err)
+		return "", "", nil, fmt.Errorf("write task readiness program: %w", err)
 	}
-	return []string{
+	return tasksRoot, stagedChecksum, []string{
 		pierEnvironmentImportPath, taskEnvironmentClass,
 		pierEnvironmentKwarg, "readiness_script=" + readinessPath,
 		pierEnvironmentKwarg, "pinned_image=" + readiness.pinnedImage,
+		pierEnvironmentKwarg, "verifier_source_root=" + filepath.Join(stagedTaskDir, "tests"),
 		pierEnvironmentKwarg, "task_id=" + task,
 		pierEnvironmentKwarg, "enforce_egress_lockdown=true",
+		pierEnvironmentKwarg, "isolate_agent_verifier_dir=true",
 	}, nil
 }
 

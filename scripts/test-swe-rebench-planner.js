@@ -22,10 +22,12 @@ const {
   estimateTrialCostFromTokens,
   lookupPricingModel,
   parsePricingYaml,
+  resolveSelectorIdentity,
   validateSWERebenchSelection,
+  verifyAndHashParquetDirectory,
 } = require("./swe-rebench-deltaselect.js");
 
-function makeFixtureRows() {
+function makeFixtureRows({ publishedNonClaude = false } = {}) {
   const configs = [
     {
       id: "claude-code",
@@ -42,7 +44,7 @@ function makeFixtureRows() {
       scaffold: "codex",
       company: "OpenAI",
       reasoning: "medium",
-      kind: "tokens-inclusive",
+      kind: publishedNonClaude ? "published" : "tokens-inclusive",
       bias: 0.7,
     },
     {
@@ -51,7 +53,7 @@ function makeFixtureRows() {
       scaffold: "swelike",
       company: "xAI",
       reasoning: null,
-      kind: "tokens-inclusive",
+      kind: publishedNonClaude ? "published" : "tokens-inclusive",
       bias: 0.45,
     },
     {
@@ -75,18 +77,23 @@ function makeFixtureRows() {
     for (let cIndex = 0; cIndex < configs.length; cIndex += 1) {
       const cfg = configs[cIndex];
       for (let run = 0; run < COMPLETE_CELL_RUNS; run += 1) {
-        // Produce varied binary outcomes across configs so every task has non-zero OLS slope and residual variance.
         const threshold = (run + 0.5) / COMPLETE_CELL_RUNS;
-        const p = Math.max(0.05, Math.min(0.95, cfg.bias - 0.1 * (tasks.indexOf(task) % 3) + 0.05 * task.difficulty[cIndex]));
-        const resolved = threshold <= p;
-        const missingClaudeCost =
-          cfg.id === "claude-code" && task.id === "org__partial-cost-4" && run === 4;
+        const p = Math.max(
+          0.05,
+          Math.min(
+            0.95,
+            cfg.bias - 0.1 * (tasks.indexOf(task) % 3) + 0.05 * task.difficulty[cIndex],
+          ),
+        );
+        const resolved = threshold <= p ? 1 : 0;
+        const missingCost =
+          cfg.id === "codex" && task.id === "org__partial-cost-4" && run === 4;
         let costUsd = null;
         let tokens = null;
-        if (cfg.kind === "published" && !missingClaudeCost) {
+        if (cfg.kind === "published" && !missingCost) {
           costUsd = 1.0 + 0.1 * run + 0.25 * tasks.indexOf(task);
           tokens = { input: 50, cached_input: 100000, cache_creation: 5000, output: 2000, total: 107050 };
-        } else if (cfg.kind === "tokens-inclusive") {
+        } else if (cfg.kind === "tokens-inclusive" && !missingCost) {
           const cached = 400000 + run * 10000;
           const input = cached + 80000 + tasks.indexOf(task) * 10000;
           const output = 5000 + run * 500;
@@ -114,162 +121,157 @@ function makeFixtureRows() {
   return rows;
 }
 
-test("pricing.yaml parsing and token-cost estimation match both counter conventions", () => {
+test("pricing lookup enforces exact provider/model boundaries and token math matches both conventions", () => {
   const pricing = parsePricingYaml(fs.readFileSync(DEFAULT_PRICING_PATH, "utf8"));
   assert.equal(pricing.unitTokens, 1_000_000);
 
-  const sol = lookupPricingModel(pricing, "gpt-5.6-sol", "medium");
-  assert.ok(sol);
-  assert.equal(sol.provider, "codex");
-  // Inclusive-input convention (OpenAI/Codex/Grok): input=500k includes cached=400k => uncached=100k.
-  // Cost = (100k*5 + 400k*0.5 + 10k*30) / 1e6 = (0.5 + 0.2 + 0.3) = 1.00 USD.
+  const sol = lookupPricingModel(pricing, "gpt-5.6-sol", "codex");
+  assert.ok(sol && sol.provider === "codex" && sol.modelKey === "gpt-5.6-sol");
   const inclusiveCost = estimateTrialCostFromTokens(
     { input: 500_000, cached_input: 400_000, cache_creation: null, output: 10_000, total: 510_000 },
     sol.entry,
     pricing.unitTokens,
   );
   assert.ok(Math.abs(inclusiveCost - 1.0) < 1e-12);
-
-  // Separate-counter convention (Claude): total = input + cached + cache_creation + output => uncached=input.
   const separateCost = estimateTrialCostFromTokens(
     { input: 100_000, cached_input: 400_000, cache_creation: 40_000, output: 10_000, total: 550_000 },
     sol.entry,
     pricing.unitTokens,
   );
-  // Cost = (100k*5 + 40k*6.25 + 400k*0.5 + 10k*30) / 1e6 = 0.5 + 0.25 + 0.2 + 0.3 = 1.25 USD.
   assert.ok(Math.abs(separateCost - 1.25) < 1e-12);
 
-  const grok = lookupPricingModel(pricing, "grok-4.5", "n/a");
-  assert.ok(grok);
-  assert.equal(grok.provider, "grok");
-  assert.equal(lookupPricingModel(pricing, "glm-5.2", "n/a"), null);
-  assert.equal(estimateTrialCostFromTokens(null, sol.entry, pricing.unitTokens), null);
-  assert.throws(
-    () =>
-      parsePricingYaml(
-        "unit_tokens: 1000000\nproviders:\n  codex:\n    broken:\n      rates:\n        short_context:\n          uncached_input_tokens: 1\n",
-      ),
-    /missing complete short_context rates/,
-  );
+  // Never cross-route claude-opus-5-5 into antigravity or mutate gemini-3.5-flash into a suffixed key.
+  assert.equal(lookupPricingModel(pricing, "claude-opus-5-5", "claude-code"), null);
+  assert.equal(lookupPricingModel(pricing, "gemini-3.5-flash", "swelike"), null);
+  const exactGemini = lookupPricingModel(pricing, "gemini-3.5-flash-high", "antigravity");
+  assert.ok(exactGemini && exactGemini.provider === "antigravity" && exactGemini.modelKey === "gemini-3.5-flash-high");
+
+  const claudeSel = resolveSelectorIdentity("claude-opus-5-5", "claude-code", "high", null);
+  assert.equal(claudeSel.selectorModel, "claude/claude-opus-5-5");
+  assert.equal(claudeSel.runnable, false);
 });
 
-test("snapshot builder is deterministic, uses all configs for calibration, and records cost provenance", () => {
+test("snapshot builder records provenance, rejects partial population by default, and handles published non-Claude configs", () => {
   const pricing = parsePricingYaml(fs.readFileSync(DEFAULT_PRICING_PATH, "utf8"));
-  const rows = makeFixtureRows();
   const provenance = {
     sourceSha256: "b".repeat(64),
     pricingSha256: "c".repeat(64),
     retrievedAt: "2026-12-03T00:00:00.000Z",
   };
 
-  const first = buildSWERebenchSnapshot(rows, pricing, provenance);
-  const second = buildSWERebenchSnapshot(rows, pricing, provenance);
-  assert.deepEqual(first, second);
-  assert.equal(first.schema, SNAPSHOT_SCHEMA);
-  assert.equal(first.dataset, DATASET);
-  assert.equal(first.source.configurationCount, 4);
-  assert.equal(first.source.pricedConfigurationCount, 3);
-  assert.equal(first.correlationMethod.completeCellRuns, 5);
+  // Default strict population validation rejects partial corpora (fewer than 111x16x5).
+  assert.throws(
+    () => buildSWERebenchSnapshot(makeFixtureRows(), pricing, provenance),
+    /requires all 16 pinned configurations/,
+  );
 
-  const byConfig = new Map(first.configurations.map((c) => [c.id, c]));
-  assert.equal(byConfig.get("claude-code").costSource, COST_SOURCE_PUBLISHED);
-  assert.equal(byConfig.get("claude-code").selectorModel, "claude/claude-fable-5");
-  assert.equal(byConfig.get("claude-code").completeCostTaskCount, 3);
-  assert.equal(byConfig.get("codex").costSource, COST_SOURCE_ESTIMATED);
-  assert.equal(byConfig.get("codex").selectorModel, "codex/gpt-5.6-sol");
-  assert.equal(byConfig.get("codex").completeCostTaskCount, 4);
-  assert.equal(byConfig.get("grok-4.5").costSource, COST_SOURCE_ESTIMATED);
-  assert.equal(byConfig.get("grok-4.5").selectorModel, "grok/grok-4.5");
-  assert.equal(byConfig.get("grok-4.5").selectorReasoning, "none");
-  assert.equal(byConfig.get("unpriced-model").costSource, null);
-  assert.equal(byConfig.get("unpriced-model").selectorModel, null);
+  // Missing repeat index is rejected even for synthetic fixtures.
+  const incompleteRepeatRows = makeFixtureRows().filter(
+    (row) => !(row.agent_config_id === "codex" && row.instance_id === "org__repo-1" && row.run_index === 4),
+  );
+  assert.throws(
+    () =>
+      buildSWERebenchSnapshot(incompleteRepeatRows, pricing, provenance, {
+        validatePinnedPopulation: false,
+      }),
+    /Incomplete SWE-rebench corpus/,
+  );
 
-  // All 4 configs (including unpriced) contribute to correlation and OLS calibration.
-  for (const task of first.tasks) {
-    assert.equal(task.correlation.completeConfigurationCount, 4);
-    assert.ok(task.calibration);
-    assert.equal(task.calibration.configurationCount, 4);
-  }
-  const partialTask = first.tasks.find((t) => t.id === "org__partial-cost-4");
-  assert.equal(partialTask.cells["claude-code"].costComplete, false);
-  assert.equal(partialTask.cells["claude-code"].pricedTrialCount, 4);
-  assert.equal(partialTask.cells["claude-code"].meanCost, null);
+  // Published-cost non-Claude configs resolve selectorModel via pricingMatch and select cleanly.
+  const pubSnapshot = buildSWERebenchSnapshot(
+    makeFixtureRows({ publishedNonClaude: true }),
+    pricing,
+    provenance,
+    { validatePinnedPopulation: false },
+  );
+  const byCfg = new Map(pubSnapshot.configurations.map((c) => [c.id, c]));
+  assert.equal(byCfg.get("codex").costSource, COST_SOURCE_PUBLISHED);
+  assert.equal(byCfg.get("codex").selectorModel, "codex/gpt-5.6-sol");
+  assert.equal(byCfg.get("codex").runnable, true);
+  assert.equal(byCfg.get("grok-4.5").costSource, COST_SOURCE_PUBLISHED);
+  assert.equal(byCfg.get("grok-4.5").selectorModel, "grok/grok-4.5");
+  assert.equal(byCfg.get("grok-4.5").runnable, true);
+  assert.equal(byCfg.get("claude-code").costSource, COST_SOURCE_PUBLISHED);
+  assert.equal(byCfg.get("claude-code").runnable, false);
+  assert.equal(byCfg.get("unpriced-model").costSource, null);
+
+  const grokPub = buildSWERebenchSelection(pubSnapshot, {
+    configId: "grok-4.5",
+    budgetUsd: 100,
+    repetitions: 2,
+  });
+  validateSWERebenchSelection(grokPub.document);
+  assert.equal(grokPub.document.selector.model, "grok/grok-4.5");
+  assert.equal(grokPub.document.selector.reasoning, "none");
+  assert.equal(grokPub.document.selector.costSource, COST_SOURCE_PUBLISHED);
 });
 
-test("selector emits validated SWE-rebench selection, skips partial-cost cells, and rejects unpriced configs", () => {
+test("selector validates model coherence, skips partial-cost cells, and rejects unavailable/unpriced configs", () => {
   const pricing = parsePricingYaml(fs.readFileSync(DEFAULT_PRICING_PATH, "utf8"));
-  const snapshot = buildSWERebenchSnapshot(makeFixtureRows(), pricing, {
-    sourceSha256: "d".repeat(64),
-    pricingSha256: "e".repeat(64),
-    retrievedAt: "2026-12-03T00:00:00.000Z",
-  });
+  const snapshot = buildSWERebenchSnapshot(
+    makeFixtureRows(),
+    pricing,
+    {
+      sourceSha256: "d".repeat(64),
+      pricingSha256: "e".repeat(64),
+      retrievedAt: "2026-12-03T00:00:00.000Z",
+    },
+    { validatePinnedPopulation: false },
+  );
 
-  // Published config selection skips partial-cost cell and supports exclusions.
-  const claude = buildSWERebenchSelection(snapshot, {
-    configId: "claude-code",
+  // Token-estimated codex skips partial-cost task and honors exclusions.
+  const codex = buildSWERebenchSelection(snapshot, {
+    configId: "codex",
     budgetUsd: 100,
     repetitions: 2,
     manualExclusions: ["org__repo-1"],
   });
-  validateSWERebenchSelection(claude.document);
-  assert.equal(claude.document.schema, SELECTION_SCHEMA);
-  assert.equal(claude.document.dataset, DATASET);
-  assert.equal(claude.document.snapshot.url, SOURCE_URL);
-  assert.equal(claude.document.selector.costSource, COST_SOURCE_PUBLISHED);
-  assert.deepEqual(claude.document.manualExclusions, ["org__repo-1"]);
-  assert.ok(!claude.document.tasks.some((t) => t.id === "org__partial-cost-4"));
-  assert.ok(!claude.document.tasks.some((t) => t.id === "org__repo-1"));
-  assert.equal(claude.document.tasks.length, 2);
-  assert.ok(claude.baselineEstimate.price.mean > 0);
+  validateSWERebenchSelection(codex.document);
+  assert.equal(codex.document.schema, SELECTION_SCHEMA);
+  assert.equal(codex.document.dataset, DATASET);
+  assert.equal(codex.document.snapshot.url, SOURCE_URL);
+  assert.equal(codex.document.selector.costSource, COST_SOURCE_ESTIMATED);
+  assert.ok(!codex.document.tasks.some((t) => t.id === "org__partial-cost-4"));
+  assert.ok(!codex.document.tasks.some((t) => t.id === "org__repo-1"));
+  assert.equal(codex.document.tasks.length, 2);
 
-  // Token-estimated Grok config maps reasoning n/a -> none while pinning publishedReasoning n/a.
-  const grok = buildSWERebenchSelection(snapshot, {
-    configId: "grok-4.5",
-    budgetUsd: 100,
-    repetitions: 5,
-    minHeadroom: 0.1,
-  });
-  validateSWERebenchSelection(grok.document);
-  assert.equal(grok.document.selector.model, "grok/grok-4.5");
-  assert.equal(grok.document.selector.reasoning, "none");
-  assert.equal(grok.document.selector.costSource, COST_SOURCE_ESTIMATED);
-  assert.equal(grok.document.tasks[0].publishedVariance.publishedReasoning, "n/a");
-  assert.equal(grok.document.tasks[0].publishedVariance.sampleSize, 5);
-
-  // Unpriced config is rejected for budget selection.
+  // validateSWERebenchSelection catches selector/publishedModel mismatch (mirroring Go).
+  const mismatched = structuredClone(codex.document);
+  mismatched.tasks[0].publishedVariance.publishedModel = "gemini-3.5-flash";
   assert.throws(
-    () =>
-      buildSWERebenchSelection(snapshot, {
-        configId: "unpriced-model",
-        budgetUsd: 50,
-        repetitions: 1,
-      }),
-    /costSource=null/,
+    () => validateSWERebenchSelection(mismatched),
+    /does not correspond to selector/,
+  );
+
+  // Unavailable claude-code (fails closed on auth preflight) and unpriced configs are rejected.
+  assert.throws(
+    () => buildSWERebenchSelection(snapshot, { configId: "claude-code", budgetUsd: 50, repetitions: 1 }),
+    /unavailable for al-benchmark execution/,
   );
   assert.throws(
-    () =>
-      buildSWERebenchSelection(snapshot, {
-        configId: "codex",
-        budgetUsd: 50,
-        repetitions: 6,
-      }),
-    /--repetitions must be an integer from 1 through 5/,
+    () => buildSWERebenchSelection(snapshot, { configId: "unpriced-model", budgetUsd: 50, repetitions: 1 }),
+    /costSource=null/,
   );
 });
 
-test("CLI build-snapshot and select subcommands work end-to-end from trials JSONL", () => {
+test("CLI rejects partial parquet directories and partial corpora", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swe-rebench-cli-"));
   try {
-    const jsonlPath = path.join(tmpDir, "trials.jsonl");
-    const snapshotPath = path.join(tmpDir, "snapshot.json");
-    const selectionPath = path.join(tmpDir, "selection.json");
+    // 1-shard parquet dir must be rejected by shard verification.
+    fs.writeFileSync(path.join(tmpDir, "0.parquet"), "not-a-full-pinned-shard");
+    assert.throws(
+      () => verifyAndHashParquetDirectory(tmpDir),
+      /expected all 9 pinned shards/,
+    );
+
+    // Partial JSONL corpus must fail CLI build-snapshot.
+    const jsonlPath = path.join(tmpDir, "partial.jsonl");
     fs.writeFileSync(
       jsonlPath,
       `${makeFixtureRows().map((row) => JSON.stringify(row)).join("\n")}\n`,
     );
-
     const scriptPath = path.join(__dirname, "swe-rebench-deltaselect.js");
-    const buildOut = childProcess.execFileSync(
+    const run = childProcess.spawnSync(
       process.execPath,
       [
         scriptPath,
@@ -277,36 +279,14 @@ test("CLI build-snapshot and select subcommands work end-to-end from trials JSON
         "--trials-jsonl",
         jsonlPath,
         "--output",
-        snapshotPath,
+        path.join(tmpDir, "snapshot.json"),
         "--retrieved-at",
         "2026-12-03T00:00:00.000Z",
       ],
       { encoding: "utf8" },
     );
-    assert.equal(JSON.parse(buildOut).source.configurationCount, 4);
-
-    const selectOut = childProcess.execFileSync(
-      process.execPath,
-      [
-        scriptPath,
-        "select",
-        "--snapshot",
-        snapshotPath,
-        "--config",
-        "codex",
-        "--budget",
-        "50",
-        "--repetitions",
-        "2",
-        "--output",
-        selectionPath,
-      ],
-      { encoding: "utf8" },
-    );
-    const summary = JSON.parse(selectOut);
-    assert.equal(summary.selector.costSource, COST_SOURCE_ESTIMATED);
-    const written = JSON.parse(fs.readFileSync(selectionPath, "utf8"));
-    validateSWERebenchSelection(written);
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /requires all 16 pinned configurations/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

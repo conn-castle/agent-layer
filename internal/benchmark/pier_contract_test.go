@@ -797,36 +797,32 @@ with tempfile.TemporaryDirectory() as td:
 
 func TestSWERebenchDynamicWorkspaceEgressLockdownAndPatchExportContract(t *testing.T) {
 	dir := t.TempDir()
-	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
-	if err != nil {
-		t.Fatal(err)
+	for _, asset := range []string{"pier_agent_layer.py", "pier_agent_layer_swerebench.py"} {
+		data, err := treatmentAssets.ReadFile("assets/" + asset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, asset), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	adapterPath := filepath.Join(dir, "pier_agent_layer.py")
-	if err := os.WriteFile(adapterPath, adapter, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	envAdapterPath := filepath.Join(dir, "pier_task_environment.py")
-	if err := os.WriteFile(envAdapterPath, pierTaskEnvironment, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "pier_task_environment.py"), pierTaskEnvironment, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	script := `
-import asyncio, importlib.util, json, os, subprocess, sys, tempfile
+import asyncio, hashlib, json, os, subprocess, sys, tempfile
 from pathlib import Path
 from pier.models.task.config import EnvironmentConfig, NetworkMode
 from pier.models.trial.paths import TrialPaths
 
-def load(name, p):
-    spec = importlib.util.spec_from_file_location(name, p)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-mod = load("pier_agent_layer", sys.argv[1])
-env_mod = load("pier_task_environment", sys.argv[2])
+sys.path.insert(0, sys.argv[1])
+import pier_agent_layer as base
+import pier_agent_layer_swerebench as swe
+import pier_task_environment as env_mod
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    # 1. Dynamic workspace resolution vs default DeepSWE /app.
+    # 1. Dynamic workspace resolution & consistent NVM_DIR Codex install_spec.
     repo = root / "gentle-ai"
     repo.mkdir()
     def git(*args, cwd=repo):
@@ -847,25 +843,24 @@ with tempfile.TemporaryDirectory() as tmp:
         "agent_process_env": staticmethod(lambda env=None: env or {}),
         "exec": staticmethod(exec_in_repo),
     })()
-    auto_agent = mod.AgentLayerCodex(
+    swe_agent = swe.AgentLayerSWERebenchCodex(
         logs_dir=root / "logs-auto", model_name="openai/gpt-5.6-sol",
         version="` + ExplicitCodexClientVersion + `",
         treatment_agent="codex", treatment_model="gpt-5.6-sol",
         treatment_reasoning_effort="medium", treatment_mode="bare",
-        remote_workspace="auto", export_model_patch=True, materialize_submission=True,
+        remote_workspace="auto",
     )
-    assert asyncio.run(auto_agent._resolve_workspace(fake_env)) == str(repo.resolve())
+    assert asyncio.run(swe_agent._resolve_workspace(fake_env)) == str(repo.resolve())
+    assert base.REMOTE_WORKSPACE == str(repo.resolve())
 
-    default_agent = mod.AgentLayerCodex(
-        logs_dir=root / "logs-default", model_name="openai/gpt-5.6-sol",
-        version="` + ExplicitCodexClientVersion + `",
-        treatment_agent="codex", treatment_model="gpt-5.6-sol",
-        treatment_reasoning_effort="medium", treatment_mode="bare",
-    )
-    assert asyncio.run(default_agent._resolve_workspace(object())) == "/app"
+    spec = swe_agent.install_spec()
+    nvm_step = next(s for s in spec.steps if "nvm/v0.40.2/install.sh" in s.run)
+    assert nvm_step.run.index('export NVM_DIR="$HOME/.nvm"') < nvm_step.run.index("nvm/v0.40.2/install.sh"), nvm_step.run
+    symlink_step = next(s for s in spec.steps if "for bin in node codex" in s.run)
+    assert "nvm.sh" in symlink_step.run, symlink_step.run
 
-    # 2. WorkspaceSubmission materialize + model.patch export from linked worktree.
-    sub = mod.WorkspaceSubmission(str(repo), [".agent-layer"])
+    # 2. _MODEL_PATCH_EXPORT_SCRIPT clears agent-dropped artifacts and writes ONLY model.patch matching submission.sha256.
+    sub = base.WorkspaceSubmission(str(repo), [".agent-layer"])
     sub.snapshot_path = root / "workspace.json"
     sub.snapshot()
     wt = repo / ".agent-layer" / "worktrees" / "fix-1"
@@ -873,14 +868,22 @@ with tempfile.TemporaryDirectory() as tmp:
     (wt / "hello.txt").write_text("fixed\n")
     git("add", "hello.txt", cwd=wt)
     git("commit", "-m", "fix", cwd=wt)
-    sub.collect(materialize=True)
-    assert (repo / "hello.txt").read_text() == "fixed\n"
-    patch_dst = root / "artifacts" / "model.patch"
-    sub.export_patch(str(patch_dst), require_changes=True)
-    patch_text = patch_dst.read_text()
-    assert "+fixed" in patch_text and "-base" in patch_text, patch_text
+    sub.collect()
+    digest_file = root / "submission.sha256"
+    sub.digest(str(digest_file), require_changes=True)
+    artifacts_dir = root / "artifacts"
+    artifacts_dir.mkdir()
+    (artifacts_dir / "hostile.txt").write_text("agent-poison")
+    export_run = subprocess.run(
+        [sys.executable, "-c", swe._MODEL_PATCH_EXPORT_SCRIPT, str(repo), str(artifacts_dir), str(sub.snapshot_path)],
+        check=True, text=True, capture_output=True,
+    )
+    assert [p.name for p in artifacts_dir.iterdir()] == ["model.patch"]
+    patch_bytes = (artifacts_dir / "model.patch").read_bytes()
+    assert hashlib.sha256(patch_bytes).hexdigest() == digest_file.read_text().strip()
+    assert b"+fixed" in patch_bytes and b"-base" in patch_bytes
 
-    # 3. jq-free Python3 JSON preflight validators (match dynamic workspace + execute generated command without jq).
+    # 3. jq-free Python3 JSON preflight validators.
     codex_mcp = {
         "enabled": True,
         "transport": {
@@ -890,8 +893,8 @@ with tempfile.TemporaryDirectory() as tmp:
             "env_vars": ["CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"],
         },
     }
-    assert mod._validate_mcp_preflight_document("codex", codex_mcp, str(repo))
-    assert not mod._validate_mcp_preflight_document("codex", codex_mcp, "/app")
+    assert swe._validate_mcp_preflight_document("codex", codex_mcp, str(repo))
+    assert not swe._validate_mcp_preflight_document("codex", codex_mcp, "/app")
     disp_file = root / "dispatch-options.json"
     disp_file.write_text(json.dumps({"agents": [{"agent": "codex", "available": True}]}))
     no_jq_bin = root / "no-jq-bin"
@@ -900,45 +903,56 @@ with tempfile.TemporaryDirectory() as tmp:
         resolved = subprocess.run(["which", tool], check=True, text=True, capture_output=True).stdout.strip()
         os.symlink(resolved, no_jq_bin / tool)
     no_jq_env = {**os.environ, "PATH": str(no_jq_bin)}
-    ok_cmd = mod._dispatch_options_check_command("codex", str(disp_file))
-    bad_cmd = mod._dispatch_options_check_command("claude", str(disp_file))
-    assert subprocess.run(ok_cmd, shell=True, env=no_jq_env).returncode == 0
-    assert subprocess.run(bad_cmd, shell=True, env=no_jq_env).returncode != 0
+    assert subprocess.run(swe._dispatch_options_check_command("codex", str(disp_file)), shell=True, env=no_jq_env).returncode == 0
+    assert subprocess.run(swe._dispatch_options_check_command("claude", str(disp_file)), shell=True, env=no_jq_env).returncode != 0
 
-    # 4. AgentLayerPatchReplay with remote_workspace="auto" + export_model_patch=True.
-    git("reset", "--hard", "HEAD~1")
-    assert (repo / "hello.txt").read_text() == "base\n"
-    replay = mod.AgentLayerPatchReplay(
-        logs_dir=root / "logs-replay",
-        replay_patch=str(patch_dst),
-        remote_workspace="auto",
-        export_model_patch=True,
-    )
-    assert asyncio.run(replay._resolve_workspace(fake_env)) == str(repo.resolve())
-
-    # 5. CertifiedDockerEnvironment with enforce_egress_lockdown=True and no verifier context.
+    # 4. CertifiedDockerEnvironment isolates /logs/verifier from agent container and runs separate prebuilt verifier.
     readiness = root / "readiness.sh"
     readiness.write_text("#!/bin/bash\nexit 0\n")
-    env_dir = root / "env"
-    env_dir.mkdir()
-    (env_dir / "Dockerfile").write_text("FROM scratch\n")
-    cfg = EnvironmentConfig(allow_internet=True, network_mode=NetworkMode.PUBLIC)
-    env = env_mod.CertifiedDockerEnvironment(
-        environment_dir=env_dir,
+    task_root = root / "task"
+    (task_root / "environment").mkdir(parents=True)
+    (task_root / "tests").mkdir(parents=True)
+    (task_root / "environment" / "Dockerfile").write_text("FROM scratch\n")
+    pinned = "docker.io/swerebenchv2/example:latest@sha256:" + "a" * 64
+
+    agent_env = env_mod.CertifiedDockerEnvironment(
+        environment_dir=task_root / "environment",
         environment_name="swe-rebench-test",
-        session_id="sess-1",
+        session_id="sess-agent",
         trial_paths=TrialPaths(trial_dir=root / "trial"),
-        task_env_config=cfg,
+        task_env_config=EnvironmentConfig(allow_internet=True, network_mode=NetworkMode.PUBLIC),
         readiness_script=str(readiness),
-        pinned_image="docker.io/swerebenchv2/example:latest@sha256:" + "a" * 64,
+        pinned_image=pinned,
+        verifier_source_root=str(task_root / "tests"),
         task_id="Org__Repo-10",
         enforce_egress_lockdown=True,
+        isolate_agent_verifier_dir=True,
     )
-    assert env.task_env_config.allow_internet is False
-    assert env.task_env_config.network_mode == NetworkMode.NO_NETWORK
-    assert env._is_agent_environment is True
+    assert agent_env._is_agent_environment is True
+    assert agent_env.task_env_config.allow_internet is False
+    assert agent_env.task_env_config.network_mode == NetworkMode.NO_NETWORK
+    assert all(m.get("target") != "/logs/verifier" for m in agent_env._mounts_json), agent_env._mounts_json
+
+    verifier_env = env_mod.CertifiedDockerEnvironment(
+        environment_dir=task_root / "tests",
+        environment_name="swe-rebench-test",
+        session_id="sess-verifier",
+        trial_paths=TrialPaths(trial_dir=root / "trial"),
+        task_env_config=EnvironmentConfig(allow_internet=True, network_mode=NetworkMode.PUBLIC),
+        readiness_script=str(readiness),
+        pinned_image=pinned,
+        verifier_source_root=str(task_root / "tests"),
+        task_id="Org__Repo-10",
+        enforce_egress_lockdown=True,
+        isolate_agent_verifier_dir=True,
+        mounts_json=[{"type": "bind", "source": str(root / "trial" / "verifier"), "target": "/logs/verifier"}],
+    )
+    assert verifier_env._is_agent_environment is False
+    assert verifier_env.task_env_config.docker_image == pinned
+    assert verifier_env.task_env_config.allow_internet is False
+    assert verifier_env.task_env_config.network_mode == NetworkMode.NO_NETWORK
 `
-	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, adapterPath, envAdapterPath) // #nosec G204 -- pinned Pier tests SWE-rebench adapter contracts.
+	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, dir) // #nosec G204 -- pinned Pier tests SWE-rebench adapter contracts.
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("SWE-rebench Pier contract failed: %v\n%s", err, output)
 	}

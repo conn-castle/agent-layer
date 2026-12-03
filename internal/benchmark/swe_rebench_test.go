@@ -3,14 +3,23 @@ package benchmark
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 )
+
+// Exact SHA-256 of internal/benchmark/assets/pier_agent_layer.py at b56a3f22
+// before SWE-rebench V2 support. Keeping this hash unchanged guarantees that
+// existing DeepSWE study/arm/cell caches remain reusable after upgrade.
+const preChangeDeepSWEAdapterSHA256 = "e26d4250796c4d37239cd08e335ed9ed112950861bbe59162c10d30099c6975b"
 
 func writeSWERebenchTaskFixture(t *testing.T, tasksDir, taskID, imageDigest string) {
 	t.Helper()
@@ -21,19 +30,20 @@ func writeSWERebenchTaskFixture(t *testing.T, tasksDir, taskID, imageDigest stri
 		}
 	}
 	files := map[string]string{
-		"task.toml":              "version = \"1.0\"\nschema_version = \"1.3\"\n\n[verifier]\ntimeout_sec = 900.0\n\n[agent]\ntimeout_sec = 1800.0\n\n[environment]\nbuild_timeout_sec = 600.0\n",
+		"task.toml":              "version = \"1.0\"\nschema_version = \"1.3\"\n\n[verifier]\ntimeout_sec = 900.0\n\n[agent]\ntimeout_sec = 1800.0\n\n[environment]\nbuild_timeout_sec = 600.0\nnetwork_mode = \"public\"\n",
 		"instruction.md":         "Fix the failing behavior in " + taskID + ".\n",
 		"environment/Dockerfile": "FROM docker.io/swerebenchv2/" + strings.ToLower(taskID) + ":latest@sha256:" + imageDigest + "\n",
 		"tests/test.sh":          "#!/bin/bash\nset -euo pipefail\necho 1 > /logs/verifier/reward.txt\n",
 		"tests/config.json":      `{"FAIL_TO_PASS":["test_a","test_b"],"PASS_TO_PASS":["test_c"]}`,
 	}
 	for rel, content := range files {
-		mode := os.FileMode(0o600)
-		if rel == "tests/test.sh" {
-			mode = 0o700
-		}
-		if err := os.WriteFile(filepath.Join(taskDir, rel), []byte(content), mode); err != nil {
+		if err := os.WriteFile(filepath.Join(taskDir, rel), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
+		}
+		if rel == "tests/test.sh" {
+			if err := os.Chmod(filepath.Join(taskDir, rel), 0o700); err != nil { // #nosec G302 -- test fixture executable verifier script.
+				t.Fatal(err)
+			}
 		}
 	}
 }
@@ -130,8 +140,62 @@ func writeSWERebenchStudyAttempt(t *testing.T, arm matrixArm, task string, attem
 	}
 }
 
+func TestDeepSWEPreChangeAdapterIdentityAndStudyCacheReuse(t *testing.T) {
+	deepAdapterHash, err := embeddedPierAdapterSHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deepAdapterHash != preChangeDeepSWEAdapterSHA256 {
+		t.Fatalf("DeepSWE adapter SHA-256 drifted: got %s, want pre-change %s", deepAdapterHash, preChangeDeepSWEAdapterSHA256)
+	}
+	sweAdapterHash, err := embeddedPierAdapterSHA256ForSource(BenchmarkSourceSWERebenchV2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sweAdapterHash == preChangeDeepSWEAdapterSHA256 {
+		t.Fatal("SWE-rebench adapter must have a distinct identity from DeepSWE adapter")
+	}
+
+	// Verify a pre-change DeepSWE study cache is reused through RunStudy with zero new execution.
+	root := t.TempDir()
+	writeBareStudy(t, root, "luna", "low")
+	writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"fixture"}`))
+	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
+	stubStudyInfrastructure(t, root)
+
+	seeded, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	if err != nil {
+		t.Fatalf("seed DeepSWE study: %v", err)
+	}
+	var manifest immutableStudyManifest
+	if err := readStudyJSON(filepath.Join(root, ".agent-layer", "state", "benchmarks", "deepswe", "studies", seeded.StudyID, "study-manifest.json"), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Arms) != 1 || manifest.Arms[0].Adapter != preChangeDeepSWEAdapterSHA256 {
+		t.Fatalf("manifest recorded adapter %+v, want %s", manifest.Arms, preChangeDeepSWEAdapterSHA256)
+	}
+
+	// Re-open the cached study through RunStudy with all execution/preflight hooks forbidden.
+	preflightBenchmark = func([]parsedSelection) error { return fmt.Errorf("unexpected preflight") }
+	verifyBenchmarkPier = func(context.Context) error { return fmt.Errorf("unexpected pier verification") }
+	prepareBenchmarkTaskSet = func(context.Context, string, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+		return nil, nil, fmt.Errorf("unexpected task preparation")
+	}
+	if err := os.Remove(filepath.Join(root, ".codex", "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	reuseExec := &studyWorkflowExecutor{}
+	reused, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, reuseExec)
+	if err != nil {
+		t.Fatalf("cached pre-change DeepSWE study was not reused: %v", err)
+	}
+	if len(reuseExec.calls) != 0 || reused.StudyID != seeded.StudyID || reused.Completed != 2 || reused.Missing != 0 {
+		t.Fatalf("unexpected reused study outcome: calls=%d outcome=%+v", len(reuseExec.calls), reused)
+	}
+}
+
 func TestSWERebenchSelectionValidationAndDeepSWEIsolation(t *testing.T) {
-	published := makeSWERebenchSelection("claude/claude-fable-5", "high", sweRebenchCostSourcePublished, "claude-code", "claude-fable-5", "high", 2)
+	published := makeSWERebenchSelection("codex/gpt-5.6-sol", "medium", sweRebenchCostSourcePublished, "codex", "gpt-5.6-sol", "medium", 2)
 	raw, err := json.Marshal(published)
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +221,7 @@ func TestSWERebenchSelectionValidationAndDeepSWEIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	studyPath := filepath.Join(dir, "study.toml")
-	if err := os.WriteFile(studyPath, []byte("selection = \"selection.json\"\n[[experiments]]\nname = \"bare\"\nmodel = \"claude/claude-fable-5\"\nreasoning = \"high\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(studyPath, []byte("selection = \"selection.json\"\n[[experiments]]\nname = \"bare\"\nmodel = \"codex/gpt-5.6-sol\"\nreasoning = \"medium\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	source, dataset, err := StudyBenchmarkSource(studyPath)
@@ -181,11 +245,11 @@ func TestSWERebenchSelectionValidationAndDeepSWEIsolation(t *testing.T) {
 			}
 		}},
 		{"mixed configurationId", func(s *matrixSelection) { s.Tasks[1].PublishedVariance.ConfigurationID = "other-config" }},
-		{"model mismatch", func(s *matrixSelection) { s.Tasks[0].PublishedVariance.PublishedModel = "gpt-5.6-sol" }},
+		{"model mismatch", func(s *matrixSelection) { s.Tasks[0].PublishedVariance.PublishedModel = "gemini-3.5-flash" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			bad := makeSWERebenchSelection("claude/claude-fable-5", "high", sweRebenchCostSourcePublished, "claude-code", "claude-fable-5", "high", 2)
+			bad := makeSWERebenchSelection("codex/gpt-5.6-sol", "medium", sweRebenchCostSourcePublished, "codex", "gpt-5.6-sol", "medium", 2)
 			tc.mutate(&bad)
 			data, _ := json.Marshal(bad)
 			if _, _, err := loadMatrixSelection("", data); err == nil {
@@ -206,14 +270,127 @@ func TestSWERebenchSelectionValidationAndDeepSWEIsolation(t *testing.T) {
 	}
 }
 
-func TestEnsurePinnedHarborDatasetCachesDetectsTamperingAndReadiness(t *testing.T) {
-	origDownload := runHarborDownloadCommand
-	t.Cleanup(func() { runHarborDownloadCommand = origDownload })
+func TestSWERebenchJSSelectorOutputValidatesInGo(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node unavailable")
+	}
+	script := `
+const fs = require("node:fs");
+const mod = require("./scripts/swe-rebench-deltaselect.js");
+const pricing = mod.parsePricingYaml(fs.readFileSync(mod.DEFAULT_PRICING_PATH, "utf8"));
+function makeRows(pubNonClaude) {
+  const cfgs = [
+    { id: "codex", model: "gpt-5.6-sol", scaffold: "codex", company: "OpenAI", reasoning: "medium", bias: 0.8 },
+    { id: "grok-4.5", model: "grok-4.5", scaffold: "swelike", company: "xAI", reasoning: null, bias: 0.55 },
+    { id: "claude-code", model: "claude-fable-5", scaffold: "claude-code", company: "Anthropic", reasoning: "high", bias: 0.9 },
+    { id: "unpriced", model: "glm-5.2", scaffold: "swelike", company: "Z.ai", reasoning: null, bias: 0.2 },
+  ];
+  const tasks = ["Org__Repo-1", "Org__Repo-2", "Org__Repo-3"];
+  const rows = [];
+  for (let ti = 0; ti < tasks.length; ti++) {
+    for (let ci = 0; ci < cfgs.length; ci++) {
+      const c = cfgs[ci];
+      for (let r = 0; r < 5; r++) {
+        const resolved = ((r + 0.5) / 5 <= Math.max(0.05, Math.min(0.95, c.bias - 0.1 * ti + (ci === 1 && ti === 1 ? 0.15 : 0)))) ? 1 : 0;
+        const isPub = c.id === "claude-code" || (pubNonClaude && c.id !== "unpriced");
+        rows.push({
+          trajectory_id: c.id + "__" + r + "__" + tasks[ti],
+          instance_id: tasks[ti], repo: "Org/Repo", programming_language: "Go",
+          agent_config_id: c.id, canonical_model: c.model, company: c.company,
+          scaffold: c.scaffold, reasoning_effort: c.reasoning, run_index: r, resolved,
+          cost_usd: isPub ? (1.2 + 0.1 * r + 0.2 * ti) : null,
+          tokens: c.id === "unpriced" ? null : { input: 500000 + r * 5000, cached_input: 400000, cache_creation: null, output: 6000, total: 506000 + r * 5000 },
+        });
+      }
+    }
+  }
+  return rows;
+}
+const prov = { sourceSha256: "a".repeat(64), pricingSha256: "b".repeat(64), retrievedAt: "2026-12-03T00:00:00.000Z" };
+const estSnap = mod.buildSWERebenchSnapshot(makeRows(false), pricing, prov, { validatePinnedPopulation: false });
+const pubSnap = mod.buildSWERebenchSnapshot(makeRows(true), pricing, prov, { validatePinnedPopulation: false });
+const out = [
+  mod.buildSWERebenchSelection(estSnap, { configId: "codex", budgetUsd: 100, repetitions: 2 }).document,
+  mod.buildSWERebenchSelection(estSnap, { configId: "grok-4.5", budgetUsd: 100, repetitions: 3 }).document,
+  mod.buildSWERebenchSelection(pubSnap, { configId: "codex", budgetUsd: 100, repetitions: 2 }).document,
+  mod.buildSWERebenchSelection(pubSnap, { configId: "grok-4.5", budgetUsd: 100, repetitions: 2 }).document,
+];
+process.stdout.write(JSON.stringify(out));
+`
+	cmd := exec.CommandContext(context.Background(), "node", "-e", script) // #nosec G204 -- invokes checked-in repo selector script.
+	cmd.Dir = filepath.Join("..", "..")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("JS selector execution failed: %v\n%s", err, output)
+	}
+	var selections []json.RawMessage
+	if err := json.Unmarshal(output, &selections); err != nil {
+		t.Fatalf("decode JS selections: %v", err)
+	}
+	if len(selections) != 4 {
+		t.Fatalf("got %d selections, want 4", len(selections))
+	}
+	wantCostSources := []string{
+		sweRebenchCostSourceEstimatedFromTokens,
+		sweRebenchCostSourceEstimatedFromTokens,
+		sweRebenchCostSourcePublished,
+		sweRebenchCostSourcePublished,
+	}
+	for index, raw := range selections {
+		loaded, id, err := loadMatrixSelection("", raw)
+		if err != nil {
+			t.Fatalf("Go loadMatrixSelection rejected JS selection #%d: %v\n%s", index, err, raw)
+		}
+		if loaded.Selector.CostSource != wantCostSources[index] || len(id) != 64 {
+			t.Fatalf("selection #%d: costSource=%q want %q, id=%q", index, loaded.Selector.CostSource, wantCostSources[index], id)
+		}
+	}
+}
 
-	downloads := 0
+func TestEnsurePinnedHarborDatasetEnforcesReleaseDigestAndDetectsTampering(t *testing.T) {
+	origDownload := runHarborDownloadCommand
+	origSpec := sweRebenchReleaseSpec
+	t.Cleanup(func() {
+		runHarborDownloadCommand = origDownload
+		sweRebenchReleaseSpec = origSpec
+	})
+
+	// Build a 2-task fixture once to compute its exact expected release digest.
 	digestA := strings.Repeat("1", 64)
 	digestB := strings.Repeat("2", 64)
-	runHarborDownloadCommand = func(_ context.Context, dataset, outputDir string) ([]byte, error) {
+	refDir := filepath.Join(t.TempDir(), "tasks")
+	if err := os.MkdirAll(refDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeSWERebenchTaskFixture(t, refDir, "Org__Repo-10", digestA)
+	writeSWERebenchTaskFixture(t, refDir, "alpha__beta-2", digestB)
+	refChecksums, err := computeHarborTaskChecksums(refDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedDigest := computeHarborReleaseDigest(refChecksums)
+	sweRebenchReleaseSpec = harborReleaseSpec{taskCount: 2, releaseDigest: expectedDigest}
+
+	// Incomplete export (1 of 2 tasks) must be rejected BEFORE cache promotion.
+	incompleteRepo := t.TempDir()
+	runHarborDownloadCommand = func(_ context.Context, _, outputDir string) ([]byte, error) {
+		exportRoot := filepath.Join(outputDir, SWERebenchV2DatasetName)
+		if err := os.MkdirAll(exportRoot, 0o700); err != nil {
+			return nil, err
+		}
+		writeSWERebenchTaskFixture(t, exportRoot, "Org__Repo-10", digestA)
+		return []byte("partial"), nil
+	}
+	if _, err := ensurePinnedHarborDataset(context.Background(), incompleteRepo, SWERebenchV2Dataset); err == nil {
+		t.Fatal("expected incomplete Harbor export to be rejected before promotion")
+	}
+	if _, statErr := os.Stat(harborDatasetCacheDir(incompleteRepo, SWERebenchV2Dataset)); !os.IsNotExist(statErr) {
+		t.Fatalf("rejected Harbor export must not occupy cache dir: %v", statErr)
+	}
+
+	// Complete export matching pinned digest succeeds and reuses cache.
+	downloads := 0
+	runHarborDownloadCommand = func(_ context.Context, _, outputDir string) ([]byte, error) {
 		downloads++
 		exportRoot := filepath.Join(outputDir, SWERebenchV2DatasetName)
 		if err := os.MkdirAll(exportRoot, 0o700); err != nil {
@@ -226,7 +403,6 @@ func TestEnsurePinnedHarborDatasetCachesDetectsTamperingAndReadiness(t *testing.
 		writeSWERebenchTaskFixture(t, exportRoot, "alpha__beta-2", digestB)
 		return []byte("downloaded"), nil
 	}
-
 	repo := t.TempDir()
 	root1, err := ensurePinnedHarborDataset(context.Background(), repo, SWERebenchV2Dataset)
 	if err != nil {
@@ -260,13 +436,12 @@ func TestEnsurePinnedHarborDatasetCachesDetectsTamperingAndReadiness(t *testing.
 
 	// Pier compose project normalization trims trailing _/- at the 32-char boundary like Pier 0.3.1.
 	longTask := "microsoft__typescript_compiler__-9999999"
-	// First 32 chars = "microsoft__typescript_compiler__" -> trimmed = "microsoft__typescript_compiler".
 	project, err := validatePierComposeProject("microsoft__typescript_compiler__Ab12Cd3", longTask)
 	if err != nil || project != "microsoft__typescript_compiler__ab12cd3" {
 		t.Fatalf("validatePierComposeProject = (%q, %v)", project, err)
 	}
 
-	// Mutating cached task tree triggers tamper detection.
+	// Mutating cached task tree triggers release-digest tamper detection.
 	if err := os.WriteFile(filepath.Join(root1, "tasks", "Org__Repo-10", "tests", "test.sh"), []byte("#!/bin/bash\nexit 0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +459,7 @@ func TestEnsurePinnedHarborDatasetCachesDetectsTamperingAndReadiness(t *testing.
 	}
 }
 
-func TestSWERebenchTreatmentAndStartupArguments(t *testing.T) {
+func TestSWERebenchTreatmentAndSeparateVerifierStaging(t *testing.T) {
 	repo := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(repo, ".codex"), 0o700); err != nil {
 		t.Fatal(err)
@@ -308,13 +483,11 @@ func TestSWERebenchTreatmentAndStartupArguments(t *testing.T) {
 	if strings.Contains(strings.Join(args, " "), "--agent-env PATH=") {
 		t.Fatalf("SWE-rebench must not clobber container PATH: %v", args)
 	}
-	for _, kwarg := range []string{"remote_workspace=auto", "export_model_patch=true", "materialize_submission=true"} {
-		if !slices.Contains(args, kwarg) {
-			t.Fatalf("expected SWE-rebench kwarg %q in %v", kwarg, args)
-		}
+	if !slices.Contains(args, "pier_agent_layer_swerebench:AgentLayerSWERebenchCodex") || !slices.Contains(args, "remote_workspace=auto") {
+		t.Fatalf("unexpected SWE-rebench treatment args: %v", args)
 	}
 
-	// DeepSWE preserves PATH override and default /app workspace.
+	// DeepSWE preserves original adapter import path and PATH override.
 	deepReq := req
 	deepReq.BenchmarkSource = BenchmarkSourceDeepSWE
 	deepReq.Dataset = ""
@@ -322,22 +495,57 @@ func TestSWERebenchTreatmentAndStartupArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(deepArgs, " "), "--agent-env PATH=") || slices.Contains(deepArgs, "remote_workspace=auto") {
+	if !slices.Contains(deepArgs, "pier_agent_layer:AgentLayerCodex") || !strings.Contains(strings.Join(deepArgs, " "), "--agent-env PATH=") {
 		t.Fatalf("DeepSWE treatment arguments drifted: %v", deepArgs)
 	}
 
-	// Startup arguments enable egress lockdown and skip DeepSWE separate verifier context.
+	// SWE-rebench task staging enforces separate-container patch-only verifier and deterministic checksum.
 	datasetRoot := t.TempDir()
 	writeSWERebenchTaskFixture(t, filepath.Join(datasetRoot, "tasks"), "Org__Repo-10", strings.Repeat("3", 64))
-	envArgs, err := prepareTaskStartupForSource(BenchmarkSourceSWERebenchV2, datasetRoot, "Org__Repo-10", t.TempDir())
+	stage1, stage2 := t.TempDir(), t.TempDir()
+	tasksRoot1, checksum1, envArgs1, err := prepareTaskExecutionForSource(BenchmarkSourceSWERebenchV2, datasetRoot, "Org__Repo-10", stage1)
 	if err != nil {
-		t.Fatalf("prepareTaskStartupForSource failed: %v", err)
+		t.Fatalf("prepareTaskExecutionForSource failed: %v", err)
 	}
-	if !slices.Contains(envArgs, "enforce_egress_lockdown=true") {
-		t.Fatalf("expected enforce_egress_lockdown=true in %v", envArgs)
+	_, checksum2, _, err := prepareTaskExecutionForSource(BenchmarkSourceSWERebenchV2, datasetRoot, "Org__Repo-10", stage2)
+	if err != nil || checksum1 == "" || checksum1 != checksum2 {
+		t.Fatalf("staged SWE-rebench task checksum must be deterministic across grading and replay: %q vs %q err=%v", checksum1, checksum2, err)
 	}
-	if strings.Contains(strings.Join(envArgs, " "), "verifier_context=") {
-		t.Fatalf("SWE-rebench must not inject separate DeepSWE verifier_context: %v", envArgs)
+	stagedTask := filepath.Join(tasksRoot1, "Org__Repo-10")
+	for _, want := range []string{
+		"enforce_egress_lockdown=true",
+		"isolate_agent_verifier_dir=true",
+		"verifier_source_root=" + filepath.Join(stagedTask, "tests"),
+	} {
+		if !slices.Contains(envArgs1, want) {
+			t.Fatalf("expected %q in SWE-rebench env args: %v", want, envArgs1)
+		}
+	}
+	if strings.Contains(strings.Join(envArgs1, " "), "verifier_context=") {
+		t.Fatalf("SWE-rebench prebuilt separate verifier must not pass verifier_context: %v", envArgs1)
+	}
+	rawTOML, err := os.ReadFile(filepath.Join(stagedTask, taskTOMLFile)) // #nosec G304 -- test reads staged task.toml.
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := toml.Unmarshal(rawTOML, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	verifierCfg, _ := parsed["verifier"].(map[string]any)
+	envCfg, _ := parsed["environment"].(map[string]any)
+	if verifierCfg["environment_mode"] != "separate" || verifierCfg["network_mode"] != "no-network" || envCfg["network_mode"] != "no-network" {
+		t.Fatalf("staged task.toml did not enforce separate no-network verifier: %+v", parsed)
+	}
+	wrapperBytes, err := os.ReadFile(filepath.Join(stagedTask, "tests", "test.sh")) // #nosec G304 -- test reads staged wrapper.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wrapperBytes), "/logs/artifacts/model.patch") || !strings.Contains(string(wrapperBytes), "/tests/upstream_test.sh") {
+		t.Fatalf("unexpected verifier wrapper: %s", wrapperBytes)
+	}
+	if _, err := os.Stat(filepath.Join(stagedTask, "tests", "upstream_test.sh")); err != nil {
+		t.Fatalf("upstream_test.sh missing: %v", err)
 	}
 }
 
@@ -365,11 +573,11 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 		Task:                  "Org__Repo-10",
 		TaskChecksum:          strings.Repeat("4", 64),
 		Attempt:               1,
-		Provider:              adapterClaudeCode,
-		PublishedModel:        "claude/claude-fable-5",
-		RuntimeModel:          "claude-fable-5",
-		ReasoningEffort:       effortHigh,
-		ProviderClientVersion: ClaudeClientVersion,
+		Provider:              adapterCodex,
+		PublishedModel:        "codex/gpt-5.6-sol",
+		RuntimeModel:          "openai/gpt-5.6-sol",
+		ReasoningEffort:       effortMedium,
+		ProviderClientVersion: ExplicitCodexClientVersion,
 		Status:                statusSuccess,
 		StartedAt:             now,
 		FinishedAt:            now,
@@ -433,8 +641,8 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	}
 
 	// 2. Binary calibrated StudyReport (1-rep published_proxy + HTML rendering).
-	selection := makeSWERebenchSelection("claude/claude-fable-5", "high", sweRebenchCostSourcePublished, "claude-code", "claude-fable-5", "high", 1)
-	model, effort, err := ParseModelSelection("claude/claude-fable-5:high")
+	selection := makeSWERebenchSelection("codex/gpt-5.6-sol", "medium", sweRebenchCostSourceEstimatedFromTokens, "codex", "gpt-5.6-sol", "medium", 1)
+	model, effort, err := ParseModelSelection("codex/gpt-5.6-sol:medium")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +659,6 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	}
 	checksums := map[string]string{"org__repo-1": strings.Repeat("6", 64), "org__repo-2": strings.Repeat("7", 64)}
 	envs := map[string]string{"org__repo-1": "img@sha256:1", "org__repo-2": "img@sha256:2"}
-	// bare: 0, 1 => calibrated 0.5*(0.2) + 0.5*(0.8) = 0.50; treated: 1, 1 => calibrated 0.80.
 	writeSWERebenchStudyAttempt(t, arms[0], "org__repo-1", 1, checksums["org__repo-1"], envs["org__repo-1"], 0, 1.0)
 	writeSWERebenchStudyAttempt(t, arms[0], "org__repo-2", 1, checksums["org__repo-2"], envs["org__repo-2"], 1, 1.0)
 	writeSWERebenchStudyAttempt(t, arms[1], "org__repo-1", 1, checksums["org__repo-1"], envs["org__repo-1"], 1, 1.0)

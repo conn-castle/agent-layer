@@ -86,7 +86,7 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 	}
 	result := AttemptResult{
 		SchemaVersion: StorageSchemaVersion, EventID: request.EventID,
-		Attempt: request.Attempt, Task: request.Task, TaskChecksum: raw.TaskChecksum,
+		Attempt: request.Attempt, Task: request.Task, TaskChecksum: request.TaskChecksum,
 		EnvironmentIdentity: request.EnvironmentIdentity,
 		StartedAt:           raw.StartedAt, FinishedAt: raw.FinishedAt, Provider: provider,
 		PublishedModel: request.Model.PublishedIdentifier,
@@ -305,10 +305,11 @@ func readPierTaskResult(stage string, request ExecutionRequest) (pierTaskResult,
 		if identity.TaskChecksum == "" {
 			continue
 		}
-		if request.TaskChecksum == "" || identity.TaskChecksum != request.TaskChecksum {
+		expectedChecksum := request.pierTaskChecksum()
+		if expectedChecksum == "" || identity.TaskChecksum != expectedChecksum {
 			return pierTaskResult{}, fmt.Errorf(
 				"pier task checksum %q does not match the pinned %s checksum %q",
-				identity.TaskChecksum, request.Task, request.TaskChecksum,
+				identity.TaskChecksum, request.Task, expectedChecksum,
 			)
 		}
 		var candidate pierTaskResult

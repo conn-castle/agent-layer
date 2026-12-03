@@ -14,6 +14,8 @@ const (
 	DeepSWECommit               = "e016041a6ccf8da29906afc9a3f5a8df940a1f78"
 	SWERebenchV2Dataset         = "ibragim-badertdinov/swe-rebench-07-2026@2026-07-r4"
 	SWERebenchV2DatasetName     = "swe-rebench-07-2026"
+	SWERebenchV2TaskCount       = 111
+	SWERebenchV2ReleaseDigest   = "cba87306e7cb0018fddd8879f0499d394a0c51b23c47bf33d59802cbda3f67da"
 	HarborVersion               = "0.27.0"
 	PierVersion                 = "0.3.1"
 	CodexClientVersion          = "0.146.0"
