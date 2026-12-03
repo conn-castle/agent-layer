@@ -440,10 +440,10 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f2p, p2p, err := pinnedSWERebenchTaskTestTotals(ExecutionRequest{
+	if f2p, p2p, err := pinnedTaskTestTotals(ExecutionRequest{
 		RepoRoot: repo, BenchmarkSource: BenchmarkSourceSWERebenchV2, Dataset: SWERebenchV2Dataset, Task: "Org__Repo-10", TaskChecksum: checksum,
 	}); err != nil || f2p != 2 || p2p != 1 {
-		t.Fatalf("pinnedSWERebenchTaskTestTotals = (%d, %d, %v), want (2, 1, nil)", f2p, p2p, err)
+		t.Fatalf("pinnedTaskTestTotals = (%d, %d, %v), want (2, 1, nil)", f2p, p2p, err)
 	}
 
 	selection := makeSWERebenchSelection("codex/gpt-5.6-sol", "medium", sweRebenchCostSourceEstimatedFromTokens, "codex", "gpt-5.6-sol", "medium", 1)

@@ -23,7 +23,7 @@ const {
   lookupPricingModel,
   parsePricingYaml,
   resolveSelectorIdentity,
-  verifyAndHashParquetDirectory,
+  resolveVerifiedParquetShards,
 } = require("./swe-rebench-deltaselect.js");
 
 function makeFixtureRows({ publishedNonClaude = false } = {}) {
@@ -270,7 +270,7 @@ test("CLI rejects partial parquet directories and partial corpora", () => {
     // 1-shard parquet dir must be rejected by shard verification.
     fs.writeFileSync(path.join(tmpDir, "0.parquet"), "not-a-full-pinned-shard");
     assert.throws(
-      () => verifyAndHashParquetDirectory(tmpDir),
+      () => resolveVerifiedParquetShards(tmpDir),
       /expected all 9 pinned shards/,
     );
 

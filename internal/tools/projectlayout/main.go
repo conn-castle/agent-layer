@@ -60,7 +60,7 @@ func generate(root string, check bool) error {
 	sections := []struct{ file, start, end, content string }{
 		{"internal/templates/agent-layer.gitignore", "# BEGIN GENERATED PATHS", "# END GENERATED PATHS", ignores.String()},
 		{"internal/benchmark/assets/pier_agent_layer.py", "# BEGIN GENERATED PATHS", "# END GENERATED PATHS", fmt.Sprintf(
-			"REMOTE_WORKING = f\"{REMOTE_WORKSPACE}/%s\"\nREMOTE_RUN_DIRS = f\"{REMOTE_WORKSPACE}/%s {REMOTE_WORKSPACE}/%s\"\n",
+			"REMOTE_WORKING_REL = %q\nREMOTE_RUN_DIRS_REL = (%q, %q)\nREMOTE_WORKING = f\"{REMOTE_WORKSPACE}/{REMOTE_WORKING_REL}\"\nREMOTE_RUN_DIRS = \" \".join(f\"{REMOTE_WORKSPACE}/{path}\" for path in REMOTE_RUN_DIRS_REL)\n",
 			projectpaths.Working, projectpaths.Runs, projectpaths.LegacyRuns)},
 		{"site/docs/reference.mdx", "{/* BEGIN GENERATED PATHS */}", "{/* END GENERATED PATHS */}", fmt.Sprintf(
 			"\n| Directory | Use |\n| --- | --- |\n| `%s/` | Plans, reports, handoffs, and evidence worth retaining |\n| `%s/` | Regenerable downloads, build outputs, and disposable intermediate files |\n| `%s/` | Task worktrees created with Git and import-conflict workspaces |\n| `%s/` | Machine-managed launch and dispatch records |\n\n",

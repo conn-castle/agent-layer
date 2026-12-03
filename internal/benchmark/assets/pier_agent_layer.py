@@ -57,8 +57,10 @@ RUNNER_ARCHIVE_FILENAME = "runner.tar.gz"
 RUNNER_INLINE_CHUNK_CHARS = 61440
 RUNNER_MAX_INSTALL_CHUNKS = 50
 # BEGIN GENERATED PATHS
-REMOTE_WORKING = f"{REMOTE_WORKSPACE}/.agent-layer/working"
-REMOTE_RUN_DIRS = f"{REMOTE_WORKSPACE}/.agent-layer/state/runs {REMOTE_WORKSPACE}/.agent-layer/tmp/runs"
+REMOTE_WORKING_REL = ".agent-layer/working"
+REMOTE_RUN_DIRS_REL = (".agent-layer/state/runs", ".agent-layer/tmp/runs")
+REMOTE_WORKING = f"{REMOTE_WORKSPACE}/{REMOTE_WORKING_REL}"
+REMOTE_RUN_DIRS = " ".join(f"{REMOTE_WORKSPACE}/{path}" for path in REMOTE_RUN_DIRS_REL)
 # END GENERATED PATHS
 # "task" is already a derived plan artifact name in the workflow skills.
 REMOTE_SPEC_FILE = f"{REMOTE_WORKING}/spec.md"
@@ -498,7 +500,7 @@ destination = artifacts_dir / "model.patch"
 
 base_commit = json.loads(snapshot_path.read_text(encoding="utf-8"))["base"]
 diff = subprocess.run(
-    ["git", "-C", str(workspace), "diff", "--binary", base_commit, "HEAD"],
+    ["git", "-c", f"safe.directory={workspace}", "-C", str(workspace), "diff", "--binary", base_commit, "HEAD"],
     capture_output=True,
     check=False,
 )
@@ -529,9 +531,9 @@ def _as_bool(value: object) -> bool:
 def _validate_resolved_workspace(raw: str) -> str:
     workspace = raw.strip()
     if (
-        not workspace
-        or not workspace.startswith("/")
-        or any(ch in workspace for ch in "\r\n\t\x00'\"`$;|&<>")
+        not re.fullmatch(r"/[A-Za-z0-9._/-]+", workspace)
+        or not workspace.rstrip("/")
+        or ".." in workspace.split("/")
     ):
         raise RuntimeError(f"Invalid resolved container git workspace: {raw!r}")
     return workspace
@@ -542,9 +544,9 @@ def _bind_workspace(workspace: str) -> None:
     global REMOTE_WORKSPACE, REMOTE_PROJECT_CODEX_HOME, REMOTE_WORKING, REMOTE_RUN_DIRS, REMOTE_SPEC_FILE
     REMOTE_WORKSPACE = workspace
     REMOTE_PROJECT_CODEX_HOME = f"{workspace}/.codex"
-    REMOTE_WORKING = f"{workspace}/.agent-layer/working"
-    REMOTE_RUN_DIRS = f"{workspace}/.agent-layer/state/runs {workspace}/.agent-layer/tmp/runs"
-    REMOTE_SPEC_FILE = f"{workspace}/.agent-layer/working/spec.md"
+    REMOTE_WORKING = f"{workspace}/{REMOTE_WORKING_REL}"
+    REMOTE_RUN_DIRS = " ".join(f"{workspace}/{path}" for path in REMOTE_RUN_DIRS_REL)
+    REMOTE_SPEC_FILE = f"{REMOTE_WORKING}/spec.md"
 
 
 def _patch_codex_nvm_install_spec(spec: AgentInstallSpec) -> AgentInstallSpec:
@@ -1388,10 +1390,7 @@ for runs_dir in {run_dirs!r}:
     if not root.is_dir():
         continue
     for record_path in sorted(root.glob("*/dispatch.json")):
-        try:
-            record = json.loads(record_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
+        record = json.loads(record_path.read_text(encoding="utf-8"))
         session_id = record.get("provider_session_id")
         if isinstance(session_id, str) and session_id:
             ids.add(session_id)
@@ -1530,7 +1529,6 @@ for session_id in sorted(ids):
 
     async def _prepare(self, instruction: str, environment) -> str:
         """Install the treatment and return the instruction the agent receives."""
-        await self._resolve_workspace(environment)
         await self._snapshot_workspace(environment)
         if self._treatment_mode != "instructions-and-skills":
             return instruction
@@ -2204,7 +2202,10 @@ class AgentLayerCodex(_AgentLayerTreatment, Codex):
     """Pier Codex adapter with one immutable Agent Layer treatment."""
 
     def install_spec(self) -> AgentInstallSpec:
-        return _patch_codex_nvm_install_spec(super().install_spec())
+        spec = super().install_spec()
+        if self._export_model_patch or self._remote_workspace_spec:
+            return _patch_codex_nvm_install_spec(spec)
+        return spec
 
     def network_allowlist(self) -> NetworkAllowlist:
         inherited = super().network_allowlist()

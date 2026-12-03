@@ -18,15 +18,15 @@ const SOURCE_URL =
   "https://huggingface.co/datasets/nebius/SWE-rebench-leaderboard-trajectories/tree/main/data/multilingual_2026_07";
 const HF_DATASET_REVISION = "ed7fa382d5a6bbdd1524a0fde184f76fc88982e8";
 const PINNED_PARQUET_SHARDS = Object.freeze([
-  { filename: "train-00000-of-00009.parquet", size: 16198531, sha256: "9f6f2b18a795380c67ce35f13a4a3a4885f96dd4f4f7241b39c690deeb2438fe" },
-  { filename: "train-00001-of-00009.parquet", size: 43751094, sha256: "1f14cadb6fd6dc0b1cd11624d666b520998494f56ab763a0ab7287a69839c9ca" },
-  { filename: "train-00002-of-00009.parquet", size: 13203908, sha256: "87da2f64f7257560af6cffa00e437f36560d8b22e4d551d713617cd3f7fa1cf6" },
-  { filename: "train-00003-of-00009.parquet", size: 16267684, sha256: "97bea838e0ea9f553abc852ce7d00dfc17de93ddab21e75e51a7f0200f1466e2" },
-  { filename: "train-00004-of-00009.parquet", size: 22072796, sha256: "fc1dfef9e95b453c0a0fe96b745c66200623ca0a4365053f0bc42e698ce20284" },
-  { filename: "train-00005-of-00009.parquet", size: 26796183, sha256: "cd6d4e2b9a69a93f1744e050da4a307b3f4861112b9e70f8514b8b57f6cc7f92" },
-  { filename: "train-00006-of-00009.parquet", size: 19510486, sha256: "8e6f5f0c16def9a04a156b79aa78bf9f827d525be362b13c066e0458a9f2d9ad" },
-  { filename: "train-00007-of-00009.parquet", size: 23200109, sha256: "c417597e69b38e054963581b5d1e707b55007ab732fec979cda26ff5b8382697" },
-  { filename: "train-00008-of-00009.parquet", size: 13088225, sha256: "555969d3cc01037da83408a47846443f3dcc60fbb9d3d455f739aec3aec99bb3" },
+  { filename: "train-00000-of-00009.parquet", sha256: "9f6f2b18a795380c67ce35f13a4a3a4885f96dd4f4f7241b39c690deeb2438fe" },
+  { filename: "train-00001-of-00009.parquet", sha256: "1f14cadb6fd6dc0b1cd11624d666b520998494f56ab763a0ab7287a69839c9ca" },
+  { filename: "train-00002-of-00009.parquet", sha256: "87da2f64f7257560af6cffa00e437f36560d8b22e4d551d713617cd3f7fa1cf6" },
+  { filename: "train-00003-of-00009.parquet", sha256: "97bea838e0ea9f553abc852ce7d00dfc17de93ddab21e75e51a7f0200f1466e2" },
+  { filename: "train-00004-of-00009.parquet", sha256: "fc1dfef9e95b453c0a0fe96b745c66200623ca0a4365053f0bc42e698ce20284" },
+  { filename: "train-00005-of-00009.parquet", sha256: "cd6d4e2b9a69a93f1744e050da4a307b3f4861112b9e70f8514b8b57f6cc7f92" },
+  { filename: "train-00006-of-00009.parquet", sha256: "8e6f5f0c16def9a04a156b79aa78bf9f827d525be362b13c066e0458a9f2d9ad" },
+  { filename: "train-00007-of-00009.parquet", sha256: "c417597e69b38e054963581b5d1e707b55007ab732fec979cda26ff5b8382697" },
+  { filename: "train-00008-of-00009.parquet", sha256: "555969d3cc01037da83408a47846443f3dcc60fbb9d3d455f739aec3aec99bb3" },
 ]);
 const EXPECTED_TASK_COUNT = 111;
 const EXPECTED_TASK_SET_SHA256 = "34fbeaa82b022acac9b89f2780bd569e4e910532855e0274b772adc00d8f3336";
@@ -49,11 +49,10 @@ const DEFAULT_CACHE_DIR = path.resolve(__dirname, "../.agent-layer/cache/swe-reb
 const REQUIRED_RATE_KEYS = ["uncached_input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
 
 const PARQUET_EXTRACTOR_PYTHON = `
-import glob, json, os, re, sys, pyarrow.parquet as pq
-args = sys.argv[1:]
-paths = sorted(glob.glob(os.path.join(args[0], "*.parquet"))) if len(args) == 1 and os.path.isdir(args[0]) else list(args)
+import json, re, sys, pyarrow.parquet as pq
+paths = sys.argv[1:]
 if not paths:
-    raise SystemExit(f"No .parquet files provided: {args!r}")
+    raise SystemExit("No .parquet files provided")
 COLUMNS = ["trajectory_id", "instance_id", "repo", "programming_language", "agent_config_id", "canonical_model", "company", "scaffold", "reasoning_effort", "run_index", "resolved", "exit_status", "trajectory"]
 def extract_effort(events):
     for ev in (events[:5] if isinstance(events, list) else ()):
@@ -122,10 +121,7 @@ function parsePricingYaml(yamlText) {
       if (!short || !REQUIRED_RATE_KEYS.every((k) => Number.isFinite(short[k]) && short[k] >= 0)) {
         throw new Error(`Pricing entry ${provider}/${model} is missing complete short_context rates.`);
       }
-      providers[provider][model] = {
-        longContextThresholdTokens: Number(raw.long_context_threshold_tokens) || 0,
-        rates: raw.rates,
-      };
+      providers[provider][model] = { rates: { short_context: short } };
     }
   }
   return { unitTokens: root.unit_tokens, providers };
@@ -483,8 +479,6 @@ function resolveVerifiedParquetShards(parquetDir) {
   return { sha256: hash.digest("hex"), orderedPaths };
 }
 
-const verifyAndHashParquetDirectory = (parquetDir) => resolveVerifiedParquetShards(parquetDir).sha256;
-
 function extractParquetRows(parquetPaths) {
   const result = childProcess.spawnSync(
     "uvx",
@@ -553,7 +547,7 @@ function parseCliArgs(argv) {
     return {
       command, snapshotPath: v.snapshot, configId: v.config,
       budgetUsd: Number(v.budget), repetitions: Number(v.repetitions),
-      minHeadroom: v["min-headroom"] !== undefined ? Number(v["min-headroom"]) : 0,
+      minHeadroom: v["min-headroom"] !== undefined ? Number(v["min-headroom"]) : undefined,
       manualExclusions: (v.exclude ?? []).flatMap((x) => x.split(",")).map((x) => x.trim()).filter(Boolean),
       outputPath: v.output ?? null,
     };
@@ -631,5 +625,5 @@ module.exports = {
   SELECTION_SCHEMA, SELECTION_SCHEMA_VERSION, SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA_VERSION, SOURCE_URL,
   buildSWERebenchSelection, buildSWERebenchSnapshot, estimateTrialCostFromTokens,
   lookupPricingModel, parseCliArgs, parsePricingYaml, resolveSelectorIdentity,
-  resolveVerifiedParquetShards, verifyAndHashParquetDirectory,
+  resolveVerifiedParquetShards,
 };

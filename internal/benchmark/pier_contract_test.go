@@ -865,6 +865,27 @@ with tempfile.TemporaryDirectory() as tmp:
     symlink_step = next(s for s in spec.steps if "for bin in node codex" in s.run)
     assert "nvm.sh" in symlink_step.run, symlink_step.run
 
+    # Default DeepSWE Codex adapter keeps upstream install_spec unpatched (does not overwrite container node).
+    from pier.agents.installed.codex import Codex
+    deepswe_agent = adapter.AgentLayerCodex(
+        logs_dir=root / "logs-deepswe", model_name="openai/gpt-5.6-sol",
+        version="` + ExplicitCodexClientVersion + `",
+        treatment_agent="codex", treatment_model="gpt-5.6-sol",
+        treatment_reasoning_effort="medium", treatment_mode="bare",
+    )
+    deep_spec = deepswe_agent.install_spec()
+    assert deep_spec == Codex.install_spec(deepswe_agent), deep_spec
+    deep_symlink_step = next(s for s in deep_spec.steps if "for bin in node codex" in s.run)
+    assert "nvm_candidate" not in deep_symlink_step.run, deep_symlink_step.run
+
+    # Workspace validation rejects unsafe characters and traversal segments.
+    for bad_ws in ("/app/foo bar", "/app/$(id)", "/app/../etc", "relative/path", "///"):
+        try:
+            adapter._validate_resolved_workspace(bad_ws)
+            raise AssertionError(f"expected invalid workspace to fail: {bad_ws!r}")
+        except RuntimeError:
+            pass
+
     # 2. _MODEL_PATCH_EXPORT_SCRIPT clears agent-dropped artifacts and writes ONLY model.patch matching submission.sha256.
     sub = adapter.WorkspaceSubmission(str(repo), [".agent-layer"])
     sub.snapshot_path = root / "workspace.json"

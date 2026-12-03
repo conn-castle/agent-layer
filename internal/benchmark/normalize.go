@@ -119,20 +119,15 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 	result.Status = statusSuccess
 	if terminalTimeout {
 		result.VerifierOutcome = verifierOutcomeTestTimeout
+		f2pTotal, p2pTotal, totalErr := pinnedTaskTestTotals(request)
+		if totalErr != nil {
+			return AttemptResult{}, totalErr
+		}
+		result.F2PTotal = f2pTotal
 		if isSWERebenchSource(request.BenchmarkSource) {
-			f2pTotal, p2pTotal, totalErr := pinnedSWERebenchTaskTestTotals(request)
-			if totalErr != nil {
-				return AttemptResult{}, totalErr
-			}
 			result.Resolved = float64Pointer(0)
 			result.Reward = 0
-			result.F2PTotal = f2pTotal
 			result.P2PTotal = p2pTotal
-		} else {
-			result.F2PTotal, err = pinnedTaskF2PTotal(request)
-			if err != nil {
-				return AttemptResult{}, err
-			}
 		}
 	} else {
 		if raw.VerifierResult == nil {
