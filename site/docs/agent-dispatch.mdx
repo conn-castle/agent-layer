@@ -217,7 +217,7 @@ Tools from explicitly attached servers run without interactive approval prompts 
 Restrict which configured repository skills (`.agent-layer/skills/` and `.agent-layer/skills-imported/`) a conversation loads without modifying shared checkout skill directories:
 
 - **Default (all repo skills):** omit `--allow-skill` / `--no-skills` on the CLI, or omit `allowed_skills` in MCP `dispatch_start`.
-- **No repo skills:** pass `--no-skills` on the CLI, or `"allowed_skills": []` in MCP. Provider built-ins stay untouched.
+- **No repo skills:** pass `--no-skills` on the CLI, or `"allowed_skills": []` in MCP. Non-colliding provider built-ins stay untouched; on Claude (`skillOverrides`) and Antigravity (`skills.json` `exclude`), which filter by bare skill name, excluding a repo skill that shares a built-in's exact name also suppresses that built-in.
 - **Specific repo skills:** pass repeatable `--allow-skill <name>` on the CLI (mutually exclusive with `--no-skills`), or `"allowed_skills": ["skill-a", "skill-b"]` in MCP.
 
 Allowlisted names are validated against configured repository skills before launch (and `--skill <name>` is rejected if excluded by the session skill scope). The scope is persisted on the conversation and enforced automatically on every `continue` across all five dispatch providers (`codex`, `claude`, `muse`, `grok`, and `antigravity`), reported via `session_skills.supported` in `options`. See [session-scoped skills](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#session-scoped-skills).

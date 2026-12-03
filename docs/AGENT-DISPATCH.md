@@ -326,8 +326,12 @@ capability is available on both the CLI (`al dispatch start`, including with
   the CLI, or omit `allowed_skills` in MCP. Zero extra flags or overlays are
   applied.
 - **No repository skills:** pass `--no-skills` on the CLI, or
-  `"allowed_skills": []` in MCP. Disables all configured repository skills while
-  leaving provider built-ins untouched.
+  `"allowed_skills": []` in MCP. Disables all configured repository skills.
+  Provider built-in skills remain available, except that Claude
+  (`skillOverrides`) and Antigravity (`skills.json` `exclude`) filter by bare
+  skill name—if a repository defines a skill with the exact same name as a
+  provider built-in (for example `code-review` on Claude) and excludes it, the
+  same-named built-in is also suppressed.
 - **Explicit allowlist:** pass repeatable `--allow-skill <name>` on the CLI, or
   `"allowed_skills": ["a", "b"]` in MCP. Loads only those named configured
   repository skills.

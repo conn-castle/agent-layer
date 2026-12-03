@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -104,14 +106,45 @@ func TestSessionSkillsOptionsAndValidation(t *testing.T) {
 		}
 		requireDispatchExitCode(t, err, ExitUsage)
 	}
+
+	// Start must reject unknown allowlisted skills and conflicting --skill BEFORE
+	// reading an unwritten FIFO prompt file or acquiring the MCP provider slot.
+	fifoPath := filepath.Join(t.TempDir(), "prompt.fifo")
+	mustNoErr(t, syscall.Mkfifo(fifoPath, 0o600))
+	for _, tc := range []struct {
+		allowed *[]string
+		skill   string
+	}{
+		{skillListPtr("unknown"), ""},
+		{skillListPtr(), "alpha"},
+		{skillListPtr("alpha"), "imp-skill"},
+	} {
+		calledProvider := false
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := Start(StartOptions{
+			Context: ctx, Root: root, WorkDir: root, Agent: AgentCodex,
+			PromptFile: fifoPath, AllowedSkills: tc.allowed, Skill: tc.skill,
+			Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
+			beforeProvider: func(context.Context, string) (func(), error) {
+				calledProvider = true
+				return func() {}, nil
+			},
+		})
+		cancel()
+		requireDispatchExitCode(t, err, ExitUsage)
+		if calledProvider {
+			t.Fatalf("beforeProvider acquired before validating allowed=%v skill=%q", tc.allowed, tc.skill)
+		}
+	}
 }
 
 func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	writeTestSkill(t, root, "skills", "alpha")
 	writeTestSkill(t, root, "skills", "beta")
-	subWorkDir := filepath.Join(root, "sub")
-	mustNoErr(t, os.MkdirAll(subWorkDir, 0o700))
+	parentDir := filepath.Join(root, "parent")
+	leafDir := filepath.Join(parentDir, "leaf")
+	mustNoErr(t, os.MkdirAll(leafDir, 0o700))
 
 	agyAppData := filepath.Join(root, ".agy", "antigravity-cli")
 	agyCfgDir := filepath.Join(root, ".agy", "config")
@@ -121,8 +154,10 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 
 	grokHome := filepath.Join(root, ".grok-config")
 	origGrokCfg := "[compat.claude]\nagents = false\n[skills]\nignore = [" + encodeTOMLBasicString(filepath.Join(root, ".agents", "skills", "alpha")) + ", \"/custom/keep\"]\n"
+	const hooksPathsBody = "/opt/external/hook.sh\n"
 	writeTestFile(t, filepath.Join(grokHome, "auth.json"), `{"token":"t"}`, 0o600)
 	writeTestFile(t, filepath.Join(grokHome, "trusted_folders.toml"), "[folders]\n", 0o600)
+	writeTestFile(t, filepath.Join(grokHome, "hooks-paths"), hooksPathsBody, 0o600)
 	writeTestFile(t, filepath.Join(grokHome, "hooks", "pre.sh"), "#!/bin/sh\n", 0o700)
 	writeTestFile(t, filepath.Join(grokHome, "config.toml"), origGrokCfg, 0o600)
 
@@ -156,18 +191,24 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 
 	allowAlpha := skillListPtr("alpha")
 
-	// Codex: -c skills.config covers workspaceRoot and workDir.
+	// Codex: -c skills.config covers root, intermediate ancestor parentDir, and leafDir for both selective and empty scopes.
 	codexTarget, _ := lookupTarget(AgentCodex)
-	codexCmd, err := buildProviderCommandForSession(codexTarget, project, subWorkDir, []string{}, []byte("hi"), "", "", false, dispatchModeResume, runtimeSessionID, nil, allowAlpha, newRun(AgentCodex), io.Discard)
+	codexSel, err := buildProviderCommandForSession(codexTarget, project, leafDir, []string{}, []byte("hi"), "", "", false, dispatchModeResume, runtimeSessionID, nil, allowAlpha, newRun(AgentCodex), io.Discard)
 	mustNoErr(t, err)
 	for _, want := range []string{
 		filepath.Join(root, ".agents", "skills", "alpha", "SKILL.md") + `",enabled=true}`,
-		filepath.Join(root, ".agents", "skills", "beta", "SKILL.md") + `",enabled=false}`,
-		filepath.Join(subWorkDir, ".agents", "skills", "beta", "SKILL.md") + `",enabled=false}`,
+		filepath.Join(parentDir, ".agents", "skills", "alpha", "SKILL.md") + `",enabled=true}`,
+		filepath.Join(parentDir, ".agents", "skills", "beta", "SKILL.md") + `",enabled=false}`,
+		filepath.Join(leafDir, ".agents", "skills", "beta", "SKILL.md") + `",enabled=false}`,
 	} {
-		if !strings.Contains(strings.Join(codexCmd.Args, "\n"), want) {
-			t.Errorf("codex missing %q", want)
+		if !strings.Contains(strings.Join(codexSel.Args, "\n"), want) {
+			t.Errorf("codex selective missing %q", want)
 		}
+	}
+	codexNone, err := buildProviderCommandForSession(codexTarget, project, leafDir, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", nil, skillListPtr(), newRun(AgentCodex), io.Discard)
+	mustNoErr(t, err)
+	if !strings.Contains(strings.Join(codexNone.Args, "\n"), filepath.Join(parentDir, ".agents", "skills", "alpha", "SKILL.md")+`",enabled=false}`) {
+		t.Errorf("codex empty scope missing ancestor disable: %v", codexNone.Args)
 	}
 
 	// Claude: private --settings JSON with skillOverrides.
@@ -186,7 +227,7 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 		t.Fatalf("claude skillOverrides = %v", parsedClaude.SkillOverrides)
 	}
 
-	// Muse: -c skills.activation.projects keyed by canonical resolved root.
+	// Muse: -c skills.activation.projects keyed by canonical resolved root with relative SKILL.md paths.
 	museTarget, _ := lookupTarget(AgentMuse)
 	museCmd, err := buildProviderCommandForSession(museTarget, project, root, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, nil, allowAlpha, newRun(AgentMuse), io.Discard)
 	mustNoErr(t, err)
@@ -201,7 +242,7 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 		t.Fatalf("muse skills map = %#v", museProjects)
 	}
 
-	// Antigravity: overlay symlinks canonical stores, blocks canonical migration corruption, preserves canonical writes on cleanup.
+	// Antigravity: overlay symlinks canonical stores, prevents migration corruption, preserves canonical writes on cleanup, and rejects null/FIFO skills.json safely.
 	agyTarget, _ := lookupTarget(AgentAntigravity)
 	agyRun := newRun(AgentAntigravity)
 	agyCmd, err := buildProviderCommandForSession(agyTarget, project, root, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", nil, allowAlpha, agyRun, io.Discard)
@@ -237,11 +278,19 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(agyCfgDir, "skills.json")); string(got) != origAgySkills { // #nosec G304 -- canonical test file.
 		t.Fatalf("canonical agy skills.json mutated: %s", got)
 	}
+	nullJSON := filepath.Join(t.TempDir(), "null-skills.json")
+	writeTestFile(t, nullJSON, "null\n", 0o600)
+	_, err = buildAntigravityMergedSkillsDoc(nullJSON, []string{"alpha"}, map[string]bool{})
+	requireDispatchExitCode(t, err, ExitConfig)
+	fifoSkills := filepath.Join(t.TempDir(), "fifo-skills.json")
+	mustNoErr(t, syscall.Mkfifo(fifoSkills, 0o600))
+	_, err = buildAntigravityMergedSkillsDoc(fifoSkills, []string{"alpha"}, map[string]bool{})
+	requireDispatchExitCode(t, err, ExitConfig)
 
-	// Grok: symlinks canonical stores, copies sandbox-protected files, redirects auth via GROK_AUTH_PATH, strips injected env on nested dispatch, cleans 0000/0500 safely.
+	// Grok: symlinks canonical stores, copies sandbox-protected files including hooks-paths, covers ancestor dirs, redirects auth via GROK_AUTH_PATH, and cleans up safely.
 	grokTarget, _ := lookupTarget(AgentGrok)
 	grokRun := newRun(AgentGrok)
-	grokCmd, err := buildProviderCommandForSession(grokTarget, project, subWorkDir, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", nil, allowAlpha, grokRun, io.Discard)
+	grokCmd, err := buildProviderCommandForSession(grokTarget, project, leafDir, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", nil, allowAlpha, grokRun, io.Discard)
 	mustNoErr(t, err)
 	grokOverlay, _ := clients.GetEnv(grokCmd.Env, grok.EnvHome)
 	if gotAuth, _ := clients.GetEnv(grokCmd.Env, grok.EnvAuthPath); gotAuth != filepath.Join(grokHome, "auth.json") {
@@ -260,22 +309,32 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 			t.Fatalf("grok %s symlink = (%q, %v)", dir, target, err)
 		}
 	}
-	for _, rel := range []string{"trusted_folders.toml", filepath.Join("hooks", "pre.sh")} {
+	for _, rel := range []string{"trusted_folders.toml", "hooks-paths", filepath.Join("hooks", "pre.sh")} {
 		if info, err := os.Lstat(filepath.Join(grokOverlay, rel)); err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("grok %s must be a regular copy", rel)
 		}
+	}
+	if gotHP, err := os.ReadFile(filepath.Join(grokOverlay, "hooks-paths")); err != nil || string(gotHP) != hooksPathsBody { // #nosec G304 -- test overlay file.
+		t.Fatalf("overlay hooks-paths = (%q, %v), want %q", gotHP, err, hooksPathsBody)
 	}
 	var mergedGrok map[string]any
 	rawGrok, err := os.ReadFile(filepath.Join(grokOverlay, "config.toml")) // #nosec G304 -- test overlay file.
 	mustNoErr(t, err)
 	mustNoErr(t, toml.Unmarshal(rawGrok, &mergedGrok))
 	grokIgnores := stringSliceFromAny(mergedGrok["skills"].(map[string]any)["ignore"])
-	if slices.Contains(grokIgnores, filepath.Join(root, ".agents", "skills", "alpha")) ||
-		!slices.Contains(grokIgnores, filepath.Join(root, ".agents", "skills", "beta")) ||
-		!slices.Contains(grokIgnores, filepath.Join(root, ".claude", "skills", "beta")) ||
-		!slices.Contains(grokIgnores, filepath.Join(subWorkDir, ".agents", "skills", "beta")) ||
-		!slices.Contains(grokIgnores, "/custom/keep") {
-		t.Fatalf("merged grok skills.ignore = %v", grokIgnores)
+	for _, want := range []string{
+		filepath.Join(root, ".agents", "skills", "beta"),
+		filepath.Join(root, ".claude", "skills", "beta"),
+		filepath.Join(parentDir, ".agents", "skills", "beta"),
+		filepath.Join(leafDir, ".agents", "skills", "beta"),
+		"/custom/keep",
+	} {
+		if !slices.Contains(grokIgnores, want) {
+			t.Errorf("grok skills.ignore missing %q: %v", want, grokIgnores)
+		}
+	}
+	if slices.Contains(grokIgnores, filepath.Join(root, ".agents", "skills", "alpha")) {
+		t.Fatalf("grok skills.ignore kept allowlisted alpha: %v", grokIgnores)
 	}
 	writeTestFile(t, filepath.Join(grokOverlay, "sessions", "chat_history.jsonl"), "{\"ok\":true}\n", 0o600)
 	mustNoErr(t, os.WriteFile(filepath.Join(grokOverlay, "sandbox-blocked.999"), nil, 0o000)) // #nosec G306 -- Grok 0000 sentinel fixture.
@@ -290,87 +349,109 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(grokHome, "config.toml")); string(got) != origGrokCfg { // #nosec G304 -- canonical test file.
 		t.Fatalf("canonical grok config.toml mutated: %s", got)
 	}
+	// A symlinked canonical hooks-paths must fail closed instead of masking Grok's symlink rejection.
+	mustNoErr(t, os.Remove(filepath.Join(grokHome, "hooks-paths")))
+	mustNoErr(t, os.Symlink(filepath.Join(grokHome, "trusted_folders.toml"), filepath.Join(grokHome, "hooks-paths")))
+	_, err = buildProviderCommandForSession(grokTarget, project, root, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", nil, allowAlpha, newRun(AgentGrok), io.Discard)
+	requireDispatchExitCode(t, err, ExitConfig)
 }
 
-func TestSessionSkillsPersistenceConcurrencyAndMCP(t *testing.T) {
+func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	writeTestSkill(t, root, "skills", "alpha")
 	writeTestSkill(t, root, "skills", "beta")
 
-	var resBuf, startBuf, contBuf, noSkillsBuf bytes.Buffer
-	mustNoErr(t, Reserve(ReserveOptions{Root: root, Stdout: &resBuf, Env: []string{}}))
+	// Real detached workers running a stub Codex provider that records its exact argv per run.
+	binDir := t.TempDir()
+	gateFile := filepath.Join(t.TempDir(), "release.gate")
+	codexStub := `printf '%s\n' "$*" > "$AL_RUN_DIR/observed-args.txt"
+while [ ! -f "` + gateFile + `" ]; do sleep 0.05; done
+printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n'
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
+printf '{"type":"turn.completed"}\n'`
+	writeDispatchStub(t, binDir, "codex", codexStub)
+	t.Setenv("PATH", testPath(binDir))
+	baseEnv := append(os.Environ(), "AL_TEST_LOG="+filepath.Join(t.TempDir(), "codex.log"))
+
+	// 1. Start two concurrent real workers (reservation alpha-only + parallel empty scope) active simultaneously.
+	var resBuf, s1Buf, s2Buf, contBuf bytes.Buffer
+	mustNoErr(t, Reserve(ReserveOptions{Root: root, Stdout: &resBuf, Env: baseEnv}))
 	var reserved Result
 	mustNoErr(t, json.Unmarshal(resBuf.Bytes(), &reserved))
-	launcher := sessionMCPFakeWorkerLauncher(t)
-
 	mustNoErr(t, Start(StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "first",
 		AllowedSkills: skillListPtr("alpha"), Reservation: &reserved.Handle,
-		Stdout: &startBuf, Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup, launchWorker: launcher,
+		Stdout: &s1Buf, Env: baseEnv,
 	}))
-	sess, err := loadSession(root, reserved.Handle)
-	mustNoErr(t, err)
-	if sess.SessionSkills == nil || !slices.Equal(*sess.SessionSkills, []string{"alpha"}) {
-		t.Fatalf("persisted SessionSkills = %#v", sess.SessionSkills)
-	}
-
-	// Mark terminal, add gamma, verify Continue preserves ["alpha"] and excludes gamma.
-	runDir := filepathForRun(root, reserved.InvocationID)
-	now := time.Now().UTC()
-	record, err := loadRunRecord(root, reserved.InvocationID)
-	mustNoErr(t, err)
-	writeTestFile(t, record.AnswerPath, "ok", 0o600)
-	record.State, record.RecoveryState, record.CompletedAt = dispatchStateCompleted, recoveryResumeRequired, &now
-	record.LaunchFenced, record.TerminationConfirmed, record.TerminationConfirmedAt = true, true, &now
-	mustNoErr(t, writeRunRecord(runDir, &record))
-	sess.ProviderSessionID, sess.State, sess.ActiveRunID, sess.ActiveClaimKnown = runtimeSessionID, sessionStateDurable, "", true
-	mustNoErr(t, persistSession(root, sess))
-	writeTestSkill(t, root, "skills", "gamma")
-
-	mustNoErr(t, Continue(ContinueOptions{
-		Root: root, WorkDir: root, Handle: reserved.Handle, Prompt: "second",
-		Stdout: &contBuf, Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-	}))
-	afterCont, err := loadSession(root, reserved.Handle)
-	mustNoErr(t, err)
-	project, err := loadWorkerProject(root)
-	mustNoErr(t, err)
-	codexTarget, _ := lookupTarget(AgentCodex)
-	contRun, err := loadRunRecord(root, afterCont.RunID)
-	mustNoErr(t, err)
-	contCmd, err := buildProviderCommandForSession(codexTarget, project, root, []string{}, []byte("second"), "", "", true, dispatchModeResume, runtimeSessionID, nil, afterCont.SessionSkills, &dispatchRun{Record: contRun, Dir: filepathForRun(root, contRun.ID)}, io.Discard)
-	mustNoErr(t, err)
-	if !strings.Contains(strings.Join(contCmd.Args, " "), filepath.Join(root, ".agents", "skills", "gamma", "SKILL.md")+`",enabled=false}`) {
-		t.Fatalf("gamma not excluded on Continue: %v", contCmd.Args)
-	}
-
-	// Concurrent empty-scope conversation stays isolated; shared .agents/skills/ untouched.
 	mustNoErr(t, Start(StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "parallel",
-		AllowedSkills: skillListPtr(), Stdout: &noSkillsBuf, Env: []string{},
-		LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
+		AllowedSkills: skillListPtr(), Stdout: &s2Buf, Env: baseEnv,
 	}))
-	var parallelRes Result
-	mustNoErr(t, json.Unmarshal(noSkillsBuf.Bytes(), &parallelRes))
-	parallelSess, err := loadSession(root, parallelRes.Handle)
+	var r1, r2 Result
+	mustNoErr(t, json.Unmarshal(s1Buf.Bytes(), &r1))
+	mustNoErr(t, json.Unmarshal(s2Buf.Bytes(), &r2))
+	reapRun := func(id string) {
+		if rec, err := loadRunRecord(root, id); err == nil && rec.SupervisorPID > 0 {
+			waitForDetachedWorker(t, rec.SupervisorPID)
+		}
+	}
+	t.Cleanup(func() { reapRun(r1.InvocationID); reapRun(r2.InvocationID) })
+
+	// Wait until BOTH real workers have launched the provider simultaneously, then release them.
+	obs1 := filepath.Join(filepathForRun(root, r1.InvocationID), "observed-args.txt")
+	obs2 := filepath.Join(filepathForRun(root, r2.InvocationID), "observed-args.txt")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, e1 := os.Stat(obs1)
+		_, e2 := os.Stat(obs2)
+		if e1 == nil && e2 == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	writeTestFile(t, gateFile, "go", 0o600)
+	for _, id := range []string{r1.InvocationID, r2.InvocationID} {
+		var wBuf bytes.Buffer
+		mustNoErr(t, Wait(WaitRequest{Root: root, InvocationID: id, Condition: waitConditionTerminationConfirmed, Stdout: &wBuf, Timeout: 10 * time.Second}))
+	}
+	args1, err := os.ReadFile(obs1) // #nosec G304 -- test run capture.
 	mustNoErr(t, err)
-	if parallelSess.SessionSkills == nil || len(*parallelSess.SessionSkills) != 0 {
-		t.Fatalf("empty scope SessionSkills = %#v", parallelSess.SessionSkills)
+	args2, err := os.ReadFile(obs2) // #nosec G304 -- test run capture.
+	mustNoErr(t, err)
+	if !strings.Contains(string(args1), filepath.Join(root, ".agents", "skills", "alpha", "SKILL.md")+`",enabled=true}`) ||
+		!strings.Contains(string(args1), filepath.Join(root, ".agents", "skills", "beta", "SKILL.md")+`",enabled=false}`) {
+		t.Fatalf("concurrent alpha-only worker args = %s", args1)
 	}
-	for _, name := range []string{"alpha", "beta", "gamma"} {
-		_, err := os.Stat(filepath.Join(root, ".agents", "skills", name, "SKILL.md"))
-		mustNoErr(t, err)
+	if !strings.Contains(string(args2), filepath.Join(root, ".agents", "skills", "alpha", "SKILL.md")+`",enabled=false}`) ||
+		!strings.Contains(string(args2), filepath.Join(root, ".agents", "skills", "beta", "SKILL.md")+`",enabled=false}`) {
+		t.Fatalf("concurrent empty-scope worker args = %s", args2)
 	}
 
-	// MCP dispatch_options + dispatch_start tri-state JSON (omitted, [], ["alpha"], errors).
-	binDir := t.TempDir()
-	writeDispatchStub(t, binDir, "codex", "exec sleep 60")
-	t.Setenv("PATH", testPath(binDir))
-	env := append(os.Environ(), "AL_TEST_LOG="+filepath.Join(t.TempDir(), "codex.log"))
-	mcpSession := newMCPTestSession(t, newMCPTestTools(root, env...))
+	// 2. Add gamma, Continue conversation 1 without flags, verify real resumed worker inherits ["alpha"] and excludes gamma.
+	writeTestSkill(t, root, "skills", "gamma")
+	mustNoErr(t, Continue(ContinueOptions{
+		Root: root, WorkDir: root, Handle: r1.Handle, Prompt: "second",
+		Stdout: &contBuf, Env: baseEnv,
+	}))
+	var rc Result
+	mustNoErr(t, json.Unmarshal(contBuf.Bytes(), &rc))
+	t.Cleanup(func() { reapRun(rc.InvocationID) })
+	var wCont bytes.Buffer
+	mustNoErr(t, Wait(WaitRequest{Root: root, InvocationID: rc.InvocationID, Condition: waitConditionTerminationConfirmed, Stdout: &wCont, Timeout: 10 * time.Second}))
+	contArgs, err := os.ReadFile(filepath.Join(filepathForRun(root, rc.InvocationID), "observed-args.txt")) // #nosec G304 -- test run capture.
+	mustNoErr(t, err)
+	for _, want := range []string{
+		"exec resume --json " + runtimeSessionID,
+		filepath.Join(root, ".agents", "skills", "alpha", "SKILL.md") + `",enabled=true}`,
+		filepath.Join(root, ".agents", "skills", "gamma", "SKILL.md") + `",enabled=false}`,
+	} {
+		if !strings.Contains(string(contArgs), want) {
+			t.Fatalf("resumed worker args missing %q:\n%s", want, contArgs)
+		}
+	}
 
+	// 3. MCP dispatch_options + dispatch_start tri-state JSON (omitted, [], ["alpha"], invalid).
+	mcpSession := newMCPTestSession(t, newMCPTestTools(root, baseEnv...))
 	optData, _ := json.Marshal(callMCPTool(t, mcpSession, ToolOptions, map[string]any{}).StructuredContent)
 	var mcpOpts OptionsResponse
 	mustNoErr(t, json.Unmarshal(optData, &mcpOpts))
@@ -396,14 +477,9 @@ func TestSessionSkillsPersistenceConcurrencyAndMCP(t *testing.T) {
 		{map[string]any{"agent": AgentCodex, "allowed_skills": []string{"alpha"}, "prompt": "one"}, skillListPtr("alpha")},
 	} {
 		started := decodeToolResult(t, callMCPTool(t, mcpSession, ToolStart, tc.args))
-		current, err := loadRunRecord(root, started.InvocationID)
-		mustNoErr(t, err)
-		t.Cleanup(func() {
-			if current.SupervisorPID > 0 {
-				waitForDetachedWorker(t, current.SupervisorPID)
-			}
-		})
-		_ = decodeToolResult(t, callMCPTool(t, mcpSession, ToolCancel, HandleInput{Handle: started.Handle}))
+		t.Cleanup(func() { reapRun(started.InvocationID) })
+		var wb bytes.Buffer
+		mustNoErr(t, Wait(WaitRequest{Root: root, InvocationID: started.InvocationID, Condition: waitConditionTerminationConfirmed, Stdout: &wb, Timeout: 10 * time.Second}))
 		loaded, err := loadSession(root, started.Handle)
 		mustNoErr(t, err)
 		if (tc.want == nil) != (loaded.SessionSkills == nil) || (tc.want != nil && !slices.Equal(*loaded.SessionSkills, *tc.want)) {

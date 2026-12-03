@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -39,6 +40,7 @@ const (
 	grokConfigFileName = "config.toml"
 	grokAuthFileName   = "auth.json"
 	grokHooksDirName   = "hooks"
+	grokHooksPathsFile = "hooks-paths"
 	grokIgnoreKey      = "ignore"
 )
 
@@ -106,23 +108,31 @@ func validateSessionSkillsCapabilityAndSyntax(target targetMeta, allowed *[]stri
 	return validateSessionSkillsSyntax(allowed)
 }
 
-func validateSessionSkillsForProject(project *config.ProjectConfig, target targetMeta, allowed *[]string, requestedSkill string, requireKnown bool) error {
+func validateSessionSkillsScopeAndSkill(target targetMeta, allowed *[]string, requestedSkill string) (*[]string, error) {
 	normalized, err := validateSessionSkillsCapabilityAndSyntax(target, allowed)
+	if err != nil || normalized == nil {
+		return normalized, err
+	}
+	if req := strings.TrimSpace(requestedSkill); req != "" && !slices.Contains(*normalized, req) {
+		if len(*normalized) == 0 {
+			return nil, exitError(ExitUsage, fmt.Sprintf("--skill %q cannot be used when repository skills are disabled for this session", req))
+		}
+		return nil, exitError(ExitUsage, fmt.Sprintf("--skill %q is excluded by the session skill allowlist", req))
+	}
+	return normalized, nil
+}
+
+func validateSessionSkillsForProject(project *config.ProjectConfig, target targetMeta, allowed *[]string, requestedSkill string, requireKnown bool) error {
+	normalized, err := validateSessionSkillsScopeAndSkill(target, allowed, requestedSkill)
 	if err != nil || normalized == nil {
 		return err
 	}
-	allowedSet := make(map[string]bool, len(*normalized))
-	for _, name := range *normalized {
-		if requireKnown && !projectHasSkill(project, name) {
-			return exitError(ExitUsage, fmt.Sprintf("unknown allowed skill %q (not found in configured repository skills)", name))
+	if requireKnown {
+		for _, name := range *normalized {
+			if !projectHasSkill(project, name) {
+				return exitError(ExitUsage, fmt.Sprintf("unknown allowed skill %q (not found in configured repository skills)", name))
+			}
 		}
-		allowedSet[name] = true
-	}
-	if req := strings.TrimSpace(requestedSkill); req != "" && !allowedSet[req] {
-		if len(allowedSet) == 0 {
-			return exitError(ExitUsage, fmt.Sprintf("--skill %q cannot be used when repository skills are disabled for this session", req))
-		}
-		return exitError(ExitUsage, fmt.Sprintf("--skill %q is excluded by the session skill allowlist", req))
 	}
 	return nil
 }
@@ -163,8 +173,34 @@ func uniqueSkillRoots(workspaceRoot string, workDir string) []string {
 			candidates = append(candidates, resolved)
 		}
 	}
+	walkToward := func(start, stop string) {
+		if strings.TrimSpace(start) == "" {
+			return
+		}
+		cur := filepath.Clean(start)
+		add(cur)
+		if strings.TrimSpace(stop) == "" {
+			return
+		}
+		target := filepath.Clean(stop)
+		rel, err := filepath.Rel(target, cur)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return
+		}
+		for cur != target {
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+			add(cur)
+		}
+	}
 	add(workspaceRoot)
-	add(workDir)
+	walkToward(workDir, workspaceRoot)
+	if strings.TrimSpace(workDir) != "" && strings.TrimSpace(workspaceRoot) != "" {
+		walkToward(clients.ResolvePath(workDir), clients.ResolvePath(workspaceRoot))
+	}
 	return candidates
 }
 
@@ -325,13 +361,16 @@ func stageAntigravitySessionSkillsGeminiDir(configRoot string, runDir string, al
 
 func buildAntigravityMergedSkillsDoc(canonicalPath string, allSkills []string, allowed map[string]bool) (map[string]any, error) {
 	doc := make(map[string]any)
-	data, err := os.ReadFile(canonicalPath) // #nosec G304 -- canonical repo-local .agy/config/skills.json path.
+	data, err := fsutil.ReadRegularFile(canonicalPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, wrapExitError(ExitConfig, "read canonical Antigravity skills.json", err)
 	}
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &doc); err != nil {
 			return nil, wrapExitError(ExitConfig, "parse canonical Antigravity skills.json", err)
+		}
+		if doc == nil {
+			return nil, exitError(ExitConfig, "parse canonical Antigravity skills.json: expected JSON object, got null")
 		}
 	}
 
@@ -424,7 +463,7 @@ func stageGrokSessionSkillsHome(configRoot, workspaceRoot, workDir, runDir strin
 	for _, entry := range entries {
 		name := entry.Name()
 		if linkedDirs[name] || name == grokConfigFileName || name == grokAuthFileName ||
-			name == "sandbox-bwrap-sentinel" || name == "hooks-paths" ||
+			name == "sandbox-bwrap-sentinel" ||
 			strings.HasSuffix(name, ".lock") || strings.HasPrefix(name, "sandbox-blocked.") {
 			continue
 		}
@@ -434,6 +473,10 @@ func stageGrokSessionSkillsHome(configRoot, workspaceRoot, workDir, runDir strin
 		case name == grokHooksDirName:
 			if err := copyRegularDirTree(src, dst); err != nil {
 				return nil, wrapExitError(ExitConfig, "copy canonical Grok hooks", err)
+			}
+		case name == grokHooksPathsFile:
+			if err := copyNoFollowRegularFile(src, dst, 0o600); err != nil {
+				return nil, wrapExitError(ExitConfig, "copy canonical Grok hooks-paths", err)
 			}
 		case grokCopiedFiles[name]:
 			if err := copyRegularFile(src, dst, 0o600); err != nil {
@@ -466,13 +509,16 @@ func stageGrokSessionSkillsHome(configRoot, workspaceRoot, workDir, runDir strin
 
 func buildGrokMergedConfigTOML(canonicalPath, workspaceRoot, workDir string, allSkills []string, allowed map[string]bool) ([]byte, error) {
 	doc := make(map[string]any)
-	data, err := os.ReadFile(canonicalPath) // #nosec G304 -- canonical repo-local .grok-config/config.toml path.
+	data, err := fsutil.ReadRegularFile(canonicalPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, wrapExitError(ExitConfig, "read canonical Grok config.toml", err)
 	}
 	if len(data) > 0 {
 		if err := toml.Unmarshal(data, &doc); err != nil {
 			return nil, wrapExitError(ExitConfig, "parse canonical Grok config.toml", err)
+		}
+		if doc == nil {
+			doc = make(map[string]any)
 		}
 	}
 
@@ -555,14 +601,20 @@ func ownerReadableMode(mode fs.FileMode) fs.FileMode {
 }
 
 func copyRegularFile(src, dst string, mode fs.FileMode) error {
-	info, err := os.Stat(src)
+	data, err := fsutil.ReadRegularFile(src)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
-		return nil
+	return fsutil.WriteFileAtomic(dst, data, mode)
+}
+
+func copyNoFollowRegularFile(src, dst string, mode fs.FileMode) error {
+	file, err := openNoFollowRegularFile(src)
+	if err != nil {
+		return err
 	}
-	data, err := os.ReadFile(src) // #nosec G304 -- canonical repo-local Grok config/hook file.
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(file)
 	if err != nil {
 		return err
 	}

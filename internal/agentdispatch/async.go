@@ -83,6 +83,10 @@ func Start(opts StartOptions) error {
 	if !ok {
 		return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, opts.Agent))
 	}
+	allowedSkills, err = validateSessionSkillsScopeAndSkill(requested, allowedSkills, opts.Skill)
+	if err != nil {
+		return err
+	}
 	if policy.active {
 		model := strings.TrimSpace(opts.Model)
 		effort := strings.TrimSpace(opts.ReasoningEffort)
@@ -112,6 +116,17 @@ func Start(opts StartOptions) error {
 			if !errors.As(resolveErr, &exitErr) || exitErr.Code != ExitReservationNotFound {
 				return resolveErr
 			}
+		}
+	}
+	// Validate allowlisted repository skill names before reading prompt input
+	// (which may block on a FIFO) or acquiring the MCP provider slot.
+	if allowedSkills != nil && len(*allowedSkills) > 0 && opts.Root != "" {
+		project, loadErr := loadWorkerProjectForWorkspace(opts.Root, effectiveWorkspaceRoot(opts.Root, opts.WorkspaceRoot))
+		if loadErr != nil {
+			return loadErr
+		}
+		if err := validateSessionSkillsForProject(project, requested, allowedSkills, opts.Skill, true); err != nil {
+			return err
 		}
 	}
 	promptText, err := resolvePromptSource(opts.Context, opts.Prompt, opts.PromptFile)
