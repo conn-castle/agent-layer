@@ -367,10 +367,7 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			if request.antigravityCredentialsPath != "" {
 				_ = os.Remove(request.antigravityCredentialsPath)
 			}
-			if err := sanitizePierArtifacts(request, stage); err != nil {
-				returnErr = errors.Join(returnErr, fmt.Errorf("sanitize retained Pier staging directory: %w", err))
-			}
-			returnErr = fmt.Errorf("%w; retained staging directory: %s", returnErr, stage)
+			returnErr = retainedPierExecutionError(request, stage, returnErr)
 		}
 	}()
 	if request.Model.Adapter == adapterAntigravity {
@@ -507,6 +504,10 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 		return AttemptResult{}, err
 	}
 	if request.PreflightOnly {
+		submissionErr := validatePierSubmission(stage)
+		if err := preflightPierSubmissionError(request, stage, submissionErr, commandErr, cleanupErr); err != nil {
+			return AttemptResult{}, err
+		}
 		if commandErr != nil {
 			return AttemptResult{}, fmt.Errorf("pier treatment runtime preflight failed: %w: %s", errors.Join(commandErr, cleanupErr), strings.TrimSpace(output.String()))
 		}
@@ -516,10 +517,7 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 		if err := validatePierTreatmentPreflight(stage, request); err != nil {
 			return AttemptResult{}, err
 		}
-		if err := validatePierSubmission(stage); err != nil {
-			return AttemptResult{}, err
-		}
-		return AttemptResult{}, nil
+		return AttemptResult{}, submissionErr
 	}
 	result, durableExecution, returnErr = finalizePierExecution(request, stage, commandErr, cleanupErr, validatePierSubmission(stage))
 	return result, returnErr
@@ -594,6 +592,7 @@ func markPersistedProviderCompletion(stage string, request ExecutionRequest, com
 // run and records its immutable receipt. The returned flag reports whether the
 // event reached a receipt; when it is false the caller must retain the staging
 // directory because the checkpoint still references it for verifier replay.
+// The Execute defer uses retainedPierExecutionError to add the retained path once.
 func finalizePierExecution(request ExecutionRequest, stage string, commandErr, cleanupErr, submissionErr error) (AttemptResult, bool, error) {
 	if commandErr == nil && submissionErr != nil {
 		if retained, err := retainPersistedProviderFailure(request, nil, cleanupErr, submissionErr); retained {
@@ -619,15 +618,15 @@ func finalizePierExecution(request ExecutionRequest, stage string, commandErr, c
 	}
 	artifactRoot, err := artifactDestination(request)
 	if err != nil {
-		return AttemptResult{}, false, err
+		return AttemptResult{}, false, errors.Join(err, submissionErr)
 	}
 	durable := false
 	recordDurableExecution := func(executionErr error) error {
 		if err := writePierExecutionReceipt(request, executionErr, cleanupErr); err != nil {
-			return err
+			return errors.Join(err, submissionErr)
 		}
 		if err := removePierExecutionCheckpoint(request); err != nil {
-			return err
+			return errors.Join(err, submissionErr)
 		}
 		durable = true
 		return nil
@@ -656,7 +655,7 @@ func finalizePierExecution(request ExecutionRequest, stage string, commandErr, c
 		}
 		capacity, err := hasProviderCapacityEvidence(artifactRoot)
 		if err != nil {
-			return AttemptResult{}, false, fmt.Errorf("inspect provider failure evidence: %w", err)
+			return AttemptResult{}, false, errors.Join(fmt.Errorf("inspect provider failure evidence: %w", err), submissionErr)
 		}
 		if capacity {
 			// The provider was invoked, so its failed event must remain in the
@@ -712,19 +711,52 @@ func finalizePierExecution(request ExecutionRequest, stage string, commandErr, c
 func retainPersistedProviderFailure(request ExecutionRequest, failure, cleanupErr, submissionErr error) (bool, error) {
 	checkpoint, found, err := matchingPierExecutionCheckpoint(request)
 	if err != nil {
-		return true, err
+		return true, errors.Join(err, submissionErr)
 	}
 	if !found || checkpoint.ProviderCompletedAt.IsZero() {
 		return false, nil
 	}
 	if submissionErr != nil {
-		return true, fmt.Errorf("verify submission for completed Pier event %s: %w; retained staging directory: %s",
-			checkpoint.EventID, errors.Join(submissionErr, failure, cleanupErr), checkpoint.StagePath)
+		return true, fmt.Errorf("verify submission for completed Pier event %s: %w",
+			checkpoint.EventID, errors.Join(submissionErr, failure, cleanupErr))
 	}
 	return true, fmt.Errorf(
-		"provider output for Pier event %s is persisted and its verifier did not succeed; the next identical run may replay only the verifier and never makes another provider call: %w; retained staging directory: %s",
-		checkpoint.EventID, errors.Join(failure, cleanupErr), checkpoint.StagePath,
+		"provider output for Pier event %s is persisted and its verifier did not succeed; the next identical run may replay only the verifier and never makes another provider call: %w",
+		checkpoint.EventID, errors.Join(failure, cleanupErr),
 	)
+}
+
+func preflightPierSubmissionError(request ExecutionRequest, stage string, submissionErr, commandErr, cleanupErr error) error {
+	if !errors.Is(submissionErr, errIncompletePierSubmissionEvidence) {
+		return nil
+	}
+	path := publishedPierSubmissionFailure(stage)
+	if path == "" {
+		return nil
+	}
+	cause := errors.Join(commandErr, cleanupErr, submissionErr)
+	if err := sanitizePierArtifacts(request, stage); err != nil {
+		return errors.Join(cause, fmt.Errorf("sanitize Pier preflight diagnostic: %w", err))
+	}
+	return addPierSubmissionFailure(cause, path)
+}
+
+func retainedPierExecutionError(request ExecutionRequest, stage string, cause error) error {
+	if err := sanitizePierArtifacts(request, stage); err != nil {
+		cause = errors.Join(cause, fmt.Errorf("sanitize retained Pier staging directory: %w", err))
+	} else if errors.Is(cause, errIncompletePierSubmissionEvidence) {
+		if path := publishedPierSubmissionFailure(stage); path != "" {
+			cause = addPierSubmissionFailure(cause, path)
+		}
+	}
+	return fmt.Errorf("%w; retained staging directory: %s", cause, stage)
+}
+
+func addPierSubmissionFailure(cause error, path string) error {
+	if detail := pierSubmissionFailure(path); detail != "" {
+		return fmt.Errorf("collect benchmark submission: %s\n%w", detail, cause)
+	}
+	return cause
 }
 
 // benchmarkProcessEnvironment preserves non-secret host infrastructure while

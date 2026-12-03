@@ -320,8 +320,7 @@ func TestPostProviderFailureRetainsCheckpointAndStageForVerifierReplay(t *testin
 	}
 
 	retained, err := retainPersistedProviderFailure(request, errors.New("signal: interrupt"), nil, nil)
-	if !retained || err == nil || !strings.Contains(err.Error(), "is persisted and its verifier did not succeed") ||
-		!strings.Contains(err.Error(), stage) {
+	if !retained || err == nil || !strings.Contains(err.Error(), "is persisted and its verifier did not succeed") {
 		t.Fatalf("post-provider failure classification = retained=%t err=%v", retained, err)
 	}
 	destination, destinationErr := artifactDestination(request)
@@ -397,8 +396,15 @@ func TestVerifierFailureAfterProviderCompletionIsRetainedAndNeverRetriedAtProvid
 	// Pier exited cleanly but its verifier timed out. The paid event must stay
 	// replayable rather than becoming a failed receipt.
 	_, durable, err := finalizePierExecution(request, stage, nil, nil, nil)
-	if durable || err == nil || !strings.Contains(err.Error(), "never makes another provider call") || !strings.Contains(err.Error(), stage) {
+	if durable || err == nil || !strings.Contains(err.Error(), "never makes another provider call") {
 		t.Fatalf("verifier failure finalization = durable=%t err=%v", durable, err)
+	}
+	const stageSuffix = "; retained staging directory: "
+	if strings.Contains(err.Error(), stageSuffix) {
+		t.Fatalf("finalization added the staging suffix before the Execute defer: %v", err)
+	}
+	if err := retainedPierExecutionError(request, stage, err); strings.Count(err.Error(), stageSuffix+stage) != 1 {
+		t.Fatalf("verifier failure must name the retained stage once: %v", err)
 	}
 	destination, err := artifactDestination(request)
 	if err != nil {

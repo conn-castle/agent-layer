@@ -3,13 +3,27 @@ package benchmark
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
-const submissionDigestFile = "submission.sha256"
+var errIncompletePierSubmissionEvidence = errors.New("incomplete benchmark submission evidence")
+
+const (
+	submissionDigestFile  = "submission.sha256"
+	submissionFailureFile = "submission-error.txt"
+	// Pier puts the final line of the collector's stderr in the trial exception message.
+	submissionFailurePublished = "RuntimeError: benchmark submission collection failed (see submission-error.txt)"
+	// Match the original Python character limit. The display counts runes, including escapes.
+	submissionFailureDisplayLimit = 4096
+	submissionFailureRedaction    = "[REDACTED]"
+	submissionFailurePathMask     = "[PATH]"
+)
 
 // walkStageJobFiles calls visit for each non-directory below stage/jobs in lexical
 // walk order. Visit errors stop the walk and are returned unchanged; visitors must
@@ -60,11 +74,16 @@ func validatePierSubmission(stage string) error {
 		return fmt.Errorf("find benchmark submission: %w", err)
 	}
 	if len(patches) != 1 {
-		return fmt.Errorf("benchmark submission has %d exported model patches, expected one", len(patches))
+		return fmt.Errorf("%w: benchmark submission has %d exported model patches, expected one", errIncompletePierSubmissionEvidence, len(patches))
 	}
 	patch := patches[0]
-	agentDir := filepath.Join(filepath.Dir(filepath.Dir(patch)), benchmarkAgentDir)
-	return verifySubmissionDigest(patch, filepath.Join(agentDir, submissionDigestFile))
+	digest := filepath.Join(filepath.Dir(filepath.Dir(patch)), benchmarkAgentDir, submissionDigestFile)
+	err = verifySubmissionDigest(patch, digest)
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) && pathErr.Path == digest && errors.Is(pathErr, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %w", errIncompletePierSubmissionEvidence, err)
+	}
+	return err
 }
 
 func verifySubmissionDigest(patch, digest string) error {
@@ -80,6 +99,94 @@ func verifySubmissionDigest(patch, digest string) error {
 		return fmt.Errorf("benchmark model.patch differs from the collected Git submission")
 	}
 	return nil
+}
+
+// publishedPierSubmissionFailure finds a diagnostic that the trial confirms was published.
+func publishedPierSubmissionFailure(stage string) string {
+	paths, err := stageJobFiles(stage, true, func(path string, entry fs.DirEntry) bool {
+		return entry.Type().IsRegular() && entry.Name() == submissionFailureFile && parentDirIs(path, benchmarkAgentDir)
+	})
+	if err != nil || len(paths) != 1 {
+		return ""
+	}
+	// A digest in this trial means collection already advanced past writing the diagnostic.
+	digest := filepath.Join(filepath.Dir(paths[0]), submissionDigestFile)
+	if _, err := os.Lstat(digest); !errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	var trial struct {
+		ExceptionInfo struct {
+			Message string `json:"exception_message"`
+		} `json:"exception_info"`
+	}
+	result := filepath.Join(filepath.Dir(filepath.Dir(paths[0])), "result.json")
+	if err := readStudyJSON(result, &trial); err != nil ||
+		!strings.HasSuffix(strings.TrimSpace(trial.ExceptionInfo.Message), submissionFailurePublished) {
+		return ""
+	}
+	return paths[0]
+}
+
+// pierSubmissionFailure reads a display excerpt from the sanitized diagnostic.
+func pierSubmissionFailure(path string) string {
+	file, err := os.Open(path) // #nosec G304 -- regular diagnostic file discovered below the restricted attempt stage.
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = file.Close() }()
+	// Allow four bytes per rune plus lookahead for a redaction marker and EOF.
+	const readLimit = submissionFailureDisplayLimit*utf8.UTFMax + len(submissionFailureRedaction)
+	data, err := io.ReadAll(io.LimitReader(file, int64(readLimit)+1))
+	if err != nil {
+		return ""
+	}
+	readTruncated := len(data) > readLimit
+	return formatSubmissionFailureExcerpt(strings.TrimSpace(string(data)), readTruncated)
+}
+
+func formatSubmissionFailureExcerpt(detail string, truncated bool) string {
+	var display strings.Builder
+	remaining := submissionFailureDisplayLimit
+	truncationOffset := 0
+	for detail != "" {
+		piece, width, consumed := nextSubmissionFailureDisplayPiece(detail, truncated)
+		if consumed == 0 {
+			break
+		}
+		if width > remaining {
+			truncated = true
+			break
+		}
+		display.WriteString(piece)
+		detail = detail[consumed:]
+		remaining -= width
+		if remaining > 0 {
+			truncationOffset = display.Len()
+		}
+	}
+	if truncated && display.Len() > 0 {
+		return display.String()[:truncationOffset] + "…"
+	}
+	return display.String()
+}
+
+// Keep each redaction marker and control-character escape intact at the display boundary.
+func nextSubmissionFailureDisplayPiece(detail string, readTruncated bool) (piece string, width, consumed int) {
+	for _, marker := range [...]string{submissionFailureRedaction, submissionFailurePathMask} {
+		if strings.HasPrefix(detail, marker) {
+			return marker, len(marker), len(marker)
+		}
+		if readTruncated && strings.HasPrefix(marker, detail) {
+			return "", 0, 0
+		}
+	}
+	char, size := utf8.DecodeRuneInString(detail)
+	if strconv.IsPrint(char) {
+		return string(char), 1, size
+	}
+	quoted := strconv.QuoteRune(char)
+	escaped := quoted[1 : len(quoted)-1]
+	return escaped, len(escaped), size
 }
 
 func isDispatchRecord(path string, entry fs.DirEntry) bool {
