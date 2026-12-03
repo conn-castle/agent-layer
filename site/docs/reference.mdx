@@ -996,10 +996,12 @@ See [subscription quota](./agent-dispatch.mdx#subscription-quota) for flags,
 JSON fields, and exit codes.
 
 `start` requires an agent and either `--prompt`
-or `--prompt-file`; `--model`, `--reasoning-effort`, `--role`, `--skill`, and
-`--max-depth` (positive integer, tighten-only nested dispatch depth cap) are
+or `--prompt-file`; `--model`, `--reasoning-effort`, `--role`, `--skill`,
+`--allow-skill` / `--no-skills` (session-scoped repository skill filtering),
+`--mcp-config`, and `--max-depth` (positive integer, tighten-only nested dispatch depth cap) are
 optional. It returns a conversation handle immediately. `continue` inherits that
-conversation's resolved target configuration and any persisted explicit
+conversation's resolved target configuration, session-scoped MCP servers,
+session-scoped skills, and any persisted explicit
 `max_depth` cap (omitting `--max-depth` with no inherited cap preserves
 repo-local `dispatch.max_depth` behavior) and returns immediately. Once a
 dispatched worker reaches its effective depth cap, state-changing dispatch

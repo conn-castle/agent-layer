@@ -298,6 +298,8 @@ const (
 	DispatchModelFlag                    = "Exact provider model"
 	DispatchReasoningEffortFlag          = "Exact provider reasoning effort"
 	DispatchSkillFlag                    = "Portable Agent Layer skill name to invoke in the target"
+	DispatchAllowSkillFlag               = "Repository skill name to allow in this session (repeatable; mutually exclusive with --no-skills)"
+	DispatchNoSkillsFlag                 = "Disable all configured repository skills for this session (mutually exclusive with --allow-skill)"
 	DispatchRoleFlag                     = "Caller-defined workflow role retained as dispatch evidence"
 	DispatchMaxDepthFlag                 = "Maximum nested dispatch depth cap for this conversation (positive integer; tighten-only)"
 	DispatchReservationFlag              = "Reservation handle from al dispatch reserve to launch at most once"

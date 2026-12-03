@@ -60,6 +60,10 @@ func Start(opts StartOptions) error {
 	if err := validateRequestedMaxDepth(opts.MaxDepth); err != nil {
 		return err
 	}
+	allowedSkills, err := validateSessionSkillsSyntax(opts.AllowedSkills)
+	if err != nil {
+		return err
+	}
 	requestedMaxDepth := 0
 	if opts.MaxDepth != nil {
 		requestedMaxDepth = *opts.MaxDepth
@@ -122,7 +126,7 @@ func Start(opts StartOptions) error {
 		defer release()
 	}
 	if opts.Reservation != nil {
-		return startReservation(opts, requested, promptText, stderr, env, depthState, requestedMaxDepth)
+		return startReservation(opts, requested, promptText, allowedSkills, stderr, env, depthState, requestedMaxDepth)
 	}
 	sessionMCP, err := resolveSessionMCPServers(opts.MCPConfigs, opts.SessionMCPServers)
 	if err != nil {
@@ -133,7 +137,7 @@ func Start(opts StartOptions) error {
 		return err
 	}
 	explicitCap := minPositive(depthState.MaxDepth, requestedMaxDepth)
-	runOpts := opts.runOptions(promptText, sessionMCP)
+	runOpts := opts.runOptions(promptText, sessionMCP, allowedSkills)
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
 	runOpts.Env = env
@@ -166,6 +170,7 @@ func Start(opts StartOptions) error {
 	session.ReasoningEffort = opts.ReasoningEffort
 	session.MaxDepth = explicitCap
 	session.SessionMCPServers = sessionMCP
+	session.SessionSkills = cloneSessionSkills(allowedSkills)
 	session.OriginWorkspaceRoot = workspaceRoot
 	session.OriginWorkDir = workDir
 	if err := persistSession(opts.Root, session); err != nil {
@@ -179,10 +184,11 @@ func Start(opts StartOptions) error {
 	return publishInvocation(opts.Context, opts.Root, run, session, request, writerOrDiscard(opts.Stdout), opts.launchWorker)
 }
 
-func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer) runOptions {
+func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer, sessionSkills *[]string) runOptions {
 	return runOptions{
 		Root: o.Root, WorkspaceRoot: o.WorkspaceRoot, WorkDir: o.WorkDir, Model: o.Model, ReasoningEffort: o.ReasoningEffort,
-		Skill: o.Skill, Prompt: prompt, SessionMCPServers: sessionMCP, LookPath: o.LookPath, VersionLookup: o.VersionLookup,
+		Skill: o.Skill, Prompt: prompt, SessionMCPServers: sessionMCP, SessionSkills: sessionSkills, RequireKnownSessionSkills: true,
+		LookPath: o.LookPath, VersionLookup: o.VersionLookup,
 	}
 }
 
@@ -299,7 +305,8 @@ func Continue(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText,
+		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
 	if err != nil {

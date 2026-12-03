@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -192,13 +193,17 @@ func newDispatchReserveCmd() *cobra.Command {
 func newDispatchStartCmd() *cobra.Command {
 	var agent, model, effort, role, skill, prompt, promptFile, reservation string
 	var maxDepth int
-	var mcpConfigs []string
+	var mcpConfigs, allowSkills []string
+	var noSkills bool
 	cmd := &cobra.Command{
 		Use:          dispatchStartCommand,
 		Short:        "Start a new asynchronous agent conversation",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if noSkills && cmd.Flags().Changed("allow-skill") {
+				return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitUsage, Message: "--no-skills cannot be combined with --allow-skill"})
+			}
 			roots, workingDir, err := resolveProjectRootsAndWorkingDir()
 			if err != nil {
 				return err
@@ -208,6 +213,13 @@ func newDispatchStartCmd() *cobra.Command {
 				ReasoningEffort: effort, Role: role, Skill: skill, Prompt: prompt, PromptFile: promptFile,
 				MCPConfigs: mcpConfigs,
 				Stdout:     cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Env: os.Environ(),
+			}
+			if noSkills {
+				empty := []string{}
+				opts.AllowedSkills = &empty
+			} else if cmd.Flags().Changed("allow-skill") {
+				copied := slices.Clone(allowSkills)
+				opts.AllowedSkills = &copied
 			}
 			if cmd.Flags().Changed("max-depth") {
 				opts.MaxDepth = &maxDepth
@@ -228,6 +240,8 @@ func newDispatchStartCmd() *cobra.Command {
 	cmd.Flags().StringVar(&effort, "reasoning-effort", "", messages.DispatchReasoningEffortFlag)
 	cmd.Flags().StringVar(&role, "role", "", messages.DispatchRoleFlag)
 	cmd.Flags().StringVar(&skill, "skill", "", messages.DispatchSkillFlag)
+	cmd.Flags().StringArrayVar(&allowSkills, "allow-skill", nil, messages.DispatchAllowSkillFlag)
+	cmd.Flags().BoolVar(&noSkills, "no-skills", false, messages.DispatchNoSkillsFlag)
 	cmd.Flags().IntVar(&maxDepth, "max-depth", 0, messages.DispatchMaxDepthFlag)
 	cmd.Flags().StringVar(&reservation, "reservation", "", messages.DispatchReservationFlag)
 	cmd.Flags().StringArrayVar(&mcpConfigs, "mcp-config", nil, messages.DispatchMCPConfigFlag)

@@ -96,11 +96,12 @@ func (p benchmarkPolicy) buildTargetOptions(ctx context.Context, cfg config.Conf
 				}
 			}
 			available, reason := false, "disabled in config"
-			var sessionMCP CapabilityOption
+			var sessionMCP, sessionSkills CapabilityOption
 			if targetMeta, ok := lookupTarget(agent); !ok {
 				reason = fmt.Sprintf(messages.DispatchUnknownTargetFmt, agent)
 			} else {
 				sessionMCP = sessionMCPServersCapability(targetMeta)
+				sessionSkills = sessionSkillsCapability(targetMeta)
 				if targetEnabled(cfg, targetMeta.Name) {
 					_, available, reason = discoverTarget(ctx, targetMeta, lookPath, lookup)
 				}
@@ -114,6 +115,7 @@ func (p benchmarkPolicy) buildTargetOptions(ctx context.Context, cfg config.Conf
 				Model:             FieldOption{OverrideSupported: modelMeta.OverrideSupported, Configured: models[0], Suggestions: models},
 				ReasoningEffort:   FieldOption{OverrideSupported: effortMeta.OverrideSupported, Configured: efforts[0], Suggestions: efforts},
 				SessionMCPServers: sessionMCP,
+				SessionSkills:     sessionSkills,
 				SubscriptionQuota: subscriptionQuotaCapability(agent),
 			}
 		})

@@ -225,7 +225,8 @@ func continueReservation(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText,
+		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
 	if err != nil {
@@ -272,7 +273,7 @@ func reportReservationChangeOrErr(root string, id string, fallback error) error 
 
 // startReservation launches a reservation at most once. Every later start
 // fails without launching.
-func startReservation(opts StartOptions, requested targetMeta, promptText string, stderr io.Writer, env []string, depthState dispatchDepthState, requestedMaxDepth int) error {
+func startReservation(opts StartOptions, requested targetMeta, promptText string, allowedSkills *[]string, stderr io.Writer, env []string, depthState dispatchDepthState, requestedMaxDepth int) error {
 	stdout := writerOrDiscard(opts.Stdout)
 	record, err := resolveReservation(opts.Root, *opts.Reservation)
 	if err != nil {
@@ -305,7 +306,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		return err
 	}
 	explicitCap := minPositive(depthState.MaxDepth, reservedCap, requestedMaxDepth)
-	runOpts := opts.runOptions(promptText, sessionMCP)
+	runOpts := opts.runOptions(promptText, sessionMCP, allowedSkills)
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
 	runOpts.Env = env
@@ -338,7 +339,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		return reportClaimedReservation(record)
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
-	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP, workspaceRoot, workDir)
+	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP, allowedSkills, workspaceRoot, workDir)
 	if err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: Session{Name: record.Name}}, err)
 	}
@@ -826,7 +827,7 @@ func claimReservation(root string, id string, launch func(*RunRecord)) (RunRecor
 // claimReservedSession keeps the run locked through the mapping update so a
 // cancelled or fenced reservation cannot reopen its conversation. Acquire the
 // session lock first, matching other session operations that reconcile runs.
-func claimReservedSession(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer, originWorkspaceRoot string, originWorkDir string) (Session, error) {
+func claimReservedSession(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer, sessionSkills *[]string, originWorkspaceRoot string, originWorkDir string) (Session, error) {
 	var claimed Session
 	err := withSessionLock(root, name, func() error {
 		return withRunLock(filepathForRun(root, runID), func() error {
@@ -855,6 +856,7 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 				session.MaxDepth = tightened
 			}
 			session.SessionMCPServers = normalizeSessionMCPServers(sessionMCP)
+			session.SessionSkills = cloneSessionSkills(sessionSkills)
 			if len(session.SessionMCPServers) > 0 {
 				if session.SessionMCPID == "" {
 					id, idErr := newUUID()

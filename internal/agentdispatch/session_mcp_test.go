@@ -264,7 +264,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(claudeRun.Dir) })
-			claudeCmd, err := buildProviderCommandForSession(claudeTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, servers, claudeRun, io.Discard)
+			claudeCmd, err := buildProviderCommandForSession(claudeTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, servers, nil, claudeRun, io.Discard)
 			if err != nil {
 				t.Fatalf("claude %s/%s: %v", mode, dispatchMode, err)
 			}
@@ -313,7 +313,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(codexRun.Dir) })
-			codexCmd, err := buildProviderCommandForSession(codexTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, servers, codexRun, io.Discard)
+			codexCmd, err := buildProviderCommandForSession(codexTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, servers, nil, codexRun, io.Discard)
 			if err != nil {
 				t.Fatalf("codex %s/%s: %v", mode, dispatchMode, err)
 			}
@@ -352,7 +352,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(museRun.Dir) })
-			museCmd, err := buildProviderCommandForSession(museTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, servers, museRun, io.Discard)
+			museCmd, err := buildProviderCommandForSession(museTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, servers, nil, museRun, io.Discard)
 			if err != nil {
 				t.Fatalf("muse %s/%s: %v", mode, dispatchMode, err)
 			}
@@ -382,7 +382,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(acpRun.Dir) })
-				acpCmd, err := buildProviderCommandForSession(acpTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, servers, acpRun, io.Discard)
+				acpCmd, err := buildProviderCommandForSession(acpTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, servers, nil, acpRun, io.Discard)
 				if err != nil {
 					t.Fatalf("%s %s/%s: %v", acpAgent, mode, dispatchMode, err)
 				}
@@ -1064,7 +1064,7 @@ func TestSessionMCPReviewHardeningRegressions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, err := buildProviderCommandForSession(grokTarget, project, root, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", nil, run, io.Discard)
+	cmd, err := buildProviderCommandForSession(grokTarget, project, root, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", nil, nil, run, io.Discard)
 	if err != nil {
 		t.Fatalf("buildProviderCommandForSession grok: %v", err)
 	}
@@ -1275,7 +1275,7 @@ func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
 	if sessionMCPTestPathWithinDir(t, rtDir, defaultRoot) {
 		t.Fatalf("test runtime dir %q resolved inside production root %q", rtDir, defaultRoot)
 	}
-	if _, err := buildProviderCommandForSession(codexTarget, project, root, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}}, run, io.Discard); err != nil {
+	if _, err := buildProviderCommandForSession(codexTarget, project, root, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}}, nil, run, io.Discard); err != nil {
 		t.Fatalf("buildProviderCommandForSession: %v", err)
 	}
 	if _, err := os.Stat(rtDir); err != nil {

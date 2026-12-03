@@ -253,7 +253,7 @@ func buildProviderCommand(
 	run *dispatchRun,
 	diagnostics io.Writer,
 ) (providerCommand, error) {
-	return buildProviderCommandForSession(target, project, "", env, prompt, model, effort, targetPinned, mode, sessionID, nil, run, diagnostics)
+	return buildProviderCommandForSession(target, project, "", env, prompt, model, effort, targetPinned, mode, sessionID, nil, nil, run, diagnostics)
 }
 
 func buildProviderCommandForSession(
@@ -268,6 +268,7 @@ func buildProviderCommandForSession(
 	mode string,
 	sessionID string,
 	sessionMCP []SessionMCPServer,
+	sessionSkills *[]string,
 	run *dispatchRun,
 	diagnostics io.Writer,
 ) (providerCommand, error) {
@@ -280,6 +281,9 @@ func buildProviderCommandForSession(
 	if err := validateSessionMCPServersForProject(project, target, sessionMCP); err != nil {
 		return providerCommand{}, err
 	}
+	if _, err := validateSessionSkillsCapabilityAndSyntax(target, sessionSkills); err != nil {
+		return providerCommand{}, err
+	}
 	effectiveWorkDir := workDir
 	if effectiveWorkDir == "" {
 		effectiveWorkDir = project.EffectiveWorkspaceRoot()
@@ -287,21 +291,21 @@ func buildProviderCommandForSession(
 	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, RunMode: mode, SessionMCPServers: sessionMCPServerNames(sessionMCP)}
 	switch target.Name {
 	case AgentClaude:
-		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, sessionMCP, run, diagnostics)
+		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, sessionMCP, sessionSkills, run, diagnostics)
 	case AgentCodex:
-		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, sessionMCP, run, diagnostics)
+		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, sessionMCP, sessionSkills, run, diagnostics)
 	case AgentAntigravity:
-		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, sessionMCP, run)
+		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, sessionMCP, sessionSkills, run)
 	case AgentGrok:
-		return buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, sessionMCP, run, diagnostics)
+		return buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, sessionMCP, sessionSkills, run, diagnostics)
 	case AgentMuse:
-		return buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, sessionMCP, run)
+		return buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, sessionMCP, sessionSkills, run)
 	default:
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("unsupported dispatch provider %q", target.Name))
 	}
 }
 
-func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, sessionMCP []SessionMCPServer, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
+func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, sessionMCP []SessionMCPServer, sessionSkills *[]string, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
 	if err := requireFreshSessionID("Claude", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
@@ -334,6 +338,13 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 			return providerCommand{}, err
 		}
 		args = append(args, "--mcp-config", mcpConfigPath)
+	}
+	if allSkills, allowed, active := resolveSessionSkillScope(project, sessionSkills); active {
+		settingsPath, err := stageClaudeSessionSkillsSettings(run.Dir, allSkills, allowed)
+		if err != nil {
+			return providerCommand{}, err
+		}
+		args = append(args, "--settings", settingsPath)
 	}
 	if project.Config.Approvals.Mode == config.ApprovalModeYOLO {
 		args = append(args, "--dangerously-skip-permissions")
@@ -373,7 +384,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	return command, nil
 }
 
-func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, sessionMCP []SessionMCPServer, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
+func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, sessionMCP []SessionMCPServer, sessionSkills *[]string, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{execSubcommand}
 	if mode == dispatchModeResume {
 		args = append(args, "resume")
@@ -416,6 +427,9 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 			args = append(args, "-c", codexSessionMCPConfigArg(run.Dir, staged, server.Name))
 		}
 	}
+	if allSkills, allowed, active := resolveSessionSkillScope(project, sessionSkills); active {
+		args = append(args, "-c", codexSessionSkillsConfigArg(project.EffectiveWorkspaceRoot(), workDir, allSkills, allowed))
+	}
 	args = append(args, "-")
 	command.Args = args
 	command.Env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Codex, diagnostics)
@@ -426,7 +440,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 	return command, nil
 }
 
-func buildAntigravityCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort, sessionID string, sessionMCP []SessionMCPServer, run *dispatchRun) (providerCommand, error) {
+func buildAntigravityCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort, sessionID string, sessionMCP []SessionMCPServer, sessionSkills *[]string, run *dispatchRun) (providerCommand, error) {
 	baseArgs, err := antigravity.BaseArgs(project.Root, project.Config)
 	if err != nil {
 		return providerCommand{}, wrapExitError(ExitConfig, "prepare Antigravity launch", err)
@@ -455,6 +469,13 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 			return providerCommand{}, err
 		}
 	}
+	if allSkills, allowed, active := resolveSessionSkillScope(project, sessionSkills); active {
+		overlayDir, err := stageAntigravitySessionSkillsGeminiDir(project.Root, run.Dir, allSkills, allowed)
+		if err != nil {
+			return providerCommand{}, err
+		}
+		args = replaceGeminiDirArg(args, overlayDir)
+	}
 	command.Args = args
 	command.Env = antigravity.ConfigureEnvironment(command.Env)
 	command.SessionID = sessionID
@@ -463,7 +484,7 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	return command, nil
 }
 
-func buildGrokCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, sessionMCP []SessionMCPServer, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
+func buildGrokCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, sessionMCP []SessionMCPServer, sessionSkills *[]string, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{"--no-auto-update"}
 	if config.GrokDisableMemory(project.Config.Agents.Grok) {
 		args = append(args, "--no-memory")
@@ -504,6 +525,13 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 			return providerCommand{}, err
 		}
 	}
+	if allSkills, allowed, active := resolveSessionSkillScope(project, sessionSkills); active {
+		var err error
+		env, err = stageGrokSessionSkillsHome(project.Root, project.EffectiveWorkspaceRoot(), workDir, run.Dir, env, allSkills, allowed)
+		if err != nil {
+			return providerCommand{}, err
+		}
+	}
 	command.Args = args
 	command.Env = env
 	command.SessionID = sessionID
@@ -512,7 +540,7 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	return command, nil
 }
 
-func buildMuseCommand(command providerCommand, project *config.ProjectConfig, workDir string, prompt []byte, model, effort string, targetPinned bool, mode, sessionID string, sessionMCP []SessionMCPServer, run *dispatchRun) (providerCommand, error) {
+func buildMuseCommand(command providerCommand, project *config.ProjectConfig, workDir string, prompt []byte, model, effort string, targetPinned bool, mode, sessionID string, sessionMCP []SessionMCPServer, sessionSkills *[]string, run *dispatchRun) (providerCommand, error) {
 	if err := requireFreshSessionID("Muse", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
@@ -543,6 +571,13 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 			}
 			args = append(args, "-c", cfgArg)
 		}
+	}
+	if allSkills, allowed, active := resolveSessionSkillScope(project, sessionSkills); active {
+		cfgArg, err := museSessionSkillsConfigArg(project.EffectiveWorkspaceRoot(), workDir, allSkills, allowed)
+		if err != nil {
+			return providerCommand{}, err
+		}
+		args = append(args, "-c", cfgArg)
 	}
 	command.Args = args
 	command.SessionID = sessionID
@@ -1108,6 +1143,7 @@ func dispatchEnvironment(base []string, project *config.ProjectConfig, dispatchR
 	// before the native child and its hooks can inherit them.
 	env = withoutHerdREnvironment(env)
 	env = withoutSessionMCPEnvironment(env)
+	env = withoutInjectedGrokAuthPath(env)
 	env = clients.SetEnv(env, clients.EnvDispatchActive, fmt.Sprintf("%d", depth))
 	if maxDepth > 0 {
 		env = clients.SetEnv(env, clients.EnvDispatchMaxDepth, fmt.Sprintf("%d", maxDepth))

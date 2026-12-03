@@ -84,14 +84,15 @@ type OptionsInput struct{}
 // StartInput mirrors the CLI's `al dispatch start` selection flags. Exactly one
 // prompt source is required, matching the CLI contract.
 type StartInput struct {
-	Agent           string `json:"agent"`
-	Model           string `json:"model,omitempty"`
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
-	Role            string `json:"role,omitempty"`
-	Skill           string `json:"skill,omitempty"`
-	MaxDepth        *int   `json:"max_depth,omitempty"`
-	Prompt          string `json:"prompt,omitempty"`
-	PromptFile      string `json:"prompt_file,omitempty"`
+	Agent           string    `json:"agent"`
+	Model           string    `json:"model,omitempty"`
+	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
+	Role            string    `json:"role,omitempty"`
+	Skill           string    `json:"skill,omitempty"`
+	AllowedSkills   *[]string `json:"allowed_skills,omitempty"`
+	MaxDepth        *int      `json:"max_depth,omitempty"`
+	Prompt          string    `json:"prompt,omitempty"`
+	PromptFile      string    `json:"prompt_file,omitempty"`
 }
 
 // ContinueInput mirrors the CLI's `al dispatch continue` inputs.
@@ -330,7 +331,7 @@ func (s *dispatchToolServer) handleStart(ctx context.Context, _ *mcp.CallToolReq
 		WorkDir: s.workDir, Agent: strings.TrimSpace(input.Agent),
 		Model: strings.TrimSpace(input.Model), ReasoningEffort: strings.TrimSpace(input.ReasoningEffort),
 		Role: strings.TrimSpace(input.Role), Skill: strings.TrimSpace(input.Skill),
-		MaxDepth: input.MaxDepth, Prompt: input.Prompt, PromptFile: input.PromptFile,
+		AllowedSkills: input.AllowedSkills, MaxDepth: input.MaxDepth, Prompt: input.Prompt, PromptFile: input.PromptFile,
 		Stdout: &out, Stderr: io.Discard, Env: s.env,
 		beforeProvider: s.acquireProvider,
 	})
