@@ -799,3 +799,30 @@ func TestBenchmarkReadinessPrintsActionableTaskFailures(t *testing.T) {
 		t.Fatalf("disk exhaustion was concealed by a generic summary: %q", output.String())
 	}
 }
+
+func TestBenchmarkReadinessPassesSWERebenchSourceAndFormatsSummary(t *testing.T) {
+	original := checkReadiness
+	checkReadiness = func(_ context.Context, options bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error) {
+		if options.BenchmarkSource != bench.BenchmarkSourceSWERebenchV2 || options.Dataset != bench.SWERebenchV2Dataset {
+			t.Fatalf("options = %#v", options)
+		}
+		return bench.ReadinessAuditOutcome{
+			BenchmarkSource: bench.BenchmarkSourceSWERebenchV2,
+			Dataset:         bench.SWERebenchV2Dataset,
+			Required:        2,
+			Certified:       2,
+		}, nil
+	}
+	t.Cleanup(func() { checkReadiness = original })
+	root := newRootCmd()
+	root.SetArgs([]string{"readiness", "--benchmark", bench.BenchmarkSourceSWERebenchV2})
+	var output bytes.Buffer
+	root.SetOut(&output)
+	root.SetErr(&output)
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "SWE-rebench V2 readiness "+bench.SWERebenchV2Dataset+": 2 of 2 tasks certified") {
+		t.Fatalf("output = %q", output.String())
+	}
+}

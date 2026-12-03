@@ -3,9 +3,17 @@
 
 const crypto = require("crypto");
 const fs = require("fs");
+const {
+  CORRELATION_SAMPLES,
+  calculateTaskCalibration: coreCalculateTaskCalibration,
+  calculateTaskCorrelation: coreCalculateTaskCorrelation,
+  mean,
+  pearsonCorrelation,
+  quantile,
+  sampleVariance,
+} = require("./deltaselect-core.js");
 
 const SOURCE_URL = "https://deepswe.datacurve.ai/artifacts/v1.1/trials.json";
-const CORRELATION_SAMPLES = 10_000;
 const COMPLETE_CELL_RUNS = 4;
 const REASONING_ORDER = new Map(
   ["low", "medium", "high", "xhigh", "max", "n/a"].map((value, index) => [
@@ -107,85 +115,6 @@ function trialExclusionReason(row) {
 }
 
 /**
- * Calculate arithmetic mean.
- * @param {number[]} values finite values
- * @returns {number} arithmetic mean
- */
-function mean(values) {
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
-/**
- * Calculate sample variance with an n-1 denominator.
- * @param {number[]} values at least two finite values
- * @returns {number} sample variance
- */
-function sampleVariance(values) {
-  const average = mean(values);
-  return (
-    values.reduce((sum, value) => sum + (value - average) ** 2, 0) /
-    (values.length - 1)
-  );
-}
-
-/**
- * Calculate a Pearson correlation, returning zero for a constant vector.
- * @param {number[]} left first finite vector
- * @param {number[]} right second finite vector of equal length
- * @returns {number} Pearson correlation
- */
-function pearsonCorrelation(left, right) {
-  if (left.length !== right.length || left.length < 2) {
-    throw new Error("Pearson correlation requires equal vectors of length two or greater.");
-  }
-  const leftMean = mean(left);
-  const rightMean = mean(right);
-  let covariance = 0;
-  let leftSquares = 0;
-  let rightSquares = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    const leftDelta = left[index] - leftMean;
-    const rightDelta = right[index] - rightMean;
-    covariance += leftDelta * rightDelta;
-    leftSquares += leftDelta * leftDelta;
-    rightSquares += rightDelta * rightDelta;
-  }
-  const denominator = Math.sqrt(leftSquares * rightSquares);
-  return denominator > 0 ? covariance / denominator : 0;
-}
-
-/**
- * Calculate a type-7 empirical quantile from sorted finite values.
- * @param {number[]} sortedValues ascending finite values
- * @param {number} probability probability from zero through one
- * @returns {number} interpolated quantile
- */
-function quantile(sortedValues, probability) {
-  if (sortedValues.length === 0) throw new Error("Quantile requires values.");
-  const position = (sortedValues.length - 1) * probability;
-  const lower = Math.floor(position);
-  const fraction = position - lower;
-  const upper = sortedValues[Math.min(lower + 1, sortedValues.length - 1)];
-  return sortedValues[lower] + fraction * (upper - sortedValues[lower]);
-}
-
-/**
- * Create a deterministic unsigned 32-bit generator.
- * @param {number} seed unsigned 32-bit seed
- * @returns {() => number} next unsigned 32-bit value
- */
-function createGenerator(seed) {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return (value ^ (value >>> 14)) >>> 0;
-  };
-}
-
-/**
  * Calculate one task's deterministic one-run correlation distribution.
  * @param {object} task generated task with cells
  * @param {Map<string, number>} fullScores fixed full DeepSWE score by configuration
@@ -193,46 +122,12 @@ function createGenerator(seed) {
  * @returns {object} compact correlation evidence
  */
 function calculateTaskCorrelation(task, fullScores, sourceSha256) {
-  const completeCells = Object.entries(task.cells)
-    .filter(
-      ([configuration, cell]) =>
-        cell.n === COMPLETE_CELL_RUNS && fullScores.has(configuration),
-    )
-    .sort(([left], [right]) => left.localeCompare(right));
-  if (completeCells.length < 2) {
-    return {
-      completeConfigurationCount: completeCells.length,
-      median: null,
-      p05: null,
-      p95: null,
-    };
-  }
-  const fixedScores = completeCells.map(([configuration]) =>
-    fullScores.get(configuration),
+  return coreCalculateTaskCorrelation(
+    task,
+    fullScores,
+    sourceSha256,
+    COMPLETE_CELL_RUNS,
   );
-  const seed = crypto
-    .createHash("sha256")
-    .update(`${sourceSha256}\u0000${task.id}`)
-    .digest()
-    .readUInt32LE(0);
-  const nextValue = createGenerator(seed);
-  const sampledScores = Array(completeCells.length);
-  const correlations = Array(CORRELATION_SAMPLES);
-  for (let sample = 0; sample < CORRELATION_SAMPLES; sample += 1) {
-    for (let index = 0; index < completeCells.length; index += 1) {
-      const trials = completeCells[index][1].trials;
-      sampledScores[index] =
-        trials[nextValue() % COMPLETE_CELL_RUNS].score;
-    }
-    correlations[sample] = pearsonCorrelation(sampledScores, fixedScores);
-  }
-  correlations.sort((left, right) => left - right);
-  return {
-    completeConfigurationCount: completeCells.length,
-    median: quantile(correlations, 0.5),
-    p05: quantile(correlations, 0.05),
-    p95: quantile(correlations, 0.95),
-  };
 }
 
 /**
@@ -242,51 +137,7 @@ function calculateTaskCorrelation(task, fullScores, sourceSha256) {
  * @returns {object|null} ordinary least-squares calibration and precision
  */
 function calculateTaskCalibration(task, fullScores) {
-  const observations = Object.entries(task.cells)
-    .filter(
-      ([configuration, cell]) =>
-        cell.n === COMPLETE_CELL_RUNS && fullScores.has(configuration),
-    )
-    .map(([configuration, cell]) => ({
-      predictor: cell.mean,
-      target: fullScores.get(configuration),
-    }));
-  if (observations.length < 3) return null;
-
-  const predictorMean = mean(
-    observations.map((observation) => observation.predictor),
-  );
-  const targetMean = mean(
-    observations.map((observation) => observation.target),
-  );
-  let crossProduct = 0;
-  let predictorSquares = 0;
-  for (const observation of observations) {
-    const predictorDelta = observation.predictor - predictorMean;
-    crossProduct += predictorDelta * (observation.target - targetMean);
-    predictorSquares += predictorDelta * predictorDelta;
-  }
-  if (predictorSquares <= 0) return null;
-
-  const slope = crossProduct / predictorSquares;
-  const intercept = targetMean - slope * predictorMean;
-  const residualSquares = observations.reduce((sum, observation) => {
-    const residual =
-      observation.target -
-      (intercept + slope * observation.predictor);
-    return sum + residual * residual;
-  }, 0);
-  const residualVariance =
-    residualSquares / (observations.length - 2);
-  if (!Number.isFinite(residualVariance) || residualVariance <= 0) return null;
-
-  return {
-    configurationCount: observations.length,
-    intercept,
-    slope,
-    residualVariance,
-    precisionWeight: 1 / residualVariance,
-  };
+  return coreCalculateTaskCalibration(task, fullScores, COMPLETE_CELL_RUNS);
 }
 
 /**

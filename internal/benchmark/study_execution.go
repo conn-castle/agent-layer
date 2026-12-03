@@ -35,6 +35,7 @@ const (
 type matrixSelection struct {
 	Schema        string `json:"schema"`
 	SchemaVersion int    `json:"schemaVersion"`
+	Dataset       string `json:"dataset,omitempty"`
 	Snapshot      struct {
 		URL    string `json:"url"`
 		SHA256 string `json:"sha256"`
@@ -44,10 +45,34 @@ type matrixSelection struct {
 		Reasoning         string  `json:"reasoning"`
 		BudgetUSD         float64 `json:"budgetUsd"`
 		IterationsPerTask int     `json:"iterationsPerTask"`
+		CostSource        string  `json:"costSource,omitempty"`
 	} `json:"selector"`
 	EstimatedPublishedSpendUSD float64               `json:"estimatedPublishedSpendUsd"`
 	ManualExclusions           []string              `json:"manualExclusions,omitempty"`
 	Tasks                      []matrixSelectionTask `json:"tasks"`
+}
+
+func (selection matrixSelection) isSWERebench() bool {
+	return selection.Schema == sweRebenchSelectionSchema
+}
+
+func (selection matrixSelection) benchmarkSource() string {
+	if selection.isSWERebench() {
+		return BenchmarkSourceSWERebenchV2
+	}
+	return BenchmarkSourceDeepSWE
+}
+
+func (selection matrixSelection) benchmarkDataset() string {
+	if selection.isSWERebench() {
+		return selection.Dataset
+	}
+	return ""
+}
+
+func (selection matrixSelection) supportsPublishedProxy() bool {
+	return (selection.Schema == matrixSelectionSchema && selection.SchemaVersion == matrixSelectionSchemaVersion) ||
+		selection.Schema == sweRebenchSelectionSchema
 }
 
 type matrixSelectionTask struct {
@@ -92,6 +117,8 @@ type matrixArm struct {
 	ID                             string
 	Label                          string
 	Mode                           string
+	BenchmarkSource                string
+	Dataset                        string
 	StateDir                       string
 	Loaded                         loadedBenchmarkPlan
 	Bundle                         *TreatmentBundle
@@ -227,8 +254,12 @@ func validMatrixSelectionSchemaVersion(version int) bool {
 }
 
 func validateMatrixSelection(selection matrixSelection) error {
+	if selection.Schema == sweRebenchSelectionSchema {
+		return validateSWERebenchMatrixSelection(selection)
+	}
 	if selection.Schema != matrixSelectionSchema ||
 		!validMatrixSelectionSchemaVersion(selection.SchemaVersion) ||
+		selection.Dataset != "" || selection.Selector.CostSource != "" ||
 		selection.Snapshot.URL != DeepSWETrialsSourceURL || len(selection.Snapshot.SHA256) != 64 ||
 		selection.Selector.BudgetUSD <= 0 || selection.Selector.IterationsPerTask < 1 ||
 		selection.Selector.IterationsPerTask > 4 || selection.EstimatedPublishedSpendUSD <= 0 ||
@@ -292,6 +323,105 @@ func validateMatrixSelection(selection matrixSelection) error {
 		return fmt.Errorf("benchmark selection weights or costs do not reconcile")
 	}
 	return nil
+}
+
+func validateSWERebenchMatrixSelection(selection matrixSelection) error {
+	if selection.Schema != sweRebenchSelectionSchema ||
+		selection.SchemaVersion != sweRebenchSelectionSchemaVersion ||
+		selection.Dataset != SWERebenchV2Dataset ||
+		selection.Snapshot.URL != SWERebenchV2TrajectoriesSourceURL ||
+		!validLowerHex64(selection.Snapshot.SHA256) ||
+		selection.Selector.BudgetUSD <= 0 || !finite(selection.Selector.BudgetUSD) ||
+		selection.Selector.IterationsPerTask < 1 || selection.Selector.IterationsPerTask > 5 ||
+		(selection.Selector.CostSource != sweRebenchCostSourcePublished && selection.Selector.CostSource != sweRebenchCostSourceEstimatedFromTokens) ||
+		selection.EstimatedPublishedSpendUSD <= 0 || !finite(selection.EstimatedPublishedSpendUSD) ||
+		selection.EstimatedPublishedSpendUSD-selection.Selector.BudgetUSD > 1e-9 ||
+		len(selection.Tasks) == 0 {
+		return fmt.Errorf("unsupported or invalid SWE-rebench benchmark selection")
+	}
+	model, effort, err := ParseModelSelection(modelNameForPublished(selection.Selector.Model) + ":" + selection.Selector.Reasoning)
+	if err != nil {
+		return fmt.Errorf(
+			"benchmark selection selector model %q with reasoning %q is invalid: %w",
+			selection.Selector.Model,
+			selection.Selector.Reasoning,
+			err,
+		)
+	}
+	if model.PublishedIdentifier != selection.Selector.Model || effort != selection.Selector.Reasoning {
+		return fmt.Errorf(
+			"benchmark selection selector model %q with reasoning %q must use exact canonical spelling",
+			selection.Selector.Model,
+			selection.Selector.Reasoning,
+		)
+	}
+	seen, excluded := map[string]bool{}, map[string]bool{}
+	for _, task := range selection.ManualExclusions {
+		if !validTaskNameForSource(BenchmarkSourceSWERebenchV2, task) || excluded[task] {
+			return fmt.Errorf("benchmark selection contains invalid manual exclusions")
+		}
+		excluded[task] = true
+	}
+	var weight, cost float64
+	var publishedConfigurationID string
+	for _, task := range selection.Tasks {
+		if !validTaskNameForSource(BenchmarkSourceSWERebenchV2, task.ID) || seen[task.ID] || excluded[task.ID] ||
+			task.Repetitions != selection.Selector.IterationsPerTask || task.Weight <= 0 || !finite(task.Weight) ||
+			!finite(task.Calibration.Intercept) || !finite(task.Calibration.Slope) ||
+			task.PublishedMeanCostUSD <= 0 || !finite(task.PublishedMeanCostUSD) {
+			return fmt.Errorf("benchmark selection contains an invalid task allocation")
+		}
+		if err := validateSWERebenchPublishedTaskVariance(task.PublishedVariance, model, selection.Selector.Model, selection.Selector.Reasoning); err != nil {
+			return fmt.Errorf("benchmark selection task %q: %w", task.ID, err)
+		}
+		if publishedConfigurationID == "" {
+			publishedConfigurationID = task.PublishedVariance.ConfigurationID
+		} else if task.PublishedVariance.ConfigurationID != publishedConfigurationID {
+			return fmt.Errorf("benchmark selection published evidence mixes configuration identities %q and %q", publishedConfigurationID, task.PublishedVariance.ConfigurationID)
+		}
+		seen[task.ID] = true
+		weight += task.Weight
+		cost += task.PublishedMeanCostUSD * float64(task.Repetitions)
+	}
+	if math.Abs(weight-1) > 1e-9 || math.Abs(cost-selection.EstimatedPublishedSpendUSD) > 1e-9 {
+		return fmt.Errorf("benchmark selection weights or costs do not reconcile")
+	}
+	return nil
+}
+
+func validateSWERebenchPublishedTaskVariance(evidence *matrixPublishedTaskVariance, model Model, selectorModel, selectorReasoning string) error {
+	if evidence == nil {
+		return fmt.Errorf("SWE-rebench selection requires pinned published variance evidence")
+	}
+	if evidence.SampleSize < 2 {
+		return fmt.Errorf("published sample size must be at least 2, got %d", evidence.SampleSize)
+	}
+	if !finite(evidence.SampleVariance) || evidence.SampleVariance < 0 {
+		return fmt.Errorf("published sample variance must be finite and non-negative")
+	}
+	if strings.TrimSpace(evidence.PublishedModel) == "" || strings.TrimSpace(evidence.PublishedReasoning) == "" || strings.TrimSpace(evidence.ConfigurationID) == "" {
+		return fmt.Errorf("published configuration identity is invalid")
+	}
+	if evidence.VarianceEstimator != publishedVarianceEstimator || evidence.VarianceDenominator != publishedVarianceDenominator {
+		return fmt.Errorf("published variance estimator must be %s with denominator %s", publishedVarianceEstimator, publishedVarianceDenominator)
+	}
+	reasoningMatches := evidence.PublishedReasoning == selectorReasoning || (evidence.PublishedReasoning == "n/a" && selectorReasoning == effortNone)
+	if !reasoningMatches || dispatchModel(model) != evidence.PublishedModel {
+		return fmt.Errorf("published evidence for %s (%s/%s) does not correspond to selector %s/%s", evidence.ConfigurationID, evidence.PublishedModel, evidence.PublishedReasoning, selectorModel, selectorReasoning)
+	}
+	return nil
+}
+
+func validLowerHex64(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for _, r := range value {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func validatePublishedTaskVariance(evidence *matrixPublishedTaskVariance, selectorModel, selectorReasoning string) error {
@@ -430,6 +560,7 @@ func compareStudyArmManifest(selectionID string, tasks []benchmarkPlanTask, chec
 func studyCellRequest(repoRoot string, arm *matrixArm, task string, attempt int, checksum, environment string) ExecutionRequest {
 	return ExecutionRequest{
 		RepoRoot: repoRoot, EvidenceDir: arm.StateDir, Attempt: attempt, Task: task,
+		BenchmarkSource: arm.BenchmarkSource, Dataset: arm.Dataset,
 		Experiment: arm.Label, Model: arm.Loaded.Model, Effort: arm.Loaded.Effort, Arm: arm.Mode,
 		Bundle: arm.Bundle, AgentTimeoutMultiplier: arm.AgentTimeoutMultiplier,
 		TaskChecksum: checksum, EnvironmentIdentity: environment,

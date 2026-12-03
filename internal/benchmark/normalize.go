@@ -93,6 +93,9 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 		RuntimeModel:   request.Model.RuntimeIdentifier, ReasoningEffort: request.Effort,
 		ProviderClientVersion: clientVersion,
 	}
+	if isSWERebenchSource(request.BenchmarkSource) {
+		result.BenchmarkSource = BenchmarkSourceSWERebenchV2
+	}
 	duration := raw.FinishedAt.Sub(raw.StartedAt).Seconds()
 	hasException := len(bytes.TrimSpace(raw.ExceptionInfo)) > 0 && !bytes.Equal(bytes.TrimSpace(raw.ExceptionInfo), []byte("null"))
 	terminalTimeout := false
@@ -116,19 +119,36 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 	result.Status = statusSuccess
 	if terminalTimeout {
 		result.VerifierOutcome = verifierOutcomeTestTimeout
-		result.F2PTotal, err = pinnedTaskF2PTotal(request)
-		if err != nil {
-			return AttemptResult{}, err
+		if isSWERebenchSource(request.BenchmarkSource) {
+			f2pTotal, p2pTotal, totalErr := pinnedSWERebenchTaskTestTotals(request)
+			if totalErr != nil {
+				return AttemptResult{}, totalErr
+			}
+			result.Resolved = float64Pointer(0)
+			result.Reward = 0
+			result.F2PTotal = f2pTotal
+			result.P2PTotal = p2pTotal
+		} else {
+			result.F2PTotal, err = pinnedTaskF2PTotal(request)
+			if err != nil {
+				return AttemptResult{}, err
+			}
 		}
 	} else {
 		if raw.VerifierResult == nil {
 			return AttemptResult{}, fmt.Errorf("pier result for %s is missing verifier_result", request.Task)
 		}
-		result.F2PPassed = raw.VerifierResult.Rewards.F2PPassed
-		result.F2PTotal = raw.VerifierResult.Rewards.F2PTotal
-		result.F2PScore = raw.VerifierResult.Rewards.F2P
-		result.PartialScore = raw.VerifierResult.Rewards.Partial
-		result.Reward = raw.VerifierResult.Rewards.Reward
+		if isSWERebenchSource(request.BenchmarkSource) {
+			if err := populateSWERebenchVerifierScores(stage, raw, &result); err != nil {
+				return AttemptResult{}, err
+			}
+		} else {
+			result.F2PPassed = raw.VerifierResult.Rewards.F2PPassed
+			result.F2PTotal = raw.VerifierResult.Rewards.F2PTotal
+			result.F2PScore = raw.VerifierResult.Rewards.F2P
+			result.PartialScore = raw.VerifierResult.Rewards.Partial
+			result.Reward = raw.VerifierResult.Rewards.Reward
+		}
 	}
 	result.CostUSD = raw.AgentResult.CostUSD
 	result.CostKind = costKindProviderReported
@@ -192,6 +212,75 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 		return AttemptResult{}, err
 	}
 	return result, nil
+}
+
+type sweRebenchVerifierReport struct {
+	Resolved     *bool             `json:"resolved"`
+	FailToPass   map[string]string `json:"fail_to_pass"`
+	PassToPass   map[string]string `json:"pass_to_pass"`
+	FailToPassOK *bool             `json:"fail_to_pass_ok"`
+	PassToPassOK *bool             `json:"pass_to_pass_ok"`
+}
+
+func populateSWERebenchVerifierScores(stage string, raw pierTaskResult, result *AttemptResult) error {
+	reward := raw.VerifierResult.Rewards.Reward
+	if reward != 0 && reward != 1 {
+		return fmt.Errorf("SWE-rebench verifier reward for %s must be binary 0 or 1, got %v", result.Task, reward)
+	}
+	reports, err := stageJobFiles(stage, true, func(path string, entry fs.DirEntry) bool {
+		return entry.Name() == "report.json" && parentDirIs(path, executionPhaseVerifier)
+	})
+	if err != nil {
+		return fmt.Errorf("inspect SWE-rebench verifier report for %s: %w", result.Task, err)
+	}
+	if len(reports) > 1 {
+		return fmt.Errorf("SWE-rebench verifier produced %d report.json files for %s; expected at most one", len(reports), result.Task)
+	}
+	result.Resolved = float64Pointer(reward)
+	result.Reward = reward
+	if len(reports) == 0 {
+		result.PartialScore = reward
+		return nil
+	}
+	data, err := os.ReadFile(reports[0]) // #nosec G304 -- path was discovered below the restricted attempt stage.
+	if err != nil {
+		return fmt.Errorf("read SWE-rebench verifier report for %s: %w", result.Task, err)
+	}
+	var report sweRebenchVerifierReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		return fmt.Errorf("decode SWE-rebench verifier report for %s: %w", result.Task, err)
+	}
+	if report.Resolved == nil {
+		return fmt.Errorf("SWE-rebench verifier report for %s is missing resolved boolean", result.Task)
+	}
+	if (*report.Resolved && reward != 1) || (!*report.Resolved && reward != 0) {
+		return fmt.Errorf("SWE-rebench verifier report resolved=%t disagrees with reward.txt=%v for %s", *report.Resolved, reward, result.Task)
+	}
+	f2pPassed, f2pTotal := countSWERebenchTestStatuses(report.FailToPass)
+	p2pPassed, p2pTotal := countSWERebenchTestStatuses(report.PassToPass)
+	result.F2PPassed = f2pPassed
+	result.F2PTotal = f2pTotal
+	if f2pTotal > 0 {
+		result.F2PScore = float64(f2pPassed) / float64(f2pTotal)
+	}
+	result.P2PPassed = p2pPassed
+	result.P2PTotal = p2pTotal
+	if total := f2pTotal + p2pTotal; total > 0 {
+		result.PartialScore = float64(f2pPassed+p2pPassed) / float64(total)
+	} else {
+		result.PartialScore = reward
+	}
+	return nil
+}
+
+func countSWERebenchTestStatuses(statuses map[string]string) (passed, total int) {
+	total = len(statuses)
+	for _, status := range statuses {
+		if status == "PASSED" {
+			passed++
+		}
+	}
+	return passed, total
 }
 
 func readPierTaskResult(stage string, request ExecutionRequest) (pierTaskResult, error) {

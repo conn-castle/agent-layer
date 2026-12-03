@@ -794,3 +794,152 @@ with tempfile.TemporaryDirectory() as td:
 		t.Fatalf("custom-runner adapter/gate contract failed: %v\n%s", err, output)
 	}
 }
+
+func TestSWERebenchDynamicWorkspaceEgressLockdownAndPatchExportContract(t *testing.T) {
+	dir := t.TempDir()
+	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapterPath := filepath.Join(dir, "pier_agent_layer.py")
+	if err := os.WriteFile(adapterPath, adapter, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envAdapterPath := filepath.Join(dir, "pier_task_environment.py")
+	if err := os.WriteFile(envAdapterPath, pierTaskEnvironment, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import asyncio, importlib.util, json, os, subprocess, sys, tempfile
+from pathlib import Path
+from pier.models.task.config import EnvironmentConfig, NetworkMode
+from pier.models.trial.paths import TrialPaths
+
+def load(name, p):
+    spec = importlib.util.spec_from_file_location(name, p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+mod = load("pier_agent_layer", sys.argv[1])
+env_mod = load("pier_task_environment", sys.argv[2])
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    # 1. Dynamic workspace resolution vs default DeepSWE /app.
+    repo = root / "gentle-ai"
+    repo.mkdir()
+    def git(*args, cwd=repo):
+        return subprocess.run(["git", *args], cwd=cwd, check=True, text=True, capture_output=True)
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    (repo / "hello.txt").write_text("base\n")
+    git("add", "hello.txt")
+    git("commit", "-m", "init")
+
+    async def exec_in_repo(command, cwd=None, env=None, timeout_sec=None, user=None):
+        run = subprocess.run(command, shell=True, cwd=str(repo), text=True, capture_output=True)
+        return type("R", (), {"return_code": run.returncode, "stdout": run.stdout, "stderr": run.stderr})()
+
+    fake_env = type("E", (), {
+        "default_user": None,
+        "agent_process_env": staticmethod(lambda env=None: env or {}),
+        "exec": staticmethod(exec_in_repo),
+    })()
+    auto_agent = mod.AgentLayerCodex(
+        logs_dir=root / "logs-auto", model_name="openai/gpt-5.6-sol",
+        version="` + ExplicitCodexClientVersion + `",
+        treatment_agent="codex", treatment_model="gpt-5.6-sol",
+        treatment_reasoning_effort="medium", treatment_mode="bare",
+        remote_workspace="auto", export_model_patch=True, materialize_submission=True,
+    )
+    assert asyncio.run(auto_agent._resolve_workspace(fake_env)) == str(repo.resolve())
+
+    default_agent = mod.AgentLayerCodex(
+        logs_dir=root / "logs-default", model_name="openai/gpt-5.6-sol",
+        version="` + ExplicitCodexClientVersion + `",
+        treatment_agent="codex", treatment_model="gpt-5.6-sol",
+        treatment_reasoning_effort="medium", treatment_mode="bare",
+    )
+    assert asyncio.run(default_agent._resolve_workspace(object())) == "/app"
+
+    # 2. WorkspaceSubmission materialize + model.patch export from linked worktree.
+    sub = mod.WorkspaceSubmission(str(repo), [".agent-layer"])
+    sub.snapshot_path = root / "workspace.json"
+    sub.snapshot()
+    wt = repo / ".agent-layer" / "worktrees" / "fix-1"
+    git("worktree", "add", "-b", "fix-1", str(wt), "HEAD")
+    (wt / "hello.txt").write_text("fixed\n")
+    git("add", "hello.txt", cwd=wt)
+    git("commit", "-m", "fix", cwd=wt)
+    sub.collect(materialize=True)
+    assert (repo / "hello.txt").read_text() == "fixed\n"
+    patch_dst = root / "artifacts" / "model.patch"
+    sub.export_patch(str(patch_dst), require_changes=True)
+    patch_text = patch_dst.read_text()
+    assert "+fixed" in patch_text and "-base" in patch_text, patch_text
+
+    # 3. jq-free Python3 JSON preflight validators (match dynamic workspace + execute generated command without jq).
+    codex_mcp = {
+        "enabled": True,
+        "transport": {
+            "type": "stdio",
+            "command": "/bin/sh",
+            "args": ["-c", "exec al dispatch mcp-server", "agent-layer-mcp", str(repo)],
+            "env_vars": ["CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"],
+        },
+    }
+    assert mod._validate_mcp_preflight_document("codex", codex_mcp, str(repo))
+    assert not mod._validate_mcp_preflight_document("codex", codex_mcp, "/app")
+    disp_file = root / "dispatch-options.json"
+    disp_file.write_text(json.dumps({"agents": [{"agent": "codex", "available": True}]}))
+    no_jq_bin = root / "no-jq-bin"
+    no_jq_bin.mkdir()
+    for tool in ("base64", "python3"):
+        resolved = subprocess.run(["which", tool], check=True, text=True, capture_output=True).stdout.strip()
+        os.symlink(resolved, no_jq_bin / tool)
+    no_jq_env = {**os.environ, "PATH": str(no_jq_bin)}
+    ok_cmd = mod._dispatch_options_check_command("codex", str(disp_file))
+    bad_cmd = mod._dispatch_options_check_command("claude", str(disp_file))
+    assert subprocess.run(ok_cmd, shell=True, env=no_jq_env).returncode == 0
+    assert subprocess.run(bad_cmd, shell=True, env=no_jq_env).returncode != 0
+
+    # 4. AgentLayerPatchReplay with remote_workspace="auto" + export_model_patch=True.
+    git("reset", "--hard", "HEAD~1")
+    assert (repo / "hello.txt").read_text() == "base\n"
+    replay = mod.AgentLayerPatchReplay(
+        logs_dir=root / "logs-replay",
+        replay_patch=str(patch_dst),
+        remote_workspace="auto",
+        export_model_patch=True,
+    )
+    assert asyncio.run(replay._resolve_workspace(fake_env)) == str(repo.resolve())
+
+    # 5. CertifiedDockerEnvironment with enforce_egress_lockdown=True and no verifier context.
+    readiness = root / "readiness.sh"
+    readiness.write_text("#!/bin/bash\nexit 0\n")
+    env_dir = root / "env"
+    env_dir.mkdir()
+    (env_dir / "Dockerfile").write_text("FROM scratch\n")
+    cfg = EnvironmentConfig(allow_internet=True, network_mode=NetworkMode.PUBLIC)
+    env = env_mod.CertifiedDockerEnvironment(
+        environment_dir=env_dir,
+        environment_name="swe-rebench-test",
+        session_id="sess-1",
+        trial_paths=TrialPaths(trial_dir=root / "trial"),
+        task_env_config=cfg,
+        readiness_script=str(readiness),
+        pinned_image="docker.io/swerebenchv2/example:latest@sha256:" + "a" * 64,
+        task_id="Org__Repo-10",
+        enforce_egress_lockdown=True,
+    )
+    assert env.task_env_config.allow_internet is False
+    assert env.task_env_config.network_mode == NetworkMode.NO_NETWORK
+    assert env._is_agent_environment is True
+`
+	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, adapterPath, envAdapterPath) // #nosec G204 -- pinned Pier tests SWE-rebench adapter contracts.
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("SWE-rebench Pier contract failed: %v\n%s", err, output)
+	}
+}

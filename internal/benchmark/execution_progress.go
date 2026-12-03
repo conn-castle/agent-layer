@@ -43,6 +43,10 @@ type benchmarkTaskTimeouts struct {
 }
 
 func loadBenchmarkTaskTimeouts(checkout, task string, agentMultiplier float64) (benchmarkTaskTimeouts, error) {
+	return loadBenchmarkTaskTimeoutsForSource(BenchmarkSourceDeepSWE, checkout, task, agentMultiplier)
+}
+
+func loadBenchmarkTaskTimeoutsForSource(source, checkout, task string, agentMultiplier float64) (benchmarkTaskTimeouts, error) {
 	var document struct {
 		Agent struct {
 			TimeoutSeconds float64 `toml:"timeout_sec"`
@@ -67,8 +71,9 @@ func loadBenchmarkTaskTimeouts(checkout, task string, agentMultiplier float64) (
 	if agentMultiplier == 0 {
 		agentMultiplier = 1
 	}
+	verifierEnvBuildRequired := !isSWERebenchSource(source)
 	if agentMultiplier < 0 || document.Agent.TimeoutSeconds <= 0 || document.Verifier.TimeoutSeconds <= 0 ||
-		document.Environment.BuildTimeoutSeconds <= 0 || document.Verifier.Environment.BuildTimeoutSeconds <= 0 {
+		document.Environment.BuildTimeoutSeconds <= 0 || (verifierEnvBuildRequired && document.Verifier.Environment.BuildTimeoutSeconds <= 0) {
 		return benchmarkTaskTimeouts{}, fmt.Errorf("benchmark task %s has invalid execution timeouts", task)
 	}
 	return benchmarkTaskTimeouts{
@@ -87,7 +92,8 @@ func loadBenchmarkTaskTimeouts(checkout, task string, agentMultiplier float64) (
 }
 
 func missingStudyCellsTimeoutSum(repoRoot string, preparation matrixPreparation) (time.Duration, error) {
-	checkout := filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "checkouts", DeepSWECommit)
+	source := preparation.selection.benchmarkSource()
+	checkout := cachedTaskRootPath(repoRoot, source, preparation.selection.benchmarkDataset())
 	var total time.Duration
 	for armIndex := range preparation.arms {
 		arm := preparation.arms[armIndex]
@@ -105,7 +111,7 @@ func missingStudyCellsTimeoutSum(repoRoot string, preparation matrixPreparation)
 			if missing == 0 {
 				continue
 			}
-			timeouts, err := loadBenchmarkTaskTimeouts(checkout, task.ID, arm.AgentTimeoutMultiplier)
+			timeouts, err := loadBenchmarkTaskTimeoutsForSource(source, checkout, task.ID, arm.AgentTimeoutMultiplier)
 			if err != nil {
 				// Complete-study regeneration and cheap cached-state narrowing do
 				// not require a local task checkout. The ceiling is operator

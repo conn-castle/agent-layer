@@ -21,6 +21,31 @@ const (
 //go:embed assets/pier_task_environment.py
 var pierTaskEnvironment []byte
 
+func prepareTaskStartupForSource(source, checkout, task, stage string) ([]string, error) {
+	if !isSWERebenchSource(source) {
+		return prepareTaskStartup(checkout, task, stage)
+	}
+	readiness, err := loadSWERebenchTaskReadiness(checkout, task)
+	if err != nil {
+		return nil, err
+	}
+	adapterPath := filepath.Join(stage, "pier_task_environment.py")
+	if err := os.WriteFile(adapterPath, pierTaskEnvironment, 0o600); err != nil {
+		return nil, fmt.Errorf("write Pier task environment adapter: %w", err)
+	}
+	readinessPath := filepath.Join(stage, "task-readiness.sh")
+	if err := os.WriteFile(readinessPath, readiness.check, 0o600); err != nil {
+		return nil, fmt.Errorf("write task readiness program: %w", err)
+	}
+	return []string{
+		pierEnvironmentImportPath, taskEnvironmentClass,
+		pierEnvironmentKwarg, "readiness_script=" + readinessPath,
+		pierEnvironmentKwarg, "pinned_image=" + readiness.pinnedImage,
+		pierEnvironmentKwarg, "task_id=" + task,
+		pierEnvironmentKwarg, "enforce_egress_lockdown=true",
+	}, nil
+}
+
 // prepareTaskStartup materializes the mandatory task-owned readiness program
 // and any startup program shared with the selected task's verifier. It also
 // pins Pier to the readiness contract's immutable image identity.
@@ -152,6 +177,26 @@ func instrumentVerifierBuildEvidence(path string) error {
 		return fmt.Errorf("preserve all %d verifier Go build-event streams", filterCount)
 	}
 	return os.WriteFile(path, data, 0o600) // #nosec G304,G703 -- path is inside the private copied verifier context.
+}
+
+func validatePlanTaskStartupsForSource(source, checkout string, tasks []benchmarkPlanTask) error {
+	if !isSWERebenchSource(source) {
+		return preflightTaskStartups(checkout, tasks)
+	}
+	var failures []error
+	for _, task := range tasks {
+		if _, err := loadSWERebenchTaskReadiness(checkout, task.ID); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", task.ID, err))
+			continue
+		}
+		if _, _, err := readTaskStartup(checkout, task.ID); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", task.ID, err))
+		}
+	}
+	if len(failures) > 0 {
+		return fmt.Errorf("selected benchmark task startup validation failed:\n%w", errors.Join(failures...))
+	}
+	return nil
 }
 
 // validatePlanTaskStartups parses every selected task's mandatory readiness

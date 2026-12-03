@@ -131,6 +131,10 @@ type studyTreatmentPin struct {
 // its verified manifest content, so it can be reused without trusting a
 // mutable staging directory.
 func pinStudyTreatmentBundle(repoRoot string, bundle *TreatmentBundle) (*TreatmentBundle, error) {
+	return pinStudyTreatmentBundleForSource(repoRoot, BenchmarkSourceDeepSWE, bundle)
+}
+
+func pinStudyTreatmentBundleForSource(repoRoot, source string, bundle *TreatmentBundle) (*TreatmentBundle, error) {
 	if bundle == nil || bundle.ManifestHash == "" {
 		return nil, fmt.Errorf("study treatment bundle is missing its manifest")
 	}
@@ -146,7 +150,7 @@ func pinStudyTreatmentBundle(repoRoot string, bundle *TreatmentBundle) (*Treatme
 	if err != nil || hash != bundle.ManifestHash {
 		return nil, fmt.Errorf("study treatment bundle content does not match its manifest")
 	}
-	root := studyTreatmentPinRoot(repoRoot, bundle.ManifestHash)
+	root := studyTreatmentPinRootForSource(repoRoot, source, bundle.ManifestHash)
 	pinPath := filepath.Join(root, "pin.json")
 	if _, err := os.Stat(pinPath); err == nil {
 		pinned, err := loadPinnedStudyTreatmentBundle(root, bundle)
@@ -190,7 +194,11 @@ func pinStudyTreatmentBundle(repoRoot string, bundle *TreatmentBundle) (*Treatme
 }
 
 func studyTreatmentPinRoot(repoRoot, manifestHash string) string {
-	return filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "study-pins", manifestHash)
+	return studyTreatmentPinRootForSource(repoRoot, BenchmarkSourceDeepSWE, manifestHash)
+}
+
+func studyTreatmentPinRootForSource(repoRoot, source, manifestHash string) string {
+	return filepath.Join(benchmarkStateRoot(repoRoot, source), "study-pins", manifestHash)
 }
 
 // loadPinnedStudyTreatmentBundle treats the persisted pin as the authority for

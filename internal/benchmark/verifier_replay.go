@@ -122,7 +122,7 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 		return AttemptResult{}, fmt.Errorf("retained execution does not prove a clean provider completion followed by a verifier-phase failure; refusing both replay and a paid retry; staging directory: %s", checkpoint.StagePath)
 	}
 
-	checkout, err := ensurePinnedBenchmarkCheckout(ctx, request.RepoRoot)
+	checkout, err := ensurePinnedTaskRoot(ctx, request.RepoRoot, request.BenchmarkSource, request.Dataset)
 	if err != nil {
 		return AttemptResult{}, err
 	}
@@ -142,11 +142,11 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 		}
 	}()
 
-	startupArguments, err := prepareTaskStartup(checkout, request.Task, replayStage)
+	startupArguments, err := prepareTaskStartupForSource(request.BenchmarkSource, checkout, request.Task, replayStage)
 	if err != nil {
 		return AttemptResult{}, retainedReplayError(replayStage, err)
 	}
-	timeouts, err := loadBenchmarkTaskTimeouts(checkout, request.Task, request.AgentTimeoutMultiplier)
+	timeouts, err := loadBenchmarkTaskTimeoutsForSource(request.BenchmarkSource, checkout, request.Task, request.AgentTimeoutMultiplier)
 	if err != nil {
 		return AttemptResult{}, retainedReplayError(replayStage, err)
 	}
@@ -171,6 +171,13 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 		"--agent-import-path", "pier_agent_layer:AgentLayerPatchReplay",
 		pierAgentKwarg, "replay_patch="+patch,
 	)
+	if isSWERebenchSource(request.BenchmarkSource) {
+		arguments = append(
+			arguments,
+			pierAgentKwarg, "remote_workspace=auto",
+			pierAgentKwarg, "export_model_patch=true",
+		)
+	}
 	arguments = append(arguments, startupArguments...)
 	command := exec.CommandContext(ctx, commandUVX, arguments...) // #nosec G204 -- identities and the retained patch are validated above.
 	finishCancellation := configureBenchmarkCommandCancellation(command)

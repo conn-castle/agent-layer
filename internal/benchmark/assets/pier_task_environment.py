@@ -141,8 +141,9 @@ class CertifiedDockerEnvironment(DockerEnvironment):
         agent_context: str | None = None,
         agent_readiness_script: str | None = None,
         startup_script: str | None = None,
-        verifier_source_root: str,
-        verifier_context: str,
+        verifier_source_root: str | None = None,
+        verifier_context: str | None = None,
+        enforce_egress_lockdown: bool = False,
         **kwargs: object,
     ) -> None:
         """Pin the task image and record its task-owned environment programs."""
@@ -161,16 +162,29 @@ class CertifiedDockerEnvironment(DockerEnvironment):
             raise RuntimeError("Task agent readiness program is missing")
         if self._startup_script is not None and not self._startup_script.is_file():
             raise RuntimeError("Task startup program is missing")
+        if (verifier_source_root is None) != (verifier_context is None):
+            raise RuntimeError(
+                "verifier_source_root and verifier_context must be provided together"
+            )
         task_env_config = kwargs.get("task_env_config")
         if task_env_config is None:
             raise RuntimeError("Task environment configuration is missing")
+        if enforce_egress_lockdown:
+            from pier.models.task.config import NetworkMode
+
+            task_env_config.allow_internet = False
+            task_env_config.network_mode = NetworkMode.NO_NETWORK
         environment_dir = Path(str(kwargs.get("environment_dir", ""))).resolve()
-        verifier_source = Path(verifier_source_root).resolve()
+        verifier_source = (
+            Path(verifier_source_root).resolve() if verifier_source_root else None
+        )
         agent_source = Path(agent_context).resolve() if agent_context else None
-        if environment_dir.is_relative_to(verifier_source):
+        if verifier_source is not None and environment_dir.is_relative_to(
+            verifier_source
+        ):
             self._is_agent_environment = False
             relative = environment_dir.relative_to(verifier_source)
-            kwargs["environment_dir"] = Path(verifier_context) / relative
+            kwargs["environment_dir"] = Path(str(verifier_context)) / relative
             task_env_config.docker_image = None
         elif agent_source is not None:
             self._is_agent_environment = True
@@ -358,9 +372,14 @@ class CertifiedDockerEnvironment(DockerEnvironment):
             )
 
         if not self._is_windows_container:
-            await self.exec(
-                f"chmod 777 {self._env_paths.agent_dir} {self._env_paths.verifier_dir}"
-            )
+            chmod_dirs = [
+                str(self._env_paths.agent_dir),
+                str(self._env_paths.verifier_dir),
+            ]
+            artifacts_dir = getattr(self._env_paths, "artifacts_dir", None)
+            if artifacts_dir is not None:
+                chmod_dirs.append(str(artifacts_dir))
+            await self.exec(f"chmod 777 {' '.join(chmod_dirs)}")
 
     async def start(self, force_build: bool) -> None:
         """Start the pinned container and certify it before provider execution."""

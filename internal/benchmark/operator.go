@@ -133,29 +133,37 @@ func parseProcMemInfoTotalBytes(data []byte) (int64, error) {
 	return 0, errors.New("/proc/meminfo did not contain MemTotal")
 }
 
-// StudyTaskIDs returns the exact task membership declared by a study's
-// selection. It intentionally does not stage treatment inputs or authenticate.
-func StudyTaskIDs(studyPath string) ([]string, error) {
+func loadStudySelectionMetadata(studyPath string) (matrixSelection, error) {
 	abs, err := filepath.Abs(studyPath)
 	if err != nil {
-		return nil, fmt.Errorf("resolve benchmark study: %w", err)
+		return matrixSelection{}, fmt.Errorf("resolve benchmark study: %w", err)
 	}
 	data, err := readRegularNonempty(abs)
 	if err != nil {
-		return nil, fmt.Errorf("read benchmark study: %w", err)
+		return matrixSelection{}, fmt.Errorf("read benchmark study: %w", err)
 	}
 	var document struct {
 		Selection string `toml:"selection"`
 	}
 	decoder := toml.NewDecoder(bytes.NewReader(data))
 	if err := decoder.Decode(&document); err != nil {
-		return nil, fmt.Errorf("decode benchmark study: %w", err)
+		return matrixSelection{}, fmt.Errorf("decode benchmark study: %w", err)
 	}
 	selectionPath, err := resolveStudyPath(filepath.Dir(abs), document.Selection)
 	if err != nil {
-		return nil, fmt.Errorf("benchmark study selection: %w", err)
+		return matrixSelection{}, fmt.Errorf("benchmark study selection: %w", err)
 	}
 	selection, _, err := loadMatrixSelection(selectionPath, nil)
+	if err != nil {
+		return matrixSelection{}, err
+	}
+	return selection, nil
+}
+
+// StudyTaskIDs returns the exact task membership declared by a study's
+// selection. It intentionally does not stage treatment inputs or authenticate.
+func StudyTaskIDs(studyPath string) ([]string, error) {
+	selection, err := loadStudySelectionMetadata(studyPath)
 	if err != nil {
 		return nil, err
 	}
@@ -211,8 +219,8 @@ func preflightDiskForImages(ctx context.Context, taskCount, imageCount int) erro
 	return nil
 }
 
-func taskReadinessAlreadyCertified(repoRoot, checkout, task, checksum string) (bool, error) {
-	readiness, err := loadTaskReadiness(checkout, task)
+func taskReadinessAlreadyCertifiedForSource(repoRoot, source, dataset, checkout, task, checksum string) (bool, error) {
+	readiness, err := loadTaskReadinessForSource(source, checkout, task)
 	if err != nil {
 		return false, err
 	}
@@ -222,11 +230,11 @@ func taskReadinessAlreadyCertified(repoRoot, checkout, task, checksum string) (b
 	if len(readiness.overlay) > 0 {
 		return false, nil
 	}
-	receipt, identity, err := taskEnvironmentCertificationIdentity(readiness, task, checksum)
+	receipt, identity, err := taskEnvironmentCertificationIdentityForSource(source, dataset, readiness, task, checksum)
 	if err != nil {
 		return false, err
 	}
-	data, err := os.ReadFile(filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "environment-certifications", identity+".json")) // #nosec G304 -- content-addressed private state.
+	data, err := os.ReadFile(filepath.Join(benchmarkStateRoot(repoRoot, source), "environment-certifications", identity+".json")) // #nosec G304 -- content-addressed private state.
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}

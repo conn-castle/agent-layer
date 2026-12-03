@@ -26,6 +26,8 @@ var plotlyBasicJS string
 var studyReportColors = []string{"#3d74ac", "#1591a8", "#7c5bb8", "#d17b32", "#2f855a", "#be5f8a", "#64748b", "#9a6b3f"}
 
 type studyReportHTMLView struct {
+	BenchmarkName       string
+	Dataset             string
 	StudyID             string
 	StudyIDShort        string
 	SelectionID         string
@@ -136,6 +138,7 @@ func renderStudyReportHTML(report StudyReport) ([]byte, error) {
 
 func newStudyReportHTMLView(report StudyReport) studyReportHTMLView {
 	view := studyReportHTMLView{
+		BenchmarkName: benchmarkDisplayName(report.Selection.BenchmarkSource), Dataset: report.Selection.Dataset,
 		StudyID: report.StudyID, StudyIDShort: shortIdentifier(report.StudyID), SelectionID: report.SelectionID,
 		Generated:       report.GeneratedAt.Format("Jan 2, 2006 at 3:04 PM MST"),
 		ExperimentCount: len(report.Experiments), HolmMethod: report.HolmFamily.Method, HolmSize: report.HolmFamily.Size,
@@ -222,8 +225,12 @@ func newStudyReportHTMLView(report StudyReport) studyReportHTMLView {
 					Runs: fmt.Sprintf("%d/%d runs", cell.RepetitionsCompleted, cell.RepetitionsRequired),
 					Cost: formatCostRange(cell.ObservedCost), Complete: cell.RepetitionsCompleted == cell.RepetitionsRequired,
 				}
-				if cell.F2PMean != nil && cell.CalibratedMean != nil && math.Abs(*cell.F2PMean-*cell.CalibratedMean) >= .0005 {
-					item.Raw = formatPercent(*cell.F2PMean)
+				rawMean := cell.ResolvedMean
+				if rawMean == nil {
+					rawMean = cell.F2PMean
+				}
+				if rawMean != nil && cell.CalibratedMean != nil && math.Abs(*rawMean-*cell.CalibratedMean) >= .0005 {
+					item.Raw = formatPercent(*rawMean)
 				}
 				item.Winner = cell.CalibratedMean != nil && math.Abs(*cell.CalibratedMean-bestCalibrated) < 1e-12
 				row.Cells = append(row.Cells, item)
@@ -308,7 +315,7 @@ func newStudyReportHTMLView(report StudyReport) studyReportHTMLView {
 	usesProxy := usesPublishedProxy(report.Comparisons)
 	view.StatisticalMethod = studyReportStatisticalMethod(usesProxy)
 	if usesProxy {
-		view.InferenceWarnings = append(view.InferenceWarnings, "published_proxy inference estimates uncertainty from pinned published DeepSWE runs, not from the executed repetitions in this study.")
+		view.InferenceWarnings = append(view.InferenceWarnings, fmt.Sprintf("published_proxy inference estimates uncertainty from pinned published %s runs, not from the executed repetitions in this study.", view.BenchmarkName))
 		if provenance := firstPublishedProxyProvenance(report.Comparisons); provenance != nil {
 			view.InferenceWarnings = append(view.InferenceWarnings, fmt.Sprintf(
 				"Published proxy evidence is configuration %s (%s/%s) using %s with denominator %s from snapshot %s.",

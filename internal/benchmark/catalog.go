@@ -9,19 +9,25 @@ import (
 
 // Pinned benchmark inputs and artifact schema versions.
 const (
-	DeepSWECommit              = "e016041a6ccf8da29906afc9a3f5a8df940a1f78"
-	PierVersion                = "0.3.1"
-	CodexClientVersion         = "0.146.0"
-	ExplicitCodexClientVersion = "0.171.0"
-	ClaudeClientVersion        = "2.1.207"
+	BenchmarkSourceDeepSWE      = "deepswe"
+	BenchmarkSourceSWERebenchV2 = "swe-rebench-v2"
+	DeepSWECommit               = "e016041a6ccf8da29906afc9a3f5a8df940a1f78"
+	SWERebenchV2Dataset         = "ibragim-badertdinov/swe-rebench-07-2026@2026-07-r4"
+	SWERebenchV2DatasetName     = "swe-rebench-07-2026"
+	HarborVersion               = "0.27.0"
+	PierVersion                 = "0.3.1"
+	CodexClientVersion          = "0.146.0"
+	ExplicitCodexClientVersion  = "0.171.0"
+	ClaudeClientVersion         = "2.1.207"
 	// Pinned Linux/amd64 releases for the Antigravity and Grok benchmark
 	// adapters. These versions contribute to benchmark arm identity.
-	AntigravityClientVersion = "1.5.18"
-	GrokClientVersion        = "1.0.25"
-	ReportSchemaVersion      = "benchmark-report-v5"
-	StorageSchemaVersion     = "benchmark-store-v1"
-	TreatmentSchemaVersion   = "benchmark-treatment-v2"
-	DeepSWETrialsSourceURL   = "https://deepswe.datacurve.ai/artifacts/v1.1/trials.json"
+	AntigravityClientVersion          = "1.5.18"
+	GrokClientVersion                 = "1.0.25"
+	ReportSchemaVersion               = "benchmark-report-v5"
+	StorageSchemaVersion              = "benchmark-store-v1"
+	TreatmentSchemaVersion            = "benchmark-treatment-v2"
+	DeepSWETrialsSourceURL            = "https://deepswe.datacurve.ai/artifacts/v1.1/trials.json"
+	SWERebenchV2TrajectoriesSourceURL = "https://huggingface.co/datasets/nebius/SWE-rebench-leaderboard-trajectories/tree/main/data/multilingual_2026_07"
 )
 
 func validTreatmentMode(mode string) bool {
@@ -38,6 +44,7 @@ const (
 	commandUVX                    = "uvx"
 	commandDocker                 = "docker"
 	dispatchEvidenceDir           = "agent-layer-dispatch"
+	effortNone                    = "none"
 	effortLow                     = "low"
 	effortMedium                  = "medium"
 	effortHigh                    = "high"
@@ -155,7 +162,7 @@ var historicalModels = []Model{
 
 // supportedEfforts is the evidence-level vocabulary.  Legacy coordinator
 // parsing intentionally remains narrower in legacyEfforts below.
-var supportedEfforts = []string{"none", "minimal", effortLow, effortMedium, effortHigh, effortXHigh, effortMax}
+var supportedEfforts = []string{effortNone, "minimal", effortLow, effortMedium, effortHigh, effortXHigh, effortMax}
 var legacyEfforts = []string{effortLow, effortMedium, effortHigh, effortXHigh, effortMax}
 
 // ParseModelSelection parses an explicit provider/model:effort identity or an
@@ -214,7 +221,7 @@ func ParseModelSelection(value string) (Model, string, error) {
 	return Model{}, "", fmt.Errorf("unsupported model shorthand %q; use <provider>/<model>:<effort> for a model selected from the harness", parts[0])
 }
 
-var grokEfforts = []string{"none", "minimal", effortLow, effortMedium, effortHigh, effortXHigh, effortMax}
+var grokEfforts = []string{effortNone, "minimal", effortLow, effortMedium, effortHigh, effortXHigh, effortMax}
 
 func antigravitySlugEffort(slug string) (string, bool) {
 	for _, effort := range []string{effortLow, effortMedium, effortHigh} {
@@ -250,6 +257,28 @@ func validTaskName(task string) bool {
 		if (character >= 'a' && character <= 'z') ||
 			(character >= '0' && character <= '9') ||
 			character == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validTaskNameForSource(source, task string) bool {
+	if !isSWERebenchSource(source) {
+		return validTaskName(task)
+	}
+	if task == "" || len(task) > 160 {
+		return false
+	}
+	for index, character := range task {
+		isAlnum := (character >= 'a' && character <= 'z') ||
+			(character >= 'A' && character <= 'Z') ||
+			(character >= '0' && character <= '9')
+		if isAlnum {
+			continue
+		}
+		if index > 0 && (character == '-' || character == '_') {
 			continue
 		}
 		return false

@@ -59,8 +59,18 @@ RUNNER_MAX_INSTALL_CHUNKS = 50
 REMOTE_WORKING = f"{REMOTE_WORKSPACE}/.agent-layer/working"
 REMOTE_RUN_DIRS = f"{REMOTE_WORKSPACE}/.agent-layer/state/runs {REMOTE_WORKSPACE}/.agent-layer/tmp/runs"
 # END GENERATED PATHS
+_REMOTE_WORKING_REL = REMOTE_WORKING.removeprefix(f"{REMOTE_WORKSPACE}/")
+_REMOTE_RUN_DIR_RELS = tuple(
+    entry.removeprefix(f"{REMOTE_WORKSPACE}/") for entry in REMOTE_RUN_DIRS.split()
+)
 # "task" is already a derived plan artifact name in the workflow skills.
 REMOTE_SPEC_FILE = f"{REMOTE_WORKING}/spec.md"
+_WORKSPACE_PROBE_COMMAND = (
+    'set -eu; for candidate in "$PWD" /app /testbed /workspace /repo; do '
+    'if [ -n "$candidate" ] && git -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1; then '
+    'git -C "$candidate" rev-parse --show-toplevel; exit 0; fi; done; '
+    'echo "Unable to locate git workspace from $PWD" >&2; exit 1'
+)
 PROVIDER_WORKSPACE_PATHS = {
     "codex": (".codex",),
     "claude": (".claude", ".claude-config"),
@@ -358,7 +368,7 @@ class WorkspaceSubmission:
                 return final_trees & replacements.keys()
             final_trees.update(superseded)
 
-    def collect(self, conflicts=None):
+    def collect(self, conflicts=None, materialize=False):
         snapshot = json.loads(self.snapshot_path.read_text())
         base = snapshot["base"]
         baseline_tree = self.git("rev-parse", f"{base}^{{tree}}").decode().strip()
@@ -425,13 +435,15 @@ class WorkspaceSubmission:
             sources = [source for group in candidates.values() for source in group]
             raise RuntimeError(f"multiple different benchmark submissions: {', '.join(sources)}")
         tree = next(iter(candidates), baseline_tree)
-        if root_head and tree == self.git("rev-parse", f"{root_head}^{{tree}}").decode().strip():
-            return
-        commit = self.git("commit-tree", tree, "-p", base, "-m", "Complete benchmark task").decode().strip()
-        # DeepSWE exports from HEAD. Leave the worktree and branch refs intact.
-        self.git("update-ref", "--no-deref", "HEAD", commit, root_head)
+        if not (root_head and tree == self.git("rev-parse", f"{root_head}^{{tree}}").decode().strip()):
+            commit = self.git("commit-tree", tree, "-p", base, "-m", "Complete benchmark task").decode().strip()
+            # DeepSWE exports from HEAD. Leave the worktree and branch refs intact unless materializing.
+            self.git("update-ref", "--no-deref", "HEAD", commit, root_head)
+        if materialize:
+            # Shared-container verifiers (SWE-rebench) execute directly against the working tree.
+            self.git("reset", "--hard", "HEAD")
 
-    def collect_with_diagnostic(self, conflicts, diagnostic):
+    def collect_with_diagnostic(self, conflicts, diagnostic, materialize=False):
         diagnostic = Path(diagnostic)
         try:
             diagnostic.unlink()
@@ -440,7 +452,10 @@ class WorkspaceSubmission:
             pass
         self.capture_git_stderr = True
         try:
-            self.collect(conflicts)
+            if materialize:
+                self.collect(conflicts, materialize=True)
+            else:
+                self.collect(conflicts)
         except Exception as error:
             # Pier may truncate the traceback it embeds in the trial result.
             # Keep the full diagnostic so artifact sanitization can redact complete credentials.
@@ -465,6 +480,18 @@ class WorkspaceSubmission:
         finally:
             self.capture_git_stderr = False
 
+    def export_patch(self, destination, require_changes=False):
+        base = json.loads(self.snapshot_path.read_text())["base"]
+        patch = self.git("diff", "--binary", base, "HEAD")
+        if require_changes and not patch:
+            raise RuntimeError("benchmark preflight did not collect the linked worktree patch")
+        target = Path(destination)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
+            pending = Path(temporary) / target.name
+            pending.write_bytes(patch)
+            pending.replace(target)
+
     def digest(self, destination, require_changes):
         import hashlib
 
@@ -475,7 +502,7 @@ class WorkspaceSubmission:
         Path(destination).write_text(hashlib.sha256(patch).hexdigest() + "\n")
 
 
-def _agent_layer_mcp_launcher_jq(server: str) -> str:
+def _agent_layer_mcp_launcher_jq(server: str, workspace: str = REMOTE_WORKSPACE) -> str:
     """Return a jq predicate accepting the Agent Dispatch server at `server`.
 
     Sync writes either `al dispatch mcp-server` or the rooted /bin/sh launcher.
@@ -488,9 +515,28 @@ def _agent_layer_mcp_launcher_jq(server: str) -> str:
         f'({server}.command == "/bin/sh" and {server}.args[0] == "-c" and '
         f'({server}.args[1] | contains("exec al dispatch mcp-server")) and '
         f'{server}.args[2] == "agent-layer-mcp" and '
-        f'{server}.args[3] == {json.dumps(REMOTE_WORKSPACE)} and '
+        f'{server}.args[3] == {json.dumps(workspace)} and '
         f'({server}.args[4] // "") == ""))'
     )
+
+
+def _agent_layer_mcp_preflight_jq(kind: str, workspace: str = REMOTE_WORKSPACE) -> str:
+    if kind == "codex":
+        return (
+            '.enabled == true and .transport.type == "stdio" and '
+            '((["CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", '
+            '"http_proxy", "https_proxy", "no_proxy"] - (.transport.env_vars // [])) | length == 0) and '
+            f'(.transport as $s | {_agent_layer_mcp_launcher_jq("$s", workspace)})'
+        )
+    if kind == "file":
+        return f'.mcpServers["agent-layer"] as $s | {_agent_layer_mcp_launcher_jq("$s", workspace)}'
+    if kind == "grok":
+        return (
+            'any(.[]?; (.name // .id) == "agent-layer" and '
+            '({command: (.command // .transport.command // ""), args: (.args // .transport.args)} as $s | '
+            f'{_agent_layer_mcp_launcher_jq("$s", workspace)}))'
+        )
+    raise RuntimeError(f"unsupported MCP preflight kind {kind!r}")
 
 
 # jq programs that accept the Agent Dispatch entry in each preflight document:
@@ -498,19 +544,114 @@ def _agent_layer_mcp_launcher_jq(server: str) -> str:
 # `mcp list --json`. None contains a single quote, so each fits in one
 # single-quoted shell word.
 AGENT_LAYER_MCP_PREFLIGHT_JQ = {
-    "codex": (
-        '.enabled == true and .transport.type == "stdio" and '
-        '((["CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", '
-        '"http_proxy", "https_proxy", "no_proxy"] - (.transport.env_vars // [])) | length == 0) and '
-        f'(.transport as $s | {_agent_layer_mcp_launcher_jq("$s")})'
-    ),
-    "file": f'.mcpServers["agent-layer"] as $s | {_agent_layer_mcp_launcher_jq("$s")}',
-    "grok": (
-        'any(.[]?; (.name // .id) == "agent-layer" and '
-        '({command: (.command // .transport.command // ""), args: (.args // .transport.args)} as $s | '
-        f'{_agent_layer_mcp_launcher_jq("$s")}))'
-    ),
+    kind: _agent_layer_mcp_preflight_jq(kind, REMOTE_WORKSPACE)
+    for kind in ("codex", "file", "grok")
 }
+
+
+def _validate_mcp_preflight_document(kind: str, document: object, workspace: str) -> bool:
+    """Python fallback matching AGENT_LAYER_MCP_PREFLIGHT_JQ when jq is absent."""
+    def _launcher_ok(server: object) -> bool:
+        if not isinstance(server, dict):
+            return False
+        command = server.get("command")
+        args = server.get("args")
+        if command == "al" and args == ["dispatch", "mcp-server"]:
+            return True
+        if (
+            command == "/bin/sh"
+            and isinstance(args, list)
+            and len(args) >= 4
+            and args[0] == "-c"
+            and isinstance(args[1], str)
+            and "exec al dispatch mcp-server" in args[1]
+            and args[2] == "agent-layer-mcp"
+            and args[3] == workspace
+            and (len(args) < 5 or args[4] in ("", None))
+        ):
+            return True
+        return False
+
+    if kind == "codex":
+        if not isinstance(document, dict) or document.get("enabled") is not True:
+            return False
+        transport = document.get("transport")
+        if not isinstance(transport, dict) or transport.get("type") != "stdio":
+            return False
+        required_env = {
+            "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+            "http_proxy", "https_proxy", "no_proxy",
+        }
+        env_vars = transport.get("env_vars") or []
+        if not isinstance(env_vars, list) or not required_env.issubset(set(env_vars)):
+            return False
+        return _launcher_ok(transport)
+    if kind == "file":
+        if not isinstance(document, dict):
+            return False
+        servers = document.get("mcpServers")
+        if not isinstance(servers, dict):
+            return False
+        return _launcher_ok(servers.get("agent-layer"))
+    if kind == "grok":
+        if not isinstance(document, list):
+            return False
+        for entry in document:
+            if not isinstance(entry, dict):
+                continue
+            if (entry.get("name") or entry.get("id")) != "agent-layer":
+                continue
+            transport = entry.get("transport") if isinstance(entry.get("transport"), dict) else {}
+            server = {
+                "command": entry.get("command") or transport.get("command") or "",
+                "args": entry.get("args") if entry.get("args") is not None else transport.get("args"),
+            }
+            if _launcher_ok(server):
+                return True
+        return False
+    return False
+
+
+def _mcp_preflight_check_command(kind: str, path: str, workspace: str) -> str:
+    """Validate an MCP preflight document via jq when installed, else Python 3."""
+    jq_program = _agent_layer_mcp_preflight_jq(kind, workspace)
+    fallback_script = (
+        "import json, sys\n"
+        + inspect.getsource(_validate_mcp_preflight_document)
+        + f"\ndoc = json.load(open({path!r}, encoding='utf-8'))\n"
+        + f"sys.exit(0 if _validate_mcp_preflight_document({kind!r}, doc, {workspace!r}) else 1)\n"
+    )
+    encoded = base64.b64encode(fallback_script.encode("utf-8")).decode("ascii")
+    return (
+        "(if command -v jq >/dev/null 2>&1; then "
+        f"jq -e {shlex.quote(jq_program)} {shlex.quote(path)} >/dev/null; "
+        f"else printf '%s' '{encoded}' | base64 -d | python3; fi)"
+    )
+
+
+def _dispatch_options_check_command(agent: str, path: str) -> str:
+    """Validate `al dispatch options` output via jq when installed, else Python 3."""
+    fallback_script = (
+        "import json, sys\n"
+        f"doc = json.load(open({path!r}, encoding='utf-8'))\n"
+        f"ok = any(isinstance(a, dict) and a.get('agent') == {agent!r} and a.get('available') is True for a in (doc.get('agents') or []))\n"
+        "sys.exit(0 if ok else 1)\n"
+    )
+    encoded = base64.b64encode(fallback_script.encode("utf-8")).decode("ascii")
+    return (
+        "(if command -v jq >/dev/null 2>&1; then "
+        f"jq -e --arg agent {shlex.quote(agent)} "
+        "'any(.agents[]; .agent == $agent and .available == true)' "
+        f"{shlex.quote(path)} >/dev/null; "
+        f"else printf '%s' '{encoded}' | base64 -d | python3; fi)"
+    )
+
+
+def _validate_resolved_workspace(raw: str) -> str:
+    workspace = raw.strip()
+    if not workspace or "\n" in workspace or not workspace.startswith("/"):
+        raise RuntimeError(f"Resolved invalid container workspace path: {raw!r}")
+    return workspace.rstrip("/") or "/"
 
 
 def _pin_single_verifier_attempt() -> None:
@@ -671,6 +812,9 @@ class _AgentLayerTreatment:
         required_dispatch_roles: str = "",
         credential_names: str = "",
         preflight_only: bool = False,
+        remote_workspace: str = "",
+        export_model_patch: bool = False,
+        materialize_submission: bool = False,
         codex_credentials_path: str | None = None,
         claude_credentials_path: str | None = None,
         grok_credentials_path: str | None = None,
@@ -689,6 +833,10 @@ class _AgentLayerTreatment:
         self._treatment_model = treatment_model
         self._treatment_reasoning_effort = treatment_reasoning_effort
         self._preflight_only = preflight_only
+        self._remote_workspace_spec = str(remote_workspace or "").strip()
+        self._resolved_workspace: str | None = None
+        self._export_model_patch = bool(export_model_patch)
+        self._materialize_submission = bool(materialize_submission)
         self._codex_credentials_path = Path(codex_credentials_path) if codex_credentials_path else None
         self._claude_credentials_path = Path(claude_credentials_path) if claude_credentials_path else None
         self._grok_credentials_path = Path(grok_credentials_path) if grok_credentials_path else None
@@ -848,9 +996,51 @@ class _AgentLayerTreatment:
         )
         temporary.replace(path)
 
+    def _workspace_dir(self) -> str:
+        if self._resolved_workspace is not None:
+            return self._resolved_workspace
+        return REMOTE_WORKSPACE
+
+    def _working_dir(self) -> str:
+        if self._resolved_workspace is None:
+            return REMOTE_WORKING
+        return f"{self._resolved_workspace}/{_REMOTE_WORKING_REL}"
+
+    def _run_dirs(self) -> list[str]:
+        if self._resolved_workspace is None:
+            return REMOTE_RUN_DIRS.split()
+        return [f"{self._resolved_workspace}/{rel}" for rel in _REMOTE_RUN_DIR_RELS]
+
+    def _project_codex_home(self) -> str:
+        if self._resolved_workspace is None:
+            return REMOTE_PROJECT_CODEX_HOME
+        return f"{self._resolved_workspace}/.codex"
+
+    def _spec_file(self) -> str:
+        if self._resolved_workspace is None:
+            return REMOTE_SPEC_FILE
+        return f"{self._working_dir()}/spec.md"
+
+    async def _resolve_workspace(self, environment) -> str:
+        if self._resolved_workspace is not None:
+            return self._resolved_workspace
+        if not self._remote_workspace_spec:
+            return REMOTE_WORKSPACE
+        if self._remote_workspace_spec != "auto":
+            self._resolved_workspace = _validate_resolved_workspace(self._remote_workspace_spec)
+            return self._resolved_workspace
+        result = await self.exec_as_agent(environment, command=_WORKSPACE_PROBE_COMMAND)
+        stdout = getattr(result, "stdout", "") if result is not None else ""
+        self._resolved_workspace = _validate_resolved_workspace(stdout)
+        return self._resolved_workspace
+
     async def _stage_treatment(self, environment):
         if self._treatment_mode == "bare":
             return
+        workspace = self._workspace_dir()
+        working_dir = self._working_dir()
+        ws_q = shlex.quote(workspace)
+        working_q = shlex.quote(working_dir)
         await environment.upload_dir(self._treatment_bundle, REMOTE_BUNDLE)
         if self._treatment_mode != "custom-runner":
             if self._codex_credentials_path:
@@ -869,18 +1059,18 @@ class _AgentLayerTreatment:
                     str(EnvironmentPaths.agent_dir / "sessions" / ".credentials.json"),
                 )
         install = (
-            f"mkdir -p {REMOTE_WORKSPACE}/docs {REMOTE_WORKING} "
-            f"&& test ! -f {REMOTE_BUNDLE}/AGENTS.md || cp -a {REMOTE_BUNDLE}/AGENTS.md {REMOTE_WORKSPACE}/AGENTS.md "
-            f"&& test ! -d {REMOTE_BUNDLE}/docs/agent-layer || cp -a {REMOTE_BUNDLE}/docs/agent-layer {REMOTE_WORKSPACE}/docs/agent-layer"
+            f"mkdir -p {ws_q}/docs {working_q} "
+            f"&& test ! -f {REMOTE_BUNDLE}/AGENTS.md || cp -a {REMOTE_BUNDLE}/AGENTS.md {ws_q}/AGENTS.md "
+            f"&& test ! -d {REMOTE_BUNDLE}/docs/agent-layer || cp -a {REMOTE_BUNDLE}/docs/agent-layer {ws_q}/docs/agent-layer"
         )
         # Every study mode carries its normal secret-free projection.  Config
         # (including MCP and permissions), instructions, and skills must not
         # disappear merely because this experiment does not use dispatch.
         install += (
-            f" && cp -a {REMOTE_BUNDLE}/.agent-layer/. {REMOTE_WORKSPACE}/.agent-layer/ "
-            f"&& test ! -d {REMOTE_BUNDLE}/.agents || cp -a {REMOTE_BUNDLE}/.agents {REMOTE_WORKSPACE}/.agents "
+            f" && cp -a {REMOTE_BUNDLE}/.agent-layer/. {ws_q}/.agent-layer/ "
+            f"&& test ! -d {REMOTE_BUNDLE}/.agents || cp -a {REMOTE_BUNDLE}/.agents {ws_q}/.agents "
             f"&& for path in .codex .claude .copilot .gemini .mcp.json .vscode; do "
-            f"test ! -e {REMOTE_BUNDLE}/\"$path\" || cp -a {REMOTE_BUNDLE}/\"$path\" {REMOTE_WORKSPACE}/\"$path\"; done "
+            f"test ! -e {REMOTE_BUNDLE}/\"$path\" || cp -a {REMOTE_BUNDLE}/\"$path\" {ws_q}/\"$path\"; done "
         )
         await self.exec_as_agent(
             environment,
@@ -889,6 +1079,9 @@ class _AgentLayerTreatment:
 
     async def _snapshot_workspace(self, environment):
         """Preserve adapter-owned paths and the task image's untracked baseline."""
+        REMOTE_WORKSPACE = await self._resolve_workspace(environment)
+        ws_q = shlex.quote(REMOTE_WORKSPACE)
+        codex_home_q = shlex.quote(self._project_codex_home())
         await self._workspace_submission(environment, "snapshot()")
         if self._preflight_only:
             await self._workspace_submission(environment, "check_git_support()")
@@ -896,7 +1089,7 @@ class _AgentLayerTreatment:
             return
         preserve = (
             "set -e; mkdir -p /tmp/agent-layer-original && "
-            f"cd {REMOTE_WORKSPACE} && "
+            f"cd {ws_q} && "
             f"for path in {PROJECTED_PATHS}; do "
             "key=$(printf '%s' \"$path\" | tr / _); "
             "if test -e \"$path\" || test -L \"$path\"; then "
@@ -939,14 +1132,14 @@ class _AgentLayerTreatment:
                 await self.exec_as_agent(
                     environment,
                     command=(
-                        f"rm -rf {REMOTE_PROJECT_CODEX_HOME} {REMOTE_CODEX_HOME} "
-                        f"&& mkdir -p {REMOTE_PROJECT_CODEX_HOME} "
-                        f"&& ln -s {REMOTE_PROJECT_CODEX_HOME} {REMOTE_CODEX_HOME}"
+                        f"rm -rf {codex_home_q} {REMOTE_CODEX_HOME} "
+                        f"&& mkdir -p {codex_home_q} "
+                        f"&& ln -s {codex_home_q} {REMOTE_CODEX_HOME}"
                     ),
                 )
             await self.exec_as_agent(
                 environment,
-                command=f"cd {REMOTE_WORKSPACE} && /usr/local/bin/al sync",
+                command=f"cd {ws_q} && /usr/local/bin/al sync",
             )
         if has_dispatch_policy:
             role_targets = [
@@ -982,19 +1175,19 @@ class _AgentLayerTreatment:
             # the built-in Agent Dispatch MCP server or its permission
             # allowlist, and the treatment arm silently loses dispatch.
             if self._treatment_agent == "codex":
-                # Pier uses /tmp/codex-home while Agent Layer stages /app/.codex.
+                # Pier uses /tmp/codex-home while Agent Layer stages <workspace>/.codex.
                 # Point both paths to the same config, auth and session store.
                 await self.exec_as_agent(
                     environment,
                     command=(
-                        f"rm -rf {REMOTE_PROJECT_CODEX_HOME} {REMOTE_CODEX_HOME} "
-                        f"&& mkdir -p {REMOTE_PROJECT_CODEX_HOME} "
-                        f"&& ln -s {REMOTE_PROJECT_CODEX_HOME} {REMOTE_CODEX_HOME}"
+                        f"rm -rf {codex_home_q} {REMOTE_CODEX_HOME} "
+                        f"&& mkdir -p {codex_home_q} "
+                        f"&& ln -s {codex_home_q} {REMOTE_CODEX_HOME}"
                     ),
                 )
             await self.exec_as_agent(
                 environment,
-                command=f"cd {REMOTE_WORKSPACE} && /usr/local/bin/al-real sync",
+                command=f"cd {ws_q} && /usr/local/bin/al-real sync",
             )
             if self._treatment_mode == "instructions-and-skills":
                 if self._treatment_agent == "codex":
@@ -1010,14 +1203,16 @@ class _AgentLayerTreatment:
                             f"&& test -r {REMOTE_CODEX_AUTH}"
                         ),
                     )
+                    codex_check = _mcp_preflight_check_command(
+                        "codex", REMOTE_CODEX_MCP_PREFLIGHT, REMOTE_WORKSPACE
+                    )
                     await self.exec_as_agent(
                         environment,
                         command=(
-                            f"cd {REMOTE_WORKSPACE} && mkdir -p \"$CODEX_HOME\" && "
+                            f"cd {ws_q} && mkdir -p \"$CODEX_HOME\" && "
                             "if [ -s ~/.nvm/nvm.sh ]; then . ~/.nvm/nvm.sh; fi; "
                             f"codex mcp get agent-layer --json > {REMOTE_CODEX_MCP_PREFLIGHT} && "
-                            f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['codex']}' "
-                            f"{REMOTE_CODEX_MCP_PREFLIGHT} >/dev/null || "
+                            f"{codex_check} || "
                             f"{{ echo 'Codex Agent Dispatch MCP preflight failed' >&2; "
                             f"test ! -f {REMOTE_CODEX_MCP_PREFLIGHT} || "
                             f"cat {REMOTE_CODEX_MCP_PREFLIGHT} >&2; exit 1; }}"
@@ -1032,16 +1227,20 @@ class _AgentLayerTreatment:
                     # its health. Require the shared project entry it reports on;
                     # its text output joins the launcher arguments with spaces, so
                     # validate the generated .mcp.json entry itself.
+                    claude_check = _mcp_preflight_check_command(
+                        "file", ".mcp.json", REMOTE_WORKSPACE
+                    )
                     await self.exec_as_agent(
                         environment,
                         command=(
-                            f"cd {REMOTE_WORKSPACE} && "
+                            f"cd {ws_q} && "
                             f"claude mcp get agent-layer > {REMOTE_CLAUDE_MCP_PREFLIGHT} && "
                             f"grep -Eq '^[[:space:]]*Status: .* Connected$' "
                             f"{REMOTE_CLAUDE_MCP_PREFLIGHT} && "
-                            f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['file']}' .mcp.json >/dev/null || "
+                            f"{claude_check} || "
                             f"{{ echo 'Claude Agent Dispatch MCP preflight failed' >&2; "
-                            "jq '.mcpServers[\"agent-layer\"]' .mcp.json >&2; "
+                            "if command -v jq >/dev/null 2>&1; then jq '.mcpServers[\"agent-layer\"]' .mcp.json >&2; "
+                            "else test ! -f .mcp.json || cat .mcp.json >&2; fi; "
                             f"test ! -f {REMOTE_CLAUDE_MCP_PREFLIGHT} || "
                             f"cat {REMOTE_CLAUDE_MCP_PREFLIGHT} >&2; exit 1; }}"
                         ),
@@ -1051,26 +1250,30 @@ class _AgentLayerTreatment:
                     # `mcp list` reports no servers even when this file exists.
                     # Check the config that agy migrates on first launch. The
                     # protocol preflight below starts the configured server.
+                    agy_check = _mcp_preflight_check_command(
+                        "file", REMOTE_ANTIGRAVITY_MCP_PREFLIGHT, REMOTE_WORKSPACE
+                    )
                     await self.exec_as_agent(
                         environment,
                         command=(
-                            f"cd {REMOTE_WORKSPACE} && "
+                            f"cd {ws_q} && "
                             f"cp .agy/antigravity-cli/mcp_config.json {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} && "
-                            f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['file']}' "
-                            f"{REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} >/dev/null || "
+                            f"{agy_check} || "
                             f"{{ echo 'Antigravity Agent Dispatch MCP preflight failed' >&2; "
                             f"test ! -f {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} || "
                             f"cat {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} >&2; exit 1; }}"
                         ),
                     )
                 elif self._treatment_agent == "grok":
+                    grok_check = _mcp_preflight_check_command(
+                        "grok", REMOTE_GROK_MCP_PREFLIGHT, REMOTE_WORKSPACE
+                    )
                     await self.exec_as_agent(
                         environment,
                         command=(
-                            f"cd {REMOTE_WORKSPACE} && grok mcp list --json "
+                            f"cd {ws_q} && grok mcp list --json "
                             f"> {REMOTE_GROK_MCP_PREFLIGHT} && "
-                            f"jq -e '{AGENT_LAYER_MCP_PREFLIGHT_JQ['grok']}' "
-                            f"{REMOTE_GROK_MCP_PREFLIGHT} >/dev/null || "
+                            f"{grok_check} || "
                             f"{{ echo 'Grok Agent Dispatch MCP preflight failed' >&2; "
                             f"test ! -f {REMOTE_GROK_MCP_PREFLIGHT} || "
                             f"cat {REMOTE_GROK_MCP_PREFLIGHT} >&2; exit 1; }}"
@@ -1084,14 +1287,15 @@ class _AgentLayerTreatment:
             # expose the configured target. A setup failure is infrastructure,
             # not a task result.
             provider_shell_setup = self._provider_shell_setup()
+            dispatch_check = _dispatch_options_check_command(
+                self._treatment_agent, REMOTE_DISPATCH_OPTIONS_PREFLIGHT
+            )
             await self.exec_as_agent(
                 environment,
                 command=(
-                    f"{provider_shell_setup}cd {REMOTE_WORKSPACE} && /usr/local/bin/al dispatch options "
+                    f"{provider_shell_setup}cd {ws_q} && /usr/local/bin/al dispatch options "
                     f"> {REMOTE_DISPATCH_OPTIONS_PREFLIGHT} && "
-                    f"jq -e --arg agent '{self._treatment_agent}' "
-                    "'any(.agents[]; .agent == $agent and .available == true)' "
-                    f"{REMOTE_DISPATCH_OPTIONS_PREFLIGHT} >/dev/null || "
+                    f"{dispatch_check} || "
                     f"{{ echo 'Agent Dispatch target preflight failed' >&2; "
                     f"test ! -f {REMOTE_DISPATCH_OPTIONS_PREFLIGHT} || "
                     f"cat {REMOTE_DISPATCH_OPTIONS_PREFLIGHT} >&2; exit 1; }}"
@@ -1105,18 +1309,20 @@ class _AgentLayerTreatment:
         # offline-tested function above. The HTTP response is protocol evidence,
         # not a generic connectivity probe, so a 2xx page or unrelated JSON must
         # not admit a paid task.
+        workspace = self._workspace_dir()
         script = (
             "import json, os, re, select, subprocess, sys, urllib.error, urllib.request\n"
             + inspect.getsource(validate_mcp_initialize_response)
             + inspect.getsource(_set_response_read_timeout)
             + inspect.getsource(read_mcp_initialize_response)
+            + f"\n_AL_REPO_ROOT = {workspace!r}\n"
             + r'''
 p = "/tmp/agent-layer-benchmark/mcp-preflight.json"
 mcp_protocol_version = "2025-03-26"
 def resolve(value):
     def replace(match):
         name = match.group(1)
-        if name == "AL_REPO_ROOT": return "/app"
+        if name == "AL_REPO_ROOT": return _AL_REPO_ROOT
         if not os.environ.get(name): raise RuntimeError(f"missing configured MCP credential {name}")
         return os.environ[name]
     return re.sub(r"\$\{([A-Z0-9_]+)\}", replace, value)
@@ -1155,6 +1361,7 @@ for s in json.load(open(p, encoding="utf-8")).get("servers", []):
         )
 
     async def _workspace_submission(self, environment, operation):
+        workspace = self._workspace_dir()
         excluded = PROJECTED_PATHS.split()
         provider_paths = ()
         if self._treatment_mode == "bare":
@@ -1163,19 +1370,24 @@ for s in json.load(open(p, encoding="utf-8")).get("servers", []):
         script = (
             "import json, os, re, shutil, subprocess, tempfile\nfrom pathlib import Path\n"
             + inspect.getsource(WorkspaceSubmission)
-            + f"\nWorkspaceSubmission({REMOTE_WORKSPACE!r}, {excluded!r}, {provider_paths!r}).{operation}\n"
+            + f"\nWorkspaceSubmission({workspace!r}, {excluded!r}, {provider_paths!r}).{operation}\n"
         )
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
         await self.exec_as_agent(environment, command=f"printf '%s' '{encoded}' | base64 -d | python3")
 
     async def _collect_evidence(self, environment):
+        workspace = await self._resolve_workspace(environment)
+        ws_q = shlex.quote(workspace)
+        run_dirs = self._run_dirs()
+        run_dirs_shell = " ".join(shlex.quote(entry) for entry in run_dirs)
+        codex_home_q = shlex.quote(self._project_codex_home())
         evidence_dir = EnvironmentPaths.agent_dir / "agent-layer-dispatch"
         dispatch_sessions_dir = EnvironmentPaths.agent_dir / "sessions" / "agent-layer-dispatch"
         cancel_script = f'''import json, subprocess
 from pathlib import Path
 
 terminal = {{"completed", "failed", "cancelled", "interrupted"}}
-for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
+for runs_dir in {run_dirs!r}:
     root = Path(runs_dir)
     if not root.is_dir():
         continue
@@ -1202,21 +1414,33 @@ for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
             # Then move Agent Dispatch sessions under a distinct prefix so Pier
             # selects only the coordinator trajectory; the normalizer still
             # walks and prices every individual session.
+            extract_ids_script = (
+                "import json\nfrom pathlib import Path\n"
+                "ids = set()\n"
+                f"for runs_dir in {run_dirs!r}:\n"
+                "    root = Path(runs_dir)\n"
+                "    if not root.is_dir():\n"
+                "        continue\n"
+                "    for record_path in sorted(root.glob('*/dispatch.json')):\n"
+                "        record = json.loads(record_path.read_text(encoding='utf-8'))\n"
+                "        sid = record.get('provider_session_id') or ''\n"
+                "        if sid:\n"
+                "            ids.add(str(sid))\n"
+                "for sid in sorted(ids):\n"
+                "    print(sid)\n"
+            )
+            encoded_ids = base64.b64encode(extract_ids_script.encode("utf-8")).decode("ascii")
             await self.exec_as_agent(
                 environment,
                 command=(
                     "set -eu; "
                     f"sessions={EnvironmentPaths.agent_dir / 'sessions'}; "
                     "ids=/tmp/agent-layer-codex-dispatch-session-ids; "
-                    f"if test -d {REMOTE_PROJECT_CODEX_HOME}/sessions; then "
+                    f"if test -d {codex_home_q}/sessions; then "
                     "mkdir -p \"$sessions\"; "
-                    f"cp -a {REMOTE_PROJECT_CODEX_HOME}/sessions/. \"$sessions\"/; fi; "
+                    f"cp -a {codex_home_q}/sessions/. \"$sessions\"/; fi; "
                     "if test -d \"$sessions\"; then "
-                    f"for runs in {REMOTE_RUN_DIRS}; do test -d \"$runs\" || continue; "
-                    "find \"$runs\" -mindepth 2 -maxdepth 2 -name dispatch.json "
-                    "-exec jq -r '.provider_session_id // empty' {} + "
-                    "; done > \"$ids\"; "
-                    "sort -u \"$ids\" -o \"$ids\"; "
+                    f"printf '%s' '{encoded_ids}' | base64 -d | python3 > \"$ids\"; "
                     "while IFS= read -r id; do "
                     "test -n \"$id\" || continue; "
                     f"matches=$(find \"$sessions\" -path {dispatch_sessions_dir} -prune "
@@ -1247,7 +1471,7 @@ for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
                 f"cp {REMOTE_GROK_MCP_PREFLIGHT} {evidence_dir}/grok-mcp-preflight.json; "
                 f"test ! -f {REMOTE_DISPATCH_OPTIONS_PREFLIGHT} || "
                 f"cp {REMOTE_DISPATCH_OPTIONS_PREFLIGHT} {evidence_dir}/dispatch-options-preflight.json; "
-                f"for runs in {REMOTE_RUN_DIRS}; do test -d \"$runs\" || continue; "
+                f"for runs in {run_dirs_shell}; do test -d \"$runs\" || continue; "
                 "find \"$runs\" -mindepth 2 -maxdepth 2 "
                 "-name dispatch.json -exec sh -c '"
                 f"d=$(dirname \"$1\"); id=$(basename \"$d\"); cp \"$1\" {evidence_dir}/\"$id\".json; "
@@ -1259,24 +1483,35 @@ for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
             await self.exec_as_agent(
                 environment,
                 command=(
-                    f"git -C {REMOTE_WORKSPACE} worktree add --detach /tmp/agent-layer-preflight-worktree HEAD && "
+                    f"git -C {ws_q} worktree add --detach /tmp/agent-layer-preflight-worktree HEAD && "
                     "printf 'linked worktree submission\\n' > /tmp/agent-layer-preflight-worktree/agent-layer-preflight.txt"
                 ),
             )
         conflicts = str(EnvironmentPaths.agent_dir / "submission-conflicts")
         diagnostic = str(EnvironmentPaths.agent_dir / "submission-error.txt")
-        await self._workspace_submission(environment, f"collect_with_diagnostic({conflicts!r}, {diagnostic!r})")
+        collect_call = (
+            f"collect_with_diagnostic({conflicts!r}, {diagnostic!r}, materialize=True)"
+            if self._materialize_submission
+            else f"collect_with_diagnostic({conflicts!r}, {diagnostic!r})"
+        )
+        await self._workspace_submission(environment, collect_call)
         if self._treatment_mode != "bare":
             await self.exec_as_agent(
                 environment,
                 command=(
-                    f"set -e; cd {REMOTE_WORKSPACE} && "
+                    f"set -e; cd {ws_q} && "
                     f"for path in {PROJECTED_PATHS}; do "
                     "key=$(printf '%s' \"$path\" | tr / _); rm -rf \"$path\"; "
                     "if test ! -f \"/tmp/agent-layer-original/$key.absent\"; then "
                     "mkdir -p \"$(dirname \"$path\")\" && "
                     "cp -a \"/tmp/agent-layer-original/$key/value\" \"$path\"; fi; done"
                 ),
+            )
+        if self._export_model_patch:
+            patch_path = str(EnvironmentPaths.artifacts_dir / "model.patch")
+            await self._workspace_submission(
+                environment,
+                f"export_patch({patch_path!r}, {self._preflight_only!r})",
             )
         digest_path = str(EnvironmentPaths.agent_dir / "submission.sha256")
         await self._workspace_submission(environment, f"digest({digest_path!r}, {self._preflight_only!r})")
@@ -1290,11 +1525,13 @@ for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
     async def _write_spec_file(self, environment, instruction: str) -> None:
         """Persist the verbatim task text so workflow skills can cite it exactly."""
         encoded = base64.b64encode(instruction.encode("utf-8")).decode("ascii")
+        working_q = shlex.quote(self._working_dir())
+        spec_q = shlex.quote(self._spec_file())
         await self.exec_as_agent(
             environment,
             command=(
-                f"mkdir -p {REMOTE_WORKING} && "
-                f"printf '%s' '{encoded}' | base64 -d > {REMOTE_SPEC_FILE}"
+                f"mkdir -p {working_q} && "
+                f"printf '%s' '{encoded}' | base64 -d > {spec_q}"
             ),
         )
 
@@ -1354,12 +1591,13 @@ for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
 
     async def _stage_provider_credentials(self, environment) -> dict[str, str]:
         """Stage provider credentials and return the runtime environment needed by the provider."""
+        REMOTE_WORKSPACE = self._workspace_dir()
         if self._treatment_agent == "codex":
             if not self._codex_credentials_path or not self._codex_credentials_path.is_file():
                 raise RuntimeError("Codex benchmark credential file is missing")
             await self.exec_as_agent(
                 environment,
-                command=f"mkdir -p {Path(PIER_CODEX_AUTH).parent} {REMOTE_PROJECT_CODEX_HOME}",
+                command=f"mkdir -p {Path(PIER_CODEX_AUTH).parent} {shlex.quote(self._project_codex_home())}",
             )
             await self._upload_agent_file(environment, self._codex_credentials_path, PIER_CODEX_AUTH)
             await self.exec_as_agent(
@@ -1376,11 +1614,12 @@ for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
                 raise RuntimeError("Claude benchmark credential file is missing")
             claude_config_dir = (EnvironmentPaths.agent_dir / "sessions").as_posix()
             remote_credentials = f"{claude_config_dir}/.credentials.json"
+            project_slug = REMOTE_WORKSPACE.replace("/", "-")
             await self.exec_as_agent(
                 environment,
                 command=(
                     f"mkdir -p {shlex.quote(claude_config_dir)}/debug "
-                    f"{shlex.quote(claude_config_dir)}/projects/-app "
+                    f"{shlex.quote(claude_config_dir)}/projects/{shlex.quote(project_slug)} "
                     f"{shlex.quote(claude_config_dir)}/shell-snapshots "
                     f"{shlex.quote(claude_config_dir)}/statsig "
                     f"{shlex.quote(claude_config_dir)}/todos "
@@ -1426,7 +1665,7 @@ with open(path, "w", encoding="utf-8") as stream:
             grok_home = f"{REMOTE_WORKSPACE}/.grok-config"
             await self.exec_as_agent(
                 environment,
-                command=f"mkdir -p {grok_home} && chmod 0700 {grok_home}",
+                command=f"mkdir -p {shlex.quote(grok_home)} && chmod 0700 {shlex.quote(grok_home)}",
             )
             await self._upload_agent_file(environment, self._grok_credentials_path, f"{grok_home}/auth.json")
             return {"GROK_HOME": grok_home, "GROK_MEMORY": "0", "GROK_CLAUDE_AGENTS_ENABLED": "false"}
@@ -1434,10 +1673,11 @@ with open(path, "w", encoding="utf-8") as stream:
 
     async def _cleanup_provider_credentials(self, environment) -> None:
         """Best-effort removal of staged credentials before artifact export."""
+        workspace = self._workspace_dir()
         if self._treatment_agent == "codex":
             await self.exec_as_agent(
                 environment,
-                command=f"rm -rf {Path(PIER_CODEX_AUTH).parent} {REMOTE_CODEX_AUTH} {REMOTE_PROJECT_CODEX_HOME}/auth.json",
+                command=f"rm -rf {Path(PIER_CODEX_AUTH).parent} {REMOTE_CODEX_AUTH} {shlex.quote(self._project_codex_home())}/auth.json",
             )
         elif self._treatment_agent == "claude":
             remote_credentials = (EnvironmentPaths.agent_dir / "sessions" / ".credentials.json").as_posix()
@@ -1445,22 +1685,23 @@ with open(path, "w", encoding="utf-8") as stream:
         elif self._treatment_agent == "antigravity":
             await self.exec_as_agent(
                 environment,
-                command=f"rm -f {REMOTE_WORKSPACE}/.agy/antigravity-cli/antigravity-oauth-token",
+                command=f"rm -f {shlex.quote(workspace + '/.agy/antigravity-cli/antigravity-oauth-token')}",
             )
         elif self._treatment_agent == "grok":
             await self.exec_as_agent(
                 environment,
-                command=f"rm -f {REMOTE_WORKSPACE}/.grok-config/auth.json",
+                command=f"rm -f {shlex.quote(workspace + '/.grok-config/auth.json')}",
             )
 
     async def _preflight_provider_models(self, environment, provider_env: dict[str, str]) -> None:
         """Capture native model discovery output for Antigravity/Grok preflight."""
+        workspace = self._workspace_dir()
         models_path = str(EnvironmentPaths.agent_dir / "model-discovery.txt")
         if self._treatment_agent == "antigravity":
             await self.exec_as_agent(
                 environment,
                 command=(
-                    f"AGY_CLI_DISABLE_AUTO_UPDATE=1 agy --gemini_dir={REMOTE_WORKSPACE}/.agy models "
+                    f"AGY_CLI_DISABLE_AUTO_UPDATE=1 agy --gemini_dir={shlex.quote(workspace + '/.agy')} models "
                     f"> {shlex.quote(models_path)}"
                 ),
             )
@@ -1476,6 +1717,7 @@ with open(path, "w", encoding="utf-8") as stream:
 
     def _custom_runner_command(self, stdout_path: str, stderr_path: str) -> str:
         """Build the agent-user command that launches runner/run with file logs and post-exit truncation."""
+        workspace = self._workspace_dir()
         entry_cmd = f"{self._provider_shell_setup()}exec {shlex.quote(REMOTE_RUNNER_DIR + '/run')}"
         wrapper = f'''import os, signal, subprocess, time
 from pathlib import Path
@@ -1500,7 +1742,7 @@ except Exception:
 try:
     proc = subprocess.Popen(
         ["bash", "-c", {entry_cmd!r}],
-        cwd={REMOTE_WORKSPACE!r},
+        cwd={workspace!r},
         stdin=subprocess.DEVNULL,
         stdout=out_log,
         stderr=err_log,
@@ -1583,7 +1825,7 @@ from pathlib import Path
 
 completed = 0
 non_completed = []
-for runs_dir in {REMOTE_RUN_DIRS.split()!r}:
+for runs_dir in {self._run_dirs()!r}:
     root = Path(runs_dir)
     if not root.is_dir():
         continue
@@ -1638,6 +1880,7 @@ if completed < 1:
             runner_env = self.build_process_env(
                 {
                     **provider_env,
+                    "AL_BENCHMARK_WORKSPACE": self._workspace_dir(),
                     "AL_BENCHMARK_TASK_FILE": REMOTE_RUNNER_TASK_FILE,
                     "AL_BENCHMARK_AGENT": self._treatment_agent,
                     "AL_BENCHMARK_MODEL": self._treatment_model,
@@ -1922,7 +2165,7 @@ class AgentLayerAntigravity(_AgentLayerStreamAgent):
             # Pier owns the hard execution deadline. The long client deadline
             # prevents agy's five-minute default from preempting that contract.
             provider_command = (
-                f"agy --gemini_dir={REMOTE_WORKSPACE}/.agy --model {shlex.quote(self.model_name or '')} "
+                f"agy --gemini_dir={shlex.quote(self._workspace_dir() + '/.agy')} --model {shlex.quote(self.model_name or '')} "
                 "--output-format stream-json "
                 "--dangerously-skip-permissions --print-timeout 24h "
                 f"--print {shlex.quote(effective)}"
@@ -2071,12 +2314,21 @@ class AgentLayerClaudeCode(_AgentLayerTreatment, ClaudeCode):
 class AgentLayerPatchReplay(BaseAgent):
     """Apply one retained provider patch, then let Pier run its normal verifier."""
 
-    def __init__(self, *args, replay_patch: str, **kwargs):
+    def __init__(
+        self,
+        *args,
+        replay_patch: str,
+        remote_workspace: str = "",
+        export_model_patch: bool = False,
+        **kwargs,
+    ):
         if importlib.metadata.version("datacurve-pier") != EXPECTED_PIER_VERSION:
             raise RuntimeError("Agent Layer verifier replay requires the pinned Pier version")
         self._replay_patch = Path(replay_patch)
         if not self._replay_patch.is_file():
             raise RuntimeError("Agent Layer verifier replay patch is missing")
+        self._remote_workspace_spec = str(remote_workspace or "").strip()
+        self._export_model_patch = bool(export_model_patch)
         super().__init__(*args, **kwargs)
 
     @staticmethod
@@ -2089,20 +2341,48 @@ class AgentLayerPatchReplay(BaseAgent):
     async def setup(self, environment) -> None:
         pass
 
+    async def _resolve_workspace(self, environment) -> str:
+        if not self._remote_workspace_spec:
+            return REMOTE_WORKSPACE
+        if self._remote_workspace_spec != "auto":
+            return _validate_resolved_workspace(self._remote_workspace_spec)
+        result = await environment.exec(command=_WORKSPACE_PROBE_COMMAND)
+        if result.return_code != 0:
+            detail = result.stderr or result.stdout or "no output"
+            raise RuntimeError(f"resolve replay workspace: {detail}")
+        return _validate_resolved_workspace(result.stdout or "")
+
     async def run(self, instruction, environment, context) -> None:
+        workspace = await self._resolve_workspace(environment)
+        ws_q = shlex.quote(workspace)
+        patch_dest = str(EnvironmentPaths.artifacts_dir / "model.patch")
         if self._replay_patch.stat().st_size == 0:
             # The provider completed without committing changes. Pier's
             # pre-artifacts export yields the same empty patch, and git
             # rejects empty input, so the verifier runs on the base tree.
+            if self._export_model_patch:
+                result = await environment.exec(
+                    command=f"mkdir -p {shlex.quote(str(EnvironmentPaths.artifacts_dir))} && : > {shlex.quote(patch_dest)}"
+                )
+                if result.return_code != 0:
+                    detail = result.stderr or result.stdout or "no output"
+                    raise RuntimeError(f"export empty replay patch: {detail}")
             return
         remote_patch = "/tmp/agent-layer-provider.patch"
         await environment.upload_file(self._replay_patch, remote_patch)
+        export_cmd = ""
+        if self._export_model_patch:
+            export_cmd = (
+                f" && mkdir -p {shlex.quote(str(EnvironmentPaths.artifacts_dir))} && "
+                f"git -C {ws_q} diff --binary HEAD~1 HEAD > {shlex.quote(patch_dest)}"
+            )
         result = await environment.exec(
             command=(
-                f"git -C {REMOTE_WORKSPACE} config user.email benchmark@local.invalid && "
-                f"git -C {REMOTE_WORKSPACE} config user.name 'Agent Layer Verifier Replay' && "
-                f"git -C {REMOTE_WORKSPACE} apply --binary --index {remote_patch} && "
-                f"git -C {REMOTE_WORKSPACE} commit -m 'Replay retained provider patch'"
+                f"git -C {ws_q} config user.email benchmark@local.invalid && "
+                f"git -C {ws_q} config user.name 'Agent Layer Verifier Replay' && "
+                f"git -C {ws_q} apply --binary --index {remote_patch} && "
+                f"git -C {ws_q} commit -m 'Replay retained provider patch'"
+                f"{export_cmd}"
             )
         )
         if result.return_code != 0:

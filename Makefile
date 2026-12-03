@@ -131,9 +131,12 @@ test: check-gotestsum ## Run tests
 	  echo "Full test logs: $$log_dir (go-test.jsonl: all go test events; output.log: this output)"; \
 	  exit $$status
 
-.PHONY: test-deepswe-planner
+.PHONY: test-deepswe-planner test-swe-rebench-planner
 test-deepswe-planner: ## Verify the website task-correlation evidence
 	@node --test scripts/test-deepswe-planner.js
+
+test-swe-rebench-planner: ## Verify the SWE-rebench V2 snapshot builder and CLI selector
+	@node --test scripts/test-swe-rebench-planner.js
 
 .PHONY: refresh-deepswe-planner-data
 refresh-deepswe-planner-data: ## Download the official DeepSWE snapshot and regenerate planner data
@@ -390,7 +393,7 @@ check-project-paths: ## Check artifacts generated from the project path definiti
 	@go run -tags tools ./internal/tools/projectlayout -check
 
 .PHONY: ci
-ci: check-project-paths tidy-check fmt-check lint shell-syntax-check benchmark-boundary-check dead-code ci-test test-muse-fixture test-deepswe-planner test-release test-e2e-harness test-e2e-ci docs-cta-check ## Run CI checks locally
+ci: check-project-paths tidy-check fmt-check lint shell-syntax-check benchmark-boundary-check dead-code ci-test test-muse-fixture test-deepswe-planner test-swe-rebench-planner test-release test-e2e-harness test-e2e-ci docs-cta-check ## Run CI checks locally
 
 .PHONY: dev
 dev: ## Fast local formatting and lint loop

@@ -47,7 +47,8 @@ type taskReadinessContract struct {
 
 type taskReadinessCertification struct {
 	Schema        string `json:"schema"`
-	DeepSWECommit string `json:"deep_swe_commit"`
+	DeepSWECommit string `json:"deep_swe_commit,omitempty"`
+	Dataset       string `json:"dataset,omitempty"`
 	Task          string `json:"task"`
 	TaskChecksum  string `json:"task_checksum"`
 	ContractHash  string `json:"contract_hash"`
@@ -68,6 +69,13 @@ type loadedTaskReadiness struct {
 var runTaskReadinessCommand = func(ctx context.Context, arguments ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, commandDocker, arguments...) // #nosec G204 -- inputs come from validated embedded contracts.
 	return command.CombinedOutput()
+}
+
+func loadTaskReadinessForSource(source, checkout, task string) (loadedTaskReadiness, error) {
+	if isSWERebenchSource(source) {
+		return loadSWERebenchTaskReadiness(checkout, task)
+	}
+	return loadTaskReadiness(checkout, task)
 }
 
 func loadTaskReadiness(checkout, task string) (loadedTaskReadiness, error) {
@@ -207,6 +215,10 @@ func taskCertificationRetention(ctx context.Context) taskCertificationRetentionP
 // certifyPlanTaskEnvironmentsWithCleanup retains durable receipts and removes
 // task images after each certification when reclamation is enabled for that task.
 func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, checkout string, tasks []benchmarkPlanTask, checksums map[string]string) (map[string]string, error) {
+	return certifyPlanTaskEnvironmentsWithCleanupForSource(ctx, repoRoot, BenchmarkSourceDeepSWE, "", checkout, tasks, checksums)
+}
+
+func certifyPlanTaskEnvironmentsWithCleanupForSource(ctx context.Context, repoRoot, source, dataset, checkout string, tasks []benchmarkPlanTask, checksums map[string]string) (map[string]string, error) {
 	identities := make(map[string]string, len(tasks))
 	policy := taskCertificationRetention(ctx)
 	retainedBases := map[string]bool{}
@@ -215,19 +227,19 @@ func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, check
 			if !policy.selectedTasks[task.ID] {
 				continue
 			}
-			if readiness, err := loadTaskReadiness(checkout, task.ID); err == nil && readiness.pinnedImage != "" {
+			if readiness, err := loadTaskReadinessForSource(source, checkout, task.ID); err == nil && readiness.pinnedImage != "" {
 				retainedBases[canonicalPinnedImageRef(readiness.pinnedImage)] = true
 			}
 		}
 	}
 	var failures []error
 	for _, task := range tasks {
-		readiness, loadErr := loadTaskReadiness(checkout, task.ID)
+		readiness, loadErr := loadTaskReadinessForSource(source, checkout, task.ID)
 		if loadErr != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", task.ID, loadErr))
 			continue
 		}
-		identity, fromCache, certifyErr := certifyTaskEnvironmentStatus(ctx, repoRoot, checkout, task.ID, checksums[task.ID])
+		identity, fromCache, certifyErr := certifyTaskEnvironmentStatusForSource(ctx, repoRoot, source, dataset, checkout, task.ID, checksums[task.ID])
 		var cleanupErr error
 		unselected := len(policy.selectedTasks) > 0 && !policy.selectedTasks[task.ID]
 		if policy.reclaimAll {
@@ -256,15 +268,19 @@ func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot, check
 }
 
 func certifyTaskEnvironment(ctx context.Context, repoRoot, checkout, task, taskChecksum string) (string, error) {
-	identity, _, err := certifyTaskEnvironmentStatus(ctx, repoRoot, checkout, task, taskChecksum)
+	return certifyTaskEnvironmentForSource(ctx, repoRoot, BenchmarkSourceDeepSWE, "", checkout, task, taskChecksum)
+}
+
+func certifyTaskEnvironmentForSource(ctx context.Context, repoRoot, source, dataset, checkout, task, taskChecksum string) (string, error) {
+	identity, _, err := certifyTaskEnvironmentStatusForSource(ctx, repoRoot, source, dataset, checkout, task, taskChecksum)
 	return identity, err
 }
 
-func certifyTaskEnvironmentStatus(ctx context.Context, repoRoot, checkout, task, taskChecksum string) (string, bool, error) {
+func certifyTaskEnvironmentStatusForSource(ctx context.Context, repoRoot, source, dataset, checkout, task, taskChecksum string) (string, bool, error) {
 	if len(taskChecksum) != 64 {
 		return "", false, fmt.Errorf("benchmark task %s has no valid task checksum for environment certification", task)
 	}
-	readiness, err := loadTaskReadiness(checkout, task)
+	readiness, err := loadTaskReadinessForSource(source, checkout, task)
 	if err != nil {
 		return "", false, err
 	}
@@ -272,11 +288,11 @@ func certifyTaskEnvironmentStatus(ctx context.Context, repoRoot, checkout, task,
 	if err != nil {
 		return "", false, err
 	}
-	receipt, identity, err := taskEnvironmentCertificationIdentity(readiness, task, taskChecksum)
+	receipt, identity, err := taskEnvironmentCertificationIdentityForSource(source, dataset, readiness, task, taskChecksum)
 	if err != nil {
 		return "", false, err
 	}
-	receiptPath := filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "environment-certifications", identity+".json")
+	receiptPath := filepath.Join(benchmarkStateRoot(repoRoot, source), "environment-certifications", identity+".json")
 	if data, readErr := os.ReadFile(receiptPath); readErr == nil { // #nosec G304 -- content-addressed private benchmark state.
 		var existing taskReadinessCertification
 		// Overlay images are rebuilt before this lookup and must be validated
@@ -357,10 +373,18 @@ func ensureTaskAgentImage(ctx context.Context, repoRoot, task string, readiness 
 	return imageID, nil
 }
 
-func taskEnvironmentCertificationIdentity(readiness loadedTaskReadiness, task, taskChecksum string) (taskReadinessCertification, string, error) {
+func taskEnvironmentCertificationIdentityForSource(source, dataset string, readiness loadedTaskReadiness, task, taskChecksum string) (taskReadinessCertification, string, error) {
 	receipt := taskReadinessCertification{
 		Schema: readinessReceiptSchema, DeepSWECommit: DeepSWECommit, Task: task,
 		TaskChecksum: taskChecksum, ContractHash: readiness.contractHash, PinnedImage: readiness.imageIdentity,
+	}
+	if isSWERebenchSource(source) {
+		if dataset == "" {
+			dataset = SWERebenchV2Dataset
+		}
+		receipt.Schema = sweRebenchReadinessReceiptSchema
+		receipt.DeepSWECommit = ""
+		receipt.Dataset = dataset
 	}
 	identity, err := hashCanonical(receipt)
 	if err != nil {

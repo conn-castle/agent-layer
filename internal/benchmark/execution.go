@@ -90,6 +90,8 @@ type ExecutionRequest struct {
 	EventID                string
 	Attempt                int
 	Task                   string
+	BenchmarkSource        string
+	Dataset                string
 	Experiment             string
 	Model                  Model
 	Effort                 string
@@ -314,7 +316,7 @@ func (PierExecutor) Preflight(ctx context.Context, request ExecutionRequest) err
 // Execute runs one task and promotes sanitized evidence before returning.
 func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (result AttemptResult, returnErr error) {
 	if request.RepoRoot == "" || request.EvidenceDir == "" || request.EventID == "" ||
-		request.Attempt < 1 || !validTaskName(request.Task) ||
+		request.Attempt < 1 || !validTaskNameForSource(request.BenchmarkSource, request.Task) ||
 		(request.Arm != ArmBaseline && request.Arm != ArmTreatment) {
 		return AttemptResult{}, fmt.Errorf("invalid Pier execution request")
 	}
@@ -344,7 +346,7 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			return AttemptResult{}, err
 		}
 	}
-	checkout, err := ensurePinnedBenchmarkCheckout(ctx, request.RepoRoot)
+	checkout, err := ensurePinnedTaskRoot(ctx, request.RepoRoot, request.BenchmarkSource, request.Dataset)
 	if err != nil {
 		return AttemptResult{}, err
 	}
@@ -381,11 +383,11 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			return AttemptResult{}, fmt.Errorf("stage Antigravity OAuth profile: %w", err)
 		}
 	}
-	startupArguments, err := prepareTaskStartup(checkout, request.Task, stage)
+	startupArguments, err := prepareTaskStartupForSource(request.BenchmarkSource, checkout, request.Task, stage)
 	if err != nil {
 		return AttemptResult{}, err
 	}
-	timeouts, err := loadBenchmarkTaskTimeouts(checkout, request.Task, request.AgentTimeoutMultiplier)
+	timeouts, err := loadBenchmarkTaskTimeoutsForSource(request.BenchmarkSource, checkout, request.Task, request.AgentTimeoutMultiplier)
 	if err != nil {
 		return AttemptResult{}, err
 	}
@@ -993,6 +995,7 @@ func validatePierComposeProject(trialName, task string) (string, error) {
 	if len(prefix) > 32 {
 		prefix = prefix[:32]
 	}
+	prefix = strings.TrimRight(prefix, "_-")
 	expected := prefix + "__"
 	if !strings.HasPrefix(trialName, expected) || len(trialName) != len(expected)+7 {
 		return "", fmt.Errorf("pier trial name %q does not match benchmark task %s", trialName, task)
@@ -1069,7 +1072,16 @@ func treatmentPierArguments(request ExecutionRequest) ([]string, error) {
 		pierAgentKwarg, "treatment_model=" + dispatchModel(request.Model),
 		pierAgentKwarg, "treatment_reasoning_effort=" + request.Effort,
 		pierAgentKwarg, "credential_names=" + credentials,
-		"--agent-env", "PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin",
+	}
+	if isSWERebenchSource(request.BenchmarkSource) {
+		arguments = append(
+			arguments,
+			pierAgentKwarg, "remote_workspace=auto",
+			pierAgentKwarg, "export_model_patch=true",
+			pierAgentKwarg, "materialize_submission=true",
+		)
+	} else {
+		arguments = append(arguments, "--agent-env", "PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin")
 	}
 	switch request.Model.Adapter {
 	case adapterClaudeCode:

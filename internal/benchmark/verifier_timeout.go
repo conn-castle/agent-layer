@@ -137,6 +137,42 @@ func pinnedTaskF2PTotal(request ExecutionRequest) (int, error) {
 	return len(unique), nil
 }
 
+func pinnedSWERebenchTaskTestTotals(request ExecutionRequest) (int, int, error) {
+	taskRoot := filepath.Join(cachedTaskRootPath(request.RepoRoot, request.BenchmarkSource, request.Dataset), "tasks", request.Task)
+	checksum, err := TaskTreeChecksum(taskRoot)
+	if err != nil {
+		return 0, 0, fmt.Errorf("verify pinned SWE-rebench task before scoring verifier timeout: %w", err)
+	}
+	if checksum != request.TaskChecksum {
+		return 0, 0, fmt.Errorf("pinned task checksum %q does not match timeout evidence checksum %q", checksum, request.TaskChecksum)
+	}
+	data, err := os.ReadFile(filepath.Join(taskRoot, "tests", "config.json")) // #nosec G304 -- task name and dataset cache are validated benchmark inputs.
+	if err != nil {
+		return 0, 0, fmt.Errorf("read pinned SWE-rebench verifier test contract: %w", err)
+	}
+	var config struct {
+		FailToPass []string `json:"FAIL_TO_PASS"`
+		PassToPass []string `json:"PASS_TO_PASS"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return 0, 0, fmt.Errorf("decode pinned SWE-rebench verifier test contract: %w", err)
+	}
+	uniqueCount := func(names []string) int {
+		unique := make(map[string]struct{}, len(names))
+		for _, name := range names {
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				unique[trimmed] = struct{}{}
+			}
+		}
+		return len(unique)
+	}
+	f2pTotal := uniqueCount(config.FailToPass)
+	if f2pTotal == 0 {
+		return 0, 0, fmt.Errorf("pinned SWE-rebench verifier test contract has no FAIL_TO_PASS tests")
+	}
+	return f2pTotal, uniqueCount(config.PassToPass), nil
+}
+
 func normalizeTerminalVerifierTestTimeout(stage string, request ExecutionRequest) (AttemptResult, bool, error) {
 	raw, err := readPierTaskResult(stage, request)
 	if err != nil {

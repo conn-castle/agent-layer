@@ -20,14 +20,18 @@ const (
 // A score of zero is successful evidence; Status is the success indicator.
 type AttemptResult struct {
 	SchemaVersion         string    `json:"schema_version"`
+	BenchmarkSource       string    `json:"benchmark_source,omitempty"`
 	EventID               string    `json:"event_id"`
 	Attempt               int       `json:"attempt"`
 	Task                  string    `json:"task"`
 	Status                string    `json:"status"`
 	Error                 string    `json:"error,omitempty"`
+	Resolved              *float64  `json:"resolved,omitempty"`
 	F2PPassed             int       `json:"f2p_passed"`
 	F2PTotal              int       `json:"f2p_total"`
 	F2PScore              float64   `json:"f2p_score"`
+	P2PPassed             int       `json:"p2p_passed,omitempty"`
+	P2PTotal              int       `json:"p2p_total,omitempty"`
 	PartialScore          float64   `json:"partial_score"`
 	Reward                float64   `json:"reward"`
 	CostUSD               *float64  `json:"cost_usd,omitempty"`
@@ -59,10 +63,23 @@ type AttemptResult struct {
 	InvocationWorkers     int       `json:"invocation_workers,omitempty"`
 }
 
+// PrimaryScore returns the benchmark's primary scored metric used for OLS
+// calibration and Welch/Holm inference (binary resolved for SWE-rebench V2,
+// F2P score for DeepSWE).
+func (result AttemptResult) PrimaryScore() float64 {
+	if result.Resolved != nil {
+		return *result.Resolved
+	}
+	return result.F2PScore
+}
+
 // Validate prevents malformed or incomplete evidence from entering analysis.
 func (result AttemptResult) Validate() error {
+	if _, err := normalizeBenchmarkSource(result.BenchmarkSource); err != nil {
+		return fmt.Errorf("attempt result has unsupported benchmark source %q", result.BenchmarkSource)
+	}
 	if result.SchemaVersion != StorageSchemaVersion || result.EventID == "" ||
-		result.Attempt < 1 || !validTaskName(result.Task) ||
+		result.Attempt < 1 || !validTaskNameForSource(result.BenchmarkSource, result.Task) ||
 		(result.Status != statusSuccess && result.Status != statusFailed) ||
 		result.TaskChecksum == "" || result.Provider == "" ||
 		result.PublishedModel == "" || result.RuntimeModel == "" ||
@@ -80,18 +97,34 @@ func (result AttemptResult) Validate() error {
 		}
 		return nil
 	}
-	if result.Error != "" || result.F2PTotal <= 0 || result.F2PPassed < 0 ||
+	if result.Error != "" || result.DurationSeconds == nil || *result.DurationSeconds < 0 || result.CostKind == "" {
+		return fmt.Errorf("successful attempt result has incomplete score, cost, or duration evidence")
+	}
+	if isSWERebenchSource(result.BenchmarkSource) {
+		if result.Resolved == nil || (*result.Resolved != 0 && *result.Resolved != 1) || result.Reward != *result.Resolved {
+			return fmt.Errorf("successful SWE-rebench attempt result has invalid binary resolved score")
+		}
+		if result.F2PTotal < 0 || result.F2PPassed < 0 || result.F2PPassed > result.F2PTotal ||
+			result.P2PTotal < 0 || result.P2PPassed < 0 || result.P2PPassed > result.P2PTotal {
+			return fmt.Errorf("successful SWE-rebench attempt result has inconsistent F2P or P2P counts")
+		}
+		if result.F2PTotal > 0 {
+			if math.Abs(result.F2PScore-float64(result.F2PPassed)/float64(result.F2PTotal)) > 1e-12 {
+				return fmt.Errorf("successful SWE-rebench attempt result F2P score does not match F2P counts")
+			}
+		} else if result.F2PScore != 0 {
+			return fmt.Errorf("successful SWE-rebench attempt result has non-zero F2P score without F2P tests")
+		}
+	} else if result.Resolved != nil || result.F2PTotal <= 0 || result.F2PPassed < 0 ||
 		result.F2PPassed > result.F2PTotal ||
-		math.Abs(result.F2PScore-float64(result.F2PPassed)/float64(result.F2PTotal)) > 1e-12 ||
-		result.DurationSeconds == nil || *result.DurationSeconds < 0 ||
-		result.CostKind == "" {
+		math.Abs(result.F2PScore-float64(result.F2PPassed)/float64(result.F2PTotal)) > 1e-12 {
 		return fmt.Errorf("successful attempt result has incomplete score, cost, or duration evidence")
 	}
 	if result.VerifierOutcome != "" && result.VerifierOutcome != verifierOutcomeTestTimeout {
 		return fmt.Errorf("successful attempt result has unsupported verifier outcome %q", result.VerifierOutcome)
 	}
 	if result.VerifierOutcome == verifierOutcomeTestTimeout &&
-		(result.F2PPassed != 0 || result.F2PScore != 0 || result.PartialScore != 0 || result.Reward != 0) {
+		(result.PrimaryScore() != 0 || result.F2PPassed != 0 || result.F2PScore != 0 || result.P2PPassed != 0 || result.PartialScore != 0 || result.Reward != 0) {
 		return fmt.Errorf("terminal verifier test timeout must have a zero score")
 	}
 	if _, _, err := result.CostBounds(); err != nil {
