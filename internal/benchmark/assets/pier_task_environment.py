@@ -393,9 +393,6 @@ class CertifiedDockerEnvironment(DockerEnvironment):
             if self._isolate_agent_verifier_dir:
                 if self._is_agent_environment:
                     chmod_dirs = [str(self._env_paths.agent_dir)]
-                    artifacts_dir = getattr(self._env_paths, "artifacts_dir", None)
-                    if artifacts_dir is not None:
-                        chmod_dirs.append(str(artifacts_dir))
                 else:
                     chmod_dirs = [str(self._env_paths.verifier_dir)]
             else:
@@ -404,6 +401,45 @@ class CertifiedDockerEnvironment(DockerEnvironment):
                     str(self._env_paths.verifier_dir),
                 ]
             await self.exec(f"chmod 777 {' '.join(chmod_dirs)}")
+
+    async def upload_dir(self, source_dir: Path | str, target_dir: str) -> None:
+        if (
+            not self._is_agent_environment
+            and self._isolate_agent_verifier_dir
+            and target_dir.rstrip("/") == str(self._env_paths.artifacts_dir).rstrip("/")
+        ):
+            patch_path = Path(source_dir) / "model.patch"
+            if (
+                not patch_path.exists()
+                or patch_path.is_symlink()
+                or not patch_path.is_file()
+            ):
+                raise RuntimeError(
+                    f"Verifier patch transfer requires a regular non-symlink model.patch in {source_dir}"
+                )
+            digest_path = self.trial_paths.agent_dir / "submission.sha256"
+            if digest_path.exists() or digest_path.is_symlink():
+                if digest_path.is_symlink() or not digest_path.is_file():
+                    raise RuntimeError(
+                        f"Verifier submission digest {digest_path} must be a regular non-symlink file"
+                    )
+                expected_digest = (
+                    digest_path.read_text(encoding="utf-8").strip().lower()
+                )
+                actual_digest = hashlib.sha256(patch_path.read_bytes()).hexdigest()
+                if not expected_digest or actual_digest != expected_digest:
+                    raise RuntimeError(
+                        f"Verifier model.patch SHA-256 {actual_digest} does not match submission.sha256 {expected_digest}"
+                    )
+            clean_target = target_dir.rstrip("/")
+            await self.exec(
+                f"mkdir -p {shlex.quote(clean_target)} && "
+                f"find {shlex.quote(clean_target)} -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +",
+                user=0,
+            )
+            await self.upload_file(patch_path, f"{clean_target}/model.patch")
+            return
+        await super().upload_dir(source_dir, target_dir)
 
     async def start(self, force_build: bool) -> None:
         """Start the pinned container and certify it before provider execution."""

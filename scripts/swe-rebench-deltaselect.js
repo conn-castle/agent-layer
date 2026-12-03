@@ -125,10 +125,13 @@ const PARQUET_EXTRACTOR_PYTHON = `
 import glob, json, os, re, sys
 import pyarrow.parquet as pq
 
-parquet_dir = sys.argv[1]
-paths = sorted(glob.glob(os.path.join(parquet_dir, "*.parquet")))
+args = sys.argv[1:]
+if len(args) == 1 and os.path.isdir(args[0]):
+    paths = sorted(glob.glob(os.path.join(args[0], "*.parquet")))
+else:
+    paths = list(args)
 if not paths:
-    raise SystemExit(f"No .parquet files found in {parquet_dir}")
+    raise SystemExit(f"No .parquet files provided: {args!r}")
 
 COLUMNS = [
     "trajectory_id",
@@ -534,6 +537,10 @@ function isValidSWERebenchTaskId(task) {
   );
 }
 
+function compareCodeUnits(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 /**
  * Build the compact, reproducible SWE-rebench V2 DeltaSelect snapshot.
  * @param {Record<string, unknown>[]} rows extracted HF trajectory rows
@@ -550,7 +557,6 @@ function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
   const sourceUrl = provenance.sourceUrl ?? SOURCE_URL;
   const tasksMap = new Map();
   const configsMap = new Map();
-  const fullScoreTrials = new Map();
   const cellsMap = new Map();
   const seenTrialKeys = new Set();
 
@@ -675,9 +681,6 @@ function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
     config.trialCount += 1;
     if (trialCostSource) config.costSources.add(trialCostSource);
 
-    if (!fullScoreTrials.has(configId)) fullScoreTrials.set(configId, []);
-    fullScoreTrials.get(configId).push(score);
-
     const cellId = `${taskId}\u0000${configId}`;
     if (!cellsMap.has(cellId)) cellsMap.set(cellId, []);
     cellsMap.get(cellId).push({
@@ -690,8 +693,8 @@ function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
   }
 
   // Validate complete balanced grid: every (task, config) cell must have all 5 repeats 0..4.
-  const sortedTaskIds = [...tasksMap.keys()].sort();
-  const sortedConfigIds = [...configsMap.keys()].sort();
+  const sortedTaskIds = [...tasksMap.keys()].sort(compareCodeUnits);
+  const sortedConfigIds = [...configsMap.keys()].sort(compareCodeUnits);
   if (validatePinnedPopulation) {
     if (
       sortedConfigIds.length !== EXPECTED_CONFIG_IDS.length ||
@@ -714,7 +717,13 @@ function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
       );
     }
   }
+  const taskCells = new Map();
+  const canonicalConfigScores = new Map(
+    sortedConfigIds.map((configId) => [configId, []]),
+  );
   for (const taskId of sortedTaskIds) {
+    const cellsForTask = {};
+    taskCells.set(taskId, cellsForTask);
     for (const configId of sortedConfigIds) {
       const trials = cellsMap.get(`${taskId}\u0000${configId}`);
       if (!trials || trials.length !== COMPLETE_CELL_RUNS) {
@@ -722,123 +731,118 @@ function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
           `Incomplete SWE-rebench corpus: cell (${taskId}, ${configId}) has ${trials ? trials.length : 0} runs, expected ${COMPLETE_CELL_RUNS} (run_index 0..${COMPLETE_CELL_RUNS - 1}).`,
         );
       }
-      const indexes = trials.map((trial) => trial.runIndex).sort((a, b) => a - b);
+      const sortedTrials = [...trials].sort(
+        (left, right) =>
+          left.runIndex - right.runIndex || compareCodeUnits(left.id, right.id),
+      );
       for (let expected = 0; expected < COMPLETE_CELL_RUNS; expected += 1) {
-        if (indexes[expected] !== expected) {
+        if (sortedTrials[expected].runIndex !== expected) {
+          const indexes = sortedTrials.map((trial) => trial.runIndex);
           throw new Error(
             `Incomplete repeat indexes for cell (${taskId}, ${configId}): got [${indexes.join(", ")}].`,
           );
         }
       }
-    }
-  }
-
-  const taskCells = new Map();
-  for (const [cellId, trials] of cellsMap.entries()) {
-    const separator = cellId.indexOf("\u0000");
-    const taskId = cellId.slice(0, separator);
-    const configId = cellId.slice(separator + 1);
-    const sortedTrials = [...trials].sort((left, right) =>
-      left.id.localeCompare(right.id),
-    );
-    const scores = sortedTrials.map((trial) => trial.score);
-    const variance = sortedTrials.length >= 2 ? sampleVariance(scores) : null;
-    const pricedTrials = sortedTrials.filter(
-      (trial) => Number.isFinite(trial.cost) && trial.cost > 0,
-    );
-    const costComplete = pricedTrials.length === sortedTrials.length;
-    const cellCostSources = [
-      ...new Set(pricedTrials.map((trial) => trial.costSource).filter(Boolean)),
-    ];
-    if (cellCostSources.length > 1) {
-      throw new Error(
-        `Cell ${taskId}/${configId} mixes cost sources: ${cellCostSources.join(", ")}.`,
+      const scores = sortedTrials.map((trial) => trial.score);
+      canonicalConfigScores.get(configId).push(...scores);
+      const variance = sortedTrials.length >= 2 ? sampleVariance(scores) : null;
+      const pricedTrials = sortedTrials.filter(
+        (trial) => Number.isFinite(trial.cost) && trial.cost > 0,
       );
-    }
-    const cellCostSource = cellCostSources[0] ?? null;
-    const costs = costComplete ? pricedTrials.map((trial) => trial.cost) : null;
-    if (!taskCells.has(taskId)) taskCells.set(taskId, {});
-    taskCells.get(taskId)[configId] = {
-      n: sortedTrials.length,
-      mean: mean(scores),
-      variance,
-      sd: variance === null ? null : Math.sqrt(variance),
-      costSource: cellCostSource,
-      costComplete,
-      pricedTrialCount: pricedTrials.length,
-      meanCost: costs ? mean(costs) : null,
-      minCost: costs ? Math.min(...costs) : null,
-      maxCost: costs ? Math.max(...costs) : null,
-      trials: sortedTrials.map(({ id, runIndex, score, cost }) => ({
-        id,
-        runIndex,
-        score,
-        cost,
-      })),
-    };
-    const config = configsMap.get(configId);
-    config.taskCount += 1;
-    if (sortedTrials.length === COMPLETE_CELL_RUNS && costComplete) {
-      config.completeCostTaskCount += 1;
-    }
-  }
-
-  const configurations = [...configsMap.values()]
-    .sort((left, right) => left.id.localeCompare(right.id))
-    .map((config) => {
-      const sources = [...config.costSources];
-      if (sources.length > 1) {
+      const costComplete = pricedTrials.length === sortedTrials.length;
+      const cellCostSources = [
+        ...new Set(pricedTrials.map((trial) => trial.costSource).filter(Boolean)),
+      ].sort(compareCodeUnits);
+      if (cellCostSources.length > 1) {
         throw new Error(
-          `Configuration ${config.id} mixes cost sources: ${sources.join(", ")}.`,
+          `Cell ${taskId}/${configId} mixes cost sources: ${cellCostSources.join(", ")}.`,
         );
       }
-      const costSource = sources[0] ?? null;
-      const selector = costSource
-        ? resolveSelectorIdentity(
-            config.model,
-            config.scaffold,
-            config.reasoning,
-            config.pricingMatch,
-          )
-        : {
-            selectorModel: null,
-            selectorReasoning: null,
-            runnable: false,
-            unavailableReason: "no published or token-estimated pricing",
-          };
-      return {
-        id: config.id,
-        model: config.model,
-        reasoning: config.reasoning,
-        scaffold: config.scaffold,
-        company: config.company,
-        selectorModel: selector.selectorModel,
-        selectorReasoning: selector.selectorReasoning,
-        runnable: selector.runnable,
-        unavailableReason: selector.unavailableReason,
-        costSource,
-        pricingProvider:
-          costSource === COST_SOURCE_ESTIMATED && config.pricingMatch
-            ? config.pricingMatch.provider
-            : null,
-        pricingModel:
-          costSource === COST_SOURCE_ESTIMATED && config.pricingMatch
-            ? config.pricingMatch.modelKey
-            : null,
-        trialCount: config.trialCount,
-        taskCount: config.taskCount,
-        completeCostTaskCount: config.completeCostTaskCount,
-        resolvedScore: mean(fullScoreTrials.get(config.id)),
+      const cellCostSource = cellCostSources[0] ?? null;
+      const costs = costComplete ? pricedTrials.map((trial) => trial.cost) : null;
+      cellsForTask[configId] = {
+        n: sortedTrials.length,
+        mean: mean(scores),
+        variance,
+        sd: variance === null ? null : Math.sqrt(variance),
+        costSource: cellCostSource,
+        costComplete,
+        pricedTrialCount: pricedTrials.length,
+        meanCost: costs ? mean(costs) : null,
+        minCost: costs ? Math.min(...costs) : null,
+        maxCost: costs ? Math.max(...costs) : null,
+        trials: sortedTrials.map(({ id, runIndex, score, cost }) => ({
+          id,
+          runIndex,
+          score,
+          cost,
+        })),
       };
-    });
+      const config = configsMap.get(configId);
+      config.taskCount += 1;
+      if (sortedTrials.length === COMPLETE_CELL_RUNS && costComplete) {
+        config.completeCostTaskCount += 1;
+      }
+    }
+  }
+
+  const configurations = sortedConfigIds.map((configId) => {
+    const config = configsMap.get(configId);
+    const sources = [...config.costSources].sort(compareCodeUnits);
+    if (sources.length > 1) {
+      throw new Error(
+        `Configuration ${config.id} mixes cost sources: ${sources.join(", ")}.`,
+      );
+    }
+    const costSource = sources[0] ?? null;
+    const selector = costSource
+      ? resolveSelectorIdentity(
+          config.model,
+          config.scaffold,
+          config.reasoning,
+          config.pricingMatch,
+        )
+      : {
+          selectorModel: null,
+          selectorReasoning: null,
+          runnable: false,
+          unavailableReason: "no published or token-estimated pricing",
+        };
+    return {
+      id: config.id,
+      model: config.model,
+      reasoning: config.reasoning,
+      scaffold: config.scaffold,
+      company: config.company,
+      selectorModel: selector.selectorModel,
+      selectorReasoning: selector.selectorReasoning,
+      runnable: selector.runnable,
+      unavailableReason: selector.unavailableReason,
+      costSource,
+      pricingProvider:
+        costSource === COST_SOURCE_ESTIMATED && config.pricingMatch
+          ? config.pricingMatch.provider
+          : null,
+      pricingModel:
+        costSource === COST_SOURCE_ESTIMATED && config.pricingMatch
+          ? config.pricingMatch.modelKey
+          : null,
+      trialCount: config.trialCount,
+      taskCount: config.taskCount,
+      completeCostTaskCount: config.completeCostTaskCount,
+      resolvedScore: mean(canonicalConfigScores.get(config.id)),
+    };
+  });
 
   const fullScores = new Map(
     configurations.map((config) => [config.id, config.resolvedScore]),
   );
 
-  const tasks = [...tasksMap.values()]
-    .sort((left, right) => left.id.localeCompare(right.id))
-    .map((task) => ({ ...task, cells: taskCells.get(task.id) ?? {} }))
+  const tasks = sortedTaskIds
+    .map((taskId) => ({
+      ...tasksMap.get(taskId),
+      cells: taskCells.get(taskId) ?? {},
+    }))
     .map((task) => ({
       ...task,
       correlation: calculateTaskCorrelation(
@@ -1225,15 +1229,16 @@ function sha256File(filePath) {
 
 /**
  * Verify that parquetDir contains the exact pinned 9-shard release and return
- * a filename-invariant canonical SHA-256 digest of the shard set.
+ * both the filename-invariant canonical SHA-256 digest and the shard paths in
+ * canonical PINNED_PARQUET_SHARDS release order.
  * @param {string} parquetDir directory containing *.parquet files
- * @returns {string} lowercase 64-hex SHA-256 digest
+ * @returns {{sha256:string,orderedPaths:string[]}} canonical digest and ordered paths
  */
-function verifyAndHashParquetDirectory(parquetDir) {
+function resolveVerifiedParquetShards(parquetDir) {
   const entries = fs
     .readdirSync(parquetDir)
     .filter((name) => name.endsWith(".parquet"))
-    .sort();
+    .sort(compareCodeUnits);
   if (entries.length !== PINNED_PARQUET_SHARDS.length) {
     throw new Error(
       `Parquet directory ${parquetDir} has ${entries.length} shard(s); expected all ${PINNED_PARQUET_SHARDS.length} pinned shards for revision ${HF_DATASET_REVISION}.`,
@@ -1242,7 +1247,7 @@ function verifyAndHashParquetDirectory(parquetDir) {
   const expectedBySha = new Map(
     PINNED_PARQUET_SHARDS.map((shard, index) => [shard.sha256, { shard, index }]),
   );
-  const matchedIndexes = new Set();
+  const matchedPaths = new Array(PINNED_PARQUET_SHARDS.length).fill(null);
   for (const name of entries) {
     const filePath = path.join(parquetDir, name);
     const digest = sha256File(filePath);
@@ -1252,12 +1257,12 @@ function verifyAndHashParquetDirectory(parquetDir) {
         `Parquet shard ${name} digest ${digest} does not match any pinned shard of revision ${HF_DATASET_REVISION}.`,
       );
     }
-    if (matchedIndexes.has(match.index)) {
+    if (matchedPaths[match.index] !== null) {
       throw new Error(`Duplicate pinned parquet shard digest ${digest} (${name}).`);
     }
-    matchedIndexes.add(match.index);
+    matchedPaths[match.index] = filePath;
   }
-  if (matchedIndexes.size !== PINNED_PARQUET_SHARDS.length) {
+  if (matchedPaths.some((entry) => entry === null)) {
     throw new Error(
       `Parquet directory ${parquetDir} is missing pinned shards for revision ${HF_DATASET_REVISION}.`,
     );
@@ -1266,13 +1271,26 @@ function verifyAndHashParquetDirectory(parquetDir) {
   for (const shard of PINNED_PARQUET_SHARDS) {
     hash.update(`${shard.filename}\u0000${shard.sha256}\n`);
   }
-  return hash.digest("hex");
+  return { sha256: hash.digest("hex"), orderedPaths: matchedPaths };
 }
 
-function extractParquetRows(parquetDir) {
+/**
+ * Verify that parquetDir contains the exact pinned 9-shard release and return
+ * a filename-invariant canonical SHA-256 digest of the shard set.
+ * @param {string} parquetDir directory containing *.parquet files
+ * @returns {string} lowercase 64-hex SHA-256 digest
+ */
+function verifyAndHashParquetDirectory(parquetDir) {
+  return resolveVerifiedParquetShards(parquetDir).sha256;
+}
+
+function extractParquetRows(parquetInput) {
+  const extractorArgs = Array.isArray(parquetInput)
+    ? parquetInput
+    : [parquetInput];
   const result = childProcess.spawnSync(
     "uvx",
-    ["--with", "pyarrow", "python3", "-c", PARQUET_EXTRACTOR_PYTHON, parquetDir],
+    ["--with", "pyarrow", "python3", "-c", PARQUET_EXTRACTOR_PYTHON, ...extractorArgs],
     { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
   );
   if (result.error) {
@@ -1451,8 +1469,9 @@ async function main(argv) {
     } else {
       const parquetDir =
         args.parquetDir ?? (await ensureDownloadedParquetShards(args.cacheDir));
-      sourceSha256 = verifyAndHashParquetDirectory(parquetDir);
-      rows = extractParquetRows(parquetDir);
+      const verified = resolveVerifiedParquetShards(parquetDir);
+      sourceSha256 = verified.sha256;
+      rows = extractParquetRows(verified.orderedPaths);
     }
 
     const snapshot = buildSWERebenchSnapshot(rows, pricing, {
@@ -1548,6 +1567,7 @@ module.exports = {
   parseCliArgs,
   parsePricingYaml,
   resolveSelectorIdentity,
+  resolveVerifiedParquetShards,
   validateSWERebenchSelection,
   verifyAndHashParquetDirectory,
 };

@@ -461,6 +461,9 @@ func forEachTerminalVerifierTimeoutCell(repoRoot string, preparation matrixPrepa
 				if !found {
 					continue
 				}
+				if checkpoint.PierTaskChecksum != "" {
+					request.expectedPierTaskChecksum = checkpoint.PierTaskChecksum
+				}
 				raw, err := readPierTaskResult(checkpoint.StagePath, request)
 				if err != nil {
 					return fmt.Errorf("inspect retained checkpoint %s at %s: %w", checkpoint.EventID, checkpoint.StagePath, err)

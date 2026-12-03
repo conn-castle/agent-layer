@@ -64,20 +64,33 @@ func (benchmarkSyncSystem) Now() time.Time {
 //go:embed assets/pier_agent_layer.py assets/pier_agent_layer_swerebench.py assets/al_dispatch_gate.py assets/pricing.yaml
 var treatmentAssets embed.FS
 
+func pierAdapterIdentityBytes(baseAdapter, sweAdapter []byte) string {
+	if len(sweAdapter) == 0 {
+		return digestBytes(baseAdapter)
+	}
+	return digestBytes([]byte(
+		"pier_agent_layer.py\x00" + digestBytes(baseAdapter) + "\n" +
+			"pier_agent_layer_swerebench.py\x00" + digestBytes(sweAdapter) + "\n",
+	))
+}
+
 func embeddedPierAdapterSHA256() (string, error) {
 	return embeddedPierAdapterSHA256ForSource(BenchmarkSourceDeepSWE)
 }
 
 func embeddedPierAdapterSHA256ForSource(source string) (string, error) {
-	asset := "assets/pier_agent_layer.py"
-	if isSWERebenchSource(source) {
-		asset = "assets/pier_agent_layer_swerebench.py"
-	}
-	adapter, err := treatmentAssets.ReadFile(asset)
+	baseAdapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
 	if err != nil {
 		return "", fmt.Errorf("read embedded Pier adapter: %w", err)
 	}
-	return digestBytes(adapter), nil
+	if !isSWERebenchSource(source) {
+		return pierAdapterIdentityBytes(baseAdapter, nil), nil
+	}
+	sweAdapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer_swerebench.py")
+	if err != nil {
+		return "", fmt.Errorf("read embedded SWE-rebench Pier adapter: %w", err)
+	}
+	return pierAdapterIdentityBytes(baseAdapter, sweAdapter), nil
 }
 
 // TreatmentBundle is the secret-free, immutable effective Agent Layer input.
@@ -293,16 +306,32 @@ func validatePinnedStudyBundle(bundle *TreatmentBundle) error {
 	if err != nil || hash != bundle.ManifestHash || !slices.Equal(manifest.Files, bundle.Manifest.Files) {
 		return fmt.Errorf("pinned study bundle content differs from immutable manifest")
 	}
-	for _, item := range []struct{ path, want, label string }{{bundle.AdapterPath, bundle.AdapterSHA256, "adapter"}, {bundle.LinuxBinary, bundle.LinuxBinarySHA256, "runtime"}} {
-		if item.want == "" {
-			continue
-		}
-		data, readErr := os.ReadFile(item.path)
+	if bundle.AdapterSHA256 != "" {
+		adapterData, readErr := os.ReadFile(bundle.AdapterPath)
 		if readErr != nil {
-			return fmt.Errorf("read pinned %s: %w", item.label, readErr)
+			return fmt.Errorf("read pinned adapter: %w", readErr)
 		}
-		if !strings.EqualFold(item.want, digestBytes(data)) {
-			return fmt.Errorf("pinned %s bytes differ from immutable manifest", item.label)
+		var actualAdapterHash string
+		if filepath.Base(bundle.AdapterPath) == "pier_agent_layer_swerebench.py" {
+			baseData, baseErr := os.ReadFile(filepath.Join(filepath.Dir(bundle.AdapterPath), "pier_agent_layer.py")) // #nosec G304 -- sibling adapter inside validated pinned bundle.
+			if baseErr != nil {
+				return fmt.Errorf("read pinned base adapter: %w", baseErr)
+			}
+			actualAdapterHash = pierAdapterIdentityBytes(baseData, adapterData)
+		} else {
+			actualAdapterHash = pierAdapterIdentityBytes(adapterData, nil)
+		}
+		if !strings.EqualFold(bundle.AdapterSHA256, actualAdapterHash) {
+			return fmt.Errorf("pinned adapter bytes differ from immutable manifest")
+		}
+	}
+	if bundle.LinuxBinarySHA256 != "" {
+		data, readErr := os.ReadFile(bundle.LinuxBinary)
+		if readErr != nil {
+			return fmt.Errorf("read pinned runtime: %w", readErr)
+		}
+		if !strings.EqualFold(bundle.LinuxBinarySHA256, digestBytes(data)) {
+			return fmt.Errorf("pinned runtime bytes differ from immutable manifest")
 		}
 	}
 	return nil

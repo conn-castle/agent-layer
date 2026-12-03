@@ -951,6 +951,44 @@ with tempfile.TemporaryDirectory() as tmp:
     assert verifier_env.task_env_config.docker_image == pinned
     assert verifier_env.task_env_config.allow_internet is False
     assert verifier_env.task_env_config.network_mode == NetworkMode.NO_NETWORK
+
+    # 5. Separate verifier upload_dir transfers ONLY verified non-symlink model.patch (never manifest.json or extra files).
+    trial_artifacts = root / "trial" / "artifacts"
+    trial_agent = root / "trial" / "agent"
+    trial_artifacts.mkdir(parents=True, exist_ok=True)
+    trial_agent.mkdir(parents=True, exist_ok=True)
+    (trial_artifacts / "model.patch").write_bytes(patch_bytes)
+    (trial_artifacts / "manifest.json").write_text('{"entries":[]}')
+    (trial_artifacts / "extra.txt").write_text("must-not-cross")
+    (trial_agent / "submission.sha256").write_text(hashlib.sha256(patch_bytes).hexdigest() + "\n")
+    uploaded = []
+    exec_calls = []
+    async def fake_exec(command, **kwargs):
+        exec_calls.append((command, kwargs))
+        return type("R", (), {"return_code": 0, "stdout": "", "stderr": ""})()
+    async def fake_upload_file(src, dst):
+        uploaded.append((Path(src).name, dst))
+    verifier_env.exec = fake_exec
+    verifier_env.upload_file = fake_upload_file
+    asyncio.run(verifier_env.upload_dir(trial_artifacts, "/logs/artifacts"))
+    assert uploaded == [("model.patch", "/logs/artifacts/model.patch")], uploaded
+    assert any("find /logs/artifacts" in cmd for cmd, _ in exec_calls), exec_calls
+
+    # Digest mismatch and symlinked model.patch fail closed.
+    (trial_agent / "submission.sha256").write_text("0" * 64 + "\n")
+    try:
+        asyncio.run(verifier_env.upload_dir(trial_artifacts, "/logs/artifacts"))
+        raise AssertionError("expected submission.sha256 mismatch to fail")
+    except RuntimeError as exc:
+        assert "does not match submission.sha256" in str(exc), exc
+    (trial_agent / "submission.sha256").unlink()
+    (trial_artifacts / "model.patch").unlink()
+    (trial_artifacts / "model.patch").symlink_to(trial_artifacts / "extra.txt")
+    try:
+        asyncio.run(verifier_env.upload_dir(trial_artifacts, "/logs/artifacts"))
+        raise AssertionError("expected symlinked model.patch to fail")
+    except RuntimeError as exc:
+        assert "non-symlink model.patch" in str(exc), exc
 `
 	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, dir) // #nosec G204 -- pinned Pier tests SWE-rebench adapter contracts.
 	if output, err := command.CombinedOutput(); err != nil {

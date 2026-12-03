@@ -640,11 +640,11 @@ for session_id in sorted(ids):
             environment, f"digest({digest_path!r}, {self._preflight_only!r})"
         )
         # Export ONLY the committed submission diff to /logs/artifacts/model.patch
-        # for Pier's clean separate verifier container.
+        # as root for Pier's clean separate verifier container.
         encoded_export = base64.b64encode(
             _MODEL_PATCH_EXPORT_SCRIPT.encode("utf-8")
         ).decode("ascii")
-        await self.exec_as_agent(
+        await self.exec_as_root(
             environment,
             command=(
                 f"printf '%s' '{encoded_export}' | base64 -d | "
@@ -702,7 +702,8 @@ class AgentLayerSWERebenchPatchReplay(BaseAgent):
             command=(
                 f"mkdir -p {shlex.quote(artifacts_dir)} && "
                 f"find {shlex.quote(artifacts_dir)} -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +"
-            )
+            ),
+            user="root",
         )
         if clear_result.return_code != 0:
             detail = clear_result.stderr or clear_result.stdout or "no output"
@@ -717,7 +718,8 @@ class AgentLayerSWERebenchPatchReplay(BaseAgent):
                     f"got = hashlib.sha256(open({patch_dest!r}, 'rb').read()).hexdigest(); "
                     f"sys.exit(0 if got == {expected_sha256!r} else 1)"
                 )
-            )
+            ),
+            user="root",
         )
         if verify_result.return_code != 0:
             raise RuntimeError("uploaded replay patch checksum verification failed")

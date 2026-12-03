@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
 // Exact SHA-256 of internal/benchmark/assets/pier_agent_layer.py at b56a3f22
@@ -541,7 +543,7 @@ func TestSWERebenchTreatmentAndSeparateVerifierStaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(wrapperBytes), "/logs/artifacts/model.patch") || !strings.Contains(string(wrapperBytes), "/tests/upstream_test.sh") {
+	if !strings.Contains(string(wrapperBytes), `ARTIFACTS_DIR="/logs/artifacts"`) || !strings.Contains(string(wrapperBytes), `PATCH="$ARTIFACTS_DIR/model.patch"`) || !strings.Contains(string(wrapperBytes), "Unexpected extra verifier artifacts") || !strings.Contains(string(wrapperBytes), "/tests/upstream_test.sh") {
 		t.Fatalf("unexpected verifier wrapper: %s", wrapperBytes)
 	}
 	if _, err := os.Stat(filepath.Join(stagedTask, "tests", "upstream_test.sh")); err != nil {
@@ -704,5 +706,212 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	}
 	if !strings.Contains(string(htmlBytes), "SWE-rebench V2") {
 		t.Fatal("expected rendered HTML report to label SWE-rebench V2")
+	}
+}
+
+func TestSWERebenchCacheIdentityCoversBaseAdapterVerifierAndEnvironment(t *testing.T) {
+	baseBytes, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweBytes, err := treatmentAssets.ReadFile("assets/pier_agent_layer_swerebench.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweHash, err := embeddedPierAdapterSHA256ForSource(BenchmarkSourceSWERebenchV2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sweHash != pierAdapterIdentityBytes(baseBytes, sweBytes) {
+		t.Fatalf("SWE-rebench adapter hash %s != composite(base, swe)", sweHash)
+	}
+	if sweHash == digestBytes(sweBytes) || sweHash == preChangeDeepSWEAdapterSHA256 {
+		t.Fatalf("SWE-rebench adapter hash must cover both base and swe adapter files: %s", sweHash)
+	}
+	if pierAdapterIdentityBytes(append(slices.Clone(baseBytes), '\n'), sweBytes) == sweHash {
+		t.Fatal("mutating base pier_agent_layer.py must change SWE-rebench adapter identity")
+	}
+	if pierAdapterIdentityBytes(baseBytes, append(slices.Clone(sweBytes), '\n')) == sweHash {
+		t.Fatal("mutating pier_agent_layer_swerebench.py must change SWE-rebench adapter identity")
+	}
+
+	// Pinned SWE-rebench treatment bundle validates BOTH adapter files on disk.
+	bundleRoot := t.TempDir()
+	adapterDir := filepath.Join(bundleRoot, "adapter")
+	if err := os.MkdirAll(adapterDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(adapterDir, "pier_agent_layer.py"), baseBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swePath := filepath.Join(adapterDir, "pier_agent_layer_swerebench.py")
+	if err := os.WriteFile(swePath, sweBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := treatmentManifest(bundleRoot, TreatmentInstructionsOnly, nil, TreatmentDispatchConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestHash, err := hashCanonical(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := &TreatmentBundle{
+		Root: bundleRoot, Manifest: manifest, ManifestHash: manifestHash,
+		LinuxArchitecture: benchmarkTaskContainerArchitecture,
+		AdapterPath:       swePath, AdapterSHA256: sweHash,
+	}
+	if err := validatePinnedStudyBundle(bundle); err != nil {
+		t.Fatalf("expected valid SWE-rebench pinned bundle: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(adapterDir, "pier_agent_layer.py"), append(slices.Clone(baseBytes), '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePinnedStudyBundle(bundle); err == nil {
+		t.Fatal("expected tampered base adapter in SWE-rebench pinned bundle to fail validation")
+	}
+
+	// Mutating the SWE-rebench verifier wrapper OR pierTaskEnvironment changes readiness, arm, study, and preflight keys.
+	datasetRoot := t.TempDir()
+	writeSWERebenchTaskFixture(t, filepath.Join(datasetRoot, "tasks"), "Org__Repo-10", strings.Repeat("a", 64))
+	checksum, err := TaskTreeChecksum(filepath.Join(datasetRoot, "tasks", "Org__Repo-10"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	computeKeys := func() (envHash, armID, studyID, preflightPath string) {
+		readiness, readErr := loadSWERebenchTaskReadiness(datasetRoot, "Org__Repo-10")
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		checksums := map[string]string{"Org__Repo-10": checksum}
+		envs := map[string]string{"Org__Repo-10": readiness.contractHash}
+		arm, armErr := studyArmIdentity("sel-id", "exp-id", checksums, envs, nil, sweHash, ExplicitCodexClientVersion)
+		if armErr != nil {
+			t.Fatal(armErr)
+		}
+		study, studyErr := identifyStudy("sel-id", []struct{ Name, Arm string }{{"bare", arm}}, checksums, envs)
+		if studyErr != nil {
+			t.Fatal(studyErr)
+		}
+		_, _, path, preErr := completedRuntimePreflight(ExecutionRequest{
+			BenchmarkSource: BenchmarkSourceSWERebenchV2, Dataset: SWERebenchV2Dataset,
+			EvidenceDir: t.TempDir(), Task: "Org__Repo-10", TaskChecksum: checksum,
+			EnvironmentIdentity: readiness.contractHash, Arm: ArmBaseline,
+			Model:  Model{Adapter: adapterCodex, RuntimeIdentifier: "openai/gpt-5.6-sol", ProviderClientVersion: ExplicitCodexClientVersion},
+			Effort: effortMedium, AdapterSHA256: sweHash, AgentTimeoutMultiplier: 1.0,
+		}, "arm64")
+		if preErr != nil {
+			t.Fatal(preErr)
+		}
+		return readiness.contractHash, arm, study, filepath.Base(path)
+	}
+	env0, arm0, study0, pre0 := computeKeys()
+
+	origWrapper := sweRebenchPatchVerifierWrapper
+	sweRebenchPatchVerifierWrapper = origWrapper + "# wrapper change\n"
+	env1, arm1, study1, pre1 := computeKeys()
+	sweRebenchPatchVerifierWrapper = origWrapper
+	if env1 == env0 || arm1 == arm0 || study1 == study0 || pre1 == pre0 {
+		t.Fatalf("verifier wrapper change must invalidate SWE-rebench cache keys: (%s,%s,%s,%s) vs (%s,%s,%s,%s)", env0, arm0, study0, pre0, env1, arm1, study1, pre1)
+	}
+
+	origEnvAdapter := pierTaskEnvironment
+	pierTaskEnvironment = append(slices.Clone(origEnvAdapter), []byte("\n# env change\n")...)
+	env2, arm2, study2, pre2 := computeKeys()
+	pierTaskEnvironment = origEnvAdapter
+	if env2 == env0 || arm2 == arm0 || study2 == study0 || pre2 == pre0 {
+		t.Fatalf("environment adapter change must invalidate SWE-rebench cache keys: (%s,%s,%s,%s) vs (%s,%s,%s,%s)", env0, arm0, study0, pre0, env2, arm2, study2, pre2)
+	}
+}
+
+func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
+	repoRoot := t.TempDir()
+	datasetRoot := cachedTaskRootPath(repoRoot, BenchmarkSourceSWERebenchV2, SWERebenchV2Dataset)
+	writeSWERebenchTaskFixture(t, filepath.Join(datasetRoot, "tasks"), "Org__Repo-10", strings.Repeat("b", 64))
+	harborChecksum, err := TaskTreeChecksum(filepath.Join(datasetRoot, "tasks", "Org__Repo-10"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagedChecksum := strings.Repeat("c", 64)
+	if stagedChecksum == harborChecksum {
+		t.Fatal("test fixture requires distinct Harbor and staged Pier checksums")
+	}
+	model, effort, err := ParseModelSelection(modelGrok45 + ":none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	envHash := strings.Repeat("e", 64)
+	armDir := filepath.Join(repoRoot, "arm")
+	planTasks := []benchmarkPlanTask{{ID: "Org__Repo-10", RepetitionsPerArm: 1}}
+	arm := matrixArmFixture(armDir, "bare", ArmBaseline, model, effort, planTasks)
+	arm.BenchmarkSource = BenchmarkSourceSWERebenchV2
+	arm.Dataset = SWERebenchV2Dataset
+
+	request := studyCellRequest(repoRoot, &arm, "Org__Repo-10", 1, harborChecksum, envHash)
+	request.EventID = "swe-terminal-timeout-event"
+	request.expectedPierTaskChecksum = stagedChecksum
+	request.executionCheckpointed = true
+
+	stageRoot := filepath.Join(repoRoot, projectpaths.Working)
+	if err := os.MkdirAll(stageRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := os.MkdirTemp(stageRoot, "benchmark-"+request.EventID+"-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := copyRequiredTree(retainedGrokStageFixture(t, request), stage); err != nil {
+		t.Fatal(err)
+	}
+	resultPath := filepath.Join(stage, "jobs", "one", "result.json")
+	var raw map[string]any
+	if err := readStudyJSON(resultPath, &raw); err != nil {
+		t.Fatal(err)
+	}
+	raw["task_name"] = "Org__Repo-10"
+	raw["trial_name"] = "Org__Repo-10__Abc1234"
+	raw["task_checksum"] = stagedChecksum
+	raw["agent_info"].(map[string]any)["version"] = model.ProviderClientVersion
+	started := time.Now().UTC().Add(-time.Minute)
+	raw["verifier_result"] = nil
+	raw["exception_info"] = map[string]any{
+		"exception_type": "VerifierTimeoutError", "exception_message": "timed out", "exception_traceback": verifierExecTimeoutTraceback,
+	}
+	raw["verifier"] = map[string]any{"started_at": started, "finished_at": started.Add(30 * time.Second)}
+	if err := writeJSON(resultPath, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "jobs", "one", "verifier", "test-stdout.txt"), []byte("running tests\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePierExecutionCheckpoint(request, stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := markPierProviderCompleted(request, started.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := sanitizePierArtifacts(request, stage); err != nil {
+		t.Fatal(err)
+	}
+
+	prep := matrixPreparation{
+		tasks:        planTasks,
+		checksums:    map[string]string{"Org__Repo-10": harborChecksum},
+		environments: map[string]string{"Org__Repo-10": envHash},
+		arms:         []matrixArm{arm},
+	}
+	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), repoRoot, prep, nil)
+	if err != nil {
+		t.Fatalf("SWE-rebench recovery-only terminal verifier timeout failed: %v", err)
+	}
+	if recovered != 1 {
+		t.Fatalf("recovered = %d, want 1", recovered)
+	}
+	var saved AttemptResult
+	if err := readStudyJSON(armResultPath(arm.StateDir, "Org__Repo-10", 1), &saved); err != nil {
+		t.Fatalf("read recovered SWE-rebench attempt result: %v", err)
+	}
+	if saved.TaskChecksum != harborChecksum || saved.VerifierOutcome != verifierOutcomeTestTimeout || saved.PrimaryScore() != 0 || saved.F2PTotal != 2 || saved.P2PTotal != 1 {
+		t.Fatalf("unexpected recovered SWE-rebench terminal timeout result: %+v", saved)
 	}
 }

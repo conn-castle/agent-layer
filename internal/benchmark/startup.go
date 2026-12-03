@@ -23,7 +23,7 @@ const (
 //go:embed assets/pier_task_environment.py
 var pierTaskEnvironment []byte
 
-const sweRebenchPatchVerifierWrapper = `#!/bin/bash
+var sweRebenchPatchVerifierWrapper = `#!/bin/bash
 set -euo pipefail
 REPO_DIR=""
 for candidate in "$PWD" /app /testbed /workspace /repo; do
@@ -36,9 +36,15 @@ if [ -z "$REPO_DIR" ]; then
   echo "Unable to locate repository from $PWD" >&2
   exit 1
 fi
-PATCH="/logs/artifacts/model.patch"
-if [ ! -f "$PATCH" ]; then
-  echo "Missing exported submission patch at $PATCH" >&2
+ARTIFACTS_DIR="/logs/artifacts"
+PATCH="$ARTIFACTS_DIR/model.patch"
+if [ ! -d "$ARTIFACTS_DIR" ] || [ -L "$PATCH" ] || [ ! -f "$PATCH" ]; then
+  echo "Missing regular exported submission patch at $PATCH" >&2
+  exit 1
+fi
+EXTRA_ARTIFACTS=$(find "$ARTIFACTS_DIR" -mindepth 1 -maxdepth 1 ! -name 'model.patch' -print)
+if [ -n "$EXTRA_ARTIFACTS" ]; then
+  echo "Unexpected extra verifier artifacts in $ARTIFACTS_DIR: $EXTRA_ARTIFACTS" >&2
   exit 1
 fi
 if [ -s "$PATCH" ]; then
@@ -47,24 +53,14 @@ fi
 exec bash /tests/upstream_test.sh
 `
 
-// prepareSWERebenchStagedTask materializes a deterministic per-attempt task
-// wrapper that runs Pier's verifier in a fresh separate container from the
-// digest-pinned image and grades strictly from /logs/artifacts/model.patch.
-func prepareSWERebenchStagedTask(checkout, task, stage string) (tasksRoot, stagedTaskDir, stagedChecksum string, err error) {
-	sourceTaskDir := filepath.Join(checkout, "tasks", task)
-	tasksRoot = filepath.Join(stage, "tasks")
-	stagedTaskDir = filepath.Join(tasksRoot, task)
-	if err = copyRequiredTree(sourceTaskDir, stagedTaskDir); err != nil {
-		return "", "", "", fmt.Errorf("stage SWE-rebench task %s: %w", task, err)
-	}
-	taskTOMLPath := filepath.Join(stagedTaskDir, taskTOMLFile)
-	rawTOML, err := os.ReadFile(taskTOMLPath) // #nosec G304 -- staged inside private attempt directory.
-	if err != nil {
-		return "", "", "", fmt.Errorf("read staged SWE-rebench task.toml: %w", err)
-	}
+const sweRebenchEnvironmentAdapterPolicy = "enforce_egress_lockdown=true\nisolate_agent_verifier_dir=true\n"
+
+// stageSWERebenchTaskTOML rewrites a Harbor SWE-rebench task.toml into the
+// effective separate-verifier, no-network grading contract.
+func stageSWERebenchTaskTOML(rawTOML []byte) ([]byte, error) {
 	var doc map[string]any
 	if err := toml.Unmarshal(rawTOML, &doc); err != nil {
-		return "", "", "", fmt.Errorf("decode staged SWE-rebench task.toml: %w", err)
+		return nil, fmt.Errorf("decode staged SWE-rebench task.toml: %w", err)
 	}
 	ensureTable := func(key string) map[string]any {
 		existing, ok := doc[key].(map[string]any)
@@ -81,7 +77,29 @@ func prepareSWERebenchStagedTask(checkout, task, stage string) (tasksRoot, stage
 	environment["network_mode"] = "no-network"
 	updatedTOML, err := toml.Marshal(doc)
 	if err != nil {
-		return "", "", "", fmt.Errorf("encode staged SWE-rebench task.toml: %w", err)
+		return nil, fmt.Errorf("encode staged SWE-rebench task.toml: %w", err)
+	}
+	return updatedTOML, nil
+}
+
+// prepareSWERebenchStagedTask materializes a deterministic per-attempt task
+// wrapper that runs Pier's verifier in a fresh separate container from the
+// digest-pinned image and grades strictly from /logs/artifacts/model.patch.
+func prepareSWERebenchStagedTask(checkout, task, stage string) (tasksRoot, stagedTaskDir, stagedChecksum string, err error) {
+	sourceTaskDir := filepath.Join(checkout, "tasks", task)
+	tasksRoot = filepath.Join(stage, "tasks")
+	stagedTaskDir = filepath.Join(tasksRoot, task)
+	if err = copyRequiredTree(sourceTaskDir, stagedTaskDir); err != nil {
+		return "", "", "", fmt.Errorf("stage SWE-rebench task %s: %w", task, err)
+	}
+	taskTOMLPath := filepath.Join(stagedTaskDir, taskTOMLFile)
+	rawTOML, err := os.ReadFile(taskTOMLPath) // #nosec G304 -- staged inside private attempt directory.
+	if err != nil {
+		return "", "", "", fmt.Errorf("read staged SWE-rebench task.toml: %w", err)
+	}
+	updatedTOML, err := stageSWERebenchTaskTOML(rawTOML)
+	if err != nil {
+		return "", "", "", err
 	}
 	if err := os.WriteFile(taskTOMLPath, updatedTOML, 0o600); err != nil {
 		return "", "", "", fmt.Errorf("write staged SWE-rebench task.toml: %w", err)

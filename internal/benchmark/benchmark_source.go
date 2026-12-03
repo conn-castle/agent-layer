@@ -360,9 +360,18 @@ func loadSWERebenchTaskReadiness(datasetRoot, task string) (loadedTaskReadiness,
 	if !validTaskNameForSource(BenchmarkSourceSWERebenchV2, task) {
 		return loadedTaskReadiness{}, fmt.Errorf("invalid SWE-rebench task %q", task)
 	}
-	image, digest, err := parseSWERebenchTaskImage(filepath.Join(datasetRoot, "tasks", task, "environment", "Dockerfile"))
+	taskDir := filepath.Join(datasetRoot, "tasks", task)
+	image, digest, err := parseSWERebenchTaskImage(filepath.Join(taskDir, "environment", "Dockerfile"))
 	if err != nil {
 		return loadedTaskReadiness{}, fmt.Errorf("benchmark task %s: %w", task, err)
+	}
+	rawTOML, err := os.ReadFile(filepath.Join(taskDir, taskTOMLFile)) // #nosec G304 -- path belongs to the validated Harbor dataset cache.
+	if err != nil {
+		return loadedTaskReadiness{}, fmt.Errorf("read SWE-rebench task %s %s: %w", task, taskTOMLFile, err)
+	}
+	stagedTOML, err := stageSWERebenchTaskTOML(rawTOML)
+	if err != nil {
+		return loadedTaskReadiness{}, fmt.Errorf("stage SWE-rebench task %s %s: %w", task, taskTOMLFile, err)
 	}
 	contract := taskReadinessContract{
 		Schema:      sweRebenchReadinessContractSchema,
@@ -381,9 +390,13 @@ func loadSWERebenchTaskReadiness(datasetRoot, task string) (loadedTaskReadiness,
 	hash.Write([]byte{0})
 	hash.Write(check)
 	hash.Write([]byte{0})
-	hash.Write(nil)
+	hash.Write(stagedTOML)
 	hash.Write([]byte{0})
-	hash.Write(nil)
+	hash.Write([]byte(sweRebenchPatchVerifierWrapper))
+	hash.Write([]byte{0})
+	hash.Write(pierTaskEnvironment)
+	hash.Write([]byte{0})
+	hash.Write([]byte(sweRebenchEnvironmentAdapterPolicy))
 	contractHash := hex.EncodeToString(hash.Sum(nil))
 	pinnedImage := image + "@" + digest
 	return loadedTaskReadiness{

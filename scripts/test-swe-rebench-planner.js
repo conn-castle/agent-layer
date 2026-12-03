@@ -204,6 +204,27 @@ test("snapshot builder records provenance, rejects partial population by default
   assert.equal(grokPub.document.selector.model, "grok/grok-4.5");
   assert.equal(grokPub.document.selector.reasoning, "none");
   assert.equal(grokPub.document.selector.costSource, COST_SOURCE_PUBLISHED);
+
+  // Reversing/shuffling input rows produces bit-for-bit identical snapshot and selection bytes.
+  const reversedRows = [...makeFixtureRows({ publishedNonClaude: true })].reverse();
+  const reversedSnapshot = buildSWERebenchSnapshot(reversedRows, pricing, provenance, {
+    validatePinnedPopulation: false,
+  });
+  assert.equal(JSON.stringify(reversedSnapshot), JSON.stringify(pubSnapshot));
+  const reversedCodex = buildSWERebenchSelection(reversedSnapshot, {
+    configId: "codex",
+    budgetUsd: 100,
+    repetitions: 2,
+  });
+  const forwardCodex = buildSWERebenchSelection(pubSnapshot, {
+    configId: "codex",
+    budgetUsd: 100,
+    repetitions: 2,
+  });
+  assert.equal(
+    JSON.stringify(reversedCodex.document),
+    JSON.stringify(forwardCodex.document),
+  );
 });
 
 test("selector validates model coherence, skips partial-cost cells, and rejects unavailable/unpriced configs", () => {
