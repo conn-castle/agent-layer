@@ -583,7 +583,7 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 		}
 	}
 	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
-		cfgArg, err := museSessionSkillsConfigArg(scope)
+		cfgArg, err := museSessionSkillsConfigArg(project.EffectiveWorkspaceRoot(), project.Skills, scope)
 		if err != nil {
 			return providerCommand{}, err
 		}

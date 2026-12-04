@@ -96,39 +96,38 @@ func Start(opts StartOptions) error {
 		opts.Model = model
 		opts.ReasoningEffort = effort
 	}
-	// If launching a start reservation at nonzero depth, enforce any cap stored
-	// on that reservation before reading the prompt or waiting on beforeProvider.
-	// Only real start reservations apply here so non-reservation targets keep
-	// their documented prompt-first / ExitReservationNotFound behavior.
-	if opts.Reservation != nil && depthState.Depth > 0 {
+	// Resolve any start reservation once when needed for early depth-cap or
+	// skill-inventory gating, keeping prompt-first / ExitReservationNotFound
+	// behavior for missing reservations.
+	var resolvedReservation *RunRecord
+	if opts.Reservation != nil && (depthState.Depth > 0 || (allowedSkills != nil && len(*allowedSkills) > 0 && opts.Root != "")) {
 		if record, resolveErr := resolveReservation(opts.Root, *opts.Reservation); resolveErr == nil {
-			if reservedSession, loadErr := loadSession(opts.Root, record.Name); loadErr == nil {
-				if reservedSession.MaxDepth > 0 {
-					if err := checkExplicitDepthCap(depthState.Depth, depthState.MaxDepth, reservedSession.MaxDepth, requestedMaxDepth); err != nil {
-						return err
-					}
-				}
-			} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
-				return loadErr
-			}
-		} else {
+			resolvedReservation = &record
+		} else if depthState.Depth > 0 {
 			var exitErr *ExitError
 			if !errors.As(resolveErr, &exitErr) || exitErr.Code != ExitReservationNotFound {
 				return resolveErr
 			}
 		}
 	}
-	// Validate allowlisted repository skill names before reading prompt input
-	// (which may block on a FIFO) or acquiring the MCP provider slot.
-	// Skip for already-claimed reservations so idempotent retries still reach
-	// reportClaimedReservation (ExitReservationAlreadyStarted), and validate
-	// any linked worktree first so stale worktrees preserve ExitUnavailable.
-	skipEarlySkillInventoryCheck := false
-	if opts.Reservation != nil && opts.Root != "" {
-		if record, resolveErr := resolveReservation(opts.Root, *opts.Reservation); resolveErr == nil && record.State != dispatchStateReserved {
-			skipEarlySkillInventoryCheck = true
+	if resolvedReservation != nil && depthState.Depth > 0 {
+		if reservedSession, loadErr := loadSession(opts.Root, resolvedReservation.Name); loadErr == nil {
+			if reservedSession.MaxDepth > 0 {
+				if err := checkExplicitDepthCap(depthState.Depth, depthState.MaxDepth, reservedSession.MaxDepth, requestedMaxDepth); err != nil {
+					return err
+				}
+			}
+		} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
+			return loadErr
 		}
 	}
+	// Validate allowlisted repository skill names before reading prompt input
+	// (which may block on a FIFO) or acquiring the MCP provider slot.
+	// Skip for already-claimed or expired reservations so startReservation
+	// returns ExitReservationAlreadyStarted / ExitReservationExpired, and
+	// validate any linked worktree first so stale worktrees preserve ExitUnavailable.
+	skipEarlySkillInventoryCheck := resolvedReservation != nil && (resolvedReservation.State != dispatchStateReserved ||
+		(resolvedReservation.ReservationExpiresAt != nil && !time.Now().UTC().Before(*resolvedReservation.ReservationExpiresAt)))
 	if !skipEarlySkillInventoryCheck && allowedSkills != nil && len(*allowedSkills) > 0 && opts.Root != "" {
 		workspaceRoot, _, wsErr := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
 		if wsErr != nil {

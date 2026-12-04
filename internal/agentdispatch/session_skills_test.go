@@ -284,14 +284,20 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 		t.Fatalf("claude skillOverrides = %v", parsedClaude.SkillOverrides)
 	}
 
-	// Muse: -c skills.activation.projects keyed by canonical resolved root + ancestor roots including stale retired.
+	// Muse: -c skills.activation.projects emits only roots with projected skills (excluding empty-mid) and covers stale retired.
 	museCmd := buildSkillCmd(t, AgentMuse, project, leafDir, []string{}, dispatchModeFresh, runtimeSessionID, allowAlpha, newSkillTestRun(t, root, AgentMuse, dispatchModeFresh))
 	var museProjects map[string]map[string]string
 	mustNoErr(t, json.Unmarshal([]byte(argAfterPrefix(museCmd.Args, "skills.activation.projects=")), &museProjects))
-	for _, wantRoot := range []string{clients.ResolvePath(root), clients.ResolvePath(parentDir), clients.ResolvePath(leafDir)} {
-		if museProjects[wantRoot][".agents/skills/alpha/SKILL.md"] != "on" || museProjects[wantRoot][".agents/skills/beta/SKILL.md"] != "off" || museProjects[wantRoot][".agents/skills/retired/SKILL.md"] != "off" {
+	if _, hasMid := museProjects[clients.ResolvePath(midDir)]; hasMid {
+		t.Fatalf("muse emitted empty intermediate ancestor %s: %#v", midDir, museProjects)
+	}
+	for _, wantRoot := range []string{clients.ResolvePath(root), clients.ResolvePath(leafDir)} {
+		if museProjects[wantRoot][".agents/skills/alpha/SKILL.md"] != "on" || museProjects[wantRoot][".agents/skills/beta/SKILL.md"] != "off" {
 			t.Fatalf("muse skills map[%s] = %#v", wantRoot, museProjects[wantRoot])
 		}
+	}
+	if parentMap := museProjects[clients.ResolvePath(parentDir)]; parentMap[".agents/skills/alpha/SKILL.md"] != "on" || parentMap[".agents/skills/retired/SKILL.md"] != "off" {
+		t.Fatalf("muse parentDir skills map = %#v", parentMap)
 	}
 
 	// Antigravity: overlay symlinks canonical stores, excludes stale retired, preserves writes, rejects null/FIFO.

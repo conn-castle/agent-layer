@@ -347,8 +347,9 @@ session-scoped skills and report `"session_skills": {"supported": true}` in
 The resolved skill scope is persisted on the conversation mapping
 (`session_skills`) so every `continue` (including `continue --reservation`)
 enforces it automatically without re-supplying flags; any skills added to the
-repository later—as well as any stale projections left in ancestor directories—
-remain excluded under an existing allowlist or empty scope.
+repository later—as well as any stale projections left in ancestor directories,
+even for a previously allowlisted skill that was later removed from repository
+configuration—remain excluded under an existing allowlist or empty scope.
 Codex receives compact per-invocation inline `-c` overrides for existing
 projections (failing with a configuration error if an oversized catalog exceeds
 the 64 KiB inline argument safety limit), Muse receives native per-invocation
@@ -358,11 +359,12 @@ per-invocation overlays (`--gemini_dir` and `GROK_HOME`) that symlink every
 canonical repo-local state store (`.agy/antigravity-cli/`,
 `.agy/config/projects/`, `.grok-config/sessions/`, `.grok-config/logs/`, etc.),
 register canonical `.grok-config` hook and policy files in the overlay's
-`hooks-paths` so Grok's sandbox keeps them read-only, and keep Grok auth at canonical `.grok-config/auth.json` via `GROK_AUTH_PATH`,
-so canonical symlinked state stores (conversation history, sessions, and
-credentials) persist directly in their repo-local homes across concurrent runs,
-sandboxes, and continuations while overlay `config.toml` and `skills.json` files
-remain temporary per-invocation merged settings recreated on each launch.
+`hooks-paths` so Grok's sandbox keeps them read-only, and keep Grok auth at
+canonical `.grok-config/auth.json` via `GROK_AUTH_PATH`, so canonical symlinked
+state stores (conversation history, sessions, and credentials) persist directly
+in their repo-local homes across concurrent runs, sandboxes, and continuations
+while overlay `config.toml` and `skills.json` files remain temporary
+per-invocation merged settings recreated on each launch.
 
 `continue` uses the conversation's existing agent, model, reasoning effort,
 effective `max_depth` cap, session-scoped MCP servers, session-scoped skills,

@@ -266,15 +266,29 @@ func stageClaudeSessionSkillsSettings(runDir string, allSkills []string, allowed
 	return path, nil
 }
 
-func museSessionSkillsConfigArg(scope resolvedSessionSkillScope) (string, error) {
-	skillStates := make(map[string]string, len(scope.allSkills))
-	for _, name := range scope.allSkills {
-		skillStates[skillDirAgents+"/"+skillDirName+"/"+name+"/"+skillEntryFile] = skillToggleState(scope.allowed[name])
-	}
+func museSessionSkillsConfigArg(workspaceRoot string, configuredSkills []config.Skill, scope resolvedSessionSkillScope) (string, error) {
 	projects := make(map[string]map[string]string, len(scope.roots))
 	for _, dir := range scope.roots {
+		names := scope.projected[skillDirAgents][dir]
+		if len(names) == 0 {
+			continue
+		}
 		if canon := clients.ResolvePath(dir); canon != "" {
-			projects[canon] = skillStates
+			if projects[canon] == nil {
+				projects[canon] = make(map[string]string, len(names))
+			}
+			for _, name := range names {
+				projects[canon][skillDirAgents+"/"+skillDirName+"/"+name+"/"+skillEntryFile] = skillToggleState(scope.allowed[name])
+			}
+		}
+	}
+	if len(configuredSkills) > 0 && strings.TrimSpace(workspaceRoot) != "" {
+		if canon := clients.ResolvePath(workspaceRoot); canon != "" && projects[canon] == nil {
+			states := make(map[string]string, len(configuredSkills))
+			for _, skill := range configuredSkills {
+				states[skillDirAgents+"/"+skillDirName+"/"+skill.Name+"/"+skillEntryFile] = skillToggleState(scope.allowed[skill.Name])
+			}
+			projects[canon] = states
 		}
 	}
 	encoded, err := json.Marshal(projects)
@@ -654,7 +668,7 @@ func copyRegularDirTree(src, dst string) error {
 		// os.Stat follows regular-file symlinks so bwrap sees regular copies,
 		// while WalkDir never descends into symlinked directories.
 		if fileInfo, statErr := os.Stat(path); statErr == nil && fileInfo.Mode().IsRegular() {
-			return copyRegularFile(path, dstPath, (fileInfo.Mode().Perm()&0o700)|0o600)
+			return copyRegularFile(path, dstPath, (fileInfo.Mode().Perm()&0o700)|0o400)
 		}
 		return nil
 	})
