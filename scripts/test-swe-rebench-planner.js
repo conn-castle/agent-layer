@@ -398,10 +398,14 @@ test("switching benchmarks defaults to SWE-rebench V2 and preserves DeepSWE plan
   assert.equal(element("benchmark").value, "swe-rebench");
   assert.equal(element("comparisonControls").hidden, true);
   assert.equal(element("iterations").max, 5);
+  assert.equal(element("iterationsGuideLabel").textContent, "Repetitions");
   assert.equal(element("benchmarkDataset").textContent, DATASET);
   assert.match(element("model").innerHTML, /gpt-5\.6-sol · codex.*gpt-5\.6-sol · swelike/);
   change("model", "claude-code");
   assert.match(element("configurationCost").textContent, /Published cost.*Export unavailable/);
+  assert.equal(element("selectionStatus").innerHTML, "Export unavailable");
+  assert.equal(element("taskCountDetail").textContent, "Export unavailable");
+  assert.match(element("estimateChart").innerHTML, /Export unavailable/);
   assert.equal(element("copySelection").disabled, true);
   assert.match(element("taskRows").innerHTML, /Published cost/);
   change("model", "codex");
@@ -430,6 +434,7 @@ test("switching benchmarks defaults to SWE-rebench V2 and preserves DeepSWE plan
   change("benchmark", "deepswe");
   assert.equal(element("comparisonControls").hidden, false);
   assert.equal(element("iterations").max, 4);
+  assert.equal(element("iterationsGuideLabel").textContent, "Iterations");
   assert.equal(element("configurationCost").hidden, true);
   assert.doesNotMatch(element("taskRows").innerHTML, /task-metadata/);
   change("model", "gpt-5-6-luna");
@@ -445,4 +450,53 @@ test("switching benchmarks defaults to SWE-rebench V2 and preserves DeepSWE plan
   assert.deepEqual(await exportSelection(), planned);
   change("benchmark", "deepswe");
   assert.deepEqual(await exportSelection(), deep);
+});
+
+test("missing planner assets show the snapshot error and clear stale estimates", () => {
+  const missingBundle = loadPlanner({ omitScript: "swe-rebench-data.js" });
+  assert.match(missingBundle.element("messages").textContent, /SWE-rebench V2 snapshot is missing or incompatible/);
+  assert.equal(missingBundle.element("copySelection").disabled, true);
+
+  const { element, change } = loadPlanner({ omitScript: "data.js" });
+  change("model", "codex");
+  assert.equal(element("copySelection").disabled, false);
+  change("benchmark", "deepswe");
+  assert.match(element("messages").textContent, /DeepSWE snapshot is missing or incompatible/);
+  assert.equal(element("copySelection").disabled, true);
+  for (const id of ["taskCountDetail", "scoreRange", "priceRange", "comparisonStatus", "tableEnd"]) {
+    assert.equal(element(id).textContent, "", id);
+  }
+  assert.equal(element("estimateLegend").innerHTML, "");
+  assert.equal(element("comparisonStats").hidden, true);
+  assert.equal(element("comparisonStatus").hidden, true);
+});
+
+test("SWE-rebench resamples only when the baseline inputs change", async () => {
+  const { element, change, core, exportSelection } = loadPlanner();
+  const simulateBaseline = core.simulateBaseline;
+  let resamples = 0;
+  core.simulateBaseline = (...args) => {
+    resamples += 1;
+    return simulateBaseline(...args);
+  };
+  change("budget", 1000, "input");
+  change("model", "codex");
+  assert.equal(resamples, 1);
+  const first = await exportSelection();
+  const estimateChart = element("estimateChart").innerHTML;
+  element("selectedFilter").dispatch("click");
+  element("allFilter").dispatch("click");
+  change("budget", 1000, "input");
+  assert.equal(element("estimateChart").innerHTML, estimateChart);
+  change("budget", 1001, "input");
+  assert.equal(resamples, 1);
+  const updated = await exportSelection();
+  assert.deepEqual(updated.tasks, first.tasks);
+  assert.equal(updated.selector.budgetUsd, 1001);
+
+  change("iterations", 2, "input");
+  assert.equal(resamples, 2);
+  change("budget", 20, "input");
+  assert.equal(resamples, 3);
+  assert.ok((await exportSelection()).tasks.length < first.tasks.length);
 });

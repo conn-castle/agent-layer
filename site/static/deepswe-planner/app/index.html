@@ -865,10 +865,10 @@
           <p class="guide-item" id="primaryGuide"><strong>Primary model and reasoning</strong> — choose the configuration you plan to benchmark. This choice determines which published tasks can be selected.</p>
           <p class="guide-item" id="comparisonGuide"><strong>Comparison model and reasoning</strong> — optionally see how the selected tasks would perform on another configuration. It uses the same tasks, repetitions, and weights and never changes the plan.</p>
           <p class="guide-item" id="sweRebenchGuide" hidden><strong>Configuration</strong> — choose a model and scaffold. Published prices come from the leaderboard. Token-estimated prices use API rates and aggregate token usage.</p>
-          <p class="guide-item"><strong>Budget</strong> — set the expected spend limit for the primary model. The selector adds the strongest-ranked tasks that fit within the budget.</p>
+          <p class="guide-item"><strong>Budget</strong> — set the expected spend limit for your chosen configuration. The selector adds the strongest-ranked tasks that fit within the budget.</p>
         </div>
         <div class="guide-column">
-          <p class="guide-item"><strong>Iterations</strong> — use one while exploring. Increase repetitions when confirming a small or noisy effect: they reduce the chance that your result depends on one run, but fewer tasks fit the same budget.</p>
+          <p class="guide-item"><strong id="iterationsGuideLabel">Repetitions</strong> — use one while exploring. More runs reduce the chance that your result depends on a single run, but fewer tasks fit the same budget.</p>
           <p class="guide-item"><strong>Minimum headroom</strong> — exclude tasks whose published score leaves less than this much room to improve. Leave it at 0% unless baseline saturation is a concern.</p>
         </div>
       </div>
@@ -1100,8 +1100,8 @@ al benchmark run benchmark-study/study.toml</pre>
 <script src="./data.js"></script>
 <script src="./swe-rebench-data.js"></script>
 <script>
-const { core, sweRebench, snapshot: sweRebenchSnapshot } = window.__DELTASELECT_PLANNER__;
-const { selectRowsWithinBudget, PUBLISHED_VARIANCE_ESTIMATOR, PUBLISHED_VARIANCE_DENOMINATOR } = core;
+const { core, sweRebench, snapshot: sweRebenchSnapshot } = window.__DELTASELECT_PLANNER__ ?? {};
+const { selectRowsWithinBudget, PUBLISHED_VARIANCE_ESTIMATOR, PUBLISHED_VARIANCE_DENOMINATOR } = core ?? {};
 const deepSWESnapshot = window.__DEEPSWE_PLANNER_DATA__;
 let snapshot = deepSWESnapshot;
 const COMPLETE_CELL_RUNS = 4;
@@ -1113,6 +1113,7 @@ const DEFAULT_CONTROLS = {
 const benchmarkStates = new Map();
 let benchmark = "";
 let isSWERebench = false;
+let lastSWERebenchBaseline;
 
 const $ = (id) => document.getElementById(id);
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
@@ -1376,6 +1377,17 @@ function simulateBaseline(rows, iterations, seedMaterial) {
   return core.simulateBaseline(rows, iterations, seedMaterial, BASELINE_SAMPLES);
 }
 
+function estimateSWERebenchBaseline(rows, repetitions, seedMaterial) {
+  // The seed identifies the snapshot, configuration, repetitions, and ordered task IDs.
+  if (lastSWERebenchBaseline?.seedMaterial !== seedMaterial) {
+    lastSWERebenchBaseline = {
+      seedMaterial,
+      estimate: core.simulateBaseline(rows, repetitions, seedMaterial),
+    };
+  }
+  return lastSWERebenchBaseline.estimate;
+}
+
 /**
  * Render one model-specific evidence group or an incomplete marker.
  * @param {object|null} cell complete published task/configuration cell
@@ -1407,6 +1419,7 @@ function renderModelEvidence(cell) {
  * @returns {string} SVG range and point elements
  */
 function renderEstimatePoint(estimate, className, x, y) {
+  if (estimate.price == null) return "";
   const pointX = x(estimate.price.mean);
   const boundedScore = (value) => Math.max(0, Math.min(1, value));
   const pointY = y(boundedScore(estimate.score.mean));
@@ -1452,10 +1465,11 @@ function renderEstimateStatistics(prefix, estimate) {
       : `${percent(estimate.score.mean)} <span class="ci-width">(CI width: ${percentagePoints(estimate.score.p95 - estimate.score.p05)})</span>`;
   $(elementId("scoreRange")).textContent =
     `${intervalOutsideBounds ? "5th–95th OLS" : "5th–95th"}: ${percent(estimate.score.p05)} – ${percent(estimate.score.p95)}${intervalOutsideBounds ? " · chart capped at 0–100%" : ""}`;
+  const { price } = estimate;
   $(elementId("priceMean")).innerHTML =
-    `${money(estimate.price.mean)} <span class="ci-width">(CI width: ${moneyDifference(estimate.price.p95 - estimate.price.p05)})</span>`;
+    price == null ? "—" : `${money(price.mean)} <span class="ci-width">(CI width: ${moneyDifference(price.p95 - price.p05)})</span>`;
   $(elementId("priceRange")).textContent =
-    `5th–95th: ${money(estimate.price.p05)} – ${money(estimate.price.p95)}`;
+    price == null ? "—" : `5th–95th: ${money(price.p05)} – ${money(price.p95)}`;
 }
 
 /**
@@ -1472,10 +1486,11 @@ function renderEstimate({
   selectedCount,
   primaryLabel,
   comparisonLabel,
+  exportUnavailable,
 }) {
-  const configurationPrompt = isSWERebench
-    ? (primaryLabel ? "No tasks selected" : "Choose a configuration")
-    : ($("model").value ? "Choose a reasoning level" : "Choose a model");
+  const configurationPrompt = exportUnavailable ? "Export unavailable"
+    : isSWERebench ? (primaryLabel ? "No tasks selected" : "Choose a configuration")
+      : ($("model").value ? "Choose a reasoning level" : "Choose a model");
   $("taskCount").textContent =
     Number.isInteger(selectedCount)
       ? `${selectedCount} of ${snapshot.tasks.length}`
@@ -1511,8 +1526,8 @@ function renderEstimate({
   const maximumPrice =
     Math.max(
       Number.isFinite(budget) ? budget : 0,
-      primaryEstimate.price.p95,
-      comparisonEstimate?.price.p95 ?? 0,
+      primaryEstimate.price?.p95 ?? 0,
+      comparisonEstimate?.price?.p95 ?? 0,
       0.01,
     ) * 1.08;
   const x = (value) =>
@@ -1551,7 +1566,8 @@ function renderEstimate({
     renderEstimateStatistics("comparison", comparisonEstimate);
     const extrapolationWarning =
       comparisonEstimate.score.mean < 0 || comparisonEstimate.score.mean > 1
-        ? "The calibrated comparison estimate falls outside the benchmark’s 0–100% score range. The chart pins it to the physical boundary; the OLS estimate and p-value remain visible for transparency."
+        ? "The calibrated comparison estimate falls outside the benchmark’s 0–100% score range." +
+          (comparisonEstimate.price == null ? "" : " The chart pins it to the physical boundary.")
         : "";
     const statusText = comparisonStatusText(comparisonError, extrapolationWarning);
     $("comparisonStatus").hidden = statusText === "";
@@ -1827,8 +1843,7 @@ function formatSWERebenchInputError(message) {
   return message;
 }
 
-function currentSWERebenchPlan(configurationId, budgetUsd, repetitions, minHeadroom) {
-  const config = snapshot.configurations.find((candidate) => candidate.id === configurationId);
+function currentSWERebenchPlan(config, budgetUsd, repetitions, minHeadroom) {
   $("configurationCost").hidden = !config;
   $("configurationCost").textContent = config
     ? costSourceLabel(config.costSource) + (config.runnable ? "" : ` · Export unavailable: ${config.unavailableReason}`)
@@ -1837,12 +1852,13 @@ function currentSWERebenchPlan(configurationId, budgetUsd, repetitions, minHeadr
     try {
       return sweRebench.buildSWERebenchPlan(snapshot, {
         configId: config.id, budgetUsd, repetitions, minHeadroom, manualExclusions,
+        estimateBaseline: estimateSWERebenchBaseline,
       });
     } catch (error) {
       setMessage(formatSWERebenchInputError(error.message));
     }
   }
-  return selectRowsWithinBudget(buildRows(configurationId), 0, NaN);
+  return selectRowsWithinBudget(buildRows(config?.id), 0, NaN);
 }
 
 /**
@@ -1856,10 +1872,14 @@ function renderTable() {
   const minimumHeadroom = (isSWERebench ? $("minimumHeadroom").valueAsNumber : Number($("minimumHeadroom").value)) / 100;
   const primaryId = selectedConfigurationId();
   const comparisonId = comparisonConfigurationId();
+  const sweRebenchConfig = isSWERebench
+    ? snapshot.configurations.find((config) => config.id === primaryId)
+    : null;
+  const exportUnavailable = sweRebenchConfig && !sweRebenchConfig.runnable;
   setMessage("");
   const selection = isSWERebench
-    ? currentSWERebenchPlan(primaryId, budget, iterations, minimumHeadroom)
-    : selectRowsWithinBudget(buildRows(primaryId), budget, iterations, minimumHeadroom, manualExclusions);
+    ? currentSWERebenchPlan(sweRebenchConfig, budget, iterations, minimumHeadroom)
+    : selectRowsWithinBudget(buildRows(primaryId), budget, iterations, minimumHeadroom, manualExclusions, { allowZeroCost: true });
   const selectedIds = selection.rows
     .filter((row) => row.selected)
     .map((row) => row.id)
@@ -1944,12 +1964,11 @@ function renderTable() {
     `;
     })
     .join("");
-  const eligibleCount = isSWERebench ? selection.eligibleCount : selection.rows.length - manualExclusions.size;
-  $("selectionStatus").innerHTML = primaryId
-    ? `<strong>${selection.selectedCount}</strong> selected of <strong>${eligibleCount}</strong> eligible · <strong>${money(selection.estimatedSpend)}</strong> estimated`
-    : isSWERebench
-      ? "Choose a configuration to plan a run"
-      : `<strong>${eligibleCount}</strong> eligible · Choose a model and reasoning level`;
+  const { eligibleCount } = selection;
+  $("selectionStatus").innerHTML = exportUnavailable ? "Export unavailable"
+    : primaryId ? `<strong>${selection.selectedCount}</strong> selected of <strong>${eligibleCount}</strong> eligible · <strong>${money(selection.estimatedSpend)}</strong> estimated`
+      : isSWERebench ? "Choose a configuration to plan a run"
+        : `<strong>${eligibleCount}</strong> eligible · Choose a model and reasoning level`;
   $("selectedFilter").disabled = !primaryId || selection.selectedCount === 0;
   $("allFilter").setAttribute("aria-pressed", String(!showSelectedOnly));
   $("selectedFilter").setAttribute("aria-pressed", String(showSelectedOnly));
@@ -1975,9 +1994,10 @@ function renderTable() {
     comparisonTest,
     comparisonError,
     budget,
-    selectedCount: primaryId ? selection.selectedCount : null,
+    selectedCount: primaryId && !exportUnavailable ? selection.selectedCount : null,
     primaryLabel: configurationLabel(primaryId),
     comparisonLabel: configurationLabel(comparisonId),
+    exportUnavailable,
   });
 }
 
@@ -2026,27 +2046,27 @@ function activateBenchmark() {
     $(id).hidden = isSWERebench;
   }
   $("sweRebenchGuide").hidden = !isSWERebench;
-  $("benchmarkDataset").hidden = !isSWERebench;
-  $("benchmarkDataset").textContent = isSWERebench ? sweRebench.DATASET : "";
+  $("benchmarkDataset").hidden = !isSWERebench || !sweRebench;
+  $("benchmarkDataset").textContent = isSWERebench ? sweRebench?.DATASET ?? "" : "";
   $("primaryControls").classList.toggle("swe-rebench-controls", isSWERebench);
   $("modelLabel").textContent = isSWERebench ? "Configuration" : "Primary model";
-  $("iterationsLabel").textContent = isSWERebench ? "Repetitions" : "Iterations";
-  $("iterations").max = isSWERebench ? sweRebench.COMPLETE_CELL_RUNS : COMPLETE_CELL_RUNS;
+  const iterationsLabel = isSWERebench ? "Repetitions" : "Iterations";
+  $("iterationsLabel").textContent = iterationsLabel;
+  $("iterationsGuideLabel").textContent = iterationsLabel;
+  $("iterations").max = isSWERebench ? sweRebench?.COMPLETE_CELL_RUNS ?? "" : COMPLETE_CELL_RUNS;
   $("headroomLabel").title = isSWERebench ? "--min-headroom" : "";
   $("minimumHeadroom").step = isSWERebench ? "any" : "1";
   $("scoreHeading").textContent = isSWERebench ? "Resolved / run" : "First-to-pass";
-  const samples = isSWERebench ? core.BASELINE_SAMPLES : BASELINE_SAMPLES;
-  $("resampleDescription").textContent = `Estimated from ${samples.toLocaleString("en-US")} resamples of published runs`;
   $("configurationCost").hidden = true;
   $("configurationCost").textContent = "";
 
-  const valid = isSWERebench
-    ? sweRebench.isSWERebenchSnapshot(snapshot)
+  const valid = core && (isSWERebench
+    ? sweRebench?.isSWERebenchSnapshot(snapshot)
     : snapshot?.schemaVersion === 3 &&
       Array.isArray(snapshot.configurations) &&
       Array.isArray(snapshot.tasks) &&
       snapshot.correlationMethod?.samples === core.CORRELATION_SAMPLES &&
-      snapshot.calibrationMethod?.id === "task-ols-inverse-residual-variance-v1";
+      snapshot.calibrationMethod?.id === "task-ols-inverse-residual-variance-v1");
   $("model").disabled = !valid;
   $("comparisonModel").disabled = !valid;
   if (!valid) {
@@ -2055,15 +2075,28 @@ function activateBenchmark() {
     $("taskRows").innerHTML = "";
     $("sourceDetail").innerHTML = "";
     $("taskCount").textContent = "—";
+    $("taskCountDetail").textContent = "";
     $("scoreMean").textContent = "—";
+    $("scoreRange").textContent = "";
     $("priceMean").textContent = "—";
+    $("priceRange").textContent = "";
     $("selectionStatus").textContent = "";
+    $("resampleDescription").textContent = "";
+    $("estimateLegend").innerHTML = "";
     $("estimateChart").innerHTML = "";
+    $("comparisonStats").hidden = true;
+    $("comparisonStatus").hidden = true;
+    $("comparisonStatus").textContent = "";
+    $("selectedFilter").disabled = true;
+    $("resetExclusions").disabled = true;
+    $("tableEnd").textContent = "";
     snapshot = null;
     exportDocument = null;
     return;
   }
 
+  const samples = isSWERebench ? core.BASELINE_SAMPLES : BASELINE_SAMPLES;
+  $("resampleDescription").textContent = `Estimated from ${samples.toLocaleString("en-US")} resamples of published runs`;
   const choices = isSWERebench
     ? snapshot.configurations.map((config) => [config.id, sweRebenchConfigurationLabel(config)])
     : [...new Set(snapshot.configurations.map((config) => config.model))].map((model) => [model, model]);

@@ -253,7 +253,9 @@ function buildRows(
  * @param {number} iterations uniform number of runs per selected task
  * @param {number} [minimumHeadroom=0] minimum required score headroom from zero through one
  * @param {Set<string>} [manualExclusions] task IDs excluded before budget walking
- * @returns {{rows:object[],selectedCount:number,estimatedSpend:number}} selection
+ * @param {object} [options] benchmark-specific selection options
+ * @param {boolean} [options.allowZeroCost=false] allow cells with zero mean cost
+ * @returns {{rows:object[],eligibleCount:number,selectedCount:number,estimatedSpend:number}} selection
  */
 function selectRowsWithinBudget(
   rows,
@@ -261,6 +263,7 @@ function selectRowsWithinBudget(
   iterations,
   minimumHeadroom = 0,
   manualExclusions = new Set(),
+  { allowZeroCost = false } = {},
 ) {
   let remaining = Number.isFinite(budget) && budget >= 0 ? budget : 0;
   const repetitions =
@@ -281,7 +284,7 @@ function selectRowsWithinBudget(
       row.cell &&
       row.calibration &&
       Number.isFinite(meanCost) &&
-      meanCost > 0
+      (meanCost > 0 || (allowZeroCost && meanCost === 0))
         ? meanCost * repetitions
         : Infinity;
     const headroom = row.cell ? 1 - row.cell.mean : -Infinity;

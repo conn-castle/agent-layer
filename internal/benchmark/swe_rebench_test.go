@@ -3,6 +3,7 @@ package benchmark
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -263,9 +264,13 @@ process.stdout.write(JSON.stringify([
 ]));`
 	cmd := exec.CommandContext(context.Background(), "node", "-e", script) // #nosec G204 -- invokes checked-in repo selector script.
 	cmd.Dir = filepath.Join("..", "..")
-	output, err := cmd.CombinedOutput()
+	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("JS selector execution failed: %v\n%s", err, output)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			t.Fatalf("JS selector execution failed: %v\n%s", err, exitErr.Stderr)
+		}
+		t.Fatalf("JS selector execution failed: %v", err)
 	}
 	var selections []json.RawMessage
 	if err := json.Unmarshal(output, &selections); err != nil || len(selections) != 4 {
@@ -301,9 +306,13 @@ change("minimumHeadroom", 20, "input");
 })().catch((error) => { console.error(error); process.exitCode = 1; });`
 	cmd := exec.CommandContext(context.Background(), "node", "-e", script) // #nosec G204 -- invokes the checked-in planner test harness.
 	cmd.Dir = filepath.Join("..", "..")
-	output, err := cmd.CombinedOutput()
+	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("web export failed: %v\n%s", err, output)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			t.Fatalf("web export failed: %v\n%s", err, exitErr.Stderr)
+		}
+		t.Fatalf("web export failed: %v", err)
 	}
 	var selections []json.RawMessage
 	if err := json.Unmarshal(output, &selections); err != nil || len(selections) == 0 {

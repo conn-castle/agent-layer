@@ -118,7 +118,8 @@ function buildSWERebenchPlan(snapshot, options) {
     manualExclusions: [...manualExclusions].sort(),
     tasks,
   };
-  const baselineEstimate = simulateBaseline(
+  const estimateBaseline = options.estimateBaseline ?? simulateBaseline;
+  const baselineEstimate = estimateBaseline(
     selected.rows,
     repetitions,
     [snapshot.source.sha256, config.id, repetitions, selectedRows.map((r) => r.id).join("\0")].join("\0"),
