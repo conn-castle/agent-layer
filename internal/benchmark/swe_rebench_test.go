@@ -427,7 +427,51 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	res := makeSWERebenchAttemptResult(strings.Repeat("a", 32), "Org__Repo-10", strings.Repeat("4", 64), "", 1, model, effort, 0, 1.25)
 	res.Resolved, res.F2PPassed, res.F2PTotal, res.F2PScore, res.PartialScore = nil, 0, 0, 0, 0
 	if err := populateSWERebenchVerifierScores(stage, raw, &res); err != nil || res.Validate() != nil || res.PrimaryScore() != 1.0 || res.F2PPassed != 2 || res.F2PTotal != 2 || res.P2PPassed != 2 || res.P2PTotal != 3 {
-		t.Fatalf("unexpected normalized scores: %+v err=%v", res, err)
+		t.Fatalf("unexpected normalized scores (bool report): %+v err=%v", res, err)
+	}
+	// Pinned 2026-07-r4 Harbor exports emit status strings ("PASSED", "NOT_FOUND", etc.).
+	stringStage := t.TempDir()
+	mustWriteFile(t, filepath.Join(stringStage, "jobs", "run-1", "task-1", "verifier", "report.json"),
+		[]byte(`{"log_parser":"parse_java_mvn_v2","resolved":true,"fail_to_pass":{"t1":"PASSED","t2":"PASSED"},"pass_to_pass":{"p1":"PASSED","p2":"NOT_FOUND","p3":"PASSED"}}`), 0o600)
+	resStr := makeSWERebenchAttemptResult(strings.Repeat("a", 32), "Org__Repo-10", strings.Repeat("4", 64), "", 1, model, effort, 0, 1.25)
+	resStr.Resolved, resStr.F2PPassed, resStr.F2PTotal, resStr.F2PScore, resStr.PartialScore = nil, 0, 0, 0, 0
+	if err := populateSWERebenchVerifierScores(stringStage, raw, &resStr); err != nil || resStr.Validate() != nil || resStr.PrimaryScore() != 1.0 || resStr.F2PPassed != 2 || resStr.F2PTotal != 2 || resStr.P2PPassed != 2 || resStr.P2PTotal != 3 {
+		t.Fatalf("unexpected normalized scores (string report): %+v err=%v", resStr, err)
+	}
+	badVerdictStage := t.TempDir()
+	mustWriteFile(t, filepath.Join(badVerdictStage, "jobs", "run-1", "task-1", "verifier", "report.json"),
+		[]byte(`{"resolved":true,"fail_to_pass":{"t1":"UNKNOWN_STATUS"},"pass_to_pass":{}}`), 0o600)
+	resBad := makeSWERebenchAttemptResult(strings.Repeat("a", 32), "Org__Repo-10", strings.Repeat("4", 64), "", 1, model, effort, 0, 1.25)
+	if err := populateSWERebenchVerifierScores(badVerdictStage, raw, &resBad); err == nil || !strings.Contains(err.Error(), "unrecognized SWE-rebench test verdict") {
+		t.Fatalf("expected unrecognized SWE-rebench test verdict error, got %v", err)
+	}
+	for _, tc := range []struct {
+		raw     string
+		want    bool
+		wantErr string
+	}{
+		{raw: `true`, want: true},
+		{raw: `false`, want: false},
+		{raw: `"PASSED"`, want: true},
+		{raw: `" passed "`, want: true},
+		{raw: `"FAILED"`, want: false},
+		{raw: `"NOT_FOUND"`, want: false},
+		{raw: `"SKIPPED"`, want: false},
+		{raw: `"ERROR"`, want: false},
+		{raw: `null`, wantErr: "must be boolean or status string"},
+		{raw: `1`, wantErr: "must be boolean or status string"},
+		{raw: `{}`, wantErr: "must be boolean or status string"},
+		{raw: `"UNKNOWN_STATUS"`, wantErr: "unrecognized SWE-rebench test verdict"},
+	} {
+		var verdict sweRebenchTestVerdict
+		err := json.Unmarshal([]byte(tc.raw), &verdict)
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Unmarshal(%s) err=%v, want substring %q", tc.raw, err, tc.wantErr)
+			}
+		} else if err != nil || bool(verdict) != tc.want {
+			t.Fatalf("Unmarshal(%s) = (%t, %v), want (%t, nil)", tc.raw, verdict, err, tc.want)
+		}
 	}
 	for _, badReward := range []float64{0, 0.5} {
 		raw.VerifierResult.Rewards.Reward = float64Pointer(badReward)
