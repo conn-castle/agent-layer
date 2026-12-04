@@ -441,8 +441,37 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	badVerdictStage := t.TempDir()
 	mustWriteFile(t, filepath.Join(badVerdictStage, "jobs", "run-1", "task-1", "verifier", "report.json"),
 		[]byte(`{"resolved":true,"fail_to_pass":{"t1":"UNKNOWN_STATUS"},"pass_to_pass":{}}`), 0o600)
-	if err := populateSWERebenchVerifierScores(badVerdictStage, raw, &resStr); err == nil {
-		t.Fatal("expected unrecognized SWE-rebench test verdict string to be rejected")
+	resBad := makeSWERebenchAttemptResult(strings.Repeat("a", 32), "Org__Repo-10", strings.Repeat("4", 64), "", 1, model, effort, 0, 1.25)
+	if err := populateSWERebenchVerifierScores(badVerdictStage, raw, &resBad); err == nil || !strings.Contains(err.Error(), "unrecognized SWE-rebench test verdict") {
+		t.Fatalf("expected unrecognized SWE-rebench test verdict error, got %v", err)
+	}
+	for _, tc := range []struct {
+		raw     string
+		want    bool
+		wantErr string
+	}{
+		{raw: `true`, want: true},
+		{raw: `false`, want: false},
+		{raw: `"PASSED"`, want: true},
+		{raw: `" passed "`, want: true},
+		{raw: `"FAILED"`, want: false},
+		{raw: `"NOT_FOUND"`, want: false},
+		{raw: `"SKIPPED"`, want: false},
+		{raw: `"ERROR"`, want: false},
+		{raw: `null`, wantErr: "must be boolean or status string"},
+		{raw: `1`, wantErr: "must be boolean or status string"},
+		{raw: `{}`, wantErr: "must be boolean or status string"},
+		{raw: `"UNKNOWN_STATUS"`, wantErr: "unrecognized SWE-rebench test verdict"},
+	} {
+		var verdict sweRebenchTestVerdict
+		err := json.Unmarshal([]byte(tc.raw), &verdict)
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Unmarshal(%s) err=%v, want substring %q", tc.raw, err, tc.wantErr)
+			}
+		} else if err != nil || bool(verdict) != tc.want {
+			t.Fatalf("Unmarshal(%s) = (%t, %v), want (%t, nil)", tc.raw, verdict, err, tc.want)
+		}
 	}
 	for _, badReward := range []float64{0, 0.5} {
 		raw.VerifierResult.Rewards.Reward = float64Pointer(badReward)
