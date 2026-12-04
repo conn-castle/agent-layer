@@ -222,7 +222,7 @@
     .benchmark-control { max-width: 240px; margin-bottom: 16px; }
     .configuration-panel [hidden] { display: none; }
     #configurationCost { margin: 10px 0 0; }
-    .task-metadata { display: block; margin-top: 3px; }
+    .task-metadata { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; }
 
     .controls {
       display: grid;
@@ -1820,6 +1820,13 @@ function setMessage(message) {
   $("messages").hidden = !message;
 }
 
+function formatSWERebenchInputError(message) {
+  if (message.includes("--budget")) return "Budget must be a positive number.";
+  if (message.includes("--repetitions")) return "Repetitions must be an integer between 1 and 5.";
+  if (message.includes("--min-headroom")) return "Minimum headroom must be between 0% and 100%.";
+  return message;
+}
+
 function currentSWERebenchPlan(configurationId, budgetUsd, repetitions, minHeadroom) {
   const config = snapshot.configurations.find((candidate) => candidate.id === configurationId);
   $("configurationCost").hidden = !config;
@@ -1832,7 +1839,7 @@ function currentSWERebenchPlan(configurationId, budgetUsd, repetitions, minHeadr
         configId: config.id, budgetUsd, repetitions, minHeadroom, manualExclusions,
       });
     } catch (error) {
-      setMessage(error.message);
+      setMessage(formatSWERebenchInputError(error.message));
     }
   }
   return selectRowsWithinBudget(buildRows(configurationId), 0, NaN);
@@ -1912,8 +1919,11 @@ function renderTable() {
     .map((row) => {
       const task = metadata.get(row.id);
       const offlineUngradable = isSWERebench && sweRebench.OFFLINE_UNGRADABLE_TASKS.includes(row.id);
-      const taskMetadata = task
-        ? `<small class="range task-metadata">${escapeHtml(task.language)} · ${escapeHtml(task.repository)}${offlineUngradable ? " · Offline grading unavailable" : ""}</small>`
+      const metadataText = task
+        ? `${task.language} · ${task.repository}${offlineUngradable ? " · Offline grading unavailable" : ""}`
+        : "";
+      const taskMetadata = metadataText
+        ? `<small class="range task-metadata" title="${escapeHtml(metadataText)}">${escapeHtml(metadataText)}</small>`
         : "";
       const classes = [
         row.selected ? "in-budget" : "",
@@ -2044,6 +2054,11 @@ function activateBenchmark() {
     $("copySelection").disabled = true;
     $("taskRows").innerHTML = "";
     $("sourceDetail").innerHTML = "";
+    $("taskCount").textContent = "—";
+    $("scoreMean").textContent = "—";
+    $("priceMean").textContent = "—";
+    $("selectionStatus").textContent = "";
+    $("estimateChart").innerHTML = "";
     snapshot = null;
     exportDocument = null;
     return;

@@ -385,6 +385,10 @@ test("bundled planner uses the pinned SWE-rebench evidence and current selector 
   assert.equal(snapshot.source.provenance, "verified-parquet-shards");
   assert.equal(snapshot.source.revision, HF_DATASET_REVISION);
   assert.equal(snapshot.source.sha256, sha256(PINNED_PARQUET_SHARDS.map(({ filename, sha256 }) => `${filename}\0${sha256}\n`).join("")));
+  assert.equal(
+    snapshot.source.pricingSha256,
+    sha256(fs.readFileSync(path.resolve(__dirname, "../internal/benchmark/assets/pricing.yaml"))),
+  );
   assert.equal(sha256(`${snapshot.tasks.map((task) => task.id).join("\n")}\n`), EXPECTED_TASK_SET_SHA256);
   assert.deepEqual(Array.from(snapshot.configurations, (config) => config.id), EXPECTED_CONFIG_IDS);
 });
