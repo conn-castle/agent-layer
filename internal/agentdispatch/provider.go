@@ -583,7 +583,7 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 		}
 	}
 	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
-		cfgArg, err := museSessionSkillsConfigArg(project.EffectiveWorkspaceRoot(), workDir, scope.allSkills, scope.allowed)
+		cfgArg, err := museSessionSkillsConfigArg(scope)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -1153,7 +1153,7 @@ func dispatchEnvironment(base []string, project *config.ProjectConfig, dispatchR
 	// before the native child and its hooks can inherit them.
 	env = withoutHerdREnvironment(env)
 	env = withoutSessionMCPEnvironment(env)
-	env = withoutInjectedGrokAuthPath(env)
+	env = withoutInjectedGrokSessionEnv(env)
 	env = clients.SetEnv(env, clients.EnvDispatchActive, fmt.Sprintf("%d", depth))
 	if maxDepth > 0 {
 		env = clients.SetEnv(env, clients.EnvDispatchMaxDepth, fmt.Sprintf("%d", maxDepth))

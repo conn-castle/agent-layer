@@ -24,6 +24,7 @@ const (
 	sessionSkillsClaudeFile = "claude-settings.json"
 	sessionSkillsAgyDir     = "agy-gemini-dir"
 	sessionSkillsGrokDir    = "grok-home"
+	injectedGrokHomeEnv     = "AL_DISPATCH_INJECTED_GROK_HOME"
 	injectedGrokAuthPathEnv = "AL_DISPATCH_INJECTED_GROK_AUTH_PATH" // #nosec G101 -- internal env marker, not a credential.
 
 	skillDirAgents     = ".agents"
@@ -121,8 +122,10 @@ func resolveSessionSkillScope(project *config.ProjectConfig, workDir string, ses
 		return resolvedSessionSkillScope{}, false
 	}
 	roots := uniqueSkillRoots(project.EffectiveWorkspaceRoot(), workDir)
+	configured := make(map[string]bool, len(project.Skills))
 	nameSet := make(map[string]bool, len(project.Skills))
 	for _, skill := range project.Skills {
+		configured[skill.Name] = true
 		nameSet[skill.Name] = true
 	}
 	projected := map[string]map[string][]string{skillDirAgents: {}, skillDirClaude: {}}
@@ -151,7 +154,9 @@ func resolveSessionSkillScope(project *config.ProjectConfig, workDir string, ses
 	}
 	allowed := make(map[string]bool, len(*sessionSkills))
 	for _, name := range *sessionSkills {
-		allowed[name] = true
+		if configured[name] {
+			allowed[name] = true
+		}
 	}
 	return resolvedSessionSkillScope{allSkills: slices.Sorted(maps.Keys(nameSet)), allowed: allowed, roots: roots, projected: projected}, true
 }
@@ -192,7 +197,14 @@ func uniqueSkillRoots(workspaceRoot, workDir string) []string {
 }
 
 func codexSessionSkillsConfigArg(workDir string, scope resolvedSessionSkillScope) (string, error) {
-	seenReal := make(map[string]bool)
+	allowedByReal := make(map[string]bool)
+	for _, root := range scope.roots {
+		for _, name := range scope.projected[skillDirAgents][root] {
+			key := clients.ResolvePath(filepath.Join(root, skillDirAgents, skillDirName, name, skillEntryFile))
+			allowedByReal[key] = allowedByReal[key] || scope.allowed[name]
+		}
+	}
+	seenReal := make(map[string]bool, len(allowedByReal))
 	cleanWD, resolvedWD := "", ""
 	if strings.TrimSpace(workDir) != "" {
 		cleanWD, resolvedWD = filepath.Clean(workDir), clients.ResolvePath(workDir)
@@ -214,7 +226,7 @@ func codexSessionSkillsConfigArg(workDir string, scope resolvedSessionSkillScope
 					}
 				}
 			}
-			entries = append(entries, fmt.Sprintf("{path=%s,enabled=%t}", encodeTOMLBasicString(best), scope.allowed[name]))
+			entries = append(entries, fmt.Sprintf("{path=%s,enabled=%t}", encodeTOMLBasicString(best), allowedByReal[key]))
 		}
 	}
 	if len(entries) == 0 {
@@ -254,24 +266,26 @@ func stageClaudeSessionSkillsSettings(runDir string, allSkills []string, allowed
 	return path, nil
 }
 
-func museSessionSkillsConfigArg(workspaceRoot, workDir string, allSkills []string, allowed map[string]bool) (string, error) {
-	skillStates := make(map[string]string, len(allSkills))
-	for _, name := range allSkills {
-		skillStates[skillDirAgents+"/"+skillDirName+"/"+name+"/"+skillEntryFile] = skillToggleState(allowed[name])
+func museSessionSkillsConfigArg(scope resolvedSessionSkillScope) (string, error) {
+	skillStates := make(map[string]string, len(scope.allSkills))
+	for _, name := range scope.allSkills {
+		skillStates[skillDirAgents+"/"+skillDirName+"/"+name+"/"+skillEntryFile] = skillToggleState(scope.allowed[name])
 	}
-	projects := make(map[string]map[string]string, 2)
-	for _, dir := range []string{workspaceRoot, workDir} {
-		if strings.TrimSpace(dir) != "" {
-			if canon := clients.ResolvePath(dir); canon != "" {
-				projects[canon] = skillStates
-			}
+	projects := make(map[string]map[string]string, len(scope.roots))
+	for _, dir := range scope.roots {
+		if canon := clients.ResolvePath(dir); canon != "" {
+			projects[canon] = skillStates
 		}
 	}
 	encoded, err := json.Marshal(projects)
 	if err != nil {
 		return "", wrapExitError(ExitConfig, "encode Muse session skills config", err)
 	}
-	return "skills.activation.projects=" + string(encoded), nil
+	arg := "skills.activation.projects=" + string(encoded)
+	if len(arg) > codexMaxInlineSkillsConfigBytes {
+		return "", exitError(ExitConfig, fmt.Sprintf("Muse session skill override is %d bytes across %d skills, exceeding the %d-byte inline argument safety limit; reduce projected skill copies or omit session skill scoping", len(arg), len(scope.allSkills), codexMaxInlineSkillsConfigBytes))
+	}
+	return arg, nil
 }
 
 // stageAntigravitySessionSkillsGeminiDir creates a per-run --gemini_dir overlay
@@ -419,6 +433,7 @@ func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, scope r
 		return nil, wrapExitError(ExitConfig, "write Grok session skills config.toml", err)
 	}
 	updatedEnv := clients.SetUniqueEnv(env, grok.EnvHome, overlayHome)
+	updatedEnv = clients.SetUniqueEnv(updatedEnv, injectedGrokHomeEnv, "1")
 	if authInline, _ := clients.GetEnv(updatedEnv, grok.EnvAuth); strings.TrimSpace(authInline) == "" {
 		if authPath, _ := clients.GetEnv(updatedEnv, grok.EnvAuthPath); strings.TrimSpace(authPath) == "" {
 			updatedEnv = clients.SetUniqueEnv(updatedEnv, grok.EnvAuthPath, filepath.Join(canonicalHome, "auth.json"))
@@ -468,7 +483,15 @@ func writeGrokOverlayHooksPaths(canonicalHome, overlayHome string) error {
 		}
 	}
 	resolvedHome := clients.ResolvePath(canonicalHome)
-	for _, name := range append([]string{grokHooksDirName}, grokCanonicalProtectedFiles...) {
+	for _, p := range []string{
+		filepath.Join(resolvedHome, grokHooksDirName),
+		clients.ResolvePath(filepath.Join(canonicalHome, grokHooksDirName)),
+	} {
+		if p != "" && !slices.Contains(lines, p) {
+			lines = append(lines, p)
+		}
+	}
+	for _, name := range grokCanonicalProtectedFiles {
 		if p := filepath.Join(resolvedHome, name); !slices.Contains(lines, p) {
 			lines = append(lines, p)
 		}
@@ -631,11 +654,7 @@ func copyRegularDirTree(src, dst string) error {
 		// os.Stat follows regular-file symlinks so bwrap sees regular copies,
 		// while WalkDir never descends into symlinked directories.
 		if fileInfo, statErr := os.Stat(path); statErr == nil && fileInfo.Mode().IsRegular() {
-			perm := fileInfo.Mode().Perm() & 0o700
-			if perm&0o600 == 0 {
-				perm |= 0o600
-			}
-			return copyRegularFile(path, dstPath, perm)
+			return copyRegularFile(path, dstPath, (fileInfo.Mode().Perm()&0o700)|0o600)
 		}
 		return nil
 	})
@@ -670,13 +689,16 @@ func removeOverlayDir(dir string) error {
 	return nil
 }
 
-func withoutInjectedGrokAuthPath(env []string) []string {
-	val, ok := clients.GetEnv(env, injectedGrokAuthPathEnv)
-	if !ok {
-		return env
-	}
-	if env = clients.UnsetEnv(env, injectedGrokAuthPathEnv); val == "1" {
-		env = clients.UnsetEnv(env, grok.EnvAuthPath)
+func withoutInjectedGrokSessionEnv(env []string) []string {
+	for _, pair := range [][2]string{
+		{injectedGrokHomeEnv, grok.EnvHome},
+		{injectedGrokAuthPathEnv, grok.EnvAuthPath},
+	} {
+		if val, ok := clients.GetEnv(env, pair[0]); ok {
+			if env = clients.UnsetEnv(env, pair[0]); val == "1" {
+				env = clients.UnsetEnv(env, pair[1])
+			}
+		}
 	}
 	return env
 }

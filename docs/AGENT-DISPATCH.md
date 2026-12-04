@@ -358,10 +358,11 @@ per-invocation overlays (`--gemini_dir` and `GROK_HOME`) that symlink every
 canonical repo-local state store (`.agy/antigravity-cli/`,
 `.agy/config/projects/`, `.grok-config/sessions/`, `.grok-config/logs/`, etc.),
 register canonical `.grok-config` hook and policy files in the overlay's
-`hooks-paths` so Grok's sandbox keeps them read-only, and keep Grok auth at
-canonical `.grok-config/auth.json` via `GROK_AUTH_PATH`, so conversation
-history, sessions, credentials, and settings always persist directly in their
-canonical repo-local homes across concurrent runs, sandboxes, and continuations.
+`hooks-paths` so Grok's sandbox keeps them read-only, and keep Grok auth at canonical `.grok-config/auth.json` via `GROK_AUTH_PATH`,
+so canonical symlinked state stores (conversation history, sessions, and
+credentials) persist directly in their repo-local homes across concurrent runs,
+sandboxes, and continuations while overlay `config.toml` and `skills.json` files
+remain temporary per-invocation merged settings recreated on each launch.
 
 `continue` uses the conversation's existing agent, model, reasoning effort,
 effective `max_depth` cap, session-scoped MCP servers, session-scoped skills,

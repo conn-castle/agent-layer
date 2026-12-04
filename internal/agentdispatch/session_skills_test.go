@@ -253,6 +253,17 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	_, err = os.Stat(filepath.Join(parentDir, ".agents", "skills", "retired", "SKILL.md"))
 	mustNoErr(t, err)
 
+	// Removed skill in persisted allowlist must NOT be re-enabled via stale projection,
+	// and a non-allowed symlink alias sorting before an allowed skill must not disable it.
+	aliasLink := filepath.Join(leafDir, ".agents", "skills", "aaa-alias")
+	mustNoErr(t, os.Symlink(filepath.Join(leafDir, ".agents", "skills", "alpha"), aliasLink))
+	codexEdge := strings.Join(buildSkillCmd(t, AgentCodex, project, leafDir, []string{}, dispatchModeResume, runtimeSessionID, sessionOverrides{Skills: skillListPtr("alpha", "retired")}, newSkillTestRun(t, root, AgentCodex, dispatchModeResume)).Args, "\n")
+	requireAll(t, "codex removed+alias", func(w string) bool { return strings.Contains(codexEdge, w) }, codexEdge,
+		`{path="../../.agents/skills/retired/SKILL.md",enabled=false}`,
+		`{path=".agents/skills/alpha/SKILL.md",enabled=true}`,
+	)
+	mustNoErr(t, os.Remove(aliasLink))
+
 	// Empty project.Skills with a stale ancestor projection still activates --no-skills.
 	emptyProject := *project
 	emptyProject.Skills = nil
@@ -273,13 +284,14 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 		t.Fatalf("claude skillOverrides = %v", parsedClaude.SkillOverrides)
 	}
 
-	// Muse: -c skills.activation.projects keyed by canonical resolved root including stale retired.
+	// Muse: -c skills.activation.projects keyed by canonical resolved root + ancestor roots including stale retired.
 	museCmd := buildSkillCmd(t, AgentMuse, project, leafDir, []string{}, dispatchModeFresh, runtimeSessionID, allowAlpha, newSkillTestRun(t, root, AgentMuse, dispatchModeFresh))
 	var museProjects map[string]map[string]string
 	mustNoErr(t, json.Unmarshal([]byte(argAfterPrefix(museCmd.Args, "skills.activation.projects=")), &museProjects))
-	canonRoot := clients.ResolvePath(root)
-	if museProjects[canonRoot][".agents/skills/alpha/SKILL.md"] != "on" || museProjects[canonRoot][".agents/skills/beta/SKILL.md"] != "off" || museProjects[canonRoot][".agents/skills/retired/SKILL.md"] != "off" {
-		t.Fatalf("muse skills map = %#v", museProjects)
+	for _, wantRoot := range []string{clients.ResolvePath(root), clients.ResolvePath(parentDir), clients.ResolvePath(leafDir)} {
+		if museProjects[wantRoot][".agents/skills/alpha/SKILL.md"] != "on" || museProjects[wantRoot][".agents/skills/beta/SKILL.md"] != "off" || museProjects[wantRoot][".agents/skills/retired/SKILL.md"] != "off" {
+			t.Fatalf("muse skills map[%s] = %#v", wantRoot, museProjects[wantRoot])
+		}
 	}
 
 	// Antigravity: overlay symlinks canonical stores, excludes stale retired, preserves writes, rejects null/FIFO.
@@ -299,8 +311,12 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	}
 	writeTestFile(t, filepath.Join(agyOverlay, "antigravity-cli", "conv.db"), "persisted", 0o600)
 	mustNoErr(t, removeSessionMCPArtifacts(agyRun.Dir))
+	if _, err := os.Lstat(agyOverlay); err != nil {
+		t.Fatalf("removeSessionMCPArtifacts must preserve live agy overlay: %v", err)
+	}
+	mustNoErr(t, removeSessionMCPRuntimeDir(agyRun.Dir))
 	if _, err := os.Lstat(agyOverlay); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("agy overlay not removed: %v", err)
+		t.Fatalf("agy overlay not removed after confirmed cleanup: %v", err)
 	}
 	if readTestFile(t, filepath.Join(agyAppData, "conv.db")) != "persisted" || readTestFile(t, filepath.Join(agyCfgDir, "skills.json")) != origAgySkills {
 		t.Fatal("canonical agy state lost or skills.json mutated")
@@ -320,8 +336,12 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	if gotAuth, _ := clients.GetEnv(grokCmd.Env, grok.EnvAuthPath); gotAuth != filepath.Join(grokHome, "auth.json") {
 		t.Fatalf("GROK_AUTH_PATH = %q", gotAuth)
 	}
-	if _, leaked := clients.GetEnv(dispatchEnvironment(grokCmd.Env, project, grokRun, 1, 0), grok.EnvAuthPath); leaked {
+	nestedEnv := dispatchEnvironment(grokCmd.Env, project, grokRun, 1, 0)
+	if _, leaked := clients.GetEnv(nestedEnv, grok.EnvAuthPath); leaked {
 		t.Fatal("injected GROK_AUTH_PATH leaked into nested dispatchEnvironment")
+	}
+	if _, leaked := clients.GetEnv(nestedEnv, grok.EnvHome); leaked {
+		t.Fatal("injected GROK_HOME leaked into nested dispatchEnvironment")
 	}
 	if gotAuth, _ := clients.GetEnv(buildSkillCmd(t, AgentGrok, project, root, []string{grok.EnvAuthPath + "=/custom/auth.json"}, dispatchModeFresh, "", allowAlpha, newSkillTestRun(t, root, AgentGrok, dispatchModeFresh)).Env, grok.EnvAuthPath); gotAuth != "/custom/auth.json" {
 		t.Fatalf("explicit GROK_AUTH_PATH overwritten: %q", gotAuth)
@@ -360,13 +380,18 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	writeTestFile(t, filepath.Join(lockedDir, "child"), "x", 0o600)
 	mustNoErr(t, os.Chmod(lockedDir, 0o500)) // #nosec G302 -- read-only dir with child exercises removeOverlayDir EACCES retry.
 	mustNoErr(t, removeSessionMCPArtifacts(grokRun.Dir))
+	if _, err := os.Lstat(grokOverlay); err != nil {
+		t.Fatalf("removeSessionMCPArtifacts must preserve live grok overlay: %v", err)
+	}
+	mustNoErr(t, removeSessionMCPRuntimeDir(grokRun.Dir))
 	if _, err := os.Lstat(grokOverlay); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("grok overlay not removed: %v", err)
+		t.Fatalf("grok overlay not removed after confirmed cleanup: %v", err)
 	}
 	if !strings.Contains(readTestFile(t, filepath.Join(grokHome, "sessions", "chat_history.jsonl")), `"ok":true`) || readTestFile(t, filepath.Join(grokHome, "config.toml")) != origGrokCfg {
 		t.Fatal("canonical grok session lost or config.toml mutated")
 	}
-	// Symlinked canonical hooks directory must still copy its hook scripts as regular files.
+	// Symlinked canonical hooks directory must still copy its hook scripts as regular files
+	// and register the resolved hooks target in overlay hooks-paths for bwrap RO protection.
 	realHooksDir := filepath.Join(t.TempDir(), "real-hooks")
 	writeTestFile(t, filepath.Join(realHooksDir, "linked.sh"), "#!/bin/sh\n", 0o700)
 	mustNoErr(t, os.RemoveAll(filepath.Join(grokHome, "hooks")))
@@ -374,6 +399,10 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	symOverlay, _ := clients.GetEnv(buildSkillCmd(t, AgentGrok, project, root, []string{}, dispatchModeFresh, "", allowAlpha, newSkillTestRun(t, root, AgentGrok, dispatchModeFresh)).Env, grok.EnvHome)
 	if info, err := os.Lstat(filepath.Join(symOverlay, "hooks", "linked.sh")); err != nil || !info.Mode().IsRegular() {
 		t.Fatalf("symlinked hooks/linked.sh must be copied as a regular file: %v", err)
+	}
+	symHPLines := strings.Split(strings.TrimSpace(readTestFile(t, filepath.Join(symOverlay, "hooks-paths"))), "\n")
+	if !slices.Contains(symHPLines, clients.ResolvePath(realHooksDir)) {
+		t.Fatalf("overlay hooks-paths missing resolved symlinked hooks target %q: %v", clients.ResolvePath(realHooksDir), symHPLines)
 	}
 	// Symlinked canonical hooks-paths must fail closed.
 	mustNoErr(t, os.Remove(filepath.Join(grokHome, "hooks-paths")))
@@ -417,6 +446,12 @@ func TestSessionSkillsCodexLargeCatalogAndInlineLimit(t *testing.T) {
 			t.Fatalf("mode=%s oversized error = %q", mode, err)
 		}
 	}
+	museTarget, _ := lookupTarget(AgentMuse)
+	_, err = buildProviderCommandForSession(museTarget, project, deep, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{Skills: skillListPtr("repo-skill-00")}, newSkillTestRun(t, root, AgentMuse, dispatchModeFresh), io.Discard)
+	requireDispatchExitCode(t, err, ExitConfig)
+	if !strings.Contains(err.Error(), "inline argument safety limit") {
+		t.Fatalf("muse oversized error = %q", err)
+	}
 	if entries, err := os.ReadDir(codexHome); err != nil || len(entries) != 0 {
 		t.Fatalf("oversized Codex scope wrote unexpected files into %s: %v, %v", codexHome, entries, err)
 	}
@@ -449,9 +484,21 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 	mustNoErr(t, Reserve(ReserveOptions{Root: root, Stdout: &resBuf, Env: baseEnv}))
 	reserved := decodeResultJSON(t, resBuf.Bytes())
 	mustNoErr(t, Start(StartOptions{Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "first", AllowedSkills: skillListPtr("alpha"), Reservation: &reserved.Handle, Stdout: &s1Buf, Env: baseEnv}))
+	r1 := decodeResultJSON(t, s1Buf.Bytes())
+	t.Cleanup(func() {
+		_ = os.WriteFile(gateFile, []byte("go"), 0o600)
+		reapRun(r1.InvocationID)
+	})
+	// Retrying an already-claimed reservation must still report ExitReservationAlreadyStarted even if a skill was removed.
+	err := Start(StartOptions{Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "retry", AllowedSkills: skillListPtr("removed-skill"), Reservation: &reserved.Handle, Env: baseEnv})
+	requireDispatchExitCode(t, err, ExitReservationAlreadyStarted)
+
 	mustNoErr(t, Start(StartOptions{Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "parallel", AllowedSkills: skillListPtr(), Stdout: &s2Buf, Env: baseEnv}))
-	r1, r2 := decodeResultJSON(t, s1Buf.Bytes()), decodeResultJSON(t, s2Buf.Bytes())
-	t.Cleanup(func() { reapRun(r1.InvocationID); reapRun(r2.InvocationID) })
+	r2 := decodeResultJSON(t, s2Buf.Bytes())
+	t.Cleanup(func() {
+		_ = os.WriteFile(gateFile, []byte("go"), 0o600)
+		reapRun(r2.InvocationID)
+	})
 
 	obs1, obs2 := filepath.Join(filepathForRun(root, r1.InvocationID), "observed-args.txt"), filepath.Join(filepathForRun(root, r2.InvocationID), "observed-args.txt")
 	bothActive := false

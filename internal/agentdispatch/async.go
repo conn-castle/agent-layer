@@ -120,9 +120,16 @@ func Start(opts StartOptions) error {
 	}
 	// Validate allowlisted repository skill names before reading prompt input
 	// (which may block on a FIFO) or acquiring the MCP provider slot.
-	// Validate any linked worktree first so stale or missing worktrees preserve
-	// ExitUnavailable rather than failing project loading with ExitConfig.
-	if allowedSkills != nil && len(*allowedSkills) > 0 && opts.Root != "" {
+	// Skip for already-claimed reservations so idempotent retries still reach
+	// reportClaimedReservation (ExitReservationAlreadyStarted), and validate
+	// any linked worktree first so stale worktrees preserve ExitUnavailable.
+	skipEarlySkillInventoryCheck := false
+	if opts.Reservation != nil && opts.Root != "" {
+		if record, resolveErr := resolveReservation(opts.Root, *opts.Reservation); resolveErr == nil && record.State != dispatchStateReserved {
+			skipEarlySkillInventoryCheck = true
+		}
+	}
+	if !skipEarlySkillInventoryCheck && allowedSkills != nil && len(*allowedSkills) > 0 && opts.Root != "" {
 		workspaceRoot, _, wsErr := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
 		if wsErr != nil {
 			return wsErr
