@@ -1879,7 +1879,7 @@ function renderTable() {
   setMessage("");
   const selection = isSWERebench
     ? currentSWERebenchPlan(sweRebenchConfig, budget, iterations, minimumHeadroom)
-    : selectRowsWithinBudget(buildRows(primaryId), budget, iterations, minimumHeadroom, manualExclusions, { allowZeroCost: true });
+    : selectRowsWithinBudget(buildRows(primaryId), budget, iterations, minimumHeadroom, manualExclusions);
   const selectedIds = selection.rows
     .filter((row) => row.selected)
     .map((row) => row.id)
@@ -1968,7 +1968,7 @@ function renderTable() {
   $("selectionStatus").innerHTML = exportUnavailable ? "Export unavailable"
     : primaryId ? `<strong>${selection.selectedCount}</strong> selected of <strong>${eligibleCount}</strong> eligible · <strong>${money(selection.estimatedSpend)}</strong> estimated`
       : isSWERebench ? "Choose a configuration to plan a run"
-        : `<strong>${eligibleCount}</strong> eligible · Choose a model and reasoning level`;
+        : "Choose a model and reasoning level";
   $("selectedFilter").disabled = !primaryId || selection.selectedCount === 0;
   $("allFilter").setAttribute("aria-pressed", String(!showSelectedOnly));
   $("selectedFilter").setAttribute("aria-pressed", String(showSelectedOnly));
@@ -2060,6 +2060,7 @@ function activateBenchmark() {
   $("configurationCost").hidden = true;
   $("configurationCost").textContent = "";
 
+  lastSWERebenchBaseline = null;
   const valid = core && (isSWERebench
     ? sweRebench?.isSWERebenchSnapshot(snapshot)
     : snapshot?.schemaVersion === 3 &&
@@ -2067,10 +2068,13 @@ function activateBenchmark() {
       Array.isArray(snapshot.tasks) &&
       snapshot.correlationMethod?.samples === core.CORRELATION_SAMPLES &&
       snapshot.calibrationMethod?.id === "task-ols-inverse-residual-variance-v1");
-  $("model").disabled = !valid;
-  $("comparisonModel").disabled = !valid;
+  for (const id of ["model", "reasoning", "comparisonModel", "comparisonReasoning", "budget", "iterations", "minimumHeadroom"]) {
+    $(id).disabled = !valid;
+  }
   if (!valid) {
     setMessage(`The generated ${name} snapshot is missing or incompatible.`);
+    $("model").innerHTML = "";
+    $("comparisonModel").innerHTML = "";
     $("copySelection").disabled = true;
     $("taskRows").innerHTML = "";
     $("sourceDetail").innerHTML = "";

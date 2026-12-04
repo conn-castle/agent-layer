@@ -327,17 +327,12 @@ test("browser headroom excludes saturated tasks before budget selection", () => 
   assert.equal(selection.rows[2].normalizedWeight, 0.6);
 });
 
-test("zero-cost cells are eligible only when the benchmark allows them", () => {
+test("zero-cost cells are excluded from budget selection", () => {
   const { selectRowsWithinBudget } = loadApplication();
   const rows = [{ id: "free", cell: { meanCost: 0, mean: 0.5 }, calibration: { precisionWeight: 1 } }];
   const paidOnly = selectRowsWithinBudget(rows, 1, 2);
   assert.equal(paidOnly.eligibleCount, 0);
   assert.equal(paidOnly.selectedCount, 0);
-
-  const freeAllowed = selectRowsWithinBudget(rows, 0, 2, 0, new Set(), { allowZeroCost: true });
-  assert.equal(freeAllowed.eligibleCount, 1);
-  assert.equal(freeAllowed.selectedCount, 1);
-  assert.equal(freeAllowed.estimatedSpend, 0);
 });
 
 test("planner displays score estimates when a price estimate is missing", () => {
