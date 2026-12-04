@@ -7,15 +7,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { parseArgs } = require("node:util");
 const {
-  CORRELATION_SAMPLES, PUBLISHED_VARIANCE_DENOMINATOR, PUBLISHED_VARIANCE_ESTIMATOR,
-  buildRows, calculateTaskCalibration, calculateTaskCorrelation,
-  mean, sampleVariance, selectRowsWithinBudget, simulateBaseline,
+  CORRELATION_SAMPLES, calculateTaskCalibration, calculateTaskCorrelation, mean, sampleVariance,
 } = require("./deltaselect-core.js");
+const {
+  BENCHMARK_SOURCE, DATASET, SOURCE_URL, COMPLETE_CELL_RUNS, OFFLINE_UNGRADABLE_TASKS,
+  SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA_VERSION, SELECTION_SCHEMA, SELECTION_SCHEMA_VERSION,
+  COST_SOURCE_PUBLISHED, COST_SOURCE_ESTIMATED, CLAUDE_UNAVAILABLE_REASON,
+  buildSWERebenchSelection,
+} = require("./swe-rebench-selection.js");
 
-const BENCHMARK_SOURCE = "swe-rebench-v2";
-const DATASET = "ibragim-badertdinov/swe-rebench-07-2026@2026-07-r4";
-const SOURCE_URL =
-  "https://huggingface.co/datasets/nebius/SWE-rebench-leaderboard-trajectories/tree/main/data/multilingual_2026_07";
 const HF_DATASET_REVISION = "ed7fa382d5a6bbdd1524a0fde184f76fc88982e8";
 const PINNED_PARQUET_SHARDS = Object.freeze([
   { filename: "train-00000-of-00009.parquet", sha256: "9f6f2b18a795380c67ce35f13a4a3a4885f96dd4f4f7241b39c690deeb2438fe" },
@@ -35,21 +35,6 @@ const EXPECTED_CONFIG_IDS = Object.freeze([
   "gpt-5.6-luna", "gpt-5.6-sol", "grok-4.5", "mimo-v2.5-pro", "minimax-m3",
   "opus-5", "qwen3.5-35b-a3b", "qwen3.6-27b", "qwen3.6-35b-a3b", "sonnet-5",
 ]);
-const COMPLETE_CELL_RUNS = 5;
-const OFFLINE_UNGRADABLE_TASKS = Object.freeze([
-  "livekit__agents-5944",
-  "mvanhorn__cli-printing-press-2002",
-  "ubugeeei-prod__vize-1508",
-]);
-const OFFLINE_UNGRADABLE_TASK_SET = new Set(OFFLINE_UNGRADABLE_TASKS);
-const SNAPSHOT_SCHEMA = "swe-rebench-deltaselect-snapshot";
-const SNAPSHOT_SCHEMA_VERSION = 1;
-const SELECTION_SCHEMA = "swe-rebench-benchmark-selection";
-const SELECTION_SCHEMA_VERSION = 1;
-const COST_SOURCE_PUBLISHED = "published";
-const COST_SOURCE_ESTIMATED = "estimated_from_tokens";
-const CLAUDE_UNAVAILABLE_REASON =
-  "al-benchmark fails closed on Claude OAuth authentication preflight (no non-billing token verification command)";
 const DEFAULT_PRICING_PATH = path.resolve(__dirname, "../internal/benchmark/assets/pricing.yaml");
 const DEFAULT_CACHE_DIR = path.resolve(__dirname, "../.agent-layer/cache/swe-rebench-hf/multilingual_2026_07");
 const REQUIRED_RATE_KEYS = ["uncached_input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
@@ -389,100 +374,6 @@ function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
   };
 }
 
-function buildSWERebenchSelection(snapshot, options) {
-  if (!snapshot || snapshot.schema !== SNAPSHOT_SCHEMA || snapshot.schemaVersion !== SNAPSHOT_SCHEMA_VERSION || snapshot.dataset !== DATASET || !Array.isArray(snapshot.configurations) || !Array.isArray(snapshot.tasks)) {
-    throw new Error("Snapshot is missing or incompatible with SWE-rebench V2.");
-  }
-  if (snapshot.source?.provenance === "local-jsonl" || snapshot.source?.url !== SOURCE_URL) {
-    throw new Error(
-      `Cannot generate an al-benchmark selection from unverified snapshot source ${JSON.stringify(snapshot.source?.url ?? null)}; rebuild the snapshot from the verified pinned Parquet shards.`,
-    );
-  }
-  const runnableIds = snapshot.configurations
-    .filter((c) => c.costSource !== null && c.selectorModel && !c.selectorModel.startsWith("claude/") && c.runnable !== false)
-    .map((c) => c.id);
-  const config = snapshot.configurations.find((c) => c.id === options.configId);
-  if (!config) throw new Error(`Unknown configuration ${JSON.stringify(options.configId)}. Runnable configurations: ${runnableIds.join(", ")}.`);
-  if (!config.costSource) throw new Error(`Configuration ${JSON.stringify(config.id)} has no published or token-estimated pricing (costSource=null) and cannot be budget-selected. Runnable configurations: ${runnableIds.join(", ")}.`);
-  if (!config.selectorModel || !config.selectorReasoning) throw new Error(`Configuration ${JSON.stringify(config.id)} has pricing (costSource=${config.costSource}) but no supported al-benchmark provider/model mapping. Runnable configurations: ${runnableIds.join(", ")}.`);
-  if (config.runnable === false || config.selectorModel.startsWith("claude/")) {
-    throw new Error(`Configuration ${JSON.stringify(config.id)} (${config.selectorModel}:${config.selectorReasoning}) is unavailable for al-benchmark execution: ${config.unavailableReason || CLAUDE_UNAVAILABLE_REASON}. Runnable configurations: ${runnableIds.join(", ")}.`);
-  }
-
-  const budgetUsd = Number(options.budgetUsd);
-  const repetitions = Number(options.repetitions);
-  const minHeadroom = options.minHeadroom === undefined ? 0 : Number(options.minHeadroom);
-  if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) throw new Error("--budget must be a positive finite USD amount.");
-  if (!Number.isInteger(repetitions) || repetitions < 1 || repetitions > COMPLETE_CELL_RUNS) {
-    throw new Error(`--repetitions must be an integer from 1 through ${COMPLETE_CELL_RUNS}.`);
-  }
-  if (!Number.isFinite(minHeadroom) || minHeadroom < 0 || minHeadroom > 1) {
-    throw new Error("--min-headroom must be between 0 and 1.");
-  }
-
-  const taskIds = new Set(snapshot.tasks.map((t) => t.id));
-  const manualExclusions = new Set();
-  for (const raw of options.manualExclusions ?? []) {
-    const id = String(raw).trim();
-    if (!id) continue;
-    if (!taskIds.has(id)) throw new Error(`Excluded task ${JSON.stringify(id)} is not in the snapshot.`);
-    manualExclusions.add(id);
-  }
-
-  const rows = buildRows(snapshot, config.id, COMPLETE_CELL_RUNS);
-  const effectiveExclusions = new Set([...manualExclusions, ...OFFLINE_UNGRADABLE_TASK_SET]);
-  const selected = selectRowsWithinBudget(rows, budgetUsd, repetitions, minHeadroom, effectiveExclusions);
-  const selectedRows = selected.rows.filter((r) => r.selected);
-  if (selectedRows.length === 0) {
-    throw new Error(`Budget $${budgetUsd} with ${repetitions} repetition(s) and min-headroom ${minHeadroom} selects 0 tasks for ${config.id}.`);
-  }
-
-  const tasks = selectedRows.map((row) => {
-    if (!row.cell || row.cell.n < 2 || !Number.isFinite(row.cell.variance) || !row.cell.costComplete || !Number.isFinite(row.cell.meanCost)) {
-      throw new Error(`Selected task ${row.id} is missing complete variance or cost evidence for ${config.id}.`);
-    }
-    return {
-      id: row.id,
-      repetitions,
-      weight: row.normalizedWeight,
-      calibration: { intercept: row.calibration.intercept, slope: row.calibration.slope },
-      publishedMeanCostUsd: row.cell.meanCost,
-      publishedVariance: {
-        configurationId: config.id,
-        publishedModel: config.model,
-        publishedReasoning: config.reasoning,
-        sampleSize: row.cell.n,
-        sampleVariance: row.cell.variance,
-        varianceEstimator: PUBLISHED_VARIANCE_ESTIMATOR,
-        varianceDenominator: PUBLISHED_VARIANCE_DENOMINATOR,
-      },
-    };
-  });
-
-  const document = {
-    schema: SELECTION_SCHEMA,
-    schemaVersion: SELECTION_SCHEMA_VERSION,
-    dataset: DATASET,
-    snapshot: { url: snapshot.source.url, sha256: snapshot.source.sha256 },
-    selector: {
-      model: config.selectorModel,
-      reasoning: config.selectorReasoning,
-      budgetUsd,
-      iterationsPerTask: repetitions,
-      costSource: config.costSource,
-    },
-    estimatedPublishedSpendUsd: tasks.reduce((sum, t) => sum + t.publishedMeanCostUsd * t.repetitions, 0),
-    manualExclusions: [...manualExclusions].sort(),
-    tasks,
-  };
-  const baselineEstimate = simulateBaseline(
-    selected.rows,
-    repetitions,
-    [snapshot.source.sha256, config.id, repetitions, selectedRows.map((r) => r.id).join("\0")].join("\0"),
-  );
-  return { document, baselineEstimate, selectedCount: selectedRows.length, eligibleCount: selected.eligibleCount };
-}
-
 function resolveVerifiedParquetShards(parquetDir) {
   const entries = fs.readdirSync(parquetDir).filter((n) => n.endsWith(".parquet")).sort(compareCodeUnits);
   if (entries.length !== PINNED_PARQUET_SHARDS.length) {
@@ -534,7 +425,7 @@ async function ensureDownloadedParquetShards(cacheDir) {
 
 const usageText = () => [
   "Usage:",
-  "  swe-rebench-deltaselect.js build-snapshot [--parquet-dir DIR | --trials-jsonl PATH | --cache-dir DIR] [--pricing PATH] --output PATH [--retrieved-at ISO_UTC]",
+  "  swe-rebench-deltaselect.js build-snapshot [--parquet-dir DIR | --trials-jsonl PATH | --cache-dir DIR] [--pricing PATH] --output PATH [--retrieved-at ISO_UTC] [--planner-output PATH]",
   "  swe-rebench-deltaselect.js select --snapshot PATH --config ID --budget USD --repetitions 1..5 [--min-headroom 0..1] [--exclude TASK]... [--output PATH]",
 ].join("\n");
 
@@ -545,10 +436,14 @@ function parseCliArgs(argv) {
   if (command === "build-snapshot") {
     const { values: v } = parseArgs({
       args: rest, strict: true, allowPositionals: false,
-      options: { "parquet-dir": s, "trials-jsonl": s, "cache-dir": s, pricing: s, output: s, "retrieved-at": s },
+      options: { "parquet-dir": s, "trials-jsonl": s, "cache-dir": s, pricing: s, output: s, "retrieved-at": s, "planner-output": s },
     });
     if (!v.output) throw new Error(`Missing required argument --output.\n${usageText()}`);
     if (v["parquet-dir"] && v["trials-jsonl"]) throw new Error("Specify at most one of --parquet-dir or --trials-jsonl.");
+    if (v["planner-output"] !== undefined &&
+      (!v["planner-output"] || v["trials-jsonl"] || path.resolve(v["planner-output"]) === path.resolve(v.output))) {
+      throw new Error("--planner-output needs a distinct output path and verified Parquet input.");
+    }
     const retrievedAt = v["retrieved-at"] ?? new Date().toISOString();
     const parsed = new Date(retrievedAt);
     if (!Number.isFinite(parsed.getTime()) || parsed.toISOString() !== retrievedAt) {
@@ -557,7 +452,7 @@ function parseCliArgs(argv) {
     return {
       command, parquetDir: v["parquet-dir"] ?? null, trialsJsonlPath: v["trials-jsonl"] ?? null,
       cacheDir: v["cache-dir"] ?? DEFAULT_CACHE_DIR, pricingPath: v.pricing ?? DEFAULT_PRICING_PATH,
-      outputPath: v.output, retrievedAt,
+      outputPath: v.output, plannerOutputPath: v["planner-output"], retrievedAt,
     };
   }
   if (command === "select") {
@@ -584,6 +479,32 @@ function parseCliArgs(argv) {
     };
   }
   throw new Error(`Unknown subcommand ${JSON.stringify(command)}.\n${usageText()}`);
+}
+
+// Embed the same CommonJS sources in a classic script for the standalone app.
+function buildSWERebenchPlannerAsset(snapshot) {
+  const source = (filename) => fs.readFileSync(path.join(__dirname, filename), "utf8").trim();
+  return `// Generated by scripts/swe-rebench-deltaselect.js build-snapshot --planner-output. Do not edit.
+"use strict";
+window.__DELTASELECT_PLANNER__ = (() => {
+  function loadModule(filename, factory) {
+    const module = { exports: {} };
+    factory(module, (id) => {
+      if (id === "./deltaselect-core.js") return core;
+      throw new Error("Module " + id + " is unavailable in " + filename + " in the browser.");
+    });
+    return module.exports;
+  }
+  const core = loadModule("deltaselect-core.js", (module, require) => {
+${source("deltaselect-core.js")}
+  });
+  const sweRebench = loadModule("swe-rebench-selection.js", (module, require) => {
+${source("swe-rebench-selection.js")}
+  });
+  const snapshot = ${JSON.stringify(snapshot).replace(/</g, "\\u003c")};
+  return { core, sweRebench, snapshot };
+})();
+`;
 }
 
 async function main(argv) {
@@ -627,6 +548,10 @@ async function main(argv) {
     const serialized = `${JSON.stringify(snapshot)}\n`;
     fs.mkdirSync(path.dirname(path.resolve(args.outputPath)), { recursive: true });
     fs.writeFileSync(args.outputPath, serialized);
+    if (args.plannerOutputPath) {
+      fs.mkdirSync(path.dirname(path.resolve(args.plannerOutputPath)), { recursive: true });
+      fs.writeFileSync(args.plannerOutputPath, buildSWERebenchPlannerAsset(snapshot));
+    }
     console.log(JSON.stringify({
       output: args.outputPath,
       source: snapshot.source,
@@ -668,7 +593,7 @@ module.exports = {
   DATASET, DEFAULT_PRICING_PATH, EXPECTED_CONFIG_IDS, EXPECTED_TASK_COUNT,
   EXPECTED_TASK_SET_SHA256, HF_DATASET_REVISION, OFFLINE_UNGRADABLE_TASKS, PINNED_PARQUET_SHARDS,
   SELECTION_SCHEMA, SELECTION_SCHEMA_VERSION, SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA_VERSION, SOURCE_URL,
-  buildSWERebenchSelection, buildSWERebenchSnapshot, estimateTrialCostFromTokens,
+  buildSWERebenchPlannerAsset, buildSWERebenchSelection, buildSWERebenchSnapshot, estimateTrialCostFromTokens,
   lookupPricingModel, parseCliArgs, parsePricingYaml, resolveSelectorIdentity,
   resolveVerifiedParquetShards,
 };

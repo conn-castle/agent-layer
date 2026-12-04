@@ -1,7 +1,5 @@
 "use strict";
 
-const crypto = require("crypto");
-
 const CORRELATION_SAMPLES = 10_000;
 const BASELINE_SAMPLES = 10_000;
 const PUBLISHED_VARIANCE_ESTIMATOR = "unbiased-sample-variance";
@@ -132,7 +130,7 @@ function calculateTaskCorrelation(
   const fixedScores = completeCells.map(([configuration]) =>
     fullScores.get(configuration),
   );
-  const seed = crypto
+  const seed = require("node:crypto")
     .createHash("sha256")
     .update(`${sourceSha256}\u0000${task.id}`)
     .digest()
@@ -319,9 +317,10 @@ function selectRowsWithinBudget(
  * @param {object[]} rows selected and normalized task rows
  * @param {number} iterations uniform number of runs per task
  * @param {string} seedMaterial deterministic selection identity
+ * @param {number} [sampleCount=BASELINE_SAMPLES] number of resamples
  * @returns {{score:{mean:number,p05:number,p95:number},price:{mean:number,p05:number,p95:number}|null}|null} estimate
  */
-function simulateBaseline(rows, iterations, seedMaterial) {
+function simulateBaseline(rows, iterations, seedMaterial, sampleCount = BASELINE_SAMPLES) {
   const selected = rows.filter((row) => row.selected);
   if (
     selected.length === 0 ||
@@ -331,12 +330,12 @@ function simulateBaseline(rows, iterations, seedMaterial) {
     return null;
   }
   const nextValue = createGenerator(deterministicSeed(seedMaterial));
-  const scores = Array(BASELINE_SAMPLES);
+  const scores = Array(sampleCount);
   const hasCompletePrices = selected.every((row) =>
     row.cell.trials.every((trial) => Number.isFinite(trial.cost)),
   );
-  const prices = hasCompletePrices ? Array(BASELINE_SAMPLES) : null;
-  for (let sample = 0; sample < BASELINE_SAMPLES; sample += 1) {
+  const prices = hasCompletePrices ? Array(sampleCount) : null;
+  for (let sample = 0; sample < sampleCount; sample += 1) {
     let weightedScore = 0;
     let totalPrice = 0;
     for (const row of selected) {

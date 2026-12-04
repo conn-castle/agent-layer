@@ -80,9 +80,9 @@ function loadApplication() {
     console,
     Intl,
   });
-  vm.runInContext(fs.readFileSync(dataPath, "utf8"), context, {
-    filename: dataPath,
-  });
+  for (const filename of [dataPath, path.join(path.dirname(dataPath), "swe-rebench-data.js")]) {
+    vm.runInContext(fs.readFileSync(filename, "utf8"), context, { filename });
+  }
   const html = fs.readFileSync(applicationPath, "utf8");
   const match = html.match(
     /<script(?![^>]*\bsrc=)[^>]*>\s*([\s\S]*?)\s*<\/script>/i,
@@ -98,7 +98,7 @@ function loadApplication() {
   vm.runInContext(
     `${match[1].slice(0, initializationIndex)}
 globalThis.__applicationTest = {
-  snapshot: SNAPSHOT,
+  snapshot,
   buildRows,
   buildComparisonRows,
   selectRowsWithinBudget,
