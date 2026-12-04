@@ -112,7 +112,7 @@ class WorkspaceSubmission:
         # During collection keep stderr out of Pier's truncated logs. A fatal
         # Git error can carry it to the diagnostic file for host sanitization.
         return subprocess.check_output(
-            ["git", "-C", directory or self.workspace, *args], env=env, input=input,
+            ["git", "-c", "safe.directory=*", "-C", directory or self.workspace, *args], env=env, input=input,
             stderr=subprocess.PIPE if self.capture_git_stderr else None,
         )
 
@@ -472,34 +472,48 @@ class WorkspaceSubmission:
         import hashlib
 
         base = json.loads(self.snapshot_path.read_text())["base"]
-        safe_env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-        patch = self.git(
-            "-c", "core.fsmonitor=false",
-            "-c", "core.hooksPath=/dev/null",
-            "-c", "diff.noprefix=false",
-            "-c", "diff.mnemonicPrefix=false",
-            "-c", "diff.relative=false",
-            "diff", "--no-ext-diff", "--no-textconv", "--binary", base, "HEAD",
-            env=safe_env,
-        )
+        if patch_destination is not None:
+            safe_env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+            patch = self.git(
+                "-c", "core.fsmonitor=false",
+                "-c", "core.hooksPath=/dev/null",
+                "-c", "color.ui=false",
+                "-c", "color.diff=false",
+                "-c", "diff.noprefix=false",
+                "-c", "diff.mnemonicPrefix=false",
+                "-c", "diff.relative=false",
+                "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--binary", base, "HEAD",
+                env=safe_env,
+            )
+        else:
+            patch = self.git("diff", "--binary", base, "HEAD")
         if require_changes and not patch:
             raise RuntimeError("benchmark preflight did not collect the linked worktree patch")
         Path(destination).write_text(hashlib.sha256(patch).hexdigest() + "\n")
         if patch_destination is not None:
             patch_target = Path(patch_destination)
             patch_target.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=patch_target.parent, delete=False) as handle:
-                handle.write(patch)
-                temp_path = Path(handle.name)
-            os.chmod(temp_path, 0o644)
-            temp_path.replace(patch_target)
+            temp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=patch_target.parent, delete=False) as handle:
+                    temp_path = Path(handle.name)
+                    handle.write(patch)
+                os.chmod(temp_path, 0o644)
+                temp_path.replace(patch_target)
+            except BaseException:
+                if temp_path is not None:
+                    try:
+                        temp_path.unlink()
+                    except OSError:
+                        pass
+                raise
 
 
 _WORKSPACE_PROBE_COMMAND = (
     'ws=""; '
     'for candidate in "$PWD" /app /testbed /workspace /repo; do '
-    '  if [ -n "$candidate" ] && git -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1; then '
-    '    ws=$(git -C "$candidate" rev-parse --show-toplevel); break; '
+    '  if [ -n "$candidate" ] && git -c safe.directory=\'*\'' + ' -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1; then '
+    '    ws=$(git -c safe.directory=\'*\'' + ' -C "$candidate" rev-parse --show-toplevel); break; '
     "  fi; "
     "done; "
     'if [ -z "$ws" ]; then echo "Unable to locate git workspace from $PWD" >&2; exit 1; fi; '
@@ -507,7 +521,7 @@ _WORKSPACE_PROBE_COMMAND = (
 )
 
 _MODEL_PATCH_EXPORT_SCRIPT = """
-import hashlib, os, shutil, sys
+import hashlib, os, shutil, stat, sys
 from pathlib import Path
 
 staged_patch = Path(sys.argv[1])
@@ -515,15 +529,27 @@ artifacts_dir = Path(sys.argv[2])
 digest_path = Path(sys.argv[3])
 destination = artifacts_dir / "model.patch"
 
-if staged_patch.is_symlink() or not staged_patch.is_file():
-    sys.stderr.write(f"Staged model.patch is missing or not a regular file: {staged_patch}\\n")
-    sys.exit(1)
-if digest_path.is_symlink() or not digest_path.is_file():
-    sys.stderr.write(f"submission.sha256 is missing or not a regular file: {digest_path}\\n")
-    sys.exit(1)
+def read_regular_nofollow(path: Path, label: str) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        sys.stderr.write(f"{label} could not be opened safely ({path}): {exc}\\n")
+        sys.exit(1)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            sys.stderr.write(f"{label} is not a regular file: {path}\\n")
+            sys.exit(1)
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            return handle.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
-patch_bytes = staged_patch.read_bytes()
-expected_digest = digest_path.read_text(encoding="utf-8").strip().lower()
+patch_bytes = read_regular_nofollow(staged_patch, "Staged model.patch")
+expected_digest = read_regular_nofollow(digest_path, "submission.sha256").decode("utf-8").strip().lower()
 actual_digest = hashlib.sha256(patch_bytes).hexdigest()
 if not expected_digest or actual_digest != expected_digest:
     sys.stderr.write(

@@ -306,7 +306,6 @@ test("selector validates model coherence, skips partial-cost cells, and rejects 
     pricing,
     {
       provenanceKind: "local-jsonl",
-      sourceUrl: "local-jsonl://export.jsonl",
       localPath: "/tmp/export.jsonl",
       sourceSha256: "f".repeat(64),
       pricingSha256: "e".repeat(64),
@@ -316,8 +315,11 @@ test("selector validates model coherence, skips partial-cost cells, and rejects 
   );
   assert.equal(localSnap.source.provenance, "local-jsonl");
   assert.equal(localSnap.source.revision, null);
-  assert.notEqual(localSnap.source.url, SOURCE_URL);
-  assert.equal(buildSWERebenchSelection(localSnap, { configId: "codex", budgetUsd: 100, repetitions: 2 }).document.snapshot.url, "local-jsonl://export.jsonl");
+  assert.equal(localSnap.source.url, "local-jsonl://export.jsonl");
+  assert.throws(
+    () => buildSWERebenchSelection(localSnap, { configId: "codex", budgetUsd: 100, repetitions: 2 }),
+    /unverified snapshot source/,
+  );
 
   // Unavailable claude-code (fails closed on auth preflight) and unpriced configs are rejected.
   assert.throws(

@@ -339,9 +339,16 @@ function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
   });
 
   const isLocalJsonl = provenance.provenanceKind === "local-jsonl";
+  const localUrl = isLocalJsonl
+    ? (typeof provenance.sourceUrl === "string" && provenance.sourceUrl.trim()
+      ? provenance.sourceUrl.trim()
+      : (typeof provenance.localPath === "string" && provenance.localPath.trim()
+        ? `local-jsonl://${path.basename(provenance.localPath.trim())}`
+        : requireString(provenance.sourceUrl, "provenance.sourceUrl")))
+    : null;
   const sourceMetadata = {
     provenance: isLocalJsonl ? "local-jsonl" : "verified-parquet-shards",
-    url: isLocalJsonl ? provenance.sourceUrl : (provenance.sourceUrl ?? SOURCE_URL),
+    url: isLocalJsonl ? localUrl : (provenance.sourceUrl ?? SOURCE_URL),
     revision: isLocalJsonl ? null : (provenance.revision ?? HF_DATASET_REVISION),
     ...(isLocalJsonl && provenance.localPath ? { localPath: provenance.localPath } : {}),
     retrievedAt: provenance.retrievedAt, sha256: provenance.sourceSha256, pricingSha256: provenance.pricingSha256,
@@ -386,6 +393,11 @@ function buildSWERebenchSelection(snapshot, options) {
   if (!snapshot || snapshot.schema !== SNAPSHOT_SCHEMA || snapshot.schemaVersion !== SNAPSHOT_SCHEMA_VERSION || snapshot.dataset !== DATASET || !Array.isArray(snapshot.configurations) || !Array.isArray(snapshot.tasks)) {
     throw new Error("Snapshot is missing or incompatible with SWE-rebench V2.");
   }
+  if (snapshot.source?.provenance === "local-jsonl" || snapshot.source?.url !== SOURCE_URL) {
+    throw new Error(
+      `Cannot generate an al-benchmark selection from unverified snapshot source ${JSON.stringify(snapshot.source?.url ?? null)}; rebuild the snapshot from the verified pinned Parquet shards.`,
+    );
+  }
   const runnableIds = snapshot.configurations
     .filter((c) => c.costSource !== null && c.selectorModel && !c.selectorModel.startsWith("claude/") && c.runnable !== false)
     .map((c) => c.id);
@@ -419,18 +431,6 @@ function buildSWERebenchSelection(snapshot, options) {
 
   const rows = buildRows(snapshot, config.id, COMPLETE_CELL_RUNS);
   const effectiveExclusions = new Set([...manualExclusions, ...OFFLINE_UNGRADABLE_TASK_SET]);
-  const eligibleCount = rows.filter((row) => {
-    const meanCost = row.cell?.meanCost;
-    const headroom = row.cell ? 1 - row.cell.mean : -Infinity;
-    return (
-      !effectiveExclusions.has(row.id) &&
-      row.cell &&
-      row.calibration &&
-      Number.isFinite(meanCost) &&
-      meanCost > 0 &&
-      headroom + 1e-9 >= minHeadroom
-    );
-  }).length;
   const selected = selectRowsWithinBudget(rows, budgetUsd, repetitions, minHeadroom, effectiveExclusions);
   const selectedRows = selected.rows.filter((r) => r.selected);
   if (selectedRows.length === 0) {
@@ -480,7 +480,7 @@ function buildSWERebenchSelection(snapshot, options) {
     repetitions,
     [snapshot.source.sha256, config.id, repetitions, selectedRows.map((r) => r.id).join("\0")].join("\0"),
   );
-  return { document, baselineEstimate, selectedCount: selectedRows.length, eligibleCount };
+  return { document, baselineEstimate, selectedCount: selectedRows.length, eligibleCount: selected.eligibleCount };
 }
 
 function resolveVerifiedParquetShards(parquetDir) {

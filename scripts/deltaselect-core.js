@@ -273,6 +273,7 @@ function selectRowsWithinBudget(
     minimumHeadroom <= 1
       ? minimumHeadroom
       : NaN;
+  let eligibleCount = 0;
   let selectedCount = 0;
   let estimatedSpend = 0;
   let totalPrecision = 0;
@@ -286,12 +287,15 @@ function selectRowsWithinBudget(
         ? meanCost * repetitions
         : Infinity;
     const headroom = row.cell ? 1 - row.cell.mean : -Infinity;
-    const selected =
+    const eligible =
       Number.isFinite(requiredHeadroom) &&
       !manualExclusions.has(row.id) &&
       headroom + 1e-9 >= requiredHeadroom &&
-      Number.isFinite(cost) &&
-      cost <= remaining + 1e-9;
+      Number.isFinite(cost);
+    if (eligible) {
+      eligibleCount += 1;
+    }
+    const selected = eligible && cost <= remaining + 1e-9;
     if (selected) {
       remaining -= cost;
       estimatedSpend += cost;
@@ -307,7 +311,7 @@ function selectRowsWithinBudget(
         ? row.calibration.precisionWeight / totalPrecision
         : null,
   }));
-  return { rows: selectedRows, selectedCount, estimatedSpend };
+  return { rows: selectedRows, eligibleCount, selectedCount, estimatedSpend };
 }
 
 /**

@@ -897,6 +897,7 @@ with tempfile.TemporaryDirectory() as tmp:
     git("add", "hello.txt", cwd=wt)
     git("commit", "-m", "fix", cwd=wt)
     git("config", "diff.noprefix", "true")
+    git("config", "color.diff", "always")
     sub.collect()
     digest_file = root / "submission.sha256"
     staged_patch = root / "agent-layer-model.patch"
@@ -912,7 +913,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not staged_patch.exists()
     patch_bytes = (artifacts_dir / "model.patch").read_bytes()
     assert hashlib.sha256(patch_bytes).hexdigest() == digest_file.read_text().strip()
-    assert b"a/hello.txt" in patch_bytes and b"+fixed" in patch_bytes and b"-base" in patch_bytes
+    assert b"\x1b[" not in patch_bytes and b"a/hello.txt" in patch_bytes and b"+fixed" in patch_bytes and b"-base" in patch_bytes
 
     # 3. AgentLayerPatchReplay(patch_only=True) clears artifacts, uploads model.patch, and verifies SHA-256.
     replay_uploaded = []
