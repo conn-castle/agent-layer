@@ -468,14 +468,31 @@ class WorkspaceSubmission:
         finally:
             self.capture_git_stderr = False
 
-    def digest(self, destination, require_changes):
+    def digest(self, destination, require_changes, patch_destination=None):
         import hashlib
 
         base = json.loads(self.snapshot_path.read_text())["base"]
-        patch = self.git("diff", "--binary", base, "HEAD")
+        safe_env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+        patch = self.git(
+            "-c", "core.fsmonitor=false",
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "diff.noprefix=false",
+            "-c", "diff.mnemonicPrefix=false",
+            "-c", "diff.relative=false",
+            "diff", "--no-ext-diff", "--no-textconv", "--binary", base, "HEAD",
+            env=safe_env,
+        )
         if require_changes and not patch:
             raise RuntimeError("benchmark preflight did not collect the linked worktree patch")
         Path(destination).write_text(hashlib.sha256(patch).hexdigest() + "\n")
+        if patch_destination is not None:
+            patch_target = Path(patch_destination)
+            patch_target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=patch_target.parent, delete=False) as handle:
+                handle.write(patch)
+                temp_path = Path(handle.name)
+            os.chmod(temp_path, 0o644)
+            temp_path.replace(patch_target)
 
 
 _WORKSPACE_PROBE_COMMAND = (
@@ -490,22 +507,28 @@ _WORKSPACE_PROBE_COMMAND = (
 )
 
 _MODEL_PATCH_EXPORT_SCRIPT = """
-import json, os, shutil, subprocess, sys
+import hashlib, os, shutil, sys
 from pathlib import Path
 
-workspace = Path(sys.argv[1]).resolve()
+staged_patch = Path(sys.argv[1])
 artifacts_dir = Path(sys.argv[2])
-snapshot_path = Path(sys.argv[3])
+digest_path = Path(sys.argv[3])
 destination = artifacts_dir / "model.patch"
 
-base_commit = json.loads(snapshot_path.read_text(encoding="utf-8"))["base"]
-diff = subprocess.run(
-    ["git", "-c", f"safe.directory={workspace}", "-C", str(workspace), "diff", "--binary", base_commit, "HEAD"],
-    capture_output=True,
-    check=False,
-)
-if diff.returncode != 0:
-    sys.stderr.write((diff.stderr or b"git diff failed").decode("utf-8", errors="replace"))
+if staged_patch.is_symlink() or not staged_patch.is_file():
+    sys.stderr.write(f"Staged model.patch is missing or not a regular file: {staged_patch}\\n")
+    sys.exit(1)
+if digest_path.is_symlink() or not digest_path.is_file():
+    sys.stderr.write(f"submission.sha256 is missing or not a regular file: {digest_path}\\n")
+    sys.exit(1)
+
+patch_bytes = staged_patch.read_bytes()
+expected_digest = digest_path.read_text(encoding="utf-8").strip().lower()
+actual_digest = hashlib.sha256(patch_bytes).hexdigest()
+if not expected_digest or actual_digest != expected_digest:
+    sys.stderr.write(
+        f"Staged model.patch SHA-256 {actual_digest} does not match submission.sha256 {expected_digest}\\n"
+    )
     sys.exit(1)
 
 artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -516,9 +539,13 @@ for existing in list(artifacts_dir.iterdir()):
         existing.unlink()
 
 tmp = artifacts_dir / ".model.patch.tmp"
-tmp.write_bytes(diff.stdout)
+tmp.write_bytes(patch_bytes)
 os.chmod(tmp, 0o644)
 tmp.replace(destination)
+try:
+    staged_patch.unlink()
+except OSError:
+    pass
 """
 
 
@@ -1471,16 +1498,20 @@ for session_id in sorted(ids):
                 ),
             )
         digest_path = str(EnvironmentPaths.agent_dir / "submission.sha256")
-        await self._workspace_submission(environment, f"digest({digest_path!r}, {self._preflight_only!r})")
+        staged_patch = "/tmp/agent-layer-model.patch" if self._export_model_patch else None
+        await self._workspace_submission(
+            environment,
+            f"digest({digest_path!r}, {self._preflight_only!r}, {staged_patch!r})",
+        )
         if self._export_model_patch:
             encoded_export = base64.b64encode(_MODEL_PATCH_EXPORT_SCRIPT.encode("utf-8")).decode("ascii")
             await self.exec_as_root(
                 environment,
                 command=(
                     f"printf '%s' '{encoded_export}' | base64 -d | "
-                    f"python3 - {shlex.quote(workspace)} "
+                    f"python3 - {shlex.quote(staged_patch)} "
                     f"{shlex.quote(str(EnvironmentPaths.artifacts_dir))} "
-                    "/tmp/agent-layer-workspace.json"
+                    f"{shlex.quote(digest_path)}"
                 ),
             )
 
@@ -2023,7 +2054,11 @@ class _AgentLayerStreamAgent(_AgentLayerTreatment, BaseInstalledAgent):
         self._record_provider_checkpoint(context)
 
     async def _run_command(self, environment, command: str, env: dict[str, str]):
-        await self.exec_as_agent(environment, command=command, env=env)
+        await self.exec_as_agent(
+            environment,
+            command=f"cd {shlex.quote(REMOTE_WORKSPACE)} && {{ {command}; }}",
+            env=env,
+        )
 
     def _bounded_provider_capture(self, provider_command: str, stream_path: str, diagnostics_path: str) -> str:
         """Capture each provider stream under the evidence byte ceiling.

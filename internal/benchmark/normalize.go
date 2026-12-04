@@ -58,11 +58,11 @@ type pierTaskResult struct {
 	} `json:"agent_result"`
 	VerifierResult *struct {
 		Rewards struct {
-			Reward    float64 `json:"reward"`
-			F2PTotal  int     `json:"f2p_total"`
-			F2PPassed int     `json:"f2p_passed"`
-			F2P       float64 `json:"f2p"`
-			Partial   float64 `json:"partial"`
+			Reward    *float64 `json:"reward"`
+			F2PTotal  int      `json:"f2p_total"`
+			F2PPassed int      `json:"f2p_passed"`
+			F2P       float64  `json:"f2p"`
+			Partial   float64  `json:"partial"`
 		} `json:"rewards"`
 	} `json:"verifier_result"`
 	ExceptionInfo json.RawMessage `json:"exception_info"`
@@ -142,7 +142,9 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 			result.F2PTotal = raw.VerifierResult.Rewards.F2PTotal
 			result.F2PScore = raw.VerifierResult.Rewards.F2P
 			result.PartialScore = raw.VerifierResult.Rewards.Partial
-			result.Reward = raw.VerifierResult.Rewards.Reward
+			if raw.VerifierResult.Rewards.Reward != nil {
+				result.Reward = *raw.VerifierResult.Rewards.Reward
+			}
 		}
 	}
 	result.CostUSD = raw.AgentResult.CostUSD
@@ -210,15 +212,18 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 }
 
 type sweRebenchVerifierReport struct {
-	Resolved     *bool             `json:"resolved"`
-	FailToPass   map[string]string `json:"fail_to_pass"`
-	PassToPass   map[string]string `json:"pass_to_pass"`
-	FailToPassOK *bool             `json:"fail_to_pass_ok"`
-	PassToPassOK *bool             `json:"pass_to_pass_ok"`
+	Resolved     *bool           `json:"resolved"`
+	FailToPass   map[string]bool `json:"fail_to_pass"`
+	PassToPass   map[string]bool `json:"pass_to_pass"`
+	FailToPassOK *bool           `json:"fail_to_pass_ok"`
+	PassToPassOK *bool           `json:"pass_to_pass_ok"`
 }
 
 func populateSWERebenchVerifierScores(stage string, raw pierTaskResult, result *AttemptResult) error {
-	reward := raw.VerifierResult.Rewards.Reward
+	if raw.VerifierResult.Rewards.Reward == nil {
+		return fmt.Errorf("SWE-rebench verifier result for %s is missing rewards.reward", result.Task)
+	}
+	reward := *raw.VerifierResult.Rewards.Reward
 	if reward != 0 && reward != 1 {
 		return fmt.Errorf("SWE-rebench verifier reward for %s must be binary 0 or 1, got %v", result.Task, reward)
 	}
@@ -268,10 +273,10 @@ func populateSWERebenchVerifierScores(stage string, raw pierTaskResult, result *
 	return nil
 }
 
-func countSWERebenchTestStatuses(statuses map[string]string) (passed, total int) {
+func countSWERebenchTestStatuses(statuses map[string]bool) (passed, total int) {
 	total = len(statuses)
-	for _, status := range statuses {
-		if status == "PASSED" {
+	for _, ok := range statuses {
+		if ok {
 			passed++
 		}
 	}

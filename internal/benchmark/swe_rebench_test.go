@@ -208,6 +208,7 @@ func TestSWERebenchSelectionValidationAndDeepSWEIsolation(t *testing.T) {
 		}},
 		{"mixed configurationId", func(s *matrixSelection) { s.Tasks[1].PublishedVariance.ConfigurationID = "other-config" }},
 		{"model mismatch", func(s *matrixSelection) { s.Tasks[0].PublishedVariance.PublishedModel = "gemini-3.5-flash" }},
+		{"offline ungradable task", func(s *matrixSelection) { s.Tasks[0].ID = "livekit__agents-5944" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -359,11 +360,24 @@ func TestSWERebenchTreatmentAndSeparateVerifierStaging(t *testing.T) {
 
 	datasetRoot := t.TempDir()
 	writeSWERebenchTaskFixture(t, filepath.Join(datasetRoot, "tasks"), "Org__Repo-10", strings.Repeat("3", 64))
-	tasksRoot1, checksum1, envArgs1, err := prepareTaskExecution(BenchmarkSourceSWERebenchV2, datasetRoot, "Org__Repo-10", t.TempDir())
+	sourceChecksum, err := TaskTreeChecksum(filepath.Join(datasetRoot, "tasks", "Org__Repo-10"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stageSWERebenchTaskTOML([]byte("# comment-only task.toml\n")); err != nil {
+		t.Fatalf("empty/comment-only task.toml must not panic or fail: %v", err)
+	}
+	if _, _, _, err := prepareTaskExecution(BenchmarkSourceSWERebenchV2, datasetRoot, "Org__Repo-10", strings.Repeat("0", 64), t.TempDir()); err == nil {
+		t.Fatal("expected prepareTaskExecution to reject mismatched certified task checksum")
+	}
+	if _, _, _, err := prepareTaskExecution(BenchmarkSourceSWERebenchV2, datasetRoot, "ubugeeei-prod__vize-1508", "", t.TempDir()); err == nil {
+		t.Fatal("expected prepareTaskExecution to reject offline-ungradable SWE-rebench task")
+	}
+	tasksRoot1, checksum1, envArgs1, err := prepareTaskExecution(BenchmarkSourceSWERebenchV2, datasetRoot, "Org__Repo-10", sourceChecksum, t.TempDir())
 	if err != nil {
 		t.Fatalf("prepareTaskExecution failed: %v", err)
 	}
-	_, checksum2, _, err := prepareTaskExecution(BenchmarkSourceSWERebenchV2, datasetRoot, "Org__Repo-10", t.TempDir())
+	_, checksum2, _, err := prepareTaskExecution(BenchmarkSourceSWERebenchV2, datasetRoot, "Org__Repo-10", sourceChecksum, t.TempDir())
 	if err != nil || checksum1 == "" || checksum1 != checksum2 {
 		t.Fatalf("staged SWE-rebench checksum must be deterministic: %q vs %q err=%v", checksum1, checksum2, err)
 	}
@@ -401,7 +415,7 @@ func TestSWERebenchTreatmentAndSeparateVerifierStaging(t *testing.T) {
 func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	stage := t.TempDir()
 	mustWriteFile(t, filepath.Join(stage, "jobs", "run-1", "task-1", "verifier", "report.json"),
-		[]byte(`{"resolved":true,"fail_to_pass":{"t1":"PASSED","t2":"PASSED"},"pass_to_pass":{"p1":"PASSED","p2":"NOT_FOUND","p3":"PASSED"}}`), 0o600)
+		[]byte(`{"log_parser":"pytest","resolved":true,"parsed_counts":{"PASSED":4,"FAILED":1},"fail_to_pass":{"t1":true,"t2":true},"pass_to_pass":{"p1":true,"p2":false,"p3":true}}`), 0o600)
 	var raw pierTaskResult
 	if err := json.Unmarshal([]byte(`{"verifier_result":{"rewards":{"reward":1}}}`), &raw); err != nil {
 		t.Fatal(err)
@@ -416,7 +430,7 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 		t.Fatalf("unexpected normalized scores: %+v err=%v", res, err)
 	}
 	for _, badReward := range []float64{0, 0.5} {
-		raw.VerifierResult.Rewards.Reward = badReward
+		raw.VerifierResult.Rewards.Reward = float64Pointer(badReward)
 		if err := populateSWERebenchVerifierScores(stage, raw, &res); err == nil {
 			t.Fatalf("expected reward=%v mismatch/non-binary error", badReward)
 		}
@@ -426,7 +440,16 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(emptyStage, "jobs"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	raw.VerifierResult.Rewards.Reward = 0
+	for _, missingJSON := range []string{`{"verifier_result":{"rewards":{}}}`, `{"verifier_result":{"rewards":{"reward":null}}}`} {
+		var missingRaw pierTaskResult
+		if err := json.Unmarshal([]byte(missingJSON), &missingRaw); err != nil {
+			t.Fatal(err)
+		}
+		if err := populateSWERebenchVerifierScores(emptyStage, missingRaw, &res); err == nil {
+			t.Fatalf("expected missing/null reward %s to be rejected", missingJSON)
+		}
+	}
+	raw.VerifierResult.Rewards.Reward = float64Pointer(0)
 	resNoReport := res
 	resNoReport.F2PPassed, resNoReport.F2PTotal, resNoReport.F2PScore, resNoReport.P2PPassed, resNoReport.P2PTotal = 0, 0, 0, 0, 0
 	if err := populateSWERebenchVerifierScores(emptyStage, raw, &resNoReport); err != nil || resNoReport.Validate() != nil || resNoReport.PrimaryScore() != 0 {
@@ -466,8 +489,8 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	study := preparedStudy{
 		studyID: strings.Repeat("8", 64), selectionID: strings.Repeat("9", 64), selection: selection,
 		experiments: []preparedStudyExperiment{
-			{Name: "bare", identity: arms[0].ID, model: model, Reasoning: effort, inputHashes: map[string]string{}},
-			{Name: "agent-layer", identity: arms[1].ID, model: model, Reasoning: effort, inputHashes: map[string]string{}},
+			{studyExperiment: studyExperiment{Name: "bare", Reasoning: effort}, identity: arms[0].ID, model: model, effort: effort, inputHashes: map[string]string{}},
+			{studyExperiment: studyExperiment{Name: "agent-layer", Reasoning: effort}, identity: arms[1].ID, model: model, effort: effort, inputHashes: map[string]string{}},
 		},
 	}
 	report, _, htmlPath, err := buildStudyReport(study, matrixPreparation{
@@ -478,6 +501,7 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 		t.Fatalf("buildStudyReport failed: %v", err)
 	}
 	if report.Selection.BenchmarkSource != BenchmarkSourceSWERebenchV2 || report.Selection.Dataset != SWERebenchV2Dataset ||
+		report.Experiments[0].Reasoning != effort ||
 		math.Abs(*report.Experiments[0].Score-0.50) > 1e-9 || math.Abs(*report.Experiments[1].Score-0.80) > 1e-9 ||
 		report.Experiments[0].Tasks[1].ResolvedMean == nil || *report.Experiments[0].Tasks[1].ResolvedMean != 1.0 ||
 		len(report.Comparisons) != 1 || !report.Comparisons[0].Available || report.Comparisons[0].InferenceSource != inferenceSourcePublishedProxy {
@@ -489,6 +513,9 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 }
 
 func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
+	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) {
+		return nil, nil
+	})
 	repoRoot := t.TempDir()
 	datasetRoot := cachedTaskRootPath(repoRoot, BenchmarkSourceSWERebenchV2, SWERebenchV2Dataset)
 	writeSWERebenchTaskFixture(t, filepath.Join(datasetRoot, "tasks"), "Org__Repo-10", strings.Repeat("b", 64))

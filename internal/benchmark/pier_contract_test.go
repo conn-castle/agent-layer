@@ -836,6 +836,7 @@ with tempfile.TemporaryDirectory() as tmp:
     git("init", "-b", "main")
     git("config", "user.email", "test@example.com")
     git("config", "user.name", "Test")
+    git("config", "commit.gpgSign", "false")
     (repo / "hello.txt").write_text("base\n")
     git("add", "hello.txt")
     git("commit", "-m", "init")
@@ -886,7 +887,7 @@ with tempfile.TemporaryDirectory() as tmp:
         except RuntimeError:
             pass
 
-    # 2. _MODEL_PATCH_EXPORT_SCRIPT clears agent-dropped artifacts and writes ONLY model.patch matching submission.sha256.
+    # 2. digest() + _MODEL_PATCH_EXPORT_SCRIPT ignore hostile git diff config, clear agent-dropped artifacts, and write ONLY verified model.patch.
     sub = adapter.WorkspaceSubmission(str(repo), [".agent-layer"])
     sub.snapshot_path = root / "workspace.json"
     sub.snapshot()
@@ -895,20 +896,23 @@ with tempfile.TemporaryDirectory() as tmp:
     (wt / "hello.txt").write_text("fixed\n")
     git("add", "hello.txt", cwd=wt)
     git("commit", "-m", "fix", cwd=wt)
+    git("config", "diff.noprefix", "true")
     sub.collect()
     digest_file = root / "submission.sha256"
-    sub.digest(str(digest_file), require_changes=True)
+    staged_patch = root / "agent-layer-model.patch"
+    sub.digest(str(digest_file), require_changes=True, patch_destination=str(staged_patch))
     artifacts_dir = root / "artifacts"
     artifacts_dir.mkdir()
     (artifacts_dir / "hostile.txt").write_text("agent-poison")
     subprocess.run(
-        [sys.executable, "-c", adapter._MODEL_PATCH_EXPORT_SCRIPT, str(repo), str(artifacts_dir), str(sub.snapshot_path)],
+        [sys.executable, "-c", adapter._MODEL_PATCH_EXPORT_SCRIPT, str(staged_patch), str(artifacts_dir), str(digest_file)],
         check=True, text=True, capture_output=True,
     )
     assert [p.name for p in artifacts_dir.iterdir()] == ["model.patch"]
+    assert not staged_patch.exists()
     patch_bytes = (artifacts_dir / "model.patch").read_bytes()
     assert hashlib.sha256(patch_bytes).hexdigest() == digest_file.read_text().strip()
-    assert b"+fixed" in patch_bytes and b"-base" in patch_bytes
+    assert b"a/hello.txt" in patch_bytes and b"+fixed" in patch_bytes and b"-base" in patch_bytes
 
     # 3. AgentLayerPatchReplay(patch_only=True) clears artifacts, uploads model.patch, and verifies SHA-256.
     replay_uploaded = []
@@ -917,14 +921,14 @@ with tempfile.TemporaryDirectory() as tmp:
         replay_cmds.append((command, kwargs))
         return type("R", (), {"return_code": 0, "stdout": "", "stderr": ""})()
     async def replay_upload(src, dst):
-        replay_uploaded.append((Path(src).name, dst))
+        replay_uploaded.append((Path(src).name, dst, Path(src).read_bytes()))
     replay_env = type("RE", (), {"exec": staticmethod(replay_exec), "upload_file": staticmethod(replay_upload)})()
     replay_agent = adapter.AgentLayerPatchReplay(
         logs_dir=root / "logs-replay", model_name="openai/gpt-5.6-sol",
         replay_patch=str(artifacts_dir / "model.patch"), patch_only=True,
     )
     asyncio.run(replay_agent.run("", replay_env, None))
-    assert replay_uploaded == [("model.patch", "/logs/artifacts/model.patch")], replay_uploaded
+    assert replay_uploaded == [("model.patch", "/logs/artifacts/model.patch", patch_bytes)], replay_uploaded
     assert len(replay_cmds) == 2 and replay_cmds[0][1].get("user") == "root" and replay_cmds[1][1].get("user") == "root"
 
     # 4. Unconditional Python3 JSON preflight validators work without jq on PATH.
@@ -977,6 +981,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert agent_env.task_env_config.network_mode == NetworkMode.NO_NETWORK
     assert all(m.get("target") != "/logs/verifier" for m in agent_env._mounts_json), agent_env._mounts_json
 
+    false_kw_env = env_mod.CertifiedDockerEnvironment(
+        environment_dir=task_root / "environment",
+        environment_name="swe-rebench-false-kwargs",
+        session_id="sess-false",
+        trial_paths=TrialPaths(trial_dir=root / "trial"),
+        task_env_config=EnvironmentConfig(allow_internet=True, network_mode=NetworkMode.PUBLIC),
+        readiness_script=str(readiness),
+        pinned_image=pinned,
+        verifier_source_root=str(task_root / "tests"),
+        task_id="Org__Repo-10",
+        enforce_egress_lockdown="false",
+        isolate_agent_verifier_dir="false",
+    )
+    assert false_kw_env._isolate_agent_verifier_dir is False
+    assert false_kw_env.task_env_config.allow_internet is True
+    assert false_kw_env.task_env_config.network_mode == NetworkMode.PUBLIC
+
     verifier_env = env_mod.CertifiedDockerEnvironment(
         environment_dir=task_root / "tests",
         environment_name="swe-rebench-test",
@@ -1018,13 +1039,16 @@ with tempfile.TemporaryDirectory() as tmp:
     assert uploaded == [("model.patch", "/logs/artifacts/model.patch")], uploaded
     assert any("find /logs/artifacts" in cmd for cmd, _ in exec_calls), exec_calls
 
-    # Digest mismatch and symlinked model.patch fail closed.
+    # Digest mismatch and symlinked model.patch fail closed without calling upload_file.
+    before_mismatch = len(uploaded)
     (trial_agent / "submission.sha256").write_text("0" * 64 + "\n")
     try:
         asyncio.run(verifier_env.upload_dir(trial_artifacts, "/logs/artifacts"))
         raise AssertionError("expected submission.sha256 mismatch to fail")
     except RuntimeError as exc:
         assert "does not match submission.sha256" in str(exc), exc
+    assert len(uploaded) == before_mismatch, uploaded
+    before_symlink = len(uploaded)
     (trial_agent / "submission.sha256").unlink()
     (trial_artifacts / "model.patch").unlink()
     (trial_artifacts / "model.patch").symlink_to(trial_artifacts / "extra.txt")
@@ -1033,6 +1057,21 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError("expected symlinked model.patch to fail")
     except RuntimeError as exc:
         assert "non-symlink model.patch" in str(exc), exc
+    assert len(uploaded) == before_symlink, uploaded
+
+    # Failed directory clear raises immediately instead of proceeding to upload.
+    (trial_artifacts / "model.patch").unlink()
+    (trial_artifacts / "model.patch").write_bytes(patch_bytes)
+    async def failing_exec(command, **kwargs):
+        return type("R", (), {"return_code": 1, "stdout": "", "stderr": "read-only fs"})()
+    verifier_env.exec = failing_exec
+    before_clear_fail = len(uploaded)
+    try:
+        asyncio.run(verifier_env.upload_dir(trial_artifacts, "/logs/artifacts"))
+        raise AssertionError("expected failed artifacts dir clear to raise")
+    except RuntimeError as exc:
+        assert "read-only fs" in str(exc), exc
+    assert len(uploaded) == before_clear_fail, uploaded
 `
 	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, dir) // #nosec G204 -- pinned Pier tests SWE-rebench adapter contracts.
 	if output, err := command.CombinedOutput(); err != nil {

@@ -143,7 +143,7 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 		}
 	}()
 
-	tasksRoot, pierChecksum, startupArguments, err := prepareTaskExecution(request.BenchmarkSource, checkout, request.Task, replayStage)
+	tasksRoot, pierChecksum, startupArguments, err := prepareTaskExecution(request.BenchmarkSource, checkout, request.Task, request.TaskChecksum, replayStage)
 	if err != nil {
 		return AttemptResult{}, retainedReplayError(replayStage, err)
 	}

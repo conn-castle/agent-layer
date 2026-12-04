@@ -36,6 +36,12 @@ const EXPECTED_CONFIG_IDS = Object.freeze([
   "opus-5", "qwen3.5-35b-a3b", "qwen3.6-27b", "qwen3.6-35b-a3b", "sonnet-5",
 ]);
 const COMPLETE_CELL_RUNS = 5;
+const OFFLINE_UNGRADABLE_TASKS = Object.freeze([
+  "livekit__agents-5944",
+  "mvanhorn__cli-printing-press-2002",
+  "ubugeeei-prod__vize-1508",
+]);
+const OFFLINE_UNGRADABLE_TASK_SET = new Set(OFFLINE_UNGRADABLE_TASKS);
 const SNAPSHOT_SCHEMA = "swe-rebench-deltaselect-snapshot";
 const SNAPSHOT_SCHEMA_VERSION = 1;
 const SELECTION_SCHEMA = "swe-rebench-benchmark-selection";
@@ -205,10 +211,10 @@ function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
     const company = requireString(row.company, `${trialId}.company`);
     const scaffold = requireString(row.scaffold, `${trialId}.scaffold`);
     const reasoning = typeof row.reasoning_effort === "string" && row.reasoning_effort.trim() ? row.reasoning_effort.trim() : "n/a";
-    const runIndex = Number(row.run_index);
-    if (!Number.isInteger(runIndex) || runIndex < 0 || runIndex >= COMPLETE_CELL_RUNS) {
+    if (typeof row.run_index !== "number" || !Number.isInteger(row.run_index) || row.run_index < 0 || row.run_index >= COMPLETE_CELL_RUNS) {
       throw new Error(`${trialId}.run_index must be an integer from 0 through ${COMPLETE_CELL_RUNS - 1}.`);
     }
+    const runIndex = row.run_index;
     const score = typeof row.resolved === "boolean" ? (row.resolved ? 1 : 0) : row.resolved === 0 || row.resolved === 1 ? row.resolved : null;
     if (score === null) throw new Error(`${trialId}.resolved must be a boolean or 0/1.`);
 
@@ -244,8 +250,8 @@ function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
         pricingMatch, costSources: new Set(), trialCount: 0, taskCount: 0, completeCostTaskCount: 0,
       };
       configsMap.set(configId, config);
-    } else if (config.model !== canonicalModel || config.scaffold !== scaffold || config.reasoning !== reasoning) {
-      throw new Error(`Configuration ${configId} has inconsistent model/scaffold/reasoning across rows.`);
+    } else if (config.model !== canonicalModel || config.scaffold !== scaffold || config.reasoning !== reasoning || config.company !== company) {
+      throw new Error(`Configuration ${configId} has inconsistent model/scaffold/reasoning/company across rows.`);
     }
     config.trialCount += 1;
     if (trialCostSource) config.costSources.add(trialCostSource);
@@ -332,21 +338,26 @@ function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
     };
   });
 
+  const isLocalJsonl = provenance.provenanceKind === "local-jsonl";
+  const sourceMetadata = {
+    provenance: isLocalJsonl ? "local-jsonl" : "verified-parquet-shards",
+    url: isLocalJsonl ? provenance.sourceUrl : (provenance.sourceUrl ?? SOURCE_URL),
+    revision: isLocalJsonl ? null : (provenance.revision ?? HF_DATASET_REVISION),
+    ...(isLocalJsonl && provenance.localPath ? { localPath: provenance.localPath } : {}),
+    retrievedAt: provenance.retrievedAt, sha256: provenance.sourceSha256, pricingSha256: provenance.pricingSha256,
+    sourceTrialCount: rows.length, usableTrialCount: rows.length,
+    modelCount: new Set(configurations.map((c) => c.model)).size,
+    configurationCount: configurations.length,
+    pricedConfigurationCount: configurations.filter((c) => c.costSource !== null).length,
+    runnableConfigurationCount: configurations.filter((c) => c.runnable === true).length,
+    taskCount: tasks.length,
+  };
   return {
     schema: SNAPSHOT_SCHEMA,
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     benchmarkSource: BENCHMARK_SOURCE,
     dataset: DATASET,
-    source: {
-      url: provenance.sourceUrl ?? SOURCE_URL, revision: HF_DATASET_REVISION,
-      retrievedAt: provenance.retrievedAt, sha256: provenance.sourceSha256, pricingSha256: provenance.pricingSha256,
-      sourceTrialCount: rows.length, usableTrialCount: rows.length,
-      modelCount: new Set(configurations.map((c) => c.model)).size,
-      configurationCount: configurations.length,
-      pricedConfigurationCount: configurations.filter((c) => c.costSource !== null).length,
-      runnableConfigurationCount: configurations.filter((c) => c.runnable === true).length,
-      taskCount: tasks.length,
-    },
+    source: sourceMetadata,
     configurations,
     tasks,
     correlationMethod: {
@@ -407,7 +418,20 @@ function buildSWERebenchSelection(snapshot, options) {
   }
 
   const rows = buildRows(snapshot, config.id, COMPLETE_CELL_RUNS);
-  const selected = selectRowsWithinBudget(rows, budgetUsd, repetitions, minHeadroom, manualExclusions);
+  const effectiveExclusions = new Set([...manualExclusions, ...OFFLINE_UNGRADABLE_TASK_SET]);
+  const eligibleCount = rows.filter((row) => {
+    const meanCost = row.cell?.meanCost;
+    const headroom = row.cell ? 1 - row.cell.mean : -Infinity;
+    return (
+      !effectiveExclusions.has(row.id) &&
+      row.cell &&
+      row.calibration &&
+      Number.isFinite(meanCost) &&
+      meanCost > 0 &&
+      headroom + 1e-9 >= minHeadroom
+    );
+  }).length;
+  const selected = selectRowsWithinBudget(rows, budgetUsd, repetitions, minHeadroom, effectiveExclusions);
   const selectedRows = selected.rows.filter((r) => r.selected);
   if (selectedRows.length === 0) {
     throw new Error(`Budget $${budgetUsd} with ${repetitions} repetition(s) and min-headroom ${minHeadroom} selects 0 tasks for ${config.id}.`);
@@ -456,7 +480,7 @@ function buildSWERebenchSelection(snapshot, options) {
     repetitions,
     [snapshot.source.sha256, config.id, repetitions, selectedRows.map((r) => r.id).join("\0")].join("\0"),
   );
-  return { document, baselineEstimate, selectedCount: selectedRows.length, eligibleCount: rows.length - manualExclusions.size };
+  return { document, baselineEstimate, selectedCount: selectedRows.length, eligibleCount };
 }
 
 function resolveVerifiedParquetShards(parquetDir) {
@@ -482,7 +506,7 @@ function resolveVerifiedParquetShards(parquetDir) {
 function extractParquetRows(parquetPaths) {
   const result = childProcess.spawnSync(
     "uvx",
-    ["--with", "pyarrow", "python3", "-c", PARQUET_EXTRACTOR_PYTHON, ...parquetPaths],
+    ["--from", "pyarrow", "python", "-c", PARQUET_EXTRACTOR_PYTHON, ...parquetPaths],
     { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
   );
   if (result.error) throw new Error(`Failed to execute uvx pyarrow extractor: ${result.error.message}`);
@@ -542,12 +566,19 @@ function parseCliArgs(argv) {
       options: { snapshot: s, config: s, budget: s, repetitions: s, "min-headroom": s, exclude: { type: "string", multiple: true }, output: s },
     });
     for (const req of ["snapshot", "config", "budget", "repetitions"]) {
-      if (!v[req]) throw new Error(`Missing required argument --${req}.\n${usageText()}`);
+      if (!v[req] || v[req].trim() === "") throw new Error(`Missing required argument --${req}.\n${usageText()}`);
+    }
+    let minHeadroom;
+    if (v["min-headroom"] !== undefined) {
+      if (v["min-headroom"].trim() === "") {
+        throw new Error("--min-headroom must be a number between 0 and 1.");
+      }
+      minHeadroom = Number(v["min-headroom"]);
     }
     return {
       command, snapshotPath: v.snapshot, configId: v.config,
       budgetUsd: Number(v.budget), repetitions: Number(v.repetitions),
-      minHeadroom: v["min-headroom"] !== undefined ? Number(v["min-headroom"]) : undefined,
+      minHeadroom,
       manualExclusions: (v.exclude ?? []).flatMap((x) => x.split(",")).map((x) => x.trim()).filter(Boolean),
       outputPath: v.output ?? null,
     };
@@ -564,21 +595,35 @@ async function main(argv) {
   if (args.command === "build-snapshot") {
     const pricingBytes = fs.readFileSync(args.pricingPath);
     const pricing = parsePricingYaml(pricingBytes.toString("utf8"));
-    let rows, sourceSha256;
+    let rows, sourceSha256, provenance;
     if (args.trialsJsonlPath) {
-      const rawBytes = fs.readFileSync(args.trialsJsonlPath);
+      const resolvedPath = path.resolve(args.trialsJsonlPath);
+      const rawBytes = fs.readFileSync(resolvedPath);
       sourceSha256 = sha256Hex(rawBytes);
       rows = rawBytes.toString("utf8").split(/\r?\n/).filter((l) => l.trim() !== "").map((l) => JSON.parse(l));
+      provenance = {
+        provenanceKind: "local-jsonl",
+        sourceUrl: `local-jsonl://${path.basename(resolvedPath)}`,
+        localPath: resolvedPath,
+        revision: null,
+        sourceSha256,
+        pricingSha256: sha256Hex(pricingBytes),
+        retrievedAt: args.retrievedAt,
+      };
     } else {
       const verified = resolveVerifiedParquetShards(args.parquetDir ?? (await ensureDownloadedParquetShards(args.cacheDir)));
       sourceSha256 = verified.sha256;
       rows = extractParquetRows(verified.orderedPaths);
+      provenance = {
+        provenanceKind: "verified-parquet-shards",
+        sourceUrl: SOURCE_URL,
+        revision: HF_DATASET_REVISION,
+        sourceSha256,
+        pricingSha256: sha256Hex(pricingBytes),
+        retrievedAt: args.retrievedAt,
+      };
     }
-    const snapshot = buildSWERebenchSnapshot(rows, pricing, {
-      sourceSha256,
-      pricingSha256: sha256Hex(pricingBytes),
-      retrievedAt: args.retrievedAt,
-    });
+    const snapshot = buildSWERebenchSnapshot(rows, pricing, provenance);
     const serialized = `${JSON.stringify(snapshot)}\n`;
     fs.mkdirSync(path.dirname(path.resolve(args.outputPath)), { recursive: true });
     fs.writeFileSync(args.outputPath, serialized);
@@ -621,7 +666,7 @@ if (require.main === module) {
 module.exports = {
   BENCHMARK_SOURCE, COMPLETE_CELL_RUNS, COST_SOURCE_ESTIMATED, COST_SOURCE_PUBLISHED,
   DATASET, DEFAULT_PRICING_PATH, EXPECTED_CONFIG_IDS, EXPECTED_TASK_COUNT,
-  EXPECTED_TASK_SET_SHA256, HF_DATASET_REVISION, PINNED_PARQUET_SHARDS,
+  EXPECTED_TASK_SET_SHA256, HF_DATASET_REVISION, OFFLINE_UNGRADABLE_TASKS, PINNED_PARQUET_SHARDS,
   SELECTION_SCHEMA, SELECTION_SCHEMA_VERSION, SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA_VERSION, SOURCE_URL,
   buildSWERebenchSelection, buildSWERebenchSnapshot, estimateTrialCostFromTokens,
   lookupPricingModel, parseCliArgs, parsePricingYaml, resolveSelectorIdentity,

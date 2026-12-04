@@ -27,8 +27,8 @@ var sweRebenchPatchVerifierWrapper = `#!/bin/bash
 set -euo pipefail
 REPO_DIR=""
 for candidate in "$PWD" /app /testbed /workspace /repo; do
-  if [ -n "$candidate" ] && git -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    REPO_DIR=$(git -C "$candidate" rev-parse --show-toplevel)
+  if [ -n "$candidate" ] && git -c safe.directory='*' -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    REPO_DIR=$(git -c safe.directory='*' -C "$candidate" rev-parse --show-toplevel)
     break
   fi
 done
@@ -48,7 +48,7 @@ if [ -n "$EXTRA_ARTIFACTS" ]; then
   exit 1
 fi
 if [ -s "$PATCH" ]; then
-  git -C "$REPO_DIR" apply --binary "$PATCH"
+  git -c safe.directory='*' -C "$REPO_DIR" apply --binary "$PATCH"
 fi
 exec bash /tests/upstream_test.sh
 `
@@ -58,9 +58,12 @@ const sweRebenchEnvironmentAdapterPolicy = "enforce_egress_lockdown=true\nisolat
 // stageSWERebenchTaskTOML rewrites a Harbor SWE-rebench task.toml into the
 // effective separate-verifier, no-network grading contract.
 func stageSWERebenchTaskTOML(rawTOML []byte) ([]byte, error) {
-	var doc map[string]any
+	doc := map[string]any{}
 	if err := toml.Unmarshal(rawTOML, &doc); err != nil {
 		return nil, fmt.Errorf("decode staged SWE-rebench task.toml: %w", err)
+	}
+	if doc == nil {
+		doc = map[string]any{}
 	}
 	ensureTable := func(key string) map[string]any {
 		existing, ok := doc[key].(map[string]any)
@@ -85,8 +88,17 @@ func stageSWERebenchTaskTOML(rawTOML []byte) ([]byte, error) {
 // prepareSWERebenchStagedTask materializes a deterministic per-attempt task
 // wrapper that runs Pier's verifier in a fresh separate container from the
 // digest-pinned image and grades strictly from /logs/artifacts/model.patch.
-func prepareSWERebenchStagedTask(checkout, task, stage string) (tasksRoot, stagedTaskDir, stagedChecksum string, err error) {
+func prepareSWERebenchStagedTask(checkout, task, expectedTaskChecksum, stage string) (tasksRoot, stagedTaskDir, stagedChecksum string, err error) {
 	sourceTaskDir := filepath.Join(checkout, "tasks", task)
+	if expectedTaskChecksum != "" {
+		actualChecksum, checksumErr := TaskTreeChecksum(sourceTaskDir)
+		if checksumErr != nil {
+			return "", "", "", fmt.Errorf("checksum SWE-rebench source task %s: %w", task, checksumErr)
+		}
+		if actualChecksum != expectedTaskChecksum {
+			return "", "", "", fmt.Errorf("SWE-rebench task %s source checksum %q does not match certified checksum %q", task, actualChecksum, expectedTaskChecksum)
+		}
+	}
 	tasksRoot = filepath.Join(stage, "tasks")
 	stagedTaskDir = filepath.Join(tasksRoot, task)
 	if err = copyRequiredTree(sourceTaskDir, stagedTaskDir); err != nil {
@@ -126,7 +138,7 @@ func prepareSWERebenchStagedTask(checkout, task, stage string) (tasksRoot, stage
 	return tasksRoot, stagedTaskDir, stagedChecksum, nil
 }
 
-func prepareTaskExecution(source, checkout, task, stage string) (tasksRoot, expectedPierChecksum string, arguments []string, err error) {
+func prepareTaskExecution(source, checkout, task, expectedTaskChecksum, stage string) (tasksRoot, expectedPierChecksum string, arguments []string, err error) {
 	if !isSWERebenchSource(source) {
 		args, startupErr := prepareTaskStartup(checkout, task, stage)
 		if startupErr != nil {
@@ -138,7 +150,7 @@ func prepareTaskExecution(source, checkout, task, stage string) (tasksRoot, expe
 	if err != nil {
 		return "", "", nil, err
 	}
-	tasksRoot, stagedTaskDir, stagedChecksum, err := prepareSWERebenchStagedTask(checkout, task, stage)
+	tasksRoot, stagedTaskDir, stagedChecksum, err := prepareSWERebenchStagedTask(checkout, task, expectedTaskChecksum, stage)
 	if err != nil {
 		return "", "", nil, err
 	}

@@ -365,6 +365,9 @@ func validateSWERebenchMatrixSelection(selection matrixSelection) error {
 	var weight, cost float64
 	var publishedConfigurationID string
 	for _, task := range selection.Tasks {
+		if isSWERebenchOfflineUngradableTask(task.ID) {
+			return fmt.Errorf("benchmark selection task %q requires verifier network access in %s and cannot be graded offline", task.ID, SWERebenchV2Dataset)
+		}
 		if !validTaskName(BenchmarkSourceSWERebenchV2, task.ID) || seen[task.ID] || excluded[task.ID] ||
 			task.Repetitions != selection.Selector.IterationsPerTask || task.Weight <= 0 || !finite(task.Weight) ||
 			!finite(task.Calibration.Intercept) || !finite(task.Calibration.Slope) ||

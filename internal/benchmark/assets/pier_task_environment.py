@@ -127,6 +127,12 @@ def _hash_build_context(context_dir: Path, *extra_tokens: str) -> str:
     return digest.hexdigest()
 
 
+def _as_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes"}
+
+
 class CertifiedDockerEnvironment(DockerEnvironment):
     """Digest-pinned Docker environment certified before the agent starts."""
 
@@ -149,7 +155,7 @@ class CertifiedDockerEnvironment(DockerEnvironment):
     ) -> None:
         """Pin the task image and record its task-owned environment programs."""
         self._task_id = task_id
-        self._isolate_agent_verifier_dir = bool(isolate_agent_verifier_dir)
+        self._isolate_agent_verifier_dir = _as_bool(isolate_agent_verifier_dir)
         self._readiness_script = Path(readiness_script)
         if not self._readiness_script.is_file():
             raise RuntimeError("Task readiness program is missing")
@@ -171,7 +177,7 @@ class CertifiedDockerEnvironment(DockerEnvironment):
         task_env_config = kwargs.get("task_env_config")
         if task_env_config is None:
             raise RuntimeError("Task environment configuration is missing")
-        if enforce_egress_lockdown:
+        if _as_bool(enforce_egress_lockdown):
             from pier.models.task.config import NetworkMode
 
             task_env_config.allow_internet = False
@@ -432,11 +438,19 @@ class CertifiedDockerEnvironment(DockerEnvironment):
                         f"Verifier model.patch SHA-256 {actual_digest} does not match submission.sha256 {expected_digest}"
                     )
             clean_target = target_dir.rstrip("/")
-            await self.exec(
+            clear_result = await self.exec(
                 f"mkdir -p {shlex.quote(clean_target)} && "
                 f"find {shlex.quote(clean_target)} -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +",
                 user=0,
             )
+            if clear_result.return_code != 0:
+                detail = "\n".join(
+                    part.strip() for part in (clear_result.stdout, clear_result.stderr) if part and part.strip()
+                )
+                raise RuntimeError(
+                    f"Failed to prepare verifier artifacts directory {clean_target} "
+                    f"(exit {clear_result.return_code}){': ' + detail if detail else ''}"
+                )
             await self.upload_file(patch_path, f"{clean_target}/model.patch")
             return
         await super().upload_dir(source_dir, target_dir)
@@ -446,7 +460,15 @@ class CertifiedDockerEnvironment(DockerEnvironment):
         await self._start_docker_environment(force_build=force_build)
         if not self._is_agent_environment and self._use_prebuilt:
             tests_dir = str(self._env_paths.tests_dir)
-            await self.exec(f"mkdir -p {shlex.quote(tests_dir)}", user=0)
+            mkdir_result = await self.exec(f"mkdir -p {shlex.quote(tests_dir)}", user=0)
+            if mkdir_result.return_code != 0:
+                detail = "\n".join(
+                    part.strip() for part in (mkdir_result.stdout, mkdir_result.stderr) if part and part.strip()
+                )
+                raise RuntimeError(
+                    f"Failed to create verifier tests directory {tests_dir} "
+                    f"(exit {mkdir_result.return_code}){': ' + detail if detail else ''}"
+                )
             await self.upload_dir(
                 source_dir=self.environment_dir,
                 target_dir=tests_dir,

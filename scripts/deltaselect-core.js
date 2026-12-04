@@ -174,6 +174,13 @@ function calculateTaskCalibration(task, fullScores, completeCellRuns = 4) {
       target: fullScores.get(configuration),
     }));
   if (observations.length < 3) return null;
+  if (
+    observations.every(
+      (observation) => observation.predictor === observations[0].predictor,
+    )
+  ) {
+    return null;
+  }
 
   const predictorMean = mean(
     observations.map((observation) => observation.predictor),

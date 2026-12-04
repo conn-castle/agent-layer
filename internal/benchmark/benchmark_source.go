@@ -32,8 +32,8 @@ command -v git >/dev/null 2>&1 || { echo "git is required in task container" >&2
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required in task container" >&2; exit 1; }
 ws=""
 for candidate in "$PWD" /app /testbed /workspace /repo; do
-  if [ -n "$candidate" ] && git -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    ws=$(git -C "$candidate" rev-parse --show-toplevel)
+  if [ -n "$candidate" ] && git -c safe.directory='*' -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    ws=$(git -c safe.directory='*' -C "$candidate" rev-parse --show-toplevel)
     break
   fi
 done
@@ -41,8 +41,8 @@ if [ -z "$ws" ]; then
   echo "Unable to locate git workspace from $PWD" >&2
   exit 1
 fi
-base=$(git -C "$ws" rev-parse HEAD)
-git -C "$ws" merge-tree --write-tree --no-messages "$base" "$base" >/dev/null
+base=$(git -c safe.directory='*' -C "$ws" rev-parse HEAD)
+git -c safe.directory='*' -C "$ws" merge-tree --write-tree --no-messages "$base" "$base" >/dev/null
 python3 -c 'import json'
 `
 
@@ -82,6 +82,12 @@ var (
 		return command.CombinedOutput()
 	}
 )
+
+// NormalizeBenchmarkSource trims and validates a benchmark source identifier,
+// defaulting an empty value to DeepSWE.
+func NormalizeBenchmarkSource(source string) (string, error) {
+	return normalizeBenchmarkSource(source)
+}
 
 func normalizeBenchmarkSource(source string) (string, error) {
 	switch strings.TrimSpace(source) {
@@ -327,6 +333,9 @@ func listPinnedHarborTasks(datasetRoot, dataset string) ([]benchmarkPlanTask, er
 	}
 	tasks := make([]benchmarkPlanTask, 0, len(manifest.TaskChecksums))
 	for taskID := range manifest.TaskChecksums {
+		if isSWERebenchOfflineUngradableTask(taskID) {
+			continue
+		}
 		tasks = append(tasks, benchmarkPlanTask{ID: taskID})
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
@@ -387,6 +396,9 @@ func sweRebenchVerifierContractSHA256() (string, error) {
 func loadSWERebenchTaskReadiness(datasetRoot, task string) (loadedTaskReadiness, error) {
 	if !validTaskName(BenchmarkSourceSWERebenchV2, task) {
 		return loadedTaskReadiness{}, fmt.Errorf("invalid SWE-rebench task %q", task)
+	}
+	if isSWERebenchOfflineUngradableTask(task) {
+		return loadedTaskReadiness{}, fmt.Errorf("SWE-rebench task %q requires verifier network access in %s and cannot be graded offline", task, SWERebenchV2Dataset)
 	}
 	taskDir := filepath.Join(datasetRoot, "tasks", task)
 	image, digest, err := parseSWERebenchTaskImage(filepath.Join(taskDir, "environment", "Dockerfile"))

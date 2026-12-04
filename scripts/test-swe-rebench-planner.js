@@ -14,6 +14,7 @@ const {
   COST_SOURCE_PUBLISHED,
   DATASET,
   DEFAULT_PRICING_PATH,
+  OFFLINE_UNGRADABLE_TASKS,
   SELECTION_SCHEMA,
   SNAPSHOT_SCHEMA,
   SOURCE_URL,
@@ -21,10 +22,12 @@ const {
   buildSWERebenchSnapshot,
   estimateTrialCostFromTokens,
   lookupPricingModel,
+  parseCliArgs,
   parsePricingYaml,
   resolveSelectorIdentity,
   resolveVerifiedParquetShards,
 } = require("./swe-rebench-deltaselect.js");
+const { calculateTaskCalibration } = require("./deltaselect-core.js");
 
 function makeFixtureRows({ publishedNonClaude = false } = {}) {
   const configs = [
@@ -252,6 +255,69 @@ test("selector validates model coherence, skips partial-cost cells, and rejects 
   assert.ok(!codex.document.tasks.some((t) => t.id === "org__partial-cost-4"));
   assert.ok(!codex.document.tasks.some((t) => t.id === "org__repo-1"));
   assert.equal(codex.document.tasks.length, 2);
+  assert.equal(codex.eligibleCount, 2);
+
+  // Offline-ungradable tasks are excluded from both selection and eligibleCount.
+  const offlineRows = makeFixtureRows().map((row) =>
+    row.instance_id === "org__repo-2"
+      ? { ...row, instance_id: OFFLINE_UNGRADABLE_TASKS[0], trajectory_id: row.trajectory_id.replace("org__repo-2", OFFLINE_UNGRADABLE_TASKS[0]) }
+      : row,
+  );
+  const offlineSnapshot = buildSWERebenchSnapshot(
+    offlineRows,
+    pricing,
+    { sourceSha256: "d".repeat(64), pricingSha256: "e".repeat(64), retrievedAt: "2026-12-03T00:00:00.000Z" },
+    { validatePinnedPopulation: false },
+  );
+  const offlineCodex = buildSWERebenchSelection(offlineSnapshot, { configId: "codex", budgetUsd: 100, repetitions: 2 });
+  assert.ok(!offlineCodex.document.tasks.some((t) => t.id === OFFLINE_UNGRADABLE_TASKS[0]));
+  assert.equal(offlineCodex.eligibleCount, 2);
+
+  // Reject null run_index, conflicting company, constant predictors, blank --min-headroom, and record local JSONL provenance separately.
+  const nullRunRows = makeFixtureRows();
+  nullRunRows[0].run_index = null;
+  assert.throws(
+    () => buildSWERebenchSnapshot(nullRunRows, pricing, { sourceSha256: "d".repeat(64), pricingSha256: "e".repeat(64), retrievedAt: "2026-12-03T00:00:00.000Z" }, { validatePinnedPopulation: false }),
+    /run_index must be an integer/,
+  );
+  const badCompanyRows = makeFixtureRows();
+  const secondCodex = badCompanyRows.find((r) => r.agent_config_id === "codex" && r.run_index === 1);
+  secondCodex.company = "DifferentCo";
+  assert.throws(
+    () => buildSWERebenchSnapshot(badCompanyRows, pricing, { sourceSha256: "d".repeat(64), pricingSha256: "e".repeat(64), retrievedAt: "2026-12-03T00:00:00.000Z" }, { validatePinnedPopulation: false }),
+    /inconsistent model\/scaffold\/reasoning\/company/,
+  );
+  const constantCal = calculateTaskCalibration(
+    { cells: { a: { n: 5, mean: 0.2 }, b: { n: 5, mean: 0.2 }, c: { n: 5, mean: 0.2 } } },
+    new Map([["a", 0.3], ["b", 0.5], ["c", 0.8]]),
+    5,
+  );
+  assert.equal(constantCal, null);
+  assert.throws(
+    () => parseCliArgs(["select", "--snapshot", "s.json", "--config", "codex", "--budget", "10", "--repetitions", "1", "--min-headroom="]),
+    /--min-headroom/,
+  );
+  assert.equal(
+    parseCliArgs(["select", "--snapshot", "s.json", "--config", "codex", "--budget", "10", "--repetitions", "1", "--min-headroom=0"]).minHeadroom,
+    0,
+  );
+  const localSnap = buildSWERebenchSnapshot(
+    makeFixtureRows(),
+    pricing,
+    {
+      provenanceKind: "local-jsonl",
+      sourceUrl: "local-jsonl://export.jsonl",
+      localPath: "/tmp/export.jsonl",
+      sourceSha256: "f".repeat(64),
+      pricingSha256: "e".repeat(64),
+      retrievedAt: "2026-12-03T00:00:00.000Z",
+    },
+    { validatePinnedPopulation: false },
+  );
+  assert.equal(localSnap.source.provenance, "local-jsonl");
+  assert.equal(localSnap.source.revision, null);
+  assert.notEqual(localSnap.source.url, SOURCE_URL);
+  assert.equal(buildSWERebenchSelection(localSnap, { configId: "codex", budgetUsd: 100, repetitions: 2 }).document.snapshot.url, "local-jsonl://export.jsonl");
 
   // Unavailable claude-code (fails closed on auth preflight) and unpriced configs are rejected.
   assert.throws(

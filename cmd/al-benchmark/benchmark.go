@@ -456,8 +456,17 @@ func newBenchmarkReadinessCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if cmd.Flags().Changed("benchmark") && benchmarkSource != studySource {
-					return fmt.Errorf("--benchmark %q conflicts with study benchmark source %q", benchmarkSource, studySource)
+				if cmd.Flags().Changed("benchmark") {
+					if strings.TrimSpace(benchmarkSource) == "" {
+						return fmt.Errorf("--benchmark must not be empty")
+					}
+					normalizedBenchmark, normErr := bench.NormalizeBenchmarkSource(benchmarkSource)
+					if normErr != nil {
+						return normErr
+					}
+					if normalizedBenchmark != studySource {
+						return fmt.Errorf("--benchmark %q conflicts with study benchmark source %q", normalizedBenchmark, studySource)
+					}
 				}
 				benchmarkSource = studySource
 				dataset = studyDataset

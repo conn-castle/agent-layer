@@ -32,6 +32,19 @@ const (
 	SWERebenchV2TrajectoriesSourceURL = "https://huggingface.co/datasets/nebius/SWE-rebench-leaderboard-trajectories/tree/main/data/multilingual_2026_07"
 )
 
+// sweRebenchOfflineUngradableTasks lists pinned 2026-07-r4 tasks documented by
+// the upstream Harbor release as requiring verifier network access even for the
+// Oracle patch, so they cannot be graded under enforced no-network lockdown.
+var sweRebenchOfflineUngradableTasks = map[string]bool{
+	"livekit__agents-5944":              true,
+	"mvanhorn__cli-printing-press-2002": true,
+	"ubugeeei-prod__vize-1508":          true,
+}
+
+func isSWERebenchOfflineUngradableTask(task string) bool {
+	return sweRebenchOfflineUngradableTasks[task]
+}
+
 func validTreatmentMode(mode string) bool {
 	return mode == TreatmentInstructionsOnly || mode == TreatmentInstructionsAndSkills || mode == TreatmentCustomRunner
 }
