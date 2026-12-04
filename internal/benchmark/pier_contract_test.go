@@ -1130,7 +1130,7 @@ with tempfile.TemporaryDirectory() as tmp:
         root_py_dir.mkdir(parents=True)
         root_py = root_py_dir / "python3.13"
         root_py.write_text(
-            f"#!/bin/sh\nprintf 'root\\n' >> {shlex.quote(str(py_log))}\nexec {shlex.quote(real_python3)} \"$@\"\n",
+            f"#!/bin/sh\nprintf 'root|%s\\n' \"$1\" >> {shlex.quote(str(py_log))}\nexec {shlex.quote(real_python3)} \"$@\"\n",
             encoding="utf-8",
         )
         os.chmod(root_py, 0o755)
@@ -1266,18 +1266,25 @@ with tempfile.TemporaryDirectory() as tmp:
         EnvironmentPaths.artifacts_dir = orig_artifacts_dir
 
     # Verified exported patch exists, matches submission.sha256, root export used
-    # root_py with -I (never agent_py), and neither PATH gained python3.
+    # root_py with -IS (no site-packages/sitecustomize/.pth loading, never agent_py),
+    # and neither PATH gained python3.
     exported = (artifacts_dir / "model.patch").read_bytes()
     assert b"agent-layer-preflight.probe" in exported, exported
     assert (agent_dir / "submission.sha256").read_text().strip() == hashlib.sha256(exported).hexdigest()
     assert not (agent_no_py_bin / "python3").exists() and not (root_no_py_bin / "python3").exists()
     export_cmds = [cmd for cmd in root_executed if str(artifacts_dir) in cmd]
     assert len(export_cmds) == 1, root_executed
-    assert f"{shlex.quote(str(root_py))} -I -" in export_cmds[0], export_cmds[0]
+    assert f"{shlex.quote(str(root_py))} -IS -" in export_cmds[0], export_cmds[0]
     assert str(agent_py) not in export_cmds[0], export_cmds[0]
+    # Confirm -IS suppresses site and excludes site-packages/dist-packages from sys.path.
+    is_check = subprocess.run(
+        [str(root_py), "-IS", "-c", "import sys; assert 'site' not in sys.modules; assert not any('site-packages' in p or 'dist-packages' in p for p in sys.path)"],
+        env=root_no_py_env, text=True, capture_output=True,
+    )
+    assert is_check.returncode == 0, is_check.stderr
     if os.geteuid() != 0:
         invocations = py_log.read_text(encoding="utf-8").splitlines()
-        assert "agent" in invocations and "root" in invocations, invocations
+        assert "agent" in invocations and "root|-IS" in invocations, invocations
     else:
         # When running as root, verify _ROOT_PYTHON3_PROBE_COMMAND rejects an
         # interpreter placed under world-writable /tmp.
@@ -1375,7 +1382,7 @@ with tempfile.TemporaryDirectory() as tmp:
         treatment_mode="bare", remote_workspace="auto", export_model_patch=True,
     )
     swe_grok_run = swe_grok.install_spec().steps[0].run
-    assert "--no-cache" in swe_grok_run and "_al_check_root_tree" in swe_grok_run and '"$py" -I -c' in swe_grok_run and "python3 -c" not in swe_grok_run, swe_grok_run
+    assert "--no-cache" in swe_grok_run and "_al_check_root_path" in swe_grok_run and '"$py" -IS -c' in swe_grok_run and "python3 -c" not in swe_grok_run, swe_grok_run
     deep_grok = adapter.AgentLayerGrok(
         logs_dir=root / "logs-grok-deep", model_name="grok-4.5", version=adapter.AgentLayerGrok.PINNED_VERSION,
         treatment_agent="grok", treatment_model="grok-4.5", treatment_reasoning_effort="low",

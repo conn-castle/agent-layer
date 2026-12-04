@@ -58,7 +58,7 @@ if [ -z "$ws" ]; then
 fi
 base=$(git -c safe.directory='*' -C "$ws" rev-parse HEAD)
 git -c safe.directory='*' -C "$ws" merge-tree --write-tree --no-messages "$base" "$base" >/dev/null
-"$py" -I -c 'import json, sys; assert sys.version_info[0] == 3'
+"$py" -IS -c 'import json, sys; assert sys.version_info[0] == 3'
 `
 
 type benchmarkTarget struct {

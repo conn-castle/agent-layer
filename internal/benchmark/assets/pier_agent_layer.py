@@ -692,16 +692,23 @@ _ROOT_PYTHON3_RESOLVE_SNIPPET = (
     '      _p=$(dirname "$_p"); '
     "    done; "
     "  }; "
-    '  _al_check_root_tree "$py" || { echo "Refusing untrusted Python 3 path: $py" >&2; exit 1; }; '
-    '  _al_check_root_tree "$real_py" || { echo "Refusing untrusted Python 3 target: $real_py" >&2; exit 1; }; '
-    '  _py_prefix=$(dirname "$(dirname "$real_py")"); '
-    '  if [ -d "$_py_prefix/lib" ]; then '
-    '    _al_check_root_tree "$_py_prefix/lib" || { echo "Refusing untrusted Python 3 installation: $_py_prefix/lib" >&2; exit 1; }; '
-    "  fi; "
-    '  _py_stdlib="$_py_prefix/lib/$(basename "$real_py")"; '
-    '  if [ -d "$_py_stdlib" ]; then '
-    '    _al_check_root_tree "$_py_stdlib" || { echo "Refusing untrusted Python 3 stdlib: $_py_stdlib" >&2; exit 1; }; '
-    "  fi; "
+    "  _al_check_root_path() { "
+    '    _al_check_root_tree "$1" || return 1; '
+    '    _t=$(readlink -f "$1" 2>/dev/null || true); '
+    '    [ -n "$_t" ] && _al_check_root_tree "$_t" || return 1; '
+    "  }; "
+    '  _al_check_root_path "$py" || { echo "Refusing untrusted Python 3 path: $py" >&2; exit 1; }; '
+    '  _py_bin=$(dirname "$real_py"); '
+    '  _py_prefix=$(dirname "$_py_bin"); '
+    '  _py_ver=$(basename "$real_py"); '
+    '  _py_lib="${_py_prefix%/}/lib"; '
+    '  _py_stdlib="$_py_lib/$_py_ver"; '
+    '  _py_zip="$_py_lib/$(printf "%s" "$_py_ver" | tr -d .).zip"; '
+    '  for _extra in "$_py_bin/pyvenv.cfg" "${_py_prefix%/}/pyvenv.cfg" "$_py_lib" "$_py_zip" "$_py_stdlib" "$_py_stdlib/lib-dynload" "$_py_stdlib/encodings"; do '
+    '    if [ -e "$_extra" ] || [ -L "$_extra" ]; then '
+    '      _al_check_root_path "$_extra" || { echo "Refusing untrusted Python 3 installation: $_extra" >&2; exit 1; }; '
+    "    fi; "
+    "  done; "
     "fi; "
     'py="$real_py"'
 )
@@ -1427,7 +1434,7 @@ class _AgentLayerTreatment:
             ).decode("ascii")
             gate_path = "/usr/local/lib/al_dispatch_gate.py"
             launcher = base64.b64encode(
-                f"#!/bin/sh\nexec {shlex.quote(python3)} -I {gate_path} \"$@\"\n".encode("utf-8")
+                f"#!/bin/sh\nexec {shlex.quote(python3)} -IS {gate_path} \"$@\"\n".encode("utf-8")
             ).decode("ascii")
             await self.exec_as_root(
                 environment,
@@ -1773,7 +1780,7 @@ for session_id in sorted(ids):
                 environment,
                 command=(
                     f"printf '%s' '{encoded_export}' | base64 -d | "
-                    f"{shlex.quote(root_python3)} -I - {shlex.quote(staged_patch)} "
+                    f"{shlex.quote(root_python3)} -IS - {shlex.quote(staged_patch)} "
                     f"{shlex.quote(str(EnvironmentPaths.artifacts_dir))} "
                     f"{shlex.quote(digest_path)}"
                 ),
@@ -2287,7 +2294,7 @@ class _AgentLayerStreamAgent(_AgentLayerTreatment, BaseInstalledAgent):
         # vendor bootstrap script, and it verifies before replacing the binary.
         if self._export_model_patch or self._remote_workspace_spec:
             fetch_prefix = f"{_ROOT_PYTHON3_RESOLVE_SNIPPET}; "
-            python_cmd = '"$py" -I'
+            python_cmd = '"$py" -IS'
         else:
             fetch_prefix = ""
             python_cmd = "python3"
@@ -2639,7 +2646,7 @@ class AgentLayerPatchReplay(BaseAgent):
             verify_result = await environment.exec(
                 command=(
                     f"{_ROOT_PYTHON3_RESOLVE_SNIPPET}; "
-                    '"$py" -I -c '
+                    '"$py" -IS -c '
                     + shlex.quote(
                         "import hashlib, sys; "
                         f"got = hashlib.sha256(open({patch_dest!r}, 'rb').read()).hexdigest(); "
