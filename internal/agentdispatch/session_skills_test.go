@@ -356,13 +356,24 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	}
 	writeTestFile(t, filepath.Join(grokOverlay, "sessions", "chat_history.jsonl"), "{\"ok\":true}\n", 0o600)
 	mustNoErr(t, os.WriteFile(filepath.Join(grokOverlay, "sandbox-blocked.999"), nil, 0o000)) // #nosec G306 -- Grok 0000 sentinel fixture.
-	mustNoErr(t, os.Mkdir(filepath.Join(grokOverlay, "locked-dir"), 0o500))
+	lockedDir := filepath.Join(grokOverlay, "locked-dir")
+	writeTestFile(t, filepath.Join(lockedDir, "child"), "x", 0o600)
+	mustNoErr(t, os.Chmod(lockedDir, 0o500)) // #nosec G302 -- read-only dir with child exercises removeOverlayDir EACCES retry.
 	mustNoErr(t, removeSessionMCPArtifacts(grokRun.Dir))
 	if _, err := os.Lstat(grokOverlay); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("grok overlay not removed: %v", err)
 	}
 	if !strings.Contains(readTestFile(t, filepath.Join(grokHome, "sessions", "chat_history.jsonl")), `"ok":true`) || readTestFile(t, filepath.Join(grokHome, "config.toml")) != origGrokCfg {
 		t.Fatal("canonical grok session lost or config.toml mutated")
+	}
+	// Symlinked canonical hooks directory must still copy its hook scripts as regular files.
+	realHooksDir := filepath.Join(t.TempDir(), "real-hooks")
+	writeTestFile(t, filepath.Join(realHooksDir, "linked.sh"), "#!/bin/sh\n", 0o700)
+	mustNoErr(t, os.RemoveAll(filepath.Join(grokHome, "hooks")))
+	mustNoErr(t, os.Symlink(realHooksDir, filepath.Join(grokHome, "hooks")))
+	symOverlay, _ := clients.GetEnv(buildSkillCmd(t, AgentGrok, project, root, []string{}, dispatchModeFresh, "", allowAlpha, newSkillTestRun(t, root, AgentGrok, dispatchModeFresh)).Env, grok.EnvHome)
+	if info, err := os.Lstat(filepath.Join(symOverlay, "hooks", "linked.sh")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("symlinked hooks/linked.sh must be copied as a regular file: %v", err)
 	}
 	// Symlinked canonical hooks-paths must fail closed.
 	mustNoErr(t, os.Remove(filepath.Join(grokHome, "hooks-paths")))

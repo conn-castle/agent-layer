@@ -612,11 +612,15 @@ func copyRegularDirTree(src, dst string) error {
 	if err != nil || !info.IsDir() {
 		return err
 	}
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, walkErr error) error {
+	resolvedSrc, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(resolvedSrc, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		rel, err := filepath.Rel(src, path)
+		rel, err := filepath.Rel(resolvedSrc, path)
 		if err != nil {
 			return err
 		}
@@ -650,15 +654,15 @@ func removeOverlayDir(dir string) error {
 	}
 	if info, lerr := os.Lstat(dir); lerr == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
 		_ = os.Chmod(dir, 0o700) // #nosec G302 -- owner-only directory permissions required to open and traverse overlay root.
-	}
-	if root, openErr := os.OpenRoot(dir); openErr == nil {
-		_ = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
-			if walkErr == nil && rel != "." && d.IsDir() && d.Type()&fs.ModeSymlink == 0 {
-				_ = root.Chmod(rel, 0o700) // #nosec G302 -- owner-only directory permissions required to traverse and remove overlay entries.
-			}
-			return nil
-		})
-		_ = root.Close()
+		if root, openErr := os.OpenRoot(dir); openErr == nil {
+			_ = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+				if walkErr == nil && rel != "." && d.IsDir() && d.Type()&fs.ModeSymlink == 0 {
+					_ = root.Chmod(rel, 0o700) // #nosec G302 -- owner-only directory permissions required to traverse and remove overlay entries.
+				}
+				return nil
+			})
+			_ = root.Close()
+		}
 	}
 	if retryErr := os.RemoveAll(dir); retryErr != nil && !errors.Is(retryErr, os.ErrNotExist) {
 		return retryErr
