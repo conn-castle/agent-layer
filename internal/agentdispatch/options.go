@@ -59,6 +59,7 @@ type AgentOption struct {
 	Model             FieldOption      `json:"model"`
 	ReasoningEffort   FieldOption      `json:"reasoning_effort"`
 	SessionMCPServers CapabilityOption `json:"session_mcp_servers"`
+	SessionSkills     CapabilityOption `json:"session_skills"`
 	SubscriptionQuota CapabilityOption `json:"subscription_quota"`
 }
 
@@ -158,6 +159,7 @@ func buildTargetOptions(cfg config.Config, discovery agentoptions.DiscoveryReque
 				Model:             fieldOptionWithDiscovery(cfg, target, agentoptions.KindModel, fieldDiscovery),
 				ReasoningEffort:   fieldOptionWithDiscovery(cfg, target, agentoptions.KindReasoningEffort, fieldDiscovery),
 				SessionMCPServers: sessionMCPServersCapability(target),
+				SessionSkills:     sessionSkillsCapability(target),
 				SubscriptionQuota: subscriptionQuotaCapability(target.Name),
 			}
 		})
@@ -205,6 +207,13 @@ func sessionMCPServersCapability(target targetMeta) CapabilityOption {
 	return CapabilityOption{
 		Supported: target.SessionMCPServersSupported,
 		Reason:    target.SessionMCPServersReason,
+	}
+}
+
+func sessionSkillsCapability(target targetMeta) CapabilityOption {
+	return CapabilityOption{
+		Supported: target.SessionSkillsSupported,
+		Reason:    target.SessionSkillsReason,
 	}
 }
 

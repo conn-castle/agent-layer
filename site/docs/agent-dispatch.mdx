@@ -67,6 +67,7 @@ Start independent conversations for parallel work. When a completed specialist n
 - [MCP tools](#mcp-tools)
 - [CLI commands](#cli-commands)
 - [Session-scoped MCP servers](#session-scoped-mcp-servers)
+- [Session-scoped skills](#session-scoped-skills)
 - [Subscription quota](#subscription-quota)
 - [Conversation lifecycle](#conversation-lifecycle)
 - [Results and errors](#results-and-errors)
@@ -151,7 +152,7 @@ The server exposes seven Agent Dispatch tools:
 | `dispatch_inspect` | Observe invocation state and termination confirmation. |
 | `dispatch_output` | Read bounded final-answer or event text. |
 
-`dispatch_start` accepts an `agent`, optional `model`, `reasoning_effort`, `role`, `skill`, and `max_depth`, plus exactly one of `prompt` or `prompt_file`. `role` is caller-defined workflow evidence retained on the run record; it does not change provider selection or prompt text. `max_depth` is an optional positive integer that tightens the nested dispatch depth cap for the conversation and its descendants. `dispatch_continue` accepts a handle and exactly one prompt source. Wait, cancel, inspect, and output accept exactly one of `handle` or `invocation_id`. An old invocation ID never follows a later continuation. Inspect does not return prompt text.
+`dispatch_start` accepts an `agent`, optional `model`, `reasoning_effort`, `role`, `skill`, `allowed_skills`, and `max_depth`, plus exactly one of `prompt` or `prompt_file`. `role` is caller-defined workflow evidence retained on the run record; it does not change provider selection or prompt text. `allowed_skills` optionally restricts which configured repository skills load for the conversation (omit for all configured repo skills, `[]` for none, or name specific skills). `max_depth` is an optional positive integer that tightens the nested dispatch depth cap for the conversation and its descendants. `dispatch_continue` accepts a handle and exactly one prompt source. Wait, cancel, inspect, and output accept exactly one of `handle` or `invocation_id`. An old invocation ID never follows a later continuation. Inspect does not return prompt text.
 
 The MCP server returns structured results and a serialized text fallback for clients that do not yet consume structured MCP output.
 
@@ -169,6 +170,7 @@ al dispatch start --agent codex \
   [--reasoning-effort <effort>] \
   [--role <role>] \
   [--skill <skill>] \
+  [--allow-skill <name>... | --no-skills] \
   [--max-depth <N>] \
   [--reservation <handle>] \
   [--mcp-config <path>]... \
@@ -190,7 +192,7 @@ al dispatch cancel <handle-or-invocation-id>
 
 `--prompt-file` avoids shell escaping and command-length limits for substantial prompts. Prompt sources are limited to 10 MiB, a named pipe is read until its writer closes, and interrupting the command (or ending the MCP request) before the prompt is read cancels the start or continuation without contacting the provider. `--skill` names a known user-managed or imported Agent Layer skill. Dispatch prepends the target's native skill invocation to the prompt—for example `$review` for Codex or `/review` for another target. The skill must already be projected for that target; run `al sync` if start reports it missing. `dispatch_continue` does not accept a skill.
 
-`continue` retains the conversation's provider, model, reasoning effort, effective `max_depth` cap, and provider context. It accepts a new prompt only after the current invocation reaches a terminal state.
+`continue` retains the conversation's provider, model, reasoning effort, effective `max_depth` cap, session-scoped MCP servers, session-scoped skills, and provider context. It accepts a new prompt only after the current invocation reaches a terminal state.
 
 Every successful CLI command writes exactly one JSON object to standard output. Diagnostics go to standard error.
 
@@ -209,6 +211,16 @@ al dispatch wait abc123
 Use repeatable `--mcp-config <path>` flags on `al dispatch start` to attach stdio MCP servers to a conversation with any dispatch provider. Each path names a JSON file containing an `mcpServers` object. Agent Layer stores the definitions privately and reattaches them on continuation. This flag is available through the CLI.
 
 Tools from explicitly attached servers run without interactive approval prompts in every `approvals.mode`. Attach only server definitions you trust. See the [session MCP configuration and permission rules](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#session-scoped-mcp-servers).
+
+### Session-scoped skills
+
+Restrict which configured repository skills (`.agent-layer/skills/` and `.agent-layer/skills-imported/`) a conversation loads without modifying shared checkout skill directories:
+
+- **Default (all repo skills):** omit `--allow-skill` / `--no-skills` on the CLI, or omit `allowed_skills` in MCP `dispatch_start`.
+- **No repo skills:** pass `--no-skills` on the CLI, or `"allowed_skills": []` in MCP. Non-colliding provider built-ins stay untouched; on Claude (`skillOverrides`) and Antigravity (`skills.json` `exclude`), which filter by bare skill name, excluding a repo skill that shares a built-in's exact name also suppresses that built-in.
+- **Specific repo skills:** pass repeatable `--allow-skill <name>` on the CLI (mutually exclusive with `--no-skills`), or `"allowed_skills": ["skill-a", "skill-b"]` in MCP.
+
+`start` validates allowlisted names against configured repository skills before launch (and rejects `--skill <name>` if excluded by the session skill scope). The scope is persisted on the conversation and reused on every `continue` without rechecking skills removed later (if a previously allowlisted skill is later removed from repository config, any leftover stale projection stays disabled on `continue`), across all five dispatch providers (`codex`, `claude`, `muse`, `grok`, and `antigravity`), reported via `session_skills.supported` in `options`. See [session-scoped skills](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#session-scoped-skills).
 
 ### Subscription quota
 

@@ -60,6 +60,10 @@ func Start(opts StartOptions) error {
 	if err := validateRequestedMaxDepth(opts.MaxDepth); err != nil {
 		return err
 	}
+	allowedSkills, err := validateSessionSkillsSyntax(opts.AllowedSkills)
+	if err != nil {
+		return err
+	}
 	requestedMaxDepth := 0
 	if opts.MaxDepth != nil {
 		requestedMaxDepth = *opts.MaxDepth
@@ -79,6 +83,10 @@ func Start(opts StartOptions) error {
 	if !ok {
 		return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, opts.Agent))
 	}
+	allowedSkills, err = validateSessionSkills(nil, requested, allowedSkills, opts.Skill, false)
+	if err != nil {
+		return err
+	}
 	if policy.active {
 		model := strings.TrimSpace(opts.Model)
 		effort := strings.TrimSpace(opts.ReasoningEffort)
@@ -88,26 +96,49 @@ func Start(opts StartOptions) error {
 		opts.Model = model
 		opts.ReasoningEffort = effort
 	}
-	// If launching a start reservation at nonzero depth, enforce any cap stored
-	// on that reservation before reading the prompt or waiting on beforeProvider.
-	// Only real start reservations apply here so non-reservation targets keep
-	// their documented prompt-first / ExitReservationNotFound behavior.
-	if opts.Reservation != nil && depthState.Depth > 0 {
+	// Resolve any start reservation once when needed for early depth-cap or
+	// skill-inventory gating, keeping prompt-first / ExitReservationNotFound
+	// behavior for missing reservations.
+	var resolvedReservation *RunRecord
+	if opts.Reservation != nil && (depthState.Depth > 0 || (allowedSkills != nil && len(*allowedSkills) > 0 && opts.Root != "")) {
 		if record, resolveErr := resolveReservation(opts.Root, *opts.Reservation); resolveErr == nil {
-			if reservedSession, loadErr := loadSession(opts.Root, record.Name); loadErr == nil {
-				if reservedSession.MaxDepth > 0 {
-					if err := checkExplicitDepthCap(depthState.Depth, depthState.MaxDepth, reservedSession.MaxDepth, requestedMaxDepth); err != nil {
-						return err
-					}
-				}
-			} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
-				return loadErr
-			}
-		} else {
+			resolvedReservation = &record
+		} else if depthState.Depth > 0 {
 			var exitErr *ExitError
 			if !errors.As(resolveErr, &exitErr) || exitErr.Code != ExitReservationNotFound {
 				return resolveErr
 			}
+		}
+	}
+	if resolvedReservation != nil && depthState.Depth > 0 {
+		if reservedSession, loadErr := loadSession(opts.Root, resolvedReservation.Name); loadErr == nil {
+			if reservedSession.MaxDepth > 0 {
+				if err := checkExplicitDepthCap(depthState.Depth, depthState.MaxDepth, reservedSession.MaxDepth, requestedMaxDepth); err != nil {
+					return err
+				}
+			}
+		} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
+			return loadErr
+		}
+	}
+	// Validate allowlisted repository skill names before reading prompt input
+	// (which may block on a FIFO) or acquiring the MCP provider slot.
+	// Skip for already-claimed or expired reservations so startReservation
+	// returns ExitReservationAlreadyStarted / ExitReservationExpired, and
+	// validate any linked worktree first so stale worktrees preserve ExitUnavailable.
+	skipEarlySkillInventoryCheck := resolvedReservation != nil && (resolvedReservation.State != dispatchStateReserved ||
+		(resolvedReservation.ReservationExpiresAt != nil && !time.Now().UTC().Before(*resolvedReservation.ReservationExpiresAt)))
+	if !skipEarlySkillInventoryCheck && allowedSkills != nil && len(*allowedSkills) > 0 && opts.Root != "" {
+		workspaceRoot, _, wsErr := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
+		if wsErr != nil {
+			return wsErr
+		}
+		project, loadErr := loadWorkerProjectForWorkspace(opts.Root, workspaceRoot)
+		if loadErr != nil {
+			return loadErr
+		}
+		if _, err := validateSessionSkills(project, requested, allowedSkills, opts.Skill, true); err != nil {
+			return err
 		}
 	}
 	promptText, err := resolvePromptSource(opts.Context, opts.Prompt, opts.PromptFile)
@@ -122,7 +153,7 @@ func Start(opts StartOptions) error {
 		defer release()
 	}
 	if opts.Reservation != nil {
-		return startReservation(opts, requested, promptText, stderr, env, depthState, requestedMaxDepth)
+		return startReservation(opts, requested, promptText, allowedSkills, stderr, env, depthState, requestedMaxDepth)
 	}
 	sessionMCP, err := resolveSessionMCPServers(opts.MCPConfigs, opts.SessionMCPServers)
 	if err != nil {
@@ -133,7 +164,7 @@ func Start(opts StartOptions) error {
 		return err
 	}
 	explicitCap := minPositive(depthState.MaxDepth, requestedMaxDepth)
-	runOpts := opts.runOptions(promptText, sessionMCP)
+	runOpts := opts.runOptions(promptText, sessionMCP, allowedSkills)
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
 	runOpts.Env = env
@@ -166,6 +197,7 @@ func Start(opts StartOptions) error {
 	session.ReasoningEffort = opts.ReasoningEffort
 	session.MaxDepth = explicitCap
 	session.SessionMCPServers = sessionMCP
+	session.SessionSkills = cloneSessionSkills(allowedSkills)
 	session.OriginWorkspaceRoot = workspaceRoot
 	session.OriginWorkDir = workDir
 	if err := persistSession(opts.Root, session); err != nil {
@@ -179,10 +211,11 @@ func Start(opts StartOptions) error {
 	return publishInvocation(opts.Context, opts.Root, run, session, request, writerOrDiscard(opts.Stdout), opts.launchWorker)
 }
 
-func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer) runOptions {
+func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer, sessionSkills *[]string) runOptions {
 	return runOptions{
 		Root: o.Root, WorkspaceRoot: o.WorkspaceRoot, WorkDir: o.WorkDir, Model: o.Model, ReasoningEffort: o.ReasoningEffort,
-		Skill: o.Skill, Prompt: prompt, SessionMCPServers: sessionMCP, LookPath: o.LookPath, VersionLookup: o.VersionLookup,
+		Skill: o.Skill, Prompt: prompt, SessionMCPServers: sessionMCP, SessionSkills: sessionSkills, RequireKnownSessionSkills: true,
+		LookPath: o.LookPath, VersionLookup: o.VersionLookup,
 	}
 }
 
@@ -299,7 +332,8 @@ func Continue(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText, SessionMCPServers: session.SessionMCPServers,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText,
+		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
 	if err != nil {

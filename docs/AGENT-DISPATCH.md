@@ -47,7 +47,7 @@ Agent-facing tool and parameter descriptions are maintained in
 | `dispatch_output` | Bounded final-answer or event text retrieval |
 
 `dispatch_start` accepts `agent`, optional `model`, `reasoning_effort`, `role`,
-`skill`, and `max_depth`, and exactly one of `prompt` or `prompt_file`. `dispatch_continue`
+`skill`, `allowed_skills`, and `max_depth`, and exactly one of `prompt` or `prompt_file`. `dispatch_continue`
 accepts `handle` and exactly one prompt source. `dispatch_wait`,
 `dispatch_cancel`, `dispatch_inspect`, and `dispatch_output` accept exactly one
 of `handle` or `invocation_id`. An explicit invocation ID never follows a later
@@ -132,6 +132,7 @@ al dispatch reserve [--continue <handle>]
 
 al dispatch start --agent <agent> [--model <model>] \
   [--reasoning-effort <effort>] [--role <role>] [--skill <skill>] \
+  [--allow-skill <name>... | --no-skills] \
   [--max-depth <N>] [--reservation <handle>] [--mcp-config <path>]... \
   (--prompt <text> | --prompt-file <path>)
 
@@ -313,8 +314,61 @@ not connected, and rejects completion without startup confirmation). Session
 server processes are tracked in isolated process groups and terminated and
 proven dead before `termination_confirmed` becomes true.
 
+### Session-scoped skills
+
+Callers can restrict which configured repository skills (`.agent-layer/skills/`
+and `.agent-layer/skills-imported/`) a conversation loads without modifying the
+shared checkout skill directories (`.agents/skills/`, `.claude/skills/`). This
+capability is available on both the CLI (`al dispatch start`, including with
+`--reservation`) and MCP (`dispatch_start`):
+
+- **All repository skills (default):** omit `--allow-skill` / `--no-skills` on
+  the CLI, or omit `allowed_skills` in MCP. Zero extra flags or overlays are
+  applied.
+- **No repository skills:** pass `--no-skills` on the CLI, or
+  `"allowed_skills": []` in MCP. Disables all configured repository skills.
+  Provider built-in skills remain available, except that Claude
+  (`skillOverrides`) and Antigravity (`skills.json` `exclude`) filter by bare
+  skill name—if a repository defines a skill with the exact same name as a
+  provider built-in (for example `code-review` on Claude) and excludes it, the
+  same-named built-in is also suppressed.
+- **Explicit allowlist:** pass repeatable `--allow-skill <name>` on the CLI, or
+  `"allowed_skills": ["a", "b"]` in MCP. Loads only those named configured
+  repository skills.
+
+`--no-skills` and `--allow-skill` are mutually exclusive. Unknown, blank,
+whitespace-padded, or duplicate skill names, and combining `--skill <name>`
+with a session skill scope that excludes `<name>`, fail fast before launch with
+exit 64 (`ExitUsage`) without claiming a reservation. All five dispatch
+providers (`codex`, `claude`, `muse`, `grok`, and `antigravity`) support
+session-scoped skills and report `"session_skills": {"supported": true}` in
+`options`.
+
+The resolved skill scope is persisted on the conversation mapping
+(`session_skills`) so every `continue` (including `continue --reservation`)
+enforces it automatically without re-supplying flags; any skills added to the
+repository later—as well as any stale projections left in ancestor directories,
+even for a previously allowlisted skill that was later removed from repository
+configuration—remain excluded under an existing allowlist or empty scope.
+Codex receives compact per-invocation inline `-c` overrides for existing
+projections (failing with a configuration error if an oversized catalog exceeds
+the 64 KiB inline argument safety limit), Muse receives native per-invocation
+`-c` overrides, Claude receives a per-invocation `--settings` JSON file in the
+private runtime directory, and Antigravity and Grok receive private
+per-invocation overlays (`--gemini_dir` and `GROK_HOME`) that symlink every
+canonical repo-local state store (`.agy/antigravity-cli/`,
+`.agy/config/projects/`, `.grok-config/sessions/`, `.grok-config/logs/`, etc.),
+register canonical `.grok-config` hook and policy files in the overlay's
+`hooks-paths` so Grok's sandbox keeps them read-only, and keep Grok auth at
+canonical `.grok-config/auth.json` via `GROK_AUTH_PATH`, so canonical symlinked
+state stores (conversation history, sessions, and credentials) persist directly
+in their repo-local homes across concurrent runs, sandboxes, and continuations
+while overlay `config.toml` and `skills.json` files remain temporary
+per-invocation merged settings recreated on each launch.
+
 `continue` uses the conversation's existing agent, model, reasoning effort,
-effective `max_depth` cap, session-scoped MCP servers, and provider context. It requires exactly one new
+effective `max_depth` cap, session-scoped MCP servers, session-scoped skills,
+and provider context. It requires exactly one new
 prompt source and returns immediately after starting the next invocation.
 
 `--prompt-file` reads the named file as the prompt. It avoids shell escaping
@@ -402,6 +456,9 @@ values.
       },
       "session_mcp_servers": {
         "supported": true
+      },
+      "session_skills": {
+        "supported": true
       }
     }
   ],
@@ -417,8 +474,11 @@ continuation reservations; MCP `dispatch_options` omits it because reservations
 are CLI only. Known but unavailable agents remain present with `available: false` and an
 `unavailable_reason`. Unsupported overrides have `supported: false`; callers
 must omit those flags. `session_mcp_servers.supported` reports whether an agent
-accepts `--mcp-config` session-scoped MCP servers (all five dispatch agents —
-`codex`, `claude`, `muse`, `grok`, and `antigravity` — report `supported: true`).
+accepts `--mcp-config` session-scoped MCP servers, and
+`session_skills.supported` reports whether an agent accepts session-scoped skill
+filtering (`--allow-skill` / `--no-skills` / `allowed_skills`). All five
+dispatch agents (`codex`, `claude`, `muse`, `grok`, and `antigravity`) report
+`supported: true` for both.
 
 `start` and `continue` return:
 

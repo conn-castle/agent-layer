@@ -68,6 +68,7 @@ type Session struct {
 	SessionMCPID              string             `json:"session_mcp_id,omitempty"`
 	SessionMCPDigest          string             `json:"session_mcp_digest,omitempty"`
 	SessionMCPServers         []SessionMCPServer `json:"-"`
+	SessionSkills             *[]string          `json:"session_skills,omitempty"`
 	CreatedAt                 time.Time          `json:"created_at"`
 	LastUsedAt                time.Time          `json:"last_used_at"`
 	State                     string             `json:"state,omitempty"`
@@ -841,6 +842,13 @@ func loadSession(root string, name string) (Session, error) {
 	unclaimedReservation := session.State == sessionStateReserved && session.Agent == ""
 	if session.Name != name || !validDispatchName(session.Name) || (!isProvider(session.Agent) && !unclaimedReservation) || session.MaxDepth < 0 {
 		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q is invalid", name))
+	}
+	if session.SessionSkills != nil {
+		normalized, syntaxErr := validateSessionSkillsSyntax(session.SessionSkills)
+		if syntaxErr != nil {
+			return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid session_skills: %v", name, syntaxErr))
+		}
+		session.SessionSkills = normalized
 	}
 	return session, nil
 }

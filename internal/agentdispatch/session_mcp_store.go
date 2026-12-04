@@ -540,14 +540,14 @@ func removeSessionMCPArtifacts(runDir string) error {
 			return nil
 		}
 		var errs []error
-		for _, name := range []string{sessionMCPSpecFile, sessionMCPClaudeFile} {
+		for _, name := range []string{sessionMCPSpecFile, sessionMCPClaudeFile, sessionSkillsClaudeFile} {
 			path := filepath.Join(rtDir, name)
 			if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-				errs = append(errs, wrapExitError(ExitConfig, fmt.Sprintf("remove staged session MCP file %s", path), rmErr))
+				errs = append(errs, wrapExitError(ExitConfig, fmt.Sprintf("remove staged session artifact %s", path), rmErr))
 			}
 		}
-		if rmErr := os.RemoveAll(filepath.Join(rtDir, sessionMCPHandshakeDir)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			errs = append(errs, wrapExitError(ExitConfig, "remove session MCP handshake directory", rmErr))
+		if rmErr := removeOverlayDir(filepath.Join(rtDir, sessionMCPHandshakeDir)); rmErr != nil {
+			errs = append(errs, wrapExitError(ExitConfig, fmt.Sprintf("remove session runtime directory %s", sessionMCPHandshakeDir), rmErr))
 		}
 		return errors.Join(errs...)
 	})
@@ -565,7 +565,7 @@ func removeSessionMCPRuntimeDir(runDir string) error {
 		return err
 	}
 	return withRunLockIfDirExists(runDir, func() error {
-		if err := os.RemoveAll(rtDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeOverlayDir(rtDir); err != nil {
 			return wrapExitError(ExitConfig, "remove session MCP runtime directory", err)
 		}
 		return nil

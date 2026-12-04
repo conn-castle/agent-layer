@@ -13,6 +13,8 @@ type targetMeta struct {
 	SharedSkillProject         bool
 	SessionMCPServersSupported bool
 	SessionMCPServersReason    string
+	SessionSkillsSupported     bool
+	SessionSkillsReason        string
 }
 
 func targetRegistry() []targetMeta {
@@ -23,12 +25,14 @@ func targetRegistry() []targetMeta {
 			SkillPrefix:                "$",
 			SharedSkillProject:         true,
 			SessionMCPServersSupported: true,
+			SessionSkillsSupported:     true,
 		},
 		{
 			Name:                       AgentClaude,
 			Binary:                     AgentClaude,
 			SkillPrefix:                "/",
 			SessionMCPServersSupported: true,
+			SessionSkillsSupported:     true,
 		},
 		{
 			Name:                       AgentAntigravity,
@@ -36,6 +40,7 @@ func targetRegistry() []targetMeta {
 			SkillPrefix:                "/",
 			SharedSkillProject:         true,
 			SessionMCPServersSupported: true,
+			SessionSkillsSupported:     true,
 		},
 		{
 			Name:                       AgentGrok,
@@ -43,6 +48,7 @@ func targetRegistry() []targetMeta {
 			SkillPrefix:                "/",
 			SharedSkillProject:         true,
 			SessionMCPServersSupported: true,
+			SessionSkillsSupported:     true,
 		},
 		{
 			Name:                       AgentMuse,
@@ -50,6 +56,7 @@ func targetRegistry() []targetMeta {
 			SkillPrefix:                "/",
 			SharedSkillProject:         true,
 			SessionMCPServersSupported: true,
+			SessionSkillsSupported:     true,
 		},
 	}
 }

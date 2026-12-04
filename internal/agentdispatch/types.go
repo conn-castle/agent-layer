@@ -125,16 +125,18 @@ type SessionMCPServer struct {
 // runOptions carries one prepared invocation's target and override inputs
 // between Start/Continue and the shared preparation helpers.
 type runOptions struct {
-	Root              string
-	WorkspaceRoot     string
-	WorkDir           string
-	Model             string
-	ReasoningEffort   string
-	Skill             string
-	Prompt            string
-	SessionMCPServers []SessionMCPServer
-	Env               []string
-	LookPath          func(string) (string, error)
+	Root                      string
+	WorkspaceRoot             string
+	WorkDir                   string
+	Model                     string
+	ReasoningEffort           string
+	Skill                     string
+	Prompt                    string
+	SessionMCPServers         []SessionMCPServer
+	SessionSkills             *[]string
+	RequireKnownSessionSkills bool
+	Env                       []string
+	LookPath                  func(string) (string, error)
 	// VersionLookup reads the installed provider version. Production uses the
 	// provider's --version output; tests may inject exact fixture evidence.
 	VersionLookup func(path string, agent string) (string, error)
@@ -157,6 +159,11 @@ type StartOptions struct {
 	ReasoningEffort string
 	Role            string
 	Skill           string
+	// AllowedSkills restricts which configured repository skills load for this
+	// conversation: nil loads all configured repo skills (default), a pointer to
+	// an empty slice disables all repo skills, and a non-empty list allows only
+	// those named skills. Persisted on the conversation across continuations.
+	AllowedSkills *[]string
 	// MaxDepth, when set, caps the maximum dispatch depth for this conversation
 	// and its descendants. It can only tighten the repository dispatch.max_depth
 	// or any inherited parent cap.
