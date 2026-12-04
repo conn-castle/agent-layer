@@ -56,12 +56,14 @@ type StudyExecutionProvenance struct {
 
 // StudySelectionProvenance records the immutable selection inputs used by a study.
 type StudySelectionProvenance struct {
-	Model         string            `json:"model"`
-	Reasoning     string            `json:"reasoning"`
-	SnapshotURL   string            `json:"snapshot_url"`
-	SnapshotSHA   string            `json:"snapshot_sha256"`
-	TaskChecksums map[string]string `json:"task_checksums"`
-	Environments  map[string]string `json:"task_environment_identities"`
+	BenchmarkSource string            `json:"benchmark_source,omitempty"`
+	Dataset         string            `json:"dataset,omitempty"`
+	Model           string            `json:"model"`
+	Reasoning       string            `json:"reasoning"`
+	SnapshotURL     string            `json:"snapshot_url"`
+	SnapshotSHA     string            `json:"snapshot_sha256"`
+	TaskChecksums   map[string]string `json:"task_checksums"`
+	Environments    map[string]string `json:"task_environment_identities"`
 }
 
 // StudyExperimentReport records one content-addressed experiment and its cells.
@@ -106,6 +108,7 @@ type StudyTaskReport struct {
 	Task                 string                  `json:"task"`
 	RepetitionsRequired  int                     `json:"repetitions_required"`
 	RepetitionsCompleted int                     `json:"repetitions_completed"`
+	ResolvedMean         *float64                `json:"resolved_mean,omitempty"`
 	F2PMean              *float64                `json:"f2p_mean,omitempty"`
 	SampleVariance       *float64                `json:"sample_variance,omitempty"`
 	CalibrationIntercept float64                 `json:"calibration_intercept"`
@@ -191,6 +194,10 @@ func buildStudyReport(study preparedStudy, preparation matrixPreparation) (Study
 			"Published selector evidence is a planning anchor. The selected task is part of its full-configuration target, which induces a small part-whole correlation bias.",
 		},
 	}
+	if study.selection.isSWERebench() {
+		report.Selection.BenchmarkSource = study.selection.benchmarkSource()
+		report.Selection.Dataset = study.selection.benchmarkDataset()
+	}
 	for index, experiment := range study.experiments {
 		arm := preparation.arms[index]
 		item, err := buildStudyExperimentReport(experiment, arm, study.selection, preparation, preparation.taskConcurrency)
@@ -226,7 +233,7 @@ func buildStudyReport(study preparedStudy, preparation matrixPreparation) (Study
 	report.Comparisons = buildStudyComparisons(&report)
 	if usesPublishedProxy(report.Comparisons) {
 		report.Limitations = append([]string{
-			"published_proxy inference estimates uncertainty from pinned published DeepSWE runs, not from the executed repetitions in this study.",
+			fmt.Sprintf("published_proxy inference estimates uncertainty from pinned published %s runs, not from the executed repetitions in this study.", benchmarkDisplayName(study.selection.benchmarkSource())),
 		}, report.Limitations...)
 	}
 	members := make([]string, 0)
@@ -274,6 +281,7 @@ func buildStudyExperimentReport(experiment preparedStudyExperiment, arm matrixAr
 	for _, selected := range selection.Tasks {
 		task := StudyTaskReport{Task: selected.ID, RepetitionsRequired: selected.Repetitions, CalibrationIntercept: selected.Calibration.Intercept, CalibrationSlope: selected.Calibration.Slope, Weight: selected.Weight, EffectiveCoefficient: selected.Weight * selected.Calibration.Slope, PublishedVariance: studyPublishedVariance(selected.PublishedVariance)}
 		var scores []float64
+		var f2pScores []float64
 		for attempt := 1; attempt <= selected.Repetitions; attempt++ {
 			state, result, err := inspectStudyCell(arm, selected.ID, attempt, preparation.checksums[selected.ID], preparation.environments[selected.ID])
 			if err != nil {
@@ -284,7 +292,10 @@ func buildStudyExperimentReport(experiment preparedStudyExperiment, arm matrixAr
 				complete = false
 				continue
 			}
-			scores = append(scores, result.F2PScore)
+			scores = append(scores, result.PrimaryScore())
+			if result.F2PTotal > 0 {
+				f2pScores = append(f2pScores, result.F2PScore)
+			}
 			task.RepetitionsCompleted++
 			item.CompletedCells++
 			clientSet[result.ProviderClientVersion] = true
@@ -309,7 +320,15 @@ func buildStudyExperimentReport(experiment preparedStudyExperiment, arm matrixAr
 		item.RequiredCells += selected.Repetitions
 		if len(scores) > 0 {
 			mean := average(scores)
-			task.F2PMean = &mean
+			if selection.isSWERebench() {
+				task.ResolvedMean = &mean
+				if len(f2pScores) == len(scores) {
+					f2pMean := average(f2pScores)
+					task.F2PMean = &f2pMean
+				}
+			} else {
+				task.F2PMean = &mean
+			}
 			calibrated := selected.Calibration.Intercept + selected.Calibration.Slope*mean
 			task.CalibratedMean = &calibrated
 			contribution := selected.Weight * calibrated
@@ -360,6 +379,9 @@ func readStudyResult(path, task string, attempt int, checksum, environment strin
 	var result AttemptResult
 	if err := json.Unmarshal(raw, &result); err != nil || !validPlanAttemptResult(result, task, attempt, checksum, arm.Loaded.Model, arm.Loaded.Effort, arm.Mode == ArmTreatment) {
 		return AttemptResult{}, fmt.Errorf("malformed or conflicting result evidence %s", path)
+	}
+	if isSWERebenchSource(result.BenchmarkSource) != isSWERebenchSource(arm.BenchmarkSource) {
+		return AttemptResult{}, fmt.Errorf("result benchmark source %q does not match study source %q", result.BenchmarkSource, arm.BenchmarkSource)
 	}
 	if result.EnvironmentIdentity != environment {
 		return AttemptResult{}, fmt.Errorf("result environment identity %q does not match certified environment %q", result.EnvironmentIdentity, environment)
@@ -420,11 +442,11 @@ func compareStudyExperiments(left, right StudyExperimentReport, selection StudyS
 		moments, reason := observedWelchMoments(left.Tasks, right.Tasks)
 		return finishStudyComparison(comparison, left, right, inferenceSourceObserved, nil, moments, reason)
 	}
-	if canUsePublishedProxyInference(left, right) {
-		moments, reason := publishedProxyMoments(left.Tasks, right.Tasks)
+	if canUsePublishedProxyInference(selection.BenchmarkSource, left, right) {
+		moments, reason := publishedProxyMoments(selection.BenchmarkSource, left.Tasks, right.Tasks)
 		return finishStudyComparison(comparison, left, right, inferenceSourcePublishedProxy, publishedProxyProvenance(left.Tasks, selection), moments, reason)
 	}
-	comparison.UnavailableReason = unavailableInferenceReason(left, right)
+	comparison.UnavailableReason = unavailableInferenceReason(selection.BenchmarkSource, left, right)
 	return comparison
 }
 
@@ -441,14 +463,14 @@ func canUseObservedInference(left, right StudyExperimentReport) bool {
 	return true
 }
 
-func canUsePublishedProxyInference(left, right StudyExperimentReport) bool {
+func canUsePublishedProxyInference(source string, left, right StudyExperimentReport) bool {
 	if len(left.Tasks) == 0 || len(left.Tasks) != len(right.Tasks) {
 		return false
 	}
 	var reference *StudyPublishedVariance
 	for index := range left.Tasks {
 		a, b := left.Tasks[index], right.Tasks[index]
-		if a.RepetitionsCompleted < 1 || b.RepetitionsCompleted < 1 || !validStudyPublishedVariance(a.PublishedVariance) || !samePublishedVariance(a.PublishedVariance, b.PublishedVariance) {
+		if a.RepetitionsCompleted < 1 || b.RepetitionsCompleted < 1 || !validStudyPublishedVariance(source, a.PublishedVariance) || !samePublishedVariance(a.PublishedVariance, b.PublishedVariance) {
 			return false
 		}
 		if reference == nil {
@@ -462,14 +484,19 @@ func canUsePublishedProxyInference(left, right StudyExperimentReport) bool {
 	return true
 }
 
-func validStudyPublishedVariance(evidence *StudyPublishedVariance) bool {
-	return evidence != nil &&
-		evidence.SampleSize >= 2 &&
-		finite(evidence.SampleVariance) && evidence.SampleVariance >= 0 &&
-		evidence.VarianceEstimator == publishedVarianceEstimator &&
-		evidence.VarianceDenominator == publishedVarianceDenominator &&
-		evidence.ConfigurationID != "" && evidence.PublishedModel != "" && evidence.PublishedReasoning != "" &&
-		evidence.ConfigurationID == evidence.PublishedModel+"::"+evidence.PublishedReasoning
+func validStudyPublishedVariance(source string, evidence *StudyPublishedVariance) bool {
+	if evidence == nil ||
+		evidence.SampleSize < 2 ||
+		!finite(evidence.SampleVariance) || evidence.SampleVariance < 0 ||
+		evidence.VarianceEstimator != publishedVarianceEstimator ||
+		evidence.VarianceDenominator != publishedVarianceDenominator ||
+		evidence.ConfigurationID == "" || evidence.PublishedModel == "" || evidence.PublishedReasoning == "" {
+		return false
+	}
+	if isSWERebenchSource(source) {
+		return true
+	}
+	return evidence.ConfigurationID == evidence.PublishedModel+"::"+evidence.PublishedReasoning
 }
 
 func samePublishedVariance(left, right *StudyPublishedVariance) bool {
@@ -494,7 +521,7 @@ func samePublishedConfigurationIdentity(left, right *StudyPublishedVariance) boo
 		left.VarianceDenominator == right.VarianceDenominator
 }
 
-func unavailableInferenceReason(left, right StudyExperimentReport) string {
+func unavailableInferenceReason(source string, left, right StudyExperimentReport) string {
 	if len(left.Tasks) != len(right.Tasks) {
 		return "experiments do not share the same selected task list"
 	}
@@ -503,7 +530,7 @@ func unavailableInferenceReason(left, right StudyExperimentReport) string {
 	var reference *StudyPublishedVariance
 	for index := range left.Tasks {
 		for _, evidence := range []*StudyPublishedVariance{left.Tasks[index].PublishedVariance, right.Tasks[index].PublishedVariance} {
-			if !validStudyPublishedVariance(evidence) {
+			if !validStudyPublishedVariance(source, evidence) {
 				continue
 			}
 			hasPublishedEvidence = true
@@ -559,7 +586,7 @@ func observedWelchMoments(left, right []StudyTaskReport) (pairwiseMoments, strin
 	return moments, ""
 }
 
-func publishedProxyMoments(left, right []StudyTaskReport) (pairwiseMoments, string) {
+func publishedProxyMoments(source string, left, right []StudyTaskReport) (pairwiseMoments, string) {
 	var moments pairwiseMoments
 	for index := range left {
 		a, b := left[index], right[index]
@@ -572,7 +599,7 @@ func publishedProxyMoments(left, right []StudyTaskReport) (pairwiseMoments, stri
 		if a.RepetitionsCompleted < 1 || b.RepetitionsCompleted < 1 {
 			return pairwiseMoments{}, "published_proxy inference requires at least one completed repetition in each experiment"
 		}
-		if !validStudyPublishedVariance(a.PublishedVariance) || !samePublishedVariance(a.PublishedVariance, b.PublishedVariance) {
+		if !validStudyPublishedVariance(source, a.PublishedVariance) || !samePublishedVariance(a.PublishedVariance, b.PublishedVariance) {
 			return pairwiseMoments{}, "published_proxy inference requires complete pinned published sample size and variance for every selected task"
 		}
 		coefficient := a.EffectiveCoefficient
@@ -635,7 +662,7 @@ func finishStudyComparison(comparison StudyComparisonReport, left, right StudyEx
 }
 
 func studyReportRepetitionLimitation(selection matrixSelection) string {
-	if selection.SchemaVersion == matrixSelectionSchemaVersion {
+	if selection.supportsPublishedProxy() {
 		return "Observed-repetition Welch inference is used when every required task has at least two completed independent repetitions in both experiments; three or more are preferable for stability. One-repetition studies may use clearly labeled published_proxy inference when the selection pins complete published sample sizes and variances."
 	}
 	return "One repetition is descriptive only. At least two completed independent repetitions in every selected task and experiment enable the declared Welch inference; three or more are preferable for stability."

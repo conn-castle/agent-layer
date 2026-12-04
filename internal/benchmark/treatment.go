@@ -130,7 +130,7 @@ type studyTreatmentPin struct {
 // before identity/evidence state is created. The pin is addressed solely by
 // its verified manifest content, so it can be reused without trusting a
 // mutable staging directory.
-func pinStudyTreatmentBundle(repoRoot string, bundle *TreatmentBundle) (*TreatmentBundle, error) {
+func pinStudyTreatmentBundle(repoRoot, source string, bundle *TreatmentBundle) (*TreatmentBundle, error) {
 	if bundle == nil || bundle.ManifestHash == "" {
 		return nil, fmt.Errorf("study treatment bundle is missing its manifest")
 	}
@@ -146,7 +146,7 @@ func pinStudyTreatmentBundle(repoRoot string, bundle *TreatmentBundle) (*Treatme
 	if err != nil || hash != bundle.ManifestHash {
 		return nil, fmt.Errorf("study treatment bundle content does not match its manifest")
 	}
-	root := studyTreatmentPinRoot(repoRoot, bundle.ManifestHash)
+	root := studyTreatmentPinRoot(repoRoot, source, bundle.ManifestHash)
 	pinPath := filepath.Join(root, "pin.json")
 	if _, err := os.Stat(pinPath); err == nil {
 		pinned, err := loadPinnedStudyTreatmentBundle(root, bundle)
@@ -189,8 +189,8 @@ func pinStudyTreatmentBundle(repoRoot string, bundle *TreatmentBundle) (*Treatme
 	return pinned, nil
 }
 
-func studyTreatmentPinRoot(repoRoot, manifestHash string) string {
-	return filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "study-pins", manifestHash)
+func studyTreatmentPinRoot(repoRoot, source, manifestHash string) string {
+	return filepath.Join(benchmarkStateRoot(repoRoot, source), "study-pins", manifestHash)
 }
 
 // loadPinnedStudyTreatmentBundle treats the persisted pin as the authority for
@@ -271,16 +271,22 @@ func validatePinnedStudyBundle(bundle *TreatmentBundle) error {
 	if err != nil || hash != bundle.ManifestHash || !slices.Equal(manifest.Files, bundle.Manifest.Files) {
 		return fmt.Errorf("pinned study bundle content differs from immutable manifest")
 	}
-	for _, item := range []struct{ path, want, label string }{{bundle.AdapterPath, bundle.AdapterSHA256, "adapter"}, {bundle.LinuxBinary, bundle.LinuxBinarySHA256, "runtime"}} {
-		if item.want == "" {
-			continue
-		}
-		data, readErr := os.ReadFile(item.path)
+	if bundle.AdapterSHA256 != "" {
+		adapterData, readErr := os.ReadFile(bundle.AdapterPath)
 		if readErr != nil {
-			return fmt.Errorf("read pinned %s: %w", item.label, readErr)
+			return fmt.Errorf("read pinned adapter: %w", readErr)
 		}
-		if !strings.EqualFold(item.want, digestBytes(data)) {
-			return fmt.Errorf("pinned %s bytes differ from immutable manifest", item.label)
+		if !strings.EqualFold(bundle.AdapterSHA256, digestBytes(adapterData)) {
+			return fmt.Errorf("pinned adapter bytes differ from immutable manifest")
+		}
+	}
+	if bundle.LinuxBinarySHA256 != "" {
+		data, readErr := os.ReadFile(bundle.LinuxBinary)
+		if readErr != nil {
+			return fmt.Errorf("read pinned runtime: %w", readErr)
+		}
+		if !strings.EqualFold(bundle.LinuxBinarySHA256, digestBytes(data)) {
+			return fmt.Errorf("pinned runtime bytes differ from immutable manifest")
 		}
 	}
 	return nil
@@ -454,10 +460,11 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	if err != nil {
 		return nil, err
 	}
-	adapterPath := filepath.Join(root, "adapter", "pier_agent_layer.py")
-	if err := os.MkdirAll(filepath.Dir(adapterPath), 0o700); err != nil {
+	adapterDir := filepath.Join(root, "adapter")
+	if err := os.MkdirAll(adapterDir, 0o700); err != nil {
 		return nil, err
 	}
+	adapterPath := filepath.Join(adapterDir, "pier_agent_layer.py")
 	if err := os.WriteFile(adapterPath, adapter, 0o600); err != nil {
 		return nil, err
 	}

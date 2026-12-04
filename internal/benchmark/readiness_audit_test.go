@@ -191,7 +191,7 @@ func TestSelectReadinessTasksFiltersAndShardsDeterministically(t *testing.T) {
 	catalog := []benchmarkPlanTask{{ID: "alpha"}, {ID: "bravo"}, {ID: "charlie"}, {ID: "delta"}, {ID: "echo"}}
 	var shards [][]benchmarkPlanTask
 	for index := 1; index <= 3; index++ {
-		shard, err := selectReadinessTasks(catalog, nil, index, 3)
+		shard, err := selectReadinessTasks(BenchmarkSourceDeepSWE, catalog, nil, index, 3)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,7 +206,7 @@ func TestSelectReadinessTasksFiltersAndShardsDeterministically(t *testing.T) {
 	if got := taskIDs(shards[2]); strings.Join(got, ",") != "charlie" {
 		t.Fatalf("third shard = %v", got)
 	}
-	filtered, err := selectReadinessTasks(catalog, []string{"echo", "bravo"}, 1, 1)
+	filtered, err := selectReadinessTasks(BenchmarkSourceDeepSWE, catalog, []string{"echo", "bravo"}, 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestSelectReadinessTasksFiltersAndShardsDeterministically(t *testing.T) {
 		{[]string{"bravo", "bravo"}, "duplicate"},
 		{[]string{"missing"}, "not in the pinned catalog"},
 	} {
-		if _, err := selectReadinessTasks(catalog, test.tasks, 1, 1); err == nil || !strings.Contains(err.Error(), test.want) {
+		if _, err := selectReadinessTasks(BenchmarkSourceDeepSWE, catalog, test.tasks, 1, 1); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Fatalf("selection error = %v, want %q", err, test.want)
 		}
 	}

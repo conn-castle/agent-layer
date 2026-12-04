@@ -32,6 +32,7 @@ type pierExecutionCheckpoint struct {
 	Attempt                 int       `json:"attempt"`
 	Task                    string    `json:"task"`
 	TaskChecksum            string    `json:"task_checksum"`
+	PierTaskChecksum        string    `json:"pier_task_checksum,omitempty"`
 	EnvironmentIdentity     string    `json:"task_environment_identity,omitempty"`
 	Arm                     string    `json:"arm"`
 	RuntimeModel            string    `json:"runtime_model"`
@@ -50,6 +51,7 @@ type pierExecutionReceipt struct {
 	Attempt             int       `json:"attempt"`
 	Task                string    `json:"task"`
 	TaskChecksum        string    `json:"task_checksum"`
+	PierTaskChecksum    string    `json:"pier_task_checksum,omitempty"`
 	EnvironmentIdentity string    `json:"task_environment_identity,omitempty"`
 	Arm                 string    `json:"arm"`
 	RuntimeModel        string    `json:"runtime_model"`
@@ -207,6 +209,7 @@ func writePierExecutionReceipt(request ExecutionRequest, commandErr, cleanupErr 
 	receipt := pierExecutionReceipt{
 		SchemaVersion: pierExecutionReceiptSchema, EventID: request.EventID,
 		Attempt: request.Attempt, Task: request.Task, TaskChecksum: request.TaskChecksum,
+		PierTaskChecksum:    request.expectedPierTaskChecksum,
 		EnvironmentIdentity: request.EnvironmentIdentity, Arm: request.Arm,
 		RuntimeModel: request.Model.RuntimeIdentifier, ReasoningEffort: request.Effort,
 		CompletedAt: time.Now().UTC(), Succeeded: commandErr == nil,
@@ -238,6 +241,7 @@ func writePierExecutionCheckpoint(request ExecutionRequest, stage string) error 
 	checkpoint := pierExecutionCheckpoint{
 		SchemaVersion: pierExecutionCheckpointSchema, EventID: request.EventID,
 		Attempt: request.Attempt, Task: request.Task, TaskChecksum: request.TaskChecksum,
+		PierTaskChecksum:    request.expectedPierTaskChecksum,
 		EnvironmentIdentity: request.EnvironmentIdentity, Arm: request.Arm,
 		RuntimeModel: request.Model.RuntimeIdentifier, ReasoningEffort: request.Effort,
 		TreatmentHash: executionTreatmentHash(request), StagePath: absStage, StartedAt: time.Now().UTC(),
@@ -383,6 +387,7 @@ func recoverCompletedPierExecution(request ExecutionRequest) (AttemptResult, boo
 	}
 	recoveredRequest := request
 	recoveredRequest.EventID = selected.receipt.EventID
+	recoveredRequest.expectedPierTaskChecksum = selected.receipt.PierTaskChecksum
 	if !selected.receipt.CleanupSucceeded {
 		if err := cleanupPierDockerResources(selected.root, recoveredRequest); err != nil {
 			return AttemptResult{}, false, fmt.Errorf(

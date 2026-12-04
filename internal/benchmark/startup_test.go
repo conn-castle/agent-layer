@@ -247,7 +247,7 @@ run-tests
 unterminated
 `)
 
-	err := validatePlanTaskStartups(checkout, []benchmarkPlanTask{
+	err := validatePlanTaskStartups(BenchmarkSourceDeepSWE, checkout, []benchmarkPlanTask{
 		{ID: "expr-try-catch-errors"},
 		{ID: "testem-bail-on-test-failure"},
 	})

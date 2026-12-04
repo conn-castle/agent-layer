@@ -151,7 +151,7 @@ func TestTaskReadinessContractMustPinTheTaskItCertifies(t *testing.T) {
 			// executes against. A contract that describes a different task,
 			// image, or an unpinned digest would certify something other than
 			// what the campaign actually runs.
-			if _, err := loadTaskReadiness(checkout, task); err == nil ||
+			if _, err := loadTaskReadiness(BenchmarkSourceDeepSWE, checkout, task); err == nil ||
 				!strings.Contains(err.Error(), test.wanted) {
 				t.Fatalf("%s contract error = %v", test.name, err)
 			}
@@ -165,7 +165,7 @@ func TestTaskReadinessContractMustPinTheTaskItCertifies(t *testing.T) {
 			func(context.Context, ...string) ([]byte, error) { return nil, nil })
 		// Certification is mandatory, so an uncontracted task must fail rather
 		// than fall back to running an unverified environment.
-		if _, err := loadTaskReadiness(checkout, task); err == nil ||
+		if _, err := loadTaskReadiness(BenchmarkSourceDeepSWE, checkout, task); err == nil ||
 			!strings.Contains(err.Error(), "no mandatory environment readiness contract") {
 			t.Fatalf("uncontracted task error = %v", err)
 		}
@@ -184,11 +184,11 @@ func TestCertifiedTaskEnvironmentIsNotReCertifiedForTheSameContract(t *testing.T
 		})
 	checksum := strings.Repeat("1", 64)
 
-	first, err := certifyTaskEnvironment(context.Background(), repository, checkout, task, checksum)
+	first, err := certifyTaskEnvironment(context.Background(), repository, benchmarkTarget{}, checkout, task, checksum)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := certifyTaskEnvironment(context.Background(), repository, checkout, task, checksum)
+	second, err := certifyTaskEnvironment(context.Background(), repository, benchmarkTarget{}, checkout, task, checksum)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestCertifiedTaskEnvironmentIsNotReCertifiedForTheSameContract(t *testing.T
 
 	// A different task tree is a different environment claim, so the identity
 	// must change and the check must run again.
-	other, err := certifyTaskEnvironment(context.Background(), repository, checkout, task, strings.Repeat("2", 64))
+	other, err := certifyTaskEnvironment(context.Background(), repository, benchmarkTarget{}, checkout, task, strings.Repeat("2", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestUncertifiableTaskEnvironmentFailsBeforeProviderExecution(t *testing.T) 
 			return []byte("bash: node: command not found"), errors.New("exit status 127")
 		})
 
-	_, err := certifyTaskEnvironment(context.Background(), repository, checkout, task, strings.Repeat("1", 64))
+	_, err := certifyTaskEnvironment(context.Background(), repository, benchmarkTarget{}, checkout, task, strings.Repeat("1", 64))
 	if err == nil || !strings.Contains(err.Error(), "readiness failed before provider execution") {
 		t.Fatalf("unready environment error = %v", err)
 	}
@@ -230,7 +230,7 @@ func TestUncertifiableTaskEnvironmentFailsBeforeProviderExecution(t *testing.T) 
 		t.Fatalf("failed certification wrote %d receipts", len(entries))
 	}
 
-	if _, err := certifyTaskEnvironment(context.Background(), repository, checkout, task, "short"); err == nil ||
+	if _, err := certifyTaskEnvironment(context.Background(), repository, benchmarkTarget{}, checkout, task, "short"); err == nil ||
 		!strings.Contains(err.Error(), "no valid task checksum") {
 		t.Fatalf("unchecksummed certification error = %v", err)
 	}

@@ -90,6 +90,8 @@ type ExecutionRequest struct {
 	EventID                string
 	Attempt                int
 	Task                   string
+	BenchmarkSource        string
+	Dataset                string
 	Experiment             string
 	Model                  Model
 	Effort                 string
@@ -112,6 +114,7 @@ type ExecutionRequest struct {
 	requireSubmissionDigest    bool
 	recoveryOnly               bool
 	verifierReplay             bool
+	expectedPierTaskChecksum   string
 	OnProgress                 func(ExecutionProgress)
 }
 
@@ -314,7 +317,7 @@ func (PierExecutor) Preflight(ctx context.Context, request ExecutionRequest) err
 // Execute runs one task and promotes sanitized evidence before returning.
 func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (result AttemptResult, returnErr error) {
 	if request.RepoRoot == "" || request.EvidenceDir == "" || request.EventID == "" ||
-		request.Attempt < 1 || !validTaskName(request.Task) ||
+		request.Attempt < 1 || !validTaskName(request.BenchmarkSource, request.Task) ||
 		(request.Arm != ArmBaseline && request.Arm != ArmTreatment) {
 		return AttemptResult{}, fmt.Errorf("invalid Pier execution request")
 	}
@@ -344,7 +347,7 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			return AttemptResult{}, err
 		}
 	}
-	checkout, err := ensurePinnedBenchmarkCheckout(ctx, request.RepoRoot)
+	checkout, err := ensurePinnedTaskRoot(ctx, request.RepoRoot, request.BenchmarkSource, request.Dataset)
 	if err != nil {
 		return AttemptResult{}, err
 	}
@@ -381,18 +384,21 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			return AttemptResult{}, fmt.Errorf("stage Antigravity OAuth profile: %w", err)
 		}
 	}
-	startupArguments, err := prepareTaskStartup(checkout, request.Task, stage)
+	tasksRoot, pierChecksum, startupArguments, err := prepareTaskExecution(request.BenchmarkSource, checkout, request.Task, request.TaskChecksum, stage)
 	if err != nil {
 		return AttemptResult{}, err
 	}
-	timeouts, err := loadBenchmarkTaskTimeouts(checkout, request.Task, request.AgentTimeoutMultiplier)
+	if pierChecksum != "" {
+		request.expectedPierTaskChecksum = pierChecksum
+	}
+	timeouts, err := loadBenchmarkTaskTimeouts(request.BenchmarkSource, checkout, request.Task, request.AgentTimeoutMultiplier)
 	if err != nil {
 		return AttemptResult{}, err
 	}
 
 	arguments := []string{
 		"--from", "datacurve-pier==" + PierVersion, "pier", commandRun,
-		"--path", filepath.Join(checkout, "tasks"),
+		"--path", tasksRoot,
 		"--model", request.Model.RuntimeIdentifier,
 		"--n-attempts", "1", "--n-concurrent", "1", "--max-retries", "0",
 		"--jobs-dir", filepath.Join(stage, "jobs"),
@@ -993,6 +999,7 @@ func validatePierComposeProject(trialName, task string) (string, error) {
 	if len(prefix) > 32 {
 		prefix = prefix[:32]
 	}
+	prefix = strings.TrimRight(prefix, "_-")
 	expected := prefix + "__"
 	if !strings.HasPrefix(trialName, expected) || len(trialName) != len(expected)+7 {
 		return "", fmt.Errorf("pier trial name %q does not match benchmark task %s", trialName, task)
@@ -1069,7 +1076,14 @@ func treatmentPierArguments(request ExecutionRequest) ([]string, error) {
 		pierAgentKwarg, "treatment_model=" + dispatchModel(request.Model),
 		pierAgentKwarg, "treatment_reasoning_effort=" + request.Effort,
 		pierAgentKwarg, "credential_names=" + credentials,
-		"--agent-env", "PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin",
+	}
+	if isSWERebenchSource(request.BenchmarkSource) {
+		arguments = append(arguments,
+			pierAgentKwarg, "remote_workspace=auto",
+			pierAgentKwarg, "export_model_patch=true",
+		)
+	} else {
+		arguments = append(arguments, "--agent-env", "PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin")
 	}
 	switch request.Model.Adapter {
 	case adapterClaudeCode:
@@ -1127,6 +1141,13 @@ func stagePierAgentLayerAdapter(request ExecutionRequest, stage string) (string,
 		return "", fmt.Errorf("stage bare Pier adapter: %w", err)
 	}
 	return stage, nil
+}
+
+func (request ExecutionRequest) pierTaskChecksum() string {
+	if request.expectedPierTaskChecksum != "" {
+		return request.expectedPierTaskChecksum
+	}
+	return request.TaskChecksum
 }
 
 func benchmarkAntigravityOAuthCredential(ctx context.Context, repoRoot string) ([]byte, error) {

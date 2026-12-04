@@ -90,7 +90,7 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 		}
 		return nil
 	}
-	prepareBenchmarkTaskSet = func(_ context.Context, gotRoot string, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	prepareBenchmarkTaskSet = func(_ context.Context, gotRoot string, _ benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		if gotRoot != root || len(tasks) != 2 || tasks[0].ID != "first-task" || tasks[1].ID != "second-task" {
 			return nil, nil, fmt.Errorf("unexpected task preparation: root=%q tasks=%#v", gotRoot, tasks)
 		}
@@ -245,7 +245,7 @@ func TestRecoveryOnlyFailsWithoutPreparingTasksWhenNoRecoverableStudyExists(t *t
 		t.Fatal("recovery-only verified Pier without a recoverable study")
 		return nil
 	}
-	prepareBenchmarkTaskSet = func(context.Context, string, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		t.Fatal("recovery-only prepared tasks without a recoverable study")
 		return nil, nil, nil
 	}
@@ -283,7 +283,7 @@ func TestPrepareBenchmarkTasksValidatesBeforeCertification(t *testing.T) {
 
 	originalCertify := certifyBenchmarkTaskEnvironments
 	certifications := 0
-	certifyBenchmarkTaskEnvironments = func(_ context.Context, gotRoot, gotCheckout string, tasks []benchmarkPlanTask, checksums map[string]string) (map[string]string, error) {
+	certifyBenchmarkTaskEnvironments = func(_ context.Context, gotRoot string, _ benchmarkTarget, gotCheckout string, tasks []benchmarkPlanTask, checksums map[string]string) (map[string]string, error) {
 		certifications++
 		if gotRoot != repoRoot || gotCheckout != checkout || len(tasks) != 2 || len(checksums["first-task"]) != 64 || len(checksums["second-task"]) != 64 {
 			return nil, fmt.Errorf("unexpected certification boundary: root=%q checkout=%q tasks=%#v checksums=%#v", gotRoot, gotCheckout, tasks, checksums)
@@ -293,7 +293,7 @@ func TestPrepareBenchmarkTasksValidatesBeforeCertification(t *testing.T) {
 	t.Cleanup(func() { certifyBenchmarkTaskEnvironments = originalCertify })
 
 	tasks := []benchmarkPlanTask{{ID: "first-task", RepetitionsPerArm: 1}, {ID: "second-task", RepetitionsPerArm: 1}}
-	checksums, environments, err := prepareBenchmarkTasks(context.Background(), repoRoot, tasks)
+	checksums, environments, err := prepareBenchmarkTasks(context.Background(), repoRoot, benchmarkTarget{}, tasks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestPrepareBenchmarkTasksValidatesBeforeCertification(t *testing.T) {
 	if err := os.Remove(filepath.Join(checkout, "tasks", "second-task", taskInstructionFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := prepareBenchmarkTasks(context.Background(), repoRoot, tasks); err == nil || !strings.Contains(err.Error(), "selected benchmark tasks failed static validation") || !strings.Contains(err.Error(), taskInstructionFile) {
+	if _, _, err := prepareBenchmarkTasks(context.Background(), repoRoot, benchmarkTarget{}, tasks); err == nil || !strings.Contains(err.Error(), "selected benchmark tasks failed static validation") || !strings.Contains(err.Error(), taskInstructionFile) {
 		t.Fatalf("invalid task-tree error=%v", err)
 	}
 	if certifications != 1 {
@@ -662,7 +662,7 @@ func TestStudyReuseSurvivesCompositionAndDisplayNameChanges(t *testing.T) {
 	if err := ensureStudyArmManifest(selectionID, tasks, checksums, &destination); err != nil {
 		t.Fatal(err)
 	}
-	if err := reuseMatchingStudyEvidence(repository, selectionID, tasks, checksums, environments, &destination); err != nil {
+	if err := reuseMatchingStudyEvidence(repository, BenchmarkSourceDeepSWE, selectionID, tasks, checksums, environments, &destination); err != nil {
 		t.Fatal(err)
 	}
 	state, _, err := inspectStudyCell(destination, "first-task", 1, checksums["first-task"], environments["first-task"])

@@ -192,7 +192,7 @@ func runBenchmarkInactivityHeartbeat(stop <-chan struct{}, activity <-chan struc
 func newBenchmarkCmd() *cobra.Command {
 	command := &cobra.Command{
 		Use:   benchmarkCommandName,
-		Short: "Run a reproducible DeepSWE comparison",
+		Short: "Run a reproducible DeepSWE or SWE-rebench V2 comparison",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
@@ -207,7 +207,7 @@ func newBenchmarkInitCmd() *cobra.Command {
 	var skillsRef string
 	command := &cobra.Command{
 		Use:   benchmarkInitName + " <selection.json>",
-		Short: "Create a ready-to-run benchmark study from a website selection",
+		Short: "Create a ready-to-run benchmark study from a selection file",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			root, err := resolveRepoRoot()
@@ -437,23 +437,46 @@ func newBenchmarkReadinessCmd() *cobra.Command {
 	var taskShardCount int
 	var taskTimeout time.Duration
 	var studyPath string
+	var benchmarkSource string
 	command := &cobra.Command{
 		Use:   benchmarkReadinessName,
-		Short: "Preflight every task in the pinned DeepSWE catalog",
+		Short: "Preflight every task in a pinned benchmark catalog",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			root, err := resolveRepoRoot()
 			if err != nil {
 				return err
 			}
+			dataset := ""
 			if studyPath != "" {
 				if len(tasks) > 0 {
 					return fmt.Errorf("use either --study or --task, not both")
 				}
+				studySource, studyDataset, err := bench.StudyBenchmarkSource(studyPath)
+				if err != nil {
+					return err
+				}
+				if cmd.Flags().Changed("benchmark") {
+					if strings.TrimSpace(benchmarkSource) == "" {
+						return fmt.Errorf("--benchmark must not be empty")
+					}
+					normalizedBenchmark, normErr := bench.NormalizeBenchmarkSource(benchmarkSource)
+					if normErr != nil {
+						return normErr
+					}
+					if normalizedBenchmark != studySource {
+						return fmt.Errorf("--benchmark %q conflicts with study benchmark source %q", normalizedBenchmark, studySource)
+					}
+				}
+				benchmarkSource = studySource
+				dataset = studyDataset
 				tasks, err = bench.StudyTaskIDs(studyPath)
 				if err != nil {
 					return err
 				}
+			}
+			if benchmarkSource == bench.BenchmarkSourceSWERebenchV2 && dataset == "" {
+				dataset = bench.SWERebenchV2Dataset
 			}
 			if taskConcurrency > 1 && removeTaskImages && !cmd.Flags().Changed("remove-task-images") {
 				removeTaskImages = false
@@ -468,7 +491,8 @@ func newBenchmarkReadinessCmd() *cobra.Command {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[setup] Automatic task concurrency: %d; disposable task images: %s.\n", taskConcurrency, map[bool]string{true: "reclaimed", false: "retained"}[removeTaskImages])
 			}
 			options := bench.ReadinessAuditOptions{
-				RepoRoot: root, TaskConcurrency: taskConcurrency, RemoveTaskImages: removeTaskImages,
+				RepoRoot: root, BenchmarkSource: benchmarkSource, Dataset: dataset,
+				TaskConcurrency: taskConcurrency, RemoveTaskImages: removeTaskImages,
 				Tasks: tasks, TaskShardIndex: taskShardIndex, TaskShardCount: taskShardCount, TaskTimeout: taskTimeout, ResourcePreflight: true,
 			}
 			var outputMu sync.Mutex
@@ -496,7 +520,13 @@ func newBenchmarkReadinessCmd() *cobra.Command {
 					break
 				}
 			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "DeepSWE readiness %s: %d of %d tasks certified, %d failed, %d blocked by %s. No provider call was made.\n", outcome.DeepSWECommit, outcome.Certified, outcome.Required, outcome.Failed, outcome.Blocked, blockedReason); err != nil {
+			label := "DeepSWE"
+			identifier := outcome.DeepSWECommit
+			if outcome.BenchmarkSource == bench.BenchmarkSourceSWERebenchV2 {
+				label = "SWE-rebench V2"
+				identifier = outcome.Dataset
+			}
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s readiness %s: %d of %d tasks certified, %d failed, %d blocked by %s. No provider call was made.\n", label, identifier, outcome.Certified, outcome.Required, outcome.Failed, outcome.Blocked, blockedReason); err != nil {
 				return err
 			}
 			for _, task := range outcome.Tasks {
@@ -513,14 +543,15 @@ func newBenchmarkReadinessCmd() *cobra.Command {
 						return fmt.Errorf("docker disk capacity was exhausted while certifying %s; task images are reclaimed automatically, but more free Docker disk is required", task.Task)
 					}
 				}
-				return fmt.Errorf("DeepSWE readiness audit is blocked by shared infrastructure for %d task(s)", outcome.Blocked)
+				return fmt.Errorf("%s readiness audit is blocked by shared infrastructure for %d task(s)", label, outcome.Blocked)
 			}
 			if outcome.Failed > 0 {
-				return fmt.Errorf("DeepSWE readiness audit failed for %d task(s)", outcome.Failed)
+				return fmt.Errorf("%s readiness audit failed for %d task(s)", label, outcome.Failed)
 			}
 			return nil
 		},
 	}
+	command.Flags().StringVar(&benchmarkSource, "benchmark", "", "benchmark source catalog to audit (default: deepswe; supported: deepswe, swe-rebench-v2)")
 	command.Flags().IntVar(&taskConcurrency, "task-concurrency", 0, "parallel task readiness checks, from 1 to 8 (default: automatic)")
 	command.Flags().BoolVar(&removeTaskImages, "remove-task-images", true, "remove exact task images after certification to bound Docker disk usage; requires task concurrency 1 and is disabled by explicit parallelism")
 	command.Flags().StringVar(&studyPath, "study", "", "certify only tasks selected by this study.toml")

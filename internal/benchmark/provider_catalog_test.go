@@ -99,7 +99,7 @@ func TestProviderCatalogPreservesSlugAndPublishedIdentityCompatibility(t *testin
 		t.Fatal("published model identity compatibility changed")
 	}
 	for task, valid := range map[string]bool{"task-123": true, "Task-123": false, "": false, strings.Repeat("a", 161): false} {
-		if got := validTaskName(task); got != valid {
+		if got := validTaskName(BenchmarkSourceDeepSWE, task); got != valid {
 			t.Fatalf("validTaskName(%q) = %t, want %t", task, got, valid)
 		}
 	}

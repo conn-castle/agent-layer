@@ -275,7 +275,7 @@ make ci
 ```
 Run from: repo root
 Prerequisites: Go 1.27.0+, `make tools` has been run
-Notes: The complete local/pre-PR verification command; GitHub Actions runs the same target. Includes `make check-project-paths`, `make tidy-check`, `make fmt-check`, `make lint`, `make shell-syntax-check`, `make benchmark-boundary-check`, `make dead-code`, `make ci-test` (runs every package once with full coverage, with `-race` enabled on all 10 concurrency-critical packages), `make test-muse-fixture`, `make test-deepswe-planner`, `make test-release`, `make test-e2e-harness`, `make test-e2e-ci` (online e2e with required upgrade scenarios, host-only build), and `make docs-cta-check`. Hosted Linux CI also runs `AL_VERSION=ci DIST_DIR=dist ./scripts/build-release.sh` followed by `make release-vuln-check DIST_DIR=dist`.
+Notes: The complete local/pre-PR verification command; GitHub Actions runs the same target. Includes `make check-project-paths`, `make tidy-check`, `make fmt-check`, `make lint`, `make shell-syntax-check`, `make benchmark-boundary-check`, `make dead-code`, `make ci-test` (runs every package once with full coverage, with `-race` enabled on all 10 concurrency-critical packages), `make test-muse-fixture`, `make test-deepswe-planner`, `make test-swe-rebench-planner`, `make test-release`, `make test-e2e-harness`, `make test-e2e-ci` (online e2e with required upgrade scenarios, host-only build), and `make docs-cta-check`. Hosted Linux CI also runs `AL_VERSION=ci DIST_DIR=dist ./scripts/build-release.sh` followed by `make release-vuln-check DIST_DIR=dist`.
 GitHub Actions also runs a separate website build job using `make website-build-check` against `conn-castle/agent-layer-web`.
 
 - Run local CI with an isolated temp directory when ancestor root markers interfere
@@ -394,6 +394,14 @@ make test-deepswe-planner
 Run from: repo root
 Prerequisites: Node 22+
 Notes: Verifies deterministic build-time correlations and OLS calibrations, incomplete-cell exclusion, conservative sorting, inverse residual-variance weights, budget highlighting, deterministic score/price simulation, and comparison-allocation reuse.
+
+- Verify the SWE-rebench V2 DeltaSelect snapshot and selector CLI
+```bash
+make test-swe-rebench-planner
+```
+Run from: repo root
+Prerequisites: Node 22+
+Notes: Dependency-free offline tests for `scripts/swe-rebench-deltaselect.js` covering pricing boundaries, pinned 9-shard verification, strict 111×16×5 population validation, cost provenance, row-order determinism, and selection budget allocation.
 
 - Build release artifacts locally (cross-compile)
 ```bash

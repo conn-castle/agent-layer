@@ -138,28 +138,28 @@ func betaFraction(a, b, x float64) float64 {
 	return result
 }
 
-func prepareBenchmarkTasks(ctx context.Context, repoRoot string, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-	checkout, err := ensurePinnedBenchmarkCheckout(ctx, repoRoot)
+func prepareBenchmarkTasks(ctx context.Context, repoRoot string, target benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	checkout, err := ensurePinnedTaskRoot(ctx, repoRoot, target.source, target.dataset)
 	if err != nil {
 		return nil, nil, err
 	}
 	checksums := make(map[string]string, len(tasks))
 	var validationErrors []error
 	for _, task := range tasks {
-		checksum, checksumErr := validateBenchmarkTaskTree(checkout, task.ID)
+		checksum, checksumErr := validateBenchmarkTaskTree(target.source, checkout, task.ID)
 		if checksumErr != nil {
 			validationErrors = append(validationErrors, fmt.Errorf("%s: checksum task tree: %w", task.ID, checksumErr))
 			continue
 		}
 		checksums[task.ID] = checksum
 	}
-	if err := preflightTaskStartups(checkout, tasks); err != nil {
+	if err := preflightTaskStartups(target.source, checkout, tasks); err != nil {
 		validationErrors = append(validationErrors, err)
 	}
 	if len(validationErrors) > 0 {
 		return nil, nil, fmt.Errorf("selected benchmark tasks failed static validation:\n%w", errors.Join(validationErrors...))
 	}
-	environments, err := certifyBenchmarkTaskEnvironments(ctx, repoRoot, checkout, tasks, checksums)
+	environments, err := certifyBenchmarkTaskEnvironments(ctx, repoRoot, target, checkout, tasks, checksums)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -167,16 +167,31 @@ func prepareBenchmarkTasks(ctx context.Context, repoRoot string, tasks []benchma
 }
 
 // validateBenchmarkTaskTree validates the files required by the pinned
-// DeepSWE runner and returns the immutable task-tree checksum.
-func validateBenchmarkTaskTree(checkout, task string) (string, error) {
+// benchmark runner and returns the immutable task-tree checksum.
+func validateBenchmarkTaskTree(source, checkout, task string) (string, error) {
 	root := filepath.Join(checkout, "tasks", task)
-	for _, required := range []string{taskTOMLFile, taskInstructionFile, taskPreArtifactsFile, filepath.Join("tests", "test.sh")} {
+	requiredFiles := []string{taskTOMLFile, taskInstructionFile, taskPreArtifactsFile, filepath.Join("tests", "test.sh")}
+	if isSWERebenchSource(source) {
+		requiredFiles = []string{
+			taskTOMLFile,
+			taskInstructionFile,
+			filepath.Join("environment", "Dockerfile"),
+			filepath.Join("tests", "test.sh"),
+			filepath.Join("tests", "config.json"),
+		}
+	}
+	for _, required := range requiredFiles {
 		info, err := os.Stat(filepath.Join(root, required))
 		if err != nil {
 			return "", fmt.Errorf("missing %s: %w", required, err)
 		}
 		if info.IsDir() {
 			return "", fmt.Errorf("required path %s is a directory", required)
+		}
+	}
+	if isSWERebenchSource(source) {
+		if _, _, err := parseSWERebenchTaskImage(filepath.Join(root, "environment", "Dockerfile")); err != nil {
+			return "", err
 		}
 	}
 	checksum, err := TaskTreeChecksum(root)

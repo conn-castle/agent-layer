@@ -35,6 +35,7 @@ type providerCheckpoint struct {
 func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest, checkpoint pierExecutionCheckpoint) (AttemptResult, error) {
 	request.executionCheckpointed = true
 	request.requireSubmissionDigest = checkpoint.RequireSubmissionDigest
+	request.expectedPierTaskChecksum = checkpoint.PierTaskChecksum
 	if _, err := os.Stat(checkpoint.StagePath); err != nil {
 		return AttemptResult{}, fmt.Errorf("retained Pier staging directory %s is unavailable; refusing a paid retry: %w", checkpoint.StagePath, err)
 	}
@@ -122,7 +123,7 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 		return AttemptResult{}, fmt.Errorf("retained execution does not prove a clean provider completion followed by a verifier-phase failure; refusing both replay and a paid retry; staging directory: %s", checkpoint.StagePath)
 	}
 
-	checkout, err := ensurePinnedBenchmarkCheckout(ctx, request.RepoRoot)
+	checkout, err := ensurePinnedTaskRoot(ctx, request.RepoRoot, request.BenchmarkSource, request.Dataset)
 	if err != nil {
 		return AttemptResult{}, err
 	}
@@ -142,11 +143,17 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 		}
 	}()
 
-	startupArguments, err := prepareTaskStartup(checkout, request.Task, replayStage)
+	tasksRoot, pierChecksum, startupArguments, err := prepareTaskExecution(request.BenchmarkSource, checkout, request.Task, request.TaskChecksum, replayStage)
 	if err != nil {
 		return AttemptResult{}, retainedReplayError(replayStage, err)
 	}
-	timeouts, err := loadBenchmarkTaskTimeouts(checkout, request.Task, request.AgentTimeoutMultiplier)
+	if pierChecksum != "" {
+		if request.expectedPierTaskChecksum != "" && request.expectedPierTaskChecksum != pierChecksum {
+			return AttemptResult{}, retainedReplayError(replayStage, fmt.Errorf("staged SWE-rebench verifier wrapper checksum %q differs from retained checkpoint %q", pierChecksum, request.expectedPierTaskChecksum))
+		}
+		request.expectedPierTaskChecksum = pierChecksum
+	}
+	timeouts, err := loadBenchmarkTaskTimeouts(request.BenchmarkSource, checkout, request.Task, request.AgentTimeoutMultiplier)
 	if err != nil {
 		return AttemptResult{}, retainedReplayError(replayStage, err)
 	}
@@ -161,16 +168,19 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 	if err != nil {
 		return AttemptResult{}, retainedReplayError(replayStage, err)
 	}
-	arguments := make([]string, 0, 25+len(startupArguments))
+	arguments := make([]string, 0, 27+len(startupArguments))
 	arguments = append(arguments,
 		"--from", "datacurve-pier=="+PierVersion, "pier", commandRun,
-		"--path", filepath.Join(checkout, "tasks"), "--model", request.Model.RuntimeIdentifier,
+		"--path", tasksRoot, "--model", request.Model.RuntimeIdentifier,
 		"--n-attempts", "1", "--n-concurrent", "1", "--max-retries", "0",
 		"--jobs-dir", filepath.Join(replayStage, "jobs"), "--job-name", request.EventID, "--yes",
 		"--include-task-name", request.Task,
 		"--agent-import-path", "pier_agent_layer:AgentLayerPatchReplay",
 		pierAgentKwarg, "replay_patch="+patch,
 	)
+	if isSWERebenchSource(request.BenchmarkSource) {
+		arguments = append(arguments, pierAgentKwarg, "patch_only=true")
+	}
 	arguments = append(arguments, startupArguments...)
 	command := exec.CommandContext(ctx, commandUVX, arguments...) // #nosec G204 -- identities and the retained patch are validated above.
 	finishCancellation := configureBenchmarkCommandCancellation(command)
@@ -537,7 +547,7 @@ func findPierResultPath(stage string, request ExecutionRequest) (string, error) 
 		if err := json.Unmarshal(data, &identity); err != nil {
 			return err
 		}
-		if identity.TaskChecksum == request.TaskChecksum {
+		if identity.TaskChecksum == request.pierTaskChecksum() {
 			paths = append(paths, filepath.Join(jobsPath, filepath.FromSlash(path)))
 		}
 		return nil

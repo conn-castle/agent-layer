@@ -153,14 +153,15 @@ func (study preparedStudy) cleanupInputs() {
 }
 
 type immutableStudyManifest struct {
-	SchemaVersion string             `json:"schema_version"`
-	StudyID       string             `json:"study_id"`
-	SelectionID   string             `json:"selection_id"`
-	Membership    []string           `json:"ordered_display_membership"`
-	Checksums     map[string]string  `json:"task_checksums"`
-	Environments  map[string]string  `json:"task_environment_identities"`
-	Resources     map[string]any     `json:"resource_contract"`
-	Arms          []studyArmContract `json:"arms"`
+	SchemaVersion    string             `json:"schema_version"`
+	StudyID          string             `json:"study_id"`
+	SelectionID      string             `json:"selection_id"`
+	Membership       []string           `json:"ordered_display_membership"`
+	Checksums        map[string]string  `json:"task_checksums"`
+	Environments     map[string]string  `json:"task_environment_identities"`
+	VerifierContract string             `json:"verifier_contract_sha256,omitempty"`
+	Resources        map[string]any     `json:"resource_contract"`
+	Arms             []studyArmContract `json:"arms"`
 }
 
 type studyArmContract struct {
@@ -179,6 +180,13 @@ type studyArmContract struct {
 
 func writeStudyManifest(study *preparedStudy, preparation matrixPreparation) error {
 	manifest := immutableStudyManifest{SchemaVersion: immutableStudyManifestSchema, StudyID: study.studyID, SelectionID: study.selectionID, Checksums: copyStringMap(preparation.checksums), Environments: copyStringMap(preparation.environments), Resources: studyResourceContract()}
+	if isSWERebenchSource(study.selection.benchmarkSource()) {
+		verifierContract, err := sweRebenchVerifierContractSHA256()
+		if err != nil {
+			return err
+		}
+		manifest.VerifierContract = verifierContract
+	}
 	for _, arm := range preparation.arms {
 		manifest.Membership = append(manifest.Membership, arm.Label)
 		contract := studyArmContract{
@@ -328,12 +336,13 @@ func RunStudy(ctx context.Context, options StudyOptions, executor TaskExecutor) 
 	completedCells := outcome.Completed
 	readinessByTask := map[string]loadedTaskReadiness{}
 	if options.ReclaimTaskImages && preparation.taskConcurrency == 1 {
-		checkout, checkoutErr := ensurePinnedBenchmarkCheckout(ctx, options.RepoRoot)
+		source := prepared.selection.benchmarkSource()
+		checkout, checkoutErr := ensurePinnedTaskRoot(ctx, options.RepoRoot, source, prepared.selection.benchmarkDataset())
 		if checkoutErr != nil {
 			return StudyOutcome{}, checkoutErr
 		}
 		for _, task := range preparation.tasks {
-			readiness, loadErr := loadStudyTaskReadiness(checkout, task.ID)
+			readiness, loadErr := loadStudyTaskReadiness(source, checkout, task.ID)
 			if loadErr != nil {
 				return StudyOutcome{}, loadErr
 			}
@@ -460,6 +469,9 @@ func forEachTerminalVerifierTimeoutCell(repoRoot string, preparation matrixPrepa
 				if !found {
 					continue
 				}
+				if checkpoint.PierTaskChecksum != "" {
+					request.expectedPierTaskChecksum = checkpoint.PierTaskChecksum
+				}
 				raw, err := readPierTaskResult(checkpoint.StagePath, request)
 				if err != nil {
 					return fmt.Errorf("inspect retained checkpoint %s at %s: %w", checkpoint.EventID, checkpoint.StagePath, err)
@@ -497,7 +509,9 @@ const runtimePreflightReceiptSchema = "deepswe-runtime-preflight-v1"
 
 type runtimePreflightReceipt struct {
 	Schema                 string  `json:"schema"`
-	DeepSWECommit          string  `json:"deep_swe_commit"`
+	DeepSWECommit          string  `json:"deep_swe_commit,omitempty"`
+	BenchmarkSource        string  `json:"benchmark_source,omitempty"`
+	Dataset                string  `json:"dataset,omitempty"`
 	PierVersion            string  `json:"pier_version"`
 	TaskContainerPlatform  string  `json:"task_container_platform"`
 	HostOS                 string  `json:"host_os"`
@@ -670,7 +684,9 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 		}
 	}
 	emitStudyProgress(options, StudyProgress{Phase: "tasks", Message: "Preparing and certifying task environments"})
-	checksums, environments, err := prepareBenchmarkTaskSet(withTaskCertificationRetention(ctx, options.ReclaimTaskImages, options.Tasks), options.RepoRoot, tasks)
+	source := prepared.selection.benchmarkSource()
+	dataset := prepared.selection.benchmarkDataset()
+	checksums, environments, err := prepareBenchmarkTaskSet(withTaskCertificationRetention(ctx, options.ReclaimTaskImages, options.Tasks), options.RepoRoot, benchmarkTarget{source: source, dataset: dataset}, tasks)
 	if err != nil {
 		return matrixPreparation{}, err
 	}
@@ -680,7 +696,7 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 	}
 	checkout := ""
 	if reclaimPreflightImages {
-		checkout, err = ensurePinnedBenchmarkCheckout(ctx, options.RepoRoot)
+		checkout, err = ensurePinnedTaskRoot(ctx, options.RepoRoot, source, dataset)
 		if err != nil {
 			return matrixPreparation{}, err
 		}
@@ -690,7 +706,7 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 		if err := ensureStudyArmManifest(prepared.selectionID, tasks, checksums, arm); err != nil {
 			return matrixPreparation{}, err
 		}
-		if err := reuseMatchingEvidence(options.RepoRoot, prepared.selectionID, tasks, checksums, environments, arm); err != nil {
+		if err := reuseMatchingEvidence(options.RepoRoot, source, prepared.selectionID, tasks, checksums, environments, arm); err != nil {
 			return matrixPreparation{}, fmt.Errorf("reuse immutable historical evidence for experiment %q: %w", arm.Label, err)
 		}
 	}
@@ -783,7 +799,12 @@ func scheduleStudyRuntimePreflights(repoRoot string, tasks []benchmarkPlanTask, 
 	work := make([][]studyRuntimePreflight, len(tasks))
 	for armIndex := range arms {
 		arm := &arms[armIndex]
-		request := ExecutionRequest{RepoRoot: repoRoot, EvidenceDir: arm.StateDir, Attempt: 1, Model: arm.Loaded.Model, Effort: arm.Loaded.Effort, Arm: arm.Mode, Bundle: arm.Bundle, AgentTimeoutMultiplier: arm.AgentTimeoutMultiplier, AdapterSHA256: arm.AdapterSHA256}
+		request := ExecutionRequest{
+			RepoRoot: repoRoot, EvidenceDir: arm.StateDir, Attempt: 1,
+			BenchmarkSource: arm.BenchmarkSource, Dataset: arm.Dataset,
+			Model: arm.Loaded.Model, Effort: arm.Loaded.Effort, Arm: arm.Mode, Bundle: arm.Bundle,
+			AgentTimeoutMultiplier: arm.AgentTimeoutMultiplier, AdapterSHA256: arm.AdapterSHA256,
+		}
 		seen := map[string]bool{}
 		for taskIndex, task := range tasks {
 			environment := environments[task.ID]
@@ -806,8 +827,14 @@ func preflightStudyRuntimes(ctx context.Context, options StudyOptions, tasks []b
 
 func preflightStudyRuntimesWithRetention(ctx context.Context, options StudyOptions, tasks []benchmarkPlanTask, work [][]studyRuntimePreflight, taskConcurrency int, reclaimTaskImages bool, checkout, nextPaidTask string) (string, *loadedTaskReadiness, error) {
 	required := 0
+	source := BenchmarkSourceDeepSWE
 	for _, taskWork := range work {
 		required += len(taskWork)
+		for _, item := range taskWork {
+			if item.request.BenchmarkSource != "" {
+				source = item.request.BenchmarkSource
+			}
+		}
 	}
 	if required == 0 {
 		return "", nil, nil
@@ -824,7 +851,7 @@ func preflightStudyRuntimesWithRetention(ctx context.Context, options StudyOptio
 		})
 	}
 	runner := &runtimePreflightRunner{
-		options: options, reclaimTaskImages: reclaimTaskImages, checkout: checkout,
+		options: options, source: source, reclaimTaskImages: reclaimTaskImages, checkout: checkout,
 		required: required, hostArchitecture: hostArchitecture,
 	}
 	if taskConcurrency <= 1 {
@@ -881,6 +908,7 @@ type preflightTaskEntry struct {
 
 type runtimePreflightRunner struct {
 	options           StudyOptions
+	source            string
 	reclaimTaskImages bool
 	checkout          string
 	required          int
@@ -1072,7 +1100,7 @@ func (r *runtimePreflightRunner) prepareParallelGroups(tasks []benchmarkPlanTask
 		}
 		entry := preflightTaskEntry{task: task, work: taskWork}
 		if r.reclaimTaskImages {
-			readiness, err := loadStudyTaskReadiness(r.checkout, task)
+			readiness, err := loadStudyTaskReadiness(r.source, r.checkout, task)
 			if err != nil {
 				return nil, err
 			}
@@ -1243,7 +1271,7 @@ func (r *runtimePreflightRunner) runTask(ctx context.Context, task string, work 
 			cleanupReadiness = &readiness
 			return nil
 		}
-		readiness, err := loadStudyTaskReadiness(r.checkout, task)
+		readiness, err := loadStudyTaskReadiness(r.source, r.checkout, task)
 		if err != nil {
 			return err
 		}
@@ -1341,6 +1369,16 @@ func completedRuntimePreflight(request ExecutionRequest, hostArchitecture string
 		ProviderClientVersion: request.Model.ProviderClientVersion, AdapterSHA256: request.AdapterSHA256,
 		TreatmentHash: executionTreatmentHash(request), AgentTimeoutMultiplier: request.AgentTimeoutMultiplier,
 	}
+	if isSWERebenchSource(request.BenchmarkSource) {
+		dataset := request.Dataset
+		if dataset == "" {
+			dataset = SWERebenchV2Dataset
+		}
+		receipt.Schema = sweRebenchRuntimePreflightReceiptSchema
+		receipt.DeepSWECommit = ""
+		receipt.BenchmarkSource = request.BenchmarkSource
+		receipt.Dataset = dataset
+	}
 	identity, err := hashCanonical(receipt)
 	if err != nil {
 		return false, runtimePreflightReceipt{}, "", fmt.Errorf("identify benchmark runtime preflight: %w", err)
@@ -1360,6 +1398,7 @@ func completedRuntimePreflight(request ExecutionRequest, hostArchitecture string
 
 func stageStudyExperimentBundles(repoRoot string, prepared *preparedStudy) ([]*TreatmentBundle, error) {
 	bundles := make([]*TreatmentBundle, len(prepared.experiments))
+	source := prepared.selection.benchmarkSource()
 	for index, experiment := range prepared.experiments {
 		if !experimentUsesAgentLayer(experiment.studyExperiment) {
 			continue
@@ -1368,7 +1407,7 @@ func stageStudyExperimentBundles(repoRoot string, prepared *preparedStudy) ([]*T
 		if err != nil {
 			return nil, fmt.Errorf("stage experiment %q: %w", experiment.Name, err)
 		}
-		bundle, err = pinStudyTreatmentBundle(repoRoot, bundle)
+		bundle, err = pinStudyTreatmentBundle(repoRoot, source, bundle)
 		if err != nil {
 			return nil, fmt.Errorf("pin experiment %q effective bundle: %w", experiment.Name, err)
 		}
@@ -1421,7 +1460,7 @@ type cachedStudyExperimentDeclaration struct {
 }
 
 func listPlausibleCompletedCachedStudies(repoRoot string, prepared *preparedStudy) ([]cachedStudyCandidate, error) {
-	root := filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "studies")
+	root := filepath.Join(benchmarkStateRoot(repoRoot, prepared.selection.benchmarkSource()), "studies")
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -1647,7 +1686,7 @@ func restoreHistoricalStudyTreatmentProvenance(repoRoot, stateDir string, manife
 		if contract.Bundle == "" {
 			return fmt.Errorf("historical study %s arm %q has runtime provenance without a treatment manifest hash", filepath.Base(stateDir), contract.Name)
 		}
-		pinRoot := studyTreatmentPinRoot(repoRoot, contract.Bundle)
+		pinRoot := studyTreatmentPinRoot(repoRoot, preparation.selection.benchmarkSource(), contract.Bundle)
 		var pin studyTreatmentPin
 		if err := readStudyJSON(filepath.Join(pinRoot, "pin.json"), &pin); err != nil {
 			return fmt.Errorf("read historical study %s treatment pin %s: %w", filepath.Base(stateDir), contract.Bundle, err)
@@ -1720,7 +1759,9 @@ func recoveryPreparationFromManifest(prepared *preparedStudy, manifest immutable
 		contract := manifest.Arms[index]
 		loaded.Model.ProviderClientVersion = contract.ProviderClientVersion
 		preparation.arms = append(preparation.arms, matrixArm{
-			ID: contract.ID, Label: contract.Name, Mode: mode, Loaded: loaded, Bundle: bundle,
+			ID: contract.ID, Label: contract.Name, Mode: mode,
+			BenchmarkSource: prepared.selection.benchmarkSource(), Dataset: prepared.selection.benchmarkDataset(),
+			Loaded: loaded, Bundle: bundle,
 			AdapterSHA256: contract.Adapter, AgentTimeoutMultiplier: skillsAgentTimeoutFactor,
 			IgnoreProviderClientInManifest: true, StateDir: filepath.Join(stateDir, "arms", contract.ID),
 		})
@@ -1766,7 +1807,7 @@ func manifestOnlyCachedStudyComplete(repoRoot string, prepared *preparedStudy, s
 	if err := readStudyJSON(filepath.Join(stateDir, "study-manifest.json"), &manifest); err != nil {
 		return false, fmt.Errorf("reread immutable study manifest %s: %w", filepath.Base(stateDir), err)
 	}
-	if !studyManifestDeclarationCompatible(manifest, prepared) {
+	if !studyManifestDeclarationCompatible(manifest, prepared) || !studyManifestVerifierContractMatches(manifest, prepared.selection.benchmarkSource()) {
 		return false, nil
 	}
 	probe := *prepared
@@ -1843,8 +1884,20 @@ func studyManifestDeclarationCompatible(manifest immutableStudyManifest, prepare
 	return true
 }
 
+func studyManifestVerifierContractMatches(manifest immutableStudyManifest, source string) bool {
+	if !isSWERebenchSource(source) {
+		return true
+	}
+	want, err := sweRebenchVerifierContractSHA256()
+	return err == nil && manifest.VerifierContract != "" && manifest.VerifierContract == want
+}
+
 func studyManifestBundleMatches(manifest immutableStudyManifest, prepared *preparedStudy, bundles []*TreatmentBundle) bool {
 	if len(manifest.Arms) != len(bundles) || len(prepared.experiments) != len(bundles) {
+		return false
+	}
+	source := prepared.selection.benchmarkSource()
+	if !studyManifestVerifierContractMatches(manifest, source) {
 		return false
 	}
 	for index, arm := range manifest.Arms {
@@ -1868,6 +1921,9 @@ func studyManifestBundleMatches(manifest immutableStudyManifest, prepared *prepa
 }
 
 func preparationFromCachedStudy(repoRoot string, prepared *preparedStudy, manifest immutableStudyManifest, stateDir string, bundles []*TreatmentBundle, tasks []benchmarkPlanTask, concurrency int) (matrixPreparation, error) {
+	if !studyManifestVerifierContractMatches(manifest, prepared.selection.benchmarkSource()) {
+		return matrixPreparation{}, fmt.Errorf("completed cached study %s verifier contract does not match current SWE-rebench verifier", filepath.Base(stateDir))
+	}
 	preparation, err := bindStudyPreparation(repoRoot, prepared, tasks, copyStringMap(manifest.Checksums), copyStringMap(manifest.Environments), bundles, nil, concurrency)
 	if err != nil {
 		return matrixPreparation{}, err
@@ -1956,6 +2012,7 @@ func sameAuthenticationPreflight(left, right AuthenticationPreflight) bool {
 
 func bindStudyPreparation(repoRoot string, prepared *preparedStudy, tasks []benchmarkPlanTask, checksums, environments map[string]string, bundles []*TreatmentBundle, authentication map[string]AuthenticationPreflight, concurrency int) (matrixPreparation, error) {
 	preparation := matrixPreparation{selection: prepared.selection, selectionID: prepared.selectionID, tasks: tasks, checksums: checksums, environments: environments, authentication: authentication, taskConcurrency: concurrency}
+	source := prepared.selection.benchmarkSource()
 	for index, experiment := range prepared.experiments {
 		adapterSHA256, err := executionAdapterSHA256(bundles[index])
 		if err != nil {
@@ -1972,7 +2029,12 @@ func bindStudyPreparation(repoRoot string, prepared *preparedStudy, tasks []benc
 		}
 		loaded := loadedBenchmarkPlan{Model: experiment.model, Effort: experiment.effort}
 		loaded.Plan.Tasks = tasks
-		preparation.arms = append(preparation.arms, matrixArm{ID: identity, Label: experiment.Name, Mode: mode, Loaded: loaded, Bundle: bundles[index], AdapterSHA256: adapterSHA256, AgentTimeoutMultiplier: skillsAgentTimeoutFactor, IgnoreProviderClientInManifest: true})
+		preparation.arms = append(preparation.arms, matrixArm{
+			ID: identity, Label: experiment.Name, Mode: mode,
+			BenchmarkSource: source, Dataset: prepared.selection.benchmarkDataset(),
+			Loaded: loaded, Bundle: bundles[index], AdapterSHA256: adapterSHA256,
+			AgentTimeoutMultiplier: skillsAgentTimeoutFactor, IgnoreProviderClientInManifest: true,
+		})
 	}
 	membership := make([]struct{ Name, Arm string }, len(preparation.arms))
 	for i, arm := range preparation.arms {
@@ -1983,7 +2045,7 @@ func bindStudyPreparation(repoRoot string, prepared *preparedStudy, tasks []benc
 		return matrixPreparation{}, err
 	}
 	prepared.studyID = studyID
-	preparation.stateDir = filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "studies", studyID)
+	preparation.stateDir = filepath.Join(benchmarkStateRoot(repoRoot, prepared.selection.benchmarkSource()), "studies", studyID)
 	for index := range preparation.arms {
 		preparation.arms[index].StateDir = filepath.Join(preparation.stateDir, "arms", preparation.arms[index].ID)
 	}
@@ -2022,15 +2084,18 @@ func studyResourceContract() map[string]any {
 // reuseMatchingEvidence reuses only arms requested by this study. It checks
 // sibling study compositions first, then compatible public matrix history;
 // private campaign state is never traversed.
-func reuseMatchingEvidence(repoRoot, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
-	if err := reuseMatchingStudyEvidence(repoRoot, selectionID, tasks, checksums, environments, destination); err != nil {
+func reuseMatchingEvidence(repoRoot, source, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
+	if err := reuseMatchingStudyEvidence(repoRoot, source, selectionID, tasks, checksums, environments, destination); err != nil {
 		return err
+	}
+	if isSWERebenchSource(source) {
+		return nil
 	}
 	return reuseMatchingMatrixEvidence(repoRoot, selectionID, tasks, checksums, environments, destination)
 }
 
-func reuseMatchingStudyEvidence(repoRoot, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
-	root := filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "studies")
+func reuseMatchingStudyEvidence(repoRoot, source, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
+	root := filepath.Join(benchmarkStateRoot(repoRoot, source), "studies")
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

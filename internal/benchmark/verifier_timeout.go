@@ -103,38 +103,48 @@ func internalVerifierTestTimeout(stage string) (bool, error) {
 	return timedOut, nil
 }
 
-func pinnedTaskF2PTotal(request ExecutionRequest) (int, error) {
-	taskRoot := filepath.Join(
-		request.RepoRoot, ".agent-layer", "state", "benchmarks", "deepswe",
-		"checkouts", DeepSWECommit, "tasks", request.Task,
-	)
+func pinnedTaskTestTotals(request ExecutionRequest) (int, int, error) {
+	taskRoot := filepath.Join(cachedTaskRootPath(request.RepoRoot, request.BenchmarkSource, request.Dataset), "tasks", request.Task)
 	checksum, err := TaskTreeChecksum(taskRoot)
 	if err != nil {
-		return 0, fmt.Errorf("verify pinned task before scoring verifier timeout: %w", err)
+		return 0, 0, fmt.Errorf("verify pinned task before scoring verifier timeout: %w", err)
 	}
 	if checksum != request.TaskChecksum {
-		return 0, fmt.Errorf("pinned task checksum %q does not match timeout evidence checksum %q", checksum, request.TaskChecksum)
+		return 0, 0, fmt.Errorf("pinned task checksum %q does not match timeout evidence checksum %q", checksum, request.TaskChecksum)
 	}
 	data, err := os.ReadFile(filepath.Join(taskRoot, "tests", "config.json")) // #nosec G304 -- task name and checkout identity are validated benchmark inputs.
 	if err != nil {
-		return 0, fmt.Errorf("read pinned verifier test contract: %w", err)
+		return 0, 0, fmt.Errorf("read pinned verifier test contract: %w", err)
 	}
 	var config struct {
 		F2PNodeIDs []string `json:"f2p_node_ids"`
+		FailToPass []string `json:"FAIL_TO_PASS"`
+		PassToPass []string `json:"PASS_TO_PASS"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
-		return 0, fmt.Errorf("decode pinned verifier test contract: %w", err)
+		return 0, 0, fmt.Errorf("decode pinned verifier test contract: %w", err)
 	}
-	unique := map[string]bool{}
-	for _, nodeID := range config.F2PNodeIDs {
-		if nodeID = strings.TrimSpace(nodeID); nodeID != "" {
-			unique[nodeID] = true
+	uniqueCount := func(names []string) int {
+		unique := make(map[string]struct{}, len(names))
+		for _, name := range names {
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				unique[trimmed] = struct{}{}
+			}
 		}
+		return len(unique)
 	}
-	if len(unique) == 0 {
-		return 0, fmt.Errorf("pinned verifier test contract has no f2p tests")
+	if isSWERebenchSource(request.BenchmarkSource) {
+		f2pTotal := uniqueCount(config.FailToPass)
+		if f2pTotal == 0 {
+			return 0, 0, fmt.Errorf("pinned SWE-rebench verifier test contract has no FAIL_TO_PASS tests")
+		}
+		return f2pTotal, uniqueCount(config.PassToPass), nil
 	}
-	return len(unique), nil
+	f2pTotal := uniqueCount(config.F2PNodeIDs)
+	if f2pTotal == 0 {
+		return 0, 0, fmt.Errorf("pinned verifier test contract has no f2p tests")
+	}
+	return f2pTotal, 0, nil
 }
 
 func normalizeTerminalVerifierTestTimeout(stage string, request ExecutionRequest) (AttemptResult, bool, error) {

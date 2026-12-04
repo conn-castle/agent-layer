@@ -37,10 +37,12 @@ const (
 
 var cachedTaskImageDigestSuffixPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
 
-// ReadinessAuditOptions configures the non-paid audit of every task in the
-// pinned DeepSWE checkout.
+// ReadinessAuditOptions configures the non-paid audit of every task in a
+// pinned benchmark catalog.
 type ReadinessAuditOptions struct {
 	RepoRoot          string
+	BenchmarkSource   string
+	Dataset           string
 	TaskConcurrency   int
 	RemoveTaskImages  bool
 	Tasks             []string
@@ -71,50 +73,76 @@ type ReadinessAuditTask struct {
 
 // ReadinessAuditOutcome summarizes the complete task-catalog preflight.
 type ReadinessAuditOutcome struct {
-	Schema        string               `json:"schema"`
-	DeepSWECommit string               `json:"deep_swe_commit"`
-	Required      int                  `json:"required"`
-	Validated     int                  `json:"validated"`
-	Certified     int                  `json:"certified"`
-	Failed        int                  `json:"failed"`
-	Blocked       int                  `json:"blocked"`
-	Tasks         []ReadinessAuditTask `json:"tasks"`
+	Schema          string               `json:"schema"`
+	BenchmarkSource string               `json:"benchmark_source,omitempty"`
+	Dataset         string               `json:"dataset,omitempty"`
+	DeepSWECommit   string               `json:"deep_swe_commit,omitempty"`
+	Required        int                  `json:"required"`
+	Validated       int                  `json:"validated"`
+	Certified       int                  `json:"certified"`
+	Failed          int                  `json:"failed"`
+	Blocked         int                  `json:"blocked"`
+	Tasks           []ReadinessAuditTask `json:"tasks"`
 }
 
 // CheckAllTaskReadiness validates and certifies every task in the pinned
-// DeepSWE checkout without invoking a provider model or Pier.
+// benchmark catalog without invoking a provider model or Pier.
 func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (ReadinessAuditOutcome, error) {
+	source, err := normalizeBenchmarkSource(options.BenchmarkSource)
+	if err != nil {
+		return ReadinessAuditOutcome{}, err
+	}
+	dataset := options.Dataset
+	if isSWERebenchSource(source) {
+		if dataset == "" {
+			dataset = SWERebenchV2Dataset
+		}
+		if _, err := harborDatasetShortName(dataset); err != nil {
+			return ReadinessAuditOutcome{}, err
+		}
+	} else if dataset != "" {
+		return ReadinessAuditOutcome{}, fmt.Errorf("DeepSWE readiness audit does not accept dataset %q", dataset)
+	}
+	options.BenchmarkSource = source
+	options.Dataset = dataset
+	label := benchmarkDisplayName(source)
 	if options.RepoRoot == "" {
-		return ReadinessAuditOutcome{}, errors.New("DeepSWE readiness audit requires a repository root")
+		return ReadinessAuditOutcome{}, fmt.Errorf("%s readiness audit requires a repository root", label)
 	}
 	if options.TaskConcurrency < 1 || options.TaskConcurrency > 8 {
-		return ReadinessAuditOutcome{}, errors.New("DeepSWE readiness audit task concurrency must be from 1 to 8")
+		return ReadinessAuditOutcome{}, fmt.Errorf("%s readiness audit task concurrency must be from 1 to 8", label)
 	}
 	if options.RemoveTaskImages && options.TaskConcurrency != 1 {
-		return ReadinessAuditOutcome{}, errors.New("DeepSWE readiness audit image removal requires task concurrency 1")
+		return ReadinessAuditOutcome{}, fmt.Errorf("%s readiness audit image removal requires task concurrency 1", label)
 	}
 	if options.TaskTimeout < 0 {
-		return ReadinessAuditOutcome{}, errors.New("DeepSWE readiness audit task timeout cannot be negative")
+		return ReadinessAuditOutcome{}, fmt.Errorf("%s readiness audit task timeout cannot be negative", label)
 	}
 	emit := func(phase, message string) {
 		if options.OnTaskProgress != nil {
 			options.OnTaskProgress(ReadinessAuditProgress{Phase: phase, Message: message})
 		}
 	}
-	emit("checkout", "Preparing the pinned DeepSWE catalog")
+	emit("checkout", fmt.Sprintf("Preparing the pinned %s catalog", label))
 	shardIndex, shardCount, err := normalizeReadinessShard(options.TaskShardIndex, options.TaskShardCount)
 	if err != nil {
 		return ReadinessAuditOutcome{}, err
 	}
-	checkout, err := ensurePinnedBenchmarkCheckout(ctx, options.RepoRoot)
+	checkout, err := ensurePinnedTaskRoot(ctx, options.RepoRoot, source, dataset)
 	if err != nil {
 		return ReadinessAuditOutcome{}, err
 	}
-	tasks, err := listPinnedBenchmarkTasks(checkout)
+	var tasks []benchmarkPlanTask
+	if isSWERebenchSource(source) {
+		tasks, err = listPinnedHarborTasks(checkout, dataset)
+	} else {
+		tasks, err = listPinnedBenchmarkTasks(checkout)
+	}
 	if err != nil {
 		return ReadinessAuditOutcome{}, err
 	}
-	tasks, err = selectReadinessTasks(tasks, options.Tasks, shardIndex, shardCount)
+	target := benchmarkTarget{source: source, dataset: dataset}
+	tasks, err = selectReadinessTasks(source, tasks, options.Tasks, shardIndex, shardCount)
 	if err != nil {
 		return ReadinessAuditOutcome{}, err
 	}
@@ -124,7 +152,7 @@ func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (
 	checksums := make([]string, len(tasks))
 	for index, task := range tasks {
 		results[index] = ReadinessAuditTask{Task: task.ID, Status: readinessStatusFailed}
-		checksum, err := prepareTaskReadiness(options.RepoRoot, checkout, task.ID)
+		checksum, err := prepareTaskReadiness(options.RepoRoot, source, checkout, task.ID)
 		if err != nil {
 			results[index].Error = err.Error()
 			continue
@@ -132,14 +160,14 @@ func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (
 		checksums[index] = checksum
 		results[index].Status = readinessStatusValidated
 	}
-	if outcome := summarizeReadinessAudit(results); outcome.Failed > 0 {
+	if outcome := summarizeReadinessAudit(target, results); outcome.Failed > 0 {
 		return outcome, nil
 	}
 	if options.ResourcePreflight {
 		emit("resources", "Checking Docker disk capacity before image pulls")
 		pending := make([]benchmarkPlanTask, 0, len(tasks))
 		for index, task := range tasks {
-			certified, err := taskReadinessAlreadyCertified(options.RepoRoot, checkout, task.ID, checksums[index])
+			certified, err := taskReadinessAlreadyCertified(options.RepoRoot, target, checkout, task.ID, checksums[index])
 			if err != nil {
 				return ReadinessAuditOutcome{}, err
 			}
@@ -206,14 +234,15 @@ func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (
 	close(jobs)
 	workers.Wait()
 
-	return summarizeReadinessAudit(results), nil
+	return summarizeReadinessAudit(target, results), nil
 }
 
 func checkTaskReadinessWithBoundedDisk(ctx context.Context, options ReadinessAuditOptions, checkout string, tasks []benchmarkPlanTask, checksums []string, results []ReadinessAuditTask) (ReadinessAuditOutcome, error) {
+	target := benchmarkTarget{source: options.BenchmarkSource, dataset: options.Dataset}
 	for index, task := range tasks {
-		readiness, err := loadTaskReadiness(checkout, task.ID)
+		readiness, err := loadTaskReadiness(options.BenchmarkSource, checkout, task.ID)
 		if err != nil {
-			return summarizeReadinessAudit(results), err
+			return summarizeReadinessAudit(target, results), err
 		}
 		results[index] = ReadinessAuditTask{Task: task.ID, Status: readinessStatusFailed}
 		if options.OnTaskProgress != nil {
@@ -239,13 +268,13 @@ func checkTaskReadinessWithBoundedDisk(ctx context.Context, options ReadinessAud
 			options.OnTaskProgress(ReadinessAuditProgress{Task: task.ID, Status: results[index].Status, Completed: index + 1, Required: len(tasks)})
 		}
 		if cleanupErr := removeTaskReadinessImages(ctx, readiness); cleanupErr != nil {
-			return summarizeReadinessAudit(results), errors.Join(auditErr, fmt.Errorf("reclaim benchmark readiness Docker images: %w", cleanupErr))
+			return summarizeReadinessAudit(target, results), errors.Join(auditErr, fmt.Errorf("reclaim benchmark readiness Docker images: %w", cleanupErr))
 		}
 		if results[index].Status == readinessStatusBlocked {
 			break
 		}
 	}
-	return summarizeReadinessAudit(results), nil
+	return summarizeReadinessAudit(target, results), nil
 }
 
 // sanitizeCachedImageTaskSlug mirrors _sanitize_tag_slug in
@@ -341,12 +370,18 @@ func removeTaskReadinessImages(ctx context.Context, readiness loadedTaskReadines
 	return errors.Join(errs...)
 }
 
-func summarizeReadinessAudit(results []ReadinessAuditTask) ReadinessAuditOutcome {
+func summarizeReadinessAudit(target benchmarkTarget, results []ReadinessAuditTask) ReadinessAuditOutcome {
 	outcome := ReadinessAuditOutcome{
 		Schema:        readinessAuditSchema,
 		DeepSWECommit: DeepSWECommit,
 		Required:      len(results),
 		Tasks:         results,
+	}
+	if isSWERebenchSource(target.source) {
+		outcome.Schema = sweRebenchReadinessAuditSchema
+		outcome.BenchmarkSource = target.source
+		outcome.Dataset = target.dataset
+		outcome.DeepSWECommit = ""
 	}
 	for _, result := range results {
 		switch result.Status {
@@ -391,12 +426,12 @@ func normalizeReadinessShard(index, count int) (int, int, error) {
 	return index, count, nil
 }
 
-func selectReadinessTasks(catalog []benchmarkPlanTask, requested []string, shardIndex, shardCount int) ([]benchmarkPlanTask, error) {
+func selectReadinessTasks(source string, catalog []benchmarkPlanTask, requested []string, shardIndex, shardCount int) ([]benchmarkPlanTask, error) {
 	selected := catalog
 	if len(requested) > 0 {
 		wanted := make(map[string]struct{}, len(requested))
 		for _, task := range requested {
-			if !validTaskName(task) {
+			if !validTaskName(source, task) {
 				return nil, fmt.Errorf("invalid benchmark readiness task %q", task)
 			}
 			if _, duplicate := wanted[task]; duplicate {
@@ -443,7 +478,7 @@ func listPinnedBenchmarkTasks(checkout string) ([]benchmarkPlanTask, error) {
 			}
 			return nil, fmt.Errorf("pinned DeepSWE task catalog contains non-directory %s", entry.Name())
 		}
-		if !validTaskName(entry.Name()) {
+		if !validTaskName(BenchmarkSourceDeepSWE, entry.Name()) {
 			return nil, fmt.Errorf("pinned DeepSWE task catalog contains invalid task name %q", entry.Name())
 		}
 		tasks = append(tasks, benchmarkPlanTask{ID: entry.Name()})
@@ -470,7 +505,7 @@ func listPinnedBenchmarkTasks(checkout string) ([]benchmarkPlanTask, error) {
 	}
 	manifestTasks := make(map[string]struct{}, len(manifest.Tasks))
 	for _, manifestTask := range manifest.Tasks {
-		if !validTaskName(manifestTask.ID) {
+		if !validTaskName(BenchmarkSourceDeepSWE, manifestTask.ID) {
 			return nil, fmt.Errorf("pinned DeepSWE task manifest contains invalid task name %q", manifestTask.ID)
 		}
 		manifestTasks[manifestTask.ID] = struct{}{}
@@ -486,8 +521,8 @@ func listPinnedBenchmarkTasks(checkout string) ([]benchmarkPlanTask, error) {
 	return tasks, nil
 }
 
-func prepareTaskReadiness(repoRoot, checkout, task string) (string, error) {
-	checksum, err := validateBenchmarkTaskTree(checkout, task)
+func prepareTaskReadiness(repoRoot, source, checkout, task string) (string, error) {
+	checksum, err := validateBenchmarkTaskTree(source, checkout, task)
 	if err != nil {
 		return "", fmt.Errorf("validate task tree: %w", err)
 	}
@@ -500,26 +535,27 @@ func prepareTaskReadiness(repoRoot, checkout, task string) (string, error) {
 		return "", fmt.Errorf("create readiness audit staging directory: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
-	if _, err := prepareTaskStartup(checkout, task, stage); err != nil {
+	if _, _, _, err := prepareTaskExecution(source, checkout, task, checksum, stage); err != nil {
 		return "", fmt.Errorf("prepare task startup: %w", err)
 	}
 	return checksum, nil
 }
 
-func auditTaskReadiness(ctx context.Context, repoRoot, checkout, task, checksum string) error {
-	if _, err := certifyTaskEnvironment(ctx, repoRoot, checkout, task, checksum); err != nil {
+func auditTaskReadiness(ctx context.Context, repoRoot string, target benchmarkTarget, checkout, task, checksum string) error {
+	if _, err := certifyTaskEnvironment(ctx, repoRoot, target, checkout, task, checksum); err != nil {
 		return err
 	}
 	return nil
 }
 
 func auditTaskReadinessWithTimeout(ctx context.Context, options ReadinessAuditOptions, checkout, task, checksum string) error {
+	target := benchmarkTarget{source: options.BenchmarkSource, dataset: options.Dataset}
 	if options.TaskTimeout == 0 {
-		return auditTaskReadiness(ctx, options.RepoRoot, checkout, task, checksum)
+		return auditTaskReadiness(ctx, options.RepoRoot, target, checkout, task, checksum)
 	}
 	taskContext, cancel := context.WithTimeout(ctx, options.TaskTimeout)
 	defer cancel()
-	err := auditTaskReadiness(taskContext, options.RepoRoot, checkout, task, checksum)
+	err := auditTaskReadiness(taskContext, options.RepoRoot, target, checkout, task, checksum)
 	if errors.Is(taskContext.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("benchmark task %s readiness timed out after %s: %w", task, options.TaskTimeout, context.DeadlineExceeded)
 	}
