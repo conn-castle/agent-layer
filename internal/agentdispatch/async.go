@@ -83,7 +83,7 @@ func Start(opts StartOptions) error {
 	if !ok {
 		return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, opts.Agent))
 	}
-	allowedSkills, err = validateSessionSkillsScopeAndSkill(requested, allowedSkills, opts.Skill)
+	allowedSkills, err = validateSessionSkills(nil, requested, allowedSkills, opts.Skill, false)
 	if err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ func Start(opts StartOptions) error {
 		if loadErr != nil {
 			return loadErr
 		}
-		if err := validateSessionSkillsForProject(project, requested, allowedSkills, opts.Skill, true); err != nil {
+		if _, err := validateSessionSkills(project, requested, allowedSkills, opts.Skill, true); err != nil {
 			return err
 		}
 	}

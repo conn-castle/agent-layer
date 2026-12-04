@@ -240,6 +240,11 @@ func requireSupportedVersion(path string, agent string, lookup func(string, stri
 	return installed, nil
 }
 
+type sessionOverrides struct {
+	MCP    []SessionMCPServer
+	Skills *[]string
+}
+
 func buildProviderCommand(
 	target targetMeta,
 	project *config.ProjectConfig,
@@ -253,7 +258,7 @@ func buildProviderCommand(
 	run *dispatchRun,
 	diagnostics io.Writer,
 ) (providerCommand, error) {
-	return buildProviderCommandForSession(target, project, "", env, prompt, model, effort, targetPinned, mode, sessionID, nil, nil, run, diagnostics)
+	return buildProviderCommandForSession(target, project, "", env, prompt, model, effort, targetPinned, mode, sessionID, sessionOverrides{}, run, diagnostics)
 }
 
 func buildProviderCommandForSession(
@@ -267,8 +272,7 @@ func buildProviderCommandForSession(
 	targetPinned bool,
 	mode string,
 	sessionID string,
-	sessionMCP []SessionMCPServer,
-	sessionSkills *[]string,
+	overrides sessionOverrides,
 	run *dispatchRun,
 	diagnostics io.Writer,
 ) (providerCommand, error) {
@@ -278,34 +282,34 @@ func buildProviderCommandForSession(
 	if len(prompt) > MaxStdinPromptBytes {
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("dispatch prompt is %d bytes; the maximum is %d bytes", len(prompt), MaxStdinPromptBytes))
 	}
-	if err := validateSessionMCPServersForProject(project, target, sessionMCP); err != nil {
+	if err := validateSessionMCPServersForProject(project, target, overrides.MCP); err != nil {
 		return providerCommand{}, err
 	}
-	if _, err := validateSessionSkillsCapabilityAndSyntax(target, sessionSkills); err != nil {
+	if _, err := validateSessionSkills(project, target, overrides.Skills, "", false); err != nil {
 		return providerCommand{}, err
 	}
 	effectiveWorkDir := workDir
 	if effectiveWorkDir == "" {
 		effectiveWorkDir = project.EffectiveWorkspaceRoot()
 	}
-	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, RunMode: mode, SessionMCPServers: sessionMCPServerNames(sessionMCP)}
+	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, RunMode: mode, SessionMCPServers: sessionMCPServerNames(overrides.MCP)}
 	switch target.Name {
 	case AgentClaude:
-		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, sessionMCP, sessionSkills, run, diagnostics)
+		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, diagnostics)
 	case AgentCodex:
-		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, sessionMCP, sessionSkills, run, diagnostics)
+		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, diagnostics)
 	case AgentAntigravity:
-		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, sessionMCP, sessionSkills, run)
+		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, overrides, run)
 	case AgentGrok:
-		return buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, sessionMCP, sessionSkills, run, diagnostics)
+		return buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, diagnostics)
 	case AgentMuse:
-		return buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, sessionMCP, sessionSkills, run)
+		return buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, overrides, run)
 	default:
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("unsupported dispatch provider %q", target.Name))
 	}
 }
 
-func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, sessionMCP []SessionMCPServer, sessionSkills *[]string, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
+func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
 	if err := requireFreshSessionID("Claude", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
@@ -328,18 +332,18 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	args = appendFlag(args, "--effort", resolvedEffort)
 	command.Model = resolvedModel
 	command.Effort = resolvedEffort
-	if len(sessionMCP) > 0 {
-		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, sessionMCP)
+	if len(overrides.MCP) > 0 {
+		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
-		mcpConfigPath, err := stageClaudeSessionMCPConfig(run.Dir, staged, sessionMCP)
+		mcpConfigPath, err := stageClaudeSessionMCPConfig(run.Dir, staged, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
 		args = append(args, "--mcp-config", mcpConfigPath)
 	}
-	if scope, active := resolveSessionSkillScope(project, workDir, sessionSkills); active {
+	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
 		settingsPath, err := stageClaudeSessionSkillsSettings(run.Dir, scope.allSkills, scope.allowed)
 		if err != nil {
 			return providerCommand{}, err
@@ -367,7 +371,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 			seenRule[rule] = true
 			args = append(args, "--allowedTools", rule)
 		}
-		for _, rule := range projection.MCPRules(sessionMCPServerNames(sessionMCP), projection.ClaudeMCPRule) {
+		for _, rule := range projection.MCPRules(sessionMCPServerNames(overrides.MCP), projection.ClaudeMCPRule) {
 			if seenRule[rule] {
 				continue
 			}
@@ -384,7 +388,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	return command, nil
 }
 
-func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, sessionMCP []SessionMCPServer, sessionSkills *[]string, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
+func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{execSubcommand}
 	if mode == dispatchModeResume {
 		args = append(args, "resume")
@@ -418,16 +422,16 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		// allowlisted command is approved and then fails on its first write.
 		args = append(args, "-c", config.CodexSandboxModeKey+"="+codexDispatchSandboxMode(project.Config, project.CommandsAllow))
 	}
-	if len(sessionMCP) > 0 {
-		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, sessionMCP)
+	if len(overrides.MCP) > 0 {
+		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
-		for _, server := range normalizeSessionMCPServers(sessionMCP) {
+		for _, server := range normalizeSessionMCPServers(overrides.MCP) {
 			args = append(args, "-c", codexSessionMCPConfigArg(run.Dir, staged, server.Name))
 		}
 	}
-	if scope, active := resolveSessionSkillScope(project, workDir, sessionSkills); active {
+	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
 		cfgArg, err := codexSessionSkillsConfigArg(workDir, scope)
 		if err != nil {
 			return providerCommand{}, err
@@ -446,7 +450,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 	return command, nil
 }
 
-func buildAntigravityCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort, sessionID string, sessionMCP []SessionMCPServer, sessionSkills *[]string, run *dispatchRun) (providerCommand, error) {
+func buildAntigravityCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort, sessionID string, overrides sessionOverrides, run *dispatchRun) (providerCommand, error) {
 	baseArgs, err := antigravity.BaseArgs(project.Root, project.Config)
 	if err != nil {
 		return providerCommand{}, wrapExitError(ExitConfig, "prepare Antigravity launch", err)
@@ -469,13 +473,13 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 		command.Effort = strings.TrimSpace(effort)
 	}
 	var staged stagedSessionMCP
-	if len(sessionMCP) > 0 {
-		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, sessionMCP)
+	if len(overrides.MCP) > 0 {
+		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
 	}
-	if scope, active := resolveSessionSkillScope(project, workDir, sessionSkills); active {
+	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
 		overlayDir, err := stageAntigravitySessionSkillsGeminiDir(project.Root, run.Dir, scope.allSkills, scope.allowed)
 		if err != nil {
 			return providerCommand{}, err
@@ -486,11 +490,11 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	command.Env = antigravity.ConfigureEnvironment(command.Env)
 	command.SessionID = sessionID
 	command.UseACP = true
-	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, sessionMCP, run.Dir)
+	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, overrides.MCP, run.Dir)
 	return command, nil
 }
 
-func buildGrokCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, sessionMCP []SessionMCPServer, sessionSkills *[]string, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
+func buildGrokCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, overrides sessionOverrides, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{"--no-auto-update"}
 	if config.GrokDisableMemory(project.Config.Agents.Grok) {
 		args = append(args, "--no-memory")
@@ -524,14 +528,14 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 		env = clients.SetEnv(env, grokSandboxEnv, grok.SandboxReadOnly)
 	}
 	var staged stagedSessionMCP
-	if len(sessionMCP) > 0 {
+	if len(overrides.MCP) > 0 {
 		var err error
-		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, sessionMCP)
+		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
 	}
-	if scope, active := resolveSessionSkillScope(project, workDir, sessionSkills); active {
+	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
 		var err error
 		env, err = stageGrokSessionSkillsHome(project.Root, run.Dir, env, scope)
 		if err != nil {
@@ -542,11 +546,11 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	command.Env = env
 	command.SessionID = sessionID
 	command.UseACP = true
-	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, sessionMCP, run.Dir)
+	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, overrides.MCP, run.Dir)
 	return command, nil
 }
 
-func buildMuseCommand(command providerCommand, project *config.ProjectConfig, workDir string, prompt []byte, model, effort string, targetPinned bool, mode, sessionID string, sessionMCP []SessionMCPServer, sessionSkills *[]string, run *dispatchRun) (providerCommand, error) {
+func buildMuseCommand(command providerCommand, project *config.ProjectConfig, workDir string, prompt []byte, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun) (providerCommand, error) {
 	if err := requireFreshSessionID("Muse", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
@@ -565,12 +569,12 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 		args = append(args, "--approval-mode", "untrusted", "--approval-judge", "off")
 		command.ObserveMuseApprovals = true
 	}
-	if len(sessionMCP) > 0 {
-		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, sessionMCP)
+	if len(overrides.MCP) > 0 {
+		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
-		for _, server := range normalizeSessionMCPServers(sessionMCP) {
+		for _, server := range normalizeSessionMCPServers(overrides.MCP) {
 			cfgArg, err := museSessionMCPConfigArg(run.Dir, staged, server.Name)
 			if err != nil {
 				return providerCommand{}, err
@@ -578,7 +582,7 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 			args = append(args, "-c", cfgArg)
 		}
 	}
-	if scope, active := resolveSessionSkillScope(project, workDir, sessionSkills); active {
+	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
 		cfgArg, err := museSessionSkillsConfigArg(project.EffectiveWorkspaceRoot(), workDir, scope.allSkills, scope.allowed)
 		if err != nil {
 			return providerCommand{}, err

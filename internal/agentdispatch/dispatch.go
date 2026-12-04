@@ -150,7 +150,7 @@ func executeDispatch(request dispatchExecution) error {
 		}
 		maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 		childEnv := dispatchEnvironment(request.Env, request.Project, request.Run, request.Depth, maxDepth)
-		command, err := buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionMCP, session.SessionSkills, request.Run, request.Stderr)
+		command, err := buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills}, request.Run, request.Stderr)
 		if err != nil {
 			return finishDispatchFailure(request, &preStartFailure{err: err})
 		}
@@ -615,7 +615,7 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	if err := validateSessionMCPServersForProject(project, target, opts.SessionMCPServers); err != nil {
 		return targetMeta{}, "", nil, err
 	}
-	if err := validateSessionSkillsForProject(project, target, opts.SessionSkills, opts.Skill, opts.RequireKnownSessionSkills); err != nil {
+	if _, err := validateSessionSkills(project, target, opts.SessionSkills, opts.Skill, opts.RequireKnownSessionSkills); err != nil {
 		return targetMeta{}, "", nil, err
 	}
 	if !targetEnabled(project.Config, target.Name) {
