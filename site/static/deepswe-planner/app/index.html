@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="data:,">
-  <meta name="description" content="DeltaSelect chooses DeepSWE tasks most likely to detect instruction or Agent Skill improvements within a fixed AI agent evaluation budget.">
+  <meta name="description" content="DeltaSelect chooses DeepSWE or SWE-rebench V2 tasks most likely to detect instruction or Agent Skill improvements within a fixed AI agent evaluation budget.">
   <meta name="robots" content="noindex">
-  <title>DeltaSelect | DeepSWE AI Agent Benchmark Selection</title>
+  <title>DeltaSelect | AI Agent Benchmark Selection</title>
   <script src="./theme.js"></script>
   <style>
     :root {
@@ -219,11 +219,20 @@
 
     .configuration-panel { padding: 20px; }
 
+    .benchmark-control { max-width: 240px; margin-bottom: 16px; }
+    .configuration-panel [hidden] { display: none; }
+    #configurationCost { margin: 10px 0 0; }
+    .task-metadata { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; }
+
     .controls {
       display: grid;
       grid-template-columns: minmax(220px, 1.5fr) minmax(150px, 0.8fr) repeat(3, minmax(120px, 0.6fr));
       align-items: end;
       gap: 12px;
+    }
+
+    .swe-rebench-controls {
+      grid-template-columns: minmax(300px, 2fr) repeat(3, minmax(120px, 0.6fr));
     }
 
     .field { display: grid; min-width: 0; gap: 5px; }
@@ -780,6 +789,7 @@
       .controls { grid-template-columns: repeat(6, minmax(0, 1fr)); }
       .controls .model-field { grid-column: span 2; }
       .controls .reasoning-field { grid-column: span 2; }
+      .swe-rebench-controls .model-field { grid-column: span 3; }
     }
 
     @media (max-width: 760px) {
@@ -836,7 +846,7 @@
         published runs. The approach can work with any benchmark whose tasks are run
         multiple times.
       </p>
-      <p>
+      <p id="deepsweExample">
         DeepSWE uses a custom agent harness, so choose a higher reasoning level
         here than in your own harness to make the comparison more representative.
         For an inexpensive real-world starting point, select
@@ -852,12 +862,13 @@
       <h2 id="method-guide-title">How to use this tool</h2>
       <div class="guide-columns">
         <div class="guide-column">
-          <p class="guide-item"><strong>Primary model and reasoning</strong> — choose the configuration you plan to benchmark. This choice determines which published tasks can be selected.</p>
-          <p class="guide-item"><strong>Comparison model and reasoning</strong> — optionally see how the selected tasks would perform on another configuration. It uses the same tasks, repetitions, and weights and never changes the plan.</p>
-          <p class="guide-item"><strong>Budget</strong> — set the expected spend limit for the primary model. The selector adds the strongest-ranked tasks that fit within the budget.</p>
+          <p class="guide-item" id="primaryGuide"><strong>Primary model and reasoning</strong> — choose the configuration you plan to benchmark. This choice determines which published tasks can be selected.</p>
+          <p class="guide-item" id="comparisonGuide"><strong>Comparison model and reasoning</strong> — optionally see how the selected tasks would perform on another configuration. It uses the same tasks, repetitions, and weights and never changes the plan.</p>
+          <p class="guide-item" id="sweRebenchGuide" hidden><strong>Configuration</strong> — choose a model and scaffold. Published prices come from the leaderboard. Token-estimated prices use API rates and aggregate token usage.</p>
+          <p class="guide-item"><strong>Budget</strong> — set the expected spend limit for your chosen configuration. The selector adds the strongest-ranked tasks that fit within the budget.</p>
         </div>
         <div class="guide-column">
-          <p class="guide-item"><strong>Iterations</strong> — use one while exploring. Increase repetitions when confirming a small or noisy effect: they reduce the chance that your result depends on one run, but fewer tasks fit the same budget.</p>
+          <p class="guide-item"><strong id="iterationsGuideLabel">Repetitions</strong> — use one while exploring. More runs reduce the chance that your result depends on a single run, but fewer tasks fit the same budget.</p>
           <p class="guide-item"><strong>Minimum headroom</strong> — exclude tasks whose published score leaves less than this much room to improve. Leave it at 0% unless baseline saturation is a concern.</p>
         </div>
       </div>
@@ -866,14 +877,22 @@
   </header>
 
   <section class="card configuration-panel" aria-label="Benchmark configuration">
-    <div class="controls">
+    <div class="field benchmark-control">
+      <label for="benchmark">Benchmark</label>
+      <select id="benchmark" autocomplete="off">
+        <option value="swe-rebench" selected>SWE-rebench V2</option>
+        <option value="deepswe">DeepSWE</option>
+      </select>
+    </div>
+    <p class="method" id="benchmarkDataset" hidden></p>
+    <div class="controls" id="primaryControls">
       <div class="field model-field">
-        <label for="model">Primary model</label>
-        <select id="model">
+        <label for="model" id="modelLabel">Primary model</label>
+        <select id="model" aria-describedby="configurationCost">
           <option value="">Choose model…</option>
         </select>
       </div>
-      <div class="field reasoning-field">
+      <div class="field reasoning-field" id="primaryReasoning">
         <label for="reasoning">Reasoning</label>
         <select id="reasoning" disabled>
           <option value="">Choose level…</option>
@@ -887,18 +906,19 @@
         </div>
       </div>
       <div class="field">
-        <label for="iterations">Iterations</label>
+        <label for="iterations" id="iterationsLabel">Iterations</label>
         <input id="iterations" type="number" min="1" max="4" step="1" value="1">
       </div>
       <div class="field">
-        <label for="minimumHeadroom">Minimum headroom</label>
+        <label for="minimumHeadroom" id="headroomLabel">Minimum headroom</label>
         <div class="unit-control">
           <input class="suffix" id="minimumHeadroom" type="number" min="0" max="100" step="1" value="0">
           <span class="unit-suffix" aria-hidden="true">%</span>
         </div>
       </div>
     </div>
-    <div class="comparison-controls">
+    <p class="method" id="configurationCost" aria-live="polite" hidden></p>
+    <div class="comparison-controls" id="comparisonControls">
       <div class="field">
         <label for="comparisonModel">Comparison model <span class="method">(optional)</span></label>
         <select id="comparisonModel">
@@ -921,7 +941,7 @@
     <div class="estimate-heading">
       <h2 id="estimate-title">Expected score and cost</h2>
       <div class="estimate-heading-actions">
-        <span>Estimated from 1,000 resamples of published runs</span>
+        <span id="resampleDescription">Estimated from 1,000 resamples of published runs</span>
         <button id="copySelection" type="button" disabled>Export benchmark plan</button>
       </div>
     </div>
@@ -964,7 +984,7 @@
     </div>
   </section>
 
-  <div id="messages"></div>
+  <p class="message" id="messages" role="status" hidden></p>
 
   <section class="card table-card" aria-labelledby="task-table-title">
     <div class="table-heading">
@@ -997,7 +1017,7 @@
               <th scope="col"><span class="correlation-heading-title">Correlation</span><span class="correlation-key"><span class="primary">P5 ↓</span><span>P50</span><span>P95</span></span></th>
               <th scope="col">Weight</th>
               <th scope="col">Price / run</th>
-              <th scope="col">First-to-pass</th>
+              <th scope="col" id="scoreHeading">First-to-pass</th>
             </tr>
           </thead>
           <tbody id="taskRows"></tbody>
@@ -1078,10 +1098,22 @@ al benchmark run benchmark-study/study.toml</pre>
 </dialog>
 
 <script src="./data.js"></script>
+<script src="./swe-rebench-data.js"></script>
 <script>
-const SNAPSHOT = window.__DEEPSWE_PLANNER_DATA__;
+const { core, sweRebench, snapshot: sweRebenchSnapshot } = window.__DELTASELECT_PLANNER__ ?? {};
+const { selectRowsWithinBudget, PUBLISHED_VARIANCE_ESTIMATOR, PUBLISHED_VARIANCE_DENOMINATOR } = core ?? {};
+const deepSWESnapshot = window.__DEEPSWE_PLANNER_DATA__;
+let snapshot = deepSWESnapshot;
 const COMPLETE_CELL_RUNS = 4;
 const BASELINE_SAMPLES = 1_000;
+const DEFAULT_CONTROLS = {
+  model: "", reasoning: "", comparisonModel: "", comparisonReasoning: "",
+  budget: "5", iterations: "1", minimumHeadroom: "0",
+};
+const benchmarkStates = new Map();
+let benchmark = "";
+let isSWERebench = false;
+let lastSWERebenchBaseline;
 
 const $ = (id) => document.getElementById(id);
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
@@ -1113,8 +1145,6 @@ function renderPValueBand(value) {
   $("pValueBand").textContent = band.label;
   card.title = "Green: p < 0.05 · Yellow: 0.05 ≤ p < 0.10 · Red: p ≥ 0.10";
 }
-const mean = (values) =>
-  values.reduce((sum, value) => sum + value, 0) / values.length;
 const money = (value) => {
   if (!Number.isFinite(value)) return "—";
   return new Intl.NumberFormat("en-US", {
@@ -1144,20 +1174,6 @@ const moneyPrecise = (value) => {
 };
 const comparisonStatusText = (comparisonError, extrapolationWarning) =>
   [comparisonError, extrapolationWarning].filter(Boolean).join(" ");
-
-/**
- * Calculate a type-7 empirical quantile.
- * @param {number[]} sortedValues ascending finite values
- * @param {number} probability probability from zero through one
- * @returns {number} interpolated quantile
- */
-function empiricalQuantile(sortedValues, probability) {
-  const position = (sortedValues.length - 1) * probability;
-  const lower = Math.floor(position);
-  const fraction = position - lower;
-  const upper = sortedValues[Math.min(lower + 1, sortedValues.length - 1)];
-  return sortedValues[lower] + fraction * (upper - sortedValues[lower]);
-}
 
 /**
  * Calculate the logarithm of the gamma function.
@@ -1261,59 +1277,8 @@ function studentTTwoSidedPValue(statistic, degreesOfFreedom) {
   );
 }
 
-/**
- * Hash one string into an unsigned deterministic seed.
- * @param {string} value seed material
- * @returns {number} unsigned 32-bit seed
- */
-function deterministicSeed(value) {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < value.length; index += 1) {
-    hash = Math.imul(hash ^ value.charCodeAt(index), 0x01000193);
-  }
-  return hash >>> 0;
-}
-
-/**
- * Create a deterministic unsigned 32-bit generator.
- * @param {number} seed unsigned 32-bit seed
- * @returns {() => number} next unsigned 32-bit value
- */
-function createGenerator(seed) {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return (value ^ (value >>> 14)) >>> 0;
-  };
-}
-
-/**
- * Build fixed correlation rows with optional configuration-specific evidence.
- * @param {string} configurationId selected configuration identifier
- * @returns {object[]} rows sorted by conservative correlation
- */
 function buildRows(configurationId) {
-  return SNAPSHOT.tasks
-    .map((task) => {
-      const cell = task.cells[configurationId];
-      return {
-        id: task.id,
-        correlation: task.correlation,
-        calibration: task.calibration,
-        cell: cell?.n === COMPLETE_CELL_RUNS ? cell : null,
-      };
-    })
-    .sort(
-      (left, right) =>
-        (right.correlation.p05 ?? -Infinity) -
-          (left.correlation.p05 ?? -Infinity) ||
-        (right.correlation.median ?? -Infinity) -
-          (left.correlation.median ?? -Infinity) ||
-        left.id.localeCompare(right.id),
-    );
+  return core.buildRows(snapshot, configurationId);
 }
 
 /**
@@ -1326,7 +1291,7 @@ function buildRows(configurationId) {
 function buildComparisonRows(
   primaryRows,
   configurationId,
-  tasks = SNAPSHOT.tasks,
+  tasks = snapshot.tasks,
 ) {
   const tasksById = new Map(tasks.map((task) => [task.id, task]));
   const missingTaskIds = [];
@@ -1408,110 +1373,19 @@ function comparePublishedRows(primaryRows, comparisonRows, iterations) {
   };
 }
 
-/**
- * Mark the highest-ranked affordable rows using expected selected-model cost.
- * @param {object[]} rows correlation-ranked task rows
- * @param {number} budget total expected budget in USD
- * @param {number} iterations uniform number of runs per selected task
- * @param {number} minimumHeadroom minimum required score headroom from zero through one
- * @returns {{rows:object[],selectedCount:number,estimatedSpend:number}} selection
- */
-function selectRowsWithinBudget(rows, budget, iterations, minimumHeadroom = 0, manualExclusions = new Set()) {
-  let remaining = Number.isFinite(budget) && budget >= 0 ? budget : 0;
-  const repetitions =
-    Number.isInteger(iterations) && iterations >= 1 ? iterations : NaN;
-  const requiredHeadroom =
-    Number.isFinite(minimumHeadroom) &&
-    minimumHeadroom >= 0 &&
-    minimumHeadroom <= 1
-      ? minimumHeadroom
-      : NaN;
-  let selectedCount = 0;
-  let estimatedSpend = 0;
-  let totalPrecision = 0;
-  const budgetedRows = rows.map((row) => {
-    const cost =
-      row.cell && row.calibration
-        ? row.cell.meanCost * repetitions
-        : Infinity;
-    const headroom = row.cell ? 1 - row.cell.mean : -Infinity;
-    const selected =
-      Number.isFinite(requiredHeadroom) &&
-      !manualExclusions.has(row.id) &&
-      headroom + 1e-9 >= requiredHeadroom &&
-      Number.isFinite(cost) &&
-      cost <= remaining + 1e-9;
-    if (selected) {
-      remaining -= cost;
-      estimatedSpend += cost;
-      selectedCount += 1;
-      totalPrecision += row.calibration.precisionWeight;
-    }
-    return { ...row, selected };
-  });
-  const selectedRows = budgetedRows.map((row) => ({
-    ...row,
-    normalizedWeight:
-      row.selected && totalPrecision > 0
-        ? row.calibration.precisionWeight / totalPrecision
-        : null,
-  }));
-  return { rows: selectedRows, selectedCount, estimatedSpend };
+function simulateBaseline(rows, iterations, seedMaterial) {
+  return core.simulateBaseline(rows, iterations, seedMaterial, BASELINE_SAMPLES);
 }
 
-/**
- * Generate the selected baseline proxy's empirical score and price ranges.
- * @param {object[]} rows selected and normalized task rows
- * @param {number} iterations uniform number of runs per task
- * @param {string} seedMaterial deterministic selection identity
- * @returns {{score:{mean:number,p05:number,p95:number},price:{mean:number,p05:number,p95:number}}|null} estimate
- */
-function simulateBaseline(rows, iterations, seedMaterial) {
-  const selected = rows.filter((row) => row.selected);
-  if (
-    selected.length === 0 ||
-    !Number.isInteger(iterations) ||
-    iterations < 1
-  ) {
-    return null;
+function estimateSWERebenchBaseline(rows, repetitions, seedMaterial) {
+  // The seed identifies the snapshot, configuration, repetitions, and ordered task IDs.
+  if (lastSWERebenchBaseline?.seedMaterial !== seedMaterial) {
+    lastSWERebenchBaseline = {
+      seedMaterial,
+      estimate: core.simulateBaseline(rows, repetitions, seedMaterial),
+    };
   }
-  const nextValue = createGenerator(deterministicSeed(seedMaterial));
-  const scores = Array(BASELINE_SAMPLES);
-  const prices = Array(BASELINE_SAMPLES);
-  for (let sample = 0; sample < BASELINE_SAMPLES; sample += 1) {
-    let weightedScore = 0;
-    let totalPrice = 0;
-    for (const row of selected) {
-      let taskScore = 0;
-      for (let iteration = 0; iteration < iterations; iteration += 1) {
-        const trial =
-          row.cell.trials[nextValue() % row.cell.trials.length];
-        taskScore += trial.score;
-        totalPrice += trial.cost;
-      }
-      const averageTaskScore = taskScore / iterations;
-      weightedScore +=
-        row.normalizedWeight *
-        (row.calibration.intercept +
-          row.calibration.slope * averageTaskScore);
-    }
-    scores[sample] = weightedScore;
-    prices[sample] = totalPrice;
-  }
-  scores.sort((left, right) => left - right);
-  prices.sort((left, right) => left - right);
-  return {
-    score: {
-      mean: mean(scores),
-      p05: empiricalQuantile(scores, 0.05),
-      p95: empiricalQuantile(scores, 0.95),
-    },
-    price: {
-      mean: mean(prices),
-      p05: empiricalQuantile(prices, 0.05),
-      p95: empiricalQuantile(prices, 0.95),
-    },
-  };
+  return lastSWERebenchBaseline.estimate;
 }
 
 /**
@@ -1524,8 +1398,14 @@ function renderModelEvidence(cell) {
     return '<td class="incomplete">—</td><td class="incomplete">—</td>';
   }
   const scores = cell.trials.map((trial) => trial.score);
+  const price = Number.isFinite(cell.meanCost)
+    ? `${moneyPrecise(cell.meanCost)} <span class="range">(${moneyPrecise(cell.minCost)} – ${moneyPrecise(cell.maxCost)})</span>`
+    : "—";
+  const costSource = isSWERebench && cell.costComplete
+    ? `<span class="range">${costSourceLabel(cell.costSource)}</span>`
+    : "";
   return `
-    <td class="evidence-cell">${moneyPrecise(cell.meanCost)} <span class="range">(${moneyPrecise(cell.minCost)} – ${moneyPrecise(cell.maxCost)})</span></td>
+    <td class="evidence-cell">${price}${costSource}</td>
     <td class="evidence-cell">${percent(cell.mean)} <span class="range">(${percent(Math.min(...scores))} – ${percent(Math.max(...scores))})</span></td>
   `;
 }
@@ -1539,6 +1419,7 @@ function renderModelEvidence(cell) {
  * @returns {string} SVG range and point elements
  */
 function renderEstimatePoint(estimate, className, x, y) {
+  if (estimate.price == null) return "";
   const pointX = x(estimate.price.mean);
   const boundedScore = (value) => Math.max(0, Math.min(1, value));
   const pointY = y(boundedScore(estimate.score.mean));
@@ -1584,10 +1465,11 @@ function renderEstimateStatistics(prefix, estimate) {
       : `${percent(estimate.score.mean)} <span class="ci-width">(CI width: ${percentagePoints(estimate.score.p95 - estimate.score.p05)})</span>`;
   $(elementId("scoreRange")).textContent =
     `${intervalOutsideBounds ? "5th–95th OLS" : "5th–95th"}: ${percent(estimate.score.p05)} – ${percent(estimate.score.p95)}${intervalOutsideBounds ? " · chart capped at 0–100%" : ""}`;
+  const { price } = estimate;
   $(elementId("priceMean")).innerHTML =
-    `${money(estimate.price.mean)} <span class="ci-width">(CI width: ${moneyDifference(estimate.price.p95 - estimate.price.p05)})</span>`;
+    price == null ? "—" : `${money(price.mean)} <span class="ci-width">(CI width: ${moneyDifference(price.p95 - price.p05)})</span>`;
   $(elementId("priceRange")).textContent =
-    `5th–95th: ${money(estimate.price.p05)} – ${money(estimate.price.p95)}`;
+    price == null ? "—" : `5th–95th: ${money(price.p05)} – ${money(price.p95)}`;
 }
 
 /**
@@ -1604,16 +1486,19 @@ function renderEstimate({
   selectedCount,
   primaryLabel,
   comparisonLabel,
+  exportUnavailable,
 }) {
-  const configurationPrompt = $("model").value
-    ? "Choose a reasoning level"
-    : "Choose a model";
+  const configurationPrompt = exportUnavailable ? "Export unavailable"
+    : isSWERebench ? (primaryLabel ? "No tasks selected" : "Choose a configuration")
+      : ($("model").value ? "Choose a reasoning level" : "Choose a model");
   $("taskCount").textContent =
     Number.isInteger(selectedCount)
-      ? `${selectedCount} of ${SNAPSHOT.tasks.length}`
+      ? `${selectedCount} of ${snapshot.tasks.length}`
       : "—";
   $("taskCountDetail").textContent =
-    Number.isInteger(selectedCount) ? "Fits your current budget" : configurationPrompt;
+    Number.isInteger(selectedCount) && (!isSWERebench || selectedCount > 0)
+      ? "Fits your current budget"
+      : configurationPrompt;
   $("comparisonStats").hidden = !comparisonLabel;
   $("comparisonStatus").hidden = !comparisonError;
   $("comparisonStatus").textContent = comparisonError;
@@ -1625,7 +1510,7 @@ function renderEstimate({
     : "";
   if (!primaryEstimate) {
     $("estimateChart").innerHTML =
-      `<text class="chart-empty" x="520" y="125" text-anchor="middle">${configurationPrompt} to estimate score and price</text>`;
+      `<text class="chart-empty" x="520" y="125" text-anchor="middle">${configurationPrompt}${isSWERebench && primaryLabel ? "" : " to estimate score and price"}</text>`;
     $("scoreMean").textContent = "—";
     $("scoreRange").textContent = configurationPrompt;
     $("priceMean").textContent = "—";
@@ -1641,8 +1526,8 @@ function renderEstimate({
   const maximumPrice =
     Math.max(
       Number.isFinite(budget) ? budget : 0,
-      primaryEstimate.price.p95,
-      comparisonEstimate?.price.p95 ?? 0,
+      primaryEstimate.price?.p95 ?? 0,
+      comparisonEstimate?.price?.p95 ?? 0,
       0.01,
     ) * 1.08;
   const x = (value) =>
@@ -1681,7 +1566,8 @@ function renderEstimate({
     renderEstimateStatistics("comparison", comparisonEstimate);
     const extrapolationWarning =
       comparisonEstimate.score.mean < 0 || comparisonEstimate.score.mean > 1
-        ? "The calibrated comparison estimate falls outside the benchmark’s 0–100% score range. The chart pins it to the physical boundary; the OLS estimate and p-value remain visible for transparency."
+        ? "The calibrated comparison estimate falls outside the benchmark’s 0–100% score range." +
+          (comparisonEstimate.price == null ? "" : " The chart pins it to the physical boundary.")
         : "";
     const statusText = comparisonStatusText(comparisonError, extrapolationWarning);
     $("comparisonStatus").hidden = statusText === "";
@@ -1708,8 +1594,9 @@ function renderEstimate({
  */
 function selectedConfigurationId() {
   const model = $("model").value;
+  if (isSWERebench) return model;
   const reasoning = $("reasoning").value;
-  return SNAPSHOT.configurations.find(
+  return snapshot.configurations.find(
     (configuration) =>
       configuration.model === model && configuration.reasoning === reasoning,
   )?.id ?? "";
@@ -1720,9 +1607,10 @@ function selectedConfigurationId() {
  * @returns {string} comparison identifier, or empty when not selected
  */
 function comparisonConfigurationId() {
+  if (isSWERebench) return "";
   const model = $("comparisonModel").value;
   const reasoning = $("comparisonReasoning").value;
-  return SNAPSHOT.configurations.find(
+  return snapshot.configurations.find(
     (configuration) =>
       configuration.model === model && configuration.reasoning === reasoning,
   )?.id ?? "";
@@ -1734,12 +1622,22 @@ function comparisonConfigurationId() {
  * @returns {string} model and reasoning label
  */
 function configurationLabel(configurationId) {
-  const configuration = SNAPSHOT.configurations.find(
+  const configuration = snapshot.configurations.find(
     (candidate) => candidate.id === configurationId,
   );
   return configuration
-    ? `${configuration.model} · ${configuration.reasoning}`
+    ? (isSWERebench ? sweRebenchConfigurationLabel(configuration) : `${configuration.model} · ${configuration.reasoning}`)
     : "";
+}
+
+function sweRebenchConfigurationLabel(config) {
+  return `${config.model} · ${config.scaffold}${config.reasoning === "n/a" ? "" : ` · ${config.reasoning}`}`;
+}
+
+function costSourceLabel(source) {
+  if (source === sweRebench.COST_SOURCE_PUBLISHED) return "Published cost";
+  if (source === sweRebench.COST_SOURCE_ESTIMATED) return "Estimated from tokens";
+  return "Pricing unavailable";
 }
 
 /**
@@ -1769,9 +1667,6 @@ function benchmarkModelForConfiguration(configuration) {
  * @param {number} iterations uniform repetitions per selected task
  * @returns {object|null} benchmark selection, or null when incomplete
  */
-const PUBLISHED_VARIANCE_ESTIMATOR = "unbiased-sample-variance";
-const PUBLISHED_VARIANCE_DENOMINATOR = "n-1";
-
 function buildBenchmarkSelection(
   selection,
   configurationId,
@@ -1779,7 +1674,7 @@ function buildBenchmarkSelection(
   iterations,
   manualExclusions = [],
 ) {
-  const configuration = SNAPSHOT.configurations.find(
+  const configuration = snapshot.configurations.find(
     (candidate) => candidate.id === configurationId,
   );
   const tasks = selection.rows.filter((row) => row.selected);
@@ -1830,8 +1725,8 @@ function buildBenchmarkSelection(
     schema: "deepswe-benchmark-selection",
     schemaVersion: 3,
     snapshot: {
-      url: SNAPSHOT.source.url,
-      sha256: SNAPSHOT.source.sha256,
+      url: snapshot.source.url,
+      sha256: snapshot.source.sha256,
     },
     selector: {
       model: benchmarkModelForConfiguration(configuration),
@@ -1871,34 +1766,11 @@ async function copyText(contents) {
  * Build the current canonical benchmark selection and its rendered allocation.
  * @returns {{document:object,selection:object}|null} current export state
  */
-function currentExportState() {
-  const budget = Number($("budget").value);
-  const iterations = Number($("iterations").value);
-  const minimumHeadroom = Number($("minimumHeadroom").value) / 100;
-  const configurationId = selectedConfigurationId();
-  const selection = selectRowsWithinBudget(
-    buildRows(configurationId),
-    budget,
-    iterations,
-    minimumHeadroom,
-    manualExclusions,
-  );
-  const selectionDocument = buildBenchmarkSelection(
-    selection,
-    configurationId,
-    budget,
-    iterations,
-    manualExclusions,
-  );
-  return selectionDocument
-    ? { document: selectionDocument, selection }
-    : null;
-}
-
 const STUDY_TEMPLATE = `al benchmark init selection.json --directory benchmark-study`;
 
 function agentInstructions(selectionDocument) {
-  return `Set up and run an Agent Layer DeepSWE benchmark in this project.
+  const name = selectionDocument.schema === sweRebench.SELECTION_SCHEMA ? "SWE-rebench V2" : "DeepSWE";
+  return `Set up and run an Agent Layer ${name} benchmark in this project.
 
 1. Check that the al CLI and Docker are installed and that provider credentials are configured for every model in the study. Stop with an actionable explanation if a prerequisite is missing.
 2. Save the JSON below as selection.json without changing its tasks, weights, calibration, or snapshot identity.
@@ -1921,15 +1793,16 @@ ${JSON.stringify(selectionDocument, null, 2)}
  * @returns {void}
  */
 function openCurrentSelection() {
-  const state = currentExportState();
-  if (!state) return;
-  activeExportDocument = state.document;
+  if (!exportDocument) return;
+  activeExportDocument = exportDocument;
+  const { tasks, selector, estimatedPublishedSpendUsd, snapshot: selectionSnapshot } = activeExportDocument;
   $("studyTemplate").textContent = STUDY_TEMPLATE;
   $("exportReceipt").textContent =
-    `${state.document.tasks.length} of ${SNAPSHOT.tasks.length} tasks · ` +
-    `${state.document.selector.model} · ${state.document.selector.reasoning} · ` +
-    `${money(state.document.estimatedPublishedSpendUsd)} estimated · ` +
-    `${state.document.snapshot.sha256.slice(0, 8)}…${state.document.snapshot.sha256.slice(-8)}`;
+    `${tasks.length} of ${snapshot.tasks.length} tasks · ` +
+    `${selector.model} · ${selector.reasoning} · ` +
+    `${money(estimatedPublishedSpendUsd)} estimated · ` +
+    (isSWERebench ? `${costSourceLabel(selector.costSource)} · ` : "") +
+    `${selectionSnapshot.sha256.slice(0, 8)}…${selectionSnapshot.sha256.slice(-8)}`;
   $("exportCopyStatus").textContent = "";
   $("exportDialog").showModal();
 }
@@ -1958,33 +1831,65 @@ function updateTableScrollState() {
   shell.classList.toggle("at-right", !horizontallyScrollable || atRight);
 }
 
+function setMessage(message) {
+  $("messages").textContent = message;
+  $("messages").hidden = !message;
+}
+
+function formatSWERebenchInputError(message) {
+  if (message.includes("--budget")) return "Budget must be a positive number.";
+  if (message.includes("--repetitions")) return "Repetitions must be an integer between 1 and 5.";
+  if (message.includes("--min-headroom")) return "Minimum headroom must be between 0% and 100%.";
+  return message;
+}
+
+function currentSWERebenchPlan(config, budgetUsd, repetitions, minHeadroom) {
+  $("configurationCost").hidden = !config;
+  $("configurationCost").textContent = config
+    ? costSourceLabel(config.costSource) + (config.runnable ? "" : ` · Export unavailable: ${config.unavailableReason}`)
+    : "";
+  if (config?.runnable) {
+    try {
+      return sweRebench.buildSWERebenchPlan(snapshot, {
+        configId: config.id, budgetUsd, repetitions, minHeadroom, manualExclusions,
+        estimateBaseline: estimateSWERebenchBaseline,
+      });
+    } catch (error) {
+      setMessage(formatSWERebenchInputError(error.message));
+    }
+  }
+  return selectRowsWithinBudget(buildRows(config?.id), 0, NaN);
+}
+
 /**
  * Render the table for the selected model, reasoning, budget, and iterations.
  * @returns {void}
  */
 function renderTable() {
-  const budget = Number($("budget").value);
-  const iterations = Number($("iterations").value);
-  const minimumHeadroom = Number($("minimumHeadroom").value) / 100;
+  if (!snapshot) return;
+  const budget = isSWERebench ? $("budget").valueAsNumber : Number($("budget").value);
+  const iterations = isSWERebench ? $("iterations").valueAsNumber : Number($("iterations").value);
+  const minimumHeadroom = (isSWERebench ? $("minimumHeadroom").valueAsNumber : Number($("minimumHeadroom").value)) / 100;
   const primaryId = selectedConfigurationId();
   const comparisonId = comparisonConfigurationId();
-  const selection = selectRowsWithinBudget(
-    buildRows(primaryId),
-    budget,
-    iterations,
-    minimumHeadroom,
-    manualExclusions,
-  );
+  const sweRebenchConfig = isSWERebench
+    ? snapshot.configurations.find((config) => config.id === primaryId)
+    : null;
+  const exportUnavailable = sweRebenchConfig && !sweRebenchConfig.runnable;
+  setMessage("");
+  const selection = isSWERebench
+    ? currentSWERebenchPlan(sweRebenchConfig, budget, iterations, minimumHeadroom)
+    : selectRowsWithinBudget(buildRows(primaryId), budget, iterations, minimumHeadroom, manualExclusions);
   const selectedIds = selection.rows
     .filter((row) => row.selected)
     .map((row) => row.id)
     .join("\u0000");
-  const primaryEstimate = primaryId
+  const primaryEstimate = isSWERebench ? selection.baselineEstimate : primaryId
     ? simulateBaseline(
         selection.rows,
         iterations,
         [
-          SNAPSHOT.source.sha256,
+          snapshot.source.sha256,
           primaryId,
           iterations,
           selectedIds,
@@ -2011,7 +1916,7 @@ function renderTable() {
         comparison.rows,
         iterations,
         [
-          SNAPSHOT.source.sha256,
+          snapshot.source.sha256,
           comparisonId,
           iterations,
           selectedIds,
@@ -2029,16 +1934,25 @@ function renderTable() {
   const visibleRows = showSelectedOnly
     ? selection.rows.filter((row) => row.selected)
     : selection.rows;
+  const metadata = isSWERebench ? new Map(snapshot.tasks.map((task) => [task.id, task])) : new Map();
   $("taskRows").innerHTML = visibleRows
     .map((row) => {
+      const task = metadata.get(row.id);
+      const offlineUngradable = isSWERebench && sweRebench.OFFLINE_UNGRADABLE_TASKS.includes(row.id);
+      const metadataText = task
+        ? `${task.language} · ${task.repository}${offlineUngradable ? " · Offline grading unavailable" : ""}`
+        : "";
+      const taskMetadata = metadataText
+        ? `<small class="range task-metadata" title="${escapeHtml(metadataText)}">${escapeHtml(metadataText)}</small>`
+        : "";
       const classes = [
         row.selected ? "in-budget" : "",
         manualExclusions.has(row.id) ? "manual-excluded" : "",
       ].filter(Boolean).join(" ");
       return `
       <tr${classes ? ` class="${classes}"` : ""}>
-        <td class="exclude"><input class="manual-exclusion" type="checkbox" data-task="${escapeHtml(row.id)}" aria-label="Exclude ${escapeHtml(row.id)}" ${manualExclusions.has(row.id) ? "checked" : ""}></td>
-        <td class="task"><div class="task-cell"><span class="task-id">${escapeHtml(row.id)}</span>${row.selected ? '<span class="selected-badge">Selected</span>' : ""}</div></td>
+        <td class="exclude"><input class="manual-exclusion" type="checkbox" data-task="${escapeHtml(row.id)}" aria-label="Exclude ${escapeHtml(row.id)}" ${manualExclusions.has(row.id) ? "checked" : ""} ${offlineUngradable ? "disabled" : ""}></td>
+        <td class="task"><div class="task-cell"><span class="task-id">${escapeHtml(row.id)}</span>${row.selected ? '<span class="selected-badge">Selected</span>' : ""}</div>${taskMetadata}</td>
         <td class="correlation"><div class="correlation-cell">
           <span class="correlation-stat primary"><strong>${decimal(row.correlation.p05)}</strong></span>
           <span class="correlation-stat"><strong>${decimal(row.correlation.median)}</strong></span>
@@ -2050,10 +1964,11 @@ function renderTable() {
     `;
     })
     .join("");
-  const eligibleCount = selection.rows.length - manualExclusions.size;
-  $("selectionStatus").innerHTML = primaryId
-    ? `<strong>${selection.selectedCount}</strong> selected of <strong>${eligibleCount}</strong> eligible · <strong>${money(selection.estimatedSpend)}</strong> estimated`
-    : `<strong>${eligibleCount}</strong> eligible · Choose a model and reasoning level`;
+  const { eligibleCount } = selection;
+  $("selectionStatus").innerHTML = exportUnavailable ? "Export unavailable"
+    : primaryId ? `<strong>${selection.selectedCount}</strong> selected of <strong>${eligibleCount}</strong> eligible · <strong>${money(selection.estimatedSpend)}</strong> estimated`
+      : isSWERebench ? "Choose a configuration to plan a run"
+        : "Choose a model and reasoning level";
   $("selectedFilter").disabled = !primaryId || selection.selectedCount === 0;
   $("allFilter").setAttribute("aria-pressed", String(!showSelectedOnly));
   $("selectedFilter").setAttribute("aria-pressed", String(showSelectedOnly));
@@ -2061,13 +1976,10 @@ function renderTable() {
   $("tableEnd").textContent = showSelectedOnly
     ? `End of selected tasks · ${visibleRows.length} shown`
     : `End of ranked tasks · ${selection.rows.length} total`;
-  $("copySelection").disabled = !buildBenchmarkSelection(
-    selection,
-    primaryId,
-    budget,
-    iterations,
-    manualExclusions,
-  );
+  exportDocument = isSWERebench
+    ? selection.document
+    : buildBenchmarkSelection(selection, primaryId, budget, iterations, manualExclusions);
+  $("copySelection").disabled = !exportDocument;
   for (const input of document.querySelectorAll(".manual-exclusion")) {
     input.addEventListener("change", () => {
       if (input.checked) manualExclusions.add(input.dataset.task);
@@ -2082,9 +1994,10 @@ function renderTable() {
     comparisonTest,
     comparisonError,
     budget,
-    selectedCount: primaryId ? selection.selectedCount : null,
+    selectedCount: primaryId && !exportUnavailable ? selection.selectedCount : null,
     primaryLabel: configurationLabel(primaryId),
     comparisonLabel: configurationLabel(comparisonId),
+    exportUnavailable,
   });
 }
 
@@ -2095,7 +2008,7 @@ function renderTable() {
  * @returns {void}
  */
 function updateReasoningOptions(modelId, reasoningId) {
-  const levels = SNAPSHOT.configurations
+  const levels = snapshot.configurations
     .filter((configuration) => configuration.model === $(modelId).value)
     .map((configuration) => configuration.reasoning);
   $(reasoningId).innerHTML =
@@ -2108,47 +2021,119 @@ function updateReasoningOptions(modelId, reasoningId) {
       .join("");
   $(reasoningId).disabled = levels.length === 0;
   $(reasoningId).value = "";
+}
+
+function activateBenchmark() {
+  if (benchmark) {
+    benchmarkStates.set(benchmark, {
+      values: Object.fromEntries(Object.keys(DEFAULT_CONTROLS).map((id) => [id, $(id).value])),
+      manualExclusions,
+      showSelectedOnly,
+    });
+  }
+  benchmark = $("benchmark").value;
+  isSWERebench = benchmark === "swe-rebench";
+  snapshot = isSWERebench ? sweRebenchSnapshot : deepSWESnapshot;
+  const name = isSWERebench ? "SWE-rebench V2" : "DeepSWE";
+  const state = benchmarkStates.get(benchmark);
+  manualExclusions = state?.manualExclusions ?? new Set();
+  showSelectedOnly = state?.showSelectedOnly ?? false;
+  activeExportDocument = null;
+  if ($("exportDialog").open) $("exportDialog").close();
+  $("tableScroll").scrollTop = 0;
+
+  for (const id of ["primaryReasoning", "comparisonControls", "primaryGuide", "comparisonGuide", "deepsweExample"]) {
+    $(id).hidden = isSWERebench;
+  }
+  $("sweRebenchGuide").hidden = !isSWERebench;
+  $("benchmarkDataset").hidden = !isSWERebench || !sweRebench;
+  $("benchmarkDataset").textContent = isSWERebench ? sweRebench?.DATASET ?? "" : "";
+  $("primaryControls").classList.toggle("swe-rebench-controls", isSWERebench);
+  $("modelLabel").textContent = isSWERebench ? "Configuration" : "Primary model";
+  const iterationsLabel = isSWERebench ? "Repetitions" : "Iterations";
+  $("iterationsLabel").textContent = iterationsLabel;
+  $("iterationsGuideLabel").textContent = iterationsLabel;
+  $("iterations").max = isSWERebench ? sweRebench?.COMPLETE_CELL_RUNS ?? "" : COMPLETE_CELL_RUNS;
+  $("headroomLabel").title = isSWERebench ? "--min-headroom" : "";
+  $("minimumHeadroom").step = isSWERebench ? "any" : "1";
+  $("scoreHeading").textContent = isSWERebench ? "Resolved / run" : "First-to-pass";
+  $("configurationCost").hidden = true;
+  $("configurationCost").textContent = "";
+
+  const valid = core && (isSWERebench
+    ? sweRebench?.isSWERebenchSnapshot(snapshot)
+    : snapshot?.schemaVersion === 3 &&
+      Array.isArray(snapshot.configurations) &&
+      Array.isArray(snapshot.tasks) &&
+      snapshot.correlationMethod?.samples === core.CORRELATION_SAMPLES &&
+      snapshot.calibrationMethod?.id === "task-ols-inverse-residual-variance-v1");
+  for (const id of ["model", "reasoning", "comparisonModel", "comparisonReasoning", "budget", "iterations", "minimumHeadroom"]) {
+    $(id).disabled = !valid;
+  }
+  if (!valid) {
+    lastSWERebenchBaseline = null;
+    setMessage(`The generated ${name} snapshot is missing or incompatible.`);
+    $("model").innerHTML = "";
+    $("reasoning").innerHTML = "";
+    $("comparisonModel").innerHTML = "";
+    $("comparisonReasoning").innerHTML = "";
+    $("copySelection").disabled = true;
+    $("taskRows").innerHTML = "";
+    $("sourceDetail").innerHTML = "";
+    $("taskCount").textContent = "—";
+    $("taskCountDetail").textContent = "";
+    $("scoreMean").textContent = "—";
+    $("scoreRange").textContent = "";
+    $("priceMean").textContent = "—";
+    $("priceRange").textContent = "";
+    $("selectionStatus").textContent = "";
+    $("resampleDescription").textContent = "";
+    $("estimateLegend").innerHTML = "";
+    $("estimateChart").innerHTML = "";
+    $("comparisonStats").hidden = true;
+    $("comparisonStatus").hidden = true;
+    $("comparisonStatus").textContent = "";
+    $("selectedFilter").disabled = true;
+    $("resetExclusions").disabled = true;
+    $("tableEnd").textContent = "";
+    snapshot = null;
+    exportDocument = null;
+    return;
+  }
+
+  const samples = isSWERebench ? core.BASELINE_SAMPLES : BASELINE_SAMPLES;
+  $("resampleDescription").textContent = `Estimated from ${samples.toLocaleString("en-US")} resamples of published runs`;
+  const choices = isSWERebench
+    ? snapshot.configurations.map((config) => [config.id, sweRebenchConfigurationLabel(config)])
+    : [...new Set(snapshot.configurations.map((config) => config.model))].map((model) => [model, model]);
+  const options = choices.map(([id, label]) =>
+    `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`,
+  ).join("");
+  $("model").innerHTML = `<option value="">Choose ${isSWERebench ? "configuration" : "model"}…</option>` + options;
+  $("comparisonModel").innerHTML = '<option value="">No comparison</option>' + (isSWERebench ? "" : options);
+  const values = state?.values ?? DEFAULT_CONTROLS;
+  for (const [id, value] of Object.entries(values)) $(id).value = value;
+  if (!isSWERebench) {
+    updateReasoningOptions("model", "reasoning");
+    updateReasoningOptions("comparisonModel", "comparisonReasoning");
+    $("reasoning").value = values.reasoning;
+    $("comparisonReasoning").value = values.comparisonReasoning;
+  }
+  renderSourceDetail(name);
   renderTable();
 }
 
-/**
- * Populate model and reasoning selectors and render the evidence table.
- * @returns {void}
- */
 function initializeApp() {
-  if (
-    !SNAPSHOT ||
-    SNAPSHOT.schemaVersion !== 3 ||
-    !Array.isArray(SNAPSHOT.configurations) ||
-    !Array.isArray(SNAPSHOT.tasks) ||
-    SNAPSHOT.correlationMethod?.samples !== 10_000 ||
-    SNAPSHOT.calibrationMethod?.id !==
-      "task-ols-inverse-residual-variance-v1"
-  ) {
-    $("messages").innerHTML =
-      '<div class="message"><strong>Error:</strong> The generated DeepSWE correlation snapshot is missing or incompatible.</div>';
-    $("model").disabled = true;
-    $("comparisonModel").disabled = true;
-    return;
-  }
-  const models = [...new Set(
-    SNAPSHOT.configurations.map((configuration) => configuration.model),
-  )];
-  const options = models
-    .map(
-      (model) =>
-        `<option value="${escapeHtml(model)}">${escapeHtml(model)}</option>`,
-    )
-    .join("");
-  $("model").insertAdjacentHTML("beforeend", options);
-  $("comparisonModel").insertAdjacentHTML("beforeend", options);
-  $("model").addEventListener("change", () =>
-    updateReasoningOptions("model", "reasoning"),
-  );
+  $("benchmark").addEventListener("change", activateBenchmark);
+  $("model").addEventListener("change", () => {
+    if (!isSWERebench) updateReasoningOptions("model", "reasoning");
+    renderTable();
+  });
   $("reasoning").addEventListener("change", renderTable);
-  $("comparisonModel").addEventListener("change", () =>
-    updateReasoningOptions("comparisonModel", "comparisonReasoning"),
-  );
+  $("comparisonModel").addEventListener("change", () => {
+    updateReasoningOptions("comparisonModel", "comparisonReasoning");
+    renderTable();
+  });
   $("comparisonReasoning").addEventListener("change", renderTable);
   $("budget").addEventListener("input", renderTable);
   $("iterations").addEventListener("input", renderTable);
@@ -2201,26 +2186,31 @@ function initializeApp() {
       $("exportCopyStatus").textContent = `Copy failed: ${error.message}`;
     }
   });
-  const retrieved = new Date(SNAPSHOT.source.retrievedAt).toLocaleDateString(
+  activateBenchmark();
+}
+
+function renderSourceDetail(name) {
+  const retrieved = new Date(snapshot.source.retrievedAt).toLocaleDateString(
     "en-US",
     { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" },
   );
   const shortHash =
-    `${SNAPSHOT.source.sha256.slice(0, 8)}…${SNAPSHOT.source.sha256.slice(-8)}`;
+    `${snapshot.source.sha256.slice(0, 8)}…${snapshot.source.sha256.slice(-8)}`;
   $("sourceDetail").innerHTML = `
     <summary>Data source and reproducibility</summary>
     <p>
-      Built from <a href="${escapeHtml(SNAPSHOT.source.url)}">DeepSWE’s published trial data</a>,
+      Built from <a href="${escapeHtml(snapshot.source.url)}">${name}’s published trial data</a>,
       captured ${escapeHtml(retrieved)}. The dataset fingerprint lets Agent Layer verify
       that a copied plan uses this exact evidence.
     </p>
-    <p><strong>Dataset fingerprint</strong> <code title="${escapeHtml(SNAPSHOT.source.sha256)}">${escapeHtml(shortHash)}</code></p>
+    <p><strong>Dataset fingerprint</strong> <code title="${escapeHtml(snapshot.source.sha256)}">${escapeHtml(shortHash)}</code></p>
+    ${isSWERebench ? `<p><strong>Verified trajectory revision</strong> <code>${escapeHtml(snapshot.source.revision)}</code></p>` : ""}
   `;
-  renderTable();
 }
 
-const manualExclusions = new Set();
+let manualExclusions = new Set();
 let showSelectedOnly = false;
+let exportDocument = null;
 let activeExportDocument = null;
 initializeApp();
 </script>

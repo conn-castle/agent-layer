@@ -3,6 +3,7 @@
 
 const assert = require("node:assert/strict");
 const childProcess = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -14,10 +15,15 @@ const {
   COST_SOURCE_PUBLISHED,
   DATASET,
   DEFAULT_PRICING_PATH,
+  EXPECTED_CONFIG_IDS,
+  EXPECTED_TASK_SET_SHA256,
+  HF_DATASET_REVISION,
   OFFLINE_UNGRADABLE_TASKS,
+  PINNED_PARQUET_SHARDS,
   SELECTION_SCHEMA,
   SNAPSHOT_SCHEMA,
   SOURCE_URL,
+  buildSWERebenchPlannerAsset,
   buildSWERebenchSelection,
   buildSWERebenchSnapshot,
   estimateTrialCostFromTokens,
@@ -28,6 +34,7 @@ const {
   resolveVerifiedParquetShards,
 } = require("./swe-rebench-deltaselect.js");
 const { calculateTaskCalibration } = require("./deltaselect-core.js");
+const { loadPlanner } = require("./deltaselect-test-browser.js");
 
 function makeFixtureRows({ publishedNonClaude = false } = {}) {
   const configs = [
@@ -368,4 +375,128 @@ test("CLI rejects partial parquet directories and partial corpora", () => {
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("bundled planner uses the pinned SWE-rebench evidence and current selector sources", () => {
+  const { snapshot } = loadPlanner();
+  const asset = fs.readFileSync(path.resolve(__dirname, "../site/static/deepswe-planner/app/swe-rebench-data.js"), "utf8");
+  assert.equal(asset, buildSWERebenchPlannerAsset(snapshot), "regenerate the planner asset from the verified shards");
+  const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  assert.equal(snapshot.source.provenance, "verified-parquet-shards");
+  assert.equal(snapshot.source.revision, HF_DATASET_REVISION);
+  assert.equal(snapshot.source.sha256, sha256(PINNED_PARQUET_SHARDS.map(({ filename, sha256 }) => `${filename}\0${sha256}\n`).join("")));
+  assert.equal(
+    snapshot.source.pricingSha256,
+    sha256(fs.readFileSync(path.resolve(__dirname, "../internal/benchmark/assets/pricing.yaml"))),
+  );
+  assert.equal(sha256(`${snapshot.tasks.map((task) => task.id).join("\n")}\n`), EXPECTED_TASK_SET_SHA256);
+  assert.deepEqual(Array.from(snapshot.configurations, (config) => config.id), EXPECTED_CONFIG_IDS);
+});
+
+test("switching benchmarks defaults to SWE-rebench V2 and preserves DeepSWE plans with its own controls", async () => {
+  const { element, change, exportSelection, snapshot } = loadPlanner();
+  assert.equal(element("benchmark").value, "swe-rebench");
+  assert.equal(element("comparisonControls").hidden, true);
+  assert.equal(element("iterations").max, 5);
+  assert.equal(element("iterationsGuideLabel").textContent, "Repetitions");
+  assert.equal(element("benchmarkDataset").textContent, DATASET);
+  assert.match(element("model").innerHTML, /gpt-5\.6-sol · codex.*gpt-5\.6-sol · swelike/);
+  change("model", "claude-code");
+  assert.match(element("configurationCost").textContent, /Published cost.*Export unavailable/);
+  assert.equal(element("selectionStatus").innerHTML, "Export unavailable");
+  assert.equal(element("taskCountDetail").textContent, "Export unavailable");
+  assert.match(element("estimateChart").innerHTML, /Export unavailable/);
+  assert.equal(element("copySelection").disabled, true);
+  assert.match(element("taskRows").innerHTML, /Published cost/);
+  change("model", "codex");
+  assert.match(element("configurationCost").textContent, /Estimated from tokens/);
+  assert.ok(element("taskRows").innerHTML.includes("rust · rust-lang/rust-analyzer"));
+  assert.ok(element("taskRows").innerHTML.includes("java · kestra-io/kestra"));
+  assert.match(element("taskRows").innerHTML, /Offline grading unavailable/);
+
+  change("budget", 60, "input");
+  change("iterations", 6, "input");
+  assert.equal(element("copySelection").disabled, true);
+  change("iterations", 5, "input");
+  const unrestricted = await exportSelection();
+  change("minimumHeadroom", 60, "input");
+  const planned = await exportSelection();
+  assert.equal(planned.schema, SELECTION_SCHEMA);
+  assert.equal(planned.schemaVersion, 1);
+  assert.equal(planned.dataset, DATASET);
+  assert.ok(planned.tasks.some(({ id }) => !unrestricted.tasks.some((task) => task.id === id)));
+  assert.ok(planned.tasks.every(({ id }) => snapshot.tasks.find((task) => task.id === id).cells.codex.mean <= 0.4));
+  assert.equal(JSON.stringify(planned), JSON.stringify(buildSWERebenchSelection(snapshot, {
+    configId: "codex", budgetUsd: 60, repetitions: 5, minHeadroom: 0.6,
+  }).document));
+  assert.ok(planned.tasks.every(({ id }) => !OFFLINE_UNGRADABLE_TASKS.includes(id)));
+
+  change("benchmark", "deepswe");
+  assert.equal(element("comparisonControls").hidden, false);
+  assert.equal(element("iterations").max, 4);
+  assert.equal(element("iterationsGuideLabel").textContent, "Iterations");
+  assert.equal(element("configurationCost").hidden, true);
+  assert.doesNotMatch(element("taskRows").innerHTML, /task-metadata/);
+  change("model", "gpt-5-6-luna");
+  change("reasoning", "medium");
+  change("budget", 2, "input");
+  const deep = await exportSelection();
+  assert.equal(deep.schema, "deepswe-benchmark-selection");
+  assert.equal(deep.schemaVersion, 3);
+  assert.equal(deep.tasks.length, 9);
+  assert.equal(deep.dataset, undefined);
+
+  change("benchmark", "swe-rebench");
+  assert.deepEqual(await exportSelection(), planned);
+  change("benchmark", "deepswe");
+  assert.deepEqual(await exportSelection(), deep);
+});
+
+test("missing planner assets show the snapshot error and clear stale estimates", () => {
+  const missingBundle = loadPlanner({ omitScript: "swe-rebench-data.js" });
+  assert.match(missingBundle.element("messages").textContent, /SWE-rebench V2 snapshot is missing or incompatible/);
+  assert.equal(missingBundle.element("copySelection").disabled, true);
+
+  const { element, change } = loadPlanner({ omitScript: "data.js" });
+  change("model", "codex");
+  assert.equal(element("copySelection").disabled, false);
+  change("benchmark", "deepswe");
+  assert.match(element("messages").textContent, /DeepSWE snapshot is missing or incompatible/);
+  assert.equal(element("copySelection").disabled, true);
+  for (const id of ["taskCountDetail", "scoreRange", "priceRange", "comparisonStatus", "tableEnd"]) {
+    assert.equal(element(id).textContent, "", id);
+  }
+  assert.equal(element("estimateLegend").innerHTML, "");
+  assert.equal(element("comparisonStats").hidden, true);
+  assert.equal(element("comparisonStatus").hidden, true);
+});
+
+test("SWE-rebench resamples only when the baseline inputs change", async () => {
+  const { element, change, core, exportSelection } = loadPlanner();
+  const simulateBaseline = core.simulateBaseline;
+  let resamples = 0;
+  core.simulateBaseline = (...args) => {
+    resamples += 1;
+    return simulateBaseline(...args);
+  };
+  change("budget", 1000, "input");
+  change("model", "codex");
+  assert.equal(resamples, 1);
+  const first = await exportSelection();
+  const estimateChart = element("estimateChart").innerHTML;
+  element("selectedFilter").dispatch("click");
+  element("allFilter").dispatch("click");
+  change("budget", 1000, "input");
+  assert.equal(element("estimateChart").innerHTML, estimateChart);
+  change("budget", 1001, "input");
+  assert.equal(resamples, 1);
+  const updated = await exportSelection();
+  assert.deepEqual(updated.tasks, first.tasks);
+  assert.equal(updated.selector.budgetUsd, 1001);
+
+  change("iterations", 2, "input");
+  assert.equal(resamples, 2);
+  change("budget", 20, "input");
+  assert.equal(resamples, 3);
+  assert.ok((await exportSelection()).tasks.length < first.tasks.length);
 });

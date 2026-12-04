@@ -3,6 +3,7 @@ package benchmark
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -263,9 +264,13 @@ process.stdout.write(JSON.stringify([
 ]));`
 	cmd := exec.CommandContext(context.Background(), "node", "-e", script) // #nosec G204 -- invokes checked-in repo selector script.
 	cmd.Dir = filepath.Join("..", "..")
-	output, err := cmd.CombinedOutput()
+	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("JS selector execution failed: %v\n%s", err, output)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			t.Fatalf("JS selector execution failed: %v\n%s", err, exitErr.Stderr)
+		}
+		t.Fatalf("JS selector execution failed: %v", err)
 	}
 	var selections []json.RawMessage
 	if err := json.Unmarshal(output, &selections); err != nil || len(selections) != 4 {
@@ -276,6 +281,50 @@ process.stdout.write(JSON.stringify([
 		loaded, id, err := loadMatrixSelection("", raw)
 		if err != nil || loaded.Selector.CostSource != want[i] || len(id) != 64 {
 			t.Fatalf("selection #%d failed Go validation: costSource=%q want=%q id=%q err=%v", i, loaded.Selector.CostSource, want[i], id, err)
+		}
+	}
+}
+
+func TestSWERebenchWebExportsValidateInGo(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node unavailable")
+	}
+	const script = `
+const { loadPlanner } = require("./scripts/deltaselect-test-browser.js");
+const { change, exportSelection, snapshot } = loadPlanner();
+change("benchmark", "swe-rebench");
+change("budget", 100, "input");
+change("iterations", 5, "input");
+change("minimumHeadroom", 20, "input");
+(async () => {
+  const selections = [];
+  for (const config of snapshot.configurations.filter((config) => config.runnable)) {
+    change("model", config.id);
+    selections.push(await exportSelection());
+  }
+  process.stdout.write(JSON.stringify(selections));
+})().catch((error) => { console.error(error); process.exitCode = 1; });`
+	cmd := exec.CommandContext(context.Background(), "node", "-e", script) // #nosec G204 -- invokes the checked-in planner test harness.
+	cmd.Dir = filepath.Join("..", "..")
+	output, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			t.Fatalf("web export failed: %v\n%s", err, exitErr.Stderr)
+		}
+		t.Fatalf("web export failed: %v", err)
+	}
+	var selections []json.RawMessage
+	if err := json.Unmarshal(output, &selections); err != nil || len(selections) == 0 {
+		t.Fatalf("decode web selections: len=%d err=%v", len(selections), err)
+	}
+	for _, raw := range selections {
+		loaded, _, err := loadMatrixSelection("", raw)
+		if err != nil {
+			t.Fatalf("web selection failed Go validation: %v\n%s", err, raw)
+		}
+		if loaded.benchmarkSource() != BenchmarkSourceSWERebenchV2 || loaded.benchmarkDataset() != SWERebenchV2Dataset {
+			t.Fatalf("web selection source=%q dataset=%q", loaded.benchmarkSource(), loaded.benchmarkDataset())
 		}
 	}
 }

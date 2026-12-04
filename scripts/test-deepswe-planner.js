@@ -13,6 +13,7 @@ const {
   pearsonCorrelation,
   quantile,
 } = require("./build-deepswe-planner-data.js");
+const { loadPlanner } = require("./deltaselect-test-browser.js");
 
 const repositoryRoot = path.resolve(__dirname, "..");
 const applicationPath = path.join(
@@ -80,9 +81,9 @@ function loadApplication() {
     console,
     Intl,
   });
-  vm.runInContext(fs.readFileSync(dataPath, "utf8"), context, {
-    filename: dataPath,
-  });
+  for (const filename of [dataPath, path.join(path.dirname(dataPath), "swe-rebench-data.js")]) {
+    vm.runInContext(fs.readFileSync(filename, "utf8"), context, { filename });
+  }
   const html = fs.readFileSync(applicationPath, "utf8");
   const match = html.match(
     /<script(?![^>]*\bsrc=)[^>]*>\s*([\s\S]*?)\s*<\/script>/i,
@@ -98,7 +99,7 @@ function loadApplication() {
   vm.runInContext(
     `${match[1].slice(0, initializationIndex)}
 globalThis.__applicationTest = {
-  snapshot: SNAPSHOT,
+  snapshot,
   buildRows,
   buildComparisonRows,
   selectRowsWithinBudget,
@@ -319,10 +320,50 @@ test("browser headroom excludes saturated tasks before budget selection", () => 
     [false, true, true],
   );
   assert.equal(selection.selectedCount, 2);
+  assert.equal(selection.eligibleCount, 2);
   assert.equal(selection.estimatedSpend, 5);
   assert.equal(selection.rows[0].normalizedWeight, null);
   assert.equal(selection.rows[1].normalizedWeight, 0.4);
   assert.equal(selection.rows[2].normalizedWeight, 0.6);
+});
+
+test("zero-cost cells are excluded from budget selection", () => {
+  const { selectRowsWithinBudget } = loadApplication();
+  const rows = [{ id: "free", cell: { meanCost: 0, mean: 0.5 }, calibration: { precisionWeight: 1 } }];
+  const paidOnly = selectRowsWithinBudget(rows, 1, 2);
+  assert.equal(paidOnly.eligibleCount, 0);
+  assert.equal(paidOnly.selectedCount, 0);
+});
+
+test("planner displays score estimates when a price estimate is missing", () => {
+  const { element, change, core } = loadPlanner();
+  const simulateBaseline = core.simulateBaseline;
+  let unpricedReasoning = "low";
+  core.simulateBaseline = (rows, repetitions, seed, samples) => {
+    const estimate = simulateBaseline(rows, repetitions, seed, samples);
+    return estimate && seed.split("\0")[1].endsWith(`::${unpricedReasoning}`)
+      ? { ...estimate, price: null }
+      : estimate;
+  };
+  change("benchmark", "deepswe");
+  change("model", "gpt-5-6-luna");
+  change("reasoning", "medium");
+  change("budget", 2, "input");
+  change("comparisonModel", "gpt-5-6-luna");
+  change("comparisonReasoning", "low");
+  assert.match(element("comparisonScoreMean").innerHTML, /%/);
+  assert.equal(element("comparisonPriceMean").innerHTML, "—");
+  assert.equal(element("comparisonPriceRange").textContent, "—");
+  assert.match(element("estimateChart").innerHTML, /data-series="primary"/);
+  assert.doesNotMatch(element("estimateChart").innerHTML, /data-series="comparison"/);
+
+  unpricedReasoning = "medium";
+  change("budget", 2, "input");
+  assert.match(element("scoreMean").innerHTML, /%/);
+  assert.equal(element("priceMean").innerHTML, "—");
+  assert.equal(element("priceRange").textContent, "—");
+  assert.match(element("estimateChart").innerHTML, /data-series="comparison"/);
+  assert.doesNotMatch(element("estimateChart").innerHTML, /data-series="primary"/);
 });
 
 test("manual exclusions happen before budget walking and selected weights renormalize", () => {

@@ -51,15 +51,15 @@ DeltaSelect gives you a more deliberate way to choose:
 
 ## Try DeltaSelect
 
-The interactive tool uses a reviewed snapshot of repeated [DeepSWE](https://deepswe.datacurve.ai/blog/deepswe) runs. Choose a model, reasoning level, budget, number of runs, and optional minimum room for improvement. DeltaSelect shows the selected tasks, their weights, the estimated score and cost, and the data behind each choice.
+The interactive tool opens on **SWE-rebench V2** (`ibragim-badertdinov/swe-rebench-07-2026@2026-07-r4`). The task table shows languages and repositories, and cost labels distinguish published prices from token-based estimates. Choose a runnable configuration, budget, repetitions, and optional minimum room for improvement to export `selection.json`. SWE-rebench V2 selections (`swe-rebench-benchmark-selection` v1) require matching `al` CLI and `al-benchmark` companion versions on v1.7.0 or later.
 
-You can also compare a second model configuration against the same tasks and weights. The comparison does not change which tasks DeltaSelect selects.
+Switch to **[DeepSWE](https://deepswe.datacurve.ai/blog/deepswe)** in the benchmark switcher to plan against the reviewed DeepSWE snapshot or compare a second configuration using the same tasks and weights.
 
 ## Run the study
 
 Use the same declared task set to test an instruction change, a new Agent Skill, or an Agent Dispatch workflow. The workflow below describes worktree submissions and recovery in Agent Layer v1.4.0 and later.
 
-The selection export format requires Agent Layer v0.18.4 or later. Versions v0.18.4 through v1.0.0 run these exports with the bundled `al benchmark` command. For v1.1.0 and later, install the [benchmark companion](/docs/reference#benchmark-runner) that matches your CLI.
+The DeepSWE selection export format requires Agent Layer v0.18.4 or later. Versions v0.18.4 through v1.0.0 run DeepSWE exports with the bundled `al benchmark` command. For v1.1.0 and later, install the [benchmark companion](/docs/reference#benchmark-runner) that matches your CLI.
 
 1. Build and export `selection.json` from the interactive tool.
 2. Run `al benchmark init selection.json --directory benchmark-study` to create a self-contained study.
