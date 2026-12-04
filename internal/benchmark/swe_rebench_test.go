@@ -427,7 +427,22 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	res := makeSWERebenchAttemptResult(strings.Repeat("a", 32), "Org__Repo-10", strings.Repeat("4", 64), "", 1, model, effort, 0, 1.25)
 	res.Resolved, res.F2PPassed, res.F2PTotal, res.F2PScore, res.PartialScore = nil, 0, 0, 0, 0
 	if err := populateSWERebenchVerifierScores(stage, raw, &res); err != nil || res.Validate() != nil || res.PrimaryScore() != 1.0 || res.F2PPassed != 2 || res.F2PTotal != 2 || res.P2PPassed != 2 || res.P2PTotal != 3 {
-		t.Fatalf("unexpected normalized scores: %+v err=%v", res, err)
+		t.Fatalf("unexpected normalized scores (bool report): %+v err=%v", res, err)
+	}
+	// Pinned 2026-07-r4 Harbor exports emit status strings ("PASSED", "NOT_FOUND", etc.).
+	stringStage := t.TempDir()
+	mustWriteFile(t, filepath.Join(stringStage, "jobs", "run-1", "task-1", "verifier", "report.json"),
+		[]byte(`{"log_parser":"parse_java_mvn_v2","resolved":true,"fail_to_pass":{"t1":"PASSED","t2":"PASSED"},"pass_to_pass":{"p1":"PASSED","p2":"NOT_FOUND","p3":"PASSED"}}`), 0o600)
+	resStr := makeSWERebenchAttemptResult(strings.Repeat("a", 32), "Org__Repo-10", strings.Repeat("4", 64), "", 1, model, effort, 0, 1.25)
+	resStr.Resolved, resStr.F2PPassed, resStr.F2PTotal, resStr.F2PScore, resStr.PartialScore = nil, 0, 0, 0, 0
+	if err := populateSWERebenchVerifierScores(stringStage, raw, &resStr); err != nil || resStr.Validate() != nil || resStr.PrimaryScore() != 1.0 || resStr.F2PPassed != 2 || resStr.F2PTotal != 2 || resStr.P2PPassed != 2 || resStr.P2PTotal != 3 {
+		t.Fatalf("unexpected normalized scores (string report): %+v err=%v", resStr, err)
+	}
+	badVerdictStage := t.TempDir()
+	mustWriteFile(t, filepath.Join(badVerdictStage, "jobs", "run-1", "task-1", "verifier", "report.json"),
+		[]byte(`{"resolved":true,"fail_to_pass":{"t1":"UNKNOWN_STATUS"},"pass_to_pass":{}}`), 0o600)
+	if err := populateSWERebenchVerifierScores(badVerdictStage, raw, &resStr); err == nil {
+		t.Fatal("expected unrecognized SWE-rebench test verdict string to be rejected")
 	}
 	for _, badReward := range []float64{0, 0.5} {
 		raw.VerifierResult.Rewards.Reward = float64Pointer(badReward)

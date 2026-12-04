@@ -211,12 +211,36 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 	return result, nil
 }
 
+type sweRebenchTestVerdict bool
+
+func (v *sweRebenchTestVerdict) UnmarshalJSON(data []byte) error {
+	var passed bool
+	if err := json.Unmarshal(data, &passed); err == nil {
+		*v = sweRebenchTestVerdict(passed)
+		return nil
+	}
+	var status string
+	if err := json.Unmarshal(data, &status); err != nil {
+		return fmt.Errorf("SWE-rebench test verdict must be boolean or status string, got %s", strings.TrimSpace(string(data)))
+	}
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "PASSED":
+		*v = true
+		return nil
+	case "FAILED", "NOT_FOUND", "SKIPPED", "ERROR":
+		*v = false
+		return nil
+	default:
+		return fmt.Errorf("unrecognized SWE-rebench test verdict %q", status)
+	}
+}
+
 type sweRebenchVerifierReport struct {
-	Resolved     *bool           `json:"resolved"`
-	FailToPass   map[string]bool `json:"fail_to_pass"`
-	PassToPass   map[string]bool `json:"pass_to_pass"`
-	FailToPassOK *bool           `json:"fail_to_pass_ok"`
-	PassToPassOK *bool           `json:"pass_to_pass_ok"`
+	Resolved     *bool                            `json:"resolved"`
+	FailToPass   map[string]sweRebenchTestVerdict `json:"fail_to_pass"`
+	PassToPass   map[string]sweRebenchTestVerdict `json:"pass_to_pass"`
+	FailToPassOK *bool                            `json:"fail_to_pass_ok"`
+	PassToPassOK *bool                            `json:"pass_to_pass_ok"`
 }
 
 func populateSWERebenchVerifierScores(stage string, raw pierTaskResult, result *AttemptResult) error {
@@ -273,7 +297,7 @@ func populateSWERebenchVerifierScores(stage string, raw pierTaskResult, result *
 	return nil
 }
 
-func countSWERebenchTestStatuses(statuses map[string]bool) (passed, total int) {
+func countSWERebenchTestStatuses(statuses map[string]sweRebenchTestVerdict) (passed, total int) {
 	total = len(statuses)
 	for _, ok := range statuses {
 		if ok {
