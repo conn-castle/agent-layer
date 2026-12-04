@@ -347,16 +347,21 @@ session-scoped skills and report `"session_skills": {"supported": true}` in
 The resolved skill scope is persisted on the conversation mapping
 (`session_skills`) so every `continue` (including `continue --reservation`)
 enforces it automatically without re-supplying flags; any skills added to the
-repository later remain excluded under an existing allowlist or empty scope.
-Codex and Muse receive native per-invocation `-c` overrides, Claude receives a
-per-invocation `--settings` JSON file in the private runtime directory, and
-Antigravity and Grok receive private per-invocation overlays (`--gemini_dir`
-and `GROK_HOME`) that symlink every canonical repo-local state store
-(`.agy/antigravity-cli/`, `.agy/config/projects/`, `.grok-config/sessions/`,
-`.grok-config/logs/`, etc.) and keep Grok auth at canonical
-`.grok-config/auth.json` via `GROK_AUTH_PATH`, so conversation history,
-sessions, credentials, and settings always persist directly in their canonical
-repo-local homes across concurrent runs, sandboxes, and continuations.
+repository later—as well as any stale projections left in ancestor directories—
+remain excluded under an existing allowlist or empty scope.
+Codex receives compact per-invocation `-c` overrides for existing projections
+(automatically switching to a temporary `$CODEX_HOME` profile file passed via
+`-p` when large catalogs would approach the OS argument limit), Muse receives
+native per-invocation `-c` overrides, Claude receives a per-invocation
+`--settings` JSON file in the private runtime directory, and Antigravity and
+Grok receive private per-invocation overlays (`--gemini_dir` and `GROK_HOME`)
+that symlink every canonical repo-local state store (`.agy/antigravity-cli/`,
+`.agy/config/projects/`, `.grok-config/sessions/`, `.grok-config/logs/`, etc.),
+register canonical `.grok-config` hook and policy files in the overlay's
+`hooks-paths` so Grok's sandbox keeps them read-only, and keep Grok auth at
+canonical `.grok-config/auth.json` via `GROK_AUTH_PATH`, so conversation
+history, sessions, credentials, and settings always persist directly in their
+canonical repo-local homes across concurrent runs, sandboxes, and continuations.
 
 `continue` uses the conversation's existing agent, model, reasoning effort,
 effective `max_depth` cap, session-scoped MCP servers, session-scoped skills,

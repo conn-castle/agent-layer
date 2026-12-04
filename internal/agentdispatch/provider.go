@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -339,8 +340,8 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 		}
 		args = append(args, "--mcp-config", mcpConfigPath)
 	}
-	if allSkills, allowed, active := resolveSessionSkillScope(project, sessionSkills); active {
-		settingsPath, err := stageClaudeSessionSkillsSettings(run.Dir, allSkills, allowed)
+	if scope, active := resolveSessionSkillScope(project, workDir, sessionSkills); active {
+		settingsPath, err := stageClaudeSessionSkillsSettings(run.Dir, scope.allSkills, scope.allowed)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -427,15 +428,23 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 			args = append(args, "-c", codexSessionMCPConfigArg(run.Dir, staged, server.Name))
 		}
 	}
-	if allSkills, allowed, active := resolveSessionSkillScope(project, sessionSkills); active {
-		args = append(args, "-c", codexSessionSkillsConfigArg(project.EffectiveWorkspaceRoot(), workDir, allSkills, allowed))
-	}
-	args = append(args, "-")
-	command.Args = args
 	command.Env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Codex, diagnostics)
 	if err := codex.EnsureSelectedHome(project.Root, command.Env, project.Config.Agents.Codex); err != nil {
 		return providerCommand{}, &ExitError{Code: ExitConfig, Err: err}
 	}
+	if scope, active := resolveSessionSkillScope(project, workDir, sessionSkills); active {
+		profileName, inlineArg, err := prepareCodexSessionSkills(run.Dir, run.Record.ID, command.Env, workDir, scope)
+		if err != nil {
+			return providerCommand{}, err
+		}
+		if profileName != "" {
+			args = slices.Insert(args, 1, "-p", profileName)
+		} else if inlineArg != "" {
+			args = append(args, "-c", inlineArg)
+		}
+	}
+	args = append(args, "-")
+	command.Args = args
 	command.SessionID = sessionID
 	return command, nil
 }
@@ -469,8 +478,8 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 			return providerCommand{}, err
 		}
 	}
-	if allSkills, allowed, active := resolveSessionSkillScope(project, sessionSkills); active {
-		overlayDir, err := stageAntigravitySessionSkillsGeminiDir(project.Root, run.Dir, allSkills, allowed)
+	if scope, active := resolveSessionSkillScope(project, workDir, sessionSkills); active {
+		overlayDir, err := stageAntigravitySessionSkillsGeminiDir(project.Root, run.Dir, scope.allSkills, scope.allowed)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -525,9 +534,9 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 			return providerCommand{}, err
 		}
 	}
-	if allSkills, allowed, active := resolveSessionSkillScope(project, sessionSkills); active {
+	if scope, active := resolveSessionSkillScope(project, workDir, sessionSkills); active {
 		var err error
-		env, err = stageGrokSessionSkillsHome(project.Root, project.EffectiveWorkspaceRoot(), workDir, run.Dir, env, allSkills, allowed)
+		env, err = stageGrokSessionSkillsHome(project.Root, run.Dir, env, scope)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -572,8 +581,8 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 			args = append(args, "-c", cfgArg)
 		}
 	}
-	if allSkills, allowed, active := resolveSessionSkillScope(project, sessionSkills); active {
-		cfgArg, err := museSessionSkillsConfigArg(project.EffectiveWorkspaceRoot(), workDir, allSkills, allowed)
+	if scope, active := resolveSessionSkillScope(project, workDir, sessionSkills); active {
+		cfgArg, err := museSessionSkillsConfigArg(project.EffectiveWorkspaceRoot(), workDir, scope.allSkills, scope.allowed)
 		if err != nil {
 			return providerCommand{}, err
 		}
