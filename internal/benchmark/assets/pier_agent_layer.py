@@ -508,6 +508,123 @@ class WorkspaceSubmission:
                         pass
                 raise
 
+    def _is_excluded_probe_path(self, relative_path):
+        parts = Path(relative_path).parts
+        for raw in (*self.excluded_paths, *self.untracked_provider_paths):
+            prefix = Path(raw).parts
+            if prefix and parts[:len(prefix)] == prefix:
+                return True
+        return False
+
+    def _is_safe_worktree_dir(self, worktree, parent):
+        current = worktree
+        for part in parent.parts:
+            if part in ("", "."):
+                continue
+            current = current / part
+            if current.is_symlink() or not current.is_dir():
+                return False
+        return True
+
+    def _check_ignored_batch(self, worktree, candidates):
+        if not candidates:
+            return set()
+        payload = b"\0".join(os.fsencode(path) for path in candidates) + b"\0"
+        try:
+            output = self.git("check-ignore", "--no-index", "--stdin", "-z", directory=worktree, input=payload)
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 1:
+                raise
+            return set()
+        return {os.fsdecode(raw) for raw in output.split(b"\0") if raw}
+
+    def prepare_preflight_worktree(self, worktree_path):
+        worktree = Path(worktree_path)
+        self.git("worktree", "add", "--detach", str(worktree), "HEAD")
+        preexisting = set()
+        if self.snapshot_path.is_file():
+            preexisting = set(json.loads(self.snapshot_path.read_text()).get("untracked", ()))
+        probe_content = "linked worktree submission\n"
+        probe_stem = "agent-layer-preflight"
+        seen = set()
+
+        def usable_candidates(raw_candidates):
+            result = []
+            for relative_path in raw_candidates:
+                normalized = Path(relative_path).as_posix()
+                if (
+                    not normalized
+                    or normalized.startswith(":")
+                    or normalized in seen
+                    or normalized in preexisting
+                    or self._is_excluded_probe_path(normalized)
+                    or os.path.lexists(worktree / normalized)
+                ):
+                    continue
+                seen.add(normalized)
+                result.append(normalized)
+            return result
+
+        def write_first_unignored(candidates):
+            if not candidates:
+                return False
+            ignored = self._check_ignored_batch(worktree, candidates)
+            for normalized in candidates:
+                if normalized in ignored:
+                    continue
+                target = worktree / normalized
+                target.write_text(probe_content, encoding="utf-8")
+                untracked = self.git(
+                    "ls-files", "--others", "--exclude-standard", "-z", "--", f"./{normalized}",
+                    directory=worktree,
+                ).split(b"\0")
+                if os.fsencode(normalized) in untracked:
+                    return True
+                target.unlink(missing_ok=True)
+            return False
+
+        if write_first_unignored(usable_candidates((f"{probe_stem}.probe", probe_stem, "al_preflight_probe"))):
+            return
+
+        # Allowlist-style .gitignore files (e.g. "*" with "!src/**" or "!*.go")
+        # can ignore root probes. Derive candidates from tracked directories and
+        # extensions so preflight still tests untracked-file capture via git add -A.
+        tracked_candidates = []
+        safe_dirs = {}
+        for raw in self.git("ls-files", "-z", directory=worktree).split(b"\0"):
+            if not raw:
+                continue
+            tracked_path = Path(os.fsdecode(raw))
+            parent = tracked_path.parent
+            parent_key = parent.as_posix()
+            is_safe = safe_dirs.get(parent_key)
+            if is_safe is None:
+                is_safe = self._is_safe_worktree_dir(worktree, parent)
+                safe_dirs[parent_key] = is_safe
+            if not is_safe:
+                continue
+            names = [f"{probe_stem}{tracked_path.suffix}"] if tracked_path.suffix else []
+            names.extend((f"{probe_stem}.probe", probe_stem))
+            for name in names:
+                tracked_candidates.append(name if parent == Path(".") else (parent / name).as_posix())
+        if write_first_unignored(usable_candidates(tracked_candidates)):
+            return
+
+        # Last resort when .gitignore ignores every possible new filename (e.g.
+        # "*" with only exact-file negations): force-stage a fresh probe so
+        # preflight still exercises linked-worktree collection and patch export.
+        fallback = f"{probe_stem}.probe"
+        counter = 0
+        while (
+            fallback in preexisting
+            or self._is_excluded_probe_path(fallback)
+            or os.path.lexists(worktree / fallback)
+        ):
+            counter += 1
+            fallback = f"{probe_stem}-{counter}.probe"
+        (worktree / fallback).write_text(probe_content, encoding="utf-8")
+        self.git("add", "-f", "--", f"./{fallback}", directory=worktree)
+
 
 _WORKSPACE_PROBE_COMMAND = (
     'ws=""; '
@@ -519,6 +636,23 @@ _WORKSPACE_PROBE_COMMAND = (
     'if [ -z "$ws" ]; then echo "Unable to locate git workspace from $PWD" >&2; exit 1; fi; '
     'printf "%s\\n" "$ws"'
 )
+
+_PYTHON3_RESOLVE_SNIPPET = (
+    'py=""; '
+    'if command -v python3 >/dev/null 2>&1; then '
+    '  py=$(command -v python3); '
+    "else "
+    '  uv_bin=$(command -v uv 2>/dev/null || true); '
+    '  if [ -z "$uv_bin" ] && [ -x /root/.local/bin/uv ]; then uv_bin=/root/.local/bin/uv; fi; '
+    '  if [ -n "$uv_bin" ]; then '
+    '    py=$(cd / && "$uv_bin" python find --no-config --no-project --no-python-downloads 3 2>/dev/null || true); '
+    "  fi; "
+    "fi; "
+    'if [ -z "$py" ] || [ ! -x "$py" ]; then '
+    '  echo "Unable to locate python3 or offline uv-managed Python 3" >&2; exit 1; '
+    "fi"
+)
+_PYTHON3_PROBE_COMMAND = f'{_PYTHON3_RESOLVE_SNIPPET}; printf "%s\\n" "$py"'
 
 _MODEL_PATCH_EXPORT_SCRIPT = """
 import hashlib, os, shutil, stat, sys
@@ -590,6 +724,17 @@ def _validate_resolved_workspace(raw: str) -> str:
     ):
         raise RuntimeError(f"Invalid resolved container git workspace: {raw!r}")
     return workspace
+
+
+def _validate_resolved_python3(raw: str) -> str:
+    python3 = raw.strip()
+    if (
+        not re.fullmatch(r"/[A-Za-z0-9._/+-]+", python3)
+        or not python3.rstrip("/")
+        or ".." in python3.split("/")
+    ):
+        raise RuntimeError(f"Invalid resolved container Python 3 executable: {raw!r}")
+    return python3
 
 
 def _bind_workspace(workspace: str) -> None:
@@ -691,7 +836,7 @@ def _validate_mcp_preflight_document(kind: str, document: object, workspace: str
     return False
 
 
-def _mcp_preflight_check_command(kind: str, path: str, workspace: str) -> str:
+def _mcp_preflight_check_command(kind: str, path: str, workspace: str, python3: str = "python3") -> str:
     script = (
         "import json, sys\n"
         + inspect.getsource(_validate_mcp_preflight_document)
@@ -699,10 +844,10 @@ def _mcp_preflight_check_command(kind: str, path: str, workspace: str) -> str:
         + f"sys.exit(0 if _validate_mcp_preflight_document({kind!r}, doc, {workspace!r}) else 1)\n"
     )
     encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
-    return f"printf '%s' '{encoded}' | base64 -d | python3"
+    return f"printf '%s' '{encoded}' | base64 -d | {shlex.quote(python3)}"
 
 
-def _dispatch_options_check_command(agent: str, path: str) -> str:
+def _dispatch_options_check_command(agent: str, path: str, python3: str = "python3") -> str:
     script = (
         "import json, sys\n"
         f"doc = json.load(open({path!r}, encoding='utf-8'))\n"
@@ -710,7 +855,7 @@ def _dispatch_options_check_command(agent: str, path: str) -> str:
         "sys.exit(0 if ok else 1)\n"
     )
     encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
-    return f"printf '%s' '{encoded}' | base64 -d | python3"
+    return f"printf '%s' '{encoded}' | base64 -d | {shlex.quote(python3)}"
 
 
 def _pin_single_verifier_attempt() -> None:
@@ -893,6 +1038,7 @@ class _AgentLayerTreatment:
         self._preflight_only = _as_bool(preflight_only)
         self._remote_workspace_spec = str(remote_workspace or "").strip()
         self._resolved_workspace: str | None = None
+        self._resolved_python3: str | None = None
         self._export_model_patch = _as_bool(export_model_patch)
         self._codex_credentials_path = Path(codex_credentials_path) if codex_credentials_path else None
         self._claude_credentials_path = Path(claude_credentials_path) if claude_credentials_path else None
@@ -1116,9 +1262,24 @@ class _AgentLayerTreatment:
         _bind_workspace(workspace)
         return workspace
 
+    async def _resolve_python3(self, environment) -> str:
+        resolved = getattr(self, "_resolved_python3", None)
+        if resolved is not None:
+            return resolved
+        if not getattr(self, "_remote_workspace_spec", "") and not getattr(self, "_export_model_patch", False):
+            return "python3"
+        result = await self.exec_as_agent(environment, command=_PYTHON3_PROBE_COMMAND)
+        if result.return_code != 0:
+            detail = (result.stderr or result.stdout or "no output").strip()
+            raise RuntimeError(f"Unable to resolve container Python 3: {detail}")
+        python3 = _validate_resolved_python3(result.stdout or "")
+        self._resolved_python3 = python3
+        return python3
+
     async def _snapshot_workspace(self, environment):
         """Preserve adapter-owned paths and the task image's untracked baseline."""
         workspace = await self._resolve_workspace(environment)
+        python3 = await self._resolve_python3(environment)
         await self._workspace_submission(environment, "snapshot()")
         if self._preflight_only:
             await self._workspace_submission(environment, "check_git_support()")
@@ -1194,17 +1355,23 @@ class _AgentLayerTreatment:
                     sort_keys=True,
                 ).encode("utf-8")
             ).decode("ascii")
+            gate_path = "/usr/local/lib/al_dispatch_gate.py"
+            launcher = base64.b64encode(
+                f"#!/bin/sh\nexec {shlex.quote(python3)} -I {gate_path} \"$@\"\n".encode("utf-8")
+            ).decode("ascii")
             await self.exec_as_root(
                 environment,
                 command=(
-                    f"cp {REMOTE_BUNDLE}/.agent-layer/bin/al-linux-* /usr/local/bin/al-real "
-                    f"&& cp {REMOTE_BUNDLE}/adapter/al_dispatch_gate.py /usr/local/bin/al "
+                    "mkdir -p /usr/local/lib "
+                    f"&& cp {REMOTE_BUNDLE}/.agent-layer/bin/al-linux-* /usr/local/bin/al-real "
+                    f"&& cp {REMOTE_BUNDLE}/adapter/al_dispatch_gate.py {gate_path} "
+                    f"&& printf '%s' '{launcher}' | base64 -d > /usr/local/bin/al "
                     f"&& printf '%s' '{constraints}' | base64 -d "
                     "> /etc/agent-layer-benchmark-dispatch.json "
-                    "&& chown root:root /usr/local/bin/al-real /usr/local/bin/al "
+                    f"&& chown root:root /usr/local/bin/al-real /usr/local/bin/al {gate_path} "
                     "/etc/agent-layer-benchmark-dispatch.json "
                     "&& chmod 0755 /usr/local/bin/al-real /usr/local/bin/al "
-                    "&& chmod 0644 /etc/agent-layer-benchmark-dispatch.json"
+                    f"&& chmod 0644 {gate_path} /etc/agent-layer-benchmark-dispatch.json"
                 ),
             )
             # Native client configuration is generated, not shipped in the
@@ -1227,14 +1394,14 @@ class _AgentLayerTreatment:
                 command=f"cd {shlex.quote(workspace)} && /usr/local/bin/al-real sync",
             )
             if self._treatment_mode == "instructions-and-skills":
-                await self._preflight_provider_mcp(environment, workspace)
+                await self._preflight_provider_mcp(environment, workspace, python3)
             # Exercise the other side of the coordinator/dispatch boundary
             # before a paid trial: the exact bundled Agent Layer binary must
             # expose the configured target. A setup failure is infrastructure,
             # not a task result.
             provider_shell_setup = self._provider_shell_setup()
             dispatch_check = _dispatch_options_check_command(
-                self._treatment_agent, REMOTE_DISPATCH_OPTIONS_PREFLIGHT
+                self._treatment_agent, REMOTE_DISPATCH_OPTIONS_PREFLIGHT, python3=python3
             )
             await self.exec_as_agent(
                 environment,
@@ -1248,7 +1415,7 @@ class _AgentLayerTreatment:
             )
         await self._preflight_mcp_transports(environment)
 
-    async def _preflight_provider_mcp(self, environment, workspace: str) -> None:
+    async def _preflight_provider_mcp(self, environment, workspace: str, python3: str = "python3") -> None:
         if self._treatment_agent == "codex":
             # Link Pier's credential into the shared home and fail before
             # the paid coordinator starts if it is unavailable.
@@ -1262,7 +1429,7 @@ class _AgentLayerTreatment:
                     f"&& test -r {REMOTE_CODEX_AUTH}"
                 ),
             )
-            check = _mcp_preflight_check_command("codex", REMOTE_CODEX_MCP_PREFLIGHT, workspace)
+            check = _mcp_preflight_check_command("codex", REMOTE_CODEX_MCP_PREFLIGHT, workspace, python3=python3)
             await self.exec_as_agent(
                 environment,
                 command=(
@@ -1281,7 +1448,7 @@ class _AgentLayerTreatment:
             # its health. Require the shared project entry it reports on;
             # its text output joins the launcher arguments with spaces, so
             # validate the generated .mcp.json entry itself.
-            check = _mcp_preflight_check_command("file", f"{workspace}/.mcp.json", workspace)
+            check = _mcp_preflight_check_command("file", f"{workspace}/.mcp.json", workspace, python3=python3)
             await self.exec_as_agent(
                 environment,
                 command=(
@@ -1299,7 +1466,7 @@ class _AgentLayerTreatment:
             # `mcp list` reports no servers even when this file exists.
             # Check the config that agy migrates on first launch. The
             # protocol preflight below starts the configured server.
-            check = _mcp_preflight_check_command("file", REMOTE_ANTIGRAVITY_MCP_PREFLIGHT, workspace)
+            check = _mcp_preflight_check_command("file", REMOTE_ANTIGRAVITY_MCP_PREFLIGHT, workspace, python3=python3)
             await self.exec_as_agent(
                 environment,
                 command=(
@@ -1312,7 +1479,7 @@ class _AgentLayerTreatment:
                 ),
             )
         elif self._treatment_agent == "grok":
-            check = _mcp_preflight_check_command("grok", REMOTE_GROK_MCP_PREFLIGHT, workspace)
+            check = _mcp_preflight_check_command("grok", REMOTE_GROK_MCP_PREFLIGHT, workspace, python3=python3)
             await self.exec_as_agent(
                 environment,
                 command=(
@@ -1374,11 +1541,12 @@ for s in json.load(open(p, encoding="utf-8")).get("servers", []):
     else: raise RuntimeError(f"unsupported MCP transport {transport}")
 '''
         )
+        python3 = await self._resolve_python3(environment)
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
         await self.exec_as_agent(
             environment,
             command=(
-                f"printf '%s' '{encoded}' | base64 -d | python3 || "
+                f"printf '%s' '{encoded}' | base64 -d | {shlex.quote(python3)} || "
                 "{ echo 'configured MCP transport preflight failed' >&2; exit 1; }"
             ),
             env=self.build_process_env(self._credential_env),
@@ -1390,16 +1558,18 @@ for s in json.load(open(p, encoding="utf-8")).get("servers", []):
         if self._treatment_mode == "bare":
             excluded = [".agent-layer"]
             provider_paths = PROVIDER_WORKSPACE_PATHS[self._treatment_agent]
+        python3 = await self._resolve_python3(environment)
         script = (
             "import json, os, re, shutil, subprocess, tempfile\nfrom pathlib import Path\n"
             + inspect.getsource(WorkspaceSubmission)
             + f"\nWorkspaceSubmission({REMOTE_WORKSPACE!r}, {excluded!r}, {provider_paths!r}).{operation}\n"
         )
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
-        await self.exec_as_agent(environment, command=f"printf '%s' '{encoded}' | base64 -d | python3")
+        await self.exec_as_agent(environment, command=f"printf '%s' '{encoded}' | base64 -d | {shlex.quote(python3)}")
 
     async def _collect_evidence(self, environment):
         workspace = await self._resolve_workspace(environment)
+        python3 = await self._resolve_python3(environment)
         evidence_dir = EnvironmentPaths.agent_dir / "agent-layer-dispatch"
         dispatch_sessions_dir = EnvironmentPaths.agent_dir / "sessions" / "agent-layer-dispatch"
         run_dirs = REMOTE_RUN_DIRS.split()
@@ -1425,7 +1595,7 @@ for runs_dir in {run_dirs!r}:
         encoded_cancel = base64.b64encode(cancel_script.encode("utf-8")).decode("ascii")
         await self.exec_as_agent(
             environment,
-            command=f"printf '%s' '{encoded_cancel}' | base64 -d | python3",
+            command=f"printf '%s' '{encoded_cancel}' | base64 -d | {shlex.quote(python3)}",
         )
         if self._treatment_agent == "codex" and self._treatment_mode != "bare":
             # Pier has copied the shared session tree and removed its /tmp home
@@ -1461,7 +1631,7 @@ for session_id in sorted(ids):
                     "mkdir -p \"$sessions\"; "
                     f"cp -a {shlex.quote(REMOTE_PROJECT_CODEX_HOME)}/sessions/. \"$sessions\"/; fi; "
                     "if test -d \"$sessions\"; then "
-                    f"printf '%s' '{encoded_ids}' | base64 -d | python3 > \"$ids\"; "
+                    f"printf '%s' '{encoded_ids}' | base64 -d | {shlex.quote(python3)} > \"$ids\"; "
                     "while IFS= read -r id; do "
                     "test -n \"$id\" || continue; "
                     f"matches=$(find \"$sessions\" -path {dispatch_sessions_dir} -prune "
@@ -1501,12 +1671,9 @@ for session_id in sorted(ids):
             ),
         )
         if self._preflight_only:
-            await self.exec_as_agent(
+            await self._workspace_submission(
                 environment,
-                command=(
-                    f"git -C {shlex.quote(workspace)} worktree add --detach /tmp/agent-layer-preflight-worktree HEAD && "
-                    "printf 'linked worktree submission\\n' > /tmp/agent-layer-preflight-worktree/agent-layer-preflight.txt"
-                ),
+                "prepare_preflight_worktree('/tmp/agent-layer-preflight-worktree')",
             )
         conflicts = str(EnvironmentPaths.agent_dir / "submission-conflicts")
         diagnostic = str(EnvironmentPaths.agent_dir / "submission-error.txt")
@@ -1535,7 +1702,7 @@ for session_id in sorted(ids):
                 environment,
                 command=(
                     f"printf '%s' '{encoded_export}' | base64 -d | "
-                    f"python3 - {shlex.quote(staged_patch)} "
+                    f"{shlex.quote(python3)} - {shlex.quote(staged_patch)} "
                     f"{shlex.quote(str(EnvironmentPaths.artifacts_dir))} "
                     f"{shlex.quote(digest_path)}"
                 ),
@@ -1673,10 +1840,11 @@ with open(path, "w", encoding="utf-8") as stream:
     json.dump(value, stream, indent=2, sort_keys=True)
     stream.write("\\n")
 '''
+            python3 = await self._resolve_python3(environment)
             encoded_settings = base64.b64encode(settings_script.encode("utf-8")).decode("ascii")
             await self.exec_as_agent(
                 environment,
-                command=f"printf '%s' '{encoded_settings}' | base64 -d | python3",
+                command=f"printf '%s' '{encoded_settings}' | base64 -d | {shlex.quote(python3)}",
             )
             await self._upload_agent_file(environment, self._antigravity_credentials_path, remote_credential)
             return {"AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
@@ -1734,7 +1902,7 @@ with open(path, "w", encoding="utf-8") as stream:
                 env=self.build_process_env(provider_env),
             )
 
-    def _custom_runner_command(self, stdout_path: str, stderr_path: str) -> str:
+    def _custom_runner_command(self, stdout_path: str, stderr_path: str, python3: str = "python3") -> str:
         """Build the agent-user command that launches runner/run with file logs and post-exit truncation."""
         entry_cmd = f"{self._provider_shell_setup()}exec {shlex.quote(REMOTE_RUNNER_DIR + '/run')}"
         wrapper = f'''import os, signal, subprocess, time
@@ -1801,7 +1969,7 @@ raise SystemExit(rc)
 '''
         encoded = base64.b64encode(wrapper.encode("utf-8")).decode("ascii")
         bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
-        return f"python3 -I -c {shlex.quote(bootstrap)}"
+        return f"{shlex.quote(python3)} -I -c {shlex.quote(bootstrap)}"
 
     async def _terminate_runner_process_group(self, environment, *, ignore_errors: bool = False) -> None:
         """Terminate the runner process group recorded in runner.pgid."""
@@ -1828,9 +1996,10 @@ pgid_path.unlink(missing_ok=True)
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
         bootstrap = f"import base64; exec(base64.b64decode({encoded!r}).decode('utf-8'))"
         try:
+            python3 = await self._resolve_python3(environment)
             await self.exec_as_agent(
                 environment,
-                command=f"python3 -I -c {shlex.quote(bootstrap)}",
+                command=f"{shlex.quote(python3)} -I -c {shlex.quote(bootstrap)}",
             )
         except Exception:
             if not ignore_errors:
@@ -1863,10 +2032,11 @@ if non_completed:
 if completed < 1:
     raise SystemExit("custom runner completed without any completed dispatch record")
 '''
+        python3 = await self._resolve_python3(environment)
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
         await self.exec_as_agent(
             environment,
-            command=f"printf '%s' '{encoded}' | base64 -d | python3",
+            command=f"printf '%s' '{encoded}' | base64 -d | {shlex.quote(python3)}",
         )
 
     async def _run_custom_runner(self, instruction: str, environment) -> None:
@@ -1906,9 +2076,10 @@ if completed < 1:
             )
             stdout_path = str(EnvironmentPaths.agent_dir / REMOTE_RUNNER_STDOUT)
             stderr_path = str(EnvironmentPaths.agent_dir / REMOTE_RUNNER_STDERR)
+            python3 = await self._resolve_python3(environment)
             await self.exec_as_agent(
                 environment,
-                command=self._custom_runner_command(stdout_path, stderr_path),
+                command=self._custom_runner_command(stdout_path, stderr_path, python3=python3),
                 env=runner_env,
             )
             await self._terminate_runner_process_group(environment)
@@ -2043,12 +2214,20 @@ class _AgentLayerStreamAgent(_AgentLayerTreatment, BaseInstalledAgent):
         # The install step reaches only the one static storage.googleapis.com
         # object declared in metadata.  It never calls a channel, updater, or
         # vendor bootstrap script, and it verifies before replacing the binary.
+        if self._export_model_patch or self._remote_workspace_spec:
+            fetch_prefix = f"{_PYTHON3_RESOLVE_SNIPPET}; "
+            python_cmd = '"$py"'
+        else:
+            fetch_prefix = ""
+            python_cmd = "python3"
         command = (
             "set -eu; stage=$(mktemp -d); trap 'rm -rf \"$stage\"' EXIT; "
             "payload=\"$stage/payload\"; "
-            # Python is provided by Pier itself. It avoids a mutable package
+            # Python is provided by the task image (either system python3 or
+            # offline uv-managed Python 3). It avoids a mutable package
             # manager/bootstrap dependency merely to fetch one pinned object.
-            "python3 -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' "
+            f"{fetch_prefix}"
+            f"{python_cmd} -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' "
             f"{shlex.quote(url)} \"$payload\"; "
             f"printf '%s  %s\\n' {shlex.quote(digest)} \"$payload\" | {verify} -c -; "
             f"{install}; "
@@ -2086,7 +2265,13 @@ class _AgentLayerStreamAgent(_AgentLayerTreatment, BaseInstalledAgent):
             env=env,
         )
 
-    def _bounded_provider_capture(self, provider_command: str, stream_path: str, diagnostics_path: str) -> str:
+    def _bounded_provider_capture(
+        self,
+        provider_command: str,
+        stream_path: str,
+        diagnostics_path: str,
+        python3: str = "python3",
+    ) -> str:
         """Capture each provider stream under the evidence byte ceiling.
 
         Stdout is the structured stream consumed by the normalizer; stderr is
@@ -2103,8 +2288,8 @@ class _AgentLayerStreamAgent(_AgentLayerTreatment, BaseInstalledAgent):
         capture = (
             "set -eu; capture=$(mktemp -d); trap 'rm -rf \"$capture\"' EXIT; "
             "mkfifo \"$capture/stdout\" \"$capture/stderr\"; "
-            f"python3 -c {shlex.quote(limiter)} < \"$capture/stdout\" > {shlex.quote(stream_path)} & stdout_pid=$!; "
-            f"python3 -c {shlex.quote(limiter)} < \"$capture/stderr\" > {shlex.quote(diagnostics_path)} & stderr_pid=$!; "
+            f"{shlex.quote(python3)} -c {shlex.quote(limiter)} < \"$capture/stdout\" > {shlex.quote(stream_path)} & stdout_pid=$!; "
+            f"{shlex.quote(python3)} -c {shlex.quote(limiter)} < \"$capture/stderr\" > {shlex.quote(diagnostics_path)} & stderr_pid=$!; "
             "set +e; "
             f"( {provider_command} ) > \"$capture/stdout\" 2> \"$capture/stderr\"; provider_status=$?; "
             "wait \"$stdout_pid\"; stdout_status=$?; wait \"$stderr_pid\"; stderr_status=$?; set -e; "
@@ -2121,10 +2306,12 @@ class _AgentLayerStreamAgent(_AgentLayerTreatment, BaseInstalledAgent):
             + source
             + f"\npayload = open({remote_path!r}, encoding='utf-8').read()\n{invocation}\n"
         )
+        resolver = getattr(self, "_resolve_python3", None)
+        python3 = await resolver(environment) if resolver is not None else "python3"
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
         await self.exec_as_agent(
             environment,
-            command=f"printf '%s' '{encoded}' | base64 -d | python3",
+            command=f"printf '%s' '{encoded}' | base64 -d | {shlex.quote(python3)}",
         )
 
     async def _preflight_retained_stream_validator(self, environment, provider: str) -> None:
@@ -2191,7 +2378,8 @@ class AgentLayerAntigravity(_AgentLayerStreamAgent):
                 "--dangerously-skip-permissions --print-timeout 24h "
                 f"--print {shlex.quote(effective)}"
             )
-            command = self._bounded_provider_capture(provider_command, stream_path, diagnostics_path)
+            python3 = await self._resolve_python3(environment)
+            command = self._bounded_provider_capture(provider_command, stream_path, diagnostics_path, python3=python3)
             await self._run_command(environment, command, env)
             await self._validate_retained_stream(environment, stream_path, "antigravity")
             self._provider_completed = True
@@ -2246,7 +2434,8 @@ class AgentLayerGrok(_AgentLayerStreamAgent):
                 f"--trust --sandbox {self.SANDBOX_PROFILE} --permission-mode bypassPermissions --always-approve "
                 ""
             )
-            command = self._bounded_provider_capture(provider_command, stream_path, diagnostics_path)
+            python3 = await self._resolve_python3(environment)
+            command = self._bounded_provider_capture(provider_command, stream_path, diagnostics_path, python3=python3)
             await self._run_command(environment, command, env)
             await self._validate_retained_stream(environment, stream_path, "grok", session)
             self._provider_completed = True
@@ -2378,7 +2567,8 @@ class AgentLayerPatchReplay(BaseAgent):
             expected_sha256 = hashlib.sha256(self._replay_patch.read_bytes()).hexdigest()
             verify_result = await environment.exec(
                 command=(
-                    "python3 -c "
+                    f"{_PYTHON3_RESOLVE_SNIPPET}; "
+                    '"$py" -c '
                     + shlex.quote(
                         "import hashlib, sys; "
                         f"got = hashlib.sha256(open({patch_dest!r}, 'rb').read()).hexdigest(); "

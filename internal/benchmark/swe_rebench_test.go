@@ -710,3 +710,117 @@ func TestSWERebenchCompletedStudyFastPathInvalidatesOnVerifierChange(t *testing.
 		t.Fatalf("environment adapter change must invalidate cached studies: got study=%s calls=%d err=%v", rerunEnv.StudyID, len(exec3.calls), err)
 	}
 }
+
+func TestSWERebenchReadinessCheckResolvesOfflineUVPythonWithoutPATHPython3(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git unavailable")
+	}
+	pythonPath, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"config", "user.email", "test@example.invalid"},
+		{"config", "user.name", "Test"},
+		{"config", "commit.gpgSign", "false"},
+	} {
+		cmd := exec.CommandContext(context.Background(), gitPath, args...) // #nosec G204 -- fixed local git fixture setup.
+		cmd.Dir = repo
+		if out, runErr := cmd.CombinedOutput(); runErr != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, runErr, out)
+		}
+	}
+	// Plant a conflicting .python-version to ensure readiness resolves uv Python
+	// from / with --no-config --no-project --no-python-downloads.
+	mustWriteFile(t, filepath.Join(repo, ".python-version"), []byte("3.9\n"), 0o600)
+	for _, args := range [][]string{{"add", ".python-version"}, {"commit", "-qm", "init"}} {
+		cmd := exec.CommandContext(context.Background(), gitPath, args...) // #nosec G204 -- fixed local git fixture setup.
+		cmd.Dir = repo
+		if out, runErr := cmd.CombinedOutput(); runErr != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, runErr, out)
+		}
+	}
+
+	readinessScript := filepath.Join(tmp, "readiness.sh")
+	mustWriteFile(t, readinessScript, []byte(sweRebenchReadinessCheck), 0o700)
+
+	t.Run("uv offline fallback passes without python3 on PATH", func(t *testing.T) {
+		binDir := filepath.Join(tmp, "bin-uv-only")
+		if err := os.MkdirAll(binDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(gitPath, filepath.Join(binDir, "git")); err != nil {
+			t.Fatal(err)
+		}
+		uvLog := filepath.Join(tmp, "uv-call.log")
+		uvStub := fmt.Sprintf("#!%s\nprintf '%%s|%%s\\n' \"$PWD\" \"$*\" > %q\nif [ \"$PWD\" = \"/\" ] && [ \"$*\" = \"python find --no-config --no-project --no-python-downloads 3\" ]; then\n  printf '%%s\\n' %q\n  exit 0\nfi\nexit 1\n", bashPath, uvLog, pythonPath)
+		mustWriteFile(t, filepath.Join(binDir, "uv"), []byte(uvStub), 0o700)
+
+		cmd := exec.CommandContext(context.Background(), bashPath, readinessScript) // #nosec G204 -- executes embedded readiness script in test sandbox.
+		cmd.Dir = repo
+		cmd.Env = []string{"PATH=" + binDir, "HOME=" + tmp}
+		if out, runErr := cmd.CombinedOutput(); runErr != nil {
+			t.Fatalf("readiness script failed with offline uv fallback: %v\n%s", runErr, out)
+		}
+		logged, readErr := os.ReadFile(uvLog) // #nosec G304 -- test-owned log file.
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if strings.TrimSpace(string(logged)) != "/|python find --no-config --no-project --no-python-downloads 3" {
+			t.Fatalf("unexpected uv invocation: %q", string(logged))
+		}
+		if _, statErr := os.Stat(filepath.Join(binDir, "python3")); !os.IsNotExist(statErr) {
+			t.Fatalf("readiness check must not create python3 on PATH: %v", statErr)
+		}
+	})
+
+	t.Run("missing both python3 and offline uv python fails loudly", func(t *testing.T) {
+		binDir := filepath.Join(tmp, "bin-no-python")
+		if err := os.MkdirAll(binDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(gitPath, filepath.Join(binDir, "git")); err != nil {
+			t.Fatal(err)
+		}
+		mustWriteFile(t, filepath.Join(binDir, "uv"), []byte("#!"+bashPath+"\nexit 1\n"), 0o700)
+
+		cmd := exec.CommandContext(context.Background(), bashPath, readinessScript) // #nosec G204 -- executes embedded readiness script in test sandbox.
+		cmd.Dir = repo
+		cmd.Env = []string{"PATH=" + binDir, "HOME=" + tmp}
+		out, runErr := cmd.CombinedOutput()
+		if runErr == nil || !strings.Contains(string(out), "python3 (or an offline uv-managed Python 3) is required in task container") {
+			t.Fatalf("expected explicit python3/uv readiness failure, got err=%v output=%q", runErr, string(out))
+		}
+	})
+
+	t.Run("system python3 on PATH passes without uv", func(t *testing.T) {
+		binDir := filepath.Join(tmp, "bin-sys-python")
+		if err := os.MkdirAll(binDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(gitPath, filepath.Join(binDir, "git")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(pythonPath, filepath.Join(binDir, "python3")); err != nil {
+			t.Fatal(err)
+		}
+
+		cmd := exec.CommandContext(context.Background(), bashPath, readinessScript) // #nosec G204 -- executes embedded readiness script in test sandbox.
+		cmd.Dir = repo
+		cmd.Env = []string{"PATH=" + binDir, "HOME=" + tmp}
+		if out, runErr := cmd.CombinedOutput(); runErr != nil {
+			t.Fatalf("readiness script failed with system python3: %v\n%s", runErr, out)
+		}
+	})
+}

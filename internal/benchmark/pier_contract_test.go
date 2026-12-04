@@ -1079,3 +1079,286 @@ with tempfile.TemporaryDirectory() as tmp:
 		t.Fatalf("SWE-rebench Pier contract failed: %v\n%s", err, output)
 	}
 }
+
+func TestSWERebenchPrivateUVPythonAndGitignoredPreflightContract(t *testing.T) {
+	dir := t.TempDir()
+	adapterData, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateData, err := treatmentAssets.ReadFile("assets/al_dispatch_gate.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pier_agent_layer.py"), adapterData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "al_dispatch_gate.py"), gateData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import asyncio, base64, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile
+from pathlib import Path
+from pier.models.trial.paths import EnvironmentPaths
+
+sys.path.insert(0, sys.argv[1])
+import pier_agent_layer as adapter
+
+real_python3 = shutil.which("python3")
+assert real_python3, "host python3 is required"
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    # Build a restricted PATH with NO python3 anywhere, only standard POSIX
+    # tools, git, and a stub uv returning a private standalone Python 3 binary.
+    private_py_dir = root / "uv-python" / "cpython-3.13.5+20250612-linux-x86_64-gnu" / "bin"
+    private_py_dir.mkdir(parents=True)
+    private_py = private_py_dir / "python3.13"
+    os.symlink(real_python3, private_py)
+
+    no_py_bin = root / "no-python3-bin"
+    no_py_bin.mkdir()
+    for tool in ("sh", "bash", "base64", "git", "mkdir", "cp", "rm", "chmod", "find", "awk", "cat", "dirname", "basename", "mktemp", "mkfifo", "printf", "tr", "sleep"):
+        resolved = shutil.which(tool)
+        if resolved:
+            os.symlink(resolved, no_py_bin / tool)
+    uv_stub = no_py_bin / "uv"
+    uv_stub.write_text(
+        f"#!/bin/sh\n"
+        f"if [ \"$PWD\" = \"/\" ] && [ \"$*\" = \"python find --no-config --no-project --no-python-downloads 3\" ]; then\n"
+        f"  printf '%s\\n' {shlex.quote(str(private_py))}\n"
+        f"  exit 0\n"
+        f"fi\n"
+        f"exit 1\n",
+        encoding="utf-8",
+    )
+    os.chmod(uv_stub, 0o755)
+    no_py_env = {**os.environ, "PATH": str(no_py_bin), "HOME": str(root)}
+
+    # 1. Validation accepts standalone '+' paths and rejects shell injection or traversal.
+    assert adapter._validate_resolved_python3(str(private_py)) == str(private_py)
+    for bad_py in ("", "python3", "/usr/bin/python3;id", "/usr/bin/py thon3", "/opt/../usr/bin/python3", "///"):
+        try:
+            adapter._validate_resolved_python3(bad_py)
+            raise AssertionError(f"expected invalid python3 path to fail: {bad_py!r}")
+        except RuntimeError:
+            pass
+
+    # 2. Full SWE-rebench preflight flow (_snapshot_workspace + _collect_evidence)
+    # on a repo ignoring *.txt (like microsoft/typescript-go) with NO python3 on PATH.
+    repo = root / "typescript-go"
+    repo.mkdir()
+    def git(*args, cwd=repo):
+        return subprocess.run(["git", *args], cwd=cwd, check=True, text=True, capture_output=True)
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    git("config", "commit.gpgSign", "false")
+    (repo / ".gitignore").write_text("*.txt\n")
+    (repo / ".python-version").write_text("3.9\n")
+    (repo / "main.go").write_text("package main\n")
+    git("add", ".gitignore", ".python-version", "main.go")
+    git("commit", "-m", "init")
+
+    agent_dir = root / "logs-agent"
+    artifacts_dir = root / "logs-artifacts"
+    agent_dir.mkdir()
+    artifacts_dir.mkdir()
+    preflight_wt = root / "preflight-worktree"
+    staged_patch = root / "staged-model.patch"
+
+    executed = []
+    tmp_rewrites = (
+        ("/tmp/agent-layer-preflight-worktree", str(preflight_wt)),
+        ("/tmp/agent-layer-model.patch", str(staged_patch)),
+        ("/tmp/agent-layer-workspace.json", str(root / "workspace.json")),
+    )
+    def rewrite_paths(text):
+        for old, new in tmp_rewrites:
+            text = text.replace(old, new)
+        return text
+    def rewrite_b64_match(match):
+        decoded = base64.b64decode(match.group(1)).decode("utf-8")
+        encoded = base64.b64encode(rewrite_paths(decoded).encode("utf-8")).decode("ascii")
+        return f"printf '%s' '{encoded}'"
+    async def exec_no_py(command, cwd=None, env=None, timeout_sec=None, user=None):
+        rewritten = re.sub(r"printf '%s' '([A-Za-z0-9+/=]+)'", rewrite_b64_match, rewrite_paths(command))
+        executed.append(rewritten)
+        run_env = {**no_py_env, **(env or {})}
+        run = subprocess.run(rewritten, shell=True, executable="/bin/sh", cwd=str(repo), env=run_env, text=True, capture_output=True)
+        return type("R", (), {"return_code": run.returncode, "stdout": run.stdout, "stderr": run.stderr})()
+
+    fake_env = type("E", (), {
+        "default_user": None,
+        "agent_process_env": staticmethod(lambda env=None: env or {}),
+        "exec": staticmethod(exec_no_py),
+    })()
+
+    orig_agent_dir, orig_artifacts_dir = EnvironmentPaths.agent_dir, EnvironmentPaths.artifacts_dir
+    EnvironmentPaths.agent_dir = agent_dir
+    EnvironmentPaths.artifacts_dir = artifacts_dir
+    try:
+        swe_agent = adapter.AgentLayerCodex(
+            logs_dir=root / "logs", model_name="openai/gpt-5.6-sol",
+            version="` + ExplicitCodexClientVersion + `",
+            treatment_agent="codex", treatment_model="gpt-5.6-sol",
+            treatment_reasoning_effort="medium", treatment_mode="bare",
+            preflight_only=True, remote_workspace="auto", export_model_patch=True,
+        )
+        async def exec_checked(environment, command, **kwargs):
+            res = await exec_no_py(command, env=kwargs.get("env"))
+            if res.return_code != 0:
+                raise RuntimeError(f"command failed ({res.return_code}): {res.stderr or res.stdout}")
+            return res
+        swe_agent.exec_as_agent = exec_checked
+        swe_agent.exec_as_root = exec_checked
+
+        asyncio.run(swe_agent._snapshot_workspace(fake_env))
+        assert swe_agent._resolved_python3 == str(private_py), swe_agent._resolved_python3
+        # Cached: second call must not re-run the probe.
+        before = len(executed)
+        assert asyncio.run(swe_agent._resolve_python3(fake_env)) == str(private_py)
+        assert len(executed) == before
+
+        asyncio.run(swe_agent._collect_evidence(fake_env))
+    finally:
+        EnvironmentPaths.agent_dir = orig_agent_dir
+        EnvironmentPaths.artifacts_dir = orig_artifacts_dir
+
+    # Verified exported patch exists, matches submission.sha256, and PATH still has no python3.
+    exported = (artifacts_dir / "model.patch").read_bytes()
+    assert b"agent-layer-preflight.probe" in exported, exported
+    assert (agent_dir / "submission.sha256").read_text().strip() == hashlib.sha256(exported).hexdigest()
+    assert not (no_py_bin / "python3").exists()
+
+    # 3. Treatment _snapshot_workspace installs /usr/local/bin/al launcher via resolved private
+    # Python 3 with -I (immune to poisoned PYTHONPATH) when python3 is absent from PATH.
+    bundle = root / "bundle"
+    (bundle / ".agent-layer" / "bin").mkdir(parents=True)
+    (bundle / "adapter").mkdir(parents=True)
+    (bundle / "dispatch-targets.json").write_text(json.dumps({
+        "schema": "agent-layer-benchmark-dispatch-v2",
+        "plan_reviewers": [{"agent": "codex", "model": "gpt-5.6-sol", "reasoning_effort": "medium"}],
+        "implementer": {"agent": "codex", "model": "gpt-5.6-sol", "reasoning_effort": "medium"},
+        "code_reviewer": {"agent": "codex", "model": "gpt-5.6-sol", "reasoning_effort": "medium"},
+    }))
+    (bundle / "workflow-prompt.md").write_text("{{task}}\n")
+    fake_al_bin = bundle / ".agent-layer" / "bin" / "al-linux-amd64"
+    al_out = root / "al-real.out"
+    fake_al_bin.write_text(
+        f"#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$AL_BENCHMARK_DISPATCH_TARGETS\" \"$AL_DEV_BYPASS_VERSION_DISPATCH\" \"${{AL_DEV_SOURCE_ROOT:-UNSET}}\" \"$*\" > {shlex.quote(str(al_out))}\n",
+        encoding="utf-8",
+    )
+    os.chmod(fake_al_bin, 0o755)
+    gate_text = Path(sys.argv[1], "al_dispatch_gate.py").read_text(encoding="utf-8")
+    sys_prefix = root / "sysroot"
+    (sys_prefix / "bin").mkdir(parents=True)
+    (sys_prefix / "lib").mkdir(parents=True)
+    (sys_prefix / "etc").mkdir(parents=True)
+    (bundle / "adapter" / "al_dispatch_gate.py").write_text(
+        gate_text.replace('"/usr/local/bin/al-real"', repr(str(sys_prefix / "bin" / "al-real")))
+                 .replace('"/etc/agent-layer-benchmark-dispatch.json"', repr(str(sys_prefix / "etc" / "agent-layer-benchmark-dispatch.json"))),
+        encoding="utf-8",
+    )
+    codex_cred = root / "codex-auth.json"
+    codex_cred.write_text('{"token":"fixture"}')
+    treat_agent = adapter.AgentLayerCodex(
+        logs_dir=root / "logs-treat", model_name="openai/gpt-5.6-sol",
+        version="` + ExplicitCodexClientVersion + `",
+        treatment_bundle=str(bundle), treatment_mode="instructions-and-skills",
+        treatment_agent="codex", treatment_model="gpt-5.6-sol",
+        treatment_reasoning_effort="medium", remote_workspace="auto",
+        export_model_patch=True, codex_credentials_path=str(codex_cred),
+    )
+    treat_agent._resolved_workspace = str(repo.resolve())
+    treat_agent._resolved_python3 = str(private_py)
+    root_install_cmds = []
+    async def capture_treat_root(environment, command, **kwargs):
+        root_install_cmds.append(command)
+        return type("R", (), {"return_code": 0, "stdout": "", "stderr": ""})()
+    async def noop_async(*args, **kwargs):
+        return type("R", (), {"return_code": 0, "stdout": "", "stderr": ""})()
+    treat_agent.exec_as_root = capture_treat_root
+    treat_agent.exec_as_agent = noop_async
+    treat_agent._stage_treatment = noop_async
+    treat_agent._workspace_submission = noop_async
+    treat_agent._preflight_provider_mcp = noop_async
+    treat_agent._preflight_mcp_transports = noop_async
+    asyncio.run(treat_agent._snapshot_workspace(fake_env))
+    assert len(root_install_cmds) == 1, root_install_cmds
+    # Materialize the exact root install command inside sys_prefix (dropping only chown root:root).
+    install_cmd = (
+        root_install_cmds[0]
+        .replace(adapter.REMOTE_BUNDLE, str(bundle))
+        .replace("/usr/local/lib", str(sys_prefix / "lib"))
+        .replace("/usr/local/bin", str(sys_prefix / "bin"))
+        .replace("/etc/agent-layer-benchmark-dispatch.json", str(sys_prefix / "etc" / "agent-layer-benchmark-dispatch.json"))
+    )
+    install_cmd = re.sub(r"&&\s*chown\s+root:root\b[^&]+", "", install_cmd)
+    inst_res = subprocess.run(install_cmd, shell=True, executable="/bin/sh", env=no_py_env, text=True, capture_output=True)
+    assert inst_res.returncode == 0, inst_res.stderr
+    launcher = sys_prefix / "bin" / "al"
+    # Rewrite the gate path inside the generated launcher to sys_prefix/lib.
+    launcher.write_text(launcher.read_text(encoding="utf-8").replace("/usr/local/lib", str(sys_prefix / "lib")), encoding="utf-8")
+    poison_dir = root / "poison"
+    poison_dir.mkdir()
+    (poison_dir / "json.py").write_text("raise RuntimeError('poisoned PYTHONPATH')\n")
+    launch_res = subprocess.run(
+        [str(launcher), "dispatch", "options"],
+        env={**no_py_env, "PYTHONPATH": str(poison_dir), "AL_DEV_SOURCE_ROOT": "/host"},
+        text=True, capture_output=True,
+    )
+    assert launch_res.returncode == 0, launch_res.stderr
+    parts = al_out.read_text(encoding="utf-8").strip().split("|")
+    assert json.loads(parts[0]) == [{"agent": "codex", "model": "gpt-5.6-sol", "reasoning_effort": "medium"}]
+    assert parts[1] == "1" and parts[2] == "UNSET" and parts[3] == "dispatch options", parts
+
+    # 4. SWE-rebench stream agent install_spec resolves offline uv Python, while DeepSWE keeps bare python3.
+    swe_grok = adapter.AgentLayerGrok(
+        logs_dir=root / "logs-grok", model_name="grok-4.5", version=adapter.AgentLayerGrok.PINNED_VERSION,
+        treatment_agent="grok", treatment_model="grok-4.5", treatment_reasoning_effort="low",
+        treatment_mode="bare", remote_workspace="auto", export_model_patch=True,
+    )
+    swe_grok_run = swe_grok.install_spec().steps[0].run
+    assert "uv_bin=" in swe_grok_run and '"$py" -c' in swe_grok_run and "python3 -c" not in swe_grok_run, swe_grok_run
+    deep_grok = adapter.AgentLayerGrok(
+        logs_dir=root / "logs-grok-deep", model_name="grok-4.5", version=adapter.AgentLayerGrok.PINNED_VERSION,
+        treatment_agent="grok", treatment_model="grok-4.5", treatment_reasoning_effort="low",
+        treatment_mode="bare",
+    )
+    deep_grok_run = deep_grok.install_spec().steps[0].run
+    assert "python3 -c" in deep_grok_run and "uv_bin=" not in deep_grok_run, deep_grok_run
+
+    # 5. AgentLayerPatchReplay(patch_only=True) checksum command executes cleanly without python3 on PATH.
+    replay_dest = root / "replay-artifacts" / "model.patch"
+    replay_dest.parent.mkdir()
+    async def replay_exec(command, **kwargs):
+        rewritten = command.replace("/logs/artifacts", str(replay_dest.parent))
+        run = subprocess.run(rewritten, shell=True, executable="/bin/sh", env=no_py_env, text=True, capture_output=True)
+        return type("R", (), {"return_code": run.returncode, "stdout": run.stdout, "stderr": run.stderr})()
+    async def replay_upload(src, dst):
+        shutil.copyfile(src, dst.replace("/logs/artifacts", str(replay_dest.parent)))
+    replay_env = type("RE", (), {"exec": staticmethod(replay_exec), "upload_file": staticmethod(replay_upload)})()
+    replay_agent = adapter.AgentLayerPatchReplay(
+        logs_dir=root / "logs-replay", model_name="openai/gpt-5.6-sol",
+        replay_patch=str(artifacts_dir / "model.patch"), patch_only=True,
+    )
+    asyncio.run(replay_agent.run("", replay_env, None))
+    assert replay_dest.read_bytes() == exported
+
+    # 6. Helper commands (_bounded_provider_capture, _dispatch_options_check_command, _mcp_preflight_check_command)
+    # execute cleanly with private Python 3 when python3 is absent from PATH.
+    out_stream, err_stream = root / "cap.out", root / "cap.err"
+    cap_cmd = swe_grok._bounded_provider_capture("printf ok; printf warn >&2", str(out_stream), str(err_stream), python3=str(private_py))
+    cap_res = subprocess.run(cap_cmd, shell=True, executable="/bin/sh", env=no_py_env, text=True, capture_output=True)
+    assert cap_res.returncode == 0 and out_stream.read_text() == "ok" and err_stream.read_text() == "warn", cap_res.stderr
+    disp_file = root / "disp.json"
+    disp_file.write_text(json.dumps({"agents": [{"agent": "codex", "available": True}]}))
+    disp_cmd = adapter._dispatch_options_check_command("codex", str(disp_file), python3=str(private_py))
+    assert subprocess.run(disp_cmd, shell=True, executable="/bin/sh", env=no_py_env).returncode == 0
+`
+	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, dir) // #nosec G204 -- pinned Pier tests SWE-rebench private Python and preflight contracts.
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("SWE-rebench private UV Python & preflight contract failed: %v\n%s", err, output)
+	}
+}
