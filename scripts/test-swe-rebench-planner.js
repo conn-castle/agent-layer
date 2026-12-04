@@ -393,21 +393,9 @@ test("bundled planner uses the pinned SWE-rebench evidence and current selector 
   assert.deepEqual(Array.from(snapshot.configurations, (config) => config.id), EXPECTED_CONFIG_IDS);
 });
 
-test("switching benchmarks preserves DeepSWE plans and exports a SWE-rebench plan with its own controls", async () => {
+test("switching benchmarks defaults to SWE-rebench V2 and preserves DeepSWE plans with its own controls", async () => {
   const { element, change, exportSelection, snapshot } = loadPlanner();
-  assert.equal(element("benchmark").value, "deepswe");
-  assert.equal(element("comparisonControls").hidden, false);
-  assert.equal(element("iterations").max, 4);
-  change("model", "gpt-5-6-luna");
-  change("reasoning", "medium");
-  change("budget", 2, "input");
-  const deep = await exportSelection();
-  assert.equal(deep.schema, "deepswe-benchmark-selection");
-  assert.equal(deep.schemaVersion, 3);
-  assert.equal(deep.tasks.length, 9);
-  assert.equal(deep.dataset, undefined);
-
-  change("benchmark", "swe-rebench");
+  assert.equal(element("benchmark").value, "swe-rebench");
   assert.equal(element("comparisonControls").hidden, true);
   assert.equal(element("iterations").max, 5);
   assert.equal(element("benchmarkDataset").textContent, DATASET);
@@ -441,9 +429,20 @@ test("switching benchmarks preserves DeepSWE plans and exports a SWE-rebench pla
 
   change("benchmark", "deepswe");
   assert.equal(element("comparisonControls").hidden, false);
+  assert.equal(element("iterations").max, 4);
   assert.equal(element("configurationCost").hidden, true);
   assert.doesNotMatch(element("taskRows").innerHTML, /task-metadata/);
-  assert.deepEqual(await exportSelection(), deep);
+  change("model", "gpt-5-6-luna");
+  change("reasoning", "medium");
+  change("budget", 2, "input");
+  const deep = await exportSelection();
+  assert.equal(deep.schema, "deepswe-benchmark-selection");
+  assert.equal(deep.schemaVersion, 3);
+  assert.equal(deep.tasks.length, 9);
+  assert.equal(deep.dataset, undefined);
+
   change("benchmark", "swe-rebench");
   assert.deepEqual(await exportSelection(), planned);
+  change("benchmark", "deepswe");
+  assert.deepEqual(await exportSelection(), deep);
 });
