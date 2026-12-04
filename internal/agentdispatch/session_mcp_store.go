@@ -540,9 +540,6 @@ func removeSessionMCPArtifacts(runDir string) error {
 			return nil
 		}
 		var errs []error
-		if rmErr := removeCodexSessionSkillsProfile(rtDir); rmErr != nil {
-			errs = append(errs, rmErr)
-		}
 		for _, name := range []string{sessionMCPSpecFile, sessionMCPClaudeFile, sessionSkillsClaudeFile} {
 			path := filepath.Join(rtDir, name)
 			if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
@@ -570,13 +567,9 @@ func removeSessionMCPRuntimeDir(runDir string) error {
 		return err
 	}
 	return withRunLockIfDirExists(runDir, func() error {
-		var errs []error
-		if rmErr := removeCodexSessionSkillsProfile(rtDir); rmErr != nil {
-			errs = append(errs, rmErr)
-		}
 		if err := removeOverlayDir(rtDir); err != nil {
-			errs = append(errs, wrapExitError(ExitConfig, "remove session MCP runtime directory", err))
+			return wrapExitError(ExitConfig, "remove session MCP runtime directory", err)
 		}
-		return errors.Join(errs...)
+		return nil
 	})
 }

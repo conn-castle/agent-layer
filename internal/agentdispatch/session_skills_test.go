@@ -157,6 +157,16 @@ func TestSessionSkillsOptionsAndValidation(t *testing.T) {
 			t.Fatalf("beforeProvider acquired before validating allowed=%v skill=%q", tc.allowed, tc.skill)
 		}
 	}
+
+	// Start with an allowlist on a missing/stale linked worktree must preserve
+	// ExitUnavailable from validateStartWorkspace instead of failing project load with ExitConfig.
+	missingWT := filepath.Join(t.TempDir(), "stale-worktree")
+	err = Start(StartOptions{
+		Root: root, WorkspaceRoot: missingWT, WorkDir: missingWT, Agent: AgentCodex,
+		Prompt: "hi", AllowedSkills: skillListPtr("alpha"),
+		Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
+	})
+	requireDispatchExitCode(t, err, ExitUnavailable)
 }
 
 func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
@@ -421,8 +431,8 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	requireDispatchExitCode(t, err, ExitConfig)
 }
 
-func TestSessionSkillsCodexLargeCatalogAndProfileOverflow(t *testing.T) {
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
+func TestSessionSkillsCodexLargeCatalogAndInlineLimit(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{CodexLocalConfigDir: true})
 	deep := filepath.Join(root, "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9")
 	mustNoErr(t, os.MkdirAll(deep, 0o700))
 	for i := range 96 {
@@ -454,70 +464,27 @@ func TestSessionSkillsCodexLargeCatalogAndProfileOverflow(t *testing.T) {
 		t.Fatalf("inline skills.config emitted nonexistent intermediate ancestor")
 	}
 
-	// Overflow beyond inline threshold switches to per-run $CODEX_HOME/<profile>.config.toml on both fresh and resume, and cleans up.
+	// Exceeding the inline argument safety limit fails loudly with ExitConfig and never writes files to $CODEX_HOME.
+	codexHome := filepath.Join(root, ".codex")
+	mustNoErr(t, os.MkdirAll(codexHome, 0o700))
 	prevLimit := codexMaxInlineSkillsConfigBytes
 	codexMaxInlineSkillsConfigBytes = 1024
 	t.Cleanup(func() { codexMaxInlineSkillsConfigBytes = prevLimit })
 
-	for _, tc := range []struct {
-		mode     string
-		localDir bool
-		env      []string
-		wantHome string
-	}{
-		{dispatchModeFresh, true, []string{}, filepath.Join(root, ".codex")},
-		{dispatchModeResume, false, []string{"HOME=" + filepath.Join(root, "fake-home")}, filepath.Join(root, "fake-home", ".codex")},
-	} {
-		projCopy := *project
-		localDir := tc.localDir
-		projCopy.Config.Agents.Codex.LocalConfigDir = &localDir
-		runOver, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], tc.mode)
+	for _, mode := range []string{dispatchModeFresh, dispatchModeResume} {
+		runOver, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], mode)
 		mustNoErr(t, err)
 		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runOver.Dir) })
-		cmdOver, err := buildProviderCommandForSession(codexTarget, &projCopy, deep, tc.env, []byte("hi"), "", "", false, tc.mode, runtimeSessionID, nil, skillListPtr("repo-skill-00"), runOver, io.Discard)
-		mustNoErr(t, err)
-		if len(cmdOver.Args) < 3 || cmdOver.Args[0] != execSubcommand || cmdOver.Args[1] != "-p" {
-			t.Fatalf("mode=%s overflow args = %v, want exec -p <profile> ...", tc.mode, cmdOver.Args)
+		_, err = buildProviderCommandForSession(codexTarget, project, deep, []string{}, []byte("hi"), "", "", false, mode, runtimeSessionID, nil, skillListPtr("repo-skill-00"), runOver, io.Discard)
+		requireDispatchExitCode(t, err, ExitConfig)
+		if !strings.Contains(err.Error(), "inline argument safety limit") {
+			t.Fatalf("mode=%s oversized error = %q, want actionable inline-limit guidance", mode, err)
 		}
-		if tc.mode == dispatchModeResume && (len(cmdOver.Args) < 4 || cmdOver.Args[3] != "resume") {
-			t.Fatalf("resume overflow args = %v, want exec -p <profile> resume ...", cmdOver.Args)
-		}
-		for _, arg := range cmdOver.Args {
-			if strings.HasPrefix(arg, "skills.config=") {
-				t.Fatalf("overflow should not pass inline skills.config: %v", cmdOver.Args)
-			}
-		}
-		profilePath := filepath.Join(tc.wantHome, cmdOver.Args[2]+sessionSkillsCodexProfileSuffix)
-		rawProf, err := os.ReadFile(profilePath) // #nosec G304 -- test staged profile.
-		mustNoErr(t, err)
-		var parsed struct {
-			Skills struct {
-				Config []struct {
-					Path    string `toml:"path"`
-					Enabled bool   `toml:"enabled"`
-				} `toml:"config"`
-			} `toml:"skills"`
-		}
-		mustNoErr(t, toml.Unmarshal(rawProf, &parsed))
-		if len(parsed.Skills.Config) != 192 {
-			t.Fatalf("profile skills.config entries = %d, want 192", len(parsed.Skills.Config))
-		}
-		var enabledCount int
-		for _, entry := range parsed.Skills.Config {
-			if !filepath.IsAbs(entry.Path) {
-				t.Fatalf("profile path must be absolute: %q", entry.Path)
-			}
-			if entry.Enabled {
-				enabledCount++
-			}
-		}
-		if enabledCount != 2 {
-			t.Fatalf("profile enabled entries = %d, want 2 (repo-skill-00 at root+deep)", enabledCount)
-		}
-		mustNoErr(t, removeSessionMCPArtifacts(runOver.Dir))
-		if _, err := os.Lstat(profilePath); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("overflow profile file not cleaned up: %v", err)
-		}
+	}
+	entries, err := os.ReadDir(codexHome)
+	mustNoErr(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("oversized Codex scope wrote unexpected files into %s: %v", codexHome, entries)
 	}
 }
 

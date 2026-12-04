@@ -120,8 +120,14 @@ func Start(opts StartOptions) error {
 	}
 	// Validate allowlisted repository skill names before reading prompt input
 	// (which may block on a FIFO) or acquiring the MCP provider slot.
+	// Validate any linked worktree first so stale or missing worktrees preserve
+	// ExitUnavailable rather than failing project loading with ExitConfig.
 	if allowedSkills != nil && len(*allowedSkills) > 0 && opts.Root != "" {
-		project, loadErr := loadWorkerProjectForWorkspace(opts.Root, effectiveWorkspaceRoot(opts.Root, opts.WorkspaceRoot))
+		workspaceRoot, _, wsErr := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
+		if wsErr != nil {
+			return wsErr
+		}
+		project, loadErr := loadWorkerProjectForWorkspace(opts.Root, workspaceRoot)
 		if loadErr != nil {
 			return loadErr
 		}

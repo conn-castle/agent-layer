@@ -15,20 +15,16 @@ import (
 	toml "github.com/pelletier/go-toml/v2"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
-	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
 const (
-	sessionSkillsClaudeFile          = "claude-settings.json"
-	sessionSkillsCodexProfilePtrFile = "codex-skills-profile.path"
-	sessionSkillsCodexProfilePrefix  = "al-dispatch-skills-"
-	sessionSkillsCodexProfileSuffix  = ".config.toml"
-	sessionSkillsAgyDir              = "agy-gemini-dir"
-	sessionSkillsGrokDir             = "grok-home"
-	injectedGrokAuthPathEnv          = "AL_DISPATCH_INJECTED_GROK_AUTH_PATH" // #nosec G101 -- internal env marker, not a credential.
+	sessionSkillsClaudeFile = "claude-settings.json"
+	sessionSkillsAgyDir     = "agy-gemini-dir"
+	sessionSkillsGrokDir    = "grok-home"
+	injectedGrokAuthPathEnv = "AL_DISPATCH_INJECTED_GROK_AUTH_PATH" // #nosec G101 -- internal env marker, not a credential.
 
 	skillDirAgents = ".agents"
 	skillDirClaude = ".claude"
@@ -49,8 +45,8 @@ const (
 )
 
 // codexMaxInlineSkillsConfigBytes bounds a single Codex `-c skills.config=[...]`
-// argv element to half of Linux's 128 KiB MAX_ARG_STRLEN before switching to a
-// per-run `$CODEX_HOME/<profile>.config.toml` file passed via `-p`.
+// argv element to half of Linux's 128 KiB MAX_ARG_STRLEN so oversized catalogs
+// fail loudly with ExitConfig before execve can fail with E2BIG.
 var codexMaxInlineSkillsConfigBytes = 64 * 1024
 
 var grokCanonicalProtectedFiles = []string{
@@ -273,15 +269,9 @@ func uniqueSkillRoots(workspaceRoot string, workDir string) []string {
 	return candidates
 }
 
-type codexSkillRule struct {
-	absPath    string
-	inlinePath string
-	enabled    bool
-}
-
-func collectCodexSkillRules(workDir string, scope resolvedSessionSkillScope) []codexSkillRule {
+func codexSessionSkillsConfigArg(workDir string, scope resolvedSessionSkillScope) (string, error) {
 	seenReal := make(map[string]struct{})
-	var rules []codexSkillRule
+	var entries []string
 	for _, root := range scope.roots {
 		for _, name := range scope.agentsByRoot[root] {
 			absPath := filepath.Join(root, skillDirAgents, skillDirName, name, skillEntryFile)
@@ -294,14 +284,17 @@ func collectCodexSkillRules(workDir string, scope resolvedSessionSkillScope) []c
 			}
 			seenReal[key] = struct{}{}
 			inlinePath := shortestCodexInlinePath(workDir, absPath)
-			rules = append(rules, codexSkillRule{
-				absPath:    key,
-				inlinePath: inlinePath,
-				enabled:    scope.allowed[name],
-			})
+			entries = append(entries, fmt.Sprintf("{path=%s,enabled=%t}", encodeTOMLBasicString(inlinePath), scope.allowed[name]))
 		}
 	}
-	return rules
+	if len(entries) == 0 {
+		return "", nil
+	}
+	inline := "skills.config=[" + strings.Join(entries, ",") + "]"
+	if len(inline) > codexMaxInlineSkillsConfigBytes {
+		return "", exitError(ExitConfig, fmt.Sprintf("Codex session skill override is %d bytes across %d projected skills, exceeding the %d-byte inline argument safety limit; reduce projected skill copies or omit session skill scoping", len(inline), len(entries), codexMaxInlineSkillsConfigBytes))
+	}
+	return inline, nil
 }
 
 func shortestCodexInlinePath(workDir, absPath string) string {
@@ -321,102 +314,6 @@ func shortestCodexInlinePath(workDir, absPath string) string {
 		}
 	}
 	return best
-}
-
-func prepareCodexSessionSkills(runDir, runID string, env []string, workDir string, scope resolvedSessionSkillScope) (profileName string, inlineArg string, err error) {
-	rules := collectCodexSkillRules(workDir, scope)
-	if len(rules) == 0 {
-		return "", "", nil
-	}
-	entries := make([]string, 0, len(rules))
-	for _, rule := range rules {
-		entries = append(entries, fmt.Sprintf("{path=%s,enabled=%t}", encodeTOMLBasicString(rule.inlinePath), rule.enabled))
-	}
-	inline := "skills.config=[" + strings.Join(entries, ",") + "]"
-	if len(inline) <= codexMaxInlineSkillsConfigBytes {
-		return "", inline, nil
-	}
-
-	codexHome, err := resolveCodexHomeDir(env)
-	if err != nil {
-		return "", "", err
-	}
-	if err := os.MkdirAll(codexHome, 0o700); err != nil {
-		return "", "", wrapExitError(ExitConfig, "prepare Codex home for session skills profile", err)
-	}
-	rtDir, err := ensureSessionMCPRuntimeDir(runDir)
-	if err != nil {
-		return "", "", err
-	}
-	suffix := sanitizeCodexProfileToken(runID)
-	if suffix == "" {
-		suffix = sanitizeCodexProfileToken(filepath.Base(runDir))
-	}
-	if suffix == "" {
-		suffix = "session"
-	}
-	profileName = sessionSkillsCodexProfilePrefix + suffix
-	profilePath := filepath.Join(codexHome, profileName+sessionSkillsCodexProfileSuffix)
-	if err := fsutil.WriteFileAtomic(filepath.Join(rtDir, sessionSkillsCodexProfilePtrFile), []byte(profilePath+"\n"), 0o600); err != nil {
-		return "", "", wrapExitError(ExitConfig, "record Codex session skills profile path", err)
-	}
-	var body strings.Builder
-	for _, rule := range rules {
-		fmt.Fprintf(&body, "[[skills.config]]\npath = %s\nenabled = %t\n\n", encodeTOMLBasicString(rule.absPath), rule.enabled)
-	}
-	if err := fsutil.WriteFileAtomic(profilePath, []byte(body.String()), 0o600); err != nil {
-		return "", "", wrapExitError(ExitConfig, "write Codex session skills profile", err)
-	}
-	return profileName, "", nil
-}
-
-func resolveCodexHomeDir(env []string) (string, error) {
-	if home, ok := clients.GetEnv(env, "CODEX_HOME"); ok && strings.TrimSpace(home) != "" {
-		return filepath.Clean(strings.TrimSpace(home)), nil
-	}
-	if home, ok := clients.GetEnv(env, "HOME"); ok && strings.TrimSpace(home) != "" {
-		return filepath.Join(filepath.Clean(strings.TrimSpace(home)), codex.HomeDirName), nil
-	}
-	userHome, err := os.UserHomeDir()
-	if err != nil {
-		return "", wrapExitError(ExitConfig, "resolve default Codex home", err)
-	}
-	return filepath.Join(userHome, codex.HomeDirName), nil
-}
-
-func sanitizeCodexProfileToken(raw string) string {
-	var b strings.Builder
-	for _, r := range raw {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-func removeCodexSessionSkillsProfile(rtDir string) error {
-	ptrPath := filepath.Join(rtDir, sessionSkillsCodexProfilePtrFile)
-	data, err := fsutil.ReadRegularFile(ptrPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return wrapExitError(ExitConfig, "read Codex session skills profile pointer", err)
-	}
-	profilePath := strings.TrimSpace(string(data))
-	var errs []error
-	if profilePath != "" {
-		base := filepath.Base(profilePath)
-		if strings.HasPrefix(base, sessionSkillsCodexProfilePrefix) && strings.HasSuffix(base, sessionSkillsCodexProfileSuffix) {
-			if rmErr := os.Remove(profilePath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-				errs = append(errs, wrapExitError(ExitConfig, fmt.Sprintf("remove Codex session skills profile %s", profilePath), rmErr))
-			}
-		}
-	}
-	if rmErr := os.Remove(ptrPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-		errs = append(errs, wrapExitError(ExitConfig, fmt.Sprintf("remove Codex session skills profile pointer %s", ptrPath), rmErr))
-	}
-	return errors.Join(errs...)
 }
 
 func skillToggleState(enabled bool) string {

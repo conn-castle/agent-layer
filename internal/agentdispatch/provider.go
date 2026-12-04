@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -428,23 +427,21 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 			args = append(args, "-c", codexSessionMCPConfigArg(run.Dir, staged, server.Name))
 		}
 	}
-	command.Env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Codex, diagnostics)
-	if err := codex.EnsureSelectedHome(project.Root, command.Env, project.Config.Agents.Codex); err != nil {
-		return providerCommand{}, &ExitError{Code: ExitConfig, Err: err}
-	}
 	if scope, active := resolveSessionSkillScope(project, workDir, sessionSkills); active {
-		profileName, inlineArg, err := prepareCodexSessionSkills(run.Dir, run.Record.ID, command.Env, workDir, scope)
+		cfgArg, err := codexSessionSkillsConfigArg(workDir, scope)
 		if err != nil {
 			return providerCommand{}, err
 		}
-		if profileName != "" {
-			args = slices.Insert(args, 1, "-p", profileName)
-		} else if inlineArg != "" {
-			args = append(args, "-c", inlineArg)
+		if cfgArg != "" {
+			args = append(args, "-c", cfgArg)
 		}
 	}
 	args = append(args, "-")
 	command.Args = args
+	command.Env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Codex, diagnostics)
+	if err := codex.EnsureSelectedHome(project.Root, command.Env, project.Config.Agents.Codex); err != nil {
+		return providerCommand{}, &ExitError{Code: ExitConfig, Err: err}
+	}
 	command.SessionID = sessionID
 	return command, nil
 }
