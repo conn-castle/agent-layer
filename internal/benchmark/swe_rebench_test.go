@@ -764,12 +764,17 @@ func TestSWERebenchReadinessCheckResolvesOfflineUVPythonWithoutPATHPython3(t *te
 			t.Fatal(err)
 		}
 		uvLog := filepath.Join(tmp, "uv-call.log")
-		uvStub := fmt.Sprintf("#!%s\nprintf '%%s|%%s\\n' \"$PWD\" \"$*\" > %q\nif [ \"$PWD\" = \"/\" ] && [ \"$*\" = \"python find --no-config --no-project --no-python-downloads 3\" ]; then\n  printf '%%s\\n' %q\n  exit 0\nfi\nexit 1\n", bashPath, uvLog, pythonPath)
+		uvStub := fmt.Sprintf("#!%s\nprintf '%%s|%%s\\n' \"$PWD\" \"$*\" > %q\nif [ \"$PWD\" = \"/\" ] && [ \"$*\" = \"--no-cache python find --no-config --no-project --no-python-downloads 3\" ]; then\n  printf '%%s\\n' %q\n  exit 0\nfi\nexit 1\n", bashPath, uvLog, pythonPath)
 		mustWriteFile(t, filepath.Join(binDir, "uv"), []byte(uvStub), 0o700)
+		poisonDir := filepath.Join(tmp, "poison-py")
+		if err := os.MkdirAll(poisonDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mustWriteFile(t, filepath.Join(poisonDir, "json.py"), []byte("raise RuntimeError('poisoned PYTHONPATH')\n"), 0o600)
 
 		cmd := exec.CommandContext(context.Background(), bashPath, readinessScript) // #nosec G204 -- executes embedded readiness script in test sandbox.
 		cmd.Dir = repo
-		cmd.Env = []string{"PATH=" + binDir, "HOME=" + tmp}
+		cmd.Env = []string{"PATH=" + binDir, "HOME=" + tmp, "PYTHONPATH=" + poisonDir}
 		if out, runErr := cmd.CombinedOutput(); runErr != nil {
 			t.Fatalf("readiness script failed with offline uv fallback: %v\n%s", runErr, out)
 		}
@@ -777,7 +782,7 @@ func TestSWERebenchReadinessCheckResolvesOfflineUVPythonWithoutPATHPython3(t *te
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
-		if strings.TrimSpace(string(logged)) != "/|python find --no-config --no-project --no-python-downloads 3" {
+		if strings.TrimSpace(string(logged)) != "/|--no-cache python find --no-config --no-project --no-python-downloads 3" {
 			t.Fatalf("unexpected uv invocation: %q", string(logged))
 		}
 		if _, statErr := os.Stat(filepath.Join(binDir, "python3")); !os.IsNotExist(statErr) {

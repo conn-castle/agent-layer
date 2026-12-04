@@ -38,7 +38,7 @@ else
     uv_bin=/root/.local/bin/uv
   fi
   if [ -n "$uv_bin" ]; then
-    py=$(cd / && "$uv_bin" python find --no-config --no-project --no-python-downloads 3 2>/dev/null || true)
+    py=$(cd / && "$uv_bin" --no-cache python find --no-config --no-project --no-python-downloads 3 2>/dev/null || true)
   fi
 fi
 if [ -z "$py" ] || [ ! -x "$py" ]; then
@@ -58,7 +58,7 @@ if [ -z "$ws" ]; then
 fi
 base=$(git -c safe.directory='*' -C "$ws" rev-parse HEAD)
 git -c safe.directory='*' -C "$ws" merge-tree --write-tree --no-messages "$base" "$base" >/dev/null
-"$py" -c 'import json, sys; assert sys.version_info[0] == 3'
+"$py" -I -c 'import json, sys; assert sys.version_info[0] == 3'
 `
 
 type benchmarkTarget struct {

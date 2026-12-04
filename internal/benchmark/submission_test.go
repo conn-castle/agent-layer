@@ -630,6 +630,10 @@ def exercise(case):
             (root / ".gitignore").write_text("*\n!src/\n!src/**/*.ts\n")
             (root / "src").mkdir()
             (root / "src" / "index.ts").write_text("export const x = 1;\n")
+        elif case == "allowlist-untracked-ext":
+            # Allowlist unignores *.ts even though no .ts file is tracked yet.
+            (root / ".gitignore").write_text("*\n!*.ts\n")
+            (root / "README.md").write_text("readme\n")
         elif case == "ignore-everything":
             (root / ".gitignore").write_text("*\n!README.md\n")
             (root / "README.md").write_text("readme\n")
@@ -646,20 +650,28 @@ def exercise(case):
         submit.snapshot()
 
         worktree = Path(path) / "preflight-worktree"
+        if case == "ignore-everything":
+            try:
+                submit.prepare_preflight_worktree(str(worktree))
+                raise AssertionError("expected ignore-everything repo to fail explicitly instead of force-staging")
+            except RuntimeError as exc:
+                assert "unignored preflight worktree probe" in str(exc), exc
+            assert not worktree.exists(), "failed preflight probe must clean up its worktree"
+            return
+
         submit.prepare_preflight_worktree(str(worktree))
         status_lines = [line for line in git("status", "--porcelain", "--untracked-files=all", directory=worktree).decode().splitlines() if line]
         assert len(status_lines) == 1, (case, status_lines)
-        if case == "ignore-everything":
-            assert status_lines[0].startswith("A  "), (case, status_lines)
-        else:
-            # Must be a genuine untracked file (not force-staged) so preflight
-            # exercises normal git add -A untracked capture.
-            assert status_lines[0].startswith("?? "), (case, status_lines)
+        # Must always be a genuine untracked file (never force-staged) so
+        # preflight exercises normal git add -A untracked capture.
+        assert status_lines[0].startswith("?? "), (case, status_lines)
         probe_rel = status_lines[0][3:]
         if case == "ignore-txt":
             assert not probe_rel.endswith(".txt"), (case, probe_rel)
         elif case == "allowlist-gitignore":
             assert probe_rel == "src/agent-layer-preflight.ts", (case, probe_rel)
+        elif case == "allowlist-untracked-ext":
+            assert probe_rel == "agent-layer-preflight.ts", (case, probe_rel)
         elif case == "excluded-dir-skipped":
             assert probe_rel == "pkg/agent-layer-preflight.go", (case, probe_rel)
         assert not probe_rel.startswith(".agent-layer/"), (case, probe_rel)
@@ -675,7 +687,7 @@ def exercise(case):
         assert digest_file.read_text().strip() == hashlib.sha256(patch_bytes).hexdigest()
         assert git("diff", "--name-only", base, "HEAD").decode().splitlines() == [probe_rel]
 
-for case in ("ignore-txt", "ignore-root-probes", "allowlist-gitignore", "ignore-everything", "excluded-dir-skipped"):
+for case in ("ignore-txt", "ignore-root-probes", "allowlist-gitignore", "allowlist-untracked-ext", "ignore-everything", "excluded-dir-skipped"):
     exercise(case)
 `
 	runWorkspaceSubmissionScript(t, script)

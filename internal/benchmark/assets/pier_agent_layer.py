@@ -517,10 +517,14 @@ class WorkspaceSubmission:
         return False
 
     def _is_safe_worktree_dir(self, worktree, parent):
+        if parent.is_absolute():
+            return False
         current = worktree
         for part in parent.parts:
             if part in ("", "."):
                 continue
+            if part == "..":
+                return False
             current = current / part
             if current.is_symlink() or not current.is_dir():
                 return False
@@ -610,20 +614,37 @@ class WorkspaceSubmission:
         if write_first_unignored(usable_candidates(tracked_candidates)):
             return
 
-        # Last resort when .gitignore ignores every possible new filename (e.g.
-        # "*" with only exact-file negations): force-stage a fresh probe so
-        # preflight still exercises linked-worktree collection and patch export.
-        fallback = f"{probe_stem}.probe"
-        counter = 0
-        while (
-            fallback in preexisting
-            or self._is_excluded_probe_path(fallback)
-            or os.path.lexists(worktree / fallback)
-        ):
-            counter += 1
-            fallback = f"{probe_stem}-{counter}.probe"
-        (worktree / fallback).write_text(probe_content, encoding="utf-8")
-        self.git("add", "-f", "--", f"./{fallback}", directory=worktree)
+        # Also mine allowlist-style negation patterns (e.g. "!*.ts" or "!src/*.go")
+        # from root .gitignore in case an unignored extension has no tracked files yet.
+        gitignore = worktree / ".gitignore"
+        if gitignore.is_file() and not gitignore.is_symlink():
+            negation_candidates = []
+            for raw_line in gitignore.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = raw_line.strip()
+                if not line.startswith("!") or line.startswith("!!"):
+                    continue
+                pattern = line[1:].lstrip("/")
+                ext_match = re.fullmatch(
+                    r"(?:(?P<dir>(?:[^/*?\[]+/)*)(?:\*\*/)?)\*(?P<ext>\.[A-Za-z0-9_+-]+)",
+                    pattern,
+                )
+                if ext_match:
+                    raw_dir = (ext_match.group("dir") or "").rstrip("/")
+                    parent = Path(raw_dir) if raw_dir else Path(".")
+                    if self._is_safe_worktree_dir(worktree, parent):
+                        name = f"{probe_stem}{ext_match.group('ext')}"
+                        negation_candidates.append(name if parent == Path(".") else (parent / name).as_posix())
+            if write_first_unignored(usable_candidates(negation_candidates)):
+                return
+
+        try:
+            self.git("worktree", "remove", "--force", str(worktree))
+        except Exception:
+            shutil.rmtree(worktree, ignore_errors=True)
+        raise RuntimeError(
+            "Unable to prepare an unignored preflight worktree probe; "
+            "preflight requires a genuinely untracked file to test linked-worktree capture"
+        )
 
 
 _WORKSPACE_PROBE_COMMAND = (
@@ -645,7 +666,7 @@ _PYTHON3_RESOLVE_SNIPPET = (
     '  uv_bin=$(command -v uv 2>/dev/null || true); '
     '  if [ -z "$uv_bin" ] && [ -x /root/.local/bin/uv ]; then uv_bin=/root/.local/bin/uv; fi; '
     '  if [ -n "$uv_bin" ]; then '
-    '    py=$(cd / && "$uv_bin" python find --no-config --no-project --no-python-downloads 3 2>/dev/null || true); '
+    '    py=$(cd / && "$uv_bin" --no-cache python find --no-config --no-project --no-python-downloads 3 2>/dev/null || true); '
     "  fi; "
     "fi; "
     'if [ -z "$py" ] || [ ! -x "$py" ]; then '
@@ -653,6 +674,38 @@ _PYTHON3_RESOLVE_SNIPPET = (
     "fi"
 )
 _PYTHON3_PROBE_COMMAND = f'{_PYTHON3_RESOLVE_SNIPPET}; printf "%s\\n" "$py"'
+_ROOT_PYTHON3_RESOLVE_SNIPPET = (
+    f"{_PYTHON3_RESOLVE_SNIPPET}; "
+    'real_py=$(readlink -f "$py" 2>/dev/null || true); '
+    'if [ -z "$real_py" ] || [ ! -f "$real_py" ] || [ ! -x "$real_py" ]; then '
+    '  echo "Unable to resolve canonical root Python 3 executable" >&2; exit 1; '
+    "fi; "
+    'if [ "$(id -u)" -eq 0 ]; then '
+    "  _al_check_root_tree() { "
+    '    _p="$1"; '
+    '    while [ -n "$_p" ]; do '
+    '      _meta=$(stat -c "%u %A" "$_p" 2>/dev/null) || return 1; '
+    '      _uid=${_meta%% *}; _mode=${_meta#* }; '
+    '      [ "$_uid" = "0" ] || return 1; '
+    '      case "$_mode" in l*) ;; ?????-??-*) ;; *) return 1 ;; esac; '
+    '      [ "$_p" = "/" ] && break; '
+    '      _p=$(dirname "$_p"); '
+    "    done; "
+    "  }; "
+    '  _al_check_root_tree "$py" || { echo "Refusing untrusted Python 3 path: $py" >&2; exit 1; }; '
+    '  _al_check_root_tree "$real_py" || { echo "Refusing untrusted Python 3 target: $real_py" >&2; exit 1; }; '
+    '  _py_prefix=$(dirname "$(dirname "$real_py")"); '
+    '  if [ -d "$_py_prefix/lib" ]; then '
+    '    _al_check_root_tree "$_py_prefix/lib" || { echo "Refusing untrusted Python 3 installation: $_py_prefix/lib" >&2; exit 1; }; '
+    "  fi; "
+    '  _py_stdlib="$_py_prefix/lib/$(basename "$real_py")"; '
+    '  if [ -d "$_py_stdlib" ]; then '
+    '    _al_check_root_tree "$_py_stdlib" || { echo "Refusing untrusted Python 3 stdlib: $_py_stdlib" >&2; exit 1; }; '
+    "  fi; "
+    "fi; "
+    'py="$real_py"'
+)
+_ROOT_PYTHON3_PROBE_COMMAND = f'{_ROOT_PYTHON3_RESOLVE_SNIPPET}; printf "%s\\n" "$py"'
 
 _MODEL_PATCH_EXPORT_SCRIPT = """
 import hashlib, os, shutil, stat, sys
@@ -1039,6 +1092,7 @@ class _AgentLayerTreatment:
         self._remote_workspace_spec = str(remote_workspace or "").strip()
         self._resolved_workspace: str | None = None
         self._resolved_python3: str | None = None
+        self._resolved_root_python3: str | None = None
         self._export_model_patch = _as_bool(export_model_patch)
         self._codex_credentials_path = Path(codex_credentials_path) if codex_credentials_path else None
         self._claude_credentials_path = Path(claude_credentials_path) if claude_credentials_path else None
@@ -1276,10 +1330,26 @@ class _AgentLayerTreatment:
         self._resolved_python3 = python3
         return python3
 
+    async def _resolve_root_python3(self, environment) -> str:
+        resolved = getattr(self, "_resolved_root_python3", None)
+        if resolved is not None:
+            return resolved
+        if not getattr(self, "_remote_workspace_spec", "") and not getattr(self, "_export_model_patch", False):
+            return "python3"
+        result = await self.exec_as_root(environment, command=_ROOT_PYTHON3_PROBE_COMMAND)
+        if result.return_code != 0:
+            detail = (result.stderr or result.stdout or "no output").strip()
+            raise RuntimeError(f"Unable to resolve trusted root container Python 3: {detail}")
+        python3 = _validate_resolved_python3(result.stdout or "")
+        self._resolved_root_python3 = python3
+        return python3
+
     async def _snapshot_workspace(self, environment):
         """Preserve adapter-owned paths and the task image's untracked baseline."""
         workspace = await self._resolve_workspace(environment)
         python3 = await self._resolve_python3(environment)
+        if self._export_model_patch:
+            await self._resolve_root_python3(environment)
         await self._workspace_submission(environment, "snapshot()")
         if self._preflight_only:
             await self._workspace_submission(environment, "check_git_support()")
@@ -1697,12 +1767,13 @@ for session_id in sorted(ids):
             f"digest({digest_path!r}, {self._preflight_only!r}, {staged_patch!r})",
         )
         if self._export_model_patch:
+            root_python3 = await self._resolve_root_python3(environment)
             encoded_export = base64.b64encode(_MODEL_PATCH_EXPORT_SCRIPT.encode("utf-8")).decode("ascii")
             await self.exec_as_root(
                 environment,
                 command=(
                     f"printf '%s' '{encoded_export}' | base64 -d | "
-                    f"{shlex.quote(python3)} - {shlex.quote(staged_patch)} "
+                    f"{shlex.quote(root_python3)} -I - {shlex.quote(staged_patch)} "
                     f"{shlex.quote(str(EnvironmentPaths.artifacts_dir))} "
                     f"{shlex.quote(digest_path)}"
                 ),
@@ -2215,8 +2286,8 @@ class _AgentLayerStreamAgent(_AgentLayerTreatment, BaseInstalledAgent):
         # object declared in metadata.  It never calls a channel, updater, or
         # vendor bootstrap script, and it verifies before replacing the binary.
         if self._export_model_patch or self._remote_workspace_spec:
-            fetch_prefix = f"{_PYTHON3_RESOLVE_SNIPPET}; "
-            python_cmd = '"$py"'
+            fetch_prefix = f"{_ROOT_PYTHON3_RESOLVE_SNIPPET}; "
+            python_cmd = '"$py" -I'
         else:
             fetch_prefix = ""
             python_cmd = "python3"
@@ -2567,8 +2638,8 @@ class AgentLayerPatchReplay(BaseAgent):
             expected_sha256 = hashlib.sha256(self._replay_patch.read_bytes()).hexdigest()
             verify_result = await environment.exec(
                 command=(
-                    f"{_PYTHON3_RESOLVE_SNIPPET}; "
-                    '"$py" -c '
+                    f"{_ROOT_PYTHON3_RESOLVE_SNIPPET}; "
+                    '"$py" -I -c '
                     + shlex.quote(
                         "import hashlib, sys; "
                         f"got = hashlib.sha256(open({patch_dest!r}, 'rb').read()).hexdigest(); "
