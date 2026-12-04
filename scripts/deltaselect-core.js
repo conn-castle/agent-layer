@@ -253,7 +253,7 @@ function buildRows(
  * @param {number} iterations uniform number of runs per selected task
  * @param {number} [minimumHeadroom=0] minimum required score headroom from zero through one
  * @param {Set<string>} [manualExclusions] task IDs excluded before budget walking
- * @returns {{rows:object[],selectedCount:number,estimatedSpend:number}} selection
+ * @returns {{rows:object[],eligibleCount:number,selectedCount:number,estimatedSpend:number}} selection
  */
 function selectRowsWithinBudget(
   rows,

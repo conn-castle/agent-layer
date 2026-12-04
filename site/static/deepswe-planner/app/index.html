@@ -2060,7 +2060,6 @@ function activateBenchmark() {
   $("configurationCost").hidden = true;
   $("configurationCost").textContent = "";
 
-  lastSWERebenchBaseline = null;
   const valid = core && (isSWERebench
     ? sweRebench?.isSWERebenchSnapshot(snapshot)
     : snapshot?.schemaVersion === 3 &&
@@ -2072,9 +2071,12 @@ function activateBenchmark() {
     $(id).disabled = !valid;
   }
   if (!valid) {
+    lastSWERebenchBaseline = null;
     setMessage(`The generated ${name} snapshot is missing or incompatible.`);
     $("model").innerHTML = "";
+    $("reasoning").innerHTML = "";
     $("comparisonModel").innerHTML = "";
+    $("comparisonReasoning").innerHTML = "";
     $("copySelection").disabled = true;
     $("taskRows").innerHTML = "";
     $("sourceDetail").innerHTML = "";
