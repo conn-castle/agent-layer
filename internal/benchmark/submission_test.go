@@ -634,6 +634,21 @@ def exercise(case):
             # Allowlist unignores *.ts even though no .ts file is tracked yet.
             (root / ".gitignore").write_text("*\n!*.ts\n")
             (root / "README.md").write_text("readme\n")
+        elif case == "allowlist-compound-ext-tracked":
+            (root / ".gitignore").write_text("*\n!*.d.ts\n")
+            (root / "types.d.ts").write_text("export type T = string;\n")
+        elif case == "allowlist-compound-ext-untracked":
+            (root / ".gitignore").write_text("*\n!*.d.ts\n")
+            (root / "README.md").write_text("readme\n")
+        elif case == "allowlist-prefix-tracked":
+            (root / ".gitignore").write_text("*\n!test_*.py\n")
+            (root / "test_example.py").write_text("def test_ok(): pass\n")
+        elif case == "allowlist-prefix-untracked":
+            (root / ".gitignore").write_text("*\n!test_*.py\n")
+            (root / "README.md").write_text("readme\n")
+        elif case == "cleanup-on-exception":
+            (root / ".gitignore").write_text("")
+            (root / "main.go").write_text("package main\n")
         elif case == "ignore-everything":
             (root / ".gitignore").write_text("*\n!README.md\n")
             (root / "README.md").write_text("readme\n")
@@ -650,6 +665,19 @@ def exercise(case):
         submit.snapshot()
 
         worktree = Path(path) / "preflight-worktree"
+        if case == "cleanup-on-exception":
+            def fail_batch(*args, **kwargs):
+                raise OSError("simulated probe failure")
+            submit._check_ignored_batch = fail_batch
+            try:
+                submit.prepare_preflight_worktree(str(worktree))
+                raise AssertionError("expected simulated probe failure to propagate")
+            except OSError as exc:
+                assert "simulated probe failure" in str(exc), exc
+            assert not worktree.exists(), "exception during prepare_preflight_worktree must remove worktree"
+            listed = git("worktree", "list", "--porcelain").decode()
+            assert str(worktree) not in listed, listed
+            return
         if case == "ignore-everything":
             try:
                 submit.prepare_preflight_worktree(str(worktree))
@@ -672,6 +700,12 @@ def exercise(case):
             assert probe_rel == "src/agent-layer-preflight.ts", (case, probe_rel)
         elif case == "allowlist-untracked-ext":
             assert probe_rel == "agent-layer-preflight.ts", (case, probe_rel)
+        elif case in ("allowlist-compound-ext-tracked", "allowlist-compound-ext-untracked"):
+            assert probe_rel == "agent-layer-preflight.d.ts", (case, probe_rel)
+        elif case == "allowlist-prefix-tracked":
+            assert probe_rel == "test_example_al_preflight.py", (case, probe_rel)
+        elif case == "allowlist-prefix-untracked":
+            assert probe_rel == "test_al_preflight.py", (case, probe_rel)
         elif case == "excluded-dir-skipped":
             assert probe_rel == "pkg/agent-layer-preflight.go", (case, probe_rel)
         assert not probe_rel.startswith(".agent-layer/"), (case, probe_rel)
@@ -687,7 +721,19 @@ def exercise(case):
         assert digest_file.read_text().strip() == hashlib.sha256(patch_bytes).hexdigest()
         assert git("diff", "--name-only", base, "HEAD").decode().splitlines() == [probe_rel]
 
-for case in ("ignore-txt", "ignore-root-probes", "allowlist-gitignore", "allowlist-untracked-ext", "ignore-everything", "excluded-dir-skipped"):
+for case in (
+    "ignore-txt",
+    "ignore-root-probes",
+    "allowlist-gitignore",
+    "allowlist-untracked-ext",
+    "allowlist-compound-ext-tracked",
+    "allowlist-compound-ext-untracked",
+    "allowlist-prefix-tracked",
+    "allowlist-prefix-untracked",
+    "cleanup-on-exception",
+    "ignore-everything",
+    "excluded-dir-skipped",
+):
     exercise(case)
 `
 	runWorkspaceSubmissionScript(t, script)

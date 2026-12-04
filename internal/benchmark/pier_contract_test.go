@@ -1374,7 +1374,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(parts[0]) == [{"agent": "codex", "model": "gpt-5.6-sol", "reasoning_effort": "medium"}]
     assert parts[1] == "1" and parts[2] == "UNSET" and parts[3] == "dispatch options", parts
 
-    # 4. SWE-rebench stream agent install_spec resolves trusted root offline uv Python with -I,
+    # 4. SWE-rebench stream agent install_spec resolves trusted root offline uv Python with -IS
+    # only when export_model_patch is enabled; remote-workspace-only aligns with readiness check,
     # while DeepSWE keeps bare python3.
     swe_grok = adapter.AgentLayerGrok(
         logs_dir=root / "logs-grok", model_name="grok-4.5", version=adapter.AgentLayerGrok.PINNED_VERSION,
@@ -1383,6 +1384,13 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     swe_grok_run = swe_grok.install_spec().steps[0].run
     assert "--no-cache" in swe_grok_run and "_al_check_root_path" in swe_grok_run and '"$py" -IS -c' in swe_grok_run and "python3 -c" not in swe_grok_run, swe_grok_run
+    remote_only_grok = adapter.AgentLayerGrok(
+        logs_dir=root / "logs-grok-remote", model_name="grok-4.5", version=adapter.AgentLayerGrok.PINNED_VERSION,
+        treatment_agent="grok", treatment_model="grok-4.5", treatment_reasoning_effort="low",
+        treatment_mode="bare", remote_workspace="auto", export_model_patch=False,
+    )
+    remote_only_run = remote_only_grok.install_spec().steps[0].run
+    assert "--no-cache" in remote_only_run and '"$py" -IS -c' in remote_only_run and "_al_check_root_path" not in remote_only_run and "python3 -c" not in remote_only_run, remote_only_run
     deep_grok = adapter.AgentLayerGrok(
         logs_dir=root / "logs-grok-deep", model_name="grok-4.5", version=adapter.AgentLayerGrok.PINNED_VERSION,
         treatment_agent="grok", treatment_model="grok-4.5", treatment_reasoning_effort="low",
@@ -1419,6 +1427,90 @@ with tempfile.TemporaryDirectory() as tmp:
     disp_file.write_text(json.dumps({"agents": [{"agent": "codex", "available": True}]}))
     disp_cmd = adapter._dispatch_options_check_command("codex", str(disp_file), python3=str(agent_py))
     assert subprocess.run(disp_cmd, shell=True, executable="/bin/sh", env=agent_no_py_env).returncode == 0
+
+    # 7. _ROOT_PYTHON3_RESOLVE_SNIPPET rejects relative PATH entries without looping
+    # and validates uv_bin BEFORE executing it as root.
+    sim_root_bin = root / "sim-root-bin"
+    sim_root_bin.mkdir()
+    for tool in ("sh", "dirname", "basename", "readlink", "stat", "tr", "printf"):
+        resolved = shutil.which(tool)
+        if resolved:
+            os.symlink(resolved, sim_root_bin / tool)
+    fake_id = sim_root_bin / "id"
+    fake_id.write_text("#!/bin/sh\nprintf '0\\n'\n", encoding="utf-8")
+    os.chmod(fake_id, 0o755)
+
+    rel_dir = root / "rel-path-dir"
+    rel_dir.mkdir()
+    rel_py = rel_dir / "python3"
+    rel_py.write_text(f"#!/bin/sh\nexec {shlex.quote(real_python3)} \"$@\"\n", encoding="utf-8")
+    os.chmod(rel_py, 0o755)
+    rel_res = subprocess.run(
+        adapter._ROOT_PYTHON3_PROBE_COMMAND,
+        shell=True, executable="/bin/sh", cwd=str(rel_dir),
+        env={**os.environ, "PATH": f".:{sim_root_bin}"},
+        text=True, capture_output=True, timeout=5,
+    )
+    assert rel_res.returncode != 0 and "Refusing untrusted Python 3 path" in rel_res.stderr, (rel_res.returncode, rel_res.stderr)
+
+    untrusted_uv_dir = root / "world-writable-uv"
+    untrusted_uv_dir.mkdir()
+    os.chmod(untrusted_uv_dir, 0o777)
+    uv_marker = root / "uv-executed.marker"
+    untrusted_uv = untrusted_uv_dir / "uv"
+    untrusted_uv.write_text(
+        f"#!/bin/sh\nprintf 'executed\\n' > {shlex.quote(str(uv_marker))}\nprintf '%s\\n' {shlex.quote(str(root_py))}\n",
+        encoding="utf-8",
+    )
+    os.chmod(untrusted_uv, 0o755)
+    uv_res = subprocess.run(
+        adapter._ROOT_PYTHON3_PROBE_COMMAND,
+        shell=True, executable="/bin/sh", cwd=str(root),
+        env={**os.environ, "PATH": f"{untrusted_uv_dir}:{sim_root_bin}"},
+        text=True, capture_output=True, timeout=5,
+    )
+    assert uv_res.returncode != 0 and "Refusing untrusted uv path" in uv_res.stderr, (uv_res.returncode, uv_res.stderr)
+    assert not uv_marker.exists(), "untrusted uv_bin must be rejected BEFORE execution as root"
+
+    # 8. _collect_evidence still copies shell-only dispatch evidence if _resolve_python3 fails mid-run.
+    no_py_no_uv_bin = root / "no-py-no-uv-bin"
+    no_py_no_uv_bin.mkdir()
+    for tool in ("sh", "mkdir", "cp", "find", "dirname", "basename", "test"):
+        resolved = shutil.which(tool)
+        if resolved:
+            os.symlink(resolved, no_py_no_uv_bin / tool)
+    no_py_no_uv_env = {**os.environ, "PATH": str(no_py_no_uv_bin)}
+    run_dir = repo / ".agent-layer" / "state" / "runs" / "disp-mid-fail"
+    run_dir.mkdir(parents=True)
+    (run_dir / "dispatch.json").write_text('{"id":"disp-mid-fail","state":"running"}\n', encoding="utf-8")
+    (run_dir / "provider.stdout").write_text("partial-output\n", encoding="utf-8")
+    fail_agent_dir = root / "logs-agent-mid-fail"
+    fail_agent_dir.mkdir()
+    orig_agent_dir = EnvironmentPaths.agent_dir
+    EnvironmentPaths.agent_dir = fail_agent_dir
+    try:
+        mid_fail_agent = adapter.AgentLayerCodex(
+            logs_dir=root / "logs-mid-fail", model_name="openai/gpt-5.6-sol",
+            version="` + ExplicitCodexClientVersion + `",
+            treatment_agent="codex", treatment_model="gpt-5.6-sol",
+            treatment_reasoning_effort="medium", treatment_mode="bare",
+            remote_workspace="auto", export_model_patch=True,
+        )
+        mid_fail_agent._resolved_workspace = str(repo.resolve())
+        async def exec_no_py_no_uv(environment, command, **kwargs):
+            run = subprocess.run(command, shell=True, executable="/bin/sh", cwd=str(repo), env=no_py_no_uv_env, text=True, capture_output=True)
+            return type("R", (), {"return_code": run.returncode, "stdout": run.stdout, "stderr": run.stderr})()
+        mid_fail_agent.exec_as_agent = exec_no_py_no_uv
+        try:
+            asyncio.run(mid_fail_agent._collect_evidence(fake_env))
+            raise AssertionError("expected _collect_evidence to raise when python3 resolution fails")
+        except RuntimeError as exc:
+            assert "Unable to resolve container Python 3" in str(exc), exc
+    finally:
+        EnvironmentPaths.agent_dir = orig_agent_dir
+    copied_dir = fail_agent_dir / "agent-layer-dispatch"
+    assert (copied_dir / "disp-mid-fail.json").read_text(encoding="utf-8") == '{"id":"disp-mid-fail","state":"running"}\n'
+    assert (copied_dir / "disp-mid-fail.stdout").read_text(encoding="utf-8") == "partial-output\n"
 `
 	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, dir) // #nosec G204 -- pinned Pier tests SWE-rebench private Python and preflight contracts.
 	if output, err := command.CombinedOutput(); err != nil {

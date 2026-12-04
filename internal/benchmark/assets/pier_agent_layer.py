@@ -545,106 +545,130 @@ class WorkspaceSubmission:
     def prepare_preflight_worktree(self, worktree_path):
         worktree = Path(worktree_path)
         self.git("worktree", "add", "--detach", str(worktree), "HEAD")
-        preexisting = set()
-        if self.snapshot_path.is_file():
-            preexisting = set(json.loads(self.snapshot_path.read_text()).get("untracked", ()))
-        probe_content = "linked worktree submission\n"
-        probe_stem = "agent-layer-preflight"
-        seen = set()
+        try:
+            preexisting = set()
+            if self.snapshot_path.is_file():
+                preexisting = set(json.loads(self.snapshot_path.read_text()).get("untracked", ()))
+            probe_content = "linked worktree submission\n"
+            probe_stem = "agent-layer-preflight"
+            seen = set()
 
-        def usable_candidates(raw_candidates):
-            result = []
-            for relative_path in raw_candidates:
-                normalized = Path(relative_path).as_posix()
-                if (
-                    not normalized
-                    or normalized.startswith(":")
-                    or normalized in seen
-                    or normalized in preexisting
-                    or self._is_excluded_probe_path(normalized)
-                    or os.path.lexists(worktree / normalized)
-                ):
-                    continue
-                seen.add(normalized)
-                result.append(normalized)
-            return result
+            def usable_candidates(raw_candidates):
+                result = []
+                for relative_path in raw_candidates:
+                    normalized = Path(relative_path).as_posix()
+                    if (
+                        not normalized
+                        or normalized.startswith(":")
+                        or normalized in seen
+                        or normalized in preexisting
+                        or self._is_excluded_probe_path(normalized)
+                        or os.path.lexists(worktree / normalized)
+                    ):
+                        continue
+                    seen.add(normalized)
+                    result.append(normalized)
+                return result
 
-        def write_first_unignored(candidates):
-            if not candidates:
+            def write_first_unignored(candidates):
+                if not candidates:
+                    return False
+                ignored = self._check_ignored_batch(worktree, candidates)
+                for normalized in candidates:
+                    if normalized in ignored:
+                        continue
+                    target = worktree / normalized
+                    target.write_text(probe_content, encoding="utf-8")
+                    untracked = self.git(
+                        "ls-files", "--others", "--exclude-standard", "-z", "--", f"./{normalized}",
+                        directory=worktree,
+                    ).split(b"\0")
+                    if os.fsencode(normalized) in untracked:
+                        return True
+                    target.unlink(missing_ok=True)
                 return False
-            ignored = self._check_ignored_batch(worktree, candidates)
-            for normalized in candidates:
-                if normalized in ignored:
-                    continue
-                target = worktree / normalized
-                target.write_text(probe_content, encoding="utf-8")
-                untracked = self.git(
-                    "ls-files", "--others", "--exclude-standard", "-z", "--", f"./{normalized}",
-                    directory=worktree,
-                ).split(b"\0")
-                if os.fsencode(normalized) in untracked:
-                    return True
-                target.unlink(missing_ok=True)
-            return False
 
-        if write_first_unignored(usable_candidates((f"{probe_stem}.probe", probe_stem, "al_preflight_probe"))):
-            return
-
-        # Allowlist-style .gitignore files (e.g. "*" with "!src/**" or "!*.go")
-        # can ignore root probes. Derive candidates from tracked directories and
-        # extensions so preflight still tests untracked-file capture via git add -A.
-        tracked_candidates = []
-        safe_dirs = {}
-        for raw in self.git("ls-files", "-z", directory=worktree).split(b"\0"):
-            if not raw:
-                continue
-            tracked_path = Path(os.fsdecode(raw))
-            parent = tracked_path.parent
-            parent_key = parent.as_posix()
-            is_safe = safe_dirs.get(parent_key)
-            if is_safe is None:
-                is_safe = self._is_safe_worktree_dir(worktree, parent)
-                safe_dirs[parent_key] = is_safe
-            if not is_safe:
-                continue
-            names = [f"{probe_stem}{tracked_path.suffix}"] if tracked_path.suffix else []
-            names.extend((f"{probe_stem}.probe", probe_stem))
-            for name in names:
-                tracked_candidates.append(name if parent == Path(".") else (parent / name).as_posix())
-        if write_first_unignored(usable_candidates(tracked_candidates)):
-            return
-
-        # Also mine allowlist-style negation patterns (e.g. "!*.ts" or "!src/*.go")
-        # from root .gitignore in case an unignored extension has no tracked files yet.
-        gitignore = worktree / ".gitignore"
-        if gitignore.is_file() and not gitignore.is_symlink():
-            negation_candidates = []
-            for raw_line in gitignore.read_text(encoding="utf-8", errors="ignore").splitlines():
-                line = raw_line.strip()
-                if not line.startswith("!") or line.startswith("!!"):
-                    continue
-                pattern = line[1:].lstrip("/")
-                ext_match = re.fullmatch(
-                    r"(?:(?P<dir>(?:[^/*?\[]+/)*)(?:\*\*/)?)\*(?P<ext>\.[A-Za-z0-9_+-]+)",
-                    pattern,
-                )
-                if ext_match:
-                    raw_dir = (ext_match.group("dir") or "").rstrip("/")
-                    parent = Path(raw_dir) if raw_dir else Path(".")
-                    if self._is_safe_worktree_dir(worktree, parent):
-                        name = f"{probe_stem}{ext_match.group('ext')}"
-                        negation_candidates.append(name if parent == Path(".") else (parent / name).as_posix())
-            if write_first_unignored(usable_candidates(negation_candidates)):
+            if write_first_unignored(usable_candidates((f"{probe_stem}.probe", probe_stem, "al_preflight_probe"))):
                 return
 
-        try:
-            self.git("worktree", "remove", "--force", str(worktree))
-        except Exception:
-            shutil.rmtree(worktree, ignore_errors=True)
-        raise RuntimeError(
-            "Unable to prepare an unignored preflight worktree probe; "
-            "preflight requires a genuinely untracked file to test linked-worktree capture"
-        )
+            # Allowlist-style .gitignore files (e.g. "*" with "!src/**" or "!*.go")
+            # can ignore root probes. Derive candidates from tracked directories,
+            # extensions (including compound suffixes), and filename prefixes so
+            # preflight still tests untracked-file capture via git add -A.
+            tracked_candidates = []
+            safe_dirs = {}
+            for raw in self.git("ls-files", "-z", directory=worktree).split(b"\0"):
+                if not raw:
+                    continue
+                tracked_path = Path(os.fsdecode(raw))
+                parent = tracked_path.parent
+                parent_key = parent.as_posix()
+                is_safe = safe_dirs.get(parent_key)
+                if is_safe is None:
+                    is_safe = self._is_safe_worktree_dir(worktree, parent)
+                    safe_dirs[parent_key] = is_safe
+                if not is_safe:
+                    continue
+                names = []
+                if tracked_path.suffix:
+                    names.append(f"{probe_stem}{tracked_path.suffix}")
+                if len(tracked_path.suffixes) > 1:
+                    compound_suffix = "".join(tracked_path.suffixes)
+                    names.append(f"{probe_stem}{compound_suffix}")
+                    compound_base = tracked_path.name[:-len(compound_suffix)]
+                    if compound_base:
+                        names.append(f"{compound_base}_al_preflight{compound_suffix}")
+                if tracked_path.stem:
+                    names.append(f"{tracked_path.stem}_al_preflight{tracked_path.suffix}")
+                names.extend((f"{probe_stem}.probe", probe_stem))
+                for name in names:
+                    tracked_candidates.append(name if parent == Path(".") else (parent / name).as_posix())
+            if write_first_unignored(usable_candidates(tracked_candidates)):
+                return
+
+            # Also mine allowlist-style negation patterns (e.g. "!*.ts", "!*.d.ts",
+            # "!src/*.go", or "!test_*.py") from root .gitignore in case an
+            # unignored pattern has no tracked files yet.
+            gitignore = worktree / ".gitignore"
+            if gitignore.is_file() and not gitignore.is_symlink():
+                negation_candidates = []
+                for raw_line in gitignore.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    line = raw_line.strip()
+                    if not line.startswith("!") or line.startswith("!!"):
+                        continue
+                    pattern = line[1:].lstrip("/")
+                    pattern_match = re.fullmatch(
+                        r"(?:(?P<dir>(?:[^/*?\[]+/)*)(?:\*\*/)?)"
+                        r"(?P<prefix>[A-Za-z0-9_+-][A-Za-z0-9._+-]*)?\*"
+                        r"(?P<ext>(?:\.[A-Za-z0-9_+-]+)+)?",
+                        pattern,
+                    )
+                    if pattern_match:
+                        raw_dir = (pattern_match.group("dir") or "").rstrip("/")
+                        parent = Path(raw_dir) if raw_dir else Path(".")
+                        if self._is_safe_worktree_dir(worktree, parent):
+                            prefix = pattern_match.group("prefix") or ""
+                            ext = pattern_match.group("ext") or ""
+                            if prefix:
+                                name = f"{prefix}al_preflight{ext}"
+                            elif ext:
+                                name = f"{probe_stem}{ext}"
+                            else:
+                                name = f"{probe_stem}.probe"
+                            negation_candidates.append(name if parent == Path(".") else (parent / name).as_posix())
+                if write_first_unignored(usable_candidates(negation_candidates)):
+                    return
+
+            raise RuntimeError(
+                "Unable to prepare an unignored preflight worktree probe; "
+                "preflight requires a genuinely untracked file to test linked-worktree capture"
+            )
+        except BaseException:
+            try:
+                self.git("worktree", "remove", "--force", str(worktree))
+            except Exception:
+                shutil.rmtree(worktree, ignore_errors=True)
+            raise
 
 
 _WORKSPACE_PROBE_COMMAND = (
@@ -675,28 +699,47 @@ _PYTHON3_RESOLVE_SNIPPET = (
 )
 _PYTHON3_PROBE_COMMAND = f'{_PYTHON3_RESOLVE_SNIPPET}; printf "%s\\n" "$py"'
 _ROOT_PYTHON3_RESOLVE_SNIPPET = (
-    f"{_PYTHON3_RESOLVE_SNIPPET}; "
+    "_al_check_root_tree() { "
+    '  _p="$1"; '
+    '  case "$_p" in /*) ;; *) return 1 ;; esac; '
+    '  while [ -n "$_p" ]; do '
+    '    _meta=$(stat -c "%u %A" "$_p" 2>/dev/null) || return 1; '
+    '    _uid=${_meta%% *}; _mode=${_meta#* }; '
+    '    [ "$_uid" = "0" ] || return 1; '
+    '    case "$_mode" in l*) ;; ?????-??-*) ;; *) return 1 ;; esac; '
+    '    [ "$_p" = "/" ] && break; '
+    '    _next=$(dirname "$_p"); '
+    '    [ "$_next" = "$_p" ] && return 1; '
+    '    _p="$_next"; '
+    "  done; "
+    "}; "
+    "_al_check_root_path() { "
+    '  _al_check_root_tree "$1" || return 1; '
+    '  _t=$(readlink -f "$1" 2>/dev/null || true); '
+    '  case "$_t" in /*) ;; *) return 1 ;; esac; '
+    '  _al_check_root_tree "$_t" || return 1; '
+    "}; "
+    'py=""; '
+    'if command -v python3 >/dev/null 2>&1; then '
+    '  py=$(command -v python3); '
+    "else "
+    '  uv_bin=$(command -v uv 2>/dev/null || true); '
+    '  if [ -z "$uv_bin" ] && [ -x /root/.local/bin/uv ]; then uv_bin=/root/.local/bin/uv; fi; '
+    '  if [ -n "$uv_bin" ]; then '
+    '    if [ "$(id -u)" -eq 0 ]; then '
+    '      _al_check_root_path "$uv_bin" || { echo "Refusing untrusted uv path: $uv_bin" >&2; exit 1; }; '
+    "    fi; "
+    '    py=$(cd / && "$uv_bin" --no-cache python find --no-config --no-project --no-python-downloads 3 2>/dev/null || true); '
+    "  fi; "
+    "fi; "
+    'if [ -z "$py" ] || [ ! -x "$py" ]; then '
+    '  echo "Unable to locate python3 or offline uv-managed Python 3" >&2; exit 1; '
+    "fi; "
     'real_py=$(readlink -f "$py" 2>/dev/null || true); '
     'if [ -z "$real_py" ] || [ ! -f "$real_py" ] || [ ! -x "$real_py" ]; then '
     '  echo "Unable to resolve canonical root Python 3 executable" >&2; exit 1; '
     "fi; "
     'if [ "$(id -u)" -eq 0 ]; then '
-    "  _al_check_root_tree() { "
-    '    _p="$1"; '
-    '    while [ -n "$_p" ]; do '
-    '      _meta=$(stat -c "%u %A" "$_p" 2>/dev/null) || return 1; '
-    '      _uid=${_meta%% *}; _mode=${_meta#* }; '
-    '      [ "$_uid" = "0" ] || return 1; '
-    '      case "$_mode" in l*) ;; ?????-??-*) ;; *) return 1 ;; esac; '
-    '      [ "$_p" = "/" ] && break; '
-    '      _p=$(dirname "$_p"); '
-    "    done; "
-    "  }; "
-    "  _al_check_root_path() { "
-    '    _al_check_root_tree "$1" || return 1; '
-    '    _t=$(readlink -f "$1" 2>/dev/null || true); '
-    '    [ -n "$_t" ] && _al_check_root_tree "$_t" || return 1; '
-    "  }; "
     '  _al_check_root_path "$py" || { echo "Refusing untrusted Python 3 path: $py" >&2; exit 1; }; '
     '  _py_bin=$(dirname "$real_py"); '
     '  _py_prefix=$(dirname "$_py_bin"); '
@@ -1646,11 +1689,31 @@ for s in json.load(open(p, encoding="utf-8")).get("servers", []):
 
     async def _collect_evidence(self, environment):
         workspace = await self._resolve_workspace(environment)
-        python3 = await self._resolve_python3(environment)
         evidence_dir = EnvironmentPaths.agent_dir / "agent-layer-dispatch"
         dispatch_sessions_dir = EnvironmentPaths.agent_dir / "sessions" / "agent-layer-dispatch"
         run_dirs = REMOTE_RUN_DIRS.split()
-        cancel_script = f'''import json, subprocess
+        copy_evidence_cmd = (
+            f"mkdir -p {evidence_dir} && "
+            f"test ! -f {REMOTE_CODEX_MCP_PREFLIGHT} || "
+            f"cp {REMOTE_CODEX_MCP_PREFLIGHT} {evidence_dir}/codex-mcp-preflight.json; "
+            f"test ! -f {REMOTE_CLAUDE_MCP_PREFLIGHT} || "
+            f"cp {REMOTE_CLAUDE_MCP_PREFLIGHT} {evidence_dir}/claude-mcp-preflight.txt; "
+            f"test ! -f {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} || "
+            f"cp {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} {evidence_dir}/antigravity-mcp-preflight.json; "
+            f"test ! -f {REMOTE_GROK_MCP_PREFLIGHT} || "
+            f"cp {REMOTE_GROK_MCP_PREFLIGHT} {evidence_dir}/grok-mcp-preflight.json; "
+            f"test ! -f {REMOTE_DISPATCH_OPTIONS_PREFLIGHT} || "
+            f"cp {REMOTE_DISPATCH_OPTIONS_PREFLIGHT} {evidence_dir}/dispatch-options-preflight.json; "
+            f"for runs in {REMOTE_RUN_DIRS}; do test -d \"$runs\" || continue; "
+            "find \"$runs\" -mindepth 2 -maxdepth 2 "
+            "-name dispatch.json -exec sh -c '"
+            f"d=$(dirname \"$1\"); id=$(basename \"$d\"); cp \"$1\" {evidence_dir}/\"$id\".json; "
+            f"test ! -f \"$d/provider.stdout\" || cp \"$d/provider.stdout\" {evidence_dir}/\"$id\".stdout"
+            "' sh {} \\;; done"
+        )
+        try:
+            python3 = await self._resolve_python3(environment)
+            cancel_script = f'''import json, subprocess
 from pathlib import Path
 
 terminal = {{"completed", "failed", "cancelled", "interrupted"}}
@@ -1669,19 +1732,19 @@ for runs_dir in {run_dirs!r}:
         if target:
             subprocess.run(["al", "dispatch", "cancel", str(target)], check=False, stdout=subprocess.DEVNULL)
 '''
-        encoded_cancel = base64.b64encode(cancel_script.encode("utf-8")).decode("ascii")
-        await self.exec_as_agent(
-            environment,
-            command=f"printf '%s' '{encoded_cancel}' | base64 -d | {shlex.quote(python3)}",
-        )
-        if self._treatment_agent == "codex" and self._treatment_mode != "bare":
-            # Pier has copied the shared session tree and removed its /tmp home
-            # symlink. The physical repository-local home remains, allowing us
-            # to cancel any stragglers before refreshing the captured evidence.
-            # Then move Agent Dispatch sessions under a distinct prefix so Pier
-            # selects only the coordinator trajectory; the normalizer still
-            # walks and prices every individual session.
-            extract_ids_script = f'''import json
+            encoded_cancel = base64.b64encode(cancel_script.encode("utf-8")).decode("ascii")
+            await self.exec_as_agent(
+                environment,
+                command=f"printf '%s' '{encoded_cancel}' | base64 -d | {shlex.quote(python3)}",
+            )
+            if self._treatment_agent == "codex" and self._treatment_mode != "bare":
+                # Pier has copied the shared session tree and removed its /tmp home
+                # symlink. The physical repository-local home remains, allowing us
+                # to cancel any stragglers before refreshing the captured evidence.
+                # Then move Agent Dispatch sessions under a distinct prefix so Pier
+                # selects only the coordinator trajectory; the normalizer still
+                # walks and prices every individual session.
+                extract_ids_script = f'''import json
 from pathlib import Path
 
 ids = set()
@@ -1697,56 +1760,41 @@ for runs_dir in {run_dirs!r}:
 for session_id in sorted(ids):
     print(session_id)
 '''
-            encoded_ids = base64.b64encode(extract_ids_script.encode("utf-8")).decode("ascii")
-            await self.exec_as_agent(
-                environment,
-                command=(
-                    "set -eu; "
-                    f"sessions={EnvironmentPaths.agent_dir / 'sessions'}; "
-                    "ids=/tmp/agent-layer-codex-dispatch-session-ids; "
-                    f"if test -d {shlex.quote(REMOTE_PROJECT_CODEX_HOME)}/sessions; then "
-                    "mkdir -p \"$sessions\"; "
-                    f"cp -a {shlex.quote(REMOTE_PROJECT_CODEX_HOME)}/sessions/. \"$sessions\"/; fi; "
-                    "if test -d \"$sessions\"; then "
-                    f"printf '%s' '{encoded_ids}' | base64 -d | {shlex.quote(python3)} > \"$ids\"; "
-                    "while IFS= read -r id; do "
-                    "test -n \"$id\" || continue; "
-                    f"matches=$(find \"$sessions\" -path {dispatch_sessions_dir} -prune "
-                    "-o -type f -name \"*$id*.jsonl\" -print); "
-                    "count=$(printf '%s\n' \"$matches\" | "
-                    "awk 'NF { count++ } END { print count + 0 }'); "
-                    "if test \"$count\" -ne 1; then "
-                    "echo \"Expected one captured Codex session for dispatch $id, found $count\" >&2; "
-                    "exit 1; fi; "
-                    "relative=${matches#\"$sessions\"/}; "
-                    f"target={dispatch_sessions_dir}/$relative; "
-                    "mkdir -p \"$(dirname \"$target\")\"; "
-                    "mv \"$matches\" \"$target\"; "
-                    "done < \"$ids\"; fi"
-                ),
-            )
-        await self.exec_as_agent(
-            environment,
-            command=(
-                f"mkdir -p {evidence_dir} && "
-                f"test ! -f {REMOTE_CODEX_MCP_PREFLIGHT} || "
-                f"cp {REMOTE_CODEX_MCP_PREFLIGHT} {evidence_dir}/codex-mcp-preflight.json; "
-                f"test ! -f {REMOTE_CLAUDE_MCP_PREFLIGHT} || "
-                f"cp {REMOTE_CLAUDE_MCP_PREFLIGHT} {evidence_dir}/claude-mcp-preflight.txt; "
-                f"test ! -f {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} || "
-                f"cp {REMOTE_ANTIGRAVITY_MCP_PREFLIGHT} {evidence_dir}/antigravity-mcp-preflight.json; "
-                f"test ! -f {REMOTE_GROK_MCP_PREFLIGHT} || "
-                f"cp {REMOTE_GROK_MCP_PREFLIGHT} {evidence_dir}/grok-mcp-preflight.json; "
-                f"test ! -f {REMOTE_DISPATCH_OPTIONS_PREFLIGHT} || "
-                f"cp {REMOTE_DISPATCH_OPTIONS_PREFLIGHT} {evidence_dir}/dispatch-options-preflight.json; "
-                f"for runs in {REMOTE_RUN_DIRS}; do test -d \"$runs\" || continue; "
-                "find \"$runs\" -mindepth 2 -maxdepth 2 "
-                "-name dispatch.json -exec sh -c '"
-                f"d=$(dirname \"$1\"); id=$(basename \"$d\"); cp \"$1\" {evidence_dir}/\"$id\".json; "
-                f"test ! -f \"$d/provider.stdout\" || cp \"$d/provider.stdout\" {evidence_dir}/\"$id\".stdout"
-                "' sh {} \\;; done"
-            ),
-        )
+                encoded_ids = base64.b64encode(extract_ids_script.encode("utf-8")).decode("ascii")
+                await self.exec_as_agent(
+                    environment,
+                    command=(
+                        "set -eu; "
+                        f"sessions={EnvironmentPaths.agent_dir / 'sessions'}; "
+                        "ids=/tmp/agent-layer-codex-dispatch-session-ids; "
+                        f"if test -d {shlex.quote(REMOTE_PROJECT_CODEX_HOME)}/sessions; then "
+                        "mkdir -p \"$sessions\"; "
+                        f"cp -a {shlex.quote(REMOTE_PROJECT_CODEX_HOME)}/sessions/. \"$sessions\"/; fi; "
+                        "if test -d \"$sessions\"; then "
+                        f"printf '%s' '{encoded_ids}' | base64 -d | {shlex.quote(python3)} > \"$ids\"; "
+                        "while IFS= read -r id; do "
+                        "test -n \"$id\" || continue; "
+                        f"matches=$(find \"$sessions\" -path {dispatch_sessions_dir} -prune "
+                        "-o -type f -name \"*$id*.jsonl\" -print); "
+                        "count=$(printf '%s\n' \"$matches\" | "
+                        "awk 'NF { count++ } END { print count + 0 }'); "
+                        "if test \"$count\" -ne 1; then "
+                        "echo \"Expected one captured Codex session for dispatch $id, found $count\" >&2; "
+                        "exit 1; fi; "
+                        "relative=${matches#\"$sessions\"/}; "
+                        f"target={dispatch_sessions_dir}/$relative; "
+                        "mkdir -p \"$(dirname \"$target\")\"; "
+                        "mv \"$matches\" \"$target\"; "
+                        "done < \"$ids\"; fi"
+                    ),
+                )
+        except BaseException:
+            try:
+                await self.exec_as_agent(environment, command=copy_evidence_cmd)
+            except Exception:
+                pass
+            raise
+        await self.exec_as_agent(environment, command=copy_evidence_cmd)
         if self._preflight_only:
             await self._workspace_submission(
                 environment,
@@ -2292,8 +2340,11 @@ class _AgentLayerStreamAgent(_AgentLayerTreatment, BaseInstalledAgent):
         # The install step reaches only the one static storage.googleapis.com
         # object declared in metadata.  It never calls a channel, updater, or
         # vendor bootstrap script, and it verifies before replacing the binary.
-        if self._export_model_patch or self._remote_workspace_spec:
+        if self._export_model_patch:
             fetch_prefix = f"{_ROOT_PYTHON3_RESOLVE_SNIPPET}; "
+            python_cmd = '"$py" -IS'
+        elif self._remote_workspace_spec:
+            fetch_prefix = f"{_PYTHON3_RESOLVE_SNIPPET}; "
             python_cmd = '"$py" -IS'
         else:
             fetch_prefix = ""
