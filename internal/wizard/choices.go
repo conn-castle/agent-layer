@@ -193,10 +193,8 @@ func cloneDefaultMCPServers(in []DefaultMCPServer) []DefaultMCPServer {
 	}
 	out := make([]DefaultMCPServer, len(in))
 	for i := range in {
-		out[i] = DefaultMCPServer{
-			ID:          in[i].ID,
-			RequiredEnv: cloneStringSlice(in[i].RequiredEnv),
-		}
+		out[i] = in[i]
+		out[i].RequiredEnv = cloneStringSlice(in[i].RequiredEnv)
 	}
 	return out
 }

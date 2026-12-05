@@ -230,7 +230,7 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 	if err != nil {
 		return nil, fmt.Errorf(messages.WizardLoadDefaultMCPServersFailedFmt, err)
 	}
-	choices.DefaultMCPServers = defaultServers
+	choices.DefaultMCPServers = availableMCPDefaults(defaultServers, cfg.Config.MCP.Servers)
 
 	cliSkills, err := templates.LoadCLISkillCatalog()
 	if err != nil {

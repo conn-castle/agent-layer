@@ -248,6 +248,11 @@ Select `parallel-web` in `al wizard` for keyless web search and page fetch, then
 include no MCP servers, and Parallel stays absent until selected. Deselect it in
 the wizard to disable it while retaining its configuration.
 
+If a custom server already uses the `parallel-web` ID, manage it under
+**Keep custom MCP servers**. The hosted preset is unavailable while that ID is
+occupied. If you manually configured the same endpoint under another ID, keep
+only one entry enabled to avoid duplicate search and fetch tools.
+
 Parallel receives tool inputs, including search queries, objectives, and URLs to
 fetch. Do not include secrets or private content in these inputs. The configured
 `User-Agent: agent-layer` identifies this integration without user or project data.

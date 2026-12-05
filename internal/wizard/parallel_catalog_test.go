@@ -2,6 +2,7 @@ package wizard
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -116,12 +117,12 @@ func TestParallelCatalogWorkflow(t *testing.T) {
 	assert.NotContains(t, readCodexServers(), catalogID)
 }
 
-// TestParallelCustomServerSavedAnswers keeps the conventional custom ID on
-// the same prompt as it was before the hosted preset was added.
+// TestParallelCustomServerSavedAnswers keeps existing custom definitions on
+// the same prompt, even if their ID is shared by the hosted preset.
 func TestParallelCustomServerSavedAnswers(t *testing.T) {
 	const custom = `
 [[mcp.servers]]
-id = "parallel"
+id = %q
 enabled = true
 transport = "http"
 http_transport = "streamable"
@@ -136,19 +137,37 @@ transport = "stdio"
 command = "dummy-server"
 args = ["--custom"]
 `
-	for _, tc := range []struct{ name, extra string }{
-		{name: "alone"},
-		{name: "with another custom server", extra: sibling},
+	const customHeaders = `
+[[mcp.servers]]
+id = "parallel-web"
+enabled = false
+transport = "http"
+http_transport = "streamable"
+url = "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch"
+headers = { "User-Agent" = "custom-client" }
+`
+	for _, tc := range []struct{ name, id, definition string }{
+		{name: "parallel alone", id: "parallel", definition: fmt.Sprintf(custom, "parallel")},
+		{name: "parallel with another custom server", id: "parallel", definition: fmt.Sprintf(custom, "parallel") + sibling},
+		{name: "parallel-web alone", id: "parallel-web", definition: fmt.Sprintf(custom, "parallel-web")},
+		{name: "parallel-web with another custom server", id: "parallel-web", definition: fmt.Sprintf(custom, "parallel-web") + sibling},
+		{name: "same endpoint with custom headers", id: "parallel-web", definition: customHeaders},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			require.NoError(t, install.Run(root, install.Options{System: install.RealSystem{}}))
 			configPath := filepath.Join(root, ".agent-layer", "config.toml")
-			before := []byte(basicAgentConfig() + custom + tc.extra)
+			before := []byte(basicAgentConfig() + tc.definition)
 			require.NoError(t, os.WriteFile(configPath, before, 0o600))
 			want, err := config.ParseConfig(before, configPath)
 			require.NoError(t, err)
+			var kept []string
+			for _, server := range want.MCP.Servers {
+				if config.IsAgentEnabled(server.Enabled) {
+					kept = append(kept, server.ID)
+				}
+			}
 			approval, ok := approvalModeLabelForValue(config.ApprovalModeNone)
 			require.True(t, ok)
 			answers := scriptedAnswers{
@@ -161,7 +180,7 @@ args = ["--custom"]
 					messages.WizardGitTrackingTitle:             {},
 					messages.WizardEnableCLISkillsTitle:         {},
 					messages.WizardEnableDefaultMCPServersTitle: {},
-					messages.WizardKeepCustomMCPServersTitle:    {"parallel"},
+					messages.WizardKeepCustomMCPServersTitle:    kept,
 				},
 				Confirm: map[string]bool{
 					messages.WizardEnableWarningsPrompt: false,
@@ -180,6 +199,14 @@ args = ["--custom"]
 			got, err := config.ParseConfig(data, configPath)
 			require.NoError(t, err)
 			assert.Equal(t, want.MCP.Servers, got.MCP.Servers)
+			if tc.id == "parallel-web" {
+				answers.MultiSelect[messages.WizardEnableDefaultMCPServersTitle] = []string{tc.id}
+				ui = &ScriptedUI{answers: answers, used: map[string]struct{}{}}
+				require.ErrorContains(t, Run(root, ui, alsync.RunContext, ""), "is not one of")
+				after, err := os.ReadFile(configPath)
+				require.NoError(t, err)
+				assert.Equal(t, data, after, "an occupied preset cannot change the custom entry")
+			}
 		})
 	}
 }
