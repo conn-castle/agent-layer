@@ -179,7 +179,7 @@ Every provider and arm receives the same prefix immediately before the raw task 
 
 The instructions-and-skills arm uses the prefixed task in both the workflow's `{{task}}` placeholder and its `spec.md`. The custom-runner arm passes the same prefixed task through `$AL_BENCHMARK_TASK_FILE`.
 
-Before execution, every arm saves and removes the task repository's `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `GEMINI.md`, and `.github/copilot-instructions.md`. The bare arm starts with those paths absent. Treatment arms then project their declared Agent Layer instructions. Before exporting `model.patch`, the adapter restores the original files and symlinks and removes any new files at paths that were originally absent. Changes to these paths are excluded from all submissions.
+Before execution, every arm saves and removes the task repository's top-level instruction files (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`, `GEMINI.md`, and `.github/copilot-instructions.md`) and marks tracked removals `skip-worktree` so `git status` stays clean. The bare arm starts with those paths absent. Treatment arms then project their declared Agent Layer instructions. Before exporting `model.patch`, the adapter restores the original files and symlinks, clears `skip-worktree`, and removes any new files at paths that were originally absent. Changes to these paths are excluded from all submissions and rejected by the host-side normalizer as a fail-closed backstop.
 
 ## Custom runner arms
 

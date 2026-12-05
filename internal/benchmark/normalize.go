@@ -723,7 +723,8 @@ func submittedPatchBytes(stage string, request ExecutionRequest) (int64, error) 
 	}
 	// The Pier adapter excludes these repository instructions from every arm.
 	strippedInstructions := []string{
-		"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md",
+		"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md",
+		".claude/CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md",
 	}
 	treatment := request.Arm == ArmTreatment
 	if request.recoveryOnly {

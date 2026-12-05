@@ -79,10 +79,12 @@ PROVIDER_WORKSPACE_PATHS = {
     "antigravity": (".agy", ".gemini"),
 }
 STRIPPED_REPO_INSTRUCTION_PATHS = (
-    "AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md",
+    "AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md",
+    ".claude/CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md",
 )
 PROJECTED_PATHS = (
-    *STRIPPED_REPO_INSTRUCTION_PATHS,
+    "AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md",
+    "GEMINI.md", ".github/copilot-instructions.md",
     ".gitignore", ".agent", ".agents", ".agent-layer", ".codex", ".copilot", ".gemini", ".mcp.json",
     ".agy", ".claude", ".claude-config", ".grok", ".grok-config", ".vscode/mcp.json", ".vscode/settings.json",
     "docs/agent-layer",
@@ -293,7 +295,11 @@ class WorkspaceSubmission:
         exclusions = [f":(exclude,glob){self.exclusion_glob(path)}" for path in ignored_links]
         for path in (*self.excluded_paths, *nested):
             # git add reads omitted .gitignore files from the index, but check-ignore doesn't.
-            if index_only_ignore_dirs.isdisjoint(Path(path).parents):
+            # Also skip paths whose parent directory is a symlink (git check-ignore exits 128).
+            if (
+                index_only_ignore_dirs.isdisjoint(Path(path).parents)
+                and not any((directory / parent).is_symlink() for parent in Path(path).parents if parent != Path("."))
+            ):
                 # "./" protects a leading colon without literal pathspec magic,
                 # which check-ignore rejects.
                 try:
@@ -1436,12 +1442,19 @@ class _AgentLayerTreatment:
         preserve = (
             f"set -e; cd {shlex.quote(workspace)}; "
             f"original={shlex.quote(REMOTE_ORIGINAL)}; mkdir -p \"$original\"; "
+            '_al_parent_is_link() { _d=$(dirname "$1"); while [ "$_d" != "." ] && [ "$_d" != "/" ]; do '
+            '[ -L "$_d" ] && return 0; _d=$(dirname "$_d"); done; return 1; }; '
             f"for path in {shlex.join(self._preserved_workspace_paths())}; do "
+            "if _al_parent_is_link \"$path\"; then continue; fi; "
             "key=$(printf '%s' \"$path\" | tr / _); "
             "if test -e \"$path\" || test -L \"$path\"; then "
             "mkdir -p \"$original/$key\"; cp -a \"$path\" \"$original/$key/value\"; "
             "else : > \"$original/$key.absent\"; fi; done; "
-            f"rm -rf -- {shlex.join(STRIPPED_REPO_INSTRUCTION_PATHS)}"
+            f"for path in {shlex.join(STRIPPED_REPO_INSTRUCTION_PATHS)}; do "
+            "if _al_parent_is_link \"$path\"; then continue; fi; "
+            "rm -rf -- \"$path\"; "
+            "git -c safe.directory='*' update-index --skip-worktree -- \"$path\" 2>/dev/null || true; "
+            "done"
         )
         await self.exec_as_agent(environment, command=preserve)
         if self._treatment_mode == "bare":
@@ -1838,11 +1851,18 @@ for session_id in sorted(ids):
             environment,
             command=(
                 f"set -e; cd {shlex.quote(workspace)}; original={shlex.quote(REMOTE_ORIGINAL)}; "
+                '_al_parent_is_link() { _d=$(dirname "$1"); while [ "$_d" != "." ] && [ "$_d" != "/" ]; do '
+                '[ -L "$_d" ] && return 0; _d=$(dirname "$_d"); done; return 1; }; '
                 f"for path in {shlex.join(self._preserved_workspace_paths())}; do "
-                "key=$(printf '%s' \"$path\" | tr / _); rm -rf \"$path\"; "
+                "if _al_parent_is_link \"$path\"; then continue; fi; "
+                "key=$(printf '%s' \"$path\" | tr / _); rm -rf -- \"$path\"; "
                 "if test ! -f \"$original/$key.absent\"; then "
                 "mkdir -p \"$(dirname \"$path\")\"; "
-                "cp -a \"$original/$key/value\" \"$path\"; fi; done"
+                "cp -a \"$original/$key/value\" \"$path\"; fi; done; "
+                f"for path in {shlex.join(STRIPPED_REPO_INSTRUCTION_PATHS)}; do "
+                "if _al_parent_is_link \"$path\"; then continue; fi; "
+                "git -c safe.directory='*' update-index --no-skip-worktree -- \"$path\" 2>/dev/null || true; "
+                "done"
             ),
         )
         digest_path = str(EnvironmentPaths.agent_dir / "submission.sha256")
