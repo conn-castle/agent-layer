@@ -3,6 +3,29 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.7.0 - 2026-12-05
+
+### Added
+- Restrict which configured repository skills a dispatched conversation loads with `al dispatch start --no-skills` or repeatable `--allow-skill <name>` flags, or `"allowed_skills"` in MCP `dispatch_start` (omit for all configured repo skills, `[]` for none, or an explicit allowlist). Enforcement works across Codex, Claude, Muse, Grok, and Antigravity without modifying shared checkout skill directories. `start` validates names before launch, rejects an excluded `--skill`, persists the scope across `continue` (including `continue --reservation`), and reports `session_skills.supported` in `options` (#597).
+- Add SWE-rebench V2 (`ibragim-badertdinov/swe-rebench-07-2026@2026-07-r4`) as a benchmark source in `al-benchmark`, with readiness checks, isolated offline verification with patch export, binary resolved-rate study reports, and verifier replay/timeout recovery (#599).
+- Add shared DeltaSelect selection math, a pinned-shard SWE-rebench V2 selector CLI (`scripts/swe-rebench-deltaselect.js`), and a SWE-rebench V2 benchmark switcher in the DeltaSelect web planner defaulting to SWE-rebench V2 alongside DeepSWE (#599, #601).
+
+### Changed
+- Benchmark arms now share a clean starting baseline: every provider, arm, skills workflow, and custom runner receives a common headless-autonomy prefix before the task text. Before execution, the adapter saves and temporarily removes top-level repository instruction files (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`, `GEMINI.md`, and `.github/copilot-instructions.md`), marks tracked removals `skip-worktree`, restores originals before export, and excludes changes to those paths from submitted patches. Historical submissions retain their original patch rules during recovery (#603).
+
+### Fixed
+- Agent Dispatch reaps a zombie provider leader before checking whether its process group is dead, so clean leader exits with no remaining descendants no longer trigger spurious group termination. Post-SIGKILL termination proof now uses a separate 5-second bounded window while keeping the 1-second SIGTERM grace period, and intentional forced pipe closure no longer masks the primary error or triggers spurious ACP/JSONL frame decode failures (#605).
+- Benchmark submission collection from linked worktrees now checks directory symlinks against directory-only ignore rules (including `info/exclude` and omitted skip-worktree `.gitignore` files) instead of staging them as competing untracked submissions, while preserving tracked, force-staged, and non-ignored symlinks. Failed submission collection writes redacted diagnostics to `submission-error.txt` and surfaces a bounded, escaped excerpt on preflight and retained runs (#596).
+- SWE-rebench V2 verifier report decoding accepts both boolean verdicts (`true`/`false`) and Harbor status strings (`PASSED`, `FAILED`, `NOT_FOUND`, `SKIPPED`, `ERROR`), rejecting unknown or null values (#600).
+- SWE-rebench V2 preflight selects an unignored untracked probe path in repositories whose `.gitignore` hides `*.txt`, and privately resolves preinstalled offline `uv`-managed Python 3 in containers lacking `python3` on `PATH` without mutating container `PATH` (#602).
+
+### Upgrade notes
+- `safe auto` for session-scoped dispatch skills, dispatch termination reliability fixes, SWE-rebench V2 benchmark support, and DeltaSelect updates. Run `al upgrade plan` then `al upgrade` in the main checkout and reconnect existing Agent Layer MCP servers.
+- `needs review` before downgrading. Conversations started in v1.7.0 with `--no-skills`, `--allow-skill`, or MCP `allowed_skills` write `session_skills` to `.agent-layer/state/dispatch/<handle>.json`. v1.0.0 through v1.6.0 strictly decode session files during retention, so any record carrying `session_skills` blocks `al dispatch start` and reservation operations across the project on those older versions. Stay on v1.7.0 or newer to keep using those handles. For a planned downgrade, finish active runs, save needed results, and archive incompatible session files outside the dispatch state directory before switching back. When downgrading to v1.5.0 or earlier, the v1.6.0 `origin_workspace_root` and `origin_work_dir` session-record note also applies.
+- `needs review` before resuming a benchmark study. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.7.0`. The shared Pier adapter changed in #596, #599, #602, and #603, which changes all study and arm identities, including bare arms. A normal run can repeat cells and incur provider charges. Use `--recover-only` to regenerate compatible completed reports or finalize evidence-backed terminal verifier timeouts without paid calls.
+- `needs review` when upgrading from before v1.6.0 with existing linked worktrees, from before v1.3.0 with Muse ownership receipts, or from before v1.2.0 with hand-added Antigravity native `permissions.allow` grants. See the migration table in the upgrade guide.
+- `breaking/manual` when upgrading from before v1.5.0 with older dispatch provider CLIs (update Antigravity to 1.5.1 or newer and Grok to 1.0.25 or newer, as applicable, before upgrading) or for projects below v1.0.0 (first run `al upgrade` with the v1.0.0 executable).
+
 ## v1.6.0 - 2026-12-02
 
 ### Added
