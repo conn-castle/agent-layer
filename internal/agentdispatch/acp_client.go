@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -237,14 +238,16 @@ func runACPDispatch(
 
 	if len(client.cfg.SessionMCPServers) > 0 {
 		if err := client.verifySessionMCPReady(sessionID); err != nil {
-			_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
+			if !errors.Is(err, os.ErrClosed) {
+				_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
+			}
 			return err
 		}
 	}
 
 	promptResp, err := client.callPrompt(sessionID, string(prompt))
 	if err != nil {
-		if !client.cancelled {
+		if !client.cancelled && !errors.Is(err, os.ErrClosed) {
 			_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
 		}
 		return err

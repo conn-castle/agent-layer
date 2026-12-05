@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -311,4 +313,161 @@ done`
 			}
 		})
 	}
+}
+
+func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
+	t.Parallel()
+	const terminalPrefix = `printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'; `
+
+	for _, tc := range []struct {
+		name           string
+		script         string
+		wantPrimary    string
+		waitForEvent   string
+		triggerFromEnd bool
+	}{
+		{
+			name:           "abandon unproven with open stderr",
+			script:         terminalPrefix + `exec 1>&-; printf 'provider stderr line\n' >&2; sleep 30`,
+			waitForEvent:   `"complete"`,
+			triggerFromEnd: true,
+		},
+		{
+			name:           "abandon unproven with open stdout and stderr",
+			script:         terminalPrefix + `printf 'provider stderr line\n' >&2; sleep 30`,
+			waitForEvent:   `"complete"`,
+			triggerFromEnd: true,
+		},
+		{
+			name:        "abandon unproven preserves prior semantic failure",
+			script:      `printf 'provider stderr line\n' >&2; printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"turn.failed","message":"provider refused"}\n'; sleep 30`,
+			wantPrimary: "provider refused",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pid int
+			triggerDone := make(chan struct{})
+			stopTrigger := make(chan struct{})
+			triggerStarted := false
+			t.Cleanup(func() {
+				close(stopTrigger)
+				if triggerStarted {
+					<-triggerDone
+				}
+				if pid > 0 {
+					_ = syscall.Kill(-pid, syscall.SIGKILL)
+					var status syscall.WaitStatus
+					_, _ = syscall.Wait4(pid, &status, 0, nil)
+				}
+			})
+			_, err = executeProviderWithTermination(
+				providerCommand{
+					Path:     "/bin/sh",
+					Args:     []string{"-c", tc.script},
+					Env:      os.Environ(),
+					Provider: AgentCodex,
+				},
+				nil,
+				run,
+				root,
+				nil,
+				func(string) error { return nil },
+				func(cmd *exec.Cmd, record RunRecord, grace time.Duration) (*providerTermination, error) {
+					pid = record.PID
+					// Use a mismatched start identity so termination fails immediately
+					// and deterministically enters abandonUnproven() while pipes are open.
+					group := ownedProviderProcessGroup{
+						pid:   record.PID,
+						pgid:  record.ProcessGroupID,
+						start: record.ProcessStartIdentity + "-unproven",
+					}
+					termination := &providerTermination{group: group, grace: 50 * time.Millisecond, done: make(chan struct{})}
+					if tc.triggerFromEnd {
+						triggerStarted = true
+						go func() {
+							defer close(triggerDone)
+							deadline := time.Now().Add(2 * time.Second)
+							for time.Now().Before(deadline) {
+								stderrData, _ := os.ReadFile(record.StderrPath) // #nosec G304 -- test-owned run directory.
+								eventsData, _ := os.ReadFile(record.EventsPath) // #nosec G304 -- test-owned run directory.
+								if strings.Contains(string(stderrData), "provider stderr line") && strings.Contains(string(eventsData), tc.waitForEvent) {
+									termination.request()
+									return
+								}
+								select {
+								case <-stopTrigger:
+									return
+								case <-time.After(10 * time.Millisecond):
+								}
+							}
+							termination.request()
+						}()
+					}
+					return termination, nil
+				},
+			)
+			requireDispatchExitCode(t, err, ExitTargetFailure)
+			var unproven *unprovenProviderTerminationError
+			if !errors.As(err, &unproven) {
+				t.Fatalf("expected unprovenProviderTerminationError, got %T: %v", err, err)
+			}
+			if !errors.Is(err, errProviderGroupIdentityMismatch) {
+				t.Fatalf("expected termination error %v, got: %v", errProviderGroupIdentityMismatch, err)
+			}
+			if tc.wantPrimary != "" && !strings.Contains(err.Error(), tc.wantPrimary) {
+				t.Fatalf("expected primary failure %q in: %v", tc.wantPrimary, err)
+			}
+			for _, forbidden := range []string{"file already closed", "capture provider stderr", "capture dispatch provider diagnostics", "capture dispatch provider output"} {
+				if strings.Contains(err.Error(), forbidden) {
+					t.Fatalf("forced pipe close leaked spurious error %q in: %v", forbidden, err)
+				}
+			}
+			if tc.triggerFromEnd {
+				stderrCaptured, readErr := os.ReadFile(run.Record.StderrPath) // #nosec G304 -- test-owned run directory.
+				if readErr != nil || !strings.Contains(string(stderrCaptured), "provider stderr line") {
+					t.Fatalf("captured stderr = %q, %v", stderrCaptured, readErr)
+				}
+			}
+		})
+	}
+
+	t.Run("shutdown deadline with open stderr", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = executeProvider(
+			providerCommand{
+				Path:     "/bin/sh",
+				Args:     []string{"-c", terminalPrefix + `exec 1>&-; printf 'provider stderr line\n' >&2; sleep 30`},
+				Env:      os.Environ(),
+				Provider: AgentCodex,
+			},
+			nil,
+			run,
+			root,
+			nil,
+			func(string) error { return nil },
+		)
+		requireDispatchExitCode(t, err, ExitTargetFailure)
+		if !strings.Contains(err.Error(), "provider did not exit and close output streams within") || !strings.Contains(err.Error(), "stderr_drained=false") {
+			t.Fatalf("expected shutdown deadline error with stderr_drained=false, got: %v", err)
+		}
+		for _, forbidden := range []string{"file already closed", "capture provider stderr", "capture dispatch provider diagnostics"} {
+			if strings.Contains(err.Error(), forbidden) {
+				t.Fatalf("forced pipe close leaked spurious error %q in: %v", forbidden, err)
+			}
+		}
+		if !providerProcessGroupDead(run.Record.ProcessGroupID) {
+			t.Fatal("shutdown deadline left provider process group alive")
+		}
+	})
 }
