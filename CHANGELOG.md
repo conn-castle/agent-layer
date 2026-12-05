@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+- The wizard offers an opt-in `parallel-web` preset for anonymous web search and page fetch. Tool inputs go to Parallel. Existing custom `parallel` servers and saved answers are unchanged.
+
 ## v1.6.0 - 2026-12-02
 
 ### Added

@@ -2,6 +2,8 @@ package wizard
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 
 	toml "github.com/pelletier/go-toml/v2"
 
@@ -19,6 +21,9 @@ const catalogTemplatePath = "mcp-catalog.toml"
 type DefaultMCPServer struct {
 	ID          string
 	RequiredEnv []string
+	// exactPreset is the immutable catalog definition for presets that must
+	// yield their ID to an existing custom server.
+	exactPreset *config.MCPServer
 }
 
 // loadDefaultMCPServers returns default MCP servers derived from the wizard catalog file.
@@ -32,15 +37,52 @@ func loadDefaultMCPServers() ([]DefaultMCPServer, error) {
 	defaults := make([]DefaultMCPServer, 0, len(servers))
 	for _, server := range servers {
 		required := config.RequiredEnvVarsForMCPServer(server)
-		defaults = append(defaults, DefaultMCPServer{
+		entry := DefaultMCPServer{
 			ID:          server.ID,
 			RequiredEnv: required,
-		})
+		}
+		if server.ID == "parallel-web" {
+			entry.exactPreset = &server
+		}
+		defaults = append(defaults, entry)
 	}
 	if len(defaults) == 0 {
 		return nil, fmt.Errorf(messages.WizardCatalogNoMCPServers)
 	}
 	return defaults, nil
+}
+
+// availableMCPDefaults hides a preset if its ID is occupied by a different
+// definition. An exact preset remains a catalog choice when disabled.
+func availableMCPDefaults(defaults []DefaultMCPServer, configured []config.MCPServer) []DefaultMCPServer {
+	return slices.DeleteFunc(slices.Clone(defaults), func(entry DefaultMCPServer) bool {
+		if entry.exactPreset == nil {
+			return false
+		}
+		preset := mcpPresetDefinition(*entry.exactPreset)
+		for _, server := range configured {
+			if server.ID == entry.ID && !reflect.DeepEqual(mcpPresetDefinition(server), preset) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// mcpPresetDefinition compares only effective settings, even after a lenient load.
+func mcpPresetDefinition(server config.MCPServer) config.MCPServer {
+	server.Enabled = nil
+	// An omitted or empty client list both apply to all clients.
+	if len(server.Clients) == 0 {
+		server.Clients = nil
+	}
+	if server.Transport == config.TransportHTTP {
+		// Config validation also discards stdio-only fields for HTTP servers.
+		server.Command = ""
+		server.Args = nil
+		server.Env = nil
+	}
+	return server
 }
 
 // loadCatalogMCPServers parses the embedded mcp-catalog.toml file into typed MCP server entries.
