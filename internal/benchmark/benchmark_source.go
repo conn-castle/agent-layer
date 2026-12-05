@@ -29,7 +29,22 @@ const (
 const sweRebenchReadinessCheck = `#!/bin/bash
 set -euo pipefail
 command -v git >/dev/null 2>&1 || { echo "git is required in task container" >&2; exit 1; }
-command -v python3 >/dev/null 2>&1 || { echo "python3 is required in task container" >&2; exit 1; }
+py=""
+if command -v python3 >/dev/null 2>&1; then
+  py=$(command -v python3)
+else
+  uv_bin=$(command -v uv 2>/dev/null || true)
+  if [ -z "$uv_bin" ] && [ -x /root/.local/bin/uv ]; then
+    uv_bin=/root/.local/bin/uv
+  fi
+  if [ -n "$uv_bin" ]; then
+    py=$(cd / && "$uv_bin" --no-cache python find --no-config --no-project --no-python-downloads 3 2>/dev/null || true)
+  fi
+fi
+if [ -z "$py" ] || [ ! -x "$py" ]; then
+  echo "python3 (or an offline uv-managed Python 3) is required in task container" >&2
+  exit 1
+fi
 ws=""
 for candidate in "$PWD" /app /testbed /workspace /repo; do
   if [ -n "$candidate" ] && git -c safe.directory='*' -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -43,7 +58,7 @@ if [ -z "$ws" ]; then
 fi
 base=$(git -c safe.directory='*' -C "$ws" rev-parse HEAD)
 git -c safe.directory='*' -C "$ws" merge-tree --write-tree --no-messages "$base" "$base" >/dev/null
-python3 -c 'import json'
+"$py" -IS -c 'import json, sys; assert sys.version_info[0] == 3'
 `
 
 type benchmarkTarget struct {

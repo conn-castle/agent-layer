@@ -598,3 +598,159 @@ func TestPreserveReplayPatchRejectsMismatchedPatchAfterPartialWrite(t *testing.T
 	require.NoError(t, preserveReplayPatch(stage))
 	require.NoError(t, verifySubmissionDigest(preserved, filepath.Join(stage, marker)))
 }
+
+func TestPreflightWorktreeProbeHandlesGitignorePatterns(t *testing.T) {
+	const script = `
+import hashlib
+import json
+import os
+import re
+import shutil
+
+def exercise(case):
+    with tempfile.TemporaryDirectory() as path:
+        root = Path(path) / "app"
+        root.mkdir()
+        excluded = [".agent-layer", ".gitignore", "AGENTS.md"]
+        submit = WorkspaceSubmission(root, excluded)
+        submit.snapshot_path = Path(path) / "baseline.json"
+        git = submit.git
+        git("init", "-q", "-b", "base")
+        (root / ".agent-layer").mkdir()
+        (root / ".agent-layer" / "config").write_text("orig\n")
+        if case == "ignore-txt":
+            # Mirrors microsoft/typescript-go where *.txt is gitignored.
+            (root / ".gitignore").write_text("*.txt\n")
+            (root / "main.go").write_text("package main\n")
+        elif case == "ignore-root-probes":
+            (root / ".gitignore").write_text("*.probe\nagent-layer-preflight\nal_preflight_probe\n")
+            (root / "src").mkdir()
+            (root / "src" / "app.go").write_text("package src\n")
+        elif case == "allowlist-gitignore":
+            (root / ".gitignore").write_text("*\n!src/\n!src/**/*.ts\n")
+            (root / "src").mkdir()
+            (root / "src" / "index.ts").write_text("export const x = 1;\n")
+        elif case == "allowlist-untracked-ext":
+            # Allowlist unignores *.ts even though no .ts file is tracked yet.
+            (root / ".gitignore").write_text("*\n!*.ts\n")
+            (root / "README.md").write_text("readme\n")
+        elif case == "allowlist-compound-ext-tracked":
+            (root / ".gitignore").write_text("*\n!*.d.ts\n")
+            (root / "types.d.ts").write_text("export type T = string;\n")
+        elif case == "allowlist-compound-ext-untracked":
+            (root / ".gitignore").write_text("*\n!*.d.ts\n")
+            (root / "README.md").write_text("readme\n")
+        elif case == "allowlist-prefix-tracked":
+            (root / ".gitignore").write_text("*\n!test_*.py\n")
+            (root / "test_example.py").write_text("def test_ok(): pass\n")
+        elif case == "allowlist-prefix-untracked":
+            (root / ".gitignore").write_text("*\n!test_*.py\n")
+            (root / "README.md").write_text("readme\n")
+        elif case == "overlong-tracked-name-skipped":
+            (root / ".gitignore").write_text("*\n!test_*.py\n!src/\n!src/*.go\n")
+            long_name = "test_" + ("a" * 247) + ".py"
+            assert len(long_name.encode("utf-8")) == 255
+            (root / long_name).write_text("def test_long(): pass\n")
+            (root / "src").mkdir()
+            (root / "src" / "ok.go").write_text("package src\n")
+        elif case == "glob-metachar-tracked-name":
+            (root / ".gitignore").write_text("*\n!file*.txt\n")
+            (root / "file[1].txt").write_text("bracketed\n")
+        elif case == "cleanup-on-exception":
+            (root / ".gitignore").write_text("")
+            (root / "main.go").write_text("package main\n")
+        elif case == "ignore-everything":
+            (root / ".gitignore").write_text("*\n!README.md\n")
+            (root / "README.md").write_text("readme\n")
+        elif case == "excluded-dir-skipped":
+            (root / ".gitignore").write_text("*\n!.agent-layer/\n!.agent-layer/**\n!pkg/\n!pkg/**\n")
+            (root / ".agent-layer" / "tracked.go").write_text("package al\n")
+            (root / "pkg").mkdir()
+            (root / "pkg" / "item.go").write_text("package pkg\n")
+        else:
+            raise AssertionError(f"unknown case {case}")
+        git("add", "-f", ".")
+        git("-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-qm", "Base")
+        base = git("rev-parse", "HEAD").decode().strip()
+        submit.snapshot()
+
+        worktree = Path(path) / "preflight-worktree"
+        if case == "cleanup-on-exception":
+            def fail_batch(*args, **kwargs):
+                raise OSError("simulated probe failure")
+            submit._check_ignored_batch = fail_batch
+            try:
+                submit.prepare_preflight_worktree(str(worktree))
+                raise AssertionError("expected simulated probe failure to propagate")
+            except OSError as exc:
+                assert "simulated probe failure" in str(exc), exc
+            assert not worktree.exists(), "exception during prepare_preflight_worktree must remove worktree"
+            listed = git("worktree", "list", "--porcelain").decode()
+            assert str(worktree) not in listed, listed
+            return
+        if case == "ignore-everything":
+            try:
+                submit.prepare_preflight_worktree(str(worktree))
+                raise AssertionError("expected ignore-everything repo to fail explicitly instead of force-staging")
+            except RuntimeError as exc:
+                assert "unignored preflight worktree probe" in str(exc), exc
+            assert not worktree.exists(), "failed preflight probe must clean up its worktree"
+            return
+
+        submit.prepare_preflight_worktree(str(worktree))
+        status_lines = [line for line in git("status", "--porcelain", "--untracked-files=all", directory=worktree).decode().splitlines() if line]
+        assert len(status_lines) == 1, (case, status_lines)
+        # Must always be a genuine untracked file (never force-staged) so
+        # preflight exercises normal git add -A untracked capture.
+        assert status_lines[0].startswith("?? "), (case, status_lines)
+        probe_rel = status_lines[0][3:]
+        if case == "ignore-txt":
+            assert not probe_rel.endswith(".txt"), (case, probe_rel)
+        elif case == "allowlist-gitignore":
+            assert probe_rel == "src/agent-layer-preflight.ts", (case, probe_rel)
+        elif case == "allowlist-untracked-ext":
+            assert probe_rel == "agent-layer-preflight.ts", (case, probe_rel)
+        elif case in ("allowlist-compound-ext-tracked", "allowlist-compound-ext-untracked"):
+            assert probe_rel == "agent-layer-preflight.d.ts", (case, probe_rel)
+        elif case == "allowlist-prefix-tracked":
+            assert probe_rel == "test_example_al_preflight.py", (case, probe_rel)
+        elif case == "allowlist-prefix-untracked":
+            assert probe_rel == "test_al_preflight.py", (case, probe_rel)
+        elif case == "overlong-tracked-name-skipped":
+            assert probe_rel == "src/agent-layer-preflight.go", (case, probe_rel)
+        elif case == "glob-metachar-tracked-name":
+            assert probe_rel == "file[1]_al_preflight.txt", (case, probe_rel)
+        elif case == "excluded-dir-skipped":
+            assert probe_rel == "pkg/agent-layer-preflight.go", (case, probe_rel)
+        assert not probe_rel.startswith(".agent-layer/"), (case, probe_rel)
+
+        conflicts = Path(path) / "conflicts"
+        diagnostic = Path(path) / "submission-error.txt"
+        submit.collect_with_diagnostic(str(conflicts), str(diagnostic))
+        digest_file = Path(path) / "submission.sha256"
+        staged_patch = Path(path) / "model.patch"
+        submit.digest(str(digest_file), True, str(staged_patch))
+        patch_bytes = staged_patch.read_bytes()
+        assert patch_bytes and probe_rel.encode() in patch_bytes, (case, probe_rel, patch_bytes)
+        assert digest_file.read_text().strip() == hashlib.sha256(patch_bytes).hexdigest()
+        assert git("diff", "--name-only", base, "HEAD").decode().splitlines() == [probe_rel]
+
+for case in (
+    "ignore-txt",
+    "ignore-root-probes",
+    "allowlist-gitignore",
+    "allowlist-untracked-ext",
+    "allowlist-compound-ext-tracked",
+    "allowlist-compound-ext-untracked",
+    "allowlist-prefix-tracked",
+    "allowlist-prefix-untracked",
+    "overlong-tracked-name-skipped",
+    "glob-metachar-tracked-name",
+    "cleanup-on-exception",
+    "ignore-everything",
+    "excluded-dir-skipped",
+):
+    exercise(case)
+`
+	runWorkspaceSubmissionScript(t, script)
+}
