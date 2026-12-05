@@ -152,7 +152,7 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 	result.DurationSeconds = &duration
 	result.InvocationCount = 1
 
-	result.PatchBytes, err = submittedPatchBytes(stage, request.Arm == ArmTreatment)
+	result.PatchBytes, err = submittedPatchBytes(stage, request)
 	if err != nil {
 		return AttemptResult{}, err
 	}
@@ -709,7 +709,7 @@ func dispatchRecordMatchesTarget(record dispatchConformanceRecord, targets []Tre
 	return false
 }
 
-func submittedPatchBytes(stage string, treatment bool) (int64, error) {
+func submittedPatchBytes(stage string, request ExecutionRequest) (int64, error) {
 	patches, err := stageJobFiles(stage, false, isSubmittedModelPatch)
 	if err != nil {
 		return 0, fmt.Errorf("find submitted model patch: %w", err)
@@ -717,26 +717,44 @@ func submittedPatchBytes(stage string, treatment bool) (int64, error) {
 	if len(patches) != 1 {
 		return 0, fmt.Errorf("pier produced %d submitted model patches; expected one", len(patches))
 	}
-	info, err := os.Stat(patches[0])
-	if err != nil {
-		return 0, fmt.Errorf("inspect submitted model patch: %w", err)
-	}
-	if !treatment {
-		return info.Size(), nil
-	}
 	data, err := os.ReadFile(patches[0]) // #nosec G304 -- path was discovered below the restricted attempt stage.
 	if err != nil {
 		return 0, fmt.Errorf("read submitted model patch: %w", err)
 	}
-	for _, forbidden := range []string{
-		"diff --git a/AGENTS.md ", "diff --git a/.agents/",
-		"diff --git a/.agent-layer/", "diff --git a/docs/agent-layer/",
-	} {
-		if bytes.Contains(data, []byte(forbidden)) {
+	// The Pier adapter excludes these repository instructions from every arm.
+	strippedInstructions := []string{
+		"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md",
+		".claude/CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md",
+	}
+	treatment := request.Arm == ArmTreatment
+	if request.recoveryOnly {
+		// Recover retained submissions under the contract they ran with.
+		adapter, err := embeddedPierAdapterSHA256()
+		if err != nil {
+			return 0, err
+		}
+		if request.AdapterSHA256 != adapter {
+			strippedInstructions = nil
+			if treatment {
+				strippedInstructions = []string{"AGENTS.md"}
+			}
+		}
+	}
+	for rawLine := range bytes.Lines(data) {
+		line := strings.TrimSuffix(string(rawLine), "\n")
+		for _, path := range strippedInstructions {
+			switch line {
+			case "diff --git a/" + path + " b/" + path, "rename from " + path, "rename to " + path, "copy to " + path:
+				return 0, fmt.Errorf("submitted model.patch changes stripped repository instruction file %s", path)
+			}
+		}
+		if treatment && (strings.HasPrefix(line, "diff --git a/.agents/") ||
+			strings.HasPrefix(line, "diff --git a/.agent-layer/") ||
+			strings.HasPrefix(line, "diff --git a/docs/agent-layer/")) {
 			return 0, fmt.Errorf("submitted model.patch contains injected treatment file")
 		}
 	}
-	return info.Size(), nil
+	return int64(len(data)), nil
 }
 
 type codexSessionUsage struct {

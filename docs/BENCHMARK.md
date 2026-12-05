@@ -171,6 +171,16 @@ The task line distinguishes a task-specific failure from Docker capacity, regist
 
 Treatment bundles exclude project memory and personal context. Declared benchmark instructions must therefore be self-contained; instructions that reference excluded project-state documents such as `CONTEXT.md`, `DECISIONS.md`, or `MEMORY.md`, or paths beneath `guides/`, fail before provider execution instead of producing treatment-only failed reads.
 
+## Starting baseline
+
+Every provider and arm receives the same prefix immediately before the raw task text. SWE-rebench V2 tasks are GitHub issue reports, and some task repositories include disclaimers that ask the agent to wait for a human response.
+
+> Implement the requested fix directly in this repository and verify it with appropriate tests. You are running in a non-interactive environment: work autonomously without asking for user confirmation, input, or acknowledgment of informational disclaimers.
+
+The instructions-and-skills arm uses the prefixed task in both the workflow's `{{task}}` placeholder and its `spec.md`. The custom-runner arm passes the same prefixed task through `$AL_BENCHMARK_TASK_FILE`.
+
+Before execution, every arm saves and removes the task repository's top-level instruction files (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`, `GEMINI.md`, and `.github/copilot-instructions.md`) and marks tracked removals `skip-worktree` so `git status` stays clean. The bare arm starts with those paths absent. Treatment arms then project their declared Agent Layer instructions. Before exporting `model.patch`, the adapter restores the original files and symlinks, clears `skip-worktree`, and removes any new files at paths that were originally absent. Changes to these paths are excluded from all submissions and rejected by the host-side normalizer as a fail-closed backstop.
+
 ## Custom runner arms
 
 An experiment in `study.toml` may declare `runner = "<relative-dir>"` to benchmark an external orchestrator or workflow engine that drives the study's locked provider through `al dispatch` inside the DeepSWE container:
@@ -198,7 +208,7 @@ Build-time installation and pinning expectations:
 
 Runtime execution, container `PATH`, and accounting:
 
-- At runtime, the adapter stages provider credentials, writes the verbatim task prompt outside the repository to `$AL_BENCHMARK_TASK_FILE`, and executes `/opt/agent-layer-benchmark-runner/run` via Pier's container agent user (`exec_as_agent`, matching all other benchmark arms) in the task repository (default `/app` for DeepSWE; dynamically resolved for SWE-rebench V2 and exported as `AL_BENCHMARK_WORKSPACE`) in its own process group with `AL_BENCHMARK_TASK_FILE`, `AL_BENCHMARK_AGENT`, `AL_BENCHMARK_MODEL`, and `AL_BENCHMARK_REASONING_EFFORT` set.
+- At runtime, the adapter stages provider credentials, writes the task with the shared headless-autonomy prefix outside the repository to `$AL_BENCHMARK_TASK_FILE`, and executes `/opt/agent-layer-benchmark-runner/run` via Pier's container agent user (`exec_as_agent`, matching all other benchmark arms) in the task repository (default `/app` for DeepSWE; dynamically resolved for SWE-rebench V2 and exported as `AL_BENCHMARK_WORKSPACE`) in its own process group with `AL_BENCHMARK_TASK_FILE`, `AL_BENCHMARK_AGENT`, `AL_BENCHMARK_MODEL`, and `AL_BENCHMARK_REASONING_EFFORT` set.
 - For DeepSWE, Pier forces `PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin` via `--agent-env` (with `~/.nvm` sourced for Codex and `$HOME/.local/bin` prepended for Claude). For SWE-rebench V2, the container's native `PATH` is preserved. Install runner executables into `/usr/local/bin` during `setup` or invoke them via explicit paths inside `run`.
 - `al` inside the container exports the root-owned locked target policy (`AL_BENCHMARK_DISPATCH_TARGETS`) to the Go runtime, so `al dispatch options` and `al dispatch start` (including leading root flags, duplicate flags, and `--reservation`) enforce the exact study target and return real availability, reservation, and quota capabilities.
 - Runner stdout/stderr are captured as bounded diagnostic artifacts (`custom-runner.stdout`, `custom-runner.stderr`, truncated on overflow rather than failing the process). On teardown, the adapter terminates the runner's process group before cancelling straggler dispatches, removes staged credentials, and collects dispatch evidence, provider sessions, and workspace patches.

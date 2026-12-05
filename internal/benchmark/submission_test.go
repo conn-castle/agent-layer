@@ -537,16 +537,47 @@ else:
 	require.ErrorContains(t, err, "collect benchmark submission: "+display+"\n"+cause.Error())
 }
 
-func TestBareSubmissionCanEditRepositoryInstructions(t *testing.T) {
+func TestSubmittedPatchRejectsStrippedRepositoryInstructions(t *testing.T) {
+	for _, arm := range []string{ArmBaseline, ArmTreatment} {
+		t.Run(arm, func(t *testing.T) {
+			request := ExecutionRequest{Arm: arm}
+			stage := t.TempDir()
+			patch := filepath.Join("jobs", "trial", benchmarkArtifactsDir, benchmarkModelPatchFile)
+			for _, path := range []string{
+				"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md",
+			} {
+				diff := "diff --git a/" + path + " b/" + path + "\ndeleted file mode 100644\n"
+				writeVerifierStageFile(t, stage, patch, diff)
+				_, err := submittedPatchBytes(stage, request)
+				require.ErrorContains(t, err, "stripped repository instruction file "+path)
+			}
+			writeVerifierStageFile(t, stage, patch, "diff --git a/docs/notes.md b/AGENTS.md\nsimilarity index 100%\nrename from docs/notes.md\nrename to AGENTS.md\n")
+			_, err := submittedPatchBytes(stage, request)
+			require.ErrorContains(t, err, "stripped repository instruction file AGENTS.md")
+
+			diff := "diff --git a/docs/AGENTS.md b/docs/AGENTS.md\n"
+			writeVerifierStageFile(t, stage, patch, diff)
+			size, err := submittedPatchBytes(stage, request)
+			require.NoError(t, err)
+			require.EqualValues(t, len(diff), size)
+		})
+	}
+}
+
+func TestSubmittedPatchAcceptsHistoricalBareRepositoryInstructionEditDuringRecovery(t *testing.T) {
 	stage := t.TempDir()
 	patch := filepath.Join("jobs", "trial", benchmarkArtifactsDir, benchmarkModelPatchFile)
 	diff := "diff --git a/AGENTS.md b/AGENTS.md\n"
 	writeVerifierStageFile(t, stage, patch, diff)
-	size, err := submittedPatchBytes(stage, false)
+	request := ExecutionRequest{Arm: ArmBaseline, recoveryOnly: true, AdapterSHA256: strings.Repeat("a", 64)}
+	size, err := submittedPatchBytes(stage, request)
 	require.NoError(t, err)
 	require.EqualValues(t, len(diff), size)
-	_, err = submittedPatchBytes(stage, true)
-	require.ErrorContains(t, err, "injected treatment file")
+
+	request.AdapterSHA256, err = embeddedPierAdapterSHA256()
+	require.NoError(t, err)
+	_, err = submittedPatchBytes(stage, request)
+	require.ErrorContains(t, err, "stripped repository instruction file AGENTS.md")
 }
 
 func TestPreservedSubmissionDigestSurvivesEvidenceSanitization(t *testing.T) {
