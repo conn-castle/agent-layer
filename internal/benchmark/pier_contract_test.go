@@ -1137,9 +1137,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert agent_py != root_py
 
     tools = ("sh", "bash", "base64", "git", "mkdir", "cp", "rm", "chmod", "find", "awk", "cat", "dirname", "basename", "mktemp", "mkfifo", "printf", "tr", "sleep", "readlink", "stat", "id")
-    def build_no_py_bin(name, target_py):
-        bin_dir = root / name
-        bin_dir.mkdir()
+    def build_no_py_bin(bin_dir, target_py):
+        bin_dir.mkdir(parents=True, exist_ok=True)
         for tool in tools:
             resolved = shutil.which(tool)
             if resolved:
@@ -1157,8 +1156,24 @@ with tempfile.TemporaryDirectory() as tmp:
         os.chmod(uv_stub, 0o755)
         return bin_dir
 
-    agent_no_py_bin = build_no_py_bin("agent-no-python3-bin", agent_py)
-    root_no_py_bin = build_no_py_bin("root-no-python3-bin", root_py)
+    agent_no_py_bin = build_no_py_bin(root / "agent-no-python3-bin", agent_py)
+    if os.geteuid() == 0:
+        import atexit
+        trusted_parent = None
+        for candidate in ("/root", "/var/root", "/run", "/opt", "/"):
+            p = Path(candidate)
+            if p.is_dir():
+                st = p.stat()
+                if st.st_uid == 0 and (st.st_mode & 0o022) == 0 and os.access(p, os.W_OK):
+                    trusted_parent = p
+                    break
+        assert trusted_parent is not None, "no trusted root-owned directory available for root uv fixture"
+        trusted_root_bin_parent = Path(tempfile.mkdtemp(prefix="al-root-bin-", dir=str(trusted_parent)))
+        os.chmod(trusted_root_bin_parent, 0o755)
+        atexit.register(lambda d=trusted_root_bin_parent: shutil.rmtree(d, ignore_errors=True))
+        root_no_py_bin = build_no_py_bin(trusted_root_bin_parent / "root-no-python3-bin", root_py)
+    else:
+        root_no_py_bin = build_no_py_bin(root / "root-no-python3-bin", root_py)
     poison_dir = root / "poison"
     poison_dir.mkdir()
     (poison_dir / "json.py").write_text("raise RuntimeError('poisoned PYTHONPATH')\n")
@@ -1374,9 +1389,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(parts[0]) == [{"agent": "codex", "model": "gpt-5.6-sol", "reasoning_effort": "medium"}]
     assert parts[1] == "1" and parts[2] == "UNSET" and parts[3] == "dispatch options", parts
 
-    # 4. SWE-rebench stream agent install_spec resolves trusted root offline uv Python with -IS
-    # only when export_model_patch is enabled; remote-workspace-only aligns with readiness check,
-    # while DeepSWE keeps bare python3.
+    # 4. SWE-rebench stream agent install_spec always runs as root and therefore
+    # enforces trusted root offline uv Python resolution with -IS whenever
+    # export_model_patch or remote_workspace is set, while DeepSWE keeps bare python3.
     swe_grok = adapter.AgentLayerGrok(
         logs_dir=root / "logs-grok", model_name="grok-4.5", version=adapter.AgentLayerGrok.PINNED_VERSION,
         treatment_agent="grok", treatment_model="grok-4.5", treatment_reasoning_effort="low",
@@ -1390,7 +1405,7 @@ with tempfile.TemporaryDirectory() as tmp:
         treatment_mode="bare", remote_workspace="auto", export_model_patch=False,
     )
     remote_only_run = remote_only_grok.install_spec().steps[0].run
-    assert "--no-cache" in remote_only_run and '"$py" -IS -c' in remote_only_run and "_al_check_root_path" not in remote_only_run and "python3 -c" not in remote_only_run, remote_only_run
+    assert "--no-cache" in remote_only_run and "_al_check_root_path" in remote_only_run and '"$py" -IS -c' in remote_only_run and "python3 -c" not in remote_only_run, remote_only_run
     deep_grok = adapter.AgentLayerGrok(
         logs_dir=root / "logs-grok-deep", model_name="grok-4.5", version=adapter.AgentLayerGrok.PINNED_VERSION,
         treatment_agent="grok", treatment_model="grok-4.5", treatment_reasoning_effort="low",
@@ -1479,7 +1494,15 @@ with tempfile.TemporaryDirectory() as tmp:
         resolved = shutil.which(tool)
         if resolved:
             os.symlink(resolved, no_py_no_uv_bin / tool)
-    no_py_no_uv_env = {**os.environ, "PATH": str(no_py_no_uv_bin)}
+    empty_home = root / "empty-home"
+    empty_home.mkdir()
+    no_py_no_uv_env = {
+        **os.environ,
+        "PATH": str(no_py_no_uv_bin),
+        "HOME": str(empty_home),
+        "XDG_DATA_HOME": str(empty_home / "xdg-data"),
+        "UV_PYTHON_INSTALL_DIR": str(empty_home / "uv-python"),
+    }
     run_dir = repo / ".agent-layer" / "state" / "runs" / "disp-mid-fail"
     run_dir.mkdir(parents=True)
     (run_dir / "dispatch.json").write_text('{"id":"disp-mid-fail","state":"running"}\n', encoding="utf-8")

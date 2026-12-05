@@ -646,6 +646,16 @@ def exercise(case):
         elif case == "allowlist-prefix-untracked":
             (root / ".gitignore").write_text("*\n!test_*.py\n")
             (root / "README.md").write_text("readme\n")
+        elif case == "overlong-tracked-name-skipped":
+            (root / ".gitignore").write_text("*\n!test_*.py\n!src/\n!src/*.go\n")
+            long_name = "test_" + ("a" * 247) + ".py"
+            assert len(long_name.encode("utf-8")) == 255
+            (root / long_name).write_text("def test_long(): pass\n")
+            (root / "src").mkdir()
+            (root / "src" / "ok.go").write_text("package src\n")
+        elif case == "glob-metachar-tracked-name":
+            (root / ".gitignore").write_text("*\n!file*.txt\n")
+            (root / "file[1].txt").write_text("bracketed\n")
         elif case == "cleanup-on-exception":
             (root / ".gitignore").write_text("")
             (root / "main.go").write_text("package main\n")
@@ -706,6 +716,10 @@ def exercise(case):
             assert probe_rel == "test_example_al_preflight.py", (case, probe_rel)
         elif case == "allowlist-prefix-untracked":
             assert probe_rel == "test_al_preflight.py", (case, probe_rel)
+        elif case == "overlong-tracked-name-skipped":
+            assert probe_rel == "src/agent-layer-preflight.go", (case, probe_rel)
+        elif case == "glob-metachar-tracked-name":
+            assert probe_rel == "file[1]_al_preflight.txt", (case, probe_rel)
         elif case == "excluded-dir-skipped":
             assert probe_rel == "pkg/agent-layer-preflight.go", (case, probe_rel)
         assert not probe_rel.startswith(".agent-layer/"), (case, probe_rel)
@@ -730,6 +744,8 @@ for case in (
     "allowlist-compound-ext-untracked",
     "allowlist-prefix-tracked",
     "allowlist-prefix-untracked",
+    "overlong-tracked-name-skipped",
+    "glob-metachar-tracked-name",
     "cleanup-on-exception",
     "ignore-everything",
     "excluded-dir-skipped",

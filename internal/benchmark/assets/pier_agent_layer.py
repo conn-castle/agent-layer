@@ -560,6 +560,7 @@ class WorkspaceSubmission:
                     if (
                         not normalized
                         or normalized.startswith(":")
+                        or len(os.fsencode(Path(normalized).name)) > 255
                         or normalized in seen
                         or normalized in preexisting
                         or self._is_excluded_probe_path(normalized)
@@ -573,14 +574,21 @@ class WorkspaceSubmission:
             def write_first_unignored(candidates):
                 if not candidates:
                     return False
+                import errno
+
                 ignored = self._check_ignored_batch(worktree, candidates)
                 for normalized in candidates:
                     if normalized in ignored:
                         continue
                     target = worktree / normalized
-                    target.write_text(probe_content, encoding="utf-8")
+                    try:
+                        target.write_text(probe_content, encoding="utf-8")
+                    except OSError as exc:
+                        if exc.errno == errno.ENAMETOOLONG:
+                            continue
+                        raise
                     untracked = self.git(
-                        "ls-files", "--others", "--exclude-standard", "-z", "--", f"./{normalized}",
+                        "ls-files", "--others", "--exclude-standard", "-z", "--", f":(literal){normalized}",
                         directory=worktree,
                     ).split(b"\0")
                     if os.fsencode(normalized) in untracked:
@@ -592,11 +600,12 @@ class WorkspaceSubmission:
                 return
 
             # Allowlist-style .gitignore files (e.g. "*" with "!src/**" or "!*.go")
-            # can ignore root probes. Derive candidates from tracked directories,
-            # extensions (including compound suffixes), and filename prefixes so
-            # preflight still tests untracked-file capture via git add -A.
-            tracked_candidates = []
+            # can ignore root probes. Derive bounded directory/extension candidates
+            # first, falling back lazily to capped stem-based probes only if needed.
+            tracked_dir_ext_candidates = []
+            tracked_stem_candidates = []
             safe_dirs = {}
+            stem_counts = {}
             for raw in self.git("ls-files", "-z", directory=worktree).split(b"\0"):
                 if not raw:
                     continue
@@ -609,21 +618,34 @@ class WorkspaceSubmission:
                     safe_dirs[parent_key] = is_safe
                 if not is_safe:
                     continue
-                names = []
+                dir_ext_names = []
                 if tracked_path.suffix:
-                    names.append(f"{probe_stem}{tracked_path.suffix}")
+                    dir_ext_names.append(f"{probe_stem}{tracked_path.suffix}")
                 if len(tracked_path.suffixes) > 1:
                     compound_suffix = "".join(tracked_path.suffixes)
-                    names.append(f"{probe_stem}{compound_suffix}")
-                    compound_base = tracked_path.name[:-len(compound_suffix)]
-                    if compound_base:
-                        names.append(f"{compound_base}_al_preflight{compound_suffix}")
-                if tracked_path.stem:
-                    names.append(f"{tracked_path.stem}_al_preflight{tracked_path.suffix}")
-                names.extend((f"{probe_stem}.probe", probe_stem))
-                for name in names:
-                    tracked_candidates.append(name if parent == Path(".") else (parent / name).as_posix())
-            if write_first_unignored(usable_candidates(tracked_candidates)):
+                    dir_ext_names.append(f"{probe_stem}{compound_suffix}")
+                dir_ext_names.extend((f"{probe_stem}.probe", probe_stem))
+                for name in dir_ext_names:
+                    tracked_dir_ext_candidates.append(name if parent == Path(".") else (parent / name).as_posix())
+
+                bucket = (parent_key, "".join(tracked_path.suffixes))
+                if stem_counts.get(bucket, 0) < 3:
+                    stem_names = []
+                    if len(tracked_path.suffixes) > 1:
+                        compound_suffix = "".join(tracked_path.suffixes)
+                        compound_base = tracked_path.name[:-len(compound_suffix)]
+                        if compound_base:
+                            stem_names.append(f"{compound_base}_al_preflight{compound_suffix}")
+                    if tracked_path.stem:
+                        stem_names.append(f"{tracked_path.stem}_al_preflight{tracked_path.suffix}")
+                    valid_stems = [n for n in stem_names if len(os.fsencode(n)) <= 255]
+                    if valid_stems:
+                        stem_counts[bucket] = stem_counts.get(bucket, 0) + 1
+                        for name in valid_stems:
+                            tracked_stem_candidates.append(name if parent == Path(".") else (parent / name).as_posix())
+            if write_first_unignored(usable_candidates(tracked_dir_ext_candidates)):
+                return
+            if write_first_unignored(usable_candidates(tracked_stem_candidates)):
                 return
 
             # Also mine allowlist-style negation patterns (e.g. "!*.ts", "!*.d.ts",
@@ -682,7 +704,7 @@ _WORKSPACE_PROBE_COMMAND = (
     'printf "%s\\n" "$ws"'
 )
 
-_PYTHON3_RESOLVE_SNIPPET = (
+_PYTHON3_DISCOVERY_BODY = (
     'py=""; '
     'if command -v python3 >/dev/null 2>&1; then '
     '  py=$(command -v python3); '
@@ -690,6 +712,7 @@ _PYTHON3_RESOLVE_SNIPPET = (
     '  uv_bin=$(command -v uv 2>/dev/null || true); '
     '  if [ -z "$uv_bin" ] && [ -x /root/.local/bin/uv ]; then uv_bin=/root/.local/bin/uv; fi; '
     '  if [ -n "$uv_bin" ]; then '
+    '    _al_check_uv_bin "$uv_bin"; '
     '    py=$(cd / && "$uv_bin" --no-cache python find --no-config --no-project --no-python-downloads 3 2>/dev/null || true); '
     "  fi; "
     "fi; "
@@ -697,6 +720,7 @@ _PYTHON3_RESOLVE_SNIPPET = (
     '  echo "Unable to locate python3 or offline uv-managed Python 3" >&2; exit 1; '
     "fi"
 )
+_PYTHON3_RESOLVE_SNIPPET = f"_al_check_uv_bin() {{ return 0; }}; {_PYTHON3_DISCOVERY_BODY}"
 _PYTHON3_PROBE_COMMAND = f'{_PYTHON3_RESOLVE_SNIPPET}; printf "%s\\n" "$py"'
 _ROOT_PYTHON3_RESOLVE_SNIPPET = (
     "_al_check_root_tree() { "
@@ -719,22 +743,12 @@ _ROOT_PYTHON3_RESOLVE_SNIPPET = (
     '  case "$_t" in /*) ;; *) return 1 ;; esac; '
     '  _al_check_root_tree "$_t" || return 1; '
     "}; "
-    'py=""; '
-    'if command -v python3 >/dev/null 2>&1; then '
-    '  py=$(command -v python3); '
-    "else "
-    '  uv_bin=$(command -v uv 2>/dev/null || true); '
-    '  if [ -z "$uv_bin" ] && [ -x /root/.local/bin/uv ]; then uv_bin=/root/.local/bin/uv; fi; '
-    '  if [ -n "$uv_bin" ]; then '
-    '    if [ "$(id -u)" -eq 0 ]; then '
-    '      _al_check_root_path "$uv_bin" || { echo "Refusing untrusted uv path: $uv_bin" >&2; exit 1; }; '
-    "    fi; "
-    '    py=$(cd / && "$uv_bin" --no-cache python find --no-config --no-project --no-python-downloads 3 2>/dev/null || true); '
+    "_al_check_uv_bin() { "
+    '  if [ "$(id -u)" -eq 0 ]; then '
+    '    _al_check_root_path "$1" || { echo "Refusing untrusted uv path: $1" >&2; exit 1; }; '
     "  fi; "
-    "fi; "
-    'if [ -z "$py" ] || [ ! -x "$py" ]; then '
-    '  echo "Unable to locate python3 or offline uv-managed Python 3" >&2; exit 1; '
-    "fi; "
+    "}; "
+    f"{_PYTHON3_DISCOVERY_BODY}; "
     'real_py=$(readlink -f "$py" 2>/dev/null || true); '
     'if [ -z "$real_py" ] || [ ! -f "$real_py" ] || [ ! -x "$real_py" ]; then '
     '  echo "Unable to resolve canonical root Python 3 executable" >&2; exit 1; '
@@ -1788,7 +1802,7 @@ for session_id in sorted(ids):
                         "done < \"$ids\"; fi"
                     ),
                 )
-        except BaseException:
+        except Exception:
             try:
                 await self.exec_as_agent(environment, command=copy_evidence_cmd)
             except Exception:
@@ -2340,11 +2354,8 @@ class _AgentLayerStreamAgent(_AgentLayerTreatment, BaseInstalledAgent):
         # The install step reaches only the one static storage.googleapis.com
         # object declared in metadata.  It never calls a channel, updater, or
         # vendor bootstrap script, and it verifies before replacing the binary.
-        if self._export_model_patch:
+        if self._export_model_patch or self._remote_workspace_spec:
             fetch_prefix = f"{_ROOT_PYTHON3_RESOLVE_SNIPPET}; "
-            python_cmd = '"$py" -IS'
-        elif self._remote_workspace_spec:
-            fetch_prefix = f"{_PYTHON3_RESOLVE_SNIPPET}; "
             python_cmd = '"$py" -IS'
         else:
             fetch_prefix = ""
