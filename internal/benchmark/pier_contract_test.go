@@ -241,28 +241,19 @@ for cls, expected_version, expected_digest_len, model, domains in [
         assert len(failed_commands) == 2 and failed_commands[-1] == f"rm -f {failed_path}"
         assert not failed_path.exists()
 
-commands = []
-async def capture_command(environment, command, **kwargs):
-    commands.append(command)
-agent.exec_as_agent = capture_command
-asyncio.run(agent._snapshot_workspace(object()))
-assert len(commands) == 1
-assert commands[0].endswith("| base64 -d | python3")
-commands.clear()
-asyncio.run(agent._collect_evidence(object()))
-assert not any("agent-layer-original" in command for command in commands)
+    async def fail_snapshot(environment):
+        raise RuntimeError("simulated snapshot failure")
 
-async def capture_submission(environment, operation):
-    commands.append(operation)
+    async def unexpected_collection(environment):
+        raise AssertionError("adapter collected evidence after the snapshot failed")
 
-commands.clear()
-agent._treatment_mode = "instructions-only"
-agent._workspace_submission = capture_submission
-asyncio.run(agent._collect_evidence(object()))
-collect = next(index for index, command in enumerate(commands) if command.startswith("collect_with_diagnostic("))
-restore = next(index for index, command in enumerate(commands) if "agent-layer-original" in command)
-digest = next(index for index, command in enumerate(commands) if command.startswith("digest("))
-assert collect < restore < digest
+    agent._snapshot_workspace = fail_snapshot
+    agent._collect_evidence = unexpected_collection
+    try:
+        asyncio.run(agent.run("task", object(), None))
+        raise AssertionError("snapshot failure was not propagated")
+    except RuntimeError as error:
+        assert str(error) == "simulated snapshot failure"
 
 async def fail_collection(environment):
     assert (Path(logs) / "provider-checkpoint.json").is_file()
@@ -286,10 +277,10 @@ with tempfile.TemporaryDirectory() as logs:
 def fail_checkpoint():
     raise OSError("simulated checkpoint failure")
 
+commands = []
 async def collect_after_checkpoint_error(environment):
     commands.append("collected")
 
-commands.clear()
 finished = types.SimpleNamespace(_record_provider_checkpoint=fail_checkpoint,
                                  _collect_evidence=collect_after_checkpoint_error)
 try:
@@ -804,6 +795,159 @@ with tempfile.TemporaryDirectory() as td:
 	}
 }
 
+func TestSWERebenchCleanStartingBaseline(t *testing.T) {
+	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// Use test-owned storage for the adapter's container scratch files.
+	source := strings.ReplaceAll(string(adapter), "/tmp/agent-layer-", filepath.Join(dir, "agent-layer-"))
+	if err := os.WriteFile(filepath.Join(dir, "pier_agent_layer.py"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import pier_agent_layer as adapter
+
+root = Path(sys.argv[1])
+paths = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md")
+task = "Issue: preserve the raw task text.\n\nUnicode and shell syntax: café & $foo\n"
+expected = (
+    "Implement the requested fix directly in this repository and verify it with appropriate tests. "
+    "You are running in a non-interactive environment: work autonomously without asking for "
+    "user confirmation, input, or acknowledgment of informational disclaimers.\n\n" + task
+)
+bundle = root / "bundle"
+(bundle / ".agent-layer").mkdir(parents=True)
+(bundle / "AGENTS.md").write_text("Agent Layer instructions")
+(bundle / "workflow-prompt.md").write_text("Workflow:\n\n{{task}}\n")
+(bundle / "runner.tar.gz").touch()
+target = {"agent": "claude", "model": "fixture", "reasoning_effort": "low"}
+(bundle / "dispatch-targets.json").write_text(json.dumps({
+    "schema": "agent-layer-benchmark-dispatch-v2",
+    "plan_reviewers": [target], "implementer": target, "code_reviewer": target,
+}))
+
+async def exercise(mode):
+    trial = root / mode
+    repo = trial / "workspace"
+    (repo / ".github").mkdir(parents=True)
+    adapter.REMOTE_ORIGINAL = str(trial / "original")
+    adapter.EnvironmentPaths.agent_dir = trial / "agent"
+    adapter.EnvironmentPaths.artifacts_dir = trial / "artifacts"
+
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "commit.gpgSign=false", "-C", str(repo), *args])
+
+    git("init", "-q", "-b", "base")
+    for path in paths:
+        if path == "GEMINI.md":
+            (repo / path).symlink_to("missing-target")
+        elif path != "CLAUDE.md" or mode != "instructions-only":
+            (repo / path).write_bytes(f"upstream instructions in {path}\r\n".encode())
+    (repo / "AGENTS.md").chmod(0o755)
+    git("add", ".")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base")
+    base = git("rev-parse", "HEAD").strip().decode()
+
+    def read_original(path):
+        file = repo / path
+        if file.is_symlink():
+            return file.readlink()
+        if file.exists():
+            return (file.read_bytes(), file.stat().st_mode)
+        return None
+
+    originals = [read_original(path) for path in paths]
+    agent = adapter.AgentLayerClaudeCode(
+        logs_dir=trial / "agent", model_name="fixture", treatment_agent="claude",
+        treatment_model="fixture", treatment_reasoning_effort="low", treatment_mode=mode,
+        treatment_bundle=str(bundle) if mode != "bare" else "", export_model_patch=True,
+    )
+    agent._resolved_workspace = str(repo)
+    agent._resolved_python3 = agent._resolved_root_python3 = sys.executable
+    adapter.REMOTE_BUNDLE = str(trial / "staged-bundle")
+
+    class Environment:
+        async def upload_dir(self, source, destination):
+            assert all(not os.path.lexists(repo / path) for path in paths), mode
+            shutil.copytree(source, destination)
+
+        async def upload_file(self, source, destination):
+            shutil.copyfile(source, destination)
+
+    async def provider_run(self, prompt, environment, context):
+        if mode == "instructions-and-skills":
+            assert prompt == "Workflow:\n\n" + expected + "\n", prompt
+            assert Path(adapter.REMOTE_SPEC_FILE).read_bytes() == expected.encode()
+        else:
+            assert prompt == expected, prompt
+        if mode != "bare":
+            assert (repo / "AGENTS.md").read_text() == "Agent Layer instructions"
+        paths_without_projection = paths if mode == "bare" else paths[1:]
+        assert all(not os.path.lexists(repo / path) for path in paths_without_projection), mode
+        (repo / "AGENTS.override.md").write_text("agent attempted to change instructions")
+        if mode == "instructions-only":
+            (repo / "CLAUDE.md").write_text("agent created a missing instruction file")
+        (repo / "solution.txt").write_text("fix\n")
+        git("add", "-A")
+        git("commit", "-qm", "solution")
+
+    async def exec_agent(environment, command, env=None):
+        if env and "AL_BENCHMARK_TASK_FILE" in env:
+            assert env["AL_BENCHMARK_TASK_FILE"] == adapter.REMOTE_RUNNER_TASK_FILE
+            prompt = Path(env["AL_BENCHMARK_TASK_FILE"]).read_text()
+            await provider_run(agent, prompt, environment, None)
+        elif "/usr/local/bin/al" not in command:
+            subprocess.run(command, shell=True, cwd=repo, check=True, capture_output=True)
+
+    async def exec_root(environment, command):
+        if command.startswith("printf"):
+            subprocess.run(command, shell=True, cwd=repo, check=True, capture_output=True)
+
+    async def no_op(*args):
+        pass
+
+    async def credentials(environment):
+        return {}
+
+    submit = agent._workspace_submission
+    async def workspace_submission(environment, operation):
+        if operation.startswith("digest("):
+            assert [read_original(path) for path in paths] == originals, mode
+        await submit(environment, operation)
+
+    adapter.ClaudeCode.run = provider_run
+    agent.exec_as_agent = exec_agent
+    agent.exec_as_root = exec_root
+    agent._preflight_provider_mcp = agent._preflight_mcp_transports = no_op
+    agent._stage_provider_credentials = credentials
+    agent._verify_custom_runner_dispatches = no_op
+    agent._workspace_submission = workspace_submission
+    await agent.run(task, Environment(), None)
+
+    patch = (adapter.EnvironmentPaths.artifacts_dir / "model.patch").read_bytes()
+    assert patch == git("diff", "--binary", base, "HEAD", "--", "solution.txt"), patch
+    assert b"+fix\n" in patch, patch
+
+for mode in ("bare", "instructions-only", "instructions-and-skills", "custom-runner"):
+    asyncio.run(exercise(mode))
+`
+	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, dir) // #nosec G204 -- tests the pinned adapter with a temporary Git workspace.
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("SWE-rebench starting baseline contract failed: %v\n%s", err, output)
+	}
+}
+
 func TestSWERebenchDynamicWorkspaceEgressLockdownAndPatchExportContract(t *testing.T) {
 	dir := t.TempDir()
 	data, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
@@ -1216,6 +1360,7 @@ with tempfile.TemporaryDirectory() as tmp:
     agent_executed = []
     root_executed = []
     tmp_rewrites = (
+        ("/tmp/agent-layer-original", str(root / "original")),
         ("/tmp/agent-layer-preflight-worktree", str(preflight_wt)),
         ("/tmp/agent-layer-model.patch", str(staged_patch)),
         ("/tmp/agent-layer-workspace.json", str(root / "workspace.json")),

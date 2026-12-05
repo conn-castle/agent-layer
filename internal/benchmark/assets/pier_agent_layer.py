@@ -38,6 +38,7 @@ from pier.trial.trial import Trial
 EXPECTED_PIER_VERSION = "0.3.1"
 REMOTE_BUNDLE = "/tmp/agent-layer-benchmark"
 REMOTE_WORKSPACE = "/app"
+REMOTE_ORIGINAL = "/tmp/agent-layer-original"
 PIER_CODEX_AUTH = "/tmp/codex-secrets/auth.json"
 REMOTE_CODEX_HOME = Codex._REMOTE_CODEX_HOME.as_posix()
 REMOTE_PROJECT_CODEX_HOME = f"{REMOTE_WORKSPACE}/.codex"
@@ -64,17 +65,27 @@ REMOTE_RUN_DIRS = " ".join(f"{REMOTE_WORKSPACE}/{path}" for path in REMOTE_RUN_D
 # END GENERATED PATHS
 # "task" is already a derived plan artifact name in the workflow skills.
 REMOTE_SPEC_FILE = f"{REMOTE_WORKING}/spec.md"
+# Benchmark tasks can be raw issue reports. Give every arm and provider the
+# same direction to proceed without waiting for a human in the task container.
+HEADLESS_AUTONOMY_PREFIX = (
+    "Implement the requested fix directly in this repository and verify it with appropriate tests. "
+    "You are running in a non-interactive environment: work autonomously without asking for "
+    "user confirmation, input, or acknowledgment of informational disclaimers."
+)
 PROVIDER_WORKSPACE_PATHS = {
     "codex": (".codex",),
     "claude": (".claude", ".claude-config"),
     "grok": (".grok", ".grok-config"),
     "antigravity": (".agy", ".gemini"),
 }
+STRIPPED_REPO_INSTRUCTION_PATHS = (
+    "AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md",
+)
 PROJECTED_PATHS = (
-    ".gitignore AGENTS.md CLAUDE.md .github/copilot-instructions.md "
-    ".agent .agents .agent-layer .codex .copilot .gemini .mcp.json "
-    ".agy .claude .claude-config .grok .grok-config .vscode/mcp.json .vscode/settings.json "
-    "docs/agent-layer"
+    *STRIPPED_REPO_INSTRUCTION_PATHS,
+    ".gitignore", ".agent", ".agents", ".agent-layer", ".codex", ".copilot", ".gemini", ".mcp.json",
+    ".agy", ".claude", ".claude-config", ".grok", ".grok-config", ".vscode/mcp.json", ".vscode/settings.json",
+    "docs/agent-layer",
 )
 
 # These URLs are immutable, versioned Linux/amd64 artifacts.  The Antigravity
@@ -1408,8 +1419,13 @@ class _AgentLayerTreatment:
         self._resolved_root_python3 = python3
         return python3
 
+    def _preserved_workspace_paths(self):
+        if self._treatment_mode == "bare":
+            return STRIPPED_REPO_INSTRUCTION_PATHS
+        return PROJECTED_PATHS
+
     async def _snapshot_workspace(self, environment):
-        """Preserve adapter-owned paths and the task image's untracked baseline."""
+        """Preserve projected paths and strip upstream instructions before staging."""
         workspace = await self._resolve_workspace(environment)
         python3 = await self._resolve_python3(environment)
         if self._export_model_patch:
@@ -1417,18 +1433,19 @@ class _AgentLayerTreatment:
         await self._workspace_submission(environment, "snapshot()")
         if self._preflight_only:
             await self._workspace_submission(environment, "check_git_support()")
-        if self._treatment_mode == "bare":
-            return
         preserve = (
-            "set -e; mkdir -p /tmp/agent-layer-original && "
-            f"cd {shlex.quote(workspace)} && "
-            f"for path in {PROJECTED_PATHS}; do "
+            f"set -e; cd {shlex.quote(workspace)}; "
+            f"original={shlex.quote(REMOTE_ORIGINAL)}; mkdir -p \"$original\"; "
+            f"for path in {shlex.join(self._preserved_workspace_paths())}; do "
             "key=$(printf '%s' \"$path\" | tr / _); "
             "if test -e \"$path\" || test -L \"$path\"; then "
-            "mkdir -p \"/tmp/agent-layer-original/$key\" && cp -a \"$path\" \"/tmp/agent-layer-original/$key/value\"; "
-            "else : > \"/tmp/agent-layer-original/$key.absent\"; fi; done"
+            "mkdir -p \"$original/$key\"; cp -a \"$path\" \"$original/$key/value\"; "
+            "else : > \"$original/$key.absent\"; fi; done; "
+            f"rm -rf -- {shlex.join(STRIPPED_REPO_INSTRUCTION_PATHS)}"
         )
         await self.exec_as_agent(environment, command=preserve)
+        if self._treatment_mode == "bare":
+            return
         await self._stage_treatment(environment)
         # Agent Layer resolves configuration placeholders from its normal .env
         # boundary. Upload only the declared names from Pier's child environment
@@ -1687,10 +1704,10 @@ for s in json.load(open(p, encoding="utf-8")).get("servers", []):
         )
 
     async def _workspace_submission(self, environment, operation):
-        excluded = PROJECTED_PATHS.split()
+        excluded = self._preserved_workspace_paths()
         provider_paths = ()
         if self._treatment_mode == "bare":
-            excluded = [".agent-layer"]
+            excluded = (*excluded, ".agent-layer")
             provider_paths = PROVIDER_WORKSPACE_PATHS[self._treatment_agent]
         python3 = await self._resolve_python3(environment)
         script = (
@@ -1817,18 +1834,17 @@ for session_id in sorted(ids):
         conflicts = str(EnvironmentPaths.agent_dir / "submission-conflicts")
         diagnostic = str(EnvironmentPaths.agent_dir / "submission-error.txt")
         await self._workspace_submission(environment, f"collect_with_diagnostic({conflicts!r}, {diagnostic!r})")
-        if self._treatment_mode != "bare":
-            await self.exec_as_agent(
-                environment,
-                command=(
-                    f"set -e; cd {shlex.quote(workspace)} && "
-                    f"for path in {PROJECTED_PATHS}; do "
-                    "key=$(printf '%s' \"$path\" | tr / _); rm -rf \"$path\"; "
-                    "if test ! -f \"/tmp/agent-layer-original/$key.absent\"; then "
-                    "mkdir -p \"$(dirname \"$path\")\" && "
-                    "cp -a \"/tmp/agent-layer-original/$key/value\" \"$path\"; fi; done"
-                ),
-            )
+        await self.exec_as_agent(
+            environment,
+            command=(
+                f"set -e; cd {shlex.quote(workspace)}; original={shlex.quote(REMOTE_ORIGINAL)}; "
+                f"for path in {shlex.join(self._preserved_workspace_paths())}; do "
+                "key=$(printf '%s' \"$path\" | tr / _); rm -rf \"$path\"; "
+                "if test ! -f \"$original/$key.absent\"; then "
+                "mkdir -p \"$(dirname \"$path\")\"; "
+                "cp -a \"$original/$key/value\" \"$path\"; fi; done"
+            ),
+        )
         digest_path = str(EnvironmentPaths.agent_dir / "submission.sha256")
         staged_patch = "/tmp/agent-layer-model.patch" if self._export_model_patch else None
         await self._workspace_submission(
@@ -1855,7 +1871,7 @@ for session_id in sorted(ids):
             await self._collect_evidence(environment)
 
     async def _write_spec_file(self, environment, instruction: str) -> None:
-        """Persist the verbatim task text so workflow skills can cite it exactly."""
+        """Persist the same prefixed task text used in the workflow prompt."""
         encoded = base64.b64encode(instruction.encode("utf-8")).decode("ascii")
         await self.exec_as_agent(
             environment,
@@ -1894,6 +1910,7 @@ for session_id in sorted(ids):
     async def _prepare(self, instruction: str, environment) -> str:
         """Install the treatment and return the instruction the agent receives."""
         await self._snapshot_workspace(environment)
+        instruction = f"{HEADLESS_AUTONOMY_PREFIX}\n\n{instruction}"
         if self._treatment_mode != "instructions-and-skills":
             return instruction
         await self._write_spec_file(environment, instruction)
@@ -2181,7 +2198,7 @@ if completed < 1:
 
     async def _run_custom_runner(self, instruction: str, environment) -> None:
         """Run an external custom runner that drives providers via locked `al dispatch`."""
-        await self._prepare(instruction, environment)
+        effective = await self._prepare(instruction, environment)
         try:
             provider_env = await self._stage_provider_credentials(environment)
             if self._preflight_only:
@@ -2199,7 +2216,7 @@ if completed < 1:
             local_task = None
             try:
                 with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as stream:
-                    stream.write(instruction)
+                    stream.write(effective)
                     local_task = stream.name
                 await self._upload_agent_file(environment, Path(local_task), REMOTE_RUNNER_TASK_FILE, mode="0600")
             finally:
@@ -2494,8 +2511,9 @@ class AgentLayerAntigravity(_AgentLayerStreamAgent):
         if self._treatment_mode == "custom-runner":
             await self._run_custom_runner(instruction, environment)
             return
-        effective = await self._prepare(self.render_instruction(instruction), environment)
+        effective = await self._prepare(instruction, environment)
         try:
+            effective = self.render_instruction(effective)
             if len(effective.encode("utf-8")) > ANTIGRAVITY_PROMPT_BYTE_CAP:
                 raise RuntimeError(
                     f"Antigravity benchmark prompt exceeds {ANTIGRAVITY_PROMPT_BYTE_CAP} byte limit"
@@ -2548,8 +2566,9 @@ class AgentLayerGrok(_AgentLayerStreamAgent):
         if self._treatment_mode == "custom-runner":
             await self._run_custom_runner(instruction, environment)
             return
-        effective = await self._prepare(self.render_instruction(instruction), environment)
+        effective = await self._prepare(instruction, environment)
         try:
+            effective = self.render_instruction(effective)
             provider_env = await self._stage_provider_credentials(environment)
             env = self.build_process_env(provider_env)
             if self._preflight_only:

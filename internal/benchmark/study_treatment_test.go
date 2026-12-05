@@ -337,13 +337,6 @@ else:
 	if strings.Contains(contents, "--sandbox workspace --print-timeout") {
 		t.Fatal("Antigravity adapter passes Grok-style sandbox profile to boolean --sandbox flag")
 	}
-	if !strings.Contains(contents, "await self._snapshot_workspace(environment)") || strings.Contains(contents, `if self._treatment_mode != "bare":\n            await self.exec_as_agent`) {
-		t.Fatal("stream adapter does not snapshot and restore adapter-owned paths for bare and treatment arms")
-	}
-	if strings.Contains(contents, "try:\n            effective = await self._prepare") ||
-		!strings.Contains(contents, "effective = await self._prepare(self.render_instruction(instruction), environment)\n        try:") {
-		t.Fatal("stream adapter restores projected paths before snapshot creation succeeds")
-	}
 }
 
 func TestStudyTreatmentBundleConfigOnlyStagesRuntimeWithoutWorkflow(t *testing.T) {
