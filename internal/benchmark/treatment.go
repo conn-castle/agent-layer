@@ -393,10 +393,16 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	if err != nil {
 		return nil, err
 	}
-	if (mode == TreatmentInstructionsAndSkills || mode == TreatmentCustomRunner) && experiment.model.Adapter == adapterCodex {
-		orderedConfig, err = configureStudyCodexHome(orderedConfig)
+	if experiment.model.Adapter == adapterCodex {
+		orderedConfig, err = disableStudyCodexWebSearch(orderedConfig)
 		if err != nil {
 			return nil, err
+		}
+		if mode == TreatmentInstructionsAndSkills || mode == TreatmentCustomRunner {
+			orderedConfig, err = configureStudyCodexHome(orderedConfig)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := os.WriteFile(stagedConfig, []byte(orderedConfig), 0o600); err != nil { // #nosec G703 -- stagedConfig is inside the controlled private staging root.
@@ -538,6 +544,34 @@ func configureStudyCodexHome(content string) (string, error) {
 	// Coordinator and dispatched clients must share the staged home so every
 	// session is authenticated and collected for cost accounting.
 	codex["local_config_dir"] = true
+	data, err := toml.Marshal(config)
+	if err != nil {
+		return "", fmt.Errorf("write benchmark Codex configuration: %w", err)
+	}
+	return string(data), nil
+}
+
+func disableStudyCodexWebSearch(content string) (string, error) {
+	var config map[string]any
+	if err := toml.Unmarshal([]byte(content), &config); err != nil {
+		return "", fmt.Errorf("read benchmark Codex configuration: %w", err)
+	}
+	agents, _ := config["agents"].(map[string]any)
+	codex, _ := agents["codex"].(map[string]any)
+	if codex == nil || codex["enabled"] != true {
+		return "", fmt.Errorf("benchmark Codex treatment requires agents.codex.enabled = true")
+	}
+	agentSpecific, ok := codex["agent_specific"].(map[string]any)
+	if !ok || agentSpecific == nil {
+		agentSpecific = map[string]any{}
+		codex["agent_specific"] = agentSpecific
+	}
+	if current, _ := agentSpecific[alconfig.CodexWebSearchKey].(string); current == "disabled" {
+		return content, nil
+	}
+	// Codex's server-side web_search tool executes over the provider API and
+	// bypasses Pier's container egress proxy. Pin it off in every benchmark config.
+	agentSpecific[alconfig.CodexWebSearchKey] = "disabled"
 	data, err := toml.Marshal(config)
 	if err != nil {
 		return "", fmt.Errorf("write benchmark Codex configuration: %w", err)

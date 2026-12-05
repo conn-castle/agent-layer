@@ -400,3 +400,31 @@ func assertFileEquals(t *testing.T, expectedPath string, actualPath string, repo
 		t.Fatalf("mismatch for %s", actualPath)
 	}
 }
+
+func TestUpdateGitignoreSkipsEmptyBlockWithoutManagedMarkers(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateGitignore(RealSystem{}, root); err != nil {
+		t.Fatalf("absent .gitignore: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".gitignore")); !os.IsNotExist(err) {
+		t.Fatalf("expected absent .gitignore to remain absent, err=%v", err)
+	}
+	const original = "*.log\n"
+	gitignore := filepath.Join(root, ".gitignore")
+	if err := os.WriteFile(gitignore, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateGitignore(RealSystem{}, root); err != nil {
+		t.Fatalf("tracked .gitignore without markers: %v", err)
+	}
+	got, err := os.ReadFile(gitignore) // #nosec G304 -- test temp file.
+	if err != nil || string(got) != original {
+		t.Fatalf(".gitignore mutated: got=%q err=%v", string(got), err)
+	}
+}

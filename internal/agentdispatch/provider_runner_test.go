@@ -1156,3 +1156,42 @@ func TestDispatchEnsuresSelectedCodexHome(t *testing.T) {
 		}
 	}
 }
+
+func TestBenchmarkPolicyDisablesProviderWebSearch(t *testing.T) {
+	root := t.TempDir()
+	project := &config.ProjectConfig{Root: root}
+	project.Config.Approvals.Mode = config.ApprovalModeYOLO
+	env := []string{benchmarkPolicyTargetsEnv + `=[{"agent":"codex","model":"gpt-6-luna","reasoning_effort":"medium"},{"agent":"claude","model":"claude-sonnet-5","reasoning_effort":"medium"},{"agent":"grok","model":"grok-4.6","reasoning_effort":"medium"}]`}
+
+	for _, tc := range []struct {
+		agent     string
+		wantFlags []string
+		denyFlags []string
+	}{
+		{AgentCodex, []string{"-c", "web_search=disabled"}, []string{"web_search=live"}},
+		{AgentClaude, []string{"--disallowedTools", "WebSearch,WebFetch"}, nil},
+		{AgentGrok, []string{"--disable-web-search"}, nil},
+	} {
+		target, ok := lookupTarget(tc.agent)
+		if !ok {
+			t.Fatalf("unknown target %s", tc.agent)
+		}
+		run, err := newDispatchRun(root, tc.agent, supportedProviderVersions[tc.agent], dispatchModeFresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd, err := buildProviderCommand(target, project, env, []byte("task"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", run, io.Discard)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.agent, err)
+		}
+		joined := strings.Join(cmd.Args, " ")
+		if want := strings.Join(tc.wantFlags, " "); !strings.Contains(joined, want) {
+			t.Fatalf("%s args %q missing %q", tc.agent, joined, want)
+		}
+		for _, denied := range tc.denyFlags {
+			if strings.Contains(joined, denied) {
+				t.Fatalf("%s args %q unexpectedly contains %q", tc.agent, joined, denied)
+			}
+		}
+	}
+}

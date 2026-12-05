@@ -49,6 +49,7 @@ type AttemptResult struct {
 	ReasoningEffort       string    `json:"reasoning_effort"`
 	ProviderClientVersion string    `json:"provider_client_version"`
 	DispatchConformant    bool      `json:"dispatch_conformant"`
+	WebSearchUsed         bool      `json:"web_search_used,omitempty"`
 	PatchBytes            int64     `json:"patch_bytes"`
 	VerifierOutcome       string    `json:"verifier_outcome,omitempty"`
 	VerifierBuildFailed   bool      `json:"verifier_build_failed"`

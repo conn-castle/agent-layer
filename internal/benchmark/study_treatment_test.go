@@ -67,6 +67,27 @@ order = 10
 	}
 }
 
+func TestDisableStudyCodexWebSearch(t *testing.T) {
+	base := "[agents.codex]\nenabled = true\n"
+	for _, extra := range []string{"", "[agents.codex.agent_specific]\nweb_search = \"live\"\n", "[agents.codex.agent_specific]\nweb_search = \"disabled\"\n"} {
+		input := base + extra
+		output, err := disableStudyCodexWebSearch(input)
+		require.NoError(t, err)
+		if strings.Contains(extra, `"disabled"`) {
+			require.Equal(t, input, output)
+		}
+		var decoded struct {
+			Agents struct {
+				Codex struct {
+					AgentSpecific map[string]any `toml:"agent_specific"`
+				}
+			}
+		}
+		require.NoError(t, toml.Unmarshal([]byte(output), &decoded))
+		require.Equal(t, "disabled", decoded.Agents.Codex.AgentSpecific["web_search"])
+	}
+}
+
 func TestStudyMCPContractRejectsLiteralCookieAndCredentialValues(t *testing.T) {
 	for _, server := range []struct {
 		name   string
@@ -1141,6 +1162,9 @@ enabled = false
 [agents.codex]
 enabled = true
 local_config_dir = true
+
+[agents.codex.agent_specific]
+web_search = "disabled"
 
 [agents.vscode]
 enabled = false
