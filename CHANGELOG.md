@@ -3,6 +3,20 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.7.1 - 2026-12-05
+
+### Fixed
+- Benchmark runs now disable provider server-side web search across Codex (`-c web_search=disabled` on coordinator and dispatched child commands, plus `[agents.codex.agent_specific] web_search = "disabled"` in staged and scaffolded Codex benchmark configs), Claude (`--disallowedTools WebSearch,WebFetch`), and Grok (`--disable-web-search`), preventing benchmark evaluations from bypassing Pier's container egress proxy. Pinned Antigravity 1.5.18 exposes no CLI flag to disable its server-side `search_web` tool (#607).
+- Codex benchmark normalization inspects rollout JSONL events for server-side web-search invocations, records `web_search_used` on `AttemptResult`, marks affected runs non-compliant (`dispatch_conformant = false`) on both bare and treatment arms, adds a comparability warning, and disables statistical comparisons involving non-compliant experiments. Post-hoc web-search detection applies only to Codex runs; Claude and Grok rely on their CLI disabling flags (#607).
+- `al sync` no longer creates or modifies a workspace `.gitignore` when `.agent-layer/gitignore.block` is empty and `.gitignore` contains no managed Agent Layer block markers. Benchmark treatment runs exclude projected treatment paths (other than `.gitignore`) via `.git/info/exclude` during workspace snapshotting and restore `.git/info/exclude` during evidence collection, keeping tracked `.gitignore` files without existing Agent Layer managed block markers clean (a tracked `.gitignore` that already contains managed markers still has its managed block cleared during sync and restored during evidence collection) (#607).
+
+### Upgrade notes
+- `safe auto` for the empty-block `.gitignore` sync fix and benchmark web-search isolation and conformance fixes. Run `al upgrade plan` then `al upgrade` in the main checkout and reconnect existing Agent Layer MCP servers.
+- `needs review` before resuming a benchmark study. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.7.1`. The shared Pier adapter and Codex treatment staging changed in #607, which changes all study and arm identities, including bare arms. A normal run can repeat cells and incur provider charges. Use `--recover-only` to regenerate compatible completed reports or finalize evidence-backed terminal verifier timeouts without paid calls.
+- `needs review` before downgrading. Conversations started in v1.7.0 or v1.7.1 with `--no-skills`, `--allow-skill`, or MCP `allowed_skills` write `session_skills` to `.agent-layer/state/dispatch/<handle>.json`, which v1.0.0 through v1.6.0 strictly reject during retention (blocking `al dispatch start` and reservation operations across the project). Stay on v1.7.0 or newer to keep using those handles, or finish active runs, save needed results, and archive incompatible session files outside the dispatch state directory before switching back (and for downgrades to v1.5.0 or earlier, archive files with `origin_workspace_root` or `origin_work_dir` as well).
+- `needs review` when upgrading from before v1.6.0 with existing linked worktrees, from before v1.3.0 with Muse ownership receipts, or from before v1.2.0 with hand-added Antigravity native `permissions.allow` grants. See the migration table in the upgrade guide.
+- `breaking/manual` when upgrading from before v1.5.0 with older dispatch provider CLIs (update Antigravity to 1.5.1 or newer and Grok to 1.0.25 or newer, as applicable, before upgrading) or for projects below v1.0.0 (first run `al upgrade` with the v1.0.0 executable).
+
 ## v1.7.0 - 2026-12-05
 
 ### Added
