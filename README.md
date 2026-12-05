@@ -449,7 +449,7 @@ enabled = false
 [mcp]
 # Secrets belong in .agent-layer/.env (never in config.toml).
 # MCP servers here are the *external tool servers* that get projected into client configs.
-# A fresh `al init` ships no servers; run `al wizard` to pick from a curated catalog (context7, tavily, fetch, playwright) or hand-author your own block as shown below.
+# A fresh `al init` ships no servers; run `al wizard` to pick from a curated catalog (context7, tavily, fetch, playwright, parallel) or hand-author your own block as shown below.
 
 [[mcp.servers]]
 id = "example-api"

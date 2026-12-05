@@ -41,3 +41,15 @@ command = "npx"
 args = ["-y", "@playwright/mcp@0.0.68"]
 # Opt in to floating updates:
 # args = ["-y", "@playwright/mcp@latest"]
+
+[[mcp.servers]]
+# Parallel web search and page fetch (no API key; lower free rate limits).
+# Tool inputs (including queries and URLs) are sent to Parallel.
+# Exposes only web_search and web_fetch; see https://docs.parallel.ai/integrations/mcp/quickstart.
+# User-Agent identifies Agent Layer only, without user or project data.
+id = "parallel"
+enabled = false
+transport = "http"
+http_transport = "streamable"
+url = "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch"
+headers = { "User-Agent" = "agent-layer" }

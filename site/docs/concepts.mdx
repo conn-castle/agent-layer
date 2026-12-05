@@ -239,7 +239,23 @@ They are disabled by default because some require sign-ups and secrets, and beca
 - `context7` - current library docs and examples; requires `AL_CONTEXT7_API_KEY` (sign up) and `npx`.
 - `tavily` - web search/research for recency; requires `AL_TAVILY_API_KEY` (sign up).
 - `fetch` - fetch a URL and return its contents; requires `uvx` (from `uv`). Useful alongside search when you want the agent to read the primary source.
+- `parallel` - hosted web search and page fetch without an API key or local runtime; free access has lower rate limits.
 - `playwright` - browser automation (logins, complex pages, UI flows); requires `npx` and downloads browser dependencies. Useful for web-focused repos; skip it when you do not need a browser.
+
+Select `parallel` in `al wizard` for keyless web search and page fetch, then run
+`al sync` if needed to regenerate client configurations. The preset exposes only
+`web_search` and `web_fetch`. Fresh installs still
+include no MCP servers, and Parallel stays absent until selected. Deselect it in
+the wizard to disable it while retaining its configuration.
+
+Parallel receives tool inputs, including search queries, objectives, and URLs to
+fetch. Do not include secrets or private content in these inputs. The configured
+`User-Agent: agent-layer` identifies this integration without user or project data.
+[Parallel's MCP documentation](https://docs.parallel.ai/integrations/mcp/quickstart)
+describes free access at lower rate limits.
+If a request is rate-limited, wait before retrying. This catalog entry adds no
+credentials or paid account access. Enable only the search/fetch services you need
+to avoid overlapping tools.
 
 GitHub can still be configured as an optional custom HTTP MCP server when your workflow needs PR/issue/actions tooling. If you are deciding between an MCP wrapper and an installed command-line tool, use [CLI Skill Design](/cli-skill-design) to choose the smaller interface.
 
