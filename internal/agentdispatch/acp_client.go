@@ -8,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -162,6 +162,7 @@ func runACPDispatch(
 	root string,
 	run *dispatchRun,
 	consume func(providerEvent) error,
+	pipesForceClosed *atomic.Bool,
 ) error {
 	if command.ACP == nil {
 		return &acpConfigError{exitError(ExitConfig, "ACP dispatch command missing ACP configuration")}
@@ -238,7 +239,7 @@ func runACPDispatch(
 
 	if len(client.cfg.SessionMCPServers) > 0 {
 		if err := client.verifySessionMCPReady(sessionID); err != nil {
-			if !errors.Is(err, os.ErrClosed) {
+			if !isForcedPipeClose(err, pipesForceClosed) {
 				_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
 			}
 			return err
@@ -247,7 +248,7 @@ func runACPDispatch(
 
 	promptResp, err := client.callPrompt(sessionID, string(prompt))
 	if err != nil {
-		if !client.cancelled && !errors.Is(err, os.ErrClosed) {
+		if !client.cancelled && !isForcedPipeClose(err, pipesForceClosed) {
 			_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
 		}
 		return err

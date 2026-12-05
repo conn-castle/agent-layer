@@ -555,7 +555,7 @@ func executeProviderWithTermination(
 		}
 		var err error
 		if command.UseACP {
-			err = runACPDispatch(acpStdinWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent)
+			err = runACPDispatch(acpStdinWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
 		} else {
 			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {
 				encoded, marshalErr := json.Marshal(evidence)
@@ -835,16 +835,11 @@ func (wait *providerWaitState) observeLeader(startShutdown func()) {
 		return
 	}
 	if providerProcessGroupReused(wait.leader) {
-		wait.terminationErr = errProviderGroupIdentityMismatch
-		wait.terminationDone = nil
-		releaseUnreapedProvider(wait.cmd)
+		wait.abandonIdentityMismatch()
 		return
 	}
 	if wait.termination.hasRequested() {
-		wait.noteReap(reapOwnedProviderLeader(wait.cmd, wait.leader.ProcessStartIdentity))
-		if wait.reaped {
-			startShutdown()
-		}
+		_ = wait.reapLeader(startShutdown)
 		return
 	}
 	zombie := processIsZombie(wait.cmd.Process.Pid)
@@ -853,24 +848,37 @@ func (wait *providerWaitState) observeLeader(startShutdown func()) {
 	}
 	// On Linux an unreaped zombie leader still reserves its process group, so
 	// reap the leader before checking whether descendants remain alive.
-	reaped, reapErr := reapOwnedProviderLeader(wait.cmd, wait.leader.ProcessStartIdentity)
-	if errors.Is(reapErr, errProviderGroupIdentityMismatch) {
-		wait.terminationErr = errProviderGroupIdentityMismatch
-		wait.terminationDone = nil
-		releaseUnreapedProvider(wait.cmd)
+	reapErr := wait.reapLeader(startShutdown)
+	if wait.terminationErr != nil {
 		return
-	}
-	wait.noteReap(reaped, reapErr)
-	if wait.reaped {
-		startShutdown()
 	}
 	if providerProcessGroupDead(wait.leader.ProcessGroupID) {
 		wait.terminationDone = nil
 		return
 	}
-	if wait.reaped {
+	if wait.reaped || reapErr != nil {
 		wait.termination.request()
 	}
+}
+
+func (wait *providerWaitState) reapLeader(startShutdown func()) error {
+	reaped, err := reapOwnedProviderLeader(wait.cmd, wait.leader.ProcessStartIdentity)
+	if errors.Is(err, errProviderGroupIdentityMismatch) {
+		wait.abandonIdentityMismatch()
+		return err
+	}
+	wait.noteReap(reaped, err)
+	if wait.reaped {
+		startShutdown()
+	}
+	return err
+}
+
+func (wait *providerWaitState) abandonIdentityMismatch() {
+	wait.terminationErr = errProviderGroupIdentityMismatch
+	wait.terminationDone = nil
+	releaseUnreapedProvider(wait.cmd)
+	wait.forceClosePipes()
 }
 
 func (wait *providerWaitState) noteReap(done bool, err error) {
@@ -904,12 +912,20 @@ func (wait *providerWaitState) forceClosePipes() {
 	if wait.pipesForceClosed != nil {
 		wait.pipesForceClosed.Store(true)
 	}
-	_ = wait.stdoutPipe.Close()
-	_ = wait.stderrPipe.Close()
+	if wait.stdoutPipe != nil {
+		_ = wait.stdoutPipe.Close()
+	}
+	if wait.stderrPipe != nil {
+		_ = wait.stderrPipe.Close()
+	}
+}
+
+func isForcedPipeClose(err error, forced *atomic.Bool) bool {
+	return err != nil && forced != nil && forced.Load() && errors.Is(err, os.ErrClosed)
 }
 
 func filterForcedPipeClose(err error, forced *atomic.Bool) error {
-	if err != nil && forced.Load() && errors.Is(err, os.ErrClosed) {
+	if isForcedPipeClose(err, forced) {
 		return nil
 	}
 	return err

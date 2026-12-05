@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -351,7 +352,11 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var pid int
+			var (
+				pid      int
+				observed atomic.Bool
+				timedOut atomic.Bool
+			)
 			triggerDone := make(chan struct{})
 			stopTrigger := make(chan struct{})
 			triggerStarted := false
@@ -392,11 +397,12 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 						triggerStarted = true
 						go func() {
 							defer close(triggerDone)
-							deadline := time.Now().Add(2 * time.Second)
+							deadline := time.Now().Add(5 * time.Second)
 							for time.Now().Before(deadline) {
 								stderrData, _ := os.ReadFile(record.StderrPath) // #nosec G304 -- test-owned run directory.
 								eventsData, _ := os.ReadFile(record.EventsPath) // #nosec G304 -- test-owned run directory.
 								if strings.Contains(string(stderrData), "provider stderr line") && strings.Contains(string(eventsData), tc.waitForEvent) {
+									observed.Store(true)
 									termination.request()
 									return
 								}
@@ -406,12 +412,19 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 								case <-time.After(10 * time.Millisecond):
 								}
 							}
+							timedOut.Store(true)
 							termination.request()
 						}()
 					}
 					return termination, nil
 				},
 			)
+			if triggerStarted {
+				<-triggerDone
+				if timedOut.Load() || !observed.Load() {
+					t.Fatalf("timed out waiting for stderr and %s before requesting termination (observed=%t timedOut=%t err=%v)", tc.waitForEvent, observed.Load(), timedOut.Load(), err)
+				}
+			}
 			requireDispatchExitCode(t, err, ExitTargetFailure)
 			var unproven *unprovenProviderTerminationError
 			if !errors.As(err, &unproven) {
@@ -468,6 +481,171 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 		}
 		if !providerProcessGroupDead(run.Record.ProcessGroupID) {
 			t.Fatal("shutdown deadline left provider process group alive")
+		}
+	})
+}
+
+func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
+	t.Parallel()
+	const sessionLine = `{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}` + "\n"
+
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{
+			name:    "forced close during trailing parse",
+			payload: sessionLine + `{"type":"progress"} {"type":"incomp`,
+		},
+		{
+			// Exceed structuredJSONBufferBytes so line.Read returns the first 64 KiB
+			// chunk cleanly, parser.next() rejects the trailing token 'x', and
+			// parser.discard() blocks reading the remaining bytes until forced close.
+			name:    "forced close during trailing discard",
+			payload: sessionLine + `{"type":"progress"} x` + strings.Repeat("a", structuredJSONBufferBytes),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixturePath := filepath.Join(t.TempDir(), "stream.jsonl")
+			if err := os.WriteFile(fixturePath, []byte(tc.payload), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wantSize := int64(len(tc.payload))
+			var (
+				pid      int
+				observed atomic.Bool
+				timedOut atomic.Bool
+			)
+			triggerDone := make(chan struct{})
+			stopTrigger := make(chan struct{})
+			triggerStarted := false
+			t.Cleanup(func() {
+				close(stopTrigger)
+				if triggerStarted {
+					<-triggerDone
+				}
+				if pid > 0 {
+					_ = syscall.Kill(-pid, syscall.SIGKILL)
+					var status syscall.WaitStatus
+					_, _ = syscall.Wait4(pid, &status, 0, nil)
+				}
+			})
+			_, err = executeProviderWithTermination(
+				providerCommand{
+					Path:     "/bin/sh",
+					Args:     []string{"-c", `cat "$1"; sleep 30`, "sh", fixturePath},
+					Env:      os.Environ(),
+					Provider: AgentCodex,
+				},
+				nil,
+				run,
+				root,
+				nil,
+				func(string) error { return nil },
+				func(cmd *exec.Cmd, record RunRecord, grace time.Duration) (*providerTermination, error) {
+					pid = record.PID
+					group := ownedProviderProcessGroup{
+						pid:   record.PID,
+						pgid:  record.ProcessGroupID,
+						start: record.ProcessStartIdentity + "-unproven",
+					}
+					termination := &providerTermination{group: group, grace: 50 * time.Millisecond, done: make(chan struct{})}
+					triggerStarted = true
+					go func() {
+						defer close(triggerDone)
+						deadline := time.Now().Add(5 * time.Second)
+						for time.Now().Before(deadline) {
+							info, statErr := os.Stat(record.StdoutPath)
+							eventsData, _ := os.ReadFile(record.EventsPath) // #nosec G304 -- test-owned run directory.
+							if statErr == nil && info.Size() >= wantSize && strings.Contains(string(eventsData), runtimeSessionID) {
+								observed.Store(true)
+								termination.request()
+								return
+							}
+							select {
+							case <-stopTrigger:
+								return
+							case <-time.After(10 * time.Millisecond):
+							}
+						}
+						timedOut.Store(true)
+						termination.request()
+					}()
+					return termination, nil
+				},
+			)
+			if triggerStarted {
+				<-triggerDone
+			}
+			if timedOut.Load() || !observed.Load() {
+				t.Fatalf("timed out waiting to observe trailing JSONL bytes before requesting termination (observed=%t timedOut=%t err=%v)", observed.Load(), timedOut.Load(), err)
+			}
+			requireDispatchExitCode(t, err, ExitTargetFailure)
+			var unproven *unprovenProviderTerminationError
+			if !errors.As(err, &unproven) {
+				t.Fatalf("expected unprovenProviderTerminationError, got %T: %v", err, err)
+			}
+			if !errors.Is(err, errProviderGroupIdentityMismatch) {
+				t.Fatalf("expected termination error %v, got: %v", errProviderGroupIdentityMismatch, err)
+			}
+			for _, forbidden := range []string{"file already closed", "capture provider stderr", "capture dispatch provider diagnostics", "capture dispatch provider output"} {
+				if strings.Contains(err.Error(), forbidden) {
+					t.Fatalf("forced pipe close leaked spurious error %q in: %v", forbidden, err)
+				}
+			}
+			eventsData, readErr := os.ReadFile(run.Record.EventsPath) // #nosec G304 -- test-owned run directory.
+			if readErr != nil {
+				t.Fatalf("read events: %v", readErr)
+			}
+			if strings.Contains(string(eventsData), invalidStructuredEvent) {
+				t.Fatalf("forced pipe close during trailing JSONL read emitted spurious %q diagnostic: %s", invalidStructuredEvent, eventsData)
+			}
+		})
+	}
+
+	t.Run("genuine malformed trailing token with newline still emits malformed diagnostic", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := sessionLine +
+			`{"type":"progress"} x` + "\n" +
+			`{"type":"agent_message","message":"final"}` + "\n" +
+			`{"type":"turn.completed"}` + "\n"
+		fixturePath := filepath.Join(t.TempDir(), "stream.jsonl")
+		if err := os.WriteFile(fixturePath, []byte(payload), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		result, err := executeProvider(
+			providerCommand{
+				Path:     "/bin/sh",
+				Args:     []string{"-c", `cat "$1"`, "sh", fixturePath},
+				Env:      os.Environ(),
+				Provider: AgentCodex,
+			},
+			nil,
+			run,
+			root,
+			nil,
+			func(string) error { return nil },
+		)
+		if err != nil || result.Answer != "final" {
+			t.Fatalf("malformed trailing record recovery = %#v, %v", result, err)
+		}
+		eventsData, readErr := os.ReadFile(run.Record.EventsPath) // #nosec G304 -- test-owned run directory.
+		if readErr != nil {
+			t.Fatalf("read events: %v", readErr)
+		}
+		if !strings.Contains(string(eventsData), invalidStructuredEvent) {
+			t.Fatalf("genuine malformed trailing token did not record %q diagnostic: %s", invalidStructuredEvent, eventsData)
 		}
 	})
 }

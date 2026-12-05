@@ -468,7 +468,7 @@ func TestProviderTerminationKillProofWindow(t *testing.T) {
 			t.Fatalf("providerKillProofGrace (%s) must exceed providerTerminationGrace (%s)", providerKillProofGrace, providerTerminationGrace)
 		}
 		readyPath := filepath.Join(t.TempDir(), "ready")
-		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; touch "$1"; while :; do sleep 1; done`, "sh", readyPath)
+		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; touch "$1"; exec sleep 30`, "sh", readyPath)
 		prepareProviderProcessGroup(cmd)
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -516,7 +516,7 @@ func TestProviderTerminationKillProofWindow(t *testing.T) {
 	t.Run("fails loudly when group remains live past proof window", func(t *testing.T) {
 		t.Parallel()
 		readyPath := filepath.Join(t.TempDir(), "ready")
-		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; touch "$1"; while :; do sleep 1; done`, "sh", readyPath)
+		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; touch "$1"; exec sleep 30`, "sh", readyPath)
 		prepareProviderProcessGroup(cmd)
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -535,6 +535,112 @@ func TestProviderTerminationKillProofWindow(t *testing.T) {
 			t.Fatalf("terminateWithProof error = %v, want substring %q", err, want)
 		}
 	})
+}
+
+func TestObserveLeaderIdentityMismatchUnblocksOpenPipes(t *testing.T) {
+	t.Parallel()
+	for _, terminationRequested := range []bool{false, true} {
+		name := "before_termination_request"
+		if terminationRequested {
+			name = "after_termination_request"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; exec sleep 30`)
+			prepareProviderProcessGroup(cmd)
+			stdoutPipe, stdoutWrite, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = stdoutPipe.Close() })
+			stderrPipe, stderrWrite, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = stderrPipe.Close() })
+			cmd.Stdout = stdoutWrite
+			cmd.Stderr = stderrWrite
+			if err := cmd.Start(); err != nil {
+				_ = stdoutWrite.Close()
+				_ = stderrWrite.Close()
+				t.Fatal(err)
+			}
+			_ = stdoutWrite.Close()
+			_ = stderrWrite.Close()
+			pid := cmd.Process.Pid
+			t.Cleanup(func() {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				var status syscall.WaitStatus
+				_, _ = syscall.Wait4(pid, &status, 0, nil)
+			})
+			current := processStartIdentity(pid)
+			if current == "" {
+				t.Fatal("process start identity is required for identity mismatch test")
+			}
+			mismatchedStart := current + "-other"
+			// For the terminationRequested branch, use a distinct pgid on the leader
+			// record so providerProcessGroupReused returns false and observeLeader
+			// exercises the reapLeader identity-mismatch check inside hasRequested().
+			leaderPGID := pid
+			if terminationRequested {
+				leaderPGID = pid + 1
+			}
+			doneCh := make(chan struct{})
+			termination := &providerTermination{
+				group:     ownedProviderProcessGroup{pid: pid, pgid: leaderPGID, start: mismatchedStart},
+				grace:     50 * time.Millisecond,
+				done:      doneCh,
+				requested: terminationRequested,
+			}
+			if terminationRequested {
+				close(doneCh)
+			}
+			var pipesForceClosed atomic.Bool
+			streamErr := make(chan error, 1)
+			stderrErr := make(chan error, 1)
+			go func() {
+				_, copyErr := io.Copy(io.Discard, stdoutPipe)
+				streamErr <- filterForcedPipeClose(copyErr, &pipesForceClosed)
+			}()
+			go func() {
+				_, copyErr := io.Copy(io.Discard, stderrPipe)
+				stderrErr <- filterForcedPipeClose(copyErr, &pipesForceClosed)
+			}()
+
+			done := make(chan struct{})
+			var streamRes, stderrRes, waitErr, termErr error
+			go func() {
+				defer close(done)
+				streamRes, stderrRes, waitErr, termErr = awaitProviderCompletion(
+					cmd, termination, pid, leaderPGID, mismatchedStart,
+					stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, make(chan struct{}),
+					func(err error) { t.Errorf("unexpected setFailure: %v", err) },
+					func() bool { return false },
+					func(providerLifecycleSnapshot) error { return nil },
+					nil,
+				)
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				_ = stdoutPipe.Close()
+				_ = stderrPipe.Close()
+				t.Fatal("awaitProviderCompletion hung on identity mismatch with open pipes")
+			}
+			if streamRes != nil || stderrRes != nil {
+				t.Fatalf("forced pipe close leaked reader error: stream=%v stderr=%v", streamRes, stderrRes)
+			}
+			if !errors.Is(termErr, errProviderGroupIdentityMismatch) {
+				t.Fatalf("terminationErr = %v, want %v (waitErr=%v)", termErr, errProviderGroupIdentityMismatch, waitErr)
+			}
+			if !pipesForceClosed.Load() {
+				t.Fatal("identity mismatch did not mark pipesForceClosed")
+			}
+			if err := syscall.Kill(pid, 0); err != nil {
+				t.Fatalf("identity mismatch signalled unrelated process %d: %v", pid, err)
+			}
+		})
+	}
 }
 
 func waitForProcessZombie(t *testing.T, pid int) {

@@ -276,7 +276,6 @@ func (group ownedProviderProcessGroup) terminateWithProof(grace, killProof time.
 				select {
 				case <-ticker.C:
 					if providerProcessGroupDead(group.pgid) {
-						proofTimer.Stop()
 						return nil
 					}
 				case <-proofTimer.C:
