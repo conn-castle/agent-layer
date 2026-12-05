@@ -1,6 +1,7 @@
 package wizard
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,6 +19,8 @@ import (
 // TestParallelCatalogWorkflow exercises installation, interactive catalog selection,
 // native client projection, and disabling through the same wizard path.
 func TestParallelCatalogWorkflow(t *testing.T) {
+	const catalogID = "parallel-web"
+	const endpoint = "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch"
 	root := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	require.NoError(t, install.Run(root, install.Options{System: install.RealSystem{}}))
@@ -33,7 +36,7 @@ func TestParallelCatalogWorkflow(t *testing.T) {
 	defaults := catalogTestDefaults(t)
 	found := false
 	for _, server := range defaults {
-		if server.ID == "parallel" {
+		if server.ID == catalogID {
 			found = true
 			require.Empty(t, server.RequiredEnv, "keyless entry must not prompt for credentials")
 		}
@@ -52,7 +55,7 @@ func TestParallelCatalogWorkflow(t *testing.T) {
 			case messages.WizardEnableAgentsTitle:
 				*value = []string{"claude", "codex", "vscode"}
 			case messages.WizardEnableDefaultMCPServersTitle:
-				require.Contains(t, options, "parallel")
+				require.Contains(t, options, catalogID)
 				*value = selected
 			}
 			return nil
@@ -64,41 +67,119 @@ func TestParallelCatalogWorkflow(t *testing.T) {
 	}
 	require.NoError(t, Run(root, ui, alsync.RunContext, ""))
 	require.Empty(t, readConfig().MCP.Servers, "leaving the option unchecked must preserve defaults")
-	selected = []string{"parallel"}
+	selected = []string{catalogID}
 	require.NoError(t, Run(root, ui, alsync.RunContext, ""))
 	servers := readConfig().MCP.Servers
 	require.Len(t, servers, 1)
-	assert.Equal(t, "parallel", servers[0].ID)
+	assert.Equal(t, catalogID, servers[0].ID)
 	require.NotNil(t, servers[0].Enabled)
 	assert.True(t, *servers[0].Enabled)
-	for _, path := range []string{".mcp.json", ".vscode/mcp.json", ".codex/config.toml"} {
+	readOutput := func(path string) []byte {
+		t.Helper()
 		data, err := os.ReadFile(filepath.Join(root, path))
 		require.NoError(t, err)
-		assert.Contains(t, string(data), "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch")
-		assert.Contains(t, string(data), "User-Agent")
-		assert.Contains(t, string(data), "agent-layer")
-		assert.NotContains(t, string(data), "Authorization")
+		return data
 	}
-	// Parse the generated Codex configuration, not just the catalog input.
-	data, err := os.ReadFile(filepath.Join(root, ".codex/config.toml"))
-	require.NoError(t, err)
-	var output struct {
-		Servers map[string]struct {
-			URL     string            `toml:"url"`
-			Headers map[string]string `toml:"http_headers"`
-		} `toml:"mcp_servers"`
+	type httpServer struct {
+		Type    string            `json:"type"`
+		URL     string            `json:"url" toml:"url"`
+		Headers map[string]string `json:"headers" toml:"http_headers"`
 	}
-	require.NoError(t, toml.Unmarshal(data, &output))
-	assert.Equal(t, "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch", output.Servers["parallel"].URL)
-	assert.Equal(t, map[string]string{"User-Agent": "agent-layer"}, output.Servers["parallel"].Headers)
+	readJSONServers := func(path, key string) map[string]httpServer {
+		t.Helper()
+		var doc map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(readOutput(path), &doc))
+		var entries map[string]httpServer
+		require.NoError(t, json.Unmarshal(doc[key], &entries))
+		return entries
+	}
+	readCodexServers := func() map[string]httpServer {
+		t.Helper()
+		var doc struct {
+			Servers map[string]httpServer `toml:"mcp_servers"`
+		}
+		require.NoError(t, toml.Unmarshal(readOutput(".codex/config.toml"), &doc))
+		return doc.Servers
+	}
+	headers := map[string]string{"User-Agent": "agent-layer"}
+	assert.Equal(t, httpServer{Type: "http", URL: endpoint, Headers: headers}, readJSONServers(".mcp.json", "mcpServers")[catalogID])
+	assert.Equal(t, httpServer{Type: "http", URL: endpoint, Headers: headers}, readJSONServers(".vscode/mcp.json", "servers")[catalogID])
+	assert.Equal(t, httpServer{URL: endpoint, Headers: headers}, readCodexServers()[catalogID])
 	selected = nil
 	require.NoError(t, Run(root, ui, alsync.RunContext, ""))
 	servers = readConfig().MCP.Servers
 	require.Len(t, servers, 1)
+	require.NotNil(t, servers[0].Enabled)
 	assert.False(t, *servers[0].Enabled, "disabling must preserve the entry")
-	for _, path := range []string{".mcp.json", ".vscode/mcp.json", ".codex/config.toml"} {
-		data, err := os.ReadFile(filepath.Join(root, path))
-		require.NoError(t, err)
-		assert.NotContains(t, string(data), "mcp.parallel.ai")
+	assert.NotContains(t, readJSONServers(".mcp.json", "mcpServers"), catalogID)
+	assert.NotContains(t, readJSONServers(".vscode/mcp.json", "servers"), catalogID)
+	assert.NotContains(t, readCodexServers(), catalogID)
+}
+
+// TestParallelCustomServerSavedAnswers keeps the conventional custom ID on
+// the same prompt as it was before the hosted preset was added.
+func TestParallelCustomServerSavedAnswers(t *testing.T) {
+	const custom = `
+[[mcp.servers]]
+id = "parallel"
+enabled = true
+transport = "http"
+http_transport = "streamable"
+url = "https://custom.example.invalid/parallel"
+headers = { "X-User-Header" = "dummy" }
+`
+	const sibling = `
+[[mcp.servers]]
+id = "custom-local"
+enabled = false
+transport = "stdio"
+command = "dummy-server"
+args = ["--custom"]
+`
+	for _, tc := range []struct{ name, extra string }{
+		{name: "alone"},
+		{name: "with another custom server", extra: sibling},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			require.NoError(t, install.Run(root, install.Options{System: install.RealSystem{}}))
+			configPath := filepath.Join(root, ".agent-layer", "config.toml")
+			before := []byte(basicAgentConfig() + custom + tc.extra)
+			require.NoError(t, os.WriteFile(configPath, before, 0o600))
+			want, err := config.ParseConfig(before, configPath)
+			require.NoError(t, err)
+			approval, ok := approvalModeLabelForValue(config.ApprovalModeNone)
+			require.True(t, ok)
+			answers := scriptedAnswers{
+				Select: map[string]string{
+					messages.WizardApprovalModeTitle:   approval,
+					messages.WizardInstructionSetTitle: messages.WizardInstructionSetNone,
+				},
+				MultiSelect: map[string][]string{
+					messages.WizardEnableAgentsTitle:            {},
+					messages.WizardGitTrackingTitle:             {},
+					messages.WizardEnableCLISkillsTitle:         {},
+					messages.WizardEnableDefaultMCPServersTitle: {},
+					messages.WizardKeepCustomMCPServersTitle:    {"parallel"},
+				},
+				Confirm: map[string]bool{
+					messages.WizardEnableWarningsPrompt: false,
+					messages.WizardApplyChangesPrompt:   true,
+				},
+			}
+			data, err := json.Marshal(answers)
+			require.NoError(t, err)
+			path := filepath.Join(root, "answers.json")
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			ui, err := NewScriptedUIFromFile(path)
+			require.NoError(t, err)
+			require.NoError(t, Run(root, ui, alsync.RunContext, ""))
+			data, err = os.ReadFile(configPath)
+			require.NoError(t, err)
+			got, err := config.ParseConfig(data, configPath)
+			require.NoError(t, err)
+			assert.Equal(t, want.MCP.Servers, got.MCP.Servers)
+		})
 	}
 }

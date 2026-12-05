@@ -24,6 +24,7 @@ func TestLoadDefaultMCPServers(t *testing.T) {
 	assert.True(t, ids["tavily"])
 	assert.True(t, ids["fetch"])
 	assert.True(t, ids["playwright"])
+	assert.True(t, ids["parallel-web"])
 	// ripgrep and filesystem were removed from the catalog: ordinary CLI-backed
 	// tools belong in CLI command-based skills, not MCP servers.
 	assert.False(t, ids["ripgrep"])

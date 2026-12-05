@@ -47,7 +47,7 @@ args = ["-y", "@playwright/mcp@0.0.68"]
 # Tool inputs (including queries and URLs) are sent to Parallel.
 # Exposes only web_search and web_fetch; see https://docs.parallel.ai/integrations/mcp/quickstart.
 # User-Agent identifies Agent Layer only, without user or project data.
-id = "parallel"
+id = "parallel-web"
 enabled = false
 transport = "http"
 http_transport = "streamable"
