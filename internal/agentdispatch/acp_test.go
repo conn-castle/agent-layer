@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1244,6 +1246,158 @@ done
 			requireDispatchExitCode(t, err, tc.wantCode)
 			if !strings.Contains(err.Error(), tc.wantErrorText) {
 				t.Fatalf("error %q missing expected substring %q", err, tc.wantErrorText)
+			}
+		})
+	}
+}
+
+func TestACPForcedPipeCloseMidFrameAndMalformedFrame(t *testing.T) {
+	t.Parallel()
+	const partialFrame = `{"jsonrpc":"2.0","method":"session/update"`
+	acpScript := func(promptAction string) string {
+		return `while IFS= read -r line; do
+  id="$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    *'"method":"session/new"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"` + runtimeSessionID + `"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*) ` + promptAction + ` ;;
+  esac
+done`
+	}
+
+	t.Run("forced pipe close during incomplete frame preserves termination error", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		run, err := newDispatchRun(root, AgentAntigravity, supportedProviderVersions[AgentAntigravity], dispatchModeFresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pid int
+		triggerDone := make(chan struct{})
+		stopTrigger := make(chan struct{})
+		triggerStarted := false
+		t.Cleanup(func() {
+			close(stopTrigger)
+			if triggerStarted {
+				<-triggerDone
+			}
+			if pid > 0 {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				var status syscall.WaitStatus
+				_, _ = syscall.Wait4(pid, &status, 0, nil)
+			}
+		})
+		command := providerCommand{
+			Path:     "/bin/sh",
+			Args:     []string{"-c", acpScript(`printf '%s' '` + partialFrame + `'; sleep 30`)},
+			Env:      os.Environ(),
+			Provider: AgentAntigravity,
+			RunMode:  dispatchModeFresh,
+			UseACP:   true,
+			ACP:      &acpLaunchConfig{WorkDir: root},
+		}
+		_, err = executeProviderWithTermination(
+			command,
+			[]byte("prompt"),
+			run,
+			root,
+			nil,
+			func(string) error { return nil },
+			func(cmd *exec.Cmd, record RunRecord, grace time.Duration) (*providerTermination, error) {
+				pid = record.PID
+				group := ownedProviderProcessGroup{
+					pid:   record.PID,
+					pgid:  record.ProcessGroupID,
+					start: record.ProcessStartIdentity + "-unproven",
+				}
+				termination := &providerTermination{group: group, grace: 50 * time.Millisecond, done: make(chan struct{})}
+				triggerStarted = true
+				go func() {
+					defer close(triggerDone)
+					deadline := time.Now().Add(2 * time.Second)
+					for time.Now().Before(deadline) {
+						// io.TeeReader writes into StdoutPath inside bufio.Reader.fill(), so
+						// seeing partialFrame here proves readACPFrames has buffered the half
+						// frame before abandonUnproven forces stdoutPipe closed.
+						stdoutData, _ := os.ReadFile(record.StdoutPath) // #nosec G304 -- test-owned run directory.
+						if strings.Contains(string(stdoutData), partialFrame) {
+							termination.request()
+							return
+						}
+						select {
+						case <-stopTrigger:
+							return
+						case <-time.After(10 * time.Millisecond):
+						}
+					}
+					termination.request()
+				}()
+				return termination, nil
+			},
+		)
+		requireDispatchExitCode(t, err, ExitTargetFailure)
+		var unproven *unprovenProviderTerminationError
+		if !errors.As(err, &unproven) {
+			t.Fatalf("expected unprovenProviderTerminationError, got %T: %v", err, err)
+		}
+		if !errors.Is(err, errProviderGroupIdentityMismatch) {
+			t.Fatalf("expected termination error %v, got: %v", errProviderGroupIdentityMismatch, err)
+		}
+		for _, forbidden := range []string{"decode ACP JSON-RPC frame", "file already closed", "capture provider stderr", "capture dispatch provider diagnostics", "capture dispatch provider output"} {
+			if strings.Contains(err.Error(), forbidden) {
+				t.Fatalf("forced pipe close mid-frame leaked spurious error %q in: %v", forbidden, err)
+			}
+		}
+		eventsData, readErr := os.ReadFile(run.Record.EventsPath) // #nosec G304 -- test-owned run directory.
+		if readErr != nil {
+			t.Fatalf("read events: %v", readErr)
+		}
+		for _, forbidden := range []string{"decode ACP JSON-RPC frame", "file already closed"} {
+			if strings.Contains(string(eventsData), forbidden) {
+				t.Fatalf("forced pipe close mid-frame recorded spurious event %q in: %s", forbidden, eventsData)
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name         string
+		promptAction string
+	}{
+		{
+			name:         "genuine malformed frame with newline fails with decode error",
+			promptAction: `printf '{"jsonrpc":"2.0","method":\n'; exit 0`,
+		},
+		{
+			name:         "genuine truncated frame at clean EOF fails with decode error",
+			promptAction: `printf '%s' '` + partialFrame + `'; exit 0`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			run, err := newDispatchRun(root, AgentAntigravity, supportedProviderVersions[AgentAntigravity], dispatchModeFresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = executeProvider(
+				providerCommand{
+					Path:     "/bin/sh",
+					Args:     []string{"-c", acpScript(tc.promptAction)},
+					Env:      os.Environ(),
+					Provider: AgentAntigravity,
+					RunMode:  dispatchModeFresh,
+					UseACP:   true,
+					ACP:      &acpLaunchConfig{WorkDir: root},
+				},
+				[]byte("prompt"),
+				run,
+				root,
+				nil,
+				func(string) error { return nil },
+			)
+			requireDispatchExitCode(t, err, ExitTargetFailure)
+			if !strings.Contains(err.Error(), "decode ACP JSON-RPC frame") {
+				t.Fatalf("malformed ACP frame error = %v, want decode ACP JSON-RPC frame", err)
 			}
 		})
 	}
