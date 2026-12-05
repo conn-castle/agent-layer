@@ -415,7 +415,7 @@ func TestUpdateGitignoreSkipsEmptyBlockWithoutManagedMarkers(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, ".gitignore")); !os.IsNotExist(err) {
 		t.Fatalf("expected absent .gitignore to remain absent, err=%v", err)
 	}
-	const original = "*.log\n"
+	const original = "*.log\n# >>> agent-layer example\n"
 	gitignore := filepath.Join(root, ".gitignore")
 	if err := os.WriteFile(gitignore, []byte(original), 0o600); err != nil {
 		t.Fatal(err)

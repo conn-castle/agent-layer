@@ -130,11 +130,11 @@ func TestCodexWebSearchDetection(t *testing.T) {
 		line string
 		want bool
 	}{
-		{"clean exec mentioning string", `{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"await tools.exec_command({cmd:\"rg web_search src/\"})"}}`, false},
-		{"code-mode tools.web__run", `{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"const r=await tools.web__run({search_query:[{\"q\":\"github\"}]})"}}`, true},
+		{"clean exec mentioning string", `{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"await tools.exec_command({cmd:\"rg 'tools.web__run' src/\"})"}}`, false},
 		{"extension item_completed web.search", `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Extension","kind":"web.search","query":"github"}}}`, true},
 		{"direct web_search_call", `{"type":"response_item","payload":{"type":"web_search_call"}}`, true},
 		{"direct function_call web_search", `{"type":"response_item","payload":{"type":"function_call","name":"web_search"}}`, true},
+		{"direct custom_tool_call web__run", `{"type":"response_item","payload":{"type":"custom_tool_call","name":"web__run"}}`, true},
 		{"event_msg web_search_begin", `{"type":"event_msg","payload":{"type":"web_search_begin"}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

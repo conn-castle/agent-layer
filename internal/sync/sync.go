@@ -397,20 +397,22 @@ func updateGitignoreForWorkspace(sys System, configRoot, workspaceRoot string) (
 		return nil, err
 	}
 	gitignorePath := filepath.Join(workspaceRoot, ".gitignore")
+	ensureGitignore := true
 	if strings.TrimSpace(block) == "" {
 		existing, readErr := sys.ReadFile(gitignorePath)
-		if errors.Is(readErr, os.ErrNotExist) {
-			return nil, nil
-		}
-		if readErr != nil {
+		switch {
+		case errors.Is(readErr, os.ErrNotExist):
+			ensureGitignore = false
+		case readErr != nil:
 			return nil, fmt.Errorf(messages.InstallFailedReadFmt, gitignorePath, readErr)
-		}
-		if !install.HasManagedGitignoreBlock(string(existing)) {
-			return nil, nil
+		case !install.HasManagedGitignoreBlock(string(existing)):
+			ensureGitignore = false
 		}
 	}
-	if err := install.EnsureGitignore(sys, gitignorePath, block); err != nil {
-		return nil, err
+	if ensureGitignore {
+		if err := install.EnsureGitignore(sys, gitignorePath, block); err != nil {
+			return nil, err
+		}
 	}
 	if filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
 		innerBytes, _ := sys.ReadFile(filepath.Join(workspaceRoot, ".agent-layer", ".gitignore"))

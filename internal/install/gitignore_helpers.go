@@ -20,9 +20,11 @@ const (
 	gitignoreEnd   = "# <<< agent-layer"
 )
 
-// HasManagedGitignoreBlock reports whether content contains an agent-layer managed marker.
+// HasManagedGitignoreBlock reports whether content contains an agent-layer managed
+// block or malformed managed markers recognized by findGitignoreBlock.
 func HasManagedGitignoreBlock(content string) bool {
-	return strings.Contains(content, gitignoreStart) || strings.Contains(content, gitignoreEnd)
+	start, end, err := findGitignoreBlock(splitLines(normalizeGitignoreBlock(content)))
+	return err != nil || start != -1 || end != -1
 }
 
 const (

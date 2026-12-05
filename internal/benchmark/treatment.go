@@ -559,7 +559,7 @@ func disableStudyCodexWebSearch(content string) (string, error) {
 	agents, _ := config["agents"].(map[string]any)
 	codex, _ := agents["codex"].(map[string]any)
 	if codex == nil || codex["enabled"] != true {
-		return "", fmt.Errorf("benchmark Codex treatment requires agents.codex.enabled = true")
+		return content, nil
 	}
 	agentSpecific, ok := codex["agent_specific"].(map[string]any)
 	if !ok || agentSpecific == nil {

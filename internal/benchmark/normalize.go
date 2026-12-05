@@ -1782,7 +1782,6 @@ func parseCodexSessionCost(path string, pricing benchmarkPricing) (codexSessionU
 				Model  string          `json:"model"`
 				Type   string          `json:"type"`
 				Name   string          `json:"name"`
-				Input  json.RawMessage `json:"input"`
 				Item   json.RawMessage `json:"item"`
 				Info   *struct {
 					Last  *codexTokenUsage `json:"last_token_usage"`
@@ -1800,7 +1799,7 @@ func parseCodexSessionCost(path string, pricing benchmarkPricing) (codexSessionU
 			}
 			return codexSessionUsage{}, fmt.Errorf("decode codex session %s: %w", filepath.Base(path), err)
 		}
-		if codexEventUsedWebSearch(event.Type, event.Payload.Type, event.Payload.Name, event.Payload.Input, event.Payload.Item) {
+		if codexEventUsedWebSearch(event.Type, event.Payload.Type, event.Payload.Name, event.Payload.Item) {
 			result.usedWebSearch = true
 		}
 		switch event.Type {
@@ -1870,32 +1869,17 @@ func parseCodexSessionCost(path string, pricing benchmarkPricing) (codexSessionU
 
 const codexWebSearchToolName = "web_search"
 
-// codexEventUsedWebSearch detects server-side Codex web search tool invocations
-// across direct Responses API items, function/custom tool calls, code-mode exec
-// wrappers (tools.web__run / tools.web_search), and completed extension items.
-func codexEventUsedWebSearch(eventType, payloadType, toolName string, rawInput, rawItem json.RawMessage) bool {
+// codexEventUsedWebSearch detects recorded server-side Codex web search tool
+// executions across direct Responses API items, function/custom tool calls, and
+// completed web.search extension items (emitted for code-mode tools.web__run).
+func codexEventUsedWebSearch(eventType, payloadType, toolName string, rawItem json.RawMessage) bool {
 	switch eventType {
 	case "response_item":
 		switch payloadType {
 		case "web_search_call", codexWebSearchToolName:
 			return true
 		case "function_call", "custom_tool_call":
-			if toolName == codexWebSearchToolName || toolName == "web__run" || strings.HasPrefix(toolName, "web__") {
-				return true
-			}
-			if payloadType == "custom_tool_call" && toolName == "exec" && len(rawInput) > 0 {
-				var script string
-				if json.Unmarshal(rawInput, &script) == nil {
-					for _, token := range []string{
-						"tools.web__run", `tools["web__run"]`, "tools['web__run']",
-						"tools.web_search", `tools["web_search"]`, "tools['web_search']",
-					} {
-						if strings.Contains(script, token) {
-							return true
-						}
-					}
-				}
-			}
+			return toolName == codexWebSearchToolName || strings.HasPrefix(toolName, "web__")
 		}
 	case "event_msg":
 		switch payloadType {
@@ -1908,9 +1892,7 @@ func codexEventUsedWebSearch(eventType, payloadType, toolName string, rawInput, 
 					Kind string `json:"kind"`
 				}
 				if json.Unmarshal(rawItem, &item) == nil {
-					if item.Type == codexWebSearchToolName || (item.Type == "Extension" && item.Kind == "web.search") {
-						return true
-					}
+					return item.Type == codexWebSearchToolName || (item.Type == "Extension" && item.Kind == "web.search")
 				}
 			}
 		}
