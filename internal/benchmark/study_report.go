@@ -278,6 +278,7 @@ func buildStudyExperimentReport(experiment preparedStudyExperiment, arm matrixAr
 	}
 	clientSet := map[string]bool{}
 	complete := true
+	webSearchRuns := 0
 	for _, selected := range selection.Tasks {
 		task := StudyTaskReport{Task: selected.ID, RepetitionsRequired: selected.Repetitions, CalibrationIntercept: selected.Calibration.Intercept, CalibrationSlope: selected.Calibration.Slope, Weight: selected.Weight, EffectiveCoefficient: selected.Weight * selected.Calibration.Slope, PublishedVariance: studyPublishedVariance(selected.PublishedVariance)}
 		var scores []float64
@@ -306,7 +307,10 @@ func buildStudyExperimentReport(experiment preparedStudyExperiment, arm matrixAr
 			if result.DispatchConformant {
 				item.DispatchConformantRuns++
 			}
-			if !result.DispatchConformant && arm.Bundle != nil {
+			if result.WebSearchUsed {
+				webSearchRuns++
+			}
+			if (!result.DispatchConformant && arm.Bundle != nil) || result.WebSearchUsed {
 				item.WorkflowNoncomplianceRuns++
 			}
 			if result.VerifierOutcome == verifierOutcomeTestTimeout {
@@ -348,6 +352,9 @@ func buildStudyExperimentReport(experiment preparedStudyExperiment, arm matrixAr
 	item.ProviderClients = slices.Sorted(maps.Keys(clientSet))
 	if len(item.ProviderClients) > 1 {
 		item.ComparabilityWarnings = append(item.ComparabilityWarnings, "Evidence contains more than one provider client version.")
+	}
+	if webSearchRuns > 0 {
+		item.ComparabilityWarnings = append(item.ComparabilityWarnings, "Completed runs invoked server-side web search; statistical comparisons involving this experiment are unavailable.")
 	}
 	if item.WorkflowNoncomplianceRuns > 0 {
 		item.ComparabilityWarnings = append(item.ComparabilityWarnings, "Workflow-noncompliant completed runs are retained as scored evidence; statistical comparisons involving this experiment are unavailable.")

@@ -114,3 +114,42 @@ func TestVerifierBuildFailureIsDetectedOnlyFromVerifierLogs(t *testing.T) {
 		}
 	})
 }
+
+func TestCodexWebSearchDetection(t *testing.T) {
+	pricing, err := loadBenchmarkPricing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseLines := []string{
+		`{"type":"session_meta","payload":{"id":"sess-1"}}`,
+		`{"type":"turn_context","payload":{"model":"gpt-6-luna"}}`,
+		`{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5},"total_token_usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5}}}}`,
+	}
+	for _, tc := range []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"clean exec mentioning string", `{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"await tools.exec_command({cmd:\"rg 'tools.web__run' src/\"})"}}`, false},
+		{"extension item_completed web.search", `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Extension","kind":"web.search","query":"github"}}}`, true},
+		{"direct web_search_call", `{"type":"response_item","payload":{"type":"web_search_call"}}`, true},
+		{"direct function_call web_search", `{"type":"response_item","payload":{"type":"function_call","name":"web_search"}}`, true},
+		{"direct custom_tool_call web__run", `{"type":"response_item","payload":{"type":"custom_tool_call","name":"web__run"}}`, true},
+		{"event_msg web_search_begin", `{"type":"event_msg","payload":{"type":"web_search_begin"}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "rollout.jsonl")
+			content := strings.Join(append(append([]string{}, baseLines...), tc.line), "\n") + "\n"
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			usage, err := parseCodexSessionCost(path, pricing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if usage.usedWebSearch != tc.want {
+				t.Fatalf("usedWebSearch = %t, want %t", usage.usedWebSearch, tc.want)
+			}
+		})
+	}
+}

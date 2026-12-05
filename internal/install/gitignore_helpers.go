@@ -20,6 +20,13 @@ const (
 	gitignoreEnd   = "# <<< agent-layer"
 )
 
+// HasManagedGitignoreBlock reports whether content contains an agent-layer managed
+// block or malformed managed markers recognized by findGitignoreBlock.
+func HasManagedGitignoreBlock(content string) bool {
+	start, end, err := findGitignoreBlock(splitLines(normalizeGitignoreBlock(content)))
+	return err != nil || start != -1 || end != -1
+}
+
 const (
 	// AgentLayerGitignorePattern controls whether the repo-local Agent Layer
 	// configuration directory is tracked by git.

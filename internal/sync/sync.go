@@ -2,10 +2,12 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
@@ -394,8 +396,23 @@ func updateGitignoreForWorkspace(sys System, configRoot, workspaceRoot string) (
 	if err != nil {
 		return nil, err
 	}
-	if err := install.EnsureGitignore(sys, filepath.Join(workspaceRoot, ".gitignore"), block); err != nil {
-		return nil, err
+	gitignorePath := filepath.Join(workspaceRoot, ".gitignore")
+	ensureGitignore := true
+	if strings.TrimSpace(block) == "" {
+		existing, readErr := sys.ReadFile(gitignorePath)
+		switch {
+		case errors.Is(readErr, os.ErrNotExist):
+			ensureGitignore = false
+		case readErr != nil:
+			return nil, fmt.Errorf(messages.InstallFailedReadFmt, gitignorePath, readErr)
+		case !install.HasManagedGitignoreBlock(string(existing)):
+			ensureGitignore = false
+		}
+	}
+	if ensureGitignore {
+		if err := install.EnsureGitignore(sys, gitignorePath, block); err != nil {
+			return nil, err
+		}
 	}
 	if filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
 		innerBytes, _ := sys.ReadFile(filepath.Join(workspaceRoot, ".agent-layer", ".gitignore"))

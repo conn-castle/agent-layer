@@ -292,16 +292,20 @@ func buildProviderCommandForSession(
 	if effectiveWorkDir == "" {
 		effectiveWorkDir = project.EffectiveWorkspaceRoot()
 	}
+	policy, err := loadBenchmarkPolicy(env)
+	if err != nil {
+		return providerCommand{}, err
+	}
 	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, RunMode: mode, SessionMCPServers: sessionMCPServerNames(overrides.MCP)}
 	switch target.Name {
 	case AgentClaude:
-		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, diagnostics)
+		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentCodex:
-		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, diagnostics)
+		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentAntigravity:
 		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, overrides, run)
 	case AgentGrok:
-		return buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, diagnostics)
+		return buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentMuse:
 		return buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, overrides, run)
 	default:
@@ -309,7 +313,7 @@ func buildProviderCommandForSession(
 	}
 }
 
-func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
+func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
 	if err := requireFreshSessionID("Claude", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
@@ -379,6 +383,9 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 			args = append(args, "--allowedTools", rule)
 		}
 	}
+	if benchmarkActive {
+		args = append(args, "--disallowedTools", "WebSearch,WebFetch")
+	}
 	command.Args = args
 	command.Env = claude.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Claude, diagnostics)
 	command.Env = clients.UnsetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv)
@@ -388,7 +395,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	return command, nil
 }
 
-func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
+func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{execSubcommand}
 	if mode == dispatchModeResume {
 		args = append(args, "resume")
@@ -412,7 +419,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		if !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexSandboxModeKey) {
 			args = append(args, "-c", config.CodexSandboxModeKey+"="+config.CodexSandboxDangerFullAccess)
 		}
-		if !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexWebSearchKey) {
+		if !benchmarkActive && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexWebSearchKey) {
 			args = append(args, "-c", "web_search=live")
 		}
 	} else if !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexSandboxModeKey) {
@@ -421,6 +428,9 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		// Without this the sandbox silently contradicts approvals.mode: an
 		// allowlisted command is approved and then fails on its first write.
 		args = append(args, "-c", config.CodexSandboxModeKey+"="+codexDispatchSandboxMode(project.Config, project.CommandsAllow))
+	}
+	if benchmarkActive {
+		args = append(args, "-c", config.CodexWebSearchKey+"=disabled")
 	}
 	if len(overrides.MCP) > 0 {
 		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
@@ -494,10 +504,13 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	return command, nil
 }
 
-func buildGrokCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, overrides sessionOverrides, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
+func buildGrokCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{"--no-auto-update"}
 	if config.GrokDisableMemory(project.Config.Agents.Grok) {
 		args = append(args, "--no-memory")
+	}
+	if benchmarkActive {
+		args = append(args, "--disable-web-search")
 	}
 	if project.Config.Approvals.Mode != config.ApprovalModeYOLO {
 		// Pin default permission mode so user or project bypassPermissions /

@@ -1456,6 +1456,23 @@ class _AgentLayerTreatment:
             "git -c safe.directory='*' update-index --skip-worktree -- \"$path\" 2>/dev/null || true; "
             "done"
         )
+        if self._treatment_mode != "bare":
+            exclude_entries = "\\n".join(
+                f"/{path}" for path in PROJECTED_PATHS if path != ".gitignore"
+            )
+            preserve += (
+                "; exclude_path=$(git -c safe.directory='*' rev-parse --git-path info/exclude 2>/dev/null || true); "
+                "if [ -n \"$exclude_path\" ]; then "
+                "if test -e \"$exclude_path\" || test -L \"$exclude_path\"; then "
+                "mkdir -p \"$original/git_info_exclude\"; cp -a \"$exclude_path\" \"$original/git_info_exclude/value\"; "
+                "if test -L \"$exclude_path\"; then "
+                "tmp_ex=\"$original/git_info_exclude/copied\"; "
+                "if test -f \"$exclude_path\"; then cp \"$exclude_path\" \"$tmp_ex\"; else : > \"$tmp_ex\"; fi; "
+                "rm -f -- \"$exclude_path\"; mv \"$tmp_ex\" \"$exclude_path\"; fi; "
+                "else : > \"$original/git_info_exclude.absent\"; fi; "
+                "mkdir -p \"$(dirname \"$exclude_path\")\"; "
+                f"printf '\\n# agent-layer-benchmark-excludes\\n{exclude_entries}\\n' >> \"$exclude_path\"; fi"
+            )
         await self.exec_as_agent(environment, command=preserve)
         if self._treatment_mode == "bare":
             return
@@ -1847,23 +1864,33 @@ for session_id in sorted(ids):
         conflicts = str(EnvironmentPaths.agent_dir / "submission-conflicts")
         diagnostic = str(EnvironmentPaths.agent_dir / "submission-error.txt")
         await self._workspace_submission(environment, f"collect_with_diagnostic({conflicts!r}, {diagnostic!r})")
+        restore_cmd = (
+            f"set -e; cd {shlex.quote(workspace)}; original={shlex.quote(REMOTE_ORIGINAL)}; "
+            '_al_parent_is_link() { _d=$(dirname "$1"); while [ "$_d" != "." ] && [ "$_d" != "/" ]; do '
+            '[ -L "$_d" ] && return 0; _d=$(dirname "$_d"); done; return 1; }; '
+            f"for path in {shlex.join(self._preserved_workspace_paths())}; do "
+            "if _al_parent_is_link \"$path\"; then continue; fi; "
+            "key=$(printf '%s' \"$path\" | tr / _); rm -rf -- \"$path\"; "
+            "if test ! -f \"$original/$key.absent\"; then "
+            "mkdir -p \"$(dirname \"$path\")\"; "
+            "cp -a \"$original/$key/value\" \"$path\"; fi; done; "
+            f"for path in {shlex.join(STRIPPED_REPO_INSTRUCTION_PATHS)}; do "
+            "if _al_parent_is_link \"$path\"; then continue; fi; "
+            "git -c safe.directory='*' update-index --no-skip-worktree -- \"$path\" 2>/dev/null || true; "
+            "done"
+        )
+        if self._treatment_mode != "bare":
+            restore_cmd += (
+                "; exclude_path=$(git -c safe.directory='*' rev-parse --git-path info/exclude 2>/dev/null || true); "
+                "if [ -n \"$exclude_path\" ]; then "
+                "if test -f \"$original/git_info_exclude.absent\"; then rm -rf -- \"$exclude_path\"; "
+                "elif test -e \"$original/git_info_exclude/value\" || test -L \"$original/git_info_exclude/value\"; then "
+                "rm -rf -- \"$exclude_path\"; mkdir -p \"$(dirname \"$exclude_path\")\"; "
+                "cp -a \"$original/git_info_exclude/value\" \"$exclude_path\"; fi; fi"
+            )
         await self.exec_as_agent(
             environment,
-            command=(
-                f"set -e; cd {shlex.quote(workspace)}; original={shlex.quote(REMOTE_ORIGINAL)}; "
-                '_al_parent_is_link() { _d=$(dirname "$1"); while [ "$_d" != "." ] && [ "$_d" != "/" ]; do '
-                '[ -L "$_d" ] && return 0; _d=$(dirname "$_d"); done; return 1; }; '
-                f"for path in {shlex.join(self._preserved_workspace_paths())}; do "
-                "if _al_parent_is_link \"$path\"; then continue; fi; "
-                "key=$(printf '%s' \"$path\" | tr / _); rm -rf -- \"$path\"; "
-                "if test ! -f \"$original/$key.absent\"; then "
-                "mkdir -p \"$(dirname \"$path\")\"; "
-                "cp -a \"$original/$key/value\" \"$path\"; fi; done; "
-                f"for path in {shlex.join(STRIPPED_REPO_INSTRUCTION_PATHS)}; do "
-                "if _al_parent_is_link \"$path\"; then continue; fi; "
-                "git -c safe.directory='*' update-index --no-skip-worktree -- \"$path\" 2>/dev/null || true; "
-                "done"
-            ),
+            command=restore_cmd,
         )
         digest_path = str(EnvironmentPaths.agent_dir / "submission.sha256")
         staged_patch = "/tmp/agent-layer-model.patch" if self._export_model_patch else None
@@ -2607,7 +2634,7 @@ class AgentLayerGrok(_AgentLayerStreamAgent):
             stream_path = str(EnvironmentPaths.agent_dir / self.OUTPUT_NAME)
             diagnostics_path = str(EnvironmentPaths.agent_dir / "grok.stderr")
             provider_command = (
-                f"grok --no-auto-update --prompt-file {prompt_path} --output-format streaming-json "
+                f"grok --no-auto-update --disable-web-search --prompt-file {prompt_path} --output-format streaming-json "
                 f"--session-id {session} --model {shlex.quote(self.model_name or '')} "
                 f"--reasoning-effort {shlex.quote(self._treatment_reasoning_effort)} --no-memory "
                 f"--trust --sandbox {self.SANDBOX_PROFILE} --permission-mode bypassPermissions --always-approve "
@@ -2629,6 +2656,10 @@ class AgentLayerGrok(_AgentLayerStreamAgent):
 
 class AgentLayerCodex(_AgentLayerTreatment, Codex):
     """Pier Codex adapter with one immutable Agent Layer treatment."""
+
+    def build_cli_flags(self) -> str:
+        flags = super().build_cli_flags()
+        return f"{flags} -c web_search=disabled".strip()
 
     def install_spec(self) -> AgentInstallSpec:
         spec = super().install_spec()
@@ -2684,6 +2715,28 @@ class AgentLayerCodex(_AgentLayerTreatment, Codex):
 
 class AgentLayerClaudeCode(_AgentLayerTreatment, ClaudeCode):
     """Pier Claude Code adapter with one immutable Agent Layer treatment."""
+
+    def build_cli_flags(self) -> str:
+        existing = self._resolved_flags.get("disallowed_tools")
+        if isinstance(existing, (list, tuple)):
+            raw_items = [str(item) for item in existing]
+        elif existing:
+            raw_items = str(existing).split(",")
+        else:
+            raw_items = []
+        tools = [item.strip() for item in raw_items if item.strip()]
+        for blocked in ("WebSearch", "WebFetch"):
+            if blocked not in tools:
+                tools.append(blocked)
+        original = self._resolved_flags.get("disallowed_tools")
+        self._resolved_flags["disallowed_tools"] = shlex.quote(",".join(tools))
+        try:
+            return super().build_cli_flags()
+        finally:
+            if original is None:
+                self._resolved_flags.pop("disallowed_tools", None)
+            else:
+                self._resolved_flags["disallowed_tools"] = original
 
     async def run(self, instruction, environment, context):
         if self._treatment_mode == "custom-runner":

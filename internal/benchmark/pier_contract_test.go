@@ -187,6 +187,14 @@ codex = module.AgentLayerCodex(logs_dir=Path("/tmp/pier-adapter-contract"),
                                treatment_agent="codex", treatment_model="gpt-6-luna",
                                treatment_reasoning_effort="high")
 assert set(codex.network_allowlist().domains) == {"api.openai.com", "chatgpt.com"}
+assert "-c web_search=disabled" in codex.build_cli_flags()
+claude = module.AgentLayerClaudeCode(logs_dir=Path("/tmp/pier-adapter-contract"),
+                                     model_name="claude-sonnet-5", treatment_mode="bare",
+                                     treatment_agent="claude", treatment_model="claude-sonnet-5",
+                                     treatment_reasoning_effort="high",
+                                     disallowed_tools="Bash(git status:*)")
+claude_flags = claude.build_cli_flags()
+assert "--disallowedTools" in claude_flags and "Bash(git status:*),WebSearch,WebFetch" in claude_flags
 for cls, expected_version, expected_digest_len, model, domains in [
     (module.AgentLayerAntigravity, sys.argv[2], 128, "gemini-3.5-flash-low", {"storage.googleapis.com", ".googleapis.com"}),
     (module.AgentLayerGrok, sys.argv[3], 64, "grok-4.5", {"storage.googleapis.com", "api.x.ai", "auth.x.ai"}),

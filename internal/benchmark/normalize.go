@@ -160,6 +160,7 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 	if err != nil {
 		return AttemptResult{}, err
 	}
+	usedWebSearch := false
 	if request.Model.Adapter == adapterCodex || request.Model.Adapter == adapterAntigravity || request.Model.Adapter == adapterGrok || request.Arm == ArmTreatment {
 		customRunner := isCustomRunnerRequest(request)
 		var costs treatmentCost
@@ -190,6 +191,7 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 		if costErr != nil {
 			return AttemptResult{}, costErr
 		}
+		usedWebSearch = costs.usedWebSearch
 		result.CostUSD = float64Pointer(costs.total.midpoint())
 		result.CostMinUSD = float64Pointer(costs.total.minimum)
 		result.CostMaxUSD = float64Pointer(costs.total.maximum)
@@ -204,6 +206,10 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 	result.DispatchConformant, err = dispatchConformance(stage, request)
 	if err != nil {
 		return AttemptResult{}, err
+	}
+	if usedWebSearch {
+		result.WebSearchUsed = true
+		result.DispatchConformant = false
 	}
 	if err := result.Validate(); err != nil {
 		return AttemptResult{}, err
@@ -763,6 +769,7 @@ type codexSessionUsage struct {
 	isNativeSubagent bool
 	parentThreadID   string
 	hasCompleteUsage bool
+	usedWebSearch    bool
 	cost             costRange
 }
 
@@ -791,6 +798,7 @@ type treatmentCost struct {
 	child            costRange
 	invocations      int
 	providerReported bool
+	usedWebSearch    bool
 }
 
 func codexAttemptCost(stage string) (treatmentCost, error) {
@@ -851,6 +859,9 @@ func codexAttemptCostForMode(stage string, customRunner bool) (treatmentCost, er
 		}
 	}
 	for _, usage := range parsed {
+		if usage.usedWebSearch {
+			result.usedWebSearch = true
+		}
 		if !usage.hasCompleteUsage {
 			if !dispatchRecordsProveCallerCancellation(dispatchSessions[usage.id]) {
 				return treatmentCost{}, fmt.Errorf(
@@ -1766,10 +1777,12 @@ func parseCodexSessionCost(path string, pricing benchmarkPricing) (codexSessionU
 		var event struct {
 			Type    string `json:"type"`
 			Payload struct {
-				ID     string `json:"id"`
-				Source any    `json:"source"`
-				Model  string `json:"model"`
-				Type   string `json:"type"`
+				ID     string          `json:"id"`
+				Source any             `json:"source"`
+				Model  string          `json:"model"`
+				Type   string          `json:"type"`
+				Name   string          `json:"name"`
+				Item   json.RawMessage `json:"item"`
 				Info   *struct {
 					Last  *codexTokenUsage `json:"last_token_usage"`
 					Total *codexTokenUsage `json:"total_token_usage"`
@@ -1785,6 +1798,9 @@ func parseCodexSessionCost(path string, pricing benchmarkPricing) (codexSessionU
 				continue
 			}
 			return codexSessionUsage{}, fmt.Errorf("decode codex session %s: %w", filepath.Base(path), err)
+		}
+		if codexEventUsedWebSearch(event.Type, event.Payload.Type, event.Payload.Name, event.Payload.Item) {
+			result.usedWebSearch = true
 		}
 		switch event.Type {
 		case "session_meta":
@@ -1849,6 +1865,39 @@ func parseCodexSessionCost(path string, pricing benchmarkPricing) (codexSessionU
 		result.cost.maximum = exactCost
 	}
 	return result, nil
+}
+
+const codexWebSearchToolName = "web_search"
+
+// codexEventUsedWebSearch detects recorded server-side Codex web search tool
+// executions across direct Responses API items, function/custom tool calls, and
+// completed web.search extension items (emitted for code-mode tools.web__run).
+func codexEventUsedWebSearch(eventType, payloadType, toolName string, rawItem json.RawMessage) bool {
+	switch eventType {
+	case "response_item":
+		switch payloadType {
+		case "web_search_call", codexWebSearchToolName:
+			return true
+		case "function_call", "custom_tool_call":
+			return toolName == codexWebSearchToolName || strings.HasPrefix(toolName, "web__")
+		}
+	case "event_msg":
+		switch payloadType {
+		case "web_search_begin", "web_search_end":
+			return true
+		case "item_completed":
+			if len(rawItem) > 0 {
+				var item struct {
+					Type string `json:"type"`
+					Kind string `json:"kind"`
+				}
+				if json.Unmarshal(rawItem, &item) == nil {
+					return item.Type == codexWebSearchToolName || (item.Type == "Extension" && item.Kind == "web.search")
+				}
+			}
+		}
+	}
+	return false
 }
 
 func priceCodexRequest(label, model string, usage codexTokenUsage, pricing benchmarkPricing) (costRange, *float64, error) {
