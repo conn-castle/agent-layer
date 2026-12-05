@@ -200,6 +200,8 @@ func stopUnpublishedProvider(cmd *exec.Cmd, record RunRecord, primary error, pro
 	return primary
 }
 
+type providerTerminationFactory func(cmd *exec.Cmd, record RunRecord, grace time.Duration) (*providerTermination, error)
+
 func executeProvider(
 	command providerCommand,
 	prompt []byte,
@@ -207,6 +209,18 @@ func executeProvider(
 	root string,
 	newCommand CommandFactory,
 	persist func(string) error,
+) (executionResult, error) {
+	return executeProviderWithTermination(command, prompt, run, root, newCommand, persist, newStartedProviderTermination)
+}
+
+func executeProviderWithTermination(
+	command providerCommand,
+	prompt []byte,
+	run *dispatchRun,
+	root string,
+	newCommand CommandFactory,
+	persist func(string) error,
+	newTermination providerTerminationFactory,
 ) (executionResult, error) {
 	if newCommand == nil {
 		newCommand = defaultProviderCommandFactory
@@ -346,7 +360,7 @@ func executeProvider(
 	leaderPID := run.Record.PID
 	leaderGroupID := run.Record.ProcessGroupID
 	leaderStart := run.Record.ProcessStartIdentity
-	termination, err := newStartedProviderTermination(cmd, run.Record, providerTerminationGrace)
+	termination, err := newTermination(cmd, run.Record, providerTerminationGrace)
 	if err != nil {
 		_ = approvalObserver.stop()
 		// The exec.Cmd is direct proof that this leader is ours, but without a
@@ -378,7 +392,7 @@ func executeProvider(
 	var semanticErr error
 	var lastPersisted time.Time
 	var lastEvent providerEvent
-	var stdoutDrained, stderrDrained, stdoutReaderDone, stderrReaderDone atomic.Bool
+	var stdoutDrained, stderrDrained, stdoutReaderDone, stderrReaderDone, pipesForceClosed atomic.Bool
 	appendEvent := func(event providerEvent) error {
 		encoded, err := json.Marshal(event)
 		if err != nil {
@@ -541,7 +555,7 @@ func executeProvider(
 		}
 		var err error
 		if command.UseACP {
-			err = runACPDispatch(acpStdinWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent)
+			err = runACPDispatch(acpStdinWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
 		} else {
 			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {
 				encoded, marshalErr := json.Marshal(evidence)
@@ -565,6 +579,7 @@ func executeProvider(
 		}
 		stdoutDrained.Store(err == nil)
 		stdoutReaderDone.Store(true)
+		err = filterForcedPipeClose(err, &pipesForceClosed)
 		if err != nil {
 			setFailure(err)
 		}
@@ -574,6 +589,7 @@ func executeProvider(
 		_, err := io.Copy(providerStderr, stderrPipe)
 		stderrDrained.Store(err == nil)
 		stderrReaderDone.Store(true)
+		err = filterForcedPipeClose(err, &pipesForceClosed)
 		if err != nil {
 			setFailure(fmt.Errorf("capture provider stderr: %w", err))
 		}
@@ -595,7 +611,7 @@ func executeProvider(
 	}
 	streamResult, stderrResult, waitErr, terminationErr := awaitProviderCompletion(
 		cmd, termination, leaderPID, leaderGroupID, leaderStart,
-		stdoutPipe, stderrPipe, streamErr, stderrErr, terminal, setFailure, semanticComplete, reportLifecycle, stopSessionMCPAsync,
+		stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, terminal, setFailure, semanticComplete, reportLifecycle, stopSessionMCPAsync,
 	)
 	stopSessionMCPAsync()
 	<-sessionMCPDone
@@ -655,6 +671,7 @@ type providerWaitState struct {
 	leader           RunRecord
 	stdoutPipe       *os.File
 	stderrPipe       *os.File
+	pipesForceClosed *atomic.Bool
 	reaped           bool
 	waitErr          error
 	terminationErr   error
@@ -672,6 +689,7 @@ func awaitProviderCompletion(
 	leaderPID, leaderGroupID int,
 	leaderStart string,
 	stdoutPipe, stderrPipe *os.File,
+	pipesForceClosed *atomic.Bool,
 	streamErr, stderrErr chan error,
 	terminal <-chan struct{},
 	setFailure func(error),
@@ -680,12 +698,13 @@ func awaitProviderCompletion(
 	onLeaderStopped func(),
 ) (streamResult, stderrResult, waitErr, terminationErr error) {
 	wait := &providerWaitState{
-		cmd:             cmd,
-		termination:     termination,
-		leader:          RunRecord{PID: leaderPID, ProcessGroupID: leaderGroupID, ProcessStartIdentity: leaderStart},
-		stdoutPipe:      stdoutPipe,
-		stderrPipe:      stderrPipe,
-		terminationDone: termination.done,
+		cmd:              cmd,
+		termination:      termination,
+		leader:           RunRecord{PID: leaderPID, ProcessGroupID: leaderGroupID, ProcessStartIdentity: leaderStart},
+		stdoutPipe:       stdoutPipe,
+		stderrPipe:       stderrPipe,
+		pipesForceClosed: pipesForceClosed,
+		terminationDone:  termination.done,
 	}
 	startShutdownDeadline := func(trigger string) {
 		// Once an independent shutdown condition appears, semantic continuation
@@ -785,8 +804,7 @@ func awaitProviderCompletion(
 				setFailure(err)
 			}
 			setFailure(fmt.Errorf("provider did not exit and close output streams within %s of terminal evidence or shutdown (trigger=%s, leader_reaped=%t, stdout_drained=%t, stderr_drained=%t)", providerShutdownGrace, wait.shutdownTrigger, wait.reaped, streamErr == nil, stderrErr == nil))
-			_ = wait.stdoutPipe.Close()
-			_ = wait.stderrPipe.Close()
+			wait.forceClosePipes()
 		case <-waitPoll.C:
 		}
 	}
@@ -813,40 +831,54 @@ func providerPipeWritersClosed(pipe *os.File) bool {
 }
 
 func (wait *providerWaitState) observeLeader(startShutdown func()) {
-	if wait.reaped || wait.cmd.Process == nil || wait.cmd.Process.Pid <= 0 {
+	if wait.reaped || wait.terminationErr != nil || wait.cmd.Process == nil || wait.cmd.Process.Pid <= 0 {
 		return
 	}
 	if providerProcessGroupReused(wait.leader) {
-		if wait.terminationErr == nil {
-			wait.terminationErr = errProviderGroupIdentityMismatch
-		}
-		wait.terminationDone = nil
-		releaseUnreapedProvider(wait.cmd)
+		wait.abandonIdentityMismatch()
+		return
+	}
+	if wait.termination.hasRequested() {
+		_ = wait.reapLeader(startShutdown)
 		return
 	}
 	zombie := processIsZombie(wait.cmd.Process.Pid)
-	groupDead := providerProcessGroupDead(wait.leader.ProcessGroupID)
-	if !wait.termination.hasRequested() {
-		switch {
-		case zombie && !groupDead:
-			wait.termination.request()
-		case zombie || groupDead:
-			wait.noteReap(reapOwnedProviderLeader(wait.cmd, wait.leader.ProcessStartIdentity))
-			if wait.reaped {
-				startShutdown()
-			}
-			if providerProcessGroupDead(wait.leader.ProcessGroupID) {
-				wait.terminationDone = nil
-			}
-			return
-		default:
-			return
-		}
+	if !zombie && !providerProcessGroupDead(wait.leader.ProcessGroupID) {
+		return
 	}
-	wait.noteReap(reapOwnedProviderLeader(wait.cmd, wait.leader.ProcessStartIdentity))
+	// On Linux an unreaped zombie leader still reserves its process group, so
+	// reap the leader before checking whether descendants remain alive.
+	reapErr := wait.reapLeader(startShutdown)
+	if wait.terminationErr != nil {
+		return
+	}
+	if providerProcessGroupDead(wait.leader.ProcessGroupID) {
+		wait.terminationDone = nil
+		return
+	}
+	if wait.reaped || reapErr != nil {
+		wait.termination.request()
+	}
+}
+
+func (wait *providerWaitState) reapLeader(startShutdown func()) error {
+	reaped, err := reapOwnedProviderLeader(wait.cmd, wait.leader.ProcessStartIdentity)
+	if errors.Is(err, errProviderGroupIdentityMismatch) {
+		wait.abandonIdentityMismatch()
+		return err
+	}
+	wait.noteReap(reaped, err)
 	if wait.reaped {
 		startShutdown()
 	}
+	return err
+}
+
+func (wait *providerWaitState) abandonIdentityMismatch() {
+	wait.terminationErr = errProviderGroupIdentityMismatch
+	wait.terminationDone = nil
+	releaseUnreapedProvider(wait.cmd)
+	wait.forceClosePipes()
 }
 
 func (wait *providerWaitState) noteReap(done bool, err error) {
@@ -873,8 +905,30 @@ func (wait *providerWaitState) abandonUnproven() {
 			releaseUnreapedProvider(wait.cmd)
 		}
 	}
-	_ = wait.stdoutPipe.Close()
-	_ = wait.stderrPipe.Close()
+	wait.forceClosePipes()
+}
+
+func (wait *providerWaitState) forceClosePipes() {
+	if wait.pipesForceClosed != nil {
+		wait.pipesForceClosed.Store(true)
+	}
+	if wait.stdoutPipe != nil {
+		_ = wait.stdoutPipe.Close()
+	}
+	if wait.stderrPipe != nil {
+		_ = wait.stderrPipe.Close()
+	}
+}
+
+func isForcedPipeClose(err error, forced *atomic.Bool) bool {
+	return err != nil && forced != nil && forced.Load() && errors.Is(err, os.ErrClosed)
+}
+
+func filterForcedPipeClose(err error, forced *atomic.Bool) error {
+	if isForcedPipeClose(err, forced) {
+		return nil
+	}
+	return err
 }
 
 func replayAnswer(path string, stdout io.Writer) error {

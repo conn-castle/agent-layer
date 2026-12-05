@@ -94,6 +94,7 @@ func processIsZombie(pid int) bool {
 
 const (
 	providerTerminationGrace        = time.Second
+	providerKillProofGrace          = 5 * time.Second
 	providerTerminationPollInterval = 10 * time.Millisecond
 	// Darwin has no /proc, so identity and zombie probes exec ps. Pre-terminal
 	// observation is much slower there; termination still uses the 10ms poll.
@@ -221,8 +222,12 @@ func (group ownedProviderProcessGroup) signal(sig syscall.Signal) error {
 
 // terminate sends SIGTERM to one verified Agent Layer-owned process group,
 // escalates to SIGKILL after the bounded grace period, and returns only after
-// group death is proven or a second bounded proof window expires.
+// group death is proven or the bounded post-SIGKILL proof window expires.
 func (group ownedProviderProcessGroup) terminate(grace time.Duration) error {
+	return group.terminateWithProof(grace, providerKillProofGrace)
+}
+
+func (group ownedProviderProcessGroup) terminateWithProof(grace, killProof time.Duration) error {
 	var signalErr error
 	if err := group.signal(syscall.SIGTERM); err != nil {
 		if errors.Is(err, errProviderGroupIdentityMismatch) {
@@ -233,8 +238,14 @@ func (group ownedProviderProcessGroup) terminate(grace time.Duration) error {
 		// bounded death-proof window. A signal error alone is not that proof.
 		signalErr = fmt.Errorf("send SIGTERM to provider process group: %w", err)
 	}
+	if providerProcessGroupDead(group.pgid) {
+		return nil
+	}
 	if grace <= 0 {
 		grace = providerTerminationGrace
+	}
+	if killProof <= 0 {
+		killProof = providerKillProofGrace
 	}
 	timer := time.NewTimer(grace)
 	ticker := time.NewTicker(providerTerminationPollInterval)
@@ -247,23 +258,31 @@ func (group ownedProviderProcessGroup) terminate(grace time.Duration) error {
 				return nil
 			}
 		case <-timer.C:
+			if providerProcessGroupDead(group.pgid) {
+				return nil
+			}
 			if err := group.signal(syscall.SIGKILL); err != nil {
 				if errors.Is(err, errProviderGroupIdentityMismatch) {
 					return errors.Join(signalErr, err)
 				}
 				signalErr = errors.Join(signalErr, fmt.Errorf("send SIGKILL to provider process group after %s grace: %w", grace, err))
 			}
-			proofTimer := time.NewTimer(grace)
+			if providerProcessGroupDead(group.pgid) {
+				return nil
+			}
+			proofTimer := time.NewTimer(killProof)
 			defer proofTimer.Stop()
 			for {
 				select {
 				case <-ticker.C:
 					if providerProcessGroupDead(group.pgid) {
-						proofTimer.Stop()
 						return nil
 					}
 				case <-proofTimer.C:
-					return errors.Join(signalErr, fmt.Errorf("provider process group %d remained live %s after SIGKILL", group.pgid, grace))
+					if providerProcessGroupDead(group.pgid) {
+						return nil
+					}
+					return errors.Join(signalErr, fmt.Errorf("provider process group %d remained live %s after SIGKILL", group.pgid, killProof))
 				}
 			}
 		}
@@ -394,9 +413,18 @@ func reapOwnedProviderLeader(cmd *exec.Cmd, start string) (bool, error) {
 	if current := processStartIdentity(pid); current != "" && start != "" && current != start {
 		return false, errProviderGroupIdentityMismatch
 	}
-	var status syscall.WaitStatus
-	var rusage syscall.Rusage
-	wpid, err := syscall.Wait4(pid, &status, syscall.WNOHANG, &rusage)
+	var (
+		status syscall.WaitStatus
+		rusage syscall.Rusage
+		wpid   int
+		err    error
+	)
+	for {
+		wpid, err = syscall.Wait4(pid, &status, syscall.WNOHANG, &rusage)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
 	if err != nil {
 		if errors.Is(err, syscall.ECHILD) {
 			_ = cmd.Process.Release()

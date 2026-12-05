@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -335,7 +338,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 		}, []byte("run wf"), root, run, func(e providerEvent) error {
 			events = append(events, e)
 			return nil
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("runACPDispatch: %v", err)
 		}
@@ -413,7 +416,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 				ApprovalsMode:     config.ApprovalModeYOLO,
 				SessionMCPServers: []string{"broken"},
 			},
-		}, []byte("hello"), root, run, func(providerEvent) error { return nil })
+		}, []byte("hello"), root, run, func(providerEvent) error { return nil }, nil)
 		if err == nil || !strings.Contains(err.Error(), "broken") {
 			t.Fatalf("expected fail-closed handshake error for broken server, got %v", err)
 		}
@@ -475,7 +478,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 				WorkDir:       root,
 				ApprovalsMode: config.ApprovalModeNone,
 			},
-		}, []byte("delete everything"), root, run, func(providerEvent) error { return nil })
+		}, []byte("delete everything"), root, run, func(providerEvent) error { return nil }, nil)
 		if !strings.Contains(permReply, `"optionId":"deny"`) {
 			t.Fatalf("expected deny option selected, got %q", permReply)
 		}
@@ -738,7 +741,7 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 				SessionMCPServers: []string{"wf"},
 				HandshakeNonce:    "merge-nonce",
 			},
-		}, []byte("ping"), root, subRun, func(providerEvent) error { return nil })
+		}, []byte("ping"), root, subRun, func(providerEvent) error { return nil }, nil)
 		<-done
 		if err != nil {
 			t.Fatalf("runACPDispatch failed: %v", err)
@@ -811,7 +814,7 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 				SessionMCPServers: []string{"wf"},
 				HandshakeNonce:    "no-once-nonce",
 			},
-		}, []byte("ping"), root, subRun, func(providerEvent) error { return nil })
+		}, []byte("ping"), root, subRun, func(providerEvent) error { return nil }, nil)
 		<-done
 		if err == nil || !strings.Contains(err.Error(), "no once-only approval option") {
 			t.Fatalf("expected missing allow_once denial error, got %v", err)
@@ -862,7 +865,7 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 			RunMode:  dispatchModeFresh,
 			UseACP:   true,
 			ACP:      &acpLaunchConfig{WorkDir: root, ApprovalsMode: config.ApprovalModeNone},
-		}, []byte("hi"), root, run, func(providerEvent) error { return nil })
+		}, []byte("hi"), root, run, func(providerEvent) error { return nil }, nil)
 		<-done
 		if err == nil || !strings.Contains(err.Error(), "decode ACP JSON-RPC frame") {
 			t.Fatalf("expected trailing malformed JSON-RPC error, got %v", err)
@@ -1247,4 +1250,243 @@ done
 			}
 		})
 	}
+}
+
+func TestACPForcedPipeCloseMidFrameAndMalformedFrame(t *testing.T) {
+	t.Parallel()
+	const partialFrame = `{"jsonrpc":"2.0","method":"session/update"`
+	acpScript := func(promptAction string) string {
+		return `while IFS= read -r line; do
+  id="$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    *'"method":"session/new"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"` + runtimeSessionID + `"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*) ` + promptAction + ` ;;
+  esac
+done`
+	}
+
+	t.Run("forced pipe close during incomplete frame preserves termination error", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		run, err := newDispatchRun(root, AgentAntigravity, supportedProviderVersions[AgentAntigravity], dispatchModeFresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var (
+			pid      int
+			observed atomic.Bool
+			timedOut atomic.Bool
+		)
+		triggerDone := make(chan struct{})
+		stopTrigger := make(chan struct{})
+		triggerStarted := false
+		t.Cleanup(func() {
+			close(stopTrigger)
+			if triggerStarted {
+				<-triggerDone
+			}
+			if pid > 0 {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				var status syscall.WaitStatus
+				_, _ = syscall.Wait4(pid, &status, 0, nil)
+			}
+		})
+		command := providerCommand{
+			Path:     "/bin/sh",
+			Args:     []string{"-c", acpScript(`printf '%s' '` + partialFrame + `'; sleep 30`)},
+			Env:      os.Environ(),
+			Provider: AgentAntigravity,
+			RunMode:  dispatchModeFresh,
+			UseACP:   true,
+			ACP:      &acpLaunchConfig{WorkDir: root},
+		}
+		_, err = executeProviderWithTermination(
+			command,
+			[]byte("prompt"),
+			run,
+			root,
+			nil,
+			func(string) error { return nil },
+			func(cmd *exec.Cmd, record RunRecord, grace time.Duration) (*providerTermination, error) {
+				pid = record.PID
+				group := ownedProviderProcessGroup{
+					pid:   record.PID,
+					pgid:  record.ProcessGroupID,
+					start: record.ProcessStartIdentity + "-unproven",
+				}
+				termination := &providerTermination{group: group, grace: 50 * time.Millisecond, done: make(chan struct{})}
+				triggerStarted = true
+				go func() {
+					defer close(triggerDone)
+					deadline := time.Now().Add(5 * time.Second)
+					for time.Now().Before(deadline) {
+						// io.TeeReader writes into StdoutPath inside bufio.Reader.fill(), so
+						// seeing partialFrame here proves readACPFrames has buffered the half
+						// frame before abandonUnproven forces stdoutPipe closed.
+						stdoutData, _ := os.ReadFile(record.StdoutPath) // #nosec G304 -- test-owned run directory.
+						if strings.Contains(string(stdoutData), partialFrame) {
+							observed.Store(true)
+							termination.request()
+							return
+						}
+						select {
+						case <-stopTrigger:
+							return
+						case <-time.After(10 * time.Millisecond):
+						}
+					}
+					timedOut.Store(true)
+					termination.request()
+				}()
+				return termination, nil
+			},
+		)
+		if triggerStarted {
+			<-triggerDone
+		}
+		if timedOut.Load() || !observed.Load() {
+			t.Fatalf("timed out waiting to observe partial ACP frame before requesting termination (observed=%t timedOut=%t err=%v)", observed.Load(), timedOut.Load(), err)
+		}
+		requireDispatchExitCode(t, err, ExitTargetFailure)
+		var unproven *unprovenProviderTerminationError
+		if !errors.As(err, &unproven) {
+			t.Fatalf("expected unprovenProviderTerminationError, got %T: %v", err, err)
+		}
+		if !errors.Is(err, errProviderGroupIdentityMismatch) {
+			t.Fatalf("expected termination error %v, got: %v", errProviderGroupIdentityMismatch, err)
+		}
+		for _, forbidden := range []string{"decode ACP JSON-RPC frame", "file already closed", "capture provider stderr", "capture dispatch provider diagnostics", "capture dispatch provider output"} {
+			if strings.Contains(err.Error(), forbidden) {
+				t.Fatalf("forced pipe close mid-frame leaked spurious error %q in: %v", forbidden, err)
+			}
+		}
+		eventsData, readErr := os.ReadFile(run.Record.EventsPath) // #nosec G304 -- test-owned run directory.
+		if readErr != nil {
+			t.Fatalf("read events: %v", readErr)
+		}
+		for _, forbidden := range []string{"decode ACP JSON-RPC frame", "file already closed"} {
+			if strings.Contains(string(eventsData), forbidden) {
+				t.Fatalf("forced pipe close mid-frame recorded spurious event %q in: %s", forbidden, eventsData)
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name         string
+		promptAction string
+	}{
+		{
+			name:         "genuine malformed frame with newline fails with decode error",
+			promptAction: `printf '{"jsonrpc":"2.0","method":\n'; exit 0`,
+		},
+		{
+			name:         "genuine truncated frame at clean EOF fails with decode error",
+			promptAction: `printf '%s' '` + partialFrame + `'; exit 0`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			run, err := newDispatchRun(root, AgentAntigravity, supportedProviderVersions[AgentAntigravity], dispatchModeFresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = executeProvider(
+				providerCommand{
+					Path:     "/bin/sh",
+					Args:     []string{"-c", acpScript(tc.promptAction)},
+					Env:      os.Environ(),
+					Provider: AgentAntigravity,
+					RunMode:  dispatchModeFresh,
+					UseACP:   true,
+					ACP:      &acpLaunchConfig{WorkDir: root},
+				},
+				[]byte("prompt"),
+				run,
+				root,
+				nil,
+				func(string) error { return nil },
+			)
+			requireDispatchExitCode(t, err, ExitTargetFailure)
+			if !strings.Contains(err.Error(), "decode ACP JSON-RPC frame") {
+				t.Fatalf("malformed ACP frame error = %v, want decode ACP JSON-RPC frame", err)
+			}
+		})
+	}
+
+	t.Run("unexpected os.ErrClosed without forced close still emits failure event", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		run, err := newDispatchRun(root, AgentAntigravity, supportedProviderVersions[AgentAntigravity], dispatchModeFresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clientInR, clientInW := io.Pipe()
+		stdoutPipe, stdoutWrite, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = clientInR.Close()
+			_ = clientInW.Close()
+			_ = stdoutPipe.Close()
+			_ = stdoutWrite.Close()
+		})
+		serverDone := make(chan struct{})
+		go func() {
+			defer close(serverDone)
+			dec := json.NewDecoder(clientInR)
+			for {
+				var req struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				if err := dec.Decode(&req); err != nil {
+					return
+				}
+				switch req.Method {
+				case acpMethodInitialize:
+					_, _ = fmt.Fprintf(stdoutWrite, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}`+"\n", req.ID)
+				case acpMethodSessionNew:
+					_, _ = fmt.Fprintf(stdoutWrite, `{"jsonrpc":"2.0","id":%s,"result":{"sessionId":%q}}`+"\n", req.ID, runtimeSessionID)
+				case acpMethodSessionPrompt:
+					// Close the read end without setting pipesForceClosed to simulate an
+					// unexpected os.ErrClosed outside runner forced pipe closure.
+					_ = stdoutPipe.Close()
+					return
+				}
+			}
+		}()
+		var pipesForceClosed atomic.Bool
+		var failureEvents []string
+		err = runACPDispatch(
+			clientInW,
+			stdoutPipe,
+			io.Discard,
+			providerCommand{
+				Provider: AgentAntigravity,
+				RunMode:  dispatchModeFresh,
+				UseACP:   true,
+				ACP:      &acpLaunchConfig{WorkDir: root},
+			},
+			[]byte("prompt"),
+			root,
+			run,
+			func(e providerEvent) error {
+				if e.Kind == eventFailure {
+					failureEvents = append(failureEvents, e.Reason)
+				}
+				return nil
+			},
+			&pipesForceClosed,
+		)
+		<-serverDone
+		if !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("runACPDispatch error = %v, want os.ErrClosed", err)
+		}
+		if len(failureEvents) != 1 || !strings.Contains(failureEvents[0], os.ErrClosed.Error()) {
+			t.Fatalf("unexpected os.ErrClosed without pipesForceClosed failed to emit failure event: %#v", failureEvents)
+		}
+	})
 }

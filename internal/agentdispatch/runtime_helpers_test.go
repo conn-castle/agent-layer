@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -332,6 +334,325 @@ func TestProviderTerminationRejectsMismatchedProcessIdentityWithoutSignalling(t 
 	if err := syscall.Kill(cmd.Process.Pid, 0); err != nil {
 		t.Fatalf("identity rejection signalled unrelated process: %v", err)
 	}
+}
+
+func TestAwaitProviderCompletionReapsZombieLeaderBeforeRequestingTermination(t *testing.T) {
+	t.Parallel()
+	startLeader := func(t *testing.T, script string, args ...string) (*exec.Cmd, *os.File, *os.File) {
+		t.Helper()
+		cmdArgs := append([]string{"-c", script}, args...)
+		cmd := exec.Command("/bin/sh", cmdArgs...)
+		prepareProviderProcessGroup(cmd)
+		stdoutPipe, stdoutWrite, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = stdoutPipe.Close() })
+		stderrPipe, stderrWrite, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = stderrPipe.Close() })
+		cmd.Stdout = stdoutWrite
+		cmd.Stderr = stderrWrite
+		if err := cmd.Start(); err != nil {
+			_ = stdoutWrite.Close()
+			_ = stderrWrite.Close()
+			t.Fatal(err)
+		}
+		_ = stdoutWrite.Close()
+		_ = stderrWrite.Close()
+		return cmd, stdoutPipe, stderrPipe
+	}
+
+	t.Run("clean zombie exit does not request termination", func(t *testing.T) {
+		t.Parallel()
+		cmd, stdoutPipe, stderrPipe := startLeader(t, "exit 0")
+		pid := cmd.Process.Pid
+		reaped := false
+		t.Cleanup(func() {
+			if !reaped {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				_ = cmd.Wait()
+			}
+		})
+		record := RunRecord{PID: pid, ProcessGroupID: pid, ProcessStartIdentity: processStartIdentity(pid)}
+		termination, err := newStartedProviderTermination(cmd, record, providerTerminationGrace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Wait until the leader is an unreaped zombie so observeLeader hits the
+		// exact Linux state where kill(-pgid, 0) still succeeds before reaping.
+		waitForProcessZombie(t, pid)
+		if providerProcessGroupDead(pid) {
+			t.Fatalf("unreaped zombie leader %d already had a dead process group", pid)
+		}
+		streamErr := make(chan error, 1)
+		stderrErr := make(chan error, 1)
+		go func() { _, copyErr := io.Copy(io.Discard, stdoutPipe); streamErr <- copyErr }()
+		go func() { _, copyErr := io.Copy(io.Discard, stderrPipe); stderrErr <- copyErr }()
+		var pipesForceClosed atomic.Bool
+		leaderStopped := false
+		streamRes, stderrRes, waitErr, termErr := awaitProviderCompletion(
+			cmd, termination, record.PID, record.ProcessGroupID, record.ProcessStartIdentity,
+			stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, make(chan struct{}),
+			func(err error) { t.Errorf("unexpected failure: %v", err) },
+			func() bool { return true },
+			func(providerLifecycleSnapshot) error { return nil },
+			func() { leaderStopped = true },
+		)
+		reaped = true
+		if streamRes != nil || stderrRes != nil || waitErr != nil || termErr != nil {
+			t.Fatalf("awaitProviderCompletion = (%v, %v, %v, %v), want all nil", streamRes, stderrRes, waitErr, termErr)
+		}
+		if !leaderStopped {
+			t.Fatal("onLeaderStopped callback was not called after reaping zombie leader")
+		}
+		if termination.hasRequested() {
+			t.Fatal("clean zombie leader exit spuriously requested process-group termination before reaping")
+		}
+		if !providerProcessGroupDead(record.ProcessGroupID) {
+			t.Fatal("reaped clean leader left a live process group")
+		}
+	})
+
+	t.Run("zombie leader with live descendant requests termination", func(t *testing.T) {
+		t.Parallel()
+		childPIDPath := filepath.Join(t.TempDir(), "child.pid")
+		cmd, stdoutPipe, stderrPipe := startLeader(t, `(trap '' TERM; while :; do sleep 1; done) >/dev/null 2>&1 & child=$!; printf '%s\n' "$child" > "$1"; exit 0`, "sh", childPIDPath)
+		pid := cmd.Process.Pid
+		stopped := false
+		t.Cleanup(func() {
+			if !stopped {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				_ = cmd.Wait()
+			}
+		})
+		childPID := waitForProviderChildPID(t, childPIDPath)
+		record := RunRecord{PID: pid, ProcessGroupID: pid, ProcessStartIdentity: processStartIdentity(pid)}
+		termination, err := newStartedProviderTermination(cmd, record, 75*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForProcessZombie(t, pid)
+		streamErr := make(chan error, 1)
+		stderrErr := make(chan error, 1)
+		go func() { _, copyErr := io.Copy(io.Discard, stdoutPipe); streamErr <- copyErr }()
+		go func() { _, copyErr := io.Copy(io.Discard, stderrPipe); stderrErr <- copyErr }()
+		var pipesForceClosed atomic.Bool
+		streamRes, stderrRes, waitErr, termErr := awaitProviderCompletion(
+			cmd, termination, record.PID, record.ProcessGroupID, record.ProcessStartIdentity,
+			stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, make(chan struct{}),
+			func(err error) { t.Errorf("unexpected failure: %v", err) },
+			func() bool { return true },
+			func(providerLifecycleSnapshot) error { return nil },
+			nil,
+		)
+		stopped = true
+		if streamRes != nil || stderrRes != nil || waitErr != nil || termErr != nil {
+			t.Fatalf("awaitProviderCompletion = (%v, %v, %v, %v), want all nil", streamRes, stderrRes, waitErr, termErr)
+		}
+		if !termination.hasRequested() {
+			t.Fatal("zombie leader with live descendant did not request process-group termination")
+		}
+		waitForProviderProcessExit(t, childPID)
+		waitForProviderProcessGroupExit(t, record.ProcessGroupID)
+	})
+}
+
+func TestProviderTerminationKillProofWindow(t *testing.T) {
+	t.Parallel()
+	t.Run("tolerates post-SIGKILL lag beyond SIGTERM grace", func(t *testing.T) {
+		t.Parallel()
+		if providerKillProofGrace <= providerTerminationGrace {
+			t.Fatalf("providerKillProofGrace (%s) must exceed providerTerminationGrace (%s)", providerKillProofGrace, providerTerminationGrace)
+		}
+		readyPath := filepath.Join(t.TempDir(), "ready")
+		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; touch "$1"; exec sleep 30`, "sh", readyPath)
+		prepareProviderProcessGroup(cmd)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid := cmd.Process.Pid
+		reaped := false
+		t.Cleanup(func() {
+			if !reaped {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				_ = cmd.Wait()
+			}
+		})
+		waitForTestPath(t, readyPath)
+		record := RunRecord{PID: pid, ProcessGroupID: pid, ProcessStartIdentity: processStartIdentity(pid)}
+		termination, err := newStartedProviderTermination(cmd, record, 50*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		termination.request()
+		// SIGTERM is ignored; after 50ms SIGKILL kills the process into a zombie
+		// whose unreaped group stays live to simulate post-SIGKILL kernel lag.
+		waitForProcessZombie(t, pid)
+		lag := providerTerminationGrace + 200*time.Millisecond
+		select {
+		case <-termination.done:
+			t.Fatalf("termination gave up before %s post-SIGKILL lag elapsed: %v", lag, termination.err)
+		case <-time.After(lag):
+		}
+		if err := cmd.Wait(); err == nil {
+			t.Fatal("SIGKILLed test process exited cleanly")
+		}
+		reaped = true
+		reapAt := time.Now()
+		if err := termination.providerStopped(); err != nil {
+			t.Fatalf("termination failed after delayed post-SIGKILL death: %v", err)
+		}
+		if elapsed := time.Since(reapAt); elapsed > 500*time.Millisecond {
+			t.Fatalf("termination took %s to observe death after group cleared", elapsed)
+		}
+		if !providerProcessGroupDead(record.ProcessGroupID) {
+			t.Fatal("reaped SIGKILLed process retained a live group")
+		}
+	})
+
+	t.Run("fails loudly when group remains live past proof window", func(t *testing.T) {
+		t.Parallel()
+		readyPath := filepath.Join(t.TempDir(), "ready")
+		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; touch "$1"; exec sleep 30`, "sh", readyPath)
+		prepareProviderProcessGroup(cmd)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid := cmd.Process.Pid
+		t.Cleanup(func() {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+		})
+		waitForTestPath(t, readyPath)
+		group := ownedProviderProcessGroup{pid: pid, pgid: pid, start: processStartIdentity(pid)}
+		proofGrace := 150 * time.Millisecond
+		err := group.terminateWithProof(50*time.Millisecond, proofGrace)
+		want := fmt.Sprintf("provider process group %d remained live %s after SIGKILL", pid, proofGrace)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("terminateWithProof error = %v, want substring %q", err, want)
+		}
+	})
+}
+
+func TestObserveLeaderIdentityMismatchUnblocksOpenPipes(t *testing.T) {
+	t.Parallel()
+	for _, terminationRequested := range []bool{false, true} {
+		name := "before_termination_request"
+		if terminationRequested {
+			name = "after_termination_request"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; exec sleep 30`)
+			prepareProviderProcessGroup(cmd)
+			stdoutPipe, stdoutWrite, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = stdoutPipe.Close() })
+			stderrPipe, stderrWrite, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = stderrPipe.Close() })
+			cmd.Stdout = stdoutWrite
+			cmd.Stderr = stderrWrite
+			if err := cmd.Start(); err != nil {
+				_ = stdoutWrite.Close()
+				_ = stderrWrite.Close()
+				t.Fatal(err)
+			}
+			_ = stdoutWrite.Close()
+			_ = stderrWrite.Close()
+			pid := cmd.Process.Pid
+			t.Cleanup(func() {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				var status syscall.WaitStatus
+				_, _ = syscall.Wait4(pid, &status, 0, nil)
+			})
+			current := processStartIdentity(pid)
+			if current == "" {
+				t.Fatal("process start identity is required for identity mismatch test")
+			}
+			mismatchedStart := current + "-other"
+			// For the terminationRequested branch, use a distinct pgid on the leader
+			// record so providerProcessGroupReused returns false and observeLeader
+			// exercises the reapLeader identity-mismatch check inside hasRequested().
+			leaderPGID := pid
+			if terminationRequested {
+				leaderPGID = pid + 1
+			}
+			doneCh := make(chan struct{})
+			termination := &providerTermination{
+				group:     ownedProviderProcessGroup{pid: pid, pgid: leaderPGID, start: mismatchedStart},
+				grace:     50 * time.Millisecond,
+				done:      doneCh,
+				requested: terminationRequested,
+			}
+			if terminationRequested {
+				close(doneCh)
+			}
+			var pipesForceClosed atomic.Bool
+			streamErr := make(chan error, 1)
+			stderrErr := make(chan error, 1)
+			go func() {
+				_, copyErr := io.Copy(io.Discard, stdoutPipe)
+				streamErr <- filterForcedPipeClose(copyErr, &pipesForceClosed)
+			}()
+			go func() {
+				_, copyErr := io.Copy(io.Discard, stderrPipe)
+				stderrErr <- filterForcedPipeClose(copyErr, &pipesForceClosed)
+			}()
+
+			done := make(chan struct{})
+			var streamRes, stderrRes, waitErr, termErr error
+			go func() {
+				defer close(done)
+				streamRes, stderrRes, waitErr, termErr = awaitProviderCompletion(
+					cmd, termination, pid, leaderPGID, mismatchedStart,
+					stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, make(chan struct{}),
+					func(err error) { t.Errorf("unexpected setFailure: %v", err) },
+					func() bool { return false },
+					func(providerLifecycleSnapshot) error { return nil },
+					nil,
+				)
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				_ = stdoutPipe.Close()
+				_ = stderrPipe.Close()
+				t.Fatal("awaitProviderCompletion hung on identity mismatch with open pipes")
+			}
+			if streamRes != nil || stderrRes != nil {
+				t.Fatalf("forced pipe close leaked reader error: stream=%v stderr=%v", streamRes, stderrRes)
+			}
+			if !errors.Is(termErr, errProviderGroupIdentityMismatch) {
+				t.Fatalf("terminationErr = %v, want %v (waitErr=%v)", termErr, errProviderGroupIdentityMismatch, waitErr)
+			}
+			if !pipesForceClosed.Load() {
+				t.Fatal("identity mismatch did not mark pipesForceClosed")
+			}
+			if err := syscall.Kill(pid, 0); err != nil {
+				t.Fatalf("identity mismatch signalled unrelated process %d: %v", pid, err)
+			}
+		})
+	}
+}
+
+func waitForProcessZombie(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if processIsZombie(pid) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("process %d did not become a zombie", pid)
 }
 
 func waitForProviderChildPID(t *testing.T, path string) int {

@@ -1073,11 +1073,17 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 		receivedAt := time.Now().UTC()
 		trailing, trailingErr := parser.next()
 		if trailingErr != io.EOF {
+			if line.sourceErr != nil {
+				return line.sourceErr
+			}
 			if trailingErr == nil {
 				trailingErr = fmt.Errorf("structured JSONL record contains multiple values: %#v", trailing)
 			}
 			if discardErr := parser.discard(); discardErr != nil && discardErr != io.EOF {
 				return discardErr
+			}
+			if line.sourceErr != nil {
+				return line.sourceErr
 			}
 			if consumeErr := consume(providerEvent{Kind: eventProgress, Activity: invalidStructuredEvent, Reason: trailingErr.Error()}); consumeErr != nil {
 				return consumeErr
