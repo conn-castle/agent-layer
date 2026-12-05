@@ -59,18 +59,30 @@ func availableMCPDefaults(defaults []DefaultMCPServer, configured []config.MCPSe
 		if entry.exactPreset == nil {
 			return false
 		}
-		preset := *entry.exactPreset
-		preset.Enabled = nil
+		preset := mcpPresetDefinition(*entry.exactPreset)
 		for _, server := range configured {
-			if server.ID == entry.ID {
-				server.Enabled = nil
-				if !reflect.DeepEqual(server, preset) {
-					return true
-				}
+			if server.ID == entry.ID && !reflect.DeepEqual(mcpPresetDefinition(server), preset) {
+				return true
 			}
 		}
 		return false
 	})
+}
+
+// mcpPresetDefinition compares only effective settings, even after a lenient load.
+func mcpPresetDefinition(server config.MCPServer) config.MCPServer {
+	server.Enabled = nil
+	// An omitted or empty client list both apply to all clients.
+	if len(server.Clients) == 0 {
+		server.Clients = nil
+	}
+	if server.Transport == config.TransportHTTP {
+		// Config validation also discards stdio-only fields for HTTP servers.
+		server.Command = ""
+		server.Args = nil
+		server.Env = nil
+	}
+	return server
 }
 
 // loadCatalogMCPServers parses the embedded mcp-catalog.toml file into typed MCP server entries.

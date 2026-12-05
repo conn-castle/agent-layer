@@ -2,11 +2,13 @@ package wizard
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -29,6 +31,40 @@ func TestLoadDefaultMCPServers(t *testing.T) {
 	// tools belong in CLI command-based skills, not MCP servers.
 	assert.False(t, ids["ripgrep"])
 	assert.False(t, ids["filesystem"])
+}
+
+func TestAvailableMCPDefaultsParallelDefinition(t *testing.T) {
+	isParallel := func(entry DefaultMCPServer) bool { return entry.ID == "parallel-web" }
+	defaults, err := loadDefaultMCPServers()
+	require.NoError(t, err)
+	index := slices.IndexFunc(defaults, isParallel)
+	require.NotEqual(t, -1, index)
+	require.NotNil(t, defaults[index].exactPreset)
+	preset := *defaults[index].exactPreset
+
+	for _, tc := range []struct {
+		name      string
+		clients   []string
+		command   string
+		args      []string
+		env       map[string]string
+		available bool
+	}{
+		{name: "omitted clients", available: true},
+		{name: "empty clients", clients: []string{}, available: true},
+		{name: "explicit client restriction", clients: []string{"codex"}},
+		{name: "stdio fields from lenient HTTP load", command: "ignored", args: []string{"ignored"}, env: map[string]string{"DUMMY": "ignored"}, available: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configured := preset
+			configured.Clients = tc.clients
+			configured.Command = tc.command
+			configured.Args = tc.args
+			configured.Env = tc.env
+			available := availableMCPDefaults(defaults, []config.MCPServer{configured})
+			assert.Equal(t, tc.available, slices.ContainsFunc(available, isParallel))
+		})
+	}
 }
 
 func TestLoadDefaultMCPServersReadError(t *testing.T) {
