@@ -85,25 +85,42 @@ func DetectLinkedWorktree(start string) (ProjectRoots, bool, error) {
 // HasLiveLinkedWorktrees reports whether the Git repository containing dir
 // currently has at least one live linked Git worktree on disk.
 func HasLiveLinkedWorktrees(dir string) bool {
-	if strings.TrimSpace(dir) == "" {
-		return false
-	}
+	roots, err := LiveLinkedWorktreeRoots(dir)
+	return err == nil && len(roots) > 0
+}
+
+// LiveLinkedWorktreeRoots lists the physical Git roots of live linked worktrees
+// in the repository containing dir. Errors leave liveness undetermined.
+func LiveLinkedWorktreeRoots(dir string) ([]string, error) {
 	_, physical, err := resolveStartPaths(dir)
 	if err != nil {
-		return false
+		return nil, err
 	}
 	entries, err := listWorktrees(physical)
-	if err != nil || len(entries) <= 1 {
-		return false
+	if err != nil {
+		return nil, err
 	}
+	if len(entries) == 0 || entries[0].path == "" {
+		return nil, fmt.Errorf("unable to determine main Git worktree for %s", dir)
+	}
+	var roots []string
 	for _, e := range entries[1:] {
-		if !e.prunable && e.path != "" {
-			if _, err := os.Stat(e.path); err == nil {
-				return true
-			}
+		if e.prunable || e.bare {
+			continue
 		}
+		if !filepath.IsAbs(e.path) {
+			return nil, fmt.Errorf("unexpected Git worktree path %q in %s", e.path, dir)
+		}
+		root, err := filepath.EvalSymlinks(e.path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolve Git worktree %s: %w", e.path, err)
+		}
+		roots = append(roots, root)
 	}
-	return false
+	return roots, nil
 }
 
 // IsLiveLinkedWorktreeRoot reports whether dir is either the Git root of a live

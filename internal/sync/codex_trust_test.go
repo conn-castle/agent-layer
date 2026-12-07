@@ -152,7 +152,7 @@ func TestCodexTrustedProjectRoot_RejectsInvalidUTF8(t *testing.T) {
 
 // TestCodexTrustedProjectRoot_AcceptsPrintablePath confirms the guard does not
 // over-reject: a normal absolute path (including printable special characters
-// that fmt %q escapes safely, like a double quote) resolves without error and
+// that Go quoting escapes safely, like a double quote) resolves without error and
 // round-trips through the TOML key writer producing a single parseable key.
 func TestCodexTrustedProjectRoot_AcceptsPrintablePath(t *testing.T) {
 	t.Parallel()
@@ -169,7 +169,7 @@ func TestCodexTrustedProjectRoot_AcceptsPrintablePath(t *testing.T) {
 	}
 
 	var builder strings.Builder
-	if err := appendCodexTrustedProject(&builder, resolved, nil); err != nil {
+	if err := appendCodexTrustedProject(&builder, resolved, nil, false); err != nil {
 		t.Fatalf("append trusted project: %v", err)
 	}
 	out := builder.String()

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
@@ -40,15 +42,18 @@ const (
 	codexTitleProjectName = "project-name"
 )
 
+const codexWorktreeTrustComment = "# Agent Layer managed linked worktree trust"
+
 type codexManagedConfig struct {
-	Content           string
-	TrustedRoot       string
-	ExtraTrustedRoots []string
-	ProjectRoot       string
-	WorkspaceRoot     string
-	AgentSpecific     map[string]any
-	ChimeEnabled      bool
-	HerdREnabled      bool
+	Content            string
+	TrustedRoot        string
+	WorktreeTrustRoot  string
+	PruneWorktreeTrust bool
+	ProjectRoot        string
+	WorkspaceRoot      string
+	AgentSpecific      map[string]any
+	ChimeEnabled       bool
+	HerdREnabled       bool
 }
 
 type codexTomlEditor struct {
@@ -144,12 +149,17 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	if strings.TrimSpace(existing) == "" {
 		return managed.Content, nil
 	}
-	if err := validateCodexExistingShapes(path, existingMap, managedMap, managed.TrustedRoot, managed.ExtraTrustedRoots...); err != nil {
+	if err := validateCodexExistingShapes(path, existingMap, managedMap, managed.TrustedRoot, managed.WorktreeTrustRoot); err != nil {
 		return "", err
 	}
 
 	editor := newCodexTomlEditor(existing)
 	editor.replaceAgentLayerHeader()
+	if managed.PruneWorktreeTrust && strings.Contains(existing, codexWorktreeTrustComment) {
+		if err := editor.pruneWorktreeTrust(managed.TrustedRoot, existingMap); err != nil {
+			return "", err
+		}
+	}
 	// Strip the managed chime before comparing managed paths so hooks.Stop compares
 	// only user entries and [[hooks.Stop]] replacement cannot split a marker region.
 	if _, err := editor.removeCodexChimeHook(path); err != nil {
@@ -253,7 +263,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	// the emitted block order (projects, then mcp_servers) is stable across
 	// repeated syncs regardless of whether the trusted-root project was present.
 	editor.removeNamespace([]string{config.CodexMCPServersKey})
-	if err := editor.appendMissingProjects(path, existingMap, managedMap); err != nil {
+	if err := editor.appendMissingProjects(path, existingMap, managedMap, managed); err != nil {
 		return "", err
 	}
 	if managed.HerdREnabled {
@@ -344,7 +354,7 @@ func cleanCodexChimeHook(sys System, root string) error {
 	return nil
 }
 
-func validateCodexExistingShapes(path string, existing map[string]any, managed map[string]any, trustedRoot string, extraTrustedRoots ...string) error {
+func validateCodexExistingShapes(path string, existing map[string]any, managed map[string]any, trustedRoots ...string) error {
 	for _, managedPath := range [][]string{{codexFeaturesKey}, {codexTUIKey}, {codexProjectsKey}} {
 		if value, ok := valueAtPath(existing, managedPath); ok {
 			if _, table := value.(map[string]any); !table {
@@ -352,7 +362,7 @@ func validateCodexExistingShapes(path string, existing map[string]any, managed m
 			}
 		}
 	}
-	for _, rootPath := range append([]string{trustedRoot}, extraTrustedRoots...) {
+	for _, rootPath := range trustedRoots {
 		if rootPath == "" {
 			continue
 		}
@@ -1139,8 +1149,8 @@ func (e *codexTomlEditor) mutateRootInlineTable(top string, mutate func(map[stri
 	return true
 }
 
-func (e *codexTomlEditor) appendMissingProjects(path string, existing map[string]any, managed map[string]any) error {
-	managedProjects, ok := managed[config.CodexProjectsKey].(map[string]any)
+func (e *codexTomlEditor) appendMissingProjects(path string, existing, managedMap map[string]any, managed codexManagedConfig) error {
+	managedProjects, ok := managedMap[config.CodexProjectsKey].(map[string]any)
 	if !ok || len(managedProjects) == 0 {
 		return nil
 	}
@@ -1160,8 +1170,67 @@ func (e *codexTomlEditor) appendMissingProjects(path string, existing map[string
 		if e.rootInlineTableExists(config.CodexProjectsKey) {
 			return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, config.CodexProjectsKey)
 		}
-		e.appendBlock(renderProjectBlock(projectPath, entry))
+		_, explicit := valueAtPath(managed.AgentSpecific, []string{config.CodexProjectsKey, projectPath})
+		tracked := projectPath == managed.WorktreeTrustRoot && projectPath != managed.TrustedRoot && !explicit
+		e.appendBlock(renderProjectBlock(projectPath, entry, tracked))
 	}
+	return nil
+}
+
+func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[string]any) error {
+	// The marker is attached only to seeded trust assignments. An unmarked
+	// entry may predate tracking or belong to the user, even at a worktree path.
+	var grants []assignmentInfo
+	e.walkAssignments(func(info assignmentInfo) {
+		if !info.standardContext || len(info.tablePath) != 2 || info.tablePath[0] != config.CodexProjectsKey ||
+			!slices.Equal(info.keyPath, []string{"trust_level"}) || info.start != info.end ||
+			tomlpatch.InlineComment(e.lines[info.start], tomlpatch.StateNone) != codexWorktreeTrustComment {
+			return
+		}
+		if level, _ := valueAtPath(existing, info.fullPath); level == "trusted" {
+			grants = append(grants, info)
+		}
+	})
+	if len(grants) == 0 {
+		return nil
+	}
+	gitRoot, found, err := projectroot.FindGitRoot(configRoot)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("cannot check Codex worktree trust in %s: no Git repository found", configRoot)
+	}
+	// A monorepo project trusts its corresponding subdirectory in each worktree.
+	rel, err := filepath.Rel(gitRoot, configRoot)
+	if err != nil {
+		return err
+	}
+	worktrees, err := projectroot.LiveLinkedWorktreeRoots(gitRoot)
+	if err != nil {
+		return fmt.Errorf("check Codex worktree trust in %s: %w", configRoot, err)
+	}
+	live := make(map[string]bool, len(worktrees))
+	for _, root := range worktrees {
+		live[cleanTrustPath(filepath.Join(root, rel))] = true
+	}
+
+	var remove []lineRange
+	for _, grant := range grants {
+		if live[grant.tablePath[1]] {
+			continue
+		}
+		remove = append(remove, lineRange{start: grant.start, end: grant.end})
+		value, _ := valueAtPath(existing, grant.tablePath)
+		entry, _ := value.(map[string]any)
+		// Drop the empty table, keeping user keys and adjacent comments in place.
+		if len(entry) == 1 {
+			if header, ok := e.tableHeaderIndex(grant.tablePath); ok {
+				remove = append(remove, lineRange{start: header, end: header})
+			}
+		}
+	}
+	e.removeRanges(remove)
 	return nil
 }
 
@@ -1212,12 +1281,16 @@ func extractNamespaceLines(content string, namespace []string) []string {
 	return out
 }
 
-func renderProjectBlock(projectPath string, entry map[string]any) []string {
+func renderProjectBlock(projectPath string, entry map[string]any, trackedWorktreeTrust bool) []string {
 	keys := slices.Sorted(maps.Keys(entry))
 	lines := make([]string, 0, 1+len(keys))
 	lines = append(lines, "[projects."+tomlpatch.FormatKey(projectPath)+"]")
 	for _, key := range keys {
-		lines = append(lines, tomlpatch.FormatKey(key)+" = "+formatInlineValue(entry[key]))
+		line := tomlpatch.FormatKey(key) + " = " + formatInlineValue(entry[key])
+		if trackedWorktreeTrust && key == "trust_level" {
+			line += " " + codexWorktreeTrustComment
+		}
+		lines = append(lines, line)
 	}
 	return lines
 }
