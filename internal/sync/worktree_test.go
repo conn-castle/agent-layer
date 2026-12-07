@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -309,6 +311,125 @@ func TestSyncPrunesOnlyManagedCodexWorktreeTrust(t *testing.T) {
 	require.NotContains(t, projects, liveWT)
 	require.Equal(t, "trusted", projects[mainDir]["trust_level"])
 	require.Equal(t, "trusted", projects[manualWT]["trust_level"])
+}
+
+func TestSyncPrunesCodexTrustForReoccupiedAndPrunableWorktrees(t *testing.T) {
+	mainDir, live, offline := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	base := filepath.Dir(mainDir)
+	reoccupied := testutil.AddWorktree(t, mainDir, filepath.Join(base, "reoccupied"), "feat-reoccupied")
+	prunable := testutil.AddWorktree(t, mainDir, filepath.Join(base, "prunable"), "feat-prunable")
+	edited := testutil.AddWorktree(t, mainDir, filepath.Join(base, "edited"), "feat-edited")
+	for _, wt := range []string{live, offline, reoccupied, prunable, edited} {
+		_, err := RunForWorkspaceContext(context.Background(), mainDir, wt)
+		require.NoError(t, err)
+	}
+	configPath := filepath.Join(mainDir, ".codex", "config.toml")
+	content := readTestFile(t, configPath)
+	editedGrant := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"", edited)
+	require.Contains(t, content, editedGrant)
+	content = strings.Replace(content, editedGrant, strings.Replace(editedGrant, `"trusted"`, `"untrusted"`, 1), 1)
+	content = strings.ReplaceAll(content, "# Agent Layer managed linked worktree trust", "#\tAgent Layer managed linked worktree trust")
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
+
+	for _, wt := range []string{offline, reoccupied} {
+		testutil.RunGit(t, mainDir, "worktree", "lock", "--reason", "removable storage", wt)
+	}
+	for _, wt := range []string{offline, reoccupied, prunable, edited} {
+		require.NoError(t, os.Rename(wt, wt+"-away"))
+	}
+	require.NoError(t, os.Mkdir(reoccupied, 0o750))
+	// Another checkout's gitfile can resolve to the same repository, but
+	// its registration still points back to that other checkout.
+	require.NoError(t, os.WriteFile(filepath.Join(reoccupied, ".git"), []byte(readTestFile(t, filepath.Join(live, ".git"))), 0o600))
+	require.Contains(t, testutil.RunGit(t, mainDir, "worktree", "list", "--porcelain"), "prunable gitdir")
+
+	_, err := RunContext(context.Background(), mainDir)
+	require.NoError(t, err)
+	projects := readCodexTestProjects(t, configPath)
+	require.Equal(t, "trusted", projects[live]["trust_level"])
+	require.Equal(t, "trusted", projects[offline]["trust_level"])
+	require.Equal(t, "untrusted", projects[edited]["trust_level"])
+	require.NotContains(t, projects, reoccupied)
+	require.NotContains(t, projects, prunable)
+
+	require.NoError(t, os.Mkdir(offline, 0o750))
+	_, err = RunContext(context.Background(), mainDir)
+	require.NoError(t, err)
+	require.NotContains(t, readCodexTestProjects(t, configPath), offline)
+}
+
+func TestSyncCodexWorktreeTrustWithGitDiscoveryUnavailable(t *testing.T) {
+	mainDir, _, worktree := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	_, err := RunForWorkspaceContext(context.Background(), mainDir, worktree)
+	require.NoError(t, err)
+	configPath := filepath.Join(mainDir, ".codex", "config.toml")
+	require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[worktree]["trust_level"])
+
+	t.Run("worktree listing unavailable", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Git stub requires a POSIX shell")
+		}
+		git, err := exec.LookPath("git")
+		require.NoError(t, err)
+		binDir := t.TempDir()
+		script := `#!/bin/sh
+if [ "$1" = "-C" ] && [ "$3" = "worktree" ] && [ "$4" = "list" ]; then
+  exit 1
+fi
+exec "$AL_TEST_REAL_GIT" "$@"
+`
+		require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o700)) // #nosec G306 -- executable stub in the test's private bin directory.
+		t.Setenv("AL_TEST_REAL_GIT", git)
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		_, err = RunContext(context.Background(), mainDir)
+		require.NoError(t, err)
+		require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[worktree]["trust_level"])
+	})
+
+	t.Run("no repository metadata", func(t *testing.T) {
+		require.NoError(t, os.Rename(filepath.Join(mainDir, ".git"), filepath.Join(filepath.Dir(mainDir), "old-git")))
+		_, err := RunContext(context.Background(), mainDir)
+		require.NoError(t, err)
+		require.NotContains(t, readCodexTestProjects(t, configPath), worktree)
+	})
+}
+
+func TestSyncPreservesCodexTrustForWorktreePathAlias(t *testing.T) {
+	mainDir, _, worktree := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	alias := filepath.Join(filepath.Dir(worktree), strings.ToUpper(filepath.Base(worktree)))
+	_, err := os.Stat(alias)
+	if os.IsNotExist(err) && runtime.GOOS != "windows" {
+		// On a case-sensitive filesystem, create a different spelling of the
+		// same directory via a symlink to exercise the identity check.
+		err = os.Symlink(worktree, alias)
+	}
+	require.NoError(t, err)
+	_, err = RunForWorkspaceContext(context.Background(), mainDir, worktree)
+	require.NoError(t, err)
+	configPath := filepath.Join(mainDir, ".codex", "config.toml")
+	content := readTestFile(t, configPath)
+	require.Contains(t, content, fmt.Sprintf("[projects.%q]", worktree))
+	content = strings.Replace(content, fmt.Sprintf("[projects.%q]", worktree), fmt.Sprintf("[projects.%q]", alias), 1)
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
+
+	_, err = RunContext(context.Background(), mainDir)
+	require.NoError(t, err)
+	require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[alias]["trust_level"])
+}
+
+func TestWriteCodexConfigKeepsWorktreeTrustOutsideMainCheckout(t *testing.T) {
+	base := t.TempDir()
+	mainDir := testutil.InitGitRepo(t, filepath.Join(base, "main"))
+	worktree := testutil.AddWorktree(t, mainDir, filepath.Join(base, "wt"), "feat-wt")
+	configPath := filepath.Join(worktree, ".codex", "config.toml")
+	require.NoError(t, os.Mkdir(filepath.Dir(configPath), 0o750))
+	storedPath := filepath.Join(base, "another-wt")
+	content := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\" # Agent Layer managed linked worktree trust\n", storedPath)
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
+	project := &config.ProjectConfig{Root: worktree, WorkspaceRoot: worktree}
+
+	require.NoError(t, writeCodexConfigForWorkspace(RealSystem{}, worktree, worktree, project, true, false))
+	require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[storedPath]["trust_level"])
 }
 
 func TestWriteCodexConfigPrunesMonorepoTrustButKeepsUserProjectSettings(t *testing.T) {

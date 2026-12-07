@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	codexTrustLevelKey     = "trust_level"
-	codexTrustLevelTrusted = "trusted"
+	codexTrustLevelKey       = "trust_level"
+	codexTrustLevelTrusted   = "trusted"
+	codexTrustLevelUntrusted = "untrusted"
 )
 
 // CodexTrustPrerequisite describes a missing or untrusted project trust entry
@@ -148,7 +149,7 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 			if level == codexTrustLevelTrusted {
 				return nil
 			}
-			return prereq(level == "untrusted")
+			return prereq(level == codexTrustLevelUntrusted)
 		}
 	}
 	return prereq(false)

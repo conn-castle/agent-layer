@@ -12,6 +12,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 // ProjectRoots describes the resolved configuration root (main checkout) and
@@ -30,8 +31,8 @@ type worktreeBoundary struct {
 }
 
 type worktreeEntry struct {
-	path           string
-	bare, prunable bool
+	path                   string
+	bare, locked, prunable bool
 }
 
 // FindProjectRoots resolves Agent Layer's configuration root and workspace root
@@ -85,12 +86,32 @@ func DetectLinkedWorktree(start string) (ProjectRoots, bool, error) {
 // HasLiveLinkedWorktrees reports whether the Git repository containing dir
 // currently has at least one live linked Git worktree on disk.
 func HasLiveLinkedWorktrees(dir string) bool {
-	_, roots, err := LiveWorktreeRoots(dir)
-	return err == nil && len(roots) > 0
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	_, physical, err := resolveStartPaths(dir)
+	if err != nil {
+		return false
+	}
+	entries, err := listWorktrees(physical)
+	if err != nil || len(entries) < 2 {
+		return false
+	}
+	for _, e := range entries[1:] {
+		if e.prunable || e.bare || !filepath.IsAbs(e.path) {
+			continue
+		}
+		if info, err := os.Stat(e.path); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
-// LiveWorktreeRoots returns the main Git root and the physical Git roots of
-// live linked worktrees in the repository containing dir.
+// LiveWorktreeRoots returns the main Git root and the roots of verified linked
+// checkouts plus locked registrations with temporarily absent checkouts.
+// A directory without Git metadata returns an empty main root and no worktrees.
+// A bare repository or an unavailable listing returns an error.
 func LiveWorktreeRoots(dir string) (string, []string, error) {
 	_, physical, err := resolveStartPaths(dir)
 	if err != nil {
@@ -98,11 +119,27 @@ func LiveWorktreeRoots(dir string) (string, []string, error) {
 	}
 	entries, err := listWorktrees(physical)
 	if err != nil {
+		if _, found, probeErr := FindGitRoot(physical); probeErr == nil && !found {
+			return "", nil, nil
+		}
 		return "", nil, err
 	}
-	if len(entries) == 0 || entries[0].path == "" {
+	if len(entries) == 0 || !filepath.IsAbs(entries[0].path) || entries[0].bare {
 		return "", nil, fmt.Errorf("unable to determine main Git worktree for %s", dir)
 	}
+	mainRoot := canonicalPath(physical, entries[0].path)
+	if len(entries) == 1 {
+		return mainRoot, nil, nil
+	}
+	commonDir, err := gitOutput(physical, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", nil, err
+	}
+	commonDir = trimGitLine(commonDir)
+	if commonDir == "" {
+		return "", nil, fmt.Errorf("unable to determine common Git directory for %s", dir)
+	}
+	registry := filepath.Join(canonicalPath(physical, commonDir), "worktrees")
 	var roots []string
 	for _, e := range entries[1:] {
 		if e.prunable || e.bare {
@@ -111,16 +148,72 @@ func LiveWorktreeRoots(dir string) (string, []string, error) {
 		if !filepath.IsAbs(e.path) {
 			return "", nil, fmt.Errorf("unexpected Git worktree path %q in %s", e.path, dir)
 		}
-		root, err := filepath.EvalSymlinks(e.path)
-		if os.IsNotExist(err) {
+		info, err := os.Stat(e.path)
+		if errors.Is(err, os.ErrNotExist) {
+			if e.locked {
+				roots = append(roots, filepath.Clean(e.path))
+			}
 			continue
 		}
 		if err != nil {
+			return "", nil, fmt.Errorf("inspect Git worktree %s: %w", e.path, err)
+		}
+		if !info.IsDir() {
+			continue
+		}
+		root, err := filepath.EvalSymlinks(e.path)
+		if err != nil {
 			return "", nil, fmt.Errorf("resolve Git worktree %s: %w", e.path, err)
 		}
-		roots = append(roots, root)
+		valid, err := hasRegisteredGitFile(root, registry)
+		if err != nil {
+			return "", nil, fmt.Errorf("verify Git worktree %s: %w", root, err)
+		}
+		if valid {
+			roots = append(roots, root)
+		}
 	}
-	return canonicalPath(physical, entries[0].path), roots, nil
+	return mainRoot, roots, nil
+}
+
+// hasRegisteredGitFile verifies both directions of Git's worktree link. Git
+// can list a registration even when another checkout occupies its old path.
+func hasRegisteredGitFile(root, registry string) (bool, error) {
+	gitFile := filepath.Join(root, gitDir)
+	info, err := os.Stat(gitFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	gitDirOutput, err := gitOutput(root, "rev-parse", "--resolve-git-dir", gitDir)
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return false, nil
+		}
+		return false, err
+	}
+	adminDir := canonicalPath(root, trimGitLine(gitDirOutput))
+	if !providerhome.SamePath(filepath.Dir(adminDir), registry) {
+		return false, nil
+	}
+	backlink, err := os.ReadFile(filepath.Join(adminDir, "gitdir")) // #nosec G304 -- read the Git worktree registration under the verified registry.
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	target := trimGitLine(string(backlink))
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(adminDir, target)
+	}
+	return filepath.Base(target) == gitDir && providerhome.SamePath(filepath.Dir(target), root), nil
 }
 
 // IsLiveLinkedWorktreeRoot reports whether dir is either the Git root of a live
@@ -332,6 +425,8 @@ func parseWorktreeList(out, separator string) []worktreeEntry {
 			e.path = strings.TrimPrefix(line, "worktree ")
 		case line == "bare":
 			e.bare = true
+		case line == "locked" || strings.HasPrefix(line, "locked "):
+			e.locked = true
 		case line == "prunable" || strings.HasPrefix(line, "prunable "):
 			e.prunable = true
 		}

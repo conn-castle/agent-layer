@@ -16,6 +16,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
@@ -42,7 +43,7 @@ const (
 	codexTitleProjectName = "project-name"
 )
 
-const codexWorktreeTrustComment = "# Agent Layer managed linked worktree trust"
+const codexWorktreeTrustMarker = "Agent Layer managed linked worktree trust"
 
 type codexManagedConfig struct {
 	Content            string
@@ -155,10 +156,8 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 
 	editor := newCodexTomlEditor(existing)
 	editor.replaceAgentLayerHeader()
-	if managed.PruneWorktreeTrust && strings.Contains(existing, codexWorktreeTrustComment) {
-		if err := editor.pruneWorktreeTrust(managed.TrustedRoot, existingMap); err != nil {
-			return "", err
-		}
+	if managed.PruneWorktreeTrust && strings.Contains(existing, codexWorktreeTrustMarker) {
+		editor.pruneWorktreeTrust(managed.TrustedRoot, existingMap)
 	}
 	// Strip the managed chime before comparing managed paths so hooks.Stop compares
 	// only user entries and [[hooks.Stop]] replacement cannot split a marker region.
@@ -1177,14 +1176,17 @@ func (e *codexTomlEditor) appendMissingProjects(path string, existing, managedMa
 	return nil
 }
 
-func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[string]any) error {
+func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[string]any) {
 	// The marker is attached only to seeded trust assignments. An unmarked
 	// entry may predate tracking or belong to the user, even at a worktree path.
 	var grants []assignmentInfo
 	e.walkAssignments(func(info assignmentInfo) {
 		if !info.standardContext || len(info.tablePath) != 2 || info.tablePath[0] != config.CodexProjectsKey ||
-			!slices.Equal(info.keyPath, []string{codexTrustLevelKey}) || info.start != info.end ||
-			tomlpatch.InlineComment(e.lines[info.start], tomlpatch.StateNone) != codexWorktreeTrustComment {
+			!slices.Equal(info.keyPath, []string{codexTrustLevelKey}) || info.start != info.end {
+			return
+		}
+		comment := tomlpatch.InlineComment(e.lines[info.start], tomlpatch.StateNone)
+		if strings.TrimSpace(strings.TrimPrefix(comment, "#")) != codexWorktreeTrustMarker {
 			return
 		}
 		if level, _ := valueAtPath(existing, info.fullPath); level == codexTrustLevelTrusted {
@@ -1192,25 +1194,30 @@ func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[str
 		}
 	})
 	if len(grants) == 0 {
-		return nil
+		return
 	}
 	gitRoot, worktrees, err := projectroot.LiveWorktreeRoots(configRoot)
 	if err != nil {
-		return fmt.Errorf("check Codex worktree trust in %s: %w", configRoot, err)
+		// An unavailable listing cannot establish which grants are stale.
+		return
 	}
 	// A monorepo project trusts its corresponding subdirectory in each worktree.
-	rel, err := filepath.Rel(gitRoot, configRoot)
-	if err != nil {
-		return err
+	var live []string
+	if gitRoot != "" {
+		rel, err := filepath.Rel(gitRoot, configRoot)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return
+		}
+		live = make([]string, 0, len(worktrees))
+		for _, root := range worktrees {
+			live = append(live, filepath.Join(root, rel))
+		}
 	}
-	live := make(map[string]bool, len(worktrees))
-	for _, root := range worktrees {
-		live[cleanTrustPath(filepath.Join(root, rel))] = true
-	}
-
 	var remove []lineRange
 	for _, grant := range grants {
-		if live[grant.tablePath[1]] {
+		if slices.ContainsFunc(live, func(path string) bool {
+			return providerhome.SamePath(path, grant.tablePath[1])
+		}) {
 			continue
 		}
 		remove = append(remove, lineRange{start: grant.start, end: grant.end})
@@ -1224,7 +1231,6 @@ func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[str
 		}
 	}
 	e.removeRanges(remove)
-	return nil
 }
 
 // rootInlineTableExists reports whether top is defined as a single root-level
@@ -1281,7 +1287,7 @@ func renderProjectBlock(projectPath string, entry map[string]any, trackedWorktre
 	for _, key := range keys {
 		line := tomlpatch.FormatKey(key) + " = " + formatInlineValue(entry[key])
 		if trackedWorktreeTrust && key == codexTrustLevelKey {
-			line += " " + codexWorktreeTrustComment
+			line += " # " + codexWorktreeTrustMarker
 		}
 		lines = append(lines, line)
 	}

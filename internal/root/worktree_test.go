@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -96,6 +98,8 @@ func TestSubmodulesAndBareWorktreesAreStandalone(t *testing.T) {
 	if repoRoot, err := FindRepoRoot(bareWT); err != nil || repoRoot != bareWT {
 		t.Fatalf("FindRepoRoot(bareWT) = (%s, %v), want %s", repoRoot, err, bareWT)
 	}
+	_, _, err := LiveWorktreeRoots(bareWT)
+	require.Error(t, err)
 
 	// Submodule is standalone (not a linked worktree).
 	subSrc := testutil.InitGitRepo(t, filepath.Join(base, "sub-src"))
@@ -173,6 +177,27 @@ func TestLiveLinkedWorktreeHelpers(t *testing.T) {
 	}
 }
 
+func TestHasLiveLinkedWorktreesSkipsUnresolvableEntry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a symlink loop and a directory named with a space")
+	}
+	base := t.TempDir()
+	mainDir := testutil.InitGitRepo(t, filepath.Join(base, "main"))
+	broken := testutil.AddWorktree(t, mainDir, filepath.Join(base, "broken"), "broken")
+	live := testutil.AddWorktree(t, mainDir, filepath.Join(base, "live"), "live")
+	testutil.RunGit(t, mainDir, "worktree", "lock", broken)
+	require.NoError(t, os.Rename(broken, filepath.Join(base, "moved")))
+	require.NoError(t, os.Symlink(broken, broken))
+
+	require.True(t, HasLiveLinkedWorktrees(mainDir))
+	t.Chdir(mainDir)
+	require.NoError(t, os.Mkdir(" ", 0o750))
+	require.False(t, HasLiveLinkedWorktrees(" "))
+
+	testutil.RunGit(t, mainDir, "worktree", "remove", live)
+	require.False(t, HasLiveLinkedWorktrees(mainDir))
+}
+
 // Git paths are data: a checkout whose name ends in a space or contains a
 // newline must resolve to itself, never to a trimmed or truncated sibling.
 func TestFindProjectRootsPreservesGitPathsVerbatim(t *testing.T) {
@@ -206,12 +231,20 @@ func TestFindProjectRootsPreservesGitPathsVerbatim(t *testing.T) {
 }
 
 func TestParseWorktreeList(t *testing.T) {
-	want := []worktreeEntry{{path: "/repo/main "}, {path: "/repo/wt", prunable: true}, {path: "/repo/bare", bare: true}}
+	want := []worktreeEntry{
+		{path: "/repo/main "},
+		{path: "/repo/wt", prunable: true},
+		{path: "/repo/locked", locked: true},
+		{path: "/repo/locked-with-reason", locked: true},
+		{path: "/repo/bare", bare: true},
+	}
 	for name, separator := range map[string]string{"nul": "\x00", "line": "\n"} {
 		t.Run(name, func(t *testing.T) {
 			lines := []string{
 				"worktree /repo/main ", "HEAD abc", "branch refs/heads/main", "",
 				"worktree /repo/wt", "HEAD def", "detached", "prunable gitdir file points to non-existent location", "",
+				"worktree /repo/locked", "HEAD abc", "detached", "locked", "",
+				"worktree /repo/locked-with-reason", "HEAD def", "detached", "locked external storage", "",
 				"worktree /repo/bare", "bare", "",
 			}
 			out := ""
