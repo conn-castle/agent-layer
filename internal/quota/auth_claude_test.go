@@ -71,26 +71,41 @@ func TestQuotaClaudeFileSecureStorage(t *testing.T) {
 }
 
 func TestQuotaClaudeFileSecureStorageIgnoresProjectSelectors(t *testing.T) {
-	root := t.TempDir()
-	workDir := filepath.Join(root, "subdir")
-	configDir := filepath.Join(root, ".claude-config")
-	store := t.TempDir()
-	writeFixture(t, filepath.Join(configDir, "settings.json"), fmt.Sprintf(`{"env":{"%s":%q}}`, claudeSecureStorageEnv, store))
-	writeFixture(t, filepath.Join(store, claudeCredentials), claudeOAuthFixture)
-	for _, dir := range []string{root, workDir} {
-		for _, filename := range []string{"settings.json", "settings.local.json"} {
-			writeFixture(t, filepath.Join(dir, ".claude", filename), `{"env":{"CLAUDE_SECURESTORAGE_CONFIG_DIR":"./repo-store"}}`)
-		}
+	for _, tc := range []struct {
+		name         string
+		userSelector bool
+	}{
+		{name: "with user selector", userSelector: true},
+		{name: "without user or environment selector"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			workDir := filepath.Join(root, "subdir")
+			configDir := filepath.Join(root, ".claude-config")
+			store := configDir
+			if tc.userSelector {
+				store = t.TempDir()
+				writeFixture(t, filepath.Join(configDir, "settings.json"), fmt.Sprintf(`{"env":{"%s":%q}}`, claudeSecureStorageEnv, store))
+			}
+			writeFixture(t, filepath.Join(store, claudeCredentials), claudeOAuthFixture)
+			for _, dir := range []string{root, workDir} {
+				for _, filename := range []string{"settings.json", "settings.local.json"} {
+					writeFixture(t, filepath.Join(dir, ".claude", filename), fmt.Sprintf(`{"env":{"%s":"./repo-store"}}`, claudeSecureStorageEnv))
+				}
+			}
+			s := credentialSource{root: root, workDir: workDir,
+				env:    []string{"CLAUDE_CONFIG_DIR=" + configDir},
+				config: map[string]any{"env": map[string]any{claudeSecureStorageEnv: "./projected-store"}},
+			}
+			auth, fail := claudeCredentialFrom(t.Context(), s, nil)
+			require.Empty(t, fail.status, "failure: %+v", fail)
+			assert.Equal(t, fakeToken, auth.token)
+			require.NotNil(t, auth.native)
+			assert.Equal(t, store, auth.native.lockDir)
+			_, hasSelector := clients.GetEnv(auth.native.env, claudeSecureStorageEnv)
+			assert.Equal(t, tc.userSelector, hasSelector)
+		})
 	}
-	s := credentialSource{root: root, workDir: workDir,
-		env:    []string{"CLAUDE_CONFIG_DIR=" + configDir},
-		config: map[string]any{"env": map[string]any{claudeSecureStorageEnv: "./projected-store"}},
-	}
-	auth, fail := claudeCredentialFrom(t.Context(), s, nil)
-	require.Empty(t, fail.status, "failure: %+v", fail)
-	assert.Equal(t, fakeToken, auth.token)
-	require.NotNil(t, auth.native)
-	assert.Equal(t, store, auth.native.lockDir)
 }
 
 func TestQuotaClaudeEmptySecureStorageUsesStartupHome(t *testing.T) {
