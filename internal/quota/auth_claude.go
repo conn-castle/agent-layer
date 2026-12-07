@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 )
+
+const claudeSecureStorageEnv = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
 
 func claudeCredential(ctx context.Context, s credentialSource) (credential, failure) {
 	var read keyringReader
@@ -45,10 +48,11 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 	}
 	canRenew := claudeDiskSettingsAllowRenewal(s, home, nativeConfigDir, env)
 	s.env = env
+	secureDir, override := clients.GetEnv(s.env, claudeSecureStorageEnv)
 	var keychainFailure failure
 	if read != nil {
 		service := "Claude Code-credentials"
-		selected, override := clients.GetEnv(s.env, "CLAUDE_SECURESTORAGE_CONFIG_DIR")
+		selected := secureDir
 		if !override {
 			selected = s.value(claudeConfigEnv)
 		}
@@ -69,15 +73,36 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 		}
 		keychainFailure = fail
 	}
-	path := filepath.Join(home, claudeCredentials)
+	credentialDir := home
+	if override {
+		credentialDir = claudeSecureStorageDir(s, secureDir)
+		if credentialDir == "" {
+			return credential{}, unsupportedAuth(reasonCredentialPath)
+		}
+	}
+	path := filepath.Join(credentialDir, claudeCredentials)
 	auth, fail := claudeFileCredential(path)
 	if fail.reason == reasonMissingCredential && keychainFailure.status != "" {
 		return credential{}, keychainFailure
 	}
 	if canRenew && (keychainFailure.status == "" || keychainFailure.reason == reasonMissingCredential) {
-		auth.native = s.native(home, "", "")
+		auth.native = s.native(credentialDir, "", "")
 	}
 	return auth, fail
+}
+
+func claudeSecureStorageDir(s credentialSource, path string) string {
+	switch {
+	case path == "":
+		return s.home("", ".claude")
+	case path == "~" || strings.HasPrefix(path, "~/"):
+		if userHome := s.home("", ""); userHome != "" {
+			return filepath.Join(userHome, path[1:])
+		}
+		return ""
+	default:
+		return filepath.Clean(s.absolute(path))
+	}
 }
 
 func claudeValidateSettings(s credentialSource, home, nativeConfigDir string, env []string, settings map[string]any) (string, failure) {
@@ -117,8 +142,8 @@ func claudeDiskSettingsAllowRenewal(s credentialSource, home, nativeConfigDir st
 	if failed.status != "" || diskToken != "" {
 		return false
 	}
-	projSecure, projHas := clients.GetEnv(projectedEnv, "CLAUDE_SECURESTORAGE_CONFIG_DIR")
-	diskSecure, diskHas := clients.GetEnv(diskEnv, "CLAUDE_SECURESTORAGE_CONFIG_DIR")
+	projSecure, projHas := clients.GetEnv(projectedEnv, claudeSecureStorageEnv)
+	diskSecure, diskHas := clients.GetEnv(diskEnv, claudeSecureStorageEnv)
 	return projHas == diskHas && projSecure == diskSecure
 }
 
