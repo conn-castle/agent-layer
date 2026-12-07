@@ -9,7 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 )
@@ -47,14 +48,15 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 		return credential{token: token, expires: jwtExpiry(token), renewalUnknown: true}, failure{}
 	}
 	canRenew := claudeDiskSettingsAllowRenewal(s, home, nativeConfigDir, env)
-	s.env = env
-	secureDir, override := clients.GetEnv(s.env, claudeSecureStorageEnv)
+	launch := s
+	launch.env = env
+	secureDir, override := clients.GetEnv(env, claudeSecureStorageEnv)
 	var keychainFailure failure
 	if read != nil {
 		service := "Claude Code-credentials"
 		selected := secureDir
 		if !override {
-			selected = s.value(claudeConfigEnv)
+			selected = nativeConfigDir
 		}
 		if selected != "" {
 			sum := sha256.Sum256([]byte(selected))
@@ -67,7 +69,7 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 				// Keychain service names hash only four SHA-256 bytes of the raw
 				// selector string, so serialize all macOS Keychain renewals on one
 				// stable per-OS-user lock directory independent of request HOME.
-				auth.native = s.native(osUserLockDir(), "", "")
+				auth.native = launch.native(osUserLockDir(), "", "")
 			}
 			return auth, fail
 		}
@@ -86,23 +88,25 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 		return credential{}, keychainFailure
 	}
 	if canRenew && (keychainFailure.status == "" || keychainFailure.reason == reasonMissingCredential) {
-		auth.native = s.native(credentialDir, "", "")
+		if override && secureDir == "" {
+			// Claude takes its default credential home from HOME at startup.
+			launch.env = clients.SetUniqueEnv(launch.env, "HOME", filepath.Dir(credentialDir))
+		}
+		auth.native = launch.native(credentialDir, "", "")
 	}
 	return auth, fail
 }
 
 func claudeSecureStorageDir(s credentialSource, path string) string {
-	switch {
-	case path == "":
+	if path == "" {
 		return s.home("", ".claude")
-	case path == "~" || strings.HasPrefix(path, "~/"):
-		if userHome := s.home("", ""); userHome != "" {
-			return filepath.Join(userHome, path[1:])
-		}
-		return ""
-	default:
-		return filepath.Clean(s.absolute(path))
 	}
+	path = norm.NFC.String(path)
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	// Claude cleans the selector lexically before the filesystem follows symlinks.
+	return filepath.Join(clients.ResolvePath(s.nativeWorkDir()), path)
 }
 
 func claudeValidateSettings(s credentialSource, home, nativeConfigDir string, env []string, settings map[string]any) (string, failure) {
@@ -152,9 +156,11 @@ func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) 
 	if fail := settingsFile(filepath.Join(home, "settings.json"), &settings); fail.status != "" {
 		return nil, nil, fail
 	}
+	// Claude only applies this selector from user and managed settings.
+	secureDir, hasSecureDir := table(settings, "env")[claudeSecureStorageEnv].(string)
 	workspaceRoot := textFrom(s.workspaceRoot, s.root)
 	project := filepath.Join(workspaceRoot, ".claude")
-	workspace := filepath.Join(textFrom(s.workDir, workspaceRoot), ".claude")
+	workspace := filepath.Join(s.nativeWorkDir(), ".claude")
 	if useDiskProject {
 		var layer map[string]any
 		if fail := settingsFile(filepath.Join(project, "settings.json"), &layer); fail.status != "" {
@@ -193,13 +199,19 @@ func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) 
 		if fail := settingsFile(managedPath, &managed); fail.status != "" {
 			return nil, nil, fail
 		}
+		if value, ok := table(managed, "env")[claudeSecureStorageEnv].(string); ok {
+			secureDir, hasSecureDir = value, true
+		}
 		settings = mergeSettings(settings, managed)
 	}
 	env := s.env
 	for key, raw := range table(settings, "env") {
-		if value, ok := raw.(string); ok {
+		if value, ok := raw.(string); ok && key != claudeSecureStorageEnv {
 			env = clients.SetUniqueEnv(env, key, value)
 		}
+	}
+	if hasSecureDir {
+		env = clients.SetUniqueEnv(env, claudeSecureStorageEnv, secureDir)
 	}
 	return env, settings, failure{}
 }

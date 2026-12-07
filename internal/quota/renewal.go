@@ -28,6 +28,10 @@ type nativeCredential struct {
 
 const nativeRenewalGrace = time.Second
 
+func (s credentialSource) nativeWorkDir() string {
+	return textFrom(s.workDir, s.workspaceRoot, s.root)
+}
+
 func (s credentialSource) native(lockDir, envKey, envValue string) *nativeCredential {
 	if s.file != "" || lockDir == "" {
 		return nil
@@ -36,7 +40,7 @@ func (s credentialSource) native(lockDir, envKey, envValue string) *nativeCreden
 	if envKey != "" {
 		env = clients.SetUniqueEnv(env, envKey, envValue)
 	}
-	return &nativeCredential{lockDir: lockDir, dir: textFrom(s.workDir, s.workspaceRoot, s.root), env: env}
+	return &nativeCredential{lockDir: lockDir, dir: s.nativeWorkDir(), env: env}
 }
 
 // Use an advisory lock on the directory inode, which stays stable across
