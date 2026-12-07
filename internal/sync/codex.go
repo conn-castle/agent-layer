@@ -617,7 +617,7 @@ func appendCodexTrustedProject(builder *strings.Builder, repoRoot string, agentS
 		return nil
 	}
 	appendCodexSectionBreak(builder)
-	block := renderProjectBlock(repoRoot, map[string]any{"trust_level": "trusted"}, trackedWorktreeTrust)
+	block := renderProjectBlock(repoRoot, map[string]any{codexTrustLevelKey: codexTrustLevelTrusted}, trackedWorktreeTrust)
 	builder.WriteString(strings.Join(block, "\n") + "\n")
 	return nil
 }

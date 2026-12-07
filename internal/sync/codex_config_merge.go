@@ -1183,11 +1183,11 @@ func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[str
 	var grants []assignmentInfo
 	e.walkAssignments(func(info assignmentInfo) {
 		if !info.standardContext || len(info.tablePath) != 2 || info.tablePath[0] != config.CodexProjectsKey ||
-			!slices.Equal(info.keyPath, []string{"trust_level"}) || info.start != info.end ||
+			!slices.Equal(info.keyPath, []string{codexTrustLevelKey}) || info.start != info.end ||
 			tomlpatch.InlineComment(e.lines[info.start], tomlpatch.StateNone) != codexWorktreeTrustComment {
 			return
 		}
-		if level, _ := valueAtPath(existing, info.fullPath); level == "trusted" {
+		if level, _ := valueAtPath(existing, info.fullPath); level == codexTrustLevelTrusted {
 			grants = append(grants, info)
 		}
 	})
@@ -1280,7 +1280,7 @@ func renderProjectBlock(projectPath string, entry map[string]any, trackedWorktre
 	lines = append(lines, "[projects."+tomlpatch.FormatKey(projectPath)+"]")
 	for _, key := range keys {
 		line := tomlpatch.FormatKey(key) + " = " + formatInlineValue(entry[key])
-		if trackedWorktreeTrust && key == "trust_level" {
+		if trackedWorktreeTrust && key == codexTrustLevelKey {
 			line += " " + codexWorktreeTrustComment
 		}
 		lines = append(lines, line)
