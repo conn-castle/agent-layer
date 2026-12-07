@@ -54,7 +54,7 @@ const (
 // writeCodexConfigWithCLISettings projects shared Codex configuration while
 // allowing callers to exclude terminal-only settings for IDE-only use.
 func writeCodexConfigWithCLISettings(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) error {
-	return writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings, "")
+	return writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
 }
 
 // writeCodexConfigForWorkspace writes the disposable project layer under
@@ -68,7 +68,7 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 // is disabled, sync.go owns generated-rules cleanup in both roots.
 func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) error {
 	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
-	if err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled, ""); err != nil {
+	if err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled); err != nil {
 		return err
 	}
 	if !linked || !config.CodexLocalConfigDirEnabled(project.Config.Agents.Codex) {
@@ -82,11 +82,7 @@ func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, 
 	if !codexHomeTargetsMain(configRoot, workspaceRoot, os.Environ(), project.Env, project.Config.Agents.Codex) && !vscodeEnabled && !mainCodexExists {
 		return nil
 	}
-	wtTrusted, err := codexTrustedProjectRoot(workspaceRoot)
-	if err != nil {
-		return err
-	}
-	if err := writeCodexConfigAtTarget(sys, configRoot, configRoot, workspaceRoot, project, project.ConfigPlaceholderEnv(), codexEnabled, wtTrusted); err != nil {
+	if err := writeCodexConfigAtTarget(sys, configRoot, configRoot, workspaceRoot, project, project.ConfigPlaceholderEnv(), codexEnabled); err != nil {
 		return err
 	}
 	if !codexEnabled {
@@ -103,9 +99,8 @@ func writeCodexConfigAtTarget(
 	project *config.ProjectConfig,
 	placeholderEnv map[string]string,
 	includeCLISettings bool,
-	worktreeTrustRoot string,
 ) error {
-	managed, err := buildCodexManagedConfigAtTarget(sys, targetRoot, configRoot, workspaceRoot, project, placeholderEnv, includeCLISettings, worktreeTrustRoot)
+	managed, err := buildCodexManagedConfigAtTarget(sys, targetRoot, configRoot, workspaceRoot, project, placeholderEnv, includeCLISettings)
 	if err != nil {
 		return err
 	}
@@ -246,7 +241,7 @@ func isInRootSymlinkDir(sys System, realRoot, dir string) bool {
 }
 
 func buildCodexManagedConfigWithSystem(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) (codexManagedConfig, error) {
-	return buildCodexManagedConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings, "")
+	return buildCodexManagedConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
 }
 
 func buildCodexManagedConfigAtTarget(
@@ -257,13 +252,19 @@ func buildCodexManagedConfigAtTarget(
 	project *config.ProjectConfig,
 	placeholderEnv map[string]string,
 	includeCLISettings bool,
-	worktreeTrustRoot string,
 ) (codexManagedConfig, error) {
 	trustedRoot, err := codexTrustedProjectRoot(targetRoot)
 	if err != nil {
 		return codexManagedConfig{}, err
 	}
 	sharedTarget := filepath.Clean(targetRoot) == filepath.Clean(configRoot)
+	var worktreeTrustRoot string
+	if sharedTarget && filepath.Clean(workspaceRoot) != filepath.Clean(configRoot) {
+		worktreeTrustRoot, err = codexTrustedProjectRoot(workspaceRoot)
+		if err != nil {
+			return codexManagedConfig{}, err
+		}
+	}
 
 	chimeEnabled := config.NotificationsChimeEnabled(project.Config)
 	if err := ensureNoLegacyAgentSpecificChime(

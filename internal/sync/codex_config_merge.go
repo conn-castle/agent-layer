@@ -1194,21 +1194,14 @@ func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[str
 	if len(grants) == 0 {
 		return nil
 	}
-	gitRoot, found, err := projectroot.FindGitRoot(configRoot)
+	gitRoot, worktrees, err := projectroot.LiveWorktreeRoots(configRoot)
 	if err != nil {
-		return err
-	}
-	if !found {
-		return fmt.Errorf("cannot check Codex worktree trust in %s: no Git repository found", configRoot)
+		return fmt.Errorf("check Codex worktree trust in %s: %w", configRoot, err)
 	}
 	// A monorepo project trusts its corresponding subdirectory in each worktree.
 	rel, err := filepath.Rel(gitRoot, configRoot)
 	if err != nil {
 		return err
-	}
-	worktrees, err := projectroot.LiveLinkedWorktreeRoots(gitRoot)
-	if err != nil {
-		return fmt.Errorf("check Codex worktree trust in %s: %w", configRoot, err)
 	}
 	live := make(map[string]bool, len(worktrees))
 	for _, root := range worktrees {
