@@ -444,6 +444,7 @@ func TestQuotaClaudeAccountAliasRequiresPersonalOrganization(t *testing.T) {
 }
 
 func TestQuotaClaudeSubdirectoryUsesProjectSettings(t *testing.T) {
+	useClaudeManagedSettings(t, "")
 	root, home := t.TempDir(), t.TempDir()
 	writeFixture(t, filepath.Join(home, claudeCredentials), `{"claudeAiOauth":{"accessToken":"fixture-token"}}`)
 	req := Request{
@@ -484,6 +485,7 @@ func TestQuotaClaudeSubdirectoryUsesProjectSettings(t *testing.T) {
 }
 
 func TestQuotaClaudeBooleanProviderFlags(t *testing.T) {
+	useClaudeManagedSettings(t, "")
 	root, home := t.TempDir(), t.TempDir()
 	writeFixture(t, filepath.Join(home, claudeCredentials), `{"claudeAiOauth":{"accessToken":"fixture-token"}}`)
 	for _, tc := range []struct {

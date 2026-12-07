@@ -327,6 +327,7 @@ func TestQuotaTransportDoesNotRedirect(t *testing.T) {
 }
 
 func TestQuotaAuthUsesLaunchEnvironmentWithoutCreatingHomes(t *testing.T) {
+	useClaudeManagedSettings(t, "")
 	root := t.TempDir()
 	foreign := t.TempDir()
 	project := &config.ProjectConfig{Root: root}

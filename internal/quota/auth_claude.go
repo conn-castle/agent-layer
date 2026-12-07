@@ -17,6 +17,17 @@ import (
 
 const claudeSecureStorageEnv = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
 
+var claudeManagedSettingsPath = func() string {
+	switch runtime.GOOS {
+	case platformDarwin:
+		return "/Library/Application Support/ClaudeCode/managed-settings.json"
+	case "linux":
+		return "/etc/claude-code/managed-settings.json"
+	default:
+		return ""
+	}
+}
+
 func claudeCredential(ctx context.Context, s credentialSource) (credential, failure) {
 	var read keyringReader
 	if runtime.GOOS == platformDarwin {
@@ -187,14 +198,7 @@ func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) 
 		}
 		settings = mergeSettings(settings, layer)
 	}
-	var managedPath string
-	switch runtime.GOOS {
-	case platformDarwin:
-		managedPath = "/Library/Application Support/ClaudeCode/managed-settings.json"
-	case "linux":
-		managedPath = "/etc/claude-code/managed-settings.json"
-	}
-	if managedPath != "" {
+	if managedPath := claudeManagedSettingsPath(); managedPath != "" {
 		var managed map[string]any
 		if fail := settingsFile(managedPath, &managed); fail.status != "" {
 			return nil, nil, fail

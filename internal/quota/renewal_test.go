@@ -96,6 +96,7 @@ func quotaFixtureJWT(at time.Time) string {
 }
 
 func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
+	useClaudeManagedSettings(t, "")
 	old, fresh := fixedTime().Add(-time.Hour), fixedTime().Add(time.Hour)
 	grokLogin := func(token string, expires time.Time) string {
 		return fmt.Sprintf(`{"https://auth.x.ai::public-client":{"key":%q,"auth_mode":"oidc","refresh_token":"fixture-refresh","expires_at":%q,"principal_id":"seat1","team_id":"team1"}}`, token, expires.Format(time.RFC3339))
@@ -221,6 +222,7 @@ func TestQuotaNativeOneShotFinishesDuringGrace(t *testing.T) {
 }
 
 func TestQuotaClaudeKeychainFailureIsNotMissingLogin(t *testing.T) {
+	useClaudeManagedSettings(t, "")
 	home := t.TempDir()
 	s := credentialSource{root: home, env: []string{"HOME=" + home}}
 	read := func(context.Context, string, string) ([]byte, failure) {
