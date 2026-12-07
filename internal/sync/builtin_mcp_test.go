@@ -229,7 +229,7 @@ func TestCodexRemovesAgentLayerDirectNamespaceWhenDispatchIsNotProjected(t *test
 	if err != nil {
 		t.Fatalf("build VS Code-only Codex config: %v", err)
 	}
-	merged, err := mergeCodexConfig(filepath.Join(project.Root, ".codex", "config.toml"), withDispatch.Content, withoutDispatch)
+	merged, _, err := mergeCodexConfig(filepath.Join(project.Root, ".codex", "config.toml"), withDispatch.Content, withoutDispatch)
 	if err != nil {
 		t.Fatalf("merge VS Code-only Codex config: %v", err)
 	}

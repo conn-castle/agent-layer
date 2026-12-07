@@ -54,7 +54,8 @@ const (
 // writeCodexConfigWithCLISettings projects shared Codex configuration while
 // allowing callers to exclude terminal-only settings for IDE-only use.
 func writeCodexConfigWithCLISettings(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) error {
-	return writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
+	_, err := writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
+	return err
 }
 
 // writeCodexConfigForWorkspace writes the disposable project layer under
@@ -66,13 +67,14 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 // trusted project layers, so a command removed from commands.allow would
 // otherwise stay approved through main's stale default.rules. When Codex CLI
 // is disabled, sync.go owns generated-rules cleanup in both roots.
-func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) error {
+func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) (*warnings.Warning, error) {
 	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
-	if err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled); err != nil {
-		return err
+	warning, err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled)
+	if err != nil {
+		return nil, err
 	}
 	if !linked || !config.CodexLocalConfigDirEnabled(project.Config.Agents.Codex) {
-		return nil
+		return warning, nil
 	}
 	mainCodexDir := filepath.Join(configRoot, ".codex")
 	mainCodexExists := false
@@ -80,15 +82,16 @@ func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, 
 		mainCodexExists = true
 	}
 	if !codexHomeTargetsMain(configRoot, workspaceRoot, os.Environ(), project.Env, project.Config.Agents.Codex) && !vscodeEnabled && !mainCodexExists {
-		return nil
+		return warning, nil
 	}
-	if err := writeCodexConfigAtTarget(sys, configRoot, configRoot, workspaceRoot, project, project.ConfigPlaceholderEnv(), codexEnabled); err != nil {
-		return err
+	warning, err = writeCodexConfigAtTarget(sys, configRoot, configRoot, workspaceRoot, project, project.ConfigPlaceholderEnv(), codexEnabled)
+	if err != nil {
+		return nil, err
 	}
 	if !codexEnabled {
-		return nil
+		return warning, nil
 	}
-	return writeCodexRules(sys, configRoot, project)
+	return warning, writeCodexRules(sys, configRoot, project)
 }
 
 func writeCodexConfigAtTarget(
@@ -99,31 +102,31 @@ func writeCodexConfigAtTarget(
 	project *config.ProjectConfig,
 	placeholderEnv map[string]string,
 	includeCLISettings bool,
-) error {
+) (*warnings.Warning, error) {
 	managed, err := buildCodexManagedConfigAtTarget(sys, targetRoot, configRoot, workspaceRoot, project, placeholderEnv, includeCLISettings)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	codexDir := filepath.Join(targetRoot, ".codex")
 	if err := sys.MkdirAll(codexDir, 0o700); err != nil {
-		return fmt.Errorf(messages.SyncCreateDirFailedFmt, codexDir, err)
+		return nil, fmt.Errorf(messages.SyncCreateDirFailedFmt, codexDir, err)
 	}
 
 	path := filepath.Join(targetRoot, ".codex", "config.toml")
 	existing, err := readExistingCodexConfig(sys, path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	content, err := mergeCodexConfig(path, existing, managed)
+	content, warning, err := mergeCodexConfig(path, existing, managed)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o600); err != nil {
-		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
+		return nil, fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
 
-	return nil
+	return warning, nil
 }
 
 // codexHerdRTitleDisabledWarning reads the just-synced project-local config,

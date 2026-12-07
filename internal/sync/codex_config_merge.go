@@ -19,6 +19,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
+	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 var codexManagedRootScalarKeys = []string{
@@ -135,50 +136,61 @@ func readExistingCodexConfig(sys System, path string) (string, error) {
 	return string(data), nil
 }
 
-func mergeCodexConfig(path string, existing string, managed codexManagedConfig) (string, error) {
+func mergeCodexConfig(path string, existing string, managed codexManagedConfig) (string, *warnings.Warning, error) {
 	var existingMap map[string]any
 	if strings.TrimSpace(existing) != "" {
 		if err := toml.Unmarshal([]byte(existing), &existingMap); err != nil {
-			return "", fmt.Errorf(messages.SyncCodexExistingConfigInvalidFmt, path, err)
+			return "", nil, fmt.Errorf(messages.SyncCodexExistingConfigInvalidFmt, path, err)
 		}
 	}
 	var managedMap map[string]any
 	if err := toml.Unmarshal([]byte(managed.Content), &managedMap); err != nil {
-		return "", fmt.Errorf("generated Codex config is invalid TOML: %w", err)
+		return "", nil, fmt.Errorf("generated Codex config is invalid TOML: %w", err)
 	}
 
 	if strings.TrimSpace(existing) == "" {
-		return managed.Content, nil
+		return managed.Content, nil, nil
 	}
 	if err := validateCodexExistingShapes(path, existingMap, managedMap, managed.TrustedRoot, managed.WorktreeTrustRoot); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	editor := newCodexTomlEditor(existing)
 	editor.replaceAgentLayerHeader()
+	var warning *warnings.Warning
 	if managed.PruneWorktreeTrust && strings.Contains(existing, codexWorktreeTrustMarker) {
-		editor.pruneWorktreeTrust(managed.TrustedRoot, existingMap)
+		if err := editor.pruneWorktreeTrust(managed.TrustedRoot, existingMap); err != nil {
+			warning = &warnings.Warning{
+				Code:     warnings.CodeCodexWorktreeTrustPruneFailed,
+				Subject:  path,
+				Message:  messages.WarningsCodexWorktreeTrustPruneFailed,
+				Fix:      messages.WarningsCodexWorktreeTrustPruneFailedFix,
+				Details:  []string{err.Error()},
+				Source:   warnings.SourceInternal,
+				Severity: warnings.SeverityWarning,
+			}
+		}
 	}
 	// Strip the managed chime before comparing managed paths so hooks.Stop compares
 	// only user entries and [[hooks.Stop]] replacement cannot split a marker region.
 	if _, err := editor.removeCodexChimeHook(path); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	// Strip the managed HerdR block for the same reason: hooks.SessionStart then
 	// compares only user entries, and the block is re-appended below.
 	if _, err := editor.applyCodexHerdRHook(path, false); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	existingMap = nil
 	if err := toml.Unmarshal([]byte(editor.render()), &existingMap); err != nil {
-		return "", fmt.Errorf(messages.SyncCodexExistingConfigInvalidFmt, path, err)
+		return "", nil, fmt.Errorf(messages.SyncCodexExistingConfigInvalidFmt, path, err)
 	}
 
 	for _, key := range codexManagedRootScalarKeys {
 		pathParts := []string{key}
 		if value, ok := valueAtPath(managedMap, pathParts); ok {
 			if err := setManagedCodexPath(editor, existingMap, pathParts, value); err != nil {
-				return "", err
+				return "", nil, err
 			}
 			continue
 		}
@@ -189,7 +201,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 		pathParts := []string{codexFeaturesKey, key}
 		if value, ok := valueAtPath(managedMap, pathParts); ok {
 			if err := setManagedCodexPath(editor, existingMap, pathParts, value); err != nil {
-				return "", err
+				return "", nil, err
 			}
 			continue
 		}
@@ -199,7 +211,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	directOnlyNamespacesPath := []string{codexFeaturesKey, codexCodeModeKey, codexDirectOnlyToolNamespacesKey}
 	if value, ok := valueAtPath(managedMap, directOnlyNamespacesPath); ok {
 		if err := setManagedCodexPath(editor, existingMap, directOnlyNamespacesPath, value); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	} else {
 		editor.removePath(directOnlyNamespacesPath)
@@ -208,7 +220,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	statuslinePath := []string{codexTUIKey, codexStatusLineKey}
 	if value, ok := valueAtPath(managedMap, statuslinePath); ok {
 		if err := setManagedCodexPath(editor, existingMap, statuslinePath, value); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	} else {
 		editor.removePath(statuslinePath)
@@ -217,14 +229,14 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 		titlePath := []string{codexTUIKey, codexTerminalTitleKey}
 		title, err := codexManagedTerminalTitle(managed.AgentSpecific, existingMap)
 		if err != nil {
-			return "", fmt.Errorf("invalid Codex tui.terminal_title in %s: %w", path, err)
+			return "", nil, fmt.Errorf("invalid Codex tui.terminal_title in %s: %w", path, err)
 		}
 		titleValue := make([]any, len(title))
 		for i := range title {
 			titleValue[i] = title[i]
 		}
 		if err := setManagedCodexPath(editor, existingMap, titlePath, titleValue); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 
@@ -254,7 +266,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 			}
 		}
 		if err := setManagedCodexPath(editor, existingMap, item.path, value); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 
@@ -263,23 +275,23 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	// repeated syncs regardless of whether the trusted-root project was present.
 	editor.removeNamespace([]string{config.CodexMCPServersKey})
 	if err := editor.appendMissingProjects(path, existingMap, managedMap, managed); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if managed.HerdREnabled {
 		// Expand before the chime block is appended so user SessionStart groups
 		// keep a stable position ahead of both managed hook blocks.
 		if err := editor.expandCodexHookAssignment(path, codexSessionStartKey); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if err := editor.expandCodexHookAssignment(path, codexUserPromptKey); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	if _, err := editor.applyCodexChimeHook(path, managed.ChimeEnabled); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if _, err := editor.applyCodexHerdRHook(path, managed.HerdREnabled, managed.ProjectRoot, managed.WorkspaceRoot); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if fragment := extractNamespaceLines(managed.Content, []string{config.CodexMCPServersKey}); len(fragment) > 0 {
 		editor.appendBlock(fragment)
@@ -288,9 +300,9 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	out := editor.render()
 	var renderCheck map[string]any
 	if err := toml.Unmarshal([]byte(out), &renderCheck); err != nil {
-		return "", fmt.Errorf("merged Codex config is invalid TOML: %w", err)
+		return "", nil, fmt.Errorf("merged Codex config is invalid TOML: %w", err)
 	}
-	return out, nil
+	return out, warning, nil
 }
 
 func setManagedCodexPath(editor *codexTomlEditor, existing map[string]any, path []string, value any) error {
@@ -1176,7 +1188,7 @@ func (e *codexTomlEditor) appendMissingProjects(path string, existing, managedMa
 	return nil
 }
 
-func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[string]any) {
+func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[string]any) error {
 	// The marker is attached only to seeded trust assignments. An unmarked
 	// entry may predate tracking or belong to the user, even at a worktree path.
 	var grants []assignmentInfo
@@ -1194,19 +1206,21 @@ func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[str
 		}
 	})
 	if len(grants) == 0 {
-		return
+		return nil
 	}
 	gitRoot, worktrees, err := projectroot.LiveWorktreeRoots(configRoot)
 	if err != nil {
-		// An unavailable listing cannot establish which grants are stale.
-		return
+		return fmt.Errorf("check Codex worktree trust in %s: %w", configRoot, err)
 	}
 	// A monorepo project trusts its corresponding subdirectory in each worktree.
 	var live []string
 	if gitRoot != "" {
 		rel, err := filepath.Rel(gitRoot, configRoot)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return
+		if err != nil {
+			return err
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil
 		}
 		live = make([]string, 0, len(worktrees))
 		for _, root := range worktrees {
@@ -1231,6 +1245,7 @@ func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[str
 		}
 	}
 	e.removeRanges(remove)
+	return nil
 }
 
 // rootInlineTableExists reports whether top is defined as a single root-level
