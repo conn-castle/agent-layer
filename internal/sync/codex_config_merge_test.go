@@ -1914,7 +1914,7 @@ func TestFormatInlineValue_RendersCompositeLiteralsForCodexPassthrough(t *testin
 
 func TestMergeCodexConfig_FailsOnInvalidManagedFragment(t *testing.T) {
 	t.Parallel()
-	_, err := mergeCodexConfig("config.toml", "", codexManagedConfig{
+	_, _, err := mergeCodexConfig("config.toml", "", codexManagedConfig{
 		Content:     "[broken\n",
 		TrustedRoot: t.TempDir(),
 	})

@@ -54,7 +54,8 @@ const (
 // writeCodexConfigWithCLISettings projects shared Codex configuration while
 // allowing callers to exclude terminal-only settings for IDE-only use.
 func writeCodexConfigWithCLISettings(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) error {
-	return writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings, nil)
+	_, err := writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
+	return err
 }
 
 // writeCodexConfigForWorkspace writes the disposable project layer under
@@ -66,13 +67,14 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 // trusted project layers, so a command removed from commands.allow would
 // otherwise stay approved through main's stale default.rules. When Codex CLI
 // is disabled, sync.go owns generated-rules cleanup in both roots.
-func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) error {
+func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) (*warnings.Warning, error) {
 	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
-	if err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled, nil); err != nil {
-		return err
+	warning, err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled)
+	if err != nil {
+		return nil, err
 	}
 	if !linked || !config.CodexLocalConfigDirEnabled(project.Config.Agents.Codex) {
-		return nil
+		return warning, nil
 	}
 	mainCodexDir := filepath.Join(configRoot, ".codex")
 	mainCodexExists := false
@@ -80,19 +82,16 @@ func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, 
 		mainCodexExists = true
 	}
 	if !codexHomeTargetsMain(configRoot, workspaceRoot, os.Environ(), project.Env, project.Config.Agents.Codex) && !vscodeEnabled && !mainCodexExists {
-		return nil
+		return warning, nil
 	}
-	wtTrusted, err := codexTrustedProjectRoot(workspaceRoot)
+	warning, err = writeCodexConfigAtTarget(sys, configRoot, configRoot, workspaceRoot, project, project.ConfigPlaceholderEnv(), codexEnabled)
 	if err != nil {
-		return err
-	}
-	if err := writeCodexConfigAtTarget(sys, configRoot, configRoot, workspaceRoot, project, project.ConfigPlaceholderEnv(), codexEnabled, []string{wtTrusted}); err != nil {
-		return err
+		return nil, err
 	}
 	if !codexEnabled {
-		return nil
+		return warning, nil
 	}
-	return writeCodexRules(sys, configRoot, project)
+	return warning, writeCodexRules(sys, configRoot, project)
 }
 
 func writeCodexConfigAtTarget(
@@ -103,32 +102,31 @@ func writeCodexConfigAtTarget(
 	project *config.ProjectConfig,
 	placeholderEnv map[string]string,
 	includeCLISettings bool,
-	extraTrustedRoots []string,
-) error {
-	managed, err := buildCodexManagedConfigAtTarget(sys, targetRoot, configRoot, workspaceRoot, project, placeholderEnv, includeCLISettings, extraTrustedRoots)
+) (*warnings.Warning, error) {
+	managed, err := buildCodexManagedConfigAtTarget(sys, targetRoot, configRoot, workspaceRoot, project, placeholderEnv, includeCLISettings)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	codexDir := filepath.Join(targetRoot, ".codex")
 	if err := sys.MkdirAll(codexDir, 0o700); err != nil {
-		return fmt.Errorf(messages.SyncCreateDirFailedFmt, codexDir, err)
+		return nil, fmt.Errorf(messages.SyncCreateDirFailedFmt, codexDir, err)
 	}
 
 	path := filepath.Join(targetRoot, ".codex", "config.toml")
 	existing, err := readExistingCodexConfig(sys, path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	content, err := mergeCodexConfig(path, existing, managed)
+	content, warning, err := mergeCodexConfig(path, existing, managed)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o600); err != nil {
-		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
+		return nil, fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
 
-	return nil
+	return warning, nil
 }
 
 // codexHerdRTitleDisabledWarning reads the just-synced project-local config,
@@ -246,7 +244,7 @@ func isInRootSymlinkDir(sys System, realRoot, dir string) bool {
 }
 
 func buildCodexManagedConfigWithSystem(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) (codexManagedConfig, error) {
-	return buildCodexManagedConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings, nil)
+	return buildCodexManagedConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
 }
 
 func buildCodexManagedConfigAtTarget(
@@ -257,11 +255,18 @@ func buildCodexManagedConfigAtTarget(
 	project *config.ProjectConfig,
 	placeholderEnv map[string]string,
 	includeCLISettings bool,
-	extraTrustedRoots []string,
 ) (codexManagedConfig, error) {
 	trustedRoot, err := codexTrustedProjectRoot(targetRoot)
 	if err != nil {
 		return codexManagedConfig{}, err
+	}
+	sharedTarget := filepath.Clean(targetRoot) == filepath.Clean(configRoot)
+	var worktreeTrustRoot string
+	if sharedTarget && filepath.Clean(workspaceRoot) != filepath.Clean(configRoot) {
+		worktreeTrustRoot, err = codexTrustedProjectRoot(workspaceRoot)
+		if err != nil {
+			return codexManagedConfig{}, err
+		}
 	}
 
 	chimeEnabled := config.NotificationsChimeEnabled(project.Config)
@@ -336,14 +341,11 @@ func buildCodexManagedConfigAtTarget(
 	if err := appendCodexAgentSpecific(&builder, withoutEmptyCodexHookEvents(outputSpecific, managedHookEvents)); err != nil {
 		return codexManagedConfig{}, err
 	}
-	if err := appendCodexTrustedProject(&builder, trustedRoot, agentSpecific); err != nil {
+	if err := appendCodexTrustedProject(&builder, trustedRoot, agentSpecific, false); err != nil {
 		return codexManagedConfig{}, err
 	}
-	for _, extraRoot := range extraTrustedRoots {
-		if extraRoot == "" || extraRoot == trustedRoot {
-			continue
-		}
-		if err := appendCodexTrustedProject(&builder, extraRoot, agentSpecific); err != nil {
+	if worktreeTrustRoot != "" && worktreeTrustRoot != trustedRoot {
+		if err := appendCodexTrustedProject(&builder, worktreeTrustRoot, agentSpecific, true); err != nil {
 			return codexManagedConfig{}, err
 		}
 	}
@@ -361,13 +363,13 @@ func buildCodexManagedConfigAtTarget(
 	// shared home and worktree plus main for the worktree layer. The HerdR hook
 	// pairs configRoot with hookDevRoot for the same result.
 	hookDevRoot := configRoot
-	if filepath.Clean(targetRoot) != filepath.Clean(configRoot) {
+	if !sharedTarget {
 		hookDevRoot = workspaceRoot
 	}
 	if herdREnabled {
 		var command string
 		var err error
-		if filepath.Clean(targetRoot) == filepath.Clean(configRoot) {
+		if sharedTarget {
 			command, err = herdrCommand("codex", configRoot)
 		} else {
 			command, err = herdrCommandForWorkspace("codex", configRoot, workspaceRoot)
@@ -390,7 +392,7 @@ func buildCodexManagedConfigAtTarget(
 	}
 
 	launcherOpts := dispatchLauncherOptions(sys)
-	if filepath.Clean(targetRoot) == filepath.Clean(configRoot) && (project.IsLinkedWorktree() || projectroot.HasLiveLinkedWorktrees(configRoot)) {
+	if sharedTarget && (project.IsLinkedWorktree() || projectroot.HasLiveLinkedWorktrees(configRoot)) {
 		launcherOpts.SharedHome = true
 	}
 	var resolved []projection.ResolvedMCPServer
@@ -449,14 +451,15 @@ func buildCodexManagedConfigAtTarget(
 	}
 
 	return codexManagedConfig{
-		Content:           builder.String(),
-		TrustedRoot:       trustedRoot,
-		ExtraTrustedRoots: extraTrustedRoots,
-		ProjectRoot:       configRoot,
-		WorkspaceRoot:     hookDevRoot,
-		AgentSpecific:     agentSpecific,
-		ChimeEnabled:      chimeEnabled,
-		HerdREnabled:      herdREnabled,
+		Content:            builder.String(),
+		TrustedRoot:        trustedRoot,
+		WorktreeTrustRoot:  worktreeTrustRoot,
+		PruneWorktreeTrust: sharedTarget,
+		ProjectRoot:        configRoot,
+		WorkspaceRoot:      hookDevRoot,
+		AgentSpecific:      agentSpecific,
+		ChimeEnabled:       chimeEnabled,
+		HerdREnabled:       herdREnabled,
 	}, nil
 }
 
@@ -588,7 +591,7 @@ func codexTrustedProjectRoot(root string) (string, error) {
 }
 
 func validateCodexTrustedProjectRoot(root string) error {
-	// fmt %q (used to encode the `[projects.<root>]` TOML key) emits Go escapes
+	// Go quoting (used to encode the `[projects.<root>]` TOML key) emits Go escapes
 	// for control characters (e.g. \x00, \a, \v, \x1b, \x85) and for invalid
 	// UTF-8 bytes (e.g. \xff) that are NOT valid TOML basic-string escapes. A
 	// repo root containing such a byte would yield a .codex/config.toml that
@@ -608,7 +611,7 @@ func validateCodexTrustedProjectRoot(root string) error {
 	return nil
 }
 
-func appendCodexTrustedProject(builder *strings.Builder, repoRoot string, agentSpecific map[string]any) error {
+func appendCodexTrustedProject(builder *strings.Builder, repoRoot string, agentSpecific map[string]any, trackedWorktreeTrust bool) error {
 	definesProject, err := codexAgentSpecificDefinesProject(agentSpecific, repoRoot)
 	if err != nil {
 		return err
@@ -617,8 +620,8 @@ func appendCodexTrustedProject(builder *strings.Builder, repoRoot string, agentS
 		return nil
 	}
 	appendCodexSectionBreak(builder)
-	fmt.Fprintf(builder, "[projects.%q]\n", repoRoot)
-	builder.WriteString("trust_level = \"trusted\"\n")
+	block := renderProjectBlock(repoRoot, map[string]any{codexTrustLevelKey: codexTrustLevelTrusted}, trackedWorktreeTrust)
+	builder.WriteString(strings.Join(block, "\n") + "\n")
 	return nil
 }
 

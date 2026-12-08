@@ -15,6 +15,12 @@ import (
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
+const (
+	codexTrustLevelKey       = "trust_level"
+	codexTrustLevelTrusted   = "trusted"
+	codexTrustLevelUntrusted = "untrusted"
+)
+
 // CodexTrustPrerequisite describes a missing or untrusted project trust entry
 // in the effective CODEX_HOME config.toml for a linked Git worktree.
 type CodexTrustPrerequisite struct {
@@ -123,7 +129,7 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 	byPath := make(map[string]string, len(projects))
 	for rawKey, rawVal := range projects {
 		if entry, ok := rawVal.(map[string]any); ok {
-			if level, _ := entry["trust_level"].(string); strings.TrimSpace(level) != "" {
+			if level, _ := entry[codexTrustLevelKey].(string); strings.TrimSpace(level) != "" {
 				byPath[cleanTrustPath(rawKey)] = strings.TrimSpace(level)
 			}
 		}
@@ -140,10 +146,10 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 	}
 	for _, candidate := range chain {
 		if level, ok := byPath[candidate]; ok {
-			if level == "trusted" {
+			if level == codexTrustLevelTrusted {
 				return nil
 			}
-			return prereq(level == "untrusted")
+			return prereq(level == codexTrustLevelUntrusted)
 		}
 	}
 	return prereq(false)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 // ProjectRoots describes the resolved configuration root (main checkout) and
@@ -30,8 +31,8 @@ type worktreeBoundary struct {
 }
 
 type worktreeEntry struct {
-	path           string
-	bare, prunable bool
+	path                   string
+	bare, locked, prunable bool
 }
 
 // FindProjectRoots resolves Agent Layer's configuration root and workspace root
@@ -93,17 +94,161 @@ func HasLiveLinkedWorktrees(dir string) bool {
 		return false
 	}
 	entries, err := listWorktrees(physical)
-	if err != nil || len(entries) <= 1 {
+	if err != nil || len(entries) < 2 {
 		return false
 	}
 	for _, e := range entries[1:] {
-		if !e.prunable && e.path != "" {
-			if _, err := os.Stat(e.path); err == nil {
-				return true
-			}
+		if e.prunable || e.bare || !filepath.IsAbs(e.path) {
+			continue
+		}
+		if info, err := os.Stat(e.path); err == nil && info.IsDir() {
+			return true
 		}
 	}
 	return false
+}
+
+// LiveWorktreeRoots returns the main Git root and the roots of verified linked
+// checkouts plus locked registrations with temporarily absent checkouts.
+// A directory without Git metadata returns an empty main root and no worktrees.
+// A bare repository or an unavailable listing returns an error.
+func LiveWorktreeRoots(dir string) (string, []string, error) {
+	_, physical, err := resolveStartPaths(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	entries, err := listWorktrees(physical)
+	if err != nil {
+		_, found, probeErr := FindGitRoot(physical)
+		if probeErr == nil && !found {
+			return "", nil, nil
+		}
+		return "", nil, errors.Join(err, probeErr)
+	}
+	if len(entries) == 0 || !filepath.IsAbs(entries[0].path) || entries[0].bare {
+		return "", nil, fmt.Errorf("unable to determine main Git worktree for %s", dir)
+	}
+	mainRoot := canonicalPath(physical, entries[0].path)
+	if len(entries) == 1 {
+		return mainRoot, nil, nil
+	}
+	commonDir, err := gitOutput(physical, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", nil, err
+	}
+	commonDir = trimGitLine(commonDir)
+	if commonDir == "" {
+		return "", nil, fmt.Errorf("unable to determine common Git directory for %s", dir)
+	}
+	registry := filepath.Join(canonicalPath(physical, commonDir), "worktrees")
+	var roots []string
+	for _, e := range entries[1:] {
+		if e.prunable || e.bare {
+			continue
+		}
+		if !filepath.IsAbs(e.path) {
+			return "", nil, fmt.Errorf("unexpected Git worktree path %q in %s", e.path, dir)
+		}
+		info, err := os.Stat(e.path)
+		if errors.Is(err, os.ErrNotExist) {
+			if e.locked {
+				// A dangling symlink occupies the path even though Stat cannot
+				// follow it. Only a missing path can keep an offline grant.
+				_, pathErr := os.Lstat(e.path)
+				if errors.Is(pathErr, os.ErrNotExist) {
+					roots = append(roots, filepath.Clean(e.path))
+				} else if pathErr != nil {
+					return "", nil, fmt.Errorf("inspect Git worktree %s: %w", e.path, pathErr)
+				}
+			}
+			continue
+		}
+		if err != nil {
+			return "", nil, fmt.Errorf("inspect Git worktree %s: %w", e.path, err)
+		}
+		if !info.IsDir() {
+			continue
+		}
+		root, err := filepath.EvalSymlinks(e.path)
+		if err != nil {
+			return "", nil, fmt.Errorf("resolve Git worktree %s: %w", e.path, err)
+		}
+		valid, err := hasRegisteredGitFile(root, registry)
+		if err != nil {
+			return "", nil, fmt.Errorf("verify Git worktree %s: %w", root, err)
+		}
+		if valid {
+			roots = append(roots, root)
+		}
+	}
+	return mainRoot, roots, nil
+}
+
+// hasRegisteredGitFile verifies both directions of Git's worktree link. Git
+// can list a registration even when another checkout occupies its old path.
+func hasRegisteredGitFile(root, registry string) (bool, error) {
+	gitFile := filepath.Join(root, gitDir)
+	info, err := os.Lstat(gitFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		info, err = os.Stat(gitFile)
+		if err != nil {
+			return false, err
+		}
+	}
+	// Git rejects gitfiles larger than 1 MiB.
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return false, nil
+	}
+	gitfile, err := os.ReadFile(gitFile) // #nosec G304 -- read the regular Git marker of a listed worktree.
+	if err != nil {
+		return false, err
+	}
+	adminPath, ok := strings.CutPrefix(strings.TrimRight(string(gitfile), "\r\n"), "gitdir: ")
+	if !ok || adminPath == "" || strings.ContainsRune(adminPath, 0) {
+		return false, nil
+	}
+	if !filepath.IsAbs(adminPath) {
+		adminPath = root + string(filepath.Separator) + adminPath
+	}
+	adminDir, err := filepath.EvalSymlinks(adminPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !providerhome.SamePath(filepath.Dir(adminDir), registry) {
+		return false, nil
+	}
+	registered, err := os.OpenRoot(registry)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = registered.Close() }()
+	backlink, err := registered.ReadFile(filepath.Join(filepath.Base(adminDir), "gitdir"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	target := trimGitLine(string(backlink))
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(adminDir, target)
+	}
+	if filepath.Base(target) != gitDir || !providerhome.SamePath(filepath.Dir(target), root) {
+		return false, nil
+	}
+	// A structurally valid registration still needs Git validation. Its
+	// failure does not establish that the checkout is stale.
+	_, err = gitOutput(root, "rev-parse", "--resolve-git-dir", gitDir)
+	return err == nil, err
 }
 
 // IsLiveLinkedWorktreeRoot reports whether dir is either the Git root of a live
@@ -315,6 +460,8 @@ func parseWorktreeList(out, separator string) []worktreeEntry {
 			e.path = strings.TrimPrefix(line, "worktree ")
 		case line == "bare":
 			e.bare = true
+		case line == "locked" || strings.HasPrefix(line, "locked "):
+			e.locked = true
 		case line == "prunable" || strings.HasPrefix(line, "prunable "):
 			e.prunable = true
 		}

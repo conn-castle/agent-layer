@@ -133,6 +133,8 @@ const (
 	WarningsPolicyClaudeReasoningUnknownFix           = "If this is a new effort level Claude added, ignore this warning and update agent-layer when an upgrade is available. If it is a typo, set agents.claude.reasoning_effort to one of the known values."
 	WarningsCodexHerdRTitleDisabled                   = "Codex HerdR terminal recovery is unavailable because tui.terminal_title is disabled"
 	WarningsCodexHerdRTitleDisabledFix                = "Set agents.codex.agent_specific.tui.terminal_title to a non-empty list, or remove the empty tui.terminal_title from .codex/config.toml, then run al sync."
+	WarningsCodexWorktreeTrustPruneFailed             = "Agent Layer could not verify Git worktrees, so existing managed Codex worktree trust grants were kept"
+	WarningsCodexWorktreeTrustPruneFailedFix          = "Resolve the Git or filesystem error in the details, then run `al sync` again to retry trust cleanup."
 	WarningsLinkedWorktreeSharedStorageConflictFmt    = "linked worktree directory %s is non-empty and was not linked to main checkout %s; files written there will remain local to this worktree"
 	WarningsLinkedWorktreeSharedStorageConflictFix    = "Move any needed files into the main checkout directory, remove (and untrack if Git-tracked) the worktree directory, then re-run `al sync`."
 	WarningsLinkedWorktreeSharedStorageSymlinkFmt     = "linked worktree path %s is an unmanaged or dangling symlink, not a link to main checkout %s; al sync refuses to overwrite it"

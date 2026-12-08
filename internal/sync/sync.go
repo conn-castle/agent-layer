@@ -269,7 +269,14 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	codexEnabled := config.IsAgentEnabled(agents.Codex.Enabled)
 	if codexEnabled || vscodeEnabled {
 		steps = append(steps, func() error {
-			return writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled, vscodeEnabled)
+			warning, err := writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled, vscodeEnabled)
+			if err != nil {
+				return err
+			}
+			if warning != nil {
+				extraWarnings = append(extraWarnings, *warning)
+			}
+			return nil
 		})
 	}
 	if codexEnabled {
