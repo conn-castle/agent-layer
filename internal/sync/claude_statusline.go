@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -17,13 +18,13 @@ const claudeStatuslineSourceName = "claude-statusline.sh"
 // It is migrated write-if-missing into claudeStatuslineSourceName.
 const legacyClaudeStatuslineSourceName = "statusline.sh"
 
-// claudeStatuslinePath returns the absolute path to the generated status line
+// claudeStatuslinePath returns the path to the generated status line
 // copy that Claude Code executes (referenced from .claude/settings.json).
 func claudeStatuslinePath(root string) string {
 	return filepath.Join(root, ".claude", claudeStatuslineSourceName)
 }
 
-// claudeStatuslineSourcePath returns the absolute path to the editable
+// claudeStatuslineSourcePath returns the path to the editable
 // source-of-truth status line under .agent-layer.
 func claudeStatuslineSourcePath(root string) string {
 	return filepath.Join(root, ".agent-layer", claudeStatuslineSourceName)
@@ -44,7 +45,7 @@ func writeClaudeStatusline(sys System, root string, project *config.ProjectConfi
 
 func writeClaudeStatuslineForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	dest := claudeStatuslinePath(workspaceRoot)
-	if !config.ClaudeStatuslineEnabled(project.Config.Agents.Claude) {
+	if !project.Config.StatuslineEnabled(project.Config.Agents.Claude.Statusline) {
 		if err := sys.Remove(dest); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf(messages.SyncRemoveFailedFmt, dest, err)
 		}
@@ -97,5 +98,72 @@ func ensureStatuslineSourceWithMode(sys System, root string, readOnlyLegacy bool
 	if !os.IsNotExist(legacyErr) {
 		return nil, fmt.Errorf(messages.SyncReadFailedFmt, legacySrc, legacyErr)
 	}
-	return nil, fmt.Errorf(messages.SyncClaudeStatuslineSourceMissingFmt, src)
+	return nil, fmt.Errorf(messages.SyncScriptStatuslineSourceMissingFmt, src)
+}
+
+// The marker identifies defaults in provider-owned files, including commands
+// still pointing to the former location of a moved checkout.
+const sharedStatuslineMarker = " # Agent Layer statusline"
+
+func sharedStatuslineSettings(sys System, root string) (map[string]any, error) {
+	src := claudeStatuslineSourcePath(root)
+	info, err := sys.Stat(src)
+	if os.IsNotExist(err) {
+		legacy := legacyClaudeStatuslineSourcePath(root)
+		info, err = sys.Stat(legacy)
+		if err == nil {
+			src = legacy
+		} else if !os.IsNotExist(err) {
+			return nil, fmt.Errorf(messages.InstallFailedStatFmt, legacy, err)
+		}
+	}
+	if os.IsNotExist(err) {
+		return nil, fmt.Errorf(messages.SyncScriptStatuslineSourceMissingFmt, src)
+	}
+	if err != nil {
+		return nil, fmt.Errorf(messages.InstallFailedStatFmt, src, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("statusline source must be a regular file: %s", src)
+	}
+	absSrc, err := filepath.Abs(src)
+	if err != nil {
+		return nil, fmt.Errorf("resolve statusline source %s: %w", src, err)
+	}
+	return map[string]any{
+		chimeHandlerTypeKey:    chimeHandlerCommandType,
+		chimeHandlerCommandKey: sharedStatuslineCommand(absSrc),
+	}, nil
+}
+
+func sharedStatuslineCommand(path string) string {
+	return "bash " + shellSingleQuote(path) + sharedStatuslineMarker
+}
+
+func isManagedSharedStatusline(value any) bool {
+	settings, ok := value.(map[string]any)
+	if !ok || len(settings) != 2 || settings[chimeHandlerTypeKey] != chimeHandlerCommandType {
+		return false
+	}
+	command, ok := settings[chimeHandlerCommandKey].(string)
+	if !ok {
+		return false
+	}
+	quoted, ok := strings.CutPrefix(command, "bash '")
+	if !ok {
+		return false
+	}
+	quoted, ok = strings.CutSuffix(quoted, "'"+sharedStatuslineMarker)
+	if !ok {
+		return false
+	}
+	path := strings.ReplaceAll(quoted, `'\''`, "'")
+	// Round-trip through exactly the quoting we generate to reject additional
+	// shell words or operators that merely have a matching suffix.
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsRune(path, 0) ||
+		filepath.Base(filepath.Dir(path)) != ".agent-layer" || command != sharedStatuslineCommand(path) {
+		return false
+	}
+	name := filepath.Base(path)
+	return name == claudeStatuslineSourceName || name == legacyClaudeStatuslineSourceName
 }

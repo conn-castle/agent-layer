@@ -34,6 +34,7 @@ import (
 
 var preferredWizardSectionOrder = []string{
 	approvalsSection,
+	statuslineSection,
 	antigravitySection,
 	claudeSection,
 	claudeVSCodeSection,
@@ -256,6 +257,10 @@ func applySectionUpdates(name string, block *tomlpatch.Block, templateBlock *tom
 		if choices.ApprovalModeTouched {
 			tomlpatch.SetKeyValue(block, templateBlock, "mode", tomlpatch.FormatValue(choices.ApprovalMode), "")
 		}
+	case statuslineSection:
+		if choices.StatuslineTouched {
+			tomlpatch.SetKeyValue(block, templateBlock, enabledKey, tomlpatch.FormatValue(choices.Statusline), "")
+		}
 	case antigravitySection:
 		if !choices.EnabledAgentsTouched || choices.EnabledAgents[AgentAntigravity] {
 			applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentAntigravity])
@@ -268,21 +273,10 @@ func applySectionUpdates(name string, block *tomlpatch.Block, templateBlock *tom
 		if choices.ClaudeDisableQuestionToolTouched {
 			writeOrCommentKey(block, templateBlock, "disable_question_tool", tomlpatch.FormatValue(true), choices.ClaudeDisableQuestionTool, "local_config_dir")
 		}
-		if choices.ClaudeStatuslineTouched {
-			tomlpatch.SetKeyValue(block, templateBlock, "statusline", tomlpatch.FormatValue(choices.ClaudeStatusline), "disable_question_tool")
-		}
 	case codexSection:
 		applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentCodex])
 		if choices.CodexLocalConfigDirTouched {
 			writeOrCommentKey(block, templateBlock, "local_config_dir", tomlpatch.FormatValue(true), choices.CodexLocalConfigDir, "reasoning_effort")
-		}
-		if choices.CodexStatuslineTouched && codexStatuslineToggleVisible(choices) {
-			// Anchor statusline after local_config_dir when that line exists,
-			// otherwise fall back to reasoning_effort (the pre-local_config_dir
-			// anchor). This keeps statusline in place instead of reordering it to
-			// the top of a block that has no local_config_dir line.
-			statuslineAnchor := firstExistingKey(block, "local_config_dir", "reasoning_effort")
-			tomlpatch.SetKeyValue(block, templateBlock, "statusline", tomlpatch.FormatValue(choices.CodexStatusline), statuslineAnchor)
 		}
 	case "agents.copilot_cli":
 		applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentCopilotCLI])

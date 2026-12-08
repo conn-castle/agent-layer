@@ -150,7 +150,7 @@ func TestRun_ScriptedBlankSecretStopsBeforeApply(t *testing.T) {
 		MultiSelect: map[string][]string{messages.WizardEnableAgentsTitle: {}, messages.WizardGitTrackingTitle: {},
 			messages.WizardEnableCLISkillsTitle: {}, messages.WizardEnableDefaultMCPServersTitle: {"context7"},
 		},
-		Confirm: map[string]bool{messages.WizardInstallPrompt: true, messages.WizardEnableWarningsPrompt: false, messages.WizardApplyChangesPrompt: true,
+		Confirm: map[string]bool{messages.WizardInstallPrompt: true, messages.WizardStatuslinePrompt: false, messages.WizardEnableWarningsPrompt: false, messages.WizardApplyChangesPrompt: true,
 			"No value provided for AL_CONTEXT7_API_KEY. Disable MCP server context7?": false},
 		SecretInput: map[string]string{"Enter AL_CONTEXT7_API_KEY (leave blank to skip)": " \t "},
 	}}

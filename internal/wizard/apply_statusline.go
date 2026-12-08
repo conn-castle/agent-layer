@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/install"
 )
@@ -14,49 +15,62 @@ type statuslineSourceChangeSet struct {
 	sourcesToCreate []install.StatuslineSourceTemplate
 }
 
-func computeStatuslineSourceChangeSet(root string, choices *Choices) (statuslineSourceChangeSet, error) {
+func computeStatuslineSourceChangeSet(root string, cfg *config.Config) (statuslineSourceChangeSet, error) {
 	var out statuslineSourceChangeSet
-	for _, file := range selectedStatuslineSourceFiles(choices) {
-		path := filepath.Join(root, filepath.FromSlash(file.RelPath))
-		info, err := os.Stat(path)
-		if err == nil {
-			if info.IsDir() {
-				return statuslineSourceChangeSet{}, fmt.Errorf("%s is a directory", file.RelPath)
-			}
+	for _, file := range install.StatuslineSourceTemplates() {
+		if !install.StatuslineSourceEnabled(cfg, file.RelPath) {
 			continue
 		}
-		if !os.IsNotExist(err) {
+		path := filepath.Join(root, filepath.FromSlash(file.RelPath))
+		exists, err := statuslineSourceExists(path)
+		if err != nil {
 			return statuslineSourceChangeSet{}, err
+		}
+		if exists {
+			continue
 		}
 		out.sourcesToCreate = append(out.sourcesToCreate, file)
 	}
 	return out, nil
 }
 
-func selectedStatuslineSourceFiles(choices *Choices) []install.StatuslineSourceTemplate {
-	files := make([]install.StatuslineSourceTemplate, 0, 2)
-	for _, source := range install.StatuslineSourceTemplates() {
-		switch source.RelPath {
-		case claudeStatuslinePath:
-			if choices.ClaudeStatusline && claudeToggleVisible(choices) {
-				files = append(files, source)
-			}
-		case ".agent-layer/codex-statusline.toml":
-			if choices.CodexStatusline && codexStatuslineToggleVisible(choices) {
-				files = append(files, source)
-			}
+func statuslineSourceExists(path string) (bool, error) {
+	entry, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect statusline source %s: %w", path, err)
+	}
+	if entry.Mode()&os.ModeSymlink != 0 {
+		entry, err = os.Stat(path)
+		if err != nil {
+			return false, fmt.Errorf("inspect statusline source link %s: %w", path, err)
 		}
 	}
-	return files
+	if entry.IsDir() {
+		return false, fmt.Errorf("%s is a directory", path)
+	}
+	if !entry.Mode().IsRegular() {
+		return false, fmt.Errorf("statusline source must be a regular file: %s", path)
+	}
+	return true, nil
 }
 
 func applyStatuslineSourceChanges(root string, changes statuslineSourceChangeSet) error {
 	for _, file := range changes.sourcesToCreate {
+		path := filepath.Join(root, filepath.FromSlash(file.RelPath))
+		exists, err := statuslineSourceExists(path)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
 		data, err := install.StatuslineSourceSeedBytes(root, file)
 		if err != nil {
 			return err
 		}
-		path := filepath.Join(root, filepath.FromSlash(file.RelPath))
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			return err
 		}

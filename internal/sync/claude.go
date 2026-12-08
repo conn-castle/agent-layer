@@ -69,10 +69,15 @@ func buildClaudeSettingsForWorkspace(configRoot, workspaceRoot string, project *
 	// Wire the status line before merging agent_specific so an explicit
 	// agent_specific.statusLine override wins. The referenced script is produced
 	// by writeClaudeStatusline before settings are written in the same sync.
-	if config.ClaudeStatuslineEnabled(project.Config.Agents.Claude) {
+	if project.Config.StatuslineEnabled(project.Config.Agents.Claude.Statusline) {
+		path := claudeStatuslinePath(workspaceRoot)
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Claude statusline script %s: %w", path, err)
+		}
 		settings["statusLine"] = map[string]any{
 			chimeHandlerTypeKey:    chimeHandlerCommandType,
-			chimeHandlerCommandKey: "bash " + shellSingleQuote(claudeStatuslinePath(workspaceRoot)),
+			chimeHandlerCommandKey: "bash " + shellSingleQuote(absolute),
 		}
 	}
 

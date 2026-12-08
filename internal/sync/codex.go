@@ -278,7 +278,7 @@ func buildCodexManagedConfigAtTarget(
 		return codexManagedConfig{}, err
 	}
 
-	agentSpecific, _, err := codexAgentSpecificForOutput(sys, configRoot, project.Config.Agents.Codex, includeCLISettings)
+	agentSpecific, _, err := codexAgentSpecificForOutput(sys, configRoot, &project.Config, includeCLISettings)
 	if err != nil {
 		return codexManagedConfig{}, err
 	}

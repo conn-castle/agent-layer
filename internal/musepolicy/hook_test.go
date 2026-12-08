@@ -71,7 +71,7 @@ func TestMCPHookRereadsModeEnablementAndClients(t *testing.T) {
 func TestMCPNamespacesRejectAmbiguousGrants(t *testing.T) {
 	enabled := true
 	for _, ids := range [][]string{{"a-b", "a_b"}, {"agent_layer"}, {"a__b"}, {"a.b"}, {"a_"}, {"_a"}, {"a-"}, {"-a"}} {
-		cfg := config.Config{Agents: config.AgentsConfig{Muse: config.AgentConfig{Enabled: &enabled}}}
+		cfg := config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}}}
 		for _, id := range ids {
 			cfg.MCP.Servers = append(cfg.MCP.Servers, config.MCPServer{ID: id, Enabled: &enabled})
 		}

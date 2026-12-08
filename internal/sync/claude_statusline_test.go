@@ -81,7 +81,7 @@ func TestWriteClaudeStatusline_EnabledMissingNewSourceErrors(t *testing.T) {
 	root := t.TempDir()
 
 	err := writeClaudeStatusline(RealSystem{}, root, enabledStatuslineProject())
-	if err == nil || !strings.Contains(err.Error(), "agents.claude.statusline is true") {
+	if err == nil || !strings.Contains(err.Error(), "a custom script statusline is enabled") {
 		t.Fatalf("expected missing-source error, got %v", err)
 	}
 }

@@ -36,6 +36,7 @@ func TestProviderCommandArgv(t *testing.T) {
 				root := t.TempDir()
 				project := &config.ProjectConfig{Root: root}
 				project.Config.Approvals.Mode = config.ApprovalModeYOLO
+				project.Config.Statusline.Enabled = testutil.BoolPtr(true)
 				run, err := newDispatchRun(root, agent, supportedProviderVersions[agent], mode)
 				if err != nil {
 					t.Fatal(err)

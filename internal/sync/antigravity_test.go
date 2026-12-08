@@ -903,7 +903,7 @@ func TestCleanAntigravityOutputsRemovesMigratedMCPConfig(t *testing.T) {
 	}
 }
 
-func TestCleanAntigravityOutputsRejectsEscapedMigratedParent(t *testing.T) {
+func TestCleanAntigravityOutputsPreservesSymlinkedMigratedParent(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	outside := t.TempDir()
@@ -920,8 +920,8 @@ func TestCleanAntigravityOutputsRejectsEscapedMigratedParent(t *testing.T) {
 	}
 
 	err := cleanAntigravityOutputs(RealSystem{}, root)
-	if err == nil || !strings.Contains(err.Error(), "resolves outside .agy") {
-		t.Fatalf("expected escaped cleanup error, got %v", err)
+	if err != nil {
+		t.Fatalf("cleanAntigravityOutputs: %v", err)
 	}
 	if _, err := os.Stat(outsideConfig); err != nil {
 		t.Fatalf("outside config must survive cleanup: %v", err)

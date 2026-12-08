@@ -54,6 +54,10 @@ func Launch(project *config.ProjectConfig, runInfo *run.Info, env []string, pass
 		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, ExecutableName, err)
 	}
 	args := BaseArgs(project.EffectiveWorkspaceRoot(), project.Config)
+	if project.Config.StatuslineEnabled(project.Config.Agents.Muse.Statusline) && allowsProjectHUD(passArgs) &&
+		canDefaultHUD(env) && supportsHUD(path, env) {
+		args = append(args, "-c", projectHUD)
+	}
 	args = clients.MergeArgs(args, passArgs, nil,
 		[]string{flagWorkspace, flagModel, flagReasoningEffort, flagApprovalMode, flagApprovalJudge})
 	if runInfo != nil {

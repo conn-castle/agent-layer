@@ -80,17 +80,17 @@ const (
 	// these exact strings to invert checkbox state back into the disable-sense
 	// Choices fields. Define each label ONCE here and reuse it on both the
 	// option-list and contains-check sides so the identity cannot drift.
-	WizardClaudeFeatureStatuslineLabel   = "Claude statusline"
 	WizardClaudeFeatureIDEReadingLabel   = "IDE open-file reading"
 	WizardClaudeFeatureMemoryLabel       = "Auto-memory"
 	WizardClaudeFeatureConnectorsLabel   = "claude.ai connectors"
 	WizardClaudeFeatureQuestionToolLabel = "AskUserQuestion tool"
-	WizardCodexFeatureStatuslineLabel    = "Codex statusline"
 	WizardCodexFeatureAppsLabel          = "Built-in apps (GitHub, Gmail, etc.)"
 	WizardCodexFeaturePluginsLabel       = "Plugins and plugin skills"
 	WizardCodexFeatureBrowserLabel       = "Browser / computer-use"
 	WizardGitTrackAgentLayerLabel        = ".agent-layer/"
 	WizardGitTrackDocsAgentLayerLabel    = "docs/agent-layer/"
+
+	WizardStatuslinePrompt = "Enable custom status bars by default?"
 
 	// WizardClaudeFeaturesTitle labels the Claude feature multi-select. Checked =
 	// keep the feature enabled (Claude Code's native default); unchecking disables
@@ -98,7 +98,6 @@ const (
 	// per-option description field (same multi-line convention as the MCP/CLI-skills
 	// titles above).
 	WizardClaudeFeaturesTitle = "Claude features (checked = keep enabled; uncheck to disable)" +
-		"\n  Claude statusline: use .agent-layer/claude-statusline.sh for Claude Code statusLine." +
 		"\n  IDE open-file reading: Claude Code otherwise auto-connects to your IDE and reads files open in the editor." +
 		"\n  Auto-memory: Claude Code's auto-memory persists notes across sessions. (This does not affect CLAUDE.md.)" +
 		"\n  claude.ai connectors: claude.ai app connectors load only under Claude.ai-subscription auth." +
@@ -109,7 +108,6 @@ const (
 	// writes an explicit features.apps). Plugins default checked, matching
 	// Codex's native default when features.plugins is absent.
 	WizardCodexFeaturesTitle = "Codex features (checked = keep enabled; uncheck to disable)" +
-		"\n  Codex statusline: use .agent-layer/codex-statusline.toml for [tui].status_line." +
 		"\n  Built-in apps (GitHub, Gmail, etc.): Codex's built-in app integrations add extra tools to every session." +
 		"\n  Plugins and plugin skills: Codex plugins can add skills, app integrations, and MCP servers to sessions." +
 		"\n  Browser / computer-use: these tools let Codex drive a browser and control the screen."

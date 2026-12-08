@@ -41,7 +41,7 @@ func RunWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinV
 }
 
 // RunAfterFreshInitWithWriter runs the wizard immediately after `al init`
-// created the bare operational layout. Provider statusline options and the
+// created the bare operational layout. The project statusline and
 // instruction-set prompt use fresh-setup defaults in this path.
 func RunAfterFreshInitWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinVersion string, out io.Writer) error {
 	return runWithWriter(ctx, root, ui, runSync, pinVersion, out, true)
@@ -143,8 +143,7 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinV
 func applyFreshSetupDefaults(choices *Choices) {
 	choices.InstructionSet = InstructionSetRulesAndMemory
 	choices.EnabledAgents[AgentAntigravity] = true
-	// Statusline defaults come from initializeChoices: absent config keys default
-	// on in the interactive wizard, while explicit false remains off.
+	choices.Statusline = true
 }
 
 func ensureWizardConfig(ctx context.Context, root, configPath string, ui UI, pinVersion string, out io.Writer) (bool, bool, error) {
@@ -289,10 +288,6 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 	choices.ClaudeDisableIDEReading = readClaudeEnvFalse(claudeAgentSpecific, claudeIDEReadingEnvKey)
 	choices.ClaudeDisableConnectors = readClaudeEnvFalse(claudeAgentSpecific, claudeConnectorsEnvKey)
 	choices.ClaudeDisableMemory = readClaudeAutoMemoryDisabled(claudeAgentSpecific)
-	choices.ClaudeStatusline = true
-	if cfg.Config.Agents.Claude.Statusline != nil {
-		choices.ClaudeStatusline = *cfg.Config.Agents.Claude.Statusline
-	}
 	if cfg.Config.Agents.Claude.DisableQuestionTool != nil {
 		choices.ClaudeDisableQuestionTool = *cfg.Config.Agents.Claude.DisableQuestionTool
 	} else {
@@ -309,10 +304,7 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 	choices.CodexApps = readCodexFeatureValueOr(cfg.Config.Agents.Codex.AgentSpecific, config.CodexFeatureAppsKey, codexFeatureDefaultApps)
 	choices.CodexPlugins = readCodexFeatureValueOr(cfg.Config.Agents.Codex.AgentSpecific, config.PluginsKey, codexFeatureDefaultPlugins)
 	choices.CodexDisableBrowser = readCodexBrowserDisabled(cfg.Config.Agents.Codex.AgentSpecific)
-	choices.CodexStatusline = true
-	if cfg.Config.Agents.Codex.Statusline != nil {
-		choices.CodexStatusline = *cfg.Config.Agents.Codex.Statusline
-	}
+	choices.Statusline = cfg.Config.StatuslineEnabled(nil)
 	if cfg.Config.Agents.Grok.DisableMemory != nil {
 		choices.GrokDisableMemory = *cfg.Config.Agents.Grok.DisableMemory
 	}
@@ -458,6 +450,7 @@ const (
 	wizardFlowStepApproval wizardFlowStep = iota
 	wizardFlowStepAgents
 	wizardFlowStepModels
+	wizardFlowStepStatusline
 	wizardFlowStepInstructions
 	wizardFlowStepGitTracking
 	wizardFlowStepCLISkills
@@ -512,6 +505,9 @@ func promptWizardFlow(root string, ui UI, choices *Choices, caches ...*wizardOpt
 			err = promptEnabledAgents(ui, choices)
 		case wizardFlowStepModels:
 			err = promptModels(ui, choices, optionCache)
+		case wizardFlowStepStatusline:
+			err = ui.Confirm(messages.WizardStatuslinePrompt, &choices.Statusline)
+			choices.StatuslineTouched = err == nil
 		case wizardFlowStepInstructions:
 			err = promptInstructionSet(ui, choices)
 		case wizardFlowStepGitTracking:
@@ -720,10 +716,6 @@ func promptEnabledAgents(ui UI, choices *Choices) error {
 		choices.CodexDisableBrowser = false
 		choices.CodexDisableBrowserTouched = false
 	}
-	if !choices.EnabledAgents[AgentCodex] {
-		choices.CodexStatusline = false
-		choices.CodexStatuslineTouched = false
-	}
 	if !choices.EnabledAgents[AgentClaude] && !choices.EnabledAgents[AgentClaudeVSCode] {
 		choices.ClaudeDisableIDEReading = false
 		choices.ClaudeDisableIDEReadingTouched = false
@@ -733,8 +725,6 @@ func promptEnabledAgents(ui UI, choices *Choices) error {
 		choices.ClaudeDisableConnectorsTouched = false
 		choices.ClaudeDisableQuestionTool = false
 		choices.ClaudeDisableQuestionToolTouched = false
-		choices.ClaudeStatusline = false
-		choices.ClaudeStatuslineTouched = false
 	}
 	if !choices.EnabledAgents[AgentGrok] {
 		choices.GrokDisableMemory = false
@@ -822,7 +812,6 @@ func promptModels(ui UI, choices *Choices, optionCache *wizardOptionDiscoveryCac
 		// field. Both Claude and Claude (VS Code) write .claude/settings.json, so
 		// these are offered whenever either is enabled.
 		if err := promptFeatureToggles(ui, messages.WizardClaudeFeaturesTitle, []featureToggle{
-			{label: messages.WizardClaudeFeatureStatuslineLabel, field: &choices.ClaudeStatusline, touched: &choices.ClaudeStatuslineTouched, enabledSense: true},
 			{label: messages.WizardClaudeFeatureIDEReadingLabel, field: &choices.ClaudeDisableIDEReading, touched: &choices.ClaudeDisableIDEReadingTouched},
 			{label: messages.WizardClaudeFeatureMemoryLabel, field: &choices.ClaudeDisableMemory, touched: &choices.ClaudeDisableMemoryTouched},
 			{label: messages.WizardClaudeFeatureConnectorsLabel, field: &choices.ClaudeDisableConnectors, touched: &choices.ClaudeDisableConnectorsTouched},
@@ -854,7 +843,6 @@ func promptModels(ui UI, choices *Choices, optionCache *wizardOptionDiscoveryCac
 		// like the Claude fields. Both are inverted at the prompt boundary so the
 		// checkbox always means "keep enabled".
 		if err := promptFeatureToggles(ui, messages.WizardCodexFeaturesTitle, []featureToggle{
-			{label: messages.WizardCodexFeatureStatuslineLabel, field: &choices.CodexStatusline, touched: &choices.CodexStatuslineTouched, enabledSense: true},
 			{label: messages.WizardCodexFeatureAppsLabel, field: &choices.CodexApps, touched: &choices.CodexAppsTouched, enabledSense: true},
 			{label: messages.WizardCodexFeaturePluginsLabel, field: &choices.CodexPlugins, touched: &choices.CodexPluginsTouched, enabledSense: true},
 			{label: messages.WizardCodexFeatureBrowserLabel, field: &choices.CodexDisableBrowser, touched: &choices.CodexDisableBrowserTouched},
@@ -863,8 +851,7 @@ func promptModels(ui UI, choices *Choices, optionCache *wizardOptionDiscoveryCac
 		}
 	} else if choices.EnabledAgents[AgentVSCode] {
 		// The VS Code extension reads the same .codex/config.toml runtime
-		// features as the CLI. Statusline is terminal UI configuration, so it
-		// remains exclusive to the CLI prompt above.
+		// features as the CLI.
 		if err := promptFeatureToggles(ui, messages.WizardCodexRuntimeFeaturesTitle, []featureToggle{
 			{label: messages.WizardCodexFeatureAppsLabel, field: &choices.CodexApps, touched: &choices.CodexAppsTouched, enabledSense: true},
 			{label: messages.WizardCodexFeaturePluginsLabel, field: &choices.CodexPlugins, touched: &choices.CodexPluginsTouched, enabledSense: true},
@@ -988,12 +975,12 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 			return err
 		}
 	}
-	summary := buildSummary(choices)
-	if err := ui.Note(messages.WizardSummaryTitle, summary); err != nil {
+	rewritePreview, proposed, err := buildRewritePreview(root, configPath, envPath, choices)
+	if err != nil {
 		return err
 	}
-	rewritePreview, err := buildRewritePreview(configPath, envPath, choices)
-	if err != nil {
+	summary := buildSummary(choices) + buildStatuslineSummary(proposed)
+	if err := ui.Note(messages.WizardSummaryTitle, summary); err != nil {
 		return err
 	}
 	skillsChangeSet, err := computeSkillsChangeSet(ctx, root, choices)
@@ -1010,13 +997,6 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 	}
 	if gitignorePreview := buildGitignoreBlockPreview(gitignoreChangeSet); gitignorePreview != "" {
 		rewritePreview = appendPreviewSection(rewritePreview, gitignorePreview)
-	}
-	statuslineSourceChangeSet, err := computeStatuslineSourceChangeSet(root, choices)
-	if err != nil {
-		return err
-	}
-	if statuslinePreview := buildStatuslineSourcePreview(statuslineSourceChangeSet); statuslinePreview != "" {
-		rewritePreview = appendPreviewSection(rewritePreview, statuslinePreview)
 	}
 	if err := ui.Note(messages.WizardRewritePreviewTitle, rewritePreview); err != nil {
 		return err
@@ -1131,27 +1111,27 @@ func promptSecrets(root string, ui UI, choices *Choices) error {
 	return nil
 }
 
-func buildRewritePreview(configPath, envPath string, choices *Choices) (string, error) {
+func buildRewritePreview(root, configPath, envPath string, choices *Choices) (string, *config.Config, error) {
 	currentConfigBytes, err := os.ReadFile(configPath) // #nosec G304 -- configPath is the caller-resolved .agent-layer/config.toml path used for the rewrite preview.
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	nextConfig, err := PatchConfig(string(currentConfigBytes), choices)
 	if err != nil {
-		return "", fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
+		return "", nil, fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
 	}
 
 	currentEnvBytes, err := os.ReadFile(envPath) // #nosec G304 -- envPath is the caller-resolved .agent-layer/.env path used for the rewrite preview.
 	if err != nil && !os.IsNotExist(err) {
-		return "", err
+		return "", nil, err
 	}
 	nextEnv := envfile.Patch(string(currentEnvBytes), choices.Secrets)
 	redactedCurrentEnv, redactedNextEnv, err := redactEnvPreviewContent(string(currentEnvBytes), nextEnv)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
-	parts := make([]string, 0, 2)
+	parts := make([]string, 0, 3)
 	configDiff := strings.TrimSpace(udiff.Unified(
 		".agent-layer/config.toml (current)",
 		".agent-layer/config.toml (proposed)",
@@ -1172,10 +1152,22 @@ func buildRewritePreview(configPath, envPath string, choices *Choices) (string, 
 		parts = append(parts, "Secret values are redacted in the .env preview.\n"+envDiff)
 	}
 
-	if len(parts) == 0 {
-		return "No rewrites needed. Current files already match the selected changes.", nil
+	proposed, err := config.ParseConfigLenient([]byte(nextConfig), configPath)
+	if err != nil {
+		return "", nil, err
 	}
-	return strings.Join(parts, "\n\n"), nil
+	statuslineChanges, err := computeStatuslineSourceChangeSet(root, proposed)
+	if err != nil {
+		return "", nil, err
+	}
+	if preview := buildStatuslineSourcePreview(statuslineChanges); preview != "" {
+		parts = append(parts, preview)
+	}
+
+	if len(parts) == 0 {
+		return "No rewrites needed. Current files already match the selected changes.", proposed, nil
+	}
+	return strings.Join(parts, "\n\n"), proposed, nil
 }
 
 func redactEnvPreviewContent(currentContent string, nextContent string) (string, string, error) {

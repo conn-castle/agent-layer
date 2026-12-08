@@ -507,7 +507,7 @@ func TestStatuslineSourceEnabled_UnknownRelPathIsDisabled(t *testing.T) {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	if statuslineSourceEnabled(cfg, ".agent-layer/some-other-file") {
+	if StatuslineSourceEnabled(cfg, ".agent-layer/some-other-file") {
 		t.Fatal("expected unknown statusline source relPath to be disabled")
 	}
 }
@@ -607,11 +607,11 @@ func writeStatuslineConfigForTest(t *testing.T, root string, claude bool, codex 
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		t.Fatalf("mkdir config dir: %v", err)
 	}
-	content := "[agents.claude]\n"
+	content := "[agents.claude]\nenabled = true\n"
 	if claude {
 		content += "statusline = true\n"
 	}
-	content += "\n[agents.codex]\n"
+	content += "\n[agents.codex]\nenabled = true\n"
 	if codex {
 		content += "statusline = true\n"
 	}

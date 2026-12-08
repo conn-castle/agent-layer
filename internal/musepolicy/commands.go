@@ -24,11 +24,15 @@ const (
 
 // ConfigDir follows Muse's XDG convention on both Linux and macOS.
 func ConfigDir() (string, error) {
-	base := os.Getenv("XDG_CONFIG_HOME")
+	return ConfigDirFromEnv(os.Getenv("XDG_CONFIG_HOME"), os.Getenv("HOME"))
+}
+
+// ConfigDirFromEnv resolves Muse's configuration directory from the launch environment.
+func ConfigDirFromEnv(xdgConfigHome, home string) (string, error) {
+	base := xdgConfigHome
 	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
+		if home == "" {
+			return "", fmt.Errorf("locate Muse configuration: HOME is not set")
 		}
 		base = filepath.Join(home, ".config")
 	}

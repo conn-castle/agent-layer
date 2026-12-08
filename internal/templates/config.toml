@@ -35,8 +35,14 @@ mcp_tool_timeout_minutes = 40
 # afplay; Linux requires canberra-gtk-play on PATH. Absent or false disables it.
 chime = false
 
+[statusline]
+# Default for custom terminal status bars in Claude Code, Codex, Antigravity, Grok, and Muse.
+# An explicit statusline value in a provider section takes precedence.
+# enabled = false
+
 [agents.antigravity]
 enabled = false
+# statusline = true # optional override of statusline.enabled
 # Antigravity model selection is projected into .agy/antigravity-cli/settings.json.
 # Run `agy models` for the current CLI surface; some agy model names include
 # effort in the display string.
@@ -67,10 +73,10 @@ enabled = true
 # with any agent_specific entries). The hook also enforces the block under YOLO/bypassPermissions,
 # where permissions.deny is skipped. Run `al wizard` to set it.
 # disable_question_tool = true
-# statusline writes a Claude Code status line. Run `al wizard` to enable it and
-# seed .agent-layer/claude-statusline.sh once; on sync that source is copied to
-# .claude/claude-statusline.sh and statusLine is wired into .claude/settings.json.
-# Absent means disabled. Requires jq on PATH at runtime.
+# statusline overrides [statusline].enabled for Claude Code when set.
+# The wizard seeds .agent-layer/claude-statusline.sh if missing. Sync copies it
+# to .claude/claude-statusline.sh and wires statusLine in .claude/settings.json.
+# The script requires jq on PATH.
 # statusline = true
 # Optional `agent_specific` passthrough for Claude (arbitrary JSON keys).
 # Object values are deep-merged into .claude/settings.json; arrays and scalar values are replaced at their key.
@@ -97,9 +103,8 @@ enabled = true
 # not set CODEX_HOME, so Codex uses its normal global/project config layering
 # and any inherited CODEX_HOME remains user-owned.
 # local_config_dir = false
-# statusline writes Codex's native status line from the editable
-# .agent-layer/codex-statusline.toml fragment. Run `al wizard` to enable it and
-# seed the source once. Absent means disabled. For provider-native overrides, define
+# statusline overrides [statusline].enabled for Codex CLI when set. The wizard
+# seeds .agent-layer/codex-statusline.toml if missing. For native overrides, define
 # agents.codex.agent_specific.tui.status_line directly.
 # statusline = true
 # Optional `agent_specific` passthrough for Codex (arbitrary TOML tables/keys).
@@ -131,6 +136,7 @@ enabled = false
 # model = "..."
 # reasoning_effort is optional; Grok applies it where the active model supports it.
 # reasoning_effort = "high" # none | minimal | low | medium | high | xhigh | max
+# statusline = true # optional override of statusline.enabled
 # GROK_HOME is always set to <repo>/.grok-config for al grok, dispatch, and al vscode.
 # disable_memory = true   # force --no-memory / GROK_MEMORY=0
 # Optional project-scoped Grok plugin settings. Grok only loads plugins,
@@ -142,6 +148,7 @@ enabled = false
 [agents.muse]
 # Optional: missing or false leaves Muse disabled for existing installations.
 enabled = false
+# statusline = true # optional override of statusline.enabled (interactive Muse Code 1.4.0+)
 # model and reasoning_effort are optional; Muse uses its native defaults when omitted.
 # model = "..."
 # reasoning_effort = "high" # none | minimal | low | medium | high | xhigh | max | ultra
