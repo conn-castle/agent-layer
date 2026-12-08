@@ -734,7 +734,7 @@ unavailable.
 bounded interval like any other nonterminal invocation, but its timeout result
 reports `reserved` rather than `running`, with `condition_met: false`. `cancel`
 retires an unstarted reservation as `cancelled` with confirmed termination,
-without launching. `continue` rejects a start reservation that never started.
+without launching. `continue` rejects a start reservation that never started (exit 86).
 
 A reservation that is not started within `dispatch.reservation_expiry_days`
 (default 7) is retired as `cancelled` with the error `reservation expired
@@ -745,7 +745,8 @@ retention. Retention also applies to a started reservation: once its invocation
 ended longer ago than the retention window, even while later continuations keep
 the conversation, a repeat launch fails with exit 80.
 
-`start --reservation` and `continue --reservation` fail with these exit codes.
+`start --reservation`, `continue`, `reserve --continue`, and
+`continue --reservation` fail with these dedicated exit codes when applicable.
 None of them launches anything:
 
 | Exit code | Meaning |
@@ -754,6 +755,8 @@ None of them launches anything:
 | 81 | Expired: the reservation expired before it started. It never launched and never will; reserve again. |
 | 82 | Already started: this reservation has claimed its one launch. Inspect it before taking further action; nothing new was launched. |
 | 83 | Cancelled: the reservation was cancelled before it started. It never launched and never will. |
+| 86 | Never started: continuation targeted a reserved conversation whose first invocation never started; launch it with `start --reservation`. |
+| 87 | Acceptance unknown: continuation targeted a conversation with no recorded provider session ID and unknown provider acceptance (including an interrupted reserved start); inspect the previous run before starting a new conversation. |
 
 Other failures keep the ordinary dispatch exit codes. A launch that fails
 before it claims the reservation, for example because the agent is disabled

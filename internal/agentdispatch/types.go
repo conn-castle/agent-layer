@@ -49,6 +49,14 @@ const (
 	// ExitReservationCancelled means the reservation was cancelled before it
 	// started. It never launched, and it never will.
 	ExitReservationCancelled = 83
+	// ExitReservationNeverStarted means continuation targeted a reserved
+	// conversation whose first invocation never started. Nothing was launched.
+	// (Exit codes 84 and 85 are reserved for `al dispatch quota` in quota.go.)
+	ExitReservationNeverStarted = 86
+	// ExitContinuationAcceptanceUnknown means continuation targeted a
+	// conversation with no recorded provider session ID and unknown provider
+	// acceptance (including an interrupted reserved start).
+	ExitContinuationAcceptanceUnknown = 87
 	// ExitSigint is the stable dispatch SIGINT exit code.
 	ExitSigint = 130
 	// ExitSigterm is the stable dispatch SIGTERM exit code.

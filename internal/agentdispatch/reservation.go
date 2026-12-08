@@ -454,9 +454,9 @@ func pendingContinuationReservationError(handle string, reservationID string) er
 func checkContinuationEligible(root string, session Session, current RunRecord) (targetMeta, error) {
 	if session.State == sessionStateReserved {
 		if current.LaunchDigest != "" {
-			return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q cannot be continued: its reserved start of invocation %s was interrupted before the conversation was recorded; inspect that invocation and start a new conversation", session.Name, current.ID))
+			return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("dispatch conversation %q cannot be continued: its reserved start of invocation %s was interrupted before the conversation was recorded; inspect that invocation and start a new conversation", session.Name, current.ID))
 		}
-		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is a reservation that never started; launch it with `al dispatch start --reservation`", session.Name))
+		return targetMeta{}, exitError(ExitReservationNeverStarted, fmt.Sprintf("dispatch conversation %q is a reservation that never started; launch it with `al dispatch start --reservation`", session.Name))
 	}
 	if !terminalDispatchState(current.State) {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is running", session.Name))
@@ -479,7 +479,7 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 		}
 	}
 	if session.ProviderSessionID == "" && current.RecoveryState != recoveryRetrySafe {
-		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("cannot continue dispatch conversation %q: provider acceptance is unknown and no provider session ID was recorded; inspect the previous run before explicitly starting a new conversation", session.Name))
+		return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("cannot continue dispatch conversation %q: provider acceptance is unknown and no provider session ID was recorded; inspect the previous run before explicitly starting a new conversation", session.Name))
 	}
 	if current.State == dispatchStateCompleted {
 		if _, err := completedResultPath(root, current); err != nil {

@@ -134,8 +134,8 @@ func TestDispatchReserveCreatesInspectableReservation(t *testing.T) {
 	if _, stderr, code := runDispatchCLI(t, "output", reserved.Handle, "--artifact", "events"); code != agentdispatch.ExitUnavailable {
 		t.Fatalf("output on a reservation exit %d, want %d: %s", code, agentdispatch.ExitUnavailable, stderr)
 	}
-	if _, stderr, code := runDispatchCLI(t, "continue", reserved.Handle, "--prompt", "more"); code != agentdispatch.ExitUnavailable {
-		t.Fatalf("continue on a reservation exit %d, want %d: %s", code, agentdispatch.ExitUnavailable, stderr)
+	if _, stderr, code := runDispatchCLI(t, "continue", reserved.Handle, "--prompt", "more"); code != agentdispatch.ExitReservationNeverStarted {
+		t.Fatalf("continue on a reservation exit %d, want %d: %s", code, agentdispatch.ExitReservationNeverStarted, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(reservationRunDir(root, reserved.InvocationID), "worker-request.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("reserve prepared a worker: %v", err)

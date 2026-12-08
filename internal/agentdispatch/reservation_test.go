@@ -199,7 +199,7 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	}
 	err := Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
 	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable || strings.Contains(err.Error(), "never started") || !strings.Contains(err.Error(), reservation.InvocationID) {
+	if !errors.As(err, &exitErr) || exitErr.Code != ExitContinuationAcceptanceUnknown || strings.Contains(err.Error(), "never started") || !strings.Contains(err.Error(), reservation.InvocationID) {
 		t.Fatalf("continue after an interrupted reserved start = %v", err)
 	}
 }
