@@ -1630,11 +1630,11 @@ func TestPatchConfig_RootStatusline(t *testing.T) {
 		preserved  string
 	}{
 		{"inline", "statusline = { enabled = false, extra = 'keep' } # project default", true, true, "extra = 'keep'"},
-		{"empty inline", "statusline = {} # project default", true, true, "# project default"},
+		{"empty inline", "statusline = {} # project default", true, true, "statusline = { enabled = true } # project default"},
 		{"inline without default", "statusline = { extra = 'keep' }", true, true, "extra = 'keep'"},
 		{"multiline inline", "\"statusline\" = {\n  \"enabled\" = false, # project default\n}", true, true, "# project default"},
 		{"dotted", "statusline . enabled = false # project default", true, true, "# project default"},
-		{"dotted without default", "statusline.extra = 'keep'", true, true, "statusline.extra = 'keep'"},
+		{"dotted without default", "# Project header\nstatusline.extra = 'keep' # existing setting", true, true, "# Project header\nstatusline.extra = 'keep' # existing setting\nstatusline.enabled = true"},
 		{"untouched", "statusline = { enabled = false } # project default", false, false, "statusline = { enabled = false } # project default"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

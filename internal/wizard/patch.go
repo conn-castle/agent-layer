@@ -110,7 +110,7 @@ func PatchConfig(content string, choices *Choices) (string, error) {
 func patchRootStatusline(content string, choices *Choices) (string, bool, error) {
 	var parser unstable.Parser
 	parser.Reset([]byte(content))
-	dotted := false
+	dottedEnd := -1
 	value := tomlpatch.FormatValue(choices.Statusline)
 	for parser.NextExpression() {
 		expr := parser.Expression()
@@ -124,7 +124,7 @@ func patchRootStatusline(content string, choices *Choices) (string, bool, error)
 		if !key.Next() {
 			table := expr.Value()
 			if table.Kind != unstable.InlineTable {
-				return "", false, fmt.Errorf("%s must be a table", statuslineSection)
+				return "", false, fmt.Errorf(messages.WizardStatuslineTableRequiredFmt, statuslineSection)
 			}
 			if !choices.StatuslineTouched {
 				return content, true, nil
@@ -132,19 +132,33 @@ func patchRootStatusline(content string, choices *Choices) (string, bool, error)
 			updated, err := patchInlineStatusline(content, table, value)
 			return updated, true, err
 		}
-		dotted = true
 		if choices.StatuslineTouched && key.IsLast() && string(key.Node().Data) == enabledKey {
 			updated, err := replaceRootStatuslineValue(content, expr.Value(), value)
 			return updated, true, err
+		}
+		if dottedEnd < 0 {
+			dottedEnd = int(expr.Raw.Offset) + int(expr.Raw.Length)
+			if expr.Raw.Length == 0 || dottedEnd > len(content) {
+				return "", false, fmt.Errorf(messages.WizardStatuslineEditRangeInvalid)
+			}
 		}
 	}
 	if err := parser.Error(); err != nil {
 		return "", false, err
 	}
-	if dotted && choices.StatuslineTouched {
-		content = statuslineSection + "." + enabledKey + " = " + value + "\n" + content
+	if dottedEnd >= 0 && choices.StatuslineTouched {
+		assignment := statuslineSection + "." + enabledKey + " = " + value
+		tail, rest, found := strings.Cut(content[dottedEnd:], "\n")
+		if !found {
+			return content + "\n" + assignment, true, nil
+		}
+		newline := "\n"
+		if strings.HasSuffix(tail, "\r") {
+			newline = "\r\n"
+		}
+		content = content[:dottedEnd+len(tail)+1] + assignment + newline + rest
 	}
-	return content, dotted, nil
+	return content, dottedEnd >= 0, nil
 }
 
 func patchInlineStatusline(content string, table *unstable.Node, value string) (string, error) {
@@ -156,19 +170,30 @@ func patchInlineStatusline(content string, table *unstable.Node, value string) (
 			return replaceRootStatuslineValue(content, field.Value(), value)
 		}
 	}
-	offset := table.Raw.Offset + table.Raw.Length
+	open := int(table.Raw.Offset)
+	if table.Raw.Length != 1 || open >= len(content) || content[open] != '{' {
+		return "", fmt.Errorf(messages.WizardStatuslineEditRangeInvalid)
+	}
+	offset := open + 1
 	assignment := " " + enabledKey + " = " + value
 	if table.Child() != nil {
 		assignment += ","
+	} else if offset < len(content) && content[offset] == '}' {
+		assignment += " "
 	}
 	return content[:offset] + assignment + content[offset:], nil
 }
 
 func replaceRootStatuslineValue(content string, node *unstable.Node, value string) (string, error) {
 	if node.Kind != unstable.Bool {
-		return "", fmt.Errorf("%s.%s must be a boolean", statuslineSection, enabledKey)
+		return "", fmt.Errorf(messages.WizardStatuslineBoolRequiredFmt, statuslineSection, enabledKey)
 	}
-	return content[:node.Raw.Offset] + value + content[node.Raw.Offset+node.Raw.Length:], nil
+	start := int(node.Raw.Offset)
+	end := start + int(node.Raw.Length)
+	if end > len(content) || (content[start:end] != "true" && content[start:end] != "false") {
+		return "", fmt.Errorf(messages.WizardStatuslineEditRangeInvalid)
+	}
+	return content[:start] + value + content[end:], nil
 }
 
 // assembleCanonicalConfig renders updated config content in template order.

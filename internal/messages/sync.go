@@ -44,6 +44,7 @@ const (
 	SyncAntigravityChimePluginConflictFmt           = "%s already exists and is not the Agent Layer-managed chime plugin; remove or rename it before running al sync"
 	SyncGrokChimeHookConflictFmt                    = "%s already exists and is not the Agent Layer-managed Grok chime hook; remove or rename it before running al sync"
 	SyncScriptStatuslineSourceMissingFmt            = "a custom script statusline is enabled but %s is missing; run `al wizard` to create the source file, run interactive `al upgrade` to review statusline sources, or create the file manually"
+	SyncAntigravityStatuslineFailedFmt              = "configure Antigravity statusline: %w"
 	SyncCodexStatuslineSourceMissingFmt             = "the custom Codex statusline is enabled but %s is missing; run `al wizard` to create the source file, run interactive `al upgrade` to review statusline sources, or create the file manually"
 	SyncMarshalAntigravitySettingsFailedFmt         = "failed to marshal antigravity settings: %w"
 	SyncMarshalAntigravityMCPConfigFailedFmt        = "failed to marshal antigravity MCP config: %w"

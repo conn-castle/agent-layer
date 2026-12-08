@@ -21,7 +21,7 @@ const legacyClaudeStatuslineSourceName = "statusline.sh"
 // claudeStatuslinePath returns the path to the generated status line
 // copy that Claude Code executes (referenced from .claude/settings.json).
 func claudeStatuslinePath(root string) string {
-	return filepath.Join(root, ".claude", claudeStatuslineSourceName)
+	return filepath.Join(root, filepath.FromSlash(config.ClaudeProjectedStatuslinePath))
 }
 
 // claudeStatuslineSourcePath returns the path to the editable
@@ -50,9 +50,8 @@ func writeClaudeStatuslineForWorkspace(sys System, configRoot, workspaceRoot str
 		}
 		return nil
 	}
-	if project.Config.Agents.Claude.OverridesStatuslineCommand() {
-		// An explicit command owns its dependencies, which may include an
-		// existing copy. Leave it in place without resolving the source.
+	if !project.Config.Agents.Claude.UsesStatuslineSource(workspaceRoot) {
+		// Keep any existing copy in case an independent command uses it indirectly.
 		return nil
 	}
 

@@ -34,6 +34,8 @@ func TestWriteStatuslineSources_ClaudeNativeCommand(t *testing.T) {
 		seeds  bool
 	}{
 		{name: "native command", config: base + command},
+		{name: "native command uses projected source", config: base + "command = 'bash ./.claude/claude-statusline.sh'\n", seeds: true},
+		{name: "native command uses a different workspace", config: base + "command = 'bash /another/project/.claude/claude-statusline.sh'\n"},
 		{name: "partial customization", config: base, seeds: true},
 		{name: "Antigravity still uses source", config: base + command + "[agents.antigravity]\nenabled = true\n", seeds: true},
 		{name: "Grok still uses source", config: base + command + "[agents.grok]\nenabled = true\n", seeds: true},
@@ -536,14 +538,15 @@ func TestPlanStatuslineSourceChanges_ErrorAndSkipBranches(t *testing.T) {
 // any relPath that is not a known statusline source must report disabled, so an
 // unrelated file never gets seeded. Would fail if the default returned true.
 func TestStatuslineSourceEnabled_UnknownRelPathIsDisabled(t *testing.T) {
-	cfg, err := config.LoadConfigLenient(filepath.Join(t.TempDir(), "missing.toml"))
+	root := t.TempDir()
+	cfg, err := config.LoadConfigLenient(filepath.Join(root, "missing.toml"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("load config: %v", err)
 	}
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	if StatuslineSourceEnabled(cfg, ".agent-layer/some-other-file") {
+	if StatuslineSourceEnabled(cfg, root, ".agent-layer/some-other-file") {
 		t.Fatal("expected unknown statusline source relPath to be disabled")
 	}
 }
@@ -606,7 +609,7 @@ func TestStatuslineSourceEnabledAfterMigrations_Branches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("load config: %v", err)
 		}
-		if !statuslineSourceEnabledAfterMigrations(cfg, claudeStatuslineSourceRelPath, migrationPlan{}) {
+		if !statuslineSourceEnabledAfterMigrations(cfg, root, claudeStatuslineSourceRelPath, migrationPlan{}) {
 			t.Fatal("expected explicit statusline=true to be enabled")
 		}
 	})
@@ -620,7 +623,7 @@ func TestStatuslineSourceEnabledAfterMigrations_Branches(t *testing.T) {
 		plan := migrationPlan{configMigrations: []ConfigKeyMigration{
 			{Key: "agents.codex.statusline", From: "(unset)", To: "false"},
 		}}
-		if statuslineSourceEnabledAfterMigrations(cfg, codexStatuslineSourceRelPath, plan) {
+		if statuslineSourceEnabledAfterMigrations(cfg, root, codexStatuslineSourceRelPath, plan) {
 			t.Fatal("expected codex statusline disabled when migration default is false")
 		}
 	})
@@ -631,7 +634,7 @@ func TestStatuslineSourceEnabledAfterMigrations_Branches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("load config: %v", err)
 		}
-		if statuslineSourceEnabledAfterMigrations(cfg, ".agent-layer/some-other-file", migrationPlan{}) {
+		if statuslineSourceEnabledAfterMigrations(cfg, root, ".agent-layer/some-other-file", migrationPlan{}) {
 			t.Fatal("expected unknown statusline source relPath to be disabled")
 		}
 	})

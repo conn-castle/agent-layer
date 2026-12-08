@@ -27,10 +27,9 @@ const (
 
 var hudVersionPattern = regexp.MustCompile(`(?m)^Muse Code (\d+\.\d+\.\d+\S*)(?:[ \t\r]|$)`)
 
-// allowsProjectHUD keeps native commands and explicit configuration on their
-// original path. Muse rejects clashing assignments to a setting or its children.
+// allowsProjectHUD skips documented option values and conservatively reserves
+// native command names before "--". Muse accepts at most one bare prompt.
 func allowsProjectHUD(args []string) bool {
-	seenPositional := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -60,10 +59,6 @@ func allowsProjectHUD(args []string) bool {
 		if strings.HasPrefix(arg, "-c") {
 			return false
 		}
-		if seenPositional || strings.HasPrefix(arg, "-") {
-			continue
-		}
-		seenPositional = true
 		switch arg {
 		case "resume", "exec", "config", "export", "trace", "model-profile", "skills", "voice", "plugins",
 			"sandbox", "schema", "serve", "attach", "acp", "session-message", "sessions", "mcp",

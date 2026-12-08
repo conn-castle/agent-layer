@@ -59,7 +59,7 @@ func writeAntigravitySettings(sys System, root string, project *config.ProjectCo
 		project.Config.StatuslineEnabled(project.Config.Agents.Antigravity.Statusline) {
 		statusline, err := sharedStatuslineSettings(sys, root)
 		if err != nil {
-			return fmt.Errorf("configure Antigravity statusline: %w", err)
+			return fmt.Errorf(messages.SyncAntigravityStatuslineFailedFmt, err)
 		}
 		desired[antigravityStatuslineKey] = statusline
 	}

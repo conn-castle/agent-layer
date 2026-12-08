@@ -140,6 +140,7 @@ func TestLaunchProjectHUD(t *testing.T) {
 		{name: "caller attached short config", version: "1.4.28", def: &on, args: []string{`-ctui.hud.context=false`}},
 		{name: "caller long config", version: "1.4.28", def: &on, args: []string{`--config=tui.hud.context=false`}},
 		{name: "native headless subcommand", version: "1.4.28", def: &on, args: []string{"--model", "test", "exec", "work"}},
+		{name: "native command after an unrecognized option", version: "1.4.28", def: &on, args: []string{"-m", "test", "exec", "work"}},
 		{name: "model named like a subcommand", version: "1.4.28", def: &on, args: []string{"--model", "sandbox", "Work on this"}, wantHUD: true},
 		{name: "worktree base named like a subcommand", version: "1.4.28", def: &on, args: []string{"--worktree-base", "help"}, wantHUD: true},
 		{name: "native config after prompt", version: "1.4.28", def: &on, args: []string{"Work on this", "--config", "tui.hud.context=false"}},

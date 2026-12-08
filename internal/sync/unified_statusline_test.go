@@ -75,6 +75,28 @@ func TestSyncClaudeStatuslineNativeCommand(t *testing.T) {
 	assert.NoFileExists(t, source)
 }
 
+func TestSyncClaudeStatuslineOverrideUsesProjectedScript(t *testing.T) {
+	root, project := loadSyncFixtureProject(t)
+	project.Config.Agents.Antigravity.Enabled = testutil.BoolPtr(false)
+	project.Config.Agents.Grok.Enabled = testutil.BoolPtr(false)
+	statusline := map[string]any{"command": "MY_THEME=compact bash .claude/claude-statusline.sh"}
+	project.Config.Agents.Claude.AgentSpecific = map[string]any{"statusLine": statusline}
+
+	const updated = "#!/bin/sh\nprintf 'updated\\n'\n"
+	for _, script := range []string{"#!/bin/sh\nprintf 'first\\n'\n", updated} {
+		require.NoError(t, os.WriteFile(claudeStatuslineSourcePath(root), []byte(script), 0o600))
+		_, err := RunWithProject(RealSystem{}, root, project)
+		require.NoError(t, err)
+		assert.Equal(t, script, readFileForTest(t, claudeStatuslinePath(root)))
+		assert.Contains(t, readFileForTest(t, filepath.Join(root, ".claude", "settings.json")), statusline["command"])
+	}
+
+	linked := filepath.Join(t.TempDir(), "linked workspace")
+	statusline["command"] = "bash " + shellSingleQuote(claudeStatuslinePath(linked))
+	require.NoError(t, writeClaudeStatuslineForWorkspace(RealSystem{}, root, linked, project))
+	assert.Equal(t, updated, readFileForTest(t, claudeStatuslinePath(linked)))
+}
+
 func TestUnifiedStatuslineSync(t *testing.T) {
 	root, project := loadSyncFixtureProject(t)
 	cfg := &project.Config
