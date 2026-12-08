@@ -1202,11 +1202,19 @@ func (e *codexTomlEditor) pruneWorktreeTrust(existing map[string]any, managed co
 		if strings.TrimSpace(strings.TrimPrefix(comment, "#")) != codexWorktreeTrustMarker {
 			return
 		}
-		if _, explicit := valueAtPath(managed.AgentSpecific, info.fullPath); explicit {
-			e.lines[info.start] = strings.TrimRight(stripLineComment(line), " \t")
+		level, _ := valueAtPath(existing, info.fullPath)
+		if explicitLevel, explicit := valueAtPath(managed.AgentSpecific, info.fullPath); explicit {
+			if !reflect.DeepEqual(level, explicitLevel) {
+				// Only the original generated grant can be replaced here.
+				if level != codexTrustLevelTrusted {
+					return
+				}
+				e.rewriteAssignment(info.start, info.end, formatInlineValue(explicitLevel))
+			}
+			e.lines[info.start] = strings.TrimRight(stripLineComment(e.lines[info.start]), " \t")
 			return
 		}
-		if level, _ := valueAtPath(existing, info.fullPath); level == codexTrustLevelTrusted {
+		if level == codexTrustLevelTrusted {
 			grants = append(grants, info)
 		}
 	})

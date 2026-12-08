@@ -315,7 +315,9 @@ func TestSyncPrunesOnlyManagedCodexWorktreeTrust(t *testing.T) {
 
 func TestSyncPrunesOnlyImplicitCodexTrustAfterWorktreeRemoval(t *testing.T) {
 	mainDir, explicitTrust, otherSettings := setupLinkedWorktreeSyncRepo(t, "gitignored")
-	for _, wt := range []string{explicitTrust, otherSettings} {
+	explicitUntrusted := testutil.AddWorktree(t, mainDir, filepath.Join(filepath.Dir(mainDir), "untrusted"), "feat-untrusted")
+	worktrees := []string{explicitTrust, otherSettings, explicitUntrusted}
+	for _, wt := range worktrees {
 		_, err := RunForWorkspaceContext(context.Background(), mainDir, wt)
 		require.NoError(t, err)
 	}
@@ -323,10 +325,12 @@ func TestSyncPrunesOnlyImplicitCodexTrustAfterWorktreeRemoval(t *testing.T) {
 	codexPath := filepath.Join(mainDir, ".codex", "config.toml")
 	content := readTestFile(t, codexPath)
 	const marker = "# Agent Layer managed linked worktree trust"
-	header := fmt.Sprintf("[projects.%q]\n", explicitTrust)
-	require.Contains(t, content, header+"trust_level = \"trusted\" "+marker)
 	const userSetting = "custom_setting = true # keep this comment"
-	content = strings.Replace(content, header, header+userSetting+"\n", 1)
+	for _, wt := range []string{explicitTrust, explicitUntrusted} {
+		header := fmt.Sprintf("[projects.%q]\n", wt)
+		require.Contains(t, content, header+"trust_level = \"trusted\" "+marker)
+		content = strings.Replace(content, header, header+userSetting+"\n", 1)
+	}
 	require.NoError(t, os.WriteFile(codexPath, []byte(content), 0o600))
 
 	projectPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
@@ -336,9 +340,12 @@ trust_level = "trusted"
 
 [agents.codex.agent_specific.projects.%q]
 custom_setting = true
-`, explicitTrust, otherSettings)
+
+[agents.codex.agent_specific.projects.%q]
+trust_level = "untrusted"
+`, explicitTrust, otherSettings, explicitUntrusted)
 	require.NoError(t, os.WriteFile(projectPath, []byte(project), 0o600))
-	for _, wt := range []string{explicitTrust, otherSettings} {
+	for _, wt := range worktrees {
 		testutil.RunGit(t, mainDir, "worktree", "remove", "--force", wt)
 	}
 
@@ -347,6 +354,7 @@ custom_setting = true
 	projects := readCodexTestProjects(t, codexPath)
 	require.Equal(t, map[string]any{"trust_level": "trusted", "custom_setting": true}, projects[explicitTrust])
 	require.Equal(t, map[string]any{"custom_setting": true}, projects[otherSettings])
+	require.Equal(t, map[string]any{"trust_level": "untrusted", "custom_setting": true}, projects[explicitUntrusted])
 	content = readTestFile(t, codexPath)
 	require.Contains(t, content, userSetting)
 	require.NotContains(t, content, marker)
