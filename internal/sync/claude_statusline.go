@@ -21,7 +21,7 @@ const legacyClaudeStatuslineSourceName = "statusline.sh"
 // claudeStatuslinePath returns the path to the generated status line
 // copy that Claude Code executes (referenced from .claude/settings.json).
 func claudeStatuslinePath(root string) string {
-	return filepath.Join(root, filepath.FromSlash(config.ClaudeProjectedStatuslinePath))
+	return filepath.Join(root, ".claude", claudeStatuslineSourceName)
 }
 
 // claudeStatuslineSourcePath returns the path to the editable
@@ -35,8 +35,9 @@ func legacyClaudeStatuslineSourcePath(root string) string {
 }
 
 // writeClaudeStatusline projects the editable .agent-layer/claude-statusline.sh
-// source into .claude/claude-statusline.sh for Claude's managed command. When
-// disabled, it removes the generated copy. No release projected
+// source into .claude/claude-statusline.sh while the statusline is enabled.
+// The source is optional when Claude supplies its own command. When disabled,
+// it removes the generated copy. No release projected
 // .claude/statusline.sh, so that path is user-owned and never removed.
 func writeClaudeStatusline(sys System, root string, project *config.ProjectConfig) error {
 	return writeClaudeStatuslineForWorkspace(sys, root, root, project)
@@ -50,15 +51,17 @@ func writeClaudeStatuslineForWorkspace(sys System, configRoot, workspaceRoot str
 		}
 		return nil
 	}
-	if !project.Config.Agents.Claude.UsesStatuslineSource(workspaceRoot) {
-		// Keep any existing copy in case an independent command uses it indirectly.
-		return nil
-	}
-
 	readOnlyLegacy := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
-	data, err := ensureStatuslineSourceWithMode(sys, configRoot, readOnlyLegacy)
+	data, found, err := readClaudeStatuslineSource(sys, configRoot, readOnlyLegacy)
 	if err != nil {
 		return err
+	}
+	if !found {
+		if project.Config.Agents.Claude.OverridesStatuslineCommand() {
+			// Preserve any existing projection for the user-owned command.
+			return nil
+		}
+		return fmt.Errorf(messages.SyncScriptStatuslineSourceMissingFmt, claudeStatuslineSourcePath(configRoot))
 	}
 	if err := sys.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(dest), err)
@@ -69,20 +72,17 @@ func writeClaudeStatuslineForWorkspace(sys System, configRoot, workspaceRoot str
 	return nil
 }
 
-// ensureStatuslineSourceWithMode returns the contents of
-// .agent-layer/claude-statusline.sh. It migrates the legacy
-// .agent-layer/statusline.sh source write-if-missing (unless readOnlyLegacy is
-// true), and otherwise fails when explicit statusline enablement has no source
-// file. Wizard and upgrade own template seeding so ordinary sync never creates
-// user-owned sources silently.
-func ensureStatuslineSourceWithMode(sys System, root string, readOnlyLegacy bool) ([]byte, error) {
+// readClaudeStatuslineSource reads the current source, falling back to and
+// migrating an existing legacy source. Linked workspaces read legacy sources
+// without writing to the config root. Both sources absent yields found=false.
+func readClaudeStatuslineSource(sys System, root string, readOnlyLegacy bool) ([]byte, bool, error) {
 	src := claudeStatuslineSourcePath(root)
 	data, err := sys.ReadFile(src)
 	if err == nil {
-		return data, nil
+		return data, true, nil
 	}
 	if !os.IsNotExist(err) {
-		return nil, fmt.Errorf(messages.SyncReadFailedFmt, src, err)
+		return nil, false, fmt.Errorf(messages.SyncReadFailedFmt, src, err)
 	}
 
 	legacySrc := legacyClaudeStatuslineSourcePath(root)
@@ -90,18 +90,18 @@ func ensureStatuslineSourceWithMode(sys System, root string, readOnlyLegacy bool
 	if legacyErr == nil {
 		if !readOnlyLegacy {
 			if err := sys.MkdirAll(filepath.Dir(src), 0o755); err != nil {
-				return nil, fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(src), err)
+				return nil, false, fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(src), err)
 			}
 			if err := sys.WriteFileAtomic(src, legacyData, 0o755); err != nil {
-				return nil, fmt.Errorf(messages.SyncWriteFileFailedFmt, src, err)
+				return nil, false, fmt.Errorf(messages.SyncWriteFileFailedFmt, src, err)
 			}
 		}
-		return legacyData, nil
+		return legacyData, true, nil
 	}
 	if !os.IsNotExist(legacyErr) {
-		return nil, fmt.Errorf(messages.SyncReadFailedFmt, legacySrc, legacyErr)
+		return nil, false, fmt.Errorf(messages.SyncReadFailedFmt, legacySrc, legacyErr)
 	}
-	return nil, fmt.Errorf(messages.SyncScriptStatuslineSourceMissingFmt, src)
+	return nil, false, nil
 }
 
 // The marker identifies defaults in provider-owned files, including commands

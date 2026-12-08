@@ -19,6 +19,7 @@
 package wizard
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -139,7 +140,7 @@ func patchRootStatusline(content string, choices *Choices) (string, bool, error)
 		if dottedEnd < 0 {
 			dottedEnd = int(expr.Raw.Offset) + int(expr.Raw.Length)
 			if expr.Raw.Length == 0 || dottedEnd > len(content) {
-				return "", false, fmt.Errorf(messages.WizardStatuslineEditRangeInvalid)
+				return "", false, errors.New(messages.WizardStatuslineEditRangeInvalid)
 			}
 		}
 	}
@@ -149,10 +150,13 @@ func patchRootStatusline(content string, choices *Choices) (string, bool, error)
 	if dottedEnd >= 0 && choices.StatuslineTouched {
 		assignment := statuslineSection + "." + enabledKey + " = " + value
 		tail, rest, found := strings.Cut(content[dottedEnd:], "\n")
-		if !found {
-			return content + "\n" + assignment, true, nil
-		}
 		newline := "\n"
+		if !found {
+			if lastBreak := strings.LastIndexByte(content, '\n'); lastBreak > 0 && content[lastBreak-1] == '\r' {
+				newline = "\r\n"
+			}
+			return content + newline + assignment, true, nil
+		}
 		if strings.HasSuffix(tail, "\r") {
 			newline = "\r\n"
 		}
@@ -172,7 +176,7 @@ func patchInlineStatusline(content string, table *unstable.Node, value string) (
 	}
 	open := int(table.Raw.Offset)
 	if table.Raw.Length != 1 || open >= len(content) || content[open] != '{' {
-		return "", fmt.Errorf(messages.WizardStatuslineEditRangeInvalid)
+		return "", errors.New(messages.WizardStatuslineEditRangeInvalid)
 	}
 	offset := open + 1
 	assignment := " " + enabledKey + " = " + value
@@ -191,7 +195,7 @@ func replaceRootStatuslineValue(content string, node *unstable.Node, value strin
 	start := int(node.Raw.Offset)
 	end := start + int(node.Raw.Length)
 	if end > len(content) || (content[start:end] != "true" && content[start:end] != "false") {
-		return "", fmt.Errorf(messages.WizardStatuslineEditRangeInvalid)
+		return "", errors.New(messages.WizardStatuslineEditRangeInvalid)
 	}
 	return content[:start] + value + content[end:], nil
 }

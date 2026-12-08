@@ -18,7 +18,7 @@ type statuslineSourceChangeSet struct {
 func computeStatuslineSourceChangeSet(root string, cfg *config.Config) (statuslineSourceChangeSet, error) {
 	var out statuslineSourceChangeSet
 	for _, file := range install.StatuslineSourceTemplates() {
-		if !install.StatuslineSourceEnabled(cfg, root, file.RelPath) {
+		if !install.StatuslineSourceEnabled(cfg, file.RelPath) {
 			continue
 		}
 		path := filepath.Join(root, filepath.FromSlash(file.RelPath))

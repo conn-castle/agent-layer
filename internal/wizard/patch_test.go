@@ -1655,6 +1655,13 @@ func TestPatchConfig_RootStatusline(t *testing.T) {
 	}
 }
 
+func TestPatchConfig_RootDottedStatuslineAtCRLFEnd(t *testing.T) {
+	const content = "# Project header\r\nstatusline.extra = 'keep' # last line"
+	out, err := PatchConfig(content, &Choices{Statusline: true, StatuslineTouched: true})
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(out, content+"\r\nstatusline.enabled = true"), "inserted setting should follow the existing CRLF line style")
+}
+
 func TestPatchConfig_CodexAppsDisabledOnFreshConfig(t *testing.T) {
 	content := `
 [agents.codex]

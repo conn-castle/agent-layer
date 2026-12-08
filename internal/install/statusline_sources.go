@@ -55,7 +55,7 @@ func (inst *installer) writeStatuslineSources() error {
 		return err
 	}
 	for _, source := range StatuslineSourceTemplates() {
-		if !StatuslineSourceEnabled(cfg, inst.root, source.RelPath) {
+		if !StatuslineSourceEnabled(cfg, source.RelPath) {
 			continue
 		}
 		if err := inst.writeStatuslineSource(source); err != nil {
@@ -65,13 +65,13 @@ func (inst *installer) writeStatuslineSources() error {
 	return nil
 }
 
-// StatuslineSourceEnabled reports whether a configured client uses the editable source.
-func StatuslineSourceEnabled(cfg *config.Config, root, relPath string) bool {
+// StatuslineSourceEnabled reports whether setup manages the editable source.
+func StatuslineSourceEnabled(cfg *config.Config, relPath string) bool {
 	agents := cfg.Agents
 	switch relPath {
 	case claudeStatuslineSourceRelPath:
 		return ((config.IsAgentEnabled(agents.Claude.Enabled) || config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)) &&
-			cfg.StatuslineEnabled(agents.Claude.Statusline) && agents.Claude.UsesStatuslineSource(root)) ||
+			cfg.StatuslineEnabled(agents.Claude.Statusline) && !agents.Claude.OverridesStatuslineCommand()) ||
 			(config.IsAgentEnabled(agents.Antigravity.Enabled) && cfg.StatuslineEnabled(agents.Antigravity.Statusline) &&
 				!config.HasProviderPassthroughKey(agents.Antigravity.AgentSpecific, "statusLine")) ||
 			(config.IsAgentEnabled(agents.Grok.Enabled) && cfg.StatuslineEnabled(agents.Grok.Statusline))
@@ -184,7 +184,7 @@ func (inst *installer) planStatuslineSourceChanges(plan migrationPlan) ([]upgrad
 	additions := make([]upgradeChangeWithTemplate, 0)
 	updates := make([]upgradeChangeWithTemplate, 0)
 	for _, source := range StatuslineSourceTemplates() {
-		if !statuslineSourceEnabledAfterMigrations(cfg, inst.root, source.RelPath, plan) {
+		if !statuslineSourceEnabledAfterMigrations(cfg, source.RelPath, plan) {
 			continue
 		}
 		path := filepath.Join(inst.root, filepath.FromSlash(source.RelPath))
@@ -261,7 +261,7 @@ func statuslineSourceByRelPath(relPath string) (StatuslineSourceTemplate, bool) 
 	return StatuslineSourceTemplate{}, false
 }
 
-func statuslineSourceEnabledAfterMigrations(cfg *config.Config, root, relPath string, plan migrationPlan) bool {
+func statuslineSourceEnabledAfterMigrations(cfg *config.Config, relPath string, plan migrationPlan) bool {
 	proposed := *cfg
 	for _, migration := range plan.configMigrations {
 		if migration.From != unsetValue {
@@ -279,5 +279,5 @@ func statuslineSourceEnabledAfterMigrations(cfg *config.Config, root, relPath st
 			}
 		}
 	}
-	return StatuslineSourceEnabled(&proposed, root, relPath)
+	return StatuslineSourceEnabled(&proposed, relPath)
 }

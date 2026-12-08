@@ -1,11 +1,5 @@
 package config
 
-import (
-	"path/filepath"
-
-	"github.com/google/shlex"
-)
-
 // ProviderPassthrough stores raw provider-native config from an `agent_specific`
 // TOML table. It is an escape hatch for settings Agent Layer does not model;
 // Agent Layer-owned settings belong in typed fields.
@@ -40,8 +34,6 @@ const (
 	CodexFeatureAppsKey = "apps"
 	// PluginsKey is the provider-native key used for plugin settings.
 	PluginsKey = "plugins"
-	// ClaudeProjectedStatuslinePath is the workspace-relative generated script.
-	ClaudeProjectedStatuslinePath = ".claude/claude-statusline.sh"
 )
 
 var codexBrowserFeatureKeys = []string{browserUseFeatureKey, "in_app_browser", "computer_use"}
@@ -94,29 +86,6 @@ func (c ClaudeConfig) OverridesStatuslineCommand() bool {
 	}
 	fields, isTable := statusline.(map[string]any)
 	return !isTable || HasProviderPassthroughKey(fields, "command")
-}
-
-// UsesStatuslineSource reports whether Claude uses the managed script directly
-// or names its projected path as a literal word in an override command.
-func (c ClaudeConfig) UsesStatuslineSource(workspaceRoot string) bool {
-	if !c.OverridesStatuslineCommand() {
-		return true
-	}
-	fields, _ := c.AgentSpecific["statusLine"].(map[string]any)
-	command, _ := fields["command"].(string)
-	words, err := shlex.Split(command)
-	if err != nil {
-		return false
-	}
-	relative := filepath.FromSlash(ClaudeProjectedStatuslinePath)
-	absolute, absErr := filepath.Abs(filepath.Join(workspaceRoot, relative))
-	for _, word := range words {
-		path := filepath.Clean(word)
-		if path == relative || (absErr == nil && path == absolute) {
-			return true
-		}
-	}
-	return false
 }
 
 // OverridesStatusline reports whether Codex passthrough defines a native field list.

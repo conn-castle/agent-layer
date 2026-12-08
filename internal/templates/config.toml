@@ -74,8 +74,9 @@ enabled = true
 # where permissions.deny is skipped. Run `al wizard` to set it.
 # disable_question_tool = true
 # statusline overrides [statusline].enabled for Claude Code when set.
-# The wizard seeds .agent-layer/claude-statusline.sh if missing. Sync copies it
-# to .claude/claude-statusline.sh and wires statusLine in .claude/settings.json.
+# The wizard seeds .agent-layer/claude-statusline.sh for the managed command.
+# Sync copies an existing source to .claude/claude-statusline.sh even with a
+# native command override. Supply the source if your override calls the copy.
 # The script requires jq on PATH.
 # statusline = true
 # Optional `agent_specific` passthrough for Claude (arbitrary JSON keys).
