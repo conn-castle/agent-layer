@@ -159,7 +159,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	editor.replaceAgentLayerHeader()
 	var warning *warnings.Warning
 	if managed.PruneWorktreeTrust && strings.Contains(existing, codexWorktreeTrustMarker) {
-		if err := editor.pruneWorktreeTrust(managed.TrustedRoot, existingMap); err != nil {
+		if err := editor.pruneWorktreeTrust(existingMap, managed); err != nil {
 			warning = &warnings.Warning{
 				Code:     warnings.CodeCodexWorktreeTrustPruneFailed,
 				Subject:  path,
@@ -1188,7 +1188,7 @@ func (e *codexTomlEditor) appendMissingProjects(path string, existing, managedMa
 	return nil
 }
 
-func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[string]any) error {
+func (e *codexTomlEditor) pruneWorktreeTrust(existing map[string]any, managed codexManagedConfig) error {
 	// The marker is attached only to seeded trust assignments. An unmarked
 	// entry may predate tracking or belong to the user, even at a worktree path.
 	var grants []assignmentInfo
@@ -1197,8 +1197,13 @@ func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[str
 			!slices.Equal(info.keyPath, []string{codexTrustLevelKey}) || info.start != info.end {
 			return
 		}
-		comment := tomlpatch.InlineComment(e.lines[info.start], tomlpatch.StateNone)
+		line := e.lines[info.start]
+		comment := tomlpatch.InlineComment(line, tomlpatch.StateNone)
 		if strings.TrimSpace(strings.TrimPrefix(comment, "#")) != codexWorktreeTrustMarker {
+			return
+		}
+		if _, explicit := valueAtPath(managed.AgentSpecific, info.tablePath); explicit {
+			e.lines[info.start] = strings.TrimRight(stripLineComment(line), " \t")
 			return
 		}
 		if level, _ := valueAtPath(existing, info.fullPath); level == codexTrustLevelTrusted {
@@ -1208,6 +1213,7 @@ func (e *codexTomlEditor) pruneWorktreeTrust(configRoot string, existing map[str
 	if len(grants) == 0 {
 		return nil
 	}
+	configRoot := managed.TrustedRoot
 	gitRoot, worktrees, err := projectroot.LiveWorktreeRoots(configRoot)
 	if err != nil {
 		return fmt.Errorf("check Codex worktree trust in %s: %w", configRoot, err)
