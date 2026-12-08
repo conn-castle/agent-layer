@@ -359,7 +359,7 @@ chime = false
 
 [statusline]
 # The project default is off when absent. Provider statusline values override it.
-# enabled = true
+# enabled = false
 
 [agents.antigravity]
 enabled = true

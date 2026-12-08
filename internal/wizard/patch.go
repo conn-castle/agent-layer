@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/unstable"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -67,6 +68,13 @@ func PatchConfig(content string, choices *Choices) (string, error) {
 	}
 
 	templateDoc := tomlpatch.ParseDocument(templateContent)
+	content, rootStatusline, err := patchRootStatusline(content, choices)
+	if err != nil {
+		return "", fmt.Errorf(messages.WizardParseConfigFailedFmt, err)
+	}
+	if rootStatusline {
+		delete(templateDoc.Sections, statuslineSection)
+	}
 	currentDoc := tomlpatch.ParseDocument(content)
 	if err := applyCodexAppsUpdate(&currentDoc, choices); err != nil {
 		return "", err
@@ -95,6 +103,72 @@ func PatchConfig(content string, choices *Choices) (string, error) {
 	}
 
 	return rendered, nil
+}
+
+// patchRootStatusline edits a root assignment in place so the wizard does not
+// add a second definition when it renders the ordinary section blocks.
+func patchRootStatusline(content string, choices *Choices) (string, bool, error) {
+	var parser unstable.Parser
+	parser.Reset([]byte(content))
+	dotted := false
+	value := tomlpatch.FormatValue(choices.Statusline)
+	for parser.NextExpression() {
+		expr := parser.Expression()
+		if expr.Kind != unstable.KeyValue {
+			break
+		}
+		key := expr.Key()
+		if !key.Next() || string(key.Node().Data) != statuslineSection {
+			continue
+		}
+		if !key.Next() {
+			table := expr.Value()
+			if table.Kind != unstable.InlineTable {
+				return "", false, fmt.Errorf("%s must be a table", statuslineSection)
+			}
+			if !choices.StatuslineTouched {
+				return content, true, nil
+			}
+			updated, err := patchInlineStatusline(content, table, value)
+			return updated, true, err
+		}
+		dotted = true
+		if choices.StatuslineTouched && key.IsLast() && string(key.Node().Data) == enabledKey {
+			updated, err := replaceRootStatuslineValue(content, expr.Value(), value)
+			return updated, true, err
+		}
+	}
+	if err := parser.Error(); err != nil {
+		return "", false, err
+	}
+	if dotted && choices.StatuslineTouched {
+		content = statuslineSection + "." + enabledKey + " = " + value + "\n" + content
+	}
+	return content, dotted, nil
+}
+
+func patchInlineStatusline(content string, table *unstable.Node, value string) (string, error) {
+	children := table.Children()
+	for children.Next() {
+		field := children.Node()
+		key := field.Key()
+		if key.Next() && key.IsLast() && string(key.Node().Data) == enabledKey {
+			return replaceRootStatuslineValue(content, field.Value(), value)
+		}
+	}
+	offset := table.Raw.Offset + table.Raw.Length
+	assignment := " " + enabledKey + " = " + value
+	if table.Child() != nil {
+		assignment += ","
+	}
+	return content[:offset] + assignment + content[offset:], nil
+}
+
+func replaceRootStatuslineValue(content string, node *unstable.Node, value string) (string, error) {
+	if node.Kind != unstable.Bool {
+		return "", fmt.Errorf("%s.%s must be a boolean", statuslineSection, enabledKey)
+	}
+	return content[:node.Raw.Offset] + value + content[node.Raw.Offset+node.Raw.Length:], nil
 }
 
 // assembleCanonicalConfig renders updated config content in template order.

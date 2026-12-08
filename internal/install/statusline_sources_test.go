@@ -24,6 +24,42 @@ func TestWriteStatuslineSources_SeedsMissingEnabledSources(t *testing.T) {
 	assertStatuslineSourceMatchesTemplate(t, root, ".agent-layer/codex-statusline.toml", "codex-statusline.toml")
 }
 
+func TestWriteStatuslineSources_ClaudeNativeCommand(t *testing.T) {
+	const base = "[statusline]\nenabled = true\n[agents.claude]\nenabled = true\n" +
+		"[agents.claude.agent_specific.statusLine]\npadding = 2\n"
+	const command = "command = 'bash /custom/statusline.sh'\n"
+	for _, tc := range []struct {
+		name   string
+		config string
+		seeds  bool
+	}{
+		{name: "native command", config: base + command},
+		{name: "partial customization", config: base, seeds: true},
+		{name: "Antigravity still uses source", config: base + command + "[agents.antigravity]\nenabled = true\n", seeds: true},
+		{name: "Grok still uses source", config: base + command + "[agents.grok]\nenabled = true\n", seeds: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			configDir := filepath.Join(root, ".agent-layer")
+			if err := os.Mkdir(configDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			inst := &installer{root: root, sys: RealSystem{}}
+			if err := inst.writeStatuslineSources(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.seeds {
+				assertStatuslineSourceMatchesTemplate(t, root, claudeStatuslineSourceRelPath, "claude-statusline.sh")
+			} else {
+				assertNoStatuslineSources(t, root)
+			}
+		})
+	}
+}
+
 func TestWriteStatuslineSources_PreservesExistingCustomSourceWithoutPrompt(t *testing.T) {
 	root := t.TempDir()
 	writeStatuslineConfigForTest(t, root, true, false)

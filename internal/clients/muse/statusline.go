@@ -12,34 +12,62 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
-	"github.com/conn-castle/agent-layer/internal/version"
 )
 
 const (
-	hudMinVersion = "1.4.0"
+	hudMinVersion = "v1.4.0"
 	projectHUD    = `tui.hud={"branch":true,"context":true}`
 )
 
-var hudVersionPattern = regexp.MustCompile(`(?m)^Muse Code (\d+\.\d+\.\d+)(?:[ \t\r]|$)`)
+var hudVersionPattern = regexp.MustCompile(`(?m)^Muse Code (\d+\.\d+\.\d+\S*)(?:[ \t\r]|$)`)
 
 // allowsProjectHUD keeps native commands and explicit configuration on their
 // original path. Muse rejects clashing assignments to a setting or its children.
 func allowsProjectHUD(args []string) bool {
-	for _, arg := range args {
-		switch arg {
-		case "--":
-			return true
-		case "--config", "--help", "-h", "--version", "-V",
-			"resume", "exec", "config", "export", "trace", "model-profile", "skills", "voice", "plugins",
-			"sandbox", "schema", "serve", "attach", "acp", "session-message", "sessions", "mcp",
-			"auth", "login", "logout", "usage", "init", "help":
+	seenPositional := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		name, _, joined := strings.Cut(arg, "=")
+		switch name {
+		case "-c", "--config", "--help", "-h", "--version", "-V":
+			return false
+		case flagWorkspace, flagModel, flagReasoningEffort, flagApprovalMode, flagApprovalJudge,
+			"--agents", "--provider", "--preset", "--contributor-mode", "--effort", "--base-url",
+			"--image", "--worktree-base", "--worktree-existing", "--permission-profile",
+			"--echo-delay-ms", "--sandbox-network":
+			if !joined && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
+			continue
+		case "-w", "--worktree":
+			if !joined && i+1 < len(args) {
+				switch args[i+1] {
+				case "off", "create", "existing":
+					i++
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-c") {
 			return false
 		}
-		if strings.HasPrefix(arg, "-c") || strings.HasPrefix(arg, "--config=") {
+		if seenPositional || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		seenPositional = true
+		switch arg {
+		case "resume", "exec", "config", "export", "trace", "model-profile", "skills", "voice", "plugins",
+			"sandbox", "schema", "serve", "attach", "acp", "session-message", "sessions", "mcp",
+			"auth", "login", "logout", "usage", "init", "help":
 			return false
 		}
 	}
@@ -82,6 +110,5 @@ func supportsHUD(path string, env []string) bool {
 	if match == nil {
 		return false
 	}
-	cmp, err := version.Compare(string(match[1]), hudMinVersion)
-	return err == nil && cmp >= 0
+	return semver.Compare("v"+string(match[1]), hudMinVersion) >= 0
 }

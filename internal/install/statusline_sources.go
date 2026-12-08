@@ -71,14 +71,13 @@ func StatuslineSourceEnabled(cfg *config.Config, relPath string) bool {
 	switch relPath {
 	case claudeStatuslineSourceRelPath:
 		return ((config.IsAgentEnabled(agents.Claude.Enabled) || config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)) &&
-			cfg.StatuslineEnabled(agents.Claude.Statusline)) ||
+			cfg.StatuslineEnabled(agents.Claude.Statusline) && !agents.Claude.OverridesStatuslineCommand()) ||
 			(config.IsAgentEnabled(agents.Antigravity.Enabled) && cfg.StatuslineEnabled(agents.Antigravity.Statusline) &&
 				!config.HasProviderPassthroughKey(agents.Antigravity.AgentSpecific, "statusLine")) ||
 			(config.IsAgentEnabled(agents.Grok.Enabled) && cfg.StatuslineEnabled(agents.Grok.Statusline))
 	case codexStatuslineSourceRelPath:
-		tui, _ := agents.Codex.AgentSpecific["tui"].(map[string]any)
-		_, nativeOverride := tui["status_line"]
-		return !nativeOverride && config.IsAgentEnabled(agents.Codex.Enabled) && cfg.StatuslineEnabled(agents.Codex.Statusline)
+		return !agents.Codex.OverridesStatusline() && config.IsAgentEnabled(agents.Codex.Enabled) &&
+			cfg.StatuslineEnabled(agents.Codex.Statusline)
 	default:
 		return false
 	}

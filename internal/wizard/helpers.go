@@ -132,20 +132,20 @@ func buildSummary(c *Choices) string {
 	return sb.String()
 }
 
-// buildStatuslineSummary reports the project settings before native provider
-// preferences are applied. Read them from the same proposed TOML as the preview.
+// buildStatuslineSummary reports statusline precedence from the proposed TOML.
 func buildStatuslineSummary(cfg *config.Config) string {
 	agents := cfg.Agents
 	providers := []struct {
-		name     string
-		enabled  bool
-		override *bool
+		name           string
+		enabled        bool
+		override       *bool
+		nativeOverride bool
 	}{
-		{"Claude Code", config.IsAgentEnabled(agents.Claude.Enabled) || config.IsAgentEnabled(agents.ClaudeVSCode.Enabled), agents.Claude.Statusline},
-		{"Codex CLI", config.IsAgentEnabled(agents.Codex.Enabled), agents.Codex.Statusline},
-		{"Antigravity", config.IsAgentEnabled(agents.Antigravity.Enabled), agents.Antigravity.Statusline},
-		{"Grok", config.IsAgentEnabled(agents.Grok.Enabled), agents.Grok.Statusline},
-		{"Muse", config.IsAgentEnabled(agents.Muse.Enabled), agents.Muse.Statusline},
+		{"Claude Code", config.IsAgentEnabled(agents.Claude.Enabled) || config.IsAgentEnabled(agents.ClaudeVSCode.Enabled), agents.Claude.Statusline, agents.Claude.OverridesStatuslineCommand()},
+		{"Codex CLI", config.IsAgentEnabled(agents.Codex.Enabled), agents.Codex.Statusline, agents.Codex.OverridesStatusline()},
+		{"Antigravity", config.IsAgentEnabled(agents.Antigravity.Enabled), agents.Antigravity.Statusline, config.HasProviderPassthroughKey(agents.Antigravity.AgentSpecific, "statusLine")},
+		{"Grok", config.IsAgentEnabled(agents.Grok.Enabled), agents.Grok.Statusline, false},
+		{"Muse", config.IsAgentEnabled(agents.Muse.Enabled), agents.Muse.Statusline, false},
 	}
 
 	var summary strings.Builder
@@ -159,6 +159,9 @@ func buildStatuslineSummary(cfg *config.Config) string {
 		if !provider.enabled {
 			state = "inactive"
 			reason = "provider disabled, " + reason
+		} else if provider.nativeOverride {
+			reason = "project setting " + state + ", " + reason
+			state = "native override"
 		}
 		fmt.Fprintf(&summary, "- %s — %s (%s)\n", provider.name, state, reason)
 	}

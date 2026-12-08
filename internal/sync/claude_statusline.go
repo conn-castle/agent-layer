@@ -35,10 +35,9 @@ func legacyClaudeStatuslineSourcePath(root string) string {
 }
 
 // writeClaudeStatusline projects the editable .agent-layer/claude-statusline.sh
-// source into .claude/claude-statusline.sh when the status line is explicitly
-// enabled. When disabled or absent, it removes any previously generated copy so
-// a stale script does not linger. No release projected .claude/statusline.sh, so
-// that path is user-owned and never removed.
+// source into .claude/claude-statusline.sh for Claude's managed command. When
+// disabled, it removes the generated copy. No release projected
+// .claude/statusline.sh, so that path is user-owned and never removed.
 func writeClaudeStatusline(sys System, root string, project *config.ProjectConfig) error {
 	return writeClaudeStatuslineForWorkspace(sys, root, root, project)
 }
@@ -49,6 +48,11 @@ func writeClaudeStatuslineForWorkspace(sys System, configRoot, workspaceRoot str
 		if err := sys.Remove(dest); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf(messages.SyncRemoveFailedFmt, dest, err)
 		}
+		return nil
+	}
+	if project.Config.Agents.Claude.OverridesStatuslineCommand() {
+		// An explicit command owns its dependencies, which may include an
+		// existing copy. Leave it in place without resolving the source.
 		return nil
 	}
 

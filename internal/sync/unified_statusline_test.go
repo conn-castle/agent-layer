@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,66 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
+
+func TestSyncClaudeStatuslineNativeCommand(t *testing.T) {
+	root, project := loadSyncFixtureProject(t)
+	cfg := &project.Config
+	cfg.Statusline.Enabled = testutil.BoolPtr(true)
+	cfg.Agents.Claude.Statusline = nil
+	cfg.Agents.Antigravity.Enabled = testutil.BoolPtr(false)
+	cfg.Agents.Grok.Enabled = testutil.BoolPtr(false)
+	statusline := map[string]any{"command": "bash /custom/statusline.sh", "padding": 2}
+	cfg.Agents.Claude.AgentSpecific = map[string]any{"statusLine": statusline}
+	source := claudeStatuslineSourcePath(root)
+	require.NoError(t, os.Remove(source))
+	require.NoFileExists(t, legacyClaudeStatuslineSourcePath(root))
+
+	syncClaude := func() map[string]any {
+		t.Helper()
+		_, err := RunWithProject(RealSystem{}, root, project)
+		require.NoError(t, err)
+		data := readFileForTest(t, filepath.Join(root, ".claude", "settings.json"))
+		var settings map[string]any
+		require.NoError(t, json.Unmarshal([]byte(data), &settings))
+		block, ok := settings["statusLine"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "command", block["type"])
+		assert.Equal(t, float64(2), block["padding"])
+		return block
+	}
+
+	assert.Equal(t, statusline["command"], syncClaude()["command"])
+	assert.NoFileExists(t, claudeStatuslinePath(root))
+	assert.NoFileExists(t, source)
+
+	delete(statusline, "command")
+	const script = "#!/bin/sh\nprintf 'managed statusline\\n'\n"
+	require.NoError(t, os.WriteFile(source, []byte(script), 0o600))
+	assert.Contains(t, syncClaude()["command"], claudeStatuslinePath(root))
+	assert.Equal(t, script, readFileForTest(t, claudeStatuslinePath(root)))
+
+	statusline["command"] = "bash /custom/statusline.sh"
+	require.NoError(t, os.Remove(source))
+	assert.Equal(t, statusline["command"], syncClaude()["command"])
+	assert.Equal(t, script, readFileForTest(t, claudeStatuslinePath(root)))
+
+	cfg.Agents.Antigravity.Enabled = testutil.BoolPtr(true)
+	_, err := RunWithProject(RealSystem{}, root, project)
+	require.ErrorContains(t, err, "Antigravity statusline")
+	require.ErrorContains(t, err, "al wizard")
+
+	legacy := legacyClaudeStatuslineSourcePath(root)
+	require.NoError(t, os.WriteFile(legacy, []byte(script), 0o600))
+	cfg.Agents.Grok.Enabled = testutil.BoolPtr(true)
+	assert.Equal(t, statusline["command"], syncClaude()["command"])
+	agy, err := readAntigravitySettings(RealSystem{}, antigravitySettingsPath(root))
+	require.NoError(t, err)
+	agyStatusline, ok := agy["statusLine"].(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, agyStatusline["command"], legacy)
+	assert.Contains(t, readFileForTest(t, filepath.Join(root, ".grok-config", "config.toml")), legacy)
+	assert.NoFileExists(t, source)
+}
 
 func TestUnifiedStatuslineSync(t *testing.T) {
 	root, project := loadSyncFixtureProject(t)

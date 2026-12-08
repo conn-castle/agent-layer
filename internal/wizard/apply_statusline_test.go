@@ -48,6 +48,29 @@ func TestStatuslineSourceChanges_CreateSelectedVisibleSources(t *testing.T) {
 	assert.Equal(t, "# authored since preview\n", string(data))
 }
 
+func TestStatuslineSourceChanges_SkipClaudeNativeCommand(t *testing.T) {
+	root := t.TempDir()
+	enabled := true
+	cfg := &config.Config{
+		Statusline: config.StatuslineConfig{Enabled: &enabled},
+		Agents: config.AgentsConfig{
+			Claude: config.ClaudeConfig{
+				Enabled: &enabled,
+				AgentSpecific: map[string]any{
+					"statusLine": map[string]any{"command": "bash /custom/statusline.sh"},
+				},
+			},
+			Codex: config.CodexConfig{Enabled: &enabled},
+		},
+	}
+	changes, err := computeStatuslineSourceChangeSet(root, cfg)
+	require.NoError(t, err)
+	assert.NotContains(t, buildStatuslineSourcePreview(changes), ".agent-layer/claude-statusline.sh")
+	require.NoError(t, applyStatuslineSourceChanges(root, changes))
+	assert.NoFileExists(t, filepath.Join(root, ".agent-layer", "claude-statusline.sh"))
+	assertStatuslineTemplateWritten(t, root, ".agent-layer/codex-statusline.toml", "codex-statusline.toml", 0o644)
+}
+
 func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing.T) {
 	t.Run("requires enabled visible provider", func(t *testing.T) {
 		root := t.TempDir()

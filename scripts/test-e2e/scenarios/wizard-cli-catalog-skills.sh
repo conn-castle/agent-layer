@@ -45,7 +45,7 @@ run_scenario_wizard_cli_catalog_skills() {
   },
   "confirm": {
     "Isolate Claude settings and caches per repo? (auth remains shared globally — upstream limitation)": false,
-    "Enable custom status bars by default?": false,
+    "Enable custom status bars by default? Per-agent settings take precedence.": false,
     "Enable warnings for performance and usage issues?": true,
     "Apply these config, secret, skills, instructions, memory-file, gitignore-source, and statusline-source changes?": true
   }

@@ -90,7 +90,7 @@ const (
 	WizardGitTrackAgentLayerLabel        = ".agent-layer/"
 	WizardGitTrackDocsAgentLayerLabel    = "docs/agent-layer/"
 
-	WizardStatuslinePrompt = "Enable custom status bars by default?"
+	WizardStatuslinePrompt = "Enable custom status bars by default? Per-agent settings take precedence."
 
 	// WizardClaudeFeaturesTitle labels the Claude feature multi-select. Checked =
 	// keep the feature enabled (Claude Code's native default); unchecking disables

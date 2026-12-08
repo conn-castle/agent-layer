@@ -909,3 +909,30 @@ func TestWizardUnifiedStatuslinePreviewAndApply(t *testing.T) {
 	assert.False(t, parsed.StatuslineEnabled(parsed.Agents.Codex.Statusline))
 	assert.False(t, parsed.StatuslineEnabled(parsed.Agents.Muse.Statusline))
 }
+
+func TestWizardStatuslineSummaryReportsNativeOverrides(t *testing.T) {
+	cfg, err := config.ParseConfigLenient([]byte(`
+[statusline]
+enabled = true
+[agents.claude]
+enabled = true
+[agents.claude.agent_specific.statusLine]
+command = "bash /custom/statusline.sh"
+[agents.codex]
+enabled = true
+[agents.codex.agent_specific.tui]
+status_line = ["model"]
+[agents.antigravity]
+enabled = true
+[agents.antigravity.agent_specific.statusLine]
+command = "bash /custom/statusline.sh"
+`), "wizard preview")
+	require.NoError(t, err)
+	summary := buildStatuslineSummary(cfg)
+	for _, name := range []string{"Claude Code", "Codex CLI", "Antigravity"} {
+		assert.Contains(t, summary, name+" — native override (project setting on, inherits default)")
+	}
+
+	delete(cfg.Agents.Claude.AgentSpecific["statusLine"].(map[string]any), "command")
+	assert.Contains(t, buildStatuslineSummary(cfg), "Claude Code — on (inherits default)")
+}
