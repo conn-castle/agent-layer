@@ -352,7 +352,11 @@ func TestSyncPrunesCodexTrustForReoccupiedAndPrunableWorktrees(t *testing.T) {
 	require.NotContains(t, projects, reoccupied)
 	require.NotContains(t, projects, prunable)
 
-	require.NoError(t, os.Mkdir(offline, 0o750))
+	if runtime.GOOS == "windows" {
+		require.NoError(t, os.Mkdir(offline, 0o750))
+	} else {
+		require.NoError(t, os.Symlink(offline+"-missing", offline))
+	}
 	_, err = RunContext(context.Background(), mainDir)
 	require.NoError(t, err)
 	require.NotContains(t, readCodexTestProjects(t, configPath), offline)
@@ -368,35 +372,74 @@ func TestSyncCodexWorktreeTrustWithGitDiscoveryUnavailable(t *testing.T) {
 		return w.Code == warnings.CodeCodexWorktreeTrustPruneFailed
 	}
 
-	t.Run("worktree listing unavailable", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("Git stub requires a POSIX shell")
-		}
-		git, err := exec.LookPath("git")
-		require.NoError(t, err)
-		binDir := t.TempDir()
-		script := `#!/bin/sh
-if [ "$1" = "-C" ] && [ "$3" = "worktree" ] && [ "$4" = "list" ]; then
-  printf '%s\n' 'test worktree listing failed' >&2
-  exit 1
-fi
-exec "$AL_TEST_REAL_GIT" "$@"
-`
-		require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o700)) // #nosec G306 -- executable stub in the test's private bin directory.
-		t.Setenv("AL_TEST_REAL_GIT", git)
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-		content := "model = \"stale-managed-model\"\n\n" + readTestFile(t, configPath)
-		require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
-		result, err := RunContext(context.Background(), mainDir)
-		require.NoError(t, err)
-		require.NotContains(t, readTestFile(t, configPath), "stale-managed-model")
-		require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[worktree]["trust_level"])
+	assertPruningWarning := func(t *testing.T, result *Result) warnings.Warning {
+		t.Helper()
 		i := slices.IndexFunc(result.Warnings, isPruningWarning)
 		require.GreaterOrEqual(t, i, 0, "worktree discovery failure must be visible in sync warnings")
 		warning := result.Warnings[i]
 		require.Equal(t, configPath, warning.Subject)
 		require.Len(t, warning.Details, 1)
-		require.Contains(t, warning.Details[0], "test worktree listing failed")
+		require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[worktree]["trust_level"])
+		return warning
+	}
+
+	for name, command := range map[string]string{
+		"worktree listing unavailable":    "worktree list",
+		"worktree validation unavailable": "rev-parse --resolve-git-dir",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				t.Skip("Git stub requires a POSIX shell")
+			}
+			git, err := exec.LookPath("git")
+			require.NoError(t, err)
+			binDir := t.TempDir()
+			script := `#!/bin/sh
+if [ "$1" = "-C" ] && [ "$3 $4" = "$AL_TEST_FAIL_GIT_COMMAND" ]; then
+  printf '%s\n' 'test Git command failed' >&2
+  exit 1
+fi
+exec "$AL_TEST_REAL_GIT" "$@"
+`
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o700)) // #nosec G306 -- executable stub in the test's private bin directory.
+			t.Setenv("AL_TEST_REAL_GIT", git)
+			t.Setenv("AL_TEST_FAIL_GIT_COMMAND", command)
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			content := "model = \"stale-managed-model\"\n\n" + readTestFile(t, configPath)
+			require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
+			result, err := RunContext(context.Background(), mainDir)
+			require.NoError(t, err)
+			require.NotContains(t, readTestFile(t, configPath), "stale-managed-model")
+			warning := assertPruningWarning(t, result)
+			require.Contains(t, warning.Details[0], "test Git command failed")
+		})
+	}
+
+	t.Run("Git metadata target unavailable", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("fixture requires symlink creation")
+		}
+		// Disable Muse here so its independent checks for storing resolved
+		// credentials do not mask the Codex cleanup behavior under test.
+		projectConfig := filepath.Join(mainDir, ".agent-layer", "config.toml")
+		original := readTestFile(t, projectConfig)
+		withoutMuse := strings.Replace(original, "[agents.muse]\nenabled = true", "[agents.muse]\nenabled = false", 1)
+		require.NoError(t, os.WriteFile(projectConfig, []byte(withoutMuse), 0o600))
+		t.Cleanup(func() {
+			require.NoError(t, os.WriteFile(projectConfig, []byte(original), 0o600))
+		})
+
+		marker := filepath.Join(mainDir, ".git")
+		saved := filepath.Join(filepath.Dir(mainDir), "saved-git")
+		require.NoError(t, os.Rename(marker, saved))
+		t.Cleanup(func() {
+			require.NoError(t, os.Remove(marker))
+			require.NoError(t, os.Rename(saved, marker))
+		})
+		require.NoError(t, os.Symlink(saved+"-unavailable", marker))
+		result, err := RunContext(context.Background(), mainDir)
+		require.NoError(t, err)
+		assertPruningWarning(t, result)
 	})
 
 	t.Run("no repository metadata", func(t *testing.T) {

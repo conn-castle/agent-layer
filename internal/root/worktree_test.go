@@ -198,6 +198,20 @@ func TestHasLiveLinkedWorktreesSkipsUnresolvableEntry(t *testing.T) {
 	require.False(t, HasLiveLinkedWorktrees(mainDir))
 }
 
+func TestLiveWorktreeRootsSkipsMalformedGitFile(t *testing.T) {
+	base := t.TempDir()
+	mainDir := testutil.InitGitRepo(t, filepath.Join(base, "main"))
+	broken := testutil.AddWorktree(t, mainDir, filepath.Join(base, "broken"), "broken")
+	live := testutil.AddWorktree(t, mainDir, filepath.Join(base, "live"), "live")
+	testutil.RunGit(t, mainDir, "worktree", "lock", broken)
+	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("invalid gitfile\n"), 0o600))
+
+	root, roots, err := LiveWorktreeRoots(mainDir)
+	require.NoError(t, err)
+	require.Equal(t, mainDir, root)
+	require.Equal(t, []string{live}, roots)
+}
+
 // Git paths are data: a checkout whose name ends in a space or contains a
 // newline must resolve to itself, never to a trimmed or truncated sibling.
 func TestFindProjectRootsPreservesGitPathsVerbatim(t *testing.T) {

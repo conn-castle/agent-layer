@@ -88,12 +88,19 @@ func FindRepoRoot(start string) (string, error) {
 
 // FindGitRoot walks upward from an absolute directory to locate a .git marker.
 // It recognizes both ordinary repositories and linked-worktree gitfiles.
+// A symlink whose target is unavailable is an error, not an absent marker.
 func FindGitRoot(start string) (string, bool, error) {
 	dir := start
 	for {
 		candidate := filepath.Join(dir, gitDir)
-		info, err := os.Stat(candidate)
+		info, err := os.Lstat(candidate)
 		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				info, err = os.Stat(candidate)
+				if err != nil {
+					return "", false, fmt.Errorf(messages.RootCheckPathFmt, candidate, err)
+				}
+			}
 			if info.IsDir() || info.Mode().IsRegular() {
 				return dir, true, nil
 			}

@@ -119,10 +119,11 @@ func LiveWorktreeRoots(dir string) (string, []string, error) {
 	}
 	entries, err := listWorktrees(physical)
 	if err != nil {
-		if _, found, probeErr := FindGitRoot(physical); probeErr == nil && !found {
+		_, found, probeErr := FindGitRoot(physical)
+		if probeErr == nil && !found {
 			return "", nil, nil
 		}
-		return "", nil, err
+		return "", nil, errors.Join(err, probeErr)
 	}
 	if len(entries) == 0 || !filepath.IsAbs(entries[0].path) || entries[0].bare {
 		return "", nil, fmt.Errorf("unable to determine main Git worktree for %s", dir)
@@ -151,7 +152,14 @@ func LiveWorktreeRoots(dir string) (string, []string, error) {
 		info, err := os.Stat(e.path)
 		if errors.Is(err, os.ErrNotExist) {
 			if e.locked {
-				roots = append(roots, filepath.Clean(e.path))
+				// A dangling symlink occupies the path even though Stat cannot
+				// follow it. Only a missing path can keep an offline grant.
+				_, pathErr := os.Lstat(e.path)
+				if errors.Is(pathErr, os.ErrNotExist) {
+					roots = append(roots, filepath.Clean(e.path))
+				} else if pathErr != nil {
+					return "", nil, fmt.Errorf("inspect Git worktree %s: %w", e.path, pathErr)
+				}
 			}
 			continue
 		}
@@ -180,29 +188,50 @@ func LiveWorktreeRoots(dir string) (string, []string, error) {
 // can list a registration even when another checkout occupies its old path.
 func hasRegisteredGitFile(root, registry string) (bool, error) {
 	gitFile := filepath.Join(root, gitDir)
-	info, err := os.Stat(gitFile)
+	info, err := os.Lstat(gitFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if !info.Mode().IsRegular() {
+	if info.Mode()&os.ModeSymlink != 0 {
+		info, err = os.Stat(gitFile)
+		if err != nil {
+			return false, err
+		}
+	}
+	// Git rejects gitfiles larger than 1 MiB.
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
 		return false, nil
 	}
-	gitDirOutput, err := gitOutput(root, "rev-parse", "--resolve-git-dir", gitDir)
+	gitfile, err := os.ReadFile(gitFile) // #nosec G304 -- read the regular Git marker of a listed worktree.
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return false, nil
-		}
 		return false, err
 	}
-	adminDir := canonicalPath(root, trimGitLine(gitDirOutput))
+	adminPath, ok := strings.CutPrefix(strings.TrimRight(string(gitfile), "\r\n"), "gitdir: ")
+	if !ok || adminPath == "" || strings.ContainsRune(adminPath, 0) {
+		return false, nil
+	}
+	if !filepath.IsAbs(adminPath) {
+		adminPath = root + string(filepath.Separator) + adminPath
+	}
+	adminDir, err := filepath.EvalSymlinks(adminPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	if !providerhome.SamePath(filepath.Dir(adminDir), registry) {
 		return false, nil
 	}
-	backlink, err := os.ReadFile(filepath.Join(adminDir, "gitdir")) // #nosec G304 -- read the Git worktree registration under the verified registry.
+	registered, err := os.OpenRoot(registry)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = registered.Close() }()
+	backlink, err := registered.ReadFile(filepath.Join(filepath.Base(adminDir), "gitdir"))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -213,7 +242,13 @@ func hasRegisteredGitFile(root, registry string) (bool, error) {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(adminDir, target)
 	}
-	return filepath.Base(target) == gitDir && providerhome.SamePath(filepath.Dir(target), root), nil
+	if filepath.Base(target) != gitDir || !providerhome.SamePath(filepath.Dir(target), root) {
+		return false, nil
+	}
+	// A structurally valid registration still needs Git validation. Its
+	// failure does not establish that the checkout is stale.
+	_, err = gitOutput(root, "rev-parse", "--resolve-git-dir", gitDir)
+	return err == nil, err
 }
 
 // IsLiveLinkedWorktreeRoot reports whether dir is either the Git root of a live
