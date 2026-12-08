@@ -70,6 +70,12 @@ func TestCancelSettlesReservationExpiry(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
+				// Even before Cancel settles expiry, continue reports 81 rather than 86.
+				err := Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
+				var exitErr *ExitError
+				if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationExpired {
+					t.Fatalf("continue unretired expired reservation = %v, want exit %d", err, ExitReservationExpired)
+				}
 			}
 			for range 2 {
 				if err := Cancel(CancelRequest{Root: root, InvocationID: reservation.InvocationID}); err != nil {
@@ -97,6 +103,15 @@ func TestCancelSettlesReservationExpiry(t *testing.T) {
 			var exitErr *ExitError
 			if !errors.As(err, &exitErr) || exitErr.Code != wantCode {
 				t.Fatalf("start cancelled reservation = %v, want exit %d", err, wantCode)
+			}
+			err = Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
+			if !errors.As(err, &exitErr) || exitErr.Code != wantCode {
+				t.Fatalf("continue retired reservation = %v, want exit %d", err, wantCode)
+			}
+			handle := reservation.Handle
+			err = Reserve(ReserveOptions{Root: root, ContinueHandle: &handle})
+			if !errors.As(err, &exitErr) || exitErr.Code != wantCode {
+				t.Fatalf("reserve --continue retired reservation = %v, want exit %d", err, wantCode)
 			}
 		})
 	}

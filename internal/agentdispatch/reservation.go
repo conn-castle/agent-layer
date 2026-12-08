@@ -454,7 +454,16 @@ func pendingContinuationReservationError(handle string, reservationID string) er
 func checkContinuationEligible(root string, session Session, current RunRecord) (targetMeta, error) {
 	if session.State == sessionStateReserved {
 		if current.LaunchDigest != "" {
+			if !terminalDispatchState(current.State) && invocationOwnership(current) != ownershipDead {
+				return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is already active in run %s", session.Name, current.ID))
+			}
 			return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("dispatch conversation %q cannot be continued: its reserved start of invocation %s was interrupted before the conversation was recorded; inspect that invocation and start a new conversation", session.Name, current.ID))
+		}
+		if current.State == dispatchStateReserved {
+			expireReservation(&current, time.Now().UTC())
+		}
+		if current.State != dispatchStateReserved {
+			return targetMeta{}, reportUnstartableReservation(current, session.Name, "")
 		}
 		return targetMeta{}, exitError(ExitReservationNeverStarted, fmt.Sprintf("dispatch conversation %q is a reservation that never started; launch it with `al dispatch start --reservation`", session.Name))
 	}
