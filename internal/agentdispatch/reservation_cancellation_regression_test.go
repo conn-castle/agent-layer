@@ -42,7 +42,7 @@ func TestCancelledReservationCannotReopenSession(t *testing.T) {
 			}
 			err = Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
 			var exitErr *ExitError
-			if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable || !strings.Contains(err.Error(), "reserved start") {
+			if !errors.As(err, &exitErr) || exitErr.Code != ExitContinuationAcceptanceUnknown || !strings.Contains(err.Error(), "reserved start") {
 				t.Fatalf("continue cancelled reservation = %v", err)
 			}
 		})
@@ -97,6 +97,15 @@ func TestCancelSettlesReservationExpiry(t *testing.T) {
 			var exitErr *ExitError
 			if !errors.As(err, &exitErr) || exitErr.Code != wantCode {
 				t.Fatalf("start cancelled reservation = %v, want exit %d", err, wantCode)
+			}
+			err = Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
+			if !errors.As(err, &exitErr) || exitErr.Code != wantCode {
+				t.Fatalf("continue retired reservation = %v, want exit %d", err, wantCode)
+			}
+			handle := reservation.Handle
+			err = Reserve(ReserveOptions{Root: root, ContinueHandle: &handle})
+			if !errors.As(err, &exitErr) || exitErr.Code != wantCode {
+				t.Fatalf("reserve --continue retired reservation = %v, want exit %d", err, wantCode)
 			}
 		})
 	}

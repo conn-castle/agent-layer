@@ -689,8 +689,8 @@ func TestContinuationReservationEligibilityCheckedAtReserveAndLaunch(t *testing.
 		handle := startRes.Handle
 		err := Reserve(ReserveOptions{Root: root, ContinueHandle: &handle})
 		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable {
-			t.Fatalf("reserve --continue on unstarted start reservation = %v, want ExitUnavailable", err)
+		if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationNeverStarted {
+			t.Fatalf("reserve --continue on unstarted start reservation = %v, want ExitReservationNeverStarted", err)
 		}
 	})
 
@@ -768,8 +768,8 @@ func TestContinuationReservationEligibilityCheckedAtReserveAndLaunch(t *testing.
 		handle := session.Name
 		err = Reserve(ReserveOptions{Root: root, ContinueHandle: &handle})
 		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable {
-			t.Fatalf("reserve on unknown-acceptance conversation = %v, want ExitUnavailable", err)
+		if !errors.As(err, &exitErr) || exitErr.Code != ExitContinuationAcceptanceUnknown {
+			t.Fatalf("reserve on unknown-acceptance conversation = %v, want ExitContinuationAcceptanceUnknown", err)
 		}
 	})
 

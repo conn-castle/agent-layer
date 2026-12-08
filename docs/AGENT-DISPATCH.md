@@ -734,7 +734,8 @@ unavailable.
 bounded interval like any other nonterminal invocation, but its timeout result
 reports `reserved` rather than `running`, with `condition_met: false`. `cancel`
 retires an unstarted reservation as `cancelled` with confirmed termination,
-without launching. `continue` rejects a start reservation that never started.
+without launching. `continue` rejects a live start reservation that never started
+(exit 86), and reports exit 81 or 83 if it expired or was cancelled before launch.
 
 A reservation that is not started within `dispatch.reservation_expiry_days`
 (default 7) is retired as `cancelled` with the error `reservation expired
@@ -745,15 +746,24 @@ retention. Retention also applies to a started reservation: once its invocation
 ended longer ago than the retention window, even while later continuations keep
 the conversation, a repeat launch fails with exit 80.
 
-`start --reservation` and `continue --reservation` fail with these exit codes.
-None of them launches anything:
+`start --reservation` and `continue --reservation` fail with exit codes 80–83
+when lookup of their selected reservation fails (`continue --reservation` checks
+the selected continuation reservation and returns 80 if given a start
+reservation's ID). `continue` and `reserve --continue` also return exit 81 or 83
+when targeting a conversation whose unstarted start reservation expired or was
+cancelled, and exit 86 when targeting a live unstarted start reservation;
+`continue`, `reserve --continue`, and `continue --reservation` return exit 87
+when provider acceptance is unknown with no recorded provider session ID. None
+of them launches anything:
 
-| Exit code | Meaning |
-| --- | --- |
-| 80 | Not found: the selector names no matching reservation, for example a typo, an invented or empty value, the wrong reservation kind or conversation handle, a non-reservation target, or a reservation already removed by retention. |
-| 81 | Expired: the reservation expired before it started. It never launched and never will; reserve again. |
-| 82 | Already started: this reservation has claimed its one launch. Inspect it before taking further action; nothing new was launched. |
-| 83 | Cancelled: the reservation was cancelled before it started. It never launched and never will. |
+| Exit code | Commands | Meaning |
+| --- | --- | --- |
+| 80 | `start --reservation`, `continue --reservation` | Not found: the selector names no matching reservation, for example a typo, an invented or empty value, the wrong reservation kind or conversation handle, a non-reservation target, or a reservation already removed by retention. |
+| 81 | `start --reservation`, `continue --reservation`, `continue`, `reserve --continue` | Expired: the reservation expired before it started (`continue --reservation` reports the selected continuation reservation; `continue` and `reserve --continue` report an expired unstarted start reservation). It never launched and never will; reserve again. |
+| 82 | `start --reservation`, `continue --reservation` | Already started: this reservation has claimed its one launch. Inspect it before taking further action; nothing new was launched. |
+| 83 | `start --reservation`, `continue --reservation`, `continue`, `reserve --continue` | Cancelled: the reservation was cancelled before it started (`continue --reservation` reports the selected continuation reservation; `continue` and `reserve --continue` report a cancelled unstarted start reservation). It never launched and never will. |
+| 86 | `continue`, `reserve --continue` | Never started: continuation targeted a live reserved conversation whose first invocation never started; launch it with `start --reservation`. |
+| 87 | `continue`, `reserve --continue`, `continue --reservation` | Acceptance unknown: continuation targeted a conversation with no recorded provider session ID and unknown provider acceptance (including an interrupted or cancelled-after-claim reserved start once termination is confirmed); inspect the previous run before starting a new conversation. |
 
 Other failures keep the ordinary dispatch exit codes. A launch that fails
 before it claims the reservation, for example because the agent is disabled

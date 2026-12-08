@@ -1007,7 +1007,11 @@ repo-local `dispatch.max_depth` behavior) and returns immediately. Once a
 dispatched worker reaches its effective depth cap, state-changing dispatch
 operations (`reserve`, `start`, `continue`, `cancel` via CLI or MCP) fail
 immediately with exit 75 while read-only operations (`options`, `wait`,
-`inspect`, `output`, `quota`) remain allowed.
+`inspect`, `output`, `quota`) remain allowed. Reservation lookup and
+continuation-eligibility checks use dedicated exit codes: 80 (not found), 81
+(expired), 82 (already started), 83 (cancelled before launch), 86 (live start
+reservation never started), and 87 (provider acceptance unknown with no
+recorded provider session ID).
 `wait` blocks for up to eight minutes. If the invocation remains active, it
 returns `running` without changing that invocation; call `wait` again with the
 same handle. Completed output is stored atomically in the immutable Markdown

@@ -186,8 +186,9 @@ func TestReservedStartLaunchesOnce(t *testing.T) {
 }
 
 // TestContinueExplainsInterruptedReservedStart covers a start that claimed its
-// reservation but died before recording the conversation: continue must not
-// claim the reservation never started.
+// reservation before recording the conversation: a live claim stays unavailable,
+// while a dead launcher reports ExitContinuationAcceptanceUnknown instead of
+// claiming the reservation never started.
 func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
@@ -199,8 +200,39 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	}
 	err := Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
 	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable || strings.Contains(err.Error(), "never started") || !strings.Contains(err.Error(), reservation.InvocationID) {
+	if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable || !strings.Contains(err.Error(), "already active") {
+		t.Fatalf("continue during live reserved start claim = %v, want ExitUnavailable", err)
+	}
+	if _, err := updateRunEvidence(filepathForRun(root, reservation.InvocationID), func(current *RunRecord) error {
+		current.LauncherPID = 99999999
+		current.LauncherStartIdentity = "dead-launcher"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err = Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
+	if !errors.As(err, &exitErr) || exitErr.Code != ExitContinuationAcceptanceUnknown || strings.Contains(err.Error(), "never started") || !strings.Contains(err.Error(), reservation.InvocationID) {
 		t.Fatalf("continue after an interrupted reserved start = %v", err)
+	}
+	// An expired unstarted reservation is retired on disk and reports exit 81.
+	expiredRes := reserveInTest(t, root)
+	if _, err := updateRunEvidence(filepathForRun(root, expiredRes.InvocationID), func(current *RunRecord) error {
+		past := time.Now().UTC().Add(-time.Minute)
+		current.ReservationExpiresAt = &past
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err = Continue(ContinueOptions{Root: root, Handle: expiredRes.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
+	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationExpired {
+		t.Fatalf("continue expired unretired reservation = %v, want exit %d", err, ExitReservationExpired)
+	}
+	retired, err := loadRunRecord(root, expiredRes.InvocationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retired.State != dispatchStateCancelled || retired.TerminalReason != terminalReasonReservationExpired || !retired.TerminationConfirmed {
+		t.Fatalf("expired reservation not retired on disk: %#v", retired)
 	}
 }
 

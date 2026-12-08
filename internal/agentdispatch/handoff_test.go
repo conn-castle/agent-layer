@@ -150,7 +150,7 @@ func TestContinueWithoutIdentityRequiresProvenSafeRetry(t *testing.T) {
 					t.Fatalf("safe retry rejected: %v", err)
 				}
 			} else {
-				requireDispatchExitCode(t, err, ExitUnavailable)
+				requireDispatchExitCode(t, err, ExitContinuationAcceptanceUnknown)
 				if launched || !strings.Contains(err.Error(), "no provider session ID") {
 					t.Fatalf("unsafe continuation: launched=%t, err=%v", launched, err)
 				}
