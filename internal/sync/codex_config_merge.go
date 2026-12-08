@@ -1202,7 +1202,7 @@ func (e *codexTomlEditor) pruneWorktreeTrust(existing map[string]any, managed co
 		if strings.TrimSpace(strings.TrimPrefix(comment, "#")) != codexWorktreeTrustMarker {
 			return
 		}
-		if _, explicit := valueAtPath(managed.AgentSpecific, info.tablePath); explicit {
+		if _, explicit := valueAtPath(managed.AgentSpecific, info.fullPath); explicit {
 			e.lines[info.start] = strings.TrimRight(stripLineComment(line), " \t")
 			return
 		}
