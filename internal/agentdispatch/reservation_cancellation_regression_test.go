@@ -70,12 +70,6 @@ func TestCancelSettlesReservationExpiry(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				// Even before Cancel settles expiry, continue reports 81 rather than 86.
-				err := Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
-				var exitErr *ExitError
-				if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationExpired {
-					t.Fatalf("continue unretired expired reservation = %v, want exit %d", err, ExitReservationExpired)
-				}
 			}
 			for range 2 {
 				if err := Cancel(CancelRequest{Root: root, InvocationID: reservation.InvocationID}); err != nil {

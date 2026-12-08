@@ -454,13 +454,10 @@ func pendingContinuationReservationError(handle string, reservationID string) er
 func checkContinuationEligible(root string, session Session, current RunRecord) (targetMeta, error) {
 	if session.State == sessionStateReserved {
 		if current.LaunchDigest != "" {
-			if !terminalDispatchState(current.State) && invocationOwnership(current) != ownershipDead {
+			if !terminalDispatchState(current.State) || activeClaimBlocksReplacement(current) {
 				return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is already active in run %s", session.Name, current.ID))
 			}
 			return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("dispatch conversation %q cannot be continued: its reserved start of invocation %s was interrupted before the conversation was recorded; inspect that invocation and start a new conversation", session.Name, current.ID))
-		}
-		if current.State == dispatchStateReserved {
-			expireReservation(&current, time.Now().UTC())
 		}
 		if current.State != dispatchStateReserved {
 			return targetMeta{}, reportUnstartableReservation(current, session.Name, "")
@@ -605,9 +602,6 @@ func reconcileCurrentSessionRunLocked(root string, session *Session, now time.Ti
 	current, err := currentSessionRun(root, *session)
 	if err != nil {
 		return RunRecord{}, err
-	}
-	if session.State == sessionStateReserved {
-		return current, nil
 	}
 	dir := filepathForRun(root, current.ID)
 	if !current.TerminationConfirmed {

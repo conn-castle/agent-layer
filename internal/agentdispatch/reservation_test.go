@@ -214,6 +214,26 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.Code != ExitContinuationAcceptanceUnknown || strings.Contains(err.Error(), "never started") || !strings.Contains(err.Error(), reservation.InvocationID) {
 		t.Fatalf("continue after an interrupted reserved start = %v", err)
 	}
+	// An expired unstarted reservation is retired on disk and reports exit 81.
+	expiredRes := reserveInTest(t, root)
+	if _, err := updateRunEvidence(filepathForRun(root, expiredRes.InvocationID), func(current *RunRecord) error {
+		past := time.Now().UTC().Add(-time.Minute)
+		current.ReservationExpiresAt = &past
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err = Continue(ContinueOptions{Root: root, Handle: expiredRes.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
+	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationExpired {
+		t.Fatalf("continue expired unretired reservation = %v, want exit %d", err, ExitReservationExpired)
+	}
+	retired, err := loadRunRecord(root, expiredRes.InvocationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retired.State != dispatchStateCancelled || retired.TerminalReason != terminalReasonReservationExpired || !retired.TerminationConfirmed {
+		t.Fatalf("expired reservation not retired on disk: %#v", retired)
+	}
 }
 
 // TestRepeatedStartAfterInterruptedClaimGuidesInspect covers the crash window
