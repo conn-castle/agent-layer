@@ -1,5 +1,7 @@
 package pricing
 
+import "encoding/json"
+
 // Tokens holds provider counts without guessing at fields the provider omitted.
 type Tokens struct {
 	InputTokens         *int `json:"input_tokens,omitempty"`
@@ -56,15 +58,15 @@ func (u StreamUsage) Tokens() Tokens {
 
 // ACPUsage describes the usage payload used by the ACP prompt response.
 type ACPUsage struct {
-	InputTokens         *int   `json:"inputTokens"`
-	OutputTokens        *int   `json:"outputTokens"`
-	CachedReadTokens    *int   `json:"cachedReadTokens"`
-	CacheCreationTokens *int   `json:"cacheCreationTokens"`
-	CachedWriteTokens   *int   `json:"cachedWriteTokens"`
-	ReasoningTokens     *int   `json:"reasoningTokens"`
-	ThoughtTokens       *int   `json:"thoughtTokens"`
-	CostUSDTicks        *int64 `json:"costUsdTicks"`
-	ModelCalls          int    `json:"modelCalls"`
+	InputTokens         *int            `json:"inputTokens"`
+	OutputTokens        *int            `json:"outputTokens"`
+	CachedReadTokens    *int            `json:"cachedReadTokens"`
+	CacheCreationTokens *int            `json:"cacheCreationTokens"`
+	CachedWriteTokens   *int            `json:"cachedWriteTokens"`
+	ReasoningTokens     *int            `json:"reasoningTokens"`
+	ThoughtTokens       *int            `json:"thoughtTokens"`
+	CostUSDTicks        *int64          `json:"costUsdTicks"`
+	ModelCalls          json.RawMessage `json:"modelCalls"`
 }
 
 // StreamUsage normalizes ACP token fields and cache accounting for pricing.
@@ -76,13 +78,16 @@ func (u ACPUsage) StreamUsage(provider string) StreamUsage {
 	if reasoning == nil {
 		reasoning = u.ThoughtTokens
 	}
+	// A malformed optional count must leave the other usage fields readable.
+	var modelCalls int
+	aggregated := json.Unmarshal(u.ModelCalls, &modelCalls) == nil && modelCalls > 1
 	return StreamUsage{
 		InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 		CacheReadInputTokens: u.CachedReadTokens, CacheCreationTokens: creation,
 		ReasoningTokens: reasoning,
 		// Antigravity ACP reports ordinary input and cache reads separately.
 		InputIncludesCacheRead: provider != "antigravity",
-		Aggregated:             u.ModelCalls > 1,
+		Aggregated:             aggregated,
 	}
 }
 

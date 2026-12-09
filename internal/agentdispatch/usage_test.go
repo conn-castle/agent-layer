@@ -154,7 +154,7 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"run.model.configured","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"model_id":"muse-spark-1.3"}}\n' "$session"
 printf '{"schema_version":1,"stream":{"kind":"exec.usage","id":"%s"},"payload_type":"run.usage","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"models":[{"input_tokens":100,"cached_tokens":40,"output_tokens":12,"reasoning_tokens":3,"model":"muse-spark-1.3"},{"input_tokens":20,"cached_tokens":2,"output_tokens":8,"reasoning_tokens":0,"model":"muse-other"}]}}\n' "$session"
 printf '{"schema_version":1,"stream":{"kind":"exec.usage","id":"%s"},"payload_type":"run.usage","payload":{"command_id":"prior","run_stream":{"kind":"run","id":"prior"},"models":[{"input_tokens":900,"cached_tokens":0,"output_tokens":900,"model":"muse-other"}]}}\n' "$session"
-printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"run.terminal.completed","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"terminal":"completed","text":"done","_meta":{"usage":{"costUsdTicks":500000000}}}}\n' "$session"
+printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"run.terminal.completed","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"terminal":"completed","text":"done","_meta":{"usage":{"cacheCreationTokens":0,"costUsdTicks":500000000,"modelCalls":1.5}}}}\n' "$session"
 `)
 	usage := readDispatchUsage(t, req.Root, session.RunID)
 	require.Equal(t, "muse-spark-1.3", usage.Model)
@@ -162,7 +162,7 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 	require.Equal(t, new(42), usage.CachedInputTokens)
 	require.Equal(t, new(20), usage.OutputTokens)
 	require.Equal(t, new(3), usage.ThinkingTokens)
-	require.Nil(t, usage.CacheCreationTokens)
+	require.Equal(t, new(0), usage.CacheCreationTokens)
 	require.Equal(t, new(0.05), usage.ProviderCostUSD)
 	require.Equal(t, CostProviderReported, usage.CostKind)
 	require.Nil(t, usage.EstimatedCostUSD)
@@ -407,12 +407,18 @@ done
 emit_session() { printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"%s","payload":%s}\n' "$session" "$1" "$2"; }
 emit_usage() { printf '{"schema_version":1,"stream":{"kind":"exec.usage","id":"%s"},"payload_type":"run.usage","payload":%s}\n' "$session" "$1"; }
 emit_session session.run.linked '{"command_id":"first","run_stream":{"kind":"run","id":"first"}}'
+`
+	const firstUsage = `emit_usage '{"command_id":"first","run_stream":{"kind":"run","id":"first"},"models":[{"model":"muse","input_tokens":10,"output_tokens":2,"cached_tokens":1}],"_meta":{"usage":{"costUsdTicks":100000000}}}'
+`
+	const accepted = `
 emit_session run.terminal.completed '{"command_id":"first","run_stream":{"kind":"run","id":"first"},"terminal":"completed","text":""}'
 emit_session runtime.command.accepted '{"client_id":"muse-runtime-background-terminal","command_kind":"turn.submit","command_id":"second"}'
+`
+	const linked = `
 emit_usage '{"command_id":"second","run_stream":{"kind":"run","id":"second"},"models":[{"model":"muse","input_tokens":20,"output_tokens":3}],"_meta":{"usage":{"costUsdTicks":200000000}}}'
 emit_session session.run.linked '{"command_id":"second","run_stream":{"kind":"run","id":"second"}}'
-FIRST_USAGE
-emit_session run.terminal.failed '{"command_id":"second","run_stream":{"kind":"run","id":"second"},"terminal":"failed","reason":"tool failed","_meta":{"usage":{"cachedReadTokens":2}}}'
+`
+	const failed = `emit_session run.terminal.failed '{"command_id":"second","run_stream":{"kind":"run","id":"second"},"terminal":"failed","reason":"tool failed","_meta":{"usage":{"cachedReadTokens":2}}}'
 `
 	for _, tc := range []struct {
 		name, first           string
@@ -421,13 +427,14 @@ emit_session run.terminal.failed '{"command_id":"second","run_stream":{"kind":"r
 	}{
 		{
 			"late first-turn usage after relink",
-			`emit_usage '{"command_id":"first","run_stream":{"kind":"run","id":"first"},"models":[{"model":"muse","input_tokens":10,"output_tokens":2,"cached_tokens":1}],"_meta":{"usage":{"costUsdTicks":100000000}}}'`,
+			firstUsage,
 			new(30), new(3), new(0.03),
 		},
 		{"missing first-turn counters", "", nil, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req, session := runUsageFixture(t, AgentMuse, "muse", strings.Replace(script, "FIRST_USAGE", tc.first, 1), "tool failed")
+			body := script + accepted + linked + tc.first + failed
+			req, session := runUsageFixture(t, AgentMuse, "muse", body, "tool failed")
 			if tc.wantInput == nil {
 				var output bytes.Buffer
 				require.NoError(t, Inspect(InspectRequest{Root: req.Root, InvocationID: session.RunID, Stdout: &output}))
@@ -441,6 +448,21 @@ emit_session run.terminal.failed '{"command_id":"second","run_stream":{"kind":"r
 			require.InDelta(t, *tc.wantCost, *usage.ProviderCostUSD, 1e-12)
 		})
 	}
+	t.Run("accepted background without link", func(t *testing.T) {
+		const failure = "Muse completed without a final answer"
+		req, session := runUsageFixture(t, AgentMuse, "muse", script+firstUsage+accepted, failure)
+		var output bytes.Buffer
+		require.ErrorContains(t, Wait(WaitRequest{Root: req.Root, InvocationID: session.RunID, Stdout: &output}), failure)
+		var waited Result
+		require.NoError(t, json.Unmarshal(output.Bytes(), &waited))
+		require.Equal(t, dispatchStateFailed, waited.State)
+		require.Nil(t, waited.Usage)
+		output.Reset()
+		require.NoError(t, Inspect(InspectRequest{Root: req.Root, InvocationID: session.RunID, Stdout: &output}))
+		var inspected InspectResult
+		require.NoError(t, json.Unmarshal(output.Bytes(), &inspected))
+		require.Nil(t, inspected.Usage)
+	})
 }
 
 func TestTerminalStateUpdatesKeepCollectedUsage(t *testing.T) {
@@ -483,7 +505,7 @@ func TestCodexResumeReadsMaterializedRolloutRevision(t *testing.T) {
 {"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}}}
 `
-	const appended = `{"type":"session_meta","payload":{"id":"` + revision + `"}}
+	const appended = `{"type":"session_meta","payload":{"id":"` + id + `"}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":150000,"cached_input_tokens":50000,"cache_write_input_tokens":0,"output_tokens":10},"total_token_usage":{"input_tokens":150100,"cached_input_tokens":50040,"output_tokens":20}}}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":150000,"cached_input_tokens":50000,"cache_write_input_tokens":0,"output_tokens":10},"total_token_usage":{"input_tokens":300100,"cached_input_tokens":100040,"output_tokens":30}}}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":150100,"cached_input_tokens":50040,"output_tokens":20}}}}
@@ -511,6 +533,12 @@ func TestCodexResumeReadsMaterializedRolloutRevision(t *testing.T) {
 	require.Equal(t, new(20), usage.OutputTokens)
 	require.NotNil(t, usage.EstimatedCostUSD)
 	require.InDelta(t, 2*(100000*2.25+50000*0.10+10*10)/1e6, *usage.EstimatedCostUSD, 1e-12)
+
+	// The revision ID identifies the file, so it cannot stand in for the
+	// stable thread ID in metadata.
+	wrongThread := strings.Replace(appended, id, revision, 1)
+	require.NoError(t, os.WriteFile(active, []byte(history+wrongThread), 0o600))
+	require.Nil(t, collectCodexUsage(command, run, baseline))
 
 	// A sparse rollout or a request with missing cached-input telemetry can
 	// still expose factual totals without publishing an invocation estimate.
@@ -601,7 +629,8 @@ func TestCodexResumeReconcilesResetAndCacheWrites(t *testing.T) {
 	usage := collectCodexUsage(command, run, baseline)
 	require.NotNil(t, usage)
 	require.Equal(t, new(20), usage.CacheCreationTokens)
-	require.Nil(t, usage.EstimatedCostUSD)
+	require.NotNil(t, usage.EstimatedCostUSD)
+	require.InDelta(t, (60*2.25+40*.10+10*10)/1e6, *usage.EstimatedCostUSD, 1e-12)
 
 	const unrelated = `{"type":"session_meta","payload":{"id":"99999999-9999-4999-8999-999999999999"}}
 `
@@ -612,7 +641,7 @@ func TestCodexResumeReconcilesResetAndCacheWrites(t *testing.T) {
 func TestMuseAggregateMetadataPreservesPerModelEstimate(t *testing.T) {
 	turn := museRunUsage{
 		usage:         &Usage{Tokens: pricing.Tokens{InputTokens: new(42)}, EstimatedCostUSD: new(0.25)},
-		terminalUsage: pricing.ACPUsage{ModelCalls: 3},
+		terminalUsage: pricing.ACPUsage{ModelCalls: json.RawMessage("3")},
 	}
 	require.Equal(t, new(0.25), turn.summary().EstimatedCostUSD)
 	turn.usage.Model = "unpriced-model"
@@ -637,7 +666,6 @@ func TestMuseDoesNotUsePartialTurnTotalsAfterLinkOrSupersession(t *testing.T) {
 		name, tail string
 		wantRoot   string
 	}{
-		{"accepted background without link", accepted, "root"},
 		{"linked background without telemetry", accepted + linked, "background"},
 		{"late first-turn usage preserves active root", accepted + linked + usage, "background"},
 		{"oversized usage supersedes prior snapshot", oversized, "root"},

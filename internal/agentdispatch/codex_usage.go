@@ -138,15 +138,15 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline codex
 		return nil
 	}
 	usage := &Usage{Tokens: tokens, Model: model}
-	// A sparse rollout can still report factual totals. Estimate the invocation
-	// only if its per-request telemetry accounts for every billable counter.
+	// A sparse rollout can still report factual totals. Reconcile the request
+	// counts before estimating, and use bounds for an unverified cache split.
 	if canEstimate && matchesCount(tokens.InputTokens, pricedInput) &&
 		matchesCount(tokens.CachedInputTokens, pricedCached) && matchesCount(tokens.OutputTokens, pricedOutput) {
-		if written, exact := cost.ExactCacheWrites(); !exact || matchesCount(tokens.CacheCreationTokens, written) {
-			usage.EstimatedCostUSD = new(cost.Range().Midpoint())
-		} else if start != nil && start.CacheWriteInputTokens == nil {
-			usage.EstimatedCostUSD = new(cost.CacheWriteBounds().Midpoint())
+		bounds := cost.Range()
+		if written, exact := cost.ExactCacheWrites(); exact && !matchesCount(tokens.CacheCreationTokens, written) {
+			bounds = cost.CacheWriteBounds()
 		}
+		usage.EstimatedCostUSD = new(bounds.Midpoint())
 	}
 	return usage
 }
@@ -265,7 +265,6 @@ func readCodexRollout(path, sessionID string, baseline *codexRolloutPosition, co
 	}
 
 	model, verified := "", baseline != nil
-	_, _, revision := codexRolloutName(filepath.Base(path))
 	limit := &io.LimitedReader{R: io.TeeReader(source, digest), N: math.MaxInt64}
 	scanner := bufio.NewScanner(limit)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
@@ -289,15 +288,9 @@ func readCodexRollout(path, sessionID string, baseline *codexRolloutPosition, co
 		}
 		switch event.Type {
 		case "session_meta":
-			if verified {
-				// Historical rollouts can contain additional metadata. Newly
-				// appended evidence must still belong to the resumed rollout.
-				if baseline != nil && event.Payload.ID != sessionID && (revision == "" || event.Payload.ID != revision) {
-					return nil, errors.New("codex resumed rollout records an unrelated session ID")
-				}
-				continue
-			}
-			if event.Payload.ID != sessionID {
+			// The rollout revision changes the filename, while metadata
+			// keeps the thread ID. Ignore additional historical metadata.
+			if (!verified || baseline != nil) && event.Payload.ID != sessionID {
 				return nil, errors.New("codex rollout records a different session ID")
 			}
 			verified = true

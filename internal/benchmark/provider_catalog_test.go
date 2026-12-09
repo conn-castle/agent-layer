@@ -570,7 +570,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 
 	// Grok ACP can report cost directly on the result even if metadata supplies counters.
 	grokResultUsage := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"44444444-4444-4444-8444-444444444444"}}` + "\n" +
-		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":20,"cachedWriteTokens":7,"thoughtTokens":5,"costUsdTicks":500000000},"_meta":{"usage":{"inputTokens":-1,"cacheCreationTokens":0}}}}` + "\n"
+		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":20,"cachedWriteTokens":7,"thoughtTokens":5,"costUsdTicks":500000000},"_meta":{"usage":{"inputTokens":-1,"cacheCreationTokens":0,"modelCalls":1.5}}}}` + "\n"
 	if err := os.WriteFile(path, []byte(grokResultUsage), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -583,6 +583,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 		CacheCreationTokens: new(0), ThinkingTokens: new(5),
 	}, u[0].Tokens())
 	require.Equal(t, new(0.05), reported)
+	require.False(t, u[0].Aggregated)
 
 	// Resumed ACP conversation (fresh + continue sharing one provider_session_id) sums both invocations.
 	acpStage := t.TempDir()
