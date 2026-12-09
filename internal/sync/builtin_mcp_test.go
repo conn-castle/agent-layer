@@ -167,7 +167,7 @@ func TestCodexReceivesTheBuiltInDispatchServerWithItsHardTimeout(t *testing.T) {
 	}
 	wantBuiltInDispatchInvocation(t, server.Command, server.Args, project.Root)
 	require.Subset(t, server.EnvVars, []string{
-		"AL_DISPATCH_ACTIVE", "AL_DISPATCH_MAX_DEPTH", config.EnvBenchmarkWorkspace,
+		"AL_DISPATCH_ACTIVE", "AL_DISPATCH_MAX_DEPTH",
 		"CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
 	})
 	if server.ToolTimeoutSec != minutes*60 {
@@ -330,12 +330,12 @@ func TestSyncDispatchLauncherInstalledEntry(t *testing.T) {
 					}
 
 					wantEntry, wantEntryDir := installed, installedDir
-					// Exercise the environment variable exported by the benchmark launcher.
+					// Cover exported-entry precedence over PATH in one existing case.
 					if layout == "all-clients" && provenance == "release" {
 						wantEntryDir = t.TempDir()
 						wantEntry = filepath.Join(wantEntryDir, "al")
 						require.NoError(t, os.WriteFile(wantEntry, []byte("#!/bin/sh\n"), 0o700)) // #nosec G306 -- test-owned executable fixture.
-						t.Setenv("AL_INSTALLED_EXECUTABLE", wantEntry)
+						t.Setenv(versiondispatch.EnvInstalledExecutable, wantEntry)
 					}
 
 					var ordinary map[string][]string

@@ -24,7 +24,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
-func TestConfigureStudyCodexHomePreservesTreatmentSettings(t *testing.T) {
+func TestConfigureStudyCodexPreservesTreatmentSettings(t *testing.T) {
 	const configText = `[agents.codex]
 enabled = true
 

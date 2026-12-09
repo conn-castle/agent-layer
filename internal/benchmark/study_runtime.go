@@ -38,8 +38,6 @@ func studyMCPContract(configBytes []byte, source string) (studyMCPPreflight, []s
 	if err != nil {
 		return studyMCPPreflight{}, nil, err
 	}
-	// Staging removes this legacy override, so it contributes no credentials.
-	delete(cfg.Agents.Codex.AgentSpecific, config.CodexWebSearchKey)
 	// A study uploads the complete effective Agent Layer configuration, not a
 	// reduced MCP-only view. Validate provider-native passthrough values before
 	// staging so a literal API key cannot reach the task image through an

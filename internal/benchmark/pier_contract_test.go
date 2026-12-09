@@ -1525,6 +1525,7 @@ with tempfile.TemporaryDirectory() as tmp:
                    "AL_DEV_SOURCE_ROOT": "/host", "AL_DEV_BYPASS_VERSION_DISPATCH": "0",
                    "AL_INSTALLED_EXECUTABLE": "/host/bin/al"}
     command_env.pop("AL_BENCHMARK_DISPATCH_TARGETS", None)
+    command_env.pop("AL_BENCHMARK_WORKSPACE", None)
     workspace = str(repo.resolve())
     for mode in ("instructions-only", "instructions-and-skills"):
         treat_agent._treatment_mode = mode
@@ -1555,7 +1556,7 @@ with tempfile.TemporaryDirectory() as tmp:
         fixture_runtime = shlex.quote(str(sys_prefix / "bin" / "al-real"))
         launcher.write_text(launcher_contents.replace("exec /usr/local/bin/al-real ", f"exec {fixture_runtime} "), encoding="utf-8")
         launch_res = subprocess.run(
-            [str(launcher), "dispatch", "options"], env={**command_env, "AL_BENCHMARK_WORKSPACE": workspace},
+            [str(launcher), "dispatch", "options"], env=command_env,
             text=True, capture_output=True,
         )
         assert launch_res.returncode == 0, launch_res.stderr

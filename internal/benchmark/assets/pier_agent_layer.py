@@ -1498,10 +1498,12 @@ class _AgentLayerTreatment:
                     Path(temporary).unlink(missing_ok=True)
         has_dispatch_policy = self._treatment_mode in {"instructions-and-skills", "custom-runner"}
         # Even unrestricted treatments must run the bundled runtime when the
-        # task repo pins a different version, including through Codex MCP.
+        # task repo pins a different version, including through Codex MCP, and
+        # must keep AL_BENCHMARK_WORKSPACE set when MCP strips ambient env vars.
         launcher = (
             '#!/bin/sh\nunset AL_DEV_SOURCE_ROOT\n'
-            'export AL_DEV_BYPASS_VERSION_DISPATCH=1 AL_INSTALLED_EXECUTABLE=/usr/local/bin/al\n'
+            'export AL_DEV_BYPASS_VERSION_DISPATCH=1 AL_INSTALLED_EXECUTABLE=/usr/local/bin/al '
+            f'AL_BENCHMARK_WORKSPACE={shlex.quote(workspace)}\n'
             'exec /usr/local/bin/al-real "$@"\n'
         )
         policy_install = ""
@@ -1522,7 +1524,11 @@ class _AgentLayerTreatment:
                 ).encode("utf-8")
             ).decode("ascii")
             gate_path = "/usr/local/lib/al_dispatch_gate.py"
-            launcher = f'#!/bin/sh\nexec {shlex.quote(python3)} -IS {gate_path} "$@"\n'
+            launcher = (
+                '#!/bin/sh\n'
+                f'export AL_BENCHMARK_WORKSPACE={shlex.quote(workspace)}\n'
+                f'exec {shlex.quote(python3)} -IS {gate_path} "$@"\n'
+            )
             policy_install = (
                 " && mkdir -p /usr/local/lib "
                 f"&& cp {REMOTE_BUNDLE}/adapter/al_dispatch_gate.py {gate_path} "

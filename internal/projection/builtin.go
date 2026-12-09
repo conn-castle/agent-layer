@@ -448,7 +448,7 @@ func RootMCPExclusions(cfg config.Config, client string) []string {
 func BuiltInDispatchEnvVars() []string {
 	return []string{
 		"AL_DISPATCH_ACTIVE", "AL_DISPATCH_MAX_DEPTH", "AL_RUN_ID", "AL_RUN_DIR",
-		config.EnvWorkspaceRoot, config.EnvBenchmarkWorkspace,
+		config.EnvWorkspaceRoot,
 		versiondispatch.EnvDevelopmentBypassVersionDispatch,
 		versiondispatch.EnvDevelopmentExecutable,
 	}

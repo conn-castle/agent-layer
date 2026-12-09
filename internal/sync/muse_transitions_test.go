@@ -238,7 +238,6 @@ func TestMusePolicyReceiptDiagnostic(t *testing.T) {
 func TestMuseMCPRuntimeEnvironmentDefaults(t *testing.T) {
 	root, project := loadSyncFixtureProject(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv(config.EnvBenchmarkWorkspace, "/host-benchmark-workspace")
 	project.Config.Agents.Muse.Enabled = configBool(true)
 	project.Config.MCP.Servers = []config.MCPServer{
 		{ID: "shared-env", Enabled: configBool(true), Transport: "stdio", Command: "fixture", Clients: []string{"muse", "claude"}, Env: map[string]string{ghConfigDirEnv: "/explicit/gh"}},
@@ -255,15 +254,8 @@ func TestMuseMCPRuntimeEnvironmentDefaults(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &output))
 	require.Equal(t, map[string]string{ghConfigDirEnv: "/explicit/gh", xdgConfigHomeEnv: "${XDG_CONFIG_HOME:-}", xdgDataHomeEnv: "${XDG_DATA_HOME:-}"}, output.Servers["shared-env"].Env)
 	require.Empty(t, output.Servers["claude-env"].Env)
-	require.Equal(t, map[string]string{
-		ghConfigDirEnv: "${GH_CONFIG_DIR:-}", xdgConfigHomeEnv: "${XDG_CONFIG_HOME:-}", xdgDataHomeEnv: "${XDG_DATA_HOME:-}",
-		versiondispatch.EnvDevelopmentBypassVersionDispatch: "${AL_DEV_BYPASS_VERSION_DISPATCH:-}",
-		"AL_DEV_EXECUTABLE": "${AL_DEV_EXECUTABLE:-}", "AL_DISPATCH_ACTIVE": "${AL_DISPATCH_ACTIVE:-0}",
-		"AL_DISPATCH_MAX_DEPTH": "${AL_DISPATCH_MAX_DEPTH:-}", "AL_RUN_ID": "${AL_RUN_ID:-}", "AL_RUN_DIR": "${AL_RUN_DIR:-}",
-		config.EnvWorkspaceRoot: "${AL_WORKSPACE_ROOT:-}", config.EnvBenchmarkWorkspace: "${AL_BENCHMARK_WORKSPACE:-}",
-	}, output.Servers["agent-layer"].Env)
+	require.Equal(t, map[string]string{ghConfigDirEnv: "${GH_CONFIG_DIR:-}", xdgConfigHomeEnv: "${XDG_CONFIG_HOME:-}", xdgDataHomeEnv: "${XDG_DATA_HOME:-}", versiondispatch.EnvDevelopmentBypassVersionDispatch: "${AL_DEV_BYPASS_VERSION_DISPATCH:-}", "AL_DEV_EXECUTABLE": "${AL_DEV_EXECUTABLE:-}", "AL_DISPATCH_ACTIVE": "${AL_DISPATCH_ACTIVE:-0}", "AL_DISPATCH_MAX_DEPTH": "${AL_DISPATCH_MAX_DEPTH:-}", "AL_RUN_ID": "${AL_RUN_ID:-}", "AL_RUN_DIR": "${AL_RUN_DIR:-}", config.EnvWorkspaceRoot: "${AL_WORKSPACE_ROOT:-}"}, output.Servers["agent-layer"].Env)
 	require.NotContains(t, string(data), os.Getenv("XDG_CONFIG_HOME"))
-	require.NotContains(t, string(data), os.Getenv(config.EnvBenchmarkWorkspace))
 
 	project.Config.Agents.Muse.Enabled = configBool(false)
 	require.NoError(t, runMuseTransition(root, project))
