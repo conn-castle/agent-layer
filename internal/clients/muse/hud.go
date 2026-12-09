@@ -34,7 +34,7 @@ func hudArgs(path string, env, passArgs []string) []string {
 	if hudSaved() || !hudSupported(path, env) {
 		return nil
 	}
-	return []string{"-c", hudSetting}
+	return []string{flagConfig, hudSetting}
 }
 
 // hudSaved treats unreadable settings as saved; Muse reports their errors.

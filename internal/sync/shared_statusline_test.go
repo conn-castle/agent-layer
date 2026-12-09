@@ -102,14 +102,16 @@ func TestSyncStatuslineDefaultAndAgentOverrides(t *testing.T) {
 }
 
 func TestSyncStatuslinePreservesNativeStatusLines(t *testing.T) {
-	const agy = `{"statusLine":{"type":"command","command":"bash ~/mine.sh","padding":1}}`
+	// Added settings make even an entry that runs the shared script the user's.
+	const agy = `{"statusLine":{"type":"command","command":"bash '/repo/.agent-layer/claude-statusline.sh'","padding":1}}`
 	const grok = "[compat.claude]\nagents = false\n\n[ui.status_line]\ntype = 'builtin'\nitems = ['cwd']\n"
 	for _, defaultOn := range []bool{true, false} {
 		h, _ := newStatuslineSyncHarness(t, defaultOn)
 		require.NoError(t, os.WriteFile(h.agyPath, []byte(agy), 0o600))
 		require.NoError(t, os.WriteFile(h.grokPath, []byte(grok), 0o600))
 		require.NoError(t, h.sync())
-		assert.Equal(t, map[string]any{"type": "command", "command": "bash ~/mine.sh", "padding": float64(1)}, h.agy()["statusLine"])
+		assert.Equal(t, float64(1), h.agy()["statusLine"].(map[string]any)["padding"])
+		assert.Contains(t, h.agy()["statusLine"].(map[string]any)["command"], "/repo/.agent-layer/")
 		assert.Equal(t, grok, readFileForTest(t, h.grokPath))
 	}
 }

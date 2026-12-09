@@ -19,6 +19,7 @@ const (
 	flagReasoningEffort = "--reasoning-effort"
 	flagApprovalMode    = "--approval-mode"
 	flagApprovalJudge   = "--approval-judge"
+	flagConfig          = "-c"
 )
 
 const (
@@ -57,8 +58,9 @@ func Launch(project *config.ProjectConfig, runInfo *run.Info, env []string, pass
 	if project.Config.StatuslineEnabled(project.Config.Agents.Muse.Statusline) {
 		args = append(args, hudArgs(path, env, passArgs)...)
 	}
+	// -c is repeatable, so the caller's own settings add to the HUD setting.
 	args = clients.MergeArgs(args, passArgs, nil,
-		[]string{flagWorkspace, flagModel, flagReasoningEffort, flagApprovalMode, flagApprovalJudge})
+		[]string{flagWorkspace, flagModel, flagReasoningEffort, flagApprovalMode, flagApprovalJudge, flagConfig}, flagConfig)
 	if runInfo != nil {
 		// The sanitised native hooks need the pane and source identity. Recovery
 		// reruns canonical project configuration; it never replays launch flags.

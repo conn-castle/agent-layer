@@ -204,7 +204,7 @@ Answer the custom status bar question in `al wizard`, or set `enabled = true` un
 - **Codex CLI** reads its native `[tui]` `status_line` field list from `.agent-layer/codex-statusline.toml`.
 - **Muse Code** 1.4.0 or later gets Git branch and context usage in its built-in HUD: `al muse` passes `-c 'tui.hud={"branch":true,"context":true}'` for that launch.
 
-Your own native status line always wins: `statusLine` or `tui.status_line` in an agent's `agent_specific` settings, an Antigravity or Grok status line that does not run the shared script, a Muse HUD saved with `/hud`, or `tui.hud` passed to `al muse`. The wizard and interactive `al upgrade` create missing source files and never overwrite existing ones; `al sync` fails with instructions when an enabled source is missing.
+Your own native status line always wins: `statusLine` or `tui.status_line` in an agent's `agent_specific` settings, an Antigravity or Grok status line that does not run the shared script, a Muse HUD saved with `/hud`, or `tui.hud` passed to `al muse`. The wizard and interactive `al upgrade` create missing source files. An existing source is replaced only when you accept its diff during interactive upgrade. `al sync` fails with instructions when an enabled source is missing.
 
 ### Agents
 

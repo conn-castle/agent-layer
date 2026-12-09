@@ -133,6 +133,7 @@ func TestLaunchAddsHUDWhereSupported(t *testing.T) {
 		{name: "saved HUD", version: "1.4.28", def: &on, settings: `{"tui":{"hud":{"context":false}}}`},
 		{name: "other saved settings", version: "1.4.28", def: &on, settings: `{"tui":{"terminal_background":"dark"}}`, wantHUD: true},
 		{name: "caller sets the HUD", version: "1.4.28", def: &on, args: []string{"--config=tui.hud.context=false"}},
+		{name: "caller sets another setting", version: "1.4.28", def: &on, args: []string{"-c", `tui.terminal_background="dark"`}, wantHUD: true},
 		{name: "resume", version: "1.4.28", def: &on, args: []string{"resume", "--last"}, wantHUD: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

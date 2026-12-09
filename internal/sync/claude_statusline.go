@@ -117,11 +117,13 @@ func sharedStatusline(sys System, root string) (map[string]any, error) {
 	}, nil
 }
 
-// isSharedStatusline reports whether a native status line entry runs the
-// editable source, from this checkout or an earlier location of it. Any other
-// entry belongs to the user.
+// isSharedStatusline reports whether a native status line entry is the one
+// sharedStatusline generates, for this checkout or an earlier location of it.
+// Any other entry, including one with added settings, belongs to the user.
 func isSharedStatusline(value any) bool {
 	entry, _ := value.(map[string]any)
 	command, _ := entry[chimeHandlerCommandKey].(string)
-	return strings.Contains(command, filepath.Join(".agent-layer", claudeStatuslineSourceName))
+	return len(entry) == 2 && entry[chimeHandlerTypeKey] == chimeHandlerCommandType &&
+		strings.HasPrefix(command, "bash '") &&
+		strings.HasSuffix(command, filepath.Join(".agent-layer", claudeStatuslineSourceName)+"'")
 }
