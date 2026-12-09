@@ -122,23 +122,23 @@ type providerCommand struct {
 }
 
 type providerEvent struct {
-	Kind                string
-	ReceivedAt          time.Time `json:",omitempty"`
-	RootID              string    `json:",omitempty"`
-	CandidateID         string    `json:",omitempty"`
-	BackgroundID        string    `json:",omitempty"`
-	Cursor              string    `json:",omitempty"`
-	Sequence            string    `json:",omitempty"`
-	CompletionScope     string    `json:",omitempty"`
-	LineageSource       string    `json:",omitempty"`
-	SessionID           string
-	Answer              string
-	Activity            string
-	Reason              string
-	Recovery            *museRecoveryBaseline      `json:",omitempty"`
-	Lifecycle           *providerLifecycleSnapshot `json:",omitempty"`
-	Usage               *Usage                     `json:",omitempty"`
-	UsageCumulativeCost bool                       `json:"-"`
+	Kind            string
+	ReceivedAt      time.Time `json:",omitempty"`
+	RootID          string    `json:",omitempty"`
+	CandidateID     string    `json:",omitempty"`
+	BackgroundID    string    `json:",omitempty"`
+	Cursor          string    `json:",omitempty"`
+	Sequence        string    `json:",omitempty"`
+	CompletionScope string    `json:",omitempty"`
+	LineageSource   string    `json:",omitempty"`
+	SessionID       string
+	Answer          string
+	Activity        string
+	Reason          string
+	Recovery        *museRecoveryBaseline      `json:",omitempty"`
+	Lifecycle       *providerLifecycleSnapshot `json:",omitempty"`
+	Usage           *Usage                     `json:",omitempty"`
+	UsageIsSnapshot bool                       `json:"-"`
 }
 
 const (
@@ -894,10 +894,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		}
 		m.rootRunID = runID
 		m.lineageSource = museRootLinked
-		progress := providerEvent{Kind: eventProgress, Activity: payloadType}
-		if observed := m.usageByRun[runID]; observed.usage != nil || observed.reportedCost != nil {
-			progress.Usage = observed.summary()
-		}
+		progress := providerEvent{Kind: eventProgress, Activity: payloadType, Usage: m.usageByRun[runID].summary()}
 		return []providerEvent{{Kind: eventSession, SessionID: streamID}, progress}
 	}
 	if payloadType == "task.stream.linked" && m.rootRunID == "" && m.candidateRunID == "" && streamKind == eventSession && streamID == m.expectedSession && commandID != "" && commandID == runID && runKind == museRunStreamKind {
@@ -986,7 +983,7 @@ func (m *museReducer) recordUsage(runID, payloadType string, payload map[string]
 		}
 	}
 	m.setRunUsage(runID, observed)
-	if observed.terminal || (runID == m.rootRunID && (observed.usage != nil || observed.reportedCost != nil)) {
+	if observed.terminal || runID == m.rootRunID {
 		event.RootID = runID
 		event.Usage = observed.summary()
 	}
@@ -1189,7 +1186,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 			if record.Fields[jsonTypeKey] == jsonResultKey && id != "" && id == expectedSession {
 				for i := range events {
 					if events[i].Kind == eventAnswer || events[i].Kind == eventFailure {
-						events[i].Usage, events[i].UsageCumulativeCost = claudeUsage(record.Fields, claudeModel)
+						events[i].Usage, events[i].UsageIsSnapshot = claudeUsage(record.Fields, claudeModel)
 						break
 					}
 				}

@@ -489,8 +489,13 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	}
 	stubbornPIDFile := filepath.Join(tmp, "stubborn.pid")
 	mcpStubborn := filepath.Join(customBin, "mcp-stubborn")
-	// Ignores SIGTERM, emits a >16 MiB frame without newline, then sleeps holding stdout open.
-	mcpStubbornScript := "#!/bin/sh\ntrap '' TERM\nprintf '%s\\n' \"$$\" > " + stubbornPIDFile + "\ndd if=/dev/zero bs=1048576 count=17 2>/dev/null | tr '\\0' 'x'\nsleep 60\n"
+	// Build the bytes in Go so the fixture emits an oversized frame on both
+	// BSD and GNU systems, then keep the writer alive until SIGKILL.
+	stubbornFrame := filepath.Join(tmp, "stubborn-frame")
+	if err := os.WriteFile(stubbornFrame, bytes.Repeat([]byte{'x'}, 17<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mcpStubbornScript := "#!/bin/sh\ntrap '' TERM\nprintf '%s\\n' \"$$\" > " + stubbornPIDFile + "\ncat " + stubbornFrame + " || exit 1\nexec sleep 60\n"
 	if err := os.WriteFile(mcpStubborn, []byte(mcpStubbornScript), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
 		t.Fatal(err)
 	}
@@ -861,6 +866,10 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		_ = stubbornCmd.Process.Kill()
 		t.Fatal("handshake wrapper deadlocked on oversized frame from SIGTERM-ignoring server")
+	}
+	stubbornStatus, err := os.ReadFile(filepath.Join(hsRTDir, "session-mcp-handshake", "stubborn-srv.json")) // #nosec G304 -- test-owned run directory.
+	if err != nil || !bytes.Contains(stubbornStatus, []byte("line exceeded 16777216 byte limit")) {
+		t.Fatalf("oversized frame failure missing from handshake status: %s, %v", stubbornStatus, err)
 	}
 	rawStubbornPID, err := os.ReadFile(stubbornPIDFile) // #nosec G304 -- test PID file.
 	if err != nil {

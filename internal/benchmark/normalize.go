@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -1043,8 +1044,12 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 		return treatmentCost{}, fmt.Errorf("benchmark attempt has no %s provider usage evidence", provider)
 	}
 	result := treatmentCost{providerReported: provider == adapterGrok}
-	seen := map[string]string{}
-	seenDispatchRuns := map[string]string{}
+	type usageEvidence struct {
+		usage        []pricing.StreamUsage
+		reportedCost *float64
+	}
+	seen := map[string]usageEvidence{}
+	seenDispatchRuns := map[string]usageEvidence{}
 	seenDispatchRunIDs := map[string]map[string]bool{}
 	coordinatorSessions := 0
 	for _, path := range paths {
@@ -1059,13 +1064,7 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 		if parseErr != nil {
 			return treatmentCost{}, parseErr
 		}
-		encoded, marshalErr := json.Marshal(struct {
-			Usage           []pricing.StreamUsage `json:"usage"`
-			ReportedCostUSD *float64              `json:"reported_cost_usd,omitempty"`
-		}{usage, reportedCost})
-		if marshalErr != nil {
-			return treatmentCost{}, fmt.Errorf("encode %s provider usage %q: %w", provider, id, marshalErr)
-		}
+		evidence := usageEvidence{usage, reportedCost}
 		child := false
 		if records, dispatched := dispatch[id]; dispatched {
 			if isACP && isDispatchStdout {
@@ -1080,7 +1079,7 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 					return treatmentCost{}, fmt.Errorf("%s ACP dispatch stream %s belongs to session %q, but run record expects %q", provider, filepath.Base(path), id, expectedSessionID)
 				}
 				if previous, found := seenDispatchRuns[runID]; found {
-					if previous == string(encoded) {
+					if reflect.DeepEqual(previous, evidence) {
 						continue
 					}
 					return treatmentCost{}, fmt.Errorf("%s ACP dispatch run %q is duplicated with different usage", provider, runID)
@@ -1090,7 +1089,7 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 						return treatmentCost{}, fmt.Errorf("%s dispatch session %q has record in state %q, not completed", provider, id, rec.state)
 					}
 				}
-				seenDispatchRuns[runID] = string(encoded)
+				seenDispatchRuns[runID] = evidence
 				if seenDispatchRunIDs[id] == nil {
 					seenDispatchRunIDs[id] = map[string]bool{}
 				}
@@ -1098,12 +1097,12 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 				child = true
 			} else {
 				if previous, found := seen[id]; found {
-					if previous == string(encoded) {
+					if reflect.DeepEqual(previous, evidence) {
 						continue
 					}
 					return treatmentCost{}, fmt.Errorf("%s provider usage session %q is duplicated with different usage", provider, id)
 				}
-				seen[id] = string(encoded)
+				seen[id] = evidence
 				if len(records) != 1 {
 					return treatmentCost{}, fmt.Errorf("%s dispatch session %q has %d records; expected exactly one", provider, id, len(records))
 				}
@@ -1120,14 +1119,14 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 			}
 			if previous, found := seen[id]; found {
 				// Pier can preserve a coordinator stream in its native location and
-				// copy the same artifact as <run-id>.stdout. Identical bytes are one
+				// copy the same artifact as <run-id>.stdout. Identical evidence is one
 				// session, while divergent evidence is an attribution failure.
-				if previous == string(encoded) {
+				if reflect.DeepEqual(previous, evidence) {
 					continue
 				}
 				return treatmentCost{}, fmt.Errorf("%s provider usage session %q is duplicated with different usage", provider, id)
 			}
-			seen[id] = string(encoded)
+			seen[id] = evidence
 			coordinatorSessions++
 		}
 		if reportedCost != nil {

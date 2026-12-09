@@ -682,7 +682,7 @@ func retainedStructuredPath(path []string) bool {
 	}
 	if len(path) == 4 && path[0] == jsonPayloadKey && path[1] == "_meta" && path[2] == jsonUsageKey {
 		switch path[3] {
-		case "inputTokens", "outputTokens", "cachedReadTokens", "cacheCreationTokens", "cachedWriteTokens", "reasoningTokens", "thoughtTokens", "costUsdTicks":
+		case "inputTokens", "outputTokens", "cachedReadTokens", "cacheCreationTokens", "cachedWriteTokens", "reasoningTokens", "thoughtTokens", "costUsdTicks", "modelCalls":
 			return true
 		}
 	}

@@ -11,7 +11,10 @@ import (
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
+
 	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 func readDispatchUsage(t *testing.T, root, invocationID string) *Usage {
@@ -298,33 +301,63 @@ func readFailedUsage(t *testing.T, req dispatchExecRequest, session Session, wan
 func TestDispatchClaudeFailedResultIncludesAllTurnUsage(t *testing.T) {
 	for _, tc := range []struct {
 		name, first, last string
-		wantCost          float64
+		resume            bool
+		wantCost          *float64
 	}{
-		{"cumulative fallback", `"total_cost_usd":0.1,"usage":{"input_tokens":10,"output_tokens":3}`, `"total_cost_usd":0.2,"usage":{"input_tokens":20,"output_tokens":4}`, 0.2},
-		{
-			"result-scoped usage on resume",
+		{"cumulative fallback", `"total_cost_usd":0.1,"usage":{"input_tokens":10,"output_tokens":3}`,
+			`"total_cost_usd":0.2,"usage":{"input_tokens":30,"output_tokens":7}`, false, new(0.2)},
+		{"cumulative fallback on resume", `"total_cost_usd":10.1,"usage":{"input_tokens":10,"output_tokens":3}`,
+			`"total_cost_usd":10.2,"usage":{"input_tokens":30,"output_tokens":7}`, true, nil},
+		{"result-scoped usage on resume",
 			`"total_cost_usd":10.1,"model_usage_since_last_result":{"test":{"inputTokens":10,"outputTokens":3,"costUSD":0.1}}`,
 			`"total_cost_usd":10.3,"model_usage_since_last_result":{"test":{"inputTokens":20,"outputTokens":4,"costUSD":0.2}}`,
-			0.3,
-		},
+			true, new(0.3)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			script := `
 while [ "$#" -gt 0 ]; do
-  case "$1" in --session-id) session="$2"; shift ;; esac
+  case "$1" in
+    --session-id) session="$2"; shift ;;
+    --resume) session="$2"; resumed=1; shift ;;
+  esac
   shift
 done
+`
+			if tc.resume {
+				script += `
+if [ -z "$resumed" ]; then
+  printf '{"type":"result","session_id":"%s","result":"starter","is_error":false}\n' "$session"
+  exit 0
+fi
+`
+			}
+			script += `
 printf '{"type":"system","subtype":"task_started","task_id":"background"}\n'
 printf '{"type":"result","session_id":"%s","result":"initial","is_error":false,` + tc.first + `}\n' "$session"
 printf '{"type":"result","session_id":"%s","result":"turn limit","is_error":true,` + tc.last + `}\n' "$session"
 exit 0
 `
-			req, session := runUsageFixture(t, AgentClaude, "claude", script, "turn limit")
+			wantStartError := "turn limit"
+			if tc.resume {
+				wantStartError = ""
+			}
+			req, session := runUsageFixture(t, AgentClaude, "claude", script, wantStartError)
+			if tc.resume {
+				require.ErrorContains(t, executeContinueDispatch(req, session.Name), "turn limit")
+				resumed, err := loadSession(req.Root, session.Name)
+				require.NoError(t, err)
+				require.NotEqual(t, session.RunID, resumed.RunID)
+				session = resumed
+			}
 			usage := readFailedUsage(t, req, session, "turn limit")
 			require.Equal(t, new(30), usage.InputTokens)
 			require.Equal(t, new(7), usage.OutputTokens)
-			require.NotNil(t, usage.ProviderCostUSD)
-			require.InDelta(t, tc.wantCost, *usage.ProviderCostUSD, 1e-12)
+			if tc.wantCost == nil {
+				require.Nil(t, usage.ProviderCostUSD)
+			} else {
+				require.NotNil(t, usage.ProviderCostUSD)
+				require.InDelta(t, *tc.wantCost, *usage.ProviderCostUSD, 1e-12)
+			}
 		})
 	}
 }
@@ -488,4 +521,88 @@ func TestMuseReportsOversizedUsageWithoutTruncatingTotals(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, diagnosed)
 	require.True(t, completed)
+}
+
+func TestCodexResumeReconcilesResetAndCacheWrites(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	root := t.TempDir()
+	sessions := filepath.Join(root, "provider", ".codex", "sessions")
+	require.NoError(t, os.MkdirAll(sessions, 0o700))
+	path := filepath.Join(sessions, "rollout-2026-12-08T06-30-34-"+id+".jsonl")
+	const history = `{"type":"session_meta","payload":{"id":"` + id + `"}}
+{"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"cached_input_tokens":80,"output_tokens":20}}}}
+`
+	const reset = `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10,"cache_write_input_tokens":5},"last_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10,"cache_write_input_tokens":5}}}}
+`
+	command := providerCommand{Provider: AgentCodex, RunMode: dispatchModeResume, SessionID: id,
+		WorkDir: filepath.Join(root, "provider"), Env: []string{"CODEX_HOME=.codex"},
+	}
+	run, _ := newWaitTestRun(t, root)
+	run.Record.ProviderSessionID = id
+	require.NoError(t, os.WriteFile(path, []byte(history), 0o600))
+	baseline := captureCodexUsageBaseline(command, run.Dir)
+	require.NoError(t, os.WriteFile(path, []byte(history+reset), 0o600))
+	for range 2 {
+		usage := collectCodexUsage(command, run, baseline)
+		require.NotNil(t, usage)
+		require.Equal(t, new(100), usage.InputTokens)
+		require.NotNil(t, usage.EstimatedCostUSD)
+		require.InDelta(t, (55*2+40*.10+5*2.50+10*10)/1e6, *usage.EstimatedCostUSD, 1e-12)
+		require.Len(t, baseline.seen, 2)
+	}
+
+	mismatch := strings.Replace(reset, `"cache_write_input_tokens":5`, `"cache_write_input_tokens":20`, 1)
+	require.NoError(t, os.WriteFile(path, []byte(history+mismatch), 0o600))
+	usage := collectCodexUsage(command, run, baseline)
+	require.NotNil(t, usage)
+	require.Equal(t, new(20), usage.CacheCreationTokens)
+	require.Nil(t, usage.EstimatedCostUSD)
+
+	const unrelated = `{"type":"session_meta","payload":{"id":"99999999-9999-4999-8999-999999999999"}}
+`
+	require.NoError(t, os.WriteFile(path, []byte(history+unrelated+reset), 0o600))
+	require.Nil(t, collectCodexUsage(command, run, baseline))
+}
+
+func TestMuseAggregateMetadataPreservesPerModelEstimate(t *testing.T) {
+	turn := museRunUsage{
+		usage:         &Usage{Tokens: pricing.Tokens{InputTokens: new(42)}, EstimatedCostUSD: new(0.25)},
+		terminalUsage: pricing.ACPUsage{ModelCalls: 3},
+	}
+	require.Equal(t, new(0.25), turn.summary().EstimatedCostUSD)
+}
+
+func TestMuseDoesNotUsePartialTurnTotalsAfterLinkOrSupersession(t *testing.T) {
+	const root = `{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"session.run.linked","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"}}}
+`
+	const prefix = `{"schema_version":1,"stream":{"kind":"exec.usage","id":"session"},"payload_type":"run.usage","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"models":[`
+	const usage = prefix + `{"model":"muse","input_tokens":10}]}}
+`
+	const background = `{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"run.terminal.completed","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"terminal":"completed","text":""}}
+{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"runtime.command.accepted","payload":{"client_id":"muse-runtime-background-terminal","command_kind":"turn.submit","command_id":"background"}}
+{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"session.run.linked","payload":{"command_id":"background","run_stream":{"kind":"run","id":"background"}}}
+`
+	oversized := prefix + strings.Repeat(`{"model":"muse","input_tokens":1},`, museUsageModelsLimit) + `{"model":"extra","input_tokens":1}]}}` + "\n"
+	for _, tc := range []struct{ name, tail string }{
+		{"linked background without telemetry", background},
+		{"oversized usage supersedes prior snapshot", oversized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tally invocationUsage
+			var sawUsage bool
+			err := readStructuredEventsWithLineage(strings.NewReader(root+usage+tc.tail), io.Discard, AgentMuse, "session", false,
+				func(event providerEvent) error {
+					tally.record(AgentMuse, dispatchModeFresh, event)
+					if observed := tally.total(); observed != nil && observed.InputTokens != nil {
+						sawUsage = sawUsage || *observed.InputTokens == 10
+					}
+					return nil
+				}, nil)
+			require.NoError(t, err)
+			require.True(t, sawUsage)
+			require.Nil(t, summarizeUsage(tally.total(), ""))
+		})
+	}
 }

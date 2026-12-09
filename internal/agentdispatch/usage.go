@@ -135,14 +135,17 @@ func (u *invocationUsage) record(provider, mode string, event providerEvent) {
 		}
 		u.museRuns[event.RootID] = event.Usage
 	case AgentClaude:
-		u.observed = addUsage(u.observed, event.Usage)
-		if event.UsageCumulativeCost {
-			u.observed.ProviderCostUSD = event.Usage.ProviderCostUSD
+		if event.UsageIsSnapshot {
+			// Legacy results expose snapshots. The last one supersedes
+			// earlier results, including their counters.
+			snapshot := *event.Usage
 			if mode == dispatchModeResume {
-				// Without a result-scoped breakdown, this total can
-				// include the previous invocation's cost.
-				u.observed.ProviderCostUSD = nil
+				// The running cost can include the previous invocation.
+				snapshot.ProviderCostUSD = nil
 			}
+			u.observed = &snapshot
+		} else {
+			u.observed = addUsage(u.observed, event.Usage)
 		}
 	default:
 		u.observed = event.Usage
@@ -258,7 +261,7 @@ func (observed museRunUsage) summary() *Usage {
 		}
 		merged := counts.WithFallback(meta)
 		reported = firstReported(reported, native.ProviderCostUSD)
-		if merged == counts {
+		if merged.Tokens() == counts.Tokens() {
 			usage := *native
 			usage.Model, usage.ProviderCostUSD = model, reported
 			return &usage

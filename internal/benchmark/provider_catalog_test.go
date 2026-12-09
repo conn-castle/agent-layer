@@ -863,3 +863,20 @@ func TestGrokACPContextPricingUsesKnownInputAndModelCalls(t *testing.T) {
 		})
 	}
 }
+
+func TestBenchmarkRejectsDuplicateACPUsageWithDifferentAggregation(t *testing.T) {
+	stage := t.TempDir()
+	coordinator := filepath.Join(stage, "jobs", "task", "agent", "grok.jsonl")
+	copyPath := filepath.Join(stage, "jobs", "task", "agent-layer-dispatch", "copy.stdout")
+	for _, path := range []string{coordinator, copyPath} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	}
+	const usage = `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"coordinator","stopReason":"end_turn","usage":{"inputTokens":300000,"cachedReadTokens":80,"outputTokens":30,"modelCalls":1}}}` + "\n"
+	require.NoError(t, os.WriteFile(coordinator, []byte(usage), 0o600))
+	require.NoError(t, os.WriteFile(copyPath, []byte(usage), 0o600))
+	_, err := streamProviderAttemptCost(stage, adapterGrok, modelGrok45)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(copyPath, []byte(strings.Replace(usage, `"modelCalls":1`, `"modelCalls":2`, 1)), 0o600))
+	_, err = streamProviderAttemptCost(stage, adapterGrok, modelGrok45)
+	require.ErrorContains(t, err, "duplicated with different usage")
+}

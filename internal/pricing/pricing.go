@@ -253,10 +253,10 @@ func (table Table) PriceCodexRequest(label, model string, usage CodexTokens) (Co
 // writes for every request as a placeholder. Retain the cost range unless
 // cache-write telemetry is populated and available throughout.
 type CodexCost struct {
-	bounds     CostRange
-	exact      float64
-	incomplete bool
-	populated  bool
+	bounds      CostRange
+	exact       float64
+	incomplete  bool
+	cacheWrites int
 }
 
 // AddRequest prices a Codex request and adds it to the total.
@@ -270,14 +270,19 @@ func (cost *CodexCost) AddRequest(table Table, label, model string, usage CodexT
 		cost.incomplete = true
 	} else {
 		cost.exact += *exact
-		cost.populated = cost.populated || *usage.CacheWriteInputTokens > 0
+		cost.cacheWrites += *usage.CacheWriteInputTokens
 	}
 	return nil
 }
 
+// ExactCacheWrites returns the cache-write evidence used when Range uses exact pricing.
+func (cost CodexCost) ExactCacheWrites() (int, bool) {
+	return cost.cacheWrites, !cost.incomplete && cost.cacheWrites > 0
+}
+
 // Range returns the best bounds supported by telemetry across all requests.
 func (cost CodexCost) Range() CostRange {
-	if !cost.incomplete && cost.populated {
+	if _, exact := cost.ExactCacheWrites(); exact {
 		return CostRange{Minimum: cost.exact, Maximum: cost.exact}
 	}
 	return cost.bounds

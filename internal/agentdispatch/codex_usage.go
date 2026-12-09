@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -83,19 +84,22 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline codex
 	if model == "" {
 		model = command.Model
 	}
-	seen := baseline.seen
+	seen := maps.Clone(baseline.seen)
 	if seen == nil {
 		seen = make(map[[2]int]bool)
 	}
 	_, err = readCodexRollout(path, run.Record.ProviderSessionID, baseline.position, func(observedModel string, count pricing.CodexTokenCount) {
 		key := count.Total.RequestKey()
-		if seen[key] {
-			return
-		}
-		if total == nil && start != nil && count.Last != nil && key == count.Last.RequestKey() {
-			// A resumed process can restart its counters at its first request.
+		if total == nil && start != nil && key != start.RequestKey() && count.Last != nil &&
+			count.Last.InputTokens != nil && count.Last.OutputTokens != nil &&
+			count.Total.InputTokens != nil && count.Total.OutputTokens != nil && key == count.Last.RequestKey() {
+			// The first new snapshot can establish a fresh counter epoch.
+			// Test before deduplication: the new total may recur from history.
 			start = nil
 			clear(seen)
+		}
+		if seen[key] {
+			return
 		}
 		seen[key] = true
 		total = count.Total
@@ -128,7 +132,9 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline codex
 	// only if its per-request telemetry accounts for every billable counter.
 	if canEstimate && matchesCount(tokens.InputTokens, pricedInput) &&
 		matchesCount(tokens.CachedInputTokens, pricedCached) && matchesCount(tokens.OutputTokens, pricedOutput) {
-		usage.EstimatedCostUSD = new(cost.Range().Midpoint())
+		if written, exact := cost.ExactCacheWrites(); !exact || matchesCount(tokens.CacheCreationTokens, written) {
+			usage.EstimatedCostUSD = new(cost.Range().Midpoint())
+		}
 	}
 	return usage
 }
@@ -147,19 +153,21 @@ func findCodexRollout(command providerCommand, sessionID string) (string, error)
 		if userHome == "" {
 			return "", errors.New("codex home is unavailable in the provider environment")
 		}
-		home = filepath.Join(providerhome.ResolvePath(userHome), codex.HomeDirName)
+		home = filepath.Join(codexUsageHome(command.WorkDir, userHome), codex.HomeDirName)
 	}
 	var rollout, newest string
-	err := filepath.WalkDir(filepath.Join(providerhome.ResolvePath(home), "sessions"), func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(filepath.Join(codexUsageHome(command.WorkDir, home), "sessions"), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.Type().IsRegular() {
 			name, compressed := strings.CutSuffix(entry.Name(), codexCompressedSuffix)
-			if isCodexRolloutFor(name, sessionID) && (name > newest || (name == newest && !compressed)) {
-				// Match Codex's filename lookup, including revisions created by
-				// thread/revert. For the same revision prefer its plain file.
-				rollout, newest = path, name
+			timestamp, thread, revision := codexRolloutName(name)
+			key := timestamp + revision
+			if thread == sessionID && (key > newest || (key == newest && !compressed)) {
+				// Codex uses a time-ordered UUIDv7 rollout ID to break ties
+				// between timestamps in its filename lookup.
+				rollout, newest = path, key
 			}
 		}
 		return nil
@@ -170,20 +178,34 @@ func findCodexRollout(command providerCommand, sessionID string) (string, error)
 	return rollout, err
 }
 
-func isCodexRolloutFor(name, sessionID string) bool {
+func codexUsageHome(workDir, home string) string {
+	if workDir != "" && !filepath.IsAbs(home) {
+		// Keep symlink/.. pairs intact until physical resolution.
+		home = workDir + string(os.PathSeparator) + home
+	}
+	return providerhome.ResolvePath(home)
+}
+
+func codexRolloutName(name string) (timestamp, thread, revision string) {
 	core, ok := strings.CutPrefix(name, "rollout-")
 	if !ok {
-		return false
+		return "", "", ""
 	}
 	core, ok = strings.CutSuffix(core, ".jsonl")
 	if !ok || len(core) <= 20 || core[19] != '-' {
-		return false
+		return "", "", ""
 	}
 	if _, err := time.Parse("2006-01-02T15-04-05", core[:19]); err != nil {
-		return false
+		return "", "", ""
 	}
-	id, revision, hasRevision := strings.Cut(core[20:], "_")
-	return id == sessionID && (!hasRevision || parseUUID(revision) == nil)
+	thread, revision, hasRevision := strings.Cut(core[20:], "_")
+	if !hasRevision {
+		revision = thread
+	}
+	if parseUUID(thread) != nil || parseUUID(revision) != nil {
+		return "", "", ""
+	}
+	return core[:19], thread, revision
 }
 
 func readCodexRollout(path, sessionID string, baseline *codexRolloutPosition, consume func(string, pricing.CodexTokenCount)) (*codexRolloutPosition, error) {
@@ -227,6 +249,7 @@ func readCodexRollout(path, sessionID string, baseline *codexRolloutPosition, co
 	}
 
 	model, verified := "", baseline != nil
+	_, _, revision := codexRolloutName(filepath.Base(path))
 	limit := &io.LimitedReader{R: io.TeeReader(source, digest), N: math.MaxInt64}
 	scanner := bufio.NewScanner(limit)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
@@ -250,6 +273,11 @@ func readCodexRollout(path, sessionID string, baseline *codexRolloutPosition, co
 		switch event.Type {
 		case "session_meta":
 			if verified {
+				// Historical rollouts can contain additional metadata. Newly
+				// appended evidence must still belong to the resumed rollout.
+				if baseline != nil && event.Payload.ID != sessionID && (revision == "" || event.Payload.ID != revision) {
+					return nil, errors.New("codex resumed rollout records an unrelated session ID")
+				}
 				continue
 			}
 			if event.Payload.ID != sessionID {
