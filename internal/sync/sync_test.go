@@ -13,8 +13,8 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Tests opt into benchmark policy explicitly, including when run inside a treatment.
-	for _, key := range []string{config.EnvBenchmarkWorkspace, config.EnvBenchmarkDispatchTargets} {
+	// Tests supply their own benchmark policy and installed launcher.
+	for _, key := range []string{config.EnvBenchmarkWorkspace, config.EnvBenchmarkDispatchTargets, versiondispatch.EnvInstalledExecutable} {
 		if err := os.Unsetenv(key); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -28,7 +28,6 @@ const generatedMarkerFixture = "<!--\n  GENERATED FILE\n  Source: .agent-layer/s
 func TestRunGolden(t *testing.T) {
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "")
 	t.Setenv("AL_DEV_EXECUTABLE", "")
-	t.Setenv(versiondispatch.EnvInstalledExecutable, "")
 	// The release launcher records the first al on PATH; pin it to a fixture.
 	installedDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(installedDir, "al"), []byte("#!/bin/sh\n"), 0o700); err != nil { // #nosec G306 -- test-owned executable fixture.

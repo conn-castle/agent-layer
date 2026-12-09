@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 // workerCommand is the hidden `al` subcommand that launchDetachedWorker runs.
@@ -44,6 +45,8 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Unsetenv(clients.EnvDispatchActive)
 	_ = os.Unsetenv(clients.EnvDispatchMaxDepth)
+	_ = os.Unsetenv(config.EnvBenchmarkWorkspace)
+	_ = os.Unsetenv(config.EnvBenchmarkDispatchTargets)
 	path, shadowRoot, err := hideProviders(os.Getenv("PATH"))
 	if err == nil {
 		err = os.Setenv("PATH", path)

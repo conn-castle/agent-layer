@@ -1500,7 +1500,8 @@ class _AgentLayerTreatment:
         # Even unrestricted treatments must run the bundled runtime when the
         # task repo pins a different version, including through Codex MCP.
         launcher = (
-            '#!/bin/sh\nunset AL_DEV_SOURCE_ROOT\nexport AL_DEV_BYPASS_VERSION_DISPATCH=1\n'
+            '#!/bin/sh\nunset AL_DEV_SOURCE_ROOT\n'
+            'export AL_DEV_BYPASS_VERSION_DISPATCH=1 AL_INSTALLED_EXECUTABLE=/usr/local/bin/al\n'
             'exec /usr/local/bin/al-real "$@"\n'
         )
         policy_install = ""

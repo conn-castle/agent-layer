@@ -1477,7 +1477,7 @@ with tempfile.TemporaryDirectory() as tmp:
     fake_al_bin = bundle / ".agent-layer" / "bin" / "al-linux-amd64"
     al_out = root / "al-real.out"
     fake_al_bin.write_text(
-        f"#!/bin/sh\nprintf '%s|%s|%s|%s|%s\\n' \"$AL_BENCHMARK_DISPATCH_TARGETS\" \"$AL_DEV_BYPASS_VERSION_DISPATCH\" \"${{AL_DEV_SOURCE_ROOT:-UNSET}}\" \"$AL_BENCHMARK_WORKSPACE\" \"$*\" > {shlex.quote(str(al_out))}\n",
+        f"#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s\\n' \"$AL_BENCHMARK_DISPATCH_TARGETS\" \"$AL_DEV_BYPASS_VERSION_DISPATCH\" \"${{AL_DEV_SOURCE_ROOT:-UNSET}}\" \"$AL_BENCHMARK_WORKSPACE\" \"$AL_INSTALLED_EXECUTABLE\" \"$*\" > {shlex.quote(str(al_out))}\n",
         encoding="utf-8",
     )
     os.chmod(fake_al_bin, 0o755)
@@ -1522,7 +1522,8 @@ with tempfile.TemporaryDirectory() as tmp:
     treat_agent._preflight_provider_mcp = noop_async
     treat_agent._preflight_mcp_transports = noop_async
     command_env = {**agent_no_py_env, "PYTHONPATH": str(poison_dir),
-                   "AL_DEV_SOURCE_ROOT": "/host", "AL_DEV_BYPASS_VERSION_DISPATCH": "0"}
+                   "AL_DEV_SOURCE_ROOT": "/host", "AL_DEV_BYPASS_VERSION_DISPATCH": "0",
+                   "AL_INSTALLED_EXECUTABLE": "/host/bin/al"}
     command_env.pop("AL_BENCHMARK_DISPATCH_TARGETS", None)
     workspace = str(repo.resolve())
     for mode in ("instructions-only", "instructions-and-skills"):
@@ -1541,17 +1542,18 @@ with tempfile.TemporaryDirectory() as tmp:
         inst_res = subprocess.run(install_cmd, shell=True, executable="/bin/sh", env=agent_no_py_env, text=True, capture_output=True)
         assert inst_res.returncode == 0, inst_res.stderr
         setup_cmd, setup_env = sync_calls.pop()
-        assert setup_env.get("AL_INSTALLED_EXECUTABLE") == "/usr/local/bin/al", setup_env
         setup_cmd = setup_cmd.replace("/usr/local/bin", str(sys_prefix / "bin"))
         setup_res = subprocess.run(setup_cmd, shell=True, executable="/bin/sh",
                                    env={**command_env, **setup_env}, text=True, capture_output=True)
         assert setup_res.returncode == 0, setup_res.stderr
         parts = al_out.read_text(encoding="utf-8").strip().split("|")
-        assert parts == ["", "1", "UNSET", workspace, "sync"], parts
+        assert parts == ["", "1", "UNSET", workspace, "/usr/local/bin/al", "sync"], parts
 
         launcher = sys_prefix / "bin" / "al"
+        # Relocate what the launcher executes and preserve the path it exports.
         launcher_contents = launcher.read_text(encoding="utf-8").replace("/usr/local/lib", str(sys_prefix / "lib"))
-        launcher.write_text(launcher_contents.replace("/usr/local/bin", str(sys_prefix / "bin")), encoding="utf-8")
+        fixture_runtime = shlex.quote(str(sys_prefix / "bin" / "al-real"))
+        launcher.write_text(launcher_contents.replace("exec /usr/local/bin/al-real ", f"exec {fixture_runtime} "), encoding="utf-8")
         launch_res = subprocess.run(
             [str(launcher), "dispatch", "options"], env={**command_env, "AL_BENCHMARK_WORKSPACE": workspace},
             text=True, capture_output=True,
@@ -1560,7 +1562,7 @@ with tempfile.TemporaryDirectory() as tmp:
         parts = al_out.read_text(encoding="utf-8").strip().split("|")
         targets = json.loads(parts[0]) if parts[0] else []
         expected = [] if mode == "instructions-only" else [{"agent": "codex", "model": "gpt-5.6-sol", "reasoning_effort": "medium"}]
-        assert targets == expected and parts[1:] == ["1", "UNSET", workspace, "dispatch options"], parts
+        assert targets == expected and parts[1:] == ["1", "UNSET", workspace, "/usr/local/bin/al", "dispatch options"], parts
 
     # 4. SWE-rebench stream agent install_spec always runs as root and therefore
     # enforces trusted root offline uv Python resolution with -IS whenever

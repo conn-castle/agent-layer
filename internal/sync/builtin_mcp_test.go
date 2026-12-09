@@ -330,12 +330,12 @@ func TestSyncDispatchLauncherInstalledEntry(t *testing.T) {
 					}
 
 					wantEntry, wantEntryDir := installed, installedDir
-					// Cover exported-entry precedence over PATH in one existing case.
+					// Exercise the environment variable exported by the benchmark launcher.
 					if layout == "all-clients" && provenance == "release" {
 						wantEntryDir = t.TempDir()
 						wantEntry = filepath.Join(wantEntryDir, "al")
 						require.NoError(t, os.WriteFile(wantEntry, []byte("#!/bin/sh\n"), 0o700)) // #nosec G306 -- test-owned executable fixture.
-						t.Setenv(versiondispatch.EnvInstalledExecutable, wantEntry)
+						t.Setenv("AL_INSTALLED_EXECUTABLE", wantEntry)
 					}
 
 					var ordinary map[string][]string
