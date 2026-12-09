@@ -1551,15 +1551,18 @@ class _AgentLayerTreatment:
                     f"&& ln -s {shlex.quote(REMOTE_PROJECT_CODEX_HOME)} {REMOTE_CODEX_HOME}"
                 ),
             )
-        # Regenerate the native configuration for this workspace, including the
-        # in-container dispatch launcher and Codex's disabled web search setting.
+        # Record the bundled launcher for native MCP clients even when PATH
+        # omits /usr/local/bin or finds another al first.
         await self.exec_as_agent(
             environment,
             command=(
                 f"cd {shlex.quote(workspace)} && unset AL_DEV_SOURCE_ROOT "
                 "&& AL_DEV_BYPASS_VERSION_DISPATCH=1 /usr/local/bin/al-real sync"
             ),
-            env={"AL_BENCHMARK_WORKSPACE": workspace},
+            env={
+                "AL_BENCHMARK_WORKSPACE": workspace,
+                "AL_INSTALLED_EXECUTABLE": "/usr/local/bin/al",
+            },
         )
         if has_dispatch_policy:
             if self._treatment_mode == "instructions-and-skills":

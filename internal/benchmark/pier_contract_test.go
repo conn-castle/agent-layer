@@ -1541,6 +1541,7 @@ with tempfile.TemporaryDirectory() as tmp:
         inst_res = subprocess.run(install_cmd, shell=True, executable="/bin/sh", env=agent_no_py_env, text=True, capture_output=True)
         assert inst_res.returncode == 0, inst_res.stderr
         setup_cmd, setup_env = sync_calls.pop()
+        assert setup_env.get("AL_INSTALLED_EXECUTABLE") == "/usr/local/bin/al", setup_env
         setup_cmd = setup_cmd.replace("/usr/local/bin", str(sys_prefix / "bin"))
         setup_res = subprocess.run(setup_cmd, shell=True, executable="/bin/sh",
                                    env={**command_env, **setup_env}, text=True, capture_output=True)
