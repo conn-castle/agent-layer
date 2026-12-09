@@ -1257,21 +1257,22 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 					return "", nil, nil, true, fmt.Errorf("%s usage %s ended with %q", provider, filepath.Base(path), event.Result.StopReason)
 				}
 				terminals++
-				switch {
-				case event.Result.Meta.Usage.InputTokens != nil:
-					usage = append(usage, event.Result.Meta.Usage.StreamUsage(provider))
-					reportedCost = event.Result.Meta.Usage.ReportedCost()
-				case event.Result.Usage.ACPUsage.InputTokens != nil:
-					// Historical non-meta ACP responses prefer the protocol's
-					// cachedWriteTokens and thoughtTokens names.
-					acp := event.Result.Usage.ACPUsage
-					if acp.CachedWriteTokens != nil {
-						acp.CacheCreationTokens = acp.CachedWriteTokens
-					}
-					if acp.ThoughtTokens != nil {
-						acp.ReasoningTokens = acp.ThoughtTokens
-					}
-					usage = append(usage, acp.StreamUsage(provider))
+				meta, direct := event.Result.Meta.Usage, event.Result.Usage.ACPUsage
+				reportedCost = meta.ReportedCost()
+				if reportedCost == nil {
+					reportedCost = direct.ReportedCost()
+				}
+				// Historical non-meta ACP responses prefer the protocol's
+				// cachedWriteTokens and thoughtTokens names.
+				if direct.CachedWriteTokens != nil {
+					direct.CacheCreationTokens = direct.CachedWriteTokens
+				}
+				if direct.ThoughtTokens != nil {
+					direct.ReasoningTokens = direct.ThoughtTokens
+				}
+				tokens := meta.StreamUsage(provider).WithFallback(direct.StreamUsage(provider))
+				if tokens.InputTokens != nil || reportedCost != nil {
+					usage = append(usage, tokens)
 				}
 			}
 			continue

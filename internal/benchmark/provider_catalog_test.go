@@ -568,13 +568,13 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 		t.Fatalf("resumed antigravity ACP fallback usage = id=%q isACP=%t usage=%#v err=%v", rid, rIsACP, rUsage, err)
 	}
 
-	// Grok ACP also accepts usage directly on the result.
+	// Grok ACP can report cost directly on the result even if metadata supplies counters.
 	grokResultUsage := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"44444444-4444-4444-8444-444444444444"}}` + "\n" +
-		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":20,"cachedWriteTokens":0,"thoughtTokens":5}}}` + "\n"
+		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":20,"cachedWriteTokens":0,"thoughtTokens":5,"costUsdTicks":500000000},"_meta":{"usage":{"inputTokens":90}}}}` + "\n"
 	if err := os.WriteFile(path, []byte(grokResultUsage), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if id, u, _, err := parseStreamProviderUsage(path, adapterGrok); err != nil || id != "44444444-4444-4444-8444-444444444444" || len(u) != 1 || *u[0].InputTokens != 90 {
+	if id, u, reported, err := parseStreamProviderUsage(path, adapterGrok); err != nil || id != "44444444-4444-4444-8444-444444444444" || len(u) != 1 || *u[0].InputTokens != 90 || reported == nil || *reported != 0.05 {
 		t.Fatalf("grok ACP result.usage = id=%q usage=%#v err=%v", id, u, err)
 	}
 
@@ -837,4 +837,29 @@ func TestPricingRateValidationAndCurrentModels(t *testing.T) {
 	missingLongBand = strings.Replace(missingLongBand, "long_context_threshold_tokens: 0", "long_context_threshold_tokens: 200000", 1)
 	_, err = pricing.Parse([]byte(missingLongBand))
 	require.ErrorContains(t, err, "incomplete long_context rates")
+}
+
+func TestGrokACPContextPricingUsesKnownInputAndModelCalls(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "provider.stdout")
+	table, err := pricing.Load()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, input, meta string
+		wantMin, wantMax  float64
+	}{
+		{"inclusive input without cache creation", "120", "", (40*2 + 80*.30 + 30*6) / 1e6, (40*2 + 80*.30 + 30*6) / 1e6},
+		{"multiple calls straddle possible context tiers", "300000", `,"_meta":{"usage":{"modelCalls":2}}`, (299920*2 + 80*.30 + 30*6) / 1e6, (299920*4 + 80*.60 + 30*12) / 1e6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"test","stopReason":"end_turn","usage":{"inputTokens":` + tc.input + `,"cachedReadTokens":80,"outputTokens":30}` + tc.meta + `}}` + "\n"
+			require.NoError(t, os.WriteFile(path, []byte(stream), 0o600))
+			_, usage, _, err := parseStreamProviderUsage(path, adapterGrok)
+			require.NoError(t, err)
+			require.Len(t, usage, 1)
+			cost, err := table.PriceStream("fixture", adapterGrok, modelGrok45, usage[0])
+			require.NoError(t, err)
+			require.InDelta(t, tc.wantMin, cost.Minimum, 1e-12)
+			require.InDelta(t, tc.wantMax, cost.Maximum, 1e-12)
+		})
+	}
 }

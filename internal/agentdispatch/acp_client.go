@@ -1022,26 +1022,25 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
 	}
-	if resp.StopReason == "" {
-		return fmt.Errorf("%s ACP session/prompt response omitted stopReason", c.provider)
-	}
-	if resp.StopReason != acpStopReasonEndTurn {
-		if c.provider != AgentGrok || !grok.IsSuccessfulStopReason(resp.StopReason) {
-			return fmt.Errorf("%s terminated with abnormal stop reason %q", c.provider, resp.StopReason)
-		}
-	}
 	var metadata struct {
 		Usage json.RawMessage `json:"usage"`
 	}
 	_ = json.Unmarshal(resp.Meta, &metadata)
 	meta := c.readPromptUsage(metadata.Usage)
 	root := c.readPromptUsage(resp.Usage)
-	tokens := mergeStreamUsage(meta.StreamUsage(c.provider), root.StreamUsage(c.provider))
-	tokens.Aggregated = meta.ModelCalls > 1 || root.ModelCalls > 1
+	tokens := meta.StreamUsage(c.provider).WithFallback(root.StreamUsage(c.provider))
 	reported := firstReported(validReportedCost(meta.ReportedCost()), validReportedCost(root.ReportedCost()))
 	if usage := streamUsage(c.provider, c.model, tokens, reported); usage != nil {
 		if err := c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: usage}); err != nil {
 			return err
+		}
+	}
+	if resp.StopReason == "" {
+		return fmt.Errorf("%s ACP session/prompt response omitted stopReason", c.provider)
+	}
+	if resp.StopReason != acpStopReasonEndTurn {
+		if c.provider != AgentGrok || !grok.IsSuccessfulStopReason(resp.StopReason) {
+			return fmt.Errorf("%s terminated with abnormal stop reason %q", c.provider, resp.StopReason)
 		}
 	}
 	if len(c.deniedTools) > 0 {

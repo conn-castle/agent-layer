@@ -216,6 +216,7 @@ func (p *selectiveJSONReader) readObject(result map[string]any, path []string, d
 }
 
 const museUsageModelsLimit = 64
+const museUsageModelsOmitted = "usage_models_omitted"
 
 func (p *selectiveJSONReader) readArray(result map[string]any, path []string, depth int) error {
 	if depth > structuredJSONMaxDepth {
@@ -235,6 +236,7 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 	mcpServers := len(path) == 1 && path[0] == "mcp_servers"
 	museModels := len(path) == 2 && path[0] == jsonPayloadKey && path[1] == "models"
 	var models []map[string]any
+	var modelsOmitted bool
 	// Generic arrays retain only the last scalar to keep parsing bounded.
 	// Grok denial detection relies on single-element tool-update content arrays,
 	// as captured in the provider-derived denial fixture.
@@ -271,8 +273,10 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 			if err := p.readValue(item, path, depth+1); err != nil {
 				return err
 			}
-			if len(models) <= museUsageModelsLimit {
+			if len(models) < museUsageModelsLimit {
 				models = append(models, item)
+			} else {
+				modelsOmitted = true
 			}
 		} else if err := p.readValue(result, path, depth+1); err != nil {
 			return err
@@ -283,8 +287,12 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 		}
 		switch separator {
 		case ']':
-			if museModels && len(models) <= museUsageModelsLimit {
-				setStructuredPath(result, path, models)
+			if museModels {
+				if modelsOmitted {
+					setStructuredPath(result, []string{jsonPayloadKey, museUsageModelsOmitted}, true)
+				} else {
+					setStructuredPath(result, path, models)
+				}
 			}
 			return nil
 		case ',':
@@ -659,6 +667,12 @@ func retainedStructuredPath(path []string) bool {
 			(path[0] == jsonErrorKey && (path[1] == jsonMessageKey || path[1] == jsonReasonKey)) ||
 			(path[0] == "item" && (path[1] == jsonTypeKey || path[1] == jsonMessageKey || path[1] == jsonTextKey)) ||
 			(path[0] == "delta" && (path[1] == jsonTypeKey || path[1] == jsonTextKey))
+	}
+	if len(path) == 3 && path[0] == claudeResultUsageKey {
+		switch path[2] {
+		case "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "thinkingTokens", "costUSD":
+			return true
+		}
 	}
 	if len(path) == 3 && path[0] == jsonPayloadKey && path[1] == "models" {
 		switch path[2] {

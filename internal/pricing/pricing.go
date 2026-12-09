@@ -84,6 +84,7 @@ func (table Table) PriceStream(label, provider, model string, usage StreamUsage)
 	}
 	ordinaryInput := *usage.InputTokens
 	if usage.InputIncludesCacheRead {
+		contextKnown = true
 		if cacheRead > ordinaryInput {
 			return CostRange{}, fmt.Errorf("%s usage %s has more cached than total input tokens", provider, label)
 		}

@@ -27,7 +27,7 @@ const (
 )
 
 func summarizeUsage(usage *Usage, model string) *Usage {
-	if usage == nil || (usage.Tokens == (pricing.Tokens{}) && usage.ProviderCostUSD == nil) {
+	if usage == nil || (usage.Tokens == (pricing.Tokens{}) && usage.ProviderCostUSD == nil && usage.EstimatedCostUSD == nil) {
 		return nil
 	}
 	if usage.Model == "" {
@@ -56,23 +56,51 @@ func streamUsage(provider, model string, tokens pricing.StreamUsage, reported *f
 	return usage
 }
 
-func claudeUsage(fields map[string]any, model string) *Usage {
+const claudeResultUsageKey = "model_usage_since_last_result"
+
+func claudeUsage(fields map[string]any, model string) (*Usage, bool) {
+	// This breakdown is scoped to the current result, including on resume.
+	// The top-level cost is a running total and may include earlier invocations.
+	if models, _ := mapValueV013(fields, claudeResultUsageKey); len(models) > 0 {
+		var total *Usage
+		for _, value := range models {
+			item, _ := value.(map[string]any)
+			total = addUsage(total, &Usage{
+				Tokens: pricing.Tokens{
+					InputTokens:         usageInteger(item, "inputTokens"),
+					CachedInputTokens:   usageInteger(item, "cacheReadInputTokens"),
+					CacheCreationTokens: usageInteger(item, "cacheCreationInputTokens"),
+					OutputTokens:        usageInteger(item, "outputTokens"),
+					ThinkingTokens:      usageInteger(item, "thinkingTokens"),
+				},
+				ProviderCostUSD: usageCost(item, "costUSD"),
+			})
+		}
+		total.Model = model
+		return total, false
+	}
 	raw, _ := mapValueV013(fields, jsonUsageKey)
 	details, _ := mapValueV013(raw, "output_tokens_details")
-	tokens := pricing.StreamUsage{
-		InputTokens:          usageInteger(raw, usageInputTokenKey),
-		OutputTokens:         usageInteger(raw, usageOutputTokenKey),
-		CacheReadInputTokens: usageInteger(raw, "cache_read_input_tokens"),
-		CacheCreationTokens:  usageInteger(raw, "cache_creation_input_tokens"),
-		ReasoningTokens:      usageInteger(details, "thinking_tokens"),
-	}
-	var cost *float64
-	if number, ok := fields["total_cost_usd"].(json.Number); ok {
-		if value, err := number.Float64(); err == nil && value >= 0 && !math.IsInf(value, 0) {
-			cost = &value
+	return &Usage{
+		Tokens: pricing.Tokens{
+			InputTokens:         usageInteger(raw, usageInputTokenKey),
+			OutputTokens:        usageInteger(raw, usageOutputTokenKey),
+			CachedInputTokens:   usageInteger(raw, "cache_read_input_tokens"),
+			CacheCreationTokens: usageInteger(raw, "cache_creation_input_tokens"),
+			ThinkingTokens:      usageInteger(details, "thinking_tokens"),
+		},
+		Model:           model,
+		ProviderCostUSD: usageCost(fields, "total_cost_usd"),
+	}, true
+}
+
+func usageCost(fields map[string]any, key string) *float64 {
+	if number, ok := fields[key].(json.Number); ok {
+		if value, err := number.Float64(); err == nil {
+			return validReportedCost(&value)
 		}
 	}
-	return streamUsage(AgentClaude, model, tokens, cost)
+	return nil
 }
 
 func usageInteger(fields map[string]any, key string) *int {
@@ -87,40 +115,82 @@ func usageInteger(fields map[string]any, key string) *int {
 	return new(int(value))
 }
 
-func accumulateUsage(provider string, current, observed *Usage) *Usage {
-	if observed == nil {
-		return current
-	}
-	if provider == AgentMuse {
-		return addUsage(current, observed)
-	}
-	return observed
+type invocationUsage struct {
+	observed  *Usage
+	museRuns  map[string]*Usage
+	museOrder []string
 }
 
+func (u *invocationUsage) record(provider, mode string, event providerEvent) {
+	if event.Usage == nil {
+		return
+	}
+	switch provider {
+	case AgentMuse:
+		if u.museRuns == nil {
+			u.museRuns = make(map[string]*Usage)
+		}
+		if _, ok := u.museRuns[event.RootID]; !ok {
+			u.museOrder = append(u.museOrder, event.RootID)
+		}
+		u.museRuns[event.RootID] = event.Usage
+	case AgentClaude:
+		u.observed = addUsage(u.observed, event.Usage)
+		if event.UsageCumulativeCost {
+			u.observed.ProviderCostUSD = event.Usage.ProviderCostUSD
+			if mode == dispatchModeResume {
+				// Without a result-scoped breakdown, this total can
+				// include the previous invocation's cost.
+				u.observed.ProviderCostUSD = nil
+			}
+		}
+	default:
+		u.observed = event.Usage
+	}
+}
+
+func (u *invocationUsage) total() *Usage {
+	total := u.observed
+	for _, id := range u.museOrder {
+		total = addUsage(total, u.museRuns[id])
+	}
+	return total
+}
+
+// addUsage combines distinct turns. Each field is a total only when both
+// turns report it. Copy the summary so aggregating cannot alter a snapshot.
 func addUsage(left, right *Usage) *Usage {
 	if left == nil {
-		return right
+		summary := *right
+		return &summary
 	}
-	// Two Muse workflow turns can have their own usage summaries. Totals are
-	// available only for counters reported by both summaries.
-	left.InputTokens = addReported(left.InputTokens, right.InputTokens)
-	left.CachedInputTokens = addReported(left.CachedInputTokens, right.CachedInputTokens)
-	left.CacheCreationTokens = addReported(left.CacheCreationTokens, right.CacheCreationTokens)
-	left.OutputTokens = addReported(left.OutputTokens, right.OutputTokens)
-	left.ThinkingTokens = addReported(left.ThinkingTokens, right.ThinkingTokens)
-	left.ProviderCostUSD = addReported(left.ProviderCostUSD, right.ProviderCostUSD)
-	left.EstimatedCostUSD = addReported(left.EstimatedCostUSD, right.EstimatedCostUSD)
-	if right.Model != "" {
-		left.Model = right.Model
+	model := right.Model
+	if model == "" {
+		model = left.Model
 	}
-	return left
+	return &Usage{
+		Tokens: pricing.Tokens{
+			InputTokens:         addReported(left.InputTokens, right.InputTokens),
+			CachedInputTokens:   addReported(left.CachedInputTokens, right.CachedInputTokens),
+			CacheCreationTokens: addReported(left.CacheCreationTokens, right.CacheCreationTokens),
+			OutputTokens:        addReported(left.OutputTokens, right.OutputTokens),
+			ThinkingTokens:      addReported(left.ThinkingTokens, right.ThinkingTokens),
+		},
+		Model:            model,
+		ProviderCostUSD:  addReported(left.ProviderCostUSD, right.ProviderCostUSD),
+		EstimatedCostUSD: addReported(left.EstimatedCostUSD, right.EstimatedCostUSD),
+	}
 }
 
 func addReported[T int | float64](left, right *T) *T {
-	if left == nil || right == nil || *left+*right < *left {
+	if left == nil || right == nil {
 		return nil
 	}
-	return new(*left + *right)
+	sum := *left + *right
+	if sum < *left || math.IsInf(float64(sum), 0) {
+		return nil
+	}
+	return &sum
 }
 
 func museUsage(payload map[string]any) *Usage {
@@ -137,9 +207,11 @@ func museUsage(payload map[string]any) *Usage {
 			ReasoningTokens:        usageInteger(raw, "reasoning_tokens"),
 			InputIncludesCacheRead: true,
 		}
-		if usage := streamUsage(AgentMuse, model, tokens, nil); usage != nil {
-			total = addUsage(total, usage)
+		usage := streamUsage(AgentMuse, model, tokens, nil)
+		if usage == nil {
+			usage = &Usage{Model: model}
 		}
+		total = addUsage(total, usage)
 	}
 	if total != nil && len(models) > 1 {
 		total.Model = ""
@@ -163,18 +235,46 @@ func validReportedCost(cost *float64) *float64 {
 	return nil
 }
 
-func mergeStreamUsage(preferred, other pricing.StreamUsage) pricing.StreamUsage {
-	preferred.InputTokens = firstReported(preferred.InputTokens, other.InputTokens)
-	preferred.OutputTokens = firstReported(preferred.OutputTokens, other.OutputTokens)
-	preferred.CacheReadInputTokens = firstReported(preferred.CacheReadInputTokens, other.CacheReadInputTokens)
-	preferred.CacheCreationTokens = firstReported(preferred.CacheCreationTokens, other.CacheCreationTokens)
-	preferred.ReasoningTokens = firstReported(preferred.ReasoningTokens, other.ReasoningTokens)
-	return preferred
-}
-
 func firstReported[T any](preferred, other *T) *T {
 	if preferred != nil {
 		return preferred
 	}
 	return other
+}
+
+func (observed museRunUsage) summary() *Usage {
+	model := observed.model
+	meta := observed.terminalUsage.StreamUsage(AgentMuse)
+	reported := firstReported(validReportedCost(observed.terminalUsage.ReportedCost()), observed.reportedCost)
+	native := observed.usage
+	if native != nil {
+		if model == "" {
+			model = native.Model
+		}
+		counts := pricing.StreamUsage{
+			InputTokens: native.InputTokens, OutputTokens: native.OutputTokens,
+			CacheReadInputTokens: native.CachedInputTokens, CacheCreationTokens: native.CacheCreationTokens,
+			ReasoningTokens: native.ThinkingTokens, InputIncludesCacheRead: true,
+		}
+		merged := counts.WithFallback(meta)
+		reported = firstReported(reported, native.ProviderCostUSD)
+		if merged == counts {
+			usage := *native
+			usage.Model, usage.ProviderCostUSD = model, reported
+			return &usage
+		}
+		// A multi-model native summary cannot be repriced at one model's rate.
+		meta = merged
+		if native.Model == "" {
+			return &Usage{Tokens: meta.Tokens(), Model: model, ProviderCostUSD: reported}
+		}
+		if usage := streamUsage(AgentMuse, native.Model, meta, reported); usage != nil {
+			usage.Model = model
+			return usage
+		}
+	} else if usage := streamUsage(AgentMuse, model, meta, reported); usage != nil {
+		return usage
+	}
+	// A validated turn with no telemetry still contributes unknown counters.
+	return &Usage{Model: model}
 }

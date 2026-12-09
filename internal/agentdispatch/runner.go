@@ -390,6 +390,7 @@ func executeProviderWithTermination(
 	// event still includes the last reported diagnostic.
 	var lastDiagnostic string
 	var resultMu sync.Mutex
+	var usage invocationUsage
 	var semanticErr error
 	var lastPersisted time.Time
 	var lastEvent providerEvent
@@ -440,6 +441,7 @@ func executeProviderWithTermination(
 		current, loadErr := loadRunRecord(root, run.Record.ID)
 		resultMu.Lock()
 		defer resultMu.Unlock()
+		usage.record(command.Provider, command.RunMode, event)
 		if loadErr == nil && current.State == dispatchStateCancelled {
 			semanticErr = errors.New("dispatch was cancelled")
 			return semanticErr
@@ -454,7 +456,6 @@ func executeProviderWithTermination(
 				run.Record.MuseRecovery = event.Recovery
 			}
 		}
-		result.Usage = accumulateUsage(command.Provider, result.Usage, event.Usage)
 		switch event.Kind {
 		case eventSession:
 			if event.SessionID == "" {
@@ -627,6 +628,7 @@ func executeProviderWithTermination(
 	resultMu.Lock()
 	currentSemanticErr := semanticErr
 	diagnostic := lastDiagnostic
+	result.Usage = usage.total()
 	resultMu.Unlock()
 	var primaryErr error
 	switch {
@@ -652,7 +654,7 @@ func executeProviderWithTermination(
 		primaryErr = withProviderDiagnostic(providerWaitError(command.Provider, waitErr), diagnostic)
 	}
 	if terminationErr != nil {
-		return executionResult{}, newUnprovenProviderTerminationError(primaryErr, "terminate dispatch provider process group", terminationErr)
+		return executionResult{Usage: result.Usage}, newUnprovenProviderTerminationError(primaryErr, "terminate dispatch provider process group", terminationErr)
 	}
 	if primaryErr != nil {
 		return executionResult{Usage: result.Usage}, primaryErr

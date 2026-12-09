@@ -309,6 +309,8 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 		} else {
 			request.Run.Record = updated
 		}
+	} else if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
+		return finishDispatchCancellation(request)
 	}
 	if request.Run.Record.TerminationConfirmed {
 		if rmErr := removeSessionMCPRuntimeDir(request.Run.Dir); rmErr != nil {
@@ -341,6 +343,9 @@ func persistUnprovenFailure(request dispatchExecution, cause error) error {
 	now := time.Now().UTC()
 	primary := primaryUnprovenError(cause)
 	_, err := updateRunEvidence(request.Run.Dir, func(current *RunRecord) error {
+		if request.Run.Record.Usage != nil {
+			current.Usage = request.Run.Record.Usage
+		}
 		if current.State == dispatchStateCancelled {
 			applyTerminationEvidenceInDir(request.Run.Dir, current, cause, false, now)
 			if current.TerminalReason == "" {
@@ -397,15 +402,17 @@ func retainUnprovenProviderOwnership(request dispatchExecution) error {
 // conversation for another execution.
 func finishDispatchCancellation(request dispatchExecution) error {
 	cleanupErr := removeDispatchPrompt(request)
-	if cleanupErr != nil {
-		if _, err := updateRunEvidence(request.Run.Dir, func(record *RunRecord) error {
+	now := time.Now().UTC()
+	updated, err := updateRunEvidence(request.Run.Dir, func(record *RunRecord) error {
+		if cleanupErr != nil {
 			record.TerminalReason = strings.TrimSpace(record.TerminalReason + "\n" + cleanupErr.Error())
-			return nil
-		}); err != nil {
-			cleanupErr = errors.Join(cleanupErr, err)
 		}
-	}
-	updated, err := persistTerminationEvidence(request.Run.Dir, nil, true)
+		if request.Run.Record.Usage != nil {
+			record.Usage = request.Run.Record.Usage
+		}
+		applyTerminationEvidenceInDir(request.Run.Dir, record, nil, true, now)
+		return nil
+	})
 	if err != nil {
 		return errors.Join(cleanupErr, err)
 	}

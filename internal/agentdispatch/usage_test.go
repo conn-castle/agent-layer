@@ -3,11 +3,14 @@ package agentdispatch
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,6 +33,11 @@ func readDispatchUsage(t *testing.T, root, invocationID string) *Usage {
 
 func startUsageFixture(t *testing.T, agent, executable, script string) (dispatchExecRequest, Session) {
 	t.Helper()
+	return runUsageFixture(t, agent, executable, script, "")
+}
+
+func runUsageFixture(t *testing.T, agent, executable, script, wantError string) (dispatchExecRequest, Session) {
+	t.Helper()
 	root := writeDispatchRepo(t, dispatchRepoConfig{CodexLocalConfigDir: true})
 	if agent == AgentGrok || agent == AgentMuse {
 		heading := "[agents." + agent + "]\nenabled = "
@@ -45,7 +53,12 @@ func startUsageFixture(t *testing.T, agent, executable, script string) (dispatch
 		Env:      []string{"PATH=" + testPath(binDir), "AL_TEST_LOG=" + filepath.Join(t.TempDir(), "provider.log")},
 		LookPath: mockLookPath(binDir),
 	}
-	require.NoError(t, executeFreshDispatch(req))
+	err := executeFreshDispatch(req)
+	if wantError == "" {
+		require.NoError(t, err)
+	} else {
+		require.ErrorContains(t, err, wantError)
+	}
 	sessions, err := listSessions(root)
 	require.NoError(t, err)
 	require.Len(t, sessions, 1)
@@ -196,15 +209,17 @@ rollout="$dir/rollout-2026-12-08T06-30-34-11111111-1111-4111-8111-111111111111.j
 if [ ! -e "$rollout" ]; then
   cat > "$rollout" <<'JSONL'
 {"type":"session_meta","payload":{"id":"11111111-1111-4111-8111-111111111111"}}
+{"type":"session_meta","payload":{"id":"22222222-2222-4222-8222-222222222222"}}
 {"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}
-{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":10,"output_tokens":10,"reasoning_output_tokens":4}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":10,"output_tokens":10,"reasoning_output_tokens":4},"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":10,"output_tokens":10,"reasoning_output_tokens":4}}}}
 JSONL
 else
   cat >> "$rollout" <<'JSONL'
 {"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}
-{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":10,"output_tokens":10,"reasoning_output_tokens":4}}}}
-{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":135,"cached_input_tokens":55,"cache_write_input_tokens":14,"output_tokens":16,"reasoning_output_tokens":4}}}}
-{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":135,"cached_input_tokens":55,"cache_write_input_tokens":14,"output_tokens":16,"reasoning_output_tokens":4}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":10,"output_tokens":10,"reasoning_output_tokens":4},"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":10,"output_tokens":10,"reasoning_output_tokens":4}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":35,"cached_input_tokens":15,"cache_write_input_tokens":4,"output_tokens":6,"reasoning_output_tokens":0},"total_token_usage":{"input_tokens":135,"cached_input_tokens":55,"cache_write_input_tokens":14,"output_tokens":16,"reasoning_output_tokens":4}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":35,"cached_input_tokens":15,"cache_write_input_tokens":4,"output_tokens":6,"reasoning_output_tokens":0},"total_token_usage":{"input_tokens":135,"cached_input_tokens":55,"cache_write_input_tokens":14,"output_tokens":16,"reasoning_output_tokens":4}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":10,"output_tokens":10,"reasoning_output_tokens":4},"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":10,"output_tokens":10,"reasoning_output_tokens":4}}}}
 JSONL
 fi
 printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'
@@ -262,4 +277,215 @@ func TestDispatchMalformedUsageKeepsCompletedResult(t *testing.T) {
 	require.NoError(t, json.Unmarshal(output.Bytes(), &waited))
 	require.Equal(t, dispatchStateCompleted, waited.State)
 	require.NotContains(t, output.String(), `"usage"`)
+}
+
+func readFailedUsage(t *testing.T, req dispatchExecRequest, session Session, wantError string) *Usage {
+	t.Helper()
+	var output bytes.Buffer
+	require.ErrorContains(t, Wait(WaitRequest{Root: req.Root, InvocationID: session.RunID, Stdout: &output}), wantError)
+	var waited Result
+	require.NoError(t, json.Unmarshal(output.Bytes(), &waited))
+	require.Equal(t, dispatchStateFailed, waited.State)
+	require.NotNil(t, waited.Usage)
+	output.Reset()
+	require.NoError(t, Inspect(InspectRequest{Root: req.Root, InvocationID: session.RunID, Stdout: &output}))
+	var inspected InspectResult
+	require.NoError(t, json.Unmarshal(output.Bytes(), &inspected))
+	require.Equal(t, waited.Usage, inspected.Usage)
+	return waited.Usage
+}
+
+func TestDispatchClaudeFailedResultIncludesAllTurnUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, last string
+		wantCost          float64
+	}{
+		{"cumulative fallback", `"total_cost_usd":0.1,"usage":{"input_tokens":10,"output_tokens":3}`, `"total_cost_usd":0.2,"usage":{"input_tokens":20,"output_tokens":4}`, 0.2},
+		{
+			"result-scoped usage on resume",
+			`"total_cost_usd":10.1,"model_usage_since_last_result":{"test":{"inputTokens":10,"outputTokens":3,"costUSD":0.1}}`,
+			`"total_cost_usd":10.3,"model_usage_since_last_result":{"test":{"inputTokens":20,"outputTokens":4,"costUSD":0.2}}`,
+			0.3,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := `
+while [ "$#" -gt 0 ]; do
+  case "$1" in --session-id) session="$2"; shift ;; esac
+  shift
+done
+printf '{"type":"system","subtype":"task_started","task_id":"background"}\n'
+printf '{"type":"result","session_id":"%s","result":"initial","is_error":false,` + tc.first + `}\n' "$session"
+printf '{"type":"result","session_id":"%s","result":"turn limit","is_error":true,` + tc.last + `}\n' "$session"
+exit 0
+`
+			req, session := runUsageFixture(t, AgentClaude, "claude", script, "turn limit")
+			usage := readFailedUsage(t, req, session, "turn limit")
+			require.Equal(t, new(30), usage.InputTokens)
+			require.Equal(t, new(7), usage.OutputTokens)
+			require.NotNil(t, usage.ProviderCostUSD)
+			require.InDelta(t, tc.wantCost, *usage.ProviderCostUSD, 1e-12)
+		})
+	}
+}
+
+func TestDispatchACPAbnormalStopPreservesValidUsage(t *testing.T) {
+	script := strings.NewReplacer(`"stopReason":"end_turn"`, `"stopReason":"max_tokens"`, `"outputTokens":2`, `"outputTokens":-2`).Replace(antigravityStructuredOK)
+	req, session := runUsageFixture(t, AgentAntigravity, "agy", script, "max_tokens")
+	usage := readFailedUsage(t, req, session, "max_tokens")
+	require.Equal(t, new(1), usage.InputTokens)
+	require.Equal(t, new(0), usage.CachedInputTokens)
+	require.Nil(t, usage.OutputTokens)
+}
+
+func TestDispatchMuseBackgroundAndFailedTurnUsage(t *testing.T) {
+	const script = `
+while [ "$#" -gt 0 ]; do
+  case "$1" in --session-id) session="$2"; shift ;; esac
+  shift
+done
+emit_session() { printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"%s","payload":%s}\n' "$session" "$1" "$2"; }
+emit_usage() { printf '{"schema_version":1,"stream":{"kind":"exec.usage","id":"%s"},"payload_type":"run.usage","payload":%s}\n' "$session" "$1"; }
+emit_session session.run.linked '{"command_id":"first","run_stream":{"kind":"run","id":"first"}}'
+emit_session run.terminal.completed '{"command_id":"first","run_stream":{"kind":"run","id":"first"},"terminal":"completed","text":""}'
+emit_session runtime.command.accepted '{"client_id":"muse-runtime-background-terminal","command_kind":"turn.submit","command_id":"second"}'
+emit_usage '{"command_id":"second","run_stream":{"kind":"run","id":"second"},"models":[{"model":"muse","input_tokens":20,"output_tokens":3}],"_meta":{"usage":{"costUsdTicks":200000000}}}'
+emit_session session.run.linked '{"command_id":"second","run_stream":{"kind":"run","id":"second"}}'
+FIRST_USAGE
+emit_session run.terminal.failed '{"command_id":"second","run_stream":{"kind":"run","id":"second"},"terminal":"failed","reason":"tool failed","_meta":{"usage":{"cachedReadTokens":2}}}'
+`
+	for _, tc := range []struct {
+		name, first           string
+		wantInput, wantCached *int
+		wantCost              *float64
+	}{
+		{
+			"late first-turn usage after relink",
+			`emit_usage '{"command_id":"first","run_stream":{"kind":"run","id":"first"},"models":[{"model":"muse","input_tokens":10,"output_tokens":2,"cached_tokens":1}],"_meta":{"usage":{"costUsdTicks":100000000}}}'`,
+			new(30), new(3), new(0.03),
+		},
+		{"missing first-turn counters", "", nil, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, session := runUsageFixture(t, AgentMuse, "muse", strings.Replace(script, "FIRST_USAGE", tc.first, 1), "tool failed")
+			if tc.wantInput == nil {
+				var output bytes.Buffer
+				require.NoError(t, Inspect(InspectRequest{Root: req.Root, InvocationID: session.RunID, Stdout: &output}))
+				require.NotContains(t, output.String(), `"usage"`)
+				return
+			}
+			usage := readFailedUsage(t, req, session, "tool failed")
+			require.Equal(t, tc.wantInput, usage.InputTokens)
+			require.Equal(t, tc.wantCached, usage.CachedInputTokens)
+			require.NotNil(t, usage.ProviderCostUSD)
+			require.InDelta(t, *tc.wantCost, *usage.ProviderCostUSD, 1e-12)
+		})
+	}
+}
+
+func TestTerminalStateUpdatesKeepCollectedUsage(t *testing.T) {
+	for _, state := range []string{dispatchStateCancelled, dispatchStateFailed} {
+		t.Run(state, func(t *testing.T) {
+			root := t.TempDir()
+			run, _ := newWaitTestRun(t, root)
+			if state == dispatchStateCancelled {
+				_, _, _, err := beginCancellation(root, run.Record.ID)
+				require.NoError(t, err)
+			}
+			run.Record.Usage = summarizeUsage(&Usage{ProviderCostUSD: new(0.05)}, "test-model")
+			cause := errors.New("provider stopped")
+			if state == dispatchStateFailed {
+				cause = newUnprovenProviderTerminationError(cause, "shutdown", errors.New("missing proof"))
+			}
+			req := dispatchExecution{Root: root, Run: run}
+			require.Error(t, recordDispatchFailure(req, cause))
+			var output bytes.Buffer
+			require.NoError(t, Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &output}))
+			var inspected InspectResult
+			require.NoError(t, json.Unmarshal(output.Bytes(), &inspected))
+			require.Equal(t, state, inspected.State)
+			require.NotNil(t, inspected.Usage)
+			require.Equal(t, new(0.05), inspected.Usage.CostUSD)
+		})
+	}
+}
+
+func TestCodexResumeReadsMaterializedRolloutRevision(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	const revision = "22222222-2222-4222-8222-222222222222"
+	root := t.TempDir()
+	home := filepath.Join(root, "physical", "home")
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "sessions"), 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "physical", "sub"), 0o700))
+	link := filepath.Join(root, "link")
+	require.NoError(t, os.Symlink(filepath.Join(root, "physical", "sub"), link))
+	const history = `{"type":"session_meta","payload":{"id":"` + id + `"}}
+{"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}}}
+`
+	const appended = `{"type":"session_meta","payload":{"id":"` + revision + `"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":150000,"cached_input_tokens":50000,"cache_write_input_tokens":0,"output_tokens":10},"total_token_usage":{"input_tokens":150100,"cached_input_tokens":50040,"output_tokens":20}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":150000,"cached_input_tokens":50000,"cache_write_input_tokens":0,"output_tokens":10},"total_token_usage":{"input_tokens":300100,"cached_input_tokens":100040,"output_tokens":30}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":150100,"cached_input_tokens":50040,"output_tokens":20}}}}
+`
+	stale := filepath.Join(home, "sessions", "rollout-2026-12-07T06-30-34-"+id+".jsonl")
+	require.NoError(t, os.WriteFile(stale, []byte(history), 0o600))
+	active := filepath.Join(home, "sessions", "rollout-2026-12-08T06-30-34-"+id+"_"+revision+".jsonl")
+	encoder, err := zstd.NewWriter(nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, encoder.Close()) })
+	require.NoError(t, os.WriteFile(active+".zst", encoder.EncodeAll([]byte(history), nil), 0o600))
+	command := providerCommand{Provider: AgentCodex, RunMode: dispatchModeResume, SessionID: id,
+		Env: []string{"CODEX_HOME=" + link + "/../home"},
+	}
+	run, _ := newWaitTestRun(t, root)
+	run.Record.ProviderSessionID = id
+	baseline := captureCodexUsageBaseline(command, run.Dir)
+	// The provider materializes the same history in the revision's plain
+	// file, then appends new events. The older rollout remains on disk.
+	require.NoError(t, os.WriteFile(active, []byte(history+appended), 0o600))
+	usage := collectCodexUsage(command, run, baseline)
+	require.NotNil(t, usage)
+	require.Equal(t, new(300000), usage.InputTokens)
+	require.Equal(t, new(100000), usage.CachedInputTokens)
+	require.Equal(t, new(20), usage.OutputTokens)
+	require.NotNil(t, usage.EstimatedCostUSD)
+	require.InDelta(t, 2*(100000*2.25+50000*0.10+10*10)/1e6, *usage.EstimatedCostUSD, 1e-12)
+
+	// A sparse rollout or a request with missing cached-input telemetry can
+	// still expose factual totals without publishing an invocation estimate.
+	for _, tc := range []struct{ name, tail string }{
+		{"sparse snapshots", strings.Split(strings.TrimSpace(appended), "\n")[2] + "\n"},
+		{"missing cached input", strings.ReplaceAll(appended, `"cached_input_tokens":50000,`, "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(active, []byte(history), 0o600))
+			baseline := captureCodexUsageBaseline(command, run.Dir)
+			require.NoError(t, os.WriteFile(active, []byte(history+tc.tail), 0o600))
+			usage := collectCodexUsage(command, run, baseline)
+			require.NotNil(t, usage)
+			require.Equal(t, new(300000), usage.InputTokens)
+			require.Equal(t, new(100000), usage.CachedInputTokens)
+			require.Nil(t, usage.EstimatedCostUSD)
+		})
+	}
+}
+
+func TestMuseReportsOversizedUsageWithoutTruncatingTotals(t *testing.T) {
+	const root = `{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"session.run.linked","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"}}}
+`
+	const terminal = `{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"run.terminal.completed","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"terminal":"completed","text":"done"}}
+`
+	models := strings.Repeat(`{"model":"model","input_tokens":1},`, museUsageModelsLimit) + `{"model":"extra","input_tokens":1}`
+	usage := `{"schema_version":1,"stream":{"kind":"exec.usage","id":"session"},"payload_type":"run.usage","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"models":[` + models + `]}}` + "\n"
+	var diagnosed, completed bool
+	err := readStructuredEventsWithLineage(strings.NewReader(root+usage+terminal), io.Discard, AgentMuse, "session", false, func(event providerEvent) error {
+		diagnosed = diagnosed || strings.Contains(event.Reason, "exceeded the number of model entries")
+		completed = completed || event.Kind == eventComplete
+		require.Nil(t, summarizeUsage(event.Usage, ""))
+		return nil
+	}, nil)
+	require.NoError(t, err)
+	require.True(t, diagnosed)
+	require.True(t, completed)
 }

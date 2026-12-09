@@ -798,6 +798,9 @@ unreadable, invalid, or unavailable output fails explicitly.
 
 Terminal responses from `al dispatch wait` and `al dispatch inspect`, including
 their MCP equivalents, can include a `usage` object for that invocation.
+After cancellation, collected usage may appear once the worker finalizes its
+evidence. When a workflow reports a counter for only some turns, that counter
+is omitted from the invocation total.
 
 | Field | Meaning |
 | --- | --- |

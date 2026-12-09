@@ -3,34 +3,51 @@ package agentdispatch
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/pricing"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
-type codexUsageBaseline struct {
-	path   string
+const codexCompressedSuffix = ".zst"
+
+type codexRolloutPosition struct {
 	file   fs.FileInfo
-	tokens *pricing.CodexTokens
-	model  string
+	offset int64
+	digest []byte
+}
+
+type codexUsageBaseline struct {
+	path     string
+	position *codexRolloutPosition
+	tokens   *pricing.CodexTokens
+	model    string
+	seen     map[[2]int]bool
 }
 
 func captureCodexUsageBaseline(command providerCommand, runDir string) codexUsageBaseline {
 	path, err := findCodexRollout(command, command.SessionID)
 	if err == nil {
-		var baseline codexUsageBaseline
-		baseline.path = path
-		baseline.file, err = readCodexRollout(path, command.SessionID, codexUsageBaseline{}, func(model string, count pricing.CodexTokenCount) {
-			baseline.tokens, baseline.model = count.Total, model
+		baseline := codexUsageBaseline{path: path, seen: make(map[[2]int]bool)}
+		baseline.position, err = readCodexRollout(path, command.SessionID, nil, func(model string, count pricing.CodexTokenCount) {
+			if key := count.Total.RequestKey(); !baseline.seen[key] {
+				baseline.tokens, baseline.model = count.Total, model
+				baseline.seen[key] = true
+			}
 		})
 		if err == nil {
 			return baseline
@@ -41,7 +58,7 @@ func captureCodexUsageBaseline(command providerCommand, runDir string) codexUsag
 }
 
 func collectCodexUsage(command providerCommand, run *dispatchRun, baseline codexUsageBaseline) *Usage {
-	if command.RunMode == dispatchModeResume && baseline.file == nil {
+	if command.RunMode == dispatchModeResume && baseline.position == nil {
 		return nil
 	}
 	path := baseline.path
@@ -52,32 +69,48 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline codex
 			appendWorkerLog(run.Dir, "dispatch: find Codex usage: "+err.Error())
 			return nil
 		}
+	} else if plain, compressed := strings.CutSuffix(path, codexCompressedSuffix); compressed {
+		// Codex materializes the compressed rollout before appending to it.
+		path = plain
 	}
 
 	table, err := pricing.Load()
 	canEstimate := err == nil
 	var cost pricing.CodexCost
+	var pricedInput, pricedCached, pricedOutput int
 	var total *pricing.CodexTokens
-	model, start, previous := baseline.model, baseline.tokens, baseline.tokens
-	_, err = readCodexRollout(path, run.Record.ProviderSessionID, baseline, func(observedModel string, count pricing.CodexTokenCount) {
-		next := count.Total
-		if previous != nil && next.RequestKey() == previous.RequestKey() {
+	model, start := baseline.model, baseline.tokens
+	if model == "" {
+		model = command.Model
+	}
+	seen := baseline.seen
+	if seen == nil {
+		seen = make(map[[2]int]bool)
+	}
+	_, err = readCodexRollout(path, run.Record.ProviderSessionID, baseline.position, func(observedModel string, count pricing.CodexTokenCount) {
+		key := count.Total.RequestKey()
+		if seen[key] {
 			return
 		}
-		if total == nil && baseline.tokens != nil && count.Last != nil && next.RequestKey() == count.Last.RequestKey() {
-			// Codex may start new counters when opening a saved session.
-			// A first total equal to the last request identifies a reset.
-			start, previous = nil, nil
+		if total == nil && start != nil && count.Last != nil && key == count.Last.RequestKey() {
+			// A resumed process can restart its counters at its first request.
+			start = nil
+			clear(seen)
 		}
-		request := codexTokenDelta(previous, next)
-		previous, total = next, next
+		seen[key] = true
+		total = count.Total
 		if observedModel != "" {
 			model = observedModel
-		} else if model == "" {
-			model = command.Model
 		}
-		canEstimate = canEstimate && request.InputTokens != nil && request.OutputTokens != nil &&
-			cost.AddRequest(table, "dispatch", model, request) == nil
+		request := count.Last
+		if !canEstimate || request == nil || request.InputTokens == nil || request.CachedInputTokens == nil ||
+			request.OutputTokens == nil || cost.AddRequest(table, "dispatch", model, *request) != nil {
+			canEstimate = false
+			return
+		}
+		pricedInput += *request.InputTokens
+		pricedCached += *request.CachedInputTokens
+		pricedOutput += *request.OutputTokens
 	})
 	if err != nil {
 		appendWorkerLog(run.Dir, "dispatch: read Codex usage: "+err.Error())
@@ -91,10 +124,17 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline codex
 		return nil
 	}
 	usage := &Usage{Tokens: tokens, Model: model}
-	if canEstimate {
+	// A sparse rollout can still report factual totals. Estimate the invocation
+	// only if its per-request telemetry accounts for every billable counter.
+	if canEstimate && matchesCount(tokens.InputTokens, pricedInput) &&
+		matchesCount(tokens.CachedInputTokens, pricedCached) && matchesCount(tokens.OutputTokens, pricedOutput) {
 		usage.EstimatedCostUSD = new(cost.Range().Midpoint())
 	}
 	return usage
+}
+
+func matchesCount(count *int, expected int) bool {
+	return count != nil && *count == expected
 }
 
 func findCodexRollout(command providerCommand, sessionID string) (string, error) {
@@ -107,21 +147,21 @@ func findCodexRollout(command providerCommand, sessionID string) (string, error)
 		if userHome == "" {
 			return "", errors.New("codex home is unavailable in the provider environment")
 		}
-		home = filepath.Join(userHome, codex.HomeDirName)
+		home = filepath.Join(providerhome.ResolvePath(userHome), codex.HomeDirName)
 	}
-	var rollout string
-	err := filepath.WalkDir(filepath.Join(home, "sessions"), func(path string, entry fs.DirEntry, err error) error {
+	var rollout, newest string
+	err := filepath.WalkDir(filepath.Join(providerhome.ResolvePath(home), "sessions"), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		name := entry.Name()
-		if !entry.Type().IsRegular() || !strings.HasPrefix(name, "rollout-") || !strings.HasSuffix(name, "-"+sessionID+".jsonl") {
-			return nil
+		if entry.Type().IsRegular() {
+			name, compressed := strings.CutSuffix(entry.Name(), codexCompressedSuffix)
+			if isCodexRolloutFor(name, sessionID) && (name > newest || (name == newest && !compressed)) {
+				// Match Codex's filename lookup, including revisions created by
+				// thread/revert. For the same revision prefer its plain file.
+				rollout, newest = path, name
+			}
 		}
-		if rollout != "" {
-			return fmt.Errorf("multiple Codex rollouts match session %s", sessionID)
-		}
-		rollout = path
 		return nil
 	})
 	if err == nil && rollout == "" {
@@ -130,7 +170,23 @@ func findCodexRollout(command providerCommand, sessionID string) (string, error)
 	return rollout, err
 }
 
-func readCodexRollout(path, sessionID string, baseline codexUsageBaseline, consume func(string, pricing.CodexTokenCount)) (fs.FileInfo, error) {
+func isCodexRolloutFor(name, sessionID string) bool {
+	core, ok := strings.CutPrefix(name, "rollout-")
+	if !ok {
+		return false
+	}
+	core, ok = strings.CutSuffix(core, ".jsonl")
+	if !ok || len(core) <= 20 || core[19] != '-' {
+		return false
+	}
+	if _, err := time.Parse("2006-01-02T15-04-05", core[:19]); err != nil {
+		return false
+	}
+	id, revision, hasRevision := strings.Cut(core[20:], "_")
+	return id == sessionID && (!hasRevision || parseUUID(revision) == nil)
+}
+
+func readCodexRollout(path, sessionID string, baseline *codexRolloutPosition, consume func(string, pricing.CodexTokenCount)) (*codexRolloutPosition, error) {
 	file, err := os.Open(path) // #nosec G304 -- path matches a validated session ID in the provider's sessions directory.
 	if err != nil {
 		return nil, err
@@ -143,16 +199,36 @@ func readCodexRollout(path, sessionID string, baseline codexUsageBaseline, consu
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("codex rollout is not a regular file")
 	}
-	model, verified := baseline.model, false
-	var offset int64
-	if baseline.file != nil {
-		if !os.SameFile(baseline.file, info) || info.Size() < baseline.file.Size() {
-			return nil, errors.New("codex rollout changed identity or was truncated during resume")
+
+	position := &codexRolloutPosition{file: info}
+	source := io.Reader(io.NewSectionReader(file, 0, info.Size()))
+	if strings.HasSuffix(path, codexCompressedSuffix) {
+		decoder, err := zstd.NewReader(source, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(64<<20))
+		if err != nil {
+			return nil, err
 		}
-		offset = baseline.file.Size()
-		verified = true
+		defer decoder.Close()
+		source = decoder
 	}
-	scanner := bufio.NewScanner(io.NewSectionReader(file, offset, info.Size()-offset))
+	digest := sha256.New()
+	if baseline != nil {
+		if os.SameFile(baseline.file, info) {
+			if info.Size() < baseline.offset {
+				return nil, errors.New("codex rollout was truncated during resume")
+			}
+			source = io.NewSectionReader(file, baseline.offset, info.Size()-baseline.offset)
+		} else {
+			// A materialized rollout has a new inode. Validate its complete
+			// historical prefix before attributing anything appended to it.
+			if _, err := io.CopyN(digest, source, baseline.offset); err != nil || !bytes.Equal(digest.Sum(nil), baseline.digest) {
+				return nil, errors.New("codex rollout history changed during resume")
+			}
+		}
+	}
+
+	model, verified := "", baseline != nil
+	limit := &io.LimitedReader{R: io.TeeReader(source, digest), N: math.MaxInt64}
+	scanner := bufio.NewScanner(limit)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
 		var event struct {
@@ -173,6 +249,9 @@ func readCodexRollout(path, sessionID string, baseline codexUsageBaseline, consu
 		}
 		switch event.Type {
 		case "session_meta":
+			if verified {
+				continue
+			}
 			if event.Payload.ID != sessionID {
 				return nil, errors.New("codex rollout records a different session ID")
 			}
@@ -191,7 +270,9 @@ func readCodexRollout(path, sessionID string, baseline codexUsageBaseline, consu
 	if !verified {
 		return nil, errors.New("codex rollout omitted session metadata")
 	}
-	return info, nil
+	position.offset = math.MaxInt64 - limit.N
+	position.digest = digest.Sum(nil)
+	return position, nil
 }
 
 func codexTokenDelta(before, after *pricing.CodexTokens) pricing.CodexTokens {

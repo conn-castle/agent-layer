@@ -27,9 +27,9 @@ type CodexTokenCount struct {
 // Tokens exposes the recorded Codex counts using the dispatch field names.
 func (t CodexTokens) Tokens() Tokens {
 	return Tokens{
-		InputTokens: t.InputTokens, CachedInputTokens: t.CachedInputTokens,
-		CacheCreationTokens: t.CacheWriteInputTokens, OutputTokens: t.OutputTokens,
-		ThinkingTokens: t.ReasoningOutputTokens,
+		InputTokens: nonnegativeToken(t.InputTokens), CachedInputTokens: nonnegativeToken(t.CachedInputTokens),
+		CacheCreationTokens: nonnegativeToken(t.CacheWriteInputTokens), OutputTokens: nonnegativeToken(t.OutputTokens),
+		ThinkingTokens: nonnegativeToken(t.ReasoningOutputTokens),
 	}
 }
 
@@ -48,9 +48,9 @@ func tokenValue(n *int) int {
 // Tokens exposes the recorded stream counts using the dispatch field names.
 func (u StreamUsage) Tokens() Tokens {
 	return Tokens{
-		InputTokens: u.InputTokens, CachedInputTokens: u.CacheReadInputTokens,
-		CacheCreationTokens: u.CacheCreationTokens, OutputTokens: u.OutputTokens,
-		ThinkingTokens: u.ReasoningTokens,
+		InputTokens: nonnegativeToken(u.InputTokens), CachedInputTokens: nonnegativeToken(u.CacheReadInputTokens),
+		CacheCreationTokens: nonnegativeToken(u.CacheCreationTokens), OutputTokens: nonnegativeToken(u.OutputTokens),
+		ThinkingTokens: nonnegativeToken(u.ReasoningTokens),
 	}
 }
 
@@ -82,6 +82,7 @@ func (u ACPUsage) StreamUsage(provider string) StreamUsage {
 		ReasoningTokens: reasoning,
 		// Antigravity ACP reports ordinary input and cache reads separately.
 		InputIncludesCacheRead: provider != "antigravity",
+		Aggregated:             u.ModelCalls > 1,
 	}
 }
 
@@ -91,4 +92,27 @@ func (u ACPUsage) ReportedCost() *float64 {
 		return nil
 	}
 	return new(float64(*u.CostUSDTicks) / 1e10)
+}
+
+func nonnegativeToken(count *int) *int {
+	if count != nil && *count < 0 {
+		return nil
+	}
+	return count
+}
+
+// WithFallback fills missing counters from the same response's secondary layout.
+func (u StreamUsage) WithFallback(other StreamUsage) StreamUsage {
+	fill := func(primary **int, secondary *int) {
+		if *primary == nil {
+			*primary = secondary
+		}
+	}
+	fill(&u.InputTokens, other.InputTokens)
+	fill(&u.OutputTokens, other.OutputTokens)
+	fill(&u.CacheReadInputTokens, other.CacheReadInputTokens)
+	fill(&u.CacheCreationTokens, other.CacheCreationTokens)
+	fill(&u.ReasoningTokens, other.ReasoningTokens)
+	u.Aggregated = u.Aggregated || other.Aggregated
+	return u
 }
