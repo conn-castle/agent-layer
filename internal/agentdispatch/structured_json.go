@@ -215,6 +215,8 @@ func (p *selectiveJSONReader) readObject(result map[string]any, path []string, d
 	}
 }
 
+const museUsageModelsLimit = 64
+
 func (p *selectiveJSONReader) readArray(result map[string]any, path []string, depth int) error {
 	if depth > structuredJSONMaxDepth {
 		return fmt.Errorf("structured event exceeded maximum JSON nesting depth %d", structuredJSONMaxDepth)
@@ -231,6 +233,8 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 	}
 	content := len(path) == 2 && path[0] == jsonMessageKey && path[1] == jsonContentKey
 	mcpServers := len(path) == 1 && path[0] == "mcp_servers"
+	museModels := len(path) == 2 && path[0] == jsonPayloadKey && path[1] == "models"
+	var models []map[string]any
 	// Generic arrays retain only the last scalar to keep parsing bounded.
 	// Grok denial detection relies on single-element tool-update content arrays,
 	// as captured in the provider-derived denial fixture.
@@ -262,6 +266,14 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 					p.record.Claude.MCPServers = append(p.record.Claude.MCPServers, entry)
 				}
 			}
+		} else if museModels {
+			item := make(map[string]any)
+			if err := p.readValue(item, path, depth+1); err != nil {
+				return err
+			}
+			if len(models) <= museUsageModelsLimit {
+				models = append(models, item)
+			}
 		} else if err := p.readValue(result, path, depth+1); err != nil {
 			return err
 		}
@@ -271,6 +283,9 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 		}
 		switch separator {
 		case ']':
+			if museModels && len(models) <= museUsageModelsLimit {
+				setStructuredPath(result, path, models)
+			}
 			return nil
 		case ',':
 			continue
@@ -623,7 +638,7 @@ func (p *selectiveJSONReader) readNonSpace() (byte, error) {
 func retainedStructuredPath(path []string) bool {
 	if len(path) == 1 {
 		switch path[0] {
-		case "sequence", jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "thread_id", "threadId", "id", jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "conversation_id", "conversationId", "is_error", "subtype", jsonStatusKey, jsonDataKey, "stopReason", "stop_reason":
+		case "sequence", modelParameter, "total_cost_usd", jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "thread_id", "threadId", "id", jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "conversation_id", "conversationId", "is_error", "subtype", jsonStatusKey, jsonDataKey, "stopReason", "stop_reason":
 			return true
 		}
 	}
@@ -637,21 +652,37 @@ func retainedStructuredPath(path []string) bool {
 		return path[0] == permissionDenialsKey ||
 			(path[0] == "patch" && path[1] == jsonStatusKey) ||
 			(path[0] == "stream" && (path[1] == jsonKindKey || path[1] == "id")) ||
-			(path[0] == "payload" && (path[1] == jsonKindKey || path[1] == "command_id" || path[1] == "client_id" || path[1] == "command_kind" || path[1] == "terminal" || path[1] == jsonTextKey || path[1] == jsonReasonKey)) ||
-			(path[0] == grokUsageEventType && (path[1] == "input_tokens" || path[1] == "output_tokens" || path[1] == "cache_read_input_tokens" || path[1] == "cache_creation_input_tokens" || path[1] == "reasoning_tokens")) ||
+			(path[0] == jsonPayloadKey && (path[1] == jsonKindKey || path[1] == "command_id" || path[1] == "client_id" || path[1] == "command_kind" || path[1] == "terminal" || path[1] == "model_id" || path[1] == jsonTextKey || path[1] == jsonReasonKey)) ||
+			(path[0] == jsonUsageKey && (path[1] == usageInputTokenKey || path[1] == usageOutputTokenKey || path[1] == "cache_read_input_tokens" || path[1] == "cache_creation_input_tokens" || path[1] == "reasoning_tokens")) ||
 			(path[0] == jsonResultKey && (path[1] == "conversation_id" || path[1] == jsonStatusKey || path[1] == jsonResponseKey || path[1] == jsonErrorKey)) ||
 			(path[0] == jsonEventKey && path[1] == jsonTypeKey) ||
 			(path[0] == jsonErrorKey && (path[1] == jsonMessageKey || path[1] == jsonReasonKey)) ||
 			(path[0] == "item" && (path[1] == jsonTypeKey || path[1] == jsonMessageKey || path[1] == jsonTextKey)) ||
 			(path[0] == "delta" && (path[1] == jsonTypeKey || path[1] == jsonTextKey))
 	}
+	if len(path) == 3 && path[0] == jsonPayloadKey && path[1] == "models" {
+		switch path[2] {
+		case modelParameter, usageInputTokenKey, "cached_tokens", usageOutputTokenKey, "reasoning_tokens":
+			return true
+		}
+	}
+	if len(path) == 4 && path[0] == jsonPayloadKey && path[1] == "_meta" && path[2] == jsonUsageKey {
+		switch path[3] {
+		case "inputTokens", "outputTokens", "cachedReadTokens", "cacheCreationTokens", "cachedWriteTokens", "reasoningTokens", "thoughtTokens", "costUsdTicks":
+			return true
+		}
+	}
+
+	if len(path) == 3 && path[0] == jsonUsageKey && path[1] == "output_tokens_details" && path[2] == "thinking_tokens" {
+		return true
+	}
 	if len(path) == 3 && path[0] == jsonContentKey && path[1] == jsonContentKey && path[2] == jsonTextKey {
 		return true
 	}
-	return (len(path) == 3 && path[0] == "payload" && path[1] == "run_stream" && (path[2] == jsonKindKey || path[2] == "id")) ||
+	return (len(path) == 3 && path[0] == jsonPayloadKey && path[1] == "run_stream" && (path[2] == jsonKindKey || path[2] == "id")) ||
 		(len(path) == 3 && path[0] == jsonEventKey && path[1] == "delta" && (path[2] == jsonTypeKey || path[2] == jsonTextKey)) ||
-		(len(path) == 3 && path[0] == jsonResultKey && path[1] == grokUsageEventType &&
-			(path[2] == "input_tokens" || path[2] == "output_tokens" || path[2] == "thinking_tokens" || path[2] == "cache_read_tokens" || path[2] == "total_tokens"))
+		(len(path) == 3 && path[0] == jsonResultKey && path[1] == jsonUsageKey &&
+			(path[2] == usageInputTokenKey || path[2] == usageOutputTokenKey || path[2] == "thinking_tokens" || path[2] == "cache_read_tokens" || path[2] == "total_tokens"))
 }
 
 func setStructuredPath(result map[string]any, path []string, value any) {

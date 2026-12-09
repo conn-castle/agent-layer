@@ -51,7 +51,10 @@ const (
 	textDeltaActivity               = "text_delta"
 	thoughtActivity                 = "thought"
 	grokToolUpdateType              = "tool_call_update"
-	grokUsageEventType              = "usage"
+	jsonUsageKey                    = "usage"
+	jsonPayloadKey                  = "payload"
+	usageInputTokenKey              = "input_tokens"
+	usageOutputTokenKey             = "output_tokens"
 	grokToolUpdateTruncatedNotice   = "\n\n[Agent Layer truncated this Grok tool update after retaining 512 bytes.]\n"
 	antigravityEffortLow            = "low"
 	antigravityEffortMedium         = "medium"
@@ -131,12 +134,9 @@ type providerEvent struct {
 	Answer          string
 	Activity        string
 	Reason          string
-	// Usage is retained in provider.stdout for benchmark attribution.  The
-	// reducer keeps it visible to structured consumers rather than discarding
-	// the only request-level billing evidence.
-	Recovery  *museRecoveryBaseline      `json:",omitempty"`
-	Lifecycle *providerLifecycleSnapshot `json:",omitempty"`
-	Usage     map[string]any
+	Recovery        *museRecoveryBaseline      `json:",omitempty"`
+	Lifecycle       *providerLifecycleSnapshot `json:",omitempty"`
+	Usage           *Usage                     `json:",omitempty"`
 }
 
 const (
@@ -825,6 +825,8 @@ type museReducer struct {
 	recovery           *museRecoveryBaseline
 	lineageSource      string
 	candidateRunID     string
+	usage              *Usage
+	model              string
 }
 
 func (m *museReducer) reduce(value map[string]any) []providerEvent {
@@ -838,11 +840,20 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse event returned a different provider session ID"}}
 	}
 	payloadType, _ := value["payload_type"].(string)
-	payload, _ := mapValueV013(value, "payload")
+	payload, _ := mapValueV013(value, jsonPayloadKey)
 	commandID, _ := payload["command_id"].(string)
 	runStream, _ := mapValueV013(payload, "run_stream")
 	runKind, _ := runStream[jsonKindKey].(string)
 	runID, _ := runStream["id"].(string)
+	if streamID == m.expectedSession && runKind == museRunStreamKind && runID != "" && runID == commandID &&
+		(runID == m.rootRunID || (m.rootRunID == "" && runID == m.candidateRunID)) {
+		switch payloadType {
+		case "run.model.configured":
+			m.model, _ = payload["model_id"].(string)
+		case "run.usage":
+			m.usage = museUsage(payload)
+		}
+	}
 	// A text-bearing terminal closes a provider turn, but an authenticated
 	// background command can still continue the workflow in this invocation.
 	if payloadType == "runtime.command.accepted" && m.terminalSeen &&
@@ -869,6 +880,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 			m.terminalSeen = false
 			m.awaitingBackground = false
 			m.backgroundRunID = ""
+			m.usage, m.model = nil, ""
 		}
 		m.rootRunID = runID
 		m.lineageSource = museRootLinked
@@ -917,14 +929,32 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		}
 		return []providerEvent{{Kind: eventFailure, Reason: reason}}
 	}
+	usage := m.usage
+	if meta, ok := mapValueV013(payload, "_meta"); ok {
+		telemetry := acpUsageFromField(meta[jsonUsageKey])
+		reported := validReportedCost(telemetry.ReportedCost())
+		if usage == nil {
+			usage = streamUsage(AgentMuse, m.model, telemetry.StreamUsage(), reported)
+		} else {
+			usage.ProviderCostUSD = reported
+			usage.InputTokens = firstReported(usage.InputTokens, telemetry.InputTokens)
+			usage.OutputTokens = firstReported(usage.OutputTokens, telemetry.OutputTokens)
+			usage.CachedInputTokens = firstReported(usage.CachedInputTokens, telemetry.CachedReadTokens)
+			usage.CacheCreationTokens = firstReported(usage.CacheCreationTokens, telemetry.StreamUsage().CacheCreationTokens)
+			usage.ThinkingTokens = firstReported(usage.ThinkingTokens, telemetry.StreamUsage().ReasoningTokens)
+		}
+	}
+	if usage != nil && m.model != "" {
+		usage.Model = m.model
+	}
 	answer, _ := payload[jsonTextKey].(string)
 	if answer == "" {
 		// This is turn completion, not invocation completion. Do not trigger
 		// termination or the provider shutdown deadline while its workflow runs.
 		m.awaitingBackground = true
-		return []providerEvent{{Kind: eventProgress, Activity: "muse_waiting_for_background_answer"}}
+		return []providerEvent{{Kind: eventProgress, Activity: "muse_waiting_for_background_answer", Usage: usage}}
 	}
-	events := []providerEvent{{Kind: eventAnswer, Answer: answer}, {Kind: eventComplete}}
+	events := []providerEvent{{Kind: eventAnswer, Answer: answer, Usage: usage}, {Kind: eventComplete}}
 	if m.recovery != nil && m.lineageSource != museRootLinked {
 		events = append([]providerEvent{{Kind: eventSession, SessionID: m.expectedSession}}, events...)
 	}
@@ -1027,6 +1057,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 		}
 		return consumeEvent(event)
 	}
+	var claudeModel string
 	claudeTasks := claudeTaskTracker{outstanding: make(map[string]struct{})}
 	claudeSessionMCP := claudeSessionMCPTracker{expected: expectedSessionMCP}
 	finish := func() error {
@@ -1117,7 +1148,16 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 					lineageEvents = normalizer.reduce(record)
 				}
 			}
-			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, reduceClaudeEvent(expectedSession, record.Fields)))
+			if record.Fields[jsonTypeKey] == claudeSystemEventType && record.Fields["subtype"] == "init" {
+				claudeModel, _ = record.Fields[modelParameter].(string)
+			}
+			events = reduceClaudeEvent(expectedSession, record.Fields)
+			for i := range events {
+				if events[i].Kind == eventAnswer {
+					events[i].Usage = claudeUsage(record.Fields, claudeModel)
+				}
+			}
+			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, events))
 		case AgentCodex:
 			events = reduceCodexEvent(record.Fields)
 		case AgentMuse:

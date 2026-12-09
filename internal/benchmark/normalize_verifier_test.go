@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 func writeVerifierStageFile(t *testing.T, stage string, relativePath string, content string) {
@@ -116,7 +118,7 @@ func TestVerifierBuildFailureIsDetectedOnlyFromVerifierLogs(t *testing.T) {
 }
 
 func TestCodexWebSearchDetection(t *testing.T) {
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +145,7 @@ func TestCodexWebSearchDetection(t *testing.T) {
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			usage, err := parseCodexSessionCost(path, pricing)
+			usage, err := parseCodexSessionCost(path, table)
 			if err != nil {
 				t.Fatal(err)
 			}

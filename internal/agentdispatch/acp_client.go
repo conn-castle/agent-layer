@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 const (
@@ -103,6 +104,7 @@ type acpClient struct {
 	writeMu          sync.Mutex
 	frames           <-chan acpIncomingFrame
 	nextID           int64
+	model            string
 	provider         string
 	cfg              acpLaunchConfig
 	root             string
@@ -586,6 +588,31 @@ func (c *acpClient) authenticate(initResult json.RawMessage) error {
 	return err
 }
 
+type acpSessionIdentity struct {
+	SessionID     string          `json:"sessionId"`
+	Models        json.RawMessage `json:"models"`
+	ConfigOptions json.RawMessage `json:"configOptions"`
+}
+
+func (session acpSessionIdentity) model() string {
+	var options []struct {
+		Category string `json:"category"`
+		Current  string `json:"currentValue"`
+	}
+	if json.Unmarshal(session.ConfigOptions, &options) == nil {
+		for _, option := range options {
+			if option.Category == modelParameter && option.Current != "" {
+				return option.Current
+			}
+		}
+	}
+	var models struct {
+		Current string `json:"currentModelId"`
+	}
+	_ = json.Unmarshal(session.Models, &models)
+	return models.Current
+}
+
 func (c *acpClient) openSession(command providerCommand) (string, error) {
 	mcpSpecs := c.cfg.MCPServers
 	if mcpSpecs == nil {
@@ -600,9 +627,7 @@ func (c *acpClient) openSession(command providerCommand) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s ACP session/resume failed: %w", command.Provider, err)
 		}
-		var resp struct {
-			SessionID string `json:"sessionId"`
-		}
+		var resp acpSessionIdentity
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if err := json.Unmarshal(raw, &resp); err != nil {
 				return "", fmt.Errorf("parse %s ACP session/resume response: %w", command.Provider, err)
@@ -611,6 +636,7 @@ func (c *acpClient) openSession(command providerCommand) (string, error) {
 		if resp.SessionID != "" && resp.SessionID != command.SessionID {
 			return "", exitError(ExitTargetFailure, fmt.Sprintf("%s ACP resume returned a different session ID (%q vs %q)", command.Provider, resp.SessionID, command.SessionID))
 		}
+		c.model = resp.model()
 		return command.SessionID, nil
 	}
 	raw, err := c.call(acpMethodSessionNew, map[string]any{
@@ -620,15 +646,14 @@ func (c *acpClient) openSession(command providerCommand) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s ACP session/new failed: %w", command.Provider, err)
 	}
-	var resp struct {
-		SessionID string `json:"sessionId"`
-	}
+	var resp acpSessionIdentity
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return "", fmt.Errorf("parse %s ACP session/new response: %w", command.Provider, err)
 	}
 	if strings.TrimSpace(resp.SessionID) == "" {
 		return "", exitError(ExitTargetFailure, fmt.Sprintf("%s ACP session/new returned an empty sessionId", command.Provider))
 	}
+	c.model = resp.model()
 	return strings.TrimSpace(resp.SessionID), nil
 }
 
@@ -647,7 +672,7 @@ func (c *acpClient) configureSession(command providerCommand, sessionID string) 
 		if command.Model != "" {
 			if _, err := c.call(acpMethodSessionSetConfig, map[string]any{
 				jsonSessionIDCamelKey: sessionID,
-				"configId":            "model",
+				"configId":            modelParameter,
 				"value":               command.Model,
 			}, acpConfigRequestTimeout); err != nil {
 				return fmt.Errorf("grok ACP set model %q failed: %w", command.Model, err)
@@ -662,6 +687,9 @@ func (c *acpClient) configureSession(command providerCommand, sessionID string) 
 				return fmt.Errorf("grok ACP set reasoning_effort %q failed: %w", command.Effort, err)
 			}
 		}
+	}
+	if command.Model != "" {
+		c.model = command.Model
 	}
 	return nil
 }
@@ -987,11 +1015,9 @@ func appendRetainedTextLimit(builder *strings.Builder, chunk string, limit int) 
 
 func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 	var resp struct {
-		StopReason string         `json:"stopReason"`
-		Usage      map[string]any `json:"usage"`
-		Meta       struct {
-			Usage map[string]any `json:"usage"`
-		} `json:"_meta"`
+		StopReason string          `json:"stopReason"`
+		Usage      json.RawMessage `json:"usage"`
+		Meta       json.RawMessage `json:"_meta"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
@@ -1004,12 +1030,21 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 			return fmt.Errorf("%s terminated with abnormal stop reason %q", c.provider, resp.StopReason)
 		}
 	}
-	usage := resp.Usage
-	if len(usage) == 0 {
-		usage = resp.Meta.Usage
+	var metadata struct {
+		Usage json.RawMessage `json:"usage"`
 	}
-	if len(usage) > 0 {
-		if err := c.emit(providerEvent{Kind: eventProgress, Activity: "usage", Usage: usage}); err != nil {
+	_ = json.Unmarshal(resp.Meta, &metadata)
+	meta := c.readPromptUsage(metadata.Usage)
+	root := c.readPromptUsage(resp.Usage)
+	tokens := mergeStreamUsage(meta.StreamUsage(), root.StreamUsage())
+	tokens.Aggregated = meta.ModelCalls > 1 || root.ModelCalls > 1
+	if c.provider == AgentAntigravity {
+		// Antigravity ACP counts ordinary input and cache reads separately.
+		tokens.InputIncludesCacheRead = false
+	}
+	reported := firstReported(validReportedCost(meta.ReportedCost()), validReportedCost(root.ReportedCost()))
+	if usage := streamUsage(c.provider, c.model, tokens, reported); usage != nil {
+		if err := c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: usage}); err != nil {
 			return err
 		}
 	}
@@ -1027,4 +1062,15 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 		return err
 	}
 	return c.emit(providerEvent{Kind: eventComplete})
+}
+
+func (c *acpClient) readPromptUsage(raw json.RawMessage) pricing.ACPUsage {
+	var usage pricing.ACPUsage
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &usage); err != nil {
+			appendWorkerLog(c.runDir, "dispatch: invalid "+c.provider+" ACP prompt usage: "+err.Error())
+			return pricing.ACPUsage{}
+		}
+	}
+	return usage
 }

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/pricing"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,7 +63,7 @@ func TestGPT6LunaUsesPinnedCodexAndStandardRequestPricing(t *testing.T) {
 	model, _, err := ParseModelSelection("codex/gpt-6-luna:high")
 	require.NoError(t, err)
 	require.Equal(t, "0.171.0", model.ProviderClientVersion)
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	require.NoError(t, err)
 	for _, test := range []struct {
 		input int
@@ -71,9 +73,9 @@ func TestGPT6LunaUsesPinnedCodexAndStandardRequestPricing(t *testing.T) {
 		{272001, 0.0449002},
 	} {
 		cacheWrites := 20000
-		_, cost, err := priceCodexRequest("fixture", dispatchModel(model), codexTokenUsage{
-			InputTokens: test.input, CachedInputTokens: 100000, CacheWriteInputTokens: &cacheWrites, OutputTokens: 10000,
-		}, pricing)
+		_, cost, err := table.PriceCodexRequest("fixture", dispatchModel(model), pricing.CodexTokens{
+			InputTokens: new(test.input), CachedInputTokens: new(100000), CacheWriteInputTokens: &cacheWrites, OutputTokens: new(10000),
+		})
 		require.NoError(t, err)
 		require.NotNil(t, cost)
 		require.InDelta(t, test.cost, *cost, 1e-10)
@@ -374,14 +376,14 @@ func TestBenchmarkProviderRegistryCoversEverySelectableModel(t *testing.T) {
 }
 
 func TestStreamCostUsesCachedInputAndDoesNotDoubleCountReasoning(t *testing.T) {
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	input, output, cached, creation := 100, 10, 20, 0
-	cost, err := priceStreamRequest("fixture", adapterGrok, "grok-4.5", streamTokenUsage{
+	cost, err := table.PriceStream("fixture", adapterGrok, "grok-4.5", pricing.StreamUsage{
 		InputTokens: &input, OutputTokens: &output, CacheReadInputTokens: &cached, CacheCreationTokens: &creation,
-	}, pricing)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,43 +391,43 @@ func TestStreamCostUsesCachedInputAndDoesNotDoubleCountReasoning(t *testing.T) {
 	// reads separately. Reasoning is explicitly included in
 	// output by the pricing asset and therefore never appears in this sum.
 	want := 266.0 / 1_000_000
-	if cost.minimum != want || cost.maximum != want {
+	if cost.Minimum != want || cost.Maximum != want {
 		t.Fatalf("cost=%#v, want %g", cost, want)
 	}
 }
 
 func TestStreamCostChargesCacheCreationOnceAndBoundsUnknownContextTier(t *testing.T) {
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	input, output, cached, creation, reasoning := 10, 5, 20, 30, 3
-	cost, err := priceStreamRequest("fixture", adapterGrok, modelGrok45, streamTokenUsage{
+	cost, err := table.PriceStream("fixture", adapterGrok, modelGrok45, pricing.StreamUsage{
 		InputTokens: &input, OutputTokens: &output, CacheReadInputTokens: &cached,
 		CacheCreationTokens: &creation, ReasoningTokens: &reasoning,
-	}, pricing)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Cache creation joins ordinary input once: (10+30)*$2 + 20*$0.30 + 5*$6.
 	want := 116.0 / 1_000_000
-	if cost.minimum != want || cost.maximum != want {
+	if cost.Minimum != want || cost.Maximum != want {
 		t.Fatalf("exact cache-creation cost=%#v, want %g", cost, want)
 	}
 	// Without a cache field, total context is unknowable. The normalizer must
 	// report short/long bounds instead of assuming the short tier.
-	cost, err = priceStreamRequest("fixture", adapterGrok, modelGrok45, streamTokenUsage{InputTokens: &input, OutputTokens: &output}, pricing)
+	cost, err = table.PriceStream("fixture", adapterGrok, modelGrok45, pricing.StreamUsage{InputTokens: &input, OutputTokens: &output})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cost.minimum >= cost.maximum {
+	if cost.Minimum >= cost.Maximum {
 		t.Fatalf("missing context evidence did not retain a real price range: %#v", cost)
 	}
 	reasoning = output + 1
-	if _, err := priceStreamRequest("fixture", adapterGrok, modelGrok45, streamTokenUsage{
+	if _, err := table.PriceStream("fixture", adapterGrok, modelGrok45, pricing.StreamUsage{
 		InputTokens: &input, OutputTokens: &output, CacheReadInputTokens: &cached,
 		CacheCreationTokens: &creation, ReasoningTokens: &reasoning,
-	}, pricing); err == nil || !strings.Contains(err.Error(), "reasoning") {
+	}); err == nil || !strings.Contains(err.Error(), "reasoning") {
 		t.Fatalf("invalid reasoning usage accepted: %v", err)
 	}
 }
@@ -461,7 +463,7 @@ func TestStreamCostReconcilesOneCoordinatorAndEachCompletedChildExactlyOnce(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cost.invocations != 2 || !cost.providerReported || cost.total.minimum != 0.002 || cost.total.minimum != cost.coordinator.minimum+cost.child.minimum || cost.child.minimum == 0 || cost.coordinator.minimum == 0 {
+	if cost.invocations != 2 || !cost.providerReported || cost.total.Minimum != 0.002 || cost.total.Minimum != cost.coordinator.Minimum+cost.child.Minimum || cost.child.Minimum == 0 || cost.coordinator.Minimum == 0 {
 		t.Fatalf("stream cost did not reconcile coordinator and child exactly once: %#v", cost)
 	}
 	if err := os.WriteFile(filepath.Join(stage, "jobs", "task", "agent-layer-dispatch", "duplicate.json"), []byte(`{"provider_session_id":"child","state":"completed"}`), 0o600); err != nil {
@@ -492,7 +494,7 @@ func TestGrokStreamCostRejectsInvalidReportedTotalAndSupportsLegacyFallback(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cost.providerReported || cost.invocations != 1 || cost.total.minimum <= 0 {
+	if cost.providerReported || cost.invocations != 1 || cost.total.Minimum <= 0 {
 		t.Fatalf("legacy Grok token-pricing fallback = %#v", cost)
 	}
 }
@@ -608,24 +610,24 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("streamProviderAttemptCost multi-turn ACP: %v", err)
 	}
-	if multiCost.invocations != 3 || multiCost.child.minimum <= 0 || multiCost.coordinator.minimum <= 0 {
+	if multiCost.invocations != 3 || multiCost.child.Minimum <= 0 || multiCost.coordinator.Minimum <= 0 {
 		t.Fatalf("multi-turn ACP cost = %#v, want 3 invocations (1 coord + 2 child turns)", multiCost)
 	}
 
 	// Grok ACP fallback pricing must NOT double-count cachedReadTokens or cacheCreationTokens.
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	acpTotal, acpOut, acpCached, acpCreation := 120, 30, 80, 20
-	acpWithCreation := streamTokenUsage{
+	acpWithCreation := pricing.StreamUsage{
 		InputTokens:            &acpTotal,
 		OutputTokens:           &acpOut,
 		CacheReadInputTokens:   &acpCached,
 		CacheCreationTokens:    &acpCreation,
 		InputIncludesCacheRead: true,
 	}
-	acpCost, err := priceStreamRequest("grok-acp", adapterGrok, modelGrok45, acpWithCreation, pricing)
+	acpCost, err := table.PriceStream("grok-acp", adapterGrok, modelGrok45, acpWithCreation)
 	if err != nil {
 		t.Fatalf("priceStreamRequest grok ACP: %v", err)
 	}
@@ -634,7 +636,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	legacyUsage := acpWithCreation
 	legacyUsage.InputTokens = &uncached
 	legacyUsage.InputIncludesCacheRead = false
-	legacyCost, err := priceStreamRequest("grok-cli", adapterGrok, modelGrok45, legacyUsage, pricing)
+	legacyCost, err := table.PriceStream("grok-cli", adapterGrok, modelGrok45, legacyUsage)
 	if err != nil {
 		t.Fatalf("priceStreamRequest grok legacy: %v", err)
 	}
@@ -645,14 +647,14 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	tooMuchCreation := 50
 	badACP := acpWithCreation
 	badACP.CacheCreationTokens = &tooMuchCreation
-	if _, err := priceStreamRequest("grok-acp-bad", adapterGrok, modelGrok45, badACP, pricing); err == nil {
+	if _, err := table.PriceStream("grok-acp-bad", adapterGrok, modelGrok45, badACP); err == nil {
 		t.Fatal("expected error when cacheRead + cacheCreation exceeds ACP total inputTokens")
 	}
 	huge := math.MaxInt
 	overflowACP := acpWithCreation
 	overflowACP.CacheReadInputTokens = &huge
 	overflowACP.CacheCreationTokens = &huge
-	if _, err := priceStreamRequest("grok-acp-overflow", adapterGrok, modelGrok45, overflowACP, pricing); err == nil {
+	if _, err := table.PriceStream("grok-acp-overflow", adapterGrok, modelGrok45, overflowACP); err == nil {
 		t.Fatal("expected error on overflowing cacheRead + cacheCreation counts")
 	}
 
@@ -680,23 +682,23 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 }
 
 func TestAntigravityPricingRejectsCacheBeyondTotalInput(t *testing.T) {
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	input, output, cached, creation := 1, 1, 2, 0
-	if _, err := priceStreamRequest("fixture", adapterAntigravity, modelGeminiFlashLow, streamTokenUsage{
+	if _, err := table.PriceStream("fixture", adapterAntigravity, modelGeminiFlashLow, pricing.StreamUsage{InputIncludesCacheRead: true,
 		InputTokens: &input, OutputTokens: &output, CacheReadInputTokens: &cached, CacheCreationTokens: &creation,
-	}, pricing); err == nil || !strings.Contains(err.Error(), "more cached than total") {
+	}); err == nil || !strings.Contains(err.Error(), "more cached than total") {
 		t.Fatalf("impossible Antigravity cache usage accepted: %v", err)
 	}
 	negative := -1
-	if _, err := priceStreamRequest("fixture", adapterAntigravity, modelGeminiFlashLow, streamTokenUsage{
+	if _, err := table.PriceStream("fixture", adapterAntigravity, modelGeminiFlashLow, pricing.StreamUsage{InputIncludesCacheRead: true,
 		InputTokens: &input, OutputTokens: &output, CacheReadInputTokens: &negative, CacheCreationTokens: &creation,
-	}, pricing); err == nil || !strings.Contains(err.Error(), "invalid cache") {
+	}); err == nil || !strings.Contains(err.Error(), "invalid cache") {
 		t.Fatalf("negative Antigravity cache usage accepted: %v", err)
 	}
-	if _, err := priceStreamRequest("fixture", adapterAntigravity, modelGeminiFlashLow, streamTokenUsage{OutputTokens: &output}, pricing); err == nil || !strings.Contains(err.Error(), "incomplete") {
+	if _, err := table.PriceStream("fixture", adapterAntigravity, modelGeminiFlashLow, pricing.StreamUsage{InputIncludesCacheRead: true, OutputTokens: &output}); err == nil || !strings.Contains(err.Error(), "incomplete") {
 		t.Fatalf("incomplete Antigravity usage accepted: %v", err)
 	}
 }
@@ -716,7 +718,7 @@ func TestAntigravityStreamCostRequiresOneSuccessfulCoordinatorTerminal(t *testin
 		t.Fatal(err)
 	}
 	want := 57.3 / 1_000_000 // (10 total - 2 cached)*$1.50 + 2*$0.15 + 5*$9.
-	if cost.invocations != 1 || cost.providerReported || cost.coordinator.minimum != want || cost.child.minimum != 0 || cost.total != cost.coordinator {
+	if cost.invocations != 1 || cost.providerReported || cost.coordinator.Minimum != want || cost.child.Minimum != 0 || cost.total != cost.coordinator {
 		t.Fatalf("Antigravity coordinator cost = %#v", cost)
 	}
 	if err := os.WriteFile(path, []byte(stream+stream), 0o600); err != nil {
@@ -788,47 +790,47 @@ func TestRunStudyPricingPreflightFailsFastBeforeExecution(t *testing.T) {
 }
 
 func TestPricingRateValidationAndCurrentModels(t *testing.T) {
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	require.NoError(t, err)
 
 	// Spot-check newly added Codex, Grok, and Antigravity rates (short + long context).
 	writes := 10000
-	_, codexShort, err := priceCodexRequest("fixture", "openai/gpt-6.2-sol", codexTokenUsage{
-		InputTokens: 272000, CachedInputTokens: 100000, CacheWriteInputTokens: &writes, OutputTokens: 10000,
-	}, pricing)
+	_, codexShort, err := table.PriceCodexRequest("fixture", "openai/gpt-6.2-sol", pricing.CodexTokens{
+		InputTokens: new(272000), CachedInputTokens: new(100000), CacheWriteInputTokens: &writes, OutputTokens: new(10000),
+	})
 	require.NoError(t, err)
 	require.InDelta(t, (162000*2.00+10000*2.50+100000*0.10+10000*10.00)/1e6, *codexShort, 1e-10)
 
-	_, codexLong, err := priceCodexRequest("fixture", "gpt-6.2-sol", codexTokenUsage{
-		InputTokens: 272001, CachedInputTokens: 100000, CacheWriteInputTokens: &writes, OutputTokens: 10000,
-	}, pricing)
+	_, codexLong, err := table.PriceCodexRequest("fixture", "gpt-6.2-sol", pricing.CodexTokens{
+		InputTokens: new(272001), CachedInputTokens: new(100000), CacheWriteInputTokens: &writes, OutputTokens: new(10000),
+	})
 	require.NoError(t, err)
 	require.InDelta(t, (162001*4.00+10000*5.00+100000*0.20+10000*15.00)/1e6, *codexLong, 1e-10)
 
 	in, out, cached, zero := 200001, 10000, 0, 0
-	grokLong, err := priceStreamRequest("fixture", adapterGrok, "grok-4.7-build-fast", streamTokenUsage{
+	grokLong, err := table.PriceStream("fixture", adapterGrok, "grok-4.7-build-fast", pricing.StreamUsage{
 		InputTokens: &in, OutputTokens: &out, CacheReadInputTokens: &cached, CacheCreationTokens: &zero,
-	}, pricing)
+	})
 	require.NoError(t, err)
-	require.InDelta(t, (200001*6.00+10000*18.00)/1e6, grokLong.minimum, 1e-10)
+	require.InDelta(t, (200001*6.00+10000*18.00)/1e6, grokLong.Minimum, 1e-10)
 
 	agIn, agCached := 100000, 20000
-	agShort, err := priceStreamRequest("fixture", adapterAntigravity, "gemini-4-neon-xhigh", streamTokenUsage{
+	agShort, err := table.PriceStream("fixture", adapterAntigravity, "gemini-4-neon-xhigh", pricing.StreamUsage{InputIncludesCacheRead: true,
 		InputTokens: &agIn, OutputTokens: &out, CacheReadInputTokens: &agCached, CacheCreationTokens: &zero,
-	}, pricing)
+	})
 	require.NoError(t, err)
-	require.InDelta(t, (80000*3.00+20000*0.15+10000*15.00)/1e6, agShort.minimum, 1e-10)
+	require.InDelta(t, (80000*3.00+20000*0.15+10000*15.00)/1e6, agShort.Minimum, 1e-10)
 
 	// Malformed pricing entries fail at load time (missing short_context key or long_context band).
 	missingShortKey := "unit_tokens: 1000000\nproviders:\n" +
 		"  codex: {m: {effective_from: 2026-11-29, source_url: https://example.test, reasoning_output: included_in_output, long_context_threshold_tokens: 0, rates: {short_context: {uncached_input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 0.1}}}}\n" +
 		"  grok: {m: {effective_from: 2026-11-29, source_url: https://example.test, reasoning_output: included_in_output, long_context_threshold_tokens: 0, rates: {short_context: {uncached_input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 0.1, output_tokens: 2}}}}\n" +
 		"  antigravity: {m: {effective_from: 2026-11-29, source_url: https://example.test, reasoning_output: included_in_output, long_context_threshold_tokens: 0, rates: {short_context: {uncached_input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 0.1, output_tokens: 2}}}}\n"
-	_, err = parseBenchmarkPricing([]byte(missingShortKey))
+	_, err = pricing.Parse([]byte(missingShortKey))
 	require.ErrorContains(t, err, "incomplete short_context rates")
 
 	missingLongBand := strings.Replace(missingShortKey, "cache_read_input_tokens: 0.1}}", "cache_read_input_tokens: 0.1, output_tokens: 2}}", 1)
 	missingLongBand = strings.Replace(missingLongBand, "long_context_threshold_tokens: 0", "long_context_threshold_tokens: 200000", 1)
-	_, err = parseBenchmarkPricing([]byte(missingLongBand))
+	_, err = pricing.Parse([]byte(missingLongBand))
 	require.ErrorContains(t, err, "incomplete long_context rates")
 }

@@ -186,7 +186,15 @@ func executeDispatch(request dispatchExecution) error {
 		if err := herdr.WriteBoundary(request.Root, request.Run.Dir); err != nil {
 			return finishDispatchFailure(request, fmt.Errorf("create HerdR dispatch boundary: %w", err))
 		}
+		var codexBaseline codexUsageBaseline
+		if command.Provider == AgentCodex && command.RunMode == dispatchModeResume {
+			codexBaseline = captureCodexUsageBaseline(command, request.Run.Dir)
+		}
 		result, err := executeProvider(command, request.Prompt, request.Run, request.Root, request.NewCommand, persist)
+		if command.Provider == AgentCodex && request.Run.Record.ProviderSessionID != "" {
+			result.Usage = collectCodexUsage(command, request.Run, codexBaseline)
+		}
+		request.Run.Record.Usage = summarizeUsage(result.Usage, command.Model)
 		if err != nil {
 			if attempt == 1 && isSafePreStartFailure(request.Run.Record, err) {
 				if cleanupErr := removeDispatchPrompt(request); cleanupErr != nil {

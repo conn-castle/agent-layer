@@ -64,6 +64,7 @@ type executionResult struct {
 	Complete   bool
 	AnswerSeen bool
 	Answer     string
+	Usage      *Usage
 }
 
 // After terminal evidence or process exit, only shutdown and output draining
@@ -453,6 +454,7 @@ func executeProviderWithTermination(
 				run.Record.MuseRecovery = event.Recovery
 			}
 		}
+		result.Usage = accumulateUsage(command.Provider, result.Usage, event.Usage)
 		switch event.Kind {
 		case eventSession:
 			if event.SessionID == "" {
@@ -653,10 +655,10 @@ func executeProviderWithTermination(
 		return executionResult{}, newUnprovenProviderTerminationError(primaryErr, "terminate dispatch provider process group", terminationErr)
 	}
 	if primaryErr != nil {
-		return executionResult{}, primaryErr
+		return executionResult{Usage: result.Usage}, primaryErr
 	}
 	if !result.Complete || !result.AnswerSeen || result.SessionID == "" {
-		return executionResult{}, withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", command.Provider)), diagnostic)
+		return executionResult{Usage: result.Usage}, withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", command.Provider)), diagnostic)
 	}
 	resultMu.Lock()
 	terminalAnswer := pendingAnswer

@@ -250,6 +250,7 @@ type Result struct {
 	TerminationConfirmedAt *time.Time `json:"termination_confirmed_at,omitempty"`
 	ConditionMet           *bool      `json:"condition_met,omitempty"`
 	ReservationExpiresAt   *time.Time `json:"reservation_expires_at,omitempty"`
+	Usage                  *Usage     `json:"usage,omitempty"`
 }
 
 const (
