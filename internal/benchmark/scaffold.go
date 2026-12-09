@@ -293,9 +293,6 @@ func scaffoldConfig(adapter, model, effort string) string {
 		if name != adapterAntigravity {
 			fmt.Fprintf(&config, "reasoning_effort = %q\n", effort)
 		}
-		if name == adapterCodex {
-			config.WriteString("\n[agents.codex.agent_specific]\nweb_search = \"disabled\"\n")
-		}
 	}
 	config.WriteString("\n[notifications]\nchime = false\n")
 	return config.String()

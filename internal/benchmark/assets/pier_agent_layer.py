@@ -1375,8 +1375,8 @@ class _AgentLayerTreatment:
 
     def build_process_env(self, extra=None):
         env = super().build_process_env(extra)
-        if self._treatment_mode == "custom-runner" and self._resolved_workspace:
-            env = {**env, "AL_BENCHMARK_WORKSPACE": self._resolved_workspace}
+        if self._treatment_mode != "bare":
+            env["AL_BENCHMARK_WORKSPACE"] = self._resolved_workspace or REMOTE_WORKSPACE
         return env
 
     async def _resolve_workspace(self, environment) -> str:
@@ -1507,20 +1507,7 @@ class _AgentLayerTreatment:
                     "&& chown root:root /usr/local/bin/al && chmod 0755 /usr/local/bin/al"
                 ),
             )
-            if self._treatment_agent == "codex":
-                await self.exec_as_agent(
-                    environment,
-                    command=(
-                        f"rm -rf {shlex.quote(REMOTE_PROJECT_CODEX_HOME)} {REMOTE_CODEX_HOME} "
-                        f"&& mkdir -p {shlex.quote(REMOTE_PROJECT_CODEX_HOME)} "
-                        f"&& ln -s {shlex.quote(REMOTE_PROJECT_CODEX_HOME)} {REMOTE_CODEX_HOME}"
-                    ),
-                )
-            await self.exec_as_agent(
-                environment,
-                command=f"cd {shlex.quote(workspace)} && /usr/local/bin/al sync",
-            )
-        if has_dispatch_policy:
+        else:
             role_targets = [
                 *self._dispatch_config["plan_reviewers"],
                 self._dispatch_config["implementer"],
@@ -1555,25 +1542,25 @@ class _AgentLayerTreatment:
                     f"&& chmod 0644 {gate_path} /etc/agent-layer-benchmark-dispatch.json"
                 ),
             )
-            # Native client configuration is generated, not shipped in the
-            # bundle. Without this sync the coordinator's client never receives
-            # the built-in Agent Dispatch MCP server or its permission
-            # allowlist, and the treatment arm silently loses dispatch.
-            if self._treatment_agent == "codex":
-                # Pier uses /tmp/codex-home while Agent Layer stages <workspace>/.codex.
-                # Point both paths to the same config, auth and session store.
-                await self.exec_as_agent(
-                    environment,
-                    command=(
-                        f"rm -rf {shlex.quote(REMOTE_PROJECT_CODEX_HOME)} {REMOTE_CODEX_HOME} "
-                        f"&& mkdir -p {shlex.quote(REMOTE_PROJECT_CODEX_HOME)} "
-                        f"&& ln -s {shlex.quote(REMOTE_PROJECT_CODEX_HOME)} {REMOTE_CODEX_HOME}"
-                    ),
-                )
+        if self._treatment_agent == "codex":
+            # Pier and Agent Layer share the projected config, auth and session store.
             await self.exec_as_agent(
                 environment,
-                command=f"cd {shlex.quote(workspace)} && /usr/local/bin/al-real sync",
+                command=(
+                    f"rm -rf {shlex.quote(REMOTE_PROJECT_CODEX_HOME)} {REMOTE_CODEX_HOME} "
+                    f"&& mkdir -p {shlex.quote(REMOTE_PROJECT_CODEX_HOME)} "
+                    f"&& ln -s {shlex.quote(REMOTE_PROJECT_CODEX_HOME)} {REMOTE_CODEX_HOME}"
+                ),
             )
+        # Regenerate the native configuration for this workspace, including the
+        # in-container dispatch launcher and Codex's disabled web search setting.
+        sync_binary = "/usr/local/bin/al-real" if has_dispatch_policy else "/usr/local/bin/al"
+        await self.exec_as_agent(
+            environment,
+            command=f"cd {shlex.quote(workspace)} && {sync_binary} sync",
+            env={"AL_BENCHMARK_WORKSPACE": workspace},
+        )
+        if has_dispatch_policy:
             if self._treatment_mode == "instructions-and-skills":
                 await self._preflight_provider_mcp(environment, workspace, python3)
             # Exercise the other side of the coordinator/dispatch boundary

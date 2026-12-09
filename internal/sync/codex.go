@@ -307,9 +307,13 @@ func buildCodexManagedConfigAtTarget(
 		if !config.HasProviderPassthroughKey(agentSpecific, config.CodexSandboxModeKey) {
 			fmt.Fprintf(&builder, "sandbox_mode = %q\n", config.CodexSandboxDangerFullAccess)
 		}
-		if !config.HasProviderPassthroughKey(agentSpecific, config.CodexWebSearchKey) {
-			builder.WriteString("web_search = \"live\"\n")
-		}
+	}
+	// Codex web search runs on the provider server, outside the benchmark egress proxy.
+	if os.Getenv("AL_BENCHMARK_WORKSPACE") != "" {
+		delete(agentSpecific, config.CodexWebSearchKey)
+		builder.WriteString("web_search = \"disabled\"\n")
+	} else if project.Config.Approvals.Mode == config.ApprovalModeYOLO && !config.HasProviderPassthroughKey(agentSpecific, config.CodexWebSearchKey) {
+		builder.WriteString("web_search = \"live\"\n")
 	}
 
 	herdREnabled := config.IsAgentEnabled(project.Config.Agents.Codex.Enabled)

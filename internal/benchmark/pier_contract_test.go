@@ -1505,19 +1505,26 @@ with tempfile.TemporaryDirectory() as tmp:
     treat_agent._resolved_python3 = str(agent_py)
     treat_agent._resolved_root_python3 = str(root_py)
     root_install_cmds = []
+    sync_envs = []
     async def capture_treat_root(environment, command, **kwargs):
         root_install_cmds.append(command)
+        return type("R", (), {"return_code": 0, "stdout": "", "stderr": ""})()
+    async def capture_treat_agent(environment, command, **kwargs):
+        if command.endswith("/usr/local/bin/al-real sync"):
+            sync_envs.append(kwargs.get("env", {}))
         return type("R", (), {"return_code": 0, "stdout": "", "stderr": ""})()
     async def noop_async(*args, **kwargs):
         return type("R", (), {"return_code": 0, "stdout": "", "stderr": ""})()
     treat_agent.exec_as_root = capture_treat_root
-    treat_agent.exec_as_agent = noop_async
+    treat_agent.exec_as_agent = capture_treat_agent
     treat_agent._stage_treatment = noop_async
     treat_agent._workspace_submission = noop_async
     treat_agent._preflight_provider_mcp = noop_async
     treat_agent._preflight_mcp_transports = noop_async
     asyncio.run(treat_agent._snapshot_workspace(fake_env))
     assert len(root_install_cmds) == 1, root_install_cmds
+    assert [env.get("AL_BENCHMARK_WORKSPACE") for env in sync_envs] == [str(repo.resolve())], sync_envs
+    assert treat_agent.build_process_env()["AL_BENCHMARK_WORKSPACE"] == str(repo.resolve())
     # Materialize the exact root install command inside sys_prefix (dropping only chown root:root).
     install_cmd = (
         root_install_cmds[0]

@@ -37,7 +37,7 @@ order = 10
 `
 	for _, value := range []string{"", "local_config_dir = false\n", "local_config_dir = true\n"} {
 		input := strings.Replace(configText, "enabled = true\n", "enabled = true\n"+value, 1)
-		output, err := configureStudyCodexHome(input)
+		output, err := configureStudyCodex(input, true)
 		require.NoError(t, err)
 		if value == "local_config_dir = true\n" {
 			require.Equal(t, input, output)
@@ -62,29 +62,8 @@ order = 10
 		require.Equal(t, "rules", decoded.Instructions.Local[0]["name"])
 	}
 	for _, input := range []string{"[agents]\n", "[agents.codex]\nenabled = false\n"} {
-		_, err := configureStudyCodexHome(input)
+		_, err := configureStudyCodex(input, true)
 		require.ErrorContains(t, err, "agents.codex.enabled = true")
-	}
-}
-
-func TestDisableStudyCodexWebSearch(t *testing.T) {
-	base := "[agents.codex]\nenabled = true\n"
-	for _, extra := range []string{"", "[agents.codex.agent_specific]\nweb_search = \"live\"\n", "[agents.codex.agent_specific]\nweb_search = \"disabled\"\n"} {
-		input := base + extra
-		output, err := disableStudyCodexWebSearch(input)
-		require.NoError(t, err)
-		if strings.Contains(extra, `"disabled"`) {
-			require.Equal(t, input, output)
-		}
-		var decoded struct {
-			Agents struct {
-				Codex struct {
-					AgentSpecific map[string]any `toml:"agent_specific"`
-				}
-			}
-		}
-		require.NoError(t, toml.Unmarshal([]byte(output), &decoded))
-		require.Equal(t, "disabled", decoded.Agents.Codex.AgentSpecific["web_search"])
 	}
 }
 
@@ -409,6 +388,68 @@ func TestStudyTreatmentBundleConfigOnlyStagesRuntimeWithoutWorkflow(t *testing.T
 	}
 	require.NotEmpty(t, hashes["AGENTS.md"])
 	require.Equal(t, hashes["AGENTS.md"], hashes[sync.ClaudeInstructionsPath])
+}
+
+func TestStudyCodexTreatmentBundlesSyncWithoutWarnings(t *testing.T) {
+	model, effort, err := ParseModelSelection("luna:low")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, configFile, content, mode string
+	}{
+		{"scaffolded", "config.toml", scaffoldConfig(adapterCodex, dispatchModel(model), effort), TreatmentInstructionsOnly},
+		{"custom runner", "dispatch-config.toml", strings.Replace(studyTreatmentConfig, `mode = "all"`, `mode = "yolo"`, 1) + `
+[agents.codex.agent_specific]
+web_search = "live"
+
+[agents.codex.agent_specific.features]
+shell_tool = true
+`, TreatmentCustomRunner},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			configPath := filepath.Join(root, tc.configFile)
+			require.NoError(t, os.WriteFile(configPath, []byte(tc.content), 0o600)) // #nosec G703 -- test config is inside the private temporary root.
+			experiment := preparedStudyExperiment{
+				studyExperiment: studyExperiment{Config: tc.configFile}, model: model, effort: effort,
+				inputs: studyExperimentInputs{Config: configPath},
+			}
+			if tc.mode == TreatmentCustomRunner {
+				experiment.Runner = "runner"
+				experiment.inputs.Runner = filepath.Join(root, experiment.Runner)
+				require.NoError(t, os.Mkdir(experiment.inputs.Runner, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(experiment.inputs.Runner, "run"), []byte("#!/bin/sh\nexit 0\n"), 0o600))
+			}
+
+			bundle, err := BuildStudyTreatmentBundle(root, experiment)
+			require.NoError(t, err)
+			require.Equal(t, tc.mode, bundle.Manifest.Mode)
+			workspace := t.TempDir()
+			// Pier copies the source inputs and recreates the Codex home before sync.
+			require.NoError(t, copyRequiredTree(filepath.Join(bundle.Root, ".agent-layer"), filepath.Join(workspace, ".agent-layer")))
+			t.Setenv("AL_BENCHMARK_WORKSPACE", workspace)
+			result, err := sync.RunForWorkspaceContext(t.Context(), workspace, workspace)
+			require.NoError(t, err)
+			require.Empty(t, result.AllWarnings)
+			cfg, err := config.LoadConfigFS(os.DirFS(workspace), workspace, config.DefaultPaths(workspace).ConfigPath)
+			require.NoError(t, err)
+			require.Equal(t, config.ApprovalModeYOLO, cfg.Approvals.Mode)
+			require.NotContains(t, cfg.Agents.Codex.AgentSpecific, config.CodexWebSearchKey)
+
+			data, err := os.ReadFile(filepath.Join(workspace, ".codex", "config.toml")) // #nosec G304 -- test-owned Codex projection.
+			require.NoError(t, err)
+			var native struct {
+				WebSearch string `toml:"web_search"`
+				Features  map[string]any
+			}
+			require.NoError(t, toml.Unmarshal(data, &native))
+			require.Equal(t, "disabled", native.WebSearch)
+			if tc.mode == TreatmentCustomRunner {
+				require.Equal(t, true, native.Features["shell_tool"])
+			} else {
+				require.NotContains(t, tc.content, "web_search")
+			}
+		})
+	}
 }
 
 func TestStudyTreatmentBundleRejectsDevelopmentSourceChangesDuringBuild(t *testing.T) {
@@ -1123,8 +1164,8 @@ func TestStudyCredentialInjectionUsesEnvironmentAndNormalEnvFileBoundary(t *test
 	}
 	contents := string(adapter)
 	materialize := strings.Index(contents, "REMOTE_WORKSPACE}/.agent-layer/.env")
-	sync := strings.Index(contents, "/usr/local/bin/al sync")
-	if materialize < 0 || sync < 0 || materialize > sync || !strings.Contains(contents, "self._credential_env") {
+	syncCommand := strings.Index(contents, "{sync_binary} sync")
+	if materialize < 0 || syncCommand < 0 || materialize > syncCommand || !strings.Contains(contents, "self._credential_env") {
 		t.Fatal("adapter does not materialize declared credentials into .agent-layer/.env before sync")
 	}
 }
@@ -1144,10 +1185,7 @@ func TestReleaseChecksumParsingRejectsMalformedOrMissingEntries(t *testing.T) {
 	}
 }
 
-func writeStudyTreatmentConfig(t *testing.T, root string) string {
-	t.Helper()
-	path := filepath.Join(root, "config.toml")
-	data := []byte(`[approvals]
+const studyTreatmentConfig = `[approvals]
 mode = "all"
 
 [agents.antigravity]
@@ -1163,9 +1201,6 @@ enabled = false
 enabled = true
 local_config_dir = true
 
-[agents.codex.agent_specific]
-web_search = "disabled"
-
 [agents.vscode]
 enabled = false
 
@@ -1174,8 +1209,12 @@ enabled = false
 
 [agents.grok]
 enabled = false
-`)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+`
+
+func writeStudyTreatmentConfig(t *testing.T, root string) string {
+	t.Helper()
+	path := filepath.Join(root, "config.toml")
+	if err := os.WriteFile(path, []byte(studyTreatmentConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
