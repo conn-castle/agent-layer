@@ -111,7 +111,7 @@ func TestDispatchACPUsage(t *testing.T) {
 		},
 		{
 			AgentAntigravity, "agy", "gemini-4-neon-low",
-			`"usage":{"inputTokens":100,"cachedReadTokens":800,"cachedWriteTokens":0,"outputTokens":30,"thoughtTokens":10,"totalTokens":930}`,
+			`"usage":{"inputTokens":100,"cachedReadTokens":800,"cachedWriteTokens":7,"outputTokens":30,"thoughtTokens":10,"totalTokens":930},"_meta":{"usage":{"inputTokens":-1,"cacheCreationTokens":0}}`,
 			100, 800, 30, nil, (100*3 + 800*0.15 + 30*15) / 1e6,
 		},
 	} {
@@ -299,19 +299,33 @@ func readFailedUsage(t *testing.T, req dispatchExecRequest, session Session, wan
 }
 
 func TestDispatchClaudeFailedResultIncludesAllTurnUsage(t *testing.T) {
+	const scoped = `"model_usage_since_last_result":{"test":{"inputTokens":10,"outputTokens":3,"costUSD":0.1}}`
 	for _, tc := range []struct {
 		name, first, last string
 		resume            bool
+		wantTokens        bool
 		wantCost          *float64
 	}{
-		{"cumulative fallback", `"total_cost_usd":0.1,"usage":{"input_tokens":10,"output_tokens":3}`,
-			`"total_cost_usd":0.2,"usage":{"input_tokens":30,"output_tokens":7}`, false, new(0.2)},
-		{"cumulative fallback on resume", `"total_cost_usd":10.1,"usage":{"input_tokens":10,"output_tokens":3}`,
-			`"total_cost_usd":10.2,"usage":{"input_tokens":30,"output_tokens":7}`, true, nil},
+		{"cumulative fallback", `"total_cost_usd":0.1,"modelUsage":{"test":{"inputTokens":10,"outputTokens":3}}`,
+			`"total_cost_usd":0.2,"modelUsage":{"test":{"inputTokens":30,"outputTokens":7}}`, false, true, new(0.2)},
+		{"unscoped fallback on resume", `"total_cost_usd":10.1,"usage":{"input_tokens":10,"output_tokens":3}`,
+			`"total_cost_usd":10.2,"usage":{"input_tokens":30,"output_tokens":7}`, true, false, nil},
 		{"result-scoped usage on resume",
-			`"total_cost_usd":10.1,"model_usage_since_last_result":{"test":{"inputTokens":10,"outputTokens":3,"costUSD":0.1}}`,
+			`"total_cost_usd":10.1,` + scoped,
 			`"total_cost_usd":10.3,"model_usage_since_last_result":{"test":{"inputTokens":20,"outputTokens":4,"costUSD":0.2}}`,
-			true, new(0.3)},
+			true, true, new(0.3)},
+		{"query-local legacy counters after scoped result",
+			`"total_cost_usd":0.1,` + scoped,
+			`"total_cost_usd":0.3,"usage":{"input_tokens":20,"output_tokens":4},"modelUsage":{"test":{"inputTokens":30,"outputTokens":7}}`,
+			false, true, new(0.3)},
+		{"session-cumulative legacy counters after scoped resume result",
+			`"total_cost_usd":10.1,"modelUsage":{"test":{"inputTokens":110,"outputTokens":13}},` + scoped,
+			`"total_cost_usd":10.3,"usage":{"input_tokens":130,"output_tokens":17},"modelUsage":{"test":{"inputTokens":130,"outputTokens":17}}`,
+			true, true, new(0.3)},
+		{"ambiguous counters after scoped result",
+			`"total_cost_usd":0.1,` + scoped,
+			`"total_cost_usd":0.3,"usage":{"input_tokens":20,"output_tokens":4}`,
+			false, false, new(0.3)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			script := `
@@ -349,9 +363,22 @@ exit 0
 				require.NotEqual(t, session.RunID, resumed.RunID)
 				session = resumed
 			}
+			if !tc.wantTokens && tc.wantCost == nil {
+				var output bytes.Buffer
+				require.NoError(t, Inspect(InspectRequest{Root: req.Root, InvocationID: session.RunID, Stdout: &output}))
+				var result InspectResult
+				require.NoError(t, json.Unmarshal(output.Bytes(), &result))
+				require.Nil(t, result.Usage)
+				return
+			}
 			usage := readFailedUsage(t, req, session, "turn limit")
-			require.Equal(t, new(30), usage.InputTokens)
-			require.Equal(t, new(7), usage.OutputTokens)
+			if tc.wantTokens {
+				require.Equal(t, new(30), usage.InputTokens)
+				require.Equal(t, new(7), usage.OutputTokens)
+			} else {
+				require.Nil(t, usage.InputTokens)
+				require.Nil(t, usage.OutputTokens)
+			}
 			if tc.wantCost == nil {
 				require.Nil(t, usage.ProviderCostUSD)
 			} else {
@@ -444,8 +471,8 @@ func TestTerminalStateUpdatesKeepCollectedUsage(t *testing.T) {
 }
 
 func TestCodexResumeReadsMaterializedRolloutRevision(t *testing.T) {
-	const id = "11111111-1111-4111-8111-111111111111"
-	const revision = "22222222-2222-4222-8222-222222222222"
+	const id = "f1111111-1111-4111-8111-111111111111"
+	const revision = "22222222-2222-7222-8222-222222222222"
 	root := t.TempDir()
 	home := filepath.Join(root, "physical", "home")
 	require.NoError(t, os.MkdirAll(filepath.Join(home, "sessions"), 0o700))
@@ -461,7 +488,7 @@ func TestCodexResumeReadsMaterializedRolloutRevision(t *testing.T) {
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":150000,"cached_input_tokens":50000,"cache_write_input_tokens":0,"output_tokens":10},"total_token_usage":{"input_tokens":300100,"cached_input_tokens":100040,"output_tokens":30}}}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":150100,"cached_input_tokens":50040,"output_tokens":20}}}}
 `
-	stale := filepath.Join(home, "sessions", "rollout-2026-12-07T06-30-34-"+id+".jsonl")
+	stale := filepath.Join(home, "sessions", "rollout-2026-12-08T06-30-34-"+id+".jsonl")
 	require.NoError(t, os.WriteFile(stale, []byte(history), 0o600))
 	active := filepath.Join(home, "sessions", "rollout-2026-12-08T06-30-34-"+id+"_"+revision+".jsonl")
 	encoder, err := zstd.NewWriter(nil)
@@ -529,12 +556,13 @@ func TestCodexResumeReconcilesResetAndCacheWrites(t *testing.T) {
 	sessions := filepath.Join(root, "provider", ".codex", "sessions")
 	require.NoError(t, os.MkdirAll(sessions, 0o700))
 	path := filepath.Join(sessions, "rollout-2026-12-08T06-30-34-"+id+".jsonl")
+	const historicalSnapshot = `{"timestamp":"2026-12-08T06:30:34.1Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10},"last_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}}}
+`
 	const history = `{"type":"session_meta","payload":{"id":"` + id + `"}}
 {"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}
-{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}}}
-{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"cached_input_tokens":80,"output_tokens":20}}}}
+` + historicalSnapshot + `{"timestamp":"2026-12-08T06:30:35Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"cached_input_tokens":80,"output_tokens":20}}}}
 `
-	const reset = `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10,"cache_write_input_tokens":5},"last_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10,"cache_write_input_tokens":5}}}}
+	const reset = `{"timestamp":"2026-12-08T06:30:36Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10,"cache_write_input_tokens":5},"last_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10,"cache_write_input_tokens":5}}}}
 `
 	command := providerCommand{Provider: AgentCodex, RunMode: dispatchModeResume, SessionID: id,
 		WorkDir: filepath.Join(root, "provider"), Env: []string{"CODEX_HOME=.codex"},
@@ -543,6 +571,21 @@ func TestCodexResumeReconcilesResetAndCacheWrites(t *testing.T) {
 	run.Record.ProviderSessionID = id
 	require.NoError(t, os.WriteFile(path, []byte(history), 0o600))
 	baseline := captureCodexUsageBaseline(command, run.Dir)
+
+	const continued = `{"timestamp":"2026-12-08T06:30:36Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300,"cached_input_tokens":120,"output_tokens":30,"cache_write_input_tokens":20},"last_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10,"cache_write_input_tokens":5}}}}
+`
+	for _, replay := range []string{historicalSnapshot, strings.Replace(historicalSnapshot, `"timestamp":"2026-12-08T06:30:34.1Z",`, "", 1)} {
+		require.NoError(t, os.WriteFile(path, []byte(history+replay), 0o600))
+		require.Nil(t, collectCodexUsage(command, run, baseline))
+		require.NoError(t, os.WriteFile(path, []byte(history+replay+continued), 0o600))
+		usage := collectCodexUsage(command, run, baseline)
+		require.NotNil(t, usage)
+		require.Equal(t, new(100), usage.InputTokens)
+		require.Nil(t, usage.CacheCreationTokens)
+		require.NotNil(t, usage.EstimatedCostUSD)
+		require.InDelta(t, (60*2.25+40*.10+10*10)/1e6, *usage.EstimatedCostUSD, 1e-12)
+	}
+
 	require.NoError(t, os.WriteFile(path, []byte(history+reset), 0o600))
 	for range 2 {
 		usage := collectCodexUsage(command, run, baseline)
@@ -572,6 +615,10 @@ func TestMuseAggregateMetadataPreservesPerModelEstimate(t *testing.T) {
 		terminalUsage: pricing.ACPUsage{ModelCalls: 3},
 	}
 	require.Equal(t, new(0.25), turn.summary().EstimatedCostUSD)
+	turn.usage.Model = "unpriced-model"
+	// The native point estimate is stale once we learn it spans several calls.
+	require.Nil(t, turn.summary().EstimatedCostUSD)
+	require.Equal(t, new(42), turn.summary().InputTokens)
 }
 
 func TestMuseDoesNotUsePartialTurnTotalsAfterLinkOrSupersession(t *testing.T) {
@@ -580,20 +627,28 @@ func TestMuseDoesNotUsePartialTurnTotalsAfterLinkOrSupersession(t *testing.T) {
 	const prefix = `{"schema_version":1,"stream":{"kind":"exec.usage","id":"session"},"payload_type":"run.usage","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"models":[`
 	const usage = prefix + `{"model":"muse","input_tokens":10}]}}
 `
-	const background = `{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"run.terminal.completed","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"terminal":"completed","text":""}}
+	const accepted = `{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"run.terminal.completed","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"terminal":"completed","text":""}}
 {"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"runtime.command.accepted","payload":{"client_id":"muse-runtime-background-terminal","command_kind":"turn.submit","command_id":"background"}}
-{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"session.run.linked","payload":{"command_id":"background","run_stream":{"kind":"run","id":"background"}}}
+`
+	const linked = `{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"session.run.linked","payload":{"command_id":"background","run_stream":{"kind":"run","id":"background"}}}
 `
 	oversized := prefix + strings.Repeat(`{"model":"muse","input_tokens":1},`, museUsageModelsLimit) + `{"model":"extra","input_tokens":1}]}}` + "\n"
-	for _, tc := range []struct{ name, tail string }{
-		{"linked background without telemetry", background},
-		{"oversized usage supersedes prior snapshot", oversized},
+	for _, tc := range []struct {
+		name, tail string
+		wantRoot   string
+	}{
+		{"accepted background without link", accepted, "root"},
+		{"linked background without telemetry", accepted + linked, "background"},
+		{"late first-turn usage preserves active root", accepted + linked + usage, "background"},
+		{"oversized usage supersedes prior snapshot", oversized, "root"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var tally invocationUsage
 			var sawUsage bool
+			var lastEvent providerEvent
 			err := readStructuredEventsWithLineage(strings.NewReader(root+usage+tc.tail), io.Discard, AgentMuse, "session", false,
 				func(event providerEvent) error {
+					lastEvent = event
 					tally.record(AgentMuse, dispatchModeFresh, event)
 					if observed := tally.total(); observed != nil && observed.InputTokens != nil {
 						sawUsage = sawUsage || *observed.InputTokens == 10
@@ -602,6 +657,7 @@ func TestMuseDoesNotUsePartialTurnTotalsAfterLinkOrSupersession(t *testing.T) {
 				}, nil)
 			require.NoError(t, err)
 			require.True(t, sawUsage)
+			require.Equal(t, tc.wantRoot, lastEvent.RootID)
 			require.Nil(t, summarizeUsage(tally.total(), ""))
 		})
 	}

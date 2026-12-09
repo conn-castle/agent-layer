@@ -668,7 +668,7 @@ func retainedStructuredPath(path []string) bool {
 			(path[0] == "item" && (path[1] == jsonTypeKey || path[1] == jsonMessageKey || path[1] == jsonTextKey)) ||
 			(path[0] == "delta" && (path[1] == jsonTypeKey || path[1] == jsonTextKey))
 	}
-	if len(path) == 3 && path[0] == claudeResultUsageKey {
+	if len(path) == 3 && (path[0] == claudeResultUsageKey || path[0] == claudeCumulativeUsageKey) {
 		switch path[2] {
 		case "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "thinkingTokens", "costUSD":
 			return true

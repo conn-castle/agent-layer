@@ -98,10 +98,10 @@ func (table Table) PriceStream(label, provider, model string, usage StreamUsage)
 	if usage.Aggregated && ordinaryInput+cacheRead+creation > entry.LongContextThresholdTokens {
 		contextKnown = false
 	}
-	return priceUsageBands(provider, label, entry, ordinaryInput, cacheRead, creation, *usage.OutputTokens, contextKnown, table.UnitTokens)
+	return priceUsageBands(provider, label, entry, usage, ordinaryInput, cacheRead, creation, contextKnown, table.UnitTokens)
 }
 
-func priceUsageBands(provider, label string, entry pricingModel, ordinaryInput, cached, creation, output int, contextKnown bool, unit int) (CostRange, error) {
+func priceUsageBands(provider, label string, entry pricingModel, usage StreamUsage, ordinaryInput, cached, creation int, contextKnown bool, unit int) (CostRange, error) {
 	bands := []string{shortContextBand}
 	if entry.LongContextThresholdTokens > 0 {
 		if !contextKnown {
@@ -116,9 +116,18 @@ func priceUsageBands(provider, label string, entry pricingModel, ordinaryInput, 
 		if !ok {
 			return CostRange{}, fmt.Errorf("%s usage %s has incomplete %s pricing", provider, label, band)
 		}
-		value := (float64(ordinaryInput)*rates.uncachedInput + float64(cached)*rates.cacheRead + float64(creation)*rates.cacheCreation + float64(output)*rates.output) / float64(unit)
-		result.Minimum = math.Min(result.Minimum, value)
-		result.Maximum = math.Max(result.Maximum, value)
+		minRate, maxRate := rates.uncachedInput, rates.uncachedInput
+		// Any inclusive input left after the known cache split could fall
+		// into any unreported cache category.
+		if usage.InputIncludesCacheRead && usage.CacheReadInputTokens == nil {
+			minRate, maxRate = math.Min(minRate, rates.cacheRead), math.Max(maxRate, rates.cacheRead)
+		}
+		if usage.InputIncludesCacheRead && usage.CacheCreationTokens == nil {
+			minRate, maxRate = math.Min(minRate, rates.cacheCreation), math.Max(maxRate, rates.cacheCreation)
+		}
+		fixed := float64(cached)*rates.cacheRead + float64(creation)*rates.cacheCreation + float64(*usage.OutputTokens)*rates.output
+		result.Minimum = math.Min(result.Minimum, (float64(ordinaryInput)*minRate+fixed)/float64(unit))
+		result.Maximum = math.Max(result.Maximum, (float64(ordinaryInput)*maxRate+fixed)/float64(unit))
 	}
 	return result, nil
 }
@@ -285,5 +294,8 @@ func (cost CodexCost) Range() CostRange {
 	if _, exact := cost.ExactCacheWrites(); exact {
 		return CostRange{Minimum: cost.exact, Maximum: cost.exact}
 	}
-	return cost.bounds
+	return cost.CacheWriteBounds()
 }
+
+// CacheWriteBounds gives the bounds when the cache-write split cannot be verified.
+func (cost CodexCost) CacheWriteBounds() CostRange { return cost.bounds }

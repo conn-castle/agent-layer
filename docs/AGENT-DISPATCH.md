@@ -811,7 +811,8 @@ is omitted from the invocation total.
 | `cost_usd`, `cost_kind` | The preferred cost and its provenance. `provider_reported` takes precedence over `estimated_api_equivalent`. Both fields are omitted when neither cost is available. |
 
 Usage is saved with the invocation. A Codex continuation reports the increase
-in session counters during that invocation. Older invocations and runs without
+in session counters during that invocation. Claude counters may be omitted when
+legacy results leave their scope ambiguous. Older invocations and runs without
 usable telemetry may omit `usage` entirely.
 
 The MCP surface exposes `options`, `start`, `wait`, `continue`, `cancel`, `inspect`,

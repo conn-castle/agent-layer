@@ -101,11 +101,11 @@ func nonnegativeToken(count *int) *int {
 	return count
 }
 
-// WithFallback fills missing counters from the same response's secondary layout.
+// WithFallback fills missing or invalid counters from the same response's secondary layout.
 func (u StreamUsage) WithFallback(other StreamUsage) StreamUsage {
 	fill := func(primary **int, secondary *int) {
-		if *primary == nil {
-			*primary = secondary
+		if nonnegativeToken(*primary) == nil {
+			*primary = nonnegativeToken(secondary)
 		}
 	}
 	fill(&u.InputTokens, other.InputTokens)

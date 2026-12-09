@@ -495,7 +495,7 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	if err := os.WriteFile(stubbornFrame, bytes.Repeat([]byte{'x'}, 17<<20), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mcpStubbornScript := "#!/bin/sh\ntrap '' TERM\nprintf '%s\\n' \"$$\" > " + stubbornPIDFile + "\ncat " + stubbornFrame + " || exit 1\nexec sleep 60\n"
+	mcpStubbornScript := "#!/bin/sh\ntrap '' TERM\nprintf '%s\\n' \"$$\" > " + stubbornPIDFile + "\ncat " + stubbornFrame + "\nexec sleep 60\n"
 	if err := os.WriteFile(mcpStubborn, []byte(mcpStubbornScript), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
 		t.Fatal(err)
 	}
@@ -856,13 +856,18 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	// SIGKILL escalation so the wrapper exits and reaps the child cleanly.
 	stubbornCmd := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", hsRunDir, "--server", "stubborn-srv", "--spec", hsSpecPath, "--digest", hsDigest, "--verify-handshake")
 	stubbornCmd.Env = append(os.Environ(), "TMPDIR="+hsTmp)
+	var stubbornStderr bytes.Buffer
+	stubbornCmd.Stderr = &stubbornStderr
 	stubbornDone := make(chan error, 1)
 	if err := stubbornCmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	go func() { stubbornDone <- stubbornCmd.Wait() }()
 	select {
-	case <-stubbornDone:
+	case err := <-stubbornDone:
+		if err == nil || !strings.Contains(stubbornStderr.String(), "signal: killed") {
+			t.Fatalf("expected SIGKILL escalation, got %v: %s", err, &stubbornStderr)
+		}
 	case <-time.After(10 * time.Second):
 		_ = stubbornCmd.Process.Kill()
 		t.Fatal("handshake wrapper deadlocked on oversized frame from SIGTERM-ignoring server")

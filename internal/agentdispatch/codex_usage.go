@@ -38,13 +38,17 @@ type codexUsageBaseline struct {
 	tokens   *pricing.CodexTokens
 	model    string
 	seen     map[[2]int]bool
+	lastTime time.Time
 }
 
 func captureCodexUsageBaseline(command providerCommand, runDir string) codexUsageBaseline {
 	path, err := findCodexRollout(command, command.SessionID)
 	if err == nil {
 		baseline := codexUsageBaseline{path: path, seen: make(map[[2]int]bool)}
-		baseline.position, err = readCodexRollout(path, command.SessionID, nil, func(model string, count pricing.CodexTokenCount) {
+		baseline.position, err = readCodexRollout(path, command.SessionID, nil, func(model string, timestamp time.Time, count pricing.CodexTokenCount) {
+			if timestamp.After(baseline.lastTime) {
+				baseline.lastTime = timestamp
+			}
 			if key := count.Total.RequestKey(); !baseline.seen[key] {
 				baseline.tokens, baseline.model = count.Total, model
 				baseline.seen[key] = true
@@ -88,13 +92,19 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline codex
 	if seen == nil {
 		seen = make(map[[2]int]bool)
 	}
-	_, err = readCodexRollout(path, run.Record.ProviderSessionID, baseline.position, func(observedModel string, count pricing.CodexTokenCount) {
+	_, err = readCodexRollout(path, run.Record.ProviderSessionID, baseline.position, func(observedModel string, timestamp time.Time, count pricing.CodexTokenCount) {
 		key := count.Total.RequestKey()
+		historical := baseline.seen[key]
+		newTimestamp := !baseline.lastTime.IsZero() && timestamp.After(baseline.lastTime)
+		if historical && !newTimestamp {
+			// With no independent ordering evidence, this may be a replay.
+			return
+		}
 		if total == nil && start != nil && key != start.RequestKey() && count.Last != nil &&
 			count.Last.InputTokens != nil && count.Last.OutputTokens != nil &&
 			count.Total.InputTokens != nil && count.Total.OutputTokens != nil && key == count.Last.RequestKey() {
-			// The first new snapshot can establish a fresh counter epoch.
-			// Test before deduplication: the new total may recur from history.
+			// The first request in a fresh counter epoch has last == total.
+			// For a key seen in history, require a timestamp beyond that history.
 			start = nil
 			clear(seen)
 		}
@@ -134,6 +144,8 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline codex
 		matchesCount(tokens.CachedInputTokens, pricedCached) && matchesCount(tokens.OutputTokens, pricedOutput) {
 		if written, exact := cost.ExactCacheWrites(); !exact || matchesCount(tokens.CacheCreationTokens, written) {
 			usage.EstimatedCostUSD = new(cost.Range().Midpoint())
+		} else if start != nil && start.CacheWriteInputTokens == nil {
+			usage.EstimatedCostUSD = new(cost.CacheWriteBounds().Midpoint())
 		}
 	}
 	return usage
@@ -164,6 +176,10 @@ func findCodexRollout(command providerCommand, sessionID string) (string, error)
 			name, compressed := strings.CutSuffix(entry.Name(), codexCompressedSuffix)
 			timestamp, thread, revision := codexRolloutName(name)
 			key := timestamp + revision
+			if thread == revision {
+				// A base rollout has no time-ordered revision ID.
+				key = timestamp
+			}
 			if thread == sessionID && (key > newest || (key == newest && !compressed)) {
 				// Codex uses a time-ordered UUIDv7 rollout ID to break ties
 				// between timestamps in its filename lookup.
@@ -208,7 +224,7 @@ func codexRolloutName(name string) (timestamp, thread, revision string) {
 	return core[:19], thread, revision
 }
 
-func readCodexRollout(path, sessionID string, baseline *codexRolloutPosition, consume func(string, pricing.CodexTokenCount)) (*codexRolloutPosition, error) {
+func readCodexRollout(path, sessionID string, baseline *codexRolloutPosition, consume func(string, time.Time, pricing.CodexTokenCount)) (*codexRolloutPosition, error) {
 	file, err := os.Open(path) // #nosec G304 -- path matches a validated session ID in the provider's sessions directory.
 	if err != nil {
 		return nil, err
@@ -255,8 +271,9 @@ func readCodexRollout(path, sessionID string, baseline *codexRolloutPosition, co
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
 		var event struct {
-			Type    string `json:"type"`
-			Payload struct {
+			Type      string `json:"type"`
+			Timestamp string `json:"timestamp"`
+			Payload   struct {
 				ID    string                   `json:"id"`
 				Model string                   `json:"model"`
 				Type  string                   `json:"type"`
@@ -288,7 +305,8 @@ func readCodexRollout(path, sessionID string, baseline *codexRolloutPosition, co
 			model = event.Payload.Model
 		case "event_msg":
 			if verified && event.Payload.Type == "token_count" && event.Payload.Info != nil && event.Payload.Info.Total != nil {
-				consume(model, *event.Payload.Info)
+				timestamp, _ := time.Parse(time.RFC3339Nano, event.Timestamp)
+				consume(model, timestamp, *event.Payload.Info)
 			}
 		}
 	}
@@ -314,11 +332,4 @@ func codexTokenDelta(before, after *pricing.CodexTokens) pricing.CodexTokens {
 		OutputTokens:          countDelta(before.OutputTokens, after.OutputTokens),
 		ReasoningOutputTokens: countDelta(before.ReasoningOutputTokens, after.ReasoningOutputTokens),
 	}
-}
-
-func countDelta(before, after *int) *int {
-	if before == nil || after == nil || *before < 0 || *after < *before {
-		return nil
-	}
-	return new(*after - *before)
 }

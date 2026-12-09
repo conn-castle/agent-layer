@@ -138,7 +138,10 @@ type providerEvent struct {
 	Recovery        *museRecoveryBaseline      `json:",omitempty"`
 	Lifecycle       *providerLifecycleSnapshot `json:",omitempty"`
 	Usage           *Usage                     `json:",omitempty"`
-	UsageIsSnapshot bool                       `json:"-"`
+	UsageRunID      string                     `json:",omitempty"`
+
+	claudeUsageFallback   bool
+	claudeCumulativeUsage *Usage
 }
 
 const (
@@ -875,7 +878,10 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		}
 		m.backgroundRunID = commandID
 		m.awaitingBackground = true
-		return []providerEvent{{Kind: eventContinuation, Activity: "muse_background_announced"}}
+		return []providerEvent{{
+			Kind: eventContinuation, Activity: "muse_background_announced",
+			UsageRunID: commandID, Usage: m.usageByRun[commandID].summary(),
+		}}
 	}
 	if (payloadType == museRootLinked || strings.HasPrefix(payloadType, "run.terminal.")) && (streamKind != eventSession || streamID != m.expectedSession) {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse root event omitted the expected session stream"}}
@@ -894,7 +900,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		}
 		m.rootRunID = runID
 		m.lineageSource = museRootLinked
-		progress := providerEvent{Kind: eventProgress, Activity: payloadType, Usage: m.usageByRun[runID].summary()}
+		progress := providerEvent{Kind: eventProgress, Activity: payloadType, UsageRunID: runID, Usage: m.usageByRun[runID].summary()}
 		return []providerEvent{{Kind: eventSession, SessionID: streamID}, progress}
 	}
 	if payloadType == "task.stream.linked" && m.rootRunID == "" && m.candidateRunID == "" && streamKind == eventSession && streamID == m.expectedSession && commandID != "" && commandID == runID && runKind == museRunStreamKind {
@@ -945,16 +951,16 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		if reason == "" {
 			reason = "Muse reported terminal state " + terminal
 		}
-		return []providerEvent{{Kind: eventFailure, Reason: reason, Usage: usage}}
+		return []providerEvent{{Kind: eventFailure, Reason: reason, UsageRunID: runID, Usage: usage}}
 	}
 	answer, _ := payload[jsonTextKey].(string)
 	if answer == "" {
 		// This is turn completion, not invocation completion. Do not trigger
 		// termination or the provider shutdown deadline while its workflow runs.
 		m.awaitingBackground = true
-		return []providerEvent{{Kind: eventProgress, Activity: "muse_waiting_for_background_answer", Usage: usage}}
+		return []providerEvent{{Kind: eventProgress, Activity: "muse_waiting_for_background_answer", UsageRunID: runID, Usage: usage}}
 	}
-	events := []providerEvent{{Kind: eventAnswer, Answer: answer, Usage: usage}, {Kind: eventComplete}}
+	events := []providerEvent{{Kind: eventAnswer, Answer: answer, UsageRunID: runID, Usage: usage}, {Kind: eventComplete}}
 	if m.recovery != nil && m.lineageSource != museRootLinked {
 		events = append([]providerEvent{{Kind: eventSession, SessionID: m.expectedSession}}, events...)
 	}
@@ -983,8 +989,8 @@ func (m *museReducer) recordUsage(runID, payloadType string, payload map[string]
 		}
 	}
 	m.setRunUsage(runID, observed)
-	if observed.terminal || runID == m.rootRunID {
-		event.RootID = runID
+	if observed.terminal || runID == m.rootRunID || runID == m.backgroundRunID {
+		event.UsageRunID = runID
 		event.Usage = observed.summary()
 	}
 	return event
@@ -1186,7 +1192,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 			if record.Fields[jsonTypeKey] == jsonResultKey && id != "" && id == expectedSession {
 				for i := range events {
 					if events[i].Kind == eventAnswer || events[i].Kind == eventFailure {
-						events[i].Usage, events[i].UsageIsSnapshot = claudeUsage(record.Fields, claudeModel)
+						events[i].Usage, events[i].claudeCumulativeUsage, events[i].claudeUsageFallback = claudeUsage(record.Fields, claudeModel)
 						break
 					}
 				}
@@ -1196,9 +1202,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 		case AgentMuse:
 			events = museState.reduce(record.Fields)
 			for i := range events {
-				if events[i].RootID == "" {
-					events[i].RootID = museState.rootRunID
-				}
+				events[i].RootID = museState.rootRunID
 				events[i].BackgroundID = museState.backgroundRunID
 				events[i].CandidateID = museState.candidateRunID
 				events[i].Cursor, _ = record.Fields["id"].(string)
