@@ -1,6 +1,6 @@
 package pricing
 
-import "encoding/json"
+import "cmp"
 
 // Tokens holds provider counts without guessing at fields the provider omitted.
 type Tokens struct {
@@ -29,9 +29,9 @@ type CodexTokenCount struct {
 // Tokens exposes the recorded Codex counts using the dispatch field names.
 func (t CodexTokens) Tokens() Tokens {
 	return Tokens{
-		InputTokens: nonnegativeToken(t.InputTokens), CachedInputTokens: nonnegativeToken(t.CachedInputTokens),
-		CacheCreationTokens: nonnegativeToken(t.CacheWriteInputTokens), OutputTokens: nonnegativeToken(t.OutputTokens),
-		ThinkingTokens: nonnegativeToken(t.ReasoningOutputTokens),
+		InputTokens: t.InputTokens, CachedInputTokens: t.CachedInputTokens,
+		CacheCreationTokens: t.CacheWriteInputTokens, OutputTokens: t.OutputTokens,
+		ThinkingTokens: t.ReasoningOutputTokens,
 	}
 }
 
@@ -50,13 +50,15 @@ func tokenValue(n *int) int {
 // Tokens exposes the recorded stream counts using the dispatch field names.
 func (u StreamUsage) Tokens() Tokens {
 	return Tokens{
-		InputTokens: nonnegativeToken(u.InputTokens), CachedInputTokens: nonnegativeToken(u.CacheReadInputTokens),
-		CacheCreationTokens: nonnegativeToken(u.CacheCreationTokens), OutputTokens: nonnegativeToken(u.OutputTokens),
-		ThinkingTokens: nonnegativeToken(u.ReasoningTokens),
+		InputTokens: u.InputTokens, CachedInputTokens: u.CacheReadInputTokens,
+		CacheCreationTokens: u.CacheCreationTokens, OutputTokens: u.OutputTokens,
+		ThinkingTokens: u.ReasoningTokens,
 	}
 }
 
-// ACPUsage describes the usage payload used by the ACP prompt response.
+// ACPUsage is the usage payload of an ACP prompt response. Grok reports it
+// under _meta.usage and Antigravity under usage, with different field names
+// for cache writes and reasoning.
 type ACPUsage struct {
 	InputTokens         *int   `json:"inputTokens"`
 	OutputTokens        *int   `json:"outputTokens"`
@@ -69,42 +71,13 @@ type ACPUsage struct {
 	ModelCalls          int    `json:"modelCalls"`
 }
 
-// UnmarshalJSON decodes each optional field independently so a malformed
-// counter or cost does not discard the rest of the telemetry.
-func (u *ACPUsage) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	*u = ACPUsage{
-		InputTokens:         acpInteger[int](fields["inputTokens"]),
-		OutputTokens:        acpInteger[int](fields["outputTokens"]),
-		CachedReadTokens:    acpInteger[int](fields["cachedReadTokens"]),
-		CacheCreationTokens: acpInteger[int](fields["cacheCreationTokens"]),
-		CachedWriteTokens:   acpInteger[int](fields["cachedWriteTokens"]),
-		ReasoningTokens:     acpInteger[int](fields["reasoningTokens"]),
-		ThoughtTokens:       acpInteger[int](fields["thoughtTokens"]),
-		CostUSDTicks:        acpInteger[int64](fields["costUsdTicks"]),
-		ModelCalls:          tokenValue(acpInteger[int](fields["modelCalls"])),
-	}
-	return nil
-}
-
-func acpInteger[T int | int64](raw json.RawMessage) *T {
-	var value *T
-	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
-		return nil
-	}
-	return value
-}
-
 // StreamUsage normalizes ACP token fields and cache accounting for pricing.
 func (u ACPUsage) StreamUsage(provider string) StreamUsage {
 	return StreamUsage{
 		InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 		CacheReadInputTokens: u.CachedReadTokens,
-		CacheCreationTokens:  firstNonnegativeToken(u.CacheCreationTokens, u.CachedWriteTokens),
-		ReasoningTokens:      firstNonnegativeToken(u.ReasoningTokens, u.ThoughtTokens),
+		CacheCreationTokens:  cmp.Or(u.CacheCreationTokens, u.CachedWriteTokens),
+		ReasoningTokens:      cmp.Or(u.ReasoningTokens, u.ThoughtTokens),
 		// Antigravity ACP reports ordinary input and cache reads separately.
 		InputIncludesCacheRead: provider != "antigravity",
 		Aggregated:             u.ModelCalls > 1,
@@ -117,29 +90,4 @@ func (u ACPUsage) ReportedCost() *float64 {
 		return nil
 	}
 	return new(float64(*u.CostUSDTicks) / 1e10)
-}
-
-func nonnegativeToken(count *int) *int {
-	if count != nil && *count < 0 {
-		return nil
-	}
-	return count
-}
-
-func firstNonnegativeToken(primary, secondary *int) *int {
-	if valid := nonnegativeToken(primary); valid != nil {
-		return valid
-	}
-	return nonnegativeToken(secondary)
-}
-
-// WithFallback fills missing or invalid counters from the same response's secondary layout.
-func (u StreamUsage) WithFallback(other StreamUsage) StreamUsage {
-	u.InputTokens = firstNonnegativeToken(u.InputTokens, other.InputTokens)
-	u.OutputTokens = firstNonnegativeToken(u.OutputTokens, other.OutputTokens)
-	u.CacheReadInputTokens = firstNonnegativeToken(u.CacheReadInputTokens, other.CacheReadInputTokens)
-	u.CacheCreationTokens = firstNonnegativeToken(u.CacheCreationTokens, other.CacheCreationTokens)
-	u.ReasoningTokens = firstNonnegativeToken(u.ReasoningTokens, other.ReasoningTokens)
-	u.Aggregated = u.Aggregated || other.Aggregated
-	return u
 }

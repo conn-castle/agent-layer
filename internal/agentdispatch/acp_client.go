@@ -589,28 +589,10 @@ func (c *acpClient) authenticate(initResult json.RawMessage) error {
 }
 
 type acpSessionIdentity struct {
-	SessionID     string          `json:"sessionId"`
-	Models        json.RawMessage `json:"models"`
-	ConfigOptions json.RawMessage `json:"configOptions"`
-}
-
-func (session acpSessionIdentity) model() string {
-	var options []struct {
-		Category string `json:"category"`
-		Current  string `json:"currentValue"`
-	}
-	if json.Unmarshal(session.ConfigOptions, &options) == nil {
-		for _, option := range options {
-			if option.Category == modelParameter && option.Current != "" {
-				return option.Current
-			}
-		}
-	}
-	var models struct {
+	SessionID string `json:"sessionId"`
+	Models    struct {
 		Current string `json:"currentModelId"`
-	}
-	_ = json.Unmarshal(session.Models, &models)
-	return models.Current
+	} `json:"models"`
 }
 
 func (c *acpClient) openSession(command providerCommand) (string, error) {
@@ -636,7 +618,7 @@ func (c *acpClient) openSession(command providerCommand) (string, error) {
 		if resp.SessionID != "" && resp.SessionID != command.SessionID {
 			return "", exitError(ExitTargetFailure, fmt.Sprintf("%s ACP resume returned a different session ID (%q vs %q)", command.Provider, resp.SessionID, command.SessionID))
 		}
-		c.model = resp.model()
+		c.model = resp.Models.Current
 		return command.SessionID, nil
 	}
 	raw, err := c.call(acpMethodSessionNew, map[string]any{
@@ -653,7 +635,7 @@ func (c *acpClient) openSession(command providerCommand) (string, error) {
 	if strings.TrimSpace(resp.SessionID) == "" {
 		return "", exitError(ExitTargetFailure, fmt.Sprintf("%s ACP session/new returned an empty sessionId", command.Provider))
 	}
-	c.model = resp.model()
+	c.model = resp.Models.Current
 	return strings.TrimSpace(resp.SessionID), nil
 }
 
@@ -1017,22 +999,27 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 	var resp struct {
 		StopReason string          `json:"stopReason"`
 		Usage      json.RawMessage `json:"usage"`
-		Meta       json.RawMessage `json:"_meta"`
+		Meta       struct {
+			Usage json.RawMessage `json:"usage"`
+		} `json:"_meta"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
 	}
-	var metadata struct {
-		Usage json.RawMessage `json:"usage"`
+	// Antigravity reports usage on the result and Grok under _meta. Record it
+	// before validating the stop reason, because a failed turn still has usage.
+	rawUsage := resp.Usage
+	if len(rawUsage) == 0 {
+		rawUsage = resp.Meta.Usage
 	}
-	_ = json.Unmarshal(resp.Meta, &metadata)
-	meta := c.readPromptUsage(metadata.Usage)
-	root := c.readPromptUsage(resp.Usage)
-	tokens := meta.StreamUsage(c.provider).WithFallback(root.StreamUsage(c.provider))
-	reported := firstReported(validReportedCost(meta.ReportedCost()), validReportedCost(root.ReportedCost()))
-	if usage := streamUsage(c.provider, c.model, tokens, reported); usage != nil {
-		if err := c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: usage}); err != nil {
-			return err
+	if len(rawUsage) > 0 {
+		var reported pricing.ACPUsage
+		if err := json.Unmarshal(rawUsage, &reported); err != nil {
+			appendWorkerLog(c.runDir, "dispatch: invalid "+c.provider+" ACP prompt usage: "+err.Error())
+		} else if usage := streamUsage(c.provider, c.model, reported.StreamUsage(c.provider), reported.ReportedCost()); usage != nil {
+			if err := c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: usage}); err != nil {
+				return err
+			}
 		}
 	}
 	if resp.StopReason == "" {
@@ -1057,15 +1044,4 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 		return err
 	}
 	return c.emit(providerEvent{Kind: eventComplete})
-}
-
-func (c *acpClient) readPromptUsage(raw json.RawMessage) pricing.ACPUsage {
-	var usage pricing.ACPUsage
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &usage); err != nil {
-			appendWorkerLog(c.runDir, "dispatch: invalid "+c.provider+" ACP prompt usage: "+err.Error())
-			return pricing.ACPUsage{}
-		}
-	}
-	return usage
 }

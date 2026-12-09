@@ -216,7 +216,6 @@ func (p *selectiveJSONReader) readObject(result map[string]any, path []string, d
 }
 
 const museUsageModelsLimit = 64
-const museUsageModelsOmitted = "usage_models_omitted"
 
 func (p *selectiveJSONReader) readArray(result map[string]any, path []string, depth int) error {
 	if depth > structuredJSONMaxDepth {
@@ -234,9 +233,8 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 	}
 	content := len(path) == 2 && path[0] == jsonMessageKey && path[1] == jsonContentKey
 	mcpServers := len(path) == 1 && path[0] == "mcp_servers"
-	museModels := len(path) == 2 && path[0] == jsonPayloadKey && path[1] == "models"
+	museModels := len(path) == 2 && path[0] == jsonPayloadKey && path[1] == museModelsKey
 	var models []map[string]any
-	var modelsOmitted bool
 	// Generic arrays retain only the last scalar to keep parsing bounded.
 	// Grok denial detection relies on single-element tool-update content arrays,
 	// as captured in the provider-derived denial fixture.
@@ -273,10 +271,8 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 			if err := p.readValue(item, path, depth+1); err != nil {
 				return err
 			}
-			if len(models) < museUsageModelsLimit {
+			if len(models) <= museUsageModelsLimit {
 				models = append(models, item)
-			} else {
-				modelsOmitted = true
 			}
 		} else if err := p.readValue(result, path, depth+1); err != nil {
 			return err
@@ -287,12 +283,9 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 		}
 		switch separator {
 		case ']':
-			if museModels {
-				if modelsOmitted {
-					setStructuredPath(result, []string{jsonPayloadKey, museUsageModelsOmitted}, true)
-				} else {
-					setStructuredPath(result, path, models)
-				}
+			// Usage with more models than the limit is dropped, not truncated.
+			if museModels && len(models) <= museUsageModelsLimit {
+				setStructuredPath(result, path, models)
 			}
 			return nil
 		case ',':
@@ -314,10 +307,6 @@ func (p *selectiveJSONReader) readValue(result map[string]any, path []string, de
 		return p.readObject(result, path, depth)
 	case '[':
 		p.setClaudeScalar(path, "", false)
-		if retainedACPUsagePath(path) {
-			// Array elements otherwise inherit the numeric field's path.
-			path = []string{"\x00"}
-		}
 		return p.readArray(result, path, depth)
 	case '"':
 		keep := retainedStructuredPath(path)
@@ -625,7 +614,7 @@ func (p *selectiveJSONReader) readNumber(first byte, result map[string]any, path
 	if err := json.Unmarshal(encoded[:length], &number); err != nil {
 		return fmt.Errorf("structured event contains an invalid JSON number: %w", err)
 	}
-	if retainedStructuredPath(path) || retainedACPUsagePath(path) {
+	if retainedStructuredPath(path) || retainedUsageNumberPath(path) {
 		setStructuredPath(result, path, number)
 	}
 	return nil
@@ -650,7 +639,7 @@ func (p *selectiveJSONReader) readNonSpace() (byte, error) {
 func retainedStructuredPath(path []string) bool {
 	if len(path) == 1 {
 		switch path[0] {
-		case "sequence", modelParameter, "total_cost_usd", jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "thread_id", "threadId", "id", jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "conversation_id", "conversationId", "is_error", "subtype", jsonStatusKey, jsonDataKey, "stopReason", "stop_reason":
+		case "sequence", modelParameter, jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "thread_id", "threadId", "id", jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "conversation_id", "conversationId", "is_error", "subtype", jsonStatusKey, jsonDataKey, "stopReason", "stop_reason":
 			return true
 		}
 	}
@@ -664,7 +653,7 @@ func retainedStructuredPath(path []string) bool {
 		return path[0] == permissionDenialsKey ||
 			(path[0] == "patch" && path[1] == jsonStatusKey) ||
 			(path[0] == "stream" && (path[1] == jsonKindKey || path[1] == "id")) ||
-			(path[0] == jsonPayloadKey && (path[1] == jsonKindKey || path[1] == "command_id" || path[1] == "client_id" || path[1] == "command_kind" || path[1] == "terminal" || path[1] == "model_id" || path[1] == jsonTextKey || path[1] == jsonReasonKey)) ||
+			(path[0] == jsonPayloadKey && (path[1] == jsonKindKey || path[1] == "command_id" || path[1] == "client_id" || path[1] == "command_kind" || path[1] == "terminal" || path[1] == jsonTextKey || path[1] == jsonReasonKey)) ||
 			(path[0] == jsonUsageKey && (path[1] == usageInputTokenKey || path[1] == usageOutputTokenKey || path[1] == "cache_read_input_tokens" || path[1] == "cache_creation_input_tokens" || path[1] == "reasoning_tokens")) ||
 			(path[0] == jsonResultKey && (path[1] == "conversation_id" || path[1] == jsonStatusKey || path[1] == jsonResponseKey || path[1] == jsonErrorKey)) ||
 			(path[0] == jsonEventKey && path[1] == jsonTypeKey) ||
@@ -672,19 +661,7 @@ func retainedStructuredPath(path []string) bool {
 			(path[0] == "item" && (path[1] == jsonTypeKey || path[1] == jsonMessageKey || path[1] == jsonTextKey)) ||
 			(path[0] == "delta" && (path[1] == jsonTypeKey || path[1] == jsonTextKey))
 	}
-	if len(path) == 3 && (path[0] == claudeResultUsageKey || path[0] == claudeCumulativeUsageKey) {
-		switch path[2] {
-		case "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "thinkingTokens", "costUSD":
-			return true
-		}
-	}
-	if len(path) == 3 && path[0] == jsonPayloadKey && path[1] == "models" {
-		switch path[2] {
-		case modelParameter, usageInputTokenKey, "cached_tokens", usageOutputTokenKey, "reasoning_tokens":
-			return true
-		}
-	}
-	if len(path) == 3 && path[0] == jsonUsageKey && path[1] == "output_tokens_details" && path[2] == "thinking_tokens" {
+	if len(path) == 3 && path[0] == jsonPayloadKey && path[1] == museModelsKey && path[2] == modelParameter {
 		return true
 	}
 	if len(path) == 3 && path[0] == jsonContentKey && path[1] == jsonContentKey && path[2] == jsonTextKey {
@@ -696,11 +673,22 @@ func retainedStructuredPath(path []string) bool {
 			(path[2] == usageInputTokenKey || path[2] == usageOutputTokenKey || path[2] == "thinking_tokens" || path[2] == "cache_read_tokens" || path[2] == "total_tokens"))
 }
 
-// ACP usage fields are optional numeric evidence. Other types are not retained.
-func retainedACPUsagePath(path []string) bool {
-	if len(path) == 4 && path[0] == jsonPayloadKey && path[1] == "_meta" && path[2] == jsonUsageKey {
-		switch path[3] {
-		case "inputTokens", "outputTokens", "cachedReadTokens", "cacheCreationTokens", "cachedWriteTokens", "reasoningTokens", "thoughtTokens", "costUsdTicks", "modelCalls":
+// retainedUsageNumberPath covers the Claude per-model and Muse per-model usage
+// counters. They are retained only as numbers, so a value of another type is
+// neither stored nor able to fail the event.
+func retainedUsageNumberPath(path []string) bool {
+	if len(path) != 3 {
+		return false
+	}
+	switch {
+	case path[0] == claudeResultUsageKey || path[0] == claudeSessionUsageKey:
+		switch path[2] {
+		case "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "thinkingTokens", "costUSD":
+			return true
+		}
+	case path[0] == jsonPayloadKey && path[1] == museModelsKey:
+		switch path[2] {
+		case usageInputTokenKey, "cached_tokens", usageOutputTokenKey, "reasoning_tokens":
 			return true
 		}
 	}

@@ -390,7 +390,7 @@ func executeProviderWithTermination(
 	// event still includes the last reported diagnostic.
 	var lastDiagnostic string
 	var resultMu sync.Mutex
-	var usage invocationUsage
+	var usage *Usage
 	var semanticErr error
 	var lastPersisted time.Time
 	var lastEvent providerEvent
@@ -441,7 +441,7 @@ func executeProviderWithTermination(
 		current, loadErr := loadRunRecord(root, run.Record.ID)
 		resultMu.Lock()
 		defer resultMu.Unlock()
-		usage.record(command.Provider, command.RunMode, event)
+		usage = latestUsage(usage, command.RunMode, event)
 		if loadErr == nil && current.State == dispatchStateCancelled {
 			semanticErr = errors.New("dispatch was cancelled")
 			return semanticErr
@@ -628,7 +628,7 @@ func executeProviderWithTermination(
 	resultMu.Lock()
 	currentSemanticErr := semanticErr
 	diagnostic := lastDiagnostic
-	result.Usage = usage.total()
+	result.Usage = usage
 	resultMu.Unlock()
 	var primaryErr error
 	switch {

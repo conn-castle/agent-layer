@@ -186,7 +186,7 @@ func executeDispatch(request dispatchExecution) error {
 		if err := herdr.WriteBoundary(request.Root, request.Run.Dir); err != nil {
 			return finishDispatchFailure(request, fmt.Errorf("create HerdR dispatch boundary: %w", err))
 		}
-		var codexBaseline codexUsageBaseline
+		var codexBaseline *codexUsageBaseline
 		if command.Provider == AgentCodex && command.RunMode == dispatchModeResume {
 			codexBaseline = captureCodexUsageBaseline(command, request.Run.Dir)
 		}
@@ -309,8 +309,6 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 		} else {
 			request.Run.Record = updated
 		}
-	} else if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
-		return finishDispatchCancellation(request)
 	}
 	if request.Run.Record.TerminationConfirmed {
 		if rmErr := removeSessionMCPRuntimeDir(request.Run.Dir); rmErr != nil {

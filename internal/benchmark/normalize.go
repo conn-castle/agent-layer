@@ -11,7 +11,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -1044,12 +1043,8 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 		return treatmentCost{}, fmt.Errorf("benchmark attempt has no %s provider usage evidence", provider)
 	}
 	result := treatmentCost{providerReported: provider == adapterGrok}
-	type usageEvidence struct {
-		usage        []pricing.StreamUsage
-		reportedCost *float64
-	}
-	seen := map[string]usageEvidence{}
-	seenDispatchRuns := map[string]usageEvidence{}
+	seen := map[string]string{}
+	seenDispatchRuns := map[string]string{}
 	seenDispatchRunIDs := map[string]map[string]bool{}
 	coordinatorSessions := 0
 	for _, path := range paths {
@@ -1064,7 +1059,13 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 		if parseErr != nil {
 			return treatmentCost{}, parseErr
 		}
-		evidence := usageEvidence{usage, reportedCost}
+		encoded, marshalErr := json.Marshal(struct {
+			Usage           []pricing.StreamUsage `json:"usage"`
+			ReportedCostUSD *float64              `json:"reported_cost_usd,omitempty"`
+		}{usage, reportedCost})
+		if marshalErr != nil {
+			return treatmentCost{}, fmt.Errorf("encode %s provider usage %q: %w", provider, id, marshalErr)
+		}
 		child := false
 		if records, dispatched := dispatch[id]; dispatched {
 			if isACP && isDispatchStdout {
@@ -1079,7 +1080,7 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 					return treatmentCost{}, fmt.Errorf("%s ACP dispatch stream %s belongs to session %q, but run record expects %q", provider, filepath.Base(path), id, expectedSessionID)
 				}
 				if previous, found := seenDispatchRuns[runID]; found {
-					if reflect.DeepEqual(previous, evidence) {
+					if previous == string(encoded) {
 						continue
 					}
 					return treatmentCost{}, fmt.Errorf("%s ACP dispatch run %q is duplicated with different usage", provider, runID)
@@ -1089,7 +1090,7 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 						return treatmentCost{}, fmt.Errorf("%s dispatch session %q has record in state %q, not completed", provider, id, rec.state)
 					}
 				}
-				seenDispatchRuns[runID] = evidence
+				seenDispatchRuns[runID] = string(encoded)
 				if seenDispatchRunIDs[id] == nil {
 					seenDispatchRunIDs[id] = map[string]bool{}
 				}
@@ -1097,12 +1098,12 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 				child = true
 			} else {
 				if previous, found := seen[id]; found {
-					if reflect.DeepEqual(previous, evidence) {
+					if previous == string(encoded) {
 						continue
 					}
 					return treatmentCost{}, fmt.Errorf("%s provider usage session %q is duplicated with different usage", provider, id)
 				}
-				seen[id] = evidence
+				seen[id] = string(encoded)
 				if len(records) != 1 {
 					return treatmentCost{}, fmt.Errorf("%s dispatch session %q has %d records; expected exactly one", provider, id, len(records))
 				}
@@ -1119,14 +1120,14 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 			}
 			if previous, found := seen[id]; found {
 				// Pier can preserve a coordinator stream in its native location and
-				// copy the same artifact as <run-id>.stdout. Identical evidence is one
+				// copy the same artifact as <run-id>.stdout. Identical bytes are one
 				// session, while divergent evidence is an attribution failure.
-				if reflect.DeepEqual(previous, evidence) {
+				if previous == string(encoded) {
 					continue
 				}
 				return treatmentCost{}, fmt.Errorf("%s provider usage session %q is duplicated with different usage", provider, id)
 			}
-			seen[id] = evidence
+			seen[id] = string(encoded)
 			coordinatorSessions++
 		}
 		if reportedCost != nil {
@@ -1223,12 +1224,20 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 			TotalCostUSD   *float64            `json:"total_cost_usd"`
 			Usage          pricing.StreamUsage `json:"usage"`
 			Result         struct {
-				SessionID      string          `json:"sessionId"`
-				ConversationID string          `json:"conversation_id"`
-				Status         string          `json:"status"`
-				StopReason     string          `json:"stopReason"`
-				Usage          json.RawMessage `json:"usage"`
-				Meta           struct {
+				SessionID      string `json:"sessionId"`
+				ConversationID string `json:"conversation_id"`
+				Status         string `json:"status"`
+				StopReason     string `json:"stopReason"`
+				// ACP responses use camelCase names; the historical Antigravity
+				// stream uses snake_case names in the same object.
+				Usage struct {
+					pricing.ACPUsage
+					InputTokens     *int `json:"input_tokens"`
+					OutputTokens    *int `json:"output_tokens"`
+					ThinkingTokens  *int `json:"thinking_tokens"`
+					CacheReadTokens *int `json:"cache_read_tokens"`
+				} `json:"usage"`
+				Meta struct {
 					SessionID string           `json:"sessionId"`
 					Usage     pricing.ACPUsage `json:"usage"`
 				} `json:"_meta"`
@@ -1250,24 +1259,15 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 					return "", nil, nil, true, fmt.Errorf("%s usage %s ended with %q", provider, filepath.Base(path), event.Result.StopReason)
 				}
 				terminals++
-				meta := event.Result.Meta.Usage
-				var direct pricing.ACPUsage
-				if len(event.Result.Usage) > 0 {
-					if err := json.Unmarshal(event.Result.Usage, &direct); err != nil {
-						return "", nil, nil, true, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
+				acp := event.Result.Meta.Usage
+				if acp.InputTokens == nil {
+					acp = event.Result.Usage.ACPUsage
+				}
+				if acp.InputTokens != nil {
+					usage = append(usage, acp.StreamUsage(provider))
+					if cost := acp.ReportedCost(); cost != nil {
+						reportedCost = cost
 					}
-				}
-				reportedCost = meta.ReportedCost()
-				if reportedCost == nil {
-					reportedCost = direct.ReportedCost()
-				}
-				// Historical non-meta ACP responses prefer the protocol's
-				// cachedWriteTokens and thoughtTokens names.
-				direct.CacheCreationTokens, direct.CachedWriteTokens = direct.CachedWriteTokens, direct.CacheCreationTokens
-				direct.ReasoningTokens, direct.ThoughtTokens = direct.ThoughtTokens, direct.ReasoningTokens
-				tokens := meta.StreamUsage(provider).WithFallback(direct.StreamUsage(provider))
-				if tokens.InputTokens != nil || reportedCost != nil {
-					usage = append(usage, tokens)
 				}
 			}
 			continue
@@ -1298,17 +1298,7 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 				if event.Result.Status != "SUCCESS" {
 					return "", nil, nil, false, fmt.Errorf("antigravity usage %s ended with %q", filepath.Base(path), event.Result.Status)
 				}
-				var legacy struct {
-					InputTokens     *int `json:"input_tokens"`
-					OutputTokens    *int `json:"output_tokens"`
-					ThinkingTokens  *int `json:"thinking_tokens"`
-					CacheReadTokens *int `json:"cache_read_tokens"`
-				}
-				if len(event.Result.Usage) > 0 {
-					if err := json.Unmarshal(event.Result.Usage, &legacy); err != nil {
-						return "", nil, nil, false, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
-					}
-				}
+				legacy := event.Result.Usage
 				usage = append(usage, pricing.StreamUsage{
 					InputTokens:            legacy.InputTokens,
 					OutputTokens:           legacy.OutputTokens,

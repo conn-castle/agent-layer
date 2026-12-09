@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,7 +20,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/pricing"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/updatewarn"
@@ -54,6 +54,7 @@ const (
 	grokToolUpdateType              = "tool_call_update"
 	jsonUsageKey                    = "usage"
 	jsonPayloadKey                  = "payload"
+	museModelsKey                   = "models"
 	usageInputTokenKey              = "input_tokens"
 	usageOutputTokenKey             = "output_tokens"
 	grokToolUpdateTruncatedNotice   = "\n\n[Agent Layer truncated this Grok tool update after retaining 512 bytes.]\n"
@@ -135,13 +136,12 @@ type providerEvent struct {
 	Answer          string
 	Activity        string
 	Reason          string
-	Recovery        *museRecoveryBaseline      `json:",omitempty"`
-	Lifecycle       *providerLifecycleSnapshot `json:",omitempty"`
-	Usage           *Usage                     `json:",omitempty"`
-	UsageRunID      string                     `json:",omitempty"`
-
-	claudeUsageFallback   bool
-	claudeCumulativeUsage *Usage
+	// Usage is the invocation usage reported so far. usageSessionTotal marks
+	// Claude totals that also cover earlier invocations of the session.
+	Recovery          *museRecoveryBaseline      `json:",omitempty"`
+	Lifecycle         *providerLifecycleSnapshot `json:",omitempty"`
+	Usage             *Usage                     `json:",omitempty"`
+	usageSessionTotal bool
 }
 
 const (
@@ -830,22 +830,31 @@ type museReducer struct {
 	recovery           *museRecoveryBaseline
 	lineageSource      string
 	candidateRunID     string
-	usageByRun         map[string]museRunUsage
+	// rootRuns lists every root run of this invocation. usageByRun holds the
+	// latest run.usage snapshot for each run in the stream.
+	rootRuns   []string
+	usageByRun map[string]*Usage
 }
 
-type museRunUsage struct {
-	usage         *Usage
-	model         string
-	reportedCost  *float64
-	terminalUsage pricing.ACPUsage
-	terminal      bool
-}
-
-func (m *museReducer) tracksUsageFor(runID string) bool {
-	if m.rootRunID != "" {
-		return runID == m.rootRunID || runID == m.backgroundRunID || m.usageByRun[runID].terminal
+func (m *museReducer) setRoot(runID string) {
+	m.rootRunID = runID
+	if !slices.Contains(m.rootRuns, runID) {
+		m.rootRuns = append(m.rootRuns, runID)
 	}
-	return runID == m.candidateRunID || (m.recovery != nil && runID == m.recovery.RootID)
+}
+
+// usage totals the invocation's root runs. A run without telemetry leaves
+// the totals unknown, which an empty Usage reports.
+func (m *museReducer) usage() *Usage {
+	var total *Usage
+	for _, id := range m.rootRuns {
+		run := m.usageByRun[id]
+		if run == nil {
+			return &Usage{}
+		}
+		total = addUsage(total, run)
+	}
+	return total
 }
 
 func (m *museReducer) reduce(value map[string]any) []providerEvent {
@@ -864,9 +873,12 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	runStream, _ := mapValueV013(payload, "run_stream")
 	runKind, _ := runStream[jsonKindKey].(string)
 	runID, _ := runStream["id"].(string)
-	if (payloadType == "run.model.configured" || payloadType == "run.usage") &&
-		streamID == m.expectedSession && runKind == museRunStreamKind && runID != "" && runID == commandID && m.tracksUsageFor(runID) {
-		return []providerEvent{m.recordUsage(runID, payloadType, payload)}
+	if payloadType == "run.usage" && streamID == m.expectedSession && runKind == museRunStreamKind && runID != "" && runID == commandID {
+		if m.usageByRun == nil {
+			m.usageByRun = make(map[string]*Usage)
+		}
+		m.usageByRun[runID] = museUsage(payload)
+		return []providerEvent{{Kind: eventProgress, Activity: payloadType, Usage: m.usage()}}
 	}
 	// A text-bearing terminal closes a provider turn, but an authenticated
 	// background command can still continue the workflow in this invocation.
@@ -878,10 +890,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		}
 		m.backgroundRunID = commandID
 		m.awaitingBackground = true
-		return []providerEvent{{
-			Kind: eventContinuation, Activity: "muse_background_announced",
-			UsageRunID: commandID, Usage: m.usageByRun[commandID].summary(),
-		}}
+		return []providerEvent{{Kind: eventContinuation, Activity: "muse_background_announced"}}
 	}
 	if (payloadType == museRootLinked || strings.HasPrefix(payloadType, "run.terminal.")) && (streamKind != eventSession || streamID != m.expectedSession) {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse root event omitted the expected session stream"}}
@@ -898,10 +907,9 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 			m.awaitingBackground = false
 			m.backgroundRunID = ""
 		}
-		m.rootRunID = runID
+		m.setRoot(runID)
 		m.lineageSource = museRootLinked
-		progress := providerEvent{Kind: eventProgress, Activity: payloadType, UsageRunID: runID, Usage: m.usageByRun[runID].summary()}
-		return []providerEvent{{Kind: eventSession, SessionID: streamID}, progress}
+		return []providerEvent{{Kind: eventSession, SessionID: streamID}, {Kind: eventProgress, Activity: payloadType, Usage: m.usage()}}
 	}
 	if payloadType == "task.stream.linked" && m.rootRunID == "" && m.candidateRunID == "" && streamKind == eventSession && streamID == m.expectedSession && commandID != "" && commandID == runID && runKind == museRunStreamKind {
 		m.candidateRunID = runID
@@ -922,7 +930,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		m.recovery = observed
 	}
 	if m.rootRunID == "" && m.recovery != nil && m.recovery.RootID != "" {
-		m.rootRunID = m.recovery.RootID
+		m.setRoot(m.recovery.RootID)
 		m.lineageSource = museSessionRead
 		if m.recovery.Source != "" {
 			m.lineageSource = m.recovery.Source
@@ -939,61 +947,26 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	if m.lineageSource == museRecoveredRoot && terminal != m.recovery.TerminalState {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse terminal conflicts with authoritative recovered state"}}
 	}
-	observed := m.usageByRun[runID]
-	observed.terminal = true
-	if meta, ok := mapValueV013(payload, "_meta"); ok {
-		observed.terminalUsage = acpUsageFromField(meta[jsonUsageKey])
-	}
-	m.setRunUsage(runID, observed)
-	usage := observed.summary()
+	usage := m.usage()
 	if payloadType != "run.terminal.completed" || terminal != "completed" {
 		reason, _ := payload[jsonReasonKey].(string)
 		if reason == "" {
 			reason = "Muse reported terminal state " + terminal
 		}
-		return []providerEvent{{Kind: eventFailure, Reason: reason, UsageRunID: runID, Usage: usage}}
+		return []providerEvent{{Kind: eventFailure, Reason: reason, Usage: usage}}
 	}
 	answer, _ := payload[jsonTextKey].(string)
 	if answer == "" {
 		// This is turn completion, not invocation completion. Do not trigger
 		// termination or the provider shutdown deadline while its workflow runs.
 		m.awaitingBackground = true
-		return []providerEvent{{Kind: eventProgress, Activity: "muse_waiting_for_background_answer", UsageRunID: runID, Usage: usage}}
+		return []providerEvent{{Kind: eventProgress, Activity: "muse_waiting_for_background_answer", Usage: usage}}
 	}
-	events := []providerEvent{{Kind: eventAnswer, Answer: answer, UsageRunID: runID, Usage: usage}, {Kind: eventComplete}}
+	events := []providerEvent{{Kind: eventAnswer, Answer: answer, Usage: usage}, {Kind: eventComplete}}
 	if m.recovery != nil && m.lineageSource != museRootLinked {
 		events = append([]providerEvent{{Kind: eventSession, SessionID: m.expectedSession}}, events...)
 	}
 	return events
-}
-
-func (m *museReducer) setRunUsage(runID string, observed museRunUsage) {
-	if m.usageByRun == nil {
-		m.usageByRun = make(map[string]museRunUsage)
-	}
-	m.usageByRun[runID] = observed
-}
-
-func (m *museReducer) recordUsage(runID, payloadType string, payload map[string]any) providerEvent {
-	observed := m.usageByRun[runID]
-	event := providerEvent{Kind: eventProgress, Activity: payloadType}
-	if payloadType == "run.model.configured" {
-		observed.model, _ = payload["model_id"].(string)
-	} else {
-		observed.usage = museUsage(payload)
-		if meta, ok := mapValueV013(payload, "_meta"); ok {
-			observed.reportedCost = firstReported(validReportedCost(acpUsageFromField(meta[jsonUsageKey]).ReportedCost()), observed.reportedCost)
-		}
-		if payload[museUsageModelsOmitted] == true {
-			event.Reason = "Muse usage exceeded the number of model entries dispatch can retain"
-		}
-	}
-	m.setRunUsage(runID, observed)
-	if observed.terminal || runID == m.rootRunID || runID == m.backgroundRunID {
-		event.UsageRunID = runID
-		event.Usage = observed.summary()
-	}
-	return event
 }
 
 // claudeSessionMCPTracker enforces no silent degradation for Claude
@@ -1093,6 +1066,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 		return consumeEvent(event)
 	}
 	var claudeModel string
+	var claudeTotal *Usage
 	claudeTasks := claudeTaskTracker{outstanding: make(map[string]struct{})}
 	claudeSessionMCP := claudeSessionMCPTracker{expected: expectedSessionMCP}
 	finish := func() error {
@@ -1189,13 +1163,15 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 			events = reduceClaudeEvent(expectedSession, record.Fields)
 			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, events))
 			id, _ := firstStringV013(record.Fields, "session_id", jsonSessionIDCamelKey)
-			if record.Fields[jsonTypeKey] == jsonResultKey && id != "" && id == expectedSession {
-				for i := range events {
-					if events[i].Kind == eventAnswer || events[i].Kind == eventFailure {
-						events[i].Usage, events[i].claudeCumulativeUsage, events[i].claudeUsageFallback = claudeUsage(record.Fields, claudeModel)
-						break
-					}
+			if record.Fields[jsonTypeKey] == jsonResultKey && id != "" && id == expectedSession && len(events) > 0 {
+				// The first event carries usage so that a cancellation recorded
+				// while the result is processed still keeps what it spent.
+				usage, sessionTotal := claudeUsage(record.Fields, claudeModel)
+				if !sessionTotal {
+					claudeTotal = addUsage(claudeTotal, usage)
+					usage = claudeTotal
 				}
+				events[0].Usage, events[0].usageSessionTotal = usage, sessionTotal
 			}
 		case AgentCodex:
 			events = reduceCodexEvent(record.Fields)

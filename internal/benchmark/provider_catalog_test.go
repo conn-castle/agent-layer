@@ -568,22 +568,15 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 		t.Fatalf("resumed antigravity ACP fallback usage = id=%q isACP=%t usage=%#v err=%v", rid, rIsACP, rUsage, err)
 	}
 
-	// Grok ACP can report cost directly on the result even if metadata supplies counters.
+	// Grok ACP with result.usage (camelCase) and Antigravity ACP with _meta.usage both work.
 	grokResultUsage := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"44444444-4444-4444-8444-444444444444"}}` + "\n" +
-		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":20,"cachedWriteTokens":7,"reasoningTokens":5,"thoughtTokens":-1,"costUsdTicks":500000000},"_meta":{"usage":{"inputTokens":-1,"cacheCreationTokens":0,"modelCalls":1.5,"costUsdTicks":"unavailable"}}}}` + "\n"
+		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":20,"cachedWriteTokens":0,"thoughtTokens":5}}}` + "\n"
 	if err := os.WriteFile(path, []byte(grokResultUsage), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	id, u, reported, err := parseStreamProviderUsage(path, adapterGrok)
-	require.NoError(t, err)
-	require.Equal(t, "44444444-4444-4444-8444-444444444444", id)
-	require.Len(t, u, 1)
-	require.Equal(t, pricing.Tokens{
-		InputTokens: new(90), OutputTokens: new(10), CachedInputTokens: new(20),
-		CacheCreationTokens: new(0), ThinkingTokens: new(5),
-	}, u[0].Tokens())
-	require.Equal(t, new(0.05), reported)
-	require.False(t, u[0].Aggregated)
+	if id, u, _, err := parseStreamProviderUsage(path, adapterGrok); err != nil || id != "44444444-4444-4444-8444-444444444444" || len(u) != 1 || *u[0].InputTokens != 90 {
+		t.Fatalf("grok ACP result.usage = id=%q usage=%#v err=%v", id, u, err)
+	}
 
 	// Resumed ACP conversation (fresh + continue sharing one provider_session_id) sums both invocations.
 	acpStage := t.TempDir()
@@ -846,46 +839,25 @@ func TestPricingRateValidationAndCurrentModels(t *testing.T) {
 	require.ErrorContains(t, err, "incomplete long_context rates")
 }
 
-func TestGrokACPContextPricingUsesKnownInputAndModelCalls(t *testing.T) {
+func TestGrokACPAggregateUsageBoundsContextTier(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "provider.stdout")
 	table, err := pricing.Load()
 	require.NoError(t, err)
-	for _, tc := range []struct {
-		name, input, cached, meta string
-		wantMin, wantMax          float64
-	}{
-		{"inclusive input without cache creation", "120", `,"cachedReadTokens":80`, "", (40*2 + 80*.30 + 30*6) / 1e6, (40*2 + 80*.30 + 30*6) / 1e6},
-		{"multiple calls straddle possible context tiers", "300000", `,"cachedReadTokens":80`, `,"_meta":{"usage":{"modelCalls":2}}`, (299920*2 + 80*.30 + 30*6) / 1e6, (299920*4 + 80*.60 + 30*12) / 1e6},
-		{"missing cached reads bound the cache split", "120", "", "", (120*.30 + 30*6) / 1e6, (120*2 + 30*6) / 1e6},
-		{"reported zero gives the exact cache split", "120", `,"cachedReadTokens":0`, "", (120*2 + 30*6) / 1e6, (120*2 + 30*6) / 1e6},
+	long := (299920*4 + 80*.60 + 30*12) / 1e6
+	for calls, wantMin := range map[string]float64{
+		// One request above the threshold is priced in the long-context band.
+		"1": long,
+		// A total across several requests may not have crossed it in any one.
+		"2": (299920*2 + 80*.30 + 30*6) / 1e6,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stream := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"test","stopReason":"end_turn","usage":{"inputTokens":` + tc.input + tc.cached + `,"outputTokens":30}` + tc.meta + `}}` + "\n"
-			require.NoError(t, os.WriteFile(path, []byte(stream), 0o600))
-			_, usage, _, err := parseStreamProviderUsage(path, adapterGrok)
-			require.NoError(t, err)
-			require.Len(t, usage, 1)
-			cost, err := table.PriceStream("fixture", adapterGrok, modelGrok45, usage[0])
-			require.NoError(t, err)
-			require.InDelta(t, tc.wantMin, cost.Minimum, 1e-12)
-			require.InDelta(t, tc.wantMax, cost.Maximum, 1e-12)
-		})
+		stream := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"test","stopReason":"end_turn","_meta":{"usage":{"inputTokens":300000,"cachedReadTokens":80,"cacheCreationTokens":0,"outputTokens":30,"modelCalls":` + calls + `}}}}` + "\n"
+		require.NoError(t, os.WriteFile(path, []byte(stream), 0o600))
+		_, usage, _, err := parseStreamProviderUsage(path, adapterGrok)
+		require.NoError(t, err)
+		require.Len(t, usage, 1)
+		cost, err := table.PriceStream("fixture", adapterGrok, modelGrok45, usage[0])
+		require.NoError(t, err)
+		require.InDelta(t, wantMin, cost.Minimum, 1e-12, calls)
+		require.InDelta(t, long, cost.Maximum, 1e-12, calls)
 	}
-}
-
-func TestBenchmarkRejectsDuplicateACPUsageWithDifferentAggregation(t *testing.T) {
-	stage := t.TempDir()
-	coordinator := filepath.Join(stage, "jobs", "task", "agent", "grok.jsonl")
-	copyPath := filepath.Join(stage, "jobs", "task", "agent-layer-dispatch", "copy.stdout")
-	for _, path := range []string{coordinator, copyPath} {
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	}
-	const usage = `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"coordinator","stopReason":"end_turn","usage":{"inputTokens":300000,"cachedReadTokens":80,"outputTokens":30,"modelCalls":1}}}` + "\n"
-	require.NoError(t, os.WriteFile(coordinator, []byte(usage), 0o600))
-	require.NoError(t, os.WriteFile(copyPath, []byte(usage), 0o600))
-	_, err := streamProviderAttemptCost(stage, adapterGrok, modelGrok45)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(copyPath, []byte(strings.Replace(usage, `"modelCalls":1`, `"modelCalls":2`, 1)), 0o600))
-	_, err = streamProviderAttemptCost(stage, adapterGrok, modelGrok45)
-	require.ErrorContains(t, err, "duplicated with different usage")
 }

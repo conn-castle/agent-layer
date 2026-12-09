@@ -810,10 +810,13 @@ is omitted from the invocation total.
 | `estimated_cost_usd` | API-equivalent estimate from Agent Layer's pricing table. Subscription billing is separate from this estimate. The estimate is omitted when model pricing or sufficient token evidence is unavailable. |
 | `cost_usd`, `cost_kind` | The preferred cost and its provenance. `provider_reported` takes precedence over `estimated_api_equivalent`. Both fields are omitted when neither cost is available. |
 
+Today Claude and Grok report their own cost, Codex and Antigravity costs are
+estimates, and Muse reports token counts only.
+
 Usage is saved with the invocation. A Codex continuation reports the increase
-in session counters during that invocation. Claude counters may be omitted when
-legacy results leave their scope ambiguous. Older invocations and runs without
-usable telemetry may omit `usage` entirely.
+in session counters during that invocation. Claude Code 2.1.305 and earlier
+report only session totals, so their continuations omit `usage`. Older
+invocations and runs without usable telemetry also omit `usage`.
 
 The MCP surface exposes `options`, `start`, `wait`, `continue`, `cancel`, `inspect`,
 and `output` with the `dispatch_` prefix. `reserve` and `start --reservation`
