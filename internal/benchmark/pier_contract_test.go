@@ -1477,7 +1477,7 @@ with tempfile.TemporaryDirectory() as tmp:
     fake_al_bin = bundle / ".agent-layer" / "bin" / "al-linux-amd64"
     al_out = root / "al-real.out"
     fake_al_bin.write_text(
-        f"#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$AL_BENCHMARK_DISPATCH_TARGETS\" \"$AL_DEV_BYPASS_VERSION_DISPATCH\" \"${{AL_DEV_SOURCE_ROOT:-UNSET}}\" \"$*\" > {shlex.quote(str(al_out))}\n",
+        f"#!/bin/sh\nprintf '%s|%s|%s|%s|%s\\n' \"$AL_BENCHMARK_DISPATCH_TARGETS\" \"$AL_DEV_BYPASS_VERSION_DISPATCH\" \"${{AL_DEV_SOURCE_ROOT:-UNSET}}\" \"$AL_BENCHMARK_WORKSPACE\" \"$*\" > {shlex.quote(str(al_out))}\n",
         encoding="utf-8",
     )
     os.chmod(fake_al_bin, 0o755)
@@ -1505,13 +1505,13 @@ with tempfile.TemporaryDirectory() as tmp:
     treat_agent._resolved_python3 = str(agent_py)
     treat_agent._resolved_root_python3 = str(root_py)
     root_install_cmds = []
-    sync_envs = []
+    sync_calls = []
     async def capture_treat_root(environment, command, **kwargs):
         root_install_cmds.append(command)
         return type("R", (), {"return_code": 0, "stdout": "", "stderr": ""})()
     async def capture_treat_agent(environment, command, **kwargs):
         if command.endswith("/usr/local/bin/al-real sync"):
-            sync_envs.append(kwargs.get("env", {}))
+            sync_calls.append((command, kwargs.get("env", {})))
         return type("R", (), {"return_code": 0, "stdout": "", "stderr": ""})()
     async def noop_async(*args, **kwargs):
         return type("R", (), {"return_code": 0, "stdout": "", "stderr": ""})()
@@ -1521,33 +1521,45 @@ with tempfile.TemporaryDirectory() as tmp:
     treat_agent._workspace_submission = noop_async
     treat_agent._preflight_provider_mcp = noop_async
     treat_agent._preflight_mcp_transports = noop_async
-    asyncio.run(treat_agent._snapshot_workspace(fake_env))
-    assert len(root_install_cmds) == 1, root_install_cmds
-    assert [env.get("AL_BENCHMARK_WORKSPACE") for env in sync_envs] == [str(repo.resolve())], sync_envs
-    assert treat_agent.build_process_env()["AL_BENCHMARK_WORKSPACE"] == str(repo.resolve())
-    # Materialize the exact root install command inside sys_prefix (dropping only chown root:root).
-    install_cmd = (
-        root_install_cmds[0]
-        .replace(adapter.REMOTE_BUNDLE, str(bundle))
-        .replace("/usr/local/lib", str(sys_prefix / "lib"))
-        .replace("/usr/local/bin", str(sys_prefix / "bin"))
-        .replace("/etc/agent-layer-benchmark-dispatch.json", str(sys_prefix / "etc" / "agent-layer-benchmark-dispatch.json"))
-    )
-    install_cmd = re.sub(r"&&\s*chown\s+root:root\b[^&]+", "", install_cmd)
-    inst_res = subprocess.run(install_cmd, shell=True, executable="/bin/sh", env=agent_no_py_env, text=True, capture_output=True)
-    assert inst_res.returncode == 0, inst_res.stderr
-    launcher = sys_prefix / "bin" / "al"
-    # Rewrite the gate path inside the generated launcher to sys_prefix/lib.
-    launcher.write_text(launcher.read_text(encoding="utf-8").replace("/usr/local/lib", str(sys_prefix / "lib")), encoding="utf-8")
-    launch_res = subprocess.run(
-        [str(launcher), "dispatch", "options"],
-        env={**agent_no_py_env, "PYTHONPATH": str(poison_dir), "AL_DEV_SOURCE_ROOT": "/host"},
-        text=True, capture_output=True,
-    )
-    assert launch_res.returncode == 0, launch_res.stderr
-    parts = al_out.read_text(encoding="utf-8").strip().split("|")
-    assert json.loads(parts[0]) == [{"agent": "codex", "model": "gpt-5.6-sol", "reasoning_effort": "medium"}]
-    assert parts[1] == "1" and parts[2] == "UNSET" and parts[3] == "dispatch options", parts
+    command_env = {**agent_no_py_env, "PYTHONPATH": str(poison_dir),
+                   "AL_DEV_SOURCE_ROOT": "/host", "AL_DEV_BYPASS_VERSION_DISPATCH": "0"}
+    command_env.pop("AL_BENCHMARK_DISPATCH_TARGETS", None)
+    workspace = str(repo.resolve())
+    for mode in ("instructions-only", "instructions-and-skills"):
+        treat_agent._treatment_mode = mode
+        asyncio.run(treat_agent._snapshot_workspace(fake_env))
+        assert len(root_install_cmds) == 1 and len(sync_calls) == 1, (root_install_cmds, sync_calls)
+        assert treat_agent.build_process_env()["AL_BENCHMARK_WORKSPACE"] == workspace
+        # Run the captured commands against a private prefix, omitting root ownership changes.
+        install_cmd = (
+            root_install_cmds.pop().replace(adapter.REMOTE_BUNDLE, str(bundle))
+            .replace("/usr/local/lib", str(sys_prefix / "lib"))
+            .replace("/usr/local/bin", str(sys_prefix / "bin"))
+            .replace("/etc/agent-layer-benchmark-dispatch.json", str(sys_prefix / "etc" / "agent-layer-benchmark-dispatch.json"))
+        )
+        install_cmd = re.sub(r"&&\s*chown\s+root:root\b[^&]+", "", install_cmd)
+        inst_res = subprocess.run(install_cmd, shell=True, executable="/bin/sh", env=agent_no_py_env, text=True, capture_output=True)
+        assert inst_res.returncode == 0, inst_res.stderr
+        setup_cmd, setup_env = sync_calls.pop()
+        setup_cmd = setup_cmd.replace("/usr/local/bin", str(sys_prefix / "bin"))
+        setup_res = subprocess.run(setup_cmd, shell=True, executable="/bin/sh",
+                                   env={**command_env, **setup_env}, text=True, capture_output=True)
+        assert setup_res.returncode == 0, setup_res.stderr
+        parts = al_out.read_text(encoding="utf-8").strip().split("|")
+        assert parts == ["", "1", "UNSET", workspace, "sync"], parts
+
+        launcher = sys_prefix / "bin" / "al"
+        launcher_contents = launcher.read_text(encoding="utf-8").replace("/usr/local/lib", str(sys_prefix / "lib"))
+        launcher.write_text(launcher_contents.replace("/usr/local/bin", str(sys_prefix / "bin")), encoding="utf-8")
+        launch_res = subprocess.run(
+            [str(launcher), "dispatch", "options"], env={**command_env, "AL_BENCHMARK_WORKSPACE": workspace},
+            text=True, capture_output=True,
+        )
+        assert launch_res.returncode == 0, launch_res.stderr
+        parts = al_out.read_text(encoding="utf-8").strip().split("|")
+        targets = json.loads(parts[0]) if parts[0] else []
+        expected = [] if mode == "instructions-only" else [{"agent": "codex", "model": "gpt-5.6-sol", "reasoning_effort": "medium"}]
+        assert targets == expected and parts[1:] == ["1", "UNSET", workspace, "dispatch options"], parts
 
     # 4. SWE-rebench stream agent install_spec always runs as root and therefore
     # enforces trusted root offline uv Python resolution with -IS whenever

@@ -426,7 +426,7 @@ shell_tool = true
 			workspace := t.TempDir()
 			// Pier copies the source inputs and recreates the Codex home before sync.
 			require.NoError(t, copyRequiredTree(filepath.Join(bundle.Root, ".agent-layer"), filepath.Join(workspace, ".agent-layer")))
-			t.Setenv("AL_BENCHMARK_WORKSPACE", workspace)
+			t.Setenv(config.EnvBenchmarkWorkspace, workspace)
 			result, err := sync.RunForWorkspaceContext(t.Context(), workspace, workspace)
 			require.NoError(t, err)
 			require.Empty(t, result.AllWarnings)
@@ -450,6 +450,30 @@ shell_tool = true
 			}
 		})
 	}
+}
+
+func TestStudyTreatmentConfigErrorsReferToOriginalSource(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "config.toml")
+	content := studyTreatmentConfig + `
+[agents.codex.agent_specific]
+web_search = "disabled"
+
+# A typo in the user's source configuration.
+[notifications]
+chmie = false
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	_, err := BuildStudyTreatmentBundle(root, preparedStudyExperiment{
+		studyExperiment: studyExperiment{Config: "config.toml"},
+		inputs:          studyExperimentInputs{Config: path},
+	})
+	require.ErrorContains(t, err, path)
+	var decodeErr *toml.DecodeError
+	require.ErrorAs(t, err, &decodeErr)
+	require.Equal(t, toml.Key{"notifications", "chmie"}, decodeErr.Key())
+	line, _ := decodeErr.Position()
+	require.Equal(t, strings.Count(content, "\n"), line, "the typo is on the final source line")
 }
 
 func TestStudyTreatmentBundleRejectsDevelopmentSourceChangesDuringBuild(t *testing.T) {
@@ -565,6 +589,8 @@ func TestMaterializedInstructionsKeepRootRewriteAndSymlinkRejection(t *testing.T
 }
 
 func TestStudyTreatmentBundleIdentityIsDeterministic(t *testing.T) {
+	t.Setenv(config.EnvBenchmarkWorkspace, "")
+	t.Setenv(config.EnvBenchmarkDispatchTargets, "")
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
 	configData, err := os.ReadFile(configPath) // #nosec G304 -- configPath is created inside this test's private temporary directory.
@@ -572,6 +598,7 @@ func TestStudyTreatmentBundleIdentityIsDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 	configData = []byte(strings.ReplaceAll(string(configData), "[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true"))
+	configData = []byte(strings.Replace(string(configData), `mode = "all"`, `mode = "yolo"`, 1))
 	if err := os.WriteFile(configPath, configData, 0o600); err != nil { // #nosec G703 -- configPath is the test-owned fixture returned above.
 		t.Fatal(err)
 	}
@@ -590,6 +617,8 @@ func TestStudyTreatmentBundleIdentityIsDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(first.Root) })
+	t.Setenv(config.EnvBenchmarkWorkspace, "/host-workspace")
+	t.Setenv(config.EnvBenchmarkDispatchTargets, `[{"agent":"codex","model":"gpt-6-luna","reasoning_effort":"low"}]`)
 	second, err := BuildStudyTreatmentBundle(root, experiment)
 	if err != nil {
 		t.Fatal(err)
@@ -599,6 +628,11 @@ func TestStudyTreatmentBundleIdentityIsDeterministic(t *testing.T) {
 		first.AdapterSHA256 != second.AdapterSHA256 ||
 		first.LinuxBinarySHA256 != second.LinuxBinarySHA256 {
 		t.Fatalf("identical study snapshots produced different bundle identities:\nfirst:  %#v\nsecond: %#v", first, second)
+	}
+	for _, bundle := range []*TreatmentBundle{first, second} {
+		codex, err := os.ReadFile(filepath.Join(bundle.Root, ".codex", "config.toml")) // #nosec G304 -- read the generated test bundle.
+		require.NoError(t, err)
+		require.Contains(t, string(codex), `web_search = "disabled"`)
 	}
 	trust, err := os.ReadFile(filepath.Join(first.Root, ".grok-config", "trusted_folders.toml"))
 	if err != nil {
@@ -1164,7 +1198,7 @@ func TestStudyCredentialInjectionUsesEnvironmentAndNormalEnvFileBoundary(t *test
 	}
 	contents := string(adapter)
 	materialize := strings.Index(contents, "REMOTE_WORKSPACE}/.agent-layer/.env")
-	syncCommand := strings.Index(contents, "{sync_binary} sync")
+	syncCommand := strings.Index(contents, "/usr/local/bin/al-real sync")
 	if materialize < 0 || syncCommand < 0 || materialize > syncCommand || !strings.Contains(contents, "self._credential_env") {
 		t.Fatal("adapter does not materialize declared credentials into .agent-layer/.env before sync")
 	}

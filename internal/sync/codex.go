@@ -309,8 +309,7 @@ func buildCodexManagedConfigAtTarget(
 		}
 	}
 	// Codex web search runs on the provider server, outside the benchmark egress proxy.
-	// The dispatch gate exports its target policy even when MCP filters the workspace marker.
-	if os.Getenv("AL_BENCHMARK_WORKSPACE") != "" || os.Getenv("AL_BENCHMARK_DISPATCH_TARGETS") != "" {
+	if sys.DisableCodexWebSearch() {
 		delete(agentSpecific, config.CodexWebSearchKey)
 		builder.WriteString("web_search = \"disabled\"\n")
 	} else if project.Config.Approvals.Mode == config.ApprovalModeYOLO && !config.HasProviderPassthroughKey(agentSpecific, config.CodexWebSearchKey) {

@@ -417,8 +417,8 @@ func TestWriteCodexConfigDisablesBenchmarkWebSearch(t *testing.T) {
 		{name: "gated dispatch with passthrough", dispatchTargets: targets, passthrough: "cached"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("AL_BENCHMARK_WORKSPACE", tc.workspace)
-			t.Setenv("AL_BENCHMARK_DISPATCH_TARGETS", tc.dispatchTargets)
+			t.Setenv(config.EnvBenchmarkWorkspace, tc.workspace)
+			t.Setenv(config.EnvBenchmarkDispatchTargets, tc.dispatchTargets)
 			root := t.TempDir()
 			writeExistingCodexConfig(t, root, "web_search = \"live\"\n")
 			enabled := true

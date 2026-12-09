@@ -1376,7 +1376,7 @@ class _AgentLayerTreatment:
     def build_process_env(self, extra=None):
         env = super().build_process_env(extra)
         if self._treatment_mode != "bare":
-            env["AL_BENCHMARK_WORKSPACE"] = self._resolved_workspace or REMOTE_WORKSPACE
+            env = {**env, "AL_BENCHMARK_WORKSPACE": self._resolved_workspace or REMOTE_WORKSPACE}
         return env
 
     async def _resolve_workspace(self, environment) -> str:
@@ -1497,17 +1497,14 @@ class _AgentLayerTreatment:
                 if temporary:
                     Path(temporary).unlink(missing_ok=True)
         has_dispatch_policy = self._treatment_mode in {"instructions-and-skills", "custom-runner"}
-        if not has_dispatch_policy:
-            # Runtime installation is not a skill feature. Config-only and
-            # instructions-only projections can contain normal MCP servers.
-            await self.exec_as_root(
-                environment,
-                command=(
-                    f"cp {REMOTE_BUNDLE}/.agent-layer/bin/al-linux-* /usr/local/bin/al "
-                    "&& chown root:root /usr/local/bin/al && chmod 0755 /usr/local/bin/al"
-                ),
-            )
-        else:
+        # Even unrestricted treatments must run the bundled runtime when the
+        # task repo pins a different version, including through Codex MCP.
+        launcher = (
+            '#!/bin/sh\nunset AL_DEV_SOURCE_ROOT\nexport AL_DEV_BYPASS_VERSION_DISPATCH=1\n'
+            'exec /usr/local/bin/al-real "$@"\n'
+        )
+        policy_install = ""
+        if has_dispatch_policy:
             role_targets = [
                 *self._dispatch_config["plan_reviewers"],
                 self._dispatch_config["implementer"],
@@ -1524,24 +1521,26 @@ class _AgentLayerTreatment:
                 ).encode("utf-8")
             ).decode("ascii")
             gate_path = "/usr/local/lib/al_dispatch_gate.py"
-            launcher = base64.b64encode(
-                f"#!/bin/sh\nexec {shlex.quote(python3)} -IS {gate_path} \"$@\"\n".encode("utf-8")
-            ).decode("ascii")
-            await self.exec_as_root(
-                environment,
-                command=(
-                    "mkdir -p /usr/local/lib "
-                    f"&& cp {REMOTE_BUNDLE}/.agent-layer/bin/al-linux-* /usr/local/bin/al-real "
-                    f"&& cp {REMOTE_BUNDLE}/adapter/al_dispatch_gate.py {gate_path} "
-                    f"&& printf '%s' '{launcher}' | base64 -d > /usr/local/bin/al "
-                    f"&& printf '%s' '{constraints}' | base64 -d "
-                    "> /etc/agent-layer-benchmark-dispatch.json "
-                    f"&& chown root:root /usr/local/bin/al-real /usr/local/bin/al {gate_path} "
-                    "/etc/agent-layer-benchmark-dispatch.json "
-                    "&& chmod 0755 /usr/local/bin/al-real /usr/local/bin/al "
-                    f"&& chmod 0644 {gate_path} /etc/agent-layer-benchmark-dispatch.json"
-                ),
+            launcher = f'#!/bin/sh\nexec {shlex.quote(python3)} -IS {gate_path} "$@"\n'
+            policy_install = (
+                " && mkdir -p /usr/local/lib "
+                f"&& cp {REMOTE_BUNDLE}/adapter/al_dispatch_gate.py {gate_path} "
+                f"&& printf '%s' '{constraints}' | base64 -d "
+                "> /etc/agent-layer-benchmark-dispatch.json "
+                f"&& chown root:root {gate_path} /etc/agent-layer-benchmark-dispatch.json "
+                f"&& chmod 0644 {gate_path} /etc/agent-layer-benchmark-dispatch.json"
             )
+        encoded_launcher = base64.b64encode(launcher.encode("utf-8")).decode("ascii")
+        await self.exec_as_root(
+            environment,
+            command=(
+                f"cp {REMOTE_BUNDLE}/.agent-layer/bin/al-linux-* /usr/local/bin/al-real "
+                f"&& printf '%s' '{encoded_launcher}' | base64 -d > /usr/local/bin/al "
+                "&& chown root:root /usr/local/bin/al-real /usr/local/bin/al "
+                "&& chmod 0755 /usr/local/bin/al-real /usr/local/bin/al"
+                + policy_install
+            ),
+        )
         if self._treatment_agent == "codex":
             # Pier and Agent Layer share the projected config, auth and session store.
             await self.exec_as_agent(
@@ -1554,10 +1553,12 @@ class _AgentLayerTreatment:
             )
         # Regenerate the native configuration for this workspace, including the
         # in-container dispatch launcher and Codex's disabled web search setting.
-        sync_binary = "/usr/local/bin/al-real" if has_dispatch_policy else "/usr/local/bin/al"
         await self.exec_as_agent(
             environment,
-            command=f"cd {shlex.quote(workspace)} && {sync_binary} sync",
+            command=(
+                f"cd {shlex.quote(workspace)} && unset AL_DEV_SOURCE_ROOT "
+                "&& AL_DEV_BYPASS_VERSION_DISPATCH=1 /usr/local/bin/al-real sync"
+            ),
             env={"AL_BENCHMARK_WORKSPACE": workspace},
         )
         if has_dispatch_policy:

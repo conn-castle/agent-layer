@@ -1161,19 +1161,22 @@ func TestBenchmarkPolicyDisablesProviderWebSearch(t *testing.T) {
 	root := t.TempDir()
 	project := &config.ProjectConfig{Root: root}
 	project.Config.Approvals.Mode = config.ApprovalModeYOLO
-	env := []string{benchmarkPolicyTargetsEnv + `=[{"agent":"codex","model":"gpt-6-luna","reasoning_effort":"medium"},{"agent":"claude","model":"claude-sonnet-5","reasoning_effort":"medium"},{"agent":"grok","model":"grok-4.6","reasoning_effort":"medium"}]`}
+	gatedEnv := []string{config.EnvBenchmarkDispatchTargets + `=[{"agent":"codex","model":"gpt-6-luna","reasoning_effort":"medium"},{"agent":"claude","model":"claude-sonnet-5","reasoning_effort":"medium"},{"agent":"grok","model":"grok-4.6","reasoning_effort":"medium"}]`}
+	ungatedEnv := []string{config.EnvBenchmarkWorkspace + "=" + root}
 
 	for _, tc := range []struct {
-		agent, mode string
-		wantFlags   []string
-		denyFlag    string
+		name, agent, mode string
+		env, wantFlags    []string
+		denyFlag          string
 	}{
-		{AgentCodex, dispatchModeFresh, []string{"-c", "web_search=disabled"}, "web_search=live"},
-		{AgentCodex, dispatchModeResume, []string{"-c", "web_search=disabled"}, "web_search=live"},
-		{AgentClaude, dispatchModeFresh, []string{"--disallowedTools", "WebSearch,WebFetch"}, ""},
-		{AgentGrok, dispatchModeFresh, []string{"--disable-web-search"}, ""},
+		{"gated Codex fresh", AgentCodex, dispatchModeFresh, gatedEnv, []string{"-c", "web_search=disabled"}, "web_search=live"},
+		{"gated Codex resume", AgentCodex, dispatchModeResume, gatedEnv, []string{"-c", "web_search=disabled"}, "web_search=live"},
+		{"ungated Codex fresh", AgentCodex, dispatchModeFresh, ungatedEnv, []string{"-c", "web_search=disabled"}, "web_search=live"},
+		{"ungated Codex resume", AgentCodex, dispatchModeResume, ungatedEnv, []string{"-c", "web_search=disabled"}, "web_search=live"},
+		{"gated Claude", AgentClaude, dispatchModeFresh, gatedEnv, []string{"--disallowedTools", "WebSearch,WebFetch"}, ""},
+		{"gated Grok", AgentGrok, dispatchModeFresh, gatedEnv, []string{"--disable-web-search"}, ""},
 	} {
-		t.Run(tc.agent+"/"+tc.mode, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			target, ok := lookupTarget(tc.agent)
 			if !ok {
 				t.Fatalf("unknown target %s", tc.agent)
@@ -1182,7 +1185,7 @@ func TestBenchmarkPolicyDisablesProviderWebSearch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cmd, err := buildProviderCommand(target, project, env, []byte("task"), "", "", false, tc.mode, "11111111-1111-4111-8111-111111111111", run, io.Discard)
+			cmd, err := buildProviderCommand(target, project, tc.env, []byte("task"), "", "", false, tc.mode, "11111111-1111-4111-8111-111111111111", run, io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}

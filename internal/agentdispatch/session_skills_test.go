@@ -108,7 +108,7 @@ func TestSessionSkillsOptionsAndValidation(t *testing.T) {
 
 	for _, env := range [][]string{
 		{"AL_NO_NETWORK=1"},
-		{benchmarkPolicyTargetsEnv + `=[{"agent":"codex","model":"m","reasoning_effort":"low"},{"agent":"grok","model":"g","reasoning_effort":"high"}]`},
+		{config.EnvBenchmarkDispatchTargets + `=[{"agent":"codex","model":"m","reasoning_effort":"low"},{"agent":"grok","model":"g","reasoning_effort":"high"}]`},
 	} {
 		opts, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
 		mustNoErr(t, err)

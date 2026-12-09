@@ -57,6 +57,9 @@ func (benchmarkSyncSystem) OmitInstalledExecutable() bool {
 	return true
 }
 
+// DisableCodexWebSearch applies benchmark policy independently of the host environment.
+func (benchmarkSyncSystem) DisableCodexWebSearch() bool { return true }
+
 func (benchmarkSyncSystem) Now() time.Time {
 	return time.Unix(0, 0).UTC()
 }
@@ -335,11 +338,7 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	if err != nil {
 		return nil, fmt.Errorf("read study config: %w", err)
 	}
-	configContent, err := configureStudyCodex(string(configBytes), hasDispatchPolicy && experiment.model.Adapter == adapterCodex)
-	if err != nil {
-		return nil, fmt.Errorf("prepare study config %s: %w", config, err)
-	}
-	mcpContract, credentialNames, err := studyMCPContract([]byte(configContent), config)
+	mcpContract, credentialNames, err := studyMCPContract(configBytes, config)
 	if err != nil {
 		return nil, fmt.Errorf("validate secret-free effective config: %w", err)
 	}
@@ -394,9 +393,13 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	}
 	// Preserve historical study layouts by establishing ordering in this disposable stage.
 	stagedConfig := filepath.Join(layer, "config.toml")
-	orderedConfig, err := alconfig.MigrateInstructionOrderFS(os.DirFS(root), root, configContent)
+	orderedConfig, err := alconfig.MigrateInstructionOrderFS(os.DirFS(root), root, string(configBytes))
 	if err != nil {
 		return nil, err
+	}
+	orderedConfig, err = configureStudyCodex(orderedConfig, hasDispatchPolicy && experiment.model.Adapter == adapterCodex)
+	if err != nil {
+		return nil, fmt.Errorf("prepare study config %s: %w", config, err)
 	}
 	if err := os.WriteFile(stagedConfig, []byte(orderedConfig), 0o600); err != nil { // #nosec G703 -- stagedConfig is inside the controlled private staging root.
 		return nil, err
@@ -537,7 +540,7 @@ func configureStudyCodex(content string, requireLocalHome bool) (string, error) 
 		return content, nil
 	}
 	if hasWebSearch {
-		// Older study configs set this managed key. Container sync owns it now.
+		// Older study configs set this managed key. Benchmark sync owns it now.
 		delete(agentSpecific, alconfig.CodexWebSearchKey)
 		if len(agentSpecific) == 0 {
 			delete(codex, "agent_specific")
