@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 ## v1.9.0 - 2026-12-09
 
 ### Added
-- Configure custom terminal status bars for Claude Code, Codex, Antigravity, Grok, and Muse with one `al wizard` setting or `[statusline].enabled`. Per-agent overrides and existing native customizations take precedence. Muse HUD support requires Muse Code 1.4.0 or newer (#613).
+- Configure custom terminal status bars for Claude Code, Codex, Antigravity, Grok, and Muse with one `al wizard` setting or `[statusline].enabled`. Per-agent `statusline` settings override the project default. For Claude Code and Codex, set status bar overrides in `agents.claude.agent_specific.statusLine` and `agents.codex.agent_specific.tui.status_line`. Antigravity and Grok give user-owned native status bars precedence over the shared script. Muse honors a HUD saved with `/hud` or set with `tui.hud` at launch. Muse HUD support requires Muse Code 1.4.0 or newer (#613).
 - `al dispatch wait` and `al dispatch inspect` now include per-invocation token usage and cost when available, in CLI JSON and MCP results. Cost identifies provider-reported values and API-equivalent estimates, and Codex continuation usage reflects only the new turn (#615).
 - Limit an MCP server to macOS or Linux with the optional `os` list in `[[mcp.servers]]`. On other hosts, `al sync` leaves the server out of generated configs and `al doctor` reports it as skipped (#617, #618).
 
