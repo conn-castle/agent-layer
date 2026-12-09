@@ -3,8 +3,21 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.9.0 - 2026-12-09
+
 ### Added
-- Limit an MCP server to macOS or Linux with the optional `os` list in `[[mcp.servers]]`. On other hosts, `al sync` leaves the server out of generated configs and `al doctor` reports it as skipped (#617).
+- Configure custom terminal status bars for Claude Code, Codex, Antigravity, Grok, and Muse with one `al wizard` setting or `[statusline].enabled`. Per-agent overrides and existing native customizations take precedence. Muse HUD support requires Muse Code 1.4.0 or newer (#613).
+- `al dispatch wait` and `al dispatch inspect` now include per-invocation token usage and cost when available, in CLI JSON and MCP results. Cost identifies provider-reported values and API-equivalent estimates, and Codex continuation usage reflects only the new turn (#615).
+- Limit an MCP server to macOS or Linux with the optional `os` list in `[[mcp.servers]]`. On other hosts, `al sync` leaves the server out of generated configs and `al doctor` reports it as skipped (#617, #618).
+
+### Fixed
+- Codex benchmark treatments keep server-side web search disabled during initial sync and dispatch projection refreshes. Treatment staging strips legacy `agent_specific.web_search` overrides to avoid a managed-key warning (#616).
+
+### Upgrade notes
+- `safe auto` for the new status bar and MCP settings, optional dispatch usage reporting, and benchmark Codex sync fix. Run `al upgrade plan` then `al upgrade` in the main checkout and reconnect existing Agent Layer MCP servers. If you use the shared status bar script, review the interactive upgrade diff for `.agent-layer/claude-statusline.sh` before replacing an existing copy.
+- `needs review` for strict CLI JSON or MCP consumers of dispatch wait and inspect results. Accept the optional `usage` object. Older Agent Layer executables reject retained run records containing `usage`. Before downgrading, finish active runs, save any results you need, and keep v1.9.0 available to read those records.
+- `needs review` before resuming an existing benchmark study. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.9.0`. The shared adapter changed, giving all arms, including bare arms, new identities. A normal run can repeat cells and incur provider charges. Use `--recover-only` for compatible completed reports and evidence-backed terminal verifier timeouts without paid calls.
+- When upgrading from before v1.8.0, follow the v1.8.0 guidance for dispatch exit codes and unmarked Codex worktree trust entries. Earlier linked-worktree, Muse, and Antigravity steps, including the minimum provider CLI versions for upgrades across v1.5.0 and the v1.0.0 bridge for older projects, still apply. See the migration table in the upgrade guide for those steps and the existing dispatch downgrade guidance.
 
 ## v1.8.0 - 2026-12-08
 
