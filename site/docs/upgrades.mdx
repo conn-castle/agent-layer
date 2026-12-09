@@ -93,8 +93,6 @@ Current enforcement status:
 
 The current CLI supports completed installed-project sources at or above 1.0.0. Unknown-source projects pass when no positive transition evidence is found and local instructions are explicitly configured; unknown sources receive only source-agnostic operations after 1.0.0 through the target. A partial install with no `config.toml` can run upgrade to seed it, then use the wizard to order tracked local instructions. Published historical manifests remain immutable and readable by release tooling.
 
-Existing Claude and Codex statusline settings keep their explicit true or false values when projects adopt the shared [custom status bar default](./reference.mdx#custom-status-bars). Upgrade can seed missing sources for enabled providers. An authored source is kept unless you accept its replacement in interactive diff review.
-
 Within that supported boundary, Agent Layer follows a sequential release-line guarantee:
 
 - Guaranteed path: upgrade from `N-1` to `N` release lines only.

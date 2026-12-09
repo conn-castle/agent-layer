@@ -251,7 +251,7 @@ Run `al wizard` any time to interactively configure the most important settings:
     - *Grok:* project memory.
     - Unchecking writes the matching `agent_specific` disable key; re-checking removes it, keeping the client's native default — except Codex **apps**, which defaults unchecked and always writes an explicit `features.apps`.
     - The AskUserQuestion toggle instead writes a typed `agents.claude.disable_question_tool` flag, and `al sync` injects the `permissions.deny` entry plus a `PreToolUse` hook (merged with, never replacing, your own deny/hook entries).
-- **Custom status bars** — one question sets `[statusline].enabled` for supported providers. Existing per-provider `statusline = true` or `statusline = false` values override the default. The wizard previews and seeds missing editable sources while preserving existing files.
+- **Custom status bars** — one question sets `[statusline].enabled` for Claude, Codex, Antigravity, Grok, and Muse. A `statusline` value under `[agents.<name>]` overrides it for that agent. Enabling creates the missing editable source files once and never overwrites an existing source.
 - **Instructions** (None, Rules, or Rules and memory — imports `instructions/rules.md`, and for Rules and memory also `instructions/memory.md` plus project memory docs/templates. Fresh orders are 0 and 10; `al upgrade` converts unmodified existing standard files. Fresh init defaults to Rules and memory. None preserves existing content.)
 - **Git tracking** (choose whether `.agent-layer/` and `docs/agent-layer/` stay trackable or are ignored through the managed `.agent-layer/gitignore.block` source)
 - **Catalog skills** (opt-in: `tavily-web`, `playwright`, `find-docs`, `dispatch-agent`, `skill-sync`, `instruction-sync`, `benchmark`, and development skills; tool rows require their own CLI on PATH; `al doctor` reports missing binaries without blocking agent launch)
@@ -358,7 +358,8 @@ mode = "all"
 chime = false
 
 [statusline]
-# The project default is off when absent. Provider statusline values override it.
+# Custom status bars for Claude Code, Codex, Antigravity, Grok, and Muse. Absent means disabled.
+# A statusline value under [agents.<name>] overrides this for that agent.
 # enabled = false
 
 [agents.antigravity]
@@ -378,11 +379,10 @@ enabled = true
 # permissions.deny + a PreToolUse hook into .claude/settings.json (merged with any agent_specific
 # entries; the hook also enforces the block under YOLO). Run `al wizard` to set it.
 # disable_question_tool = true
-# statusline overrides [statusline].enabled for Claude Code when set.
-# The wizard seeds .agent-layer/claude-statusline.sh for the managed command.
-# Sync copies an existing source to .claude/claude-statusline.sh even with a
-# native command override. Supply the source if your override calls the copy.
-# The script requires jq on PATH.
+# statusline writes a Claude Code status line. Run `al wizard` or interactive
+# `al upgrade` to enable it and seed .agent-layer/claude-statusline.sh once; on
+# sync that source is copied to .claude/claude-statusline.sh and statusLine is
+# wired into .claude/settings.json. Absent uses [statusline].enabled. Requires jq on PATH.
 # statusline = true
 # Optional `agent_specific` passthrough for Claude (arbitrary JSON keys).
 # Object values are deep-merged into .claude/settings.json; arrays and scalar values are replaced at their key.
@@ -408,8 +408,9 @@ enabled = true
 # logs, and other Codex runtime state. When absent or false, Agent Layer does
 # not set CODEX_HOME, so Codex uses its normal global/project config layering.
 # local_config_dir = false
-# statusline overrides [statusline].enabled for Codex CLI when set.
-# The wizard seeds .agent-layer/codex-statusline.toml if missing.
+# statusline writes Codex's native status line from the editable
+# .agent-layer/codex-statusline.toml fragment. Run `al wizard` or interactive
+# `al upgrade` to enable it and seed the source once. Absent uses [statusline].enabled.
 # statusline = true
 # Optional `agent_specific` passthrough for Codex (arbitrary TOML tables/keys).
 # These are patched into .codex/config.toml and can override top-level managed keys.
