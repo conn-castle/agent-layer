@@ -1223,18 +1223,12 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 			TotalCostUSD   *float64            `json:"total_cost_usd"`
 			Usage          pricing.StreamUsage `json:"usage"`
 			Result         struct {
-				SessionID      string `json:"sessionId"`
-				ConversationID string `json:"conversation_id"`
-				Status         string `json:"status"`
-				StopReason     string `json:"stopReason"`
-				Usage          struct {
-					InputTokens     *int `json:"input_tokens"`
-					OutputTokens    *int `json:"output_tokens"`
-					ThinkingTokens  *int `json:"thinking_tokens"`
-					CacheReadTokens *int `json:"cache_read_tokens"`
-					pricing.ACPUsage
-				} `json:"usage"`
-				Meta struct {
+				SessionID      string          `json:"sessionId"`
+				ConversationID string          `json:"conversation_id"`
+				Status         string          `json:"status"`
+				StopReason     string          `json:"stopReason"`
+				Usage          json.RawMessage `json:"usage"`
+				Meta           struct {
 					SessionID string           `json:"sessionId"`
 					Usage     pricing.ACPUsage `json:"usage"`
 				} `json:"_meta"`
@@ -1256,19 +1250,21 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 					return "", nil, nil, true, fmt.Errorf("%s usage %s ended with %q", provider, filepath.Base(path), event.Result.StopReason)
 				}
 				terminals++
-				meta, direct := event.Result.Meta.Usage, event.Result.Usage.ACPUsage
+				meta := event.Result.Meta.Usage
+				var direct pricing.ACPUsage
+				if len(event.Result.Usage) > 0 {
+					if err := json.Unmarshal(event.Result.Usage, &direct); err != nil {
+						return "", nil, nil, true, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
+					}
+				}
 				reportedCost = meta.ReportedCost()
 				if reportedCost == nil {
 					reportedCost = direct.ReportedCost()
 				}
 				// Historical non-meta ACP responses prefer the protocol's
 				// cachedWriteTokens and thoughtTokens names.
-				if direct.CachedWriteTokens != nil {
-					direct.CacheCreationTokens = direct.CachedWriteTokens
-				}
-				if direct.ThoughtTokens != nil {
-					direct.ReasoningTokens = direct.ThoughtTokens
-				}
+				direct.CacheCreationTokens, direct.CachedWriteTokens = direct.CachedWriteTokens, direct.CacheCreationTokens
+				direct.ReasoningTokens, direct.ThoughtTokens = direct.ThoughtTokens, direct.ReasoningTokens
 				tokens := meta.StreamUsage(provider).WithFallback(direct.StreamUsage(provider))
 				if tokens.InputTokens != nil || reportedCost != nil {
 					usage = append(usage, tokens)
@@ -1302,14 +1298,24 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 				if event.Result.Status != "SUCCESS" {
 					return "", nil, nil, false, fmt.Errorf("antigravity usage %s ended with %q", filepath.Base(path), event.Result.Status)
 				}
-				zero := 0
+				var legacy struct {
+					InputTokens     *int `json:"input_tokens"`
+					OutputTokens    *int `json:"output_tokens"`
+					ThinkingTokens  *int `json:"thinking_tokens"`
+					CacheReadTokens *int `json:"cache_read_tokens"`
+				}
+				if len(event.Result.Usage) > 0 {
+					if err := json.Unmarshal(event.Result.Usage, &legacy); err != nil {
+						return "", nil, nil, false, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
+					}
+				}
 				usage = append(usage, pricing.StreamUsage{
-					InputTokens:            event.Result.Usage.InputTokens,
-					OutputTokens:           event.Result.Usage.OutputTokens,
-					CacheReadInputTokens:   event.Result.Usage.CacheReadTokens,
-					CacheCreationTokens:    &zero,
+					InputTokens:            legacy.InputTokens,
+					OutputTokens:           legacy.OutputTokens,
+					CacheReadInputTokens:   legacy.CacheReadTokens,
+					CacheCreationTokens:    new(0),
 					InputIncludesCacheRead: true,
-					ReasoningTokens:        event.Result.Usage.ThinkingTokens,
+					ReasoningTokens:        legacy.ThinkingTokens,
 				})
 			}
 		default:

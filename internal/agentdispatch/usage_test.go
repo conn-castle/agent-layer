@@ -71,18 +71,25 @@ func runUsageFixture(t *testing.T, agent, executable, script, wantError string) 
 func TestDispatchClaudeUsageOnCLIAndMCP(t *testing.T) {
 	req, session := startUsageFixture(t, AgentClaude, "claude", `
 while [ "$#" -gt 0 ]; do
-  case "$1" in --session-id) session="$2"; shift ;; esac
+  case "$1" in
+    --session-id) session="$2"; shift ;;
+    --resume) session="$2"; resumed=1; shift ;;
+  esac
   shift
 done
 printf '{"type":"system","subtype":"init","model":"claude-opus-5"}\n'
-printf '{"type":"result","session_id":"%s","result":"done","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":17,"cache_read_input_tokens":0,"output_tokens":23,"output_tokens_details":{"thinking_tokens":7}}}\n' "$session"
+if [ -n "$resumed" ]; then
+  printf '{"type":"result","session_id":"%s","result":"continued","is_error":false,"total_cost_usd":1.2,"usage":{"input_tokens":50,"output_tokens":30}}\n' "$session"
+else
+  printf '{"type":"result","session_id":"%s","result":"done","is_error":false,"total_cost_usd":0,"modelUsage":{"claude-opus-5":{"inputTokens":17,"outputTokens":23,"cacheCreationInputTokens":0}},"usage":{"input_tokens":99,"cache_read_input_tokens":0,"cache_creation_input_tokens":5,"output_tokens_details":{"thinking_tokens":7}}}\n' "$session"
+fi
 exit 0
 `)
 	usage := readDispatchUsage(t, req.Root, session.RunID)
 	require.Equal(t, "claude-opus-5", usage.Model)
 	require.Equal(t, new(17), usage.InputTokens)
 	require.Equal(t, new(0), usage.CachedInputTokens)
-	require.Nil(t, usage.CacheCreationTokens)
+	require.Equal(t, new(0), usage.CacheCreationTokens)
 	require.Equal(t, new(23), usage.OutputTokens)
 	require.Equal(t, new(7), usage.ThinkingTokens)
 	require.Equal(t, new(0.0), usage.ProviderCostUSD)
@@ -95,6 +102,26 @@ exit 0
 		got := decodeToolResult(t, callMCPTool(t, client, name, SelectorInput{InvocationID: session.RunID}))
 		require.Equal(t, usage, got.Usage, name)
 	}
+
+	t.Run("single unscoped result on resume", func(t *testing.T) {
+		require.NoError(t, executeContinueDispatch(req, session.Name))
+		resumed, err := loadSession(req.Root, session.Name)
+		require.NoError(t, err)
+		require.NotEqual(t, session.RunID, resumed.RunID)
+
+		var output bytes.Buffer
+		require.NoError(t, Wait(WaitRequest{Root: req.Root, InvocationID: resumed.RunID, Stdout: &output}))
+		var waited Result
+		require.NoError(t, json.Unmarshal(output.Bytes(), &waited))
+		require.Equal(t, dispatchStateCompleted, waited.State)
+		require.Nil(t, waited.Usage)
+
+		output.Reset()
+		require.NoError(t, Inspect(InspectRequest{Root: req.Root, InvocationID: resumed.RunID, Stdout: &output}))
+		var inspected InspectResult
+		require.NoError(t, json.Unmarshal(output.Bytes(), &inspected))
+		require.Nil(t, inspected.Usage)
+	})
 }
 
 func TestDispatchACPUsage(t *testing.T) {
@@ -106,12 +133,12 @@ func TestDispatchACPUsage(t *testing.T) {
 	}{
 		{
 			AgentGrok, "grok", "grok-4.5",
-			`"_meta":{"usage":{"inputTokens":120,"cachedReadTokens":80,"cacheCreationTokens":0,"outputTokens":30,"reasoningTokens":10,"costUsdTicks":500000000}}`,
+			`"_meta":{"usage":{"inputTokens":120,"cachedReadTokens":80,"cacheCreationTokens":0,"cachedWriteTokens":8,"outputTokens":30,"reasoningTokens":10,"costUsdTicks":500000000}}`,
 			120, 80, 30, new(0.05), (40*2 + 80*0.3 + 30*6) / 1e6,
 		},
 		{
 			AgentAntigravity, "agy", "gemini-4-neon-low",
-			`"usage":{"inputTokens":100,"cachedReadTokens":800,"cachedWriteTokens":7,"outputTokens":30,"thoughtTokens":10,"totalTokens":930},"_meta":{"usage":{"inputTokens":-1,"cacheCreationTokens":0}}`,
+			`"usage":{"inputTokens":100,"cachedReadTokens":800,"cacheCreationTokens":-1,"cachedWriteTokens":0,"outputTokens":30,"reasoningTokens":-1,"thoughtTokens":10,"totalTokens":930,"costUsdTicks":"unavailable"},"_meta":{"usage":{"inputTokens":-1}}`,
 			100, 800, 30, nil, (100*3 + 800*0.15 + 30*15) / 1e6,
 		},
 	} {
@@ -145,7 +172,7 @@ func TestDispatchACPUsage(t *testing.T) {
 }
 
 func TestDispatchMuseUsesOnlyLinkedRunUsage(t *testing.T) {
-	req, session := startUsageFixture(t, AgentMuse, "muse", `
+	script := `
 while [ "$#" -gt 0 ]; do
   case "$1" in --session-id) session="$2"; shift ;; esac
   shift
@@ -154,8 +181,9 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"run.model.configured","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"model_id":"muse-spark-1.3"}}\n' "$session"
 printf '{"schema_version":1,"stream":{"kind":"exec.usage","id":"%s"},"payload_type":"run.usage","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"models":[{"input_tokens":100,"cached_tokens":40,"output_tokens":12,"reasoning_tokens":3,"model":"muse-spark-1.3"},{"input_tokens":20,"cached_tokens":2,"output_tokens":8,"reasoning_tokens":0,"model":"muse-other"}]}}\n' "$session"
 printf '{"schema_version":1,"stream":{"kind":"exec.usage","id":"%s"},"payload_type":"run.usage","payload":{"command_id":"prior","run_stream":{"kind":"run","id":"prior"},"models":[{"input_tokens":900,"cached_tokens":0,"output_tokens":900,"model":"muse-other"}]}}\n' "$session"
-printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"run.terminal.completed","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"terminal":"completed","text":"done","_meta":{"usage":{"cacheCreationTokens":0,"costUsdTicks":500000000,"modelCalls":1.5}}}}\n' "$session"
-`)
+printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"run.terminal.completed","payload":{"command_id":"root","run_stream":{"kind":"run","id":"root"},"terminal":"completed","text":"done","_meta":{"usage":{"cacheCreationTokens":[91],"cachedWriteTokens":0,"costUsdTicks":500000000,"modelCalls":"OVERSIZED","inputTokens":"OVERSIZED"}}}}\n' "$session"
+`
+	req, session := startUsageFixture(t, AgentMuse, "muse", strings.ReplaceAll(script, "OVERSIZED", strings.Repeat("x", 257)))
 	usage := readDispatchUsage(t, req.Root, session.RunID)
 	require.Equal(t, "muse-spark-1.3", usage.Model)
 	require.Equal(t, new(120), usage.InputTokens)
@@ -641,7 +669,7 @@ func TestCodexResumeReconcilesResetAndCacheWrites(t *testing.T) {
 func TestMuseAggregateMetadataPreservesPerModelEstimate(t *testing.T) {
 	turn := museRunUsage{
 		usage:         &Usage{Tokens: pricing.Tokens{InputTokens: new(42)}, EstimatedCostUSD: new(0.25)},
-		terminalUsage: pricing.ACPUsage{ModelCalls: json.RawMessage("3")},
+		terminalUsage: pricing.ACPUsage{ModelCalls: 3},
 	}
 	require.Equal(t, new(0.25), turn.summary().EstimatedCostUSD)
 	turn.usage.Model = "unpriced-model"

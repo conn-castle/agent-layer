@@ -570,7 +570,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 
 	// Grok ACP can report cost directly on the result even if metadata supplies counters.
 	grokResultUsage := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"44444444-4444-4444-8444-444444444444"}}` + "\n" +
-		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":20,"cachedWriteTokens":7,"thoughtTokens":5,"costUsdTicks":500000000},"_meta":{"usage":{"inputTokens":-1,"cacheCreationTokens":0,"modelCalls":1.5}}}}` + "\n"
+		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":20,"cachedWriteTokens":7,"reasoningTokens":5,"thoughtTokens":-1,"costUsdTicks":500000000},"_meta":{"usage":{"inputTokens":-1,"cacheCreationTokens":0,"modelCalls":1.5,"costUsdTicks":"unavailable"}}}}` + "\n"
 	if err := os.WriteFile(path, []byte(grokResultUsage), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -314,6 +314,10 @@ func (p *selectiveJSONReader) readValue(result map[string]any, path []string, de
 		return p.readObject(result, path, depth)
 	case '[':
 		p.setClaudeScalar(path, "", false)
+		if retainedACPUsagePath(path) {
+			// Array elements otherwise inherit the numeric field's path.
+			path = []string{"\x00"}
+		}
 		return p.readArray(result, path, depth)
 	case '"':
 		keep := retainedStructuredPath(path)
@@ -621,7 +625,7 @@ func (p *selectiveJSONReader) readNumber(first byte, result map[string]any, path
 	if err := json.Unmarshal(encoded[:length], &number); err != nil {
 		return fmt.Errorf("structured event contains an invalid JSON number: %w", err)
 	}
-	if retainedStructuredPath(path) {
+	if retainedStructuredPath(path) || retainedACPUsagePath(path) {
 		setStructuredPath(result, path, number)
 	}
 	return nil
@@ -680,13 +684,6 @@ func retainedStructuredPath(path []string) bool {
 			return true
 		}
 	}
-	if len(path) == 4 && path[0] == jsonPayloadKey && path[1] == "_meta" && path[2] == jsonUsageKey {
-		switch path[3] {
-		case "inputTokens", "outputTokens", "cachedReadTokens", "cacheCreationTokens", "cachedWriteTokens", "reasoningTokens", "thoughtTokens", "costUsdTicks", "modelCalls":
-			return true
-		}
-	}
-
 	if len(path) == 3 && path[0] == jsonUsageKey && path[1] == "output_tokens_details" && path[2] == "thinking_tokens" {
 		return true
 	}
@@ -697,6 +694,17 @@ func retainedStructuredPath(path []string) bool {
 		(len(path) == 3 && path[0] == jsonEventKey && path[1] == "delta" && (path[2] == jsonTypeKey || path[2] == jsonTextKey)) ||
 		(len(path) == 3 && path[0] == jsonResultKey && path[1] == jsonUsageKey &&
 			(path[2] == usageInputTokenKey || path[2] == usageOutputTokenKey || path[2] == "thinking_tokens" || path[2] == "cache_read_tokens" || path[2] == "total_tokens"))
+}
+
+// ACP usage fields are optional numeric evidence. Other types are not retained.
+func retainedACPUsagePath(path []string) bool {
+	if len(path) == 4 && path[0] == jsonPayloadKey && path[1] == "_meta" && path[2] == jsonUsageKey {
+		switch path[3] {
+		case "inputTokens", "outputTokens", "cachedReadTokens", "cacheCreationTokens", "cachedWriteTokens", "reasoningTokens", "thoughtTokens", "costUsdTicks", "modelCalls":
+			return true
+		}
+	}
+	return false
 }
 
 func setStructuredPath(result map[string]any, path []string, value any) {

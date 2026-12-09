@@ -58,36 +58,56 @@ func (u StreamUsage) Tokens() Tokens {
 
 // ACPUsage describes the usage payload used by the ACP prompt response.
 type ACPUsage struct {
-	InputTokens         *int            `json:"inputTokens"`
-	OutputTokens        *int            `json:"outputTokens"`
-	CachedReadTokens    *int            `json:"cachedReadTokens"`
-	CacheCreationTokens *int            `json:"cacheCreationTokens"`
-	CachedWriteTokens   *int            `json:"cachedWriteTokens"`
-	ReasoningTokens     *int            `json:"reasoningTokens"`
-	ThoughtTokens       *int            `json:"thoughtTokens"`
-	CostUSDTicks        *int64          `json:"costUsdTicks"`
-	ModelCalls          json.RawMessage `json:"modelCalls"`
+	InputTokens         *int   `json:"inputTokens"`
+	OutputTokens        *int   `json:"outputTokens"`
+	CachedReadTokens    *int   `json:"cachedReadTokens"`
+	CacheCreationTokens *int   `json:"cacheCreationTokens"`
+	CachedWriteTokens   *int   `json:"cachedWriteTokens"`
+	ReasoningTokens     *int   `json:"reasoningTokens"`
+	ThoughtTokens       *int   `json:"thoughtTokens"`
+	CostUSDTicks        *int64 `json:"costUsdTicks"`
+	ModelCalls          int    `json:"modelCalls"`
+}
+
+// UnmarshalJSON decodes each optional field independently so a malformed
+// counter or cost does not discard the rest of the telemetry.
+func (u *ACPUsage) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*u = ACPUsage{
+		InputTokens:         acpInteger[int](fields["inputTokens"]),
+		OutputTokens:        acpInteger[int](fields["outputTokens"]),
+		CachedReadTokens:    acpInteger[int](fields["cachedReadTokens"]),
+		CacheCreationTokens: acpInteger[int](fields["cacheCreationTokens"]),
+		CachedWriteTokens:   acpInteger[int](fields["cachedWriteTokens"]),
+		ReasoningTokens:     acpInteger[int](fields["reasoningTokens"]),
+		ThoughtTokens:       acpInteger[int](fields["thoughtTokens"]),
+		CostUSDTicks:        acpInteger[int64](fields["costUsdTicks"]),
+		ModelCalls:          tokenValue(acpInteger[int](fields["modelCalls"])),
+	}
+	return nil
+}
+
+func acpInteger[T int | int64](raw json.RawMessage) *T {
+	var value *T
+	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
+		return nil
+	}
+	return value
 }
 
 // StreamUsage normalizes ACP token fields and cache accounting for pricing.
 func (u ACPUsage) StreamUsage(provider string) StreamUsage {
-	creation, reasoning := u.CacheCreationTokens, u.ReasoningTokens
-	if creation == nil {
-		creation = u.CachedWriteTokens
-	}
-	if reasoning == nil {
-		reasoning = u.ThoughtTokens
-	}
-	// A malformed optional count must leave the other usage fields readable.
-	var modelCalls int
-	aggregated := json.Unmarshal(u.ModelCalls, &modelCalls) == nil && modelCalls > 1
 	return StreamUsage{
 		InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
-		CacheReadInputTokens: u.CachedReadTokens, CacheCreationTokens: creation,
-		ReasoningTokens: reasoning,
+		CacheReadInputTokens: u.CachedReadTokens,
+		CacheCreationTokens:  firstNonnegativeToken(u.CacheCreationTokens, u.CachedWriteTokens),
+		ReasoningTokens:      firstNonnegativeToken(u.ReasoningTokens, u.ThoughtTokens),
 		// Antigravity ACP reports ordinary input and cache reads separately.
 		InputIncludesCacheRead: provider != "antigravity",
-		Aggregated:             aggregated,
+		Aggregated:             u.ModelCalls > 1,
 	}
 }
 
@@ -106,18 +126,20 @@ func nonnegativeToken(count *int) *int {
 	return count
 }
 
+func firstNonnegativeToken(primary, secondary *int) *int {
+	if valid := nonnegativeToken(primary); valid != nil {
+		return valid
+	}
+	return nonnegativeToken(secondary)
+}
+
 // WithFallback fills missing or invalid counters from the same response's secondary layout.
 func (u StreamUsage) WithFallback(other StreamUsage) StreamUsage {
-	fill := func(primary **int, secondary *int) {
-		if nonnegativeToken(*primary) == nil {
-			*primary = nonnegativeToken(secondary)
-		}
-	}
-	fill(&u.InputTokens, other.InputTokens)
-	fill(&u.OutputTokens, other.OutputTokens)
-	fill(&u.CacheReadInputTokens, other.CacheReadInputTokens)
-	fill(&u.CacheCreationTokens, other.CacheCreationTokens)
-	fill(&u.ReasoningTokens, other.ReasoningTokens)
+	u.InputTokens = firstNonnegativeToken(u.InputTokens, other.InputTokens)
+	u.OutputTokens = firstNonnegativeToken(u.OutputTokens, other.OutputTokens)
+	u.CacheReadInputTokens = firstNonnegativeToken(u.CacheReadInputTokens, other.CacheReadInputTokens)
+	u.CacheCreationTokens = firstNonnegativeToken(u.CacheCreationTokens, other.CacheCreationTokens)
+	u.ReasoningTokens = firstNonnegativeToken(u.ReasoningTokens, other.ReasoningTokens)
 	u.Aggregated = u.Aggregated || other.Aggregated
 	return u
 }

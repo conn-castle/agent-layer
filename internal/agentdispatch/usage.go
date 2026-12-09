@@ -168,8 +168,12 @@ func (u *invocationUsage) recordClaude(mode string, event providerEvent) {
 		if after != nil {
 			turn = *after
 		}
-		if u.observed == nil && turn.Tokens == (pricing.Tokens{}) {
-			turn.Tokens = event.Usage.Tokens
+		if u.observed == nil {
+			turn.InputTokens = firstReported(turn.InputTokens, event.Usage.InputTokens)
+			turn.CachedInputTokens = firstReported(turn.CachedInputTokens, event.Usage.CachedInputTokens)
+			turn.CacheCreationTokens = firstReported(turn.CacheCreationTokens, event.Usage.CacheCreationTokens)
+			turn.OutputTokens = firstReported(turn.OutputTokens, event.Usage.OutputTokens)
+			turn.ThinkingTokens = firstReported(turn.ThinkingTokens, event.Usage.ThinkingTokens)
 		}
 		u.observed = &turn
 		return
@@ -181,8 +185,6 @@ func (u *invocationUsage) recordClaude(mode string, event providerEvent) {
 		turn.OutputTokens = countDelta(before.OutputTokens, after.OutputTokens)
 		turn.ThinkingTokens = countDelta(before.ThinkingTokens, after.ThinkingTokens)
 		turn.ProviderCostUSD = countDelta(before.ProviderCostUSD, after.ProviderCostUSD)
-	} else if u.observed == nil && (after == nil || after.Tokens == (pricing.Tokens{})) {
-		turn.Tokens = event.Usage.Tokens
 	}
 	u.observed = addUsage(u.observed, &turn)
 }
