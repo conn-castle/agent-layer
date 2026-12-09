@@ -490,7 +490,7 @@ func TestDetectDisabledAgentArtifacts_FlagsManagedMuseSettings(t *testing.T) {
 	}
 
 	inst := &installer{root: root, sys: RealSystem{}}
-	cfg := config.Config{Agents: config.AgentsConfig{Muse: config.AgentConfig{Enabled: testutil.BoolPtr(false)}}}
+	cfg := config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: testutil.BoolPtr(false)}}}
 	check, err := detectDisabledAgentArtifacts(inst, &cfg)
 	if err != nil {
 		t.Fatalf("detectDisabledAgentArtifacts: %v", err)
@@ -533,7 +533,7 @@ func TestMuseProjectMCPIsNotDisabledClaudeArtifact(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".mcp.json"), []byte(`{"_generatedBy":"agent-layer","mcpServers":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{Agents: config.AgentsConfig{Muse: config.AgentConfig{Enabled: testutil.BoolPtr(true)}}}
+	cfg := config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: testutil.BoolPtr(true)}}}
 	check, err := detectDisabledAgentArtifacts(&installer{root: root, sys: RealSystem{}}, &cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -593,7 +593,7 @@ func TestDetectDisabledAgentArtifacts_ClaudeOwnedSkillRoot(t *testing.T) {
 			cfg := config.Config{Agents: config.AgentsConfig{
 				Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(false)},
 				ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
-				Muse:         config.AgentConfig{Enabled: testutil.BoolPtr(true)},
+				Muse:         config.MuseConfig{Enabled: testutil.BoolPtr(true)},
 			}}
 			check, err := detectDisabledAgentArtifacts(inst, &cfg)
 			if err != nil {

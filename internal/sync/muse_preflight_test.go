@@ -74,7 +74,7 @@ func TestRunWithProjectMusePreflightFailsBeforeGeneratedOrNativeWrites(t *testin
 				CommandsAllow: test.commands,
 				Config: config.Config{
 					Approvals: config.ApprovalsConfig{Mode: test.mode},
-					Agents:    config.AgentsConfig{Muse: config.AgentConfig{Enabled: &enabled}},
+					Agents:    config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}},
 					MCP:       config.MCPConfig{Servers: test.servers},
 				},
 			}
@@ -102,7 +102,7 @@ func TestMusePreflightAppliesOnlyToEnabledGrantedFeatures(t *testing.T) {
 			name: "Muse disabled",
 			project: &config.ProjectConfig{CommandsAllow: []string{"CI=1 go test"}, Config: config.Config{
 				Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeAll},
-				Agents:    config.AgentsConfig{Muse: config.AgentConfig{Enabled: &disabled}},
+				Agents:    config.AgentsConfig{Muse: config.MuseConfig{Enabled: &disabled}},
 				MCP:       config.MCPConfig{Servers: ambiguous},
 			}},
 		},
@@ -110,7 +110,7 @@ func TestMusePreflightAppliesOnlyToEnabledGrantedFeatures(t *testing.T) {
 			name: "no grants",
 			project: &config.ProjectConfig{CommandsAllow: []string{"CI=1 go test"}, Config: config.Config{
 				Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
-				Agents:    config.AgentsConfig{Muse: config.AgentConfig{Enabled: &enabled}},
+				Agents:    config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}},
 				MCP:       config.MCPConfig{Servers: ambiguous},
 			}},
 		},
@@ -118,7 +118,7 @@ func TestMusePreflightAppliesOnlyToEnabledGrantedFeatures(t *testing.T) {
 			name: "commands only ignores MCP namespace",
 			project: &config.ProjectConfig{CommandsAllow: []string{"go test"}, Config: config.Config{
 				Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
-				Agents:    config.AgentsConfig{Muse: config.AgentConfig{Enabled: &enabled}},
+				Agents:    config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}},
 				MCP:       config.MCPConfig{Servers: ambiguous},
 			}},
 		},
@@ -126,7 +126,7 @@ func TestMusePreflightAppliesOnlyToEnabledGrantedFeatures(t *testing.T) {
 			name: "MCP only ignores commands",
 			project: &config.ProjectConfig{CommandsAllow: []string{"CI=1 go test"}, Config: config.Config{
 				Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeMCP},
-				Agents:    config.AgentsConfig{Muse: config.AgentConfig{Enabled: &enabled}},
+				Agents:    config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}},
 				MCP: config.MCPConfig{Servers: []config.MCPServer{
 					{ID: "team-tools", Enabled: &enabled, Clients: []string{"muse"}},
 				}},

@@ -194,7 +194,7 @@ func TestRun_ScriptedUnusedAnswersDoNotWrite(t *testing.T) {
 					messages.WizardEnableAgentsTitle: {}, messages.WizardGitTrackingTitle: {},
 					messages.WizardEnableCLISkillsTitle: {}, messages.WizardEnableDefaultMCPServersTitle: {},
 				},
-				Confirm: map[string]bool{messages.WizardEnableWarningsPrompt: false, messages.WizardApplyChangesPrompt: true},
+				Confirm: map[string]bool{messages.WizardStatuslinePrompt: false, messages.WizardEnableWarningsPrompt: false, messages.WizardApplyChangesPrompt: true},
 			}}
 			if !installed {
 				ui.answers.Confirm[messages.WizardInstallPrompt] = true

@@ -19,7 +19,7 @@ func TestGrokRootMCPSelection(t *testing.T) {
 				t.Run(transport+"/claude="+strconv.FormatBool(claude)+"/muse="+strconv.FormatBool(muse), func(t *testing.T) {
 					enabled := true
 					project := &config.ProjectConfig{Config: config.Config{Agents: config.AgentsConfig{
-						Grok: config.GrokConfig{Enabled: &enabled}, Claude: config.ClaudeConfig{Enabled: &claude}, Muse: config.AgentConfig{Enabled: &muse},
+						Grok: config.GrokConfig{Enabled: &enabled}, Claude: config.ClaudeConfig{Enabled: &claude}, Muse: config.MuseConfig{Enabled: &muse},
 					}}, Env: map[string]string{"AL_MASK_SECRET": "synthetic-private-mask-token"}}
 					sets := map[string][]string{
 						"claude": {"claude"}, "muse": {"muse"}, "grok": {"grok"},

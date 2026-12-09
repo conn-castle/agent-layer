@@ -27,7 +27,7 @@ func doctorPolicyTempDir(t *testing.T) string {
 
 func museDoctorConfig(t *testing.T, enabled bool) *config.ProjectConfig {
 	t.Helper()
-	return &config.ProjectConfig{Root: doctorPolicyTempDir(t), Config: config.Config{Agents: config.AgentsConfig{Muse: config.AgentConfig{Enabled: &enabled}}}}
+	return &config.ProjectConfig{Root: doctorPolicyTempDir(t), Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}}}}
 }
 
 func doctorMuseReceipt(t *testing.T, dir, root string) {

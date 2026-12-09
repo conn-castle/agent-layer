@@ -150,7 +150,7 @@ func TestLaunchCopilotExcludesOnlyUnselectedRootServers(t *testing.T) {
 			enabled := true
 			claude, muse := tc.claude, tc.muse
 			cfg := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{
-				Muse: config.AgentConfig{Enabled: &muse}, CopilotCLI: config.AgentConfig{Enabled: &enabled}, ClaudeVSCode: config.EnableOnlyConfig{Enabled: &claude},
+				Muse: config.MuseConfig{Enabled: &muse}, CopilotCLI: config.AgentConfig{Enabled: &enabled}, ClaudeVSCode: config.EnableOnlyConfig{Enabled: &claude},
 			}}}
 			for id, selected := range map[string][]string{
 				"muse-only": {"muse"}, "claude-only": {"claude"}, "shared": {"claude", "muse", "copilot"}, "copilot-only": {"copilot"}, "other": {"grok"},

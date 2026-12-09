@@ -1,7 +1,7 @@
 package wizard
 
 const (
-	claudeStatuslinePath = ".agent-layer/claude-statusline.sh"
+	statuslineSection    = "statusline"
 	approvalsSection     = "approvals"
 	antigravitySection   = "agents.antigravity"
 	claudeVSCodeSection  = "agents.claude_vscode"

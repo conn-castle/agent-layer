@@ -62,7 +62,11 @@ func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choi
 		return err
 	}
 
-	statuslineSourceChangeSet, err := computeStatuslineSourceChangeSet(root, c)
+	cfg, err := config.LoadConfigLenient(configPath)
+	if err != nil {
+		return err
+	}
+	statuslineSourceChangeSet, err := computeStatuslineSourceChangeSet(root, cfg)
 	if err != nil {
 		return err
 	}

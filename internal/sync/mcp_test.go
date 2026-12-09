@@ -163,7 +163,7 @@ func TestBuildMCPConfigResolvesProcessEnv(t *testing.T) {
 		Config: config.Config{
 			Agents: config.AgentsConfig{
 				Claude: config.ClaudeConfig{Enabled: &enabled},
-				Muse:   config.AgentConfig{Enabled: &enabled},
+				Muse:   config.MuseConfig{Enabled: &enabled},
 			},
 			MCP: config.MCPConfig{
 				Servers: []config.MCPServer{
@@ -303,7 +303,7 @@ func TestSharedMuseClaudeMCP(t *testing.T) {
 	root := t.TempDir()
 	enabled := true
 	project := &config.ProjectConfig{Root: root, Env: map[string]string{"AL_SYNC_TEST_TOKEN": "private-value"}, Config: config.Config{
-		Agents: config.AgentsConfig{Muse: config.AgentConfig{Enabled: &enabled}, Claude: config.ClaudeConfig{Enabled: &enabled}},
+		Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}, Claude: config.ClaudeConfig{Enabled: &enabled}},
 		MCP: config.MCPConfig{Servers: []config.MCPServer{
 			{ID: "shared", Enabled: &enabled, Transport: config.TransportHTTP, HTTPTransport: config.HTTPTransportStreamable, URL: "https://example.test/mcp", Headers: map[string]string{"Authorization": "Bearer ${AL_SYNC_TEST_TOKEN}"}},
 			{ID: "claude-only", Enabled: &enabled, Clients: []string{"claude"}, Transport: config.TransportStdio, Command: "claude-tool"},
@@ -380,7 +380,7 @@ func TestMuseOnlySyncMigratesOwnedSettingsWithoutMovingNativeState(t *testing.T)
 		}
 	}
 	enabled := true
-	project := &config.ProjectConfig{Root: root, Env: map[string]string{config.BuiltinRepoRootEnvVar: root}, Config: config.Config{Agents: config.AgentsConfig{Muse: config.AgentConfig{Enabled: &enabled}}}}
+	project := &config.ProjectConfig{Root: root, Env: map[string]string{config.BuiltinRepoRootEnvVar: root}, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}}}}
 	if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +431,7 @@ func TestMuseMCPRefusesTrackedOrUnignoredSecrets(t *testing.T) {
 	enabled := true
 	const secret = "synthetic-private-header-value"
 	project := &config.ProjectConfig{Root: root, Env: map[string]string{"TOKEN": secret}, Config: config.Config{
-		Agents: config.AgentsConfig{Muse: config.AgentConfig{Enabled: &enabled}},
+		Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}},
 		MCP:    config.MCPConfig{Servers: []config.MCPServer{{ID: "private", Enabled: &enabled, Transport: config.TransportHTTP, HTTPTransport: config.HTTPTransportStreamable, URL: "https://example.test/mcp", Headers: map[string]string{"Authorization": "Bearer ${TOKEN}"}}}},
 	}}
 	path := filepath.Join(root, ".mcp.json")

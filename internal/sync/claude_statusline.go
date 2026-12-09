@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -44,7 +45,7 @@ func writeClaudeStatusline(sys System, root string, project *config.ProjectConfi
 
 func writeClaudeStatuslineForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	dest := claudeStatuslinePath(workspaceRoot)
-	if !config.ClaudeStatuslineEnabled(project.Config.Agents.Claude) {
+	if !project.Config.StatuslineEnabled(project.Config.Agents.Claude.Statusline) {
 		if err := sys.Remove(dest); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf(messages.SyncRemoveFailedFmt, dest, err)
 		}
@@ -98,4 +99,31 @@ func ensureStatuslineSourceWithMode(sys System, root string, readOnlyLegacy bool
 		return nil, fmt.Errorf(messages.SyncReadFailedFmt, legacySrc, legacyErr)
 	}
 	return nil, fmt.Errorf(messages.SyncClaudeStatuslineSourceMissingFmt, src)
+}
+
+// sharedStatusline returns the native command entry that runs the editable
+// Claude status line source in place. Antigravity and Grok accept this shape.
+func sharedStatusline(sys System, root string) (map[string]any, error) {
+	src := claudeStatuslineSourcePath(root)
+	if _, err := sys.Stat(src); err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf(messages.SyncClaudeStatuslineSourceMissingFmt, src)
+		}
+		return nil, fmt.Errorf(messages.InstallFailedStatFmt, src, err)
+	}
+	return map[string]any{
+		chimeHandlerTypeKey:    chimeHandlerCommandType,
+		chimeHandlerCommandKey: "bash " + shellSingleQuote(src),
+	}, nil
+}
+
+// isSharedStatusline reports whether a native status line entry is the one
+// sharedStatusline generates, for this checkout or an earlier location of it.
+// Any other entry, including one with added settings, belongs to the user.
+func isSharedStatusline(value any) bool {
+	entry, _ := value.(map[string]any)
+	command, _ := entry[chimeHandlerCommandKey].(string)
+	return len(entry) == 2 && entry[chimeHandlerTypeKey] == chimeHandlerCommandType &&
+		strings.HasPrefix(command, "bash '") &&
+		strings.HasSuffix(command, filepath.Join(".agent-layer", claudeStatuslineSourceName)+"'")
 }

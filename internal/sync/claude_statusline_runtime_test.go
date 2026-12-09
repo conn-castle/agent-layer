@@ -325,3 +325,31 @@ func TestClaudeStatuslineScript_DefaultsContextToZeroWhenNoData(t *testing.T) {
 		t.Errorf("expected ctx:0%%, got: %q", out)
 	}
 }
+
+func TestClaudeStatuslineScript_RendersCompatibleProviderPayloads(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, input string
+		want        []string
+	}{
+		{
+			name:  "Antigravity",
+			input: `{"cwd":"/tmp/project","model":{"display_name":"Gemini","effort":"high"},"context_window":{"used_percentage":18.2},"cost":{"total_usd":0.12}}`,
+			want:  []string{"Gemini (high)", "ctx:18%", "$0.12", "project"},
+		},
+		{
+			name:  "Grok",
+			input: `{"schema_version":1,"workspace":{"current_dir":"/tmp/project/sub","repo_root":"/tmp/project","git_worktree":"dev"},"model":{"display_name":"Grok 4.5"},"effort":{"level":"xhigh"},"context_window":{"used_percentage":9},"cost":{"total_cost_usd":0.33}}`,
+			want:  []string{"Grok 4.5 (xhigh)", "ctx:9%", "$0.33", "wt:dev", "project/sub"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := runClaudeStatusline(t, dir, tc.input)
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("statusline %q is missing %q", out, want)
+				}
+			}
+		})
+	}
+}

@@ -1592,43 +1592,33 @@ local_config_dir = true
 	assert.NotContains(t, section, "local_config_dir = true")
 }
 
-// TestPatchConfig_CodexStatuslineFallsBackToReasoningAnchor guards against a
-// reordering regression: when an existing [agents.codex] block has no
-// local_config_dir line and only the statusline toggle is touched, statusline
-// must stay in place (after reasoning_effort) rather than being inserted at the
-// top of the section because the local_config_dir anchor is missing.
-func TestPatchConfig_CodexStatuslineFallsBackToReasoningAnchor(t *testing.T) {
+func TestPatchConfig_StatuslinePreservesProviderOverrides(t *testing.T) {
 	content := `
+[agents.claude]
+enabled = true
+statusline = true # preserve
+
 [agents.codex]
 enabled = true
-reasoning_effort = "high"
+statusline = false # preserve
+
+[agents.grok]
+enabled = true
 `
 	choices := NewChoices()
-	choices.CodexStatuslineTouched = true
-	choices.CodexStatusline = true
-	// CodexLocalConfigDirTouched intentionally left false: no local_config_dir
-	// line is inserted, so the statusline anchor must fall back.
-
-	out, err := PatchConfig(content, choices)
-	require.NoError(t, err)
-
-	lines := tomlpatch.ParseDocument(out).Sections["agents.codex"].Lines
-	enabledIdx, reasoningIdx, statuslineIdx := -1, -1, -1
-	for i, l := range lines {
-		switch trimmed := strings.TrimSpace(l); {
-		case strings.HasPrefix(trimmed, "enabled"):
-			enabledIdx = i
-		case strings.HasPrefix(trimmed, "reasoning_effort"):
-			reasoningIdx = i
-		case strings.HasPrefix(trimmed, "statusline"):
-			statuslineIdx = i
-		}
+	choices.StatuslineTouched = true
+	for _, enabled := range []bool{true, false} {
+		choices.Statusline = enabled
+		out, err := PatchConfig(content, choices)
+		require.NoError(t, err)
+		assert.Contains(t, out, "statusline = true # preserve")
+		assert.Contains(t, out, "statusline = false # preserve")
+		cfg, err := config.ParseConfigLenient([]byte(out), "wizard preview")
+		require.NoError(t, err)
+		assert.True(t, cfg.StatuslineEnabled(cfg.Agents.Claude.Statusline))
+		assert.False(t, cfg.StatuslineEnabled(cfg.Agents.Codex.Statusline))
+		assert.Equal(t, enabled, cfg.StatuslineEnabled(cfg.Agents.Grok.Statusline))
 	}
-	require.NotEqual(t, -1, enabledIdx, "enabled line missing:\n%s", strings.Join(lines, "\n"))
-	require.NotEqual(t, -1, reasoningIdx, "reasoning_effort line missing:\n%s", strings.Join(lines, "\n"))
-	require.NotEqual(t, -1, statuslineIdx, "statusline line missing:\n%s", strings.Join(lines, "\n"))
-	assert.Greater(t, statuslineIdx, enabledIdx, "statusline must not be reordered above enabled")
-	assert.Greater(t, statuslineIdx, reasoningIdx, "statusline should follow reasoning_effort")
 }
 
 func TestPatchConfig_CodexAppsDisabledOnFreshConfig(t *testing.T) {
@@ -1876,28 +1866,6 @@ enabled = true
 	assert.Contains(t, out, "apps = true")
 	assert.Contains(t, out, "plugins = false")
 	assert.Contains(t, out, "browser_use = false")
-}
-
-func TestPatchConfig_CodexStatuslineSkippedUnderVSCodeOnly(t *testing.T) {
-	content := `
-[agents.codex]
-enabled = false
-
-[agents.vscode]
-enabled = true
-`
-	choices := NewChoices()
-	choices.EnabledAgentsTouched = true
-	choices.EnabledAgents[AgentVSCode] = true
-	choices.CodexStatuslineTouched = true
-	choices.CodexStatusline = true
-
-	out, err := PatchConfig(content, choices)
-	require.NoError(t, err)
-
-	block, exists := tomlpatch.ParseDocument(out).Sections[codexSection]
-	require.True(t, exists)
-	assert.False(t, hasUncommentedKeyLine(block.Lines, "statusline"))
 }
 
 func TestPatchConfig_CodexAppsUntouchedPreservesExistingValue(t *testing.T) {

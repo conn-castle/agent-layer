@@ -68,7 +68,7 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	call := testutil.CaptureExec(t, &execFunc, nil)
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
-		Agents:    config.AgentsConfig{Muse: config.AgentConfig{Model: "default-model", ReasoningEffort: "high"}},
+		Agents:    config.AgentsConfig{Muse: config.MuseConfig{Model: "default-model", ReasoningEffort: "high"}},
 	}}
 	if err := Launch(cfg, nil, nil, []string{"--workspace", "custom", "--trust-workspace", "--model", "chosen", "--reasoning-effort", "low", "--yolo"}); err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestLaunchRecordsMuseSourceIdentityWithoutFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Muse: config.AgentConfig{Model: "repository-model"}}}}
+	project := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Model: "repository-model"}}}}
 	if err = Launch(project, runInfo, []string{"HERDR_ENV=1", "HERDR_SOCKET_PATH=/herdr.sock", "HERDR_PANE_ID=w1:p1"}, []string{"--prompt", "never-store-this"}); err != nil {
 		t.Fatal(err)
 	}
@@ -103,5 +103,64 @@ func TestLaunchRecordsMuseSourceIdentityWithoutFlags(t *testing.T) {
 	}
 	if strings.Contains(string(data), "never-store-this") || strings.Contains(string(data), "repository-model") || strings.Contains(string(data), "options") {
 		t.Fatalf("launch context retained launch flags or configuration: %s", data)
+	}
+}
+
+func TestLaunchAddsHUDWhereSupported(t *testing.T) {
+	bin := t.TempDir()
+	path := filepath.Join(bin, ExecutableName)
+	const stub = "#!/bin/sh\nprintf 'Muse Code %s\\n' \"$TEST_MUSE_VERSION\"\n"
+	if err := os.WriteFile(path, []byte(stub), 0o700); err != nil { // #nosec G306 -- executable fixture.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	on, off := true, false
+	for _, tc := range []struct {
+		name     string
+		version  string
+		def      *bool
+		override *bool
+		settings string
+		args     []string
+		wantHUD  bool
+	}{
+		{name: "project default", version: "1.4.28 (1.4.28-R10562.1)", def: &on, wantHUD: true},
+		{name: "agent value wins over default off", version: "1.4.0", def: &off, override: &on, wantHUD: true},
+		{name: "agent value wins over default on", version: "1.4.28", def: &on, override: &off},
+		{name: "unset is off", version: "1.4.28"},
+		{name: "older Muse rejects the setting", version: "1.3.0", def: &on},
+		{name: "unknown version", version: "unknown", def: &on},
+		{name: "saved HUD", version: "1.4.28", def: &on, settings: `{"tui":{"hud":{"context":false}}}`},
+		{name: "other saved settings", version: "1.4.28", def: &on, settings: `{"tui":{"terminal_background":"dark"}}`, wantHUD: true},
+		{name: "caller sets the HUD", version: "1.4.28", def: &on, args: []string{"--config=tui.hud.context=false"}},
+		{name: "caller sets another setting", version: "1.4.28", def: &on, args: []string{"-c", `tui.terminal_background="dark"`}, wantHUD: true},
+		{name: "resume", version: "1.4.28", def: &on, args: []string{"resume", "--last"}, wantHUD: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, xdg := t.TempDir(), t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", xdg)
+			t.Setenv("TEST_MUSE_VERSION", tc.version)
+			if tc.settings != "" {
+				if err := os.Mkdir(filepath.Join(xdg, "muse"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(xdg, "muse", "settings.json"), []byte(tc.settings), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			project := &config.ProjectConfig{Root: root, Config: config.Config{
+				Statusline: config.StatuslineConfig{Enabled: tc.def},
+				Agents:     config.AgentsConfig{Muse: config.MuseConfig{Statusline: tc.override}},
+			}}
+			call := testutil.CaptureExec(t, &execFunc, nil)
+			if err := Launch(project, nil, nil, tc.args); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"muse", "--workspace", root, "--trust-workspace", "--approval-mode", "untrusted", "--approval-judge", "off"}
+			if tc.wantHUD {
+				want = append(want, "-c", `tui.hud={"branch":true,"context":true}`)
+			}
+			call.AssertCalled(t, path, append(want, tc.args...))
+		})
 	}
 }

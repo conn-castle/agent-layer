@@ -178,6 +178,7 @@ Agent-specific passthrough keys in `agents.codex.agent_specific` or `agents.clau
 | `[approvals]` | auto-approval policy for commands and MCP tools |
 | `[dispatch]` | Agent Dispatch nesting depth (`max_depth`), session retention (`session_retention_days`), reservation expiry (`reservation_expiry_days`), and MCP timeouts (`mcp_wait_timeout_minutes`, `mcp_tool_timeout_minutes`) |
 | `[notifications]` | filtered, best-effort local completion chime (`chime`) |
+| `[statusline]` | project default for custom terminal status bars (`enabled`) |
 | `[agents.*]` | enablement and model selection per client |
 | `[[skills.imports]]` | Git-backed Agent Skill imports |
 | `[[mcp.servers]]` | external MCP server definitions |
@@ -194,6 +195,16 @@ Agent-specific passthrough keys in `agents.codex.agent_specific` or `agents.clau
 The handler chimes for a main Claude turn only when no continuation, background task, or scheduled wakeup remains; for Codex only on the initial stop where `stop_hook_active` is false; for Antigravity only when the client is fully idle after a normal, error-free model stop; and for Grok only on a main-session `end_turn` stop with no continuation, background task, or scheduled wakeup. Invalid event metadata stays silent. Hook or sound failures fail open so notifications cannot block or continue an agent. Grok folder trust is seeded into `.grok-config/trusted_folders.toml` so project hooks, MCP, and LSP load without `/hooks-trust`.
 
 Codex matching hooks run concurrently. Its first `Stop` can therefore chime before another hook requests continuation; later continuation stops are suppressed, but this project-shareable hook cannot guarantee exact semantic task completion. On macOS the handler uses `/usr/bin/afplay` with the system Blow sound. On Linux it uses `canberra-gtk-play --id=complete` when that command is available on `PATH`; Agent Layer bundles no sound asset, and a missing command fails open with a diagnostic. Other operating systems are unsupported.
+
+### Custom status bars
+
+Answer the custom status bar question in `al wizard`, or set `enabled = true` under `[statusline]` in `.agent-layer/config.toml`. Absent means disabled. A `statusline = true` or `statusline = false` under `[agents.claude]`, `[agents.codex]`, `[agents.antigravity]`, `[agents.grok]`, or `[agents.muse]` overrides the project setting for that agent, and the wizard leaves those values alone.
+
+- **Claude Code, Antigravity CLI, and Grok Build CLI** run one editable script, `.agent-layer/claude-statusline.sh`, which needs Bash and `jq`. Claude runs a copy at `.claude/claude-statusline.sh`. Antigravity runs it through `statusLine` in `.agy/antigravity-cli/settings.json`, and Grok through `[ui.status_line]` in `<repo>/.grok-config/config.toml` (Grok ignores this setting in project config).
+- **Codex CLI** reads its native `[tui]` `status_line` field list from `.agent-layer/codex-statusline.toml`.
+- **Muse Code** 1.4.0 or later gets Git branch and context usage in its built-in HUD: `al muse` passes `-c 'tui.hud={"branch":true,"context":true}'` for that launch.
+
+Your own native status line always wins: `statusLine` or `tui.status_line` in an agent's `agent_specific` settings, an Antigravity or Grok status line that does not run the shared script, a Muse HUD saved with `/hud`, or `tui.hud` passed to `al muse`. The wizard and interactive `al upgrade` create missing source files. An existing source is replaced only when you accept its diff during interactive upgrade. `al sync` fails with instructions when an enabled source is missing.
 
 ### Agents
 
@@ -229,7 +240,7 @@ Stale grants for deleted roots or roots with missing or mismatched receipts are 
 
 For Muse-enabled projects, `al doctor` reports owned rule/root counts and provable orphan roots with rule counts. If the current workspace’s receipt is missing or names another root or native policy directory, doctor warns that other workspaces’ Muse-enabled syncs may remove its grants and recommends running `al sync` here to rewrite the receipt. If ownership is uncertain because `.muse` or the receipt is symlinked, non-regular, unreadable, or malformed, doctor says the grants are kept but cleanup cannot be verified. It recommends making `.muse` a real directory and its receipt a regular file (or removing the bad receipt), then running `al sync` here. Doctor separately lists other roots whose ownership cannot be verified (unreadable, malformed or unclean receipts, symlinked roots, or symlinked or non-directory `.muse` paths); their grants are kept. Repair or remove that workspace’s receipt or bad `.muse`, then run `al sync` there. If the path is no longer a workspace (for example it is now a symlink), remove or rename that path so the next Muse-enabled sync can prune its grants. Non-directory roots such as regular files or FIFOs are provable orphans and are listed for pruning. Doctor also lists still-valid roots nested inside another owned root or under common locations for isolated checkouts (the working and worktrees directories, the project cache, legacy `.agent-layer/tmp/`, or the native worktree directories), including copies whose parent owns no rules. Lists are bounded and sorted, and inspection is read-only. These roots are not removed automatically; leave real nested projects alone. If a listed copy is disposable, delete it then run `al sync` in a Muse-enabled workspace using that native policy directory, or set `enabled = false` under `[agents.muse]` in the copy’s `.agent-layer/config.toml` and run `al sync` there.
 
-Non-YOLO runs keep native approvals and sandboxing, pass `--approval-mode untrusted --approval-judge off`, and never receive `--disable-approval`; only explicit `approvals.mode = "yolo"` receives `--yolo`. Headless dispatch remains available under every approval mode. A read-only `muse serve` observer checks the dispatch session through Muse's supported `approval/listPending` method; when an action requires human approval, Agent Layer fails the dispatch and verifies provider termination without an inactivity deadline or broader permissions. Muse's separate `request_user_input` tool is auto-cancelled in headless dispatch with `--user-input-auto-resolve`. Completion chime and statusline projection are unsupported because no sufficiently precise native completion-hook/statusline contract was established.
+Non-YOLO runs keep native approvals and sandboxing, pass `--approval-mode untrusted --approval-judge off`, and never receive `--disable-approval`; only explicit `approvals.mode = "yolo"` receives `--yolo`. Headless dispatch remains available under every approval mode. A read-only `muse serve` observer checks the dispatch session through Muse's supported `approval/listPending` method; when an action requires human approval, Agent Layer fails the dispatch and verifies provider termination without an inactivity deadline or broader permissions. Muse's separate `request_user_input` tool is auto-cancelled in headless dispatch with `--user-input-auto-resolve`. Completion chime projection is unsupported because no sufficiently precise native completion-hook contract was established.
 
 Each agent has an `enabled` flag and an optional `model` value. Omit `model` and `reasoning_effort` to use the client defaults.
 
@@ -809,7 +820,7 @@ Local files remain under `.agent-layer/instructions/`; imports and their genuine
 
 ### Wizard
 
-`al wizard` guides you through approvals, enabled agents, model selection, instruction files, skills, MCP servers, and warning thresholds.
+`al wizard` guides you through approvals, enabled agents, model selection, custom status bars, instruction files, skills, MCP servers, and warning thresholds.
 
 Use it when you want to get to a safe, working configuration quickly, or when you would rather answer questions than hand-edit TOML.
 

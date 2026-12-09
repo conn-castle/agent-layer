@@ -47,10 +47,16 @@ type Config struct {
 	Agents        AgentsConfig        `toml:"agents"`
 	Dispatch      DispatchLimits      `toml:"dispatch"`
 	MCP           MCPConfig           `toml:"mcp"`
+	Statusline    StatuslineConfig    `toml:"statusline"`
 	Notifications NotificationsConfig `toml:"notifications"`
 	Instructions  InstructionsConfig  `toml:"instructions"`
 	Skills        SkillsConfig        `toml:"skills"`
 	Warnings      WarningsConfig      `toml:"warnings"`
+}
+
+// StatuslineConfig sets the project default for supported providers.
+type StatuslineConfig struct {
+	Enabled *bool `toml:"enabled"`
 }
 
 // ApprovalsConfig controls auto-approval behavior per client.
@@ -67,7 +73,7 @@ type AgentsConfig struct {
 	VSCode       EnableOnlyConfig  `toml:"vscode"`
 	CopilotCLI   AgentConfig       `toml:"copilot_cli"`
 	Grok         GrokConfig        `toml:"grok"`
-	Muse         AgentConfig       `toml:"muse"`
+	Muse         MuseConfig        `toml:"muse"`
 }
 
 // DispatchLimits controls Agent Dispatch recursion, retention, and MCP timeout limits.
@@ -116,9 +122,8 @@ type ClaudeConfig struct {
 	DisableQuestionTool *bool `toml:"disable_question_tool"`
 	// Statusline controls whether Agent Layer projects the editable
 	// .agent-layer/claude-statusline.sh source into .claude/claude-statusline.sh
-	// and wires statusLine into .claude/settings.json on sync. It is explicit
-	// opt-in: only true enables it. Read via
-	// ClaudeStatuslineEnabled.
+	// and wires statusLine into .claude/settings.json on sync. Nil inherits
+	// the project default.
 	Statusline    *bool               `toml:"statusline"`
 	AgentSpecific ProviderPassthrough `toml:"agent_specific"`
 }
@@ -134,6 +139,7 @@ type EnableOnlyConfig struct {
 type AntigravityConfig struct {
 	Enabled       *bool               `toml:"enabled"`
 	Model         string              `toml:"model"`
+	Statusline    *bool               `toml:"statusline"`
 	AgentSpecific ProviderPassthrough `toml:"agent_specific"`
 }
 
@@ -145,9 +151,8 @@ type CodexConfig struct {
 	LocalConfigDir  *bool  `toml:"local_config_dir"`
 	// Statusline controls whether Agent Layer reads the editable
 	// .agent-layer/codex-statusline.toml source and injects its native
-	// tui.status_line list into .codex/config.toml on sync. It is explicit
-	// opt-in: only true enables it. Read via
-	// CodexStatuslineEnabled.
+	// tui.status_line list into .codex/config.toml on sync. Nil inherits
+	// the project default.
 	Statusline    *bool               `toml:"statusline"`
 	AgentSpecific ProviderPassthrough `toml:"agent_specific"`
 }
@@ -160,7 +165,16 @@ type GrokConfig struct {
 	// DisableMemory, when true, force-disables Grok's experimental memory via
 	// --no-memory and GROK_MEMORY=0. nil/false leave Grok's own default (off).
 	DisableMemory *bool               `toml:"disable_memory"`
+	Statusline    *bool               `toml:"statusline"`
 	AgentSpecific ProviderPassthrough `toml:"agent_specific"`
+}
+
+// MuseConfig holds interactive HUD, launch, and dispatch settings for Muse Code.
+type MuseConfig struct {
+	Enabled         *bool  `toml:"enabled"`
+	Model           string `toml:"model"`
+	ReasoningEffort string `toml:"reasoning_effort"`
+	Statusline      *bool  `toml:"statusline"`
 }
 
 // MCPConfig contains the external MCP servers configuration.
@@ -200,16 +214,12 @@ func IsAgentEnabled(p *bool) bool {
 	return p != nil && *p
 }
 
-// ClaudeStatuslineEnabled reports whether the Claude status line should be
-// projected and wired. It is explicit opt-in: only true enables it.
-func ClaudeStatuslineEnabled(c ClaudeConfig) bool {
-	return c.Statusline != nil && *c.Statusline
-}
-
-// CodexStatuslineEnabled reports whether the Codex status line should be wired.
-// It is explicit opt-in: only true enables it.
-func CodexStatuslineEnabled(c CodexConfig) bool {
-	return c.Statusline != nil && *c.Statusline
+// StatuslineEnabled resolves a provider override against the project default.
+func (c *Config) StatuslineEnabled(override *bool) bool {
+	if override != nil {
+		return *override
+	}
+	return IsAgentEnabled(c.Statusline.Enabled)
 }
 
 // CodexLocalConfigDirEnabled reports whether Agent Layer should set CODEX_HOME

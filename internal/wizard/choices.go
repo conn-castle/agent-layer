@@ -43,8 +43,8 @@ type Choices struct {
 	ClaudeDisableQuestionTool        bool // disable_question_tool flag; sync injects deny + PreToolUse hook
 	ClaudeDisableQuestionToolTouched bool
 
-	ClaudeStatusline        bool
-	ClaudeStatuslineTouched bool
+	Statusline        bool
+	StatuslineTouched bool
 
 	CodexLocalConfigDir        bool
 	CodexLocalConfigDirTouched bool
@@ -60,9 +60,6 @@ type Choices struct {
 	// Claude toggles above; gated on Codex CLI or Codex VS Code enabled.
 	CodexDisableBrowser        bool
 	CodexDisableBrowserTouched bool
-
-	CodexStatusline        bool
-	CodexStatuslineTouched bool
 
 	// GrokDisableMemory is disable-intent: true writes disable_memory = true.
 	GrokDisableMemory        bool

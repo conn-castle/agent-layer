@@ -91,8 +91,8 @@ func TestWizardOfflineFetchReportsPriorConfigWritesAndRetriesCoherently(t *testi
 	choices, _ := remoteChoices(t, "playwright")
 	choices.ApprovalMode = config.ApprovalModeAll
 	choices.GitTrackingTouched = true
-	choices.CodexStatuslineTouched = true
-	choices.CodexStatusline = true
+	choices.StatuslineTouched = true
+	choices.Statusline = true
 	gitignore := filepath.Join(root, ".agent-layer", "gitignore.block")
 	beforeGitignore, err := os.ReadFile(gitignore)
 	require.NoError(t, err)

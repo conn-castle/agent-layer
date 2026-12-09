@@ -13,7 +13,8 @@ import (
 
 const codexStatuslineSourceName = "codex-statusline.toml"
 
-func codexAgentSpecificForOutput(sys System, root string, codex config.CodexConfig, includeCLISettings bool) (map[string]any, bool, error) {
+func codexAgentSpecificForOutput(sys System, root string, cfg *config.Config, includeCLISettings bool) (map[string]any, bool, error) {
+	codex := cfg.Agents.Codex
 	var agentSpecific map[string]any
 	if len(codex.AgentSpecific) > 0 {
 		agentSpecific = cloneAgentSpecificValue(codex.AgentSpecific).(map[string]any)
@@ -22,7 +23,7 @@ func codexAgentSpecificForOutput(sys System, root string, codex config.CodexConf
 		removeCodexStatusLine(agentSpecific)
 		return agentSpecific, false, nil
 	}
-	if !config.CodexStatuslineEnabled(codex) {
+	if !cfg.StatuslineEnabled(codex.Statusline) {
 		return agentSpecific, false, nil
 	}
 	if codexAgentSpecificDefinesStatusLine(codex.AgentSpecific) {

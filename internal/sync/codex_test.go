@@ -644,7 +644,7 @@ func TestWriteCodexConfigStatuslineEnabledMissingSourceErrors(t *testing.T) {
 		},
 		Env: map[string]string{},
 	})
-	if err == nil || !strings.Contains(err.Error(), "agents.codex.statusline is true") {
+	if err == nil || !strings.Contains(err.Error(), "the custom Codex status bar is enabled") {
 		t.Fatalf("expected missing-source error, got %v", err)
 	}
 }
