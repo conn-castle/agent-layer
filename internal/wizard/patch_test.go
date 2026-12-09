@@ -1621,47 +1621,6 @@ enabled = true
 	}
 }
 
-func TestPatchConfig_RootStatusline(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		definition string
-		touched    bool
-		want       bool
-		preserved  string
-	}{
-		{"inline", "statusline = { enabled = false, extra = 'keep' } # project default", true, true, "extra = 'keep'"},
-		{"empty inline", "statusline = {} # project default", true, true, "statusline = { enabled = true } # project default"},
-		{"inline without default", "statusline = { extra = 'keep' }", true, true, "extra = 'keep'"},
-		{"multiline inline", "\"statusline\" = {\n  \"enabled\" = false, # project default\n}", true, true, "# project default"},
-		{"dotted", "statusline . enabled = false # project default", true, true, "# project default"},
-		{"dotted without default", "# Project header\nstatusline.extra = 'keep' # existing setting", true, true, "# Project header\nstatusline.extra = 'keep' # existing setting\nstatusline.enabled = true"},
-		{"untouched", "statusline = { enabled = false } # project default", false, false, "statusline = { enabled = false } # project default"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			content := tc.definition + "\n\n[agents.claude]\nenabled = true\nstatusline = false # provider override\n"
-			choices := NewChoices()
-			choices.StatuslineTouched = tc.touched
-			choices.Statusline = true
-			out, err := PatchConfig(content, choices)
-			require.NoError(t, err)
-			assert.Contains(t, out, tc.preserved)
-			assert.Contains(t, out, "statusline = false # provider override")
-			cfg, err := config.ParseConfigLenient([]byte(out), "wizard preview")
-			require.NoError(t, err)
-			require.NotNil(t, cfg.Statusline.Enabled)
-			assert.Equal(t, tc.want, *cfg.Statusline.Enabled)
-			assert.False(t, cfg.StatuslineEnabled(cfg.Agents.Claude.Statusline))
-		})
-	}
-}
-
-func TestPatchConfig_RootDottedStatuslineAtCRLFEnd(t *testing.T) {
-	const content = "# Project header\r\nstatusline.extra = 'keep' # last line"
-	out, err := PatchConfig(content, &Choices{Statusline: true, StatuslineTouched: true})
-	require.NoError(t, err)
-	assert.True(t, strings.HasPrefix(out, content+"\r\nstatusline.enabled = true"), "inserted setting should follow the existing CRLF line style")
-}
-
 func TestPatchConfig_CodexAppsDisabledOnFreshConfig(t *testing.T) {
 	content := `
 [agents.codex]

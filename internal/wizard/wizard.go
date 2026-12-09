@@ -975,12 +975,16 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 			return err
 		}
 	}
-	rewritePreview, proposed, err := buildRewritePreview(root, configPath, envPath, choices)
+	proposed, err := proposedConfig(configPath, choices)
 	if err != nil {
 		return err
 	}
 	summary := buildSummary(choices) + buildStatuslineSummary(proposed)
 	if err := ui.Note(messages.WizardSummaryTitle, summary); err != nil {
+		return err
+	}
+	rewritePreview, err := buildRewritePreview(configPath, envPath, choices)
+	if err != nil {
 		return err
 	}
 	skillsChangeSet, err := computeSkillsChangeSet(ctx, root, choices)
@@ -997,6 +1001,13 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 	}
 	if gitignorePreview := buildGitignoreBlockPreview(gitignoreChangeSet); gitignorePreview != "" {
 		rewritePreview = appendPreviewSection(rewritePreview, gitignorePreview)
+	}
+	statuslineSourceChangeSet, err := computeStatuslineSourceChangeSet(root, proposed)
+	if err != nil {
+		return err
+	}
+	if statuslinePreview := buildStatuslineSourcePreview(statuslineSourceChangeSet); statuslinePreview != "" {
+		rewritePreview = appendPreviewSection(rewritePreview, statuslinePreview)
 	}
 	if err := ui.Note(messages.WizardRewritePreviewTitle, rewritePreview); err != nil {
 		return err
@@ -1111,27 +1122,27 @@ func promptSecrets(root string, ui UI, choices *Choices) error {
 	return nil
 }
 
-func buildRewritePreview(root, configPath, envPath string, choices *Choices) (string, *config.Config, error) {
+func buildRewritePreview(configPath, envPath string, choices *Choices) (string, error) {
 	currentConfigBytes, err := os.ReadFile(configPath) // #nosec G304 -- configPath is the caller-resolved .agent-layer/config.toml path used for the rewrite preview.
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	nextConfig, err := PatchConfig(string(currentConfigBytes), choices)
 	if err != nil {
-		return "", nil, fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
+		return "", fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
 	}
 
 	currentEnvBytes, err := os.ReadFile(envPath) // #nosec G304 -- envPath is the caller-resolved .agent-layer/.env path used for the rewrite preview.
 	if err != nil && !os.IsNotExist(err) {
-		return "", nil, err
+		return "", err
 	}
 	nextEnv := envfile.Patch(string(currentEnvBytes), choices.Secrets)
 	redactedCurrentEnv, redactedNextEnv, err := redactEnvPreviewContent(string(currentEnvBytes), nextEnv)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 2)
 	configDiff := strings.TrimSpace(udiff.Unified(
 		".agent-layer/config.toml (current)",
 		".agent-layer/config.toml (proposed)",
@@ -1152,22 +1163,23 @@ func buildRewritePreview(root, configPath, envPath string, choices *Choices) (st
 		parts = append(parts, "Secret values are redacted in the .env preview.\n"+envDiff)
 	}
 
-	proposed, err := config.ParseConfigLenient([]byte(nextConfig), configPath)
-	if err != nil {
-		return "", nil, err
-	}
-	statuslineChanges, err := computeStatuslineSourceChangeSet(root, proposed)
-	if err != nil {
-		return "", nil, err
-	}
-	if preview := buildStatuslineSourcePreview(statuslineChanges); preview != "" {
-		parts = append(parts, preview)
-	}
-
 	if len(parts) == 0 {
-		return "No rewrites needed. Current files already match the selected changes.", proposed, nil
+		return "No rewrites needed. Current files already match the selected changes.", nil
 	}
-	return strings.Join(parts, "\n\n"), proposed, nil
+	return strings.Join(parts, "\n\n"), nil
+}
+
+// proposedConfig parses the config the wizard would write for choices.
+func proposedConfig(configPath string, choices *Choices) (*config.Config, error) {
+	current, err := os.ReadFile(configPath) // #nosec G304 -- configPath is the caller-resolved .agent-layer/config.toml path.
+	if err != nil {
+		return nil, err
+	}
+	next, err := PatchConfig(string(current), choices)
+	if err != nil {
+		return nil, fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
+	}
+	return config.ParseConfigLenient([]byte(next), configPath)
 }
 
 func redactEnvPreviewContent(currentContent string, nextContent string) (string, string, error) {

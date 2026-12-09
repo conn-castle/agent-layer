@@ -22,55 +22,28 @@ func computeStatuslineSourceChangeSet(root string, cfg *config.Config) (statusli
 			continue
 		}
 		path := filepath.Join(root, filepath.FromSlash(file.RelPath))
-		exists, err := statuslineSourceExists(path)
-		if err != nil {
-			return statuslineSourceChangeSet{}, err
-		}
-		if exists {
+		info, err := os.Stat(path)
+		if err == nil {
+			if info.IsDir() {
+				return statuslineSourceChangeSet{}, fmt.Errorf("%s is a directory", file.RelPath)
+			}
 			continue
+		}
+		if !os.IsNotExist(err) {
+			return statuslineSourceChangeSet{}, err
 		}
 		out.sourcesToCreate = append(out.sourcesToCreate, file)
 	}
 	return out, nil
 }
 
-func statuslineSourceExists(path string) (bool, error) {
-	entry, err := os.Lstat(path)
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("inspect statusline source %s: %w", path, err)
-	}
-	if entry.Mode()&os.ModeSymlink != 0 {
-		entry, err = os.Stat(path)
-		if err != nil {
-			return false, fmt.Errorf("inspect statusline source link %s: %w", path, err)
-		}
-	}
-	if entry.IsDir() {
-		return false, fmt.Errorf("%s is a directory", path)
-	}
-	if !entry.Mode().IsRegular() {
-		return false, fmt.Errorf("statusline source must be a regular file: %s", path)
-	}
-	return true, nil
-}
-
 func applyStatuslineSourceChanges(root string, changes statuslineSourceChangeSet) error {
 	for _, file := range changes.sourcesToCreate {
-		path := filepath.Join(root, filepath.FromSlash(file.RelPath))
-		exists, err := statuslineSourceExists(path)
-		if err != nil {
-			return err
-		}
-		if exists {
-			continue
-		}
 		data, err := install.StatuslineSourceSeedBytes(root, file)
 		if err != nil {
 			return err
 		}
+		path := filepath.Join(root, filepath.FromSlash(file.RelPath))
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			return err
 		}

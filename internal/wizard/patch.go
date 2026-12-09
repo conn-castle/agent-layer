@@ -19,14 +19,12 @@
 package wizard
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
-	"github.com/pelletier/go-toml/v2/unstable"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -69,13 +67,6 @@ func PatchConfig(content string, choices *Choices) (string, error) {
 	}
 
 	templateDoc := tomlpatch.ParseDocument(templateContent)
-	content, rootStatusline, err := patchRootStatusline(content, choices)
-	if err != nil {
-		return "", fmt.Errorf(messages.WizardParseConfigFailedFmt, err)
-	}
-	if rootStatusline {
-		delete(templateDoc.Sections, statuslineSection)
-	}
 	currentDoc := tomlpatch.ParseDocument(content)
 	if err := applyCodexAppsUpdate(&currentDoc, choices); err != nil {
 		return "", err
@@ -104,100 +95,6 @@ func PatchConfig(content string, choices *Choices) (string, error) {
 	}
 
 	return rendered, nil
-}
-
-// patchRootStatusline edits a root assignment in place so the wizard does not
-// add a second definition when it renders the ordinary section blocks.
-func patchRootStatusline(content string, choices *Choices) (string, bool, error) {
-	var parser unstable.Parser
-	parser.Reset([]byte(content))
-	dottedEnd := -1
-	value := tomlpatch.FormatValue(choices.Statusline)
-	for parser.NextExpression() {
-		expr := parser.Expression()
-		if expr.Kind != unstable.KeyValue {
-			break
-		}
-		key := expr.Key()
-		if !key.Next() || string(key.Node().Data) != statuslineSection {
-			continue
-		}
-		if !key.Next() {
-			table := expr.Value()
-			if table.Kind != unstable.InlineTable {
-				return "", false, fmt.Errorf(messages.WizardStatuslineTableRequiredFmt, statuslineSection)
-			}
-			if !choices.StatuslineTouched {
-				return content, true, nil
-			}
-			updated, err := patchInlineStatusline(content, table, value)
-			return updated, true, err
-		}
-		if choices.StatuslineTouched && key.IsLast() && string(key.Node().Data) == enabledKey {
-			updated, err := replaceRootStatuslineValue(content, expr.Value(), value)
-			return updated, true, err
-		}
-		if dottedEnd < 0 {
-			dottedEnd = int(expr.Raw.Offset) + int(expr.Raw.Length)
-			if expr.Raw.Length == 0 || dottedEnd > len(content) {
-				return "", false, errors.New(messages.WizardStatuslineEditRangeInvalid)
-			}
-		}
-	}
-	if err := parser.Error(); err != nil {
-		return "", false, err
-	}
-	if dottedEnd >= 0 && choices.StatuslineTouched {
-		assignment := statuslineSection + "." + enabledKey + " = " + value
-		tail, rest, found := strings.Cut(content[dottedEnd:], "\n")
-		newline := "\n"
-		if !found {
-			if lastBreak := strings.LastIndexByte(content, '\n'); lastBreak > 0 && content[lastBreak-1] == '\r' {
-				newline = "\r\n"
-			}
-			return content + newline + assignment, true, nil
-		}
-		if strings.HasSuffix(tail, "\r") {
-			newline = "\r\n"
-		}
-		content = content[:dottedEnd+len(tail)+1] + assignment + newline + rest
-	}
-	return content, dottedEnd >= 0, nil
-}
-
-func patchInlineStatusline(content string, table *unstable.Node, value string) (string, error) {
-	children := table.Children()
-	for children.Next() {
-		field := children.Node()
-		key := field.Key()
-		if key.Next() && key.IsLast() && string(key.Node().Data) == enabledKey {
-			return replaceRootStatuslineValue(content, field.Value(), value)
-		}
-	}
-	open := int(table.Raw.Offset)
-	if table.Raw.Length != 1 || open >= len(content) || content[open] != '{' {
-		return "", errors.New(messages.WizardStatuslineEditRangeInvalid)
-	}
-	offset := open + 1
-	assignment := " " + enabledKey + " = " + value
-	if table.Child() != nil {
-		assignment += ","
-	} else if offset < len(content) && content[offset] == '}' {
-		assignment += " "
-	}
-	return content[:offset] + assignment + content[offset:], nil
-}
-
-func replaceRootStatuslineValue(content string, node *unstable.Node, value string) (string, error) {
-	if node.Kind != unstable.Bool {
-		return "", fmt.Errorf(messages.WizardStatuslineBoolRequiredFmt, statuslineSection, enabledKey)
-	}
-	start := int(node.Raw.Offset)
-	end := start + int(node.Raw.Length)
-	if end > len(content) || (content[start:end] != "true" && content[start:end] != "false") {
-		return "", errors.New(messages.WizardStatuslineEditRangeInvalid)
-	}
-	return content[:start] + value + content[end:], nil
 }
 
 // assembleCanonicalConfig renders updated config content in template order.

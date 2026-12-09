@@ -132,47 +132,30 @@ func buildSummary(c *Choices) string {
 	return sb.String()
 }
 
-// buildStatuslineSummary reports statusline precedence from the proposed TOML.
+// buildStatuslineSummary reports the project default and the per-agent
+// statusline values that take precedence over it.
 func buildStatuslineSummary(cfg *config.Config) string {
-	agents := cfg.Agents
-	providers := []struct {
-		name           string
-		enabled        bool
-		override       *bool
-		nativeOverride bool
-	}{
-		{"Claude Code", config.IsAgentEnabled(agents.Claude.Enabled) || config.IsAgentEnabled(agents.ClaudeVSCode.Enabled), agents.Claude.Statusline, agents.Claude.OverridesStatuslineCommand()},
-		{"Codex CLI", config.IsAgentEnabled(agents.Codex.Enabled), agents.Codex.Statusline, agents.Codex.OverridesStatusline()},
-		{"Antigravity", config.IsAgentEnabled(agents.Antigravity.Enabled), agents.Antigravity.Statusline, config.HasProviderPassthroughKey(agents.Antigravity.AgentSpecific, "statusLine")},
-		{"Grok", config.IsAgentEnabled(agents.Grok.Enabled), agents.Grok.Statusline, false},
-		{"Muse", config.IsAgentEnabled(agents.Muse.Enabled), agents.Muse.Statusline, false},
-	}
-
-	var summary strings.Builder
-	fmt.Fprintf(&summary, "\nProject status bars default to %s\n", statuslineState(cfg.StatuslineEnabled(nil)))
-	for _, provider := range providers {
-		state := statuslineState(cfg.StatuslineEnabled(provider.override))
-		reason := "inherits default"
-		if provider.override != nil {
-			reason = fmt.Sprintf("explicit override statusline = %t", *provider.override)
-		}
-		if !provider.enabled {
-			state = "inactive"
-			reason = "provider disabled, " + reason
-		} else if provider.nativeOverride {
-			reason = "project setting " + state + ", " + reason
-			state = "native override"
-		}
-		fmt.Fprintf(&summary, "- %s — %s (%s)\n", provider.name, state, reason)
-	}
-	return summary.String()
-}
-
-func statuslineState(enabled bool) string {
+	enabled := cfg.StatuslineEnabled(nil)
+	summary := messages.WizardSummaryStatuslineDisabled
 	if enabled {
-		return "on"
+		summary = messages.WizardSummaryStatuslineEnabled
 	}
-	return "off"
+	agents := cfg.Agents
+	for _, override := range []struct {
+		agent string
+		value *bool
+	}{
+		{AgentAntigravity, agents.Antigravity.Statusline},
+		{AgentClaude, agents.Claude.Statusline},
+		{AgentCodex, agents.Codex.Statusline},
+		{AgentGrok, agents.Grok.Statusline},
+		{AgentMuse, agents.Muse.Statusline},
+	} {
+		if override.value != nil && *override.value != enabled {
+			summary += fmt.Sprintf(messages.WizardSummaryStatuslineOverrideFmt, override.agent, *override.value)
+		}
+	}
+	return summary
 }
 
 func writeGitTrackingSummaryLine(sb *strings.Builder, label string, tracked bool) {

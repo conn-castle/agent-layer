@@ -12,18 +12,20 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/templates"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
+
+// statuslineOnConfig returns a config with the project status bar default on.
+func statuslineOnConfig(agents config.AgentsConfig) *config.Config {
+	return &config.Config{Statusline: config.StatuslineConfig{Enabled: testutil.BoolPtr(true)}, Agents: agents}
+}
 
 func TestStatuslineSourceChanges_CreateSelectedVisibleSources(t *testing.T) {
 	root := t.TempDir()
-	enabled := true
-	cfg := &config.Config{
-		Statusline: config.StatuslineConfig{Enabled: &enabled},
-		Agents: config.AgentsConfig{
-			Claude: config.ClaudeConfig{Enabled: &enabled},
-			Codex:  config.CodexConfig{Enabled: &enabled},
-		},
-	}
+	cfg := statuslineOnConfig(config.AgentsConfig{
+		Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)},
+		Codex:  config.CodexConfig{Enabled: testutil.BoolPtr(true)},
+	})
 
 	changes, err := computeStatuslineSourceChangeSet(root, cfg)
 	require.NoError(t, err)
@@ -39,45 +41,12 @@ func TestStatuslineSourceChanges_CreateSelectedVisibleSources(t *testing.T) {
 	afterApply, err := computeStatuslineSourceChangeSet(root, cfg)
 	require.NoError(t, err)
 	assert.Empty(t, afterApply.sourcesToCreate, "existing user-owned sources must not be overwritten")
-
-	source := filepath.Join(root, ".agent-layer", "claude-statusline.sh")
-	require.NoError(t, os.WriteFile(source, []byte("# authored since preview\n"), 0o600))
-	require.NoError(t, applyStatuslineSourceChanges(root, changes))
-	data, err := os.ReadFile(source)
-	require.NoError(t, err)
-	assert.Equal(t, "# authored since preview\n", string(data))
-}
-
-func TestStatuslineSourceChanges_SkipClaudeNativeCommand(t *testing.T) {
-	root := t.TempDir()
-	enabled := true
-	cfg := &config.Config{
-		Statusline: config.StatuslineConfig{Enabled: &enabled},
-		Agents: config.AgentsConfig{
-			Claude: config.ClaudeConfig{
-				Enabled: &enabled,
-				AgentSpecific: map[string]any{
-					"statusLine": map[string]any{"command": "bash /custom/statusline.sh"},
-				},
-			},
-			Codex: config.CodexConfig{Enabled: &enabled},
-		},
-	}
-	changes, err := computeStatuslineSourceChangeSet(root, cfg)
-	require.NoError(t, err)
-	assert.NotContains(t, buildStatuslineSourcePreview(changes), ".agent-layer/claude-statusline.sh")
-	require.NoError(t, applyStatuslineSourceChanges(root, changes))
-	assert.NoFileExists(t, filepath.Join(root, ".agent-layer", "claude-statusline.sh"))
-	assertStatuslineTemplateWritten(t, root, ".agent-layer/codex-statusline.toml", "codex-statusline.toml", 0o644)
 }
 
 func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing.T) {
 	t.Run("requires enabled visible provider", func(t *testing.T) {
 		root := t.TempDir()
-		enabled := true
-		cfg := &config.Config{
-			Statusline: config.StatuslineConfig{Enabled: &enabled},
-		}
+		cfg := statuslineOnConfig(config.AgentsConfig{})
 
 		changes, err := computeStatuslineSourceChangeSet(root, cfg)
 		require.NoError(t, err)
@@ -85,13 +54,7 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 	})
 
 	t.Run("excludes Codex statusline for VS Code-only", func(t *testing.T) {
-		enabled := true
-		cfg := &config.Config{
-			Statusline: config.StatuslineConfig{Enabled: &enabled},
-			Agents: config.AgentsConfig{
-				VSCode: config.EnableOnlyConfig{Enabled: &enabled},
-			},
-		}
+		cfg := statuslineOnConfig(config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}})
 
 		changes, err := computeStatuslineSourceChangeSet(t.TempDir(), cfg)
 		require.NoError(t, err)
@@ -100,13 +63,7 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 
 	t.Run("enabled existing config seeds missing source without retoggle", func(t *testing.T) {
 		root := t.TempDir()
-		enabled := true
-		cfg := &config.Config{
-			Statusline: config.StatuslineConfig{Enabled: &enabled},
-			Agents: config.AgentsConfig{
-				Claude: config.ClaudeConfig{Enabled: &enabled},
-			},
-		}
+		cfg := statuslineOnConfig(config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)}})
 
 		changes, err := computeStatuslineSourceChangeSet(root, cfg)
 		require.NoError(t, err)
@@ -119,13 +76,7 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 		sourcePath := filepath.Join(root, ".agent-layer", "claude-statusline.sh")
 		require.NoError(t, os.MkdirAll(filepath.Dir(sourcePath), 0o750))
 		require.NoError(t, os.WriteFile(sourcePath, []byte("# custom\n"), 0o600))
-		enabled := true
-		cfg := &config.Config{
-			Statusline: config.StatuslineConfig{Enabled: &enabled},
-			Agents: config.AgentsConfig{
-				Claude: config.ClaudeConfig{Enabled: &enabled},
-			},
-		}
+		cfg := statuslineOnConfig(config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)}})
 
 		changes, err := computeStatuslineSourceChangeSet(root, cfg)
 		require.NoError(t, err)
@@ -139,13 +90,7 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 		root := t.TempDir()
 		sourcePath := filepath.Join(root, ".agent-layer", "codex-statusline.toml")
 		require.NoError(t, os.MkdirAll(sourcePath, 0o750))
-		enabled := true
-		cfg := &config.Config{
-			Statusline: config.StatuslineConfig{Enabled: &enabled},
-			Agents: config.AgentsConfig{
-				Codex: config.CodexConfig{Enabled: &enabled},
-			},
-		}
+		cfg := statuslineOnConfig(config.AgentsConfig{Codex: config.CodexConfig{Enabled: testutil.BoolPtr(true)}})
 
 		_, err := computeStatuslineSourceChangeSet(root, cfg)
 		require.ErrorContains(t, err, ".agent-layer/codex-statusline.toml is a directory")
@@ -185,13 +130,7 @@ func TestComputeStatuslineSourceChangeSet_PropagatesNonNotExistStatError(t *test
 	// Make ".agent-layer" a regular file so stat of any file under it yields ENOTDIR.
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer"), []byte("x"), 0o600))
 
-	enabled := true
-	cfg := &config.Config{
-		Statusline: config.StatuslineConfig{Enabled: &enabled},
-		Agents: config.AgentsConfig{
-			Claude: config.ClaudeConfig{Enabled: &enabled},
-		},
-	}
+	cfg := statuslineOnConfig(config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)}})
 
 	_, err := computeStatuslineSourceChangeSet(root, cfg)
 	require.Error(t, err)
