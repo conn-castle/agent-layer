@@ -67,6 +67,12 @@ const BuiltinRepoRootEnvVar = "AL_REPO_ROOT"
 // not a config placeholder (see IsBuiltInEnvVar).
 const EnvWorkspaceRoot = "AL_WORKSPACE_ROOT"
 
+// EnvBenchmarkWorkspace marks treatment processes even when dispatch targets are unrestricted.
+const EnvBenchmarkWorkspace = "AL_BENCHMARK_WORKSPACE"
+
+// EnvBenchmarkDispatchTargets carries the target policy exported by the benchmark dispatch gate.
+const EnvBenchmarkDispatchTargets = "AL_BENCHMARK_DISPATCH_TARGETS"
+
 // WithBuiltInEnv returns a copy of env with built-in values added.
 // env is the parsed .env map; repoRoot should be the absolute repo root path.
 func WithBuiltInEnv(env map[string]string, repoRoot string) map[string]string {

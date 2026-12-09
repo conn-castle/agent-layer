@@ -306,7 +306,8 @@ func buildProviderCommandForSession(
 	case AgentClaude:
 		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentCodex:
-		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
+		benchmarkWorkspace, _ := clients.GetEnv(env, config.EnvBenchmarkWorkspace)
+		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active || benchmarkWorkspace != "", diagnostics)
 	case AgentAntigravity:
 		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, overrides, run)
 	case AgentGrok:
@@ -400,7 +401,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	return command, nil
 }
 
-func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
+func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{execSubcommand}
 	if mode == dispatchModeResume {
 		args = append(args, "resume")
@@ -424,7 +425,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		if !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexSandboxModeKey) {
 			args = append(args, "-c", config.CodexSandboxModeKey+"="+config.CodexSandboxDangerFullAccess)
 		}
-		if !benchmarkActive && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexWebSearchKey) {
+		if !disableWebSearch && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexWebSearchKey) {
 			args = append(args, "-c", "web_search=live")
 		}
 	} else if !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexSandboxModeKey) {
@@ -434,7 +435,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		// allowlisted command is approved and then fails on its first write.
 		args = append(args, "-c", config.CodexSandboxModeKey+"="+codexDispatchSandboxMode(project.Config, project.CommandsAllow))
 	}
-	if benchmarkActive {
+	if disableWebSearch {
 		args = append(args, "-c", config.CodexWebSearchKey+"=disabled")
 	}
 	if len(overrides.MCP) > 0 {

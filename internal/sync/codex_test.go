@@ -407,6 +407,44 @@ func TestBuildCodexConfigYOLO(t *testing.T) {
 	}
 }
 
+func TestWriteCodexConfigDisablesBenchmarkWebSearch(t *testing.T) {
+	const targets = `[{"agent":"codex","model":"gpt-6-luna","reasoning_effort":"low"}]`
+	for _, tc := range []struct {
+		name, workspace, dispatchTargets, passthrough string
+	}{
+		{name: "treatment sync", workspace: "/app"},
+		{name: "gated dispatch projection", dispatchTargets: targets},
+		{name: "gated dispatch with passthrough", dispatchTargets: targets, passthrough: "cached"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(config.EnvBenchmarkWorkspace, tc.workspace)
+			t.Setenv(config.EnvBenchmarkDispatchTargets, tc.dispatchTargets)
+			root := t.TempDir()
+			writeExistingCodexConfig(t, root, "web_search = \"live\"\n")
+			enabled := true
+			project := &config.ProjectConfig{Config: config.Config{
+				Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
+				Agents:    config.AgentsConfig{Codex: config.CodexConfig{Enabled: &enabled}},
+			}}
+			if tc.passthrough != "" {
+				project.Config.Agents.Codex.AgentSpecific = map[string]any{config.CodexWebSearchKey: tc.passthrough}
+			}
+
+			if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+				t.Fatalf("writeCodexConfig: %v", err)
+			}
+			output := readCodexConfig(t, root)
+			var parsed map[string]any
+			if err := toml.Unmarshal([]byte(output), &parsed); err != nil {
+				t.Fatalf("parse merged Codex config: %v\n%s", err, output)
+			}
+			if got := parsed[config.CodexWebSearchKey]; got != "disabled" {
+				t.Fatalf("web_search = %v, want disabled", got)
+			}
+		})
+	}
+}
+
 func TestBuildCodexConfigAgentSpecific(t *testing.T) {
 	t.Parallel()
 	enabled := true

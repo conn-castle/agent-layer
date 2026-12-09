@@ -39,6 +39,8 @@ def main() -> None:
     # any .agent-layer/al.version pin inside the evaluated task repository.
     os.environ["AL_DEV_BYPASS_VERSION_DISPATCH"] = "1"
     os.environ.pop("AL_DEV_SOURCE_ROOT", None)
+    # Later projections must keep launching through the gate.
+    os.environ["AL_INSTALLED_EXECUTABLE"] = "/usr/local/bin/al"
     os.execv(REAL_AL, [REAL_AL, *sys.argv[1:]])
 
 
