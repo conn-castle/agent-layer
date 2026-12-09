@@ -62,6 +62,7 @@ func CheckPolicy(project *config.ProjectConfig) []Warning {
 				})
 			}
 		}
+
 	}
 
 	return dedupePolicyWarnings(results)

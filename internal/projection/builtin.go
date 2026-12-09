@@ -3,7 +3,6 @@ package projection
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -307,7 +306,7 @@ func EffectiveMCPServers(cfg config.Config, env map[string]string, client string
 // configRoot so worktree-rooted development executables are honored alongside
 // main-rooted ones.
 func EffectiveMCPServersForRoots(cfg config.Config, env map[string]string, client string, configRoot string, resolver EnvVarResolver, options DispatchLauncherOptions) ([]ResolvedMCPServer, error) {
-	resolved, err := resolveServers(ClientServers(cfg.MCP.Servers, client), env, resolver)
+	resolved, err := resolveServers(clientServers(cfg.MCP.Servers, client), env, resolver)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +322,7 @@ func EffectiveMCPServersForRoots(cfg config.Config, env map[string]string, clien
 // actually receives.
 func EffectiveServerIDs(cfg config.Config, client string) []string {
 	var ids []string
-	for _, server := range ClientServers(cfg.MCP.Servers, client) {
+	for _, server := range clientServers(cfg.MCP.Servers, client) {
 		ids = append(ids, server.ID)
 	}
 	sort.Strings(ids)
@@ -361,22 +360,15 @@ func EffectiveEnabledServerIDs(cfg config.Config) []string {
 	return ids
 }
 
-// ReceivedMCPServers returns the user-configured MCP servers that sync
-// projects on this host to at least one enabled client, in configuration order.
+// ReceivedMCPServers returns the enabled user-configured MCP servers that sync
+// projects to at least one enabled client, in configuration order. A server
+// limited by `clients` to disabled clients, or by `os` to other operating
+// systems, reaches no generated config, so doctor neither requires its secrets
+// nor probes it.
 func ReceivedMCPServers(cfg config.Config) []config.MCPServer {
-	return receivedMCPServers(cfg, true)
-}
-
-// MCPServersSkippedByOS returns user-configured servers that would reach an
-// enabled client if they selected this host OS.
-func MCPServersSkippedByOS(cfg config.Config) []config.MCPServer {
-	return receivedMCPServers(cfg, false)
-}
-
-func receivedMCPServers(cfg config.Config, matchesHostOS bool) []config.MCPServer {
 	var received []config.MCPServer
 	for _, server := range cfg.MCP.Servers {
-		if !config.IsAgentEnabled(server.Enabled) || server.AppliesToOS(runtime.GOOS) != matchesHostOS {
+		if !server.EnabledOnHost() {
 			continue
 		}
 		for _, client := range mcpClients {

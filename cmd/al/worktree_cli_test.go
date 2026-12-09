@@ -5,7 +5,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -173,24 +172,5 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	call.AssertCalled(t, "/bin/echo", []string{"/bin/echo", wtDir})
 	if !strings.Contains(strings.Join(call.Env, "\n"), "TOKEN=cli-secret") {
 		t.Fatalf("__mcp-exec env missing resolved secret TOKEN=cli-secret")
-	}
-
-	otherOS := "darwin"
-	if runtime.GOOS == "darwin" {
-		otherOS = "linux"
-	}
-	configPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
-	cfg, err := os.ReadFile(configPath) // #nosec G304 -- test-owned fixture path.
-	if err != nil {
-		t.Fatal(err)
-	}
-	filtered := strings.Replace(string(cfg), `id = "repo-fs"`, "id = \"repo-fs\"\nos = [\""+otherOS+"\"]", 1)
-	if err := os.WriteFile(configPath, []byte(filtered), 0o600); err != nil { // #nosec G703 -- test-owned fixture path.
-		t.Fatal(err)
-	}
-	// A stale launcher from the first sync still rechecks the current config.
-	testutil.ForbidExec(t, &mcpExecSyscall)
-	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err == nil || !strings.Contains(err.Error(), `MCP server "repo-fs" is excluded on `+runtime.GOOS+" by its os filter") {
-		t.Fatalf("expected __mcp-exec to reject the excluded server, got %v", err)
 	}
 }

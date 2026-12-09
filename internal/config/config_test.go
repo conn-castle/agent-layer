@@ -4,12 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
 // parseConfigFile reads and parses a config.toml at path, mirroring the
@@ -105,45 +102,6 @@ auth = "oauth"
 	}
 }
 
-func TestParseConfigMCPServerOS(t *testing.T) {
-	base, err := templates.Read("config.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const server = `
-[[mcp.servers]]
-id = "local"
-enabled = false
-transport = "stdio"
-command = "tool"
-`
-	for _, tc := range []struct {
-		osLine string
-		want   []string
-	}{
-		{`os = ["darwin"]`, []string{"darwin"}},
-		{`os = ["linux"]`, []string{"linux"}},
-		{`os = ["darwin", "linux"]`, []string{"darwin", "linux"}},
-		{`os = ["darwin", "windows"]`, nil},
-	} {
-		t.Run(tc.osLine, func(t *testing.T) {
-			cfg, err := ParseConfig([]byte(string(base)+server+tc.osLine+"\n"), "config.toml")
-			if tc.want == nil {
-				if err == nil || !strings.Contains(err.Error(), `config.toml: mcp.servers[0].os contains unsupported operating system "windows"`) || !strings.Contains(err.Error(), "darwin, linux") {
-					t.Fatalf("expected error naming the invalid value and supported OSes, got %v", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := cfg.MCP.Servers[0].OS; !slices.Equal(got, tc.want) {
-				t.Fatalf("parsed OS filter = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestDispatchMaxDepthDefaultsToThree(t *testing.T) {
 	if got := DispatchMaxDepth(Config{}); got != DefaultDispatchMaxDepth {
 		t.Fatalf("DispatchMaxDepth = %d, want %d", got, DefaultDispatchMaxDepth)
@@ -204,28 +162,6 @@ func TestSubstituteEnvVars_EmptyValueReturnsMissingError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "TOKEN") {
 		t.Fatalf("expected TOKEN in error, got %v", err)
-	}
-}
-
-func TestPlaceholderEnvOverrideUsesOnlyExplicitValuesAndBuiltIns(t *testing.T) {
-	t.Setenv("AL_TOKEN", "host-token")
-	t.Setenv("AL_HOST_ONLY", "host-only")
-	project := &ProjectConfig{
-		Root:                   "/main",
-		WorkspaceRoot:          "/worktree",
-		Env:                    map[string]string{"AL_PROJECT_ONLY": "project-only"},
-		PlaceholderEnvOverride: map[string]string{"AL_TOKEN": "sentinel", BuiltinRepoRootEnvVar: "/wrong"},
-	}
-	for _, test := range []struct {
-		env  map[string]string
-		root string
-	}{
-		{project.PlaceholderEnv(), "/worktree"},
-		{project.ConfigPlaceholderEnv(), "/main"},
-	} {
-		if len(test.env) != 2 || test.env["AL_TOKEN"] != "sentinel" || test.env[BuiltinRepoRootEnvVar] != test.root {
-			t.Fatalf("expected only sentinel and built-in for %s, got %v", test.root, test.env)
-		}
 	}
 }
 

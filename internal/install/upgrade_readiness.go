@@ -189,7 +189,7 @@ func filterAgentLayerEnvForReadiness(env map[string]string) map[string]string {
 func detectUnresolvedConfigPlaceholders(cfg *config.Config, env map[string]string, repoRoot string, sys System) *UpgradeReadinessCheck {
 	details := make([]string, 0)
 	for i, server := range cfg.MCP.Servers {
-		if !server.EnabledOnHost() {
+		if server.Enabled == nil || !*server.Enabled {
 			continue
 		}
 		for _, name := range config.RequiredEnvVarsForMCPServer(server) {
@@ -239,7 +239,7 @@ func detectIgnoredEmptyDotenvAssignments(cfg *config.Config, env map[string]stri
 func detectPathExpansionAnomalies(inst *installer, cfg *config.Config, env map[string]string) (*UpgradeReadinessCheck, error) {
 	details := make([]string, 0)
 	for i, server := range cfg.MCP.Servers {
-		if !server.EnabledOnHost() || server.Transport != config.TransportStdio {
+		if server.Enabled == nil || !*server.Enabled || server.Transport != config.TransportStdio {
 			continue
 		}
 		commandDetail, err := checkPathExpansionValue(inst, env, i, server.ID, "command", server.Command, true)
@@ -294,7 +294,7 @@ func checkPathExpansionValue(inst *installer, env map[string]string, serverIndex
 func requiredAgentLayerEnvVarsForEnabledServers(cfg *config.Config) []string {
 	seen := make(map[string]struct{})
 	for _, server := range cfg.MCP.Servers {
-		if !server.EnabledOnHost() {
+		if server.Enabled == nil || !*server.Enabled {
 			continue
 		}
 		for _, key := range config.RequiredEnvVarsForMCPServer(server) {
@@ -469,8 +469,8 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 func detectFloatingDependencies(cfg *config.Config) *UpgradeReadinessCheck {
 	details := make([]string, 0)
 	for i, server := range cfg.MCP.Servers {
-		// Dependency pins affect every OS where this server can launch.
-		if !config.IsAgentEnabled(server.Enabled) {
+		// Floating versions only matter for enabled servers because disabled servers are not launched.
+		if server.Enabled == nil || !*server.Enabled {
 			continue
 		}
 		details = append(details, floatingDetails(i, server.ID, "command", server.Command)...)
@@ -487,11 +487,10 @@ func detectFloatingDependencies(cfg *config.Config) *UpgradeReadinessCheck {
 }
 
 func floatingDetails(serverIndex int, serverID string, field string, value string) []string {
-	marker := floatingDependencyPattern.FindString(value)
-	if marker == "" {
+	if value == "" || !floatingDependencyPattern.MatchString(value) {
 		return nil
 	}
-	return []string{fmt.Sprintf("mcp.servers[%d] id=%q %s uses floating version %q", serverIndex, serverID, field, marker)}
+	return []string{fmt.Sprintf("mcp.servers[%d] id=%q %s=%q", serverIndex, serverID, field, value)}
 }
 
 type disabledArtifactFileSpec struct {

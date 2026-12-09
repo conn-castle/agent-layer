@@ -205,3 +205,13 @@ func TestEffectiveServersAreNilWithoutMatchingServers(t *testing.T) {
 		t.Fatalf("expected nil enabled servers, got %#v, %v", resolved, err)
 	}
 }
+
+func TestResolveSingleClientServerSkipsServerExcludedByOS(t *testing.T) {
+	on := true
+	cfg := config.Config{MCP: config.MCPConfig{Servers: []config.MCPServer{
+		{ID: "user-server", Enabled: &on, OS: []string{"not-this-os"}, Transport: config.TransportStdio, Command: "tool"},
+	}}}
+	if _, found, err := ResolveSingleClientServer(cfg, ClientCodex, "user-server", nil, nil); found || err != nil {
+		t.Fatalf("found = %v, err = %v; want no server for the launcher to start", found, err)
+	}
+}

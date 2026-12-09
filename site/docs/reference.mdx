@@ -324,13 +324,11 @@ Each `[[mcp.servers]]` entry must include:
 Optional fields:
 
 - `clients` to restrict which clients receive a server (valid values: `antigravity`, `claude`, `vscode`, `codex`, `copilot`, `grok`, `muse`; note that `claude_vscode` uses the `claude` client)
-- `os` to restrict a server to `darwin` (macOS), `linux`, or both. Omit `os` or use `os = []` to allow every OS. On an excluded host, `al sync` removes previously generated entries and permissions for the server. `al doctor` leaves the server out of discovery, required secret checks, and warning thresholds. In normal output, it reports the skip if an enabled client would otherwise receive that server. Policy checks still flag literal credentials in enabled server URLs.
+- `os` to restrict a server to specific operating systems (valid values: `darwin` for macOS, `linux`). On other hosts, `al sync` leaves the server out of generated configs, and `al doctor` reports it as skipped without checking it or requiring its secrets.
 - `http_transport` (`sse` or `streamable`) for HTTP servers
 - `headers` for HTTP auth and metadata
 - `auth = "oauth"` for HTTP servers that authenticate through each client's OAuth session (for example, Figma's remote MCP); this tells `al doctor` not to attempt an unauthenticated tool-discovery request
 - `command`, `args`, `env` for stdio servers
-
-Codex header-form warnings apply on hosts where the server's `os` filter matches. The wizard skips catalog secret prompts on excluded hosts and notes this in its summary.
 
 When a local command already has useful `--help`, compare MCP against a CLI skill before adding a server. The [CLI Skill Design Guide](/cli-skill-design) explains when MCP is the right interface and when live `--help` is the better place to look up syntax.
 

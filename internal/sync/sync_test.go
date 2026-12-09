@@ -1,8 +1,8 @@
 package sync
 
 import (
-	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -119,7 +119,9 @@ func TestRunGolden(t *testing.T) {
 	}
 }
 
-func TestRunProjectsMCPServersForHostOSAndRemovesStaleEntries(t *testing.T) {
+// TestRunAppliesMCPServerOSFilter syncs one server unfiltered, limited to this
+// host's OS, then limited to the other OS, and tracks every file naming it.
+func TestRunAppliesMCPServerOSFilter(t *testing.T) {
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "")
 	t.Setenv("AL_DEV_EXECUTABLE", "")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -128,60 +130,35 @@ func TestRunProjectsMCPServersForHostOSAndRemovesStaleEntries(t *testing.T) {
 	configPath := filepath.Join(root, ".agent-layer", "config.toml")
 	base, err := os.ReadFile(configPath) // #nosec G304 -- test-owned path.
 	require.NoError(t, err)
-	const server = `
-[[mcp.servers]]
-id = "os-test-%s"
-enabled = true
-transport = "stdio"
-command = "%s"
-`
-	enabledClients := strings.ReplaceAll(string(base), "enabled = false", "enabled = true") + "\n[agents.muse]\nenabled = true\n"
-	sharedServer := fmt.Sprintf(server, "all", "shared-tool")
-	macServer := fmt.Sprintf(server, "darwin", "/Applications/Example.app/Contents/MacOS/tool")
-	linuxServer := fmt.Sprintf(server, "linux", "/usr/bin/example-tool")
-	syncConfig := func(configText string) {
+	server := strings.ReplaceAll(string(base), "enabled = false", "enabled = true") +
+		"[[mcp.servers]]\nid = \"os-filtered\"\nenabled = true\ntransport = \"stdio\"\ncommand = \"tool\"\n"
+	filesNamingServer := func(osLine string) []string {
 		t.Helper()
-		require.NoError(t, os.WriteFile(configPath, []byte(configText), 0o600)) // #nosec G703 -- test-owned path.
+		require.NoError(t, os.WriteFile(configPath, []byte(server+osLine), 0o600)) // #nosec G703 -- test-owned path.
 		_, err := Run(root)
 		require.NoError(t, err)
-	}
-	syncConfig(enabledClients + sharedServer + macServer + linuxServer)
-	outputs := []struct{ path, pattern string }{
-		{".codex/config.toml", `mcp_servers."os-test-%s"`},
-		{".vscode/mcp.json", `"os-test-%s"`},
-		{".copilot/mcp-config.json", `"os-test-%s"`},
-		{".grok/config.toml", `mcp_servers."os-test-%s"`},
-		{".grok/config.toml", `mcp__os-test-%s__*`},
-		{".claude/settings.json", `mcp__os-test-%s__*`},
-		{".agy/antigravity-cli/settings.json", `mcp(os-test-%s/)`},
-		{".agy/antigravity-cli/mcp_config.json", `"os-test-%s"`},
-	}
-	assertOutputs := func(filtered bool) {
-		t.Helper()
-		visibleOS := func(goos string) bool { return !filtered || goos == "all" || goos == runtime.GOOS }
-		for _, output := range outputs {
-			data, err := os.ReadFile(filepath.Join(root, output.path)) // #nosec G304 -- test-owned path.
-			require.NoError(t, err)
-			for _, goos := range []string{"all", "darwin", "linux"} {
-				require.Equal(t, visibleOS(goos), strings.Contains(string(data), fmt.Sprintf(output.pattern, goos)), "%s, server %s", output.path, goos)
+		var files []string
+		generated := os.DirFS(root)
+		require.NoError(t, fs.WalkDir(generated, ".", func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || path == ".agent-layer/config.toml" {
+				return err
 			}
-		}
-		data, err := os.ReadFile(filepath.Join(root, ".mcp.json")) // #nosec G304 -- test-owned path.
-		require.NoError(t, err)
-		var shared mcpConfig
-		require.NoError(t, json.Unmarshal(data, &shared))
-		for _, goos := range []string{"all", "darwin", "linux"} {
-			entry, found := shared.Servers["os-test-"+goos]
-			require.Equal(t, visibleOS(goos), found, ".mcp.json, server %s", goos)
-			if found {
-				require.NotNil(t, entry.Enabled, "Muse enablement for %s", goos)
-				require.True(t, *entry.Enabled, "Muse enablement for %s", goos)
+			data, err := fs.ReadFile(generated, path)
+			if strings.Contains(string(data), "os-filtered") {
+				files = append(files, path)
 			}
-		}
+			return err
+		}))
+		return files
 	}
-	assertOutputs(false)
-	syncConfig(enabledClients + sharedServer + "os = []\n" + macServer + "os = [\"darwin\"]\n" + linuxServer + "os = [\"linux\"]\n")
-	assertOutputs(true)
+	otherOS := "darwin"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
+	unfiltered := filesNamingServer("")
+	require.NotEmpty(t, unfiltered)
+	require.Equal(t, unfiltered, filesNamingServer(fmt.Sprintf("os = [%q]\n", runtime.GOOS)))
+	require.Empty(t, filesNamingServer(fmt.Sprintf("os = [%q]\n", otherOS)))
 }
 
 func TestRunPreservesUnchangedClientConfigurationFiles(t *testing.T) {

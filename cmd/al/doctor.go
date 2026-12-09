@@ -198,14 +198,14 @@ func newDoctorCmd() *cobra.Command {
 				if quiet {
 					progressOut = io.Discard
 				}
+				for _, server := range cfg.Config.MCP.Servers {
+					if config.IsAgentEnabled(server.Enabled) && !server.AppliesToOS(runtime.GOOS) {
+						_, _ = fmt.Fprintf(progressOut, messages.DoctorMCPSkippedOSFmt, server.ID, runtime.GOOS)
+					}
+				}
 				reportProgress, stopProgress := startMCPDiscoveryReporter(enabledServerIDs, progressOut)
 				mcpWarnings, summary, err := checkMCPServers(ctx, cfg, nil, reportProgress)
 				stopProgress()
-				var skipped []config.MCPServer
-				if err == nil && !quiet {
-					skipped = projection.MCPServersSkippedByOS(cfg.Config)
-				}
-				finishMCPDiscovery(progressOut, len(enabledServerIDs), skipped)
 				if err != nil {
 					_, _ = fmt.Fprintln(out, color.RedString(messages.DoctorMCPCheckFailedFmt, err))
 					hasFail = true
@@ -371,11 +371,12 @@ func renderSizeSummary(out io.Writer, w config.WarningsConfig, instTokens int, i
 	}
 }
 
-// startMCPDiscoveryReporter prints the check header and starts reporting discovery events.
-// Stopping it waits for the last redraw so the caller can print the remaining check output.
+// startMCPDiscoveryReporter prints progress events from MCP discovery and returns a reporter + stop function.
+// serverIDs is the ordered list of enabled MCP server IDs; returns a nil reporter when none are enabled.
 func startMCPDiscoveryReporter(serverIDs []string, out io.Writer) (warnings.MCPDiscoveryStatusFunc, func()) {
 	_, _ = fmt.Fprintf(out, messages.DoctorMCPCheckStartFmt, len(serverIDs))
 	if len(serverIDs) == 0 {
+		_, _ = fmt.Fprintln(out, messages.DoctorMCPCheckDone)
 		return nil, func() {}
 	}
 
@@ -383,21 +384,15 @@ func startMCPDiscoveryReporter(serverIDs []string, out io.Writer) (warnings.MCPD
 	reporter := newMCPDiscoveryReporter(serverIDs, isTerminal(), out)
 	reporter.start()
 
-	return reporter.report, sync.OnceFunc(reporter.stop)
-}
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			reporter.stop()
+			_, _ = fmt.Fprintln(out, messages.DoctorMCPCheckDone)
+		})
+	}
 
-func finishMCPDiscovery(out io.Writer, enabledCount int, skipped []config.MCPServer) {
-	if enabledCount == 0 && len(skipped) > 0 {
-		_, _ = fmt.Fprintln(out)
-	}
-	hostOS := runtime.GOOS
-	if hostOS == "darwin" {
-		hostOS = "macOS (darwin)"
-	}
-	for _, server := range skipped {
-		_, _ = fmt.Fprintf(out, messages.DoctorMCPSkippedOSFmt, server.ID, hostOS)
-	}
-	_, _ = fmt.Fprintln(out, messages.DoctorMCPCheckDone)
+	return reporter.report, stop
 }
 
 // mcpDiscoveryReporter serializes and renders MCP discovery progress updates.

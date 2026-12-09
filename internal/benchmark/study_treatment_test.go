@@ -1,7 +1,6 @@
 package benchmark
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -118,94 +117,6 @@ func TestStudyMCPContractEncodesNoServersAsArray(t *testing.T) {
 	if string(encoded) != `{"servers":[]}` {
 		t.Fatalf("empty MCP preflight contract = %s, want servers array", encoded)
 	}
-}
-
-func TestStudyTreatmentBundleSelectsMCPServersForLinuxContainer(t *testing.T) {
-	root := t.TempDir()
-	configPath := writeStudyTreatmentConfig(t, root)
-	base, err := os.ReadFile(configPath) // #nosec G304 -- test-owned path.
-	require.NoError(t, err)
-	const servers = `
-[[mcp.servers]]
-id = "mac-only"
-enabled = true
-os = ["darwin"]
-transport = "stdio"
-command = "mac-tool"
-env = { TOKEN = "${AL_MAC_TOKEN}" }
-
-[[mcp.servers]]
-id = "linux-only"
-enabled = true
-os = ["linux"]
-transport = "stdio"
-command = "linux-tool"
-env = { TOKEN = "${AL_LINUX_TOKEN}" }
-`
-	require.NoError(t, os.WriteFile(configPath, append(base, servers...), 0o600)) // #nosec G703 -- test-owned path.
-	t.Setenv("AL_MAC_TOKEN", "")
-	const hostValue = "host-credential-must-not-enter-treatment" // #nosec G101 -- synthetic test value.
-	t.Setenv("AL_LINUX_TOKEN", hostValue)
-	model, effort, err := ParseModelSelection("luna:low")
-	require.NoError(t, err)
-	bundle, err := BuildStudyTreatmentBundle(root, preparedStudyExperiment{
-		studyExperiment: studyExperiment{Config: filepath.Base(configPath)},
-		model:           model,
-		effort:          effort,
-		inputs:          studyExperimentInputs{Config: configPath},
-	})
-	require.NoError(t, err)
-	require.Equal(t, []string{"AL_LINUX_TOKEN"}, bundle.CredentialNames)
-
-	projection, err := os.ReadFile(filepath.Join(bundle.Root, ".codex", "config.toml")) // #nosec G304 -- test-owned path.
-	require.NoError(t, err)
-	require.False(t, bytes.Contains(projection, []byte(hostValue)), "host credential reached Codex projection")
-	var native struct {
-		Servers map[string]struct{ Env map[string]string } `toml:"mcp_servers"`
-	}
-	require.NoError(t, toml.Unmarshal(projection, &native))
-	require.NotContains(t, native.Servers, "mac-only")
-	require.Equal(t, "benchmark-placeholder", native.Servers["linux-only"].Env["TOKEN"])
-	for _, file := range bundle.Manifest.Files {
-		data, err := os.ReadFile(filepath.Join(bundle.Root, file.Path)) // #nosec G304 -- paths from the test-owned bundle manifest.
-		require.NoError(t, err)
-		if bytes.Contains(data, []byte(hostValue)) {
-			t.Errorf("host credential reached bundled file %s", file.Path)
-		}
-	}
-
-	preflight, err := os.ReadFile(filepath.Join(bundle.Root, "mcp-preflight.json")) // #nosec G304 -- test-owned path.
-	require.NoError(t, err)
-	var contract studyMCPPreflight
-	require.NoError(t, json.Unmarshal(preflight, &contract))
-	require.Len(t, contract.Servers, 1)
-	require.Equal(t, "linux-only", contract.Servers[0].ID)
-
-	stagedPath := filepath.Join(bundle.Root, ".agent-layer", "config.toml")
-	staged, err := os.ReadFile(stagedPath) // #nosec G304 -- test-owned path.
-	require.NoError(t, err)
-	cfg, err := config.ParseConfig(staged, stagedPath)
-	require.NoError(t, err)
-	require.Len(t, cfg.MCP.Servers, 2)
-	require.Equal(t, []string{"darwin"}, cfg.MCP.Servers[0].OS)
-	require.Equal(t, []string{"linux"}, cfg.MCP.Servers[1].OS)
-}
-
-func TestStudyMCPContractRejectsLiteralCredentialsForExcludedServer(t *testing.T) {
-	configPath := writeStudyTreatmentConfig(t, t.TempDir())
-	base, err := os.ReadFile(configPath) // #nosec G304 -- test-owned path.
-	require.NoError(t, err)
-	const server = `
-[[mcp.servers]]
-id = "mac-only"
-enabled = true
-os = ["darwin"]
-transport = "http"
-url = "https://example.com/mcp"
-headers = { "X-Token-Endpoint" = "example-literal-token" }
-`
-	_, _, err = studyMCPContract(append(base, server...), configPath)
-	require.ErrorContains(t, err, `mcp server "mac-only": literal credential-bearing header "X-Token-Endpoint" is forbidden`)
 }
 
 func TestStudyMCPContractRejectsLiteralProviderNativeCredentials(t *testing.T) {

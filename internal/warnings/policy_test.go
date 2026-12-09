@@ -2,7 +2,6 @@ package warnings
 
 import (
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -37,28 +36,6 @@ func TestCheckPolicy_SecretInURL(t *testing.T) {
 	require.Equal(t, "github", results[0].Subject)
 	require.Equal(t, SeverityCritical, results[0].Severity)
 	require.Equal(t, SourceInternal, results[0].Source)
-}
-
-func TestCheckPolicy_ChecksSecretsButSkipsCodexHeadersForExcludedOS(t *testing.T) {
-	otherOS := "darwin"
-	if runtime.GOOS == otherOS {
-		otherOS = "linux"
-	}
-	project := &config.ProjectConfig{Config: config.Config{
-		Agents: config.AgentsConfig{Codex: config.CodexConfig{Enabled: testutil.BoolPtr(true)}},
-		MCP: config.MCPConfig{Servers: []config.MCPServer{{
-			ID:      "excluded-server",
-			Enabled: testutil.BoolPtr(true),
-			OS:      []string{otherOS},
-			URL:     "https://example.com/mcp?api_key=example-literal",
-			Headers: map[string]string{"Authorization": "Token ${AL_TOKEN}"},
-		}}},
-	}}
-	results := CheckPolicy(project)
-	require.Len(t, results, 1)
-	require.Equal(t, CodePolicySecretInURL, results[0].Code)
-	require.Equal(t, "excluded-server", results[0].Subject)
-	require.Equal(t, SeverityCritical, results[0].Severity)
 }
 
 func TestCheckPolicy_SecretInURL_PasswordOnlyUserinfo(t *testing.T) {

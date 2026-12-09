@@ -22,9 +22,9 @@ type ResolvedMCPServer struct {
 	ToolTimeoutSeconds int
 }
 
-// ClientServers returns the servers enabled for this host and client, in
+// clientServers returns the servers enabled on this host that apply to client, in
 // configuration order.
-func ClientServers(servers []config.MCPServer, client string) []config.MCPServer {
+func clientServers(servers []config.MCPServer, client string) []config.MCPServer {
 	var matched []config.MCPServer
 	for _, server := range servers {
 		if server.EnabledOnHost() && server.AppliesToClient(client) {

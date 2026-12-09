@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -314,14 +313,6 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 		if config.IsAgentEnabled(srv.Enabled) {
 			choices.EnabledMCPServers[srv.ID] = true
 		}
-		if !srv.AppliesToOS(runtime.GOOS) {
-			for i := range choices.DefaultMCPServers {
-				if choices.DefaultMCPServers[i].ID == srv.ID {
-					choices.DefaultMCPServers[i].ExcludedByOS = true
-					break
-				}
-			}
-		}
 	}
 
 	for _, srv := range customMCPServers(choices.DefaultMCPServers, cfg.Config.MCP.Servers) {
@@ -593,7 +584,7 @@ func promptWizardFlow(root string, ui UI, choices *Choices, caches ...*wizardOpt
 // conditions at the top of promptSecrets's loop.
 func secretsStepHasPrompts(choices *Choices) bool {
 	for _, server := range choices.DefaultMCPServers {
-		if !choices.EnabledMCPServers[server.ID] || server.ExcludedByOS || len(server.RequiredEnv) == 0 {
+		if !choices.EnabledMCPServers[server.ID] || len(server.RequiredEnv) == 0 {
 			continue
 		}
 		for _, key := range server.RequiredEnv {
@@ -1055,7 +1046,7 @@ func promptSecrets(root string, ui UI, choices *Choices) error {
 	}
 
 	for _, server := range choices.DefaultMCPServers {
-		if !choices.EnabledMCPServers[server.ID] || server.ExcludedByOS || len(server.RequiredEnv) == 0 {
+		if !choices.EnabledMCPServers[server.ID] || len(server.RequiredEnv) == 0 {
 			continue
 		}
 		disableServer := false
