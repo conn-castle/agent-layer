@@ -357,11 +357,8 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 	}
 	repoRootStdio := make(map[string]bool)
 	if wrapRepoRootStdio {
-		for _, server := range project.Config.MCP.Servers {
-			if config.IsAgentEnabled(server.Enabled) &&
-				server.AppliesToClient(antigravityClientID) &&
-				server.Transport == config.TransportStdio &&
-				projection.ServerReferencesRepoRoot(server) {
+		for _, server := range projection.ClientServers(project.Config.MCP.Servers, antigravityClientID) {
+			if server.Transport == config.TransportStdio && projection.ServerReferencesRepoRoot(server) {
 				repoRootStdio[server.ID] = true
 			}
 		}
@@ -401,10 +398,7 @@ func AntigravityHTTPMCPWorktreeWarnings(project *config.ProjectConfig) []warning
 		return nil
 	}
 	var out []warnings.Warning
-	for _, server := range project.Config.MCP.Servers {
-		if !config.IsAgentEnabled(server.Enabled) || !server.AppliesToClient(antigravityClientID) {
-			continue
-		}
+	for _, server := range projection.ClientServers(project.Config.MCP.Servers, antigravityClientID) {
 		if server.Transport != config.TransportHTTP || !projection.ServerReferencesRepoRoot(server) {
 			continue
 		}

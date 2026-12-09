@@ -22,12 +22,12 @@ type ResolvedMCPServer struct {
 	ToolTimeoutSeconds int
 }
 
-// clientServers returns the enabled servers that apply to client, in
+// ClientServers returns the servers enabled for this host and client, in
 // configuration order.
-func clientServers(servers []config.MCPServer, client string) []config.MCPServer {
+func ClientServers(servers []config.MCPServer, client string) []config.MCPServer {
 	var matched []config.MCPServer
 	for _, server := range servers {
-		if config.IsAgentEnabled(server.Enabled) && server.AppliesToClient(client) {
+		if server.EnabledOnHost() && server.AppliesToClient(client) {
 			matched = append(matched, server)
 		}
 	}

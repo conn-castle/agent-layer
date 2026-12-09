@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+- Restrict MCP servers to macOS or Linux with the optional `os` list in `[[mcp.servers]]`. Sync removes entries and permissions that the filter excludes, and `al doctor` reports excluded servers as skipped (#617).
+
 ## v1.8.0 - 2026-12-08
 
 ### Added

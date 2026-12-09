@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -320,6 +321,14 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 	for _, srv := range cfg.Config.MCP.Servers {
 		if config.IsAgentEnabled(srv.Enabled) {
 			choices.EnabledMCPServers[srv.ID] = true
+		}
+		if !srv.AppliesToOS(runtime.GOOS) {
+			for i := range choices.DefaultMCPServers {
+				if choices.DefaultMCPServers[i].ID == srv.ID {
+					choices.DefaultMCPServers[i].RequiredEnv = nil
+					break
+				}
+			}
 		}
 	}
 

@@ -48,7 +48,7 @@ func studyMCPContract(configBytes []byte, source string) (studyMCPPreflight, []s
 	credentials := map[string]bool{}
 	contract := studyMCPPreflight{Servers: []studyMCPServer{}}
 	for _, server := range cfg.MCP.Servers {
-		if server.Enabled == nil || !*server.Enabled {
+		if !config.IsAgentEnabled(server.Enabled) || !server.AppliesToOS(platformLinux) {
 			continue
 		}
 		if err := rejectLiteralMCPSecrets(server); err != nil {

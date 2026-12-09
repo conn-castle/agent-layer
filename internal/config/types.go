@@ -185,6 +185,7 @@ type MCPServer struct {
 	ID            string            `toml:"id"`
 	Enabled       *bool             `toml:"enabled"`
 	Clients       []string          `toml:"clients"`
+	OS            []string          `toml:"os,omitempty"`
 	Transport     string            `toml:"transport"`
 	HTTPTransport string            `toml:"http_transport"`
 	URL           string            `toml:"url"`

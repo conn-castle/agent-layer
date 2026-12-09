@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -192,6 +193,11 @@ func newDoctorCmd() *cobra.Command {
 				instTokens, instSubject, instErr = measureInstructionsForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
 
 				// MCP check (Doctor runs discovery)
+				for _, server := range cfg.Config.MCP.Servers {
+					if config.IsAgentEnabled(server.Enabled) && !server.AppliesToOS(runtime.GOOS) {
+						_, _ = fmt.Fprintf(out, messages.DoctorMCPSkippedOSFmt, server.ID, runtime.GOOS)
+					}
+				}
 				enabledServerIDs := projection.EffectiveEnabledServerIDs(cfg.Config)
 				progressOut := out
 				if quiet {

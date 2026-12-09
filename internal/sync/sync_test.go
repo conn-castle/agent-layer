@@ -1,10 +1,14 @@
 package sync
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
@@ -101,6 +105,58 @@ func TestRunGolden(t *testing.T) {
 			t.Fatalf("expected retired skill output %s to be absent", rel)
 		}
 	}
+}
+
+func TestRunProjectsMCPServersForHostOSAndRemovesStaleEntries(t *testing.T) {
+	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "")
+	t.Setenv("AL_DEV_EXECUTABLE", "")
+	root := t.TempDir()
+	writeAllAgentsDisabledProject(t, root)
+	configPath := filepath.Join(root, ".agent-layer", "config.toml")
+	base, err := os.ReadFile(configPath) // #nosec G304 -- test-owned path.
+	require.NoError(t, err)
+	const server = `
+[[mcp.servers]]
+id = "os-test-%s"
+enabled = true
+transport = "stdio"
+command = "%s"
+`
+	unfiltered := strings.ReplaceAll(string(base), "enabled = false", "enabled = true") + fmt.Sprintf(server, "all", "shared-tool")
+	macServer := fmt.Sprintf(server, "darwin", "/Applications/Example.app/Contents/MacOS/tool")
+	linuxServer := fmt.Sprintf(server, "linux", "/usr/bin/example-tool")
+	syncConfig := func(configText string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(configPath, []byte(configText), 0o600)) // #nosec G703 -- test-owned path.
+		_, err := Run(root)
+		require.NoError(t, err)
+	}
+	syncConfig(unfiltered + macServer + linuxServer)
+	outputs := []struct{ path, pattern string }{
+		{".mcp.json", `"os-test-%s"`},
+		{".codex/config.toml", `mcp_servers."os-test-%s"`},
+		{".vscode/mcp.json", `"os-test-%s"`},
+		{".copilot/mcp-config.json", `"os-test-%s"`},
+		{".grok/config.toml", `mcp_servers."os-test-%s"`},
+		{".grok/config.toml", `mcp__os-test-%s__*`},
+		{".claude/settings.json", `mcp__os-test-%s__*`},
+		{".agy/antigravity-cli/settings.json", `mcp(os-test-%s/)`},
+		{".agy/antigravity-cli/mcp_config.json", `"os-test-%s"`},
+	}
+	assertOutputs := func(filtered bool) {
+		t.Helper()
+		for _, output := range outputs {
+			data, err := os.ReadFile(filepath.Join(root, output.path)) // #nosec G304 -- test-owned path.
+			require.NoError(t, err)
+			for _, goos := range []string{"all", "darwin", "linux"} {
+				want := !filtered || goos == "all" || goos == runtime.GOOS
+				require.Equal(t, want, strings.Contains(string(data), fmt.Sprintf(output.pattern, goos)), "%s, server %s", output.path, goos)
+			}
+		}
+	}
+	assertOutputs(false)
+	syncConfig(unfiltered + macServer + `os = ["darwin"]` + "\n" + linuxServer + `os = ["linux"]` + "\n")
+	assertOutputs(true)
 }
 
 func TestRunPreservesUnchangedClientConfigurationFiles(t *testing.T) {

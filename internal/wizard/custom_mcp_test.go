@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -328,6 +329,28 @@ func TestPromptWizardFlow_BackFromSecretsSkipsEmptyCustomStep(t *testing.T) {
 	require.Equal(t, 2, mcpDefaultsCalls, "back from secrets should return to the MCP defaults step")
 	require.Equal(t, 2, secretInputCalls)
 	require.Equal(t, "secret-value", choices.Secrets["AL_CONTEXT7_API_KEY"])
+}
+
+func TestWizardSkipsSecretsForCatalogServerExcludedByOS(t *testing.T) {
+	root := t.TempDir()
+	setupRepo(t, root)
+	otherOS := "darwin"
+	if runtime.GOOS == "darwin" {
+		otherOS = "linux"
+	}
+	enabled := true
+	project := &config.ProjectConfig{Root: root, Config: config.Config{MCP: config.MCPConfig{
+		Servers: []config.MCPServer{{ID: "context7", Enabled: &enabled, OS: []string{otherOS}}},
+	}}}
+	choices, err := initializeChoicesWithCatalog(context.Background(), project, false)
+	require.NoError(t, err)
+	t.Setenv("AL_CONTEXT7_API_KEY", "")
+	ui := &MockUI{SecretInputFunc: func(string, *string) error {
+		t.Fatal("wizard prompted for a secret for an excluded server")
+		return nil
+	}}
+	require.NoError(t, promptSecrets(root, ui, choices))
+	require.True(t, choices.EnabledMCPServers["context7"])
 }
 
 // TestRun_CustomMCP_DisableKeepsEntryEndToEnd drives the full interactive flow:

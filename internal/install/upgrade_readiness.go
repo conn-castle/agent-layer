@@ -189,7 +189,7 @@ func filterAgentLayerEnvForReadiness(env map[string]string) map[string]string {
 func detectUnresolvedConfigPlaceholders(cfg *config.Config, env map[string]string, repoRoot string, sys System) *UpgradeReadinessCheck {
 	details := make([]string, 0)
 	for i, server := range cfg.MCP.Servers {
-		if server.Enabled == nil || !*server.Enabled {
+		if !server.EnabledOnHost() {
 			continue
 		}
 		for _, name := range config.RequiredEnvVarsForMCPServer(server) {
@@ -239,7 +239,7 @@ func detectIgnoredEmptyDotenvAssignments(cfg *config.Config, env map[string]stri
 func detectPathExpansionAnomalies(inst *installer, cfg *config.Config, env map[string]string) (*UpgradeReadinessCheck, error) {
 	details := make([]string, 0)
 	for i, server := range cfg.MCP.Servers {
-		if server.Enabled == nil || !*server.Enabled || server.Transport != config.TransportStdio {
+		if !server.EnabledOnHost() || server.Transport != config.TransportStdio {
 			continue
 		}
 		commandDetail, err := checkPathExpansionValue(inst, env, i, server.ID, "command", server.Command, true)
@@ -294,7 +294,7 @@ func checkPathExpansionValue(inst *installer, env map[string]string, serverIndex
 func requiredAgentLayerEnvVarsForEnabledServers(cfg *config.Config) []string {
 	seen := make(map[string]struct{})
 	for _, server := range cfg.MCP.Servers {
-		if server.Enabled == nil || !*server.Enabled {
+		if !server.EnabledOnHost() {
 			continue
 		}
 		for _, key := range config.RequiredEnvVarsForMCPServer(server) {
@@ -469,8 +469,7 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 func detectFloatingDependencies(cfg *config.Config) *UpgradeReadinessCheck {
 	details := make([]string, 0)
 	for i, server := range cfg.MCP.Servers {
-		// Floating versions only matter for enabled servers because disabled servers are not launched.
-		if server.Enabled == nil || !*server.Enabled {
+		if !server.EnabledOnHost() {
 			continue
 		}
 		details = append(details, floatingDetails(i, server.ID, "command", server.Command)...)

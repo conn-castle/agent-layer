@@ -33,7 +33,7 @@ func CheckPolicy(project *config.ProjectConfig) []Warning {
 	}
 
 	for _, server := range project.Config.MCP.Servers {
-		if !config.IsAgentEnabled(server.Enabled) {
+		if !server.EnabledOnHost() {
 			continue
 		}
 

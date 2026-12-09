@@ -124,6 +124,7 @@ const (
 	DoctorWarningSystemHeader        = "\n🔍 Running warning checks..."
 	DoctorMCPCheckStartFmt           = "⏳ Checking MCP servers (%d enabled)"
 	DoctorMCPCheckDone               = " done"
+	DoctorMCPSkippedOSFmt            = "  - %s: skipped on %s (excluded by os filter)\n"
 	DoctorInstructionsCheckFailedFmt = "Failed to check instructions: %v"
 	DoctorMCPCheckFailedFmt          = "Failed to check MCP servers: %v"
 	DoctorFailureSummary             = "❌ Some checks failed or triggered warnings. Please address the items above."

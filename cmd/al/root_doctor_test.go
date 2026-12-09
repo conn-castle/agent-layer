@@ -8,15 +8,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/doctor"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
@@ -75,6 +79,76 @@ func TestDoctorCommand(t *testing.T) {
 	if *calls == 0 {
 		t.Fatal("expected update check to run")
 	}
+}
+
+// Use real discovery for user servers while keeping the built-in local to the test.
+type doctorUserMCPConnector struct{}
+
+func (doctorUserMCPConnector) ConnectAndDiscover(ctx context.Context, server projection.ResolvedMCPServer) warnings.DiscoveryResult {
+	if server.ID == projection.BuiltInDispatchServerID {
+		return warnings.DiscoveryResult{ServerID: server.ID}
+	}
+	return (&warnings.RealConnector{}).ConnectAndDiscover(ctx, server)
+}
+
+func TestDoctorCommandSkipsMCPServersExcludedByOS(t *testing.T) {
+	root := t.TempDir()
+	writeTestRepo(t, root)
+	stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	origModels, origMCP := checkModels, checkMCPServers
+	t.Cleanup(func() { checkModels, checkMCPServers = origModels, origMCP })
+	checkModels = func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result {
+		return nil
+	}
+	checkMCPServers = func(ctx context.Context, cfg *config.ProjectConfig, _ warnings.Connector, status warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
+		return warnings.CheckMCPServers(ctx, cfg, doctorUserMCPConnector{}, status)
+	}
+	otherOS := "darwin"
+	if runtime.GOOS == "darwin" {
+		otherOS = "linux"
+	}
+	const excluded = `
+[[mcp.servers]]
+id = "foreign-os-server"
+enabled = true
+os = [%q]
+transport = "http"
+url = "http://127.0.0.1:1/mcp?token=example-literal"
+headers = { Authorization = "Bearer ${AL_OS_FILTER_TEST_SECRET}" }
+`
+	t.Setenv("AL_OS_FILTER_TEST_SECRET", "")
+	configPath := config.DefaultPaths(root).ConfigPath
+	base, err := os.ReadFile(configPath) // #nosec G304 -- test-owned path.
+	require.NoError(t, err)
+	configText := strings.ReplaceAll(string(base), "enabled = true", "enabled = false")
+	configText = strings.Replace(configText, "[agents.codex]\nenabled = false", "[agents.codex]\nenabled = true", 1)
+	configText += fmt.Sprintf(excluded, otherOS)
+	require.NoError(t, os.WriteFile(configPath, []byte(configText+"\n[warnings]\nmcp_server_threshold = 1\n"), 0o600)) // #nosec G703 -- test-owned path.
+	out, _, err := runCLICmd(t, root, "doctor")
+	require.NoError(t, err, "%s", out)
+	require.Contains(t, out, "foreign-os-server: skipped on "+runtime.GOOS)
+	require.Equal(t, 1, strings.Count(out, "foreign-os-server"), "%s", out)
+	require.NotContains(t, out, "AL_OS_FILTER_TEST_SECRET")
+	require.Contains(t, out, "Checking MCP servers (1 enabled)")
+
+	const missing = `
+[[mcp.servers]]
+id = "applicable-server"
+enabled = true
+os = [%q]
+transport = "stdio"
+command = %q
+
+[warnings]
+mcp_server_threshold = 2
+`
+	missingCommand := filepath.Join(root, "missing-mcp-command")
+	require.NoError(t, os.WriteFile(configPath, []byte(configText+fmt.Sprintf(missing, runtime.GOOS, missingCommand)), 0o600)) // #nosec G703 -- test-owned path.
+	out, _, err = runCLICmd(t, root, "doctor")
+	require.ErrorContains(t, err, messages.DoctorFailureError)
+	require.Contains(t, out, "applicable-server: error")
+	require.Contains(t, out, "missing-mcp-command")
+	require.Contains(t, out, warnings.CodeMCPServerUnreachable)
 }
 
 func TestDoctorCommand_MissingOptionalDocsDirIsQuiet(t *testing.T) {

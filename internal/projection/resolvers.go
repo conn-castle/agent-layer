@@ -36,7 +36,7 @@ func ClientPlaceholderResolver(clientSyntax string) EnvVarResolver {
 // ResolveSingleClientServer resolves one enabled user MCP server for client.
 // Returns (server, false, nil) when no enabled server with serverID applies to client.
 func ResolveSingleClientServer(cfg config.Config, client, serverID string, env map[string]string, resolver EnvVarResolver) (ResolvedMCPServer, bool, error) {
-	for _, server := range clientServers(cfg.MCP.Servers, client) {
+	for _, server := range ClientServers(cfg.MCP.Servers, client) {
 		if server.ID != serverID {
 			continue
 		}

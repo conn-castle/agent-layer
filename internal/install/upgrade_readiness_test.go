@@ -1,9 +1,11 @@
 package install
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -452,6 +454,25 @@ func TestBuildUpgradeReadinessChecks_PathExpansionAnomalies(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(check.Details, "\n"), "missing path") {
 		t.Fatalf("expected path anomaly detail, got %q", check.Details)
+	}
+
+	otherOS := "darwin"
+	if runtime.GOOS == "darwin" {
+		otherOS = "linux"
+	}
+	filtered := updated + fmt.Sprintf("os = [%q]\nenv = { TOKEN = \"${AL_OS_TEST_MISSING}\" }\n", otherOS)
+	t.Setenv("AL_OS_TEST_MISSING", "")
+	if err := os.WriteFile(configPath, []byte(filtered), 0o600); err != nil { // #nosec G703 -- test-owned path.
+		t.Fatal(err)
+	}
+	checks, err = buildUpgradeReadinessChecks(inst)
+	if err != nil {
+		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
+	}
+	for _, checkID := range []string{readinessCheckPathExpansionAnomalies, readinessCheckUnresolvedPlaceholders} {
+		if check := findReadinessCheckByID(checks, checkID); check != nil {
+			t.Errorf("excluded server triggered %s: %v", checkID, check.Details)
+		}
 	}
 }
 

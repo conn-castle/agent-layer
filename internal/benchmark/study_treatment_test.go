@@ -140,6 +140,34 @@ func TestStudyMCPContractEncodesNoServersAsArray(t *testing.T) {
 	}
 }
 
+func TestStudyMCPContractSelectsServersForLinuxContainer(t *testing.T) {
+	configPath := writeStudyTreatmentConfig(t, t.TempDir())
+	base, err := os.ReadFile(configPath) // #nosec G304 -- test-owned path.
+	require.NoError(t, err)
+	const servers = `
+[[mcp.servers]]
+id = "mac-only"
+enabled = true
+os = ["darwin"]
+transport = "stdio"
+command = "mac-tool"
+env = { TOKEN = "${AL_MAC_TOKEN}" }
+
+[[mcp.servers]]
+id = "linux-only"
+enabled = true
+os = ["linux"]
+transport = "stdio"
+command = "linux-tool"
+env = { TOKEN = "${AL_LINUX_TOKEN}" }
+`
+	contract, names, err := studyMCPContract(append(base, servers...), configPath)
+	require.NoError(t, err)
+	require.Len(t, contract.Servers, 1)
+	require.Equal(t, "linux-only", contract.Servers[0].ID)
+	require.Equal(t, []string{"AL_LINUX_TOKEN"}, names)
+}
+
 func TestStudyMCPContractRejectsLiteralProviderNativeCredentials(t *testing.T) {
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
