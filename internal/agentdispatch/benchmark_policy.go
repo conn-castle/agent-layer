@@ -14,12 +14,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
-// Benchmark containers pin every dispatch to a locked set of execution targets
-// so treatment arms stay comparable. The root-owned CLI gate loads the policy
-// from /etc/agent-layer-benchmark-dispatch.json and exports it through this
-// variable so CLI and MCP invocations share one Go enforcement path.
-const benchmarkPolicyTargetsEnv = "AL_BENCHMARK_DISPATCH_TARGETS"
-
 // benchmarkPolicy is the locked execution target set for benchmark dispatches.
 // A zero value means no policy is in force and dispatch behaves normally.
 type benchmarkPolicy struct {
@@ -37,7 +31,7 @@ type benchmarkPolicyTarget struct {
 // A malformed or empty exported value is a benchmark installation defect and
 // fails loudly rather than silently permitting arbitrary model overrides.
 func loadBenchmarkPolicy(env []string) (benchmarkPolicy, error) {
-	encodedTargets, hasTargets := clients.GetEnv(env, benchmarkPolicyTargetsEnv)
+	encodedTargets, hasTargets := clients.GetEnv(env, config.EnvBenchmarkDispatchTargets)
 	if !hasTargets {
 		return benchmarkPolicy{}, nil
 	}

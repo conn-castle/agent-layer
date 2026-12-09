@@ -24,6 +24,41 @@ func TestWriteStatuslineSources_SeedsMissingEnabledSources(t *testing.T) {
 	assertStatuslineSourceMatchesTemplate(t, root, ".agent-layer/codex-statusline.toml", "codex-statusline.toml")
 }
 
+func TestWriteStatuslineSources_ProjectDefaultAndOverrides(t *testing.T) {
+	const on = "[statusline]\nenabled = true\n"
+	for _, tc := range []struct {
+		name, config  string
+		claude, codex bool
+	}{
+		{name: "default covers enabled agents", config: on + "[agents.claude]\nenabled = true\n[agents.codex]\nenabled = true\n", claude: true, codex: true},
+		{name: "agent value wins", config: on + "[agents.claude]\nenabled = true\nstatusline = false\n[agents.codex]\nenabled = true\n", codex: true},
+		{name: "Antigravity runs the Claude script", config: on + "[agents.antigravity]\nenabled = true\n", claude: true},
+		{name: "Grok runs the Claude script", config: "[agents.grok]\nenabled = true\nstatusline = true\n", claude: true},
+		{name: "disabled agents need no source", config: on},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			configDir := filepath.Join(root, ".agent-layer")
+			if err := os.Mkdir(configDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			inst := &installer{root: root, sys: RealSystem{}}
+			if err := inst.writeStatuslineSources(); err != nil {
+				t.Fatal(err)
+			}
+			for relPath, want := range map[string]bool{claudeStatuslineSourceRelPath: tc.claude, codexStatuslineSourceRelPath: tc.codex} {
+				_, err := os.Stat(filepath.Join(root, relPath))
+				if got := err == nil; got != want {
+					t.Errorf("%s seeded = %t, want %t (%v)", relPath, got, want, err)
+				}
+			}
+		})
+	}
+}
+
 func TestWriteStatuslineSources_PreservesExistingCustomSourceWithoutPrompt(t *testing.T) {
 	root := t.TempDir()
 	writeStatuslineConfigForTest(t, root, true, false)
@@ -507,7 +542,7 @@ func TestStatuslineSourceEnabled_UnknownRelPathIsDisabled(t *testing.T) {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	if statuslineSourceEnabled(cfg, ".agent-layer/some-other-file") {
+	if StatuslineSourceEnabled(cfg, ".agent-layer/some-other-file") {
 		t.Fatal("expected unknown statusline source relPath to be disabled")
 	}
 }
@@ -607,11 +642,11 @@ func writeStatuslineConfigForTest(t *testing.T, root string, claude bool, codex 
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		t.Fatalf("mkdir config dir: %v", err)
 	}
-	content := "[agents.claude]\n"
+	content := "[agents.claude]\nenabled = true\n"
 	if claude {
 		content += "statusline = true\n"
 	}
-	content += "\n[agents.codex]\n"
+	content += "\n[agents.codex]\nenabled = true\n"
 	if codex {
 		content += "statusline = true\n"
 	}

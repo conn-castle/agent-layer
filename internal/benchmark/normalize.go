@@ -16,9 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 var errPierTaskResultAbsent = errors.New("pier task result is absent")
@@ -30,8 +29,6 @@ const (
 	dispatchOptionsPreflightFile    = "dispatch-options-preflight.json"
 	stdoutArtifactExtension         = ".stdout"
 	jsonlArtifactExtension          = ".jsonl"
-	shortContextBand                = "short_context"
-	longContextBand                 = "long_context"
 )
 
 type pierTaskResult struct {
@@ -169,7 +166,7 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 		case adapterCodex:
 			costs, costErr = codexAttemptCostForMode(stage, customRunner)
 			result.CostKind = costKindProviderUsage
-			if costs.total.minimum != costs.total.maximum {
+			if costs.total.Minimum != costs.total.Maximum {
 				result.CostKind += "-range"
 			}
 		case adapterClaudeCode:
@@ -182,7 +179,7 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 			} else {
 				result.CostKind = costKindProviderUsage
 			}
-			if !costs.providerReported && costs.total.minimum != costs.total.maximum {
+			if !costs.providerReported && costs.total.Minimum != costs.total.Maximum {
 				result.CostKind += "-range"
 			}
 		default:
@@ -192,15 +189,15 @@ func normalizePier(stage string, request ExecutionRequest) (AttemptResult, error
 			return AttemptResult{}, costErr
 		}
 		usedWebSearch = costs.usedWebSearch
-		result.CostUSD = float64Pointer(costs.total.midpoint())
-		result.CostMinUSD = float64Pointer(costs.total.minimum)
-		result.CostMaxUSD = float64Pointer(costs.total.maximum)
-		result.CoordinatorCostUSD = float64Pointer(costs.coordinator.midpoint())
-		result.CoordinatorCostMinUSD = float64Pointer(costs.coordinator.minimum)
-		result.CoordinatorCostMaxUSD = float64Pointer(costs.coordinator.maximum)
-		result.ChildCostUSD = float64Pointer(costs.child.midpoint())
-		result.ChildCostMinUSD = float64Pointer(costs.child.minimum)
-		result.ChildCostMaxUSD = float64Pointer(costs.child.maximum)
+		result.CostUSD = float64Pointer(costs.total.Midpoint())
+		result.CostMinUSD = float64Pointer(costs.total.Minimum)
+		result.CostMaxUSD = float64Pointer(costs.total.Maximum)
+		result.CoordinatorCostUSD = float64Pointer(costs.coordinator.Midpoint())
+		result.CoordinatorCostMinUSD = float64Pointer(costs.coordinator.Minimum)
+		result.CoordinatorCostMaxUSD = float64Pointer(costs.coordinator.Maximum)
+		result.ChildCostUSD = float64Pointer(costs.child.Midpoint())
+		result.ChildCostMinUSD = float64Pointer(costs.child.Minimum)
+		result.ChildCostMaxUSD = float64Pointer(costs.child.Maximum)
 		result.InvocationCount = costs.invocations
 	}
 	result.DispatchConformant, err = dispatchConformance(stage, request)
@@ -770,32 +767,13 @@ type codexSessionUsage struct {
 	parentThreadID   string
 	hasCompleteUsage bool
 	usedWebSearch    bool
-	cost             costRange
-}
-
-type codexTokenUsage struct {
-	InputTokens           int  `json:"input_tokens"`
-	CachedInputTokens     int  `json:"cached_input_tokens"`
-	CacheWriteInputTokens *int `json:"cache_write_input_tokens"`
-	OutputTokens          int  `json:"output_tokens"`
-}
-
-type costRange struct {
-	minimum float64
-	maximum float64
-}
-
-func (cost costRange) midpoint() float64 { return (cost.minimum + cost.maximum) / 2 }
-
-func (cost *costRange) add(other costRange) {
-	cost.minimum += other.minimum
-	cost.maximum += other.maximum
+	cost             pricing.CostRange
 }
 
 type treatmentCost struct {
-	total            costRange
-	coordinator      costRange
-	child            costRange
+	total            pricing.CostRange
+	coordinator      pricing.CostRange
+	child            pricing.CostRange
 	invocations      int
 	providerReported bool
 	usedWebSearch    bool
@@ -806,7 +784,7 @@ func codexAttemptCost(stage string) (treatmentCost, error) {
 }
 
 func codexAttemptCostForMode(stage string, customRunner bool) (treatmentCost, error) {
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	if err != nil {
 		return treatmentCost{}, err
 	}
@@ -830,7 +808,7 @@ func codexAttemptCostForMode(stage string, customRunner bool) (treatmentCost, er
 	sessionIDs := make(map[string]bool, len(sessions))
 	parsed := make([]codexSessionUsage, 0, len(sessions))
 	for _, path := range sessions {
-		usage, err := parseCodexSessionCost(path, pricing)
+		usage, err := parseCodexSessionCost(path, table)
 		if err != nil {
 			return treatmentCost{}, err
 		}
@@ -880,11 +858,11 @@ func codexAttemptCostForMode(stage string, customRunner bool) (treatmentCost, er
 				usage.id,
 			)
 		}
-		result.total.add(usage.cost)
+		result.total.Add(usage.cost)
 		if usage.isChild {
-			result.child.add(usage.cost)
+			result.child.Add(usage.cost)
 		} else {
-			result.coordinator.add(usage.cost)
+			result.coordinator.Add(usage.cost)
 		}
 		result.invocations++
 	}
@@ -912,7 +890,7 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 		if coordinator == nil || *coordinator < 0 {
 			return treatmentCost{}, fmt.Errorf("claude treatment coordinator cost is unavailable")
 		}
-		result.coordinator = costRange{minimum: *coordinator, maximum: *coordinator}
+		result.coordinator = pricing.CostRange{Minimum: *coordinator, Maximum: *coordinator}
 		result.invocations = 1
 	}
 	dispatchSessions, err := dispatchProviderSessions(stage)
@@ -952,7 +930,7 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 		}
 		seenRuns[runID] = true
 		seenSessions[sessionID] = true
-		result.child.add(costRange{minimum: cost, maximum: cost})
+		result.child.Add(pricing.CostRange{Minimum: cost, Maximum: cost})
 		result.invocations++
 	}
 	requiredSessions := 0
@@ -1015,7 +993,7 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 		}
 	}
 	result.total = result.coordinator
-	result.total.add(result.child)
+	result.total.Add(result.child)
 	return result, nil
 }
 
@@ -1028,11 +1006,11 @@ func streamProviderAttemptCost(stage, provider, model string) (treatmentCost, er
 }
 
 func streamProviderAttemptCostForMode(stage, provider, model string, customRunner bool) (treatmentCost, error) {
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	if err != nil {
 		return treatmentCost{}, err
 	}
-	if _, ok := pricing.Providers[provider][model]; !ok {
+	if !table.Has(provider, model) {
 		return treatmentCost{}, fmt.Errorf("%s usage has no pricing for model %q", provider, model)
 	}
 	dispatch, err := dispatchProviderSessions(stage)
@@ -1082,8 +1060,8 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 			return treatmentCost{}, parseErr
 		}
 		encoded, marshalErr := json.Marshal(struct {
-			Usage           []streamTokenUsage `json:"usage"`
-			ReportedCostUSD *float64           `json:"reported_cost_usd,omitempty"`
+			Usage           []pricing.StreamUsage `json:"usage"`
+			ReportedCostUSD *float64              `json:"reported_cost_usd,omitempty"`
 		}{usage, reportedCost})
 		if marshalErr != nil {
 			return treatmentCost{}, fmt.Errorf("encode %s provider usage %q: %w", provider, id, marshalErr)
@@ -1156,27 +1134,27 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 			if *reportedCost < 0 || math.IsNaN(*reportedCost) || math.IsInf(*reportedCost, 0) {
 				return treatmentCost{}, fmt.Errorf("%s provider usage %q has invalid reported cost", provider, id)
 			}
-			cost := costRange{minimum: *reportedCost, maximum: *reportedCost}
-			result.total.add(cost)
+			cost := pricing.CostRange{Minimum: *reportedCost, Maximum: *reportedCost}
+			result.total.Add(cost)
 			if child {
-				result.child.add(cost)
+				result.child.Add(cost)
 			} else {
-				result.coordinator.add(cost)
+				result.coordinator.Add(cost)
 			}
 			result.invocations += len(usage)
 			continue
 		}
 		result.providerReported = false
 		for _, item := range usage {
-			cost, priceErr := priceStreamRequest(filepath.Base(path), provider, model, item, pricing)
+			cost, priceErr := table.PriceStream(filepath.Base(path), provider, model, item)
 			if priceErr != nil {
 				return treatmentCost{}, priceErr
 			}
-			result.total.add(cost)
+			result.total.Add(cost)
 			if child {
-				result.child.add(cost)
+				result.child.Add(cost)
 			} else {
-				result.coordinator.add(cost)
+				result.coordinator.Add(cost)
 			}
 			result.invocations++
 		}
@@ -1213,21 +1191,12 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 	return result, nil
 }
 
-type streamTokenUsage struct {
-	InputTokens            *int `json:"input_tokens"`
-	OutputTokens           *int `json:"output_tokens"`
-	CacheReadInputTokens   *int `json:"cache_read_input_tokens"`
-	CacheCreationTokens    *int `json:"cache_creation_input_tokens"`
-	ReasoningTokens        *int `json:"reasoning_tokens"`
-	InputIncludesCacheRead bool `json:"-"`
-}
-
-func parseStreamProviderUsage(path, provider string) (string, []streamTokenUsage, *float64, error) {
+func parseStreamProviderUsage(path, provider string) (string, []pricing.StreamUsage, *float64, error) {
 	id, usage, cost, _, err := parseStreamProviderUsageWithFallback(path, provider, "")
 	return id, usage, cost, err
 }
 
-func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID string) (string, []streamTokenUsage, *float64, bool, error) {
+func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID string) (string, []pricing.StreamUsage, *float64, bool, error) {
 	file, err := os.Open(path) // #nosec G304 -- path is discovered inside the restricted stage.
 	if err != nil {
 		return "", nil, nil, false, err
@@ -1236,7 +1205,7 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	var id string
-	var usage []streamTokenUsage
+	var usage []pricing.StreamUsage
 	var reportedCost *float64
 	isACP := false
 	terminals := 0
@@ -1246,45 +1215,31 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 			continue
 		}
 		var event struct {
-			JSONRPC        string           `json:"jsonrpc"`
-			Event          string           `json:"event"`
-			Type           string           `json:"type"`
-			SessionID      string           `json:"sessionId"`
-			SessionIDSnake string           `json:"session_id"`
-			StopReason     string           `json:"stopReason"`
-			TotalCostUSD   *float64         `json:"total_cost_usd"`
-			Usage          streamTokenUsage `json:"usage"`
+			JSONRPC        string              `json:"jsonrpc"`
+			Event          string              `json:"event"`
+			Type           string              `json:"type"`
+			SessionID      string              `json:"sessionId"`
+			SessionIDSnake string              `json:"session_id"`
+			StopReason     string              `json:"stopReason"`
+			TotalCostUSD   *float64            `json:"total_cost_usd"`
+			Usage          pricing.StreamUsage `json:"usage"`
 			Result         struct {
 				SessionID      string `json:"sessionId"`
 				ConversationID string `json:"conversation_id"`
 				Status         string `json:"status"`
 				StopReason     string `json:"stopReason"`
-				Usage          struct {
+				// ACP responses use camelCase names; the historical Antigravity
+				// stream uses snake_case names in the same object.
+				Usage struct {
+					pricing.ACPUsage
 					InputTokens     *int `json:"input_tokens"`
 					OutputTokens    *int `json:"output_tokens"`
 					ThinkingTokens  *int `json:"thinking_tokens"`
 					CacheReadTokens *int `json:"cache_read_tokens"`
-					// ACP camelCase token fields
-					InputTokensCamel      *int `json:"inputTokens"`
-					OutputTokensCamel     *int `json:"outputTokens"`
-					CachedReadTokensCamel *int `json:"cachedReadTokens"`
-					CachedWriteCamel      *int `json:"cachedWriteTokens"`
-					CacheCreationCamel    *int `json:"cacheCreationTokens"`
-					ThoughtTokensCamel    *int `json:"thoughtTokens"`
-					ReasoningTokensCamel  *int `json:"reasoningTokens"`
 				} `json:"usage"`
 				Meta struct {
-					SessionID string `json:"sessionId"`
-					Usage     struct {
-						InputTokens         *int   `json:"inputTokens"`
-						OutputTokens        *int   `json:"outputTokens"`
-						CachedReadTokens    *int   `json:"cachedReadTokens"`
-						CacheCreationTokens *int   `json:"cacheCreationTokens"`
-						CachedWriteTokens   *int   `json:"cachedWriteTokens"`
-						ReasoningTokens     *int   `json:"reasoningTokens"`
-						ThoughtTokens       *int   `json:"thoughtTokens"`
-						CostUSDTicks        *int64 `json:"costUsdTicks"`
-					} `json:"usage"`
+					SessionID string           `json:"sessionId"`
+					Usage     pricing.ACPUsage `json:"usage"`
 				} `json:"_meta"`
 			} `json:"result"`
 		}
@@ -1304,45 +1259,15 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 					return "", nil, nil, true, fmt.Errorf("%s usage %s ended with %q", provider, filepath.Base(path), event.Result.StopReason)
 				}
 				terminals++
-				switch {
-				case event.Result.Meta.Usage.InputTokens != nil:
-					cacheCreation := event.Result.Meta.Usage.CacheCreationTokens
-					if cacheCreation == nil {
-						cacheCreation = event.Result.Meta.Usage.CachedWriteTokens
+				acp := event.Result.Meta.Usage
+				if acp.InputTokens == nil {
+					acp = event.Result.Usage.ACPUsage
+				}
+				if acp.InputTokens != nil {
+					usage = append(usage, acp.StreamUsage(provider))
+					if cost := acp.ReportedCost(); cost != nil {
+						reportedCost = cost
 					}
-					reasoning := event.Result.Meta.Usage.ReasoningTokens
-					if reasoning == nil {
-						reasoning = event.Result.Meta.Usage.ThoughtTokens
-					}
-					usage = append(usage, streamTokenUsage{
-						InputTokens:            event.Result.Meta.Usage.InputTokens,
-						OutputTokens:           event.Result.Meta.Usage.OutputTokens,
-						CacheReadInputTokens:   event.Result.Meta.Usage.CachedReadTokens,
-						CacheCreationTokens:    cacheCreation,
-						ReasoningTokens:        reasoning,
-						InputIncludesCacheRead: true,
-					})
-					if event.Result.Meta.Usage.CostUSDTicks != nil {
-						cost := float64(*event.Result.Meta.Usage.CostUSDTicks) / 1e10
-						reportedCost = &cost
-					}
-				case event.Result.Usage.InputTokensCamel != nil:
-					cacheCreation := event.Result.Usage.CachedWriteCamel
-					if cacheCreation == nil {
-						cacheCreation = event.Result.Usage.CacheCreationCamel
-					}
-					reasoning := event.Result.Usage.ThoughtTokensCamel
-					if reasoning == nil {
-						reasoning = event.Result.Usage.ReasoningTokensCamel
-					}
-					usage = append(usage, streamTokenUsage{
-						InputTokens:            event.Result.Usage.InputTokensCamel,
-						OutputTokens:           event.Result.Usage.OutputTokensCamel,
-						CacheReadInputTokens:   event.Result.Usage.CachedReadTokensCamel,
-						CacheCreationTokens:    cacheCreation,
-						ReasoningTokens:        reasoning,
-						InputIncludesCacheRead: true,
-					})
 				}
 			}
 			continue
@@ -1373,13 +1298,14 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 				if event.Result.Status != "SUCCESS" {
 					return "", nil, nil, false, fmt.Errorf("antigravity usage %s ended with %q", filepath.Base(path), event.Result.Status)
 				}
-				zero := 0
-				usage = append(usage, streamTokenUsage{
-					InputTokens:          event.Result.Usage.InputTokens,
-					OutputTokens:         event.Result.Usage.OutputTokens,
-					CacheReadInputTokens: event.Result.Usage.CacheReadTokens,
-					CacheCreationTokens:  &zero,
-					ReasoningTokens:      event.Result.Usage.ThinkingTokens,
+				legacy := event.Result.Usage
+				usage = append(usage, pricing.StreamUsage{
+					InputTokens:            legacy.InputTokens,
+					OutputTokens:           legacy.OutputTokens,
+					CacheReadInputTokens:   legacy.CacheReadTokens,
+					CacheCreationTokens:    new(0),
+					InputIncludesCacheRead: true,
+					ReasoningTokens:        legacy.ThinkingTokens,
 				})
 			}
 		default:
@@ -1396,72 +1322,6 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 		return "", nil, nil, isACP, fmt.Errorf("%s usage %s has no single successful terminal event with usage", provider, filepath.Base(path))
 	}
 	return id, usage, reportedCost, isACP, nil
-}
-
-func priceStreamRequest(label, provider, model string, usage streamTokenUsage, pricing benchmarkPricing) (costRange, error) {
-	entry, ok := pricing.Providers[provider][model]
-	if !ok {
-		return costRange{}, fmt.Errorf("%s usage %s has no pricing for model %q", provider, label, model)
-	}
-	if usage.InputTokens == nil || usage.OutputTokens == nil || *usage.InputTokens < 0 || *usage.OutputTokens < 0 {
-		return costRange{}, fmt.Errorf("%s usage %s has incomplete request-level token evidence", provider, label)
-	}
-	cacheRead, creation, contextKnown := 0, 0, true
-	if usage.CacheReadInputTokens == nil {
-		contextKnown = false
-	} else {
-		cacheRead = *usage.CacheReadInputTokens
-	}
-	if usage.CacheCreationTokens == nil {
-		contextKnown = false
-	} else {
-		creation = *usage.CacheCreationTokens
-	}
-	if cacheRead < 0 || creation < 0 {
-		return costRange{}, fmt.Errorf("%s usage %s has invalid cache token counts", provider, label)
-	}
-	if usage.ReasoningTokens != nil && (*usage.ReasoningTokens < 0 || *usage.ReasoningTokens > *usage.OutputTokens) {
-		return costRange{}, fmt.Errorf("%s usage %s has invalid reasoning tokens", provider, label)
-	}
-	ordinaryInput := *usage.InputTokens
-	if provider == adapterAntigravity || usage.InputIncludesCacheRead {
-		if cacheRead > ordinaryInput {
-			return costRange{}, fmt.Errorf("%s usage %s has more cached than total input tokens", provider, label)
-		}
-		ordinaryInput -= cacheRead
-		if creation > ordinaryInput {
-			return costRange{}, fmt.Errorf("%s usage %s has more cached than total input tokens", provider, label)
-		}
-		ordinaryInput -= creation
-	}
-	// Legacy Grok CLI reports ordinary input and cache reads separately, while
-	// Antigravity and Grok ACP report input totals that include cache reads and
-	// cache creation tokens. Both are subtracted so cache creation is priced
-	// once at its configured rate and never double counted. Their documented
-	// reasoning usage is a subset of output, so it is validated but not priced separately.
-	return priceUsageBands(provider, label, entry, ordinaryInput, cacheRead, creation, *usage.OutputTokens, contextKnown, pricing.UnitTokens)
-}
-
-func priceUsageBands(provider, label string, entry pricingModel, ordinaryInput, cached, creation, output int, contextKnown bool, unit int) (costRange, error) {
-	bands := []string{shortContextBand}
-	if entry.LongContextThresholdTokens > 0 {
-		if !contextKnown {
-			bands = []string{shortContextBand, longContextBand}
-		} else if ordinaryInput+cached+creation > entry.LongContextThresholdTokens {
-			bands = []string{longContextBand}
-		}
-	}
-	result := costRange{minimum: math.Inf(1), maximum: math.Inf(-1)}
-	for _, band := range bands {
-		rates, ok := extractPricingBandRates(entry.Rates[band])
-		if !ok {
-			return costRange{}, fmt.Errorf("%s usage %s has incomplete %s pricing", provider, label, band)
-		}
-		value := (float64(ordinaryInput)*rates.uncachedInput + float64(cached)*rates.cacheRead + float64(creation)*rates.cacheCreation + float64(output)*rates.output) / float64(unit)
-		result.minimum = math.Min(result.minimum, value)
-		result.maximum = math.Max(result.maximum, value)
-	}
-	return result, nil
 }
 
 func parseClaudeSessionCost(path string) (string, float64, error) {
@@ -1500,63 +1360,6 @@ func parseClaudeSessionCost(path string) (string, float64, error) {
 	return sessionID, *totalCost, nil
 }
 
-type benchmarkPricing struct {
-	UnitTokens int                                `yaml:"unit_tokens"`
-	Providers  map[string]map[string]pricingModel `yaml:"providers"`
-}
-
-type pricingModel struct {
-	EffectiveFrom              string                        `yaml:"effective_from"`
-	SourceURL                  string                        `yaml:"source_url"`
-	ReasoningOutput            string                        `yaml:"reasoning_output"`
-	LongContextThresholdTokens int                           `yaml:"long_context_threshold_tokens"`
-	Rates                      map[string]map[string]float64 `yaml:"rates"`
-}
-
-type pricingBandRates struct {
-	uncachedInput float64
-	cacheCreation float64
-	cacheRead     float64
-	output        float64
-}
-
-func extractPricingBandRates(rates map[string]float64) (pricingBandRates, bool) {
-	uncached, uncachedOK := rates["uncached_input_tokens"]
-	creation, creationOK := rates["cache_creation_input_tokens"]
-	cacheRead, cacheReadOK := rates["cache_read_input_tokens"]
-	output, outputOK := rates["output_tokens"]
-	if !uncachedOK || !creationOK || !cacheReadOK || !outputOK {
-		return pricingBandRates{}, false
-	}
-	for _, value := range []float64{uncached, creation, cacheRead, output} {
-		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
-			return pricingBandRates{}, false
-		}
-	}
-	return pricingBandRates{
-		uncachedInput: uncached,
-		cacheCreation: creation,
-		cacheRead:     cacheRead,
-		output:        output,
-	}, true
-}
-
-func validatePricingEntryRates(provider, model string, entry pricingModel) error {
-	if entry.LongContextThresholdTokens < 0 {
-		return fmt.Errorf("benchmark pricing %s/%s has negative long_context_threshold_tokens", provider, model)
-	}
-	requiredBands := []string{shortContextBand}
-	if entry.LongContextThresholdTokens > 0 {
-		requiredBands = append(requiredBands, longContextBand)
-	}
-	for _, band := range requiredBands {
-		if _, ok := extractPricingBandRates(entry.Rates[band]); !ok {
-			return fmt.Errorf("benchmark pricing %s/%s has incomplete %s rates", provider, model, band)
-		}
-	}
-	return nil
-}
-
 func pricingRequired(provider string) bool {
 	switch provider {
 	case adapterCodex, adapterGrok, adapterAntigravity:
@@ -1566,66 +1369,27 @@ func pricingRequired(provider string) bool {
 	}
 }
 
-func pricingModelKey(provider, model string) string {
-	if provider == adapterCodex {
-		return strings.TrimPrefix(model, "openai/")
-	}
-	return model
-}
-
-func validatePricingModel(pricing benchmarkPricing, provider, model string) error {
+func validatePricingModel(table pricing.Table, provider, model string) error {
 	if !pricingRequired(provider) {
 		return nil
 	}
-	key := pricingModelKey(provider, model)
-	entry, ok := pricing.Providers[provider][key]
-	if !ok {
-		return fmt.Errorf("missing pricing for %s model %q in internal/benchmark/assets/pricing.yaml", provider, key)
-	}
-	return validatePricingEntryRates(provider, key, entry)
-}
-
-func validateStudyPricing(prepared preparedStudy) error {
-	pricing, err := loadBenchmarkPricing()
-	if err != nil {
-		return err
-	}
-	for _, experiment := range prepared.experiments {
-		if err := validatePricingModel(pricing, experiment.model.Adapter, experiment.model.RuntimeIdentifier); err != nil {
-			return fmt.Errorf("benchmark experiment %q: %w", experiment.Name, err)
-		}
+	if !table.Has(provider, model) {
+		return fmt.Errorf("missing pricing for %s model %q in internal/pricing/pricing.yaml", provider, model)
 	}
 	return nil
 }
 
-func loadBenchmarkPricing() (benchmarkPricing, error) {
-	data, err := treatmentAssets.ReadFile("assets/pricing.yaml")
+func validateStudyPricing(prepared preparedStudy) error {
+	table, err := pricing.Load()
 	if err != nil {
-		return benchmarkPricing{}, fmt.Errorf("read embedded benchmark pricing: %w", err)
+		return err
 	}
-	return parseBenchmarkPricing(data)
-}
-
-func parseBenchmarkPricing(data []byte) (benchmarkPricing, error) {
-	var pricing benchmarkPricing
-	if err := yaml.Unmarshal(data, &pricing); err != nil {
-		return benchmarkPricing{}, fmt.Errorf("decode embedded benchmark pricing: %w", err)
-	}
-	if pricing.UnitTokens != 1_000_000 || len(pricing.Providers[adapterCodex]) == 0 ||
-		len(pricing.Providers[adapterGrok]) == 0 || len(pricing.Providers[adapterAntigravity]) == 0 {
-		return benchmarkPricing{}, fmt.Errorf("embedded benchmark pricing is incomplete")
-	}
-	for provider, models := range pricing.Providers {
-		for model, entry := range models {
-			if entry.EffectiveFrom == "" || entry.SourceURL == "" || entry.ReasoningOutput != "included_in_output" {
-				return benchmarkPricing{}, fmt.Errorf("embedded benchmark pricing %s/%s is missing source or reasoning provenance", provider, model)
-			}
-			if err := validatePricingEntryRates(provider, model, entry); err != nil {
-				return benchmarkPricing{}, err
-			}
+	for _, experiment := range prepared.experiments {
+		if err := validatePricingModel(table, experiment.model.Adapter, experiment.model.RuntimeIdentifier); err != nil {
+			return fmt.Errorf("benchmark experiment %q: %w", experiment.Name, err)
 		}
 	}
-	return pricing, nil
+	return nil
 }
 
 type dispatchProviderSession struct {
@@ -1759,7 +1523,7 @@ func dispatchRecordsProveCallerCancellation(records []dispatchProviderSession) b
 	return true
 }
 
-func parseCodexSessionCost(path string, pricing benchmarkPricing) (codexSessionUsage, error) {
+func parseCodexSessionCost(path string, table pricing.Table) (codexSessionUsage, error) {
 	file, err := os.Open(path) // #nosec G304 -- path was discovered below the restricted attempt stage.
 	if err != nil {
 		return codexSessionUsage{}, err
@@ -1768,25 +1532,20 @@ func parseCodexSessionCost(path string, pricing benchmarkPricing) (codexSessionU
 	var result codexSessionUsage
 	model := ""
 	seen := make(map[[2]int]bool)
-	exactCost := 0.0
-	cacheWriteTelemetryComplete := true
-	cacheWriteTelemetryPopulated := false
+	var cost pricing.CodexCost
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
 		var event struct {
 			Type    string `json:"type"`
 			Payload struct {
-				ID     string          `json:"id"`
-				Source any             `json:"source"`
-				Model  string          `json:"model"`
-				Type   string          `json:"type"`
-				Name   string          `json:"name"`
-				Item   json.RawMessage `json:"item"`
-				Info   *struct {
-					Last  *codexTokenUsage `json:"last_token_usage"`
-					Total *codexTokenUsage `json:"total_token_usage"`
-				} `json:"info"`
+				ID     string                   `json:"id"`
+				Source any                      `json:"source"`
+				Model  string                   `json:"model"`
+				Type   string                   `json:"type"`
+				Name   string                   `json:"name"`
+				Item   json.RawMessage          `json:"item"`
+				Info   *pricing.CodexTokenCount `json:"info"`
 			} `json:"payload"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
@@ -1833,24 +1592,14 @@ func parseCodexSessionCost(path string, pricing benchmarkPricing) (codexSessionU
 				return codexSessionUsage{}, fmt.Errorf("codex session %s has incomplete request-level token usage", filepath.Base(path))
 			}
 			last, cumulative := *event.Payload.Info.Last, *event.Payload.Info.Total
-			signature := [2]int{cumulative.InputTokens, cumulative.OutputTokens}
+			signature := cumulative.RequestKey()
 			if seen[signature] {
 				continue
 			}
 			seen[signature] = true
-			requestCost, exact, err := priceCodexRequest(filepath.Base(path), model, last, pricing)
-			if err != nil {
+			if err := cost.AddRequest(table, filepath.Base(path), model, last); err != nil {
 				return codexSessionUsage{}, err
 			}
-			result.cost.add(requestCost)
-			if exact == nil {
-				cacheWriteTelemetryComplete = false
-				continue
-			}
-			if *last.CacheWriteInputTokens > 0 {
-				cacheWriteTelemetryPopulated = true
-			}
-			exactCost += *exact
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -1860,10 +1609,7 @@ func parseCodexSessionCost(path string, pricing benchmarkPricing) (codexSessionU
 		return codexSessionUsage{}, fmt.Errorf("codex session %s has incomplete identity or billing evidence", filepath.Base(path))
 	}
 	result.hasCompleteUsage = len(seen) > 0
-	if cacheWriteTelemetryComplete && cacheWriteTelemetryPopulated {
-		result.cost.minimum = exactCost
-		result.cost.maximum = exactCost
-	}
+	result.cost = cost.Range()
 	return result, nil
 }
 
@@ -1898,42 +1644,6 @@ func codexEventUsedWebSearch(eventType, payloadType, toolName string, rawItem js
 		}
 	}
 	return false
-}
-
-func priceCodexRequest(label, model string, usage codexTokenUsage, pricing benchmarkPricing) (costRange, *float64, error) {
-	if usage.InputTokens < usage.CachedInputTokens || usage.InputTokens < 0 ||
-		usage.CachedInputTokens < 0 || usage.OutputTokens < 0 {
-		return costRange{}, nil, fmt.Errorf("codex usage %s has invalid token usage", label)
-	}
-	key := pricingModelKey(adapterCodex, model)
-	entry, ok := pricing.Providers[adapterCodex][key]
-	if !ok {
-		return costRange{}, nil, fmt.Errorf("codex usage %s has no pricing for model %q", label, key)
-	}
-	band := shortContextBand
-	if entry.LongContextThresholdTokens > 0 && usage.InputTokens > entry.LongContextThresholdTokens {
-		band = longContextBand
-	}
-	rates, ok := extractPricingBandRates(entry.Rates[band])
-	if !ok {
-		return costRange{}, nil, fmt.Errorf("codex usage %s has incomplete %s pricing for model %q", label, band, key)
-	}
-	uncached := usage.InputTokens - usage.CachedInputTokens
-	fixed := float64(usage.CachedInputTokens)*rates.cacheRead +
-		float64(usage.OutputTokens)*rates.output
-	cost := costRange{
-		minimum: (float64(uncached)*math.Min(rates.uncachedInput, rates.cacheCreation) + fixed) / float64(pricing.UnitTokens),
-		maximum: (float64(uncached)*math.Max(rates.uncachedInput, rates.cacheCreation) + fixed) / float64(pricing.UnitTokens),
-	}
-	if usage.CacheWriteInputTokens == nil || *usage.CacheWriteInputTokens < 0 ||
-		usage.InputTokens < usage.CachedInputTokens+*usage.CacheWriteInputTokens {
-		return cost, nil, nil
-	}
-	ordinaryInput := usage.InputTokens - usage.CachedInputTokens - *usage.CacheWriteInputTokens
-	exact := (float64(ordinaryInput)*rates.uncachedInput +
-		float64(*usage.CacheWriteInputTokens)*rates.cacheCreation + fixed) /
-		float64(pricing.UnitTokens)
-	return cost, &exact, nil
 }
 
 func float64Pointer(value float64) *float64 { return &value }

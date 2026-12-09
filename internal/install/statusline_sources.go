@@ -55,7 +55,7 @@ func (inst *installer) writeStatuslineSources() error {
 		return err
 	}
 	for _, source := range StatuslineSourceTemplates() {
-		if !statuslineSourceEnabled(cfg, source.RelPath) {
+		if !StatuslineSourceEnabled(cfg, source.RelPath) {
 			continue
 		}
 		if err := inst.writeStatuslineSource(source); err != nil {
@@ -65,12 +65,21 @@ func (inst *installer) writeStatuslineSources() error {
 	return nil
 }
 
-func statuslineSourceEnabled(cfg *config.Config, relPath string) bool {
+// StatuslineSourceEnabled reports whether an enabled agent uses the editable
+// source. Antigravity and Grok run the Claude script.
+func StatuslineSourceEnabled(cfg *config.Config, relPath string) bool {
+	agents := cfg.Agents
+	uses := func(agentEnabled, statusline *bool) bool {
+		return config.IsAgentEnabled(agentEnabled) && cfg.StatuslineEnabled(statusline)
+	}
 	switch relPath {
 	case claudeStatuslineSourceRelPath:
-		return config.ClaudeStatuslineEnabled(cfg.Agents.Claude)
+		return uses(agents.Claude.Enabled, agents.Claude.Statusline) ||
+			uses(agents.ClaudeVSCode.Enabled, agents.Claude.Statusline) ||
+			uses(agents.Antigravity.Enabled, agents.Antigravity.Statusline) ||
+			uses(agents.Grok.Enabled, agents.Grok.Statusline)
 	case codexStatuslineSourceRelPath:
-		return config.CodexStatuslineEnabled(cfg.Agents.Codex)
+		return uses(agents.Codex.Enabled, agents.Codex.Statusline)
 	default:
 		return false
 	}
@@ -255,6 +264,9 @@ func statuslineSourceByRelPath(relPath string) (StatuslineSourceTemplate, bool) 
 }
 
 func statuslineSourceEnabledAfterMigrations(cfg *config.Config, relPath string, plan migrationPlan) bool {
+	if StatuslineSourceEnabled(cfg, relPath) {
+		return true
+	}
 	var key string
 	switch relPath {
 	case claudeStatuslineSourceRelPath:

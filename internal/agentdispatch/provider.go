@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,7 +52,11 @@ const (
 	textDeltaActivity               = "text_delta"
 	thoughtActivity                 = "thought"
 	grokToolUpdateType              = "tool_call_update"
-	grokUsageEventType              = "usage"
+	jsonUsageKey                    = "usage"
+	jsonPayloadKey                  = "payload"
+	museModelsKey                   = "models"
+	usageInputTokenKey              = "input_tokens"
+	usageOutputTokenKey             = "output_tokens"
 	grokToolUpdateTruncatedNotice   = "\n\n[Agent Layer truncated this Grok tool update after retaining 512 bytes.]\n"
 	antigravityEffortLow            = "low"
 	antigravityEffortMedium         = "medium"
@@ -131,12 +136,12 @@ type providerEvent struct {
 	Answer          string
 	Activity        string
 	Reason          string
-	// Usage is retained in provider.stdout for benchmark attribution.  The
-	// reducer keeps it visible to structured consumers rather than discarding
-	// the only request-level billing evidence.
-	Recovery  *museRecoveryBaseline      `json:",omitempty"`
-	Lifecycle *providerLifecycleSnapshot `json:",omitempty"`
-	Usage     map[string]any
+	// Usage is the invocation usage reported so far. usageSessionTotal marks
+	// Claude totals that also cover earlier invocations of the session.
+	Recovery          *museRecoveryBaseline      `json:",omitempty"`
+	Lifecycle         *providerLifecycleSnapshot `json:",omitempty"`
+	Usage             *Usage                     `json:",omitempty"`
+	usageSessionTotal bool
 }
 
 const (
@@ -301,7 +306,8 @@ func buildProviderCommandForSession(
 	case AgentClaude:
 		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentCodex:
-		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
+		benchmarkWorkspace, _ := clients.GetEnv(env, config.EnvBenchmarkWorkspace)
+		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active || benchmarkWorkspace != "", diagnostics)
 	case AgentAntigravity:
 		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, overrides, run)
 	case AgentGrok:
@@ -395,7 +401,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	return command, nil
 }
 
-func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
+func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{execSubcommand}
 	if mode == dispatchModeResume {
 		args = append(args, "resume")
@@ -419,7 +425,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		if !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexSandboxModeKey) {
 			args = append(args, "-c", config.CodexSandboxModeKey+"="+config.CodexSandboxDangerFullAccess)
 		}
-		if !benchmarkActive && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexWebSearchKey) {
+		if !disableWebSearch && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexWebSearchKey) {
 			args = append(args, "-c", "web_search=live")
 		}
 	} else if !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexSandboxModeKey) {
@@ -429,7 +435,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		// allowlisted command is approved and then fails on its first write.
 		args = append(args, "-c", config.CodexSandboxModeKey+"="+codexDispatchSandboxMode(project.Config, project.CommandsAllow))
 	}
-	if benchmarkActive {
+	if disableWebSearch {
 		args = append(args, "-c", config.CodexWebSearchKey+"=disabled")
 	}
 	if len(overrides.MCP) > 0 {
@@ -825,6 +831,31 @@ type museReducer struct {
 	recovery           *museRecoveryBaseline
 	lineageSource      string
 	candidateRunID     string
+	// rootRuns lists every root run of this invocation. usageByRun holds the
+	// latest run.usage snapshot for each run in the stream.
+	rootRuns   []string
+	usageByRun map[string]*Usage
+}
+
+func (m *museReducer) setRoot(runID string) {
+	m.rootRunID = runID
+	if !slices.Contains(m.rootRuns, runID) {
+		m.rootRuns = append(m.rootRuns, runID)
+	}
+}
+
+// usage totals the invocation's root runs. A run without telemetry leaves
+// the totals unknown, which an empty Usage reports.
+func (m *museReducer) usage() *Usage {
+	var total *Usage
+	for _, id := range m.rootRuns {
+		run := m.usageByRun[id]
+		if run == nil {
+			return &Usage{}
+		}
+		total = addUsage(total, run)
+	}
+	return total
 }
 
 func (m *museReducer) reduce(value map[string]any) []providerEvent {
@@ -838,11 +869,18 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse event returned a different provider session ID"}}
 	}
 	payloadType, _ := value["payload_type"].(string)
-	payload, _ := mapValueV013(value, "payload")
+	payload, _ := mapValueV013(value, jsonPayloadKey)
 	commandID, _ := payload["command_id"].(string)
 	runStream, _ := mapValueV013(payload, "run_stream")
 	runKind, _ := runStream[jsonKindKey].(string)
 	runID, _ := runStream["id"].(string)
+	if payloadType == "run.usage" && streamID == m.expectedSession && runKind == museRunStreamKind && runID != "" && runID == commandID {
+		if m.usageByRun == nil {
+			m.usageByRun = make(map[string]*Usage)
+		}
+		m.usageByRun[runID] = museUsage(payload)
+		return []providerEvent{{Kind: eventProgress, Activity: payloadType, Usage: m.usage()}}
+	}
 	// A text-bearing terminal closes a provider turn, but an authenticated
 	// background command can still continue the workflow in this invocation.
 	if payloadType == "runtime.command.accepted" && m.terminalSeen &&
@@ -870,9 +908,9 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 			m.awaitingBackground = false
 			m.backgroundRunID = ""
 		}
-		m.rootRunID = runID
+		m.setRoot(runID)
 		m.lineageSource = museRootLinked
-		return []providerEvent{{Kind: eventSession, SessionID: streamID}, {Kind: eventProgress, Activity: payloadType}}
+		return []providerEvent{{Kind: eventSession, SessionID: streamID}, {Kind: eventProgress, Activity: payloadType, Usage: m.usage()}}
 	}
 	if payloadType == "task.stream.linked" && m.rootRunID == "" && m.candidateRunID == "" && streamKind == eventSession && streamID == m.expectedSession && commandID != "" && commandID == runID && runKind == museRunStreamKind {
 		m.candidateRunID = runID
@@ -893,7 +931,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		m.recovery = observed
 	}
 	if m.rootRunID == "" && m.recovery != nil && m.recovery.RootID != "" {
-		m.rootRunID = m.recovery.RootID
+		m.setRoot(m.recovery.RootID)
 		m.lineageSource = museSessionRead
 		if m.recovery.Source != "" {
 			m.lineageSource = m.recovery.Source
@@ -910,21 +948,22 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	if m.lineageSource == museRecoveredRoot && terminal != m.recovery.TerminalState {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse terminal conflicts with authoritative recovered state"}}
 	}
+	usage := m.usage()
 	if payloadType != "run.terminal.completed" || terminal != "completed" {
 		reason, _ := payload[jsonReasonKey].(string)
 		if reason == "" {
 			reason = "Muse reported terminal state " + terminal
 		}
-		return []providerEvent{{Kind: eventFailure, Reason: reason}}
+		return []providerEvent{{Kind: eventFailure, Reason: reason, Usage: usage}}
 	}
 	answer, _ := payload[jsonTextKey].(string)
 	if answer == "" {
 		// This is turn completion, not invocation completion. Do not trigger
 		// termination or the provider shutdown deadline while its workflow runs.
 		m.awaitingBackground = true
-		return []providerEvent{{Kind: eventProgress, Activity: "muse_waiting_for_background_answer"}}
+		return []providerEvent{{Kind: eventProgress, Activity: "muse_waiting_for_background_answer", Usage: usage}}
 	}
-	events := []providerEvent{{Kind: eventAnswer, Answer: answer}, {Kind: eventComplete}}
+	events := []providerEvent{{Kind: eventAnswer, Answer: answer, Usage: usage}, {Kind: eventComplete}}
 	if m.recovery != nil && m.lineageSource != museRootLinked {
 		events = append([]providerEvent{{Kind: eventSession, SessionID: m.expectedSession}}, events...)
 	}
@@ -1027,6 +1066,8 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 		}
 		return consumeEvent(event)
 	}
+	var claudeModel string
+	var claudeTotal *Usage
 	claudeTasks := claudeTaskTracker{outstanding: make(map[string]struct{})}
 	claudeSessionMCP := claudeSessionMCPTracker{expected: expectedSessionMCP}
 	finish := func() error {
@@ -1117,7 +1158,22 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 					lineageEvents = normalizer.reduce(record)
 				}
 			}
-			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, reduceClaudeEvent(expectedSession, record.Fields)))
+			if record.Fields[jsonTypeKey] == claudeSystemEventType && record.Fields["subtype"] == "init" {
+				claudeModel, _ = record.Fields[modelParameter].(string)
+			}
+			events = reduceClaudeEvent(expectedSession, record.Fields)
+			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, events))
+			id, _ := firstStringV013(record.Fields, "session_id", jsonSessionIDCamelKey)
+			if record.Fields[jsonTypeKey] == jsonResultKey && id != "" && id == expectedSession && len(events) > 0 {
+				// The first event carries usage so that a cancellation recorded
+				// while the result is processed still keeps what it spent.
+				usage, sessionTotal := claudeUsage(record.Fields, claudeModel)
+				if !sessionTotal {
+					claudeTotal = addUsage(claudeTotal, usage)
+					usage = claudeTotal
+				}
+				events[0].Usage, events[0].usageSessionTotal = usage, sessionTotal
+			}
 		case AgentCodex:
 			events = reduceCodexEvent(record.Fields)
 		case AgentMuse:

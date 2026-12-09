@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
@@ -41,20 +42,6 @@ func buildSummary(c *Choices) string {
 			sb.WriteString(messages.WizardSummaryCodexPluginsEnabled)
 		} else {
 			sb.WriteString(messages.WizardSummaryCodexPluginsDisabled)
-		}
-	}
-	if c.ClaudeStatuslineTouched && claudeToggleVisible(c) {
-		if c.ClaudeStatusline {
-			sb.WriteString(messages.WizardSummaryClaudeStatuslineEnabled)
-		} else {
-			sb.WriteString(messages.WizardSummaryClaudeStatuslineDisabled)
-		}
-	}
-	if c.CodexStatuslineTouched && codexStatuslineToggleVisible(c) {
-		if c.CodexStatusline {
-			sb.WriteString(messages.WizardSummaryCodexStatuslineEnabled)
-		} else {
-			sb.WriteString(messages.WizardSummaryCodexStatuslineDisabled)
 		}
 	}
 	// Disable toggles print a line only when the feature is actually disabled;
@@ -145,6 +132,32 @@ func buildSummary(c *Choices) string {
 	return sb.String()
 }
 
+// buildStatuslineSummary reports the project default and the per-agent
+// statusline values that take precedence over it.
+func buildStatuslineSummary(cfg *config.Config) string {
+	enabled := cfg.StatuslineEnabled(nil)
+	summary := messages.WizardSummaryStatuslineDisabled
+	if enabled {
+		summary = messages.WizardSummaryStatuslineEnabled
+	}
+	agents := cfg.Agents
+	for _, override := range []struct {
+		agent string
+		value *bool
+	}{
+		{AgentAntigravity, agents.Antigravity.Statusline},
+		{AgentClaude, agents.Claude.Statusline},
+		{AgentCodex, agents.Codex.Statusline},
+		{AgentGrok, agents.Grok.Statusline},
+		{AgentMuse, agents.Muse.Statusline},
+	} {
+		if override.value != nil && *override.value != enabled {
+			summary += fmt.Sprintf(messages.WizardSummaryStatuslineOverrideFmt, override.agent, *override.value)
+		}
+	}
+	return summary
+}
+
 func writeGitTrackingSummaryLine(sb *strings.Builder, label string, tracked bool) {
 	if tracked {
 		fmt.Fprintf(sb, messages.WizardSummaryGitTrackedFmt, label)
@@ -158,13 +171,6 @@ func writeGitTrackingSummaryLine(sb *strings.Builder, label string, tracked bool
 // extension enabled. Both surfaces read the shared .codex/config.toml.
 func codexRuntimeToggleVisible(c *Choices) bool {
 	return !c.EnabledAgentsTouched || c.EnabledAgents[AgentCodex] || c.EnabledAgents[AgentVSCode]
-}
-
-// codexStatuslineToggleVisible reports whether the terminal-only Codex
-// statusline toggle applies: the agent step was either untouched or left the
-// Codex CLI enabled.
-func codexStatuslineToggleVisible(c *Choices) bool {
-	return !c.EnabledAgentsTouched || c.EnabledAgents[AgentCodex]
 }
 
 // claudeToggleVisible reports whether a Claude per-feature toggle applies: the

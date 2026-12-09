@@ -415,7 +415,6 @@ func TestPromptModels_SetsDisableToggles(t *testing.T) {
 		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
 			if title == messages.WizardCodexFeaturesTitle {
 				assert.ElementsMatch(t, []string{
-					messages.WizardCodexFeatureStatuslineLabel,
 					messages.WizardCodexFeatureAppsLabel,
 					messages.WizardCodexFeaturePluginsLabel,
 					messages.WizardCodexFeatureBrowserLabel,
@@ -527,7 +526,7 @@ func TestPromptEnabledAgents_ResetsDisableToggles(t *testing.T) {
 
 // TestPromptEnabledAgents_VSCodeOnlyPreservesCodexRuntimeChoices pins reset
 // behavior: the VS Code extension consumes CODEX_HOME and shared runtime
-// features, but cannot use the terminal-only Codex statusline.
+// features, alongside the project statusline default.
 func TestPromptEnabledAgents_VSCodeOnlyPreservesCodexRuntimeChoices(t *testing.T) {
 	choices := NewChoices()
 	choices.CodexLocalConfigDir = true
@@ -538,8 +537,8 @@ func TestPromptEnabledAgents_VSCodeOnlyPreservesCodexRuntimeChoices(t *testing.T
 	choices.CodexPluginsTouched = true
 	choices.CodexDisableBrowser = true
 	choices.CodexDisableBrowserTouched = true
-	choices.CodexStatusline = true
-	choices.CodexStatuslineTouched = true
+	choices.Statusline = true
+	choices.StatuslineTouched = true
 
 	ui := &MockUI{
 		MultiSelectFunc: func(_ string, _ []string, selected *[]string) error {
@@ -560,8 +559,8 @@ func TestPromptEnabledAgents_VSCodeOnlyPreservesCodexRuntimeChoices(t *testing.T
 	assert.True(t, choices.CodexPluginsTouched)
 	assert.True(t, choices.CodexDisableBrowser)
 	assert.True(t, choices.CodexDisableBrowserTouched)
-	assert.False(t, choices.CodexStatusline)
-	assert.False(t, choices.CodexStatuslineTouched)
+	assert.True(t, choices.Statusline)
+	assert.True(t, choices.StatuslineTouched)
 }
 
 // TestPatchConfig_EndToEndDisableToggles confirms the prompt choices flow
@@ -687,59 +686,35 @@ func TestInitializeChoices_QuestionToolReadBackPrecedence(t *testing.T) {
 }
 
 func TestInitializeChoices_StatuslineWizardDefaults(t *testing.T) {
-	falseValue := false
-	trueValue := true
-
-	tests := []struct {
-		name        string
-		claudeValue *bool
-		codexValue  *bool
-		wantClaude  bool
-		wantCodex   bool
+	enabled, disabled := true, false
+	for _, tc := range []struct {
+		name    string
+		setting *bool
+		want    bool
 	}{
-		{
-			name:       "absent config defaults enabled in wizard",
-			wantClaude: true,
-			wantCodex:  true,
-		},
-		{
-			name:        "explicit false remains disabled",
-			claudeValue: &falseValue,
-			codexValue:  &falseValue,
-		},
-		{
-			name:        "explicit true remains enabled",
-			claudeValue: &trueValue,
-			codexValue:  &trueValue,
-			wantClaude:  true,
-			wantCodex:   true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		{name: "existing project with no default"},
+		{name: "explicit off", setting: &disabled},
+		{name: "explicit on", setting: &enabled, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.ProjectConfig{
 				Config: config.Config{
+					Statusline: config.StatuslineConfig{Enabled: tc.setting},
 					Agents: config.AgentsConfig{
-						Claude: config.ClaudeConfig{Statusline: tt.claudeValue},
-						Codex:  config.CodexConfig{Statusline: tt.codexValue},
+						Claude: config.ClaudeConfig{Statusline: &enabled},
+						Codex:  config.CodexConfig{Statusline: &disabled},
 					},
 				},
 				Root: t.TempDir(),
 			}
-
 			choices, err := initializeChoices(cfg)
-			if err != nil {
-				t.Fatalf("initializeChoices: %v", err)
-			}
-			if choices.ClaudeStatusline != tt.wantClaude {
-				t.Fatalf("ClaudeStatusline = %v, want %v", choices.ClaudeStatusline, tt.wantClaude)
-			}
-			if choices.CodexStatusline != tt.wantCodex {
-				t.Fatalf("CodexStatusline = %v, want %v", choices.CodexStatusline, tt.wantCodex)
-			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, choices.Statusline)
 		})
 	}
+	choices := NewChoices()
+	applyFreshSetupDefaults(choices)
+	assert.True(t, choices.Statusline)
 }
 
 func TestInitializeChoices_AntigravityModelReadBack(t *testing.T) {

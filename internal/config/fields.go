@@ -88,6 +88,9 @@ var fields = []FieldDef{
 	{Key: DispatchSessionRetentionDaysFieldKey, Type: FieldPositiveInt},
 	{Key: DispatchReservationExpiryDaysFieldKey, Type: FieldPositiveInt},
 	{Key: "notifications.chime", Type: FieldBool},
+	{Key: "statusline.enabled", Type: FieldBool},
+	{Key: "agents.antigravity.statusline", Type: FieldBool},
+	{Key: "agents.grok.statusline", Type: FieldBool},
 	{Key: "agents.antigravity.enabled", Type: FieldBool, Required: true},
 	{
 		Key:         AntigravityModelFieldKey,
@@ -106,7 +109,7 @@ var fields = []FieldDef{
 		AllowCustom: true,
 		Options:     claudeReasoningEffortOptions,
 	},
-	// statusline is explicit opt-in and is surfaced in the wizard. It remains in
+	// statusline overrides the project default. It remains in
 	// the field catalog so upgrade migrations render clean true/false prompts.
 	{Key: "agents.claude.statusline", Type: FieldBool},
 	{Key: "agents.claude_vscode.enabled", Type: FieldBool, Required: true},
@@ -123,7 +126,7 @@ var fields = []FieldDef{
 		Options:     codexReasoningEffortOptions,
 	},
 	{Key: "agents.codex.local_config_dir", Type: FieldBool},
-	// statusline is explicit opt-in and is surfaced in the wizard. It remains in
+	// statusline overrides the project default. It remains in
 	// the field catalog so upgrade migrations render clean true/false prompts.
 	{Key: "agents.codex.statusline", Type: FieldBool},
 	{Key: "agents.vscode.enabled", Type: FieldBool, Required: true},
@@ -146,6 +149,7 @@ var fields = []FieldDef{
 		Options:     grokReasoningEffortOptions,
 	},
 	{Key: "agents.muse.enabled", Type: FieldBool},
+	{Key: "agents.muse.statusline", Type: FieldBool},
 	{Key: MuseModelFieldKey, Type: FieldEnum, AllowCustom: true},
 	{Key: MuseReasoningEffortFieldKey, Type: FieldEnum, AllowCustom: true, Options: museReasoningEffortOptions},
 }

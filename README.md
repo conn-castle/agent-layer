@@ -246,12 +246,12 @@ Run `al wizard` any time to interactively configure the most important settings:
 - **Agent Enablement** (Antigravity, Claude, Codex, VS Code, Copilot CLI, Grok, Muse)
 - **Model Selection** (optional; leave blank to use client defaults. Claude, Codex, Grok, Copilot CLI, and Antigravity suggestions come exclusively from the installed harnesses, queried concurrently without sync. Wizard starts discovery before the first prompt and waits only when a model picker needs the result. Discovery failure is shown and still allows the client default or a custom model; there are no bundled model lists or fallbacks. Scripted answers supply explicit values without discovery. Antigravity configuration uses harness display names, while native CLI overrides use model IDs; Claude, Codex, and Grok expose reasoning effort separately where supported)
 - **Feature toggles** — folded into the model step as three per-agent multi-selects (Claude, Codex, and Grok). Each feature is a checkbox where **checked = keep enabled** and unchecking disables it; checkboxes are pre-checked to match your current config, so re-running the wizard without changes makes no edits.
-    - *Claude:* IDE open-file reading, auto-memory, claude.ai connectors, the AskUserQuestion tool, and the Claude status line.
-    - *Codex:* built-in apps (GitHub, Gmail, etc.), browser/computer-use, and the Codex status line.
+    - *Claude:* IDE open-file reading, auto-memory, claude.ai connectors, and the AskUserQuestion tool.
+    - *Codex:* built-in apps (GitHub, Gmail, etc.), plugins, and browser/computer-use.
     - *Grok:* project memory.
     - Unchecking writes the matching `agent_specific` disable key; re-checking removes it, keeping the client's native default — except Codex **apps**, which defaults unchecked and always writes an explicit `features.apps`.
     - The AskUserQuestion toggle instead writes a typed `agents.claude.disable_question_tool` flag, and `al sync` injects the `permissions.deny` entry plus a `PreToolUse` hook (merged with, never replacing, your own deny/hook entries).
-    - Status line checkboxes write explicit `statusline = true` or `statusline = false`; enabling one creates the missing editable source file once and never overwrites an existing source.
+- **Custom status bars** — one question sets `[statusline].enabled` for Claude, Codex, Antigravity, Grok, and Muse. A `statusline` value under `[agents.<name>]` overrides it for that agent. Enabling creates the missing editable source files once and never overwrites an existing source.
 - **Instructions** (None, Rules, or Rules and memory — imports `instructions/rules.md`, and for Rules and memory also `instructions/memory.md` plus project memory docs/templates. Fresh orders are 0 and 10; `al upgrade` converts unmodified existing standard files. Fresh init defaults to Rules and memory. None preserves existing content.)
 - **Git tracking** (choose whether `.agent-layer/` and `docs/agent-layer/` stay trackable or are ignored through the managed `.agent-layer/gitignore.block` source)
 - **Catalog skills** (opt-in: `tavily-web`, `playwright`, `find-docs`, `dispatch-agent`, `skill-sync`, `instruction-sync`, `benchmark`, and development skills; tool rows require their own CLI on PATH; `al doctor` reports missing binaries without blocking agent launch)
@@ -357,6 +357,11 @@ mode = "all"
 # Codex Stop hooks cannot prove semantic task completion; see Notifications below.
 chime = false
 
+[statusline]
+# Custom status bars for Claude Code, Codex, Antigravity, Grok, and Muse. Absent means disabled.
+# A statusline value under [agents.<name>] overrides this for that agent.
+# enabled = false
+
 [agents.antigravity]
 enabled = true
 # Antigravity model/reasoning selection is a single agy model display string.
@@ -377,7 +382,7 @@ enabled = true
 # statusline writes a Claude Code status line. Run `al wizard` or interactive
 # `al upgrade` to enable it and seed .agent-layer/claude-statusline.sh once; on
 # sync that source is copied to .claude/claude-statusline.sh and statusLine is
-# wired into .claude/settings.json. Absent means disabled. Requires jq on PATH.
+# wired into .claude/settings.json. Absent uses [statusline].enabled. Requires jq on PATH.
 # statusline = true
 # Optional `agent_specific` passthrough for Claude (arbitrary JSON keys).
 # Object values are deep-merged into .claude/settings.json; arrays and scalar values are replaced at their key.
@@ -405,7 +410,7 @@ enabled = true
 # local_config_dir = false
 # statusline writes Codex's native status line from the editable
 # .agent-layer/codex-statusline.toml fragment. Run `al wizard` or interactive
-# `al upgrade` to enable it and seed the source once. Absent means disabled.
+# `al upgrade` to enable it and seed the source once. Absent uses [statusline].enabled.
 # statusline = true
 # Optional `agent_specific` passthrough for Codex (arbitrary TOML tables/keys).
 # These are patched into .codex/config.toml and can override top-level managed keys.

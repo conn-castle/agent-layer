@@ -32,10 +32,9 @@ const (
 	WizardSummaryCodexAppsEnabled                = "\nCodex built-in apps: enabled\n"
 	WizardSummaryCodexPluginsDisabled            = "\nCodex plugins: disabled (suppresses plugin skills and plugin tool surfaces)\n"
 	WizardSummaryCodexPluginsEnabled             = "\nCodex plugins: enabled\n"
-	WizardSummaryClaudeStatuslineEnabled         = "\nClaude statusline: enabled\n"
-	WizardSummaryClaudeStatuslineDisabled        = "\nClaude statusline: disabled\n"
-	WizardSummaryCodexStatuslineEnabled          = "\nCodex statusline: enabled\n"
-	WizardSummaryCodexStatuslineDisabled         = "\nCodex statusline: disabled\n"
+	WizardSummaryStatuslineEnabled               = "\nCustom status bars: enabled\n"
+	WizardSummaryStatuslineDisabled              = "\nCustom status bars: disabled\n"
+	WizardSummaryStatuslineOverrideFmt           = "- [agents.%s] statusline = %t takes precedence\n"
 	// Disable-toggle summary lines. Each is emitted only when the toggle is on
 	// (the feature is disabled); leaving a toggle off keeps the client default
 	// and prints nothing.

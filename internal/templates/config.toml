@@ -35,8 +35,14 @@ mcp_tool_timeout_minutes = 40
 # afplay; Linux requires canberra-gtk-play on PATH. Absent or false disables it.
 chime = false
 
+[statusline]
+# Custom status bars for Claude Code, Codex, Antigravity, Grok, and Muse. Absent means disabled.
+# A statusline value under [agents.<name>] overrides this for that agent.
+# enabled = false
+
 [agents.antigravity]
 enabled = false
+# statusline = true # overrides [statusline].enabled
 # Antigravity model selection is projected into .agy/antigravity-cli/settings.json.
 # Run `agy models` for the current CLI surface; some agy model names include
 # effort in the display string.
@@ -70,7 +76,7 @@ enabled = true
 # statusline writes a Claude Code status line. Run `al wizard` to enable it and
 # seed .agent-layer/claude-statusline.sh once; on sync that source is copied to
 # .claude/claude-statusline.sh and statusLine is wired into .claude/settings.json.
-# Absent means disabled. Requires jq on PATH at runtime.
+# Absent uses [statusline].enabled. Requires jq on PATH at runtime.
 # statusline = true
 # Optional `agent_specific` passthrough for Claude (arbitrary JSON keys).
 # Object values are deep-merged into .claude/settings.json; arrays and scalar values are replaced at their key.
@@ -99,7 +105,7 @@ enabled = true
 # local_config_dir = false
 # statusline writes Codex's native status line from the editable
 # .agent-layer/codex-statusline.toml fragment. Run `al wizard` to enable it and
-# seed the source once. Absent means disabled. For provider-native overrides, define
+# seed the source once. Absent uses [statusline].enabled. For provider-native overrides, define
 # agents.codex.agent_specific.tui.status_line directly.
 # statusline = true
 # Optional `agent_specific` passthrough for Codex (arbitrary TOML tables/keys).
@@ -131,6 +137,7 @@ enabled = false
 # model = "..."
 # reasoning_effort is optional; Grok applies it where the active model supports it.
 # reasoning_effort = "high" # none | minimal | low | medium | high | xhigh | max
+# statusline = true # overrides [statusline].enabled
 # GROK_HOME is always set to <repo>/.grok-config for al grok, dispatch, and al vscode.
 # disable_memory = true   # force --no-memory / GROK_MEMORY=0
 # Optional project-scoped Grok plugin settings. Grok only loads plugins,
@@ -142,6 +149,7 @@ enabled = false
 [agents.muse]
 # Optional: missing or false leaves Muse disabled for existing installations.
 enabled = false
+# statusline = true # overrides [statusline].enabled (Muse Code 1.4.0+)
 # model and reasoning_effort are optional; Muse uses its native defaults when omitted.
 # model = "..."
 # reasoning_effort = "high" # none | minimal | low | medium | high | xhigh | max | ultra

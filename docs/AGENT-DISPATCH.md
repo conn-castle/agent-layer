@@ -796,6 +796,28 @@ answers and provider completion events from a failed run remain partial evidence
 `final_answer` stays available only for a completed invocation. Missing,
 unreadable, invalid, or unavailable output fails explicitly.
 
+Terminal responses from `al dispatch wait` and `al dispatch inspect`, including
+their MCP equivalents, can include a `usage` object for that invocation.
+After cancellation, collected usage may appear once the worker finalizes its
+evidence. When a workflow reports a counter for only some turns, that counter
+is omitted from the invocation total.
+
+| Field | Meaning |
+| --- | --- |
+| `model` | Effective model, when known. |
+| `input_tokens`, `cached_input_tokens`, `cache_creation_tokens`, `output_tokens`, `thinking_tokens` | Counts reported by the provider. Fields are omitted when unavailable. An explicit zero is preserved. Depending on the provider, input can include cached tokens and output can include thinking tokens. |
+| `provider_cost_usd` | USD cost reported by the provider, when available. |
+| `estimated_cost_usd` | API-equivalent estimate from Agent Layer's pricing table. Subscription billing is separate from this estimate. The estimate is omitted when model pricing or sufficient token evidence is unavailable. |
+| `cost_usd`, `cost_kind` | The preferred cost and its provenance. `provider_reported` takes precedence over `estimated_api_equivalent`. Both fields are omitted when neither cost is available. |
+
+Today Claude and Grok report their own cost, Codex and Antigravity costs are
+estimates, and Muse reports token counts only.
+
+Usage is saved with the invocation. A Codex continuation reports the increase
+in session counters during that invocation. Claude Code 2.1.305 and earlier
+report only session totals, so their continuations omit `usage`. Older
+invocations and runs without usable telemetry also omit `usage`.
+
 The MCP surface exposes `options`, `start`, `wait`, `continue`, `cancel`, `inspect`,
 and `output` with the `dispatch_` prefix. `reserve` and `start --reservation`
 are CLI only.

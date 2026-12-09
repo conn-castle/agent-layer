@@ -286,7 +286,7 @@ func TestCustomRunnerCostAccountingConformanceAndPreflight(t *testing.T) {
 	if err != nil {
 		t.Fatalf("treatmentClaudeCostForMode: %v", err)
 	}
-	if claudeCost.coordinator.maximum != 0 || math.Abs(claudeCost.child.minimum-1.0) > 1e-9 || claudeCost.invocations != 2 {
+	if claudeCost.coordinator.Maximum != 0 || math.Abs(claudeCost.child.Minimum-1.0) > 1e-9 || claudeCost.invocations != 2 {
 		t.Fatalf("Claude custom-runner cost = %+v", claudeCost)
 	}
 	// Genuine Claude sidechain subagent log tied to a dispatched parent session is allowed.
@@ -330,7 +330,7 @@ func TestCustomRunnerCostAccountingConformanceAndPreflight(t *testing.T) {
 		map[string][]byte{"run-1.json": []byte(`{"id":"run-1","provider_session_id":"sess-1","state":"completed"}`)},
 	)
 	codexCost, err := codexAttemptCostForMode(codexStage, true)
-	if err != nil || codexCost.coordinator.maximum != 0 || codexCost.child.minimum <= 0 || codexCost.invocations != 2 {
+	if err != nil || codexCost.coordinator.Maximum != 0 || codexCost.child.Minimum <= 0 || codexCost.invocations != 2 {
 		t.Fatalf("Codex custom-runner cost = %+v, err=%v", codexCost, err)
 	}
 	unmatchedSubagent := strings.ReplaceAll(strings.ReplaceAll(linkedSubagent, `"sub-1"`, `"sub-orphan"`), `"sess-1"`, `"undispatched-parent"`)
@@ -356,7 +356,7 @@ func TestCustomRunnerCostAccountingConformanceAndPreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	streamCost, err := streamProviderAttemptCostForMode(streamStage, adapterGrok, modelGrok45, true)
-	if err != nil || streamCost.coordinator.maximum != 0 || math.Abs(streamCost.child.minimum-0.12) > 1e-9 {
+	if err != nil || streamCost.coordinator.Maximum != 0 || math.Abs(streamCost.child.Minimum-0.12) > 1e-9 {
 		t.Fatalf("Grok custom-runner cost = %+v, err=%v", streamCost, err)
 	}
 

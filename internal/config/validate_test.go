@@ -302,7 +302,7 @@ func TestValidateVSCodeRootMCPSelection(t *testing.T) {
 					VSCode:       EnableOnlyConfig{Enabled: test.vscode},
 					CopilotCLI:   AgentConfig{Enabled: &disabled},
 					Grok:         GrokConfig{Enabled: &disabled},
-					Muse:         AgentConfig{Enabled: test.muse},
+					Muse:         MuseConfig{Enabled: test.muse},
 				},
 				MCP: MCPConfig{Servers: []MCPServer{{
 					ID:        "private-server",

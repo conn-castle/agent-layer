@@ -642,27 +642,20 @@ func lineContentLen(chunk []byte, readErr error) int {
 func readBoundedLine(reader *bufio.Reader, maxBytes int) ([]byte, error) {
 	var buf bytes.Buffer
 	for {
-		chunk, err := reader.ReadSlice('\n')
-		if len(chunk) > 0 {
-			contentLen := lineContentLen(chunk, err)
-			if errors.Is(err, bufio.ErrBufferFull) && chunk[len(chunk)-1] == '\r' {
-				// Keep one trailing CR provisional in case LF starts the next chunk.
-				contentLen--
-			} else if err == nil && len(chunk) == 1 && chunk[0] == '\n' && buf.Len() > 0 && buf.Bytes()[buf.Len()-1] == '\r' {
-				contentLen = -1
-			}
-			if buf.Len()+contentLen > maxBytes {
-				return nil, fmt.Errorf("MCP stdio JSON-RPC line exceeded %d byte limit", maxBytes)
-			}
-			buf.Write(chunk)
+		b, err := reader.ReadByte()
+		if err != nil && buf.Len() <= maxBytes {
+			return buf.Bytes(), err
 		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		if err != nil && buf.Len() > maxBytes {
+		// Reject as soon as the content exceeds the limit, without waiting
+		// for a newline, EOF, or enough bytes to fill the reader's buffer.
+		// One trailing CR is provisional until the next byte arrives.
+		if err != nil || (b != '\n' && buf.Len() >= maxBytes && (buf.Len() > maxBytes || b != '\r')) {
 			return nil, fmt.Errorf("MCP stdio JSON-RPC line exceeded %d byte limit", maxBytes)
 		}
-		return buf.Bytes(), err
+		buf.WriteByte(b)
+		if b == '\n' {
+			return buf.Bytes(), nil
+		}
 	}
 }
 
@@ -819,7 +812,6 @@ func relaySessionMCPStdout(
 			}
 			if _, writeErr := stdout.Write(line); writeErr != nil {
 				terminateChild()
-				_, _ = io.Copy(io.Discard, reader)
 				return
 			}
 			tracker.commitResponse(decision)
@@ -828,7 +820,6 @@ func relaySessionMCPStdout(
 			if !errors.Is(readErr, io.EOF) {
 				tracker.markFailedUnlessReady(readErr.Error())
 				terminateChild()
-				_, _ = io.Copy(io.Discard, reader)
 			}
 			return
 		}
@@ -837,7 +828,6 @@ func relaySessionMCPStdout(
 	// Readiness confirmed: stream remaining output verbatim with no frame-size limit.
 	if _, copyErr := io.Copy(stdout, reader); copyErr != nil {
 		terminateChild()
-		_, _ = io.Copy(io.Discard, reader)
 	}
 }
 
@@ -961,6 +951,9 @@ func runSessionMCPServerWithHandshake(rtDir, serverName, nonce, resolvedBinary s
 	}()
 
 	<-stdoutDone
+	// Once relay stops, close our read end rather than waiting for every
+	// descendant that inherited the write end to exit.
+	_ = childStdoutR.Close()
 	waitErr := cmd.Wait()
 	stopKillTimer()
 

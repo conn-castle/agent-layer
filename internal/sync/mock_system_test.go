@@ -35,6 +35,10 @@ func (m *MockSystem) OmitInstalledExecutable() bool {
 	return false
 }
 
+func (m *MockSystem) DisableCodexWebSearch() bool {
+	return m.Fallback != nil && m.Fallback.DisableCodexWebSearch()
+}
+
 func (m *MockSystem) LookPath(file string) (string, error) {
 	if m.LookPathFunc != nil {
 		return m.LookPathFunc(file)

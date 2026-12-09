@@ -393,7 +393,7 @@ func TestCheckAgentsCancellationSkipsLaterVersionChecks(t *testing.T) {
 	cfg := &config.ProjectConfig{Config: config.Config{Agents: config.AgentsConfig{
 		Antigravity: config.AntigravityConfig{Enabled: &enabled},
 		Grok:        config.GrokConfig{Enabled: &enabled},
-		Muse:        config.AgentConfig{Enabled: &enabled},
+		Muse:        config.MuseConfig{Enabled: &enabled},
 	}}}
 
 	results := CheckAgents(ctx, cfg)

@@ -632,7 +632,6 @@ enabled = false
 					messages.WizardCodexFeaturePluginsLabel,
 					messages.WizardCodexFeatureBrowserLabel,
 				}, options)
-				assert.NotContains(t, options, messages.WizardCodexFeatureStatuslineLabel)
 				*selected = []string{messages.WizardCodexFeatureAppsLabel}
 			}
 			if title == messages.WizardEnableDefaultMCPServersTitle {
@@ -668,8 +667,6 @@ enabled = false
 	assert.Contains(t, summaryBody, messages.WizardSummaryCodexAppsEnabled)
 	assert.Contains(t, summaryBody, messages.WizardSummaryCodexPluginsDisabled)
 	assert.Contains(t, summaryBody, messages.WizardSummaryCodexBrowserDisabled)
-	assert.NotContains(t, summaryBody, messages.WizardSummaryCodexStatuslineEnabled)
-	assert.NotContains(t, summaryBody, messages.WizardSummaryCodexStatuslineDisabled)
 
 	data, _ := os.ReadFile(filepath.Join(configDir, "config.toml"))
 	assert.Contains(t, string(data), "local_config_dir = true")
@@ -735,7 +732,6 @@ func TestPromptModels_FeatureTogglesPreSelectAndRoundTrip(t *testing.T) {
 		preSelected[messages.WizardCodexFeaturesTitle],
 		"only enabled Codex features should be pre-checked")
 	assert.ElementsMatch(t, []string{
-		messages.WizardCodexFeatureStatuslineLabel,
 		messages.WizardCodexFeatureAppsLabel,
 		messages.WizardCodexFeaturePluginsLabel,
 		messages.WizardCodexFeatureBrowserLabel,
@@ -817,7 +813,6 @@ func TestPromptModels_VSCodeOnlyPromptsCodexRuntimeFeatures(t *testing.T) {
 					messages.WizardCodexFeaturePluginsLabel,
 					messages.WizardCodexFeatureBrowserLabel,
 				}, options)
-				assert.NotContains(t, options, messages.WizardCodexFeatureStatuslineLabel)
 			}
 			return nil
 		},
@@ -846,5 +841,70 @@ func TestPromptModels_VSCodeOnlyPromptsCodexRuntimeFeatures(t *testing.T) {
 	assert.True(t, choices.CodexAppsTouched)
 	assert.True(t, choices.CodexPluginsTouched)
 	assert.True(t, choices.CodexDisableBrowserTouched)
-	assert.False(t, choices.CodexStatuslineTouched)
+}
+
+func TestWizardUnifiedStatuslinePreviewAndApply(t *testing.T) {
+	root := t.TempDir()
+	setupRepo(t, root)
+	configPath := filepath.Join(root, ".agent-layer", "config.toml")
+	cfg := strings.NewReplacer(
+		"[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true",
+		"[agents.claude]\nenabled = false", "[agents.claude]\nenabled = true\nstatusline = true",
+		"[agents.codex]\nenabled = false", "[agents.codex]\nenabled = true\nstatusline = false",
+	).Replace(basicAgentConfig()) + "\n[agents.muse]\nenabled = true\nstatusline = false\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(cfg), 0o600))
+	sh := filepath.Join(root, ".agent-layer", "claude-statusline.sh")
+	toml := filepath.Join(root, ".agent-layer", "codex-statusline.toml")
+
+	prompts := 0
+	var summary, preview string
+	ui := &MockUI{
+		ConfirmFunc: func(title string, value *bool) error {
+			switch title {
+			case messages.WizardStatuslinePrompt:
+				prompts++
+				assert.False(t, *value)
+				*value = true
+			case messages.WizardApplyChangesPrompt:
+				require.NoFileExists(t, sh)
+				require.NoFileExists(t, toml)
+				*value = true
+			}
+			return nil
+		},
+		NoteFunc: func(title, body string) error {
+			switch title {
+			case messages.WizardSummaryTitle:
+				summary = body
+			case messages.WizardRewritePreviewTitle:
+				preview = body
+			}
+			return nil
+		},
+	}
+	runSync := func(context.Context, string) (*alsync.Result, error) {
+		require.FileExists(t, sh)
+		require.NoFileExists(t, toml)
+		return &alsync.Result{}, nil
+	}
+	require.NoError(t, Run(root, ui, runSync, ""))
+	assert.Equal(t, 1, prompts)
+	assert.Contains(t, summary, "Custom status bars: enabled")
+	assert.Contains(t, summary, "[agents.codex] statusline = false takes precedence")
+	assert.Contains(t, summary, "[agents.muse] statusline = false takes precedence")
+	assert.NotContains(t, summary, "[agents.claude]")
+	assert.Contains(t, preview, "[statusline]")
+	assert.Contains(t, preview, "+enabled = true")
+	assert.Contains(t, preview, "+ .agent-layer/claude-statusline.sh")
+	assert.NotContains(t, preview, "+ .agent-layer/codex-statusline.toml")
+	data, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	parsed, err := config.ParseConfig(data, configPath)
+	require.NoError(t, err)
+	assert.True(t, parsed.StatuslineEnabled(parsed.Agents.Grok.Statusline))
+	require.NotNil(t, parsed.Agents.Claude.Statusline)
+	assert.True(t, *parsed.Agents.Claude.Statusline)
+	require.NotNil(t, parsed.Agents.Codex.Statusline)
+	assert.False(t, parsed.StatuslineEnabled(parsed.Agents.Codex.Statusline))
+	assert.False(t, parsed.StatuslineEnabled(parsed.Agents.Muse.Statusline))
 }

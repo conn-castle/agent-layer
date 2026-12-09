@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/install"
 )
@@ -14,9 +15,12 @@ type statuslineSourceChangeSet struct {
 	sourcesToCreate []install.StatuslineSourceTemplate
 }
 
-func computeStatuslineSourceChangeSet(root string, choices *Choices) (statuslineSourceChangeSet, error) {
+func computeStatuslineSourceChangeSet(root string, cfg *config.Config) (statuslineSourceChangeSet, error) {
 	var out statuslineSourceChangeSet
-	for _, file := range selectedStatuslineSourceFiles(choices) {
+	for _, file := range install.StatuslineSourceTemplates() {
+		if !install.StatuslineSourceEnabled(cfg, file.RelPath) {
+			continue
+		}
 		path := filepath.Join(root, filepath.FromSlash(file.RelPath))
 		info, err := os.Stat(path)
 		if err == nil {
@@ -31,23 +35,6 @@ func computeStatuslineSourceChangeSet(root string, choices *Choices) (statusline
 		out.sourcesToCreate = append(out.sourcesToCreate, file)
 	}
 	return out, nil
-}
-
-func selectedStatuslineSourceFiles(choices *Choices) []install.StatuslineSourceTemplate {
-	files := make([]install.StatuslineSourceTemplate, 0, 2)
-	for _, source := range install.StatuslineSourceTemplates() {
-		switch source.RelPath {
-		case claudeStatuslinePath:
-			if choices.ClaudeStatusline && claudeToggleVisible(choices) {
-				files = append(files, source)
-			}
-		case ".agent-layer/codex-statusline.toml":
-			if choices.CodexStatusline && codexStatuslineToggleVisible(choices) {
-				files = append(files, source)
-			}
-		}
-	}
-	return files
 }
 
 func applyStatuslineSourceChanges(root string, changes statuslineSourceChangeSet) error {

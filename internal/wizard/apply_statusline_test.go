@@ -9,21 +9,25 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/templates"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
+
+// statuslineOnConfig returns a config with the project status bar default on.
+func statuslineOnConfig(agents config.AgentsConfig) *config.Config {
+	return &config.Config{Statusline: config.StatuslineConfig{Enabled: testutil.BoolPtr(true)}, Agents: agents}
+}
 
 func TestStatuslineSourceChanges_CreateSelectedVisibleSources(t *testing.T) {
 	root := t.TempDir()
-	choices := NewChoices()
-	choices.EnabledAgents[AgentClaude] = true
-	choices.EnabledAgents[AgentCodex] = true
-	choices.ClaudeStatusline = true
-	choices.ClaudeStatuslineTouched = true
-	choices.CodexStatusline = true
-	choices.CodexStatuslineTouched = true
+	cfg := statuslineOnConfig(config.AgentsConfig{
+		Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)},
+		Codex:  config.CodexConfig{Enabled: testutil.BoolPtr(true)},
+	})
 
-	changes, err := computeStatuslineSourceChangeSet(root, choices)
+	changes, err := computeStatuslineSourceChangeSet(root, cfg)
 	require.NoError(t, err)
 	require.Len(t, changes.sourcesToCreate, 2)
 	assert.Contains(t, buildStatuslineSourcePreview(changes), ".agent-layer/claude-statusline.sh")
@@ -34,7 +38,7 @@ func TestStatuslineSourceChanges_CreateSelectedVisibleSources(t *testing.T) {
 	assertStatuslineTemplateWritten(t, root, ".agent-layer/claude-statusline.sh", "claude-statusline.sh", 0o755)
 	assertStatuslineTemplateWritten(t, root, ".agent-layer/codex-statusline.toml", "codex-statusline.toml", 0o644)
 
-	afterApply, err := computeStatuslineSourceChangeSet(root, choices)
+	afterApply, err := computeStatuslineSourceChangeSet(root, cfg)
 	require.NoError(t, err)
 	assert.Empty(t, afterApply.sourcesToCreate, "existing user-owned sources must not be overwritten")
 }
@@ -42,37 +46,26 @@ func TestStatuslineSourceChanges_CreateSelectedVisibleSources(t *testing.T) {
 func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing.T) {
 	t.Run("requires enabled visible provider", func(t *testing.T) {
 		root := t.TempDir()
-		choices := NewChoices()
-		choices.EnabledAgentsTouched = true
-		choices.ClaudeStatusline = true
-		choices.ClaudeStatuslineTouched = true
-		choices.CodexStatusline = true
-		choices.CodexStatuslineTouched = true
+		cfg := statuslineOnConfig(config.AgentsConfig{})
 
-		changes, err := computeStatuslineSourceChangeSet(root, choices)
+		changes, err := computeStatuslineSourceChangeSet(root, cfg)
 		require.NoError(t, err)
 		assert.Empty(t, changes.sourcesToCreate)
 	})
 
 	t.Run("excludes Codex statusline for VS Code-only", func(t *testing.T) {
-		choices := NewChoices()
-		choices.EnabledAgentsTouched = true
-		choices.EnabledAgents[AgentVSCode] = true
-		choices.CodexStatusline = true
-		choices.CodexStatuslineTouched = true
+		cfg := statuslineOnConfig(config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}})
 
-		changes, err := computeStatuslineSourceChangeSet(t.TempDir(), choices)
+		changes, err := computeStatuslineSourceChangeSet(t.TempDir(), cfg)
 		require.NoError(t, err)
 		assert.Empty(t, changes.sourcesToCreate)
 	})
 
 	t.Run("enabled existing config seeds missing source without retoggle", func(t *testing.T) {
 		root := t.TempDir()
-		choices := NewChoices()
-		choices.EnabledAgents[AgentClaude] = true
-		choices.ClaudeStatusline = true
+		cfg := statuslineOnConfig(config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)}})
 
-		changes, err := computeStatuslineSourceChangeSet(root, choices)
+		changes, err := computeStatuslineSourceChangeSet(root, cfg)
 		require.NoError(t, err)
 		require.Len(t, changes.sourcesToCreate, 1)
 		assert.Equal(t, ".agent-layer/claude-statusline.sh", changes.sourcesToCreate[0].RelPath)
@@ -83,12 +76,9 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 		sourcePath := filepath.Join(root, ".agent-layer", "claude-statusline.sh")
 		require.NoError(t, os.MkdirAll(filepath.Dir(sourcePath), 0o750))
 		require.NoError(t, os.WriteFile(sourcePath, []byte("# custom\n"), 0o600))
-		choices := NewChoices()
-		choices.EnabledAgents[AgentClaude] = true
-		choices.ClaudeStatusline = true
-		choices.ClaudeStatuslineTouched = true
+		cfg := statuslineOnConfig(config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)}})
 
-		changes, err := computeStatuslineSourceChangeSet(root, choices)
+		changes, err := computeStatuslineSourceChangeSet(root, cfg)
 		require.NoError(t, err)
 		assert.Empty(t, changes.sourcesToCreate)
 		data, err := os.ReadFile(sourcePath)
@@ -100,12 +90,9 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 		root := t.TempDir()
 		sourcePath := filepath.Join(root, ".agent-layer", "codex-statusline.toml")
 		require.NoError(t, os.MkdirAll(sourcePath, 0o750))
-		choices := NewChoices()
-		choices.EnabledAgents[AgentCodex] = true
-		choices.CodexStatusline = true
-		choices.CodexStatuslineTouched = true
+		cfg := statuslineOnConfig(config.AgentsConfig{Codex: config.CodexConfig{Enabled: testutil.BoolPtr(true)}})
 
-		_, err := computeStatuslineSourceChangeSet(root, choices)
+		_, err := computeStatuslineSourceChangeSet(root, cfg)
 		require.ErrorContains(t, err, ".agent-layer/codex-statusline.toml is a directory")
 	})
 }
@@ -143,12 +130,9 @@ func TestComputeStatuslineSourceChangeSet_PropagatesNonNotExistStatError(t *test
 	// Make ".agent-layer" a regular file so stat of any file under it yields ENOTDIR.
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer"), []byte("x"), 0o600))
 
-	choices := NewChoices()
-	choices.EnabledAgents[AgentClaude] = true
-	choices.ClaudeStatusline = true
-	choices.ClaudeStatuslineTouched = true
+	cfg := statuslineOnConfig(config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)}})
 
-	_, err := computeStatuslineSourceChangeSet(root, choices)
+	_, err := computeStatuslineSourceChangeSet(root, cfg)
 	require.Error(t, err)
 	assert.False(t, os.IsNotExist(err), "ENOTDIR stat error must not be reported as not-exist")
 }

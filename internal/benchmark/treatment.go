@@ -57,11 +57,14 @@ func (benchmarkSyncSystem) OmitInstalledExecutable() bool {
 	return true
 }
 
+// DisableCodexWebSearch applies benchmark policy independently of the host environment.
+func (benchmarkSyncSystem) DisableCodexWebSearch() bool { return true }
+
 func (benchmarkSyncSystem) Now() time.Time {
 	return time.Unix(0, 0).UTC()
 }
 
-//go:embed assets/pier_agent_layer.py assets/al_dispatch_gate.py assets/pricing.yaml
+//go:embed assets/pier_agent_layer.py assets/al_dispatch_gate.py
 var treatmentAssets embed.FS
 
 func embeddedPierAdapterSHA256() (string, error) {
@@ -305,6 +308,7 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	case experiment.Skills != "":
 		mode = TreatmentInstructionsAndSkills
 	}
+	hasDispatchPolicy := mode == TreatmentInstructionsAndSkills || mode == TreatmentCustomRunner
 	stageParent := filepath.Join(repoRoot, projectpaths.Cache)
 	if err := os.MkdirAll(stageParent, 0o700); err != nil {
 		return nil, err
@@ -393,17 +397,9 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	if err != nil {
 		return nil, err
 	}
-	if experiment.model.Adapter == adapterCodex {
-		orderedConfig, err = disableStudyCodexWebSearch(orderedConfig)
-		if err != nil {
-			return nil, err
-		}
-		if mode == TreatmentInstructionsAndSkills || mode == TreatmentCustomRunner {
-			orderedConfig, err = configureStudyCodexHome(orderedConfig)
-			if err != nil {
-				return nil, err
-			}
-		}
+	orderedConfig, err = configureStudyCodex(orderedConfig, hasDispatchPolicy && experiment.model.Adapter == adapterCodex)
+	if err != nil {
+		return nil, fmt.Errorf("prepare study config %s: %w", config, err)
 	}
 	if err := os.WriteFile(stagedConfig, []byte(orderedConfig), 0o600); err != nil { // #nosec G703 -- stagedConfig is inside the controlled private staging root.
 		return nil, err
@@ -440,7 +436,6 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 			return nil, fmt.Errorf("write staged runner archive: %w", err)
 		}
 	}
-	hasDispatchPolicy := mode == TreatmentInstructionsAndSkills || mode == TreatmentCustomRunner
 	dispatch := defaultTreatmentDispatchConfig(experiment.model, experiment.effort)
 	roles := append([]string(nil), experiment.RequiredDispatchRoles...)
 	if !hasDispatchPolicy {
@@ -544,50 +539,33 @@ func syncStudyTreatment(root string) error {
 	})
 }
 
-func configureStudyCodexHome(content string) (string, error) {
+func configureStudyCodex(content string, requireLocalHome bool) (string, error) {
 	var config map[string]any
 	if err := toml.Unmarshal([]byte(content), &config); err != nil {
 		return "", fmt.Errorf("read benchmark Codex configuration: %w", err)
 	}
 	agents, _ := config["agents"].(map[string]any)
 	codex, _ := agents["codex"].(map[string]any)
-	if codex == nil || codex["enabled"] != true {
+	if requireLocalHome && codex["enabled"] != true {
 		return "", fmt.Errorf("benchmark Codex dispatch treatment requires agents.codex.enabled = true")
 	}
-	if codex["local_config_dir"] == true {
+	agentSpecific, _ := codex["agent_specific"].(map[string]any)
+	_, hasWebSearch := agentSpecific[alconfig.CodexWebSearchKey]
+	needsLocalHome := requireLocalHome && codex["local_config_dir"] != true
+	if !hasWebSearch && !needsLocalHome {
 		return content, nil
 	}
-	// Coordinator and dispatched clients must share the staged home so every
-	// session is authenticated and collected for cost accounting.
-	codex["local_config_dir"] = true
-	data, err := toml.Marshal(config)
-	if err != nil {
-		return "", fmt.Errorf("write benchmark Codex configuration: %w", err)
+	if hasWebSearch {
+		// Older study configs set this managed key. Benchmark sync owns it now.
+		delete(agentSpecific, alconfig.CodexWebSearchKey)
+		if len(agentSpecific) == 0 {
+			delete(codex, "agent_specific")
+		}
 	}
-	return string(data), nil
-}
-
-func disableStudyCodexWebSearch(content string) (string, error) {
-	var config map[string]any
-	if err := toml.Unmarshal([]byte(content), &config); err != nil {
-		return "", fmt.Errorf("read benchmark Codex configuration: %w", err)
+	if needsLocalHome {
+		// Coordinator and dispatched clients share authentication and session logs.
+		codex["local_config_dir"] = true
 	}
-	agents, _ := config["agents"].(map[string]any)
-	codex, _ := agents["codex"].(map[string]any)
-	if codex == nil || codex["enabled"] != true {
-		return content, nil
-	}
-	agentSpecific, ok := codex["agent_specific"].(map[string]any)
-	if !ok || agentSpecific == nil {
-		agentSpecific = map[string]any{}
-		codex["agent_specific"] = agentSpecific
-	}
-	if current, _ := agentSpecific[alconfig.CodexWebSearchKey].(string); current == "disabled" {
-		return content, nil
-	}
-	// Codex's server-side web_search tool executes over the provider API and
-	// bypasses Pier's container egress proxy. Pin it off in every benchmark config.
-	agentSpecific[alconfig.CodexWebSearchKey] = "disabled"
 	data, err := toml.Marshal(config)
 	if err != nil {
 		return "", fmt.Errorf("write benchmark Codex configuration: %w", err)

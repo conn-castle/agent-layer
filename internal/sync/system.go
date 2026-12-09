@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
@@ -19,6 +20,8 @@ type System interface {
 	// side-effect-free answer for the whole sync run because each launcher writer
 	// reads it independently.
 	OmitInstalledExecutable() bool
+	// DisableCodexWebSearch reports whether benchmark policy disables native web search.
+	DisableCodexWebSearch() bool
 	LookPath(file string) (string, error)
 	Stat(name string) (os.FileInfo, error)
 	Lstat(name string) (os.FileInfo, error)
@@ -44,6 +47,11 @@ type RealSystem struct{ projectlock.RealSystem }
 
 // OmitInstalledExecutable returns false: ordinary sync records the installed entry.
 func (RealSystem) OmitInstalledExecutable() bool { return false }
+
+// DisableCodexWebSearch detects treatment processes and dispatches launched by the benchmark gate.
+func (RealSystem) DisableCodexWebSearch() bool {
+	return os.Getenv(config.EnvBenchmarkWorkspace) != "" || os.Getenv(config.EnvBenchmarkDispatchTargets) != ""
+}
 
 // LookPath searches for an executable named file in the directories named by the PATH environment variable.
 func (RealSystem) LookPath(file string) (string, error) {

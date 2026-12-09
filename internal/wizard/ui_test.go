@@ -14,7 +14,6 @@ import (
 
 func TestHuhUI_MultiSelectLongTitleRendersOptions(t *testing.T) {
 	options := []string{
-		messages.WizardClaudeFeatureStatuslineLabel,
 		messages.WizardClaudeFeatureIDEReadingLabel,
 		messages.WizardClaudeFeatureMemoryLabel,
 		messages.WizardClaudeFeatureConnectorsLabel,

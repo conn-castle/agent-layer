@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Claude Code status line — agentic coding view
+# Claude-style status line for Claude Code, Antigravity, and Grok
 # Receives JSON on stdin; outputs a single colored line.
 
 # Force a dot decimal separator so printf parses/formats the floats Claude sends
@@ -40,7 +40,7 @@ fi
 # ── Parse fields ──────────────────────────────────────────────────────────────
 model=$("$JQ" -r '.model.display_name // "unknown"' <<<"$input")
 cwd=$("$JQ" -r '.workspace.current_dir // .cwd // "?"' <<<"$input")
-project_dir=$("$JQ" -r '.workspace.project_dir // ""' <<<"$input")
+project_dir=$("$JQ" -r '.workspace.project_dir // .workspace.repo_root // ""' <<<"$input")
 session_id=$("$JQ" -r '.session_id // ""' <<<"$input")
 git_worktree=$("$JQ" -r '.workspace.git_worktree // ""' <<<"$input")
 used_pct=$("$JQ" -r '.context_window.used_percentage // empty' <<<"$input")
@@ -48,8 +48,8 @@ weekly_pct=$("$JQ" -r '.rate_limits.seven_day.used_percentage // empty' <<<"$inp
 weekly_reset=$("$JQ" -r '.rate_limits.seven_day.resets_at // empty' <<<"$input")
 total_input=$("$JQ" -r '.context_window.total_input_tokens // 0' <<<"$input")
 ctx_size=$("$JQ" -r '.context_window.context_window_size // 0' <<<"$input")
-cost_usd=$("$JQ" -r '.cost.total_cost_usd // empty' <<<"$input")
-effort=$("$JQ" -r '.effort.level // ""' <<<"$input")
+cost_usd=$("$JQ" -r '.cost.total_cost_usd // .cost.total_usd // empty' <<<"$input")
+effort=$("$JQ" -r '.effort.level // .model.effort // ""' <<<"$input")
 
 # ── Model (with reasoning effort, when present) ───────────────────────────────
 model_str="${CYAN}${model}${RESET}"

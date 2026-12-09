@@ -24,7 +24,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
-func TestConfigureStudyCodexHomePreservesTreatmentSettings(t *testing.T) {
+func TestConfigureStudyCodexPreservesTreatmentSettings(t *testing.T) {
 	const configText = `[agents.codex]
 enabled = true
 
@@ -37,7 +37,7 @@ order = 10
 `
 	for _, value := range []string{"", "local_config_dir = false\n", "local_config_dir = true\n"} {
 		input := strings.Replace(configText, "enabled = true\n", "enabled = true\n"+value, 1)
-		output, err := configureStudyCodexHome(input)
+		output, err := configureStudyCodex(input, true)
 		require.NoError(t, err)
 		if value == "local_config_dir = true\n" {
 			require.Equal(t, input, output)
@@ -62,29 +62,8 @@ order = 10
 		require.Equal(t, "rules", decoded.Instructions.Local[0]["name"])
 	}
 	for _, input := range []string{"[agents]\n", "[agents.codex]\nenabled = false\n"} {
-		_, err := configureStudyCodexHome(input)
+		_, err := configureStudyCodex(input, true)
 		require.ErrorContains(t, err, "agents.codex.enabled = true")
-	}
-}
-
-func TestDisableStudyCodexWebSearch(t *testing.T) {
-	base := "[agents.codex]\nenabled = true\n"
-	for _, extra := range []string{"", "[agents.codex.agent_specific]\nweb_search = \"live\"\n", "[agents.codex.agent_specific]\nweb_search = \"disabled\"\n"} {
-		input := base + extra
-		output, err := disableStudyCodexWebSearch(input)
-		require.NoError(t, err)
-		if strings.Contains(extra, `"disabled"`) {
-			require.Equal(t, input, output)
-		}
-		var decoded struct {
-			Agents struct {
-				Codex struct {
-					AgentSpecific map[string]any `toml:"agent_specific"`
-				}
-			}
-		}
-		require.NoError(t, toml.Unmarshal([]byte(output), &decoded))
-		require.Equal(t, "disabled", decoded.Agents.Codex.AgentSpecific["web_search"])
 	}
 }
 
@@ -486,6 +465,92 @@ func TestStudyTreatmentBundleConfigOnlyStagesRuntimeWithoutWorkflow(t *testing.T
 	require.Equal(t, hashes["AGENTS.md"], hashes[sync.ClaudeInstructionsPath])
 }
 
+func TestStudyCodexTreatmentBundlesSyncWithoutWarnings(t *testing.T) {
+	model, effort, err := ParseModelSelection("luna:low")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, configFile, content, mode string
+	}{
+		{"scaffolded", "config.toml", scaffoldConfig(adapterCodex, dispatchModel(model), effort), TreatmentInstructionsOnly},
+		{"custom runner", "dispatch-config.toml", strings.Replace(studyTreatmentConfig, `mode = "all"`, `mode = "yolo"`, 1) + `
+[agents.codex.agent_specific]
+web_search = "live"
+
+[agents.codex.agent_specific.features]
+shell_tool = true
+`, TreatmentCustomRunner},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			configPath := filepath.Join(root, tc.configFile)
+			require.NoError(t, os.WriteFile(configPath, []byte(tc.content), 0o600)) // #nosec G703 -- test config is inside the private temporary root.
+			experiment := preparedStudyExperiment{
+				studyExperiment: studyExperiment{Config: tc.configFile}, model: model, effort: effort,
+				inputs: studyExperimentInputs{Config: configPath},
+			}
+			if tc.mode == TreatmentCustomRunner {
+				experiment.Runner = "runner"
+				experiment.inputs.Runner = filepath.Join(root, experiment.Runner)
+				require.NoError(t, os.Mkdir(experiment.inputs.Runner, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(experiment.inputs.Runner, "run"), []byte("#!/bin/sh\nexit 0\n"), 0o600))
+			}
+
+			bundle, err := BuildStudyTreatmentBundle(root, experiment)
+			require.NoError(t, err)
+			require.Equal(t, tc.mode, bundle.Manifest.Mode)
+			workspace := t.TempDir()
+			// Pier copies the source inputs and recreates the Codex home before sync.
+			require.NoError(t, copyRequiredTree(filepath.Join(bundle.Root, ".agent-layer"), filepath.Join(workspace, ".agent-layer")))
+			t.Setenv(config.EnvBenchmarkWorkspace, workspace)
+			result, err := sync.RunForWorkspaceContext(t.Context(), workspace, workspace)
+			require.NoError(t, err)
+			require.Empty(t, result.AllWarnings)
+			cfg, err := config.LoadConfigFS(os.DirFS(workspace), workspace, config.DefaultPaths(workspace).ConfigPath)
+			require.NoError(t, err)
+			require.Equal(t, config.ApprovalModeYOLO, cfg.Approvals.Mode)
+			require.NotContains(t, cfg.Agents.Codex.AgentSpecific, config.CodexWebSearchKey)
+
+			data, err := os.ReadFile(filepath.Join(workspace, ".codex", "config.toml")) // #nosec G304 -- test-owned Codex projection.
+			require.NoError(t, err)
+			var native struct {
+				WebSearch string `toml:"web_search"`
+				Features  map[string]any
+			}
+			require.NoError(t, toml.Unmarshal(data, &native))
+			require.Equal(t, "disabled", native.WebSearch)
+			if tc.mode == TreatmentCustomRunner {
+				require.Equal(t, true, native.Features["shell_tool"])
+			} else {
+				require.NotContains(t, tc.content, "web_search")
+			}
+		})
+	}
+}
+
+func TestStudyTreatmentConfigErrorsReferToOriginalSource(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "config.toml")
+	content := studyTreatmentConfig + `
+[agents.codex.agent_specific]
+web_search = "disabled"
+
+# A typo in the user's source configuration.
+[notifications]
+chmie = false
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	_, err := BuildStudyTreatmentBundle(root, preparedStudyExperiment{
+		studyExperiment: studyExperiment{Config: "config.toml"},
+		inputs:          studyExperimentInputs{Config: path},
+	})
+	require.ErrorContains(t, err, path)
+	var decodeErr *toml.DecodeError
+	require.ErrorAs(t, err, &decodeErr)
+	require.Equal(t, toml.Key{"notifications", "chmie"}, decodeErr.Key())
+	line, _ := decodeErr.Position()
+	require.Equal(t, strings.Count(content, "\n"), line, "the typo is on the final source line")
+}
+
 func TestStudyTreatmentBundleRejectsDevelopmentSourceChangesDuringBuild(t *testing.T) {
 	_, initialState, binaryDirty, development, err := verifiedDevelopmentSourceCheckout()
 	require.NoError(t, err)
@@ -599,6 +664,8 @@ func TestMaterializedInstructionsKeepRootRewriteAndSymlinkRejection(t *testing.T
 }
 
 func TestStudyTreatmentBundleIdentityIsDeterministic(t *testing.T) {
+	t.Setenv(config.EnvBenchmarkWorkspace, "")
+	t.Setenv(config.EnvBenchmarkDispatchTargets, "")
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
 	configData, err := os.ReadFile(configPath) // #nosec G304 -- configPath is created inside this test's private temporary directory.
@@ -606,6 +673,7 @@ func TestStudyTreatmentBundleIdentityIsDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 	configData = []byte(strings.ReplaceAll(string(configData), "[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true"))
+	configData = []byte(strings.Replace(string(configData), `mode = "all"`, `mode = "yolo"`, 1))
 	if err := os.WriteFile(configPath, configData, 0o600); err != nil { // #nosec G703 -- configPath is the test-owned fixture returned above.
 		t.Fatal(err)
 	}
@@ -624,6 +692,8 @@ func TestStudyTreatmentBundleIdentityIsDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(first.Root) })
+	t.Setenv(config.EnvBenchmarkWorkspace, "/host-workspace")
+	t.Setenv(config.EnvBenchmarkDispatchTargets, `[{"agent":"codex","model":"gpt-6-luna","reasoning_effort":"low"}]`)
 	second, err := BuildStudyTreatmentBundle(root, experiment)
 	if err != nil {
 		t.Fatal(err)
@@ -633,6 +703,11 @@ func TestStudyTreatmentBundleIdentityIsDeterministic(t *testing.T) {
 		first.AdapterSHA256 != second.AdapterSHA256 ||
 		first.LinuxBinarySHA256 != second.LinuxBinarySHA256 {
 		t.Fatalf("identical study snapshots produced different bundle identities:\nfirst:  %#v\nsecond: %#v", first, second)
+	}
+	for _, bundle := range []*TreatmentBundle{first, second} {
+		codex, err := os.ReadFile(filepath.Join(bundle.Root, ".codex", "config.toml")) // #nosec G304 -- read the generated test bundle.
+		require.NoError(t, err)
+		require.Contains(t, string(codex), `web_search = "disabled"`)
 	}
 	trust, err := os.ReadFile(filepath.Join(first.Root, ".grok-config", "trusted_folders.toml"))
 	if err != nil {
@@ -1198,8 +1273,8 @@ func TestStudyCredentialInjectionUsesEnvironmentAndNormalEnvFileBoundary(t *test
 	}
 	contents := string(adapter)
 	materialize := strings.Index(contents, "REMOTE_WORKSPACE}/.agent-layer/.env")
-	sync := strings.Index(contents, "/usr/local/bin/al sync")
-	if materialize < 0 || sync < 0 || materialize > sync || !strings.Contains(contents, "self._credential_env") {
+	syncCommand := strings.Index(contents, "/usr/local/bin/al-real sync")
+	if materialize < 0 || syncCommand < 0 || materialize > syncCommand || !strings.Contains(contents, "self._credential_env") {
 		t.Fatal("adapter does not materialize declared credentials into .agent-layer/.env before sync")
 	}
 }
@@ -1219,10 +1294,7 @@ func TestReleaseChecksumParsingRejectsMalformedOrMissingEntries(t *testing.T) {
 	}
 }
 
-func writeStudyTreatmentConfig(t *testing.T, root string) string {
-	t.Helper()
-	path := filepath.Join(root, "config.toml")
-	data := []byte(`[approvals]
+const studyTreatmentConfig = `[approvals]
 mode = "all"
 
 [agents.antigravity]
@@ -1238,9 +1310,6 @@ enabled = false
 enabled = true
 local_config_dir = true
 
-[agents.codex.agent_specific]
-web_search = "disabled"
-
 [agents.vscode]
 enabled = false
 
@@ -1249,8 +1318,12 @@ enabled = false
 
 [agents.grok]
 enabled = false
-`)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+`
+
+func writeStudyTreatmentConfig(t *testing.T, root string) string {
+	t.Helper()
+	path := filepath.Join(root, "config.toml")
+	if err := os.WriteFile(path, []byte(studyTreatmentConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path

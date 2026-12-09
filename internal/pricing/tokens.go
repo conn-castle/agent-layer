@@ -1,0 +1,93 @@
+package pricing
+
+import "cmp"
+
+// Tokens holds provider counts without guessing at fields the provider omitted.
+type Tokens struct {
+	InputTokens         *int `json:"input_tokens,omitempty"`
+	CachedInputTokens   *int `json:"cached_input_tokens,omitempty"`
+	CacheCreationTokens *int `json:"cache_creation_tokens,omitempty"`
+	OutputTokens        *int `json:"output_tokens,omitempty"`
+	ThinkingTokens      *int `json:"thinking_tokens,omitempty"`
+}
+
+// CodexTokens is the token_count representation in a Codex rollout.
+type CodexTokens struct {
+	InputTokens           *int `json:"input_tokens"`
+	CachedInputTokens     *int `json:"cached_input_tokens"`
+	CacheWriteInputTokens *int `json:"cache_write_input_tokens"`
+	OutputTokens          *int `json:"output_tokens"`
+	ReasoningOutputTokens *int `json:"reasoning_output_tokens"`
+}
+
+// CodexTokenCount holds the last request and cumulative session counters.
+type CodexTokenCount struct {
+	Last  *CodexTokens `json:"last_token_usage"`
+	Total *CodexTokens `json:"total_token_usage"`
+}
+
+// Tokens exposes the recorded Codex counts using the dispatch field names.
+func (t CodexTokens) Tokens() Tokens {
+	return Tokens{
+		InputTokens: t.InputTokens, CachedInputTokens: t.CachedInputTokens,
+		CacheCreationTokens: t.CacheWriteInputTokens, OutputTokens: t.OutputTokens,
+		ThinkingTokens: t.ReasoningOutputTokens,
+	}
+}
+
+// RequestKey identifies repeated snapshots of the same cumulative usage.
+func (t CodexTokens) RequestKey() [2]int {
+	return [2]int{tokenValue(t.InputTokens), tokenValue(t.OutputTokens)}
+}
+
+func tokenValue(n *int) int {
+	if n == nil {
+		return 0
+	}
+	return *n
+}
+
+// Tokens exposes the recorded stream counts using the dispatch field names.
+func (u StreamUsage) Tokens() Tokens {
+	return Tokens{
+		InputTokens: u.InputTokens, CachedInputTokens: u.CacheReadInputTokens,
+		CacheCreationTokens: u.CacheCreationTokens, OutputTokens: u.OutputTokens,
+		ThinkingTokens: u.ReasoningTokens,
+	}
+}
+
+// ACPUsage is the usage payload of an ACP prompt response. Grok reports it
+// under _meta.usage and Antigravity under usage, with different field names
+// for cache writes and reasoning.
+type ACPUsage struct {
+	InputTokens         *int   `json:"inputTokens"`
+	OutputTokens        *int   `json:"outputTokens"`
+	CachedReadTokens    *int   `json:"cachedReadTokens"`
+	CacheCreationTokens *int   `json:"cacheCreationTokens"`
+	CachedWriteTokens   *int   `json:"cachedWriteTokens"`
+	ReasoningTokens     *int   `json:"reasoningTokens"`
+	ThoughtTokens       *int   `json:"thoughtTokens"`
+	CostUSDTicks        *int64 `json:"costUsdTicks"`
+	ModelCalls          int    `json:"modelCalls"`
+}
+
+// StreamUsage normalizes ACP token fields and cache accounting for pricing.
+func (u ACPUsage) StreamUsage(provider string) StreamUsage {
+	return StreamUsage{
+		InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+		CacheReadInputTokens: u.CachedReadTokens,
+		CacheCreationTokens:  cmp.Or(u.CacheCreationTokens, u.CachedWriteTokens),
+		ReasoningTokens:      cmp.Or(u.ReasoningTokens, u.ThoughtTokens),
+		// Antigravity ACP reports ordinary input and cache reads separately.
+		InputIncludesCacheRead: provider != "antigravity",
+		Aggregated:             u.ModelCalls > 1,
+	}
+}
+
+// ReportedCost converts the optional provider cost from ticks to USD.
+func (u ACPUsage) ReportedCost() *float64 {
+	if u.CostUSDTicks == nil {
+		return nil
+	}
+	return new(float64(*u.CostUSDTicks) / 1e10)
+}

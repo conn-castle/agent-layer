@@ -18,6 +18,7 @@ import (
 )
 
 const antigravityClientID = "antigravity"
+const antigravityStatuslineKey = "statusLine"
 
 type antigravityMCPConfig struct {
 	Servers map[string]antigravityMCPServer `json:"mcpServers"`
@@ -48,7 +49,22 @@ func writeAntigravitySettings(sys System, root string, project *config.ProjectCo
 	if err != nil {
 		return err
 	}
-	settings, err := mergeAntigravitySettings(existing, buildAntigravitySettings(project))
+	desired := buildAntigravitySettings(project)
+	// Agent Layer owns only a statusLine that runs the shared script. A native
+	// entry or agent_specific.statusLine is the user's and takes precedence.
+	if isSharedStatusline(existing[antigravityStatuslineKey]) {
+		delete(existing, antigravityStatuslineKey)
+	}
+	_, native := existing[antigravityStatuslineKey]
+	_, explicit := desired[antigravityStatuslineKey]
+	if !native && !explicit && project.Config.StatuslineEnabled(project.Config.Agents.Antigravity.Statusline) {
+		statusline, err := sharedStatusline(sys, root)
+		if err != nil {
+			return err
+		}
+		desired[antigravityStatuslineKey] = statusline
+	}
+	settings, err := mergeAntigravitySettings(existing, desired)
 	if err != nil {
 		return fmt.Errorf("merge Antigravity settings %s: %w", path, err)
 	}

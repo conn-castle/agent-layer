@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 // newMCPTestSession serves the Agent Dispatch tools over the SDK's in-memory
@@ -581,7 +583,7 @@ func TestMCPPromptFileKeepsLiteralPath(t *testing.T) {
 func TestMCPBenchmarkPolicyLocksTheExecutionTarget(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	policyEnv := []string{
-		benchmarkPolicyTargetsEnv + `=[{"agent":"claude","model":"locked-model","reasoning_effort":"low"}]`,
+		config.EnvBenchmarkDispatchTargets + `=[{"agent":"claude","model":"locked-model","reasoning_effort":"low"}]`,
 	}
 	tools := newMCPTestTools(root, policyEnv...)
 	session := newMCPTestSession(t, tools)
@@ -618,7 +620,7 @@ func TestMCPBenchmarkPolicyLocksTheExecutionTarget(t *testing.T) {
 // agent names and default injection).
 func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 	for _, raw := range []string{"", "not-json", "[]", `[{"agent":"codex","model":"m"}]`, `[{"agent":"unknown-agent","model":"m","reasoning_effort":"low"}]`} {
-		if _, err := loadBenchmarkPolicy([]string{benchmarkPolicyTargetsEnv + "=" + raw}); err == nil {
+		if _, err := loadBenchmarkPolicy([]string{config.EnvBenchmarkDispatchTargets + "=" + raw}); err == nil {
 			t.Fatalf("expected error for malformed policy %q", raw)
 		} else {
 			requireDispatchExitCode(t, err, ExitConfig)
@@ -627,7 +629,7 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	policyEnv := []string{
-		benchmarkPolicyTargetsEnv + `=[{"agent":"codex","model":"gpt-luna","reasoning_effort":"high"},{"agent":"antigravity","model":"gemini-locked","reasoning_effort":"low"}]`,
+		config.EnvBenchmarkDispatchTargets + `=[{"agent":"codex","model":"gpt-luna","reasoning_effort":"high"},{"agent":"antigravity","model":"gemini-locked","reasoning_effort":"low"}]`,
 	}
 	var lookedUpMu sync.Mutex
 	var lookedUp []string
@@ -663,7 +665,7 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 	}
 
 	singleTargetEnv := []string{
-		benchmarkPolicyTargetsEnv + `=[{"agent":"codex","model":"gpt-locked","reasoning_effort":"high"}]`,
+		config.EnvBenchmarkDispatchTargets + `=[{"agent":"codex","model":"gpt-locked","reasoning_effort":"high"}]`,
 	}
 	var resBuf bytes.Buffer
 	if err := Reserve(ReserveOptions{Root: root, Stdout: &resBuf, Env: []string{}}); err != nil {

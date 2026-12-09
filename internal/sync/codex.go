@@ -278,7 +278,7 @@ func buildCodexManagedConfigAtTarget(
 		return codexManagedConfig{}, err
 	}
 
-	agentSpecific, _, err := codexAgentSpecificForOutput(sys, configRoot, project.Config.Agents.Codex, includeCLISettings)
+	agentSpecific, _, err := codexAgentSpecificForOutput(sys, configRoot, &project.Config, includeCLISettings)
 	if err != nil {
 		return codexManagedConfig{}, err
 	}
@@ -307,9 +307,13 @@ func buildCodexManagedConfigAtTarget(
 		if !config.HasProviderPassthroughKey(agentSpecific, config.CodexSandboxModeKey) {
 			fmt.Fprintf(&builder, "sandbox_mode = %q\n", config.CodexSandboxDangerFullAccess)
 		}
-		if !config.HasProviderPassthroughKey(agentSpecific, config.CodexWebSearchKey) {
-			builder.WriteString("web_search = \"live\"\n")
-		}
+	}
+	// Codex web search runs on the provider server, outside the benchmark egress proxy.
+	if sys.DisableCodexWebSearch() {
+		delete(agentSpecific, config.CodexWebSearchKey)
+		builder.WriteString("web_search = \"disabled\"\n")
+	} else if project.Config.Approvals.Mode == config.ApprovalModeYOLO && !config.HasProviderPassthroughKey(agentSpecific, config.CodexWebSearchKey) {
+		builder.WriteString("web_search = \"live\"\n")
 	}
 
 	herdREnabled := config.IsAgentEnabled(project.Config.Agents.Codex.Enabled)

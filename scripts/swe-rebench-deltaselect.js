@@ -35,7 +35,7 @@ const EXPECTED_CONFIG_IDS = Object.freeze([
   "gpt-5.6-luna", "gpt-5.6-sol", "grok-4.5", "mimo-v2.5-pro", "minimax-m3",
   "opus-5", "qwen3.5-35b-a3b", "qwen3.6-27b", "qwen3.6-35b-a3b", "sonnet-5",
 ]);
-const DEFAULT_PRICING_PATH = path.resolve(__dirname, "../internal/benchmark/assets/pricing.yaml");
+const DEFAULT_PRICING_PATH = path.resolve(__dirname, "../internal/pricing/pricing.yaml");
 const DEFAULT_CACHE_DIR = path.resolve(__dirname, "../.agent-layer/cache/swe-rebench-hf/multilingual_2026_07");
 const REQUIRED_RATE_KEYS = ["uncached_input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
 
@@ -368,7 +368,7 @@ function buildSWERebenchSnapshot(rows, pricing, provenance, options = {}) {
     },
     pricingMethod: {
       published: "usage.cost_usd reported directly in trajectory row",
-      estimated_from_tokens: "API-equivalent cost from aggregate usage.tokens multiplied by short_context rates in internal/benchmark/assets/pricing.yaml",
+      estimated_from_tokens: "API-equivalent cost from aggregate usage.tokens multiplied by short_context rates in internal/pricing/pricing.yaml",
       unpriced: "null costSource retained for all-configuration correlation, OLS calibration, and score comparison",
     },
   };
