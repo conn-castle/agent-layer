@@ -544,12 +544,12 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	}
 
 	agyACP := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"22222222-2222-4222-8222-222222222222"}}` + "\n" +
-		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":200,"outputTokens":40,"cachedReadTokens":100,"cachedWriteTokens":0,"thoughtTokens":12}}}` + "\n"
+		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":30,"cachedReadTokens":800,"cachedWriteTokens":0,"thoughtTokens":10,"totalTokens":930}}}` + "\n"
 	if err := os.WriteFile(path, []byte(agyACP), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	aid, aUsage, _, err := parseStreamProviderUsage(path, adapterAntigravity)
-	if err != nil || aid != "22222222-2222-4222-8222-222222222222" || len(aUsage) != 1 || *aUsage[0].InputTokens != 200 || *aUsage[0].OutputTokens != 40 || *aUsage[0].ReasoningTokens != 12 || !aUsage[0].InputIncludesCacheRead {
+	if err != nil || aid != "22222222-2222-4222-8222-222222222222" || len(aUsage) != 1 || *aUsage[0].InputTokens != 100 || *aUsage[0].OutputTokens != 30 || *aUsage[0].CacheReadInputTokens != 800 || *aUsage[0].ReasoningTokens != 10 || aUsage[0].InputIncludesCacheRead {
 		t.Fatalf("antigravity ACP usage = id=%q usage=%#v err=%v", aid, aUsage, err)
 	}
 	if !gUsage[0].InputIncludesCacheRead {
@@ -568,7 +568,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 		t.Fatalf("resumed antigravity ACP fallback usage = id=%q isACP=%t usage=%#v err=%v", rid, rIsACP, rUsage, err)
 	}
 
-	// Grok ACP with result.usage (camelCase) and Antigravity ACP with _meta.usage both work.
+	// Grok ACP also accepts usage directly on the result.
 	grokResultUsage := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"44444444-4444-4444-8444-444444444444"}}` + "\n" +
 		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":20,"cachedWriteTokens":0,"thoughtTokens":5}}}` + "\n"
 	if err := os.WriteFile(path, []byte(grokResultUsage), 0o600); err != nil {
@@ -590,11 +590,11 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	coordStream := `{"event":"result","result":{"status":"SUCCESS","conversation_id":"coord-1","response":"ok","usage":{"input_tokens":10,"output_tokens":5,"thinking_tokens":0,"cache_read_tokens":0}}}` + "\n"
+	coordStream := `{"event":"result","result":{"status":"SUCCESS","conversation_id":"coord-1","response":"ok","usage":{"input_tokens":10,"output_tokens":5,"thinking_tokens":0,"cache_read_tokens":2}}}` + "\n"
 	childTurn1 := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"shared-acp-sess"}}` + "\n" +
-		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":20,"cachedReadTokens":50,"cachedWriteTokens":0,"thoughtTokens":5}}}` + "\n"
+		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":30,"cachedReadTokens":800,"cachedWriteTokens":0,"thoughtTokens":10,"totalTokens":930}}}` + "\n"
 	childTurn2 := `{"jsonrpc":"2.0","id":2,"result":{}}` + "\n" +
-		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":150,"outputTokens":30,"cachedReadTokens":100,"cachedWriteTokens":0,"thoughtTokens":5}}}` + "\n"
+		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","_meta":{"usage":{"inputTokens":150,"outputTokens":30,"cachedReadTokens":1000,"cachedWriteTokens":0,"thoughtTokens":5,"totalTokens":1180}}}}` + "\n"
 	for p, body := range map[string]string{
 		coordPath: coordStream,
 		run1Out:   childTurn1,
@@ -610,9 +610,13 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("streamProviderAttemptCost multi-turn ACP: %v", err)
 	}
-	if multiCost.invocations != 3 || multiCost.child.Minimum <= 0 || multiCost.coordinator.Minimum <= 0 {
-		t.Fatalf("multi-turn ACP cost = %#v, want 3 invocations (1 coord + 2 child turns)", multiCost)
-	}
+	require.Equal(t, 3, multiCost.invocations)
+	// ACP charges ordinary input and cache reads separately in both response layouts.
+	wantChild := ((100+150)*1.50 + (800+1000)*0.15 + (30+30)*9) / 1e6
+	require.InDelta(t, wantChild, multiCost.child.Minimum, 1e-12)
+	require.InDelta(t, wantChild, multiCost.child.Maximum, 1e-12)
+	// The historical non-ACP coordinator includes cache reads in its input total.
+	require.InDelta(t, ((10-2)*1.50+2*0.15+5*9)/1e6, multiCost.coordinator.Minimum, 1e-12)
 
 	// Grok ACP fallback pricing must NOT double-count cachedReadTokens or cacheCreationTokens.
 	table, err := pricing.Load()

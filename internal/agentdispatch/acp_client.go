@@ -1036,12 +1036,8 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 	_ = json.Unmarshal(resp.Meta, &metadata)
 	meta := c.readPromptUsage(metadata.Usage)
 	root := c.readPromptUsage(resp.Usage)
-	tokens := mergeStreamUsage(meta.StreamUsage(), root.StreamUsage())
+	tokens := mergeStreamUsage(meta.StreamUsage(c.provider), root.StreamUsage(c.provider))
 	tokens.Aggregated = meta.ModelCalls > 1 || root.ModelCalls > 1
-	if c.provider == AgentAntigravity {
-		// Antigravity ACP counts ordinary input and cache reads separately.
-		tokens.InputIncludesCacheRead = false
-	}
 	reported := firstReported(validReportedCost(meta.ReportedCost()), validReportedCost(root.ReportedCost()))
 	if usage := streamUsage(c.provider, c.model, tokens, reported); usage != nil {
 		if err := c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: usage}); err != nil {

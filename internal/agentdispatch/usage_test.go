@@ -3,6 +3,7 @@ package agentdispatch
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -149,6 +150,42 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 	require.Equal(t, new(0.05), usage.ProviderCostUSD)
 	require.Equal(t, CostProviderReported, usage.CostKind)
 	require.Nil(t, usage.EstimatedCostUSD)
+}
+
+func TestMuseRecoveredRootRetainsOnlyItsUsage(t *testing.T) {
+	const rootTelemetry = `{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"run.model.configured","payload":{"command_id":"recovered","run_stream":{"kind":"run","id":"recovered"},"model_id":"muse-spark-1.3"}}
+{"schema_version":1,"stream":{"kind":"exec.usage","id":"session"},"payload_type":"run.usage","payload":{"command_id":"recovered","run_stream":{"kind":"run","id":"recovered"},"models":[{"model":"other-model","input_tokens":120,"cached_tokens":42,"output_tokens":20,"reasoning_tokens":0}]}}
+`
+	const foreignTelemetry = `{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"task.stream.linked","payload":{"command_id":"foreign","run_stream":{"kind":"run","id":"foreign"}}}
+{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"run.model.configured","payload":{"command_id":"foreign","run_stream":{"kind":"run","id":"foreign"},"model_id":"foreign-model"}}
+{"schema_version":1,"stream":{"kind":"exec.usage","id":"session"},"payload_type":"run.usage","payload":{"command_id":"foreign","run_stream":{"kind":"run","id":"foreign"},"models":[{"model":"foreign-model","input_tokens":900}]}}
+`
+	const terminal = `{"schema_version":1,"stream":{"kind":"session","id":"session"},"payload_type":"run.terminal.completed","payload":{"command_id":"recovered","run_stream":{"kind":"run","id":"recovered"},"terminal":"completed","text":"done"}}
+`
+	for _, tc := range []struct{ name, extra string }{
+		{"without a root link", ""},
+		{"with an unrelated candidate", foreignTelemetry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseline := &museRecoveryBaseline{SessionID: "session", RootID: "recovered", ViewCursor: "cursor"}
+			var answer providerEvent
+			err := readStructuredEventsWithLineage(strings.NewReader(rootTelemetry+tc.extra+terminal), io.Discard, AgentMuse, baseline.SessionID, false, func(event providerEvent) error {
+				if event.Kind == eventAnswer {
+					answer = event
+				}
+				return nil
+			}, nil, baseline)
+			require.NoError(t, err)
+			require.Equal(t, "done", answer.Answer)
+			require.Equal(t, museSessionRead, answer.LineageSource)
+			require.NotNil(t, answer.Usage)
+			require.Equal(t, "muse-spark-1.3", answer.Usage.Model)
+			require.Equal(t, new(120), answer.Usage.InputTokens)
+			require.Equal(t, new(42), answer.Usage.CachedInputTokens)
+			require.Equal(t, new(20), answer.Usage.OutputTokens)
+			require.Equal(t, new(0), answer.Usage.ThinkingTokens)
+		})
+	}
 }
 
 func TestDispatchCodexRolloutUsageOnlyCountsCurrentInvocation(t *testing.T) {

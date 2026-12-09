@@ -825,8 +825,19 @@ type museReducer struct {
 	recovery           *museRecoveryBaseline
 	lineageSource      string
 	candidateRunID     string
-	usage              *Usage
-	model              string
+	usageByRun         map[string]museRunUsage
+}
+
+type museRunUsage struct {
+	usage *Usage
+	model string
+}
+
+func (m *museReducer) tracksUsageFor(runID string) bool {
+	if m.rootRunID != "" {
+		return runID == m.rootRunID
+	}
+	return runID == m.candidateRunID || (m.recovery != nil && runID == m.recovery.RootID)
 }
 
 func (m *museReducer) reduce(value map[string]any) []providerEvent {
@@ -845,14 +856,20 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	runStream, _ := mapValueV013(payload, "run_stream")
 	runKind, _ := runStream[jsonKindKey].(string)
 	runID, _ := runStream["id"].(string)
-	if streamID == m.expectedSession && runKind == museRunStreamKind && runID != "" && runID == commandID &&
-		(runID == m.rootRunID || (m.rootRunID == "" && runID == m.candidateRunID)) {
-		switch payloadType {
-		case "run.model.configured":
-			m.model, _ = payload["model_id"].(string)
-		case "run.usage":
-			m.usage = museUsage(payload)
+	if (payloadType == "run.model.configured" || payloadType == "run.usage") &&
+		streamID == m.expectedSession && runKind == museRunStreamKind && runID != "" && runID == commandID && m.tracksUsageFor(runID) {
+		// A candidate and the recovery baseline can name different runs. Keep
+		// their telemetry separate until terminal validation identifies the root.
+		if m.usageByRun == nil {
+			m.usageByRun = make(map[string]museRunUsage)
 		}
+		observed := m.usageByRun[runID]
+		if payloadType == "run.model.configured" {
+			observed.model, _ = payload["model_id"].(string)
+		} else {
+			observed.usage = museUsage(payload)
+		}
+		m.usageByRun[runID] = observed
 	}
 	// A text-bearing terminal closes a provider turn, but an authenticated
 	// background command can still continue the workflow in this invocation.
@@ -880,7 +897,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 			m.terminalSeen = false
 			m.awaitingBackground = false
 			m.backgroundRunID = ""
-			m.usage, m.model = nil, ""
+			m.usageByRun = nil
 		}
 		m.rootRunID = runID
 		m.lineageSource = museRootLinked
@@ -929,23 +946,25 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		}
 		return []providerEvent{{Kind: eventFailure, Reason: reason}}
 	}
-	usage := m.usage
+	observed := m.usageByRun[runID]
+	usage := observed.usage
 	if meta, ok := mapValueV013(payload, "_meta"); ok {
 		telemetry := acpUsageFromField(meta[jsonUsageKey])
 		reported := validReportedCost(telemetry.ReportedCost())
+		tokens := telemetry.StreamUsage(AgentMuse)
 		if usage == nil {
-			usage = streamUsage(AgentMuse, m.model, telemetry.StreamUsage(), reported)
+			usage = streamUsage(AgentMuse, observed.model, tokens, reported)
 		} else {
 			usage.ProviderCostUSD = reported
 			usage.InputTokens = firstReported(usage.InputTokens, telemetry.InputTokens)
 			usage.OutputTokens = firstReported(usage.OutputTokens, telemetry.OutputTokens)
 			usage.CachedInputTokens = firstReported(usage.CachedInputTokens, telemetry.CachedReadTokens)
-			usage.CacheCreationTokens = firstReported(usage.CacheCreationTokens, telemetry.StreamUsage().CacheCreationTokens)
-			usage.ThinkingTokens = firstReported(usage.ThinkingTokens, telemetry.StreamUsage().ReasoningTokens)
+			usage.CacheCreationTokens = firstReported(usage.CacheCreationTokens, tokens.CacheCreationTokens)
+			usage.ThinkingTokens = firstReported(usage.ThinkingTokens, tokens.ReasoningTokens)
 		}
 	}
-	if usage != nil && m.model != "" {
-		usage.Model = m.model
+	if usage != nil && observed.model != "" {
+		usage.Model = observed.model
 	}
 	answer, _ := payload[jsonTextKey].(string)
 	if answer == "" {

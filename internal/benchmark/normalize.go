@@ -1259,7 +1259,7 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 				terminals++
 				switch {
 				case event.Result.Meta.Usage.InputTokens != nil:
-					usage = append(usage, event.Result.Meta.Usage.StreamUsage())
+					usage = append(usage, event.Result.Meta.Usage.StreamUsage(provider))
 					reportedCost = event.Result.Meta.Usage.ReportedCost()
 				case event.Result.Usage.ACPUsage.InputTokens != nil:
 					// Historical non-meta ACP responses prefer the protocol's
@@ -1271,7 +1271,7 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 					if acp.ThoughtTokens != nil {
 						acp.ReasoningTokens = acp.ThoughtTokens
 					}
-					usage = append(usage, acp.StreamUsage())
+					usage = append(usage, acp.StreamUsage(provider))
 				}
 			}
 			continue

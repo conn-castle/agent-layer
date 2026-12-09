@@ -67,8 +67,8 @@ type ACPUsage struct {
 	ModelCalls          int    `json:"modelCalls"`
 }
 
-// StreamUsage normalizes the ACP token field names for pricing.
-func (u ACPUsage) StreamUsage() StreamUsage {
+// StreamUsage normalizes ACP token fields and cache accounting for pricing.
+func (u ACPUsage) StreamUsage(provider string) StreamUsage {
 	creation, reasoning := u.CacheCreationTokens, u.ReasoningTokens
 	if creation == nil {
 		creation = u.CachedWriteTokens
@@ -79,7 +79,9 @@ func (u ACPUsage) StreamUsage() StreamUsage {
 	return StreamUsage{
 		InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 		CacheReadInputTokens: u.CachedReadTokens, CacheCreationTokens: creation,
-		ReasoningTokens: reasoning, InputIncludesCacheRead: true,
+		ReasoningTokens: reasoning,
+		// Antigravity ACP reports ordinary input and cache reads separately.
+		InputIncludesCacheRead: provider != "antigravity",
 	}
 }
 
