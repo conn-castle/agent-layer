@@ -126,10 +126,16 @@ headers = { Authorization = "Bearer ${AL_OS_FILTER_TEST_SECRET}" }
 	require.NoError(t, os.WriteFile(configPath, []byte(configText+"\n[warnings]\nmcp_server_threshold = 1\n"), 0o600)) // #nosec G703 -- test-owned path.
 	out, _, err := runCLICmd(t, root, "doctor")
 	require.NoError(t, err, "%s", out)
-	require.Contains(t, out, "foreign-os-server: skipped on "+runtime.GOOS)
+	skip := "foreign-os-server: skipped on " + runtime.GOOS
+	require.Contains(t, out, skip)
 	require.Equal(t, 1, strings.Count(out, "foreign-os-server"), "%s", out)
 	require.NotContains(t, out, "AL_OS_FILTER_TEST_SECRET")
-	require.Contains(t, out, "Checking MCP servers (1 enabled)")
+	const checkHeader = "Checking MCP servers (1 enabled)"
+	require.Contains(t, out, checkHeader)
+	quietOut, _, err := runCLICmd(t, root, "--quiet", "doctor")
+	require.NoError(t, err, "%s", quietOut)
+	require.NotContains(t, quietOut, "foreign-os-server")
+	require.Greater(t, strings.Index(out, skip), strings.Index(out, checkHeader), "%s", out)
 
 	const missing = `
 [[mcp.servers]]

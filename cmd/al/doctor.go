@@ -193,11 +193,6 @@ func newDoctorCmd() *cobra.Command {
 				instTokens, instSubject, instErr = measureInstructionsForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
 
 				// MCP check (Doctor runs discovery)
-				for _, server := range cfg.Config.MCP.Servers {
-					if config.IsAgentEnabled(server.Enabled) && !server.AppliesToOS(runtime.GOOS) {
-						_, _ = fmt.Fprintf(out, messages.DoctorMCPSkippedOSFmt, server.ID, runtime.GOOS)
-					}
-				}
 				enabledServerIDs := projection.EffectiveEnabledServerIDs(cfg.Config)
 				progressOut := out
 				if quiet {
@@ -206,6 +201,11 @@ func newDoctorCmd() *cobra.Command {
 				reportProgress, stopProgress := startMCPDiscoveryReporter(enabledServerIDs, progressOut)
 				mcpWarnings, summary, err := checkMCPServers(ctx, cfg, nil, reportProgress)
 				stopProgress()
+				for _, server := range cfg.Config.MCP.Servers {
+					if config.IsAgentEnabled(server.Enabled) && !server.AppliesToOS(runtime.GOOS) {
+						_, _ = fmt.Fprintf(progressOut, messages.DoctorMCPSkippedOSFmt, server.ID, runtime.GOOS)
+					}
+				}
 				if err != nil {
 					_, _ = fmt.Fprintln(out, color.RedString(messages.DoctorMCPCheckFailedFmt, err))
 					hasFail = true
