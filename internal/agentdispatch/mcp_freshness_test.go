@@ -194,15 +194,13 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 		return path
 	}
 	a, b := build("a", "1.2.3"), build("b", "1.2.4")
-	copyImage := func(t *testing.T, from, to string) {
+	// Link completed builds into each fixture so concurrent forks cannot
+	// inherit writable executable descriptors (golang/go#22315).
+	linkImage := func(t *testing.T, from, to string) {
 		t.Helper()
-		data, err := os.ReadFile(from) // #nosec G304 -- test-built CLI in a temporary directory.
-		if err != nil {
+		if err := os.Link(from, to); err != nil { // #nosec G703 -- paths are owned by this test.
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(to, data, 0o700); err != nil { // #nosec G306 G703 -- test-owned temporary executable paths.
-			t.Fatal(err)
-		} // #nosec G306 -- temporary CLI executable.
 	}
 	connect := func(t *testing.T, root, image, bin string, env ...string) *mcp.ClientSession {
 		t.Helper()
@@ -228,7 +226,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				copyImage(t, a, image)
+				linkImage(t, a, image)
 			}
 			var env []string
 			if mode == "development fallback" || mode == "legacy bypass" {
@@ -251,7 +249,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 			if err := os.Rename(image, image+".old"); err != nil {
 				t.Fatal(err)
 			}
-			copyImage(t, b, image)
+			linkImage(t, b, image)
 			assertStaleProviderTools(t, session, "unknown")
 			assertStaleControls(t, session, root)
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -277,7 +275,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(cached), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		copyImage(t, a, cached)
+		linkImage(t, a, cached)
 		freshnessWrite(t, filepath.Join(root, ".agent-layer", "al.version"), "1.2.3\n")
 		for _, extra := range [][]string{
 			nil,
@@ -317,7 +315,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 		t.Parallel()
 		root, bin, cache := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir(), t.TempDir()
 		image := filepath.Join(t.TempDir(), "al")
-		copyImage(t, a, image)
+		linkImage(t, a, image)
 		pin := filepath.Join(root, ".agent-layer", "al.version")
 		freshnessWrite(t, pin, "1.2.3\n")
 		stub := fmt.Sprintf(`#!/bin/sh
@@ -345,7 +343,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		if err := os.Rename(image, image+".old"); err != nil {
 			t.Fatal(err)
 		}
-		copyImage(t, b, image)
+		linkImage(t, b, image)
 		if err := os.Remove(image + ".old"); err != nil {
 			t.Fatal(err)
 		}
@@ -380,7 +378,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		}
 		// Another server of the same release reuses the verified image entry.
 		other := filepath.Join(t.TempDir(), "al")
-		copyImage(t, a, other)
+		linkImage(t, a, other)
 		second := connect(t, root, other, bin, "AL_CACHE_DIR="+cache, "AL_VERSION=1.2.3")
 		if result := callMCPTool(t, second, ToolOptions, OptionsInput{}); result.IsError {
 			t.Fatalf("second pinned server: %s", toolResultText(result))
@@ -401,7 +399,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 			if err := os.MkdirAll(filepath.Dir(runner), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			copyImage(t, a, runner)
+			linkImage(t, a, runner)
 			// An image-cache path alone is insufficient: the selected dev build
 			// must match its content at startup as well as its cache key.
 			session := connect(t, root, runner, t.TempDir(), "AL_CACHE_DIR="+cache, "AL_DEV_EXECUTABLE="+b, "AL_DEV_SOURCE_ROOT="+root, "AL_DEV_BYPASS_VERSION_DISPATCH=1")
@@ -418,8 +416,8 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		t.Parallel()
 		root, bin := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
 		runner, installed := filepath.Join(t.TempDir(), "al-cached"), filepath.Join(t.TempDir(), "al")
-		copyImage(t, a, runner)
-		copyImage(t, a, installed)
+		linkImage(t, a, runner)
+		linkImage(t, a, installed)
 		session := connect(t, root, runner, bin, "AL_SHIM_ACTIVE=1", "AL_INSTALLED_EXECUTABLE="+installed)
 		if result := callMCPTool(t, session, ToolOptions, OptionsInput{}); result.IsError {
 			t.Fatalf("unpinned dispatched server: %s", toolResultText(result))
@@ -427,7 +425,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		if err := os.Rename(installed, installed+".old"); err != nil {
 			t.Fatal(err)
 		}
-		copyImage(t, b, installed)
+		linkImage(t, b, installed)
 		assertStaleProviderTools(t, session, "unknown")
 
 		// Without the installed entry a global replacement is undetectable, so
@@ -449,7 +447,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		t.Parallel()
 		root, bin := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
 		image, signalDir, cache := filepath.Join(t.TempDir(), "al"), t.TempDir(), t.TempDir()
-		copyImage(t, a, image)
+		linkImage(t, a, image)
 		stub := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "--version" ]; then
  touch "$AL_TEST_SIGNALS/entered"
@@ -498,7 +496,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		if err := os.Rename(image, image+".old"); err != nil {
 			t.Fatal(err)
 		}
-		copyImage(t, b, image)
+		linkImage(t, b, image)
 		freshnessWrite(t, filepath.Join(signalDir, "release"), "")
 		started := <-done
 		if started.err != nil {
@@ -630,7 +628,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 					t.Fatal(err)
 				}
 			}
-			copyImage(t, b, image)
+			linkImage(t, b, image)
 			// Restoring an executable source admits work without changing the
 			// server/worker image, even though this rebuild is newer than A.
 			for _, call := range []struct {

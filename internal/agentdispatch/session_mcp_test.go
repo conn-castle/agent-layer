@@ -1899,12 +1899,19 @@ func TestSessionMCPRelayRawPassthroughAndRaceSafety(t *testing.T) {
 		})
 		var outTerm atomic.Int32
 		childOutR, childOutW := io.Pipe()
+		defer func() { _ = childOutR.Close(); _ = childOutW.Close() }()
 		go func() {
+			// Keep the writer open after the rejected bytes, as an
+			// inherited descriptor could outlive the terminated server.
 			_, _ = childOutW.Write(bytes.Repeat([]byte("x"), smallLimit+512))
-			_ = childOutW.Close()
 		}()
 		var outBuf bytes.Buffer
-		relaySessionMCPStdout(childOutR, &outBuf, smallLimit, outTracker, func() { outTerm.Add(1) })
+		outDone := make(chan struct{})
+		go func() {
+			defer close(outDone)
+			relaySessionMCPStdout(childOutR, &outBuf, smallLimit, outTracker, func() { outTerm.Add(1) })
+		}()
+		waitSignal(t, outDone, "stdout relay exit with writer still open")
 		if !outStatus.Failed || outStatus.Ready || outTerm.Load() != 1 {
 			t.Fatalf("pre-readiness oversized stdout: status=%#v term=%d", outStatus, outTerm.Load())
 		}

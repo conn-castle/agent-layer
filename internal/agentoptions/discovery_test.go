@@ -690,23 +690,35 @@ func TestGrokLoginErrorBoundsAndQuotesPath(t *testing.T) {
 }
 
 func TestClaudeDiscoveryCompletesRefreshBeforeReturning(t *testing.T) {
-	for _, mode := range []string{claudeRefreshSuccess, "rejected", "malformed", "oversized", "timeout", "shutdown-timeout", "cancel", "exit-error"} {
+	for _, mode := range []string{claudeRefreshSuccess, "rejected", "malformed", "oversized", "timeout", "held-cancel-during-shutdown", "cancel", "exit-error"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			req, credential := claudeRefreshRequest(t, mode)
-			if mode == "timeout" || mode == "shutdown-timeout" {
+			cancelDuringShutdown := mode == "held-cancel-during-shutdown"
+			if mode == "timeout" {
 				req.Timeout = 100 * time.Millisecond
 			}
-			if mode == "cancel" {
+			var release <-chan error
+			if mode == "cancel" || cancelDuringShutdown {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				req.Context = ctx
+				marker := ".spent"
+				released := make(chan error, 1)
+				if cancelDuringShutdown {
+					// The fixture has sent its response and observed stdin close.
+					marker = ".draining"
+					release = released
+				}
 				go func() {
 					ticker := time.NewTicker(time.Millisecond)
 					defer ticker.Stop()
 					for {
-						if _, err := os.Stat(credential + ".spent"); err == nil {
+						if _, err := os.Stat(credential + marker); err == nil {
 							cancel()
+							if cancelDuringShutdown {
+								released <- os.WriteFile(credential+".release", nil, 0o600)
+							}
 							return
 						}
 						select {
@@ -718,7 +730,7 @@ func TestClaudeDiscoveryCompletesRefreshBeforeReturning(t *testing.T) {
 				}()
 			}
 			models, err := DiscoverModels(agentClaude, req)
-			if mode == claudeRefreshSuccess || mode == "shutdown-timeout" {
+			if mode == claudeRefreshSuccess || cancelDuringShutdown {
 				if err != nil || !reflect.DeepEqual(models, []string{"account-model"}) {
 					t.Fatalf("models=%v error=%v", models, err)
 				}
@@ -734,6 +746,11 @@ func TestClaudeDiscoveryCompletesRefreshBeforeReturning(t *testing.T) {
 			content, readErr := os.ReadFile(credential) // #nosec G304 -- test-owned credential fixture.
 			if readErr != nil || string(content) != "new-refresh-token" {
 				t.Fatalf("refresh was interrupted: credential=%q error=%v", content, readErr)
+			}
+			if cancelDuringShutdown {
+				if err := <-release; err != nil {
+					t.Fatalf("release Claude shutdown fixture: %v", err)
+				}
 			}
 		})
 	}

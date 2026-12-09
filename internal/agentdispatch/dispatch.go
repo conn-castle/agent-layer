@@ -186,7 +186,15 @@ func executeDispatch(request dispatchExecution) error {
 		if err := herdr.WriteBoundary(request.Root, request.Run.Dir); err != nil {
 			return finishDispatchFailure(request, fmt.Errorf("create HerdR dispatch boundary: %w", err))
 		}
+		var codexBaseline *codexUsageBaseline
+		if command.Provider == AgentCodex && command.RunMode == dispatchModeResume {
+			codexBaseline = captureCodexUsageBaseline(command, request.Run.Dir)
+		}
 		result, err := executeProvider(command, request.Prompt, request.Run, request.Root, request.NewCommand, persist)
+		if command.Provider == AgentCodex && request.Run.Record.ProviderSessionID != "" {
+			result.Usage = collectCodexUsage(command, request.Run, codexBaseline)
+		}
+		request.Run.Record.Usage = summarizeUsage(result.Usage, command.Model)
 		if err != nil {
 			if attempt == 1 && isSafePreStartFailure(request.Run.Record, err) {
 				if cleanupErr := removeDispatchPrompt(request); cleanupErr != nil {
@@ -333,6 +341,9 @@ func persistUnprovenFailure(request dispatchExecution, cause error) error {
 	now := time.Now().UTC()
 	primary := primaryUnprovenError(cause)
 	_, err := updateRunEvidence(request.Run.Dir, func(current *RunRecord) error {
+		if request.Run.Record.Usage != nil {
+			current.Usage = request.Run.Record.Usage
+		}
 		if current.State == dispatchStateCancelled {
 			applyTerminationEvidenceInDir(request.Run.Dir, current, cause, false, now)
 			if current.TerminalReason == "" {
@@ -389,15 +400,17 @@ func retainUnprovenProviderOwnership(request dispatchExecution) error {
 // conversation for another execution.
 func finishDispatchCancellation(request dispatchExecution) error {
 	cleanupErr := removeDispatchPrompt(request)
-	if cleanupErr != nil {
-		if _, err := updateRunEvidence(request.Run.Dir, func(record *RunRecord) error {
+	now := time.Now().UTC()
+	updated, err := updateRunEvidence(request.Run.Dir, func(record *RunRecord) error {
+		if cleanupErr != nil {
 			record.TerminalReason = strings.TrimSpace(record.TerminalReason + "\n" + cleanupErr.Error())
-			return nil
-		}); err != nil {
-			cleanupErr = errors.Join(cleanupErr, err)
 		}
-	}
-	updated, err := persistTerminationEvidence(request.Run.Dir, nil, true)
+		if request.Run.Record.Usage != nil {
+			record.Usage = request.Run.Record.Usage
+		}
+		applyTerminationEvidenceInDir(request.Run.Dir, record, nil, true, now)
+		return nil
+	})
 	if err != nil {
 		return errors.Join(cleanupErr, err)
 	}

@@ -64,6 +64,7 @@ type executionResult struct {
 	Complete   bool
 	AnswerSeen bool
 	Answer     string
+	Usage      *Usage
 }
 
 // After terminal evidence or process exit, only shutdown and output draining
@@ -389,6 +390,7 @@ func executeProviderWithTermination(
 	// event still includes the last reported diagnostic.
 	var lastDiagnostic string
 	var resultMu sync.Mutex
+	var usage *Usage
 	var semanticErr error
 	var lastPersisted time.Time
 	var lastEvent providerEvent
@@ -439,6 +441,7 @@ func executeProviderWithTermination(
 		current, loadErr := loadRunRecord(root, run.Record.ID)
 		resultMu.Lock()
 		defer resultMu.Unlock()
+		usage = latestUsage(usage, command.RunMode, event)
 		if loadErr == nil && current.State == dispatchStateCancelled {
 			semanticErr = errors.New("dispatch was cancelled")
 			return semanticErr
@@ -625,6 +628,7 @@ func executeProviderWithTermination(
 	resultMu.Lock()
 	currentSemanticErr := semanticErr
 	diagnostic := lastDiagnostic
+	result.Usage = usage
 	resultMu.Unlock()
 	var primaryErr error
 	switch {
@@ -650,13 +654,13 @@ func executeProviderWithTermination(
 		primaryErr = withProviderDiagnostic(providerWaitError(command.Provider, waitErr), diagnostic)
 	}
 	if terminationErr != nil {
-		return executionResult{}, newUnprovenProviderTerminationError(primaryErr, "terminate dispatch provider process group", terminationErr)
+		return executionResult{Usage: result.Usage}, newUnprovenProviderTerminationError(primaryErr, "terminate dispatch provider process group", terminationErr)
 	}
 	if primaryErr != nil {
-		return executionResult{}, primaryErr
+		return executionResult{Usage: result.Usage}, primaryErr
 	}
 	if !result.Complete || !result.AnswerSeen || result.SessionID == "" {
-		return executionResult{}, withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", command.Provider)), diagnostic)
+		return executionResult{Usage: result.Usage}, withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", command.Provider)), diagnostic)
 	}
 	resultMu.Lock()
 	terminalAnswer := pendingAnswer

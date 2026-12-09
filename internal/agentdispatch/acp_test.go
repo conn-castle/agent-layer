@@ -354,7 +354,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 			if e.Kind == eventAnswer {
 				gotAnswer = e.Answer
 			}
-			if e.Kind == eventProgress && e.Activity == "usage" && e.Usage["inputTokens"] != nil {
+			if e.Kind == eventProgress && e.Activity == "usage" && e.Usage != nil && e.Usage.InputTokens != nil {
 				gotUsage = true
 			}
 		}

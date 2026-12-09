@@ -61,7 +61,7 @@ func (benchmarkSyncSystem) Now() time.Time {
 	return time.Unix(0, 0).UTC()
 }
 
-//go:embed assets/pier_agent_layer.py assets/al_dispatch_gate.py assets/pricing.yaml
+//go:embed assets/pier_agent_layer.py assets/al_dispatch_gate.py
 var treatmentAssets embed.FS
 
 func embeddedPierAdapterSHA256() (string, error) {

@@ -28,6 +28,7 @@ type InspectResult struct {
 	TerminationConfirmed   bool       `json:"termination_confirmed"`
 	TerminationConfirmedAt *time.Time `json:"termination_confirmed_at,omitempty"`
 	ReservationExpiresAt   *time.Time `json:"reservation_expires_at,omitempty"`
+	Usage                  *Usage     `json:"usage,omitempty"`
 }
 
 // OutputResult contains bounded text from one supported invocation output.
@@ -103,6 +104,7 @@ func inspectResultFromRecord(record RunRecord) InspectResult {
 		LastOutputAt:           record.LastOutputAt,
 		TerminationConfirmed:   record.TerminationConfirmed,
 		TerminationConfirmedAt: record.TerminationConfirmedAt,
+		Usage:                  record.Usage,
 	}
 	if record.State == dispatchStateReserved {
 		result.ReservationExpiresAt = record.ReservationExpiresAt

@@ -140,6 +140,7 @@ type RunRecord struct {
 	// LaunchDigest is the durable claim marker for a reservation start. Older
 	// records contain a launch-argument digest; new records use "claimed".
 	LaunchDigest string `json:"launch_digest,omitempty"`
+	Usage        *Usage `json:"usage,omitempty"`
 }
 
 type dispatchRun struct {

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/pricing"
+
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 )
 
@@ -585,29 +587,29 @@ func writeDispatchRecords(t *testing.T, dir string, records ...dispatchConforman
 }
 
 func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	usage, err := parseCodexSessionCost(filepath.Join("testdata", "codex-session-cost.jsonl"), pricing)
+	usage, err := parseCodexSessionCost(filepath.Join("testdata", "codex-session-cost.jsonl"), table)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if usage.id != "shared-cost-session" ||
-		math.Abs(usage.cost.minimum-.240304) > 1e-12 ||
-		math.Abs(usage.cost.maximum-.290319) > 1e-12 {
+		math.Abs(usage.cost.Minimum-.240304) > 1e-12 ||
+		math.Abs(usage.cost.Maximum-.290319) > 1e-12 {
 		t.Fatalf("usage = %#v", usage)
 	}
 	exactUsage, err := parseCodexSessionCost(
 		filepath.Join("testdata", "codex-session-cost-with-cache-writes.jsonl"),
-		pricing,
+		table,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if exactUsage.id != "exact-cost-session" ||
-		math.Abs(exactUsage.cost.minimum-.290319) > 1e-12 ||
-		exactUsage.cost.minimum != exactUsage.cost.maximum {
+		math.Abs(exactUsage.cost.Minimum-.290319) > 1e-12 ||
+		exactUsage.cost.Minimum != exactUsage.cost.Maximum {
 		t.Fatalf("exact usage = %#v", exactUsage)
 	}
 	exactFixture, err := os.ReadFile(filepath.Join("testdata", "codex-session-cost-with-cache-writes.jsonl"))
@@ -622,11 +624,11 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 	if err := os.WriteFile(zeroPath, zeroFixture, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	zeroUsage, err := parseCodexSessionCost(zeroPath, pricing)
+	zeroUsage, err := parseCodexSessionCost(zeroPath, table)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if zeroUsage.cost.minimum == zeroUsage.cost.maximum {
+	if zeroUsage.cost.Minimum == zeroUsage.cost.Maximum {
 		t.Fatalf("all-zero cache-write telemetry was treated as exact: %#v", zeroUsage)
 	}
 
@@ -681,9 +683,9 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cost.invocations != 3 ||
-		math.Abs(cost.total.minimum-.720912) > 1e-12 ||
-		math.Abs(cost.total.maximum-.870957) > 1e-12 ||
-		math.Abs(cost.child.maximum-.580638) > 1e-12 {
+		math.Abs(cost.total.Minimum-.720912) > 1e-12 ||
+		math.Abs(cost.total.Maximum-.870957) > 1e-12 ||
+		math.Abs(cost.child.Maximum-.580638) > 1e-12 {
 		t.Fatalf("cost = %#v", cost)
 	}
 
@@ -735,14 +737,14 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 	if err := os.WriteFile(incomplete, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parseCodexSessionCost(incomplete, pricing); err == nil ||
+	if _, err := parseCodexSessionCost(incomplete, table); err == nil ||
 		!strings.Contains(err.Error(), "incomplete request-level") {
 		t.Fatalf("incomplete usage error = %v", err)
 	}
 }
 
 func TestCodexCostToleratesInterruptedNonBillingResponseItem(t *testing.T) {
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -755,7 +757,7 @@ func TestCodexCostToleratesInterruptedNonBillingResponseItem(t *testing.T) {
 	if err := os.WriteFile(path, append(interrupted, fixture...), 0o600); err != nil { // #nosec G703 -- path is rooted in a test-owned temporary directory.
 		t.Fatal(err)
 	}
-	usage, err := parseCodexSessionCost(path, pricing)
+	usage, err := parseCodexSessionCost(path, table)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -767,7 +769,7 @@ func TestCodexCostToleratesInterruptedNonBillingResponseItem(t *testing.T) {
 	if err := os.WriteFile(path, append(interruptedBilling, fixture...), 0o600); err != nil { // #nosec G703 -- path is rooted in a test-owned temporary directory.
 		t.Fatal(err)
 	}
-	if _, err := parseCodexSessionCost(path, pricing); err == nil ||
+	if _, err := parseCodexSessionCost(path, table); err == nil ||
 		!strings.Contains(err.Error(), "decode codex session") {
 		t.Fatalf("interrupted billing error = %v", err)
 	}
@@ -804,7 +806,7 @@ func TestCodexCostRejectsDispatchWithoutRequestLevelSessionEvidence(t *testing.T
 }
 
 func TestCodexCostOmitsCallerCancelledSessionWithoutUsage(t *testing.T) {
-	pricing, err := loadBenchmarkPricing()
+	table, err := pricing.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -815,11 +817,11 @@ func TestCodexCostOmitsCallerCancelledSessionWithoutUsage(t *testing.T) {
 	noUsage := []byte(`{"type":"session_meta","payload":{"id":"cancelled-session","source":"exec"}}` + "\n" +
 		`{"type":"turn_context","payload":{"model":"gpt-5.6-luna"}}` + "\n" +
 		`{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"primary":{"used_percent":12.5}}}}` + "\n")
-	parsed, err := parseCodexSessionCost(writeTempSession(t, noUsage), pricing)
+	parsed, err := parseCodexSessionCost(writeTempSession(t, noUsage), table)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsed.id != "cancelled-session" || parsed.hasCompleteUsage || parsed.cost != (costRange{}) {
+	if parsed.id != "cancelled-session" || parsed.hasCompleteUsage || parsed.cost != (pricing.CostRange{}) {
 		t.Fatalf("identified no-usage parse = %#v", parsed)
 	}
 
@@ -837,9 +839,9 @@ func TestCodexCostOmitsCallerCancelledSessionWithoutUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cost.invocations != 1 ||
-		math.Abs(cost.total.minimum-.240304) > 1e-12 ||
-		math.Abs(cost.total.maximum-.290319) > 1e-12 ||
-		cost.child != (costRange{}) ||
+		math.Abs(cost.total.Minimum-.240304) > 1e-12 ||
+		math.Abs(cost.total.Maximum-.290319) > 1e-12 ||
+		cost.child != (pricing.CostRange{}) ||
 		cost.coordinator != cost.total {
 		t.Fatalf("omitted caller-cancelled session cost = %#v", cost)
 	}
@@ -863,10 +865,10 @@ func TestCodexCostBillsCallerCancelledSessionWithCompleteUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cost.invocations != 2 ||
-		math.Abs(cost.total.minimum-.480608) > 1e-12 ||
-		math.Abs(cost.total.maximum-.580638) > 1e-12 ||
-		math.Abs(cost.child.minimum-.240304) > 1e-12 ||
-		math.Abs(cost.child.maximum-.290319) > 1e-12 {
+		math.Abs(cost.total.Minimum-.480608) > 1e-12 ||
+		math.Abs(cost.total.Maximum-.580638) > 1e-12 ||
+		math.Abs(cost.child.Minimum-.240304) > 1e-12 ||
+		math.Abs(cost.child.Maximum-.290319) > 1e-12 {
 		t.Fatalf("billed cancelled session cost = %#v", cost)
 	}
 }
@@ -1000,10 +1002,10 @@ func TestClaudeCostUsesProviderReportedCoordinatorAndDispatchTotals(t *testing.T
 		t.Fatal(err)
 	}
 	if cost.invocations != 3 ||
-		cost.coordinator.minimum != 3 ||
-		cost.child.minimum != 2 ||
-		cost.total.minimum != 5 ||
-		cost.total.maximum != 5 {
+		cost.coordinator.Minimum != 3 ||
+		cost.child.Minimum != 2 ||
+		cost.total.Minimum != 5 ||
+		cost.total.Maximum != 5 {
 		t.Fatalf("Claude treatment cost = %#v", cost)
 	}
 
