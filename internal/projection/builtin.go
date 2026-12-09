@@ -362,12 +362,13 @@ func EffectiveEnabledServerIDs(cfg config.Config) []string {
 
 // ReceivedMCPServers returns the enabled user-configured MCP servers that sync
 // projects to at least one enabled client, in configuration order. A server
-// limited by `clients` to disabled clients reaches no generated config, so
-// doctor neither requires its secrets nor probes it.
+// limited by `clients` to disabled clients, or by `os` to other operating
+// systems, reaches no generated config, so doctor neither requires its secrets
+// nor probes it.
 func ReceivedMCPServers(cfg config.Config) []config.MCPServer {
 	var received []config.MCPServer
 	for _, server := range cfg.MCP.Servers {
-		if !config.IsAgentEnabled(server.Enabled) {
+		if !server.EnabledOnHost() {
 			continue
 		}
 		for _, client := range mcpClients {

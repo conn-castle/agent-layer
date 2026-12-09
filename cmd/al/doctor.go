@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -196,6 +197,11 @@ func newDoctorCmd() *cobra.Command {
 				progressOut := out
 				if quiet {
 					progressOut = io.Discard
+				}
+				for _, server := range cfg.Config.MCP.Servers {
+					if config.IsAgentEnabled(server.Enabled) && !server.AppliesToOS(runtime.GOOS) {
+						_, _ = fmt.Fprintf(progressOut, messages.DoctorMCPSkippedOSFmt, server.ID, runtime.GOOS)
+					}
 				}
 				reportProgress, stopProgress := startMCPDiscoveryReporter(enabledServerIDs, progressOut)
 				mcpWarnings, summary, err := checkMCPServers(ctx, cfg, nil, reportProgress)

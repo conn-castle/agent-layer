@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+- Limit an MCP server to macOS or Linux with the optional `os` list in `[[mcp.servers]]`. On other hosts, `al sync` leaves the server out of generated configs and `al doctor` reports it as skipped (#617).
+
 ## v1.8.0 - 2026-12-08
 
 ### Added

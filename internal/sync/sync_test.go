@@ -2,10 +2,14 @@ package sync
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/templates"
@@ -113,6 +117,48 @@ func TestRunGolden(t *testing.T) {
 			t.Fatalf("expected retired skill output %s to be absent", rel)
 		}
 	}
+}
+
+// TestRunAppliesMCPServerOSFilter syncs one server unfiltered, limited to this
+// host's OS, then limited to the other OS, and tracks every file naming it.
+func TestRunAppliesMCPServerOSFilter(t *testing.T) {
+	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "")
+	t.Setenv("AL_DEV_EXECUTABLE", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	writeAllAgentsDisabledProject(t, root)
+	configPath := filepath.Join(root, ".agent-layer", "config.toml")
+	base, err := os.ReadFile(configPath) // #nosec G304 -- test-owned path.
+	require.NoError(t, err)
+	server := strings.ReplaceAll(string(base), "enabled = false", "enabled = true") +
+		"[[mcp.servers]]\nid = \"os-filtered\"\nenabled = true\ntransport = \"stdio\"\ncommand = \"tool\"\n"
+	filesNamingServer := func(osLine string) []string {
+		t.Helper()
+		require.NoError(t, os.WriteFile(configPath, []byte(server+osLine), 0o600)) // #nosec G703 -- test-owned path.
+		_, err := Run(root)
+		require.NoError(t, err)
+		var files []string
+		generated := os.DirFS(root)
+		require.NoError(t, fs.WalkDir(generated, ".", func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || path == ".agent-layer/config.toml" {
+				return err
+			}
+			data, err := fs.ReadFile(generated, path)
+			if strings.Contains(string(data), "os-filtered") {
+				files = append(files, path)
+			}
+			return err
+		}))
+		return files
+	}
+	otherOS := "darwin"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
+	unfiltered := filesNamingServer("")
+	require.NotEmpty(t, unfiltered)
+	require.Equal(t, unfiltered, filesNamingServer(fmt.Sprintf("os = [%q]\n", runtime.GOOS)))
+	require.Empty(t, filesNamingServer(fmt.Sprintf("os = [%q]\n", otherOS)))
 }
 
 func TestRunPreservesUnchangedClientConfigurationFiles(t *testing.T) {

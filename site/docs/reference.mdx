@@ -324,6 +324,7 @@ Each `[[mcp.servers]]` entry must include:
 Optional fields:
 
 - `clients` to restrict which clients receive a server (valid values: `antigravity`, `claude`, `vscode`, `codex`, `copilot`, `grok`, `muse`; note that `claude_vscode` uses the `claude` client)
+- `os` to restrict a server to specific operating systems (valid values: `darwin` for macOS, `linux`). On other hosts, `al sync` leaves the server out of generated configs, and `al doctor` reports it as skipped without checking it or requiring its secrets.
 - `http_transport` (`sse` or `streamable`) for HTTP servers
 - `headers` for HTTP auth and metadata
 - `auth = "oauth"` for HTTP servers that authenticate through each client's OAuth session (for example, Figma's remote MCP); this tells `al doctor` not to attempt an unauthenticated tool-discovery request

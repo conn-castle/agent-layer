@@ -49,7 +49,7 @@ func CheckPolicy(project *config.ProjectConfig) []Warning {
 			})
 		}
 
-		if server.AppliesToClient("codex") && config.IsAgentEnabled(project.Config.Agents.Codex.Enabled) {
+		if server.EnabledOnHost() && server.AppliesToClient("codex") && config.IsAgentEnabled(project.Config.Agents.Codex.Enabled) {
 			if detail, ok := findUnsupportedCodexHeaderForm(server.Headers); ok {
 				results = append(results, Warning{
 					Code:     CodePolicyCodexHeaderForm,

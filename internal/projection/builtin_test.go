@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -303,6 +304,7 @@ func TestReceivedMCPServersFollowSyncClientGating(t *testing.T) {
 	tests := []struct {
 		name    string
 		clients []string
+		os      []string
 		enabled *bool
 		agents  func(*config.AgentsConfig)
 		want    bool
@@ -310,6 +312,8 @@ func TestReceivedMCPServersFollowSyncClientGating(t *testing.T) {
 		{name: "no enabled client", want: false},
 		{name: "unrestricted server", agents: func(a *config.AgentsConfig) { a.Grok.Enabled = &on }, want: true},
 		{name: "disabled server", enabled: &off, agents: func(a *config.AgentsConfig) { a.Claude.Enabled = &on }, want: false},
+		{name: "limited to this operating system", os: []string{runtime.GOOS}, agents: func(a *config.AgentsConfig) { a.Grok.Enabled = &on }, want: true},
+		{name: "limited to another operating system", os: []string{"not-this-os"}, agents: func(a *config.AgentsConfig) { a.Grok.Enabled = &on }, want: false},
 		{name: "limited to a disabled client", clients: []string{ClientCodex}, agents: func(a *config.AgentsConfig) { a.Claude.Enabled = &on }, want: false},
 		{name: "codex config written for VS Code", clients: []string{ClientCodex}, agents: func(a *config.AgentsConfig) { a.VSCode.Enabled = &on }, want: true},
 		{name: "codex mcp_servers passthrough replaces projected servers", clients: []string{ClientCodex}, agents: func(a *config.AgentsConfig) {
@@ -338,6 +342,7 @@ func TestReceivedMCPServersFollowSyncClientGating(t *testing.T) {
 				ID:        "user-server",
 				Enabled:   enabled,
 				Clients:   tt.clients,
+				OS:        tt.os,
 				Transport: config.TransportStdio,
 				Command:   "user-server",
 			}}}}

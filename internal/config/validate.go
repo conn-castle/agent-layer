@@ -166,6 +166,11 @@ func (c *Config) Validate(path string) error {
 				return fmt.Errorf(messages.ConfigMcpServerClientInvalidFmt, path, i, client)
 			}
 		}
+		for _, goos := range server.OS {
+			if !slices.Contains(supportedMCPServerOSes, goos) {
+				return fmt.Errorf(messages.ConfigMcpServerOSInvalidFmt, path, i, goos, strings.Join(supportedMCPServerOSes, ", "))
+			}
+		}
 	}
 	if err := validateVSCodeRootMCP(path, *c); err != nil {
 		return err

@@ -527,6 +527,12 @@ This is useful when a client already covers the capability natively — for exam
 
 When VS Code is enabled, entries in the generated root `.mcp.json` must also select `vscode`, because VS Code imports that file. That file holds Claude-selected entries when either Claude integration is enabled and Muse-selected entries when Muse is enabled. Include `vscode`, omit `clients` to select all, or disable every enabled Muse, Claude, or Claude VS Code integration selecting the server.
 
+#### Restricting a server to specific operating systems
+
+Set `os = ["darwin"]` on an `[[mcp.servers]]` entry to use it only on macOS, or `os = ["linux"]` to use it only on Linux. Omit `os` to allow every OS. When `clients` is also set, both filters must match.
+
+On a host the list excludes, `al sync` leaves the server out of every generated config and removes entries and permissions from earlier syncs. `al doctor` reports the server as skipped and does not check it or require its secrets.
+
 #### HTTP transport (`http_transport`)
 
 For HTTP MCP servers, `http_transport` controls how `al doctor` connects:

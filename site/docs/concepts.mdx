@@ -301,6 +301,8 @@ See [Environment variables](./reference.mdx#environment-variables) for how `.env
 
 Use `clients = ["antigravity", "claude", "codex", "vscode", "copilot", "grok", "muse"]` to restrict a server to specific clients. If you omit `clients`, the server is projected to all supported clients. Muse uses per-client native names and disables shared project entries in its own settings to preserve these filters alongside Claude. See the [Muse notes](./reference.mdx#agents).
 
+Use `os = ["darwin"]` or `os = ["linux"]` to restrict a server to macOS or Linux. If you omit `os`, the server is projected on every OS. When both `clients` and `os` are set, both must match.
+
 ### Built-in path placeholder
 
 `${AL_REPO_ROOT}` expands to the absolute repo root during sync and doctor checks. Use it when a server needs filesystem access scoped to the current repo.

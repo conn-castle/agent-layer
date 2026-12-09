@@ -110,6 +110,13 @@ func TestValidateConfigErrors(t *testing.T) {
 			wantErr: "invalid client",
 		},
 		{
+			name: "unsupported os",
+			cfg: withServers(valid, []MCPServer{
+				{ID: "x", Enabled: &trueVal, Transport: "http", URL: "https://example.com", OS: []string{"darwin", "linux", "windows"}},
+			}),
+			wantErr: `mcp.servers[0].os contains unsupported operating system "windows"; use one or more of: darwin, linux`,
+		},
+		{
 			name:    "missing copilot_cli enabled",
 			cfg:     withCopilotCLIEnabled(valid, nil),
 			wantErr: "agents.copilot_cli.enabled",

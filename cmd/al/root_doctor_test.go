@@ -8,9 +8,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 
@@ -75,6 +78,32 @@ func TestDoctorCommand(t *testing.T) {
 	if *calls == 0 {
 		t.Fatal("expected update check to run")
 	}
+}
+
+func TestDoctorCommandSkipsMCPServerExcludedByOS(t *testing.T) {
+	root := t.TempDir()
+	writeDoctorTestRepo(t, root)
+	stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	stubNoMCPServerWarnings(t)
+	otherOS := "darwin"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
+	// Doctor fails on this server's missing secret unless the filter excludes it.
+	server := fmt.Sprintf("\n[[mcp.servers]]\nid = \"other-os-server\"\nenabled = true\nos = [%q]\n"+
+		"transport = \"stdio\"\ncommand = \"tool\"\nenv = { TOKEN = \"${AL_OTHER_OS_SECRET}\" }\n", otherOS)
+	t.Setenv("AL_OTHER_OS_SECRET", "")
+	configPath := config.DefaultPaths(root).ConfigPath
+	base, err := os.ReadFile(configPath) // #nosec G304 -- test-owned path.
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, append(base, server...), 0o600)) // #nosec G703 -- test-owned path.
+
+	out, _, err := runCLICmd(t, root, "doctor")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "Skipping MCP server other-os-server: its os filter excludes "+runtime.GOOS)
+	require.Equal(t, 1, strings.Count(out, "other-os-server"), out)
+	require.NotContains(t, out, "AL_OTHER_OS_SECRET")
+	require.Contains(t, out, "Checking MCP servers (1 enabled)")
 }
 
 func TestDoctorCommand_MissingOptionalDocsDirIsQuiet(t *testing.T) {

@@ -418,7 +418,7 @@ func AntigravityHTTPMCPWorktreeWarnings(project *config.ProjectConfig) []warning
 	}
 	var out []warnings.Warning
 	for _, server := range project.Config.MCP.Servers {
-		if !config.IsAgentEnabled(server.Enabled) || !server.AppliesToClient(antigravityClientID) {
+		if !server.EnabledOnHost() || !server.AppliesToClient(antigravityClientID) {
 			continue
 		}
 		if server.Transport != config.TransportHTTP || !projection.ServerReferencesRepoRoot(server) {
