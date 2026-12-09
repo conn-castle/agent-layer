@@ -26,7 +26,7 @@ func codexAgentSpecificForOutput(sys System, root string, cfg *config.Config, in
 	if !cfg.StatuslineEnabled(codex.Statusline) {
 		return agentSpecific, false, nil
 	}
-	if codex.OverridesStatusline() {
+	if codexAgentSpecificDefinesStatusLine(codex.AgentSpecific) {
 		return agentSpecific, false, nil
 	}
 
@@ -54,6 +54,15 @@ func removeCodexStatusLine(agentSpecific map[string]any) {
 	if len(tui) == 0 {
 		delete(agentSpecific, codexTUIKey)
 	}
+}
+
+func codexAgentSpecificDefinesStatusLine(agentSpecific map[string]any) bool {
+	tui, ok := agentSpecific[codexTUIKey].(map[string]any)
+	if !ok {
+		return false
+	}
+	_, ok = tui[codexStatusLineKey]
+	return ok
 }
 
 func injectCodexStatusLine(agentSpecific map[string]any, statusLine []string) error {

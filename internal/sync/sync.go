@@ -202,15 +202,6 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		steps = append(steps, func() error { return cleanCopilotOutputs(sys, workspaceRoot) })
 	}
 
-	// Resolve any Claude legacy-source migration before other status lines
-	// reference the shared script. Each provider still checks for overrides
-	// before resolving or wiring its default.
-	if claudeEnabled || claudeVSCodeEnabled {
-		steps = append(steps, func() error {
-			return writeClaudeStatuslineForWorkspace(sys, configRoot, workspaceRoot, project)
-		})
-	}
-
 	if config.IsAgentEnabled(agents.Antigravity.Enabled) {
 		steps = append(steps,
 			func() error { return writeAntigravitySettings(sys, configRoot, project) },
@@ -224,15 +215,8 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 			// the HerdR hook live in main's shared .agy home; the chime plugin is
 			// workspace-local.
 			func() error { return cleanAntigravityOutputs(sys, configRoot) },
-			func() error { return cleanAntigravityStatusline(sys, configRoot) },
 			func() error { return cleanAntigravityChimePlugin(sys, workspaceRoot) },
-			func() error {
-				ok, err := antigravityCleanupDirectory(sys, filepath.Join(configRoot, ".agy"))
-				if err != nil || !ok {
-					return err
-				}
-				return cleanAgyHerdRHook(sys, configRoot)
-			},
+			func() error { return cleanAgyHerdRHook(sys, configRoot) },
 		)
 	}
 
@@ -242,7 +226,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 			func() error { return writeGrokTrustedFoldersForWorkspace(sys, configRoot, workspaceRoot) },
 			func() error { return writeGrokHomeClaudeCompat(sys, configRoot) },
 			func() error {
-				return syncGrokStatusline(sys, configRoot, project.Config.StatuslineEnabled(agents.Grok.Statusline))
+				return writeGrokStatusline(sys, configRoot, project.Config.StatuslineEnabled(agents.Grok.Statusline))
 			},
 			func() error { return writeGrokChimeHook(sys, workspaceRoot, project) },
 			func() error {
@@ -256,14 +240,16 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	} else {
 		steps = append(steps,
 			func() error { return cleanGrokOutputs(sys, workspaceRoot) },
-			func() error { return syncGrokStatusline(sys, configRoot, false) },
 			func() error { return cleanProviderHerdRHook(sys, workspaceRoot, "grok") },
 		)
 	}
 
 	// Claude settings fire when claude OR claude_vscode is enabled.
 	if claudeEnabled || claudeVSCodeEnabled {
-		steps = append(steps, func() error { return writeClaudeSettingsForWorkspace(sys, configRoot, workspaceRoot, project) })
+		steps = append(steps,
+			func() error { return writeClaudeStatuslineForWorkspace(sys, configRoot, workspaceRoot, project) },
+			func() error { return writeClaudeSettingsForWorkspace(sys, configRoot, workspaceRoot, project) },
+		)
 	} else {
 		steps = append(steps,
 			func() error { return cleanClaudeChimeHook(sys, workspaceRoot) },

@@ -36,7 +36,7 @@ type antigravityMCPServer struct {
 // native .agy/antigravity-cli/settings.json, preserving native state and the
 // file's existing permissions.
 func writeAntigravitySettings(sys System, root string, project *config.ProjectConfig) error {
-	path := antigravitySettingsPath(root)
+	path := filepath.Join(root, ".agy", "antigravity-cli", "settings.json")
 	if err := ensureAntigravityPathRealParentContained(root, path); err != nil {
 		return err
 	}
@@ -50,16 +50,17 @@ func writeAntigravitySettings(sys System, root string, project *config.ProjectCo
 		return err
 	}
 	desired := buildAntigravitySettings(project)
-	current, hasCurrent := existing[antigravityStatuslineKey]
-	if isManagedSharedStatusline(current) {
+	// Agent Layer owns only a statusLine that runs the shared script. A native
+	// entry or agent_specific.statusLine is the user's and takes precedence.
+	if isSharedStatusline(existing[antigravityStatuslineKey]) {
 		delete(existing, antigravityStatuslineKey)
-		hasCurrent = false
 	}
-	if _, explicit := desired[antigravityStatuslineKey]; !explicit && !hasCurrent &&
-		project.Config.StatuslineEnabled(project.Config.Agents.Antigravity.Statusline) {
-		statusline, err := sharedStatuslineSettings(sys, root)
+	_, native := existing[antigravityStatuslineKey]
+	_, explicit := desired[antigravityStatuslineKey]
+	if !native && !explicit && project.Config.StatuslineEnabled(project.Config.Agents.Antigravity.Statusline) {
+		statusline, err := sharedStatusline(sys, root)
 		if err != nil {
-			return fmt.Errorf(messages.SyncAntigravityStatuslineFailedFmt, err)
+			return err
 		}
 		desired[antigravityStatuslineKey] = statusline
 	}
@@ -67,14 +68,6 @@ func writeAntigravitySettings(sys System, root string, project *config.ProjectCo
 	if err != nil {
 		return fmt.Errorf("merge Antigravity settings %s: %w", path, err)
 	}
-	return writeAntigravitySettingsFile(sys, path, settings)
-}
-
-func antigravitySettingsPath(root string) string {
-	return filepath.Join(root, ".agy", "antigravity-cli", "settings.json")
-}
-
-func writeAntigravitySettingsFile(sys System, path string, settings map[string]any) error {
 	data, err := sys.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return fmt.Errorf(messages.SyncMarshalAntigravitySettingsFailedFmt, err)
@@ -111,10 +104,6 @@ func readAntigravitySettings(sys System, path string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read Antigravity settings %s: %w", path, err)
 	}
-	return decodeAntigravitySettings(data, path)
-}
-
-func decodeAntigravitySettings(data []byte, path string) (map[string]any, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		// An empty or whitespace-only file holds no native state to preserve;
 		// treat it like a missing file so a truncated or editor-created empty
@@ -447,75 +436,13 @@ func AntigravityHTTPMCPWorktreeWarnings(project *config.ProjectConfig) []warning
 	return out
 }
 
-// antigravityCleanupDirectory rejects symlinked directories before cleanup
-// examines any files under them. Disabled Antigravity may use an unmanaged home.
-func antigravityCleanupDirectory(sys System, dir string) (bool, error) {
-	info, err := sys.Lstat(dir)
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf(messages.InstallFailedStatFmt, dir, err)
-	}
-	return info.IsDir(), nil
-}
-
-func cleanAntigravityStatusline(sys System, root string) error {
-	path := antigravitySettingsPath(root)
-	for _, dir := range []string{filepath.Join(root, ".agy"), filepath.Dir(path)} {
-		ok, err := antigravityCleanupDirectory(sys, dir)
-		if err != nil || !ok {
-			return err
-		}
-	}
-	info, err := sys.Lstat(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf(messages.InstallFailedStatFmt, path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil
-	}
-	if err := ensureAntigravityPathRealParentContained(root, path); err != nil {
-		return err
-	}
-	data, err := sys.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("read Antigravity settings %s: %w", path, err)
-	}
-	if !bytes.Contains(data, []byte(sharedStatuslineMarker)) {
-		return nil
-	}
-	settings, err := decodeAntigravitySettings(data, path)
-	if err != nil {
-		return err
-	}
-	if !isManagedSharedStatusline(settings[antigravityStatuslineKey]) {
-		return nil
-	}
-	delete(settings, antigravityStatuslineKey)
-	return writeAntigravitySettingsFile(sys, path, settings)
-}
-
 // cleanAntigravityOutputs removes Agent Layer-managed Antigravity files.
 func cleanAntigravityOutputs(sys System, root string) error {
-	home := filepath.Join(root, ".agy")
-	ok, err := antigravityCleanupDirectory(sys, home)
-	if err != nil || !ok {
-		return err
-	}
-	for _, name := range []string{"antigravity-cli", "config"} {
-		dir := filepath.Join(home, name)
-		ok, err := antigravityCleanupDirectory(sys, dir)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		path := filepath.Join(dir, "mcp_config.json")
+	for _, rel := range []string{
+		filepath.Join(".agy", "antigravity-cli", "mcp_config.json"),
+		filepath.Join(".agy", "config", "mcp_config.json"),
+	} {
+		path := filepath.Join(root, rel)
 		if _, statErr := os.Lstat(path); statErr == nil {
 			if err := ensureAntigravityPathRealParentContained(root, path); err != nil {
 				return err

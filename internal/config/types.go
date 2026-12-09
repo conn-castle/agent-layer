@@ -137,9 +137,9 @@ type EnableOnlyConfig struct {
 // first-class Agent Layer setting and sync projects it into
 // .agy/antigravity-cli/settings.json.
 type AntigravityConfig struct {
-	Statusline    *bool               `toml:"statusline"`
 	Enabled       *bool               `toml:"enabled"`
 	Model         string              `toml:"model"`
+	Statusline    *bool               `toml:"statusline"`
 	AgentSpecific ProviderPassthrough `toml:"agent_specific"`
 }
 

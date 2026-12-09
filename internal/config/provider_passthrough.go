@@ -76,20 +76,3 @@ func HasProviderPassthroughKey(passthrough map[string]any, key string) bool {
 	_, ok := passthrough[key]
 	return ok
 }
-
-// OverridesStatuslineCommand reports whether Claude passthrough replaces the
-// generated command. Other fields in a statusLine table merge into defaults.
-func (c ClaudeConfig) OverridesStatuslineCommand() bool {
-	statusline, exists := c.AgentSpecific["statusLine"]
-	if !exists {
-		return false
-	}
-	fields, isTable := statusline.(map[string]any)
-	return !isTable || HasProviderPassthroughKey(fields, "command")
-}
-
-// OverridesStatusline reports whether Codex passthrough defines a native field list.
-func (c CodexConfig) OverridesStatusline() bool {
-	tui, _ := c.AgentSpecific["tui"].(map[string]any)
-	return HasProviderPassthroughKey(tui, "status_line")
-}

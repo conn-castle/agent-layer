@@ -24,21 +24,17 @@ func TestWriteStatuslineSources_SeedsMissingEnabledSources(t *testing.T) {
 	assertStatuslineSourceMatchesTemplate(t, root, ".agent-layer/codex-statusline.toml", "codex-statusline.toml")
 }
 
-func TestWriteStatuslineSources_ClaudeNativeCommand(t *testing.T) {
-	const base = "[statusline]\nenabled = true\n[agents.claude]\nenabled = true\n" +
-		"[agents.claude.agent_specific.statusLine]\npadding = 2\n"
-	const command = "command = 'bash /custom/statusline.sh'\n"
+func TestWriteStatuslineSources_ProjectDefaultAndOverrides(t *testing.T) {
+	const on = "[statusline]\nenabled = true\n"
 	for _, tc := range []struct {
-		name   string
-		config string
-		seeds  bool
+		name, config  string
+		claude, codex bool
 	}{
-		{name: "native command", config: base + command},
-		{name: "native wrapper owns setup", config: base + "command = 'bash ./.claude/claude-statusline.sh'\n"},
-		{name: "native command uses a different workspace", config: base + "command = 'bash /another/project/.claude/claude-statusline.sh'\n"},
-		{name: "partial customization", config: base, seeds: true},
-		{name: "Antigravity still uses source", config: base + command + "[agents.antigravity]\nenabled = true\n", seeds: true},
-		{name: "Grok still uses source", config: base + command + "[agents.grok]\nenabled = true\n", seeds: true},
+		{name: "default covers enabled agents", config: on + "[agents.claude]\nenabled = true\n[agents.codex]\nenabled = true\n", claude: true, codex: true},
+		{name: "agent value wins", config: on + "[agents.claude]\nenabled = true\nstatusline = false\n[agents.codex]\nenabled = true\n", codex: true},
+		{name: "Antigravity runs the Claude script", config: on + "[agents.antigravity]\nenabled = true\n", claude: true},
+		{name: "Grok runs the Claude script", config: "[agents.grok]\nenabled = true\nstatusline = true\n", claude: true},
+		{name: "disabled agents need no source", config: on},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -53,10 +49,11 @@ func TestWriteStatuslineSources_ClaudeNativeCommand(t *testing.T) {
 			if err := inst.writeStatuslineSources(); err != nil {
 				t.Fatal(err)
 			}
-			if tc.seeds {
-				assertStatuslineSourceMatchesTemplate(t, root, claudeStatuslineSourceRelPath, "claude-statusline.sh")
-			} else {
-				assertNoStatuslineSources(t, root)
+			for relPath, want := range map[string]bool{claudeStatuslineSourceRelPath: tc.claude, codexStatuslineSourceRelPath: tc.codex} {
+				_, err := os.Stat(filepath.Join(root, relPath))
+				if got := err == nil; got != want {
+					t.Errorf("%s seeded = %t, want %t (%v)", relPath, got, want, err)
+				}
 			}
 		})
 	}

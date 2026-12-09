@@ -65,19 +65,21 @@ func (inst *installer) writeStatuslineSources() error {
 	return nil
 }
 
-// StatuslineSourceEnabled reports whether setup manages the editable source.
+// StatuslineSourceEnabled reports whether an enabled agent uses the editable
+// source. Antigravity and Grok run the Claude script.
 func StatuslineSourceEnabled(cfg *config.Config, relPath string) bool {
 	agents := cfg.Agents
+	uses := func(agentEnabled, statusline *bool) bool {
+		return config.IsAgentEnabled(agentEnabled) && cfg.StatuslineEnabled(statusline)
+	}
 	switch relPath {
 	case claudeStatuslineSourceRelPath:
-		return ((config.IsAgentEnabled(agents.Claude.Enabled) || config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)) &&
-			cfg.StatuslineEnabled(agents.Claude.Statusline) && !agents.Claude.OverridesStatuslineCommand()) ||
-			(config.IsAgentEnabled(agents.Antigravity.Enabled) && cfg.StatuslineEnabled(agents.Antigravity.Statusline) &&
-				!config.HasProviderPassthroughKey(agents.Antigravity.AgentSpecific, "statusLine")) ||
-			(config.IsAgentEnabled(agents.Grok.Enabled) && cfg.StatuslineEnabled(agents.Grok.Statusline))
+		return uses(agents.Claude.Enabled, agents.Claude.Statusline) ||
+			uses(agents.ClaudeVSCode.Enabled, agents.Claude.Statusline) ||
+			uses(agents.Antigravity.Enabled, agents.Antigravity.Statusline) ||
+			uses(agents.Grok.Enabled, agents.Grok.Statusline)
 	case codexStatuslineSourceRelPath:
-		return !agents.Codex.OverridesStatusline() && config.IsAgentEnabled(agents.Codex.Enabled) &&
-			cfg.StatuslineEnabled(agents.Codex.Statusline)
+		return uses(agents.Codex.Enabled, agents.Codex.Statusline)
 	default:
 		return false
 	}
@@ -262,22 +264,28 @@ func statuslineSourceByRelPath(relPath string) (StatuslineSourceTemplate, bool) 
 }
 
 func statuslineSourceEnabledAfterMigrations(cfg *config.Config, relPath string, plan migrationPlan) bool {
-	proposed := *cfg
-	for _, migration := range plan.configMigrations {
-		if migration.From != unsetValue {
-			continue
+	if StatuslineSourceEnabled(cfg, relPath) {
+		return true
+	}
+	var key string
+	switch relPath {
+	case claudeStatuslineSourceRelPath:
+		key = "agents.claude.statusline"
+		if cfg.Agents.Claude.Statusline != nil {
+			return *cfg.Agents.Claude.Statusline
 		}
-		enabled := migration.To == "true"
-		switch migration.Key {
-		case "agents.claude.statusline":
-			if proposed.Agents.Claude.Statusline == nil {
-				proposed.Agents.Claude.Statusline = &enabled
-			}
-		case codexStatuslineKey:
-			if proposed.Agents.Codex.Statusline == nil {
-				proposed.Agents.Codex.Statusline = &enabled
-			}
+	case codexStatuslineSourceRelPath:
+		key = codexStatuslineKey
+		if cfg.Agents.Codex.Statusline != nil {
+			return *cfg.Agents.Codex.Statusline
+		}
+	default:
+		return false
+	}
+	for _, migration := range plan.configMigrations {
+		if migration.Key == key && migration.From == unsetValue {
+			return migration.To == "true"
 		}
 	}
-	return StatuslineSourceEnabled(&proposed, relPath)
+	return false
 }
