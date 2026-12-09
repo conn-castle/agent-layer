@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -12,13 +13,19 @@ import (
 )
 
 func TestDetectFloatingDependencies_EnvAndURL(t *testing.T) {
+	const credential = "example-credential-must-not-be-printed"
+	otherOS := "darwin"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
 	cfg := config.Config{
 		MCP: config.MCPConfig{
 			Servers: []config.MCPServer{
 				{
 					ID:      "sample",
 					Enabled: testutil.BoolPtr(true),
-					URL:     "https://example.com/tool@next",
+					OS:      []string{otherOS},
+					URL:     "https://example.com/tool@next?token=" + credential,
 					Env: map[string]string{
 						"PACKAGE_REF": "tool@canary",
 					},
@@ -31,8 +38,11 @@ func TestDetectFloatingDependencies_EnvAndURL(t *testing.T) {
 		t.Fatal("expected floating dependencies readiness check")
 	}
 	joined := strings.Join(check.Details, "\n")
-	if !strings.Contains(joined, "url=") || !strings.Contains(joined, "env.PACKAGE_REF") {
+	if !strings.Contains(joined, `url uses floating version "@next"`) || !strings.Contains(joined, `env.PACKAGE_REF uses floating version "@canary"`) {
 		t.Fatalf("expected url/env floating details, got %q", joined)
+	}
+	if strings.Contains(joined, credential) {
+		t.Fatal("floating dependency check exposed a literal credential")
 	}
 }
 

@@ -88,9 +88,12 @@ func WithBuiltInEnv(env map[string]string, repoRoot string) map[string]string {
 
 // PlaceholderEnv returns the values ${VAR} placeholders resolve against: a
 // non-empty process environment value takes precedence over
-// .agent-layer/.env, and built-in values always win. Use it only for
-// placeholder lookup; child process environments must keep using Env.
+// .agent-layer/.env unless PlaceholderEnvOverride is set. Built-in values
+// always win. Child process environments must keep using Env.
 func (p *ProjectConfig) PlaceholderEnv() map[string]string {
+	if p.PlaceholderEnvOverride != nil {
+		return WithBuiltInEnv(p.PlaceholderEnvOverride, p.EffectiveWorkspaceRoot())
+	}
 	merged := make(map[string]string, len(p.Env))
 	for key, value := range p.Env {
 		merged[key] = value

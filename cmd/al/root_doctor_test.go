@@ -104,8 +104,10 @@ func TestDoctorCommandSkipsMCPServersExcludedByOS(t *testing.T) {
 		return warnings.CheckMCPServers(ctx, cfg, doctorUserMCPConnector{}, status)
 	}
 	otherOS := "darwin"
+	hostOS := "linux"
 	if runtime.GOOS == "darwin" {
 		otherOS = "linux"
+		hostOS = "macOS (darwin)"
 	}
 	const excluded = `
 [[mcp.servers]]
@@ -134,7 +136,7 @@ command = "unused"
 	require.NoError(t, os.WriteFile(configPath, []byte(configText+"\n[warnings]\nmcp_server_threshold = 1\n"), 0o600)) // #nosec G703 -- test-owned path.
 	out, _, err := runCLICmd(t, root, "doctor")
 	require.NoError(t, err, "%s", out)
-	skip := "foreign-os-server: skipped on " + runtime.GOOS
+	skip := "foreign-os-server: skipped on " + hostOS
 	require.Contains(t, out, skip)
 	require.Equal(t, 1, strings.Count(out, "foreign-os-server"), "%s", out)
 	require.NotContains(t, out, "copilot-only")
@@ -827,16 +829,32 @@ func TestDoctorCommand_MalformedEnv_NoMissingSecretCascade(t *testing.T) {
 	}
 }
 
-func TestStartMCPDiscoveryReporterZero(t *testing.T) {
-	var output bytes.Buffer
-	reporter, stop := startMCPDiscoveryReporter(nil, &output)
-	if reporter != nil {
-		t.Fatalf("expected nil reporter when no MCP servers are enabled")
+func TestDoctorMCPDiscoveryOutputWithZeroEnabledServers(t *testing.T) {
+	const header = "⏳ Checking MCP servers (0 enabled)"
+	hostOS := "linux"
+	if runtime.GOOS == "darwin" {
+		hostOS = "macOS (darwin)"
 	}
-	stop()
-	expected := fmt.Sprintf(messages.DoctorMCPCheckStartFmt, 0)
-	if output.String() != expected {
-		t.Fatalf("unexpected output: got %q, want %q", output.String(), expected)
+	for _, test := range []struct {
+		name    string
+		skipped []config.MCPServer
+		want    string
+	}{
+		{name: "no skips", want: header + " done\n"},
+		{
+			name:    "OS-excluded server",
+			skipped: []config.MCPServer{{ID: "foreign-os-server"}},
+			want:    header + "\n  - foreign-os-server: skipped on " + hostOS + " (excluded by os filter)\n done\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			reporter, stop := startMCPDiscoveryReporter(nil, &output)
+			require.Nil(t, reporter)
+			stop()
+			finishMCPDiscovery(&output, 0, test.skipped)
+			require.Equal(t, test.want, output.String())
+		})
 	}
 }
 

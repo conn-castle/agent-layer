@@ -71,7 +71,11 @@ func buildSummary(c *Choices) string {
 	var mcp []string
 	for _, s := range c.DefaultMCPServers {
 		if c.EnabledMCPServers[s.ID] {
-			mcp = append(mcp, s.ID)
+			label := s.ID
+			if s.ExcludedByOS && len(s.RequiredEnv) > 0 {
+				label = fmt.Sprintf(messages.WizardSummaryMCPSkippedSecretsFmt, s.ID)
+			}
+			mcp = append(mcp, label)
 		}
 	}
 	sb.WriteString(messages.WizardSummaryEnabledMCPServersHeader)

@@ -351,6 +351,8 @@ func TestWizardSkipsSecretsForCatalogServerExcludedByOS(t *testing.T) {
 	}}
 	require.NoError(t, promptSecrets(root, ui, choices))
 	require.True(t, choices.EnabledMCPServers["context7"])
+	require.False(t, secretsStepHasPrompts(choices))
+	require.Contains(t, buildSummary(choices), "context7 (secret prompts skipped on this OS)")
 }
 
 // TestRun_CustomMCP_DisableKeepsEntryEndToEnd drives the full interactive flow:

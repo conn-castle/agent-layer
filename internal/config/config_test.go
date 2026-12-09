@@ -207,6 +207,28 @@ func TestSubstituteEnvVars_EmptyValueReturnsMissingError(t *testing.T) {
 	}
 }
 
+func TestPlaceholderEnvOverrideUsesOnlyExplicitValuesAndBuiltIns(t *testing.T) {
+	t.Setenv("AL_TOKEN", "host-token")
+	t.Setenv("AL_HOST_ONLY", "host-only")
+	project := &ProjectConfig{
+		Root:                   "/main",
+		WorkspaceRoot:          "/worktree",
+		Env:                    map[string]string{"AL_PROJECT_ONLY": "project-only"},
+		PlaceholderEnvOverride: map[string]string{"AL_TOKEN": "sentinel", BuiltinRepoRootEnvVar: "/wrong"},
+	}
+	for _, test := range []struct {
+		env  map[string]string
+		root string
+	}{
+		{project.PlaceholderEnv(), "/worktree"},
+		{project.ConfigPlaceholderEnv(), "/main"},
+	} {
+		if len(test.env) != 2 || test.env["AL_TOKEN"] != "sentinel" || test.env[BuiltinRepoRootEnvVar] != test.root {
+			t.Fatalf("expected only sentinel and built-in for %s, got %v", test.root, test.env)
+		}
+	}
+}
+
 func TestPlaceholderEnvPrefersNonEmptyProcessValues(t *testing.T) {
 	t.Setenv("AL_SHELL_ONLY", "shell-only")
 	t.Setenv("AL_BOTH", "from-shell")

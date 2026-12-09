@@ -190,7 +190,7 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	}
 	// A stale launcher from the first sync still rechecks the current config.
 	testutil.ForbidExec(t, &mcpExecSyscall)
-	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err == nil || !strings.Contains(err.Error(), `MCP server "repo-fs" is not enabled`) {
+	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err == nil || !strings.Contains(err.Error(), `MCP server "repo-fs" is excluded on `+runtime.GOOS+" by its os filter") {
 		t.Fatalf("expected __mcp-exec to reject the excluded server, got %v", err)
 	}
 }

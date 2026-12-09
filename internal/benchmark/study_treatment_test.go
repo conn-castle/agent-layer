@@ -1,6 +1,7 @@
 package benchmark
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -143,7 +144,8 @@ env = { TOKEN = "${AL_LINUX_TOKEN}" }
 `
 	require.NoError(t, os.WriteFile(configPath, append(base, servers...), 0o600)) // #nosec G703 -- test-owned path.
 	t.Setenv("AL_MAC_TOKEN", "")
-	t.Setenv("AL_LINUX_TOKEN", "")
+	const hostValue = "host-credential-must-not-enter-treatment" // #nosec G101 -- synthetic test value.
+	t.Setenv("AL_LINUX_TOKEN", hostValue)
 	model, effort, err := ParseModelSelection("luna:low")
 	require.NoError(t, err)
 	bundle, err := BuildStudyTreatmentBundle(root, preparedStudyExperiment{
@@ -157,8 +159,20 @@ env = { TOKEN = "${AL_LINUX_TOKEN}" }
 
 	projection, err := os.ReadFile(filepath.Join(bundle.Root, ".codex", "config.toml")) // #nosec G304 -- test-owned path.
 	require.NoError(t, err)
-	require.Contains(t, string(projection), `mcp_servers."linux-only"`)
-	require.NotContains(t, string(projection), "mac-only")
+	require.False(t, bytes.Contains(projection, []byte(hostValue)), "host credential reached Codex projection")
+	var native struct {
+		Servers map[string]struct{ Env map[string]string } `toml:"mcp_servers"`
+	}
+	require.NoError(t, toml.Unmarshal(projection, &native))
+	require.NotContains(t, native.Servers, "mac-only")
+	require.Equal(t, "benchmark-placeholder", native.Servers["linux-only"].Env["TOKEN"])
+	for _, file := range bundle.Manifest.Files {
+		data, err := os.ReadFile(filepath.Join(bundle.Root, file.Path)) // #nosec G304 -- paths from the test-owned bundle manifest.
+		require.NoError(t, err)
+		if bytes.Contains(data, []byte(hostValue)) {
+			t.Errorf("host credential reached bundled file %s", file.Path)
+		}
+	}
 
 	preflight, err := os.ReadFile(filepath.Join(bundle.Root, "mcp-preflight.json")) // #nosec G304 -- test-owned path.
 	require.NoError(t, err)

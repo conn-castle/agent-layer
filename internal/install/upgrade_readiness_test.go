@@ -247,7 +247,7 @@ func TestBuildUpgradeReadinessChecks_FloatingDependenciesEnabledOnly(t *testing.
 		t.Fatalf("expected %s check", readinessCheckFloatingDependencies)
 	}
 	joined := strings.Join(check.Details, "\n")
-	if !strings.Contains(joined, floatingPlaywrightPackage) {
+	if !strings.Contains(joined, `uses floating version "@latest"`) || strings.Contains(joined, floatingPlaywrightPackage) {
 		t.Fatalf("expected floating dependency detail, got %q", joined)
 	}
 }

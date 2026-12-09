@@ -201,12 +201,11 @@ func newDoctorCmd() *cobra.Command {
 				reportProgress, stopProgress := startMCPDiscoveryReporter(enabledServerIDs, progressOut)
 				mcpWarnings, summary, err := checkMCPServers(ctx, cfg, nil, reportProgress)
 				stopProgress()
+				var skipped []config.MCPServer
 				if err == nil && !quiet {
-					for _, server := range projection.MCPServersSkippedByOS(cfg.Config) {
-						_, _ = fmt.Fprintf(progressOut, messages.DoctorMCPSkippedOSFmt, server.ID, runtime.GOOS)
-					}
+					skipped = projection.MCPServersSkippedByOS(cfg.Config)
 				}
-				_, _ = fmt.Fprintln(progressOut, messages.DoctorMCPCheckDone)
+				finishMCPDiscovery(progressOut, len(enabledServerIDs), skipped)
 				if err != nil {
 					_, _ = fmt.Fprintln(out, color.RedString(messages.DoctorMCPCheckFailedFmt, err))
 					hasFail = true
@@ -385,6 +384,20 @@ func startMCPDiscoveryReporter(serverIDs []string, out io.Writer) (warnings.MCPD
 	reporter.start()
 
 	return reporter.report, sync.OnceFunc(reporter.stop)
+}
+
+func finishMCPDiscovery(out io.Writer, enabledCount int, skipped []config.MCPServer) {
+	if enabledCount == 0 && len(skipped) > 0 {
+		_, _ = fmt.Fprintln(out)
+	}
+	hostOS := runtime.GOOS
+	if hostOS == "darwin" {
+		hostOS = "macOS (darwin)"
+	}
+	for _, server := range skipped {
+		_, _ = fmt.Fprintf(out, messages.DoctorMCPSkippedOSFmt, server.ID, hostOS)
+	}
+	_, _ = fmt.Fprintln(out, messages.DoctorMCPCheckDone)
 }
 
 // mcpDiscoveryReporter serializes and renders MCP discovery progress updates.

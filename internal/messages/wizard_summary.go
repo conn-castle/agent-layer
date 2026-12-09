@@ -5,6 +5,7 @@ const (
 	WizardSummaryApprovalsFmt                    = "Approval mode: %s\n"
 	WizardSummaryEnabledAgentsHeader             = "\nEnabled Agents:\n"
 	WizardSummaryEnabledMCPServersHeader         = "\nEnabled MCP Servers:\n"
+	WizardSummaryMCPSkippedSecretsFmt            = "%s (secret prompts skipped on this OS)"
 	WizardSummaryNoneLoaded                      = "(none loaded)\n"
 	WizardSummaryNone                            = "(none)\n"
 	WizardSummaryDisabledMCPServersHeader        = "\nDisabled MCP Servers (missing secrets):\n"

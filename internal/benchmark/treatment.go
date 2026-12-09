@@ -374,16 +374,6 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 			return nil, err
 		}
 	}
-	// Sync needs syntactically resolved values to render normal client
-	// projections. Use disposable sentinel values, then restore the canonical
-	// empty marker before the bundle is hashed or uploaded.
-	placeholderEnv := ""
-	for _, name := range credentialNames {
-		placeholderEnv += name + "=benchmark-placeholder\n"
-	}
-	if err := os.WriteFile(filepath.Join(layer, ".env"), []byte(placeholderEnv), 0o600); err != nil { // #nosec G703 -- layer is the controlled private staging root.
-		return nil, err
-	}
 	// These are normal Agent Layer source inputs, deliberately generated empty
 	// for a study rather than copied from the runner's source checkout.
 	for _, name := range []string{"commands.allow", "gitignore.block"} {
@@ -404,7 +394,7 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	if err := os.WriteFile(stagedConfig, []byte(orderedConfig), 0o600); err != nil { // #nosec G703 -- stagedConfig is inside the controlled private staging root.
 		return nil, err
 	}
-	if err := syncStudyTreatment(root); err != nil {
+	if err := syncStudyTreatment(root, credentialNames); err != nil {
 		return nil, fmt.Errorf("synchronize staged study inputs: %w", err)
 	}
 	if err := materializeTreatmentInstructions(root); err != nil {
@@ -523,9 +513,15 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	return &TreatmentBundle{Root: root, Manifest: manifest, ManifestHash: manifestHash, LinuxArchitecture: targetArch, LinuxBinary: binary, LinuxBinarySHA256: binaryHash, AdapterPath: adapterPath, AdapterSHA256: adapterSHA256, TemplatesCommit: sourceState.commit, TemplatesDirty: sourceState.dirty || binaryDirty, CredentialNames: credentialNames, RuntimeSourceKind: sourceKind, RuntimeVersion: runtimeVersion}, nil
 }
 
-func syncStudyTreatment(root string) error {
+func syncStudyTreatment(root string, credentialNames []string) error {
 	sys := benchmarkSyncSystem{}
 	return sync.WithLockedProject(sys, root, func(project *alconfig.ProjectConfig) error {
+		// Staged projections may be hashed and uploaded. Resolve credentials
+		// only from disposable values, even if the host has a real one set.
+		project.PlaceholderEnvOverride = make(map[string]string, len(credentialNames))
+		for _, name := range credentialNames {
+			project.PlaceholderEnvOverride[name] = "benchmark-placeholder"
+		}
 		// Project the Linux container's servers from the in-memory snapshot.
 		// Keep the staged config intact for later syncs inside the container.
 		project.Config.MCP.Servers = slices.DeleteFunc(project.Config.MCP.Servers, func(server alconfig.MCPServer) bool {

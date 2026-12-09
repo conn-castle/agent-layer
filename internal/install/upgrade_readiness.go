@@ -487,10 +487,11 @@ func detectFloatingDependencies(cfg *config.Config) *UpgradeReadinessCheck {
 }
 
 func floatingDetails(serverIndex int, serverID string, field string, value string) []string {
-	if value == "" || !floatingDependencyPattern.MatchString(value) {
+	marker := floatingDependencyPattern.FindString(value)
+	if marker == "" {
 		return nil
 	}
-	return []string{fmt.Sprintf("mcp.servers[%d] id=%q %s=%q", serverIndex, serverID, field, value)}
+	return []string{fmt.Sprintf("mcp.servers[%d] id=%q %s uses floating version %q", serverIndex, serverID, field, marker)}
 }
 
 type disabledArtifactFileSpec struct {

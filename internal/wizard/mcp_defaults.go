@@ -17,8 +17,9 @@ const catalogTemplatePath = "mcp-catalog.toml"
 
 // DefaultMCPServer describes a default MCP server and its required env vars.
 type DefaultMCPServer struct {
-	ID          string
-	RequiredEnv []string
+	ID           string
+	RequiredEnv  []string
+	ExcludedByOS bool
 }
 
 // loadDefaultMCPServers returns default MCP servers derived from the wizard catalog file.

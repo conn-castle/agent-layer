@@ -330,6 +330,8 @@ Optional fields:
 - `auth = "oauth"` for HTTP servers that authenticate through each client's OAuth session (for example, Figma's remote MCP); this tells `al doctor` not to attempt an unauthenticated tool-discovery request
 - `command`, `args`, `env` for stdio servers
 
+Codex header-form warnings apply on hosts where the server's `os` filter matches. The wizard skips catalog secret prompts on excluded hosts and notes this in its summary.
+
 When a local command already has useful `--help`, compare MCP against a CLI skill before adding a server. The [CLI Skill Design Guide](/cli-skill-design) explains when MCP is the right interface and when live `--help` is the better place to look up syntax.
 
 #### Secrets, placeholders, and client projection

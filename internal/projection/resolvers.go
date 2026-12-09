@@ -2,6 +2,7 @@ package projection
 
 import (
 	"fmt"
+	"runtime"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -35,10 +36,14 @@ func ClientPlaceholderResolver(clientSyntax string) EnvVarResolver {
 
 // ResolveSingleClientServer resolves one enabled user MCP server for client.
 // Returns (server, false, nil) when no enabled server with serverID applies to client.
+// Reports an OS exclusion for an otherwise applicable server.
 func ResolveSingleClientServer(cfg config.Config, client, serverID string, env map[string]string, resolver EnvVarResolver) (ResolvedMCPServer, bool, error) {
-	for _, server := range ClientServers(cfg.MCP.Servers, client) {
-		if server.ID != serverID {
+	for _, server := range cfg.MCP.Servers {
+		if server.ID != serverID || !config.IsAgentEnabled(server.Enabled) || !server.AppliesToClient(client) {
 			continue
+		}
+		if !server.AppliesToOS(runtime.GOOS) {
+			return ResolvedMCPServer{}, false, fmt.Errorf("MCP server %q is excluded on %s by its os filter", serverID, runtime.GOOS)
 		}
 		entry, err := resolveSingleServer(server, env, resolver)
 		if err != nil {
