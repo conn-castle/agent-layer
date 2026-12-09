@@ -48,21 +48,17 @@ func studyMCPContract(configBytes []byte, source string) (studyMCPPreflight, []s
 	credentials := map[string]bool{}
 	contract := studyMCPPreflight{Servers: []studyMCPServer{}}
 	for _, server := range cfg.MCP.Servers {
-		if !config.IsAgentEnabled(server.Enabled) || !server.AppliesToOS(platformLinux) {
+		if !config.IsAgentEnabled(server.Enabled) {
 			continue
 		}
 		if err := rejectLiteralMCPSecrets(server); err != nil {
 			return studyMCPPreflight{}, nil, fmt.Errorf("mcp server %q: %w", server.ID, err)
 		}
-		values := append([]string{server.URL, server.Command}, server.Args...)
-		values = append(values, mapValues(server.Headers)...)
-		values = append(values, mapValues(server.Env)...)
-		for _, value := range values {
-			for _, name := range config.ExtractEnvVarNames(value) {
-				if !config.IsBuiltInEnvVar(name) {
-					credentials[name] = true
-				}
-			}
+		if !server.AppliesToOS(platformLinux) {
+			continue
+		}
+		for _, name := range config.RequiredEnvVarsForMCPServer(server) {
+			credentials[name] = true
 		}
 		contract.Servers = append(contract.Servers, studyMCPServer{ID: server.ID, Transport: server.Transport, URL: server.URL, Headers: server.Headers, Command: server.Command, Args: server.Args, Env: server.Env})
 	}
@@ -239,15 +235,6 @@ func placeholderNames(value reflect.Value) []string {
 	}
 	walk(value)
 	return slices.Sorted(maps.Keys(seen))
-}
-
-func mapValues(values map[string]string) []string {
-	keys := slices.Sorted(maps.Keys(values))
-	result := make([]string, 0, len(keys))
-	for _, key := range keys {
-		result = append(result, values[key])
-	}
-	return result
 }
 
 func rejectLiteralMCPSecrets(server config.MCPServer) error {

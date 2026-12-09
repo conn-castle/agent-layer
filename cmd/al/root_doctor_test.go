@@ -113,8 +113,16 @@ id = "foreign-os-server"
 enabled = true
 os = [%q]
 transport = "http"
-url = "http://127.0.0.1:1/mcp?token=example-literal"
+url = "http://127.0.0.1:1/mcp"
 headers = { Authorization = "Bearer ${AL_OS_FILTER_TEST_SECRET}" }
+
+[[mcp.servers]]
+id = "copilot-only"
+enabled = true
+clients = ["copilot"]
+os = [%q]
+transport = "stdio"
+command = "unused"
 `
 	t.Setenv("AL_OS_FILTER_TEST_SECRET", "")
 	configPath := config.DefaultPaths(root).ConfigPath
@@ -122,20 +130,24 @@ headers = { Authorization = "Bearer ${AL_OS_FILTER_TEST_SECRET}" }
 	require.NoError(t, err)
 	configText := strings.ReplaceAll(string(base), "enabled = true", "enabled = false")
 	configText = strings.Replace(configText, "[agents.codex]\nenabled = false", "[agents.codex]\nenabled = true", 1)
-	configText += fmt.Sprintf(excluded, otherOS)
+	configText += fmt.Sprintf(excluded, otherOS, otherOS)
 	require.NoError(t, os.WriteFile(configPath, []byte(configText+"\n[warnings]\nmcp_server_threshold = 1\n"), 0o600)) // #nosec G703 -- test-owned path.
 	out, _, err := runCLICmd(t, root, "doctor")
 	require.NoError(t, err, "%s", out)
 	skip := "foreign-os-server: skipped on " + runtime.GOOS
 	require.Contains(t, out, skip)
 	require.Equal(t, 1, strings.Count(out, "foreign-os-server"), "%s", out)
+	require.NotContains(t, out, "copilot-only")
 	require.NotContains(t, out, "AL_OS_FILTER_TEST_SECRET")
 	const checkHeader = "Checking MCP servers (1 enabled)"
+	const checkDoneLine = "\n" + messages.DoctorMCPCheckDone + "\n"
 	require.Contains(t, out, checkHeader)
+	require.Contains(t, out, checkDoneLine)
+	require.Greater(t, strings.Index(out, skip), strings.Index(out, checkHeader), "%s", out)
+	require.Less(t, strings.Index(out, skip), strings.Index(out, checkDoneLine), "%s", out)
 	quietOut, _, err := runCLICmd(t, root, "--quiet", "doctor")
 	require.NoError(t, err, "%s", quietOut)
 	require.NotContains(t, quietOut, "foreign-os-server")
-	require.Greater(t, strings.Index(out, skip), strings.Index(out, checkHeader), "%s", out)
 
 	const missing = `
 [[mcp.servers]]
@@ -155,6 +167,14 @@ mcp_server_threshold = 2
 	require.Contains(t, out, "applicable-server: error")
 	require.Contains(t, out, "missing-mcp-command")
 	require.Contains(t, out, warnings.CodeMCPServerUnreachable)
+
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
+		return nil, warnings.MCPSummary{}, errors.New("test discovery failure")
+	}
+	out, _, err = runCLICmd(t, root, "doctor")
+	require.ErrorContains(t, err, messages.DoctorFailureError)
+	require.Contains(t, out, "test discovery failure")
+	require.NotContains(t, out, "foreign-os-server")
 }
 
 func TestDoctorCommand_MissingOptionalDocsDirIsQuiet(t *testing.T) {
@@ -814,7 +834,7 @@ func TestStartMCPDiscoveryReporterZero(t *testing.T) {
 		t.Fatalf("expected nil reporter when no MCP servers are enabled")
 	}
 	stop()
-	expected := fmt.Sprintf(messages.DoctorMCPCheckStartFmt, 0) + messages.DoctorMCPCheckDone + "\n"
+	expected := fmt.Sprintf(messages.DoctorMCPCheckStartFmt, 0)
 	if output.String() != expected {
 		t.Fatalf("unexpected output: got %q, want %q", output.String(), expected)
 	}

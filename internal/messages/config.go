@@ -54,7 +54,7 @@ const (
 	ConfigMcpServerTransportInvalidFmt            = "%s: mcp.servers[%d].transport must be http or stdio"
 	ConfigMcpServerClientInvalidFmt               = "%s: mcp.servers[%d].clients contains invalid client %q"
 	ConfigMcpServerOSInvalidFmt                   = "%s: mcp.servers[%d].os contains unsupported operating system %q; use one or more of: %s"
-	ConfigMcpServerVSCodeRootFileFmt              = "%s: MCP server %q enters the generated root .mcp.json but excludes client \"vscode\"; VS Code imports root .mcp.json when agents.vscode.enabled is true, so include \"vscode\" in mcp.servers[%d].clients or disable every enabled Muse, Claude, or Claude VS Code integration selecting this server"
+	ConfigMcpServerVSCodeRootFileFmt              = "%s: MCP server %q would enter the generated root .mcp.json on an operating system it selects. VS Code imports root .mcp.json when agents.vscode.enabled is true, so include \"vscode\" in mcp.servers[%d].clients or disable every enabled Muse, Claude, or Claude VS Code integration selecting this server"
 	ConfigUnrecognizedKeysFmt                     = "%s: unrecognized config keys: %w"
 	ConfigLegacyGeminiUnsupportedFmt              = "%s: agents.gemini is no longer converted by this Agent Layer. " + TransitionRecoveryGuidance
 	ConfigLegacyDispatchUnsupportedFmt            = "%s: agents.<agent>.dispatch.default_agent is no longer supported; this Agent Layer no longer converts it. " + TransitionRecoveryGuidance

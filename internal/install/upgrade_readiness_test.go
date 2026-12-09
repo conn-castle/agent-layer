@@ -218,7 +218,12 @@ func TestBuildUpgradeReadinessChecks_FloatingDependenciesEnabledOnly(t *testing.
 	if err != nil {
 		t.Fatalf("read config: %v", err)
 	}
-	updated := strings.Replace(string(cfg), "id = \"playwright\"\nenabled = false", "id = \"playwright\"\nenabled = true", 1)
+	otherOS := "darwin"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
+	playwrightEnabled := fmt.Sprintf("id = \"playwright\"\nenabled = true\nos = [%q]", otherOS)
+	updated := strings.Replace(string(cfg), "id = \"playwright\"\nenabled = false", playwrightEnabled, 1)
 	if updated == string(cfg) {
 		t.Fatal("failed to enable playwright server in test config")
 	}

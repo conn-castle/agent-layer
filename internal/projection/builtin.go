@@ -3,6 +3,7 @@ package projection
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -363,9 +364,19 @@ func EffectiveEnabledServerIDs(cfg config.Config) []string {
 // ReceivedMCPServers returns the user-configured MCP servers that sync
 // projects on this host to at least one enabled client, in configuration order.
 func ReceivedMCPServers(cfg config.Config) []config.MCPServer {
+	return receivedMCPServers(cfg, true)
+}
+
+// MCPServersSkippedByOS returns user-configured servers that would reach an
+// enabled client if they selected this host OS.
+func MCPServersSkippedByOS(cfg config.Config) []config.MCPServer {
+	return receivedMCPServers(cfg, false)
+}
+
+func receivedMCPServers(cfg config.Config, matchesHostOS bool) []config.MCPServer {
 	var received []config.MCPServer
 	for _, server := range cfg.MCP.Servers {
-		if !server.EnabledOnHost() {
+		if !config.IsAgentEnabled(server.Enabled) || server.AppliesToOS(runtime.GOOS) != matchesHostOS {
 			continue
 		}
 		for _, client := range mcpClients {

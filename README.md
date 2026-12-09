@@ -526,7 +526,7 @@ When VS Code is enabled, entries in the generated root `.mcp.json` must also sel
 
 Set `os = ["darwin"]` on an `[[mcp.servers]]` entry to project it only on macOS, or use `os = ["linux"]` for Linux. You can list both values. Omitting `os` or setting `os = []` allows every OS. If you also set `clients`, both filters must match.
 
-Generated client files reflect the OS where you run `al sync`. The next sync removes previously generated entries and permissions for servers that the OS filter excludes. On those hosts, `al doctor` reports a skip and leaves the server out of secret checks and warning thresholds.
+Generated client files reflect the OS where you run `al sync`. The next sync removes previously generated entries and permissions for servers that the OS filter excludes. In normal output, `al doctor` reports a skip for excluded servers that an enabled client would otherwise receive. These servers do not contribute to discovery, required secret checks, or warning thresholds. Policy checks still flag literal credentials in enabled server URLs.
 
 #### HTTP transport (`http_transport`)
 

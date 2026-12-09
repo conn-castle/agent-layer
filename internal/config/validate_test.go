@@ -270,6 +270,7 @@ func TestValidateVSCodeRootMCPSelection(t *testing.T) {
 		claudeVSCode  bool
 		serverEnabled bool
 		clients       []string
+		os            []string
 		wantError     bool
 	}{
 		{name: "Muse and VS Code reject Muse-only server", muse: &enabled, vscode: &enabled, clients: []string{"muse"}, serverEnabled: true, wantError: true},
@@ -282,6 +283,7 @@ func TestValidateVSCodeRootMCPSelection(t *testing.T) {
 		{name: "disabled shared server is ignored", muse: &enabled, vscode: &enabled, claude: true, clients: []string{"claude", "muse"}, serverEnabled: false},
 		{name: "server excluded from both root consumers is ignored", muse: &enabled, vscode: &enabled, claude: true, clients: []string{"codex"}, serverEnabled: true},
 		{name: "Claude-only server enters root for Claude", muse: &enabled, vscode: &enabled, claude: true, clients: []string{"claude"}, serverEnabled: true, wantError: true},
+		{name: "VS Code rejects an OS-specific Claude-only server on every host", vscode: &enabled, claude: true, clients: []string{"claude"}, os: []string{"darwin"}, serverEnabled: true, wantError: true},
 		{name: "Claude-only server enters root for Claude VS Code", muse: &enabled, vscode: &enabled, claudeVSCode: true, clients: []string{"claude"}, serverEnabled: true, wantError: true},
 		{name: "Claude-only server stays out when both Claude integrations disabled", muse: &enabled, vscode: &enabled, clients: []string{"claude"}, serverEnabled: true},
 		{name: "Claude without Muse rejects Claude-only server", muse: &disabled, vscode: &enabled, claude: true, clients: []string{"claude"}, serverEnabled: true, wantError: true},
@@ -306,6 +308,7 @@ func TestValidateVSCodeRootMCPSelection(t *testing.T) {
 					ID:        "private-server",
 					Enabled:   &test.serverEnabled,
 					Clients:   test.clients,
+					OS:        test.os,
 					Transport: TransportHTTP,
 					URL:       "https://example.com",
 					Headers:   map[string]string{"Authorization": "secret-value"},
@@ -324,6 +327,9 @@ func TestValidateVSCodeRootMCPSelection(t *testing.T) {
 				}
 				if strings.Contains(err.Error(), "secret-value") {
 					t.Fatalf("validation error disclosed a secret: %v", err)
+				}
+				if len(test.os) > 0 && !strings.Contains(err.Error(), "on an operating system it selects") {
+					t.Fatalf("expected an OS-independent diagnostic, got %v", err)
 				}
 				return
 			}

@@ -122,10 +122,7 @@ func TestStartMCPDiscoveryReporter_NonZero(t *testing.T) {
 	reporter(warnings.MCPDiscoveryEvent{ServerID: "srv1", Status: warnings.MCPDiscoveryStatusDone})
 	stop()
 
-	if !strings.Contains(output.String(), "srv1") {
-		t.Fatalf("expected output to mention server, got %q", output.String())
-	}
-	if !strings.Contains(output.String(), "done") {
-		t.Fatalf("expected output to include done, got %q", output.String())
+	if !strings.Contains(output.String(), "srv1: done") {
+		t.Fatalf("expected output to include server completion, got %q", output.String())
 	}
 }

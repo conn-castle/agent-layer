@@ -313,7 +313,7 @@ Each `[[mcp.servers]]` entry must include:
 Optional fields:
 
 - `clients` to restrict which clients receive a server (valid values: `antigravity`, `claude`, `vscode`, `codex`, `copilot`, `grok`, `muse`; note that `claude_vscode` uses the `claude` client)
-- `os` to restrict a server to `darwin` (macOS), `linux`, or both. Omit `os` or use `os = []` to allow every OS. On an excluded host, `al sync` removes any previously generated entries and permissions for the server. `al doctor` skips discovery and secret checks for the server, leaves it out of warning thresholds, and reports the skip in normal output.
+- `os` to restrict a server to `darwin` (macOS), `linux`, or both. Omit `os` or use `os = []` to allow every OS. On an excluded host, `al sync` removes previously generated entries and permissions for the server. `al doctor` leaves the server out of discovery, required secret checks, and warning thresholds. In normal output, it reports the skip if an enabled client would otherwise receive that server. Policy checks still flag literal credentials in enabled server URLs.
 - `http_transport` (`sse` or `streamable`) for HTTP servers
 - `headers` for HTTP auth and metadata
 - `auth = "oauth"` for HTTP servers that authenticate through each client's OAuth session (for example, Figma's remote MCP); this tells `al doctor` not to attempt an unauthenticated tool-discovery request

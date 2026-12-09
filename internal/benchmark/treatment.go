@@ -408,7 +408,7 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	if err := os.WriteFile(stagedConfig, []byte(orderedConfig), 0o600); err != nil { // #nosec G703 -- stagedConfig is inside the controlled private staging root.
 		return nil, err
 	}
-	if _, err := sync.RunWithSystemFS(benchmarkSyncSystem{}, os.DirFS(root), root); err != nil {
+	if err := syncStudyTreatment(root); err != nil {
 		return nil, fmt.Errorf("synchronize staged study inputs: %w", err)
 	}
 	if err := materializeTreatmentInstructions(root); err != nil {
@@ -526,6 +526,22 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	}
 	cleanup = false
 	return &TreatmentBundle{Root: root, Manifest: manifest, ManifestHash: manifestHash, LinuxArchitecture: targetArch, LinuxBinary: binary, LinuxBinarySHA256: binaryHash, AdapterPath: adapterPath, AdapterSHA256: adapterSHA256, TemplatesCommit: sourceState.commit, TemplatesDirty: sourceState.dirty || binaryDirty, CredentialNames: credentialNames, RuntimeSourceKind: sourceKind, RuntimeVersion: runtimeVersion}, nil
+}
+
+func syncStudyTreatment(root string) error {
+	sys := benchmarkSyncSystem{}
+	return sync.WithLockedProject(sys, root, func(project *alconfig.ProjectConfig) error {
+		// Project the Linux container's servers from the in-memory snapshot.
+		// Keep the staged config intact for later syncs inside the container.
+		project.Config.MCP.Servers = slices.DeleteFunc(project.Config.MCP.Servers, func(server alconfig.MCPServer) bool {
+			return !server.AppliesToOS(platformLinux)
+		})
+		for i := range project.Config.MCP.Servers {
+			project.Config.MCP.Servers[i].OS = nil
+		}
+		_, err := sync.RunLockedProject(sys, root, project)
+		return err
+	})
 }
 
 func configureStudyCodexHome(content string) (string, error) {

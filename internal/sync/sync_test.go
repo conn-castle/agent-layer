@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -110,6 +111,7 @@ func TestRunGolden(t *testing.T) {
 func TestRunProjectsMCPServersForHostOSAndRemovesStaleEntries(t *testing.T) {
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "")
 	t.Setenv("AL_DEV_EXECUTABLE", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	root := t.TempDir()
 	writeAllAgentsDisabledProject(t, root)
 	configPath := filepath.Join(root, ".agent-layer", "config.toml")
@@ -122,7 +124,8 @@ enabled = true
 transport = "stdio"
 command = "%s"
 `
-	unfiltered := strings.ReplaceAll(string(base), "enabled = false", "enabled = true") + fmt.Sprintf(server, "all", "shared-tool")
+	enabledClients := strings.ReplaceAll(string(base), "enabled = false", "enabled = true") + "\n[agents.muse]\nenabled = true\n"
+	sharedServer := fmt.Sprintf(server, "all", "shared-tool")
 	macServer := fmt.Sprintf(server, "darwin", "/Applications/Example.app/Contents/MacOS/tool")
 	linuxServer := fmt.Sprintf(server, "linux", "/usr/bin/example-tool")
 	syncConfig := func(configText string) {
@@ -131,9 +134,8 @@ command = "%s"
 		_, err := Run(root)
 		require.NoError(t, err)
 	}
-	syncConfig(unfiltered + macServer + linuxServer)
+	syncConfig(enabledClients + sharedServer + macServer + linuxServer)
 	outputs := []struct{ path, pattern string }{
-		{".mcp.json", `"os-test-%s"`},
 		{".codex/config.toml", `mcp_servers."os-test-%s"`},
 		{".vscode/mcp.json", `"os-test-%s"`},
 		{".copilot/mcp-config.json", `"os-test-%s"`},
@@ -145,17 +147,29 @@ command = "%s"
 	}
 	assertOutputs := func(filtered bool) {
 		t.Helper()
+		visibleOS := func(goos string) bool { return !filtered || goos == "all" || goos == runtime.GOOS }
 		for _, output := range outputs {
 			data, err := os.ReadFile(filepath.Join(root, output.path)) // #nosec G304 -- test-owned path.
 			require.NoError(t, err)
 			for _, goos := range []string{"all", "darwin", "linux"} {
-				want := !filtered || goos == "all" || goos == runtime.GOOS
-				require.Equal(t, want, strings.Contains(string(data), fmt.Sprintf(output.pattern, goos)), "%s, server %s", output.path, goos)
+				require.Equal(t, visibleOS(goos), strings.Contains(string(data), fmt.Sprintf(output.pattern, goos)), "%s, server %s", output.path, goos)
+			}
+		}
+		data, err := os.ReadFile(filepath.Join(root, ".mcp.json")) // #nosec G304 -- test-owned path.
+		require.NoError(t, err)
+		var shared mcpConfig
+		require.NoError(t, json.Unmarshal(data, &shared))
+		for _, goos := range []string{"all", "darwin", "linux"} {
+			entry, found := shared.Servers["os-test-"+goos]
+			require.Equal(t, visibleOS(goos), found, ".mcp.json, server %s", goos)
+			if found {
+				require.NotNil(t, entry.Enabled, "Muse enablement for %s", goos)
+				require.True(t, *entry.Enabled, "Muse enablement for %s", goos)
 			}
 		}
 	}
 	assertOutputs(false)
-	syncConfig(unfiltered + macServer + `os = ["darwin"]` + "\n" + linuxServer + `os = ["linux"]` + "\n")
+	syncConfig(enabledClients + sharedServer + "os = []\n" + macServer + "os = [\"darwin\"]\n" + linuxServer + "os = [\"linux\"]\n")
 	assertOutputs(true)
 }
 

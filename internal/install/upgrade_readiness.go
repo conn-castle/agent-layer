@@ -469,7 +469,8 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 func detectFloatingDependencies(cfg *config.Config) *UpgradeReadinessCheck {
 	details := make([]string, 0)
 	for i, server := range cfg.MCP.Servers {
-		if !server.EnabledOnHost() {
+		// Dependency pins affect every OS where this server can launch.
+		if !config.IsAgentEnabled(server.Enabled) {
 			continue
 		}
 		details = append(details, floatingDetails(i, server.ID, "command", server.Command)...)
