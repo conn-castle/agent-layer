@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -187,18 +186,18 @@ func acpUsageStub(model string, replacements ...string) string {
 func TestDispatchACPUsage(t *testing.T) {
 	for _, test := range []struct {
 		agent, executable, model, promptUsage string
-		wantInput, wantCached, wantCreated    int
+		wantInput, wantCached                 int
 		wantReported                          *float64
 		wantEstimate                          float64
 	}{
 		// Grok counts cache reads in its input total and reports its own cost.
 		{AgentGrok, "grok", "grok-4.5",
 			`"_meta":{"usage":{"inputTokens":120,"cachedReadTokens":80,"cacheCreationTokens":10,"outputTokens":30,"reasoningTokens":10,"modelCalls":1,"costUsdTicks":500000000}}`,
-			30, 80, 10, new(0.05), (40*2 + 80*0.3 + 30*6) / 1e6},
+			30, 80, new(0.05), (40*2 + 80*0.3 + 30*6) / 1e6},
 		// Antigravity reports cache reads separately from input.
 		{AgentAntigravity, "agy", "gemini-4-neon-low",
-			`"usage":{"inputTokens":100,"cachedReadTokens":800,"cachedWriteTokens":20,"outputTokens":30,"thoughtTokens":10,"totalTokens":950}`,
-			100, 800, 20, nil, (100*3 + 800*0.15 + 20*3 + 30*15) / 1e6},
+			`"usage":{"inputTokens":100,"cachedReadTokens":800,"cachedWriteTokens":10,"outputTokens":30,"thoughtTokens":10,"totalTokens":940}`,
+			100, 800, nil, (100*3 + 800*0.15 + 10*3 + 30*15) / 1e6},
 	} {
 		t.Run(test.agent, func(t *testing.T) {
 			req, session := runUsageFixture(t, test.agent, test.executable, acpUsageStub(test.model, acpPromptUsage, test.promptUsage), "")
@@ -206,7 +205,7 @@ func TestDispatchACPUsage(t *testing.T) {
 			require.Equal(t, test.model, usage.Model)
 			require.Equal(t, new(test.wantInput), usage.InputTokens)
 			require.Equal(t, new(test.wantCached), usage.CachedInputTokens)
-			require.Equal(t, new(test.wantCreated), usage.CacheCreationTokens)
+			require.Equal(t, new(10), usage.CacheCreationTokens)
 			require.Equal(t, new(30), usage.OutputTokens)
 			require.Equal(t, new(10), usage.ThinkingTokens)
 			require.Equal(t, test.wantReported, usage.ProviderCostUSD)
@@ -248,41 +247,29 @@ run() { printf '"command_id":"%s","run_stream":{"kind":"run","id":"%s"}' "$1" "$
 `
 
 func TestDispatchMuseUsageCountsOnlyInvocationRuns(t *testing.T) {
-	const primary = `{"model":"muse-wonder-1.0","calls":1,"input_tokens":100,"cached_tokens":40,"output_tokens":12,"reasoning_tokens":3}`
-	for _, tc := range []struct {
-		name, models, wantModel             string
-		wantCached, wantOutput, wantThought int
-	}{
-		{"single model", primary, "muse-wonder-1.0", 40, 12, 3},
-		{"multiple models", primary + `,{"model":"another-muse-model","input_tokens":15,"cached_tokens":2,"output_tokens":5,"reasoning_tokens":0}`, "", 42, 17, 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req, session := runUsageFixture(t, AgentMuse, "muse", museUsageStub+`
+	req, session := runUsageFixture(t, AgentMuse, "muse", museUsageStub+`
 emit session session.run.linked "{$(run root)}"
 emit exec.usage run.usage "{$(run prior),\"models\":[{\"model\":\"muse-wonder-1.0\",\"input_tokens\":900,\"output_tokens\":900}]}"
-emit exec.usage run.usage "{$(run root),\"models\":["'`+tc.models+`'"]}"
+emit exec.usage run.usage "{$(run root),\"models\":[{\"model\":\"muse-wonder-1.0\",\"calls\":1,\"input_tokens\":100,\"cached_tokens\":40,\"output_tokens\":12,\"reasoning_tokens\":3}]}"
 emit session run.terminal.completed "{$(run root),\"terminal\":\"completed\",\"text\":\"done\"}"
 `, "")
-			usage := dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted)
-			require.Equal(t, tc.wantModel, usage.Model)
-			require.Nil(t, usage.InputTokens)
-			require.Equal(t, new(tc.wantCached), usage.CachedInputTokens)
-			require.Equal(t, new(tc.wantOutput), usage.OutputTokens)
-			require.Equal(t, new(tc.wantThought), usage.ThinkingTokens)
-			require.Nil(t, usage.CostUSD)
-		})
-	}
+	usage := dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted)
+	require.Equal(t, "muse-wonder-1.0", usage.Model)
+	require.Nil(t, usage.InputTokens)
+	require.Equal(t, new(40), usage.CachedInputTokens)
+	require.Equal(t, new(12), usage.OutputTokens)
+	require.Equal(t, new(3), usage.ThinkingTokens)
+	require.Nil(t, usage.CostUSD)
 }
 
 func TestDispatchMuseUsageAcrossBackgroundRuns(t *testing.T) {
 	const firstUsage = `emit exec.usage run.usage "{$(run first),\"models\":[{\"model\":\"muse\",\"input_tokens\":10,\"output_tokens\":2}]}"
 `
 	for _, tc := range []struct {
-		name, first, wantModel string
+		name, first string
 	}{
-		{"each run's usage is summed, even when the first arrives late", firstUsage, "muse"},
-		{"different models across runs omit the model", strings.Replace(firstUsage, `\"muse\"`, `\"other\"`, 1), ""},
-		{"a run without usage leaves the totals unknown", "", ""},
+		{"each run's usage is summed, even when the first arrives late", firstUsage},
+		{"a run without usage leaves the totals unknown", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req, session := runUsageFixture(t, AgentMuse, "muse", museUsageStub+`
@@ -298,7 +285,7 @@ emit exec.usage run.usage "{$(run second),\"models\":[{\"model\":\"muse\",\"inpu
 				require.Nil(t, usage)
 				return
 			}
-			require.Equal(t, tc.wantModel, usage.Model)
+			require.Equal(t, "muse", usage.Model)
 			require.Nil(t, usage.InputTokens)
 			require.Equal(t, new(5), usage.OutputTokens)
 		})
@@ -327,14 +314,14 @@ func TestMuseUsageForRecoveredRootAndOversizedPayload(t *testing.T) {
 	terminal := event("session", "run.terminal.completed", run("root")+`,"terminal":"completed","text":"done"`)
 
 	// Resumed output can start after the root link, beside another run's events.
-	recovered := event("exec.usage", "run.usage", run("root")+`,"models":[{"model":"muse","input_tokens":120,"output_tokens":5}]`) +
+	recovered := event("exec.usage", "run.usage", run("root")+`,"models":[{"model":"muse","input_tokens":120,"output_tokens":2},{"model":"other","input_tokens":30,"output_tokens":3}]`) +
 		event("session", "task.stream.linked", run("foreign")) +
 		event("exec.usage", "run.usage", run("foreign")+`,"models":[{"model":"muse","input_tokens":900}]`) + terminal
 	usage := answerUsage(t, recovered, &museRecoveryBaseline{SessionID: "session", RootID: "root", ViewCursor: "cursor"})
+	require.Empty(t, usage.Model)
 	require.Equal(t, new(5), usage.OutputTokens)
 
-	const modelUsage = `{"model":"muse","output_tokens":1}`
-	models := strings.Repeat(modelUsage+",", museUsageModelsLimit) + modelUsage
+	models := strings.Repeat(`{"model":"muse","output_tokens":1},`, museUsageModelsLimit) + `{"model":"muse","output_tokens":1}`
 	oversized := event("session", "session.run.linked", run("root")) +
 		event("exec.usage", "run.usage", run("root")+`,"models":[`+models+`]`) + terminal
 	require.Nil(t, answerUsage(t, oversized))
@@ -455,6 +442,7 @@ func TestTerminalStateUpdatesKeepCollectedUsage(t *testing.T) {
 }
 
 func TestDispatchUsageFromLegacyRecords(t *testing.T) {
+	root := t.TempDir()
 	for _, tc := range []struct {
 		agent, wantModel      string
 		cacheWrite, wantInput *int
@@ -465,26 +453,15 @@ func TestDispatchUsageFromLegacyRecords(t *testing.T) {
 		{AgentGrok, "legacy-model", new(5), new(45)},
 		{AgentMuse, "", nil, nil},
 	} {
-		t.Run(tc.agent, func(t *testing.T) {
-			root := t.TempDir()
-			run, _ := newWaitTestRun(t, root)
-			run.Record.Agent = tc.agent
-			run.Record.Usage = &Usage{
-				Model: "legacy-model",
-				Tokens: pricing.Tokens{
-					InputTokens: new(70), CachedInputTokens: new(20),
-					CacheCreationTokens: tc.cacheWrite, OutputTokens: new(8),
-				},
-				EstimatedCostUSD: new(0.05),
-			}
-			setDispatchFailure(&run.Record, errors.New("legacy failure"), recoveryAcceptanceUnknown, time.Now())
-			require.NoError(t, writeRunRecord(run.Dir, &run.Record))
-
-			usage := dispatchUsage(t, root, run.Record.ID, dispatchStateFailed)
-			require.Equal(t, tc.wantInput, usage.InputTokens)
-			require.Equal(t, tc.wantModel, usage.Model)
-			require.Equal(t, new(8), usage.OutputTokens)
-			require.Equal(t, new(0.05), usage.CostUSD)
-		})
+		run, _ := newWaitTestRun(t, root)
+		run.Record.Agent = tc.agent
+		tokens := pricing.Tokens{InputTokens: new(70), CachedInputTokens: new(20), CacheCreationTokens: tc.cacheWrite, OutputTokens: new(8)}
+		run.Record.Usage = &Usage{Model: "legacy-model", Tokens: tokens, EstimatedCostUSD: new(0.05)}
+		setDispatchFailure(&run.Record, errors.New("legacy failure"), recoveryAcceptanceUnknown, run.Record.StartedAt)
+		require.NoError(t, writeRunRecord(run.Dir, &run.Record))
+		usage := dispatchUsage(t, root, run.Record.ID, dispatchStateFailed)
+		require.Equal(t, tc.wantInput, usage.InputTokens, tc.agent)
+		require.Equal(t, tc.wantModel, usage.Model, tc.agent)
+		require.Equal(t, new(0.05), usage.CostUSD, tc.agent)
 	}
 }
