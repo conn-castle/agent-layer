@@ -139,8 +139,9 @@ type RunRecord struct {
 	ReservationExpiresAt *time.Time `json:"reservation_expires_at,omitempty"`
 	// LaunchDigest is the durable claim marker for a reservation start. Older
 	// records contain a launch-argument digest; new records use "claimed".
-	LaunchDigest string `json:"launch_digest,omitempty"`
-	Usage        *Usage `json:"usage,omitempty"`
+	LaunchDigest    string `json:"launch_digest,omitempty"`
+	Usage           *Usage `json:"usage,omitempty"`
+	UsageNormalized bool   `json:"usage_normalized,omitempty"`
 }
 
 type dispatchRun struct {

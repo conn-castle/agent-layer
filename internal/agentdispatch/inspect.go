@@ -104,7 +104,7 @@ func inspectResultFromRecord(record RunRecord) InspectResult {
 		LastOutputAt:           record.LastOutputAt,
 		TerminationConfirmed:   record.TerminationConfirmed,
 		TerminationConfirmedAt: record.TerminationConfirmedAt,
-		Usage:                  record.Usage,
+		Usage:                  record.invocationUsage(),
 	}
 	if record.State == dispatchStateReserved {
 		result.ReservationExpiresAt = record.ReservationExpiresAt

@@ -1066,7 +1066,6 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 		}
 		return consumeEvent(event)
 	}
-	var claudeModel string
 	var claudeTotal *Usage
 	claudeTasks := claudeTaskTracker{outstanding: make(map[string]struct{})}
 	claudeSessionMCP := claudeSessionMCPTracker{expected: expectedSessionMCP}
@@ -1158,16 +1157,13 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 					lineageEvents = normalizer.reduce(record)
 				}
 			}
-			if record.Fields[jsonTypeKey] == claudeSystemEventType && record.Fields["subtype"] == "init" {
-				claudeModel, _ = record.Fields[modelParameter].(string)
-			}
 			events = reduceClaudeEvent(expectedSession, record.Fields)
 			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, events))
 			id, _ := firstStringV013(record.Fields, "session_id", jsonSessionIDCamelKey)
 			if record.Fields[jsonTypeKey] == jsonResultKey && id != "" && id == expectedSession && len(events) > 0 {
 				// The first event carries usage so that a cancellation recorded
 				// while the result is processed still keeps what it spent.
-				usage, sessionTotal := claudeUsage(record.Fields, claudeModel)
+				usage, sessionTotal := claudeUsage(record.Fields)
 				if !sessionTotal {
 					claudeTotal = addUsage(claudeTotal, usage)
 					usage = claudeTotal

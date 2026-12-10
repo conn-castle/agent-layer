@@ -52,7 +52,7 @@ type StreamUsage struct {
 	CacheReadInputTokens   *int `json:"cache_read_input_tokens"`
 	CacheCreationTokens    *int `json:"cache_creation_input_tokens"`
 	ReasoningTokens        *int `json:"reasoning_tokens"`
-	InputIncludesCacheRead bool `json:"-"`
+	InputIncludesCacheRead bool `json:"-"` // Input includes both cache reads and writes.
 	Aggregated             bool `json:"-"`
 }
 
@@ -84,14 +84,12 @@ func (table Table) PriceStream(label, provider, model string, usage StreamUsage)
 	}
 	ordinaryInput := *usage.InputTokens
 	if usage.InputIncludesCacheRead {
-		if cacheRead > ordinaryInput {
+		// Pricing retains its estimate when a cache counter is unknown.
+		uncached := UncachedInput(usage.InputTokens, &cacheRead, &creation)
+		if uncached == nil {
 			return CostRange{}, fmt.Errorf("%s usage %s has more cached than total input tokens", provider, label)
 		}
-		ordinaryInput -= cacheRead
-		if creation > ordinaryInput {
-			return CostRange{}, fmt.Errorf("%s usage %s has more cached than total input tokens", provider, label)
-		}
-		ordinaryInput -= creation
+		ordinaryInput = *uncached
 	}
 	// A multi-request total above the threshold can span both price bands.
 	if usage.Aggregated && ordinaryInput+cacheRead+creation > entry.LongContextThresholdTokens {
@@ -237,12 +235,11 @@ func (table Table) PriceCodexRequest(label, model string, usage CodexTokens) (Co
 		Minimum: (float64(uncached)*math.Min(rates.uncachedInput, rates.cacheCreation) + fixed) / float64(table.UnitTokens),
 		Maximum: (float64(uncached)*math.Max(rates.uncachedInput, rates.cacheCreation) + fixed) / float64(table.UnitTokens),
 	}
-	if usage.CacheWriteInputTokens == nil || *usage.CacheWriteInputTokens < 0 ||
-		input-cached < *usage.CacheWriteInputTokens {
+	ordinaryInput := UncachedInput(&input, &cached, usage.CacheWriteInputTokens)
+	if ordinaryInput == nil {
 		return cost, nil, nil
 	}
-	ordinaryInput := input - cached - *usage.CacheWriteInputTokens
-	exact := (float64(ordinaryInput)*rates.uncachedInput +
+	exact := (float64(*ordinaryInput)*rates.uncachedInput +
 		float64(*usage.CacheWriteInputTokens)*rates.cacheCreation + fixed) /
 		float64(table.UnitTokens)
 	return cost, &exact, nil
