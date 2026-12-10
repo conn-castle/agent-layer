@@ -374,14 +374,7 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 			return nil, err
 		}
 	}
-	// Sync needs syntactically resolved values to render normal client
-	// projections. Use disposable sentinel values, then restore the canonical
-	// empty marker before the bundle is hashed or uploaded.
-	placeholderEnv := ""
-	for _, name := range credentialNames {
-		placeholderEnv += name + "=benchmark-placeholder\n"
-	}
-	if err := os.WriteFile(filepath.Join(layer, ".env"), []byte(placeholderEnv), 0o600); err != nil { // #nosec G703 -- layer is the controlled private staging root.
+	if err := os.WriteFile(filepath.Join(layer, ".env"), []byte("# Intentionally empty; provider authentication is injected separately.\n"), 0o600); err != nil { // #nosec G703 -- layer is the controlled private staging root.
 		return nil, err
 	}
 	// These are normal Agent Layer source inputs, deliberately generated empty
@@ -404,14 +397,21 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	if err := os.WriteFile(stagedConfig, []byte(orderedConfig), 0o600); err != nil { // #nosec G703 -- stagedConfig is inside the controlled private staging root.
 		return nil, err
 	}
-	if _, err := sync.RunWithSystemFS(benchmarkSyncSystem{}, os.DirFS(root), root); err != nil {
+	// Sync needs syntactically resolved values to render normal client
+	// projections. Resolve them only from disposable sentinel values, never
+	// from the host environment: projections are hashed and uploaded.
+	if err := sync.WithLockedProject(benchmarkSyncSystem{}, root, func(project *alconfig.ProjectConfig) error {
+		project.PlaceholderEnvOverride = make(map[string]string, len(credentialNames))
+		for _, name := range credentialNames {
+			project.PlaceholderEnvOverride[name] = "benchmark-placeholder"
+		}
+		_, err := sync.RunLockedProject(benchmarkSyncSystem{}, root, project)
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("synchronize staged study inputs: %w", err)
 	}
 	if err := materializeTreatmentInstructions(root); err != nil {
 		return nil, fmt.Errorf("materialize bundled instructions: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(layer, ".env"), []byte("# Intentionally empty; provider authentication is injected separately.\n"), 0o600); err != nil {
-		return nil, err
 	}
 	if err := writeStudyMCPPreflight(filepath.Join(root, "mcp-preflight.json"), mcpContract); err != nil {
 		return nil, fmt.Errorf("write MCP preflight contract: %w", err)

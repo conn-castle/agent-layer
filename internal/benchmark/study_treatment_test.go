@@ -743,6 +743,42 @@ func TestStudyTreatmentBundleIdentityIgnoresHostInstalledAl(t *testing.T) {
 	}
 }
 
+func TestStudyTreatmentBundleIgnoresHostCredentialEnvironment(t *testing.T) {
+	root := t.TempDir()
+	configPath := writeStudyTreatmentConfig(t, root)
+	configText := studyTreatmentConfig + `
+[[mcp.servers]]
+id = "stdio-service"
+enabled = true
+transport = "stdio"
+command = "mcp-tool"
+env = { TOKEN = "${AL_STDIO_TOKEN}", CUSTOM = "${CUSTOM_HOST_TOKEN}" }
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(configText), 0o600)) // #nosec G703 -- configPath is the test-owned fixture path.
+	model, effort, err := ParseModelSelection("luna:low")
+	require.NoError(t, err)
+	t.Setenv("AL_STDIO_TOKEN", "host-value-al")
+	t.Setenv("CUSTOM_HOST_TOKEN", "host-value-custom")
+
+	bundle, err := BuildStudyTreatmentBundle(root, preparedStudyExperiment{
+		studyExperiment: studyExperiment{Config: filepath.Base(configPath)},
+		model:           model,
+		effort:          effort,
+		inputs:          studyExperimentInputs{Config: configPath},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(bundle.Root) })
+
+	codexConfig, err := os.ReadFile(filepath.Join(bundle.Root, ".codex", "config.toml")) // #nosec G304 -- test-owned bundle projection.
+	require.NoError(t, err)
+	require.Equal(t, 2, strings.Count(string(codexConfig), `"benchmark-placeholder"`))
+	for _, file := range bundle.Manifest.Files {
+		data, err := os.ReadFile(filepath.Join(bundle.Root, file.Path)) // #nosec G304 -- paths come from the test-owned bundle manifest.
+		require.NoError(t, err)
+		require.NotContains(t, string(data), "host-value-", "host credential leaked into staged file %s", file.Path)
+	}
+}
+
 func TestTreatmentStudyDryRunIdentityIsDeterministicAcrossInvocations(t *testing.T) {
 	root := t.TempDir()
 	writeParsedTreatmentStudy(t, root, "luna:low")
