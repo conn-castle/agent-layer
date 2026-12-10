@@ -27,12 +27,9 @@ const (
 	CostEstimatedAPIEquivalent CostKind = "estimated_api_equivalent"
 )
 
-func summarizeUsage(usage *Usage, model string) *Usage {
+func summarizeUsage(usage *Usage) *Usage {
 	if usage == nil || (usage.Tokens == (pricing.Tokens{}) && usage.ProviderCostUSD == nil && usage.EstimatedCostUSD == nil) {
 		return nil
-	}
-	if usage.Model == "" {
-		usage.Model = model
 	}
 	switch {
 	case usage.ProviderCostUSD != nil:
@@ -43,12 +40,35 @@ func summarizeUsage(usage *Usage, model string) *Usage {
 	return usage
 }
 
+func (record *RunRecord) setUsage(usage *Usage) {
+	record.Usage = usage
+	record.UsageNormalized = usage != nil
+}
+
+// invocationUsage also handles records written before their usage was normalized.
+func (record RunRecord) invocationUsage() *Usage {
+	if record.Usage == nil || record.UsageNormalized {
+		return record.Usage
+	}
+	usage := *record.Usage
+	switch record.Agent {
+	case AgentCodex, AgentGrok, AgentMuse:
+		usage.InputTokens = pricing.UncachedInput(usage.InputTokens, usage.CachedInputTokens, usage.CacheCreationTokens)
+	}
+	switch record.Agent {
+	case AgentClaude, AgentCodex, AgentMuse:
+		// The old label could describe just one of the models in the total.
+		usage.Model = ""
+	}
+	return summarizeUsage(&usage)
+}
+
 func streamUsage(provider, model string, tokens pricing.StreamUsage, reported *float64) *Usage {
-	raw := tokens.Tokens()
-	if raw == (pricing.Tokens{}) && reported == nil {
+	normalized := tokens.Tokens()
+	if normalized == (pricing.Tokens{}) && reported == nil {
 		return nil
 	}
-	usage := &Usage{Tokens: raw, Model: model, ProviderCostUSD: reported}
+	usage := &Usage{Tokens: normalized, Model: model, ProviderCostUSD: reported}
 	if table, err := pricing.Load(); err == nil {
 		if cost, err := table.PriceStream("dispatch", provider, model, tokens); err == nil {
 			usage.EstimatedCostUSD = new(cost.Midpoint())
@@ -71,17 +91,17 @@ const claudeSessionUsageKey = "modelUsage"
 
 // claudeUsage reads the usage in one Claude result. Claude Code 2.1.319
 // scopes it to the result; 2.1.305 and earlier report only session totals.
-func claudeUsage(fields map[string]any, model string) (usage *Usage, sessionTotal bool) {
+func claudeUsage(fields map[string]any) (usage *Usage, sessionTotal bool) {
 	if _, scoped := fields[claudeResultUsageKey]; scoped {
-		return claudeModelUsage(fields, claudeResultUsageKey, model), false
+		return claudeModelUsage(fields, claudeResultUsageKey), false
 	}
-	return claudeModelUsage(fields, claudeSessionUsageKey, model), true
+	return claudeModelUsage(fields, claudeSessionUsageKey), true
 }
 
-func claudeModelUsage(fields map[string]any, key, model string) *Usage {
+func claudeModelUsage(fields map[string]any, key string) *Usage {
 	models, _ := mapValueV013(fields, key)
 	var total *Usage
-	for _, value := range models {
+	for model, value := range models {
 		item, _ := value.(map[string]any)
 		total = addUsage(total, &Usage{
 			Tokens: pricing.Tokens{
@@ -129,6 +149,10 @@ func addUsage(left, right *Usage) *Usage {
 		summary := *left
 		return &summary
 	}
+	model := left.Model
+	if model != right.Model {
+		model = ""
+	}
 	return &Usage{
 		Tokens: pricing.Tokens{
 			InputTokens:         addReported(left.InputTokens, right.InputTokens),
@@ -137,7 +161,7 @@ func addUsage(left, right *Usage) *Usage {
 			OutputTokens:        addReported(left.OutputTokens, right.OutputTokens),
 			ThinkingTokens:      addReported(left.ThinkingTokens, right.ThinkingTokens),
 		},
-		Model:            cmp.Or(right.Model, left.Model),
+		Model:            model,
 		ProviderCostUSD:  addReported(left.ProviderCostUSD, right.ProviderCostUSD),
 		EstimatedCostUSD: addReported(left.EstimatedCostUSD, right.EstimatedCostUSD),
 	}
@@ -165,6 +189,7 @@ func museUsage(payload map[string]any) *Usage {
 		raw, _ := mapValueV013(item, jsonPayloadKey)
 		raw, _ = mapValueV013(raw, museModelsKey)
 		model, _ := raw[modelParameter].(string)
+		// Muse run.usage reports inclusive input without a cache-write count.
 		usage := streamUsage(AgentMuse, model, pricing.StreamUsage{
 			InputTokens:            usageInteger(raw, usageInputTokenKey),
 			OutputTokens:           usageInteger(raw, usageOutputTokenKey),
@@ -172,12 +197,10 @@ func museUsage(payload map[string]any) *Usage {
 			ReasoningTokens:        usageInteger(raw, "reasoning_tokens"),
 			InputIncludesCacheRead: true,
 		}, nil)
-		if usage != nil {
-			total = addUsage(total, usage)
+		if usage == nil {
+			usage = &Usage{Model: model}
 		}
-	}
-	if total != nil && len(models) > 1 {
-		total.Model = ""
+		total = addUsage(total, usage)
 	}
 	return total
 }

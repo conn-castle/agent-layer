@@ -21,7 +21,7 @@ func publicResult(record RunRecord) Result {
 		LastOutputAt:           record.LastOutputAt,
 		TerminationConfirmed:   record.TerminationConfirmed,
 		TerminationConfirmedAt: record.TerminationConfirmedAt,
-		Usage:                  record.Usage,
+		Usage:                  record.invocationUsage(),
 	}
 	if record.State == dispatchStateReserved {
 		result.ReservationExpiresAt = record.ReservationExpiresAt

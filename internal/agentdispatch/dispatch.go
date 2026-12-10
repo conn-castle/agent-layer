@@ -194,7 +194,7 @@ func executeDispatch(request dispatchExecution) error {
 		if command.Provider == AgentCodex && request.Run.Record.ProviderSessionID != "" {
 			result.Usage = collectCodexUsage(command, request.Run, codexBaseline)
 		}
-		request.Run.Record.Usage = summarizeUsage(result.Usage, command.Model)
+		request.Run.Record.setUsage(summarizeUsage(result.Usage))
 		if err != nil {
 			if attempt == 1 && isSafePreStartFailure(request.Run.Record, err) {
 				if cleanupErr := removeDispatchPrompt(request); cleanupErr != nil {
@@ -342,7 +342,7 @@ func persistUnprovenFailure(request dispatchExecution, cause error) error {
 	primary := primaryUnprovenError(cause)
 	_, err := updateRunEvidence(request.Run.Dir, func(current *RunRecord) error {
 		if request.Run.Record.Usage != nil {
-			current.Usage = request.Run.Record.Usage
+			current.setUsage(request.Run.Record.Usage)
 		}
 		if current.State == dispatchStateCancelled {
 			applyTerminationEvidenceInDir(request.Run.Dir, current, cause, false, now)
@@ -406,7 +406,7 @@ func finishDispatchCancellation(request dispatchExecution) error {
 			record.TerminalReason = strings.TrimSpace(record.TerminalReason + "\n" + cleanupErr.Error())
 		}
 		if request.Run.Record.Usage != nil {
-			record.Usage = request.Run.Record.Usage
+			record.setUsage(request.Run.Record.Usage)
 		}
 		applyTerminationEvidenceInDir(request.Run.Dir, record, nil, true, now)
 		return nil

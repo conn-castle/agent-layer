@@ -354,8 +354,8 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 			if e.Kind == eventAnswer {
 				gotAnswer = e.Answer
 			}
-			if e.Kind == eventProgress && e.Activity == "usage" && e.Usage != nil && e.Usage.InputTokens != nil {
-				gotUsage = true
+			if e.Kind == eventProgress && e.Activity == "usage" && e.Usage != nil {
+				gotUsage = e.Usage.InputTokens == nil && e.Usage.OutputTokens != nil && *e.Usage.OutputTokens == 15
 			}
 		}
 		if gotAnswer != "Checking tool.\n\nhello from grok acp" || !gotUsage {

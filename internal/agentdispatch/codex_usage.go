@@ -63,12 +63,19 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline *code
 	var pricedInput, pricedCached, pricedOutput int
 	priced := true
 	total, model := start.tokens, cmp.Or(start.model, command.Model)
+	var usageModel string
 	_, err := readCodexRollout(start.path, start.offset, func(observedModel string, count pricing.CodexTokenCount) {
 		// Codex repeats its latest snapshot, including when a session resumes.
 		if total != nil && count.Total.RequestKey() == total.RequestKey() {
 			return
 		}
-		total, model = count.Total, cmp.Or(observedModel, model)
+		model = cmp.Or(observedModel, model)
+		if total == start.tokens {
+			usageModel = model
+		} else if usageModel != model {
+			usageModel = ""
+		}
+		total = count.Total
 		request := count.Last
 		if request == nil || request.InputTokens == nil || request.CachedInputTokens == nil || request.OutputTokens == nil ||
 			cost.AddRequest(table, "dispatch", model, *request) != nil {
@@ -96,7 +103,7 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline *code
 			ReasoningOutputTokens: countDelta(before.ReasoningOutputTokens, total.ReasoningOutputTokens),
 		}
 	}
-	usage := &Usage{Tokens: tokens.Tokens(), Model: model}
+	usage := &Usage{Tokens: tokens.Tokens(), Model: usageModel}
 	// Estimate only when the priced requests account for the reported totals.
 	if priced && matchesCount(tokens.InputTokens, pricedInput) &&
 		matchesCount(tokens.CachedInputTokens, pricedCached) && matchesCount(tokens.OutputTokens, pricedOutput) {

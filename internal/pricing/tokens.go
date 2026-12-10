@@ -2,7 +2,7 @@ package pricing
 
 import "cmp"
 
-// Tokens holds provider counts without guessing at fields the provider omitted.
+// Tokens holds disjoint input counts and output counts that include reasoning.
 type Tokens struct {
 	InputTokens         *int `json:"input_tokens,omitempty"`
 	CachedInputTokens   *int `json:"cached_input_tokens,omitempty"`
@@ -26,10 +26,11 @@ type CodexTokenCount struct {
 	Total *CodexTokens `json:"total_token_usage"`
 }
 
-// Tokens exposes the recorded Codex counts using the dispatch field names.
+// Tokens converts the recorded Codex counts to dispatch usage.
 func (t CodexTokens) Tokens() Tokens {
 	return Tokens{
-		InputTokens: t.InputTokens, CachedInputTokens: t.CachedInputTokens,
+		InputTokens:         UncachedInput(t.InputTokens, t.CachedInputTokens, t.CacheWriteInputTokens),
+		CachedInputTokens:   t.CachedInputTokens,
 		CacheCreationTokens: t.CacheWriteInputTokens, OutputTokens: t.OutputTokens,
 		ThinkingTokens: t.ReasoningOutputTokens,
 	}
@@ -47,13 +48,29 @@ func tokenValue(n *int) int {
 	return *n
 }
 
-// Tokens exposes the recorded stream counts using the dispatch field names.
+// Tokens converts the raw stream counts to dispatch usage.
 func (u StreamUsage) Tokens() Tokens {
+	input := u.InputTokens
+	if u.InputIncludesCacheRead {
+		input = UncachedInput(input, u.CacheReadInputTokens, u.CacheCreationTokens)
+	} else if input != nil && *input < 0 {
+		input = nil
+	}
 	return Tokens{
-		InputTokens: u.InputTokens, CachedInputTokens: u.CacheReadInputTokens,
+		InputTokens: input, CachedInputTokens: u.CacheReadInputTokens,
 		CacheCreationTokens: u.CacheCreationTokens, OutputTokens: u.OutputTokens,
 		ThinkingTokens: u.ReasoningTokens,
 	}
+}
+
+// UncachedInput subtracts both cache counts from an inclusive input total.
+// Missing or inconsistent counters leave the uncached count unknown.
+func UncachedInput(input, read, written *int) *int {
+	if input == nil || read == nil || written == nil ||
+		*read < 0 || *written < 0 || *read > *input || *written > *input-*read {
+		return nil
+	}
+	return new(*input - *read - *written)
 }
 
 // ACPUsage is the usage payload of an ACP prompt response. Grok reports it

@@ -804,19 +804,25 @@ is omitted from the invocation total.
 
 | Field | Meaning |
 | --- | --- |
-| `model` | Effective model, when known. |
-| `input_tokens`, `cached_input_tokens`, `cache_creation_tokens`, `output_tokens`, `thinking_tokens` | Counts reported by the provider. Fields are omitted when unavailable. An explicit zero is preserved. Depending on the provider, input can include cached tokens and output can include thinking tokens. |
+| `model` | Effective model, when known. Omitted when the invocation uses multiple models. |
+| `input_tokens` | Uncached input tokens, excluding both cache reads and cache creation. Omitted when a required cache count is unavailable or subtraction would give a negative count. |
+| `cached_input_tokens`, `cache_creation_tokens` | Cache reads and cache creation, respectively. |
+| `output_tokens`, `thinking_tokens` | Output tokens include thinking tokens. When available, `thinking_tokens` reports the thinking portion of that output. |
 | `provider_cost_usd` | USD cost reported by the provider, when available. |
 | `estimated_cost_usd` | API-equivalent estimate from Agent Layer's pricing table. Subscription billing is separate from this estimate. The estimate is omitted when model pricing or sufficient token evidence is unavailable. |
 | `cost_usd`, `cost_kind` | The preferred cost and its provenance. `provider_reported` takes precedence over `estimated_api_equivalent`. Both fields are omitted when neither cost is available. |
 
-Today Claude and Grok report their own cost, Codex and Antigravity costs are
-estimates, and Muse reports token counts only.
+Token counts are omitted when unavailable, and an explicit zero is preserved.
+Today Claude and Grok report their own cost, and Codex and Antigravity costs are
+estimates. Muse reports token counts only, with `input_tokens` omitted because
+its run telemetry leaves cache creation unknown.
 
 Usage is saved with the invocation. A Codex continuation reports the increase
 in session counters during that invocation. Claude Code 2.1.305 and earlier
-report only session totals, so their continuations omit `usage`. Older
-invocations and runs without usable telemetry also omit `usage`.
+report only session totals, so their continuations omit `usage`. Invocations
+recorded before usage collection and runs without usable telemetry also omit
+`usage`. Previously saved usage may omit `model` when the record cannot
+establish a single model for the totals.
 
 The MCP surface exposes `options`, `start`, `wait`, `continue`, `cancel`, `inspect`,
 and `output` with the `dispatch_` prefix. `reserve` and `start --reservation`
