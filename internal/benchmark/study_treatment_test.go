@@ -743,6 +743,140 @@ func TestStudyTreatmentBundleIdentityIgnoresHostInstalledAl(t *testing.T) {
 	}
 }
 
+func TestStudyTreatmentBundleIgnoresHostCredentialEnvironment(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	configPath := writeStudyTreatmentConfig(t, root)
+	base, err := os.ReadFile(configPath) // #nosec G304 -- configPath is created inside this test's private temporary directory.
+	require.NoError(t, err)
+
+	// Enable Codex and Muse (both interpolate placeholder values into projected
+	// files) plus placeholder-preserving clients.
+	configText := strings.ReplaceAll(string(base), "enabled = false", "enabled = true") + `
+[agents.muse]
+enabled = true
+
+[[mcp.servers]]
+id = "http-service"
+enabled = true
+transport = "http"
+http_transport = "streamable"
+url = "https://mcp.example/v1?api_key=${AL_HTTP_URL_TOKEN}"
+headers = { Authorization = "Bearer ${AL_HTTP_BEARER_TOKEN}" }
+
+[[mcp.servers]]
+id = "stdio-service"
+enabled = true
+transport = "stdio"
+command = "mcp-tool"
+args = ["${AL_REPO_ROOT}/bin/helper", "--token", "${AL_STDIO_ARG_TOKEN}"]
+env = { TOKEN = "${AL_STDIO_ENV_TOKEN}", CUSTOM = "${CUSTOM_HOST_TOKEN}" }
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(configText), 0o600)) // #nosec G703 -- configPath is the test-owned fixture path.
+
+	model, effort, err := ParseModelSelection("luna:low")
+	require.NoError(t, err)
+	experiment := preparedStudyExperiment{
+		studyExperiment: studyExperiment{Config: filepath.Base(configPath)},
+		model:           model,
+		effort:          effort,
+		inputs:          studyExperimentInputs{Config: configPath},
+	}
+
+	hostValues := map[string]string{ // #nosec G101 -- deliberately non-secret synthetic test values.
+		"AL_HTTP_URL_TOKEN":          "host-value-http-url",
+		"AL_HTTP_BEARER_TOKEN":       "host-value-http-bearer",
+		"AL_STDIO_ARG_TOKEN":         "host-value-stdio-arg",
+		"AL_STDIO_ENV_TOKEN":         "host-value-stdio-env",
+		"CUSTOM_HOST_TOKEN":          "host-value-custom",
+		config.BuiltinRepoRootEnvVar: "/host-value-repo-root",
+	}
+	for name := range hostValues {
+		t.Setenv(name, "")
+	}
+	withoutHostEnv, err := BuildStudyTreatmentBundle(root, experiment)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(withoutHostEnv.Root) })
+
+	for name, val := range hostValues {
+		t.Setenv(name, val)
+	}
+	withHostEnv, err := BuildStudyTreatmentBundle(root, experiment)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(withHostEnv.Root) })
+
+	require.Equal(t, withoutHostEnv.ManifestHash, withHostEnv.ManifestHash, "host credentials must not affect treatment bundle identity")
+	require.Equal(t, []string{
+		"AL_HTTP_BEARER_TOKEN",
+		"AL_HTTP_URL_TOKEN",
+		"AL_STDIO_ARG_TOKEN",
+		"AL_STDIO_ENV_TOKEN",
+		"CUSTOM_HOST_TOKEN",
+	}, withHostEnv.CredentialNames)
+
+	var codex struct {
+		Servers map[string]struct {
+			URL               string            `toml:"url"`
+			BearerTokenEnvVar string            `toml:"bearer_token_env_var"`
+			Args              []string          `toml:"args"`
+			Env               map[string]string `toml:"env"`
+		} `toml:"mcp_servers"`
+	}
+	codexBytes, err := os.ReadFile(filepath.Join(withHostEnv.Root, ".codex", "config.toml")) // #nosec G304 -- test-owned bundle projection.
+	require.NoError(t, err)
+	require.NoError(t, toml.Unmarshal(codexBytes, &codex))
+	require.Equal(t, "https://mcp.example/v1?api_key=benchmark-placeholder", codex.Servers["http-service"].URL)
+	require.Equal(t, "AL_HTTP_BEARER_TOKEN", codex.Servers["http-service"].BearerTokenEnvVar)
+	require.Equal(t, []string{"/app/bin/helper", "--token", "benchmark-placeholder"}, codex.Servers["stdio-service"].Args)
+	require.Equal(t, "benchmark-placeholder", codex.Servers["stdio-service"].Env["TOKEN"])
+	require.Equal(t, "benchmark-placeholder", codex.Servers["stdio-service"].Env["CUSTOM"])
+
+	var mcpJSON struct {
+		Servers map[string]struct {
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+			Args    []string          `json:"args"`
+			Env     map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	mcpBytes, err := os.ReadFile(filepath.Join(withHostEnv.Root, ".mcp.json")) // #nosec G304 -- test-owned bundle projection.
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(mcpBytes, &mcpJSON))
+	require.Equal(t, "https://mcp.example/v1?api_key=benchmark-placeholder", mcpJSON.Servers["http-service"].URL)
+	require.Equal(t, "Bearer benchmark-placeholder", mcpJSON.Servers["http-service"].Headers["Authorization"])
+	require.Equal(t, []string{"/app/bin/helper", "--token", "benchmark-placeholder"}, mcpJSON.Servers["stdio-service"].Args)
+	require.Equal(t, "benchmark-placeholder", mcpJSON.Servers["stdio-service"].Env["TOKEN"])
+	require.Equal(t, "benchmark-placeholder", mcpJSON.Servers["stdio-service"].Env["CUSTOM"])
+
+	manifestBytes, err := json.Marshal(withHostEnv.Manifest)
+	require.NoError(t, err)
+	for _, val := range hostValues {
+		require.NotContains(t, string(manifestBytes), val, "host credential leaked into bundle manifest")
+	}
+	for _, file := range withHostEnv.Manifest.Files {
+		data, readErr := os.ReadFile(filepath.Join(withHostEnv.Root, file.Path)) // #nosec G304 -- paths come from the test-owned bundle manifest.
+		require.NoError(t, readErr)
+		for _, val := range hostValues {
+			require.NotContains(t, string(data), val, "host credential leaked into staged file %s", file.Path)
+		}
+	}
+
+	// Staging failures must not surface host credential values in diagnostics.
+	badConfigPath := filepath.Join(root, "bad-config.toml")
+	badConfig := strings.Replace(configText, `headers = { Authorization = "Bearer ${AL_HTTP_BEARER_TOKEN}" }`, `headers = { "X-Custom" = "prefix-${AL_HTTP_BEARER_TOKEN}" }`, 1)
+	require.NoError(t, os.WriteFile(badConfigPath, []byte(badConfig), 0o600)) // #nosec G703 -- badConfigPath is inside this test's temporary directory.
+	_, err = BuildStudyTreatmentBundle(root, preparedStudyExperiment{
+		studyExperiment: studyExperiment{Config: filepath.Base(badConfigPath)},
+		model:           model,
+		effort:          effort,
+		inputs:          studyExperimentInputs{Config: badConfigPath},
+	})
+	require.Error(t, err)
+	for _, val := range hostValues {
+		require.NotContains(t, err.Error(), val, "host credential leaked into staging diagnostic")
+	}
+}
+
 func TestTreatmentStudyDryRunIdentityIsDeterministicAcrossInvocations(t *testing.T) {
 	root := t.TempDir()
 	writeParsedTreatmentStudy(t, root, "luna:low")

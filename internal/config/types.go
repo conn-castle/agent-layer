@@ -364,11 +364,15 @@ type Skill struct {
 
 // ProjectConfig is the fully loaded configuration state for sync and launch.
 type ProjectConfig struct {
-	Config        Config
-	Env           map[string]string
-	Instructions  []InstructionFile
-	Skills        []Skill
-	CommandsAllow []string
+	Config Config
+	Env    map[string]string
+	// PlaceholderEnvOverride supplies the entire placeholder environment when
+	// non-nil, bypassing .agent-layer/.env and the host process environment.
+	// Built-in placeholders are still derived from the project roots.
+	PlaceholderEnvOverride map[string]string
+	Instructions           []InstructionFile
+	Skills                 []Skill
+	CommandsAllow          []string
 	// Root is the configuration root (main checkout in linked Git worktrees).
 	Root string
 	// WorkspaceRoot is the active workspace root (linked worktree when linked;

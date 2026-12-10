@@ -40,6 +40,8 @@ const treatmentContainerRoot = "/app"
 
 const studyTreatmentPinSchema = "deepswe-study-treatment-pin-v1"
 const treatmentRuntimeSourceRelease = "release"
+const studyTreatmentPlaceholderValue = "benchmark-placeholder"
+const studyTreatmentEnvMarker = "# Intentionally empty; provider authentication is injected separately.\n"
 
 var benchmarkReleaseHTTPClient = &http.Client{Timeout: 30 * time.Second}
 var benchmarkReleasesBaseURL = update.ReleasesBaseURL
@@ -374,18 +376,11 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 			return nil, err
 		}
 	}
-	// Sync needs syntactically resolved values to render normal client
-	// projections. Use disposable sentinel values, then restore the canonical
-	// empty marker before the bundle is hashed or uploaded.
-	placeholderEnv := ""
-	for _, name := range credentialNames {
-		placeholderEnv += name + "=benchmark-placeholder\n"
-	}
-	if err := os.WriteFile(filepath.Join(layer, ".env"), []byte(placeholderEnv), 0o600); err != nil { // #nosec G703 -- layer is the controlled private staging root.
-		return nil, err
-	}
 	// These are normal Agent Layer source inputs, deliberately generated empty
 	// for a study rather than copied from the runner's source checkout.
+	if err := os.WriteFile(filepath.Join(layer, ".env"), []byte(studyTreatmentEnvMarker), 0o600); err != nil { // #nosec G703 -- layer is the controlled private staging root.
+		return nil, err
+	}
 	for _, name := range []string{"commands.allow", "gitignore.block"} {
 		if err := os.WriteFile(filepath.Join(layer, name), nil, 0o600); err != nil {
 			return nil, err
@@ -404,14 +399,11 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	if err := os.WriteFile(stagedConfig, []byte(orderedConfig), 0o600); err != nil { // #nosec G703 -- stagedConfig is inside the controlled private staging root.
 		return nil, err
 	}
-	if _, err := sync.RunWithSystemFS(benchmarkSyncSystem{}, os.DirFS(root), root); err != nil {
+	if err := syncStudyTreatment(root, credentialNames); err != nil {
 		return nil, fmt.Errorf("synchronize staged study inputs: %w", err)
 	}
 	if err := materializeTreatmentInstructions(root); err != nil {
 		return nil, fmt.Errorf("materialize bundled instructions: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(layer, ".env"), []byte("# Intentionally empty; provider authentication is injected separately.\n"), 0o600); err != nil {
-		return nil, err
 	}
 	if err := writeStudyMCPPreflight(filepath.Join(root, "mcp-preflight.json"), mcpContract); err != nil {
 		return nil, fmt.Errorf("write MCP preflight contract: %w", err)
@@ -521,6 +513,21 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	}
 	cleanup = false
 	return &TreatmentBundle{Root: root, Manifest: manifest, ManifestHash: manifestHash, LinuxArchitecture: targetArch, LinuxBinary: binary, LinuxBinarySHA256: binaryHash, AdapterPath: adapterPath, AdapterSHA256: adapterSHA256, TemplatesCommit: sourceState.commit, TemplatesDirty: sourceState.dirty || binaryDirty, CredentialNames: credentialNames, RuntimeSourceKind: sourceKind, RuntimeVersion: runtimeVersion}, nil
+}
+
+func syncStudyTreatment(root string, credentialNames []string) error {
+	sys := benchmarkSyncSystem{}
+	return sync.WithLockedProject(sys, root, func(project *alconfig.ProjectConfig) error {
+		// Staged projections are hashed into the bundle manifest and uploaded
+		// to the task container. Resolve placeholders exclusively from
+		// disposable synthetic values, never from the host environment.
+		project.PlaceholderEnvOverride = make(map[string]string, len(credentialNames))
+		for _, name := range credentialNames {
+			project.PlaceholderEnvOverride[name] = studyTreatmentPlaceholderValue
+		}
+		_, err := sync.RunLockedProject(sys, root, project)
+		return err
+	})
 }
 
 func configureStudyCodex(content string, requireLocalHome bool) (string, error) {
@@ -1132,7 +1139,7 @@ func treatmentManifest(root, mode string, requiredRoles []string, dispatchConfig
 		if err != nil {
 			return err
 		}
-		if clean == agentLayerEnvPath && string(data) != "# Intentionally empty; provider authentication is injected separately.\n" {
+		if clean == agentLayerEnvPath && string(data) != studyTreatmentEnvMarker {
 			return fmt.Errorf("forbidden treatment content %s", clean)
 		}
 		files = append(files, TreatmentFile{Path: clean, SHA256: digestBytes(data)})

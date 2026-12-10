@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -190,6 +191,82 @@ func TestPlaceholderEnvPrefersNonEmptyProcessValues(t *testing.T) {
 	}
 	if project.Env["AL_BOTH"] != "from-dotenv" || project.Env["AL_SHELL_ONLY"] != "" {
 		t.Fatalf("project env was modified: %v", project.Env)
+	}
+}
+
+func TestPlaceholderEnvOverrideUsesOnlyExplicitValuesAndBuiltIns(t *testing.T) {
+	t.Setenv("AL_TOKEN", "host-token")
+	t.Setenv("AL_HOST_ONLY", "host-only")
+	t.Setenv("CUSTOM_TOKEN", "host-custom")
+	t.Setenv(BuiltinRepoRootEnvVar, "/host/root")
+
+	tests := []struct {
+		name              string
+		project           *ProjectConfig
+		wantPlaceholder   map[string]string
+		wantConfigResolve map[string]string
+	}{
+		{
+			name: "explicit override with roots",
+			project: &ProjectConfig{
+				Root:          "/main",
+				WorkspaceRoot: "/worktree",
+				Env:           map[string]string{"AL_PROJECT_ONLY": "project-only"},
+				PlaceholderEnvOverride: map[string]string{
+					"AL_TOKEN":            "sentinel",
+					"CUSTOM_TOKEN":        "custom-sentinel",
+					BuiltinRepoRootEnvVar: "/wrong",
+				},
+			},
+			wantPlaceholder: map[string]string{
+				"AL_TOKEN":            "sentinel",
+				"CUSTOM_TOKEN":        "custom-sentinel",
+				BuiltinRepoRootEnvVar: "/worktree",
+			},
+			wantConfigResolve: map[string]string{
+				"AL_TOKEN":            "sentinel",
+				"CUSTOM_TOKEN":        "custom-sentinel",
+				BuiltinRepoRootEnvVar: "/main",
+			},
+		},
+		{
+			name: "empty non-nil override blocks host and project env",
+			project: &ProjectConfig{
+				Root:                   "/main",
+				Env:                    map[string]string{"AL_PROJECT_ONLY": "project-only"},
+				PlaceholderEnvOverride: map[string]string{},
+			},
+			wantPlaceholder:   map[string]string{BuiltinRepoRootEnvVar: "/main"},
+			wantConfigResolve: map[string]string{BuiltinRepoRootEnvVar: "/main"},
+		},
+		{
+			name: "empty roots drop overridden built-in",
+			project: &ProjectConfig{
+				PlaceholderEnvOverride: map[string]string{
+					"AL_TOKEN":            "sentinel",
+					BuiltinRepoRootEnvVar: "/wrong",
+				},
+			},
+			wantPlaceholder:   map[string]string{"AL_TOKEN": "sentinel"},
+			wantConfigResolve: map[string]string{"AL_TOKEN": "sentinel"},
+		},
+		{
+			name:              "nil receiver",
+			project:           nil,
+			wantPlaceholder:   map[string]string{},
+			wantConfigResolve: map[string]string{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.project.PlaceholderEnv(); !maps.Equal(got, tc.wantPlaceholder) {
+				t.Fatalf("PlaceholderEnv() = %v, want %v", got, tc.wantPlaceholder)
+			}
+			if got := tc.project.ConfigPlaceholderEnv(); !maps.Equal(got, tc.wantConfigResolve) {
+				t.Fatalf("ConfigPlaceholderEnv() = %v, want %v", got, tc.wantConfigResolve)
+			}
+		})
 	}
 }
 
