@@ -333,7 +333,8 @@ func TestMuseUsageForRecoveredRootAndOversizedPayload(t *testing.T) {
 	usage := answerUsage(t, recovered, &museRecoveryBaseline{SessionID: "session", RootID: "root", ViewCursor: "cursor"})
 	require.Equal(t, new(5), usage.OutputTokens)
 
-	models := strings.Repeat(`{"model":"muse","input_tokens":1},`, museUsageModelsLimit) + `{"model":"muse","input_tokens":1}`
+	const modelUsage = `{"model":"muse","output_tokens":1}`
+	models := strings.Repeat(modelUsage+",", museUsageModelsLimit) + modelUsage
 	oversized := event("session", "session.run.linked", run("root")) +
 		event("exec.usage", "run.usage", run("root")+`,"models":[`+models+`]`) + terminal
 	require.Nil(t, answerUsage(t, oversized))
