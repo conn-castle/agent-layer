@@ -397,6 +397,10 @@ func TestCodexResumeUsesNewestRolloutAndReconcilesEstimate(t *testing.T) {
 		// Without the request that explains the totals, tokens are still factual.
 		{"missing request snapshot", strings.Replace(codexResumed, `"last_token_usage":{"input_tokens":35,`, `"last_token_usage":{"input_tokens":20,`, 2), "gpt-6.2-sol", new(16), 6, false},
 		{"missing cache writes", strings.ReplaceAll(codexResumed, `"cache_write_input_tokens":14,`, ""), "gpt-6.2-sol", nil, 6, true},
+		{"zero writes in the invocation despite earlier session writes", strings.NewReplacer(
+			`"cache_write_input_tokens":4,`, `"cache_write_input_tokens":0,`,
+			`"cache_write_input_tokens":14,`, `"cache_write_input_tokens":10,`,
+		).Replace(codexResumed), "gpt-6.2-sol", nil, 6, true},
 		{"observed model change", codexResumed + `{"type":"turn_context","payload":{"model":"gpt-6.2-astra"}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":7,"cached_input_tokens":2,"cache_write_input_tokens":1,"output_tokens":1},"total_token_usage":{"input_tokens":142,"cached_input_tokens":57,"cache_write_input_tokens":15,"output_tokens":17}}}}
 `, "", new(20), 7, true},
@@ -450,6 +454,7 @@ func TestDispatchUsageFromLegacyRecords(t *testing.T) {
 		{AgentClaude, "", new(5), new(70)},
 		{AgentAntigravity, "legacy-model", new(5), new(70)},
 		{AgentCodex, "", new(5), new(45)},
+		{AgentCodex, "", new(0), nil},
 		{AgentGrok, "legacy-model", new(5), new(45)},
 		{AgentMuse, "", nil, nil},
 	} {

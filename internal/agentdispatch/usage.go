@@ -52,7 +52,9 @@ func (record RunRecord) invocationUsage() *Usage {
 	}
 	usage := *record.Usage
 	switch record.Agent {
-	case AgentCodex, AgentGrok, AgentMuse:
+	case AgentCodex:
+		usage.InputTokens = pricing.CodexUncachedInput(usage.InputTokens, usage.CachedInputTokens, usage.CacheCreationTokens)
+	case AgentGrok, AgentMuse:
 		usage.InputTokens = pricing.UncachedInput(usage.InputTokens, usage.CachedInputTokens, usage.CacheCreationTokens)
 	}
 	switch record.Agent {

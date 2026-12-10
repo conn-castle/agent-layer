@@ -799,8 +799,8 @@ unreadable, invalid, or unavailable output fails explicitly.
 Terminal responses from `al dispatch wait` and `al dispatch inspect`, including
 their MCP equivalents, can include a `usage` object for that invocation.
 After cancellation, collected usage may appear once the worker finalizes its
-evidence. When a workflow reports a counter for only some turns, that counter
-is omitted from the invocation total.
+evidence. When a workflow reports a counter for only some turns or models, that
+counter is omitted from the invocation total.
 
 | Field | Meaning |
 | --- | --- |
@@ -818,11 +818,17 @@ estimates. Muse reports token counts only, with `input_tokens` omitted because
 its run telemetry leaves cache creation unknown.
 
 Usage is saved with the invocation. A Codex continuation reports the increase
-in session counters during that invocation. Claude Code 2.1.305 and earlier
+in session counters during that invocation. Codex omits `input_tokens` when
+the invocation's cache-write total is zero because some versions report a
+placeholder zero for unknown cache writes. Claude Code 2.1.305 and earlier
 report only session totals, so their continuations omit `usage`. Invocations
 recorded before usage collection and runs without usable telemetry also omit
 `usage`. Previously saved usage may omit `model` when the record cannot
 establish a single model for the totals.
+
+Agent Layer v1.9.0 rejects invocation records saved with normalized usage.
+Use a build that supports normalized usage to inspect those invocations or
+continue their conversations. Save any needed results before rolling back.
 
 The MCP surface exposes `options`, `start`, `wait`, `continue`, `cancel`, `inspect`,
 and `output` with the `dispatch_` prefix. `reserve` and `start --reservation`
