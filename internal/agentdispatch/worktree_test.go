@@ -322,3 +322,60 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	})
 	requireDispatchExitCode(t, err, ExitUnavailable)
 }
+
+func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
+	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
+	t.Setenv("PATH", testPath(binDir))
+	skillDir := filepath.Join(mainDir, ".agent-layer", "skills", "alpha")
+	if err := os.MkdirAll(skillDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: alpha\ndescription: Skill alpha\n---\nBody.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeDispatchProviderStub(t, binDir, "claude", `printf '{"type":"system","subtype":"init","mcp_servers":[{"name":"sess-mcp","status":"connected"}]}\n'`+"\n"+stubClaudeOK)
+	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
+	logPath := filepath.Join(t.TempDir(), "dispatch.log")
+	t.Setenv("AL_TEST_LOG", logPath)
+
+	runStart := func(opts StartOptions) {
+		t.Helper()
+		var out bytes.Buffer
+		opts.Context, opts.Root, opts.WorkspaceRoot, opts.WorkDir = context.Background(), mainDir, wtDir, wtDir
+		opts.Agent, opts.Stdout, opts.Stderr, opts.launchWorker = AgentClaude, &out, &bytes.Buffer{}, launchWorker
+		opts.Env = testWorktreeEnv(binDir, homeDir, xdgDir, logPath)
+		var res Result
+		if err := Start(opts); err != nil {
+			t.Fatalf("Start(%s): %v", opts.Prompt, err)
+		} else if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		} else if err := Wait(WaitRequest{Context: context.Background(), Root: mainDir, ID: res.Handle, Stdout: &bytes.Buffer{}, Timeout: 15 * time.Second, PollInterval: 20 * time.Millisecond}); err != nil {
+			t.Fatalf("Wait(%s): %v", opts.Prompt, err)
+		}
+	}
+
+	runStart(StartOptions{Prompt: "initial"})
+	blockPath := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
+	if b, err := os.ReadFile(blockPath); err != nil { // #nosec G304 -- test-owned fixture path.
+		t.Fatal(err)
+	} else if err := os.WriteFile(blockPath, append(b, []byte("\n/mid-flight-dispatch-upgrade/\n")...), 0o600); err != nil { // #nosec G703 -- test-owned fixture path.
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	allowAlpha := []string{"alpha"}
+	runStart(StartOptions{
+		Prompt: "scoped", Skill: "alpha", AllowedSkills: &allowAlpha,
+		SessionMCPServers: []SessionMCPServer{{Name: "sess-mcp", Command: "/bin/echo", Args: []string{"ok"}}},
+	})
+	waitForWorkers()
+
+	logBytes, err := os.ReadFile(logPath) // #nosec G304 -- test-owned log path.
+	if err != nil || !strings.Contains(string(logBytes), "--mcp-config ") || !strings.Contains(string(logBytes), "--settings ") {
+		t.Fatalf("skipped-sync dispatch missing session flags: err=%v\n%s", err, logBytes)
+	}
+	if status := testutil.RunGit(t, wtDir, "status", "--porcelain", "--", ".gitignore"); status != "" {
+		t.Fatalf("subsequent dispatch dirtied tracked .gitignore:\n%s", status)
+	}
+}

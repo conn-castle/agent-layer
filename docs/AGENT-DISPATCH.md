@@ -378,6 +378,34 @@ closes, and interrupting the command (or ending the MCP request) before the
 prompt is read cancels the start or continuation without contacting the
 provider.
 
+### Linked Git worktrees
+
+In a linked Git worktree (`ConfigRoot != WorkspaceRoot`), `al dispatch` runs the
+provider in the linked worktree while reading `.agent-layer/` configuration,
+secrets, and provider homes from the main checkout and storing durable dispatch
+state under the main checkout's `.agent-layer/state/`.
+
+- **Initial-only workspace sync:** Dispatch runs full workspace sync only on
+  first use of a linked worktree (when its canonical completion outputs —
+  `.agent-layer/working` and `.agent-layer/cache` links to main and regular
+  `AGENTS.md` — are absent or incomplete). Once initially synced, subsequent
+  `start` and `continue` invocations (including reservations) skip full
+  workspace sync so tracked `.gitignore` and workspace-root generated files are
+  not rewritten mid-flight; changes in the main checkout to config, approvals,
+  skills, instructions, or `.agent-layer/gitignore.block` emit a non-fatal
+  staleness warning (unless quiet) and take effect in that worktree only when
+  you run explicit `al sync` inside it.
+- **Per-session mechanics preserved:** Skipping full workspace sync in an
+  already-synced linked worktree still runs read-only preflights and warnings,
+  Codex linked-worktree trust checks, per-session `--mcp-config` servers,
+  `--allow-skill` / `--no-skills` overlays, subdirectory skill projections
+  (`<worktree>/<subdir>/.claude/skills` or `.agents/skills` when dispatching
+  from a subdirectory), and `--skill` projection validation (failing closed
+  with guidance to run `al sync` if a newly added skill has not yet been synced
+  into the worktree).
+- **Main checkout unchanged:** When `ConfigRoot == WorkspaceRoot`, dispatch
+  keeps automatic workspace sync on every `start` and `continue`.
+
 ## States
 
 The current invocation has exactly one public state:

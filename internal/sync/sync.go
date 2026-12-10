@@ -91,11 +91,53 @@ func RunLockedProject(sys System, root string, project *config.ProjectConfig) (*
 // configRoot's already-loaded project while the caller holds configRoot's
 // project lock.
 func RunLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
+	ws, err := normalizeLockedProjectInputs(sys, configRoot, workspaceRoot, project)
+	if err != nil {
+		return nil, err
+	}
+	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, ws, project)
+}
+
+// EnsureLockedProjectForWorkspace ensures generated outputs exist for
+// workspaceRoot while the caller holds configRoot's project lock.
+//
+// In the main checkout (configRoot == workspaceRoot), this always runs full
+// workspace sync. In a linked Git worktree (configRoot != workspaceRoot), full
+// sync runs automatically only when the worktree has not yet completed an
+// initial sync; once synced, subsequent launches and dispatches run read-only
+// preflights and warning collection without rewriting tracked .gitignore or
+// workspace-root projections. Explicit `al sync` uses RunForWorkspaceContext
+// to refresh a linked worktree on demand.
+func EnsureLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
+	ws, err := normalizeLockedProjectInputs(sys, configRoot, workspaceRoot, project)
+	if err != nil {
+		return nil, err
+	}
+	if isLinkedWorktreeRoots(configRoot, ws) {
+		synced, err := isLinkedWorktreeSynced(sys, configRoot, ws)
+		if err != nil {
+			return nil, err
+		}
+		if synced {
+			if err := runReadOnlyPreflights(configRoot, ws, project); err != nil {
+				return nil, err
+			}
+			var extra []warnings.Warning
+			if w := checkLinkedWorktreeSyncStale(sys, configRoot, ws, project); w != nil {
+				extra = append(extra, *w)
+			}
+			return collectPostSyncResult(sys, configRoot, ws, project, true, extra)
+		}
+	}
+	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, ws, project)
+}
+
+func normalizeLockedProjectInputs(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (string, error) {
 	if sys == nil {
-		return nil, fmt.Errorf(messages.SyncSystemRequired)
+		return "", fmt.Errorf(messages.SyncSystemRequired)
 	}
 	if project == nil {
-		return nil, fmt.Errorf(messages.SyncProjectRequired)
+		return "", fmt.Errorf(messages.SyncProjectRequired)
 	}
 	if workspaceRoot == "" {
 		workspaceRoot = project.EffectiveWorkspaceRoot()
@@ -103,7 +145,17 @@ func RunLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, 
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, workspaceRoot, project)
+	return workspaceRoot, nil
+}
+
+func runReadOnlyPreflights(configRoot, workspaceRoot string, project *config.ProjectConfig) error {
+	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(configRoot, workspaceRoot); err != nil {
+		return err
+	}
+	if _, err := canonicalHerdRDevelopmentExecutable(configRoot, workspaceRoot); err != nil {
+		return err
+	}
+	return preflightMuseApprovals(project)
 }
 
 func runWithProjectLocked(sys System, root string, project *config.ProjectConfig) (*Result, error) {
@@ -118,16 +170,15 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
+	linked := isLinkedWorktreeRoots(configRoot, workspaceRoot)
 
-	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(configRoot, workspaceRoot); err != nil {
+	if err := runReadOnlyPreflights(configRoot, workspaceRoot, project); err != nil {
 		return nil, err
 	}
-	if _, err := canonicalHerdRDevelopmentExecutable(configRoot, workspaceRoot); err != nil {
-		return nil, err
-	}
-	if err := preflightMuseApprovals(project); err != nil {
-		return nil, err
+	if linked {
+		if err := preflightLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot); err != nil {
+			return nil, err
+		}
 	}
 
 	var extraWarnings []warnings.Warning
@@ -143,20 +194,13 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 			}
 			return nil
 		},
-	}
-	if linked {
-		steps = append(steps, func() error {
-			return syncLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot)
-		})
-	}
-	steps = append(steps,
 		func() error {
 			return writeInstructionShimsForWorkspace(sys, configRoot, workspaceRoot, project.Instructions)
 		},
 		func() error { return cleanCodexInstructions(sys, workspaceRoot) },
 		func() error { return cleanClaudeRootInstructions(sys, workspaceRoot) },
 		func() error { return cleanLegacySkillOutputs(sys, workspaceRoot) },
-	)
+	}
 
 	sharedSkills := config.SharedAgentSkillsEnabled(agents)
 	claudeEnabled := config.IsAgentEnabled(agents.Claude.Enabled)
@@ -297,12 +341,33 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		}
 	}
 
+	if linked {
+		// Commit shared working/cache symlinks last so a failed or interrupted
+		// initial sync leaves isLinkedWorktreeSynced false and is retried on
+		// the next launch or dispatch.
+		steps = append(steps, func() error {
+			return syncLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot)
+		})
+	}
+
 	if err := runStepsContext(ctx, steps); err != nil {
 		return nil, err
 	}
+	if linked {
+		if err := writeLinkedWorktreeSyncStamp(sys, configRoot, workspaceRoot, project); err != nil {
+			return nil, err
+		}
+	}
 
-	// Collect warnings after successful sync, including post-step warnings
-	// so that all warnings pass through noise control.
+	return collectPostSyncResult(sys, configRoot, workspaceRoot, project, linked, extraWarnings)
+}
+
+func collectPostSyncResult(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, linked bool, extraWarnings []warnings.Warning) (*Result, error) {
+	agents := project.Config.Agents
+	codexEnabled := config.IsAgentEnabled(agents.Codex.Enabled)
+	vscodeEnabled := config.IsAgentEnabled(agents.VSCode.Enabled)
+	// Collect warnings after successful sync (or on the linked-worktree skip
+	// path) so all read-only warnings pass through noise control identically.
 	if codexEnabled {
 		warning, warningErr := codexHerdRTitleDisabledWarning(sys, workspaceRoot)
 		if warningErr != nil {
@@ -424,7 +489,7 @@ func updateGitignoreForWorkspace(sys System, configRoot, workspaceRoot string) (
 			return nil, err
 		}
 	}
-	if filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
+	if isLinkedWorktreeRoots(configRoot, workspaceRoot) {
 		innerBytes, _ := sys.ReadFile(filepath.Join(workspaceRoot, ".agent-layer", ".gitignore"))
 		if !LinkedWorktreeGitignoreCoversSharedStorage(block, innerBytes) {
 			w := linkedWorktreeGitignoreOutdatedWarning(configRoot)

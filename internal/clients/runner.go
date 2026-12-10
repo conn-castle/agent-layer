@@ -74,8 +74,9 @@ func RunWithStderr(ctx context.Context, root string, name string, enabled Enable
 	return RunForWorkspaceWithStderr(ctx, projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, name, enabled, launch, quiet, args, currentVersion, stderr)
 }
 
-// RunForWorkspaceWithStderr loads config from roots.ConfigRoot, syncs
-// roots.WorkspaceRoot, creates a run directory in roots.ConfigRoot, and
+// RunForWorkspaceWithStderr loads config from roots.ConfigRoot, ensures
+// roots.WorkspaceRoot is synced (always in main checkouts; initial sync only in
+// linked Git worktrees), creates a run directory in roots.ConfigRoot, and
 // launches a client.
 func RunForWorkspaceWithStderr(ctx context.Context, roots projectroot.ProjectRoots, name string, enabled EnabledSelector, launch LaunchFunc, quiet bool, args []string, currentVersion string, stderr io.Writer) error {
 	configRoot := roots.ConfigRoot
@@ -101,7 +102,7 @@ func RunForWorkspaceWithStderr(ctx context.Context, roots projectroot.ProjectRoo
 		}
 		project = loaded
 		var runErr error
-		result, runErr = sync.RunLockedProjectForWorkspace(sync.RealSystem{}, configRoot, workspaceRoot, loaded)
+		result, runErr = sync.EnsureLockedProjectForWorkspace(sync.RealSystem{}, configRoot, workspaceRoot, loaded)
 		return runErr
 	})
 	if err != nil {
