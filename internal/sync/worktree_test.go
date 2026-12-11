@@ -979,26 +979,19 @@ func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
 			}
 			require.NoError(t, os.WriteFile(blockPath, []byte(mainBlock), 0o600))
 
-			sys := RealSystem{}
-			require.NoError(t, WithLockedProjectForWorkspace(sys, mainDir, wt, func(p *config.ProjectConfig) error {
-				res, err := EnsureLockedProjectForWorkspace(sys, mainDir, wt, p)
-				if tc.invalidBlock {
-					require.ErrorContains(t, err, "must not include managed markers")
-					return nil
-				}
-				require.NoError(t, err)
-				require.False(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool {
-					return w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
-				}))
-				return nil
-			}))
+			res, err := EnsureForWorkspaceContext(t.Context(), mainDir, wt)
 			if tc.invalidBlock {
+				require.ErrorContains(t, err, "must not include managed markers")
 				require.NoFileExists(t, filepath.Join(wt, "AGENTS.md"))
 				require.DirExists(t, cache)
 				return
 			}
+			require.NoError(t, err)
+			require.False(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool {
+				return w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
+			}))
 			require.FileExists(t, filepath.Join(wt, "AGENTS.md"))
-			_, err := os.Readlink(cache)
+			_, err = os.Readlink(cache)
 			require.NoError(t, err)
 			if tc.copilotEnabled {
 				require.FileExists(t, filepath.Join(wt, ".copilot", "mcp-config.json"))
@@ -1017,6 +1010,29 @@ func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEnsureLockedProjectForWorkspaceContextStopsProjection(t *testing.T) {
+	mainDir, _, wt := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	instructions := filepath.Join(wt, "AGENTS.md")
+	real := RealSystem{}
+	sys := &MockSystem{Fallback: real, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
+		err := real.WriteFileAtomic(path, data, perm)
+		if path == instructions {
+			cancel()
+		}
+		return err
+	}}
+	err := WithLockedProjectForWorkspace(sys, mainDir, wt, func(project *config.ProjectConfig) error {
+		_, err := ensureLockedProjectForWorkspaceContext(ctx, sys, mainDir, wt, project)
+		return err
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.FileExists(t, instructions)
+	_, err = os.Lstat(filepath.Join(wt, ".agent-layer", "cache"))
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *testing.T) {
@@ -1055,8 +1071,12 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 
 	blockPath := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
 	require.NoError(t, os.WriteFile(blockPath, []byte(readTestFile(t, blockPath)+"\n/upgraded-mid-flight/\n"), 0o600))
-	res, err = ensure(RealSystem{}, extWT)
+	agentsPath := filepath.Join(extWT, "AGENTS.md")
+	agentsBefore := readTestFile(t, agentsPath)
+	require.NoError(t, os.WriteFile(filepath.Join(mainDir, ".agent-layer", "instructions", "00_rules.md"), []byte("# Updated rules\n"), 0o600))
+	res, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
 	require.NoError(t, err)
+	require.Equal(t, agentsBefore, readTestFile(t, agentsPath))
 	require.NotContains(t, readTestFile(t, filepath.Join(extWT, ".gitignore")), "/upgraded-mid-flight/")
 	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeAntigravityHTTPMCP))
@@ -1075,6 +1095,7 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	_, err = RunForWorkspaceContext(context.Background(), mainDir, extWT)
 	require.NoError(t, err)
 	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".gitignore")), "/upgraded-mid-flight/")
+	require.Contains(t, readTestFile(t, agentsPath), "# Updated rules")
 	res, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))

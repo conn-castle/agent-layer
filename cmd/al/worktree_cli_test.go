@@ -8,9 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 func setupWorktreeCLIRepo(t *testing.T) (mainDir, wtDir string) {
@@ -74,6 +77,51 @@ func runCLICmd(t *testing.T, dir string, args ...string) (string, string, error)
 		err = execute(context.Background(), append([]string{"al"}, args...), &stdout, &stderr)
 	})
 	return stdout.String(), stderr.String(), err
+}
+
+func TestWorktreeCLI_SyncIfUnsynced(t *testing.T) {
+	mainDir, wtDir := setupWorktreeCLIRepo(t)
+	_, stderr, err := runCLICmd(t, wtDir, "sync", "--if-unsynced")
+	require.NoError(t, err, stderr)
+	cache := filepath.Join(wtDir, ".agent-layer", "cache")
+	_, err = os.Readlink(cache)
+	require.NoError(t, err)
+
+	// A stale-sync warning is reported unless quiet and never fails the command.
+	block := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
+	require.NoError(t, os.WriteFile(block, []byte("# updated in main\n"), 0o600))
+	_, stderr, err = runCLICmd(t, wtDir, "sync", "--if-unsynced")
+	require.NoError(t, err)
+	require.Contains(t, stderr, warnings.CodeLinkedWorktreeSyncStale)
+	_, stderr, err = runCLICmd(t, wtDir, "-q", "sync", "--if-unsynced")
+	require.NoError(t, err)
+	require.Empty(t, stderr)
+
+	configPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
+	cfg, err := os.ReadFile(configPath) // #nosec G304 -- test-owned fixture path.
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, append(cfg, "[warnings]\nnoise_mode = \"quiet\"\n"...), 0o600)) // #nosec G703 -- test-owned fixture path.
+	_, stderr, err = runCLICmd(t, wtDir, "sync", "--if-unsynced")
+	require.NoError(t, err)
+	require.Empty(t, stderr)
+
+	require.NoError(t, os.Remove(cache))
+	require.NoError(t, os.WriteFile(cache, nil, 0o600))
+	_, _, err = runCLICmd(t, wtDir, "sync", "--if-unsynced")
+	require.ErrorContains(t, err, "unmanaged file")
+}
+
+func TestWorktreeCLI_SyncIfUnsyncedInMainCheckout(t *testing.T) {
+	root := testutil.InitGitRepo(t, t.TempDir())
+	writeTestRepoWithWarnings(t, root)
+	instructions := filepath.Join(root, "AGENTS.md")
+	require.NoError(t, os.WriteFile(instructions, []byte("stale instructions\n"), 0o600))
+	_, stderr, err := runCLICmd(t, root, "sync", "--if-unsynced")
+	require.NoError(t, err)
+	require.Contains(t, stderr, warnings.CodeInstructionsTooLarge)
+	generated, err := os.ReadFile(instructions) // #nosec G304 -- test-owned fixture path.
+	require.NoError(t, err)
+	require.Contains(t, string(generated), "This is a test instruction")
 }
 
 func TestWorktreeCLI_RefusalsAllowedNoticesAndDoctor(t *testing.T) {

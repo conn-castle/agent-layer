@@ -21,6 +21,7 @@ import (
 var ErrSyncCompletedWithWarnings = errors.New(messages.SyncCompletedWithWarnings)
 
 func newSyncCmd() *cobra.Command {
+	var ifUnsynced bool
 	cmd := &cobra.Command{
 		Use:   messages.SyncUse,
 		Short: messages.SyncShort,
@@ -52,12 +53,20 @@ func newSyncCmd() *cobra.Command {
 			if cfg.Warnings.VersionUpdateOnSync != nil && *cfg.Warnings.VersionUpdateOnSync {
 				updatewarn.WarnIfOutdated(commandContext(cmd), Version, stderr)
 			}
-			result, err := sync.RunForWorkspaceContext(commandContext(cmd), roots.ConfigRoot, roots.WorkspaceRoot)
+			runSync := sync.RunForWorkspaceContext
+			if ifUnsynced {
+				runSync = sync.EnsureForWorkspaceContext
+			}
+			result, err := runSync(commandContext(cmd), roots.ConfigRoot, roots.WorkspaceRoot)
 			if err != nil {
 				return err
 			}
 
-			if len(result.AllWarnings) > 0 {
+			if ifUnsynced {
+				for _, w := range result.Warnings {
+					_, _ = fmt.Fprintln(stderr, w.String())
+				}
+			} else if len(result.AllWarnings) > 0 {
 				if effectiveQuiet {
 					return &SilentExitError{Code: 1}
 				}
@@ -74,6 +83,7 @@ func newSyncCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&ifUnsynced, "if-unsynced", false, messages.SyncFlagIfUnsynced)
 
 	return cmd
 }

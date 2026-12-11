@@ -6,6 +6,7 @@ const (
 	SyncUse                                         = "sync"
 	SyncShort                                       = "Regenerate client outputs from .agent-layer"
 	SyncLong                                        = "Regenerate client configuration, instructions, skills, and launcher outputs from .agent-layer.\n\nIn a linked Git worktree, configuration and shared state (.env, provider homes, working/, cache/) are read from the main checkout while generated workspace files are written inside the linked worktree. Client launches and `al dispatch` sync a linked worktree automatically once on first use; run `al sync` inside the worktree whenever you want to refresh its generated files and `.gitignore` from the main checkout."
+	SyncFlagIfUnsynced                              = "Sync linked worktrees only on first use and exit successfully on warnings"
 	SyncCompletedWithWarnings                       = "sync completed with warnings"
 	SyncAgentEnabledFlagMissingFmt                  = "agent %s is missing enabled flag in config"
 	SyncAgentDisabledFmt                            = "agent %s is disabled in config"
