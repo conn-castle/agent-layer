@@ -388,13 +388,18 @@ state under the main checkout's `.agent-layer/state/`.
 - **Initial-only workspace sync:** Dispatch runs full workspace sync only on
   first use of a linked worktree (when its canonical completion outputs —
   `.agent-layer/working` and `.agent-layer/cache` links to main and regular
-  `AGENTS.md` — are absent or incomplete). Once initially synced, subsequent
+  `AGENTS.md` — are absent or incomplete). On first sync, Git checks ignore
+  coverage for the files and shared storage links that sync will generate. If
+  every path is already ignored, sync leaves `.gitignore` untouched. If coverage
+  is incomplete or Git cannot check the rules, sync applies the managed block
+  from main. Once initially synced, subsequent
   `start` and `continue` invocations (including reservations) skip full
   workspace sync so tracked `.gitignore` and workspace-root generated files are
   not rewritten mid-flight; changes in the main checkout to config, approvals,
   skills, instructions, or `.agent-layer/gitignore.block` emit a non-fatal
   staleness warning (unless quiet) and take effect in that worktree only when
-  you run explicit `al sync` inside it.
+  you run explicit `al sync` inside it. Explicit sync always applies the
+  managed block from main.
 - **Per-session mechanics preserved:** Skipping full workspace sync in an
   already-synced linked worktree still runs read-only preflights and warnings,
   Codex linked-worktree trust checks, per-session `--mcp-config` servers,

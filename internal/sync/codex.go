@@ -20,6 +20,10 @@ import (
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
+const codexConfigPath = ".codex/config.toml"
+
+const codexRulesPath = ".codex/rules/default.rules"
+
 const codexHeader = `# GENERATED FILE — MAY CONTAIN SECRETS
 # This file is gitignored. Do not commit or share it.
 # Source: .agent-layer/config.toml
@@ -113,7 +117,7 @@ func writeCodexConfigAtTarget(
 		return nil, fmt.Errorf(messages.SyncCreateDirFailedFmt, codexDir, err)
 	}
 
-	path := filepath.Join(targetRoot, ".codex", "config.toml")
+	path := filepath.Join(targetRoot, codexConfigPath)
 	existing, err := readExistingCodexConfig(sys, path)
 	if err != nil {
 		return nil, err
@@ -133,7 +137,7 @@ func writeCodexConfigAtTarget(
 // so both an explicit Agent Layer opt-out and a native Codex opt-out use the
 // same warning pipeline and launch rendering. It never reads CODEX_HOME.
 func codexHerdRTitleDisabledWarning(sys System, root string) (*warnings.Warning, error) {
-	path := filepath.Join(root, ".codex", "config.toml")
+	path := filepath.Join(root, codexConfigPath)
 	content, err := readExistingCodexConfig(sys, path)
 	if err != nil {
 		return nil, err
@@ -168,7 +172,7 @@ func writeCodexRules(sys System, root string, project *config.ProjectConfig) err
 	if err := sys.MkdirAll(rulesDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, rulesDir, err)
 	}
-	path := filepath.Join(rulesDir, "default.rules")
+	path := filepath.Join(root, codexRulesPath)
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
@@ -204,7 +208,7 @@ func cleanCodexRules(sys System, root string) error {
 			return nil
 		}
 	}
-	path := filepath.Join(rulesDir, "default.rules")
+	path := filepath.Join(root, codexRulesPath)
 	info, err := sys.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {

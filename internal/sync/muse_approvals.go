@@ -11,6 +11,10 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
+const museHooksPath = ".muse/hooks.json"
+
+const musePolicyReceiptPath = ".muse/agent-layer-policy.json"
+
 const (
 	museApprovalHookMarker    = " # agent-layer-mcp-approvals"
 	musePermissionRequestHook = "PermissionRequest"
@@ -37,9 +41,9 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	path := filepath.Join(dir, "hooks.json")
+	path := filepath.Join(workspaceRoot, museHooksPath)
 	herdROwned := false
-	receiptPath := filepath.Join(dir, "agent-layer-policy.json")
+	receiptPath := filepath.Join(workspaceRoot, musePolicyReceiptPath)
 	_, receiptErr := sys.Lstat(receiptPath)
 	if receiptErr != nil && !os.IsNotExist(receiptErr) {
 		return musePolicyReceiptReadError(receiptPath, receiptErr)

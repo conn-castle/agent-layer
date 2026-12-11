@@ -13,6 +13,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
+const vscodeSettingsPath = ".vscode/settings.json"
+
 type vscodeSettings struct {
 	ChatToolsTerminalAutoApprove        map[string]bool `json:"chat.tools.terminal.autoApprove,omitempty"`
 	ChatAgentSkillsLocations            map[string]bool `json:"chat.agentSkillsLocations,omitempty"`
@@ -52,7 +54,7 @@ func writeVSCodeSettingsWithBuilder(sys System, root string, project *config.Pro
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, vscodeDir, err)
 	}
 
-	path := filepath.Join(vscodeDir, "settings.json")
+	path := filepath.Join(root, vscodeSettingsPath)
 	existing, err := readRegularFile(sys, path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)

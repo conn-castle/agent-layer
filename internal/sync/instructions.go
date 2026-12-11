@@ -11,6 +11,10 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
+const agentInstructionsPath = "AGENTS.md"
+
+const copilotInstructionsPath = ".github/copilot-instructions.md"
+
 const (
 	instructionHeader            = "<!--\n  GENERATED FILE\n  Source: configured local and imported instructions (numeric order)\n  Regenerate: al sync\n-->\n\n"
 	linkedInstructionHeaderStart = "<!--\n  GENERATED FILE\n  Source: configured local and imported instructions (numeric order)\n  Main checkout: "
@@ -52,7 +56,7 @@ func writeInstructionShimsForWorkspace(sys System, configRoot, workspaceRoot str
 	if _, err := inspectClaudeInstructionDestination(sys, workspaceRoot); err != nil {
 		return err
 	}
-	if err := writeInstructionFileWithHeader(sys, filepath.Join(workspaceRoot, "AGENTS.md"), header, instructions); err != nil {
+	if err := writeInstructionFileWithHeader(sys, filepath.Join(workspaceRoot, agentInstructionsPath), header, instructions); err != nil {
 		return err
 	}
 	claudeDir := filepath.Join(workspaceRoot, claudeDirectory)
@@ -72,7 +76,7 @@ func writeInstructionShimsForWorkspace(sys System, configRoot, workspaceRoot str
 	if err := sys.MkdirAll(githubDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, githubDir, err)
 	}
-	if err := writeInstructionFileWithHeader(sys, filepath.Join(githubDir, "copilot-instructions.md"), header, instructions); err != nil {
+	if err := writeInstructionFileWithHeader(sys, filepath.Join(workspaceRoot, copilotInstructionsPath), header, instructions); err != nil {
 		return err
 	}
 
@@ -108,7 +112,7 @@ func writeClaudeInstructionsWithHeader(sys System, root string, header string, i
 		return fmt.Errorf("create Claude instruction link %s: %w", path, err)
 	}
 	defer func() { _ = sys.Remove(tmp) }()
-	canonical, err := sys.Stat(filepath.Join(root, "AGENTS.md"))
+	canonical, err := sys.Stat(filepath.Join(root, agentInstructionsPath))
 	if err != nil {
 		return fmt.Errorf("inspect canonical instructions: %w", err)
 	}

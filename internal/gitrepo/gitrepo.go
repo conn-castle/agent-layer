@@ -349,3 +349,15 @@ func (r *Runner) IgnoredWorktreePath(ctx context.Context, dir, path string) (boo
 	_, code, err := r.runAllowExitInput(ctx, dir, nil, []int{1}, nil, "check-ignore", "--quiet", "--", path)
 	return code == 0, err
 }
+
+// IgnoredWorktreePaths reports whether every relative path is untracked and
+// ignored in dir's worktree. check-ignore echoes matching paths in input order.
+func (r *Runner) IgnoredWorktreePaths(ctx context.Context, dir string, paths []string) (bool, error) {
+	var input bytes.Buffer
+	for _, path := range paths {
+		input.WriteString("./" + path)
+		input.WriteByte(0)
+	}
+	out, _, err := r.runAllowExitInput(ctx, dir, input.Bytes(), []int{1}, nil, "check-ignore", "--stdin", "-z")
+	return err == nil && bytes.Equal(out, input.Bytes()), err
+}

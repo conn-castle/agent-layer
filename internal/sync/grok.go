@@ -14,6 +14,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
+const grokConfigPath = ".grok/config.toml"
+
 const (
 	grokMCPServersKey       = "mcp_servers"
 	grokGeneratedMarker     = "# GENERATED FILE\n"
@@ -33,14 +35,14 @@ func writeGrokConfig(sys System, root string, project *config.ProjectConfig) err
 	}
 
 	grokDir := filepath.Join(root, ".grok")
-	if err := ensureGrokConfigTarget(sys, grokDir, filepath.Join(grokDir, "config.toml")); err != nil {
+	if err := ensureGrokConfigTarget(sys, grokDir, filepath.Join(root, grokConfigPath)); err != nil {
 		return err
 	}
 	if err := sys.MkdirAll(grokDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, grokDir, err)
 	}
 
-	path := filepath.Join(grokDir, "config.toml")
+	path := filepath.Join(root, grokConfigPath)
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
@@ -235,7 +237,7 @@ func cleanGrokOutputs(sys System, root string) error {
 		return cleanGrokChimeHook(sys, root)
 	}
 
-	path := filepath.Join(grokDir, "config.toml")
+	path := filepath.Join(root, grokConfigPath)
 	exists, err = validateGrokConfigFile(sys, path)
 	if err != nil {
 		return err
