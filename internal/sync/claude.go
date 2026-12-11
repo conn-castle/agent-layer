@@ -12,6 +12,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
+const claudeSettingsPath = ".claude/settings.json"
+
 const claudeDirectory = ".claude"
 
 // writeClaudeSettings generates .claude/settings.json.
@@ -36,7 +38,7 @@ func writeClaudeSettingsForWorkspace(sys System, configRoot, workspaceRoot strin
 	}
 	data = append(data, '\n')
 
-	path := filepath.Join(claudeDir, "settings.json")
+	path := filepath.Join(workspaceRoot, claudeSettingsPath)
 	if err := sys.WriteFileAtomic(path, data, 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}

@@ -80,6 +80,35 @@ func (r *testRepo) commit(message string) string {
 	return r.git("rev-parse", "HEAD")
 }
 
+func TestIgnoredWorktreePaths(t *testing.T) {
+	repo := newTestRepo(t, "main")
+	repo.write(".gitignore", "*.local\n", 0o644)
+	repo.write("project/tracked.local", "tracked\n", 0o644)
+	repo.git("add", "-f", "project/tracked.local")
+	repo.commit("track a file matching the ignore rules")
+	runner, err := NewRunner(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, dir string
+		paths     []string
+		want      bool
+	}{
+		{name: "all ignored", paths: []string{"first.local", "second.local"}, want: true},
+		{name: "partially ignored", paths: []string{"first.local", "second.txt"}},
+		{name: "tracked despite matching rule", paths: []string{"first.local", "project/tracked.local"}},
+		{name: "relative to subdirectory", dir: "project", paths: []string{"first.local", "second.local"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runner.IgnoredWorktreePaths(context.Background(), filepath.Join(repo.dir, tc.dir), tc.paths)
+			if err != nil || got != tc.want {
+				t.Fatalf("ignore coverage = %t, %v; want %t, nil", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // literalRepository wraps a reference that carries no placeholder, which is
 // what every fixture that is not exercising secret resolution uses.
 func literalRepository(reference string) Repository {

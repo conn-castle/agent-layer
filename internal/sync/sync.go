@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/launchers"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -73,7 +75,7 @@ func RunWithSystemFSForWorkspaceContext(ctx context.Context, sys System, fsys fs
 		if err != nil {
 			return nil, err
 		}
-		return runWithProjectLockedForWorkspaceContext(ctx, sys, configRoot, workspaceRoot, project)
+		return runWithProjectLockedForWorkspaceContext(ctx, sys, configRoot, workspaceRoot, project, false)
 	})
 }
 
@@ -95,7 +97,7 @@ func RunLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, 
 	if err != nil {
 		return nil, err
 	}
-	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, ws, project)
+	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, ws, project, false)
 }
 
 // EnsureLockedProjectForWorkspace ensures generated outputs exist for
@@ -104,7 +106,8 @@ func RunLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, 
 // In the main checkout (configRoot == workspaceRoot), this always runs full
 // workspace sync. In a linked Git worktree (configRoot != workspaceRoot), full
 // sync runs automatically only when the worktree has not yet completed an
-// initial sync; once synced, subsequent launches and dispatches run read-only
+// initial sync, preserving .gitignore when Git already ignores its outputs.
+// Once synced, subsequent launches and dispatches run read-only
 // preflights and warning collection without rewriting tracked .gitignore or
 // workspace-root projections. Explicit `al sync` uses RunForWorkspaceContext
 // to refresh a linked worktree on demand.
@@ -113,7 +116,8 @@ func EnsureLockedProjectForWorkspace(sys System, configRoot, workspaceRoot strin
 	if err != nil {
 		return nil, err
 	}
-	if isLinkedWorktreeRoots(configRoot, ws) {
+	linked := isLinkedWorktreeRoots(configRoot, ws)
+	if linked {
 		synced, err := isLinkedWorktreeSynced(sys, configRoot, ws)
 		if err != nil {
 			return nil, err
@@ -123,16 +127,13 @@ func EnsureLockedProjectForWorkspace(sys System, configRoot, workspaceRoot strin
 				return nil, err
 			}
 			var extra []warnings.Warning
-			if w := checkLinkedWorktreeGitignoreOutdated(sys, configRoot, ws); w != nil {
-				extra = append(extra, *w)
-			}
 			if w := checkLinkedWorktreeSyncStale(sys, configRoot, ws, project); w != nil {
 				extra = append(extra, *w)
 			}
 			return collectPostSyncResult(sys, configRoot, ws, project, true, extra)
 		}
 	}
-	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, ws, project)
+	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, ws, project, linked)
 }
 
 func normalizeLockedProjectInputs(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (string, error) {
@@ -166,10 +167,10 @@ func runWithProjectLocked(sys System, root string, project *config.ProjectConfig
 	if project != nil && project.WorkspaceRoot != "" {
 		workspaceRoot = project.WorkspaceRoot
 	}
-	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, root, workspaceRoot, project)
+	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, root, workspaceRoot, project, false)
 }
 
-func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
+func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, automaticLinkedSync bool) (*Result, error) {
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
@@ -180,37 +181,84 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	}
 	var syncFingerprint string
 	var syncFingerprintErr error
+	var emptySharedDirs []string
 	if linked {
-		if err := preflightLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot); err != nil {
+		var err error
+		emptySharedDirs, err = preflightLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot)
+		if err != nil {
 			return nil, err
 		}
 		syncFingerprint, syncFingerprintErr = linkedWorktreeSyncFingerprint(sys, configRoot, workspaceRoot, project)
 	}
 
 	var extraWarnings []warnings.Warning
+	var outputs []string
+	var gitignoreBlock string
+	gitignoreUpdated := false
+	ensureGitignore := func(paths ...string) error {
+		if gitignoreUpdated {
+			return nil
+		}
+		if automaticLinkedSync {
+			if ignored, _ := gitIgnoresWorkspacePaths(ctx, workspaceRoot, paths); ignored {
+				return nil
+			}
+		}
+		gitignoreUpdated = true
+		return updateGitignoreForWorkspace(sys, workspaceRoot, gitignoreBlock)
+	}
+
 	agents := project.Config.Agents
 	steps := []func() error{
 		func() error {
-			warning, err := updateGitignoreForWorkspace(sys, configRoot, workspaceRoot)
+			var err error
+			gitignoreBlock, err = readGitignoreBlock(sys, configRoot)
 			if err != nil {
 				return err
 			}
-			if warning != nil {
-				extraWarnings = append(extraWarnings, *warning)
+			if automaticLinkedSync {
+				// Check future symlinks as files. Existing empty directories
+				// could otherwise match directory-only rules.
+				for _, path := range emptySharedDirs {
+					if err := removeEmptySharedStorageDir(sys, path); err != nil {
+						return err
+					}
+				}
 			}
-			return nil
+			return ensureGitignore(outputs...)
 		},
-		func() error {
-			return writeInstructionShimsForWorkspace(sys, configRoot, workspaceRoot, project.Instructions)
-		},
+	}
+	// Declare output paths alongside the steps that select and write them.
+	projectFiles := func(write func() error, paths ...string) {
+		steps = append(steps, write)
+		outputs = append(outputs, paths...)
+	}
+	projectFiles(func() error {
+		return writeInstructionShimsForWorkspace(sys, configRoot, workspaceRoot, project.Instructions)
+	}, agentInstructionsPath, ClaudeInstructionsPath, copilotInstructionsPath)
+	steps = append(steps,
 		func() error { return cleanCodexInstructions(sys, workspaceRoot) },
 		func() error { return cleanClaudeRootInstructions(sys, workspaceRoot) },
 		func() error { return cleanLegacySkillOutputs(sys, workspaceRoot) },
-	}
+	)
 
 	sharedSkills := config.SharedAgentSkillsEnabled(agents)
 	claudeEnabled := config.IsAgentEnabled(agents.Claude.Enabled)
 	claudeVSCodeEnabled := config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
+	var skillFiles []string
+	if automaticLinkedSync && (sharedSkills || claudeEnabled || claudeVSCodeEnabled) {
+		skills, err := validateProjectionSkills(project.Skills)
+		if err != nil {
+			return nil, err
+		}
+		if sharedSkills {
+			skillFiles = skillProjectionPaths(agentSkillsPath, skills, false)
+		}
+		if claudeEnabled || claudeVSCodeEnabled {
+			skillFiles = append(skillFiles, skillProjectionPaths(claudeSkillsPath, skills, sharedSkills)...)
+		}
+		outputs = append(outputs, skillFiles...)
+	}
 	if sharedSkills && (claudeEnabled || claudeVSCodeEnabled) {
 		steps = append(steps, func() error { return writeLinkedSkillRoots(sys, workspaceRoot, project.Skills) })
 	} else {
@@ -229,6 +277,11 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	if !sharedSkills {
 		steps = append(steps, func() error { return cleanSharedAgentSkills(sys, workspaceRoot) })
 	}
+	if len(skillFiles) > 0 {
+		// Recheck skill coverage before the client writers run. Publishing a
+		// skill tree can replace the .gitignore files inside that tree.
+		steps = append(steps, func() error { return ensureGitignore(skillFiles...) })
+	}
 
 	// VS Code block — granular split:
 	// writeVSCodeSettings fires for vscode OR claude_vscode.
@@ -237,22 +290,27 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	vscodeEnabled := config.IsAgentEnabled(agents.VSCode.Enabled)
 
 	if vscodeEnabled || claudeVSCodeEnabled {
-		steps = append(steps, func() error { return writeVSCodeSettings(sys, workspaceRoot, project) })
+		projectFiles(func() error { return writeVSCodeSettings(sys, workspaceRoot, project) }, vscodeSettingsPath)
 	}
 	if vscodeEnabled {
-		steps = append(steps, func() error { return writeVSCodeMCPConfig(sys, workspaceRoot, project) })
+		projectFiles(func() error { return writeVSCodeMCPConfig(sys, workspaceRoot, project) }, vscodeMCPPath)
 		if !linked {
 			steps = append(steps, func() error { return launchers.WriteVSCodeLaunchers(sys, configRoot) })
 		}
 	}
 
 	if config.IsAgentEnabled(agents.CopilotCLI.Enabled) {
-		steps = append(steps, func() error { return writeCopilotMCPConfig(sys, workspaceRoot, project) })
+		projectFiles(func() error { return writeCopilotMCPConfig(sys, workspaceRoot, project) }, copilotMCPPath)
 	} else {
 		steps = append(steps, func() error { return cleanCopilotOutputs(sys, workspaceRoot) })
 	}
 
 	if config.IsAgentEnabled(agents.Antigravity.Enabled) {
+		if automaticLinkedSync && config.NotificationsChimeEnabled(project.Config) {
+			for _, file := range antigravityChimePluginFiles() {
+				outputs = append(outputs, filepath.Join(antigravityChimePluginDir(""), file.name))
+			}
+		}
 		steps = append(steps,
 			func() error { return writeAntigravitySettings(sys, configRoot, project) },
 			func() error { return writeAntigravityMCPConfig(sys, configRoot, project) },
@@ -271,6 +329,10 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	}
 
 	if config.IsAgentEnabled(agents.Grok.Enabled) {
+		outputs = append(outputs, grokConfigPath, providerHerdRHookPath("", "grok"))
+		if config.NotificationsChimeEnabled(project.Config) {
+			outputs = append(outputs, grokChimeHookPath(""))
+		}
 		steps = append(steps,
 			func() error { return writeGrokConfig(sys, workspaceRoot, project) },
 			func() error { return writeGrokTrustedFoldersForWorkspace(sys, configRoot, workspaceRoot) },
@@ -296,6 +358,10 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 
 	// Claude settings fire when claude OR claude_vscode is enabled.
 	if claudeEnabled || claudeVSCodeEnabled {
+		outputs = append(outputs, claudeSettingsPath)
+		if project.Config.StatuslineEnabled(agents.Claude.Statusline) {
+			outputs = append(outputs, claudeStatuslinePath(""))
+		}
 		steps = append(steps,
 			func() error { return writeClaudeStatuslineForWorkspace(sys, configRoot, workspaceRoot, project) },
 			func() error { return writeClaudeSettingsForWorkspace(sys, configRoot, workspaceRoot, project) },
@@ -309,10 +375,15 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 
 	// The native project MCP file is shared by Claude and Muse. Remove only
 	// tracked entries from the historical Muse settings, retaining user state.
-	if claudeEnabled || claudeVSCodeEnabled || config.IsAgentEnabled(agents.Muse.Enabled) {
-		steps = append(steps, func() error { return writeMCPConfig(sys, workspaceRoot, project) })
+	museEnabled := config.IsAgentEnabled(agents.Muse.Enabled)
+	if claudeEnabled || claudeVSCodeEnabled || museEnabled {
+		projectFiles(func() error { return writeMCPConfig(sys, workspaceRoot, project) }, projectMCPPath)
 	} else {
 		steps = append(steps, func() error { return cleanMCPConfig(sys, workspaceRoot) })
+	}
+	if museEnabled {
+		// The atomic writer puts Muse's resolved credentials in a temporary sibling.
+		outputs = append(outputs, museHooksPath, musePolicyReceiptPath, projectMCPPath+".tmp-1234567890")
 	}
 	steps = append(steps,
 		func() error { return cleanMuseSettings(sys, workspaceRoot) },
@@ -321,7 +392,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 
 	codexEnabled := config.IsAgentEnabled(agents.Codex.Enabled)
 	if codexEnabled || vscodeEnabled {
-		steps = append(steps, func() error {
+		projectFiles(func() error {
 			warning, err := writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled, vscodeEnabled)
 			if err != nil {
 				return err
@@ -330,10 +401,10 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 				extraWarnings = append(extraWarnings, *warning)
 			}
 			return nil
-		})
+		}, codexConfigPath)
 	}
 	if codexEnabled {
-		steps = append(steps, func() error { return writeCodexRules(sys, workspaceRoot, project) })
+		projectFiles(func() error { return writeCodexRules(sys, workspaceRoot, project) }, codexRulesPath)
 	} else {
 		steps = append(steps, func() error { return cleanCodexRules(sys, workspaceRoot) })
 		if linked {
@@ -348,12 +419,11 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	}
 
 	if linked {
+		outputs = append(outputs, linkedWorktreeSharedDirs...)
 		// Commit shared working/cache symlinks last so a failed or interrupted
 		// initial sync leaves isLinkedWorktreeSynced false and is retried on
 		// the next launch or dispatch.
-		steps = append(steps, func() error {
-			return syncLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot)
-		})
+		steps = append(steps, func() error { return syncLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot) })
 	}
 
 	if err := runStepsContext(ctx, steps); err != nil {
@@ -390,6 +460,11 @@ func collectPostSyncResult(sys System, configRoot, workspaceRoot string, project
 	if linked && (codexEnabled || vscodeEnabled) {
 		for _, prereq := range CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), project.Env, agents) {
 			extraWarnings = append(extraWarnings, prereq.Warning())
+		}
+	}
+	if linked {
+		if w := checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot); w != nil {
+			extraWarnings = append(extraWarnings, *w)
 		}
 	}
 	extraWarnings = append(extraWarnings, AntigravityHTTPMCPWorktreeWarnings(project)...)
@@ -467,20 +542,23 @@ func EnsureEnabled(name string, enabled *bool) error {
 
 // updateGitignore reads the gitignore block and ensures .gitignore is updated.
 func updateGitignore(sys System, root string) error {
-	_, err := updateGitignoreForWorkspace(sys, root, root)
-	return err
+	block, err := readGitignoreBlock(sys, root)
+	if err != nil {
+		return err
+	}
+	return updateGitignoreForWorkspace(sys, root, block)
 }
 
-func updateGitignoreForWorkspace(sys System, configRoot, workspaceRoot string) (*warnings.Warning, error) {
+func readGitignoreBlock(sys System, configRoot string) (string, error) {
 	blockPath := filepath.Join(configRoot, ".agent-layer", "gitignore.block")
 	blockBytes, err := sys.ReadFile(blockPath)
 	if err != nil {
-		return nil, fmt.Errorf(messages.SyncFailedReadGitignoreBlockFmt, blockPath, err)
+		return "", fmt.Errorf(messages.SyncFailedReadGitignoreBlockFmt, blockPath, err)
 	}
-	block, err := install.ValidateGitignoreBlock(string(blockBytes), blockPath)
-	if err != nil {
-		return nil, err
-	}
+	return install.ValidateGitignoreBlock(string(blockBytes), blockPath)
+}
+
+func updateGitignoreForWorkspace(sys System, workspaceRoot, block string) error {
 	gitignorePath := filepath.Join(workspaceRoot, ".gitignore")
 	ensureGitignore := true
 	if strings.TrimSpace(block) == "" {
@@ -489,22 +567,23 @@ func updateGitignoreForWorkspace(sys System, configRoot, workspaceRoot string) (
 		case errors.Is(readErr, os.ErrNotExist):
 			ensureGitignore = false
 		case readErr != nil:
-			return nil, fmt.Errorf(messages.InstallFailedReadFmt, gitignorePath, readErr)
+			return fmt.Errorf(messages.InstallFailedReadFmt, gitignorePath, readErr)
 		case !install.HasManagedGitignoreBlock(string(existing)):
 			ensureGitignore = false
 		}
 	}
 	if ensureGitignore {
-		if err := install.EnsureGitignore(sys, gitignorePath, block); err != nil {
-			return nil, err
-		}
+		return install.EnsureGitignore(sys, gitignorePath, block)
 	}
-	if isLinkedWorktreeRoots(configRoot, workspaceRoot) {
-		innerBytes, _ := sys.ReadFile(filepath.Join(workspaceRoot, ".agent-layer", ".gitignore"))
-		if !LinkedWorktreeGitignoreCoversSharedStorage(block, innerBytes) {
-			w := linkedWorktreeGitignoreOutdatedWarning(configRoot)
-			return &w, nil
-		}
+	return nil
+}
+
+func gitIgnoresWorkspacePaths(ctx context.Context, workspaceRoot string, paths []string) (bool, error) {
+	runner, err := gitrepo.NewRunner(nil)
+	if err != nil {
+		return false, err
 	}
-	return nil, nil
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return runner.IgnoredWorktreePaths(ctx, workspaceRoot, paths)
 }

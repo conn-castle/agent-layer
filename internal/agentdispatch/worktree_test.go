@@ -354,13 +354,21 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 		}
 	}
 
-	runStart(StartOptions{Prompt: "initial"})
 	blockPath := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
-	if b, err := os.ReadFile(blockPath); err != nil { // #nosec G304 -- test-owned fixture path.
-		t.Fatal(err)
-	} else if err := os.WriteFile(blockPath, append(b, []byte("\n/mid-flight-dispatch-upgrade/\n")...), 0o600); err != nil { // #nosec G703 -- test-owned fixture path.
-		t.Fatal(err)
+	updateBlock := func(comment string) {
+		t.Helper()
+		if b, err := os.ReadFile(blockPath); err != nil { // #nosec G304 -- test-owned fixture path.
+			t.Fatal(err)
+		} else if err := os.WriteFile(blockPath, append(b, []byte("\n# "+comment+"\n")...), 0o600); err != nil { // #nosec G703 -- test-owned fixture path.
+			t.Fatal(err)
+		}
 	}
+	updateBlock("upgrade before first dispatch")
+	runStart(StartOptions{Prompt: "initial"})
+	if status := testutil.RunGit(t, wtDir, "status", "--porcelain"); status != "" {
+		t.Fatalf("initial dispatch left the worktree dirty:\n%s", status)
+	}
+	updateBlock("upgrade after first dispatch")
 	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -180,16 +180,13 @@ func TestSyncLinkedWorktreeSharedStorageConflictAndWarnings(t *testing.T) {
 	if got := readTestFile(t, localFile); got != "preserve-me" {
 		t.Fatalf("conflict must preserve local file: got %q", got)
 	}
-	if err := os.WriteFile(filepath.Join(mainDir, ".agent-layer", "gitignore.block"), []byte("/.agent-layer/working/\n/.agent-layer/cache/\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	var hasConflict, hasGitignore bool
 	for _, w := range InspectLinkedWorktreeWarnings(mainDir, extWT) {
 		hasConflict = hasConflict || w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict
 		hasGitignore = hasGitignore || w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
 	}
-	if !hasConflict || !hasGitignore {
-		t.Fatalf("expected conflict and outdated-gitignore warnings")
+	if !hasConflict || hasGitignore {
+		t.Fatal("expected a storage conflict and no gitignore warning while Git ignores the paths")
 	}
 }
 
@@ -926,6 +923,102 @@ func (s failWriteSystem) WriteFileAtomic(name string, data []byte, perm os.FileM
 	return s.RealSystem.WriteFileAtomic(name, data, perm)
 }
 
+func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		copilotEnabled  bool
+		directoryOnly   bool
+		ignoredParent   bool
+		missingMuseTemp bool
+		invalidBlock    bool
+	}{
+		{name: "covers enabled outputs"},
+		{name: "shared storage covered by ignored parent", ignoredParent: true},
+		{name: "missing enabled client rule", copilotEnabled: true},
+		{name: "missing Muse temporary file rule", missingMuseTemp: true},
+		{name: "directory-only shared storage rule", directoryOnly: true},
+		{name: "invalid template despite coverage", invalidBlock: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mainDir, _, wt := setupLinkedWorktreeSyncRepo(t, "tracked")
+			blockPath := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
+			block := readTestFile(t, blockPath)
+			worktreeBlock := strings.ReplaceAll(block, "/.copilot/\n", "")
+			if tc.ignoredParent {
+				worktreeBlock = strings.ReplaceAll(worktreeBlock, "# /.agent-layer/\n", "/.agent-layer/\n")
+			}
+			if tc.missingMuseTemp {
+				worktreeBlock = strings.ReplaceAll(worktreeBlock, "/.mcp.json.tmp-*\n", "")
+			}
+			cache := filepath.Join(wt, ".agent-layer", "cache")
+			require.NoError(t, os.Mkdir(cache, 0o750))
+			if tc.directoryOnly {
+				worktreeBlock = strings.ReplaceAll(worktreeBlock, "/.agent-layer/cache\n", "/.agent-layer/cache/\n")
+				inner := filepath.Join(wt, ".agent-layer", ".gitignore")
+				require.NoError(t, os.WriteFile(inner, []byte("/cache/\n"), 0o600))
+				testutil.RunGit(t, wt, "add", ".agent-layer/.gitignore")
+			}
+			gitignore := filepath.Join(wt, ".gitignore")
+			require.NoError(t, install.EnsureGitignore(RealSystem{}, gitignore, worktreeBlock))
+			testutil.RunGit(t, wt, "add", ".gitignore")
+			testutil.RunGit(t, wt, "commit", "-qm", "use worktree ignore rules")
+			require.Equal(t, tc.directoryOnly, slices.ContainsFunc(InspectLinkedWorktreeWarnings(mainDir, wt), func(w warnings.Warning) bool {
+				return w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
+			}))
+			require.DirExists(t, cache)
+			require.Empty(t, testutil.RunGit(t, wt, "status", "--porcelain"))
+			if !tc.copilotEnabled {
+				configPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
+				cfg := strings.ReplaceAll(readTestFile(t, configPath), "[agents.copilot_cli]\nenabled = true", "[agents.copilot_cli]\nenabled = false")
+				require.NoError(t, os.WriteFile(configPath, []byte(cfg), 0o600))
+			}
+			const upgradeComment = "# updated template in main"
+			mainBlock := block + "\n" + upgradeComment + "\n"
+			if tc.invalidBlock {
+				mainBlock += "# >>> agent-layer\n"
+			}
+			require.NoError(t, os.WriteFile(blockPath, []byte(mainBlock), 0o600))
+
+			sys := RealSystem{}
+			require.NoError(t, WithLockedProjectForWorkspace(sys, mainDir, wt, func(p *config.ProjectConfig) error {
+				res, err := EnsureLockedProjectForWorkspace(sys, mainDir, wt, p)
+				if tc.invalidBlock {
+					require.ErrorContains(t, err, "must not include managed markers")
+					return nil
+				}
+				require.NoError(t, err)
+				require.False(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool {
+					return w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
+				}))
+				return nil
+			}))
+			if tc.invalidBlock {
+				require.NoFileExists(t, filepath.Join(wt, "AGENTS.md"))
+				require.DirExists(t, cache)
+				return
+			}
+			require.FileExists(t, filepath.Join(wt, "AGENTS.md"))
+			_, err := os.Readlink(cache)
+			require.NoError(t, err)
+			if tc.copilotEnabled {
+				require.FileExists(t, filepath.Join(wt, ".copilot", "mcp-config.json"))
+			}
+			if tc.missingMuseTemp {
+				testutil.RunGit(t, wt, "check-ignore", "--quiet", "--", ".mcp.json.tmp-987654321")
+			}
+			if tc.copilotEnabled || tc.directoryOnly || tc.missingMuseTemp {
+				require.Contains(t, readTestFile(t, gitignore), upgradeComment)
+				require.Equal(t, "M .gitignore", testutil.RunGit(t, wt, "status", "--porcelain"))
+			} else {
+				require.Empty(t, testutil.RunGit(t, wt, "status", "--porcelain"))
+				_, err = RunForWorkspaceContext(context.Background(), mainDir, wt)
+				require.NoError(t, err)
+				require.Contains(t, readTestFile(t, gitignore), upgradeComment)
+			}
+		})
+	}
+}
+
 func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *testing.T) {
 	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
 	ensure := func(sys System, ws string) (*Result, error) {
@@ -995,6 +1088,10 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
 	require.NoError(t, os.WriteFile(blockPath, []byte("/.agent-layer/working/\n/.agent-layer/cache/\n"), 0o600))
+	res, err = ensure(RealSystem{}, extWT)
+	require.NoError(t, err)
+	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))
+	require.NoError(t, os.WriteFile(filepath.Join(extWT, ".gitignore"), []byte("/.agent-layer/working\n/.agent-layer/cache/\n"), 0o600))
 	res, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))

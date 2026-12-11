@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -11,8 +12,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
@@ -28,16 +31,18 @@ func isLinkedWorktreeRoots(configRoot, workspaceRoot string) bool {
 
 // preflightLinkedWorktreeSharedStorage verifies that linked-worktree shared
 // storage paths have no conflicts before sync writes any workspace files.
-func preflightLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot string) error {
+// It returns the empty directories sync can replace with symlinks.
+func preflightLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot string) ([]string, error) {
 	wsAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
 	_, wsExists, wsErr := inspectRealDirectory(sys, wsAgentLayer)
 	if wsErr != nil {
-		return fmt.Errorf("prepare worktree .agent-layer: %w", wsErr)
+		return nil, fmt.Errorf("prepare worktree .agent-layer: %w", wsErr)
 	}
+	var emptyDirs []string
 	for _, relPath := range linkedWorktreeSharedDirs {
 		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
 		if _, _, mainErr := inspectRealDirectory(sys, mainDir); mainErr != nil {
-			return fmt.Errorf("prepare main shared storage %s: %w", mainDir, mainErr)
+			return nil, fmt.Errorf("prepare main shared storage %s: %w", mainDir, mainErr)
 		}
 		if !wsExists {
 			continue
@@ -47,13 +52,16 @@ func preflightLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot 
 			return linkedWorktreeSharedLinkTargetsMain(sys, linkPath, mainDir)
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if message, fix, conflict := sharedStorageConflict(state, linkPath, mainDir); conflict {
-			return fmt.Errorf("%s %s", message, fix)
+			return nil, fmt.Errorf("%s %s", message, fix)
+		}
+		if state == sharedStorageEmptyDir {
+			emptyDirs = append(emptyDirs, linkPath)
 		}
 	}
-	return nil
+	return emptyDirs, nil
 }
 
 // isLinkedWorktreeSynced reports whether workspaceRoot (a linked Git worktree
@@ -219,17 +227,40 @@ func checkLinkedWorktreeSyncStale(sys System, configRoot, workspaceRoot string, 
 	}
 }
 
-func checkLinkedWorktreeGitignoreOutdated(sys System, configRoot, workspaceRoot string) *warnings.Warning {
-	blockBytes, err := readRegularFile(sys, filepath.Join(configRoot, ".agent-layer", "gitignore.block"))
+func checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot string, emptyDirs ...string) *warnings.Warning {
+	runner, err := gitrepo.NewRunner(nil)
 	if err != nil {
 		return nil
 	}
-	innerBytes, _ := readRegularFile(sys, filepath.Join(workspaceRoot, ".agent-layer", ".gitignore"))
-	if !LinkedWorktreeGitignoreCoversSharedStorage(string(blockBytes), innerBytes) {
-		w := linkedWorktreeGitignoreOutdatedWarning(configRoot)
-		return &w
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ignored, err := runner.IgnoredWorktreePaths(ctx, workspaceRoot, linkedWorktreeSharedDirs)
+	if err != nil {
+		return nil
 	}
-	return nil
+	if ignored {
+		for _, path := range emptyDirs {
+			pattern, err := runner.WorktreeIgnorePattern(ctx, workspaceRoot, path)
+			if err == nil && strings.HasSuffix(pattern, "/") {
+				// An ignored parent covers the future link as well. A rule
+				// that only matches the storage directory cannot confirm that.
+				pattern, err = runner.WorktreeIgnorePattern(ctx, workspaceRoot, filepath.Dir(path))
+			}
+			if err != nil || pattern == "" {
+				ignored = false
+				break
+			}
+		}
+	}
+	if ignored {
+		return nil
+	}
+	return &warnings.Warning{
+		Code: warnings.CodeLinkedWorktreeGitignoreOutdated, Subject: ".gitignore",
+		Message: fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFmt, workspaceRoot),
+		Fix:     fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFixFmt, configRoot),
+		Source:  warnings.SourceInternal, Severity: warnings.SeverityWarning,
+	}
 }
 
 // syncLinkedWorktreeSharedStorage links <workspaceRoot>/.agent-layer/working
@@ -358,48 +389,28 @@ func publishLinkedWorktreeSharedLink(sys System, linkPath, canonicalTarget strin
 	case sharedStorageLinked:
 		return nil
 	case sharedStorageEmptyDir:
-		if err := sys.Remove(linkPath); err != nil {
-			return fmt.Errorf("remove empty directory %s before linking shared storage: %w", linkPath, err)
+		if err := removeEmptySharedStorageDir(sys, linkPath); err != nil {
+			return err
 		}
 	}
 	return sys.Symlink(canonicalTarget, linkPath)
 }
 
-func linkedWorktreeGitignoreOutdatedWarning(configRoot string) warnings.Warning {
-	return warnings.Warning{
-		Code: warnings.CodeLinkedWorktreeGitignoreOutdated, Subject: ".agent-layer/gitignore.block",
-		Message: fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFmt, configRoot),
-		Fix:     fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFixFmt, configRoot),
-		Source:  warnings.SourceInternal, Severity: warnings.SeverityWarning,
+func removeEmptySharedStorageDir(sys System, path string) error {
+	_, exists, err := inspectRealDirectory(sys, path)
+	if err != nil || !exists {
+		return err
 	}
-}
-
-// LinkedWorktreeGitignoreCoversSharedStorage reports whether the active
-// gitignore rules ignore symlinked .agent-layer/working and .agent-layer/cache
-// entries in a linked worktree.
-func LinkedWorktreeGitignoreCoversSharedStorage(block string, worktreeInnerGitignore []byte) bool {
-	if hasActiveGitignoreLine(block, "/.agent-layer/") ||
-		(hasActiveGitignoreLine(block, "/.agent-layer/working") && hasActiveGitignoreLine(block, "/.agent-layer/cache")) {
-		return true
+	if err := sys.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove empty directory %s before linking shared storage: %w", path, err)
 	}
-	inner := string(worktreeInnerGitignore)
-	return (hasActiveGitignoreLine(inner, "/working") || hasActiveGitignoreLine(inner, "working")) &&
-		(hasActiveGitignoreLine(inner, "/cache") || hasActiveGitignoreLine(inner, "cache"))
-}
-
-func hasActiveGitignoreLine(content, pattern string) bool {
-	for _, line := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
-		if strings.TrimSpace(line) == pattern {
-			return true
-		}
-	}
-	return false
+	return nil
 }
 
 // InspectLinkedWorktreeWarnings checks read-only linked-worktree health
 // conditions for al doctor: every working/cache entry `al sync` would refuse to
 // overwrite (non-empty local directories, unmanaged files, and dangling or
-// misdirected symlinks) and outdated gitignore rules in main.
+// misdirected symlinks) and missing ignore coverage for shared storage.
 func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.Warning {
 	if !isLinkedWorktreeRoots(configRoot, workspaceRoot) {
 		return nil
@@ -413,6 +424,7 @@ func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.
 		}
 	}
 	var out []warnings.Warning
+	var emptyDirs []string
 	wsAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
 	_, wsExists, wsErr := inspectRealDirectory(sys, wsAgentLayer)
 	wsValid := wsErr == nil
@@ -447,12 +459,12 @@ func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.
 		if message, fix, ok := sharedStorageConflict(state, linkPath, mainDir); ok {
 			out = append(out, conflict(relPath, message, fix))
 		}
-	}
-	if blockBytes, err := os.ReadFile(filepath.Join(configRoot, ".agent-layer", "gitignore.block")); err == nil { // #nosec G304 -- configRoot is resolved project config root.
-		innerBytes, _ := os.ReadFile(filepath.Join(workspaceRoot, ".agent-layer", ".gitignore")) // #nosec G304 -- workspaceRoot is resolved project workspace root.
-		if !LinkedWorktreeGitignoreCoversSharedStorage(string(blockBytes), innerBytes) {
-			out = append(out, linkedWorktreeGitignoreOutdatedWarning(configRoot))
+		if state == sharedStorageEmptyDir {
+			emptyDirs = append(emptyDirs, relPath)
 		}
+	}
+	if w := checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot, emptyDirs...); w != nil {
+		out = append(out, *w)
 	}
 	return out
 }
