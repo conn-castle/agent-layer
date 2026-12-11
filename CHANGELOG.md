@@ -3,8 +3,20 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.9.2 - 2026-12-11
+
 ### Fixed
-- Preserve existing `.agent-layer/commands.allow` files during upgrades, including empty allowlists. Config loading and `al sync` accept a missing allowlist in `mcp`, `none`, and `yolo` approval modes.
+- Report uncached `usage.input_tokens` (total input minus cached input) for Codex `al dispatch` invocations when Codex leaves cache writes unpopulated, omit unpopulated `cache_creation_tokens`, report positive cache writes separately while subtracting them from `input_tokens`, preserve API-equivalent cost estimation, and apply the same normalization to resumed sessions and legacy usage records on read (#634).
+- Treat `.agent-layer/commands.allow` as a user-owned seed file: `al init` and `al upgrade` seed it only when missing, upgrades preserve existing allowlists (including intentionally empty files), new template manifests exclude it while keeping historical manifests readable, and config loading and `al sync` accept an absent allowlist in `mcp`, `none`, and `yolo` approval modes (`commands` and `all` still require it) (#629).
+- Preserve a linked Git worktree's `.gitignore` during initial automatic sync (on client launch or `al dispatch`) when Git's effective ignore rules already cover all generated workspace files and shared storage symlinks, even if main's managed ignore block has changed; apply the managed block when coverage is missing or Git cannot verify it, keep explicit `al sync` and main-checkout sync applying the block, and evaluate shared storage warnings against Git's effective ignore rules (#630).
+- Skip descendant benchmark submission exclusions when a path crosses a symlink or tracked Git submodule so excluded-path resets cannot replace the symlink or submodule while keeping their target contents out of submissions (#632).
+
+### Upgrade notes
+- `safe auto` for Codex uncached `input_tokens` normalization, `.agent-layer/commands.allow` user-owned seed handling, linked-worktree first-sync `.gitignore` preservation, and benchmark symlink/submodule exclusion fixes. Run `al upgrade plan` then `al upgrade` in the main checkout and reconnect existing Agent Layer MCP servers.
+- `needs review` before resuming an existing benchmark study. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.9.2` using Go 1.27.5 or newer. Because Agent Layer treatment arms hash the matching `al` release binary and the submission collector changed in #632, a normal run can repeat paid cells; use `--recover-only` for compatible completed reports and evidence-backed terminal verifier timeouts without paid calls.
+- When upgrading from before `v1.9.1`, follow the `v1.9.1` guidance for linked-worktree initial-only sync (`al sync` once per existing linked worktree), normalized dispatch usage consumers, and `usage_normalized` dispatch downgrades (and from before `v1.9.0`, follow the earlier status bar, strict dispatch result consumer, configuration, dispatch exit-code, Codex trust, linked-worktree, Muse, and Antigravity steps in the upgrade guide).
+- `breaking/manual` when upgrading from before v1.5.0 with older dispatch provider CLIs (update Antigravity to 1.5.1 or newer and Grok to 1.0.25 or newer, as applicable, before upgrading) or for projects below v1.0.0 (first run `al upgrade` with the v1.0.0 executable).
+- Muse's fresh dispatch probe failed on a subscription quota limit (HTTP 429, reset `2026-12-14T00:00:00Z`). Live dispatch success, continuation, and usage reporting remain unverified for Muse; Codex, Claude, Antigravity, and Grok all passed fresh and continuation probes.
 
 ## v1.9.1 - 2026-12-10
 
