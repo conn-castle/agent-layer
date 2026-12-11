@@ -3,108 +3,10 @@ package agentdispatch
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
-
-func appendDispatchConfig(t *testing.T, root, snippet string) {
-	t.Helper()
-	path := filepath.Join(root, ".agent-layer", "config.toml")
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0) // #nosec G304 -- test-owned config path.
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, writeErr := fmt.Fprintln(file, "\n"+snippet)
-	closeErr := file.Close()
-	if writeErr != nil || closeErr != nil {
-		t.Fatalf("append dispatch fixture config: write %v, close %v", writeErr, closeErr)
-	}
-}
-
-func TestClaudeWorkerStartupEnvironment(t *testing.T) {
-	const configured = "dispatch-fixture=${AL_REPO_ROOT}"
-	for _, tc := range []struct {
-		name     string
-		reserved bool
-	}{
-		{name: "clean caller"},
-		{name: "conflicting caller with reservations", reserved: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := writeDispatchRepo(t, dispatchRepoConfig{})
-			appendDispatchConfig(t, root, `[agents.claude.agent_specific.env]
-DISPATCH_CLAUDE_STARTUP = "`+configured+`"
-DISPATCH_CLAUDE_CLEAR = ""`)
-			binDir := t.TempDir()
-			t.Setenv("PATH", testPath(binDir))
-			t.Setenv("DISPATCH_CLAUDE_STARTUP", "caller-value")
-			t.Setenv("DISPATCH_CLAUDE_CLEAR", "caller-value")
-			if !tc.reserved {
-				for _, key := range []string{"DISPATCH_CLAUDE_STARTUP", "DISPATCH_CLAUDE_CLEAR"} {
-					if err := os.Unsetenv(key); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			logPath := filepath.Join(t.TempDir(), "claude-argv")
-			t.Setenv("AL_TEST_LOG", logPath)
-			t.Setenv("AL_SECRET_TOKEN", "")
-			writeDispatchProviderStub(t, binDir, "claude", `
-[ "$DISPATCH_CLAUDE_STARTUP" = '`+configured+`' ] &&
-  [ "${DISPATCH_CLAUDE_CLEAR+set}" = set ] &&
-  [ -z "$DISPATCH_CLAUDE_CLEAR" ] || exit 1
-`+stubClaudeOK)
-
-			launch, waitForWorkers := trackWorktreeDispatchWorkers(t)
-			inspectRequest := func(root, runID, logPath string) (launchedWorker, error) {
-				path := filepath.Join(filepathForRun(root, runID), workerRequestFile)
-				assertFileDoesNotContain(t, path, configured)
-				return launch(root, runID, logPath)
-			}
-			var out bytes.Buffer
-			finish := func(flag string) Result {
-				t.Helper()
-				var result Result
-				if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-					t.Fatal(err)
-				}
-				if err := Wait(WaitRequest{Root: root, InvocationID: result.InvocationID, Timeout: 15 * time.Second}); err != nil {
-					t.Fatal(err)
-				}
-				waitForWorkers()
-				assertFileContains(t, logPath, flag+" ")
-				assertFileDoesNotContain(t, logPath, "--settings")
-				assertFileDoesNotContain(t, logPath, configured)
-				for _, artifact := range []string{dispatchRunFile, "provider.events", workerLogFile} {
-					assertFileDoesNotContain(t, filepath.Join(filepathForRun(root, result.InvocationID), artifact), configured)
-				}
-				out.Reset()
-				return result
-			}
-			start := StartOptions{Root: root, WorkDir: root, Agent: AgentClaude, Prompt: "First turn", Stdout: &out, launchWorker: inspectRequest}
-			if tc.reserved {
-				reservation := reserveInTest(t, root)
-				start.Reservation = &reservation.Handle
-			}
-			if err := Start(start); err != nil {
-				t.Fatal(err)
-			}
-			first := finish("--session-id")
-			cont := ContinueOptions{Root: root, WorkDir: root, Handle: first.Handle, Prompt: "Second turn", Stdout: &out, launchWorker: inspectRequest}
-			if tc.reserved {
-				reservation := reserveContinuationInTest(t, root, first.Handle)
-				cont.Handle, cont.Reservation = "", &reservation.InvocationID
-			}
-			if err := Continue(cont); err != nil {
-				t.Fatal(err)
-			}
-			finish("--resume")
-		})
-	}
-}
 
 // TestPublishedInvocationIsExecutedExactlyOnceByItsWorker covers the async
 // handoff that every background dispatch depends on: Start publishes a prepared

@@ -329,12 +329,6 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
 	}
-	// Claude can discover MCP servers before --print reads project settings.
-	// Keep command.Env as the base for session MCP staging below.
-	claudeEnv, err := applyClaudeDispatchEnv(command.Env, project.Config.Agents.Claude.AgentSpecific)
-	if err != nil {
-		return providerCommand{}, err
-	}
 	args := []string{"--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if lineage {
 		args = append(args, "--forward-subagent-text")
@@ -401,24 +395,32 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 		args = append(args, "--disallowedTools", "WebSearch,WebFetch")
 	}
 	command.Args = args
-	command.Env = claude.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), claudeEnv, project.Config.Agents.Claude, diagnostics)
-	command.Env = clients.SetUniqueEnv(command.Env, claudePrintBackgroundWaitCeilingEnv, claudePrintBackgroundWaitCeilingValue)
+	// Claude can discover MCP servers before --print reads project settings.
+	command.Env, err = applyClaudeDispatchEnv(command.Env, project.Config.Agents.Claude.AgentSpecific)
+	if err != nil {
+		return providerCommand{}, err
+	}
+	command.Env = claude.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Claude, diagnostics)
+	command.Env = clients.UnsetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv)
+	command.Env = clients.SetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv, claudePrintBackgroundWaitCeilingValue)
 	command.SessionID = sessionID
 	command.ClaudeLineage = lineage
 	return command, nil
 }
 
-func applyClaudeDispatchEnv(base []string, settings config.ProviderPassthrough) ([]string, error) {
+// applyClaudeDispatchEnv overlays [agents.claude.agent_specific.env] on env,
+// skipping keys owned by Agent Layer, credential isolation, or the OS loader.
+// The caller keeps the background wait ceiling authoritative.
+func applyClaudeDispatchEnv(env []string, settings config.ProviderPassthrough) ([]string, error) {
 	const path = "agents.claude.agent_specific.env"
 	raw, present := settings["env"]
 	if !present {
-		return base, nil
+		return env, nil
 	}
 	values, ok := raw.(map[string]any)
 	if !ok {
 		return nil, exitError(ExitConfig, path+" must be a table of strings")
 	}
-	entries := make([]string, 0, len(values))
 	for _, key := range slices.Sorted(maps.Keys(values)) {
 		if key == "" || strings.ContainsAny(key, "=\x00") {
 			return nil, exitError(ExitConfig, path+" contains an invalid environment variable name")
@@ -427,21 +429,15 @@ func applyClaudeDispatchEnv(base []string, settings config.ProviderPassthrough) 
 		if !ok || strings.ContainsRune(value, 0) {
 			return nil, exitError(ExitConfig, fmt.Sprintf("%s key %q must be a string without NUL bytes", path, key))
 		}
-		switch key {
-		case claudePrintBackgroundWaitCeilingEnv, "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "HOME":
-			continue
-		}
 		if strings.HasPrefix(key, "AL_") || strings.HasPrefix(key, "HERDR_") ||
-			strings.HasPrefix(key, "LD_") || strings.HasPrefix(key, "DYLD_") {
+			strings.HasPrefix(key, "LD_") || strings.HasPrefix(key, "DYLD_") ||
+			slices.Contains([]string{"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "HOME"}, key) ||
+			len(gitenv.FilterDiscovery([]string{key + "="})) == 0 {
 			continue
 		}
-		entries = append(entries, key+"="+value)
+		env = clients.SetUniqueEnv(env, key, value)
 	}
-	for _, entry := range gitenv.FilterDiscovery(entries) {
-		key, value, _ := strings.Cut(entry, "=")
-		base = clients.SetUniqueEnv(base, key, value)
-	}
-	return base, nil
+	return env, nil
 }
 
 func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, diagnostics io.Writer) (providerCommand, error) {

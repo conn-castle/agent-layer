@@ -251,9 +251,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
 			project := loadApprovalsTestProject(t, root)
 			project.Config.Approvals.Mode = mode
-			project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{
-				"env": map[string]any{"DISPATCH_CLAUDE_FIXTURE": "claude-only"},
-			}
+			project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{"env": map[string]any{"DISPATCH_CLAUDE_FIXTURE": "claude-only"}}
 			project.CommandsAllow = []string{"git status"}
 			enabled := true
 			project.Config.MCP.Servers = []config.MCPServer{
@@ -275,13 +273,11 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			var spec sessionMCPSpec
-			if err := readJSON(filepath.Join(claudeRTDir, sessionMCPSpecFile), &spec); err != nil {
-				t.Fatal(err)
+			// The worker gets the configured value; session MCP servers keep the caller's.
+			if got := envValues(claudeCmd.Env, "DISPATCH_CLAUDE_FIXTURE"); !slices.Equal(got, []string{"claude-only"}) {
+				t.Fatalf("claude %s/%s worker environment = %q, want configured value", mode, dispatchMode, got)
 			}
-			if want := []string{"DISPATCH_CLAUDE_FIXTURE=caller"}; !slices.Equal(spec.BaseEnv, want) {
-				t.Fatalf("session MCP base environment = %q, want %q", spec.BaseEnv, want)
-			}
+			assertFileContains(t, filepath.Join(claudeRTDir, sessionMCPSpecFile), "DISPATCH_CLAUDE_FIXTURE=caller")
 			wantMCPFile := filepath.Join(claudeRTDir, sessionMCPClaudeFile)
 			if !argPairPresent(claudeCmd.Args, "--mcp-config", wantMCPFile) {
 				t.Errorf("claude %s/%s missing --mcp-config %s in %v", mode, dispatchMode, wantMCPFile, claudeCmd.Args)

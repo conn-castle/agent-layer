@@ -403,11 +403,12 @@ state under the main checkout's `.agent-layer/state/`.
   from main. Once initially synced, subsequent
   `start` and `continue` invocations (including reservations) skip full
   workspace sync so tracked `.gitignore` and workspace-root generated files are
-  not rewritten mid-flight. Changes in the main checkout to config, approvals,
+  not rewritten mid-flight; changes in the main checkout to config, approvals,
   skills, instructions, or `.agent-layer/gitignore.block` emit a non-fatal
-  staleness warning (unless quiet). Run `al sync` inside the worktree to
-  refresh its projected files and apply the managed block from main. Claude
-  dispatch reads its startup environment from the main config on every invocation.
+  staleness warning (unless quiet) and take effect in that worktree only when
+  you run explicit `al sync` inside it. Explicit sync always applies the
+  managed block from main. Claude dispatch still reads its startup environment
+  from the main config on every invocation.
 - **Per-session mechanics preserved:** Skipping full workspace sync in an
   already-synced linked worktree still runs read-only preflights and warnings,
   Codex linked-worktree trust checks, per-session `--mcp-config` servers,
