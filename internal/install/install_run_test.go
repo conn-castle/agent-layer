@@ -369,9 +369,9 @@ func TestRunWithOverwrite(t *testing.T) {
 		t.Fatalf("write custom codex statusline: %v", err)
 	}
 
-	// Modify a managed file to differ from template.
+	// Narrow the repository-owned allowlist.
 	allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	if err := os.WriteFile(allowPath, []byte("# custom allow\n"), 0o600); err != nil {
+	if err := os.WriteFile(allowPath, []byte("git status\n"), 0o600); err != nil {
 		t.Fatalf("write custom allowlist: %v", err)
 	}
 
@@ -399,14 +399,7 @@ func TestRunWithOverwrite(t *testing.T) {
 	assertFileContent(t, claudeStatuslinePath, "# custom claude statusline\n")
 	assertFileContent(t, codexStatuslinePath, "# custom codex statusline\n")
 
-	// Verify managed file was overwritten with template content.
-	allowData, err := os.ReadFile(allowPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read commands.allow: %v", err)
-	}
-	if string(allowData) == "# custom allow\n" {
-		t.Fatalf("expected commands.allow to be overwritten")
-	}
+	assertFileContent(t, allowPath, "git status\n")
 }
 
 func TestRunWithOverwriteDeletesUnknownsWhenApproved(t *testing.T) {
@@ -526,9 +519,9 @@ func TestRunWithOverwritePromptDecline(t *testing.T) {
 	}
 
 	// Modify a file to differ from template.
-	allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	if err := os.WriteFile(allowPath, []byte("# custom allowlist\n"), 0o600); err != nil {
-		t.Fatalf("write custom allowlist: %v", err)
+	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
+	if err := os.WriteFile(blockPath, []byte("# custom block\n"), 0o600); err != nil {
+		t.Fatalf("write custom block: %v", err)
 	}
 
 	var prompted []string
@@ -550,14 +543,14 @@ func TestRunWithOverwritePromptDecline(t *testing.T) {
 		t.Fatalf("overwrite Run error: %v", err)
 	}
 
-	data, err := os.ReadFile(allowPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	data, err := os.ReadFile(blockPath) // #nosec G304 -- path is constructed from test-controlled inputs.
 	if err != nil {
-		t.Fatalf("read commands.allow: %v", err)
+		t.Fatalf("read gitignore.block: %v", err)
 	}
-	if string(data) != "# custom allowlist\n" {
-		t.Fatalf("expected allowlist to remain after declining prompt")
+	if string(data) != "# custom block\n" {
+		t.Fatalf("expected gitignore.block to remain after declining prompt")
 	}
-	if len(prompted) != 1 || prompted[0] != filepath.Join(".agent-layer", "commands.allow") {
+	if len(prompted) != 1 || prompted[0] != filepath.Join(".agent-layer", "gitignore.block") {
 		t.Fatalf("unexpected prompt paths: %v", prompted)
 	}
 }
@@ -1060,7 +1053,7 @@ func TestRun_OverwriteAllDeclineFallsBackToPerFileDiffPreview(t *testing.T) {
 		t.Fatalf("seed repo: %v", err)
 	}
 
-	managedPath := filepath.Join(root, ".agent-layer", "commands.allow")
+	managedPath := filepath.Join(root, ".agent-layer", "gitignore.block")
 	original, err := os.ReadFile(managedPath) // #nosec G304 -- path is constructed from test-controlled inputs.
 	if err != nil {
 		t.Fatalf("read managed file: %v", err)
@@ -1080,7 +1073,7 @@ func TestRun_OverwriteAllDeclineFallsBackToPerFileDiffPreview(t *testing.T) {
 			OverwriteAllUnifiedPreviewFunc: func(previews, memory []DiffPreview) (bool, bool, error) {
 				batchPromptCalled = true
 				for _, preview := range previews {
-					if preview.Path != ".agent-layer/commands.allow" {
+					if preview.Path != ".agent-layer/gitignore.block" {
 						continue
 					}
 					sawManagedInBatch = true
@@ -1092,7 +1085,7 @@ func TestRun_OverwriteAllDeclineFallsBackToPerFileDiffPreview(t *testing.T) {
 			},
 			OverwritePreviewFunc: func(preview DiffPreview) (bool, error) {
 				perFilePromptCalled = true
-				if preview.Path != ".agent-layer/commands.allow" {
+				if preview.Path != ".agent-layer/gitignore.block" {
 					t.Fatalf("unexpected per-file diff path: %s", preview.Path)
 				}
 				if strings.TrimSpace(preview.UnifiedDiff) == "" {

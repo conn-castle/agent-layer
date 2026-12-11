@@ -61,7 +61,6 @@ func TestCollectTemplateSourcesCoversManagedPartition(t *testing.T) {
 
 	// Managed partition: must match collectTemplateSources' rootFiles + dirs.
 	managedRootFiles := map[string]struct{}{
-		"commands.allow":  {},
 		"gitignore.block": {},
 	}
 	managedDirPrefixes := []string{
@@ -76,6 +75,7 @@ func TestCollectTemplateSourcesCoversManagedPartition(t *testing.T) {
 		"claude-statusline.sh":    {},
 		"cli-skills-catalog.toml": {},
 		"codex-statusline.toml":   {},
+		"commands.allow":          {},
 		"config.toml":             {},
 		"env":                     {},
 		"mcp-catalog.toml":        {},
@@ -245,7 +245,6 @@ selectors = ["skills/development/x"]
 				".agent-layer/skills/custom-cli/SKILL.md":     "catalog_skills_v1",
 				".agent-layer/skills/agent-dispatch/SKILL.md": "",
 				".agent-layer/skills/tavily-web/SKILL.md":     "",
-				".agent-layer/commands.allow":                 "allowlist_lines_v1",
 			},
 		},
 		{
@@ -260,7 +259,6 @@ selectors = ["skills/development/custom-cli"]
 				".agent-layer/skills/custom-cli/SKILL.md":     "",
 				".agent-layer/skills/agent-dispatch/SKILL.md": "",
 				".agent-layer/skills/tavily-web/SKILL.md":     "",
-				".agent-layer/commands.allow":                 "allowlist_lines_v1",
 			},
 		},
 	}
@@ -269,7 +267,6 @@ selectors = ["skills/development/custom-cli"]
 			root := t.TempDir()
 			seedRequiredTemplateRoots(t, root)
 			writeRootFile(t, root, "internal/templates/cli-skills-catalog.toml", tc.catalog)
-			writeRootFile(t, root, "internal/templates/commands.allow", "git status\n")
 			writeRootFile(t, root, "internal/templates/skills-catalog/custom-cli/SKILL.md", "custom")
 			// Core skills under prefixes install still classifies at runtime
 			// (a legacy id and a current catalog id) but absent from this catalog.
@@ -288,7 +285,6 @@ selectors = ["skills/development/custom-cli"]
 func TestBuildManifestRequiresRootCatalog(t *testing.T) {
 	root := t.TempDir()
 	seedRequiredTemplateRoots(t, root)
-	writeRootFile(t, root, "internal/templates/commands.allow", "git status\n")
 
 	_, err := buildManifest(root, "1.0.0", time.Unix(0, 0))
 	require.ErrorContains(t, err, "load CLI skills catalog prefixes")
@@ -318,7 +314,7 @@ func TestReleaseManifestClassifiesCollectedTemplates(t *testing.T) {
 			assert.Equal(t, wantPolicy, gotPolicy, "policy for %s (from %s)", dest, source.templatePath)
 		}
 	}
-	assert.Equal(t, "allowlist_lines_v1", policies[".agent-layer/commands.allow"])
+	assert.NotContains(t, policies, ".agent-layer/commands.allow")
 	assert.Equal(t, "memory_entries_v1", policies["docs/agent-layer/ISSUES.md"])
 }
 
@@ -350,7 +346,6 @@ func ptr(s string) *string { return &s }
 
 func seedRequiredTemplateRoots(t *testing.T, root string) {
 	t.Helper()
-	writeRootFile(t, root, "internal/templates/commands.allow", "git status\n")
 	writeRootFile(t, root, "internal/templates/gitignore.block", "# fixture\n")
 	for _, name := range []string{"skills-catalog", "docs/agent-layer"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(root, "internal/templates", name), 0o750))

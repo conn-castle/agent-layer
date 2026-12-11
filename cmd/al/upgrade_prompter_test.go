@@ -45,7 +45,7 @@ func TestIsMemoryPreviewPath(t *testing.T) {
 		{"docs/agent-layer", true},
 		{"docs/agent-layer/ROADMAP.md", true},
 		{"docs/agent-layer/ISSUES.md", true},
-		{".agent-layer/commands.allow", false},
+		{".agent-layer/gitignore.block", false},
 		{"", false},
 		{"docs/other/file.md", false},
 	}
@@ -262,7 +262,7 @@ func TestBuildUpgradePrompter_OverwritePreviewMemoryPath(t *testing.T) {
 		t.Fatal("expected Overwrite for memory path to return false when applyMemory=false")
 	}
 	// Managed path should use applyManaged (true).
-	managedResult, err := p.OverwritePreviewFunc(install.DiffPreview{Path: ".agent-layer/commands.allow"})
+	managedResult, err := p.OverwritePreviewFunc(install.DiffPreview{Path: ".agent-layer/gitignore.block"})
 	if err != nil {
 		t.Fatalf("Overwrite managed path: %v", err)
 	}
@@ -841,7 +841,7 @@ func TestBuildUpgradePrompter_UnifiedCallbackInteractive(t *testing.T) {
 	cmd.SetIn(strings.NewReader("n\nn\ny\n"))
 	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{interactive: true})
 	managed, memory, err := p.OverwriteAllUnifiedPreviewFunc(
-		[]install.DiffPreview{{Path: ".agent-layer/commands.allow", UnifiedDiff: "-old\n+new\n"}},
+		[]install.DiffPreview{{Path: ".agent-layer/gitignore.block", UnifiedDiff: "-old\n+new\n"}},
 		[]install.DiffPreview{{Path: "docs/agent-layer/ISSUES.md", UnifiedDiff: "-old\n+new\n"}},
 	)
 	if err != nil || managed || !memory {

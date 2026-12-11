@@ -3,6 +3,7 @@ package install
 const (
 	stepWriteVSCodeLaunchers = "writeVSCodeLaunchers" // #nosec G101 -- upgrade step identifier, not a credential.
 	commandsAllowName        = "commands.allow"
+	commandsAllowRelPath     = agentLayerDirName + "/" + commandsAllowName
 	configFileName           = "config.toml"
 	instructionsDirName      = "instructions"
 	agentLayerDirName        = ".agent-layer"

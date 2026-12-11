@@ -72,9 +72,8 @@ func buildManifest(root string, ver string, generatedAt time.Time) ([]byte, erro
 func collectTemplateSources(root string) ([]templateSource, error) {
 	templateRoot := "internal/templates"
 	// Only include upgrade-managed root templates in the manifest. User-owned seed-only
-	// files (.agent-layer/config.toml, .agent-layer/.env) and agent-only internal files
-	// (.agent-layer/.gitignore) are intentionally excluded.
-	rootFiles := []string{"commands.allow", "gitignore.block"}
+	// files and agent-only internal files are intentionally excluded.
+	rootFiles := []string{"gitignore.block"}
 	sources := make([]templateSource, 0, 64)
 	for _, name := range rootFiles {
 		absPath := filepath.Join(root, templateRoot, name)
@@ -150,8 +149,6 @@ func templateDestPaths(templatePath string) []string {
 	switch {
 	case templatePath == "config.toml":
 		return []string{".agent-layer/config.toml"}
-	case templatePath == "commands.allow":
-		return []string{".agent-layer/commands.allow"}
 	case templatePath == "env":
 		return []string{".agent-layer/.env"}
 	case templatePath == "agent-layer.gitignore":

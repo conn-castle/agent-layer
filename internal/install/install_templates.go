@@ -24,19 +24,18 @@ const templateGitignoreBlock = "gitignore.block"
 func (inst templateManager) managedTemplateFiles() []templateFile {
 	root := inst.root
 	return []templateFile{
-		{filepath.Join(root, ".agent-layer", commandsAllowName), commandsAllowName, 0o644},
 		{filepath.Join(root, ".agent-layer", templateGitignoreBlock), templateGitignoreBlock, 0o644},
 	}
 }
 
-// userOwnedSeedFiles lists user-owned files under .agent-layer that are required
-// for Agent Layer to operate, but should never be overwritten during init or
-// upgrade flows. They are seeded only when missing.
+// userOwnedSeedFiles lists user-owned files under .agent-layer that are seeded
+// only when missing.
 func (inst templateManager) userOwnedSeedFiles() []templateFile {
 	root := inst.root
 	return []templateFile{
 		{filepath.Join(root, ".agent-layer", configFileName), configFileName, 0o644},
 		{filepath.Join(root, ".agent-layer", ".env"), "env", 0o600},
+		{filepath.Join(root, ".agent-layer", commandsAllowName), commandsAllowName, 0o644},
 	}
 }
 

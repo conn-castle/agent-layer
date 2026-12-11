@@ -367,8 +367,13 @@ func (inst *installer) writeVSCodeLaunchers() error {
 }
 
 func (inst templateManager) writeTemplateFiles() error {
-	// User-owned required files: seed only when missing; never overwrite.
+	// Skip existing user-owned files, including symlinks with missing targets.
 	for _, file := range inst.userOwnedSeedFiles() {
+		if _, err := inst.sys.Lstat(file.path); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf(messages.InstallFailedStatFmt, file.path, err)
+		}
 		if err := inst.writeTemplateFile(file.path, file.template, file.perm, nil, nil); err != nil {
 			return err
 		}

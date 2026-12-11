@@ -248,6 +248,20 @@ func TestRunWithAntigravityDisabledPreservesMalformedSettingsAndCleansMCP(t *tes
 	}
 }
 
+func TestRunWithoutCommandsAllowInYOLOMode(t *testing.T) {
+	root := t.TempDir()
+	writeAllAgentsDisabledProject(t, root)
+	paths := config.DefaultPaths(root)
+	configText := strings.Replace(readFileForTest(t, paths.ConfigPath), `mode = "all"`, `mode = "yolo"`, 1)
+	require.NoError(t, os.WriteFile(paths.ConfigPath, []byte(configText), 0o600))
+	require.NoError(t, os.Remove(paths.CommandsAllow))
+
+	_, err := Run(root)
+	require.NoError(t, err)
+	_, err = os.Lstat(paths.CommandsAllow)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestRunWithAgentsDisabledIgnoresChimeFreeSymlinkedConfigDirs(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

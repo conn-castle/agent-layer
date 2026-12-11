@@ -647,7 +647,7 @@ It is scaffolding: it creates the files that make behavior explicit and repeatab
 
 Typical `.agent-layer/` files include:
 
-- `config.toml` (seeded if missing; user-owned), `commands.allow`, `instructions/`, `skills/`
+- `config.toml` and `commands.allow` (user-owned, seeded if missing), plus `instructions/` and `skills/`
 - `al.version` (repo pin; required)
 - `.env` (seeded if missing; user-owned secrets, always gitignored)
 - `.gitignore` (internal ignores) and `gitignore.block` (root `.gitignore` template)
@@ -690,7 +690,7 @@ In non-interactive environments, the wizard is skipped.
 - Before deletion prompts, offers to add unknown paths to the repo-local `.agent-layer/upgrade-keep-list` (`.agent-layer/tmp` is listed last and unchecked); selected paths are omitted from future upgrade prompts and plans
 - In non-interactive or explicit-category apply (e.g., `--yes --apply-managed-updates`), requires the separate `--apply-deletions` flag before unknown files outside local storage and legacy `.agent-layer/tmp/` are eligible for deletion
 - **Protects existing files in legacy `.agent-layer/tmp/`:** files under that directory are never deleted by `--apply-deletions`, never bulk-deleted by the interactive "delete all unknowns?" prompt, and never restored by rollback. Tmp deletion requires either an interactive double-confirm or the dedicated `--apply-tmp-deletions` flag (in addition to `--yes`). See [Local storage and legacy tmp](#ephemeral-artifacts-under-agent-layertmp)
-- Never overwrites `.agent-layer/config.toml` or `.agent-layer/.env`
+- Preserves existing `.agent-layer/config.toml`, `.agent-layer/.env`, and `.agent-layer/commands.allow`
 - Creates an automatic snapshot for managed upgrade targets and auto-rolls back if an upgrade step fails
 - Stores snapshots under `.agent-layer/state/upgrade-snapshots/`
 - **Snapshots exclude local storage and legacy `.agent-layer/tmp/`**

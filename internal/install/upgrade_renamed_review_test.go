@@ -82,7 +82,7 @@ func TestUpgrade_RenamedCustomizedFileReview(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := seedRenamedReview(t, tc.fixture, true)
-			if err := os.WriteFile(filepath.Join(root, ".agent-layer", commandsAllowName), []byte("echo custom\n"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(root, ".agent-layer", templateGitignoreBlock), []byte("# custom block\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			var captured []DiffPreview
@@ -306,8 +306,12 @@ func TestUpgrade_RenamedDirectorySymlinkMissingSourceGuard(t *testing.T) {
 // Regression guard: selective prompts already preserve declined renamed files.
 func TestUpgrade_RenamedReviewSelectiveDeclineGuard(t *testing.T) {
 	root := seedRenamedReview(t, renamedMemoryFixture, true)
-	commandsPath := filepath.Join(root, ".agent-layer", commandsAllowName)
-	if err := os.WriteFile(commandsPath, []byte("echo custom\n"), 0o600); err != nil {
+	blockPath := filepath.Join(root, ".agent-layer", templateGitignoreBlock)
+	want, err := templates.Read(templateGitignoreBlock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blockPath, append([]byte("# custom\n"), want...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	prompted := make(map[string]bool)
@@ -315,7 +319,7 @@ func TestUpgrade_RenamedReviewSelectiveDeclineGuard(t *testing.T) {
 	prompter.OverwriteAllUnifiedPreviewFunc = func([]DiffPreview, []DiffPreview) (bool, bool, error) { return false, true, nil }
 	prompter.OverwritePreviewFunc = func(preview DiffPreview) (bool, error) {
 		prompted[preview.Path] = true
-		return preview.Path == ".agent-layer/commands.allow", nil
+		return preview.Path == ".agent-layer/gitignore.block", nil
 	}
 	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.1.0", Overwrite: true, Prompter: prompter}); err != nil {
 		t.Fatal(err)
@@ -324,12 +328,11 @@ func TestUpgrade_RenamedReviewSelectiveDeclineGuard(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), renamedReviewCustomLine) {
 		t.Fatalf("declined destination lost custom line: %s, %v", data, err)
 	}
-	commands, err := os.ReadFile(commandsPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	want, templateErr := templates.Read(commandsAllowName)
-	if err != nil || templateErr != nil || string(commands) != string(want) {
-		t.Fatalf("commands.allow not updated: %v, %v", err, templateErr)
+	block, err := os.ReadFile(blockPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil || string(block) != string(want) {
+		t.Fatalf("gitignore.block not updated: %v", err)
 	}
-	if !prompted[renamedMemoryFixture.target] || !prompted[".agent-layer/commands.allow"] {
+	if !prompted[renamedMemoryFixture.target] || !prompted[".agent-layer/gitignore.block"] {
 		t.Fatalf("missing selective prompts: %#v", prompted)
 	}
 }

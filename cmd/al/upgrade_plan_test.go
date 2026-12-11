@@ -129,8 +129,8 @@ func TestUpgradePlanCmd_TextOutputHidesOwnershipDiagnostics(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, ".agent-layer", "state", "managed-baseline.json")); err != nil {
 		t.Fatalf("remove canonical baseline: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "commands.allow"), []byte("# custom allowlist\n"), 0o600); err != nil {
-		t.Fatalf("write custom allowlist: %v", err)
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), []byte("# custom block\n"), 0o600); err != nil {
+		t.Fatalf("write custom block: %v", err)
 	}
 
 	testutil.WithWorkingDir(t, root, func() {

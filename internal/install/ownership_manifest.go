@@ -197,6 +197,10 @@ func validateManifestFileEntry(file manifestFileEntry) error {
 	if strings.TrimSpace(file.FullHashNormalized) == "" {
 		return fmt.Errorf("manifest file %s full_hash_normalized is required", file.Path)
 	}
+	// Older manifests and baselines carry a now-unused allowlist policy payload.
+	if file.Path == commandsAllowRelPath && file.PolicyID == "allowlist_lines_v1" {
+		return nil
+	}
 	if file.PolicyID == "" && len(file.PolicyPayload) != 0 {
 		return fmt.Errorf("manifest file %s policy_payload requires policy_id", file.Path)
 	}

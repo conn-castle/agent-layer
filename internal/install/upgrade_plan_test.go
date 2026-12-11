@@ -41,7 +41,7 @@ func TestBuildUpgradePlan_ListsUserPathsAndPreviewsNonRegularRemovals(t *testing
 			sys.readErrs[linkPath] = errors.New("symlink must not be read")
 			if active {
 				// Ensure rename detection runs while the dangling orphan link exists.
-				require.NoError(t, os.Remove(filepath.Join(root, ".agent-layer", "commands.allow")))
+				require.NoError(t, os.Remove(filepath.Join(root, ".agent-layer", templateGitignoreBlock)))
 			}
 
 			configureLocalInstructions(t, root, "10_project.md")
@@ -466,7 +466,7 @@ func TestUpgradeEvidence_ManagedDiffBaselineValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			require.NoError(t, Run(root, Options{System: RealSystem{}}))
-			require.NoError(t, os.WriteFile(filepath.Join(root, filepath.FromSlash(commandsAllowRelPath)), []byte("custom command\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(root, filepath.FromSlash(".agent-layer/gitignore.block")), []byte("# custom block\n"), 0o600))
 			if tc.baseline != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(root, filepath.FromSlash(baselineStateRelPath)), []byte(tc.baseline), 0o600))
 			}
@@ -495,15 +495,15 @@ func TestUpgradeEvidence_ManagedDiffBaselineValidation(t *testing.T) {
 					OverwriteAllUnifiedPreviewFunc: func(managed, memory []DiffPreview) (bool, bool, error) {
 						promptCalled = true
 						require.Len(t, managed, 1)
-						require.Equal(t, commandsAllowRelPath, managed[0].Path)
-						require.Contains(t, managed[0].UnifiedDiff, "-custom command")
+						require.Equal(t, ".agent-layer/gitignore.block", managed[0].Path)
+						require.Contains(t, managed[0].UnifiedDiff, "-# custom block")
 						return false, false, nil
 					},
 				},
 			}
 			plan, planErr := BuildUpgradePlan(root, UpgradePlanOptions{System: sys})
 			_, listErr := inst.templates().listManagedDiffs()
-			_, lookupErr := inst.lookupDiffPreview(commandsAllowRelPath)
+			_, lookupErr := inst.lookupDiffPreview(".agent-layer/gitignore.block")
 			reviewErr := inst.resolveOverwriteAllDecisions()
 			writeErr := inst.writeManagedBaselineIfConsistent(BaselineStateSourceWrittenByOverwrite)
 			if tc.stateDir != "" {
@@ -533,7 +533,7 @@ func TestUpgradeEvidence_ManagedDiffBaselineValidation(t *testing.T) {
 				require.False(t, inst.overwriteAllDecided)
 			} else {
 				require.NoError(t, planErr)
-				require.NotNil(t, findUpgradeChange(plan.TemplateUpdates, commandsAllowRelPath))
+				require.NotNil(t, findUpgradeChange(plan.TemplateUpdates, ".agent-layer/gitignore.block"))
 				for _, err := range []error{listErr, lookupErr, reviewErr, writeErr} {
 					require.NoError(t, err)
 				}
@@ -560,18 +560,18 @@ func TestBuildUpgradePlan_InvalidPinWithoutBaselinePreviewsRepair(t *testing.T) 
 			if err := os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte(pin), 0o600); err != nil {
 				t.Fatalf("write invalid pin: %v", err)
 			}
-			allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-			if err := os.WriteFile(allowPath, []byte("# custom allowlist\n"), 0o600); err != nil {
-				t.Fatalf("write custom allowlist: %v", err)
+			blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
+			if err := os.WriteFile(blockPath, []byte("# custom block\n"), 0o600); err != nil {
+				t.Fatalf("write custom block: %v", err)
 			}
 
 			plan, err := BuildUpgradePlan(root, UpgradePlanOptions{System: RealSystem{}, TargetPinVersion: "1.1.0"})
 			if err != nil {
 				t.Fatalf("build upgrade plan: %v", err)
 			}
-			allowUpdate := findUpgradeChange(plan.TemplateUpdates, commandsAllowRelPath)
-			if allowUpdate == nil {
-				t.Fatal("expected commands.allow update in plan")
+			blockUpdate := findUpgradeChange(plan.TemplateUpdates, ".agent-layer/gitignore.block")
+			if blockUpdate == nil {
+				t.Fatal("expected gitignore.block update in plan")
 			}
 			want := UpgradePinVersionDiff{Current: strings.TrimSpace(pin), Target: "1.1.0", Action: UpgradePinActionUpdate}
 			if plan.PinVersionChange != want {
@@ -584,8 +584,8 @@ func TestBuildUpgradePlan_InvalidPinWithoutBaselinePreviewsRepair(t *testing.T) 
 func TestBuildUpgradePlan_StatErrorOnTemplateEntry(t *testing.T) {
 	root := t.TempDir()
 	sys := newFaultSystem(RealSystem{})
-	allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	sys.statErrs[normalizePath(allowPath)] = errors.New("stat boom")
+	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
+	sys.statErrs[normalizePath(blockPath)] = errors.New("stat boom")
 
 	_, err := BuildUpgradePlan(root, UpgradePlanOptions{
 		TargetPinVersion: "1.1.0",
@@ -858,78 +858,6 @@ func TestUpgradeChangeAt_OutOfRange(t *testing.T) {
 	}
 	if _, ok := upgradeChangeAt(changes, 1); ok {
 		t.Fatal("expected out-of-range for index past end")
-	}
-}
-
-func TestBuildUpgradePlan_ManagedDiffWithPinnedManifestEvidence(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.1.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	if err := os.Remove(filepath.Join(root, ".agent-layer", "state", "managed-baseline.json")); err != nil {
-		t.Fatalf("remove canonical baseline: %v", err)
-	}
-
-	manifest, err := loadTemplateManifestByVersion("1.1.0")
-	if err != nil {
-		t.Fatalf("load 1.1.0 manifest: %v", err)
-	}
-	allowEntry, ok := manifestFileMap(manifest.Files)[commandsAllowRelPath]
-	if !ok {
-		t.Fatal("1.1.0 manifest missing commands.allow")
-	}
-	payload, err := parseAllowlistPolicyPayload(allowEntry.PolicyPayload)
-	if err != nil {
-		t.Fatalf("parse allowlist payload: %v", err)
-	}
-
-	currentTemplate, err := templates.Read("commands.allow")
-	if err != nil {
-		t.Fatalf("read current commands.allow template: %v", err)
-	}
-	currentComp, err := buildOwnershipComparable(commandsAllowRelPath, currentTemplate)
-	if err != nil {
-		t.Fatalf("build current allowlist comparable: %v", err)
-	}
-	if currentComp.AllowHash == payload.UpstreamSetHash {
-		t.Skip("current commands.allow matches 1.1.0 manifest allowlist; cannot exercise upstream delta inference")
-	}
-
-	localContent := strings.Join(payload.UpstreamSet, "\n") + "\n"
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "commands.allow"), []byte(localContent), 0o600); err != nil {
-		t.Fatalf("write local commands.allow from manifest set: %v", err)
-	}
-
-	plan, err := BuildUpgradePlan(root, UpgradePlanOptions{System: RealSystem{}, TargetPinVersion: "1.1.0"})
-	if err != nil {
-		t.Fatalf("build upgrade plan: %v", err)
-	}
-	change := findUpgradeChange(plan.TemplateUpdates, commandsAllowRelPath)
-	if change == nil {
-		t.Fatal("expected commands.allow update in plan")
-	}
-}
-
-func TestBuildUpgradePlan_ManagedDiffWithoutBaseline(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	if err := os.Remove(filepath.Join(root, ".agent-layer", "state", "managed-baseline.json")); err != nil {
-		t.Fatalf("remove canonical baseline: %v", err)
-	}
-	allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	if err := os.WriteFile(allowPath, []byte("# custom allowlist\n"), 0o600); err != nil {
-		t.Fatalf("write custom allowlist: %v", err)
-	}
-
-	plan, err := BuildUpgradePlan(root, UpgradePlanOptions{System: RealSystem{}})
-	if err != nil {
-		t.Fatalf("build upgrade plan: %v", err)
-	}
-	allowUpdate := findUpgradeChange(plan.TemplateUpdates, commandsAllowRelPath)
-	if allowUpdate == nil {
-		t.Fatal("expected commands.allow update in plan")
 	}
 }
 
