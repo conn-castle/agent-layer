@@ -19,8 +19,8 @@ func TestBuildUpgradePlanDiffPreviews_GeneratesChangedFileAndPinDiffs(t *testing
 		t.Fatalf("seed repo: %v", err)
 	}
 
-	allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	if err := os.WriteFile(allowPath, []byte("git status\n"), 0o600); err != nil {
+	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
+	if err := os.WriteFile(blockPath, []byte("# custom block\n"), 0o600); err != nil {
 		t.Fatalf("write managed customization: %v", err)
 	}
 
@@ -40,12 +40,12 @@ func TestBuildUpgradePlanDiffPreviews_GeneratesChangedFileAndPinDiffs(t *testing
 		t.Fatalf("BuildUpgradePlanDiffPreviews: %v", err)
 	}
 
-	allowPreview, ok := previews[".agent-layer/commands.allow"]
+	blockPreview, ok := previews[".agent-layer/gitignore.block"]
 	if !ok {
-		t.Fatalf("expected preview for .agent-layer/commands.allow, got keys: %v", mapsKeys(previews))
+		t.Fatalf("expected preview for .agent-layer/gitignore.block, got keys: %v", mapsKeys(previews))
 	}
-	if strings.TrimSpace(allowPreview.UnifiedDiff) == "" {
-		t.Fatalf("expected non-empty diff preview for commands.allow")
+	if strings.TrimSpace(blockPreview.UnifiedDiff) == "" {
+		t.Fatalf("expected non-empty diff preview for gitignore.block")
 	}
 
 	if _, ok := previews[pinVersionRelPath]; ok {
@@ -80,8 +80,8 @@ func TestBuildPlanChangeDiffPreview_Modes(t *testing.T) {
 		sys:          RealSystem{},
 		diffMaxLines: 20,
 	}
-	allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	if err := os.WriteFile(allowPath, []byte("git status\n"), 0o600); err != nil {
+	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
+	if err := os.WriteFile(blockPath, []byte("# custom block\n"), 0o600); err != nil {
 		t.Fatalf("write managed customization: %v", err)
 	}
 	templatePathByRel, err := inst.allTemplatePathByRel()
@@ -94,9 +94,9 @@ func TestBuildPlanChangeDiffPreview_Modes(t *testing.T) {
 		mode planDiffMode
 		path string
 	}{
-		{name: "update", mode: planDiffModeUpdate, path: ".agent-layer/commands.allow"},
-		{name: "addition", mode: planDiffModeAddition, path: ".agent-layer/commands.allow"},
-		{name: "removal", mode: planDiffModeRemoval, path: ".agent-layer/commands.allow"},
+		{name: "update", mode: planDiffModeUpdate, path: ".agent-layer/gitignore.block"},
+		{name: "addition", mode: planDiffModeAddition, path: ".agent-layer/gitignore.block"},
+		{name: "removal", mode: planDiffModeRemoval, path: ".agent-layer/gitignore.block"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,7 +139,7 @@ func TestBuildPlanChangeDiffPreview_Errors(t *testing.T) {
 	}
 
 	_, err = inst.buildPlanChangeDiffPreview(UpgradeChange{
-		Path: ".agent-layer/commands.allow",
+		Path: ".agent-layer/gitignore.block",
 	}, planDiffMode("unknown"), templatePathByRel)
 	if err == nil || !strings.Contains(err.Error(), "unknown plan diff mode") {
 		t.Fatalf("expected unknown mode error, got: %v", err)
@@ -161,7 +161,7 @@ func TestAllTemplatePathByRel_MergesManagedAndMemory(t *testing.T) {
 	}
 
 	required := []string{
-		".agent-layer/commands.allow",
+		".agent-layer/gitignore.block",
 		"docs/agent-layer/BACKLOG.md",
 	}
 	for _, path := range required {
@@ -199,8 +199,8 @@ func TestBuildUpgradePlanDiffPreviews_CoversAllCollectionsWithoutPinDiff(t *test
 	}
 	seedWorkflowBundleForTest(t, root)
 
-	managedPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	if err := os.WriteFile(managedPath, []byte("git status\n"), 0o600); err != nil {
+	managedPath := filepath.Join(root, ".agent-layer", "gitignore.block")
+	if err := os.WriteFile(managedPath, []byte("# custom block\n"), 0o600); err != nil {
 		t.Fatalf("write managed customization: %v", err)
 	}
 
@@ -212,7 +212,7 @@ func TestBuildUpgradePlanDiffPreviews_CoversAllCollectionsWithoutPinDiff(t *test
 		},
 		TemplateUpdates: []UpgradeChange{
 			{
-				Path: ".agent-layer/commands.allow",
+				Path: ".agent-layer/gitignore.block",
 			},
 		},
 		SectionAwareUpdates: []UpgradeChange{
@@ -241,7 +241,7 @@ func TestBuildUpgradePlanDiffPreviews_CoversAllCollectionsWithoutPinDiff(t *test
 
 	required := []string{
 		".agent-layer/templates/docs/CONTEXT.md",
-		".agent-layer/commands.allow",
+		".agent-layer/gitignore.block",
 		"docs/agent-layer/ISSUES.md",
 		".agent-layer/templates/docs/BACKLOG.md",
 	}
@@ -269,7 +269,7 @@ func TestBuildPlanChangeDiffPreview_AdditionTemplateReadError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("allTemplatePathByRel: %v", err)
 	}
-	templatePath := templatePathByRel[".agent-layer/commands.allow"]
+	templatePath := templatePathByRel[".agent-layer/gitignore.block"]
 	originalRead := templates.ReadFunc
 	templates.ReadFunc = func(path string) ([]byte, error) {
 		if path == templatePath {
@@ -280,7 +280,7 @@ func TestBuildPlanChangeDiffPreview_AdditionTemplateReadError(t *testing.T) {
 	t.Cleanup(func() { templates.ReadFunc = originalRead })
 
 	_, err = inst.buildPlanChangeDiffPreview(UpgradeChange{
-		Path: ".agent-layer/commands.allow",
+		Path: ".agent-layer/gitignore.block",
 	}, planDiffModeAddition, templatePathByRel)
 	if err == nil || !strings.Contains(err.Error(), "forced template read failure") {
 		t.Fatalf("expected forced template read failure, got: %v", err)

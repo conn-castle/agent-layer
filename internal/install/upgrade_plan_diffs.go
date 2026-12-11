@@ -164,6 +164,9 @@ func (inst *installer) additionPreviewBytes(relPath string, templatePathByRel ma
 		return data, label, err
 	}
 	templatePath := templatePathByRel[relPath]
+	if relPath == commandsAllowRelPath {
+		templatePath = commandsAllowName
+	}
 	if strings.TrimSpace(templatePath) == "" {
 		return nil, "", fmt.Errorf(messages.InstallMissingTemplatePathMappingFmt, relPath)
 	}

@@ -209,8 +209,19 @@ func BuildUpgradePlan(root string, opts UpgradePlanOptions) (UpgradePlan, error)
 		return UpgradePlan{}, err
 	}
 
+	templateAdditions := toUpgradeChanges(additions)
+	seedAllowlist, err := inst.templates().seedFileMissing(filepath.Join(root, filepath.FromSlash(commandsAllowRelPath)))
+	if err != nil {
+		return UpgradePlan{}, err
+	}
+	if seedAllowlist {
+		// Seed creation is independent of managed updates and renames.
+		templateAdditions = append(templateAdditions, UpgradeChange{Path: commandsAllowRelPath})
+		sort.Slice(templateAdditions, func(i, j int) bool { return templateAdditions[i].Path < templateAdditions[j].Path })
+	}
+
 	return UpgradePlan{
-		TemplateAdditions:         toUpgradeChanges(additions),
+		TemplateAdditions:         templateAdditions,
 		TemplateUpdates:           toUpgradeChanges(regularUpdates),
 		StatuslineSourceAdditions: toUpgradeChanges(statuslineAdditions),
 		StatuslineSourceUpdates:   toUpgradeChanges(statuslineUpdates),

@@ -4,21 +4,18 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 )
 
 const (
 	ownershipPolicyMemoryEntries = "memory_entries_v1"
 	ownershipPolicyMemoryRoadmap = "memory_roadmap_v1"
-	ownershipPolicyAllowlist     = "allowlist_lines_v1"
 	ownershipPolicyCatalogSkills = "catalog_skills_v1"
 
 	ownershipMarkerEntriesStart = "<!-- ENTRIES START -->"
 	ownershipMarkerPhasesStart  = "<!-- PHASES START -->"
 
-	commandsAllowRelPath = ".agent-layer/commands.allow"
-	pinVersionRelPath    = ".agent-layer/al.version"
+	pinVersionRelPath = ".agent-layer/al.version"
 )
 
 // catalogSkillRelPathPrefixes lists the .agent-layer/skills/<id>/ prefixes that
@@ -56,18 +53,11 @@ type ownershipComparable struct {
 	PolicyID    string
 	FullHash    string
 	ManagedHash string
-	AllowSet    []string
-	AllowHash   string
 }
 
 type memoryPolicyPayload struct {
 	Marker             string `json:"marker"`
 	ManagedSectionHash string `json:"managed_section_hash"`
-}
-
-type allowlistPolicyPayload struct {
-	UpstreamSet     []string `json:"upstream_set"`
-	UpstreamSetHash string   `json:"upstream_set_hash"`
 }
 
 type ownershipComparableError struct {
@@ -90,9 +80,6 @@ func ownershipPolicyForPath(relPath string) string {
 // ownershipPolicyForCatalog classifies relPath, treating catalogSkillPrefixes
 // as the complete set of catalog-skill path prefixes.
 func ownershipPolicyForCatalog(relPath string, catalogSkillPrefixes []string) string {
-	if relPath == commandsAllowRelPath {
-		return ownershipPolicyAllowlist
-	}
 	if relPath == roadmapPath {
 		return ownershipPolicyMemoryRoadmap
 	}
@@ -131,10 +118,6 @@ func ownershipComparableForPolicy(policyID string, content []byte) (ownershipCom
 			return ownershipComparable{}, ownershipComparableError{reasonCode: reasonCode, err: err}
 		}
 		out.ManagedHash = hash
-	case ownershipPolicyAllowlist:
-		set, setHash := parseAllowlistSet(normalizedContent)
-		out.AllowSet = set
-		out.AllowHash = setHash
 	case ownershipPolicyCatalogSkills:
 		// Catalog skills are wizard-managed and have no merge payload; the
 		// full-content hash already populated in `out` is sufficient.
@@ -165,16 +148,6 @@ func ownershipPolicyPayload(comp ownershipComparable) (json.RawMessage, error) {
 			return nil, err
 		}
 		return data, nil
-	case ownershipPolicyAllowlist:
-		payload := allowlistPolicyPayload{
-			UpstreamSet:     comp.AllowSet,
-			UpstreamSetHash: comp.AllowHash,
-		}
-		data, err := json.Marshal(payload)
-		if err != nil {
-			return nil, err
-		}
-		return data, nil
 	case ownershipPolicyCatalogSkills:
 		// Catalog skills carry no payload; the manifest entry's full hash is the
 		// only check needed (the wizard fully owns add/remove decisions).
@@ -188,8 +161,6 @@ func comparableKey(comp ownershipComparable) string {
 	switch comp.PolicyID {
 	case ownershipPolicyMemoryEntries, ownershipPolicyMemoryRoadmap:
 		return comp.ManagedHash
-	case ownershipPolicyAllowlist:
-		return comp.AllowHash
 	case ownershipPolicyCatalogSkills:
 		return comp.FullHash
 	default:
@@ -214,13 +185,6 @@ func comparableFromManifestEntry(entry manifestFileEntry) (ownershipComparable, 
 			return ownershipComparable{}, err
 		}
 		comp.ManagedHash = payload.ManagedSectionHash
-	case ownershipPolicyAllowlist:
-		payload, err := parseAllowlistPolicyPayload(entry.PolicyPayload)
-		if err != nil {
-			return ownershipComparable{}, err
-		}
-		comp.AllowHash = payload.UpstreamSetHash
-		comp.AllowSet = append([]string(nil), payload.UpstreamSet...)
 	case ownershipPolicyCatalogSkills:
 		// No payload — the full hash already captured above is the only
 		// comparison key for catalog skill files.
@@ -261,39 +225,6 @@ func parseMemoryPolicyPayload(policyID string, payload json.RawMessage) (memoryP
 	return parsed, nil
 }
 
-func parseAllowlistPolicyPayload(payload json.RawMessage) (allowlistPolicyPayload, error) {
-	if len(payload) == 0 {
-		return allowlistPolicyPayload{}, fmt.Errorf("allowlist policy requires payload")
-	}
-	var parsed allowlistPolicyPayload
-	if err := json.Unmarshal(payload, &parsed); err != nil {
-		return allowlistPolicyPayload{}, fmt.Errorf("decode allowlist payload: %w", err)
-	}
-	if strings.TrimSpace(parsed.UpstreamSetHash) == "" {
-		return allowlistPolicyPayload{}, fmt.Errorf("allowlist payload upstream_set_hash is required")
-	}
-	if len(parsed.UpstreamSet) == 0 {
-		return allowlistPolicyPayload{}, fmt.Errorf("allowlist payload upstream_set is required")
-	}
-	copiedSet := append([]string(nil), parsed.UpstreamSet...)
-	sort.Strings(copiedSet)
-	for idx := 1; idx < len(copiedSet); idx++ {
-		if copiedSet[idx] == copiedSet[idx-1] {
-			return allowlistPolicyPayload{}, fmt.Errorf("allowlist payload upstream_set contains duplicate %q", copiedSet[idx])
-		}
-	}
-	canonicalBuilder := strings.Builder{}
-	for _, line := range copiedSet {
-		canonicalBuilder.WriteString(line)
-		canonicalBuilder.WriteString("\n")
-	}
-	if hashOwnershipString(canonicalBuilder.String()) != parsed.UpstreamSetHash {
-		return allowlistPolicyPayload{}, fmt.Errorf("allowlist payload upstream_set_hash does not match upstream_set")
-	}
-	parsed.UpstreamSet = copiedSet
-	return parsed, nil
-}
-
 func hashManagedMarkerSection(content string, marker string) (string, string, error) {
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
@@ -318,30 +249,6 @@ func hashManagedMarkerSection(content string, marker string) (string, string, er
 	}
 	managed := normalizeTemplateContent(builder.String())
 	return hashOwnershipString(managed), "", nil
-}
-
-func parseAllowlistSet(normalizedContent string) ([]string, string) {
-	lines := strings.Split(normalizedContent, "\n")
-	seen := make(map[string]struct{})
-	set := make([]string, 0, len(lines))
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if _, ok := seen[trimmed]; ok {
-			continue
-		}
-		seen[trimmed] = struct{}{}
-		set = append(set, trimmed)
-	}
-	sort.Strings(set)
-	builder := strings.Builder{}
-	for _, line := range set {
-		builder.WriteString(line)
-		builder.WriteString("\n")
-	}
-	return set, hashOwnershipString(builder.String())
 }
 
 func hashOwnershipString(content string) string {

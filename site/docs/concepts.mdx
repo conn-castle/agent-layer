@@ -178,7 +178,9 @@ Codex may still deny or override these settings if its `requirements.toml` disal
 
 ### Approved commands
 
-`.agent-layer/commands.allow` defines which shell command prefixes are allowed. This list is projected into each client that supports command approvals.
+`.agent-layer/commands.allow` defines which shell command prefixes are allowed. Agent Layer projects the list into clients that support command approvals. `al init` and `al upgrade` seed the file when it is missing, and `al upgrade plan` previews the addition. You own the file and can remove any prefix or leave the file empty. Upgrades preserve its contents.
+
+`approvals.mode = "commands"` and `"all"` require the file. If it is absent in `"mcp"`, `"none"`, or `"yolo"` mode, `al sync` uses an empty list.
 
 Example:
 

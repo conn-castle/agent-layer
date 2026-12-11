@@ -50,7 +50,7 @@ func TestShouldOverwrite_OverwriteAllDecided(t *testing.T) {
 
 func TestShouldOverwrite_ManagedPathUsesOverwriteAll(t *testing.T) {
 	root := t.TempDir()
-	managedPath := filepath.Join(root, ".agent-layer", "commands.allow")
+	managedPath := filepath.Join(root, ".agent-layer", "gitignore.block")
 
 	if err := os.MkdirAll(filepath.Dir(managedPath), 0o700); err != nil {
 		t.Fatal(err)
@@ -126,7 +126,7 @@ func TestShouldOverwrite_MemoryPathPromptsPerFile(t *testing.T) {
 
 func TestShouldOverwrite_UsesUnifiedOverwritePrompter(t *testing.T) {
 	root := t.TempDir()
-	managedPath := filepath.Join(root, ".agent-layer", "commands.allow")
+	managedPath := filepath.Join(root, ".agent-layer", "gitignore.block")
 	if err := os.MkdirAll(filepath.Dir(managedPath), 0o700); err != nil {
 		t.Fatalf("mkdir managed dir: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestResolveOverwriteAllDecisions_NoDiffsSkipsPrompt(t *testing.T) {
 
 func TestResolveOverwriteAllDecisions_UnifiedPromptError(t *testing.T) {
 	root := t.TempDir()
-	managedPath := filepath.Join(root, ".agent-layer", "commands.allow")
+	managedPath := filepath.Join(root, ".agent-layer", "gitignore.block")
 	if err := os.MkdirAll(filepath.Dir(managedPath), 0o700); err != nil {
 		t.Fatalf("mkdir managed dir: %v", err)
 	}
@@ -299,17 +299,17 @@ func TestLookupDiffPreview_UsesManagedPreviewCache(t *testing.T) {
 		root: t.TempDir(),
 		sys:  RealSystem{},
 		managedDiffPreviews: map[string]DiffPreview{
-			".agent-layer/commands.allow": {
-				Path: ".agent-layer/commands.allow",
+			".agent-layer/gitignore.block": {
+				Path: ".agent-layer/gitignore.block",
 			},
 		},
 	}
 
-	preview, err := inst.lookupDiffPreview(".agent-layer/commands.allow")
+	preview, err := inst.lookupDiffPreview(".agent-layer/gitignore.block")
 	if err != nil {
 		t.Fatalf("lookupDiffPreview: %v", err)
 	}
-	if preview.Path != ".agent-layer/commands.allow" {
+	if preview.Path != ".agent-layer/gitignore.block" {
 		t.Fatalf("preview path = %q, want managed cache preview", preview.Path)
 	}
 }
@@ -350,24 +350,24 @@ func TestLookupDiffPreview_NotExistFallback(t *testing.T) {
 	root := t.TempDir()
 	inst := &installer{root: root, sys: RealSystem{}}
 
-	preview, err := inst.lookupDiffPreview(".agent-layer/commands.allow")
+	preview, err := inst.lookupDiffPreview(".agent-layer/gitignore.block")
 	if err != nil {
 		t.Fatalf("lookupDiffPreview: %v", err)
 	}
-	if preview != (DiffPreview{Path: commandsAllowRelPath}) {
+	if preview != (DiffPreview{Path: ".agent-layer/gitignore.block"}) {
 		t.Fatalf("expected bare preview, got %#v", preview)
 	}
 }
 
 func TestLookupDiffPreview_BuildPreviewReadError(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, ".agent-layer", "commands.allow")
+	path := filepath.Join(root, ".agent-layer", "gitignore.block")
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		t.Fatalf("mkdir as file target: %v", err)
 	}
 
 	inst := &installer{root: root, sys: RealSystem{}}
-	if _, err := inst.lookupDiffPreview(".agent-layer/commands.allow"); err == nil {
+	if _, err := inst.lookupDiffPreview(".agent-layer/gitignore.block"); err == nil {
 		t.Fatalf("expected read error when destination path is a directory")
 	}
 }
@@ -434,10 +434,10 @@ func TestListManagedDiffs_TemplateFileDiffError(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	// Create commands.allow as a directory to cause stat error
-	allowPath := filepath.Join(alDir, "commands.allow")
-	if err := os.Mkdir(allowPath, 0o700); err != nil {
-		t.Fatalf("mkdir allow: %v", err)
+	// Create gitignore.block as a directory to cause stat error
+	blockPath := filepath.Join(alDir, "gitignore.block")
+	if err := os.Mkdir(blockPath, 0o700); err != nil {
+		t.Fatalf("mkdir block: %v", err)
 	}
 
 	inst := &installer{root: root, sys: RealSystem{}}
@@ -564,8 +564,8 @@ func TestTemplateFileMatches_ReadTemplateError(t *testing.T) {
 func TestShouldOverwrite_UnifiedDecisionCachedAcrossManagedAndMemory(t *testing.T) {
 	root := t.TempDir()
 	paths := []string{
-		".agent-layer/commands.allow",
 		".agent-layer/gitignore.block",
+		".agent-layer/templates/docs/CONTEXT.md",
 		"docs/agent-layer/ISSUES.md",
 		"docs/agent-layer/BACKLOG.md",
 	}
@@ -619,7 +619,7 @@ func TestShouldOverwrite_UnifiedDecisionCachedAcrossManagedAndMemory(t *testing.
 }
 
 func TestResolveOverwriteAllDecisions_PreviewErrorsBeforePrompt(t *testing.T) {
-	for _, rel := range []string{".agent-layer/commands.allow", "docs/agent-layer/ISSUES.md"} {
+	for _, rel := range []string{".agent-layer/gitignore.block", "docs/agent-layer/ISSUES.md"} {
 		t.Run(rel, func(t *testing.T) {
 			root := t.TempDir()
 			path := filepath.Join(root, filepath.FromSlash(rel))
@@ -653,12 +653,12 @@ func TestResolveOverwriteAllDecisions_PreviewErrorsBeforePrompt(t *testing.T) {
 
 func TestResolveOverwriteAllDecisions_PassesManagedPreviews(t *testing.T) {
 	root := t.TempDir()
-	allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	if err := os.MkdirAll(filepath.Dir(allowPath), 0o700); err != nil {
+	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
+	if err := os.MkdirAll(filepath.Dir(blockPath), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := os.WriteFile(allowPath, []byte("custom allow\n"), 0o600); err != nil {
-		t.Fatalf("write allowlist: %v", err)
+	if err := os.WriteFile(blockPath, []byte("custom block\n"), 0o600); err != nil {
+		t.Fatalf("write block: %v", err)
 	}
 
 	var promptPreviews []DiffPreview
@@ -681,8 +681,8 @@ func TestResolveOverwriteAllDecisions_PassesManagedPreviews(t *testing.T) {
 	if len(promptPreviews) == 0 {
 		t.Fatalf("expected prompt previews")
 	}
-	if promptPreviews[0].Path != commandsAllowRelPath || promptPreviews[0].UnifiedDiff == "" {
-		t.Fatalf("expected commands.allow diff preview, got %#v", promptPreviews[0])
+	if promptPreviews[0].Path != ".agent-layer/gitignore.block" || promptPreviews[0].UnifiedDiff == "" {
+		t.Fatalf("expected gitignore.block diff preview, got %#v", promptPreviews[0])
 	}
 }
 

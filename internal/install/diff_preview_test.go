@@ -304,7 +304,7 @@ func TestBuildManagedAndMemoryDiffPreviews(t *testing.T) {
 		diffMaxLines: 20,
 	}
 
-	managedEntries := []string{".agent-layer/commands.allow"}
+	managedEntries := []string{".agent-layer/gitignore.block"}
 	memoryEntries := []string{"docs/agent-layer/BACKLOG.md"}
 
 	managedPreviews, managedIndex, err := inst.buildManagedDiffPreviews(managedEntries)

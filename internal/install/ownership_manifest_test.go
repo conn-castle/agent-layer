@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
@@ -37,7 +39,7 @@ func TestLoadTemplateManifestByVersion_BackfillTags(t *testing.T) {
 		if !ok {
 			t.Fatalf("manifest %s missing commands.allow entry", ver)
 		}
-		if allowEntry.PolicyID != ownershipPolicyAllowlist {
+		if allowEntry.PolicyID != "allowlist_lines_v1" {
 			t.Fatalf("manifest %s commands.allow policy_id = %q", ver, allowEntry.PolicyID)
 		}
 	}
@@ -138,12 +140,12 @@ func TestRun_WritesManagedBaselineState(t *testing.T) {
 
 func TestRun_DoesNotWriteBaselineWhenManagedDiffsRemain(t *testing.T) {
 	root := t.TempDir()
-	allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	if err := os.MkdirAll(filepath.Dir(allowPath), 0o700); err != nil {
-		t.Fatalf("mkdir allow dir: %v", err)
+	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
+	if err := os.MkdirAll(filepath.Dir(blockPath), 0o700); err != nil {
+		t.Fatalf("mkdir block dir: %v", err)
 	}
-	if err := os.WriteFile(allowPath, []byte("custom allow\n"), 0o600); err != nil {
-		t.Fatalf("write custom allow: %v", err)
+	if err := os.WriteFile(blockPath, []byte("custom block\n"), 0o600); err != nil {
+		t.Fatalf("write custom block: %v", err)
 	}
 	if err := Run(root, Options{System: RealSystem{}}); err != nil {
 		t.Fatalf("run install with preexisting diff: %v", err)
@@ -311,24 +313,53 @@ func TestWriteManagedBaselineState_ErrorPaths(t *testing.T) {
 	}
 }
 
-func TestRun_WritesManagedBaselineSourceUpgrade(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("first run: %v", err)
-	}
-	allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	if err := os.WriteFile(allowPath, []byte("custom allow\n"), 0o600); err != nil {
-		t.Fatalf("write custom allow: %v", err)
-	}
-	if err := Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter()}); err != nil {
-		t.Fatalf("overwrite run: %v", err)
-	}
-	state, err := readManagedBaselineState(root, RealSystem{})
-	if err != nil {
-		t.Fatalf("read state: %v", err)
-	}
-	if state.Source != BaselineStateSourceWrittenByUpgrade {
-		t.Fatalf("source = %q, want %q", state.Source, BaselineStateSourceWrittenByUpgrade)
+func TestUpgradePreservesUserOwnedCommandsAllow(t *testing.T) {
+	sys := RealSystem{}
+	manifest, err := loadTemplateManifestByVersion("1.9.0")
+	require.NoError(t, err)
+	legacyEntry, ok := manifestFileMap(manifest.Files)[commandsAllowRelPath]
+	require.True(t, ok, "historical manifest must contain the legacy allowlist policy")
+
+	for _, tc := range []struct {
+		name     string
+		contents string
+	}{
+		{name: "narrowed", contents: "git status\n"},
+		{name: "empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			require.NoError(t, Run(root, Options{System: sys, PinVersion: "1.9.0"}))
+			state, err := readManagedBaselineState(root, sys)
+			require.NoError(t, err)
+			require.NotContains(t, manifestFileMap(state.Files), commandsAllowRelPath)
+			state.Files = append(state.Files, legacyEntry)
+			require.NoError(t, writeManagedBaselineState(root, sys, state))
+
+			allowPath := filepath.Join(root, filepath.FromSlash(commandsAllowRelPath))
+			require.NoError(t, os.WriteFile(allowPath, []byte(tc.contents), 0o600))
+
+			plan, err := BuildUpgradePlan(root, UpgradePlanOptions{System: sys, TargetPinVersion: "1.9.1"})
+			require.NoError(t, err)
+			require.Nil(t, findUpgradeChange(plan.TemplateUpdates, commandsAllowRelPath))
+			require.Nil(t, findUpgradeChange(plan.TemplateRemovalsOrOrphans, commandsAllowRelPath))
+
+			prompter := autoApprovePrompter()
+			prompter.OverwriteAllUnifiedPreviewFunc = func(managed, _ []DiffPreview) (bool, bool, error) {
+				for _, preview := range managed {
+					require.NotEqual(t, commandsAllowRelPath, preview.Path)
+				}
+				return true, true, nil
+			}
+			require.NoError(t, Run(root, Options{System: sys, PinVersion: "1.9.1", Overwrite: true, Prompter: prompter}))
+			assertFileContent(t, allowPath, tc.contents)
+
+			state, err = readManagedBaselineState(root, sys)
+			require.NoError(t, err)
+			require.Equal(t, BaselineStateSourceWrittenByUpgrade, state.Source)
+			require.Equal(t, "1.9.1", state.BaselineVersion)
+			require.NotContains(t, manifestFileMap(state.Files), commandsAllowRelPath)
+		})
 	}
 }
 
@@ -587,8 +618,7 @@ func TestWriteManagedBaselineIfConsistent_EarlyReturnAndBaselineReadError(t *tes
 func TestEncodeReleaseTemplateManifest(t *testing.T) {
 	generatedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("x", 3600))
 	data, err := EncodeReleaseTemplateManifest("v1.2.3", generatedAt, map[string][]byte{
-		commandsAllowRelPath: []byte("b\r\na\n# comment\nb\n"),
-		issuesPath:           []byte("# Issues\n" + ownershipMarkerEntriesStart + "\n- local\n"),
+		issuesPath: []byte("# Issues\n" + ownershipMarkerEntriesStart + "\n- local\n"),
 		".agent-layer/skills/custom-cli/SKILL.md":     []byte("skill"),
 		".agent-layer/skills/agent-dispatch/SKILL.md": []byte("core skill under a runtime-only legacy prefix"),
 		".agent-layer/instructions/00_base.md":        []byte("base"),
@@ -611,7 +641,6 @@ func TestEncodeReleaseTemplateManifest(t *testing.T) {
 		t.Fatalf("metadata = %#v", manifest.Metadata)
 	}
 	wantPolicies := []struct{ path, policy string }{
-		{".agent-layer/commands.allow", ownershipPolicyAllowlist},
 		{".agent-layer/instructions/00_base.md", ""},
 		{".agent-layer/skills/agent-dispatch/SKILL.md", ""},
 		{".agent-layer/skills/custom-cli/SKILL.md", ownershipPolicyCatalogSkills},
@@ -625,13 +654,7 @@ func TestEncodeReleaseTemplateManifest(t *testing.T) {
 			t.Fatalf("files[%d] = %s/%s, want %s/%s", i, manifest.Files[i].Path, manifest.Files[i].PolicyID, want.path, want.policy)
 		}
 	}
-	allow, err := parseAllowlistPolicyPayload(manifest.Files[0].PolicyPayload)
-	if err != nil {
-		t.Fatalf("allowlist payload: %v", err)
-	}
-	if strings.Join(allow.UpstreamSet, ",") != "a,b" {
-		t.Fatalf("allowlist upstream set = %v", allow.UpstreamSet)
-	}
+
 }
 
 func TestEncodeReleaseTemplateManifest_Errors(t *testing.T) {

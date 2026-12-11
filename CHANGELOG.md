@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+- Preserve existing `.agent-layer/commands.allow` files during upgrades, including empty allowlists. Config loading and `al sync` accept a missing allowlist in `mcp`, `none`, and `yolo` approval modes.
+
 ## v1.9.1 - 2026-12-10
 
 ### Changed

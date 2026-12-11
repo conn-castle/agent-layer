@@ -67,11 +67,6 @@ func TestOwnershipPolicyForPath_CatalogSkills(t *testing.T) {
 			path: "docs/agent-layer/ISSUES.md",
 			want: ownershipPolicyMemoryEntries,
 		},
-		{
-			name: "commands.allow still allowlist_lines_v1",
-			path: commandsAllowRelPath,
-			want: ownershipPolicyAllowlist,
-		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

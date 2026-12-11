@@ -1089,20 +1089,14 @@ func TestWriteTemplateFile_MkdirAllErrorAfterNotExist(t *testing.T) {
 	}
 }
 
-func TestWriteTemplateFiles_UnreadableSeedFails(t *testing.T) {
+func TestWriteTemplateFiles_SeedInspectionFailure(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, ".agent-layer", "config.toml")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("custom"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	path := filepath.Join(root, filepath.FromSlash(commandsAllowRelPath))
 	sys := newFaultSystem(RealSystem{})
-	sys.readErrs[normalizePath(path)] = errors.New("seed read failed")
+	sys.lstatErrs[normalizePath(path)] = errors.New("seed inspection failed")
 	inst := &installer{root: root, sys: sys}
-	if err := inst.templates().writeTemplateFiles(); err == nil || !strings.Contains(err.Error(), "failed to read "+path+": seed read failed") {
-		t.Fatalf("expected seed read error, got %v", err)
+	if err := inst.templates().writeTemplateFiles(); err == nil || !strings.Contains(err.Error(), "failed to stat "+path+": seed inspection failed") {
+		t.Fatalf("expected seed inspection error, got %v", err)
 	}
 }
 

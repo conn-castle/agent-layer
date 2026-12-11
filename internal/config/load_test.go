@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
@@ -297,70 +299,36 @@ enabled = false
 }
 
 func TestLoadProjectConfigMissingCommandsAllow(t *testing.T) {
-	root := t.TempDir()
-	paths := DefaultPaths(root)
+	for _, tc := range []struct {
+		mode     string
+		required bool
+	}{
+		{mode: ApprovalModeAll, required: true},
+		{mode: ApprovalModeCommands, required: true},
+		{mode: ApprovalModeMCP},
+		{mode: ApprovalModeNone},
+		{mode: ApprovalModeYOLO},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			root := t.TempDir()
+			paths := DefaultPaths(root)
+			require.NoError(t, os.MkdirAll(paths.InstructionsDir, 0o700))
+			require.NoError(t, os.MkdirAll(paths.SkillsDir, 0o700))
+			config, err := templates.Read("config.toml")
+			require.NoError(t, err)
+			configText := strings.Replace(string(config), `mode = "all"`, `mode = "`+tc.mode+`"`, 1)
+			require.NoError(t, os.WriteFile(paths.ConfigPath, []byte(configText), 0o600))
 
-	if err := os.MkdirAll(paths.InstructionsDir, 0o700); err != nil {
-		t.Fatalf("mkdir instructions: %v", err)
-	}
-	if err := os.MkdirAll(paths.SkillsDir, 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
-	}
-	config := `
-[[instructions.local]]
-selectors = ["00_rules.md"]
-order = 0
-
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-
-[agents.claude]
-enabled = true
-
-[agents.claude_vscode]
-enabled = true
-
-[agents.codex]
-enabled = true
-
-[agents.vscode]
-enabled = true
-
-[agents.copilot_cli]
-enabled = false
-
-[agents.grok]
-enabled = false
-`
-	if err := os.WriteFile(paths.ConfigPath, []byte(config), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	if err := os.WriteFile(paths.EnvPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte("base"), 0o600); err != nil {
-		t.Fatalf("write instructions: %v", err)
-	}
-	cmdContent := `---
-name: hello
-description: test command
----
-
-Do it.`
-	helloDir := filepath.Join(paths.SkillsDir, "hello")
-	if err := os.MkdirAll(helloDir, 0o700); err != nil {
-		t.Fatalf("mkdir skill dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(helloDir, "SKILL.md"), []byte(cmdContent), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-
-	_, err := LoadProjectConfig(root)
-	if err == nil || !strings.Contains(err.Error(), "missing commands allowlist") {
-		t.Fatalf("expected missing commands allowlist error, got %v", err)
+			project, err := LoadProjectConfig(root)
+			if tc.required {
+				require.ErrorIs(t, err, os.ErrNotExist)
+				require.ErrorContains(t, err, "missing commands allowlist")
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tc.mode, project.Config.Approvals.Mode)
+				require.Empty(t, project.CommandsAllow)
+			}
+		})
 	}
 }
 

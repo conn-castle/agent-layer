@@ -81,61 +81,9 @@ func TestCheckRemovalEvidence_MissingBaselineAndDefaultFallback(t *testing.T) {
 	}
 }
 
-func TestCheckOwnershipEvidence_CanonicalMixedAndReordered(t *testing.T) {
-	root := t.TempDir()
-	relPath := commandsAllowRelPath
-	baselineContent := []byte("git status\ngit diff\n")
-
-	baselineComp, err := buildOwnershipComparable(relPath, baselineContent)
-	if err != nil {
-		t.Fatalf("build baseline comparable: %v", err)
-	}
-	baselinePayload, err := ownershipPolicyPayload(baselineComp)
-	if err != nil {
-		t.Fatalf("build baseline payload: %v", err)
-	}
-	state := managedBaselineState{
-		SchemaVersion:   baselineStateSchemaVersion,
-		BaselineVersion: "0.7.0",
-		Source:          BaselineStateSourceWrittenByInit,
-		CreatedAt:       "2026-02-09T00:00:00Z",
-		UpdatedAt:       "2026-02-09T00:00:00Z",
-		Files: []manifestFileEntry{{
-			Path:               relPath,
-			FullHashNormalized: baselineComp.FullHash,
-			PolicyID:           baselineComp.PolicyID,
-			PolicyPayload:      baselinePayload,
-		}},
-	}
-	if err := writeManagedBaselineState(root, RealSystem{}, state); err != nil {
-		t.Fatalf("write baseline state: %v", err)
-	}
-
-	inst := &installer{root: root, sys: RealSystem{}}
-	err = inst.checkOwnershipEvidence(
-		relPath,
-		[]byte("git status\ngit diff\ngit rev-parse --show-toplevel\n"),
-		[]byte("git status\ngit diff\ngit log --oneline\n"),
-		false,
-	)
-	if err != nil {
-		t.Fatalf("classify mixed: %v", err)
-	}
-
-	err = inst.checkOwnershipEvidence(
-		relPath,
-		[]byte("git diff\ngit status\n"),
-		[]byte("git status\ngit diff\n"),
-		false,
-	)
-	if err != nil {
-		t.Fatalf("classify reordered: %v", err)
-	}
-}
-
 func TestCheckOwnershipEvidence_PolicyMismatch(t *testing.T) {
 	root := t.TempDir()
-	relPath := commandsAllowRelPath
+	relPath := ".agent-layer/gitignore.block"
 	rawPayload := []byte(`{"marker":"` + ownershipMarkerEntriesStart + `","managed_section_hash":"abc"}`)
 	state := managedBaselineState{
 		SchemaVersion:   baselineStateSchemaVersion,
@@ -155,7 +103,7 @@ func TestCheckOwnershipEvidence_PolicyMismatch(t *testing.T) {
 	}
 
 	inst := &installer{root: root, sys: RealSystem{}}
-	err := inst.checkOwnershipEvidence(relPath, []byte("git status\n"), []byte("git status\n"), false)
+	err := inst.checkOwnershipEvidence(relPath, []byte("# custom block\n"), []byte("# custom block\n"), false)
 	if err != nil {
 		t.Fatalf("checkOwnershipEvidence: %v", err)
 	}
@@ -163,8 +111,8 @@ func TestCheckOwnershipEvidence_PolicyMismatch(t *testing.T) {
 
 func TestCheckBaselineEvidence_PinManifestAndLegacyPaths(t *testing.T) {
 	root := t.TempDir()
-	relPath := commandsAllowRelPath
-	localComp, err := buildOwnershipComparable(relPath, []byte("git status\n"))
+	relPath := ".agent-layer/gitignore.block"
+	localComp, err := buildOwnershipComparable(relPath, []byte("# custom block\n"))
 	if err != nil {
 		t.Fatalf("build local comparable: %v", err)
 	}
@@ -199,8 +147,8 @@ func TestCheckBaselineEvidence_PinManifestAndLegacyPaths(t *testing.T) {
 
 func TestCheckBaselineEvidence_ReadErrors(t *testing.T) {
 	root := t.TempDir()
-	relPath := commandsAllowRelPath
-	localComp, err := buildOwnershipComparable(relPath, []byte("git status\n"))
+	relPath := ".agent-layer/gitignore.block"
+	localComp, err := buildOwnershipComparable(relPath, []byte("# custom block\n"))
 	if err != nil {
 		t.Fatalf("build local comparable: %v", err)
 	}
@@ -246,6 +194,9 @@ func TestMatchAnyOtherManifest(t *testing.T) {
 	for pinnedVersion, manifest := range manifests {
 		entries := manifestFileMap(manifest.Files)
 		for path, entry := range entries {
+			if path == commandsAllowRelPath {
+				continue
+			}
 			comp, compErr := comparableFromManifestEntry(entry)
 			if compErr != nil {
 				t.Fatalf("comparable from entry: %v", compErr)
@@ -317,9 +268,9 @@ func TestCheckBaselineEvidence_ShortCircuits(t *testing.T) {
 		sys := newFaultSystem(RealSystem{})
 		sys.readErrs[filepath.Join(root, ".agent-layer", "al.version")] = errors.New("pin must not be read")
 		inst := &installer{root: root, sys: sys}
-		comp, err := buildOwnershipComparable(commandsAllowRelPath, []byte("custom\n"))
+		comp, err := buildOwnershipComparable(".agent-layer/gitignore.block", []byte("custom\n"))
 		require.NoError(t, err)
-		require.NoError(t, inst.checkBaselineEvidence(commandsAllowRelPath, comp))
+		require.NoError(t, inst.checkBaselineEvidence(".agent-layer/gitignore.block", comp))
 	})
 	for _, gate := range []string{"equal pinned key", "different pinned key", "different pinned policy"} {
 		t.Run(gate, func(t *testing.T) {

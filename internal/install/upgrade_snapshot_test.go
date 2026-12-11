@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/launchers"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
 func TestRunWithOverwrite_WritesAppliedUpgradeSnapshot(t *testing.T) {
@@ -91,6 +92,42 @@ func TestRunWithOverwrite_RollbackRestoresGitignoreOnFailure(t *testing.T) {
 	}
 	if snapshot.FailureStep != "writeVSCodeLaunchers" {
 		t.Fatalf("snapshot failure_step = %q, want writeVSCodeLaunchers", snapshot.FailureStep)
+	}
+}
+
+func TestRunWithOverwrite_RollbackCommandsAllowSeedOnFailure(t *testing.T) {
+	for _, name := range []string{"missing", "existing"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			require.NoError(t, Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}))
+			const relPath = ".agent-layer/commands.allow"
+			path := filepath.Join(root, filepath.FromSlash(relPath))
+			existing := []byte("# project-owned approvals\ngit status\n")
+			if name == "missing" {
+				require.NoError(t, os.Remove(path))
+			} else {
+				require.NoError(t, os.WriteFile(path, existing, 0o600))
+			}
+
+			launcherErr := errors.New("launcher write failed")
+			sys := &writeFailOnceSystem{base: RealSystem{}, failPath: launchers.VSCodePaths(root).Command, err: launcherErr}
+			err := Run(root, Options{System: sys, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"})
+			require.ErrorIs(t, err, launcherErr)
+			snapshot := latestSnapshot(t, root)
+			require.Equal(t, upgradeSnapshotStatusAutoRolledBack, snapshot.Status)
+			entry, captured := findSnapshotEntry(snapshot, relPath)
+			if name == "missing" {
+				_, err := os.Lstat(path)
+				require.ErrorIs(t, err, os.ErrNotExist)
+				require.True(t, captured)
+				require.Equal(t, upgradeSnapshotEntryKindAbsent, entry.Kind)
+			} else {
+				data, err := os.ReadFile(path) // #nosec G304 -- path is inside t.TempDir.
+				require.NoError(t, err)
+				require.Equal(t, existing, data)
+				require.False(t, captured)
+			}
+		})
 	}
 }
 

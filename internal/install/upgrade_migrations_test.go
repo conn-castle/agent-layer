@@ -328,9 +328,9 @@ func TestBuildUpgradePlan_ManifestCoverageFiltersTemplateUpdates(t *testing.T) {
 		t.Fatalf("seed repo: %v", err)
 	}
 
-	commandsAllowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	if err := os.WriteFile(commandsAllowPath, []byte("echo custom\n"), 0o600); err != nil {
-		t.Fatalf("write custom commands.allow: %v", err)
+	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
+	if err := os.WriteFile(blockPath, []byte("# custom block\n"), 0o600); err != nil {
+		t.Fatalf("write custom gitignore.block: %v", err)
 	}
 
 	withMigrationManifestOverride(t, "1.1.0", `{
@@ -343,7 +343,7 @@ func TestBuildUpgradePlan_ManifestCoverageFiltersTemplateUpdates(t *testing.T) {
       "kind": "delete_generated_artifact",
       "rationale": "Cover path to suppress template update diff",
       "source_agnostic": true,
-      "path": ".agent-layer/commands.allow"
+      "path": ".agent-layer/gitignore.block"
     }
   ]
 }`)
@@ -352,7 +352,7 @@ func TestBuildUpgradePlan_ManifestCoverageFiltersTemplateUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build upgrade plan: %v", err)
 	}
-	if findUpgradeChange(plan.TemplateUpdates, ".agent-layer/commands.allow") != nil {
+	if findUpgradeChange(plan.TemplateUpdates, ".agent-layer/gitignore.block") != nil {
 		t.Fatalf("expected manifest-covered update to be filtered from template updates: %#v", plan.TemplateUpdates)
 	}
 }

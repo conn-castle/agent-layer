@@ -12,7 +12,7 @@ func TestOwnershipPolicyForPath(t *testing.T) {
 		path string
 		want string
 	}{
-		{path: commandsAllowRelPath, want: ownershipPolicyAllowlist},
+		{path: commandsAllowRelPath, want: ""},
 		{path: "docs/agent-layer/ROADMAP.md", want: ownershipPolicyMemoryRoadmap},
 		{path: "docs/agent-layer/BACKLOG.md", want: ownershipPolicyMemoryEntries},
 		{path: "docs/agent-layer/CONTEXT.md", want: ownershipPolicyMemoryEntries},
@@ -75,25 +75,6 @@ func TestOwnershipPolicyPayload_RoundTrip(t *testing.T) {
 		t.Fatalf("managed hash mismatch: got %q want %q", memoryParsed.ManagedSectionHash, memoryComp.ManagedHash)
 	}
 
-	allowContent := "# comment\n\nbeta\na1\nbeta\n"
-	allowComp, err := buildOwnershipComparable(commandsAllowRelPath, []byte(allowContent))
-	if err != nil {
-		t.Fatalf("build allow comparable: %v", err)
-	}
-	allowPayload, err := ownershipPolicyPayload(allowComp)
-	if err != nil {
-		t.Fatalf("ownershipPolicyPayload(allowlist): %v", err)
-	}
-	allowParsed, err := parseAllowlistPolicyPayload(allowPayload)
-	if err != nil {
-		t.Fatalf("parseAllowlistPolicyPayload: %v", err)
-	}
-	if allowParsed.UpstreamSetHash != allowComp.AllowHash {
-		t.Fatalf("allowlist hash mismatch: got %q want %q", allowParsed.UpstreamSetHash, allowComp.AllowHash)
-	}
-	if len(allowParsed.UpstreamSet) != 2 {
-		t.Fatalf("expected deduped set length 2, got %d", len(allowParsed.UpstreamSet))
-	}
 }
 
 func TestParseMemoryPolicyPayload_ErrorPaths(t *testing.T) {
@@ -126,59 +107,10 @@ func TestParseMemoryPolicyPayload_ErrorPaths(t *testing.T) {
 	}
 }
 
-func TestParseAllowlistPolicyPayload_AdditionalErrorPaths(t *testing.T) {
-	if _, err := parseAllowlistPolicyPayload(json.RawMessage("{bad")); err == nil {
-		t.Fatal("expected decode error")
-	}
-	noHash, err := json.Marshal(allowlistPolicyPayload{UpstreamSet: []string{"git status"}})
-	if err != nil {
-		t.Fatalf("marshal noHash: %v", err)
-	}
-	if _, err := parseAllowlistPolicyPayload(noHash); err == nil {
-		t.Fatal("expected missing hash error")
-	}
-	noSet, err := json.Marshal(allowlistPolicyPayload{UpstreamSetHash: "abc"})
-	if err != nil {
-		t.Fatalf("marshal noSet: %v", err)
-	}
-	if _, err := parseAllowlistPolicyPayload(noSet); err == nil {
-		t.Fatal("expected missing set error")
-	}
-
-	dupPayload := allowlistPolicyPayload{
-		UpstreamSet: []string{"git status", "git status"},
-	}
-	hashBuilder := strings.Builder{}
-	hashBuilder.WriteString("git status\n")
-	dupPayload.UpstreamSetHash = hashOwnershipString(hashBuilder.String())
-	dupRaw, err := json.Marshal(dupPayload)
-	if err != nil {
-		t.Fatalf("marshal dup payload: %v", err)
-	}
-	if _, err := parseAllowlistPolicyPayload(dupRaw); err == nil {
-		t.Fatal("expected duplicate set error")
-	}
-}
-
 func TestComparableFromManifestEntry_MissingFullHash(t *testing.T) {
 	_, err := comparableFromManifestEntry(manifestFileEntry{Path: ".agent-layer/config.toml", FullHashNormalized: ""})
 	if err == nil {
 		t.Fatal("expected missing full hash error")
-	}
-}
-
-func TestValidatePolicyPayload_PassThrough(t *testing.T) {
-	comp := ownershipComparable{
-		PolicyID:  ownershipPolicyAllowlist,
-		AllowSet:  []string{"git status"},
-		AllowHash: hashOwnershipString("git status\n"),
-	}
-	raw, err := ownershipPolicyPayload(comp)
-	if err != nil {
-		t.Fatalf("ownershipPolicyPayload: %v", err)
-	}
-	if _, err := validatePolicyPayload(ownershipPolicyAllowlist, raw); err != nil {
-		t.Fatalf("validatePolicyPayload: %v", err)
 	}
 }
 
@@ -188,11 +120,6 @@ func TestComparableFromManifestEntry_ErrorPaths(t *testing.T) {
 		t.Fatal("expected unknown policy error")
 	}
 
-	_, err = comparableFromManifestEntry(manifestFileEntry{Path: "x", FullHashNormalized: "abc", PolicyID: ownershipPolicyAllowlist})
-	if err == nil {
-		t.Fatal("expected allowlist payload error")
-	}
-
 	payload, marshalErr := json.Marshal(memoryPolicyPayload{Marker: ownershipMarkerEntriesStart, ManagedSectionHash: "hash"})
 	if marshalErr != nil {
 		t.Fatalf("marshal payload: %v", marshalErr)
@@ -200,25 +127,6 @@ func TestComparableFromManifestEntry_ErrorPaths(t *testing.T) {
 	_, err = comparableFromManifestEntry(manifestFileEntry{Path: "x", FullHashNormalized: "abc", PolicyID: ownershipPolicyMemoryRoadmap, PolicyPayload: payload})
 	if err == nil {
 		t.Fatal("expected marker mismatch error")
-	}
-}
-
-func TestParseAllowlistPolicyPayload_ErrorPaths(t *testing.T) {
-	_, err := parseAllowlistPolicyPayload(nil)
-	if err == nil {
-		t.Fatal("expected empty payload error")
-	}
-
-	badHashPayload, marshalErr := json.Marshal(allowlistPolicyPayload{
-		UpstreamSet:     []string{"git status"},
-		UpstreamSetHash: "invalid",
-	})
-	if marshalErr != nil {
-		t.Fatalf("marshal payload: %v", marshalErr)
-	}
-	_, err = parseAllowlistPolicyPayload(badHashPayload)
-	if err == nil {
-		t.Fatal("expected hash mismatch error")
 	}
 }
 

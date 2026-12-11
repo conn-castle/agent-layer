@@ -120,7 +120,10 @@ func LoadProjectConfigWithConfigForWorkspaceFS(fsys fs.FS, configRoot, workspace
 
 	commandsAllow, err := LoadCommandsAllowFS(fsys, configRoot, paths.CommandsAllow)
 	if err != nil {
-		return nil, err
+		mode := cfg.Approvals.Mode
+		if !errors.Is(err, fs.ErrNotExist) || mode == ApprovalModeCommands || mode == ApprovalModeAll {
+			return nil, err
+		}
 	}
 
 	return &ProjectConfig{
