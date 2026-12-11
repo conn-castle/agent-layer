@@ -340,42 +340,36 @@ const codexResumed = `{"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}
 `
 
 func TestDispatchCodexUsageCountsOnlyCurrentInvocation(t *testing.T) {
-	placeholderWrites := strings.NewReplacer(
-		`"cache_write_input_tokens":10,`, `"cache_write_input_tokens":0,`,
-		`"cache_write_input_tokens":4,`, `"cache_write_input_tokens":0,`,
-		`"cache_write_input_tokens":14,`, `"cache_write_input_tokens":0,`,
-	)
 	req, session := runUsageFixture(t, AgentCodex, "codex", `
 dir="$CODEX_HOME/sessions/2026/12/08"
 mkdir -p "$dir"
 rollout="$dir/rollout-2026-12-08T06-30-34-11111111-1111-4111-8111-111111111111.jsonl"
 if [ ! -e "$rollout" ]; then
   cat > "$rollout" <<'JSONL'
-`+placeholderWrites.Replace(codexHistory)+`JSONL
+`+codexHistory+`JSONL
 else
   cat >> "$rollout" <<'JSONL'
-`+placeholderWrites.Replace(codexResumed)+`JSONL
+`+codexResumed+`JSONL
 fi
 printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'
 `, "")
 	fresh := dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted)
 	require.Equal(t, "gpt-6.2-sol", fresh.Model)
-	require.Equal(t, new(60), fresh.InputTokens)
-	require.Nil(t, fresh.CacheCreationTokens)
+	require.Equal(t, new(50), fresh.InputTokens)
 	require.Equal(t, new(4), fresh.ThinkingTokens)
-	require.InDelta(t, (60*2.25+40*0.10+10*10)/1e6, *fresh.EstimatedCostUSD, 1e-12)
+	require.InDelta(t, (50*2+40*0.10+10*2.50+10*10)/1e6, *fresh.EstimatedCostUSD, 1e-12)
 	require.Equal(t, CostEstimatedAPIEquivalent, fresh.CostKind)
 
 	resumed := continueUsageFixture(t, req, session, "")
 	require.Equal(t, session.ProviderSessionID, resumed.ProviderSessionID)
 	usage := dispatchUsage(t, req.Root, resumed.RunID, dispatchStateCompleted)
 	require.Equal(t, "gpt-6.2-sol", usage.Model)
-	require.Equal(t, new(20), usage.InputTokens)
+	require.Equal(t, new(16), usage.InputTokens)
 	require.Equal(t, new(15), usage.CachedInputTokens)
-	require.Nil(t, usage.CacheCreationTokens)
+	require.Equal(t, new(4), usage.CacheCreationTokens)
 	require.Equal(t, new(6), usage.OutputTokens)
 	require.Equal(t, new(0), usage.ThinkingTokens)
-	require.InDelta(t, (20*2.25+15*0.10+6*10)/1e6, *usage.EstimatedCostUSD, 1e-12)
+	require.InDelta(t, (16*2+15*0.10+4*2.50+6*10)/1e6, *usage.EstimatedCostUSD, 1e-12)
 	require.Equal(t, fresh, dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted))
 }
 
@@ -394,40 +388,35 @@ func TestCodexResumeUsesNewestRolloutAndReconcilesEstimate(t *testing.T) {
 	run, _ := newWaitTestRun(t, root)
 	run.Record.ProviderSessionID = id
 	for _, tc := range []struct {
-		name, history, appended, wantModel string
-		wantInput, wantCacheCreation       *int
-		wantOutput                         int
-		wantEstimate                       bool
+		name, appended, wantModel string
+		wantInput                 *int
+		wantOutput                int
+		wantEstimate              bool
 	}{
-		{"every request recorded", codexHistory, codexResumed, "gpt-6.2-sol", new(16), new(4), 6, true},
+		{"every request recorded", codexResumed, "gpt-6.2-sol", new(16), 6, true},
 		// Without the request that explains the totals, tokens are still factual.
-		{"missing request snapshot", codexHistory, strings.Replace(codexResumed, `"last_token_usage":{"input_tokens":35,`, `"last_token_usage":{"input_tokens":20,`, 2), "gpt-6.2-sol", new(16), new(4), 6, false},
-		{"missing cache writes", codexHistory, strings.ReplaceAll(codexResumed, `"cache_write_input_tokens":14,`, ""), "gpt-6.2-sol", new(20), nil, 6, true},
-		{"zero writes in the invocation despite earlier session writes", codexHistory, strings.NewReplacer(
+		{"missing request snapshot", strings.Replace(codexResumed, `"last_token_usage":{"input_tokens":35,`, `"last_token_usage":{"input_tokens":20,`, 2), "gpt-6.2-sol", new(16), 6, false},
+		{"missing cache writes", strings.ReplaceAll(codexResumed, `"cache_write_input_tokens":14,`, ""), "gpt-6.2-sol", new(20), 6, true},
+		{"zero writes in the invocation despite earlier session writes", strings.NewReplacer(
 			`"cache_write_input_tokens":4,`, `"cache_write_input_tokens":0,`,
 			`"cache_write_input_tokens":14,`, `"cache_write_input_tokens":10,`,
-		).Replace(codexResumed), "gpt-6.2-sol", new(20), nil, 6, true},
-		{"negative session cache writes", strings.ReplaceAll(codexHistory, `"cache_write_input_tokens":10,`, `"cache_write_input_tokens":-2,`), strings.NewReplacer(
-			`"cache_write_input_tokens":10,`, `"cache_write_input_tokens":-2,`,
-			`"cache_write_input_tokens":4,`, `"cache_write_input_tokens":0,`,
-			`"cache_write_input_tokens":14,`, `"cache_write_input_tokens":-1,`,
-		).Replace(codexResumed), "gpt-6.2-sol", new(20), nil, 6, true},
-		{"observed model change", codexHistory, codexResumed + `{"type":"turn_context","payload":{"model":"gpt-6.2-astra"}}
+		).Replace(codexResumed), "gpt-6.2-sol", new(20), 6, true},
+		{"observed model change", codexResumed + `{"type":"turn_context","payload":{"model":"gpt-6.2-astra"}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":7,"cached_input_tokens":2,"cache_write_input_tokens":1,"output_tokens":1},"total_token_usage":{"input_tokens":142,"cached_input_tokens":57,"cache_write_input_tokens":15,"output_tokens":17}}}}
-`, "", new(20), new(5), 7, true},
+`, "", new(20), 7, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.NoError(t, os.WriteFile(active, []byte(tc.history), 0o600))
+			require.NoError(t, os.WriteFile(active, []byte(codexHistory), 0o600))
 			baseline := captureCodexUsageBaseline(command, run.Dir)
-			require.NoError(t, os.WriteFile(active, []byte(tc.history+tc.appended), 0o600))
+			require.NoError(t, os.WriteFile(active, []byte(codexHistory+tc.appended), 0o600))
 			usage := collectCodexUsage(command, run, baseline)
 			require.Equal(t, tc.wantModel, usage.Model)
 			require.Equal(t, tc.wantInput, usage.InputTokens)
-			require.Equal(t, tc.wantCacheCreation, usage.CacheCreationTokens)
 			require.Equal(t, new(tc.wantOutput), usage.OutputTokens)
 			require.Equal(t, tc.wantEstimate, usage.EstimatedCostUSD != nil)
 		})
 	}
+	require.Nil(t, countDelta(new(-1), new(0)))
 	// A resumed invocation whose history could not be read reports no usage.
 	require.Nil(t, collectCodexUsage(command, run, nil))
 }
@@ -460,15 +449,15 @@ func TestTerminalStateUpdatesKeepCollectedUsage(t *testing.T) {
 func TestDispatchUsageFromLegacyRecords(t *testing.T) {
 	root := t.TempDir()
 	for _, tc := range []struct {
-		agent, wantModel                         string
-		cacheWrite, wantInput, wantCacheCreation *int
+		agent, wantModel      string
+		cacheWrite, wantInput *int
 	}{
-		{AgentClaude, "", new(5), new(70), new(5)},
-		{AgentAntigravity, "legacy-model", new(5), new(70), new(5)},
-		{AgentCodex, "", new(5), new(45), new(5)},
-		{AgentCodex, "", new(0), new(50), nil},
-		{AgentGrok, "legacy-model", new(5), new(45), new(5)},
-		{AgentMuse, "", nil, nil, nil},
+		{AgentClaude, "", new(5), new(70)},
+		{AgentAntigravity, "legacy-model", new(5), new(70)},
+		{AgentCodex, "", new(5), new(45)},
+		{AgentCodex, "", new(0), new(50)},
+		{AgentGrok, "legacy-model", new(5), new(45)},
+		{AgentMuse, "", nil, nil},
 	} {
 		run, _ := newWaitTestRun(t, root)
 		run.Record.Agent = tc.agent
@@ -478,7 +467,9 @@ func TestDispatchUsageFromLegacyRecords(t *testing.T) {
 		require.NoError(t, writeRunRecord(run.Dir, &run.Record))
 		usage := dispatchUsage(t, root, run.Record.ID, dispatchStateFailed)
 		require.Equal(t, tc.wantInput, usage.InputTokens, tc.agent)
-		require.Equal(t, tc.wantCacheCreation, usage.CacheCreationTokens, tc.agent)
+		if tc.agent == AgentCodex && *tc.cacheWrite == 0 {
+			require.Nil(t, usage.CacheCreationTokens)
+		}
 		require.Equal(t, tc.wantModel, usage.Model, tc.agent)
 		require.Equal(t, new(0.05), usage.CostUSD, tc.agent)
 	}

@@ -54,10 +54,8 @@ func (record RunRecord) invocationUsage() *Usage {
 	switch record.Agent {
 	case AgentCodex:
 		usage.Tokens = (pricing.CodexTokens{
-			InputTokens:           usage.InputTokens,
-			CachedInputTokens:     usage.CachedInputTokens,
-			CacheWriteInputTokens: usage.CacheCreationTokens,
-			OutputTokens:          usage.OutputTokens,
+			InputTokens: usage.InputTokens, CachedInputTokens: usage.CachedInputTokens,
+			CacheWriteInputTokens: usage.CacheCreationTokens, OutputTokens: usage.OutputTokens,
 			ReasoningOutputTokens: usage.ThinkingTokens,
 		}).Tokens()
 	case AgentGrok, AgentMuse:
@@ -183,7 +181,7 @@ func addReported[T int | float64](left, right *T) *T {
 }
 
 func countDelta(before, after *int) *int {
-	if before == nil || after == nil || *after < *before {
+	if before == nil || after == nil || *before < 0 || *after < *before {
 		return nil
 	}
 	return new(*after - *before)

@@ -35,9 +35,8 @@ func (t CodexTokens) Tokens() Tokens {
 	return Tokens{
 		InputTokens:         CodexUncachedInput(t.InputTokens, t.CachedInputTokens, cacheCreation),
 		CachedInputTokens:   t.CachedInputTokens,
-		CacheCreationTokens: cacheCreation,
-		OutputTokens:        t.OutputTokens,
-		ThinkingTokens:      t.ReasoningOutputTokens,
+		CacheCreationTokens: cacheCreation, OutputTokens: t.OutputTokens,
+		ThinkingTokens: t.ReasoningOutputTokens,
 	}
 }
 
