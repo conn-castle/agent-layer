@@ -838,26 +838,33 @@ counter is omitted from the invocation total.
 | Field | Meaning |
 | --- | --- |
 | `model` | Effective model, when known. Omitted when the invocation uses multiple models. |
-| `input_tokens` | Uncached input tokens, excluding both cache reads and cache creation. Omitted when a required cache count is unavailable or subtraction would give a negative count. |
+| `input_tokens` | Uncached input tokens, excluding cache reads and cache creation as described below. Omitted when a required cache count is unavailable or subtraction would give a negative count. |
 | `cached_input_tokens`, `cache_creation_tokens` | Cache reads and cache creation, respectively. |
 | `output_tokens`, `thinking_tokens` | Output tokens include thinking tokens. When available, `thinking_tokens` reports the thinking portion of that output. |
 | `provider_cost_usd` | USD cost reported by the provider, when available. |
 | `estimated_cost_usd` | API-equivalent estimate from Agent Layer's pricing table. Subscription billing is separate from this estimate. The estimate is omitted when model pricing or sufficient token evidence is unavailable. |
 | `cost_usd`, `cost_kind` | The preferred cost and its provenance. `provider_reported` takes precedence over `estimated_api_equivalent`. Both fields are omitted when neither cost is available. |
 
-Token counts are omitted when unavailable, and an explicit zero is preserved.
+Token counts are omitted when unavailable. An explicit zero is preserved except
+for Codex's cache-write placeholder.
 Today Claude and Grok report their own cost, and Codex and Antigravity costs are
 estimates. Muse reports token counts only, with `input_tokens` omitted because
 its run telemetry leaves cache creation unknown.
 
 Usage is saved with the invocation. A Codex continuation reports the increase
-in session counters during that invocation. Codex omits `input_tokens` when
-the invocation's cache-write total is zero because some versions report a
-placeholder zero for unknown cache writes. Claude Code 2.1.305 and earlier
-report only session totals, so their continuations omit `usage`. Invocations
-recorded before usage collection and runs without usable telemetry also omit
-`usage`. Previously saved usage may omit `model` when the record cannot
-establish a single model for the totals.
+in session counters during that invocation. When the Codex cache-write count
+is missing, zero, or negative, `input_tokens` is the input total minus cached
+input and `cache_creation_tokens` is omitted. When Codex reports a positive
+cache-write count, `input_tokens` excludes it and `cache_creation_tokens`
+reports it. If no request reports a positive cache-write count, the cost
+estimate uses the midpoint of the range between uncached input and
+cache-creation rates. Codex records normalized by earlier builds may still
+show `cache_creation_tokens: 0` and omit `input_tokens` when inspected.
+
+Claude Code 2.1.305 and earlier report only session totals, so their
+continuations omit `usage`. Invocations recorded before usage collection and
+runs without usable telemetry also omit `usage`. Previously saved usage may
+omit `model` when the record cannot establish a single model for the totals.
 
 Agent Layer v1.9.0 rejects invocation records saved with normalized usage.
 Use a build that supports normalized usage to inspect those invocations or

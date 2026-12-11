@@ -95,10 +95,14 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline *code
 	}
 	tokens := *total
 	if before := start.tokens; before != nil {
+		cacheWriteBaseline := before.CacheWriteInputTokens
+		if cacheWriteBaseline != nil && *cacheWriteBaseline < 0 {
+			cacheWriteBaseline = nil
+		}
 		tokens = pricing.CodexTokens{
 			InputTokens:           countDelta(before.InputTokens, total.InputTokens),
 			CachedInputTokens:     countDelta(before.CachedInputTokens, total.CachedInputTokens),
-			CacheWriteInputTokens: countDelta(before.CacheWriteInputTokens, total.CacheWriteInputTokens),
+			CacheWriteInputTokens: countDelta(cacheWriteBaseline, total.CacheWriteInputTokens),
 			OutputTokens:          countDelta(before.OutputTokens, total.OutputTokens),
 			ReasoningOutputTokens: countDelta(before.ReasoningOutputTokens, total.ReasoningOutputTokens),
 		}

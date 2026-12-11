@@ -33,16 +33,18 @@ func TestStreamUsageDisjointInputAndPricing(t *testing.T) {
 	require.Nil(t, (StreamUsage{InputTokens: new(-1)}).Tokens().InputTokens)
 }
 
-func TestCodexUsageRequiresPopulatedCacheWrites(t *testing.T) {
+func TestCodexUsageAndPricing(t *testing.T) {
 	table, err := Load()
 	require.NoError(t, err)
 	for _, tc := range []struct {
-		name              string
-		writes, wantInput *int
-		wantCost          CostRange
+		name                          string
+		writes, wantInput, wantWrites *int
+		wantCost                      CostRange
 	}{
-		{"placeholder", new(0), nil, CostRange{324.0 / 1e6, 354.0 / 1e6}},
-		{"populated", new(10), new(50), CostRange{329.0 / 1e6, 329.0 / 1e6}},
+		{"missing", nil, new(60), nil, CostRange{324.0 / 1e6, 354.0 / 1e6}},
+		{"placeholder", new(0), new(60), nil, CostRange{324.0 / 1e6, 354.0 / 1e6}},
+		{"negative", new(-1), new(60), nil, CostRange{324.0 / 1e6, 354.0 / 1e6}},
+		{"populated", new(10), new(50), new(10), CostRange{329.0 / 1e6, 329.0 / 1e6}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := CodexTokens{
@@ -50,9 +52,11 @@ func TestCodexUsageRequiresPopulatedCacheWrites(t *testing.T) {
 				CacheWriteInputTokens: tc.writes, OutputTokens: new(20),
 			}
 			require.Equal(t, tc.wantInput, raw.Tokens().InputTokens)
+			require.Equal(t, tc.wantWrites, raw.Tokens().CacheCreationTokens)
 			var cost CodexCost
 			require.NoError(t, cost.AddRequest(table, "fixture", "gpt-6.2-sol", raw))
 			require.Equal(t, tc.wantCost, cost.Range())
 		})
 	}
+	require.Nil(t, CodexUncachedInput(new(100), new(101), nil))
 }

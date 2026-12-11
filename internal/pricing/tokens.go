@@ -28,10 +28,14 @@ type CodexTokenCount struct {
 
 // Tokens converts the recorded Codex counts to dispatch usage.
 func (t CodexTokens) Tokens() Tokens {
+	cacheCreation := t.CacheWriteInputTokens
+	if tokenValue(cacheCreation) <= 0 {
+		cacheCreation = nil
+	}
 	return Tokens{
-		InputTokens:         CodexUncachedInput(t.InputTokens, t.CachedInputTokens, t.CacheWriteInputTokens),
+		InputTokens:         CodexUncachedInput(t.InputTokens, t.CachedInputTokens, cacheCreation),
 		CachedInputTokens:   t.CachedInputTokens,
-		CacheCreationTokens: t.CacheWriteInputTokens, OutputTokens: t.OutputTokens,
+		CacheCreationTokens: cacheCreation, OutputTokens: t.OutputTokens,
 		ThinkingTokens: t.ReasoningOutputTokens,
 	}
 }
@@ -63,11 +67,10 @@ func (u StreamUsage) Tokens() Tokens {
 	}
 }
 
-// CodexUncachedInput requires a populated cache-write total. Some Codex
-// versions use zero as a placeholder for unknown cache writes.
+// CodexUncachedInput subtracts cache reads and any populated cache-write count.
 func CodexUncachedInput(input, read, written *int) *int {
 	if tokenValue(written) <= 0 {
-		return nil
+		written = new(0)
 	}
 	return UncachedInput(input, read, written)
 }
