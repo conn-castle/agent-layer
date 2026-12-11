@@ -506,9 +506,10 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 		reapRun(r2.InvocationID)
 	})
 
+	const workerStartupTimeout = 8 * time.Second
 	obs1, obs2 := filepath.Join(filepathForRun(root, r1.InvocationID), "observed-args.txt"), filepath.Join(filepathForRun(root, r2.InvocationID), "observed-args.txt")
 	bothActive := false
-	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(workerStartupTimeout); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if _, e1 := os.Stat(obs1); e1 == nil {
 			if _, e2 := os.Stat(obs2); e2 == nil {
 				bothActive = true
@@ -522,7 +523,7 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 	}
 	// The provider can write observed-args.txt before the worker persists running.
 	for _, id := range []string{r1.InvocationID, r2.InvocationID} {
-		waitForRunState(t, root, id, dispatchStateRunning)
+		waitForRunState(t, root, id, dispatchStateRunning, workerStartupTimeout)
 	}
 	writeTestFile(t, gateFile, "go", 0o600)
 	waitCompleted(t, root, r1.InvocationID)

@@ -152,7 +152,7 @@ func testCancelEscalatesButRetainsClaimUntilOwnedProcessIsReaped(t *testing.T, a
 	go func() { waitDone <- cmd.Wait() }()
 	cancelDone := make(chan error, 1)
 	go func() { cancelDone <- Cancel(CancelRequest{Root: root, ID: run.Record.ID}) }()
-	waitForRunState(t, root, run.Record.ID, dispatchStateCancelled)
+	waitForRunState(t, root, run.Record.ID, dispatchStateCancelled, 2*time.Second)
 	record, err := loadRunRecord(root, run.Record.ID)
 	if err != nil {
 		t.Fatal(err)

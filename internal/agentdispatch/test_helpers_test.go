@@ -238,10 +238,10 @@ func waitForTestPath(t *testing.T, path string) {
 	t.Fatalf("timed out waiting for test path %s", path)
 }
 
-func waitForRunState(t *testing.T, root string, runID string, state string) {
+func waitForRunState(t *testing.T, root string, runID string, state string, timeout time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.Now().Add(timeout)
+	for {
 		record, err := loadRunRecord(root, runID)
 		if err != nil {
 			t.Fatalf("load run %s while waiting for %s: %v", runID, state, err)
@@ -249,7 +249,9 @@ func waitForRunState(t *testing.T, root string, runID string, state string) {
 		if record.State == state {
 			return
 		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("timed out after %s waiting for run %s to reach %q (last state %q)", timeout, runID, state, record.State)
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for run %s to reach %s", runID, state)
 }

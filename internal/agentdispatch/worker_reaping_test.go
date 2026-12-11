@@ -94,7 +94,7 @@ wait "$child"`)
 		}
 	})
 	childPID := waitForProviderChildPID(t, childPath)
-	waitForRunState(t, root, started.InvocationID, dispatchStateRunning)
+	waitForRunState(t, root, started.InvocationID, dispatchStateRunning, 2*time.Second)
 	record, err := loadRunRecord(root, started.InvocationID)
 	if err != nil {
 		t.Fatal(err)
