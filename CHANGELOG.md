@@ -3,6 +3,28 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.9.1 - 2026-12-10
+
+### Changed
+- Automatic sync in linked Git worktrees now runs only on initial use. Client launches (`al <client>`) and `al dispatch` skip full workspace sync once a linked worktree has its canonical completion outputs (`.agent-layer/working` and `.agent-layer/cache` links to main and a regular `AGENTS.md`), preventing main-checkout edits from rewriting tracked `.gitignore` or generated workspace files mid-flight. Read-only preflights, warnings, Codex trust checks, and per-session dispatch overlays (`--mcp-config`, `--allow-skill`, `--no-skills`, `--skill`, and subdirectory skill projection) still run. When main's `.agent-layer/` inputs or dev-binary selection change after sync, subsequent launches and dispatches emit a non-fatal `LINKED_WORKTREE_SYNC_STALE` warning backed by a SHA-256 stamp under `<main>/.agent-layer/state/worktree-sync/`; run `al sync` inside the worktree to refresh on demand. Main checkouts keep automatic sync on every launch and dispatch (#624).
+
+### Fixed
+- Normalize `al dispatch` `usage.input_tokens` across Claude, Codex, Antigravity, Grok, and Muse to report uncached input tokens (omitting `input_tokens` when cache counts cannot support a reliable subtraction, including Codex placeholder cache-write counts), omit `usage.model` for multi-model totals, normalize previously saved invocation usage on read while preserving API-equivalent pricing estimates, and document that `output_tokens` includes thinking tokens (#623).
+- Isolate benchmark study treatment staging from host environment credentials by resolving `${VAR}` placeholders exclusively from disposable `"benchmark-placeholder"` overrides plus built-in roots instead of `.agent-layer/.env` or the host process environment (#622).
+
+### Security
+- Release builds use Go 1.27.5 to resolve six Go standard library vulnerabilities flagged by `govulncheck`. Source builders and `al-benchmark` companion installers need Go 1.27.5 or newer to include these fixes (#625).
+
+### Upgrade notes
+- `safe auto` for linked-worktree initial-only sync, dispatch input-token normalization, benchmark staging credential isolation, and the Go 1.27.5 security toolchain update. Run `al upgrade plan` then `al upgrade` in the main checkout and reconnect existing Agent Layer MCP servers.
+- `needs review` for existing linked Git worktrees. Linked worktrees synced before v1.9.1 do not have a sync stamp under `<main>/.agent-layer/state/worktree-sync/` and emit a non-fatal `LINKED_WORKTREE_SYNC_STALE` warning on launch or dispatch until you run `al sync` inside the worktree. After syncing, run explicit `al sync` inside a linked worktree to refresh generated workspace files and `.gitignore` from main; launch-time settings read directly from main's configuration (such as model, effort, and approval mode) continue to apply immediately (#624).
+- `needs review` for dispatch usage consumers. `usage.input_tokens` now reports uncached input tokens only and may be omitted when cache counts cannot support a reliable subtraction, and `usage.model` is omitted for multi-model totals (#623).
+- `needs review` for dispatch downgrades. Run records written by v1.9.1 with usage include `usage_normalized`, which v1.9.0 and earlier executables strictly reject (`v1.8.0` and earlier also reject `usage`); v1.8.0 and v1.9.0 retention skips those run records even after the retention window has passed, and v1.9.0 cannot inspect or continue conversations whose current invocation carries `usage_normalized` (while v1.8.0 and earlier reject both `usage` and `usage_normalized`). Before downgrading, finish active runs and save any results you need. For offline access, archive copies of the run records you need; leave original records in place for conversations you plan to continue with `AL_VERSION=1.9.1 al dispatch inspect HANDLE` or `AL_VERSION=1.9.1 al dispatch continue HANDLE --prompt 'Follow-up prompt'`. When downgrading to v1.8.0 or earlier, also follow the v1.9.0 configuration and dispatch downgrade steps.
+- `needs review` before resuming an existing benchmark study. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.9.1` using Go 1.27.5 or newer. Agent Layer treatment arms hash the matching `al` release binary, so upgrading from v1.9.0 changes treatment arm identities even when no host credentials previously leaked (bare arm identities are unchanged from v1.9.0, while pre-v1.9.0 studies also changed bare arms). A normal run can repeat paid cells. Use `--recover-only` for compatible completed reports and evidence-backed terminal verifier timeouts without paid calls.
+- When upgrading from before v1.9.0, follow the v1.9.0 guidance for status bar scripts, strict dispatch result consumers, and configuration changes, plus applicable earlier dispatch exit-code, Codex trust, linked-worktree, Muse, and Antigravity steps in the upgrade guide.
+- `breaking/manual` when upgrading from before v1.5.0 with older dispatch provider CLIs (update Antigravity to 1.5.1 or newer and Grok to 1.0.25 or newer, as applicable, before upgrading) or for projects below v1.0.0 (first run `al upgrade` with the v1.0.0 executable).
+- Muse's fresh dispatch probe failed on a subscription quota limit (HTTP 429, reset `2026-12-14T00:00:00Z`). Live dispatch success, continuation, and usage reporting remain unverified for Muse; Codex, Claude, Antigravity, and Grok all passed fresh and continuation probes.
+
 ## v1.9.0 - 2026-12-09
 
 ### Added
