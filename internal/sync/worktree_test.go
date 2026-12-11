@@ -977,6 +977,9 @@ func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
 				require.Equal(t, "M .gitignore", testutil.RunGit(t, wt, "status", "--porcelain"))
 			} else {
 				require.Empty(t, testutil.RunGit(t, wt, "status", "--porcelain"))
+				_, err = RunForWorkspaceContext(context.Background(), mainDir, wt)
+				require.NoError(t, err)
+				require.Contains(t, readTestFile(t, gitignore), upgradeComment)
 			}
 		})
 	}

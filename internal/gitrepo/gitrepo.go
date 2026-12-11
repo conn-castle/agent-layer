@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -355,7 +356,7 @@ func (r *Runner) IgnoredWorktreePath(ctx context.Context, dir, path string) (boo
 func (r *Runner) IgnoredWorktreePaths(ctx context.Context, dir string, paths []string) (bool, error) {
 	var input bytes.Buffer
 	for _, path := range paths {
-		input.WriteString("./" + path)
+		input.WriteString("./" + filepath.ToSlash(path))
 		input.WriteByte(0)
 	}
 	out, _, err := r.runAllowExitInput(ctx, dir, input.Bytes(), []int{1}, nil, "check-ignore", "--stdin", "-z")

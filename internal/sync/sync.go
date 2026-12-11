@@ -116,7 +116,8 @@ func EnsureLockedProjectForWorkspace(sys System, configRoot, workspaceRoot strin
 	if err != nil {
 		return nil, err
 	}
-	if isLinkedWorktreeRoots(configRoot, ws) {
+	linked := isLinkedWorktreeRoots(configRoot, ws)
+	if linked {
 		synced, err := isLinkedWorktreeSynced(sys, configRoot, ws)
 		if err != nil {
 			return nil, err
@@ -131,9 +132,8 @@ func EnsureLockedProjectForWorkspace(sys System, configRoot, workspaceRoot strin
 			}
 			return collectPostSyncResult(sys, configRoot, ws, project, true, extra)
 		}
-		return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, ws, project, true)
 	}
-	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, ws, project, false)
+	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, ws, project, linked)
 }
 
 func normalizeLockedProjectInputs(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (string, error) {
@@ -456,7 +456,7 @@ func collectPostSyncResult(sys System, configRoot, workspaceRoot string, project
 		}
 	}
 	if linked {
-		if w := checkLinkedWorktreeGitignoreOutdated(sys, configRoot, workspaceRoot); w != nil {
+		if w := checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot); w != nil {
 			extraWarnings = append(extraWarnings, *w)
 		}
 	}

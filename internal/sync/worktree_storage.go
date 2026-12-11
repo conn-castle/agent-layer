@@ -225,22 +225,17 @@ func checkLinkedWorktreeSyncStale(sys System, configRoot, workspaceRoot string, 
 	}
 }
 
-func checkLinkedWorktreeGitignoreOutdated(sys System, configRoot, workspaceRoot string) *warnings.Warning {
-	ignored, gitErr := gitIgnoresWorkspacePaths(context.Background(), workspaceRoot, linkedWorktreeSharedDirs)
-	if gitErr != nil {
-		// Preserve the template-based diagnostic when Git cannot inspect the workspace.
-		blockBytes, err := readRegularFile(sys, filepath.Join(configRoot, ".agent-layer", "gitignore.block"))
-		if err != nil {
-			return nil
-		}
-		innerBytes, _ := readRegularFile(sys, filepath.Join(workspaceRoot, ".agent-layer", ".gitignore"))
-		ignored = LinkedWorktreeGitignoreCoversSharedStorage(string(blockBytes), innerBytes)
+func checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot string) *warnings.Warning {
+	ignored, err := gitIgnoresWorkspacePaths(context.Background(), workspaceRoot, linkedWorktreeSharedDirs)
+	if err != nil || ignored {
+		return nil
 	}
-	if !ignored {
-		w := linkedWorktreeGitignoreOutdatedWarning(configRoot, workspaceRoot)
-		return &w
+	return &warnings.Warning{
+		Code: warnings.CodeLinkedWorktreeGitignoreOutdated, Subject: ".agent-layer/gitignore.block",
+		Message: fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFmt, workspaceRoot),
+		Fix:     fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFixFmt, configRoot),
+		Source:  warnings.SourceInternal, Severity: warnings.SeverityWarning,
 	}
-	return nil
 }
 
 // syncLinkedWorktreeSharedStorage links <workspaceRoot>/.agent-layer/working
@@ -384,37 +379,6 @@ func removeEmptySharedStorageDir(sys System, path string) error {
 	return nil
 }
 
-func linkedWorktreeGitignoreOutdatedWarning(configRoot, workspaceRoot string) warnings.Warning {
-	return warnings.Warning{
-		Code: warnings.CodeLinkedWorktreeGitignoreOutdated, Subject: ".agent-layer/gitignore.block",
-		Message: fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFmt, workspaceRoot),
-		Fix:     fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFixFmt, configRoot),
-		Source:  warnings.SourceInternal, Severity: warnings.SeverityWarning,
-	}
-}
-
-// LinkedWorktreeGitignoreCoversSharedStorage reports whether the active
-// templates contain known patterns for shared-storage symlinks. It is used
-// only when Git cannot read the workspace's actual ignore rules.
-func LinkedWorktreeGitignoreCoversSharedStorage(block string, worktreeInnerGitignore []byte) bool {
-	if hasActiveGitignoreLine(block, "/.agent-layer/") ||
-		(hasActiveGitignoreLine(block, "/.agent-layer/working") && hasActiveGitignoreLine(block, "/.agent-layer/cache")) {
-		return true
-	}
-	inner := string(worktreeInnerGitignore)
-	return (hasActiveGitignoreLine(inner, "/working") || hasActiveGitignoreLine(inner, "working")) &&
-		(hasActiveGitignoreLine(inner, "/cache") || hasActiveGitignoreLine(inner, "cache"))
-}
-
-func hasActiveGitignoreLine(content, pattern string) bool {
-	for _, line := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
-		if strings.TrimSpace(line) == pattern {
-			return true
-		}
-	}
-	return false
-}
-
 // InspectLinkedWorktreeWarnings checks read-only linked-worktree health
 // conditions for al doctor: every working/cache entry `al sync` would refuse to
 // overwrite (non-empty local directories, unmanaged files, and dangling or
@@ -467,7 +431,7 @@ func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.
 			out = append(out, conflict(relPath, message, fix))
 		}
 	}
-	if w := checkLinkedWorktreeGitignoreOutdated(sys, configRoot, workspaceRoot); w != nil {
+	if w := checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot); w != nil {
 		out = append(out, *w)
 	}
 	return out
