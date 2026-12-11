@@ -14,6 +14,39 @@ import (
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
+func TestBuildUpgradePlan_PreviewsMissingCommandsAllowSeed(t *testing.T) {
+	root := t.TempDir()
+	sys := RealSystem{}
+	require.NoError(t, Run(root, Options{System: sys, PinVersion: "1.0.0"}))
+	planOptions := UpgradePlanOptions{System: sys, TargetPinVersion: "1.1.0"}
+	const relPath = ".agent-layer/commands.allow"
+	path := filepath.Join(root, filepath.FromSlash(relPath))
+	seed, err := os.ReadFile(path) // #nosec G304 -- path is inside t.TempDir.
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+
+	plan, err := BuildUpgradePlan(root, planOptions)
+	require.NoError(t, err)
+	require.NotNil(t, findUpgradeChange(plan.TemplateAdditions, relPath))
+	previews, err := BuildUpgradePlanDiffPreviews(root, plan, UpgradePlanDiffPreviewOptions{System: sys})
+	require.NoError(t, err)
+	require.Greater(t, previews[relPath].LinesAdded, 0)
+	_, err = os.Lstat(path)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	require.NoError(t, os.Symlink("missing-target", path))
+	plan, err = BuildUpgradePlan(root, planOptions)
+	require.NoError(t, err)
+	require.Nil(t, findUpgradeChange(plan.TemplateAdditions, relPath))
+	require.Nil(t, findUpgradeChange(plan.TemplateUpdates, relPath))
+
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, Run(root, Options{System: sys, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: planOptions.TargetPinVersion}))
+	installed, err := os.ReadFile(path) // #nosec G304 -- path is inside t.TempDir.
+	require.NoError(t, err)
+	require.Equal(t, seed, installed)
+}
+
 func TestBuildUpgradePlan_ListsUserPathsAndPreviewsNonRegularRemovals(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		name := "bare layout"

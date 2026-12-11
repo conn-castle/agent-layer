@@ -39,6 +39,15 @@ func (inst templateManager) userOwnedSeedFiles() []templateFile {
 	}
 }
 
+// seedFileMissing treats a dangling symlink as an existing user-owned file.
+func (inst templateManager) seedFileMissing(path string) (bool, error) {
+	_, err := inst.sys.Lstat(path)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return err != nil, nil
+	}
+	return false, fmt.Errorf(messages.InstallFailedStatFmt, path, err)
+}
+
 // agentOnlyFiles lists agent-owned files under .agent-layer that are safe to
 // overwrite unconditionally and should not be surfaced as upgrade actions.
 func (inst templateManager) agentOnlyFiles() []templateFile {

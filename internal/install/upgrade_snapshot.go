@@ -521,7 +521,13 @@ func (inst *installer) writeVersionFileTargetPaths() []string {
 }
 
 func (inst *installer) writeTemplateFilesTargetPaths() []string {
-	paths := make([]string, 0, len(inst.templates().managedTemplateFiles())+len(inst.templates().agentOnlyFiles()))
+	paths := make([]string, 0, len(inst.templates().managedTemplateFiles())+len(inst.templates().agentOnlyFiles())+1)
+	allowPath := filepath.Join(inst.root, filepath.FromSlash(commandsAllowRelPath))
+	// Roll back a newly seeded allowlist. The writer skips existing files and
+	// returns any inspection error before trying to seed the path.
+	if missing, err := inst.templates().seedFileMissing(allowPath); err == nil && missing {
+		paths = append(paths, allowPath)
+	}
 	for _, file := range inst.templates().managedTemplateFiles() {
 		paths = append(paths, file.path)
 	}
