@@ -98,9 +98,12 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline *code
 		tokens = pricing.CodexTokens{
 			InputTokens:           countDelta(before.InputTokens, total.InputTokens),
 			CachedInputTokens:     countDelta(before.CachedInputTokens, total.CachedInputTokens),
-			CacheWriteInputTokens: countDelta(before.CacheWriteInputTokens, total.CacheWriteInputTokens),
 			OutputTokens:          countDelta(before.OutputTokens, total.OutputTokens),
 			ReasoningOutputTokens: countDelta(before.ReasoningOutputTokens, total.ReasoningOutputTokens),
+		}
+		// A negative baseline could turn a placeholder total into a positive delta.
+		if before.CacheWriteInputTokens != nil && *before.CacheWriteInputTokens >= 0 {
+			tokens.CacheWriteInputTokens = countDelta(before.CacheWriteInputTokens, total.CacheWriteInputTokens)
 		}
 	}
 	usage := &Usage{Tokens: tokens.Tokens(), Model: usageModel}
