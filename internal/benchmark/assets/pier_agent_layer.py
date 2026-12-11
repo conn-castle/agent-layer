@@ -271,17 +271,13 @@ class WorkspaceSubmission:
         tail = re.sub(rb"([\\*?\[])", rb"\\\1", encoded[1:])
         return os.fsdecode(b"[\\" + encoded[:1] + b"]" + tail)
 
-    def index_entries(self, directory, env):
-        for entry in self.git("ls-files", "-v", "--stage", "-z", directory=directory, env=env).split(b"\0"):
-            if entry:
-                metadata, path = entry.split(b"\t", 1)
-                tag, mode, _ = metadata.split(b" ", 2)
-                yield tag, mode, path
-
     def refresh_index(self, directory, env, nested):
+        entries = self.git("ls-files", "-v", "--stage", "-z", directory=directory, env=env)
         assumed, skipped = [], []
         index_only_ignore_dirs, gitlinks = set(), set()
-        for tag, mode, path in self.index_entries(directory, env):
+        for entry in entries.split(b"\0")[:-1]:
+            metadata, path = entry.split(b"\t", 1)
+            tag, mode, _ = metadata.split(b" ", 2)
             if mode == b"160000":
                 gitlinks.add(Path(os.fsdecode(path)))
             if tag.islower():
@@ -301,16 +297,21 @@ class WorkspaceSubmission:
         ignored_links = self.ignored_directory_symlinks(directory, env, index_only_ignore_dirs)
         exclusions = [f":(exclude,glob){self.exclusion_glob(path)}" for path in ignored_links]
         for path in (*self.excluded_paths, *nested):
-            parents = Path(path).parents
+            exclusion = Path(path)
+            parents = tuple(exclusion.parents)
+            repo_relative = not exclusion.is_absolute() and ".." not in exclusion.parts
             # Check from the root so we never look for a symlink inside a boundary.
-            if any(parent in gitlinks or (directory / parent).is_symlink() for parent in reversed(parents[:-1])):
+            if repo_relative and any(parent in gitlinks or (directory / parent).is_symlink()
+                                     for parent in reversed(parents[:-1])):
                 continue
             # git add reads omitted .gitignore files from the index, but check-ignore doesn't.
-            if index_only_ignore_dirs.isdisjoint(parents):
+            # Let Git validate paths that may point outside the repository.
+            if not repo_relative or index_only_ignore_dirs.isdisjoint(parents):
                 # "./" protects a leading colon without literal pathspec magic,
                 # which check-ignore rejects.
+                probe_path = path if exclusion.is_absolute() else f"./{path}"
                 try:
-                    self.git("check-ignore", "--no-index", "--quiet", "--", f"./{path}",
+                    self.git("check-ignore", "--no-index", "--quiet", "--", probe_path,
                              directory=directory, env=env)
                 except subprocess.CalledProcessError as error:
                     if error.returncode != 1:
@@ -336,21 +337,16 @@ class WorkspaceSubmission:
                 self.git("read-tree", source, directory=directory, env=env)
             if directory is not None:
                 self.refresh_index(directory, env, nested)
-            indexed, boundaries = set(), set()
-            for _, mode, raw in self.index_entries(directory, env):
-                path = os.fsdecode(raw)
-                indexed.add(path)
-                if mode in (b"120000", b"160000"):
-                    boundaries.add(Path(path))
+            indexed = self.git("ls-files", "--cached", "-z", directory=directory, env=env)
+            indexed = {os.fsdecode(path) for path in indexed.split(b"\0") if path}
             reset_paths = preexisting & indexed
             if self.untracked_provider_paths:
                 provider_paths = self.git("ls-files", "--cached", "-z", "--",
                                           *self.untracked_provider_paths, directory=directory, env=env)
                 reset_paths.update(os.fsdecode(path) for path in provider_paths.split(b"\0")
                                    if path and path not in provider_tracked)
-            # Restoring an excluded child from base could replace the boundary itself.
-            reset_paths = [path for path in (*self.excluded_paths, *sorted(reset_paths))
-                           if boundaries.isdisjoint(Path(path).parents)]
+            # Restore tracked exclusions even if that replaces a symlink or gitlink.
+            reset_paths = [*self.excluded_paths, *sorted(reset_paths)]
             if reset_paths:
                 paths = Path(temporary) / "paths"
                 paths.write_bytes(b"\0".join(os.fsencode(path) for path in reset_paths) + b"\0")
