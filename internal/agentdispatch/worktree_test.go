@@ -144,9 +144,29 @@ func trackWorktreeDispatchWorkers(t *testing.T) (workerLauncher, func()) {
 	}, wait
 }
 
+func waitForProviderPID(t *testing.T, root, runID string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		record, err := loadRunRecord(root, runID)
+		if err != nil {
+			t.Fatalf("load run %s while waiting for provider PID: %v", runID, err)
+		}
+		if record.PID > 0 {
+			return
+		}
+		if terminalDispatchState(record.State) {
+			t.Fatalf("run %s ended before starting provider: state=%q reason=%q", runID, record.State, record.TerminalReason)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for run %s to publish provider PID", runID)
+}
+
 func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
 	t.Setenv("PATH", testPath(binDir))
+	logDir := t.TempDir()
 	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
 
 	providers := []struct {
@@ -163,7 +183,7 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	for _, p := range providers {
 		t.Run(p.agent, func(t *testing.T) {
 			writeDispatchProviderStub(t, binDir, p.bin, p.body)
-			logPath := filepath.Join(t.TempDir(), p.agent+".log")
+			logPath := filepath.Join(logDir, p.agent+".log")
 			t.Setenv("AL_TEST_LOG", logPath)
 
 			var out bytes.Buffer
@@ -221,13 +241,17 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	t.Setenv("PATH", testPath(binDir))
 	writeDispatchProviderStub(t, binDir, "claude", stubClaudeOK)
 	writeDispatchProviderStub(t, binDir, "codex", stubCodexOK)
-	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
 
-	// Untrusted external CODEX_HOME blocks headless Codex dispatch.
+	// Allocate all test TempDirs before registering worker reaping so LIFO
+	// t.Cleanup always waits for detached workers before removing any directory.
 	extCodex := filepath.Join(t.TempDir(), "ext-codex")
 	if err := os.MkdirAll(extCodex, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	logPath := filepath.Join(t.TempDir(), "claude.log")
+	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
+
+	// Untrusted external CODEX_HOME blocks headless Codex dispatch.
 	err := Start(StartOptions{
 		Context: context.Background(), Root: mainDir, WorkspaceRoot: wtDir, WorkDir: wtDir,
 		Agent: AgentCodex, Prompt: "hello", Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
@@ -236,7 +260,6 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	requireDispatchExitCode(t, err, ExitConfig)
 
 	// Start in worktree, continue from main stays anchored to original worktree.
-	logPath := filepath.Join(t.TempDir(), "claude.log")
 	t.Setenv("AL_TEST_LOG", logPath)
 	startAndWait := func(ws, prompt string) string {
 		t.Helper()
@@ -301,16 +324,31 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	if err := json.Unmarshal(cancelStart.Bytes(), &slowRes); err != nil {
 		t.Fatal(err)
 	}
+	slowCancelled := false
+	t.Cleanup(func() {
+		if !slowCancelled {
+			_ = Cancel(CancelRequest{Root: mainDir, ID: slowRes.Handle, Stdout: &bytes.Buffer{}, Env: testWorktreeEnv(binDir, homeDir, xdgDir, "")})
+		}
+	})
+	waitForProviderPID(t, mainDir, slowRes.InvocationID)
 	if err := Cancel(CancelRequest{Root: mainDir, ID: slowRes.Handle, Stdout: &bytes.Buffer{}, Env: testWorktreeEnv(binDir, homeDir, xdgDir, "")}); err != nil {
 		t.Fatalf("Cancel from main: %v", err)
 	}
+	slowCancelled = true
 	waitForWorkers()
 	cancelled, err := loadRunRecord(mainDir, slowRes.InvocationID)
 	if err != nil {
 		t.Fatalf("read cancelled invocation: %v", err)
 	}
-	if cancelled.State != dispatchStateCancelled || !cancelled.TerminationConfirmed {
-		t.Fatalf("cancelled invocation state = %q, termination confirmed = %t", cancelled.State, cancelled.TerminationConfirmed)
+	if cancelled.State != dispatchStateCancelled || !cancelled.TerminationConfirmed || cancelled.PID <= 0 {
+		t.Fatalf("cancelled invocation state = %q, termination confirmed = %t, pid = %d", cancelled.State, cancelled.TerminationConfirmed, cancelled.PID)
+	}
+	slowSession, err := loadSession(mainDir, slowRes.Handle)
+	if err != nil {
+		t.Fatalf("read cancelled session: %v", err)
+	}
+	if slowSession.ActiveRunID != "" {
+		t.Fatalf("cancelled session still holds active claim %q", slowSession.ActiveRunID)
 	}
 
 	// Removing the worktree causes continue to fail with ExitUnavailable.
@@ -334,8 +372,8 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeDispatchProviderStub(t, binDir, "claude", `printf '{"type":"system","subtype":"init","mcp_servers":[{"name":"sess-mcp","status":"connected"}]}\n'`+"\n"+stubClaudeOK)
-	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
 	logPath := filepath.Join(t.TempDir(), "dispatch.log")
+	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
 	t.Setenv("AL_TEST_LOG", logPath)
 
 	runStart := func(opts StartOptions) {
