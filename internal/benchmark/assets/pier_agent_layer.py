@@ -272,11 +272,14 @@ class WorkspaceSubmission:
         return os.fsdecode(b"[\\" + encoded[:1] + b"]" + tail)
 
     def refresh_index(self, directory, env, nested):
-        entries = self.git("ls-files", "-v", "-z", directory=directory, env=env)
+        entries = self.git("ls-files", "-v", "--stage", "-z", directory=directory, env=env)
         assumed, skipped = [], []
-        index_only_ignore_dirs = set()
-        for entry in entries.split(b"\0"):
-            tag, path = entry[:1], entry[2:]
+        index_only_ignore_dirs, gitlinks = set(), set()
+        for entry in entries.split(b"\0")[:-1]:
+            metadata, path = entry.split(b"\t", 1)
+            tag, mode, _ = metadata.split(b" ", 2)
+            if mode == b"160000":
+                gitlinks.add(Path(os.fsdecode(path)))
             if tag.islower():
                 assumed.append(path)
             if tag.upper() != b"S":
@@ -294,16 +297,21 @@ class WorkspaceSubmission:
         ignored_links = self.ignored_directory_symlinks(directory, env, index_only_ignore_dirs)
         exclusions = [f":(exclude,glob){self.exclusion_glob(path)}" for path in ignored_links]
         for path in (*self.excluded_paths, *nested):
+            exclusion = Path(path)
+            parents = tuple(exclusion.parents)
+            repo_relative = not exclusion.is_absolute() and ".." not in exclusion.parts
+            # Check from the root so we never look for a symlink inside a boundary.
+            if repo_relative and any(parent in gitlinks or (directory / parent).is_symlink()
+                                     for parent in reversed(parents[:-1])):
+                continue
             # git add reads omitted .gitignore files from the index, but check-ignore doesn't.
-            # Also skip paths whose parent directory is a symlink (git check-ignore exits 128).
-            if (
-                index_only_ignore_dirs.isdisjoint(Path(path).parents)
-                and not any((directory / parent).is_symlink() for parent in Path(path).parents if parent != Path("."))
-            ):
+            # Let Git validate paths that may point outside the repository.
+            if not repo_relative or index_only_ignore_dirs.isdisjoint(parents):
                 # "./" protects a leading colon without literal pathspec magic,
                 # which check-ignore rejects.
+                probe_path = path if exclusion.is_absolute() else f"./{path}"
                 try:
-                    self.git("check-ignore", "--no-index", "--quiet", "--", f"./{path}",
+                    self.git("check-ignore", "--no-index", "--quiet", "--", probe_path,
                              directory=directory, env=env)
                 except subprocess.CalledProcessError as error:
                     if error.returncode != 1:
@@ -337,6 +345,7 @@ class WorkspaceSubmission:
                                           *self.untracked_provider_paths, directory=directory, env=env)
                 reset_paths.update(os.fsdecode(path) for path in provider_paths.split(b"\0")
                                    if path and path not in provider_tracked)
+            # Restore tracked exclusions even if that replaces a symlink or gitlink.
             reset_paths = [*self.excluded_paths, *sorted(reset_paths)]
             if reset_paths:
                 paths = Path(temporary) / "paths"

@@ -24,6 +24,10 @@ func runWorkspaceSubmissionScript(t *testing.T, script string, args ...string) {
 	require.NoError(t, os.WriteFile(adapter, source, 0o600))
 	const loadCollector = `
 import ast
+import json
+import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,10 +46,6 @@ exec(compile(ast.Module(body=[collector], type_ignores=[]), sys.argv[1], "exec")
 func TestGitSubmissionCollectsActualWorktreeChanges(t *testing.T) {
 	const script = `
 import hashlib
-import json
-import os
-import re
-import shutil
 from unittest.mock import patch
 
 def exercise(mode):
@@ -313,6 +313,65 @@ for mode in ("empty", "older-only", "root", "root-with-older", "root-with-baseli
     exercise(mode)
 `
 	runWorkspaceSubmissionScript(t, script)
+}
+
+func TestGitSubmissionExclusionsBelowPathBoundaries(t *testing.T) {
+	const script = `
+root, target, err_file = (Path(sys.argv[2]) / n for n in ("app", "target", "err.txt"))
+tracked = sys.argv[3] == "tracked-child"
+names = ("linked", "submod", "excl_link", "excl_sub")
+exclusions = [*(f"{n}/cfg/s.json" for n in names), "excl_link", "excl_sub"]
+submit = WorkspaceSubmission(root, exclusions)
+submit.snapshot_path, git = root.with_name("baseline.json"), submit.git
+for d in (*(root / n for n in names), target):
+    (d / "cfg").mkdir(parents=True)
+    baseline_file = "other.json" if not tracked and d.name in names[:2] else "s.json"
+    (d / "cfg" / baseline_file).write_text(f"{d.name}\n")
+for d in (root, target):
+    git("init", "-q", "-b", "base", directory=d)
+    git("add", ".", directory=d)
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Init", directory=d)
+base, gitlink = git("rev-parse", "HEAD").strip(), git("rev-parse", "HEAD", directory=target).strip()
+submit.snapshot()
+for n in ("linked", "excl_link"):
+    shutil.rmtree(root / n)
+    (root / n).symlink_to(target)
+git("rm", "-qr", "submod", "excl_sub")
+git("-c", "protocol.file.allow=always", "submodule", "add", "-q", target, "submod")
+git("update-index", "--add", "--cacheinfo", "160000", gitlink.decode(), "excl_sub")
+(root / "submod/cfg/s.json").write_text("dirty\n")
+(root / "submod/cfg/untracked").touch()
+(root / "solution.txt").write_text("submitted\n")
+submit.collect()
+git("branch", "committed", "HEAD")
+git("update-ref", "HEAD", base)
+submit.collect()
+expected = [b".gitmodules", b"solution.txt"]
+if not tracked:
+    assert git("ls-tree", "HEAD", "linked").startswith(b"120000 blob ")
+    assert git("show", "HEAD:linked") == os.fsencode(target)
+    assert git("ls-tree", "HEAD", "submod") == b"160000 commit " + gitlink + b"\tsubmod\n"
+    expected.extend([b"linked", b"linked/cfg/other.json", b"submod", b"submod/cfg/other.json"])
+assert git("status", "--porcelain", directory=root / "submod") == b" M cfg/s.json\n?? cfg/untracked\n"
+preserved = names if tracked else names[2:]
+assert git("ls-tree", "HEAD", *preserved) == git("ls-tree", base, *preserved)
+assert git("diff", "--no-renames", "--name-only", base, "HEAD").splitlines() == sorted(expected)
+outside = root.with_name("outside-link")
+outside.symlink_to(target)
+for invalid in ("../outside-link/cfg/s.json", str(outside / "cfg/s.json")):
+    submit.excluded_paths = [*exclusions, invalid]
+    try:
+        submit.collect_with_diagnostic(None, err_file)
+        raise AssertionError(f"out-of-repository exclusion was accepted: {invalid}")
+    except RuntimeError:
+        detail = err_file.read_text()
+        assert "check-ignore" in detail and "outside repository" in detail, detail
+`
+	for _, fixture := range []string{"untracked-child", "tracked-child"} {
+		t.Run(fixture, func(t *testing.T) {
+			runWorkspaceSubmissionScript(t, script, t.TempDir(), fixture)
+		})
+	}
 }
 
 func TestGitSubmissionReplacesStaleDiagnosticAndCapturesGitFailure(t *testing.T) {
@@ -633,10 +692,6 @@ func TestPreserveReplayPatchRejectsMismatchedPatchAfterPartialWrite(t *testing.T
 func TestPreflightWorktreeProbeHandlesGitignorePatterns(t *testing.T) {
 	const script = `
 import hashlib
-import json
-import os
-import re
-import shutil
 
 def exercise(case):
     with tempfile.TemporaryDirectory() as path:
