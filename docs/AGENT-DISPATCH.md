@@ -371,6 +371,15 @@ effective `max_depth` cap, session-scoped MCP servers, session-scoped skills,
 and provider context. It requires exactly one new
 prompt source and returns immediately after starting the next invocation.
 
+Headless Claude receives string entries from `[agents.claude.agent_specific.env]`
+in its process environment at startup, including on continuations and reserved
+invocations. Values are literal and replace inherited values, including empty
+strings. The startup overlay skips Agent Layer variables, HerdR and Git
+discovery variables, Claude's background wait and credential directory
+selectors, `HOME`, and dynamic linker variables. Launch preflight returns
+exit 65 for malformed entries before claiming a reservation or starting a
+worker. Session-scoped MCP servers use the original dispatch environment.
+
 `--prompt-file` reads the named file as the prompt. It avoids shell escaping
 and command-length limits; `--prompt` remains convenient for short prompts.
 Prompt sources are limited to 10 MiB, a named pipe is read until its writer
@@ -395,11 +404,14 @@ state under the main checkout's `.agent-layer/state/`.
   from main. Once initially synced, subsequent
   `start` and `continue` invocations (including reservations) skip full
   workspace sync so tracked `.gitignore` and workspace-root generated files are
-  not rewritten mid-flight; changes in the main checkout to config, approvals,
+  not rewritten mid-flight. Changes in the main checkout to config, approvals,
   skills, instructions, or `.agent-layer/gitignore.block` emit a non-fatal
-  staleness warning (unless quiet) and take effect in that worktree only when
-  you run explicit `al sync` inside it. Explicit sync always applies the
-  managed block from main.
+  staleness warning (unless quiet). Run `al sync` in the worktree to refresh
+  its projections and apply the managed block from main. Claude dispatch
+  reads startup environment values from the current main config on every
+  invocation. Claude still loads its settings normally. The worktree's
+  projected `.claude/settings.json` also comes from main and may reflect an
+  older config until the next sync.
 - **Per-session mechanics preserved:** Skipping full workspace sync in an
   already-synced linked worktree still runs read-only preflights and warnings,
   Codex linked-worktree trust checks, per-session `--mcp-config` servers,

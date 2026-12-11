@@ -34,6 +34,8 @@ mode = "all"
 [agents.claude]
 enabled = true
 local_config_dir = true
+[agents.claude.agent_specific.env]
+DISPATCH_WORKTREE_CLAUDE_ENV = "main-config"
 [agents.claude_vscode]
 enabled = false
 [agents.codex]
@@ -166,6 +168,9 @@ func waitForProviderPID(t *testing.T, root, runID string) {
 func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
 	t.Setenv("PATH", testPath(binDir))
+	// Only Claude takes the main checkout's configured value over the caller's.
+	t.Setenv("DISPATCH_WORKTREE_CLAUDE_ENV", "caller")
+	writeTestFile(t, filepath.Join(wtDir, ".agent-layer", "config.toml"), "[agents.claude.agent_specific.env]\nDISPATCH_WORKTREE_CLAUDE_ENV = \"worktree-override\"\n", 0o600)
 	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
 	// Keep provider logs in the parent TempDir so subtest teardown cannot
 	// remove them before the parent test's worker reaper runs.
@@ -184,15 +189,23 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	var handles []string
 	for _, p := range providers {
 		t.Run(p.agent, func(t *testing.T) {
-			writeDispatchProviderStub(t, binDir, p.bin, p.body)
+			wantEnv := "caller"
+			if p.agent == AgentClaude {
+				wantEnv = "main-config"
+			}
+			writeDispatchProviderStub(t, binDir, p.bin, fmt.Sprintf("[ \"$DISPATCH_WORKTREE_CLAUDE_ENV\" = %q ] || exit 1\n", wantEnv)+p.body)
 			logPath := filepath.Join(logDir, p.agent+".log")
 			t.Setenv("AL_TEST_LOG", logPath)
+			checkedLaunch := func(root, runID, workerLog string) (launchedWorker, error) {
+				assertFileDoesNotContain(t, filepath.Join(filepathForRun(root, runID), workerRequestFile), "main-config")
+				return launchWorker(root, runID, workerLog)
+			}
 
 			var out bytes.Buffer
 			err := Start(StartOptions{
 				Context: context.Background(), Root: mainDir, WorkspaceRoot: wtDir, WorkDir: wtDir,
 				Agent: p.agent, Prompt: "hello", Stdout: &out, Stderr: &bytes.Buffer{},
-				Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath), launchWorker: launchWorker,
+				Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath), launchWorker: checkedLaunch,
 			})
 			if err != nil {
 				t.Fatalf("Start(%s): %v", p.agent, err)
@@ -205,6 +218,11 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 
 			if err := Wait(WaitRequest{Context: context.Background(), Root: mainDir, ID: res.Handle, Stdout: &bytes.Buffer{}, Timeout: 15 * time.Second, PollInterval: 20 * time.Millisecond}); err != nil {
 				t.Fatalf("Wait(%s): %v", p.agent, err)
+			}
+			waitForWorkers()
+			runDir := filepathForRun(mainDir, res.InvocationID)
+			for _, path := range []string{logPath, filepath.Join(runDir, dispatchRunFile), filepath.Join(runDir, "provider.events"), filepath.Join(runDir, workerLogFile)} {
+				assertFileDoesNotContain(t, path, "main-config")
 			}
 			logBytes, err := os.ReadFile(logPath) // #nosec G304 -- test-owned log path.
 			if err != nil {
