@@ -123,6 +123,9 @@ func EnsureLockedProjectForWorkspace(sys System, configRoot, workspaceRoot strin
 				return nil, err
 			}
 			var extra []warnings.Warning
+			if w := checkLinkedWorktreeGitignoreOutdated(sys, configRoot, ws); w != nil {
+				extra = append(extra, *w)
+			}
 			if w := checkLinkedWorktreeSyncStale(sys, configRoot, ws, project); w != nil {
 				extra = append(extra, *w)
 			}
@@ -175,10 +178,13 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	if err := runReadOnlyPreflights(configRoot, workspaceRoot, project); err != nil {
 		return nil, err
 	}
+	var syncFingerprint string
+	var syncFingerprintErr error
 	if linked {
 		if err := preflightLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot); err != nil {
 			return nil, err
 		}
+		syncFingerprint, syncFingerprintErr = linkedWorktreeSyncFingerprint(sys, configRoot, workspaceRoot, project)
 	}
 
 	var extraWarnings []warnings.Warning
@@ -354,8 +360,12 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		return nil, err
 	}
 	if linked {
-		if err := writeLinkedWorktreeSyncStamp(sys, configRoot, workspaceRoot, project); err != nil {
-			return nil, err
+		stampErr := syncFingerprintErr
+		if stampErr == nil {
+			stampErr = writeLinkedWorktreeSyncStamp(sys, configRoot, workspaceRoot, syncFingerprint)
+		}
+		if stampErr != nil {
+			extraWarnings = append(extraWarnings, linkedWorktreeSyncStampWarning(configRoot, stampErr))
 		}
 	}
 

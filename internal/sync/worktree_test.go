@@ -985,4 +985,17 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	res, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+
+	// Legacy statusline.sh and outdated gitignore warnings work on skip; stamp-write failure is non-fatal.
+	require.NoError(t, os.WriteFile(filepath.Join(mainDir, ".agent-layer", "statusline.sh"), []byte("#!/bin/sh\n"), 0o600))
+	res, err = ensure(RealSystem{}, extWT)
+	require.NoError(t, err)
+	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+	res, err = RunWithSystemFSForWorkspaceContext(context.Background(), failWriteSystem{suffix: ".sha256"}, os.DirFS(mainDir), mainDir, extWT)
+	require.NoError(t, err)
+	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+	require.NoError(t, os.WriteFile(blockPath, []byte("/.agent-layer/working/\n/.agent-layer/cache/\n"), 0o600))
+	res, err = ensure(RealSystem{}, extWT)
+	require.NoError(t, err)
+	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))
 }
