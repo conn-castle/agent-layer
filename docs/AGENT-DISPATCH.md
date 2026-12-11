@@ -858,7 +858,8 @@ input and `cache_creation_tokens` is omitted. When Codex reports a positive
 cache-write count, `input_tokens` excludes it and `cache_creation_tokens`
 reports it. If no request reports a positive cache-write count, the cost
 estimate uses the midpoint of the range between uncached input and
-cache-creation rates.
+cache-creation rates. Codex records normalized by earlier builds may still
+show `cache_creation_tokens: 0` and omit `input_tokens` when inspected.
 
 Claude Code 2.1.305 and earlier report only session totals, so their
 continuations omit `usage`. Invocations recorded before usage collection and

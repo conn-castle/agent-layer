@@ -181,7 +181,7 @@ func addReported[T int | float64](left, right *T) *T {
 }
 
 func countDelta(before, after *int) *int {
-	if before == nil || after == nil || *before < 0 || *after < *before {
+	if before == nil || after == nil || *after < *before {
 		return nil
 	}
 	return new(*after - *before)
