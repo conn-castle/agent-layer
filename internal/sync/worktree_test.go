@@ -1012,10 +1012,15 @@ func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
 	}
 }
 
-func TestEnsureForWorkspaceContext_InitialOnlyPreflightsAndWarnings(t *testing.T) {
+func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *testing.T) {
 	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
-	ensure := func(ws string) (*Result, error) {
-		return EnsureForWorkspaceContext(t.Context(), mainDir, ws)
+	ensure := func(sys System, ws string) (*Result, error) {
+		var res *Result
+		return res, WithLockedProjectForWorkspace(sys, mainDir, ws, func(p *config.ProjectConfig) error {
+			var err error
+			res, err = EnsureLockedProjectForWorkspace(sys, mainDir, ws, p)
+			return err
+		})
 	}
 	synced := func() bool {
 		ok, err := isLinkedWorktreeSynced(RealSystem{}, mainDir, extWT)
@@ -1024,14 +1029,10 @@ func TestEnsureForWorkspaceContext_InitialOnlyPreflightsAndWarnings(t *testing.T
 	}
 
 	require.False(t, synced())
-	sys := failWriteSystem{suffix: "/.mcp.json"}
-	err := WithLockedProjectForWorkspace(sys, mainDir, extWT, func(p *config.ProjectConfig) error {
-		_, err := EnsureLockedProjectForWorkspace(sys, mainDir, extWT, p)
-		return err
-	})
+	_, err := ensure(failWriteSystem{suffix: "/.mcp.json"}, extWT)
 	require.Error(t, err)
 	require.False(t, synced())
-	_, err = ensure(extWT)
+	_, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, synced())
 	hasWarn := func(res *Result, code string) bool {
@@ -1039,7 +1040,7 @@ func TestEnsureForWorkspaceContext_InitialOnlyPreflightsAndWarnings(t *testing.T
 	}
 
 	// Unchanged main inputs emit no staleness warning and write no state inside the worktree.
-	res, err := ensure(extWT)
+	res, err := ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
 	_, statErr := os.Lstat(filepath.Join(extWT, ".agent-layer", "state"))
@@ -1047,13 +1048,12 @@ func TestEnsureForWorkspaceContext_InitialOnlyPreflightsAndWarnings(t *testing.T
 
 	blockPath := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
 	require.NoError(t, os.WriteFile(blockPath, []byte(readTestFile(t, blockPath)+"\n/upgraded-mid-flight/\n"), 0o600))
-	wsInstructions := filepath.Join(extWT, "AGENTS.md")
-	initialInstructions := readTestFile(t, wsInstructions)
-	source := filepath.Join(mainDir, ".agent-layer", "instructions", "00_rules.md")
-	require.NoError(t, os.WriteFile(source, []byte("# Updated rules\n"), 0o600))
-	res, err = ensure(extWT)
+	agentsPath := filepath.Join(extWT, "AGENTS.md")
+	agentsBefore := readTestFile(t, agentsPath)
+	require.NoError(t, os.WriteFile(filepath.Join(mainDir, ".agent-layer", "instructions", "00_rules.md"), []byte("# Updated rules\n"), 0o600))
+	res, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
 	require.NoError(t, err)
-	require.Equal(t, initialInstructions, readTestFile(t, wsInstructions))
+	require.Equal(t, agentsBefore, readTestFile(t, agentsPath))
 	require.NotContains(t, readTestFile(t, filepath.Join(extWT, ".gitignore")), "/upgraded-mid-flight/")
 	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeAntigravityHTTPMCP))
@@ -1062,35 +1062,35 @@ func TestEnsureForWorkspaceContext_InitialOnlyPreflightsAndWarnings(t *testing.T
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
 	t.Setenv("AL_DEV_SOURCE_ROOT", mainDir)
 	t.Setenv("AL_DEV_EXECUTABLE", filepath.Join(t.TempDir(), "missing-al"))
-	_, err = ensure(extWT)
+	_, err = ensure(RealSystem{}, extWT)
 	require.Error(t, err)
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "")
 
-	_, err = ensure(mainDir)
+	_, err = ensure(RealSystem{}, mainDir)
 	require.NoError(t, err)
 	require.Contains(t, readTestFile(t, filepath.Join(mainDir, ".gitignore")), "/upgraded-mid-flight/")
 	_, err = RunForWorkspaceContext(context.Background(), mainDir, extWT)
 	require.NoError(t, err)
 	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".gitignore")), "/upgraded-mid-flight/")
-	require.Contains(t, readTestFile(t, wsInstructions), "# Updated rules")
-	res, err = ensure(extWT)
+	require.Contains(t, readTestFile(t, agentsPath), "# Updated rules")
+	res, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
 
 	// Legacy statusline.sh and outdated gitignore warnings work on skip; stamp-write failure is non-fatal.
 	require.NoError(t, os.WriteFile(filepath.Join(mainDir, ".agent-layer", "statusline.sh"), []byte("#!/bin/sh\n"), 0o600))
-	res, err = ensure(extWT)
+	res, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
 	res, err = RunWithSystemFSForWorkspaceContext(context.Background(), failWriteSystem{suffix: ".sha256"}, os.DirFS(mainDir), mainDir, extWT)
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
 	require.NoError(t, os.WriteFile(blockPath, []byte("/.agent-layer/working/\n/.agent-layer/cache/\n"), 0o600))
-	res, err = ensure(extWT)
+	res, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))
 	require.NoError(t, os.WriteFile(filepath.Join(extWT, ".gitignore"), []byte("/.agent-layer/working\n/.agent-layer/cache/\n"), 0o600))
-	res, err = ensure(extWT)
+	res, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))
 }

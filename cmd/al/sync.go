@@ -33,8 +33,9 @@ func newSyncCmd() *cobra.Command {
 				return err
 			}
 			quietFlag, _ := cmd.Flags().GetBool("quiet")
-			// Only base configuration is read here. Sync loads skill sources
-			// under the project lock to avoid reading half-applied mutations.
+			// Only base configuration is read here. The skill sources sync
+			// projects are loaded inside the project lock by sync.Run so a
+			// concurrent `al skills` mutation cannot be observed half-applied.
 			cfg, err := config.LoadConfigFS(os.DirFS(roots.ConfigRoot), roots.ConfigRoot, config.DefaultPaths(roots.ConfigRoot).ConfigPath)
 			if err != nil {
 				return err
@@ -61,14 +62,18 @@ func newSyncCmd() *cobra.Command {
 				return err
 			}
 
-			if len(result.AllWarnings) > 0 {
-				if effectiveQuiet && !ifUnsynced {
-					return &SilentExitError{Code: 1}
-				}
+			if ifUnsynced {
 				for _, w := range result.Warnings {
 					_, _ = fmt.Fprintln(stderr, w.String())
 				}
-				if !ifUnsynced && len(result.Warnings) > 0 {
+			} else if len(result.AllWarnings) > 0 {
+				if effectiveQuiet {
+					return &SilentExitError{Code: 1}
+				}
+				if len(result.Warnings) > 0 {
+					for _, w := range result.Warnings {
+						_, _ = fmt.Fprintln(stderr, w.String())
+					}
 					return ErrSyncCompletedWithWarnings
 				}
 			}
