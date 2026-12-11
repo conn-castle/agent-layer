@@ -102,6 +102,55 @@ func reserveInTest(t *testing.T, root string) Result {
 	return reservation
 }
 
+func TestMalformedClaudeEnvironmentLeavesReservationStartable(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"start", "continue"} {
+		t.Run(command, func(t *testing.T) {
+			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			var stdout bytes.Buffer
+			var launches atomic.Int32
+			launcher := fakeWorkerLauncher(&launches)
+			var launch func() error
+			if command == "start" {
+				reservation := reserveInTest(t, root)
+				launch = func() error {
+					return Start(StartOptions{
+						Root: root, Agent: AgentClaude, Reservation: &reservation.Handle, Prompt: "Reserved work",
+						Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
+						VersionLookup: supportedVersionsLookup, launchWorker: launcher,
+					})
+				}
+			} else {
+				session, _ := completedConversationForTest(t, root, AgentClaude, runtimeSessionID, false)
+				reservation := reserveContinuationInTest(t, root, session.Name)
+				launch = func() error {
+					return Continue(ContinueOptions{
+						Root: root, Reservation: &reservation.InvocationID, Prompt: "Reserved work",
+						Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
+						VersionLookup: supportedVersionsLookup, launchWorker: launcher,
+					})
+				}
+			}
+			path := filepath.Join(root, ".agent-layer", "config.toml")
+			original := readTestFile(t, path)
+			malformed := original + "\n[agents.claude.agent_specific.env]\nDISPATCH_FIXTURE = 123\n"
+			mustNoErr(t, os.WriteFile(path, []byte(malformed), 0o600)) // #nosec G703 -- test-owned config path.
+			requireDispatchExitCode(t, launch(), ExitConfig)
+			if launches.Load() != 0 || stdout.Len() != 0 {
+				t.Fatalf("malformed config published a launch: launches=%d stdout=%q", launches.Load(), stdout.String())
+			}
+
+			mustNoErr(t, os.WriteFile(path, []byte(original), 0o600)) // #nosec G703 -- test-owned config path.
+			if err := launch(); err != nil {
+				t.Fatalf("retry after repairing config: %v", err)
+			}
+			if launches.Load() != 1 {
+				t.Fatalf("worker launches after retry = %d, want 1", launches.Load())
+			}
+		})
+	}
+}
+
 // TestReservedStartLaunchesOnce proves that concurrent starts claim the
 // reservation once and every later start fails without launching.
 func TestReservedStartLaunchesOnce(t *testing.T) {

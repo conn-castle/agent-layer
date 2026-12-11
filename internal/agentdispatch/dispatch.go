@@ -634,6 +634,11 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	if !targetEnabled(project.Config, target.Name) {
 		return targetMeta{}, "", nil, exitError(ExitConfig, fmt.Sprintf("`al dispatch` target %s is disabled in config", target.Name))
 	}
+	if target.Name == AgentClaude {
+		if _, err := applyClaudeDispatchEnv(nil, project.Config.Agents.Claude.AgentSpecific); err != nil {
+			return targetMeta{}, "", nil, err
+		}
+	}
 	lookPath := opts.LookPath
 	if lookPath == nil {
 		lookPath = exec.LookPath

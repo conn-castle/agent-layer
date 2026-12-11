@@ -329,6 +329,12 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
 	}
+	// Claude can discover MCP servers before --print reads project settings.
+	// Session MCP staging uses the original dispatch environment below.
+	claudeEnv, err := applyClaudeDispatchEnv(command.Env, project.Config.Agents.Claude.AgentSpecific)
+	if err != nil {
+		return providerCommand{}, err
+	}
 	args := []string{"--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if lineage {
 		args = append(args, "--forward-subagent-text")
@@ -395,12 +401,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 		args = append(args, "--disallowedTools", "WebSearch,WebFetch")
 	}
 	command.Args = args
-	// Claude can discover MCP servers before --print reads project settings.
-	command.Env, err = applyClaudeDispatchEnv(command.Env, project.Config.Agents.Claude.AgentSpecific)
-	if err != nil {
-		return providerCommand{}, err
-	}
-	command.Env = claude.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Claude, diagnostics)
+	command.Env = claude.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), claudeEnv, project.Config.Agents.Claude, diagnostics)
 	command.Env = clients.UnsetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv)
 	command.Env = clients.SetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv, claudePrintBackgroundWaitCeilingValue)
 	command.SessionID = sessionID
