@@ -16,7 +16,7 @@ Run all commands from the project root.
 
 ### Install the companion
 
-Use Go 1.27.4 or later for the security fixes in the release toolchain. Run `al --version` in your project and replace `vX.Y.Z` with the reported release tag.
+Use Go 1.27.5 or later for the security fixes in the release toolchain. Run `al --version` in your project and replace `vX.Y.Z` with the reported release tag.
 
 ```bash
 go install github.com/conn-castle/agent-layer/cmd/al-benchmark@vX.Y.Z
