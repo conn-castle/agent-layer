@@ -520,11 +520,9 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 		writeTestFile(t, gateFile, "go", 0o600)
 		t.Fatal("concurrent workers did not both reach provider gate within deadline")
 	}
+	// The provider can write observed-args.txt before the worker persists running.
 	for _, id := range []string{r1.InvocationID, r2.InvocationID} {
-		if rec, err := loadRunRecord(root, id); err != nil || rec.State != dispatchStateRunning {
-			writeTestFile(t, gateFile, "go", 0o600)
-			t.Fatalf("invocation %s state = %q (err=%v) while gated, want running", id, rec.State, err)
-		}
+		waitForRunState(t, root, id, dispatchStateRunning)
 	}
 	writeTestFile(t, gateFile, "go", 0o600)
 	waitCompleted(t, root, r1.InvocationID)
