@@ -166,8 +166,10 @@ func waitForProviderPID(t *testing.T, root, runID string) {
 func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
 	t.Setenv("PATH", testPath(binDir))
-	logDir := t.TempDir()
 	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
+	// Keep provider logs in the parent TempDir so subtest teardown cannot
+	// remove them before the parent test's worker reaper runs.
+	logDir := t.TempDir()
 
 	providers := []struct {
 		agent, bin, body, wantMarker string
@@ -241,17 +243,13 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	t.Setenv("PATH", testPath(binDir))
 	writeDispatchProviderStub(t, binDir, "claude", stubClaudeOK)
 	writeDispatchProviderStub(t, binDir, "codex", stubCodexOK)
+	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
 
-	// Allocate all test TempDirs before registering worker reaping so LIFO
-	// t.Cleanup always waits for detached workers before removing any directory.
+	// Untrusted external CODEX_HOME blocks headless Codex dispatch.
 	extCodex := filepath.Join(t.TempDir(), "ext-codex")
 	if err := os.MkdirAll(extCodex, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	logPath := filepath.Join(t.TempDir(), "claude.log")
-	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
-
-	// Untrusted external CODEX_HOME blocks headless Codex dispatch.
 	err := Start(StartOptions{
 		Context: context.Background(), Root: mainDir, WorkspaceRoot: wtDir, WorkDir: wtDir,
 		Agent: AgentCodex, Prompt: "hello", Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
@@ -260,6 +258,7 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	requireDispatchExitCode(t, err, ExitConfig)
 
 	// Start in worktree, continue from main stays anchored to original worktree.
+	logPath := filepath.Join(t.TempDir(), "claude.log")
 	t.Setenv("AL_TEST_LOG", logPath)
 	startAndWait := func(ws, prompt string) string {
 		t.Helper()
@@ -310,8 +309,10 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 		t.Fatalf("main-started continue did not stay in main %s: err=%v log=%s", mainDir, err, string(logBytes))
 	}
 
-	// Cancel a slow worktree conversation from main.
-	writeDispatchProviderStub(t, binDir, "grok", "sleep 30")
+	// Cancel a slow worktree conversation from main. Use exec so the provider
+	// stub does not fork a grandchild sleep that could remain an orphaned
+	// zombie in the process group if a subreaper delays reaping.
+	writeDispatchProviderStub(t, binDir, "grok", "exec sleep 30")
 	var cancelStart bytes.Buffer
 	if err := Start(StartOptions{
 		Context: context.Background(), Root: mainDir, WorkspaceRoot: wtDir, WorkDir: wtDir,
@@ -372,8 +373,8 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeDispatchProviderStub(t, binDir, "claude", `printf '{"type":"system","subtype":"init","mcp_servers":[{"name":"sess-mcp","status":"connected"}]}\n'`+"\n"+stubClaudeOK)
-	logPath := filepath.Join(t.TempDir(), "dispatch.log")
 	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
+	logPath := filepath.Join(t.TempDir(), "dispatch.log")
 	t.Setenv("AL_TEST_LOG", logPath)
 
 	runStart := func(opts StartOptions) {
