@@ -913,3 +913,89 @@ func TestInspectLinkedWorktreeWarningsMatchesSyncRefusals(t *testing.T) {
 		})
 	}
 }
+
+type failWriteSystem struct {
+	RealSystem
+	suffix string
+}
+
+func (s failWriteSystem) WriteFileAtomic(name string, data []byte, perm os.FileMode) error {
+	if strings.HasSuffix(filepath.ToSlash(name), s.suffix) {
+		return fmt.Errorf("injected write failure for %s", name)
+	}
+	return s.RealSystem.WriteFileAtomic(name, data, perm)
+}
+
+func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *testing.T) {
+	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	ensure := func(sys System, ws string) (*Result, error) {
+		var res *Result
+		return res, WithLockedProjectForWorkspace(sys, mainDir, ws, func(p *config.ProjectConfig) error {
+			var err error
+			res, err = EnsureLockedProjectForWorkspace(sys, mainDir, ws, p)
+			return err
+		})
+	}
+	synced := func() bool {
+		ok, err := isLinkedWorktreeSynced(RealSystem{}, mainDir, extWT)
+		require.NoError(t, err)
+		return ok
+	}
+
+	require.False(t, synced())
+	_, err := ensure(failWriteSystem{suffix: "/.mcp.json"}, extWT)
+	require.Error(t, err)
+	require.False(t, synced())
+	_, err = ensure(RealSystem{}, extWT)
+	require.NoError(t, err)
+	require.True(t, synced())
+	hasWarn := func(res *Result, code string) bool {
+		return slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == code })
+	}
+
+	// Unchanged main inputs emit no staleness warning and write no state inside the worktree.
+	res, err := ensure(RealSystem{}, extWT)
+	require.NoError(t, err)
+	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+	_, statErr := os.Lstat(filepath.Join(extWT, ".agent-layer", "state"))
+	require.True(t, os.IsNotExist(statErr))
+
+	blockPath := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
+	require.NoError(t, os.WriteFile(blockPath, []byte(readTestFile(t, blockPath)+"\n/upgraded-mid-flight/\n"), 0o600))
+	res, err = ensure(RealSystem{}, extWT)
+	require.NoError(t, err)
+	require.NotContains(t, readTestFile(t, filepath.Join(extWT, ".gitignore")), "/upgraded-mid-flight/")
+	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
+	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeAntigravityHTTPMCP))
+	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+
+	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
+	t.Setenv("AL_DEV_SOURCE_ROOT", mainDir)
+	t.Setenv("AL_DEV_EXECUTABLE", filepath.Join(t.TempDir(), "missing-al"))
+	_, err = ensure(RealSystem{}, extWT)
+	require.Error(t, err)
+	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "")
+
+	_, err = ensure(RealSystem{}, mainDir)
+	require.NoError(t, err)
+	require.Contains(t, readTestFile(t, filepath.Join(mainDir, ".gitignore")), "/upgraded-mid-flight/")
+	_, err = RunForWorkspaceContext(context.Background(), mainDir, extWT)
+	require.NoError(t, err)
+	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".gitignore")), "/upgraded-mid-flight/")
+	res, err = ensure(RealSystem{}, extWT)
+	require.NoError(t, err)
+	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+
+	// Legacy statusline.sh and outdated gitignore warnings work on skip; stamp-write failure is non-fatal.
+	require.NoError(t, os.WriteFile(filepath.Join(mainDir, ".agent-layer", "statusline.sh"), []byte("#!/bin/sh\n"), 0o600))
+	res, err = ensure(RealSystem{}, extWT)
+	require.NoError(t, err)
+	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+	res, err = RunWithSystemFSForWorkspaceContext(context.Background(), failWriteSystem{suffix: ".sha256"}, os.DirFS(mainDir), mainDir, extWT)
+	require.NoError(t, err)
+	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+	require.NoError(t, os.WriteFile(blockPath, []byte("/.agent-layer/working/\n/.agent-layer/cache/\n"), 0o600))
+	res, err = ensure(RealSystem{}, extWT)
+	require.NoError(t, err)
+	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))
+}

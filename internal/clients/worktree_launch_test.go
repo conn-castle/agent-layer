@@ -20,6 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
+	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -177,5 +178,40 @@ func TestAllSevenLaunchersInLinkedWorktree(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(wtDir, filepath.FromSlash(forbidden))); !os.IsNotExist(err) {
 			t.Fatalf("unexpected %s created in worktree", forbidden)
 		}
+	}
+}
+
+func TestLinkedWorktreeLaunchInitialSyncOnly(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
+	t.Setenv("CODEX_HOME", "")
+
+	base := t.TempDir()
+	mainDir := testutil.InitGitRepo(t, filepath.Join(base, "main"))
+	if err := install.Run(mainDir, install.Options{System: install.RealSystem{}}); err != nil {
+		t.Fatal(err)
+	}
+	testutil.RunGit(t, mainDir, "add", ".gitignore")
+	testutil.RunGit(t, mainDir, "commit", "--quiet", "-m", "init al")
+	wtDir := testutil.AddWorktree(t, mainDir, filepath.Join(base, "wt"), "feat-launch-sync")
+	roots := projectroot.ProjectRoots{ConfigRoot: mainDir, WorkspaceRoot: wtDir, LinkedWorktree: true}
+	noop := func(*config.ProjectConfig, *run.Info, []string, []string) error { return nil }
+
+	if err := clients.RunForWorkspaceWithStderr(context.Background(), roots, "claude", func(c *config.Config) *bool { return c.Agents.Claude.Enabled }, noop, true, nil, "1.6.0", &bytes.Buffer{}); err != nil {
+		t.Fatalf("first launch: %v", err)
+	}
+	blockPath := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
+	if b, err := os.ReadFile(blockPath); err != nil { // #nosec G304 -- test-owned fixture path.
+		t.Fatal(err)
+	} else if err := os.WriteFile(blockPath, append(b, []byte("\n/mid-flight-launch-upgrade/\n")...), 0o600); err != nil { // #nosec G703 -- test-owned fixture path.
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", t.TempDir())
+	var stderr bytes.Buffer
+	if err := clients.RunForWorkspaceWithStderr(context.Background(), roots, "codex", func(c *config.Config) *bool { return c.Agents.Codex.Enabled }, noop, false, nil, "1.6.0", &stderr); err != nil {
+		t.Fatalf("second launch: %v", err)
+	}
+	if status := testutil.RunGit(t, wtDir, "status", "--porcelain"); status != "" || !strings.Contains(stderr.String(), "trust") {
+		t.Fatalf("status=%q stderr=%q", status, stderr.String())
 	}
 }

@@ -1,18 +1,236 @@
 package sync
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"hash"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
+	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 var linkedWorktreeSharedDirs = []string{projectpaths.Working, projectpaths.Cache}
+
+func isLinkedWorktreeRoots(configRoot, workspaceRoot string) bool {
+	return configRoot != "" && workspaceRoot != "" && filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
+}
+
+// preflightLinkedWorktreeSharedStorage verifies that linked-worktree shared
+// storage paths have no conflicts before sync writes any workspace files.
+func preflightLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot string) error {
+	wsAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
+	_, wsExists, wsErr := inspectRealDirectory(sys, wsAgentLayer)
+	if wsErr != nil {
+		return fmt.Errorf("prepare worktree .agent-layer: %w", wsErr)
+	}
+	for _, relPath := range linkedWorktreeSharedDirs {
+		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
+		if _, _, mainErr := inspectRealDirectory(sys, mainDir); mainErr != nil {
+			return fmt.Errorf("prepare main shared storage %s: %w", mainDir, mainErr)
+		}
+		if !wsExists {
+			continue
+		}
+		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
+		state, err := classifyLinkedWorktreeSharedEntry(sys, linkPath, func() bool {
+			return linkedWorktreeSharedLinkTargetsMain(sys, linkPath, mainDir)
+		})
+		if err != nil {
+			return err
+		}
+		if message, fix, conflict := sharedStorageConflict(state, linkPath, mainDir); conflict {
+			return fmt.Errorf("%s %s", message, fix)
+		}
+	}
+	return nil
+}
+
+// isLinkedWorktreeSynced reports whether workspaceRoot (a linked Git worktree
+// of configRoot) has already completed an initial sync.
+//
+// Because syncLinkedWorktreeSharedStorage runs last in linked-worktree sync,
+// having both working/ and cache/ symlinks resolve to configRoot's real
+// directories alongside a regular AGENTS.md proves a completed sync without
+// maintaining extra state or parsing AGENTS.md contents.
+func isLinkedWorktreeSynced(sys System, configRoot, workspaceRoot string) (bool, error) {
+	if sys == nil {
+		return false, fmt.Errorf(messages.SyncSystemRequired)
+	}
+	if !isLinkedWorktreeRoots(configRoot, workspaceRoot) {
+		return false, nil
+	}
+	wsAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
+	_, wsExists, wsErr := inspectRealDirectory(sys, wsAgentLayer)
+	if wsErr != nil {
+		if wsExists {
+			return false, nil
+		}
+		return false, wsErr
+	}
+	if !wsExists {
+		return false, nil
+	}
+	for _, relPath := range linkedWorktreeSharedDirs {
+		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
+		mainInfo, mainExists, mainErr := inspectRealDirectory(sys, mainDir)
+		if mainErr != nil {
+			if mainExists {
+				return false, nil
+			}
+			return false, mainErr
+		}
+		if !mainExists {
+			return false, nil
+		}
+		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
+		state, err := classifyLinkedWorktreeSharedEntry(sys, linkPath, func() bool {
+			targetInfo, statErr := sys.Stat(linkPath)
+			return statErr == nil && os.SameFile(targetInfo, mainInfo)
+		})
+		if err != nil {
+			return false, err
+		}
+		if state != sharedStorageLinked {
+			return false, nil
+		}
+	}
+	agentsPath := filepath.Join(workspaceRoot, "AGENTS.md")
+	agentsInfo, err := sys.Lstat(agentsPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("inspect linked worktree instructions %s: %w", agentsPath, err)
+	}
+	return agentsInfo.Mode().IsRegular(), nil
+}
+
+var linkedWorktreeSyncInputFiles = []string{
+	"config.toml",
+	"commands.allow",
+	"gitignore.block",
+	"al.version",
+	".env",
+	"claude-statusline.sh",
+	"statusline.sh",
+	"codex-statusline.toml",
+}
+
+func linkedWorktreeSyncStampPath(configRoot, workspaceRoot string) string {
+	canonical := filepath.Clean(workspaceRoot)
+	if resolved, err := filepath.EvalSymlinks(canonical); err == nil {
+		canonical = filepath.Clean(resolved)
+	} else if abs, err := filepath.Abs(canonical); err == nil {
+		canonical = filepath.Clean(abs)
+	}
+	sum := sha256.Sum256([]byte(canonical))
+	return filepath.Join(configRoot, ".agent-layer", "state", "worktree-sync", hex.EncodeToString(sum[:])+".sha256")
+}
+
+func writeHashField(h hash.Hash, data []byte) {
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(data)))
+	_, _ = h.Write(lenBuf[:])
+	_, _ = h.Write(data)
+}
+
+func linkedWorktreeSyncFingerprint(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (string, error) {
+	h := sha256.New()
+	for _, name := range linkedWorktreeSyncInputFiles {
+		writeHashField(h, []byte("file:"+name))
+		path := filepath.Join(configRoot, ".agent-layer", name)
+		data, err := readRegularFile(sys, path)
+		if errors.Is(err, os.ErrNotExist) {
+			writeHashField(h, []byte("missing"))
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf(messages.SyncReadFailedFmt, path, err)
+		}
+		writeHashField(h, []byte("present"))
+		writeHashField(h, data)
+	}
+	for _, instr := range project.Instructions {
+		writeHashField(h, []byte("instr:"+instr.Name))
+		writeHashField(h, []byte(instr.Content))
+	}
+	skills := append([]config.Skill(nil), project.Skills...)
+	sort.Slice(skills, func(i, j int) bool { return skills[i].Name < skills[j].Name })
+	for _, skill := range skills {
+		writeHashField(h, []byte("skill:"+skill.Name))
+		writeHashField(h, []byte(skill.Tree.Hash()))
+	}
+	writeHashField(h, []byte("dev:"+versiondispatch.DevelopmentExecutableForRoots(configRoot, workspaceRoot)))
+	herdrDev, err := canonicalHerdRDevelopmentExecutable(configRoot, workspaceRoot)
+	if err != nil {
+		return "", err
+	}
+	writeHashField(h, []byte("herdr-dev:"+herdrDev))
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func writeLinkedWorktreeSyncStamp(sys System, configRoot, workspaceRoot, fp string) error {
+	stampPath := linkedWorktreeSyncStampPath(configRoot, workspaceRoot)
+	if err := sys.MkdirAll(filepath.Dir(stampPath), 0o750); err != nil {
+		return fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(stampPath), err)
+	}
+	if err := sys.WriteFileAtomic(stampPath, []byte(fp+"\n"), 0o600); err != nil {
+		return fmt.Errorf(messages.SyncWriteFileFailedFmt, stampPath, err)
+	}
+	return nil
+}
+
+func linkedWorktreeSyncStampWarning(configRoot string, err error) warnings.Warning {
+	return warnings.Warning{
+		Code:     warnings.CodeLinkedWorktreeSyncStale,
+		Subject:  ".agent-layer",
+		Message:  fmt.Sprintf("could not record linked worktree sync stamp for %s: %v", configRoot, err),
+		Fix:      messages.WarningsLinkedWorktreeSyncStaleFix,
+		Source:   warnings.SourceInternal,
+		Severity: warnings.SeverityWarning,
+	}
+}
+
+func checkLinkedWorktreeSyncStale(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) *warnings.Warning {
+	current, err := linkedWorktreeSyncFingerprint(sys, configRoot, workspaceRoot, project)
+	if err == nil {
+		if raw, readErr := readRegularFile(sys, linkedWorktreeSyncStampPath(configRoot, workspaceRoot)); readErr == nil && strings.TrimSpace(string(raw)) == current {
+			return nil
+		}
+	}
+	return &warnings.Warning{
+		Code:     warnings.CodeLinkedWorktreeSyncStale,
+		Subject:  ".agent-layer",
+		Message:  fmt.Sprintf(messages.WarningsLinkedWorktreeSyncStaleFmt, configRoot),
+		Fix:      messages.WarningsLinkedWorktreeSyncStaleFix,
+		Source:   warnings.SourceInternal,
+		Severity: warnings.SeverityWarning,
+	}
+}
+
+func checkLinkedWorktreeGitignoreOutdated(sys System, configRoot, workspaceRoot string) *warnings.Warning {
+	blockBytes, err := readRegularFile(sys, filepath.Join(configRoot, ".agent-layer", "gitignore.block"))
+	if err != nil {
+		return nil
+	}
+	innerBytes, _ := readRegularFile(sys, filepath.Join(workspaceRoot, ".agent-layer", ".gitignore"))
+	if !LinkedWorktreeGitignoreCoversSharedStorage(string(blockBytes), innerBytes) {
+		w := linkedWorktreeGitignoreOutdatedWarning(configRoot)
+		return &w
+	}
+	return nil
+}
 
 // syncLinkedWorktreeSharedStorage links <workspaceRoot>/.agent-layer/working
 // and <workspaceRoot>/.agent-layer/cache to main's directories, refusing to
@@ -40,7 +258,7 @@ func syncLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot strin
 
 func inspectRealDirectory(sys System, dir string) (os.FileInfo, bool, error) {
 	info, err := sys.Lstat(dir)
-	if os.IsNotExist(err) {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
 	if err != nil {
@@ -85,7 +303,7 @@ const (
 // conflicts sync fails closed on. pointsAtMain is consulted only for symlinks.
 func classifyLinkedWorktreeSharedEntry(sys System, linkPath string, pointsAtMain func() bool) (sharedStorageState, error) {
 	info, err := sys.Lstat(linkPath)
-	if os.IsNotExist(err) {
+	if errors.Is(err, os.ErrNotExist) {
 		return sharedStorageMissing, nil
 	}
 	if err != nil {
@@ -183,7 +401,7 @@ func hasActiveGitignoreLine(content, pattern string) bool {
 // overwrite (non-empty local directories, unmanaged files, and dangling or
 // misdirected symlinks) and outdated gitignore rules in main.
 func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.Warning {
-	if configRoot == "" || workspaceRoot == "" || filepath.Clean(configRoot) == filepath.Clean(workspaceRoot) {
+	if !isLinkedWorktreeRoots(configRoot, workspaceRoot) {
 		return nil
 	}
 	sys := RealSystem{}

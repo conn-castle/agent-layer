@@ -219,8 +219,9 @@ func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer, s
 	}
 }
 
-// prepareStart validates an invocation's target and prompt and refreshes
-// its projections under the project lock.
+// prepareStart validates an invocation's target and prompt and ensures its
+// projections under the project lock (always syncing in main checkouts;
+// initial sync only in linked Git worktrees).
 func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth int, caps ...int) (*config.ProjectConfig, targetMeta, string, []byte, error) {
 	workspaceRoot := effectiveWorkspaceRoot(opts.Root, opts.WorkspaceRoot)
 	var project *config.ProjectConfig
