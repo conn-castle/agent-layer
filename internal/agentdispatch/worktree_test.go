@@ -166,6 +166,18 @@ func waitForProviderPID(t *testing.T, root, runID string) {
 func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
 	t.Setenv("PATH", testPath(binDir))
+	t.Setenv("AL_SECRET_TOKEN", "")
+	t.Setenv("DISPATCH_WORKTREE_CLAUDE_ENV", "caller")
+	appendDispatchConfig(t, mainDir, `[agents.claude.agent_specific.env]
+DISPATCH_WORKTREE_CLAUDE_ENV = "main-config"`)
+	if err := os.MkdirAll(filepath.Join(wtDir, ".agent-layer"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	worktreeConfig := `[agents.claude.agent_specific.env]
+DISPATCH_WORKTREE_CLAUDE_ENV = "worktree-override"`
+	if err := os.WriteFile(filepath.Join(wtDir, ".agent-layer", "config.toml"), []byte(worktreeConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
 	// Keep provider logs in the parent TempDir so subtest teardown cannot
 	// remove them before the parent test's worker reaper runs.
@@ -184,7 +196,12 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	var handles []string
 	for _, p := range providers {
 		t.Run(p.agent, func(t *testing.T) {
-			writeDispatchProviderStub(t, binDir, p.bin, p.body)
+			wantEnv := "caller"
+			if p.agent == AgentClaude {
+				wantEnv = "main-config"
+			}
+			checkEnv := fmt.Sprintf("[ \"$DISPATCH_WORKTREE_CLAUDE_ENV\" = %q ] || exit 1\n", wantEnv)
+			writeDispatchProviderStub(t, binDir, p.bin, checkEnv+p.body)
 			logPath := filepath.Join(logDir, p.agent+".log")
 			t.Setenv("AL_TEST_LOG", logPath)
 

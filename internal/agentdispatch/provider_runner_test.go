@@ -198,6 +198,86 @@ func TestClaudeLineageCapabilityGatesFreshAndResumeCommands(t *testing.T) {
 	}
 }
 
+func TestClaudeDispatchStartupEnvironmentProtectsLaunchBoundaries(t *testing.T) {
+	root := t.TempDir()
+	project := &config.ProjectConfig{Root: root}
+	project.Config.Agents.Claude.LocalConfigDir = testutil.BoolPtr(true)
+	protected := []struct{ key, inherited, want string }{
+		{"AL_DISPATCH_ACTIVE", "9", "2"},
+		{"AL_DISPATCH_MAX_DEPTH", "9", "3"},
+		{"AL_RUN_ID", "", runtimeSessionID},
+		{"AL_NO_UPDATE_CHECK", "inherited", "inherited"},
+		{"AL_SUPPRESS_UPDATE_WARNING", "", "1"},
+		{"AL_SHIM_ACTIVE", "inherited", ""},
+		{"AL_INSTALLED_EXECUTABLE", "inherited", ""},
+		{"AL_SESSION_MCP_FIXTURE", "inherited", ""},
+		{"AL_CUSTOM_FIXTURE", "inherited", "inherited"},
+		{"HERDR_OTHER", "inherited", ""},
+		{"GIT_DIR", "inherited", ""},
+		{"GIT_INDEX_FILE", "inherited", ""},
+		{"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "9000", "0"},
+		{"CLAUDE_CONFIG_DIR", "", filepath.Join(root, ".claude-config")},
+		{"CLAUDE_SECURESTORAGE_CONFIG_DIR", "inherited", "inherited"},
+		{"HOME", "inherited", "inherited"},
+		{"LD_LIBRARY_PATH", "inherited", "inherited"},
+		{"DYLD_LIBRARY_PATH", "inherited", "inherited"},
+	}
+	settings := make(map[string]any, len(protected))
+	var baseEnv []string
+	for _, entry := range protected {
+		settings[entry.key] = "configured-fixture"
+		if entry.inherited != "" {
+			baseEnv = append(baseEnv, entry.key+"="+entry.inherited)
+		}
+	}
+	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{"env": settings}
+	run := &dispatchRun{Dir: root, Record: RunRecord{ID: runtimeSessionID, ProviderVersion: supportedProviderVersions[AgentClaude]}}
+	target, _ := lookupTarget(AgentClaude)
+	command, err := buildProviderCommand(target, project, dispatchEnvironment(baseEnv, project, run, 2, 3), nil, "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range protected {
+		var want []string
+		if entry.want != "" {
+			want = []string{entry.want}
+		}
+		if got := envValues(command.Env, entry.key); !slices.Equal(got, want) {
+			t.Errorf("worker environment %s = %q, want %q", entry.key, got, want)
+		}
+	}
+}
+
+func TestClaudeDispatchRejectsMalformedStartupEnvironment(t *testing.T) {
+	const value = "malformed-env-fixture"
+	for _, tc := range []struct{ name, toml, wantKey string }{
+		{"non-table", `env = "` + value + `"`, ""},
+		{"non-string", `env = { FIXTURE = ["` + value + `"] }`, "FIXTURE"},
+		{"empty key", `env = { "" = "` + value + `" }`, ""},
+		{"equals in key", `env = { "BAD=KEY" = "` + value + `" }`, ""},
+		{"NUL in key", `env = { "BAD\u0000KEY" = "` + value + `" }`, ""},
+		{"NUL in value", `env = { FIXTURE = "` + value + `\u0000" }`, "FIXTURE"},
+		{"protected invalid value", `env = { HOME = ["` + value + `"] }`, "HOME"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			appendDispatchConfig(t, root, "[agents.claude.agent_specific]\n"+tc.toml)
+			project, err := loadWorkerProject(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := &dispatchRun{Record: RunRecord{ProviderVersion: supportedProviderVersions[AgentClaude]}}
+			target, _ := lookupTarget(AgentClaude)
+			_, err = buildProviderCommand(target, project, nil, nil, "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
+			requireDispatchExitCode(t, err, ExitConfig)
+			if msg := err.Error(); !strings.Contains(msg, "agents.claude.agent_specific.env") ||
+				!strings.Contains(msg, tc.wantKey) || strings.Contains(msg, value) {
+				t.Fatalf("unexpected malformed environment diagnostic %q", msg)
+			}
+		})
+	}
+}
+
 func TestClaudeDispatchPrintBackgroundWaitCeilingIsAuthoritative(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	project, stderr, env, depth, err := loadDispatchProject(root, io.Discard, []string{})

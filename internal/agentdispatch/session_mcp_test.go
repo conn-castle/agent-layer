@@ -251,6 +251,9 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
 			project := loadApprovalsTestProject(t, root)
 			project.Config.Approvals.Mode = mode
+			project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{
+				"env": map[string]any{"DISPATCH_CLAUDE_FIXTURE": "claude-only"},
+			}
 			project.CommandsAllow = []string{"git status"}
 			enabled := true
 			project.Config.MCP.Servers = []config.MCPServer{
@@ -264,13 +267,20 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(claudeRun.Dir) })
-			claudeCmd, err := buildProviderCommandForSession(claudeTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, claudeRun, io.Discard)
+			claudeCmd, err := buildProviderCommandForSession(claudeTarget, project, root, []string{"DISPATCH_CLAUDE_FIXTURE=caller"}, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, claudeRun, io.Discard)
 			if err != nil {
 				t.Fatalf("claude %s/%s: %v", mode, dispatchMode, err)
 			}
 			claudeRTDir, err := sessionMCPRuntimeDirPath(claudeRun.Dir)
 			if err != nil {
 				t.Fatal(err)
+			}
+			var spec sessionMCPSpec
+			if err := readJSON(filepath.Join(claudeRTDir, sessionMCPSpecFile), &spec); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"DISPATCH_CLAUDE_FIXTURE=caller"}; !slices.Equal(spec.BaseEnv, want) {
+				t.Fatalf("session MCP base environment = %q, want %q", spec.BaseEnv, want)
 			}
 			wantMCPFile := filepath.Join(claudeRTDir, sessionMCPClaudeFile)
 			if !argPairPresent(claudeCmd.Args, "--mcp-config", wantMCPFile) {
