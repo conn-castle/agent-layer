@@ -97,10 +97,31 @@ func TestWorktreeCLI_SyncIfUnsynced(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, stderr)
 
+	configPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
+	cfg, err := os.ReadFile(configPath) // #nosec G304 -- test-owned fixture path.
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, append(cfg, "[warnings]\nnoise_mode = \"quiet\"\n"...), 0o600)) // #nosec G703 -- test-owned fixture path.
+	_, stderr, err = runCLICmd(t, wtDir, "sync", "--if-unsynced")
+	require.NoError(t, err)
+	require.Empty(t, stderr)
+
 	require.NoError(t, os.Remove(cache))
 	require.NoError(t, os.WriteFile(cache, nil, 0o600))
 	_, _, err = runCLICmd(t, wtDir, "sync", "--if-unsynced")
 	require.ErrorContains(t, err, "unmanaged file")
+}
+
+func TestWorktreeCLI_SyncIfUnsyncedInMainCheckout(t *testing.T) {
+	root := testutil.InitGitRepo(t, t.TempDir())
+	writeTestRepoWithWarnings(t, root)
+	instructions := filepath.Join(root, "AGENTS.md")
+	require.NoError(t, os.WriteFile(instructions, []byte("stale instructions\n"), 0o600))
+	_, stderr, err := runCLICmd(t, root, "sync", "--if-unsynced")
+	require.NoError(t, err)
+	require.Contains(t, stderr, warnings.CodeInstructionsTooLarge)
+	generated, err := os.ReadFile(instructions) // #nosec G304 -- test-owned fixture path.
+	require.NoError(t, err)
+	require.Contains(t, string(generated), "This is a test instruction")
 }
 
 func TestWorktreeCLI_RefusalsAllowedNoticesAndDoctor(t *testing.T) {

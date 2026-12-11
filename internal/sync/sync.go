@@ -54,13 +54,16 @@ func RunForWorkspaceContext(ctx context.Context, configRoot, workspaceRoot strin
 // syncs workspaceRoot on first use in a linked worktree, or on every call in
 // the main checkout.
 func EnsureForWorkspaceContext(ctx context.Context, configRoot, workspaceRoot string) (*Result, error) {
+	if workspaceRoot == "" {
+		workspaceRoot = configRoot
+	}
 	sys := RealSystem{}
 	return withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
 		project, err := LoadSourcesLockedForWorkspace(sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil)
 		if err != nil {
 			return nil, err
 		}
-		return EnsureLockedProjectForWorkspace(sys, configRoot, workspaceRoot, project)
+		return ensureLockedProjectForWorkspaceContext(ctx, sys, configRoot, workspaceRoot, project)
 	})
 }
 
@@ -126,6 +129,10 @@ func RunLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, 
 // workspace-root projections. Explicit `al sync` uses RunForWorkspaceContext
 // to refresh a linked worktree on demand.
 func EnsureLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
+	return ensureLockedProjectForWorkspaceContext(context.Background(), sys, configRoot, workspaceRoot, project)
+}
+
+func ensureLockedProjectForWorkspaceContext(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
 	ws, err := normalizeLockedProjectInputs(sys, configRoot, workspaceRoot, project)
 	if err != nil {
 		return nil, err
@@ -147,7 +154,7 @@ func EnsureLockedProjectForWorkspace(sys System, configRoot, workspaceRoot strin
 			return collectPostSyncResult(sys, configRoot, ws, project, true, extra)
 		}
 	}
-	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, ws, project, linked)
+	return runWithProjectLockedForWorkspaceContext(ctx, sys, configRoot, ws, project, linked)
 }
 
 func normalizeLockedProjectInputs(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (string, error) {
@@ -214,7 +221,11 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 			return nil
 		}
 		if automaticLinkedSync {
-			if ignored, _ := gitIgnoresWorkspacePaths(ctx, workspaceRoot, paths); ignored {
+			ignored, _ := gitIgnoresWorkspacePaths(ctx, workspaceRoot, paths)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if ignored {
 				return nil
 			}
 		}

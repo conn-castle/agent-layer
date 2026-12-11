@@ -1012,6 +1012,29 @@ func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
 	}
 }
 
+func TestEnsureLockedProjectForWorkspaceContextStopsProjection(t *testing.T) {
+	mainDir, _, wt := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	instructions := filepath.Join(wt, "AGENTS.md")
+	real := RealSystem{}
+	sys := &MockSystem{Fallback: real, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
+		err := real.WriteFileAtomic(path, data, perm)
+		if path == instructions {
+			cancel()
+		}
+		return err
+	}}
+	err := WithLockedProjectForWorkspace(sys, mainDir, wt, func(project *config.ProjectConfig) error {
+		_, err := ensureLockedProjectForWorkspaceContext(ctx, sys, mainDir, wt, project)
+		return err
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.FileExists(t, instructions)
+	_, err = os.Lstat(filepath.Join(wt, ".agent-layer", "cache"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *testing.T) {
 	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
 	ensure := func(sys System, ws string) (*Result, error) {
