@@ -144,10 +144,32 @@ func trackWorktreeDispatchWorkers(t *testing.T) (workerLauncher, func()) {
 	}, wait
 }
 
+func waitForProviderPID(t *testing.T, root, runID string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		record, err := loadRunRecord(root, runID)
+		if err != nil {
+			t.Fatalf("load run %s while waiting for provider PID: %v", runID, err)
+		}
+		if record.PID > 0 {
+			return
+		}
+		if terminalDispatchState(record.State) {
+			t.Fatalf("run %s ended before starting provider: state=%q reason=%q", runID, record.State, record.TerminalReason)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for run %s to publish provider PID", runID)
+}
+
 func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
 	t.Setenv("PATH", testPath(binDir))
 	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
+	// Keep provider logs in the parent TempDir so subtest teardown cannot
+	// remove them before the parent test's worker reaper runs.
+	logDir := t.TempDir()
 
 	providers := []struct {
 		agent, bin, body, wantMarker string
@@ -163,7 +185,7 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	for _, p := range providers {
 		t.Run(p.agent, func(t *testing.T) {
 			writeDispatchProviderStub(t, binDir, p.bin, p.body)
-			logPath := filepath.Join(t.TempDir(), p.agent+".log")
+			logPath := filepath.Join(logDir, p.agent+".log")
 			t.Setenv("AL_TEST_LOG", logPath)
 
 			var out bytes.Buffer
@@ -287,8 +309,10 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 		t.Fatalf("main-started continue did not stay in main %s: err=%v log=%s", mainDir, err, string(logBytes))
 	}
 
-	// Cancel a slow worktree conversation from main.
-	writeDispatchProviderStub(t, binDir, "grok", "sleep 30")
+	// Cancel a slow worktree conversation from main. Use exec so the provider
+	// stub does not fork a grandchild sleep that could remain an orphaned
+	// zombie in the process group if a subreaper delays reaping.
+	writeDispatchProviderStub(t, binDir, "grok", "exec sleep 30")
 	var cancelStart bytes.Buffer
 	if err := Start(StartOptions{
 		Context: context.Background(), Root: mainDir, WorkspaceRoot: wtDir, WorkDir: wtDir,
@@ -301,16 +325,31 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	if err := json.Unmarshal(cancelStart.Bytes(), &slowRes); err != nil {
 		t.Fatal(err)
 	}
+	slowCancelled := false
+	t.Cleanup(func() {
+		if !slowCancelled {
+			_ = Cancel(CancelRequest{Root: mainDir, ID: slowRes.Handle, Stdout: &bytes.Buffer{}, Env: testWorktreeEnv(binDir, homeDir, xdgDir, "")})
+		}
+	})
+	waitForProviderPID(t, mainDir, slowRes.InvocationID)
 	if err := Cancel(CancelRequest{Root: mainDir, ID: slowRes.Handle, Stdout: &bytes.Buffer{}, Env: testWorktreeEnv(binDir, homeDir, xdgDir, "")}); err != nil {
 		t.Fatalf("Cancel from main: %v", err)
 	}
+	slowCancelled = true
 	waitForWorkers()
 	cancelled, err := loadRunRecord(mainDir, slowRes.InvocationID)
 	if err != nil {
 		t.Fatalf("read cancelled invocation: %v", err)
 	}
-	if cancelled.State != dispatchStateCancelled || !cancelled.TerminationConfirmed {
-		t.Fatalf("cancelled invocation state = %q, termination confirmed = %t", cancelled.State, cancelled.TerminationConfirmed)
+	if cancelled.State != dispatchStateCancelled || !cancelled.TerminationConfirmed || cancelled.PID <= 0 {
+		t.Fatalf("cancelled invocation state = %q, termination confirmed = %t, pid = %d", cancelled.State, cancelled.TerminationConfirmed, cancelled.PID)
+	}
+	slowSession, err := loadSession(mainDir, slowRes.Handle)
+	if err != nil {
+		t.Fatalf("read cancelled session: %v", err)
+	}
+	if slowSession.ActiveRunID != "" {
+		t.Fatalf("cancelled session still holds active claim %q", slowSession.ActiveRunID)
 	}
 
 	// Removing the worktree causes continue to fail with ExitUnavailable.
