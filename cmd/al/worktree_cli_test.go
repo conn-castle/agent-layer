@@ -8,9 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 func setupWorktreeCLIRepo(t *testing.T) (mainDir, wtDir string) {
@@ -74,6 +77,46 @@ func runCLICmd(t *testing.T, dir string, args ...string) (string, string, error)
 		err = execute(context.Background(), append([]string{"al"}, args...), &stdout, &stderr)
 	})
 	return stdout.String(), stderr.String(), err
+}
+
+func TestWorktreeCLI_SyncIfUnsynced(t *testing.T) {
+	mainDir, wtDir := setupWorktreeCLIRepo(t)
+	args := []string{"sync", "--if-unsynced"}
+	_, stderr, err := runCLICmd(t, wtDir, args...)
+	require.NoError(t, err, stderr)
+	cache := filepath.Join(wtDir, ".agent-layer", "cache")
+	_, err = os.Readlink(cache)
+	require.NoError(t, err)
+
+	block := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
+	require.NoError(t, os.WriteFile(block, []byte("# updated in main\n"), 0o600))
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		quiet bool
+	}{
+		{name: "visible warning", args: args},
+		{name: "quiet", args: append([]string{"-q"}, args...), quiet: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, stderr, err := runCLICmd(t, wtDir, tc.args...)
+			require.NoError(t, err)
+			if tc.quiet {
+				require.Empty(t, stderr)
+			} else {
+				require.Contains(t, stderr, warnings.CodeLinkedWorktreeSyncStale)
+			}
+		})
+	}
+
+	require.NoError(t, os.Remove(cache))
+	require.NoError(t, os.WriteFile(cache, nil, 0o600))
+	_, _, err = runCLICmd(t, wtDir, args...)
+	var diagnostics bytes.Buffer
+	code := 0
+	handleRunError(err, &diagnostics, func(c int) { code = c }, false)
+	require.NotZero(t, code)
+	require.Contains(t, diagnostics.String(), "unmanaged file")
 }
 
 func TestWorktreeCLI_RefusalsAllowedNoticesAndDoctor(t *testing.T) {

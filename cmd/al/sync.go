@@ -21,6 +21,7 @@ import (
 var ErrSyncCompletedWithWarnings = errors.New(messages.SyncCompletedWithWarnings)
 
 func newSyncCmd() *cobra.Command {
+	var ifUnsynced bool
 	cmd := &cobra.Command{
 		Use:   messages.SyncUse,
 		Short: messages.SyncShort,
@@ -32,9 +33,8 @@ func newSyncCmd() *cobra.Command {
 				return err
 			}
 			quietFlag, _ := cmd.Flags().GetBool("quiet")
-			// Only base configuration is read here. The skill sources sync
-			// projects are loaded inside the project lock by sync.Run so a
-			// concurrent `al skills` mutation cannot be observed half-applied.
+			// Only base configuration is read here. Sync loads skill sources
+			// under the project lock to avoid reading half-applied mutations.
 			cfg, err := config.LoadConfigFS(os.DirFS(roots.ConfigRoot), roots.ConfigRoot, config.DefaultPaths(roots.ConfigRoot).ConfigPath)
 			if err != nil {
 				return err
@@ -52,19 +52,23 @@ func newSyncCmd() *cobra.Command {
 			if cfg.Warnings.VersionUpdateOnSync != nil && *cfg.Warnings.VersionUpdateOnSync {
 				updatewarn.WarnIfOutdated(commandContext(cmd), Version, stderr)
 			}
-			result, err := sync.RunForWorkspaceContext(commandContext(cmd), roots.ConfigRoot, roots.WorkspaceRoot)
+			runSync := sync.RunForWorkspaceContext
+			if ifUnsynced {
+				runSync = sync.EnsureForWorkspaceContext
+			}
+			result, err := runSync(commandContext(cmd), roots.ConfigRoot, roots.WorkspaceRoot)
 			if err != nil {
 				return err
 			}
 
 			if len(result.AllWarnings) > 0 {
-				if effectiveQuiet {
+				if effectiveQuiet && !ifUnsynced {
 					return &SilentExitError{Code: 1}
 				}
-				if len(result.Warnings) > 0 {
-					for _, w := range result.Warnings {
-						_, _ = fmt.Fprintln(stderr, w.String())
-					}
+				for _, w := range result.Warnings {
+					_, _ = fmt.Fprintln(stderr, w.String())
+				}
+				if !ifUnsynced && len(result.Warnings) > 0 {
 					return ErrSyncCompletedWithWarnings
 				}
 			}
@@ -74,6 +78,7 @@ func newSyncCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&ifUnsynced, "if-unsynced", false, messages.SyncFlagIfUnsynced)
 
 	return cmd
 }

@@ -50,6 +50,20 @@ func RunForWorkspaceContext(ctx context.Context, configRoot, workspaceRoot strin
 	return RunWithSystemFSForWorkspaceContext(ctx, RealSystem{}, os.DirFS(configRoot), configRoot, workspaceRoot)
 }
 
+// EnsureForWorkspaceContext loads sources under configRoot's project lock and
+// syncs workspaceRoot on first use in a linked worktree, or on every call in
+// the main checkout.
+func EnsureForWorkspaceContext(ctx context.Context, configRoot, workspaceRoot string) (*Result, error) {
+	sys := RealSystem{}
+	return withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
+		project, err := LoadSourcesLockedForWorkspace(sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil)
+		if err != nil {
+			return nil, err
+		}
+		return EnsureLockedProjectForWorkspace(sys, configRoot, workspaceRoot, project)
+	})
+}
+
 // RunWithSystemFS loads the combined source snapshot from fsys inside the
 // project lock and runs sync with the provided System.
 // sys provides OS operations for sync writers; fsys must be rooted at repo root.
