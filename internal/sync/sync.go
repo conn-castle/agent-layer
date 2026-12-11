@@ -193,6 +193,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 
 	var extraWarnings []warnings.Warning
 	var outputs []string
+	var gitignoreBlock string
 	gitignoreUpdated := false
 	ensureGitignore := func(paths ...string) error {
 		if gitignoreUpdated {
@@ -204,12 +205,17 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 			}
 		}
 		gitignoreUpdated = true
-		return updateGitignoreForWorkspace(sys, configRoot, workspaceRoot)
+		return updateGitignoreForWorkspace(sys, workspaceRoot, gitignoreBlock)
 	}
 
 	agents := project.Config.Agents
 	steps := []func() error{
 		func() error {
+			var err error
+			gitignoreBlock, err = readGitignoreBlock(sys, configRoot)
+			if err != nil {
+				return err
+			}
 			if automaticLinkedSync {
 				// Check future symlinks as files. Existing empty directories
 				// could otherwise match directory-only rules.
@@ -376,7 +382,8 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		steps = append(steps, func() error { return cleanMCPConfig(sys, workspaceRoot) })
 	}
 	if museEnabled {
-		outputs = append(outputs, museHooksPath, musePolicyReceiptPath)
+		// The atomic writer puts Muse's resolved credentials in a temporary sibling.
+		outputs = append(outputs, museHooksPath, musePolicyReceiptPath, projectMCPPath+".tmp-1234567890")
 	}
 	steps = append(steps,
 		func() error { return cleanMuseSettings(sys, workspaceRoot) },
@@ -535,19 +542,23 @@ func EnsureEnabled(name string, enabled *bool) error {
 
 // updateGitignore reads the gitignore block and ensures .gitignore is updated.
 func updateGitignore(sys System, root string) error {
-	return updateGitignoreForWorkspace(sys, root, root)
-}
-
-func updateGitignoreForWorkspace(sys System, configRoot, workspaceRoot string) error {
-	blockPath := filepath.Join(configRoot, ".agent-layer", "gitignore.block")
-	blockBytes, err := sys.ReadFile(blockPath)
-	if err != nil {
-		return fmt.Errorf(messages.SyncFailedReadGitignoreBlockFmt, blockPath, err)
-	}
-	block, err := install.ValidateGitignoreBlock(string(blockBytes), blockPath)
+	block, err := readGitignoreBlock(sys, root)
 	if err != nil {
 		return err
 	}
+	return updateGitignoreForWorkspace(sys, root, block)
+}
+
+func readGitignoreBlock(sys System, configRoot string) (string, error) {
+	blockPath := filepath.Join(configRoot, ".agent-layer", "gitignore.block")
+	blockBytes, err := sys.ReadFile(blockPath)
+	if err != nil {
+		return "", fmt.Errorf(messages.SyncFailedReadGitignoreBlockFmt, blockPath, err)
+	}
+	return install.ValidateGitignoreBlock(string(blockBytes), blockPath)
+}
+
+func updateGitignoreForWorkspace(sys System, workspaceRoot, block string) error {
 	gitignorePath := filepath.Join(workspaceRoot, ".gitignore")
 	ensureGitignore := true
 	if strings.TrimSpace(block) == "" {

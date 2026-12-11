@@ -925,54 +925,88 @@ func (s failWriteSystem) WriteFileAtomic(name string, data []byte, perm os.FileM
 
 func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		copilotEnabled bool
-		directoryOnly  bool
+		name            string
+		copilotEnabled  bool
+		directoryOnly   bool
+		ignoredParent   bool
+		missingMuseTemp bool
+		invalidBlock    bool
 	}{
 		{name: "covers enabled outputs"},
+		{name: "shared storage covered by ignored parent", ignoredParent: true},
 		{name: "missing enabled client rule", copilotEnabled: true},
+		{name: "missing Muse temporary file rule", missingMuseTemp: true},
 		{name: "directory-only shared storage rule", directoryOnly: true},
+		{name: "invalid template despite coverage", invalidBlock: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mainDir, _, wt := setupLinkedWorktreeSyncRepo(t, "tracked")
 			blockPath := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
 			block := readTestFile(t, blockPath)
 			worktreeBlock := strings.ReplaceAll(block, "/.copilot/\n", "")
+			if tc.ignoredParent {
+				worktreeBlock = strings.ReplaceAll(worktreeBlock, "# /.agent-layer/\n", "/.agent-layer/\n")
+			}
+			if tc.missingMuseTemp {
+				worktreeBlock = strings.ReplaceAll(worktreeBlock, "/.mcp.json.tmp-*\n", "")
+			}
+			cache := filepath.Join(wt, ".agent-layer", "cache")
+			require.NoError(t, os.Mkdir(cache, 0o750))
 			if tc.directoryOnly {
 				worktreeBlock = strings.ReplaceAll(worktreeBlock, "/.agent-layer/cache\n", "/.agent-layer/cache/\n")
 				inner := filepath.Join(wt, ".agent-layer", ".gitignore")
 				require.NoError(t, os.WriteFile(inner, []byte("/cache/\n"), 0o600))
-				require.NoError(t, os.Mkdir(filepath.Join(wt, ".agent-layer", "cache"), 0o750))
 				testutil.RunGit(t, wt, "add", ".agent-layer/.gitignore")
 			}
 			gitignore := filepath.Join(wt, ".gitignore")
 			require.NoError(t, install.EnsureGitignore(RealSystem{}, gitignore, worktreeBlock))
 			testutil.RunGit(t, wt, "add", ".gitignore")
 			testutil.RunGit(t, wt, "commit", "-qm", "use worktree ignore rules")
+			require.Equal(t, tc.directoryOnly, slices.ContainsFunc(InspectLinkedWorktreeWarnings(mainDir, wt), func(w warnings.Warning) bool {
+				return w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
+			}))
+			require.DirExists(t, cache)
+			require.Empty(t, testutil.RunGit(t, wt, "status", "--porcelain"))
 			if !tc.copilotEnabled {
 				configPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
 				cfg := strings.ReplaceAll(readTestFile(t, configPath), "[agents.copilot_cli]\nenabled = true", "[agents.copilot_cli]\nenabled = false")
 				require.NoError(t, os.WriteFile(configPath, []byte(cfg), 0o600))
 			}
 			const upgradeComment = "# updated template in main"
-			require.NoError(t, os.WriteFile(blockPath, []byte(block+"\n"+upgradeComment+"\n"), 0o600))
+			mainBlock := block + "\n" + upgradeComment + "\n"
+			if tc.invalidBlock {
+				mainBlock += "# >>> agent-layer\n"
+			}
+			require.NoError(t, os.WriteFile(blockPath, []byte(mainBlock), 0o600))
 
 			sys := RealSystem{}
 			require.NoError(t, WithLockedProjectForWorkspace(sys, mainDir, wt, func(p *config.ProjectConfig) error {
 				res, err := EnsureLockedProjectForWorkspace(sys, mainDir, wt, p)
+				if tc.invalidBlock {
+					require.ErrorContains(t, err, "must not include managed markers")
+					return nil
+				}
 				require.NoError(t, err)
 				require.False(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool {
 					return w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
 				}))
 				return nil
 			}))
+			if tc.invalidBlock {
+				require.NoFileExists(t, filepath.Join(wt, "AGENTS.md"))
+				require.DirExists(t, cache)
+				return
+			}
 			require.FileExists(t, filepath.Join(wt, "AGENTS.md"))
-			_, err := os.Readlink(filepath.Join(wt, ".agent-layer", "cache"))
+			_, err := os.Readlink(cache)
 			require.NoError(t, err)
 			if tc.copilotEnabled {
 				require.FileExists(t, filepath.Join(wt, ".copilot", "mcp-config.json"))
 			}
-			if tc.copilotEnabled || tc.directoryOnly {
+			if tc.missingMuseTemp {
+				testutil.RunGit(t, wt, "check-ignore", "--quiet", "--", ".mcp.json.tmp-987654321")
+			}
+			if tc.copilotEnabled || tc.directoryOnly || tc.missingMuseTemp {
 				require.Contains(t, readTestFile(t, gitignore), upgradeComment)
 				require.Equal(t, "M .gitignore", testutil.RunGit(t, wt, "status", "--porcelain"))
 			} else {

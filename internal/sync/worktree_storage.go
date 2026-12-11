@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
@@ -225,13 +227,36 @@ func checkLinkedWorktreeSyncStale(sys System, configRoot, workspaceRoot string, 
 	}
 }
 
-func checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot string) *warnings.Warning {
-	ignored, err := gitIgnoresWorkspacePaths(context.Background(), workspaceRoot, linkedWorktreeSharedDirs)
-	if err != nil || ignored {
+func checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot string, emptyDirs ...string) *warnings.Warning {
+	runner, err := gitrepo.NewRunner(nil)
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ignored, err := runner.IgnoredWorktreePaths(ctx, workspaceRoot, linkedWorktreeSharedDirs)
+	if err != nil {
+		return nil
+	}
+	if ignored {
+		for _, path := range emptyDirs {
+			pattern, err := runner.WorktreeIgnorePattern(ctx, workspaceRoot, path)
+			if err == nil && strings.HasSuffix(pattern, "/") {
+				// An ignored parent covers the future link as well. A rule
+				// that only matches the storage directory cannot confirm that.
+				pattern, err = runner.WorktreeIgnorePattern(ctx, workspaceRoot, filepath.Dir(path))
+			}
+			if err != nil || pattern == "" {
+				ignored = false
+				break
+			}
+		}
+	}
+	if ignored {
 		return nil
 	}
 	return &warnings.Warning{
-		Code: warnings.CodeLinkedWorktreeGitignoreOutdated, Subject: ".agent-layer/gitignore.block",
+		Code: warnings.CodeLinkedWorktreeGitignoreOutdated, Subject: ".gitignore",
 		Message: fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFmt, workspaceRoot),
 		Fix:     fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFixFmt, configRoot),
 		Source:  warnings.SourceInternal, Severity: warnings.SeverityWarning,
@@ -372,8 +397,11 @@ func publishLinkedWorktreeSharedLink(sys System, linkPath, canonicalTarget strin
 }
 
 func removeEmptySharedStorageDir(sys System, path string) error {
-	// Require a directory even if another process replaced the entry after inspection.
-	if err := sys.Remove(path + string(os.PathSeparator)); err != nil && !os.IsNotExist(err) {
+	_, exists, err := inspectRealDirectory(sys, path)
+	if err != nil || !exists {
+		return err
+	}
+	if err := sys.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove empty directory %s before linking shared storage: %w", path, err)
 	}
 	return nil
@@ -396,6 +424,7 @@ func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.
 		}
 	}
 	var out []warnings.Warning
+	var emptyDirs []string
 	wsAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
 	_, wsExists, wsErr := inspectRealDirectory(sys, wsAgentLayer)
 	wsValid := wsErr == nil
@@ -430,8 +459,11 @@ func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.
 		if message, fix, ok := sharedStorageConflict(state, linkPath, mainDir); ok {
 			out = append(out, conflict(relPath, message, fix))
 		}
+		if state == sharedStorageEmptyDir {
+			emptyDirs = append(emptyDirs, relPath)
+		}
 	}
-	if w := checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot); w != nil {
+	if w := checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot, emptyDirs...); w != nil {
 		out = append(out, *w)
 	}
 	return out
