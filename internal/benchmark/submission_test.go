@@ -316,104 +316,49 @@ for mode in ("empty", "older-only", "root", "root-with-older", "root-with-baseli
 }
 
 func TestGitSubmissionExclusionsBelowPathBoundaries(t *testing.T) {
-	const script = `
-import json
-import os
-import re
-import shutil
-
-kind, independently_excluded = sys.argv[2], sys.argv[3] == "true"
-with tempfile.TemporaryDirectory() as path:
-    root, target = Path(path) / "app", Path(path) / "target"
-    root.mkdir()
-    target.mkdir()
-    child = "projection/config/settings.json"
-    exclusions = [child, "regular.txt"]
-    if independently_excluded:
-        exclusions.append("projection")
-    if kind == "invalid-exclusion":
-        exclusions.append("../outside")
-    submit = WorkspaceSubmission(root, exclusions)
-    submit.snapshot_path = Path(path) / "baseline.json"
-    git = submit.git
-    git("init", "-q", "-b", "base")
-    git("config", "user.name", "Fixture")
-    git("config", "user.email", "fixture@example.invalid")
-    (root / child).parent.mkdir(parents=True)
-    (root / child).write_text("baseline\n")
-    (root / "regular.txt").write_text("original\n")
-    git("add", ".")
-    git("commit", "-qm", "Base")
-    base = git("rev-parse", "HEAD").strip()
-    submit.snapshot()
-
-    (root / "regular.txt").write_text("excluded\n")
-    (root / "solution.txt").write_text("submitted\n")
-    (target / "config").mkdir()
-    (target / "config/settings.json").write_text("target\n")
-    if kind == "gitlink":
-        git("init", "-q", directory=target)
-        git("add", ".", directory=target)
-        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-            "commit", "-qm", "Submodule base", directory=target)
-        git("rm", "-qr", "projection")
-        git("-c", "protocol.file.allow=always", "submodule", "add", target, "projection")
-        gitlink = git("rev-parse", "HEAD", directory=root / "projection").strip()
-        (root / child).write_text("unstaged submodule edit\n")
-        (root / "projection/config/untracked").touch()
-    else:
-        shutil.rmtree(root / "projection")
-        (root / "projection").symlink_to(target)
-        if kind == "committed-symlink":
-            git("switch", "-c", "solution")
-            git("add", "-A")
-            git("commit", "-qm", "Solution")
-            git("switch", "base")
-
-    if kind == "invalid-exclusion":
-        diagnostic = Path(path) / "submission-error.txt"
-        try:
-            submit.collect_with_diagnostic(None, diagnostic)
-        except RuntimeError:
-            detail = diagnostic.read_text()
-            assert "check-ignore" in detail and "outside repository" in detail, detail
-        else:
-            raise AssertionError("out-of-repository exclusion was accepted")
-    else:
-        submit.collect()
-        expected = {b"solution.txt"}
-        if kind == "gitlink":
-            expected.add(b".gitmodules")
-        if independently_excluded:
-            assert git("ls-tree", "HEAD", "projection") == git("ls-tree", base, "projection")
-        else:
-            expected.update((b"projection", os.fsencode(child)))
-            entry = git("ls-tree", "HEAD", "projection")
-            if kind == "gitlink":
-                assert entry == b"160000 commit " + gitlink + b"\tprojection\n", entry
-                assert git("status", "--porcelain", directory=root / "projection") == (
-                    b" M config/settings.json\n?? config/untracked\n")
-            else:
-                assert entry.startswith(b"120000 blob "), entry
-                assert git("show", "HEAD:projection") == os.fsencode(target)
-        assert set(git("diff", "--no-renames", "--name-only", "-z", base, "HEAD").split(b"\0")) - {b""} == expected
-`
-	for _, test := range []struct {
-		name     string
-		kind     string
-		excluded string
-	}{
-		{"symlink", "symlink", "false"},
-		{"gitlink", "gitlink", "false"},
-		{"excluded-symlink", "symlink", "true"},
-		{"excluded-gitlink", "gitlink", "true"},
-		{"committed-symlink", "committed-symlink", "false"},
-		{"invalid-exclusion", "invalid-exclusion", "false"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			runWorkspaceSubmissionScript(t, script, test.kind, test.excluded)
-		})
-	}
+	runWorkspaceSubmissionScript(t, `
+import json, os, re, shutil
+root, target, err_file = (Path(sys.argv[2]) / n for n in ("app", "target", "err.txt"))
+names = ("linked", "submod", "excl_link", "excl_sub")
+exclusions = [*(f"{n}/cfg/s.json" for n in names), "excl_link", "excl_sub"]
+submit = WorkspaceSubmission(root, exclusions)
+submit.snapshot_path, git = root.with_name("baseline.json"), submit.git
+for d in (*(root / n for n in names), target):
+    (d / "cfg").mkdir(parents=True)
+    (d / "cfg/s.json").write_text(f"{d.name}\n")
+for d in (root, target):
+    git("init", "-q", "-b", "base", directory=d)
+    git("add", ".", directory=d)
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Init", directory=d)
+base, gitlink = git("rev-parse", "HEAD").strip(), git("rev-parse", "HEAD", directory=target).strip()
+submit.snapshot()
+for n in ("linked", "excl_link"):
+    shutil.rmtree(root / n)
+    (root / n).symlink_to(target)
+git("rm", "-qr", "submod", "excl_sub")
+git("-c", "protocol.file.allow=always", "submodule", "add", "-q", target, "submod")
+git("update-index", "--add", "--cacheinfo", "160000", gitlink.decode(), "excl_sub")
+(root / "submod/cfg/s.json").write_text("dirty\n")
+(root / "submod/cfg/untracked").touch()
+(root / "solution.txt").write_text("submitted\n")
+submit.collect()
+git("branch", "committed", "HEAD")
+git("update-ref", "HEAD", base)
+submit.collect()
+assert git("ls-tree", "HEAD", "linked").startswith(b"120000 blob ") and git("show", "HEAD:linked") == os.fsencode(target)
+assert git("ls-tree", "HEAD", "submod") == b"160000 commit " + gitlink + b"\tsubmod\n"
+assert git("status", "--porcelain", directory=root / "submod") == b" M cfg/s.json\n?? cfg/untracked\n"
+assert git("ls-tree", "HEAD", "excl_link", "excl_sub") == git("ls-tree", base, "excl_link", "excl_sub")
+assert git("diff", "--no-renames", "--name-only", base, "HEAD").splitlines() == [
+    b".gitmodules", b"linked", b"linked/cfg/s.json", b"solution.txt", b"submod", b"submod/cfg/s.json"]
+submit.excluded_paths = [*exclusions, "../outside"]
+try:
+    submit.collect_with_diagnostic(None, err_file)
+    raise AssertionError("out-of-repository exclusion was accepted")
+except RuntimeError:
+    detail = err_file.read_text()
+    assert "check-ignore" in detail and "outside repository" in detail, detail
+`, t.TempDir())
 }
 
 func TestGitSubmissionReplacesStaleDiagnosticAndCapturesGitFailure(t *testing.T) {

@@ -272,8 +272,7 @@ class WorkspaceSubmission:
         return os.fsdecode(b"[\\" + encoded[:1] + b"]" + tail)
 
     def index_entries(self, directory, env):
-        entries = self.git("ls-files", "-v", "--stage", "-z", directory=directory, env=env)
-        for entry in entries.split(b"\0"):
+        for entry in self.git("ls-files", "-v", "--stage", "-z", directory=directory, env=env).split(b"\0"):
             if entry:
                 metadata, path = entry.split(b"\t", 1)
                 tag, mode, _ = metadata.split(b" ", 2)
@@ -281,8 +280,7 @@ class WorkspaceSubmission:
 
     def refresh_index(self, directory, env, nested):
         assumed, skipped = [], []
-        index_only_ignore_dirs = set()
-        gitlinks = set()
+        index_only_ignore_dirs, gitlinks = set(), set()
         for tag, mode, path in self.index_entries(directory, env):
             if mode == b"160000":
                 gitlinks.add(Path(os.fsdecode(path)))
@@ -305,8 +303,7 @@ class WorkspaceSubmission:
         for path in (*self.excluded_paths, *nested):
             parents = Path(path).parents
             # Check from the root so we never look for a symlink inside a boundary.
-            if any(parent in gitlinks or (directory / parent).is_symlink()
-                   for parent in reversed(parents) if parent != Path(".")):
+            if any(parent in gitlinks or (directory / parent).is_symlink() for parent in reversed(parents[:-1])):
                 continue
             # git add reads omitted .gitignore files from the index, but check-ignore doesn't.
             if index_only_ignore_dirs.isdisjoint(parents):
