@@ -3,6 +3,22 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.9.3 - 2026-12-12
+
+### Added
+- Add `al sync --if-unsynced` to run the same one-time initial linked-worktree sync used by client launches and `al dispatch` before automation writes into `.agent-layer/cache/` or `.agent-layer/working/` (preserving `.gitignore` when Git's effective ignore rules already cover all generated workspace files and shared storage symlinks, and otherwise applying the managed ignore block), running read-only preflights on already-synced linked worktrees and exiting `0` when only non-fatal warnings are emitted (while preserving nonzero exit codes for hard errors) (#637).
+
+### Fixed
+- Apply literal values from `[agents.claude.agent_specific.env]` to headless Claude `al dispatch` child processes at startup (fresh, resumed, and reserved invocations, reading from main's configuration in linked worktrees), skipping Agent Layer, HerdR, Git-discovery, Claude background-wait/credential-directory selector, `HOME`, and dynamic linker variables, and rejecting malformed entries with exit `65` (`ExitConfig`) without echoing configured values (#636).
+
+### Upgrade notes
+- `safe auto` for `al sync --if-unsynced` and headless Claude dispatch `[agents.claude.agent_specific.env]` startup environment handling. Run `al upgrade plan` then `al upgrade` in the main checkout and reconnect existing Agent Layer MCP servers.
+- `needs review` before resuming an existing benchmark study. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.9.3` using Go 1.27.5 or newer. Treatment arm identities change from `v1.9.2` because treatment arms hash the matching `al` release binary (bare arm identities are unchanged from `v1.9.2`; upgrading from `v1.9.1` or earlier also changes bare arm identities via #632); a normal run can repeat paid cells, so use `--recover-only` for compatible completed reports and evidence-backed terminal verifier timeouts without paid calls.
+- `needs review` for downgrades. When downgrading to `v1.9.1` or earlier, restore `.agent-layer/commands.allow` if it was omitted in `mcp`, `none`, or `yolo` mode (an empty file is sufficient when no command grants are intended). Run records written with usage include `usage_normalized`, which `v1.9.0` and earlier strictly reject (`v1.8.0` and earlier also reject `usage`); before downgrading to `v1.9.0` or earlier, finish active runs, archive copies for offline access, leave original records in place for conversations you plan to continue with `AL_VERSION=1.9.3 al dispatch inspect HANDLE` or `AL_VERSION=1.9.3 al dispatch continue HANDLE --prompt 'Follow-up prompt'`, and follow the `v1.9.0` configuration and earlier dispatch downgrade steps.
+- When upgrading from before `v1.9.1`, follow the `v1.9.1` guidance for linked-worktree initial-only sync (`al sync` once per existing linked worktree) and normalized dispatch usage consumers (and from before `v1.9.0`, follow the earlier status bar, strict dispatch result consumer, configuration, dispatch exit-code, Codex trust, linked-worktree, Muse, and Antigravity steps in the upgrade guide).
+- `breaking/manual` when upgrading from before v1.5.0 with older dispatch provider CLIs (update Antigravity to 1.5.1 or newer and Grok to 1.0.25 or newer, as applicable, before upgrading) or for projects below v1.0.0 (first run `al upgrade` with the v1.0.0 executable).
+- Muse's fresh dispatch probe failed on a subscription quota limit (HTTP 429, `request_id=04c9d699-683d-4ed0-b562-dffac12f644e`, reset `2026-12-14T00:00:00Z`). Live dispatch success, continuation, and usage reporting remain unverified for Muse; Codex, Claude, Antigravity, and Grok all passed fresh and continuation probes.
+
 ## v1.9.2 - 2026-12-11
 
 ### Fixed
