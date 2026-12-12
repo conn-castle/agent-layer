@@ -3,13 +3,13 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
-## v1.9.3 - 2026-12-11
+## v1.9.3 - 2026-12-12
 
 ### Added
-- Add `al sync --if-unsynced` to run the same one-time, `.gitignore`-preserving initial linked-worktree sync used by client launches and `al dispatch` before automation writes into `.agent-layer/cache/` or `.agent-layer/working/`, running read-only preflights on already-synced linked worktrees and exiting `0` when only non-fatal warnings are emitted (while preserving nonzero exit codes for hard errors) (#637).
+- Add `al sync --if-unsynced` to run the same one-time initial linked-worktree sync used by client launches and `al dispatch` before automation writes into `.agent-layer/cache/` or `.agent-layer/working/` (preserving `.gitignore` when Git's effective ignore rules already cover all generated workspace files and shared storage symlinks, and otherwise applying the managed ignore block), running read-only preflights on already-synced linked worktrees and exiting `0` when only non-fatal warnings are emitted (while preserving nonzero exit codes for hard errors) (#637).
 
 ### Fixed
-- Apply literal values from `[agents.claude.agent_specific.env]` to headless Claude `al dispatch` child processes at startup (fresh, resumed, and reserved invocations, reading from main's configuration in linked worktrees), preserving managed, credential, Git discovery, and loader variables and rejecting malformed entries with `ExitConfig` without echoing configured values (#636).
+- Apply literal values from `[agents.claude.agent_specific.env]` to headless Claude `al dispatch` child processes at startup (fresh, resumed, and reserved invocations, reading from main's configuration in linked worktrees), skipping Agent Layer, HerdR, Git-discovery, Claude background-wait/credential-directory selector, `HOME`, and dynamic linker variables, and rejecting malformed entries with exit `65` (`ExitConfig`) without echoing configured values (#636).
 
 ### Upgrade notes
 - `safe auto` for `al sync --if-unsynced` and headless Claude dispatch `[agents.claude.agent_specific.env]` startup environment handling. Run `al upgrade plan` then `al upgrade` in the main checkout and reconnect existing Agent Layer MCP servers.
