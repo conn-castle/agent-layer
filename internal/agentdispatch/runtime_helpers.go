@@ -45,31 +45,16 @@ func processStartIdentity(pid int) string {
 	return "ps:" + strings.TrimSpace(string(out))
 }
 
-func procStatFields(content string) []string {
-	closeParen := strings.LastIndex(content, ")")
-	if closeParen == -1 {
-		return nil
-	}
-	return strings.Fields(content[closeParen+1:])
-}
-
-// procStatState extracts state (field 3) from /proc/<pid>/stat. The
-// parenthesized comm field may itself contain spaces or parentheses, so
-// fields are indexed after the last ")": the remainder starts at field 3.
-func procStatState(content string) string {
-	fields := procStatFields(content)
-	if len(fields) == 0 {
-		return ""
-	}
-	return fields[0]
-}
-
 // procStatStartTime extracts starttime (field 22) from /proc/<pid>/stat. The
 // parenthesized comm field may itself contain spaces or parentheses, so
 // fields are indexed after the last ")": the remainder starts at field 3
 // (state), putting starttime at remainder index 19.
 func procStatStartTime(content string) string {
-	fields := procStatFields(content)
+	closeParen := strings.LastIndexByte(content, ')')
+	if closeParen == -1 {
+		return ""
+	}
+	fields := strings.Fields(content[closeParen+1:])
 	if len(fields) <= 19 {
 		return ""
 	}
@@ -77,27 +62,16 @@ func procStatStartTime(content string) string {
 }
 
 func processIsZombie(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-		return procStatState(string(data)) == "Z"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output() // #nosec G204 -- pid is an Agent Layer-owned integer.
-	if err != nil {
-		return false
-	}
-	return strings.HasPrefix(strings.TrimSpace(string(out)), "Z")
+	status, _ := observeProcessStatus(pid)
+	return status == processStatusZombie
 }
 
 const (
 	providerTerminationGrace        = time.Second
 	providerKillProofGrace          = 5 * time.Second
 	providerTerminationPollInterval = 10 * time.Millisecond
-	// Darwin has no /proc, so identity and zombie probes exec ps. Pre-terminal
-	// observation is much slower there; termination still uses the 10ms poll.
+	// Darwin's identity probe invokes ps. Pre-terminal observation is slower
+	// there; termination still uses the 10ms poll.
 	darwinProviderObserveInterval = 250 * time.Millisecond
 )
 

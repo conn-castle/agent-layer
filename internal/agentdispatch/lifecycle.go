@@ -101,17 +101,15 @@ func processStatus(pid int, start string) string {
 		return statusUnknown
 	}
 	current := processStartIdentity(pid)
+	if current != "" && current != start {
+		return processStatusDead
+	}
+	status, _ := observeProcessStatus(pid)
 	if current == "" {
-		if processAlive(pid) == processStatusDead {
+		if status == processStatusDead || status == processStatusZombie {
 			return processStatusDead
 		}
 		return statusUnknown
 	}
-	if current != start {
-		return processStatusDead
-	}
-	if processIsZombie(pid) {
-		return "zombie"
-	}
-	return processStatusAlive
+	return status
 }

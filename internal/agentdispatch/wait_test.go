@@ -206,11 +206,13 @@ func TestReconcileOrphanKeepsReapedProviderWithLiveWorker(t *testing.T) {
 	root := t.TempDir()
 	run, _ := newWaitTestRun(t, root)
 	reaped := exec.Command("true")
+	prepareProviderProcessGroup(reaped)
 	if err := reaped.Run(); err != nil {
 		t.Fatal(err)
 	}
 	run.Record.State = dispatchStateRunning
 	run.Record.PID = reaped.Process.Pid
+	run.Record.ProcessGroupID = reaped.Process.Pid
 	run.Record.ProcessStartIdentity = "reaped-provider"
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
@@ -223,6 +225,27 @@ func TestReconcileOrphanKeepsReapedProviderWithLiveWorker(t *testing.T) {
 	}
 	if record.State != dispatchStateRunning {
 		t.Fatalf("live worker with reaped provider was reconciled to %q", record.State)
+	}
+
+	// Once the worker exits into zombie state, it can no longer publish results.
+	zombie := exec.Command("true")
+	if err := zombie.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = zombie.Wait() })
+	waitForProcessZombie(t, zombie.Process.Pid)
+	run.Record.SupervisorPID = zombie.Process.Pid
+	if run.Record.SupervisorStartIdentity = processStartIdentity(zombie.Process.Pid); run.Record.SupervisorStartIdentity == "" {
+		t.Fatal("could not read zombie worker start identity")
+	}
+	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
+		t.Fatal(err)
+	}
+	if record, err = tryReconcileOrphan(root, run.Record); err != nil {
+		t.Fatal(err)
+	}
+	if record.State != dispatchStateFailed || !record.TerminationConfirmed {
+		t.Fatalf("zombie worker reconciled to %q, confirmed=%t", record.State, record.TerminationConfirmed)
 	}
 }
 

@@ -3,7 +3,9 @@
 package ownedprocess
 
 import (
+	"errors"
 	"fmt"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -12,12 +14,15 @@ import (
 // longer run or hold output.
 const darwinZombie = 5
 
-// leaderState reads only the unreaped leader. sysctl observes without forking,
-// so observing cannot itself raise the SIGCHLD that wakes observation.
-func leaderState(pgid int) (bool, error) {
-	procs, err := unix.SysctlKinfoProcSlice("kern.proc.pid", pgid)
+// sysctl observes without forking, so it cannot raise a SIGCHLD that wakes
+// observation.
+func pidLive(pid int) (bool, error) {
+	procs, err := unix.SysctlKinfoProcSlice("kern.proc.pid", pid)
 	if err != nil {
-		return false, fmt.Errorf("observe owned leader: %w", err)
+		return false, fmt.Errorf("observe process %d: %w", pid, err)
+	}
+	if len(procs) == 0 {
+		return false, syscall.ESRCH
 	}
 	return anyLive(procs), nil
 }
@@ -25,8 +30,8 @@ func leaderState(pgid int) (bool, error) {
 // groupState observes the leader by PID, even if it moved groups, and the
 // members of its original group, without reaping.
 func groupState(pgid int) (leaderLive, groupLive bool, err error) {
-	leaderLive, err = leaderState(pgid)
-	if err != nil {
+	leaderLive, err = PIDLive(pgid)
+	if err != nil && !errors.Is(err, syscall.ESRCH) {
 		return false, false, err
 	}
 	procs, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", pgid)

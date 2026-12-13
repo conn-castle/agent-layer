@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -39,6 +40,24 @@ func TestReconcileDoesNotTerminalizeRunWithUnprovableOwnership(t *testing.T) {
 	}
 	if current.State != dispatchStateRunning {
 		t.Fatalf("unprovable ownership was terminalized on disk to %q", current.State)
+	}
+
+	// An invalid PID makes observation fail without proving the run dead.
+	current.PID = -1
+	if err := writeRunRecord(run.Dir, &current); err != nil {
+		t.Fatal(err)
+	}
+	record, err = tryReconcileOrphan(root, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.State != dispatchStateRunning || record.LaunchFenced || record.TerminationConfirmed ||
+		!strings.Contains(record.TerminationAttemptError, "invalid process ID -1") {
+		t.Fatalf("lookup failure did not preserve the run and record the diagnostic: %#v", record)
+	}
+	repeated, err := tryReconcileOrphan(root, record)
+	if err != nil || repeated.Revision != record.Revision {
+		t.Fatalf("repeated lookup failure changed the run record revision: %v (got %d, want %d)", err, repeated.Revision, record.Revision)
 	}
 }
 
@@ -164,7 +183,8 @@ func testCancelEscalatesButRetainsClaimUntilOwnedProcessIsReaped(t *testing.T, a
 	if err != nil {
 		t.Fatal(err)
 	}
-	if retainedDuringGrace.ActiveRunID != run.Record.ID || ownershipForIdentity(record.PID, record.ProcessStartIdentity) != ownershipOwned {
+	ownership, err := ownershipForIdentity(record.PID, record.ProcessStartIdentity)
+	if retainedDuringGrace.ActiveRunID != run.Record.ID || err != nil || ownership != ownershipOwned {
 		t.Fatalf("cancel released a claim during the graceful shutdown window: session = %#v, record = %#v", retainedDuringGrace, record)
 	}
 	select {
