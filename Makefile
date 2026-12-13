@@ -389,7 +389,7 @@ test-e2e-ci: ## Run e2e tests for CI (online downloads, upgrade scenarios requir
 	@AL_E2E_ONLINE=1 AL_E2E_REQUIRE_UPGRADE=1 ./scripts/test-e2e.sh
 
 .PHONY: check-project-paths
-check-project-paths: ## Check artifacts generated from the project path definitions
+check-project-paths: ## Check path-generated files and the hand-maintained ignore template
 	@go run -tags tools ./internal/tools/projectlayout -check
 
 .PHONY: ci

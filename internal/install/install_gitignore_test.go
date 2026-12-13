@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/gitenv"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -780,6 +781,9 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read agent-layer.gitignore template: %v", err)
 	}
+	if err := projectpaths.CheckRepoGitignore(string(data)); err != nil {
+		t.Fatalf("agent-layer.gitignore template: %v", err)
+	}
 	lines := make(map[string]struct{})
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		lines[strings.TrimSpace(line)] = struct{}{}
@@ -814,54 +818,238 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), data, 0o600); err != nil {
 		t.Fatalf("write template fixture: %v", err)
 	}
-	// Resolve the repository from -C above, never from an inherited GIT_DIR: git
-	// exports it to hooks, so under pre-commit this fixture would otherwise
-	// re-initialize the developer's own checkout.
-	initCmd := exec.Command("git", "-C", root, "init", "--quiet") // #nosec G204 -- fixed test command and temp path.
-	initCmd.Env = gitenv.WithoutDiscovery()
-	if output, err := initCmd.CombinedOutput(); err != nil {
-		t.Fatalf("initialize template fixture: %v: %s", err, output)
-	}
-	isIgnored := func(path string) bool {
-		t.Helper()
-		cmd := exec.Command("git", "-C", root, "check-ignore", "--no-index", "--quiet", "--", path) // #nosec G204 -- fixed test command and test-controlled path.
-		cmd.Env = gitenv.WithoutDiscovery()
-		err := cmd.Run()
-		if err == nil {
-			return true
-		}
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return false
-		}
-		t.Fatalf("check ignore status for %q: %v", path, err)
-		return false
-	}
+	initGitRepo(t, root)
 	for _, path := range []string{"skills.lock.json", "skills-imported/example/SKILL.md"} {
-		if isIgnored(path) {
+		if gitCheckIgnored(t, root, path) {
 			t.Errorf("agent-layer.gitignore template must not ignore %q", path)
 		}
 	}
-	if !isIgnored("skills-imported/.staging/transaction") {
+	if !gitCheckIgnored(t, root, "skills-imported/.staging/transaction") {
 		t.Error("agent-layer.gitignore template must ignore imported-skill staging content")
 	}
-	if !isIgnored(UpgradeKeepListFileName) {
+	if !gitCheckIgnored(t, root, UpgradeKeepListFileName) {
 		t.Error("agent-layer.gitignore template must ignore the repo-local upgrade keep list")
 	}
+	assertStoragePathsIgnored(t, root)
+}
 
-	// Verify /working and /cache ignore symlinks (used in linked worktrees).
-	for _, name := range []string{"working", "cache"} {
-		if _, ok := lines["/"+name]; !ok {
-			t.Errorf("agent-layer.gitignore template must list /%s without trailing slash", name)
+func TestCheckRepoGitignore(t *testing.T) {
+	valid := validRepoGitignore(t)
+	runsPattern := "/" + projectRelative(t, projectpaths.Runs) + "/"
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{name: "matches layout", content: valid},
+		{
+			name:    "rejects generator markers",
+			content: "# BEGIN GENERATED PATHS\n" + valid + "# END GENERATED PATHS\n",
+			want:    "generator marker",
+		},
+		{
+			name:    "requires symlink pattern for working",
+			content: strings.Replace(valid, "/"+projectRelative(t, projectpaths.Working)+"\n", "/"+projectRelative(t, projectpaths.Working)+"/\n", 1),
+			want:    "missing \"/" + projectRelative(t, projectpaths.Working) + "\"",
+		},
+		{
+			name:    "rejects redundant runs entry",
+			content: valid + runsPattern + "\n",
+			want:    "redundant",
+		},
+		{
+			name:    "rejects redundant runs entry without trailing slash",
+			content: valid + "/" + projectRelative(t, projectpaths.Runs) + "\n",
+			want:    "redundant",
+		},
+		{
+			name:    "requires a parent pattern for runs",
+			content: strings.Replace(valid, runsParentPattern(t)+"\n", "", 1),
+			want:    "parent directory pattern",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := projectpaths.CheckRepoGitignore(tc.content)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("CheckRepoGitignore: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("CheckRepoGitignore error = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// markerBlockGitignore is the .agent-layer/.gitignore shipped from v1.6.0 through v1.9.3.
+// v1.4.0 and v1.5.0 used the same file with trailing slashes on /working and /cache.
+const markerBlockGitignore = `# Agent Layer repo-local ignores (non-user configuration).
+# Keep this file if you commit .agent-layer/; edit as needed.
+
+.env
+config.toml.bak
+.env.bak
+/templates/
+state/
+sync.lock
+# BEGIN GENERATED PATHS
+/working
+/cache
+/worktrees/
+/state/runs/
+# END GENERATED PATHS
+tmp/
+upgrade-keep-list
+
+# Imported skills and skills.lock.json are committed: a clone or CI run then
+# has the exact skill content without a network ` + "`al skills pull`" + `. Only the
+# import transaction's scratch space is machine-local.
+skills-imported/.staging/
+
+open-vscode.app/
+open-vscode.command
+open-vscode.desktop
+open-vscode.sh
+
+# Imported instructions and their lock are tracked together; journal staging is private.
+instructions-imported/.staging/
+`
+
+func TestRunUpgradeReplacesMarkedAgentLayerGitignore(t *testing.T) {
+	v14 := strings.NewReplacer("/working\n", "/working/\n", "/cache\n", "/cache/\n").Replace(markerBlockGitignore)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "v1.4.0 through v1.5.0", body: v14},
+		{name: "v1.6.0 through v1.9.3", body: markerBlockGitignore},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := Run(root, Options{System: RealSystem{}}); err != nil {
+				t.Fatalf("initialize repo: %v", err)
+			}
+			gitignorePath := filepath.Join(root, ".agent-layer", ".gitignore")
+			if err := os.WriteFile(gitignorePath, []byte(tc.body), 0o600); err != nil { // #nosec G703 -- path is constructed from test-controlled inputs.
+				t.Fatalf("write marker gitignore: %v", err)
+			}
+
+			if err := Run(root, Options{
+				System:    RealSystem{},
+				Overwrite: true,
+				Prompter:  autoApprovePrompter(),
+			}); err != nil {
+				t.Fatalf("upgrade repo: %v", err)
+			}
+
+			got, err := os.ReadFile(gitignorePath) // #nosec G304 -- path is constructed from test-controlled inputs.
+			if err != nil {
+				t.Fatalf("read upgraded gitignore: %v", err)
+			}
+			want, err := templates.Read("agent-layer.gitignore")
+			if err != nil {
+				t.Fatalf("read template: %v", err)
+			}
+			if string(got) != string(want) {
+				t.Fatalf("upgraded gitignore =\n%s\nwant template =\n%s", got, want)
+			}
+			if strings.Contains(string(got), "GENERATED PATHS") || strings.Contains(string(got), "/state/runs/") {
+				t.Fatalf("upgraded gitignore kept generator markers or /state/runs/:\n%s", got)
+			}
+
+			// Patterns are relative to .agent-layer/.gitignore. Check them from a
+			// repository whose root gitignore is the upgraded file so the managed
+			// /.agent-layer/ block cannot hide a dropped entry.
+			fixture := t.TempDir()
+			if err := os.WriteFile(filepath.Join(fixture, ".gitignore"), got, 0o600); err != nil { // #nosec G703 -- path is constructed from test-controlled inputs.
+				t.Fatalf("write upgraded fixture: %v", err)
+			}
+			initGitRepo(t, fixture)
+			assertStoragePathsIgnored(t, fixture)
+		})
+	}
+}
+
+func validRepoGitignore(t *testing.T) string {
+	t.Helper()
+	return runsParentPattern(t) + "\n" +
+		"/" + projectRelative(t, projectpaths.Working) + "\n" +
+		"/" + projectRelative(t, projectpaths.Cache) + "\n" +
+		"/" + projectRelative(t, projectpaths.Worktrees) + "/\n"
+}
+
+func runsParentPattern(t *testing.T) string {
+	t.Helper()
+	rel := projectRelative(t, projectpaths.Runs)
+	parent, _, ok := strings.Cut(rel, "/")
+	if !ok || parent == "" {
+		t.Fatalf("project path %s has no parent directory pattern", projectpaths.Runs)
+	}
+	return parent + "/"
+}
+
+func projectRelative(t *testing.T, projectPath string) string {
+	t.Helper()
+	rel, ok := strings.CutPrefix(projectPath, ".agent-layer/")
+	if !ok || rel == "" {
+		t.Fatalf("project path %s is not under .agent-layer", projectPath)
+	}
+	return rel
+}
+
+func assertStoragePathsIgnored(t *testing.T, root string) {
+	t.Helper()
+	for _, projectPath := range []string{projectpaths.Working, projectpaths.Cache} {
+		rel := projectRelative(t, projectPath)
+		if err := os.Symlink(t.TempDir(), filepath.Join(root, rel)); err != nil {
+			t.Fatalf("symlink %s: %v", rel, err)
 		}
-		link := filepath.Join(root, name)
-		if err := os.Symlink(t.TempDir(), link); err != nil {
-			t.Fatal(err)
-		}
-		if !isIgnored(name) {
-			t.Errorf("agent-layer.gitignore template must ignore symlink %q", name)
+		if !gitCheckIgnored(t, root, rel) {
+			t.Errorf("%s symlink is not ignored", projectPath)
 		}
 	}
+	for _, projectPath := range []string{projectpaths.Worktrees, projectpaths.Runs} {
+		rel := projectRelative(t, projectPath) + "/kept"
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, rel)), 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(filepath.Join(root, rel), []byte("x"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+		if !gitCheckIgnored(t, root, rel) {
+			t.Errorf("%s is not ignored", projectPath)
+		}
+	}
+}
+
+func initGitRepo(t *testing.T, root string) {
+	t.Helper()
+	// Resolve the repository from -C, never from an inherited GIT_DIR: git
+	// exports it to hooks, so under pre-commit this fixture would otherwise
+	// re-initialize the developer's own checkout.
+	cmd := exec.Command("git", "-C", root, "init", "--quiet") // #nosec G204 -- fixed test command and temp path.
+	cmd.Env = gitenv.WithoutDiscovery()
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init %s: %v: %s", root, err, output)
+	}
+}
+
+func gitCheckIgnored(t *testing.T, root, path string) bool {
+	t.Helper()
+	cmd := exec.Command("git", "-C", root, "check-ignore", "--no-index", "--quiet", "--", path) // #nosec G204 -- fixed test command and test-controlled path.
+	cmd.Env = gitenv.WithoutDiscovery()
+	err := cmd.Run()
+	if err == nil {
+		return true
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false
+	}
+	t.Fatalf("check ignore status for %q: %v", path, err)
+	return false
 }
 
 func TestRepairGitignoreBlock_ReadBlockError(t *testing.T) {
