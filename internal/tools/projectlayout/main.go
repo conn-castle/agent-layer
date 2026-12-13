@@ -1,8 +1,10 @@
 //go:build tools
 
 // Command projectlayout refreshes repository files that consume the Go path
-// definitions. The shipped ignore template is hand-maintained; this command
-// checks it against those definitions and does not rewrite it.
+// definitions. The shipped ignore template is hand-maintained and is not
+// rewritten. -check verifies that template against those definitions; generate
+// does not, so path edits can refresh every generated file before the template
+// is updated.
 package main
 
 import (
@@ -46,14 +48,6 @@ func generate(root string, check bool) error {
 	if err := syncFile(filepath.Join(root, "internal/projectpaths/layout.env"), env.String(), check); err != nil {
 		return err
 	}
-	gitignoreFile := filepath.Join(root, "internal/templates/agent-layer.gitignore")
-	gitignoreData, err := os.ReadFile(gitignoreFile)
-	if err != nil {
-		return err
-	}
-	if err := projectpaths.CheckRepoGitignore(string(gitignoreData)); err != nil {
-		return fmt.Errorf("%s: %w", gitignoreFile, err)
-	}
 
 	sections := []struct{ file, start, end, content string }{
 		{"internal/benchmark/assets/pier_agent_layer.py", "# BEGIN GENERATED PATHS", "# END GENERATED PATHS", fmt.Sprintf(
@@ -81,6 +75,17 @@ func generate(root string, check bool) error {
 		if err := syncFile(file, content, check); err != nil {
 			return err
 		}
+	}
+	if !check {
+		return nil
+	}
+	gitignoreFile := filepath.Join(root, "internal/templates/agent-layer.gitignore")
+	gitignoreData, err := os.ReadFile(gitignoreFile)
+	if err != nil {
+		return err
+	}
+	if err := projectpaths.CheckRepoGitignore(string(gitignoreData)); err != nil {
+		return fmt.Errorf("%s: %w", gitignoreFile, err)
 	}
 	return nil
 }

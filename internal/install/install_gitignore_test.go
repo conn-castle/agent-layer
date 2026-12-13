@@ -853,7 +853,9 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 		t.Error("agent-layer.gitignore template must ignore the repo-local upgrade keep list")
 	}
 
-	// Verify /working and /cache ignore symlinks (used in linked worktrees).
+	// /working and /cache must ignore linked-worktree symlinks and files in the
+	// real directories used by the main checkout. A later !/working/ leaves the
+	// symlink ignored while exposing working/probe, so check both shapes.
 	for _, name := range []string{"working", "cache"} {
 		if _, ok := lines["/"+name]; !ok {
 			t.Errorf("agent-layer.gitignore template must list /%s without trailing slash", name)
@@ -864,6 +866,19 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 		}
 		if !isIgnored(name) {
 			t.Errorf("agent-layer.gitignore template must ignore symlink %q", name)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		probe := name + "/probe"
+		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, probe), []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !isIgnored(probe) {
+			t.Errorf("agent-layer.gitignore template must ignore %q", probe)
 		}
 	}
 	for _, dir := range []string{projectpaths.Worktrees, projectpaths.Runs} {
@@ -886,9 +901,23 @@ func TestCheckRepoGitignore(t *testing.T) {
 		{"generator marker", "# BEGIN GENERATED PATHS\n" + valid, "BEGIN GENERATED PATHS"},
 		{"trailing slash on working", strings.Replace(valid, "\n/working\n", "\n/working/\n", 1), `missing "/working"`},
 		{"redundant runs entry", valid + "\n/state/runs/\n", `"/state/runs/"`},
-		{"missing runs parent", strings.Replace(valid, "\nstate/\n", "\n", 1), projectpaths.Runs},
+		{"missing runs coverage", strings.Replace(valid, "\nstate/\n", "\n", 1), "state/runs/probe"},
+		{"negation exposes working directory", valid + "!/working/\n", "working/probe"},
+		{"negation exposes state directory", valid + "!state/\n", "state/runs/probe"},
+		// Git does not re-include a path inside an excluded directory, so this
+		// negation does not expose run records.
+		{"negation inside excluded state", valid + "!state/runs/\n", ""},
+		{"anchored state without slash", strings.Replace(valid, "\nstate/\n", "\n/state\n", 1), ""},
+		{"state without slash", strings.Replace(valid, "\nstate/\n", "\nstate\n", 1), ""},
 	} {
-		if err := projectpaths.CheckRepoGitignore(tc.content); err == nil || !strings.Contains(err.Error(), tc.want) {
+		err := projectpaths.CheckRepoGitignore(tc.content)
+		if tc.want == "" {
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want substring %q", tc.name, err, tc.want)
 		}
 	}
