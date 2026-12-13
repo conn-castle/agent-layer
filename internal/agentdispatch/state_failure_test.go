@@ -70,42 +70,28 @@ func TestStateStorageReportsCorruptionAndFilesystemFailures(t *testing.T) {
 	}
 }
 
-func TestProcessAlive(t *testing.T) {
+func TestStateHelpersDescribeSafeProcessAndNameFacts(t *testing.T) {
+	if got := processAlive(0); got != statusUnknown {
+		t.Fatalf("processAlive(0) = %q", got)
+	}
+	if got := processAlive(os.Getpid()); got != processStatusAlive {
+		t.Fatalf("processAlive(self) = %q", got)
+	}
 	child := exec.Command("true")
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if child.ProcessState == nil {
-			_ = child.Wait()
-		}
-	})
-	pid := child.Process.Pid
-	waitForProcessZombie(t, pid)
-	for _, tc := range []struct {
-		name string
-		pid  int
-		want string
-	}{
-		{"invalid", 0, statusUnknown},
-		{"live", os.Getpid(), processStatusAlive},
-		{"zombie", pid, processStatusDead},
-		{"reaped", pid, processStatusDead},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.name == "reaped" {
-				if err := child.Wait(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if got := processAlive(tc.pid); got != tc.want {
-				t.Fatalf("processAlive(%d) = %q, want %q", tc.pid, got, tc.want)
-			}
-		})
+	t.Cleanup(func() { _ = child.Wait() })
+	waitForProcessZombie(t, child.Process.Pid)
+	if got := processAlive(child.Process.Pid); got != processStatusDead {
+		t.Fatalf("processAlive(zombie) = %q", got)
 	}
-}
-
-func TestStateHelpersGenerateValidNamesAndIDs(t *testing.T) {
+	if err := child.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if got := processAlive(child.Process.Pid); got != processStatusDead {
+		t.Fatalf("processAlive(reaped) = %q", got)
+	}
 	if id, err := newUUID(); err != nil {
 		t.Fatalf("newUUID: %v", err)
 	} else if err := parseUUID(id); err != nil {
