@@ -12,16 +12,16 @@ import (
 	"syscall"
 )
 
-// leaderState reads only the unreaped leader; a missing stat means /proc is
-// unavailable because the leader still reserves its PID until cleanup.
-func leaderState(pgid int) (bool, error) {
-	content, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pgid), "stat")) // #nosec G304 -- /proc path built from a numeric PID.
+// PIDLive reports whether the PID has any live threads. It returns an error
+// if /proc cannot be read, including if the process has already been reaped.
+func PIDLive(pid int) (bool, error) {
+	content, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")) // #nosec G304 -- /proc path built from a numeric PID.
 	if err != nil {
-		return false, fmt.Errorf("observe owned leader (requires /proc): %w", err)
+		return false, fmt.Errorf("observe process %d (requires /proc): %w", pid, err)
 	}
-	pid, state, _, ok := parseProcStat(string(content))
-	if !ok || pid != pgid {
-		return false, fmt.Errorf("observe owned leader %d: malformed stat", pgid)
+	statPID, state, _, ok := parseProcStat(string(content))
+	if !ok || statPID != pid {
+		return false, fmt.Errorf("observe process %d: malformed stat", pid)
 	}
 	return procProcessLive("/proc", pid, state)
 }

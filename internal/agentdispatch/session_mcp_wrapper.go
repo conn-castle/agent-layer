@@ -244,34 +244,20 @@ func checkSessionMCPHandshakesReady(runDir string, servers []string, expectedNon
 }
 
 func verifySessionMCPProcessLive(pid int, startIdentity, serverName, role string) error {
-	checkOwned := func() error {
-		switch ownershipForIdentity(pid, startIdentity) {
-		case ownershipOwned:
-			return nil
-		case ownershipDead:
-			if role != "" {
-				return fmt.Errorf("session MCP server %q %s exited before inference started", serverName, role)
-			}
-			return fmt.Errorf("session MCP server %q exited before inference started", serverName)
-		default:
-			if role != "" {
-				return fmt.Errorf("cannot verify live ownership of session MCP server %q %s before inference", serverName, role)
-			}
-			return fmt.Errorf("cannot verify live ownership of session MCP server %q before inference", serverName)
-		}
-	}
-	if err := checkOwned(); err != nil {
-		return err
-	}
-	if processIsZombie(pid) {
+	switch ownershipForIdentity(pid, startIdentity) {
+	case ownershipOwned:
+		return nil
+	case ownershipDead:
 		if role != "" {
 			return fmt.Errorf("session MCP server %q %s exited before inference started", serverName, role)
 		}
 		return fmt.Errorf("session MCP server %q exited before inference started", serverName)
+	default:
+		if role != "" {
+			return fmt.Errorf("cannot verify live ownership of session MCP server %q %s before inference", serverName, role)
+		}
+		return fmt.Errorf("cannot verify live ownership of session MCP server %q before inference", serverName)
 	}
-	// Recheck ownership after the zombie probe so a process that died and was
-	// reaped between the two checks cannot slip past as live.
-	return checkOwned()
 }
 
 func sessionMCPProcessRegistered(procs []sessionMCPProcess, server string, pid int, startIdentity string) bool {

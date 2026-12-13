@@ -12,12 +12,12 @@ import (
 // longer run or hold output.
 const darwinZombie = 5
 
-// leaderState reads only the unreaped leader. sysctl observes without forking,
-// so observing cannot itself raise the SIGCHLD that wakes observation.
-func leaderState(pgid int) (bool, error) {
-	procs, err := unix.SysctlKinfoProcSlice("kern.proc.pid", pgid)
+// PIDLive reports whether the PID refers to a live process. sysctl observes
+// without forking, so it cannot raise a SIGCHLD that wakes observation.
+func PIDLive(pid int) (bool, error) {
+	procs, err := unix.SysctlKinfoProcSlice("kern.proc.pid", pid)
 	if err != nil {
-		return false, fmt.Errorf("observe owned leader: %w", err)
+		return false, fmt.Errorf("observe process %d: %w", pid, err)
 	}
 	return anyLive(procs), nil
 }
@@ -25,7 +25,7 @@ func leaderState(pgid int) (bool, error) {
 // groupState observes the leader by PID, even if it moved groups, and the
 // members of its original group, without reaping.
 func groupState(pgid int) (leaderLive, groupLive bool, err error) {
-	leaderLive, err = leaderState(pgid)
+	leaderLive, err = PIDLive(pgid)
 	if err != nil {
 		return false, false, err
 	}

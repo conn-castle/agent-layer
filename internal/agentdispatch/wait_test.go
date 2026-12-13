@@ -197,32 +197,53 @@ func TestWaitReturnsPromptlyWhenContextIsCancelled(t *testing.T) {
 	}
 }
 
-// TestReconcileOrphanKeepsReapedProviderWithLiveWorker guards the completion
-// window: after the worker reaps the provider process, the run record still
-// says running with a provably dead provider PID until the terminal record is
-// written. A concurrent waiter must not terminalize the run while the worker
-// is alive, or successful runs intermittently fail and lose their answers.
-func TestReconcileOrphanKeepsReapedProviderWithLiveWorker(t *testing.T) {
-	root := t.TempDir()
-	run, _ := newWaitTestRun(t, root)
+// The worker can still publish the result after reaping the provider. A
+// zombie worker has lost that chance, even while its PID remains allocated.
+func TestReconcileOrphanAfterProviderReaped(t *testing.T) {
 	reaped := exec.Command("true")
+	prepareProviderProcessGroup(reaped)
 	if err := reaped.Run(); err != nil {
 		t.Fatal(err)
 	}
-	run.Record.State = dispatchStateRunning
-	run.Record.PID = reaped.Process.Pid
-	run.Record.ProcessStartIdentity = "reaped-provider"
-	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
+	zombie := exec.Command("true")
+	if err := zombie.Start(); err != nil {
 		t.Fatal(err)
 	}
-	record, err := tryReconcileOrphan(root, run.Record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if record.State != dispatchStateRunning {
-		t.Fatalf("live worker with reaped provider was reconciled to %q", record.State)
+	t.Cleanup(func() { _ = zombie.Wait() })
+	waitForProcessZombie(t, zombie.Process.Pid)
+
+	for _, tc := range []struct {
+		name      string
+		workerPID int
+		state     string
+	}{
+		{"live worker", os.Getpid(), dispatchStateRunning},
+		{"zombie worker", zombie.Process.Pid, dispatchStateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			run, _ := newWaitTestRun(t, root)
+			run.Record.State = dispatchStateRunning
+			run.Record.ProviderLaunchIntent = true
+			run.Record.PID = reaped.Process.Pid
+			run.Record.ProcessGroupID = reaped.Process.Pid
+			run.Record.ProcessStartIdentity = "reaped-provider"
+			run.Record.SupervisorPID = tc.workerPID
+			run.Record.SupervisorStartIdentity = processStartIdentity(tc.workerPID)
+			if run.Record.SupervisorStartIdentity == "" {
+				t.Fatal("could not read worker start identity")
+			}
+			if err := writeRunRecord(run.Dir, &run.Record); err != nil {
+				t.Fatal(err)
+			}
+			record, err := tryReconcileOrphan(root, run.Record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record.State != tc.state || record.TerminationConfirmed != (tc.state == dispatchStateFailed) {
+				t.Fatalf("reconciled state = %q, termination confirmed = %t", record.State, record.TerminationConfirmed)
+			}
+		})
 	}
 }
 

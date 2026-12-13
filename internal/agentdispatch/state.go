@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
@@ -1437,15 +1440,24 @@ func isProvider(agent string) bool {
 }
 
 func processAlive(pid int) string {
-	if pid <= 0 {
+	if pid <= 0 || pid > math.MaxInt32 {
 		return statusUnknown
 	}
-	err := syscall.Kill(pid, 0)
-	if err == nil || errors.Is(err, syscall.EPERM) {
+	live, err := ownedprocess.PIDLive(pid)
+	switch {
+	case err == nil && live:
 		return processStatusAlive
-	}
-	if errors.Is(err, syscall.ESRCH) {
+	case err == nil:
 		return processStatusDead
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ESRCH):
+		// A missing /proc entry may mean the process is hidden or /proc
+		// is unavailable. Confirm that the PID is gone before reconciling.
+		killErr := syscall.Kill(pid, 0)
+		if errors.Is(killErr, syscall.ESRCH) {
+			return processStatusDead
+		}
+		err = errors.Join(err, killErr)
 	}
+	log.Printf("dispatch: cannot determine liveness of PID %d: %v", pid, err)
 	return statusUnknown
 }

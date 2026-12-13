@@ -88,7 +88,7 @@ func Start(ctx context.Context, cmd *exec.Cmd) (wait func() error, err error) {
 		observationFailures := 0
 	observe:
 		for ctxErr = ctx.Err(); ctxErr == nil; ctxErr = ctx.Err() {
-			leaderLive, err := leaderState(pgid)
+			leaderLive, err := PIDLive(pgid)
 			switch {
 			case err != nil:
 				observationFailures++
