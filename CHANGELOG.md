@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+- Remove the generator marker block and redundant `/state/runs/` entry from the `.agent-layer/.gitignore` template. `al init` and `al upgrade` write the marker-free entries, and upgrade replaces the marker block shipped in v1.4.0 through v1.9.3. `/working`, `/cache`, and `/worktrees/` stay ignored, and `state/` still ignores run records (#562).
+
 ## v1.9.3 - 2026-12-12
 
 ### Added

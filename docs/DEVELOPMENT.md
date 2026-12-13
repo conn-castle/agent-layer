@@ -232,8 +232,11 @@ part of the supported CLI surface, and are not documented on the website.
 
 Edit `internal/projectpaths/paths.go` to change the layout. Run
 `go generate ./internal/projectpaths` to refresh Make and script defaults, the
-ignore template, the embedded benchmark adapter, the reference table, and this
-repo’s instructions. `make check-project-paths` checks those files in CI.
+embedded benchmark adapter, the reference table, and this repo’s instructions.
+Edit `internal/templates/agent-layer.gitignore` by hand when those paths change;
+it is not a generated section, and generate does not read it. Update the
+generated files first, then the template. `make check-project-paths` checks the
+generated files and that Git still ignores the template's storage paths.
 
 Keep compatibility paths explicit where older installs still need them. Shared
 rules live in the separate skills repository and ship alongside its releases.

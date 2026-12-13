@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/gitenv"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -780,6 +781,9 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read agent-layer.gitignore template: %v", err)
 	}
+	if err := projectpaths.CheckRepoGitignore(string(data)); err != nil {
+		t.Fatalf("agent-layer.gitignore template: %v", err)
+	}
 	lines := make(map[string]struct{})
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		lines[strings.TrimSpace(line)] = struct{}{}
@@ -849,7 +853,9 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 		t.Error("agent-layer.gitignore template must ignore the repo-local upgrade keep list")
 	}
 
-	// Verify /working and /cache ignore symlinks (used in linked worktrees).
+	// /working and /cache must ignore linked-worktree symlinks and files in the
+	// real directories used by the main checkout. A later !/working/ leaves the
+	// symlink ignored while exposing working/probe, so check both shapes.
 	for _, name := range []string{"working", "cache"} {
 		if _, ok := lines["/"+name]; !ok {
 			t.Errorf("agent-layer.gitignore template must list /%s without trailing slash", name)
@@ -861,6 +867,88 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 		if !isIgnored(name) {
 			t.Errorf("agent-layer.gitignore template must ignore symlink %q", name)
 		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		probe := name + "/probe"
+		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, probe), []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !isIgnored(probe) {
+			t.Errorf("agent-layer.gitignore template must ignore %q", probe)
+		}
+	}
+	for _, dir := range []string{projectpaths.Worktrees, projectpaths.Runs} {
+		rel := strings.TrimPrefix(dir, ".agent-layer/") + "/probe"
+		if !isIgnored(rel) {
+			t.Errorf("agent-layer.gitignore template must ignore %q", rel)
+		}
+	}
+}
+
+func TestCheckRepoGitignore(t *testing.T) {
+	data, err := templates.Read("agent-layer.gitignore")
+	if err != nil {
+		t.Fatalf("read agent-layer.gitignore template: %v", err)
+	}
+	valid := string(data)
+	for _, tc := range []struct {
+		name, content, want string
+	}{
+		{"generator marker", "# BEGIN GENERATED PATHS\n" + valid, "BEGIN GENERATED PATHS"},
+		{"trailing slash on working", strings.Replace(valid, "\n/working\n", "\n/working/\n", 1), `missing "/working"`},
+		{"redundant runs entry", valid + "\n/state/runs/\n", `"/state/runs/"`},
+		{"missing runs coverage", strings.Replace(valid, "\nstate/\n", "\n", 1), "state/runs/probe"},
+		{"negation exposes working directory", valid + "!/working/\n", "working/probe"},
+		{"negation exposes state directory", valid + "!state/\n", "state/runs/probe"},
+		// Git does not re-include a path inside an excluded directory, so this
+		// negation does not expose run records.
+		{"negation inside excluded state", valid + "!state/runs/\n", ""},
+		{"anchored state without slash", strings.Replace(valid, "\nstate/\n", "\n/state\n", 1), ""},
+		{"state without slash", strings.Replace(valid, "\nstate/\n", "\nstate\n", 1), ""},
+	} {
+		err := projectpaths.CheckRepoGitignore(tc.content)
+		if tc.want == "" {
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want substring %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestRunUpgradeReplacesMarkedAgentLayerGitignore(t *testing.T) {
+	root := t.TempDir()
+	if err := Run(root, Options{System: RealSystem{}}); err != nil {
+		t.Fatalf("initialize repo: %v", err)
+	}
+	const legacy = "# Agent Layer repo-local ignores (non-user configuration).\n" +
+		".env\nstate/\n" +
+		"# BEGIN GENERATED PATHS\n/working\n/cache\n/worktrees/\n/state/runs/\n# END GENERATED PATHS\n" +
+		"tmp/\nupgrade-keep-list\n"
+	gitignorePath := filepath.Join(root, ".agent-layer", ".gitignore")
+	if err := os.WriteFile(gitignorePath, []byte(legacy), 0o600); err != nil { // #nosec G703 -- path is constructed from test-controlled inputs.
+		t.Fatalf("write marker gitignore: %v", err)
+	}
+	if err := Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter()}); err != nil {
+		t.Fatalf("upgrade repo: %v", err)
+	}
+	got, err := os.ReadFile(gitignorePath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil {
+		t.Fatalf("read upgraded gitignore: %v", err)
+	}
+	want, err := templates.Read("agent-layer.gitignore")
+	if err != nil {
+		t.Fatalf("read template: %v", err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("upgraded gitignore =\n%s\nwant template =\n%s", got, want)
 	}
 }
 
