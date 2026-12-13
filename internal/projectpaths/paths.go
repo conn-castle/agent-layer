@@ -5,7 +5,7 @@ package projectpaths
 
 import (
 	"fmt"
-	"io/fs"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -29,98 +29,46 @@ func Contains(dir, path string) bool {
 
 // CheckRepoGitignore reports whether the hand-maintained .agent-layer/.gitignore
 // template agrees with the storage layout. Working and Cache must appear without
-// a trailing slash so Git ignores both directories and linked-worktree symlinks.
-// Worktrees must appear as a directory pattern. Runs must stay ignored through a
-// parent directory pattern rather than its own entry, and the template must not
-// contain generator markers.
+// a trailing slash so Git ignores both directories and linked-worktree symlinks;
+// Worktrees must appear as a directory pattern; Runs must be covered by a parent
+// directory pattern without a redundant entry; and generator markers must be absent.
 func CheckRepoGitignore(content string) error {
-	lines := repoGitignoreLines(content)
-	for _, marker := range [...]string{"# BEGIN GENERATED PATHS", "# END GENERATED PATHS"} {
-		if _, ok := lines[marker]; ok {
-			return fmt.Errorf("contains generator marker %q", marker)
-		}
-	}
-	patterns, err := repoGitignorePatterns()
-	if err != nil {
-		return err
-	}
-	for _, pattern := range patterns {
-		if _, ok := lines[pattern]; !ok {
-			return fmt.Errorf("missing %q", pattern)
-		}
-	}
-	runsRel, err := repoRelative(Runs)
-	if err != nil {
-		return err
-	}
-	for _, pattern := range []string{"/" + runsRel, "/" + runsRel + "/"} {
-		if _, ok := lines[pattern]; ok {
-			return fmt.Errorf("lists redundant %q; a parent directory pattern already ignores %s", pattern, Runs)
-		}
-	}
-	if !repoGitignoreParentCovers(lines, runsRel) {
-		return fmt.Errorf("does not ignore %s through a parent directory pattern", Runs)
-	}
-	return nil
-}
-
-func repoGitignorePatterns() ([]string, error) {
-	specs := []struct {
-		path         string
-		matchSymlink bool
-	}{
-		{Working, true},
-		{Cache, true},
-		{Worktrees, false},
-	}
-	patterns := make([]string, 0, len(specs))
-	for _, spec := range specs {
-		rel, err := repoRelative(spec.path)
-		if err != nil {
-			return nil, err
-		}
-		pattern := "/" + rel
-		if !spec.matchSymlink {
-			pattern += "/"
-		}
-		patterns = append(patterns, pattern)
-	}
-	return patterns, nil
-}
-
-func repoRelative(projectPath string) (string, error) {
-	rel, ok := strings.CutPrefix(projectPath, ".agent-layer/")
-	if !ok || rel == "" || rel == "." || !fs.ValidPath(rel) {
-		return "", fmt.Errorf("project directory %q must be a portable path under .agent-layer", projectPath)
-	}
-	return rel, nil
-}
-
-func repoGitignoreLines(content string) map[string]struct{} {
+	const prefix = ".agent-layer/"
 	lines := make(map[string]struct{})
 	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		lines[line] = struct{}{}
-	}
-	return lines
-}
-
-func repoGitignoreParentCovers(lines map[string]struct{}, rel string) bool {
-	for pattern := range lines {
-		if strings.HasPrefix(pattern, "#") || strings.ContainsAny(pattern, "*?[") {
-			continue
-		}
-		body := strings.TrimPrefix(pattern, "/")
-		if !strings.HasSuffix(body, "/") {
-			continue
-		}
-		dir := strings.TrimSuffix(body, "/")
-		if dir != "" && dir != rel && strings.HasPrefix(rel, dir+"/") {
-			return true
+		if line = strings.TrimSpace(line); line != "" {
+			lines[line] = struct{}{}
 		}
 	}
-	return false
+	runsRel := strings.TrimPrefix(Runs, prefix)
+	for _, forbidden := range []string{
+		"# BEGIN GENERATED PATHS",
+		"# END GENERATED PATHS",
+		runsRel,
+		runsRel + "/",
+		"/" + runsRel,
+		"/" + runsRel + "/",
+	} {
+		if _, ok := lines[forbidden]; ok {
+			return fmt.Errorf("unexpected %q", forbidden)
+		}
+	}
+	for _, required := range []string{
+		"/" + strings.TrimPrefix(Working, prefix),
+		"/" + strings.TrimPrefix(Cache, prefix),
+		"/" + strings.TrimPrefix(Worktrees, prefix) + "/",
+	} {
+		if _, ok := lines[required]; !ok {
+			return fmt.Errorf("missing %q", required)
+		}
+	}
+	for dir := path.Dir(runsRel); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if _, ok := lines[dir+"/"]; ok {
+			return nil
+		}
+		if _, ok := lines["/"+dir+"/"]; ok {
+			return nil
+		}
+	}
+	return fmt.Errorf("missing parent directory pattern covering %s", Runs)
 }
