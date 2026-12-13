@@ -71,7 +71,11 @@ func reconcileOrphanLocked(dir string, current *RunRecord, now time.Time) {
 		applyTerminationEvidenceInDir(dir, current, nil, true, now)
 		return
 	}
-	if invocationOwnership(*current) != ownershipDead {
+	ownership, err := invocationOwnership(*current)
+	if err != nil {
+		applyTerminationObservation(current, terminationObservationUnconfirmed, err)
+	}
+	if ownership != ownershipDead {
 		return
 	}
 	if current.ProviderLaunchIntent && current.PID == 0 && current.ProcessStartIdentity == "" {
@@ -139,16 +143,16 @@ func tryReleaseIfConfirmed(root string, record RunRecord) error {
 // could still publish its result is provably gone. A reaped provider PID alone
 // is normal during the window between provider exit and the worker's terminal
 // record write, so a live worker always outweighs a dead provider.
-func invocationOwnership(record RunRecord) string {
+func invocationOwnership(record RunRecord) (string, error) {
 	if record.SupervisorPID != 0 {
-		supervisor := ownershipForIdentity(record.SupervisorPID, record.SupervisorStartIdentity)
+		supervisor, err := ownershipForIdentity(record.SupervisorPID, record.SupervisorStartIdentity)
 		if supervisor != ownershipDead {
-			return supervisor
+			return supervisor, err
 		}
 		if record.PID != 0 {
 			return ownershipForIdentity(record.PID, record.ProcessStartIdentity)
 		}
-		return ownershipDead
+		return ownershipDead, nil
 	}
 	if record.PID != 0 {
 		return ownershipForIdentity(record.PID, record.ProcessStartIdentity)
@@ -162,25 +166,28 @@ func invocationOwnership(record RunRecord) string {
 // (owned), provably gone (dead), or unprovable either way (unknown), for
 // example when start-identity capture is unavailable in this environment.
 // An alive PID with a different start identity is a reused PID.
-func ownershipForIdentity(pid int, startIdentity string) string {
-	switch processAlive(pid) {
-	case processStatusAlive:
+func ownershipForIdentity(pid int, startIdentity string) (string, error) {
+	status, err := processAlive(pid)
+	switch status {
 	case processStatusDead:
-		return ownershipDead
-	default:
-		return ownershipUnknown
+		return ownershipDead, nil
+	case processStatusAlive:
+		if startIdentity != "" {
+			current := processStartIdentity(pid)
+			switch {
+			case current == startIdentity:
+				return ownershipOwned, nil
+			case current != "":
+				return ownershipDead, nil
+			}
+		}
 	}
-	if startIdentity == "" {
-		return ownershipUnknown
-	}
-	current := processStartIdentity(pid)
-	if current == "" {
-		return ownershipUnknown
-	}
-	if current == startIdentity {
-		return ownershipOwned
-	}
-	return ownershipDead
+	return ownershipUnknown, err
+}
+
+func processProvenDead(pid int, startIdentity string) bool {
+	ownership, _ := ownershipForIdentity(pid, startIdentity)
+	return ownership == ownershipDead
 }
 
 func filepathForRun(root string, id string) string {
@@ -253,7 +260,7 @@ func Cancel(request CancelRequest) error {
 	}
 	record = updated
 	if terminateErr != nil {
-		if ownershipForIdentity(record.PID, record.ProcessStartIdentity) != ownershipDead || !providerProcessGroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) {
+		if !processProvenDead(record.PID, record.ProcessStartIdentity) || !providerProcessGroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) {
 			_ = writeJSONResult(writerOrDiscard(request.Stdout), publicResult(record))
 			return wrapExitError(ExitTargetFailure, "cancel dispatch process group", terminateErr)
 		}
@@ -335,7 +342,7 @@ func beginCancellation(root string, id string) (RunRecord, *ownedProviderProcess
 				// If the provider already stopped and only tracked session MCP
 				// processes remain live, allow Cancel to terminate them.
 				if !sessionMCPProcessesStopped(dir) &&
-					(current.PID == 0 || ownershipForIdentity(current.PID, current.ProcessStartIdentity) == ownershipDead) &&
+					(current.PID == 0 || processProvenDead(current.PID, current.ProcessStartIdentity)) &&
 					(providerProcessGroupDead(current.ProcessGroupID) || providerProcessGroupReused(current)) {
 					return nil
 				}
@@ -367,7 +374,7 @@ func beginCancellation(root string, id string) (RunRecord, *ownedProviderProcess
 				// and only tracked session MCP processes remain live, allow Cancel
 				// to transition to cancelled and terminate those MCP groups.
 				if !sessionMCPProcessesStopped(dir) &&
-					ownershipForIdentity(current.PID, current.ProcessStartIdentity) == ownershipDead &&
+					processProvenDead(current.PID, current.ProcessStartIdentity) &&
 					(providerProcessGroupDead(current.ProcessGroupID) || providerProcessGroupReused(current)) {
 					break
 				}

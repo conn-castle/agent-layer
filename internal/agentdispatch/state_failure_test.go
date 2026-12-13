@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,26 +72,24 @@ func TestStateStorageReportsCorruptionAndFilesystemFailures(t *testing.T) {
 }
 
 func TestStateHelpersDescribeSafeProcessAndNameFacts(t *testing.T) {
-	if got := processAlive(0); got != statusUnknown {
-		t.Fatalf("processAlive(0) = %q", got)
-	}
-	if got := processAlive(os.Getpid()); got != processStatusAlive {
-		t.Fatalf("processAlive(self) = %q", got)
-	}
 	child := exec.Command("true")
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = child.Wait() })
 	waitForProcessZombie(t, child.Process.Pid)
-	if got := processAlive(child.Process.Pid); got != processStatusDead {
-		t.Fatalf("processAlive(zombie) = %q", got)
-	}
-	if err := child.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	if got := processAlive(child.Process.Pid); got != processStatusDead {
-		t.Fatalf("processAlive(reaped) = %q", got)
+	for _, tc := range []struct {
+		pid  int
+		want string
+	}{
+		{0, statusUnknown},
+		{os.Getpid(), processStatusAlive},
+		{child.Process.Pid, processStatusDead},
+		{math.MaxInt32, processStatusDead}, // Above the kernel's PID allocation limit on Linux and macOS.
+	} {
+		if got, err := processAlive(tc.pid); err != nil || got != tc.want {
+			t.Fatalf("processAlive(%d) = %q, %v, want %q", tc.pid, got, err, tc.want)
+		}
 	}
 	if id, err := newUUID(); err != nil {
 		t.Fatalf("newUUID: %v", err)

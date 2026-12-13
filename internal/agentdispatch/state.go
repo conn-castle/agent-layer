@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
-	"math"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -1439,25 +1437,32 @@ func isProvider(agent string) bool {
 	return agent == AgentClaude || agent == AgentCodex || agent == AgentAntigravity || agent == AgentGrok || agent == AgentMuse
 }
 
-func processAlive(pid int) string {
-	if pid <= 0 || pid > math.MaxInt32 {
-		return statusUnknown
+func processAlive(pid int) (string, error) {
+	status, err := observeProcessStatus(pid)
+	if status == processStatusZombie {
+		return processStatusDead, nil
+	}
+	return status, err
+}
+
+func observeProcessStatus(pid int) (string, error) {
+	if pid == 0 {
+		return statusUnknown, nil
 	}
 	live, err := ownedprocess.PIDLive(pid)
 	switch {
 	case err == nil && live:
-		return processStatusAlive
+		return processStatusAlive, nil
 	case err == nil:
-		return processStatusDead
+		return processStatusZombie, nil
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ESRCH):
 		// A missing /proc entry may mean the process is hidden or /proc
 		// is unavailable. Confirm that the PID is gone before reconciling.
 		killErr := syscall.Kill(pid, 0)
 		if errors.Is(killErr, syscall.ESRCH) {
-			return processStatusDead
+			return processStatusDead, nil
 		}
 		err = errors.Join(err, killErr)
 	}
-	log.Printf("dispatch: cannot determine liveness of PID %d: %v", pid, err)
-	return statusUnknown
+	return statusUnknown, fmt.Errorf("cannot determine liveness of PID %d: %w", pid, err)
 }

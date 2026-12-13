@@ -36,10 +36,10 @@ func usesLaunchIntentProtocol(record RunRecord) bool {
 }
 
 func submittersGone(record RunRecord) bool {
-	if record.SupervisorPID != 0 && ownershipForIdentity(record.SupervisorPID, record.SupervisorStartIdentity) != ownershipDead {
+	if record.SupervisorPID != 0 && !processProvenDead(record.SupervisorPID, record.SupervisorStartIdentity) {
 		return false
 	}
-	if record.LauncherPID != 0 && ownershipForIdentity(record.LauncherPID, record.LauncherStartIdentity) != ownershipDead {
+	if record.LauncherPID != 0 && !processProvenDead(record.LauncherPID, record.LauncherStartIdentity) {
 		return false
 	}
 	return true
@@ -59,7 +59,7 @@ func observeTermination(record RunRecord) (confirmed bool, observation string, p
 		case providerProcessGroupDead(record.ProcessGroupID):
 			// The provider can leave its original group. Group death alone
 			// cannot establish that the owned provider process stopped.
-			if ownershipForIdentity(record.PID, record.ProcessStartIdentity) != ownershipDead {
+			if !processProvenDead(record.PID, record.ProcessStartIdentity) {
 				return false, terminationObservationProviderLive, ""
 			}
 			proof = terminationProofGroupDead

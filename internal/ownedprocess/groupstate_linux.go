@@ -12,9 +12,7 @@ import (
 	"syscall"
 )
 
-// PIDLive reports whether the PID has any live threads. It returns an error
-// if /proc cannot be read, including if the process has already been reaped.
-func PIDLive(pid int) (bool, error) {
+func pidLive(pid int) (bool, error) {
 	content, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")) // #nosec G304 -- /proc path built from a numeric PID.
 	if err != nil {
 		return false, fmt.Errorf("observe process %d (requires /proc): %w", pid, err)

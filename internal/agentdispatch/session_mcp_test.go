@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1158,6 +1159,47 @@ func TestSessionMCPReviewHardeningRegressions(t *testing.T) {
 	}
 	if _, _, err := checkSessionMCPHandshakesReady(zombieRunDir, []string{"z"}, "zn"); err == nil || !strings.Contains(err.Error(), "child process exited") {
 		t.Fatalf("expected zombie child rejection, got %v", err)
+	}
+}
+
+func TestSessionMCPProcessExitsDuringIdentityLookup(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires the macOS ps identity lookup")
+	}
+	child := exec.Command("/bin/sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		_ = child.Wait()
+	})
+	pid := child.Process.Pid
+	start := processStartIdentity(pid)
+	if start == "" {
+		t.Fatal("could not read child start identity")
+	}
+	bin := t.TempDir()
+	// Return the live child's identity after it exits. The production ps
+	// timeout also bounds the fixture's wait for an unreaped zombie.
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+[ "$4" = %d ] || exec /bin/ps "$@"
+start=$(/bin/ps "$@")
+kill -TERM "$4"
+while :; do
+  state=$(/bin/ps -o stat= -p "$4")
+  case "$state" in *Z*) break ;; esac
+  /bin/sleep 0.01
+done
+printf '%%s\n' "$start"
+`, pid)
+	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", testPath(bin))
+	if err := verifySessionMCPProcessLive(pid, start, "server", "child process"); err == nil || !strings.Contains(err.Error(), "exited before inference started") {
+		t.Fatalf("expected exit during identity lookup, got %v", err)
 	}
 }
 

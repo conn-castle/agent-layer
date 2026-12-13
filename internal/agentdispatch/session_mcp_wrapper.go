@@ -244,20 +244,29 @@ func checkSessionMCPHandshakesReady(runDir string, servers []string, expectedNon
 }
 
 func verifySessionMCPProcessLive(pid int, startIdentity, serverName, role string) error {
-	switch ownershipForIdentity(pid, startIdentity) {
-	case ownershipOwned:
-		return nil
-	case ownershipDead:
-		if role != "" {
-			return fmt.Errorf("session MCP server %q %s exited before inference started", serverName, role)
+	ownership, err := ownershipForIdentity(pid, startIdentity)
+	if ownership == ownershipOwned {
+		// The process may have exited while its start identity was read.
+		var status string
+		status, err = processAlive(pid)
+		switch status {
+		case processStatusAlive:
+			return nil
+		case processStatusDead:
+			ownership = ownershipDead
 		}
-		return fmt.Errorf("session MCP server %q exited before inference started", serverName)
-	default:
-		if role != "" {
-			return fmt.Errorf("cannot verify live ownership of session MCP server %q %s before inference", serverName, role)
-		}
-		return fmt.Errorf("cannot verify live ownership of session MCP server %q before inference", serverName)
 	}
+	subject := fmt.Sprintf("session MCP server %q", serverName)
+	if role != "" {
+		subject += " " + role
+	}
+	if ownership == ownershipDead {
+		return fmt.Errorf("%s exited before inference started", subject)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot verify live ownership of %s before inference: %w", subject, err)
+	}
+	return fmt.Errorf("cannot verify live ownership of %s before inference", subject)
 }
 
 func sessionMCPProcessRegistered(procs []sessionMCPProcess, server string, pid int, startIdentity string) bool {
@@ -1132,7 +1141,7 @@ func terminateSessionMCPProcess(proc sessionMCPProcess, grace time.Duration) err
 	if providerProcessGroupReused(record) {
 		return nil
 	}
-	if providerProcessGroupDead(proc.ProcessGroupID) && ownershipForIdentity(proc.PID, proc.ProcessStartIdentity) == ownershipDead {
+	if providerProcessGroupDead(proc.ProcessGroupID) && processProvenDead(proc.PID, proc.ProcessStartIdentity) {
 		return nil
 	}
 	group := ownedProviderProcessGroup{
@@ -1214,7 +1223,7 @@ func trySessionMCPProcessesStoppedAndFenced(runDir string, fence bool) bool {
 		if !providerProcessGroupDead(proc.ProcessGroupID) {
 			return false
 		}
-		if ownershipForIdentity(proc.PID, proc.ProcessStartIdentity) != ownershipDead {
+		if !processProvenDead(proc.PID, proc.ProcessStartIdentity) {
 			return false
 		}
 	}

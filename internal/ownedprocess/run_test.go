@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,19 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestPIDLiveRejectsInvalidPIDs(t *testing.T) {
+	pids := []int{-1, 0}
+	tooLarge := int64(math.MaxInt32) + 1
+	if strconv.IntSize == 64 {
+		pids = append(pids, int(tooLarge))
+	}
+	for _, pid := range pids {
+		if live, err := PIDLive(pid); live || err == nil || !strings.Contains(err.Error(), "invalid process ID") {
+			t.Fatalf("PIDLive(%d) = %t, %v, want an invalid PID error", pid, live, err)
+		}
+	}
+}
 
 func TestRunOwnsDescendants(t *testing.T) {
 	sentinel := exec.Command("/bin/sleep", "30")

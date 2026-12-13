@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -36,6 +37,15 @@ type CleanupError struct{ Err error }
 func (e *CleanupError) Error() string { return "owned process cleanup failed: " + e.Err.Error() }
 
 func (e *CleanupError) Unwrap() error { return e.Err }
+
+// PIDLive reports whether a process has any live threads. A retained exited
+// process returns false. A missing or unreadable process entry returns an error.
+func PIDLive(pid int) (bool, error) {
+	if pid <= 0 || pid > math.MaxInt32 {
+		return false, fmt.Errorf("invalid process ID %d", pid)
+	}
+	return pidLive(pid)
+}
 
 // Run owns a new process group until all signaling is finished, then reaps its
 // leader once. Callers supply a plain command, output writers and context. A
@@ -90,6 +100,8 @@ func Start(ctx context.Context, cmd *exec.Cmd) (wait func() error, err error) {
 		for ctxErr = ctx.Err(); ctxErr == nil; ctxErr = ctx.Err() {
 			leaderLive, err := PIDLive(pgid)
 			switch {
+			case errors.Is(err, syscall.ESRCH):
+				break observe
 			case err != nil:
 				observationFailures++
 				if errors.Is(err, os.ErrNotExist) || observationFailures >= 3 {

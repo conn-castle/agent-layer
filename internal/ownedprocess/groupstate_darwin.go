@@ -3,7 +3,9 @@
 package ownedprocess
 
 import (
+	"errors"
 	"fmt"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -12,12 +14,15 @@ import (
 // longer run or hold output.
 const darwinZombie = 5
 
-// PIDLive reports whether the PID refers to a live process. sysctl observes
-// without forking, so it cannot raise a SIGCHLD that wakes observation.
-func PIDLive(pid int) (bool, error) {
+// sysctl observes without forking, so it cannot raise a SIGCHLD that wakes
+// observation.
+func pidLive(pid int) (bool, error) {
 	procs, err := unix.SysctlKinfoProcSlice("kern.proc.pid", pid)
 	if err != nil {
 		return false, fmt.Errorf("observe process %d: %w", pid, err)
+	}
+	if len(procs) == 0 {
+		return false, syscall.ESRCH
 	}
 	return anyLive(procs), nil
 }
@@ -26,7 +31,7 @@ func PIDLive(pid int) (bool, error) {
 // members of its original group, without reaping.
 func groupState(pgid int) (leaderLive, groupLive bool, err error) {
 	leaderLive, err = PIDLive(pgid)
-	if err != nil {
+	if err != nil && !errors.Is(err, syscall.ESRCH) {
 		return false, false, err
 	}
 	procs, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", pgid)
