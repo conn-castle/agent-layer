@@ -148,8 +148,8 @@ type placement struct {
 	// gitRepoTargets are git directories not named .git, such as a bare
 	// clone. Their work tree, if any, lives elsewhere.
 	gitRepoTargets []string
-	// immovable entries hold a git directory that cannot be safely relocated,
-	// so they stay in place even with --move-worktrees.
+	// Entries with git metadata that cannot be safely relocated stay in place
+	// even with --move-worktrees.
 	immovable bool
 	links     []scannedLink
 	sampled   bool
