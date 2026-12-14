@@ -1255,11 +1255,10 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 				}
 			}
 			id, _ := firstStringV013(record.Fields, "session_id", jsonSessionIDCamelKey)
+			events = reduceClaudeEvent(expectedSession, record.Fields)
 			if !claudeTurnSeen && id != "" && id == expectedSession && claudeAssistantTurn(record) {
 				claudeTurnSeen = true
-				events = []providerEvent{{Kind: eventSession, SessionID: id}}
-			} else {
-				events = reduceClaudeEvent(expectedSession, record.Fields)
+				events = append([]providerEvent{{Kind: eventSession, SessionID: id}}, events...)
 			}
 			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, events))
 			if record.Fields[jsonTypeKey] == jsonResultKey && id != "" && id == expectedSession && len(events) > 0 {

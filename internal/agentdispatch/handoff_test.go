@@ -31,12 +31,14 @@ func TestAntigravityHandoffRetainsConversation(t *testing.T) {
   esac
 done`
 	}
+	const chunk = `printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"` + id + `","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial"}}}}\n'; `
 	for _, tc := range []struct {
-		name, script, reason string
+		name, script, reason, delivery string
 	}{
-		{"init then exit", acpFailScript("exit 1"), "ACP stdout closed"},
-		{"failed result identity", acpFailScript(`printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"handoff failed"}}\n' "$id"; exit 1`), "handoff failed"},
-		{"abnormal stop reason", acpFailScript(`printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"max_tokens"}}\n' "$id"`), "abnormal stop reason"},
+		{"init then exit", acpFailScript("exit 1"), "ACP stdout closed", "unknown"},
+		{"failed result identity", acpFailScript(`printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"handoff failed"}}\n' "$id"; exit 1`), "handoff failed", "unknown"},
+		{"abnormal stop reason", acpFailScript(`printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"max_tokens"}}\n' "$id"`), "abnormal stop reason", "unknown"},
+		{"partial answer then exit", acpFailScript(chunk + "exit 1"), "ACP stdout closed", "delivered"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
@@ -75,8 +77,8 @@ done`
 			}
 			out.Reset()
 			requireDispatchExitCode(t, Wait(WaitRequest{Root: root, ID: session.Name, Stdout: &out}), ExitTargetFailure)
-			if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.State != dispatchStateFailed || response.ResultPath != "" {
-				t.Fatalf("failed handoff published a result: %s, %v", out.String(), err)
+			if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.State != dispatchStateFailed || response.ResultPath != "" || response.PromptDelivery != tc.delivery {
+				t.Fatalf("failed handoff published a result or wrong delivery: %s, %v", out.String(), err)
 			}
 			session, err = loadSession(root, session.Name)
 			if err != nil || session.ProviderSessionID != id || session.ActiveRunID != "" {
@@ -809,5 +811,137 @@ func TestCancelledSessionEvidence(t *testing.T) {
 			}
 			reserveContinuationInTest(t, root, session.Name)
 		})
+	}
+}
+
+// A worker can die after publishing a validated session mapping but before
+// its run record names that session. Continuation must resume that session.
+func TestCrashedWorkerSessionEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, delivery string
+		resumable             bool
+	}{
+		{"codex", AgentCodex, "unknown", true},
+		{"claude", AgentClaude, "unknown", true},
+		{"muse", AgentMuse, "unknown", true},
+		// Legacy fresh launches stored caller-assigned IDs as durable.
+		{"legacy claude", AgentClaude, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
+			run, err := newDispatchRun(root, tc.agent, supportedProviderVersions[tc.agent], dispatchModeFresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session, err := reserveSession(root, run, testDispatchSessionRetention)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.State, session.ProviderSessionID = sessionStateDurable, runtimeSessionID
+			if err := persistSession(root, session); err != nil {
+				t.Fatal(err)
+			}
+			reaped := exec.Command("true")
+			prepareProviderProcessGroup(reaped)
+			if err := reaped.Run(); err != nil {
+				t.Fatal(err)
+			}
+			// The record still holds what the launch fence wrote.
+			run.Record.State = dispatchStateRunning
+			run.Record.SupervisorPID, run.Record.SupervisorStartIdentity = 1, "dead-supervisor"
+			run.Record.PID, run.Record.ProcessGroupID, run.Record.ProcessStartIdentity = reaped.Process.Pid, reaped.Process.Pid, "reaped-provider"
+			run.Record.ProviderLaunchIntent, run.Record.PromptDelivery = true, tc.delivery
+			if err := writeRunRecord(run.Dir, &run.Record); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			requireDispatchExitCode(t, Wait(WaitRequest{Root: root, ID: session.Name, Stdout: &out}), ExitTargetFailure)
+			if got := decodeResultJSON(t, out.Bytes()); got.State != dispatchStateFailed || !got.TerminationConfirmed || got.ResumableSessionConfirmed != tc.resumable || got.PromptDelivery != "unknown" {
+				t.Fatalf("crashed worker = %+v", got)
+			}
+			if !tc.resumable {
+				requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name}), ExitContinuationAcceptanceUnknown)
+				return
+			}
+			reserved, err := loadRunRecord(root, reserveContinuationInTest(t, root, session.Name).InvocationID)
+			if err != nil || reserved.Mode != dispatchModeResume || reserved.ProviderSessionID != runtimeSessionID {
+				t.Fatalf("continuation = %+v, %v", reserved, err)
+			}
+		})
+	}
+}
+
+// Cancellation can win the run write after the worker observed a turn.
+func TestCancellationRetainsDeliveryEvidence(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	run, session := newWaitTestRun(t, root)
+	session.State, session.ProviderSessionID = sessionStateDurable, runtimeSessionID
+	if err := persistSession(root, session); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	run.Record.State, run.Record.CompletedAt = dispatchStateCancelled, &now
+	run.Record.LaunchFenced, run.Record.TerminationConfirmed, run.Record.TerminationConfirmedAt = true, true, &now
+	run.Record.ProviderLaunchIntent, run.Record.PromptDelivery, run.Record.ProviderSessionID = true, "unknown", runtimeSessionID
+	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
+		t.Fatal(err)
+	}
+	run.Record.PromptDelivery = promptDelivered
+	requireDispatchExitCode(t, finishDispatchCancellation(dispatchExecution{Root: root, Run: run}), ExitTargetFailure)
+	var out bytes.Buffer
+	if err := Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out}); err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeResultJSON(t, out.Bytes()); !got.ResumableSessionConfirmed || got.PromptDelivery != "delivered" {
+		t.Fatalf("cancelled after turn = %+v", got)
+	}
+}
+
+// A worker can die before the next persisted event, so the first evidence
+// of a turn must not wait behind the progress throttle.
+func TestRunnerPersistsDeliveryBeforeProgressThrottle(t *testing.T) {
+	root := t.TempDir()
+	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, gate := run.Record.ID, filepath.Join(run.Dir, "gate")
+	script := `printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"turn.started"}\n'
+while [ ! -f "$GATE" ]; do sleep 0.01; done
+printf '{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'`
+	done := make(chan error, 1)
+	go func() {
+		_, err := executeProvider(providerCommand{
+			Path: "/bin/sh", Args: []string{"-c", script}, Env: append(os.Environ(), "GATE="+gate), Provider: AgentCodex,
+		}, nil, run, root, nil, func(string) error { return nil })
+		done <- err
+	}()
+	delivered := false
+	for deadline := time.Now().Add(progressActivityPersistInterval / 2); !delivered && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		record, err := loadRunRecord(root, id)
+		delivered = err == nil && record.PromptDelivery == promptDelivered
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !delivered {
+		t.Fatal("turn evidence stayed in memory behind the progress throttle")
+	}
+}
+
+func TestClaudeFirstTurnKeepsProgress(t *testing.T) {
+	const line = `{"type":"assistant","session_id":"` + runtimeSessionID + `","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"working"}]}}` + "\n"
+	var kinds []string
+	// The stream ends without a result; only the reduced events matter here.
+	_ = readStructuredEventsWithLineage(strings.NewReader(line), &bytes.Buffer{}, AgentClaude, runtimeSessionID, false, func(event providerEvent) error {
+		kinds = append(kinds, event.Kind+":"+event.Activity)
+		return nil
+	}, nil)
+	if got := strings.Join(kinds, ","); got != eventSession+":,"+eventProgress+":assistant" {
+		t.Fatalf("first assistant turn events = %q", got)
 	}
 }

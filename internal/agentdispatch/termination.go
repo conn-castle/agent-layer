@@ -57,11 +57,20 @@ func (r RunRecord) confirmedSessionID(root string) string {
 	if r.NotResumable || r.freshRetryAllowed() {
 		return ""
 	}
-	// Older resumes inherited the mapping without copying its ID.
-	if r.ProviderSessionID == "" && r.PromptDelivery == "" && (r.Mode == dispatchModeResume || r.State == dispatchStateCompleted) {
+	if r.ProviderSessionID != "" {
+		return r.ProviderSessionID
+	}
+	// Older resumes inherited the mapping without copying its ID. Legacy
+	// fresh mappings held unconfirmed IDs and never qualify.
+	legacy := r.PromptDelivery == "" && (r.Mode == dispatchModeResume || r.State == dispatchStateCompleted)
+	// A direct provider's worker can stop after publishing a validated
+	// session but before recording it. ACP records both under the prompt
+	// fence, so its unrecorded session means the prompt was never sent.
+	unrecorded := r.PromptDelivery == statusUnknown && r.ProviderLaunchIntent && !usesACP(r.Agent)
+	if legacy || unrecorded {
 		return r.mappedSessionID(root)
 	}
-	return r.ProviderSessionID
+	return ""
 }
 
 func (r RunRecord) freshRetryAllowed() bool {

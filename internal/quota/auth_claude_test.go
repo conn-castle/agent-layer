@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 const claudeOAuthFixture = `{"claudeAiOauth":{"accessToken":"fixture-token","refreshToken":"fixture-refresh"}}`
@@ -166,4 +167,13 @@ func TestQuotaClaudeKeychainMissUsesFileSecureStorage(t *testing.T) {
 	assert.Equal(t, fakeToken, auth.token)
 	require.NotNil(t, auth.native)
 	assert.Equal(t, store, auth.native.lockDir)
+}
+
+func TestLoginFileMissingDefersWithoutClaudeCredentialDirectory(t *testing.T) {
+	useClaudeManagedSettings(t, "")
+	t.Setenv("HOME", "")
+	dir := t.TempDir()
+	env := []string{"CLAUDE_CONFIG_DIR=" + dir, "CLAUDE_SECURESTORAGE_CONFIG_DIR="}
+	assert.False(t, LoginFileMissing(agentClaude, &config.ProjectConfig{Root: dir}, dir, env),
+		"an unresolved credential directory must defer to the provider")
 }

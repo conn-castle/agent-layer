@@ -221,6 +221,11 @@ func executeProvider(
 	return executeProviderWithTermination(command, prompt, run, root, newCommand, persist, newStartedProviderTermination)
 }
 
+// ACP reports text only for the active prompt of its own session.
+func (command providerCommand) progressProvesDelivery(activity string) bool {
+	return (command.Provider == AgentCodex && activity == "turn.started") || (command.UseACP && activity == textDeltaActivity)
+}
+
 func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous, id string) error {
 	switch {
 	case command.UseACP && loadErr != nil:
@@ -471,6 +476,7 @@ func executeProviderWithTermination(
 		}
 		now := time.Now().UTC()
 		run.Record.LastActivityAt = &now
+		delivery := run.Record.PromptDelivery
 		if command.Provider == AgentMuse && event.Kind == eventSession && event.RootID != "" {
 			run.Record.PromptDelivery = promptDelivered
 			run.Record.MuseRootID = event.RootID
@@ -509,7 +515,7 @@ func executeProviderWithTermination(
 				run.Record.PromptDelivery = statusUnknown
 			}
 		case eventProgress:
-			if command.Provider == AgentCodex && event.Activity == "turn.started" {
+			if command.progressProvesDelivery(event.Activity) {
 				run.Record.PromptDelivery = promptDelivered
 			}
 			if event.Activity == "muse_waiting_for_background_answer" || event.Activity == "claude_waiting_for_background_tasks" {
@@ -544,7 +550,8 @@ func executeProviderWithTermination(
 			semanticErr = errors.New(event.Reason)
 			return semanticErr
 		}
-		if event.Kind == eventProgress && now.Sub(lastPersisted) < progressActivityPersistInterval {
+		// Never leave new delivery evidence only in memory.
+		if event.Kind == eventProgress && run.Record.PromptDelivery == delivery && now.Sub(lastPersisted) < progressActivityPersistInterval {
 			return nil
 		}
 		resultMu.Unlock()

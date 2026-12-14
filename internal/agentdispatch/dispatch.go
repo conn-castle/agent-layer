@@ -342,15 +342,20 @@ func setDispatchFailure(record *RunRecord, cause error, recovery string, now tim
 }
 
 // Cancellation may win the run revision after a validated session event
-// updated its mapping. Merge only that owner's corroborated evidence. An
-// ACP session still before the prompt fence cannot qualify.
+// updated its mapping or a later event proved delivery. Merge only that
+// owner's corroborated evidence. An ACP session still before the prompt
+// fence cannot qualify.
 func (request dispatchExecution) retainSessionEvidence(current *RunRecord) {
 	owned := request.Run.Record
-	if current.ID != owned.ID || !current.ProviderLaunchIntent || current.PromptDelivery != statusUnknown ||
-		owned.ProviderSessionID == "" || current.ProviderSessionID != "" || current.mappedSessionID(request.Root) != owned.ProviderSessionID {
+	if current.ID != owned.ID || !current.ProviderLaunchIntent || current.PromptDelivery != statusUnknown || owned.ProviderSessionID == "" {
 		return
 	}
-	current.ProviderSessionID = owned.ProviderSessionID
+	if current.ProviderSessionID == "" && current.mappedSessionID(request.Root) == owned.ProviderSessionID {
+		current.ProviderSessionID = owned.ProviderSessionID
+	}
+	if current.ProviderSessionID != owned.ProviderSessionID {
+		return
+	}
 	if owned.PromptDelivery == promptDelivered {
 		current.PromptDelivery = promptDelivered
 	}

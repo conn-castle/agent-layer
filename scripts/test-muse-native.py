@@ -108,7 +108,7 @@ def fixture_binary(binary, output):
 
     HOME alone does not isolate macOS Keychain. The pinned native file backend
     must be selected inside the executable boundary, not just its parent's env.
-    No fixture needs to save credentials or access an OS credential store.
+    No fixture needs real credentials or access to an OS credential store.
     """
     wrapper = output / "fixture-bin" / "muse"
     wrapper.parent.mkdir(parents=True, exist_ok=True)

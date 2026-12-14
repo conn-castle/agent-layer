@@ -483,6 +483,9 @@ func LoginFileMissing(agent string, project *config.ProjectConfig, workDir strin
 		if dir, ok := clients.GetEnv(launch, claudeSecureStorageEnv); ok {
 			home = claudeSecureStorageDir(s, dir)
 		}
+		if home == "" {
+			return false
+		}
 		path = filepath.Join(home, claudeCredentials)
 	case agentMuse:
 		if !s.has("XDG_CONFIG_HOME", "HOME") {
