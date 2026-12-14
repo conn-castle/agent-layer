@@ -65,14 +65,15 @@ func executeDispatch(request dispatchExecution) error {
 	}
 	session := request.Session
 	sessionMCP := session.SessionMCPServers
-	if request.Mode == dispatchModeFresh && callerAssignsSessionID(request.Target.Name) {
+	assignID := request.Mode == dispatchModeFresh && callerAssignsSessionID(request.Target.Name)
+	if assignID {
 		id, err := newUUID()
 		if err != nil {
 			return wrapExitError(ExitTargetFailure, fmt.Sprintf("generate %s dispatch session ID", request.Target.Name), err)
 		}
 		updated, err := persistOwnedSession(request.Root, session.Name, request.Run.Record.ID, func(current *Session) {
 			current.ProviderSessionID = id
-			current.State = sessionStateDurable
+			current.State = sessionStatePending
 		})
 		if err != nil {
 			return finishDispatchFailure(request, &preStartFailure{err: err})
@@ -125,7 +126,7 @@ func executeDispatch(request dispatchExecution) error {
 		if err := writeRunRecord(request.Run.Dir, &request.Run.Record); err != nil {
 			return finishDispatchFailure(request, err)
 		}
-		if request.Mode == dispatchModeFresh && callerAssignsSessionID(request.Target.Name) && attempt == 2 {
+		if assignID && attempt == 2 {
 			previousSessionID := session.ProviderSessionID
 			id, err := newUUID()
 			if err != nil {
@@ -156,7 +157,7 @@ func executeDispatch(request dispatchExecution) error {
 		}
 		session.Model = command.Model
 		session.ReasoningEffort = command.Effort
-		if session.State == sessionStateDurable {
+		if session.ProviderSessionID != "" {
 			updated, err := persistOwnedSession(request.Root, session.Name, request.Run.Record.ID, func(current *Session) {
 				current.Model = command.Model
 				current.ReasoningEffort = command.Effort
@@ -182,6 +183,11 @@ func executeDispatch(request dispatchExecution) error {
 		}
 		if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
 			return finishDispatchFailure(request, cancelledBeforeLaunchError(request.Run.Record.ID))
+		}
+		if request.Mode == dispatchModeFresh && attempt == 1 {
+			if err := checkFreshLogin(command, request.Project); err != nil {
+				return finishDispatchFailure(request, err)
+			}
 		}
 		if err := herdr.WriteBoundary(request.Root, request.Run.Dir); err != nil {
 			return finishDispatchFailure(request, fmt.Errorf("create HerdR dispatch boundary: %w", err))
@@ -296,6 +302,9 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 	}
 	now := time.Now().UTC()
 	recovery := recoveryAcceptanceUnknown
+	if request.Run.Record.PromptDelivery == "" && request.Run.Record.beforeLaunch() {
+		request.Run.Record.PromptDelivery = promptNotDelivered
+	}
 	if isSafePreStartFailure(request.Run.Record, cause) {
 		recovery = recoveryRetrySafe
 	}
@@ -321,11 +330,6 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 	if writeErr != nil {
 		return writeErr
 	}
-	if request.Mode == dispatchModeFresh && request.Run.Record.RecoveryState == recoveryRetrySafe && request.Run.Record.TerminationConfirmed {
-		if err := downgradeUnstartedSession(request.Root, request.Session.Name, request.Run.Record.ID); err != nil {
-			return err
-		}
-	}
 	return cause
 }
 
@@ -337,10 +341,26 @@ func setDispatchFailure(record *RunRecord, cause error, recovery string, now tim
 	record.TerminalExitCode = terminalExitCode(cause)
 }
 
+// Cancellation may win the run revision after a validated session event
+// updated its mapping. Merge only that owner's corroborated evidence. An
+// ACP session still before the prompt fence cannot qualify.
+func (request dispatchExecution) retainSessionEvidence(current *RunRecord) {
+	owned := request.Run.Record
+	if current.ID != owned.ID || !current.ProviderLaunchIntent || current.PromptDelivery != statusUnknown ||
+		owned.ProviderSessionID == "" || current.ProviderSessionID != "" || current.mappedSessionID(request.Root) != owned.ProviderSessionID {
+		return
+	}
+	current.ProviderSessionID = owned.ProviderSessionID
+	if owned.PromptDelivery == promptDelivered {
+		current.PromptDelivery = promptDelivered
+	}
+}
+
 func persistUnprovenFailure(request dispatchExecution, cause error) error {
 	now := time.Now().UTC()
 	primary := primaryUnprovenError(cause)
 	_, err := updateRunEvidence(request.Run.Dir, func(current *RunRecord) error {
+		request.retainSessionEvidence(current)
 		if request.Run.Record.Usage != nil {
 			current.setUsage(request.Run.Record.Usage)
 		}
@@ -405,6 +425,7 @@ func finishDispatchCancellation(request dispatchExecution) error {
 		if cleanupErr != nil {
 			record.TerminalReason = strings.TrimSpace(record.TerminalReason + "\n" + cleanupErr.Error())
 		}
+		request.retainSessionEvidence(record)
 		if request.Run.Record.Usage != nil {
 			record.setUsage(request.Run.Record.Usage)
 		}

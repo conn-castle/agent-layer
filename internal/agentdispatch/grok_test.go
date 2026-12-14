@@ -114,6 +114,8 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 			t.Setenv("PATH", testPath(binDir))
 			t.Setenv("AL_TEST_LOG", filepath.Join(t.TempDir(), "provider.log"))
 			t.Setenv("AL_TEST_CLEANUP_MODE", mode)
+			t.Setenv("XDG_CONFIG_HOME", root)
+			writeTestFile(t, filepath.Join(root, "muse", "auth.json"), "{}", 0o600)
 			var gate *os.File
 			var started bytes.Buffer
 			err := Start(StartOptions{Root: root, WorkDir: root, Agent: AgentMuse, Prompt: "private prompt", Stdout: &started, Env: os.Environ(), LookPath: mockLookPath(binDir), VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentMuse], nil }, launchWorker: func(string, string, string) (launchedWorker, error) {

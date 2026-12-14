@@ -24,6 +24,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/root"
 )
@@ -448,6 +449,55 @@ type codexSettings struct {
 	workspaces   []string
 	forceChatGPT bool
 	vault        bool
+}
+
+// LoginFileMissing checks the selected file route under the final dispatch
+// environment. Alternate or uncertain routes always defer to the provider.
+// Only check file metadata, never open the credential store.
+func LoginFileMissing(agent string, project *config.ProjectConfig, workDir string, env []string) bool {
+	s := credentialSource{root: project.Root, workspaceRoot: project.EffectiveWorkspaceRoot(), workDir: workDir, env: env}
+	var path string
+	switch agent {
+	case agentCodex:
+		if s.has("OPENAI_API_KEY") || !s.has(codexHomeEnv, "HOME") {
+			return false
+		}
+		s.config = project.Config.Agents.Codex.AgentSpecific
+		settings, fail := codexLaunchSettings(s)
+		if fail.status != "" || settings.vault || (settings.store != "" && settings.store != credentialStoreFile) {
+			return false
+		}
+		path = filepath.Join(settings.home, authFilename)
+	case agentClaude:
+		if !s.has(claudeConfigEnv, "HOME") {
+			return false
+		}
+		home := s.home(claudeConfigEnv, ".claude")
+		launch, settings, fail := claudeLaunchSettings(s, home, true)
+		if fail.status != "" {
+			return false
+		}
+		if token, fail := claudeValidateSettings(s, home, s.value(claudeConfigEnv), launch, settings); token != "" || fail.status != "" {
+			return false
+		}
+		if dir, ok := clients.GetEnv(launch, claudeSecureStorageEnv); ok {
+			home = claudeSecureStorageDir(s, dir)
+		}
+		path = filepath.Join(home, claudeCredentials)
+	case agentMuse:
+		if !s.has("XDG_CONFIG_HOME", "HOME") {
+			return false
+		}
+		file, keychain, fail := museCredentialPath(s, runtime.GOOS == platformDarwin)
+		if keychain || fail.status != "" {
+			return false
+		}
+		path = file
+	default:
+		return false
+	}
+	_, err := os.Lstat(path)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func codexLaunchSettings(s credentialSource) (codexSettings, failure) {

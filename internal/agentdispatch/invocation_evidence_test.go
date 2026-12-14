@@ -142,7 +142,8 @@ func TestCancelledUnconfirmedDoesNotReleaseClaim(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.State != dispatchStateCancelled || result.TerminationConfirmed || result.InvocationID != run.Record.ID || result.Error != "" {
+	if result.State != dispatchStateCancelled || result.TerminationConfirmed || result.InvocationID != run.Record.ID || result.Error != "" ||
+		result.PromptDelivery != "unknown" || result.ResumableSessionConfirmed {
 		t.Fatalf("cancel result = %#v", result)
 	}
 	record, err := loadRunRecord(root, run.Record.ID)

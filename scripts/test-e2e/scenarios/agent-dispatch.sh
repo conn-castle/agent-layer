@@ -18,6 +18,10 @@ if [[ "${1:-}" == "--version" ]]; then
   printf '0.144.1\n'
   exit 0
 fi
+if [[ "$*" == "login status" ]]; then
+  echo "Logged in using ChatGPT" >&2
+  exit 0
+fi
 {
   echo "ARGS=$*"
   i=0

@@ -38,11 +38,6 @@ func tryReconcileOrphan(root string, record RunRecord) (RunRecord, error) {
 		if removeErr := removeWorkerRequest(dir); removeErr != nil {
 			return next, removeErr
 		}
-		if next.Mode == dispatchModeFresh && next.RecoveryState == recoveryRetrySafe && next.TerminationConfirmed {
-			if downgradeErr := downgradeUnstartedSession(root, next.Name, next.ID); downgradeErr != nil {
-				return next, downgradeErr
-			}
-		}
 	}
 	if next.TerminationConfirmed {
 		if removeErr := removeSessionMCPArtifacts(dir); removeErr != nil {
@@ -119,14 +114,7 @@ func reconcileOrphanLocked(dir string, current *RunRecord, now time.Time) {
 }
 
 func freshContinuationBeforeProviderLaunch(record RunRecord) bool {
-	return record.PreviousRunID != "" && record.Mode == dispatchModeFresh && usesLaunchIntentProtocol(record) &&
-		!record.ProviderLaunchIntent && record.PID == 0 && record.ProcessGroupID == 0 && record.ProcessStartIdentity == ""
-}
-
-func cancelledUnstartedFreshContinuation(record RunRecord) bool {
-	return record.State == dispatchStateCancelled && record.RecoveryState == recoveryRetrySafe &&
-		record.TerminationConfirmed && freshContinuationBeforeProviderLaunch(record) &&
-		(record.ReservationExpiresAt == nil || record.LaunchDigest != "")
+	return record.PreviousRunID != "" && record.Mode == dispatchModeFresh && record.beforeLaunch()
 }
 
 func tryReleaseIfConfirmed(root string, record RunRecord) error {
@@ -241,7 +229,7 @@ func Cancel(request CancelRequest) error {
 		if err := releaseIfConfirmed(request.Root, record); err != nil {
 			return err
 		}
-		result := publicResult(record)
+		result := publicResult(request.Root, record)
 		result.Error = ""
 		return writeJSONResult(writerOrDiscard(request.Stdout), result)
 	}
@@ -261,7 +249,7 @@ func Cancel(request CancelRequest) error {
 	record = updated
 	if terminateErr != nil {
 		if !processProvenDead(record.PID, record.ProcessStartIdentity) || !providerProcessGroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) {
-			_ = writeJSONResult(writerOrDiscard(request.Stdout), publicResult(record))
+			_ = writeJSONResult(writerOrDiscard(request.Stdout), publicResult(request.Root, record))
 			return wrapExitError(ExitTargetFailure, "cancel dispatch process group", terminateErr)
 		}
 		record, persistErr = persistTerminationEvidence(runDir, terminateErr, true)
@@ -280,7 +268,7 @@ func Cancel(request CancelRequest) error {
 	if err := releaseIfConfirmed(request.Root, record); err != nil {
 		return err
 	}
-	result := publicResult(record)
+	result := publicResult(request.Root, record)
 	if record.State == dispatchStateCancelled {
 		result.Error = ""
 	}

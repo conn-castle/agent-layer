@@ -119,35 +119,43 @@ func museCredential(ctx context.Context, s credentialSource) (credential, failur
 	return museCredentialFrom(ctx, s, read)
 }
 
-// museCredentialFrom loads Muse credentials for s. A nil read indicates
-// platform Keychain storage is unavailable (non-Darwin).
-func museCredentialFrom(ctx context.Context, s credentialSource, read keyringReader) (credential, failure) {
+func museCredentialPath(s credentialSource, keychain bool) (string, bool, failure) {
 	path := s.file
 	allowKeychain := false
 	if path == "" {
 		if s.has("META_API_KEY") {
-			return credential{}, nonSubscription(reasonAPIKey)
+			return "", false, nonSubscription(reasonAPIKey)
 		}
 		if customEndpoint(s.value("TBH_MINT_BASE_URL"), museBase) ||
 			s.has("META_API_BASE_URL", "MUSE_API_BASE_URL", "TBH_API_BASE_URL") {
-			return credential{}, unsupportedAuth(reasonCustomEndpoint)
+			return "", false, unsupportedAuth(reasonCustomEndpoint)
 		}
 		switch backend := s.value("TBH_CREDENTIAL_BACKEND"); backend {
 		case "", credentialStoreFile:
-			allowKeychain = read != nil && backend == ""
+			allowKeychain = keychain && backend == ""
 		case "keychain":
-			if read == nil {
-				return credential{}, unsupportedAuth(keyringUnavailable)
+			if !keychain {
+				return "", false, unsupportedAuth(keyringUnavailable)
 			}
 			allowKeychain = true
 		default:
-			return credential{}, unsupportedAuth(reasonCustomAuth)
+			return "", false, unsupportedAuth(reasonCustomAuth)
 		}
 		home := s.home("XDG_CONFIG_HOME", ".config")
 		if home == "" {
-			return credential{}, unsupportedAuth(reasonCredentialPath)
+			return "", false, unsupportedAuth(reasonCredentialPath)
 		}
 		path = filepath.Join(home, agentMuse, authFilename)
+	}
+	return path, allowKeychain, failure{}
+}
+
+// museCredentialFrom loads Muse credentials for s. A nil read indicates
+// platform Keychain storage is unavailable (non-Darwin).
+func museCredentialFrom(ctx context.Context, s credentialSource, read keyringReader) (credential, failure) {
+	path, allowKeychain, fail := museCredentialPath(s, read != nil)
+	if fail.status != "" {
+		return credential{}, fail
 	}
 	if ctx.Err() != nil {
 		return credential{}, contextFailure(ctx)

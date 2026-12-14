@@ -11,7 +11,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
@@ -51,7 +50,7 @@ func Reserve(opts ReserveOptions) error {
 	if err != nil {
 		return abandonUnpublishedDispatchRun(run.Dir, err)
 	}
-	result := publicResult(run.Record)
+	result := publicResult(opts.Root, run.Record)
 	result.Handle = session.Name
 	return writeJSONResult(writerOrDiscard(opts.Stdout), result)
 }
@@ -149,7 +148,7 @@ func reserveContinuation(opts ReserveOptions, depthState dispatchDepthState) err
 	if err != nil {
 		return err
 	}
-	return writeJSONResult(writerOrDiscard(opts.Stdout), publicResult(reserved))
+	return writeJSONResult(writerOrDiscard(opts.Stdout), publicResult(opts.Root, reserved))
 }
 
 // continueReservation launches a continuation reservation at most once. Every
@@ -484,8 +483,12 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 			return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is already active in run %s", session.Name, ownerRunID))
 		}
 	}
-	if session.ProviderSessionID == "" && current.RecoveryState != recoveryRetrySafe {
-		return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("cannot continue dispatch conversation %q: provider acceptance is unknown and no provider session ID was recorded; inspect the previous run before explicitly starting a new conversation", session.Name))
+	if !current.TerminationConfirmed {
+		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q has no termination confirmation for run %s", session.Name, current.ID))
+	}
+	id := current.confirmedSessionID(root)
+	if id != session.ProviderSessionID || (id == "" && !current.freshRetryAllowed()) {
+		return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("cannot continue dispatch conversation %q: no provider session ID was confirmed for resume and a fresh retry could duplicate work; inspect the previous run before explicitly starting a new conversation", session.Name))
 	}
 	if current.State == dispatchStateCompleted {
 		if _, err := completedResultPath(root, current); err != nil {
@@ -631,13 +634,9 @@ func reconcileCurrentSessionRunLocked(root string, session *Session, now time.Ti
 		if removeErr := removeSessionMCPRuntimeDir(dir); removeErr != nil {
 			return RunRecord{}, removeErr
 		}
-		changed := false
-		previousSessionID := session.ProviderSessionID
-		clearedProvisional := false
-		if (current.State == dispatchStateFailed && current.Mode == dispatchModeFresh && current.RecoveryState == recoveryRetrySafe) ||
-			cancelledUnstartedFreshContinuation(current) {
-			clearedProvisional = clearProvisionalSessionID(session, current.ID)
-			changed = clearedProvisional
+		changed, err := releaseProvisionalSession(root, session, current)
+		if err != nil {
+			return RunRecord{}, err
 		}
 		if session.ActiveRunID == current.ID {
 			session.ActiveRunID = ""
@@ -651,11 +650,6 @@ func reconcileCurrentSessionRunLocked(root string, session *Session, now time.Ti
 			}
 			if err := writeJSONAtomic(path, *session); err != nil {
 				return RunRecord{}, wrapExitError(ExitConfig, "release reconciled dispatch mapping", err)
-			}
-			if clearedProvisional && session.Agent == AgentMuse && previousSessionID != "" {
-				if err := musepolicy.RemoveSessionMCPGrant(root, previousSessionID); err != nil {
-					return RunRecord{}, wrapExitError(ExitConfig, "remove unstarted Muse session MCP grant", err)
-				}
 			}
 		}
 	}

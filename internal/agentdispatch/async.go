@@ -181,6 +181,7 @@ func Start(opts StartOptions) error {
 	if err != nil {
 		return err
 	}
+	run.Record.PromptDelivery = promptNotDelivered
 	run.Record.Skill = strings.TrimSpace(opts.Skill)
 	run.Record.Role = strings.TrimSpace(opts.Role)
 	if parent, ok := clients.GetEnv(env, "AL_RUN_ID"); ok {
@@ -346,6 +347,8 @@ func Continue(opts ContinueOptions) error {
 	}
 	run.Record.Name = session.Name
 	run.Record.PreviousRunID = current.ID
+	run.Record.ProviderSessionID = session.ProviderSessionID
+	run.Record.PromptDelivery = promptNotDelivered
 	if parent, ok := clients.GetEnv(env, "AL_RUN_ID"); ok {
 		run.Record.ParentRunID = parent
 	}
@@ -430,7 +433,7 @@ func publishInvocation(ctx context.Context, root string, run *dispatchRun, sessi
 		_ = worker.gate.Close()
 		return failBeforePublication(root, run, session, err)
 	}
-	result := publicResult(run.Record)
+	result := publicResult(root, run.Record)
 	result.Handle = session.Name
 	result.State = dispatchStateRunning
 	result.Error = ""

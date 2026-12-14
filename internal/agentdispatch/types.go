@@ -251,6 +251,9 @@ type Result struct {
 	ConditionMet           *bool      `json:"condition_met,omitempty"`
 	ReservationExpiresAt   *time.Time `json:"reservation_expires_at,omitempty"`
 	Usage                  *Usage     `json:"usage,omitempty"`
+
+	PromptDelivery            string `json:"prompt_delivery"`
+	ResumableSessionConfirmed bool   `json:"resumable_session_confirmed"`
 }
 
 const (

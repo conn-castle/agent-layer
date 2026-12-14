@@ -886,6 +886,10 @@ if [ "${1:-}" = "--version" ]; then
   printf '%%s\n' %q
   exit 0
 fi
+case "$*" in
+  "login status") exit 0 ;;
+  "auth status --json") echo '{"loggedIn":true}'; exit 0 ;;
+esac
 {
   i=0
   for arg in "$@"; do
