@@ -3,6 +3,7 @@ package agentdispatch
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -23,6 +24,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/quota"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/updatewarn"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -304,7 +306,7 @@ func buildProviderCommandForSession(
 	if err != nil {
 		return providerCommand{}, err
 	}
-	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, RunMode: mode, SessionMCPServers: sessionMCPServerNames(overrides.MCP)}
+	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, UseACP: usesACP(target.Name), RunMode: mode, SessionMCPServers: sessionMCPServerNames(overrides.MCP)}
 	switch target.Name {
 	case AgentClaude:
 		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
@@ -442,6 +444,40 @@ func applyClaudeDispatchEnv(env []string, settings config.ProviderPassthrough) (
 	return env, nil
 }
 
+// Check only fresh conversations. Inconclusive status commands leave the
+// decision to the provider. Never interpret or expose diagnostic text.
+func checkFreshLogin(command providerCommand, project *config.ProjectConfig) error {
+	if !quota.LoginFileMissing(command.Provider, project, command.WorkDir, command.Env) {
+		return nil
+	}
+	if command.Provider == AgentMuse {
+		return exitError(ExitTargetFailure, "Muse login file is missing. Sign in and continue this handle.")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), providerVersionTimeout)
+	defer cancel()
+	args := []string{"login", "status"}
+	if command.Provider == AgentClaude {
+		args = []string{"auth", "status", "--json"}
+	}
+	cmd := exec.CommandContext(ctx, command.Path, args...) // #nosec G204 -- same provider as dispatch.
+	cmd.Dir, cmd.Env, cmd.WaitDelay = command.WorkDir, command.Env, time.Second
+	if command.Provider == AgentCodex {
+		if err := cmd.Run(); err != nil && ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
+			return exitError(ExitTargetFailure, "Codex login status check failed. Check your configuration and sign-in with `al codex login status`, then continue this handle.")
+		}
+		return nil
+	}
+	var status struct {
+		LoggedIn *bool `json:"loggedIn"`
+	}
+	output, err := cmd.Output()
+	if ctx.Err() == nil && (err == nil || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1)) &&
+		json.Unmarshal(output, &status) == nil && status.LoggedIn != nil && !*status.LoggedIn {
+		return exitError(ExitTargetFailure, "Claude reports no login. Sign in and continue this handle.")
+	}
+	return nil
+}
+
 func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{execSubcommand}
 	if mode == dispatchModeResume {
@@ -546,7 +582,6 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	command.Args = args
 	command.Env = antigravity.ConfigureEnvironment(command.Env)
 	command.SessionID = sessionID
-	command.UseACP = true
 	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, overrides.MCP, run.Dir)
 	return command, nil
 }
@@ -605,7 +640,6 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	command.Args = args
 	command.Env = env
 	command.SessionID = sessionID
-	command.UseACP = true
 	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, overrides.MCP, run.Dir)
 	return command, nil
 }
@@ -701,6 +735,27 @@ func antigravityEffortMatchesSlug(agent, model, effort string) bool {
 	}
 	derived, ok := antigravitySlugEffort(model)
 	return ok && derived == strings.ToLower(strings.TrimSpace(effort))
+}
+
+func usesACP(agent string) bool {
+	return agent == AgentAntigravity || agent == AgentGrok
+}
+
+// Claude can emit synthetic assistant messages for authentication failures.
+// Only a top-level turn with real content confirms the assigned session.
+func claudeAssistantTurn(record structuredRecord) bool {
+	v := record.Fields
+	message, _ := mapValueV013(v, jsonMessageKey)
+	if v[jsonTypeKey] != "assistant" || record.Claude.InvalidReason != "" || record.Claude.ParentToolUseID.Present ||
+		v[jsonErrorKey] != nil || claudeResultIsErrorV013(v) || v["isApiErrorMessage"] == true || message[modelParameter] == "<synthetic>" {
+		return false
+	}
+	for _, block := range record.Claude.Content {
+		if block.Type.Value == "text" || block.Type.Value == "tool_use" {
+			return true
+		}
+	}
+	return false
 }
 
 func reduceClaudeEvent(expected string, value map[string]any) []providerEvent {
@@ -1108,6 +1163,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 		return consumeEvent(event)
 	}
 	var claudeTotal *Usage
+	var claudeTurnSeen bool
 	claudeTasks := claudeTaskTracker{outstanding: make(map[string]struct{})}
 	claudeSessionMCP := claudeSessionMCPTracker{expected: expectedSessionMCP}
 	finish := func() error {
@@ -1198,9 +1254,13 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 					lineageEvents = normalizer.reduce(record)
 				}
 			}
-			events = reduceClaudeEvent(expectedSession, record.Fields)
-			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, events))
 			id, _ := firstStringV013(record.Fields, "session_id", jsonSessionIDCamelKey)
+			events = reduceClaudeEvent(expectedSession, record.Fields)
+			if !claudeTurnSeen && id != "" && id == expectedSession && claudeAssistantTurn(record) {
+				claudeTurnSeen = true
+				events = append([]providerEvent{{Kind: eventSession, SessionID: id}}, events...)
+			}
+			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, events))
 			if record.Fields[jsonTypeKey] == jsonResultKey && id != "" && id == expectedSession && len(events) > 0 {
 				// The first event carries usage so that a cancellation recorded
 				// while the result is processed still keeps what it spent.

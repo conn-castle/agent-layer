@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -922,15 +923,39 @@ func TestMCPDiscovery_StdioContextCancellationKillsAndReapsChild(t *testing.T) {
 	cmd := stdioTransport.cmd
 	cmd.ExtraFiles = append(cmd.ExtraFiles, readyWriter)
 
+	// The child can signal readiness before the parent's start returns, so
+	// only this signal makes cmd.Process safe to read.
+	realStart := startOwnedProcess
+	t.Cleanup(func() { startOwnedProcess = realStart })
+	started := make(chan error, 1)
+	startOwnedProcess = func(ctx context.Context, cmd *exec.Cmd) (func() error, error) {
+		wait, err := realStart(ctx, cmd)
+		started <- err
+		return wait, err
+	}
+
 	resultCh := make(chan DiscoveryResult, 1)
 	resultDone := make(chan struct{})
 	go func() {
 		defer close(resultDone)
 		resultCh <- discoverMCPTools(ctx, "hanging-stdio", transport)
 	}()
+	// Join discovery before the deferred closes and the seam restore, so a
+	// failed assertion cannot close a file the starting child still uses.
+	defer func() {
+		cancel()
+		<-resultDone
+	}()
 
 	lifecycleTimer := time.NewTimer(5 * time.Second)
 	defer lifecycleTimer.Stop()
+
+	select {
+	case startErr := <-started:
+		require.NoError(t, startErr)
+	case <-lifecycleTimer.C:
+		t.Fatal("timed out waiting for the hanging MCP child to start")
+	}
 
 	readyCh := make(chan error, 1)
 	go func() {

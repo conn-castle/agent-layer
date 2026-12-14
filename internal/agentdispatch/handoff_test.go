@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // Exercise the published worker and public wait/continue boundary, including
@@ -31,12 +33,14 @@ func TestAntigravityHandoffRetainsConversation(t *testing.T) {
   esac
 done`
 	}
+	const chunk = `printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"` + id + `","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial"}}}}\n'; `
 	for _, tc := range []struct {
-		name, script, reason string
+		name, script, reason, delivery string
 	}{
-		{"init then exit", acpFailScript("exit 1"), "ACP stdout closed"},
-		{"failed result identity", acpFailScript(`printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"handoff failed"}}\n' "$id"; exit 1`), "handoff failed"},
-		{"abnormal stop reason", acpFailScript(`printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"max_tokens"}}\n' "$id"`), "abnormal stop reason"},
+		{"init then exit", acpFailScript("exit 1"), "ACP stdout closed", "unknown"},
+		{"failed result identity", acpFailScript(`printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"handoff failed"}}\n' "$id"; exit 1`), "handoff failed", "unknown"},
+		{"abnormal stop reason", acpFailScript(`printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"max_tokens"}}\n' "$id"`), "abnormal stop reason", "unknown"},
+		{"partial answer then exit", acpFailScript(chunk + "exit 1"), "ACP stdout closed", "delivered"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
@@ -75,8 +79,8 @@ done`
 			}
 			out.Reset()
 			requireDispatchExitCode(t, Wait(WaitRequest{Root: root, ID: session.Name, Stdout: &out}), ExitTargetFailure)
-			if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.State != dispatchStateFailed || response.ResultPath != "" {
-				t.Fatalf("failed handoff published a result: %s, %v", out.String(), err)
+			if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.State != dispatchStateFailed || response.ResultPath != "" || response.PromptDelivery != tc.delivery {
+				t.Fatalf("failed handoff published a result or wrong delivery: %s, %v", out.String(), err)
 			}
 			session, err = loadSession(root, session.Name)
 			if err != nil || session.ProviderSessionID != id || session.ActiveRunID != "" {
@@ -136,6 +140,10 @@ func TestContinueWithoutIdentityRequiresProvenSafeRetry(t *testing.T) {
 			if err := releaseConversation(root, run.Record); err != nil {
 				t.Fatal(err)
 			}
+			// An inactive mapping alone cannot establish that the worker stopped.
+			requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name}), ExitUnavailable)
+			_, confirmErr := persistConfirmedTermination(run.Dir)
+			mustNoErr(t, confirmErr)
 			launched := false
 			err := Continue(ContinueOptions{
 				Root: root, WorkDir: root, Handle: session.Name, Prompt: "retry", Env: []string{}, LookPath: alwaysFound,
@@ -172,6 +180,7 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 		wantFailure  bool
 		persistDelay time.Duration
 	}{
+		{"exit after turn started", session + `printf '{"type":"turn.started"}\n'; exit 1`, true, 0},
 		{"terminal but live", answer + `trap '' TERM; while :; do sleep 1; done`, true, 0},
 		{"failure after terminal", answer + `sleep 0.05; printf '{"type":"turn.failed","message":"late failure"}\n'`, true, 0},
 		{"stdout closed but live", `exec 1>&-; trap '' TERM; while :; do sleep 1; done`, true, 0},
@@ -216,6 +225,12 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 			}
 			if tc.wantFailure {
 				requireDispatchExitCode(t, err, ExitTargetFailure)
+				// No later event can flush turn.started if the progress throttle skipped it.
+				if tc.name == "exit after turn started" {
+					record, err := loadRunRecord(root, run.Record.ID)
+					mustNoErr(t, err)
+					require.Equal(t, "delivered", record.PromptDelivery)
+				}
 				if tc.name == "slow persistence before late failure" && !strings.Contains(err.Error(), "late failure") {
 					t.Fatalf("lost buffered provider failure: %v", err)
 				}
@@ -648,4 +663,175 @@ func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
 			t.Fatalf("genuine malformed trailing token did not record %q diagnostic: %s", invalidStructuredEvent, eventsData)
 		}
 	})
+}
+
+func TestPromptRecoveryThroughWorker(t *testing.T) {
+	const checkFailed = `if [ "$*" = "login status" ]; then echo 'config error' >&2; exit 1; fi
+exit 2`
+	const noClaudeLogin = `if [ "$*" = "auth status --json" ]; then echo '{"loggedIn":false}'; exit 1; fi
+exit 2`
+	const interrupted = stubClaudeSession + `printf '{"type":"assistant","session_id":"%s","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","name":"Read","id":"t"}]}}\n' "$session"; exit 1`
+	const unconfirmed = stubClaudeSession + `
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+printf '{"type":"assistant","session_id":"other","message":{"content":[{"type":"text","text":"wrong session"}]}}\n'
+printf '{"type":"assistant","session_id":"%s","parent_tool_use_id":"child","message":{"content":[{"type":"text","text":"nested"}]}}\n' "$session"
+printf '{"type":"assistant","session_id":"%s","error":"authentication_failed","message":{"content":[{"type":"text","text":"failure"}]}}\n' "$session"
+echo 'Not logged in' >&2; exit 1`
+	interactive := strings.Replace(antigravityStructuredOK, `"protocolVersion":1`, `"protocolVersion":1,"authMethods":[{"id":"grok.com"}]`, 1)
+	setupFailure := strings.Replace(antigravityStructuredOK, `"result":{}`, `"error":{"code":-32000,"message":"configuration failed"}`, 1)
+	for _, tc := range []struct {
+		agent, first, retry, delivery      string
+		wantCall, forbiddenCall, loginFile string
+	}{
+		{AgentCodex, checkFailed, stubCodexOK, "not_delivered", "ARGS=login status", "ARGS=exec", ".codex/auth.json"},
+		{AgentClaude, noClaudeLogin, stubClaudeOK, "not_delivered", "ARGS=auth status --json", "ARGS=--print", ".claude/.credentials.json"},
+		{AgentMuse, stubMuseOK, stubMuseOK, "not_delivered", "", "", "xdg/muse/auth.json"},
+		{AgentAntigravity, setupFailure, antigravityStructuredOK, "not_delivered", "session/set_model", "session/prompt", ""},
+		{AgentGrok, interactive, antigravityStructuredOK, "not_delivered", "initialize", "session/new", ""},
+		{AgentClaude, unconfirmed, "", "unknown", "--session-id", "--resume", ""},
+		{AgentClaude, interrupted, stubClaudeOK, "delivered", "--session-id", "--resume", ""},
+		{AgentCodex, `echo 'Not logged in' >&2; exit 1`, "", "unknown", "ARGS=exec", "ARGS=login status", ""},
+	} {
+		t.Run(tc.agent+"/"+tc.delivery, func(t *testing.T) {
+			target, _ := lookupTarget(tc.agent)
+			root := writeDispatchRepo(t, dispatchRepoConfig{CodexLocalConfigDir: true, AntigravityModel: "gemini-4-neon-medium"})
+			bin := t.TempDir()
+			log := filepath.Join(root, "calls")
+			t.Setenv("PATH", testPath(bin))
+			t.Setenv("AL_TEST_LOG", log)
+			t.Setenv("HOME", root)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "xdg"))
+			t.Setenv("TBH_CREDENTIAL_BACKEND", "file")
+			replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
+			replaceDispatchConfigText(t, root, "[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true")
+			for _, key := range []string{"META_API_KEY", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_PROFILE", "OPENAI_BASE_URL"} {
+				t.Setenv(key, "")
+			}
+			if tc.agent == AgentCodex && tc.retry == "" {
+				t.Setenv("OPENAI_BASE_URL", "https://custom.invalid")
+			}
+			writeDispatchProviderStub(t, bin, target.Binary, tc.first)
+			launch, wait := trackWorktreeDispatchWorkers(t)
+			var out bytes.Buffer
+			mustNoErr(t, Start(StartOptions{Root: root, WorkDir: root, Agent: tc.agent, Prompt: "first", Stdout: &out, launchWorker: launch}))
+			first := decodeResultJSON(t, out.Bytes())
+			if first.PromptDelivery != "unknown" || first.TerminationConfirmed || first.ResumableSessionConfirmed {
+				t.Fatalf("active invocation = %+v", first)
+			}
+			wait()
+			client := newMCPTestSession(t, newMCPTestTools(root))
+			got := decodeToolResult(t, callMCPTool(t, client, ToolInspect, SelectorInput{InvocationID: first.InvocationID}))
+			resume := tc.delivery == "delivered"
+			if got.State != "failed" || !got.TerminationConfirmed || got.ResumableSessionConfirmed != resume || got.PromptDelivery != tc.delivery {
+				t.Fatalf("first invocation = %+v", got)
+			}
+			if tc.agent == AgentMuse {
+				_, err := os.Stat(log)
+				require.ErrorIs(t, err, os.ErrNotExist)
+			} else {
+				assertFileContains(t, log, tc.wantCall)
+				assertFileDoesNotContain(t, log, tc.forbiddenCall)
+			}
+			if tc.retry == "" {
+				mapping, err := loadSession(root, first.Handle)
+				mustNoErr(t, err)
+				require.Equal(t, tc.agent == AgentClaude, mapping.ProviderSessionID != "", "provisional identity")
+				refused := callMCPTool(t, client, ToolContinue, ContinueInput{Handle: first.Handle, Prompt: "again"})
+				code, _ := refused.StructuredContent.(map[string]any)
+				if !refused.IsError || code["exit_code"] != float64(87) || !strings.Contains(toolResultText(refused), "no provider session") {
+					t.Fatalf("unsafe retry = %+v, %+v", got, refused)
+				}
+				requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &first.Handle}), 87)
+				return
+			}
+			opts := ContinueOptions{Root: root, WorkDir: root, Handle: first.Handle, Prompt: "retry", launchWorker: launch}
+			if resume {
+				assertFileContains(t, filepath.Join(filepathForRun(root, first.InvocationID), "provider.events"), `"Activity":"assistant"`)
+			} else if tc.agent == AgentAntigravity {
+				res := reserveContinuationInTest(t, root, first.Handle)
+				opts.Reservation = &res.InvocationID
+			} else if tc.loginFile != "" {
+				writeTestFile(t, filepath.Join(root, tc.loginFile), "{}", 0o600)
+			}
+			writeDispatchProviderStub(t, bin, target.Binary, tc.retry)
+			mustNoErr(t, Continue(opts))
+			wait()
+			got = decodeToolResult(t, callMCPTool(t, client, ToolWait, HandleInput{Handle: first.Handle}))
+			if got.State != "completed" || got.InvocationID == first.InvocationID || got.PromptDelivery != "delivered" || !got.ResumableSessionConfirmed {
+				t.Fatalf("retry = %+v", got)
+			}
+			if resume {
+				assertFileContains(t, log, "--resume")
+			} else {
+				assertFileDoesNotContain(t, log, "resume")
+			}
+		})
+	}
+}
+
+// The mapping reached disk before the worker could publish its next run
+// revision. Legacy fresh Claude mappings could still be local allocations.
+func TestInterruptedSessionEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, mode, launchDelivery, cancelledDelivery string
+		resumable                                            bool
+	}{
+		{"codex crash", AgentCodex, dispatchModeFresh, "unknown", "", true},
+		{"claude crash", AgentClaude, dispatchModeFresh, "unknown", "", true},
+		{"muse crash", AgentMuse, dispatchModeFresh, "unknown", "", true},
+		{"legacy claude crash", AgentClaude, dispatchModeFresh, "", "", false},
+		{"cancel after mapping", AgentCodex, dispatchModeFresh, "unknown", "unknown", true},
+		{"cancel after turn", AgentCodex, dispatchModeFresh, "unknown", "delivered", true},
+		{"legacy resume", AgentCodex, dispatchModeResume, "", "unknown", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
+			run := newSkillTestRun(t, root, tc.agent, tc.mode)
+			session, err := reserveSession(root, run, testDispatchSessionRetention)
+			mustNoErr(t, err)
+			session.State, session.ProviderSessionID = sessionStateDurable, runtimeSessionID
+			mustNoErr(t, persistSession(root, session))
+
+			r := &run.Record
+			r.ProviderLaunchIntent, r.PromptDelivery = true, tc.launchDelivery
+			var out bytes.Buffer
+			wantState, wantDelivery := "failed", "unknown"
+			if tc.cancelledDelivery == "" {
+				reaped := exec.Command("true")
+				prepareProviderProcessGroup(reaped)
+				mustNoErr(t, reaped.Run())
+				r.State, r.SupervisorPID, r.SupervisorStartIdentity = dispatchStateRunning, 1, "dead-supervisor"
+				r.PID, r.ProcessGroupID, r.ProcessStartIdentity = reaped.Process.Pid, reaped.Process.Pid, "reaped-provider"
+				mustNoErr(t, writeRunRecord(run.Dir, r))
+				requireDispatchExitCode(t, Wait(WaitRequest{Root: root, ID: session.Name, Stdout: &out}), ExitTargetFailure)
+			} else {
+				wantState, wantDelivery = "cancelled", tc.cancelledDelivery
+				now := time.Now().UTC()
+				r.State, r.CompletedAt = dispatchStateCancelled, &now
+				r.LaunchFenced, r.TerminationConfirmed, r.TerminationConfirmedAt = true, true, &now
+				if tc.cancelledDelivery == "delivered" {
+					r.ProviderSessionID = runtimeSessionID
+				}
+				mustNoErr(t, writeRunRecord(run.Dir, r))
+				if tc.mode == dispatchModeFresh {
+					r.ProviderSessionID, r.PromptDelivery = runtimeSessionID, tc.cancelledDelivery
+					requireDispatchExitCode(t, finishDispatchCancellation(dispatchExecution{Root: root, Run: run}), ExitTargetFailure)
+				}
+				mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: r.ID, Stdout: &out}))
+			}
+			got := decodeResultJSON(t, out.Bytes())
+			if got.State != wantState || !got.TerminationConfirmed || got.ResumableSessionConfirmed != tc.resumable || got.PromptDelivery != wantDelivery {
+				t.Fatalf("interrupted invocation = %+v", got)
+			}
+			if !tc.resumable {
+				requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name}), ExitContinuationAcceptanceUnknown)
+				return
+			}
+			reserved, err := loadRunRecord(root, reserveContinuationInTest(t, root, session.Name).InvocationID)
+			mustNoErr(t, err)
+			require.Equal(t, dispatchModeResume, reserved.Mode)
+			require.Equal(t, runtimeSessionID, reserved.ProviderSessionID)
+		})
+	}
 }

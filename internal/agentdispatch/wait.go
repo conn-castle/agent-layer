@@ -48,7 +48,7 @@ func Wait(request WaitRequest) error {
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			result := publicResult(record)
+			result := publicResult(request.Root, record)
 			if !terminalDispatchState(record.State) && record.State != dispatchStateReserved {
 				result.State = dispatchStateRunning
 				result.Error = ""
@@ -93,7 +93,7 @@ func currentSessionRun(root string, session Session) (RunRecord, error) {
 }
 
 func writeWaitResult(root string, record RunRecord, condition string, stdout io.Writer) error {
-	result := publicResult(record)
+	result := publicResult(root, record)
 	result.ConditionMet = boolPtr(true)
 	switch record.State {
 	case dispatchStateCompleted:

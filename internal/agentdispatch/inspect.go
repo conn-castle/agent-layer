@@ -29,6 +29,9 @@ type InspectResult struct {
 	TerminationConfirmedAt *time.Time `json:"termination_confirmed_at,omitempty"`
 	ReservationExpiresAt   *time.Time `json:"reservation_expires_at,omitempty"`
 	Usage                  *Usage     `json:"usage,omitempty"`
+
+	PromptDelivery            string `json:"prompt_delivery"`
+	ResumableSessionConfirmed bool   `json:"resumable_session_confirmed"`
 }
 
 // OutputResult contains bounded text from one supported invocation output.
@@ -83,10 +86,10 @@ func Inspect(request InspectRequest) error {
 			return releaseErr
 		}
 	}
-	return writeJSONResult(writerOrDiscard(request.Stdout), inspectResultFromRecord(record))
+	return writeJSONResult(writerOrDiscard(request.Stdout), inspectResultFromRecord(request.Root, record))
 }
 
-func inspectResultFromRecord(record RunRecord) InspectResult {
+func inspectResultFromRecord(root string, record RunRecord) InspectResult {
 	state := record.State
 	if state == dispatchStateInterrupted {
 		state = dispatchStateFailed
@@ -105,6 +108,9 @@ func inspectResultFromRecord(record RunRecord) InspectResult {
 		TerminationConfirmed:   record.TerminationConfirmed,
 		TerminationConfirmedAt: record.TerminationConfirmedAt,
 		Usage:                  record.invocationUsage(),
+
+		PromptDelivery:            record.promptDelivery(),
+		ResumableSessionConfirmed: record.confirmedSessionID(root) != "",
 	}
 	if record.State == dispatchStateReserved {
 		result.ReservationExpiresAt = record.ReservationExpiresAt
@@ -145,7 +151,7 @@ func Output(request OutputRequest) error {
 	return writeJSONResult(writerOrDiscard(request.Stdout), OutputResult{
 		Handle: record.Name, InvocationID: record.ID, Artifact: artifact,
 		Content: page.Content, Truncated: page.Truncated, Offset: page.Offset, NextOffset: page.NextOffset, SizeBytes: page.SizeBytes,
-		State: inspectResultFromRecord(record).State, TerminationConfirmed: record.TerminationConfirmed,
+		State: inspectResultFromRecord(request.Root, record).State, TerminationConfirmed: record.TerminationConfirmed,
 	})
 }
 

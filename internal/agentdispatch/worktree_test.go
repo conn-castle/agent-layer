@@ -100,13 +100,14 @@ fi
 }
 
 const (
-	stubClaudeOK = `session=""; prev=""; for a in "$@"; do
+	stubClaudeSession = `session=""; prev=""; for a in "$@"; do
   if [ "$prev" = "s" ]; then session="$a"; prev=""; continue; fi
   case "$a" in --session-id|--resume) prev="s" ;; esac
 done
-printf '{"type":"result","session_id":"%s","result":"ok","is_error":false}\n' "$session"`
-	stubCodexOK = `printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n{"type":"turn.completed"}\n'`
-	stubMuseOK  = `session=""; prev=""; for a in "$@"; do
+`
+	stubClaudeOK = stubClaudeSession + `printf '{"type":"result","session_id":"%s","result":"ok","is_error":false}\n' "$session"`
+	stubCodexOK  = `printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n{"type":"turn.completed"}\n'`
+	stubMuseOK   = `session=""; prev=""; for a in "$@"; do
   if [ "$prev" = "s" ]; then session="$a"; prev=""; continue; fi
   case "$a" in --session-id) prev="s" ;; esac
 done
@@ -168,6 +169,7 @@ func waitForProviderPID(t *testing.T, root, runID string) {
 func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
 	t.Setenv("PATH", testPath(binDir))
+	writeTestFile(t, filepath.Join(xdgDir, "muse", "auth.json"), "{}", 0o600)
 	// Only Claude takes the main checkout's configured value over the caller's.
 	t.Setenv("DISPATCH_WORKTREE_CLAUDE_ENV", "caller")
 	writeTestFile(t, filepath.Join(wtDir, ".agent-layer", "config.toml"), "[agents.claude.agent_specific.env]\nDISPATCH_WORKTREE_CLAUDE_ENV = \"worktree-override\"\n", 0o600)

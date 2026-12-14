@@ -455,7 +455,7 @@ invocation.
 provider, authentication, network, process, or response error. `cancelled`
 means a caller requested cancellation. Neither state proves execution has
 stopped. Continuation requires termination confirmation and sufficient provider
-conversation or pre-start recovery evidence.
+conversation or prompt delivery evidence.
 
 Muse dispatch remains available in every approvals mode. Outside `yolo`, it
 retains native approvals and disables the approval judge. Sync projects the
@@ -598,13 +598,26 @@ The timestamp and proof are persisted. A crash between provider start and identi
 publication remains explicitly uncertain. Confirmation says nothing about reverting
 edits or finishing external jobs the provider started.
 
-Continuation requires the recorded provider conversation ID. If a failed or
-cancelled invocation may have reached the provider but no ID was captured,
-`continue` fails rather than silently starting a fresh conversation. Inspect
-the previous run before explicitly choosing `start`. Only a proven pre-start failure permits a fresh retry through `continue`.
-Antigravity and Grok capture their provider conversation ID from the ACP
-`session/new` response before `session/prompt`, preserving identity when a later
-turn or handoff fails.
+CLI and MCP results and inspections report two more facts per invocation.
+`prompt_delivery` is `not_delivered` only after a confirmed stop with proof
+that the prompt never reached handoff. Evidence of a turn gives `delivered`.
+All other cases, including pending launches and interrupted writes, give `unknown`.
+`resumable_session_confirmed` means the provider conversation is known. A
+locally assigned Claude or Muse ID alone does not confirm a session.
+
+After `termination_confirmed=true`, ordinary and reserved continuations resume
+a confirmed conversation. A first turn with proven non-delivery can retry fresh
+on the same handle, using the newly supplied prompt. This includes ACP setup
+failures before `session/prompt`, even after `session/new`. With missing
+default login files, dispatch can stop before launch on a Codex login or
+configuration check failure, a signed-out Claude status, or a missing Muse
+file in file-only mode. Fix the configuration or sign in, then continue the
+handle. Login errors after handoff cannot establish non-delivery.
+
+Without either recovery path, continuation fails with exit 87 even after
+cancellation. MCP operation errors include numeric `structuredContent.exit_code`,
+`isError=true` and diagnostic text. A failed invocation returned by
+`dispatch_wait` remains a structured outcome.
 
 Dispatch requires a structured terminal result, a final answer, a consistent
 conversation ID, successful provider exit, and proof that its process group
@@ -751,7 +764,7 @@ without launching anything.
   interrupted by a crash is never relaunched under the same reservation. Once
   termination is provable, it resolves to a failed invocation. Another
   continuation requires a usable provider session ID or proof that the
-  invocation failed before contacting the provider. A crash between provider
+  prompt was never handed off. A crash between provider
   launch intent and process identity publication leaves termination uncertain
   and the launch fenced, matching ordinary dispatch recovery.
 
@@ -798,7 +811,7 @@ reservation's ID). `continue` and `reserve --continue` also return exit 81 or 83
 when targeting a conversation whose unstarted start reservation expired or was
 cancelled, and exit 86 when targeting a live unstarted start reservation;
 `continue`, `reserve --continue`, and `continue --reservation` return exit 87
-when provider acceptance is unknown with no recorded provider session ID. None
+when delivery is uncertain and no resumable provider session is confirmed. None
 of them launches anything:
 
 | Exit code | Commands | Meaning |
@@ -808,7 +821,7 @@ of them launches anything:
 | 82 | `start --reservation`, `continue --reservation` | Already started: this reservation has claimed its one launch. Inspect it before taking further action; nothing new was launched. |
 | 83 | `start --reservation`, `continue --reservation`, `continue`, `reserve --continue` | Cancelled: the reservation was cancelled before it started (`continue --reservation` reports the selected continuation reservation; `continue` and `reserve --continue` report a cancelled unstarted start reservation). It never launched and never will. |
 | 86 | `continue`, `reserve --continue` | Never started: continuation targeted a live reserved conversation whose first invocation never started; launch it with `start --reservation`. |
-| 87 | `continue`, `reserve --continue`, `continue --reservation` | Acceptance unknown: continuation targeted a conversation with no recorded provider session ID and unknown provider acceptance (including an interrupted or cancelled-after-claim reserved start once termination is confirmed); inspect the previous run before starting a new conversation. |
+| 87 | `continue`, `reserve --continue`, `continue --reservation` | No confirmed session or safe fresh retry. Inspect the previous invocation before starting a new conversation. This includes a reserved start interrupted between the launch claim and recording the conversation. |
 
 Other failures keep the ordinary dispatch exit codes. A launch that fails
 before it claims the reservation, for example because the agent is disabled

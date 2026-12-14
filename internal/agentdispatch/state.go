@@ -122,6 +122,7 @@ type RunRecord struct {
 	LineagePath             string     `json:"lineage_path,omitempty"`
 	ProviderLogPath         string     `json:"provider_log_path,omitempty"`
 	LaunchProtocol          string     `json:"launch_protocol,omitempty"`
+	PromptDelivery          string     `json:"prompt_delivery,omitempty"`
 	ProviderLaunchIntent    bool       `json:"provider_launch_intent,omitempty"`
 	LaunchFenced            bool       `json:"launch_fenced,omitempty"`
 	TerminationConfirmed    bool       `json:"termination_confirmed,omitempty"`
@@ -185,23 +186,23 @@ func validDispatchName(name string) bool {
 }
 
 func newDispatchRun(root string, agent string, version string, mode string) (*dispatchRun, error) {
-	return createDispatchRun(root, agent, version, mode, "", "", nil)
+	return createDispatchRun(root, agent, version, mode, Session{}, "", nil)
 }
 
 // newReservedDispatchRun creates an invocation record that launches nothing
 // until `al dispatch start --reservation` claims it.
 func newReservedDispatchRun(root string, expiresAt time.Time) (*dispatchRun, error) {
-	return createDispatchRun(root, "", "", dispatchModeFresh, "", "", &expiresAt)
+	return createDispatchRun(root, "", "", dispatchModeFresh, Session{}, "", &expiresAt)
 }
 
 // newReservedContinuationRun creates a reserved continuation invocation record
 // for an existing conversation that launches nothing until
 // `al dispatch continue --reservation` claims it.
 func newReservedContinuationRun(root string, session Session, previousRunID string, mode string, expiresAt time.Time) (*dispatchRun, error) {
-	return createDispatchRun(root, session.Agent, "", mode, session.Name, previousRunID, &expiresAt)
+	return createDispatchRun(root, session.Agent, "", mode, session, previousRunID, &expiresAt)
 }
 
-func createDispatchRun(root string, agent string, version string, mode string, name string, previousRunID string, reservationExpiresAt *time.Time) (*dispatchRun, error) {
+func createDispatchRun(root string, agent string, version string, mode string, session Session, previousRunID string, reservationExpiresAt *time.Time) (*dispatchRun, error) {
 	var claudeLineage bool
 	if reservationExpiresAt == nil {
 		var err error
@@ -223,14 +224,15 @@ func createDispatchRun(root string, agent string, version string, mode string, n
 	}
 	now := time.Now().UTC()
 	record := RunRecord{
-		ID:              id,
-		Name:            name,
-		Agent:           agent,
-		ProviderVersion: version,
-		Mode:            mode,
-		State:           dispatchStatePending,
-		RecoveryState:   recoveryRetrySafe,
-		PreviousRunID:   previousRunID,
+		ID:                id,
+		Name:              session.Name,
+		ProviderSessionID: session.ProviderSessionID,
+		Agent:             agent,
+		ProviderVersion:   version,
+		Mode:              mode,
+		State:             dispatchStatePending,
+		RecoveryState:     recoveryRetrySafe,
+		PreviousRunID:     previousRunID,
 		// The launcher identity is the only crash evidence for the window
 		// before a worker identity is published; without it a run abandoned
 		// there could never be reconciled.
@@ -246,6 +248,7 @@ func createDispatchRun(root string, agent string, version string, mode string, n
 	}
 	if reservationExpiresAt != nil {
 		record.State = dispatchStateReserved
+		record.PromptDelivery = promptNotDelivered
 		expires := reservationExpiresAt.UTC()
 		record.ReservationExpiresAt = &expires
 	}
@@ -690,46 +693,23 @@ func claimConversationWithMaxDepth(root string, name string, runID string, expec
 	return claimed, err
 }
 
-// downgradeUnstartedSession clears durable provider identity from the mapping
-// of a fresh run that provably failed before the provider started, so list
-// and resume stop advertising a conversation the provider never created. The
-// mapping itself is kept for run history.
-func downgradeUnstartedSession(root string, name string, runID string) error {
-	return withSessionLock(root, name, func() error {
-		path, err := sessionPath(root, name)
-		if err != nil {
-			return err
+// Retire unused grants even when an ambiguous launch requires keeping
+// the provisional ID for diagnosis. Only a proven fresh retry discards it.
+func releaseProvisionalSession(root string, session *Session, r RunRecord) (bool, error) {
+	if session.RunID != r.ID || session.ProviderSessionID == "" || !r.TerminationConfirmed || r.Mode != dispatchModeFresh || r.State == dispatchStateCompleted {
+		return false, nil
+	}
+	if session.Agent == AgentMuse && r.ProviderSessionID == "" {
+		if err := musepolicy.RemoveSessionMCPGrant(root, session.ProviderSessionID); err != nil {
+			return false, wrapExitError(ExitConfig, "remove provisional Muse session MCP grant", err)
 		}
-		var session Session
-		if err := readJSON(path, &session); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			return wrapExitError(ExitConfig, "read dispatch mapping for pre-start downgrade", err)
-		}
-		previousSessionID := session.ProviderSessionID
-		if !clearProvisionalSessionID(&session, runID) {
-			return nil
-		}
-		if err := writeJSONAtomic(path, session); err != nil {
-			return wrapExitError(ExitConfig, "downgrade unstarted dispatch mapping", err)
-		}
-		if session.Agent == AgentMuse && previousSessionID != "" {
-			if err := musepolicy.RemoveSessionMCPGrant(root, previousSessionID); err != nil {
-				return wrapExitError(ExitConfig, "remove unstarted Muse session MCP grant", err)
-			}
-		}
-		return nil
-	})
-}
-
-func clearProvisionalSessionID(session *Session, runID string) bool {
-	if session.RunID != runID || session.State != sessionStateDurable {
-		return false
+	}
+	if !r.freshRetryAllowed() {
+		return false, nil
 	}
 	session.ProviderSessionID = ""
 	session.State = sessionStatePending
-	return true
+	return true, nil
 }
 
 func releaseConversation(root string, record RunRecord) error {
@@ -750,16 +730,9 @@ func releaseConversationLocked(root string, record RunRecord) error {
 		}
 		return wrapExitError(ExitConfig, "read dispatch mapping for claim release", err)
 	}
-	var retiredMuseSessionID string
-	changed := false
-	if cancelledUnstartedFreshContinuation(record) {
-		previousSessionID := session.ProviderSessionID
-		if clearProvisionalSessionID(&session, record.ID) {
-			changed = true
-			if session.Agent == AgentMuse && previousSessionID != "" {
-				retiredMuseSessionID = previousSessionID
-			}
-		}
+	changed, err := releaseProvisionalSession(root, &session, record)
+	if err != nil {
+		return err
 	}
 	if session.ActiveRunID == record.ID {
 		session.ActiveRunID = ""
@@ -778,11 +751,6 @@ func releaseConversationLocked(root string, record RunRecord) error {
 	}
 	if !changed {
 		return nil
-	}
-	if retiredMuseSessionID != "" {
-		if err := musepolicy.RemoveSessionMCPGrant(root, retiredMuseSessionID); err != nil {
-			return wrapExitError(ExitConfig, "remove cancelled unstarted Muse session MCP grant", err)
-		}
 	}
 	return writeJSONAtomic(path, session)
 }

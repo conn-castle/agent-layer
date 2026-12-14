@@ -99,7 +99,7 @@ func newUnprovenProviderTerminationError(primary error, message string, proofErr
 	)}
 }
 
-func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, provider string) error {
+func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command providerCommand) error {
 	return withRunLock(run.Dir, func() error {
 		current, err := loadRunRecord(root, run.Record.ID)
 		if err != nil {
@@ -120,6 +120,12 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, provider 
 		current.AgentLayerBuild = run.Record.AgentLayerBuild
 		current.MuseRecovery = run.Record.MuseRecovery
 		current.ProviderLaunchIntent = true
+		// Direct commands have access to the prompt at Start. ACP only
+		// exchanges setup messages until the prompt request is fenced.
+		current.PromptDelivery = statusUnknown
+		if command.UseACP {
+			current.PromptDelivery = promptNotDelivered
+		}
 		current.Revision++
 		current.UpdatedAt = now
 		if err := validateRunRecord(current); err != nil {
@@ -133,13 +139,14 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, provider 
 		if err := cmd.Start(); err != nil {
 			cleared := current
 			cleared.ProviderLaunchIntent = false
+			cleared.PromptDelivery = promptNotDelivered
 			cleared.Revision++
 			cleared.UpdatedAt = time.Now().UTC()
 			if writeErr := writeJSONAtomic(path, cleared); writeErr != nil {
-				return errors.Join(&preStartFailure{err: providerStartError(provider, err)}, wrapExitError(ExitConfig, "clear dispatch launch intent after start failure", writeErr))
+				return errors.Join(&preStartFailure{err: providerStartError(command.Provider, err)}, wrapExitError(ExitConfig, "clear dispatch launch intent after start failure", writeErr))
 			}
 			run.Record = cleared
-			return &preStartFailure{err: providerStartError(provider, err)}
+			return &preStartFailure{err: providerStartError(command.Provider, err)}
 		}
 		started := current
 		started.PID = cmd.Process.Pid
@@ -212,6 +219,27 @@ func executeProvider(
 	persist func(string) error,
 ) (executionResult, error) {
 	return executeProviderWithTermination(command, prompt, run, root, newCommand, persist, newStartedProviderTermination)
+}
+
+// ACP reports text only for the active prompt of its own session.
+func (command providerCommand) progressProvesDelivery(activity string) bool {
+	return (command.Provider == AgentCodex && activity == "turn.started") || (command.UseACP && activity == textDeltaActivity)
+}
+
+func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous, id string) error {
+	switch {
+	case command.UseACP && loadErr != nil:
+		return loadErr
+	case command.UseACP && (current.LaunchFenced || current.PromptDelivery != promptNotDelivered || !current.ProviderLaunchIntent):
+		return exitError(ExitUnavailable, "ACP prompt handoff is no longer authorized")
+	case id == "":
+		return errors.New("provider returned an empty session ID")
+	case previous != "" && previous != id:
+		return errors.New("provider returned conflicting session IDs")
+	case command.SessionID != "" && command.SessionID != id:
+		return errors.New("provider returned a session ID different from the requested conversation")
+	}
+	return nil
 }
 
 func executeProviderWithTermination(
@@ -347,7 +375,7 @@ func executeProviderWithTermination(
 	if observerErr != nil {
 		return executionResult{}, wrapExitError(ExitTargetFailure, "start Muse approval observer", observerErr)
 	}
-	if err := startFencedProvider(root, run, cmd, command.Provider); err != nil {
+	if err := startFencedProvider(root, run, cmd, command); err != nil {
 		if stopErr := approvalObserver.stop(); stopErr != nil {
 			return executionResult{}, errors.Join(err, stopErr)
 		}
@@ -448,7 +476,9 @@ func executeProviderWithTermination(
 		}
 		now := time.Now().UTC()
 		run.Record.LastActivityAt = &now
+		delivery := run.Record.PromptDelivery
 		if command.Provider == AgentMuse && event.Kind == eventSession && event.RootID != "" {
+			run.Record.PromptDelivery = promptDelivered
 			run.Record.MuseRootID = event.RootID
 			run.Record.MuseRootCursor = event.Cursor
 			run.Record.MuseRootSequence = event.Sequence
@@ -458,17 +488,12 @@ func executeProviderWithTermination(
 		}
 		switch event.Kind {
 		case eventSession:
-			if event.SessionID == "" {
-				semanticErr = errors.New("provider returned an empty session ID")
-				return semanticErr
+			if err := command.validateSessionEvent(current, loadErr, result.SessionID, event.SessionID); err != nil {
+				semanticErr = err
+				return err
 			}
-			if result.SessionID != "" && result.SessionID != event.SessionID {
-				semanticErr = errors.New("provider returned conflicting session IDs")
-				return semanticErr
-			}
-			if command.SessionID != "" && command.SessionID != event.SessionID {
-				semanticErr = errors.New("provider returned a session ID different from the requested conversation")
-				return semanticErr
+			if command.Provider == AgentClaude {
+				run.Record.PromptDelivery = promptDelivered
 			}
 			result.SessionID = event.SessionID
 			run.Record.ProviderSessionID = event.SessionID
@@ -483,7 +508,16 @@ func executeProviderWithTermination(
 				}
 				return persistErr
 			}
+			if command.UseACP {
+				// The synchronous session event is the last step before
+				// session/prompt. The revision-checked write below must
+				// revoke non-delivery before any prompt bytes can escape.
+				run.Record.PromptDelivery = statusUnknown
+			}
 		case eventProgress:
+			if command.progressProvesDelivery(event.Activity) {
+				run.Record.PromptDelivery = promptDelivered
+			}
 			if event.Activity == "muse_waiting_for_background_answer" || event.Activity == "claude_waiting_for_background_tasks" {
 				pendingWorkflow = true
 			}
@@ -491,6 +525,7 @@ func executeProviderWithTermination(
 				lastDiagnostic = event.Reason
 			}
 		case eventAnswer:
+			run.Record.PromptDelivery = promptDelivered
 			pendingAnswer = event.Answer
 			result.AnswerSeen = true
 			run.Record.LastOutputAt = &now
@@ -504,6 +539,7 @@ func executeProviderWithTermination(
 			default:
 			}
 		case eventComplete:
+			run.Record.PromptDelivery = promptDelivered
 			pendingWorkflow = false
 			result.Complete = true
 			select {
@@ -514,7 +550,8 @@ func executeProviderWithTermination(
 			semanticErr = errors.New(event.Reason)
 			return semanticErr
 		}
-		if event.Kind == eventProgress && now.Sub(lastPersisted) < progressActivityPersistInterval {
+		// Never leave new delivery evidence only in memory.
+		if event.Kind == eventProgress && run.Record.PromptDelivery == delivery && now.Sub(lastPersisted) < progressActivityPersistInterval {
 			return nil
 		}
 		resultMu.Unlock()

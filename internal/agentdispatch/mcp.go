@@ -263,7 +263,10 @@ func withoutPublishedOutputSchema[In, Out any](handler mcp.ToolHandlerFor[In, Ou
 	return func(ctx context.Context, request *mcp.CallToolRequest, input In) (*mcp.CallToolResult, any, error) {
 		result, output, err := handler(ctx, request, input)
 		if err != nil {
-			return result, nil, err
+			return &mcp.CallToolResult{
+				IsError: true,
+				Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
+			}, map[string]int{"exit_code": terminalExitCode(err)}, nil
 		}
 		return result, output, nil
 	}
@@ -306,7 +309,7 @@ func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolR
 	}
 	release, err := s.acquireDiscovery(ctx)
 	if err != nil {
-		return nil, nil, toolError(err)
+		return nil, nil, err
 	}
 	defer release()
 	options, err := BuildOptions(OptionsRequest{
@@ -314,7 +317,7 @@ func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolR
 		Env: s.env, Cleanup: s.discoveryCleanup,
 	})
 	if err != nil {
-		return nil, nil, toolError(err)
+		return nil, nil, err
 	}
 	options.Reservations = nil
 	options.Server = s.serverCode()
@@ -410,7 +413,7 @@ func decodeCancelResult(out *bytes.Buffer, opErr error) (*mcp.CallToolResult, *R
 	// Unlike wait, a cancellation error is an operation failure even when
 	// its durable outcome is already cancelled or failed.
 	if opErr != nil {
-		return nil, nil, toolError(opErr)
+		return nil, nil, opErr
 	}
 	return decodeResult(out, nil)
 }
@@ -439,7 +442,7 @@ func (s *dispatchToolServer) handleOutput(_ context.Context, _ *mcp.CallToolRequ
 
 func decodeJSONOutput[T any](out *bytes.Buffer, opErr error) (*T, error) {
 	if opErr != nil {
-		return nil, toolError(opErr)
+		return nil, opErr
 	}
 	var result T
 	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &result); err != nil {
@@ -460,7 +463,7 @@ func decodeResult(out *bytes.Buffer, opErr error) (*mcp.CallToolResult, *Result,
 		if decodeErr == nil && terminalDispatchState(result.State) {
 			return nil, result, nil
 		}
-		return nil, nil, toolError(opErr)
+		return nil, nil, opErr
 	}
 	if decodeErr != nil {
 		return nil, nil, decodeErr
@@ -478,17 +481,6 @@ func parseResult(data []byte) (*Result, error) {
 		return nil, fmt.Errorf("decode dispatch result: %w", err)
 	}
 	return &result, nil
-}
-
-// toolError converts a dispatch error into the text an MCP client sees. The
-// exit category is dropped: MCP has no exit codes, and the message is already
-// the actionable part.
-func toolError(err error) error {
-	var dispatchErr *ExitError
-	if errors.As(err, &dispatchErr) {
-		return errors.New(dispatchErr.Error())
-	}
-	return err
 }
 
 // relayProgress emits standards-based progress notifications while a long wait

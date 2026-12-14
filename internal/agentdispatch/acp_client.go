@@ -231,9 +231,6 @@ func runACPDispatch(
 		return err
 	}
 	client.sessionID = sessionID
-	if err := client.emit(providerEvent{Kind: eventSession, SessionID: sessionID}); err != nil {
-		return err
-	}
 
 	if err := client.configureSession(command, sessionID); err != nil {
 		return err
@@ -465,6 +462,11 @@ func (c *acpClient) call(method string, params any, timeout time.Duration) (json
 func (c *acpClient) callPrompt(sessionID string, prompt string) (json.RawMessage, error) {
 	if c.checkCancelled() {
 		return nil, errors.New("dispatch was cancelled")
+	}
+	// Only publish a fresh session once setup has succeeded. The consumer
+	// fences the prompt write and rejects a concurrent cancellation.
+	if err := c.emit(providerEvent{Kind: eventSession, SessionID: sessionID}); err != nil {
+		return nil, err
 	}
 	c.promptActive = true
 	defer func() { c.promptActive = false }()
