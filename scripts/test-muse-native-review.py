@@ -71,12 +71,6 @@ def exercise(args, muse, label):
     (override / "config.yml").write_text("fixture_selector: explicit\n")
     native = config / "muse"
     native.mkdir(parents=True)
-    # Dispatch stops before launch when a file-only Muse login is missing. The
-    # wrapper's key never reaches sanitized MCP children, so nested dispatch
-    # needs the synthetic login stored in this isolated native home.
-    subprocess.run([str(muse), "auth", "set", "--api-key-stdin"], input="synthetic\n", text=True,
-                   cwd=case, env=env, capture_output=True, check=True, timeout=30)
-    f.require((native / "auth.json").is_file(), "Synthetic Muse login file missing")
     state = {"requested": {"stdio", "http", "command"}, "catalog": set(), "http_calls": 0, "headers": []}
     api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), f.Fixture)
     api.state = state

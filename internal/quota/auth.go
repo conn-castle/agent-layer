@@ -495,6 +495,13 @@ func LoginFileMissing(agent string, project *config.ProjectConfig, workDir strin
 		if keychain || fail.status != "" {
 			return false
 		}
+		// A custom transport can authenticate independently of Muse's login file.
+		var settings struct {
+			EndpointTransport json.RawMessage `json:"endpoint_transport"`
+		}
+		if fail := settingsFile(filepath.Join(filepath.Dir(file), "settings.json"), &settings); fail.status != "" || settings.EndpointTransport != nil {
+			return false
+		}
 		path = file
 	default:
 		return false
