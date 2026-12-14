@@ -668,12 +668,21 @@ func resolveCheckoutWorktrees(ctx context.Context, plan []placement) error {
 		}
 		for _, rel := range candidate.gitFileTargets {
 			target := checkoutTarget(candidate.abs, rel)
-			registrations, err := checkoutRegistrations(ctx, target)
+			marker := filepath.Join(target, gitMetadataName)
+			info, err := os.Lstat(marker)
 			if err != nil {
-				return fmt.Errorf("inspect linked-worktree marker at %s: %w", target, err)
+				return fmt.Errorf("inspect gitfile %s: %w", marker, err)
 			}
-			if registrations == nil {
+			// uv uses empty .git files as cache sentinels. Keep them as review
+			// evidence but skip Git discovery for these files.
+			if info.Mode().IsRegular() && info.Size() == 0 {
 				continue
+			}
+			// For a non-empty gitfile, even "not a git repository" can signal
+			// a broken gitdir target, so propagate all Git errors.
+			registrations, err := worktreeRegistrations(ctx, target)
+			if err != nil {
+				return fmt.Errorf("inspect gitfile %s: %w", marker, err)
 			}
 			if _, registered := registrations[canonicalPath(target)]; !registered {
 				continue

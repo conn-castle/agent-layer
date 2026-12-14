@@ -637,6 +637,43 @@ func TestRunProtectsAndRepairsForeignLinkedWorktree(t *testing.T) {
 	}
 }
 
+func TestRunChecksGitfiles(t *testing.T) {
+	t.Run("empty cache sentinel", func(t *testing.T) {
+		_, scratch := newRepoWithScratch(t)
+		sentinel := filepath.Join("uv-cache", "sdists-v9", ".git")
+		original := writeFileAt(t, filepath.Join(scratch, sentinel), "")
+		moved := filepath.Join(scratch, destReviewCheckouts, sentinel)
+		if _, _, err := runOrganize(t, Options{Root: scratch}); err != nil {
+			t.Fatalf("preview: %v", err)
+		}
+		requireFile(t, original)
+		requireNoFile(t, moved)
+		if _, _, err := runOrganize(t, Options{Root: scratch, Apply: true}); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		requireNoFile(t, original)
+		requireFile(t, moved)
+	})
+
+	for _, tc := range []struct{ name, content, diagnostic string }{
+		{"invalid format", "not a pointer\n", "invalid gitfile format"},
+		{"missing path", "gitdir: \n", "no path in gitfile"},
+		{"missing repository", "gitdir: ./missing\n", "not a git repository"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, scratch := newRepoWithScratch(t)
+			checkout := filepath.Join(scratch, "checkout")
+			marker := writeFileAt(t, filepath.Join(checkout, ".git"), tc.content)
+			_, _, err := runOrganize(t, Options{Root: scratch, Apply: true})
+			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) || !strings.Contains(err.Error(), checkout) {
+				t.Fatalf("Run: got %v, want %q at %s", err, tc.diagnostic, checkout)
+			}
+			requireFile(t, marker)
+			requireNoFile(t, filepath.Join(scratch, reviewDocName))
+		})
+	}
+}
+
 func TestRunProtectsRegisteredWorktreeWhosePathContainsNewline(t *testing.T) {
 	repo, scratch := newRepoWithScratch(t)
 	name := "foreign\nlinked"
@@ -659,6 +696,7 @@ func TestRunProtectsNestedForeignLinkedWorktree(t *testing.T) {
 	_, scratch := newRepoWithScratch(t)
 	container := mkdirAt(t, filepath.Join(scratch, "container"))
 	linked := filepath.Join(container, "foreign-linked")
+	writeFileAt(t, filepath.Join(container, "uv-cache", "sdists-v9", ".git"), "")
 	git(t, foreignRepo, "worktree", "add", linked, "-b", "foreign-nested")
 
 	stdout, _, err := runOrganize(t, Options{Root: scratch, Apply: true})
@@ -686,6 +724,8 @@ func TestRunProtectsAndRepairsForeignMainCheckoutWithExternalWorktree(t *testing
 	root := t.TempDir()
 	mainCheckout := filepath.Join(root, "mainrepo")
 	git(t, root, "clone", source, mainCheckout)
+	git(t, mainCheckout, "-c", "protocol.file.allow=always", "submodule", "add", source, "module")
+	git(t, mainCheckout, "commit", "-m", "add submodule")
 	external := filepath.Join(t.TempDir(), "outside-wt")
 	git(t, mainCheckout, "worktree", "add", external, "-b", "outside")
 
@@ -706,6 +746,7 @@ func TestRunProtectsAndRepairsForeignMainCheckoutWithExternalWorktree(t *testing
 	}
 	movedMain := filepath.Join(root, destReviewCheckouts, "mainrepo")
 	git(t, movedMain, "status", "--porcelain")
+	git(t, filepath.Join(movedMain, "module"), "status", "--porcelain")
 	git(t, external, "status", "--porcelain")
 	list := git(t, movedMain, "worktree", "list", "--porcelain")
 	if !strings.Contains(list, canonicalPath(movedMain)) || !strings.Contains(list, canonicalPath(external)) || strings.Contains(list, "prunable") {
