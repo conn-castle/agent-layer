@@ -374,7 +374,7 @@ func predictOutcomes(root string, plan []placement, moveWorktrees bool) ([]moveO
 		}
 		if candidate.immovable {
 			outcome.status = statusSkipped
-			outcome.detail = "git directory cannot be moved safely; classification: " + candidate.reason
+			outcome.detail = "entry cannot be moved safely; classification: " + candidate.reason
 			outcomes = append(outcomes, outcome)
 			continue
 		}
@@ -634,7 +634,7 @@ func resolveCheckoutWorktrees(ctx context.Context, plan []placement) error {
 		candidate := &plan[index]
 		for _, rel := range candidate.gitDirTargets {
 			target := checkoutTarget(candidate.abs, rel)
-			registrations, err := checkoutRegistrations(ctx, target)
+			registrations, err := checkoutRegistrations(ctx, target, false)
 			if err != nil {
 				return fmt.Errorf("inspect main-checkout marker at %s: %w", target, err)
 			}
@@ -668,12 +668,24 @@ func resolveCheckoutWorktrees(ctx context.Context, plan []placement) error {
 		}
 		for _, rel := range candidate.gitFileTargets {
 			target := checkoutTarget(candidate.abs, rel)
-			registrations, err := checkoutRegistrations(ctx, target)
-			if err != nil {
-				return fmt.Errorf("inspect linked-worktree marker at %s: %w", target, err)
-			}
-			if registrations == nil {
+			marker := filepath.Join(target, gitMetadataName)
+			info, err := os.Lstat(marker)
+			if errors.Is(err, os.ErrNotExist) {
+				candidate.immovable = true
+				candidate.reason += fmt.Sprintf("; gitfile %s disappeared during inspection", displayPath(candidate.abs, marker))
 				continue
+			}
+			if err != nil {
+				return fmt.Errorf("inspect gitfile %s: %w", marker, err)
+			}
+			// uv uses empty .git files as cache sentinels. Keep them as review
+			// evidence but skip Git discovery for these files.
+			if info.Mode().IsRegular() && info.Size() == 0 {
+				continue
+			}
+			registrations, err := checkoutRegistrations(ctx, target, true)
+			if err != nil {
+				return fmt.Errorf("inspect gitfile %s: %w", marker, err)
 			}
 			if _, registered := registrations[canonicalPath(target)]; !registered {
 				continue
@@ -719,9 +731,12 @@ func checkoutTarget(base, rel string) string {
 	return filepath.Join(base, rel)
 }
 
-func checkoutRegistrations(ctx context.Context, target string) (map[string]string, error) {
+func checkoutRegistrations(ctx context.Context, target string, requireWorktree bool) (map[string]string, error) {
+	// worktree list can succeed in a bare repository. Verify that discovery
+	// found a worktree before using its registrations.
 	if _, err := runGit(ctx, target, "rev-parse", "--show-toplevel"); err != nil {
-		if isNotGitRepository(err) {
+		// For a non-empty gitfile, this error can signal a broken gitdir target.
+		if !requireWorktree && isNotGitRepository(err) {
 			return nil, nil
 		}
 		return nil, err
