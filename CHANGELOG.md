@@ -3,8 +3,28 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.9.4 - 2026-12-14
+
+### Added
+- Dispatch results and inspections now report `prompt_delivery` and `resumable_session_confirmed` in CLI JSON and MCP. MCP dispatch errors include a numeric `structuredContent.exit_code` (#642).
+
+### Changed
+- Fresh dispatches can check sign-in before launch when the default login file is missing. A failed Codex login or configuration check, a signed-out Claude status or a missing Muse login file in file-only mode without a custom transport (`endpoint_transport`) fails the invocation with exit 70 and `prompt_delivery=not_delivered` without starting the provider. Sign in or fix the configuration, then continue the handle (#642).
+
 ### Fixed
-- Remove the generator marker block and redundant `/state/runs/` entry from the `.agent-layer/.gitignore` template. `al init` and `al upgrade` write the marker-free entries, and upgrade replaces the marker block shipped in v1.4.0 through v1.9.3. `/working`, `/cache`, and `/worktrees/` stay ignored, and `state/` still ignores run records (#562).
+- After a failed or cancelled dispatch stops, ordinary and reserved continuations resume a confirmed session, including after a worker crash. If the first prompt shows `prompt_delivery=not_delivered`, retry on the same handle after fixing setup or login. Without either proof, continuation exits 87 to prevent duplicate work (#642).
+- Dispatch now recognizes exited processes awaiting collection as stopped while still checking for live members of the process group (#639).
+- `al upgrade` removes generator markers and the redundant `/state/runs/` rule from `.agent-layer/.gitignore`. New projects also omit them. The `state/` rule still covers run records (#562, #640).
+- The scratch organizer skips Git discovery for empty `.git` files such as uv cache markers. It still flags them for review and validates nonempty gitfiles (#641).
+
+### Upgrade notes
+- `safe auto` from v1.9.3. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers. No migration operations are required.
+- `needs review` for strict dispatch JSON consumers. Accept the fields above and check `termination_confirmed` before retrying.
+- `needs review` for automation that starts fresh dispatches. A signed-out provider can now fail the invocation before launch with exit 70, as described under Changed.
+- `needs review` for downgrades. v1.9.3 and earlier reject run records containing `prompt_delivery`, and their retention skips those records, leaving them on disk after the retention window. Finish active runs, archive copies and keep originals in place. Use `AL_VERSION=1.9.4 al dispatch inspect HANDLE` or `AL_VERSION=1.9.4 al dispatch continue HANDLE --prompt 'Follow-up prompt'` for those conversations. Follow the v1.9.3 downgrade notes for older targets.
+- `needs review` for benchmarks. Run `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.9.4` with Go 1.27.5 or newer. Compared with v1.9.3, treatment arm identities change and bare arm identities stay the same. Upgrading from v1.9.1 or earlier also changes bare arm identities via #632. Normal runs may repeat paid cells. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts.
+- When upgrading from before v1.9.1, also run `al sync` once in each existing linked worktree and update dispatch usage consumers as described in the v1.9.1 notes. From before v1.9.0, follow the earlier steps in the upgrade guide.
+- `breaking/manual` for projects below v1.0.0 or older provider CLIs when crossing v1.5.0. Follow the upgrade guide's earlier prerequisites before upgrading.
 
 ## v1.9.3 - 2026-12-12
 
