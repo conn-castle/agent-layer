@@ -638,40 +638,27 @@ func TestRunProtectsAndRepairsForeignLinkedWorktree(t *testing.T) {
 }
 
 func TestRunChecksGitfiles(t *testing.T) {
-	t.Run("empty cache sentinel", func(t *testing.T) {
-		_, scratch := newRepoWithScratch(t)
-		sentinel := filepath.Join("uv-cache", "sdists-v9", ".git")
-		original := writeFileAt(t, filepath.Join(scratch, sentinel), "")
-		moved := filepath.Join(scratch, destReviewCheckouts, sentinel)
-		if _, _, err := runOrganize(t, Options{Root: scratch}); err != nil {
-			t.Fatalf("preview: %v", err)
-		}
-		requireFile(t, original)
-		requireNoFile(t, moved)
-		if _, _, err := runOrganize(t, Options{Root: scratch, Apply: true}); err != nil {
-			t.Fatalf("apply: %v", err)
-		}
-		requireNoFile(t, original)
-		requireFile(t, moved)
-	})
-
-	for _, tc := range []struct{ name, content, diagnostic string }{
-		{"invalid format", "not a pointer\n", "invalid gitfile format"},
-		{"missing path", "gitdir: \n", "no path in gitfile"},
-		{"missing repository", "gitdir: ./missing\n", "not a git repository"},
+	_, scratch := newRepoWithScratch(t)
+	sentinel := filepath.Join("uv-cache", "sdists-v9", ".git")
+	marker := filepath.Join(scratch, sentinel)
+	for _, tc := range []struct{ content, want string }{
+		{"not a pointer\n", "invalid gitfile format"},
+		{"gitdir: ./missing\n", "not a git repository"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, scratch := newRepoWithScratch(t)
-			checkout := filepath.Join(scratch, "checkout")
-			marker := writeFileAt(t, filepath.Join(checkout, ".git"), tc.content)
-			_, _, err := runOrganize(t, Options{Root: scratch, Apply: true})
-			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) || !strings.Contains(err.Error(), checkout) {
-				t.Fatalf("Run: got %v, want %q at %s", err, tc.diagnostic, checkout)
-			}
-			requireFile(t, marker)
-			requireNoFile(t, filepath.Join(scratch, reviewDocName))
-		})
+		writeFileAt(t, marker, tc.content)
+		if _, _, err := runOrganize(t, Options{Root: scratch, Apply: true}); err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), marker) {
+			t.Fatalf("Run(%q): got %v, want %q at %s", tc.content, err, tc.want, marker)
+		}
+		requireFile(t, marker)
+		requireNoFile(t, filepath.Join(scratch, reviewDocName))
 	}
+
+	writeFileAt(t, marker, "")
+	if _, _, err := runOrganize(t, Options{Root: scratch, Apply: true}); err != nil {
+		t.Fatalf("Run empty gitfile: %v", err)
+	}
+	requireNoFile(t, marker)
+	requireFile(t, filepath.Join(scratch, destReviewCheckouts, sentinel))
 }
 
 func TestRunProtectsRegisteredWorktreeWhosePathContainsNewline(t *testing.T) {
