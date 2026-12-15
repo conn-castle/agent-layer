@@ -2,16 +2,13 @@ package quota
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
-	"runtime"
 )
 
 const (
 	agyProfileDirectory = "antigravity-cli"
 	museBase            = "https://api.meta.ai"
-	museKeychainService = "ai.meta.dev.credentials"
 )
 
 func antigravityCredential(ctx context.Context, s credentialSource) (credential, failure) {
@@ -111,14 +108,6 @@ func decodeAntigravitySettings(raw map[string]any) (antigravitySettings, failure
 	}
 }
 
-func museCredential(ctx context.Context, s credentialSource) (credential, failure) {
-	var read keyringReader
-	if runtime.GOOS == platformDarwin {
-		read = readKeyring
-	}
-	return museCredentialFrom(ctx, s, read)
-}
-
 func museCredentialPath(s credentialSource, keychain bool) (string, bool, failure) {
 	path := s.file
 	allowKeychain := false
@@ -150,15 +139,10 @@ func museCredentialPath(s credentialSource, keychain bool) (string, bool, failur
 	return path, allowKeychain, failure{}
 }
 
-// museCredentialFrom loads Muse credentials for s. A nil read indicates
-// platform Keychain storage is unavailable (non-Darwin).
-func museCredentialFrom(ctx context.Context, s credentialSource, read keyringReader) (credential, failure) {
-	path, allowKeychain, fail := museCredentialPath(s, read != nil)
+func museCredential(s credentialSource, keychain bool) (credential, failure) {
+	path, allowKeychain, fail := museCredentialPath(s, keychain)
 	if fail.status != "" {
 		return credential{}, fail
-	}
-	if ctx.Err() != nil {
-		return credential{}, contextFailure(ctx)
 	}
 	raw, fail := credentialFile(path)
 	if fail.status != "" {
@@ -167,7 +151,9 @@ func museCredentialFrom(ctx context.Context, s credentialSource, read keyringRea
 	var data struct {
 		Providers struct {
 			Meta struct {
-				museSecrets
+				Access    string          `json:"access_token"`
+				Key       string          `json:"api_key"`
+				Refresh   string          `json:"refresh_token"`
 				Base      string          `json:"api_base_url"`
 				Mechanism string          `json:"mechanism"`
 				Storage   string          `json:"storage"`
@@ -180,17 +166,9 @@ func museCredentialFrom(ctx context.Context, s credentialSource, read keyringRea
 		return credential{}, invalidCredentials()
 	}
 	meta := data.Providers.Meta
-	lockDir := filepath.Dir(path)
-	if meta.Storage == "keychain" {
-		if !allowKeychain {
-			return credential{}, unsupportedAuth(keyringUnavailable)
-		}
-		secrets, fail := readMuseKeychain(ctx, read)
-		if fail.status != "" {
-			return credential{}, fail
-		}
-		meta.museSecrets = secrets
-		lockDir = s.home("", "")
+	useKeychain := meta.Storage == "keychain"
+	if useKeychain && !allowKeychain {
+		return credential{}, unsupportedAuth(keyringUnavailable)
 	}
 	if meta.Mechanism != "oauth" {
 		if meta.Key != "" {
@@ -198,54 +176,27 @@ func museCredentialFrom(ctx context.Context, s credentialSource, read keyringRea
 		}
 		return credential{}, missingCredentials()
 	}
-	if meta.Access == "" {
+	if !useKeychain && meta.Access == "" {
 		return credential{}, invalidCredentials()
 	}
 	if meta.Base != "" && customEndpoint(meta.Base, museBase) && customEndpoint(meta.Base, museBase+"/v1") {
 		return credential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
-	expires := optionalTime(meta.Expires)
-	if expires == nil {
-		expires = jwtExpiry(meta.Access)
-	}
-	return credential{
-		token: meta.Access, expires: expires, refreshable: meta.Refresh != "",
-		identity: subscription(agentMuse, meta.Email, "", false),
-		native:   s.native(lockDir, "XDG_CONFIG_HOME", filepath.Dir(filepath.Dir(path))),
-	}, failure{}
-}
-
-type museSecrets struct {
-	Access  string `json:"access_token"`
-	Key     string `json:"api_key"`
-	Refresh string `json:"refresh_token"`
-}
-
-func readMuseKeychain(ctx context.Context, read keyringReader) (museSecrets, failure) {
-	// Muse's auth.json selects the Meta slot and keeps its account metadata.
-	// The platform store holds the secret fields for that slot.
-	raw, fail := read(ctx, museKeychainService, "meta")
-	if fail.reason == reasonMissingCredential {
-		return museSecrets{}, unsupportedAuth("muse_keychain_entry_unavailable")
-	}
-	if fail.status != "" {
-		return museSecrets{}, fail
-	}
-	// Apple's security tool encodes passwords containing control bytes as hex.
-	if len(raw) > 0 && raw[0] != '{' {
-		if decoded, err := hex.DecodeString(string(raw)); err == nil {
-			raw = decoded
+	auth := credential{identity: subscription(agentMuse, meta.Email, "", false)}
+	xdg := filepath.Dir(filepath.Dir(path))
+	if useKeychain {
+		// Muse owns both token access and renewal for the shared Keychain login.
+		auth.native = s.native(s.home("", ""), "XDG_CONFIG_HOME", xdg)
+		if auth.native == nil {
+			return credential{}, unsupportedAuth(reasonCredentialPath)
 		}
+		return auth, failure{}
 	}
-	var data struct {
-		museSecrets
-		Version int `json:"secret_schema_version"`
+	auth.native = s.native(filepath.Dir(path), "XDG_CONFIG_HOME", xdg)
+	auth.token, auth.refreshable = meta.Access, meta.Refresh != ""
+	auth.expires = optionalTime(meta.Expires)
+	if auth.expires == nil {
+		auth.expires = jwtExpiry(meta.Access)
 	}
-	if len(raw) > 16<<10 || json.Unmarshal(raw, &data) != nil {
-		return museSecrets{}, invalidCredentials()
-	}
-	if data.Version != 1 {
-		return museSecrets{}, unsupportedAuth("muse_keychain_version_unsupported")
-	}
-	return data.museSecrets, failure{}
+	return auth, failure{}
 }
