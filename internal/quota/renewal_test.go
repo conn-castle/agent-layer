@@ -22,7 +22,8 @@ set -eu
 case "${0##*/}" in
   grok) [ "$*" = '--no-auto-update models' ]; store="$GROK_AUTH_PATH" ;;
   agy) [ "$2" = models ]; store="${1#--gemini_dir=}/antigravity-cli/antigravity-oauth-token" ;;
-  muse) [ "$*" = 'usage --json' ]; store="$XDG_CONFIG_HOME/muse/auth.json" ;;
+  muse) [ "$*" = 'usage --json' ]; [ "$MUSE_NO_AUTO_UPDATE" = 1 ]; [ "$MUSE_LOGIN" = 0 ]
+    [ -z "${HTTPS_PROXY:-}" ]; store="$XDG_CONFIG_HOME/muse/auth.json" ;;
   claude)
     case "$*" in *--no-session-persistence*--strict-mcp-config*--tools*) ;; *) exit 1 ;; esac
     IFS= read -r frame
@@ -209,7 +210,7 @@ func TestQuotaNativeOneShotFinishesDuringGrace(t *testing.T) {
 	native := nativeCredential{dir: root, env: []string{"PATH=" + os.Getenv("PATH")}}
 	wait := make(chan error, 1)
 	go func() {
-		wait <- native.run(ctx, "/bin/sh", []string{"-c", `printf ready > ready; while [ ! -f release ]; do sleep 0.01; done; printf saved > saved`})
+		wait <- native.run(ctx, "/bin/sh", []string{"-c", `printf ready > ready; while [ ! -f release ]; do sleep 0.01; done; printf saved > saved`}, nil)
 	}()
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(ready)

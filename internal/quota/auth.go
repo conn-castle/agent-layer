@@ -150,7 +150,7 @@ func loadCredential(ctx context.Context, req Request, source Source) (credential
 	case agentAntigravity:
 		auth, fail = antigravityCredential(ctx, s)
 	case agentMuse:
-		auth, fail = museCredential(ctx, s)
+		auth, fail = museCredential(s, runtime.GOOS == platformDarwin)
 	}
 	if ctx.Err() != nil {
 		return credential{}, contextFailure(ctx)
@@ -353,7 +353,8 @@ type cappedWriter struct{ buf bytes.Buffer }
 
 func (w *cappedWriter) Write(data []byte) (int, error) {
 	if len(data) > maxPayloadSize-w.buf.Len() {
-		return 0, errors.New("keyring output exceeds limit")
+		w.buf.Reset() // A truncated prefix may itself be valid JSON.
+		return 0, errors.New("credential command output exceeds limit")
 	}
 	return w.buf.Write(data)
 }

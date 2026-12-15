@@ -148,12 +148,16 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 	return auth, expired
 }
 
-func (n nativeCredential) refresh(ctx context.Context, agent, root string) error {
+func (n *nativeCredential) cleanNetworkEnv() {
 	// Keep the native call on the selected store and first-party network path.
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
 		"CODEX_REFRESH_TOKEN_URL_OVERRIDE", "CODEX_LOGIN_BASE_URL"} {
 		n.env = clients.UnsetEnv(n.env, key)
 	}
+}
+
+func (n nativeCredential) refresh(ctx context.Context, agent, root string) error {
+	n.cleanNetworkEnv()
 	if agent == agentClaude {
 		return agentoptions.RefreshClaudeCredentials(ctx, n.dir, n.env, nativeRenewalGrace)
 	}
@@ -166,12 +170,12 @@ func (n nativeCredential) refresh(ctx context.Context, agent, root string) error
 		}
 		// Grok's model catalog command completes native sign-in renewal
 		// before it exits, even when its catalog reports the old auth state.
-		return n.run(ctx, agentGrok, []string{"--no-auto-update", "models"})
+		return n.run(ctx, agentGrok, []string{"--no-auto-update", "models"}, nil)
 	case agentAntigravity:
 		n.env = antigravity.ConfigureEnvironment(n.env)
-		return n.run(ctx, "agy", []string{"--gemini_dir=" + filepath.Join(root, ".agy"), "models"})
+		return n.run(ctx, "agy", []string{"--gemini_dir=" + filepath.Join(root, ".agy"), "models"}, nil)
 	case agentMuse:
-		return n.run(ctx, agentMuse, []string{"usage", "--json"})
+		return n.museUsage(ctx, nil)
 	default:
 		return nil
 	}
@@ -188,11 +192,18 @@ func (n *nativeCredential) command(binary string, args []string) (*exec.Cmd, err
 	return cmd, nil
 }
 
-func (n *nativeCredential) run(ctx context.Context, binary string, args []string) error {
+func (n nativeCredential) museUsage(ctx context.Context, stdout io.Writer) error {
+	n.env = clients.SetUniqueEnv(n.env, "MUSE_NO_AUTO_UPDATE", "1")
+	n.env = clients.SetUniqueEnv(n.env, "MUSE_LOGIN", "0")
+	return n.run(ctx, agentMuse, []string{"usage", "--json"}, stdout)
+}
+
+func (n *nativeCredential) run(ctx context.Context, binary string, args []string, stdout io.Writer) error {
 	cmd, err := n.command(binary, args)
 	if err != nil {
 		return err
 	}
+	cmd.Stdout = stdout
 	wait, err := startNativeRenewal(ctx, cmd, nil)
 	if err != nil {
 		return err

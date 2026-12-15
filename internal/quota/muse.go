@@ -3,7 +3,9 @@ package quota
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -28,6 +30,10 @@ type museWindow struct {
 }
 
 func readMuse(ctx context.Context, h *httpReader, auth credential, r *Result) failure {
+	// Only Keychain-backed logins delegate token access to Muse.
+	if auth.token == "" {
+		return readMuseUsage(ctx, h, *auth.native, r)
+	}
 	headers := http.Header{userAgentHeader: {"muse-build/0.1.0"}}
 	headers.Set("x-api-version", "1.0.0")
 	// The enrolled-account lookup returns the existing API key. The
@@ -54,10 +60,82 @@ func readMuse(ctx context.Context, h *httpReader, auth credential, r *Result) fa
 	if data.Usage == nil {
 		return unavailable(reasonNoUsage)
 	}
-	pool := Pool{ID: agentMuse, Scope: scopeAll, Windows: []Window{
-		makeMuseWindow(fiveHourID, data.Usage.Short, hours5),
-		makeMuseWindow(weeklyID, data.Usage.Weekly, week),
-	}}
+	return setMuseWindows(r, data.Usage.Short.window(fiveHourID, hours5), data.Usage.Weekly.window(weeklyID, week))
+}
+
+type museCLIWindow struct {
+	Used    *float64        `json:"usedPercent"`
+	Minutes json.RawMessage `json:"windowDurationMins"`
+	Reset   int64           `json:"resetsAtMs"`
+}
+
+func readMuseUsage(ctx context.Context, h *httpReader, n nativeCredential, r *Result) failure {
+	release, err := n.lock(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return contextFailure(ctx)
+		}
+		return unavailable("muse_usage_failed")
+	}
+	defer release()
+	n.cleanNetworkEnv()
+	var stdout cappedWriter
+	err = n.museUsage(ctx, &stdout)
+	if ctx.Err() != nil {
+		return contextFailure(ctx)
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return unsupportedAuth("muse_cli_unavailable")
+	}
+	if err != nil {
+		// A joined error can include both an exit status and a cleanup failure.
+		exit, ok := err.(*exec.ExitError)
+		if !ok || !exit.Exited() {
+			return unavailable("muse_usage_failed")
+		}
+	}
+	var data struct {
+		Version   int    `json:"schemaVersion"`
+		Reason    string `json:"reason"`
+		Allowance *struct {
+			Short    *museCLIWindow `json:"window"`
+			Weekly   *museCLIWindow `json:"weekly"`
+			Tier     string         `json:"tier"`
+			Observed int64          `json:"observedAtMs"`
+		} `json:"allowance"`
+	}
+	// Muse can report a structured reason even on a non-zero exit.
+	decodeErr := json.Unmarshal(stdout.Bytes(), &data)
+	if err != nil && (decodeErr != nil || data.Version != 1 || data.Allowance != nil || data.Reason == "") {
+		return unavailable("muse_usage_failed")
+	}
+	if decodeErr != nil {
+		return unavailable("muse_usage_invalid")
+	}
+	if data.Version != 1 {
+		return unsupportedAuth("muse_usage_schema_unsupported")
+	}
+	a := data.Allowance
+	if a == nil {
+		switch data.Reason {
+		case reasonAPIKey, "no_allowance":
+			return nonSubscription(data.Reason)
+		case "server_sent_no_usage":
+			return unavailable(reasonNoUsage)
+		default:
+			return unavailable("muse_usage_unavailable")
+		}
+	}
+	r.Subscription.Tier = a.Tier
+	r.ObservedAt = millis(a.Observed)
+	if r.ObservedAt == nil {
+		r.ObservedAt = ptr(h.now())
+	}
+	return setMuseWindows(r, a.Short.window(fiveHourID, hours5), a.Weekly.window(weeklyID, week))
+}
+
+func setMuseWindows(r *Result, short, weekly Window) failure {
+	pool := Pool{ID: agentMuse, Scope: scopeAll, Windows: []Window{short, weekly}}
 	pool.Admission = windowAdmission(pool.Windows)
 	r.Pools = append(r.Pools, pool)
 	if r.Blocked == nil {
@@ -67,19 +145,28 @@ func readMuse(ctx context.Context, h *httpReader, auth credential, r *Result) fa
 	return failure{}
 }
 
-func makeMuseWindow(id string, raw *museWindow, length time.Duration) Window {
+func (raw *museCLIWindow) window(id string, length time.Duration) Window {
 	if raw == nil {
 		return newWindow(id, nil, length, nil, windowUnknown)
 	}
-	if reported := durationSeconds(optionalInt64(raw.Minutes)); reported > 0 && reported <= time.Duration(1<<63-1)/60 {
+	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), millis(raw.Reset), windowFixed)
+}
+
+func (raw *museWindow) window(id string, length time.Duration) Window {
+	if raw == nil {
+		return newWindow(id, nil, length, nil, windowUnknown)
+	}
+	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), optionalTime(raw.Reset), raw.State)
+}
+
+func makeMuseWindow(id string, length time.Duration, used *float64, minutes int64, reset *time.Time, state string) Window {
+	if reported := durationSeconds(minutes); reported > 0 && reported <= time.Duration(1<<63-1)/60 {
 		length = reported * 60
 	}
-	state := windowFixed
-	switch raw.State {
-	case windowPending, windowRolling:
-		state = raw.State
+	if state != windowPending && state != windowRolling {
+		state = windowFixed
 	}
-	w := newWindow(id, raw.Used, length, optionalTime(raw.Reset), state)
+	w := newWindow(id, used, length, reset, state)
 	switch {
 	case state == windowPending:
 		w.Admission = knownAllowed()
