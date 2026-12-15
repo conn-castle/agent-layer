@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 // newMCPTestSession serves the Agent Dispatch tools over the SDK's in-memory
@@ -233,6 +235,41 @@ func TestMCPToolSchemaFootprintStaysSmall(t *testing.T) {
 	}
 }
 
+func checkOptionsPricing(t *testing.T, agents []AgentOption) {
+	t.Helper()
+	table, err := pricing.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]CostKind{
+		AgentClaude:      CostProviderReported,
+		AgentMuse:        CostUnavailable,
+		AgentCodex:       CostEstimatedAPIEquivalent,
+		AgentAntigravity: CostEstimatedAPIEquivalent,
+		AgentGrok:        CostEstimatedAPIEquivalent,
+	}
+	for _, agent := range agents {
+		got := agent.Pricing
+		kind, ok := want[agent.Agent]
+		if !ok || got.Kind != kind || got.Models == nil || (got.Reason != "") != (agent.Agent == AgentMuse) {
+			t.Fatalf("%s pricing = %+v, want %q", agent.Agent, got, kind)
+		}
+		if got.ProviderReported != (agent.Agent == AgentClaude || agent.Agent == AgentGrok) {
+			t.Errorf("%s pricing.provider_reported = %t", agent.Agent, got.ProviderReported)
+		}
+		delete(want, agent.Agent)
+		if !slices.Equal(got.Models, slices.Sorted(maps.Keys(table.Providers[agent.Agent]))) {
+			t.Fatalf("%s priced models = %v, want all table keys in order", agent.Agent, got.Models)
+		}
+		if agent.Agent == AgentCodex && !slices.Contains(got.Models, "gpt-6.3-astra") {
+			t.Error("missing canonical Codex price for gpt-6.3-astra")
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("missing providers: %v", want)
+	}
+}
+
 // TestMCPOptionsReportsDiscovery proves dispatch_options answers from the same
 // live discovery the CLI uses rather than a second static catalog.
 func TestMCPOptionsReportsDiscovery(t *testing.T) {
@@ -254,9 +291,7 @@ func TestMCPOptionsReportsDiscovery(t *testing.T) {
 	if err := json.Unmarshal(data, &response); err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Agents) == 0 {
-		t.Fatal("dispatch_options returned no agents")
-	}
+	checkOptionsPricing(t, response.Agents)
 	if response.Server == nil || response.Server.Version == "" || len(response.Server.SHA256) != 64 {
 		t.Fatalf("MCP options omitted running code identity: %+v", response.Server)
 	}
@@ -267,6 +302,7 @@ func TestMCPOptionsReportsDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build reference options: %v", err)
 	}
+	checkOptionsPricing(t, expected.Agents)
 	if expected.Server != nil {
 		t.Fatalf("CLI options unexpectedly include long-lived server metadata: %+v", expected.Server)
 	}
@@ -602,6 +638,9 @@ func TestMCPBenchmarkPolicyLocksTheExecutionTarget(t *testing.T) {
 	if len(options.Agents) != 1 || options.Agents[0].Agent != AgentClaude || options.Agents[0].Model.Configured != "locked-model" {
 		t.Fatalf("dispatch_options under benchmark policy = %#v", options.Agents)
 	}
+	if got := options.Agents[0].Pricing; got.Kind != CostProviderReported || got.Models == nil || len(got.Models) != 0 {
+		t.Fatalf("locked Claude pricing = %+v", got)
+	}
 	if options.Reservations != nil {
 		t.Fatalf("MCP dispatch_options unexpectedly exposed reservations: %#v", options.Reservations)
 	}
@@ -662,6 +701,16 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 	if !opts.Agents[0].Model.OverrideSupported || !opts.Agents[0].ReasoningEffort.OverrideSupported ||
 		!opts.Agents[1].Model.OverrideSupported || opts.Agents[1].ReasoningEffort.OverrideSupported {
 		t.Fatalf("BuildOptions override support mismatch: %#v", opts.Agents)
+	}
+	table, err := pricing.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range opts.Agents {
+		want := slices.Sorted(maps.Keys(table.Providers[agent.Agent]))
+		if len(agent.Model.Suggestions) != 1 || agent.Pricing.Kind != CostEstimatedAPIEquivalent || !slices.Equal(agent.Pricing.Models, want) {
+			t.Fatalf("locked %s suggestions = %v, pricing = %+v, want full table %v", agent.Agent, agent.Model.Suggestions, agent.Pricing, want)
+		}
 	}
 	if slices.Contains(lookedUp, "grok") || slices.Contains(lookedUp, "claude") {
 		t.Fatalf("BuildOptions probed non-policy binaries: %v", lookedUp)

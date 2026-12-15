@@ -595,7 +595,7 @@ The first interrupt (Ctrl-C) stops `al sync`, `al wizard`, `al upgrade rollback`
 | `al wizard` | Interactive configuration plus profile mode (`--profile`) and backup cleanup (`--cleanup-backups`). |
 | `al sync` | Regenerate client configs without launching a client. |
 | `al <client>` | Sync and launch a client (agy/claude/codex/copilot/grok/muse/vscode). |
-| `al dispatch options` | List dispatchable agents, allowed overrides, and subscription quota capability. |
+| `al dispatch options` | List dispatchable agents, allowed overrides, pricing coverage, and subscription quota capability. |
 | `al dispatch quota` | Read current subscription utilization, reset timing, and lockout state as JSON. |
 | `al dispatch reserve [--continue <handle>]` | Create a reserved invocation that launches nothing until `start --reservation` or `continue --reservation` launches it once. |
 | `al dispatch start` | Start a headless conversation asynchronously and return its handle. |

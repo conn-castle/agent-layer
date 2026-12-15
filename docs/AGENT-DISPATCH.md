@@ -479,7 +479,25 @@ Every successful command writes exactly one JSON object to standard output.
 Diagnostics go to standard error. Field names and state values are stable API
 values.
 
-`options` returns:
+Both `al dispatch options` and MCP `dispatch_options` include `agents[].pricing`.
+Check `pricing.provider_reported` independently of the estimate list. When true
+(Claude and Grok), dispatch prefers the provider's USD cost when supplied.
+Grok can return `costUsdTicks` even for an unlisted model. If Grok omits it,
+only listed models have a fallback estimate.
+
+`pricing.kind` describes coverage independently of availability and `model.suggestions`.
+
+- `provider_reported` (Claude) uses the provider's USD cost across model aliases.
+  `models` is empty because no table lookup is needed.
+- `estimated_api_equivalent` (Codex, Antigravity, Grok) lists every model ID
+  in the embedded pricing table in sorted order under `models`. Match IDs
+  exactly after stripping one leading `openai/` for Codex only.
+- `unavailable` (Muse) has an empty `models` array and a `reason`.
+
+Coverage does not guarantee a turn will return `cost_usd`. That depends on
+the actual model and usage data the provider returns.
+
+Example CLI output with the model lists shortened:
 
 ```json
 {
@@ -487,10 +505,15 @@ values.
     {
       "agent": "codex",
       "available": true,
+      "pricing": {
+        "kind": "estimated_api_equivalent",
+        "provider_reported": false,
+        "models": ["gpt-6.3-astra"]
+      },
       "model": {
         "supported": true,
-        "configured": "gpt-5.6",
-        "suggestions": ["gpt-5.6"],
+        "configured": "gpt-6.3-astra",
+        "suggestions": ["gpt-6.3-astra"],
         "allow_custom": true
       },
       "reasoning_effort": {

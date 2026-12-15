@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+- `al dispatch options` and MCP `dispatch_options` now report each provider's pricing coverage so callers can check model costs before dispatch.
+
 ### Fixed
 - Codex dispatches and benchmark runs on `gpt-6.3-astra` now report an API-equivalent cost estimate (`cost_kind=estimated_api_equivalent`). GPT-5.6 Terra and Luna estimates now use OpenAI's prices after the 2026-07-30 cuts (Terra 20% lower, Luna 80% lower), and the SWE-rebench V2 planner's Luna estimates are regenerated to match (#645).
 

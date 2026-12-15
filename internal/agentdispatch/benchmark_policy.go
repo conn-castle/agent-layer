@@ -111,6 +111,7 @@ func (p benchmarkPolicy) buildTargetOptions(ctx context.Context, cfg config.Conf
 				SessionMCPServers: sessionMCP,
 				SessionSkills:     sessionSkills,
 				SubscriptionQuota: subscriptionQuotaCapability(agent),
+				Pricing:           pricingOption(agent),
 			}
 		})
 	}

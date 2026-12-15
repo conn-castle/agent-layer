@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/pricing"
 	"github.com/conn-castle/agent-layer/internal/quota"
 )
 
@@ -61,6 +64,41 @@ type AgentOption struct {
 	SessionMCPServers CapabilityOption `json:"session_mcp_servers"`
 	SessionSkills     CapabilityOption `json:"session_skills"`
 	SubscriptionQuota CapabilityOption `json:"subscription_quota"`
+	Pricing           PricingOption    `json:"pricing"`
+}
+
+// CostUnavailable is used only in options when neither cost source is available.
+const CostUnavailable CostKind = "unavailable"
+
+// PricingOption describes cost coverage independently of model discovery.
+type PricingOption struct {
+	Kind             CostKind `json:"kind"`
+	ProviderReported bool     `json:"provider_reported"`
+	Models           []string `json:"models"`
+	Reason           string   `json:"reason,omitempty"`
+}
+
+func pricingOption(agent string) PricingOption {
+	option := PricingOption{
+		ProviderReported: agent == AgentClaude || agent == AgentGrok,
+		Models:           []string{},
+	}
+	table, err := pricing.Load()
+	models := table.Providers[agent]
+	switch {
+	case len(models) > 0:
+		option.Kind = CostEstimatedAPIEquivalent
+		option.Models = slices.Sorted(maps.Keys(models))
+	case option.ProviderReported:
+		option.Kind = CostProviderReported
+	default:
+		option.Kind = CostUnavailable
+		option.Reason = "No provider-reported cost or embedded model prices."
+	}
+	if err != nil {
+		option.Reason = err.Error()
+	}
+	return option
 }
 
 // FieldOption describes an optional start override.
@@ -161,6 +199,7 @@ func buildTargetOptions(cfg config.Config, discovery agentoptions.DiscoveryReque
 				SessionMCPServers: sessionMCPServersCapability(target),
 				SessionSkills:     sessionSkillsCapability(target),
 				SubscriptionQuota: subscriptionQuotaCapability(target.Name),
+				Pricing:           pricingOption(target.Name),
 			}
 		})
 	}
