@@ -3,14 +3,23 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.9.5 - 2026-12-15
+
 ### Added
-- `al dispatch options` and MCP `dispatch_options` now report each provider's pricing coverage so callers can check model costs before dispatch.
+- `al dispatch options` and MCP `dispatch_options` (including benchmark-policy responses) now report structured provider pricing coverage in `agents[].pricing` (`kind`, `provider_reported`, `models`, and optional `reason`), exposing Grok's provider-reported cost alongside fallback model pricing so callers can check model cost coverage before dispatch (#646).
 
 ### Fixed
+- Prevent macOS Keychain prompt loops in Muse `al dispatch quota` checks by running native `muse usage --json` (with auto-updates and interactive login disabled) for Keychain-backed logins, serializing Muse Keychain access per OS user, reporting `account_unverified` for `--expect-account` checks backed by local `auth.json` metadata, and preserving direct HTTP reads for file-backed and detached logins. Malformed JSON returns an unavailable result. On a nonzero exit, Muse quota checks report usage as unavailable unless schema version 1 JSON supplies a nonempty `reason` and no allowance. In that case, `api_key` and `no_allowance` indicate a non-subscription (#644).
 - Codex dispatches and benchmark runs on `gpt-6.3-astra` now report an API-equivalent cost estimate (`cost_kind=estimated_api_equivalent`). GPT-5.6 Terra and Luna estimates now use OpenAI's prices after the 2026-07-30 cuts (Terra 20% lower, Luna 80% lower), and the SWE-rebench V2 planner's Luna estimates are regenerated to match (#645).
 
 ### Upgrade notes
-- `needs review` for benchmark cost comparisons. Pricing keeps one rate set per model, so `--recover-only` and other report regeneration price GPT-5.6 Terra and Luna cells at the new rates, including cells run before the cut. Completed cells cached by an earlier release keep their old cost. Compare Terra and Luna costs only between reports priced by the same release.
+- `safe auto` from v1.9.4. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers. No migration operations are required.
+- `needs review` for strict JSON consumers of `al dispatch options` and MCP `dispatch_options`. Accept the new `agents[].pricing` object (`kind`, `provider_reported`, `models`, optional `reason`) (#646).
+- `needs review` for macOS Muse quota checks using Keychain-backed logins. `al dispatch quota` now invokes `muse usage --json` (returning `muse_cli_unavailable` if `muse` is not on `PATH`) and reports `account_unverified` for `--expect-account` checks because the email comes from local `auth.json` metadata; file-backed and detached logins preserve direct HTTP reads and verified account matching (#644).
+- `needs review` for benchmarks and benchmark cost comparisons. Run `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.9.5` with Go 1.27.5 or newer. Compared with v1.9.4, treatment arm identities change and bare arm identities stay the same (from v1.9.1 or earlier, bare arm identities also change via #632). Normal runs may repeat paid cells; use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts. Regenerating a report with `--recover-only` preserves stored cell costs. When v1.9.5 normalizes raw evidence for a new or recovered cell, it uses the 2026-07-30 GPT-5.6 rates (Terra down 20%, Luna down 80%). A single report can mix rates. Compare costs only when the cells for each model use the same rates across both reports (#645).
+- `needs review` for downgrades. Follow the v1.9.4 downgrade notes when targeting v1.9.3 or earlier (older versions reject run records containing `prompt_delivery` and skip them during retention; finish active runs, archive copies, keep originals in place, and use `AL_VERSION=1.9.5 al dispatch inspect HANDLE` or `AL_VERSION=1.9.5 al dispatch continue HANDLE --prompt 'Follow-up prompt'` for those conversations) and earlier downgrade notes for older targets.
+- When upgrading from before v1.9.4, also review the v1.9.4 strict dispatch JSON consumer and pre-launch sign-in failure notes; from before v1.9.1, run `al sync` once in each existing linked worktree and update dispatch usage consumers as described in the v1.9.1 notes; from before v1.9.0, follow the earlier steps in the upgrade guide.
+- `breaking/manual` for projects below v1.0.0 or older provider CLIs when crossing v1.5.0. Follow the upgrade guide's earlier prerequisites before upgrading.
 
 ## v1.9.4 - 2026-12-14
 
