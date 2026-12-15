@@ -391,6 +391,7 @@ func TestCodexResumeUsesNewestRolloutAndReconcilesEstimate(t *testing.T) {
 		`"cache_write_input_tokens":10,`, `"cache_write_input_tokens":-2,`,
 		`"cache_write_input_tokens":14,`, `"cache_write_input_tokens":-1,`,
 	)
+	toAstra := strings.NewReplacer("gpt-6.2-sol", "gpt-6.3-astra")
 	for _, tc := range []struct {
 		name, history, appended, wantModel string
 		wantInput, wantCacheCreation       *int
@@ -406,6 +407,7 @@ func TestCodexResumeUsesNewestRolloutAndReconcilesEstimate(t *testing.T) {
 			`"cache_write_input_tokens":14,`, `"cache_write_input_tokens":10,`,
 		).Replace(codexResumed), "gpt-6.2-sol", new(20), nil, 6, true},
 		{"negative session cache writes", negativeWrites.Replace(codexHistory), negativeWrites.Replace(codexResumed), "gpt-6.2-sol", new(20), nil, 6, true},
+		{"current Astra model", toAstra.Replace(codexHistory), toAstra.Replace(codexResumed), "gpt-6.3-astra", new(16), new(4), 6, true},
 		{"observed model change", codexHistory, codexResumed + `{"type":"turn_context","payload":{"model":"gpt-6.2-astra"}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":7,"cached_input_tokens":2,"cache_write_input_tokens":1,"output_tokens":1},"total_token_usage":{"input_tokens":142,"cached_input_tokens":57,"cache_write_input_tokens":15,"output_tokens":17}}}}
 `, "", new(20), new(5), 7, true},

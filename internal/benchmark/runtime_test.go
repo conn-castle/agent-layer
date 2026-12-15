@@ -596,8 +596,8 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	if usage.id != "shared-cost-session" ||
-		math.Abs(usage.cost.Minimum-.240304) > 1e-12 ||
-		math.Abs(usage.cost.Maximum-.290319) > 1e-12 {
+		math.Abs(usage.cost.Minimum-.0480608) > 1e-12 ||
+		math.Abs(usage.cost.Maximum-.0580638) > 1e-12 {
 		t.Fatalf("usage = %#v", usage)
 	}
 	exactUsage, err := parseCodexSessionCost(
@@ -608,7 +608,7 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	if exactUsage.id != "exact-cost-session" ||
-		math.Abs(exactUsage.cost.Minimum-.290319) > 1e-12 ||
+		math.Abs(exactUsage.cost.Minimum-.0580638) > 1e-12 ||
 		exactUsage.cost.Minimum != exactUsage.cost.Maximum {
 		t.Fatalf("exact usage = %#v", exactUsage)
 	}
@@ -683,9 +683,9 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cost.invocations != 3 ||
-		math.Abs(cost.total.Minimum-.720912) > 1e-12 ||
-		math.Abs(cost.total.Maximum-.870957) > 1e-12 ||
-		math.Abs(cost.child.Maximum-.580638) > 1e-12 {
+		math.Abs(cost.total.Minimum-.1441824) > 1e-12 ||
+		math.Abs(cost.total.Maximum-.1741914) > 1e-12 ||
+		math.Abs(cost.child.Maximum-.1161276) > 1e-12 {
 		t.Fatalf("cost = %#v", cost)
 	}
 
@@ -709,8 +709,8 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	if *result.CostUSD == 99 ||
-		math.Abs(*result.CostMinUSD-.240304) > 1e-12 ||
-		math.Abs(*result.CostMaxUSD-.290319) > 1e-12 ||
+		math.Abs(*result.CostMinUSD-.0480608) > 1e-12 ||
+		math.Abs(*result.CostMaxUSD-.0580638) > 1e-12 ||
 		result.CostKind != costKindProviderUsage+"-range" ||
 		*result.ChildCostUSD != 0 {
 		t.Fatalf("Codex baseline did not use the same token-derived cost basis: %#v", result)
@@ -839,8 +839,8 @@ func TestCodexCostOmitsCallerCancelledSessionWithoutUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cost.invocations != 1 ||
-		math.Abs(cost.total.Minimum-.240304) > 1e-12 ||
-		math.Abs(cost.total.Maximum-.290319) > 1e-12 ||
+		math.Abs(cost.total.Minimum-.0480608) > 1e-12 ||
+		math.Abs(cost.total.Maximum-.0580638) > 1e-12 ||
 		cost.child != (pricing.CostRange{}) ||
 		cost.coordinator != cost.total {
 		t.Fatalf("omitted caller-cancelled session cost = %#v", cost)
@@ -865,10 +865,10 @@ func TestCodexCostBillsCallerCancelledSessionWithCompleteUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cost.invocations != 2 ||
-		math.Abs(cost.total.Minimum-.480608) > 1e-12 ||
-		math.Abs(cost.total.Maximum-.580638) > 1e-12 ||
-		math.Abs(cost.child.Minimum-.240304) > 1e-12 ||
-		math.Abs(cost.child.Maximum-.290319) > 1e-12 {
+		math.Abs(cost.total.Minimum-.0961216) > 1e-12 ||
+		math.Abs(cost.total.Maximum-.1161276) > 1e-12 ||
+		math.Abs(cost.child.Minimum-.0480608) > 1e-12 ||
+		math.Abs(cost.child.Maximum-.0580638) > 1e-12 {
 		t.Fatalf("billed cancelled session cost = %#v", cost)
 	}
 }
