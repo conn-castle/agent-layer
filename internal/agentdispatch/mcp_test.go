@@ -242,14 +242,20 @@ func checkOptionsPricing(t *testing.T, agents []AgentOption) {
 		t.Fatal(err)
 	}
 	want := map[string]CostKind{
-		AgentClaude: "provider_reported", AgentMuse: "unavailable",
-		AgentCodex: "estimated_api_equivalent", AgentAntigravity: "estimated_api_equivalent", AgentGrok: "estimated_api_equivalent",
+		AgentClaude:      CostProviderReported,
+		AgentMuse:        CostUnavailable,
+		AgentCodex:       CostEstimatedAPIEquivalent,
+		AgentAntigravity: CostEstimatedAPIEquivalent,
+		AgentGrok:        CostEstimatedAPIEquivalent,
 	}
 	for _, agent := range agents {
 		got := agent.Pricing
 		kind, ok := want[agent.Agent]
 		if !ok || got.Kind != kind || got.Models == nil || (got.Reason != "") != (agent.Agent == AgentMuse) {
 			t.Fatalf("%s pricing = %+v, want %q", agent.Agent, got, kind)
+		}
+		if got.ProviderReported != (agent.Agent == AgentClaude || agent.Agent == AgentGrok) {
+			t.Errorf("%s pricing.provider_reported = %t", agent.Agent, got.ProviderReported)
 		}
 		delete(want, agent.Agent)
 		if !slices.Equal(got.Models, slices.Sorted(maps.Keys(table.Providers[agent.Agent]))) {
@@ -695,6 +701,16 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 	if !opts.Agents[0].Model.OverrideSupported || !opts.Agents[0].ReasoningEffort.OverrideSupported ||
 		!opts.Agents[1].Model.OverrideSupported || opts.Agents[1].ReasoningEffort.OverrideSupported {
 		t.Fatalf("BuildOptions override support mismatch: %#v", opts.Agents)
+	}
+	table, err := pricing.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range opts.Agents {
+		want := slices.Sorted(maps.Keys(table.Providers[agent.Agent]))
+		if len(agent.Model.Suggestions) != 1 || agent.Pricing.Kind != CostEstimatedAPIEquivalent || !slices.Equal(agent.Pricing.Models, want) {
+			t.Fatalf("locked %s suggestions = %v, pricing = %+v, want full table %v", agent.Agent, agent.Model.Suggestions, agent.Pricing, want)
+		}
 	}
 	if slices.Contains(lookedUp, "grok") || slices.Contains(lookedUp, "claude") {
 		t.Fatalf("BuildOptions probed non-policy binaries: %v", lookedUp)

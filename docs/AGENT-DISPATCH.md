@@ -480,7 +480,12 @@ Diagnostics go to standard error. Field names and state values are stable API
 values.
 
 Both `al dispatch options` and MCP `dispatch_options` include `agents[].pricing`.
-Check `pricing.kind` independently of availability and `model.suggestions`.
+Check `pricing.provider_reported` independently of the estimate list. When true
+(Claude and Grok), dispatch prefers the provider's USD cost when supplied.
+Grok can return `costUsdTicks` even for an unlisted model. If Grok omits it,
+only listed models have a fallback estimate.
+
+`pricing.kind` describes coverage independently of availability and `model.suggestions`.
 
 - `provider_reported` (Claude) uses the provider's USD cost across model aliases.
   `models` is empty because no table lookup is needed.
@@ -502,6 +507,7 @@ Example CLI output with the model lists shortened:
       "available": true,
       "pricing": {
         "kind": "estimated_api_equivalent",
+        "provider_reported": false,
         "models": ["gpt-6.3-astra"]
       },
       "model": {

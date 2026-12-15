@@ -67,26 +67,38 @@ type AgentOption struct {
 	Pricing           PricingOption    `json:"pricing"`
 }
 
+// CostUnavailable is used only in options when neither cost source is available.
+const CostUnavailable CostKind = "unavailable"
+
 // PricingOption describes cost coverage independently of model discovery.
 type PricingOption struct {
-	Kind   CostKind `json:"kind"`
-	Models []string `json:"models"`
-	Reason string   `json:"reason,omitempty"`
+	Kind             CostKind `json:"kind"`
+	ProviderReported bool     `json:"provider_reported"`
+	Models           []string `json:"models"`
+	Reason           string   `json:"reason,omitempty"`
 }
 
 func pricingOption(agent string) PricingOption {
-	if agent == AgentClaude {
-		return PricingOption{Kind: CostProviderReported, Models: []string{}}
+	option := PricingOption{
+		ProviderReported: agent == AgentClaude || agent == AgentGrok,
+		Models:           []string{},
 	}
 	table, err := pricing.Load()
-	if err != nil {
-		return PricingOption{Kind: "unavailable", Models: []string{}, Reason: err.Error()}
-	}
 	models := table.Providers[agent]
-	if len(models) == 0 {
-		return PricingOption{Kind: "unavailable", Models: []string{}, Reason: "No provider-reported cost or embedded model prices."}
+	switch {
+	case len(models) > 0:
+		option.Kind = CostEstimatedAPIEquivalent
+		option.Models = slices.Sorted(maps.Keys(models))
+	case option.ProviderReported:
+		option.Kind = CostProviderReported
+	default:
+		option.Kind = CostUnavailable
+		option.Reason = "No provider-reported cost or embedded model prices."
 	}
-	return PricingOption{Kind: CostEstimatedAPIEquivalent, Models: slices.Sorted(maps.Keys(models))}
+	if err != nil {
+		option.Reason = err.Error()
+	}
+	return option
 }
 
 // FieldOption describes an optional start override.
