@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -251,13 +252,8 @@ func checkOptionsPricing(t *testing.T, agents []AgentOption) {
 			t.Fatalf("%s pricing = %+v, want %q", agent.Agent, got, kind)
 		}
 		delete(want, agent.Agent)
-		if len(got.Models) != len(table.Providers[agent.Agent]) || !slices.IsSorted(got.Models) {
+		if !slices.Equal(got.Models, slices.Sorted(maps.Keys(table.Providers[agent.Agent]))) {
 			t.Fatalf("%s priced models = %v, want all table keys in order", agent.Agent, got.Models)
-		}
-		for model := range table.Providers[agent.Agent] {
-			if !slices.Contains(got.Models, model) {
-				t.Errorf("%s missing price for %s", agent.Agent, model)
-			}
 		}
 		if agent.Agent == AgentCodex && !slices.Contains(got.Models, "gpt-6.3-astra") {
 			t.Error("missing canonical Codex price for gpt-6.3-astra")
