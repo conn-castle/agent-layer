@@ -140,9 +140,23 @@ func TestQuotaMuseMacOSKeychainSelection(t *testing.T) {
 	}
 }
 
+func TestQuotaMuseKeychainAPIKey(t *testing.T) {
+	xdg := t.TempDir()
+	writeFixture(t, filepath.Join(xdg, agentMuse, authFilename), `{"providers":{"meta":{"mechanism":"api_key","storage":"keychain"}}}`)
+	_, fail := museCredential(credentialSource{env: []string{"XDG_CONFIG_HOME=" + xdg}}, true)
+	assert.Equal(t, statusNonSubscription, fail.status)
+	assert.Equal(t, reasonAPIKey, fail.reason)
+	assert.Equal(t, ptr(false), fail.reauth)
+}
+
 func TestQuotaMuseKeychainUsage(t *testing.T) {
+	realOSUserHome := osUserHome
+	t.Cleanup(func() { osUserHome = realOSUserHome })
+	userHome := t.TempDir()
+	osUserHome = func() string { return userHome }
 	const usage = `{"schemaVersion":1,"allowance":{"tier":"power","observedAtMs":1795694400123,"window":{"usedPercent":100,"resetsAtMs":1795700000456},"weekly":{"usedPercent":14.5,"windowDurationMins":9000}}}`
 	req, attempts := renewalTestRequest(t, agentMuse, agentMuse, ".config/muse/auth.json", museMetadata, "")
+	req.Env = clients.SetUniqueEnv(req.Env, "HOME", filepath.Join(req.WorkDir, "missing"))
 	req.Env = append(req.Env, "HTTPS_PROXY=fixture", "MUSE_NO_AUTO_UPDATE=0", "MUSE_LOGIN=1")
 	req.Project.Env["AL_TEST_QUOTA_ERROR"] = usage
 	s := credentialSource{workDir: req.WorkDir, env: clients.BuildEnv(req.Env, req.Project.Env, nil)}
@@ -150,6 +164,8 @@ func TestQuotaMuseKeychainUsage(t *testing.T) {
 	require.Empty(t, fail.status)
 	require.Empty(t, auth.token)
 	require.Nil(t, auth.expires)
+	require.NotNil(t, auth.native)
+	assert.Equal(t, userHome, auth.native.lockDir)
 	r := Result{Agent: agentMuse, Subscription: auth.identity}
 	require.Empty(t, readMuse(t.Context(), fixtureHTTP(nil), auth, &r).status)
 	assert.FileExists(t, attempts)
@@ -176,13 +192,15 @@ func TestQuotaMuseUsageResults(t *testing.T) {
 	}{
 		{"missing CLI", "", statusUnsupported, "muse_cli_unavailable"},
 		{"failed", "echo 'api_key: private diagnostic' >&2; exit 1", statusUnavailable, "muse_usage_failed"},
+		{"failed with allowance", `echo '{"schemaVersion":1,"allowance":{"window":{"usedPercent":10}}}'; exit 1`, statusUnavailable, "muse_usage_failed"},
+		{"signaled with reason", `echo '{"schemaVersion":1,"allowance":null,"reason":"api_key"}'; kill -TERM $$`, statusUnavailable, "muse_usage_failed"},
 		{"invalid", "echo bad", statusUnavailable, "muse_usage_invalid"},
 		{"future", `echo '{"schemaVersion":2}'`, statusUnsupported, "muse_usage_schema_unsupported"},
 		{"API key", `echo '{"schemaVersion":1,"allowance":null,"reason":"api_key"}'; exit 1`, statusNonSubscription, reasonAPIKey},
 		{"no usage", `echo '{"schemaVersion":1,"allowance":null,"reason":"server_sent_no_usage"}'`, statusUnavailable, reasonNoUsage},
 		{"no allowance", `echo '{"schemaVersion":1,"allowance":null,"reason":"no_allowance"}'`, statusNonSubscription, "no_allowance"},
 		{"unknown", `echo '{"schemaVersion":1,"allowance":null,"reason":"private"}'`, statusUnavailable, "muse_usage_unavailable"},
-		{"fallback time", `echo '{"schemaVersion":1,"allowance":{"weekly":{"usedPercent":1}}}'`, "", ""},
+		{"fallback time", `echo '{"schemaVersion":1,"allowance":{"weekly":{"usedPercent":1,"windowDurationMins":9000.5}}}'`, "", ""},
 		{"timeout", "exec /bin/sleep 30", statusUnavailable, reasonTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

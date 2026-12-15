@@ -64,9 +64,9 @@ func readMuse(ctx context.Context, h *httpReader, auth credential, r *Result) fa
 }
 
 type museCLIWindow struct {
-	Used    *float64 `json:"usedPercent"`
-	Minutes int64    `json:"windowDurationMins"`
-	Reset   int64    `json:"resetsAtMs"`
+	Used    *float64        `json:"usedPercent"`
+	Minutes json.RawMessage `json:"windowDurationMins"`
+	Reset   int64           `json:"resetsAtMs"`
 }
 
 func readMuseUsage(ctx context.Context, h *httpReader, n nativeCredential, r *Result) failure {
@@ -87,8 +87,15 @@ func readMuseUsage(ctx context.Context, h *httpReader, n nativeCredential, r *Re
 	if errors.Is(err, exec.ErrNotFound) {
 		return unsupportedAuth("muse_cli_unavailable")
 	}
+	if err != nil {
+		// A joined error can include both an exit status and a cleanup failure.
+		exit, ok := err.(*exec.ExitError)
+		if !ok || !exit.Exited() {
+			return unavailable("muse_usage_failed")
+		}
+	}
 	var data struct {
-		Version   *int   `json:"schemaVersion"`
+		Version   int    `json:"schemaVersion"`
 		Reason    string `json:"reason"`
 		Allowance *struct {
 			Short    *museCLIWindow `json:"window"`
@@ -99,13 +106,13 @@ func readMuseUsage(ctx context.Context, h *httpReader, n nativeCredential, r *Re
 	}
 	// Muse can report a structured reason even on a non-zero exit.
 	decodeErr := json.Unmarshal(stdout.Bytes(), &data)
-	if err != nil && (decodeErr != nil || data.Version == nil) {
+	if err != nil && (decodeErr != nil || data.Version != 1 || data.Allowance != nil || data.Reason == "") {
 		return unavailable("muse_usage_failed")
 	}
 	if decodeErr != nil {
 		return unavailable("muse_usage_invalid")
 	}
-	if data.Version == nil || *data.Version != 1 {
+	if data.Version != 1 {
 		return unsupportedAuth("muse_usage_schema_unsupported")
 	}
 	a := data.Allowance
@@ -142,7 +149,7 @@ func (raw *museCLIWindow) window(id string, length time.Duration) Window {
 	if raw == nil {
 		return newWindow(id, nil, length, nil, windowUnknown)
 	}
-	return makeMuseWindow(id, length, raw.Used, raw.Minutes, millis(raw.Reset), windowFixed)
+	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), millis(raw.Reset), windowFixed)
 }
 
 func (raw *museWindow) window(id string, length time.Duration) Window {

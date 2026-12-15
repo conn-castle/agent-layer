@@ -895,7 +895,7 @@ func TestQuotaCappedWriterEnforcesLimitUnderIOCopy(t *testing.T) {
 	var w cappedWriter
 	_, err := io.Copy(&w, io.LimitReader(strings.NewReader(strings.Repeat("a", maxPayloadSize+1)), int64(maxPayloadSize)+1))
 	require.Error(t, err)
-	assert.LessOrEqual(t, w.Len(), maxPayloadSize)
+	assert.Empty(t, w.Bytes(), "overflow must discard the captured prefix")
 
 	var ok cappedWriter
 	n, err := io.Copy(&ok, io.LimitReader(strings.NewReader("fixture"), 7))

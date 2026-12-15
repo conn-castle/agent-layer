@@ -171,7 +171,7 @@ func museCredential(s credentialSource, keychain bool) (credential, failure) {
 		return credential{}, unsupportedAuth(keyringUnavailable)
 	}
 	if meta.Mechanism != "oauth" {
-		if meta.Key != "" {
+		if meta.Key != "" || (useKeychain && meta.Mechanism == reasonAPIKey) {
 			return credential{}, nonSubscription(reasonAPIKey)
 		}
 		return credential{}, missingCredentials()
@@ -186,7 +186,7 @@ func museCredential(s credentialSource, keychain bool) (credential, failure) {
 	xdg := filepath.Dir(filepath.Dir(path))
 	if useKeychain {
 		// Muse owns both token access and renewal for the shared Keychain login.
-		auth.native = s.native(s.home("", ""), "XDG_CONFIG_HOME", xdg)
+		auth.native = s.native(osUserLockDir(), "XDG_CONFIG_HOME", xdg)
 		if auth.native == nil {
 			return credential{}, unsupportedAuth(reasonCredentialPath)
 		}
