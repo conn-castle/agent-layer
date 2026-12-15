@@ -51,6 +51,7 @@ func TestWriteOptionsRendersJSONAndPropagatesWriterFailure(t *testing.T) {
 	if len(response.Agents) != len(targetRegistry()) || response.Agents[0].Available {
 		t.Fatalf("options response = %#v", response)
 	}
+	checkOptionsPricing(t, response.Agents)
 	err = WriteOptions(OptionsRequest{Root: root, Env: []string{}, Stdout: failingWriter{}, LookPath: func(string) (string, error) { return "", exec.ErrNotFound }})
 	if err == nil {
 		t.Fatal("WriteOptions hid a writer error")

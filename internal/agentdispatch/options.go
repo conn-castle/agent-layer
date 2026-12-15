@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/pricing"
 	"github.com/conn-castle/agent-layer/internal/quota"
 )
 
@@ -61,6 +64,29 @@ type AgentOption struct {
 	SessionMCPServers CapabilityOption `json:"session_mcp_servers"`
 	SessionSkills     CapabilityOption `json:"session_skills"`
 	SubscriptionQuota CapabilityOption `json:"subscription_quota"`
+	Pricing           PricingOption    `json:"pricing"`
+}
+
+// PricingOption describes cost coverage independently of model discovery.
+type PricingOption struct {
+	Kind   CostKind `json:"kind"`
+	Models []string `json:"models"`
+	Reason string   `json:"reason,omitempty"`
+}
+
+func pricingOption(agent string) PricingOption {
+	if agent == AgentClaude {
+		return PricingOption{Kind: CostProviderReported, Models: []string{}}
+	}
+	table, err := pricing.Load()
+	if err != nil {
+		return PricingOption{Kind: "unavailable", Models: []string{}, Reason: err.Error()}
+	}
+	models := table.Providers[agent]
+	if len(models) == 0 {
+		return PricingOption{Kind: "unavailable", Models: []string{}, Reason: "No provider-reported cost or embedded model prices."}
+	}
+	return PricingOption{Kind: CostEstimatedAPIEquivalent, Models: slices.Sorted(maps.Keys(models))}
 }
 
 // FieldOption describes an optional start override.
@@ -161,6 +187,7 @@ func buildTargetOptions(cfg config.Config, discovery agentoptions.DiscoveryReque
 				SessionMCPServers: sessionMCPServersCapability(target),
 				SessionSkills:     sessionSkillsCapability(target),
 				SubscriptionQuota: subscriptionQuotaCapability(target.Name),
+				Pricing:           pricingOption(target.Name),
 			}
 		})
 	}

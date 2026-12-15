@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 // newMCPTestSession serves the Agent Dispatch tools over the SDK's in-memory
@@ -233,6 +234,40 @@ func TestMCPToolSchemaFootprintStaysSmall(t *testing.T) {
 	}
 }
 
+func checkOptionsPricing(t *testing.T, agents []AgentOption) {
+	t.Helper()
+	table, err := pricing.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]CostKind{
+		AgentClaude: "provider_reported", AgentMuse: "unavailable",
+		AgentCodex: "estimated_api_equivalent", AgentAntigravity: "estimated_api_equivalent", AgentGrok: "estimated_api_equivalent",
+	}
+	for _, agent := range agents {
+		got := agent.Pricing
+		kind, ok := want[agent.Agent]
+		if !ok || got.Kind != kind || got.Models == nil || (got.Reason != "") != (agent.Agent == AgentMuse) {
+			t.Fatalf("%s pricing = %+v, want %q", agent.Agent, got, kind)
+		}
+		delete(want, agent.Agent)
+		if len(got.Models) != len(table.Providers[agent.Agent]) || !slices.IsSorted(got.Models) {
+			t.Fatalf("%s priced models = %v, want all table keys in order", agent.Agent, got.Models)
+		}
+		for model := range table.Providers[agent.Agent] {
+			if !slices.Contains(got.Models, model) {
+				t.Errorf("%s missing price for %s", agent.Agent, model)
+			}
+		}
+		if agent.Agent == AgentCodex && !slices.Contains(got.Models, "gpt-6.3-astra") {
+			t.Error("missing canonical Codex price for gpt-6.3-astra")
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("missing providers: %v", want)
+	}
+}
+
 // TestMCPOptionsReportsDiscovery proves dispatch_options answers from the same
 // live discovery the CLI uses rather than a second static catalog.
 func TestMCPOptionsReportsDiscovery(t *testing.T) {
@@ -254,9 +289,7 @@ func TestMCPOptionsReportsDiscovery(t *testing.T) {
 	if err := json.Unmarshal(data, &response); err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Agents) == 0 {
-		t.Fatal("dispatch_options returned no agents")
-	}
+	checkOptionsPricing(t, response.Agents)
 	if response.Server == nil || response.Server.Version == "" || len(response.Server.SHA256) != 64 {
 		t.Fatalf("MCP options omitted running code identity: %+v", response.Server)
 	}
@@ -267,6 +300,7 @@ func TestMCPOptionsReportsDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build reference options: %v", err)
 	}
+	checkOptionsPricing(t, expected.Agents)
 	if expected.Server != nil {
 		t.Fatalf("CLI options unexpectedly include long-lived server metadata: %+v", expected.Server)
 	}
@@ -601,6 +635,9 @@ func TestMCPBenchmarkPolicyLocksTheExecutionTarget(t *testing.T) {
 	}
 	if len(options.Agents) != 1 || options.Agents[0].Agent != AgentClaude || options.Agents[0].Model.Configured != "locked-model" {
 		t.Fatalf("dispatch_options under benchmark policy = %#v", options.Agents)
+	}
+	if got := options.Agents[0].Pricing; got.Kind != CostProviderReported || got.Models == nil || len(got.Models) != 0 {
+		t.Fatalf("locked Claude pricing = %+v", got)
 	}
 	if options.Reservations != nil {
 		t.Fatalf("MCP dispatch_options unexpectedly exposed reservations: %#v", options.Reservations)
