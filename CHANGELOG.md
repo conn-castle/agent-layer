@@ -3,6 +3,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+- Codex dispatches and benchmark runs on `gpt-6.3-astra` now report an API-equivalent cost estimate (`cost_kind=estimated_api_equivalent`). GPT-5.6 Terra and Luna estimates now use OpenAI's prices after the 2026-07-30 cuts (Terra 20% lower, Luna 80% lower), and the SWE-rebench V2 planner's Luna estimates are regenerated to match (#645).
+
+### Upgrade notes
+- `needs review` for benchmark cost comparisons. Pricing keeps one rate set per model, so `--recover-only` and other report regeneration price GPT-5.6 Terra and Luna cells at the new rates, including cells run before the cut. Completed cells cached by an earlier release keep their old cost. Compare Terra and Luna costs only between reports priced by the same release.
+
 ## v1.9.4 - 2026-12-14
 
 ### Added

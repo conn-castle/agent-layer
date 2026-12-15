@@ -37,16 +37,14 @@ func TestCodexUsageAndPricing(t *testing.T) {
 	table, err := Load()
 	require.NoError(t, err)
 	for _, tc := range []struct {
-		name, model                   string
+		name                          string
 		writes, wantInput, wantWrites *int
 		wantCost                      CostRange
 	}{
-		{"missing", "gpt-6.2-sol", nil, new(60), nil, CostRange{324.0 / 1e6, 354.0 / 1e6}},
-		{"placeholder", "gpt-6.2-sol", new(0), new(60), nil, CostRange{324.0 / 1e6, 354.0 / 1e6}},
-		{"negative", "gpt-6.2-sol", new(-1), new(60), nil, CostRange{324.0 / 1e6, 354.0 / 1e6}},
-		{"populated", "gpt-6.2-sol", new(10), new(50), new(10), CostRange{329.0 / 1e6, 329.0 / 1e6}},
-		// Official GPT-6.3 Astra rates: $8 input, $10 cache write, $0.40 cached input, $40 output.
-		{"gpt-6.3-astra", "openai/gpt-6.3-astra", new(10), new(50), new(10), CostRange{1316.0 / 1e6, 1316.0 / 1e6}},
+		{"missing", nil, new(60), nil, CostRange{324.0 / 1e6, 354.0 / 1e6}},
+		{"placeholder", new(0), new(60), nil, CostRange{324.0 / 1e6, 354.0 / 1e6}},
+		{"negative", new(-1), new(60), nil, CostRange{324.0 / 1e6, 354.0 / 1e6}},
+		{"populated", new(10), new(50), new(10), CostRange{329.0 / 1e6, 329.0 / 1e6}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := CodexTokens{
@@ -56,8 +54,29 @@ func TestCodexUsageAndPricing(t *testing.T) {
 			require.Equal(t, tc.wantInput, raw.Tokens().InputTokens)
 			require.Equal(t, tc.wantWrites, raw.Tokens().CacheCreationTokens)
 			var cost CodexCost
-			require.NoError(t, cost.AddRequest(table, "fixture", tc.model, raw))
+			require.NoError(t, cost.AddRequest(table, "fixture", "gpt-6.2-sol", raw))
 			require.Equal(t, tc.wantCost, cost.Range())
+		})
+	}
+	// Official rates (input / cache write / cached input / output per 1M tokens);
+	// input above 272K tokens prices the whole request at the long-context rates.
+	for _, tc := range []struct {
+		name, model                   string
+		input, cached, writes, output int
+		want                          float64
+	}{
+		{"gpt-6.3-astra short", "openai/gpt-6.3-astra", 100, 40, 10, 20, (50*8 + 10*10 + 40*0.40 + 20*40) / 1e6},
+		{"gpt-6.3-astra long", "gpt-6.3-astra", 300_000, 100_000, 50_000, 10_000, (150_000*16 + 50_000*20 + 100_000*0.80 + 10_000*60) / 1e6},
+		{"gpt-5.6-terra short", "gpt-5.6-terra", 100, 40, 10, 20, (50*2 + 10*2.50 + 40*0.20 + 20*12) / 1e6},
+		{"gpt-5.6-terra long", "gpt-5.6-terra", 300_000, 100_000, 50_000, 10_000, (150_000*4 + 50_000*5 + 100_000*0.40 + 10_000*18) / 1e6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, exact, err := table.PriceCodexRequest("fixture", tc.model, CodexTokens{
+				InputTokens: new(tc.input), CachedInputTokens: new(tc.cached),
+				CacheWriteInputTokens: new(tc.writes), OutputTokens: new(tc.output),
+			})
+			require.NoError(t, err)
+			require.InDelta(t, tc.want, *exact, 1e-9)
 		})
 	}
 	require.Nil(t, CodexUncachedInput(new(100), new(101), nil))
