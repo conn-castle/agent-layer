@@ -58,5 +58,26 @@ func TestCodexUsageAndPricing(t *testing.T) {
 			require.Equal(t, tc.wantCost, cost.Range())
 		})
 	}
+	// Official rates (input / cache write / cached input / output per 1M tokens);
+	// input above 272K tokens prices the whole request at the long-context rates.
+	for _, tc := range []struct {
+		name, model                   string
+		input, cached, writes, output int
+		want                          float64
+	}{
+		{"gpt-6.3-astra short", "openai/gpt-6.3-astra", 100, 40, 10, 20, (50*8 + 10*10 + 40*0.40 + 20*40) / 1e6},
+		{"gpt-6.3-astra long", "gpt-6.3-astra", 300_000, 100_000, 50_000, 10_000, (150_000*16 + 50_000*20 + 100_000*0.80 + 10_000*60) / 1e6},
+		{"gpt-5.6-terra short", "gpt-5.6-terra", 100, 40, 10, 20, (50*2 + 10*2.50 + 40*0.20 + 20*12) / 1e6},
+		{"gpt-5.6-terra long", "gpt-5.6-terra", 300_000, 100_000, 50_000, 10_000, (150_000*4 + 50_000*5 + 100_000*0.40 + 10_000*18) / 1e6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, exact, err := table.PriceCodexRequest("fixture", tc.model, CodexTokens{
+				InputTokens: new(tc.input), CachedInputTokens: new(tc.cached),
+				CacheWriteInputTokens: new(tc.writes), OutputTokens: new(tc.output),
+			})
+			require.NoError(t, err)
+			require.InDelta(t, tc.want, *exact, 1e-9)
+		})
+	}
 	require.Nil(t, CodexUncachedInput(new(100), new(101), nil))
 }

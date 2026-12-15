@@ -340,37 +340,50 @@ const codexResumed = `{"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}
 `
 
 func TestDispatchCodexUsageCountsOnlyCurrentInvocation(t *testing.T) {
-	req, session := runUsageFixture(t, AgentCodex, "codex", `
+	// Official short-context rates in USD per 1M tokens.
+	for _, tc := range []struct {
+		model                      string
+		input, write, read, output float64
+	}{
+		{"gpt-6.2-sol", 2, 2.50, 0.10, 10},
+		{"gpt-6.3-astra", 8, 10, 0.40, 40},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			model := strings.NewReplacer("gpt-6.2-sol", tc.model)
+			req, session := runUsageFixture(t, AgentCodex, "codex", `
 dir="$CODEX_HOME/sessions/2026/12/08"
 mkdir -p "$dir"
 rollout="$dir/rollout-2026-12-08T06-30-34-11111111-1111-4111-8111-111111111111.jsonl"
 if [ ! -e "$rollout" ]; then
   cat > "$rollout" <<'JSONL'
-`+codexHistory+`JSONL
+`+model.Replace(codexHistory)+`JSONL
 else
   cat >> "$rollout" <<'JSONL'
-`+codexResumed+`JSONL
+`+model.Replace(codexResumed)+`JSONL
 fi
 printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'
 `, "")
-	fresh := dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted)
-	require.Equal(t, "gpt-6.2-sol", fresh.Model)
-	require.Equal(t, new(50), fresh.InputTokens)
-	require.Equal(t, new(4), fresh.ThinkingTokens)
-	require.InDelta(t, (50*2+40*0.10+10*2.50+10*10)/1e6, *fresh.EstimatedCostUSD, 1e-12)
-	require.Equal(t, CostEstimatedAPIEquivalent, fresh.CostKind)
+			fresh := dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted)
+			require.Equal(t, tc.model, fresh.Model)
+			require.Equal(t, new(50), fresh.InputTokens)
+			require.Equal(t, new(4), fresh.ThinkingTokens)
+			require.InDelta(t, (50*tc.input+40*tc.read+10*tc.write+10*tc.output)/1e6, *fresh.EstimatedCostUSD, 1e-12)
+			require.Equal(t, CostEstimatedAPIEquivalent, fresh.CostKind)
 
-	resumed := continueUsageFixture(t, req, session, "")
-	require.Equal(t, session.ProviderSessionID, resumed.ProviderSessionID)
-	usage := dispatchUsage(t, req.Root, resumed.RunID, dispatchStateCompleted)
-	require.Equal(t, "gpt-6.2-sol", usage.Model)
-	require.Equal(t, new(16), usage.InputTokens)
-	require.Equal(t, new(15), usage.CachedInputTokens)
-	require.Equal(t, new(4), usage.CacheCreationTokens)
-	require.Equal(t, new(6), usage.OutputTokens)
-	require.Equal(t, new(0), usage.ThinkingTokens)
-	require.InDelta(t, (16*2+15*0.10+4*2.50+6*10)/1e6, *usage.EstimatedCostUSD, 1e-12)
-	require.Equal(t, fresh, dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted))
+			resumed := continueUsageFixture(t, req, session, "")
+			require.Equal(t, session.ProviderSessionID, resumed.ProviderSessionID)
+			usage := dispatchUsage(t, req.Root, resumed.RunID, dispatchStateCompleted)
+			require.Equal(t, tc.model, usage.Model)
+			require.Equal(t, new(16), usage.InputTokens)
+			require.Equal(t, new(15), usage.CachedInputTokens)
+			require.Equal(t, new(4), usage.CacheCreationTokens)
+			require.Equal(t, new(6), usage.OutputTokens)
+			require.Equal(t, new(0), usage.ThinkingTokens)
+			require.InDelta(t, (16*tc.input+15*tc.read+4*tc.write+6*tc.output)/1e6, *usage.EstimatedCostUSD, 1e-12)
+			require.Equal(t, CostEstimatedAPIEquivalent, usage.CostKind)
+			require.Equal(t, fresh, dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted))
+		})
+	}
 }
 
 func TestCodexResumeUsesNewestRolloutAndReconcilesEstimate(t *testing.T) {
