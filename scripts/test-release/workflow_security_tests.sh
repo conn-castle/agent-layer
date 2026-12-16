@@ -575,6 +575,27 @@ run_ci_changes_tests() {
     git commit -qm "rename site file into docs"
     rename_site_sha="$(git rev-parse HEAD)"
 
+    # Branch 8: add new Go/shell source files directly under docs/ and site/ (no rename; must trigger code=true)
+    git checkout -qb pr-add-docs-go "$base_sha"
+    mkdir -p docs/example
+    printf 'package main\nfunc main() {}\n' > docs/example/main.go
+    git add docs/example/main.go
+    git commit -qm "add go file under docs"
+    add_docs_go_sha="$(git rev-parse HEAD)"
+
+    git checkout -qb pr-add-site-go "$base_sha"
+    mkdir -p site/tools
+    printf 'package tools\n' > site/tools/check_test.go
+    git add site/tools/check_test.go
+    git commit -qm "add go test under site"
+    add_site_go_sha="$(git rev-parse HEAD)"
+
+    git checkout -qb pr-add-docs-sh "$base_sha"
+    printf '#!/usr/bin/env bash\necho hi\n' > docs/helper.sh
+    git add docs/helper.sh
+    git commit -qm "add shell script under docs"
+    add_docs_sh_sha="$(git rev-parse HEAD)"
+
     printf '%s\n' "$base_sha" > "$fixture/base_sha"
     printf '%s\n' "$docs_pr_sha" > "$fixture/docs_pr_sha"
     printf '%s\n' "$site_pr_sha" > "$fixture/site_pr_sha"
@@ -586,9 +607,12 @@ run_ci_changes_tests() {
     printf '%s\n' "$code_c5_mixed_sha" > "$fixture/code_c5_mixed_sha"
     printf '%s\n' "$rename_go_sha" > "$fixture/rename_go_sha"
     printf '%s\n' "$rename_site_sha" > "$fixture/rename_site_sha"
+    printf '%s\n' "$add_docs_go_sha" > "$fixture/add_docs_go_sha"
+    printf '%s\n' "$add_site_go_sha" > "$fixture/add_site_go_sha"
+    printf '%s\n' "$add_docs_sh_sha" > "$fixture/add_docs_sh_sha"
   )
 
-  local base_sha docs_pr_sha site_pr_sha planner_pr_sha manifest_pr_sha code_c1_sha code_c2_docs_sha code_c3_web_sha code_c5_mixed_sha rename_go_sha rename_site_sha
+  local base_sha docs_pr_sha site_pr_sha planner_pr_sha manifest_pr_sha code_c1_sha code_c2_docs_sha code_c3_web_sha code_c5_mixed_sha rename_go_sha rename_site_sha add_docs_go_sha add_site_go_sha add_docs_sh_sha
   base_sha="$(<"$fixture/base_sha")"
   docs_pr_sha="$(<"$fixture/docs_pr_sha")"
   site_pr_sha="$(<"$fixture/site_pr_sha")"
@@ -600,6 +624,9 @@ run_ci_changes_tests() {
   code_c5_mixed_sha="$(<"$fixture/code_c5_mixed_sha")"
   rename_go_sha="$(<"$fixture/rename_go_sha")"
   rename_site_sha="$(<"$fixture/rename_site_sha")"
+  add_docs_go_sha="$(<"$fixture/add_docs_go_sha")"
+  add_site_go_sha="$(<"$fixture/add_site_go_sha")"
+  add_docs_sh_sha="$(<"$fixture/add_docs_sh_sha")"
 
   cat >"$mock_bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -823,6 +850,14 @@ EOF
     --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$rename_go_sha"
   run_ci_case "pr-rename-site-into-docs" "false" "true" \
     --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$rename_site_sha"
+
+  # 15. Newly added source files (.go, .sh) under docs/ or site/ (with no rename source) must trigger code=true.
+  run_ci_case "pr-add-docs-go" "true" "false" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$add_docs_go_sha"
+  run_ci_case "pr-add-site-go" "true" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$add_site_go_sha"
+  run_ci_case "pr-add-docs-sh" "true" "false" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$add_docs_sh_sha"
 
   # 15. Any git diff failure (primary, PR reuse delta, push reuse delta) fails closed to code=true website=true.
   jq -cn --arg sha "$base_sha" '{workflow_runs:[{

@@ -65,10 +65,16 @@ is_docs_only_path() {
   local path="$1"
   case "$path" in
     # Planner UI assets are validated by Go tests in internal/benchmark as well as JS tests.
-    site/static/deepswe-planner/*|site/pages/deltaselect-tool.jsx)
+    site/static/deepswe-planner/*)
       return 1
       ;;
-    docs/*|site/*|README.md|CHANGELOG.md|LICENSE.md|context7.json)
+    docs/*.md|docs/*.mdx|docs/*.txt|docs/*.png|docs/*.jpg|docs/*.jpeg|docs/*.webp|docs/*.gif|docs/*.svg)
+      return 0
+      ;;
+    site/*.md|site/*.mdx|site/*.txt|site/*.png|site/*.jpg|site/*.jpeg|site/*.webp|site/*.gif|site/*.svg|site/*.ico|site/*.css)
+      return 0
+      ;;
+    README.md|CHANGELOG.md|LICENSE.md|context7.json)
       return 0
       ;;
     *)
