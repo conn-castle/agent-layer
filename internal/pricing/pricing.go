@@ -67,6 +67,9 @@ func (table Table) PriceStream(label, provider, model string, usage StreamUsage)
 	}
 	cacheRead, creation, contextKnown := 0, 0, true
 	if usage.CacheReadInputTokens == nil {
+		if provider == "muse" {
+			return CostRange{}, fmt.Errorf("muse usage %s is missing cached_tokens", label)
+		}
 		contextKnown = false
 	} else {
 		cacheRead = *usage.CacheReadInputTokens
@@ -192,7 +195,7 @@ func Parse(data []byte) (Table, error) {
 		return Table{}, fmt.Errorf("decode embedded API pricing: %w", err)
 	}
 	if table.UnitTokens != 1_000_000 || len(table.Providers["codex"]) == 0 ||
-		len(table.Providers["grok"]) == 0 || len(table.Providers["antigravity"]) == 0 {
+		len(table.Providers["grok"]) == 0 || len(table.Providers["antigravity"]) == 0 || len(table.Providers["muse"]) == 0 {
 		return Table{}, fmt.Errorf("embedded API pricing is incomplete")
 	}
 	for provider, models := range table.Providers {

@@ -194,6 +194,9 @@ func countDelta(before, after *int) *int {
 func museUsage(payload map[string]any) *Usage {
 	models, _ := payload[museModelsKey].([]map[string]any)
 	calls := usageInteger(payload, "calls")
+	// Each model accounts for at least one call. Only equal totals prove
+	// that every model's input came from a single request.
+	aggregated := calls == nil || *calls != len(models)
 	var total *Usage
 	for _, item := range models {
 		raw, _ := mapValueV013(item, jsonPayloadKey)
@@ -206,7 +209,7 @@ func museUsage(payload map[string]any) *Usage {
 			CacheReadInputTokens:   usageInteger(raw, "cached_tokens"),
 			ReasoningTokens:        usageInteger(raw, "reasoning_tokens"),
 			InputIncludesCacheRead: true,
-			Aggregated:             calls != nil && *calls > 1,
+			Aggregated:             aggregated,
 		}, nil)
 		if usage == nil {
 			usage = &Usage{Model: model}

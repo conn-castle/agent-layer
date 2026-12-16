@@ -901,12 +901,19 @@ Claude and Grok report their own cost. Codex, Antigravity, and Muse costs are
 API-equivalent estimates.
 
 Muse subtracts `cached_tokens` from the reported input total to get
-`input_tokens`. Missing or inconsistent counts leave `input_tokens` omitted.
+`input_tokens`. Missing or inconsistent counts leave both `input_tokens` and
+the cost estimate omitted.
 Automatic cache writes use the ordinary input rate, so Muse omits
 `cache_creation_tokens`. Estimates use [Meta Model API Standard rates](https://dev.meta.ai/docs/pricing-rate-limits).
+The table's `effective_from` dates document the rates. Dispatch uses the
+embedded rates without applying historical promotions such as Ember 1.1's
+free period through December 15, 2026.
+
 For Muse Ember 1.0, requests above 200,000 input tokens including cache reads
-use higher rates for the entire request. When a multi-call total exceeds that
-threshold, dispatch estimates the midpoint between the two rates.
+use higher rates for the entire request. When the run reports one call per
+model, dispatch prices each model at its exact tier. Otherwise, an Ember 1.0
+total above that threshold may span requests, so dispatch uses the midpoint
+of the two estimates.
 
 Usage is saved with the invocation. A Codex continuation reports the increase
 in session counters during that invocation. When the Codex cache-write count
