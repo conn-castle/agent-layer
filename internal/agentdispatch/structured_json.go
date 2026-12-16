@@ -148,6 +148,11 @@ func (p *selectiveJSONReader) next() (structuredRecord, error) {
 	if err := p.readObject(p.record.Fields, nil, 1); err != nil {
 		return structuredRecord{}, err
 	}
+	// The payload can precede payload_type in the JSON object.
+	if p.record.Fields["payload_type"] != "run.usage" {
+		payload, _ := mapValueV013(p.record.Fields, jsonPayloadKey)
+		delete(payload, "calls")
+	}
 	result := *p.record
 	p.record = nil
 	return result, nil
@@ -358,7 +363,7 @@ func (p *selectiveJSONReader) readValue(result map[string]any, path []string, de
 	default:
 		if first == '-' || first >= '0' && first <= '9' {
 			p.setClaudeScalar(path, "", false)
-			return p.readNumber(first, result, path)
+			return p.readNumber(first, result, path, depth)
 		}
 		return fmt.Errorf("structured event contains invalid JSON value")
 	}
@@ -586,7 +591,7 @@ func (p *selectiveJSONReader) readLiteral(remainder string) error {
 	return nil
 }
 
-func (p *selectiveJSONReader) readNumber(first byte, result map[string]any, path []string) error {
+func (p *selectiveJSONReader) readNumber(first byte, result map[string]any, path []string, depth int) error {
 	var encoded [64]byte
 	encoded[0] = first
 	length := 1
@@ -614,7 +619,7 @@ func (p *selectiveJSONReader) readNumber(first byte, result map[string]any, path
 	if err := json.Unmarshal(encoded[:length], &number); err != nil {
 		return fmt.Errorf("structured event contains an invalid JSON number: %w", err)
 	}
-	if retainedStructuredPath(path) || retainedUsageNumberPath(path) {
+	if retainedStructuredPath(path) || retainedUsageNumberPath(path, depth) {
 		setStructuredPath(result, path, number)
 	}
 	return nil
@@ -674,10 +679,14 @@ func retainedStructuredPath(path []string) bool {
 			(path[2] == usageInputTokenKey || path[2] == usageOutputTokenKey || path[2] == "thinking_tokens" || path[2] == "cache_read_tokens" || path[2] == "total_tokens"))
 }
 
-// retainedUsageNumberPath covers the Claude per-model and Muse per-model usage
+// retainedUsageNumberPath covers Claude per-model and Muse run and model usage
 // counters. They are retained only as numbers, so a value of another type is
 // neither stored nor able to fail the event.
-func retainedUsageNumberPath(path []string) bool {
+func retainedUsageNumberPath(path []string, depth int) bool {
+	if len(path) == 2 {
+		// Array elements share their parent's path. Only accept a scalar count.
+		return depth == 3 && path[0] == jsonPayloadKey && path[1] == "calls"
+	}
 	if len(path) != 3 {
 		return false
 	}

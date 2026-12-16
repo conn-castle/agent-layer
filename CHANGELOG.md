@@ -3,6 +3,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+- Muse dispatches now estimate token costs at Meta Model API Standard rates for Wonder 1.0, Ember 1.0 and 1.1, and Spark 1.1 through 1.3. `al dispatch options` and MCP `dispatch_options` list the priced models. Wonder Full remains unpriced.
+
+### Fixed
+- Muse dispatches now report uncached `input_tokens` when Muse supplies valid input and cache-read counts, including for unpriced models.
+
 ## v1.9.5 - 2026-12-15
 
 ### Added

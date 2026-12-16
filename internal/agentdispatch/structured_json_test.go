@@ -124,6 +124,7 @@ func TestStructuredEventParserRetainsOnlyAllowlistedFields(t *testing.T) {
 	record, err := parseStructuredEvent(t, `{`+
 		`"transcript":"`+unselected+`",`+
 		`"type":"agent_message",`+
+		`"payload":{"calls":2,"kind":"other"},`+
 		`"usage":{"input_tokens":1024,"cache":null},`+
 		`"tools":["read","write"],`+
 		`"is_error":false,`+
@@ -137,6 +138,9 @@ func TestStructuredEventParserRetainsOnlyAllowlistedFields(t *testing.T) {
 	// decide how much memory a dispatch holds.
 	if _, retained := record.Fields["transcript"]; retained {
 		t.Fatalf("unselected provider content was retained: %#v", record.Fields)
+	}
+	if payload, _ := mapValueV013(record.Fields, jsonPayloadKey); payload["calls"] != nil {
+		t.Fatalf("retained calls outside run.usage: %#v", payload)
 	}
 	usage, retained := record.Fields["usage"].(map[string]any)
 	if !retained || len(usage) != 1 || usage["input_tokens"] == nil {

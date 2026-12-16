@@ -828,8 +828,12 @@ func TestPricingRateValidationAndCurrentModels(t *testing.T) {
 	// Malformed pricing entries fail at load time (missing short_context key or long_context band).
 	missingShortKey := "unit_tokens: 1000000\nproviders:\n" +
 		"  codex: {m: {effective_from: 2026-11-29, source_url: https://example.test, reasoning_output: included_in_output, long_context_threshold_tokens: 0, rates: {short_context: {uncached_input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 0.1}}}}\n" +
-		"  grok: {m: {effective_from: 2026-11-29, source_url: https://example.test, reasoning_output: included_in_output, long_context_threshold_tokens: 0, rates: {short_context: {uncached_input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 0.1, output_tokens: 2}}}}\n" +
-		"  antigravity: {m: {effective_from: 2026-11-29, source_url: https://example.test, reasoning_output: included_in_output, long_context_threshold_tokens: 0, rates: {short_context: {uncached_input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 0.1, output_tokens: 2}}}}\n"
+		"  grok: &valid {m: {effective_from: 2026-11-29, source_url: https://example.test, reasoning_output: included_in_output, long_context_threshold_tokens: 0, rates: {short_context: {uncached_input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 0.1, output_tokens: 2}}}}\n" +
+		"  antigravity: *valid\n" +
+		"  muse: *valid\n"
+	_, err = pricing.Parse([]byte(strings.TrimSuffix(missingShortKey, "  muse: *valid\n")))
+	require.ErrorContains(t, err, "embedded API pricing is incomplete")
+
 	_, err = pricing.Parse([]byte(missingShortKey))
 	require.ErrorContains(t, err, "incomplete short_context rates")
 

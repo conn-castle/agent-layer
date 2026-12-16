@@ -250,16 +250,19 @@ func TestDispatchMuseUsageCountsOnlyInvocationRuns(t *testing.T) {
 	req, session := runUsageFixture(t, AgentMuse, "muse", museUsageStub+`
 emit session session.run.linked "{$(run root)}"
 emit exec.usage run.usage "{$(run prior),\"models\":[{\"model\":\"muse-wonder-1.0\",\"input_tokens\":900,\"output_tokens\":900}]}"
-emit exec.usage run.usage "{$(run root),\"models\":[{\"model\":\"muse-wonder-1.0\",\"calls\":1,\"input_tokens\":100,\"cached_tokens\":40,\"output_tokens\":12,\"reasoning_tokens\":3}]}"
+emit exec.usage run.usage "{$(run root),\"calls\":1,\"models\":[{\"model\":\"muse-wonder-1.0\",\"input_tokens\":100,\"cached_tokens\":40,\"output_tokens\":12,\"reasoning_tokens\":3}]}"
 emit session run.terminal.completed "{$(run root),\"terminal\":\"completed\",\"text\":\"done\"}"
 `, "")
 	usage := dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted)
 	require.Equal(t, "muse-wonder-1.0", usage.Model)
-	require.Nil(t, usage.InputTokens)
+	require.Equal(t, new(60), usage.InputTokens)
+	require.Nil(t, usage.CacheCreationTokens)
 	require.Equal(t, new(40), usage.CachedInputTokens)
 	require.Equal(t, new(12), usage.OutputTokens)
 	require.Equal(t, new(3), usage.ThinkingTokens)
-	require.Nil(t, usage.CostUSD)
+	require.Equal(t, new(0.000488), usage.EstimatedCostUSD)
+	require.Equal(t, usage.EstimatedCostUSD, usage.CostUSD)
+	require.Equal(t, CostEstimatedAPIEquivalent, usage.CostKind)
 }
 
 func TestDispatchMuseUsageAcrossBackgroundRuns(t *testing.T) {
@@ -292,7 +295,7 @@ emit exec.usage run.usage "{$(run second),\"models\":[{\"model\":\"muse\",\"inpu
 	}
 }
 
-func TestMuseUsageForRecoveredRootAndOversizedPayload(t *testing.T) {
+func TestMuseRunUsage(t *testing.T) {
 	event := func(kind, payloadType, payload string) string {
 		return `{"schema_version":1,"stream":{"kind":"` + kind + `","id":"session"},"payload_type":"` + payloadType + `","payload":{` + payload + `}}` + "\n"
 	}
@@ -312,6 +315,40 @@ func TestMuseUsageForRecoveredRootAndOversizedPayload(t *testing.T) {
 		return summarizeUsage(answer.Usage)
 	}
 	terminal := event("session", "run.terminal.completed", run("root")+`,"terminal":"completed","text":"done"`)
+
+	const ember = `{"model":"muse-ember-1.0","input_tokens":210000,"cached_tokens":10000,"output_tokens":20}`
+	const wonder = `{"model":"muse-wonder-1.0","input_tokens":100,"cached_tokens":40,"output_tokens":12}`
+	for _, tc := range []struct {
+		payload string
+		input   *int
+		cost    *float64
+	}{
+		{`"models":[{"model":"muse-wonder-full-1.0","input_tokens":100,"cached_tokens":40,"output_tokens":12}]`, new(60), nil},
+		{`"models":[{"model":"muse-wonder-full-1.0","input_tokens":100,"output_tokens":12}]`, nil, nil},
+		{`"models":[{"model":"muse-wonder-1.0","input_tokens":10,"cached_tokens":11,"output_tokens":12}]`, nil, nil},
+		{`"models":[{"model":"muse-wonder-1.0","input_tokens":100,"output_tokens":12}]`, nil, nil},
+		{`"calls":1,"models":[{"model":"muse-ember-1.0","input_tokens":210000,"output_tokens":20}]`, nil, nil},
+		{`"models":[{"model":"muse-ember-1.0","input_tokens":200000,"cached_tokens":10000,"output_tokens":20}]`, new(190000), new(0.01905)},
+		{`"models":[` + ember + `]`, new(200000), new(0.0401)},
+		{`"calls":0,"models":[` + ember + `]`, new(200000), new(0.0401)},
+		{`"calls":[1],"models":[` + ember + `]`, new(200000), new(0.0401)},
+		{`"calls":2,"models":[` + ember + `]`, new(200000), new(0.0401)},
+		{`"calls":1,"models":[` + ember + `]`, new(200000), new(0.06015)},
+		{`"calls":2,"models":[` + ember + "," + wonder + `]`, new(200060), new(0.06015 + 0.000488)},
+		{`"calls":3,"models":[` + ember + "," + wonder + `]`, new(200060), new(0.0401 + 0.000488)},
+	} {
+		stream := event("session", "session.run.linked", run("root")) + event("exec.usage", "run.usage", run("root")+","+tc.payload) + terminal
+		usage := answerUsage(t, stream)
+		require.Equal(t, tc.input, usage.InputTokens)
+		require.Nil(t, usage.CacheCreationTokens)
+		if tc.cost == nil {
+			require.Nil(t, usage.EstimatedCostUSD, tc.payload)
+		} else {
+			require.NotNil(t, usage.EstimatedCostUSD, tc.payload)
+			require.InDelta(t, *tc.cost, *usage.EstimatedCostUSD, 1e-12, tc.payload)
+		}
+		require.Equal(t, usage.EstimatedCostUSD, usage.CostUSD)
+	}
 
 	// Resumed output can start after the root link, beside another run's events.
 	recovered := event("exec.usage", "run.usage", run("root")+`,"models":[{"model":"muse","input_tokens":120,"output_tokens":2},{"model":"other","input_tokens":30,"output_tokens":3}]`) +
@@ -476,7 +513,7 @@ func TestDispatchUsageFromLegacyRecords(t *testing.T) {
 		{AgentCodex, "", new(0), new(50)},
 		{AgentCodex, "", nil, new(50)},
 		{AgentGrok, "legacy-model", new(5), new(45)},
-		{AgentMuse, "", nil, nil},
+		{AgentMuse, "", nil, new(50)},
 	} {
 		run, _ := newWaitTestRun(t, root)
 		run.Record.Agent = tc.agent

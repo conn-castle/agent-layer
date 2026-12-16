@@ -59,7 +59,10 @@ func (record RunRecord) invocationUsage() *Usage {
 			ReasoningOutputTokens: usage.ThinkingTokens,
 		}).Tokens()
 	case AgentGrok, AgentMuse:
-		usage.InputTokens = pricing.UncachedInput(usage.InputTokens, usage.CachedInputTokens, usage.CacheCreationTokens)
+		usage.InputTokens = (pricing.StreamUsage{
+			InputTokens: usage.InputTokens, CacheReadInputTokens: usage.CachedInputTokens,
+			CacheCreationTokens: usage.CacheCreationTokens, InputIncludesCacheRead: true,
+		}).Tokens(record.Agent).InputTokens
 	}
 	switch record.Agent {
 	case AgentClaude, AgentCodex, AgentMuse:
@@ -70,7 +73,7 @@ func (record RunRecord) invocationUsage() *Usage {
 }
 
 func streamUsage(provider, model string, tokens pricing.StreamUsage, reported *float64) *Usage {
-	normalized := tokens.Tokens()
+	normalized := tokens.Tokens(provider)
 	if normalized == (pricing.Tokens{}) && reported == nil {
 		return nil
 	}
@@ -190,6 +193,10 @@ func countDelta(before, after *int) *int {
 // museUsage totals the per-model counters in one Muse run.usage payload.
 func museUsage(payload map[string]any) *Usage {
 	models, _ := payload[museModelsKey].([]map[string]any)
+	calls := usageInteger(payload, "calls")
+	// Each model accounts for at least one call. Only equal totals prove
+	// that every model's input came from a single request.
+	aggregated := calls == nil || *calls != len(models)
 	var total *Usage
 	for _, item := range models {
 		raw, _ := mapValueV013(item, jsonPayloadKey)
@@ -202,6 +209,7 @@ func museUsage(payload map[string]any) *Usage {
 			CacheReadInputTokens:   usageInteger(raw, "cached_tokens"),
 			ReasoningTokens:        usageInteger(raw, "reasoning_tokens"),
 			InputIncludesCacheRead: true,
+			Aggregated:             aggregated,
 		}, nil)
 		if usage == nil {
 			usage = &Usage{Model: model}

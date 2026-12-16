@@ -52,11 +52,20 @@ func tokenValue(n *int) int {
 	return *n
 }
 
+// cacheWrites counts separately billed writes for arithmetic only. Muse
+// includes automatic writes in ordinary input and reports no write counter.
+func (u StreamUsage) cacheWrites(provider string) *int {
+	if provider == "muse" && u.CacheCreationTokens == nil {
+		return new(0)
+	}
+	return u.CacheCreationTokens
+}
+
 // Tokens converts the raw stream counts to dispatch usage.
-func (u StreamUsage) Tokens() Tokens {
+func (u StreamUsage) Tokens(provider string) Tokens {
 	input := u.InputTokens
 	if u.InputIncludesCacheRead {
-		input = UncachedInput(input, u.CacheReadInputTokens, u.CacheCreationTokens)
+		input = UncachedInput(input, u.CacheReadInputTokens, u.cacheWrites(provider))
 	} else if input != nil && *input < 0 {
 		input = nil
 	}
