@@ -23,14 +23,33 @@ func TestStreamUsageDisjointInputAndPricing(t *testing.T) {
 			InputTokens: new(100), CacheReadInputTokens: tc.read, CacheCreationTokens: tc.write,
 			OutputTokens: new(20), ReasoningTokens: new(8), InputIncludesCacheRead: true,
 		}
-		require.Equal(t, tc.wantInput, raw.Tokens().InputTokens)
+		require.Equal(t, tc.wantInput, raw.Tokens("grok").InputTokens)
 		cost, err := table.PriceStream("fixture", "grok", "grok-4.5", raw)
 		require.Equal(t, tc.wantCost == nil, err != nil)
 		if tc.wantCost != nil {
 			require.InDelta(t, *tc.wantCost, cost.Midpoint(), 1e-12)
 		}
 	}
-	require.Nil(t, (StreamUsage{InputTokens: new(-1)}).Tokens().InputTokens)
+	require.Nil(t, (StreamUsage{InputTokens: new(-1)}).Tokens("antigravity").InputTokens)
+}
+
+func TestMuseEmberContextPricing(t *testing.T) {
+	table, err := Load()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		input int
+		want  float64
+	}{
+		{200000, (190000*0.10 + 10000*0.004 + 20*0.50) / 1e6},
+		{200001, (190001*0.30 + 10000*0.012 + 20*1.50) / 1e6},
+	} {
+		cost, err := table.PriceStream("fixture", "muse", "muse-ember-1.0", StreamUsage{
+			InputTokens: new(tc.input), CacheReadInputTokens: new(10000), OutputTokens: new(20), InputIncludesCacheRead: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, cost.Minimum, cost.Maximum)
+		require.InDelta(t, tc.want, cost.Minimum, 1e-12)
+	}
 }
 
 func TestCodexUsageAndPricing(t *testing.T) {

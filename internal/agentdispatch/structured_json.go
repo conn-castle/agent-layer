@@ -689,7 +689,7 @@ func retainedUsageNumberPath(path []string) bool {
 		}
 	case path[0] == jsonPayloadKey && path[1] == museModelsKey:
 		switch path[2] {
-		case usageInputTokenKey, "cached_tokens", usageOutputTokenKey, "reasoning_tokens":
+		case "calls", usageInputTokenKey, "cached_tokens", usageOutputTokenKey, "reasoning_tokens":
 			return true
 		}
 	}

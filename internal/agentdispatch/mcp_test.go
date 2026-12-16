@@ -243,7 +243,7 @@ func checkOptionsPricing(t *testing.T, agents []AgentOption) {
 	}
 	want := map[string]CostKind{
 		AgentClaude:      CostProviderReported,
-		AgentMuse:        CostUnavailable,
+		AgentMuse:        CostEstimatedAPIEquivalent,
 		AgentCodex:       CostEstimatedAPIEquivalent,
 		AgentAntigravity: CostEstimatedAPIEquivalent,
 		AgentGrok:        CostEstimatedAPIEquivalent,
@@ -251,7 +251,7 @@ func checkOptionsPricing(t *testing.T, agents []AgentOption) {
 	for _, agent := range agents {
 		got := agent.Pricing
 		kind, ok := want[agent.Agent]
-		if !ok || got.Kind != kind || got.Models == nil || (got.Reason != "") != (agent.Agent == AgentMuse) {
+		if !ok || got.Kind != kind || got.Models == nil || got.Reason != "" {
 			t.Fatalf("%s pricing = %+v, want %q", agent.Agent, got, kind)
 		}
 		if got.ProviderReported != (agent.Agent == AgentClaude || agent.Agent == AgentGrok) {
@@ -260,6 +260,11 @@ func checkOptionsPricing(t *testing.T, agents []AgentOption) {
 		delete(want, agent.Agent)
 		if !slices.Equal(got.Models, slices.Sorted(maps.Keys(table.Providers[agent.Agent]))) {
 			t.Fatalf("%s priced models = %v, want all table keys in order", agent.Agent, got.Models)
+		}
+		if agent.Agent == AgentMuse && !slices.Equal(got.Models, []string{
+			"muse-ember-1.0", "muse-ember-1.1", "muse-spark-1.1", "muse-spark-1.2", "muse-spark-1.3", "muse-wonder-1.0",
+		}) {
+			t.Errorf("unexpected Muse pricing coverage: %v", got.Models)
 		}
 		if agent.Agent == AgentCodex && !slices.Contains(got.Models, "gpt-6.3-astra") {
 			t.Error("missing canonical Codex price for gpt-6.3-astra")

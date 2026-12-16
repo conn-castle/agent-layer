@@ -59,7 +59,10 @@ func (record RunRecord) invocationUsage() *Usage {
 			ReasoningOutputTokens: usage.ThinkingTokens,
 		}).Tokens()
 	case AgentGrok, AgentMuse:
-		usage.InputTokens = pricing.UncachedInput(usage.InputTokens, usage.CachedInputTokens, usage.CacheCreationTokens)
+		usage.InputTokens = (pricing.StreamUsage{
+			InputTokens: usage.InputTokens, CacheReadInputTokens: usage.CachedInputTokens,
+			CacheCreationTokens: usage.CacheCreationTokens, InputIncludesCacheRead: true,
+		}).Tokens(record.Agent).InputTokens
 	}
 	switch record.Agent {
 	case AgentClaude, AgentCodex, AgentMuse:
@@ -70,7 +73,7 @@ func (record RunRecord) invocationUsage() *Usage {
 }
 
 func streamUsage(provider, model string, tokens pricing.StreamUsage, reported *float64) *Usage {
-	normalized := tokens.Tokens()
+	normalized := tokens.Tokens(provider)
 	if normalized == (pricing.Tokens{}) && reported == nil {
 		return nil
 	}
@@ -195,13 +198,14 @@ func museUsage(payload map[string]any) *Usage {
 		raw, _ := mapValueV013(item, jsonPayloadKey)
 		raw, _ = mapValueV013(raw, museModelsKey)
 		model, _ := raw[modelParameter].(string)
-		// Muse run.usage reports inclusive input without a cache-write count.
+		calls := usageInteger(raw, "calls")
 		usage := streamUsage(AgentMuse, model, pricing.StreamUsage{
 			InputTokens:            usageInteger(raw, usageInputTokenKey),
 			OutputTokens:           usageInteger(raw, usageOutputTokenKey),
 			CacheReadInputTokens:   usageInteger(raw, "cached_tokens"),
 			ReasoningTokens:        usageInteger(raw, "reasoning_tokens"),
 			InputIncludesCacheRead: true,
+			Aggregated:             calls != nil && *calls > 1,
 		}, nil)
 		if usage == nil {
 			usage = &Usage{Model: model}

@@ -71,10 +71,10 @@ func (table Table) PriceStream(label, provider, model string, usage StreamUsage)
 	} else {
 		cacheRead = *usage.CacheReadInputTokens
 	}
-	if usage.CacheCreationTokens == nil {
+	if writes := usage.cacheWrites(provider); writes == nil {
 		contextKnown = false
 	} else {
-		creation = *usage.CacheCreationTokens
+		creation = *writes
 	}
 	if cacheRead < 0 || creation < 0 {
 		return CostRange{}, fmt.Errorf("%s usage %s has invalid cache token counts", provider, label)

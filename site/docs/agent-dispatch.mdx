@@ -50,8 +50,8 @@ To check pricing before dispatch, read `agents[].pricing` in this response or in
 When `pricing.provider_reported` is true (Claude and Grok), dispatch prefers the provider's USD cost when available. Grok can report a cost even for models outside `pricing.models`. The list covers fallback estimates if Grok omits `costUsdTicks`.
 
 - When `pricing.kind` is `provider_reported` (Claude), the provider supplies USD cost across aliases and `pricing.models` is empty.
-- For `estimated_api_equivalent` (Codex, Antigravity, Grok), look for the model ID in the sorted `pricing.models` array. For Codex only, remove a leading `openai/` before matching. For example, `openai/gpt-6.3-astra` matches `gpt-6.3-astra`.
-- For `unavailable` (Muse), `pricing.models` is empty and `pricing.reason` explains why.
+- For `estimated_api_equivalent` (Codex, Antigravity, Grok, Muse), look for the model ID in the sorted `pricing.models` array. For Codex only, remove a leading `openai/` before matching. For example, `openai/gpt-6.3-astra` matches `gpt-6.3-astra`. Muse estimates use Meta Model API Standard rates and exclude subscription-only Wonder Full.
+- For `unavailable`, `pricing.models` is empty and `pricing.reason` explains why.
 
 Then call `agent-layer.dispatch_start` with:
 
