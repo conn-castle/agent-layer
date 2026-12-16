@@ -367,9 +367,6 @@ func detectHomebrewInstallation(ctx context.Context, executable string) (*homebr
 		}
 		return nil, nil
 	}
-	if formulaPrefix == "" {
-		return nil, nil
-	}
 	resolvedFormulaPrefix, err := updateEvalSymlinks(formulaPrefix)
 	if err != nil {
 		if looksHomebrewManaged(executable) {
@@ -389,15 +386,20 @@ func detectHomebrewInstallation(ctx context.Context, executable string) (*homebr
 func homebrewFormulaPrefix(ctx context.Context, brew string) (string, error) {
 	output, err := updateCommandOutput(ctx, brew, "--prefix", homebrewAgentLayerFormula)
 	if err != nil {
-		return "", commandOutputError(err, output)
+		// updateCommandOutput already includes Homebrew's stderr in err.
+		return "", err
 	}
-	// Homebrew may print API download progress before the path on stdout.
-	trimmed := strings.TrimSpace(string(output))
-	prefix := strings.TrimSpace(trimmed[strings.LastIndexByte(trimmed, '\n')+1:])
-	if prefix != "" && !filepath.IsAbs(prefix) {
-		return "", fmt.Errorf(messages.UpdateHomebrewPrefixMalformedFmt, trimmed)
+	// Homebrew may print API download progress, including carriage-return
+	// redraws, or notices around the path on stdout.
+	lines := strings.FieldsFunc(string(output), func(r rune) bool { return r == '\n' || r == '\r' })
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); filepath.IsAbs(line) {
+			return line, nil
+		}
 	}
-	return prefix, nil
+	// Empty output is malformed too, so a Cellar binary never falls through
+	// to the script installer.
+	return "", fmt.Errorf(messages.UpdateHomebrewPrefixMalformedFmt, strings.TrimSpace(string(output)))
 }
 
 func homebrewExecutableFor(executable string) (string, bool) {
