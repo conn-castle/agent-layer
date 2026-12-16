@@ -138,13 +138,18 @@ def register_workspace(al, work, env):
         _fixture_workspaces.append((str(al), work, env.copy()))
 
 
+def kill_process_group(pgid):
+    """Force-stop a fixture process group, ignoring exited or zombie groups (macOS returns EPERM)."""
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def register_active_pgid(pgid):
     with _fixture_lock:
         if _cancelled.is_set():
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            kill_process_group(pgid)
             return False
         _active_pgids.add(pgid)
         return True
@@ -160,10 +165,7 @@ def cancel_fixtures():
     with _fixture_lock:
         pgids = list(_active_pgids)
     for pgid in pgids:
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        kill_process_group(pgid)
 
 
 def run_parallel(tasks, max_workers):
@@ -183,10 +185,12 @@ def run_parallel(tasks, max_workers):
         for future in concurrent.futures.as_completed(futures):
             future.result()
     except BaseException:
-        cancel_fixtures()
-        for future in futures:
-            future.cancel()
-        pool.shutdown(wait=True, cancel_futures=True)
+        try:
+            cancel_fixtures()
+        finally:
+            for future in futures:
+                future.cancel()
+            pool.shutdown(wait=True, cancel_futures=True)
         raise
     else:
         pool.shutdown(wait=True)
@@ -282,11 +286,12 @@ def run(command, cwd, env, log, timeout=60, pending_tool=None, journals=None):
         finally:
             if process is not None:
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait()
-                unregister_active_pgid(process.pid)
+                    kill_process_group(process.pid)
+                finally:
+                    try:
+                        process.wait()
+                    finally:
+                        unregister_active_pgid(process.pid)
     require(code == 0, f"Command exited {code}: {command[0]}; see {log.with_suffix('.stderr.log')}")
     return log.with_suffix(".stdout.jsonl").read_text()
 

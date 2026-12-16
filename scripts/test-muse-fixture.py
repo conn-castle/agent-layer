@@ -1,4 +1,5 @@
 """Test native fixture isolation and cancellation without launching Muse."""
+import errno
 import importlib.util
 import json
 import os
@@ -7,8 +8,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -171,6 +174,39 @@ class FixtureSafetyTest(unittest.TestCase):
         wait_for(child_gone)
         self.assertFalse(after_sibling.exists())
         self.assertFalse(queued_ran.exists())
+
+    def test_killpg_eperm_does_not_mask_error_or_strand_pgid(self):
+        # On macOS (Darwin), killpg() on a zombie process group returns EPERM rather than ESRCH.
+        case = self.case / "killpg-eperm"
+        case.mkdir()
+        started = case / "child.pid"
+        real_killpg = os.killpg
+        lock = threading.Lock()
+        seen_pgids = set()
+
+        def darwin_zombie_killpg(pgid, sig):
+            with lock:
+                already_killed = pgid in seen_pgids
+                seen_pgids.add(pgid)
+            if already_killed:
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            return real_killpg(pgid, sig)
+
+        def slow_worker():
+            f.run([sys.executable, "-c",
+                   "import os, time; from pathlib import Path; "
+                   "Path('child.pid').write_text(str(os.getpid())); time.sleep(60)"],
+                  case, os.environ, case / "child")
+
+        def failing_worker():
+            wait_for(lambda: started.exists() and started.read_text().strip())
+            raise RuntimeError("boom")
+
+        with mock.patch.object(f.os, "killpg", side_effect=darwin_zombie_killpg):
+            with f.fixture_guard():
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    f.run_parallel([(slow_worker, ()), (failing_worker, ())], max_workers=2)
+        self.assertEqual(f._active_pgids, set())
 
 
 if __name__ == "__main__":

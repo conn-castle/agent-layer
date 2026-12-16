@@ -324,11 +324,12 @@ def policy_lock(args, muse):
         finally:
             if process is not None:
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait()
-                f.unregister_active_pgid(process.pid)
+                    f.kill_process_group(process.pid)
+                finally:
+                    try:
+                        process.wait()
+                    finally:
+                        f.unregister_active_pgid(process.pid)
             if thread is not None and thread.is_alive():
                 thread.join(timeout=5)
             api.shutdown()
