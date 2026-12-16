@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 ### Upgrade notes
 - `safe auto` from v1.9.5. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers. No migration operations are required.
 - `needs review` for Muse dispatch usage and pricing consumers. Expect `usage.input_tokens` to exclude cache reads and accept `cost_usd` with `cost_kind=estimated_api_equivalent` when supported models supply the required usage. Update CLI and MCP `dispatch_options` consumers that assume Muse pricing is unavailable (#648).
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.9.6` (Go 1.27.5 or newer). The new release binary changes treatment arm identities. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
 - When upgrading from before v1.9.5 or downgrading to v1.9.3 or earlier, follow the applicable notes in the v1.9.5 upgrade guide row. `breaking/manual` applies to projects below v1.0.0 and to older provider CLIs when crossing v1.5.0.
 
 ## v1.9.5 - 2026-12-15
