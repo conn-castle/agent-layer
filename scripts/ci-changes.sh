@@ -52,12 +52,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Args: code, website, reason. Never returns.
 emit_result() {
-  local code="$1" website="$2" reason="$3"
-  printf 'code=%s\nwebsite=%s\nreason=%s\n' "$code" "$website" "$reason"
-  if [[ -n "$output_file" ]]; then
-    printf 'code=%s\nwebsite=%s\nreason=%s\n' "$code" "$website" "$reason" >>"$output_file"
-  fi
+  printf 'code=%s\nwebsite=%s\nreason=%s\n' "$1" "$2" "$3" | tee -a "${output_file:-/dev/null}"
   exit 0
 }
 
@@ -158,16 +155,43 @@ inspect_run_jobs() {
   IFS='|' read -r run_full_code run_website_built <<<"$parsed"
 }
 
+# Decides from the newest candidate run that passed full code CI: code checks
+# are skipped only when everything between that run's commit and head is
+# docs-only. Never returns.
+# Args: kind ("PR" or "main push"), newline-delimited "run_id<TAB>head_sha" lines.
+reuse_prior_full_run() {
+  local kind="$1" candidates="$2" cand_id cand_sha delta_files website_out
+  while IFS=$'\t' read -r cand_id cand_sha; do
+    [[ -n "$cand_id" && -n "$cand_sha" ]] || continue
+    if ! inspect_run_jobs "$cand_id"; then
+      emit_result "true" "$primary_website" "prior ${kind} run ${cand_id} job lookup failed (fail closed)"
+    fi
+    [[ "$run_full_code" == "true" ]] || continue
+    if ! ensure_commit "$cand_sha"; then
+      emit_result "true" "$primary_website" "unable to fetch prior full-CI ${kind} commit ${cand_sha} (fail closed)"
+    fi
+    if ! delta_files="$(git diff --no-renames --name-only "$cand_sha" "$head_sha" 2>/dev/null)"; then
+      emit_result "true" "true" "git diff failed against prior ${kind} run ${cand_id} (fail closed)"
+    fi
+    classify_files "$delta_files"
+    if [[ "$list_code" == "true" ]]; then
+      emit_result "true" "$primary_website" "changes since passing full ${kind} CI run ${cand_id} include code"
+    fi
+    website_out="$primary_website"
+    # A prior PR run that built the website already covers website inputs up to its commit.
+    if [[ "$kind" == "PR" && "$run_website_built" == "true" ]]; then
+      website_out="$list_website"
+    fi
+    emit_result "false" "$website_out" "docs-only change after passing full ${kind} CI run ${cand_id} (${cand_sha:0:12})"
+  done <<<"$candidates"
+  emit_result "true" "$primary_website" "no reusable passing full ${kind} CI run (fail closed)"
+}
+
 if [[ "$event" != "pull_request" && "$event" != "push" ]]; then
   emit_result "true" "true" "unrecognized event '${event:-<empty>}' (fail closed)"
 fi
 
-if [[ -z "$head_sha" ]]; then
-  head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
-fi
-if [[ -z "$diff_target" ]]; then
-  diff_target="$head_sha"
-fi
+diff_target="${diff_target:-$head_sha}"
 
 if ! ensure_commit "$base_sha" || ! ensure_commit "$diff_target"; then
   emit_result "true" "true" "unable to resolve git diff commits (fail closed)"
@@ -190,8 +214,7 @@ if [[ "$event" == "pull_request" ]]; then
 
   # Follow-up docs-only PR commit optimization (same-repo PRs targeting main only).
   if [[ -z "$repo" || "$pr_base_ref" != "main" || "$pr_head_repo" != "$repo" ||
-        -z "$pr_number" || -z "$pr_head_ref" || -z "$pr_created_at" ]] ||
-     ! command -v gh >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+        -z "$pr_number" || -z "$pr_head_ref" || -z "$pr_created_at" ]]; then
     emit_result "true" "$primary_website" "pull request changes code"
   fi
 
@@ -261,34 +284,7 @@ if [[ "$event" == "pull_request" ]]; then
     ' <<<"$pr_runs_json" 2>/dev/null || true
   )"
 
-  while IFS=$'\t' read -r cand_id cand_sha; do
-    [[ -n "$cand_id" && -n "$cand_sha" ]] || continue
-    run_full_code=false
-    run_website_built=false
-    if ! inspect_run_jobs "$cand_id"; then
-      emit_result "true" "$primary_website" "prior PR run ${cand_id} job lookup failed (fail closed)"
-    fi
-    if [[ "$run_full_code" != "true" ]]; then
-      continue
-    fi
-    if ! ensure_commit "$cand_sha"; then
-      emit_result "true" "$primary_website" "unable to fetch prior full-CI commit ${cand_sha} (fail closed)"
-    fi
-    if ! delta_files="$(git diff --no-renames --name-only "$cand_sha" "$head_sha" 2>/dev/null)"; then
-      emit_result "true" "true" "git diff failed against prior PR run ${cand_id} (fail closed)"
-    fi
-    classify_files "$delta_files"
-    if [[ "$list_empty" -eq 1 || "$list_code" == "false" ]]; then
-      website_out="$primary_website"
-      if [[ "$run_website_built" == "true" ]]; then
-        website_out="$list_website"
-      fi
-      emit_result "false" "$website_out" "docs-only follow-up after passing full PR CI run ${cand_id} (${cand_sha:0:12})"
-    fi
-    emit_result "true" "$primary_website" "changes since passing full PR CI run ${cand_id} include code"
-  done <<<"$candidates"
-
-  emit_result "true" "$primary_website" "pull request changes code (no reusable full PR CI run)"
+  reuse_prior_full_run "PR" "$candidates"
 fi
 
 # Push event (main branch).
@@ -296,7 +292,7 @@ if [[ "$primary_code" == "true" ]]; then
   emit_result "true" "$primary_website" "push changes code"
 fi
 
-if [[ -z "$repo" ]] || ! command -v gh >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+if [[ -z "$repo" ]]; then
   emit_result "true" "$primary_website" "push history verification unavailable (fail closed)"
 fi
 
@@ -322,27 +318,4 @@ push_candidates="$(
   ' <<<"$push_runs_json" 2>/dev/null || true
 )"
 
-while IFS=$'\t' read -r cand_id cand_sha; do
-  [[ -n "$cand_id" && -n "$cand_sha" ]] || continue
-  run_full_code=false
-  run_website_built=false
-  if ! inspect_run_jobs "$cand_id"; then
-    emit_result "true" "$primary_website" "prior push run ${cand_id} job lookup failed (fail closed)"
-  fi
-  if [[ "$run_full_code" != "true" ]]; then
-    continue
-  fi
-  if ! ensure_commit "$cand_sha"; then
-    emit_result "true" "$primary_website" "unable to fetch prior full-CI main commit ${cand_sha} (fail closed)"
-  fi
-  if ! delta_files="$(git diff --no-renames --name-only "$cand_sha" "$head_sha" 2>/dev/null)"; then
-    emit_result "true" "true" "git diff failed against prior push run ${cand_id} (fail closed)"
-  fi
-  classify_files "$delta_files"
-  if [[ "$list_empty" -eq 1 || "$list_code" == "false" ]]; then
-    emit_result "false" "$primary_website" "docs-only push after passing full main CI run ${cand_id} (${cand_sha:0:12})"
-  fi
-  emit_result "true" "$primary_website" "changes since passing full main CI run ${cand_id} include code"
-done <<<"$push_candidates"
-
-emit_result "true" "$primary_website" "no reusable passing full push CI run on main (fail closed)"
+reuse_prior_full_run "main push" "$push_candidates"

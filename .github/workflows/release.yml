@@ -607,23 +607,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check whether website bundle needs regeneration
-        id: website-sync-check
-        run: |
-          set -euo pipefail
-          base_sha=""
-          if [[ -f website-update/base_sha.txt ]]; then
-            base_sha="$(tr -d '[:space:]' < website-update/base_sha.txt)"
-          fi
-          current_sha="$(git -C agent-layer-web rev-parse HEAD)"
-          if [[ -n "${base_sha}" && "${current_sha}" == "${base_sha}" ]]; then
-            echo "needs_node=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "needs_node=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: steps.website-sync-check.outputs.needs_node == 'true'
         with:
           node-version: '24.21.0'
           cache: 'npm'

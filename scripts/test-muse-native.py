@@ -113,14 +113,12 @@ def fixture_binary(binary, output):
     """
     wrapper = output / "fixture-bin" / "muse"
     wrapper.parent.mkdir(parents=True, exist_ok=True)
-    tmp = wrapper.with_name(f".muse.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text("#!/bin/sh\n"
-                   "export TBH_CREDENTIAL_BACKEND=file\n"
-                   "export META_API_KEY=local-fixture-not-a-real-key\n"
-                   "export TBH_DISABLE_TELEMETRY=1\n"
-                   "exec " + shlex.quote(str(binary)) + ' "$@"\n')
-    tmp.chmod(0o700)
-    tmp.replace(wrapper)
+    wrapper.write_text("#!/bin/sh\n"
+                       "export TBH_CREDENTIAL_BACKEND=file\n"
+                       "export META_API_KEY=local-fixture-not-a-real-key\n"
+                       "export TBH_DISABLE_TELEMETRY=1\n"
+                       "exec " + shlex.quote(str(binary)) + ' "$@"\n')
+    wrapper.chmod(0o700)
     return wrapper
 
 

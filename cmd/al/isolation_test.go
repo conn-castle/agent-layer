@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,10 +34,7 @@ func writeBuiltALBinary(t *testing.T, dest string) {
 		built := filepath.Join(dir, "al")
 		out, err := exec.Command("go", "build", "-buildvcs=false", "-o", built, ".").CombinedOutput() //nolint:gosec // Builds the source CLI into a test-owned path.
 		if err != nil {
-			cachedALBinaryErr = &exec.Error{Name: "go build", Err: err}
-			if len(out) > 0 {
-				cachedALBinaryErr = os.NewSyscallError(string(out), err)
-			}
+			cachedALBinaryErr = fmt.Errorf("go build: %w\n%s", err, out)
 			return
 		}
 		cachedALBinaryBytes, cachedALBinaryErr = os.ReadFile(built) //nolint:gosec // Reads the binary just compiled into a test-owned temp dir.

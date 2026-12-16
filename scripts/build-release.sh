@@ -155,35 +155,28 @@ else
   pid_linux_arm64=$!
   build linux amd64 al-linux-amd64 &
   pid_linux_amd64=$!
-  (
-    set -euo pipefail
-    git archive --format=tar --prefix="${source_name}/" HEAD | gzip -n > "$source_tgz"
-  ) &
+  # The subshell makes the waited status cover the whole pipeline (pipefail).
+  ( git archive --format=tar --prefix="${source_name}/" HEAD | gzip -n > "$source_tgz" ) &
   pid_source_tgz=$!
 
-  darwin_failed=0
-  wait "$pid_darwin_arm64" || darwin_failed=1
-  wait "$pid_darwin_amd64" || darwin_failed=1
+  build_failed=0
+  wait "$pid_darwin_arm64" || build_failed=1
+  wait "$pid_darwin_amd64" || build_failed=1
 
-  sign_pid=""
-  if [[ "$darwin_failed" -eq 0 ]]; then
+  # Sign the Darwin binaries while the Linux builds and source tarball finish.
+  pid_sign=""
+  if [[ "$build_failed" -eq 0 ]]; then
     sign_darwin_binaries &
-    sign_pid=$!
+    pid_sign=$!
   fi
 
-  linux_failed=0
-  wait "$pid_linux_arm64" || linux_failed=1
-  wait "$pid_linux_amd64" || linux_failed=1
-
-  archive_failed=0
-  wait "$pid_source_tgz" || archive_failed=1
-
-  sign_failed=0
-  if [[ -n "$sign_pid" ]]; then
-    wait "$sign_pid" || sign_failed=1
+  wait "$pid_linux_arm64" || build_failed=1
+  wait "$pid_linux_amd64" || build_failed=1
+  wait "$pid_source_tgz" || build_failed=1
+  if [[ -n "$pid_sign" ]]; then
+    wait "$pid_sign" || build_failed=1
   fi
-
-  if [[ "$darwin_failed" -ne 0 || "$linux_failed" -ne 0 || "$archive_failed" -ne 0 || "$sign_failed" -ne 0 ]]; then
+  if [[ "$build_failed" -ne 0 ]]; then
     exit 1
   fi
 

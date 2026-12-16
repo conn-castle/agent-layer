@@ -10,6 +10,9 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
+// syncDirFunc is overridden in tests to inject post-rename durability failures.
+var syncDirFunc = syncDir
+
 // WriteFileAtomicIfChanged preserves an existing regular file when both its
 // bytes and mode already match. Avoiding an otherwise-identical rename keeps
 // file watchers from treating a no-op generation pass as a configuration
@@ -77,13 +80,10 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// syncDirFunc is overridden in tests to inject post-rename durability failures.
-var syncDirFunc = syncDir
-
 // SyncDir fsyncs a directory so renames inside it survive a crash. Callers
 // that publish content with rename rather than WriteFileAtomic use it to make
 // the swap durable before recording state that depends on it.
-func SyncDir(dir string) error { return syncDir(dir) }
+func SyncDir(dir string) error { return syncDirFunc(dir) }
 
 // syncDir fsyncs a directory to ensure rename durability.
 func syncDir(dir string) error {

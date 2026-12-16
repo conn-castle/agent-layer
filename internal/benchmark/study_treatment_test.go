@@ -54,12 +54,7 @@ func installCachedGoBuildShim() func() {
 		return func() {}
 	}
 	shimBin := filepath.Join(shimRoot, "bin")
-	cacheDir := filepath.Join(shimRoot, "cache")
-	if err := os.MkdirAll(shimBin, 0o700); err != nil {
-		_ = os.RemoveAll(shimRoot)
-		return func() {}
-	}
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+	if err := os.Mkdir(shimBin, 0o700); err != nil {
 		_ = os.RemoveAll(shimRoot)
 		return func() {}
 	}
@@ -91,7 +86,7 @@ if [ "${CGO_ENABLED:-}" = "0" ] && [ "${GOOS:-}" = "linux" ] && [ "${GOARCH:-}" 
   exit 0
 fi
 exec "$REAL_GO" "$@"
-`, shellQuote(realGo), shellQuote(sourceRoot), shellQuote(cacheDir))
+`, shellQuote(realGo), shellQuote(sourceRoot), shellQuote(shimRoot))
 	if err := os.WriteFile(filepath.Join(shimBin, "go"), []byte(script), 0o700); err != nil { // #nosec G306 -- executable test helper in private temp dir.
 		_ = os.RemoveAll(shimRoot)
 		return func() {}
