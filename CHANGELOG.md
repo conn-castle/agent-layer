@@ -3,11 +3,18 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.9.6 - 2026-12-16
+
 ### Added
-- Muse dispatches now estimate token costs at Meta Model API Standard rates for Wonder 1.0, Ember 1.0 and 1.1, and Spark 1.1 through 1.3. `al dispatch options` and MCP `dispatch_options` list the priced models. Wonder Full remains unpriced.
+- Muse dispatches now estimate token costs at Meta Model API Standard rates for Wonder 1.0, Ember 1.0 and 1.1, and Spark 1.1 through 1.3. `al dispatch options` and MCP `dispatch_options` list the priced models. Wonder Full remains unpriced (#648).
 
 ### Fixed
-- Muse dispatches now report uncached `input_tokens` when Muse supplies valid input and cache-read counts, including for unpriced models.
+- Muse dispatches now report uncached `input_tokens` when Muse supplies valid input and cache-read counts, including for unpriced models (#648).
+
+### Upgrade notes
+- `safe auto` from v1.9.5. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers. No migration operations are required.
+- `needs review` for Muse dispatch usage and pricing consumers. Expect `usage.input_tokens` to exclude cache reads and accept `cost_usd` with `cost_kind=estimated_api_equivalent` when supported models supply the required usage. Update CLI and MCP `dispatch_options` consumers that assume Muse pricing is unavailable (#648).
+- When upgrading from before v1.9.5 or downgrading to v1.9.3 or earlier, follow the applicable notes in the v1.9.5 upgrade guide row. `breaking/manual` applies to projects below v1.0.0 and to older provider CLIs when crossing v1.5.0.
 
 ## v1.9.5 - 2026-12-15
 
