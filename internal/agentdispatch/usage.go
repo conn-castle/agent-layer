@@ -193,12 +193,13 @@ func countDelta(before, after *int) *int {
 // museUsage totals the per-model counters in one Muse run.usage payload.
 func museUsage(payload map[string]any) *Usage {
 	models, _ := payload[museModelsKey].([]map[string]any)
+	runCalls := usageInteger(payload, "calls")
 	var total *Usage
 	for _, item := range models {
 		raw, _ := mapValueV013(item, jsonPayloadKey)
 		raw, _ = mapValueV013(raw, museModelsKey)
 		model, _ := raw[modelParameter].(string)
-		calls := usageInteger(raw, "calls")
+		calls := cmp.Or(runCalls, usageInteger(raw, "calls"))
 		usage := streamUsage(AgentMuse, model, pricing.StreamUsage{
 			InputTokens:            usageInteger(raw, usageInputTokenKey),
 			OutputTokens:           usageInteger(raw, usageOutputTokenKey),

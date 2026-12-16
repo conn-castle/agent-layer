@@ -674,10 +674,13 @@ func retainedStructuredPath(path []string) bool {
 			(path[2] == usageInputTokenKey || path[2] == usageOutputTokenKey || path[2] == "thinking_tokens" || path[2] == "cache_read_tokens" || path[2] == "total_tokens"))
 }
 
-// retainedUsageNumberPath covers the Claude per-model and Muse per-model usage
+// retainedUsageNumberPath covers Claude per-model and Muse run and model usage
 // counters. They are retained only as numbers, so a value of another type is
 // neither stored nor able to fail the event.
 func retainedUsageNumberPath(path []string) bool {
+	if len(path) == 2 {
+		return path[0] == jsonPayloadKey && path[1] == "calls"
+	}
 	if len(path) != 3 {
 		return false
 	}

@@ -317,16 +317,18 @@ func TestMuseRunUsage(t *testing.T) {
 	terminal := event("session", "run.terminal.completed", run("root")+`,"terminal":"completed","text":"done"`)
 
 	for _, tc := range []struct {
-		model string
-		input *int
-		cost  *float64
+		payload string
+		input   *int
+		cost    *float64
 	}{
-		{`{"model":"muse-wonder-full-1.0","input_tokens":100,"cached_tokens":40,"output_tokens":12}`, new(60), nil},
-		{`{"model":"muse-wonder-full-1.0","input_tokens":100,"output_tokens":12}`, nil, nil},
-		{`{"model":"muse-wonder-1.0","input_tokens":10,"cached_tokens":11,"output_tokens":12}`, nil, nil},
-		{`{"model":"muse-ember-1.0","calls":2,"input_tokens":210000,"cached_tokens":10000,"output_tokens":20}`, new(200000), new(0.0401)},
+		{`"models":[{"model":"muse-wonder-full-1.0","input_tokens":100,"cached_tokens":40,"output_tokens":12}]`, new(60), nil},
+		{`"models":[{"model":"muse-wonder-full-1.0","input_tokens":100,"output_tokens":12}]`, nil, nil},
+		{`"models":[{"model":"muse-wonder-1.0","input_tokens":10,"cached_tokens":11,"output_tokens":12}]`, nil, nil},
+		{`"models":[{"model":"muse-ember-1.0","calls":2,"input_tokens":210000,"cached_tokens":10000,"output_tokens":20}]`, new(200000), new(0.0401)},
+		{`"calls":2,"models":[{"model":"muse-ember-1.0","input_tokens":210000,"cached_tokens":10000,"output_tokens":20}]`, new(200000), new(0.0401)},
+		{`"calls":1,"models":[{"model":"muse-ember-1.0","input_tokens":210000,"cached_tokens":10000,"output_tokens":20}]`, new(200000), new(0.06015)},
 	} {
-		stream := event("session", "session.run.linked", run("root")) + event("exec.usage", "run.usage", run("root")+`,"models":[`+tc.model+`]`) + terminal
+		stream := event("session", "session.run.linked", run("root")) + event("exec.usage", "run.usage", run("root")+","+tc.payload) + terminal
 		usage := answerUsage(t, stream)
 		require.Equal(t, tc.input, usage.InputTokens)
 		require.Nil(t, usage.CacheCreationTokens)
