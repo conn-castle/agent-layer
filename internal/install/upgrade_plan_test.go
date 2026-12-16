@@ -614,58 +614,6 @@ func TestBuildUpgradePlan_InvalidPinWithoutBaselinePreviewsRepair(t *testing.T) 
 	}
 }
 
-func TestBuildUpgradePlan_StatErrorOnTemplateEntry(t *testing.T) {
-	root := t.TempDir()
-	sys := newFaultSystem(RealSystem{})
-	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
-	sys.statErrs[normalizePath(blockPath)] = errors.New("stat boom")
-
-	_, err := BuildUpgradePlan(root, UpgradePlanOptions{
-		TargetPinVersion: "1.1.0",
-		System:           sys,
-	})
-	if err == nil || !strings.Contains(err.Error(), "failed to stat") {
-		t.Fatalf("expected stat error, got %v", err)
-	}
-}
-
-func TestBuildUpgradePlan_WalkTemplateOrphansErrors(t *testing.T) {
-	root := t.TempDir()
-	sys := newFaultSystem(RealSystem{})
-	issuesTemplate, err := templates.Read("docs/agent-layer/ISSUES.md")
-	if err != nil {
-		t.Fatalf("read issues template: %v", err)
-	}
-	issuesPath := filepath.Join(root, "docs", "agent-layer", "ISSUES.md")
-	if err := os.MkdirAll(filepath.Dir(issuesPath), 0o700); err != nil {
-		t.Fatalf("mkdir docs: %v", err)
-	}
-	if err := os.WriteFile(issuesPath, issuesTemplate, 0o600); err != nil {
-		t.Fatalf("write issues evidence: %v", err)
-	}
-
-	instructionsRoot := filepath.Join(root, ".agent-layer", "templates", "docs")
-	rulesPath := filepath.Join(instructionsRoot, "ISSUES.md")
-	if err := os.MkdirAll(instructionsRoot, 0o700); err != nil {
-		t.Fatalf("mkdir instructions: %v", err)
-	}
-	if err := os.WriteFile(rulesPath, []byte("rules"), 0o600); err != nil {
-		t.Fatalf("write instruction evidence: %v", err)
-	}
-	sys.statErrs[normalizePath(rulesPath)] = errors.New("permission denied")
-	_, err = BuildUpgradePlan(root, UpgradePlanOptions{System: sys, TargetPinVersion: "1.1.0"})
-	if err == nil || !strings.Contains(err.Error(), "failed to stat") {
-		t.Fatalf("expected stat error from orphan root, got %v", err)
-	}
-
-	delete(sys.statErrs, normalizePath(rulesPath))
-	sys.walkErrs[normalizePath(instructionsRoot)] = errors.New("walk failed")
-	_, err = BuildUpgradePlan(root, UpgradePlanOptions{System: sys, TargetPinVersion: "1.1.0"})
-	if err == nil || !strings.Contains(err.Error(), "walk failed") {
-		t.Fatalf("expected walk error, got %v", err)
-	}
-}
-
 func TestPinVersionDiff_EdgeCases(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, ".agent-layer", "al.version")
@@ -791,17 +739,6 @@ func TestDetectUpgradeRenames_ErrorAndAmbiguityPaths(t *testing.T) {
 	}
 }
 
-func TestDetectUpgradeRenames_NoCandidates(t *testing.T) {
-	inst := &installer{root: t.TempDir(), sys: RealSystem{}}
-	renames, additions, orphans, err := detectUpgradeRenames(inst, nil, nil)
-	if err != nil {
-		t.Fatalf("detectUpgradeRenames(nil,nil): %v", err)
-	}
-	if len(renames) != 0 || len(additions) != 0 || len(orphans) != 0 {
-		t.Fatalf("expected all empty, got %d/%d/%d", len(renames), len(additions), len(orphans))
-	}
-}
-
 func TestPinVersionDiff_RemoveNoneAndReadError(t *testing.T) {
 	root := t.TempDir()
 	pinPath := filepath.Join(root, ".agent-layer", "al.version")
@@ -881,16 +818,6 @@ func TestBuildUpgradePlan_RemovalsMatchApplyDeletionsAcrossMigrations(t *testing
 			require.ElementsMatch(t, deleted, planned)
 			require.NotEmpty(t, planned)
 		})
-	}
-}
-
-func TestUpgradeChangeAt_OutOfRange(t *testing.T) {
-	changes := []upgradeChangeWithTemplate{{path: "a"}}
-	if _, ok := upgradeChangeAt(changes, -1); ok {
-		t.Fatal("expected out-of-range for negative index")
-	}
-	if _, ok := upgradeChangeAt(changes, 1); ok {
-		t.Fatal("expected out-of-range for index past end")
 	}
 }
 

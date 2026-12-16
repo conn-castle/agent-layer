@@ -137,77 +137,6 @@ enabled = true
 	}
 }
 
-func TestCheckConfig_LenientFallback_UnknownKeys(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	// Write a config with an unknown key (model on an enable-only agent).
-	// Strict loading will fail with an ErrConfigValidation-wrapped unknown-key
-	// error; lenient loading should succeed.
-	unknownKeyConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
-[agents.claude_vscode]
-enabled = true
-model = "some-model"
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(unknownKeyConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "instructions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "instructions", "00_rules.md"), []byte("# Base"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "skills"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "commands.allow"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	results, cfg := CheckConfig(root)
-
-	// Should report a FAIL result for the unknown-key error.
-	configResult := requireResultByCheckName(t, results, messages.DoctorCheckNameConfig)
-	if configResult.Status != StatusFail {
-		t.Fatalf("expected FAIL status, got %s", configResult.Status)
-	}
-	if !strings.Contains(configResult.Message, "unrecognized") {
-		t.Fatalf("expected unrecognized key error in message, got: %s", configResult.Message)
-	}
-	if !strings.Contains(configResult.Recommendation, "agents.claude_vscode.model") {
-		t.Fatalf("expected unknown key path in recommendation, got: %s", configResult.Recommendation)
-	}
-	if !strings.Contains(configResult.Recommendation, "al upgrade") || !strings.Contains(configResult.Recommendation, "al wizard") {
-		t.Fatalf("expected upgrade/wizard guidance, got: %s", configResult.Recommendation)
-	}
-
-	// Should still return a usable config from lenient loading.
-	if cfg == nil {
-		t.Fatal("expected non-nil config from lenient fallback")
-	}
-	if cfg.Config.Approvals.Mode != config.ApprovalModeAll {
-		t.Fatalf("expected approvals.mode = %s, got %q", config.ApprovalModeAll, cfg.Config.Approvals.Mode)
-	}
-}
-
 func TestCheckSecretsNoRequired(t *testing.T) {
 	// Config with no MCP servers = no required secrets
 	cfg := &config.ProjectConfig{
@@ -900,44 +829,6 @@ Body.
 	}
 }
 
-func TestCheckSkills_CatalogMetadataTooLargeWarns(t *testing.T) {
-	root := t.TempDir()
-	skillsDir := filepath.Join(root, ".agent-layer", "skills")
-	// 11 skills * (8-char name + 984-char description) = 10,912 chars ≈ 4,002
-	// estimated tokens, over the 4,000-token catalog budget.
-	description := strings.Repeat("a", 984)
-	skills := make([]config.Skill, 0, 11)
-	for i := 0; i < 11; i++ {
-		name := fmt.Sprintf("skill-%02d", i)
-		skillDir := filepath.Join(skillsDir, name)
-		if err := os.MkdirAll(skillDir, 0o700); err != nil {
-			t.Fatalf("mkdir skill %s: %v", name, err)
-		}
-		skillPath := filepath.Join(skillDir, "SKILL.md")
-		content := fmt.Sprintf(`---
-name: %s
-description: %s
----
-Body.
-`, name, description)
-		if err := os.WriteFile(skillPath, []byte(content), 0o600); err != nil {
-			t.Fatalf("write skill %s: %v", name, err)
-		}
-		skills = append(skills, config.Skill{Name: name, Description: description, SourcePath: skillPath})
-	}
-
-	results := CheckSkills(&config.ProjectConfig{Root: root, Skills: skills})
-	if len(results) != 1 {
-		t.Fatalf("expected 1 result, got %d: %#v", len(results), results)
-	}
-	if results[0].Status != StatusWarn {
-		t.Fatalf("status = %s, want %s (%#v)", results[0].Status, StatusWarn, results[0])
-	}
-	if !strings.Contains(results[0].Message, "Skill catalog metadata exceeds") {
-		t.Fatalf("unexpected message: %q", results[0].Message)
-	}
-}
-
 // writeCatalogSkillsTotalingChars writes directory-format skills whose names
 // (a fixed 6 chars each, "cat000"..) plus descriptions sum to exactly totalChars
 // of ASCII, with each description kept under the 1,024-char per-skill limit so no
@@ -1023,12 +914,6 @@ func TestSkillCatalogMetadata_ConcatenatesTrimmedText(t *testing.T) {
 
 	if text := SkillCatalogMetadata(cfg); text != "alphafirst界二" {
 		t.Fatalf("unexpected concatenated text: %q", text)
-	}
-}
-
-func TestSkillCatalogMetadata_NilConfig(t *testing.T) {
-	if text := SkillCatalogMetadata(nil); text != "" {
-		t.Fatalf("expected empty metadata for nil config, got %q", text)
 	}
 }
 

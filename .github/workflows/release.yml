@@ -198,7 +198,28 @@ jobs:
         id: setup-go
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+
+      - name: Resolve Go cache paths
+        id: go-env
+        run: |
+          echo "gomodcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "gocache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Go modules
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gomodcache }}
+          key: go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+
+      - name: Cache Go build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gocache }}
+          key: go-build-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+            go-build-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-
 
       - name: Cache pinned release tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -286,7 +307,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release-readiness.outputs.release_commit }}
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Ensure website publisher exists
@@ -298,9 +318,20 @@ jobs:
           fi
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        id: setup-go
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+
+      - name: Resolve Go cache paths
+        id: go-env
+        run: echo "gomodcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Go modules
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gomodcache }}
+          key: go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}
 
       - name: Create GitHub App token for website repo
         id: web-app-token
@@ -328,7 +359,15 @@ jobs:
           cache: 'npm'
           cache-dependency-path: 'agent-layer-web/package-lock.json'
 
+      - name: Cache website node_modules
+        id: web-deps-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: agent-layer-web/node_modules
+          key: website-node-modules-v1-${{ runner.os }}-${{ runner.arch }}-node24.21.0-${{ hashFiles('agent-layer-web/package-lock.json') }}
+
       - name: Install website dependencies
+        if: steps.web-deps-cache.outputs.cache-hit != 'true'
         working-directory: agent-layer-web
         run: npm ci
 
@@ -430,13 +469,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release-readiness.outputs.release_commit }}
-          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
 
       - name: Download dist artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -569,7 +607,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check whether website bundle needs regeneration
+        id: website-sync-check
+        run: |
+          set -euo pipefail
+          base_sha=""
+          if [[ -f website-update/base_sha.txt ]]; then
+            base_sha="$(tr -d '[:space:]' < website-update/base_sha.txt)"
+          fi
+          current_sha="$(git -C agent-layer-web rev-parse HEAD)"
+          if [[ -n "${base_sha}" && "${current_sha}" == "${base_sha}" ]]; then
+            echo "needs_node=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needs_node=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.website-sync-check.outputs.needs_node == 'true'
         with:
           node-version: '24.21.0'
           cache: 'npm'
@@ -952,17 +1006,26 @@ jobs:
             "al-linux-arm64"
             "al-linux-amd64"
           )
+          pids=()
           for asset in "${ASSETS[@]}"; do
-            URL="https://github.com/conn-castle/agent-layer/releases/download/${TAG}/${asset}"
-            for _ in 1 2 3 4 5; do
-              if curl -fsIL "$URL" >/dev/null; then
-                continue 2
-              fi
-              sleep 3
-            done
-            echo "::error::Release asset not reachable: $URL"
-            exit 1
+            (
+              URL="https://github.com/conn-castle/agent-layer/releases/download/${TAG}/${asset}"
+              for _ in 1 2 3 4 5; do
+                if curl -fsIL "$URL" >/dev/null; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "::error::Release asset not reachable: $URL"
+              exit 1
+            ) &
+            pids+=("$!")
           done
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+          exit "$failed"
 
       - name: Create PR in tap repo
         if: env.REHEARSAL != 'true'

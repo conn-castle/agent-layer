@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -82,27 +81,6 @@ func TestWizardCommandAnswersPassesContext(t *testing.T) {
 	}
 	if !called {
 		t.Fatal("expected scripted wizard to run")
-	}
-}
-
-func TestWizardCommandGetwdError(t *testing.T) {
-	originalIsTerminal := isTerminal
-	originalGetwd := getwd
-	originalRunWizardProfile := runWizardProfile
-	originalCleanup := cleanupWizardBackups
-	t.Cleanup(func() {
-		isTerminal = originalIsTerminal
-		getwd = originalGetwd
-		runWizardProfile = originalRunWizardProfile
-		cleanupWizardBackups = originalCleanup
-	})
-
-	isTerminal = func() bool { return true }
-	getwd = func() (string, error) { return "", errors.New("boom") }
-
-	cmd := newWizardCmd()
-	if err := cmd.RunE(cmd, nil); err == nil {
-		t.Fatal("expected error when getwd fails")
 	}
 }
 

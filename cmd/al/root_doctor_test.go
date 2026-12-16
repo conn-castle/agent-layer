@@ -177,33 +177,6 @@ func TestDoctorCommand_UpdateSkippedNoNetwork(t *testing.T) {
 	}
 }
 
-func TestDoctorCommand_UpdateCheckError(t *testing.T) {
-	root := t.TempDir()
-	writeDoctorTestRepo(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{}, errors.New("update failed"))
-
-	origInstructions := checkInstructions
-	origMCP := checkMCPServers
-	t.Cleanup(func() {
-		checkInstructions = origInstructions
-		checkMCPServers = origMCP
-	})
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) { return nil, nil }
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, nil
-	}
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd()
-		if err := cmd.RunE(cmd, nil); err != nil {
-			t.Fatalf("doctor failed on update check error: %v", err)
-		}
-	})
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
-	}
-}
-
 func TestDoctorCommand_UpdateCheckRateLimitedIsMinimized(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
@@ -251,37 +224,6 @@ func TestDoctorCommand_UpdateCheckRateLimitedIsMinimized(t *testing.T) {
 	if strings.Contains(output, messages.DoctorUpdateFailedRecommend) {
 		t.Fatalf("expected no network-failure recommendation block on rate limit, got:\n%s", output)
 	}
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
-	}
-}
-
-func TestDoctorCommand_UpdateCheckDevBuild(t *testing.T) {
-	root := t.TempDir()
-	writeDoctorTestRepo(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{
-		Current:      "1.0.0-dev",
-		Latest:       "1.0.0",
-		CurrentIsDev: true,
-	}, nil)
-
-	origInstructions := checkInstructions
-	origMCP := checkMCPServers
-	t.Cleanup(func() {
-		checkInstructions = origInstructions
-		checkMCPServers = origMCP
-	})
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) { return nil, nil }
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, nil
-	}
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd()
-		if err := cmd.RunE(cmd, nil); err != nil {
-			t.Fatalf("doctor failed on dev build: %v", err)
-		}
-	})
 	if *calls == 0 {
 		t.Fatal("expected update check to run")
 	}

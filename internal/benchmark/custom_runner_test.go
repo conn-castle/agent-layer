@@ -15,6 +15,7 @@ import (
 )
 
 func TestCustomRunnerStudyValidationAndBundleStaging(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	studyDir := filepath.Join(repo, "study")
 	if err := writeJSON(filepath.Join(studyDir, "selection.json"), matrixSelectionFixture()); err != nil {

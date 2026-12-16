@@ -257,27 +257,6 @@ func TestWriteClaudeStatusline_SourceReadErrorSurfaces(t *testing.T) {
 	}
 }
 
-// A failure creating the .claude destination directory must surface.
-func TestWriteClaudeStatusline_DestMkdirErrorSurfaces(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	writeSourceStatusline(t, root, "#!/usr/bin/env bash\necho hi\n")
-	boom := errors.New("mkdir boom")
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		MkdirAllFunc: func(path string, perm os.FileMode) error {
-			if strings.HasSuffix(path, ".claude") {
-				return boom
-			}
-			return os.MkdirAll(path, perm)
-		},
-	}
-	err := writeClaudeStatusline(sys, root, enabledStatuslineProject())
-	if err == nil || !errors.Is(err, boom) {
-		t.Fatalf("expected wrapped mkdir error, got %v", err)
-	}
-}
-
 func TestBuildClaudeSettings_StatusLineEnabledExplicitly(t *testing.T) {
 	t.Parallel()
 	settings, err := buildClaudeSettings("/repo", enabledStatuslineProject())

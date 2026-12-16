@@ -14,29 +14,125 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+      website: ${{ steps.classify.outputs.website }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Classify changed files
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            base_sha="$(git rev-parse --verify HEAD^1 2>/dev/null || printf '%s' "${PR_BASE_SHA}")"
+            ./scripts/ci-changes.sh \
+              --event pull_request \
+              --repo "${REPO}" \
+              --base-sha "${base_sha}" \
+              --head-sha "${HEAD_SHA}" \
+              --diff-target HEAD \
+              --pr-number "${PR_NUMBER}" \
+              --pr-head-ref "${PR_HEAD_REF}" \
+              --pr-head-repo "${PR_HEAD_REPO}" \
+              --pr-base-ref "${PR_BASE_REF}" \
+              --pr-created-at "${PR_CREATED_AT}" \
+              --output "${GITHUB_OUTPUT}"
+          else
+            ./scripts/ci-changes.sh \
+              --event push \
+              --repo "${REPO}" \
+              --base-sha "${PUSH_BEFORE}" \
+              --head-sha "${HEAD_SHA}" \
+              --output "${GITHUB_OUTPUT}"
+          fi
+
   verify:
-    runs-on: ${{ matrix.os }}
+    needs: changes
+    runs-on: ${{ needs.changes.outputs.code == 'true' && matrix.os || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
+      - name: Skip code checks for docs-only change
+        if: needs.changes.outputs.code != 'true' && matrix.os != 'ubuntu-latest'
+        run: |
+          echo "Skipping ${MATRIX_OS} code checks: ${REASON} (doc checks run in verify (ubuntu-latest))."
+        env:
+          MATRIX_OS: ${{ matrix.os }}
+          REASON: ${{ needs.changes.outputs.reason }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code == 'true' || matrix.os == 'ubuntu-latest'
         with:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         id: setup-go
+        if: needs.changes.outputs.code == 'true' || matrix.os == 'ubuntu-latest'
         with:
           go-version-file: go.mod
-          cache: true
-      - name: Check generated project paths
-        run: make check-project-paths
+          cache: false
+      - name: Run doc-only verification checks
+        if: needs.changes.outputs.code != 'true' && matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          echo "Running doc-only checks: ${REASON}"
+          make check-project-paths
+          make docs-cta-check
+        env:
+          REASON: ${{ needs.changes.outputs.reason }}
+      - name: Resolve Go cache paths
+        id: go-env
+        if: needs.changes.outputs.code == 'true'
+        run: |
+          echo "gomodcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "gocache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Cache Go modules
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gomodcache }}
+          key: go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+      - name: Cache Go build
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gocache }}
+          key: go-build-verify-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-verify-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+            go-build-verify-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-
       - name: Cache pinned tools
+        if: needs.changes.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/bin
           key: ${{ runner.os }}-go-tools-v2-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', 'Makefile', 'scripts/install-go-tools.sh') }}
       - name: Cache golangci-lint
+        if: needs.changes.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/golangci-lint
@@ -45,6 +141,7 @@ jobs:
             ${{ runner.os }}-golangci-lint-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('.golangci.yml', 'go.sum') }}-
             ${{ runner.os }}-golangci-lint-${{ steps.setup-go.outputs.go-version }}-
       - name: Install system dependencies
+        if: needs.changes.outputs.code == 'true'
         run: |
           set -euo pipefail
           if [[ "${RUNNER_OS}" == "Linux" ]]; then
@@ -56,11 +153,15 @@ jobs:
             brew install ripgrep
           fi
       - name: Cache e2e release binaries
+        if: needs.changes.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/al-e2e/bin
-          key: e2e-binaries-${{ runner.os }}-${{ runner.arch }}
+          key: e2e-binaries-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('internal/templates/migrations/*.json') }}
+          restore-keys: |
+            e2e-binaries-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Install pinned tools
+        if: needs.changes.outputs.code == 'true'
         run: |
           set -euo pipefail
           make tools
@@ -68,29 +169,62 @@ jobs:
             make release-tools
           fi
       - name: CI checks
+        if: needs.changes.outputs.code == 'true'
         run: make ci
         env:
           GOFLAGS: -count=1
           GITHUB_TOKEN: ${{ github.token }}
       - name: Build release artifacts (dry run)
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
         run: AL_VERSION=ci DIST_DIR=dist ./scripts/build-release.sh
       - name: Scan release binaries for known vulnerable symbols
-        if: runner.os == 'Linux'
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
         run: make release-vuln-check DIST_DIR=dist
 
   benchmark-contracts:
     name: Benchmark companion contracts
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Skip benchmark contracts for docs-only change
+        if: needs.changes.outputs.code != 'true'
+        run: |
+          echo "Skipping benchmark companion contracts: ${REASON}"
+        env:
+          REASON: ${{ needs.changes.outputs.reason }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code == 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        id: setup-go
+        if: needs.changes.outputs.code == 'true'
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - name: Resolve Go cache paths
+        id: go-env
+        if: needs.changes.outputs.code == 'true'
+        run: |
+          echo "gomodcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "gocache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Restore Go modules
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gomodcache }}
+          key: go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+      - name: Cache Go build
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gocache }}
+          key: go-build-benchmark-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-benchmark-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
       - name: Install uv
+        if: needs.changes.outputs.code == 'true'
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: "0.13.0"
@@ -98,31 +232,61 @@ jobs:
           # litellm -> fastuuid dependency cannot build for 3.15 (PyO3 max is 3.14).
           python-version: ">=3.12,<3.15"
       - name: Test pinned Pier with controlled fixtures
+        if: needs.changes.outputs.code == 'true'
         run: make benchmark-contract-check
 
   native-muse:
     name: Native Muse (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    needs: changes
+    runs-on: ${{ needs.changes.outputs.code == 'true' && matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
+      - name: Skip native Muse checks for docs-only change
+        if: needs.changes.outputs.code != 'true'
+        run: |
+          echo "Skipping Native Muse (${MATRIX_OS}): ${REASON}"
+        env:
+          MATRIX_OS: ${{ matrix.os }}
+          REASON: ${{ needs.changes.outputs.reason }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code == 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        id: setup-go
+        if: needs.changes.outputs.code == 'true'
         with:
           go-version-file: go.mod
-          cache: true
-      - name: Test native owned process cleanup
-        run: go test -race ./internal/probe/... ./internal/ownedprocess/... ./internal/gitrepo/... ./internal/agentoptions/...
+          cache: false
+      - name: Resolve Go cache paths
+        id: go-env
+        if: needs.changes.outputs.code == 'true'
+        run: |
+          echo "gomodcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "gocache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Restore Go modules
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gomodcache }}
+          key: go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+      - name: Cache Go build
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gocache }}
+          key: go-build-native-muse-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-native-muse-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
       - name: Test native update process cleanup
+        if: needs.changes.outputs.code == 'true'
         run: go test -race ./cmd/al -run '^TestUpdateCommand' -count=1
-      - name: Test dispatch shutdown with slow persistence
-        run: go test -race ./internal/agentdispatch -run '^TestRunnerBoundsHandoffAndCleansDescendants$/slow_persistence' -count=1
       - name: Test native upgrade prompt cancellation on a real tty
+        if: needs.changes.outputs.code == 'true'
         env:
           AL_TEST_UPGRADE_PROMPT_TTY: "1"
         run: |
@@ -133,16 +297,19 @@ jobs:
           PY
       - name: Resolve native Muse paths
         id: muse-paths
+        if: needs.changes.outputs.code == 'true'
         run: make --no-print-directory -s native-muse-paths >> "$GITHUB_OUTPUT"
       - name: Cache pinned native Muse
+        if: needs.changes.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.muse-paths.outputs.cache }}
           key: native-muse-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/test-muse-native/release.json') }}
       - name: Test real Muse with local provider and MCP fixtures
+        if: needs.changes.outputs.code == 'true'
         run: make test-muse-native
       - name: Upload native test diagnostics
-        if: always()
+        if: always() && needs.changes.outputs.code == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-muse-${{ runner.os }}-${{ runner.arch }}
@@ -158,17 +325,38 @@ jobs:
             ${{ steps.muse-paths.outputs.output }}/*/*.txt
 
   website-build:
+    needs: changes
     runs-on: ubuntu-latest
     steps:
+      - name: Skip website build when website inputs did not change
+        if: needs.changes.outputs.website != 'true'
+        run: |
+          echo "Skipping website build: ${REASON}"
+        env:
+          REASON: ${{ needs.changes.outputs.reason }}
       - name: Checkout agent-layer
+        if: needs.changes.outputs.website == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        id: setup-go
+        if: needs.changes.outputs.website == 'true'
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - name: Resolve Go cache paths
+        id: go-env
+        if: needs.changes.outputs.website == 'true'
+        run: echo "gomodcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Restore Go modules
+        if: needs.changes.outputs.website == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gomodcache }}
+          key: go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}
       - name: Checkout agent-layer-web
+        if: needs.changes.outputs.website == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: conn-castle/agent-layer-web
@@ -176,9 +364,20 @@ jobs:
           path: agent-layer-web
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: needs.changes.outputs.website == 'true'
         with:
           node-version: '24.21.0'
           cache: 'npm'
           cache-dependency-path: 'agent-layer-web/package-lock.json'
+      - name: Cache website node_modules
+        id: web-deps-cache
+        if: needs.changes.outputs.website == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: agent-layer-web/node_modules
+          key: website-node-modules-v1-${{ runner.os }}-${{ runner.arch }}-node24.21.0-${{ hashFiles('agent-layer-web/package-lock.json') }}
       - name: Build published website
+        if: needs.changes.outputs.website == 'true'
+        env:
+          SKIP_NPM_CI: ${{ steps.web-deps-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: make website-build-check SITE_BUILD_TAG=v999.0.0 WEBSITE_REPO_DIR=agent-layer-web

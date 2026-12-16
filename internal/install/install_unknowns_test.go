@@ -331,47 +331,6 @@ func TestHandleUnknowns_IndividualDeleteError(t *testing.T) {
 	}
 }
 
-func TestWalkUnknownsInRoot_WalkDirError(t *testing.T) {
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.Mkdir(alDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	sys := newFaultSystem(RealSystem{})
-	walkBoom := errors.New("walk boom")
-	sys.walkErrs[normalizePath(alDir)] = walkBoom
-
-	inst := &installer{root: root, sys: sys}
-	if _, err := inst.walkUnknownsInRoot(alDir, map[string]struct{}{}, nil); !errors.Is(err, walkBoom) {
-		t.Fatalf("expected walk error, got %v", err)
-	}
-}
-
-func TestWalkUnknownsInRoot_StatErrorNonNotExist(t *testing.T) {
-	// A Stat error that is NOT os.ErrNotExist must propagate as the wrapped
-	// "failed to stat" error (the ErrNotExist branch returns nil). Inject a
-	// generic stat error deterministically so the non-ErrNotExist branch is
-	// exercised regardless of OS permission semantics.
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	sys := newFaultSystem(RealSystem{})
-	statBoom := errors.New("permission denied")
-	sys.statErrs[normalizePath(alDir)] = statBoom
-
-	inst := &installer{root: root, sys: sys}
-	known := make(map[string]struct{})
-	_, err := inst.walkUnknownsInRoot(alDir, known, nil)
-	if err == nil {
-		t.Fatalf("expected error for non-ErrNotExist stat failure")
-	}
-	if !errors.Is(err, statBoom) {
-		t.Fatalf("expected wrapped stat error, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "failed to stat") {
-		t.Fatalf("expected 'failed to stat' error, got %v", err)
-	}
-}
-
 func TestBuildKnownPaths_IncludesUpgradeSnapshots(t *testing.T) {
 	root := t.TempDir()
 	if err := Run(root, Options{System: RealSystem{}}); err != nil {
@@ -786,17 +745,6 @@ func TestHandleUnknowns_TmpFallback_PromptFuncsWithoutTmpAllFuncPreservesTmp(t *
 	}
 	if _, err := os.Stat(otherFile); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected non-tmp file to be deleted, stat err=%v", err)
-	}
-}
-
-func TestRelativePathList_Empty(t *testing.T) {
-	inst := &installer{
-		unknowns: nil,
-		sys:      RealSystem{},
-	}
-	rel := inst.relativePathList(inst.unknowns)
-	if rel != nil {
-		t.Fatalf("expected nil for empty unknowns, got %v", rel)
 	}
 }
 

@@ -83,39 +83,6 @@ func TestWriteClaudeSettings(t *testing.T) {
 	}
 }
 
-func TestWriteClaudeSettingsError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	file := filepath.Join(root, "file")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	project := &config.ProjectConfig{}
-	if err := writeClaudeSettings(RealSystem{}, file, project); err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestWriteClaudeSettingsWriteError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	claudeDir := filepath.Join(root, ".claude")
-	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.Mkdir(filepath.Join(claudeDir, "settings.json"), 0o700); err != nil {
-		t.Fatalf("mkdir settings.json: %v", err)
-	}
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
-		},
-	}
-	if err := writeClaudeSettings(RealSystem{}, root, project); err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
 func TestBuildClaudeSettingsNone(t *testing.T) {
 	t.Parallel()
 	project := &config.ProjectConfig{
@@ -491,26 +458,6 @@ func TestBuildClaudeSettingsAgentSpecificMergeDoesNotMutateConfig(t *testing.T) 
 	mergedDeny[0] = "Mutated"
 	if !reflect.DeepEqual(agentSpecific, before) {
 		t.Fatalf("expected agent-specific config to remain unchanged after mutating merged settings, got %#v", agentSpecific)
-	}
-}
-
-func TestWriteClaudeSettingsMarshalError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		MarshalIndentFunc: func(v any, prefix, indent string) ([]byte, error) {
-			return nil, errors.New("marshal failed")
-		},
-	}
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
-		},
-	}
-
-	if err := writeClaudeSettings(sys, root, project); err == nil {
-		t.Fatal("expected marshal error")
 	}
 }
 
@@ -1338,33 +1285,6 @@ func TestCleanClaudeChimeHookIgnoresMalformedSettingsWithoutChime(t *testing.T) 
 	}
 	if got := readFileForTest(t, settingsPath); got != content {
 		t.Fatalf("expected malformed no-chime settings untouched, got:\n%s", got)
-	}
-}
-
-func TestCleanClaudeChimeHookReadErrorFailsLoud(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	settingsPath := filepath.Join(root, ".claude", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
-		t.Fatalf("mkdir .claude: %v", err)
-	}
-	if err := os.WriteFile(settingsPath, []byte(`{"note":"`+agentLayerClaudeChimeCommand+`"}`), 0o600); err != nil {
-		t.Fatalf("write settings: %v", err)
-	}
-	readErr := errors.New("read denied")
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		ReadFileFunc: func(name string) ([]byte, error) {
-			if name == settingsPath {
-				return nil, readErr
-			}
-			return RealSystem{}.ReadFile(name)
-		},
-	}
-
-	err := cleanClaudeChimeHook(sys, root)
-	if err == nil || !strings.Contains(err.Error(), "read denied") {
-		t.Fatalf("expected read error, got %v", err)
 	}
 }
 

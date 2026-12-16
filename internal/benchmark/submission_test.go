@@ -44,6 +44,7 @@ exec(compile(ast.Module(body=[collector], type_ignores=[]), sys.argv[1], "exec")
 }
 
 func TestGitSubmissionCollectsActualWorktreeChanges(t *testing.T) {
+	t.Parallel()
 	const script = `
 import hashlib
 from unittest.mock import patch
@@ -316,6 +317,7 @@ for mode in ("empty", "older-only", "root", "root-with-older", "root-with-baseli
 }
 
 func TestGitSubmissionExclusionsBelowPathBoundaries(t *testing.T) {
+	t.Parallel()
 	const script = `
 root, target, err_file = (Path(sys.argv[2]) / n for n in ("app", "target", "err.txt"))
 tracked = sys.argv[3] == "tracked-child"
@@ -690,6 +692,7 @@ func TestPreserveReplayPatchRejectsMismatchedPatchAfterPartialWrite(t *testing.T
 }
 
 func TestPreflightWorktreeProbeHandlesGitignorePatterns(t *testing.T) {
+	t.Parallel()
 	const script = `
 import hashlib
 

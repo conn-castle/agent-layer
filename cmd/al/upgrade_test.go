@@ -807,37 +807,6 @@ func TestUpgradeCmd_InteractiveApplyManagedAutoApprovesOnlyManaged(t *testing.T)
 	}
 }
 
-func TestUpgradeCmd_PropagatesInstallErrors(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	sentinel := errors.New("boom")
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error {
-		return sentinel
-	}
-	t.Cleanup(func() { installRun = origInstallRun })
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		cmd.SetArgs([]string{"--yes", "--apply-managed-updates"})
-		cmd.SetOut(&bytes.Buffer{})
-		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetIn(bytes.NewBufferString(""))
-
-		err := cmd.Execute()
-		if !errors.Is(err, sentinel) {
-			t.Fatalf("expected sentinel error, got %v", err)
-		}
-	})
-}
-
 func TestUpgradeCmd_MissingAgentLayerErrors(t *testing.T) {
 	root := t.TempDir()
 

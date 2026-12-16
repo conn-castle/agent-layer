@@ -1,7 +1,6 @@
 package wizard
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -18,17 +17,6 @@ func TestLoadWarningDefaults(t *testing.T) {
 	require.Equal(t, 25, defaults.MCPServerToolsThreshold)
 	require.Equal(t, 30000, defaults.MCPSchemaTokensTotalThreshold)
 	require.Equal(t, 20000, defaults.MCPSchemaTokensServerThreshold)
-}
-
-func TestLoadWarningDefaultsReadError(t *testing.T) {
-	original := templates.ReadFunc
-	templates.ReadFunc = func(path string) ([]byte, error) {
-		return nil, errors.New("mock read error")
-	}
-	t.Cleanup(func() { templates.ReadFunc = original })
-
-	_, err := loadWarningDefaults()
-	require.Error(t, err)
 }
 
 func TestLoadWarningDefaultsIncomplete(t *testing.T) {

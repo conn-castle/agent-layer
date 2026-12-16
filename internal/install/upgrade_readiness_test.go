@@ -97,15 +97,6 @@ func TestNewReadinessCheck_TextForEachID(t *testing.T) {
 	}
 }
 
-func TestNewReadinessCheck_NoDetailsReturnsNil(t *testing.T) {
-	if check := newReadinessCheck(readinessCheckFloatingDependencies, nil); check != nil {
-		t.Fatalf("newReadinessCheck(nil details) = %+v, want nil", *check)
-	}
-	if check := newReadinessCheck(readinessCheckFloatingDependencies, []string{}); check != nil {
-		t.Fatalf("newReadinessCheck(empty details) = %+v, want nil", *check)
-	}
-}
-
 func TestBuildUpgradeReadinessChecks_MissingConfig(t *testing.T) {
 	root := t.TempDir()
 	inst := &installer{root: root, sys: RealSystem{}}

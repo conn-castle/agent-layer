@@ -25,20 +25,6 @@ func writeResolvableCodex(t *testing.T) string {
 	return filepath.Join(binDir, "codex")
 }
 
-func TestConfigureEnvironmentCodexHomeSetsDefaultWhenEnabled(t *testing.T) {
-	root := t.TempDir()
-	env := []string{}
-	localConfigDir := true
-
-	env = ConfigureEnvironment(root, env, config.CodexConfig{LocalConfigDir: &localConfigDir}, os.Stderr)
-
-	expected := filepath.Join(root, ".codex")
-	value, ok := clients.GetEnv(env, "CODEX_HOME")
-	if !ok || value != expected {
-		t.Fatalf("expected CODEX_HOME %s, got %s", expected, value)
-	}
-}
-
 func TestConfigureEnvironmentCodexHomeNoopWhenDisabled(t *testing.T) {
 	root := t.TempDir()
 

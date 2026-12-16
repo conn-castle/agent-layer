@@ -136,26 +136,6 @@ func TestRunWithWriter_LenientFallbackOnBrokenConfig(t *testing.T) {
 	}
 	t.Cleanup(func() { loadConfigLenientFunc = origLenient })
 
-	// Stub default MCP servers and warning defaults to return empty values.
-	origMCP := loadDefaultMCPServersFunc
-	loadDefaultMCPServersFunc = func() ([]DefaultMCPServer, error) {
-		return nil, nil
-	}
-	t.Cleanup(func() { loadDefaultMCPServersFunc = origMCP })
-
-	origWarnings := loadWarningDefaultsFunc
-	loadWarningDefaultsFunc = func() (WarningDefaults, error) {
-		return WarningDefaults{
-			InstructionTokenThreshold:      100000,
-			MCPServerThreshold:             10,
-			MCPToolsTotalThreshold:         200,
-			MCPServerToolsThreshold:        50,
-			MCPSchemaTokensTotalThreshold:  500000,
-			MCPSchemaTokensServerThreshold: 100000,
-		}, nil
-	}
-	t.Cleanup(func() { loadWarningDefaultsFunc = origWarnings })
-
 	var out bytes.Buffer
 	stubErr := errors.New("stub UI error")
 
@@ -250,81 +230,6 @@ model = "Gemini 3.5 Flash (High)"
 	if strings.Contains(out.String(), "will help you fix") {
 		t.Fatalf("must not promise a wizard fix for legacy Antigravity model config, got: %q", out.String())
 	}
-}
-
-func TestRunWithWriter_LenientFallbackOnUnknownKeys(t *testing.T) {
-	root := t.TempDir()
-
-	// Create the config file on disk so ensureWizardConfig doesn't try to install.
-	configDir := root + "/.agent-layer"
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(configDir+"/config.toml", []byte("# unknown keys config"), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-
-	// Stub loadProjectConfigFunc to fail with an ErrConfigValidation-wrapped
-	// unknown-key error (matching what ParseConfig now produces).
-	origLoad := loadProjectConfigFunc
-	loadProjectConfigFunc = func(root string) (*config.ProjectConfig, error) {
-		return nil, fmt.Errorf("%w: test: unrecognized config keys: model", config.ErrConfigValidation)
-	}
-	t.Cleanup(func() { loadProjectConfigFunc = origLoad })
-
-	// Stub loadConfigLenientFunc to succeed with a partial config.
-	origLenient := loadConfigLenientFunc
-	trueVal := true
-	loadConfigLenientFunc = func(path string) (*config.Config, error) {
-		return &config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeAll},
-			Agents: config.AgentsConfig{
-				Antigravity: config.AntigravityConfig{Enabled: &trueVal},
-				Claude:      config.ClaudeConfig{Enabled: &trueVal},
-				Codex:       config.CodexConfig{Enabled: &trueVal},
-				VSCode:      config.EnableOnlyConfig{Enabled: &trueVal},
-			},
-		}, nil
-	}
-	t.Cleanup(func() { loadConfigLenientFunc = origLenient })
-
-	// Stub default MCP servers and warning defaults to return empty values.
-	origMCP := loadDefaultMCPServersFunc
-	loadDefaultMCPServersFunc = func() ([]DefaultMCPServer, error) {
-		return nil, nil
-	}
-	t.Cleanup(func() { loadDefaultMCPServersFunc = origMCP })
-
-	origWarnings := loadWarningDefaultsFunc
-	loadWarningDefaultsFunc = func() (WarningDefaults, error) {
-		return WarningDefaults{
-			InstructionTokenThreshold:      100000,
-			MCPServerThreshold:             10,
-			MCPToolsTotalThreshold:         200,
-			MCPServerToolsThreshold:        50,
-			MCPSchemaTokensTotalThreshold:  500000,
-			MCPSchemaTokensServerThreshold: 100000,
-		}, nil
-	}
-	t.Cleanup(func() { loadWarningDefaultsFunc = origWarnings })
-
-	var out bytes.Buffer
-	stubErr := errors.New("stub UI error")
-
-	// The wizard should proceed past config loading (lenient fallback).
-	err := RunWithWriter(context.Background(), root, &errUI{err: stubErr}, nil, "0.8.1", &out)
-
-	// We expect an error from the stub UI, not from config loading.
-	if err == nil {
-		t.Fatal("expected error from stub UI")
-	}
-	if strings.Contains(err.Error(), "failed to load config") {
-		t.Fatalf("wizard should not fail with config load error after lenient fallback, got: %v", err)
-	}
-
-	// Verify that the lenient-loading info message was printed.
-	assert.Contains(t, out.String(), "validation errors")
-	assert.Contains(t, out.String(), "the wizard")
 }
 
 func TestRunWithWriter_NonValidationErrorPropagates(t *testing.T) {

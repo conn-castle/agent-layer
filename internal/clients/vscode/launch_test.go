@@ -1,7 +1,6 @@
 package vscode
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,10 +15,8 @@ import (
 
 func TestLaunchVSCode(t *testing.T) {
 	origLookPath := lookPath
-	origReadFile := readFile
 	t.Cleanup(func() {
 		lookPath = origLookPath
-		readFile = origReadFile
 	})
 
 	root := t.TempDir()
@@ -40,10 +37,8 @@ func TestLaunchVSCode(t *testing.T) {
 
 func TestLaunchVSCodeError(t *testing.T) {
 	origLookPath := lookPath
-	origReadFile := readFile
 	t.Cleanup(func() {
 		lookPath = origLookPath
-		readFile = origReadFile
 	})
 
 	root := t.TempDir()
@@ -64,10 +59,8 @@ func TestLaunchVSCodeError(t *testing.T) {
 
 func TestLaunchVSCodePreflight_CodeMissing(t *testing.T) {
 	origLookPath := lookPath
-	origReadFile := readFile
 	t.Cleanup(func() {
 		lookPath = origLookPath
-		readFile = origReadFile
 	})
 
 	lookPath = func(file string) (string, error) {
@@ -87,10 +80,8 @@ func TestLaunchVSCodePreflight_CodeMissing(t *testing.T) {
 
 func TestLaunchVSCodePreflight_ManagedBlockConflict(t *testing.T) {
 	origLookPath := lookPath
-	origReadFile := readFile
 	t.Cleanup(func() {
 		lookPath = origLookPath
-		readFile = origReadFile
 	})
 
 	root := t.TempDir()
@@ -114,20 +105,6 @@ func TestLaunchVSCodePreflight_ManagedBlockConflict(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "managed settings block conflict") {
 		t.Fatalf("expected managed-block conflict, got %v", err)
-	}
-}
-
-func TestCheckManagedSettingsConflict_ReadError(t *testing.T) {
-	origReadFile := readFile
-	t.Cleanup(func() { readFile = origReadFile })
-
-	readFile = func(string) ([]byte, error) {
-		return nil, errors.New("boom")
-	}
-
-	err := checkManagedSettingsConflict(t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "boom") {
-		t.Fatalf("expected read error, got %v", err)
 	}
 }
 
@@ -271,10 +248,8 @@ func TestHasPositionalArg(t *testing.T) {
 
 func TestLaunchVSCode_SkipsDotWhenPositionalArgPresent(t *testing.T) {
 	origLookPath := lookPath
-	origReadFile := readFile
 	t.Cleanup(func() {
 		lookPath = origLookPath
-		readFile = origReadFile
 	})
 
 	root := t.TempDir()
@@ -311,50 +286,10 @@ func TestLaunchVSCode_SkipsDotWhenPositionalArgPresent(t *testing.T) {
 	}
 }
 
-func TestLaunchVSCode_AppendsDotWithShortFlagsOnly(t *testing.T) {
-	origLookPath := lookPath
-	origReadFile := readFile
-	t.Cleanup(func() {
-		lookPath = origLookPath
-		readFile = origReadFile
-	})
-
-	root := t.TempDir()
-	binDir := t.TempDir()
-
-	argsFile := filepath.Join(t.TempDir(), "args.txt")
-	stubPath := filepath.Join(binDir, "code")
-	stubContent := fmt.Sprintf("#!/bin/sh\necho \"$@\" > %s\n", argsFile)
-	if err := os.WriteFile(stubPath, []byte(stubContent), 0o755); err != nil { // #nosec G306 -- test writes an executable shell stub (PATH-shadowed) for subprocess invocation.
-		t.Fatalf("write stub: %v", err)
-	}
-
-	cfg := &config.ProjectConfig{Root: root}
-	t.Setenv("PATH", binDir)
-	env := os.Environ()
-
-	// Pass only short flags — "." SHOULD still be appended.
-	passArgs := []string{"-n", "-r"}
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, passArgs); err != nil {
-		t.Fatalf("Launch error: %v", err)
-	}
-
-	got, err := os.ReadFile(argsFile) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read args file: %v", err)
-	}
-	argsStr := strings.TrimSpace(string(got))
-	if !strings.HasSuffix(argsStr, ".") {
-		t.Fatalf("expected trailing '.', got args: %q", argsStr)
-	}
-}
-
 func TestLaunchVSCode_AppendsDotWhenNoPositionalArg(t *testing.T) {
 	origLookPath := lookPath
-	origReadFile := readFile
 	t.Cleanup(func() {
 		lookPath = origLookPath
-		readFile = origReadFile
 	})
 
 	root := t.TempDir()

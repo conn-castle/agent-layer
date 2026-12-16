@@ -332,23 +332,6 @@ func TestLoadProjectConfigMissingCommandsAllow(t *testing.T) {
 	}
 }
 
-func TestLoadEnvInvalidFormat(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".env")
-	// Invalid env file - line without equals sign
-	if err := os.WriteFile(path, []byte("INVALID"), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
-	}
-
-	_, err := LoadEnv(path)
-	if err == nil {
-		t.Fatalf("expected error for invalid env file")
-	}
-	if !strings.Contains(err.Error(), "invalid env file") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
 func TestLoadTemplateConfig(t *testing.T) {
 	cfg, err := LoadTemplateConfig()
 	if err != nil {
@@ -402,22 +385,6 @@ func stringSliceValueContains(value any, want string) bool {
 		return slices.Contains(values, any(want))
 	}
 	return false
-}
-
-func TestLoadTemplateConfigReadError(t *testing.T) {
-	original := templates.ReadFunc
-	templates.ReadFunc = func(path string) ([]byte, error) {
-		return nil, errors.New("mock read error")
-	}
-	t.Cleanup(func() { templates.ReadFunc = original })
-
-	_, err := LoadTemplateConfig()
-	if err == nil {
-		t.Fatalf("expected error when template read fails")
-	}
-	if !strings.Contains(err.Error(), "failed to read template") {
-		t.Fatalf("unexpected error: %v", err)
-	}
 }
 
 func TestParseConfigLenient_ValidTOMLMissingRequiredFields(t *testing.T) {

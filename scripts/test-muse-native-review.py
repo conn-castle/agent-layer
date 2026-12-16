@@ -4,6 +4,7 @@
 Uses only isolated synthetic homes and credentials. Run alongside test-muse-native.py.
 """
 import argparse
+import concurrent.futures
 import importlib.util
 import json
 import os
@@ -266,6 +267,7 @@ def policy_lock(args, muse):
             process = subprocess.Popen([str(muse), "serve", "--trust-workspace"], cwd=work, env=env,
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
                                        text=True, start_new_session=True)
+            f.register_active_pgid(process.pid)
             thread = threading.Thread(target=reader, daemon=True)
             thread.start()
             wait(send("initialize", {"clientInfo": {"name": "fixture", "version": "1"}, "capabilities": {"userInputDialogs": False}}))
@@ -314,6 +316,7 @@ def policy_lock(args, muse):
                 except ProcessLookupError:
                     pass
                 process.wait()
+                f.unregister_active_pgid(process.pid)
             if thread is not None and thread.is_alive():
                 thread.join(timeout=5)
             api.shutdown()
@@ -333,9 +336,12 @@ def main():
     with f.fixture_guard():
         muse, _ = f.native_binary(args.muse)
         muse = f.fixture_binary(muse, args.output)
-        policy_lock(args, muse)
-        for label in ("unset", "empty", "custom"):
-            exercise(args, muse, label)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            futures = [pool.submit(policy_lock, args, muse)]
+            futures.extend(pool.submit(exercise, args, muse, label)
+                           for label in ("unset", "empty", "custom"))
+            for future in futures:
+                future.result()
 
 
 if __name__ == "__main__":

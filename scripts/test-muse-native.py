@@ -5,6 +5,7 @@ No account, provider API, container, or user configuration is used. Synthetic
 HOME/XDG paths isolate the test, not the production Muse integration.
 """
 import argparse
+import concurrent.futures
 import contextlib
 import hashlib
 import http.server
@@ -112,21 +113,36 @@ def fixture_binary(binary, output):
     """
     wrapper = output / "fixture-bin" / "muse"
     wrapper.parent.mkdir(parents=True, exist_ok=True)
-    wrapper.write_text("#!/bin/sh\n"
-                       "export TBH_CREDENTIAL_BACKEND=file\n"
-                       "export META_API_KEY=local-fixture-not-a-real-key\n"
-                       "export TBH_DISABLE_TELEMETRY=1\n"
-                       "exec " + shlex.quote(str(binary)) + ' "$@"\n')
-    wrapper.chmod(0o700)
+    tmp = wrapper.with_name(f".muse.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text("#!/bin/sh\n"
+                   "export TBH_CREDENTIAL_BACKEND=file\n"
+                   "export META_API_KEY=local-fixture-not-a-real-key\n"
+                   "export TBH_DISABLE_TELEMETRY=1\n"
+                   "exec " + shlex.quote(str(binary)) + ' "$@"\n')
+    tmp.chmod(0o700)
+    tmp.replace(wrapper)
     return wrapper
 
 
 # Only workspaces created by this invocation are eligible for cleanup.
+_fixture_lock = threading.Lock()
 _fixture_workspaces = []
+_active_pgids = set()
 
 
 def register_workspace(al, work, env):
-    _fixture_workspaces.append((str(al), work, env.copy()))
+    with _fixture_lock:
+        _fixture_workspaces.append((str(al), work, env.copy()))
+
+
+def register_active_pgid(pgid):
+    with _fixture_lock:
+        _active_pgids.add(pgid)
+
+
+def unregister_active_pgid(pgid):
+    with _fixture_lock:
+        _active_pgids.discard(pgid)
 
 
 @contextlib.contextmanager
@@ -156,8 +172,16 @@ def fixture_guard():
         # A second TERM must not interrupt cleanup and strand another worker.
         for sig in previous:
             signal.signal(sig, signal.SIG_IGN)
+        with _fixture_lock:
+            pgids = list(_active_pgids)
+            workspaces = list(_fixture_workspaces)
+        for pgid in pgids:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         failures = []
-        for al, work, env in _fixture_workspaces:
+        for al, work, env in workspaces:
             for record in (work / RUNS).glob("*/dispatch.json"):
                 try:
                     state = json.loads(record.read_text())
@@ -187,6 +211,7 @@ def run(command, cwd, env, log, timeout=60, pending_tool=None, journals=None):
         try:
             process = subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout,
                                        stderr=stderr, start_new_session=True)
+            register_active_pgid(process.pid)
             if pending_tool:
                 deadline = time.monotonic() + timeout
                 found = False
@@ -213,6 +238,7 @@ def run(command, cwd, env, log, timeout=60, pending_tool=None, journals=None):
                 except ProcessLookupError:
                     pass
                 process.wait()
+                unregister_active_pgid(process.pid)
     require(code == 0, f"Command exited {code}: {command[0]}; see {log.with_suffix('.stderr.log')}")
     return log.with_suffix(".stdout.jsonl").read_text()
 
@@ -669,8 +695,11 @@ def main():
     with fixture_guard():
         binary, version = native_binary(args.muse)
         binary = fixture_binary(binary, output)
-        for custom in (False, True):
-            exercise(al, binary, output, version, custom, args.claude)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(exercise, al, binary, output, version, custom, args.claude)
+                       for custom in (False, True)]
+            for future in futures:
+                future.result()
 
 
 if __name__ == "__main__":

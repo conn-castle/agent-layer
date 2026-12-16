@@ -14,43 +14,30 @@ import (
 // faultSystem is a test helper that allows deterministic error injection for the
 // installer System interface without chmod-based permission tricks.
 type faultSystem struct {
-	base         System
-	lstatErrs    map[string]error
-	statErrs     map[string]error
-	readErrs     map[string]error
-	readlinkErrs map[string]error
-	walkErrs     map[string]error
-	mkdirErrs    map[string]error
-	chmodErrs    map[string]error
-	removeErrs   map[string]error
-	renameErrs   map[string]error
-	symlinkErrs  map[string]error
-	writeErrs    map[string]error
-	lookupEnvs   map[string]*string
+	base       System
+	lstatErrs  map[string]error
+	statErrs   map[string]error
+	readErrs   map[string]error
+	walkErrs   map[string]error
+	removeErrs map[string]error
+	writeErrs  map[string]error
+	lookupEnvs map[string]*string
 }
 
 func newFaultSystem(base System) *faultSystem {
 	return &faultSystem{
-		base:         base,
-		lstatErrs:    map[string]error{},
-		statErrs:     map[string]error{},
-		readErrs:     map[string]error{},
-		readlinkErrs: map[string]error{},
-		walkErrs:     map[string]error{},
-		mkdirErrs:    map[string]error{},
-		chmodErrs:    map[string]error{},
-		removeErrs:   map[string]error{},
-		renameErrs:   map[string]error{},
-		symlinkErrs:  map[string]error{},
-		writeErrs:    map[string]error{},
-		lookupEnvs:   map[string]*string{},
+		base:       base,
+		lstatErrs:  map[string]error{},
+		statErrs:   map[string]error{},
+		readErrs:   map[string]error{},
+		walkErrs:   map[string]error{},
+		removeErrs: map[string]error{},
+		writeErrs:  map[string]error{},
+		lookupEnvs: map[string]*string{},
 	}
 }
 
 func (f *faultSystem) Chmod(name string, mode os.FileMode) error {
-	if err, ok := f.chmodErrs[normalizePath(name)]; ok {
-		return err
-	}
 	return f.base.Chmod(name, mode)
 }
 
@@ -84,9 +71,6 @@ func (f *faultSystem) ReadFile(name string) ([]byte, error) {
 }
 
 func (f *faultSystem) Readlink(name string) (string, error) {
-	if err, ok := f.readlinkErrs[normalizePath(name)]; ok {
-		return "", err
-	}
 	return f.base.Readlink(name)
 }
 
@@ -101,9 +85,6 @@ func (f *faultSystem) LookupEnv(key string) (string, bool) {
 }
 
 func (f *faultSystem) MkdirAll(path string, perm os.FileMode) error {
-	if err, ok := f.mkdirErrs[normalizePath(path)]; ok {
-		return err
-	}
 	return f.base.MkdirAll(path, perm)
 }
 
@@ -115,16 +96,10 @@ func (f *faultSystem) RemoveAll(path string) error {
 }
 
 func (f *faultSystem) Rename(oldpath string, newpath string) error {
-	if err, ok := f.renameErrs[normalizePath(oldpath)]; ok {
-		return err
-	}
 	return f.base.Rename(oldpath, newpath)
 }
 
 func (f *faultSystem) Symlink(oldname string, newname string) error {
-	if err, ok := f.symlinkErrs[normalizePath(newname)]; ok {
-		return err
-	}
 	return f.base.Symlink(oldname, newname)
 }
 

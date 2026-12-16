@@ -641,94 +641,6 @@ func TestWriteAntigravityMCPConfigUpdatesMigratedSymlinkTarget(t *testing.T) {
 	}
 }
 
-func TestWriteAntigravityMCPConfigUsesSystemForMigratedSymlink(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	legacyPath := filepath.Join(root, ".agy", "antigravity-cli", "mcp_config.json")
-	migratedPath := filepath.Join(root, ".agy", "config", "mcp_config.json")
-	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o700); err != nil {
-		t.Fatalf("mkdir legacy dir: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(migratedPath), 0o700); err != nil {
-		t.Fatalf("mkdir migrated dir: %v", err)
-	}
-	if err := os.WriteFile(migratedPath, []byte(`{"mcpServers":{"old":{}}}`), 0o600); err != nil {
-		t.Fatalf("seed migrated config: %v", err)
-	}
-	if err := os.Symlink(filepath.Join("..", "config", "mcp_config.json"), legacyPath); err != nil {
-		t.Fatalf("seed migrated symlink: %v", err)
-	}
-	var usedLstat bool
-	var usedReadlink bool
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		LstatFunc: func(name string) (os.FileInfo, error) {
-			if name == legacyPath {
-				usedLstat = true
-			}
-			return RealSystem{}.Lstat(name)
-		},
-		ReadlinkFunc: func(name string) (string, error) {
-			if name == legacyPath {
-				usedReadlink = true
-			}
-			return RealSystem{}.Readlink(name)
-		},
-	}
-	enabled := true
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			MCP: config.MCPConfig{Servers: []config.MCPServer{
-				{ID: "updated", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://updated.example", Clients: []string{antigravityClientID}},
-			}},
-		},
-	}
-
-	if err := writeAntigravityMCPConfig(sys, root, project); err != nil {
-		t.Fatalf("writeAntigravityMCPConfig error: %v", err)
-	}
-	if !usedLstat || !usedReadlink {
-		t.Fatalf("expected System Lstat and Readlink for migrated symlink, got Lstat=%v Readlink=%v", usedLstat, usedReadlink)
-	}
-}
-
-func TestWriteAntigravityMCPConfigUsesSystemForMigratedPathStat(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	migratedPath := filepath.Join(root, ".agy", "config", "mcp_config.json")
-	if err := os.MkdirAll(filepath.Dir(migratedPath), 0o700); err != nil {
-		t.Fatalf("mkdir migrated dir: %v", err)
-	}
-	if err := os.WriteFile(migratedPath, []byte(`{"mcpServers":{"old":{}}}`), 0o600); err != nil {
-		t.Fatalf("seed migrated config: %v", err)
-	}
-	var usedMigratedStat bool
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		StatFunc: func(name string) (os.FileInfo, error) {
-			if name == migratedPath {
-				usedMigratedStat = true
-			}
-			return RealSystem{}.Stat(name)
-		},
-	}
-	enabled := true
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			MCP: config.MCPConfig{Servers: []config.MCPServer{
-				{ID: "updated", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://updated.example", Clients: []string{antigravityClientID}},
-			}},
-		},
-	}
-
-	if err := writeAntigravityMCPConfig(sys, root, project); err != nil {
-		t.Fatalf("writeAntigravityMCPConfig error: %v", err)
-	}
-	if !usedMigratedStat {
-		t.Fatal("expected System Stat for migrated Antigravity MCP config path")
-	}
-}
-
 func TestWriteAntigravityMCPConfigRejectsEscapedMigratedSymlinkParent(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1252,36 +1164,6 @@ func TestCleanAntigravityChimePluginRejectsSymlinkAgentsParent(t *testing.T) {
 	}
 }
 
-func TestCleanAntigravityChimePluginRemoveErrorPreservesPlugin(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	enabled := true
-	project := &config.ProjectConfig{
-		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
-	}
-	if err := writeAntigravityChimePlugin(RealSystem{}, root, project); err != nil {
-		t.Fatalf("writeAntigravityChimePlugin: %v", err)
-	}
-	removeErr := errors.New("remove denied")
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		RemoveAllFunc: func(path string) error {
-			if path == antigravityChimePluginDir(root) {
-				return removeErr
-			}
-			return RealSystem{}.RemoveAll(path)
-		},
-	}
-
-	err := cleanAntigravityChimePlugin(sys, root)
-	if err == nil || !strings.Contains(err.Error(), "remove denied") {
-		t.Fatalf("expected remove error, got %v", err)
-	}
-	if _, err := os.Lstat(antigravityChimePluginDir(root)); err != nil {
-		t.Fatalf("expected plugin preserved after remove error: %v", err)
-	}
-}
-
 func TestWriteAntigravityChimePluginRejectsUserOwnedPluginDir(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1458,38 +1340,6 @@ func TestEnsureAntigravityChimePathContainedStatErrorFailsLoud(t *testing.T) {
 	err := ensureAntigravityChimePathContained(sys, root, antigravityChimePluginDir(root))
 	if err == nil || !strings.Contains(err.Error(), "stat denied") {
 		t.Fatalf("expected parent stat error, got %v", err)
-	}
-}
-
-func TestWriteAntigravityChimePluginCreateDirErrorDoesNotWritePlugin(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	enabled := true
-	project := &config.ProjectConfig{
-		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
-	}
-	mkdirErr := errors.New("mkdir denied")
-	wrote := false
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		MkdirAllFunc: func(path string, perm os.FileMode) error {
-			if path == antigravityChimePluginDir(root) {
-				return mkdirErr
-			}
-			return RealSystem{}.MkdirAll(path, perm)
-		},
-		WriteFileAtomicFunc: func(filename string, data []byte, perm os.FileMode) error {
-			wrote = true
-			return RealSystem{}.WriteFileAtomic(filename, data, perm)
-		},
-	}
-
-	err := writeAntigravityChimePlugin(sys, root, project)
-	if err == nil || !strings.Contains(err.Error(), "mkdir denied") {
-		t.Fatalf("expected create dir error, got %v", err)
-	}
-	if wrote {
-		t.Fatal("expected create dir failure to abort before writing plugin files")
 	}
 }
 

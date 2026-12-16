@@ -478,6 +478,309 @@ EOF
   rm -rf "$fixture"
 }
 
+run_ci_changes_tests() {
+  local script="$ROOT_DIR/scripts/ci-changes.sh"
+  if [[ ! -x "$script" ]]; then
+    fail "ci-changes: script missing or not executable"
+    return
+  fi
+
+  local fixture repo_dir mock_bin
+  fixture=$(mktemp -d "$tmp_dir/ci-changes.XXXXXX")
+  repo_dir="$fixture/repo"
+  mock_bin="$fixture/bin"
+  mkdir -p "$repo_dir" "$mock_bin"
+
+  (
+    cd "$repo_dir"
+    git init -q --initial-branch=main
+    git config user.name "Test"
+    git config user.email "test@example.invalid"
+    printf 'base\n' > app.go
+    mkdir -p docs site/docs site/static/deepswe-planner/app site/pages internal/templates/migrations
+    printf '# Readme\n' > README.md
+    printf '# Changelog\n' > CHANGELOG.md
+    printf 'init\n' > docs/init.md
+    printf 'init\n' > site/docs/init.mdx
+    printf 'init\n' > site/static/deepswe-planner/app/init.js
+    printf 'init\n' > internal/templates/migrations/0.0.1.json
+    git add .
+    git commit -qm "base"
+    base_sha="$(git rev-parse HEAD)"
+
+    # Branch 1: pure docs PR
+    git checkout -qb pr-docs "$base_sha"
+    printf 'guide\n' > docs/guide.md
+    printf 'updated\n' >> README.md
+    git add .
+    git commit -qm "docs only"
+    docs_pr_sha="$(git rev-parse HEAD)"
+
+    # Branch 2: website docs PR
+    git checkout -qb pr-site "$base_sha"
+    printf 'upgrades\n' > site/docs/upgrades.mdx
+    git add .
+    git commit -qm "website docs"
+    site_pr_sha="$(git rev-parse HEAD)"
+
+    # Branch 3: planner UI PR (must trigger code=true)
+    git checkout -qb pr-planner "$base_sha"
+    printf 'console.log(1)\n' > site/static/deepswe-planner/app/app.js
+    git add .
+    git commit -qm "planner change"
+    planner_pr_sha="$(git rev-parse HEAD)"
+
+    # Branch 4: embedded template manifest PR (must trigger code=true)
+    git checkout -qb pr-manifest "$base_sha"
+    printf '{}\n' > internal/templates/migrations/1.9.7.json
+    git add .
+    git commit -qm "migration manifest"
+    manifest_pr_sha="$(git rev-parse HEAD)"
+
+    # Branch 5: code PR + docs-only follow-up commit + website-docs follow-up commit
+    git checkout -qb pr-followup "$base_sha"
+    printf 'code change\n' >> app.go
+    printf 'changelog\n' >> CHANGELOG.md
+    git add .
+    git commit -qm "code and changelog"
+    code_c1_sha="$(git rev-parse HEAD)"
+
+    printf 'evidence\n' > docs/evidence.md
+    git add .
+    git commit -qm "docs evidence followup"
+    code_c2_docs_sha="$(git rev-parse HEAD)"
+
+    printf 'more changelog\n' >> CHANGELOG.md
+    git add .
+    git commit -qm "changelog followup"
+    code_c3_web_sha="$(git rev-parse HEAD)"
+
+    printf 'more code\n' >> app.go
+    git add .
+    git commit -qm "second code change"
+    printf 'doc tweak\n' >> docs/evidence.md
+    git add .
+    git commit -qm "doc tweak after untested code"
+    code_c5_mixed_sha="$(git rev-parse HEAD)"
+
+    printf '%s\n' "$base_sha" > "$fixture/base_sha"
+    printf '%s\n' "$docs_pr_sha" > "$fixture/docs_pr_sha"
+    printf '%s\n' "$site_pr_sha" > "$fixture/site_pr_sha"
+    printf '%s\n' "$planner_pr_sha" > "$fixture/planner_pr_sha"
+    printf '%s\n' "$manifest_pr_sha" > "$fixture/manifest_pr_sha"
+    printf '%s\n' "$code_c1_sha" > "$fixture/code_c1_sha"
+    printf '%s\n' "$code_c2_docs_sha" > "$fixture/code_c2_docs_sha"
+    printf '%s\n' "$code_c3_web_sha" > "$fixture/code_c3_web_sha"
+    printf '%s\n' "$code_c5_mixed_sha" > "$fixture/code_c5_mixed_sha"
+  )
+
+  local base_sha docs_pr_sha site_pr_sha planner_pr_sha manifest_pr_sha code_c1_sha code_c2_docs_sha code_c3_web_sha code_c5_mixed_sha
+  base_sha="$(<"$fixture/base_sha")"
+  docs_pr_sha="$(<"$fixture/docs_pr_sha")"
+  site_pr_sha="$(<"$fixture/site_pr_sha")"
+  planner_pr_sha="$(<"$fixture/planner_pr_sha")"
+  manifest_pr_sha="$(<"$fixture/manifest_pr_sha")"
+  code_c1_sha="$(<"$fixture/code_c1_sha")"
+  code_c2_docs_sha="$(<"$fixture/code_c2_docs_sha")"
+  code_c3_web_sha="$(<"$fixture/code_c3_web_sha")"
+  code_c5_mixed_sha="$(<"$fixture/code_c5_mixed_sha")"
+
+  cat >"$mock_bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == "api" ]]; then
+  shift
+  if [[ "${1:-}" == "--paginate" ]]; then
+    shift
+  fi
+  endpoint="$1"
+  if [[ "${TEST_FAIL_GH:-0}" == "1" ]]; then
+    echo "mock API failure" >&2
+    exit 1
+  fi
+  case "$endpoint" in
+    *"/issues/"*"/events"*) cat "$TEST_PR_EVENTS" ;;
+    *"/actions/workflows/ci.yml/runs?event=push"*) cat "$TEST_PUSH_RUNS" ;;
+    *"/actions/workflows/ci.yml/runs?event=pull_request"*) cat "$TEST_PR_RUNS" ;;
+    *"/actions/runs/"*"/jobs"*)
+      run_id="${endpoint#*/actions/runs/}"
+      run_id="${run_id%%/jobs*}"
+      cat "${TEST_JOBS_DIR}/${run_id}.json"
+      ;;
+    *) echo "unexpected gh api endpoint: $endpoint" >&2; exit 2 ;;
+  esac
+  exit 0
+fi
+echo "unexpected gh invocation: $*" >&2
+exit 2
+EOF
+  chmod +x "$mock_bin/gh"
+  mkdir -p "$fixture/jobs"
+
+  cat >"$fixture/jobs/101.json" <<'EOF'
+{
+  "jobs": [
+    {"name": "verify (ubuntu-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "CI checks", "conclusion": "success"},
+      {"name": "Scan release binaries for known vulnerable symbols", "conclusion": "success"}
+    ]},
+    {"name": "verify (macos-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "CI checks", "conclusion": "success"}
+    ]},
+    {"name": "Native Muse (ubuntu-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "Test real Muse with local provider and MCP fixtures", "conclusion": "success"}
+    ]},
+    {"name": "Native Muse (macos-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "Test real Muse with local provider and MCP fixtures", "conclusion": "success"}
+    ]},
+    {"name": "Benchmark companion contracts", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "Test pinned Pier with controlled fixtures", "conclusion": "success"}
+    ]},
+    {"name": "website-build", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "Build published website", "conclusion": "success"}
+    ]}
+  ]
+}
+EOF
+  cat >"$fixture/jobs/102.json" <<'EOF'
+{
+  "jobs": [
+    {"name": "verify (ubuntu-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "CI checks", "conclusion": "skipped"},
+      {"name": "Run doc-only verification checks", "conclusion": "success"}
+    ]},
+    {"name": "verify (macos-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "CI checks", "conclusion": "skipped"}
+    ]}
+  ]
+}
+EOF
+
+  run_ci_case() {
+    local name="$1" want_code="$2" want_web="$3"
+    shift 3
+    local out_file="$fixture/${name}.out"
+    (
+      cd "$repo_dir"
+      PATH="$mock_bin:$PATH" \
+        TEST_PR_EVENTS="$fixture/pr_events.json" \
+        TEST_PUSH_RUNS="$fixture/push_runs.json" \
+        TEST_PR_RUNS="$fixture/pr_runs.json" \
+        TEST_JOBS_DIR="$fixture/jobs" \
+        TEST_FAIL_GH="${TEST_FAIL_GH:-0}" \
+        /bin/bash "$script" "$@"
+    ) >"$out_file" 2>"$fixture/${name}.err"
+    local got_code got_web
+    got_code="$(awk -F= '$1=="code"{print $2}' "$out_file")"
+    got_web="$(awk -F= '$1=="website"{print $2}' "$out_file")"
+    if [[ "$got_code" == "$want_code" && "$got_web" == "$want_web" ]]; then
+      pass "ci-changes: $name (code=$got_code website=$got_web)"
+    else
+      fail "ci-changes: $name got code=$got_code website=$got_web (want code=$want_code website=$want_web)"
+      cat "$out_file" "$fixture/${name}.err"
+    fi
+  }
+
+  echo '[]' >"$fixture/pr_events.json"
+  jq -cn --arg sha "$base_sha" '{workflow_runs:[{
+    id: 101, event: "push", status: "completed", conclusion: "success",
+    created_at: "2026-12-01T00:00:00Z", head_branch: "main", head_sha: $sha
+  }]}' >"$fixture/push_runs.json"
+  jq -cn --arg sha "$code_c1_sha" '{workflow_runs:[{
+    id: 101, event: "pull_request", status: "completed", conclusion: "success",
+    created_at: "2026-12-01T01:00:00Z", head_branch: "pr-followup", head_sha: $sha,
+    head_repository: { full_name: "conn-castle/agent-layer" },
+    pull_requests: [{ number: 700, base: { ref: "main" } }]
+  }]}' >"$fixture/pr_runs.json"
+
+  # 1. Pure docs PR skips code & website.
+  run_ci_case "pr-pure-docs" "false" "false" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$docs_pr_sha"
+
+  # 2. Website docs PR skips code, runs website.
+  run_ci_case "pr-website-docs" "false" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$site_pr_sha"
+
+  # 3. Planner UI asset PR triggers code and website.
+  run_ci_case "pr-planner-asset" "true" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$planner_pr_sha"
+
+  # 4. Embedded migration manifest triggers code.
+  run_ci_case "pr-migration-manifest" "true" "false" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$manifest_pr_sha"
+
+  # 5. Same-repo follow-up docs-only commit after passing full PR CI skips code & website.
+  run_ci_case "pr-followup-docs-only" "false" "false" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$code_c2_docs_sha" \
+    --pr-number 700 --pr-head-ref pr-followup --pr-head-repo conn-castle/agent-layer --pr-base-ref main --pr-created-at "2026-12-01T00:30:00Z"
+
+  # 6. Same-repo follow-up CHANGELOG commit after passing full PR CI skips code, runs website.
+  run_ci_case "pr-followup-changelog" "false" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$code_c3_web_sha" \
+    --pr-number 700 --pr-head-ref pr-followup --pr-head-repo conn-castle/agent-layer --pr-base-ref main --pr-created-at "2026-12-01T00:30:00Z"
+
+  # 7. Docs commit after an untested code commit fails closed to code=true.
+  run_ci_case "pr-followup-after-untested-code" "true" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$code_c5_mixed_sha" \
+    --pr-number 700 --pr-head-ref pr-followup --pr-head-repo conn-castle/agent-layer --pr-base-ref main --pr-created-at "2026-12-01T00:30:00Z"
+
+  # 8. Fork PR never reuses prior runs.
+  run_ci_case "pr-followup-fork-fail-closed" "true" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$code_c2_docs_sha" \
+    --pr-number 700 --pr-head-ref pr-followup --pr-head-repo fork/agent-layer --pr-base-ref main --pr-created-at "2026-12-01T00:30:00Z"
+
+  # 9. Main moved after prior PR run fails closed to code=true.
+  jq -cn --arg sha "$base_sha" '{workflow_runs:[{
+    id: 101, event: "push", status: "completed", conclusion: "success",
+    created_at: "2026-12-01T02:00:00Z", head_branch: "main", head_sha: $sha
+  }]}' >"$fixture/push_runs.json"
+  run_ci_case "pr-followup-main-moved" "true" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$code_c2_docs_sha" \
+    --pr-number 700 --pr-head-ref pr-followup --pr-head-repo conn-castle/agent-layer --pr-base-ref main --pr-created-at "2026-12-01T00:30:00Z"
+
+  # Restore push run timestamp.
+  jq -cn --arg sha "$base_sha" '{workflow_runs:[{
+    id: 101, event: "push", status: "completed", conclusion: "success",
+    created_at: "2026-12-01T00:00:00Z", head_branch: "main", head_sha: $sha
+  }]}' >"$fixture/push_runs.json"
+
+  # 10. Retargeted PR after prior run fails closed to code=true.
+  echo '[{"event":"base_ref_changed","created_at":"2026-12-01T01:30:00Z"}]' >"$fixture/pr_events.json"
+  run_ci_case "pr-followup-retargeted" "true" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$code_c2_docs_sha" \
+    --pr-number 700 --pr-head-ref pr-followup --pr-head-repo conn-castle/agent-layer --pr-base-ref main --pr-created-at "2026-12-01T00:30:00Z"
+  echo '[]' >"$fixture/pr_events.json"
+
+  # 11. Prior run that only ran docs-only checks is NOT treated as full CI.
+  jq -cn --arg sha "$code_c1_sha" '{workflow_runs:[{
+    id: 102, event: "pull_request", status: "completed", conclusion: "success",
+    created_at: "2026-12-01T01:00:00Z", head_branch: "pr-followup", head_sha: $sha,
+    head_repository: { full_name: "conn-castle/agent-layer" },
+    pull_requests: [{ number: 700, base: { ref: "main" } }]
+  }]}' >"$fixture/pr_runs.json"
+  run_ci_case "pr-followup-skipped-prior-run" "true" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$code_c2_docs_sha" \
+    --pr-number 700 --pr-head-ref pr-followup --pr-head-repo conn-castle/agent-layer --pr-base-ref main --pr-created-at "2026-12-01T00:30:00Z"
+
+  # 12. API failure fails closed.
+  TEST_FAIL_GH=1 run_ci_case "pr-followup-api-error" "true" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$code_c2_docs_sha" \
+    --pr-number 700 --pr-head-ref pr-followup --pr-head-repo conn-castle/agent-layer --pr-base-ref main --pr-created-at "2026-12-01T00:30:00Z"
+
+  # 13. Docs-only push on main skips code only when parent passed full push CI on main.
+  run_ci_case "push-docs-only-after-green-main" "false" "false" \
+    --event push --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$docs_pr_sha"
+
+  jq -cn --arg sha "$base_sha" '{workflow_runs:[{
+    id: 101, event: "push", status: "completed", conclusion: "failure",
+    created_at: "2026-12-01T00:00:00Z", head_branch: "main", head_sha: $sha
+  }]}' >"$fixture/push_runs.json"
+  run_ci_case "push-docs-only-after-red-main-fail-closed" "true" "false" \
+    --event push --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$docs_pr_sha"
+
+  rm -rf "$fixture"
+}
+
 run_release_workflow_security_tests() {
   section "Release Workflow Security Tests"
 
@@ -502,6 +805,19 @@ run_release_workflow_security_tests() {
     pass "ci-security: ci.yml cancels superseded PR runs, isolates push runs by SHA, and runs govulncheck on Linux"
   else
     fail "ci-security: ci.yml must cancel superseded PR runs, isolate push runs by SHA, and run govulncheck"
+  fi
+
+  local ci_job ci_job_body ci_jobs_ok=1
+  for ci_job in verify benchmark-contracts native-muse website-build; do
+    ci_job_body=$(release_workflow_job "$ci_workflow" "$ci_job")
+    if ! grep -q '^    needs: changes$' <<<"$ci_job_body" || grep -q '^    if:' <<<"$ci_job_body"; then
+      ci_jobs_ok=0
+    fi
+  done
+  if [[ "$ci_jobs_ok" -eq 1 ]] && ! grep -q 'cache: true' "$ci_workflow"; then
+    pass "ci-security: ci.yml keeps all check job names active on docs-only fast paths and avoids shared setup-go cache poisoning"
+  else
+    fail "ci-security: ci.yml must gate steps (not jobs) via needs: changes and disable setup-go shared cache"
   fi
 
   if grep -q '^  workflow_dispatch:$' "$workflow" &&
@@ -637,4 +953,5 @@ run_release_workflow_security_tests() {
 
   run_release_actor_guard_tests "$workflow"
   run_verify_release_ci_tests
+  run_ci_changes_tests
 }

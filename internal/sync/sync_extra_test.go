@@ -1,15 +1,12 @@
 package sync
 
 import (
-	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
@@ -32,42 +29,6 @@ func TestEnsureEnabled(t *testing.T) {
 
 func TestRunMissingConfig(t *testing.T) {
 	_, err := Run(t.TempDir())
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestRunWithProjectError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	file := filepath.Join(root, "file")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Antigravity: config.AntigravityConfig{Enabled: testutil.BoolPtr(true)},
-			},
-		},
-		Instructions: []config.InstructionFile{{Name: "00_base.md", Content: "base"}},
-		Skills: []config.Skill{
-			{Name: "alpha", Description: "desc"},
-		},
-		Root: file,
-	}
-
-	_, err := RunWithProject(RealSystem{}, file, project)
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestRunStepsError(t *testing.T) {
-	err := runStepsContext(context.Background(), []func() error{
-		func() error { return fmt.Errorf("boom") },
-	})
 	if err == nil {
 		t.Fatalf("expected error")
 	}

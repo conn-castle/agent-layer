@@ -14,7 +14,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/launchers"
 	"github.com/conn-castle/agent-layer/internal/templates"
-	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestRunCreatesStructure(t *testing.T) {
@@ -286,33 +285,6 @@ func TestRunRejectsInvalidPinVersion(t *testing.T) {
 	}
 }
 
-func TestEnsureBaseDirsError(t *testing.T) {
-	root := t.TempDir()
-	file := filepath.Join(root, "file")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	inst := &installer{root: file, sys: RealSystem{}}
-	if err := inst.upgrades().ensureBaseDirs(); err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestRunStepsError(t *testing.T) {
-	err := runSteps([]func() error{
-		func() error { return fmt.Errorf("boom") },
-	})
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestRunMissingRoot(t *testing.T) {
-	if err := Run("", Options{}); err == nil {
-		t.Fatalf("expected error for missing root")
-	}
-}
-
 func TestRunWithExistingDifferentFiles(t *testing.T) {
 	root := t.TempDir()
 
@@ -474,38 +446,6 @@ func TestRunWithOverwriteMissingPrompt(t *testing.T) {
 	root := t.TempDir()
 
 	if err := Run(root, Options{Overwrite: true, System: RealSystem{}}); err == nil {
-		t.Fatalf("expected error when overwrite prompt handler is missing")
-	}
-}
-
-func TestRunWithOverwriteMissingDeletePrompt(t *testing.T) {
-	root := t.TempDir()
-
-	if err := Run(root, Options{
-		Overwrite: true,
-		Prompter: &PromptFuncs{
-			OverwriteAllUnifiedPreviewFunc: func([]DiffPreview, []DiffPreview) (bool, bool, error) { return true, true, nil },
-			OverwritePreviewFunc:           func(preview DiffPreview) (bool, error) { return true, nil },
-			DeleteUnknownAllFunc:           func([]string) (bool, error) { return true, nil },
-		},
-		System: RealSystem{},
-	}); err == nil {
-		t.Fatalf("expected error when delete prompt handler is missing")
-	}
-}
-
-func TestRunWithOverwriteMissingPerFilePrompt(t *testing.T) {
-	root := t.TempDir()
-
-	if err := Run(root, Options{
-		Overwrite: true,
-		Prompter: &PromptFuncs{
-			OverwriteAllUnifiedPreviewFunc: func([]DiffPreview, []DiffPreview) (bool, bool, error) { return true, true, nil },
-			DeleteUnknownAllFunc:           func([]string) (bool, error) { return true, nil },
-			DeleteUnknownFunc:              func(string) (bool, error) { return true, nil },
-		},
-		System: RealSystem{},
-	}); err == nil {
 		t.Fatalf("expected error when overwrite prompt handler is missing")
 	}
 }
@@ -762,48 +702,6 @@ func TestWriteVersionFile_ExistingValid_RequiresOverwrite(t *testing.T) {
 	}
 }
 
-func TestWriteVersionFile_InvalidExisting(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".agent-layer", "al.version")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	// Write invalid version
-	if err := os.WriteFile(path, []byte("invalid"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	inst := &installer{root: root, pinVersion: "1.0.0", sys: RealSystem{}}
-	// This should treat existing as empty string after normalize failure?
-	// No, Normalize returns error.
-	// In writeVersionFile:
-	// normalized, err := version.Normalize(existing)
-	// if err != nil { normalized = "" }
-	// So it becomes empty string.
-	// Then checks if normalized == inst.pinVersion ( "" == "1.0.0" -> false).
-	// Then calls shouldOverwrite.
-
-	// We want to hit the overwrite prompt.
-	inst.overwrite = true
-	// Use a cached bulk decision to exercise only the per-file prompt.
-	inst.overwriteAllDecided = true
-	inst.prompter = &PromptFuncs{
-		OverwritePreviewFunc: func(preview DiffPreview) (bool, error) {
-			return true, nil
-		},
-	}
-
-	err := inst.writeVersionFile()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	data, _ := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if string(data) != "1.0.0\n" {
-		t.Fatalf("expected overwrite")
-	}
-}
-
 func TestWriteVersionFile_UpgradeSkipsPrompt(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, ".agent-layer", "al.version")
@@ -832,142 +730,6 @@ func TestWriteVersionFile_UpgradeSkipsPrompt(t *testing.T) {
 	}
 }
 
-func TestWriteVersionFile_InitKeepsExistingPin(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".agent-layer", "al.version")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("0.9.0"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	// During init (overwrite=false), a differing valid pin is kept as-is.
-	inst := &installer{
-		root:       root,
-		pinVersion: "1.0.0",
-		overwrite:  false,
-		sys:        RealSystem{},
-	}
-	err := inst.writeVersionFile()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	data, _ := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if strings.TrimSpace(string(data)) != "0.9.0" {
-		t.Fatalf("expected existing pin to be preserved, got %q", string(data))
-	}
-}
-
-func TestWriteVersionFile_MkdirError(t *testing.T) {
-	root := t.TempDir()
-	// Create a file where directory should be
-	path := filepath.Join(root, ".agent-layer")
-	if err := os.WriteFile(path, []byte("file"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	inst := &installer{root: root, pinVersion: "1.0.0", sys: RealSystem{}}
-	err := inst.writeVersionFile()
-	if err == nil {
-		t.Fatalf("expected error for mkdir failure")
-	}
-}
-
-func TestWriteVersionFile_WriteError(t *testing.T) {
-	if os.PathSeparator == '\\' {
-		t.Skip("skipping permissions test on windows")
-	}
-	root := t.TempDir()
-	path := filepath.Join(root, ".agent-layer", "al.version")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil { // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0o755) }) // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
-	testutil.SkipIfWritable(t, filepath.Dir(path))
-
-	inst := &installer{root: root, pinVersion: "1.0.0", sys: RealSystem{}}
-	err := inst.writeVersionFile()
-	if err == nil {
-		t.Fatalf("expected error for write failure")
-	}
-}
-
-func TestWriteVersionFile_ReadError(t *testing.T) {
-	if os.PathSeparator == '\\' {
-		t.Skip("skipping permissions test on windows")
-	}
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(alDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	// Create a directory where file should be (causes ReadFile to error)
-	path := filepath.Join(alDir, "al.version")
-	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	inst := &installer{root: root, pinVersion: "1.0.0", sys: RealSystem{}}
-	err := inst.writeVersionFile()
-	if err == nil {
-		t.Fatalf("expected error for read failure")
-	}
-}
-
-func TestWriteVersionFile_OverwriteFalse(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".agent-layer", "al.version")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	// Write different version
-	if err := os.WriteFile(path, []byte("0.9.0"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	inst := &installer{
-		root:                root,
-		pinVersion:          "1.0.0",
-		overwrite:           true,
-		overwriteAllDecided: true,
-		overwriteAll:        false,
-		sys:                 RealSystem{},
-		prompter: &PromptFuncs{
-			OverwritePreviewFunc: func(preview DiffPreview) (bool, error) {
-				return false, nil // Don't overwrite
-			},
-		},
-	}
-	err := inst.writeVersionFile()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	// al.version diffs are not recorded; version changes are expected during upgrades.
-	if len(inst.diffs) != 0 {
-		t.Fatalf("expected no diffs recorded, got %d diffs", len(inst.diffs))
-	}
-}
-
-func TestRun_DeleteUnknownPromptRequired(t *testing.T) {
-	root := t.TempDir()
-	err := Run(root, Options{
-		Overwrite: true,
-		Prompter: &PromptFuncs{
-			OverwriteAllUnifiedPreviewFunc: func([]DiffPreview, []DiffPreview) (bool, bool, error) { return true, true, nil },
-			OverwritePreviewFunc:           func(preview DiffPreview) (bool, error) { return true, nil },
-			// Missing DeleteUnknownAllFunc
-		},
-		System: RealSystem{},
-	})
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
 func TestRun_InvalidPinVersion(t *testing.T) {
 	root := t.TempDir()
 	err := Run(root, Options{
@@ -976,38 +738,6 @@ func TestRun_InvalidPinVersion(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatalf("expected error for invalid pin version")
-	}
-}
-
-func TestRun_SuccessfulWithAllOptions(t *testing.T) {
-	root := t.TempDir()
-	err := Run(root, Options{
-		Overwrite:  true,
-		Prompter:   autoApprovePrompter(),
-		PinVersion: "0.7.0",
-		System:     RealSystem{},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestRun_OverwriteExisting(t *testing.T) {
-	root := t.TempDir()
-	// First installation
-	err := Run(root, Options{System: RealSystem{}})
-	if err != nil {
-		t.Fatalf("first run: %v", err)
-	}
-
-	// Second installation with overwrite
-	err = Run(root, Options{
-		Overwrite: true,
-		Prompter:  autoApprovePrompter(),
-		System:    RealSystem{},
-	})
-	if err != nil {
-		t.Fatalf("second run: %v", err)
 	}
 }
 

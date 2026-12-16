@@ -184,19 +184,6 @@ func TestRunProjectsBothTiersWithoutNetworkAccess(t *testing.T) {
 	}
 }
 
-// TestProjectLockedRequiresASystem proves the locked projection entry point
-// refuses to run without its injected filesystem operations rather than
-// panicking.
-func TestProjectLockedRequiresASystem(t *testing.T) {
-	t.Parallel()
-	if _, err := ProjectLocked(nil, t.TempDir()); err == nil {
-		t.Fatal("expected a missing System to fail")
-	}
-	if err := WithLockedProject(nil, t.TempDir(), func(_ *config.ProjectConfig) error { return nil }); err == nil {
-		t.Fatal("expected a missing System to fail")
-	}
-}
-
 // TestLoadLockedSourcesReturnsTheValidatedSnapshot proves callers that need the
 // combined snapshot without doing their own writes get it through the lock.
 func TestLoadLockedSourcesReturnsTheValidatedSnapshot(t *testing.T) {

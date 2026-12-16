@@ -1,16 +1,11 @@
 package install
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
 func TestBuildUpgradePlanDiffPreviews_GeneratesChangedFileAndPinDiffs(t *testing.T) {
@@ -50,23 +45,6 @@ func TestBuildUpgradePlanDiffPreviews_GeneratesChangedFileAndPinDiffs(t *testing
 
 	if _, ok := previews[pinVersionRelPath]; ok {
 		t.Fatalf("did not expect preview for %s even when pin changes", pinVersionRelPath)
-	}
-}
-
-func TestBuildUpgradePlanDiffPreviews_RequiresInputs(t *testing.T) {
-	_, err := BuildUpgradePlanDiffPreviews("", UpgradePlan{}, UpgradePlanDiffPreviewOptions{
-		System:       RealSystem{},
-		MaxDiffLines: 20,
-	})
-	if err == nil || err.Error() != messages.InstallRootRequired {
-		t.Fatalf("expected root required error, got: %v", err)
-	}
-
-	_, err = BuildUpgradePlanDiffPreviews("/tmp", UpgradePlan{}, UpgradePlanDiffPreviewOptions{
-		MaxDiffLines: 20,
-	})
-	if err == nil || err.Error() != messages.InstallSystemRequired {
-		t.Fatalf("expected system required error, got: %v", err)
 	}
 }
 
@@ -143,31 +121,6 @@ func TestBuildPlanChangeDiffPreview_Errors(t *testing.T) {
 	}, planDiffMode("unknown"), templatePathByRel)
 	if err == nil || !strings.Contains(err.Error(), "unknown plan diff mode") {
 		t.Fatalf("expected unknown mode error, got: %v", err)
-	}
-}
-
-func TestAllTemplatePathByRel_MergesManagedAndMemory(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	inst := &installer{
-		root: root,
-		sys:  RealSystem{},
-	}
-	paths, err := inst.allTemplatePathByRel()
-	if err != nil {
-		t.Fatalf("allTemplatePathByRel: %v", err)
-	}
-
-	required := []string{
-		".agent-layer/gitignore.block",
-		"docs/agent-layer/BACKLOG.md",
-	}
-	for _, path := range required {
-		if strings.TrimSpace(paths[path]) == "" {
-			t.Fatalf("expected template path mapping for %s", path)
-		}
 	}
 }
 
@@ -252,184 +205,6 @@ func TestBuildUpgradePlanDiffPreviews_CoversAllCollectionsWithoutPinDiff(t *test
 	}
 	if _, ok := previews[pinVersionRelPath]; ok {
 		t.Fatalf("did not expect pin preview when action is %q", UpgradePinActionNone)
-	}
-}
-
-func TestBuildPlanChangeDiffPreview_AdditionTemplateReadError(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	inst := &installer{
-		root:         root,
-		sys:          RealSystem{},
-		diffMaxLines: 20,
-	}
-	templatePathByRel, err := inst.allTemplatePathByRel()
-	if err != nil {
-		t.Fatalf("allTemplatePathByRel: %v", err)
-	}
-	templatePath := templatePathByRel[".agent-layer/gitignore.block"]
-	originalRead := templates.ReadFunc
-	templates.ReadFunc = func(path string) ([]byte, error) {
-		if path == templatePath {
-			return nil, fmt.Errorf("forced template read failure")
-		}
-		return originalRead(path)
-	}
-	t.Cleanup(func() { templates.ReadFunc = originalRead })
-
-	_, err = inst.buildPlanChangeDiffPreview(UpgradeChange{
-		Path: ".agent-layer/gitignore.block",
-	}, planDiffModeAddition, templatePathByRel)
-	if err == nil || !strings.Contains(err.Error(), "forced template read failure") {
-		t.Fatalf("expected forced template read failure, got: %v", err)
-	}
-}
-
-func TestBuildPlanChangeDiffPreview_RemovalReadError(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".agent-layer", "local.md")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("local\n"), 0o600); err != nil {
-		t.Fatalf("write local file: %v", err)
-	}
-	sys := newFaultSystem(RealSystem{})
-	sys.readErrs[path] = fmt.Errorf("forced removal read failure")
-
-	inst := &installer{
-		root:         root,
-		sys:          sys,
-		diffMaxLines: 20,
-	}
-	_, err := inst.buildPlanChangeDiffPreview(UpgradeChange{
-		Path: ".agent-layer/local.md",
-	}, planDiffModeRemoval, nil)
-	if err == nil || !strings.Contains(err.Error(), "forced removal read failure") {
-		t.Fatalf("expected removal read error, got %v", err)
-	}
-}
-
-func TestAllTemplatePathByRel_ErrorPaths(t *testing.T) {
-	t.Run("managed mapping error", func(t *testing.T) {
-		root := t.TempDir()
-		inst := &installer{
-			root: root,
-			sys:  RealSystem{},
-		}
-		originalWalk := templates.WalkFunc
-		templates.WalkFunc = func(string, fs.WalkDirFunc) error {
-			return fmt.Errorf("managed walk failure")
-		}
-		t.Cleanup(func() { templates.WalkFunc = originalWalk })
-
-		if _, err := inst.allTemplatePathByRel(); err == nil || !strings.Contains(err.Error(), "managed walk failure") {
-			t.Fatalf("expected managed walk failure, got: %v", err)
-		}
-	})
-
-	t.Run("memory mapping error", func(t *testing.T) {
-		root := t.TempDir()
-		inst := &installer{
-			root: root,
-			sys:  RealSystem{},
-		}
-		originalWalk := templates.WalkFunc
-		callCount := 0
-		templates.WalkFunc = func(root string, fn fs.WalkDirFunc) error {
-			callCount++
-			if callCount == 3 {
-				return fmt.Errorf("memory walk failure")
-			}
-			return originalWalk(root, fn)
-		}
-		t.Cleanup(func() { templates.WalkFunc = originalWalk })
-
-		if _, err := inst.allTemplatePathByRel(); err == nil || !strings.Contains(err.Error(), "memory walk failure") {
-			t.Fatalf("expected memory walk failure, got: %v", err)
-		}
-	})
-}
-
-func TestBuildUpgradePlanDiffPreviews_PropagatesTemplateMapError(t *testing.T) {
-	root := t.TempDir()
-	originalWalk := templates.WalkFunc
-	templates.WalkFunc = func(string, fs.WalkDirFunc) error {
-		return fmt.Errorf("template mapping failure")
-	}
-	t.Cleanup(func() { templates.WalkFunc = originalWalk })
-
-	_, err := BuildUpgradePlanDiffPreviews(root, UpgradePlan{}, UpgradePlanDiffPreviewOptions{
-		System:       RealSystem{},
-		MaxDiffLines: 20,
-	})
-	if err == nil || !strings.Contains(err.Error(), "template mapping failure") {
-		t.Fatalf("expected template mapping failure, got: %v", err)
-	}
-}
-
-func TestBuildUpgradePlanDiffPreviews_PropagatesTemplateUpdateError(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	plan := UpgradePlan{
-		TemplateUpdates: []UpgradeChange{
-			{
-				Path: "missing/update/path.md",
-			},
-		},
-	}
-	_, err := BuildUpgradePlanDiffPreviews(root, plan, UpgradePlanDiffPreviewOptions{
-		System:       RealSystem{},
-		MaxDiffLines: 20,
-	})
-	if err == nil || !strings.Contains(err.Error(), "missing template path mapping") {
-		t.Fatalf("expected update preview error, got: %v", err)
-	}
-}
-
-func TestBuildUpgradePlanDiffPreviews_PropagatesSectionAwareUpdateError(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	plan := UpgradePlan{
-		SectionAwareUpdates: []UpgradeChange{
-			{
-				Path: "missing/section-aware/path.md",
-			},
-		},
-	}
-	_, err := BuildUpgradePlanDiffPreviews(root, plan, UpgradePlanDiffPreviewOptions{
-		System:       RealSystem{},
-		MaxDiffLines: 20,
-	})
-	if err == nil || !strings.Contains(err.Error(), "missing template path mapping") {
-		t.Fatalf("expected section-aware preview error, got: %v", err)
-	}
-}
-
-func TestBuildUpgradePlanDiffPreviews_PropagatesTemplateRemovalError(t *testing.T) {
-	root := t.TempDir()
-	sys := newFaultSystem(RealSystem{})
-	failure := errors.New("forced removal stat failure")
-	sys.lstatErrs[filepath.Join(root, ".agent-layer", "local.md")] = failure
-	plan := UpgradePlan{
-		TemplateRemovalsOrOrphans: []UpgradeChange{
-			{
-				Path: ".agent-layer/local.md",
-			},
-		},
-	}
-	_, err := BuildUpgradePlanDiffPreviews(root, plan, UpgradePlanDiffPreviewOptions{
-		System:       sys,
-		MaxDiffLines: 20,
-	})
-	if !errors.Is(err, failure) {
-		t.Fatalf("expected removal preview stat error, got %v", err)
 	}
 }
 

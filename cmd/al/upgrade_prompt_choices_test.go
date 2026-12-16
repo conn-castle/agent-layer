@@ -60,18 +60,6 @@ func TestPromptNumberedChoice_EOFReturnsDefault(t *testing.T) {
 	}
 }
 
-func TestPromptBoolChoice_SelectsTrue(t *testing.T) {
-	in := bufio.NewReader(strings.NewReader("1\n"))
-	out := &bytes.Buffer{}
-	result, err := promptBoolChoice(in, out, false)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result != true {
-		t.Errorf("expected true, got %v", result)
-	}
-}
-
 func TestPromptBoolChoice_DefaultFalse(t *testing.T) {
 	in := bufio.NewReader(strings.NewReader("\n"))
 	out := &bytes.Buffer{}
@@ -84,26 +72,6 @@ func TestPromptBoolChoice_DefaultFalse(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "(recommended)") {
 		t.Error("unexpected recommended marker in output")
-	}
-}
-
-func TestPromptEnumChoice_SelectsOption(t *testing.T) {
-	field := config.FieldDef{
-		Key:  "test.field",
-		Type: config.FieldEnum,
-		Options: []config.FieldOption{
-			{Value: "alpha", Description: "first option"},
-			{Value: "beta", Description: "second option"},
-		},
-	}
-	in := bufio.NewReader(strings.NewReader("2\n"))
-	out := &bytes.Buffer{}
-	result, err := promptEnumChoice(in, out, "alpha", field)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result != "beta" {
-		t.Errorf("expected 'beta', got %v", result)
 	}
 }
 

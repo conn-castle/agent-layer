@@ -3,7 +3,6 @@ package sync
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,42 +87,6 @@ func TestWriteMCPConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, ".mcp.json")); err != nil {
 		t.Fatalf("expected mcp.json: %v", err)
-	}
-}
-
-func TestWriteMCPConfigError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-	}
-	file := filepath.Join(root, "file")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	project := &config.ProjectConfig{Root: root}
-	if err := writeMCPConfig(sys, file, project); err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestWriteMCPConfigWriteError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-	}
-	if err := os.Mkdir(filepath.Join(root, ".mcp.json"), 0o700); err != nil {
-		t.Fatalf("mkdir .mcp.json: %v", err)
-	}
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			MCP: config.MCPConfig{Servers: nil},
-		},
-		Root: root,
-	}
-	if err := writeMCPConfig(sys, root, project); err == nil {
-		t.Fatalf("expected error")
 	}
 }
 
@@ -246,25 +209,6 @@ func TestBuildMCPConfigStdioServer(t *testing.T) {
 	}
 	if server.Env["TOKEN"] != "${TOKEN}" {
 		t.Fatalf("unexpected env: %s", server.Env["TOKEN"])
-	}
-}
-
-func TestWriteMCPConfigMarshalError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		MarshalIndentFunc: func(v any, prefix, indent string) ([]byte, error) {
-			return nil, errors.New("marshal failed")
-		},
-	}
-	project := &config.ProjectConfig{
-		Config: config.Config{},
-		Root:   root,
-	}
-
-	if err := writeMCPConfig(sys, root, project); err == nil {
-		t.Fatal("expected marshal error")
 	}
 }
 

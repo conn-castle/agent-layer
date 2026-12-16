@@ -75,20 +75,20 @@ func run() error {
 	siteDocs := filepath.Join(repoA, "site", "docs")
 	plannerStatic := filepath.Join(repoA, "site", "static", "deepswe-planner")
 
-	if _, err := osStatFunc(sitePages); os.IsNotExist(err) {
+	if _, err := os.Stat(sitePages); os.IsNotExist(err) {
 		return fmt.Errorf("missing Repo A site pages dir: %s", sitePages)
 	}
-	if _, err := osStatFunc(siteDocs); os.IsNotExist(err) {
+	if _, err := os.Stat(siteDocs); os.IsNotExist(err) {
 		return fmt.Errorf("missing Repo A site docs dir: %s", siteDocs)
 	}
-	if _, err := osStatFunc(plannerStatic); err != nil {
+	if _, err := os.Stat(plannerStatic); err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("missing Repo A DeepSWE planner static dir: %s", plannerStatic)
 		}
 		return fmt.Errorf("failed to stat Repo A DeepSWE planner static dir: %w", err)
 	}
 	changelogSrc := filepath.Join(repoA, "CHANGELOG.md")
-	changelogInfo, err := osStatFunc(changelogSrc)
+	changelogInfo, err := os.Stat(changelogSrc)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("missing Repo A changelog: %s", changelogSrc)
@@ -117,7 +117,7 @@ func run() error {
 	}
 
 	// Sync canonical changelog into Repo B root for website rendering.
-	changelogData, err := osReadFileFunc(changelogSrc)
+	changelogData, err := os.ReadFile(changelogSrc) // #nosec G304 -- changelogSrc is repoA/CHANGELOG.md.
 	if err != nil {
 		return fmt.Errorf("failed to read Repo A changelog: %w", err)
 	}
@@ -174,14 +174,14 @@ func publishDeepSWEPlanner(repoA, repoB string) error {
 func publishAgentDiscoveryFiles(repoA, repoB string) error {
 	for _, name := range []string{"llms.txt"} {
 		source := filepath.Join(repoA, "site", "static", name)
-		info, err := osStatFunc(source)
+		info, err := os.Stat(source)
 		if err != nil {
 			return fmt.Errorf("stat %s: %w", source, err)
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("agent discovery source is not a regular file: %s", source)
 		}
-		data, err := osReadFileFunc(source)
+		data, err := os.ReadFile(source) // #nosec G304 -- source is an allowlisted static file under repoA/site/static.
 		if err != nil {
 			return fmt.Errorf("read %s: %w", source, err)
 		}
@@ -204,14 +204,14 @@ func publishAgentMarkdownDocs(repoA, repoB string) error {
 	if err := copyTree(source, destination); err != nil {
 		return err
 	}
-	return filepathWalkFunc(destination, func(path string, info os.FileInfo, err error) error {
+	return filepath.Walk(destination, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 		if info.IsDir() || !isDocMarkdownFile(path) {
 			return nil
 		}
-		data, err := osReadFileFunc(path)
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- path is walked within repoB/static/docs staging copy.
 		if err != nil {
 			return fmt.Errorf("read Markdown export %s: %w", path, err)
 		}
@@ -223,7 +223,7 @@ func publishAgentMarkdownDocs(repoA, repoB string) error {
 			return fmt.Errorf("write Markdown export %s: %w", path, err)
 		}
 		if filepath.Ext(path) == ".mdx" {
-			return os.Rename(path, strings.TrimSuffix(path, ".mdx")+".md")
+			return os.Rename(path, strings.TrimSuffix(path, ".mdx")+".md") // #nosec G122 -- renaming within repoB/static/docs staging copy.
 		}
 		return nil
 	})
@@ -294,7 +294,7 @@ func repoRoot() (string, error) {
 
 	for {
 		goModPath := filepath.Join(dir, "go.mod")
-		if _, err := osStatFunc(goModPath); err == nil {
+		if _, err := os.Stat(goModPath); err == nil {
 			return dir, nil
 		} else if !os.IsNotExist(err) {
 			return "", fmt.Errorf("stat %s: %w", goModPath, err)
@@ -312,10 +312,7 @@ func repoRoot() (string, error) {
 var tagRegexp = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 var execCommandContext = exec.CommandContext
-var osStatFunc = os.Stat
-var osReadFileFunc = os.ReadFile
 var osWriteFileFunc = os.WriteFile
-var filepathWalkFunc = filepath.Walk
 
 const (
 	retainNewestMinorPatches = 4
@@ -361,7 +358,7 @@ func stripV(tag string) string {
 }
 
 func validateRepoBRoot(repoB string) error {
-	if _, err := osStatFunc(repoB); err != nil {
+	if _, err := os.Stat(repoB); err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("--repo-b-dir does not exist: %s", repoB)
 		}
@@ -370,7 +367,7 @@ func validateRepoBRoot(repoB string) error {
 
 	// Must be a git checkout.
 	gitDir := filepath.Join(repoB, ".git")
-	if _, err := osStatFunc(gitDir); err != nil {
+	if _, err := os.Stat(gitDir); err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("--repo-b-dir is not a git checkout (missing .git): %s", repoB)
 		}
@@ -381,7 +378,7 @@ func validateRepoBRoot(repoB string) error {
 	required := []string{packageJSONFile, docusaurusConfigFile, sidebarsFile, "src"}
 	for _, f := range required {
 		path := filepath.Join(repoB, f)
-		if _, err := osStatFunc(path); err != nil {
+		if _, err := os.Stat(path); err != nil {
 			if os.IsNotExist(err) {
 				return fmt.Errorf("--repo-b-dir missing %s: %s", f, repoB)
 			}
@@ -390,7 +387,7 @@ func validateRepoBRoot(repoB string) error {
 	}
 
 	pagesDir := filepath.Join(repoB, "src", "pages")
-	if _, err := osStatFunc(pagesDir); err != nil {
+	if _, err := os.Stat(pagesDir); err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("--repo-b-dir missing src/pages/: %s", repoB)
 		}
@@ -436,7 +433,7 @@ func publishPages(repoA, repoB string) error {
 // guide content and writes a Docusaurus page.
 func generateGuidePage(repoRoot, pagesDir string, spec guidePageSpec) error {
 	headerPath := filepath.Join(repoRoot, spec.headerRelPath)
-	headerData, err := osReadFileFunc(headerPath)
+	headerData, err := os.ReadFile(headerPath) // #nosec G304 -- headerPath is a fixed guide header path inside repoA.
 	if err != nil {
 		return fmt.Errorf("read guide header %s: %w", spec.headerRelPath, err)
 	}
@@ -476,7 +473,7 @@ func generateGuidePage(repoRoot, pagesDir string, spec guidePageSpec) error {
 // heading removed when present.
 func extractGuideBody(repoRoot, sourceRelPath string) (string, error) {
 	sourcePath := filepath.Join(repoRoot, sourceRelPath)
-	data, err := osReadFileFunc(sourcePath)
+	data, err := os.ReadFile(sourcePath) // #nosec G304 -- sourcePath is a fixed canonical guide path inside repoA.
 	if err != nil {
 		return "", fmt.Errorf("read guide source %s: %w", sourceRelPath, err)
 	}
@@ -695,7 +692,7 @@ func copyTree(src, dst string) error {
 		return err
 	}
 
-	return filepathWalkFunc(src, func(path string, info os.FileInfo, err error) error {
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -710,7 +707,7 @@ func copyTree(src, dst string) error {
 			return os.MkdirAll(dstPath, info.Mode())
 		}
 
-		data, err := osReadFileFunc(path)
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- path is walked within a trusted repository source tree.
 		if err != nil {
 			return err
 		}
@@ -733,8 +730,8 @@ func ensureIdempotentVersion(repoB, docsVersion string) error {
 
 	// Remove version from versions.json if present.
 	versionsPath := filepath.Join(repoB, "versions.json")
-	if _, err := osStatFunc(versionsPath); err == nil {
-		data, err := osReadFileFunc(versionsPath)
+	if _, err := os.Stat(versionsPath); err == nil {
+		data, err := os.ReadFile(versionsPath) // #nosec G304 -- versionsPath is repoB/versions.json.
 		if err != nil {
 			return err
 		}
@@ -992,7 +989,7 @@ func recordDroppedVersionRedirects(repoB, version, versionedDocsPath string, ret
 }
 
 func readRedirectManifest(path string) ([]redirectManifestEntry, error) {
-	data, err := osReadFileFunc(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- path is repoB/redirect-manifest.json.
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -1021,7 +1018,7 @@ func latestDocsRoot(repoB string, retained []string) string {
 		return currentDocs
 	}
 	versionedLatest := filepath.Join(repoB, "versioned_docs", "version-"+retained[0])
-	info, err := osStatFunc(versionedLatest)
+	info, err := os.Stat(versionedLatest)
 	if err != nil || !info.IsDir() {
 		return currentDocs
 	}
@@ -1029,7 +1026,7 @@ func latestDocsRoot(repoB string, retained []string) string {
 }
 
 func collectDocSlugs(root string) (map[string]struct{}, error) {
-	info, err := osStatFunc(root)
+	info, err := os.Stat(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -1041,7 +1038,7 @@ func collectDocSlugs(root string) (map[string]struct{}, error) {
 	}
 
 	slugs := make(map[string]struct{})
-	err = filepathWalkFunc(root, func(path string, info os.FileInfo, walkErr error) error {
+	err = filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -1056,7 +1053,7 @@ func collectDocSlugs(root string) (map[string]struct{}, error) {
 		if err != nil {
 			return err
 		}
-		data, err := osReadFileFunc(path)
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- path is walked within repoB docs directory.
 		if err != nil {
 			return err
 		}
@@ -1136,11 +1133,11 @@ func docRoute(version, slug string) string {
 
 func normalizeVersionsJSON(repoB string) error {
 	versionsPath := filepath.Join(repoB, "versions.json")
-	if _, err := osStatFunc(versionsPath); os.IsNotExist(err) {
+	if _, err := os.Stat(versionsPath); os.IsNotExist(err) {
 		return fmt.Errorf("versions.json not found after docs:version")
 	}
 
-	data, err := osReadFileFunc(versionsPath)
+	data, err := os.ReadFile(versionsPath) // #nosec G304 -- versionsPath is repoB/versions.json.
 	if err != nil {
 		return err
 	}

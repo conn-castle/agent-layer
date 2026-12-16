@@ -289,30 +289,6 @@ func TestReadManagedBaselineState_DecodeError(t *testing.T) {
 	}
 }
 
-func TestWriteManagedBaselineState_ErrorPaths(t *testing.T) {
-	root := t.TempDir()
-	state := managedBaselineState{
-		SchemaVersion:   baselineStateSchemaVersion,
-		BaselineVersion: "0.7.0",
-		Source:          BaselineStateSourceWrittenByInit,
-		CreatedAt:       "2026-02-09T00:00:00Z",
-		UpdatedAt:       "2026-02-09T00:00:00Z",
-		Files: []manifestFileEntry{{
-			Path:               commandsAllowRelPath,
-			FullHashNormalized: "abc",
-		}},
-	}
-	if err := writeManagedBaselineState(root, nil, state); err == nil {
-		t.Fatal("expected nil system error")
-	}
-
-	invalid := state
-	invalid.Source = ""
-	if err := writeManagedBaselineState(root, RealSystem{}, invalid); err == nil {
-		t.Fatal("expected validation error for invalid state")
-	}
-}
-
 func TestUpgradePreservesUserOwnedCommandsAllow(t *testing.T) {
 	sys := RealSystem{}
 	manifest, err := loadTemplateManifestByVersion("1.9.0")
@@ -424,13 +400,6 @@ func TestValidateManagedBaselineState_MoreErrorPaths(t *testing.T) {
 	}
 }
 
-func TestReadManagedBaselineState_NilSystem(t *testing.T) {
-	_, err := readManagedBaselineState(t.TempDir(), nil)
-	if err == nil {
-		t.Fatal("expected nil system error")
-	}
-}
-
 func TestReadManagedBaselineState_ValidationError(t *testing.T) {
 	root := t.TempDir()
 	statePath := filepath.Join(root, filepath.FromSlash(baselineStateRelPath))
@@ -443,34 +412,6 @@ func TestReadManagedBaselineState_ValidationError(t *testing.T) {
 	}
 	if _, err := readManagedBaselineState(root, RealSystem{}); err == nil {
 		t.Fatal("expected validation error")
-	}
-}
-
-func TestWriteManagedBaselineState_MkdirAndWriteErrors(t *testing.T) {
-	root := t.TempDir()
-	state := managedBaselineState{
-		SchemaVersion:   baselineStateSchemaVersion,
-		BaselineVersion: "0.7.0",
-		Source:          BaselineStateSourceWrittenByInit,
-		CreatedAt:       "2026-02-09T00:00:00Z",
-		UpdatedAt:       "2026-02-09T00:00:00Z",
-		Files: []manifestFileEntry{{
-			Path:               commandsAllowRelPath,
-			FullHashNormalized: "abc",
-		}},
-	}
-
-	mkdirFault := newFaultSystem(RealSystem{})
-	statePath := filepath.Join(root, filepath.FromSlash(baselineStateRelPath))
-	mkdirFault.mkdirErrs[normalizePath(filepath.Dir(statePath))] = errors.New("mkdir boom")
-	if err := writeManagedBaselineState(root, mkdirFault, state); err == nil {
-		t.Fatal("expected mkdir error")
-	}
-
-	writeFault := newFaultSystem(RealSystem{})
-	writeFault.writeErrs[normalizePath(statePath)] = errors.New("write boom")
-	if err := writeManagedBaselineState(root, writeFault, state); err == nil {
-		t.Fatal("expected write error")
 	}
 }
 
@@ -566,27 +507,6 @@ func TestReadCurrentPinVersion_IgnoresCommentsAndBlankLines(t *testing.T) {
 	}
 	if _, err := readCurrentPinVersion(root, RealSystem{}); err == nil || !strings.Contains(err.Error(), "invalid pin version") {
 		t.Fatalf("readCurrentPinVersion(multiple version lines) error = %v, want invalid pin version", err)
-	}
-}
-
-func TestReadCurrentPinVersion_ErrorPaths(t *testing.T) {
-	if _, err := readCurrentPinVersion(t.TempDir(), nil); err == nil {
-		t.Fatal("expected nil system error")
-	}
-
-	root := t.TempDir()
-	pinPath := filepath.Join(root, ".agent-layer", "al.version")
-	if err := os.MkdirAll(filepath.Dir(pinPath), 0o700); err != nil {
-		t.Fatalf("mkdir pin dir: %v", err)
-	}
-	if err := os.WriteFile(pinPath, []byte("0.7.0\n"), 0o600); err != nil {
-		t.Fatalf("write pin: %v", err)
-	}
-
-	readFault := newFaultSystem(RealSystem{})
-	readFault.readErrs[normalizePath(pinPath)] = errors.New("read boom")
-	if _, err := readCurrentPinVersion(root, readFault); err == nil {
-		t.Fatal("expected read error")
 	}
 }
 

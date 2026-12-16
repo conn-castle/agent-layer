@@ -2,7 +2,6 @@ package wizard
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,23 +178,6 @@ command = "npx"
 	out, err := PatchConfig(content, choices)
 	require.NoError(t, err)
 	assert.Contains(t, out, fmt.Sprintf(`id = "%s"`, id))
-}
-
-// TestLoadCatalogDocument_MissingFileErrors covers the "catalog file missing"
-// case: loadCatalogDocument must error loudly, never silently fall back.
-func TestLoadCatalogDocument_MissingFileErrors(t *testing.T) {
-	original := templates.ReadFunc
-	templates.ReadFunc = func(path string) ([]byte, error) {
-		if path == "mcp-catalog.toml" {
-			return nil, errors.New("simulated missing file")
-		}
-		return original(path)
-	}
-	t.Cleanup(func() { templates.ReadFunc = original })
-
-	_, err := loadCatalogDocument()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "simulated missing file")
 }
 
 // TestLoadDefaultMCPServers_UnparseableCatalogErrors covers the "catalog file

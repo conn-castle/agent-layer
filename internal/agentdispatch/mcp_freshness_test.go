@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -183,17 +184,31 @@ func TestMCPFreshnessReleaseSelection(t *testing.T) {
 // Build two actual CLIs: replacements exercise kernel executable identity, normal
 // CLI handoff and detached workers, without any installed provider or network.
 func TestMCPFreshnessRealImages(t *testing.T) {
+	t.Parallel()
 	builds := t.TempDir()
-	build := func(name, version string) string {
-		t.Helper()
+	build := func(name, version string) (string, error) {
 		path := filepath.Join(builds, name)
 		cmd := exec.Command("go", "build", "-ldflags=-X main.Version="+version+" -X main.Commit=fixture -X main.BuildDate=2026-10-15", "-o", path, "../../cmd/al")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build %s: %v\n%s", name, err, out)
+			return "", fmt.Errorf("build %s: %w\n%s", name, err, out)
 		}
-		return path
+		return path, nil
 	}
-	a, b := build("a", "1.2.3"), build("b", "1.2.4")
+	var (
+		a, b       string
+		errA, errB error
+		wg         sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() { defer wg.Done(); a, errA = build("a", "1.2.3") }()
+	go func() { defer wg.Done(); b, errB = build("b", "1.2.4") }()
+	wg.Wait()
+	if errA != nil {
+		t.Fatal(errA)
+	}
+	if errB != nil {
+		t.Fatal(errB)
+	}
 	// Link completed builds into each fixture so concurrent forks cannot
 	// inherit writable executable descriptors (golang/go#22315).
 	linkImage := func(t *testing.T, from, to string) {

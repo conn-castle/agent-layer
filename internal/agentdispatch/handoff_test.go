@@ -121,8 +121,10 @@ done`
 }
 
 func TestContinueWithoutIdentityRequiresProvenSafeRetry(t *testing.T) {
+	t.Parallel()
 	for _, recovery := range []string{recoveryAcceptanceUnknown, recoveryResumeRequired, recoveryRetrySafe} {
 		t.Run(recovery, func(t *testing.T) {
+			t.Parallel()
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
 			run, session := newWaitTestRun(t, root)
 			session.ProviderSessionID = ""
@@ -172,6 +174,7 @@ func TestContinueWithoutIdentityRequiresProvenSafeRetry(t *testing.T) {
 }
 
 func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
+	t.Parallel()
 	const session = `printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n'; `
 	const gate = `while [ ! -f "$PERSIST_GATE" ]; do sleep 0.01; done; `
 	const answer = session + `printf '{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'; `
@@ -193,6 +196,7 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 		{"slow persistence while live", answer + session + gate + `trap '' TERM; while :; do sleep 1; done`, true, providerShutdownGrace + 2*providerTerminationGrace},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
 			if err != nil {
@@ -252,6 +256,7 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 }
 
 func TestRunnerLargePromptWithInheritedStdin(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
 	if err != nil {
@@ -282,8 +287,10 @@ printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type
 }
 
 func TestAntigravityIdentityEvidenceSurvivesPersistenceFailure(t *testing.T) {
+	t.Parallel()
 	for _, expected := range []string{"", runtimeSessionID} {
 		t.Run("expected="+expected, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			mode := dispatchModeFresh
 			if expected != "" {
@@ -772,6 +779,7 @@ echo 'Not logged in' >&2; exit 1`
 // The mapping reached disk before the worker could publish its next run
 // revision. Legacy fresh Claude mappings could still be local allocations.
 func TestInterruptedSessionEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, agent, mode, launchDelivery, cancelledDelivery string
 		resumable                                            bool
@@ -785,6 +793,7 @@ func TestInterruptedSessionEvidence(t *testing.T) {
 		{"legacy resume", AgentCodex, dispatchModeResume, "", "unknown", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
 			replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
 			run := newSkillTestRun(t, root, tc.agent, tc.mode)

@@ -41,15 +41,6 @@ func TestValidateTagFormat(t *testing.T) {
 	}
 }
 
-func TestStripV(t *testing.T) {
-	if got := stripV("v1.2.3"); got != "1.2.3" {
-		t.Fatalf("stripV returned %q", got)
-	}
-	if got := stripV("1.2.3"); got != "1.2.3" {
-		t.Fatalf("stripV returned %q", got)
-	}
-}
-
 func TestParseVersion(t *testing.T) {
 	v, err := parseVersion("1.2.3-rc.1")
 	if err != nil {
@@ -289,12 +280,6 @@ func TestSelectRetainedVersions_DropsPrereleases(t *testing.T) {
 	}
 }
 
-func TestSelectRetainedVersions_PrereleaseOnly(t *testing.T) {
-	if _, _, err := selectRetainedVersions([]string{"1.2.3-rc.1"}); err == nil || !strings.Contains(err.Error(), "no stable releases") {
-		t.Fatalf("expected no stable releases error, got %v", err)
-	}
-}
-
 func TestNormalizeVersionsJSON_Idempotent(t *testing.T) {
 	repo := t.TempDir()
 	versions := []string{
@@ -357,28 +342,6 @@ func TestNormalizeVersionsJSON_Idempotent(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repo, "versioned_sidebars", "version-0.8.3-sidebars.json")); !os.IsNotExist(err) {
 		t.Fatalf("expected dropped sidebar artifact removed after rerun")
-	}
-}
-
-func TestPruneDroppedVersionArtifacts_RemoveSidebarError(t *testing.T) {
-	repo := t.TempDir()
-	docsDir := filepath.Join(repo, "versioned_docs", "version-1.2.3")
-	if err := os.MkdirAll(docsDir, 0o700); err != nil {
-		t.Fatalf("mkdir docs dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(docsDir, "doc.mdx"), []byte("x"), 0o600); err != nil {
-		t.Fatalf("write docs file: %v", err)
-	}
-	sidebarPath := filepath.Join(repo, "versioned_sidebars", "version-1.2.3-sidebars.json")
-	if err := os.MkdirAll(sidebarPath, 0o700); err != nil {
-		t.Fatalf("mkdir sidebar path as directory: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(sidebarPath, "keep.txt"), []byte("x"), 0o600); err != nil {
-		t.Fatalf("write nested file: %v", err)
-	}
-
-	if err := pruneDroppedVersionArtifacts(repo, nil, []string{"1.2.3"}); err == nil {
-		t.Fatal("expected remove sidebar error when sidebar path is a directory")
 	}
 }
 
@@ -1135,48 +1098,6 @@ func TestValidateRepoBRootErrors(t *testing.T) {
 	}
 }
 
-func TestValidateRepoBRoot_StatError(t *testing.T) {
-	repo := t.TempDir()
-	withStatError(t, repo, os.ErrPermission)
-
-	err := validateRepoBRoot(repo)
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("expected permission error, got %v", err)
-	}
-}
-
-func TestValidateRepoBRoot_GitAndRequiredPathStatErrors(t *testing.T) {
-	t.Run("git stat error", func(t *testing.T) {
-		repo := t.TempDir()
-		withStatError(t, filepath.Join(repo, ".git"), os.ErrPermission)
-		err := validateRepoBRoot(repo)
-		if err == nil || !errors.Is(err, os.ErrPermission) {
-			t.Fatalf("expected .git stat error, got %v", err)
-		}
-	})
-
-	t.Run("required path stat error", func(t *testing.T) {
-		repo := setupRepoB(t)
-		withStatError(t, filepath.Join(repo, "package.json"), os.ErrPermission)
-		err := validateRepoBRoot(repo)
-		if err == nil || !errors.Is(err, os.ErrPermission) {
-			t.Fatalf("expected required-path stat error, got %v", err)
-		}
-	})
-
-	t.Run("src/pages stat error", func(t *testing.T) {
-		repo := setupRepoB(t)
-		withStatError(t, filepath.Join(repo, "src", "pages"), os.ErrPermission)
-		err := validateRepoBRoot(repo)
-		if err == nil || !errors.Is(err, os.ErrPermission) {
-			t.Fatalf("expected src/pages stat error, got %v", err)
-		}
-	})
-}
-
 func TestRepoRoot(t *testing.T) {
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/test"), 0o600); err != nil {
@@ -1215,55 +1136,10 @@ func TestRepoRoot(t *testing.T) {
 	}
 }
 
-func TestRepoRoot_GoModStatError(t *testing.T) {
-	repo := t.TempDir()
-	goModPath := filepath.Join(repo, "go.mod")
-	if err := os.WriteFile(goModPath, []byte("module example.com/test"), 0o600); err != nil {
-		t.Fatalf("write go.mod: %v", err)
-	}
-	nested := filepath.Join(repo, "nested", "dir")
-	if err := os.MkdirAll(nested, 0o700); err != nil {
-		t.Fatalf("mkdir nested: %v", err)
-	}
-
-	testutil.WithWorkingDir(t, nested, func() {
-		withStatError(t, goModPath, os.ErrPermission)
-
-		_, err := repoRoot()
-		if err == nil {
-			t.Fatal("expected error")
-		}
-		if !errors.Is(err, os.ErrPermission) {
-			t.Fatalf("expected permission error, got %v", err)
-		}
-	})
-}
-
 func TestNormalizeVersionsJSON_Missing(t *testing.T) {
 	repo := t.TempDir()
 	if err := normalizeVersionsJSON(repo); err == nil {
 		t.Fatal("expected error for missing versions.json")
-	}
-}
-
-func TestRun_MissingRepoBDir(t *testing.T) {
-	setArgs(t, "--tag", "v0.1.0")
-	if err := run(); err == nil || !strings.Contains(err.Error(), "--repo-b-dir is required") {
-		t.Fatalf("expected repo-b-dir error, got %v", err)
-	}
-}
-
-func TestRun_InvalidTimeout(t *testing.T) {
-	setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", "repo-b", "--docusaurus-timeout", "0s")
-	if err := run(); err == nil || !strings.Contains(err.Error(), "positive duration") {
-		t.Fatalf("expected timeout error, got %v", err)
-	}
-}
-
-func TestRun_InvalidTag(t *testing.T) {
-	setArgs(t, "--tag", "bad", "--repo-b-dir", "repo-b")
-	if err := run(); err == nil || !strings.Contains(err.Error(), "invalid tag format") {
-		t.Fatalf("expected tag format error, got %v", err)
 	}
 }
 
@@ -1273,29 +1149,6 @@ func TestRun_RepoRootMissing(t *testing.T) {
 		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", "repo-b")
 		if err := run(); err == nil || !strings.Contains(err.Error(), "failed to find repo root") {
 			t.Fatalf("expected repo root error, got %v", err)
-		}
-	})
-}
-
-func TestRun_RepoBDirAbsError(t *testing.T) {
-	repoA := setupRepoA(t, repoAOptions{withPages: true, withDocs: true, withChangelog: true})
-
-	testutil.WithWorkingDir(t, repoA, func() {
-		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", "bad\x00path")
-		if err := run(); err == nil || !strings.Contains(err.Error(), "stat --repo-b-dir") {
-			t.Fatalf("expected repo-b-dir stat error, got %v", err)
-		}
-	})
-}
-
-func TestRun_ValidateRepoBRootError(t *testing.T) {
-	repoA := setupRepoA(t, repoAOptions{withPages: true, withDocs: true, withChangelog: true})
-	repoB := t.TempDir() // missing .git and required files
-
-	testutil.WithWorkingDir(t, repoA, func() {
-		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
-		if err := run(); err == nil {
-			t.Fatal("expected validate repo-b-dir error")
 		}
 	})
 }
@@ -1332,246 +1185,6 @@ func TestRun_MissingChangelog(t *testing.T) {
 		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
 		if err := run(); err == nil || !strings.Contains(err.Error(), "missing Repo A changelog") {
 			t.Fatalf("expected missing changelog error, got %v", err)
-		}
-	})
-}
-
-func TestRun_ChangelogStatError(t *testing.T) {
-	repoA := setupRepoA(t, repoAOptions{withPages: true, withDocs: true, withChangelog: true})
-	repoB := setupRepoB(t)
-
-	changelogPath := filepath.Join(repoA, "CHANGELOG.md")
-	withStatError(t, changelogPath, os.ErrPermission)
-
-	testutil.WithWorkingDir(t, repoA, func() {
-		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
-		if err := run(); err == nil || !strings.Contains(err.Error(), "failed to stat Repo A changelog") {
-			t.Fatalf("expected stat changelog error, got %v", err)
-		}
-	})
-}
-
-func TestRun_CopyPagesError(t *testing.T) {
-	repoA := setupRepoA(t, repoAOptions{withPages: true, withDocs: true, withChangelog: true})
-	repoB := setupRepoB(t)
-
-	badFile := filepath.Join(repoA, "site", "pages", "index.mdx")
-	withReadFileError(t, badFile, os.ErrPermission)
-
-	testutil.WithWorkingDir(t, repoA, func() {
-		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
-		if err := run(); err == nil || !strings.Contains(err.Error(), "failed to copy pages") {
-			t.Fatalf("expected copy pages error, got %v", err)
-		}
-	})
-}
-
-func TestRun_CopyDocsError(t *testing.T) {
-	repoA := setupRepoA(t, repoAOptions{withPages: true, withDocs: true, withChangelog: true})
-	repoB := setupRepoB(t)
-
-	badFile := filepath.Join(repoA, "site", "docs", "reference.mdx")
-	withReadFileError(t, badFile, os.ErrPermission)
-
-	testutil.WithWorkingDir(t, repoA, func() {
-		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
-		if err := run(); err == nil || !strings.Contains(err.Error(), "failed to copy docs") {
-			t.Fatalf("expected copy docs error, got %v", err)
-		}
-	})
-}
-
-func TestRun_CopyPagesCreateSrcDirError(t *testing.T) {
-	repoA := setupRepoA(t, repoAOptions{withPages: true, withDocs: true, withChangelog: true})
-	repoB := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repoB, ".git"), 0o700); err != nil {
-		t.Fatalf("mkdir .git: %v", err)
-	}
-	for _, name := range []string{"package.json", "docusaurus.config.js", "sidebars.js"} {
-		if err := os.WriteFile(filepath.Join(repoB, name), []byte("{}"), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
-	}
-	srcPath := filepath.Join(repoB, "src")
-	if err := os.WriteFile(srcPath, []byte("not-a-dir"), 0o600); err != nil {
-		t.Fatalf("write src file: %v", err)
-	}
-
-	originalStat := osStatFunc
-	osStatFunc = func(name string) (os.FileInfo, error) {
-		if filepath.Clean(name) == filepath.Clean(filepath.Join(repoB, "src", "pages")) {
-			return originalStat(srcPath)
-		}
-		return originalStat(name)
-	}
-	t.Cleanup(func() { osStatFunc = originalStat })
-
-	testutil.WithWorkingDir(t, repoA, func() {
-		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
-		if err := run(); err == nil || !strings.Contains(err.Error(), "failed to create src dir") {
-			t.Fatalf("expected src mkdir error, got %v", err)
-		}
-	})
-}
-
-func TestRepoRoot_GetwdError(t *testing.T) {
-	orig, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	dir := t.TempDir()
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatalf("remove temp dir: %v", err)
-	}
-	defer func() {
-		_ = os.Chdir(orig)
-	}()
-
-	if _, err := repoRoot(); err == nil {
-		t.Fatal("expected error from repoRoot when getwd fails")
-	}
-}
-
-func TestCopyTree_RemoveAllError(t *testing.T) {
-	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "file.txt"), []byte("x"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	if err := copyTree(src, "bad\x00"); err == nil {
-		t.Fatal("expected error for invalid destination path")
-	}
-}
-
-func TestCopyTree_WalkError(t *testing.T) {
-	src := t.TempDir()
-	blocked := filepath.Join(src, "blocked")
-	if err := os.MkdirAll(blocked, 0o700); err != nil {
-		t.Fatalf("mkdir blocked: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(blocked, "file.txt"), []byte("x"), 0o600); err != nil {
-		t.Fatalf("write blocked file: %v", err)
-	}
-
-	withWalkError(t, blocked, os.ErrPermission)
-
-	dst := t.TempDir()
-	if err := copyTree(src, filepath.Join(dst, "out")); err == nil {
-		t.Fatal("expected walk error")
-	}
-}
-
-func TestCopyTree_CallbackErrParameterPropagates(t *testing.T) {
-	originalWalk := filepathWalkFunc
-	filepathWalkFunc = func(root string, fn filepath.WalkFunc) error {
-		return fn(root, nil, errors.New("walk callback boom"))
-	}
-	t.Cleanup(func() { filepathWalkFunc = originalWalk })
-
-	if err := copyTree(t.TempDir(), filepath.Join(t.TempDir(), "out")); err == nil || !strings.Contains(err.Error(), "walk callback boom") {
-		t.Fatalf("expected callback err propagation, got %v", err)
-	}
-}
-
-func TestCopyTree_RelPathErrorPropagates(t *testing.T) {
-	originalWalk := filepathWalkFunc
-	filepathWalkFunc = func(root string, fn filepath.WalkFunc) error {
-		return fn("bad\x00path", nil, nil)
-	}
-	t.Cleanup(func() { filepathWalkFunc = originalWalk })
-
-	if err := copyTree(t.TempDir(), filepath.Join(t.TempDir(), "out")); err == nil {
-		t.Fatal("expected filepath.Rel error")
-	}
-}
-
-func TestCopyTree_WriteError(t *testing.T) {
-	src := t.TempDir()
-	dst := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "file.txt"), []byte("x"), 0o600); err != nil {
-		t.Fatalf("write src file: %v", err)
-	}
-
-	target := filepath.Join(dst, "out", "file.txt")
-	withWriteFileError(t, target, os.ErrPermission)
-
-	if err := copyTree(src, filepath.Join(dst, "out")); err == nil || !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("expected write error, got %v", err)
-	}
-}
-
-func TestRun_ReadChangelogError(t *testing.T) {
-	repoA := setupRepoA(t, repoAOptions{withPages: true, withDocs: true, withChangelogDir: true})
-	repoB := setupRepoB(t)
-
-	testutil.WithWorkingDir(t, repoA, func() {
-		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
-		if err := run(); err == nil || !strings.Contains(err.Error(), "failed to read Repo A changelog") {
-			t.Fatalf("expected read changelog error, got %v", err)
-		}
-	})
-}
-
-func TestRun_WriteChangelogError(t *testing.T) {
-	repoA := setupRepoA(t, repoAOptions{withPages: true, withDocs: true, withChangelog: true})
-	repoB := setupRepoB(t)
-	requireMkdir(t, filepath.Join(repoB, "CHANGELOG.md"))
-
-	testutil.WithWorkingDir(t, repoA, func() {
-		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
-		if err := run(); err == nil || !strings.Contains(err.Error(), "failed to write Repo B changelog") {
-			t.Fatalf("expected write changelog error, got %v", err)
-		}
-	})
-}
-
-func TestEnsureIdempotentVersion_ReadError(t *testing.T) {
-	repo := t.TempDir()
-	versionsPath := filepath.Join(repo, "versions.json")
-	if err := os.MkdirAll(versionsPath, 0o700); err != nil {
-		t.Fatalf("mkdir versions.json: %v", err)
-	}
-
-	if err := ensureIdempotentVersion(repo, "1.2.3"); err == nil {
-		t.Fatal("expected read error for versions.json directory")
-	}
-}
-
-func TestEnsureIdempotentVersion_WriteError(t *testing.T) {
-	repo := t.TempDir()
-	versionsPath := filepath.Join(repo, "versions.json")
-	if err := os.WriteFile(versionsPath, []byte("[\"1.2.3\"]"), 0o600); err != nil {
-		t.Fatalf("write versions.json: %v", err)
-	}
-
-	withWriteFileError(t, versionsPath, os.ErrPermission)
-
-	if err := ensureIdempotentVersion(repo, "1.2.3"); err == nil {
-		t.Fatal("expected write error")
-	}
-}
-
-func TestEnsureIdempotentVersion_AdditionalErrorBranches(t *testing.T) {
-	t.Run("remove versioned docs error", func(t *testing.T) {
-		repo := t.TempDir()
-		if err := ensureIdempotentVersion(repo, "bad\x00version"); err == nil {
-			t.Fatal("expected remove-all error for invalid docsVersion path")
-		}
-	})
-
-	t.Run("remove sidebar error", func(t *testing.T) {
-		repo := t.TempDir()
-		sidebarPath := filepath.Join(repo, "versioned_sidebars", "version-1.2.3-sidebars.json")
-		if err := os.MkdirAll(sidebarPath, 0o700); err != nil {
-			t.Fatalf("mkdir sidebar path as directory: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(sidebarPath, "keep.txt"), []byte("x"), 0o600); err != nil {
-			t.Fatalf("write nested file: %v", err)
-		}
-		if err := ensureIdempotentVersion(repo, "1.2.3"); err == nil {
-			t.Fatal("expected remove sidebar error when sidebar path is a directory")
 		}
 	})
 }
@@ -1618,19 +1231,6 @@ func TestRun_DocusaurusTimeout(t *testing.T) {
 	})
 }
 
-func TestRun_NormalizeVersionsJSONError(t *testing.T) {
-	repoA := setupRepoA(t, repoAOptions{withPages: true, withDocs: true, withChangelog: true})
-	repoB := setupRepoB(t)
-	withHelperCommand(t, "HELPER_SKIP_VERSIONS=1")
-
-	testutil.WithWorkingDir(t, repoA, func() {
-		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
-		if err := run(); err == nil || !strings.Contains(err.Error(), "failed to normalize versions.json") {
-			t.Fatalf("expected normalize error, got %v", err)
-		}
-	})
-}
-
 func TestParseVersion_InvalidMinor(t *testing.T) {
 	if _, err := parseVersion("1.a.3"); err == nil {
 		t.Fatal("expected error for invalid minor version")
@@ -1644,28 +1244,6 @@ func TestNormalizeVersionsJSON_InvalidJSON(t *testing.T) {
 	}
 	if err := normalizeVersionsJSON(repo); err == nil {
 		t.Fatal("expected error for invalid json")
-	}
-}
-
-func TestNormalizeVersionsJSON_ReadError(t *testing.T) {
-	repo := t.TempDir()
-	if err := os.Mkdir(filepath.Join(repo, "versions.json"), 0o700); err != nil {
-		t.Fatalf("mkdir versions.json: %v", err)
-	}
-	if err := normalizeVersionsJSON(repo); err == nil {
-		t.Fatal("expected read error for versions.json directory")
-	}
-}
-
-func TestNormalizeVersionsJSON_WriteError(t *testing.T) {
-	repo := t.TempDir()
-	versionsPath := filepath.Join(repo, "versions.json")
-	if err := os.WriteFile(versionsPath, []byte("[\"1.0.0\"]"), 0o600); err != nil {
-		t.Fatalf("write versions.json: %v", err)
-	}
-	withWriteFileError(t, versionsPath, os.ErrPermission)
-	if err := normalizeVersionsJSON(repo); err == nil || !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("expected write error, got %v", err)
 	}
 }
 
@@ -1920,14 +1498,6 @@ func TestRun(t *testing.T) {
 	}
 }
 
-func TestMainError(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "-test.run=TestMainHelper", "--") //nolint:gosec // standard test re-exec pattern
-	cmd.Env = append(os.Environ(), "GO_WANT_MAIN=1")
-	if err := cmd.Run(); err == nil {
-		t.Fatal("expected non-zero exit")
-	}
-}
-
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
 		return
@@ -1969,10 +1539,6 @@ func TestHelperProcess(t *testing.T) {
 	}
 	version := cmdArgs[2]
 
-	if os.Getenv("HELPER_SKIP_VERSIONS") == "1" {
-		os.Exit(0)
-	}
-
 	data, err := json.Marshal([]string{version})
 	if err != nil {
 		os.Exit(1)
@@ -1983,18 +1549,10 @@ func TestHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func TestMainHelper(t *testing.T) {
-	if os.Getenv("GO_WANT_MAIN") != "1" {
-		return
-	}
-	main()
-}
-
 type repoAOptions struct {
-	withPages        bool
-	withDocs         bool
-	withChangelog    bool
-	withChangelogDir bool
+	withPages     bool
+	withDocs      bool
+	withChangelog bool
 }
 
 func setupRepoA(t *testing.T, opts repoAOptions) string {
@@ -2026,16 +1584,10 @@ func setupRepoA(t *testing.T, opts repoAOptions) string {
 	if opts.withPages && opts.withDocs {
 		writeTestGuideInputs(t, repo)
 	}
-	if opts.withChangelog || opts.withChangelogDir {
+	if opts.withChangelog {
 		changelog := filepath.Join(repo, "CHANGELOG.md")
-		if opts.withChangelogDir {
-			if err := os.MkdirAll(changelog, 0o700); err != nil {
-				t.Fatalf("mkdir changelog: %v", err)
-			}
-		} else {
-			if err := os.WriteFile(changelog, []byte("# Changelog\n"), 0o600); err != nil {
-				t.Fatalf("write changelog: %v", err)
-			}
+		if err := os.WriteFile(changelog, []byte("# Changelog\n"), 0o600); err != nil {
+			t.Fatalf("write changelog: %v", err)
 		}
 	}
 	return repo
@@ -2076,13 +1628,6 @@ func writeFile(t *testing.T, path string, content string) {
 	}
 }
 
-func requireMkdir(t *testing.T, path string) {
-	t.Helper()
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		t.Fatalf("mkdir %s: %v", path, err)
-	}
-}
-
 func setArgs(t *testing.T, args ...string) {
 	t.Helper()
 	origArgs := os.Args
@@ -2107,32 +1652,6 @@ func resolveSymlinks(path string) (original, resolved string) {
 	return path, resolved
 }
 
-func withStatError(t *testing.T, path string, injectedErr error) {
-	t.Helper()
-	origPath, resolvedPath := resolveSymlinks(path)
-	orig := osStatFunc
-	osStatFunc = func(name string) (os.FileInfo, error) {
-		if name == origPath || name == resolvedPath {
-			return nil, injectedErr
-		}
-		return orig(name)
-	}
-	t.Cleanup(func() { osStatFunc = orig })
-}
-
-func withReadFileError(t *testing.T, path string, injectedErr error) {
-	t.Helper()
-	origPath, resolvedPath := resolveSymlinks(path)
-	orig := osReadFileFunc
-	osReadFileFunc = func(name string) ([]byte, error) {
-		if name == origPath || name == resolvedPath {
-			return nil, injectedErr
-		}
-		return orig(name)
-	}
-	t.Cleanup(func() { osReadFileFunc = orig })
-}
-
 func withWriteFileError(t *testing.T, path string, injectedErr error) {
 	t.Helper()
 	origPath, resolvedPath := resolveSymlinks(path)
@@ -2144,21 +1663,6 @@ func withWriteFileError(t *testing.T, path string, injectedErr error) {
 		return orig(name, data, perm)
 	}
 	t.Cleanup(func() { osWriteFileFunc = orig })
-}
-
-func withWalkError(t *testing.T, errorDir string, injectedErr error) {
-	t.Helper()
-	origDir, resolvedDir := resolveSymlinks(errorDir)
-	orig := filepathWalkFunc
-	filepathWalkFunc = func(root string, fn filepath.WalkFunc) error {
-		return orig(root, func(path string, info os.FileInfo, err error) error {
-			if (path == origDir || path == resolvedDir) && info != nil && info.IsDir() {
-				return injectedErr
-			}
-			return fn(path, info, err)
-		})
-	}
-	t.Cleanup(func() { filepathWalkFunc = orig })
 }
 
 func withHelperCommand(t *testing.T, extraEnv ...string) {

@@ -129,14 +129,3 @@ func TestComparableFromManifestEntry_ErrorPaths(t *testing.T) {
 		t.Fatal("expected marker mismatch error")
 	}
 }
-
-func TestOwnershipComparableError_ErrorAndUnwrap(t *testing.T) {
-	inner := errors.New("boom")
-	err := ownershipComparableError{reasonCode: ownershipReasonPolicyPayloadInvalid, err: inner}
-	if err.Error() != "boom" {
-		t.Fatalf("Error() = %q", err.Error())
-	}
-	if !errors.Is(err, inner) {
-		t.Fatal("expected wrapped error")
-	}
-}

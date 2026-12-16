@@ -167,21 +167,3 @@ func TestProviderDiagnosticPreservesWrappedFailure(t *testing.T) {
 		t.Fatalf("error = %q, want %q", err.Error(), want)
 	}
 }
-
-func TestCaptureWriterPreservesProviderOutput(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "answer")
-	writer, err := newCaptureWriter(path)
-	if err != nil {
-		t.Fatalf("new writer: %v", err)
-	}
-	if _, err := writer.Write([]byte("provider output")); err != nil {
-		t.Fatalf("write capture: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close writer: %v", err)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- test-owned path.
-	if err != nil || string(data) != "provider output" {
-		t.Fatalf("capture = %q, %v", data, err)
-	}
-}

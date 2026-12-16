@@ -47,11 +47,8 @@ type testSystem struct {
 	FindProjectRootsFunc   func(start string) (root.ProjectRoots, bool, error)
 	StderrFunc             func() io.Writer
 	StatFunc               func(name string) (os.FileInfo, error)
-	ChmodFunc              func(name string, mode os.FileMode) error
 	RenameFunc             func(oldpath, newpath string) error
 	CreateTempFunc         func(dir, pattern string) (*os.File, error)
-	FileSyncFunc           func(f *os.File) error
-	PlatformStringsFunc    func() (string, string, error)
 	SleepFunc              func(d time.Duration)
 	HTTPClientFunc         func() *http.Client
 	FlockFunc              func(fd int, how int) error
@@ -134,13 +131,6 @@ func (s *testSystem) Stat(name string) (os.FileInfo, error) {
 	return s.RealSystem.Stat(name)
 }
 
-func (s *testSystem) Chmod(name string, mode os.FileMode) error {
-	if s.ChmodFunc != nil {
-		return s.ChmodFunc(name, mode)
-	}
-	return s.RealSystem.Chmod(name, mode)
-}
-
 func (s *testSystem) Rename(oldpath, newpath string) error {
 	if s.RenameFunc != nil {
 		return s.RenameFunc(oldpath, newpath)
@@ -153,20 +143,6 @@ func (s *testSystem) CreateTemp(dir, pattern string) (*os.File, error) {
 		return s.CreateTempFunc(dir, pattern)
 	}
 	return s.RealSystem.CreateTemp(dir, pattern)
-}
-
-func (s *testSystem) FileSync(f *os.File) error {
-	if s.FileSyncFunc != nil {
-		return s.FileSyncFunc(f)
-	}
-	return s.RealSystem.FileSync(f)
-}
-
-func (s *testSystem) PlatformStrings() (string, string, error) {
-	if s.PlatformStringsFunc != nil {
-		return s.PlatformStringsFunc()
-	}
-	return s.RealSystem.PlatformStrings()
 }
 
 func (s *testSystem) Sleep(d time.Duration) {

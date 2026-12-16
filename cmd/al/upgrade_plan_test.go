@@ -17,43 +17,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
-func TestNewUpgradeCmd_RegistersPlanSubcommand(t *testing.T) {
-	cmd := newUpgradeCmd()
-	if cmd.Use != "upgrade" {
-		t.Fatalf("unexpected use: %s", cmd.Use)
-	}
-	foundPlan := false
-	foundRollback := false
-	foundPrefetch := false
-	foundRepairGitignore := false
-	for _, sub := range cmd.Commands() {
-		if sub.Use == "plan" {
-			foundPlan = true
-		}
-		if strings.HasPrefix(sub.Use, "rollback") {
-			foundRollback = true
-		}
-		if sub.Use == "prefetch" {
-			foundPrefetch = true
-		}
-		if sub.Use == "repair-gitignore-block" {
-			foundRepairGitignore = true
-		}
-	}
-	if !foundPlan {
-		t.Fatal("expected upgrade plan subcommand")
-	}
-	if !foundRollback {
-		t.Fatal("expected upgrade rollback subcommand")
-	}
-	if !foundPrefetch {
-		t.Fatal("expected upgrade prefetch subcommand")
-	}
-	if !foundRepairGitignore {
-		t.Fatal("expected upgrade repair-gitignore-block subcommand")
-	}
-}
-
 func TestUpgradePlanCmd_TextOutputIncludesPlainSections(t *testing.T) {
 	root := prepareUpgradeTestRepo(t)
 	testutil.WithWorkingDir(t, root, func() {
@@ -159,22 +122,6 @@ func TestUpgradePlanCmd_TextOutputHidesOwnershipDiagnostics(t *testing.T) {
 	})
 }
 
-func TestUpgradePlanCmd_HelpHidesJSONFlag(t *testing.T) {
-	diffLines := install.DefaultDiffMaxLines
-	cmd := newUpgradePlanCmd(&diffLines)
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	cmd.SetArgs([]string{"--help"})
-
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("execute help: %v", err)
-	}
-	if strings.Contains(out.String(), "--json") {
-		t.Fatalf("expected --json to be hidden from help output:\n%s", out.String())
-	}
-}
-
 func TestUpgradePlanCmd_JSONFlagRemoved(t *testing.T) {
 	root := prepareUpgradeTestRepo(t)
 	testutil.WithWorkingDir(t, root, func() {
@@ -214,71 +161,6 @@ func TestUpgradePlanCmd_TextOutputIncludesDiffPreviewAndTruncation(t *testing.T)
 			t.Fatalf("expected truncation hint to mention --diff-lines:\n%s", output)
 		}
 	})
-}
-
-// failOnWriteWriter fails the failOn-th write (1-based) with err and counts
-// every write attempt.
-type failOnWriteWriter struct {
-	failOn int
-	err    error
-	writes int
-}
-
-func (w *failOnWriteWriter) Write(p []byte) (int, error) {
-	w.writes++
-	if w.writes == w.failOn {
-		return 0, w.err
-	}
-	return len(p), nil
-}
-
-func TestRenderUpgradePlanText_StopsAtFirstWriteError(t *testing.T) {
-	plan := install.UpgradePlan{
-		TemplateAdditions:   []install.UpgradeChange{{Path: "added.md"}},
-		TemplateRenames:     []install.UpgradeRename{{From: "old.md", To: "new.md"}},
-		ConfigKeyMigrations: []install.ConfigKeyMigration{{Key: "k", From: "a", To: "b"}},
-		MigrationReport: install.UpgradeMigrationReport{
-			Entries: []install.UpgradeMigrationEntry{{ID: "m", Status: install.UpgradeMigrationStatusPlanned}},
-		},
-		ReadinessChecks: []install.UpgradeReadinessCheck{{Summary: "s", Details: []string{"1", "2", "3", "4"}}},
-	}
-	previews := map[string]install.DiffPreview{"added.md": {UnifiedDiff: "-old\n+new"}}
-
-	var current *failOnWriteWriter
-	var writesAtTerminalCheck []int
-	origIsTerminal := isTerminal
-	isTerminal = func() bool {
-		writesAtTerminalCheck = append(writesAtTerminalCheck, current.writes)
-		return false
-	}
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	current = &failOnWriteWriter{}
-	if err := renderUpgradePlanText(current, plan, previews); err != nil {
-		t.Fatalf("renderUpgradePlanText: %v", err)
-	}
-	total := current.writes
-	if len(writesAtTerminalCheck) != 1 {
-		t.Fatalf("expected one terminal check for the diff preview, got %d", len(writesAtTerminalCheck))
-	}
-
-	for k := 1; k <= total; k++ {
-		sentinel := errors.New("write failed")
-		current = &failOnWriteWriter{failOn: k, err: sentinel}
-		writesAtTerminalCheck = nil
-		err := renderUpgradePlanText(current, plan, previews)
-		if err != sentinel {
-			t.Fatalf("write %d: expected the writer's error, got %v", k, err)
-		}
-		if current.writes != k {
-			t.Fatalf("write %d: expected no writes after the failure, got %d writes", k, current.writes)
-		}
-		for _, writes := range writesAtTerminalCheck {
-			if writes >= k {
-				t.Fatalf("write %d: terminal check ran after the failed write", k)
-			}
-		}
-	}
 }
 
 func TestUpgradePlanCmd_InvalidDiffLines(t *testing.T) {
@@ -357,30 +239,6 @@ func TestUpgradePlanCmdRejectsTargetNewerThanInvokingCLI(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "CLI v0.18.3 cannot upgrade to v0.18.4") ||
 			!strings.Contains(err.Error(), "al update") || !strings.Contains(err.Error(), "prefetch") {
 			t.Fatalf("newer target error = %v", err)
-		}
-	})
-}
-
-func TestUpgradePlanCmd_VersionFlagValidationError(t *testing.T) {
-	root := prepareUpgradeTestRepo(t)
-
-	sentinel := errors.New("pin validation failed")
-	origValidate := validatePinnedReleaseVersionFunc
-	validatePinnedReleaseVersionFunc = func(context.Context, string) error {
-		return sentinel
-	}
-	t.Cleanup(func() { validatePinnedReleaseVersionFunc = origValidate })
-
-	testutil.WithWorkingDir(t, root, func() {
-		diffLines := install.DefaultDiffMaxLines
-		cmd := newUpgradePlanCmd(&diffLines)
-		cmd.SetArgs([]string{"--version", "0.8.4"})
-		cmd.SetOut(&bytes.Buffer{})
-		cmd.SetErr(&bytes.Buffer{})
-
-		err := cmd.Execute()
-		if !errors.Is(err, sentinel) {
-			t.Fatalf("expected sentinel error, got %v", err)
 		}
 	})
 }

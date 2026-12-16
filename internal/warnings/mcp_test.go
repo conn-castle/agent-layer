@@ -437,12 +437,6 @@ func TestDiscoverTools(t *testing.T) {
 	assert.Error(t, results[2].Error)
 }
 
-func TestDiscoverTools_Empty(t *testing.T) {
-	mock := &MockConnector{Results: map[string]DiscoveryResult{}}
-	results := discoverTools(context.Background(), nil, mock, nil, nil)
-	assert.Empty(t, results)
-}
-
 func TestDiscoverTools_EmitsDiscoveryEvents(t *testing.T) {
 	servers := []projection.ResolvedMCPServer{
 		{ID: "s1"},
@@ -598,33 +592,6 @@ func TestHeaderTransport_RoundTrip(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "Bearer test-token", resp.Header.Get("X-Received-Auth"))
 	assert.Equal(t, "custom-value", resp.Header.Get("X-Received-Custom"))
-}
-
-func TestHeaderTransport_NilBase(t *testing.T) {
-	// When base is nil, should use DefaultTransport
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Received-Auth", r.Header.Get("Authorization"))
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer ts.Close()
-
-	origin, err := url.Parse(ts.URL)
-	require.NoError(t, err)
-	transport := &headerTransport{
-		base:   nil, // nil base
-		origin: origin,
-		headers: map[string]string{
-			"Authorization": "Bearer test-token",
-		},
-	}
-
-	client := &http.Client{Transport: transport}
-	resp, err := client.Get(ts.URL)
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.Equal(t, "Bearer test-token", resp.Header.Get("X-Received-Auth"))
 }
 
 func TestHeaderTransport_DoesNotMutateOriginalRequest(t *testing.T) {

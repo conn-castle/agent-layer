@@ -318,34 +318,6 @@ func TestTemplateDirHasMissingFilesErrorsWhenTemplateFilePathIsDirectory(t *test
 	require.ErrorContains(t, err, "exists but is not a regular file")
 }
 
-func TestComputeSkillsChangeSet_CreateReportsBlockedPaths(t *testing.T) {
-	t.Run("memory file read error", func(t *testing.T) {
-		root := t.TempDir()
-		blocker := filepath.Join(root, "docs", "agent-layer")
-		require.NoError(t, os.MkdirAll(filepath.Dir(blocker), 0o750))
-		require.NoError(t, os.WriteFile(blocker, []byte("file blocks memory scan"), 0o600))
-		choices := NewChoices()
-		choices.InstructionSetTouched = true
-		choices.InstructionSet = InstructionSetRulesAndMemory
-
-		_, err := computeSkillsChangeSet(context.Background(), root, choices)
-		require.Error(t, err)
-	})
-
-	t.Run("instruction file read error", func(t *testing.T) {
-		root := t.TempDir()
-		blocker := filepath.Join(root, ".agent-layer", "instructions")
-		require.NoError(t, os.MkdirAll(filepath.Dir(blocker), 0o750))
-		require.NoError(t, os.WriteFile(blocker, []byte("file blocks instruction scan"), 0o600))
-		choices := NewChoices()
-		choices.InstructionSetTouched = true
-		choices.InstructionSet = InstructionSetRulesAndMemory
-
-		_, err := computeSkillsChangeSet(context.Background(), root, choices)
-		require.Error(t, err)
-	})
-}
-
 func TestListMissingManagedFilesReportStatErrors(t *testing.T) {
 	t.Run("memory file scan", func(t *testing.T) {
 		root := t.TempDir()

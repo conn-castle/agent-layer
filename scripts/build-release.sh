@@ -8,8 +8,7 @@ version="${AL_VERSION:-dev}"
 dist_dir="${DIST_DIR:-dist}"
 version_no_v="${version#v}"
 source_name="agent-layer-${version_no_v}"
-source_tar="${dist_dir}/${source_name}.tar"
-source_tgz="${source_tar}.gz"
+source_tgz="${dist_dir}/${source_name}.tar.gz"
 
 stable_release=0
 if [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -156,21 +155,39 @@ else
   pid_linux_arm64=$!
   build linux amd64 al-linux-amd64 &
   pid_linux_amd64=$!
+  (
+    set -euo pipefail
+    git archive --format=tar --prefix="${source_name}/" HEAD | gzip -n > "$source_tgz"
+  ) &
+  pid_source_tgz=$!
 
-  build_failed=0
-  wait "$pid_darwin_arm64" || build_failed=1
-  wait "$pid_darwin_amd64" || build_failed=1
-  wait "$pid_linux_arm64" || build_failed=1
-  wait "$pid_linux_amd64" || build_failed=1
-  if [[ "$build_failed" -ne 0 ]]; then
+  darwin_failed=0
+  wait "$pid_darwin_arm64" || darwin_failed=1
+  wait "$pid_darwin_amd64" || darwin_failed=1
+
+  sign_pid=""
+  if [[ "$darwin_failed" -eq 0 ]]; then
+    sign_darwin_binaries &
+    sign_pid=$!
+  fi
+
+  linux_failed=0
+  wait "$pid_linux_arm64" || linux_failed=1
+  wait "$pid_linux_amd64" || linux_failed=1
+
+  archive_failed=0
+  wait "$pid_source_tgz" || archive_failed=1
+
+  sign_failed=0
+  if [[ -n "$sign_pid" ]]; then
+    wait "$sign_pid" || sign_failed=1
+  fi
+
+  if [[ "$darwin_failed" -ne 0 || "$linux_failed" -ne 0 || "$archive_failed" -ne 0 || "$sign_failed" -ne 0 ]]; then
     exit 1
   fi
 
-  sign_darwin_binaries
   smoke_native_release_binary
-
-  git archive --format=tar --prefix="${source_name}/" HEAD > "$source_tar"
-  gzip -n -f "$source_tar"
 
   if [[ ! -f "$source_tgz" ]]; then
     echo "ERROR: source tarball was not created at ${source_tgz}" >&2

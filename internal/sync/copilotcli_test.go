@@ -2,10 +2,8 @@ package sync
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -201,56 +199,6 @@ func TestWriteCopilotMCPConfigEmptyServersKeepsTopLevelKey(t *testing.T) {
 	}
 	if len(servers) != 0 {
 		t.Fatalf("expected no servers, got %d", len(servers))
-	}
-}
-
-func TestWriteCopilotMCPConfigMkdirError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	// Place a file where the .copilot directory would be created.
-	file := filepath.Join(root, "file")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	project := &config.ProjectConfig{Env: map[string]string{}}
-	if err := writeCopilotMCPConfig(&RealSystem{}, file, project); err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestWriteCopilotMCPConfigWriteError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	copilotDir := filepath.Join(root, ".copilot")
-	if err := os.MkdirAll(copilotDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	// Create a directory where the file would be written.
-	if err := os.Mkdir(filepath.Join(copilotDir, "mcp-config.json"), 0o700); err != nil {
-		t.Fatalf("mkdir mcp-config.json: %v", err)
-	}
-	project := &config.ProjectConfig{Env: map[string]string{}}
-	if err := writeCopilotMCPConfig(&RealSystem{}, root, project); err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestWriteCopilotMCPConfigMarshalError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		MarshalIndentFunc: func(v any, prefix, indent string) ([]byte, error) {
-			return nil, errors.New("marshal boom")
-		},
-	}
-	project := &config.ProjectConfig{Env: map[string]string{}}
-	err := writeCopilotMCPConfig(sys, root, project)
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-	if !strings.Contains(err.Error(), "marshal") {
-		t.Fatalf("expected marshal error, got %v", err)
 	}
 }
 

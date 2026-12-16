@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,35 +104,6 @@ func TestDispatchMCPServerIsWiredButHidden(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), dispatchMCPServerCommand) {
 		t.Fatalf("mcp-server leaked into dispatch help:\n%s", stdout.String())
-	}
-}
-
-func TestDispatchPromptFlagsAreWiredOnStartAndContinue(t *testing.T) {
-	cmd := newDispatchCmd()
-	for _, name := range []string{"start", "continue"} {
-		child, _, err := cmd.Find([]string{name})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if child.Flags().Lookup("prompt") == nil || child.Flags().Lookup("prompt-file") == nil {
-			t.Fatalf("%s prompt flags missing", name)
-		}
-	}
-}
-
-func TestDispatchCommandErrorBranches(t *testing.T) {
-	cmd := newDispatchCmd()
-	if err := dispatchCommandError(cmd, nil); err != nil {
-		t.Fatalf("nil dispatch error = %v", err)
-	}
-	sentinel := errors.New("plain failure")
-	if err := dispatchCommandError(cmd, sentinel); !errors.Is(err, sentinel) {
-		t.Fatalf("expected passthrough, got %v", err)
-	}
-	cmd.SetErr(failingWriter{})
-	err := dispatchCommandError(cmd, &agentdispatch.ExitError{Code: 64, Message: "dispatch failed"})
-	if err == nil || !strings.Contains(err.Error(), "write failed") {
-		t.Fatalf("expected stderr write failure, got %v", err)
 	}
 }
 

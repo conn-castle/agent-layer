@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -23,6 +24,85 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
+
+func TestMain(m *testing.M) {
+	cleanup := installCachedGoBuildShim()
+	code := m.Run()
+	cleanup()
+	os.Exit(code)
+}
+
+// installCachedGoBuildShim caches the cross-compiled ./cmd/al Linux binary
+// once per test run so repeated BuildStudyTreatmentBundle tests do not
+// re-compile the same binary. Tests that prepend their own fake "go" on PATH
+// still take precedence over this shim.
+func installCachedGoBuildShim() func() {
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		return func() {}
+	}
+	_, file, _, ok := runtime.Caller(0)
+	if !ok || !filepath.IsAbs(file) {
+		return func() {}
+	}
+	sourceRoot := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+	if resolved, err := filepath.EvalSymlinks(sourceRoot); err == nil {
+		sourceRoot = resolved
+	}
+	shimRoot, err := os.MkdirTemp("", "al-benchmark-go-shim-*")
+	if err != nil {
+		return func() {}
+	}
+	shimBin := filepath.Join(shimRoot, "bin")
+	cacheDir := filepath.Join(shimRoot, "cache")
+	if err := os.MkdirAll(shimBin, 0o700); err != nil {
+		_ = os.RemoveAll(shimRoot)
+		return func() {}
+	}
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		_ = os.RemoveAll(shimRoot)
+		return func() {}
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+REAL_GO=%s
+SOURCE_ROOT=%s
+CACHE_DIR=%s
+if [ "${CGO_ENABLED:-}" = "0" ] && [ "${GOOS:-}" = "linux" ] && [ "${GOARCH:-}" = "amd64" ] &&
+   [ "$#" -eq 5 ] && [ "$1" = "build" ] && [ "$2" = "-trimpath" ] && [ "$3" = "-o" ] && [ "$5" = "./cmd/al" ] &&
+   [ "$(pwd -P)" = "$SOURCE_ROOT" ]; then
+  cached="$CACHE_DIR/al-linux-amd64"
+  if [ ! -f "$cached" ]; then
+    lock="$CACHE_DIR/build.lock"
+    while ! mkdir "$lock" 2>/dev/null; do
+      sleep 0.05
+    done
+    cleanup() { rmdir "$lock" 2>/dev/null || true; }
+    trap cleanup EXIT INT TERM
+    if [ ! -f "$cached" ]; then
+      tmp="$CACHE_DIR/al-linux-amd64.tmp.$$"
+      "$REAL_GO" build -trimpath -o "$tmp" ./cmd/al
+      mv "$tmp" "$cached"
+    fi
+    cleanup
+    trap - EXIT INT TERM
+  fi
+  cp "$cached" "$4"
+  exit 0
+fi
+exec "$REAL_GO" "$@"
+`, shellQuote(realGo), shellQuote(sourceRoot), shellQuote(cacheDir))
+	if err := os.WriteFile(filepath.Join(shimBin, "go"), []byte(script), 0o700); err != nil { // #nosec G306 -- executable test helper in private temp dir.
+		_ = os.RemoveAll(shimRoot)
+		return func() {}
+	}
+	origPath := os.Getenv("PATH")
+	_ = os.Setenv("PATH", shimBin+string(os.PathListSeparator)+origPath)
+	return func() {
+		_ = os.Setenv("PATH", origPath)
+		_ = os.RemoveAll(shimRoot)
+	}
+}
 
 func TestConfigureStudyCodexPreservesTreatmentSettings(t *testing.T) {
 	const configText = `[agents.codex]
@@ -340,6 +420,7 @@ else:
 }
 
 func TestStudyTreatmentBundleConfigOnlyStagesRuntimeWithoutWorkflow(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
 	model, effort, err := ParseModelSelection("luna:low")
@@ -899,6 +980,7 @@ func studyOverlayContractsFixture(tasks ...string) fs.FS {
 }
 
 func TestStudyTreatmentBundleUsesCertifiedAMD64Target(t *testing.T) {
+	t.Parallel()
 	if benchmarkTaskContainerPlatform != "linux/amd64" || benchmarkTaskContainerArchitecture != "amd64" {
 		t.Fatalf("certified task platform = %q/%q", benchmarkTaskContainerPlatform, benchmarkTaskContainerArchitecture)
 	}
@@ -996,6 +1078,7 @@ func TestStudyTreatmentInstructionsRejectDefaultMemoryAndUnquotedPersonaDependen
 }
 
 func TestStudyTreatmentBundlePropagatesRequiredDispatchRoles(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
 	skills := filepath.Join(root, "skills", "benchmark")

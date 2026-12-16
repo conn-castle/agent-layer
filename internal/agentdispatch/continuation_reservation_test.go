@@ -994,6 +994,7 @@ func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.
 	}
 	for _, tc := range harnesses {
 		t.Run(tc.agent, func(t *testing.T) {
+			t.Parallel()
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
 			cfgPath := filepath.Join(root, ".agent-layer", "config.toml")
 			rawCfg, err := os.ReadFile(cfgPath) // #nosec G304 -- test config path.

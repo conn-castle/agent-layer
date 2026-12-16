@@ -149,7 +149,7 @@ refresh-deepswe-planner-data: ## Download the official DeepSWE snapshot and rege
 	  --output site/static/deepswe-planner/app/data.js \
 	  --retrieved-at "$$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
 
-CI_RACE_PACKAGES := ./internal/agentdispatch/... ./internal/musepolicy/... ./internal/sync/... ./internal/install/... ./internal/warnings/... ./internal/projectlock/... ./internal/skillimport/... ./internal/ownedprocess/... ./internal/gitrepo/... ./internal/agentoptions/...
+CI_RACE_PACKAGES := ./internal/agentdispatch/... ./internal/musepolicy/... ./internal/sync/... ./internal/install/... ./internal/warnings/... ./internal/projectlock/... ./internal/skillimport/... ./internal/ownedprocess/... ./internal/gitrepo/... ./internal/agentoptions/... ./internal/probe/...
 
 .PHONY: test-race
 test-race: ## Run race detector for concurrency-critical packages
@@ -263,7 +263,9 @@ website-build-check: ## Publish site into a website checkout and run Docusaurus 
 	  echo "WEBSITE_REPO_DIR is required (example: make website-build-check SITE_BUILD_TAG=v999.0.0 WEBSITE_REPO_DIR=agent-layer-web)" >&2; \
 	  exit 1; \
 	fi
-	@npm --prefix "$${WEBSITE_REPO_DIR}" ci
+	@if [[ "$${SKIP_NPM_CI:-0}" != "1" || ! -d "$${WEBSITE_REPO_DIR}/node_modules" ]]; then \
+	  npm --prefix "$${WEBSITE_REPO_DIR}" ci; \
+	fi
 	@GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" go run ./cmd/publish-site \
 	  --tag "$${SITE_BUILD_TAG}" \
 	  --repo-b-dir "$${WEBSITE_REPO_DIR}"
@@ -280,12 +282,21 @@ ci-test: check-gotestsum ## Run all tests once with full coverage and race detec
 	  comm -23 "$$log_dir/all.pkgs" "$$log_dir/race.pkgs" > "$$log_dir/rest.pkgs"; \
 	  race_pkgs=(); while IFS= read -r pkg; do [[ -n "$$pkg" ]] && race_pkgs+=("$$pkg"); done < "$$log_dir/race.pkgs"; \
 	  rest_pkgs=(); while IFS= read -r pkg; do [[ -n "$$pkg" ]] && rest_pkgs+=("$$pkg"); done < "$$log_dir/rest.pkgs"; \
+	  race_pid=""; rest_pid=""; race_rc=0; rest_rc=0; \
 	  if [[ $${#race_pkgs[@]} -gt 0 ]]; then \
-	    GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" "$(TOOL_BIN)/gotestsum" --format standard-quiet --jsonfile "$$log_dir/go-test-race.jsonl" -- -race -covermode=atomic -coverprofile="$$log_dir/race.cover" "$${race_pkgs[@]}" 2>&1 | tee "$$log_dir/output.log" || status=$$?; \
+	    GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" "$(TOOL_BIN)/gotestsum" --format standard-quiet --jsonfile "$$log_dir/go-test-race.jsonl" -- -race -covermode=atomic -coverprofile="$$log_dir/race.cover" "$${race_pkgs[@]}" > "$$log_dir/output-race.log" 2>&1 & \
+	    race_pid=$$!; \
 	  fi; \
-	  if [[ $$status -eq 0 && $${#rest_pkgs[@]} -gt 0 ]]; then \
-	    GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" "$(TOOL_BIN)/gotestsum" --format standard-quiet --jsonfile "$$log_dir/go-test-rest.jsonl" -- -covermode=atomic -coverprofile="$$log_dir/rest.cover" "$${rest_pkgs[@]}" 2>&1 | tee -a "$$log_dir/output.log" || status=$$?; \
+	  if [[ $${#rest_pkgs[@]} -gt 0 ]]; then \
+	    GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" "$(TOOL_BIN)/gotestsum" --format standard-quiet --jsonfile "$$log_dir/go-test-rest.jsonl" -- -covermode=atomic -coverprofile="$$log_dir/rest.cover" "$${rest_pkgs[@]}" > "$$log_dir/output-rest.log" 2>&1 & \
+	    rest_pid=$$!; \
 	  fi; \
+	  if [[ -n "$$race_pid" ]]; then wait "$$race_pid" || race_rc=$$?; fi; \
+	  if [[ -n "$$rest_pid" ]]; then wait "$$rest_pid" || rest_rc=$$?; fi; \
+	  : > "$$log_dir/output.log"; \
+	  if [[ -f "$$log_dir/output-race.log" ]]; then cat "$$log_dir/output-race.log" | tee -a "$$log_dir/output.log"; fi; \
+	  if [[ -f "$$log_dir/output-rest.log" ]]; then cat "$$log_dir/output-rest.log" | tee -a "$$log_dir/output.log"; fi; \
+	  if [[ $$race_rc -ne 0 ]]; then status=$$race_rc; elif [[ $$rest_rc -ne 0 ]]; then status=$$rest_rc; fi; \
 	  if [[ $$status -eq 0 && -f "$$log_dir/go-test-race.jsonl" ]]; then \
 	    GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" go run -tags tools ./internal/tools/checktestevents "$$log_dir/go-test-race.jsonl" 2>&1 | tee -a "$$log_dir/output.log" || status=$$?; \
 	  fi; \

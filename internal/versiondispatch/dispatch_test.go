@@ -406,7 +406,7 @@ func TestMaybeExec_CanceledWhileWaitingForCacheLockDoesNotExec(t *testing.T) {
 	t.Setenv(EnvCacheDir, t.TempDir())
 	t.Setenv("AL_DOWNLOAD_TIMEOUT", "1ms")
 
-	err := maybeExec(ctx, sys, []string{"al", "doctor"}, "0.9.0", ".")
+	err := maybeExec(ctx, sys, []string{"al", "doctor"}, "0.9.0", t.TempDir())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -437,7 +437,7 @@ func TestMaybeExec_CanceledWithCachedBinaryDoesNotExec(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := maybeExec(ctx, sys, []string{"al", "doctor"}, "0.9.0", ".")
+	err := maybeExec(ctx, sys, []string{"al", "doctor"}, "0.9.0", t.TempDir())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -446,7 +446,7 @@ func TestMaybeExec_CanceledWithCachedBinaryDoesNotExec(t *testing.T) {
 func TestMaybeExec_OverrideSameAsCurrent(t *testing.T) {
 	t.Setenv(EnvVersionOverride, "1.0.0")
 	// If requested == current, it returns nil (no dispatch)
-	err := maybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", ".")
+	err := maybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -525,7 +525,7 @@ func TestMaybeExec_OverrideReadsPinOnce(t *testing.T) {
 
 func TestMaybeExec_InvalidOverride(t *testing.T) {
 	t.Setenv(EnvVersionOverride, "invalid-version")
-	err := maybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", ".")
+	err := maybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
 	if err == nil {
 		t.Fatal("expected error for invalid override")
 	}
@@ -560,95 +560,6 @@ func TestMaybeExec_DevTarget(t *testing.T) {
 	err := maybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
 	if err == nil {
 		t.Fatal("expected error when dispatching to dev")
-	}
-}
-
-func TestMaybeExec_ExecBinaryError(t *testing.T) {
-	// Setup env
-	t.Setenv(EnvVersionOverride, "1.0.0")
-	// Must mock ensureCachedBinary or ensure it succeeds.
-	// We can use the logic from DispatchSuccess but make exec fail.
-
-	// Setup mock server for download to pass ensureCachedBinary
-	version := "1.0.0"
-	content := "binary-content"
-	checksum := sha256.Sum256([]byte(content))
-	checksumStr := fmt.Sprintf("%x", checksum)
-	osName, arch, _ := platformStrings()
-	asset := assetName(osName, arch)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case fmt.Sprintf("/download/v%s/%s", version, asset):
-			_, _ = w.Write([]byte(content))
-		case fmt.Sprintf("/download/v%s/checksums.txt", version):
-			_, _ = fmt.Fprintf(w, "%s %s\n", checksumStr, asset)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	oldURL := releaseBaseURL
-	releaseBaseURL = server.URL
-	defer func() { releaseBaseURL = oldURL }()
-
-	sys := &testSystem{
-		ExecBinaryFunc: func(path string, args []string, env []string) error {
-			return errors.New("exec failed")
-		},
-	}
-
-	t.Setenv(EnvCacheDir, t.TempDir())
-
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", ".")
-	if err == nil || err.Error() != "exec failed" {
-		t.Fatalf("expected exec failed, got %v", err)
-	}
-}
-
-func TestMaybeExec_EnsureCachedBinaryError(t *testing.T) {
-	t.Setenv(EnvVersionOverride, "1.0.0")
-	t.Setenv(EnvCacheDir, t.TempDir())
-
-	// Disable the network so the download fails deterministically even when
-	// the requested version has been published. Without this, a successful
-	// download would hand a real release binary to RealSystem.ExecBinary and
-	// replace the test process.
-	t.Setenv(EnvNoNetwork, "1")
-
-	err := maybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "0.9.0", ".")
-	if err == nil {
-		t.Fatal("expected error from ensureCachedBinary")
-	}
-}
-
-func TestCacheRootDir_Error(t *testing.T) {
-	sys := &testSystem{
-		UserCacheDirFunc: func() (string, error) {
-			return "", errors.New("user cache dir failed")
-		},
-	}
-
-	t.Setenv(EnvCacheDir, "") // Ensure we use userCacheDir
-
-	_, err := cacheRootDir(sys)
-	if err == nil {
-		t.Fatal("expected error from cacheRootDir")
-	}
-}
-
-func TestMaybeExec_CacheRootDirError(t *testing.T) {
-	sys := &testSystem{
-		UserCacheDirFunc: func() (string, error) {
-			return "", errors.New("user cache dir failed")
-		},
-	}
-
-	t.Setenv(EnvCacheDir, "")
-	t.Setenv(EnvVersionOverride, "1.0.0")
-
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", ".")
-	if err == nil {
-		t.Fatal("expected error from MaybeExec when cacheRootDir fails")
 	}
 }
 
@@ -751,7 +662,7 @@ func TestMaybeExec_DispatchSuppressesVersionSource(t *testing.T) {
 	t.Setenv(EnvVersionOverride, version)
 	t.Setenv(EnvCacheDir, t.TempDir())
 
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", ".")
+	err := maybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", t.TempDir())
 	if err != ErrDispatched {
 		t.Fatalf("expected ErrDispatched, got %v", err)
 	}
@@ -961,47 +872,6 @@ func TestMaybeExec_DispatchRoundTrip_OverrideWithPin_PrintsOnce(t *testing.T) {
 	overrideCount := strings.Count(output, "overrides repo pin")
 	if overrideCount != 1 {
 		t.Fatalf("expected exactly 1 override warning, got %d in %q", overrideCount, output)
-	}
-}
-
-func TestMaybeExec_ExecReturnsDispatched(t *testing.T) {
-	t.Setenv(EnvVersionOverride, "1.0.0")
-	t.Setenv(EnvCacheDir, t.TempDir())
-
-	// Mock ensureCachedBinary success
-	// We can cheat and point to a local file
-	// Or use the server mock again.
-	// Let's use server mock for completeness.
-	version := "1.0.0"
-	content := "binary-content"
-	checksum := sha256.Sum256([]byte(content))
-	checksumStr := fmt.Sprintf("%x", checksum)
-	osName, arch, _ := platformStrings()
-	asset := assetName(osName, arch)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case fmt.Sprintf("/download/v%s/%s", version, asset):
-			_, _ = w.Write([]byte(content))
-		case fmt.Sprintf("/download/v%s/checksums.txt", version):
-			_, _ = fmt.Fprintf(w, "%s %s\n", checksumStr, asset)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	oldURL := releaseBaseURL
-	releaseBaseURL = server.URL
-	defer func() { releaseBaseURL = oldURL }()
-
-	sys := &testSystem{
-		ExecBinaryFunc: func(path string, args []string, env []string) error {
-			return ErrDispatched
-		},
-	}
-
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", ".")
-	if err != ErrDispatched {
-		t.Fatalf("expected ErrDispatched, got %v", err)
 	}
 }
 

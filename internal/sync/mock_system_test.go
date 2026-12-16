@@ -8,10 +8,7 @@ import (
 
 type MockSystem struct {
 	Fallback            System
-	LookPathFunc        func(file string) (string, error)
-	StatFunc            func(name string) (os.FileInfo, error)
 	LstatFunc           func(name string) (os.FileInfo, error)
-	ReadlinkFunc        func(name string) (string, error)
 	SymlinkFunc         func(oldname, newname string) error
 	MkdirAllFunc        func(path string, perm os.FileMode) error
 	ChmodFunc           func(path string, perm os.FileMode) error
@@ -40,9 +37,6 @@ func (m *MockSystem) DisableCodexWebSearch() bool {
 }
 
 func (m *MockSystem) LookPath(file string) (string, error) {
-	if m.LookPathFunc != nil {
-		return m.LookPathFunc(file)
-	}
 	if m.Fallback != nil {
 		return m.Fallback.LookPath(file)
 	}
@@ -50,9 +44,6 @@ func (m *MockSystem) LookPath(file string) (string, error) {
 }
 
 func (m *MockSystem) Stat(name string) (os.FileInfo, error) {
-	if m.StatFunc != nil {
-		return m.StatFunc(name)
-	}
 	if m.Fallback != nil {
 		return m.Fallback.Stat(name)
 	}
@@ -70,9 +61,6 @@ func (m *MockSystem) Lstat(name string) (os.FileInfo, error) {
 }
 
 func (m *MockSystem) Readlink(name string) (string, error) {
-	if m.ReadlinkFunc != nil {
-		return m.ReadlinkFunc(name)
-	}
 	if m.Fallback != nil {
 		return m.Fallback.Readlink(name)
 	}

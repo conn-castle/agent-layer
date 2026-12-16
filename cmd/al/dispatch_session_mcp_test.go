@@ -342,10 +342,7 @@ func TestDispatchSessionMCPCleanupWithoutBuiltBinary(t *testing.T) {
 func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	tmp := t.TempDir()
 	alBin := filepath.Join(tmp, "al")
-	build := exec.Command("go", "build", "-o", alBin, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build al binary: %v\n%s", err, out)
-	}
+	writeBuiltALBinary(t, alBin)
 	isolateSessionMCPCacheDir(t, tmp)
 
 	// Create a fake stdio MCP server inside customBin (not on PATH) that records
@@ -892,10 +889,7 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 func TestDispatchSessionMCPFullLifecycleParallelAndCancel(t *testing.T) {
 	tmp := t.TempDir()
 	alBin := filepath.Join(tmp, "al")
-	build := exec.Command("go", "build", "-o", alBin, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build al binary: %v\n%s", err, out)
-	}
+	writeBuiltALBinary(t, alBin)
 
 	isolateSessionMCPCacheDir(t, tmp)
 
