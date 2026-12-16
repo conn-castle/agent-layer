@@ -36,8 +36,15 @@ var (
 	updateEvalSymlinks    = filepath.EvalSymlinks
 	updateLookPath        = exec.LookPath
 	updateReadProcessStat = os.ReadFile
-	updateCommandOutput   = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, name, args...).CombinedOutput() //nolint:gosec // Callers supply the resolved Homebrew executable and fixed arguments.
+	// updateCommandOutput returns only stdout so Homebrew's stderr progress
+	// banners never mix into parsed paths; stderr is kept for failure context.
+	updateCommandOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		output, err := exec.CommandContext(ctx, name, args...).Output() //nolint:gosec // Callers supply the resolved Homebrew executable and fixed arguments.
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			err = commandOutputError(err, exitErr.Stderr)
+		}
+		return output, err
 	}
 	updateRunCommand = func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
 		// Only the script installer uses fixed "bash"; resolved Homebrew keeps
@@ -362,7 +369,13 @@ func detectHomebrewInstallation(ctx context.Context, executable string) (*homebr
 		}
 		return nil, nil
 	}
-	formulaPrefix := strings.TrimSpace(string(formulaPrefixOutput))
+	formulaPrefix, err := parseHomebrewFormulaPrefix(formulaPrefixOutput)
+	if err != nil {
+		if looksHomebrewManaged(executable) {
+			return nil, fmt.Errorf(messages.UpdateHomebrewPrefixErrFmt, err)
+		}
+		return nil, nil
+	}
 	if formulaPrefix == "" {
 		return nil, nil
 	}
@@ -380,6 +393,21 @@ func detectHomebrewInstallation(ctx context.Context, executable string) (*homebr
 		return nil, nil
 	}
 	return &homebrewInstallation{brew: brew, formulaPrefix: formulaPrefix}, nil
+}
+
+// parseHomebrewFormulaPrefix returns the final stdout line of
+// `brew --prefix <formula>`, which is the prefix path; earlier lines are
+// Homebrew status banners such as API download progress.
+func parseHomebrewFormulaPrefix(output []byte) (string, error) {
+	trimmed := strings.TrimSpace(string(output))
+	if trimmed == "" {
+		return "", nil
+	}
+	prefix := strings.TrimSpace(trimmed[strings.LastIndex(trimmed, "\n")+1:])
+	if !filepath.IsAbs(prefix) {
+		return "", fmt.Errorf(messages.UpdateHomebrewPrefixMalformedFmt, trimmed)
+	}
+	return prefix, nil
 }
 
 func homebrewExecutableFor(executable string) (string, bool) {

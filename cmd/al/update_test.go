@@ -255,6 +255,56 @@ func TestDetectHomebrewInstallationUsesBrewAssociatedWithExecutableCellar(t *tes
 	}
 }
 
+func TestDetectHomebrewInstallationHandlesHomebrewStatusBanners(t *testing.T) {
+	const banner = "==> Downloading Homebrew API data\n\u2714\ufe0e JSON API packages.arm64_golden_gate.jws.json\n"
+	tests := []struct {
+		name    string
+		output  string
+		wantErr string
+	}{
+		{name: "banner before prefix", output: banner + "/opt/homebrew/opt/agent-layer\n"},
+		{name: "banner without prefix", output: banner, wantErr: "did not end with an absolute formula prefix path"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			preserveUpdateGlobals(t)
+			updateCommandOutput = func(context.Context, string, ...string) ([]byte, error) {
+				return []byte(tt.output), nil
+			}
+			updateEvalSymlinks = func(path string) (string, error) {
+				if path != "/opt/homebrew/opt/agent-layer" {
+					t.Fatalf("resolved unexpected formula prefix %q", path)
+				}
+				return "/opt/homebrew/Cellar/agent-layer/1.2.3", nil
+			}
+			homebrew, err := detectHomebrewInstallation(context.Background(), "/opt/homebrew/Cellar/agent-layer/1.2.3/bin/al")
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), "appears Homebrew-managed") || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), "Downloading Homebrew API data") {
+					t.Fatalf("homebrew = %+v, err = %v; want actionable malformed-output error", homebrew, err)
+				}
+				return
+			}
+			if err != nil || homebrew == nil || homebrew.formulaPrefix != "/opt/homebrew/opt/agent-layer" {
+				t.Fatalf("homebrew = %+v, err = %v; want formula prefix despite status banners", homebrew, err)
+			}
+		})
+	}
+}
+
+func TestUpdateCommandOutputExcludesStderrFromOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	output, err := updateCommandOutput(context.Background(), "sh", "-c", "echo '==> Downloading Homebrew API data' >&2; echo /opt/homebrew/opt/agent-layer")
+	if err != nil || string(output) != "/opt/homebrew/opt/agent-layer\n" {
+		t.Fatalf("output = %q, err = %v; want stdout path only", output, err)
+	}
+	_, err = updateCommandOutput(context.Background(), "sh", "-c", "echo 'Error: tap is unavailable' >&2; exit 1")
+	if err == nil || !strings.Contains(err.Error(), "tap is unavailable") {
+		t.Fatalf("err = %v, want stderr detail on failure", err)
+	}
+}
+
 func TestDetectHomebrewInstallationFailsForCustomUnqueryableCellarBinary(t *testing.T) {
 	preserveUpdateGlobals(t)
 	t.Setenv("HOMEBREW_CELLAR", "/packages/kegs")

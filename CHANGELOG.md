@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+- `al update` no longer fails on Homebrew installations when Homebrew prints API download progress while identifying the installed formula.
+
 ## v1.9.6 - 2026-12-16
 
 ### Added

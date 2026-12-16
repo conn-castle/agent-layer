@@ -201,6 +201,7 @@ const (
 	UpdateResolveExecutableErrFmt     = "resolve running Agent Layer executable: %w"
 	UpdateResolveExecutableLinkErrFmt = "resolve running Agent Layer executable symlink: %w"
 	UpdateHomebrewPrefixErrFmt        = "the running Agent Layer executable appears Homebrew-managed, but Homebrew could not identify its formula: %w"
+	UpdateHomebrewPrefixMalformedFmt  = "`brew --prefix conn-castle/tap/agent-layer` did not end with an absolute formula prefix path; output: %q"
 	UpdateHomebrewOwnershipMismatch   = "the running Agent Layer executable is in a Homebrew Cellar but is not owned by the active conn-castle/tap/agent-layer formula; refusing to overwrite a Homebrew-managed keg"
 	UpdateScriptLayoutErrFmt          = "cannot derive an install prefix from executable %q; expected <prefix>/bin/al"
 	UpdateHomebrewStart               = "Updating the Homebrew installation..."
