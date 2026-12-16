@@ -36,12 +36,10 @@ var (
 	updateEvalSymlinks    = filepath.EvalSymlinks
 	updateLookPath        = exec.LookPath
 	updateReadProcessStat = os.ReadFile
-	// updateCommandOutput returns only stdout so Homebrew's stderr progress
-	// banners never mix into parsed paths; stderr is kept for failure context.
-	updateCommandOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	updateCommandOutput   = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		// Keep Homebrew's stderr progress out of the path, but retain it on failure.
 		output, err := exec.CommandContext(ctx, name, args...).Output() //nolint:gosec // Callers supply the resolved Homebrew executable and fixed arguments.
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			err = commandOutputError(err, exitErr.Stderr)
 		}
 		return output, err
@@ -362,14 +360,7 @@ func detectHomebrewInstallation(ctx context.Context, executable string) (*homebr
 			return nil, nil
 		}
 	}
-	formulaPrefixOutput, err := updateCommandOutput(ctx, brew, "--prefix", homebrewAgentLayerFormula)
-	if err != nil {
-		if looksHomebrewManaged(executable) {
-			return nil, fmt.Errorf(messages.UpdateHomebrewPrefixErrFmt, commandOutputError(err, formulaPrefixOutput))
-		}
-		return nil, nil
-	}
-	formulaPrefix, err := parseHomebrewFormulaPrefix(formulaPrefixOutput)
+	formulaPrefix, err := homebrewFormulaPrefix(ctx, brew)
 	if err != nil {
 		if looksHomebrewManaged(executable) {
 			return nil, fmt.Errorf(messages.UpdateHomebrewPrefixErrFmt, err)
@@ -395,16 +386,15 @@ func detectHomebrewInstallation(ctx context.Context, executable string) (*homebr
 	return &homebrewInstallation{brew: brew, formulaPrefix: formulaPrefix}, nil
 }
 
-// parseHomebrewFormulaPrefix returns the final stdout line of
-// `brew --prefix <formula>`, which is the prefix path; earlier lines are
-// Homebrew status banners such as API download progress.
-func parseHomebrewFormulaPrefix(output []byte) (string, error) {
-	trimmed := strings.TrimSpace(string(output))
-	if trimmed == "" {
-		return "", nil
+func homebrewFormulaPrefix(ctx context.Context, brew string) (string, error) {
+	output, err := updateCommandOutput(ctx, brew, "--prefix", homebrewAgentLayerFormula)
+	if err != nil {
+		return "", commandOutputError(err, output)
 	}
-	prefix := strings.TrimSpace(trimmed[strings.LastIndex(trimmed, "\n")+1:])
-	if !filepath.IsAbs(prefix) {
+	// Homebrew may print API download progress before the path on stdout.
+	trimmed := strings.TrimSpace(string(output))
+	prefix := strings.TrimSpace(trimmed[strings.LastIndexByte(trimmed, '\n')+1:])
+	if prefix != "" && !filepath.IsAbs(prefix) {
 		return "", fmt.Errorf(messages.UpdateHomebrewPrefixMalformedFmt, trimmed)
 	}
 	return prefix, nil

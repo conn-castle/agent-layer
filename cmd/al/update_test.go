@@ -50,6 +50,8 @@ func preserveUpdateGlobals(t *testing.T) {
 	})
 }
 
+const homebrewAPIBanner = "==> Downloading Homebrew API data\n\u2714\ufe0e JSON API packages.arm64_golden_gate.jws.json\n"
+
 func TestUpdateUsesHomebrewForFormulaOwnedExecutable(t *testing.T) {
 	preserveUpdateGlobals(t)
 	Version = "1.2.3"
@@ -68,7 +70,7 @@ func TestUpdateUsesHomebrewForFormulaOwnedExecutable(t *testing.T) {
 		if name != "/opt/homebrew/bin/brew" || strings.Join(args, " ") != "--prefix conn-castle/tap/agent-layer" {
 			t.Fatalf("unexpected detection command: %s %v", name, args)
 		}
-		return []byte("/opt/homebrew/opt/agent-layer\n"), nil
+		return []byte(homebrewAPIBanner + "/opt/homebrew/opt/agent-layer\n"), nil
 	}
 	var ranName string
 	var ranArgs []string
@@ -255,39 +257,14 @@ func TestDetectHomebrewInstallationUsesBrewAssociatedWithExecutableCellar(t *tes
 	}
 }
 
-func TestDetectHomebrewInstallationHandlesHomebrewStatusBanners(t *testing.T) {
-	const banner = "==> Downloading Homebrew API data\n\u2714\ufe0e JSON API packages.arm64_golden_gate.jws.json\n"
-	tests := []struct {
-		name    string
-		output  string
-		wantErr string
-	}{
-		{name: "banner before prefix", output: banner + "/opt/homebrew/opt/agent-layer\n"},
-		{name: "banner without prefix", output: banner, wantErr: "did not end with an absolute formula prefix path"},
+func TestDetectHomebrewInstallationRejectsBannerWithoutPrefix(t *testing.T) {
+	preserveUpdateGlobals(t)
+	updateCommandOutput = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte(homebrewAPIBanner), nil
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			preserveUpdateGlobals(t)
-			updateCommandOutput = func(context.Context, string, ...string) ([]byte, error) {
-				return []byte(tt.output), nil
-			}
-			updateEvalSymlinks = func(path string) (string, error) {
-				if path != "/opt/homebrew/opt/agent-layer" {
-					t.Fatalf("resolved unexpected formula prefix %q", path)
-				}
-				return "/opt/homebrew/Cellar/agent-layer/1.2.3", nil
-			}
-			homebrew, err := detectHomebrewInstallation(context.Background(), "/opt/homebrew/Cellar/agent-layer/1.2.3/bin/al")
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), "appears Homebrew-managed") || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), "Downloading Homebrew API data") {
-					t.Fatalf("homebrew = %+v, err = %v; want actionable malformed-output error", homebrew, err)
-				}
-				return
-			}
-			if err != nil || homebrew == nil || homebrew.formulaPrefix != "/opt/homebrew/opt/agent-layer" {
-				t.Fatalf("homebrew = %+v, err = %v; want formula prefix despite status banners", homebrew, err)
-			}
-		})
+	_, err := detectHomebrewInstallation(context.Background(), "/opt/homebrew/Cellar/agent-layer/1.2.3/bin/al")
+	if err == nil || !strings.Contains(err.Error(), "absolute formula prefix path") || !strings.Contains(err.Error(), "Downloading Homebrew API data") {
+		t.Fatalf("error = %v, want malformed prefix error with Homebrew output", err)
 	}
 }
 
