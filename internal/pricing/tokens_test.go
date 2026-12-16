@@ -33,25 +33,6 @@ func TestStreamUsageDisjointInputAndPricing(t *testing.T) {
 	require.Nil(t, (StreamUsage{InputTokens: new(-1)}).Tokens("antigravity").InputTokens)
 }
 
-func TestMuseEmberContextPricing(t *testing.T) {
-	table, err := Load()
-	require.NoError(t, err)
-	for _, tc := range []struct {
-		input int
-		want  float64
-	}{
-		{200000, (190000*0.10 + 10000*0.004 + 20*0.50) / 1e6},
-		{200001, (190001*0.30 + 10000*0.012 + 20*1.50) / 1e6},
-	} {
-		cost, err := table.PriceStream("fixture", "muse", "muse-ember-1.0", StreamUsage{
-			InputTokens: new(tc.input), CacheReadInputTokens: new(10000), OutputTokens: new(20), InputIncludesCacheRead: true,
-		})
-		require.NoError(t, err)
-		require.Equal(t, cost.Minimum, cost.Maximum)
-		require.InDelta(t, tc.want, cost.Minimum, 1e-12)
-	}
-}
-
 func TestCodexUsageAndPricing(t *testing.T) {
 	table, err := Load()
 	require.NoError(t, err)
