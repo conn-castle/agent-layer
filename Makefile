@@ -276,24 +276,37 @@ website-build-check: ## Publish site into a website checkout and run Docusaurus 
 .PHONY: ci-test
 ci-test: check-gotestsum ## Run all tests once with full coverage and race detection on concurrency-critical packages
 	@mkdir -p "$(GO_CACHE)" "$(GO_MOD_CACHE)" "$(TEST_LOG_DIR)"
-	@log_dir="$$(mktemp -d "$(TEST_LOG_DIR)/ci-test-$$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"; status=0; \
+	@set -o pipefail; \
+	  log_dir="$$(mktemp -d "$(TEST_LOG_DIR)/ci-test-$$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"; status=0; \
 	  GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" go list $(CI_RACE_PACKAGES) | sort -u > "$$log_dir/race.pkgs"; \
 	  GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" go list ./... | sort -u > "$$log_dir/all.pkgs"; \
 	  comm -23 "$$log_dir/all.pkgs" "$$log_dir/race.pkgs" > "$$log_dir/rest.pkgs"; \
 	  race_pkgs=(); while IFS= read -r pkg; do [[ -n "$$pkg" ]] && race_pkgs+=("$$pkg"); done < "$$log_dir/race.pkgs"; \
 	  rest_pkgs=(); while IFS= read -r pkg; do [[ -n "$$pkg" ]] && rest_pkgs+=("$$pkg"); done < "$$log_dir/rest.pkgs"; \
-	  race_pid=""; rest_pid=""; \
-	  if [[ $${#race_pkgs[@]} -gt 0 ]]; then \
-	    GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" "$(TOOL_BIN)/gotestsum" --format standard-quiet --jsonfile "$$log_dir/go-test-race.jsonl" -- -race -covermode=atomic -coverprofile="$$log_dir/race.cover" "$${race_pkgs[@]}" > "$$log_dir/output-race.log" 2>&1 & \
-	    race_pid=$$!; \
-	  fi; \
+	  rest_pid=""; \
+	  trap 'if [[ -n "$$rest_pid" ]]; then kill "$$rest_pid" 2>/dev/null || true; fi' INT TERM; \
 	  if [[ $${#rest_pkgs[@]} -gt 0 ]]; then \
-	    GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" "$(TOOL_BIN)/gotestsum" --format standard-quiet --jsonfile "$$log_dir/go-test-rest.jsonl" -- -covermode=atomic -coverprofile="$$log_dir/rest.cover" "$${rest_pkgs[@]}" > "$$log_dir/output-rest.log" 2>&1 & \
+	    : > "$$log_dir/output-rest.log"; \
+	    GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" "$(TOOL_BIN)/gotestsum" --format standard-quiet --jsonfile "$$log_dir/go-test-rest.jsonl" -- -p 1 -covermode=atomic -coverprofile="$$log_dir/rest.cover" "$${rest_pkgs[@]}" > "$$log_dir/output-rest.log" 2>&1 & \
 	    rest_pid=$$!; \
 	  fi; \
-	  if [[ -n "$$race_pid" ]]; then wait "$$race_pid" || status=$$?; fi; \
-	  if [[ -n "$$rest_pid" ]]; then wait "$$rest_pid" || status=$$?; fi; \
-	  cat "$$log_dir"/output-*.log | tee "$$log_dir/output.log"; \
+	  if [[ $${#race_pkgs[@]} -gt 0 ]]; then \
+	    GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" "$(TOOL_BIN)/gotestsum" --format standard-quiet --jsonfile "$$log_dir/go-test-race.jsonl" -- -race -covermode=atomic -coverprofile="$$log_dir/race.cover" "$${race_pkgs[@]}" 2>&1 | tee "$$log_dir/output-race.log" || status=$$?; \
+	  fi; \
+	  if [[ -n "$$rest_pid" ]]; then \
+	    if kill -0 "$$rest_pid" 2>/dev/null; then \
+	      tail -n +1 -f "$$log_dir/output-rest.log" & \
+	      tail_pid=$$!; \
+	      wait "$$rest_pid" || status=$$?; \
+	      kill "$$tail_pid" 2>/dev/null || true; \
+	      wait "$$tail_pid" 2>/dev/null || true; \
+	    else \
+	      wait "$$rest_pid" || status=$$?; \
+	      cat "$$log_dir/output-rest.log"; \
+	    fi; \
+	    rest_pid=""; \
+	  fi; \
+	  cat "$$log_dir"/output-*.log > "$$log_dir/output.log" 2>/dev/null || true; \
 	  if [[ $$status -eq 0 && -f "$$log_dir/go-test-race.jsonl" ]]; then \
 	    GOCACHE="$(GO_CACHE)" GOMODCACHE="$(GO_MOD_CACHE)" go run -tags tools ./internal/tools/checktestevents "$$log_dir/go-test-race.jsonl" 2>&1 | tee -a "$$log_dir/output.log" || status=$$?; \
 	  fi; \

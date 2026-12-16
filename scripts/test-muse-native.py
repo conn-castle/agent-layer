@@ -168,10 +168,19 @@ def cancel_fixtures():
 
 def run_parallel(tasks, max_workers):
     """Run fixture callables concurrently and cancel active children immediately on error or signal."""
+    def run_task(fn, args):
+        if _cancelled.is_set():
+            return None
+        try:
+            return fn(*args)
+        except BaseException:
+            cancel_fixtures()
+            raise
+
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
-    futures = [pool.submit(fn, *args) for fn, args in tasks]
+    futures = [pool.submit(run_task, fn, args) for fn, args in tasks]
     try:
-        for future in futures:
+        for future in concurrent.futures.as_completed(futures):
             future.result()
     except BaseException:
         cancel_fixtures()

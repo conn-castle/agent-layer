@@ -364,7 +364,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: agent-layer-web/node_modules
-          key: website-node-modules-v1-${{ runner.os }}-${{ runner.arch }}-node24.21.0-${{ hashFiles('agent-layer-web/package-lock.json') }}
+          key: release-website-node-modules-v1-${{ runner.os }}-${{ runner.arch }}-node24.21.0-${{ hashFiles('agent-layer-web/package-lock.json') }}
 
       - name: Install website dependencies
         if: steps.web-deps-cache.outputs.cache-hit != 'true'
@@ -382,7 +382,11 @@ jobs:
 
       - name: Build website
         working-directory: agent-layer-web
-        run: npm run build
+        run: |
+          set -euo pipefail
+          rm -rf node_modules/.cache
+          npm run build
+          rm -rf node_modules/.cache
 
       - name: Validate website assets
         run: python3 scripts/check-website-assets.py agent-layer-web/build

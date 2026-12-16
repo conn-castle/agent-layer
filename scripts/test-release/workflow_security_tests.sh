@@ -155,20 +155,31 @@ run_verify_release_ci_tests() {
     git commit -qm "same tree after main moved"
     moved_same_tree_sha="$(git rev-parse HEAD)"
 
+    # Create a docs-only commit on top of clean_merge_sha to verify docs-only push baseline checks.
+    git checkout -q main
+    printf 'docs update\n' > README.md
+    git add README.md
+    git commit -qm "docs update on main"
+    docs_after_clean_sha="$(git rev-parse HEAD)"
+
     printf '%s\n' "$base_sha" > "$fixture/base_sha"
     printf '%s\n' "$pr_head_sha" > "$fixture/pr_head_sha"
     printf '%s\n' "$clean_merge_sha" > "$fixture/clean_merge_sha"
+    printf '%s\n' "$docs_after_clean_sha" > "$fixture/docs_after_clean_sha"
     printf '%s\n' "$squash_sha" > "$fixture/squash_sha"
     printf '%s\n' "$skewed_merge_sha" > "$fixture/skewed_merge_sha"
     printf '%s\n' "$moved_same_tree_sha" > "$fixture/moved_same_tree_sha"
   )
 
-  local pr_head_sha clean_merge_sha squash_sha skewed_merge_sha moved_same_tree_sha
+  local base_sha pr_head_sha clean_merge_sha docs_after_clean_sha squash_sha skewed_merge_sha moved_same_tree_sha
+  base_sha="$(<"$fixture/base_sha")"
   pr_head_sha="$(<"$fixture/pr_head_sha")"
   clean_merge_sha="$(<"$fixture/clean_merge_sha")"
+  docs_after_clean_sha="$(<"$fixture/docs_after_clean_sha")"
   squash_sha="$(<"$fixture/squash_sha")"
   skewed_merge_sha="$(<"$fixture/skewed_merge_sha")"
   moved_same_tree_sha="$(<"$fixture/moved_same_tree_sha")"
+  mkdir -p "$fixture/jobs"
 
   cat >"$mock_bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -282,6 +293,26 @@ if [[ "$1" == "api" ]]; then
       fi
       cat "$TEST_PR_EVENTS"
       ;;
+    *"/actions/runs/"*"/jobs"*)
+      if [[ "${TEST_FAIL_JOBS:-0}" == "1" ]]; then
+        echo "mock API failure on run jobs" >&2
+        exit 1
+      fi
+      run_id="${endpoint#*/actions/runs/}"
+      run_id="${run_id%%/jobs*}"
+      if [[ -f "${TEST_JOBS_DIR}/${run_id}.json" ]]; then
+        cat "${TEST_JOBS_DIR}/${run_id}.json"
+      else
+        cat "$TEST_DEFAULT_JOBS"
+      fi
+      ;;
+    *"/actions/workflows/ci.yml/runs?event=push"*)
+      if [[ "${TEST_FAIL_PUSH_API:-0}" == "1" ]]; then
+        echo "mock API failure on push runs" >&2
+        exit 1
+      fi
+      cat "$TEST_PUSH_API_RUNS"
+      ;;
     *"/actions/workflows/ci.yml/runs"*)
       if [[ "$endpoint" == *"status="* ]]; then
         echo "ERROR: status query param must not be used" >&2
@@ -316,12 +347,17 @@ EOF
         TEST_HEAD_PULLS="$fixture/head_pulls.json" \
         TEST_PR_EVENTS="$fixture/pr_events.json" \
         TEST_PR_RUNS="$fixture/pr_runs.json" \
+        TEST_PUSH_API_RUNS="$fixture/push_api_runs.json" \
+        TEST_JOBS_DIR="$fixture/jobs" \
+        TEST_DEFAULT_JOBS="$fixture/jobs/default-full.json" \
         TEST_PR_HEAD_SHA="$pr_head_sha" \
         TEST_WATCH_LOG="$fixture/watch.log" \
         TEST_WATCH_RC="${TEST_WATCH_RC:-0}" \
         TEST_FAIL_COMMIT_PULLS="${TEST_FAIL_COMMIT_PULLS:-0}" \
         TEST_FAIL_HEAD_PULLS="${TEST_FAIL_HEAD_PULLS:-0}" \
         TEST_FAIL_EVENTS="${TEST_FAIL_EVENTS:-0}" \
+        TEST_FAIL_JOBS="${TEST_FAIL_JOBS:-0}" \
+        TEST_FAIL_PUSH_API="${TEST_FAIL_PUSH_API:-0}" \
         TEST_WATCH_CONCLUSION="${TEST_WATCH_CONCLUSION:-success}" \
         /bin/bash "$script" --commit "$commit" --repo "conn-castle/agent-layer" ${extra_args[@]+"${extra_args[@]}"}
     ) >"$fixture/$name.out" 2>"$fixture/$name.err" || rc=$?
@@ -353,6 +389,46 @@ EOF
   }]')
   default_head_pulls="$default_commit_pulls"
   echo '[]' >"$fixture/pr_events.json"
+  echo '{"workflow_runs":[]}' >"$fixture/push_api_runs.json"
+  cat >"$fixture/jobs/default-full.json" <<'EOF'
+{
+  "jobs": [
+    {"name": "verify (ubuntu-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "CI checks", "conclusion": "success"},
+      {"name": "Scan release binaries for known vulnerable symbols", "conclusion": "success"}
+    ]},
+    {"name": "verify (macos-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "CI checks", "conclusion": "success"}
+    ]},
+    {"name": "Native Muse (ubuntu-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "Test real Muse with local provider and MCP fixtures", "conclusion": "success"}
+    ]},
+    {"name": "Native Muse (macos-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "Test real Muse with local provider and MCP fixtures", "conclusion": "success"}
+    ]},
+    {"name": "Benchmark companion contracts", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "Test pinned Pier with controlled fixtures", "conclusion": "success"}
+    ]}
+  ]
+}
+EOF
+  cat >"$fixture/jobs/902.json" <<'EOF'
+{
+  "jobs": [
+    {"name": "verify (ubuntu-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "Run doc-only verification checks", "conclusion": "success"},
+      {"name": "CI checks", "conclusion": "skipped"}
+    ]},
+    {"name": "verify (macos-latest)", "status": "completed", "conclusion": "success", "steps": [
+      {"name": "CI checks", "conclusion": "skipped"}
+    ]},
+    {"name": "Native Muse (ubuntu-latest)", "status": "completed", "conclusion": "success", "steps": []},
+    {"name": "Native Muse (macos-latest)", "status": "completed", "conclusion": "success", "steps": []},
+    {"name": "Benchmark companion contracts", "status": "completed", "conclusion": "success", "steps": []}
+  ]
+}
+EOF
+  cp "$fixture/jobs/902.json" "$fixture/jobs/802.json"
 
   # 1. Exact push CI passes (including after >20 failed runs).
   jq -cn --arg sha "$clean_merge_sha" '
@@ -475,6 +551,38 @@ EOF
   TEST_WATCH_RC=1 TEST_WATCH_CONCLUSION="failure" TEST_PUSH_RUNS_AFTER_WATCH="$fixture/push_runs_after_watch.json" \
     run_verify_case "wait-active-pr-fails-fallback-push-success" "$clean_merge_sha" 0 "Using exact-commit push ci.yml: https://example.invalid/runs/777" --wait-active
 
+  # 15. Docs-only PR CI run (skipped full code checks) must NOT certify a release while push CI is pending.
+  echo '[]' >"$fixture/push_runs.json"
+  printf '%s\n' "$default_commit_pulls" >"$fixture/commit_pulls.json"
+  printf '%s\n' "$default_head_pulls" >"$fixture/head_pulls.json"
+  jq '.workflow_runs[0].id = 902' <<<"$default_pr_runs" >"$fixture/pr_runs.json"
+  run_verify_case "reject-docs-only-pr-ci" "$clean_merge_sha" 1 ""
+
+  # 16. Jobs API failure fails closed on both push and PR CI checks.
+  printf '%s\n' "$default_pr_runs" >"$fixture/pr_runs.json"
+  TEST_FAIL_JOBS=1 run_verify_case "reject-jobs-api-failure" "$clean_merge_sha" 1 ""
+
+  # 17. Docs-only push CI on main without a full-CI baseline covering all code changes is rejected.
+  jq -cn --arg sha "$docs_after_clean_sha" '[{
+    databaseId: 802, workflow: "ci.yml", headBranch: "main", headSha: $sha, event: "push",
+    status: "completed", conclusion: "success", url: "https://example.invalid/runs/802"
+  }]' >"$fixture/push_runs.json"
+  echo '[]' >"$fixture/commit_pulls.json"
+  echo '[]' >"$fixture/head_pulls.json"
+  echo '{"workflow_runs":[]}' >"$fixture/pr_runs.json"
+  jq -cn --arg sha "$base_sha" '{workflow_runs:[{
+    id: 530, event: "push", status: "completed", conclusion: "success",
+    created_at: "2026-11-28T00:10:00Z", head_branch: "main", head_sha: $sha
+  }]}' >"$fixture/push_api_runs.json"
+  run_verify_case "reject-docs-only-push-with-unverified-code-since-baseline" "$docs_after_clean_sha" 1 ""
+
+  # 18. Docs-only push CI on main whose full-CI ancestor differs only in docs is accepted.
+  jq -cn --arg sha "$clean_merge_sha" '{workflow_runs:[{
+    id: 534, event: "push", status: "completed", conclusion: "success",
+    created_at: "2026-11-28T01:05:00Z", head_branch: "main", head_sha: $sha
+  }]}' >"$fixture/push_api_runs.json"
+  run_verify_case "accept-docs-only-push-with-verified-full-baseline" "$docs_after_clean_sha" 0 "Using exact-commit push ci.yml: https://example.invalid/runs/802"
+
   rm -rf "$fixture"
 }
 
@@ -556,6 +664,17 @@ run_ci_changes_tests() {
     mkdir -p site/tools
     printf 'package tools\n' > site/tools/check_test.go
     commit "add go test under site"
+
+    # Release script changes trigger macOS release dry-run checks.
+    git checkout -qb pr-release-script main
+    mkdir -p scripts
+    printf '#!/usr/bin/env bash\n' > scripts/build-release.sh
+    commit "edit release build script"
+
+    # Simulate main advancing after followup-code branched off.
+    git checkout -qb main-moved main
+    printf 'main moved\n' > other.go
+    commit "main advanced"
   )
 
   sha() { git -C "$repo_dir" rev-parse "$1"; }
@@ -577,9 +696,22 @@ if [[ "$1" == "api" ]]; then
     exit 1
   fi
   case "$endpoint" in
-    *"/issues/"*"/events"*) cat "$TEST_FIXTURE/pr_events.json" ;;
+    *"/issues/"*"/events"*)
+      if [[ "${TEST_FAIL_PARTIAL_EVENTS:-0}" == "1" ]]; then
+        printf '[]\n'
+        echo "mock pagination failure on page 2" >&2
+        exit 1
+      fi
+      cat "$TEST_FIXTURE/pr_events.json"
+      ;;
     *"/actions/workflows/ci.yml/runs?event=push"*) cat "$TEST_FIXTURE/push_runs.json" ;;
-    *"/actions/workflows/ci.yml/runs?event=pull_request"*) cat "$TEST_FIXTURE/pr_runs.json" ;;
+    *"/actions/workflows/ci.yml/runs?event=pull_request"*)
+      if [[ -n "${TEST_EXPECT_PR_BRANCH_QUERY:-}" && "$endpoint" != *"branch=${TEST_EXPECT_PR_BRANCH_QUERY}&"* ]]; then
+        echo "expected branch=${TEST_EXPECT_PR_BRANCH_QUERY} in $endpoint" >&2
+        exit 2
+      fi
+      cat "$TEST_FIXTURE/pr_runs.json"
+      ;;
     *"/actions/runs/"*"/jobs"*)
       run_id="${endpoint#*/actions/runs/}"
       cat "$TEST_FIXTURE/jobs/${run_id%%/jobs*}.json"
@@ -676,13 +808,14 @@ EOF
       PATH="$mock_bin:$PATH" TEST_FIXTURE="$fixture" \
         "$script" --repo conn-castle/agent-layer --base-sha "$base_sha" "$@"
     ) >"$out_file" 2>"$fixture/${name}.err"
-    local got_code got_web
+    local got_code got_web got_rel
     got_code="$(awk -F= '$1=="code"{print $2}' "$out_file")"
     got_web="$(awk -F= '$1=="website"{print $2}' "$out_file")"
-    if [[ "$got_code" == "$want_code" && "$got_web" == "$want_web" ]]; then
-      pass "ci-changes: $name (code=$got_code website=$got_web)"
+    got_rel="$(awk -F= '$1=="release_script"{print $2}' "$out_file")"
+    if [[ "$got_code" == "$want_code" && "$got_web" == "$want_web" && ( -z "${WANT_RELEASE_SCRIPT:-}" || "$got_rel" == "$WANT_RELEASE_SCRIPT" ) ]]; then
+      pass "ci-changes: $name (code=$got_code website=$got_web release_script=$got_rel)"
     else
-      fail "ci-changes: $name got code=$got_code website=$got_web (want code=$want_code website=$want_web)"
+      fail "ci-changes: $name got code=$got_code website=$got_web release_script=$got_rel (want code=$want_code website=$want_web release_script=${WANT_RELEASE_SCRIPT:-any})"
       cat "$out_file" "$fixture/${name}.err"
     fi
   }
@@ -704,10 +837,11 @@ EOF
   write_pr_runs 101
 
   # Whole-PR classification.
-  run_pr_case "pr-pure-docs" false false pr-docs
+  WANT_RELEASE_SCRIPT=false run_pr_case "pr-pure-docs" false false pr-docs
   run_pr_case "pr-website-docs" false true pr-site
   run_pr_case "pr-planner-asset" true true pr-planner
-  run_pr_case "pr-migration-manifest" true false pr-manifest
+  WANT_RELEASE_SCRIPT=false run_pr_case "pr-migration-manifest" true false pr-manifest
+  WANT_RELEASE_SCRIPT=true run_pr_case "pr-release-script" true false pr-release-script
   run_pr_case "pr-rename-go-into-docs" true false pr-rename-go
   run_pr_case "pr-rename-site-into-docs" false true pr-rename-site
   run_pr_case "pr-add-docs-go" true false pr-add-docs-go
@@ -719,10 +853,23 @@ EOF
   run_followup_case "pr-followup-after-untested-code" true true pr-followup
   run_followup_case "pr-followup-fork-fail-closed" true true followup-docs --pr-head-repo fork/agent-layer
   TEST_FAIL_GH=1 run_followup_case "pr-followup-api-error" true true followup-docs
+  TEST_FAIL_PARTIAL_EVENTS=1 run_followup_case "pr-followup-partial-events-pagination-fail-closed" true true followup-docs
 
-  write_push_runs success "2026-12-01T02:00:00Z"
-  run_followup_case "pr-followup-main-moved" true true followup-docs
-  write_push_runs success "2026-12-01T00:00:00Z"
+  # Empty pull_requests array cannot prove current-PR/main attribution.
+  jq '.workflow_runs[0].pull_requests = []' "$fixture/pr_runs.json" >"$fixture/pr_runs.tmp" && mv "$fixture/pr_runs.tmp" "$fixture/pr_runs.json"
+  run_followup_case "pr-followup-empty-pull-requests-fail-closed" true true followup-docs
+  write_pr_runs 101
+
+  # Special characters in branch names are URL-encoded in the GitHub API query.
+  jq '.workflow_runs[0].head_branch = "feat/docs+fix#1"' "$fixture/pr_runs.json" >"$fixture/pr_runs.tmp" && mv "$fixture/pr_runs.tmp" "$fixture/pr_runs.json"
+  TEST_EXPECT_PR_BRANCH_QUERY="feat%2Fdocs%2Bfix%231" run_followup_case "pr-followup-url-encoded-branch" false false followup-docs --pr-head-ref "feat/docs+fix#1"
+  write_pr_runs 101
+
+  # Main advanced past prior PR run's ancestry (base_sha not ancestor of cand_sha) fails closed.
+  run_followup_case "pr-followup-main-moved" true true followup-docs --base-sha "$(sha main-moved)"
+
+  # Tested merge tree (--diff-target) differs in code from prior run even when raw head delta is docs-only.
+  run_followup_case "pr-followup-merge-tree-code-diff-fail-closed" true true followup-docs --diff-target "$(sha pr-followup)"
 
   echo '[{"event":"base_ref_changed","created_at":"2026-12-01T01:30:00Z"}]' >"$fixture/pr_events.json"
   run_followup_case "pr-followup-retargeted" true true followup-docs
@@ -783,6 +930,19 @@ run_release_workflow_security_tests() {
     fail "ci-security: ci.yml must gate steps (not jobs) via needs: changes and disable setup-go shared cache"
   fi
 
+  local ci_verify_job ci_deps_line ci_doc_line ci_dryrun_step
+  ci_verify_job=$(release_workflow_job "$ci_workflow" "verify")
+  ci_deps_line=$(release_step_line "$ci_verify_job" "Install system dependencies")
+  ci_doc_line=$(release_step_line "$ci_verify_job" "Run doc-only verification checks")
+  ci_dryrun_step=$(release_workflow_step "$ci_verify_job" "Build release artifacts (dry run)")
+  if [[ -n "$ci_deps_line" && -n "$ci_doc_line" ]] && (( ci_deps_line < ci_doc_line )) &&
+     grep -q "matrix\.os == 'ubuntu-latest'" <<<"$(release_workflow_step "$ci_verify_job" "Install system dependencies")" &&
+     grep -q "needs\.changes\.outputs\.release_script == 'true'" <<<"$ci_dryrun_step"; then
+    pass "ci-security: ci.yml installs rg before docs-only checks on ubuntu-latest and dry-runs build-release.sh on macOS when release scripts change"
+  else
+    fail "ci-security: ci.yml must install rg before docs-only checks and enable macOS dry-run on release script changes"
+  fi
+
   if grep -q '^  workflow_dispatch:$' "$workflow" &&
      ! grep -q '^  push:$' "$workflow" &&
      grep -q 'default: true' <<<"$(sed -n '/      rehearsal:/,/      expected_commit:/p' "$workflow")" &&
@@ -830,6 +990,13 @@ run_release_workflow_security_tests() {
     pass "release-security: build-website requests read-only token for agent-layer-web"
   else
     fail "release-security: build-website must use permission-contents: read"
+  fi
+
+  if grep -q 'key: release-website-node-modules-' <<<"$(release_workflow_step "$website_job" "Cache website node_modules")" &&
+     grep -q 'rm -rf node_modules/\.cache' <<<"$(release_workflow_step "$website_job" "Build website")"; then
+    pass "release-security: build-website isolates its node_modules cache from CI and clears node_modules/.cache"
+  else
+    fail "release-security: build-website must isolate node_modules cache from CI and clear node_modules/.cache"
   fi
 
   if ! grep -q 'run: make ci' <<<"$build_job"; then

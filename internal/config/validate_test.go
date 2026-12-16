@@ -539,6 +539,7 @@ func TestValidateClaudeReasoningEffortWithoutOpusModelAllowed(t *testing.T) {
 		effort string
 	}{
 		{"empty model", "", "high"},
+		{"opus model", "opus", "high"},
 		{"sonnet model", "sonnet", "max"},
 		{"haiku model", "haiku", "low"},
 	}

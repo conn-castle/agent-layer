@@ -162,24 +162,14 @@ else
   build_failed=0
   wait "$pid_darwin_arm64" || build_failed=1
   wait "$pid_darwin_amd64" || build_failed=1
-
-  # Sign the Darwin binaries while the Linux builds and source tarball finish.
-  pid_sign=""
-  if [[ "$build_failed" -eq 0 ]]; then
-    sign_darwin_binaries &
-    pid_sign=$!
-  fi
-
   wait "$pid_linux_arm64" || build_failed=1
   wait "$pid_linux_amd64" || build_failed=1
   wait "$pid_source_tgz" || build_failed=1
-  if [[ -n "$pid_sign" ]]; then
-    wait "$pid_sign" || build_failed=1
-  fi
   if [[ "$build_failed" -ne 0 ]]; then
     exit 1
   fi
 
+  sign_darwin_binaries
   smoke_native_release_binary
 
   if [[ ! -f "$source_tgz" ]]; then

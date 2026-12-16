@@ -214,6 +214,29 @@ func TestLaunchClaudeYOLO(t *testing.T) {
 	call.AssertCalled(t, claudePath, []string{"claude", "--model", "test-model", "--dangerously-skip-permissions"})
 }
 
+func TestLaunchClaudeNoLocalConfigDir(t *testing.T) {
+	root := t.TempDir()
+	claudePath := writeResolvableClaude(t)
+	call := testutil.CaptureExec(t, &execFunc, nil)
+
+	cfg := &config.ProjectConfig{
+		Config: config.Config{
+			Agents: config.AgentsConfig{
+				Claude: config.ClaudeConfig{Model: "test-model"},
+			},
+		},
+		Root: root,
+	}
+
+	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(claudePath)}, nil); err != nil {
+		t.Fatalf("Launch error: %v", err)
+	}
+
+	if _, ok := clients.GetEnv(call.Env, "CLAUDE_CONFIG_DIR"); ok {
+		t.Fatal("expected CLAUDE_CONFIG_DIR to NOT be set when local_config_dir is nil")
+	}
+}
+
 func TestConfigureEnvironmentClaudeConfigDirRelativeValues(t *testing.T) {
 	cases := []struct {
 		name      string

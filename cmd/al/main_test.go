@@ -226,26 +226,30 @@ func TestRunMain_Dispatched(t *testing.T) {
 	}
 }
 
-func TestRunMain_InitBypassesDispatch(t *testing.T) {
-	orig := maybeExecFunc
-	defer func() { maybeExecFunc = orig }()
-	dispatchCalled := false
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
-		dispatchCalled = true
-		return errors.New("dispatch should be bypassed for init")
-	}
+func TestRunMain_CommandsBypassDispatch(t *testing.T) {
+	for _, cmd := range []string{"init", "upgrade", "update"} {
+		t.Run(cmd, func(t *testing.T) {
+			orig := maybeExecFunc
+			defer func() { maybeExecFunc = orig }()
+			dispatchCalled := false
+			maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+				dispatchCalled = true
+				return errors.New("dispatch should be bypassed for " + cmd)
+			}
 
-	var out bytes.Buffer
-	exitCode := -1
-	runMain(context.Background(), []string{"al", "init", "--help"}, &out, &out, func(code int) {
-		exitCode = code
-	})
+			var out bytes.Buffer
+			exitCode := -1
+			runMain(context.Background(), []string{"al", cmd, "--help"}, &out, &out, func(code int) {
+				exitCode = code
+			})
 
-	if dispatchCalled {
-		t.Fatal("expected dispatch to be bypassed for init")
-	}
-	if exitCode != -1 {
-		t.Fatalf("expected no exit call, got %d", exitCode)
+			if dispatchCalled {
+				t.Fatalf("expected dispatch to be bypassed for %s", cmd)
+			}
+			if exitCode != -1 {
+				t.Fatalf("expected no exit call for %s, got %d", cmd, exitCode)
+			}
+		})
 	}
 }
 

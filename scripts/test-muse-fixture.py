@@ -69,7 +69,7 @@ class FixtureSafetyTest(unittest.TestCase):
                             "def worker(idx):\n"
                             " f.run([sys.executable, '-c', f\"import os,time;from pathlib import Path;"
                             "Path('child-{idx}.pid').write_text(str(os.getpid()));time.sleep(60)\"], p, os.environ, p/f'child-{idx}')\n"
-                            " Path(f'after-{idx}').write_text('unexpected')\n"
+                            " (p/f'after-{idx}').write_text('unexpected')\n"
                             "with f.fixture_guard():\n"
                             " f.register_workspace(p/'al', p, os.environ)\n"
                             " f.run_parallel([(worker, (0,)), (worker, (1,))], max_workers=2)\n"
@@ -131,6 +131,46 @@ class FixtureSafetyTest(unittest.TestCase):
                         if launcher:
                             launcher.stdout.close()
                         log.close()
+
+    def test_parallel_worker_failure_cancels_sibling_promptly(self):
+        case = self.case / "worker-failure-cancels-sibling"
+        case.mkdir()
+        started = case / "child-0.pid"
+        after_sibling = case / "after-0"
+        queued_ran = case / "queued-ran"
+
+        def slow_worker():
+            f.run([sys.executable, "-c",
+                   "import os, time; from pathlib import Path; "
+                   "Path('child-0.pid').write_text(str(os.getpid())); time.sleep(60)"],
+                  case, os.environ, case / "child-0")
+            after_sibling.write_text("unexpected")
+
+        def failing_worker():
+            wait_for(lambda: started.exists() and started.read_text().strip())
+            raise RuntimeError("boom")
+
+        def queued_worker():
+            queued_ran.write_text("unexpected")
+
+        with f.fixture_guard():
+            start = time.monotonic()
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                f.run_parallel([(slow_worker, ()), (failing_worker, ()), (queued_worker, ())], max_workers=2)
+            elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 10.0)
+        child_pid = int(started.read_text())
+
+        def child_gone():
+            try:
+                os.kill(child_pid, 0)
+                return False
+            except ProcessLookupError:
+                return True
+
+        wait_for(child_gone)
+        self.assertFalse(after_sibling.exists())
+        self.assertFalse(queued_ran.exists())
 
 
 if __name__ == "__main__":

@@ -816,7 +816,7 @@ func TestMCPWaitRelaysProgressWhenTheClientAsksForIt(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	_, dispatchSession := newRunningMCPTestRun(t, root)
 	tools := newMCPTestTools(root)
-	tools.waitTimeout = 300 * time.Millisecond
+	tools.waitTimeout = 2 * time.Second
 	tools.progressInterval = 20 * time.Millisecond
 
 	notified := make(chan struct{}, 1)

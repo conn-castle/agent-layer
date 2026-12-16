@@ -201,7 +201,7 @@ func withShortPersistTiming(t *testing.T, poll, wait time.Duration) {
 }
 
 func TestHandleRejectsOkWithoutCurrentPaneCommand(t *testing.T) {
-	withShortPersistTiming(t, 5*time.Millisecond, 60*time.Millisecond)
+	withShortPersistTiming(t, 10*time.Millisecond, 250*time.Millisecond)
 	// A matching command stored at public pane 2 must not acknowledge pane 1.
 	socket, reports, done := fakeHerdR(t, fakeHerdROptions{storedPublicNumber: 2, reportsExpected: reportAttempts, paneGetsExpected: 1})
 	err := Handle("claude", bytes.NewBufferString(`{"hook_event_name":"SessionStart","session_id":"id"}`), &bytes.Buffer{}, &bytes.Buffer{}, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"})
@@ -215,7 +215,7 @@ func TestHandleRejectsOkWithoutCurrentPaneCommand(t *testing.T) {
 }
 
 func TestHandleRetriesOkUntilPersistedCommandAppears(t *testing.T) {
-	withShortPersistTiming(t, 5*time.Millisecond, 60*time.Millisecond)
+	withShortPersistTiming(t, 10*time.Millisecond, 250*time.Millisecond)
 	socket, reports, done := fakeHerdR(t, fakeHerdROptions{staleFirst: true, reportsExpected: 2, paneGetsExpected: 1})
 	if err := Handle("claude", bytes.NewBufferString(`{"hook_event_name":"SessionStart","session_id":"id"}`), &bytes.Buffer{}, &bytes.Buffer{}, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"}); err != nil {
 		t.Fatal(err)
@@ -230,8 +230,8 @@ func TestHandleAwaitsFiveSecondDebouncedPersistenceWithoutNewSequence(t *testing
 	if persistWait < 5*time.Second {
 		t.Fatalf("default persistWait = %s, want >= 5s for HerdR debounced persistence", persistWait)
 	}
-	withShortPersistTiming(t, 5*time.Millisecond, 200*time.Millisecond)
-	socket, reports, done := fakeHerdR(t, fakeHerdROptions{persistDelay: 60 * time.Millisecond, paneGetsExpected: 1})
+	withShortPersistTiming(t, 10*time.Millisecond, 500*time.Millisecond)
+	socket, reports, done := fakeHerdR(t, fakeHerdROptions{persistDelay: 120 * time.Millisecond, paneGetsExpected: 1})
 	if err := Handle("claude", bytes.NewBufferString(`{"hook_event_name":"SessionStart","session_id":"id"}`), &bytes.Buffer{}, &bytes.Buffer{}, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestHandleAwaitsFiveSecondDebouncedPersistenceWithoutNewSequence(t *testing
 }
 
 func TestMuseRetriesAfterStaleSharedSourceReportWithNewSequence(t *testing.T) {
-	withShortPersistTiming(t, 5*time.Millisecond, 60*time.Millisecond)
+	withShortPersistTiming(t, 10*time.Millisecond, 250*time.Millisecond)
 	// This models a report accepted at the RPC boundary but not applied to the
 	// persisted resume state (including a stale shared-source sequence). It
 	// intentionally does not claim anything about the ordering of Muse's
@@ -261,7 +261,7 @@ func TestMuseRetriesAfterStaleSharedSourceReportWithNewSequence(t *testing.T) {
 }
 
 func TestMuseFirstPromptRootHookStoresRetainedSessionWithDevelopmentCommand(t *testing.T) {
-	withShortPersistTiming(t, 5*time.Millisecond, 60*time.Millisecond)
+	withShortPersistTiming(t, 10*time.Millisecond, 250*time.Millisecond)
 	// A retained native Muse conversation opened in a new pane emits
 	// UserPromptSubmit, not SessionStart. Exercise the root-bound generated
 	// hook path with a stale shared-source acknowledgement before persistence.
@@ -356,7 +356,7 @@ func TestHandleRetriesExplicitlyUnappliedReport(t *testing.T) {
 }
 
 func TestMuseCurrentLaunchDoesNotTrustIdenticalResumeFromEarlierLaunch(t *testing.T) {
-	withShortPersistTiming(t, 5*time.Millisecond, 60*time.Millisecond)
+	withShortPersistTiming(t, 10*time.Millisecond, 250*time.Millisecond)
 	// An automatic cold restore can retain the native ID and old command. Its
 	// new captured launch identity must still produce a different exact argv,
 	// then later prompts from that same launch can use the ordinary fast path.

@@ -25,6 +25,7 @@ jobs:
     outputs:
       code: ${{ steps.classify.outputs.code }}
       website: ${{ steps.classify.outputs.website }}
+      release_script: ${{ steps.classify.outputs.release_script }}
       reason: ${{ steps.classify.outputs.reason }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,6 +96,18 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Install system dependencies
+        if: needs.changes.outputs.code == 'true' || matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then
+            if ! command -v rg >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo apt-get install -y ripgrep
+            fi
+          elif ! command -v rg >/dev/null 2>&1; then
+            brew install ripgrep
+          fi
       - name: Run doc-only verification checks
         if: needs.changes.outputs.code != 'true' && matrix.os == 'ubuntu-latest'
         run: |
@@ -140,18 +153,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-golangci-lint-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('.golangci.yml', 'go.sum') }}-
             ${{ runner.os }}-golangci-lint-${{ steps.setup-go.outputs.go-version }}-
-      - name: Install system dependencies
-        if: needs.changes.outputs.code == 'true'
-        run: |
-          set -euo pipefail
-          if [[ "${RUNNER_OS}" == "Linux" ]]; then
-            if ! command -v rg >/dev/null 2>&1; then
-              sudo apt-get update
-              sudo apt-get install -y ripgrep
-            fi
-          elif ! command -v rg >/dev/null 2>&1; then
-            brew install ripgrep
-          fi
       - name: Cache e2e release binaries
         if: needs.changes.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -175,7 +176,7 @@ jobs:
           GOFLAGS: -count=1
           GITHUB_TOKEN: ${{ github.token }}
       - name: Build release artifacts (dry run)
-        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        if: needs.changes.outputs.code == 'true' && (runner.os == 'Linux' || needs.changes.outputs.release_script == 'true')
         run: AL_VERSION=ci DIST_DIR=dist ./scripts/build-release.sh
       - name: Scan release binaries for known vulnerable symbols
         if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
@@ -380,4 +381,8 @@ jobs:
         if: needs.changes.outputs.website == 'true'
         env:
           SKIP_NPM_CI: ${{ steps.web-deps-cache.outputs.cache-hit == 'true' && '1' || '0' }}
-        run: make website-build-check SITE_BUILD_TAG=v999.0.0 WEBSITE_REPO_DIR=agent-layer-web
+        run: |
+          set -euo pipefail
+          rm -rf agent-layer-web/node_modules/.cache
+          make website-build-check SITE_BUILD_TAG=v999.0.0 WEBSITE_REPO_DIR=agent-layer-web
+          rm -rf agent-layer-web/node_modules/.cache
