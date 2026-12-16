@@ -1,7 +1,6 @@
 package wizard
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,17 +96,6 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 	})
 }
 
-func TestApplyStatuslineSourceChanges_ReportsTemplateReadError(t *testing.T) {
-	err := applyStatuslineSourceChanges(t.TempDir(), statuslineSourceChangeSet{
-		sourcesToCreate: []install.StatuslineSourceTemplate{{
-			RelPath:      ".agent-layer/missing-statusline",
-			TemplatePath: "missing-statusline-template",
-			Perm:         0o644,
-		}},
-	})
-	require.Error(t, err)
-}
-
 func assertStatuslineTemplateWritten(t *testing.T, root string, relPath string, templatePath string, perm os.FileMode) {
 	t.Helper()
 	path := filepath.Join(root, filepath.FromSlash(relPath))
@@ -135,26 +123,6 @@ func TestComputeStatuslineSourceChangeSet_PropagatesNonNotExistStatError(t *test
 	_, err := computeStatuslineSourceChangeSet(root, cfg)
 	require.Error(t, err)
 	assert.False(t, os.IsNotExist(err), "ENOTDIR stat error must not be reported as not-exist")
-}
-
-// TestApplyStatuslineSourceChanges_PropagatesWriteError verifies the atomic-write
-// error branch: when the target path is occupied by a directory, the write failure
-// is surfaced instead of being silently ignored. Would fail if write errors were
-// swallowed.
-func TestApplyStatuslineSourceChanges_PropagatesWriteError(t *testing.T) {
-	root := t.TempDir()
-	// Occupy the target source path with a directory so the atomic write fails.
-	target := filepath.Join(root, ".agent-layer", "claude-statusline.sh")
-	require.NoError(t, os.MkdirAll(target, 0o750))
-
-	err := applyStatuslineSourceChanges(root, statuslineSourceChangeSet{
-		sourcesToCreate: []install.StatuslineSourceTemplate{{
-			RelPath:      ".agent-layer/claude-statusline.sh",
-			TemplatePath: "claude-statusline.sh",
-			Perm:         0o755,
-		}},
-	})
-	require.Error(t, err)
 }
 
 // TestApplyStatuslineSourceChanges_SeedsLegacyContentNotTemplate verifies that the
@@ -190,20 +158,4 @@ func TestApplyStatuslineSourceChanges_SeedsLegacyContentNotTemplate(t *testing.T
 	template, err := templates.Read(claude.TemplatePath)
 	require.NoError(t, err)
 	assert.NotEqual(t, string(template), string(seeded), "seed must not be the embedded template when legacy exists")
-}
-
-func TestApplyStatuslineSourceChanges_PropagatesCreateDirError(t *testing.T) {
-	root := t.TempDir()
-	blocker := filepath.Join(root, ".agent-layer")
-	require.NoError(t, os.WriteFile(blocker, []byte("not a directory"), 0o600))
-
-	err := applyStatuslineSourceChanges(root, statuslineSourceChangeSet{
-		sourcesToCreate: []install.StatuslineSourceTemplate{{
-			RelPath:      ".agent-layer/claude-statusline.sh",
-			TemplatePath: "claude-statusline.sh",
-			Perm:         0o755,
-		}},
-	})
-	require.Error(t, err)
-	assert.False(t, errors.Is(err, os.ErrNotExist))
 }

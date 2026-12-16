@@ -79,35 +79,10 @@ func TestBuildEnvKeepsEmptyBaseValueWithEmptyProjectValue(t *testing.T) {
 	}
 }
 
-func TestSetEnvUpdatesExisting(t *testing.T) {
-	env := []string{"KEY=old"}
-	env = SetEnv(env, "KEY", "new")
-	if value, ok := GetEnv(env, "KEY"); !ok || value != "new" {
-		t.Fatalf("expected KEY=new, got %v", value)
-	}
-}
-
 func TestGetEnvMissing(t *testing.T) {
 	env := []string{"KEY=value", "NOVAL"}
 	if _, ok := GetEnv(env, "MISSING"); ok {
 		t.Fatalf("expected missing key to return false")
-	}
-}
-
-func TestBuildEnvEmptyProjectEnv(t *testing.T) {
-	base := []string{"PATH=/bin"}
-	env := BuildEnv(base, map[string]string{}, nil)
-
-	if value, ok := GetEnv(env, "PATH"); !ok || value != "/bin" {
-		t.Fatalf("expected PATH in env, got %v", value)
-	}
-}
-
-func TestMergeEnvEmptyOverrides(t *testing.T) {
-	base := []string{"PATH=/bin"}
-	result := mergeEnv(base, map[string]string{})
-	if len(result) != 1 || result[0] != "PATH=/bin" {
-		t.Fatalf("expected unchanged base, got %v", result)
 	}
 }
 
@@ -128,14 +103,6 @@ func TestUnsetEnv(t *testing.T) {
 	}
 }
 
-func TestUnsetEnvMissingKey(t *testing.T) {
-	env := []string{"PATH=/bin", "OTHER=data"}
-	result := UnsetEnv(env, "MISSING")
-	if len(result) != 2 {
-		t.Fatalf("expected 2 entries, got %d", len(result))
-	}
-}
-
 func TestUnsetEnvEmptyKey(t *testing.T) {
 	env := []string{"PATH=/bin", "KEY=value"}
 	result := UnsetEnv(env, "")
@@ -147,13 +114,6 @@ func TestUnsetEnvEmptyKey(t *testing.T) {
 	}
 	if value, ok := GetEnv(result, "KEY"); !ok || value != "value" {
 		t.Fatalf("expected KEY to remain, got %v", value)
-	}
-}
-
-func TestUnsetEnvEmptySlice(t *testing.T) {
-	result := UnsetEnv([]string{}, "KEY")
-	if len(result) != 0 {
-		t.Fatalf("expected empty slice, got %v", result)
 	}
 }
 

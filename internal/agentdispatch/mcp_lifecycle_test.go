@@ -82,6 +82,7 @@ func TestMCPLifecycleRealTransport(t *testing.T) {
 	t.Parallel()
 	for _, ending := range []string{"eof", "cancel", "deadline"} {
 		t.Run(ending, func(t *testing.T) {
+			t.Parallel()
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

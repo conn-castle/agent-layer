@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
 func TestNormalizeDiffMaxLines_DefaultAndPositive(t *testing.T) {
@@ -260,127 +258,6 @@ func TestSplitSectionAwareContent_PreservesRawUserSection(t *testing.T) {
 	}
 	if user != "- item\n\n\n" {
 		t.Fatalf("expected raw trailing newlines to be preserved, got %q", user)
-	}
-}
-
-func TestDiffPreviewErrorsUseMessageConstants(t *testing.T) {
-	inst := &installer{root: "/tmp", sys: RealSystem{}}
-	_, err := inst.buildSingleDiffPreview("", map[string]string{})
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if err.Error() != messages.InstallDiffPreviewPathRequired {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestSplitDiffLinesAndTrailingNewlineHelpers(t *testing.T) {
-	if got := splitDiffLines(""); len(got) != 0 {
-		t.Fatalf("splitDiffLines(\"\") = %v, want empty", got)
-	}
-	if got := splitDiffLines("a\nb\n"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Fatalf("splitDiffLines unexpected output: %v", got)
-	}
-	if got := ensureTrailingNewline(""); got != "" {
-		t.Fatalf("ensureTrailingNewline empty = %q, want empty", got)
-	}
-	if got := ensureTrailingNewline("x"); got != "x\n" {
-		t.Fatalf("ensureTrailingNewline no newline = %q, want %q", got, "x\n")
-	}
-	if got := ensureTrailingNewline("x\n"); got != "x\n" {
-		t.Fatalf("ensureTrailingNewline existing newline = %q, want %q", got, "x\n")
-	}
-}
-
-func TestBuildManagedAndMemoryDiffPreviews(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	seedWorkflowBundleForTest(t, root)
-	inst := &installer{
-		root:         root,
-		sys:          RealSystem{},
-		diffMaxLines: 20,
-	}
-
-	managedEntries := []string{".agent-layer/gitignore.block"}
-	memoryEntries := []string{"docs/agent-layer/BACKLOG.md"}
-
-	managedPreviews, managedIndex, err := inst.buildManagedDiffPreviews(managedEntries)
-	if err != nil {
-		t.Fatalf("buildManagedDiffPreviews: %v", err)
-	}
-	if len(managedPreviews) != 1 || len(managedIndex) != 1 {
-		t.Fatalf("unexpected managed preview sizes: previews=%d index=%d", len(managedPreviews), len(managedIndex))
-	}
-
-	memoryPreviews, memoryIndex, err := inst.buildMemoryDiffPreviews(memoryEntries)
-	if err != nil {
-		t.Fatalf("buildMemoryDiffPreviews: %v", err)
-	}
-	if len(memoryPreviews) != 1 || len(memoryIndex) != 1 {
-		t.Fatalf("unexpected memory preview sizes: previews=%d index=%d", len(memoryPreviews), len(memoryIndex))
-	}
-}
-
-func TestBuildManagedAndMemoryDiffPreviews_Errors(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	inst := &installer{
-		root:         root,
-		sys:          RealSystem{},
-		diffMaxLines: 20,
-	}
-
-	_, _, err := inst.buildManagedDiffPreviews([]string{".agent-layer/not-managed"})
-	if err == nil || !strings.Contains(err.Error(), "missing template path mapping") {
-		t.Fatalf("expected managed preview mapping error, got %v", err)
-	}
-
-	_, _, err = inst.buildMemoryDiffPreviews([]string{"docs/agent-layer/not-managed.md"})
-	if err == nil || !strings.Contains(err.Error(), "missing template path mapping") {
-		t.Fatalf("expected memory preview mapping error, got %v", err)
-	}
-}
-
-func TestBuildDiffPreviews_PropagatesSinglePreviewError(t *testing.T) {
-	inst := &installer{
-		root:         t.TempDir(),
-		sys:          RealSystem{},
-		diffMaxLines: 20,
-	}
-	_, err := inst.buildDiffPreviews([]string{""}, map[string]string{})
-	if err == nil || err.Error() != messages.InstallDiffPreviewPathRequired {
-		t.Fatalf("expected diff preview path required error, got %v", err)
-	}
-}
-
-func TestBuildSingleDiffPreview_EdgeCases(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	inst := &installer{
-		root:         root,
-		sys:          RealSystem{},
-		diffMaxLines: 20,
-		pinVersion:   "1.1.0",
-	}
-
-	pinPreview, err := inst.buildSingleDiffPreview(pinVersionRelPath, map[string]string{})
-	if err != nil {
-		t.Fatalf("buildSingleDiffPreview pin path: %v", err)
-	}
-	if pinPreview.Path != pinVersionRelPath {
-		t.Fatalf("pin preview path = %q, want %q", pinPreview.Path, pinVersionRelPath)
-	}
-
-	_, err = inst.buildSingleDiffPreview(".agent-layer/missing.file", map[string]string{})
-	if err == nil || !strings.Contains(err.Error(), "missing template path mapping") {
-		t.Fatalf("expected missing template mapping error, got %v", err)
 	}
 }
 

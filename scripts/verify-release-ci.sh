@@ -69,12 +69,117 @@ command -v git >/dev/null 2>&1 || die "git is required"
 command -v gh >/dev/null 2>&1 || die "gh is required"
 command -v jq >/dev/null 2>&1 || die "jq is required"
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Inspect a completed ci.yml run's jobs and set run_full_code / run_doc_only.
+# Fails closed on any API or JSON error.
+inspect_ci_run_jobs() {
+  local run_id="$1" jobs_json parsed
+  run_full_code=false
+  run_doc_only=false
+  [[ -n "${run_id}" ]] || return 1
+  if ! jobs_json="$(gh api --paginate "repos/${repo}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null)"; then
+    echo "WARN: failed to query jobs for ci.yml run ${run_id}; failing closed" >&2
+    return 1
+  fi
+  if ! parsed="$(
+    jq -rs '
+      if all(.[]; type == "object" and (.jobs | type == "array")) then
+        [.[].jobs[]] as $jobs
+        | def has_job_steps($name; $steps):
+            any($jobs[];
+              .name == $name
+              and .status == "completed"
+              and .conclusion == "success"
+              and ((.steps // []) as $s | all($steps[]; . as $req | any($s[]; .name == $req and .conclusion == "success")))
+            );
+          (
+            has_job_steps("verify (ubuntu-latest)"; ["CI checks", "Scan release binaries for known vulnerable symbols"])
+            and has_job_steps("verify (macos-latest)"; ["CI checks"])
+            and has_job_steps("Native Muse (ubuntu-latest)"; ["Test real Muse with local provider and MCP fixtures"])
+            and has_job_steps("Native Muse (macos-latest)"; ["Test real Muse with local provider and MCP fixtures"])
+            and has_job_steps("Benchmark companion contracts"; ["Test pinned Pier with controlled fixtures"])
+          ) as $full
+        | (
+            has_job_steps("verify (ubuntu-latest)"; ["Run doc-only verification checks"])
+            and has_job_steps("verify (macos-latest)"; [])
+            and has_job_steps("Native Muse (ubuntu-latest)"; [])
+            and has_job_steps("Native Muse (macos-latest)"; [])
+            and has_job_steps("Benchmark companion contracts"; [])
+          ) as $doc_only
+        | "\($full)|\($doc_only)"
+      else "error" end
+    ' <<<"${jobs_json}" 2>/dev/null
+  )"; then
+    return 1
+  fi
+  [[ "${parsed}" != "error" ]] || return 1
+  IFS='|' read -r run_full_code run_doc_only <<<"${parsed}"
+}
+
+run_has_full_code_checks() {
+  inspect_ci_run_jobs "$1" || return 1
+  [[ "${run_full_code}" == "true" ]]
+}
+
+# Independently verify that a docs-only push on main sits on top of a prior
+# main commit whose push CI executed all required full code checks, and that
+# every file changed since that verified baseline is strictly docs-only.
+verify_docs_only_push_baseline() {
+  local target_commit="$1" push_runs_json candidates base_run_id base_sha
+  if ! push_runs_json="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?event=push&branch=main&per_page=30" 2>/dev/null)"; then
+    echo "WARN: failed to query main push CI history while verifying docs-only baseline; failing closed" >&2
+    return 1
+  fi
+  if ! candidates="$(
+    jq -r --arg target "${target_commit}" '
+      (.workflow_runs // [])
+      | map(select(
+          .event == "push"
+          and .head_branch == "main"
+          and .status == "completed"
+          and .conclusion == "success"
+          and .head_sha != $target
+        ))
+      | sort_by(.created_at) | reverse | .[:5]
+      | .[] | "\(.id)\t\(.head_sha)"
+    ' <<<"${push_runs_json}" 2>/dev/null
+  )"; then
+    return 1
+  fi
+  while IFS=$'\t' read -r base_run_id base_sha; do
+    [[ -n "${base_run_id}" && -n "${base_sha}" ]] || continue
+    git cat-file -e "${base_sha}^{commit}" 2>/dev/null || continue
+    git merge-base --is-ancestor "${base_sha}" "${target_commit}" 2>/dev/null || continue
+    if run_has_full_code_checks "${base_run_id}" && \
+       "${script_dir}/ci-changes.sh" --check-docs-only-diff --base-sha "${base_sha}" --head-sha "${target_commit}"; then
+      return 0
+    fi
+  done <<<"${candidates}"
+  return 1
+}
+
+push_run_certifies_release() {
+  local run_id="$1"
+  inspect_ci_run_jobs "${run_id}" || return 1
+  if [[ "${run_full_code}" == "true" ]]; then
+    return 0
+  fi
+  if [[ "${run_doc_only}" == "true" ]] && verify_docs_only_push_baseline "${commit}"; then
+    return 0
+  fi
+  return 1
+}
+
 # Query push-event ci.yml runs on main for exact commit without --status
 # (avoids GitHub's lagging server-side status index).
 # Sets push_state to "success", "active", "completed", or "none",
 # push_id to databaseId, and push_url to run URL.
 check_push_ci() {
-  local raw
+  local raw kind r_id r_url
+  push_state="none"
+  push_id=""
+  push_url=""
   raw="$(
     gh run list \
       --repo "${repo}" \
@@ -86,14 +191,42 @@ check_push_ci() {
       --json databaseId,status,conclusion,event,headBranch,headSha,url \
       --jq "
         map(select(.event == \"push\" and .headBranch == \"main\" and .headSha == \"${commit}\"))
-        | ([.[] | select(.conclusion == \"success\")][0]) as \$success
-        | ([.[] | select(.status != \"completed\")][0]) as \$active
-        | if \$success != null then \"success|\(\$success.databaseId)|\(\$success.url)\"
-          elif \$active != null then \"active|\(\$active.databaseId)|\(\$active.url)\"
-          elif length > 0 then \"completed||\"
-          else \"none||\" end"
+        | ([.[] | select(.conclusion == \"success\") | \"success|\(.databaseId)|\(.url)\"]
+          + [.[] | select(.status != \"completed\") | \"active|\(.databaseId)|\(.url)\"]
+          + [.[] | select(.status == \"completed\" and .conclusion != \"success\") | \"failed|\(.databaseId)|\(.url)\"])
+        | .[]"
   )"
-  IFS='|' read -r push_state push_id push_url <<<"${raw}"
+  local has_active=0 active_id="" active_url="" has_failed=0
+  while IFS='|' read -r kind r_id r_url; do
+    [[ -n "${kind}" ]] || continue
+    case "${kind}" in
+      success)
+        if push_run_certifies_release "${r_id}"; then
+          push_state="success"
+          push_id="${r_id}"
+          push_url="${r_url}"
+          return 0
+        fi
+        ;;
+      active)
+        if [[ "${has_active}" -eq 0 ]]; then
+          has_active=1
+          active_id="${r_id}"
+          active_url="${r_url}"
+        fi
+        ;;
+      failed)
+        has_failed=1
+        ;;
+    esac
+  done <<<"${raw}"
+  if [[ "${has_active}" -eq 1 ]]; then
+    push_state="active"
+    push_id="${active_id}"
+    push_url="${active_url}"
+  elif [[ "${has_failed}" -eq 1 ]]; then
+    push_state="completed"
+  fi
 }
 
 # Check clean-merge exact-tree same-repo PR CI for commit.
@@ -241,28 +374,30 @@ check_clean_merge_pr_ci() {
               or ($is_true_merge and (.pull_requests | length == 0))
             )
           ))
-        | ([.[] | select(.conclusion == "success")][0]) as $success
-        | ([.[] | select(.status != "completed")][0]) as $active
-        | if $success != null then "success|\($success.id)|\($success.html_url)"
-          elif $active != null then "active|\($active.id)|\($active.html_url)"
-          else "none||" end
+        | ([.[] | select(.conclusion == "success") | "success|\(.id)|\(.html_url)"]
+          + [.[] | select(.status != "completed") | "active|\(.id)|\(.html_url)"])
+        | .[]
       ' <<<"${runs_json}"
     )"; then
       continue
     fi
-    IFS='|' read -r r_state r_id r_url <<<"${run_match}"
-    if [[ "${r_state}" == "success" ]]; then
-      pr_state="success"
-      pr_number="${cand_num}"
-      pr_run_id="${r_id}"
-      pr_run_url="${r_url}"
-      return 0
-    elif [[ "${r_state}" == "active" && "${pr_state}" == "none" ]]; then
-      pr_state="active"
-      pr_number="${cand_num}"
-      pr_run_id="${r_id}"
-      pr_run_url="${r_url}"
-    fi
+    while IFS='|' read -r r_state r_id r_url; do
+      [[ -n "${r_state}" ]] || continue
+      if [[ "${r_state}" == "success" ]]; then
+        if run_has_full_code_checks "${r_id}"; then
+          pr_state="success"
+          pr_number="${cand_num}"
+          pr_run_id="${r_id}"
+          pr_run_url="${r_url}"
+          return 0
+        fi
+      elif [[ "${r_state}" == "active" && "${pr_state}" == "none" ]]; then
+        pr_state="active"
+        pr_number="${cand_num}"
+        pr_run_id="${r_id}"
+        pr_run_url="${r_url}"
+      fi
+    done <<<"${run_match}"
   done <<<"${candidate_lines}"
 }
 
@@ -313,7 +448,7 @@ if [[ "${wait_active}" == "1" ]]; then
     if [[ "${push_state}" == "completed" ]]; then
       die "Push-event ci.yml on main for commit ${commit} completed without succeeding while waiting on PR CI."
     fi
-    if [[ "${pr_watch_rc}" -eq 0 && "${conclusion}" == "success" ]]; then
+    if [[ "${pr_watch_rc}" -eq 0 && "${conclusion}" == "success" ]] && run_has_full_code_checks "${pr_run_id}"; then
       echo "Using exact-tree same-repo PR #${pr_number} ci.yml: ${pr_run_url}"
       exit 0
     fi
@@ -341,6 +476,7 @@ if [[ "${wait_active}" == "1" ]]; then
     gh run watch --repo "${repo}" "${push_id}" --exit-status || true
     conclusion="$(gh run view --repo "${repo}" "${push_id}" --json conclusion --jq '.conclusion')"
     [[ "${conclusion}" == "success" ]] || die "CI verification ${push_id} concluded ${conclusion}"
+    push_run_certifies_release "${push_id}" || die "CI verification ${push_id} did not run required full code checks (and no verified docs-only full-CI baseline was found)"
     echo "Using exact-commit push ci.yml: ${push_url}"
     exit 0
   fi

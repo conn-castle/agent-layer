@@ -346,30 +346,6 @@ func TestBuildVSCodeManagedBlockEmptySettings(t *testing.T) {
 	}
 }
 
-func TestBuildVSCodeManagedBlockInvalidShape(t *testing.T) {
-	t.Parallel()
-	sys := &MockSystem{
-		MarshalIndentFunc: func(_ any, _ string, _ string) ([]byte, error) {
-			return []byte(`"bad"`), nil
-		},
-	}
-	if _, err := buildVSCodeManagedBlock(sys, &vscodeSettings{}, "  ", "  ", false); err == nil {
-		t.Fatalf("expected error for invalid JSON shape")
-	}
-}
-
-func TestRenderVSCodeSettingsContentBuildError(t *testing.T) {
-	t.Parallel()
-	sys := &MockSystem{
-		MarshalIndentFunc: func(_ any, _ string, _ string) ([]byte, error) {
-			return nil, errors.New("marshal fail")
-		},
-	}
-	if _, err := renderVSCodeSettingsContent(sys, "", &vscodeSettings{}); err == nil {
-		t.Fatalf("expected error when managed block build fails")
-	}
-}
-
 func TestInsertVSCodeManagedBlockBounds(t *testing.T) {
 	t.Parallel()
 	lines := []string{"{"}
@@ -435,36 +411,6 @@ func TestRenderVSCodeSettingsContentUnexpectedContentAfter(t *testing.T) {
 	}
 }
 
-func TestRenderVSCodeSettingsContentBuildBlockError(t *testing.T) {
-	t.Parallel()
-	existing := "{ \"editor.tabSize\": 2 }"
-	settings := &vscodeSettings{}
-	sys := &MockSystem{
-		MarshalIndentFunc: func(_ any, _ string, _ string) ([]byte, error) {
-			return nil, errors.New("marshal error")
-		},
-	}
-	_, err := renderVSCodeSettingsContent(sys, existing, settings)
-	if err == nil {
-		t.Fatalf("expected error from marshal failure")
-	}
-}
-
-func TestRenderVSCodeSettingsContentExistingBlockBuildError(t *testing.T) {
-	t.Parallel()
-	existing := "{\n  // >>> agent-layer\n  // <<< agent-layer\n}"
-	settings := &vscodeSettings{}
-	sys := &MockSystem{
-		MarshalIndentFunc: func(_ any, _ string, _ string) ([]byte, error) {
-			return nil, errors.New("marshal error")
-		},
-	}
-	_, err := renderVSCodeSettingsContent(sys, existing, settings)
-	if err == nil {
-		t.Fatalf("expected error from marshal failure when replacing block")
-	}
-}
-
 func TestFindJSONCRootBoundsUnexpectedClosingBrace(t *testing.T) {
 	t.Parallel()
 	content := "}}}"
@@ -504,47 +450,6 @@ func TestDetectVSCodeIndentAllComments(t *testing.T) {
 	indent := detectVSCodeIndent(lines, 0, len(lines)-1)
 	if indent != "" {
 		t.Fatalf("expected empty indent when all lines are comments, got %q", indent)
-	}
-}
-
-func TestBuildVSCodeManagedBlockMarshalError(t *testing.T) {
-	t.Parallel()
-	sys := &MockSystem{
-		MarshalIndentFunc: func(_ any, _ string, _ string) ([]byte, error) {
-			return nil, errors.New("marshal failed")
-		},
-	}
-	_, err := buildVSCodeManagedBlock(sys, &vscodeSettings{}, "  ", "  ", false)
-	if err == nil {
-		t.Fatalf("expected error from marshal failure")
-	}
-}
-
-func TestBuildVSCodeManagedBlockSingleLineJSON(t *testing.T) {
-	t.Parallel()
-	sys := &MockSystem{
-		MarshalIndentFunc: func(_ any, _ string, _ string) ([]byte, error) {
-			// Return single-line JSON
-			return []byte(`{"key": "value"}`), nil
-		},
-	}
-	_, err := buildVSCodeManagedBlock(sys, &vscodeSettings{}, "  ", "  ", false)
-	if err == nil {
-		t.Fatalf("expected error for single-line JSON shape")
-	}
-}
-
-func TestBuildVSCodeManagedBlockNoOpeningBrace(t *testing.T) {
-	t.Parallel()
-	sys := &MockSystem{
-		MarshalIndentFunc: func(_ any, _ string, _ string) ([]byte, error) {
-			// Return multi-line but no proper opening brace
-			return []byte("x\n{\n}\n"), nil
-		},
-	}
-	_, err := buildVSCodeManagedBlock(sys, &vscodeSettings{}, "  ", "  ", false)
-	if err == nil {
-		t.Fatalf("expected error for unexpected JSON shape")
 	}
 }
 

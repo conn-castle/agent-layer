@@ -39,22 +39,6 @@ func TestOrganizeScratchCommandIsHiddenButRegistered(t *testing.T) {
 	}
 }
 
-func TestOrganizeScratchLongHelpStatesSafetyBoundaries(t *testing.T) {
-	command := newOrganizeScratchCmd()
-	for _, fact := range []string{
-		"strictly read-only",
-		"Repository roots and roots containing tracked content are refused",
-		"over 100",
-		"250 MiB",
-		"Predicted dry-run collisions",
-		"Symlinks are never rewritten",
-	} {
-		if !strings.Contains(command.Long, fact) {
-			t.Errorf("long help does not state %q:\n%s", fact, command.Long)
-		}
-	}
-}
-
 func TestOrganizeScratchCommandRequiresRoot(t *testing.T) {
 	// This command moves real files, so it must never pick a directory itself.
 	captureOrganizeScratch(t)

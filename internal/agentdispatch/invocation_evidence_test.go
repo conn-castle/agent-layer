@@ -594,6 +594,7 @@ func TestCompletedEmptyAnswerPathIsRetrievalFailure(t *testing.T) {
 }
 
 func TestWaitRespectsTimeoutWhileRunLockHeld(t *testing.T) {
+	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	run, _ := newWaitTestRun(t, root)
 	run.Record.State = dispatchStateRunning
@@ -603,15 +604,20 @@ func TestWaitRespectsTimeoutWhileRunLockHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := make(chan struct{})
+	release := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_ = withRunLock(run.Dir, func() error {
 			close(started)
-			time.Sleep(2 * time.Second)
+			<-release
 			return nil
 		})
 	}()
+	t.Cleanup(func() {
+		close(release)
+		<-done
+	})
 	<-started
 	var stdout bytes.Buffer
 	began := time.Now()
@@ -631,10 +637,10 @@ func TestWaitRespectsTimeoutWhileRunLockHeld(t *testing.T) {
 	if result.ConditionMet == nil || *result.ConditionMet {
 		t.Fatalf("busy-lock wait = %#v", result)
 	}
-	<-done
 }
 
 func TestWaitRespectsTimeoutAndConfirmsWithoutSessionLock(t *testing.T) {
+	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	run, session := newWaitTestRun(t, root)
 	now := time.Now().UTC()
@@ -647,15 +653,20 @@ func TestWaitRespectsTimeoutAndConfirmsWithoutSessionLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := make(chan struct{})
+	release := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_ = withSessionLock(root, session.Name, func() error {
 			close(started)
-			time.Sleep(2 * time.Second)
+			<-release
 			return nil
 		})
 	}()
+	t.Cleanup(func() {
+		close(release)
+		<-done
+	})
 	<-started
 	var stdout bytes.Buffer
 	began := time.Now()
@@ -675,7 +686,6 @@ func TestWaitRespectsTimeoutAndConfirmsWithoutSessionLock(t *testing.T) {
 	if result.ConditionMet == nil || !*result.ConditionMet || !result.TerminationConfirmed {
 		t.Fatalf("session-lock wait = %#v", result)
 	}
-	<-done
 }
 
 func TestInspectSurfacesRunLockOpenError(t *testing.T) {
@@ -693,18 +703,24 @@ func TestInspectSurfacesRunLockOpenError(t *testing.T) {
 }
 
 func TestInspectReturnsPromptlyWhenRunLockHeld(t *testing.T) {
+	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	run, _ := newWaitTestRun(t, root)
 	started := make(chan struct{})
+	release := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_ = withRunLock(run.Dir, func() error {
 			close(started)
-			time.Sleep(500 * time.Millisecond)
+			<-release
 			return nil
 		})
 	}()
+	t.Cleanup(func() {
+		close(release)
+		<-done
+	})
 	<-started
 	var stdout bytes.Buffer
 	began := time.Now()
@@ -714,10 +730,10 @@ func TestInspectReturnsPromptlyWhenRunLockHeld(t *testing.T) {
 	if elapsed := time.Since(began); elapsed > 200*time.Millisecond {
 		t.Fatalf("inspect blocked on run lock for %s", elapsed)
 	}
-	<-done
 }
 
 func TestWaitRespectsCancellationWhileRunLockHeld(t *testing.T) {
+	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	run, _ := newWaitTestRun(t, root)
 	run.Record.State = dispatchStateRunning
@@ -727,15 +743,20 @@ func TestWaitRespectsCancellationWhileRunLockHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := make(chan struct{})
+	release := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_ = withRunLock(run.Dir, func() error {
 			close(started)
-			time.Sleep(2 * time.Second)
+			<-release
 			return nil
 		})
 	}()
+	t.Cleanup(func() {
+		close(release)
+		<-done
+	})
 	<-started
 	ctx, cancel := context.WithCancel(context.Background())
 	waitDone := make(chan error, 1)
@@ -755,7 +776,6 @@ func TestWaitRespectsCancellationWhileRunLockHeld(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("wait ignored context cancellation while the run lock was held")
 	}
-	<-done
 }
 
 func TestLegacyFenceDoesNotConfirmWhileSubmitterLives(t *testing.T) {

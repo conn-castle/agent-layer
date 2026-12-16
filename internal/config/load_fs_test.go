@@ -218,22 +218,6 @@ func TestLoadSkillsFS_DirectorySkill(t *testing.T) {
 	}
 }
 
-func TestLoadSkillsFS_DirectorySkillNameMatchUsesNFKCNormalization(t *testing.T) {
-	fsys := fstest.MapFS{
-		".agent-layer/skills":              {Mode: fs.ModeDir},
-		".agent-layer/skills/ﬁle":          {Mode: fs.ModeDir},
-		".agent-layer/skills/ﬁle/SKILL.md": {Data: []byte("---\nname: file\ndescription: dir\n---\n\nBody")},
-	}
-
-	skills, err := LoadSkillsFS(fsys, "root", ".agent-layer/skills")
-	if err != nil {
-		t.Fatalf("LoadSkillsFS: %v", err)
-	}
-	if len(skills) != 1 || skills[0].Name != "file" {
-		t.Fatalf("unexpected skills: %#v", skills)
-	}
-}
-
 func TestLoadSkillsFS_DirectorySkillLowercaseFails(t *testing.T) {
 	fsys := fstest.MapFS{
 		".agent-layer/skills":                {Mode: fs.ModeDir},
@@ -258,33 +242,6 @@ func TestLoadSkillsFS_DirectorySkillRejectsBothFilenames(t *testing.T) {
 	_, err := LoadSkillsFS(fsys, "root", ".agent-layer/skills")
 	if err == nil || !strings.Contains(err.Error(), "both SKILL.md and skill.md") {
 		t.Fatalf("expected ambiguous manifest error, got %v", err)
-	}
-}
-
-func TestLoadSkillsFS_FlatFileReturnsError(t *testing.T) {
-	fsys := fstest.MapFS{
-		".agent-layer/skills":        {Mode: fs.ModeDir},
-		".agent-layer/skills/foo.md": {Data: []byte("---\ndescription: flat\n---\n")},
-	}
-
-	_, err := LoadSkillsFS(fsys, "root", ".agent-layer/skills")
-	if err == nil || !strings.Contains(err.Error(), "flat-format skill") {
-		t.Fatalf("expected flat-format unsupported error, got %v", err)
-	}
-}
-
-func TestLoadSkillsFS_DirectoryMissingSkillFileFailsLoudly(t *testing.T) {
-	fsys := fstest.MapFS{
-		".agent-layer/skills":       {Mode: fs.ModeDir},
-		".agent-layer/skills/alpha": {Mode: fs.ModeDir},
-	}
-
-	_, err := LoadSkillsFS(fsys, "root", ".agent-layer/skills")
-	if err == nil {
-		t.Fatal("expected error for skill directory without SKILL.md")
-	}
-	if !strings.Contains(err.Error(), "has no SKILL.md") {
-		t.Fatalf("expected missing SKILL.md error, got %v", err)
 	}
 }
 

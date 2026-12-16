@@ -1,10 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,10 +14,38 @@ import (
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
+var (
+	cachedALBinaryOnce  sync.Once
+	cachedALBinaryBytes []byte
+	cachedALBinaryErr   error
+)
+
+// writeBuiltALBinary builds ./cmd/al once per test binary run and writes an
+// executable copy to dest, avoiding repeated full-binary links across tests.
+func writeBuiltALBinary(t *testing.T, dest string) {
+	t.Helper()
+	cachedALBinaryOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "cmd-al-test-build-*")
+		if err != nil {
+			cachedALBinaryErr = err
+			return
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		built := filepath.Join(dir, "al")
+		out, err := exec.Command("go", "build", "-buildvcs=false", "-o", built, ".").CombinedOutput() //nolint:gosec // Builds the source CLI into a test-owned path.
+		if err != nil {
+			cachedALBinaryErr = fmt.Errorf("go build: %w\n%s", err, out)
+			return
+		}
+		cachedALBinaryBytes, cachedALBinaryErr = os.ReadFile(built) //nolint:gosec // Reads the binary just compiled into a test-owned temp dir.
+	})
+	require.NoError(t, cachedALBinaryErr)
+	require.NoError(t, os.WriteFile(dest, cachedALBinaryBytes, 0o700)) //nolint:gosec // Executable copy of the test-built CLI.
+}
+
 func TestShellFixtureRootIsolation(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "al")
-	out, err := exec.Command("go", "build", "-buildvcs=false", "-o", binary, ".").CombinedOutput() //nolint:gosec // Builds the source CLI into a test-owned path.
-	require.NoError(t, err, "%s", out)
+	writeBuiltALBinary(t, binary)
 	bootstrap, err := filepath.Abs(filepath.Join("..", "..", "scripts", "test-git-env.sh"))
 	require.NoError(t, err)
 	for _, mode := range []string{"project-parent", "external-symlink"} {

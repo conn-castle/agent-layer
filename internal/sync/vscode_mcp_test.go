@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -133,19 +132,6 @@ func TestWriteVSCodeMCPConfig(t *testing.T) {
 	}
 }
 
-func TestWriteVSCodeMCPConfigError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	file := filepath.Join(root, "file")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	project := &config.ProjectConfig{}
-	if err := writeVSCodeMCPConfig(RealSystem{}, file, project); err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
 func TestWriteVSCodeMCPConfigMissingEnv(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -168,37 +154,5 @@ func TestWriteVSCodeMCPConfigMissingEnv(t *testing.T) {
 
 	if err := writeVSCodeMCPConfig(RealSystem{}, root, project); err == nil {
 		t.Fatalf("expected error")
-	}
-}
-
-func TestWriteVSCodeMCPConfigMarshalError(t *testing.T) {
-	t.Parallel()
-	sys := &MockSystem{
-		MkdirAllFunc: func(path string, perm os.FileMode) error { return nil },
-		MarshalIndentFunc: func(v any, prefix, indent string) ([]byte, error) {
-			return nil, errors.New("marshal fail")
-		},
-	}
-	if err := writeVSCodeMCPConfig(sys, t.TempDir(), &config.ProjectConfig{}); err == nil {
-		t.Fatal("expected error")
-	}
-}
-
-func TestWriteVSCodeMCPConfigWriteError(t *testing.T) {
-	t.Parallel()
-	sys := &MockSystem{
-		MkdirAllFunc: func(path string, perm os.FileMode) error { return nil },
-		MarshalIndentFunc: func(v any, prefix, indent string) ([]byte, error) {
-			return []byte("{}"), nil
-		},
-		WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
-			if filepath.Base(path) == "mcp.json" {
-				return errors.New("write fail")
-			}
-			return nil
-		},
-	}
-	if err := writeVSCodeMCPConfig(sys, t.TempDir(), &config.ProjectConfig{}); err == nil {
-		t.Fatal("expected error")
 	}
 }

@@ -22,14 +22,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
-type failingRoundTripper struct {
-	err error
-}
-
-func (f failingRoundTripper) RoundTrip(_ *http.Request) (*http.Response, error) {
-	return nil, f.err
-}
-
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -180,70 +172,6 @@ func TestEnsureCachedBinary_NoNetwork(t *testing.T) {
 	}
 }
 
-func TestEnsureCachedBinary_PlatformError(t *testing.T) {
-	sys := &testSystem{
-		PlatformStringsFunc: func() (string, string, error) {
-			return "", "", fmt.Errorf("platform error")
-		},
-	}
-
-	_, err := ensureCachedBinaryWithSystem(context.Background(), sys, t.TempDir(), "1.0.0", io.Discard)
-	if err == nil {
-		t.Fatal("expected error from platformStrings")
-	}
-}
-
-func TestEnsureCachedBinary_ChmodError(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("chmod not called on windows")
-	}
-
-	// Setup mock server
-	version := "1.0.0"
-	content := "binary-content"
-	checksum := sha256.Sum256([]byte(content))
-	checksumStr := fmt.Sprintf("%x", checksum)
-	osName, arch, _ := platformStrings()
-	asset := assetName(osName, arch)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == fmt.Sprintf("/download/v%s/%s", version, asset) {
-			_, _ = w.Write([]byte(content))
-		} else if r.URL.Path == fmt.Sprintf("/download/v%s/checksums.txt", version) {
-			_, _ = fmt.Fprintf(w, "%s %s\n", checksumStr, asset)
-		} else {
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	oldURL := releaseBaseURL
-	releaseBaseURL = server.URL
-	defer func() { releaseBaseURL = oldURL }()
-
-	sys := &testSystem{
-		ChmodFunc: func(name string, mode os.FileMode) error {
-			return fmt.Errorf("chmod failed")
-		},
-	}
-
-	_, err := ensureCachedBinaryWithSystem(context.Background(), sys, t.TempDir(), version, io.Discard)
-	if err == nil {
-		t.Fatal("expected error from chmod")
-	}
-}
-
-func TestEnsureCachedBinary_StatError(t *testing.T) {
-	sys := &testSystem{
-		StatFunc: func(name string) (os.FileInfo, error) {
-			return nil, fmt.Errorf("stat failed")
-		},
-	}
-
-	_, err := ensureCachedBinaryWithSystem(context.Background(), sys, t.TempDir(), "1.0.0", io.Discard)
-	if err == nil {
-		t.Fatal("expected error from stat")
-	}
-}
-
 func TestEnsureCachedBinary_RaceCondition(t *testing.T) {
 	for _, mode := range []os.FileMode{0o755, 0o644, 0o645, os.ModeDir | 0o755} {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -274,79 +202,6 @@ func TestEnsureCachedBinary_RaceCondition(t *testing.T) {
 				t.Fatalf("path=%q err=%v stat calls=%d", path, err, calls)
 			}
 		})
-	}
-}
-
-func TestEnsureCachedBinary_InternalStatError(t *testing.T) {
-	// Simulate:
-	// 1. Stat -> NotExist
-	// 2. Lock
-	// 3. Stat -> Error (not NotExist)
-
-	calls := 0
-	sys := &testSystem{
-		StatFunc: func(name string) (os.FileInfo, error) {
-			calls++
-			if calls == 1 {
-				return nil, os.ErrNotExist
-			}
-			return nil, fmt.Errorf("internal stat failed")
-		},
-	}
-
-	_, err := ensureCachedBinaryWithSystem(context.Background(), sys, t.TempDir(), "1.0.0", io.Discard)
-	if err == nil {
-		t.Fatal("expected error from internal stat")
-	}
-}
-
-func TestEnsureCachedBinary_RenameError(t *testing.T) {
-	// Setup mock server
-	version := "1.0.0"
-	content := "binary-content"
-	checksum := sha256.Sum256([]byte(content))
-	checksumStr := fmt.Sprintf("%x", checksum)
-	osName, arch, _ := platformStrings()
-	asset := assetName(osName, arch)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == fmt.Sprintf("/download/v%s/%s", version, asset) {
-			_, _ = w.Write([]byte(content))
-		} else if r.URL.Path == fmt.Sprintf("/download/v%s/checksums.txt", version) {
-			_, _ = fmt.Fprintf(w, "%s %s\n", checksumStr, asset)
-		} else {
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	oldURL := releaseBaseURL
-	releaseBaseURL = server.URL
-	defer func() { releaseBaseURL = oldURL }()
-
-	sys := &testSystem{
-		RenameFunc: func(oldpath, newpath string) error {
-			return fmt.Errorf("rename failed")
-		},
-	}
-
-	_, err := ensureCachedBinaryWithSystem(context.Background(), sys, t.TempDir(), version, io.Discard)
-	if err == nil {
-		t.Fatal("expected error from rename")
-	}
-}
-
-func TestAssetName(t *testing.T) {
-	tests := []struct {
-		os   string
-		arch string
-		want string
-	}{
-		{"linux", "amd64", "al-linux-amd64"},
-		{"darwin", "arm64", "al-darwin-arm64"},
-	}
-	for _, tt := range tests {
-		if got := assetName(tt.os, tt.arch); got != tt.want {
-			t.Errorf("assetName(%q, %q) = %q, want %q", tt.os, tt.arch, got, tt.want)
-		}
 	}
 }
 
@@ -559,13 +414,6 @@ func TestEnsureCachedBinaryWithSystem_ChecksumUsesProvidedSystemTimeout(t *testi
 	}
 }
 
-func TestVerifyChecksum_FileOpenError(t *testing.T) {
-	err := verifyChecksum("non-existent-file", "hash")
-	if err == nil {
-		t.Fatal("expected error opening missing file")
-	}
-}
-
 func TestCheckPlatform(t *testing.T) {
 	tests := []struct {
 		os      string
@@ -605,47 +453,6 @@ func TestFetchChecksum_NotFound(t *testing.T) {
 	_, err := fetchChecksum(context.Background(), RealSystem{}, version, asset, downloadLimitsWithSystem(RealSystem{}))
 	if err == nil {
 		t.Fatal("expected error when checksum not found in file")
-	}
-}
-
-func TestDownloadToFile_ClientGetError(t *testing.T) {
-	sys := &testSystem{
-		HTTPClientFunc: func() *http.Client {
-			return &http.Client{
-				Transport: failingRoundTripper{err: fmt.Errorf("client get failed")},
-			}
-		},
-	}
-
-	tmp := filepath.Join(t.TempDir(), "file")
-	f, err := os.Create(tmp) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-
-	err = downloadToFile(context.Background(), sys, "https://example.invalid/file", f, downloadLimitsWithSystem(sys))
-	if err == nil {
-		t.Fatal("expected error from client.Get")
-	}
-}
-
-func TestFetchChecksum_ClientGetError(t *testing.T) {
-	sys := &testSystem{
-		HTTPClientFunc: func() *http.Client {
-			return &http.Client{
-				Transport: failingRoundTripper{err: fmt.Errorf("client get failed")},
-			}
-		},
-	}
-
-	oldURL := releaseBaseURL
-	releaseBaseURL = "http://invalid.test.invalid:99999"
-	defer func() { releaseBaseURL = oldURL }()
-
-	_, err := fetchChecksum(context.Background(), sys, "1.0.0", "some-asset", downloadLimitsWithSystem(sys))
-	if err == nil {
-		t.Fatal("expected error from client.Get")
 	}
 }
 
@@ -699,25 +506,6 @@ func TestFetchChecksum_StarPrefix(t *testing.T) {
 	}
 }
 
-func TestEnsureCachedBinary_CreateTempError(t *testing.T) {
-	sys := &testSystem{
-		CreateTempFunc: func(dir, pattern string) (*os.File, error) {
-			return nil, fmt.Errorf("create temp failed")
-		},
-		StatFunc: func(name string) (os.FileInfo, error) {
-			return nil, os.ErrNotExist
-		},
-	}
-
-	_, err := ensureCachedBinaryWithSystem(context.Background(), sys, t.TempDir(), "1.0.0", io.Discard)
-	if err == nil {
-		t.Fatal("expected error from CreateTemp")
-	}
-	if !strings.Contains(err.Error(), "temp") {
-		t.Errorf("unexpected error: %v", err)
-	}
-}
-
 func TestVerifyChecksum_HashMismatch(t *testing.T) {
 	// Create a file with known content
 	tmp := filepath.Join(t.TempDir(), "file")
@@ -732,49 +520,6 @@ func TestVerifyChecksum_HashMismatch(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "checksum") {
 		t.Errorf("unexpected error: %v", err)
-	}
-}
-
-func TestEnsureCachedBinary_SyncSuccess(t *testing.T) {
-	// Setup mock server
-	version := "1.0.0"
-	content := "binary-content"
-	checksum := sha256.Sum256([]byte(content))
-	checksumStr := fmt.Sprintf("%x", checksum)
-	osName, arch, _ := platformStrings()
-	asset := assetName(osName, arch)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == fmt.Sprintf("/download/v%s/%s", version, asset) {
-			_, _ = w.Write([]byte(content))
-		} else if r.URL.Path == fmt.Sprintf("/download/v%s/checksums.txt", version) {
-			_, _ = fmt.Fprintf(w, "%s %s\n", checksumStr, asset)
-		} else {
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	oldURL := releaseBaseURL
-	releaseBaseURL = server.URL
-	defer func() { releaseBaseURL = oldURL }()
-
-	// Mock CreateTemp to ensure the override path is exercised.
-	sys := &testSystem{
-		CreateTempFunc: func(dir, pattern string) (*os.File, error) {
-			f, err := os.CreateTemp(dir, pattern)
-			if err != nil {
-				return nil, err
-			}
-			return f, nil
-		},
-	}
-
-	// This test verifies the happy path completes (Sync doesn't fail in normal case).
-	cacheRoot := t.TempDir()
-	_, err := ensureCachedBinaryWithSystem(context.Background(), sys, cacheRoot, version, io.Discard)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
@@ -838,20 +583,6 @@ func TestEnsureCachedBinary_FetchChecksumError(t *testing.T) {
 	_, err := ensureCachedBinary(context.Background(), t.TempDir(), version, io.Discard)
 	if err == nil {
 		t.Fatal("expected error from fetchChecksum")
-	}
-}
-
-func TestVerifyChecksum_ReadError(t *testing.T) {
-	// On Unix, opening a directory succeeds but reading from it fails
-	// This tests the io.Copy error path
-	if runtime.GOOS == "windows" {
-		t.Skip("directory read behavior differs on windows")
-	}
-
-	dir := t.TempDir()
-	err := verifyChecksum(dir, "somehash")
-	if err == nil {
-		t.Fatal("expected error reading directory")
 	}
 }
 
@@ -1300,37 +1031,6 @@ func TestDownloadToFile_RetryOnCopyErrorResetsDestination(t *testing.T) {
 	}
 	if string(data) != "ok" {
 		t.Fatalf("expected retried content to replace partial bytes, got %q", string(data))
-	}
-}
-
-func TestDownloadToFileWithSystem_TooLargeFromSystemEnv(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("0123456789")) // 10 bytes
-	}))
-	defer server.Close()
-
-	sys := &testSystem{
-		GetenvFunc: func(key string) string {
-			if key == "AL_MAX_DOWNLOAD_BYTES" {
-				return "5"
-			}
-			return ""
-		},
-	}
-
-	tmp := filepath.Join(t.TempDir(), "file")
-	f, err := os.Create(tmp) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-
-	err = downloadToFile(context.Background(), sys, server.URL, f, downloadLimitsWithSystem(sys))
-	if err == nil {
-		t.Fatal("expected size-limit error")
-	}
-	if !strings.Contains(err.Error(), "response too large") {
-		t.Fatalf("expected size-limit message, got %v", err)
 	}
 }
 

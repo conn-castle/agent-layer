@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -53,13 +54,38 @@ type gitRepo struct {
 	dir string
 }
 
-// newGitRepo creates an initialized repository with an initial commit on the
-// named default branch.
-func newGitRepo(t *testing.T, defaultBranch string) *gitRepo {
+var (
+	seedRepoMu   sync.Mutex
+	seedRepoRoot string
+	seedRepos    = map[string]string{}
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if seedRepoRoot != "" {
+		_ = os.RemoveAll(seedRepoRoot)
+	}
+	os.Exit(code)
+}
+
+func cachedSeedGitRepo(t *testing.T, defaultBranch string) string {
 	t.Helper()
-	requireGit(t)
-	configureTestGitIdentity(t)
-	dir := t.TempDir()
+	seedRepoMu.Lock()
+	defer seedRepoMu.Unlock()
+	if dir, ok := seedRepos[defaultBranch]; ok {
+		return dir
+	}
+	if seedRepoRoot == "" {
+		root, err := os.MkdirTemp("", "skillimport-seed-*")
+		if err != nil {
+			t.Fatalf("create seed repo root: %v", err)
+		}
+		seedRepoRoot = root
+	}
+	dir, err := os.MkdirTemp(seedRepoRoot, "repo-*")
+	if err != nil {
+		t.Fatalf("create seed repo dir: %v", err)
+	}
 	repo := &gitRepo{t: t, dir: dir}
 	repo.run("init", "--quiet", "--initial-branch="+defaultBranch)
 	repo.run("config", "user.name", "Agent Layer Test")
@@ -68,7 +94,22 @@ func newGitRepo(t *testing.T, defaultBranch string) *gitRepo {
 	repo.run("config", "receive.denyCurrentBranch", "updateInstead")
 	repo.WriteFile("README.md", "seed\n", 0o644)
 	repo.Commit("seed")
-	return repo
+	seedRepos[defaultBranch] = dir
+	return dir
+}
+
+// newGitRepo creates an initialized repository with an initial commit on the
+// named default branch.
+func newGitRepo(t *testing.T, defaultBranch string) *gitRepo {
+	t.Helper()
+	requireGit(t)
+	configureTestGitIdentity(t)
+	seedDir := cachedSeedGitRepo(t, defaultBranch)
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(seedDir)); err != nil {
+		t.Fatalf("copy seed git repo: %v", err)
+	}
+	return &gitRepo{t: t, dir: dir}
 }
 
 // configureTestGitIdentity is a no-op because git_env_test.go sets the constant

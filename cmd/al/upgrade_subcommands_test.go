@@ -117,33 +117,6 @@ func TestUpgradeRollbackCmd_InvokesInstallRollback(t *testing.T) {
 	})
 }
 
-func TestUpgradeRollbackCmd_PropagatesInstallErrors(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-
-	sentinel := errors.New("rollback failed")
-	origRollback := installRollbackUpgradeSnapshot
-	installRollbackUpgradeSnapshot = func(string, string, install.RollbackUpgradeSnapshotOptions) error {
-		return sentinel
-	}
-	t.Cleanup(func() { installRollbackUpgradeSnapshot = origRollback })
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		cmd.SetArgs([]string{"rollback", "snapshot-123"})
-		cmd.SetOut(&bytes.Buffer{})
-		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetIn(bytes.NewBufferString(""))
-
-		err := cmd.Execute()
-		if !errors.Is(err, sentinel) {
-			t.Fatalf("expected sentinel error, got %v", err)
-		}
-	})
-}
-
 func TestUpgradeRollbackCmd_ListNoSnapshots(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {

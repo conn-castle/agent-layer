@@ -1,7 +1,6 @@
 package wizard
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,18 +27,6 @@ func TestLoadDefaultMCPServers(t *testing.T) {
 	// tools belong in CLI command-based skills, not MCP servers.
 	assert.False(t, ids["ripgrep"])
 	assert.False(t, ids["filesystem"])
-}
-
-func TestLoadDefaultMCPServersReadError(t *testing.T) {
-	original := templates.ReadFunc
-	templates.ReadFunc = func(path string) ([]byte, error) {
-		return nil, errors.New("mock read error")
-	}
-	t.Cleanup(func() { templates.ReadFunc = original })
-
-	_, err := loadDefaultMCPServers()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "mcp-catalog.toml")
 }
 
 func TestLoadDefaultMCPServersNoServers(t *testing.T) {

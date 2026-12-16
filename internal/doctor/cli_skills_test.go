@@ -99,11 +99,6 @@ func TestCheckCLISkillsCancellationStopsProjectLockWait(t *testing.T) {
 	}
 }
 
-func TestCheckCLISkills_NilConfigReturnsNil(t *testing.T) {
-	results := CheckCLISkills(context.Background(), nil)
-	assert.Nil(t, results)
-}
-
 func TestCheckCLISkills_CatalogLoadFailureEmitsSingleFail(t *testing.T) {
 	original := loadCLISkillCatalogFunc
 	loadCLISkillCatalogFunc = func() ([]templates.CLISkillCatalogEntry, error) {

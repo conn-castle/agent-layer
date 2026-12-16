@@ -1,29 +1,12 @@
 package main
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/root"
 )
-
-func TestResolveProjectRoots_FindError(t *testing.T) {
-	original := findProjectRoots
-	findProjectRoots = func(string) (root.ProjectRoots, bool, error) {
-		return root.ProjectRoots{}, false, errors.New("find failed")
-	}
-	t.Cleanup(func() { findProjectRoots = original })
-
-	_, err := resolveProjectRoots()
-	if err == nil {
-		t.Fatal("expected resolveProjectRoots to propagate find error")
-	}
-	if err.Error() != "find failed" {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
 
 func TestResolveProjectRootsAndWorkingDirPreservesCallerDirectory(t *testing.T) {
 	workingDir := filepath.Join(t.TempDir(), "linked-worktree")

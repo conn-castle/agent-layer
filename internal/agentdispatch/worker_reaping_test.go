@@ -34,6 +34,7 @@ func TestReapDetachedWorkers(t *testing.T) {
 		testLeakedDetachedWorker(t, scenario == "stopped")
 		return
 	}
+	t.Parallel()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +48,7 @@ func TestReapDetachedWorkers(t *testing.T) {
 	t.Cleanup(func() { _ = unrelated.Process.Kill(); _ = unrelated.Wait() })
 	for _, scenario := range []string{"exited", "graceful", "stopped"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			cmd := exec.Command(executable, "-test.run=^TestReapDetachedWorkers$", "-test.timeout=30s")
 			cmd.Env = append(os.Environ(), scenarioEnv+"="+scenario)
 			if out, err := cmd.CombinedOutput(); err != nil {

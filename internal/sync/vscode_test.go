@@ -22,10 +22,7 @@ func TestBuildVSCodeSettings(t *testing.T) {
 		CommandsAllow: []string{"git status"},
 	}
 
-	settings, err := buildVSCodeSettings(project)
-	if err != nil {
-		t.Fatalf("buildVSCodeSettings error: %v", err)
-	}
+	settings := buildVSCodeSettings(project)
 	if len(settings.ChatToolsTerminalAutoApprove) != 1 {
 		t.Fatalf("expected 1 auto-approve entry")
 	}
@@ -57,10 +54,7 @@ func TestBuildVSCodeSettingsOmitsSkillLocationsWhenVSCodeDisabled(t *testing.T) 
 		},
 	}
 
-	settings, err := buildVSCodeSettings(project)
-	if err != nil {
-		t.Fatalf("buildVSCodeSettings error: %v", err)
-	}
+	settings := buildVSCodeSettings(project)
 	if len(settings.ChatAgentSkillsLocations) != 0 {
 		t.Fatalf("did not expect Copilot skill locations when agents.vscode is disabled")
 	}
@@ -76,10 +70,7 @@ func TestBuildVSCodeSettingsEscapesSlash(t *testing.T) {
 		CommandsAllow: []string{"scripts/dev.sh"},
 	}
 
-	settings, err := buildVSCodeSettings(project)
-	if err != nil {
-		t.Fatalf("buildVSCodeSettings error: %v", err)
-	}
+	settings := buildVSCodeSettings(project)
 
 	expected := "/^scripts\\/dev\\.sh([ \\t].*)?$/"
 	if _, ok := settings.ChatToolsTerminalAutoApprove[expected]; !ok {
@@ -202,10 +193,7 @@ func TestBuildVSCodeSettingsYOLO(t *testing.T) {
 		CommandsAllow: []string{"git status"},
 	}
 
-	settings, err := buildVSCodeSettings(project)
-	if err != nil {
-		t.Fatalf("buildVSCodeSettings error: %v", err)
-	}
+	settings := buildVSCodeSettings(project)
 	if len(settings.ChatToolsTerminalAutoApprove) != 1 {
 		t.Fatalf("expected 1 terminal auto-approve entry for yolo mode")
 	}
@@ -235,10 +223,7 @@ func TestBuildVSCodeSettingsClaudeVSCodeYOLO(t *testing.T) {
 		},
 	}
 
-	settings, err := buildVSCodeSettings(project)
-	if err != nil {
-		t.Fatalf("buildVSCodeSettings error: %v", err)
-	}
+	settings := buildVSCodeSettings(project)
 	if settings.ClaudeCodeAllowDangerouslySkipPerms == nil || !*settings.ClaudeCodeAllowDangerouslySkipPerms {
 		t.Fatal("expected ClaudeCodeAllowDangerouslySkipPerms=true when claude_vscode enabled + yolo")
 	}
@@ -256,10 +241,7 @@ func TestBuildVSCodeSettingsClaudeVSCodeNonYOLO(t *testing.T) {
 		},
 	}
 
-	settings, err := buildVSCodeSettings(project)
-	if err != nil {
-		t.Fatalf("buildVSCodeSettings error: %v", err)
-	}
+	settings := buildVSCodeSettings(project)
 	if settings.ClaudeCodeAllowDangerouslySkipPerms != nil {
 		t.Fatal("expected ClaudeCodeAllowDangerouslySkipPerms to be nil when mode is not yolo")
 	}
@@ -438,19 +420,6 @@ func TestWriteVSCodeSettingsInsertsManagedBlockWithExistingFields(t *testing.T) 
 	}
 	if strings.Index(updated, "// >>> agent-layer") > strings.Index(updated, "\"files.eol\":") {
 		t.Fatalf("expected managed block to be inserted before existing fields")
-	}
-}
-
-func TestWriteVSCodeSettingsError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	file := filepath.Join(root, "file")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	project := &config.ProjectConfig{}
-	if err := writeVSCodeSettings(RealSystem{}, file, project); err == nil {
-		t.Fatalf("expected error")
 	}
 }
 

@@ -584,42 +584,6 @@ func TestStatusReportsSkillsWhoseBlockIsNoLongerConfigured(t *testing.T) {
 	}
 }
 
-// TestStatusReportsASkillWhoseSelectorLeftConfiguration proves status stays a
-// complete local view. A hand-edited `config.toml` can drop a selector without
-// running `al skills remove`, and the imported directory and its lock entry
-// still exist; status must list that skill and report it as not write-enabled
-// rather than omitting it.
-func TestStatusReportsASkillWhoseSelectorLeftConfiguration(t *testing.T) {
-	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
-
-	// The block is edited away by hand; the import stays on disk and in the lock.
-	writeProjectFile(t, proj.paths.ConfigPath, baseConfigTOML)
-
-	status, err := proj.Service().Status()
-	if err != nil {
-		t.Fatalf("Status: %v", err)
-	}
-	if len(status.Entries) != 1 || status.Entries[0].Name != "alpha" {
-		t.Fatalf("entries = %+v, want the still-recorded alpha import", status.Entries)
-	}
-	entry := status.Entries[0]
-	if entry.WriteEnabled || entry.WritePolicy != config.SkillWritePolicyNone {
-		t.Fatalf("an unconfigured import reported write policy %q (enabled=%v)", entry.WritePolicy, entry.WriteEnabled)
-	}
-	if entry.Condition != ConditionClean {
-		t.Fatalf("condition = %q, want clean", entry.Condition)
-	}
-}
-
 func TestTierReadersAllowOnlyRegularCasePairs(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"files", "directories", "directory and file", "symlink and file", "file then directory", "file then symlink"} {

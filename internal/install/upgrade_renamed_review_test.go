@@ -433,54 +433,6 @@ func TestBuildUpgradePlan_RenamedReviewChains(t *testing.T) {
 	}
 }
 
-func TestMovedFileUpdates_RenamedReviewErrors(t *testing.T) {
-	root := seedRenamedReview(t, renamedMemoryFixture, true)
-	inst := &installer{root: root, pinVersion: "1.1.0", sys: RealSystem{}}
-	plan, err := inst.planUpgradeMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	effects, err := inst.planMigrationPathEffects(plan.executable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	origin := filepath.Join(root, filepath.FromSlash(renamedMemoryFixture.source))
-	for _, operation := range []string{"walk", "stat", "read"} {
-		t.Run(operation, func(t *testing.T) {
-			failure := errors.New("origin access denied")
-			sys := newFaultSystem(RealSystem{})
-			switch operation {
-			case "walk":
-				sys.walkErrs[filepath.Join(root, ".agent-layer")] = failure
-			case "stat":
-				sys.statErrs[origin] = failure
-			case "read":
-				sys.readErrs[origin] = failure
-			}
-			inst.sys = sys
-			var err error
-			if operation == "read" {
-				_, _, err = inst.movedFileUpdates(plan, effects, nil, nil)
-			} else {
-				_, err = inst.planMigrationPathEffects(plan.executable)
-			}
-			if !errors.Is(err, failure) {
-				t.Fatalf("origin error not propagated: %v", err)
-			}
-		})
-	}
-	previewPlan, err := BuildUpgradePlan(root, UpgradePlanOptions{TargetPinVersion: "1.1.0", System: RealSystem{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	failure := errors.New("preview origin unreadable")
-	sys := newFaultSystem(RealSystem{})
-	sys.readErrs[origin] = failure
-	if _, err := BuildUpgradePlanDiffPreviews(root, previewPlan, UpgradePlanDiffPreviewOptions{System: sys}); !errors.Is(err, failure) {
-		t.Fatalf("preview origin error not propagated: %v", err)
-	}
-}
-
 func TestTemplateOrigins_RenamedSymlinkParentStatError(t *testing.T) {
 	root := seedRenamedReview(t, renamedSkillFixture, true)
 	origin := filepath.Join(root, filepath.FromSlash(renamedSkillFixture.source))

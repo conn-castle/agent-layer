@@ -90,6 +90,7 @@ func stderrSuffix(path, line string) string {
 
 // #526: a host that hangs once must not fail the continue with a closed-pipe error.
 func TestMuseRecoveryBaselineRetriesHungHost(t *testing.T) {
+	t.Parallel()
 	path, attempts := writeMuseBaselineHost(t, museHostHangs, museHostAnswers)
 	var logged []string
 	baseline, err := readTestMuseBaseline(path, museBaselineRead{
@@ -110,6 +111,7 @@ func TestMuseRecoveryBaselineRetriesHungHost(t *testing.T) {
 }
 
 func TestMuseRecoveryBaselineReportsTimeoutStep(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, behavior string
 		read           museBaselineRead
@@ -119,6 +121,7 @@ func TestMuseRecoveryBaselineReportsTimeoutStep(t *testing.T) {
 		{"session read single", museHostHangsAfterInit, museBaselineRead{attempts: 1, timeout: museAnswerTimeout}, "muse serve did not answer session/read within 2s", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			path, attempts := writeMuseBaselineHost(t, test.behavior)
 			_, err := readTestMuseBaseline(path, test.read)
 			want := test.want
@@ -138,6 +141,7 @@ func TestMuseRecoveryBaselineReportsTimeoutStep(t *testing.T) {
 // A host descendant that inherits stderr and outlives the host must not hold
 // the read: stderr is a file, so nothing waits for its writers to close it.
 func TestMuseRecoveryBaselineIgnoresStderrHeldByDescendant(t *testing.T) {
+	t.Parallel()
 	pidFile := filepath.Join(t.TempDir(), "descendant.pid")
 	path, _ := writeMuseBaselineHost(t, "sleep 30 </dev/null >/dev/null &\necho $! > '"+pidFile+"'\n"+museHostAnswers)
 	t.Cleanup(func() {
@@ -158,6 +162,7 @@ func TestMuseRecoveryBaselineIgnoresStderrHeldByDescendant(t *testing.T) {
 // Every attempt appends to the run's stderr file; an error reports only the
 // failing attempt's last line, and no file means stderr is discarded.
 func TestMuseRecoveryBaselineStderrFile(t *testing.T) {
+	t.Parallel()
 	path, _ := writeMuseBaselineHost(t, museHostHangs, museHostExitsEarly)
 	if _, err := readTestMuseBaseline(path, museBaselineRead{attempts: museBaselineAttempts, timeout: museAnswerTimeout}); err == nil {
 		t.Fatal("failing hosts returned a baseline")
@@ -183,6 +188,7 @@ func TestMuseRecoveryBaselineStderrFile(t *testing.T) {
 
 // A host that exits fails the same way on a fresh host, so it is not retried.
 func TestMuseRecoveryBaselineDoesNotRetryExitedHost(t *testing.T) {
+	t.Parallel()
 	path, attempts := writeMuseBaselineHost(t, museHostExitsEarly)
 	_, err := readTestMuseBaseline(path, museBaselineRead{attempts: museBaselineAttempts, timeout: museNeverTimeout, logRetry: func(line string) { t.Errorf("retried: %s", line) }})
 	if err == nil || attempts() != 1 {
@@ -196,6 +202,7 @@ func TestMuseRecoveryBaselineDoesNotRetryExitedHost(t *testing.T) {
 
 // A clean exit is still the host's own status, not this read's cleanup.
 func TestMuseRecoveryBaselineReportsExitStatusZero(t *testing.T) {
+	t.Parallel()
 	path, _ := writeMuseBaselineHost(t, "exit 0")
 	_, err := readTestMuseBaseline(path, museBaselineRead{attempts: 1, timeout: museNeverTimeout})
 	if err == nil || !strings.Contains(err.Error(), "(exit status 0): ") {
@@ -205,6 +212,7 @@ func TestMuseRecoveryBaselineReportsExitStatusZero(t *testing.T) {
 
 // A host that closes stdout before it finishes exiting keeps its exit status.
 func TestMuseRecoveryBaselineWaitsForExitingHost(t *testing.T) {
+	t.Parallel()
 	path, _ := writeMuseBaselineHost(t, "exec >&-\nsleep 0.2\necho 'host crashed' >&2\nexit 1")
 	_, err := readTestMuseBaseline(path, museBaselineRead{attempts: 1, timeout: museNeverTimeout})
 	if err == nil || !strings.Contains(err.Error(), "(exit status 1): ") || !strings.HasSuffix(err.Error(), stderrSuffix(path, "host crashed")) {
@@ -215,6 +223,7 @@ func TestMuseRecoveryBaselineWaitsForExitingHost(t *testing.T) {
 // A host that closes its pipes but keeps running is killed after the grace
 // and reports no exit status.
 func TestMuseRecoveryBaselineOmitsStatusForCleanupKill(t *testing.T) {
+	t.Parallel()
 	path, attempts := writeMuseBaselineHost(t, "exec >&- <&-\nexec sleep 30")
 	_, err := readTestMuseBaseline(path, museBaselineRead{attempts: museBaselineAttempts, timeout: museNeverTimeout})
 	if err == nil || !strings.HasPrefix(err.Error(), "muse serve stopped before answering initialize after ") || strings.Contains(err.Error(), "exit status") || attempts() != 1 {
@@ -224,6 +233,7 @@ func TestMuseRecoveryBaselineOmitsStatusForCleanupKill(t *testing.T) {
 
 // A retry that fails differently still reports that the first attempt timed out.
 func TestMuseRecoveryBaselineRetryFailureKeepsEarlierTimeout(t *testing.T) {
+	t.Parallel()
 	path, attempts := writeMuseBaselineHost(t, museHostHangs, museHostExitsEarly)
 	_, err := readTestMuseBaseline(path, museBaselineRead{attempts: museBaselineAttempts, timeout: museAnswerTimeout})
 	if err == nil || !errors.Is(err, io.EOF) || attempts() != 2 {
@@ -236,6 +246,7 @@ func TestMuseRecoveryBaselineRetryFailureKeepsEarlierTimeout(t *testing.T) {
 
 // A protocol answer is authoritative: retrying would not change it.
 func TestMuseRecoveryBaselineDoesNotRetryProtocolAnswer(t *testing.T) {
+	t.Parallel()
 	path, attempts := writeMuseBaselineHost(t, museHostRejectsSession)
 	_, err := readTestMuseBaseline(path, museBaselineRead{attempts: museBaselineAttempts, timeout: museNeverTimeout})
 	if err == nil || !strings.HasPrefix(err.Error(), "session/read: ") || !strings.Contains(err.Error(), "unknown session") || attempts() != 1 {
@@ -246,6 +257,7 @@ func TestMuseRecoveryBaselineDoesNotRetryProtocolAnswer(t *testing.T) {
 // stop is checked before every attempt, so a refused run starts no host and
 // a refusal after a hang starts no retry.
 func TestMuseRecoveryBaselineStops(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		allowed   int
@@ -255,6 +267,7 @@ func TestMuseRecoveryBaselineStops(t *testing.T) {
 		{"before retry", 1, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			path, attempts := writeMuseBaselineHost(t, museHostHangs, museHostAnswers)
 			refused := errors.New("dispatch run was cancelled before provider launch")
 			checks := 0
@@ -280,6 +293,7 @@ func TestMuseRecoveryBaselineStops(t *testing.T) {
 // executeProvider returns the fence's own refusal, not a wrapped baseline
 // failure, and never starts a baseline host for a refused run.
 func TestExecuteProviderMuseBaselineRefusalKeepsExitCode(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		refuse func(*RunRecord)
@@ -293,6 +307,7 @@ func TestExecuteProviderMuseBaselineRefusalKeepsExitCode(t *testing.T) {
 		}, ExitTargetFailure, "was cancelled before provider launch"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			path, attempts := writeMuseBaselineHost(t, museHostAnswers)
 			run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeResume)

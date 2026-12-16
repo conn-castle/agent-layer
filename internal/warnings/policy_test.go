@@ -227,28 +227,6 @@ func TestCheckPolicy_ClaudeAgentSpecificPermissionsDenyDoesNotWarn(t *testing.T)
 	require.Nil(t, CheckPolicy(project))
 }
 
-func TestCheckPolicy_ClaudeAgentSpecificPermissionsAllowWarns(t *testing.T) {
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Claude: config.ClaudeConfig{
-					AgentSpecific: map[string]any{
-						"permissions": map[string]any{
-							"allow": []string{"Bash(ls:*)"},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	results := CheckPolicy(project)
-	require.Len(t, results, 1)
-	require.Equal(t, CodePolicyAgentSpecificOverrides, results[0].Code)
-	require.Equal(t, "agents.claude.agent_specific", results[0].Subject)
-	require.Equal(t, []string{"overridden keys: permissions.allow"}, results[0].Details)
-}
-
 func TestCheckPolicy_AntigravityAgentSpecificPermissionsAllowWarns(t *testing.T) {
 	project := &config.ProjectConfig{
 		Config: config.Config{

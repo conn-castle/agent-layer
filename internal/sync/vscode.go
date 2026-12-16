@@ -37,17 +37,7 @@ var errInvalidVSCodeSettings = errors.New("invalid vscode settings.json")
 
 // writeVSCodeSettings generates .vscode/settings.json.
 func writeVSCodeSettings(sys System, root string, project *config.ProjectConfig) error {
-	return writeVSCodeSettingsWithBuilder(sys, root, project, buildVSCodeSettings)
-}
-
-// writeVSCodeSettingsWithBuilder builds settings and writes them to disk.
-// Args: sys provides system calls, root is the repo root, project holds config, build constructs settings.
-// Returns: an error if build or any filesystem operation fails.
-func writeVSCodeSettingsWithBuilder(sys System, root string, project *config.ProjectConfig, build func(*config.ProjectConfig) (*vscodeSettings, error)) error {
-	settings, err := build(project)
-	if err != nil {
-		return err
-	}
+	settings := buildVSCodeSettings(project)
 
 	vscodeDir := filepath.Join(root, ".vscode")
 	if err := sys.MkdirAll(vscodeDir, 0o755); err != nil {
@@ -75,7 +65,7 @@ func writeVSCodeSettingsWithBuilder(sys System, root string, project *config.Pro
 	return nil
 }
 
-func buildVSCodeSettings(project *config.ProjectConfig) (*vscodeSettings, error) {
+func buildVSCodeSettings(project *config.ProjectConfig) *vscodeSettings {
 	approvals := projection.BuildApprovals(project.Config, project.CommandsAllow)
 	settings := &vscodeSettings{}
 
@@ -105,7 +95,7 @@ func buildVSCodeSettings(project *config.ProjectConfig) (*vscodeSettings, error)
 		settings.ClaudeCodeAllowDangerouslySkipPerms = &trueVal
 	}
 
-	return settings, nil
+	return settings
 }
 
 func buildVSCodeAgentSkillsLocations() map[string]bool {

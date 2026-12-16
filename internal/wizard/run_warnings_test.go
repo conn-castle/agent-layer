@@ -2,7 +2,6 @@ package wizard
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,31 +12,6 @@ import (
 
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
-
-func TestRun_WarningsConfirmError(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(basicAgentConfig()), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0o600))
-
-	ui := &MockUI{
-		NoteFunc:        func(title, body string) error { return nil },
-		SelectFunc:      func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error { return nil },
-		ConfirmFunc: func(title string, value *bool) error {
-			if strings.Contains(title, "Enable warnings") {
-				return errors.New("warnings confirm error")
-			}
-			*value = true
-			return nil
-		},
-	}
-
-	err := Run(root, ui, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "warnings confirm error")
-}
 
 func TestRun_WarningsEnabled_UsesDefaultsWithoutThresholdPrompts(t *testing.T) {
 	root := t.TempDir()

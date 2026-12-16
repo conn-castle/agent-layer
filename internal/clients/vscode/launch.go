@@ -19,7 +19,6 @@ import (
 
 var (
 	lookPath = exec.LookPath
-	readFile = os.ReadFile
 )
 
 // Launch starts VS Code, optionally setting CODEX_HOME, GROK_HOME, and/or
@@ -122,7 +121,7 @@ func runPreflight(root string) error {
 
 func checkManagedSettingsConflict(root string) error {
 	settingsPath := filepath.Join(root, ".vscode", "settings.json")
-	content, err := readFile(settingsPath)
+	content, err := os.ReadFile(settingsPath) // #nosec G304 -- settingsPath is workspaceRoot/.vscode/settings.json.
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil

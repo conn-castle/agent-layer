@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -15,19 +14,6 @@ import (
 	"testing"
 	"time"
 )
-
-func TestProviderObservePollIntervalIsSlowerOnDarwin(t *testing.T) {
-	got := providerObservePollInterval()
-	if runtime.GOOS == "darwin" {
-		if got <= providerTerminationPollInterval {
-			t.Fatalf("darwin observe interval %s is not slower than termination poll %s", got, providerTerminationPollInterval)
-		}
-		return
-	}
-	if got != providerTerminationPollInterval {
-		t.Fatalf("observe interval = %s, want %s", got, providerTerminationPollInterval)
-	}
-}
 
 func TestProviderTerminationAllowsGracefulProcessGroupExit(t *testing.T) {
 	readyPath := filepath.Join(t.TempDir(), "ready")

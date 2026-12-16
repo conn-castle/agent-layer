@@ -812,6 +812,7 @@ func TestMCPServerResolvesConfiguredTimeouts(t *testing.T) {
 // notifications a caller cannot distinguish a working dispatch from a hung
 // tool call.
 func TestMCPWaitRelaysProgressWhenTheClientAsksForIt(t *testing.T) {
+	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	_, dispatchSession := newRunningMCPTestRun(t, root)
 	tools := newMCPTestTools(root)
@@ -846,6 +847,7 @@ func TestMCPWaitRelaysProgressWhenTheClientAsksForIt(t *testing.T) {
 // per-server tool timeout, so this server-side guard is its only recovery
 // bound — and it must not touch the dispatch itself.
 func TestMCPHardGuardReleasesAWedgedHandler(t *testing.T) {
+	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	run, dispatchSession := newRunningMCPTestRun(t, root)
 	tools := newMCPTestTools(root)

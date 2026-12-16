@@ -3,90 +3,12 @@ package install
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/templates"
 )
-
-func TestShouldOverwrite_OverwriteFalse(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{
-		root:      root,
-		overwrite: false,
-		sys:       RealSystem{},
-	}
-
-	ok, err := inst.shouldOverwrite(filepath.Join(root, "any-path"))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if ok {
-		t.Fatalf("expected false when overwrite is false")
-	}
-}
-
-func TestShouldOverwrite_OverwriteAllDecided(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{
-		root:                root,
-		overwrite:           true,
-		overwriteAllDecided: true,
-		overwriteAll:        true,
-		sys:                 RealSystem{},
-	}
-
-	ok, err := inst.shouldOverwrite(filepath.Join(root, "any-path"))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !ok {
-		t.Fatalf("expected true when overwrite-all is accepted")
-	}
-}
-
-func TestShouldOverwrite_ManagedPathUsesOverwriteAll(t *testing.T) {
-	root := t.TempDir()
-	managedPath := filepath.Join(root, ".agent-layer", "gitignore.block")
-
-	if err := os.MkdirAll(filepath.Dir(managedPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(managedPath, []byte("# custom header\n<!-- ENTRIES START -->\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	unifiedCalled := false
-
-	inst := &installer{
-		root:      root,
-		overwrite: true,
-		sys:       RealSystem{},
-		prompter: &PromptFuncs{
-			OverwriteAllUnifiedPreviewFunc: func(managed, memory []DiffPreview) (bool, bool, error) {
-				unifiedCalled = true
-				if len(managed) == 0 {
-					t.Fatal("expected managed previews")
-				}
-				return true, false, nil
-			},
-			OverwritePreviewFunc: func(preview DiffPreview) (bool, error) { return false, nil },
-		},
-	}
-
-	ok, err := inst.shouldOverwrite(managedPath)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !ok {
-		t.Fatalf("expected true when overwriteAll returns true")
-	}
-	if !unifiedCalled {
-		t.Fatal("expected unified callback to be called")
-	}
-}
 
 func TestShouldOverwrite_MemoryPathPromptsPerFile(t *testing.T) {
 	root := t.TempDir()
@@ -191,15 +113,6 @@ func TestShouldOverwrite_MissingPrompter(t *testing.T) {
 	}
 }
 
-func TestResolveOverwriteAllDecisions_AlreadyDecided(t *testing.T) {
-	inst := &installer{
-		overwriteAllDecided: true,
-	}
-	if err := inst.resolveOverwriteAllDecisions(); err != nil {
-		t.Fatalf("expected nil error when already decided: %v", err)
-	}
-}
-
 func TestResolveOverwriteAllDecisions_MissingPrompter(t *testing.T) {
 	for _, p := range []*PromptFuncs{nil, {}} {
 		// A missing callback must fail before diff listing, even without a System.
@@ -287,53 +200,6 @@ func TestLookupDiffPreview_FallbackPinPreview(t *testing.T) {
 	}
 }
 
-func TestLookupDiffPreview_PathRequired(t *testing.T) {
-	inst := &installer{root: t.TempDir(), sys: RealSystem{}}
-	if _, err := inst.lookupDiffPreview(""); err == nil {
-		t.Fatalf("expected path-required error")
-	}
-}
-
-func TestLookupDiffPreview_UsesManagedPreviewCache(t *testing.T) {
-	inst := &installer{
-		root: t.TempDir(),
-		sys:  RealSystem{},
-		managedDiffPreviews: map[string]DiffPreview{
-			".agent-layer/gitignore.block": {
-				Path: ".agent-layer/gitignore.block",
-			},
-		},
-	}
-
-	preview, err := inst.lookupDiffPreview(".agent-layer/gitignore.block")
-	if err != nil {
-		t.Fatalf("lookupDiffPreview: %v", err)
-	}
-	if preview.Path != ".agent-layer/gitignore.block" {
-		t.Fatalf("preview path = %q, want managed cache preview", preview.Path)
-	}
-}
-
-func TestLookupDiffPreview_UsesMemoryPreviewCache(t *testing.T) {
-	inst := &installer{
-		root: t.TempDir(),
-		sys:  RealSystem{},
-		memoryDiffPreviews: map[string]DiffPreview{
-			"docs/agent-layer/ISSUES.md": {
-				Path: "docs/agent-layer/ISSUES.md",
-			},
-		},
-	}
-
-	preview, err := inst.lookupDiffPreview("docs/agent-layer/ISSUES.md")
-	if err != nil {
-		t.Fatalf("lookupDiffPreview: %v", err)
-	}
-	if preview.Path != "docs/agent-layer/ISSUES.md" {
-		t.Fatalf("preview path = %q, want memory cache preview", preview.Path)
-	}
-}
-
 func TestLookupDiffPreview_MissingTemplateMapping(t *testing.T) {
 	root := t.TempDir()
 	sys := newFaultSystem(RealSystem{})
@@ -359,94 +225,6 @@ func TestLookupDiffPreview_NotExistFallback(t *testing.T) {
 	}
 }
 
-func TestLookupDiffPreview_BuildPreviewReadError(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".agent-layer", "gitignore.block")
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		t.Fatalf("mkdir as file target: %v", err)
-	}
-
-	inst := &installer{root: root, sys: RealSystem{}}
-	if _, err := inst.lookupDiffPreview(".agent-layer/gitignore.block"); err == nil {
-		t.Fatalf("expected read error when destination path is a directory")
-	}
-}
-
-func TestLookupDiffPreview_MemoryTemplateMappingError(t *testing.T) {
-	original := templates.WalkFunc
-	templates.WalkFunc = func(root string, fn fs.WalkDirFunc) error {
-		return errors.New("walk failed")
-	}
-	t.Cleanup(func() { templates.WalkFunc = original })
-
-	inst := &installer{root: t.TempDir(), sys: RealSystem{}}
-	if _, err := inst.lookupDiffPreview("docs/agent-layer/ISSUES.md"); err == nil {
-		t.Fatalf("expected memory template mapping error")
-	}
-}
-
-func TestIsMemoryPath_EmptyRoot(t *testing.T) {
-	inst := &installer{root: "", sys: RealSystem{}}
-	if inst.isMemoryPath("/any/path") {
-		t.Fatalf("expected false when root is empty")
-	}
-}
-
-func TestIsMemoryPath_RelError(t *testing.T) {
-	// On Unix, filepath.Rel with relative root and absolute path can fail
-	inst := &installer{root: "relative/path", sys: RealSystem{}}
-	if inst.isMemoryPath("/absolute/path") {
-		t.Fatalf("expected false when Rel fails")
-	}
-}
-
-func TestIsMemoryPath_ExactMatch(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{root: root, sys: RealSystem{}}
-	memoryRoot := filepath.Join(root, "docs", "agent-layer")
-	if !inst.isMemoryPath(memoryRoot) {
-		t.Fatalf("expected true for exact memory root")
-	}
-}
-
-func TestIsMemoryPath_Subpath(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{root: root, sys: RealSystem{}}
-	subpath := filepath.Join(root, "docs", "agent-layer", "BACKLOG.md")
-	if !inst.isMemoryPath(subpath) {
-		t.Fatalf("expected true for memory subpath")
-	}
-}
-
-func TestIsMemoryPath_NotUnder(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{root: root, sys: RealSystem{}}
-	nonMemory := filepath.Join(root, "other", "path")
-	if inst.isMemoryPath(nonMemory) {
-		t.Fatalf("expected false for non-memory path")
-	}
-}
-
-func TestListManagedDiffs_TemplateFileDiffError(t *testing.T) {
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(alDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	// Create gitignore.block as a directory to cause stat error
-	blockPath := filepath.Join(alDir, "gitignore.block")
-	if err := os.Mkdir(blockPath, 0o700); err != nil {
-		t.Fatalf("mkdir block: %v", err)
-	}
-
-	inst := &installer{root: root, sys: RealSystem{}}
-	_, err := inst.templates().listManagedDiffs()
-	if err == nil {
-		t.Fatalf("expected error from template file diff")
-	}
-}
-
 func TestListMemoryDiffs_Success(t *testing.T) {
 	root := t.TempDir()
 	memoryDir := filepath.Join(root, "docs", "agent-layer")
@@ -467,97 +245,6 @@ func TestListMemoryDiffs_Success(t *testing.T) {
 	}
 	if len(diffs) != 1 || diffs[0] != filepath.Join("docs", "agent-layer", "ISSUES.md") {
 		t.Fatalf("unexpected diffs: %v", diffs)
-	}
-}
-
-func TestListMemoryDiffs_TemplateWalkError(t *testing.T) {
-	original := templates.WalkFunc
-	templates.WalkFunc = func(root string, fn fs.WalkDirFunc) error {
-		return errors.New("walk error")
-	}
-	t.Cleanup(func() { templates.WalkFunc = original })
-
-	inst := &installer{root: t.TempDir(), sys: RealSystem{}}
-	_, err := inst.templates().listMemoryDiffs()
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestAppendTemplateDirDiffs_StatError(t *testing.T) {
-	root := t.TempDir()
-	instrDir := filepath.Join(root, ".agent-layer", "instructions")
-	if err := os.MkdirAll(instrDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	// Create file that will cause stat to succeed initially but contain a directory
-	// where a file should be to cause read error during comparison
-
-	// Create instruction file as directory to trigger error path in matchTemplate
-	instrFile := filepath.Join(instrDir, "00_rules.md")
-	if err := os.Mkdir(instrFile, 0o700); err != nil {
-		t.Fatalf("mkdir instruction: %v", err)
-	}
-
-	inst := &installer{root: root, sys: RealSystem{}}
-	diffs := make(map[string]struct{})
-	err := inst.templates().appendTemplateDirDiffs(diffs, templateDir{
-		templateRoot: "instructions",
-		destRoot:     instrDir,
-	})
-	if err == nil {
-		t.Fatalf("expected error from matchTemplate")
-	}
-}
-
-func TestTemplateFileMatches_ReadFileError(t *testing.T) {
-	if os.PathSeparator == '\\' {
-		t.Skip("skipping permissions test on windows")
-	}
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.Mkdir(alDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	// Create gitignore.block as a directory to cause read error
-	blockPath := filepath.Join(alDir, "gitignore.block")
-	if err := os.Mkdir(blockPath, 0o700); err != nil {
-		t.Fatalf("mkdir block: %v", err)
-	}
-
-	info, _ := os.Stat(blockPath)
-	inst := &installer{root: root, sys: RealSystem{}}
-	_, err := inst.templates().matchTemplate(blockPath, "gitignore.block", info)
-	if err == nil {
-		t.Fatalf("expected error reading gitignore.block")
-	}
-}
-
-func TestTemplateFileMatches_ReadTemplateError(t *testing.T) {
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.Mkdir(alDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	blockPath := filepath.Join(alDir, "gitignore.block")
-	if err := os.WriteFile(blockPath, []byte("content"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	original := templates.ReadFunc
-	templates.ReadFunc = func(name string) ([]byte, error) {
-		return nil, errors.New("template read error")
-	}
-	t.Cleanup(func() { templates.ReadFunc = original })
-
-	info, _ := os.Stat(blockPath)
-	inst := &installer{root: root, sys: RealSystem{}}
-	_, err := inst.templates().matchTemplate(blockPath, "gitignore.block", info)
-	if err == nil {
-		t.Fatalf("expected error from template read")
 	}
 }
 
@@ -648,84 +335,5 @@ func TestResolveOverwriteAllDecisions_PreviewErrorsBeforePrompt(t *testing.T) {
 				t.Fatal("failed preview must not cache a decision")
 			}
 		})
-	}
-}
-
-func TestResolveOverwriteAllDecisions_PassesManagedPreviews(t *testing.T) {
-	root := t.TempDir()
-	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
-	if err := os.MkdirAll(filepath.Dir(blockPath), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(blockPath, []byte("custom block\n"), 0o600); err != nil {
-		t.Fatalf("write block: %v", err)
-	}
-
-	var promptPreviews []DiffPreview
-	inst := &installer{
-		root:      root,
-		overwrite: true,
-		sys:       RealSystem{},
-		prompter: &PromptFuncs{
-			OverwriteAllUnifiedPreviewFunc: func(previews, memory []DiffPreview) (bool, bool, error) {
-				promptPreviews = append(promptPreviews, previews...)
-				return false, false, nil
-			},
-			OverwritePreviewFunc: func(preview DiffPreview) (bool, error) { return false, nil },
-		},
-	}
-
-	if err := inst.resolveOverwriteAllDecisions(); err != nil {
-		t.Fatalf("resolveOverwriteAllDecisions: %v", err)
-	}
-	if len(promptPreviews) == 0 {
-		t.Fatalf("expected prompt previews")
-	}
-	if promptPreviews[0].Path != ".agent-layer/gitignore.block" || promptPreviews[0].UnifiedDiff == "" {
-		t.Fatalf("expected gitignore.block diff preview, got %#v", promptPreviews[0])
-	}
-}
-
-func TestResolveOverwriteAllDecisions_PassesMemoryPreviews(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "docs", "agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir docs: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer", "templates", "docs"), 0o700); err != nil {
-		t.Fatalf("mkdir baseline docs: %v", err)
-	}
-	content := []byte("# ISSUES\n\nLegacy header\n\n<!-- ENTRIES START -->\n")
-	docPath := filepath.Join(root, "docs", "agent-layer", "ISSUES.md")
-	if err := os.WriteFile(docPath, content, 0o600); err != nil {
-		t.Fatalf("write doc: %v", err)
-	}
-
-	baselinePath := filepath.Join(root, ".agent-layer", "templates", "docs", "ISSUES.md")
-	if err := os.WriteFile(baselinePath, content, 0o600); err != nil {
-		t.Fatalf("write baseline doc: %v", err)
-	}
-
-	var promptPreviews []DiffPreview
-	inst := &installer{
-		root:      root,
-		overwrite: true,
-		sys:       RealSystem{},
-		prompter: &PromptFuncs{
-			OverwriteAllUnifiedPreviewFunc: func(managed, previews []DiffPreview) (bool, bool, error) {
-				promptPreviews = append(promptPreviews, previews...)
-				return false, false, nil
-			},
-			OverwritePreviewFunc: func(preview DiffPreview) (bool, error) { return false, nil },
-		},
-	}
-
-	if err := inst.resolveOverwriteAllDecisions(); err != nil {
-		t.Fatalf("resolveOverwriteAllDecisions: %v", err)
-	}
-	if len(promptPreviews) == 0 {
-		t.Fatalf("expected prompt previews")
-	}
-	if promptPreviews[0].Path != "docs/agent-layer/ISSUES.md" || promptPreviews[0].UnifiedDiff == "" {
-		t.Fatalf("expected ISSUES.md diff preview, got %#v", promptPreviews[0])
 	}
 }

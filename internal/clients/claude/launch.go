@@ -88,10 +88,6 @@ func ClearStaleConfigDirForWorkspace(configRoot, workspaceRoot string, env []str
 	return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, "CLAUDE_CONFIG_DIR", configDirName)
 }
 
-func ensureClaudeConfigDirWithWarning(root string, env []string, warning io.Writer) []string {
-	return ensureClaudeConfigDirWithWarningForWorkspace(root, root, env, warning)
-}
-
 func ensureClaudeConfigDirWithWarningForWorkspace(configRoot, workspaceRoot string, env []string, warning io.Writer) []string {
 	expected := filepath.Join(configRoot, configDirName)
 	current, ok := clients.GetEnv(env, "CLAUDE_CONFIG_DIR")

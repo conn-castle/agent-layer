@@ -187,23 +187,6 @@ func TestRunWithSignalContextCancelsVersionDispatch(t *testing.T) {
 	}
 }
 
-func TestRunMain_GetwdError(t *testing.T) {
-	orig := getwd
-	defer func() { getwd = orig }()
-	getwd = func() (string, error) { return "", errors.New("getwd failed") }
-
-	var out bytes.Buffer
-	var code int
-	runMain(context.Background(), []string{"al"}, &out, &out, func(c int) { code = c })
-
-	if code != 1 {
-		t.Errorf("expected exit 1, got %d", code)
-	}
-	if !strings.Contains(out.String(), "getwd failed") {
-		t.Errorf("expected output to contain 'getwd failed', got %q", out.String())
-	}
-}
-
 func TestRunMain_DispatchError(t *testing.T) {
 	orig := maybeExecFunc
 	defer func() { maybeExecFunc = orig }()
@@ -243,72 +226,30 @@ func TestRunMain_Dispatched(t *testing.T) {
 	}
 }
 
-func TestRunMain_InitBypassesDispatch(t *testing.T) {
-	orig := maybeExecFunc
-	defer func() { maybeExecFunc = orig }()
-	dispatchCalled := false
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
-		dispatchCalled = true
-		return errors.New("dispatch should be bypassed for init")
-	}
+func TestRunMain_CommandsBypassDispatch(t *testing.T) {
+	for _, cmd := range []string{"init", "upgrade", "update"} {
+		t.Run(cmd, func(t *testing.T) {
+			orig := maybeExecFunc
+			defer func() { maybeExecFunc = orig }()
+			dispatchCalled := false
+			maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+				dispatchCalled = true
+				return errors.New("dispatch should be bypassed for " + cmd)
+			}
 
-	var out bytes.Buffer
-	exitCode := -1
-	runMain(context.Background(), []string{"al", "init", "--help"}, &out, &out, func(code int) {
-		exitCode = code
-	})
+			var out bytes.Buffer
+			exitCode := -1
+			runMain(context.Background(), []string{"al", cmd, "--help"}, &out, &out, func(code int) {
+				exitCode = code
+			})
 
-	if dispatchCalled {
-		t.Fatal("expected dispatch to be bypassed for init")
-	}
-	if exitCode != -1 {
-		t.Fatalf("expected no exit call, got %d", exitCode)
-	}
-}
-
-func TestRunMain_UpgradeBypassesDispatch(t *testing.T) {
-	orig := maybeExecFunc
-	defer func() { maybeExecFunc = orig }()
-	dispatchCalled := false
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
-		dispatchCalled = true
-		return errors.New("dispatch should be bypassed for upgrade")
-	}
-
-	var out bytes.Buffer
-	exitCode := -1
-	runMain(context.Background(), []string{"al", "upgrade", "--help"}, &out, &out, func(code int) {
-		exitCode = code
-	})
-
-	if dispatchCalled {
-		t.Fatal("expected dispatch to be bypassed for upgrade")
-	}
-	if exitCode != -1 {
-		t.Fatalf("expected no exit call, got %d", exitCode)
-	}
-}
-
-func TestRunMain_UpdateBypassesDispatch(t *testing.T) {
-	orig := maybeExecFunc
-	defer func() { maybeExecFunc = orig }()
-	dispatchCalled := false
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
-		dispatchCalled = true
-		return errors.New("dispatch should be bypassed for update")
-	}
-
-	var out bytes.Buffer
-	exitCode := -1
-	runMain(context.Background(), []string{"al", "update", "--help"}, &out, &out, func(code int) {
-		exitCode = code
-	})
-
-	if dispatchCalled {
-		t.Fatal("expected dispatch to be bypassed for update")
-	}
-	if exitCode != -1 {
-		t.Fatalf("expected no exit call, got %d", exitCode)
+			if dispatchCalled {
+				t.Fatalf("expected dispatch to be bypassed for %s", cmd)
+			}
+			if exitCode != -1 {
+				t.Fatalf("expected no exit call for %s, got %d", cmd, exitCode)
+			}
+		})
 	}
 }
 

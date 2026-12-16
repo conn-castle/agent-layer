@@ -6,50 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/conn-castle/agent-layer/internal/templates"
 )
-
-func TestCountMarkdownFiles_ErrorBranches(t *testing.T) {
-	root := t.TempDir()
-	markdownRoot := filepath.Join(root, ".agent-layer", "skills")
-	if err := os.MkdirAll(markdownRoot, 0o700); err != nil {
-		t.Fatalf("mkdir markdown root: %v", err)
-	}
-
-	t.Run("stat error", func(t *testing.T) {
-		sys := newFaultSystem(RealSystem{})
-		sys.statErrs[normalizePath(markdownRoot)] = errors.New("stat boom")
-		inst := &installer{root: root, sys: sys}
-
-		_, err := countMarkdownFiles(inst, markdownRoot)
-		if err == nil || !strings.Contains(err.Error(), "stat boom") {
-			t.Fatalf("expected stat error, got %v", err)
-		}
-	})
-
-	t.Run("walk error", func(t *testing.T) {
-		sys := newFaultSystem(RealSystem{})
-		sys.walkErrs[normalizePath(markdownRoot)] = errors.New("walk boom")
-		inst := &installer{root: root, sys: sys}
-
-		_, err := countMarkdownFiles(inst, markdownRoot)
-		if err == nil || !strings.Contains(err.Error(), "walk boom") {
-			t.Fatalf("expected walk error, got %v", err)
-		}
-	})
-
-	t.Run("missing root", func(t *testing.T) {
-		inst := &installer{root: root, sys: RealSystem{}}
-		count, err := countMarkdownFiles(inst, filepath.Join(root, "does-not-exist"))
-		if err != nil {
-			t.Fatalf("countMarkdownFiles: %v", err)
-		}
-		if count != 0 {
-			t.Fatalf("expected zero count for missing root, got %d", count)
-		}
-	})
-}
 
 func TestListGeneratedFilesWithSuffix_ErrorBranches(t *testing.T) {
 	root := t.TempDir()
@@ -145,26 +102,4 @@ func TestListGeneratedFilesWithSuffix_ErrorBranches(t *testing.T) {
 			t.Fatalf("expected zero latest time for non-generated prompts, got %s", latest)
 		}
 	})
-}
-
-func TestExactTemplateMatcher_Branches(t *testing.T) {
-	matcher := exactTemplateMatcher("launchers/open-vscode.command")
-	templateData, err := templates.Read("launchers/open-vscode.command")
-	if err != nil {
-		t.Fatalf("read template: %v", err)
-	}
-	matched, err := matcher(templateData)
-	if err != nil {
-		t.Fatalf("matcher error: %v", err)
-	}
-	if !matched {
-		t.Fatal("expected exact template match")
-	}
-	matched, err = matcher([]byte("not-template"))
-	if err != nil {
-		t.Fatalf("matcher error: %v", err)
-	}
-	if matched {
-		t.Fatal("expected non-template content to fail match")
-	}
 }

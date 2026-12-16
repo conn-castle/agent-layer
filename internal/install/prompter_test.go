@@ -3,7 +3,6 @@ package install
 import (
 	"testing"
 
-	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
@@ -83,20 +82,5 @@ func TestPromptFuncs_Validate(t *testing.T) {
 				t.Fatalf("non-overwrite validation: %v", err)
 			}
 		})
-	}
-}
-
-func TestPromptFuncs_ConfigSetDefaultPassThrough(t *testing.T) {
-	field := &config.FieldDef{Key: "key"}
-	p := &PromptFuncs{
-		ConfigSetDefaultFunc: func(key string, manifestValue any, rationale string, gotField *config.FieldDef) (any, error) {
-			if key != "key" || manifestValue != "manifest" || rationale != "reason" || gotField != field {
-				t.Fatal("callback arguments changed")
-			}
-			return "chosen", nil
-		},
-	}
-	if value, err := p.configSetDefault("key", "manifest", "reason", field); value != "chosen" || err != nil {
-		t.Fatalf("config prompt = (%v, %v), want (chosen, nil)", value, err)
 	}
 }

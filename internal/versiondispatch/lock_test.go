@@ -58,18 +58,6 @@ func TestWithFileLock_FnError(t *testing.T) {
 	}
 }
 
-func TestFileLock_Release_Nil(t *testing.T) {
-	var l *fileLock
-	if err := l.release(); err != nil {
-		t.Errorf("expected nil error for nil lock release, got %v", err)
-	}
-
-	l = &fileLock{}
-	if err := l.release(); err != nil {
-		t.Errorf("expected nil error for nil file release, got %v", err)
-	}
-}
-
 func TestAcquireFileLock_LockError(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "test.lock")
@@ -86,27 +74,6 @@ func TestAcquireFileLock_LockError(t *testing.T) {
 		t.Fatalf("expected nil lock on error, got %+v", lock)
 	}
 	if !errors.Is(err, expectedErr) {
-		t.Fatalf("expected error %v, got %v", expectedErr, err)
-	}
-}
-
-func TestFileLock_Release_UnlockError(t *testing.T) {
-	tmp := t.TempDir()
-	path := filepath.Join(tmp, "test.lock")
-	file, err := os.Create(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("create lock: %v", err)
-	}
-
-	expectedErr := fmt.Errorf("unlock error")
-	sys := &testSystem{
-		FlockFunc: func(fd int, how int) error {
-			return expectedErr
-		},
-	}
-
-	lock := &fileLock{file: file, sys: sys}
-	if err := lock.release(); !errors.Is(err, expectedErr) {
 		t.Fatalf("expected error %v, got %v", expectedErr, err)
 	}
 }

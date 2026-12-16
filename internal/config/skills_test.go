@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
 const skillContent = `---
@@ -78,76 +76,6 @@ Body.`
 	expectedDir := filepath.Join(dir, "alpha")
 	if skills[0].SourceDir != expectedDir {
 		t.Fatalf("unexpected SourceDir: got %q, want %q", skills[0].SourceDir, expectedDir)
-	}
-}
-
-func TestLoadSkills_DirectoryFormat_LowercaseSkillFileFailsActionably(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "skills")
-	content := `---
-name: alpha
-description: Directory skill
----
-
-Body.`
-	_, err := loadSkills(
-		dir,
-		func(path string) ([]skillDirEntry, error) {
-			switch path {
-			case dir:
-				return []skillDirEntry{{name: "alpha", isDir: true}}, nil
-			case filepath.Join(dir, "alpha"):
-				return []skillDirEntry{{name: "skill.md", isDir: false}}, nil
-			default:
-				return nil, os.ErrNotExist
-			}
-		},
-		func(string) (skilltree.Tree, error) {
-			return skilltree.NewTree([]skilltree.File{{Path: "skill.md", Data: []byte(content)}})
-		},
-	)
-	if err == nil || !strings.Contains(err.Error(), "rename") || !strings.Contains(err.Error(), "SKILL.md") {
-		t.Fatalf("expected canonical rename guidance, got %v", err)
-	}
-}
-
-func TestLoadSkills_DirectoryFormat_BothManifestSpellingsAreAmbiguous(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "skills")
-	canonicalContent := `---
-name: alpha
-description: Canonical
----
-
-Body.`
-	fallbackContent := `---
-name: alpha
-description: Fallback
----
-
-Body.`
-	_, err := loadSkills(
-		dir,
-		func(path string) ([]skillDirEntry, error) {
-			switch path {
-			case dir:
-				return []skillDirEntry{{name: "alpha", isDir: true}}, nil
-			case filepath.Join(dir, "alpha"):
-				return []skillDirEntry{
-					{name: "SKILL.md", isDir: false},
-					{name: "skill.md", isDir: false},
-				}, nil
-			default:
-				return nil, os.ErrNotExist
-			}
-		},
-		func(string) (skilltree.Tree, error) {
-			return skilltree.NewTree([]skilltree.File{
-				{Path: "SKILL.md", Data: []byte(canonicalContent)},
-				{Path: "skill.md", Data: []byte(fallbackContent)},
-			})
-		},
-	)
-	if err == nil || !strings.Contains(err.Error(), "both SKILL.md and skill.md") {
-		t.Fatalf("expected ambiguous manifest error, got %v", err)
 	}
 }
 

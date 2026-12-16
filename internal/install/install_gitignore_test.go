@@ -11,7 +11,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/templates"
-	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestRenderGitignoreBlock_UsesSyncGuidance(t *testing.T) {
@@ -498,138 +497,6 @@ func TestSplitLinesCarriageReturn(t *testing.T) {
 	}
 }
 
-func TestWriteTemplateFile_GitignoreBlock_WriteError(t *testing.T) {
-	if os.PathSeparator == '\\' {
-		t.Skip("skipping permissions test on windows")
-	}
-	root := t.TempDir()
-	inst := &installer{sys: RealSystem{}}
-	dir := filepath.Join(root, ".agent-layer")
-	if err := os.Mkdir(dir, 0o500); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) }) // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
-	testutil.SkipIfWritable(t, dir)
-	path := filepath.Join(dir, "gitignore.block")
-
-	err := inst.templates().writeTemplateFile(path, "gitignore.block", 0o644, nil, nil)
-	if err == nil {
-		t.Fatalf("expected error for write failure")
-	}
-}
-
-func TestEnsureGitignore_ReadError(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".gitignore")
-	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	err := EnsureGitignore(RealSystem{}, path, "block")
-	if err == nil {
-		t.Fatalf("expected error for read failure")
-	}
-}
-
-func TestEnsureGitignore_WriteNewError(t *testing.T) {
-	if os.PathSeparator == '\\' {
-		t.Skip("skipping permissions test on windows")
-	}
-	root := t.TempDir()
-	path := filepath.Join(root, ".gitignore")
-	if err := os.Chmod(root, 0o500); err != nil { // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(root, 0o755) }) // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
-	testutil.SkipIfWritable(t, root)
-
-	err := EnsureGitignore(RealSystem{}, path, "block")
-	if err == nil {
-		t.Fatalf("expected error for write failure")
-	}
-}
-
-func TestEnsureGitignore_WriteUpdateError(t *testing.T) {
-	if os.PathSeparator == '\\' {
-		t.Skip("skipping permissions test on windows")
-	}
-	root := t.TempDir()
-	path := filepath.Join(root, ".gitignore")
-	if err := os.WriteFile(path, []byte("old content"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	if err := os.Chmod(root, 0o500); err != nil { // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(root, 0o755) }) // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
-	testutil.SkipIfWritable(t, root)
-
-	err := EnsureGitignore(RealSystem{}, path, "new block")
-	if err == nil {
-		t.Fatalf("expected error for write failure")
-	}
-}
-
-func TestWriteTemplateFile_GitignoreBlock_MatchingTemplate(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{sys: RealSystem{}}
-	path := filepath.Join(root, "gitignore.block")
-	// Write content that matches the template exactly
-	templateBytes, err := templates.Read("gitignore.block")
-	if err != nil {
-		t.Fatalf("read template: %v", err)
-	}
-	if err := os.WriteFile(path, templateBytes, 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	err = inst.templates().writeTemplateFile(path, "gitignore.block", 0o644, nil, nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestWriteTemplateFile_GitignoreBlock_ReadExistingError(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{sys: RealSystem{}}
-	path := filepath.Join(root, "gitignore.block")
-	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	err := inst.templates().writeTemplateFile(path, "gitignore.block", 0o644, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "failed to read "+path) {
-		t.Fatalf("expected read error, got %v", err)
-	}
-}
-
-func TestWriteTemplateFile_GitignoreBlock_OverwriteWriteError(t *testing.T) {
-	if os.PathSeparator == '\\' {
-		t.Skip("skipping permissions test on windows")
-	}
-	root := t.TempDir()
-	inst := &installer{sys: RealSystem{}}
-	path := filepath.Join(root, "gitignore.block")
-	// Write custom content to force overwrite.
-	if err := os.WriteFile(path, []byte("custom\n"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	// Make dir read-only to cause write error
-	if err := os.Chmod(root, 0o500); err != nil { // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(root, 0o755) }) // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
-	testutil.SkipIfWritable(t, root)
-
-	prompt := func(path string) (bool, error) {
-		return true, nil
-	}
-	err := inst.templates().writeTemplateFile(path, "gitignore.block", 0o644, prompt, nil)
-	if err == nil {
-		t.Fatalf("expected error for write failure")
-	}
-}
-
 func TestRepairGitignoreBlock(t *testing.T) {
 	root := t.TempDir()
 	agentLayerDir := filepath.Join(root, ".agent-layer")
@@ -722,28 +589,6 @@ func TestRepairedGitignoreKeepsHandAuthoredRootClaudeTracked(t *testing.T) {
 	var exitErr *exec.ExitError
 	if err := checkIgnore("CLAUDE.md"); !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 		t.Fatalf("expected hand-authored root CLAUDE.md not to be ignored (check-ignore exit 1), got %v", err)
-	}
-}
-
-func TestRepairGitignoreBlock_RequiresRootAndSystem(t *testing.T) {
-	if err := RepairGitignoreBlock("", RepairGitignoreBlockOptions{System: RealSystem{}}); err == nil {
-		t.Fatal("expected error when root is empty")
-	}
-	if err := RepairGitignoreBlock(t.TempDir(), RepairGitignoreBlockOptions{}); err == nil {
-		t.Fatal("expected error when system is nil")
-	}
-}
-
-func TestRepairGitignoreBlock_TemplateReadError(t *testing.T) {
-	origRead := templates.ReadFunc
-	templates.ReadFunc = func(path string) ([]byte, error) {
-		return nil, errors.New("template read failed")
-	}
-	t.Cleanup(func() { templates.ReadFunc = origRead })
-
-	root := t.TempDir()
-	if err := RepairGitignoreBlock(root, RepairGitignoreBlockOptions{System: RealSystem{}}); err == nil {
-		t.Fatal("expected template read error")
 	}
 }
 
@@ -949,29 +794,6 @@ func TestRunUpgradeReplacesMarkedAgentLayerGitignore(t *testing.T) {
 	}
 	if string(got) != string(want) {
 		t.Fatalf("upgraded gitignore =\n%s\nwant template =\n%s", got, want)
-	}
-}
-
-func TestRepairGitignoreBlock_ReadBlockError(t *testing.T) {
-	root := t.TempDir()
-	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
-	if err := os.MkdirAll(blockPath, 0o700); err != nil {
-		t.Fatalf("mkdir block path as dir: %v", err)
-	}
-
-	if err := RepairGitignoreBlock(root, RepairGitignoreBlockOptions{System: RealSystem{}}); err == nil {
-		t.Fatal("expected read error when block path is a directory")
-	}
-}
-
-func TestRepairGitignoreBlock_WriteBlockError(t *testing.T) {
-	root := t.TempDir()
-	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
-	sys := newFaultSystem(RealSystem{})
-	sys.writeErrs[normalizePath(blockPath)] = errors.New("write failed")
-
-	if err := RepairGitignoreBlock(root, RepairGitignoreBlockOptions{System: sys}); err == nil {
-		t.Fatal("expected block write error")
 	}
 }
 

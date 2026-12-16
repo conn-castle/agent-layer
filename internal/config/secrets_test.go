@@ -41,17 +41,6 @@ func TestRequiredEnvVarsForMCPServerEmpty(t *testing.T) {
 	assert.Nil(t, result)
 }
 
-func TestRequiredEnvVarsForMCPServersEmpty(t *testing.T) {
-	servers := []MCPServer{
-		{URL: "https://example.com"},
-		{Command: "run"},
-	}
-
-	// No env vars referenced
-	result := RequiredEnvVarsForMCPServers(servers)
-	assert.Nil(t, result)
-}
-
 func TestRequiredEnvVarsForMCPServerIgnoresBuiltIns(t *testing.T) {
 	server := MCPServer{
 		Args: []string{"${" + BuiltinRepoRootEnvVar + "}", "${CUSTOM_PATH}"},

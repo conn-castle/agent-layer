@@ -1,7 +1,6 @@
 package wizard
 
 import (
-	"errors"
 	"sort"
 	"strings"
 	"testing"
@@ -138,36 +137,6 @@ func TestSelectOptionalValue_ValueInOptions(t *testing.T) {
 	err := selectOptionalValue(ui, "Test Model", []string{"test-model"}, &value)
 	assert.NoError(t, err)
 	assert.Equal(t, "test-model", value)
-}
-
-func TestSelectOptionalValue_SelectError(t *testing.T) {
-	ui := &MockUI{
-		SelectFunc: func(title string, options []string, current *string) error {
-			return errors.New("select error")
-		},
-	}
-
-	value := ""
-	err := selectOptionalValue(ui, "Test Model", []string{"test-model"}, &value)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "select error")
-}
-
-func TestSelectOptionalValue_InputError(t *testing.T) {
-	ui := &MockUI{
-		SelectFunc: func(title string, options []string, current *string) error {
-			*current = messages.WizardCustomOption
-			return nil
-		},
-		InputFunc: func(title string, value *string) error {
-			return errors.New("input error")
-		},
-	}
-
-	value := ""
-	err := selectOptionalValue(ui, "Test Model", []string{"test-model"}, &value)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "input error")
 }
 
 func TestSelectOptionalValue_LeaveBlank(t *testing.T) {

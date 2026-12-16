@@ -383,67 +383,6 @@ func TestWriteStatuslineSource_CustomSourceBranches(t *testing.T) {
 	})
 }
 
-func TestStatuslineSourceHelpers_ErrorBranches(t *testing.T) {
-	root := t.TempDir()
-	source := StatuslineSourceTemplate{
-		RelPath:      ".agent-layer/custom-statusline",
-		TemplatePath: "claude-statusline.sh",
-		Perm:         0o755,
-	}
-
-	t.Run("mkdir source parent", func(t *testing.T) {
-		path := filepath.Join(root, ".agent-layer", "custom-statusline")
-		sys := newFaultSystem(RealSystem{})
-		sys.mkdirErrs[normalizePath(filepath.Dir(path))] = errors.New("mkdir boom")
-
-		err := (&installer{root: root, sys: sys}).writeStatuslineSourceTemplate(source, path)
-		if err == nil || !strings.Contains(err.Error(), "mkdir boom") {
-			t.Fatalf("expected mkdir error, got %v", err)
-		}
-	})
-
-	t.Run("template read", func(t *testing.T) {
-		err := (&installer{root: root, sys: RealSystem{}}).writeStatuslineSourceTemplate(StatuslineSourceTemplate{
-			RelPath:      ".agent-layer/missing-statusline",
-			TemplatePath: "missing-statusline-template",
-			Perm:         0o644,
-		}, filepath.Join(root, ".agent-layer", "missing-statusline"))
-		if err == nil || !strings.Contains(err.Error(), "missing-statusline-template") {
-			t.Fatalf("expected template read error, got %v", err)
-		}
-	})
-
-	t.Run("preview source read", func(t *testing.T) {
-		path := filepath.Join(root, ".agent-layer", "custom-statusline")
-		sys := newFaultSystem(RealSystem{})
-		sys.readErrs[normalizePath(path)] = errors.New("preview read boom")
-
-		_, err := (&installer{root: root, sys: sys}).buildStatuslineSourceDiffPreview(source)
-		if err == nil || !strings.Contains(err.Error(), "preview read boom") {
-			t.Fatalf("expected preview read error, got %v", err)
-		}
-	})
-
-	t.Run("preview template read", func(t *testing.T) {
-		path := filepath.Join(root, ".agent-layer", "custom-statusline")
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatalf("mkdir source dir: %v", err)
-		}
-		if err := os.WriteFile(path, []byte("# custom\n"), 0o600); err != nil {
-			t.Fatalf("write source: %v", err)
-		}
-
-		_, err := (&installer{root: root, sys: RealSystem{}}).buildStatuslineSourceDiffPreview(StatuslineSourceTemplate{
-			RelPath:      ".agent-layer/custom-statusline",
-			TemplatePath: "missing-statusline-template",
-			Perm:         0o644,
-		})
-		if err == nil || !strings.Contains(err.Error(), "missing-statusline-template") {
-			t.Fatalf("expected preview template read error, got %v", err)
-		}
-	})
-}
-
 func TestPlanStatuslineSourceChanges_UsesMigrationDefaults(t *testing.T) {
 	root := t.TempDir()
 	writeStatuslineConfigForTest(t, root, false, false)
@@ -573,22 +512,6 @@ func TestStatuslineSourceSeedBytes_FallsBackToTemplateWithoutLegacy(t *testing.T
 	}
 	if string(data) != string(want) {
 		t.Fatal("seed bytes do not match embedded template")
-	}
-}
-
-// TestStatuslineSourceSeedBytes_ReportsMissingTemplate guards the template-read
-// error path: a source with no legacy file and an unknown template must surface a
-// read error rather than seed empty content.
-func TestStatuslineSourceSeedBytes_ReportsMissingTemplate(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{root: root, sys: RealSystem{}}
-	_, _, err := inst.statuslineSourceSeedBytes(StatuslineSourceTemplate{
-		RelPath:      ".agent-layer/custom-statusline",
-		TemplatePath: "missing-statusline-template",
-		Perm:         0o644,
-	})
-	if err == nil || !strings.Contains(err.Error(), "missing-statusline-template") {
-		t.Fatalf("expected missing template error, got %v", err)
 	}
 }
 

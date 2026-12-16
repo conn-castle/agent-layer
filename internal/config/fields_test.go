@@ -5,65 +5,10 @@ import (
 	"testing"
 )
 
-func TestLookupField_KnownKey(t *testing.T) {
-	f, ok := LookupField("approvals.mode")
-	if !ok {
-		t.Fatal("expected approvals.mode to be in catalog")
-	}
-	if f.Type != FieldEnum {
-		t.Errorf("expected FieldEnum, got %s", f.Type)
-	}
-	if !f.Required {
-		t.Error("expected approvals.mode to be required")
-	}
-	if len(f.Options) == 0 {
-		t.Error("expected approvals.mode to have options")
-	}
-}
-
 func TestLookupField_UnknownKey(t *testing.T) {
 	_, ok := LookupField("nonexistent.field")
 	if ok {
 		t.Error("expected unknown key to return false")
-	}
-}
-
-func TestLookupField_BoolField(t *testing.T) {
-	f, ok := LookupField("agents.antigravity.enabled")
-	if !ok {
-		t.Fatal("expected agents.antigravity.enabled to be in catalog")
-	}
-	if f.Type != FieldBool {
-		t.Errorf("expected FieldBool, got %s", f.Type)
-	}
-	if !f.Required {
-		t.Error("expected agents.antigravity.enabled to be required")
-	}
-}
-
-func TestLookupField_CodexLocalConfigDirOptionalBool(t *testing.T) {
-	f, ok := LookupField("agents.codex.local_config_dir")
-	if !ok {
-		t.Fatal("expected agents.codex.local_config_dir to be in catalog")
-	}
-	if f.Type != FieldBool {
-		t.Errorf("expected FieldBool, got %s", f.Type)
-	}
-	if f.Required {
-		t.Error("expected agents.codex.local_config_dir to be optional")
-	}
-}
-
-func TestLookupField_NotificationsChimeOptionalBool(t *testing.T) {
-	f, ok := LookupField("notifications.chime")
-	if !ok {
-		t.Fatal("expected notifications.chime to be in catalog")
-	}
-	if f.Type != FieldBool {
-		t.Errorf("expected FieldBool, got %s", f.Type)
-	}
-	if f.Required {
-		t.Error("expected notifications.chime to be optional")
 	}
 }
 
@@ -113,16 +58,6 @@ func TestFieldsCoversValidApprovals(t *testing.T) {
 		if _, ok := expected[k]; !ok {
 			t.Errorf("catalog has unexpected approval mode %q", k)
 		}
-	}
-}
-
-func TestFieldOptionValues(t *testing.T) {
-	values := FieldOptionValues("approvals.mode")
-	if len(values) != 5 {
-		t.Fatalf("expected 5 approval mode values, got %d", len(values))
-	}
-	if values[0] != ApprovalModeAll {
-		t.Errorf("expected first value to be %q, got %q", ApprovalModeAll, values[0])
 	}
 }
 

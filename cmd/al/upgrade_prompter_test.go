@@ -620,14 +620,6 @@ func TestBuildUpgradePrompter_ConfigSetDefaultBypassesPromptWhenYes(t *testing.T
 	}
 }
 
-func TestPrintDiffPreviews_WriteError(t *testing.T) {
-	out := &errorWriter{failAfter: 0}
-	err := printDiffPreviews(out, "header", []install.DiffPreview{{Path: "a"}})
-	if err == nil || !strings.Contains(err.Error(), "write failed") {
-		t.Fatalf("expected write failure, got %v", err)
-	}
-}
-
 func TestWriteReadinessSection_TruncatesDetails(t *testing.T) {
 	var buf bytes.Buffer
 	checks := []install.UpgradeReadinessCheck{

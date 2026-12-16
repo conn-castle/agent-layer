@@ -515,25 +515,6 @@ func TestValidateApprovalsYOLO(t *testing.T) {
 	}
 }
 
-func TestValidateClaudeReasoningEffortWithOpusModel(t *testing.T) {
-	trueVal := true
-	cfg := Config{
-		Approvals: ApprovalsConfig{Mode: ApprovalModeAll},
-		Agents: AgentsConfig{
-			Antigravity:  AntigravityConfig{Enabled: &trueVal},
-			Claude:       ClaudeConfig{Enabled: &trueVal, Model: "opus", ReasoningEffort: "high"},
-			ClaudeVSCode: EnableOnlyConfig{Enabled: &trueVal},
-			Codex:        CodexConfig{Enabled: &trueVal},
-			VSCode:       EnableOnlyConfig{Enabled: &trueVal},
-			CopilotCLI:   AgentConfig{Enabled: &trueVal},
-			Grok:         GrokConfig{Enabled: &trueVal},
-		},
-	}
-	if err := cfg.Validate("config.toml"); err != nil {
-		t.Fatalf("expected claude opus reasoning effort to be valid, got %v", err)
-	}
-}
-
 func TestValidateClaudeReasoningEffortWithoutOpusModelAllowed(t *testing.T) {
 	// Agent Layer no longer gates reasoning_effort on the model: an empty model
 	// and non-Opus models (sonnet, haiku) all validate. Claude Code is the
@@ -558,6 +539,7 @@ func TestValidateClaudeReasoningEffortWithoutOpusModelAllowed(t *testing.T) {
 		effort string
 	}{
 		{"empty model", "", "high"},
+		{"opus model", "opus", "high"},
 		{"sonnet model", "sonnet", "max"},
 		{"haiku model", "haiku", "low"},
 	}
@@ -570,25 +552,6 @@ func TestValidateClaudeReasoningEffortWithoutOpusModelAllowed(t *testing.T) {
 				t.Fatalf("expected reasoning_effort %q with model %q to be valid, got %v", tc.effort, tc.model, err)
 			}
 		})
-	}
-}
-
-func TestValidateClaudeReasoningEffortMaxWithOpusModel(t *testing.T) {
-	trueVal := true
-	cfg := Config{
-		Approvals: ApprovalsConfig{Mode: ApprovalModeAll},
-		Agents: AgentsConfig{
-			Antigravity:  AntigravityConfig{Enabled: &trueVal},
-			Claude:       ClaudeConfig{Enabled: &trueVal, Model: "opus", ReasoningEffort: "max"},
-			ClaudeVSCode: EnableOnlyConfig{Enabled: &trueVal},
-			Codex:        CodexConfig{Enabled: &trueVal},
-			VSCode:       EnableOnlyConfig{Enabled: &trueVal},
-			CopilotCLI:   AgentConfig{Enabled: &trueVal},
-			Grok:         GrokConfig{Enabled: &trueVal},
-		},
-	}
-	if err := cfg.Validate("config.toml"); err != nil {
-		t.Fatalf("expected claude opus max reasoning effort to be valid, got %v", err)
 	}
 }
 

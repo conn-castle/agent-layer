@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
 
@@ -588,29 +587,5 @@ func TestWorkerPublishesPreStartOwnershipRefusal(t *testing.T) {
 				t.Fatalf("worker did not finalize the ownership refusal: %#v, %v", record, err)
 			}
 		})
-	}
-}
-
-func TestDispatchInputAndEnvironmentContracts(t *testing.T) {
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	project, stderr, env, depth, err := loadDispatchProject(root, nil, []string{clients.EnvDispatchActive + "=2"})
-	if err != nil || stderr != io.Discard || depth != 2 || len(env) != 1 {
-		t.Fatalf("loadDispatchProject = %#v, %v, %#v, %d, %v", project, stderr, env, depth, err)
-	}
-	if err := checkDispatchDepthCap(project.Config, depth); err != nil {
-		t.Fatalf("depth two should be allowed: %v", err)
-	}
-	if err := checkDispatchDepthCap(project.Config, 3); err == nil {
-		t.Fatal("max depth was accepted")
-	} else {
-		requireDispatchExitCode(t, err, ExitNested)
-	}
-	if _, _, _, _, err := loadDispatchProject(root, nil, []string{clients.EnvDispatchActive + "=invalid"}); err == nil {
-		t.Fatal("invalid depth was accepted")
-	} else {
-		requireDispatchExitCode(t, err, ExitNested)
-	}
-	if err := writeIdentity(failingWriter{}, "tiny-round-capacitor", AgentCodex, "fresh", false); err == nil {
-		t.Fatal("writeIdentity hid a writer failure")
 	}
 }

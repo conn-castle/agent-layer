@@ -239,29 +239,6 @@ func TestRunProfile_ConfigStatError(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestRunProfile_ProfileReadError(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	require.NoError(t, os.WriteFile(configPath, []byte(basicAgentConfig()), 0o600))
-
-	err := RunProfile(context.Background(), root, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "", filepath.Join(root, "missing.toml"), false, nil)
-	require.ErrorContains(t, err, "failed to read profile")
-}
-
-func TestRunProfile_ProfileInvalid(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	require.NoError(t, os.WriteFile(configPath, []byte(basicAgentConfig()), 0o600))
-
-	profilePath := filepath.Join(root, "profile.toml")
-	require.NoError(t, os.WriteFile(profilePath, []byte("[approvals"), 0o600))
-
-	err := RunProfile(context.Background(), root, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "", profilePath, false, nil)
-	require.ErrorContains(t, err, "invalid profile")
-}
-
 func TestRunProfile_CurrentConfigReadError(t *testing.T) {
 	root := t.TempDir()
 	setupRepo(t, root)

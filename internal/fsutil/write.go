@@ -10,15 +10,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
-var (
-	createTemp    = os.CreateTemp
-	chmodTempFile = func(file *os.File, perm os.FileMode) error { return file.Chmod(perm) }
-	writeTempFile = func(file *os.File, data []byte) (int, error) { return file.Write(data) }
-	syncTempFile  = func(file *os.File) error { return file.Sync() }
-	closeTempFile = func(file *os.File) error { return file.Close() }
-	renameFile    = os.Rename
-	syncDirFunc   = syncDir
-)
+// syncDirFunc is overridden in tests to inject post-rename durability failures.
+var syncDirFunc = syncDir
 
 // WriteFileAtomicIfChanged preserves an existing regular file when both its
 // bytes and mode already match. Avoiding an otherwise-identical rename keeps
@@ -47,7 +40,7 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
 
-	tmp, err := createTemp(dir, base+".tmp-*")
+	tmp, err := os.CreateTemp(dir, base+".tmp-*")
 	if err != nil {
 		return fmt.Errorf(messages.FsutilCreateTempFileFmt, path, err)
 	}
@@ -59,23 +52,23 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		}
 	}()
 
-	if err := chmodTempFile(tmp, perm); err != nil {
+	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf(messages.FsutilSetPermissionsFmt, tmpName, err)
 	}
-	if _, err := writeTempFile(tmp, data); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf(messages.FsutilWriteTempFileFmt, path, err)
 	}
-	if err := syncTempFile(tmp); err != nil {
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf(messages.FsutilSyncTempFileFmt, path, err)
 	}
-	if err := closeTempFile(tmp); err != nil {
+	if err := tmp.Close(); err != nil {
 		return fmt.Errorf(messages.FsutilCloseTempFileFmt, path, err)
 	}
 
-	if err := renameFile(tmpName, path); err != nil {
+	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf(messages.FsutilRenameTempFileFmt, path, err)
 	}
 	committed = true

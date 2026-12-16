@@ -396,6 +396,7 @@ func claudeRefreshRequest(t *testing.T, mode string) (DiscoveryRequest, string) 
 }
 
 func TestDiscoverModelsThroughHarnessProtocols(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		agent, mode string
 		want        []string
@@ -420,6 +421,7 @@ func TestDiscoverModelsThroughHarnessProtocols(t *testing.T) {
 }
 
 func TestGrokDiscoveryReportsSilentlyRefreshedSession(t *testing.T) {
+	t.Parallel()
 	req := harnessRequest(t, "grok-expired-session")
 	home := t.TempDir()
 	credential := filepath.Join(home, "auth.json")
@@ -464,6 +466,7 @@ func grokFixtureDir(t *testing.T) string {
 }
 
 func TestGrokDiscoveryDistinguishesLoginFileObservations(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, mode, selection, entry, authEnv, outcome string
 		permissions                                    os.FileMode
@@ -639,6 +642,7 @@ func TestGrokDiscoveryDistinguishesLoginFileObservations(t *testing.T) {
 }
 
 func TestGrokDiscoveryUnknownLoginStateKeepsGenericError(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"no-home", "stat-error"} {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
@@ -690,6 +694,7 @@ func TestGrokLoginErrorBoundsAndQuotesPath(t *testing.T) {
 }
 
 func TestClaudeDiscoveryCompletesRefreshBeforeReturning(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{claudeRefreshSuccess, "rejected", "malformed", "oversized", "timeout", "held-cancel-during-shutdown", "cancel", "exit-error"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
@@ -757,6 +762,7 @@ func TestClaudeDiscoveryCompletesRefreshBeforeReturning(t *testing.T) {
 }
 
 func TestClaudeFailedDiscoveryDoesNotRepeatErrorDuringCleanup(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"early-exit", "rejected", "malformed"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
@@ -793,6 +799,7 @@ func TestCancelledCleanupWaitRetainsShutdownError(t *testing.T) {
 }
 
 func TestClaudeCleanupStopsDrainingAfterNativeExit(t *testing.T) {
+	t.Parallel()
 	path, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -828,6 +835,7 @@ func TestClaudeCleanupStopsDrainingAfterNativeExit(t *testing.T) {
 }
 
 func TestClaudeCancellationReleasesInheritedStdoutBeforeReply(t *testing.T) {
+	t.Parallel()
 	req := harnessRequest(t, "stdout-silent-exit")
 	path, err := req.LookPath(agentClaude)
 	if err != nil {
@@ -866,6 +874,7 @@ func TestClaudeCancellationReleasesInheritedStdoutBeforeReply(t *testing.T) {
 }
 
 func TestClaudeDiscoveryReturnsCatalogWhileOwnedCleanupFinishes(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"held", "held-exit-error", "held-timeout", "held-timeout-exit-error"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
@@ -919,6 +928,7 @@ func TestClaudeDiscoveryReturnsCatalogWhileOwnedCleanupFinishes(t *testing.T) {
 }
 
 func TestDiscoveryUsesProjectLaunchContextWithoutSync(t *testing.T) {
+	t.Parallel()
 	for _, agent := range []string{"grok", "antigravity"} {
 		t.Run(agent, func(t *testing.T) {
 			t.Parallel()
@@ -946,6 +956,7 @@ func TestDiscoveryUsesProjectLaunchContextWithoutSync(t *testing.T) {
 }
 
 func TestCodexDiscoveryPreparesSelectedLocalHomeWithoutSync(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -983,6 +994,7 @@ func TestCodexDiscoveryPreparesSelectedLocalHomeWithoutSync(t *testing.T) {
 }
 
 func TestDiscoveryFailuresRemainExplicit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		agent, mode, wantError string
 	}{
@@ -1009,6 +1021,7 @@ func TestDiscoveryFailuresRemainExplicit(t *testing.T) {
 }
 
 func TestDiscoveryDeadlineAndOffline(t *testing.T) {
+	t.Parallel()
 	req := harnessRequest(t, "hang")
 	req.Timeout = 50 * time.Millisecond
 	for _, agent := range []string{"claude", "codex", "grok", "antigravity", "copilot_cli"} {
@@ -1042,6 +1055,7 @@ func TestDiscoveryDeadlineAndOffline(t *testing.T) {
 }
 
 func TestDiscoveryOwnsDescendants(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, agent, mode string
 		want              []string
@@ -1260,6 +1274,7 @@ func openPipes(t *testing.T) int {
 }
 
 func TestAntigravityDiscoveryWithoutProject(t *testing.T) {
+	t.Parallel()
 	got, err := DiscoverModels("antigravity", harnessRequest(t, "antigravity-no-project"))
 	if err != nil {
 		t.Fatal(err)
@@ -1270,6 +1285,7 @@ func TestAntigravityDiscoveryWithoutProject(t *testing.T) {
 }
 
 func TestAntigravityConfigurationDiscoveryUsesDisplayNames(t *testing.T) {
+	t.Parallel()
 	req := harnessRequest(t, "antigravity-no-project")
 	req.ConfigValues = true
 	got, err := DiscoverModels("antigravity", req)
@@ -1282,6 +1298,7 @@ func TestAntigravityConfigurationDiscoveryUsesDisplayNames(t *testing.T) {
 }
 
 func TestAntigravityMissingBinaryCreatesNoHome(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	req := DiscoveryRequest{Project: &config.ProjectConfig{Root: root}, LookPath: func(string) (string, error) { return "", os.ErrNotExist }}
 	if _, err := DiscoverModels("antigravity", req); !errors.Is(err, os.ErrNotExist) {
@@ -1319,6 +1336,7 @@ func TestParseAntigravityModelRows(t *testing.T) {
 }
 
 func TestAntigravityLiveDiagnostics(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ mode, want string }{
 		{"oversized", "antigravity model discovery: agy models output exceeded size limit"},
 		{"antigravity-empty", "antigravity model discovery: agy models returned no model options"},
@@ -1417,6 +1435,7 @@ func runCopilotHarness(mode string) {
 }
 
 func TestMuseDiscoveryExplainsEmptyNativeCatalog(t *testing.T) {
+	t.Parallel()
 	_, err := DiscoverModels(agentMuse, harnessRequest(t, "muse-empty"))
 	if err == nil || !strings.Contains(err.Error(), "empty catalog") {
 		t.Fatalf("error = %v, want empty catalog explanation", err)
@@ -1424,6 +1443,7 @@ func TestMuseDiscoveryExplainsEmptyNativeCatalog(t *testing.T) {
 }
 
 func TestMuseDiscoveryRejectsMissingModelsMember(t *testing.T) {
+	t.Parallel()
 	_, err := DiscoverModels(agentMuse, harnessRequest(t, "muse-missing-models"))
 	if err == nil || !strings.Contains(err.Error(), "omitted result.models") {
 		t.Fatalf("error = %v, want malformed response failure", err)
@@ -1431,6 +1451,7 @@ func TestMuseDiscoveryRejectsMissingModelsMember(t *testing.T) {
 }
 
 func TestMuseDiscoverySkipsUnrelatedMessages(t *testing.T) {
+	t.Parallel()
 	got, err := DiscoverModels(agentMuse, harnessRequest(t, "muse-noisy"))
 	if err != nil {
 		t.Fatal(err)
@@ -1441,6 +1462,7 @@ func TestMuseDiscoverySkipsUnrelatedMessages(t *testing.T) {
 }
 
 func TestMuseDiscoveryPreservesNativeEnvironment(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	env := []string{"HOME=/native/home", "XDG_CONFIG_HOME=/native/config", "XDG_DATA_HOME=/native/data"}
 	cmd, err := discoveryCommand(agentMuse, DiscoveryRequest{Context: context.Background(), Project: &config.ProjectConfig{Root: root}, Env: env, LookPath: func(string) (string, error) { return "/fixture/muse", nil }})

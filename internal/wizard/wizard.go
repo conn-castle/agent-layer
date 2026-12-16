@@ -26,12 +26,10 @@ import (
 var ErrBack = errors.New("wizard back requested")
 
 var (
-	loadDefaultMCPServersFunc = loadDefaultMCPServers
-	loadWarningDefaultsFunc   = loadWarningDefaults
-	loadProjectConfigFunc     = loadWizardProjectConfig
-	loadConfigLenientFunc     = config.LoadConfigLenient
-	errWizardBack             = ErrBack
-	errWizardCancelled        = errors.New("wizard cancelled")
+	loadProjectConfigFunc = loadWizardProjectConfig
+	loadConfigLenientFunc = config.LoadConfigLenient
+	errWizardBack         = ErrBack
+	errWizardCancelled    = errors.New("wizard cancelled")
 )
 
 // RunWithWriter starts the interactive wizard and writes user-facing output to out.
@@ -225,7 +223,7 @@ func initializeCatalogChoices(ctx context.Context, root string, choices *Choices
 func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig, inspectCatalog bool) (*Choices, error) {
 	choices := NewChoices()
 
-	defaultServers, err := loadDefaultMCPServersFunc()
+	defaultServers, err := loadDefaultMCPServers()
 	if err != nil {
 		return nil, fmt.Errorf(messages.WizardLoadDefaultMCPServersFailedFmt, err)
 	}
@@ -247,7 +245,7 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 		return nil, err
 	}
 
-	warningDefaults, err := loadWarningDefaultsFunc()
+	warningDefaults, err := loadWarningDefaults()
 	if err != nil {
 		return nil, fmt.Errorf(messages.WizardLoadWarningDefaultsFailedFmt, err)
 	}

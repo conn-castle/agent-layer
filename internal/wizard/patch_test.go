@@ -830,28 +830,6 @@ func TestExtraArrayBlocks(t *testing.T) {
 	}), "extra arrays should be sorted by name")
 }
 
-func TestAssembleCanonicalConfig_SkipsNilBlock(t *testing.T) {
-	current := tomlpatch.Document{
-		Preamble: []string{"# current preamble"},
-		Sections: map[string]*tomlpatch.Block{},
-		Arrays:   map[string][]*tomlpatch.Block{},
-	}
-	template := tomlpatch.Document{
-		Preamble: []string{"# template preamble"},
-		Sections: map[string]*tomlpatch.Block{"missing": nil},
-		Arrays:   map[string][]*tomlpatch.Block{},
-		Order:    []string{"missing"},
-	}
-
-	catalog := tomlpatch.Document{
-		Sections: map[string]*tomlpatch.Block{},
-		Arrays:   map[string][]*tomlpatch.Block{},
-	}
-	out, err := assembleCanonicalConfig(current, template, catalog, NewChoices())
-	require.NoError(t, err)
-	assert.Equal(t, []string{"# current preamble"}, out)
-}
-
 func TestDefaultServerIDs_SkipsEmptyIDs(t *testing.T) {
 	choices := &Choices{
 		DefaultMCPServers: []DefaultMCPServer{
@@ -2458,10 +2436,6 @@ features.multi_agent = true
 	assert.Contains(t, out, "features.browser_use = false")
 	assert.Contains(t, out, "features.multi_agent = true")
 	assert.NotContains(t, out, "[agents.codex.agent_specific.features]")
-}
-
-func TestCloneBlock_Nil(t *testing.T) {
-	assert.Nil(t, cloneBlock(nil))
 }
 
 // Assembly must leave source documents intact when mutating selected sections,

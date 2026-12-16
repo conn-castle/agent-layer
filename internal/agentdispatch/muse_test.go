@@ -156,6 +156,7 @@ while :; do sleep 1; done
 }
 
 func TestMuseObserverHandlesStartupAndHumanInput(t *testing.T) {
+	t.Parallel()
 	const initReply = `{"jsonrpc":"2.0","id":1,"result":{"schema":{"version":1}}}` + "\n"
 	for _, test := range []struct{ name, mode, replies, want string }{
 		{"fresh session not created yet", dispatchModeFresh, `{"jsonrpc":"2.0","id":2,"error":{"code":-32020,"message":"session not found","data":{"kind":"sessionNotFound"}}}
@@ -179,6 +180,7 @@ func TestMuseObserverHandlesStartupAndHumanInput(t *testing.T) {
 `, "MSP error -32020"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			var requests bytes.Buffer
 			err := observeMuseApprovals(context.Background(), &requests, strings.NewReader(initReply+test.replies), runtimeSessionID, test.mode, func(error) {})
 			if err == nil || !strings.Contains(err.Error(), test.want) {
@@ -189,6 +191,7 @@ func TestMuseObserverHandlesStartupAndHumanInput(t *testing.T) {
 }
 
 func TestMuseResumeIgnoresOnlyBaselinePendingRequests(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name        string
 		postPending string
@@ -209,6 +212,7 @@ printf '%s\n' '{"schema_version":1,"stream":{"kind":"session","id":"11111111-111
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			providerPath := filepath.Join(root, "fake-muse")
 			script := `#!/bin/sh
@@ -453,6 +457,7 @@ func TestMuseBackgroundWorkflowStream(t *testing.T) {
 }
 
 func TestMuseDispatchWaitsForBackgroundWorkflow(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	fixture, err := filepath.Abs("testdata/muse/v1.4.0-background-workflow.jsonl")
 	if err != nil {

@@ -121,8 +121,10 @@ func TestRetentionRemovesOnlyExpiredUnreferencedTerminalEvidence(t *testing.T) {
 }
 
 func TestCancelEscalatesButRetainsClaimUntilOwnedProcessIsReaped(t *testing.T) {
+	t.Parallel()
 	for _, agent := range []string{AgentCodex, AgentMuse} {
 		t.Run(agent, func(t *testing.T) {
+			t.Parallel()
 			testCancelEscalatesButRetainsClaimUntilOwnedProcessIsReaped(t, agent)
 		})
 	}

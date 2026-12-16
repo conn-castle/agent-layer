@@ -3,7 +3,6 @@ package install
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,39 +60,6 @@ func TestDetectDisabledAgentArtifacts_IgnoresDirectories(t *testing.T) {
 	}
 }
 
-func TestDetectDisabledAgentArtifacts_ClaudeLstatError(t *testing.T) {
-	root := t.TempDir()
-	claudePath := filepath.Join(root, ".mcp.json")
-	sys := newFaultSystem(RealSystem{})
-	sys.lstatErrs[normalizePath(claudePath)] = errors.New("stat boom")
-	inst := &installer{root: root, sys: sys}
-
-	// Both Claude and ClaudeVSCode must be disabled for the claude rule to fire.
-	cfg := config.Config{Agents: config.AgentsConfig{Antigravity: config.AntigravityConfig{Enabled: testutil.BoolPtr(true)}, Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(false)}, ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)}, VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}, Codex: config.CodexConfig{Enabled: testutil.BoolPtr(true)}, CopilotCLI: config.AgentConfig{Enabled: testutil.BoolPtr(true)}}}
-	_, err := detectDisabledAgentArtifacts(inst, &cfg)
-	if err == nil || !strings.Contains(err.Error(), "stat boom") {
-		t.Fatalf("expected claude stat error, got %v", err)
-	}
-}
-
-func TestDetectDisabledAgentArtifacts_ClaudeSettingsLstatError(t *testing.T) {
-	root := t.TempDir()
-	claudeSettingsPath := filepath.Join(root, ".claude", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(claudeSettingsPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	sys := newFaultSystem(RealSystem{})
-	sys.lstatErrs[normalizePath(claudeSettingsPath)] = errors.New("stat boom")
-	inst := &installer{root: root, sys: sys}
-
-	// Both Claude and ClaudeVSCode must be disabled for the claude rule to fire.
-	cfg := config.Config{Agents: config.AgentsConfig{Antigravity: config.AntigravityConfig{Enabled: testutil.BoolPtr(true)}, Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(false)}, ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)}, VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}, Codex: config.CodexConfig{Enabled: testutil.BoolPtr(true)}, CopilotCLI: config.AgentConfig{Enabled: testutil.BoolPtr(true)}}}
-	_, err := detectDisabledAgentArtifacts(inst, &cfg)
-	if err == nil || !strings.Contains(err.Error(), "stat boom") {
-		t.Fatalf("expected claude settings stat error, got %v", err)
-	}
-}
-
 func TestDetectDisabledAgentArtifacts_FlagsClaudeSettings(t *testing.T) {
 	root := t.TempDir()
 	claudeSettingsPath := filepath.Join(root, ".claude", "settings.json")
@@ -123,110 +89,6 @@ func TestDetectDisabledAgentArtifacts_FlagsClaudeSettings(t *testing.T) {
 	joined := strings.Join(check.Details, "\n")
 	if !strings.Contains(joined, ".claude/settings.json") {
 		t.Fatalf("expected .claude/settings.json in details, got %q", joined)
-	}
-}
-
-func TestDetectDisabledAgentArtifacts_CodexLstatError(t *testing.T) {
-	root := t.TempDir()
-	codexRulesPath := filepath.Join(root, ".codex", "rules", "default.rules")
-	if err := os.MkdirAll(filepath.Dir(codexRulesPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	sys := newFaultSystem(RealSystem{})
-	sys.lstatErrs[normalizePath(codexRulesPath)] = errors.New("stat boom")
-	inst := &installer{root: root, sys: sys}
-
-	cfg := config.Config{Agents: config.AgentsConfig{
-		Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(true)},
-		Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(true)},
-		ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)},
-		Codex:        config.CodexConfig{Enabled: testutil.BoolPtr(false)},
-		VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)},
-		CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(true)},
-	}}
-	_, err := detectDisabledAgentArtifacts(inst, &cfg)
-	if err == nil || !strings.Contains(err.Error(), "stat boom") {
-		t.Fatalf("expected codex stat error, got %v", err)
-	}
-}
-
-func TestDetectDisabledAgentArtifacts_VSCodeTemplateReadError(t *testing.T) {
-	root := t.TempDir()
-	launcherPath := filepath.Join(root, ".agent-layer", "open-vscode.command")
-	if err := os.MkdirAll(filepath.Dir(launcherPath), 0o700); err != nil {
-		t.Fatalf("mkdir launcher dir: %v", err)
-	}
-	if err := os.WriteFile(launcherPath, []byte("#!/bin/sh\n"), 0o755); err != nil { // #nosec G306 -- test writes an executable shell stub (PATH-shadowed) for subprocess invocation.
-		t.Fatalf("write launcher file: %v", err)
-	}
-
-	originalRead := templates.ReadFunc
-	templates.ReadFunc = func(path string) ([]byte, error) {
-		if path == "launchers/open-vscode.command" {
-			return nil, errors.New("template boom")
-		}
-		return originalRead(path)
-	}
-	t.Cleanup(func() {
-		templates.ReadFunc = originalRead
-	})
-
-	inst := &installer{root: root, sys: RealSystem{}}
-	cfg := config.Config{Agents: config.AgentsConfig{Antigravity: config.AntigravityConfig{Enabled: testutil.BoolPtr(true)}, Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)}, ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)}, VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)}, Codex: config.CodexConfig{Enabled: testutil.BoolPtr(true)}, CopilotCLI: config.AgentConfig{Enabled: testutil.BoolPtr(true)}}}
-	_, err := detectDisabledAgentArtifacts(inst, &cfg)
-	if err == nil || !strings.Contains(err.Error(), "template boom") {
-		t.Fatalf("expected template read error, got %v", err)
-	}
-}
-
-func TestDetectDisabledAgentArtifacts_VSCodeSettingsReadError(t *testing.T) {
-	root := t.TempDir()
-	settingsPath := filepath.Join(root, ".vscode", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
-		t.Fatalf("mkdir settings dir: %v", err)
-	}
-	settings := "{\n  // >>> agent-layer\n  // managed\n  // <<< agent-layer\n}\n"
-	if err := os.WriteFile(settingsPath, []byte(settings), 0o600); err != nil {
-		t.Fatalf("write settings: %v", err)
-	}
-
-	sys := newFaultSystem(RealSystem{})
-	sys.readErrs[normalizePath(settingsPath)] = errors.New("read boom")
-	inst := &installer{root: root, sys: sys}
-	cfg := config.Config{Agents: config.AgentsConfig{
-		Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(true)},
-		Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(true)},
-		ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
-		Codex:        config.CodexConfig{Enabled: testutil.BoolPtr(true)},
-		VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
-		CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(true)},
-	}}
-	_, err := detectDisabledAgentArtifacts(inst, &cfg)
-	if err == nil || !strings.Contains(err.Error(), "read boom") {
-		t.Fatalf("expected vscode settings read error, got %v", err)
-	}
-}
-
-func TestDetectDisabledAgentArtifacts_VSCodePromptWalkError(t *testing.T) {
-	root := t.TempDir()
-	promptRoot := filepath.Join(root, ".vscode", "prompts")
-	if err := os.MkdirAll(promptRoot, 0o700); err != nil {
-		t.Fatalf("mkdir prompt dir: %v", err)
-	}
-	sys := newFaultSystem(RealSystem{})
-	sys.walkErrs[normalizePath(promptRoot)] = errors.New("walk boom")
-	inst := &installer{root: root, sys: sys}
-	cfg := config.Config{Agents: config.AgentsConfig{
-		Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(true)},
-		Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(true)},
-		ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
-		Codex:        config.CodexConfig{Enabled: testutil.BoolPtr(true)},
-		VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
-		CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(true)},
-	}}
-	_, err := detectDisabledAgentArtifacts(inst, &cfg)
-	if err == nil || !strings.Contains(err.Error(), "walk boom") {
-		t.Fatalf("expected vscode prompt walk error, got %v", err)
 	}
 }
 

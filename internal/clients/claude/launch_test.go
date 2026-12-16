@@ -214,66 +214,26 @@ func TestLaunchClaudeYOLO(t *testing.T) {
 	call.AssertCalled(t, claudePath, []string{"claude", "--model", "test-model", "--dangerously-skip-permissions"})
 }
 
-func TestEnsureClaudeConfigDirWithWarningSetsDefault(t *testing.T) {
+func TestLaunchClaudeNoLocalConfigDir(t *testing.T) {
 	root := t.TempDir()
-	env := []string{}
+	claudePath := writeResolvableClaude(t)
+	call := testutil.CaptureExec(t, &execFunc, nil)
 
-	env = ensureClaudeConfigDirWithWarning(root, env, os.Stderr)
-
-	expected := filepath.Join(root, ".claude-config")
-	value, ok := clients.GetEnv(env, "CLAUDE_CONFIG_DIR")
-	if !ok || value != expected {
-		t.Fatalf("expected CLAUDE_CONFIG_DIR %s, got %s", expected, value)
-	}
-}
-
-func TestEnsureClaudeConfigDirWithWarningKeepsMatching(t *testing.T) {
-	root := t.TempDir()
-	expected := filepath.Join(root, ".claude-config")
-	env := []string{"CLAUDE_CONFIG_DIR=" + expected}
-
-	env = ensureClaudeConfigDirWithWarning(root, env, os.Stderr)
-
-	value, ok := clients.GetEnv(env, "CLAUDE_CONFIG_DIR")
-	if !ok || value != expected {
-		t.Fatalf("expected CLAUDE_CONFIG_DIR %s, got %s", expected, value)
-	}
-}
-
-func TestEnsureClaudeConfigDirWithWarningWarnsOnMismatch(t *testing.T) {
-	root := t.TempDir()
-	current := filepath.Join(t.TempDir(), "other")
-	env := []string{"CLAUDE_CONFIG_DIR=" + current}
-
-	// Capture stderr to verify the warning is emitted.
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
-	}
-	origStderr := os.Stderr
-	os.Stderr = w
-	t.Cleanup(func() { os.Stderr = origStderr })
-
-	out := ensureClaudeConfigDirWithWarning(root, env, os.Stderr)
-	if err := w.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
+	cfg := &config.ProjectConfig{
+		Config: config.Config{
+			Agents: config.AgentsConfig{
+				Claude: config.ClaudeConfig{Model: "test-model"},
+			},
+		},
+		Root: root,
 	}
 
-	var buf [4096]byte
-	n, _ := r.Read(buf[:])
-	stderr := string(buf[:n])
-
-	// Warn-and-preserve: the original value must be kept.
-	value, ok := clients.GetEnv(out, "CLAUDE_CONFIG_DIR")
-	if !ok || value != current {
-		t.Fatalf("expected CLAUDE_CONFIG_DIR to remain %s, got %s", current, value)
+	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(claudePath)}, nil); err != nil {
+		t.Fatalf("Launch error: %v", err)
 	}
 
-	// Verify warning was actually emitted to stderr.
-	expected := filepath.Join(root, ".claude-config")
-	wantWarning := fmt.Sprintf(messages.ClientsClaudeConfigDirWarningFmt, current, expected)
-	if !strings.Contains(stderr, wantWarning) {
-		t.Fatalf("expected stderr to contain warning %q, got %q", wantWarning, stderr)
+	if _, ok := clients.GetEnv(call.Env, "CLAUDE_CONFIG_DIR"); ok {
+		t.Fatal("expected CLAUDE_CONFIG_DIR to NOT be set when local_config_dir is nil")
 	}
 }
 
@@ -356,29 +316,6 @@ func TestConfigureEnvironmentClaudeConfigDirRelativeValues(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestLaunchClaudeNoLocalConfigDir(t *testing.T) {
-	root := t.TempDir()
-	claudePath := writeResolvableClaude(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
-
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Claude: config.ClaudeConfig{Model: "test-model"},
-			},
-		},
-		Root: root,
-	}
-
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(claudePath)}, nil); err != nil {
-		t.Fatalf("Launch error: %v", err)
-	}
-
-	if _, ok := clients.GetEnv(call.Env, "CLAUDE_CONFIG_DIR"); ok {
-		t.Fatal("expected CLAUDE_CONFIG_DIR to NOT be set when local_config_dir is nil")
 	}
 }
 

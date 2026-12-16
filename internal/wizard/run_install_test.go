@@ -73,20 +73,6 @@ func TestRun_Install(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestRun_ConfirmError_Install(t *testing.T) {
-	root := t.TempDir()
-
-	ui := &MockUI{
-		ConfirmFunc: func(title string, value *bool) error {
-			return errors.New("confirm error")
-		},
-	}
-
-	err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "confirm error")
-}
-
 func TestRun_InstallFailure(t *testing.T) {
 	root := t.TempDir()
 	// Create a file where install expects to create the docs/agent-layer

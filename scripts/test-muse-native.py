@@ -5,6 +5,7 @@ No account, provider API, container, or user configuration is used. Synthetic
 HOME/XDG paths isolate the test, not the production Muse integration.
 """
 import argparse
+import concurrent.futures
 import contextlib
 import hashlib
 import http.server
@@ -122,16 +123,83 @@ def fixture_binary(binary, output):
 
 
 # Only workspaces created by this invocation are eligible for cleanup.
+_fixture_lock = threading.Lock()
 _fixture_workspaces = []
+_active_pgids = set()
+_cancelled = threading.Event()
+
+
+def is_cancelled():
+    return _cancelled.is_set()
 
 
 def register_workspace(al, work, env):
-    _fixture_workspaces.append((str(al), work, env.copy()))
+    with _fixture_lock:
+        _fixture_workspaces.append((str(al), work, env.copy()))
+
+
+def kill_process_group(pgid):
+    """Force-stop a fixture process group, ignoring exited or zombie groups (macOS returns EPERM)."""
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def register_active_pgid(pgid):
+    with _fixture_lock:
+        if _cancelled.is_set():
+            kill_process_group(pgid)
+            return False
+        _active_pgids.add(pgid)
+        return True
+
+
+def unregister_active_pgid(pgid):
+    with _fixture_lock:
+        _active_pgids.discard(pgid)
+
+
+def cancel_fixtures():
+    _cancelled.set()
+    with _fixture_lock:
+        pgids = list(_active_pgids)
+    for pgid in pgids:
+        kill_process_group(pgid)
+
+
+def run_parallel(tasks, max_workers):
+    """Run fixture callables concurrently and cancel active children immediately on error or signal."""
+    def run_task(fn, args):
+        if _cancelled.is_set():
+            return None
+        try:
+            return fn(*args)
+        except BaseException:
+            cancel_fixtures()
+            raise
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
+    futures = [pool.submit(run_task, fn, args) for fn, args in tasks]
+    try:
+        for future in concurrent.futures.as_completed(futures):
+            future.result()
+    except BaseException:
+        try:
+            cancel_fixtures()
+        finally:
+            for future in futures:
+                future.cancel()
+            pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
 
 
 @contextlib.contextmanager
 def fixture_guard():
     """Stop on cancellation or loss of the launching parent; reap async runs."""
+    _cancelled.clear()
     parent = os.getppid()
     done = threading.Event()
 
@@ -156,8 +224,11 @@ def fixture_guard():
         # A second TERM must not interrupt cleanup and strand another worker.
         for sig in previous:
             signal.signal(sig, signal.SIG_IGN)
+        cancel_fixtures()
+        with _fixture_lock:
+            workspaces = list(_fixture_workspaces)
         failures = []
-        for al, work, env in _fixture_workspaces:
+        for al, work, env in workspaces:
             for record in (work / RUNS).glob("*/dispatch.json"):
                 try:
                     state = json.loads(record.read_text())
@@ -180,6 +251,8 @@ def fixture_guard():
 
 
 def run(command, cwd, env, log, timeout=60, pending_tool=None, journals=None):
+    if is_cancelled():
+        raise RuntimeError("Fixture cancelled")
     prior = set(journals.glob("**/session.jsonl")) if journals else set()
     # A fresh group bounds Muse and its MCP children, including on a timeout.
     with log.with_suffix(".stdout.jsonl").open("w") as stdout, log.with_suffix(".stderr.log").open("w") as stderr:
@@ -187,10 +260,14 @@ def run(command, cwd, env, log, timeout=60, pending_tool=None, journals=None):
         try:
             process = subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout,
                                        stderr=stderr, start_new_session=True)
+            if not register_active_pgid(process.pid):
+                raise RuntimeError("Fixture cancelled")
             if pending_tool:
                 deadline = time.monotonic() + timeout
                 found = False
                 while process.poll() is None and time.monotonic() < deadline:
+                    if is_cancelled():
+                        raise RuntimeError("Fixture cancelled")
                     for journal in set(journals.glob("**/session.jsonl")) - prior:
                         for line in journal.read_text().splitlines():
                             try:
@@ -209,10 +286,12 @@ def run(command, cwd, env, log, timeout=60, pending_tool=None, journals=None):
         finally:
             if process is not None:
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait()
+                    kill_process_group(process.pid)
+                finally:
+                    try:
+                        process.wait()
+                    finally:
+                        unregister_active_pgid(process.pid)
     require(code == 0, f"Command exited {code}: {command[0]}; see {log.with_suffix('.stderr.log')}")
     return log.with_suffix(".stdout.jsonl").read_text()
 
@@ -669,8 +748,8 @@ def main():
     with fixture_guard():
         binary, version = native_binary(args.muse)
         binary = fixture_binary(binary, output)
-        for custom in (False, True):
-            exercise(al, binary, output, version, custom, args.claude)
+        run_parallel([(exercise, (al, binary, output, version, custom, args.claude))
+                      for custom in (False, True)], max_workers=2)
 
 
 if __name__ == "__main__":

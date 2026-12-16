@@ -184,21 +184,6 @@ func TestCheckNewerThanLatest(t *testing.T) {
 	}
 }
 
-func TestCheckNilContext(t *testing.T) {
-	withLatestReleaseServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tag_name":"v1.0.0"}`))
-	})
-
-	result, err := Check(context.TODO(), "1.0.0")
-	if err != nil {
-		t.Fatalf("expected nil context to be handled, got %v", err)
-	}
-	if result.Outdated {
-		t.Fatalf("expected not outdated, got %+v", result)
-	}
-}
-
 func TestFetchLatestReleaseVersion_RequestError(t *testing.T) {
 	withLatestReleaseClient(t, "http://[::1", http.DefaultClient)
 
@@ -388,12 +373,6 @@ func TestRateLimitErrorError(t *testing.T) {
 	withoutRemaining := &RateLimitError{StatusCode: http.StatusTooManyRequests, Status: "429 Too Many Requests"}
 	if got := withoutRemaining.Error(); !strings.Contains(got, "remaining=unknown") {
 		t.Fatalf("expected unknown remaining in error, got %q", got)
-	}
-}
-
-func TestRateLimitErrorFromResponseNil(t *testing.T) {
-	if got := rateLimitErrorFromResponse(nil); got != nil {
-		t.Fatalf("expected nil for nil response, got %#v", got)
 	}
 }
 

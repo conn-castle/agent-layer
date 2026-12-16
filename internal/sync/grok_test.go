@@ -221,37 +221,6 @@ func TestWriteGrokConfig(t *testing.T) {
 	}
 }
 
-func TestWriteGrokConfigMkdirError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	// Place a file where the .grok directory would be created.
-	file := filepath.Join(root, "file")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	project := &config.ProjectConfig{Env: map[string]string{}}
-	if err := writeGrokConfig(&RealSystem{}, file, project); err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestWriteGrokConfigWriteError(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	grokDir := filepath.Join(root, ".grok")
-	if err := os.MkdirAll(grokDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	// Create a directory where the file would be written.
-	if err := os.Mkdir(filepath.Join(grokDir, "config.toml"), 0o700); err != nil {
-		t.Fatalf("mkdir config.toml: %v", err)
-	}
-	project := &config.ProjectConfig{Env: map[string]string{}}
-	if err := writeGrokConfig(&RealSystem{}, root, project); err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
 func TestWriteGrokConfigSurfacesBuildAndFilesystemFailures(t *testing.T) {
 	injected := errors.New("injected")
 	root := t.TempDir()

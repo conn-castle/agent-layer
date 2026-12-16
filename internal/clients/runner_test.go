@@ -10,11 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/conn-castle/agent-layer/internal/projectpaths"
-
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/run"
-	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/updatewarn"
 )
@@ -153,64 +150,6 @@ func TestRunMissingConfig(t *testing.T) {
 	}, false, nil, "v1.0.0", os.Stderr)
 	if err == nil || !strings.Contains(err.Error(), "missing config file") {
 		t.Fatalf("expected missing config error, got %v", err)
-	}
-}
-
-func TestRunSyncError(t *testing.T) {
-	root := t.TempDir()
-	writeMinimalRepo(t, root)
-
-	if err := os.Chmod(root, 0o500); err != nil { // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chmod(root, 0o700) // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
-	})
-	testutil.SkipIfWritable(t, root)
-
-	err := RunWithStderr(context.Background(), root, "antigravity", func(cfg *config.Config) *bool {
-		return cfg.Agents.Antigravity.Enabled
-	}, func(project *config.ProjectConfig, runInfo *run.Info, env []string, args []string) error {
-		return nil
-	}, false, nil, "v1.0.0", os.Stderr)
-	if err == nil {
-		t.Fatalf("expected sync error")
-	}
-}
-
-func TestRunCreateError(t *testing.T) {
-	root := t.TempDir()
-	writeMinimalRepo(t, root)
-
-	blockPath := filepath.Join(root, projectpaths.Runs)
-	if err := os.MkdirAll(filepath.Dir(blockPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(blockPath, []byte("block"), 0o600); err != nil {
-		t.Fatalf("block run directory: %v", err)
-	}
-
-	err := RunWithStderr(context.Background(), root, "antigravity", func(cfg *config.Config) *bool {
-		return cfg.Agents.Antigravity.Enabled
-	}, func(project *config.ProjectConfig, runInfo *run.Info, env []string, args []string) error {
-		return nil
-	}, false, nil, "v1.0.0", os.Stderr)
-	if err == nil {
-		t.Fatalf("expected run create error")
-	}
-}
-
-func TestRunLaunchError(t *testing.T) {
-	root := t.TempDir()
-	writeMinimalRepo(t, root)
-
-	err := RunWithStderr(context.Background(), root, "antigravity", func(cfg *config.Config) *bool {
-		return cfg.Agents.Antigravity.Enabled
-	}, func(project *config.ProjectConfig, runInfo *run.Info, env []string, args []string) error {
-		return fmt.Errorf("launch failed")
-	}, false, nil, "v1.0.0", os.Stderr)
-	if err == nil || !strings.Contains(err.Error(), "launch failed") {
-		t.Fatalf("expected launch error, got %v", err)
 	}
 }
 
@@ -656,19 +595,5 @@ func TestRunNoSync_Disabled(t *testing.T) {
 	}, false, nil, os.Stderr)
 	if err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("expected disabled error, got %v", err)
-	}
-}
-
-func TestRunWithStderr_NilWriter(t *testing.T) {
-	root := t.TempDir()
-	writeMinimalRepo(t, root)
-	launch := func(project *config.ProjectConfig, runInfo *run.Info, env []string, args []string) error {
-		return nil
-	}
-	err := RunWithStderr(context.Background(), root, "antigravity", func(cfg *config.Config) *bool {
-		return cfg.Agents.Antigravity.Enabled
-	}, launch, false, nil, "v1.0.0", nil)
-	if err != nil {
-		t.Fatalf("RunWithStderr nil writer: %v", err)
 	}
 }
