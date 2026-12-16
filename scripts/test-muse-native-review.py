@@ -4,7 +4,6 @@
 Uses only isolated synthetic homes and credentials. Run alongside test-muse-native.py.
 """
 import argparse
-import concurrent.futures
 import importlib.util
 import json
 import os
@@ -243,10 +242,13 @@ def policy_lock(args, muse):
         process = None
         thread = None
         def reader():
-            for line in process.stdout:
-                wire.write(line)
-                wire.flush()
-                messages.put(json.loads(line))
+            try:
+                for line in process.stdout:
+                    wire.write(line)
+                    wire.flush()
+                    messages.put(json.loads(line))
+            finally:
+                messages.put(None)
         def send(method, params):
             nonlocal request_id
             request_id += 1
@@ -256,7 +258,14 @@ def policy_lock(args, muse):
         def wait(expected):
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
-                response = messages.get(timeout=max(.01, deadline - time.monotonic()))
+                if f.is_cancelled():
+                    raise RuntimeError("Fixture cancelled")
+                try:
+                    response = messages.get(timeout=min(.2, max(.01, deadline - time.monotonic())))
+                except queue.Empty:
+                    continue
+                if response is None:
+                    raise RuntimeError("Native MSP process exited before replying")
                 if response.get("id") == expected:
                     f.require("error" not in response, str(response))
                     return response["result"]
@@ -264,10 +273,13 @@ def policy_lock(args, muse):
         def uid():
             return str(uuid.UUID(int=(int(time.time() * 1000) << 80) | (7 << 76) | (uuid.uuid4().int & ((1 << 76) - 1))))
         try:
+            if f.is_cancelled():
+                raise RuntimeError("Fixture cancelled")
             process = subprocess.Popen([str(muse), "serve", "--trust-workspace"], cwd=work, env=env,
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
                                        text=True, start_new_session=True)
-            f.register_active_pgid(process.pid)
+            if not f.register_active_pgid(process.pid):
+                raise RuntimeError("Fixture cancelled")
             thread = threading.Thread(target=reader, daemon=True)
             thread.start()
             wait(send("initialize", {"clientInfo": {"name": "fixture", "version": "1"}, "capabilities": {"userInputDialogs": False}}))
@@ -336,12 +348,9 @@ def main():
     with f.fixture_guard():
         muse, _ = f.native_binary(args.muse)
         muse = f.fixture_binary(muse, args.output)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            futures = [pool.submit(policy_lock, args, muse)]
-            futures.extend(pool.submit(exercise, args, muse, label)
-                           for label in ("unset", "empty", "custom"))
-            for future in futures:
-                future.result()
+        tasks = [(policy_lock, (args, muse))] + [(exercise, (args, muse, label))
+                                                 for label in ("unset", "empty", "custom")]
+        f.run_parallel(tasks, max_workers=3)
 
 
 if __name__ == "__main__":

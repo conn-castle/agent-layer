@@ -70,12 +70,15 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	}
 	committed = true
 
-	if err := syncDir(dir); err != nil {
+	if err := syncDirFunc(dir); err != nil {
 		return err
 	}
 
 	return nil
 }
+
+// syncDirFunc is overridden in tests to inject post-rename durability failures.
+var syncDirFunc = syncDir
 
 // SyncDir fsyncs a directory so renames inside it survive a crash. Callers
 // that publish content with rename rather than WriteFileAtomic use it to make

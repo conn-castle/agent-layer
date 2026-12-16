@@ -167,7 +167,9 @@ if ! ensure_commit "$base_sha" || ! ensure_commit "$diff_target"; then
   emit_result "true" "true" "unable to resolve git diff commits (fail closed)"
 fi
 
-primary_files="$(git diff --name-only "$base_sha" "$diff_target" 2>/dev/null || true)"
+if ! primary_files="$(git diff --no-renames --name-only "$base_sha" "$diff_target" 2>/dev/null)"; then
+  emit_result "true" "true" "git diff failed between base and head (fail closed)"
+fi
 classify_files "$primary_files"
 if [[ "$list_empty" -eq 1 ]]; then
   emit_result "true" "true" "empty diff between base and head (fail closed)"
@@ -266,7 +268,9 @@ if [[ "$event" == "pull_request" ]]; then
     if ! ensure_commit "$cand_sha"; then
       emit_result "true" "$primary_website" "unable to fetch prior full-CI commit ${cand_sha} (fail closed)"
     fi
-    delta_files="$(git diff --name-only "$cand_sha" "$head_sha" 2>/dev/null || true)"
+    if ! delta_files="$(git diff --no-renames --name-only "$cand_sha" "$head_sha" 2>/dev/null)"; then
+      emit_result "true" "true" "git diff failed against prior PR run ${cand_id} (fail closed)"
+    fi
     classify_files "$delta_files"
     if [[ "$list_empty" -eq 1 || "$list_code" == "false" ]]; then
       website_out="$primary_website"
@@ -325,7 +329,9 @@ while IFS=$'\t' read -r cand_id cand_sha; do
   if ! ensure_commit "$cand_sha"; then
     emit_result "true" "$primary_website" "unable to fetch prior full-CI main commit ${cand_sha} (fail closed)"
   fi
-  delta_files="$(git diff --name-only "$cand_sha" "$head_sha" 2>/dev/null || true)"
+  if ! delta_files="$(git diff --no-renames --name-only "$cand_sha" "$head_sha" 2>/dev/null)"; then
+    emit_result "true" "true" "git diff failed against prior push run ${cand_id} (fail closed)"
+  fi
   classify_files "$delta_files"
   if [[ "$list_empty" -eq 1 || "$list_code" == "false" ]]; then
     emit_result "false" "$primary_website" "docs-only push after passing full main CI run ${cand_id} (${cand_sha:0:12})"

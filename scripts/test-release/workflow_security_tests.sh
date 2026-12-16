@@ -563,6 +563,18 @@ run_ci_changes_tests() {
     git commit -qm "doc tweak after untested code"
     code_c5_mixed_sha="$(git rev-parse HEAD)"
 
+    # Branch 6: rename an unchanged Go file into docs/ (must trigger code=true)
+    git checkout -qb pr-rename-go "$base_sha"
+    git mv app.go docs/app.go
+    git commit -qm "rename go file into docs"
+    rename_go_sha="$(git rev-parse HEAD)"
+
+    # Branch 7: rename an unchanged website file out of site/ into docs/ (must trigger website=true)
+    git checkout -qb pr-rename-site "$base_sha"
+    git mv site/docs/init.mdx docs/moved-init.md
+    git commit -qm "rename site file into docs"
+    rename_site_sha="$(git rev-parse HEAD)"
+
     printf '%s\n' "$base_sha" > "$fixture/base_sha"
     printf '%s\n' "$docs_pr_sha" > "$fixture/docs_pr_sha"
     printf '%s\n' "$site_pr_sha" > "$fixture/site_pr_sha"
@@ -572,9 +584,11 @@ run_ci_changes_tests() {
     printf '%s\n' "$code_c2_docs_sha" > "$fixture/code_c2_docs_sha"
     printf '%s\n' "$code_c3_web_sha" > "$fixture/code_c3_web_sha"
     printf '%s\n' "$code_c5_mixed_sha" > "$fixture/code_c5_mixed_sha"
+    printf '%s\n' "$rename_go_sha" > "$fixture/rename_go_sha"
+    printf '%s\n' "$rename_site_sha" > "$fixture/rename_site_sha"
   )
 
-  local base_sha docs_pr_sha site_pr_sha planner_pr_sha manifest_pr_sha code_c1_sha code_c2_docs_sha code_c3_web_sha code_c5_mixed_sha
+  local base_sha docs_pr_sha site_pr_sha planner_pr_sha manifest_pr_sha code_c1_sha code_c2_docs_sha code_c3_web_sha code_c5_mixed_sha rename_go_sha rename_site_sha
   base_sha="$(<"$fixture/base_sha")"
   docs_pr_sha="$(<"$fixture/docs_pr_sha")"
   site_pr_sha="$(<"$fixture/site_pr_sha")"
@@ -584,6 +598,8 @@ run_ci_changes_tests() {
   code_c2_docs_sha="$(<"$fixture/code_c2_docs_sha")"
   code_c3_web_sha="$(<"$fixture/code_c3_web_sha")"
   code_c5_mixed_sha="$(<"$fixture/code_c5_mixed_sha")"
+  rename_go_sha="$(<"$fixture/rename_go_sha")"
+  rename_site_sha="$(<"$fixture/rename_site_sha")"
 
   cat >"$mock_bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -615,6 +631,27 @@ echo "unexpected gh invocation: $*" >&2
 exit 2
 EOF
   chmod +x "$mock_bin/gh"
+  local real_git
+  real_git="$(command -v git)"
+  cat >"$mock_bin/git" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "diff" && -n "\${TEST_FAIL_GIT_DIFF_CALL:-}" ]]; then
+  count_file="\${TEST_GIT_DIFF_COUNT_FILE:?}"
+  count=0
+  if [[ -f "\$count_file" ]]; then
+    count="\$(<"\$count_file")"
+  fi
+  count=\$((count + 1))
+  printf '%s' "\$count" >"\$count_file"
+  if [[ "\$count" -eq "\${TEST_FAIL_GIT_DIFF_CALL}" ]]; then
+    echo "fatal: simulated git diff failure" >&2
+    exit 128
+  fi
+fi
+exec "$real_git" "\$@"
+EOF
+  chmod +x "$mock_bin/git"
   mkdir -p "$fixture/jobs"
 
   cat >"$fixture/jobs/101.json" <<'EOF'
@@ -660,6 +697,7 @@ EOF
     local name="$1" want_code="$2" want_web="$3"
     shift 3
     local out_file="$fixture/${name}.out"
+    rm -f "$fixture/git-diff-count"
     (
       cd "$repo_dir"
       PATH="$mock_bin:$PATH" \
@@ -668,6 +706,8 @@ EOF
         TEST_PR_RUNS="$fixture/pr_runs.json" \
         TEST_JOBS_DIR="$fixture/jobs" \
         TEST_FAIL_GH="${TEST_FAIL_GH:-0}" \
+        TEST_FAIL_GIT_DIFF_CALL="${TEST_FAIL_GIT_DIFF_CALL:-}" \
+        TEST_GIT_DIFF_COUNT_FILE="$fixture/git-diff-count" \
         /bin/bash "$script" "$@"
     ) >"$out_file" 2>"$fixture/${name}.err"
     local got_code got_web
@@ -776,6 +816,32 @@ EOF
     created_at: "2026-12-01T00:00:00Z", head_branch: "main", head_sha: $sha
   }]}' >"$fixture/push_runs.json"
   run_ci_case "push-docs-only-after-red-main-fail-closed" "true" "false" \
+    --event push --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$docs_pr_sha"
+
+  # 14. Renaming unchanged code into docs/ or website files out of site/ must not hide source deletions.
+  run_ci_case "pr-rename-go-into-docs" "true" "false" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$rename_go_sha"
+  run_ci_case "pr-rename-site-into-docs" "false" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$rename_site_sha"
+
+  # 15. Any git diff failure (primary, PR reuse delta, push reuse delta) fails closed to code=true website=true.
+  jq -cn --arg sha "$base_sha" '{workflow_runs:[{
+    id: 101, event: "push", status: "completed", conclusion: "success",
+    created_at: "2026-12-01T00:00:00Z", head_branch: "main", head_sha: $sha
+  }]}' >"$fixture/push_runs.json"
+  jq -cn --arg sha "$code_c1_sha" '{workflow_runs:[{
+    id: 101, event: "pull_request", status: "completed", conclusion: "success",
+    created_at: "2026-12-01T01:00:00Z", head_branch: "pr-followup", head_sha: $sha,
+    head_repository: { full_name: "conn-castle/agent-layer" },
+    pull_requests: [{ number: 700, base: { ref: "main" } }]
+  }]}' >"$fixture/pr_runs.json"
+
+  TEST_FAIL_GIT_DIFF_CALL=1 run_ci_case "primary-diff-error-fail-closed" "true" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$docs_pr_sha"
+  TEST_FAIL_GIT_DIFF_CALL=2 run_ci_case "pr-followup-diff-error-fail-closed" "true" "true" \
+    --event pull_request --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$code_c2_docs_sha" \
+    --pr-number 700 --pr-head-ref pr-followup --pr-head-repo conn-castle/agent-layer --pr-base-ref main --pr-created-at "2026-12-01T00:30:00Z"
+  TEST_FAIL_GIT_DIFF_CALL=2 run_ci_case "push-delta-diff-error-fail-closed" "true" "true" \
     --event push --repo conn-castle/agent-layer --base-sha "$base_sha" --head-sha "$docs_pr_sha"
 
   rm -rf "$fixture"

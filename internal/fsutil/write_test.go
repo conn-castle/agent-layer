@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,6 +98,23 @@ func TestWriteFileAtomicFailures(t *testing.T) {
 		err := WriteFileAtomic(target, []byte("data"), 0644)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "rename temp file")
+	})
+
+	t.Run("sync dir error after rename", func(t *testing.T) {
+		origSyncDir := syncDirFunc
+		t.Cleanup(func() { syncDirFunc = origSyncDir })
+		syncDirFunc = func(string) error {
+			return errors.New("sync dir fail")
+		}
+
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.toml")
+		err := WriteFileAtomic(path, []byte("data"), 0644)
+		assert.EqualError(t, err, "sync dir fail")
+
+		data, readErr := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
+		require.NoError(t, readErr)
+		assert.Equal(t, "data", string(data))
 	})
 }
 
