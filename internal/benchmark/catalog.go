@@ -120,7 +120,7 @@ type providerDescriptor struct {
 	Binary            string
 	PierAgent         string
 	ClientVersion     string
-	CredentialPath    string
+	CredentialPath    string // Single-file providers only. Antigravity uses antigravityOAuthPath and the keyring.
 	PreflightEvidence string
 }
 
@@ -128,7 +128,7 @@ type providerDescriptor struct {
 var benchmarkProviders = map[string]providerDescriptor{
 	adapterCodex:       {Adapter: adapterCodex, DispatchAgent: adapterCodex, Binary: adapterCodex, PierAgent: "AgentLayerCodex", ClientVersion: CodexClientVersion, CredentialPath: ".codex/auth.json", PreflightEvidence: "codex-mcp-preflight.json"},
 	adapterClaudeCode:  {Adapter: adapterClaudeCode, DispatchAgent: providerClaude, Binary: providerClaude, PierAgent: "AgentLayerClaudeCode", ClientVersion: ClaudeClientVersion, CredentialPath: ".claude-config/.credentials.json", PreflightEvidence: "claude-mcp-preflight.txt"},
-	adapterAntigravity: {Adapter: adapterAntigravity, DispatchAgent: adapterAntigravity, Binary: "agy", PierAgent: "AgentLayerAntigravity", ClientVersion: AntigravityClientVersion, CredentialPath: antigravityUnifiedOAuthPath, PreflightEvidence: "antigravity-mcp-preflight.json"},
+	adapterAntigravity: {Adapter: adapterAntigravity, DispatchAgent: adapterAntigravity, Binary: "agy", PierAgent: "AgentLayerAntigravity", ClientVersion: AntigravityClientVersion, PreflightEvidence: "antigravity-mcp-preflight.json"},
 	adapterGrok:        {Adapter: adapterGrok, DispatchAgent: adapterGrok, Binary: adapterGrok, PierAgent: "AgentLayerGrok", ClientVersion: GrokClientVersion, CredentialPath: ".grok-config/auth.json", PreflightEvidence: "grok-mcp-preflight.json"},
 }
 

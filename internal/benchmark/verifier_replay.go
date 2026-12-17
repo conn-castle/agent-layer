@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
@@ -41,7 +42,7 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 	}
 	if request.Model.Adapter == adapterAntigravity {
 		credentialPath := filepath.Join(checkpoint.StagePath, antigravityOAuthStageFile)
-		credential, credentialErr := os.ReadFile(credentialPath) // #nosec G304 -- checkpoint stage is confined beneath the benchmark temp root.
+		credential, credentialErr := fsutil.ReadRegularFile(credentialPath)
 		if errors.Is(credentialErr, os.ErrNotExist) && !checkpoint.ArtifactsSanitizedAt.IsZero() {
 			credentialErr = nil
 		}

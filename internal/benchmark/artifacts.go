@@ -147,7 +147,7 @@ func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
 			secrets = append(secrets, []byte(value))
 		}
 	}
-	if data, err := os.ReadFile(filepath.Join(stage, antigravityOAuthStageFile)); err == nil { // #nosec G304 -- fixed file beneath the private execution stage.
+	if data, err := fsutil.ReadRegularFile(filepath.Join(stage, antigravityOAuthStageFile)); err == nil {
 		secrets = append(secrets, credentialSecretValues(data)...)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read staged Antigravity OAuth profile for artifact sanitization: %w", err)
@@ -162,7 +162,7 @@ func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
 	} {
 		// Fail loud on unreadable credential files: silently skipping them
 		// would retain artifacts containing unredacted secrets.
-		data, err := os.ReadFile(path) // #nosec G304 -- fixed repo-local credential paths.
+		data, err := fsutil.ReadRegularFile(path)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -620,6 +620,7 @@ func secretCredentialKey(key string) bool {
 		strings.HasSuffix(value, "apikey") ||
 		value == credentialKeyName ||
 		value == "email" ||
+		value == "idtokenemail" ||
 		value == "userid" ||
 		value == "teamid" ||
 		value == "principalid" ||

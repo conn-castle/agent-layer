@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
 func TestReplayableVerifierFailureRequiresProviderAndVerifierBoundaries(t *testing.T) {
@@ -322,11 +324,11 @@ func TestVerifierReplayProvenanceIsRecordedOnCanonicalReceipt(t *testing.T) {
 func TestSanitizationRedactsCredentialsFromOtherProviderArtifacts(t *testing.T) {
 	repo := t.TempDir()
 	stage := t.TempDir()
-	tokens := []string{"fixture-muse-secret", "fixture-legacy-secret", "fixture-unified-secret"}
+	tokens := []string{"fixture-muse-secret", "fixture-legacy-secret", "fixture-unified-secret", "fixture@example.invalid"}
 	mustWriteFile(t, filepath.Join(repo, ".muse-config", "muse", "auth.json"), []byte(`{"providers":{"meta":{"access_token":"`+tokens[0]+`"}}}`), 0o600)
 	agy := filepath.Join(repo, ".agy", "antigravity-cli", "antigravity-oauth-token")
 	mustWriteFile(t, agy, []byte(`{"token":{"access_token":"`+tokens[1]+`"}}`), 0o600)
-	mustWriteFile(t, agy+"-unified", []byte(`{"unified":true,"token":{"access_token":"`+tokens[2]+`"}}`), 0o600)
+	mustWriteFile(t, agy+"-unified", []byte(`{"unified":true,"id_token_email":"`+tokens[3]+`","token":{"access_token":"`+tokens[2]+`"}}`), 0o600)
 	artifact := filepath.Join(stage, "provider.log")
 	mustWriteFile(t, artifact, []byte("provider output includes "+strings.Join(tokens, " ")), 0o600)
 	if err := sanitizePierArtifacts(ExecutionRequest{RepoRoot: repo}, stage); err != nil {
@@ -355,7 +357,7 @@ func TestSanitizationFailsOnUnreadableCredentialFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(repo, ".codex", "auth.json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := sanitizePierArtifacts(ExecutionRequest{RepoRoot: repo}, stage); err == nil || !strings.Contains(err.Error(), "read credential file for artifact sanitization") {
+	if err := sanitizePierArtifacts(ExecutionRequest{RepoRoot: repo}, stage); !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), "read credential file for artifact sanitization") {
 		t.Fatalf("sanitization error = %v, want credential read failure", err)
 	}
 }

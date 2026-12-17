@@ -206,7 +206,7 @@ func TestAntigravityOAuthCredentialUsesRepoFileThenSystemKeyring(t *testing.T) {
 		t.Fatalf("repo-local Antigravity OAuth profile = %q, %v", credential, err)
 	}
 	unifiedPath := credentialPath + "-unified"
-	mustWriteFile(t, unifiedPath, []byte(`{"auth_method":"oauth","unified":true,"token":{"access_token":"unified-access","refresh_token":"unified-refresh"}}`), 0o600)
+	mustWriteFile(t, unifiedPath, []byte(`{"auth_method":"consumer","unified":true,"token":{"access_token":"unified-access","refresh_token":"unified-refresh"}}`), 0o600)
 	// The unified profile wins while both exist and still loads once the legacy file is gone.
 	for _, remove := range []string{credentialPath, unifiedPath} {
 		credential, err = benchmarkAntigravityOAuthCredential(t.Context(), repository)
