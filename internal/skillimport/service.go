@@ -47,19 +47,13 @@ func NewSourceOnly(root string) *Service {
 	return s
 }
 
-// NewUserConfig returns a service bound to a machine-level User Config directory.
-func NewUserConfig(dir string) *Service {
+// NewUserConfig returns a skills or instructions service bound to a
+// machine-level User Config directory.
+func NewUserConfig(dir string, instructions bool) *Service {
 	s := New(dir)
 	s.userConfig = true
+	s.instructions = instructions
 	s.deferProjection = true
-	return s
-}
-
-// NewUserConfigInstructions returns an instructions service bound to a
-// machine-level User Config directory.
-func NewUserConfigInstructions(dir string) *Service {
-	s := NewUserConfig(dir)
-	s.instructions = true
 	return s
 }
 
@@ -78,43 +72,27 @@ type blockContext struct {
 // trees, and lock file. Orphaned imported directories fail every operation
 // before fn runs.
 func (s *Service) withLockedState(ctx context.Context, fn func(st *state) error) error {
+	paths := config.DefaultPaths(s.root)
+	lock := projectlock.WithContext
 	if s.userConfig {
-		exists, err := config.UserConfigExists(s.root)
-		if err != nil {
+		paths = config.UserPaths(s.root)
+		lock = projectlock.WithDirContext
+		if exists, err := config.UserConfigExists(s.root); err != nil {
 			return err
+		} else if !exists {
+			return fmt.Errorf("user config is not initialized at %s (run 'al init --user-config' first)", paths.ConfigPath)
 		}
-		if !exists {
-			return fmt.Errorf("user config is not initialized at %s (run 'al init --user-config' first)", config.UserPaths(s.root).ConfigPath)
-		}
-		return projectlock.WithDirContext(ctx, s.sys, s.root, func() error {
-			if err := skilljournal.RecoverBothInDir(s.root); err != nil {
-				return err
-			}
-			if s.instructions {
-				if err := config.ValidateInstructionRootsWithPathsFS(os.DirFS(s.root), s.root, config.UserPaths(s.root)); err != nil {
-					return err
-				}
-			}
-			st, err := loadStateForScope(s.root, s.instructions, true, stateView{})
-			if err != nil {
-				return err
-			}
-			if err := failOnOrphans(st); err != nil {
-				return err
-			}
-			return fn(st)
-		})
 	}
-	return projectlock.WithContext(ctx, s.sys, s.root, func() error {
-		if err := sync.RecoverInterruptedImport(s.root); err != nil {
+	return lock(ctx, s.sys, s.root, func() error {
+		if err := skilljournal.RecoverBothInDir(paths.BaseDir); err != nil {
 			return err
 		}
 		if s.instructions {
-			if err := config.ValidateInstructionRootsFS(os.DirFS(s.root), s.root); err != nil {
+			if err := config.ValidateInstructionRootsWithPathsFS(os.DirFS(s.root), s.root, paths); err != nil {
 				return err
 			}
 		}
-		st, err := loadState(s.root, s.instructions)
+		st, err := loadStateForScope(s.root, s.instructions, s.userConfig, stateView{})
 		if err != nil {
 			return err
 		}

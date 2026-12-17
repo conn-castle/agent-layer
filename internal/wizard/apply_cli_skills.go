@@ -149,7 +149,7 @@ func computeSkillsChangeSet(ctx context.Context, root string, choices *Choices) 
 	}
 
 	if choices.InstructionSetTouched {
-		if err := appendInstructionChanges(ctx, root, choices.InstructionSet, choices.UserConfigInstructions, &out); err != nil {
+		if err := appendInstructionChanges(ctx, root, choices.InstructionSet, &out); err != nil {
 			return skillsChangeSet{}, err
 		}
 	}
@@ -225,14 +225,14 @@ func appendRemoteCatalogChanges(ctx context.Context, root string, entry template
 	return nil
 }
 
-func appendInstructionChanges(ctx context.Context, root string, set InstructionSet, userProvided []string, out *skillsChangeSet) error {
+func appendInstructionChanges(ctx context.Context, root string, set InstructionSet, out *skillsChangeSet) error {
 	switch set {
 	case InstructionSetNone, "":
 		return nil
 	case InstructionSetRules:
-		return appendMissingInstructionFiles(ctx, root, []string{rulesInstructionName}, userProvided, out)
+		return appendMissingInstructionFiles(ctx, root, []string{rulesInstructionName}, out)
 	case InstructionSetRulesAndMemory:
-		if err := appendMissingInstructionFiles(ctx, root, []string{rulesInstructionName, memoryInstructionName}, userProvided, out); err != nil {
+		if err := appendMissingInstructionFiles(ctx, root, []string{rulesInstructionName, memoryInstructionName}, out); err != nil {
 			return err
 		}
 		memoryAdds, err := listMissingMemoryFiles(root, filepath.Join(root, "docs", "agent-layer"))
@@ -251,7 +251,7 @@ func appendInstructionChanges(ctx context.Context, root string, set InstructionS
 	}
 }
 
-func appendMissingInstructionFiles(ctx context.Context, root string, names []string, userProvided []string, out *skillsChangeSet) error {
+func appendMissingInstructionFiles(ctx context.Context, root string, names []string, out *skillsChangeSet) error {
 	raw, err := os.ReadFile(config.DefaultPaths(root).ConfigPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -264,21 +264,12 @@ func appendMissingInstructionFiles(ctx context.Context, root string, names []str
 	if err != nil {
 		return err
 	}
-	userProvidedSet := make(map[string]bool, len(userProvided))
-	for _, name := range userProvided {
-		userProvidedSet[strings.ToLower(name)] = true
-	}
-	if len(userProvidedSet) == 0 {
-		userInstructions, _, err := effectiveUserConfigState(ctx, cfg)
-		if err != nil {
-			return err
-		}
-		for _, name := range effectiveUserStandardInstructions(userInstructions) {
-			userProvidedSet[strings.ToLower(name)] = true
-		}
+	userInstructions, _, err := effectiveUserConfigState(ctx, cfg)
+	if err != nil {
+		return err
 	}
 	for _, name := range names {
-		if userProvidedSet[strings.ToLower(name)] {
+		if userInstructions[name] {
 			out.importPreview = append(out.importPreview, fmt.Sprintf("%s is already provided by User Config; skipping project import", name))
 			continue
 		}

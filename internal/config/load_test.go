@@ -975,7 +975,6 @@ func TestComposeUserConfig(t *testing.T) {
 	boolPtr := func(v bool) *bool { return &v }
 	makeUser := func() *LoadedUserConfig {
 		return &LoadedUserConfig{
-			Dir: "/user/cfg",
 			Instructions: []InstructionFile{
 				{Name: "rules.md", Content: "user-rules", SourcePath: "/user/cfg/instructions/rules.md", Scope: ScopeUser},
 				{Name: "personal.md", Content: "user-personal", SourcePath: "/user/cfg/instructions/personal.md", Scope: ScopeUser},
@@ -1011,14 +1010,14 @@ func TestComposeUserConfig(t *testing.T) {
 
 		gotInstr := make([]string, len(proj.Instructions))
 		for i, inst := range proj.Instructions {
-			gotInstr[i] = inst.Name + ":" + string(inst.EffectiveScope())
+			gotInstr[i] = inst.Name + ":" + string(inst.Scope)
 		}
 		if !slices.Equal(gotInstr, []string{"personal.md:user", "Rules.md:project", "conventions.md:project"}) {
 			t.Fatalf("instructions = %v", gotInstr)
 		}
 		gotSkills := make([]string, len(proj.Skills))
 		for i, sk := range proj.Skills {
-			gotSkills[i] = sk.Name + ":" + string(sk.EffectiveScope())
+			gotSkills[i] = sk.Name + ":" + string(sk.Scope)
 		}
 		if !slices.Equal(gotSkills, []string{"playwright:user", "repo-only:project", "shared:project"}) {
 			t.Fatalf("skills = %v", gotSkills)

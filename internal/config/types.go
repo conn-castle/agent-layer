@@ -374,15 +374,6 @@ type InstructionFile struct {
 	Content    string
 	SourcePath string
 	Scope      Scope
-	Imported   bool
-}
-
-// EffectiveScope returns Scope when set, otherwise ScopeProject.
-func (f InstructionFile) EffectiveScope() Scope {
-	if f.Scope == "" {
-		return ScopeProject
-	}
-	return f.Scope
 }
 
 // Skill carries validated identity, provenance, and the exact canonical tree.
@@ -401,19 +392,10 @@ type Skill struct {
 	Scope Scope
 }
 
-// EffectiveScope returns Scope when set, otherwise ScopeProject.
-func (s Skill) EffectiveScope() Scope {
-	if s.Scope == "" {
-		return ScopeProject
-	}
-	return s.Scope
-}
-
 // ShadowedItem records a user-scoped instruction or skill shadowed by a
 // same-named item in Project Config.
 type ShadowedItem struct {
 	Name          string
-	UserSource    string
 	ProjectSource string
 }
 
@@ -421,7 +403,6 @@ type ShadowedItem struct {
 // loading and composing a ProjectConfig.
 type UserConfigReport struct {
 	Path                         string
-	Present                      bool
 	Active                       bool
 	DisabledByEnv                bool
 	DisabledByProject            bool
@@ -429,8 +410,6 @@ type UserConfigReport struct {
 	ComposedSkills               []string
 	ShadowedInstructions         []ShadowedItem
 	ShadowedSkills               []ShadowedItem
-	ExcludedInstructions         []string
-	ExcludedSkills               []string
 	UnmatchedExcludeInstructions []string
 	UnmatchedExcludeSkills       []string
 }

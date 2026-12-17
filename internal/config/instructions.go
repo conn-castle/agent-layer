@@ -110,12 +110,12 @@ func UnconfiguredLocalInstruction(source string) error {
 
 // LoadOrderedInstructionsFS validates completeness before reading any projected output.
 func LoadOrderedInstructionsFS(fsys fs.FS, root string, cfg InstructionsConfig) ([]InstructionFile, error) {
-	return LoadOrderedInstructionsWithPathsFS(fsys, root, DefaultPaths(root), cfg, ScopeProject)
+	return loadOrderedInstructions(fsys, root, DefaultPaths(root), cfg, ScopeProject)
 }
 
-// LoadOrderedInstructionsWithPathsFS validates completeness and loads ordered
+// loadOrderedInstructions validates completeness and loads ordered
 // instructions from the resolved config paths for the given scope.
-func LoadOrderedInstructionsWithPathsFS(fsys fs.FS, root string, paths Paths, cfg InstructionsConfig, scope Scope) ([]InstructionFile, error) {
+func loadOrderedInstructions(fsys fs.FS, root string, paths Paths, cfg InstructionsConfig, scope Scope) ([]InstructionFile, error) {
 	if err := ValidateInstructionRootsWithPathsFS(fsys, root, paths); err != nil {
 		return nil, err
 	}
@@ -129,14 +129,13 @@ func LoadOrderedInstructionsWithPathsFS(fsys fs.FS, root string, paths Paths, cf
 	type positioned struct {
 		name, dir string
 		order     int
-		imported  bool
 	}
 	var files []positioned
 	localNames, importedNames := map[string]bool{}, map[string]bool{}
 	for _, local := range cfg.Local {
 		name := local.Selectors[0]
 		localNames[name] = true
-		files = append(files, positioned{name: name, dir: paths.InstructionsDir, order: *local.Order})
+		files = append(files, positioned{name, paths.InstructionsDir, *local.Order})
 	}
 	var lock *skilllock.File
 	lockData, err := readFileFS(fsys, root, paths.InstructionsLockPath)
@@ -159,7 +158,7 @@ func LoadOrderedInstructionsWithPathsFS(fsys fs.FS, root string, paths Paths, cf
 		if !ok || entry.Repository != NormalizeSkillRepository(imp.Repository) || entry.Selector != imp.Selectors[0] {
 			return nil, fmt.Errorf("instruction %s has no matching lock ownership", name)
 		}
-		files = append(files, positioned{name: name, dir: paths.ImportedInstructionsDir, order: *imp.Order, imported: true})
+		files = append(files, positioned{name, paths.ImportedInstructionsDir, *imp.Order})
 	}
 	for _, tier := range []struct {
 		dir   string
@@ -211,7 +210,6 @@ func LoadOrderedInstructionsWithPathsFS(fsys fs.FS, root string, paths Paths, cf
 			Content:    strings.TrimPrefix(string(data), "\ufeff"),
 			SourcePath: fullPath,
 			Scope:      scope,
-			Imported:   file.imported,
 		})
 	}
 	return out, nil

@@ -20,12 +20,12 @@ import (
 // an imported directory with no lock entry is an actionable error, and one
 // normalized skill name may not exist in both tiers.
 func CombineImportedSkillsFS(fsys fs.FS, root string, user []Skill) ([]Skill, error) {
-	return CombineImportedSkillsWithPathsFS(fsys, root, DefaultPaths(root), user)
+	return combineImportedSkills(fsys, root, DefaultPaths(root), user)
 }
 
-// CombineImportedSkillsWithPathsFS loads the imported skill tier under paths
+// combineImportedSkills loads the imported skill tier under paths
 // and merges it with local into one sorted skill set.
-func CombineImportedSkillsWithPathsFS(fsys fs.FS, root string, paths Paths, local []Skill) ([]Skill, error) {
+func combineImportedSkills(fsys fs.FS, root string, paths Paths, local []Skill) ([]Skill, error) {
 	imported, err := LoadImportedSkillsFS(fsys, root, paths.ImportedSkillsDir)
 	if err != nil {
 		return nil, err

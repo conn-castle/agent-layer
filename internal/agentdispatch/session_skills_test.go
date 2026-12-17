@@ -642,7 +642,7 @@ func TestDispatchOptionsAndSessionSkillsWithUserConfig(t *testing.T) {
 	}
 
 	// Effective user-scoped skills participate in --allow-skill and --no-skills identically to project skills.
-	project, err := sync.LoadLockedSourcesForWorkspaceWithEnv(t.Context(), sync.RealSystem{}, root, root, env)
+	project, err := sync.LoadLockedSourcesForWorkspace(t.Context(), sync.RealSystem{}, root, root, env)
 	mustNoErr(t, err)
 	_, err = sync.RunLockedProjectForWorkspace(sync.RealSystem{}, root, root, project)
 	mustNoErr(t, err)

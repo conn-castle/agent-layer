@@ -28,7 +28,16 @@ type Paths struct {
 
 // DefaultPaths returns the default config paths for a repo root.
 func DefaultPaths(root string) Paths {
-	base := filepath.Join(root, ".agent-layer")
+	return pathsUnder(root, filepath.Join(root, ".agent-layer"))
+}
+
+// UserPaths returns the resolved config paths for a machine-level User Config directory.
+func UserPaths(dir string) Paths {
+	dir = filepath.Clean(dir)
+	return pathsUnder(dir, dir)
+}
+
+func pathsUnder(root, base string) Paths {
 	return Paths{
 		Root:                    root,
 		BaseDir:                 base,
@@ -41,22 +50,5 @@ func DefaultPaths(root string) Paths {
 		ImportedInstructionsDir: filepath.Join(base, "instructions-imported"),
 		InstructionsLockPath:    filepath.Join(base, "instructions.lock.json"),
 		CommandsAllow:           filepath.Join(base, "commands.allow"),
-	}
-}
-
-// UserPaths returns the resolved config paths for a machine-level User Config directory.
-func UserPaths(dir string) Paths {
-	clean := filepath.Clean(dir)
-	return Paths{
-		Root:                    clean,
-		BaseDir:                 clean,
-		ConfigPath:              filepath.Join(clean, "config.toml"),
-		EnvPath:                 filepath.Join(clean, ".env"),
-		InstructionsDir:         filepath.Join(clean, "instructions"),
-		SkillsDir:               filepath.Join(clean, "skills"),
-		ImportedSkillsDir:       filepath.Join(clean, ImportedSkillsDirName),
-		SkillsLockPath:          filepath.Join(clean, SkillsLockFileName),
-		ImportedInstructionsDir: filepath.Join(clean, "instructions-imported"),
-		InstructionsLockPath:    filepath.Join(clean, "instructions.lock.json"),
 	}
 }

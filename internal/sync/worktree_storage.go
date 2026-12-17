@@ -176,7 +176,7 @@ func linkedWorktreeSyncFingerprint(sys System, configRoot, workspaceRoot string,
 		writeHashField(h, data)
 	}
 	for _, instr := range project.Instructions {
-		if instr.EffectiveScope() == config.ScopeUser {
+		if instr.Scope == config.ScopeUser {
 			continue
 		}
 		writeHashField(h, []byte("instr:"+instr.Name))
@@ -184,7 +184,7 @@ func linkedWorktreeSyncFingerprint(sys System, configRoot, workspaceRoot string,
 	}
 	skills := make([]config.Skill, 0, len(project.Skills))
 	for _, skill := range project.Skills {
-		if skill.EffectiveScope() == config.ScopeUser {
+		if skill.Scope == config.ScopeUser {
 			continue
 		}
 		skills = append(skills, skill)
@@ -216,13 +216,13 @@ func linkedWorktreeUserSyncFingerprint(project *config.ProjectConfig) string {
 	}
 	var userInstructions []config.InstructionFile
 	for _, instr := range project.Instructions {
-		if instr.EffectiveScope() == config.ScopeUser {
+		if instr.Scope == config.ScopeUser {
 			userInstructions = append(userInstructions, instr)
 		}
 	}
 	var userSkills []config.Skill
 	for _, skill := range project.Skills {
-		if skill.EffectiveScope() == config.ScopeUser {
+		if skill.Scope == config.ScopeUser {
 			userSkills = append(userSkills, skill)
 		}
 	}

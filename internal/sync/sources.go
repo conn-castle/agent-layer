@@ -87,58 +87,50 @@ func loadSourcesLockedForWorkspaceWithEnv(ctx context.Context, sys System, fsys 
 	if err != nil {
 		return nil, err
 	}
-	if err := composeUserConfigLocked(ctx, sys, project, env); err != nil {
+	if err := ComposeUserConfig(ctx, sys, project, env); err != nil {
 		return nil, err
 	}
 	return project, nil
 }
 
-func composeUserConfigLocked(ctx context.Context, sys System, project *config.ProjectConfig, env []string) error {
+// ComposeUserConfig composes machine-level User Config into project under the
+// user-scope lock, resolving User Config settings from env when non-nil.
+// Callers holding the project lock keep the ProjectLock -> UserLock ordering.
+func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string) error {
+	// When neither an absolute XDG_CONFIG_HOME nor a home directory is
+	// available (e.g. `env -i`), User Config is absent so ordinary project
+	// sync/launch/dispatch preserve zero-breaking-change behavior.
+	userDir, dirErr := resolveUserConfigDir(env)
 	disabled := userConfigDisabled(sys, env)
-	if disabled {
-		dir, _ := resolveUserConfigDir(env)
-		config.ComposeUserConfig(project, nil, dir, true)
-		return nil
-	}
-	if !config.UserConfigEnabled(project.Config) {
-		dir, _ := resolveUserConfigDir(env)
-		config.ComposeUserConfig(project, nil, dir, false)
-		return nil
-	}
-	userDir, err := resolveUserConfigDir(env)
-	if err != nil {
-		// When neither an absolute XDG_CONFIG_HOME nor a home directory is
-		// available (e.g. `env -i`), treat User Config as absent so ordinary
-		// project sync/launch/dispatch preserve zero-breaking-change behavior.
-		config.ComposeUserConfig(project, nil, "", false)
+	if disabled || dirErr != nil || !config.UserConfigEnabled(project.Config) {
+		config.ComposeUserConfig(project, nil, userDir, disabled)
 		return nil //nolint:nilerr // Unresolvable HOME/XDG means no User Config is configured.
 	}
 	exists, err := config.UserConfigExists(userDir)
 	if err != nil {
 		return err
 	}
-	if !exists {
-		config.ComposeUserConfig(project, nil, userDir, false)
-		return nil
-	}
 	var loadedUser *config.LoadedUserConfig
-	if err := projectlock.WithDirContext(ctx, sys, userDir, func() error {
-		pending, stagingErr := skilljournal.HasPendingStagingInDir(userDir)
-		if stagingErr != nil {
-			return stagingErr
+	if exists {
+		err = projectlock.WithDirContext(ctx, sys, userDir, func() error {
+			pending, stagingErr := skilljournal.HasPendingStagingInDir(userDir)
+			if stagingErr != nil {
+				return stagingErr
+			}
+			if pending != "" {
+				return fmt.Errorf("unfinished User Config import transaction at %s; run an 'al skills' or 'al instructions' command with '--user-config' to recover", pending)
+			}
+			stillExists, existsErr := config.UserConfigExists(userDir)
+			if existsErr != nil || !stillExists {
+				return existsErr
+			}
+			var loadErr error
+			loadedUser, loadErr = config.LoadUserConfig(userDir)
+			return loadErr
+		})
+		if err != nil {
+			return err
 		}
-		if pending != "" {
-			return fmt.Errorf("unfinished User Config import transaction at %s; run an 'al skills' or 'al instructions' command with '--user-config' to recover", pending)
-		}
-		stillExists, existsErr := config.UserConfigExists(userDir)
-		if existsErr != nil || !stillExists {
-			return existsErr
-		}
-		var loadErr error
-		loadedUser, loadErr = config.LoadUserConfig(userDir)
-		return loadErr
-	}); err != nil {
-		return err
 	}
 	config.ComposeUserConfig(project, loadedUser, userDir, false)
 	return nil
@@ -210,19 +202,13 @@ func removeEmptyDeployedSkillDirs(sys System, root string) error {
 // snapshot. It is the entry point for callers that need the validated snapshot
 // but do not perform their own writes under the lock.
 func LoadLockedSources(sys System, root string) (*config.ProjectConfig, error) {
-	return LoadLockedSourcesForWorkspace(sys, root, root)
+	return LoadLockedSourcesForWorkspace(context.Background(), sys, root, root, nil)
 }
 
 // LoadLockedSourcesForWorkspace acquires configRoot's project lock and returns
-// the combined source snapshot anchored to workspaceRoot.
-func LoadLockedSourcesForWorkspace(sys System, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
-	return LoadLockedSourcesForWorkspaceWithEnv(context.Background(), sys, configRoot, workspaceRoot, nil)
-}
-
-// LoadLockedSourcesForWorkspaceWithEnv acquires configRoot's project lock and
-// returns the combined source snapshot anchored to workspaceRoot, resolving
-// User Config settings from env when non-nil.
-func LoadLockedSourcesForWorkspaceWithEnv(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
+// the combined source snapshot anchored to workspaceRoot, resolving User
+// Config settings from env when non-nil.
+func LoadLockedSourcesForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
 	var project *config.ProjectConfig
 	err := WithLockedProjectForWorkspaceWithEnv(ctx, sys, configRoot, workspaceRoot, env, func(loaded *config.ProjectConfig) error {
 		project = loaded

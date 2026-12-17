@@ -195,22 +195,13 @@ func ensureLockedProjectForWorkspaceContext(ctx context.Context, sys System, con
 func refreshLinkedWorktreeUserConfig(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	agents := project.Config.Agents
 	sharedSkills := config.SharedAgentSkillsEnabled(agents)
-	claudeEnabled := config.IsAgentEnabled(agents.Claude.Enabled)
-	claudeVSCodeEnabled := config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
+	claudeSkills := config.IsAgentEnabled(agents.Claude.Enabled) || config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
 
-	checkPaths := []string{agentInstructionsPath, ClaudeInstructionsPath, copilotInstructionsPath}
-	if sharedSkills || claudeEnabled || claudeVSCodeEnabled {
-		skills, err := validateProjectionSkills(project.Skills)
-		if err != nil {
-			return err
-		}
-		if sharedSkills {
-			checkPaths = append(checkPaths, skillProjectionPaths(agentSkillsPath, skills, false)...)
-		}
-		if claudeEnabled || claudeVSCodeEnabled {
-			checkPaths = append(checkPaths, skillProjectionPaths(claudeSkillsPath, skills, sharedSkills)...)
-		}
+	skillPaths, err := skillOutputPaths(project.Skills, sharedSkills, claudeSkills)
+	if err != nil {
+		return err
 	}
+	checkPaths := append([]string{agentInstructionsPath, ClaudeInstructionsPath, copilotInstructionsPath}, skillPaths...)
 	if err := verifyUserConfigGitignoreCoverage(ctx, workspaceRoot, checkPaths, true); err != nil {
 		return err
 	}
@@ -220,13 +211,13 @@ func refreshLinkedWorktreeUserConfig(ctx context.Context, sys System, configRoot
 			return writeInstructionShimsForWorkspace(sys, configRoot, workspaceRoot, project.Instructions)
 		},
 	}
-	if sharedSkills && (claudeEnabled || claudeVSCodeEnabled) {
+	if sharedSkills && claudeSkills {
 		steps = append(steps, func() error { return writeLinkedSkillRoots(sys, workspaceRoot, project.Skills) })
 	} else {
 		if sharedSkills {
 			steps = append(steps, func() error { return WriteAgentSkills(sys, workspaceRoot, project.Skills) })
 		}
-		if claudeEnabled || claudeVSCodeEnabled {
+		if claudeSkills {
 			steps = append(steps, func() error { return WriteClaudeSkills(sys, workspaceRoot, project.Skills) })
 		}
 	}
@@ -313,7 +304,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	sharedSkills := config.SharedAgentSkillsEnabled(agents)
 	claudeEnabled := config.IsAgentEnabled(agents.Claude.Enabled)
 	claudeVSCodeEnabled := config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
-	userPaths, err := userConfigOutputPaths(project, sharedSkills, claudeEnabled, claudeVSCodeEnabled)
+	userPaths, err := userConfigOutputPaths(project, sharedSkills, claudeEnabled || claudeVSCodeEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -699,37 +690,48 @@ func gitIgnoresWorkspacePaths(ctx context.Context, workspaceRoot string, paths [
 
 // userConfigOutputPaths returns the relative workspace paths that will receive
 // machine-level User Config instructions or skills during projection.
-func userConfigOutputPaths(project *config.ProjectConfig, sharedSkills, claudeEnabled, claudeVSCodeEnabled bool) ([]string, error) {
-	if project == nil {
-		return nil, nil
-	}
+func userConfigOutputPaths(project *config.ProjectConfig, sharedSkills, claudeSkills bool) ([]string, error) {
 	var paths []string
 	if slices.ContainsFunc(project.Instructions, func(instr config.InstructionFile) bool {
-		return instr.EffectiveScope() == config.ScopeUser
+		return instr.Scope == config.ScopeUser
 	}) {
 		paths = append(paths, agentInstructionsPath, ClaudeInstructionsPath, copilotInstructionsPath)
 	}
-	if sharedSkills || claudeEnabled || claudeVSCodeEnabled {
-		var userSkills []config.Skill
-		for _, skill := range project.Skills {
-			if skill.EffectiveScope() == config.ScopeUser {
-				userSkills = append(userSkills, skill)
-			}
-		}
-		if len(userSkills) > 0 {
-			validated, err := validateProjectionSkills(userSkills)
-			if err != nil {
-				return nil, err
-			}
-			if sharedSkills {
-				paths = append(paths, skillProjectionPaths(agentSkillsPath, validated, false)...)
-			}
-			if claudeEnabled || claudeVSCodeEnabled {
-				paths = append(paths, skillProjectionPaths(claudeSkillsPath, validated, sharedSkills)...)
-			}
+	var userSkills []config.Skill
+	for _, skill := range project.Skills {
+		if skill.Scope == config.ScopeUser {
+			userSkills = append(userSkills, skill)
 		}
 	}
+	skillPaths, err := skillOutputPaths(userSkills, sharedSkills, claudeSkills)
+	return append(paths, skillPaths...), err
+}
+
+// skillOutputPaths returns the relative workspace paths skills project to
+// under the enabled skill roots.
+func skillOutputPaths(skills []config.Skill, sharedSkills, claudeSkills bool) ([]string, error) {
+	if len(skills) == 0 || (!sharedSkills && !claudeSkills) {
+		return nil, nil
+	}
+	validated, err := validateProjectionSkills(skills)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	if sharedSkills {
+		paths = skillProjectionPaths(agentSkillsPath, validated, false)
+	}
+	if claudeSkills {
+		paths = append(paths, skillProjectionPaths(claudeSkillsPath, validated, sharedSkills)...)
+	}
 	return paths, nil
+}
+
+// gitCoverageChecks collects the relative paths under dir that must be
+// Git-ignored and untracked, or (beneath symlinks) absent from Git's index.
+type gitCoverageChecks struct {
+	dir           string
+	ignore, index []string
 }
 
 // verifyUserConfigGitignoreCoverage ensures that outputs receiving personal
@@ -755,7 +757,7 @@ func verifyUserConfigGitignoreCoverage(ctx context.Context, workspaceRoot string
 	if err != nil {
 		return fmt.Errorf("resolve workspace path %s before writing User Config projections: %w", workspaceRoot, err)
 	}
-	gitRoot, inGit, err := projectroot.FindGitRoot(absWS)
+	gitRootDir, inGit, err := projectroot.FindGitRoot(absWS)
 	if err != nil {
 		return fmt.Errorf("check Git repository status for %s before writing User Config projections: %w", workspaceRoot, err)
 	}
@@ -765,14 +767,15 @@ func verifyUserConfigGitignoreCoverage(ctx context.Context, workspaceRoot string
 		}
 		return fmt.Errorf("verify Git ignore coverage before writing User Config projections in %s: workspace is not inside a Git repository", workspaceRoot)
 	}
-	canonicalGitRoot, err := filepath.EvalSymlinks(gitRoot)
+	canonicalGitRoot, err := filepath.EvalSymlinks(gitRootDir)
 	if err != nil {
-		return fmt.Errorf("resolve Git repository root %s before writing User Config projections: %w", gitRoot, err)
+		return fmt.Errorf("resolve Git repository root %s before writing User Config projections: %w", gitRootDir, err)
 	}
 
-	var plan gitCoveragePlan
+	ws := &gitCoverageChecks{dir: workspaceRoot}
+	gitRoot := &gitCoverageChecks{dir: canonicalGitRoot}
 	for _, p := range paths {
-		if err := classifyUserConfigCoveragePath(workspaceRoot, canonicalGitRoot, p, &plan); err != nil {
+		if err := classifyUserConfigCoveragePath(ws, gitRoot, p); err != nil {
 			return err
 		}
 	}
@@ -784,57 +787,23 @@ func verifyUserConfigGitignoreCoverage(ctx context.Context, workspaceRoot string
 	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	for _, check := range []struct {
-		dir   string
-		paths []string
-	}{
-		{dir: workspaceRoot, paths: plan.wsIndex},
-		{dir: canonicalGitRoot, paths: plan.gitRootIndex},
-	} {
-		if len(check.paths) == 0 {
-			continue
+	for _, checks := range []*gitCoverageChecks{ws, gitRoot} {
+		covered := true
+		tracked, checkErr := runner.HasTrackedWorktreePaths(runCtx, checks.dir, checks.index)
+		if checkErr == nil && !tracked && len(checks.ignore) > 0 {
+			covered, checkErr = runner.IgnoredWorktreePaths(runCtx, checks.dir, checks.ignore)
 		}
-		tracked, trackErr := runner.HasTrackedWorktreePaths(runCtx, check.dir, check.paths)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if trackErr != nil {
-			return fmt.Errorf("verify Git index coverage before writing User Config projections in %s: %w; run `al sync` to update .gitignore", workspaceRoot, trackErr)
-		}
-		if tracked {
-			return fmt.Errorf("refusing to write User Config projections in %s because one or more managed output paths are tracked by Git or not Git-ignored; untrack them (for example `git rm --cached`) or update .agent-layer/gitignore.block and rerun `al sync`", workspaceRoot)
-		}
-	}
-
-	for _, check := range []struct {
-		dir   string
-		paths []string
-	}{
-		{dir: workspaceRoot, paths: plan.wsIgnore},
-		{dir: canonicalGitRoot, paths: plan.gitRootIgnore},
-	} {
-		if len(check.paths) == 0 {
-			continue
-		}
-		ignored, checkErr := runner.IgnoredWorktreePaths(runCtx, check.dir, check.paths)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if checkErr != nil {
 			return fmt.Errorf("verify Git ignore coverage before writing User Config projections in %s: %w; run `al sync` to update .gitignore", workspaceRoot, checkErr)
 		}
-		if !ignored {
+		if tracked || !covered {
 			return fmt.Errorf("refusing to write User Config projections in %s because one or more managed output paths are tracked by Git or not Git-ignored; untrack them (for example `git rm --cached`) or update .agent-layer/gitignore.block and rerun `al sync`", workspaceRoot)
 		}
 	}
 	return nil
-}
-
-type gitCoveragePlan struct {
-	wsIgnore      []string
-	wsIndex       []string
-	gitRootIgnore []string
-	gitRootIndex  []string
 }
 
 func appendUniquePath(dst []string, paths ...string) []string {
@@ -846,66 +815,44 @@ func appendUniquePath(dst []string, paths ...string) []string {
 	return dst
 }
 
-func classifyUserConfigCoveragePath(workspaceRoot, canonicalGitRoot, relPath string, plan *gitCoveragePlan) error {
-	cleanRel := filepath.ToSlash(filepath.Clean(relPath))
-	isSkillOutput := cleanRel == agentSkillsPath || strings.HasPrefix(cleanRel, agentSkillsPath+"/") ||
-		cleanRel == claudeSkillsPath || strings.HasPrefix(cleanRel, claudeSkillsPath+"/")
-
-	curBase := workspaceRoot
-	curRel := cleanRel
-	inGitRootBase := false
+func classifyUserConfigCoveragePath(ws, gitRoot *gitCoverageChecks, relPath string) error {
+	cur, curRel := ws, filepath.ToSlash(filepath.Clean(relPath))
+	isSkillOutput := isSkillOutputPath(curRel)
 
 	const maxSymlinkHops = 8
 	for hop := 0; hop < maxSymlinkHops; hop++ {
-		symRel, restRel, found, err := findShallowestSymlinkAncestor(curBase, curRel)
+		symRel, restRel, found, err := findShallowestSymlinkAncestor(cur.dir, curRel)
 		if err != nil {
 			return fmt.Errorf("inspect path %s before writing User Config projections: %w", relPath, err)
 		}
 		if !found {
-			if inGitRootBase {
-				plan.gitRootIgnore = appendUniquePath(plan.gitRootIgnore, curRel)
-			} else {
-				plan.wsIgnore = appendUniquePath(plan.wsIgnore, curRel)
-			}
+			cur.ignore = appendUniquePath(cur.ignore, curRel)
 			return nil
 		}
-
-		if isReplacedSkillRootSymlink(symRel, isSkillOutput, inGitRootBase) {
-			if inGitRootBase {
-				plan.gitRootIgnore = appendUniquePath(plan.gitRootIgnore, symRel)
-				plan.gitRootIndex = appendUniquePath(plan.gitRootIndex, symRel, curRel)
-			} else {
-				plan.wsIgnore = appendUniquePath(plan.wsIgnore, symRel)
-				plan.wsIndex = appendUniquePath(plan.wsIndex, symRel, curRel)
-			}
+		if isSkillOutput && isReplacedSkillRootSymlink(symRel, cur == gitRoot) {
+			cur.ignore = appendUniquePath(cur.ignore, symRel)
+			cur.index = appendUniquePath(cur.index, symRel, curRel)
 			return nil
 		}
 
 		// Followed directory symlink (for example a user-relocated .claude).
-		if inGitRootBase {
-			plan.gitRootIndex = appendUniquePath(plan.gitRootIndex, curRel)
-		} else {
-			plan.wsIndex = appendUniquePath(plan.wsIndex, curRel)
-		}
-		resolvedSym, err := filepath.EvalSymlinks(filepath.Join(curBase, filepath.FromSlash(symRel)))
+		cur.index = appendUniquePath(cur.index, curRel)
+		resolvedSym, err := filepath.EvalSymlinks(filepath.Join(cur.dir, filepath.FromSlash(symRel)))
 		if err != nil {
 			return fmt.Errorf("resolve symlink %s before writing User Config projections: %w", symRel, err)
 		}
-		resolvedDest := filepath.Join(resolvedSym, filepath.FromSlash(restRel))
-		relToGit, relErr := filepath.Rel(canonicalGitRoot, resolvedDest)
+		relToGit, relErr := filepath.Rel(gitRoot.dir, filepath.Join(resolvedSym, filepath.FromSlash(restRel)))
 		if relErr != nil || relToGit == ".." || strings.HasPrefix(relToGit, ".."+string(filepath.Separator)) || filepath.IsAbs(relToGit) {
 			// Target resolves outside this Git repository's working tree.
 			return nil //nolint:nilerr // Unrelated path roots lie outside this repository.
 		}
-		curBase = canonicalGitRoot
-		curRel = filepath.ToSlash(relToGit)
-		inGitRootBase = true
+		cur, curRel = gitRoot, filepath.ToSlash(relToGit)
 	}
 	return fmt.Errorf("too many symlink hops while verifying Git ignore coverage for %s", relPath)
 }
 
 func findShallowestSymlinkAncestor(baseDir, relPath string) (string, string, bool, error) {
-	parts := strings.Split(filepath.ToSlash(filepath.Clean(relPath)), "/")
+	parts := strings.Split(relPath, "/")
 	for i := 0; i < len(parts)-1; i++ {
 		prefix := strings.Join(parts[:i+1], "/")
 		info, err := os.Lstat(filepath.Join(baseDir, filepath.FromSlash(prefix)))
@@ -922,14 +869,16 @@ func findShallowestSymlinkAncestor(baseDir, relPath string) (string, string, boo
 	return "", "", false, nil
 }
 
-func isReplacedSkillRootSymlink(symRel string, isSkillOutput bool, inGitRootBase bool) bool {
-	if !isSkillOutput {
-		return false
+func isSkillOutputPath(rel string) bool {
+	return rel == agentSkillsPath || strings.HasPrefix(rel, agentSkillsPath+"/") ||
+		rel == claudeSkillsPath || strings.HasPrefix(rel, claudeSkillsPath+"/")
+}
+
+// isReplacedSkillRootSymlink reports whether symRel, a symlink on a skill
+// output's path, is a managed skill root that writeSkillRoot replaces.
+func isReplacedSkillRootSymlink(symRel string, inGitRoot bool) bool {
+	if !inGitRoot {
+		return isSkillOutputPath(symRel)
 	}
-	s := filepath.ToSlash(filepath.Clean(symRel))
-	if !inGitRootBase {
-		return s == agentSkillsPath || strings.HasPrefix(s, agentSkillsPath+"/") ||
-			s == claudeSkillsPath || strings.HasPrefix(s, claudeSkillsPath+"/")
-	}
-	return s == "skills" || strings.HasPrefix(s, "skills/") || strings.HasSuffix(s, "/skills") || strings.Contains(s, "/skills/")
+	return symRel == "skills" || strings.HasPrefix(symRel, "skills/") || strings.HasSuffix(symRel, "/skills") || strings.Contains(symRel, "/skills/")
 }

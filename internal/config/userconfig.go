@@ -38,9 +38,6 @@ type UserConfig struct {
 
 // LoadedUserConfig holds the validated machine-level User Config sources.
 type LoadedUserConfig struct {
-	Dir          string
-	Config       UserConfig
-	Env          map[string]string
 	Instructions []InstructionFile
 	Skills       []Skill
 }
@@ -55,11 +52,8 @@ func UserConfigDisabledByEnv() bool {
 // explicitly configured via AL_NO_USER_CONFIG in the provided KEY=VALUE
 // environment slice. The second return value is true when the key was present.
 func UserConfigDisabledInEnviron(env []string) (disabled bool, set bool) {
-	val, ok := lookupEnvSlicePresence(env, EnvNoUserConfig)
-	if !ok {
-		return false, false
-	}
-	return strings.TrimSpace(val) != "", true
+	val, ok := lookupEnviron(env, EnvNoUserConfig)
+	return strings.TrimSpace(val) != "", ok
 }
 
 // UserConfigDir resolves the machine-level User Config directory using
@@ -73,23 +67,14 @@ func UserConfigDir() (string, error) {
 // custom environment and home-directory lookups. Relative XDG_CONFIG_HOME
 // values are ignored per XDG Base Directory Specification.
 func UserConfigDirFromEnv(getenv func(string) string, userHomeDir func() (string, error)) (string, error) {
-	if getenv != nil {
-		if xdg := strings.TrimSpace(getenv(EnvXDGConfigHome)); xdg != "" && filepath.IsAbs(xdg) {
-			return filepath.Join(filepath.Clean(xdg), userConfigAppDirName), nil
-		}
-	}
-	if userHomeDir == nil {
-		userHomeDir = os.UserHomeDir
+	if xdg := strings.TrimSpace(getenv(EnvXDGConfigHome)); filepath.IsAbs(xdg) {
+		return filepath.Join(xdg, userConfigAppDirName), nil
 	}
 	home, err := userHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve user home directory for User Config: %w", err)
 	}
-	home = strings.TrimSpace(home)
-	if home == "" {
-		return "", fmt.Errorf("resolve user home directory for User Config: home directory is empty")
-	}
-	return filepath.Join(filepath.Clean(home), ".config", userConfigAppDirName), nil
+	return filepath.Join(home, ".config", userConfigAppDirName), nil
 }
 
 // UserConfigDirFromEnviron resolves the machine-level User Config directory
@@ -97,32 +82,29 @@ func UserConfigDirFromEnv(getenv func(string) string, userHomeDir func() (string
 // that slice before falling back to os.UserHomeDir.
 func UserConfigDirFromEnviron(env []string) (string, error) {
 	return UserConfigDirFromEnv(
-		func(key string) string { return lookupEnvSlice(env, key) },
+		func(key string) string {
+			val, _ := lookupEnviron(env, key)
+			return val
+		},
 		func() (string, error) {
-			if home, ok := lookupEnvSlicePresence(env, "HOME"); ok {
-				if strings.TrimSpace(home) == "" {
-					return "", fmt.Errorf("$HOME is not defined")
-				}
-				return home, nil
+			home, ok := lookupEnviron(env, "HOME")
+			if !ok {
+				return os.UserHomeDir()
 			}
-			return os.UserHomeDir()
+			if strings.TrimSpace(home) == "" {
+				return "", fmt.Errorf("$HOME is not defined")
+			}
+			return home, nil
 		},
 	)
 }
 
-func lookupEnvSlice(env []string, key string) string {
-	val, _ := lookupEnvSlicePresence(env, key)
-	return val
-}
-
-func lookupEnvSlicePresence(env []string, key string) (string, bool) {
-	prefix := key + "="
-	value := ""
-	found := false
+// lookupEnviron returns the last value of key in a KEY=VALUE environment slice.
+func lookupEnviron(env []string, key string) (string, bool) {
+	value, found := "", false
 	for _, entry := range env {
-		if rest, ok := strings.CutPrefix(entry, prefix); ok {
-			value = rest
-			found = true
+		if rest, ok := strings.CutPrefix(entry, key+"="); ok {
+			value, found = rest, true
 		}
 	}
 	return value, found
@@ -200,27 +182,13 @@ func ParseUserConfig(data []byte, source string) (*UserConfig, error) {
 
 // LoadUserConfig reads and validates machine-level User Config from disk at dir.
 func LoadUserConfig(dir string) (*LoadedUserConfig, error) {
-	if strings.TrimSpace(dir) == "" {
-		return nil, fmt.Errorf("user config directory is required")
-	}
+	paths := UserPaths(dir)
 	if exists, err := UserConfigExists(dir); err != nil {
 		return nil, err
 	} else if !exists {
-		return nil, fmt.Errorf("missing User Config file %s: %w", UserPaths(dir).ConfigPath, os.ErrNotExist)
+		return nil, fmt.Errorf("missing User Config file %s: %w", paths.ConfigPath, os.ErrNotExist)
 	}
-	return LoadUserConfigFS(os.DirFS(dir), dir)
-}
-
-// LoadUserConfigFS reads and validates machine-level User Config from an fs.FS
-// rooted at dir.
-func LoadUserConfigFS(fsys fs.FS, dir string) (*LoadedUserConfig, error) {
-	if fsys == nil {
-		return nil, fmt.Errorf(messages.ConfigFSRequired)
-	}
-	if strings.TrimSpace(dir) == "" {
-		return nil, fmt.Errorf("user config directory is required")
-	}
-	paths := UserPaths(dir)
+	fsys := os.DirFS(dir)
 	data, err := readFileFS(fsys, dir, paths.ConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf(messages.ConfigMissingFileFmt, paths.ConfigPath, err)
@@ -229,11 +197,7 @@ func LoadUserConfigFS(fsys fs.FS, dir string) (*LoadedUserConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	env, err := LoadEnvFS(fsys, dir, paths.EnvPath)
-	if err != nil {
-		return nil, err
-	}
-	instructions, err := LoadOrderedInstructionsWithPathsFS(fsys, dir, paths, cfg.Instructions, ScopeUser)
+	instructions, err := loadOrderedInstructions(fsys, dir, paths, cfg.Instructions, ScopeUser)
 	if err != nil {
 		return nil, err
 	}
@@ -244,20 +208,14 @@ func LoadUserConfigFS(fsys fs.FS, dir string) (*LoadedUserConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	skills, err := CombineImportedSkillsWithPathsFS(fsys, dir, paths, localSkills)
+	skills, err := combineImportedSkills(fsys, dir, paths, localSkills)
 	if err != nil {
 		return nil, err
 	}
 	for i := range skills {
 		skills[i].Scope = ScopeUser
 	}
-	return &LoadedUserConfig{
-		Dir:          paths.BaseDir,
-		Config:       *cfg,
-		Env:          env,
-		Instructions: instructions,
-		Skills:       skills,
-	}, nil
+	return &LoadedUserConfig{Instructions: instructions, Skills: skills}, nil
 }
 
 func validateUserSkillDirsFS(fsys fs.FS, root string, paths Paths) error {
@@ -295,7 +253,7 @@ func loadOptionalSkillsFS(fsys fs.FS, root string, dir string) ([]Skill, error) 
 // config.toml, instructions/, and skills/. It fails loudly if config.toml
 // already exists or if dir is not a real directory.
 func InitUserConfig(dir string) error {
-	if strings.TrimSpace(dir) == "" || !filepath.IsAbs(dir) {
+	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("user config directory %q must be an absolute path", dir)
 	}
 	paths := UserPaths(dir)
@@ -339,120 +297,88 @@ func InitUserConfig(dir string) error {
 //     group preserving its own numeric order.
 //   - Effective skills are sorted deterministically by name.
 func ComposeUserConfig(project *ProjectConfig, user *LoadedUserConfig, userDir string, disabledByEnv bool) {
-	if project == nil {
-		return
-	}
-	report := UserConfigReport{
-		Path:          userDir,
-		DisabledByEnv: disabledByEnv,
-	}
+	project.UserConfig = UserConfigReport{Path: userDir, DisabledByEnv: disabledByEnv}
+	report := &project.UserConfig
+	settings := project.Config.UserConfig
 	if disabledByEnv {
-		project.UserConfig = report
 		return
 	}
 	if !UserConfigEnabled(project.Config) {
 		report.DisabledByProject = true
-		project.UserConfig = report
 		return
 	}
 	if user == nil {
-		project.UserConfig = report
 		return
 	}
-
-	report.Present = true
 	report.Active = true
 
-	instrExcludes := make(map[string]bool, len(project.Config.UserConfig.ExcludeInstructions))
-	for _, name := range project.Config.UserConfig.ExcludeInstructions {
-		instrExcludes[normalizeInstructionNameKey(name)] = true
+	// Exclude maps record whether each normalized exclude matched a user item.
+	instrExcludes := map[string]bool{}
+	for _, name := range settings.ExcludeInstructions {
+		instrExcludes[normalizeInstructionNameKey(name)] = false
 	}
-	skillExcludes := make(map[string]bool, len(project.Config.UserConfig.ExcludeSkills))
-	for _, name := range project.Config.UserConfig.ExcludeSkills {
-		skillExcludes[skilltree.NormalizeName(name)] = true
+	skillExcludes := map[string]bool{}
+	for _, name := range settings.ExcludeSkills {
+		skillExcludes[skilltree.NormalizeName(name)] = false
 	}
-
-	matchedInstrExcludes := make(map[string]bool, len(instrExcludes))
-	matchedSkillExcludes := make(map[string]bool, len(skillExcludes))
-
-	projectInstructions := make(map[string]InstructionFile, len(project.Instructions))
+	projectInstructions := make(map[string]string, len(project.Instructions))
 	for _, inst := range project.Instructions {
-		projectInstructions[normalizeInstructionNameKey(inst.Name)] = inst
+		projectInstructions[normalizeInstructionNameKey(inst.Name)] = inst.SourcePath
 	}
-	projectSkills := make(map[string]Skill, len(project.Skills))
+	projectSkills := make(map[string]string, len(project.Skills))
 	for _, skill := range project.Skills {
-		projectSkills[skilltree.NormalizeName(skill.Name)] = skill
+		projectSkills[skilltree.NormalizeName(skill.Name)] = skill.SourceDir
 	}
 
-	composedUserInstructions := make([]InstructionFile, 0, len(user.Instructions))
+	var userInstructions []InstructionFile
 	for _, inst := range user.Instructions {
 		key := normalizeInstructionNameKey(inst.Name)
-		if instrExcludes[key] {
-			matchedInstrExcludes[key] = true
-			report.ExcludedInstructions = append(report.ExcludedInstructions, inst.Name)
-			continue
+		if _, excluded := instrExcludes[key]; excluded {
+			instrExcludes[key] = true
+		} else if source, shadowed := projectInstructions[key]; shadowed {
+			report.ShadowedInstructions = append(report.ShadowedInstructions, ShadowedItem{Name: inst.Name, ProjectSource: source})
+		} else {
+			userInstructions = append(userInstructions, inst)
+			report.ComposedInstructions = append(report.ComposedInstructions, inst.Name)
 		}
-		if projInst, shadowed := projectInstructions[key]; shadowed {
-			report.ShadowedInstructions = append(report.ShadowedInstructions, ShadowedItem{
-				Name:          inst.Name,
-				UserSource:    inst.SourcePath,
-				ProjectSource: projInst.SourcePath,
-			})
-			continue
-		}
-		inst.Scope = ScopeUser
-		composedUserInstructions = append(composedUserInstructions, inst)
-		report.ComposedInstructions = append(report.ComposedInstructions, inst.Name)
 	}
-	if len(composedUserInstructions) > 0 {
-		project.Instructions = append(composedUserInstructions, project.Instructions...)
+	if len(userInstructions) > 0 {
+		project.Instructions = append(userInstructions, project.Instructions...)
 	}
 
-	composedUserSkills := make([]Skill, 0, len(user.Skills))
+	composedSkills := false
 	for _, skill := range user.Skills {
 		key := skilltree.NormalizeName(skill.Name)
-		if skillExcludes[key] {
-			matchedSkillExcludes[key] = true
-			report.ExcludedSkills = append(report.ExcludedSkills, skill.Name)
-			continue
+		if _, excluded := skillExcludes[key]; excluded {
+			skillExcludes[key] = true
+		} else if source, shadowed := projectSkills[key]; shadowed {
+			report.ShadowedSkills = append(report.ShadowedSkills, ShadowedItem{Name: skill.Name, ProjectSource: source})
+		} else {
+			composedSkills = true
+			project.Skills = append(project.Skills, skill)
+			report.ComposedSkills = append(report.ComposedSkills, skill.Name)
 		}
-		if projSkill, shadowed := projectSkills[key]; shadowed {
-			report.ShadowedSkills = append(report.ShadowedSkills, ShadowedItem{
-				Name:          skill.Name,
-				UserSource:    skill.SourceDir,
-				ProjectSource: projSkill.SourceDir,
-			})
-			continue
-		}
-		skill.Scope = ScopeUser
-		composedUserSkills = append(composedUserSkills, skill)
-		report.ComposedSkills = append(report.ComposedSkills, skill.Name)
 	}
-	if len(composedUserSkills) > 0 {
-		project.Skills = append(project.Skills, composedUserSkills...)
+	if composedSkills {
 		sort.Slice(project.Skills, func(i, j int) bool {
 			return project.Skills[i].Name < project.Skills[j].Name
 		})
 	}
 
-	seenUnmatchedInstr := make(map[string]bool)
-	for _, name := range project.Config.UserConfig.ExcludeInstructions {
-		key := normalizeInstructionNameKey(name)
-		if !matchedInstrExcludes[key] && !seenUnmatchedInstr[key] {
-			seenUnmatchedInstr[key] = true
-			report.UnmatchedExcludeInstructions = append(report.UnmatchedExcludeInstructions, name)
-		}
-	}
-	seenUnmatchedSkill := make(map[string]bool)
-	for _, name := range project.Config.UserConfig.ExcludeSkills {
-		key := skilltree.NormalizeName(name)
-		if !matchedSkillExcludes[key] && !seenUnmatchedSkill[key] {
-			seenUnmatchedSkill[key] = true
-			report.UnmatchedExcludeSkills = append(report.UnmatchedExcludeSkills, name)
-		}
-	}
+	report.UnmatchedExcludeInstructions = unmatchedExcludes(settings.ExcludeInstructions, normalizeInstructionNameKey, instrExcludes)
+	report.UnmatchedExcludeSkills = unmatchedExcludes(settings.ExcludeSkills, skilltree.NormalizeName, skillExcludes)
+}
 
-	project.UserConfig = report
+// unmatchedExcludes returns each distinct configured exclude that matched no user item.
+func unmatchedExcludes(names []string, normalize func(string) string, matched map[string]bool) []string {
+	var unmatched []string
+	for _, name := range names {
+		if key := normalize(name); !matched[key] {
+			matched[key] = true
+			unmatched = append(unmatched, name)
+		}
+	}
+	return unmatched
 }
 
 func normalizeInstructionNameKey(name string) string {

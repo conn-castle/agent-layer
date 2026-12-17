@@ -104,12 +104,7 @@ func getInstructionPayloadForWorkspace(configRoot, workspaceRoot string) (string
 				if loadErr != nil {
 					return "", "", loadErr
 				}
-				project := &config.ProjectConfig{
-					Config:        *cfg,
-					Instructions:  files,
-					Root:          configRoot,
-					WorkspaceRoot: workspaceRoot,
-				}
+				project := &config.ProjectConfig{Config: *cfg, Instructions: files}
 				config.ComposeUserConfig(project, userCfg, userDir, false)
 				files = project.Instructions
 			}

@@ -133,7 +133,7 @@ func Start(opts StartOptions) error {
 		if wsErr != nil {
 			return wsErr
 		}
-		project, loadErr := loadWorkerProjectForWorkspaceWithEnv(opts.Context, opts.Root, workspaceRoot, env)
+		project, loadErr := loadWorkerProjectForWorkspace(opts.Context, opts.Root, workspaceRoot, env)
 		if loadErr != nil {
 			return loadErr
 		}
@@ -597,7 +597,7 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 	if err != nil {
 		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
 	}
-	project, err := loadWorkerProjectForWorkspace(root, workspaceRoot)
+	project, err := loadWorkerProjectForWorkspace(context.Background(), root, workspaceRoot, nil)
 	if err != nil {
 		return failWorkerBeforeExecution(root, runID, err)
 	}
@@ -622,18 +622,14 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 // lock so a background worker resolves `--skill` against the same validated set
 // the foreground command did.
 func loadWorkerProject(root string) (*config.ProjectConfig, error) {
-	return loadWorkerProjectForWorkspace(root, root)
+	return loadWorkerProjectForWorkspace(context.Background(), root, root, nil)
 }
 
-func loadWorkerProjectForWorkspace(configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
-	return loadWorkerProjectForWorkspaceWithEnv(context.Background(), configRoot, workspaceRoot, nil)
-}
-
-func loadWorkerProjectForWorkspaceWithEnv(ctx context.Context, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
+func loadWorkerProjectForWorkspace(ctx context.Context, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	project, err := sync.LoadLockedSourcesForWorkspaceWithEnv(ctx, sync.RealSystem{}, configRoot, workspaceRoot, env)
+	project, err := sync.LoadLockedSourcesForWorkspace(ctx, sync.RealSystem{}, configRoot, workspaceRoot, env)
 	if err != nil {
 		return nil, wrapExitError(ExitConfig, err.Error(), err)
 	}

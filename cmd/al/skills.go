@@ -257,10 +257,7 @@ func resolveImportService(cmd *cobra.Command, operation string, mutating bool) (
 		if err != nil {
 			return nil, err
 		}
-		if isInstructionsCommand(cmd) {
-			return skillimport.NewUserConfigInstructions(userDir), nil
-		}
-		return skillimport.NewUserConfig(userDir), nil
+		return skillimport.NewUserConfig(userDir, isInstructionsCommand(cmd)), nil
 	}
 	roots, err := resolveProjectRoots()
 	if err != nil {

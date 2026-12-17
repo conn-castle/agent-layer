@@ -111,7 +111,7 @@ func TestUserConfigLifecycleAndProjectScopeIsolation(t *testing.T) {
 	require.NoError(t, config.InitUserConfig(userDir))
 
 	// Skills full lifecycle on User Config: add -> status -> diff -> pull -> reset -> push -> conflict/resolve -> remove.
-	skillSvc := NewUserConfig(userDir)
+	skillSvc := NewUserConfig(userDir, false)
 	report, err := skillSvc.Add(t.Context(), AddOptions{
 		Repository:  repo.dir,
 		Selectors:   []string{"skills/alpha"},
@@ -149,7 +149,7 @@ func TestUserConfigLifecycleAndProjectScopeIsolation(t *testing.T) {
 	require.Contains(t, string(resetBytes), "alpha local")
 
 	// Instructions lifecycle on User Config including conflict + resolve.
-	instSvc := NewUserConfigInstructions(userDir)
+	instSvc := NewUserConfig(userDir, true)
 	order := 0
 	report, err = instSvc.Add(t.Context(), AddOptions{
 		Repository:  repo.dir,

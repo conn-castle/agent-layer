@@ -740,9 +740,9 @@ func CheckSkills(cfg *config.ProjectConfig) []Result {
 	for _, skill := range skills {
 		recommendation := messages.DoctorSkillValidationRecommend
 		switch {
-		case skill.EffectiveScope() == config.ScopeUser && skill.Imported:
+		case skill.Scope == config.ScopeUser && skill.Imported:
 			recommendation = "Resolve the reported imported-skill problem in User Config; manage imported user skills with `al skills status --user-config`."
-		case skill.EffectiveScope() == config.ScopeUser:
+		case skill.Scope == config.ScopeUser:
 			recommendation = "Update skill frontmatter/path conventions in User Config skills to match agentskills.io recommendations."
 		case skill.Imported:
 			recommendation = messages.DoctorImportedSkillsRecommend

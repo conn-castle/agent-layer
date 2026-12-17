@@ -140,18 +140,14 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	workspaceRoot := effectiveWorkspaceRoot(root, req.WorkspaceRoot)
+	project, err := alsync.LoadLockedSourcesForWorkspace(ctx, alsync.RealSystem{}, root, workspaceRoot, env)
+	if err != nil {
+		return nil, exitError(ExitConfig, err.Error())
+	}
 	policy, err := loadBenchmarkPolicy(env)
 	if err != nil {
 		return nil, err
-	}
-	loadEnv := env
-	if policy.active {
-		loadEnv = append(slices.Clone(env), config.EnvNoUserConfig+"=1")
-	}
-	workspaceRoot := effectiveWorkspaceRoot(root, req.WorkspaceRoot)
-	project, err := alsync.LoadLockedSourcesForWorkspaceWithEnv(ctx, alsync.RealSystem{}, root, workspaceRoot, loadEnv)
-	if err != nil {
-		return nil, exitError(ExitConfig, err.Error())
 	}
 	versionLookup := req.VersionLookup
 	var agents []AgentOption
@@ -184,19 +180,10 @@ func buildSkillOptions(skills []config.Skill) []SkillOption {
 		}
 		out = append(out, SkillOption{
 			Name:   skill.Name,
-			Scope:  string(skill.EffectiveScope()),
+			Scope:  string(skill.Scope),
 			Source: source,
 		})
 	}
-	slices.SortFunc(out, func(a, b SkillOption) int {
-		if a.Name < b.Name {
-			return -1
-		}
-		if a.Name > b.Name {
-			return 1
-		}
-		return 0
-	})
 	return out
 }
 
