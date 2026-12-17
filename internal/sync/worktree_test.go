@@ -1199,3 +1199,41 @@ order = 0
 	require.NotContains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
 	require.NoFileExists(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md"))
 }
+
+func TestLinkedWorktreeUserConfigRefreshRequiresGitignoreCoverageForNewSkills(t *testing.T) {
+	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	// Remove /.agents/ from the linked worktree's .gitignore while keeping all
+	// initial zero-skill outputs ignored, so initial automatic sync passes without
+	// rewriting .gitignore.
+	gitignorePath := filepath.Join(extWT, ".gitignore")
+	filtered := strings.ReplaceAll(readTestFile(t, gitignorePath), "/.agents/\n", "")
+	require.NoError(t, os.WriteFile(gitignorePath, []byte(filtered), 0o600))
+	testutil.RunGit(t, extWT, "add", ".gitignore")
+	testutil.RunGit(t, extWT, "commit", "-m", "drop /.agents/ ignore rule")
+
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+
+	// Initial sync succeeds with no skills and leaves .gitignore unchanged.
+	_, err := EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.Equal(t, filtered, readTestFile(t, gitignorePath))
+	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
+
+	// Adding the first personal User Config skill must fail loudly before writing
+	// unignored files under .agents/skills/ and must not rewrite .gitignore.
+	userSkillDir := filepath.Join(userDir, "skills", "personal-skill")
+	require.NoError(t, os.MkdirAll(userSkillDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: personal-skill\ndescription: Personal skill.\n---\nsecret\n"), 0o600))
+
+	_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "not Git-ignored")
+	require.ErrorContains(t, err, "al sync")
+	require.NoFileExists(t, filepath.Join(extWT, ".agents", "skills", "personal-skill", "SKILL.md"))
+	require.Equal(t, filtered, readTestFile(t, gitignorePath))
+	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
+}

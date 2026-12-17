@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,15 +71,15 @@ func InitStudy(options InitStudyOptions) (string, error) {
 	if err := copyScaffoldFile(options.SelectionPath, filepath.Join(destination, "selection.json")); err != nil {
 		return "", err
 	}
-	if err := copyScaffoldTree(filepath.Join(options.RepoRoot, ".agents", "skills"), filepath.Join(destination, "treatment", "project-skills")); err != nil {
-		return "", err
-	}
 	raw, err := os.ReadFile(config.DefaultPaths(options.RepoRoot).ConfigPath)
 	if err != nil {
 		return "", err
 	}
 	projectCfg, err := config.ParseConfig(raw, "project config.toml")
 	if err != nil {
+		return "", err
+	}
+	if err := snapshotProjectSkills(options.RepoRoot, filepath.Join(destination, "treatment", "project-skills")); err != nil {
 		return "", err
 	}
 	instructions, err := config.LoadOrderedInstructionsFS(os.DirFS(options.RepoRoot), options.RepoRoot, projectCfg.Instructions)
@@ -313,34 +312,43 @@ func copyScaffoldFile(source, destination string) error {
 	return os.WriteFile(destination, data, 0o600) // #nosec G703 -- destination is below the validated new scaffold root.
 }
 
-func copyScaffoldTree(source, destination string) error {
-	info, err := os.Stat(source)
-	if os.IsNotExist(err) {
-		return os.MkdirAll(destination, 0o700)
+// snapshotProjectSkills writes a project-only skill snapshot (local
+// .agent-layer/skills and imported .agent-layer/skills-imported) into
+// destination without copying .agents/skills, which may contain composed
+// personal User Config skills from prior ordinary syncs.
+func snapshotProjectSkills(repoRoot, destination string) error {
+	if err := os.MkdirAll(destination, 0o700); err != nil {
+		return err
 	}
+	paths := config.DefaultPaths(repoRoot)
+	fsys := os.DirFS(repoRoot)
+	var localSkills []config.Skill
+	info, err := os.Stat(paths.SkillsDir)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("snapshot benchmark project skills %s: not a directory", paths.SkillsDir)
+		}
+		localSkills, err = config.LoadSkillsFS(fsys, repoRoot, paths.SkillsDir)
+		if err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("snapshot benchmark project skills %s: %w", paths.SkillsDir, err)
+	}
+	skills, err := config.CombineImportedSkillsFS(fsys, repoRoot, localSkills)
 	if err != nil {
-		return fmt.Errorf("snapshot benchmark input %s: %w", source, err)
+		return err
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("snapshot benchmark input %s: not a directory", source)
+	for _, skill := range skills {
+		target := filepath.Join(destination, skill.Name)
+		if err := os.MkdirAll(target, 0o750); err != nil {
+			return err
+		}
+		if err := skilltree.Materialize(skill.Tree, target); err != nil {
+			return err
+		}
 	}
-	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		relative, err := filepath.Rel(source, path)
-		if err != nil || strings.HasPrefix(relative, "..") {
-			return fmt.Errorf("snapshot benchmark input %s", path)
-		}
-		target := filepath.Join(destination, relative)
-		if entry.IsDir() {
-			return os.MkdirAll(target, 0o700)
-		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("benchmark input contains non-regular file %s", path)
-		}
-		return copyScaffoldFile(path, target)
-	})
+	return nil
 }
 
 // Read and validate once so copying uses the exact trees bound by provenance.

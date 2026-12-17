@@ -188,11 +188,39 @@ func ensureLockedProjectForWorkspaceContext(ctx context.Context, sys System, con
 // refreshLinkedWorktreeUserConfig updates only instruction shims and skill
 // roots in workspaceRoot when machine-level User Config changed, leaving
 // unrelated worktree files (.gitignore, MCP configs, client settings) untouched.
+// Before writing, it verifies Git ignore coverage for every managed projection
+// path so newly introduced personal skills cannot appear as untracked files.
 func refreshLinkedWorktreeUserConfig(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	agents := project.Config.Agents
 	sharedSkills := config.SharedAgentSkillsEnabled(agents)
 	claudeEnabled := config.IsAgentEnabled(agents.Claude.Enabled)
 	claudeVSCodeEnabled := config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
+
+	checkPaths := []string{agentInstructionsPath, ClaudeInstructionsPath, copilotInstructionsPath}
+	if sharedSkills || claudeEnabled || claudeVSCodeEnabled {
+		skills, err := validateProjectionSkills(project.Skills)
+		if err != nil {
+			return err
+		}
+		if sharedSkills {
+			checkPaths = append(checkPaths, skillProjectionPaths(agentSkillsPath, skills, false)...)
+		}
+		if claudeEnabled || claudeVSCodeEnabled {
+			checkPaths = append(checkPaths, skillProjectionPaths(claudeSkillsPath, skills, sharedSkills)...)
+		}
+	}
+	if len(checkPaths) > 0 {
+		ignored, checkErr := gitIgnoresWorkspacePaths(ctx, workspaceRoot, checkPaths)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if checkErr != nil {
+			return fmt.Errorf("verify Git ignore coverage before refreshing User Config projections in linked worktree %s: %w; run `al sync` in this worktree to update .gitignore", workspaceRoot, checkErr)
+		}
+		if !ignored {
+			return fmt.Errorf("cannot refresh User Config projections in linked worktree %s because one or more generated instruction or skill paths are not Git-ignored; run `al sync` in this worktree to update .gitignore without exposing personal files", workspaceRoot)
+		}
+	}
 
 	steps := []func() error{
 		func() error {
