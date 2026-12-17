@@ -644,7 +644,7 @@ func (p *selectiveJSONReader) readNonSpace() (byte, error) {
 func retainedStructuredPath(path []string) bool {
 	if len(path) == 1 {
 		switch path[0] {
-		case "sequence", modelParameter, jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "thread_id", "threadId", "id", jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "conversation_id", "conversationId", "is_error", "isApiErrorMessage", "subtype", jsonStatusKey, jsonDataKey, "stopReason", "stop_reason":
+		case "sequence", modelParameter, jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "thread_id", "threadId", "id", jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "conversation_id", "conversationId", "is_error", "isApiErrorMessage", "subtype", jsonStatusKey, jsonDataKey, "stopReason", "stop_reason", "hook_event_name", "num_turns":
 			return true
 		}
 	}
@@ -679,10 +679,13 @@ func retainedStructuredPath(path []string) bool {
 			(path[2] == usageInputTokenKey || path[2] == usageOutputTokenKey || path[2] == "thinking_tokens" || path[2] == "cache_read_tokens" || path[2] == "total_tokens"))
 }
 
-// retainedUsageNumberPath covers Claude per-model and Muse run and model usage
-// counters. They are retained only as numbers, so a value of another type is
-// neither stored nor able to fail the event.
+// retainedUsageNumberPath covers Claude per-model, result cost/nested usage,
+// and Muse run and model usage counters. They are retained only as numbers, so
+// a value of another type is neither stored nor able to fail the event.
 func retainedUsageNumberPath(path []string, depth int) bool {
+	if len(path) == 1 {
+		return depth == 2 && path[0] == "total_cost_usd"
+	}
 	if len(path) == 2 {
 		// Array elements share their parent's path. Only accept a scalar count.
 		return depth == 3 && path[0] == jsonPayloadKey && path[1] == "calls"
@@ -696,6 +699,10 @@ func retainedUsageNumberPath(path []string, depth int) bool {
 		case "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "thinkingTokens", "costUSD":
 			return true
 		}
+	case path[0] == jsonUsageKey && path[1] == "server_tool_use":
+		return path[2] == "web_search_requests" || path[2] == "web_fetch_requests"
+	case path[0] == jsonUsageKey && path[1] == "cache_creation":
+		return path[2] == "ephemeral_1h_input_tokens" || path[2] == "ephemeral_5m_input_tokens"
 	case path[0] == jsonPayloadKey && path[1] == museModelsKey:
 		switch path[2] {
 		case usageInputTokenKey, "cached_tokens", usageOutputTokenKey, "reasoning_tokens":

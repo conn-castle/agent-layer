@@ -803,7 +803,12 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 		}
 		subtype, _ := record.Fields["subtype"].(string)
 		switch subtype {
-		case "hook_started", "hook_progress", "hook_response", "init", jsonStatusKey:
+		case "hook_started", "hook_progress", "hook_response":
+			if !t.allowedHookEventName(record.Fields) {
+				t.disqualified = true
+			}
+			return events
+		case "init", jsonStatusKey:
 			return events
 		default:
 			t.disqualified = true
@@ -819,7 +824,7 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 	case jsonResultKey:
 		t.disqualified = true
 		if !t.authFailedSeen || !claudeRecordSessionMatches(record.Fields, t.expectedSession, true) ||
-			!claudeResultIsErrorV013(record.Fields) {
+			!claudeResultIsErrorV013(record.Fields) || !claudeResultWithinSingleSyntheticTurn(record.Fields) {
 			return events
 		}
 		if _, denied := mapValueV013(record.Fields, permissionDenialsKey); denied {
@@ -883,9 +888,55 @@ func claudePreExecutionAuthFailureAssistant(record structuredRecord, expectedSes
 	return true
 }
 
+func (t *claudeAuthFailureTracker) allowedHookEventName(fields map[string]any) bool {
+	raw, present := fields["hook_event_name"]
+	if !present {
+		return true
+	}
+	name, ok := raw.(string)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "SessionStart", "UserPromptSubmit":
+		return !t.authFailedSeen
+	case "Stop":
+		return t.authFailedSeen
+	default:
+		return false
+	}
+}
+
+func claudeResultWithinSingleSyntheticTurn(fields map[string]any) bool {
+	raw, present := fields["num_turns"]
+	if !present {
+		return true
+	}
+	number, ok := raw.(json.Number)
+	if !ok {
+		return false
+	}
+	turns, err := number.Int64()
+	return err == nil && (turns == 0 || turns == 1)
+}
+
 func claudeResultHasPositiveUsage(fields map[string]any) bool {
+	if rawCost, present := fields["total_cost_usd"]; present && rawCost != nil && usageNumberNonZero(rawCost) {
+		return true
+	}
 	if usage, ok := mapValueV013(fields, jsonUsageKey); ok {
-		if usageMapHasNonZeroNumber(usage) {
+		if usageKeysNonZero(usage, usageInputTokenKey, usageOutputTokenKey, "cache_read_input_tokens", "cache_creation_input_tokens", "reasoning_tokens") {
+			return true
+		}
+		if serverToolUse, ok := mapValueV013(usage, "server_tool_use"); ok &&
+			usageKeysNonZero(serverToolUse, "web_search_requests", "web_fetch_requests") {
+			return true
+		}
+		if cacheCreation, ok := mapValueV013(usage, "cache_creation"); ok &&
+			usageKeysNonZero(cacheCreation, "ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens") {
+			return true
+		}
+		if iterations, ok := usage["iterations"].([]any); ok && len(iterations) > 0 {
 			return true
 		}
 	}
@@ -896,7 +947,10 @@ func claudeResultHasPositiveUsage(fields map[string]any) bool {
 		}
 		for _, value := range models {
 			item, ok := value.(map[string]any)
-			if !ok || usageMapHasNonZeroNumber(item) {
+			if !ok {
+				return true
+			}
+			if usageKeysNonZero(item, "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "thinkingTokens", "costUSD") {
 				return true
 			}
 		}
@@ -904,18 +958,30 @@ func claudeResultHasPositiveUsage(fields map[string]any) bool {
 	return false
 }
 
-func usageMapHasNonZeroNumber(fields map[string]any) bool {
-	for _, value := range fields {
-		number, ok := value.(json.Number)
-		if !ok {
-			return true
-		}
-		parsed, err := number.Float64()
-		if err != nil || parsed != 0 {
+func usageKeysNonZero(fields map[string]any, keys ...string) bool {
+	for _, key := range keys {
+		value, present := fields[key]
+		if present && value != nil && usageNumberNonZero(value) {
 			return true
 		}
 	}
 	return false
+}
+
+func usageNumberNonZero(value any) bool {
+	switch v := value.(type) {
+	case json.Number:
+		parsed, err := v.Float64()
+		return err != nil || parsed != 0
+	case float64:
+		return v != 0
+	case int:
+		return v != 0
+	case int64:
+		return v != 0
+	default:
+		return true
+	}
 }
 
 func reduceClaudeEvent(expected string, value map[string]any) []providerEvent {

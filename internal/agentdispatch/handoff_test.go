@@ -845,13 +845,15 @@ func TestInterruptedSessionEvidence(t *testing.T) {
 	}
 }
 
+const claudeZeroUsageJSON = `{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0},"inference_geo":"","iterations":[],"speed":"standard","fallback_credit":null}`
+
 const claudeStructuredAuthFailureSequence = `
-printf '{"type":"system","subtype":"hook_started","session_id":"%s"}\n' "$session"
-printf '{"type":"system","subtype":"hook_response","session_id":"%s"}\n' "$session"
+printf '{"type":"system","subtype":"hook_started","hook_event_name":"SessionStart","session_id":"%s"}\n' "$session"
+printf '{"type":"system","subtype":"hook_response","hook_event_name":"SessionStart","session_id":"%s"}\n' "$session"
 printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
 printf '{"type":"system","subtype":"status","status":null,"session_id":"%s"}\n' "$session"
 printf '{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Failed to authenticate: this login reached its time limit and cannot be renewed"}]}}\n' "$session"
-printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed","session_id":"%s","num_turns":1,"duration_ms":65}\n' "$session"
+printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed","session_id":"%s","num_turns":1,"duration_ms":65,"total_cost_usd":0,"permission_denials":[],"modelUsage":{},"usage":` + claudeZeroUsageJSON + `}\n' "$session"
 exit 1`
 
 func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
@@ -869,7 +871,7 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 		wantResumeMode string // empty means reserve --continue exits 87
 	}{
 		{
-			name:           "captured fresh auth failure sequence",
+			name:           "captured fresh auth failure sequence with full zero usage",
 			script:         stubClaudeSession + claudeStructuredAuthFailureSequence,
 			wantDelivery:   promptNotDelivered,
 			wantResumable:  false,
@@ -877,9 +879,9 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 			wantResumeMode: dispatchModeFresh,
 		},
 		{
-			name: "fresh auth failure with explicit zero usage",
+			name: "fresh auth failure with zero per-model usage",
 			script: stubClaudeSession + systemInit + authFailedAssistant +
-				`printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s","usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{"claude-opus-4-6":{"inputTokens":0,"outputTokens":0,"costUSD":0}}}\n' "$session"` + "\nexit 1",
+				`printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s","num_turns":1,"total_cost_usd":0,"permission_denials":[],"usage":` + claudeZeroUsageJSON + `,"modelUsage":{"claude-opus-4-6":{"inputTokens":0,"outputTokens":0,"costUSD":0,"contextWindow":200000}}}\n' "$session"` + "\nexit 1",
 			wantDelivery:   promptNotDelivered,
 			wantResumable:  false,
 			wantRecovery:   recoveryRetrySafe,
@@ -924,6 +926,15 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 			wantRecovery:  recoveryAcceptanceUnknown,
 		},
 		{
+			name: "PostToolUse hook_response before auth failure stays unknown",
+			script: stubClaudeSession + systemInit +
+				`printf '{"type":"system","subtype":"hook_response","hook_event_name":"PostToolUse","session_id":"%s"}\n' "$session"` + "\n" +
+				authFailedAssistant + authFailedResult,
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+		{
 			name: "auth failure assistant containing tool_use stays unknown",
 			script: stubClaudeSession + systemInit +
 				`printf '{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash"}]}}\n' "$session"` + "\n" +
@@ -942,9 +953,33 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 			wantRecovery:  recoveryAcceptanceUnknown,
 		},
 		{
+			name: "num_turns above single synthetic turn stays unknown",
+			script: stubClaudeSession + systemInit + authFailedAssistant +
+				`printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s","num_turns":2,"total_cost_usd":0,"usage":` + claudeZeroUsageJSON + `}\n' "$session"` + "\nexit 1",
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+		{
 			name: "positive usage on auth failure result stays unknown",
 			script: stubClaudeSession + systemInit + authFailedAssistant +
-				`printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s","usage":{"input_tokens":12,"output_tokens":0}}\n' "$session"` + "\nexit 1",
+				`printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s","num_turns":1,"usage":{"input_tokens":12,"output_tokens":0}}\n' "$session"` + "\nexit 1",
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+		{
+			name: "positive total_cost_usd on auth failure result stays unknown",
+			script: stubClaudeSession + systemInit + authFailedAssistant +
+				`printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s","num_turns":1,"total_cost_usd":0.01,"usage":` + claudeZeroUsageJSON + `}\n' "$session"` + "\nexit 1",
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+		{
+			name: "positive server_tool_use on auth failure result stays unknown",
+			script: stubClaudeSession + systemInit + authFailedAssistant +
+				`printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s","num_turns":1,"usage":{"input_tokens":0,"output_tokens":0,"server_tool_use":{"web_search_requests":1,"web_fetch_requests":0},"service_tier":"standard"}}\n' "$session"` + "\nexit 1",
 			wantDelivery:  statusUnknown,
 			wantResumable: false,
 			wantRecovery:  recoveryAcceptanceUnknown,
@@ -1033,6 +1068,15 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("full decoded zero usage shape is accepted", func(t *testing.T) {
+		raw := `{"total_cost_usd":0,"permission_denials":[],"modelUsage":{},"usage":` + claudeZeroUsageJSON + `}`
+		var fields map[string]any
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.UseNumber()
+		mustNoErr(t, dec.Decode(&fields))
+		require.False(t, claudeResultHasPositiveUsage(fields))
+	})
 }
 
 func TestClaudeContinuationAuthFailurePreservesSession(t *testing.T) {
