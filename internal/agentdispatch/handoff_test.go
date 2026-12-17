@@ -844,3 +844,266 @@ func TestInterruptedSessionEvidence(t *testing.T) {
 		})
 	}
 }
+
+const claudeStructuredAuthFailureSequence = `
+printf '{"type":"system","subtype":"hook_started","session_id":"%s"}\n' "$session"
+printf '{"type":"system","subtype":"hook_response","session_id":"%s"}\n' "$session"
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+printf '{"type":"system","subtype":"status","status":null,"session_id":"%s"}\n' "$session"
+printf '{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Failed to authenticate: this login reached its time limit and cannot be renewed"}]}}\n' "$session"
+printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed","session_id":"%s","num_turns":1,"duration_ms":65}\n' "$session"
+exit 1`
+
+func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
+	const (
+		authFailedAssistant = `printf '{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Failed to authenticate"}]}}\n' "$session"` + "\n"
+		authFailedResult    = `printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s","num_turns":1,"duration_ms":65}\n' "$session"` + "\nexit 1"
+		systemInit          = `printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"` + "\n"
+	)
+	for _, tc := range []struct {
+		name           string
+		script         string
+		wantDelivery   string
+		wantResumable  bool
+		wantRecovery   string
+		wantResumeMode string // empty means reserve --continue exits 87
+	}{
+		{
+			name:           "captured fresh auth failure sequence",
+			script:         stubClaudeSession + claudeStructuredAuthFailureSequence,
+			wantDelivery:   promptNotDelivered,
+			wantResumable:  false,
+			wantRecovery:   recoveryRetrySafe,
+			wantResumeMode: dispatchModeFresh,
+		},
+		{
+			name: "fresh auth failure with explicit zero usage",
+			script: stubClaudeSession + systemInit + authFailedAssistant +
+				`printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s","usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{"claude-opus-4-6":{"inputTokens":0,"outputTokens":0,"costUSD":0}}}\n' "$session"` + "\nexit 1",
+			wantDelivery:   promptNotDelivered,
+			wantResumable:  false,
+			wantRecovery:   recoveryRetrySafe,
+			wantResumeMode: dispatchModeFresh,
+		},
+		{
+			name: "real top-level assistant text before auth failure stays delivered",
+			script: stubClaudeSession + systemInit +
+				`printf '{"type":"assistant","session_id":"%s","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"text","text":"starting work"}]}}\n' "$session"` + "\n" +
+				authFailedAssistant + authFailedResult,
+			wantDelivery:   promptDelivered,
+			wantResumable:  true,
+			wantRecovery:   recoveryAcceptanceUnknown,
+			wantResumeMode: dispatchModeResume,
+		},
+		{
+			name: "real top-level tool_use before auth failure stays delivered",
+			script: stubClaudeSession + systemInit +
+				`printf '{"type":"assistant","session_id":"%s","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Read"}]}}\n' "$session"` + "\n" +
+				authFailedAssistant + authFailedResult,
+			wantDelivery:   promptDelivered,
+			wantResumable:  true,
+			wantRecovery:   recoveryAcceptanceUnknown,
+			wantResumeMode: dispatchModeResume,
+		},
+		{
+			name: "streaming text delta before auth failure stays unknown",
+			script: stubClaudeSession + systemInit +
+				`printf '{"type":"stream_event","session_id":"%s","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}}\n' "$session"` + "\n" +
+				authFailedAssistant + authFailedResult,
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+		{
+			name: "task_started activity before auth failure stays unknown",
+			script: stubClaudeSession + systemInit +
+				`printf '{"type":"system","subtype":"task_started","session_id":"%s","task_id":"task-1","tool_use_id":"tool-1","task_type":"local_bash"}\n' "$session"` + "\n" +
+				authFailedAssistant + authFailedResult,
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+		{
+			name: "auth failure assistant containing tool_use stays unknown",
+			script: stubClaudeSession + systemInit +
+				`printf '{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash"}]}}\n' "$session"` + "\n" +
+				authFailedResult,
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+		{
+			name: "non-auth structured error stays unknown",
+			script: stubClaudeSession + systemInit +
+				`printf '{"type":"assistant","error":"rate_limit","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Rate limit exceeded"}]}}\n' "$session"` + "\n" +
+				authFailedResult,
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+		{
+			name: "positive usage on auth failure result stays unknown",
+			script: stubClaudeSession + systemInit + authFailedAssistant +
+				`printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s","usage":{"input_tokens":12,"output_tokens":0}}\n' "$session"` + "\nexit 1",
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+		{
+			name:          "auth failure without terminal result stays unknown",
+			script:        stubClaudeSession + systemInit + authFailedAssistant + "exit 1",
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+		{
+			name:          "malformed JSONL before auth failure stays unknown",
+			script:        stubClaudeSession + systemInit + "printf '{broken\\n'\n" + authFailedAssistant + authFailedResult,
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			bin := t.TempDir()
+			logPath := filepath.Join(root, "calls")
+			t.Setenv("PATH", testPath(bin))
+			t.Setenv("AL_TEST_LOG", logPath)
+			t.Setenv("HOME", root)
+			for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+				t.Setenv(key, "")
+			}
+			// Seed an existing login file so checkFreshLogin defers to claude,
+			// exercising the expired repo-local/home token path.
+			writeTestFile(t, filepath.Join(root, ".claude", ".credentials.json"), `{"expired":true}`, 0o600)
+			writeDispatchProviderStub(t, bin, "claude", tc.script)
+			launch, wait := trackWorktreeDispatchWorkers(t)
+
+			var out bytes.Buffer
+			mustNoErr(t, Start(StartOptions{Root: root, WorkDir: root, Agent: AgentClaude, Prompt: "first", Stdout: &out, launchWorker: launch}))
+			first := decodeResultJSON(t, out.Bytes())
+			wait()
+
+			out.Reset()
+			mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: first.InvocationID, Stdout: &out}))
+			var got InspectResult
+			mustNoErr(t, json.Unmarshal(out.Bytes(), &got))
+			require.Equal(t, dispatchStateFailed, got.State)
+			require.True(t, got.TerminationConfirmed)
+			require.Equal(t, tc.wantDelivery, got.PromptDelivery)
+			require.Equal(t, tc.wantResumable, got.ResumableSessionConfirmed)
+
+			record, err := loadRunRecord(root, first.InvocationID)
+			mustNoErr(t, err)
+			require.Equal(t, tc.wantRecovery, record.RecoveryState)
+			assertFileContains(t, logPath, "--session-id")
+
+			if tc.wantResumeMode == "" {
+				requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &first.Handle}), ExitContinuationAcceptanceUnknown)
+				return
+			}
+
+			res := reserveContinuationInTest(t, root, first.Handle)
+			reservedRecord, err := loadRunRecord(root, res.InvocationID)
+			mustNoErr(t, err)
+			require.Equal(t, tc.wantResumeMode, reservedRecord.Mode)
+			if tc.wantResumeMode == dispatchModeFresh {
+				require.Empty(t, reservedRecord.ProviderSessionID)
+			} else {
+				require.NotEmpty(t, reservedRecord.ProviderSessionID)
+			}
+
+			writeDispatchProviderStub(t, bin, "claude", stubClaudeOK)
+			mustNoErr(t, Continue(ContinueOptions{
+				Root: root, WorkDir: root, Reservation: &res.InvocationID, Prompt: "retry after re-auth", launchWorker: launch,
+			}))
+			wait()
+
+			out.Reset()
+			mustNoErr(t, Wait(WaitRequest{Root: root, ID: first.Handle, Stdout: &out}))
+			retried := decodeResultJSON(t, out.Bytes())
+			require.Equal(t, dispatchStateCompleted, retried.State)
+			require.Equal(t, promptDelivered, retried.PromptDelivery)
+			require.True(t, retried.ResumableSessionConfirmed)
+			if tc.wantResumeMode == dispatchModeFresh {
+				assertFileDoesNotContain(t, logPath, "--resume")
+			} else {
+				assertFileContains(t, logPath, "--resume")
+			}
+		})
+	}
+}
+
+func TestClaudeContinuationAuthFailurePreservesSession(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	bin := t.TempDir()
+	logPath := filepath.Join(root, "calls")
+	t.Setenv("PATH", testPath(bin))
+	t.Setenv("AL_TEST_LOG", logPath)
+	t.Setenv("HOME", root)
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+		t.Setenv(key, "")
+	}
+	writeTestFile(t, filepath.Join(root, ".claude", ".credentials.json"), `{"ok":true}`, 0o600)
+	writeDispatchProviderStub(t, bin, "claude", stubClaudeOK)
+	launch, wait := trackWorktreeDispatchWorkers(t)
+
+	var out bytes.Buffer
+	mustNoErr(t, Start(StartOptions{Root: root, WorkDir: root, Agent: AgentClaude, Prompt: "turn 1", Stdout: &out, launchWorker: launch}))
+	first := decodeResultJSON(t, out.Bytes())
+	wait()
+
+	initialSession, err := loadSession(root, first.Handle)
+	mustNoErr(t, err)
+	require.Equal(t, sessionStateDurable, initialSession.State)
+	require.NotEmpty(t, initialSession.ProviderSessionID)
+
+	// Fail the continuation with the exact pre-execution auth-failure sequence.
+	writeDispatchProviderStub(t, bin, "claude", stubClaudeSession+claudeStructuredAuthFailureSequence)
+	out.Reset()
+	mustNoErr(t, Continue(ContinueOptions{Root: root, WorkDir: root, Handle: first.Handle, Prompt: "turn 2", Stdout: &out, launchWorker: launch}))
+	second := decodeResultJSON(t, out.Bytes())
+	wait()
+
+	out.Reset()
+	mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: second.InvocationID, Stdout: &out}))
+	var failed InspectResult
+	mustNoErr(t, json.Unmarshal(out.Bytes(), &failed))
+	require.Equal(t, dispatchStateFailed, failed.State)
+	require.True(t, failed.TerminationConfirmed)
+	require.Equal(t, statusUnknown, failed.PromptDelivery)
+	require.True(t, failed.ResumableSessionConfirmed)
+
+	failedRecord, err := loadRunRecord(root, second.InvocationID)
+	mustNoErr(t, err)
+	require.Equal(t, dispatchModeResume, failedRecord.Mode)
+	require.Equal(t, recoveryAcceptanceUnknown, failedRecord.RecoveryState)
+	require.Equal(t, initialSession.ProviderSessionID, failedRecord.ProviderSessionID)
+
+	preservedSession, err := loadSession(root, first.Handle)
+	mustNoErr(t, err)
+	require.Equal(t, sessionStateDurable, preservedSession.State)
+	require.Equal(t, initialSession.ProviderSessionID, preservedSession.ProviderSessionID)
+
+	// Re-authenticate and confirm reserve --continue resumes the preserved session.
+	res := reserveContinuationInTest(t, root, first.Handle)
+	reservedRecord, err := loadRunRecord(root, res.InvocationID)
+	mustNoErr(t, err)
+	require.Equal(t, dispatchModeResume, reservedRecord.Mode)
+	require.Equal(t, initialSession.ProviderSessionID, reservedRecord.ProviderSessionID)
+
+	writeDispatchProviderStub(t, bin, "claude", stubClaudeOK)
+	mustNoErr(t, Continue(ContinueOptions{
+		Root: root, WorkDir: root, Reservation: &res.InvocationID, Prompt: "turn 2 retry", launchWorker: launch,
+	}))
+	wait()
+
+	out.Reset()
+	mustNoErr(t, Wait(WaitRequest{Root: root, ID: first.Handle, Stdout: &out}))
+	resumed := decodeResultJSON(t, out.Bytes())
+	require.Equal(t, dispatchStateCompleted, resumed.State)
+	require.Equal(t, promptDelivered, resumed.PromptDelivery)
+	require.True(t, resumed.ResumableSessionConfirmed)
+	assertFileContains(t, logPath, "--resume "+initialSession.ProviderSessionID)
+}

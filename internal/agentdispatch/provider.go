@@ -143,10 +143,13 @@ type providerEvent struct {
 	Reason          string
 	// Usage is the invocation usage reported so far. usageSessionTotal marks
 	// Claude totals that also cover earlier invocations of the session.
-	Recovery          *museRecoveryBaseline      `json:",omitempty"`
-	Lifecycle         *providerLifecycleSnapshot `json:",omitempty"`
-	Usage             *Usage                     `json:",omitempty"`
-	usageSessionTotal bool
+	// preExecutionRejection marks a structured provider failure proven to occur
+	// before any model turn, streaming output, tool execution, or usage.
+	Recovery              *museRecoveryBaseline      `json:",omitempty"`
+	Lifecycle             *providerLifecycleSnapshot `json:",omitempty"`
+	Usage                 *Usage                     `json:",omitempty"`
+	usageSessionTotal     bool
+	preExecutionRejection bool
 }
 
 const (
@@ -162,9 +165,10 @@ const (
 	museRecoveredRoot = "session/read_after_launch"
 	museRunStreamKind = "run"
 
-	codexAgentMessageType  = "agent_message"
-	codexItemCompletedType = "item.completed"
-	invalidStructuredEvent = "invalid_structured_event"
+	codexAgentMessageType           = "agent_message"
+	codexItemCompletedType          = "item.completed"
+	invalidStructuredEvent          = "invalid_structured_event"
+	claudeErrorAuthenticationFailed = "authentication_failed"
 )
 
 var supportedProviderVersions = map[string]string{
@@ -746,12 +750,168 @@ func usesACP(agent string) bool {
 func claudeAssistantTurn(record structuredRecord) bool {
 	v := record.Fields
 	message, _ := mapValueV013(v, jsonMessageKey)
-	if v[jsonTypeKey] != "assistant" || record.Claude.InvalidReason != "" || record.Claude.ParentToolUseID.Present ||
+	if v[jsonTypeKey] != claudeAssistantEventType || record.Claude.InvalidReason != "" || record.Claude.ParentToolUseID.Present ||
 		v[jsonErrorKey] != nil || claudeResultIsErrorV013(v) || v["isApiErrorMessage"] == true || message[modelParameter] == "<synthetic>" {
 		return false
 	}
 	for _, block := range record.Claude.Content {
 		if block.Type.Value == "text" || block.Type.Value == "tool_use" {
+			return true
+		}
+	}
+	return false
+}
+
+// claudeAuthFailureTracker recognizes when a fresh Claude invocation fails
+// immediately with structured "error": "authentication_failed" and a matching
+// error result before any real model turn, streaming output, tool activity,
+// usage, or session confirmation occurs. Any unexpected, malformed,
+// foreign-session, or activity-bearing event permanently disqualifies the run.
+type claudeAuthFailureTracker struct {
+	expectedSession string
+	disqualified    bool
+	authFailedSeen  bool
+}
+
+func (t *claudeAuthFailureTracker) disqualify() {
+	t.disqualified = true
+}
+
+func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []providerEvent) []providerEvent {
+	if t.disqualified || t.expectedSession == "" {
+		t.disqualified = true
+		return events
+	}
+	for _, event := range events {
+		if event.Kind == eventSession || event.Kind == eventAnswer || event.Kind == eventComplete ||
+			(event.Kind == eventProgress && event.Activity == textDeltaActivity) {
+			t.disqualified = true
+			return events
+		}
+	}
+	if record.Claude.InvalidReason != "" || record.Claude.ParentToolUseID.Present ||
+		record.Claude.TaskID.Present || record.Claude.ToolUseID.Present {
+		t.disqualified = true
+		return events
+	}
+	eventType, _ := record.Fields[jsonTypeKey].(string)
+	switch eventType {
+	case claudeSystemEventType:
+		if !claudeRecordSessionMatches(record.Fields, t.expectedSession, false) {
+			t.disqualified = true
+			return events
+		}
+		subtype, _ := record.Fields["subtype"].(string)
+		switch subtype {
+		case "hook_started", "hook_progress", "hook_response", "init", jsonStatusKey:
+			return events
+		default:
+			t.disqualified = true
+			return events
+		}
+	case claudeAssistantEventType:
+		if t.authFailedSeen || !claudePreExecutionAuthFailureAssistant(record, t.expectedSession) {
+			t.disqualified = true
+			return events
+		}
+		t.authFailedSeen = true
+		return events
+	case jsonResultKey:
+		t.disqualified = true
+		if !t.authFailedSeen || !claudeRecordSessionMatches(record.Fields, t.expectedSession, true) ||
+			!claudeResultIsErrorV013(record.Fields) {
+			return events
+		}
+		if _, denied := mapValueV013(record.Fields, permissionDenialsKey); denied {
+			return events
+		}
+		if claudeResultHasPositiveUsage(record.Fields) {
+			return events
+		}
+		if len(events) == 1 && events[0].Kind == eventFailure {
+			events[0].preExecutionRejection = true
+		}
+		return events
+	default:
+		t.disqualified = true
+		return events
+	}
+}
+
+func claudeRecordSessionMatches(fields map[string]any, expected string, required bool) bool {
+	if expected == "" {
+		return false
+	}
+	matched := false
+	for _, key := range []string{"session_id", jsonSessionIDCamelKey} {
+		raw, present := fields[key]
+		if !present {
+			continue
+		}
+		id, ok := raw.(string)
+		if !ok {
+			return false
+		}
+		if id == "" {
+			if required {
+				return false
+			}
+			continue
+		}
+		if id != expected {
+			return false
+		}
+		matched = true
+	}
+	return !required || matched
+}
+
+func claudePreExecutionAuthFailureAssistant(record structuredRecord, expectedSession string) bool {
+	v := record.Fields
+	if v[jsonTypeKey] != claudeAssistantEventType || v[jsonErrorKey] != claudeErrorAuthenticationFailed {
+		return false
+	}
+	if !claudeRecordSessionMatches(v, expectedSession, true) {
+		return false
+	}
+	for _, block := range record.Claude.Content {
+		if !block.Type.Present || !block.Type.Valid || block.Type.Value != jsonTextKey ||
+			block.ID.Present || block.Name.Present {
+			return false
+		}
+	}
+	return true
+}
+
+func claudeResultHasPositiveUsage(fields map[string]any) bool {
+	if usage, ok := mapValueV013(fields, jsonUsageKey); ok {
+		if usageMapHasNonZeroNumber(usage) {
+			return true
+		}
+	}
+	for _, key := range []string{claudeResultUsageKey, claudeSessionUsageKey} {
+		models, ok := mapValueV013(fields, key)
+		if !ok {
+			continue
+		}
+		for _, value := range models {
+			item, ok := value.(map[string]any)
+			if !ok || usageMapHasNonZeroNumber(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func usageMapHasNonZeroNumber(fields map[string]any) bool {
+	for _, value := range fields {
+		number, ok := value.(json.Number)
+		if !ok {
+			return true
+		}
+		parsed, err := number.Float64()
+		if err != nil || parsed != 0 {
 			return true
 		}
 	}
@@ -1166,6 +1326,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 	var claudeTurnSeen bool
 	claudeTasks := claudeTaskTracker{outstanding: make(map[string]struct{})}
 	claudeSessionMCP := claudeSessionMCPTracker{expected: expectedSessionMCP}
+	claudeAuthFailure := claudeAuthFailureTracker{expectedSession: expectedSession}
 	finish := func() error {
 		if agent == AgentMuse && museState.awaitingBackground {
 			return consume(providerEvent{Kind: eventFailure, Reason: "Muse completed without a final answer"})
@@ -1212,6 +1373,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 			if consumeErr := consume(providerEvent{Kind: eventProgress, Activity: invalidStructuredEvent, Reason: err.Error()}); consumeErr != nil {
 				return consumeErr
 			}
+			claudeAuthFailure.disqualify()
 			if invalidErr := emitInvalid(lineageReasonEvidenceMalformed); invalidErr != nil {
 				return invalidErr
 			}
@@ -1238,6 +1400,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 			if consumeErr := consume(providerEvent{Kind: eventProgress, Activity: invalidStructuredEvent, Reason: trailingErr.Error()}); consumeErr != nil {
 				return consumeErr
 			}
+			claudeAuthFailure.disqualify()
 			if invalidErr := emitInvalid(lineageReasonEvidenceMalformed); invalidErr != nil {
 				return invalidErr
 			}
@@ -1261,6 +1424,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 				events = append([]providerEvent{{Kind: eventSession, SessionID: id}}, events...)
 			}
 			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, events))
+			events = claudeAuthFailure.reduce(record, events)
 			if record.Fields[jsonTypeKey] == jsonResultKey && id != "" && id == expectedSession && len(events) > 0 {
 				// The first event carries usage so that a cancellation recorded
 				// while the result is processed still keeps what it spent.

@@ -305,7 +305,11 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 	if request.Run.Record.PromptDelivery == "" && request.Run.Record.beforeLaunch() {
 		request.Run.Record.PromptDelivery = promptNotDelivered
 	}
-	if isSafePreStartFailure(request.Run.Record, cause) {
+	switch {
+	case isSafePreStartFailure(request.Run.Record, cause):
+		recovery = recoveryRetrySafe
+	case isPreExecutionRejection(request.Run.Record, cause):
+		request.Run.Record.PromptDelivery = promptNotDelivered
 		recovery = recoveryRetrySafe
 	}
 	setDispatchFailure(&request.Run.Record, cause, recovery, now)
@@ -492,6 +496,26 @@ type preStartFailure struct{ err error }
 
 func (e *preStartFailure) Error() string { return e.err.Error() }
 func (e *preStartFailure) Unwrap() error { return e.err }
+
+// preExecutionRejectionError marks a structured provider rejection proven to
+// occur before any model turn, streaming output, tool execution, or usage on a
+// fresh invocation. Unlike preStartFailure, the provider process ran, so
+// executeDispatch must not retry automatically; failure finalization records
+// prompt_delivery="not_delivered" and recovery_state="retry_safe".
+type preExecutionRejectionError struct{ err error }
+
+func (e *preExecutionRejectionError) Error() string { return e.err.Error() }
+func (e *preExecutionRejectionError) Unwrap() error { return e.err }
+
+func isPreExecutionRejection(record RunRecord, err error) bool {
+	if record.Mode != dispatchModeFresh || !record.ProviderLaunchIntent ||
+		record.ProviderSessionID != "" || record.LastOutputAt != nil ||
+		record.PromptDelivery != statusUnknown {
+		return false
+	}
+	var rejected *preExecutionRejectionError
+	return errors.As(err, &rejected)
+}
 
 func writeIdentity(stderr io.Writer, name string, agent string, mode string, durable bool) error {
 	if stderr == nil {

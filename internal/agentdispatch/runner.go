@@ -221,6 +221,13 @@ func executeProvider(
 	return executeProviderWithTermination(command, prompt, run, root, newCommand, persist, newStartedProviderTermination)
 }
 
+func (command providerCommand) acceptsPreExecutionRejection(result executionResult, record RunRecord) bool {
+	return command.RunMode == dispatchModeFresh &&
+		result.SessionID == "" && !result.AnswerSeen &&
+		record.PromptDelivery == statusUnknown &&
+		record.ProviderSessionID == "" && record.LastOutputAt == nil
+}
+
 // ACP reports text only for the active prompt of its own session.
 func (command providerCommand) progressProvesDelivery(activity string) bool {
 	return (command.Provider == AgentCodex && activity == "turn.started") || (command.UseACP && activity == textDeltaActivity)
@@ -420,6 +427,7 @@ func executeProviderWithTermination(
 	var resultMu sync.Mutex
 	var usage *Usage
 	var semanticErr error
+	var preExecutionRejection bool
 	var lastPersisted time.Time
 	var lastEvent providerEvent
 	var stdoutDrained, stderrDrained, stdoutReaderDone, stderrReaderDone, pipesForceClosed atomic.Bool
@@ -547,6 +555,9 @@ func executeProviderWithTermination(
 			default:
 			}
 		case eventFailure:
+			if semanticErr == nil && event.preExecutionRejection && command.acceptsPreExecutionRejection(result, run.Record) {
+				preExecutionRejection = true
+			}
 			semanticErr = errors.New(event.Reason)
 			return semanticErr
 		}
@@ -665,31 +676,19 @@ func executeProviderWithTermination(
 	resultMu.Lock()
 	currentSemanticErr := semanticErr
 	diagnostic := lastDiagnostic
+	rejectedBeforeExecution := preExecutionRejection && command.acceptsPreExecutionRejection(result, run.Record)
 	result.Usage = usage
 	resultMu.Unlock()
-	var primaryErr error
-	switch {
-	case signal != nil:
-		if signal == os.Interrupt {
-			primaryErr = exitError(ExitSigint, fmt.Sprintf("%s interrupted by signal SIGINT", command.Provider))
-		} else {
-			primaryErr = exitError(ExitSigterm, fmt.Sprintf("%s interrupted by signal SIGTERM", command.Provider))
-		}
-	case currentSemanticErr != nil:
-		message := fmt.Sprintf("%s dispatch did not complete: %v", command.Provider, currentSemanticErr)
-		var configErr *acpConfigError
-		if errors.As(currentSemanticErr, &configErr) {
-			primaryErr = wrapExitError(ExitConfig, message, currentSemanticErr)
-		} else {
-			primaryErr = exitError(ExitTargetFailure, message)
-		}
-	case streamResult != nil:
-		primaryErr = wrapExitError(ExitTargetFailure, fmt.Sprintf("capture dispatch provider output: %v", streamResult), streamResult)
-	case stderrResult != nil:
-		primaryErr = wrapExitError(ExitTargetFailure, fmt.Sprintf("capture dispatch provider diagnostics: %v", stderrResult), stderrResult)
-	case waitErr != nil:
-		primaryErr = withProviderDiagnostic(providerWaitError(command.Provider, waitErr), diagnostic)
-	}
+	primaryErr := providerPrimaryError(
+		command.Provider,
+		signal,
+		currentSemanticErr,
+		rejectedBeforeExecution && stderrResult == nil && !pipesForceClosed.Load(),
+		streamResult,
+		stderrResult,
+		waitErr,
+		diagnostic,
+	)
 	if terminationErr != nil {
 		return executionResult{Usage: result.Usage}, newUnprovenProviderTerminationError(primaryErr, "terminate dispatch provider process group", terminationErr)
 	}
@@ -704,6 +703,44 @@ func executeProviderWithTermination(
 	resultMu.Unlock()
 	result.Answer = terminalAnswer
 	return result, nil
+}
+
+func providerPrimaryError(
+	provider string,
+	signal os.Signal,
+	semanticErr error,
+	rejectedBeforeExecution bool,
+	streamResult error,
+	stderrResult error,
+	waitErr error,
+	diagnostic string,
+) error {
+	switch {
+	case signal != nil:
+		if signal == os.Interrupt {
+			return exitError(ExitSigint, fmt.Sprintf("%s interrupted by signal SIGINT", provider))
+		}
+		return exitError(ExitSigterm, fmt.Sprintf("%s interrupted by signal SIGTERM", provider))
+	case semanticErr != nil:
+		message := fmt.Sprintf("%s dispatch did not complete: %v", provider, semanticErr)
+		var configErr *acpConfigError
+		if errors.As(semanticErr, &configErr) {
+			return wrapExitError(ExitConfig, message, semanticErr)
+		}
+		primaryErr := exitError(ExitTargetFailure, message)
+		if rejectedBeforeExecution {
+			return &preExecutionRejectionError{err: primaryErr}
+		}
+		return primaryErr
+	case streamResult != nil:
+		return wrapExitError(ExitTargetFailure, fmt.Sprintf("capture dispatch provider output: %v", streamResult), streamResult)
+	case stderrResult != nil:
+		return wrapExitError(ExitTargetFailure, fmt.Sprintf("capture dispatch provider diagnostics: %v", stderrResult), stderrResult)
+	case waitErr != nil:
+		return withProviderDiagnostic(providerWaitError(provider, waitErr), diagnostic)
+	default:
+		return nil
+	}
 }
 
 type providerWaitState struct {

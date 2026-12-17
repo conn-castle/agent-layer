@@ -5,13 +5,14 @@ import (
 )
 
 const (
-	lineageKindToolUse      = "tool_use"
-	lineageKindTaskStarted  = "task_started"
-	lineageKindTaskTerminal = "task_terminal"
-	lineageKindInvalid      = "invalid"
-	claudeTaskTypeAgent     = "local_agent"
-	claudeTaskStatusStopped = "stopped"
-	claudeSystemEventType   = "system"
+	lineageKindToolUse       = "tool_use"
+	lineageKindTaskStarted   = "task_started"
+	lineageKindTaskTerminal  = "task_terminal"
+	lineageKindInvalid       = "invalid"
+	claudeTaskTypeAgent      = "local_agent"
+	claudeTaskStatusStopped  = "stopped"
+	claudeSystemEventType    = "system"
+	claudeAssistantEventType = "assistant"
 
 	lineageReasonEvidenceMalformed     = "lineage_evidence_malformed"
 	lineageReasonStructureInvalid      = "lineage_structure_invalid"
@@ -41,7 +42,7 @@ func (n *claudeLineageNormalizer) reduce(record structuredRecord) []claudeLineag
 	subtype, _ := record.Fields["subtype"].(string)
 	projection := record.Claude
 	switch {
-	case eventType == "assistant":
+	case eventType == claudeAssistantEventType:
 		result := make([]claudeLineageEvidence, 0, len(projection.Content))
 		for _, block := range projection.Content {
 			if !block.Type.Present {
