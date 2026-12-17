@@ -143,12 +143,12 @@ type providerEvent struct {
 	Reason          string
 	// Usage is the invocation usage reported so far. usageSessionTotal marks
 	// Claude totals that also cover earlier invocations of the session.
+	Recovery          *museRecoveryBaseline      `json:",omitempty"`
+	Lifecycle         *providerLifecycleSnapshot `json:",omitempty"`
+	Usage             *Usage                     `json:",omitempty"`
+	usageSessionTotal bool
 	// preExecutionRejection marks a structured provider failure proven to occur
 	// before any model turn, streaming output, tool execution, or usage.
-	Recovery              *museRecoveryBaseline      `json:",omitempty"`
-	Lifecycle             *providerLifecycleSnapshot `json:",omitempty"`
-	Usage                 *Usage                     `json:",omitempty"`
-	usageSessionTotal     bool
 	preExecutionRejection bool
 }
 
@@ -165,10 +165,9 @@ const (
 	museRecoveredRoot = "session/read_after_launch"
 	museRunStreamKind = "run"
 
-	codexAgentMessageType           = "agent_message"
-	codexItemCompletedType          = "item.completed"
-	invalidStructuredEvent          = "invalid_structured_event"
-	claudeErrorAuthenticationFailed = "authentication_failed"
+	codexAgentMessageType  = "agent_message"
+	codexItemCompletedType = "item.completed"
+	invalidStructuredEvent = "invalid_structured_event"
 )
 
 var supportedProviderVersions = map[string]string{
@@ -747,6 +746,8 @@ func usesACP(agent string) bool {
 
 // Claude can emit synthetic assistant messages for authentication failures.
 // Only a top-level turn with real content confirms the assigned session.
+const claudeAssistantEventType = "assistant"
+
 func claudeAssistantTurn(record structuredRecord) bool {
 	v := record.Fields
 	message, _ := mapValueV013(v, jsonMessageKey)
@@ -762,234 +763,89 @@ func claudeAssistantTurn(record structuredRecord) bool {
 	return false
 }
 
-// claudeAuthFailureTracker recognizes when a fresh Claude invocation fails
-// immediately with structured "error": "authentication_failed" and a matching
-// error result before any real model turn, streaming output, tool activity,
-// usage, or session confirmation occurs. Any unexpected, malformed,
-// foreign-session, or activity-bearing event permanently disqualifies the run.
+// claudeAuthFailureTracker recognizes a Claude invocation that fails with
+// structured "error": "authentication_failed" and a matching error result
+// before any model turn, streaming output, tool activity, or usage. Any other
+// event, including one from another session, permanently disqualifies the run.
 type claudeAuthFailureTracker struct {
 	expectedSession string
 	disqualified    bool
 	authFailedSeen  bool
 }
 
-func (t *claudeAuthFailureTracker) disqualify() {
-	t.disqualified = true
-}
-
-func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []providerEvent) []providerEvent {
-	if t.disqualified || t.expectedSession == "" {
+// reduce marks the failure event of the error result that completes the sequence.
+func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []providerEvent) {
+	fields, claude := record.Fields, record.Claude
+	id, _ := firstStringV013(fields, "session_id", jsonSessionIDCamelKey)
+	if t.disqualified || id == "" || id != t.expectedSession || claude.InvalidReason != "" ||
+		claude.ParentToolUseID.Present || claude.TaskID.Present || claude.ToolUseID.Present {
 		t.disqualified = true
-		return events
+		return
 	}
 	for _, event := range events {
 		if event.Kind == eventSession || event.Kind == eventAnswer || event.Kind == eventComplete ||
 			(event.Kind == eventProgress && event.Activity == textDeltaActivity) {
 			t.disqualified = true
-			return events
+			return
 		}
 	}
-	if record.Claude.InvalidReason != "" || record.Claude.ParentToolUseID.Present ||
-		record.Claude.TaskID.Present || record.Claude.ToolUseID.Present {
-		t.disqualified = true
-		return events
-	}
-	eventType, _ := record.Fields[jsonTypeKey].(string)
-	switch eventType {
+	expected := false
+	switch fields[jsonTypeKey] {
 	case claudeSystemEventType:
-		if !claudeRecordSessionMatches(record.Fields, t.expectedSession, false) {
-			t.disqualified = true
-			return events
-		}
-		subtype, _ := record.Fields["subtype"].(string)
-		switch subtype {
-		case "hook_started", "hook_progress", "hook_response":
-			if !t.allowedHookEventName(record.Fields) {
-				t.disqualified = true
-			}
-			return events
+		switch fields["subtype"] {
 		case "init", jsonStatusKey:
-			return events
-		default:
-			t.disqualified = true
-			return events
+			expected = true
+		case "hook_started", "hook_progress", "hook_response":
+			// Session hooks precede the rejection and Stop hooks follow it;
+			// any other hook means a turn or tool call ran.
+			switch fields["hook_event_name"] {
+			case nil:
+				expected = true
+			case "SessionStart", "UserPromptSubmit":
+				expected = !t.authFailedSeen
+			case "Stop":
+				expected = t.authFailedSeen
+			}
 		}
 	case claudeAssistantEventType:
-		if t.authFailedSeen || !claudePreExecutionAuthFailureAssistant(record, t.expectedSession) {
-			t.disqualified = true
-			return events
+		expected = !t.authFailedSeen && fields[jsonErrorKey] == "authentication_failed"
+		for _, block := range claude.Content {
+			expected = expected && block.Type.Value == jsonTextKey && !block.ID.Present && !block.Name.Present
 		}
-		t.authFailedSeen = true
-		return events
+		t.authFailedSeen = expected
 	case jsonResultKey:
-		t.disqualified = true
-		if !t.authFailedSeen || !claudeRecordSessionMatches(record.Fields, t.expectedSession, true) ||
-			!claudeResultIsErrorV013(record.Fields) || !claudeResultWithinSingleSyntheticTurn(record.Fields) {
-			return events
+		_, denied := mapValueV013(fields, permissionDenialsKey)
+		turns := fields["num_turns"]
+		rejected := t.authFailedSeen && claudeResultIsErrorV013(fields) && !denied &&
+			(turns == nil || turns == json.Number("0") || turns == json.Number("1")) &&
+			len(events) == 1 && events[0].Kind == eventFailure
+		for _, key := range []string{"total_cost_usd", jsonUsageKey, claudeResultUsageKey, claudeSessionUsageKey} {
+			rejected = rejected && !claudeUsageReported(fields[key])
 		}
-		if _, denied := mapValueV013(record.Fields, permissionDenialsKey); denied {
-			return events
-		}
-		if claudeResultHasPositiveUsage(record.Fields) {
-			return events
-		}
-		if len(events) == 1 && events[0].Kind == eventFailure {
+		if rejected {
 			events[0].preExecutionRejection = true
 		}
-		return events
-	default:
-		t.disqualified = true
-		return events
 	}
+	t.disqualified = !expected
 }
 
-func claudeRecordSessionMatches(fields map[string]any, expected string, required bool) bool {
-	if expected == "" {
-		return false
-	}
-	matched := false
-	for _, key := range []string{"session_id", jsonSessionIDCamelKey} {
-		raw, present := fields[key]
-		if !present {
-			continue
-		}
-		id, ok := raw.(string)
-		if !ok {
-			return false
-		}
-		if id == "" {
-			if required {
-				return false
-			}
-			continue
-		}
-		if id != expected {
-			return false
-		}
-		matched = true
-	}
-	return !required || matched
-}
-
-func claudePreExecutionAuthFailureAssistant(record structuredRecord, expectedSession string) bool {
-	v := record.Fields
-	if v[jsonTypeKey] != claudeAssistantEventType || v[jsonErrorKey] != claudeErrorAuthenticationFailed {
-		return false
-	}
-	if !claudeRecordSessionMatches(v, expectedSession, true) {
-		return false
-	}
-	for _, block := range record.Claude.Content {
-		if !block.Type.Present || !block.Type.Valid || block.Type.Value != jsonTextKey ||
-			block.ID.Present || block.Name.Present {
-			return false
-		}
-	}
-	return true
-}
-
-func (t *claudeAuthFailureTracker) allowedHookEventName(fields map[string]any) bool {
-	raw, present := fields["hook_event_name"]
-	if !present {
-		return true
-	}
-	name, ok := raw.(string)
-	if !ok {
-		return false
-	}
-	switch name {
-	case "SessionStart", "UserPromptSubmit":
-		return !t.authFailedSeen
-	case "Stop":
-		return t.authFailedSeen
-	default:
-		return false
-	}
-}
-
-func claudeResultWithinSingleSyntheticTurn(fields map[string]any) bool {
-	raw, present := fields["num_turns"]
-	if !present {
-		return true
-	}
-	number, ok := raw.(json.Number)
-	if !ok {
-		return false
-	}
-	turns, err := number.Int64()
-	return err == nil && (turns == 0 || turns == 1)
-}
-
-func claudeResultHasPositiveUsage(fields map[string]any) bool {
-	if rawCost, present := fields["total_cost_usd"]; present && rawCost != nil && usageNumberNonZero(rawCost) {
-		return true
-	}
-	if usage, ok := mapValueV013(fields, jsonUsageKey); ok {
-		if usageKeysNonZero(usage, usageInputTokenKey, usageOutputTokenKey, "cache_read_input_tokens", "cache_creation_input_tokens", "reasoning_tokens") {
-			return true
-		}
-		if serverToolUse, ok := mapValueV013(usage, "server_tool_use"); ok &&
-			usageKeysNonZero(serverToolUse, "web_search_requests", "web_fetch_requests") {
-			return true
-		}
-		if cacheCreation, ok := mapValueV013(usage, "cache_creation"); ok &&
-			usageKeysNonZero(cacheCreation, "ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens") {
-			return true
-		}
-		if iterations, present := usage["iterations"]; present && iterations != nil {
-			switch v := iterations.(type) {
-			case bool:
-				if v {
-					return true
-				}
-			case []any:
-				if len(v) > 0 {
-					return true
-				}
-			default:
-				return true
-			}
-		}
-	}
-	for _, key := range []string{claudeResultUsageKey, claudeSessionUsageKey} {
-		models, ok := mapValueV013(fields, key)
-		if !ok {
-			continue
-		}
-		for _, value := range models {
-			item, ok := value.(map[string]any)
-			if !ok {
-				return true
-			}
-			if usageKeysNonZero(item, "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "thinkingTokens", "costUSD") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func usageKeysNonZero(fields map[string]any, keys ...string) bool {
-	for _, key := range keys {
-		value, present := fields[key]
-		if present && value != nil && usageNumberNonZero(value) {
-			return true
-		}
-	}
-	return false
-}
-
-func usageNumberNonZero(value any) bool {
+// claudeUsageReported reports whether a retained usage value is anything but
+// zero. Beneath the result's usage keys the parser retains only counters and
+// a flag for nonempty usage.iterations.
+func claudeUsageReported(value any) bool {
 	switch v := value.(type) {
+	case nil:
+		return false
+	case map[string]any:
+		for _, nested := range v {
+			if claudeUsageReported(nested) {
+				return true
+			}
+		}
+		return false
 	case json.Number:
-		parsed, err := v.Float64()
-		return err != nil || parsed != 0
-	case float64:
-		return v != 0
-	case int:
-		return v != 0
-	case int64:
-		return v != 0
+		number, err := v.Float64()
+		return err != nil || number != 0
 	default:
 		return true
 	}
@@ -1450,7 +1306,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 			if consumeErr := consume(providerEvent{Kind: eventProgress, Activity: invalidStructuredEvent, Reason: err.Error()}); consumeErr != nil {
 				return consumeErr
 			}
-			claudeAuthFailure.disqualify()
+			claudeAuthFailure.disqualified = true
 			if invalidErr := emitInvalid(lineageReasonEvidenceMalformed); invalidErr != nil {
 				return invalidErr
 			}
@@ -1477,7 +1333,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 			if consumeErr := consume(providerEvent{Kind: eventProgress, Activity: invalidStructuredEvent, Reason: trailingErr.Error()}); consumeErr != nil {
 				return consumeErr
 			}
-			claudeAuthFailure.disqualify()
+			claudeAuthFailure.disqualified = true
 			if invalidErr := emitInvalid(lineageReasonEvidenceMalformed); invalidErr != nil {
 				return invalidErr
 			}
@@ -1501,7 +1357,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 				events = append([]providerEvent{{Kind: eventSession, SessionID: id}}, events...)
 			}
 			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, events))
-			events = claudeAuthFailure.reduce(record, events)
+			claudeAuthFailure.reduce(record, events)
 			if record.Fields[jsonTypeKey] == jsonResultKey && id != "" && id == expectedSession && len(events) > 0 {
 				// The first event carries usage so that a cancellation recorded
 				// while the result is processed still keeps what it spent.

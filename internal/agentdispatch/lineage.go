@@ -5,14 +5,13 @@ import (
 )
 
 const (
-	lineageKindToolUse       = "tool_use"
-	lineageKindTaskStarted   = "task_started"
-	lineageKindTaskTerminal  = "task_terminal"
-	lineageKindInvalid       = "invalid"
-	claudeTaskTypeAgent      = "local_agent"
-	claudeTaskStatusStopped  = "stopped"
-	claudeSystemEventType    = "system"
-	claudeAssistantEventType = "assistant"
+	lineageKindToolUse      = "tool_use"
+	lineageKindTaskStarted  = "task_started"
+	lineageKindTaskTerminal = "task_terminal"
+	lineageKindInvalid      = "invalid"
+	claudeTaskTypeAgent     = "local_agent"
+	claudeTaskStatusStopped = "stopped"
+	claudeSystemEventType   = "system"
 
 	lineageReasonEvidenceMalformed     = "lineage_evidence_malformed"
 	lineageReasonStructureInvalid      = "lineage_structure_invalid"
