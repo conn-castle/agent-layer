@@ -252,7 +252,7 @@ The repeatable `--profile LABEL=AGENT:FILE` flag opens a caller-owned native cre
 | Codex | `auth.json` or `secrets/codex_auth.age` in the intended Codex home. The vault requires the corresponding key in the current user's OS credential store. |
 | Claude | `.credentials.json` containing a `claudeAiOauth` subscription login. |
 | Grok | `auth.json` with a single first-party OAuth login. |
-| Antigravity | `antigravity-oauth-token` containing the consumer OAuth profile. |
+| Antigravity | `antigravity-oauth-token-unified` or legacy `antigravity-oauth-token` containing the consumer OAuth profile. |
 | Muse | A file-backed `muse/auth.json` from the native XDG configuration directory. Query the project agent for a macOS Keychain-backed login. |
 
 Use repeatable `--expect-account SELECTOR=ID` to require an account for each named agent or profile. A verified `subscription.id` works across projects and profile labels. You can also match these verified identifiers.

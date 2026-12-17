@@ -326,6 +326,38 @@ func TestQuotaTransportDoesNotRedirect(t *testing.T) {
 	assert.False(t, forwarded.Load())
 }
 
+func TestAntigravityOAuthFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		unified, legacy, override bool
+		want                      string
+	}{
+		{"unified only", true, false, false, "new-token"},
+		{"legacy only", false, true, false, "old-token"},
+		{"both", true, true, false, "new-token"},
+		{"explicit legacy", true, true, true, "old-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, ".agy", "antigravity-cli")
+			legacy := filepath.Join(dir, "antigravity-oauth-token")
+			if tc.legacy {
+				writeFixture(t, legacy, `{"auth_method":"consumer","token":{"access_token":"old-token"}}`)
+			}
+			if tc.unified {
+				writeFixture(t, filepath.Join(dir, "antigravity-oauth-token-unified"), `{"auth_method":"consumer","unified":true,"token":{"access_token":"new-token"}}`)
+			}
+			source := Source{Agent: agentAntigravity}
+			if tc.override {
+				source.File = legacy
+			}
+			auth, fail := loadCredential(t.Context(), Request{Project: &config.ProjectConfig{Root: root}}, source)
+			assert.Empty(t, fail.status)
+			assert.Equal(t, tc.want, auth.token)
+		})
+	}
+}
+
 func TestQuotaAuthUsesLaunchEnvironmentWithoutCreatingHomes(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	root := t.TempDir()

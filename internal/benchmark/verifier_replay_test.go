@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
 func TestReplayableVerifierFailureRequiresProviderAndVerifierBoundaries(t *testing.T) {
@@ -319,21 +321,16 @@ func TestVerifierReplayProvenanceIsRecordedOnCanonicalReceipt(t *testing.T) {
 	}
 }
 
-func TestSanitizationRedactsMuseCredentialsFromOtherProviderArtifacts(t *testing.T) {
+func TestSanitizationRedactsCredentialsFromOtherProviderArtifacts(t *testing.T) {
 	repo := t.TempDir()
 	stage := t.TempDir()
-	auth := filepath.Join(repo, ".muse-config", "muse", "auth.json")
-	if err := os.MkdirAll(filepath.Dir(auth), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const token = "fixture-muse-secret-not-for-publication" // #nosec G101 -- intentionally fake credential for redaction regression.
-	if err := os.WriteFile(auth, []byte(`{"providers":{"meta":{"access_token":"`+token+`"}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	tokens := []string{"fixture-muse-secret", "fixture-legacy-secret", "fixture-unified-secret", "fixture@example.invalid"}
+	mustWriteFile(t, filepath.Join(repo, ".muse-config", "muse", "auth.json"), []byte(`{"providers":{"meta":{"access_token":"`+tokens[0]+`"}}}`), 0o600)
+	agy := filepath.Join(repo, ".agy", "antigravity-cli", "antigravity-oauth-token")
+	mustWriteFile(t, agy, []byte(`{"token":{"access_token":"`+tokens[1]+`"}}`), 0o600)
+	mustWriteFile(t, agy+"-unified", []byte(`{"unified":true,"id_token_email":"`+tokens[3]+`","token":{"access_token":"`+tokens[2]+`"}}`), 0o600)
 	artifact := filepath.Join(stage, "provider.log")
-	if err := os.WriteFile(artifact, []byte("provider output includes "+token), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, artifact, []byte("provider output includes "+strings.Join(tokens, " ")), 0o600)
 	if err := sanitizePierArtifacts(ExecutionRequest{RepoRoot: repo}, stage); err != nil {
 		t.Fatal(err)
 	}
@@ -341,8 +338,10 @@ func TestSanitizationRedactsMuseCredentialsFromOtherProviderArtifacts(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(data, []byte(token)) {
-		t.Fatal("Muse credential leaked into retained benchmark evidence")
+	for _, token := range tokens {
+		if bytes.Contains(data, []byte(token)) {
+			t.Fatal("credential leaked into retained benchmark evidence")
+		}
 	}
 	if !bytes.Contains(data, []byte("provider output includes")) {
 		t.Fatal("unrelated evidence was lost")
@@ -358,7 +357,7 @@ func TestSanitizationFailsOnUnreadableCredentialFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(repo, ".codex", "auth.json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := sanitizePierArtifacts(ExecutionRequest{RepoRoot: repo}, stage); err == nil || !strings.Contains(err.Error(), "read credential file for artifact sanitization") {
+	if err := sanitizePierArtifacts(ExecutionRequest{RepoRoot: repo}, stage); !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), "read credential file for artifact sanitization") {
 		t.Fatalf("sanitization error = %v, want credential read failure", err)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
@@ -1107,7 +1108,7 @@ func treatmentPierArguments(request ExecutionRequest) ([]string, error) {
 	case adapterAntigravity:
 		credentials := request.antigravityCredentialsPath
 		if credentials == "" {
-			credentials = filepath.Join(request.RepoRoot, antigravityOAuthRelativePath)
+			credentials = antigravityOAuthPath(request.RepoRoot)
 		}
 		if _, err := os.Stat(credentials); err != nil {
 			return nil, fmt.Errorf("antigravity OAuth authentication is required from the Agent Layer credential boundary: %w", err)
@@ -1150,10 +1151,18 @@ func (request ExecutionRequest) pierTaskChecksum() string {
 	return request.TaskChecksum
 }
 
+func antigravityOAuthPath(repoRoot string) string {
+	unified := filepath.Join(repoRoot, antigravityUnifiedOAuthPath)
+	if _, err := os.Stat(unified); errors.Is(err, os.ErrNotExist) {
+		return filepath.Join(repoRoot, antigravityOAuthRelativePath)
+	}
+	return unified
+}
+
 func benchmarkAntigravityOAuthCredential(ctx context.Context, repoRoot string) ([]byte, error) {
 	if repoRoot != "" {
-		path := filepath.Join(repoRoot, antigravityOAuthRelativePath)
-		data, err := os.ReadFile(path) // #nosec G304 -- fixed repo-local provider credential boundary.
+		path := antigravityOAuthPath(repoRoot)
+		data, err := fsutil.ReadRegularFile(path)
 		if err == nil {
 			return normalizeAntigravityOAuthCredential(data)
 		}
@@ -1177,7 +1186,7 @@ func readSystemAntigravityOAuthCredential(ctx context.Context) ([]byte, error) {
 	}
 	output, err := command.Output()
 	if err != nil {
-		return nil, fmt.Errorf("antigravity OAuth authentication is unavailable from the Agent Layer system keyring; sign in with `al antigravity` or provide %s", antigravityOAuthRelativePath)
+		return nil, fmt.Errorf("antigravity OAuth authentication is unavailable from the Agent Layer system keyring; sign in with `al antigravity` or provide %s or %s", antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
 	}
 	return bytes.TrimSpace(output), nil
 }
@@ -1189,7 +1198,7 @@ func antigravityKeyringCommand(ctx context.Context, goos string) (*exec.Cmd, err
 	case platformLinux:
 		return exec.CommandContext(ctx, "secret-tool", "lookup", "service", "gemini", "username", "antigravity"), nil // #nosec G204 -- fixed native keyring lookup.
 	default:
-		return nil, fmt.Errorf("antigravity OAuth benchmark authentication is not supported on %s; provide %s", goos, antigravityOAuthRelativePath)
+		return nil, fmt.Errorf("antigravity OAuth benchmark authentication is not supported on %s; provide %s or %s", goos, antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
 	}
 }
 
