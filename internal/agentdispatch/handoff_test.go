@@ -844,3 +844,146 @@ func TestInterruptedSessionEvidence(t *testing.T) {
 		})
 	}
 }
+
+// claudeAuthFailureSequence is the stream Claude emits when its login has
+// expired: it rejects authentication without accepting a turn.
+const claudeAuthFailureSequence = `
+printf '{"type":"system","subtype":"hook_started","hook_event":"SessionStart","session_id":"%s"}\n' "$session"
+printf '{"type":"system","subtype":"hook_response","hook_event":"SessionStart","session_id":"%s"}\n' "$session"
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+printf '{"type":"system","subtype":"status","status":"requesting","session_id":"%s"}\n' "$session"
+printf '{"type":"assistant","error":"authentication_failed","is_api_error_message":true,"session_id":"%s","message":{"model":"<synthetic>","role":"assistant","usage":{"output_tokens_details":null,"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":null,"cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0},"inference_geo":null,"iterations":null,"speed":null,"fallback_credit":null},"content":[{"type":"text","text":"Failed to authenticate: this login reached its time limit and cannot be renewed"}]}}\n' "$session"
+printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed","session_id":"%s","num_turns":1,"duration_ms":65,"total_cost_usd":0,"permission_denials":[],"modelUsage":{},"model_usage_since_last_result":{},"usage":{"output_tokens_details":{"thinking_tokens":0},"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0},"inference_geo":"","iterations":[],"speed":"standard","fallback_credit":null}}\n' "$session"
+exit 1`
+
+// claudeAuthFailureRepo prepares a repository whose existing Claude login file
+// makes the fresh-login check defer to the stubbed claude.
+func claudeAuthFailureRepo(t *testing.T) (root, bin, logPath string) {
+	t.Helper()
+	root = writeDispatchRepo(t, dispatchRepoConfig{})
+	bin = t.TempDir()
+	logPath = filepath.Join(root, "calls")
+	t.Setenv("PATH", testPath(bin))
+	t.Setenv("AL_TEST_LOG", logPath)
+	t.Setenv("HOME", root)
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+		t.Setenv(key, "")
+	}
+	writeTestFile(t, filepath.Join(root, ".claude", ".credentials.json"), `{"expired":true}`, 0o600)
+	return root, bin, logPath
+}
+
+func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
+	event := func(json string) string { return `printf '` + json + `\n' "$session"` + "\n" }
+	resultEvent := func(fields string) string {
+		return event(`{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s",` + fields + `}`)
+	}
+	result := func(fields string) string { return resultEvent(fields) + "exit 1" }
+	initEvent := event(`{"type":"system","subtype":"init","session_id":"%s"}`)
+	authFailed := event(`{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Failed to authenticate"}]}}`)
+	oneTurnEvent := resultEvent(`"num_turns":1`)
+	oneTurn := oneTurnEvent + "exit 1"
+	for _, tc := range []struct{ name, script, want string }{
+		{"captured auth failure sequence", claudeAuthFailureSequence, promptNotDelivered},
+		{"tool_use turn before auth failure", initEvent + event(`{"type":"assistant","session_id":"%s","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Read"}]}}`) + authFailed + oneTurn, promptDelivered},
+		{"streaming text before auth failure", initEvent + event(`{"type":"stream_event","session_id":"%s","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}}`) + authFailed + oneTurn, statusUnknown},
+		{"task activity before auth failure", initEvent + event(`{"type":"system","subtype":"task_started","session_id":"%s","task_id":"task-1","tool_use_id":"tool-1","task_type":"local_bash"}`) + authFailed + oneTurn, statusUnknown},
+		{"tool hook before auth failure", initEvent + event(`{"type":"system","subtype":"hook_response","hook_event":"PostToolUse","session_id":"%s"}`) + authFailed + oneTurn, statusUnknown},
+		{"unnamed hook before auth failure", initEvent + event(`{"type":"system","subtype":"hook_response","session_id":"%s"}`) + authFailed + oneTurn, statusUnknown},
+		{"user prompt submit hook before auth failure", initEvent + event(`{"type":"system","subtype":"hook_response","hook_event":"UserPromptSubmit","session_id":"%s"}`) + authFailed + oneTurn, statusUnknown},
+		{"system init after auth failure", initEvent + authFailed + initEvent + oneTurn, statusUnknown},
+		{"malformed event before auth failure", initEvent + "printf '{broken\\n'\n" + authFailed + oneTurn, statusUnknown},
+		{"auth failure carrying tool_use", initEvent + event(`{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash"}]}}`) + oneTurn, statusUnknown},
+		{"assistant message usage", initEvent + event(`{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","usage":{"input_tokens":5,"output_tokens":0},"content":[{"type":"text","text":"Failed to authenticate"}]}}`) + oneTurn, statusUnknown},
+		{"other structured error", initEvent + event(`{"type":"assistant","error":"rate_limit","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Rate limit exceeded"}]}}`) + oneTurn, statusUnknown},
+		{"auth failure without result", initEvent + authFailed + "exit 1", statusUnknown},
+		{"error subtype without is_error", initEvent + authFailed + event(`{"type":"result","subtype":"error_during_execution","is_error":false,"result":"Failed to authenticate","session_id":"%s","num_turns":1}`) + "exit 1", statusUnknown},
+		{"error_during_execution with is_error", initEvent + authFailed + event(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Failed to authenticate","session_id":"%s","num_turns":1}`) + "exit 1", statusUnknown},
+		{"more than one turn", initEvent + authFailed + result(`"num_turns":2`), statusUnknown},
+		{"token usage", initEvent + authFailed + result(`"num_turns":1,"usage":{"input_tokens":12,"output_tokens":0}`), statusUnknown},
+		{"cost", initEvent + authFailed + result(`"num_turns":1,"total_cost_usd":0.01`), statusUnknown},
+		{"server tool use", initEvent + authFailed + result(`"num_turns":1,"usage":{"server_tool_use":{"web_search_requests":1,"web_fetch_requests":0}}`), statusUnknown},
+		{"nested thinking tokens usage", initEvent + authFailed + result(`"num_turns":1,"usage":{"output_tokens_details":{"thinking_tokens":5}}`), statusUnknown},
+		{"per-model web search usage", initEvent + authFailed + result(`"num_turns":1,"modelUsage":{"claude-opus-5-5":{"webSearchRequests":1,"contextWindow":200000}}`), statusUnknown},
+		{"usage iterations", initEvent + authFailed + result(`"num_turns":1,"usage":{"iterations":[{"type":"message","input_tokens":12,"output_tokens":4}]}`), statusUnknown},
+		{"trailing malformed event after auth failure", initEvent + authFailed + oneTurnEvent + "printf '{broken\\n'\nexit 1", statusUnknown},
+		{"trailing activity after auth failure", initEvent + authFailed + oneTurnEvent + event(`{"type":"system","subtype":"task_notification","session_id":"%s","task_id":"task-1","status":"completed"}`) + "exit 1", statusUnknown},
+		{"trailing empty object after auth failure", initEvent + authFailed + oneTurnEvent + "printf '{}\\n'\nexit 1", statusUnknown},
+		{"provider killed by signal after auth failure", initEvent + authFailed + oneTurnEvent + "kill -KILL $$", statusUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, bin, logPath := claudeAuthFailureRepo(t)
+			writeDispatchProviderStub(t, bin, "claude", stubClaudeSession+tc.script)
+			launch, wait := trackWorktreeDispatchWorkers(t)
+
+			var out bytes.Buffer
+			mustNoErr(t, Start(StartOptions{Root: root, WorkDir: root, Agent: AgentClaude, Prompt: "first", Stdout: &out, launchWorker: launch}))
+			first := decodeResultJSON(t, out.Bytes())
+			wait()
+
+			out.Reset()
+			mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: first.InvocationID, Stdout: &out}))
+			var got InspectResult
+			mustNoErr(t, json.Unmarshal(out.Bytes(), &got))
+			require.Equal(t, dispatchStateFailed, got.State)
+			require.True(t, got.TerminationConfirmed)
+			require.Equal(t, tc.want, got.PromptDelivery)
+			require.Equal(t, tc.want == promptDelivered, got.ResumableSessionConfirmed)
+
+			if tc.want == statusUnknown {
+				requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &first.Handle}), ExitContinuationAcceptanceUnknown)
+				return
+			}
+			res := reserveContinuationInTest(t, root, first.Handle)
+			writeDispatchProviderStub(t, bin, "claude", stubClaudeOK)
+			mustNoErr(t, Continue(ContinueOptions{Root: root, WorkDir: root, Reservation: &res.InvocationID, Prompt: "retry after re-auth", launchWorker: launch}))
+			wait()
+
+			out.Reset()
+			mustNoErr(t, Wait(WaitRequest{Root: root, ID: first.Handle, Stdout: &out}))
+			require.Equal(t, dispatchStateCompleted, decodeResultJSON(t, out.Bytes()).State)
+			// Only a proven rejection retries fresh; a delivered turn resumes.
+			if tc.want == promptNotDelivered {
+				assertFileDoesNotContain(t, logPath, "--resume")
+			} else {
+				assertFileContains(t, logPath, "--resume")
+			}
+		})
+	}
+}
+
+func TestClaudeContinuationAuthFailurePreservesSession(t *testing.T) {
+	root, bin, logPath := claudeAuthFailureRepo(t)
+	writeDispatchProviderStub(t, bin, "claude", stubClaudeOK)
+	launch, wait := trackWorktreeDispatchWorkers(t)
+
+	var out bytes.Buffer
+	mustNoErr(t, Start(StartOptions{Root: root, WorkDir: root, Agent: AgentClaude, Prompt: "turn 1", Stdout: &out, launchWorker: launch}))
+	first := decodeResultJSON(t, out.Bytes())
+	wait()
+	session, err := loadSession(root, first.Handle)
+	mustNoErr(t, err)
+	require.NotEmpty(t, session.ProviderSessionID)
+
+	writeDispatchProviderStub(t, bin, "claude", stubClaudeSession+claudeAuthFailureSequence)
+	out.Reset()
+	mustNoErr(t, Continue(ContinueOptions{Root: root, WorkDir: root, Handle: first.Handle, Prompt: "turn 2", Stdout: &out, launchWorker: launch}))
+	second := decodeResultJSON(t, out.Bytes())
+	wait()
+
+	out.Reset()
+	mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: second.InvocationID, Stdout: &out}))
+	var failed InspectResult
+	mustNoErr(t, json.Unmarshal(out.Bytes(), &failed))
+	require.Equal(t, dispatchStateFailed, failed.State)
+	require.Equal(t, statusUnknown, failed.PromptDelivery)
+	require.True(t, failed.ResumableSessionConfirmed)
+
+	// After re-authentication the handle resumes the session it already had.
+	res := reserveContinuationInTest(t, root, first.Handle)
+	reserved, err := loadRunRecord(root, res.InvocationID)
+	mustNoErr(t, err)
+	require.Equal(t, dispatchModeResume, reserved.Mode)
+	require.Equal(t, session.ProviderSessionID, reserved.ProviderSessionID)
+	assertFileContains(t, logPath, "--resume "+session.ProviderSessionID)
+}

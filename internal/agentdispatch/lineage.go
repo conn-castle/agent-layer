@@ -41,7 +41,7 @@ func (n *claudeLineageNormalizer) reduce(record structuredRecord) []claudeLineag
 	subtype, _ := record.Fields["subtype"].(string)
 	projection := record.Claude
 	switch {
-	case eventType == "assistant":
+	case eventType == claudeAssistantEventType:
 		result := make([]claudeLineageEvidence, 0, len(projection.Content))
 		for _, block := range projection.Content {
 			if !block.Type.Present {

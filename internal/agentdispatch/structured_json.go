@@ -57,6 +57,9 @@ type claudeStructuredProjection struct {
 	ToolUseID       structuredScalar
 	Status          structuredScalar
 	TaskType        structuredScalar
+	HookEvent       structuredScalar
+	NumTurns        structuredScalar
+	UsageReported   bool
 	Content         []claudeToolUseBlock
 	MCPServers      []claudeMCPServerStatus
 	InvalidReason   string
@@ -169,6 +172,9 @@ func (p *selectiveJSONReader) readObject(result map[string]any, path []string, d
 	if next == '}' {
 		return nil
 	}
+	if p.record != nil && isClaudeModelUsagePath(path, depth) {
+		p.record.Claude.UsageReported = true
+	}
 	if err := p.reader.UnreadByte(); err != nil {
 		return err
 	}
@@ -200,6 +206,9 @@ func (p *selectiveJSONReader) readObject(result map[string]any, path []string, d
 		if complete {
 			childPath = appendPath(path, key)
 		} else {
+			if p.record != nil && isClaudeUsageSubtree(path) {
+				p.record.Claude.UsageReported = true
+			}
 			childPath = []string{"\x00"}
 		}
 		if err := p.readValue(result, childPath, depth+1); err != nil {
@@ -232,6 +241,9 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 	}
 	if next == ']' {
 		return nil
+	}
+	if p.record != nil && isClaudeUsageSubtree(path) {
+		p.record.Claude.UsageReported = true
 	}
 	if err := p.reader.UnreadByte(); err != nil {
 		return err
@@ -309,9 +321,11 @@ func (p *selectiveJSONReader) readValue(result map[string]any, path []string, de
 	switch first {
 	case '{':
 		p.setClaudeScalar(path, "", false)
+		p.recordClaudeAuthValue(path, depth, '{', "", false)
 		return p.readObject(result, path, depth)
 	case '[':
 		p.setClaudeScalar(path, "", false)
+		p.recordClaudeAuthValue(path, depth, '[', "", false)
 		return p.readArray(result, path, depth)
 	case '"':
 		keep := retainedStructuredPath(path)
@@ -321,7 +335,7 @@ func (p *selectiveJSONReader) readValue(result map[string]any, path []string, de
 		truncatable := false
 		if keep {
 			limit, truncatable = p.retainedStructuredStringLimit(path)
-		} else if keepClaude || keepMCPServer {
+		} else if keepClaude || keepMCPServer || isClaudeHookEventPath(path, depth) {
 			limit = structuredJSONKeyBytes
 		}
 		value, complete, err := p.readString(limit)
@@ -339,6 +353,7 @@ func (p *selectiveJSONReader) readValue(result map[string]any, path []string, de
 		}
 		p.setClaudeScalar(path, value, complete)
 		p.setClaudeMCPServerScalar(path, depth, value, complete)
+		p.recordClaudeAuthValue(path, depth, '"', value, complete)
 		return nil
 	case 't':
 		if err := p.readLiteral("rue"); err != nil {
@@ -348,6 +363,7 @@ func (p *selectiveJSONReader) readValue(result map[string]any, path []string, de
 			setStructuredPath(result, path, true)
 		}
 		p.setClaudeScalar(path, "", false)
+		p.recordClaudeAuthValue(path, depth, 't', "", false)
 		return nil
 	case 'f':
 		if err := p.readLiteral(jsonFalseLiteral[1:]); err != nil {
@@ -357,9 +373,14 @@ func (p *selectiveJSONReader) readValue(result map[string]any, path []string, de
 			setStructuredPath(result, path, false)
 		}
 		p.setClaudeScalar(path, "", false)
+		p.recordClaudeAuthValue(path, depth, 'f', "", false)
 		return nil
 	case 'n':
-		return p.readLiteral("ull")
+		if err := p.readLiteral("ull"); err != nil {
+			return err
+		}
+		p.recordClaudeAuthValue(path, depth, 'n', "", false)
+		return nil
 	default:
 		if first == '-' || first >= '0' && first <= '9' {
 			p.setClaudeScalar(path, "", false)
@@ -450,6 +471,67 @@ func (p *selectiveJSONReader) claudeScalar(path []string) *structuredScalar {
 func (p *selectiveJSONReader) invalidateClaude(reason string) {
 	if p.record != nil && p.record.Claude.InvalidReason == "" {
 		p.record.Claude.InvalidReason = reason
+	}
+}
+
+func isClaudeHookEventPath(path []string, depth int) bool {
+	return depth == 2 && len(path) == 1 && path[0] == "hook_event"
+}
+
+func isClaudeNumTurnsPath(path []string, depth int) bool {
+	return depth == 2 && len(path) == 1 && path[0] == "num_turns"
+}
+
+func isClaudeTotalCostPath(path []string, depth int) bool {
+	return depth == 2 && len(path) == 1 && path[0] == "total_cost_usd"
+}
+
+func isClaudeModelUsagePath(path []string, depth int) bool {
+	return depth == 2 && len(path) == 1 && (path[0] == claudeSessionUsageKey || path[0] == claudeResultUsageKey)
+}
+
+func isClaudeUsageObjectPath(path []string, depth int) bool {
+	return (depth == 2 && len(path) == 1 && path[0] == jsonUsageKey) ||
+		(depth == 3 && len(path) == 2 && path[0] == jsonMessageKey && path[1] == jsonUsageKey)
+}
+
+func isClaudeUsageSubtree(path []string) bool {
+	return (len(path) >= 1 && path[0] == jsonUsageKey) ||
+		(len(path) >= 2 && path[0] == jsonMessageKey && path[1] == jsonUsageKey)
+}
+
+func recordNonFatalScalar(slot *structuredScalar, value string, valid bool) {
+	if slot.Present {
+		slot.Valid = false
+		slot.Value = ""
+		return
+	}
+	slot.Present = true
+	slot.Valid = valid
+	if valid {
+		slot.Value = value
+	}
+}
+
+// recordClaudeAuthValue captures Claude-only pre-execution rejection signals
+// without affecting JSON validation or lineage for any provider.
+func (p *selectiveJSONReader) recordClaudeAuthValue(path []string, depth int, kind byte, value string, valid bool) {
+	if p.record == nil {
+		return
+	}
+	switch {
+	case isClaudeHookEventPath(path, depth):
+		recordNonFatalScalar(&p.record.Claude.HookEvent, value, kind == '"' && valid)
+	case isClaudeNumTurnsPath(path, depth):
+		recordNonFatalScalar(&p.record.Claude.NumTurns, value, kind == '0' && valid)
+	case isClaudeTotalCostPath(path, depth):
+		if kind != 'n' && kind != '0' {
+			p.record.Claude.UsageReported = true
+		}
+	case isClaudeModelUsagePath(path, depth), isClaudeUsageObjectPath(path, depth):
+		if kind != 'n' && kind != '{' {
+			p.record.Claude.UsageReported = true
+		}
 	}
 }
 
@@ -618,6 +700,12 @@ func (p *selectiveJSONReader) readNumber(first byte, result map[string]any, path
 	var number json.Number
 	if err := json.Unmarshal(encoded[:length], &number); err != nil {
 		return fmt.Errorf("structured event contains an invalid JSON number: %w", err)
+	}
+	p.recordClaudeAuthValue(path, depth, '0', string(number), true)
+	if p.record != nil && (isClaudeTotalCostPath(path, depth) || isClaudeUsageSubtree(path)) {
+		if value, err := number.Float64(); err != nil || value != 0 {
+			p.record.Claude.UsageReported = true
+		}
 	}
 	if retainedStructuredPath(path) || retainedUsageNumberPath(path, depth) {
 		setStructuredPath(result, path, number)

@@ -17,6 +17,15 @@ func (r RunRecord) beforeLaunch() bool {
 		r.ProcessGroupID == 0 && r.ProcessStartIdentity == ""
 }
 
+func (r RunRecord) preExecutionProviderRejection() bool {
+	return r.Agent == AgentClaude &&
+		r.Mode == dispatchModeFresh &&
+		r.State == dispatchStateFailed &&
+		r.RecoveryState == recoveryRetrySafe &&
+		r.ProviderLaunchIntent &&
+		r.ProviderSessionID == ""
+}
+
 func (r RunRecord) promptDelivery() string {
 	if r.State == dispatchStateCompleted || r.PromptDelivery == promptDelivered {
 		return promptDelivered
@@ -37,7 +46,8 @@ func (r RunRecord) promptDelivery() string {
 		return promptNotDelivered
 	}
 	if r.PromptDelivery == promptNotDelivered && (r.beforeLaunch() ||
-		(r.ProviderLaunchIntent && usesACP(r.Agent))) {
+		(r.ProviderLaunchIntent && usesACP(r.Agent)) ||
+		r.preExecutionProviderRejection()) {
 		return promptNotDelivered
 	}
 	return statusUnknown

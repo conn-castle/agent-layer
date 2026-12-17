@@ -97,6 +97,7 @@ func TestStructuredEventsAcceptFullJSONValueGrammar(t *testing.T) {
 		{"escaped solidus", `{"type":"agent_message","message":"a\/b"}`, "a/b"},
 		{"control escapes", `{"type":"agent_message","message":"line\nbreak\ttab\\slash\"quote\""}`, "line\nbreak\ttab\\slash\"quote\""},
 		{"insignificant whitespace", "{ \"type\" : \"agent_message\" ,\t\"message\" :\r \"whitespace parsed\" }", "whitespace parsed"},
+		{"oversized Claude-only hook and turn fields", `{"type":"agent_message","hook_event":"` + strings.Repeat("h", structuredJSONKeyBytes+1) + `","hook_event_name":"` + strings.Repeat("n", structuredJSONKeyBytes+1) + `","num_turns":"` + strings.Repeat("1", structuredJSONKeyBytes+1) + `","message":"ignored cleanly"}`, "ignored cleanly"},
 	}
 
 	for _, test := range tests {
