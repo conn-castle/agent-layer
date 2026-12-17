@@ -107,7 +107,11 @@ func composeUserConfigLocked(ctx context.Context, sys System, project *config.Pr
 	}
 	userDir, err := resolveUserConfigDir(env)
 	if err != nil {
-		return err
+		// When neither an absolute XDG_CONFIG_HOME nor a home directory is
+		// available (e.g. `env -i`), treat User Config as absent so ordinary
+		// project sync/launch/dispatch preserve zero-breaking-change behavior.
+		config.ComposeUserConfig(project, nil, "", false)
+		return nil //nolint:nilerr // Unresolvable HOME/XDG means no User Config is configured.
 	}
 	exists, err := config.UserConfigExists(userDir)
 	if err != nil {
@@ -119,11 +123,12 @@ func composeUserConfigLocked(ctx context.Context, sys System, project *config.Pr
 	}
 	var loadedUser *config.LoadedUserConfig
 	if err := projectlock.WithDirContext(ctx, sys, userDir, func() error {
-		if recoverErr := skilljournal.RecoverBothInDir(userDir); recoverErr != nil {
-			return recoverErr
+		pending, stagingErr := skilljournal.HasPendingStagingInDir(userDir)
+		if stagingErr != nil {
+			return stagingErr
 		}
-		if pruneErr := removeEmptyDeployedSkillDirsIn(sys, config.UserPaths(userDir).SkillsDir); pruneErr != nil {
-			return pruneErr
+		if pending != "" {
+			return fmt.Errorf("unfinished User Config import transaction at %s; run an 'al skills' or 'al instructions' command with '--user-config' to recover", pending)
 		}
 		stillExists, existsErr := config.UserConfigExists(userDir)
 		if existsErr != nil || !stillExists {
@@ -174,10 +179,7 @@ func resolveUserConfigDir(env []string) (string, error) {
 // Nonempty directories and every other entry type remain subject to the normal
 // strict skill validation path.
 func removeEmptyDeployedSkillDirs(sys System, root string) error {
-	return removeEmptyDeployedSkillDirsIn(sys, filepath.Join(root, ".agent-layer", "skills"))
-}
-
-func removeEmptyDeployedSkillDirsIn(sys System, skillsRoot string) error {
+	skillsRoot := filepath.Join(root, ".agent-layer", "skills")
 	entries, err := sys.ReadDir(skillsRoot)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

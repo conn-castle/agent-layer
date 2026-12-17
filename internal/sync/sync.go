@@ -151,20 +151,27 @@ func ensureLockedProjectForWorkspaceContext(ctx context.Context, sys System, con
 			stampWriteFailed := false
 			recorded, hasStamp, stampReadErr := readLinkedWorktreeSyncStamp(sys, configRoot, ws)
 			currentUserFP := linkedWorktreeUserSyncFingerprint(project)
-			if stampReadErr == nil && recorded.user != currentUserFP {
+			// Reconcile managed instructions and skills whenever prior User Config
+			// state is unknown (missing, unreadable, or malformed stamp) or changed,
+			// so stale personal instructions/skills never survive a cleared stamp or
+			// an isolated launch (e.g. AL_NO_USER_CONFIG=1).
+			if stampReadErr != nil || !hasStamp || !recorded.userKnown || recorded.user != currentUserFP {
 				if err := refreshLinkedWorktreeUserConfig(ctx, sys, configRoot, ws, project); err != nil {
 					return nil, err
 				}
-				updatedStamp := linkedWorktreeSyncStamp{
-					project: recorded.project,
-					user:    currentUserFP,
-				}
-				if !hasStamp {
-					updatedStamp.project = ""
-				}
-				if err := writeLinkedWorktreeSyncStamp(sys, configRoot, ws, updatedStamp); err != nil {
-					stampWriteFailed = true
-					extra = append(extra, linkedWorktreeSyncStampWarning(configRoot, err))
+				if stampReadErr == nil {
+					updatedStamp := linkedWorktreeSyncStamp{
+						project:   recorded.project,
+						user:      currentUserFP,
+						userKnown: true,
+					}
+					if !hasStamp {
+						updatedStamp.project = ""
+					}
+					if err := writeLinkedWorktreeSyncStamp(sys, configRoot, ws, updatedStamp); err != nil {
+						stampWriteFailed = true
+						extra = append(extra, linkedWorktreeSyncStampWarning(configRoot, err))
+					}
 				}
 			}
 			if !stampWriteFailed {

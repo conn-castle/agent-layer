@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/skilljournal"
 	"github.com/conn-castle/agent-layer/internal/skillmigration"
 )
 
@@ -196,4 +197,83 @@ func TestUserConfigLifecycleAndProjectScopeIsolation(t *testing.T) {
 	report, err = skillSvc.Remove(t.Context(), repo.dir, "skills/alpha")
 	require.NoError(t, err)
 	require.False(t, report.Failed(), report.Render("remove"))
+}
+
+func TestProjectMutationsKeepActiveUserConfigUntouched(t *testing.T) {
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(`
+[[instructions.local]]
+selectors = ["user-rules.md"]
+order = 0
+`), 0o600))
+	userRulePath := filepath.Join(userDir, "instructions", "user-rules.md")
+	require.NoError(t, os.WriteFile(userRulePath, []byte("USER_ACTIVE_RULE\n"), 0o600))
+	userSkillPath := filepath.Join(userDir, "skills", "user-tool", "SKILL.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(userSkillPath), 0o700))
+	require.NoError(t, os.WriteFile(userSkillPath, []byte("---\nname: user-tool\ndescription: User tool.\n---\nuser body\n"), 0o600))
+
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+
+	repo := newGitRepo(t, "main")
+	repo.WriteFile("skills/proj-skill/SKILL.md", "---\nname: proj-skill\ndescription: Project skill.\n---\nproj v1\n", 0o644)
+	repo.WriteFile("instructions/proj-rule.md", "PROJ_RULE_V1\n", 0o644)
+	repo.Commit("seed project sources")
+
+	proj := newProject(t)
+	skillSvc := New(proj.root)
+	report, err := skillSvc.Add(t.Context(), AddOptions{Repository: repo.dir, Selectors: []string{"skills/proj-skill"}})
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("add"))
+
+	// Project skill reset and remove succeed with active User Config, preserve
+	// User Config projections, and leave User Config files untouched.
+	projManifest := filepath.Join(proj.paths.ImportedSkillsDir, "proj-skill", "SKILL.md")
+	require.NoError(t, os.WriteFile(projManifest, []byte("---\nname: proj-skill\ndescription: Project skill.\n---\nlocal edit\n"), 0o600))
+	report, err = skillSvc.Reset(t.Context(), "proj-skill")
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("reset"))
+	require.FileExists(t, filepath.Join(proj.root, ".claude", "skills", "user-tool", "SKILL.md"))
+
+	report, err = skillSvc.Remove(t.Context(), repo.dir, "skills/proj-skill")
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("remove"))
+	require.NoFileExists(t, filepath.Join(proj.root, ".claude", "skills", "proj-skill", "SKILL.md"))
+	require.FileExists(t, filepath.Join(proj.root, ".claude", "skills", "user-tool", "SKILL.md"))
+
+	// Project instruction add, reset, and remove also leave User Config intact.
+	instSvc := NewInstructions(proj.root)
+	order := 5
+	report, err = instSvc.Add(t.Context(), AddOptions{Repository: repo.dir, Selectors: []string{"instructions/proj-rule.md"}, Order: &order})
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("instructions add"))
+	projRule := filepath.Join(proj.paths.ImportedInstructionsDir, "proj-rule.md")
+	require.NoError(t, os.WriteFile(projRule, []byte("LOCAL_EDIT\n"), 0o600))
+	report, err = instSvc.Reset(t.Context(), "proj-rule.md")
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("instructions reset"))
+	report, err = instSvc.Remove(t.Context(), repo.dir, "instructions/proj-rule.md")
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("instructions remove"))
+
+	agentsBytes, err := os.ReadFile(filepath.Join(proj.root, "AGENTS.md")) // #nosec G304 -- test path.
+	require.NoError(t, err)
+	require.Contains(t, string(agentsBytes), "USER_ACTIVE_RULE")
+	require.NotContains(t, string(agentsBytes), "PROJ_RULE_V1")
+
+	// Project operations must never mutate User Config staging journals or delete empty user skill dirs.
+	emptyUserSkillDir := filepath.Join(userDir, "skills", "empty-user-dir")
+	require.NoError(t, os.MkdirAll(emptyUserSkillDir, 0o700))
+	userStagingDir := skilljournal.StagingRoot(config.UserPaths(userDir).ImportedSkillsDir)
+	require.NoError(t, os.MkdirAll(userStagingDir, 0o700))
+	markerPath := filepath.Join(userStagingDir, "sentinel")
+	require.NoError(t, os.WriteFile(markerPath, []byte("keep"), 0o600))
+
+	report, err = skillSvc.Add(t.Context(), AddOptions{Repository: repo.dir, Selectors: []string{"skills/proj-skill"}})
+	require.NoError(t, err)
+	require.ErrorContains(t, report.ProjectionErr, "unfinished User Config import transaction")
+	require.DirExists(t, emptyUserSkillDir)
+	require.FileExists(t, markerPath)
 }

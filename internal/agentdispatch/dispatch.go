@@ -761,6 +761,14 @@ func prepareTargetProjection(project *config.ProjectConfig, workspaceRoot string
 	if filepath.Clean(projectionRoot) == filepath.Clean(workspaceRoot) {
 		return projectionRoot, nil
 	}
+	// Subdirectories inside workspaceRoot inherit the canonical gitignored
+	// projections already written at workspaceRoot (/.agents/skills and
+	// /.claude/skills). Writing a duplicate tree inside a subdirectory would
+	// create unignored, trackable files (including personal User Config skills)
+	// in the repository working tree.
+	if dirWithinWorkspace(workspaceRoot, projectionRoot) {
+		return workspaceRoot, nil
+	}
 
 	var err error
 	if target.SharedSkillProject {
@@ -772,6 +780,24 @@ func prepareTargetProjection(project *config.ProjectConfig, workspaceRoot string
 		return "", syncRunExitError(err)
 	}
 	return projectionRoot, nil
+}
+
+// dirWithinWorkspace reports whether dir is workspaceRoot or a subdirectory
+// inside workspaceRoot after resolving symlinks on existing paths.
+func dirWithinWorkspace(workspaceRoot, dir string) bool {
+	if strings.TrimSpace(workspaceRoot) == "" || strings.TrimSpace(dir) == "" {
+		return false
+	}
+	ws := clients.ResolvePath(filepath.Clean(workspaceRoot))
+	target := clients.ResolvePath(filepath.Clean(dir))
+	if ws == "" || target == "" {
+		return false
+	}
+	rel, err := filepath.Rel(ws, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
 }
 
 func syncRunExitError(err error) *ExitError {

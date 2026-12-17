@@ -95,7 +95,7 @@ func CheckUserConfig(cfg *config.ProjectConfig) []Result {
 			Status:         StatusFail,
 			CheckName:      messages.DoctorCheckNameUserConfig,
 			Message:        fmt.Sprintf("Unfinished User Config import transaction at %s", pendingStaging),
-			Recommendation: "Run `al sync` or an `al skills`/`al instructions` command with `--user-config` to recover the interrupted import, then rerun `al doctor`.",
+			Recommendation: "Run an `al skills` or `al instructions` command with `--user-config` to recover the interrupted import, then rerun `al doctor`.",
 		}}
 	}
 	if lockErr != nil {

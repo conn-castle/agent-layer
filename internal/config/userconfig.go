@@ -99,7 +99,10 @@ func UserConfigDirFromEnviron(env []string) (string, error) {
 	return UserConfigDirFromEnv(
 		func(key string) string { return lookupEnvSlice(env, key) },
 		func() (string, error) {
-			if home := strings.TrimSpace(lookupEnvSlice(env, "HOME")); home != "" {
+			if home, ok := lookupEnvSlicePresence(env, "HOME"); ok {
+				if strings.TrimSpace(home) == "" {
+					return "", fmt.Errorf("$HOME is not defined")
+				}
 				return home, nil
 			}
 			return os.UserHomeDir()

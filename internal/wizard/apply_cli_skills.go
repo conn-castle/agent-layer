@@ -15,6 +15,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skillimport"
 	"github.com/conn-castle/agent-layer/internal/skilljournal"
+	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -80,7 +81,7 @@ func computeSkillsChangeSet(ctx context.Context, root string, choices *Choices) 
 	for _, entry := range choices.CLISkillsCatalog {
 		selected := choices.EnabledCLISkills[entry.ID]
 		if entry.Repository != "" {
-			if err := appendRemoteCatalogChanges(ctx, root, entry, selected, choices.InitialCLISkills, &out); err != nil {
+			if err := appendRemoteCatalogChanges(ctx, root, entry, selected, choices.InitialCLISkills, choices.UserConfigSkills, &out); err != nil {
 				return skillsChangeSet{}, err
 			}
 			continue
@@ -162,7 +163,7 @@ func computeSkillsChangeSet(ctx context.Context, root string, choices *Choices) 
 	return out, nil
 }
 
-func appendRemoteCatalogChanges(ctx context.Context, root string, entry templates.CLISkillCatalogEntry, selected bool, initial map[string]bool, out *skillsChangeSet) error {
+func appendRemoteCatalogChanges(ctx context.Context, root string, entry templates.CLISkillCatalogEntry, selected bool, initial map[string]bool, userConfigSkills map[string]bool, out *skillsChangeSet) error {
 	members, err := skillimport.CatalogState(ctx, root, entry)
 	if err != nil {
 		return err
@@ -185,6 +186,12 @@ func appendRemoteCatalogChanges(ctx context.Context, root string, entry template
 				}
 				if !member.DefaultExact {
 					out.importPreview = append(out.importPreview, "Manually managed import "+member.Selector+"; existing ref/policy/selectors preserved")
+				}
+				continue
+			}
+			if userConfigSkills[skilltree.NormalizeName(member.Name)] {
+				if !unchanged {
+					out.importPreview = append(out.importPreview, fmt.Sprintf("%s is already provided by User Config; skipping project import", member.Name))
 				}
 				continue
 			}
@@ -262,7 +269,10 @@ func appendMissingInstructionFiles(ctx context.Context, root string, names []str
 		userProvidedSet[strings.ToLower(name)] = true
 	}
 	if len(userProvidedSet) == 0 {
-		userInstructions, _ := effectiveUserConfigState(ctx, cfg)
+		userInstructions, _, err := effectiveUserConfigState(ctx, cfg)
+		if err != nil {
+			return err
+		}
 		for _, name := range effectiveUserStandardInstructions(userInstructions) {
 			userProvidedSet[strings.ToLower(name)] = true
 		}

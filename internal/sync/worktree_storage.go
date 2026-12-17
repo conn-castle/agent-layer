@@ -154,8 +154,9 @@ func writeHashField(h hash.Hash, data []byte) {
 }
 
 type linkedWorktreeSyncStamp struct {
-	project string
-	user    string
+	project   string
+	user      string
+	userKnown bool
 }
 
 func linkedWorktreeSyncFingerprint(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (linkedWorktreeSyncStamp, error) {
@@ -247,8 +248,9 @@ func parseLinkedWorktreeSyncStamp(raw []byte) linkedWorktreeSyncStamp {
 		return linkedWorktreeSyncStamp{}
 	}
 	if !strings.Contains(text, "=") {
-		// Backward compatibility with legacy single-hash project stamps.
-		return linkedWorktreeSyncStamp{project: text}
+		// Backward compatibility with legacy single-hash project stamps written
+		// before machine-level User Config existed (prior user state was empty).
+		return linkedWorktreeSyncStamp{project: text, userKnown: true}
 	}
 	var stamp linkedWorktreeSyncStamp
 	for _, line := range strings.Split(text, "\n") {
@@ -261,6 +263,7 @@ func parseLinkedWorktreeSyncStamp(raw []byte) linkedWorktreeSyncStamp {
 			stamp.project = val
 		case "user":
 			stamp.user = val
+			stamp.userKnown = true
 		}
 	}
 	return stamp
@@ -304,7 +307,7 @@ func checkLinkedWorktreeSyncStale(sys System, configRoot, workspaceRoot string, 
 	current, err := linkedWorktreeSyncFingerprint(sys, configRoot, workspaceRoot, project)
 	if err == nil {
 		if recorded, ok, readErr := readLinkedWorktreeSyncStamp(sys, configRoot, workspaceRoot); readErr == nil && ok &&
-			recorded.project != "" && recorded.project == current.project && recorded.user == current.user {
+			recorded.project != "" && recorded.project == current.project && recorded.userKnown && recorded.user == current.user {
 			return nil
 		}
 	}

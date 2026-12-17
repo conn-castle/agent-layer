@@ -148,3 +148,24 @@ func TestCheckInstructions_InstructionsDirReadError(t *testing.T) {
 	_, err = CheckInstructions(tmpDir, &threshold)
 	require.Error(t, err)
 }
+
+func TestCheckInstructions_UnresolvableUserConfigDirSucceeds(t *testing.T) {
+	tmpDir := t.TempDir()
+	instDir := filepath.Join(tmpDir, ".agent-layer", "instructions")
+	require.NoError(t, os.MkdirAll(instDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".agent-layer", "config.toml"), []byte(`
+[[instructions.local]]
+selectors = ["00_rules.md"]
+order = 0
+`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(instDir, "00_rules.md"), []byte("project rules\n"), 0o600))
+
+	t.Setenv("AL_NO_USER_CONFIG", "")
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	threshold := 4000
+	warns, err := CheckInstructions(tmpDir, &threshold)
+	require.NoError(t, err)
+	assert.Empty(t, warns)
+}

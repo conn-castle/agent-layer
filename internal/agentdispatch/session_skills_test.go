@@ -21,6 +21,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/sync"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func mustNoErr(t *testing.T, err error) {
@@ -667,4 +668,34 @@ func TestDispatchOptionsAndSessionSkillsWithUserConfig(t *testing.T) {
 		`{path=".agents/skills/playwright/SKILL.md",enabled=false}`,
 		`{path=".agents/skills/repo-skill/SKILL.md",enabled=false}`,
 	)
+
+	// Subdirectory dispatch (Codex shared skills and Claude) keeps derived user
+	// skill projections at the gitignored workspace root so git status stays clean.
+	testutil.InitGitRepo(t, root)
+	writeTestFile(t, filepath.Join(root, ".gitignore"), "/.agent-layer/\n/.agents/\n/.claude/\n/.codex/\n/.copilot/\n/.github/copilot-instructions.md\n/.grok/\n/.grok-config/\n/.agy/\n/.mcp.json\n/.vscode/\n/AGENTS.md\n", 0o600)
+	subDir := filepath.Join(root, "internal")
+	writeTestFile(t, filepath.Join(subDir, "pkg.go"), "package internal\n", 0o600)
+	testutil.RunGit(t, root, "add", ".gitignore", "internal/pkg.go")
+	testutil.RunGit(t, root, "commit", "-m", "initial")
+
+	for _, agentName := range []string{AgentCodex, AgentClaude} {
+		target, ok := lookupTarget(agentName)
+		if !ok {
+			t.Fatalf("missing target %s", agentName)
+		}
+		projectionRoot, err := prepareTargetProjection(project, root, subDir, target)
+		mustNoErr(t, err)
+		if filepath.Clean(projectionRoot) != filepath.Clean(root) {
+			t.Fatalf("%s prepareTargetProjection(subdir) = %q, want workspace root %q", agentName, projectionRoot, root)
+		}
+		mustNoErr(t, validateSkillProjection(projectionRoot, target, "playwright"))
+	}
+	for _, forbidden := range []string{filepath.Join(subDir, ".agents"), filepath.Join(subDir, ".claude")} {
+		if _, err := os.Stat(forbidden); !os.IsNotExist(err) {
+			t.Fatalf("nested dispatch created unignored path %s (err=%v)", forbidden, err)
+		}
+	}
+	if status := strings.TrimSpace(testutil.RunGit(t, root, "status", "--porcelain")); status != "" {
+		t.Fatalf("nested dispatch dirtied git status:\n%s", status)
+	}
 }

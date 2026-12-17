@@ -94,27 +94,25 @@ func getInstructionPayloadForWorkspace(configRoot, workspaceRoot string) (string
 		return "", "", err
 	}
 	if !config.UserConfigDisabledByEnv() && config.UserConfigEnabled(*cfg) {
-		userDir, dirErr := config.UserConfigDir()
-		if dirErr != nil {
-			return "", "", dirErr
-		}
-		exists, existsErr := config.UserConfigExists(userDir)
-		if existsErr != nil {
-			return "", "", existsErr
-		}
-		if exists {
-			userCfg, loadErr := config.LoadUserConfig(userDir)
-			if loadErr != nil {
-				return "", "", loadErr
+		if userDir, dirErr := config.UserConfigDir(); dirErr == nil {
+			exists, existsErr := config.UserConfigExists(userDir)
+			if existsErr != nil {
+				return "", "", existsErr
 			}
-			project := &config.ProjectConfig{
-				Config:        *cfg,
-				Instructions:  files,
-				Root:          configRoot,
-				WorkspaceRoot: workspaceRoot,
+			if exists {
+				userCfg, loadErr := config.LoadUserConfig(userDir)
+				if loadErr != nil {
+					return "", "", loadErr
+				}
+				project := &config.ProjectConfig{
+					Config:        *cfg,
+					Instructions:  files,
+					Root:          configRoot,
+					WorkspaceRoot: workspaceRoot,
+				}
+				config.ComposeUserConfig(project, userCfg, userDir, false)
+				files = project.Instructions
 			}
-			config.ComposeUserConfig(project, userCfg, userDir, false)
-			files = project.Instructions
 		}
 	}
 	var sb strings.Builder

@@ -671,4 +671,21 @@ exclude_skills = ["drop-skill", "nonexistent-skill"]
 	if strings.Contains(string(agentsBytes), "USER_FIRST_GUIDANCE") {
 		t.Fatalf("AL_NO_USER_CONFIG still projected user instruction")
 	}
+
+	// Missing HOME and unset/relative XDG_CONFIG_HOME treat User Config as absent instead of failing sync.
+	for _, xdg := range []string{"", "relative/xdg"} {
+		t.Setenv(config.EnvNoUserConfig, "")
+		t.Setenv("HOME", "")
+		t.Setenv(config.EnvXDGConfigHome, xdg)
+		if _, err := Run(root); err != nil {
+			t.Fatalf("Run with HOME unset and XDG_CONFIG_HOME=%q: %v", xdg, err)
+		}
+		agentsBytes, err = os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(agentsBytes), "USER_FIRST_GUIDANCE") || !strings.Contains(string(agentsBytes), "PROJECT_LAST_GUIDANCE") {
+			t.Fatalf("unexpected AGENTS.md with unresolved User Config dir (xdg=%q):\n%s", xdg, string(agentsBytes))
+		}
+	}
 }

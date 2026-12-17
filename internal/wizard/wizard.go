@@ -215,7 +215,7 @@ func initializeCatalogChoices(ctx context.Context, root string, choices *Choices
 			switch {
 			case member.Imported:
 				imported++
-			case choices.UserConfigSkills[skilltree.NormalizeName(member.Name)]:
+			case !member.Configured && choices.UserConfigSkills[skilltree.NormalizeName(member.Name)]:
 				userProvided++
 			default:
 				missing++
@@ -249,7 +249,10 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 		return nil, err
 	}
 	choices.CLISkillsCatalog = cliSkills
-	userInstructions, userSkills := effectiveUserConfigState(ctx, &cfg.Config)
+	userInstructions, userSkills, err := effectiveUserConfigState(ctx, &cfg.Config)
+	if err != nil {
+		return nil, err
+	}
 	choices.UserConfigInstructions = effectiveUserStandardInstructions(userInstructions)
 	choices.UserConfigSkills = userSkills
 	if inspectCatalog {

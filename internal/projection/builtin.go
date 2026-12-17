@@ -450,6 +450,8 @@ func BuiltInDispatchEnvVars() []string {
 	return []string{
 		"AL_DISPATCH_ACTIVE", "AL_DISPATCH_MAX_DEPTH", "AL_RUN_ID", "AL_RUN_DIR",
 		config.EnvWorkspaceRoot,
+		config.EnvNoUserConfig,
+		config.EnvXDGConfigHome,
 		versiondispatch.EnvDevelopmentBypassVersionDispatch,
 		versiondispatch.EnvDevelopmentExecutable,
 	}

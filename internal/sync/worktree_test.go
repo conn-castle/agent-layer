@@ -1170,4 +1170,32 @@ order = 0
 		require.NoError(t, statErr)
 		require.Equal(t, sentinel.Unix(), info.ModTime().Unix(), "unrelated file %s must not be rewritten on User Config refresh", p)
 	}
+
+	// Clearing the worktree sync stamp and launching with AL_NO_USER_CONFIG=1
+	// must reconcile managed instructions/skills so stale personal content is removed.
+	stampPath := linkedWorktreeSyncStampPath(mainDir, extWT)
+	require.NoError(t, os.Remove(stampPath))
+	t.Setenv(config.EnvNoUserConfig, "1")
+	res, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == warnings.CodeLinkedWorktreeSyncStale }))
+	require.NotContains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
+	require.NoFileExists(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md"))
+
+	// An unreadable stamp (e.g., replaced with a directory) must also reconcile
+	// stale personal content when User Config is disabled instead of skipping refresh.
+	t.Setenv(config.EnvNoUserConfig, "")
+	_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.Contains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
+	require.FileExists(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md"))
+
+	require.NoError(t, os.Remove(stampPath))
+	require.NoError(t, os.MkdirAll(stampPath, 0o700))
+	t.Setenv(config.EnvNoUserConfig, "1")
+	res, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == warnings.CodeLinkedWorktreeSyncStale }))
+	require.NotContains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
+	require.NoFileExists(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md"))
 }

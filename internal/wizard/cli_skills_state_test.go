@@ -206,4 +206,50 @@ order = 0
 	require.NoError(t, err)
 	assert.Contains(t, patched, "[user_config]")
 	assert.Contains(t, patched, `exclude_skills = ["playwright"]`)
+
+	// Partially user-supplied remote bundle: User Config supplies ship-pr.
+	shipPRDir := filepath.Join(userDir, "skills", "ship-pr")
+	require.NoError(t, os.MkdirAll(shipPRDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(shipPRDir, "SKILL.md"), []byte("---\nname: ship-pr\ndescription: User ship-pr.\n---\nbody\n"), 0o600))
+
+	// Case 1: Newly selecting development-skills skips user-provided ship-pr and
+	// plans imports only for genuinely missing bundle members.
+	choices, err = initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{Config: *cfg, Root: root}, true)
+	require.NoError(t, err)
+	assert.False(t, choices.InitialCLISkills["development-skills"])
+	assert.Contains(t, choices.CLISkillStatus, "user config 1/")
+	choices.EnabledCLISkills["development-skills"] = true
+	changes, err = computeSkillsChangeSet(t.Context(), root, choices)
+	require.NoError(t, err)
+	assert.NotContains(t, changes.importSelectors, "skills/development/ship-pr")
+	assert.Contains(t, changes.importSelectors, "skills/development/implement")
+	assert.Contains(t, changes.importPreview, "ship-pr is already provided by User Config; skipping project import")
+
+	// Case 2: Project already imports implement and User Config supplies ship-pr;
+	// leaving development-skills checked must not recommend adding ship-pr.
+	partialCfg := string(tplCfg) + "\n[[skills.imports]]\nrepository = \"" + templates.GeneralSkillsRepository + "\"\nselectors = [\"skills/development/implement\"]\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(partialCfg), 0o600))
+	implDir := filepath.Join(root, ".agent-layer", "skills-imported", "implement")
+	require.NoError(t, os.MkdirAll(implDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(implDir, "SKILL.md"), []byte("---\nname: implement\ndescription: Imported implement.\n---\nbody\n"), 0o600))
+	lockJSON := `{"version":1,"skills":[{"name":"implement","repository":"` + templates.GeneralSkillsRepository + `","selector":"skills/development/implement","selected_path":"skills/development/implement","resolved_ref":"main","ref_kind":"branch","tracking":"tracked","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_hash":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}`
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "skills.lock.json"), []byte(lockJSON), 0o600))
+
+	parsedPartial, err := config.ParseConfig([]byte(partialCfg), "config.toml")
+	require.NoError(t, err)
+	choices, err = initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{Config: *parsedPartial, Root: root}, true)
+	require.NoError(t, err)
+	assert.True(t, choices.InitialCLISkills["development-skills"])
+	changes, err = computeSkillsChangeSet(t.Context(), root, choices)
+	require.NoError(t, err)
+	for _, line := range changes.importPreview {
+		assert.NotContains(t, line, "Missing bundle member ship-pr")
+	}
+	assert.Empty(t, changes.importSelectors)
+
+	// Invalid User Config (disallowed [mcp] section) must fail loudly before planning or applying.
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[mcp]\n"), 0o600))
+	_, err = initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{Config: *cfg, Root: root}, true)
+	require.ErrorIs(t, err, config.ErrConfigValidation)
+	require.ErrorContains(t, err, "[mcp]")
 }
