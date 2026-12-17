@@ -14,6 +14,7 @@ import (
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
@@ -56,12 +57,30 @@ func newInitCmd() *cobra.Command {
 	var noWizard bool
 	var pinVersion string
 	var here bool
+	var userConfig bool
 
 	cmd := &cobra.Command{
 		Use:   messages.InitUse,
 		Short: messages.InitShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if userConfig {
+				if here {
+					return fmt.Errorf("--here cannot be used with --user-config")
+				}
+				if strings.TrimSpace(pinVersion) != "" {
+					return fmt.Errorf("--version cannot be used with --user-config")
+				}
+				userDir, err := config.UserConfigDir()
+				if err != nil {
+					return err
+				}
+				if err := config.InitUserConfig(userDir); err != nil {
+					return err
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Initialized User Config at %s\n", userDir)
+				return err
+			}
 			wd, err := getwd()
 			if err != nil {
 				return err
@@ -125,6 +144,7 @@ func newInitCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&noWizard, "no-wizard", false, messages.InitFlagNoWizard)
 	cmd.Flags().StringVar(&pinVersion, "version", "", messages.InitFlagVersion)
 	cmd.Flags().BoolVar(&here, "here", false, messages.InitFlagHere)
+	cmd.Flags().BoolVar(&userConfig, "user-config", false, "Initialize machine-level User Config ($XDG_CONFIG_HOME/agent-layer/) instead of a repository")
 
 	return cmd
 }

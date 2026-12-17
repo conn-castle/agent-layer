@@ -525,13 +525,20 @@ func LegacyInstruction(name string) string {
 
 // RecoverBoth uses trusted coordinates for both kinds before any source consumer.
 func RecoverBoth(root string) error {
-	base := filepath.Join(root, ".agent-layer")
+	return RecoverBothInDir(filepath.Join(root, ".agent-layer"))
+}
+
+const kindInstructions = "instructions"
+
+// RecoverBothInDir recovers interrupted skill and instruction transactions rooted
+// directly under base (such as <repo>/.agent-layer or <userConfigDir>).
+func RecoverBothInDir(base string) error {
 	if _, err := recoveryDirectoryExists(base); err != nil {
 		return err
 	}
 	var targets []Targets
-	for _, kind := range []string{"skills", "instructions"} {
-		target := Targets{ImportedSkillsDir: filepath.Join(base, kind+"-imported"), LocalSkillsDir: filepath.Join(base, kind), SkillsLockPath: filepath.Join(base, kind+".lock.json"), ConfigPath: filepath.Join(base, "config.toml"), ExactFiles: kind == "instructions"}
+	for _, kind := range []string{"skills", kindInstructions} {
+		target := Targets{ImportedSkillsDir: filepath.Join(base, kind+"-imported"), LocalSkillsDir: filepath.Join(base, kind), SkillsLockPath: filepath.Join(base, kind+".lock.json"), ConfigPath: filepath.Join(base, "config.toml"), ExactFiles: kind == kindInstructions}
 		if err := validateRecoveryRoots(target, false); err != nil {
 			return err
 		}
@@ -546,4 +553,31 @@ func RecoverBoth(root string) error {
 		}
 	}
 	return nil
+}
+
+// HasPendingStagingInDir reports whether base has an unfinished skill or
+// instruction import staging directory without mutating disk state.
+func HasPendingStagingInDir(base string) (string, error) {
+	exists, err := recoveryDirectoryExists(base)
+	if err != nil || !exists {
+		return "", err
+	}
+	for _, kind := range []string{"skills", kindInstructions} {
+		target := Targets{ImportedSkillsDir: filepath.Join(base, kind+"-imported"), LocalSkillsDir: filepath.Join(base, kind), SkillsLockPath: filepath.Join(base, kind+".lock.json"), ConfigPath: filepath.Join(base, "config.toml"), ExactFiles: kind == kindInstructions}
+		if err := validateRecoveryRoots(target, false); err != nil {
+			return "", err
+		}
+		stagingRoot := StagingRoot(target.ImportedSkillsDir)
+		if err := CheckAdoptionStaging(stagingRoot); err != nil {
+			return "", err
+		}
+		pending, err := recoveryDirectoryExists(stagingRoot)
+		if err != nil {
+			return "", err
+		}
+		if pending {
+			return stagingRoot, nil
+		}
+	}
+	return "", nil
 }

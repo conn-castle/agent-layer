@@ -152,6 +152,7 @@ var fields = []FieldDef{
 	{Key: "agents.muse.statusline", Type: FieldBool},
 	{Key: MuseModelFieldKey, Type: FieldEnum, AllowCustom: true},
 	{Key: MuseReasoningEffortFieldKey, Type: FieldEnum, AllowCustom: true, Options: museReasoningEffortOptions},
+	{Key: "user_config.enabled", Type: FieldBool},
 }
 
 func fieldOptions(values ...string) []FieldOption {

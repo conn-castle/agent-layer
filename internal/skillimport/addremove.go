@@ -121,7 +121,7 @@ func planAdd(st *state, opts AddOptions) (addPlan, error) {
 	if err != nil {
 		return addPlan{}, err
 	}
-	proposed, err := config.ParseConfig([]byte(nextConfig), st.paths.ConfigPath)
+	proposed, err := parseStateConfig([]byte(nextConfig), st.paths.ConfigPath, st.userConfig)
 	if err != nil {
 		return addPlan{}, err
 	}
@@ -223,7 +223,7 @@ func (s *Service) removeSelectorsLocked(ctx context.Context, st *state, block co
 	if err != nil {
 		return err
 	}
-	proposed, err := config.ParseConfig([]byte(nextConfig), st.paths.ConfigPath)
+	proposed, err := parseStateConfig([]byte(nextConfig), st.paths.ConfigPath, st.userConfig)
 	if err != nil {
 		return err
 	}

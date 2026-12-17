@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skillimport"
+	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -40,6 +42,11 @@ func CheckCLISkills(ctx context.Context, cfg *config.ProjectConfig) []Result {
 		}}
 	}
 
+	effectiveSkills := make(map[string]bool, len(cfg.Skills))
+	for _, skill := range cfg.Skills {
+		effectiveSkills[skilltree.NormalizeName(skill.Name)] = true
+	}
+
 	var results []Result
 	checkedBinaries := map[string]bool{}
 	for _, entry := range entries {
@@ -65,13 +72,24 @@ func CheckCLISkills(ctx context.Context, cfg *config.ProjectConfig) []Result {
 					installed = true
 				}
 			}
+			if !installed {
+				for _, selector := range entry.Selectors {
+					if effectiveSkills[skilltree.NormalizeName(path.Base(selector))] {
+						installed = true
+						break
+					}
+				}
+			}
 		} else {
 			tier := filepath.Join(cfg.Root, ".agent-layer", "skills")
-			if info, err := os.Lstat(tier); err != nil || !info.IsDir() {
-				continue
+			if info, err := os.Lstat(tier); err == nil && info.IsDir() {
+				if entryInfo, entryErr := os.Lstat(filepath.Join(tier, entry.ID)); entryErr == nil && entryInfo.IsDir() {
+					installed = true
+				}
 			}
-			info, err := os.Lstat(filepath.Join(tier, entry.ID))
-			installed = err == nil && info.IsDir()
+			if !installed && effectiveSkills[skilltree.NormalizeName(entry.ID)] {
+				installed = true
+			}
 		}
 		if !installed || entry.Binary == "" || checkedBinaries[entry.Binary] {
 			continue

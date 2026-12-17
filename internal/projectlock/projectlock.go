@@ -61,9 +61,15 @@ type heldLock struct {
 	process *processLock
 }
 
+// DirPath returns the lock file path for a configuration base directory
+// (such as <repo>/.agent-layer or <userConfigDir>).
+func DirPath(baseDir string) string {
+	return filepath.Join(filepath.Clean(baseDir), FileName)
+}
+
 // Path returns the lock file path for a repository root.
 func Path(root string) string {
-	return filepath.Join(root, ".agent-layer", FileName)
+	return DirPath(filepath.Join(root, ".agent-layer"))
 }
 
 // With runs fn while holding the project lock.
@@ -76,13 +82,36 @@ func With(sys System, root string, fn func() error) error {
 }
 
 // WithContext runs fn under the project lock unless ctx is canceled.
-func WithContext(ctx context.Context, sys System, root string, fn func() error) (err error) {
+func WithContext(ctx context.Context, sys System, root string, fn func() error) error {
+	return withLockDirContext(
+		ctx,
+		sys,
+		filepath.Join(root, ".agent-layer"),
+		".agent-layer must be a real unlinked directory before acquiring the project lock",
+		fn,
+	)
+}
+
+// WithDirContext runs fn under the lock rooted at baseDir unless ctx is canceled.
+// Callers holding both a project lock and a user-config lock must always acquire
+// the project lock first so lock ordering stays acyclic.
+func WithDirContext(ctx context.Context, sys System, baseDir string, fn func() error) error {
+	return withLockDirContext(
+		ctx,
+		sys,
+		baseDir,
+		fmt.Sprintf("%s must be a real unlinked directory before acquiring the lock", baseDir),
+		fn,
+	)
+}
+
+func withLockDirContext(ctx context.Context, sys System, baseDir string, notDirMsg string, fn func() error) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	lockPath := Path(root)
+	lockPath := DirPath(baseDir)
 	if info, err := os.Lstat(filepath.Dir(lockPath)); err == nil && !info.IsDir() {
-		return fmt.Errorf(".agent-layer must be a real unlinked directory before acquiring the project lock")
+		return errors.New(notDirMsg)
 	}
 	process := processLockForPath(lockPath)
 	deadline := sys.Now().Add(waitTimeout)

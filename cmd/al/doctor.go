@@ -93,6 +93,11 @@ func newDoctorCmd() *cobra.Command {
 			// 2. Check Config
 			configResults, cfg := doctor.CheckConfigForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
 			report(configResults...)
+
+			// 2b. Check User Config (composes effective user instructions/skills into cfg)
+			if cfg != nil {
+				report(doctor.CheckUserConfig(cfg)...)
+			}
 			// Start discovery alongside the remaining checks; no sync is needed.
 			var modelResults chan doctor.Result
 			var pendingModels []string

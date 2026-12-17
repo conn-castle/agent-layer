@@ -70,6 +70,9 @@ type Choices struct {
 	// step. false leaves existing instruction and memory files unchanged.
 	InstructionSet        InstructionSet
 	InstructionSetTouched bool
+	// UserConfigInstructions lists standard instructions (rules.md, memory.md)
+	// already effectively provided by machine-level User Config.
+	UserConfigInstructions []string
 
 	// Catalog CLI skills (Q2).
 	// EnabledCLISkills is keyed by catalog entry id. Embedded entries copy their
@@ -79,6 +82,7 @@ type Choices struct {
 	// InitialCLISkills records startup state; absent keys mean an explicit programmatic choice.
 	InitialCLISkills map[string]bool
 	EnabledCLISkills map[string]bool
+	UserConfigSkills map[string]bool
 	CLISkillsCatalog []templates.CLISkillCatalogEntry
 	CLISkillStatus   string
 	previewedSkills  *skillsChangeSet
@@ -145,6 +149,8 @@ func (c *Choices) Clone() *Choices {
 	clone.EnabledAgents = cloneMap(c.EnabledAgents)
 	clone.InitialCLISkills = cloneMap(c.InitialCLISkills)
 	clone.EnabledCLISkills = cloneMap(c.EnabledCLISkills)
+	clone.UserConfigSkills = cloneMap(c.UserConfigSkills)
+	clone.UserConfigInstructions = cloneStringSlice(c.UserConfigInstructions)
 	clone.EnabledMCPServers = cloneMap(c.EnabledMCPServers)
 	clone.DisabledMCPServers = cloneMap(c.DisabledMCPServers)
 	clone.Secrets = cloneMap(c.Secrets)

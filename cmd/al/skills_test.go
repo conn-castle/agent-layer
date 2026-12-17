@@ -511,3 +511,55 @@ func TestInstructionsCommandRequiresOrderAndAcceptsZero(t *testing.T) {
 		t.Fatalf("status: %v\n%s", err, out)
 	}
 }
+
+func TestUserConfigCLISkillsAndInstructionsOutsideRepoAndDispatchBypass(t *testing.T) {
+	xdgRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdgRoot)
+	nonRepo := t.TempDir()
+	origGetwd := getwd
+	t.Cleanup(func() { getwd = origGetwd })
+	getwd = func() (string, error) { return nonRepo, nil }
+
+	// Verify version dispatch is bypassed for --user-config commands regardless of repo pins.
+	for _, args := range [][]string{
+		{"al", "init", "--user-config"},
+		{"al", "skills", "pull", "--user-config"},
+		{"al", "skills", "--user-config", "status"},
+		{"al", "instructions", "add", "repo", "rules.md", "--order", "0", "--user-config", "--yes"},
+		{"al", "--quiet", "skills", "status", "--user-config=true"},
+	} {
+		if !shouldBypassDispatch(args) {
+			t.Fatalf("shouldBypassDispatch(%v) = false, want true", args)
+		}
+	}
+	if shouldBypassDispatch([]string{"al", "skills", "pull"}) {
+		t.Fatal("project-scoped al skills pull should not bypass version dispatch")
+	}
+
+	// Initialize User Config from outside any repo, then add/status/remove a skill via CLI.
+	runRoot := func(args ...string) (string, error) {
+		cmd := newRootCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	if out, err := runRoot("init", "--user-config"); err != nil {
+		t.Fatalf("init --user-config: %v\n%s", err, out)
+	}
+	sourceRepo := newSkillsSourceRepo(t)
+	if out, err := runRoot("skills", "add", sourceRepo, "skills/alpha", "--user-config", "--yes"); err != nil {
+		t.Fatalf("skills add --user-config: %v\n%s", err, out)
+	}
+	if out, err := runRoot("skills", "status", "--all", "--user-config"); err != nil || !strings.Contains(out, "alpha") {
+		t.Fatalf("skills status --user-config = (%q, %v)", out, err)
+	}
+	if out, err := runRoot("instructions", "status", "--user-config"); err != nil || !strings.Contains(out, "imported instructions: 0 total") {
+		t.Fatalf("instructions status --user-config = (%q, %v)", out, err)
+	}
+	if out, err := runRoot("skills", "remove", sourceRepo, "skills/alpha", "--user-config", "--yes"); err != nil {
+		t.Fatalf("skills remove --user-config: %v\n%s", err, out)
+	}
+}

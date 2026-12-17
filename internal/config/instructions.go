@@ -51,6 +51,10 @@ func ValidateInstructionSelector(selector string) error {
 // ValidateInstructions checks explicit instruction declarations without reading files
 // or validating unrelated configuration that repair tools may need to update.
 func ValidateInstructions(source string, cfg InstructionsConfig) error {
+	return validateInstructionsWithDir(source, cfg, localInstructionTier)
+}
+
+func validateInstructionsWithDir(source string, cfg InstructionsConfig, localDirLabel string) error {
 	orders := map[int]bool{}
 	names := map[string]bool{}
 	check := func(selectors []string, order *int) error {
@@ -87,7 +91,7 @@ func ValidateInstructions(source string, cfg InstructionsConfig) error {
 			return err
 		}
 		if path.Base(local.Selectors[0]) != local.Selectors[0] {
-			return fmt.Errorf("local instruction selector must be a filename under .agent-layer/instructions")
+			return fmt.Errorf("local instruction selector must be a filename under %s", localDirLabel)
 		}
 	}
 	return nil
@@ -106,23 +110,33 @@ func UnconfiguredLocalInstruction(source string) error {
 
 // LoadOrderedInstructionsFS validates completeness before reading any projected output.
 func LoadOrderedInstructionsFS(fsys fs.FS, root string, cfg InstructionsConfig) ([]InstructionFile, error) {
-	if err := ValidateInstructionRootsFS(fsys, root); err != nil {
+	return LoadOrderedInstructionsWithPathsFS(fsys, root, DefaultPaths(root), cfg, ScopeProject)
+}
+
+// LoadOrderedInstructionsWithPathsFS validates completeness and loads ordered
+// instructions from the resolved config paths for the given scope.
+func LoadOrderedInstructionsWithPathsFS(fsys fs.FS, root string, paths Paths, cfg InstructionsConfig, scope Scope) ([]InstructionFile, error) {
+	if err := ValidateInstructionRootsWithPathsFS(fsys, root, paths); err != nil {
 		return nil, err
 	}
-	if err := ValidateInstructions("instructions", cfg); err != nil {
+	localDirLabel := localInstructionTier
+	if scope == ScopeUser {
+		localDirLabel = "instructions"
+	}
+	if err := validateInstructionsWithDir("instructions", cfg, localDirLabel); err != nil {
 		return nil, err
 	}
-	paths := DefaultPaths(root)
 	type positioned struct {
 		name, dir string
 		order     int
+		imported  bool
 	}
 	var files []positioned
 	localNames, importedNames := map[string]bool{}, map[string]bool{}
 	for _, local := range cfg.Local {
 		name := local.Selectors[0]
 		localNames[name] = true
-		files = append(files, positioned{name, paths.InstructionsDir, *local.Order})
+		files = append(files, positioned{name: name, dir: paths.InstructionsDir, order: *local.Order})
 	}
 	var lock *skilllock.File
 	lockData, err := readFileFS(fsys, root, paths.InstructionsLockPath)
@@ -136,13 +150,16 @@ func LoadOrderedInstructionsFS(fsys fs.FS, root string, cfg InstructionsConfig) 
 		name := path.Base(imp.Selectors[0])
 		importedNames[name] = true
 		if lock == nil {
+			if scope == ScopeUser {
+				return nil, fmt.Errorf("instruction %s has no lock; run al instructions add --user-config or al instructions pull --user-config", name)
+			}
 			return nil, fmt.Errorf("instruction %s has no lock; run al instructions add or pull", name)
 		}
 		entry, ok := lock.Entry(name)
 		if !ok || entry.Repository != NormalizeSkillRepository(imp.Repository) || entry.Selector != imp.Selectors[0] {
 			return nil, fmt.Errorf("instruction %s has no matching lock ownership", name)
 		}
-		files = append(files, positioned{name, paths.ImportedInstructionsDir, *imp.Order})
+		files = append(files, positioned{name: name, dir: paths.ImportedInstructionsDir, order: *imp.Order, imported: true})
 	}
 	for _, tier := range []struct {
 		dir   string
@@ -184,11 +201,18 @@ func LoadOrderedInstructionsFS(fsys fs.FS, root string, cfg InstructionsConfig) 
 	sort.Slice(files, func(i, j int) bool { return files[i].order < files[j].order })
 	out := make([]InstructionFile, 0, len(files))
 	for _, file := range files {
-		data, err := readFileFS(fsys, root, filepath.Join(file.dir, file.name))
+		fullPath := filepath.Join(file.dir, file.name)
+		data, err := readFileFS(fsys, root, fullPath)
 		if err != nil {
-			return nil, fmt.Errorf("missing instructions file %s: %w", filepath.Join(file.dir, file.name), err)
+			return nil, fmt.Errorf("missing instructions file %s: %w", fullPath, err)
 		}
-		out = append(out, InstructionFile{Name: file.name, Content: strings.TrimPrefix(string(data), "\ufeff")})
+		out = append(out, InstructionFile{
+			Name:       file.name,
+			Content:    strings.TrimPrefix(string(data), "\ufeff"),
+			SourcePath: fullPath,
+			Scope:      scope,
+			Imported:   file.imported,
+		})
 	}
 	return out, nil
 }
@@ -338,9 +362,39 @@ func migrateInstructionOrder(raw string, names []string, cfg InstructionsConfig)
 
 // ValidateInstructionRootsFS refuses linked instruction sources before writes.
 func ValidateInstructionRootsFS(fsys fs.FS, root string) error {
+	return ValidateInstructionRootsWithPathsFS(fsys, root, DefaultPaths(root))
+}
+
+// ValidateInstructionRootsWithPathsFS refuses linked instruction directories and
+// files under paths before reads or writes.
+func ValidateInstructionRootsWithPathsFS(fsys fs.FS, root string, paths Paths) error {
 	tree := skillTreeFS{fsys: fsys, root: root}
-	for _, dir := range []string{".agent-layer", localInstructionTier, ".agent-layer/instructions-imported"} {
-		info, err := tree.Lstat(dir)
+	baseRel, err := fsPathFromRoot(root, paths.BaseDir)
+	if err != nil {
+		return err
+	}
+	localRel, err := fsPathFromRoot(root, paths.InstructionsDir)
+	if err != nil {
+		return err
+	}
+	importedRel, err := fsPathFromRoot(root, paths.ImportedInstructionsDir)
+	if err != nil {
+		return err
+	}
+	for _, dir := range []struct {
+		rel  string
+		full string
+	}{
+		{baseRel, paths.BaseDir},
+		{localRel, paths.InstructionsDir},
+		{importedRel, paths.ImportedInstructionsDir},
+	} {
+		var info fs.FileInfo
+		if dir.rel == "." {
+			info, err = fs.Stat(fsys, ".")
+		} else {
+			info, err = tree.Lstat(dir.rel)
+		}
 		if isNotExist(err) {
 			continue
 		}
@@ -348,10 +402,10 @@ func ValidateInstructionRootsFS(fsys fs.FS, root string) error {
 			return err
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("%s must be a real unlinked directory before instruction writes", filepath.Join(root, dir))
+			return fmt.Errorf("%s must be a real unlinked directory before instruction writes", dir.full)
 		}
 	}
-	for _, tier := range []string{localInstructionTier, ".agent-layer/instructions-imported"} {
+	for _, tier := range []string{localRel, importedRel} {
 		entries, err := fs.ReadDir(fsys, tier)
 		if isNotExist(err) {
 			continue
@@ -363,10 +417,10 @@ func ValidateInstructionRootsFS(fsys fs.FS, root string) error {
 			if strings.HasPrefix(entry.Name(), ".") {
 				continue
 			}
-			if tier == localInstructionTier && !LocalInstructionEntry(entry) {
+			if tier == localRel && !LocalInstructionEntry(entry) {
 				continue
 			}
-			if entry.Type()&fs.ModeSymlink != 0 || (tier == localInstructionTier && !entry.Type().IsRegular()) {
+			if entry.Type()&fs.ModeSymlink != 0 || (tier == localRel && !entry.Type().IsRegular()) {
 				return fmt.Errorf("instruction %s/%s must be a regular unlinked file before writes", tier, entry.Name())
 			}
 		}

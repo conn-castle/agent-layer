@@ -182,6 +182,9 @@ func (c *Config) Validate(path string) error {
 	if err := validateSkills(path, c.Skills); err != nil {
 		return err
 	}
+	if err := validateUserConfigSettings(path, c.UserConfig); err != nil {
+		return err
+	}
 
 	if err := validateWarnings(path, c.Warnings); err != nil {
 		return err
@@ -300,6 +303,34 @@ func validateWarnings(path string, warnings WarningsConfig) error {
 		if threshold.value != nil && *threshold.value <= 0 {
 			return fmt.Errorf(messages.ConfigWarningThresholdInvalidFmt, path, threshold.name)
 		}
+	}
+	return nil
+}
+
+func validateUserConfigSettings(path string, uc UserConfigSettings) error {
+	for i, name := range uc.ExcludeInstructions {
+		if err := validateUserConfigExcludeEntry(path, "user_config.exclude_instructions", i, name); err != nil {
+			return err
+		}
+	}
+	for i, name := range uc.ExcludeSkills {
+		if err := validateUserConfigExcludeEntry(path, "user_config.exclude_skills", i, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateUserConfigExcludeEntry(path string, field string, index int, value string) error {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return fmt.Errorf("%s: %s[%d] must not be empty", path, field, index)
+	}
+	if trimmed != value {
+		return fmt.Errorf("%s: %s[%d] %q must not have leading or trailing whitespace", path, field, index, value)
+	}
+	if value == "." || value == ".." || strings.ContainsAny(value, `/\`) {
+		return fmt.Errorf("%s: %s[%d] %q must be an item name without path separators", path, field, index, value)
 	}
 	return nil
 }

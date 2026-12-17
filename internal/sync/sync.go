@@ -59,7 +59,7 @@ func EnsureForWorkspaceContext(ctx context.Context, configRoot, workspaceRoot st
 	}
 	sys := RealSystem{}
 	return withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
-		project, err := LoadSourcesLockedForWorkspace(sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil)
+		project, err := loadSourcesLockedForWorkspaceWithEnv(ctx, sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -88,7 +88,7 @@ func RunWithSystemFSForWorkspaceContext(ctx context.Context, sys System, fsys fs
 		workspaceRoot = configRoot
 	}
 	return withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
-		project, err := LoadSourcesLockedForWorkspace(sys, fsys, configRoot, workspaceRoot, nil)
+		project, err := loadSourcesLockedForWorkspaceWithEnv(ctx, sys, fsys, configRoot, workspaceRoot, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -148,13 +148,61 @@ func ensureLockedProjectForWorkspaceContext(ctx context.Context, sys System, con
 				return nil, err
 			}
 			var extra []warnings.Warning
-			if w := checkLinkedWorktreeSyncStale(sys, configRoot, ws, project); w != nil {
-				extra = append(extra, *w)
+			stampWriteFailed := false
+			recorded, hasStamp, stampReadErr := readLinkedWorktreeSyncStamp(sys, configRoot, ws)
+			currentUserFP := linkedWorktreeUserSyncFingerprint(project)
+			if stampReadErr == nil && recorded.user != currentUserFP {
+				if err := refreshLinkedWorktreeUserConfig(ctx, sys, configRoot, ws, project); err != nil {
+					return nil, err
+				}
+				updatedStamp := linkedWorktreeSyncStamp{
+					project: recorded.project,
+					user:    currentUserFP,
+				}
+				if !hasStamp {
+					updatedStamp.project = ""
+				}
+				if err := writeLinkedWorktreeSyncStamp(sys, configRoot, ws, updatedStamp); err != nil {
+					stampWriteFailed = true
+					extra = append(extra, linkedWorktreeSyncStampWarning(configRoot, err))
+				}
+			}
+			if !stampWriteFailed {
+				if w := checkLinkedWorktreeSyncStale(sys, configRoot, ws, project); w != nil {
+					extra = append(extra, *w)
+				}
 			}
 			return collectPostSyncResult(sys, configRoot, ws, project, true, extra)
 		}
 	}
 	return runWithProjectLockedForWorkspaceContext(ctx, sys, configRoot, ws, project, linked)
+}
+
+// refreshLinkedWorktreeUserConfig updates only instruction shims and skill
+// roots in workspaceRoot when machine-level User Config changed, leaving
+// unrelated worktree files (.gitignore, MCP configs, client settings) untouched.
+func refreshLinkedWorktreeUserConfig(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
+	agents := project.Config.Agents
+	sharedSkills := config.SharedAgentSkillsEnabled(agents)
+	claudeEnabled := config.IsAgentEnabled(agents.Claude.Enabled)
+	claudeVSCodeEnabled := config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
+
+	steps := []func() error{
+		func() error {
+			return writeInstructionShimsForWorkspace(sys, configRoot, workspaceRoot, project.Instructions)
+		},
+	}
+	if sharedSkills && (claudeEnabled || claudeVSCodeEnabled) {
+		steps = append(steps, func() error { return writeLinkedSkillRoots(sys, workspaceRoot, project.Skills) })
+	} else {
+		if sharedSkills {
+			steps = append(steps, func() error { return WriteAgentSkills(sys, workspaceRoot, project.Skills) })
+		}
+		if claudeEnabled || claudeVSCodeEnabled {
+			steps = append(steps, func() error { return WriteClaudeSkills(sys, workspaceRoot, project.Skills) })
+		}
+	}
+	return runStepsContext(ctx, steps)
 }
 
 func normalizeLockedProjectInputs(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (string, error) {
@@ -200,7 +248,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	if err := runReadOnlyPreflights(configRoot, workspaceRoot, project); err != nil {
 		return nil, err
 	}
-	var syncFingerprint string
+	var syncFingerprint linkedWorktreeSyncStamp
 	var syncFingerprintErr error
 	var emptySharedDirs []string
 	if linked {

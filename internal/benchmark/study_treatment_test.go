@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -1412,4 +1413,54 @@ func copyStudyTreatmentBundle(t *testing.T, source *TreatmentBundle) *TreatmentB
 	copy.Root = root
 	copy.AdapterPath = filepath.Join(root, "adapter", "pier_agent_layer.py")
 	return &copy
+}
+
+func TestBenchmarkIsolatesHostUserConfig(t *testing.T) {
+	if !slices.Contains(benchmarkProcessEnvironment(nil), config.EnvNoUserConfig+"=1") {
+		t.Fatalf("benchmarkProcessEnvironment did not set %s=1", config.EnvNoUserConfig)
+	}
+	if !(benchmarkSyncSystem{}).DisableUserConfig() {
+		t.Fatal("benchmarkSyncSystem.DisableUserConfig() must return true")
+	}
+
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	if err := config.InitUserConfig(userDir); err != nil {
+		t.Fatalf("InitUserConfig: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"personal.md\"]\norder = 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "instructions", "personal.md"), []byte("HOST_PERSONAL_SECRET_RULE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+
+	repoRoot := t.TempDir()
+	for _, sub := range []string{"instructions", "skills"} {
+		if err := os.MkdirAll(filepath.Join(repoRoot, ".agent-layer", sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeStudyTreatmentConfig(t, filepath.Join(repoRoot, ".agent-layer"))
+	if err := os.WriteFile(filepath.Join(repoRoot, ".agent-layer", "gitignore.block"), []byte("/AGENTS.md\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, ".agent-layer", "commands.allow"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := sync.WithLockedProject(benchmarkSyncSystem{}, repoRoot, func(project *config.ProjectConfig) error {
+		if project.UserConfig.Active || !project.UserConfig.DisabledByEnv {
+			t.Fatalf("benchmarkSyncSystem did not disable User Config: %+v", project.UserConfig)
+		}
+		for _, inst := range project.Instructions {
+			if strings.Contains(inst.Content, "HOST_PERSONAL_SECRET_RULE") {
+				t.Fatal("host User Config leaked into benchmarkSyncSystem project")
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithLockedProject: %v", err)
+	}
 }

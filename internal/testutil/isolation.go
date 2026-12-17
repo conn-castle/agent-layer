@@ -39,7 +39,8 @@ func prepareTestGit(binary string) error {
 	for name, value := range map[string]string{
 		"GIT_CONFIG_GLOBAL":   os.DevNull,
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0",
-		"TMPDIR": parent, "AL_TEST_GIT_BINARY": binary,
+		"AL_NO_USER_CONFIG": "1",
+		"TMPDIR":            parent, "AL_TEST_GIT_BINARY": binary,
 	} {
 		if err := os.Setenv(name, value); err != nil {
 			return err

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/require"
@@ -1116,4 +1117,57 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	res, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))
+}
+
+func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFiles(t *testing.T) {
+	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(`
+[[instructions.local]]
+selectors = ["user-rule.md"]
+order = 0
+`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "user-rule.md"), []byte("USER_WT_V1\n"), 0o600))
+	userSkillDir := filepath.Join(userDir, "skills", "user-wt-skill")
+	require.NoError(t, os.MkdirAll(userSkillDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: user-wt-skill\ndescription: User worktree skill.\n---\nSKILL_V1\n"), 0o600))
+
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+
+	// Initial linked-worktree sync inherits User Config.
+	res, err := EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.False(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == warnings.CodeLinkedWorktreeSyncStale }))
+	require.Contains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V1")
+	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md")), "SKILL_V1")
+
+	// Mark unrelated worktree outputs with a sentinel mtime to prove User Config refresh does not touch them.
+	sentinel := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	unrelatedPaths := []string{
+		filepath.Join(extWT, ".gitignore"),
+		filepath.Join(extWT, ".mcp.json"),
+		filepath.Join(extWT, ".claude", "settings.json"),
+	}
+	for _, p := range unrelatedPaths {
+		require.NoError(t, os.Chtimes(p, sentinel, sentinel))
+	}
+
+	// Update User Config instruction and skill, then rerun EnsureForWorkspaceContext.
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "user-rule.md"), []byte("USER_WT_V2\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: user-wt-skill\ndescription: User worktree skill.\n---\nSKILL_V2\n"), 0o600))
+
+	res, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.False(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == warnings.CodeLinkedWorktreeSyncStale }))
+	require.Contains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
+	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md")), "SKILL_V2")
+	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
+	for _, p := range unrelatedPaths {
+		info, statErr := os.Stat(p)
+		require.NoError(t, statErr)
+		require.Equal(t, sentinel.Unix(), info.ModTime().Unix(), "unrelated file %s must not be rewritten on User Config refresh", p)
+	}
 }

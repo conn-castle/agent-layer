@@ -133,7 +133,7 @@ func Start(opts StartOptions) error {
 		if wsErr != nil {
 			return wsErr
 		}
-		project, loadErr := loadWorkerProjectForWorkspace(opts.Root, workspaceRoot)
+		project, loadErr := loadWorkerProjectForWorkspaceWithEnv(opts.Context, opts.Root, workspaceRoot, env)
 		if loadErr != nil {
 			return loadErr
 		}
@@ -229,7 +229,7 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 	var target targetMeta
 	var version string
 	var prompt []byte
-	err := sync.WithLockedProjectForWorkspace(sync.RealSystem{}, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
+	err := sync.WithLockedProjectForWorkspaceWithEnv(context.Background(), sync.RealSystem{}, opts.Root, workspaceRoot, opts.Env, func(loaded *config.ProjectConfig) error {
 		project = loaded
 		if depthErr := checkDispatchDepthCap(project.Config, depth, caps...); depthErr != nil {
 			return depthErr
@@ -626,7 +626,14 @@ func loadWorkerProject(root string) (*config.ProjectConfig, error) {
 }
 
 func loadWorkerProjectForWorkspace(configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
-	project, err := sync.LoadLockedSourcesForWorkspace(sync.RealSystem{}, configRoot, workspaceRoot)
+	return loadWorkerProjectForWorkspaceWithEnv(context.Background(), configRoot, workspaceRoot, nil)
+}
+
+func loadWorkerProjectForWorkspaceWithEnv(ctx context.Context, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	project, err := sync.LoadLockedSourcesForWorkspaceWithEnv(ctx, sync.RealSystem{}, configRoot, workspaceRoot, env)
 	if err != nil {
 		return nil, wrapExitError(ExitConfig, err.Error(), err)
 	}

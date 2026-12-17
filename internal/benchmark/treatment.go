@@ -60,6 +60,9 @@ func (benchmarkSyncSystem) OmitInstalledExecutable() bool {
 // DisableCodexWebSearch applies benchmark policy independently of the host environment.
 func (benchmarkSyncSystem) DisableCodexWebSearch() bool { return true }
 
+// DisableUserConfig isolates benchmark treatment staging from host User Config.
+func (benchmarkSyncSystem) DisableUserConfig() bool { return true }
+
 func (benchmarkSyncSystem) Now() time.Time {
 	return time.Unix(0, 0).UTC()
 }

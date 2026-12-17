@@ -208,3 +208,10 @@ mcp_schema_tokens_server_threshold = 20000
 # [[instructions.local]]
 # selectors = ["conventions.md"]
 # order = 40
+
+# Optional per-project overrides for machine-level User Config ($XDG_CONFIG_HOME/agent-layer/).
+# [user_config]
+# enabled = false
+# exclude_instructions = ["rules-personal.md"]
+# exclude_skills = ["example-skill"]
+

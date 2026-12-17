@@ -153,7 +153,12 @@ func writeHashField(h hash.Hash, data []byte) {
 	_, _ = h.Write(data)
 }
 
-func linkedWorktreeSyncFingerprint(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (string, error) {
+type linkedWorktreeSyncStamp struct {
+	project string
+	user    string
+}
+
+func linkedWorktreeSyncFingerprint(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (linkedWorktreeSyncStamp, error) {
 	h := sha256.New()
 	for _, name := range linkedWorktreeSyncInputFiles {
 		writeHashField(h, []byte("file:"+name))
@@ -164,16 +169,25 @@ func linkedWorktreeSyncFingerprint(sys System, configRoot, workspaceRoot string,
 			continue
 		}
 		if err != nil {
-			return "", fmt.Errorf(messages.SyncReadFailedFmt, path, err)
+			return linkedWorktreeSyncStamp{}, fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 		}
 		writeHashField(h, []byte("present"))
 		writeHashField(h, data)
 	}
 	for _, instr := range project.Instructions {
+		if instr.EffectiveScope() == config.ScopeUser {
+			continue
+		}
 		writeHashField(h, []byte("instr:"+instr.Name))
 		writeHashField(h, []byte(instr.Content))
 	}
-	skills := append([]config.Skill(nil), project.Skills...)
+	skills := make([]config.Skill, 0, len(project.Skills))
+	for _, skill := range project.Skills {
+		if skill.EffectiveScope() == config.ScopeUser {
+			continue
+		}
+		skills = append(skills, skill)
+	}
 	sort.Slice(skills, func(i, j int) bool { return skills[i].Name < skills[j].Name })
 	for _, skill := range skills {
 		writeHashField(h, []byte("skill:"+skill.Name))
@@ -182,18 +196,94 @@ func linkedWorktreeSyncFingerprint(sys System, configRoot, workspaceRoot string,
 	writeHashField(h, []byte("dev:"+versiondispatch.DevelopmentExecutableForRoots(configRoot, workspaceRoot)))
 	herdrDev, err := canonicalHerdRDevelopmentExecutable(configRoot, workspaceRoot)
 	if err != nil {
-		return "", err
+		return linkedWorktreeSyncStamp{}, err
 	}
 	writeHashField(h, []byte("herdr-dev:"+herdrDev))
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return linkedWorktreeSyncStamp{
+		project: hex.EncodeToString(h.Sum(nil)),
+		user:    linkedWorktreeUserSyncFingerprint(project),
+	}, nil
 }
 
-func writeLinkedWorktreeSyncStamp(sys System, configRoot, workspaceRoot, fp string) error {
+// linkedWorktreeUserSyncFingerprint hashes the effective user-scoped
+// instructions and skills composed into project. Returns "" when User Config
+// contributes no effective items so legacy single-hash stamps stay quiet when
+// User Config is inactive and auto-refresh once User Config contributes items.
+func linkedWorktreeUserSyncFingerprint(project *config.ProjectConfig) string {
+	if project == nil {
+		return ""
+	}
+	var userInstructions []config.InstructionFile
+	for _, instr := range project.Instructions {
+		if instr.EffectiveScope() == config.ScopeUser {
+			userInstructions = append(userInstructions, instr)
+		}
+	}
+	var userSkills []config.Skill
+	for _, skill := range project.Skills {
+		if skill.EffectiveScope() == config.ScopeUser {
+			userSkills = append(userSkills, skill)
+		}
+	}
+	if len(userInstructions) == 0 && len(userSkills) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	for _, instr := range userInstructions {
+		writeHashField(h, []byte("user-instr:"+instr.Name))
+		writeHashField(h, []byte(instr.Content))
+	}
+	sort.Slice(userSkills, func(i, j int) bool { return userSkills[i].Name < userSkills[j].Name })
+	for _, skill := range userSkills {
+		writeHashField(h, []byte("user-skill:"+skill.Name))
+		writeHashField(h, []byte(skill.Tree.Hash()))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func parseLinkedWorktreeSyncStamp(raw []byte) linkedWorktreeSyncStamp {
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return linkedWorktreeSyncStamp{}
+	}
+	if !strings.Contains(text, "=") {
+		// Backward compatibility with legacy single-hash project stamps.
+		return linkedWorktreeSyncStamp{project: text}
+	}
+	var stamp linkedWorktreeSyncStamp
+	for _, line := range strings.Split(text, "\n") {
+		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "project":
+			stamp.project = val
+		case "user":
+			stamp.user = val
+		}
+	}
+	return stamp
+}
+
+func readLinkedWorktreeSyncStamp(sys System, configRoot, workspaceRoot string) (linkedWorktreeSyncStamp, bool, error) {
+	raw, err := readRegularFile(sys, linkedWorktreeSyncStampPath(configRoot, workspaceRoot))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return linkedWorktreeSyncStamp{}, false, nil
+		}
+		return linkedWorktreeSyncStamp{}, false, err
+	}
+	return parseLinkedWorktreeSyncStamp(raw), true, nil
+}
+
+func writeLinkedWorktreeSyncStamp(sys System, configRoot, workspaceRoot string, stamp linkedWorktreeSyncStamp) error {
 	stampPath := linkedWorktreeSyncStampPath(configRoot, workspaceRoot)
 	if err := sys.MkdirAll(filepath.Dir(stampPath), 0o750); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(stampPath), err)
 	}
-	if err := sys.WriteFileAtomic(stampPath, []byte(fp+"\n"), 0o600); err != nil {
+	content := fmt.Sprintf("project=%s\nuser=%s\n", stamp.project, stamp.user)
+	if err := sys.WriteFileAtomic(stampPath, []byte(content), 0o600); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, stampPath, err)
 	}
 	return nil
@@ -213,7 +303,8 @@ func linkedWorktreeSyncStampWarning(configRoot string, err error) warnings.Warni
 func checkLinkedWorktreeSyncStale(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) *warnings.Warning {
 	current, err := linkedWorktreeSyncFingerprint(sys, configRoot, workspaceRoot, project)
 	if err == nil {
-		if raw, readErr := readRegularFile(sys, linkedWorktreeSyncStampPath(configRoot, workspaceRoot)); readErr == nil && strings.TrimSpace(string(raw)) == current {
+		if recorded, ok, readErr := readLinkedWorktreeSyncStamp(sys, configRoot, workspaceRoot); readErr == nil && ok &&
+			recorded.project != "" && recorded.project == current.project && recorded.user == current.user {
 			return nil
 		}
 	}

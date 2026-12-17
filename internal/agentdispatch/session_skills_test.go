@@ -20,6 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
 func mustNoErr(t *testing.T, err error) {
@@ -582,4 +583,88 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 		}
 		assertObserved(fmt.Sprintf("MCP dispatch_start(%v)", tc.args), started.InvocationID, tc.wantSubstr...)
 	}
+}
+
+func TestDispatchOptionsAndSessionSkillsWithUserConfig(t *testing.T) {
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	mustNoErr(t, config.InitUserConfig(userDir))
+	for _, name := range []string{"playwright", "shared-skill", "excluded-skill"} {
+		writeSkillFixture(t, filepath.Join(userDir, "skills"), name)
+	}
+
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	cfgPath := config.DefaultPaths(root).ConfigPath
+	cfgText := readTestFile(t, cfgPath) + "\n[user_config]\nexclude_skills = [\"excluded-skill\"]\n"
+	writeTestFile(t, cfgPath, cfgText, 0o600)
+	writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), "shared-skill")
+	writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), "repo-skill")
+	seedImportedSkill(t, root, "imported-skill")
+
+	env := []string{config.EnvXDGConfigHome + "=" + xdgRoot, config.EnvNoUserConfig + "="}
+	alwaysFound := func(string) (string, error) { return "/bin/mock", nil }
+
+	opts, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
+	mustNoErr(t, err)
+	wantSkills := []SkillOption{
+		{Name: "imported-skill", Scope: "project", Source: "imported"},
+		{Name: "playwright", Scope: "user", Source: "local"},
+		{Name: "repo-skill", Scope: "project", Source: "local"},
+		{Name: "review-plan", Scope: "project", Source: "local"},
+		{Name: "shared-skill", Scope: "project", Source: "local"},
+	}
+	if !slices.Equal(opts.Skills, wantSkills) {
+		t.Fatalf("BuildOptions.Skills = %+v, want %+v", opts.Skills, wantSkills)
+	}
+
+	// MCP dispatch_options exposes the same structured effective skill catalog.
+	mcpSession := newMCPTestSession(t, newMCPTestTools(root, env...))
+	optData, _ := json.Marshal(callMCPTool(t, mcpSession, ToolOptions, map[string]any{}).StructuredContent)
+	var mcpOpts OptionsResponse
+	mustNoErr(t, json.Unmarshal(optData, &mcpOpts))
+	if !slices.Equal(mcpOpts.Skills, wantSkills) {
+		t.Fatalf("MCP dispatch_options.Skills = %+v, want %+v", mcpOpts.Skills, wantSkills)
+	}
+
+	// AL_NO_USER_CONFIG removes user-scoped skills from BuildOptions.
+	disabledOpts, err := BuildOptions(OptionsRequest{
+		Root:          root,
+		Env:           []string{config.EnvXDGConfigHome + "=" + xdgRoot, config.EnvNoUserConfig + "=1"},
+		LookPath:      alwaysFound,
+		VersionLookup: supportedVersionsLookup,
+	})
+	mustNoErr(t, err)
+	for _, sk := range disabledOpts.Skills {
+		if sk.Scope == "user" {
+			t.Fatalf("AL_NO_USER_CONFIG=1 leaked user skill %+v", sk)
+		}
+	}
+
+	// Effective user-scoped skills participate in --allow-skill and --no-skills identically to project skills.
+	project, err := sync.LoadLockedSourcesForWorkspaceWithEnv(t.Context(), sync.RealSystem{}, root, root, env)
+	mustNoErr(t, err)
+	_, err = sync.RunLockedProjectForWorkspace(sync.RealSystem{}, root, root, project)
+	mustNoErr(t, err)
+	for _, agentName := range []string{AgentCodex, AgentClaude, AgentAntigravity, AgentGrok, AgentMuse} {
+		target, ok := lookupTarget(agentName)
+		if !ok {
+			t.Fatalf("missing target %s", agentName)
+		}
+		if _, err := validateSessionSkills(project, target, skillListPtr("playwright"), "", true); err != nil {
+			t.Fatalf("%s rejected valid user-scoped --allow-skill playwright: %v", agentName, err)
+		}
+		if _, err := validateSessionSkills(project, target, skillListPtr("excluded-skill"), "", true); err == nil {
+			t.Fatalf("%s accepted excluded user skill", agentName)
+		}
+	}
+	codexAllowUser := strings.Join(buildSkillCmd(t, AgentCodex, project, root, env, dispatchModeFresh, "", sessionOverrides{Skills: skillListPtr("playwright")}, newSkillTestRun(t, root, AgentCodex, dispatchModeFresh)).Args, "\n")
+	requireAll(t, "codex allow user skill", func(w string) bool { return strings.Contains(codexAllowUser, w) }, codexAllowUser,
+		`{path=".agents/skills/playwright/SKILL.md",enabled=true}`,
+		`{path=".agents/skills/repo-skill/SKILL.md",enabled=false}`,
+	)
+	codexNoSkills := strings.Join(buildSkillCmd(t, AgentCodex, project, root, env, dispatchModeFresh, "", sessionOverrides{Skills: skillListPtr()}, newSkillTestRun(t, root, AgentCodex, dispatchModeFresh)).Args, "\n")
+	requireAll(t, "codex --no-skills disables user skill", func(w string) bool { return strings.Contains(codexNoSkills, w) }, codexNoSkills,
+		`{path=".agents/skills/playwright/SKILL.md",enabled=false}`,
+		`{path=".agents/skills/repo-skill/SKILL.md",enabled=false}`,
+	)
 }

@@ -775,12 +775,13 @@ func benchmarkProcessEnvironment(credentials map[string]string) []string {
 		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
 		"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_STATE_HOME",
 	}
-	values := make([]string, 0, len(keys)+len(credentials))
+	values := make([]string, 0, len(keys)+len(credentials)+1)
 	for _, key := range keys {
 		if value, ok := os.LookupEnv(key); ok && value != "" {
 			values = append(values, key+"="+value)
 		}
 	}
+	values = append(values, config.EnvNoUserConfig+"=1")
 	names := slices.Sorted(maps.Keys(credentials))
 	for _, name := range names {
 		values = append(values, name+"="+credentials[name])

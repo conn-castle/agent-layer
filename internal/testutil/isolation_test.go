@@ -16,6 +16,7 @@ import (
 
 func TestGitIsolation(t *testing.T) {
 	if parent := os.Getenv("AL_TEST_GIT_PROBE"); parent != "" {
+		require.Equal(t, "1", os.Getenv("AL_NO_USER_CONFIG"), "test isolation must disable host User Config by default")
 		outside := t.TempDir()
 		status := exec.Command("git", "status", "--porcelain") // #nosec G204 -- disposable parent metadata probe.
 		status.Dir, status.Env = parent, gitenv.WithoutDiscovery()

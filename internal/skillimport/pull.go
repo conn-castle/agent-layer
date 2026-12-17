@@ -332,7 +332,7 @@ func (s *Service) advanceExisting(ctx context.Context, runner *gitrepo.Runner, s
 		case workspaceErr != nil:
 			result.Err = fmt.Errorf("upstream and local changes conflict in %s; could not write resolution workspace: %w", describeConflicts(conflicts), workspaceErr)
 		default:
-			result.Err = fmt.Errorf("upstream and local changes conflict in %s; resolve %s with git and run 'al %s resolve %s'", describeConflicts(conflicts), relativeTo(st.paths.Root, workspace), importKind(st.instructions), skill.Name)
+			result.Err = fmt.Errorf("upstream and local changes conflict in %s; resolve %s with git and run '%s %s'", describeConflicts(conflicts), relativeTo(st.paths.Root, workspace), st.commandHint("resolve"), skill.Name)
 		}
 		report.Add(result)
 		return

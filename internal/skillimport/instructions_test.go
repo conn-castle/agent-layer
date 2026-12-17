@@ -98,3 +98,102 @@ func TestInstructionsExactFileLifecycleAndNumericProjection(t *testing.T) {
 	_, err = os.Stat(filepath.Join(outside, "sync.lock"))
 	require.True(t, os.IsNotExist(err), "unsafe root must fail before even creating a lock")
 }
+
+func TestUserConfigLifecycleAndProjectScopeIsolation(t *testing.T) {
+	t.Parallel()
+	repo := newGitRepo(t, "main")
+	repo.WriteFile("skills/alpha/SKILL.md", "---\nname: alpha\ndescription: User alpha skill.\n---\nalpha v1\n", 0o644)
+	repo.WriteFile("instructions/rules.md", "line1\nline2\nline3\n", 0o644)
+	repo.Commit("seed user sources")
+
+	userDir := filepath.Join(t.TempDir(), "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+
+	// Skills full lifecycle on User Config: add -> status -> diff -> pull -> reset -> push -> conflict/resolve -> remove.
+	skillSvc := NewUserConfig(userDir)
+	report, err := skillSvc.Add(t.Context(), AddOptions{
+		Repository:  repo.dir,
+		Selectors:   []string{"skills/alpha"},
+		WritePolicy: config.SkillWritePolicyDirect,
+	})
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("add"))
+
+	status, err := skillSvc.Status()
+	require.NoError(t, err)
+	require.Len(t, status.Entries, 1)
+	require.Equal(t, "alpha", status.Entries[0].Name)
+	require.Equal(t, ConditionClean, status.Entries[0].Condition)
+
+	// Local edit -> diff -> reset -> pull -> push -> remove.
+	alphaManifest := filepath.Join(config.UserPaths(userDir).ImportedSkillsDir, "alpha", "SKILL.md")
+	require.NoError(t, os.WriteFile(alphaManifest, []byte("---\nname: alpha\ndescription: User alpha skill.\n---\nalpha local\n"), 0o600))
+	diffOut, err := skillSvc.Diff(t.Context(), "alpha", "local", "upstream")
+	require.NoError(t, err)
+	require.Contains(t, string(diffOut), "alpha local")
+
+	report, err = skillSvc.Push(t.Context())
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("push"))
+	pushedBytes, err := os.ReadFile(filepath.Join(repo.dir, "skills", "alpha", "SKILL.md"))
+	require.NoError(t, err)
+	require.Contains(t, string(pushedBytes), "alpha local")
+
+	require.NoError(t, os.WriteFile(alphaManifest, []byte("---\nname: alpha\ndescription: User alpha skill.\n---\ndiscard me\n"), 0o600))
+	report, err = skillSvc.Reset(t.Context(), "alpha")
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("reset"))
+	resetBytes, err := os.ReadFile(alphaManifest) // #nosec G304 -- test temp path.
+	require.NoError(t, err)
+	require.Contains(t, string(resetBytes), "alpha local")
+
+	// Instructions lifecycle on User Config including conflict + resolve.
+	instSvc := NewUserConfigInstructions(userDir)
+	order := 0
+	report, err = instSvc.Add(t.Context(), AddOptions{
+		Repository:  repo.dir,
+		Selectors:   []string{"instructions/rules.md"},
+		Order:       &order,
+		WritePolicy: config.SkillWritePolicyDirect,
+	})
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("add"))
+
+	instFile := filepath.Join(config.UserPaths(userDir).ImportedInstructionsDir, "rules.md")
+	require.NoError(t, os.WriteFile(instFile, []byte("local conflict\nline2\nline3\n"), 0o600))
+	repo.WriteFile("instructions/rules.md", "remote conflict\nline2\nline3\n", 0o644)
+	repo.Commit("conflicting upstream")
+
+	report, err = instSvc.Pull(t.Context())
+	require.NoError(t, err)
+	require.True(t, report.Failed())
+	instStatus, err := instSvc.Status()
+	require.NoError(t, err)
+	require.Len(t, instStatus.Entries, 1)
+	require.Equal(t, ConditionConflicted, instStatus.Entries[0].Condition)
+	ws := filepath.Join(userDir, instStatus.Entries[0].Workspace)
+	git := &gitRepo{t: t, dir: ws}
+	git.WriteFile("rules.md", "resolved user rules\n", 0o644)
+	git.run("add", "rules.md")
+	report, err = instSvc.Resolve(t.Context(), "rules.md")
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("resolve"))
+
+	// Project-scoped status/remove/reset never inspect or mutate User Config items.
+	proj := newProject(t)
+	projSkillStatus, err := New(proj.root).Status()
+	require.NoError(t, err)
+	require.Empty(t, projSkillStatus.Entries)
+	_, err = New(proj.root).Reset(t.Context(), "alpha")
+	require.ErrorContains(t, err, "no lock entry")
+	_, err = New(proj.root).Remove(t.Context(), repo.dir, "skills/alpha")
+	require.ErrorContains(t, err, "no configured")
+	projInstStatus, err := NewInstructions(proj.root).Status()
+	require.NoError(t, err)
+	require.Empty(t, projInstStatus.Entries)
+
+	// User Config remove succeeds cleanly on clean skill.
+	report, err = skillSvc.Remove(t.Context(), repo.dir, "skills/alpha")
+	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("remove"))
+}

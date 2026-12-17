@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -148,4 +149,61 @@ order = 10
 	t.Run("returns true for empty root", func(t *testing.T) {
 		assert.True(t, detectInstructionEvidenceFromDisk(""))
 	})
+}
+
+func TestWizardRecognizesUserConfigInstructionsAndSkills(t *testing.T) {
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(`
+[[instructions.local]]
+selectors = ["rules.md"]
+order = 0
+`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "rules.md"), []byte("# User rules\n"), 0o600))
+	for _, skillName := range []string{"playwright", "dispatch-agent"} {
+		dir := filepath.Join(userDir, "skills", skillName)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+skillName+"\ndescription: User skill.\n---\nbody\n"), 0o600))
+	}
+
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700))
+	tplCfg, err := templates.Read("config.toml")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), tplCfg, 0o600))
+
+	cfg, err := config.LoadTemplateConfig()
+	require.NoError(t, err)
+	choices, err := initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{Config: *cfg, Root: root}, true)
+	require.NoError(t, err)
+
+	// Fresh setup defaults do not push rules/memory into Project Config when User Config provides rules.md.
+	applyFreshSetupDefaults(choices)
+	assert.Equal(t, InstructionSetNone, choices.InstructionSet)
+	assert.Equal(t, []string{"rules.md"}, choices.UserConfigInstructions)
+
+	// Catalog skills provided by User Config stay unchecked for Project Config and surface provenance in CLISkillStatus.
+	assert.False(t, choices.InitialCLISkills["playwright"])
+	assert.False(t, choices.InitialCLISkills["dispatch-agent"])
+	assert.Contains(t, choices.CLISkillStatus, "user config 1/1")
+	assert.Contains(t, choices.CLISkillStatus, "provided by User Config")
+
+	// Choosing RulesAndMemory still skips importing rules.md (already in User Config) while planning memory.md.
+	choices.InstructionSet = InstructionSetRulesAndMemory
+	choices.InstructionSetTouched = true
+	changes, err := computeSkillsChangeSet(t.Context(), root, choices)
+	require.NoError(t, err)
+	assert.Equal(t, []string{".agent-layer/instructions-imported/memory.md"}, changes.instructionImports)
+	assert.NotEmpty(t, changes.memoryFilesToCreate)
+
+	// PatchConfig preserves [user_config] in project config.toml.
+	withUserConfig := string(tplCfg) + "\n[user_config]\nexclude_skills = [\"playwright\"]\n"
+	patched, err := PatchConfig(withUserConfig, choices)
+	require.NoError(t, err)
+	assert.Contains(t, patched, "[user_config]")
+	assert.Contains(t, patched, `exclude_skills = ["playwright"]`)
 }

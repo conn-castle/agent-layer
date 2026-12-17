@@ -15,16 +15,27 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 	"github.com/conn-castle/agent-layer/internal/quota"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
 
-// OptionsResponse describes the agents that may be selected by dispatch start.
+// OptionsResponse describes the agents and effective skills that may be
+// selected by dispatch start.
 type OptionsResponse struct {
 	Agents []AgentOption `json:"agents"`
+	Skills []SkillOption `json:"skills"`
 	// Reservations describes CLI reservation features supported by this binary.
 	// It is omitted on MCP responses because reservations are CLI-only.
 	Reservations *ReservationOptions `json:"reservations,omitempty"`
 	// Server is present only on MCP responses, describing the long-lived process.
 	Server *ServerCode `json:"server,omitempty"`
+}
+
+// SkillOption describes one effective skill available to dispatch start
+// (including --skill and --allow-skill) along with its scope and source origin.
+type SkillOption struct {
+	Name   string `json:"name"`
+	Scope  string `json:"scope"`
+	Source string `json:"source"`
 }
 
 // ReservationOptions describes the CLI reservation modes supported by this binary.
@@ -125,20 +136,24 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
-	workspaceRoot := effectiveWorkspaceRoot(root, req.WorkspaceRoot)
-	project, err := config.LoadProjectConfigForWorkspace(root, workspaceRoot)
-	if err != nil {
-		return nil, exitError(ExitConfig, err.Error())
+	ctx := req.Context
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	policy, err := loadBenchmarkPolicy(env)
 	if err != nil {
 		return nil, err
 	}
-	versionLookup := req.VersionLookup
-	ctx := req.Context
-	if ctx == nil {
-		ctx = context.Background()
+	loadEnv := env
+	if policy.active {
+		loadEnv = append(slices.Clone(env), config.EnvNoUserConfig+"=1")
 	}
+	workspaceRoot := effectiveWorkspaceRoot(root, req.WorkspaceRoot)
+	project, err := alsync.LoadLockedSourcesForWorkspaceWithEnv(ctx, alsync.RealSystem{}, root, workspaceRoot, loadEnv)
+	if err != nil {
+		return nil, exitError(ExitConfig, err.Error())
+	}
+	versionLookup := req.VersionLookup
 	var agents []AgentOption
 	if policy.active {
 		agents = policy.buildTargetOptions(ctx, project.Config, lookPath, versionLookup)
@@ -151,12 +166,38 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	}
 	options := &OptionsResponse{
 		Agents:       agents,
+		Skills:       buildSkillOptions(project.Skills),
 		Reservations: &ReservationOptions{Start: true, Continue: true},
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	return options, nil
+}
+
+func buildSkillOptions(skills []config.Skill) []SkillOption {
+	out := make([]SkillOption, 0, len(skills))
+	for _, skill := range skills {
+		source := "local"
+		if skill.Imported {
+			source = "imported"
+		}
+		out = append(out, SkillOption{
+			Name:   skill.Name,
+			Scope:  string(skill.EffectiveScope()),
+			Source: source,
+		})
+	}
+	slices.SortFunc(out, func(a, b SkillOption) int {
+		if a.Name < b.Name {
+			return -1
+		}
+		if a.Name > b.Name {
+			return 1
+		}
+		return 0
+	})
+	return out
 }
 
 // WriteOptions renders the discovery contract as one JSON object.

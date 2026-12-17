@@ -3,7 +3,7 @@
 # `{{wait_minutes}}` is replaced with the configured wait duration.
 
 [tools.dispatch_options]
-description = "List configured providers and their model and reasoning-effort rules."
+description = "List configured providers, effective skills, and model/reasoning-effort rules."
 
 [tools.dispatch_start]
 description = "Start one asynchronous dispatch. Returns handle, invocation_id, and running state."

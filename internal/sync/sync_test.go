@@ -500,3 +500,175 @@ func TestUpdateGitignoreSkipsEmptyBlockWithoutManagedMarkers(t *testing.T) {
 		t.Fatalf(".gitignore mutated: got=%q err=%v", string(got), err)
 	}
 }
+
+func TestSyncComposesUserConfigAndRespectsPrecedenceAndOptOut(t *testing.T) {
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	if err := config.InitUserConfig(userDir); err != nil {
+		t.Fatalf("InitUserConfig: %v", err)
+	}
+	userConfigTOML := `
+[[instructions.local]]
+selectors = ["user-first.md"]
+order = 0
+
+[[instructions.local]]
+selectors = ["shared.md"]
+order = 10
+
+[[instructions.local]]
+selectors = ["drop-inst.md"]
+order = 20
+`
+	if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(userConfigTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"user-first.md": "USER_FIRST_GUIDANCE\n",
+		"shared.md":     "USER_SHARED_SHOULD_LOSE\n",
+		"drop-inst.md":  "USER_DROPPED_GUIDANCE\n",
+	} {
+		if err := os.WriteFile(filepath.Join(userDir, "instructions", name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range map[string]string{
+		"user-tool":  "---\nname: user-tool\ndescription: User tool.\n---\nUSER_TOOL_BODY\n",
+		"shared-sk":  "---\nname: shared-sk\ndescription: User shared skill.\n---\nUSER_SHARED_SKILL\n",
+		"drop-skill": "---\nname: drop-skill\ndescription: Dropped user skill.\n---\nDROPPED_SKILL\n",
+	} {
+		dir := filepath.Join(userDir, "skills", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := t.TempDir()
+	baseProjectConfig := func(extra string) string {
+		return `
+[approvals]
+mode = "all"
+[agents.antigravity]
+enabled = false
+[agents.claude]
+enabled = true
+[agents.claude_vscode]
+enabled = false
+[agents.codex]
+enabled = true
+[agents.vscode]
+enabled = false
+[agents.copilot_cli]
+enabled = false
+[agents.grok]
+enabled = false
+
+[[instructions.local]]
+selectors = ["shared.md"]
+order = 0
+
+[[instructions.local]]
+selectors = ["project-last.md"]
+order = 10
+` + extra
+	}
+	for _, sub := range []string{"instructions", "skills/shared-sk"} {
+		if err := os.MkdirAll(filepath.Join(root, ".agent-layer", sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), []byte("/AGENTS.md\n/.agents/skills/\n/.claude/skills/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "commands.allow"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "instructions", "shared.md"), []byte("PROJECT_SHARED_WINS\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "instructions", "project-last.md"), []byte("PROJECT_LAST_GUIDANCE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "skills", "shared-sk", "SKILL.md"), []byte("---\nname: shared-sk\ndescription: Project shared skill.\n---\nPROJECT_SHARED_SKILL\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(baseProjectConfig(`
+[user_config]
+exclude_instructions = ["drop-inst.md", "nonexistent-inst.md"]
+exclude_skills = ["drop-skill", "nonexistent-skill"]
+`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+
+	res, err := Run(root)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.AllWarnings) != 0 {
+		t.Fatalf("al sync must stay quiet on shadowed/excluded items, got warnings: %#v", res.AllWarnings)
+	}
+	agentsBytes, err := os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := string(agentsBytes)
+	idxUser := strings.Index(agents, "USER_FIRST_GUIDANCE")
+	idxProjShared := strings.Index(agents, "PROJECT_SHARED_WINS")
+	idxProjLast := strings.Index(agents, "PROJECT_LAST_GUIDANCE")
+	if idxUser < 0 || idxProjShared < 0 || idxProjLast < 0 || idxUser >= idxProjShared || idxProjShared >= idxProjLast {
+		t.Fatalf("unexpected AGENTS.md order/content:\n%s", agents)
+	}
+	if strings.Contains(agents, "USER_SHARED_SHOULD_LOSE") || strings.Contains(agents, "USER_DROPPED_GUIDANCE") {
+		t.Fatalf("shadowed or excluded user instruction leaked into AGENTS.md:\n%s", agents)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "user-tool", "SKILL.md")); err != nil {
+		t.Fatalf("expected user-tool skill projected: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "drop-skill", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("excluded user skill should not be projected, err=%v", err)
+	}
+	sharedSkill, err := os.ReadFile(filepath.Join(root, ".agents", "skills", "shared-sk", "SKILL.md")) // #nosec G304 -- test temp file.
+	if err != nil || !strings.Contains(string(sharedSkill), "PROJECT_SHARED_SKILL") {
+		t.Fatalf("project skill should win collision, got %q err=%v", string(sharedSkill), err)
+	}
+
+	// Project opt-out disables User Config completely.
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(baseProjectConfig("\n[user_config]\nenabled = false\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(root); err != nil {
+		t.Fatalf("Run with enabled=false: %v", err)
+	}
+	agentsBytes, err = os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(agentsBytes), "USER_FIRST_GUIDANCE") {
+		t.Fatalf("enabled=false still projected user instruction")
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "user-tool", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("enabled=false still projected user skill")
+	}
+
+	// AL_NO_USER_CONFIG disables User Config even when project does not opt out.
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(baseProjectConfig("")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.EnvNoUserConfig, "1")
+	if _, err := Run(root); err != nil {
+		t.Fatalf("Run with AL_NO_USER_CONFIG: %v", err)
+	}
+	agentsBytes, err = os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(agentsBytes), "USER_FIRST_GUIDANCE") {
+		t.Fatalf("AL_NO_USER_CONFIG still projected user instruction")
+	}
+}

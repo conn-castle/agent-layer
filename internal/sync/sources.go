@@ -1,14 +1,18 @@
 package sync
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
+	"github.com/conn-castle/agent-layer/internal/skilljournal"
 )
 
 // LoadSources reads the one combined skill-source snapshot every projection is
@@ -58,11 +62,10 @@ func loadSourcesForWorkspace(fsys fs.FS, configRoot, workspaceRoot string, propo
 	return project, nil
 }
 
-// LoadSourcesLocked prunes empty user-managed skill directories and loads the
-// combined source snapshot using proposed, or the on-disk config when it is nil.
+// LoadSourcesLocked prunes empty user-managed skill directories, loads the
+// combined project source snapshot, and composes machine-level User Config
+// under the user-scope lock (preserving ProjectLock -> UserLock ordering).
 // Callers must already hold the project lock and recover interrupted imports.
-// A proposed config is validated by its caller before source loading, so pending
-// config writes use the same pruning and ownership checks as ordinary sync.
 func LoadSourcesLocked(sys System, fsys fs.FS, root string, proposed *config.Config) (*config.ProjectConfig, error) {
 	return LoadSourcesLockedForWorkspace(sys, fsys, root, root, proposed)
 }
@@ -70,13 +73,100 @@ func LoadSourcesLocked(sys System, fsys fs.FS, root string, proposed *config.Con
 // LoadSourcesLockedForWorkspace is LoadSourcesLocked with explicit configRoot
 // (main checkout) and workspaceRoot (active worktree).
 func LoadSourcesLockedForWorkspace(sys System, fsys fs.FS, configRoot, workspaceRoot string, proposed *config.Config) (*config.ProjectConfig, error) {
+	return loadSourcesLockedForWorkspaceWithEnv(context.Background(), sys, fsys, configRoot, workspaceRoot, proposed, nil)
+}
+
+func loadSourcesLockedForWorkspaceWithEnv(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string, proposed *config.Config, env []string) (*config.ProjectConfig, error) {
 	if sys == nil {
 		return nil, fmt.Errorf(messages.SyncSystemRequired)
 	}
 	if err := removeEmptyDeployedSkillDirs(sys, configRoot); err != nil {
 		return nil, err
 	}
-	return loadSourcesForWorkspace(fsys, configRoot, workspaceRoot, proposed)
+	project, err := loadSourcesForWorkspace(fsys, configRoot, workspaceRoot, proposed)
+	if err != nil {
+		return nil, err
+	}
+	if err := composeUserConfigLocked(ctx, sys, project, env); err != nil {
+		return nil, err
+	}
+	return project, nil
+}
+
+func composeUserConfigLocked(ctx context.Context, sys System, project *config.ProjectConfig, env []string) error {
+	disabled := userConfigDisabled(sys, env)
+	if disabled {
+		dir, _ := resolveUserConfigDir(env)
+		config.ComposeUserConfig(project, nil, dir, true)
+		return nil
+	}
+	if !config.UserConfigEnabled(project.Config) {
+		dir, _ := resolveUserConfigDir(env)
+		config.ComposeUserConfig(project, nil, dir, false)
+		return nil
+	}
+	userDir, err := resolveUserConfigDir(env)
+	if err != nil {
+		return err
+	}
+	exists, err := config.UserConfigExists(userDir)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		config.ComposeUserConfig(project, nil, userDir, false)
+		return nil
+	}
+	var loadedUser *config.LoadedUserConfig
+	if err := projectlock.WithDirContext(ctx, sys, userDir, func() error {
+		if recoverErr := skilljournal.RecoverBothInDir(userDir); recoverErr != nil {
+			return recoverErr
+		}
+		if pruneErr := removeEmptyDeployedSkillDirsIn(sys, config.UserPaths(userDir).SkillsDir); pruneErr != nil {
+			return pruneErr
+		}
+		stillExists, existsErr := config.UserConfigExists(userDir)
+		if existsErr != nil || !stillExists {
+			return existsErr
+		}
+		var loadErr error
+		loadedUser, loadErr = config.LoadUserConfig(userDir)
+		return loadErr
+	}); err != nil {
+		return err
+	}
+	config.ComposeUserConfig(project, loadedUser, userDir, false)
+	return nil
+}
+
+func userConfigDisabled(sys System, env []string) bool {
+	if env != nil {
+		if hasBenchmarkEnvMarker(env) {
+			return true
+		}
+		if disabled, set := config.UserConfigDisabledInEnviron(env); set {
+			return disabled
+		}
+	}
+	return sys.DisableUserConfig()
+}
+
+func hasBenchmarkEnvMarker(env []string) bool {
+	for _, entry := range env {
+		for _, key := range []string{config.EnvBenchmarkWorkspace, config.EnvBenchmarkDispatchTargets} {
+			if val, ok := strings.CutPrefix(entry, key+"="); ok && strings.TrimSpace(val) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func resolveUserConfigDir(env []string) (string, error) {
+	if env != nil {
+		return config.UserConfigDirFromEnviron(env)
+	}
+	return config.UserConfigDir()
 }
 
 // removeEmptyDeployedSkillDirs removes empty immediate children from the
@@ -84,7 +174,10 @@ func LoadSourcesLockedForWorkspace(sys System, fsys fs.FS, configRoot, workspace
 // Nonempty directories and every other entry type remain subject to the normal
 // strict skill validation path.
 func removeEmptyDeployedSkillDirs(sys System, root string) error {
-	skillsRoot := filepath.Join(root, ".agent-layer", "skills")
+	return removeEmptyDeployedSkillDirsIn(sys, filepath.Join(root, ".agent-layer", "skills"))
+}
+
+func removeEmptyDeployedSkillDirsIn(sys System, skillsRoot string) error {
 	entries, err := sys.ReadDir(skillsRoot)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -121,8 +214,15 @@ func LoadLockedSources(sys System, root string) (*config.ProjectConfig, error) {
 // LoadLockedSourcesForWorkspace acquires configRoot's project lock and returns
 // the combined source snapshot anchored to workspaceRoot.
 func LoadLockedSourcesForWorkspace(sys System, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
+	return LoadLockedSourcesForWorkspaceWithEnv(context.Background(), sys, configRoot, workspaceRoot, nil)
+}
+
+// LoadLockedSourcesForWorkspaceWithEnv acquires configRoot's project lock and
+// returns the combined source snapshot anchored to workspaceRoot, resolving
+// User Config settings from env when non-nil.
+func LoadLockedSourcesForWorkspaceWithEnv(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
 	var project *config.ProjectConfig
-	err := WithLockedProjectForWorkspace(sys, configRoot, workspaceRoot, func(loaded *config.ProjectConfig) error {
+	err := WithLockedProjectForWorkspaceWithEnv(ctx, sys, configRoot, workspaceRoot, env, func(loaded *config.ProjectConfig) error {
 		project = loaded
 		return nil
 	})
@@ -142,14 +242,21 @@ func WithLockedProject(sys System, root string, fn func(*config.ProjectConfig) e
 // combined source snapshot anchored to workspaceRoot inside the critical
 // section, and runs fn with it.
 func WithLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, fn func(*config.ProjectConfig) error) error {
+	return WithLockedProjectForWorkspaceWithEnv(context.Background(), sys, configRoot, workspaceRoot, nil, fn)
+}
+
+// WithLockedProjectForWorkspaceWithEnv acquires configRoot's project lock,
+// loads the combined source snapshot (resolving User Config from env when
+// non-nil), and runs fn with it.
+func WithLockedProjectForWorkspaceWithEnv(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string, fn func(*config.ProjectConfig) error) error {
 	if sys == nil {
 		return fmt.Errorf(messages.SyncSystemRequired)
 	}
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	_, err := withProjectSyncLock(sys, configRoot, func() (*Result, error) {
-		project, loadErr := LoadSourcesLockedForWorkspace(sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil)
+	_, err := withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
+		project, loadErr := loadSourcesLockedForWorkspaceWithEnv(ctx, sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil, env)
 		if loadErr != nil {
 			return nil, loadErr
 		}

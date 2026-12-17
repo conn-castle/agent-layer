@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
@@ -66,8 +67,10 @@ func newBenchmarkCmd() *cobra.Command {
 				return fmt.Errorf("al-benchmark version %q does not match active al version %q; install with %s", actual, expected, install)
 			}
 			// Replace this process, as the provider launchers do, preserving the
-			// terminal, signals, working directory, environment, and exit status.
-			return benchmarkExec(path, append([]string{"al-benchmark"}, args...), os.Environ())
+			// terminal, signals, working directory, and exit status while
+			// isolating benchmarks from host User Config.
+			env := clients.SetUniqueEnv(os.Environ(), config.EnvNoUserConfig, "1")
+			return benchmarkExec(path, append([]string{"al-benchmark"}, args...), env)
 		},
 	}
 }

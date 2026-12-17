@@ -79,6 +79,7 @@ func TestCollectTemplateSourcesCoversManagedPartition(t *testing.T) {
 		"config.toml":             {},
 		"env":                     {},
 		"mcp-catalog.toml":        {},
+		"user-config.toml":        {},
 	}
 	excludedDirPrefixes := []string{
 		"launchers/",

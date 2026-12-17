@@ -21,8 +21,11 @@ import (
 // cliSkillsCatalogTemplateRoot is the embedded directory holding catalog skill
 // template trees. Each <id>/ subdirectory mirrors the structure that should
 // land under .agent-layer/skills/<id>/.
-const cliSkillsCatalogTemplateRoot = "skills-catalog"
-const memoryInstructionName = "memory.md"
+const (
+	cliSkillsCatalogTemplateRoot = "skills-catalog"
+	rulesInstructionName         = "rules.md"
+	memoryInstructionName        = "memory.md"
+)
 
 // skillsChangeSet describes what the apply path needs to do to bring
 // `.agent-layer/skills/` and `docs/agent-layer/` in line with the user's wizard
@@ -145,7 +148,7 @@ func computeSkillsChangeSet(ctx context.Context, root string, choices *Choices) 
 	}
 
 	if choices.InstructionSetTouched {
-		if err := appendInstructionChanges(root, choices.InstructionSet, &out); err != nil {
+		if err := appendInstructionChanges(ctx, root, choices.InstructionSet, choices.UserConfigInstructions, &out); err != nil {
 			return skillsChangeSet{}, err
 		}
 	}
@@ -215,14 +218,14 @@ func appendRemoteCatalogChanges(ctx context.Context, root string, entry template
 	return nil
 }
 
-func appendInstructionChanges(root string, set InstructionSet, out *skillsChangeSet) error {
+func appendInstructionChanges(ctx context.Context, root string, set InstructionSet, userProvided []string, out *skillsChangeSet) error {
 	switch set {
 	case InstructionSetNone, "":
 		return nil
 	case InstructionSetRules:
-		return appendMissingInstructionFiles(root, []string{"rules.md"}, out)
+		return appendMissingInstructionFiles(ctx, root, []string{rulesInstructionName}, userProvided, out)
 	case InstructionSetRulesAndMemory:
-		if err := appendMissingInstructionFiles(root, []string{"rules.md", memoryInstructionName}, out); err != nil {
+		if err := appendMissingInstructionFiles(ctx, root, []string{rulesInstructionName, memoryInstructionName}, userProvided, out); err != nil {
 			return err
 		}
 		memoryAdds, err := listMissingMemoryFiles(root, filepath.Join(root, "docs", "agent-layer"))
@@ -241,7 +244,7 @@ func appendInstructionChanges(root string, set InstructionSet, out *skillsChange
 	}
 }
 
-func appendMissingInstructionFiles(root string, names []string, out *skillsChangeSet) error {
+func appendMissingInstructionFiles(ctx context.Context, root string, names []string, userProvided []string, out *skillsChangeSet) error {
 	raw, err := os.ReadFile(config.DefaultPaths(root).ConfigPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -254,7 +257,21 @@ func appendMissingInstructionFiles(root string, names []string, out *skillsChang
 	if err != nil {
 		return err
 	}
+	userProvidedSet := make(map[string]bool, len(userProvided))
+	for _, name := range userProvided {
+		userProvidedSet[strings.ToLower(name)] = true
+	}
+	if len(userProvidedSet) == 0 {
+		userInstructions, _ := effectiveUserConfigState(ctx, cfg)
+		for _, name := range effectiveUserStandardInstructions(userInstructions) {
+			userProvidedSet[strings.ToLower(name)] = true
+		}
+	}
 	for _, name := range names {
+		if userProvidedSet[strings.ToLower(name)] {
+			out.importPreview = append(out.importPreview, fmt.Sprintf("%s is already provided by User Config; skipping project import", name))
+			continue
+		}
 		configured := false
 		for _, imp := range cfg.Instructions.Imports {
 			configured = configured || filepath.Base(imp.Selectors[0]) == name
