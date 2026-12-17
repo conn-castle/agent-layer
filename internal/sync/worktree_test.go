@@ -1237,3 +1237,53 @@ func TestLinkedWorktreeUserConfigRefreshRequiresGitignoreCoverageForNewSkills(t 
 	require.Equal(t, filtered, readTestFile(t, gitignorePath))
 	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
 }
+
+func TestLinkedWorktreeUserConfigRefreshHandlesSymlinkedClaudeDir(t *testing.T) {
+	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	externalClaude := t.TempDir()
+	require.NoError(t, os.Symlink(externalClaude, filepath.Join(extWT, ".claude")))
+
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"user.md\"]\norder = 0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "user.md"), []byte("WT_SYMLINK_V1\n"), 0o600))
+	userSkillDir := filepath.Join(userDir, "skills", "wt-skill")
+	require.NoError(t, os.MkdirAll(userSkillDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: wt-skill\ndescription: WT skill.\n---\nv1\n"), 0o600))
+
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+
+	_, err := EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.Contains(t, readTestFile(t, filepath.Join(externalClaude, "CLAUDE.md")), "WT_SYMLINK_V1")
+
+	// Updating User Config triggers incremental linked-worktree refresh through the symlinked .claude dir.
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "user.md"), []byte("WT_SYMLINK_V2\n"), 0o600))
+	_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.Contains(t, readTestFile(t, filepath.Join(externalClaude, "CLAUDE.md")), "WT_SYMLINK_V2")
+
+	// Managed skill link-to-directory transition in linked-worktree refresh also succeeds cleanly.
+	mainDir2, _, extWT2 := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+	_, err = EnsureForWorkspaceContext(t.Context(), mainDir2, extWT2)
+	require.NoError(t, err)
+	wtLink := filepath.Join(extWT2, ".claude", "skills", "wt-skill")
+	info, err := os.Lstat(wtLink)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeSymlink)
+	mainCfgPath := filepath.Join(mainDir2, ".agent-layer", "config.toml")
+	cfgText := strings.ReplaceAll(readTestFile(t, mainCfgPath), "enabled = true", "enabled = false")
+	cfgText = strings.Replace(cfgText, "[agents.claude]\nenabled = false", "[agents.claude]\nenabled = true", 1)
+	require.NoError(t, os.WriteFile(mainCfgPath, []byte(cfgText), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: wt-skill\ndescription: WT skill.\n---\nv2\n"), 0o600))
+	_, err = EnsureForWorkspaceContext(t.Context(), mainDir2, extWT2)
+	require.NoError(t, err)
+	info, err = os.Lstat(wtLink)
+	require.NoError(t, err)
+	require.Zero(t, info.Mode()&os.ModeSymlink)
+	require.Contains(t, readTestFile(t, filepath.Join(wtLink, "SKILL.md")), "v2")
+}

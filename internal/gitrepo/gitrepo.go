@@ -363,6 +363,32 @@ func (r *Runner) IgnoredWorktreePaths(ctx context.Context, dir string, paths []s
 	return err == nil && bytes.Equal(out, input.Bytes()), err
 }
 
+// HasTrackedWorktreePaths reports whether any relative path in paths is tracked
+// in dir's Git index. Unlike git check-ignore, git ls-files inspects the index
+// without failing when a path descends through an existing symlink on disk.
+func (r *Runner) HasTrackedWorktreePaths(ctx context.Context, dir string, paths []string) (bool, error) {
+	if len(paths) == 0 {
+		return false, nil
+	}
+	const batchSize = 256
+	for start := 0; start < len(paths); start += batchSize {
+		end := min(start+batchSize, len(paths))
+		args := make([]string, 0, 3+end-start)
+		args = append(args, "ls-files", "-z", "--")
+		for _, path := range paths[start:end] {
+			args = append(args, literalPathspec(filepath.ToSlash(path)))
+		}
+		out, err := r.run(ctx, dir, args...)
+		if err != nil {
+			return false, err
+		}
+		if len(out) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // WorktreeIgnorePattern returns the effective positive pattern for path using
 // ignore rules alone. The caller must separately check index membership.
 func (r *Runner) WorktreeIgnorePattern(ctx context.Context, dir, path string) (string, error) {

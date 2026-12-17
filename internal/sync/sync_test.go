@@ -768,3 +768,158 @@ order = 0
 	require.ErrorContains(t, err, "tracked by Git or not Git-ignored")
 	require.NoFileExists(t, filepath.Join(root, ".agents", "skills", "personal-skill", "SKILL.md"))
 }
+
+func TestSyncUserConfigGitCoverageHandlesSymlinksAndSharedToClaudeOnlyTransition(t *testing.T) {
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(`
+[[instructions.local]]
+selectors = ["personal.md"]
+order = 0
+`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "personal.md"), []byte("PERSONAL_SYMLINK_RULE\n"), 0o600))
+	userSkillDir := filepath.Join(userDir, "skills", "personal-skill")
+	require.NoError(t, os.MkdirAll(filepath.Join(userSkillDir, "references"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: personal-skill\ndescription: Personal skill.\n---\npersonal body\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "references", "guide.md"), []byte("guide body\n"), 0o600))
+
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+
+	blockBytes, err := templates.Read("gitignore.block")
+	require.NoError(t, err)
+	tplCfg, err := templates.Read("config.toml")
+	require.NoError(t, err)
+
+	seedRepo := func(t *testing.T, cfgText string) string {
+		t.Helper()
+		repo := t.TempDir()
+		testutil.InitGitRepo(t, repo)
+		for _, dir := range []string{
+			filepath.Join(repo, ".agent-layer", "instructions"),
+			filepath.Join(repo, ".agent-layer", "skills"),
+		} {
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "gitignore.block"), blockBytes, 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "commands.allow"), nil, 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "config.toml"), []byte(cfgText), 0o600))
+		return repo
+	}
+
+	claudeOnlyCfg := `
+[approvals]
+mode = "all"
+
+[agents.antigravity]
+enabled = false
+
+[agents.claude]
+enabled = true
+
+[agents.claude_vscode]
+enabled = false
+
+[agents.codex]
+enabled = false
+
+[agents.vscode]
+enabled = false
+
+[agents.copilot_cli]
+enabled = false
+
+[agents.grok]
+enabled = false
+
+[agents.muse]
+enabled = false
+`
+
+	t.Run("shared-to-claude-only transition replaces managed skill symlinks", func(t *testing.T) {
+		repo := seedRepo(t, string(tplCfg))
+
+		// Sync 1: shared-skill clients + Claude enabled -> .claude/skills/personal-skill is a symlink.
+		_, err := Run(repo)
+		require.NoError(t, err)
+		linkPath := filepath.Join(repo, ".claude", "skills", "personal-skill")
+		info, err := os.Lstat(linkPath)
+		require.NoError(t, err)
+		require.NotZero(t, info.Mode()&os.ModeSymlink, "expected managed symlink after shared+claude sync")
+
+		// Sync 2: disable all shared-skill clients, keeping only Claude -> standalone copy succeeds cleanly.
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "config.toml"), []byte(claudeOnlyCfg), 0o600))
+		_, err = Run(repo)
+		require.NoError(t, err)
+		info, err = os.Lstat(linkPath)
+		require.NoError(t, err)
+		require.Zero(t, info.Mode()&os.ModeSymlink, "expected standalone directory after claude-only sync")
+		require.True(t, info.IsDir())
+		manifest, err := os.ReadFile(filepath.Join(linkPath, "SKILL.md")) // #nosec G304 -- test path.
+		require.NoError(t, err)
+		require.Contains(t, string(manifest), "personal body")
+		require.FileExists(t, filepath.Join(linkPath, "references", "guide.md"))
+		require.NoDirExists(t, filepath.Join(repo, ".agents", "skills"))
+		// Only .gitignore itself is untracked (fresh repo had no committed .gitignore).
+		for _, line := range strings.Split(strings.TrimSpace(testutil.RunGit(t, repo, "status", "--porcelain")), "\n") {
+			require.Equal(t, "?? .gitignore", line)
+		}
+	})
+
+	t.Run("shared-to-claude-only transition still refuses tracked destination in Git index", func(t *testing.T) {
+		repo := seedRepo(t, string(tplCfg))
+		// Track .claude/skills/personal-skill/SKILL.md in Git's index before symlinking.
+		trackedSkill := filepath.Join(repo, ".claude", "skills", "personal-skill", "SKILL.md")
+		require.NoError(t, os.MkdirAll(filepath.Dir(trackedSkill), 0o700))
+		require.NoError(t, os.WriteFile(trackedSkill, []byte("tracked\n"), 0o600))
+		testutil.RunGit(t, repo, "add", "-f", ".claude/skills/personal-skill/SKILL.md")
+		testutil.RunGit(t, repo, "commit", "-m", "track claude skill")
+		require.NoError(t, os.RemoveAll(filepath.Join(repo, ".claude", "skills", "personal-skill")))
+		require.NoError(t, os.Symlink("../../.agents/skills/personal-skill", filepath.Join(repo, ".claude", "skills", "personal-skill")))
+
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "config.toml"), []byte(claudeOnlyCfg), 0o600))
+		_, err := Run(repo)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "tracked by Git or not Git-ignored")
+	})
+
+	t.Run("symlinked .claude directory succeeds for external and ignored internal targets, refuses unignored internal targets", func(t *testing.T) {
+		// External symlink target outside the Git repo.
+		repo := seedRepo(t, string(tplCfg))
+		externalClaude := t.TempDir()
+		require.NoError(t, os.Symlink(externalClaude, filepath.Join(repo, ".claude")))
+		_, err := Run(repo)
+		require.NoError(t, err)
+		claudeMD, err := os.ReadFile(filepath.Join(externalClaude, "CLAUDE.md")) // #nosec G304 -- test path.
+		require.NoError(t, err)
+		require.Contains(t, string(claudeMD), "PERSONAL_SYMLINK_RULE")
+		require.FileExists(t, filepath.Join(externalClaude, "skills", "personal-skill", "SKILL.md"))
+
+		// Transition to Claude-only with symlinked external .claude also succeeds.
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "config.toml"), []byte(claudeOnlyCfg), 0o600))
+		_, err = Run(repo)
+		require.NoError(t, err)
+		info, err := os.Lstat(filepath.Join(externalClaude, "skills", "personal-skill"))
+		require.NoError(t, err)
+		require.Zero(t, info.Mode()&os.ModeSymlink)
+
+		// Internal unignored target inside the same Git repo must be refused before writing.
+		repoUnignored := seedRepo(t, claudeOnlyCfg)
+		internalDir := filepath.Join(repoUnignored, "relocated-claude")
+		require.NoError(t, os.MkdirAll(internalDir, 0o700))
+		require.NoError(t, os.Symlink(internalDir, filepath.Join(repoUnignored, ".claude")))
+		_, err = Run(repoUnignored)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "tracked by Git or not Git-ignored")
+		require.NoFileExists(t, filepath.Join(internalDir, "CLAUDE.md"))
+
+		// Ignoring /relocated-claude/ allows the internal symlink target to sync cleanly.
+		require.NoError(t, os.WriteFile(filepath.Join(repoUnignored, ".agent-layer", "gitignore.block"), append(blockBytes, []byte("\n/relocated-claude/\n")...), 0o600))
+		_, err = Run(repoUnignored)
+		require.NoError(t, err)
+		claudeMD, err = os.ReadFile(filepath.Join(internalDir, "CLAUDE.md")) // #nosec G304 -- test path.
+		require.NoError(t, err)
+		require.Contains(t, string(claudeMD), "PERSONAL_SYMLINK_RULE")
+	})
+}

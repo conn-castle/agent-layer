@@ -107,6 +107,23 @@ func TestIgnoredWorktreePaths(t *testing.T) {
 			}
 		})
 	}
+
+	// HasTrackedWorktreePaths inspects Git's index even when a symlink sits at an ancestor on disk.
+	repo.write(".claude/skills/personal/SKILL.md", "tracked\n", 0o644)
+	repo.git("add", "-f", ".claude/skills/personal/SKILL.md")
+	repo.commit("track skill before symlinking")
+	if err := os.RemoveAll(filepath.Join(repo.dir, ".claude", "skills", "personal")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../.agents/skills/personal", filepath.Join(repo.dir, ".claude", "skills", "personal")); err != nil {
+		t.Fatal(err)
+	}
+	if tracked, err := runner.HasTrackedWorktreePaths(context.Background(), repo.dir, []string{".claude/skills/personal/SKILL.md"}); err != nil || !tracked {
+		t.Fatalf("HasTrackedWorktreePaths(tracked under symlink) = (%t, %v), want (true, nil)", tracked, err)
+	}
+	if tracked, err := runner.HasTrackedWorktreePaths(context.Background(), repo.dir, []string{".claude/skills/personal/OTHER.md"}); err != nil || tracked {
+		t.Fatalf("HasTrackedWorktreePaths(untracked under symlink) = (%t, %v), want (false, nil)", tracked, err)
+	}
 }
 
 // literalRepository wraps a reference that carries no placeholder, which is
