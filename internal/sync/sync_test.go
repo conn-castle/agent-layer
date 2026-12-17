@@ -13,6 +13,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/templates"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
@@ -688,4 +689,82 @@ exclude_skills = ["drop-skill", "nonexistent-skill"]
 			t.Fatalf("unexpected AGENTS.md with unresolved User Config dir (xdg=%q):\n%s", xdg, string(agentsBytes))
 		}
 	}
+}
+
+func TestSyncRefusesWritingUserConfigIntoTrackedOrUnignoredGitPaths(t *testing.T) {
+	root := t.TempDir()
+	testutil.InitGitRepo(t, root)
+
+	// Initialize an ordinary repo that already tracks .github/copilot-instructions.md.
+	for _, dir := range []string{
+		filepath.Join(root, ".agent-layer", "instructions"),
+		filepath.Join(root, ".agent-layer", "skills"),
+		filepath.Join(root, ".github"),
+	} {
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+	}
+	blockBytes, err := templates.Read("gitignore.block")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), blockBytes, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "commands.allow"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "instructions", "project.md"), []byte("PROJECT_ONLY_RULE\n"), 0o600))
+	tplCfg, err := templates.Read("config.toml")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), append(tplCfg, []byte("\n[[instructions.local]]\nselectors = [\"project.md\"]\norder = 0\n")...), 0o600))
+	copilotPath := filepath.Join(root, ".github", "copilot-instructions.md")
+	require.NoError(t, os.WriteFile(copilotPath, []byte("TRACKED_COPILOT_ORIGINAL\n"), 0o600))
+	testutil.RunGit(t, root, "add", ".github/copilot-instructions.md")
+	testutil.RunGit(t, root, "commit", "-m", "track copilot instructions")
+
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(`
+[[instructions.local]]
+selectors = ["personal.md"]
+order = 0
+`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "personal.md"), []byte("PERSONAL_SECRET_RULE\n"), 0o600))
+
+	// With User Config enabled, full sync must refuse before writing personal text
+	// into the tracked .github/copilot-instructions.md file.
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+	_, err = Run(root)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "tracked by Git or not Git-ignored")
+	copilotData, readErr := os.ReadFile(copilotPath) // #nosec G304 -- test temp path.
+	require.NoError(t, readErr)
+	require.Equal(t, "TRACKED_COPILOT_ORIGINAL\n", string(copilotData))
+	require.Empty(t, testutil.RunGit(t, root, "diff", "--", ".github/copilot-instructions.md"))
+
+	// Project-only sync preserves existing behavior even when the shim is tracked.
+	t.Setenv(config.EnvNoUserConfig, "1")
+	_, err = Run(root)
+	require.NoError(t, err)
+	copilotData, readErr = os.ReadFile(copilotPath) // #nosec G304 -- test temp path.
+	require.NoError(t, readErr)
+	require.Contains(t, string(copilotData), "PROJECT_ONLY_RULE")
+	require.NotContains(t, string(copilotData), "PERSONAL_SECRET_RULE")
+
+	// Untracking the shim allows full sync with User Config to succeed cleanly.
+	testutil.RunGit(t, root, "rm", "--cached", ".github/copilot-instructions.md")
+	t.Setenv(config.EnvNoUserConfig, "")
+	_, err = Run(root)
+	require.NoError(t, err)
+	copilotData, readErr = os.ReadFile(copilotPath) // #nosec G304 -- test temp path.
+	require.NoError(t, readErr)
+	require.Contains(t, string(copilotData), "PERSONAL_SECRET_RULE")
+
+	// Custom gitignore.block omitting /.agents/ must refuse before writing a personal user skill.
+	filteredBlock := strings.ReplaceAll(string(blockBytes), "/.agents/\n", "")
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), []byte(filteredBlock), 0o600))
+	userSkillDir := filepath.Join(userDir, "skills", "personal-skill")
+	require.NoError(t, os.MkdirAll(userSkillDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: personal-skill\ndescription: Personal skill.\n---\npersonal body\n"), 0o600))
+
+	_, err = Run(root)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "tracked by Git or not Git-ignored")
+	require.NoFileExists(t, filepath.Join(root, ".agents", "skills", "personal-skill", "SKILL.md"))
 }

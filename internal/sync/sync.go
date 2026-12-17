@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -209,17 +211,8 @@ func refreshLinkedWorktreeUserConfig(ctx context.Context, sys System, configRoot
 			checkPaths = append(checkPaths, skillProjectionPaths(claudeSkillsPath, skills, sharedSkills)...)
 		}
 	}
-	if len(checkPaths) > 0 {
-		ignored, checkErr := gitIgnoresWorkspacePaths(ctx, workspaceRoot, checkPaths)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if checkErr != nil {
-			return fmt.Errorf("verify Git ignore coverage before refreshing User Config projections in linked worktree %s: %w; run `al sync` in this worktree to update .gitignore", workspaceRoot, checkErr)
-		}
-		if !ignored {
-			return fmt.Errorf("cannot refresh User Config projections in linked worktree %s because one or more generated instruction or skill paths are not Git-ignored; run `al sync` in this worktree to update .gitignore without exposing personal files", workspaceRoot)
-		}
+	if err := verifyUserConfigGitignoreCoverage(ctx, workspaceRoot, checkPaths, true); err != nil {
+		return err
 	}
 
 	steps := []func() error{
@@ -317,6 +310,14 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	}
 
 	agents := project.Config.Agents
+	sharedSkills := config.SharedAgentSkillsEnabled(agents)
+	claudeEnabled := config.IsAgentEnabled(agents.Claude.Enabled)
+	claudeVSCodeEnabled := config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
+	userPaths, err := userConfigOutputPaths(project, sharedSkills, claudeEnabled, claudeVSCodeEnabled)
+	if err != nil {
+		return nil, err
+	}
+
 	steps := []func() error{
 		func() error {
 			var err error
@@ -333,7 +334,10 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 					}
 				}
 			}
-			return ensureGitignore(outputs...)
+			if err := ensureGitignore(outputs...); err != nil {
+				return err
+			}
+			return verifyUserConfigGitignoreCoverage(ctx, workspaceRoot, userPaths, false)
 		},
 	}
 	// Declare output paths alongside the steps that select and write them.
@@ -350,9 +354,6 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		func() error { return cleanLegacySkillOutputs(sys, workspaceRoot) },
 	)
 
-	sharedSkills := config.SharedAgentSkillsEnabled(agents)
-	claudeEnabled := config.IsAgentEnabled(agents.Claude.Enabled)
-	claudeVSCodeEnabled := config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
 	var skillFiles []string
 	if automaticLinkedSync && (sharedSkills || claudeEnabled || claudeVSCodeEnabled) {
 		skills, err := validateProjectionSkills(project.Skills)
@@ -694,4 +695,72 @@ func gitIgnoresWorkspacePaths(ctx context.Context, workspaceRoot string, paths [
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	return runner.IgnoredWorktreePaths(ctx, workspaceRoot, paths)
+}
+
+// userConfigOutputPaths returns the relative workspace paths that will receive
+// machine-level User Config instructions or skills during projection.
+func userConfigOutputPaths(project *config.ProjectConfig, sharedSkills, claudeEnabled, claudeVSCodeEnabled bool) ([]string, error) {
+	if project == nil {
+		return nil, nil
+	}
+	var paths []string
+	if slices.ContainsFunc(project.Instructions, func(instr config.InstructionFile) bool {
+		return instr.EffectiveScope() == config.ScopeUser
+	}) {
+		paths = append(paths, agentInstructionsPath, ClaudeInstructionsPath, copilotInstructionsPath)
+	}
+	if sharedSkills || claudeEnabled || claudeVSCodeEnabled {
+		var userSkills []config.Skill
+		for _, skill := range project.Skills {
+			if skill.EffectiveScope() == config.ScopeUser {
+				userSkills = append(userSkills, skill)
+			}
+		}
+		if len(userSkills) > 0 {
+			validated, err := validateProjectionSkills(userSkills)
+			if err != nil {
+				return nil, err
+			}
+			if sharedSkills {
+				paths = append(paths, skillProjectionPaths(agentSkillsPath, validated, false)...)
+			}
+			if claudeEnabled || claudeVSCodeEnabled {
+				paths = append(paths, skillProjectionPaths(claudeSkillsPath, validated, sharedSkills)...)
+			}
+		}
+	}
+	return paths, nil
+}
+
+// verifyUserConfigGitignoreCoverage ensures that outputs receiving personal
+// User Config content are untracked and Git-ignored before writing them.
+// Non-Git workspaces are skipped when requireGit is false.
+func verifyUserConfigGitignoreCoverage(ctx context.Context, workspaceRoot string, paths []string, requireGit bool) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	if !requireGit {
+		absWS, err := filepath.Abs(workspaceRoot)
+		if err != nil {
+			return fmt.Errorf("resolve workspace path %s before writing User Config projections: %w", workspaceRoot, err)
+		}
+		_, inGit, err := projectroot.FindGitRoot(absWS)
+		if err != nil {
+			return fmt.Errorf("check Git repository status for %s before writing User Config projections: %w", workspaceRoot, err)
+		}
+		if !inGit {
+			return nil
+		}
+	}
+	ignored, checkErr := gitIgnoresWorkspacePaths(ctx, workspaceRoot, paths)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if checkErr != nil {
+		return fmt.Errorf("verify Git ignore coverage before writing User Config projections in %s: %w; run `al sync` to update .gitignore", workspaceRoot, checkErr)
+	}
+	if !ignored {
+		return fmt.Errorf("refusing to write User Config projections in %s because one or more managed output paths are tracked by Git or not Git-ignored; untrack them (for example `git rm --cached`) or update .agent-layer/gitignore.block and rerun `al sync`", workspaceRoot)
+	}
+	return nil
 }
