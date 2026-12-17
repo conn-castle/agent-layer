@@ -319,21 +319,16 @@ func TestVerifierReplayProvenanceIsRecordedOnCanonicalReceipt(t *testing.T) {
 	}
 }
 
-func TestSanitizationRedactsMuseCredentialsFromOtherProviderArtifacts(t *testing.T) {
+func TestSanitizationRedactsCredentialsFromOtherProviderArtifacts(t *testing.T) {
 	repo := t.TempDir()
 	stage := t.TempDir()
-	auth := filepath.Join(repo, ".muse-config", "muse", "auth.json")
-	if err := os.MkdirAll(filepath.Dir(auth), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const token = "fixture-muse-secret-not-for-publication" // #nosec G101 -- intentionally fake credential for redaction regression.
-	if err := os.WriteFile(auth, []byte(`{"providers":{"meta":{"access_token":"`+token+`"}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	tokens := []string{"fixture-muse-secret", "fixture-legacy-secret", "fixture-unified-secret"}
+	mustWriteFile(t, filepath.Join(repo, ".muse-config", "muse", "auth.json"), []byte(`{"providers":{"meta":{"access_token":"`+tokens[0]+`"}}}`), 0o600)
+	agy := filepath.Join(repo, ".agy", "antigravity-cli", "antigravity-oauth-token")
+	mustWriteFile(t, agy, []byte(`{"token":{"access_token":"`+tokens[1]+`"}}`), 0o600)
+	mustWriteFile(t, agy+"-unified", []byte(`{"unified":true,"token":{"access_token":"`+tokens[2]+`"}}`), 0o600)
 	artifact := filepath.Join(stage, "provider.log")
-	if err := os.WriteFile(artifact, []byte("provider output includes "+token), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, artifact, []byte("provider output includes "+strings.Join(tokens, " ")), 0o600)
 	if err := sanitizePierArtifacts(ExecutionRequest{RepoRoot: repo}, stage); err != nil {
 		t.Fatal(err)
 	}
@@ -341,8 +336,10 @@ func TestSanitizationRedactsMuseCredentialsFromOtherProviderArtifacts(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(data, []byte(token)) {
-		t.Fatal("Muse credential leaked into retained benchmark evidence")
+	for _, token := range tokens {
+		if bytes.Contains(data, []byte(token)) {
+			t.Fatal("credential leaked into retained benchmark evidence")
+		}
 	}
 	if !bytes.Contains(data, []byte("provider output includes")) {
 		t.Fatal("unrelated evidence was lost")

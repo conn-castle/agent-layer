@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 // Pinned benchmark inputs and artifact schema versions.
@@ -101,13 +103,17 @@ const (
 	studyResourceSchemaKey        = "schema"
 	studyResourceSchema           = "deepswe-benchmark-resources-v1"
 	agentLayerEnvPath             = ".agent-layer/.env"
-	antigravityOAuthRelativePath  = ".agy/antigravity-cli/antigravity-oauth-token"
-	antigravityOAuthStageFile     = "antigravity-oauth-token"
 	studyInputInstructions        = "instructions"
 	studyInputSkills              = "skills"
 	studyInputEntryPrompt         = "entry_prompt"
 	studyInputRunner              = "runner"
 	skillsAgentTimeoutFactor      = 4.0
+
+	antigravityProfileDir               = ".agy/antigravity-cli/"
+	antigravityOAuthRelativePath        = antigravityProfileDir + providerhome.AntigravityLegacyToken
+	antigravityUnifiedOAuthRelativePath = antigravityProfileDir + providerhome.AntigravityUnifiedToken
+	// The pinned 1.5.18 container and verifier replay use the legacy staging name.
+	antigravityOAuthStageFile = providerhome.AntigravityLegacyToken
 )
 
 // providerDescriptor keeps the benchmark-specific parts of a coordinator in
@@ -127,7 +133,7 @@ type providerDescriptor struct {
 var benchmarkProviders = map[string]providerDescriptor{
 	adapterCodex:       {Adapter: adapterCodex, DispatchAgent: adapterCodex, Binary: adapterCodex, PierAgent: "AgentLayerCodex", ClientVersion: CodexClientVersion, CredentialPath: ".codex/auth.json", PreflightEvidence: "codex-mcp-preflight.json"},
 	adapterClaudeCode:  {Adapter: adapterClaudeCode, DispatchAgent: providerClaude, Binary: providerClaude, PierAgent: "AgentLayerClaudeCode", ClientVersion: ClaudeClientVersion, CredentialPath: ".claude-config/.credentials.json", PreflightEvidence: "claude-mcp-preflight.txt"},
-	adapterAntigravity: {Adapter: adapterAntigravity, DispatchAgent: adapterAntigravity, Binary: "agy", PierAgent: "AgentLayerAntigravity", ClientVersion: AntigravityClientVersion, CredentialPath: antigravityOAuthRelativePath, PreflightEvidence: "antigravity-mcp-preflight.json"},
+	adapterAntigravity: {Adapter: adapterAntigravity, DispatchAgent: adapterAntigravity, Binary: "agy", PierAgent: "AgentLayerAntigravity", ClientVersion: AntigravityClientVersion, CredentialPath: antigravityUnifiedOAuthRelativePath, PreflightEvidence: "antigravity-mcp-preflight.json"},
 	adapterGrok:        {Adapter: adapterGrok, DispatchAgent: adapterGrok, Binary: adapterGrok, PierAgent: "AgentLayerGrok", ClientVersion: GrokClientVersion, CredentialPath: ".grok-config/auth.json", PreflightEvidence: "grok-mcp-preflight.json"},
 }
 

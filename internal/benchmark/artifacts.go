@@ -153,6 +153,8 @@ func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
 		return fmt.Errorf("read staged Antigravity OAuth profile for artifact sanitization: %w", err)
 	}
 	for _, path := range []string{
+		filepath.Join(request.RepoRoot, antigravityUnifiedOAuthRelativePath),
+		filepath.Join(request.RepoRoot, antigravityOAuthRelativePath),
 		filepath.Join(request.RepoRoot, ".codex", "auth.json"),
 		filepath.Join(request.RepoRoot, ".claude-config", ".credentials.json"),
 		filepath.Join(request.RepoRoot, ".grok-config", "auth.json"),
