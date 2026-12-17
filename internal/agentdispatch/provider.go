@@ -764,91 +764,82 @@ func claudeAssistantTurn(record structuredRecord) bool {
 }
 
 // claudeAuthFailureTracker recognizes a Claude invocation that fails with
-// structured "error": "authentication_failed" and a matching error result
-// before any model turn, streaming output, tool activity, or usage. Any other
-// event, including one from another session, permanently disqualifies the run.
+// structured "error": "authentication_failed" and a terminal error result
+// (is_error: true, subtype: "success") before any model turn, streaming output,
+// tool activity, or usage. Any other event, including one from another session
+// or any record after the terminal result, permanently disqualifies the run.
 type claudeAuthFailureTracker struct {
-	expectedSession string
-	disqualified    bool
-	authFailedSeen  bool
+	expectedSession  string
+	disqualified     bool
+	authFailedSeen   bool
+	rejectionEmitted bool
 }
 
 // reduce marks the failure event of the error result that completes the sequence.
-func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []providerEvent) {
+func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []providerEvent) []providerEvent {
+	if t.rejectionEmitted {
+		t.disqualified = true
+		if len(events) == 0 {
+			return []providerEvent{{Kind: eventProgress, Activity: "unexpected_trailing_event"}}
+		}
+		return events
+	}
 	fields, claude := record.Fields, record.Claude
 	id, _ := firstStringV013(fields, "session_id", jsonSessionIDCamelKey)
 	if t.disqualified || id == "" || id != t.expectedSession || claude.InvalidReason != "" ||
-		claude.ParentToolUseID.Present || claude.TaskID.Present || claude.ToolUseID.Present {
+		claude.UsageReported || claude.ParentToolUseID.Present || claude.TaskID.Present || claude.ToolUseID.Present {
 		t.disqualified = true
-		return
+		return events
 	}
 	for _, event := range events {
 		if event.Kind == eventSession || event.Kind == eventAnswer || event.Kind == eventComplete ||
+			(event.Kind == eventFailure && fields[jsonTypeKey] != jsonResultKey) ||
 			(event.Kind == eventProgress && event.Activity == textDeltaActivity) {
 			t.disqualified = true
-			return
+			return events
 		}
 	}
 	expected := false
 	switch fields[jsonTypeKey] {
 	case claudeSystemEventType:
 		switch fields["subtype"] {
-		case "init", jsonStatusKey:
+		case "init":
+			expected = !t.authFailedSeen
+		case jsonStatusKey:
 			expected = true
 		case "hook_started", "hook_progress", "hook_response":
-			// Session hooks precede the rejection and Stop hooks follow it;
-			// any other hook means a turn or tool call ran.
-			switch fields["hook_event_name"] {
-			case nil:
-				expected = true
-			case "SessionStart", "UserPromptSubmit":
-				expected = !t.authFailedSeen
-			case "Stop":
-				expected = t.authFailedSeen
+			// Only SessionStart hooks before the rejection and Stop hooks after
+			// it are consistent with a pre-execution auth failure; unnamed hooks
+			// and UserPromptSubmit/tool hooks mean prompt or tool handoff ran.
+			if claude.HookEvent.Present && claude.HookEvent.Valid {
+				switch claude.HookEvent.Value {
+				case "SessionStart":
+					expected = !t.authFailedSeen
+				case "Stop":
+					expected = t.authFailedSeen
+				}
 			}
 		}
 	case claudeAssistantEventType:
 		expected = !t.authFailedSeen && fields[jsonErrorKey] == "authentication_failed"
 		for _, block := range claude.Content {
-			expected = expected && block.Type.Value == jsonTextKey && !block.ID.Present && !block.Name.Present
+			expected = expected && block.Type.Valid && block.Type.Value == jsonTextKey && !block.ID.Present && !block.Name.Present
 		}
 		t.authFailedSeen = expected
 	case jsonResultKey:
 		_, denied := mapValueV013(fields, permissionDenialsKey)
-		turns := fields["num_turns"]
-		rejected := t.authFailedSeen && claudeResultIsErrorV013(fields) && !denied &&
-			(turns == nil || turns == json.Number("0") || turns == json.Number("1")) &&
+		isErr, _ := fields["is_error"].(bool)
+		turnsOK := !claude.NumTurns.Present || (claude.NumTurns.Valid && (claude.NumTurns.Value == "0" || claude.NumTurns.Value == "1"))
+		rejected := t.authFailedSeen && isErr && fields["subtype"] == "success" && !denied && turnsOK &&
 			len(events) == 1 && events[0].Kind == eventFailure
-		for _, key := range []string{"total_cost_usd", jsonUsageKey, claudeResultUsageKey, claudeSessionUsageKey} {
-			rejected = rejected && !claudeUsageReported(fields[key])
-		}
 		if rejected {
 			events[0].preExecutionRejection = true
+			t.rejectionEmitted = true
+			expected = true
 		}
 	}
 	t.disqualified = !expected
-}
-
-// claudeUsageReported reports whether a retained usage value is anything but
-// zero. Beneath the result's usage keys the parser retains only counters and
-// a flag for nonempty usage.iterations.
-func claudeUsageReported(value any) bool {
-	switch v := value.(type) {
-	case nil:
-		return false
-	case map[string]any:
-		for _, nested := range v {
-			if claudeUsageReported(nested) {
-				return true
-			}
-		}
-		return false
-	case json.Number:
-		number, err := v.Float64()
-		return err != nil || number != 0
-	default:
-		return true
-	}
+	return events
 }
 
 func reduceClaudeEvent(expected string, value map[string]any) []providerEvent {
@@ -1356,8 +1347,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 				claudeTurnSeen = true
 				events = append([]providerEvent{{Kind: eventSession, SessionID: id}}, events...)
 			}
-			events = claudeSessionMCP.reduce(record, claudeTasks.reduce(record, events))
-			claudeAuthFailure.reduce(record, events)
+			events = claudeAuthFailure.reduce(record, claudeSessionMCP.reduce(record, claudeTasks.reduce(record, events)))
 			if record.Fields[jsonTypeKey] == jsonResultKey && id != "" && id == expectedSession && len(events) > 0 {
 				// The first event carries usage so that a cancellation recorded
 				// while the result is processed still keeps what it spent.

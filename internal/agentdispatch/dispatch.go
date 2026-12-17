@@ -508,9 +508,9 @@ func (e *preExecutionRejectionError) Error() string { return e.err.Error() }
 func (e *preExecutionRejectionError) Unwrap() error { return e.err }
 
 func isPreExecutionRejection(record RunRecord, err error) bool {
-	if record.Mode != dispatchModeFresh || !record.ProviderLaunchIntent ||
-		record.ProviderSessionID != "" || record.LastOutputAt != nil ||
-		record.PromptDelivery != statusUnknown {
+	if record.Agent != AgentClaude || record.Mode != dispatchModeFresh ||
+		!record.ProviderLaunchIntent || record.ProviderSessionID != "" ||
+		record.LastOutputAt != nil || record.PromptDelivery != statusUnknown {
 		return false
 	}
 	var rejected *preExecutionRejectionError

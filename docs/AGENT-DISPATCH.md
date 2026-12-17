@@ -635,12 +635,12 @@ a confirmed conversation. A first turn with proven non-delivery can retry fresh
 on the same handle, using the newly supplied prompt. This includes ACP setup
 failures before `session/prompt`, even after `session/new`, and fresh Claude
 invocations that fail immediately with structured `"error": "authentication_failed"`
-and a matching error `result` before any model turn, streaming output, tool
-activity, or usage. With missing default login files, dispatch can stop before
-launch on a Codex login or configuration check failure, a signed-out Claude
-status, or a missing Muse file in file-only mode. Fix the configuration or sign
-in, then continue the handle. Other login errors after handoff cannot establish
-non-delivery.
+and a terminal error `result` (`is_error: true`, `subtype: "success"`) before
+any model turn, streaming output, tool activity, or usage. With missing default
+login files, dispatch can stop before launch on a Codex login or configuration
+check failure, a signed-out Claude status, or a missing Muse file in file-only
+mode. Fix the configuration or sign in, then continue the handle. Other login
+errors after handoff cannot establish non-delivery.
 
 Without either recovery path, continuation fails with exit 87 even after
 cancellation. MCP operation errors include numeric `structuredContent.exit_code`,
