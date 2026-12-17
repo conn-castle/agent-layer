@@ -3,8 +3,20 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.9.7 - 2026-12-16
+
+### Changed
+- CI skips full test runs for eligible documentation-only changes. We removed redundant tests, shortened waits in isolated suites, and improved Go caching in CI and release builds (#651).
+
 ### Fixed
-- `al update` no longer fails on Homebrew installations when Homebrew prints API download progress while identifying the installed formula.
+- `al update` now identifies the installed Homebrew formula even when Homebrew prints API download progress (#650).
+- Fresh Claude dispatches now report `prompt_delivery: not_delivered` and `recovery_state: retry_safe` when structured output confirms an immediate `authentication_failed` rejection before execution and the process has terminated (#652).
+
+### Upgrade notes
+- `safe auto` from v1.9.6. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers. No migration operations are required.
+- `needs review` for Claude retry automation. After restoring authentication, use `continue` on the same handle to retry a confirmed undelivered prompt as a fresh invocation. This classification does not apply to continuations or ambiguous failures (#652).
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.9.7` (Go 1.27.5 or newer). The new release binary changes treatment arm identities. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
+- When upgrading from before v1.9.6 or downgrading to v1.9.3 or earlier, follow the applicable notes in the v1.9.6 and earlier upgrade guide rows. `breaking/manual` applies to projects below v1.0.0 and to older provider CLIs when crossing v1.5.0.
 
 ## v1.9.6 - 2026-12-16
 
