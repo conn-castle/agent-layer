@@ -239,6 +239,7 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 	content := len(path) == 2 && path[0] == jsonMessageKey && path[1] == jsonContentKey
 	mcpServers := len(path) == 1 && path[0] == "mcp_servers"
 	museModels := len(path) == 2 && path[0] == jsonPayloadKey && path[1] == museModelsKey
+	usageIterations := depth == 3 && len(path) == 2 && path[0] == jsonUsageKey && path[1] == "iterations"
 	var models []map[string]any
 	// Generic arrays retain only the last scalar to keep parsing bounded.
 	// Grok denial detection relies on single-element tool-update content arrays,
@@ -291,6 +292,9 @@ func (p *selectiveJSONReader) readArray(result map[string]any, path []string, de
 			// Usage with more models than the limit is dropped, not truncated.
 			if museModels && len(models) <= museUsageModelsLimit {
 				setStructuredPath(result, path, models)
+			}
+			if usageIterations {
+				setStructuredPath(result, path, true)
 			}
 			return nil
 		case ',':

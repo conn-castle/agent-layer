@@ -936,8 +936,19 @@ func claudeResultHasPositiveUsage(fields map[string]any) bool {
 			usageKeysNonZero(cacheCreation, "ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens") {
 			return true
 		}
-		if iterations, ok := usage["iterations"].([]any); ok && len(iterations) > 0 {
-			return true
+		if iterations, present := usage["iterations"]; present && iterations != nil {
+			switch v := iterations.(type) {
+			case bool:
+				if v {
+					return true
+				}
+			case []any:
+				if len(v) > 0 {
+					return true
+				}
+			default:
+				return true
+			}
 		}
 	}
 	for _, key := range []string{claudeResultUsageKey, claudeSessionUsageKey} {

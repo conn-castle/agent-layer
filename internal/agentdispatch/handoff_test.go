@@ -985,6 +985,14 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 			wantRecovery:  recoveryAcceptanceUnknown,
 		},
 		{
+			name: "nonempty usage iterations without aggregate counters stays unknown",
+			script: stubClaudeSession + systemInit + authFailedAssistant +
+				`printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"%s","num_turns":1,"usage":{"iterations":[{"type":"message","input_tokens":12,"output_tokens":4}]}}\n' "$session"` + "\nexit 1",
+			wantDelivery:  statusUnknown,
+			wantResumable: false,
+			wantRecovery:  recoveryAcceptanceUnknown,
+		},
+		{
 			name:          "auth failure without terminal result stays unknown",
 			script:        stubClaudeSession + systemInit + authFailedAssistant + "exit 1",
 			wantDelivery:  statusUnknown,
