@@ -10,12 +10,6 @@ import (
 	"strings"
 )
 
-// Antigravity stores OAuth profiles under the unified filename starting with 1.6.0.
-const (
-	AntigravityLegacyToken  = "antigravity-oauth-token"
-	AntigravityUnifiedToken = AntigravityLegacyToken + "-unified"
-)
-
 // SamePath compares existing filesystem objects by identity. For missing leaves,
 // it also recognizes identical leaf names under physically equivalent parents.
 // Case-only aliases require an existing object; names are never case-folded.

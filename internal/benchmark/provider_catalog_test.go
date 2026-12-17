@@ -191,37 +191,35 @@ func TestAntigravityOAuthCredentialUsesRepoFileThenSystemKeyring(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(credentialPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	fileCredential := []byte(`{"auth_method":"oauth","token":{"access_token":"file-access","refresh_token":"file-refresh"}}`)
+	if err := os.WriteFile(credentialPath, fileCredential, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	originalReader := readAntigravitySystemCredential
 	readAntigravitySystemCredential = func(context.Context) ([]byte, error) {
-		t.Error("system keyring read despite repo-local OAuth profile")
+		t.Fatal("system keyring read despite repo-local OAuth profile")
 		return nil, nil
 	}
 	t.Cleanup(func() { readAntigravitySystemCredential = originalReader })
-	const legacy = `{"auth_method":"consumer","token":{"access_token":"file-access","refresh_token":"file-refresh"}}`
-	const unified = `{"auth_method":"consumer","unified":true,"token":{"access_token":"new-access","refresh_token":"new-refresh"}}`
-	for _, tc := range []struct{ name, old, current, want string }{
-		{"legacy only", legacy, "", legacy},
-		{"unified only", "", unified, unified},
-		{"both", legacy, unified, unified},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			path := filepath.Join(root, ".agy", "antigravity-cli", "antigravity-oauth-token")
-			if tc.old != "" {
-				mustWriteFile(t, path, []byte(tc.old), 0o600)
-			}
-			if tc.current != "" {
-				mustWriteFile(t, path+"-unified", []byte(tc.current), 0o600)
-			}
-			credential, err := benchmarkAntigravityOAuthCredential(t.Context(), root)
-			if err != nil || strings.TrimSpace(string(credential)) != tc.want {
-				t.Fatalf("repo-local Antigravity OAuth profile = %q, %v", credential, err)
-			}
-		})
+	credential, err := benchmarkAntigravityOAuthCredential(t.Context(), repository)
+	if err != nil || !strings.Contains(string(credential), "file-refresh") {
+		t.Fatalf("repo-local Antigravity OAuth profile = %q, %v", credential, err)
+	}
+	unifiedPath := credentialPath + "-unified"
+	mustWriteFile(t, unifiedPath, []byte(`{"auth_method":"oauth","unified":true,"token":{"access_token":"unified-access","refresh_token":"unified-refresh"}}`), 0o600)
+	// The unified profile wins while both exist and still loads once the legacy file is gone.
+	for _, remove := range []string{credentialPath, unifiedPath} {
+		credential, err = benchmarkAntigravityOAuthCredential(t.Context(), repository)
+		if err != nil || !strings.Contains(string(credential), "unified-refresh") {
+			t.Fatalf("unified Antigravity OAuth profile = %q, %v", credential, err)
+		}
+		if err := os.Remove(remove); err != nil {
+			t.Fatal(err)
+		}
 	}
 	wrapped := "go-keyring-base64:" + base64.StdEncoding.EncodeToString([]byte(`{"auth_method":"oauth","token":{"access_token":"keyring-access","refresh_token":"keyring-refresh"}}`))
 	readAntigravitySystemCredential = func(context.Context) ([]byte, error) { return []byte(wrapped), nil }
-	credential, err := benchmarkAntigravityOAuthCredential(t.Context(), repository)
+	credential, err = benchmarkAntigravityOAuthCredential(t.Context(), repository)
 	if err != nil || !strings.Contains(string(credential), "keyring-refresh") {
 		t.Fatalf("system Antigravity OAuth profile = %q, %v", credential, err)
 	}

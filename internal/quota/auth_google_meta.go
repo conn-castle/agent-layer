@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
-
-	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 const (
@@ -34,13 +32,13 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 		if fail.status != "" {
 			return credential{}, fail
 		}
-		path = filepath.Join(profile, providerhome.AntigravityUnifiedToken)
+		path = filepath.Join(profile, "antigravity-oauth-token-unified")
 		useCredits = settings.UseCredits
 	}
 	raw, fail := credentialFile(path)
 	lockDir := filepath.Dir(path)
 	if s.file == "" && fail.reason == reasonMissingCredential {
-		raw, fail = credentialFile(filepath.Join(lockDir, providerhome.AntigravityLegacyToken))
+		raw, fail = credentialFile(filepath.Join(lockDir, "antigravity-oauth-token"))
 	}
 	if s.file == "" && fail.reason == reasonMissingCredential {
 		raw, fail = readKeyring(ctx, "gemini", agentAntigravity)
