@@ -71,7 +71,7 @@ Run [`al init`](./reference.mdx#init) in the repo to create `.agent-layer/`. Ini
 
 ### Missing or unexpected personal instructions and skills
 
-Run `al doctor` from the project. Check the reported User Config path, disabled state, shadowed items and unmatched exclusions. Inspect `al show` for the effective skill names and sources. Check `AL_NO_USER_CONFIG` and the project's `[user_config]` settings. Move disallowed sections to Project Config. Compare `AL_NO_USER_CONFIG=1 al sync` with `al sync` to isolate the cause and restore normal projections. For stale imports, check `al skills status --user-config --all` or `al instructions status --user-config --all` before pulling updates.
+Run `al doctor` from the project. Check the reported User Config path, disabled state, shadowed items and unmatched exclusions. Run `al inspect` for the effective skill names and sources. Check `AL_NO_USER_CONFIG` and the project's `[user_config]` settings. Move disallowed sections to Project Config. Compare `AL_NO_USER_CONFIG=1 al sync` with `al sync` to isolate the cause and restore normal projections. For stale imports, check `al skills status --user-config --all` or `al instructions status --user-config --all` before pulling updates.
 
 ### Generated files showing up in git
 

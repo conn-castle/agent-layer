@@ -397,7 +397,7 @@ exclude_instructions = ["style.md"]
 exclude_skills = ["reviewer"]
 ```
 
-Use `AL_NO_USER_CONFIG=1 al sync` for one project-only run. Benchmarks and repository tests isolate User Config automatically. `al doctor` reports the path, active items, shadowed names, unmatched exclusions and load errors. Use `al show` or `al show --json` to inspect instructions and skills by name, scope, source and status.
+Use `AL_NO_USER_CONFIG=1 al sync` for one project-only run. Benchmarks and repository tests isolate User Config automatically. `al doctor` reports the path, active items, shadowed names, unmatched exclusions and load errors. Use `al inspect` or `al inspect --json` to list instructions and skills by name, scope, source and status.
 
 Use `al instructions <subcommand> --user-config` and `al skills <subcommand> --user-config` for machine-level imports. For tests that exercise composition, set a temporary `XDG_CONFIG_HOME` and clear `AL_NO_USER_CONFIG` explicitly.
 

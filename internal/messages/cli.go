@@ -280,6 +280,12 @@ const (
 	NoSyncInvalidFmt = "invalid value for --no-sync: %q"
 	QuietInvalidFmt  = "invalid value for --quiet: %q"
 
+	InspectShort              = "Inspect effective instructions, skills, and User Config offline"
+	InspectJSONFlag           = "Print the effective configuration as JSON"
+	InspectRenderedFlag       = "Print the AGENTS.md content that sync would generate"
+	InspectVersionMismatchFmt = "Warning: offline preview uses al %s, but al sync selects %s. Generated instructions may differ.\n"
+	InspectDispatchHintFmt    = "%w. To inspect a dispatch conversation, use `al dispatch inspect <handle>`"
+
 	ProbeUse                       = "probe"
 	ProbeShort                     = "Run client capability probes"
 	ProbeLong                      = "Run a client capability probe and emit JSON. Probes confirm what a client actually does at runtime (permissions, MCP, instruction/skill visibility) so Agent Layer can detect upstream behavior drift."
@@ -311,7 +317,7 @@ const (
 	DispatchReserveLong                  = "Durably create an invocation in the \"reserved\" state without launching anything, and write its handle and invocation ID as one JSON object.\n\nWithout --continue, allocates a new conversation handle to launch with `al dispatch start --reservation <handle>`. With --continue <handle>, reserves the next continuation invocation of that existing conversation to launch with `al dispatch continue --reservation <invocation-id>`, returning any unexpired pending continuation reservation idempotently. A repeated launch errors without launching anything. Unstarted reservations expire after dispatch.reservation_expiry_days (default 7)."
 	DispatchOptionsUse                   = "options"
 	DispatchOptionsShort                 = "List available dispatch agents and override options"
-	DispatchOptionsLong                  = "Write one JSON object describing each dispatch agent's availability, configured defaults, and supported model and reasoning-effort overrides. Use al show --json to inspect effective instructions and skills."
+	DispatchOptionsLong                  = "Write one JSON object describing each dispatch agent's availability, configured defaults, and supported model and reasoning-effort overrides. Use al inspect --json to list effective instructions and skills."
 	DispatchWaitShort                    = "Wait for a terminal state or bounded-wait expiry"
 	DispatchWaitLong                     = "Block until the selected invocation reaches a terminal state (default) or confirmed termination, or until the bounded wait expires.\n\nExpiry reports the current observation and condition_met=false without changing the invocation. An invocation ID never follows a later continuation; a handle is resolved once.\n\nThe terminal states are \"completed\", \"failed\", and \"cancelled\". Cancelled is not proof of termination. Inspect and output retrieve evidence without waiting."
 	DispatchPromptOrSkillRequired        = "`al dispatch` requires prompt text, --skill, or both"
