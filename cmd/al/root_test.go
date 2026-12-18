@@ -32,7 +32,7 @@ func TestRootHelp(t *testing.T) {
 	}
 }
 
-func TestShow(t *testing.T) {
+func TestInspect(t *testing.T) {
 	root := t.TempDir()
 	writeTestRepo(t, root)
 	t.Chdir(root)
@@ -46,7 +46,7 @@ func TestShow(t *testing.T) {
 	run := func(flags ...string) string {
 		t.Helper()
 		var out bytes.Buffer
-		require.NoError(t, execute(t.Context(), append([]string{"al", "show"}, flags...), &out, &out))
+		require.NoError(t, execute(t.Context(), append([]string{"al", "inspect"}, flags...), &out, &out))
 		return out.String()
 	}
 	require.Contains(t, run(), "User Config: missing")
@@ -120,7 +120,7 @@ base
 	for _, dir := range []string{project.BaseDir, user.BaseDir} {
 		require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, dir, func() error {
 			var out bytes.Buffer
-			require.ErrorContains(t, execute(t.Context(), []string{"al", "show", "--rendered"}, &out, io.Discard), "read lock")
+			require.ErrorContains(t, execute(t.Context(), []string{"al", "inspect", "--rendered"}, &out, io.Discard), "read lock")
 			require.Empty(t, out.String())
 			return nil
 		}))
@@ -128,7 +128,7 @@ base
 	expected := run("--rendered")
 	write(filepath.Join(project.BaseDir, "al.version"), "1.8.0")
 	var out, diag bytes.Buffer
-	require.NoError(t, execute(t.Context(), []string{"al", "show", "--rendered"}, &out, &diag))
+	require.NoError(t, execute(t.Context(), []string{"al", "inspect", "--rendered"}, &out, &diag))
 	require.Equal(t, expected, out.String())
 	require.Contains(t, diag.String(), "1.8.0")
 	data, err := os.ReadFile("AGENTS.md")
@@ -138,7 +138,7 @@ base
 	require.Contains(t, run("--json"), "disabled_by_project")
 	write(project.ConfigPath, string(cfg))
 	t.Setenv(config.EnvNoUserConfig, "1")
-	var disabled showReport
+	var disabled inspectReport
 	require.NoError(t, json.Unmarshal([]byte(run("--json")), &disabled))
 	require.Equal(t, "disabled_by_env", disabled.UserConfig.Status)
 	require.Len(t, disabled.Skills, 2)
@@ -149,6 +149,6 @@ base
 	t.Setenv("XDG_CONFIG_HOME", "")
 	require.NotContains(t, run(), "()")
 	write(filepath.Join(empty, "notes.txt"), "not empty")
-	require.ErrorContains(t, execute(t.Context(), []string{"al", "show"}, io.Discard, io.Discard), "has no SKILL.md")
-	require.Error(t, execute(t.Context(), []string{"al", "show", "--json", "--rendered"}, io.Discard, io.Discard))
+	require.ErrorContains(t, execute(t.Context(), []string{"al", "inspect"}, io.Discard, io.Discard), "has no SKILL.md")
+	require.Error(t, execute(t.Context(), []string{"al", "inspect", "--json", "--rendered"}, io.Discard, io.Discard))
 }

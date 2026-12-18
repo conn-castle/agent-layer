@@ -13,13 +13,13 @@ import (
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
-const showCommandName = "show"
+const inspectCommandName = "inspect"
 
-func newShowCmd() *cobra.Command {
+func newInspectCmd() *cobra.Command {
 	var asJSON, rendered bool
 	cmd := &cobra.Command{
-		Use:   showCommandName,
-		Short: "Show effective instructions, skills, and User Config offline",
+		Use:   inspectCommandName,
+		Short: "Inspect effective instructions, skills, and User Config offline",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			roots, err := resolveProjectRoots()
@@ -37,7 +37,7 @@ func newShowCmd() *cobra.Command {
 					}
 				}
 			}
-			project, err := sync.LoadSourcesForShow(cmd.Context(), sync.RealSystem{}, roots.ConfigRoot, roots.WorkspaceRoot)
+			project, err := sync.LoadSourcesForInspect(cmd.Context(), sync.RealSystem{}, roots.ConfigRoot, roots.WorkspaceRoot)
 			if err != nil {
 				return err
 			}
@@ -46,7 +46,7 @@ func newShowCmd() *cobra.Command {
 				_, err = io.WriteString(out, sync.RenderAgentInstructions(roots.ConfigRoot, roots.WorkspaceRoot, project.Instructions))
 				return err
 			}
-			report := newShowReport(project)
+			report := newInspectReport(project)
 			if asJSON {
 				return json.NewEncoder(out).Encode(report)
 			}
@@ -60,34 +60,34 @@ func newShowCmd() *cobra.Command {
 	return cmd
 }
 
-type showReport struct {
+type inspectReport struct {
 	SchemaVersion int `json:"schema_version"`
 	UserConfig    struct {
 		Path   string `json:"path"`
 		Status string `json:"status"`
 	} `json:"user_config"`
-	Instructions []showItem `json:"instructions"`
-	Skills       []showItem `json:"skills"`
+	Instructions []inspectItem `json:"instructions"`
+	Skills       []inspectItem `json:"skills"`
 }
 
-type showItem struct {
+type inspectItem struct {
 	Name   string       `json:"name"`
 	Scope  config.Scope `json:"scope"`
 	Source string       `json:"source"`
 	Status string       `json:"status"`
 }
 
-func newShowItem(name string, scope config.Scope, imported bool, status string) showItem {
+func newInspectItem(name string, scope config.Scope, imported bool, status string) inspectItem {
 	source := "local"
 	if imported {
 		source = "imported"
 	}
-	return showItem{Name: name, Scope: scope, Source: source, Status: status}
+	return inspectItem{Name: name, Scope: scope, Source: source, Status: status}
 }
 
-func newShowReport(project *config.ProjectConfig) showReport {
+func newInspectReport(project *config.ProjectConfig) inspectReport {
 	user := project.UserConfig
-	r := showReport{SchemaVersion: 1, Instructions: []showItem{}, Skills: []showItem{}}
+	r := inspectReport{SchemaVersion: 1, Instructions: []inspectItem{}, Skills: []inspectItem{}}
 	if user.Path != "" {
 		r.UserConfig.Path = config.UserPaths(user.Path).ConfigPath
 	}
@@ -102,34 +102,34 @@ func newShowReport(project *config.ProjectConfig) showReport {
 		r.UserConfig.Status = "missing"
 	}
 	for _, i := range project.Instructions {
-		r.Instructions = append(r.Instructions, newShowItem(i.Name, i.Scope, i.Imported, "active"))
+		r.Instructions = append(r.Instructions, newInspectItem(i.Name, i.Scope, i.Imported, "active"))
 	}
 	for _, s := range project.Skills {
-		r.Skills = append(r.Skills, newShowItem(s.Name, s.Scope, s.Imported, "active"))
+		r.Skills = append(r.Skills, newInspectItem(s.Name, s.Scope, s.Imported, "active"))
 	}
 	r.Instructions = appendInactive(r.Instructions, user.ShadowedInstructions, user.ExcludedInstructions)
 	r.Skills = appendInactive(r.Skills, user.ShadowedSkills, user.ExcludedSkills)
 	return r
 }
 
-func appendInactive(items []showItem, shadowed []config.ShadowedItem, excluded []config.ExcludedItem) []showItem {
+func appendInactive(items []inspectItem, shadowed []config.ShadowedItem, excluded []config.ExcludedItem) []inspectItem {
 	for _, s := range shadowed {
-		items = append(items, newShowItem(s.Name, config.ScopeUser, s.Imported, "shadowed"))
+		items = append(items, newInspectItem(s.Name, config.ScopeUser, s.Imported, "shadowed"))
 	}
 	for _, e := range excluded {
-		items = append(items, newShowItem(e.Name, config.ScopeUser, e.Imported, "excluded"))
+		items = append(items, newInspectItem(e.Name, config.ScopeUser, e.Imported, "excluded"))
 	}
 	return items
 }
 
-func (r showReport) summary() string {
+func (r inspectReport) summary() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "User Config: %s", r.UserConfig.Status)
 	if r.UserConfig.Path != "" {
 		fmt.Fprintf(&b, " (%s)", r.UserConfig.Path)
 	}
 	b.WriteByte('\n')
-	section := func(title string, items []showItem) {
+	section := func(title string, items []inspectItem) {
 		fmt.Fprintf(&b, "\n%s:\n", title)
 		for _, i := range items {
 			fmt.Fprintf(&b, "  %s (%s, %s, %s)\n", i.Name, i.Scope, i.Source, i.Status)

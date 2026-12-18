@@ -3,7 +3,7 @@
 This document is the authoritative skill-authoring guide for portable agent skill
 sources such as `skills/<name>/SKILL.md`.
 
-For Agent Layer, put team skills in `.agent-layer/skills/`. Keep personal workflows under `skills/` in [User Config](https://agent-layer.dev/docs/reference#user-config), or import them with `al skills add --user-config`. Project skills take precedence. Check `al show` for the effective name, scope and source before depending on a skill.
+For Agent Layer, put team skills in `.agent-layer/skills/`. Keep personal workflows under `skills/` in [User Config](https://agent-layer.dev/docs/reference#user-config), or import them with `al skills add --user-config`. Project skills take precedence. Check `al inspect` for the effective name, scope and source before depending on a skill.
 
 This guide is the skill-authoring counterpart to `docs/INSTRUCTION-DESIGN.md`,
 which covers instruction-file authoring. The two documents share several

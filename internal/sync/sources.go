@@ -223,8 +223,8 @@ func filterEmptySkills(entries []fs.DirEntry, root string, readDir func(string) 
 	return kept, nil
 }
 
-// LoadSourcesForShow reads both scopes without creating either lock file.
-func LoadSourcesForShow(ctx context.Context, sys System, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
+// LoadSourcesForInspect reads both scopes without creating either lock file.
+func LoadSourcesForInspect(ctx context.Context, sys System, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
 	if sys == nil {
 		return nil, fmt.Errorf(messages.SyncSystemRequired)
 	}
