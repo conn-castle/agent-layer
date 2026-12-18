@@ -8,7 +8,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 - Run `al init --user-config` to share instructions and skills across projects. User instructions run first. Project files take precedence when instruction filenames or skill names match. Projects can exclude individual items or disable User Config (#655).
 - `al inspect` lists effective instructions and skills offline, including their sources and whether they are active, shadowed or excluded. Use `--rendered` to preview AGENTS.md or `--json` for scripts (#659, #661).
-- When native credential renewal confirms an expired or revoked login, `al quota` reports `login_expired` with `reauth_required: true`. Inconclusive renewal leaves `reauth_required` as `null` (#663).
+- When native credential renewal confirms an expired or revoked login, `al dispatch quota` reports `login_expired` with `reauth_required: true`. Inconclusive renewal leaves `reauth_required` as `null` (#663).
 - `al dispatch` and MCP now report `failure_kind: "auth_required"` for confirmed provider authentication failures in `wait`, `inspect` and available `output` results (#663).
 
 ### Changed
@@ -26,7 +26,7 @@ All notable changes to this project will be documented in this file.
 - `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.10.0` (Go 1.27.5 or newer). The new binary changes treatment arm identities. The updated shared Pier adapter changes all arm identities, including bare and baseline arms. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
 - `needs review` for `al wizard --answers` users. Update prompt keys and remove obsolete choices as described in the upgrade guide.
 - `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow the applicable earlier upgrade guide rows.
-- Before downgrading to v1.9.7 or earlier, remove the entire `[user_config]` table from `.agent-layer/config.toml` if present. Older versions reject unknown keys. For v1.9.3 or earlier, also follow the v1.9.5 downgrade notes.
+- Before downgrading to v1.9.7 or earlier, remove the entire `[user_config]` table from `.agent-layer/config.toml` if present. Older versions reject unknown keys. Finish active dispatch runs, archive copies of the run records and keep the originals in place. v1.9.7 and earlier reject records containing `failure_kind` and skip them during retention. For affected conversations, use `AL_VERSION=1.10.0 al dispatch inspect HANDLE` or, when resumable, `AL_VERSION=1.10.0 al dispatch continue HANDLE --prompt 'Follow-up prompt'`. For v1.9.3 or earlier, also follow the v1.9.5 downgrade notes.
 
 ## v1.9.7 - 2026-12-16
 
