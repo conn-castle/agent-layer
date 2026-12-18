@@ -47,7 +47,7 @@ const (
 	// WizardEnableCLISkillsTitle labels the catalog multiselect screen.
 	WizardEnableCLISkillsTitle = "Enable skills" +
 		"\n  Check to install an embedded skill in this project. Unchecking an installed skill removes its project directory."
-		// WizardEnableDefaultMCPServersTitle labels the MCP server multiselect screen.
+	// WizardEnableDefaultMCPServersTitle labels the MCP server multiselect screen.
 	WizardEnableDefaultMCPServersTitle = "Enable Default MCP Servers" +
 		"\n  Select servers to add or enable. Unchecking a configured server disables it and keeps its settings." +
 		"\n  Enable only the tools you need to limit startup time and context use."

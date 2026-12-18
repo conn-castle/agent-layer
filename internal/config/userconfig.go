@@ -131,7 +131,7 @@ func ResolveUserConfigDir(dir string) (string, bool, error) {
 	cleaned := filepath.Clean(dir)
 	info, err := os.Lstat(cleaned)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
+		return cleaned, false, nil
 	}
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
 		info, err = os.Stat(cleaned)
