@@ -21,7 +21,15 @@ const renewalHarness = `#!/bin/sh
 set -eu
 case "${0##*/}" in
   grok) [ "$*" = '--no-auto-update models' ]; store="$GROK_AUTH_PATH" ;;
-  agy) [ "$2" = models ]; store="${1#--gemini_dir=}/antigravity-cli/antigravity-oauth-token" ;;
+  agy)
+    store="${1#--gemini_dir=}/antigravity-cli/antigravity-oauth-token"
+    if [ "$2" = login ]; then
+      if [ "${AL_TEST_AGY_STATUS_REMOVE:-}" = yes ]; then rm -f "$store"; fi
+      if [ "${AL_TEST_AGY_STATUS_KILL:-}" = yes ]; then kill -KILL $$; fi
+      printf '%s\n' "${AL_TEST_AGY_STATUS:-}" >&2
+      exit 1
+    fi
+    [ "$2" = models ] ;;
   muse) [ "$*" = 'usage --json' ]; [ "$MUSE_NO_AUTO_UPDATE" = 1 ]; [ "$MUSE_LOGIN" = 0 ]
     [ -z "${HTTPS_PROXY:-}" ]; store="$XDG_CONFIG_HOME/muse/auth.json" ;;
   claude)
@@ -43,12 +51,18 @@ case "${0##*/}" in
 esac
 [ "$store" = "$AL_TEST_QUOTA_STORE" ]
 printf x >> "$AL_TEST_QUOTA_ATTEMPTS"
+if [ -n "${AL_TEST_AGY_MODELS:-}" ]; then
+  printf '%s\n' "$AL_TEST_AGY_MODELS" >&2
+  exit 1
+fi
 if [ -n "${AL_TEST_QUOTA_ERROR:-}" ]; then
+  if [ "${AL_TEST_QUOTA_REMOVE:-}" = yes ]; then rm -f "$store"; fi
   printf '%s\n' "$AL_TEST_QUOTA_ERROR"
   exit 0
 fi
 if [ "${AL_TEST_QUOTA_REMOVE:-}" = yes ]; then
   rm "$store"
+  sleep "${AL_TEST_QUOTA_SLEEP:-0}"
   exit 0
 fi
 cp "$AL_TEST_QUOTA_REPLACEMENT" "$store.next"
@@ -176,6 +190,19 @@ func TestQuotaCodexFailedRenewalRequiresLogin(t *testing.T) {
 			assertFailedRenewal(t, req, attempts, tc.reason)
 		})
 	}
+	// Codex reports a signed-out account as a successful read without one.
+	req, attempts := renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
+	req.Project.Env["AL_TEST_QUOTA_ERROR"] = `{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}`
+	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+	// An unrelated RPC error is not an authentication verdict.
+	req, _ = renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
+	req.Project.Env["AL_TEST_QUOTA_ERROR"] = `{"id":2,"error":{"code":-32603,"message":"workspace routing discovery failed"}}`
+	assertInconclusiveRenewal(t, t.Context(), req, false)
+	// Corrupted non-JSON output is not a completed renewal even if auth.json vanishes.
+	req, _ = renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
+	req.Project.Env["AL_TEST_QUOTA_REMOVE"] = "yes"
+	req.Project.Env["AL_TEST_QUOTA_ERROR"] = "corrupted-non-json"
+	assertInconclusiveRenewal(t, t.Context(), req, false)
 }
 
 func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
@@ -184,6 +211,88 @@ func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
 	req, attempts := renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
 	req.Project.Env["AL_TEST_QUOTA_REMOVE"] = "yes"
 	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+
+	// Grok exits 0 and keeps its login during an outage, which is no verdict.
+	req, _ = renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
+	req.Project.Env["AL_TEST_QUOTA_ERROR"] = "You are not authenticated."
+	assertInconclusiveRenewal(t, t.Context(), req, false)
+
+	// Neither is a renewal that removes the login only after its budget ran out.
+	defer func(budget time.Duration) { nativeRenewalMaxBudget = budget }(nativeRenewalMaxBudget)
+	nativeRenewalMaxBudget = 150 * time.Millisecond
+	req, _ = renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
+	req.Project.Env["AL_TEST_QUOTA_REMOVE"], req.Project.Env["AL_TEST_QUOTA_SLEEP"] = "yes", "0.5"
+	assertInconclusiveRenewal(t, t.Context(), req, true)
+}
+
+func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
+	useClaudeManagedSettings(t, "")
+	const store = ".claude-config/.credentials.json"
+	// A refresh grant that looks unexpired locally must not vouch for a renewal
+	// that never reached a conclusion.
+	stale := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"stale","refreshToken":"fixture-refresh","expiresAt":%d,"refreshTokenExpiresAt":%d}}`,
+		fixedTime().Add(-time.Hour).UnixMilli(), fixedTime().Add(24*time.Hour).UnixMilli())
+
+	req, attempts := renewalTestRequest(t, agentClaude, agentClaude, store, stale, `{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}`)
+	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+
+	req, attempts = renewalTestRequest(t, agentClaude, agentClaude, store, stale, stale)
+	short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	assertInconclusiveRenewal(t, short, req, true)
+	assert.NoFileExists(t, attempts)
+
+	auth := credential{token: "stale", expires: ptr(fixedTime().Add(-time.Hour)), refreshable: true,
+		refreshExpires: ptr(fixedTime().Add(24 * time.Hour)), native: &nativeCredential{lockDir: filepath.Join(t.TempDir(), "missing")}}
+	_, fail := renewCredential(t.Context(), Request{}, Source{Agent: agentClaude}, auth, fixedTime)
+	assert.Equal(t, failure{status: statusCredentials, reason: reasonAccessExpired}, fail)
+
+	req, _ = renewalTestRequest(t, agentClaude, "missing-binary", store, stale, stale)
+	t.Setenv("PATH", t.TempDir())
+	req.Env = []string{"HOME=" + req.WorkDir, "PATH=" + os.Getenv("PATH")}
+	assertInconclusiveRenewal(t, t.Context(), req, false)
+}
+
+func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
+	stale := fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":"stale","refresh_token":"fixture-refresh","expiry":%q}}`,
+		fixedTime().Add(-time.Hour).Format(time.RFC3339))
+	const signIn = "Error: Please sign in to view available models."
+	for _, tc := range []struct {
+		name, models, status string
+		reauth, retryable    bool
+		statusRemove         bool
+		statusKill           bool
+	}{
+		{name: "login status confirms expired or revoked", models: signIn, status: "Error: not signed in (saved credentials are expired or revoked); run 'agy login' to sign in", reauth: true},
+		{name: "models reports invalid_grant", models: `Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": oauth2: "invalid_grant" "Bad Request"`, reauth: true},
+		{name: "verification outage", models: signIn, status: `Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: connection refused`, retryable: true},
+		{name: "verification outage with missing store stays unknown", models: signIn, status: `Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: connection refused`, retryable: true, statusRemove: true},
+		{name: "killed login status with missing store stays unknown", models: signIn, statusRemove: true, statusKill: true},
+		{name: "unexplained sign-out", models: signIn, status: "Error: not signed in; run 'agy login' to sign in"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.statusRemove {
+				orig := antigravityKeyringRead
+				antigravityKeyringRead = func(context.Context, string, string) ([]byte, failure) {
+					return nil, missingCredentials()
+				}
+				t.Cleanup(func() { antigravityKeyringRead = orig })
+			}
+			req, attempts := renewalTestRequest(t, agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", stale, stale)
+			req.Project.Env["AL_TEST_AGY_MODELS"], req.Project.Env["AL_TEST_AGY_STATUS"] = tc.models, tc.status
+			if tc.statusRemove {
+				req.Project.Env["AL_TEST_AGY_STATUS_REMOVE"] = "yes"
+			}
+			if tc.statusKill {
+				req.Project.Env["AL_TEST_AGY_STATUS_KILL"] = "yes"
+			}
+			if tc.reauth {
+				assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+				return
+			}
+			assertInconclusiveRenewal(t, t.Context(), req, tc.retryable)
+		})
+	}
 }
 
 func assertFailedRenewal(t *testing.T, req Request, attempts, reason string) {
@@ -200,6 +309,20 @@ func assertFailedRenewal(t *testing.T, req Request, attempts, reason string) {
 	assert.Equal(t, ptr(true), out.Results[0].Reauth)
 }
 
+// assertInconclusiveRenewal requires an unknown reauth verdict and no quota request.
+func assertInconclusiveRenewal(t *testing.T, ctx context.Context, req Request, retryable bool) {
+	t.Helper()
+	out := query(ctx, req, fixtureHTTP(func(*http.Request) (*http.Response, error) {
+		t.Error("quota request sent after failed renewal")
+		return response(http.StatusUnauthorized, "{}")
+	}))
+	require.Equal(t, ResponseNoReadings, out.Status)
+	assert.Equal(t, statusCredentials, out.Results[0].Status)
+	assert.Equal(t, reasonAccessExpired, out.Results[0].Reason)
+	assert.Nil(t, out.Results[0].Reauth)
+	assert.Equal(t, retryable, out.Results[0].Retryable)
+}
+
 func TestQuotaNativeOneShotFinishesDuringGrace(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -210,7 +333,7 @@ func TestQuotaNativeOneShotFinishesDuringGrace(t *testing.T) {
 	native := nativeCredential{dir: root, env: []string{"PATH=" + os.Getenv("PATH")}}
 	wait := make(chan error, 1)
 	go func() {
-		wait <- native.run(ctx, "/bin/sh", []string{"-c", `printf ready > ready; while [ ! -f release ]; do sleep 0.01; done; printf saved > saved`}, nil)
+		wait <- native.run(ctx, "/bin/sh", []string{"-c", `printf ready > ready; while [ ! -f release ]; do sleep 0.01; done; printf saved > saved`}, nil, nil)
 	}()
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(ready)

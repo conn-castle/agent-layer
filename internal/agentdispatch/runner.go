@@ -553,13 +553,13 @@ func executeProviderWithTermination(
 			notifyTerminal(terminal)
 		case eventFailure:
 			if command.allowPreExecutionRejection(event, result, run.Record, semanticErr) {
-				semanticErr = errors.New(event.Reason)
+				semanticErr = withFailureKind(errors.New(event.Reason), event.failureKind)
 				preExecutionRejection = true
 				notifyTerminal(terminal)
 				return nil
 			}
 			preExecutionRejection = false
-			semanticErr = errors.New(event.Reason)
+			semanticErr = withFailureKind(errors.New(event.Reason), event.failureKind)
 			return semanticErr
 		}
 		// Never leave new delivery evidence only in memory.
@@ -734,7 +734,7 @@ func providerSemanticError(provider string, cause error, rejectedBeforeExecution
 	if errors.As(cause, &configErr) {
 		return wrapExitError(ExitConfig, message, cause)
 	}
-	err := exitError(ExitTargetFailure, message)
+	err := wrapExitError(ExitTargetFailure, message, cause)
 	if rejectedBeforeExecution {
 		return &preExecutionRejectionError{err: err}
 	}

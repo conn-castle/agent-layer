@@ -97,6 +97,7 @@ func publicResult(root string, record RunRecord) Result {
 		InvocationID:           record.ID,
 		State:                  state,
 		Error:                  strings.TrimSpace(record.TerminalReason),
+		FailureKind:            record.FailureKind,
 		LastActivityAt:         record.LastActivityAt,
 		LastOutputAt:           record.LastOutputAt,
 		TerminationConfirmed:   record.TerminationConfirmed,

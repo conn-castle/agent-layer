@@ -344,6 +344,7 @@ func setDispatchFailure(record *RunRecord, cause error, recovery string, now tim
 	record.CompletedAt = &now
 	record.TerminalReason = cause.Error()
 	record.TerminalExitCode = terminalExitCode(cause)
+	record.FailureKind = failureKindFromError(cause)
 }
 
 // Cancellation may win the run revision after a validated session event
@@ -387,6 +388,7 @@ func persistUnprovenFailure(request dispatchExecution, cause error) error {
 			current.CompletedAt = &now
 			current.TerminalReason = cause.Error()
 			current.TerminalExitCode = terminalExitCode(primary)
+			current.FailureKind = failureKindFromError(primary)
 		}
 		applyTerminationEvidenceInDir(request.Run.Dir, current, cause, false, now)
 		return nil

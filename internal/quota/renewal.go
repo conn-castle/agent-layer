@@ -28,6 +28,9 @@ type nativeCredential struct {
 
 const nativeRenewalGrace = time.Second
 
+// nativeRenewalMaxBudget bounds a single native renewal attempt; overridden in tests.
+var nativeRenewalMaxBudget = 30 * time.Second
+
 func (s credentialSource) nativeWorkDir() string {
 	return textFrom(s.workDir, s.workspaceRoot, s.root)
 }
@@ -109,6 +112,11 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		}
 		return auth, expired
 	}
+	// For native-renewable logins, any path where renewal cannot run or does not
+	// conclude (lock failure, insufficient remaining deadline, missing binary,
+	// timeout, or transient error) must report reauth_required as unknown (null),
+	// even if the local credential records a future refresh-token expiration.
+	expired.reauth = nil
 	release, err := auth.native.lock(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -121,7 +129,7 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		return next, fail
 	}
 	// Leave part of the caller's deadline for the actual quota request.
-	budget := 30 * time.Second
+	budget := nativeRenewalMaxBudget
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
 		// Avoid starting a token exchange when there is little time for the
@@ -135,16 +143,24 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 	renewalCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	err = auth.native.refresh(renewalCtx, source.Agent, req.Project.Root)
-	if next, fail := updatedCredential(ctx, req, source, auth, now, true); next.token != "" || fail.status != "" {
+	completed := renewalCompleted(source.Agent, renewalCtx, err)
+	next, fail := updatedCredential(ctx, req, source, auth, now, completed)
+	if next.token == "" && fail.status == "" && completed && source.Agent == agentAntigravity && !errors.Is(err, errRefreshExpired) {
+		// `agy models` does not say why sign-in failed; the login status does.
+		err = auth.native.antigravity(renewalCtx, req.Project.Root, "login", "--status")
+		completed = renewalCompleted(source.Agent, renewalCtx, err)
+		next, fail = updatedCredential(ctx, req, source, auth, now, completed)
+	}
+	if next.token != "" || fail.status != "" {
 		return next, fail
 	}
-	if errors.Is(err, errRefreshRevoked) {
+	if completed && errors.Is(err, errRefreshRevoked) {
 		return auth, failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
 	}
-	if errors.Is(err, errRefreshExpired) {
+	if completed && errors.Is(err, errRefreshExpired) {
 		return auth, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
-	expired.retryable = renewalCtx.Err() != nil
+	expired.retryable = renewalCtx.Err() != nil || errors.Is(err, errRefreshTransient)
 	return auth, expired
 }
 
@@ -170,10 +186,9 @@ func (n nativeCredential) refresh(ctx context.Context, agent, root string) error
 		}
 		// Grok's model catalog command completes native sign-in renewal
 		// before it exits, even when its catalog reports the old auth state.
-		return n.run(ctx, agentGrok, []string{"--no-auto-update", "models"}, nil)
+		return n.run(ctx, agentGrok, []string{"--no-auto-update", "models"}, nil, nil)
 	case agentAntigravity:
-		n.env = antigravity.ConfigureEnvironment(n.env)
-		return n.run(ctx, "agy", []string{"--gemini_dir=" + filepath.Join(root, ".agy"), "models"}, nil)
+		return n.antigravity(ctx, root, "models")
 	case agentMuse:
 		return n.museUsage(ctx, nil)
 	default:
@@ -195,20 +210,58 @@ func (n *nativeCredential) command(binary string, args []string) (*exec.Cmd, err
 func (n nativeCredential) museUsage(ctx context.Context, stdout io.Writer) error {
 	n.env = clients.SetUniqueEnv(n.env, "MUSE_NO_AUTO_UPDATE", "1")
 	n.env = clients.SetUniqueEnv(n.env, "MUSE_LOGIN", "0")
-	return n.run(ctx, agentMuse, []string{"usage", "--json"}, stdout)
+	return n.run(ctx, agentMuse, []string{"usage", "--json"}, stdout, nil)
 }
 
-func (n *nativeCredential) run(ctx context.Context, binary string, args []string, stdout io.Writer) error {
+func (n *nativeCredential) run(ctx context.Context, binary string, args []string, stdout, stderr io.Writer) error {
 	cmd, err := n.command(binary, args)
 	if err != nil {
 		return err
 	}
 	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	wait, err := startNativeRenewal(ctx, cmd, nil)
 	if err != nil {
 		return err
 	}
 	return wait()
+}
+
+func isCompletedProcess(err error) bool {
+	if err == nil {
+		return true
+	}
+	// A joined error can include a cleanup failure; require a plain normal exit.
+	exit, ok := err.(*exec.ExitError)
+	return ok && exit.Exited()
+}
+
+// renewalCompleted reports whether native renewal ran to a conclusive end, so
+// a login that is still missing afterwards is a verdict rather than a gap.
+func renewalCompleted(agent string, ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, errRefreshExpired) || errors.Is(err, errRefreshRevoked) {
+		return true
+	}
+	if agent != agentClaude && agent != agentCodex {
+		return isCompletedProcess(err)
+	}
+	// Claude and Codex answer in-band, so only a process that could not be
+	// started, reached, decoded, or reaped normally leaves the outcome unknown.
+	var execErr *exec.Error
+	var pathErr *os.PathError
+	var cleanupErr *ownedprocess.CleanupError
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &execErr) || errors.As(err, &pathErr) || errors.As(err, &cleanupErr) ||
+		errors.As(err, &syntaxErr) || errors.As(err, &typeErr) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return false
+	}
+	var exitErr *exec.ExitError
+	return !errors.As(err, &exitErr) || exitErr.Exited()
 }
 
 // Let a provider finish writing a rotated credential before the owned process
@@ -237,9 +290,30 @@ func startNativeRenewal(ctx context.Context, cmd *exec.Cmd, stop func()) (func()
 }
 
 var (
-	errRefreshRevoked = errors.New("native renewal rejected a revoked grant")
-	errRefreshExpired = errors.New("native renewal rejected an expired grant")
+	errRefreshRevoked   = errors.New("native renewal rejected a revoked grant")
+	errRefreshExpired   = errors.New("native renewal rejected an expired grant")
+	errRefreshTransient = errors.New("native renewal hit a transient verification error")
 )
+
+// antigravity runs an agy subcommand that renews the stored login and maps the
+// verdict agy prints when it exits normally without one.
+func (n nativeCredential) antigravity(ctx context.Context, root string, args ...string) error {
+	n.cleanNetworkEnv()
+	n.env = antigravity.ConfigureEnvironment(n.env)
+	var stderr cappedWriter
+	err := n.run(ctx, "agy", append([]string{"--gemini_dir=" + filepath.Join(root, ".agy")}, args...), nil, &stderr)
+	if ctx.Err() != nil || err == nil || !isCompletedProcess(err) {
+		return err
+	}
+	lower := strings.ToLower(string(stderr.Bytes()))
+	switch {
+	case strings.Contains(lower, "saved credentials are expired or revoked"), strings.Contains(lower, `oauth2: "invalid_grant"`):
+		return errRefreshExpired
+	case strings.Contains(lower, "could not verify saved credentials"):
+		return errRefreshTransient
+	}
+	return err
+}
 
 func refreshCodex(ctx context.Context, n *nativeCredential) error {
 	cmd, err := n.command(agentCodex, []string{"app-server"})
@@ -282,7 +356,11 @@ func refreshCodex(ctx context.Context, n *nativeCredential) error {
 			var reply struct {
 				ID     json.RawMessage `json:"id"`
 				Method string          `json:"method"`
-				Error  *struct {
+				Result *struct {
+					Account            json.RawMessage `json:"account"`
+					RequiresOpenAIAuth bool            `json:"requiresOpenaiAuth"`
+				} `json:"result"`
+				Error *struct {
 					Message string `json:"message"`
 				} `json:"error"`
 			}
@@ -299,6 +377,9 @@ func refreshCodex(ctx context.Context, n *nativeCredential) error {
 					}
 				}
 				return errors.New("native Codex rejected the renewal request")
+			}
+			if i == 1 && reply.Result != nil && reply.Result.RequiresOpenAIAuth && rawJSONAbsent(reply.Result.Account) {
+				return errRefreshExpired
 			}
 			break
 		}

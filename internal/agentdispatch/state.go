@@ -113,6 +113,7 @@ type RunRecord struct {
 	NotResumable            bool       `json:"not_resumable,omitempty"`
 	TerminalReason          string     `json:"terminal_reason,omitempty"`
 	TerminalExitCode        int        `json:"terminal_exit_code,omitempty"`
+	FailureKind             string     `json:"failure_kind,omitempty"`
 	LastOutputAt            *time.Time `json:"last_output_at,omitempty"`
 	LastActivityAt          *time.Time `json:"last_activity_at,omitempty"`
 	AnswerPath              string     `json:"answer_path"`
@@ -1250,6 +1251,14 @@ func validateRunRecord(record RunRecord) error {
 	}
 	if record.TerminationConfirmed && !record.LaunchFenced {
 		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q is termination-confirmed without a launch fence", record.ID))
+	}
+	if record.FailureKind != "" {
+		if strings.TrimSpace(record.FailureKind) != record.FailureKind {
+			return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has invalid failure kind %q", record.ID, record.FailureKind))
+		}
+		if record.State != dispatchStateFailed && record.State != dispatchStateInterrupted {
+			return exitError(ExitConfig, fmt.Sprintf("dispatch run %q in state %q cannot record failure kind %q", record.ID, record.State, record.FailureKind))
+		}
 	}
 	return nil
 }

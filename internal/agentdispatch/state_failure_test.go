@@ -5,7 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestStateAPIsRejectMissingAndInvalidInputs(t *testing.T) {
@@ -29,6 +31,20 @@ func TestStateAPIsRejectMissingAndInvalidInputs(t *testing.T) {
 		t.Fatal("loadRunRecord accepted a missing record")
 	} else {
 		requireDispatchExitCode(t, err, ExitUsage)
+	}
+	now := time.Now().UTC()
+	kinded := RunRecord{ID: "11111111-1111-4111-8111-111111111111", State: dispatchStateFailed, RecoveryState: recoveryResumeRequired, CompletedAt: &now, FailureKind: FailureKindAuthRequired}
+	mustNoErr(t, validateRunRecord(kinded))
+	// Future failure_kind values from newer binaries remain readable on failed runs.
+	kinded.FailureKind = "quota_exceeded"
+	mustNoErr(t, validateRunRecord(kinded))
+	kinded.State = dispatchStateCompleted
+	if err := validateRunRecord(kinded); err == nil || !strings.Contains(err.Error(), "failure kind") {
+		t.Fatalf("completed run kept a failure kind: %v", err)
+	}
+	kinded.State, kinded.FailureKind = dispatchStateFailed, " auth_required "
+	if err := validateRunRecord(kinded); err == nil || !strings.Contains(err.Error(), "failure kind") {
+		t.Fatalf("whitespace-padded failure kind accepted: %v", err)
 	}
 }
 
