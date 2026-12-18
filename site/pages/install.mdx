@@ -64,7 +64,7 @@ al <client> # e.g., al claude
 - [Gitignored project storage](/docs/reference#ephemeral-artifacts-under-agent-layertmp) for working files, cache, and linked worktrees
 - a managed `.gitignore` block
 
-By default, `al init` prompts to run the setup wizard. The wizard can seed instruction files and `docs/agent-layer/` project memory, and can install catalog skills. Skip it with `--no-wizard` if you prefer to configure manually.
+Interactive `al init` offers to run `al wizard`. Skip it with `--no-wizard` or run it later. Bare init creates empty instruction and skill directories. The wizard offers four embedded skills offline — `dispatch-agent`, `skill-sync`, `instruction-sync` and `benchmark`. Select a skill to install or repair its project directory. Deselecting an installed catalog skill removes that directory. Use `al instructions` and `al skills` for explicit Git imports.
 
 You can also run `al wizard` later to revisit approvals, enabled clients, MCP servers, and warnings.
 

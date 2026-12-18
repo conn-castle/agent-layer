@@ -1951,7 +1951,7 @@ for session_id in sorted(ids):
         contract = "\n".join(
             [
                 "Agent Layer benchmark workflow contract (mandatory):",
-                "Use the implement skill with these exact named Agent Dispatch inputs:",
+                "Use these exact named Agent Dispatch inputs:",
                 f"- plan_reviewers: [{'; '.join(describe(target, 'plan-reviewer') for target in plan_reviewers)}]",
                 f"- implementer: {describe(self._dispatch_config['implementer'], 'implementer')}",
                 f"- code_reviewer: {describe(self._dispatch_config['code_reviewer'], 'code-reviewer')}",

@@ -88,7 +88,7 @@ func TestUpgradeConversionMatchesFreshSetupImports(t *testing.T) {
 
 	fresh := t.TempDir()
 	require.NoError(t, install.Run(fresh, install.Options{System: install.RealSystem{}, PinVersion: "1.1.0"}))
-	_, err := NewSourceOnly(fresh).InstallCatalog(t.Context(), []string{"skills/development/implement", "skills/development/ship-pr"})
+	_, err := NewSourceOnly(fresh).Add(t.Context(), AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"skills/development/implement", "skills/development/ship-pr"}})
 	require.NoError(t, err)
 	for i, name := range []string{"rules.md", "memory.md"} {
 		order := i * 10

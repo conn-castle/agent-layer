@@ -14,5 +14,5 @@ func Run(root string, ui UI, runSync syncer, pinVersion string) error {
 }
 
 func initializeChoices(cfg *config.ProjectConfig) (*Choices, error) {
-	return initializeChoicesWithCatalog(context.Background(), cfg, true)
+	return initializeChoicesWithCatalog(context.Background(), cfg)
 }

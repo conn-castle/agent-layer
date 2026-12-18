@@ -107,77 +107,29 @@ func parseCLIVersion(output string, prefixedRE *regexp.Regexp) string {
 	return ""
 }
 
-// CheckStructure verifies that required and optional project directories are sane.
+// CheckStructure verifies the project directory.
 func CheckStructure(root string) []Result {
 	return CheckStructureForWorkspace(root, root)
 }
 
-// CheckStructureForWorkspace verifies required .agent-layer/ in configRoot,
-// optional docs/agent-layer/ in workspaceRoot, and linked-worktree shared
-// storage / gitignore health warnings when workspaceRoot differs from configRoot.
+// CheckStructureForWorkspace verifies project and linked-worktree storage.
 func CheckStructureForWorkspace(configRoot, workspaceRoot string) []Result {
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	var results []Result
-	paths := []struct {
-		baseRoot string
-		path     string
-		required bool
-	}{
-		{baseRoot: configRoot, path: ".agent-layer", required: true},
-		{baseRoot: workspaceRoot, path: "docs/agent-layer", required: false},
+	const dir = ".agent-layer"
+	result := Result{CheckName: messages.DoctorCheckNameStructure, Status: StatusOK, Message: fmt.Sprintf(messages.DoctorDirExistsFmt, dir)}
+	info, err := os.Stat(filepath.Join(configRoot, dir))
+	if err != nil {
+		result.Status = StatusFail
+		result.Message = fmt.Sprintf(messages.DoctorMissingRequiredDirFmt, dir)
+		result.Recommendation = messages.DoctorMissingRequiredDirRecommend
+	} else if !info.IsDir() {
+		result.Status = StatusFail
+		result.Message = fmt.Sprintf(messages.DoctorPathNotDirFmt, dir)
+		result.Recommendation = messages.DoctorPathNotDirRecommend
 	}
-
-	for _, entry := range paths {
-		fullPath := filepath.Join(entry.baseRoot, entry.path)
-		info, err := os.Stat(fullPath)
-		if err != nil {
-			if !entry.required && errors.Is(err, os.ErrNotExist) {
-				warnMissing, scanErr := instructionsReferencePath(configRoot, entry.path)
-				if scanErr != nil {
-					results = append(results, Result{
-						Status:         StatusFail,
-						CheckName:      messages.DoctorCheckNameStructure,
-						Message:        fmt.Sprintf(messages.DoctorInstructionReferenceScanFailedFmt, scanErr),
-						Recommendation: messages.DoctorInstructionReferenceScanFailedRecommend,
-					})
-				}
-				if !warnMissing {
-					continue
-				}
-			}
-			status := StatusWarn
-			message := fmt.Sprintf(messages.DoctorMissingOptionalDirFmt, entry.path)
-			recommendation := fmt.Sprintf(messages.DoctorMissingOptionalDirRecommend, entry.path)
-			if entry.required {
-				status = StatusFail
-				message = fmt.Sprintf(messages.DoctorMissingRequiredDirFmt, entry.path)
-				recommendation = messages.DoctorMissingRequiredDirRecommend
-			}
-			results = append(results, Result{
-				Status:         status,
-				CheckName:      messages.DoctorCheckNameStructure,
-				Message:        message,
-				Recommendation: recommendation,
-			})
-			continue
-		}
-		if !info.IsDir() {
-			results = append(results, Result{
-				Status:         StatusFail,
-				CheckName:      messages.DoctorCheckNameStructure,
-				Message:        fmt.Sprintf(messages.DoctorPathNotDirFmt, entry.path),
-				Recommendation: messages.DoctorPathNotDirRecommend,
-			})
-			continue
-		}
-		results = append(results, Result{
-			Status:    StatusOK,
-			CheckName: messages.DoctorCheckNameStructure,
-			Message:   fmt.Sprintf(messages.DoctorDirExistsFmt, entry.path),
-		})
-	}
+	results := []Result{result}
 	if filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
 		for _, w := range alsync.InspectLinkedWorktreeWarnings(configRoot, workspaceRoot) {
 			status := StatusWarn
@@ -193,33 +145,6 @@ func CheckStructureForWorkspace(configRoot, workspaceRoot string) []Result {
 		}
 	}
 	return results
-}
-
-func instructionsReferencePath(root string, relPath string) (bool, error) {
-	paths := config.DefaultPaths(root)
-	for _, instructionsDir := range []string{paths.InstructionsDir, paths.ImportedInstructionsDir} {
-		entries, err := os.ReadDir(instructionsDir)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return false, err
-		}
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-				continue
-			}
-			path := filepath.Join(instructionsDir, entry.Name())
-			content, err := os.ReadFile(path) // #nosec G304 -- path is from os.ReadDir of caller-resolved .agent-layer/instructions.
-			if err != nil {
-				return false, err
-			}
-			if strings.Contains(string(content), relPath) {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
 }
 
 // CheckConfig validates that the configuration file can be loaded and parsed.

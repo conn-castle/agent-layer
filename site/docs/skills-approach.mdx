@@ -1,6 +1,6 @@
 ---
 title: Skills approach
-description: Agent Layer's skill ethos and catalog root skill model.
+description: Design reusable skills for personal and project workflows.
 sidebar_position: 7
 ---
 
@@ -64,12 +64,7 @@ time: accepted inputs, required artifacts, stop conditions, verification
 expectations, and final handoff shape. The agent still uses judgment inside the
 task, but the module boundary and terminal responsibility should be stable.
 
-**Skills own bounded jobs and compose only when the boundary is useful.** The
-imported `implement` skill chooses a direct or planned path and adds independent
-review only when its expected value justifies the cost. `ship-pr` owns the
-external pull-request lifecycle. `auto-skill-loop` composes those two workflows
-through named Agent Dispatch targets. A stage is re-entered only for a concrete
-failure or materially changed artifact.
+**Give each skill a bounded task.** For example, a review skill can return findings for a separate implementation workflow. Repeat a stage only after a concrete failure or material change.
 
 **Evidence over assertion or consensus.** Skills should push agents toward
 observable evidence: read the code, inspect the diff, run documented checks,
@@ -101,30 +96,12 @@ details and continue automatically when no user-owned decision is required.
 
 ## Root Skill Model
 
-Representative stable contracts:
-
-| Root skill | Stable contract |
-| --- | --- |
-| `implement` | Select a proportional direct or planned path, complete the requested code change, simplify it, and verify the final result. |
-| `ship-pr` | Prepare and monitor one pull request, dispatch bounded repairs, and stop at the exact-head merge-authorization gate. |
-| `interface-audit` | Audit component boundaries and produce or update a report without implementing its recommendations. |
+Give a reusable skill one clear responsibility. Keep team-specific behavior in Project Config. Install personal workflows through [User Config](./reference.mdx#user-config) with `al skills add --user-config` or create a local `skills/<name>/SKILL.md` there. A project skill with the same name takes precedence.
 
 ## Workflow skills
 
-Workflow boundaries include:
+Compose skills only when their responsibilities are distinct. Document required capabilities and inspect `al dispatch options` before relying on another configured skill. The [built-in library](./skills.mdx#skill-library) covers Agent Layer operations.
 
-- `ship-pr` owns one pull request shipping stage, including audit, commit, push,
-  continuous integration monitoring, reviewer feedback, and final status
-  checks. External state changes may require targeted repair without restarting
-  unrelated stages.
-- `implement` owns proportional planning, implementation, review selection,
-  cleanup, and local verification for one requested change.
-- `interface-audit` covers one declared scope, scores component boundaries, and
-  reports recommendations without implementing them.
-- `auto-skill-loop` adaptively selects the next coherent work from a named mode,
-  delegates each bounded step, centrally batches and ships ready deliveries,
-  reconciles authoritative sources, and moves past local blockers until
-  substantive autonomous work is exhausted or the user stops it.
 
 ## Contract expectations
 

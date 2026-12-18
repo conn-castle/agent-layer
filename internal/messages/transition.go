@@ -66,10 +66,7 @@ const DoctorLegacyConfigPathFmt = "Convert %s before retrying. " + TransitionRec
 // TransitionRealDirectoryFmt rejects linked or non-directory source ancestors.
 const TransitionRealDirectoryFmt = "%s must be a real unlinked directory"
 
-// Catalog import and wizard preview messages.
+// Legacy conversion diagnostics.
 const (
-	CatalogSelectorUnsupportedFmt = "%q is not a catalog selector"
-	CatalogMemberProblemFmt       = "catalog %s: %s"
-	WizardImportMissingFmt        = "Import missing %s from %s (network required)"
-	WizardImportInstructionFmt    = "Import %s from %s instructions/%s (network required)"
+	CatalogMemberProblemFmt = "catalog %s: %s"
 )

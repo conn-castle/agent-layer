@@ -9,8 +9,7 @@ caller also requests fixes.
 
 Audit the canonical authoring sources:
 
-- General and tool skills: `nicholasjconn/skills` under `skills/{development,tools}/<name>/SKILL.md`
-- Bundled Agent Layer skills (`dispatch-agent`, `skill-sync`, `benchmark`): `internal/templates/skills-catalog/*/SKILL.md`
+- Bundled Agent Layer skills (`dispatch-agent`, `skill-sync`, `instruction-sync`, `benchmark`): `internal/templates/skills-catalog/*/SKILL.md`
 
 Do not substitute generated or repo-local copies. Read referenced resources
 only to verify an interface or ownership claim.

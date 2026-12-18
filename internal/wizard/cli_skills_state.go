@@ -2,11 +2,9 @@ package wizard
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
 
-	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -31,75 +29,15 @@ func catalogSkillExistsOnDisk(root string, id string) bool {
 // their marker in SKILL.md so a user-authored same-name skill is not mistaken
 // for catalog-installed content.
 func catalogSkillIsManagedOnDisk(root string, entry templates.CLISkillCatalogEntry) bool {
-	stateID := entry.ID
-	if !catalogSkillExistsOnDisk(root, stateID) {
+	if !catalogSkillExistsOnDisk(root, entry.ID) {
 		return false
 	}
 	if entry.OwnershipMarker == "" {
 		return true
 	}
-	data, err := os.ReadFile(filepath.Join(root, ".agent-layer", "skills", stateID, "SKILL.md")) // #nosec G304 -- root is the project root and entry.ID is a validated catalog id.
+	data, err := os.ReadFile(filepath.Join(root, ".agent-layer", "skills", entry.ID, "SKILL.md")) // #nosec G304 -- root is the project root and entry.ID is a validated catalog id.
 	if err != nil {
 		return false
 	}
 	return bytes.Contains(data, []byte(entry.OwnershipMarker))
-}
-
-// detectInstructionEvidenceFromDisk returns true when Agent Layer-managed
-// instruction or canonical memory files already exist. The function defaults
-// to true when scans fail or the root is unset. An empty
-// `.agent-layer/instructions/` directory with no memory files maps to false.
-//
-// The result controls whether the install-only instruction prompt is shown.
-// Standard local instruction files, configured imports and memory files suppress
-// repeated selection. Other local fragments and skills are configured separately.
-func detectInstructionEvidenceFromDisk(root string) bool {
-	if root == "" {
-		return true
-	}
-
-	cfg, err := config.LoadConfigLenient(config.DefaultPaths(root).ConfigPath)
-	if err == nil && len(cfg.Instructions.Imports) > 0 {
-		return true
-	}
-	if hasAnyTemplateMemoryFile(root) {
-		return true
-	}
-	if hasAnyStandardInstructionFile(root) {
-		return true
-	}
-	if hasAnyMemoryFile(root) {
-		return true
-	}
-	return false
-}
-
-func hasAnyMemoryFile(root string) bool {
-	for _, name := range memoryFileBasenames {
-		path := filepath.Join(root, "docs", "agent-layer", name)
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasAnyTemplateMemoryFile(root string) bool {
-	for _, name := range memoryFileBasenames {
-		path := filepath.Join(root, ".agent-layer", "templates", "docs", name)
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasAnyStandardInstructionFile(root string) bool {
-	for _, name := range standardInstructionBasenames {
-		path := filepath.Join(root, ".agent-layer", "instructions", name)
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			return true
-		}
-	}
-	return false
 }

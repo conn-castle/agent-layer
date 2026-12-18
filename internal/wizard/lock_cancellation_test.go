@@ -14,7 +14,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
-	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -46,9 +45,9 @@ func TestWizardCancellationStopsProjectLockWait(t *testing.T) {
 			if mode == "answers" {
 				label, _ := approvalModeLabelForValue(config.ApprovalModeAll)
 				ui = &ScriptedUI{used: map[string]struct{}{}, answers: scriptedAnswers{
-					Select: map[string]string{messages.WizardInstructionSetTitle: instructionSetLabels()[0], messages.WizardApprovalModeTitle: label},
+					Select: map[string]string{messages.WizardApprovalModeTitle: label},
 					MultiSelect: map[string][]string{
-						messages.WizardEnableAgentsTitle: {}, messages.WizardGitTrackingTitle: {},
+						messages.WizardEnableAgentsTitle:    {},
 						messages.WizardEnableCLISkillsTitle: {}, messages.WizardEnableDefaultMCPServersTitle: {},
 					},
 					Confirm: map[string]bool{messages.WizardStatuslinePrompt: false, messages.WizardEnableWarningsPrompt: false, messages.WizardApplyChangesPrompt: true},
@@ -70,18 +69,6 @@ func TestWizardCancellationStopsProjectLockWait(t *testing.T) {
 	}
 }
 
-func TestInitializeCatalogChoicesCancellationStopsProjectLockWait(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	choices := NewChoices()
-	var err error
-	choices.CLISkillsCatalog, err = templates.LoadCLISkillCatalog()
-	require.NoError(t, err)
-	testutil.AssertCanceledLockWaitPreservesProject(t, root, func(ctx context.Context) error {
-		return initializeCatalogChoices(ctx, root, choices)
-	})
-}
-
 func TestApplyChangesCancellationStopsProjectLockWait(t *testing.T) {
 	root := t.TempDir()
 	setupRepo(t, root)
@@ -100,17 +87,4 @@ func TestApplyChangesCancellationStopsProjectLockWait(t *testing.T) {
 		}, io.Discard)
 	})
 	require.False(t, syncCalled.Load())
-}
-
-func TestComputeSkillsChangeSetCancellationStopsProjectLockWait(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	choices := NewChoices()
-	var err error
-	choices.CLISkillsCatalog, err = templates.LoadCLISkillCatalog()
-	require.NoError(t, err)
-	testutil.AssertCanceledLockWaitPreservesProject(t, root, func(ctx context.Context) error {
-		_, err := computeSkillsChangeSet(ctx, root, choices)
-		return err
-	})
 }

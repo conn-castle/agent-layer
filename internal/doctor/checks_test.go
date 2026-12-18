@@ -18,8 +18,7 @@ func TestCheckStructure(t *testing.T) {
 	results := CheckStructure(tmpDir)
 	var sawRequiredFail bool
 	for _, r := range results {
-		switch r.Message {
-		case fmt.Sprintf(messages.DoctorMissingRequiredDirFmt, ".agent-layer"):
+		if r.Message == fmt.Sprintf(messages.DoctorMissingRequiredDirFmt, ".agent-layer") {
 			sawRequiredFail = true
 			if r.Status != StatusFail {
 				t.Fatalf("expected .agent-layer to fail when missing, got %s", r.Status)
@@ -27,8 +26,6 @@ func TestCheckStructure(t *testing.T) {
 			if r.Recommendation != messages.DoctorMissingRequiredDirRecommend {
 				t.Fatalf("unexpected required-dir recommendation: %q", r.Recommendation)
 			}
-		case fmt.Sprintf(messages.DoctorMissingOptionalDirFmt, "docs/agent-layer"):
-			t.Fatalf("missing optional docs dir should be quiet, got %s", r.Status)
 		}
 	}
 	if !sawRequiredFail {
@@ -54,50 +51,8 @@ func TestCheckStructure(t *testing.T) {
 	}
 	_ = os.Remove(filepath.Join(tmpDir, ".agent-layer"))
 
-	// Test optional docs directory warning does not block a valid repo structure.
-	if err := os.Mkdir(filepath.Join(tmpDir, ".agent-layer"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	results = CheckStructure(tmpDir)
-	for _, r := range results {
-		if r.Message == fmt.Sprintf(messages.DoctorMissingOptionalDirFmt, "docs/agent-layer") {
-			t.Fatalf("missing optional docs dir should be quiet, got %s", r.Status)
-		}
-	}
-
-	if err := os.MkdirAll(filepath.Join(tmpDir, ".agent-layer", "instructions"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(tmpDir, ".agent-layer", "instructions", "02_memory.md"), []byte("Read docs/agent-layer/COMMANDS.md before running checks."), 0600); err != nil {
-		t.Fatal(err)
-	}
-	results = CheckStructure(tmpDir)
-	sawReferencedDocsWarn := false
-	for _, r := range results {
-		if r.Message == fmt.Sprintf(messages.DoctorMissingOptionalDirFmt, "docs/agent-layer") {
-			sawReferencedDocsWarn = true
-			if r.Status != StatusWarn {
-				t.Fatalf("expected warning for missing referenced docs dir, got %s", r.Status)
-			}
-			wantRecommendation := fmt.Sprintf(messages.DoctorMissingOptionalDirRecommend, "docs/agent-layer")
-			if r.Recommendation != wantRecommendation {
-				t.Fatalf("unexpected referenced-docs recommendation: %q", r.Recommendation)
-			}
-		}
-	}
-	if !sawReferencedDocsWarn {
-		t.Fatal("expected missing docs warning when instructions reference docs/agent-layer")
-	}
-
-	if err := os.RemoveAll(filepath.Join(tmpDir, ".agent-layer")); err != nil {
-		t.Fatal(err)
-	}
-
 	// Test existing directories
 	if err := os.Mkdir(filepath.Join(tmpDir, ".agent-layer"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(tmpDir, "docs/agent-layer"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	results = CheckStructure(tmpDir)

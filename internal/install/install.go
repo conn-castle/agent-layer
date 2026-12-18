@@ -55,6 +55,7 @@ type installer struct {
 	ctx                      context.Context
 	root                     string
 	overwrite                bool
+	freshInstall             bool
 	overwriteAll             bool
 	overwriteAllDecided      bool
 	overwriteMemoryAll       bool
@@ -159,6 +160,7 @@ func run(root string, opts Options) error {
 		root:         root,
 		ctx:          opts.Context,
 		overwrite:    overwrite,
+		freshInstall: !overwrite,
 		prompter:     opts.Prompter,
 		warnWriter:   warnWriter,
 		diffMaxLines: normalizeDiffMaxLines(opts.DiffMaxLines),
@@ -207,11 +209,6 @@ func run(root string, opts Options) error {
 			return err
 		}
 		if err := inst.upgrades().ensureBaseDirs(); err != nil {
-			return err
-		}
-		// scanUnknowns is a no-op for init (init requires no prior .agent-layer/),
-		// but is kept for symmetry and defensive coverage.
-		if err := inst.scanUnknowns(); err != nil {
 			return err
 		}
 		steps := []func() error{

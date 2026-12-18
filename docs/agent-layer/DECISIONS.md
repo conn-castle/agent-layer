@@ -247,10 +247,6 @@ Record otherwise-lost rationale that materially constrains future work. Current 
     Reason: Grok 1.0.5 loads every matching root instruction name, so identical `AGENTS.md` and `CLAUDE.md` were injected twice. The Claude compat cell does not suppress root `CLAUDE.md`, but it does suppress `.claude/CLAUDE.md`. Claude Code accepts either project location.
     Tradeoffs: A leftover hand-authored root `CLAUDE.md` still dual-loads in Grok. Agent Layer launches no longer discover Claude-named files under `~/.claude/` or `.claude/CLAUDE.md`. The compat key is merged into user-owned GROK_HOME config.
 
-- Decision 2026-08-25 wizard-instruction-set-and-development-skills: Optional instructions and skills are selected independently
-    Decision: Bare init stays minimal. Wizard offers None / Rules / Rules and memory independently of the development-skills catalog row. Rules/memory and development/tool skills now come from nicholasjconn/skills through ordered instruction imports and exact skill selectors; Agent Layer-specific integration skills remain bundled. Content updates use explicit import operations rather than routine sync or CLI upgrades.
-    Reason: The old bundle mixed always-on policy, project memory, and optional workflows. Separating them lets users choose rules without implementation tooling and memory without skills; external CLI dependencies stay opt-in. Project-specific conventions remain local instead of duplicating universal rules. This consolidates the superseded instruction-files and cli-skill-catalog decisions.
-    Tradeoffs: New Git selections require source access. Legacy adoption preserves local bytes against fetched upstream; deselecting ordinary exact skill imports is blocked by local modifications. Existing instruction imports/memory can suppress reselection, so content refresh uses explicit pull rather than a wizard reinstall.
 
 - Decision 2026-08-27 coverage-is-diagnostic: Coverage reporting is not a pass/fail quota
     Decision: `make coverage` always reports per-file and total coverage but does not enforce a percentage threshold. `make ci` retains the report while test acceptance is based on behavioral contracts and the complete verification lanes.
@@ -297,10 +293,6 @@ Record otherwise-lost rationale that materially constrains future work. Current 
     Reason: Automation must not change project approvals or leave generated state behind when its input is rejected. An interactive user's accepted bare installation remains useful even if they later cancel configuration.
     Tradeoffs: Scripted catalog status and previews are computed after input validation; the existing locked catalog recovery and apply paths remain authoritative.
 
-- Decision 2026-10-10 instruction-wizard-precedence: Instruction order collisions require an explicit choice
-    Decision: Keep fresh wizard orders at rules=0 and memory=10, retain adopted files' existing orders, and refuse collisions with explicit CLI --order/config guidance.
-    Reason: Automatically appending imports after the highest order changes their intended precedence relative to project-specific instructions. The approved instruction-sync plan chose refusal; review suggestions must not silently replace that policy.
-    Tradeoffs: A colliding layout needs an explicit `al instructions add --order` invocation or config edit before wizard selection can proceed. The existing offline collision regression verifies that refusal leaves sources and configuration unchanged.
 
 - Decision 2026-10-22 optional-benchmark-release-boundary: Keep upstream benchmark availability outside core release readiness
     Decision: Preserve the evaluation engine as the optional al-benchmark companion with an al benchmark handoff. Verify our integration with controlled fixtures; certify selected external tasks when an evaluation is requested.

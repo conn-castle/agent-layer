@@ -1,7 +1,7 @@
 ---
 name: skill-sync
 description: Manage local skills backed by known remote Git repositories. Use when the user wants to import, inspect, diff, pull, resolve, push, reset, or remove them, or project current local skills to enabled clients with `al sync`. Do not use to discover new skills or create user-owned skills.
-compatibility: Requires `al` in an initialized Agent Layer project and Git access for remote operations.
+compatibility: Requires al and Git access for remote operations.
 allowed-tools: Bash(al skills *) Bash(al sync)
 ---
 
@@ -14,8 +14,10 @@ can edit imported skills locally, pull upstream updates without overwriting
 those edits, pin imports to a chosen version, reset them to upstream, or publish
 changes back.
 
+For machine-level User Config, pass `--user-config` to every `al skills` command. These commands work from any directory. Run `al sync` inside the target project to refresh client files. Project skills shadow matching user names.
+
 Use live `al skills --help` and subcommand help as the source of truth. If `al`
-is unavailable or the project is not initialized, stop and report the error.
+is unavailable or the selected scope is not initialized, stop and report the error.
 Do not replace an `al skills` operation with manual file edits.
 
 There is no `al skills sync` command. Use `al skills pull` to update skills from
@@ -41,12 +43,12 @@ directories.
    lockfile.
 5. To stop managing one selector, run `al skills remove <repository>
    <selector> --yes` only when the user explicitly requests the removal, using
-   the exact values from `.agent-layer/config.toml`. Skills still matched by
+   the exact values from the selected scope’s `config.toml`. Skills still matched by
    another selector remain managed. Clean skills that are no longer matched
    are deleted. If one has local edits, the command fails and preserves it.
    Removing an exclusion may import newly included skills.
 
-Edit an imported skill only in `.agent-layer/skills-imported/<skill-name>/`. Do
+Edit an imported skill only in the selected scope’s `skills-imported/<skill-name>/`. Do
 not edit the generated copies under `.agents/skills/` or `.claude/skills/`. The
 `al sync` command replaces them.
 
@@ -62,7 +64,7 @@ import is pinned. It creates no backup. Use the exact skill name shown by
 
 `al skills push --yes` can publish changes from every writable import in one
 run. Run it only when the user explicitly asks to publish local changes. Before
-running it, confirm in `.agent-layer/config.toml` that every writable
+running it, confirm in the selected scope’s `config.toml` that every writable
 destination matches the user's request. If one does not match, stop and ask.
 Do not change write settings silently.
 
@@ -72,5 +74,4 @@ same kind of Git workspace as pull; finish it with `al skills resolve <name>`
 and rerun push. If it fails, report each failed skill and the required action.
 
 Use existing Git authentication. Repository URLs must not contain literal
-credentials. Use `${AL_*}` placeholders whose values are stored in
-`.agent-layer/.env`.
+credentials. Use `${AL_*}` placeholders with values supplied through the environment.

@@ -60,7 +60,9 @@ This seeds:
 - `.agent-layer/` (your configuration)
 - a managed `.gitignore` block
 
-By default, `al init` prompts to run the setup wizard. The wizard can seed instruction files and `docs/agent-layer/` project memory, and can install catalog skills. Skip it with `--no-wizard` if you prefer to configure manually.
+Interactive `al init` offers to run `al wizard`. Skip it with `--no-wizard` or run it later. Bare init creates empty instruction and skill directories. The wizard offers four embedded skills offline — `dispatch-agent`, `skill-sync`, `instruction-sync` and `benchmark`. Select a skill to install or repair its project directory. Deselecting an installed catalog skill removes that directory. Use `al instructions` and `al skills` for explicit Git imports.
+
+For personal instructions and skills, run `al init --user-config` anywhere. See [User Config](./reference.mdx#user-config) for the directory layout and precedence.
 
 `al init` is intended to be run once per repo. If `.agent-layer/` already exists, `al init` errors; use `al upgrade plan` and `al upgrade` to refresh template-managed files.
 
@@ -84,7 +86,7 @@ From here on, treat `al <client>` as your entry point. Syncing happens first so 
 
 Edit these files to make the agent behave the way you want:
 
-- `.agent-layer/instructions/` for global rules and preferences
+- `.agent-layer/instructions/` for project rules, each with an explicit order in `config.toml`
 - `.agent-layer/skills/` for reusable workflows (aligned with the [agentskills.io specification](https://agentskills.io/specification))
 - `.agent-layer/commands.allow` to define approved shell command prefixes
 - `.agent-layer/config.toml` for approvals, dispatch limits, agent enablement, models, MCP servers, and warnings
@@ -137,7 +139,7 @@ See [Doctor](./reference.mdx#doctor) for exactly what it checks.
 
 After `al init`, your repo gains a few new directories and generated files. Edit the files in `.agent-layer/`. Regenerate the client files.
 
-The resulting layout always has configuration and generated client files. Project memory is an optional third bucket, created only when you choose Rules and memory in `al wizard`.
+Project sources and generated client files have separate roles.
 
 ### Configuration (`.agent-layer/`)
 
@@ -157,27 +159,11 @@ Typical layout:
   .env                 # secrets (always gitignored)
   .gitignore           # ignores repo-local launchers, backups, templates, and state
   gitignore.block      # managed .gitignore block template
-  templates/docs/      # embedded memory template snapshots
   state/managed-baseline.json # managed ownership baseline state
   tmp/                 # agent-only artifacts
 ```
 
 Skill sources follow the [agentskills.io specification](https://agentskills.io/specification). User-managed skills use `.agent-layer/skills/<name>/SKILL.md`; imported skills use `.agent-layer/skills-imported/<name>/SKILL.md`. Both require the uppercase `SKILL.md` filename; lowercase `skill.md` is rejected.
-
-### Project memory (`docs/agent-layer/`)
-
-These files are created when you choose Rules and memory in `al wizard`. The imported memory instructions reference them as long-lived memory for the repo:
-
-```text
-docs/agent-layer/
-  ISSUES.md
-  BACKLOG.md
-  DECISIONS.md
-  COMMANDS.md
-  CONTEXT.md
-```
-
-Teams can choose to commit these files or keep them local.
 
 ### Generated client outputs
 
@@ -238,7 +224,7 @@ If you keep your own files under `.vscode/`, delete only the Agent Layer-managed
 
 `.agent-layer/gitignore.block` is the template. It should contain only ignore patterns and comments. Agent Layer copies it verbatim and injects the managed header and template hash only when updating the root `.gitignore`. If you see managed markers or a template hash inside `.agent-layer/gitignore.block`, run `al upgrade` to restore the template file.
 
-When you are adopting Agent Layer as a team, this is the main choice to make: keep `.agent-layer/` local for experimentation, or commit it so every developer gets the same behavior by default. Secrets still live in `.agent-layer/.env`, which remains gitignored by `.agent-layer/.gitignore`.
+To track `.agent-layer/`, remove or comment out `/.agent-layer/` in `.agent-layer/gitignore.block` and run `al sync`. Keep `.agent-layer/.gitignore` to protect secrets and generated state.
 
 ### What to commit (recommended)
 
@@ -247,7 +233,6 @@ The default `.gitignore` block is conservative so you can try Agent Layer withou
 Commit:
 
 - `.agent-layer/` (except `.agent-layer/.env`)
-- `docs/agent-layer/` (project memory), if you want shared context across the team
 
 Do not commit:
 

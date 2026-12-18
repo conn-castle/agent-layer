@@ -161,10 +161,11 @@ func (inst templateManager) activeAllTemplateDirs() ([]templateDir, error) {
 	return dirs, nil
 }
 
-// memoryEvidenceOnDisk reports whether either half of the Rules-and-memory
-// selection is present. Memory templates and live memory docs are managed as a
-// pair because the wizard seeds them together.
+// memoryEvidenceOnDisk identifies memory layouts seeded by historical versions.
 func (inst templateManager) memoryEvidenceOnDisk() (bool, error) {
+	if inst.freshInstall {
+		return false, nil
+	}
 	for _, dir := range inst.managedMemoryTemplateDirs() {
 		found, err := inst.anyExistingTemplateDirFile(dir)
 		if err != nil {

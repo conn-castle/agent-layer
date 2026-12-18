@@ -52,7 +52,7 @@ al doctor
 
 Only add these flags when intentionally applying those categories:
 
-- `--apply-memory-updates` — apply updates to files under `docs/agent-layer/`
+- `--apply-memory-updates` — apply legacy template updates under `docs/agent-layer/`
 - `--apply-deletions` — delete unknown files under `.agent-layer/` and `docs/agent-layer/` outside the local storage directories and legacy `.agent-layer/tmp/`
 - `--apply-tmp-deletions` — destructively delete files under `.agent-layer/tmp/` (legacy files are outside snapshot recovery). Requires `--yes` and is independent of `--apply-deletions`.
 

@@ -25,7 +25,46 @@ Agent Layer is explicit by design. It prefers failing fast over guessing, treats
 
 `.agent-layer/config.toml` is the primary structured configuration file. It defines approvals, dispatch limits, agents, MCP servers, and warning thresholds. Other inputs such as `.env`, `instructions/`, `skills/`, and `commands.allow` are independent files; they are not derived from `config.toml`.
 
-`al wizard` updates `config.toml` and `.agent-layer/.env`. It can also seed missing instruction and memory files, install or remove catalog skills, rewrite `.agent-layer/gitignore.block`, and seed missing statusline sources. `commands.allow` is edited by hand.
+Run [the wizard](#wizard) to edit Project Config. Use the following commands to manage personal instructions and skills independently.
+
+### User Config
+
+Use **Project Config** in `.agent-layer/` for team settings. For personal instructions and skills shared across repositories, run these commands from any directory. They use the installed CLI independently of repository version pins.
+
+```bash
+al init --user-config
+al instructions status --user-config --all
+al skills status --user-config --all
+```
+
+On Linux and macOS the user directory is `$XDG_CONFIG_HOME/agent-layer/`, defaulting to `~/.config/agent-layer/`. Agent Layer never uses `~/.agent-layer/` for User Config. Initialization creates `config.toml`, `instructions/` and `skills/`. Only `[instructions]` and `[skills]` are allowed. Other sections fail validation. Keep agents, approvals, MCP servers and secrets in the project.
+
+`al sync`, client launches and dispatch compose local and already imported files offline. User instructions run first in their own numeric order, then project instructions in project order. Project Config wins when instruction filenames or skill names match after normalization. Linked worktrees automatically refresh instruction shims and skill projections when User Config changes. A separate user lock coordinates reads and writes across projects.
+
+To omit individual user items, add this to `.agent-layer/config.toml`. Set `enabled = false` to disable the entire user layer for this project.
+
+```toml
+[user_config]
+enabled = true
+exclude_instructions = ["style.md"]
+exclude_skills = ["reviewer"]
+```
+
+Use `AL_NO_USER_CONFIG=1 al sync` for one project-only run. Benchmarks and repository tests isolate User Config automatically. `al doctor` reports the path, active items, shadowed names, unmatched exclusions and load errors. `al dispatch options` lists effective `skills` with `name`, `scope` (`user` or `project`) and `source` (`local` or `imported`).
+
+Manage either source type with `al instructions <subcommand> --user-config` or `al skills <subcommand> --user-config`. Replace the example URL and paths with trusted sources.
+
+```bash
+al instructions add --user-config https://github.com/example/skills.git instructions/style.md --order 10 --yes
+al skills add --user-config https://github.com/example/skills.git skills/reviewer --yes
+al instructions pull --user-config
+al skills pull --user-config
+```
+
+For a local instruction, create `instructions/style.md` and declare it under `[[instructions.local]]` with `selectors = ["style.md"]` and `order = 10` instead of importing it. Orders must be unique across local and imported instructions within one scope. A local skill needs `skills/reviewer/SKILL.md`. Imports live in `instructions-imported/` and `skills-imported/` with their respective lock files under the same user directory. Explicit import operations may use the network. Run `al sync` in a project to regenerate its outputs immediately.
+
+
+### Project Config
 
 Most repos only need a few deliberate choices: pick an approvals mode, enable the agents you actually use, and add MCP servers one at a time. The file is validated on every run, so mistakes fail immediately instead of becoming later surprises.
 
@@ -244,16 +283,12 @@ Non-YOLO runs keep native approvals and sandboxing, pass `--approval-mode untrus
 
 Each agent has an `enabled` flag and an optional `model` value. Omit `model` and `reasoning_effort` to use the client defaults.
 
-Wizard, Doctor, and Dispatch options share live model discovery for Claude,
+The wizard accepts the client default, an existing value or a custom model offline. Doctor and Dispatch options share live model discovery for Claude,
 Codex, Grok, Muse, Antigravity, and Copilot CLI. Discovery uses the project's normal provider
 configuration without sync or inference, runs concurrently across harnesses,
 and allows ten seconds per lookup. Discovery stops each harness and any child
 processes that remain in its process group before returning, including on interrupt;
-Claude instead receives end of input so it can finish saving refreshed credentials. Wizard starts queries before its first configuration screen; disabled Muse waits until you enable it and open its model picker, waits only when
-a model picker needs its result, and reuses results during navigation. Failed
-discovery displays an error and keeps the client default and custom model choices
-available; it supplies no model suggestions. Scripted answers do not trigger
-discovery; explicit custom values remain accepted. Copilot CLI uses its headless
+Claude receives end of input so it can save refreshed credentials. Copilot CLI uses its headless
 SDK protocol to list models without creating a conversation. Doctor queries only
 enabled agents with configured model overrides and warns when discovery fails or
 a configured model is absent from the harness list; absence alone does not prove
@@ -487,6 +522,8 @@ Agent Layer validates `config.toml` on every run. Common validation rules:
 
 ## Environment variables
 
+Set `XDG_CONFIG_HOME` to an absolute directory to relocate [User Config](#user-config). Any nonblank `AL_NO_USER_CONFIG` value disables composition for the process.
+
 Agent Layer uses a small set of environment variables for versioning and offline behavior. It also loads secrets from `.agent-layer/.env`.
 
 The set of environment variables is intentionally small. Configuration should live in the repo where it can be reviewed, while environment variables act as escape hatches for CI, offline work, and temporary overrides.
@@ -559,7 +596,7 @@ When invoked inside a linked Git worktree (`git worktree add`, nested under `.ag
 - **Configuration root (`ConfigRoot`, main checkout):** owns `.agent-layer/` configuration (`config.toml`, `instructions/`, `skills/`, `commands.allow`, `gitignore.block`, `.env`, `al.version`), repo-local provider homes (`.claude-config/`, `.codex/`, `.agy/`, `.grok-config/`), durable state (`.agent-layer/state/`), and shared `.agent-layer/working/` & `.agent-layer/cache/`.
 - **Workspace root (`WorkspaceRoot`, linked worktree):** owns disposable generated workspace files (`AGENTS.md`, `.claude/CLAUDE.md`, `.github/copilot-instructions.md`, `.mcp.json`, `.claude/`, `.codex/` project layer, `.grok/`, `.muse/`, `.vscode/`, `.copilot/`, `.agents/`, `.gitignore`) with `${AL_REPO_ROOT}` bound to the worktree.
 
-- **Initial-only automatic sync:** In a linked Git worktree, client launches (`al <client>`) and `al dispatch` automatically run workspace sync once on first use (when the worktree does not yet have its canonical completion outputs: `.agent-layer/working` and `.agent-layer/cache` links to main and regular `AGENTS.md`). On first use, sync leaves `.gitignore` untouched if Git already ignores every path it will generate. If any path lacks coverage or Git cannot check the rules, sync applies the managed block from main. Once initially synced, subsequent client launches and dispatches skip full workspace sync so tracked `.gitignore` and workspace-root generated files are not rewritten mid-flight (subdirectory `al dispatch` still projects skills into its target subdirectory). If main's `.agent-layer/` inputs change later (config, approvals, skills, instructions, or `.agent-layer/gitignore.block`), subsequent launches and dispatches emit a non-fatal staleness warning (unless quiet) until you run explicit `al sync` inside that worktree. Main checkouts (`ConfigRoot == WorkspaceRoot`) keep their automatic sync on every launch and dispatch unchanged.
+- **Automatic sync** — Linked worktrees run full sync on first use. Later launches and dispatches automatically refresh instruction shims and skill roots when User Config changes. Run `al sync` in the worktree to apply changes from the main checkout and refresh other generated files. Dispatch from a subdirectory reuses the canonical skill projections at the workspace root.
 
 Ordinary checkouts, subdirectories, submodules, and bare-repo worktrees continue to behave as standalone checkouts. Malformed or dangling linked-worktree `.git` gitfiles fail closed with zero writes. Version dispatch reads `<main>/.agent-layer/al.version` and requires `1.6.0` or newer on the main checkout.
 
@@ -578,7 +615,7 @@ The `al` CLI syncs repo-local configuration and launches your chosen client. Thi
 
 The command set is intentionally small. Most of the time you only need one rhythm: `al init` once, `al <client>` every day, `al doctor` when something feels off.
 
-The first interrupt (Ctrl-C) stops `al sync`, `al wizard`, `al upgrade rollback`, and `al doctor` catalog inspection while they wait for the project lock, and stops the `al init` wizard prompt and skill or instruction confirmations without waiting for more input; an answer already typed ahead is not applied. Agent Layer refuses a FIFO or other special file, including a symlink to one, where it reads a project document, wizard profile or answers, native client config, upgrade snapshot, or dispatch metadata, instead of blocking on it. Symlinks to regular files still work for project documents, wizard inputs, upgrade snapshots, dispatch metadata, `.codex/config.toml`, `.grok-config/trusted_folders.toml`, and `.vscode/settings.json`. `al sync` refuses any symlink at the Antigravity and Muse settings files, `.grok/config.toml`, and the Grok chime hook, even one to a regular file. Muse approval-policy writes also refuse symlinks; an empty-command sync may inspect a regular target read-only and succeed when this workspace owns no rules there.
+Ctrl-C cancels pending project lock waits during sync and wizard apply.
 
 ### Command map
 
@@ -634,7 +671,7 @@ It is scaffolding: it creates the files that make behavior explicit and repeatab
 
 - Creates `.agent-layer/` (configuration, instructions, approvals, MCP servers)
 - Installs a managed `.gitignore` block
-- Prompts to run `al wizard` in interactive shells, where Rules and memory can create `docs/agent-layer/` memory files
+- Offers the setup wizard in interactive shells
 
 **Steps (high level)**
 
@@ -657,9 +694,7 @@ Typical `.agent-layer/` files include:
 
 `.agent-layer/gitignore.block` is the template file. It must contain only ignore patterns and comments (no managed markers and no template hash). Agent Layer copies it verbatim and injects the managed header and template hash only when updating the root `.gitignore`. If the template file contains managed markers or a hash line, `al sync` will error; run `al upgrade` to restore the template file.
 
-The wizard's Rules and memory instruction choice creates missing project memory files under `docs/agent-layer/`:
-
-- `ISSUES.md`, `BACKLOG.md`, `DECISIONS.md`, `COMMANDS.md`, `CONTEXT.md`
+To track `.agent-layer/`, remove or comment out `/.agent-layer/` in `.agent-layer/gitignore.block` and run `al sync`. Keep `.agent-layer/.gitignore` to protect secrets and generated state.
 
 **Wizard prompt**
 
@@ -705,7 +740,7 @@ For a concise team/CI runbook, see [Upgrade checklist](./upgrade-checklist.mdx).
 | --- | --- |
 | `--yes` | Run non-interactively. Requires at least one apply flag below. |
 | `--apply-managed-updates` | Apply managed template updates without prompts. |
-| `--apply-memory-updates` | Apply updates to memory files under `docs/agent-layer/`. |
+| `--apply-memory-updates` | Apply legacy template updates under `docs/agent-layer/`. |
 | `--apply-deletions` | Apply deletions of unknown files outside the local storage directories and legacy `.agent-layer/tmp/`. |
 | `--apply-tmp-deletions` | Apply destructive deletion of files under legacy `.agent-layer/tmp/`. Required (in addition to `--yes`) for any non-interactive tmp deletion. |
 
@@ -721,7 +756,7 @@ The keep list is a gitignored, repo-local text file. Each non-empty, non-comment
 .agent-layer/local-tools/
 .agent-layer/project-notes.md
 .agent-layer/tmp
-docs/agent-layer/TEAM.md
+.agent-layer/TEAM.md
 ```
 
 A directory entry keeps its entire subtree. Entries are exact paths—wildcard characters have no special meaning—and paths outside `.agent-layer/` or `docs/agent-layer/` are rejected. Keeping a nested file does not keep sibling paths under the same parent. Missing entries remain in the file until you edit it; Agent Layer does not prune them. Kept paths are omitted from `al upgrade plan`, interactive deletion prompts, `--apply-deletions`, and `--apply-tmp-deletions`. The list does not affect managed-template overwrite decisions. Listing `.agent-layer/tmp` keeps the whole directory and skips the grouped tmp deletion prompt; individual files under tmp cannot be listed. Tmp deletion otherwise retains its separate protected cleanup flow.
@@ -805,13 +840,13 @@ Use it before `al upgrade` to understand what would change:
 
 ```toml
 [[instructions.imports]]
-repository = "https://github.com/nicholasjconn/skills.git"
+repository = "https://github.com/example/skills.git"
 selectors = ["instructions/rules.md"]
 order = 0
 
 [[instructions.imports]]
-repository = "https://github.com/nicholasjconn/skills.git"
-selectors = ["instructions/memory.md"]
+repository = "https://github.com/example/skills.git"
+selectors = ["instructions/style.md"]
 order = 10
 
 [[instructions.local]]
@@ -823,7 +858,7 @@ Local files remain under `.agent-layer/instructions/`; imports and their genuine
 
 ### Wizard
 
-`al wizard` guides you through approvals, enabled agents, model selection, custom status bars, instruction files, skills, MCP servers, and warning thresholds.
+`al wizard` configures approvals, agents, models, feature toggles, status bars, built-in skills, default and custom MCP servers, secrets and warnings.
 
 Use it when you want to get to a safe, working configuration quickly, or when you would rather answer questions than hand-edit TOML.
 
@@ -831,18 +866,16 @@ Use it when you want to get to a safe, working configuration quickly, or when yo
 
 - `.agent-layer/config.toml`
 - `.agent-layer/.env`
-- `.agent-layer/gitignore.block` (folder tracking)
-- Git imports for `instructions/rules.md` (Rules) and also `instructions/memory.md` (Rules and memory), with fresh orders 0 and 10
-- Missing `docs/agent-layer/` memory docs and `.agent-layer/templates/docs/` copies, when Rules and memory is selected
 - Catalog skill directories under `.agent-layer/skills/` (selected rows are added or repaired; deselected catalog-managed rows are removed)
 - Missing statusline source files when a status line is enabled
 
-Instruction selection adds missing imports only. The wizard does not adopt `00_rules.md` or `01_memory.md`. When an unmodified shipped copy has its own `[[instructions.local]]` block, run `al upgrade`: interactive upgrades ask first (default yes), `--yes` with the existing apply flags accepts, and the copy becomes the `instructions/rules.md` or `instructions/memory.md` import with the same order. Declining keeps the files as local content. To keep a customized file, rename it and its selector. Only a project still pinned below v1.0.0 uses the temporary-prefix v1.0.0 commands that `al upgrade` prints. Accepted wizard/profile changes still establish explicit orders for supported local instructions. Memory docs are seeded only when missing. Use `al instructions pull` for instruction updates and `al upgrade` for bundled operator-skill templates. None preserves existing instructions.
+The wizard offers four embedded skills offline — `dispatch-agent`, `skill-sync`, `instruction-sync` and `benchmark`. Select a skill to install or repair its project directory. Deselecting an installed catalog skill removes that directory. Use `al instructions` and `al skills` for explicit Git imports. Accepted wizard and profile changes can establish explicit orders for existing local instructions. To track `.agent-layer/`, remove or comment out `/.agent-layer/` in `.agent-layer/gitignore.block` and run `al sync`. Keep `.agent-layer/.gitignore` to protect secrets and generated state.
 
 The wizard rewrites `config.toml` in a fixed preferred section order and creates backups in `.agent-layer/state/wizard-backups/` before modifying `.agent-layer/config.toml` or `.agent-layer/.env`. An apply that leaves a file unchanged keeps that file's previous backup. An apply that fails before completing its config and `.env` writes restores the previous backups of files it left unchanged. Backup operations refuse a symlinked `.agent-layer/`, `state/`, or `wizard-backups/` directory, and a backup entry that is not a regular file. Inline comments on modified lines may be moved to leading comments or removed; the original formatting is preserved in the backup files. After a successful upgrade and sync, `al upgrade` moves older backups from `.agent-layer/` into this directory, retaining conflicts with numbered `.legacy-N` suffixes.
 
 Additional modes:
 
+- `al wizard --answers answers.json` applies scripted responses. Use the prompt title or its first line as the key. Missing, invalid or unused responses fail validation.
 - `al wizard --profile /path/to/profile.toml`: preview-only profile rewrite diff
 - `al wizard --profile /path/to/profile.toml --yes`: apply profile and run sync
 - `al wizard --cleanup-backups`: delete wizard backups from `.agent-layer/state/wizard-backups/`, including migrated `.legacy-N` files, and any backups remaining at the older `.agent-layer/` paths
@@ -866,7 +899,7 @@ It is safe to re-run when you want to revisit settings.
 
 `al sync` regenerates client configs from `.agent-layer/` without launching a client.
 
-Think of sync as a build step. You can run it any time you want to refresh generated outputs without starting a client. In a linked Git worktree, launches and `al dispatch` sync automatically only on first use; run `al sync` inside the worktree whenever you want to refresh its generated files and apply the managed `.gitignore` block from the main checkout, even if Git already ignores every generated path.
+Linked worktrees run full sync on first use. Later launches and dispatches automatically refresh instruction shims and skill roots when User Config changes. Run `al sync` in the worktree to apply changes from the main checkout and refresh other generated files. Dispatch from a subdirectory reuses the canonical skill projections at the workspace root.
 
 Use `al sync --if-unsynced` to initialize a linked worktree before writing to `.agent-layer/cache/`. The first sync creates the shared `cache` and `working` links and preserves `.gitignore` if Git already ignores the generated paths. Later runs check for problems and report warnings without refreshing workspace outputs. In the main checkout, the flag still runs a full sync. Non-fatal warnings go to stderr unless `-q` or `warnings.noise_mode = "quiet"` is set and leave the exit code at `0`. Hard errors still cause a nonzero exit.
 
@@ -1052,13 +1085,11 @@ Agent Layer v1.5.0 updated the shared Pier adapter and the pinned Antigravity an
 
 ```bash
 al benchmark init selection.json --directory benchmark-study
-# Optional: freeze the external skill source at a particular Git revision
-al benchmark init selection.json --directory benchmark-study-pinned --skills-ref <ref>
 al benchmark run benchmark-study/study.toml --dry-run
 al benchmark run benchmark-study/study.toml
 ```
 
-Initialization fetches and validates all seven exact development skill trees from `nicholasjconn/skills` before publishing the study directory. It freezes plain files under `treatment/official-skills` and source commit/ref/tree evidence in `treatment/skills-source.json`. Existing studies and later runs use their frozen inputs without refetching. Fetch/ref/validation failure leaves the requested destination untouched.
+`al benchmark init` snapshots local and imported Project Config instructions and skills offline, preserving instruction order. It excludes machine-level User Config, even after a composed sync. Review the frozen inputs for project-specific dependencies before a run. Empty source directories are omitted. Projects without skills omit the entry prompt and required dispatch roles. Existing studies with `skills_source` keep their offline provenance checks.
 
 
 The study manifest is the reproducibility boundary. Its `selection` points to the exported DeltaSelect JSON, and each `[[experiments]]` entry declares a name, model, reasoning level, and any treatment inputs such as config, instructions, or skills. Every referenced path must be relative to and remain inside the directory containing `study.toml`.
@@ -1270,7 +1301,7 @@ Use it to check whether your config is valid, your secrets are present, and your
 
 **What it does**
 
-- Validates `.agent-layer/config.toml`
+- Validates Project Config and reports [User Config](#user-config) status, active and shadowed items, unmatched exclusions and errors. Checks configured skills without probing third-party skill binaries.
 - Reports missing `AL_` secrets referenced by MCP servers that an enabled client receives
 - Connects to each enabled MCP server that at least one enabled client receives, and lists its tools. A server that `al sync` writes into no enabled client's config, such as one whose `clients` list names only disabled clients, is skipped.
 - Evaluates MCP warning thresholds from `[warnings]`

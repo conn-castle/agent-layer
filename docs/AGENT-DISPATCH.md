@@ -151,6 +151,8 @@ al dispatch cancel <handle-or-invocation-id>
 `options` returns the known dispatch agents, their current availability, configured
 defaults, and supported model and reasoning-effort overrides.
 
+`al dispatch options` returns a top-level `skills` array for the composed configuration. Each entry has `name`, `scope` (`project` or `user`) and `source` (`local` or `imported`). Use these names for skill filters. Project skills shadow same-name User Config skills. User instructions precede project instructions, with separate ordering in each scope.
+
 Model suggestions are discovered from the installed Claude, Codex, Grok,
 Antigravity, Muse, and Copilot CLI harnesses, concurrently and without sync or an
 inference prompt.
@@ -158,13 +160,11 @@ Discovery uses the same project environment and provider configuration helpers
 as launching an agent. Each lookup has a ten-second timeout. Claude discovery
 closes stdin and drains output through graceful shutdown after its reply, an
 error, or cancellation, allowing in-flight credential refresh to finish saving.
-Wizard and MCP return the catalog while owning this cleanup in the background;
-they wait for it before exiting. MCP also waits before another discovery or a
-Claude dispatch start or continuation; other providers can proceed independently.
+MCP returns the catalog while retaining cleanup in the background. It waits before another discovery, Claude dispatch, continuation or shutdown.
 Failed lookups report their complete error once. If the caller times out or
 cancels before delivery, the owner retains any later native shutdown failure.
 After a successful catalog, late shutdown failures are reported by the next MCP
-discovery/Claude operation or server exit, and by the wizard on exit.
+discovery/Claude operation or server exit.
 Short-lived CLI calls and Doctor wait
 for shutdown before returning. Claude's timeout bounds receiving the catalog;
 a timely catalog remains valid if clean shutdown takes longer. Agent Layer does
@@ -177,12 +177,7 @@ Suggestions are not an exhaustive account-access guarantee: custom model IDs
 and aliases remain accepted. Starting or continuing a dispatch does not repeat
 model discovery. `AL_NO_NETWORK` disables live model discovery.
 
-Wizard starts concurrent discovery before its first configuration screen for
-all harnesses with a model-discovery adapter, and waits for each result only
-when its model picker needs it. Results are reused through back navigation.
-A discovery error is displayed before the picker, which still allows the client
-default or an explicit custom model without supplying model suggestions.
-Scripted model answers are explicit inputs and do not trigger discovery. Copilot
+The wizard uses offline model entry. Copilot
 CLI uses its headless SDK protocol to list models without creating a session.
 Doctor checks only enabled
 harnesses with configured model overrides and reports discovery
@@ -316,25 +311,22 @@ proven dead before `termination_confirmed` becomes true.
 
 ### Session-scoped skills
 
-Callers can restrict which configured repository skills (`.agent-layer/skills/`
-and `.agent-layer/skills-imported/`) a conversation loads without modifying the
-shared checkout skill directories (`.agents/skills/`, `.claude/skills/`). This
+Callers can restrict effective skills across both scopes without modifying the shared workspace projections. This
 capability is available on both the CLI (`al dispatch start`, including with
 `--reservation`) and MCP (`dispatch_start`):
 
-- **All repository skills (default):** omit `--allow-skill` / `--no-skills` on
+- **All effective skills (default):** omit `--allow-skill` / `--no-skills` on
   the CLI, or omit `allowed_skills` in MCP. Zero extra flags or overlays are
   applied.
-- **No repository skills:** pass `--no-skills` on the CLI, or
-  `"allowed_skills": []` in MCP. Disables all configured repository skills.
+- **No effective skills:** pass `--no-skills` on the CLI, or
+  `"allowed_skills": []` in MCP. Disables all configured skills.
   Provider built-in skills remain available, except that Claude
   (`skillOverrides`) and Antigravity (`skills.json` `exclude`) filter by bare
   skill name—if a repository defines a skill with the exact same name as a
   provider built-in (for example `code-review` on Claude) and excludes it, the
   same-named built-in is also suppressed.
 - **Explicit allowlist:** pass repeatable `--allow-skill <name>` on the CLI, or
-  `"allowed_skills": ["a", "b"]` in MCP. Loads only those named configured
-  repository skills.
+  `"allowed_skills": ["a", "b"]` in MCP. Loads only the named skills.
 
 `--no-skills` and `--allow-skill` are mutually exclusive. Unknown, blank,
 whitespace-padded, or duplicate skill names, and combining `--skill <name>`
@@ -346,10 +338,8 @@ session-scoped skills and report `"session_skills": {"supported": true}` in
 
 The resolved skill scope is persisted on the conversation mapping
 (`session_skills`) so every `continue` (including `continue --reservation`)
-enforces it automatically without re-supplying flags; any skills added to the
-repository later—as well as any stale projections left in ancestor directories,
-even for a previously allowlisted skill that was later removed from repository
-configuration—remain excluded under an existing allowlist or empty scope.
+enforces it automatically without re-supplying flags; any skills added to either scope later—as well as any stale projections left in ancestor directories,
+even for a previously allowlisted skill that was later removed from the effective configuration—remain excluded under an existing allowlist or empty scope.
 Codex receives compact per-invocation inline `-c` overrides for existing
 projections (failing with a configuration error if an oversized catalog exceeds
 the 64 KiB inline argument safety limit), Muse receives native per-invocation
@@ -394,32 +384,7 @@ provider in the linked worktree while reading `.agent-layer/` configuration,
 secrets, and provider homes from the main checkout and storing durable dispatch
 state under the main checkout's `.agent-layer/state/`.
 
-- **Initial-only workspace sync:** Dispatch runs full workspace sync only on
-  first use of a linked worktree (when its canonical completion outputs —
-  `.agent-layer/working` and `.agent-layer/cache` links to main and regular
-  `AGENTS.md` — are absent or incomplete). On first sync, Git checks ignore
-  coverage for the files and shared storage links that sync will generate. If
-  every path is already ignored, sync leaves `.gitignore` untouched. If coverage
-  is incomplete or Git cannot check the rules, sync applies the managed block
-  from main. Once initially synced, subsequent
-  `start` and `continue` invocations (including reservations) skip full
-  workspace sync so tracked `.gitignore` and workspace-root generated files are
-  not rewritten mid-flight. Changes in the main checkout to config, approvals,
-  skills, instructions, or `.agent-layer/gitignore.block` emit a non-fatal
-  staleness warning (unless quiet). Run `al sync` in the worktree to refresh
-  its projections and apply the managed block from main. Claude dispatch
-  reads startup environment values from the current main config on every
-  invocation. Claude still loads its settings normally. The worktree's
-  projected `.claude/settings.json` also comes from main and may reflect an
-  older config until the next sync.
-- **Per-session mechanics preserved:** Skipping full workspace sync in an
-  already-synced linked worktree still runs read-only preflights and warnings,
-  Codex linked-worktree trust checks, per-session `--mcp-config` servers,
-  `--allow-skill` / `--no-skills` overlays, subdirectory skill projections
-  (`<worktree>/<subdir>/.claude/skills` or `.agents/skills` when dispatching
-  from a subdirectory), and `--skill` projection validation (failing closed
-  with guidance to run `al sync` if a newly added skill has not yet been synced
-  into the worktree).
+- Linked worktrees run full sync on first use. Later launches and dispatches automatically refresh instruction shims and skill roots when User Config changes. Run `al sync` in the worktree to apply changes from the main checkout and refresh other generated files. Dispatch from a subdirectory reuses the canonical skill projections at the workspace root. Per-session filters and `--skill` validation use those same projections.
 - **Main checkout unchanged:** When `ConfigRoot == WorkspaceRoot`, dispatch
   keeps automatic workspace sync on every `start` and `continue`.
 
@@ -700,10 +665,6 @@ without signalling the unrelated group. This relies on the
 This shutdown bound is not an idle-work timeout. In particular, Antigravity may
 save a planner response while withholding its structured terminal result until
 managed background tasks end. A saved transcript is not a completed dispatch.
-The `ship-pr` skill stops its own watcher through its managed task before handing
-control back for authorization or a blocker, and restarts it when monitoring
-resumes. Existing invocations retain their already-loaded instructions; updating
-the skill does not repair them in place.
 
 `cancel` succeeds immediately for confirmed cancellation. For unconfirmed
 cancelled or failed invocations it retries termination when process ownership

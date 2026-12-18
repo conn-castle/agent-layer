@@ -198,12 +198,12 @@ mcp_schema_tokens_server_threshold = 20000
 # `al instructions add <repository> <path.md> --order N --yes` manages imports.
 # Same optional ref/tracking/write_policy/push_repository/push_branch as skills.
 # [[instructions.imports]]
-# repository = "https://github.com/nicholasjconn/skills.git"
+# repository = "https://github.com/example/skills.git"
 # selectors = ["instructions/rules.md"]
 # order = 0
 # [[instructions.imports]]
-# repository = "https://github.com/nicholasjconn/skills.git"
-# selectors = ["instructions/memory.md"]
+# repository = "https://github.com/example/skills.git"
+# selectors = ["instructions/style.md"]
 # order = 10
 # [[instructions.local]]
 # selectors = ["conventions.md"]

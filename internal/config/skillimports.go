@@ -148,8 +148,8 @@ func (imp SkillImport) SelectingPositiveSelector(candidate string) (string, bool
 	return selected, selected != ""
 }
 
-// CatalogBlockEditable reports whether tools that edit exact catalog selectors
-// (the wizard and upgrade conversion) may edit cfg's default-policy import
+// CatalogBlockEditable reports whether legacy conversion
+// may edit cfg's default-policy import
 // block for repository: true when there is none or every selector is exact.
 // Any exclusion or wildcard pattern makes the whole block manually managed,
 // left to explicit al skills commands.

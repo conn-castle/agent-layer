@@ -177,12 +177,6 @@ name = "Custom CLI"
 [[cli_skills]]
 id = "another-tool"
 name = "Another Tool"
-
-[[cli_skills]]
-id = "development-skills"
-name = "Development skills"
-repository = "https://github.com/nicholasjconn/skills.git"
-selectors = ["skills/development/implement", "skills/development/ship-pr"]
 `)
 	writeRootFile(t, root, "internal/templates/skills-catalog/custom-cli/SKILL.md", "custom")
 	writeRootFile(t, root, "internal/templates/skills-catalog/another-tool/SKILL.md", "another")
@@ -223,7 +217,7 @@ func TestCatalogSkillPathPrefixesRejectsInvalidCatalogs(t *testing.T) {
 
 // TestBuildManifestClassifiesFromRootCatalog pins that --repo-root supplies
 // catalog membership as well as template bytes: only the root catalog's
-// non-group ids are catalog skills, with no fallback to the catalog or legacy
+// ids are catalog skills, with no fallback to the catalog or legacy
 // prefixes compiled into install.
 func TestBuildManifestClassifiesFromRootCatalog(t *testing.T) {
 	cases := []struct {
@@ -236,28 +230,9 @@ func TestBuildManifestClassifiesFromRootCatalog(t *testing.T) {
 			catalog: `[[cli_skills]]
 id = "custom-cli"
 name = "Custom CLI"
-[[cli_skills]]
-id = "group"
-name = "Group"
-repository = "https://example.test/skills.git"
-selectors = ["skills/development/x"]
 `,
 			want: map[string]string{
 				".agent-layer/skills/custom-cli/SKILL.md":     "catalog_skills_v1",
-				".agent-layer/skills/agent-dispatch/SKILL.md": "",
-				".agent-layer/skills/tavily-web/SKILL.md":     "",
-			},
-		},
-		{
-			name: "groups only",
-			catalog: `[[cli_skills]]
-id = "group"
-name = "Group"
-repository = "https://example.test/skills.git"
-selectors = ["skills/development/custom-cli"]
-`,
-			want: map[string]string{
-				".agent-layer/skills/custom-cli/SKILL.md":     "",
 				".agent-layer/skills/agent-dispatch/SKILL.md": "",
 				".agent-layer/skills/tavily-web/SKILL.md":     "",
 			},

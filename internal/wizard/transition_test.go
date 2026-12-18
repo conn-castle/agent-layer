@@ -74,9 +74,6 @@ func TestFreshWizardAndCompletedProfileKeepInstructionOrdering(t *testing.T) {
 			if kind == "fresh wizard" {
 				ui := &MockUI{
 					SelectFunc: func(title string, _ []string, selected *string) error {
-						if title == messages.WizardInstructionSetTitle {
-							*selected = instructionSetLabels()[0]
-						}
 						return nil
 					},
 					MultiSelectFunc: func(_ string, _ []string, selected *[]string) error { *selected = nil; return nil },

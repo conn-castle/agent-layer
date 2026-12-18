@@ -144,8 +144,6 @@ func newDoctorCmd() *cobra.Command {
 					report(doctor.CheckSkills(cfg)...)
 				}
 
-				// 7. Check CLI Skills (catalog-installed skills' binaries on PATH).
-				report(doctor.CheckCLISkills(ctx, cfg)...)
 			}
 			for modelResults != nil || updateResults != nil {
 				select {

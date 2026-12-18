@@ -25,12 +25,11 @@ func CatalogGitFixture(t *testing.T) string {
 		require.NoError(t, err, "git %v: %s", args, out)
 	}
 	run("init", "--quiet", "--initial-branch=main")
-	catalog, err := templates.LoadCLISkillCatalog()
-	require.NoError(t, err)
 	// A wildcard also selects the unrelated tree; exact catalog imports must exclude it.
-	selectors := []string{"skills/development/pr-retrospective"}
-	for _, entry := range catalog {
-		selectors = append(selectors, entry.Selectors...)
+	selectors := make([]string, 1, 1+len(templates.RetiredSkillNames))
+	selectors[0] = "skills/development/pr-retrospective"
+	for _, entry := range templates.LegacySkillSelectors() {
+		selectors = append(selectors, entry)
 	}
 	for _, selector := range selectors {
 		name := filepath.Base(selector)

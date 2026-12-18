@@ -15,11 +15,10 @@ import (
 
 func TestServiceCancellationStopsProjectLockWait(t *testing.T) {
 	t.Parallel()
-	for _, operation := range []string{"add", "remove", "remove catalog", "install catalog", "reset", "resolve", "pull", "push", "diff", "catalog state"} {
+	for _, operation := range []string{"add", "remove", "reset", "resolve", "pull", "push", "diff"} {
 		t.Run(operation, func(t *testing.T) {
 			proj := newProject(t)
 			service := New(proj.root)
-			entry := developmentEntry(t)
 			var fetched atomic.Bool
 			service.newRunner = func(map[string]string) (*gitrepo.Runner, error) {
 				fetched.Store(true)
@@ -32,10 +31,6 @@ func TestServiceCancellationStopsProjectLockWait(t *testing.T) {
 					_, err = service.Add(ctx, AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"skills/tools/playwright"}})
 				case "remove":
 					_, err = service.Remove(ctx, templates.GeneralSkillsRepository, "skills/tools/playwright")
-				case "remove catalog":
-					_, err = service.RemoveCatalogSelectors(ctx, []string{"skills/tools/playwright"})
-				case "install catalog":
-					_, err = service.InstallCatalog(ctx, []string{"skills/tools/playwright"})
 				case "reset":
 					_, err = service.Reset(ctx, "playwright")
 				case "resolve":
@@ -46,8 +41,6 @@ func TestServiceCancellationStopsProjectLockWait(t *testing.T) {
 					_, err = service.Push(ctx)
 				case "diff":
 					_, err = service.Diff(ctx, "playwright", "", "")
-				case "catalog state":
-					_, err = CatalogState(ctx, proj.root, entry)
 				}
 				return err
 			})

@@ -34,15 +34,11 @@ const (
 	DoctorMusePolicyReadFailedFmt                  = "Could not inspect Muse approval policy: %v"
 	DoctorMusePolicyReadRecommend                  = "Check the native approval-policy.json schema and permissions; al doctor leaves it unchanged."
 
-	DoctorMissingRequiredDirFmt                   = "Missing required directory: %s"
-	DoctorMissingRequiredDirRecommend             = "Run `al init` to initialize this repository."
-	DoctorMissingOptionalDirFmt                   = "Missing optional directory: %s"
-	DoctorMissingOptionalDirRecommend             = "No action needed unless this repo uses committed/shared project-memory docs. Create %s if it does."
-	DoctorInstructionReferenceScanFailedFmt       = "Failed to inspect instruction references: %v"
-	DoctorInstructionReferenceScanFailedRecommend = "Check .agent-layer/instructions/ for unreadable instruction files."
-	DoctorPathNotDirFmt                           = "%s exists but is not a directory"
-	DoctorPathNotDirRecommend                     = "Ensure the path is a directory, then run `al init` (fresh repo) or `al upgrade` (existing repo)."
-	DoctorDirExistsFmt                            = "Directory exists: %s"
+	DoctorMissingRequiredDirFmt       = "Missing required directory: %s"
+	DoctorMissingRequiredDirRecommend = "Run `al init` to initialize this repository."
+	DoctorPathNotDirFmt               = "%s exists but is not a directory"
+	DoctorPathNotDirRecommend         = "Ensure the path is a directory, then run `al init` (fresh repo) or `al upgrade` (existing repo)."
+	DoctorDirExistsFmt                = "Directory exists: %s"
 
 	DoctorConfigLoadFailedFmt         = "Failed to load configuration: %v"
 	DoctorConfigLoadRecommend         = "Check .agent-layer/ for missing or malformed files (config.toml, .env, instructions/, skills/, commands.allow)."
@@ -138,11 +134,4 @@ const (
 	DoctorResultLineFmt        = "%s %-10s %s\n"
 	DoctorRecommendationPrefix = "       💡 "
 	DoctorRecommendationIndent = "         "
-
-	DoctorCheckNameCLISkills             = "CLISkills"
-	DoctorCLISkillCatalogLoadFailedFmt   = "Failed to load CLI skill catalog: %v"
-	DoctorCLISkillCatalogLoadRecommend   = "Reinstall Agent Layer; the embedded CLI skill catalog could not be read."
-	DoctorCLISkillBinaryMissingFmt       = "CLI skill %s is installed but its binary %q is not on PATH"
-	DoctorCLISkillBinaryMissingRecommend = "Install %q (see https://agent-layer.dev/best-practices/cli-skill-design) or run `al wizard` to remove the skill."
-	DoctorCLISkillBinaryOKFmt            = "CLI skill %s found %q on PATH"
 )

@@ -116,10 +116,7 @@ func PlanPristineConversions(root string, sys System) ([]PristineConversion, err
 	if err != nil {
 		return nil, err
 	}
-	selectors, err := catalogSkillSelectors()
-	if err != nil {
-		return nil, err
-	}
+	selectors := templates.LegacySkillSelectors()
 	var skills []PristineConversion
 	for _, name := range templates.RetiredSkillNames {
 		rel := ".agent-layer/skills/" + name
@@ -382,24 +379,6 @@ func pristineSkillDir(dir, rel string, sys System, manifests map[string]template
 		}
 	}
 	return false, nil
-}
-
-// catalogSkillSelectors maps each general-repository catalog skill name to
-// the exact selector a fresh setup imports it with.
-func catalogSkillSelectors() (map[string]string, error) {
-	catalog, err := templates.LoadCLISkillCatalog()
-	if err != nil {
-		return nil, err
-	}
-	selectors := map[string]string{}
-	for _, entry := range catalog {
-		if entry.Repository == templates.GeneralSkillsRepository {
-			for i, name := range entry.SkillNames() {
-				selectors[name] = entry.Selectors[i]
-			}
-		}
-	}
-	return selectors, nil
 }
 
 // skillImportConfigured reports a general-repository import block whose
