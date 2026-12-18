@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -19,8 +20,14 @@ func newInspectCmd() *cobra.Command {
 	var asJSON, rendered bool
 	cmd := &cobra.Command{
 		Use:   inspectCommandName,
-		Short: "Inspect effective instructions, skills, and User Config offline",
-		Args:  cobra.NoArgs,
+		Short: messages.InspectShort,
+		Args: func(cmd *cobra.Command, args []string) error {
+			err := cobra.NoArgs(cmd, args)
+			if err != nil && len(args) == 1 {
+				return fmt.Errorf(messages.InspectDispatchHintFmt, err)
+			}
+			return err
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			roots, err := resolveProjectRoots()
 			if err != nil {
@@ -32,7 +39,7 @@ func newInspectCmd() *cobra.Command {
 					return err
 				}
 				if !matches {
-					if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Warning: offline preview uses al %s, but al sync selects %s. Generated instructions may differ.\n", Version, requested); err != nil {
+					if _, err := fmt.Fprintf(cmd.ErrOrStderr(), messages.InspectVersionMismatchFmt, Version, requested); err != nil {
 						return err
 					}
 				}
@@ -54,8 +61,8 @@ func newInspectCmd() *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "Print the effective configuration as JSON")
-	cmd.Flags().BoolVar(&rendered, "rendered", false, "Print the AGENTS.md content that sync would generate")
+	cmd.Flags().BoolVar(&asJSON, "json", false, messages.InspectJSONFlag)
+	cmd.Flags().BoolVar(&rendered, "rendered", false, messages.InspectRenderedFlag)
 	cmd.MarkFlagsMutuallyExclusive("json", "rendered")
 	return cmd
 }

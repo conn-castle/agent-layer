@@ -280,6 +280,12 @@ const (
 	NoSyncInvalidFmt = "invalid value for --no-sync: %q"
 	QuietInvalidFmt  = "invalid value for --quiet: %q"
 
+	InspectShort              = "Inspect effective instructions, skills, and User Config offline"
+	InspectJSONFlag           = "Print the effective configuration as JSON"
+	InspectRenderedFlag       = "Print the AGENTS.md content that sync would generate"
+	InspectVersionMismatchFmt = "Warning: offline preview uses al %s, but al sync selects %s. Generated instructions may differ.\n"
+	InspectDispatchHintFmt    = "%w. To inspect a dispatch conversation, use `al dispatch inspect <handle>`"
+
 	ProbeUse                       = "probe"
 	ProbeShort                     = "Run client capability probes"
 	ProbeLong                      = "Run a client capability probe and emit JSON. Probes confirm what a client actually does at runtime (permissions, MCP, instruction/skill visibility) so Agent Layer can detect upstream behavior drift."

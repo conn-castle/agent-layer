@@ -49,6 +49,7 @@ func TestInspect(t *testing.T) {
 		require.NoError(t, execute(t.Context(), append([]string{"al", "inspect"}, flags...), &out, &out))
 		return out.String()
 	}
+	require.ErrorContains(t, execute(t.Context(), []string{"al", "inspect", "brave-blue-fox"}, io.Discard, io.Discard), "al dispatch inspect <handle>")
 	require.Contains(t, run(), "User Config: missing")
 	require.NoDirExists(t, user.BaseDir)
 	write := func(path, body string) {
