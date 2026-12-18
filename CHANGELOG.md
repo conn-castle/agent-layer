@@ -3,6 +3,31 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.10.0 - 2026-12-18
+
+### Added
+- Run `al init --user-config` to share instructions and skills across projects. User instructions run first. Project files take precedence when instruction filenames or skill names match. Projects can exclude individual items or disable User Config (#655).
+- `al inspect` lists effective instructions and skills offline, including their sources and whether they are active, shadowed or excluded. Use `--rendered` to preview AGENTS.md or `--json` for scripts (#659, #661).
+- When native credential renewal confirms an expired or revoked login, `al dispatch quota` reports `login_expired` with `reauth_required: true`. Inconclusive renewal leaves `reauth_required` as `null` (#663).
+- `al dispatch` and MCP now report `failure_kind: "auth_required"` for confirmed provider authentication failures in `wait`, `inspect` and available `output` results (#663).
+
+### Changed
+- `al wizard` now runs offline with bundled skills and accepts custom models. `al doctor` checks live model availability and reports User Config load errors, shadowed items and unmatched exclusions (#658).
+- New benchmark studies no longer require dispatch roles by default. `al benchmark init` snapshots local and imported project instructions and skills offline, excluding User Config (#658).
+- `al dispatch options` and MCP `dispatch_options` list providers without loading User Config. The experimental `skills` field was removed before release. To discover skills, run `al inspect --json` in the dispatch workspace with the same User Config environment and select names where `skills[].status` is `active` (#660).
+
+### Fixed
+- Antigravity quota checks and benchmarks now prefer the unified OAuth token when available (#654).
+
+### Upgrade notes
+- `safe auto` from v1.9.7. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers. No migration operations are required.
+- `breaking/manual` for benchmark initialization scripts. Remove `--skills-ref` from `al benchmark init` and `al-benchmark init` scripts. Configure or import the desired skill revision in the project before creating the study.
+- `needs review` for automation. Allow the optional `failure_kind` field in dispatch responses. Treat a `null` quota renewal verdict as unknown and check `retryable` before retrying.
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.10.0` (Go 1.27.5 or newer). The new binary changes treatment arm identities. The updated shared Pier adapter changes all arm identities, including bare and baseline arms. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
+- `needs review` for `al wizard --answers` users. Update prompt keys and remove obsolete choices as described in the upgrade guide.
+- `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow the applicable earlier upgrade guide rows.
+- Before downgrading to v1.9.7 or earlier, remove the entire `[user_config]` table from `.agent-layer/config.toml` if present. Older versions reject unknown keys. Finish active dispatch runs, archive copies of the run records and keep the originals in place. v1.9.7 and earlier reject records containing `failure_kind` and skip them during retention. For affected conversations, use `AL_VERSION=1.10.0 al dispatch inspect HANDLE` or, when resumable, `AL_VERSION=1.10.0 al dispatch continue HANDLE --prompt 'Follow-up prompt'`. For v1.9.3 or earlier, also follow the v1.9.5 downgrade notes.
+
 ## v1.9.7 - 2026-12-16
 
 ### Changed
