@@ -48,11 +48,7 @@ func writeInstructionShims(sys System, root string, instructions []config.Instru
 }
 
 func writeInstructionShimsForWorkspace(sys System, configRoot, workspaceRoot string, instructions []config.InstructionFile) error {
-	linked := configRoot != "" && filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
-	header := instructionHeader
-	if linked {
-		header = linkedInstructionHeader(configRoot)
-	}
+	header := instructionHeaderForWorkspace(configRoot, workspaceRoot)
 	if _, err := inspectClaudeInstructionDestination(sys, workspaceRoot); err != nil {
 		return err
 	}
@@ -190,6 +186,18 @@ func writeInstructionFileWithHeader(sys System, path string, header string, inst
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
 	return nil
+}
+
+// RenderAgentInstructions returns the exact AGENTS.md content for this workspace.
+func RenderAgentInstructions(configRoot, workspaceRoot string, instructions []config.InstructionFile) string {
+	return buildInstructionShimWithHeader(instructionHeaderForWorkspace(configRoot, workspaceRoot), instructions)
+}
+
+func instructionHeaderForWorkspace(configRoot, workspaceRoot string) string {
+	if configRoot != "" && workspaceRoot != "" && filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
+		return linkedInstructionHeader(configRoot)
+	}
+	return instructionHeader
 }
 
 func buildInstructionShim(instructions []config.InstructionFile) string {

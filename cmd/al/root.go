@@ -36,6 +36,7 @@ func newRootCmd() *cobra.Command {
 		newUpdateCmd(),
 		newUpgradeCmd(),
 		newSyncCmd(),
+		newShowCmd(),
 		newSkillsCmd(),
 		newInstructionsCmd(),
 		newHookCmd(),

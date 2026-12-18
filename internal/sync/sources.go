@@ -97,6 +97,12 @@ func loadSourcesLockedForWorkspaceWithEnv(ctx context.Context, sys System, fsys 
 // user-scope lock, resolving User Config settings from env when non-nil.
 // Callers holding the project lock keep the ProjectLock -> UserLock ordering.
 func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string) error {
+	return composeUserConfig(ctx, sys, project, env, projectlock.WithDirContext)
+}
+
+type dirLock func(context.Context, projectlock.System, string, func() error) error
+
+func composeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string, lockUser dirLock) error {
 	// When neither an absolute XDG_CONFIG_HOME nor a home directory is
 	// available (e.g. `env -i`), User Config is absent so ordinary project
 	// sync/launch/dispatch preserve zero-breaking-change behavior.
@@ -117,7 +123,7 @@ func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectC
 			return existsErr
 		}
 		if exists {
-			err = projectlock.WithDirContext(ctx, sys, resolvedDir, func() error {
+			load := func() error {
 				pending, stagingErr := skilljournal.HasPendingStagingInDir(resolvedDir)
 				if stagingErr != nil {
 					return stagingErr
@@ -132,7 +138,8 @@ func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectC
 				var loadErr error
 				loadedUser, loadErr = config.LoadUserConfig(resolvedDir)
 				return loadErr
-			})
+			}
+			err = lockUser(ctx, sys, resolvedDir, load)
 			if err != nil {
 				return err
 			}
@@ -177,7 +184,7 @@ func resolveUserConfigDir(env []string) (string, error) {
 // Nonempty directories and every other entry type remain subject to the normal
 // strict skill validation path.
 func removeEmptyDeployedSkillDirs(sys System, root string) error {
-	skillsRoot := filepath.Join(root, ".agent-layer", "skills")
+	skillsRoot := config.DefaultPaths(root).SkillsDir
 	entries, err := sys.ReadDir(skillsRoot)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -185,23 +192,35 @@ func removeEmptyDeployedSkillDirs(sys System, root string) error {
 		}
 		return fmt.Errorf(messages.SyncReadFailedFmt, skillsRoot, err)
 	}
+	_, err = filterEmptySkills(entries, skillsRoot, sys.ReadDir, sys.Remove)
+	return err
+}
+
+// filterEmptySkills omits exactly the directories sync prunes. A nil remove
+// function leaves the directories untouched for the preview.
+func filterEmptySkills(entries []fs.DirEntry, root string, readDir func(string) ([]fs.DirEntry, error), remove func(string) error) ([]fs.DirEntry, error) {
+	kept := entries[:0]
 	for _, entry := range entries {
 		if !entry.IsDir() {
+			kept = append(kept, entry)
 			continue
 		}
-		skillDir := filepath.Join(skillsRoot, entry.Name())
-		children, err := sys.ReadDir(skillDir)
+		dir := filepath.Join(root, entry.Name())
+		children, err := readDir(dir)
 		if err != nil {
-			return fmt.Errorf(messages.SyncReadFailedFmt, skillDir, err)
+			return nil, fmt.Errorf(messages.SyncReadFailedFmt, dir, err)
 		}
 		if len(children) != 0 {
+			kept = append(kept, entry)
 			continue
 		}
-		if err := sys.Remove(skillDir); err != nil {
-			return fmt.Errorf(messages.SyncRemoveFailedFmt, skillDir, err)
+		if remove != nil {
+			if err := remove(dir); err != nil {
+				return nil, fmt.Errorf(messages.SyncRemoveFailedFmt, dir, err)
+			}
 		}
 	}
-	return nil
+	return kept, nil
 }
 
 // LoadSourcesReadOnlyForWorkspace loads the combined project and User Config
@@ -209,6 +228,51 @@ func removeEmptyDeployedSkillDirs(sys System, root string) error {
 // imports, or pruning empty skill directories. Pending project import staging
 // fails loudly so read-only queries never mutate project state.
 func LoadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
+	return loadSourcesReadOnlyForWorkspace(ctx, sys, os.DirFS(configRoot), configRoot, workspaceRoot, env, projectlock.WithDirContext)
+}
+
+// LoadSourcesForShow reads both scopes without creating either lock file.
+func LoadSourcesForShow(ctx context.Context, sys System, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
+	if sys == nil {
+		return nil, fmt.Errorf(messages.SyncSystemRequired)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var project *config.ProjectConfig
+	err := projectlock.WithReadOnlyDir(ctx, sys, config.DefaultPaths(configRoot).BaseDir, func() error {
+		var loadErr error
+		project, loadErr = loadSourcesReadOnlyForWorkspace(ctx, sys, &previewFS{FS: os.DirFS(configRoot)}, configRoot, workspaceRoot, nil, projectlock.WithReadOnlyDir)
+		return loadErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return project, nil
+}
+
+// previewFS hides only the empty project skill directories sync would prune.
+type previewFS struct {
+	fs.FS
+	skills []fs.DirEntry
+}
+
+func (p *previewFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name != filepath.ToSlash(config.DefaultPaths("").SkillsDir) {
+		return fs.ReadDir(p.FS, name)
+	}
+	if p.skills != nil {
+		return p.skills, nil
+	}
+	entries, err := fs.ReadDir(p.FS, name)
+	if err != nil {
+		return nil, err
+	}
+	p.skills, err = filterEmptySkills(entries, name, func(dir string) ([]fs.DirEntry, error) { return fs.ReadDir(p.FS, dir) }, nil)
+	return p.skills, err
+}
+
+func loadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string, env []string, lockUser dirLock) (*config.ProjectConfig, error) {
 	if sys == nil {
 		return nil, fmt.Errorf(messages.SyncSystemRequired)
 	}
@@ -225,11 +289,11 @@ func LoadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, configRoot
 	if pending != "" {
 		return nil, fmt.Errorf("unfinished project import transaction at %s; run 'al sync' or an 'al skills'/'al instructions' command to recover", pending)
 	}
-	project, err := LoadSourcesForWorkspace(os.DirFS(configRoot), configRoot, workspaceRoot)
+	project, err := LoadSourcesForWorkspace(fsys, configRoot, workspaceRoot)
 	if err != nil {
 		return nil, err
 	}
-	if err := ComposeUserConfig(ctx, sys, project, env); err != nil {
+	if err := composeUserConfig(ctx, sys, project, env, lockUser); err != nil {
 		return nil, err
 	}
 	return project, nil

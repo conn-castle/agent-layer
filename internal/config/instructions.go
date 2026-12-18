@@ -207,6 +207,7 @@ func loadOrderedInstructions(fsys fs.FS, root string, paths Paths, cfg Instructi
 		}
 		out = append(out, InstructionFile{
 			Name:       file.name,
+			Imported:   file.dir == paths.ImportedInstructionsDir,
 			Content:    strings.TrimPrefix(string(data), "\ufeff"),
 			SourcePath: fullPath,
 			Scope:      scope,

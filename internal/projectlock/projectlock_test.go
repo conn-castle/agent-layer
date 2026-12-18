@@ -418,3 +418,13 @@ func TestWithContextCancellationDoesNotRunOrLeakLock(t *testing.T) {
 		})
 	}
 }
+
+func TestReadOnlyRejectsFirstWriterDuringRead(t *testing.T) {
+	dir := t.TempDir()
+	err := WithReadOnlyDir(t.Context(), realSystem{}, dir, func() error {
+		return WithDirContext(t.Context(), realSystem{}, dir, func() error { return nil })
+	})
+	if err == nil || !strings.Contains(err.Error(), "concurrent modification") {
+		t.Fatalf("expected concurrent modification, got %v", err)
+	}
+}
