@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -74,6 +75,14 @@ order=10
 `)
 	write(filepath.Join(user.ImportedInstructionsDir, "00_rules.md"), "shadowed")
 	write(filepath.Join(user.InstructionsDir, "first.md"), "user text")
+	write(filepath.Join(user.SkillsDir, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: test\n---\nDo it.")
+	write(filepath.Join(project.ImportedSkillsDir, "gamma", "SKILL.md"), "---\nname: gamma\ndescription: test\n---\nDo it.")
+	write(project.SkillsLockPath, `{"version":1,"skills":[{
+ "name":"gamma","repository":"local-repo","selector":"gamma","selected_path":"gamma",
+ "resolved_ref":"main","ref_kind":"branch","tracking":"tracked",
+ "commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "tree_hash":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}]}`)
 	write(filepath.Join(user.SkillsDir, "beta", "SKILL.md"), "---\nname: beta\ndescription: test\n---\nDo it.")
 	cfg, err := os.ReadFile(project.ConfigPath)
 	require.NoError(t, err)
@@ -86,6 +95,8 @@ order=10
  {"name":"00_rules.md","scope":"user","source":"imported","status":"shadowed"}],
  "skills":[
  {"name":"alpha","scope":"project","source":"local","status":"active"},
+ {"name":"gamma","scope":"project","source":"imported","status":"active"},
+ {"name":"alpha","scope":"user","source":"local","status":"shadowed"},
  {"name":"beta","scope":"user","source":"local","status":"excluded"}]}`, user.ConfigPath), run("--json"))
 	require.Contains(t, run(), "beta (user, local, excluded)")
 	require.Equal(t, `<!--
@@ -125,8 +136,15 @@ base
 	require.Equal(t, "stale", string(data))
 	write(project.ConfigPath, string(cfg)+"\n[user_config]\nenabled=false\n")
 	require.Contains(t, run("--json"), "disabled_by_project")
+	write(project.ConfigPath, string(cfg))
 	t.Setenv(config.EnvNoUserConfig, "1")
-	require.Contains(t, run("--json"), "disabled_by_env")
+	var disabled showReport
+	require.NoError(t, json.Unmarshal([]byte(run("--json")), &disabled))
+	require.Equal(t, "disabled_by_env", disabled.UserConfig.Status)
+	require.Len(t, disabled.Skills, 2)
+	for _, skill := range disabled.Skills {
+		require.Equal(t, config.ScopeProject, skill.Scope)
+	}
 	t.Setenv("HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	require.NotContains(t, run(), "()")

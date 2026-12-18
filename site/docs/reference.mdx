@@ -50,7 +50,9 @@ exclude_instructions = ["style.md"]
 exclude_skills = ["reviewer"]
 ```
 
-Use `AL_NO_USER_CONFIG=1 al sync` for one project-only run. Benchmarks and repository tests isolate User Config automatically. `al doctor` reports the path, active items, shadowed names, unmatched exclusions and load errors. `al dispatch options` lists effective `skills` with `name`, `scope` (`user` or `project`) and `source` (`local` or `imported`).
+Use `AL_NO_USER_CONFIG=1 al sync` for one project-only run. Benchmarks and repository tests isolate User Config automatically. `al doctor` reports the path, active items, shadowed names, unmatched exclusions and load errors. Use `al show` or `al show --json` to inspect instructions and skills by name, scope, source and status.
+
+`al show --json` returns `schema_version` (currently `1`), `user_config`, `instructions` and `skills`. Each instruction and skill has a `status` of `active`, `shadowed` (a project item takes precedence) or `excluded` (filtered by project settings). For dispatch, use only active skill names and run the command in the same workspace with the same User Config environment as the dispatch server.
 
 Manage either source type with `al instructions <subcommand> --user-config` or `al skills <subcommand> --user-config`. Replace the example URL and paths with trusted sources.
 
@@ -630,6 +632,7 @@ Ctrl-C cancels pending project lock waits during sync and wizard apply.
 | `al upgrade rollback <snapshot-id>` | Restore an applied upgrade snapshot by ID (snapshot IDs are JSON filename stems under `.agent-layer/state/upgrade-snapshots/`). |
 | `al upgrade repair-gitignore-block` | Restore `.agent-layer/gitignore.block` from templates, keeping your tracking choices, and reapply the root `.gitignore` managed block. |
 | `al wizard` | Interactive configuration plus profile mode (`--profile`) and backup cleanup (`--cleanup-backups`). |
+| `al show` | Inspect effective instructions, skills and User Config offline. Use `--json` for structured output or `--rendered` to preview AGENTS.md. |
 | `al sync` | Regenerate client configs without launching a client. |
 | `al <client>` | Sync and launch a client (agy/claude/codex/copilot/grok/muse/vscode). |
 | `al dispatch options` | List dispatchable agents, allowed overrides, pricing coverage, and subscription quota capability. |

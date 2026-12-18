@@ -77,7 +77,7 @@ The wizard offers four embedded skills offline — `dispatch-agent`, `skill-sync
 
 Edit local project skills in `.agent-layer/skills/` or Git imports in `.agent-layer/skills-imported/`. For personal skills, use `al init --user-config` and put a skill under `skills/<name>/SKILL.md` in [User Config](./reference.mdx#user-config). Project skills win same-name collisions. The wizard marks built-ins already provided by User Config.
 
-`al sync` writes effective skills to `.agents/skills/` and `.claude/skills/` for enabled clients. Use `al dispatch options` to inspect each skill's name, scope and source. Check external dependencies of your own workflows separately.
+`al sync` writes effective skills to `.agents/skills/` and `.claude/skills/` for enabled clients. Use `al show` to inspect each skill's name, scope and source. Check external dependencies of your own workflows separately.
 
 
 ## Writing your own skills

@@ -136,7 +136,7 @@ exclude_instructions = ["style.md"]
 exclude_skills = ["reviewer"]
 ```
 
-Use `AL_NO_USER_CONFIG=1 al sync` for one project-only run. Benchmarks and repository tests isolate User Config automatically. `al doctor` reports the path, active items, shadowed names, unmatched exclusions and load errors. `al dispatch options` lists effective `skills` with `name`, `scope` (`user` or `project`) and `source` (`local` or `imported`).
+Use `AL_NO_USER_CONFIG=1 al sync` for one project-only run. Benchmarks and repository tests isolate User Config automatically. `al doctor` reports the path, active items, shadowed names, unmatched exclusions and load errors. Use `al show` or `al show --json` to inspect instructions and skills by name, scope, source and status.
 
 Use `al instructions <subcommand> --user-config` or `al skills <subcommand> --user-config` to manage user imports. See the [User Config reference](site/docs/reference.mdx#user-config) for examples.
 
