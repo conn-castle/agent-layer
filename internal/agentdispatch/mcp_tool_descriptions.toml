@@ -3,7 +3,7 @@
 # `{{wait_minutes}}` is replaced with the configured wait duration.
 
 [tools.dispatch_options]
-description = "List configured providers and model/reasoning-effort rules. Use al show --json to inspect effective instructions and skills."
+description = "List configured providers and model/reasoning-effort rules. For active skill names, run al show --json in the server's workspace with the same User Config environment."
 
 [tools.dispatch_start]
 description = "Start one asynchronous dispatch. Returns handle, invocation_id, and running state."

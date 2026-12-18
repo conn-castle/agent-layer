@@ -223,14 +223,6 @@ func filterEmptySkills(entries []fs.DirEntry, root string, readDir func(string) 
 	return kept, nil
 }
 
-// LoadSourcesReadOnlyForWorkspace loads the combined project and User Config
-// snapshot without acquiring the project lock, recovering interrupted project
-// imports, or pruning empty skill directories. Pending project import staging
-// fails loudly so read-only queries never mutate project state.
-func LoadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
-	return loadSourcesReadOnlyForWorkspace(ctx, sys, os.DirFS(configRoot), configRoot, workspaceRoot, env, projectlock.WithDirContext)
-}
-
 // LoadSourcesForShow reads both scopes without creating either lock file.
 func LoadSourcesForShow(ctx context.Context, sys System, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
 	if sys == nil {

@@ -34,20 +34,21 @@ func TestDispatchCLISessionSkillsFlagsAndOptions(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("al dispatch options: %v (stderr=%s)", err, stderr.String())
 	}
-	var options struct {
-		agentdispatch.OptionsResponse
-		Skills json.RawMessage `json:"skills"`
-	}
+	var options map[string]json.RawMessage
 	if err := json.Unmarshal(stdout.Bytes(), &options); err != nil {
 		t.Fatalf("decode options JSON: %v", err)
 	}
-	if options.Skills != nil {
-		t.Fatalf("unexpected top-level skills in dispatch options: %s", options.Skills)
+	if len(options) != 2 || options["agents"] == nil || options["reservations"] == nil {
+		t.Fatalf("expected only agents and reservations in dispatch options: %s", stdout.Bytes())
 	}
-	if len(options.Agents) != 5 {
-		t.Fatalf("expected 5 agents, got %d", len(options.Agents))
+	var agents []agentdispatch.AgentOption
+	if err := json.Unmarshal(options["agents"], &agents); err != nil {
+		t.Fatal(err)
 	}
-	for _, agent := range options.Agents {
+	if len(agents) != 5 {
+		t.Fatalf("expected 5 agents, got %d", len(agents))
+	}
+	for _, agent := range agents {
 		if !agent.SessionSkills.Supported || agent.SessionSkills.Reason != "" {
 			t.Errorf("options[%s].session_skills = %+v, want supported=true", agent.Agent, agent.SessionSkills)
 		}

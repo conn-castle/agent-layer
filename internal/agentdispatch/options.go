@@ -15,7 +15,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 	"github.com/conn-castle/agent-layer/internal/quota"
-	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
 
 // OptionsResponse describes the agents available for dispatch start.
@@ -131,7 +130,7 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 		ctx = context.Background()
 	}
 	workspaceRoot := effectiveWorkspaceRoot(root, req.WorkspaceRoot)
-	project, err := alsync.LoadSourcesReadOnlyForWorkspace(ctx, alsync.RealSystem{}, root, workspaceRoot, env)
+	project, err := config.LoadProjectConfigForWorkspace(root, workspaceRoot)
 	if err != nil {
 		return nil, exitError(ExitConfig, err.Error())
 	}

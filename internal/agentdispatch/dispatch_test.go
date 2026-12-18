@@ -175,9 +175,13 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\
 func TestBuildOptionsJSONShape(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{AntigravityModel: "Gemini 3.1 Pro (High)"})
+	// Provider discovery must work despite invalid User Config and a pending skill import.
+	xdg := t.TempDir()
+	writeTestFile(t, filepath.Join(xdg, "agent-layer", "config.toml"), "[invalid", 0o600)
+	writeTestFile(t, filepath.Join(config.DefaultPaths(root).ImportedSkillsDir, ".staging", "keep"), "keep", 0o600)
 	options, err := BuildOptions(OptionsRequest{
 		Root: root,
-		Env:  []string{},
+		Env:  []string{config.EnvXDGConfigHome + "=" + xdg, config.EnvNoUserConfig + "="},
 		LookPath: func(string) (string, error) {
 			return "/bin/mock", nil
 		},

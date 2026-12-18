@@ -546,15 +546,17 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 	// 3. MCP dispatch_options + dispatch_start tri-state JSON observing real provider argv.
 	mcpSession := newMCPTestSession(t, newMCPTestTools(root, baseEnv...))
 	optData, _ := json.Marshal(callMCPTool(t, mcpSession, ToolOptions, map[string]any{}).StructuredContent)
-	var mcpOpts struct {
-		OptionsResponse
-		Skills json.RawMessage `json:"skills"`
+	var options map[string]json.RawMessage
+	mustNoErr(t, json.Unmarshal(optData, &options))
+	if len(options) != 2 || options["agents"] == nil || options["server"] == nil {
+		t.Fatalf("expected only agents and server in dispatch_options: %s", optData)
 	}
-	mustNoErr(t, json.Unmarshal(optData, &mcpOpts))
-	if mcpOpts.Skills != nil || len(mcpOpts.Agents) == 0 {
-		t.Fatalf("expected agents and no top-level skills in dispatch_options: %s", optData)
+	var agents []AgentOption
+	mustNoErr(t, json.Unmarshal(options["agents"], &agents))
+	if len(agents) == 0 {
+		t.Fatal("dispatch_options returned no agents")
 	}
-	for _, a := range mcpOpts.Agents {
+	for _, a := range agents {
 		if !a.SessionSkills.Supported {
 			t.Fatalf("MCP dispatch_options[%s].session_skills.supported = false", a.Agent)
 		}
@@ -592,38 +594,20 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 	}
 }
 
-func TestDispatchOptionsAndSessionSkillsWithUserConfig(t *testing.T) {
+func TestSessionSkillsWithUserConfig(t *testing.T) {
 	xdgRoot := t.TempDir()
 	userDir := filepath.Join(xdgRoot, "agent-layer")
 	mustNoErr(t, config.InitUserConfig(userDir))
-	for _, name := range []string{"playwright", "shared-skill", "excluded-skill"} {
+	for _, name := range []string{"playwright", "excluded-skill"} {
 		writeSkillFixture(t, filepath.Join(userDir, "skills"), name)
 	}
 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	cfgPath := config.DefaultPaths(root).ConfigPath
 	writeTestFile(t, cfgPath, readTestFile(t, cfgPath)+"\n[user_config]\nexclude_skills = [\"excluded-skill\"]\n", 0o600)
-	for _, name := range []string{"shared-skill", "repo-skill"} {
-		writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), name)
-	}
-	seedImportedSkill(t, root, "imported-skill")
+	writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), "repo-skill")
 
 	env := []string{config.EnvXDGConfigHome + "=" + xdgRoot, config.EnvNoUserConfig + "="}
-	alwaysFound := func(string) (string, error) { return "/bin/mock", nil }
-	_, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
-	mustNoErr(t, err)
-	if _, statErr := os.Stat(filepath.Join(root, ".agent-layer", "sync.lock")); !os.IsNotExist(statErr) {
-		t.Fatalf("read-only BuildOptions created project lock: %v", statErr)
-	}
-	projStaging := filepath.Join(root, ".agent-layer", "skills-imported", ".staging")
-	writeTestFile(t, filepath.Join(projStaging, "keep"), "keep", 0o600)
-	if _, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup}); err == nil || !strings.Contains(err.Error(), "unfinished project import transaction") {
-		t.Fatalf("BuildOptions with pending staging err = %v", err)
-	}
-	if _, statErr := os.Stat(filepath.Join(projStaging, "keep")); statErr != nil {
-		t.Fatalf("BuildOptions mutated pending project staging: %v", statErr)
-	}
-	mustNoErr(t, os.RemoveAll(projStaging))
 	disabledEnv := []string{config.EnvXDGConfigHome + "=" + xdgRoot, config.EnvNoUserConfig + "=1"}
 	// Worker env propagation and Reserve both honor caller Env even when host env differs.
 	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
