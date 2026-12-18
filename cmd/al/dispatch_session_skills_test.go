@@ -34,9 +34,15 @@ func TestDispatchCLISessionSkillsFlagsAndOptions(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("al dispatch options: %v (stderr=%s)", err, stderr.String())
 	}
-	var options agentdispatch.OptionsResponse
+	var options struct {
+		agentdispatch.OptionsResponse
+		Skills json.RawMessage `json:"skills"`
+	}
 	if err := json.Unmarshal(stdout.Bytes(), &options); err != nil {
 		t.Fatalf("decode options JSON: %v", err)
+	}
+	if options.Skills != nil {
+		t.Fatalf("unexpected top-level skills in dispatch options: %s", options.Skills)
 	}
 	if len(options.Agents) != 5 {
 		t.Fatalf("expected 5 agents, got %d", len(options.Agents))

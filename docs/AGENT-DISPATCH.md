@@ -151,7 +151,7 @@ al dispatch cancel <handle-or-invocation-id>
 `options` returns the known dispatch agents, their current availability, configured
 defaults, and supported model and reasoning-effort overrides.
 
-`al dispatch options` returns a top-level `skills` array for the composed configuration. Each entry has `name`, `scope` (`project` or `user`) and `source` (`local` or `imported`). Use these names for skill filters. Project skills shadow same-name User Config skills. User instructions precede project instructions, with separate ordering in each scope.
+Run `al show` to inspect effective instructions and skills. For skill filters, use names from `al show --json` where `skills[].status` is `active`. Project skills shadow same-name User Config skills. User instructions precede project instructions, with separate ordering in each scope.
 
 Model suggestions are discovered from the installed Claude, Codex, Grok,
 Antigravity, Muse, and Copilot CLI harnesses, concurrently and without sync or an

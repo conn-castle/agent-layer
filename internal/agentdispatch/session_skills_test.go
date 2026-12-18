@@ -546,8 +546,14 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 	// 3. MCP dispatch_options + dispatch_start tri-state JSON observing real provider argv.
 	mcpSession := newMCPTestSession(t, newMCPTestTools(root, baseEnv...))
 	optData, _ := json.Marshal(callMCPTool(t, mcpSession, ToolOptions, map[string]any{}).StructuredContent)
-	var mcpOpts OptionsResponse
+	var mcpOpts struct {
+		OptionsResponse
+		Skills json.RawMessage `json:"skills"`
+	}
 	mustNoErr(t, json.Unmarshal(optData, &mcpOpts))
+	if mcpOpts.Skills != nil || len(mcpOpts.Agents) == 0 {
+		t.Fatalf("expected agents and no top-level skills in dispatch_options: %s", optData)
+	}
 	for _, a := range mcpOpts.Agents {
 		if !a.SessionSkills.Supported {
 			t.Fatalf("MCP dispatch_options[%s].session_skills.supported = false", a.Agent)
@@ -604,19 +610,8 @@ func TestDispatchOptionsAndSessionSkillsWithUserConfig(t *testing.T) {
 
 	env := []string{config.EnvXDGConfigHome + "=" + xdgRoot, config.EnvNoUserConfig + "="}
 	alwaysFound := func(string) (string, error) { return "/bin/mock", nil }
-	wantSkills := []SkillOption{
-		{Name: "imported-skill", Scope: "project", Source: "imported"},
-		{Name: "playwright", Scope: "user", Source: "local"},
-		{Name: "repo-skill", Scope: "project", Source: "local"},
-		{Name: "review-plan", Scope: "project", Source: "local"},
-		{Name: "shared-skill", Scope: "project", Source: "local"},
-	}
-
-	opts, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
+	_, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
 	mustNoErr(t, err)
-	if !slices.Equal(opts.Skills, wantSkills) {
-		t.Fatalf("BuildOptions.Skills = %+v, want %+v", opts.Skills, wantSkills)
-	}
 	if _, statErr := os.Stat(filepath.Join(root, ".agent-layer", "sync.lock")); !os.IsNotExist(statErr) {
 		t.Fatalf("read-only BuildOptions created project lock: %v", statErr)
 	}
@@ -629,19 +624,7 @@ func TestDispatchOptionsAndSessionSkillsWithUserConfig(t *testing.T) {
 		t.Fatalf("BuildOptions mutated pending project staging: %v", statErr)
 	}
 	mustNoErr(t, os.RemoveAll(projStaging))
-	mcpSession := newMCPTestSession(t, newMCPTestTools(root, env...))
-	optData, _ := json.Marshal(callMCPTool(t, mcpSession, ToolOptions, map[string]any{}).StructuredContent)
-	var mcpOpts OptionsResponse
-	mustNoErr(t, json.Unmarshal(optData, &mcpOpts))
-	if !slices.Equal(mcpOpts.Skills, wantSkills) {
-		t.Fatalf("MCP dispatch_options.Skills = %+v, want %+v", mcpOpts.Skills, wantSkills)
-	}
 	disabledEnv := []string{config.EnvXDGConfigHome + "=" + xdgRoot, config.EnvNoUserConfig + "=1"}
-	disabledOpts, err := BuildOptions(OptionsRequest{Root: root, Env: disabledEnv, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
-	mustNoErr(t, err)
-	if slices.ContainsFunc(disabledOpts.Skills, func(s SkillOption) bool { return s.Scope == "user" }) {
-		t.Fatalf("AL_NO_USER_CONFIG=1 leaked user skill: %+v", disabledOpts.Skills)
-	}
 	// Worker env propagation and Reserve both honor caller Env even when host env differs.
 	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
 	t.Setenv(config.EnvNoUserConfig, "")

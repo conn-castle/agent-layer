@@ -222,7 +222,7 @@ Tools from explicitly attached servers run without interactive approval prompts 
 
 ### Session-scoped skills
 
-`al dispatch options` returns a top-level `skills` array for the composed configuration. Each entry has `name`, `scope` (`project` or `user`) and `source` (`local` or `imported`). Use these names for skill filters. Project skills shadow same-name User Config skills. User instructions precede project instructions, with separate ordering in each scope.
+Run `al show` to inspect effective instructions and skills. For skill filters, use names from `al show --json` where `skills[].status` is `active`. Project skills shadow same-name User Config skills. User instructions precede project instructions, with separate ordering in each scope.
 
 Restrict which effective skills a conversation loads without modifying shared checkout skill directories:
 

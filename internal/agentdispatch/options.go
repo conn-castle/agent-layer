@@ -18,24 +18,14 @@ import (
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
 
-// OptionsResponse describes the agents and effective skills that may be
-// selected by dispatch start.
+// OptionsResponse describes the agents available for dispatch start.
 type OptionsResponse struct {
 	Agents []AgentOption `json:"agents"`
-	Skills []SkillOption `json:"skills"`
 	// Reservations describes CLI reservation features supported by this binary.
 	// It is omitted on MCP responses because reservations are CLI-only.
 	Reservations *ReservationOptions `json:"reservations,omitempty"`
 	// Server is present only on MCP responses, describing the long-lived process.
 	Server *ServerCode `json:"server,omitempty"`
-}
-
-// SkillOption describes one effective skill available to dispatch start
-// (including --skill and --allow-skill) along with its scope and source origin.
-type SkillOption struct {
-	Name   string `json:"name"`
-	Scope  string `json:"scope"`
-	Source string `json:"source"`
 }
 
 // ReservationOptions describes the CLI reservation modes supported by this binary.
@@ -162,29 +152,12 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	}
 	options := &OptionsResponse{
 		Agents:       agents,
-		Skills:       buildSkillOptions(project.Skills),
 		Reservations: &ReservationOptions{Start: true, Continue: true},
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	return options, nil
-}
-
-func buildSkillOptions(skills []config.Skill) []SkillOption {
-	out := make([]SkillOption, 0, len(skills))
-	for _, skill := range skills {
-		source := "local"
-		if skill.Imported {
-			source = "imported"
-		}
-		out = append(out, SkillOption{
-			Name:   skill.Name,
-			Scope:  string(skill.Scope),
-			Source: source,
-		})
-	}
-	return out
 }
 
 // WriteOptions renders the discovery contract as one JSON object.
