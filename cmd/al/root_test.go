@@ -2,8 +2,16 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 )
 
 func TestRootHelp(t *testing.T) {
@@ -20,4 +28,84 @@ func TestRootHelp(t *testing.T) {
 	if !strings.Contains(out.String(), "Agent Layer") {
 		t.Fatalf("expected help output, got %q", out.String())
 	}
+}
+
+func TestShow(t *testing.T) {
+	root := t.TempDir()
+	writeTestRepo(t, root)
+	t.Chdir(root)
+	t.Setenv(config.EnvNoUserConfig, "")
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	user := config.UserPaths(filepath.Join(xdg, "agent-layer"))
+	project := config.DefaultPaths(root)
+	run := func(flags ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		require.NoError(t, execute(t.Context(), append([]string{"al", "show"}, flags...), &out, &out))
+		return out.String()
+	}
+	require.Contains(t, run(), "User Config: missing")
+	require.NoDirExists(t, user.BaseDir)
+	write := func(path, body string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600)) // #nosec G703 -- paths are confined to test-owned temporary directories.
+	}
+	write(filepath.Join(root, "AGENTS.md"), "stale")
+	write(user.InstructionsLockPath, `{"version":2,"instructions":[{
+ "name":"00_rules.md","repository":"local-repo","selector":"00_rules.md","selected_path":"00_rules.md",
+ "resolved_ref":"main","ref_kind":"branch","tracking":"tracked",
+ "commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "tree_hash":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}]}`)
+	write(user.ConfigPath, `[[instructions.imports]]
+repository="local-repo"
+selectors=["00_rules.md"]
+order=1
+[[instructions.local]]
+selectors=["first.md"]
+order=10
+`)
+	write(filepath.Join(user.ImportedInstructionsDir, "00_rules.md"), "shadowed")
+	write(filepath.Join(user.InstructionsDir, "first.md"), "user text")
+	write(filepath.Join(user.SkillsDir, "beta", "SKILL.md"), "---\nname: beta\ndescription: test\n---\nDo it.")
+	cfg, err := os.ReadFile(project.ConfigPath)
+	require.NoError(t, err)
+	write(project.ConfigPath, string(cfg)+"\n[user_config]\nexclude_skills=['beta']\n")
+	require.JSONEq(t, fmt.Sprintf(`{
+ "schema_version":1,"user_config":{"path":%q,"status":"active"},
+ "instructions":[
+ {"name":"first.md","scope":"user","source":"local","status":"active"},
+ {"name":"00_rules.md","scope":"project","source":"local","status":"active"},
+ {"name":"00_rules.md","scope":"user","source":"imported","status":"shadowed"}],
+ "skills":[
+ {"name":"alpha","scope":"project","source":"local","status":"active"},
+ {"name":"beta","scope":"user","source":"local","status":"excluded"}]}`, user.ConfigPath), run("--json"))
+	require.Contains(t, run(), "beta (user, local, excluded)")
+	require.Equal(t, `<!--
+  GENERATED FILE
+  Source: configured local and imported instructions (numeric order)
+  Regenerate: al sync
+-->
+
+<!-- BEGIN: first.md -->
+user text
+<!-- END: first.md -->
+
+<!-- BEGIN: 00_rules.md -->
+base
+<!-- END: 00_rules.md -->
+`, run("--rendered"))
+	for _, dir := range []string{project.BaseDir, user.BaseDir} {
+		require.NoFileExists(t, projectlock.DirPath(dir))
+	}
+	data, err := os.ReadFile("AGENTS.md")
+	require.NoError(t, err)
+	require.Equal(t, "stale", string(data))
+	write(project.ConfigPath, string(cfg)+"\n[user_config]\nenabled=false\n")
+	require.Contains(t, run("--json"), "disabled_by_project")
+	t.Setenv(config.EnvNoUserConfig, "1")
+	require.Contains(t, run("--json"), "disabled_by_env")
+	require.Error(t, execute(t.Context(), []string{"al", "show", "--json", "--rendered"}, os.Stdout, os.Stderr))
 }

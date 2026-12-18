@@ -261,6 +261,7 @@ func TestShouldBypassDispatch(t *testing.T) {
 	}{
 		{name: "No subcommand", args: []string{"al"}, want: false},
 		{name: "Init command", args: []string{"al", "init"}, want: true},
+		{name: "Offline show", args: []string{"al", "--quiet", "show", "--json"}, want: true},
 		{name: "Update command", args: []string{"al", "update"}, want: true},
 		{name: "Upgrade command", args: []string{"al", "upgrade"}, want: true},
 		{name: "Non-init command", args: []string{"al", "doctor"}, want: false},

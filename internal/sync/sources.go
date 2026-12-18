@@ -97,6 +97,10 @@ func loadSourcesLockedForWorkspaceWithEnv(ctx context.Context, sys System, fsys 
 // user-scope lock, resolving User Config settings from env when non-nil.
 // Callers holding the project lock keep the ProjectLock -> UserLock ordering.
 func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string) error {
+	return composeUserConfig(ctx, sys, project, env, true)
+}
+
+func composeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string, lockUser bool) error {
 	// When neither an absolute XDG_CONFIG_HOME nor a home directory is
 	// available (e.g. `env -i`), User Config is absent so ordinary project
 	// sync/launch/dispatch preserve zero-breaking-change behavior.
@@ -117,7 +121,7 @@ func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectC
 			return existsErr
 		}
 		if exists {
-			err = projectlock.WithDirContext(ctx, sys, resolvedDir, func() error {
+			load := func() error {
 				pending, stagingErr := skilljournal.HasPendingStagingInDir(resolvedDir)
 				if stagingErr != nil {
 					return stagingErr
@@ -132,7 +136,12 @@ func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectC
 				var loadErr error
 				loadedUser, loadErr = config.LoadUserConfig(resolvedDir)
 				return loadErr
-			})
+			}
+			if lockUser {
+				err = projectlock.WithDirContext(ctx, sys, resolvedDir, load)
+			} else {
+				err = load()
+			}
 			if err != nil {
 				return err
 			}
@@ -209,6 +218,15 @@ func removeEmptyDeployedSkillDirs(sys System, root string) error {
 // imports, or pruning empty skill directories. Pending project import staging
 // fails loudly so read-only queries never mutate project state.
 func LoadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
+	return loadSourcesReadOnlyForWorkspace(ctx, sys, configRoot, workspaceRoot, env, true)
+}
+
+// LoadSourcesForShow reads both scopes without creating either lock file.
+func LoadSourcesForShow(ctx context.Context, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
+	return loadSourcesReadOnlyForWorkspace(ctx, RealSystem{}, configRoot, workspaceRoot, nil, false)
+}
+
+func loadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string, lockUser bool) (*config.ProjectConfig, error) {
 	if sys == nil {
 		return nil, fmt.Errorf(messages.SyncSystemRequired)
 	}
@@ -229,7 +247,7 @@ func LoadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, configRoot
 	if err != nil {
 		return nil, err
 	}
-	if err := ComposeUserConfig(ctx, sys, project, env); err != nil {
+	if err := composeUserConfig(ctx, sys, project, env, lockUser); err != nil {
 		return nil, err
 	}
 	return project, nil

@@ -387,8 +387,9 @@ func ComposeUserConfig(project *ProjectConfig, user *LoadedUserConfig, userDir s
 		key := normalizeInstructionNameKey(inst.Name)
 		if _, excluded := instrExcludes[key]; excluded {
 			instrExcludes[key] = true
+			report.ExcludedInstructions = append(report.ExcludedInstructions, ExcludedItem{Name: inst.Name, Imported: inst.Imported})
 		} else if source, shadowed := projectInstructions[key]; shadowed {
-			report.ShadowedInstructions = append(report.ShadowedInstructions, ShadowedItem{Name: inst.Name, ProjectSource: source})
+			report.ShadowedInstructions = append(report.ShadowedInstructions, ShadowedItem{Name: inst.Name, Imported: inst.Imported, ProjectSource: source})
 		} else {
 			userInstructions = append(userInstructions, inst)
 			report.ComposedInstructions = append(report.ComposedInstructions, inst.Name)
@@ -403,8 +404,9 @@ func ComposeUserConfig(project *ProjectConfig, user *LoadedUserConfig, userDir s
 		key := skilltree.NormalizeName(skill.Name)
 		if _, excluded := skillExcludes[key]; excluded {
 			skillExcludes[key] = true
+			report.ExcludedSkills = append(report.ExcludedSkills, ExcludedItem{Name: skill.Name, Imported: skill.Imported})
 		} else if source, shadowed := projectSkills[key]; shadowed {
-			report.ShadowedSkills = append(report.ShadowedSkills, ShadowedItem{Name: skill.Name, ProjectSource: source})
+			report.ShadowedSkills = append(report.ShadowedSkills, ShadowedItem{Name: skill.Name, Imported: skill.Imported, ProjectSource: source})
 		} else {
 			composedSkills = true
 			project.Skills = append(project.Skills, skill)

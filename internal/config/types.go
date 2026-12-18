@@ -370,6 +370,7 @@ var LegacySkillProjections = []LegacySkillProjection{
 
 // InstructionFile holds a single instruction fragment.
 type InstructionFile struct {
+	Imported   bool
 	Name       string
 	Content    string
 	SourcePath string
@@ -392,9 +393,16 @@ type Skill struct {
 	Scope Scope
 }
 
+// ExcludedItem records a user source explicitly excluded by the project.
+type ExcludedItem struct {
+	Name     string
+	Imported bool
+}
+
 // ShadowedItem records a user-scoped instruction or skill shadowed by a
 // same-named item in Project Config.
 type ShadowedItem struct {
+	Imported      bool
 	Name          string
 	ProjectSource string
 }
@@ -410,6 +418,8 @@ type UserConfigReport struct {
 	ComposedSkills               []string
 	ShadowedInstructions         []ShadowedItem
 	ShadowedSkills               []ShadowedItem
+	ExcludedInstructions         []ExcludedItem
+	ExcludedSkills               []ExcludedItem
 	UnmatchedExcludeInstructions []string
 	UnmatchedExcludeSkills       []string
 }
