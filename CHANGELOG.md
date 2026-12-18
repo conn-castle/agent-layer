@@ -3,6 +3,24 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.10.0 - 2026-12-18
+
+### Added
+- Run `al init --user-config` to share instructions and skills across projects. User instructions run first. Project files take precedence when instruction filenames or skill names match. Projects can exclude individual items or disable User Config (#655).
+- `al inspect` lists effective instructions and skills offline, including their sources and whether they are active, shadowed or excluded. Use `--rendered` to preview AGENTS.md or `--json` for scripts (#659, #661).
+
+### Changed
+- `al wizard` now runs offline with bundled skills and accepts custom models. Agent Dispatch is opt-in. `al doctor` checks live model availability and reports User Config load errors, shadowed items and unmatched exclusions (#658).
+- `al dispatch options` and MCP `dispatch_options` no longer return `skills` or load User Config to list providers (#660).
+
+### Fixed
+- Antigravity quota checks and benchmarks now prefer the unified OAuth token when available (#654).
+
+### Upgrade notes
+- `safe auto` from v1.9.7. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers. No migration operations are required.
+- `breaking/manual` for scripts that read `skills` from dispatch options. Run `al inspect --json` in the dispatch workspace with the same User Config environment and select names where `skills[].status` is `active`.
+- `needs review` for `al wizard --answers` users. Update prompt keys and remove obsolete choices as described in the upgrade guide. Benchmark users should install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.10.0`.
+
 ## v1.9.7 - 2026-12-16
 
 ### Changed
