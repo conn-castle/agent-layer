@@ -11,7 +11,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/terminal"
-	"github.com/conn-castle/agent-layer/internal/updatewarn"
 	"github.com/conn-castle/agent-layer/internal/wizard"
 )
 
@@ -70,8 +69,6 @@ func newWizardCmd() *cobra.Command {
 				}
 				return nil
 			}
-
-			updatewarn.WarnIfOutdated(cmd.Context(), Version, cmd.ErrOrStderr())
 
 			pinned, err := resolvePinVersion("", Version)
 			if err != nil {

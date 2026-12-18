@@ -209,14 +209,10 @@ func run(root string, opts Options) error {
 		if err := inst.upgrades().ensureBaseDirs(); err != nil {
 			return err
 		}
-		// scanUnknowns is a no-op for init (init requires no prior .agent-layer/),
-		// but is kept for symmetry and defensive coverage.
-		if err := inst.scanUnknowns(); err != nil {
-			return err
-		}
 		steps := []func() error{
 			inst.writeVersionFile,
 			inst.templates().writeTemplateFiles,
+			inst.templates().seedExistingMemoryTemplates,
 			inst.updateGitignore,
 			inst.writeVSCodeLaunchers,
 		}

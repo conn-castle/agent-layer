@@ -371,7 +371,7 @@ func TestWriteTemplateFile_GitignoreBlockTrackingOnlyChangeIsNoop(t *testing.T) 
 
 func customizeGitignoreTracking(content string) string {
 	customized := strings.Replace(content, AgentLayerGitignorePattern, "# "+AgentLayerGitignorePattern, 1)
-	return strings.Replace(customized, "# "+DocsAgentLayerGitignorePattern, DocsAgentLayerGitignorePattern, 1)
+	return customized + DocsAgentLayerGitignorePattern + "\n"
 }
 
 func TestGitignoreTrackingSettings(t *testing.T) {

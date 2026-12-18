@@ -28,8 +28,7 @@ This repo is built around determinism: the same inputs should produce the same c
 ```
 
 ## Daily workflow
-- Use the commands in `docs/agent-layer/COMMANDS.md` for format, lint, test, coverage reporting, and release builds.
-- Prefer `make` targets (see `docs/agent-layer/COMMANDS.md`) instead of running `goimports` / `golangci-lint` directly; tools are installed repo-locally under `.tools/bin` so you do not need to edit your shell PATH. This avoids “works on my machine” drift and keeps local output aligned with CI.
+- Use `make help` to find formatting, lint, test, coverage and release targets.
 - Use `make dev` for the fast local formatting and lint loop. Run `./scripts/setup.sh` or `make tools` first. Use `make test` for the global test gate and `make coverage` for diagnostic coverage reporting, and use `make ci` as the complete local/pre-PR verification command (hosted CI runs the same target).
 - **Template sources live in `internal/templates/`**, not in `.agent-layer/`. The `.agent-layer/` directory is the *install output* created by `al init`/`al upgrade` in target repos. When adding or editing templates (memory files, operator skills, config), always edit the source in `internal/templates/`. If you change installer templates, run `al upgrade` in a target repo to apply the updated templates. For scratch-project testing, run `make al-dev-build` in this checkout, then invoke the absolute path printed by `make -s al-dev-path` with `AL_DEV_EXECUTABLE` set to that path and `AL_DEV_BYPASS_VERSION_DISPATCH=1` and `AL_DEV_SOURCE_ROOT` set to the scratch project's absolute configuration root; use `upgrade` for an existing project or `init` for a fresh one.
 - If template-managed file semantics change for release upgrades, regenerate the release manifest: `./scripts/generate-template-manifest.sh --tag vX.Y.Z`.
@@ -178,18 +177,11 @@ to create it on fresh clones, including this repo's instruction ordering.
 Applying the profile to an existing configuration would replace that configuration.
 Upgrade with `make al-upgrade`: it adds this checkout's tracked sources to the
 gitignored `.agent-layer/upgrade-keep-list` so upgrade does not offer to delete
-them, and removes the unmodified `docs/agent-layer/ISSUES.md` template that
-upgrade restores.
+them.
 `al init` is for projects without an existing `.agent-layer/` directory.
 Configuration, credentials, generated client files, and run evidence stay local.
 
-For work on Agent Layer itself, use
-[GitHub Issues](https://github.com/conn-castle/agent-layer/issues) for defects and
-deferred engineering concerns. The local instruction source
-`.agent-layer/instructions/04_conventions.md` redirects shared skills' file-based
-issue-log workflows to GitHub; shared upstream skills are unchanged. The absence
-of `docs/agent-layer/ISSUES.md` is intentional. Product memory templates and their
-tests still support that file in other projects.
+For work on Agent Layer itself, track defects and deferred engineering concerns in [GitHub Issues](https://github.com/conn-castle/agent-layer/issues).
 
 Run this checkout through the development launchers:
 ```bash
@@ -220,8 +212,8 @@ git init "$scratch_repo"
 Notes:
 - `init` seeds fresh target projects that have no `.agent-layer/` directory.
   This source checkout uses the repo profile described above instead.
-- `init` prompts to run the setup wizard by default; pass `--no-wizard` to skip (non-interactive shells skip automatically). The wizard can seed instruction files, `docs/agent-layer/` memory files/templates, and catalog skills (including Git-backed development skills).
-- `sync` is optional because `al <client>` always syncs before launch.
+- Interactive `al init` offers to run `al wizard`. Skip it with `--no-wizard` or run it later. Bare init creates empty instruction and skill directories. The wizard offers four embedded skills offline — `dispatch-agent`, `skill-sync`, `instruction-sync` and `benchmark`. Select a skill to install or repair its project directory. Deselecting an installed catalog skill removes that directory. Use `al instructions` and `al skills` for explicit Git imports.
+- Linked worktrees run full sync on first use. Later launches and dispatches automatically refresh instruction shims and skill roots when User Config changes. Run `al sync` in the worktree to apply changes from the main checkout and refresh other generated files. Dispatch from a subdirectory reuses the canonical skill projections at the workspace root.
 - `./scripts/setup.sh` is only for tool + hook setup, not required just to run the CLI.
 
 ## Hidden maintenance commands
@@ -370,7 +362,7 @@ make coverage
 Notes:
 - `make dev` formats Go source and runs golangci-lint. It does not run tests, coverage, or the full CI suite.
 - Use `make test` for the global test suite and `make coverage` to inspect coverage without a percentage gate.
-- `make test` and `make coverage` use `gotestsum` (installed via `make tools`) to print concise per-package output and the path of that run's complete logs; see `docs/agent-layer/COMMANDS.md`.
+- `make test` and `make coverage` use `gotestsum` (installed via `make tools`) to print concise per-package output and the path of that run's complete logs.
 - `make lint` and `make test` fail fast if tools are missing; run `make tools` once per clone.
 
 ## Full local verification (closest CI parity)
@@ -380,21 +372,44 @@ make release-dist AL_VERSION=ci DIST_DIR=dist
 ```
 Note: `make ci` is the complete local/pre-PR verification gate and the same target hosted CI runs. It includes `make tidy-check`, which fails if `go.mod` or `go.sum` would change. While you are actively editing dependencies, use `make test`, `make lint`, and `make coverage` instead. `make ci` expects tools to be installed via `make tools`. The `make release-dist ...` command mirrors CI's dry-run release artifact build.
 
-## Managing instructions
+## Managing instructions and skills
 
-Reusable rules and memory instructions live in `nicholasjconn/skills` at
-`instructions/rules.md` and `instructions/memory.md`. They use the shared skill
-import lifecycle with a regular-file boundary. Agent Layer bundles only the
-AL-specific `instruction-sync` guidance skill, source metadata, and memory-doc
-seeds; software upgrades never refresh reusable instruction bodies.
+### User Config
 
-Each imported or local config block declares one exact Markdown selector and
-one required nonnegative scalar order. Global uniqueness covers both tiers.
+Use **Project Config** in `.agent-layer/` for team settings. For personal instructions and skills shared across repositories, run these commands from any directory. They use the installed CLI independently of repository version pins.
+
+```bash
+al init --user-config
+al instructions status --user-config --all
+al skills status --user-config --all
+```
+
+On Linux and macOS the user directory is `$XDG_CONFIG_HOME/agent-layer/`, defaulting to `~/.config/agent-layer/`. Agent Layer never uses `~/.agent-layer/` for User Config. Initialization creates `config.toml`, `instructions/` and `skills/`. Only `[instructions]` and `[skills]` are allowed. Other sections fail validation. Keep agents, approvals, MCP servers and secrets in the project.
+
+`al sync`, client launches and dispatch compose local and already imported files offline. User instructions run first in their own numeric order, then project instructions in project order. Project Config wins when instruction filenames or skill names match after normalization. Linked worktrees automatically refresh instruction shims and skill projections when User Config changes. A separate user lock coordinates reads and writes across projects.
+
+To omit individual user items, add this to `.agent-layer/config.toml`. Set `enabled = false` to disable the entire user layer for this project.
+
+```toml
+[user_config]
+enabled = true
+exclude_instructions = ["style.md"]
+exclude_skills = ["reviewer"]
+```
+
+Use `AL_NO_USER_CONFIG=1 al sync` for one project-only run. Benchmarks and repository tests isolate User Config automatically. `al doctor` reports the path, active items, shadowed names, unmatched exclusions and load errors. `al dispatch options` lists effective `skills` with `name`, `scope` (`user` or `project`) and `source` (`local` or `imported`).
+
+Use `al instructions <subcommand> --user-config` and `al skills <subcommand> --user-config` for machine-level imports. For tests that exercise composition, set a temporary `XDG_CONFIG_HOME` and clear `AL_NO_USER_CONFIG` explicitly.
+
+### Instruction order
+
+Each imported or local instruction block declares one exact Markdown selector and
+one required nonnegative scalar order. Order must be unique across local and imported files in each scope.
 Order affects projection only, independently of repository/ref identity and
 lock versions. Skills retain grouped selectors and wildcard behavior.
 
 With an existing config, upgrade requires explicit local instruction orders before writing. When config is absent, upgrade seeds the template so the wizard can finish a tracked partial install. Supported wizard,
-profile, preview, and benchmark freezing paths retain `MigrateInstructionOrder(FS)`
+profile and preview paths retain `MigrateInstructionOrder(FS)`
 for fresh and supported layouts. Sync never assigns orders or fetches content.
 
 ### Upgrade and migration internals
@@ -469,7 +484,3 @@ and config default/key operations remain available for supported upgrades.
 
 - If `go mod download` fails due to proxy access, ensure your network can reach `proxy.golang.org` or set `GOPROXY=direct` temporarily.
 - If Go reports a cache permission error, inspect the active paths with `go env GOCACHE GOMODCACHE` and resolve access to those shared caches. If alternate paths are necessary, choose stable, writable paths outside individual checkouts.
-
-General skill authoring lives in `nicholasjconn/skills`: seven development and three tool trees. Agent Layer embeds only the catalog coordinates and `dispatch-agent`, `skill-sync`, and `benchmark` content. Supporting files and script behavioral tests travel inside each external skill; `ship-pr/tests` is a standalone standard-library-only Go module with a test-only CI gate in the destination. Product integration tests use minimal local Git fixtures and inherited Git URL rewriting, without duplicating production scripts.
-
-`al benchmark init` fetches and freezes all seven exact development paths before publishing a study. `--skills-ref` selects a reproducible Git input. `treatment/skills-source.json` records source repository, selected paths, resolved ref/commit, and canonical tree hashes; `study.toml` declares it as an optional content-addressed input. Existing studies without that field remain compatible and never fetch on run/replay. Project-input audit snapshots stay separate from clean external treatment inputs.

@@ -19,22 +19,22 @@ Agent Layer is repo-local. Each repository can have different safety rules, tool
 - [Approvals and safety](#approvals-and-safety)
 - [MCP servers](#mcp-servers)
 - [Agent Dispatch](#agent-dispatch)
-- [Project memory](#project-memory)
+- [User Config](#user-config)
 - [Version pinning](#version-pinning)
 
 ## Single source of truth
 
-Agent Layer stores instructions, skills, approvals, and MCP server configuration under `.agent-layer/`, then writes them into each client's native format. Define the behavior once and regenerate client files instead of copying config by hand.
+Agent Layer combines Project Config under `.agent-layer/` with optional machine-level [User Config](#user-config), then writes them into each client's native format. Define the behavior once and regenerate client files instead of copying config by hand.
 
 Every client expects different files and conventions. If you edit those files directly, they fall out of sync. With Agent Layer, you edit `.agent-layer/` and treat generated client files as disposable except for documented shared native state.
 
 That changes day-to-day work: the same rules apply across tools, changes are reviewable in git, and debugging starts in `.agent-layer/` instead of multiple client formats.
 
-Agent Layer also prefers explicit settings. If something matters, it is usually spelled out (for example `enabled = true/false`) rather than left to an implicit default. That is what lets teams trust that the same repo and the same pinned version produce the same behavior.
+Shared settings belong in Project Config. Use [User Config](#user-config) for machine-specific additions.
 
 ### What is canonical
 
-The files you edit live in `.agent-layer/`:
+Edit project sources under `.agent-layer/`.
 
 - `config.toml` for structured configuration
 - `instructions/` for project-local rules and `instructions-imported/` for Git-backed Markdown imports, with explicit numeric order in `config.toml`
@@ -72,7 +72,7 @@ This split is deliberate. You can wipe generated files and rebuild them when som
 
 In a manual setup, every client becomes its own configuration. You change a rule in one place and forget another. Approvals diverge, MCP servers go missing, and agents behave inconsistently.
 
-Agent Layer avoids that by writing managed values from `.agent-layer/` only. Generated outputs can be deleted and recreated; shared client settings keep native values outside Agent Layer's managed paths.
+Agent Layer composes project and user sources before writing client files. Shared client settings retain native values outside managed paths.
 
 ### Anti-patterns to avoid
 
@@ -335,48 +335,32 @@ Agent Dispatch lets an agent, person, or script start a headless provider conver
 
 Agents access dispatch through Agent Layer's built-in `agent-layer` MCP server, while humans and scripts use matching `al dispatch` commands. Both use the same lifecycle and results. In linked Git worktrees, conversations run in the worktree while durable state lives in the main checkout (`wait`, `inspect`, `output`, and `cancel` work from any checkout even after worktree removal, while `continue` stays anchored to the original live worktree). See [Agent Dispatch](./agent-dispatch.mdx) for the tools, commands, states, timeouts, and configuration.
 
-## Project memory
+## User Config
 
-The wizard's Rules and memory instruction choice creates `docs/agent-layer/` for repo-specific memory files. These files are long-lived, human-readable context that agents can reference. Keep them current so later work has context instead of guesswork.
+Use **Project Config** in `.agent-layer/` for team settings. For personal instructions and skills shared across repositories, run these commands from any directory. They use the installed CLI independently of repository version pins.
 
-Agents work best when they can answer “what are we building,” “what are the constraints,” and “what did we decide last time.” Memory files store that.
+```bash
+al init --user-config
+al instructions status --user-config --all
+al skills status --user-config --all
+```
 
-They are also for humans. When a new teammate joins or you return to a repo after months, short current entries are easier to trust than a pile of stale notes.
+On Linux and macOS the user directory is `$XDG_CONFIG_HOME/agent-layer/`, defaulting to `~/.config/agent-layer/`. Agent Layer never uses `~/.agent-layer/` for User Config. Initialization creates `config.toml`, `instructions/` and `skills/`. Only `[instructions]` and `[skills]` are allowed. Other sections fail validation. Keep agents, approvals, MCP servers and secrets in the project.
 
-### Default memory files
+`al sync`, client launches and dispatch compose local and already imported files offline. User instructions run first in their own numeric order, then project instructions in project order. Project Config wins when instruction filenames or skill names match after normalization. Linked worktrees automatically refresh instruction shims and skill projections when User Config changes. A separate user lock coordinates reads and writes across projects.
 
-When you choose Rules and memory in `al wizard`, it creates missing files:
+To omit individual user items, add this to `.agent-layer/config.toml`. Set `enabled = false` to disable the entire user layer for this project.
 
-- `docs/agent-layer/ISSUES.md`
-- `docs/agent-layer/BACKLOG.md`
-- `docs/agent-layer/DECISIONS.md`
-- `docs/agent-layer/COMMANDS.md`
-- `docs/agent-layer/CONTEXT.md`
+```toml
+[user_config]
+enabled = true
+exclude_instructions = ["style.md"]
+exclude_skills = ["reviewer"]
+```
 
-The imported memory instructions reference these files, so agents know where to look for project context and workflow commands.
+Use `AL_NO_USER_CONFIG=1 al sync` for one project-only run. Benchmarks and repository tests isolate User Config automatically. `al doctor` reports the path, active items, shadowed names, unmatched exclusions and load errors. `al dispatch options` lists effective `skills` with `name`, `scope` (`user` or `project`) and `source` (`local` or `imported`).
 
-### What to commit
-
-Teams can choose to commit these files or keep them local:
-
-- Commit when you want shared, stable context across the team
-- Ignore when you want per-developer notes only
-
-:::note
-If you commit them, treat these files as shared project context. Keep entries short and current.
-:::
-
-### How memory is used
-
-Agent Layer does not enforce how you use memory files. Instead, the instruction templates guide agents to read them before planning work, running commands, or making changes.
-
-If you add your own memory files, update your instructions to point to them.
-
-### Suggested patterns
-
-- Keep entries short and actionable
-- Record decisions once and link them from tasks
-- Clear resolved issues so the files stay current
+See the [command reference](./reference.mdx#user-config) for local and Git-backed examples.
 
 ## Version pinning
 

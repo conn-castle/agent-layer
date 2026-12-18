@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/aymanbagabas/go-udiff"
@@ -18,7 +17,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/envfile"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/skillimport"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
@@ -40,8 +38,7 @@ func RunWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinV
 }
 
 // RunAfterFreshInitWithWriter runs the wizard immediately after `al init`
-// created the bare operational layout. The project statusline and
-// instruction-set prompt use fresh-setup defaults in this path.
+// created the bare operational layout, using fresh agent and statusline defaults.
 func RunAfterFreshInitWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinVersion string, out io.Writer) error {
 	return runWithWriter(ctx, root, ui, runSync, pinVersion, out, true)
 }
@@ -81,8 +78,7 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinV
 
 	var cfg *config.ProjectConfig
 	if freshInstall && isScripted {
-		// Use the exact install defaults without creating a scaffold. Prompt
-		// conditions still inspect the real root's instruction/memory evidence.
+		// Use the exact install defaults without creating a scaffold.
 		var defaults *config.Config
 		defaults, err = config.LoadTemplateConfig()
 		if err == nil {
@@ -117,7 +113,7 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinV
 		cfg = &config.ProjectConfig{Config: *lenientCfg, Root: root}
 	}
 
-	choices, err := initializeChoicesWithCatalog(ctx, cfg, !isScripted)
+	choices, err := initializeChoicesWithCatalog(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -126,7 +122,7 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinV
 		applyFreshSetupDefaults(choices)
 	}
 
-	err = promptWizardFlow(root, ui, choices, &wizardOptionDiscoveryCache{project: cfg, out: out})
+	err = promptWizardFlow(root, ui, choices)
 	if err == nil {
 		err = confirmAndApply(ctx, root, configPath, envPath, ui, choices, runSync, out, freshInstall, pinVersion)
 	}
@@ -140,12 +136,6 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinV
 }
 
 func applyFreshSetupDefaults(choices *Choices) {
-	if slices.Contains(choices.UserConfigInstructions, rulesInstructionName) &&
-		slices.Contains(choices.UserConfigInstructions, memoryInstructionName) {
-		choices.InstructionSet = InstructionSetNone
-	} else {
-		choices.InstructionSet = InstructionSetRulesAndMemory
-	}
 	choices.EnabledAgents[AgentAntigravity] = true
 	choices.Statusline = true
 }
@@ -192,51 +182,7 @@ func installWizardConfig(ctx context.Context, root, pinVersion string, out io.Wr
 	return nil
 }
 
-// initializeCatalogChoices may recover imports and create the project lock.
-// Scripted runs defer it until all actually consumed answers are validated.
-func initializeCatalogChoices(ctx context.Context, root string, choices *Choices) error {
-	choices.InitialCLISkills = map[string]bool{}
-	choices.CLISkillStatus = ""
-	for _, entry := range choices.CLISkillsCatalog {
-		if entry.Repository == "" {
-			choices.InitialCLISkills[entry.ID] = catalogSkillIsManagedOnDisk(root, entry)
-			if !choices.InitialCLISkills[entry.ID] && choices.UserConfigSkills[skilltree.NormalizeName(entry.ID)] {
-				choices.CLISkillStatus += fmt.Sprintf("\n  %s: provided by User Config", entry.Name)
-			}
-			continue
-		}
-		members, err := skillimport.CatalogState(ctx, root, entry)
-		if err != nil {
-			return err
-		}
-		imported, userProvided, missing, manual := 0, 0, 0, 0
-		configured := false
-		for _, member := range members {
-			configured = configured || member.Configured
-			switch {
-			case member.Imported:
-				imported++
-			case !member.Configured && choices.UserConfigSkills[skilltree.NormalizeName(member.Name)]:
-				userProvided++
-			default:
-				missing++
-			}
-			if member.Configured && !member.DefaultExact {
-				manual++
-			}
-		}
-		choices.InitialCLISkills[entry.ID] = imported > 0 || configured
-		if userProvided > 0 {
-			choices.CLISkillStatus += fmt.Sprintf("\n  %s: imported %d/%d, user config %d/%d, missing %d, manual %d", entry.Name, imported, len(members), userProvided, len(members), missing, manual)
-		} else {
-			choices.CLISkillStatus += fmt.Sprintf("\n  %s: imported %d/%d, missing %d, manual %d", entry.Name, imported, len(members), missing, manual)
-		}
-	}
-
-	return nil
-}
-
-func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig, inspectCatalog bool) (*Choices, error) {
+func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig) (*Choices, error) {
 	choices := NewChoices()
 
 	defaultServers, err := loadDefaultMCPServers()
@@ -250,23 +196,17 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 		return nil, err
 	}
 	choices.CLISkillsCatalog = cliSkills
-	userInstructions, userSkills, err := effectiveUserConfigState(ctx, cfg)
+	userSkills, err := effectiveUserSkills(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
-	choices.UserConfigInstructions = effectiveUserStandardInstructions(userInstructions)
-	choices.UserConfigSkills = userSkills
-	if inspectCatalog {
-		if err := initializeCatalogChoices(ctx, cfg.Root, choices); err != nil {
-			return nil, err
+	for _, entry := range cliSkills {
+		managed := catalogSkillIsManagedOnDisk(cfg.Root, entry)
+		choices.EnabledCLISkills[entry.ID] = managed
+		if !managed && userSkills[skilltree.NormalizeName(entry.ID)] {
+			choices.CLISkillStatus += fmt.Sprintf("\n  %s: provided by User Config", entry.Name)
 		}
-		choices.EnabledCLISkills = cloneMap(choices.InitialCLISkills)
 	}
-
-	if err := initializeGitTrackingChoices(cfg.Root, choices); err != nil {
-		return nil, err
-	}
-
 	warningDefaults, err := loadWarningDefaults()
 	if err != nil {
 		return nil, fmt.Errorf(messages.WizardLoadWarningDefaultsFailedFmt, err)
@@ -471,8 +411,6 @@ const (
 	wizardFlowStepAgents
 	wizardFlowStepModels
 	wizardFlowStepStatusline
-	wizardFlowStepInstructions
-	wizardFlowStepGitTracking
 	wizardFlowStepCLISkills
 	wizardFlowStepMCPDefaults
 	wizardFlowStepCustomMCP
@@ -481,33 +419,7 @@ const (
 )
 
 // promptWizardFlow drives the step-by-step prompt loop.
-func promptWizardFlow(root string, ui UI, choices *Choices, caches ...*wizardOptionDiscoveryCache) error {
-	optionCache := &wizardOptionDiscoveryCache{}
-	if len(caches) > 0 {
-		optionCache = caches[0]
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer func() {
-		cancel()
-		// Discovery owns authenticated child processes. Let their cleanup finish
-		// before wizard exit can close pipes or abandon a credential refresh.
-		for _, entry := range optionCache.entries {
-			<-entry.done
-		}
-		if err := optionCache.cleanup.Close(); err != nil && optionCache.out != nil {
-			_, _ = fmt.Fprintf(optionCache.out, "Claude could not finish shutting down: %v\n", err)
-		}
-	}()
-	optionCache.ctx = ctx
-	// Start before the first screen. Optional Muse waits for enablement before
-	// accessing its native user home.
-	if _, scripted := ui.(*ScriptedUI); !scripted {
-		optionCache.prefetchAll()
-	}
-	// The instruction prompt is install-only. Once instruction or memory files
-	// exist on disk, the wizard does not offer a refresh action; users who want
-	// a full managed update can use `al upgrade`.
-	skipInstructionSetStep := detectInstructionEvidenceFromDisk(root)
+func promptWizardFlow(root string, ui UI, choices *Choices) error {
 	// The custom-MCP step has nothing to ask when config.toml has no non-catalog
 	// servers. CustomMCPServers is set before the flow and never mutated by it, so
 	// skip the step in both directions to avoid trapping back-navigation on a
@@ -524,14 +436,10 @@ func promptWizardFlow(root string, ui UI, choices *Choices, caches ...*wizardOpt
 		case wizardFlowStepAgents:
 			err = promptEnabledAgents(ui, choices)
 		case wizardFlowStepModels:
-			err = promptModels(ui, choices, optionCache)
+			err = promptModels(ui, choices)
 		case wizardFlowStepStatusline:
 			err = ui.Confirm(messages.WizardStatuslinePrompt, &choices.Statusline)
 			choices.StatuslineTouched = err == nil
-		case wizardFlowStepInstructions:
-			err = promptInstructionSet(ui, choices)
-		case wizardFlowStepGitTracking:
-			err = promptGitTracking(ui, choices)
 		case wizardFlowStepCLISkills:
 			err = promptCLISkills(ui, choices)
 		case wizardFlowStepMCPDefaults:
@@ -551,9 +459,6 @@ func promptWizardFlow(root string, ui UI, choices *Choices, caches ...*wizardOpt
 				return nil
 			}
 			step++
-			if skipInstructionSetStep && step == wizardFlowStepInstructions {
-				step++
-			}
 			if skipCustomMCPStep && step == wizardFlowStepCustomMCP {
 				step++
 			}
@@ -583,9 +488,6 @@ func promptWizardFlow(root string, ui UI, choices *Choices, caches ...*wizardOpt
 		}
 
 		step--
-		if skipInstructionSetStep && step == wizardFlowStepInstructions {
-			step--
-		}
 		if step == wizardFlowStepSecrets && !secretsStepHasPrompts(choices) {
 			step--
 		}
@@ -618,54 +520,6 @@ func secretsStepHasPrompts(choices *Choices) bool {
 		}
 	}
 	return false
-}
-
-const instructionSetUserConfigHeading = "\n\nProvided by User Config: "
-
-// promptInstructionSet asks which always-on instruction files to seed.
-// None is a no-op. Rules and rules-and-memory create missing files only.
-func promptInstructionSet(ui UI, choices *Choices) error {
-	instructionLabel, ok := instructionSetLabelForValue(choices.InstructionSet)
-	if !ok {
-		return fmt.Errorf(messages.WizardUnknownInstructionSetFmt, choices.InstructionSet)
-	}
-	title := messages.WizardInstructionSetTitle
-	if len(choices.UserConfigInstructions) > 0 {
-		title += instructionSetUserConfigHeading + strings.Join(choices.UserConfigInstructions, ", ")
-	}
-	if err := ui.Select(title, instructionSetLabels(), &instructionLabel); err != nil {
-		return err
-	}
-	instructionSet, ok := instructionSetValueForLabel(instructionLabel)
-	if !ok {
-		return fmt.Errorf(messages.WizardUnknownInstructionSetSelectionFmt, instructionLabel)
-	}
-	choices.InstructionSet = instructionSet
-	choices.InstructionSetTouched = true
-	return nil
-}
-
-// promptGitTracking asks which Agent Layer folders should remain trackable by
-// git, then stores the selections for the managed gitignore block rewrite.
-func promptGitTracking(ui UI, choices *Choices) error {
-	options := []string{
-		messages.WizardGitTrackAgentLayerLabel,
-		messages.WizardGitTrackDocsAgentLayerLabel,
-	}
-	selected := make([]string, 0, len(options))
-	if choices.TrackAgentLayerDir {
-		selected = append(selected, messages.WizardGitTrackAgentLayerLabel)
-	}
-	if choices.TrackDocsAgentLayerDir {
-		selected = append(selected, messages.WizardGitTrackDocsAgentLayerLabel)
-	}
-	if err := ui.MultiSelect(messages.WizardGitTrackingTitle, options, &selected); err != nil {
-		return err
-	}
-	choices.TrackAgentLayerDir = slices.Contains(selected, messages.WizardGitTrackAgentLayerLabel)
-	choices.TrackDocsAgentLayerDir = slices.Contains(selected, messages.WizardGitTrackDocsAgentLayerLabel)
-	choices.GitTrackingTouched = true
-	return nil
 }
 
 const cliSkillsStatusHeading = "\n\nCurrent status:"
@@ -793,10 +647,10 @@ var agentModelPromptTitles = map[string]struct{ model, reasoning string }{
 
 // promptAgentModel prompts for agent's model and, when the agent has a reasoning
 // title, its reasoning effort, storing each answer as soon as it succeeds.
-func promptAgentModel(ui UI, optionCache *wizardOptionDiscoveryCache, choices *Choices, agent string) error {
+func promptAgentModel(ui UI, choices *Choices, agent string) error {
 	titles := agentModelPromptTitles[agent]
 	choice := choices.AgentModels[agent]
-	if err := optionCache.selectModel(ui, agent, titles.model, &choice.Model); err != nil {
+	if err := selectModel(ui, titles.model, &choice.Model); err != nil {
 		return err
 	}
 	choice.ModelTouched = true
@@ -814,14 +668,14 @@ func promptAgentModel(ui UI, optionCache *wizardOptionDiscoveryCache, choices *C
 	return nil
 }
 
-func promptModels(ui UI, choices *Choices, optionCache *wizardOptionDiscoveryCache) error {
+func promptModels(ui UI, choices *Choices) error {
 	if choices.EnabledAgents[AgentAntigravity] {
-		if err := promptAgentModel(ui, optionCache, choices, AgentAntigravity); err != nil {
+		if err := promptAgentModel(ui, choices, AgentAntigravity); err != nil {
 			return err
 		}
 	}
 	if choices.EnabledAgents[AgentClaude] {
-		if err := promptAgentModel(ui, optionCache, choices, AgentClaude); err != nil {
+		if err := promptAgentModel(ui, choices, AgentClaude); err != nil {
 			return err
 		}
 	}
@@ -847,7 +701,7 @@ func promptModels(ui UI, choices *Choices, optionCache *wizardOptionDiscoveryCac
 		}
 	}
 	if choices.EnabledAgents[AgentCodex] {
-		if err := promptAgentModel(ui, optionCache, choices, AgentCodex); err != nil {
+		if err := promptAgentModel(ui, choices, AgentCodex); err != nil {
 			return err
 		}
 	}
@@ -887,12 +741,12 @@ func promptModels(ui UI, choices *Choices, optionCache *wizardOptionDiscoveryCac
 		}
 	}
 	if choices.EnabledAgents[AgentCopilotCLI] {
-		if err := promptAgentModel(ui, optionCache, choices, AgentCopilotCLI); err != nil {
+		if err := promptAgentModel(ui, choices, AgentCopilotCLI); err != nil {
 			return err
 		}
 	}
 	if choices.EnabledAgents[AgentGrok] {
-		if err := promptAgentModel(ui, optionCache, choices, AgentGrok); err != nil {
+		if err := promptAgentModel(ui, choices, AgentGrok); err != nil {
 			return err
 		}
 		if err := promptFeatureToggles(ui, messages.WizardGrokFeaturesTitle, []featureToggle{
@@ -902,7 +756,7 @@ func promptModels(ui UI, choices *Choices, optionCache *wizardOptionDiscoveryCac
 		}
 	}
 	if choices.EnabledAgents[AgentMuse] {
-		if err := promptAgentModel(ui, optionCache, choices, AgentMuse); err != nil {
+		if err := promptAgentModel(ui, choices, AgentMuse); err != nil {
 			return err
 		}
 	}
@@ -978,8 +832,7 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 	confirmApply := true
 	scripted, isScripted := ui.(*ScriptedUI)
 	if isScripted {
-		// Scripted confirmation has no visual interaction. Consume it before
-		// previews, which can recover imports and create a project lock.
+		// Validate every scripted answer before installing or writing files.
 		if err := scripted.Confirm(messages.WizardApplyChangesPrompt, &confirmApply); err != nil {
 			return err
 		}
@@ -997,9 +850,6 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 			}
 			return nil
 		}
-		if err := initializeCatalogChoices(ctx, root, choices); err != nil {
-			return err
-		}
 	}
 	proposed, err := proposedConfig(configPath, choices)
 	if err != nil {
@@ -1013,20 +863,12 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 	if err != nil {
 		return err
 	}
-	skillsChangeSet, err := computeSkillsChangeSet(ctx, root, choices)
+	skillsChangeSet, err := computeSkillsChangeSet(root, choices)
 	if err != nil {
 		return err
 	}
-	choices.previewedSkills = &skillsChangeSet
 	if skillsPreview := buildSkillsPreview(skillsChangeSet); skillsPreview != "" {
 		rewritePreview = appendPreviewSection(rewritePreview, skillsPreview)
-	}
-	gitignoreChangeSet, err := computeGitignoreBlockChangeSet(root, choices)
-	if err != nil {
-		return err
-	}
-	if gitignorePreview := buildGitignoreBlockPreview(gitignoreChangeSet); gitignorePreview != "" {
-		rewritePreview = appendPreviewSection(rewritePreview, gitignorePreview)
 	}
 	statuslineSourceChangeSet, err := computeStatuslineSourceChangeSet(root, proposed)
 	if err != nil {

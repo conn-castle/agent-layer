@@ -19,7 +19,7 @@ const (
 )
 
 // catalogSkillRelPathPrefixes lists the .agent-layer/skills/<id>/ prefixes that
-// are managed by the wizard's CLI-skill catalog. Paths under these prefixes are
+// are managed by current or historical skill catalogs. Paths under these prefixes are
 // assigned ownershipPolicyCatalogSkills for manifest hashing and validation.
 // Pre-rename ids (playwright-cli, agent-dispatch) stay listed so a repo that
 // has not yet run the renaming upgrade still receives the catalog policy.

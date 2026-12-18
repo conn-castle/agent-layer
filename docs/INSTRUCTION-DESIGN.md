@@ -3,6 +3,8 @@
 This document is the authoritative instruction-authoring guide for always-loaded
 agent instruction sources.
 
+In Agent Layer, keep personal defaults in [User Config](https://agent-layer.dev/docs/reference#user-config) and team requirements in Project Config. Run `al init --user-config` anywhere and declare each local Markdown filename with its numeric order under `[[instructions.local]]`. Manage imports with `al instructions add --user-config`. User instructions precede project instructions regardless of their relative order numbers. A project file shadows a matching user filename.
+
 Research and sources in this guide were verified on 2026-03-16. The guide
 intentionally separates:
 - evidence-backed design principles

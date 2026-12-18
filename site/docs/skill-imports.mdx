@@ -16,6 +16,8 @@ Agent Layer turns any reachable Git repository into a managed source of portable
 
 Unlike copying a `SKILL.md` into several client-specific folders, a skill import keeps source identity, resolved Git state, local edits, and publication state explicit. Your team can review the imported content and lock file in Git, while `al sync` produces each client's disposable native skill directory.
 
+For a personal import, run `al init --user-config` once and pass `--user-config` to each command below, including `status` and `pull`. These commands work outside repositories and bypass project pins. Files, lock data and import settings live in [User Config](./reference.mdx#user-config). Keep them out of project commits. Run `al sync` in the project after editing or launch a client to consume the updated skill. Project skills take precedence on name collisions.
+
 ## Quick start
 
 Import a known skill by repository and path:

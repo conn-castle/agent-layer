@@ -1,6 +1,10 @@
 package wizard
 
-import "github.com/conn-castle/agent-layer/internal/templates"
+import (
+	"slices"
+
+	"github.com/conn-castle/agent-layer/internal/templates"
+)
 
 // AgentModelChoice is the wizard's model and reasoning-effort selection for one agent.
 // Touched records that the user answered the matching prompt.
@@ -65,35 +69,9 @@ type Choices struct {
 	GrokDisableMemory        bool
 	GrokDisableMemoryTouched bool
 
-	// InstructionSet is the always-on instruction choice: none, rules, or
-	// rules_and_memory. Touched is set when the user answers the instruction
-	// step. false leaves existing instruction and memory files unchanged.
-	InstructionSet        InstructionSet
-	InstructionSetTouched bool
-	// UserConfigInstructions lists standard instructions (rules.md, memory.md)
-	// already effectively provided by machine-level User Config.
-	UserConfigInstructions []string
-
-	// Catalog CLI skills (Q2).
-	// EnabledCLISkills is keyed by catalog entry id. Embedded entries copy their
-	// skill directory into `.agent-layer/skills/<id>/` for ids set true
-	// and removes the on-disk directory for ids set false. Grouped entries
-	// import exact source paths through the skill import service.
-	// InitialCLISkills records startup state; absent keys mean an explicit programmatic choice.
-	InitialCLISkills map[string]bool
 	EnabledCLISkills map[string]bool
-	UserConfigSkills map[string]bool
 	CLISkillsCatalog []templates.CLISkillCatalogEntry
 	CLISkillStatus   string
-	previewedSkills  *skillsChangeSet
-
-	// Git tracking for Agent Layer-owned folders. The managed source of truth is
-	// `.agent-layer/gitignore.block`; these fields are derived from that file at
-	// wizard startup and written back to it before sync.
-	TrackAgentLayerDir     bool
-	TrackDocsAgentLayerDir bool
-	GitTrackingTouched     bool
-
 	// MCP
 	EnabledMCPServers        map[string]bool
 	EnabledMCPServersTouched bool
@@ -128,7 +106,6 @@ type Choices struct {
 // NewChoices returns a Choices struct initialized with defaults.
 func NewChoices() *Choices {
 	return &Choices{
-		InstructionSet:          InstructionSetNone,
 		AgentModels:             make(map[string]AgentModelChoice),
 		EnabledAgents:           make(map[string]bool),
 		EnabledCLISkills:        make(map[string]bool),
@@ -147,30 +124,15 @@ func (c *Choices) Clone() *Choices {
 	clone := *c
 	clone.AgentModels = cloneMap(c.AgentModels)
 	clone.EnabledAgents = cloneMap(c.EnabledAgents)
-	clone.InitialCLISkills = cloneMap(c.InitialCLISkills)
 	clone.EnabledCLISkills = cloneMap(c.EnabledCLISkills)
-	clone.UserConfigSkills = cloneMap(c.UserConfigSkills)
-	clone.UserConfigInstructions = cloneStringSlice(c.UserConfigInstructions)
 	clone.EnabledMCPServers = cloneMap(c.EnabledMCPServers)
 	clone.DisabledMCPServers = cloneMap(c.DisabledMCPServers)
 	clone.Secrets = cloneMap(c.Secrets)
 	clone.DefaultMCPServers = cloneDefaultMCPServers(c.DefaultMCPServers)
 	clone.CustomMCPServers = cloneStringSlice(c.CustomMCPServers)
 	clone.CustomMCPServersEnabled = cloneMap(c.CustomMCPServersEnabled)
-	clone.CLISkillsCatalog = cloneCLISkillCatalog(c.CLISkillsCatalog)
+	clone.CLISkillsCatalog = slices.Clone(c.CLISkillsCatalog)
 	return &clone
-}
-
-func cloneCLISkillCatalog(in []templates.CLISkillCatalogEntry) []templates.CLISkillCatalogEntry {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]templates.CLISkillCatalogEntry, len(in))
-	copy(out, in)
-	for i := range out {
-		out[i].Selectors = cloneStringSlice(in[i].Selectors)
-	}
-	return out
 }
 
 func cloneMap[K comparable, V any](in map[K]V) map[K]V {

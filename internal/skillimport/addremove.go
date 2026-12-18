@@ -7,7 +7,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
-	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
 const (
@@ -193,22 +192,6 @@ func (s *Service) removeLocked(ctx context.Context, st *state, repository string
 	}
 
 	return s.removeSelectorsLocked(ctx, st, block, blockIndex, []string{selector}, report)
-}
-
-// RemoveCatalogSelectors rechecks whole-block eligibility for wizard removals.
-// The complete retirement set commits together; absent targets are no-ops.
-func (s *Service) RemoveCatalogSelectors(ctx context.Context, selectors []string) (*Report, error) {
-	identity := (config.SkillImport{Repository: templates.GeneralSkillsRepository}).Identity()
-	return s.withLockedReport(ctx, func(st *state, report *Report) error {
-		if err := requireCatalogPolicy(st); err != nil {
-			return err
-		}
-		block, index, ok := findBlockByIdentity(st.cfg, identity)
-		if !ok {
-			return nil
-		}
-		return s.removeSelectorsLocked(ctx, st, block, index, selectors, report)
-	})
 }
 
 func (s *Service) removeSelectorsLocked(ctx context.Context, st *state, block config.SkillImport, blockIndex int, selectors []string, report *Report) error {

@@ -146,8 +146,8 @@ func TestRun_ScriptedBlankSecretStopsBeforeApply(t *testing.T) {
 	t.Setenv("AL_CONTEXT7_API_KEY", "")
 	root := t.TempDir()
 	ui := &ScriptedUI{used: map[string]struct{}{}, answers: scriptedAnswers{
-		Select: map[string]string{messages.WizardApprovalModeTitle: approvalModeLabels()[0], messages.WizardInstructionSetTitle: instructionSetLabels()[0]},
-		MultiSelect: map[string][]string{messages.WizardEnableAgentsTitle: {}, messages.WizardGitTrackingTitle: {},
+		Select: map[string]string{messages.WizardApprovalModeTitle: approvalModeLabels()[0]},
+		MultiSelect: map[string][]string{messages.WizardEnableAgentsTitle: {},
 			messages.WizardEnableCLISkillsTitle: {}, messages.WizardEnableDefaultMCPServersTitle: {"context7"},
 		},
 		Confirm: map[string]bool{messages.WizardInstallPrompt: true, messages.WizardStatuslinePrompt: false, messages.WizardEnableWarningsPrompt: false, messages.WizardApplyChangesPrompt: true,
@@ -353,5 +353,19 @@ func TestScriptedUIUnusedAnswersDetectedAcrossAllKinds(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("expected unused error to mention %q, got %v", want, err)
 		}
+	}
+}
+
+func TestScriptedModelSelectionAcceptsExplicitValue(t *testing.T) {
+	ui := &ScriptedUI{answers: scriptedAnswers{Select: map[string]string{messages.WizardAntigravityModelTitle: "future-native-model"}}, used: map[string]struct{}{}}
+	var value string
+	if err := selectModel(ui, messages.WizardAntigravityModelTitle, &value); err != nil {
+		t.Fatal(err)
+	}
+	if value != "future-native-model" {
+		t.Fatalf("configured value = %q", value)
+	}
+	if err := ui.AssertComplete(); err != nil {
+		t.Fatal(err)
 	}
 }

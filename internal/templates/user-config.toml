@@ -25,7 +25,7 @@
 # Local instructions live in instructions/<file>.md and declare [[instructions.local]].
 #
 # [[instructions.imports]]
-# repository = "https://github.com/nicholasjconn/skills.git"
+# repository = "https://github.com/example/skills.git"
 # selectors = ["instructions/rules.md"]
 # order = 0
 # [[instructions.local]]

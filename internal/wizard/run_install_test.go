@@ -15,7 +15,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
-	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestRun_NotInstalled_UserCancels(t *testing.T) {
@@ -75,9 +74,7 @@ func TestRun_Install(t *testing.T) {
 
 func TestRun_InstallFailure(t *testing.T) {
 	root := t.TempDir()
-	// Create a file where install expects to create the docs/agent-layer
-	// directory so the repo still looks like a fresh install target.
-	require.NoError(t, os.WriteFile(filepath.Join(root, "docs"), []byte("blocker"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(root, ".gitignore"), 0o700))
 
 	ui := &MockUI{
 		ConfirmFunc: func(title string, value *bool) error {
@@ -87,7 +84,7 @@ func TestRun_InstallFailure(t *testing.T) {
 	}
 
 	err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Contains(t, err.Error(), "install failed")
 }
 
@@ -105,7 +102,7 @@ func TestRun_PartialInstallMissingConfigRequiresUpgrade(t *testing.T) {
 	}
 
 	err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "unexpected install prompt")
 	assert.Contains(t, err.Error(), "partially initialized")
 	assert.Contains(t, err.Error(), "al upgrade")
@@ -132,12 +129,11 @@ mode = "none"`
 	}
 
 	err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to load config")
 }
 
 func TestRun_ConfigLoadFailureAfterInstall(t *testing.T) {
-	testutil.CatalogGitFixture(t)
 	root := t.TempDir()
 	// Do NOT call setupRepo - let install run
 
@@ -174,17 +170,16 @@ func TestRun_ScriptedUnusedAnswersDoNotWrite(t *testing.T) {
 			}
 			label, _ := approvalModeLabelForValue(config.ApprovalModeAll)
 			ui := &ScriptedUI{used: map[string]struct{}{}, answers: scriptedAnswers{
-				Select: map[string]string{messages.WizardInstructionSetTitle: instructionSetLabels()[0], messages.WizardApprovalModeTitle: label,
+				Select: map[string]string{messages.WizardApprovalModeTitle: label,
 					messages.WizardClaudeModelTitle: "unused-with-claude-disabled"},
 				MultiSelect: map[string][]string{
-					messages.WizardEnableAgentsTitle: {}, messages.WizardGitTrackingTitle: {},
+					messages.WizardEnableAgentsTitle:    {},
 					messages.WizardEnableCLISkillsTitle: {}, messages.WizardEnableDefaultMCPServersTitle: {},
 				},
 				Confirm: map[string]bool{messages.WizardStatuslinePrompt: false, messages.WizardEnableWarningsPrompt: false, messages.WizardApplyChangesPrompt: true},
 			}}
 			if !installed {
 				ui.answers.Confirm[messages.WizardInstallPrompt] = true
-				ui.answers.Select[messages.WizardInstructionSetTitle] = instructionSetLabels()[0]
 			}
 			var out bytes.Buffer
 			err := RunWithWriter(context.Background(), root, ui, func(context.Context, string) (*alsync.Result, error) {

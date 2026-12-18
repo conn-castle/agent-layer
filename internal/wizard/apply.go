@@ -26,13 +26,7 @@ var writeFileAtomic = fsutil.WriteFileAtomic
 
 // applyChanges writes config/env updates and runs sync.
 // root/configPath/envPath identify files; c holds wizard selections; runSync is the sync function to call; returns an error on failure.
-func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choices, runSync syncer, out io.Writer) (err error) {
-	sourcesApplied := false
-	defer func() {
-		if err != nil && sourcesApplied {
-			err = fmt.Errorf("import source changes were committed; projection was not completed: %w", err)
-		}
-	}()
+func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choices, runSync syncer, out io.Writer) error {
 	if out == nil {
 		out = os.Stdout
 	}
@@ -43,25 +37,15 @@ func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choi
 		return err
 	}
 
-	// Skills, instruction imports, and memory file seeds.
+	// Embedded skills.
 	// Run before sync so sync sees the final on-disk layout.
-	skillsChangeSet, err := computeSkillsChangeSet(ctx, root, c)
+	skillsChangeSet, err := computeSkillsChangeSet(root, c)
 	if err != nil {
-		return fmt.Errorf(messages.WizardApplySkillsFailedFmt+"; config/env writes were applied; gitignore block updates, statusline source updates, and sync were not run", err)
+		return fmt.Errorf(messages.WizardApplySkillsFailedFmt+"; config/env writes were applied; statusline source updates and sync were not run", err)
 	}
-	if err := applySkillsChanges(ctx, root, skillsChangeSet); err != nil {
-		return fmt.Errorf(messages.WizardApplySkillsFailedFmt+"; config/env writes were applied; gitignore block updates, statusline source updates, and sync were not run", err)
+	if err := applySkillsChanges(root, skillsChangeSet); err != nil {
+		return fmt.Errorf(messages.WizardApplySkillsFailedFmt+"; config/env writes were applied; statusline source updates and sync were not run", err)
 	}
-	sourcesApplied = len(skillsChangeSet.importSelectors)+len(skillsChangeSet.removeSelectors)+len(skillsChangeSet.instructionImports) > 0
-
-	gitignoreChangeSet, err := computeGitignoreBlockChangeSet(root, c)
-	if err != nil {
-		return err
-	}
-	if err := applyGitignoreBlockChanges(root, gitignoreChangeSet); err != nil {
-		return err
-	}
-
 	cfg, err := config.LoadConfigLenient(configPath)
 	if err != nil {
 		return err

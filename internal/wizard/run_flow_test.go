@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/conn-castle/agent-layer/internal/testutil"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -152,7 +150,6 @@ enabled = false
 }
 
 func TestRun_CLISkillCatalogSelectionCopiesAndRemovesSkill(t *testing.T) {
-	testutil.CatalogGitFixture(t)
 	root := t.TempDir()
 	setupRepo(t, root)
 	configDir := filepath.Join(root, ".agent-layer")
@@ -205,8 +202,8 @@ enabled = false
 		require.NoError(t, err)
 	}
 
-	skillPath := filepath.Join(root, ".agent-layer", "skills-imported", "tavily-web", "SKILL.md")
-	runWithCLISkills([]string{"Tavily web search"})
+	skillPath := filepath.Join(root, ".agent-layer", "skills", "benchmark", "SKILL.md")
+	runWithCLISkills([]string{"Agent Layer benchmark"})
 	info, err := os.Stat(skillPath)
 	require.NoError(t, err)
 	assert.Greater(t, info.Size(), int64(0))
@@ -717,7 +714,7 @@ func TestPromptModels_FeatureTogglesPreSelectAndRoundTrip(t *testing.T) {
 		},
 	}
 
-	if err := promptModels(ui, choices, &wizardOptionDiscoveryCache{}); err != nil {
+	if err := promptModels(ui, choices); err != nil {
 		t.Fatalf("promptModels error: %v", err)
 	}
 
@@ -777,7 +774,7 @@ func TestPromptModels_CodexDisabledRendersNoCodexMultiSelect(t *testing.T) {
 		},
 	}
 
-	if err := promptModels(ui, choices, &wizardOptionDiscoveryCache{}); err != nil {
+	if err := promptModels(ui, choices); err != nil {
 		t.Fatalf("promptModels error: %v", err)
 	}
 
@@ -825,7 +822,7 @@ func TestPromptModels_VSCodeOnlyPromptsCodexRuntimeFeatures(t *testing.T) {
 		},
 	}
 
-	if err := promptModels(ui, choices, &wizardOptionDiscoveryCache{}); err != nil {
+	if err := promptModels(ui, choices); err != nil {
 		t.Fatalf("promptModels error: %v", err)
 	}
 

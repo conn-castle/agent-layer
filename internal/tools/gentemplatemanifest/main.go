@@ -185,9 +185,7 @@ func catalogSkillPathPrefixes(root string) ([]string, error) {
 	}
 	var out []string
 	for _, entry := range entries {
-		if entry.Repository == "" {
-			out = append(out, ".agent-layer/skills/"+entry.ID+"/")
-		}
+		out = append(out, ".agent-layer/skills/"+entry.ID+"/")
 	}
 	sort.Strings(out)
 	return out, nil

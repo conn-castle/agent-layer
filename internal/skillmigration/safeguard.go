@@ -82,10 +82,7 @@ func ActiveNames(root string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	allowed, err := movedSkillSelectors()
-	if err != nil {
-		return nil, err
-	}
+	allowed := templates.LegacySkillSelectors()
 	for _, entry := range lock.Skills {
 		selected, ok := allowed[entry.Name]
 		if !ok || selected != entry.SelectedPath || config.NormalizeSkillRepository(entry.Repository) != templates.GeneralSkillsRepository {
@@ -98,22 +95,6 @@ func ActiveNames(root string) (map[string]bool, error) {
 		}
 	}
 	return active, nil
-}
-
-func movedSkillSelectors() (map[string]string, error) {
-	catalog, err := templates.LoadCLISkillCatalog()
-	if err != nil {
-		return nil, err
-	}
-	allowed := map[string]string{}
-	for _, entry := range catalog {
-		if entry.Repository == templates.GeneralSkillsRepository {
-			for i, name := range entry.SkillNames() {
-				allowed[name] = entry.Selectors[i]
-			}
-		}
-	}
-	return allowed, nil
 }
 
 // CheckVersionLocked refuses a CLI that can recreate converted local templates.
@@ -174,10 +155,7 @@ func CheckConfig(raw []byte, active map[string]bool) error {
 	if err != nil {
 		return err
 	}
-	allowed, err := movedSkillSelectors()
-	if err != nil {
-		return err
-	}
+	allowed := templates.LegacySkillSelectors()
 	for name := range active {
 		covered := false
 		if skilljournal.LegacyInstruction(name) != "" {

@@ -31,7 +31,7 @@ const (
 	WizardEnableWarningsPrompt                = "Enable warnings for performance and usage issues?"
 	WizardSummaryTitle                        = "Summary of Changes"
 	WizardRewritePreviewTitle                 = "Rewrite Preview"
-	WizardApplyChangesPrompt                  = "Apply these config, secret, skills, instructions, memory-file, gitignore-source, and statusline-source changes?"
+	WizardApplyChangesPrompt                  = "Apply these config, secret, skill, and statusline changes?"
 	WizardCompleted                           = "Wizard completed."
 	WizardRunningSync                         = "Running sync..."
 	WizardWarningFmt                          = "Warning: %s\n"
@@ -44,29 +44,13 @@ const (
 	WizardCustomOption                        = "Custom..."
 	WizardCustomPromptFmt                     = "Custom %s"
 
-	// WizardInstructionSetTitle labels the always-on instruction select screen.
-	WizardInstructionSetTitle = "Agent instructions" +
-		"\n  Always-on project instructions. Independent of the skills list below."
-	WizardInstructionSetNone           = "None — no Agent Layer instruction files"
-	WizardInstructionSetRules          = "Rules — working files, cache, and worktrees; git safety; when to ask you"
-	WizardInstructionSetRulesAndMemory = "Rules and memory — rules, plus docs/agent-layer/ (CONTEXT, DECISIONS, ISSUES, BACKLOG, COMMANDS)"
 	// WizardEnableCLISkillsTitle labels the catalog multiselect screen.
 	WizardEnableCLISkillsTitle = "Enable skills" +
-		"\n  Check a row to install it. Uncheck to leave it out." +
-		"\n  Tool rows need their CLI on PATH; `al doctor` reports missing binaries."
-	// WizardGitTrackingTitle labels the multiselect that controls the managed
-	// gitignore block source. Checked folders are left trackable by git; unchecked
-	// folders are written as ignore patterns in .agent-layer/gitignore.block.
-	WizardGitTrackingTitle = "Track the following Agent Layer folders in git? (checked = tracked; unchecked = gitignored)" +
-		"\n  .agent-layer/: repo-local config, instructions, and skills; .agent-layer/.gitignore still protects .env, tmp, state, templates, and generated launchers." +
-		"\n  docs/agent-layer/: project memory docs."
+		"\n  Check to install an embedded skill in this project. Unchecking an installed skill removes its project directory."
 	// WizardEnableDefaultMCPServersTitle labels the MCP server multiselect screen.
-	// The warning steers users toward CLI command-based skills for ordinary
-	// CLI-backed tools, where MCP servers add tool-schema overhead and config drift.
 	WizardEnableDefaultMCPServersTitle = "Enable Default MCP Servers" +
-		"\n  MCP servers are not the recommended default for ordinary CLI-backed tools; prefer CLI command-based skills." +
-		"\n  See https://agent-layer.dev/cli-skill-design. Do not enable both an MCP server and a CLI skill for the same tool (for example, Tavily)." +
-		"\n  Unselected defaults already in config.toml are set enabled = false (the entry is kept, not deleted); missing defaults are added only when selected."
+		"\n  Select servers to add or enable. Unchecking a configured server disables it and keeps its settings." +
+		"\n  Enable only the tools you need to limit startup time and context use."
 	// WizardKeepCustomMCPServersTitle labels the multiselect for MCP servers found
 	// in config.toml that are not part of Agent Layer's default catalog. Selected
 	// servers stay enabled; unselected servers are set to enabled = false. The
@@ -87,8 +71,6 @@ const (
 	WizardCodexFeatureAppsLabel          = "Built-in apps (GitHub, Gmail, etc.)"
 	WizardCodexFeaturePluginsLabel       = "Plugins and plugin skills"
 	WizardCodexFeatureBrowserLabel       = "Browser / computer-use"
-	WizardGitTrackAgentLayerLabel        = ".agent-layer/"
-	WizardGitTrackDocsAgentLayerLabel    = "docs/agent-layer/"
 
 	WizardStatuslinePrompt = "Enable custom status bars by default? Per-agent settings take precedence."
 

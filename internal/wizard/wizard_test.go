@@ -42,7 +42,7 @@ func TestPromptAgentModel_ReasoningErrorPreservesModelAnswer(t *testing.T) {
 		messages.WizardClaudeModelTitle: "new-model",
 	}}, used: map[string]struct{}{}}
 
-	err := promptAgentModel(ui, nil, choices, AgentClaude)
+	err := promptAgentModel(ui, choices, AgentClaude)
 
 	require.Error(t, err)
 	assert.Equal(t, AgentModelChoice{Model: "new-model", ModelTouched: true, Reasoning: "high"}, choices.AgentModels[AgentClaude])
@@ -332,7 +332,7 @@ func TestPromptModels_SetsDisableToggles(t *testing.T) {
 		},
 	}
 
-	if err := promptModels(ui, choices, &wizardOptionDiscoveryCache{}); err != nil {
+	if err := promptModels(ui, choices); err != nil {
 		t.Fatalf("promptModels error: %v", err)
 	}
 
@@ -362,21 +362,19 @@ func TestPromptModels_AntigravityModelOptions(t *testing.T) {
 				t.Fatalf("unexpected select title %q", title)
 			}
 			sawAntigravityModel = true
-			wantOptions := append([]string{messages.WizardLeaveBlankOption}, config.FieldOptionValues(config.AntigravityModelFieldKey)...)
-			wantOptions = append(wantOptions, messages.WizardCustomOption)
-			assert.Equal(t, wantOptions, options)
-			assert.Equal(t, messages.WizardCustomOption, *current)
-			*current = "Gemini 3.1 Pro (High)"
+			assert.Equal(t, []string{messages.WizardLeaveBlankOption, "Gemini 3.5 Flash (High)", messages.WizardCustomOption}, options)
+			assert.Equal(t, "Gemini 3.5 Flash (High)", *current)
+			*current = messages.WizardLeaveBlankOption
 			return nil
 		},
 	}
 
-	if err := promptModels(ui, choices, &wizardOptionDiscoveryCache{}); err != nil {
+	if err := promptModels(ui, choices); err != nil {
 		t.Fatalf("promptModels error: %v", err)
 	}
 	assert.True(t, sawAntigravityModel)
 	assert.True(t, choices.AgentModels[AgentAntigravity].ModelTouched)
-	assert.Equal(t, "Gemini 3.1 Pro (High)", choices.AgentModels[AgentAntigravity].Model)
+	assert.Empty(t, choices.AgentModels[AgentAntigravity].Model)
 }
 
 // TestPromptEnabledAgents_ResetsDisableToggles asserts that deselecting the

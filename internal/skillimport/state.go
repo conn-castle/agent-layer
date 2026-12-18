@@ -484,17 +484,6 @@ func readTierEntries(dir string) ([]os.DirEntry, error) {
 	return os.ReadDir(dir)
 }
 
-// Refuse bad tier roots before recovery can reach staging or live paths through
-// them. Missing tiers are valid for a project with no imported/local skills.
-func validateTierRoots(paths config.Paths) error {
-	for _, dir := range []string{paths.SkillsDir, paths.ImportedSkillsDir} {
-		if err := validateSkillDirectory(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
-}
-
 func instructionBlocks(cfg *config.Config) {
 	cfg.Skills.Imports = nil
 	for _, imp := range cfg.Instructions.Imports {

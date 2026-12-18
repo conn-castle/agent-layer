@@ -113,6 +113,33 @@ Notes:
 
 ---
 
+## User Config
+
+Use **Project Config** in `.agent-layer/` for team settings. For personal instructions and skills shared across repositories, run these commands from any directory. They use the installed CLI independently of repository version pins.
+
+```bash
+al init --user-config
+al instructions status --user-config --all
+al skills status --user-config --all
+```
+
+On Linux and macOS the user directory is `$XDG_CONFIG_HOME/agent-layer/`, defaulting to `~/.config/agent-layer/`. Agent Layer never uses `~/.agent-layer/` for User Config. Initialization creates `config.toml`, `instructions/` and `skills/`. Only `[instructions]` and `[skills]` are allowed. Other sections fail validation. Keep agents, approvals, MCP servers and secrets in the project.
+
+`al sync`, client launches and dispatch compose local and already imported files offline. User instructions run first in their own numeric order, then project instructions in project order. Project Config wins when instruction filenames or skill names match after normalization. Linked worktrees automatically refresh instruction shims and skill projections when User Config changes. A separate user lock coordinates reads and writes across projects.
+
+To omit individual user items, add this to `.agent-layer/config.toml`. Set `enabled = false` to disable the entire user layer for this project.
+
+```toml
+[user_config]
+enabled = true
+exclude_instructions = ["style.md"]
+exclude_skills = ["reviewer"]
+```
+
+Use `AL_NO_USER_CONFIG=1 al sync` for one project-only run. Benchmarks and repository tests isolate User Config automatically. `al doctor` reports the path, active items, shadowed names, unmatched exclusions and load errors. `al dispatch options` lists effective `skills` with `name`, `scope` (`user` or `project`) and `source` (`local` or `imported`).
+
+Use `al instructions <subcommand> --user-config` or `al skills <subcommand> --user-config` to manage user imports. See the [User Config reference](site/docs/reference.mdx#user-config) for examples.
+
 ## Documentation sets
 
 Universal best practices:
@@ -225,7 +252,7 @@ To manually restore an applied snapshot, run `al upgrade rollback <snapshot-id>`
 
 To pre-warm a release binary in cache (for offline/air-gapped runs), use `al upgrade prefetch --version X.Y.Z`.
 
-`al upgrade` also executes embedded per-release migration manifests before template writes (for example file renames/deletes and config key transitions). Unknown sources receive only source-agnostic operations from manifests after 1.0.0 through the target; pre-1.0 operations never run. Starting with v1.2.1, `al upgrade` converts unmodified shipped local skills and standard instructions left by projects created before v1.0.0 into the Git imports a fresh setup creates (network access to `github.com/nicholasjconn/skills` required; interactive upgrades ask first, and declining keeps them as local content). Known sources below 1.0.0, pre-1.0 configuration, and adoption-v2 recovery evidence are refused before mutation with exact recovery commands; a pre-1.0 project first runs the v1.0.0 executable's `al upgrade`. `al upgrade` bypasses version dispatch, so setting `AL_VERSION` does not select the upgrade executable. Customized local skills and configured customized instructions remain project content. A missing pin alone does not block a clean project. See the [upgrade contract](https://agent-layer.dev/docs/upgrades) for details.
+`al upgrade` also executes embedded per-release migration manifests before template writes (for example file renames/deletes and config key transitions). Unknown sources receive only source-agnostic operations from manifests after 1.0.0 through the target; pre-1.0 operations never run. Starting with v1.2.1, `al upgrade` converts unmodified shipped local skills and standard instructions left by projects created before v1.0.0 into Git imports from their historical source. Conversion requires network access to the historical repository. Interactive upgrades ask first. Declining keeps the files as local content. Known sources below 1.0.0, pre-1.0 configuration, and adoption-v2 recovery evidence are refused before mutation with exact recovery commands; a pre-1.0 project first runs the v1.0.0 executable's `al upgrade`. `al upgrade` bypasses version dispatch, so setting `AL_VERSION` does not select the upgrade executable. Customized local skills and configured customized instructions remain project content. A missing pin alone does not block a clean project. See the [upgrade contract](https://agent-layer.dev/docs/upgrades) for details.
 
 Upgrade previews now include line-level diffs in both `al upgrade plan` and interactive `al upgrade` prompts. By default, each file preview is truncated to 40 lines; raise this with `--diff-lines N` when needed. In interactive terminals, diff hunks are colorized for scanability; non-interactive and no-color runs stay plain text.
 
@@ -244,25 +271,23 @@ Run `al wizard` any time to interactively configure the most important settings:
 
 - **Approvals Mode** (all, mcp, commands, none, yolo)
 - **Agent Enablement** (Antigravity, Claude, Codex, VS Code, Copilot CLI, Grok, Muse)
-- **Model Selection** (optional; leave blank to use client defaults. Claude, Codex, Grok, Copilot CLI, and Antigravity suggestions come exclusively from the installed harnesses, queried concurrently without sync. Wizard starts discovery before the first prompt and waits only when a model picker needs the result. Discovery failure is shown and still allows the client default or a custom model; there are no bundled model lists or fallbacks. Scripted answers supply explicit values without discovery. Antigravity configuration uses harness display names, while native CLI overrides use model IDs; Claude, Codex, and Grok expose reasoning effort separately where supported)
+- **Models** — keep the configured value, use the client default or enter a custom model. The wizard skips live provider queries.
 - **Feature toggles** — folded into the model step as three per-agent multi-selects (Claude, Codex, and Grok). Each feature is a checkbox where **checked = keep enabled** and unchecking disables it; checkboxes are pre-checked to match your current config, so re-running the wizard without changes makes no edits.
     - *Claude:* IDE open-file reading, auto-memory, claude.ai connectors, and the AskUserQuestion tool.
     - *Codex:* built-in apps (GitHub, Gmail, etc.), plugins, and browser/computer-use.
-    - *Grok:* project memory.
+    - *Grok:* experimental memory.
     - Unchecking writes the matching `agent_specific` disable key; re-checking removes it, keeping the client's native default — except Codex **apps**, which defaults unchecked and always writes an explicit `features.apps`.
     - The AskUserQuestion toggle instead writes a typed `agents.claude.disable_question_tool` flag, and `al sync` injects the `permissions.deny` entry plus a `PreToolUse` hook (merged with, never replacing, your own deny/hook entries).
 - **Custom status bars** — one question sets `[statusline].enabled` for Claude, Codex, Antigravity, Grok, and Muse. A `statusline` value under `[agents.<name>]` overrides it for that agent. Enabling creates the missing editable source files once and never overwrites an existing source.
-- **Instructions** (None, Rules, or Rules and memory — imports `instructions/rules.md`, and for Rules and memory also `instructions/memory.md` plus project memory docs/templates. Fresh orders are 0 and 10; `al upgrade` converts unmodified existing standard files. Fresh init defaults to Rules and memory. None preserves existing content.)
-- **Git tracking** (choose whether `.agent-layer/` and `docs/agent-layer/` stay trackable or are ignored through the managed `.agent-layer/gitignore.block` source)
-- **Catalog skills** (opt-in: `tavily-web`, `playwright`, `find-docs`, `dispatch-agent`, `skill-sync`, `instruction-sync`, `benchmark`, and development skills; tool rows require their own CLI on PATH; `al doctor` reports missing binaries without blocking agent launch)
-- **MCP Servers & Secrets** (toggle default servers; safely write secrets to `.agent-layer/.env`)
+- **Embedded skills** — `dispatch-agent`, `skill-sync`, `instruction-sync` and `benchmark`
+- **MCP Servers & Secrets** (toggle default and custom servers; safely write secrets to `.agent-layer/.env`)
 - **Warnings** (enable/disable warning checks; threshold values use template defaults)
 
-General development skills and the `find-docs`, `playwright`, and `tavily-web` tool skills are authored in `nicholasjconn/skills`. The wizard imports their exact grouped paths into `.agent-layer/skills-imported/`; explicit `al skills pull` updates content independently of CLI upgrades. `al upgrade` converts unmodified moved local copies to these imports; customized local copies remain user content. `dispatch-agent`, `skill-sync`, `instruction-sync`, and `benchmark` remain bundled. See the [skills guide](https://agent-layer.dev/skills) for dependency and ownership details.
+The wizard works offline. Select a skill to install or repair its project directory. Deselecting an installed catalog skill removes that directory. Use `al instructions` and `al skills` for explicit Git imports.
 
 Wizard backups are stored in `.agent-layer/state/wizard-backups/`. Each wizard apply replaces the latest backup only for files whose contents it changes; an unchanged file keeps its previous backup. An apply that fails before completing its config and `.env` writes restores the previous backups of files it left unchanged. Backup creation, migration, and cleanup refuse a symlinked `.agent-layer/`, `state/`, or `wizard-backups/` directory, and a backup entry that is not a regular file. After a successful upgrade and sync, `al upgrade` moves legacy `.agent-layer/config.toml.bak` and `.agent-layer/.env.bak` files there, retaining conflicts with numbered `.legacy-N` suffixes. Explicit cleanup removes both current and legacy backups.
 
-Non-interactive profile mode is also available:
+For scripted setup, use `al wizard --answers answers.json`. See the [wizard reference](site/docs/reference.mdx#wizard) for answer validation and profile mode.
 
 ```bash
 # Preview-only diff against current .agent-layer/config.toml
@@ -291,15 +316,16 @@ When prompted for required MCP secrets, type `skip` to disable that server for t
 
 ## What gets created in your repo
 
-Bare `al init` creates the operational scaffold. The wizard can seed instruction files, project memory, and catalog skills, and `al sync` creates generated client files.
+Bare `al init` creates project configuration. `al sync` generates client files.
 
-### User configuration (gitignored by default, but can be committed)
+### Project Config (gitignored by default)
   - `.agent-layer/`
   - `config.toml` (main configuration; human-editable)
   - `al.version` (repo pin; required)
   - `instructions/` (project-owned Markdown files, explicitly ordered in config)
   - `instructions-imported/` and `instructions.lock.json` (Git-backed editable instructions and upstream state)
   - `skills/` (created empty by bare init; the wizard catalog can add `<name>/SKILL.md` directories)
+  - `skills-imported/` and `skills.lock.json` (editable Git imports and upstream state)
   - `tmp/runs/` (runtime scratch directory)
   - `commands.allow` (approved shell commands; line-based)
   - `gitignore.block` (managed `.gitignore` block template; customize here)
@@ -307,20 +333,6 @@ Bare `al init` creates the operational scaffold. The wizard can seed instruction
   - `.env` (tokens/secrets; gitignored)
 
 Repo-local launchers and template copies live under `.agent-layer/` and are ignored by `.agent-layer/.gitignore`.
-
-### Project memory (optional; teams can commit or ignore)
-The wizard's Rules and memory instruction choice creates missing memory docs and templates. Bare init does not create `docs/agent-layer/`.
-
-Common memory files include:
-- `docs/agent-layer/ISSUES.md`
-- `docs/agent-layer/BACKLOG.md`
-- `docs/agent-layer/DECISIONS.md`
-- `docs/agent-layer/COMMANDS.md`
-- `docs/agent-layer/CONTEXT.md`
-
-These are defaults for projects using Agent Layer. Contributions to this
-repository use [GitHub Issues](https://github.com/conn-castle/agent-layer/issues)
-for defects and deferred engineering work instead of a local issue ledger.
 
 ### Generated client files (gitignored by default)
 Generated outputs are written into the repo in client-specific formats (examples):
@@ -338,11 +350,11 @@ Generated outputs are written into the repo in client-specific formats (examples
 
 ## Configuration (human-editable)
 
-You can edit all configuration files by hand. `al wizard` updates `config.toml` (approvals, agents/models, MCP servers, warnings), `.agent-layer/.env` (secrets), and `.agent-layer/gitignore.block` (Agent Layer folder tracking). It can also seed missing instruction and memory files, explicitly import/adopt or remove catalog skills (including Git-backed development skills), and seed missing statusline source files; it does not refresh existing instruction files, overwrite existing statusline sources, or touch `commands.allow`.
+Edit Project Config by hand or use `al wizard` for approvals, agents, status bars, embedded skills, MCP servers, secrets and warnings.
 
 ### `.agent-layer/config.toml`
 
-Edit this file directly or use `al wizard` to update it. This is the **only** structured config file.
+Edit this project file directly or use `al wizard`.
 
 Example:
 
@@ -546,7 +558,7 @@ Omit `http_transport` to default to `sse`. Muse-selected HTTP servers require `s
 
 Warning thresholds are optional. When a threshold is omitted, its warning is disabled. Values must be positive integers (zero/negative are rejected by config validation). `al sync` uses `instruction_token_threshold` and, when `version_update_on_sync = true`, warns if a newer Agent Layer release is available. `al doctor` evaluates all configured MCP warning thresholds.
 
-Set `version_update_on_sync = true` to opt in to update warnings during `al sync` and `al <client>`; omit it or set it to `false` to keep update warnings limited to `al init`, `al doctor`, and `al wizard`.
+Set `version_update_on_sync = true` to opt in to update warnings during `al sync` and `al <client>`. If you omit this setting or set it to `false`, only `al init` and `al doctor` show update warnings.
 Set `noise_mode = "default"` to keep all warnings (recommended), `noise_mode = "reduce"` to hide only suppressible non-critical warnings, or `noise_mode = "quiet"` to suppress agent-layer informational output. Errors still print, client output is unaffected, and `al doctor` prints warnings by default regardless of noise mode. For one-off doctor runs, `al --quiet doctor` suppresses warning-only doctor output while still showing failures. The `al doctor` size summary is informational and always prints, regardless of noise mode or `--quiet`.
 
 Use `al <client> --quiet` (or `-q`) for one-off quiet runs; the flag always wins over config.
@@ -633,13 +645,13 @@ file; instruction wildcards and exclusions are unsupported.
 
 ```toml
 [[instructions.imports]]
-repository = "https://github.com/nicholasjconn/skills.git"
+repository = "https://github.com/example/skills.git"
 selectors = ["instructions/rules.md"]
 order = 0
 
 [[instructions.imports]]
-repository = "https://github.com/nicholasjconn/skills.git"
-selectors = ["instructions/memory.md"]
+repository = "https://github.com/example/skills.git"
+selectors = ["instructions/style.md"]
 order = 10
 
 [[instructions.local]]
@@ -651,13 +663,13 @@ order = 40
 skills flags and policies; add requires `--order`. `al sync` and status are
 offline. Pull merges local edits against genuine locked upstream; push excludes
 local files and order. Commit imported files and `instructions.lock.json` together.
-Software upgrades preserve instruction bodies. Explicit local ordering is required before upgrade or sync. Accepted wizard/profile changes can assign orders on supported projects; pre-1.0 projects must first finish with Agent Layer v1.0.0. Wizard Rules/Memory imports require Git access.
+Software upgrades preserve instruction bodies. Explicit local ordering is required before upgrade or sync. Accepted wizard/profile changes can assign orders on supported projects; pre-1.0 projects must first finish with Agent Layer v1.0.0.
 
 ### Skills: `.agent-layer/skills/`
 
-User-managed skills live in `.agent-layer/skills/`; skills managed through
+Project-local skills live in `.agent-layer/skills/`; skills managed through
 `al skills` live in `.agent-layer/skills-imported/`. These canonical source
-tiers define the workflows you want your agents to run.
+tiers combine with [User Config](#user-config) at sync time.
 
 In a project that commits `.agent-layer/`, the generated `.agent-layer/.gitignore`
 leaves both `.agent-layer/skills-imported/` and its `.agent-layer/skills.lock.json`
@@ -856,7 +868,7 @@ Other commands:
 - `al upgrade plan` — preview plain-language categorized template/pin changes and readiness actions with line-level diff previews (`--diff-lines N` to raise per-file preview size)
 - `al upgrade prefetch` — download and cache a release binary (use `--version X.Y.Z` on dev builds; useful for offline/CI cache warm-up)
 - `al upgrade rollback <snapshot-id>` — restore an applied upgrade snapshot (snapshot IDs are JSON filenames in `.agent-layer/state/upgrade-snapshots/`; use `al upgrade rollback --list` to discover available IDs)
-- `al upgrade repair-gitignore-block` — restore `.agent-layer/gitignore.block` from templates, keeping your `/.agent-layer/` and `/docs/agent-layer/` tracking choices, and reapply the root `.gitignore` managed block
+- `al upgrade repair-gitignore-block` — restore `.agent-layer/gitignore.block` from templates, keeping your tracking choices, and reapply the root `.gitignore` managed block
 - `al sync` — regenerate configs without launching a client
 - `al probe agy` — run the Antigravity capability probe and print JSON
 - `al probe grok` — run the Grok capability probe and print JSON
@@ -905,7 +917,6 @@ To customize the managed block, edit `.agent-layer/gitignore.block` and re-run `
 
 `.agent-layer/.env` is ignored by `.agent-layer/.gitignore`, not the parent repo `.gitignore`.
 
-`docs/agent-layer/` is created when the wizard seeds Rules and memory; teams may choose to commit it or ignore it.
 
 ---
 

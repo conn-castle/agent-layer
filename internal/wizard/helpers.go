@@ -64,9 +64,6 @@ func buildSummary(c *Choices) string {
 	if c.GrokDisableMemoryTouched && grokToggleVisible(c) && c.GrokDisableMemory {
 		sb.WriteString(messages.WizardSummaryGrokMemoryDisabled)
 	}
-	sb.WriteString(messages.WizardSummaryGitTrackingHeader)
-	writeGitTrackingSummaryLine(&sb, messages.WizardGitTrackAgentLayerLabel, c.TrackAgentLayerDir)
-	writeGitTrackingSummaryLine(&sb, messages.WizardGitTrackDocsAgentLayerLabel, c.TrackDocsAgentLayerDir)
 
 	var mcp []string
 	for _, s := range c.DefaultMCPServers {
@@ -156,14 +153,6 @@ func buildStatuslineSummary(cfg *config.Config) string {
 		}
 	}
 	return summary
-}
-
-func writeGitTrackingSummaryLine(sb *strings.Builder, label string, tracked bool) {
-	if tracked {
-		fmt.Fprintf(sb, messages.WizardSummaryGitTrackedFmt, label)
-		return
-	}
-	fmt.Fprintf(sb, messages.WizardSummaryGitIgnoredFmt, label)
 }
 
 // codexRuntimeToggleVisible reports whether a Codex runtime feature toggle

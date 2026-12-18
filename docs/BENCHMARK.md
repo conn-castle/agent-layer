@@ -54,12 +54,10 @@ This creates an otherwise-empty `benchmark-study/` directory containing:
 - `selection.json`, copied without changing the selected tasks;
 - `study.toml`, with bare and Agent Layer experiments using the selection's model and reasoning;
 - `treatment/config.toml`, a minimal benchmark-safe config for the selected provider;
-- `treatment/official-instructions/`, containing core rules fetched at the same Git commit as development skills;
-- `treatment/official-skills/`, containing the embedded workflow skills;
-- `treatment/project-instructions/` and `treatment/project-skills/`, preserved only as unreferenced audit snapshots (both configured instruction tiers, with numeric order in `project-instructions-order.json`);
-- `treatment/prompt.md`, with the required `{{task}}` placeholder.
+- `treatment/project-instructions/` and `treatment/project-skills/`, with numeric order and origin recorded in `project-instructions-order.json`;
+- `treatment/prompt.md` for projects with skills, with the required `{{task}}` placeholder.
 
-The existing `skills-source.json` provenance records the instruction source path and hash alongside that same commit. The generated Agent Layer experiment pins the benchmark-safe core rules and official workflow skills fetched at one frozen Git commit, while preserving the project's instructions and installed skills separately as unreferenced audit snapshots. It requires one independent plan review, one dispatched implementation, and one independent code review. Its runtime instruction supplies the selected provider/model/reasoning target under the exact `plan_reviewers`, `implementer`, and `code_reviewer` names required by the implementation skill, plus the exact `role` value each `dispatch_start` call must record. Prompt text alone is not role evidence. A direct single-agent implementation is workflow-noncompliant. The generated config deliberately excludes host-only settings such as status lines. The command refuses to overwrite a non-empty destination directory.
+`al benchmark init` snapshots local and imported Project Config instructions and skills offline, preserving instruction order. It excludes machine-level User Config, even after a composed sync. Initialization rejects instructions that reference excluded project files such as `CONTEXT.md`. Review the snapshot for other project-specific dependencies before running. Existing studies with `skills_source` keep their offline provenance checks. Empty instruction and skill directories are omitted from the manifest. Only treatments with skills include an entry prompt and `required_dispatch_roles = []`. To require dispatch, list the roles your workflow uses in `study.toml` and describe the workflow in `treatment/prompt.md`. The destination must be empty.
 
 ### 2. Certify only this study's tasks
 
@@ -169,7 +167,7 @@ The task line distinguishes a task-specific failure from Docker capacity, regist
 
 `study.toml` and every path it references must remain within the study directory. The runner snapshots those bytes before staging or execution, then content-addresses the selection, experiments, task trees, certified environments, treatment bundle, and evidence. Editing the study or its declared inputs intentionally creates a different experiment identity rather than mutating prior results.
 
-Treatment bundles exclude project memory and personal context. Declared benchmark instructions must therefore be self-contained; instructions that reference excluded project-state documents such as `CONTEXT.md`, `DECISIONS.md`, or `MEMORY.md`, or paths beneath `guides/`, fail before provider execution instead of producing treatment-only failed reads.
+Treatment bundles include only the declared inputs. Keep instructions self-contained. References to excluded project-state files or paths under `guides/` fail validation before provider execution.
 
 ## Starting baseline
 
@@ -191,7 +189,7 @@ name = "custom-orchestrator"
 model = "codex/gpt-5.6-luna"
 reasoning = "low"
 config = "treatment/config.toml"
-instructions = "treatment/official-instructions" # optional
+instructions = "treatment/project-instructions" # optional
 runner = "runner"
 ```
 

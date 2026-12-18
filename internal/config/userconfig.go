@@ -129,14 +129,17 @@ func ResolveUserConfigDir(dir string) (string, bool, error) {
 		return "", false, fmt.Errorf("user config directory is required")
 	}
 	cleaned := filepath.Clean(dir)
-	info, err := os.Stat(cleaned)
-	if err != nil {
+	info, err := os.Lstat(cleaned)
+	if errors.Is(err, os.ErrNotExist) {
+		return cleaned, false, nil
+	}
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		info, err = os.Stat(cleaned)
 		if errors.Is(err, os.ErrNotExist) {
-			if _, lerr := os.Lstat(cleaned); lerr == nil {
-				return "", false, fmt.Errorf("user config directory %s is a broken symlink", cleaned)
-			}
-			return cleaned, false, nil
+			return "", false, fmt.Errorf("user config directory %s is a broken symlink", cleaned)
 		}
+	}
+	if err != nil {
 		return "", false, fmt.Errorf("inspect User Config directory %s: %w", cleaned, err)
 	}
 	if !info.IsDir() {
@@ -159,14 +162,17 @@ func UserConfigExists(dir string) (bool, error) {
 		return false, err
 	}
 	configPath := UserPaths(resolved).ConfigPath
-	cfgInfo, err := os.Stat(configPath)
-	if err != nil {
+	cfgInfo, err := os.Lstat(configPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err == nil && cfgInfo.Mode()&os.ModeSymlink != 0 {
+		cfgInfo, err = os.Stat(configPath)
 		if errors.Is(err, os.ErrNotExist) {
-			if _, lerr := os.Lstat(configPath); lerr == nil {
-				return false, fmt.Errorf("user config file %s is a broken symlink", configPath)
-			}
-			return false, nil
+			return false, fmt.Errorf("user config file %s is a broken symlink", configPath)
 		}
+	}
+	if err != nil {
 		return false, fmt.Errorf("inspect User Config file %s: %w", configPath, err)
 	}
 	if err := fsutil.RequireRegularFile(cfgInfo, configPath); err != nil {

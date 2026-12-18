@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/skillimport"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/templates"
@@ -884,7 +885,7 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(repo, ".agent-layer", "skills", "implement"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".agent-layer", "instructions", "rules.md"), []byte("rules\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".agent-layer", "instructions", "style.md"), []byte("rules\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, ".agent-layer", "skills", "implement", "SKILL.md"), []byte("---\nname: implement\ndescription: Project implement skill.\n---\nskill\n"), 0o600); err != nil {
@@ -892,9 +893,9 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "commands.allow"), []byte(""), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "gitignore.block"), []byte("/.agents/\n/.claude/\n"), 0o600))
-	require.NoError(t, os.WriteFile(config.DefaultPaths(repo).ConfigPath, []byte(scaffoldConfig("codex", "gpt-5.6-luna", "")+"\n[[instructions.local]]\nselectors = [\"rules.md\"]\norder = 40\n"), 0o600))
+	require.NoError(t, os.WriteFile(config.DefaultPaths(repo).ConfigPath, []byte(scaffoldConfig("codex", "gpt-5.6-luna", "")+"\n[[instructions.local]]\nselectors = [\"style.md\"]\norder = 40\n"), 0o600))
 	order := 10
-	_, err := skillimport.NewInstructionsSourceOnly(repo).Add(context.Background(), skillimport.AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"instructions/memory.md"}, Order: &order})
+	_, err := skillimport.NewInstructionsSourceOnly(repo).Add(context.Background(), skillimport.AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"instructions/rules.md"}, Order: &order})
 	require.NoError(t, err)
 
 	// Run an ordinary composed sync with an active User Config skill and instruction
@@ -912,7 +913,7 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(repo, ".agents", "skills", "personal-skill", "SKILL.md"))
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".agent-layer", "skills", "empty-wip"), 0o700))
-	t.Setenv(config.EnvNoUserConfig, "1")
+	t.Setenv("GIT_CONFIG_COUNT", "0")
 	selectionData, err := json.Marshal(matrixSelectionFixture())
 	if err != nil {
 		t.Fatal(err)
@@ -929,11 +930,9 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	}
 	for _, path := range []string{
 		studyPath, filepath.Join(destination, "selection.json"), filepath.Join(destination, "treatment", "config.toml"),
+		filepath.Join(destination, "treatment", "project-instructions", "style.md"),
 		filepath.Join(destination, "treatment", "project-instructions", "rules.md"),
-		filepath.Join(destination, "treatment", "project-instructions", "memory.md"),
-		filepath.Join(destination, "treatment", "official-instructions", "00_rules.md"),
 		filepath.Join(destination, "treatment", "project-skills", "implement", "SKILL.md"),
-		filepath.Join(destination, "treatment", "official-skills", "implement", "SKILL.md"),
 		filepath.Join(destination, "treatment", "prompt.md"),
 	} {
 		if _, err := os.Stat(path); err != nil {
@@ -961,43 +960,28 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{`required_dispatch_roles = ["plan-reviewer", "implementer", "code-reviewer"]`, `entry_prompt = "treatment/prompt.md"`, `skills = "treatment/official-skills"`, `instructions = "treatment/official-instructions"`} {
+	for _, required := range []string{`required_dispatch_roles = []`, `entry_prompt = "treatment/prompt.md"`, `skills = "treatment/project-skills"`, `instructions = "treatment/project-instructions"`} {
 		if !strings.Contains(string(studyData), required) {
-			t.Fatalf("generated study omitted mandatory workflow %q:\n%s", required, studyData)
+			t.Fatalf("generated study omitted %q:\n%s", required, studyData)
 		}
 	}
 	prompt, err := os.ReadFile(filepath.Join(destination, "treatment", "prompt.md")) // #nosec G304 -- test-owned scaffold path.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(prompt), "requires completed Agent Dispatch plan-reviewer, implementer, and code-reviewer roles") ||
-		!strings.Contains(string(prompt), "dispatch role fields") || strings.Count(string(prompt), "{{task}}") != 1 {
-		t.Fatalf("generated workflow prompt = %q", prompt)
-	}
+	require.NotContains(t, string(prompt), "Agent Dispatch")
+	require.Equal(t, 1, strings.Count(string(prompt), "{{task}}"))
 	prepared, err := prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: studyPath})
 	if err != nil {
 		t.Fatalf("generated study does not validate: %v", err)
 	}
 	defer prepared.cleanupInputs()
-	// Provenance and later offline snapshots belong to this existing scaffold integration.
-	skills := filepath.Join(destination, "treatment", "official-skills")
-	provenance := filepath.Join(destination, "treatment", "skills-source.json")
-	data, err := os.ReadFile(provenance) // #nosec G304 -- test-owned frozen provenance.
-	require.NoError(t, err)
-	var source SkillSnapshotSource
-	require.NoError(t, json.Unmarshal(data, &source))
-	require.Len(t, source.Trees, 7)
-	require.Equal(t, "instructions/rules.md", source.InstructionPath)
-	require.NotEmpty(t, source.InstructionHash)
+	require.NoFileExists(t, filepath.Join(destination, "treatment", "skills-source.json"))
 	require.FileExists(t, filepath.Join(destination, "treatment", "project-instructions-order.json"))
 	orderBytes, err := os.ReadFile(filepath.Join(destination, "treatment", "project-instructions-order.json")) // #nosec G304 -- test-owned scaffold output.
 	require.NoError(t, err)
 	require.Contains(t, string(orderBytes), `"imported": true`)
-	require.Less(t, strings.Index(string(orderBytes), "memory.md"), strings.Index(string(orderBytes), "rules.md"))
-	require.NoError(t, os.Mkdir(filepath.Join(skills, ".git"), 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(skills, ".git", "HEAD"), []byte("private history"), 0o600))
-	require.NoError(t, os.Symlink(filepath.Join(repo, "absent"), filepath.Join(skills, ".DS_Store")))
-	t.Setenv("GIT_CONFIG_COUNT", "0")
+	require.Less(t, strings.Index(string(orderBytes), "rules.md"), strings.Index(string(orderBytes), "style.md"))
 	offline, err := prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: studyPath})
 	require.NoError(t, err)
 	defer offline.cleanupInputs()
@@ -1005,52 +989,26 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 		require.Equal(t, prepared.experiments[i].identity, offline.experiments[i].identity)
 		require.Equal(t, prepared.experiments[i].inputHashes, offline.experiments[i].inputHashes)
 	}
-	require.NoDirExists(t, filepath.Join(offline.experiments[1].inputs.Skills, ".git"))
-	require.NoFileExists(t, filepath.Join(offline.experiments[1].inputs.Skills, ".DS_Store"))
-	rules := filepath.Join(destination, "treatment", "official-instructions", "00_rules.md")
-	rulesBytes, err := os.ReadFile(rules) // #nosec G304 -- test-owned frozen instruction.
+
+	require.Empty(t, prepared.experiments[1].RequiredDispatchRoles)
+	require.Empty(t, studyProgress(prepared, StudyOptions{}).Experiments[1].DispatchTargets)
+
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "instructions", "style.md"), []byte("Read docs/agent-layer/CONTEXT.md"), 0o600))
+	_, err = InitStudy(InitStudyOptions{RepoRoot: repo, SelectionPath: selectionPath, Directory: "invalid-study"})
+	require.ErrorContains(t, err, "style.md reference excluded project-local file")
+	require.NoDirExists(t, filepath.Join(repo, "invalid-study"))
+
+	// A bare project has no instruction or skill trees to hash.
+	empty := t.TempDir()
+	require.NoError(t, install.Run(empty, install.Options{System: install.RealSystem{}}))
+	path, err := InitStudy(InitStudyOptions{RepoRoot: empty, SelectionPath: selectionPath, Directory: "study"})
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(rules, []byte("changed frozen rules\n"), 0o600))
-	_, err = prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: studyPath})
-	require.ErrorContains(t, err, "frozen instruction differs from source provenance")
-	require.NoError(t, os.WriteFile(rules, rulesBytes, 0o600)) // #nosec G703 -- rules is the test-owned scaffold file whose bytes are restored after tampering.
-	require.NoError(t, os.Mkdir(filepath.Join(skills, "implement", ".git"), 0o750))
-	_, err = prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: studyPath})
-	require.ErrorContains(t, err, "ignored entry")
-
-	if got := strings.Join(prepared.experiments[1].RequiredDispatchRoles, ","); got != "code-reviewer,implementer,plan-reviewer" {
-		t.Fatalf("generated required dispatch roles = %q", got)
-	}
-	outcome := studyProgress(prepared, StudyOptions{})
-	if len(outcome.Experiments) != 2 || !outcome.Experiments[1].AgentLayer || !outcome.Experiments[1].Skills || len(outcome.Experiments[1].DispatchTargets) != 3 {
-		t.Fatalf("generated workflow disclosure = %#v", outcome.Experiments)
-	}
-	for _, target := range outcome.Experiments[1].DispatchTargets {
-		if target.Agent != adapterCodex || target.Model != "gpt-5.6-luna" || target.ReasoningEffort != "low" {
-			t.Fatalf("generated workflow target = %#v", target)
-		}
-	}
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	// Failed fetching must leave the requested scaffold unpublished.
-	t.Setenv("GIT_CONFIG_KEY_0", "url."+filepath.Join(repo, "absent-source")+".insteadOf")
-	failedDestination := filepath.Join(repo, "new-study")
-	_, err = InitStudy(InitStudyOptions{RepoRoot: repo, SelectionPath: selectionPath, Directory: failedDestination})
-	require.Error(t, err)
-	_, err = os.Lstat(failedDestination)
-	require.ErrorIs(t, err, os.ErrNotExist)
-
-}
-
-func TestSnapshotProjectSkillsReportsNonDirectorySourceClearly(t *testing.T) {
-	repo := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".agent-layer"), 0o700))
-	if err := os.WriteFile(filepath.Join(repo, ".agent-layer", "skills"), []byte("not a directory"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	err := snapshotProjectSkills(repo, filepath.Join(t.TempDir(), "snapshot"))
-	if err == nil || !strings.Contains(err.Error(), "not a directory") || strings.Contains(err.Error(), "%!w") {
-		t.Fatalf("non-directory source error = %v", err)
-	}
+	bare, err := prepareStudy(StudyOptions{RepoRoot: empty, StudyPath: path})
+	require.NoError(t, err)
+	defer bare.cleanupInputs()
+	require.Empty(t, bare.experiments[1].Skills)
+	require.Empty(t, bare.experiments[1].Instructions)
+	require.NoDirExists(t, filepath.Join(filepath.Dir(path), "treatment", "project-instructions"))
 }
 
 func TestHistoricalSnapshotWithoutProvenancePreservesOfflineView(t *testing.T) {

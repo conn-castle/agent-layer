@@ -4,7 +4,6 @@ import (
 	"sort"
 	"testing"
 
-	toml "github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -76,24 +75,10 @@ func TestOwnershipPolicyForPath_CatalogSkills(t *testing.T) {
 }
 
 func TestCatalogSkillRelPathPrefixesMatchEmbeddedCatalog(t *testing.T) {
-	data, err := templates.Read("cli-skills-catalog.toml")
+	catalog, err := templates.LoadCLISkillCatalog()
 	require.NoError(t, err)
-	var catalog struct {
-		CLISkills []struct {
-			ID         string   `toml:"id"`
-			Members    []string `toml:"members"`
-			Repository string   `toml:"repository"`
-		} `toml:"cli_skills"`
-	}
-	require.NoError(t, toml.Unmarshal(data, &catalog))
-	require.NotEmpty(t, catalog.CLISkills)
-
-	want := make([]string, 0, len(catalog.CLISkills))
-	for _, entry := range catalog.CLISkills {
-		require.NotEmpty(t, entry.ID)
-		if entry.Repository != "" {
-			continue
-		}
+	want := make([]string, 0, len(catalog))
+	for _, entry := range catalog {
 		want = append(want, ".agent-layer/skills/"+entry.ID+"/")
 	}
 	// Renamed catalog ids keep their old prefix so a repo that has not yet run

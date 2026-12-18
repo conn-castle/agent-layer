@@ -52,6 +52,18 @@ func TestInstallRun_BareInitSeedsOnlyOperationalScaffolding(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(root, ".agent-layer", "codex-statusline.toml"))
 }
 
+func TestInstallRun_TrackedLegacyDocument(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "docs", "agent-layer")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	path := filepath.Join(dir, "ISSUES.md")
+	require.NoError(t, os.WriteFile(path, []byte("tracked"), 0o600))
+	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	assertFileContent(t, path, "tracked")
+	require.NoFileExists(t, filepath.Join(dir, "BACKLOG.md"))
+	require.FileExists(t, filepath.Join(root, ".agent-layer", "templates", "docs", "ISSUES.md"))
+}
+
 func TestInstallRun_UpgradePreservesBareLayoutWithoutWorkflowEvidence(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, Run(root, Options{System: RealSystem{}}))

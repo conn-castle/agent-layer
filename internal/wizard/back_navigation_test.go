@@ -1,8 +1,6 @@
 package wizard
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -65,41 +63,6 @@ func TestPromptWizardFlow_BackFromAgentsReturnsToApprovalStep(t *testing.T) {
 	require.True(t, choices.ApprovalModeTouched)
 	require.True(t, choices.EnabledAgentsTouched)
 	require.Empty(t, choices.EnabledAgents)
-}
-
-func TestPromptWizardFlow_ShowsInstructionSetWhenOnlyDevelopmentSkillsExist(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer", "skills", "implement"), 0o750))
-
-	choices := NewChoices()
-	choices.ApprovalMode = config.ApprovalModeAll
-
-	var instructionPrompts int
-	ui := &MockUI{
-		SelectFunc: func(title string, options []string, current *string) error {
-			if title == messages.WizardInstructionSetTitle {
-				instructionPrompts++
-			}
-			return nil
-		},
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{}
-			}
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			if title == messages.WizardEnableWarningsPrompt {
-				*value = false
-			}
-			return nil
-		},
-	}
-
-	err := promptWizardFlow(root, ui, choices)
-	require.NoError(t, err)
-	require.Equal(t, 1, instructionPrompts)
-	require.True(t, choices.InstructionSetTouched)
 }
 
 func TestPromptWizardFlow_FirstStepEscapeCancelsWhenConfirmed(t *testing.T) {
@@ -366,7 +329,7 @@ func TestPromptWizardFlow_BackFromModelsRollsBackPartialModelState(t *testing.T)
 func TestPromptWizardFlow_DisablingCodexClearsAppsChoiceAfterBackNavigation(t *testing.T) {
 	choices := NewChoices()
 	choices.ApprovalMode = config.ApprovalModeAll
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "tavily-web", Name: "Tavily"}}
+	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", Name: "Agent Layer benchmark"}}
 
 	allLabel, ok := approvalModeLabelForValue(config.ApprovalModeAll)
 	require.True(t, ok)
@@ -385,14 +348,6 @@ func TestPromptWizardFlow_DisablingCodexClearsAppsChoiceAfterBackNavigation(t *t
 				*current = messages.WizardLeaveBlankOption
 			case messages.WizardCodexReasoningEffortTitle:
 				*current = messages.WizardLeaveBlankOption
-			case messages.WizardInstructionSetTitle:
-				// During the back-navigation pass (mcpCalls > 0 and we have
-				// not yet reached Models again), propagate the back signal so
-				// we reach Models. Once the second Models pass has occurred,
-				// the forward sweep should not loop on Instructions.
-				if mcpCalls > 0 && secondModelCalls == 0 {
-					return errWizardBack
-				}
 			}
 			return nil
 		},
@@ -414,10 +369,6 @@ func TestPromptWizardFlow_DisablingCodexClearsAppsChoiceAfterBackNavigation(t *t
 				*selected = []string{}
 			case messages.WizardEnableCLISkillsTitle:
 				cliSkillCalls++
-				if mcpCalls > 0 && secondModelCalls == 0 {
-					return errWizardBack
-				}
-			case messages.WizardGitTrackingTitle:
 				if mcpCalls > 0 && secondModelCalls == 0 {
 					return errWizardBack
 				}
