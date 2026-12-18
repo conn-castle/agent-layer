@@ -897,6 +897,8 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 		{"auth failure carrying tool_use", initEvent + event(`{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash"}]}}`) + oneTurn, statusUnknown},
 		{"assistant message usage", initEvent + event(`{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","usage":{"input_tokens":5,"output_tokens":0},"content":[{"type":"text","text":"Failed to authenticate"}]}}`) + oneTurn, statusUnknown},
 		{"other structured error", initEvent + event(`{"type":"assistant","error":"rate_limit","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Rate limit exceeded"}]}}`) + oneTurn, statusUnknown},
+		{"auth failure superseded by rate_limit result", initEvent + authFailed + event(`{"type":"assistant","error":"rate_limit","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Rate limit exceeded"}]}}`) + oneTurn, statusUnknown},
+		{"auth failure superseded by rate_limit without result", initEvent + authFailed + event(`{"type":"assistant","error":"rate_limit","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Rate limit exceeded"}]}}`) + "exit 1", statusUnknown},
 		{"foreign session auth failure", initEvent + `printf '{"type":"assistant","error":"authentication_failed","session_id":"other","message":{"role":"assistant","content":[{"type":"text","text":"Failed to authenticate"}]}}\n'` + "\n" + oneTurn, statusUnknown},
 		{"nested subagent auth failure", initEvent + event(`{"type":"assistant","error":"authentication_failed","parent_tool_use_id":"child","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Failed to authenticate"}]}}`) + oneTurn, statusUnknown},
 		{"auth failure without result", initEvent + authFailed + "exit 1", statusUnknown},
@@ -933,7 +935,11 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 			require.Equal(t, tc.want, got.PromptDelivery)
 			require.Equal(t, tc.want == promptDelivered, got.ResumableSessionConfirmed)
 			wantFailureKind := FailureKindAuthRequired
-			if tc.name == "other structured error" || tc.name == "foreign session auth failure" || tc.name == "nested subagent auth failure" {
+			if tc.name == "other structured error" ||
+				tc.name == "auth failure superseded by rate_limit result" ||
+				tc.name == "auth failure superseded by rate_limit without result" ||
+				tc.name == "foreign session auth failure" ||
+				tc.name == "nested subagent auth failure" {
 				wantFailureKind = ""
 			}
 			require.Equal(t, wantFailureKind, got.FailureKind)

@@ -28,6 +28,9 @@ type nativeCredential struct {
 
 const nativeRenewalGrace = time.Second
 
+// nativeRenewalMaxBudget bounds a single native renewal attempt; overridden in tests.
+var nativeRenewalMaxBudget = 30 * time.Second
+
 func (s credentialSource) nativeWorkDir() string {
 	return textFrom(s.workDir, s.workspaceRoot, s.root)
 }
@@ -109,6 +112,10 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		}
 		return auth, expired
 	}
+	// Once native renewal is attempted, inconclusive paths must report
+	// reauth_required as unknown (null) even if the local credential records a
+	// future refresh-token expiration timestamp.
+	expired.reauth = nil
 	release, err := auth.native.lock(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -121,7 +128,7 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		return next, fail
 	}
 	// Leave part of the caller's deadline for the actual quota request.
-	budget := 30 * time.Second
+	budget := nativeRenewalMaxBudget
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
 		// Avoid starting a token exchange when there is little time for the
@@ -135,16 +142,19 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 	renewalCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	err = auth.native.refresh(renewalCtx, source.Agent, req.Project.Root)
-	if next, fail := updatedCredential(ctx, req, source, auth, now, true); next.token != "" || fail.status != "" {
+	completed := renewalCompleted(source.Agent, renewalCtx, err)
+	if next, fail := updatedCredential(ctx, req, source, auth, now, completed); next.token != "" || fail.status != "" {
 		return next, fail
 	}
-	if errors.Is(err, errRefreshRevoked) {
-		return auth, failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
+	if completed {
+		if errors.Is(err, errRefreshRevoked) {
+			return auth, failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
+		}
+		if errors.Is(err, errRefreshExpired) {
+			return auth, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
+		}
 	}
-	if errors.Is(err, errRefreshExpired) {
-		return auth, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
-	}
-	if source.Agent == agentAntigravity && renewalCtx.Err() == nil && isCompletedProcess(err) {
+	if source.Agent == agentAntigravity && completed {
 		verifyErr := auth.native.verifyAntigravityLogin(renewalCtx, req.Project.Root)
 		if ctx.Err() != nil {
 			return auth, contextFailure(ctx)
@@ -245,6 +255,35 @@ func isCompletedProcess(err error) bool {
 	// A joined error can include a cleanup failure; require a plain normal exit.
 	exit, ok := err.(*exec.ExitError)
 	return ok && exit.Exited()
+}
+
+func renewalCompleted(agent string, ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, errRefreshExpired) || errors.Is(err, errRefreshRevoked) {
+		return true
+	}
+	switch agent {
+	case agentGrok, agentAntigravity, agentMuse:
+		return isCompletedProcess(err)
+	default:
+		if err == nil {
+			return true
+		}
+		var execErr *exec.Error
+		var pathErr *os.PathError
+		var cleanupErr *ownedprocess.CleanupError
+		if errors.As(err, &execErr) || errors.As(err, &pathErr) || errors.As(err, &cleanupErr) ||
+			errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return false
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && !exitErr.Exited() {
+			return false
+		}
+		return true
+	}
 }
 
 // Let a provider finish writing a rotated credential before the owned process

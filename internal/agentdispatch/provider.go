@@ -795,7 +795,7 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 						break
 					}
 				}
-			} else if claudeAssistantTurn(record) {
+			} else if (fields[jsonErrorKey] != nil && fields[jsonErrorKey] != "") || claudeAssistantTurn(record) {
 				t.sessionAuthFailed = false
 				for i := range events {
 					if events[i].Kind == eventProgress {

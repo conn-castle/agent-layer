@@ -402,7 +402,7 @@ A failed wait includes an actionable error, and an optional structured `failure_
 }
 ```
 
-`failure_kind` is `"auth_required"` only for structured, deterministic provider authentication failures (ACP JSON-RPC `-32000` or interactive-only auth negotiation, pre-launch fresh-login checks on Codex/Claude/Muse, or Claude's structured `"error": "authentication_failed"` event). It is persisted on the run record and returned identically by `wait`, `inspect`, `output`, CLI JSON, and MCP tool responses. Non-authentication failures omit `failure_kind`.
+`failure_kind` is `"auth_required"` only for structured, deterministic provider authentication failures (ACP JSON-RPC `-32000` or interactive-only auth negotiation, pre-launch fresh-login checks on Codex/Claude/Muse, or Claude's structured `"error": "authentication_failed"` event). It is persisted on the run record and returned identically by `wait`, `inspect`, `output` (when an output artifact is available), CLI JSON, and MCP tool responses. Non-authentication failures omit `failure_kind`.
 
 After `termination_confirmed=true`, check `resumable_session_confirmed` and `prompt_delivery` in the result or inspection. Continue a confirmed session normally. If the first prompt was `not_delivered`, you can retry with a new prompt on the same handle, for example after `al codex login`. With `unknown` or `delivered` and no confirmed session, continuation fails with exit 87 even after cancellation. MCP tool errors include `structuredContent.exit_code` and diagnostic text.
 

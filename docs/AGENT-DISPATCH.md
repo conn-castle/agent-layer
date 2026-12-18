@@ -567,9 +567,9 @@ When a failure comes from a structured, deterministic provider authentication
 check — ACP JSON-RPC `-32000` or interactive-only auth negotiation, pre-launch
 fresh-login checks on Codex/Claude/Muse, or Claude's structured
 `"error": "authentication_failed"` stream event — the run record persists
-`failure_kind: "auth_required"` and `wait`, `inspect`, `output`, CLI JSON, and
-MCP responses all report the same field. Non-authentication failures and
-non-failed states omit `failure_kind`.
+`failure_kind: "auth_required"` and `wait`, `inspect`, `output` (when an output
+artifact is available), CLI JSON, and MCP responses all report the same field.
+Non-authentication failures and non-failed states omit `failure_kind`.
 
 `wait` on a cancelled invocation, or a repeated successful `cancel`, returns:
 
