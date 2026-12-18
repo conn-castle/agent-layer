@@ -150,6 +150,10 @@ type providerEvent struct {
 	// preExecutionRejection marks a structured provider failure proven to occur
 	// before any model turn, streaming output, tool execution, or usage.
 	preExecutionRejection bool
+	// failureKind carries a structured provider failure classification without
+	// serializing internal classification fields into provider.events.
+	failureKind      string
+	clearFailureKind bool
 }
 
 const (
@@ -454,7 +458,7 @@ func checkFreshLogin(command providerCommand, project *config.ProjectConfig) err
 		return nil
 	}
 	if command.Provider == AgentMuse {
-		return exitError(ExitTargetFailure, "Muse login file is missing. Sign in and continue this handle.")
+		return withFailureKind(exitError(ExitTargetFailure, "Muse login file is missing. Sign in and continue this handle."), FailureKindAuthRequired)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), providerVersionTimeout)
 	defer cancel()
@@ -466,7 +470,7 @@ func checkFreshLogin(command providerCommand, project *config.ProjectConfig) err
 	cmd.Dir, cmd.Env, cmd.WaitDelay = command.WorkDir, command.Env, time.Second
 	if command.Provider == AgentCodex {
 		if err := cmd.Run(); err != nil && ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
-			return exitError(ExitTargetFailure, "Codex login status check failed. Check your configuration and sign-in with `al codex login status`, then continue this handle.")
+			return withFailureKind(exitError(ExitTargetFailure, "Codex login status check failed. Check your configuration and sign-in with `al codex login status`, then continue this handle."), FailureKindAuthRequired)
 		}
 		return nil
 	}
@@ -476,7 +480,7 @@ func checkFreshLogin(command providerCommand, project *config.ProjectConfig) err
 	output, err := cmd.Output()
 	if ctx.Err() == nil && (err == nil || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1)) &&
 		json.Unmarshal(output, &status) == nil && status.LoggedIn != nil && !*status.LoggedIn {
-		return exitError(ExitTargetFailure, "Claude reports no login. Sign in and continue this handle.")
+		return withFailureKind(exitError(ExitTargetFailure, "Claude reports no login. Sign in and continue this handle."), FailureKindAuthRequired)
 	}
 	return nil
 }
@@ -769,14 +773,44 @@ func claudeAssistantTurn(record structuredRecord) bool {
 // tool activity, or usage. Any other event, including one from another session
 // or any record after the terminal result, permanently disqualifies the run.
 type claudeAuthFailureTracker struct {
-	expectedSession  string
-	disqualified     bool
-	authFailedSeen   bool
-	rejectionEmitted bool
+	expectedSession   string
+	disqualified      bool
+	authFailedSeen    bool
+	rejectionEmitted  bool
+	sessionAuthFailed bool
 }
 
 // reduce marks the failure event of the error result that completes the sequence.
 func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []providerEvent) []providerEvent {
+	fields, claude := record.Fields, record.Claude
+	id, _ := firstStringV013(fields, "session_id", jsonSessionIDCamelKey)
+	if id != "" && id == t.expectedSession && claude.InvalidReason == "" && !claude.ParentToolUseID.Present {
+		switch fields[jsonTypeKey] {
+		case claudeAssistantEventType:
+			if fields[jsonErrorKey] == "authentication_failed" {
+				t.sessionAuthFailed = true
+				for i := range events {
+					if events[i].Kind == eventProgress {
+						events[i].failureKind = FailureKindAuthRequired
+						break
+					}
+				}
+			} else if claudeAssistantTurn(record) {
+				t.sessionAuthFailed = false
+				for i := range events {
+					if events[i].Kind == eventProgress {
+						events[i].clearFailureKind = true
+					}
+				}
+			}
+		case jsonResultKey:
+			if t.sessionAuthFailed && claudeResultIsErrorV013(fields) && len(events) == 1 && events[0].Kind == eventFailure {
+				events[0].failureKind = FailureKindAuthRequired
+			} else if len(events) > 0 && events[len(events)-1].Kind == eventComplete {
+				t.sessionAuthFailed = false
+			}
+		}
+	}
 	if t.rejectionEmitted {
 		t.disqualified = true
 		if len(events) == 0 {
@@ -784,8 +818,6 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 		}
 		return events
 	}
-	fields, claude := record.Fields, record.Claude
-	id, _ := firstStringV013(fields, "session_id", jsonSessionIDCamelKey)
 	if t.disqualified || id == "" || id != t.expectedSession || claude.InvalidReason != "" ||
 		claude.UsageReported || claude.ParentToolUseID.Present || claude.TaskID.Present || claude.ToolUseID.Present {
 		t.disqualified = true

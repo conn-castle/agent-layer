@@ -417,6 +417,7 @@ func executeProviderWithTermination(
 	// Codex error event, so a run that then exits without a terminal failure
 	// event still includes the last reported diagnostic.
 	var lastDiagnostic string
+	var pendingFailureKind string
 	var resultMu sync.Mutex
 	var usage *Usage
 	var semanticErr error
@@ -535,9 +536,15 @@ func executeProviderWithTermination(
 			if event.Reason != "" {
 				lastDiagnostic = event.Reason
 			}
+			if event.clearFailureKind {
+				pendingFailureKind = ""
+			} else if event.failureKind != "" {
+				pendingFailureKind = event.failureKind
+			}
 		case eventAnswer:
 			run.Record.PromptDelivery = promptDelivered
 			pendingAnswer = event.Answer
+			pendingFailureKind = ""
 			result.AnswerSeen = true
 			run.Record.LastOutputAt = &now
 		case eventContinuation:
@@ -549,17 +556,18 @@ func executeProviderWithTermination(
 		case eventComplete:
 			run.Record.PromptDelivery = promptDelivered
 			pendingWorkflow = false
+			pendingFailureKind = ""
 			result.Complete = true
 			notifyTerminal(terminal)
 		case eventFailure:
 			if command.allowPreExecutionRejection(event, result, run.Record, semanticErr) {
-				semanticErr = errors.New(event.Reason)
+				semanticErr = withFailureKind(errors.New(event.Reason), event.failureKind)
 				preExecutionRejection = true
 				notifyTerminal(terminal)
 				return nil
 			}
 			preExecutionRejection = false
-			semanticErr = errors.New(event.Reason)
+			semanticErr = withFailureKind(errors.New(event.Reason), event.failureKind)
 			return semanticErr
 		}
 		// Never leave new delivery evidence only in memory.
@@ -677,6 +685,7 @@ func executeProviderWithTermination(
 	resultMu.Lock()
 	currentSemanticErr := semanticErr
 	diagnostic := lastDiagnostic
+	currentFailureKind := pendingFailureKind
 	rejectedBeforeExecution := preExecutionRejection &&
 		stdoutDrained.Load() && stderrDrained.Load() &&
 		streamResult == nil && stderrResult == nil &&
@@ -684,7 +693,7 @@ func executeProviderWithTermination(
 		terminationErr == nil && providerExitedNormally(waitErr)
 	result.Usage = usage
 	resultMu.Unlock()
-	primaryErr := resolveProviderPrimaryError(command.Provider, signal, currentSemanticErr, rejectedBeforeExecution, streamResult, stderrResult, waitErr, diagnostic)
+	primaryErr := resolveProviderPrimaryError(command.Provider, signal, currentSemanticErr, rejectedBeforeExecution, streamResult, stderrResult, waitErr, diagnostic, currentFailureKind)
 	if terminationErr != nil {
 		return executionResult{Usage: result.Usage}, newUnprovenProviderTerminationError(primaryErr, "terminate dispatch provider process group", terminationErr)
 	}
@@ -692,7 +701,7 @@ func executeProviderWithTermination(
 		return executionResult{Usage: result.Usage}, primaryErr
 	}
 	if !result.Complete || !result.AnswerSeen || result.SessionID == "" {
-		return executionResult{Usage: result.Usage}, withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", command.Provider)), diagnostic)
+		return executionResult{Usage: result.Usage}, withFailureKind(withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", command.Provider)), diagnostic), currentFailureKind)
 	}
 	resultMu.Lock()
 	terminalAnswer := pendingAnswer
@@ -708,7 +717,7 @@ func notifyTerminal(terminal chan<- struct{}) {
 	}
 }
 
-func resolveProviderPrimaryError(provider string, signal os.Signal, semanticErr error, rejectedBeforeExecution bool, streamResult, stderrResult, waitErr error, diagnostic string) error {
+func resolveProviderPrimaryError(provider string, signal os.Signal, semanticErr error, rejectedBeforeExecution bool, streamResult, stderrResult, waitErr error, diagnostic, failureKind string) error {
 	switch {
 	case signal != nil:
 		if signal == os.Interrupt {
@@ -722,7 +731,7 @@ func resolveProviderPrimaryError(provider string, signal os.Signal, semanticErr 
 	case stderrResult != nil:
 		return wrapExitError(ExitTargetFailure, fmt.Sprintf("capture dispatch provider diagnostics: %v", stderrResult), stderrResult)
 	case waitErr != nil:
-		return withProviderDiagnostic(providerWaitError(provider, waitErr), diagnostic)
+		return withFailureKind(withProviderDiagnostic(providerWaitError(provider, waitErr), diagnostic), failureKind)
 	default:
 		return nil
 	}
@@ -734,7 +743,7 @@ func providerSemanticError(provider string, cause error, rejectedBeforeExecution
 	if errors.As(cause, &configErr) {
 		return wrapExitError(ExitConfig, message, cause)
 	}
-	err := exitError(ExitTargetFailure, message)
+	err := wrapExitError(ExitTargetFailure, message, cause)
 	if rejectedBeforeExecution {
 		return &preExecutionRejectionError{err: err}
 	}

@@ -689,15 +689,16 @@ echo 'Not logged in' >&2; exit 1`
 	for _, tc := range []struct {
 		agent, first, retry, delivery      string
 		wantCall, forbiddenCall, loginFile string
+		wantFailureKind                    string
 	}{
-		{AgentCodex, checkFailed, stubCodexOK, "not_delivered", "ARGS=login status", "ARGS=exec", ".codex/auth.json"},
-		{AgentClaude, noClaudeLogin, stubClaudeOK, "not_delivered", "ARGS=auth status --json", "ARGS=--print", ".claude/.credentials.json"},
-		{AgentMuse, stubMuseOK, stubMuseOK, "not_delivered", "", "", "xdg/muse/auth.json"},
-		{AgentAntigravity, setupFailure, antigravityStructuredOK, "not_delivered", "session/set_model", "session/prompt", ""},
-		{AgentGrok, interactive, antigravityStructuredOK, "not_delivered", "initialize", "session/new", ""},
-		{AgentClaude, unconfirmed, "", "unknown", "--session-id", "--resume", ""},
-		{AgentClaude, interrupted, stubClaudeOK, "delivered", "--session-id", "--resume", ""},
-		{AgentCodex, `echo 'Not logged in' >&2; exit 1`, "", "unknown", "ARGS=exec", "ARGS=login status", ""},
+		{AgentCodex, checkFailed, stubCodexOK, "not_delivered", "ARGS=login status", "ARGS=exec", ".codex/auth.json", FailureKindAuthRequired},
+		{AgentClaude, noClaudeLogin, stubClaudeOK, "not_delivered", "ARGS=auth status --json", "ARGS=--print", ".claude/.credentials.json", FailureKindAuthRequired},
+		{AgentMuse, stubMuseOK, stubMuseOK, "not_delivered", "", "", "xdg/muse/auth.json", FailureKindAuthRequired},
+		{AgentAntigravity, setupFailure, antigravityStructuredOK, "not_delivered", "session/set_model", "session/prompt", "", FailureKindAuthRequired},
+		{AgentGrok, interactive, antigravityStructuredOK, "not_delivered", "initialize", "session/new", "", FailureKindAuthRequired},
+		{AgentClaude, unconfirmed, "", "unknown", "--session-id", "--resume", "", FailureKindAuthRequired},
+		{AgentClaude, interrupted, stubClaudeOK, "delivered", "--session-id", "--resume", "", ""},
+		{AgentCodex, `echo 'Not logged in' >&2; exit 1`, "", "unknown", "ARGS=exec", "ARGS=login status", "", ""},
 	} {
 		t.Run(tc.agent+"/"+tc.delivery, func(t *testing.T) {
 			target, _ := lookupTarget(tc.agent)
@@ -729,8 +730,8 @@ echo 'Not logged in' >&2; exit 1`
 			client := newMCPTestSession(t, newMCPTestTools(root))
 			got := decodeToolResult(t, callMCPTool(t, client, ToolInspect, SelectorInput{InvocationID: first.InvocationID}))
 			resume := tc.delivery == "delivered"
-			if got.State != "failed" || !got.TerminationConfirmed || got.ResumableSessionConfirmed != resume || got.PromptDelivery != tc.delivery {
-				t.Fatalf("first invocation = %+v", got)
+			if got.State != "failed" || !got.TerminationConfirmed || got.ResumableSessionConfirmed != resume || got.PromptDelivery != tc.delivery || got.FailureKind != tc.wantFailureKind {
+				t.Fatalf("first invocation = %+v, want failure_kind=%q", got, tc.wantFailureKind)
 			}
 			if tc.agent == AgentMuse {
 				_, err := os.Stat(log)
@@ -896,6 +897,8 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 		{"auth failure carrying tool_use", initEvent + event(`{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash"}]}}`) + oneTurn, statusUnknown},
 		{"assistant message usage", initEvent + event(`{"type":"assistant","error":"authentication_failed","session_id":"%s","message":{"role":"assistant","usage":{"input_tokens":5,"output_tokens":0},"content":[{"type":"text","text":"Failed to authenticate"}]}}`) + oneTurn, statusUnknown},
 		{"other structured error", initEvent + event(`{"type":"assistant","error":"rate_limit","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Rate limit exceeded"}]}}`) + oneTurn, statusUnknown},
+		{"foreign session auth failure", initEvent + `printf '{"type":"assistant","error":"authentication_failed","session_id":"other","message":{"role":"assistant","content":[{"type":"text","text":"Failed to authenticate"}]}}\n'` + "\n" + oneTurn, statusUnknown},
+		{"nested subagent auth failure", initEvent + event(`{"type":"assistant","error":"authentication_failed","parent_tool_use_id":"child","session_id":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Failed to authenticate"}]}}`) + oneTurn, statusUnknown},
 		{"auth failure without result", initEvent + authFailed + "exit 1", statusUnknown},
 		{"error subtype without is_error", initEvent + authFailed + event(`{"type":"result","subtype":"error_during_execution","is_error":false,"result":"Failed to authenticate","session_id":"%s","num_turns":1}`) + "exit 1", statusUnknown},
 		{"error_during_execution with is_error", initEvent + authFailed + event(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Failed to authenticate","session_id":"%s","num_turns":1}`) + "exit 1", statusUnknown},
@@ -929,6 +932,11 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 			require.True(t, got.TerminationConfirmed)
 			require.Equal(t, tc.want, got.PromptDelivery)
 			require.Equal(t, tc.want == promptDelivered, got.ResumableSessionConfirmed)
+			wantFailureKind := FailureKindAuthRequired
+			if tc.name == "other structured error" || tc.name == "foreign session auth failure" || tc.name == "nested subagent auth failure" {
+				wantFailureKind = ""
+			}
+			require.Equal(t, wantFailureKind, got.FailureKind)
 
 			if tc.want == statusUnknown {
 				requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &first.Handle}), ExitContinuationAcceptanceUnknown)
@@ -976,6 +984,7 @@ func TestClaudeContinuationAuthFailurePreservesSession(t *testing.T) {
 	var failed InspectResult
 	mustNoErr(t, json.Unmarshal(out.Bytes(), &failed))
 	require.Equal(t, dispatchStateFailed, failed.State)
+	require.Equal(t, FailureKindAuthRequired, failed.FailureKind)
 	require.Equal(t, statusUnknown, failed.PromptDelivery)
 	require.True(t, failed.ResumableSessionConfirmed)
 

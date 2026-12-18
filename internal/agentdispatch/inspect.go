@@ -23,6 +23,7 @@ type InspectResult struct {
 	InvocationID           string     `json:"invocation_id"`
 	State                  string     `json:"state"`
 	Error                  string     `json:"error,omitempty"`
+	FailureKind            string     `json:"failure_kind,omitempty"`
 	LastActivityAt         *time.Time `json:"last_activity_at,omitempty"`
 	LastOutputAt           *time.Time `json:"last_output_at,omitempty"`
 	TerminationConfirmed   bool       `json:"termination_confirmed"`
@@ -45,6 +46,7 @@ type OutputResult struct {
 	NextOffset           int64  `json:"next_offset"`
 	SizeBytes            int64  `json:"size_bytes"`
 	State                string `json:"state"`
+	FailureKind          string `json:"failure_kind,omitempty"`
 	TerminationConfirmed bool   `json:"termination_confirmed"`
 }
 
@@ -112,6 +114,9 @@ func inspectResultFromRecord(root string, record RunRecord) InspectResult {
 		PromptDelivery:            record.promptDelivery(),
 		ResumableSessionConfirmed: record.confirmedSessionID(root) != "",
 	}
+	if state == dispatchStateFailed {
+		result.FailureKind = record.FailureKind
+	}
 	if record.State == dispatchStateReserved {
 		result.ReservationExpiresAt = record.ReservationExpiresAt
 	}
@@ -148,10 +153,11 @@ func Output(request OutputRequest) error {
 	if err != nil {
 		return wrapExitError(ExitConfig, "read dispatch output", err)
 	}
+	inspection := inspectResultFromRecord(request.Root, record)
 	return writeJSONResult(writerOrDiscard(request.Stdout), OutputResult{
 		Handle: record.Name, InvocationID: record.ID, Artifact: artifact,
 		Content: page.Content, Truncated: page.Truncated, Offset: page.Offset, NextOffset: page.NextOffset, SizeBytes: page.SizeBytes,
-		State: inspectResultFromRecord(request.Root, record).State, TerminationConfirmed: record.TerminationConfirmed,
+		State: inspection.State, FailureKind: inspection.FailureKind, TerminationConfirmed: record.TerminationConfirmed,
 	})
 }
 

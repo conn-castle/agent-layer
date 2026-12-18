@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStateAPIsRejectMissingAndInvalidInputs(t *testing.T) {
@@ -29,6 +30,32 @@ func TestStateAPIsRejectMissingAndInvalidInputs(t *testing.T) {
 		t.Fatal("loadRunRecord accepted a missing record")
 	} else {
 		requireDispatchExitCode(t, err, ExitUsage)
+	}
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name    string
+		state   string
+		kind    string
+		wantErr bool
+	}{
+		{"failed auth_required", dispatchStateFailed, FailureKindAuthRequired, false},
+		{"interrupted auth_required", dispatchStateInterrupted, FailureKindAuthRequired, false},
+		{"unknown failure_kind", dispatchStateFailed, "bogus_kind", true},
+		{"completed with failure_kind", dispatchStateCompleted, FailureKindAuthRequired, true},
+		{"cancelled with failure_kind", dispatchStateCancelled, FailureKindAuthRequired, true},
+		{"running with failure_kind", dispatchStateRunning, FailureKindAuthRequired, true},
+	} {
+		rec := RunRecord{
+			ID: "11111111-1111-4111-8111-111111111111", State: tc.state,
+			RecoveryState: recoveryResumeRequired, FailureKind: tc.kind,
+		}
+		if terminalDispatchState(tc.state) {
+			rec.CompletedAt = &now
+		}
+		err := validateRunRecord(rec)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("validateRunRecord(%s) err = %v, wantErr=%v", tc.name, err, tc.wantErr)
+		}
 	}
 }
 

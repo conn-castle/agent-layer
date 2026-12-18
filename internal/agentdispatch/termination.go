@@ -106,6 +106,9 @@ func publicResult(root string, record RunRecord) Result {
 		PromptDelivery:            record.promptDelivery(),
 		ResumableSessionConfirmed: record.confirmedSessionID(root) != "",
 	}
+	if state == dispatchStateFailed {
+		result.FailureKind = record.FailureKind
+	}
 	if record.State == dispatchStateReserved {
 		result.ReservationExpiresAt = record.ReservationExpiresAt
 	}

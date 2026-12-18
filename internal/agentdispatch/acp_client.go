@@ -248,7 +248,7 @@ func runACPDispatch(
 	promptResp, err := client.callPrompt(sessionID, string(prompt))
 	if err != nil {
 		if !client.cancelled && !isForcedPipeClose(err, pipesForceClosed) {
-			_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
+			_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error(), failureKind: failureKindFromError(err)})
 		}
 		return err
 	}
@@ -528,7 +528,7 @@ func (c *acpClient) authConfigError(cause error) error {
 		hint = "sign in using `al grok` or configure non-interactive credentials"
 	}
 	message := fmt.Sprintf("%s. Before dispatching, %s", cause, hint)
-	return &acpConfigError{wrapExitError(ExitConfig, message, cause)}
+	return &acpConfigError{wrapExitError(ExitConfig, message, withFailureKind(cause, FailureKindAuthRequired))}
 }
 
 func (c *acpClient) authenticate(initResult json.RawMessage) error {

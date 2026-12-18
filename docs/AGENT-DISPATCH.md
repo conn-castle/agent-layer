@@ -558,9 +558,18 @@ an error rather than as completed.
 {
   "handle": "abc123",
   "state": "failed",
-  "error": "Provider authentication failed"
+  "error": "Provider authentication failed",
+  "failure_kind": "auth_required"
 }
 ```
+
+When a failure comes from a structured, deterministic provider authentication
+check — ACP JSON-RPC `-32000` or interactive-only auth negotiation, pre-launch
+fresh-login checks on Codex/Claude/Muse, or Claude's structured
+`"error": "authentication_failed"` stream event — the run record persists
+`failure_kind: "auth_required"` and `wait`, `inspect`, `output`, CLI JSON, and
+MCP responses all report the same field. Non-authentication failures and
+non-failed states omit `failure_kind`.
 
 `wait` on a cancelled invocation, or a repeated successful `cancel`, returns:
 
@@ -838,8 +847,9 @@ does not require continuing the provider conversation.
 `truncated` indicates a remaining suffix, or an omitted prefix on a tail read.
 Tail is a diagnostic excerpt rather than a complete read. Reaching the current
 end of live events does not establish completion; use wait or inspect for state.
-Output also reports invocation `state` and `termination_confirmed`; captured
-answers and provider completion events from a failed run remain partial evidence.
+Output also reports invocation `state`, optional `failure_kind`, and
+`termination_confirmed`; captured answers and provider completion events from a
+failed run remain partial evidence.
 `final_answer` stays available only for a completed invocation. Missing,
 unreadable, invalid, or unavailable output fails explicitly.
 

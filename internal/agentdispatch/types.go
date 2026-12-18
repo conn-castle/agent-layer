@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -112,6 +113,40 @@ func exitError(code int, message string) *ExitError {
 
 func wrapExitError(code int, message string, err error) *ExitError {
 	return &ExitError{Code: code, Message: message, Err: err}
+}
+
+// FailureKindAuthRequired classifies a failed dispatch caused by missing,
+// expired, or rejected provider authentication.
+const FailureKindAuthRequired = "auth_required"
+
+type failureKindError struct {
+	kind string
+	err  error
+}
+
+func (e *failureKindError) Error() string { return e.err.Error() }
+func (e *failureKindError) Unwrap() error { return e.err }
+
+func withFailureKind(err error, kind string) error {
+	if err == nil || kind == "" {
+		return err
+	}
+	return &failureKindError{kind: kind, err: err}
+}
+
+func failureKindFromError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var tagged *failureKindError
+	if errors.As(err, &tagged) && tagged.kind != "" {
+		return tagged.kind
+	}
+	var rpcErr *acpRPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == acpRPCAuthRequired {
+		return FailureKindAuthRequired
+	}
+	return ""
 }
 
 // notFoundExitError reports a missing dispatch object with message alone while
@@ -244,6 +279,7 @@ type Result struct {
 	State                  string     `json:"state"`
 	ResultPath             string     `json:"result_path,omitempty"`
 	Error                  string     `json:"error,omitempty"`
+	FailureKind            string     `json:"failure_kind,omitempty"`
 	LastActivityAt         *time.Time `json:"last_activity_at,omitempty"`
 	LastOutputAt           *time.Time `json:"last_output_at,omitempty"`
 	TerminationConfirmed   bool       `json:"termination_confirmed"`
