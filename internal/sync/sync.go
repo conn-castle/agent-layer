@@ -195,6 +195,9 @@ func refreshLinkedWorktreeUserConfig(ctx context.Context, sys System, configRoot
 
 	steps := []func() error{
 		func() error {
+			return invalidateLinkedWorktreeSyncStamp(sys, configRoot, workspaceRoot)
+		},
+		func() error {
 			return writeInstructionShimsForWorkspace(sys, configRoot, workspaceRoot, project.Instructions)
 		},
 	}
@@ -499,6 +502,9 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		// initial sync leaves isLinkedWorktreeSynced false and is retried on
 		// the next launch or dispatch.
 		steps = append(steps, func() error { return syncLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot) })
+		steps = append([]func() error{
+			func() error { return invalidateLinkedWorktreeSyncStamp(sys, configRoot, workspaceRoot) },
+		}, steps...)
 	}
 
 	if err := runStepsContext(ctx, steps); err != nil {

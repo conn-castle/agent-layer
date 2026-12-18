@@ -1198,4 +1198,43 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 	_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
 	require.NoError(t, err)
 	require.NoFileExists(t, filepath.Join(extWT, ".claude", "skills", "user-wt-skill", "SKILL.md"))
+
+	// Partial failure after writing personal instructions to AGENTS.md during either
+	// refresh or full sync must invalidate the prior no-User-Config stamp so a later
+	// AL_NO_USER_CONFIG=1 launch cleans up the personal instructions.
+	agentsPath := filepath.Join(extWT, "AGENTS.md")
+	for _, fullSync := range []bool{false, true} {
+		t.Setenv(config.EnvNoUserConfig, "1")
+		_, err = RunForWorkspaceContext(t.Context(), mainDir, extWT)
+		require.NoError(t, err)
+		require.NotContains(t, readTestFile(t, agentsPath), "USER_WT_V2")
+
+		t.Setenv(config.EnvNoUserConfig, "")
+		ctx, cancel := context.WithCancel(t.Context())
+		realSys := RealSystem{}
+		failAfterAgents := &MockSystem{Fallback: realSys, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
+			writeErr := realSys.WriteFileAtomic(path, data, perm)
+			if path == agentsPath {
+				cancel()
+			}
+			return writeErr
+		}}
+		if fullSync {
+			_, err = RunWithSystemFSForWorkspaceContext(ctx, failAfterAgents, os.DirFS(mainDir), mainDir, extWT)
+		} else {
+			err = WithLockedProjectForWorkspace(failAfterAgents, mainDir, extWT, func(project *config.ProjectConfig) error {
+				_, ensureErr := ensureLockedProjectForWorkspaceContext(ctx, failAfterAgents, mainDir, extWT, project)
+				return ensureErr
+			})
+		}
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		require.Contains(t, readTestFile(t, agentsPath), "USER_WT_V2")
+		require.NoFileExists(t, stampPath)
+
+		t.Setenv(config.EnvNoUserConfig, "1")
+		_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+		require.NoError(t, err)
+		require.NotContains(t, readTestFile(t, agentsPath), "USER_WT_V2")
+	}
 }

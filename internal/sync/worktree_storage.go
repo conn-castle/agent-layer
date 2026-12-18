@@ -311,6 +311,28 @@ func writeLinkedWorktreeSyncStamp(sys System, configRoot, workspaceRoot string, 
 	return nil
 }
 
+// invalidateLinkedWorktreeSyncStamp removes any readable sync stamp before
+// generated files in workspaceRoot are modified so a partial or interrupted
+// sync/refresh cannot leave a stale stamp trusting partially written outputs.
+func invalidateLinkedWorktreeSyncStamp(sys System, configRoot, workspaceRoot string) error {
+	stampPath := linkedWorktreeSyncStampPath(configRoot, workspaceRoot)
+	info, err := sys.Lstat(stampPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("inspect linked worktree sync stamp %s before sync: %w", stampPath, err)
+	}
+	if info.IsDir() {
+		// A directory already fails readLinkedWorktreeSyncStamp and forces reconciliation.
+		return nil
+	}
+	if err := sys.Remove(stampPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("invalidate linked worktree sync stamp %s before sync: %w", stampPath, err)
+	}
+	return nil
+}
+
 func linkedWorktreeSyncStampWarning(configRoot string, err error) warnings.Warning {
 	return warnings.Warning{
 		Code:     warnings.CodeLinkedWorktreeSyncStale,
