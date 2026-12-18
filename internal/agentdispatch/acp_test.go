@@ -1078,6 +1078,7 @@ func TestACPGrokDispatchAuthenticationFailures(t *testing.T) {
 		authResponse  string
 		wantCode      int
 		wantSignIn    bool
+		wantKind      string
 		wantRPCs      []string
 		wantErrorText string
 	}{
@@ -1086,6 +1087,7 @@ func TestACPGrokDispatchAuthenticationFailures(t *testing.T) {
 			authMethods:   `[{"id":"grok.com"}]`,
 			wantCode:      ExitConfig,
 			wantSignIn:    true,
+			wantKind:      FailureKindAuthRequired,
 			wantRPCs:      []string{acpMethodInitialize},
 			wantErrorText: `no supported non-interactive auth method offered (offered: "grok.com"`,
 		},
@@ -1095,6 +1097,7 @@ func TestACPGrokDispatchAuthenticationFailures(t *testing.T) {
 			authResponse:  `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}`,
 			wantCode:      ExitConfig,
 			wantSignIn:    true,
+			wantKind:      FailureKindAuthRequired,
 			wantRPCs:      []string{acpMethodInitialize, acpMethodAuthenticate},
 			wantErrorText: `authentication method "xai.api_key" rejected: ACP error -32000: Authentication required`,
 		},
@@ -1174,11 +1177,60 @@ done
 			if err != nil || len(sessions) != 1 {
 				t.Fatalf("list sessions = %#v, %v", sessions, err)
 			}
+			var waited bytes.Buffer
 			requireDispatchExitCode(t, Wait(WaitRequest{
 				Root:    root,
 				Handle:  sessions[0].Name,
+				Stdout:  &waited,
 				Timeout: time.Second,
 			}), tc.wantCode)
+			if got := decodeResultJSON(t, waited.Bytes()); got.FailureKind != tc.wantKind || got.PromptDelivery != promptNotDelivered || !got.TerminationConfirmed {
+				t.Fatalf("wait result = %+v, want failure_kind %q before prompt delivery", got, tc.wantKind)
+			}
+		})
+	}
+}
+
+// Antigravity skips ACP authenticate, so a dead login first surfaces as -32000
+// from session/new, before any prompt is delivered.
+func TestACPAuthRequiredFailureKind(t *testing.T) {
+	const session = `"result":{"sessionId":"22222222-2222-4222-8222-222222222222"}`
+	const prompt = `"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":2,"thoughtTokens":1,"cachedReadTokens":0}}`
+	for _, tc := range []struct{ name, reply, code, wantKind, wantDelivery string }{
+		{"session_new_auth_required", session, "-32000", FailureKindAuthRequired, promptNotDelivered},
+		{"session_prompt_auth_required", prompt, "-32000", FailureKindAuthRequired, promptDelivered},
+		{"session_new_internal_error", session, "-32603", "", promptNotDelivered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeDispatchRepo(t, dispatchRepoConfig{AntigravityModel: "gemini-4-neon-medium"})
+			binDir := t.TempDir()
+			writeDispatchProviderStub(t, binDir, "agy", strings.Replace(antigravityStructuredOK, tc.reply, `"error":{"code":`+tc.code+`,"message":"rejected"}`, 1))
+			t.Setenv("PATH", testPath(binDir))
+			t.Setenv("HOME", root)
+			launch, waitWorkers := trackWorktreeDispatchWorkers(t)
+			var started, waited, inspected, output bytes.Buffer
+			mustNoErr(t, Start(StartOptions{Root: root, WorkDir: root, Agent: AgentAntigravity, Prompt: "hi", Stdout: &started, launchWorker: launch}))
+			id := decodeResultJSON(t, started.Bytes()).InvocationID
+			waitWorkers()
+
+			requireDispatchExitCode(t, Wait(WaitRequest{Root: root, InvocationID: id, Stdout: &waited, Timeout: time.Second}), ExitTargetFailure)
+			got := decodeResultJSON(t, waited.Bytes())
+			if got.State != dispatchStateFailed || got.FailureKind != tc.wantKind || got.PromptDelivery != tc.wantDelivery || !got.TerminationConfirmed {
+				t.Fatalf("wait result = %+v", got)
+			}
+			mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: id, Stdout: &inspected}))
+			mustNoErr(t, Output(OutputRequest{Root: root, InvocationID: id, Artifact: artifactEvents, Stdout: &output}))
+			var want any // A failure that is not classified omits the field.
+			if tc.wantKind != "" {
+				want = tc.wantKind
+			}
+			for surface, raw := range map[string][]byte{"wait": waited.Bytes(), "inspect": inspected.Bytes(), "output": output.Bytes()} {
+				var fields map[string]any
+				mustNoErr(t, json.Unmarshal(raw, &fields))
+				if fields["failure_kind"] != want {
+					t.Fatalf("%s failure_kind = %v, want %v", surface, fields["failure_kind"], want)
+				}
+			}
 		})
 	}
 }
