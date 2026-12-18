@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
+	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -401,54 +403,23 @@ func receiveSyncRunError(t *testing.T, ch <-chan error) error {
 func TestSyncSerializesAgainstUserConfigLock(t *testing.T) {
 	xdgRoot := t.TempDir()
 	userDir := filepath.Join(xdgRoot, "agent-layer")
-	if err := config.InitUserConfig(userDir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"rule.md\"]\norder = 0\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(userDir, "instructions", "rule.md"), []byte("USER_V1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, config.InitUserConfig(userDir))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"rule.md\"]\norder = 0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "rule.md"), []byte("USER_V1\n"), 0o600))
 	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
 	t.Setenv(config.EnvNoUserConfig, "")
 
 	root := t.TempDir()
+	tplCfg, err := templates.Read("config.toml")
+	require.NoError(t, err)
 	for _, sub := range []string{"instructions", "skills"} {
-		if err := os.MkdirAll(filepath.Join(root, ".agent-layer", sub), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer", sub), 0o700))
 	}
-	cfgTOML := `
-[approvals]
-mode = "all"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = true
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-`
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(cfgTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), []byte("/AGENTS.md\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "commands.allow"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), tplCfg, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), []byte("/AGENTS.md\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "commands.allow"), nil, 0o600))
 
-	userLockHeld := make(chan struct{})
-	releaseUserLock := make(chan struct{})
+	userLockHeld, releaseUserLock := make(chan struct{}), make(chan struct{})
 	userUpdateDone := make(chan error, 1)
 	go func() {
 		userUpdateDone <- projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, userDir, func() error {
@@ -460,29 +431,16 @@ enabled = false
 	<-userLockHeld
 
 	syncDone := make(chan error, 1)
-	go func() {
-		_, err := Run(root)
-		syncDone <- err
-	}()
-
+	go func() { _, err := Run(root); syncDone <- err }()
 	select {
 	case err := <-syncDone:
 		t.Fatalf("sync completed while User Config lock was held (err=%v)", err)
 	case <-time.After(150 * time.Millisecond):
 	}
-
 	close(releaseUserLock)
-	if err := <-userUpdateDone; err != nil {
-		t.Fatalf("user update failed: %v", err)
-	}
-	if err := receiveSyncRunError(t, syncDone); err != nil {
-		t.Fatalf("sync after user lock release failed: %v", err)
-	}
+	require.NoError(t, <-userUpdateDone)
+	require.NoError(t, receiveSyncRunError(t, syncDone))
 	agentsBytes, err := os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(agentsBytes), "USER_V2") {
-		t.Fatalf("sync did not observe post-lock User Config generation:\n%s", string(agentsBytes))
-	}
+	require.NoError(t, err)
+	require.Contains(t, string(agentsBytes), "USER_V2")
 }

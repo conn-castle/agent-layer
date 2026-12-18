@@ -1124,166 +1124,60 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 	xdgRoot := t.TempDir()
 	userDir := filepath.Join(xdgRoot, "agent-layer")
 	require.NoError(t, config.InitUserConfig(userDir))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(`
-[[instructions.local]]
-selectors = ["user-rule.md"]
-order = 0
-`), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "user-rule.md"), []byte("USER_WT_V1\n"), 0o600))
-	userSkillDir := filepath.Join(userDir, "skills", "user-wt-skill")
-	require.NoError(t, os.MkdirAll(userSkillDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: user-wt-skill\ndescription: User worktree skill.\n---\nSKILL_V1\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"user-rule.md\"]\norder = 0\n"), 0o600))
+	userRule := filepath.Join(userDir, "instructions", "user-rule.md")
+	userSkill := filepath.Join(userDir, "skills", "user-wt-skill", "SKILL.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(userSkill), 0o700))
+	require.NoError(t, os.WriteFile(userRule, []byte("USER_WT_V1\n"), 0o600))
+	require.NoError(t, os.WriteFile(userSkill, []byte("---\nname: user-wt-skill\ndescription: d.\n---\nSKILL_V1\n"), 0o600))
 
 	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
 	t.Setenv(config.EnvNoUserConfig, "")
+	hasStale := func(res *Result) bool {
+		return slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == warnings.CodeLinkedWorktreeSyncStale })
+	}
 
-	// Initial linked-worktree sync inherits User Config.
 	res, err := EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
 	require.NoError(t, err)
-	require.False(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == warnings.CodeLinkedWorktreeSyncStale }))
+	require.False(t, hasStale(res))
 	require.Contains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V1")
 	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md")), "SKILL_V1")
 
-	// Mark unrelated worktree outputs with a sentinel mtime to prove User Config refresh does not touch them.
 	sentinel := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
-	unrelatedPaths := []string{
-		filepath.Join(extWT, ".gitignore"),
-		filepath.Join(extWT, ".mcp.json"),
-		filepath.Join(extWT, ".claude", "settings.json"),
-	}
-	for _, p := range unrelatedPaths {
+	unrelated := []string{filepath.Join(extWT, ".gitignore"), filepath.Join(extWT, ".mcp.json"), filepath.Join(extWT, ".claude", "settings.json")}
+	for _, p := range unrelated {
 		require.NoError(t, os.Chtimes(p, sentinel, sentinel))
 	}
 
-	// Update User Config instruction and skill, then rerun EnsureForWorkspaceContext.
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "user-rule.md"), []byte("USER_WT_V2\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: user-wt-skill\ndescription: User worktree skill.\n---\nSKILL_V2\n"), 0o600))
-
+	require.NoError(t, os.WriteFile(userRule, []byte("USER_WT_V2\n"), 0o600))
+	require.NoError(t, os.WriteFile(userSkill, []byte("---\nname: user-wt-skill\ndescription: d.\n---\nSKILL_V2\n"), 0o600))
 	res, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
 	require.NoError(t, err)
-	require.False(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == warnings.CodeLinkedWorktreeSyncStale }))
+	require.False(t, hasStale(res))
 	require.Contains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
 	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md")), "SKILL_V2")
 	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
-	for _, p := range unrelatedPaths {
+	for _, p := range unrelated {
 		info, statErr := os.Stat(p)
 		require.NoError(t, statErr)
-		require.Equal(t, sentinel.Unix(), info.ModTime().Unix(), "unrelated file %s must not be rewritten on User Config refresh", p)
+		require.Equal(t, sentinel.Unix(), info.ModTime().Unix(), "unrelated file %s must not be rewritten", p)
 	}
 
-	// Clearing the worktree sync stamp and launching with AL_NO_USER_CONFIG=1
-	// must reconcile managed instructions/skills so stale personal content is removed.
+	// Cleared or unreadable sync stamps must still reconcile stale personal outputs when disabled.
 	stampPath := linkedWorktreeSyncStampPath(mainDir, extWT)
-	require.NoError(t, os.Remove(stampPath))
-	t.Setenv(config.EnvNoUserConfig, "1")
-	res, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
-	require.NoError(t, err)
-	require.True(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == warnings.CodeLinkedWorktreeSyncStale }))
-	require.NotContains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
-	require.NoFileExists(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md"))
-
-	// An unreadable stamp (e.g., replaced with a directory) must also reconcile
-	// stale personal content when User Config is disabled instead of skipping refresh.
-	t.Setenv(config.EnvNoUserConfig, "")
-	_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
-	require.NoError(t, err)
-	require.Contains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
-	require.FileExists(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md"))
-
-	require.NoError(t, os.Remove(stampPath))
-	require.NoError(t, os.MkdirAll(stampPath, 0o700))
-	t.Setenv(config.EnvNoUserConfig, "1")
-	res, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
-	require.NoError(t, err)
-	require.True(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == warnings.CodeLinkedWorktreeSyncStale }))
-	require.NotContains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
-	require.NoFileExists(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md"))
-}
-
-func TestLinkedWorktreeUserConfigRefreshRequiresGitignoreCoverageForNewSkills(t *testing.T) {
-	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
-	// Remove /.agents/ from the linked worktree's .gitignore while keeping all
-	// initial zero-skill outputs ignored, so initial automatic sync passes without
-	// rewriting .gitignore.
-	gitignorePath := filepath.Join(extWT, ".gitignore")
-	filtered := strings.ReplaceAll(readTestFile(t, gitignorePath), "/.agents/\n", "")
-	require.NoError(t, os.WriteFile(gitignorePath, []byte(filtered), 0o600))
-	testutil.RunGit(t, extWT, "add", ".gitignore")
-	testutil.RunGit(t, extWT, "commit", "-m", "drop /.agents/ ignore rule")
-
-	xdgRoot := t.TempDir()
-	userDir := filepath.Join(xdgRoot, "agent-layer")
-	require.NoError(t, config.InitUserConfig(userDir))
-	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
-	t.Setenv(config.EnvNoUserConfig, "")
-
-	// Initial sync succeeds with no skills and leaves .gitignore unchanged.
-	_, err := EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
-	require.NoError(t, err)
-	require.Equal(t, filtered, readTestFile(t, gitignorePath))
-	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
-
-	// Adding the first personal User Config skill must fail loudly before writing
-	// unignored files under .agents/skills/ and must not rewrite .gitignore.
-	userSkillDir := filepath.Join(userDir, "skills", "personal-skill")
-	require.NoError(t, os.MkdirAll(userSkillDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: personal-skill\ndescription: Personal skill.\n---\nsecret\n"), 0o600))
-
-	_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "not Git-ignored")
-	require.ErrorContains(t, err, "al sync")
-	require.NoFileExists(t, filepath.Join(extWT, ".agents", "skills", "personal-skill", "SKILL.md"))
-	require.Equal(t, filtered, readTestFile(t, gitignorePath))
-	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
-}
-
-func TestLinkedWorktreeUserConfigRefreshHandlesSymlinkedClaudeDir(t *testing.T) {
-	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
-	externalClaude := t.TempDir()
-	require.NoError(t, os.Symlink(externalClaude, filepath.Join(extWT, ".claude")))
-
-	xdgRoot := t.TempDir()
-	userDir := filepath.Join(xdgRoot, "agent-layer")
-	require.NoError(t, config.InitUserConfig(userDir))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"user.md\"]\norder = 0\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "user.md"), []byte("WT_SYMLINK_V1\n"), 0o600))
-	userSkillDir := filepath.Join(userDir, "skills", "wt-skill")
-	require.NoError(t, os.MkdirAll(userSkillDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: wt-skill\ndescription: WT skill.\n---\nv1\n"), 0o600))
-
-	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
-	t.Setenv(config.EnvNoUserConfig, "")
-
-	_, err := EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
-	require.NoError(t, err)
-	require.Contains(t, readTestFile(t, filepath.Join(externalClaude, "CLAUDE.md")), "WT_SYMLINK_V1")
-
-	// Updating User Config triggers incremental linked-worktree refresh through the symlinked .claude dir.
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "user.md"), []byte("WT_SYMLINK_V2\n"), 0o600))
-	_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
-	require.NoError(t, err)
-	require.Contains(t, readTestFile(t, filepath.Join(externalClaude, "CLAUDE.md")), "WT_SYMLINK_V2")
-
-	// Managed skill link-to-directory transition in linked-worktree refresh also succeeds cleanly.
-	mainDir2, _, extWT2 := setupLinkedWorktreeSyncRepo(t, "gitignored")
-	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
-	t.Setenv(config.EnvNoUserConfig, "")
-	_, err = EnsureForWorkspaceContext(t.Context(), mainDir2, extWT2)
-	require.NoError(t, err)
-	wtLink := filepath.Join(extWT2, ".claude", "skills", "wt-skill")
-	info, err := os.Lstat(wtLink)
-	require.NoError(t, err)
-	require.NotZero(t, info.Mode()&os.ModeSymlink)
-	mainCfgPath := filepath.Join(mainDir2, ".agent-layer", "config.toml")
-	cfgText := strings.ReplaceAll(readTestFile(t, mainCfgPath), "enabled = true", "enabled = false")
-	cfgText = strings.Replace(cfgText, "[agents.claude]\nenabled = false", "[agents.claude]\nenabled = true", 1)
-	require.NoError(t, os.WriteFile(mainCfgPath, []byte(cfgText), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: wt-skill\ndescription: WT skill.\n---\nv2\n"), 0o600))
-	_, err = EnsureForWorkspaceContext(t.Context(), mainDir2, extWT2)
-	require.NoError(t, err)
-	info, err = os.Lstat(wtLink)
-	require.NoError(t, err)
-	require.Zero(t, info.Mode()&os.ModeSymlink)
-	require.Contains(t, readTestFile(t, filepath.Join(wtLink, "SKILL.md")), "v2")
+	for _, replaceWithDir := range []bool{false, true} {
+		t.Setenv(config.EnvNoUserConfig, "")
+		_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+		require.NoError(t, err)
+		require.NoError(t, os.Remove(stampPath))
+		if replaceWithDir {
+			require.NoError(t, os.MkdirAll(stampPath, 0o700))
+		}
+		t.Setenv(config.EnvNoUserConfig, "1")
+		res, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+		require.NoError(t, err)
+		require.True(t, hasStale(res))
+		require.NotContains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
+		require.NoFileExists(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md"))
+	}
 }

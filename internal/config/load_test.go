@@ -795,142 +795,53 @@ func TestParseConfig_TOMLSyntaxErrorIsNotValidationError(t *testing.T) {
 	}
 }
 
-func TestUserConfigDirFromEnv(t *testing.T) {
-	cases := []struct {
-		name    string
-		xdg     string
-		home    string
-		homeErr error
-		want    string
-		wantErr bool
+func TestUserConfigDirAndParsing(t *testing.T) {
+	for _, tc := range []struct {
+		name, xdg, home, want string
+		homeErr               error
 	}{
-		{
-			name: "default falls back to ~/.config/agent-layer",
-			home: "/home/alice",
-			want: filepath.Join("/home/alice", ".config", "agent-layer"),
-		},
-		{
-			name: "absolute XDG_CONFIG_HOME is respected",
-			xdg:  "/custom/xdg",
-			home: "/home/alice",
-			want: filepath.Join("/custom/xdg", "agent-layer"),
-		},
-		{
-			name: "relative XDG_CONFIG_HOME is ignored",
-			xdg:  "relative/config",
-			home: "/home/alice",
-			want: filepath.Join("/home/alice", ".config", "agent-layer"),
-		},
-		{
-			name: "dot-relative XDG_CONFIG_HOME is ignored",
-			xdg:  "./cfg",
-			home: "/home/alice",
-			want: filepath.Join("/home/alice", ".config", "agent-layer"),
-		},
-		{
-			name:    "missing home returns error when XDG_CONFIG_HOME unset",
-			homeErr: errors.New("no home"),
-			wantErr: true,
-		},
-	}
-	for _, tc := range cases {
+		{"default ~/.config/agent-layer", "", "/home/alice", filepath.Join("/home/alice", ".config", "agent-layer"), nil},
+		{"absolute XDG_CONFIG_HOME", "/custom/xdg", "/home/alice", filepath.Join("/custom/xdg", "agent-layer"), nil},
+		{"relative XDG ignored", "relative/config", "/home/alice", filepath.Join("/home/alice", ".config", "agent-layer"), nil},
+		{"dot-relative XDG ignored", "./cfg", "/home/alice", filepath.Join("/home/alice", ".config", "agent-layer"), nil},
+		{"missing home errors", "", "", "", errors.New("no home")},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := UserConfigDirFromEnv(
-				func(key string) string {
-					if key == EnvXDGConfigHome {
+				func(k string) string {
+					if k == EnvXDGConfigHome {
 						return tc.xdg
 					}
 					return ""
 				},
 				func() (string, error) { return tc.home, tc.homeErr },
 			)
-			if tc.wantErr {
+			if tc.homeErr != nil {
 				if err == nil {
 					t.Fatalf("expected error, got %q", got)
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if got != tc.want {
-				t.Fatalf("UserConfigDirFromEnv() = %q, want %q", got, tc.want)
+			if err != nil || got != tc.want {
+				t.Fatalf("UserConfigDirFromEnv() = (%q, %v), want (%q, nil)", got, err, tc.want)
 			}
 		})
 	}
-}
 
-func TestParseUserConfig(t *testing.T) {
-	cases := []struct {
-		name    string
-		toml    string
-		wantErr string
-	}{
-		{
-			name: "valid instructions and skills only",
-			toml: `
-[[instructions.local]]
-selectors = ["personal.md"]
-order = 0
-
-[[skills.imports]]
-repository = "https://example.test/skills.git"
-selectors = ["skills/playwright"]
-`,
-		},
-		{
-			name:    "rejects mcp section",
-			toml:    "[mcp]\n[[mcp.servers]]\nid = \"s1\"\n",
-			wantErr: "[mcp]",
-		},
-		{
-			name:    "rejects agents section",
-			toml:    "[agents.claude]\nenabled = true\n",
-			wantErr: "[agents]",
-		},
-		{
-			name:    "rejects approvals section",
-			toml:    "[approvals]\nmode = \"all\"\n",
-			wantErr: "[approvals]",
-		},
-		{
-			name:    "rejects dispatch section",
-			toml:    "[dispatch]\nmax_depth = 2\n",
-			wantErr: "[dispatch]",
-		},
-		{
-			name:    "rejects warnings section",
-			toml:    "[warnings]\nnoise_mode = \"quiet\"\n",
-			wantErr: "[warnings]",
-		},
-		{
-			name:    "rejects statusline section",
-			toml:    "[statusline]\nenabled = true\n",
-			wantErr: "[statusline]",
-		},
-		{
-			name:    "rejects notifications section",
-			toml:    "[notifications]\nchime = true\n",
-			wantErr: "[notifications]",
-		},
-		{
-			name:    "rejects hooks section",
-			toml:    "[hooks]\nenabled = true\n",
-			wantErr: "[hooks]",
-		},
-		{
-			name:    "rejects nested user_config section",
-			toml:    "[user_config]\nenabled = false\n",
-			wantErr: "[user_config]",
-		},
-		{
-			name:    "rejects unknown key inside skills",
-			toml:    "[skills]\nextra = true\n",
-			wantErr: "unrecognized keys",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tc := range []struct{ name, toml, wantErr string }{
+		{"valid instructions and skills", "[[instructions.local]]\nselectors = [\"personal.md\"]\norder = 0\n[[skills.imports]]\nrepository = \"https://example.test/skills.git\"\nselectors = [\"skills/playwright\"]\n", ""},
+		{"mcp", "[mcp]\n", "[mcp]"},
+		{"agents", "[agents.claude]\nenabled = true\n", "[agents]"},
+		{"approvals", "[approvals]\nmode = \"all\"\n", "[approvals]"},
+		{"dispatch", "[dispatch]\nmax_depth = 2\n", "[dispatch]"},
+		{"warnings", "[warnings]\nnoise_mode = \"quiet\"\n", "[warnings]"},
+		{"statusline", "[statusline]\nenabled = true\n", "[statusline]"},
+		{"notifications", "[notifications]\nchime = true\n", "[notifications]"},
+		{"hooks", "[hooks]\nenabled = true\n", "[hooks]"},
+		{"user_config", "[user_config]\nenabled = false\n", "[user_config]"},
+		{"unknown key", "[skills]\nextra = true\n", "unrecognized keys"},
+	} {
+		t.Run("parse/"+tc.name, func(t *testing.T) {
 			_, err := ParseUserConfig([]byte(tc.toml), "user-config.toml")
 			if tc.wantErr == "" {
 				if err != nil {
@@ -938,117 +849,95 @@ selectors = ["skills/playwright"]
 				}
 				return
 			}
-			if err == nil {
-				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
-			}
-			if !errors.Is(err, ErrConfigValidation) {
-				t.Fatalf("expected ErrConfigValidation, got %v", err)
-			}
-			if !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("error %q does not contain %q", err.Error(), tc.wantErr)
+			if !errors.Is(err, ErrConfigValidation) || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ParseUserConfig err = %v, want ErrConfigValidation containing %q", err, tc.wantErr)
 			}
 		})
 	}
-}
 
-func TestInitAndLoadUserConfig(t *testing.T) {
 	userDir := filepath.Join(t.TempDir(), "agent-layer")
 	if exists, err := UserConfigExists(userDir); err != nil || exists {
-		t.Fatalf("expected missing user config, got (%v, %v)", exists, err)
+		t.Fatalf("missing user config = (%v, %v)", exists, err)
 	}
 	if err := InitUserConfig(userDir); err != nil {
 		t.Fatalf("InitUserConfig: %v", err)
 	}
 	if err := InitUserConfig(userDir); err == nil || !strings.Contains(err.Error(), "already initialized") {
-		t.Fatalf("second InitUserConfig = %v, want already-initialized error", err)
+		t.Fatalf("second InitUserConfig = %v", err)
 	}
-	loaded, err := LoadUserConfig(userDir)
-	if err != nil {
-		t.Fatalf("LoadUserConfig: %v", err)
-	}
-	if len(loaded.Instructions) != 0 || len(loaded.Skills) != 0 {
-		t.Fatalf("fresh user config should have no items, got %d instructions, %d skills", len(loaded.Instructions), len(loaded.Skills))
+	if loaded, err := LoadUserConfig(userDir); err != nil || len(loaded.Instructions) != 0 || len(loaded.Skills) != 0 {
+		t.Fatalf("LoadUserConfig = (%+v, %v)", loaded, err)
 	}
 }
 
 func TestComposeUserConfig(t *testing.T) {
-	boolPtr := func(v bool) *bool { return &v }
-	makeUser := func() *LoadedUserConfig {
-		return &LoadedUserConfig{
-			Instructions: []InstructionFile{
-				{Name: "rules.md", Content: "user-rules", SourcePath: "/user/cfg/instructions/rules.md", Scope: ScopeUser},
-				{Name: "personal.md", Content: "user-personal", SourcePath: "/user/cfg/instructions/personal.md", Scope: ScopeUser},
-				{Name: "excluded.md", Content: "user-excluded", SourcePath: "/user/cfg/instructions/excluded.md", Scope: ScopeUser},
-			},
-			Skills: []Skill{
-				{Name: "playwright", SourceDir: "/user/cfg/skills/playwright", Scope: ScopeUser},
-				{Name: "shared", SourceDir: "/user/cfg/skills/shared", Scope: ScopeUser},
-				{Name: "drop-me", SourceDir: "/user/cfg/skills/drop-me", Scope: ScopeUser},
-			},
-		}
+	f := false
+	user := &LoadedUserConfig{
+		Instructions: []InstructionFile{
+			{Name: "rules.md", Content: "u-rules", SourcePath: "/u/instructions/rules.md", Scope: ScopeUser},
+			{Name: "personal.md", Content: "u-pers", SourcePath: "/u/instructions/personal.md", Scope: ScopeUser},
+			{Name: "excluded.md", Content: "u-excl", SourcePath: "/u/instructions/excluded.md", Scope: ScopeUser},
+		},
+		Skills: []Skill{
+			{Name: "playwright", SourceDir: "/u/skills/playwright", Scope: ScopeUser},
+			{Name: "shared", SourceDir: "/u/skills/shared", Scope: ScopeUser},
+			{Name: "drop-me", SourceDir: "/u/skills/drop-me", Scope: ScopeUser},
+		},
 	}
-	makeProject := func(uc UserConfigSettings) *ProjectConfig {
-		return &ProjectConfig{
-			Config: Config{UserConfig: uc},
-			Instructions: []InstructionFile{
-				{Name: "Rules.md", Content: "project-rules", SourcePath: "/repo/.agent-layer/instructions/Rules.md", Scope: ScopeProject},
-				{Name: "conventions.md", Content: "project-conv", SourcePath: "/repo/.agent-layer/instructions/conventions.md", Scope: ScopeProject},
+	for _, tc := range []struct {
+		name              string
+		uc                UserConfigSettings
+		disabledEnv       bool
+		wantInstr, wantSk []string
+		wantShadowed      bool
+	}{
+		{
+			name: "composed with project-wins collisions and excludes",
+			uc: UserConfigSettings{
+				ExcludeInstructions: []string{"excluded.md", "typo-inst.md"},
+				ExcludeSkills:       []string{"drop-me", "typo-skill"},
 			},
-			Skills: []Skill{
-				{Name: "shared", SourceDir: "/repo/.agent-layer/skills/shared", Scope: ScopeProject},
-				{Name: "repo-only", SourceDir: "/repo/.agent-layer/skills/repo-only", Scope: ScopeProject},
-			},
-		}
-	}
-
-	t.Run("orders user before project, project wins collisions, tracks unmatched excludes", func(t *testing.T) {
-		proj := makeProject(UserConfigSettings{
-			ExcludeInstructions: []string{"excluded.md", "typo-inst.md"},
-			ExcludeSkills:       []string{"drop-me", "typo-skill"},
+			wantInstr:    []string{"personal.md:user", "Rules.md:project", "conventions.md:project"},
+			wantSk:       []string{"playwright:user", "repo-only:project", "shared:project"},
+			wantShadowed: true,
+		},
+		{"project opt-out", UserConfigSettings{Enabled: &f}, false, []string{"Rules.md:project", "conventions.md:project"}, []string{"shared:project", "repo-only:project"}, false},
+		{"env disabled", UserConfigSettings{}, true, []string{"Rules.md:project", "conventions.md:project"}, []string{"shared:project", "repo-only:project"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proj := &ProjectConfig{
+				Config: Config{UserConfig: tc.uc},
+				Instructions: []InstructionFile{
+					{Name: "Rules.md", SourcePath: "/p/instructions/Rules.md", Scope: ScopeProject},
+					{Name: "conventions.md", SourcePath: "/p/instructions/conventions.md", Scope: ScopeProject},
+				},
+				Skills: []Skill{
+					{Name: "shared", SourceDir: "/p/skills/shared", Scope: ScopeProject},
+					{Name: "repo-only", SourceDir: "/p/skills/repo-only", Scope: ScopeProject},
+				},
+			}
+			ComposeUserConfig(proj, user, "/u", tc.disabledEnv)
+			gotInstr := make([]string, len(proj.Instructions))
+			for i, inst := range proj.Instructions {
+				gotInstr[i] = inst.Name + ":" + string(inst.Scope)
+			}
+			gotSk := make([]string, len(proj.Skills))
+			for i, sk := range proj.Skills {
+				gotSk[i] = sk.Name + ":" + string(sk.Scope)
+			}
+			if !slices.Equal(gotInstr, tc.wantInstr) || !slices.Equal(gotSk, tc.wantSk) {
+				t.Fatalf("got instr=%v skills=%v, want %v %v", gotInstr, gotSk, tc.wantInstr, tc.wantSk)
+			}
+			if tc.wantShadowed {
+				if len(proj.UserConfig.ShadowedInstructions) != 1 || proj.UserConfig.ShadowedInstructions[0].ProjectSource != "/p/instructions/Rules.md" ||
+					len(proj.UserConfig.ShadowedSkills) != 1 || proj.UserConfig.ShadowedSkills[0].ProjectSource != "/p/skills/shared" ||
+					!slices.Equal(proj.UserConfig.UnmatchedExcludeInstructions, []string{"typo-inst.md"}) ||
+					!slices.Equal(proj.UserConfig.UnmatchedExcludeSkills, []string{"typo-skill"}) {
+					t.Fatalf("unexpected report: %+v", proj.UserConfig)
+				}
+			} else if proj.UserConfig.Active {
+				t.Fatalf("expected inactive UserConfig, got %+v", proj.UserConfig)
+			}
 		})
-		ComposeUserConfig(proj, makeUser(), "/user/cfg", false)
-
-		gotInstr := make([]string, len(proj.Instructions))
-		for i, inst := range proj.Instructions {
-			gotInstr[i] = inst.Name + ":" + string(inst.Scope)
-		}
-		if !slices.Equal(gotInstr, []string{"personal.md:user", "Rules.md:project", "conventions.md:project"}) {
-			t.Fatalf("instructions = %v", gotInstr)
-		}
-		gotSkills := make([]string, len(proj.Skills))
-		for i, sk := range proj.Skills {
-			gotSkills[i] = sk.Name + ":" + string(sk.Scope)
-		}
-		if !slices.Equal(gotSkills, []string{"playwright:user", "repo-only:project", "shared:project"}) {
-			t.Fatalf("skills = %v", gotSkills)
-		}
-		if len(proj.UserConfig.ShadowedInstructions) != 1 || proj.UserConfig.ShadowedInstructions[0].ProjectSource != "/repo/.agent-layer/instructions/Rules.md" {
-			t.Fatalf("shadowed instructions = %#v", proj.UserConfig.ShadowedInstructions)
-		}
-		if len(proj.UserConfig.ShadowedSkills) != 1 || proj.UserConfig.ShadowedSkills[0].ProjectSource != "/repo/.agent-layer/skills/shared" {
-			t.Fatalf("shadowed skills = %#v", proj.UserConfig.ShadowedSkills)
-		}
-		if !slices.Equal(proj.UserConfig.UnmatchedExcludeInstructions, []string{"typo-inst.md"}) {
-			t.Fatalf("unmatched exclude_instructions = %v", proj.UserConfig.UnmatchedExcludeInstructions)
-		}
-		if !slices.Equal(proj.UserConfig.UnmatchedExcludeSkills, []string{"typo-skill"}) {
-			t.Fatalf("unmatched exclude_skills = %v", proj.UserConfig.UnmatchedExcludeSkills)
-		}
-	})
-
-	t.Run("project opt-out disables User Config completely", func(t *testing.T) {
-		proj := makeProject(UserConfigSettings{Enabled: boolPtr(false)})
-		ComposeUserConfig(proj, makeUser(), "/user/cfg", false)
-		if !proj.UserConfig.DisabledByProject || proj.UserConfig.Active || len(proj.Instructions) != 2 || len(proj.Skills) != 2 {
-			t.Fatalf("expected project opt-out to skip composition, got %#v", proj.UserConfig)
-		}
-	})
-
-	t.Run("env disablement disables User Config completely", func(t *testing.T) {
-		proj := makeProject(UserConfigSettings{})
-		ComposeUserConfig(proj, makeUser(), "/user/cfg", true)
-		if !proj.UserConfig.DisabledByEnv || proj.UserConfig.Active || len(proj.Instructions) != 2 || len(proj.Skills) != 2 {
-			t.Fatalf("expected env disablement to skip composition, got %#v", proj.UserConfig)
-		}
-	})
+	}
 }

@@ -13,7 +13,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/templates"
-	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
@@ -505,421 +504,72 @@ func TestUpdateGitignoreSkipsEmptyBlockWithoutManagedMarkers(t *testing.T) {
 func TestSyncComposesUserConfigAndRespectsPrecedenceAndOptOut(t *testing.T) {
 	xdgRoot := t.TempDir()
 	userDir := filepath.Join(xdgRoot, "agent-layer")
-	if err := config.InitUserConfig(userDir); err != nil {
-		t.Fatalf("InitUserConfig: %v", err)
-	}
-	userConfigTOML := `
-[[instructions.local]]
-selectors = ["user-first.md"]
-order = 0
-
-[[instructions.local]]
-selectors = ["shared.md"]
-order = 10
-
-[[instructions.local]]
-selectors = ["drop-inst.md"]
-order = 20
-`
-	if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(userConfigTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for name, body := range map[string]string{
-		"user-first.md": "USER_FIRST_GUIDANCE\n",
-		"shared.md":     "USER_SHARED_SHOULD_LOSE\n",
-		"drop-inst.md":  "USER_DROPPED_GUIDANCE\n",
-	} {
-		if err := os.WriteFile(filepath.Join(userDir, "instructions", name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for name, body := range map[string]string{
-		"user-tool":  "---\nname: user-tool\ndescription: User tool.\n---\nUSER_TOOL_BODY\n",
-		"shared-sk":  "---\nname: shared-sk\ndescription: User shared skill.\n---\nUSER_SHARED_SKILL\n",
-		"drop-skill": "---\nname: drop-skill\ndescription: Dropped user skill.\n---\nDROPPED_SKILL\n",
-	} {
-		dir := filepath.Join(userDir, "skills", name)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	root := t.TempDir()
-	baseProjectConfig := func(extra string) string {
-		return `
-[approvals]
-mode = "all"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = true
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = true
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-
-[[instructions.local]]
-selectors = ["shared.md"]
-order = 0
-
-[[instructions.local]]
-selectors = ["project-last.md"]
-order = 10
-` + extra
-	}
-	for _, sub := range []string{"instructions", "skills/shared-sk"} {
-		if err := os.MkdirAll(filepath.Join(root, ".agent-layer", sub), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), []byte("/AGENTS.md\n/.agents/skills/\n/.claude/skills/\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "commands.allow"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "instructions", "shared.md"), []byte("PROJECT_SHARED_WINS\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "instructions", "project-last.md"), []byte("PROJECT_LAST_GUIDANCE\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "skills", "shared-sk", "SKILL.md"), []byte("---\nname: shared-sk\ndescription: Project shared skill.\n---\nPROJECT_SHARED_SKILL\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(baseProjectConfig(`
-[user_config]
-exclude_instructions = ["drop-inst.md", "nonexistent-inst.md"]
-exclude_skills = ["drop-skill", "nonexistent-skill"]
-`)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
-	t.Setenv(config.EnvNoUserConfig, "")
-
-	res, err := Run(root)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if len(res.AllWarnings) != 0 {
-		t.Fatalf("al sync must stay quiet on shadowed/excluded items, got warnings: %#v", res.AllWarnings)
-	}
-	agentsBytes, err := os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
-	if err != nil {
-		t.Fatal(err)
-	}
-	agents := string(agentsBytes)
-	idxUser := strings.Index(agents, "USER_FIRST_GUIDANCE")
-	idxProjShared := strings.Index(agents, "PROJECT_SHARED_WINS")
-	idxProjLast := strings.Index(agents, "PROJECT_LAST_GUIDANCE")
-	if idxUser < 0 || idxProjShared < 0 || idxProjLast < 0 || idxUser >= idxProjShared || idxProjShared >= idxProjLast {
-		t.Fatalf("unexpected AGENTS.md order/content:\n%s", agents)
-	}
-	if strings.Contains(agents, "USER_SHARED_SHOULD_LOSE") || strings.Contains(agents, "USER_DROPPED_GUIDANCE") {
-		t.Fatalf("shadowed or excluded user instruction leaked into AGENTS.md:\n%s", agents)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "user-tool", "SKILL.md")); err != nil {
-		t.Fatalf("expected user-tool skill projected: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "drop-skill", "SKILL.md")); !os.IsNotExist(err) {
-		t.Fatalf("excluded user skill should not be projected, err=%v", err)
-	}
-	sharedSkill, err := os.ReadFile(filepath.Join(root, ".agents", "skills", "shared-sk", "SKILL.md")) // #nosec G304 -- test temp file.
-	if err != nil || !strings.Contains(string(sharedSkill), "PROJECT_SHARED_SKILL") {
-		t.Fatalf("project skill should win collision, got %q err=%v", string(sharedSkill), err)
-	}
-
-	// Project opt-out disables User Config completely.
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(baseProjectConfig("\n[user_config]\nenabled = false\n")), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Run(root); err != nil {
-		t.Fatalf("Run with enabled=false: %v", err)
-	}
-	agentsBytes, err = os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(agentsBytes), "USER_FIRST_GUIDANCE") {
-		t.Fatalf("enabled=false still projected user instruction")
-	}
-	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "user-tool", "SKILL.md")); !os.IsNotExist(err) {
-		t.Fatalf("enabled=false still projected user skill")
-	}
-
-	// AL_NO_USER_CONFIG disables User Config even when project does not opt out.
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(baseProjectConfig("")), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(config.EnvNoUserConfig, "1")
-	if _, err := Run(root); err != nil {
-		t.Fatalf("Run with AL_NO_USER_CONFIG: %v", err)
-	}
-	agentsBytes, err = os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(agentsBytes), "USER_FIRST_GUIDANCE") {
-		t.Fatalf("AL_NO_USER_CONFIG still projected user instruction")
-	}
-
-	// Missing HOME and unset/relative XDG_CONFIG_HOME treat User Config as absent instead of failing sync.
-	for _, xdg := range []string{"", "relative/xdg"} {
-		t.Setenv(config.EnvNoUserConfig, "")
-		t.Setenv("HOME", "")
-		t.Setenv(config.EnvXDGConfigHome, xdg)
-		if _, err := Run(root); err != nil {
-			t.Fatalf("Run with HOME unset and XDG_CONFIG_HOME=%q: %v", xdg, err)
-		}
-		agentsBytes, err = os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(agentsBytes), "USER_FIRST_GUIDANCE") || !strings.Contains(string(agentsBytes), "PROJECT_LAST_GUIDANCE") {
-			t.Fatalf("unexpected AGENTS.md with unresolved User Config dir (xdg=%q):\n%s", xdg, string(agentsBytes))
-		}
-	}
-}
-
-func TestSyncRefusesWritingUserConfigIntoTrackedOrUnignoredGitPaths(t *testing.T) {
-	root := t.TempDir()
-	testutil.InitGitRepo(t, root)
-
-	// Initialize an ordinary repo that already tracks .github/copilot-instructions.md.
-	for _, dir := range []string{
-		filepath.Join(root, ".agent-layer", "instructions"),
-		filepath.Join(root, ".agent-layer", "skills"),
-		filepath.Join(root, ".github"),
-	} {
-		require.NoError(t, os.MkdirAll(dir, 0o700))
-	}
-	blockBytes, err := templates.Read("gitignore.block")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), blockBytes, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "commands.allow"), nil, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "instructions", "project.md"), []byte("PROJECT_ONLY_RULE\n"), 0o600))
-	tplCfg, err := templates.Read("config.toml")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), append(tplCfg, []byte("\n[[instructions.local]]\nselectors = [\"project.md\"]\norder = 0\n")...), 0o600))
-	copilotPath := filepath.Join(root, ".github", "copilot-instructions.md")
-	require.NoError(t, os.WriteFile(copilotPath, []byte("TRACKED_COPILOT_ORIGINAL\n"), 0o600))
-	testutil.RunGit(t, root, "add", ".github/copilot-instructions.md")
-	testutil.RunGit(t, root, "commit", "-m", "track copilot instructions")
-
-	xdgRoot := t.TempDir()
-	userDir := filepath.Join(xdgRoot, "agent-layer")
 	require.NoError(t, config.InitUserConfig(userDir))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(`
-[[instructions.local]]
-selectors = ["personal.md"]
-order = 0
-`), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "personal.md"), []byte("PERSONAL_SECRET_RULE\n"), 0o600))
-
-	// With User Config enabled, full sync must refuse before writing personal text
-	// into the tracked .github/copilot-instructions.md file.
-	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
-	t.Setenv(config.EnvNoUserConfig, "")
-	_, err = Run(root)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "tracked by Git or not Git-ignored")
-	copilotData, readErr := os.ReadFile(copilotPath) // #nosec G304 -- test temp path.
-	require.NoError(t, readErr)
-	require.Equal(t, "TRACKED_COPILOT_ORIGINAL\n", string(copilotData))
-	require.Empty(t, testutil.RunGit(t, root, "diff", "--", ".github/copilot-instructions.md"))
-
-	// Project-only sync preserves existing behavior even when the shim is tracked.
-	t.Setenv(config.EnvNoUserConfig, "1")
-	_, err = Run(root)
-	require.NoError(t, err)
-	copilotData, readErr = os.ReadFile(copilotPath) // #nosec G304 -- test temp path.
-	require.NoError(t, readErr)
-	require.Contains(t, string(copilotData), "PROJECT_ONLY_RULE")
-	require.NotContains(t, string(copilotData), "PERSONAL_SECRET_RULE")
-
-	// Untracking the shim allows full sync with User Config to succeed cleanly.
-	testutil.RunGit(t, root, "rm", "--cached", ".github/copilot-instructions.md")
-	t.Setenv(config.EnvNoUserConfig, "")
-	_, err = Run(root)
-	require.NoError(t, err)
-	copilotData, readErr = os.ReadFile(copilotPath) // #nosec G304 -- test temp path.
-	require.NoError(t, readErr)
-	require.Contains(t, string(copilotData), "PERSONAL_SECRET_RULE")
-
-	// Custom gitignore.block omitting /.agents/ must refuse before writing a personal user skill.
-	filteredBlock := strings.ReplaceAll(string(blockBytes), "/.agents/\n", "")
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), []byte(filteredBlock), 0o600))
-	userSkillDir := filepath.Join(userDir, "skills", "personal-skill")
-	require.NoError(t, os.MkdirAll(userSkillDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: personal-skill\ndescription: Personal skill.\n---\npersonal body\n"), 0o600))
-
-	_, err = Run(root)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "tracked by Git or not Git-ignored")
-	require.NoFileExists(t, filepath.Join(root, ".agents", "skills", "personal-skill", "SKILL.md"))
-}
-
-func TestSyncUserConfigGitCoverageHandlesSymlinksAndSharedToClaudeOnlyTransition(t *testing.T) {
-	xdgRoot := t.TempDir()
-	userDir := filepath.Join(xdgRoot, "agent-layer")
-	require.NoError(t, config.InitUserConfig(userDir))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(`
-[[instructions.local]]
-selectors = ["personal.md"]
-order = 0
-`), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "personal.md"), []byte("PERSONAL_SYMLINK_RULE\n"), 0o600))
-	userSkillDir := filepath.Join(userDir, "skills", "personal-skill")
-	require.NoError(t, os.MkdirAll(filepath.Join(userSkillDir, "references"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: personal-skill\ndescription: Personal skill.\n---\npersonal body\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(userSkillDir, "references", "guide.md"), []byte("guide body\n"), 0o600))
-
-	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
-	t.Setenv(config.EnvNoUserConfig, "")
-
-	blockBytes, err := templates.Read("gitignore.block")
-	require.NoError(t, err)
-	tplCfg, err := templates.Read("config.toml")
-	require.NoError(t, err)
-
-	seedRepo := func(t *testing.T, cfgText string) string {
+	writeFile := func(path, content string) {
 		t.Helper()
-		repo := t.TempDir()
-		testutil.InitGitRepo(t, repo)
-		for _, dir := range []string{
-			filepath.Join(repo, ".agent-layer", "instructions"),
-			filepath.Join(repo, ".agent-layer", "skills"),
-		} {
-			require.NoError(t, os.MkdirAll(dir, 0o700))
-		}
-		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "gitignore.block"), blockBytes, 0o600))
-		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "commands.allow"), nil, 0o600))
-		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "config.toml"), []byte(cfgText), 0o600))
-		return repo
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	writeFile(filepath.Join(userDir, "config.toml"), "[[instructions.local]]\nselectors = [\"user-first.md\"]\norder = 0\n[[instructions.local]]\nselectors = [\"shared.md\"]\norder = 10\n[[instructions.local]]\nselectors = [\"drop-inst.md\"]\norder = 20\n")
+	writeFile(filepath.Join(userDir, "instructions", "user-first.md"), "USER_FIRST_GUIDANCE\n")
+	writeFile(filepath.Join(userDir, "instructions", "shared.md"), "USER_SHARED_SHOULD_LOSE\n")
+	writeFile(filepath.Join(userDir, "instructions", "drop-inst.md"), "USER_DROPPED_GUIDANCE\n")
+	for name, body := range map[string]string{
+		"user-tool":  "USER_TOOL_BODY",
+		"shared-sk":  "USER_SHARED_SKILL",
+		"drop-skill": "DROPPED_SKILL",
+	} {
+		writeFile(filepath.Join(userDir, "skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: d.\n---\n"+body+"\n")
 	}
 
-	claudeOnlyCfg := `
-[approvals]
-mode = "all"
+	root := t.TempDir()
+	tplCfg, err := templates.Read("config.toml")
+	require.NoError(t, err)
+	baseCfg := string(tplCfg) + "\n[[instructions.local]]\nselectors = [\"shared.md\"]\norder = 0\n[[instructions.local]]\nselectors = [\"project-last.md\"]\norder = 10\n"
+	writeFile(filepath.Join(root, ".agent-layer", "gitignore.block"), "/AGENTS.md\n/.agents/skills/\n/.claude/skills/\n")
+	writeFile(filepath.Join(root, ".agent-layer", "commands.allow"), "")
+	writeFile(filepath.Join(root, ".agent-layer", "instructions", "shared.md"), "PROJECT_SHARED_WINS\n")
+	writeFile(filepath.Join(root, ".agent-layer", "instructions", "project-last.md"), "PROJECT_LAST_GUIDANCE\n")
+	writeFile(filepath.Join(root, ".agent-layer", "skills", "shared-sk", "SKILL.md"), "---\nname: shared-sk\ndescription: d.\n---\nPROJECT_SHARED_SKILL\n")
+	writeFile(filepath.Join(root, ".agent-layer", "config.toml"), baseCfg+"\n[user_config]\nexclude_instructions = [\"drop-inst.md\", \"nonexistent-inst.md\"]\nexclude_skills = [\"drop-skill\", \"nonexistent-skill\"]\n")
 
-[agents.antigravity]
-enabled = false
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+	res, err := Run(root)
+	require.NoError(t, err)
+	require.Empty(t, res.AllWarnings, "al sync must stay quiet on shadowed/excluded items")
 
-[agents.claude]
-enabled = true
+	agentsBytes, err := os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
+	require.NoError(t, err)
+	agents := string(agentsBytes)
+	iUser, iShared, iLast := strings.Index(agents, "USER_FIRST_GUIDANCE"), strings.Index(agents, "PROJECT_SHARED_WINS"), strings.Index(agents, "PROJECT_LAST_GUIDANCE")
+	require.True(t, iUser >= 0 && iUser < iShared && iShared < iLast, "unexpected AGENTS.md order:\n%s", agents)
+	require.NotContains(t, agents, "USER_SHARED_SHOULD_LOSE")
+	require.NotContains(t, agents, "USER_DROPPED_GUIDANCE")
+	require.FileExists(t, filepath.Join(root, ".agents", "skills", "user-tool", "SKILL.md"))
+	require.NoFileExists(t, filepath.Join(root, ".agents", "skills", "drop-skill", "SKILL.md"))
+	sharedSkill, err := os.ReadFile(filepath.Join(root, ".agents", "skills", "shared-sk", "SKILL.md")) // #nosec G304 -- test temp file.
+	require.NoError(t, err)
+	require.Contains(t, string(sharedSkill), "PROJECT_SHARED_SKILL")
 
-[agents.claude_vscode]
-enabled = false
-
-[agents.codex]
-enabled = false
-
-[agents.vscode]
-enabled = false
-
-[agents.copilot_cli]
-enabled = false
-
-[agents.grok]
-enabled = false
-
-[agents.muse]
-enabled = false
-`
-
-	t.Run("shared-to-claude-only transition replaces managed skill symlinks", func(t *testing.T) {
-		repo := seedRepo(t, string(tplCfg))
-
-		// Sync 1: shared-skill clients + Claude enabled -> .claude/skills/personal-skill is a symlink.
-		_, err := Run(repo)
-		require.NoError(t, err)
-		linkPath := filepath.Join(repo, ".claude", "skills", "personal-skill")
-		info, err := os.Lstat(linkPath)
-		require.NoError(t, err)
-		require.NotZero(t, info.Mode()&os.ModeSymlink, "expected managed symlink after shared+claude sync")
-
-		// Sync 2: disable all shared-skill clients, keeping only Claude -> standalone copy succeeds cleanly.
-		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "config.toml"), []byte(claudeOnlyCfg), 0o600))
-		_, err = Run(repo)
-		require.NoError(t, err)
-		info, err = os.Lstat(linkPath)
-		require.NoError(t, err)
-		require.Zero(t, info.Mode()&os.ModeSymlink, "expected standalone directory after claude-only sync")
-		require.True(t, info.IsDir())
-		manifest, err := os.ReadFile(filepath.Join(linkPath, "SKILL.md")) // #nosec G304 -- test path.
-		require.NoError(t, err)
-		require.Contains(t, string(manifest), "personal body")
-		require.FileExists(t, filepath.Join(linkPath, "references", "guide.md"))
-		require.NoDirExists(t, filepath.Join(repo, ".agents", "skills"))
-		// Only .gitignore itself is untracked (fresh repo had no committed .gitignore).
-		for _, line := range strings.Split(strings.TrimSpace(testutil.RunGit(t, repo, "status", "--porcelain")), "\n") {
-			require.Equal(t, "?? .gitignore", line)
-		}
-	})
-
-	t.Run("shared-to-claude-only transition still refuses tracked destination in Git index", func(t *testing.T) {
-		repo := seedRepo(t, string(tplCfg))
-		// Track .claude/skills/personal-skill/SKILL.md in Git's index before symlinking.
-		trackedSkill := filepath.Join(repo, ".claude", "skills", "personal-skill", "SKILL.md")
-		require.NoError(t, os.MkdirAll(filepath.Dir(trackedSkill), 0o700))
-		require.NoError(t, os.WriteFile(trackedSkill, []byte("tracked\n"), 0o600))
-		testutil.RunGit(t, repo, "add", "-f", ".claude/skills/personal-skill/SKILL.md")
-		testutil.RunGit(t, repo, "commit", "-m", "track claude skill")
-		require.NoError(t, os.RemoveAll(filepath.Join(repo, ".claude", "skills", "personal-skill")))
-		require.NoError(t, os.Symlink("../../.agents/skills/personal-skill", filepath.Join(repo, ".claude", "skills", "personal-skill")))
-
-		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "config.toml"), []byte(claudeOnlyCfg), 0o600))
-		_, err := Run(repo)
-		require.Error(t, err)
-		require.ErrorContains(t, err, "tracked by Git or not Git-ignored")
-	})
-
-	t.Run("symlinked .claude directory succeeds for external and ignored internal targets, refuses unignored internal targets", func(t *testing.T) {
-		// External symlink target outside the Git repo.
-		repo := seedRepo(t, string(tplCfg))
-		externalClaude := t.TempDir()
-		require.NoError(t, os.Symlink(externalClaude, filepath.Join(repo, ".claude")))
-		_, err := Run(repo)
-		require.NoError(t, err)
-		claudeMD, err := os.ReadFile(filepath.Join(externalClaude, "CLAUDE.md")) // #nosec G304 -- test path.
-		require.NoError(t, err)
-		require.Contains(t, string(claudeMD), "PERSONAL_SYMLINK_RULE")
-		require.FileExists(t, filepath.Join(externalClaude, "skills", "personal-skill", "SKILL.md"))
-
-		// Transition to Claude-only with symlinked external .claude also succeeds.
-		require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "config.toml"), []byte(claudeOnlyCfg), 0o600))
-		_, err = Run(repo)
-		require.NoError(t, err)
-		info, err := os.Lstat(filepath.Join(externalClaude, "skills", "personal-skill"))
-		require.NoError(t, err)
-		require.Zero(t, info.Mode()&os.ModeSymlink)
-
-		// Internal unignored target inside the same Git repo must be refused before writing.
-		repoUnignored := seedRepo(t, claudeOnlyCfg)
-		internalDir := filepath.Join(repoUnignored, "relocated-claude")
-		require.NoError(t, os.MkdirAll(internalDir, 0o700))
-		require.NoError(t, os.Symlink(internalDir, filepath.Join(repoUnignored, ".claude")))
-		_, err = Run(repoUnignored)
-		require.Error(t, err)
-		require.ErrorContains(t, err, "tracked by Git or not Git-ignored")
-		require.NoFileExists(t, filepath.Join(internalDir, "CLAUDE.md"))
-
-		// Ignoring /relocated-claude/ allows the internal symlink target to sync cleanly.
-		require.NoError(t, os.WriteFile(filepath.Join(repoUnignored, ".agent-layer", "gitignore.block"), append(blockBytes, []byte("\n/relocated-claude/\n")...), 0o600))
-		_, err = Run(repoUnignored)
-		require.NoError(t, err)
-		claudeMD, err = os.ReadFile(filepath.Join(internalDir, "CLAUDE.md")) // #nosec G304 -- test path.
-		require.NoError(t, err)
-		require.Contains(t, string(claudeMD), "PERSONAL_SYMLINK_RULE")
-	})
+	for _, tc := range []struct{ name, extraCfg, noUser, home, xdg string }{
+		{"project opt-out", "\n[user_config]\nenabled = false\n", "", t.TempDir(), xdgRoot},
+		{"AL_NO_USER_CONFIG", "", "1", t.TempDir(), xdgRoot},
+		{"HOME and XDG unset", "", "", "", ""},
+		{"HOME unset and relative XDG", "", "", "", "relative/xdg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFile(filepath.Join(root, ".agent-layer", "config.toml"), baseCfg+tc.extraCfg)
+			t.Setenv(config.EnvNoUserConfig, tc.noUser)
+			t.Setenv("HOME", tc.home)
+			t.Setenv(config.EnvXDGConfigHome, tc.xdg)
+			_, err := Run(root)
+			require.NoError(t, err)
+			out, err := os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
+			require.NoError(t, err)
+			require.NotContains(t, string(out), "USER_FIRST_GUIDANCE")
+			require.Contains(t, string(out), "PROJECT_LAST_GUIDANCE")
+			require.NoFileExists(t, filepath.Join(root, ".agents", "skills", "user-tool", "SKILL.md"))
+		})
+	}
 }

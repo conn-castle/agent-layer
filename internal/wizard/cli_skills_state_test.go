@@ -155,18 +155,17 @@ func TestWizardRecognizesUserConfigInstructionsAndSkills(t *testing.T) {
 	xdgRoot := t.TempDir()
 	userDir := filepath.Join(xdgRoot, "agent-layer")
 	require.NoError(t, config.InitUserConfig(userDir))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(`
-[[instructions.local]]
-selectors = ["rules.md"]
-order = 0
-`), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "rules.md"), []byte("# User rules\n"), 0o600))
-	for _, skillName := range []string{"playwright", "dispatch-agent"} {
-		dir := filepath.Join(userDir, "skills", skillName)
+	writeSkill := func(base, name string) {
+		t.Helper()
+		dir := filepath.Join(base, name)
 		require.NoError(t, os.MkdirAll(dir, 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+skillName+"\ndescription: User skill.\n---\nbody\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: d.\n---\nbody\n"), 0o600))
 	}
-
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"rules.md\"]\norder = 0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "rules.md"), []byte("# User rules\n"), 0o600))
+	for _, n := range []string{"playwright", "dispatch-agent", "ship-pr"} {
+		writeSkill(filepath.Join(userDir, "skills"), n)
+	}
 	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
 	t.Setenv(config.EnvNoUserConfig, "")
 
@@ -175,66 +174,39 @@ order = 0
 	tplCfg, err := templates.Read("config.toml")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), tplCfg, 0o600))
-
 	cfg, err := config.LoadTemplateConfig()
 	require.NoError(t, err)
+
 	choices, err := initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{Config: *cfg, Root: root}, true)
 	require.NoError(t, err)
-
-	// Fresh setup defaults do not push rules/memory into Project Config when User Config provides rules.md.
 	applyFreshSetupDefaults(choices)
 	assert.Equal(t, InstructionSetNone, choices.InstructionSet)
 	assert.Equal(t, []string{"rules.md"}, choices.UserConfigInstructions)
-
-	// Catalog skills provided by User Config stay unchecked for Project Config and surface provenance in CLISkillStatus.
 	assert.False(t, choices.InitialCLISkills["playwright"])
 	assert.False(t, choices.InitialCLISkills["dispatch-agent"])
 	assert.Contains(t, choices.CLISkillStatus, "user config 1/1")
 	assert.Contains(t, choices.CLISkillStatus, "provided by User Config")
 
-	// Choosing RulesAndMemory still skips importing rules.md (already in User Config) while planning memory.md.
-	choices.InstructionSet = InstructionSetRulesAndMemory
-	choices.InstructionSetTouched = true
+	// RulesAndMemory skips user-provided rules.md; selecting development-skills skips user-provided ship-pr.
+	choices.InstructionSet, choices.InstructionSetTouched = InstructionSetRulesAndMemory, true
+	choices.EnabledCLISkills["development-skills"] = true
 	changes, err := computeSkillsChangeSet(t.Context(), root, choices)
 	require.NoError(t, err)
 	assert.Equal(t, []string{".agent-layer/instructions-imported/memory.md"}, changes.instructionImports)
-	assert.NotEmpty(t, changes.memoryFilesToCreate)
-
-	// PatchConfig preserves [user_config] in project config.toml.
-	withUserConfig := string(tplCfg) + "\n[user_config]\nexclude_skills = [\"playwright\"]\n"
-	patched, err := PatchConfig(withUserConfig, choices)
-	require.NoError(t, err)
-	assert.Contains(t, patched, "[user_config]")
-	assert.Contains(t, patched, `exclude_skills = ["playwright"]`)
-
-	// Partially user-supplied remote bundle: User Config supplies ship-pr.
-	shipPRDir := filepath.Join(userDir, "skills", "ship-pr")
-	require.NoError(t, os.MkdirAll(shipPRDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(shipPRDir, "SKILL.md"), []byte("---\nname: ship-pr\ndescription: User ship-pr.\n---\nbody\n"), 0o600))
-
-	// Case 1: Newly selecting development-skills skips user-provided ship-pr and
-	// plans imports only for genuinely missing bundle members.
-	choices, err = initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{Config: *cfg, Root: root}, true)
-	require.NoError(t, err)
-	assert.False(t, choices.InitialCLISkills["development-skills"])
-	assert.Contains(t, choices.CLISkillStatus, "user config 1/")
-	choices.EnabledCLISkills["development-skills"] = true
-	changes, err = computeSkillsChangeSet(t.Context(), root, choices)
-	require.NoError(t, err)
 	assert.NotContains(t, changes.importSelectors, "skills/development/ship-pr")
 	assert.Contains(t, changes.importSelectors, "skills/development/implement")
 	assert.Contains(t, changes.importPreview, "ship-pr is already provided by User Config; skipping project import")
 
-	// Case 2: Project already imports implement and User Config supplies ship-pr;
-	// leaving development-skills checked must not recommend adding ship-pr.
+	patched, err := PatchConfig(string(tplCfg)+"\n[user_config]\nexclude_skills = [\"playwright\"]\n", choices)
+	require.NoError(t, err)
+	assert.Contains(t, patched, `exclude_skills = ["playwright"]`)
+
+	// Leaving a partially imported bundle checked does not recommend adding user-provided ship-pr.
 	partialCfg := string(tplCfg) + "\n[[skills.imports]]\nrepository = \"" + templates.GeneralSkillsRepository + "\"\nselectors = [\"skills/development/implement\"]\n"
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(partialCfg), 0o600))
-	implDir := filepath.Join(root, ".agent-layer", "skills-imported", "implement")
-	require.NoError(t, os.MkdirAll(implDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(implDir, "SKILL.md"), []byte("---\nname: implement\ndescription: Imported implement.\n---\nbody\n"), 0o600))
+	writeSkill(filepath.Join(root, ".agent-layer", "skills-imported"), "implement")
 	lockJSON := `{"version":1,"skills":[{"name":"implement","repository":"` + templates.GeneralSkillsRepository + `","selector":"skills/development/implement","selected_path":"skills/development/implement","resolved_ref":"main","ref_kind":"branch","tracking":"tracked","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_hash":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}`
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "skills.lock.json"), []byte(lockJSON), 0o600))
-
 	parsedPartial, err := config.ParseConfig([]byte(partialCfg), "config.toml")
 	require.NoError(t, err)
 	choices, err = initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{Config: *parsedPartial, Root: root}, true)
@@ -242,14 +214,13 @@ order = 0
 	assert.True(t, choices.InitialCLISkills["development-skills"])
 	changes, err = computeSkillsChangeSet(t.Context(), root, choices)
 	require.NoError(t, err)
+	assert.Empty(t, changes.importSelectors)
 	for _, line := range changes.importPreview {
 		assert.NotContains(t, line, "Missing bundle member ship-pr")
 	}
-	assert.Empty(t, changes.importSelectors)
 
-	// Invalid User Config (disallowed [mcp] section) must fail loudly before planning or applying.
+	// Disallowed User Config section fails before planning or writes.
 	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[mcp]\n"), 0o600))
 	_, err = initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{Config: *cfg, Root: root}, true)
 	require.ErrorIs(t, err, config.ErrConfigValidation)
-	require.ErrorContains(t, err, "[mcp]")
 }

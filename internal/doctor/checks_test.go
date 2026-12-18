@@ -385,149 +385,107 @@ func TestCheckFlatFormatSkills_SkillsPathNotDirectory(t *testing.T) {
 }
 
 func TestCheckUserConfig(t *testing.T) {
-	boolPtr := func(v bool) *bool { return &v }
-	makeProjectCfg := func(root string, uc config.UserConfigSettings) *config.ProjectConfig {
+	f := false
+	makeProj := func(uc config.UserConfigSettings) *config.ProjectConfig {
+		root := t.TempDir()
 		return &config.ProjectConfig{
-			Root: root,
-			Config: config.Config{
-				UserConfig: uc,
-			},
-			Instructions: []config.InstructionFile{
-				{Name: "shared.md", Content: "proj", SourcePath: filepath.Join(root, ".agent-layer", "instructions", "shared.md"), Scope: config.ScopeProject},
-			},
-			Skills: []config.Skill{
-				{Name: "shared-skill", SourceDir: filepath.Join(root, ".agent-layer", "skills", "shared-skill"), Scope: config.ScopeProject},
-			},
+			Root:         root,
+			Config:       config.Config{UserConfig: uc},
+			Instructions: []config.InstructionFile{{Name: "shared.md", SourcePath: filepath.Join(root, ".agent-layer", "instructions", "shared.md"), Scope: config.ScopeProject}},
+			Skills:       []config.Skill{{Name: "shared-skill", SourceDir: filepath.Join(root, ".agent-layer", "skills", "shared-skill"), Scope: config.ScopeProject}},
 		}
 	}
-	seedUserDir := func(t *testing.T, xdgRoot string) string {
+	seedActive := func(t *testing.T) (string, string) {
 		t.Helper()
-		userDir := filepath.Join(xdgRoot, "agent-layer")
+		xdg := t.TempDir()
+		userDir := filepath.Join(xdg, "agent-layer")
 		if err := config.InitUserConfig(userDir); err != nil {
-			t.Fatalf("InitUserConfig: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte(`
-[[instructions.local]]
-selectors = ["personal.md"]
-order = 0
-[[instructions.local]]
-selectors = ["shared.md"]
-order = 10
-`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"personal.md", "shared.md"} {
-			if err := os.WriteFile(filepath.Join(userDir, "instructions", name), []byte("body\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"personal.md\"]\norder = 0\n[[instructions.local]]\nselectors = [\"shared.md\"]\norder = 10\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []string{"personal.md", "shared.md"} {
+			if err := os.WriteFile(filepath.Join(userDir, "instructions", n), []byte("body\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		for _, name := range []string{"playwright", "shared-skill"} {
-			dir := filepath.Join(userDir, "skills", name)
+		for _, n := range []string{"playwright", "shared-skill"} {
+			dir := filepath.Join(userDir, "skills", n)
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: desc.\n---\nbody\n"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+n+"\ndescription: d.\n---\nbody\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		return userDir
+		return xdg, userDir
 	}
 
-	t.Run("active with composed, shadowed, and unmatched exclusions", func(t *testing.T) {
-		xdgRoot := t.TempDir()
-		userDir := seedUserDir(t, xdgRoot)
-		t.Setenv(config.EnvXDGConfigHome, xdgRoot)
-		t.Setenv(config.EnvNoUserConfig, "")
+	activeXDG, activeDir := seedActive(t)
+	brokenXDG := t.TempDir()
+	brokenDir := filepath.Join(brokenXDG, "agent-layer")
+	if err := config.InitUserConfig(brokenDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(brokenDir, "config.toml"), []byte("[mcp]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stagingXDG := t.TempDir()
+	stagingDir := filepath.Join(stagingXDG, "agent-layer")
+	if err := config.InitUserConfig(stagingDir); err != nil {
+		t.Fatal(err)
+	}
+	staging := filepath.Join(stagingDir, "skills-imported", ".staging")
+	if err := os.MkdirAll(staging, 0o700); err != nil {
+		t.Fatal(err)
+	}
 
-		proj := makeProjectCfg(t.TempDir(), config.UserConfigSettings{
-			ExcludeInstructions: []string{"typo-inst.md"},
-			ExcludeSkills:       []string{"typo-skill"},
+	for _, tc := range []struct {
+		name, xdg, noUser string
+		uc                config.UserConfigSettings
+		wantStatus        Status
+		wantWarns         int
+		wantSubstrs       []string
+	}{
+		{
+			name: "active with shadowed and unmatched excludes", xdg: activeXDG,
+			uc:         config.UserConfigSettings{ExcludeInstructions: []string{"typo-inst.md"}, ExcludeSkills: []string{"typo-skill"}},
+			wantStatus: StatusOK, wantWarns: 2,
+			wantSubstrs: []string{activeDir, "personal.md", "playwright", `User instruction "shared.md" is shadowed`, ".agent-layer/instructions/shared.md", `User skill "shared-skill" is shadowed`, ".agent-layer/skills/shared-skill", "typo-inst.md", "typo-skill"},
+		},
+		{"env disabled", activeXDG, "1", config.UserConfigSettings{}, StatusOK, 0, []string{config.EnvNoUserConfig}},
+		{"project opt-out", activeXDG, "", config.UserConfigSettings{Enabled: &f}, StatusOK, 0, []string{"enabled = false"}},
+		{"not configured", t.TempDir(), "", config.UserConfigSettings{}, StatusOK, 0, []string{"Not configured"}},
+		{"disallowed section", brokenXDG, "", config.UserConfigSettings{}, StatusFail, 0, []string{"[mcp]"}},
+		{"pending staging read-only", stagingXDG, "", config.UserConfigSettings{}, StatusFail, 0, []string{"Unfinished User Config import"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(config.EnvXDGConfigHome, tc.xdg)
+			t.Setenv(config.EnvNoUserConfig, tc.noUser)
+			results := CheckUserConfig(makeProj(tc.uc))
+			var msgs []string
+			warns := 0
+			for _, r := range results {
+				if r.Status == StatusWarn {
+					warns++
+				} else if r.Status != tc.wantStatus {
+					t.Fatalf("unexpected status %v in %+v", r.Status, results)
+				}
+				msgs = append(msgs, r.Message)
+			}
+			all := strings.Join(msgs, "\n")
+			if warns != tc.wantWarns {
+				t.Fatalf("warns = %d, want %d:\n%s", warns, tc.wantWarns, all)
+			}
+			for _, want := range tc.wantSubstrs {
+				if !strings.Contains(all, want) {
+					t.Fatalf("missing %q in:\n%s", want, all)
+				}
+			}
 		})
-		results := CheckUserConfig(proj)
-		joined := make([]string, 0, len(results))
-		warns := 0
-		for _, r := range results {
-			if r.Status == StatusFail {
-				t.Fatalf("unexpected FAIL: %+v", r)
-			}
-			if r.Status == StatusWarn {
-				warns++
-			}
-			joined = append(joined, r.Message)
-		}
-		allText := strings.Join(joined, "\n")
-		for _, want := range []string{
-			userDir,
-			"personal.md",
-			"playwright",
-			`User instruction "shared.md" is shadowed by Project Config`,
-			".agent-layer/instructions/shared.md",
-			`User skill "shared-skill" is shadowed by Project Config`,
-			".agent-layer/skills/shared-skill",
-			"typo-inst.md",
-			"typo-skill",
-		} {
-			if !strings.Contains(allText, want) {
-				t.Fatalf("doctor output missing %q:\n%s", want, allText)
-			}
-		}
-		if warns != 2 {
-			t.Fatalf("expected 2 WARN results for unmatched excludes, got %d:\n%s", warns, allText)
-		}
-	})
-
-	t.Run("project opt-out and env disablement and missing user config", func(t *testing.T) {
-		xdgRoot := t.TempDir()
-		t.Setenv(config.EnvXDGConfigHome, xdgRoot)
-
-		t.Setenv(config.EnvNoUserConfig, "1")
-		res := CheckUserConfig(makeProjectCfg(t.TempDir(), config.UserConfigSettings{}))
-		if len(res) != 1 || res[0].Status != StatusOK || !strings.Contains(res[0].Message, config.EnvNoUserConfig) {
-			t.Fatalf("env disabled = %+v", res)
-		}
-
-		t.Setenv(config.EnvNoUserConfig, "")
-		res = CheckUserConfig(makeProjectCfg(t.TempDir(), config.UserConfigSettings{Enabled: boolPtr(false)}))
-		if len(res) != 1 || res[0].Status != StatusOK || !strings.Contains(res[0].Message, "enabled = false") {
-			t.Fatalf("project opted out = %+v", res)
-		}
-
-		res = CheckUserConfig(makeProjectCfg(t.TempDir(), config.UserConfigSettings{}))
-		if len(res) != 1 || res[0].Status != StatusOK || !strings.Contains(res[0].Message, "Not configured") {
-			t.Fatalf("missing user config = %+v", res)
-		}
-	})
-
-	t.Run("invalid section and pending staging fail loudly without mutating disk", func(t *testing.T) {
-		xdgRoot := t.TempDir()
-		userDir := filepath.Join(xdgRoot, "agent-layer")
-		if err := config.InitUserConfig(userDir); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv(config.EnvXDGConfigHome, xdgRoot)
-		t.Setenv(config.EnvNoUserConfig, "")
-
-		if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[mcp]\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		res := CheckUserConfig(makeProjectCfg(t.TempDir(), config.UserConfigSettings{}))
-		if len(res) != 1 || res[0].Status != StatusFail || !strings.Contains(res[0].Message, "[mcp]") {
-			t.Fatalf("expected FAIL for disallowed [mcp], got %+v", res)
-		}
-
-		if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[skills]\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		staging := filepath.Join(userDir, "skills-imported", ".staging")
-		if err := os.MkdirAll(staging, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		res = CheckUserConfig(makeProjectCfg(t.TempDir(), config.UserConfigSettings{}))
-		if len(res) != 1 || res[0].Status != StatusFail || !strings.Contains(res[0].Message, "Unfinished User Config import") {
-			t.Fatalf("expected FAIL for pending staging, got %+v", res)
-		}
-		if _, err := os.Stat(staging); err != nil {
-			t.Fatalf("doctor must not mutate pending staging directory: %v", err)
-		}
-	})
+	}
+	if _, err := os.Stat(staging); err != nil {
+		t.Fatalf("doctor must not mutate pending staging directory: %v", err)
+	}
 }
