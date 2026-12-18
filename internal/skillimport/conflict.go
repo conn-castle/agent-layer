@@ -168,14 +168,14 @@ func writeConflictWorkspace(ctx context.Context, runner *gitrepo.Runner, st *sta
 	if _, statErr := os.Stat(dir); statErr == nil {
 		existing, _, readErr := readConflictMetadata(st, name)
 		if readErr != nil {
-			return "", fmt.Errorf("existing conflict workspace %s is unreadable; move or remove it before retrying: %w", relativeTo(st.paths.Root, dir), readErr)
+			return "", fmt.Errorf("existing conflict workspace %s is unreadable; move or remove it before retrying: %w", st.displayPath(dir), readErr)
 		}
 		if conflictMatches(st, state.Lock, existing) {
-			return "", fmt.Errorf("active %s conflict workspace %s already exists; finish it with git and run '%s %s'", existing.Kind, relativeTo(st.paths.Root, dir), st.commandHint("resolve"), name)
+			return "", fmt.Errorf("active %s conflict workspace %s already exists; finish it with git and run '%s %s'", existing.Kind, st.displayPath(dir), st.commandHint("resolve"), name)
 		}
-		return "", fmt.Errorf("existing conflict workspace %s is stale; move or remove it before retrying", relativeTo(st.paths.Root, dir))
+		return "", fmt.Errorf("existing conflict workspace %s is stale; move or remove it before retrying", st.displayPath(dir))
 	} else if !os.IsNotExist(statErr) {
-		return "", fmt.Errorf("inspect conflict workspace %s: %w", relativeTo(st.paths.Root, dir), statErr)
+		return "", fmt.Errorf("inspect conflict workspace %s: %w", st.displayPath(dir), statErr)
 	}
 	if err := runner.CreateConflictWorkspace(ctx, dir, spec); err != nil {
 		_ = os.RemoveAll(dir)
@@ -202,10 +202,10 @@ func validateConflictWorkspaceMetadata(st *state, name string) error {
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
-		return fmt.Errorf("inspect conflict workspace %s: %w", relativeTo(st.paths.Root, dir), err)
+		return fmt.Errorf("inspect conflict workspace %s: %w", st.displayPath(dir), err)
 	}
 	if _, _, err := readConflictMetadata(st, name); err != nil {
-		return fmt.Errorf("conflict workspace %s is unreadable; move or remove it before retrying: %w", relativeTo(st.paths.Root, dir), err)
+		return fmt.Errorf("conflict workspace %s is unreadable; move or remove it before retrying: %w", st.displayPath(dir), err)
 	}
 	return nil
 }

@@ -11,8 +11,10 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitrepo"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -315,27 +317,43 @@ func copyScaffoldFile(source, destination string) error {
 // snapshotProjectSkills writes a project-only skill snapshot (local
 // .agent-layer/skills and imported .agent-layer/skills-imported) into
 // destination without copying .agents/skills, which may contain composed
-// personal User Config skills from prior ordinary syncs.
+// personal User Config skills from prior ordinary syncs. It acquires the
+// project lock, recovers interrupted imports, and prunes empty skill
+// subdirectories just like locked sync loaders.
 func snapshotProjectSkills(repoRoot, destination string) error {
 	if err := os.MkdirAll(destination, 0o700); err != nil {
 		return err
 	}
-	paths := config.DefaultPaths(repoRoot)
-	fsys := os.DirFS(repoRoot)
-	var localSkills []config.Skill
-	info, err := os.Stat(paths.SkillsDir)
-	if err == nil {
-		if !info.IsDir() {
-			return fmt.Errorf("snapshot benchmark project skills %s: not a directory", paths.SkillsDir)
+	var skills []config.Skill
+	err := projectlock.With(projectlock.RealSystem{}, repoRoot, func() error {
+		if err := alsync.RecoverInterruptedImport(repoRoot); err != nil {
+			return err
 		}
-		localSkills, err = config.LoadSkillsFS(fsys, repoRoot, paths.SkillsDir)
+		paths := config.DefaultPaths(repoRoot)
+		fsys := os.DirFS(repoRoot)
+		var localSkills []config.Skill
+		info, err := os.Stat(paths.SkillsDir)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("snapshot benchmark project skills %s: not a directory", paths.SkillsDir)
+			}
+			if err := removeEmptySkillSubdirs(paths.SkillsDir); err != nil {
+				return err
+			}
+			localSkills, err = config.LoadSkillsFS(fsys, repoRoot, paths.SkillsDir)
+			if err != nil {
+				return err
+			}
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("snapshot benchmark project skills %s: %w", paths.SkillsDir, err)
+		}
+		combined, err := config.CombineImportedSkillsFS(fsys, repoRoot, localSkills)
 		if err != nil {
 			return err
 		}
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("snapshot benchmark project skills %s: %w", paths.SkillsDir, err)
-	}
-	skills, err := config.CombineImportedSkillsFS(fsys, repoRoot, localSkills)
+		skills = combined
+		return nil
+	})
 	if err != nil {
 		return err
 	}
@@ -346,6 +364,29 @@ func snapshotProjectSkills(repoRoot, destination string) error {
 		}
 		if err := skilltree.Materialize(skill.Tree, target); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func removeEmptySkillSubdirs(skillsRoot string) error {
+	entries, err := os.ReadDir(skillsRoot)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		skillDir := filepath.Join(skillsRoot, entry.Name())
+		children, err := os.ReadDir(skillDir)
+		if err != nil {
+			return err
+		}
+		if len(children) == 0 {
+			if err := os.Remove(skillDir); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

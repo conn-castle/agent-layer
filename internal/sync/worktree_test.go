@@ -1163,14 +1163,17 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 		require.Equal(t, sentinel.Unix(), info.ModTime().Unix(), "unrelated file %s must not be rewritten", p)
 	}
 
-	// Cleared or unreadable sync stamps must still reconcile stale personal outputs when disabled.
+	// Cleared, malformed legacy, or unreadable sync stamps must reconcile stale personal outputs when disabled.
 	stampPath := linkedWorktreeSyncStampPath(mainDir, extWT)
-	for _, replaceWithDir := range []bool{false, true} {
+	for _, corrupt := range []string{"missing", "garbage", "dir"} {
 		t.Setenv(config.EnvNoUserConfig, "")
 		_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
 		require.NoError(t, err)
-		require.NoError(t, os.Remove(stampPath))
-		if replaceWithDir {
+		require.NoError(t, os.RemoveAll(stampPath))
+		switch corrupt {
+		case "garbage":
+			require.NoError(t, os.WriteFile(stampPath, []byte("garbage\n"), 0o600))
+		case "dir":
 			require.NoError(t, os.MkdirAll(stampPath, 0o700))
 		}
 		t.Setenv(config.EnvNoUserConfig, "1")
@@ -1180,4 +1183,19 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 		require.NotContains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
 		require.NoFileExists(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md"))
 	}
+
+	// Disabling a client tier while opting out of User Config cleans stale personal skill copies from that disabled root.
+	require.NoError(t, os.RemoveAll(stampPath))
+	t.Setenv(config.EnvNoUserConfig, "")
+	_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(extWT, ".claude", "skills", "user-wt-skill", "SKILL.md"))
+	cfgPath := config.DefaultPaths(mainDir).ConfigPath
+	cfgBytes := strings.Replace(readTestFile(t, cfgPath), "[agents.claude]\nenabled = true", "[agents.claude]\nenabled = false", 1)
+	cfgBytes = strings.Replace(cfgBytes, "[agents.claude_vscode]\nenabled = true", "[agents.claude_vscode]\nenabled = false", 1)
+	require.NoError(t, os.WriteFile(cfgPath, []byte(cfgBytes), 0o600))
+	t.Setenv(config.EnvNoUserConfig, "1")
+	_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(extWT, ".claude", "skills", "user-wt-skill", "SKILL.md"))
 }

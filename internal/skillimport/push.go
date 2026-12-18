@@ -324,7 +324,7 @@ func buildPushCandidate(ctx context.Context, st *state, source *gitrepo.Source, 
 	observed := st.skill(entry.Name)
 	if !observed.Present {
 		// A missing whole skill is never translated into upstream deletion.
-		return pushCandidate{}, fmt.Errorf("imported directory %s is missing; a push requires an existing, valid imported skill", relativeTo(st.paths.Root, observed.Dir))
+		return pushCandidate{}, fmt.Errorf("imported directory %s is missing; a push requires an existing, valid imported skill", st.displayPath(observed.Dir))
 	}
 	if observed.Err != nil {
 		return pushCandidate{}, observed.Err
@@ -668,7 +668,7 @@ func mergeAgainstDestination(ctx context.Context, runner *gitrepo.Runner, st *st
 		case workspaceErr != nil:
 			result.Err = fmt.Errorf("local and destination changes conflict in %s; could not write resolution workspace: %w", describeConflicts(conflicts), workspaceErr)
 		default:
-			result.Err = fmt.Errorf("local and destination changes conflict in %s; resolve %s with git and run '%s %s'", describeConflicts(conflicts), relativeTo(st.paths.Root, workspace), st.commandHint("resolve"), candidate.Entry.Name)
+			result.Err = fmt.Errorf("local and destination changes conflict in %s; resolve %s with git and run '%s %s'", describeConflicts(conflicts), st.displayPath(workspace), st.commandHint("resolve"), candidate.Entry.Name)
 		}
 		return result, skilltree.Tree{}
 	}

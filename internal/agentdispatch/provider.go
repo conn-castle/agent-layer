@@ -438,7 +438,7 @@ func applyClaudeDispatchEnv(env []string, settings config.ProviderPassthrough) (
 		}
 		if strings.HasPrefix(key, "AL_") || strings.HasPrefix(key, "HERDR_") ||
 			strings.HasPrefix(key, "LD_") || strings.HasPrefix(key, "DYLD_") ||
-			slices.Contains([]string{"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "HOME"}, key) ||
+			slices.Contains([]string{"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", envHome}, key) ||
 			len(gitenv.FilterDiscovery([]string{key + "="})) == 0 {
 			continue
 		}

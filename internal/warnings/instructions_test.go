@@ -168,4 +168,23 @@ order = 0
 	warns, err := CheckInstructions(tmpDir, &threshold)
 	require.NoError(t, err)
 	assert.Empty(t, warns)
+
+	// Benchmark isolation disables User Config; pending User Config staging fails without mutating.
+	xdg := t.TempDir()
+	userDir := filepath.Join(xdg, "agent-layer")
+	require.NoError(t, os.MkdirAll(filepath.Join(userDir, "instructions"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"big.md\"]\norder = 0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "big.md"), []byte(string(make([]byte, 20000))), 0o600))
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("AL_BENCHMARK_WORKSPACE", tmpDir)
+	benchTokens, _, err := MeasureInstructions(tmpDir)
+	require.NoError(t, err)
+	assert.Less(t, benchTokens, 100)
+
+	t.Setenv("AL_BENCHMARK_WORKSPACE", "")
+	staging := filepath.Join(userDir, "skills-imported", ".staging")
+	require.NoError(t, os.MkdirAll(staging, 0o700))
+	_, _, err = MeasureInstructions(tmpDir)
+	require.ErrorContains(t, err, "unfinished User Config import transaction")
+	require.DirExists(t, staging)
 }

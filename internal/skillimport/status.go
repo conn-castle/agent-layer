@@ -92,7 +92,7 @@ func buildStatus(st *state) (*Status, error) {
 		workspace := ""
 		if condition == ConditionConflicted {
 			if path, ok := matchingConflictWorkspace(st, entry); ok {
-				workspace = relativeTo(st.paths.Root, path)
+				workspace = st.displayPath(path)
 			}
 		}
 		status.Entries = append(status.Entries, StatusEntry{

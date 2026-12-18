@@ -911,6 +911,7 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	_, err = alsync.Run(repo)
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(repo, ".agents", "skills", "personal-skill", "SKILL.md"))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".agent-layer", "skills", "empty-wip"), 0o700))
 	t.Setenv(config.EnvNoUserConfig, "1")
 	selectionData, err := json.Marshal(matrixSelectionFixture())
 	if err != nil {

@@ -72,27 +72,36 @@ type blockContext struct {
 // trees, and lock file. Orphaned imported directories fail every operation
 // before fn runs.
 func (s *Service) withLockedState(ctx context.Context, fn func(st *state) error) error {
-	paths := config.DefaultPaths(s.root)
+	root := s.root
+	paths := config.DefaultPaths(root)
 	lock := projectlock.WithContext
 	if s.userConfig {
-		paths = config.UserPaths(s.root)
-		lock = projectlock.WithDirContext
-		if exists, err := config.UserConfigExists(s.root); err != nil {
+		resolved, dirExists, err := config.ResolveUserConfigDir(root)
+		if err != nil {
+			return err
+		}
+		if !dirExists {
+			return fmt.Errorf("user config is not initialized at %s (run 'al init --user-config' first)", config.UserPaths(root).ConfigPath)
+		}
+		if exists, err := config.UserConfigExists(resolved); err != nil {
 			return err
 		} else if !exists {
-			return fmt.Errorf("user config is not initialized at %s (run 'al init --user-config' first)", paths.ConfigPath)
+			return fmt.Errorf("user config is not initialized at %s (run 'al init --user-config' first)", config.UserPaths(root).ConfigPath)
 		}
+		root = resolved
+		paths = config.UserPaths(root)
+		lock = projectlock.WithDirContext
 	}
-	return lock(ctx, s.sys, s.root, func() error {
+	return lock(ctx, s.sys, root, func() error {
 		if err := skilljournal.RecoverBothInDir(paths.BaseDir); err != nil {
 			return err
 		}
 		if s.instructions {
-			if err := config.ValidateInstructionRootsWithPathsFS(os.DirFS(s.root), s.root, paths); err != nil {
+			if err := config.ValidateInstructionRootsWithPathsFS(os.DirFS(root), root, paths); err != nil {
 				return err
 			}
 		}
-		st, err := loadStateForScope(s.root, s.instructions, s.userConfig, stateView{})
+		st, err := loadStateForScope(root, s.instructions, s.userConfig, stateView{})
 		if err != nil {
 			return err
 		}
@@ -249,9 +258,9 @@ func retire(st *state, txn *transaction, entry skilllock.Entry, report *Report) 
 	default:
 		result.Outcome = OutcomeFailed
 		if st.instructions || templates.IsRetiredSkill(entry.Name) {
-			result.Err = fmt.Errorf("%s has local modifications blocking removal; use %s %s and explicitly %s %s before %s %s %s", relativeTo(st.paths.Root, observed.Dir), st.commandHint("diff"), entry.Name, st.commandHint("reset"), entry.Name, st.commandHint("remove"), entry.Repository, entry.Selector)
+			result.Err = fmt.Errorf("%s has local modifications blocking removal; use %s %s and explicitly %s %s before %s %s %s", st.displayPath(observed.Dir), st.commandHint("diff"), entry.Name, st.commandHint("reset"), entry.Name, st.commandHint("remove"), entry.Repository, entry.Selector)
 		} else {
-			result.Err = fmt.Errorf("%s is no longer selected but has local changes; move it into %s to adopt it as user-managed, or delete it explicitly", relativeTo(st.paths.Root, observed.Dir), relativeTo(st.paths.Root, st.paths.SkillsDir))
+			result.Err = fmt.Errorf("%s is no longer selected but has local changes; move it into %s to adopt it as user-managed, or delete it explicitly", st.displayPath(observed.Dir), st.displayPath(st.paths.SkillsDir))
 		}
 
 	}
@@ -270,6 +279,15 @@ func effectiveLocal(st *state, txn *transaction, name string) localSkill {
 		return localSkill{Name: name, Dir: observed.Dir}
 	}
 	return observed
+}
+
+// displayPath formats path for diagnostics and conflict guidance: full path in
+// user-config mode (since commands run from any cwd) and root-relative in projects.
+func (st *state) displayPath(path string) string {
+	if st.userConfig {
+		return filepath.Clean(path)
+	}
+	return relativeTo(st.paths.Root, path)
 }
 
 // relativeTo renders a path relative to the repository root for messages.

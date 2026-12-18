@@ -140,7 +140,8 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinV
 }
 
 func applyFreshSetupDefaults(choices *Choices) {
-	if len(choices.UserConfigInstructions) > 0 {
+	if slices.Contains(choices.UserConfigInstructions, rulesInstructionName) &&
+		slices.Contains(choices.UserConfigInstructions, memoryInstructionName) {
 		choices.InstructionSet = InstructionSetNone
 	} else {
 		choices.InstructionSet = InstructionSetRulesAndMemory
@@ -249,7 +250,7 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 		return nil, err
 	}
 	choices.CLISkillsCatalog = cliSkills
-	userInstructions, userSkills, err := effectiveUserConfigState(ctx, &cfg.Config)
+	userInstructions, userSkills, err := effectiveUserConfigState(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -619,6 +620,8 @@ func secretsStepHasPrompts(choices *Choices) bool {
 	return false
 }
 
+const instructionSetUserConfigHeading = "\n\nProvided by User Config: "
+
 // promptInstructionSet asks which always-on instruction files to seed.
 // None is a no-op. Rules and rules-and-memory create missing files only.
 func promptInstructionSet(ui UI, choices *Choices) error {
@@ -628,7 +631,7 @@ func promptInstructionSet(ui UI, choices *Choices) error {
 	}
 	title := messages.WizardInstructionSetTitle
 	if len(choices.UserConfigInstructions) > 0 {
-		title += "\n\nProvided by User Config: " + strings.Join(choices.UserConfigInstructions, ", ")
+		title += instructionSetUserConfigHeading + strings.Join(choices.UserConfigInstructions, ", ")
 	}
 	if err := ui.Select(title, instructionSetLabels(), &instructionLabel); err != nil {
 		return err

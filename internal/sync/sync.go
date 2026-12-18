@@ -198,17 +198,30 @@ func refreshLinkedWorktreeUserConfig(ctx context.Context, sys System, configRoot
 			return writeInstructionShimsForWorkspace(sys, configRoot, workspaceRoot, project.Instructions)
 		},
 	}
+	steps = appendSkillRootSteps(steps, sys, workspaceRoot, project.Skills, sharedSkills, claudeSkills)
+	return runStepsContext(ctx, steps)
+}
+
+// appendSkillRootSteps schedules skill-root writes for enabled client tiers and
+// cleanup for disabled tiers. Claude links are replaced or removed before
+// shared targets are deleted so failures never strand broken links.
+func appendSkillRootSteps(steps []func() error, sys System, workspaceRoot string, skills []config.Skill, sharedSkills, claudeSkills bool) []func() error {
 	if sharedSkills && claudeSkills {
-		steps = append(steps, func() error { return writeLinkedSkillRoots(sys, workspaceRoot, project.Skills) })
+		steps = append(steps, func() error { return writeLinkedSkillRoots(sys, workspaceRoot, skills) })
 	} else {
 		if sharedSkills {
-			steps = append(steps, func() error { return WriteAgentSkills(sys, workspaceRoot, project.Skills) })
+			steps = append(steps, func() error { return WriteAgentSkills(sys, workspaceRoot, skills) })
 		}
 		if claudeSkills {
-			steps = append(steps, func() error { return WriteClaudeSkills(sys, workspaceRoot, project.Skills) })
+			steps = append(steps, func() error { return WriteClaudeSkills(sys, workspaceRoot, skills) })
+		} else {
+			steps = append(steps, func() error { return cleanClaudeSkills(sys, workspaceRoot) })
 		}
 	}
-	return runStepsContext(ctx, steps)
+	if !sharedSkills {
+		steps = append(steps, func() error { return cleanSharedAgentSkills(sys, workspaceRoot) })
+	}
+	return steps
 }
 
 func normalizeLockedProjectInputs(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (string, error) {
@@ -338,24 +351,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		}
 		outputs = append(outputs, skillFiles...)
 	}
-	if sharedSkills && (claudeEnabled || claudeVSCodeEnabled) {
-		steps = append(steps, func() error { return writeLinkedSkillRoots(sys, workspaceRoot, project.Skills) })
-	} else {
-		if sharedSkills {
-			steps = append(steps, func() error { return WriteAgentSkills(sys, workspaceRoot, project.Skills) })
-		}
-		if claudeEnabled || claudeVSCodeEnabled {
-			steps = append(steps, func() error { return WriteClaudeSkills(sys, workspaceRoot, project.Skills) })
-		} else {
-			steps = append(steps, func() error { return cleanClaudeSkills(sys, workspaceRoot) })
-		}
-	}
-
-	// Replace Claude links with standalone copies (or remove them) before
-	// deleting their shared targets. On failure, leave those targets available.
-	if !sharedSkills {
-		steps = append(steps, func() error { return cleanSharedAgentSkills(sys, workspaceRoot) })
-	}
+	steps = appendSkillRootSteps(steps, sys, workspaceRoot, project.Skills, sharedSkills, claudeEnabled || claudeVSCodeEnabled)
 	if len(skillFiles) > 0 {
 		// Recheck skill coverage before the client writers run. Publishing a
 		// skill tree can replace the .gitignore files inside that tree.

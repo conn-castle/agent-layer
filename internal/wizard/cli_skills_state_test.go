@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -179,13 +180,33 @@ func TestWizardRecognizesUserConfigInstructionsAndSkills(t *testing.T) {
 
 	choices, err := initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{Config: *cfg, Root: root}, true)
 	require.NoError(t, err)
+	// Only rules.md in User Config keeps RulesAndMemory so memory.md and docs/agent-layer still install.
 	applyFreshSetupDefaults(choices)
-	assert.Equal(t, InstructionSetNone, choices.InstructionSet)
+	assert.Equal(t, InstructionSetRulesAndMemory, choices.InstructionSet)
 	assert.Equal(t, []string{"rules.md"}, choices.UserConfigInstructions)
 	assert.False(t, choices.InitialCLISkills["playwright"])
 	assert.False(t, choices.InitialCLISkills["dispatch-agent"])
 	assert.Contains(t, choices.CLISkillStatus, "user config 1/1")
 	assert.Contains(t, choices.CLISkillStatus, "provided by User Config")
+
+	// ScriptedUI matches full WizardInstructionSetTitle even with the User Config suffix.
+	scripted := &ScriptedUI{used: map[string]struct{}{}, answers: scriptedAnswers{Select: map[string]string{messages.WizardInstructionSetTitle: messages.WizardInstructionSetNone}}}
+	require.NoError(t, promptInstructionSet(scripted, choices))
+	assert.Equal(t, InstructionSetNone, choices.InstructionSet)
+
+	// Project-defined rules.md shadows User Config rules.md in wizard state.
+	shadowedChoices, err := initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{
+		Config: *cfg, Root: root,
+		Instructions: []config.InstructionFile{{Name: "rules.md", SourcePath: filepath.Join(root, ".agent-layer", "instructions", "rules.md"), Scope: config.ScopeProject}},
+	}, false)
+	require.NoError(t, err)
+	assert.Empty(t, shadowedChoices.UserConfigInstructions)
+
+	// Both rules.md and memory.md in User Config defaults fresh setup to None.
+	bothChoices := NewChoices()
+	bothChoices.UserConfigInstructions = []string{"rules.md", "memory.md"}
+	applyFreshSetupDefaults(bothChoices)
+	assert.Equal(t, InstructionSetNone, bothChoices.InstructionSet)
 
 	// RulesAndMemory skips user-provided rules.md; selecting development-skills skips user-provided ship-pr.
 	choices.InstructionSet, choices.InstructionSetTouched = InstructionSetRulesAndMemory, true

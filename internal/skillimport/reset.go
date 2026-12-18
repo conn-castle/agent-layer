@@ -34,7 +34,7 @@ func (s *Service) resetLocked(ctx context.Context, st *state, name string, repor
 		return fmt.Errorf("imported skill %q at %s is no longer selected by configuration; run '%s' before resetting", name, entry.SelectedPath, st.commandHint("pull"))
 	}
 	if dir, collided := blockedByUserSkill(st, entry.Name); collided {
-		return fmt.Errorf("user-managed skill %s already owns the name %q; remove the collision before resetting", relativeTo(st.paths.Root, dir), entry.Name)
+		return fmt.Errorf("user-managed skill %s already owns the name %q; remove the collision before resetting", st.displayPath(dir), entry.Name)
 	}
 
 	runner, workRoot, cleanup, err := s.gitWorkspace(st, "reset")

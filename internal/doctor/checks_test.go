@@ -423,6 +423,11 @@ func TestCheckUserConfig(t *testing.T) {
 	}
 
 	activeXDG, activeDir := seedActive(t)
+	symlinkXDG := t.TempDir()
+	symlinkDir := filepath.Join(symlinkXDG, "agent-layer")
+	if err := os.Symlink(activeDir, symlinkDir); err != nil {
+		t.Fatal(err)
+	}
 	brokenXDG := t.TempDir()
 	brokenDir := filepath.Join(brokenXDG, "agent-layer")
 	if err := config.InitUserConfig(brokenDir); err != nil {
@@ -442,11 +447,11 @@ func TestCheckUserConfig(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name, xdg, noUser string
-		uc                config.UserConfigSettings
-		wantStatus        Status
-		wantWarns         int
-		wantSubstrs       []string
+		name, xdg, noUser, benchWS string
+		uc                         config.UserConfigSettings
+		wantStatus                 Status
+		wantWarns                  int
+		wantSubstrs                []string
 	}{
 		{
 			name: "active with shadowed and unmatched excludes", xdg: activeXDG,
@@ -454,15 +459,18 @@ func TestCheckUserConfig(t *testing.T) {
 			wantStatus: StatusOK, wantWarns: 2,
 			wantSubstrs: []string{activeDir, "personal.md", "playwright", `User instruction "shared.md" is shadowed`, ".agent-layer/instructions/shared.md", `User skill "shared-skill" is shadowed`, ".agent-layer/skills/shared-skill", "typo-inst.md", "typo-skill"},
 		},
-		{"env disabled", activeXDG, "1", config.UserConfigSettings{}, StatusOK, 0, []string{config.EnvNoUserConfig}},
-		{"project opt-out", activeXDG, "", config.UserConfigSettings{Enabled: &f}, StatusOK, 0, []string{"enabled = false"}},
-		{"not configured", t.TempDir(), "", config.UserConfigSettings{}, StatusOK, 0, []string{"Not configured"}},
-		{"disallowed section", brokenXDG, "", config.UserConfigSettings{}, StatusFail, 0, []string{"[mcp]"}},
-		{"pending staging read-only", stagingXDG, "", config.UserConfigSettings{}, StatusFail, 0, []string{"Unfinished User Config import"}},
+		{"symlinked user config dir", symlinkXDG, "", "", config.UserConfigSettings{}, StatusOK, 0, []string{symlinkDir, "personal.md", "playwright"}},
+		{"env disabled", activeXDG, "1", "", config.UserConfigSettings{}, StatusOK, 0, []string{config.EnvNoUserConfig}},
+		{"benchmark disabled", activeXDG, "", "/bench-ws", config.UserConfigSettings{}, StatusOK, 0, []string{"benchmark isolation"}},
+		{"project opt-out", activeXDG, "", "", config.UserConfigSettings{Enabled: &f}, StatusOK, 0, []string{"enabled = false"}},
+		{"not configured", t.TempDir(), "", "", config.UserConfigSettings{}, StatusOK, 0, []string{"Not configured"}},
+		{"disallowed section", brokenXDG, "", "", config.UserConfigSettings{}, StatusFail, 0, []string{"[mcp]"}},
+		{"pending staging read-only", stagingXDG, "", "", config.UserConfigSettings{}, StatusFail, 0, []string{"Unfinished User Config import"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(config.EnvXDGConfigHome, tc.xdg)
 			t.Setenv(config.EnvNoUserConfig, tc.noUser)
+			t.Setenv(config.EnvBenchmarkWorkspace, tc.benchWS)
 			results := CheckUserConfig(makeProj(tc.uc))
 			var msgs []string
 			warns := 0

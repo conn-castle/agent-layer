@@ -154,7 +154,8 @@ func TestUserConfigLifecycleAndProjectIsolation(t *testing.T) {
 	instStatus, err := instSvc.Status()
 	require.NoError(t, err)
 	require.Equal(t, ConditionConflicted, instStatus.Entries[0].Condition)
-	ws := &gitRepo{t: t, dir: filepath.Join(userDir, instStatus.Entries[0].Workspace)}
+	require.True(t, filepath.IsAbs(instStatus.Entries[0].Workspace), "user-config conflict path must be full path, got %q", instStatus.Entries[0].Workspace)
+	ws := &gitRepo{t: t, dir: instStatus.Entries[0].Workspace}
 	ws.WriteFile("rules.md", "USER_RESOLVED_RULE\n", 0o644)
 	ws.run("add", "rules.md")
 	report, err = instSvc.Resolve(t.Context(), "rules.md")

@@ -1,6 +1,7 @@
 package warnings
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
+	"github.com/conn-castle/agent-layer/internal/skilljournal"
 )
 
 // MeasureInstructions returns the estimated token count of the combined instruction
@@ -95,18 +98,41 @@ func getInstructionPayloadForWorkspace(configRoot, workspaceRoot string) (string
 	}
 	if !config.UserConfigDisabledByEnv() && config.UserConfigEnabled(*cfg) {
 		if userDir, dirErr := config.UserConfigDir(); dirErr == nil {
-			exists, existsErr := config.UserConfigExists(userDir)
-			if existsErr != nil {
-				return "", "", existsErr
+			resolvedDir, dirExists, resolveErr := config.ResolveUserConfigDir(userDir)
+			if resolveErr != nil {
+				return "", "", resolveErr
 			}
-			if exists {
-				userCfg, loadErr := config.LoadUserConfig(userDir)
-				if loadErr != nil {
-					return "", "", loadErr
+			if dirExists {
+				exists, existsErr := config.UserConfigExists(resolvedDir)
+				if existsErr != nil {
+					return "", "", existsErr
 				}
-				project := &config.ProjectConfig{Config: *cfg, Instructions: files}
-				config.ComposeUserConfig(project, userCfg, userDir, false)
-				files = project.Instructions
+				if exists {
+					var userCfg *config.LoadedUserConfig
+					if lockErr := projectlock.WithDirContext(context.Background(), projectlock.RealSystem{}, resolvedDir, func() error {
+						pending, stagingErr := skilljournal.HasPendingStagingInDir(resolvedDir)
+						if stagingErr != nil {
+							return stagingErr
+						}
+						if pending != "" {
+							return fmt.Errorf("unfinished User Config import transaction at %s; run an 'al skills' or 'al instructions' command with '--user-config' to recover", pending)
+						}
+						stillExists, stillErr := config.UserConfigExists(resolvedDir)
+						if stillErr != nil || !stillExists {
+							return stillErr
+						}
+						var loadErr error
+						userCfg, loadErr = config.LoadUserConfig(resolvedDir)
+						return loadErr
+					}); lockErr != nil {
+						return "", "", lockErr
+					}
+					if userCfg != nil {
+						project := &config.ProjectConfig{Config: *cfg, Instructions: files}
+						config.ComposeUserConfig(project, userCfg, userDir, false)
+						files = project.Instructions
+					}
+				}
 			}
 		}
 	}

@@ -106,30 +106,36 @@ func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectC
 		config.ComposeUserConfig(project, nil, userDir, disabled)
 		return nil //nolint:nilerr // Unresolvable HOME/XDG means no User Config is configured.
 	}
-	exists, err := config.UserConfigExists(userDir)
+	resolvedDir, dirExists, err := config.ResolveUserConfigDir(userDir)
 	if err != nil {
 		return err
 	}
 	var loadedUser *config.LoadedUserConfig
-	if exists {
-		err = projectlock.WithDirContext(ctx, sys, userDir, func() error {
-			pending, stagingErr := skilljournal.HasPendingStagingInDir(userDir)
-			if stagingErr != nil {
-				return stagingErr
+	if dirExists {
+		exists, existsErr := config.UserConfigExists(resolvedDir)
+		if existsErr != nil {
+			return existsErr
+		}
+		if exists {
+			err = projectlock.WithDirContext(ctx, sys, resolvedDir, func() error {
+				pending, stagingErr := skilljournal.HasPendingStagingInDir(resolvedDir)
+				if stagingErr != nil {
+					return stagingErr
+				}
+				if pending != "" {
+					return fmt.Errorf("unfinished User Config import transaction at %s; run an 'al skills' or 'al instructions' command with '--user-config' to recover", pending)
+				}
+				stillExists, stillErr := config.UserConfigExists(resolvedDir)
+				if stillErr != nil || !stillExists {
+					return stillErr
+				}
+				var loadErr error
+				loadedUser, loadErr = config.LoadUserConfig(resolvedDir)
+				return loadErr
+			})
+			if err != nil {
+				return err
 			}
-			if pending != "" {
-				return fmt.Errorf("unfinished User Config import transaction at %s; run an 'al skills' or 'al instructions' command with '--user-config' to recover", pending)
-			}
-			stillExists, existsErr := config.UserConfigExists(userDir)
-			if existsErr != nil || !stillExists {
-				return existsErr
-			}
-			var loadErr error
-			loadedUser, loadErr = config.LoadUserConfig(userDir)
-			return loadErr
-		})
-		if err != nil {
-			return err
 		}
 	}
 	config.ComposeUserConfig(project, loadedUser, userDir, false)
@@ -196,6 +202,37 @@ func removeEmptyDeployedSkillDirs(sys System, root string) error {
 		}
 	}
 	return nil
+}
+
+// LoadSourcesReadOnlyForWorkspace loads the combined project and User Config
+// snapshot without acquiring the project lock, recovering interrupted project
+// imports, or pruning empty skill directories. Pending project import staging
+// fails loudly so read-only queries never mutate project state.
+func LoadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
+	if sys == nil {
+		return nil, fmt.Errorf(messages.SyncSystemRequired)
+	}
+	if workspaceRoot == "" {
+		workspaceRoot = configRoot
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pending, err := skilljournal.HasPendingStagingInDir(config.DefaultPaths(configRoot).BaseDir)
+	if err != nil {
+		return nil, err
+	}
+	if pending != "" {
+		return nil, fmt.Errorf("unfinished project import transaction at %s; run 'al sync' or an 'al skills'/'al instructions' command to recover", pending)
+	}
+	project, err := LoadSourcesForWorkspace(os.DirFS(configRoot), configRoot, workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	if err := ComposeUserConfig(ctx, sys, project, env); err != nil {
+		return nil, err
+	}
+	return project, nil
 }
 
 // LoadLockedSources acquires the project lock and returns the combined source

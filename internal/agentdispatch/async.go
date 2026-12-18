@@ -25,21 +25,23 @@ import (
 const (
 	workerRequestFile = "worker-request.json"
 	workerLogFile     = "worker.log"
+	envHome           = "HOME"
 )
 
 type workerRequest struct {
-	Root          string `json:"root"`
-	WorkspaceRoot string `json:"workspace_root,omitempty"`
-	WorkDir       string `json:"work_dir"`
-	RunID         string `json:"run_id"`
-	Mode          string `json:"mode"`
-	Prompt        []byte `json:"prompt"`
-	Depth         int    `json:"depth"`
-	MaxDepth      int    `json:"max_depth,omitempty"`
-	Model         string `json:"model"`
-	Effort        string `json:"effort"`
-	Skill         string `json:"skill,omitempty"`
-	TargetPinned  bool   `json:"target_pinned,omitempty"`
+	Root          string   `json:"root"`
+	WorkspaceRoot string   `json:"workspace_root,omitempty"`
+	WorkDir       string   `json:"work_dir"`
+	RunID         string   `json:"run_id"`
+	Mode          string   `json:"mode"`
+	Prompt        []byte   `json:"prompt"`
+	Depth         int      `json:"depth"`
+	MaxDepth      int      `json:"max_depth,omitempty"`
+	Model         string   `json:"model"`
+	Effort        string   `json:"effort"`
+	Skill         string   `json:"skill,omitempty"`
+	TargetPinned  bool     `json:"target_pinned,omitempty"`
+	UserConfigEnv []string `json:"user_config_env,omitempty"`
 }
 
 type launchedWorker struct {
@@ -208,6 +210,7 @@ func Start(opts StartOptions) error {
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir,
 		RunID: run.Record.ID, Mode: dispatchModeFresh, Prompt: prompt, Depth: depthState.Depth + 1,
 		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
+		UserConfigEnv: workerUserConfigEnv(env),
 	}
 	return publishInvocation(opts.Context, opts.Root, run, session, request, writerOrDiscard(opts.Stdout), opts.launchWorker)
 }
@@ -360,7 +363,7 @@ func Continue(opts ContinueOptions) error {
 		return finishRejectedResume(run, err, writeRunRecord)
 	}
 	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
-	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, run.Record.ID, session, prompt, depthState.Depth, workerCap)
+	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, run.Record.ID, session, prompt, depthState.Depth, workerCap, env)
 	return publishInvocation(opts.Context, opts.Root, run, session, request, writerOrDiscard(opts.Stdout), opts.launchWorker)
 }
 
@@ -373,12 +376,53 @@ func continuationMode(session Session) string {
 
 // continuationWorkerRequest builds the worker request shared by ordinary and
 // reserved continuations so both inherit identical session configuration.
-func continuationWorkerRequest(configRoot, workspaceRoot, workDir string, runID string, session Session, prompt []byte, depth int, maxDepth int) workerRequest {
+func continuationWorkerRequest(configRoot, workspaceRoot, workDir string, runID string, session Session, prompt []byte, depth int, maxDepth int, env []string) workerRequest {
 	return workerRequest{
 		Root: configRoot, WorkspaceRoot: workspaceRoot, WorkDir: workDir, RunID: runID,
 		Mode: continuationMode(session), Prompt: prompt, Depth: depth + 1, MaxDepth: maxDepth,
 		Model: session.Model, Effort: session.ReasoningEffort, TargetPinned: session.TargetPinned,
+		UserConfigEnv: workerUserConfigEnv(env),
 	}
+}
+
+// workerUserConfigEnv captures only the non-secret environment variables that
+// govern User Config resolution so background workers resolve the exact same
+// skill inventory as foreground preparation without persisting secrets to disk.
+func workerUserConfigEnv(env []string) []string {
+	if env == nil {
+		return nil
+	}
+	xdg, _ := clients.GetEnv(env, config.EnvXDGConfigHome)
+	out := []string{config.EnvXDGConfigHome + "=" + xdg}
+	for _, key := range []string{
+		config.EnvNoUserConfig,
+		envHome,
+		config.EnvBenchmarkWorkspace,
+		config.EnvBenchmarkDispatchTargets,
+	} {
+		if val, ok := clients.GetEnv(env, key); ok {
+			out = append(out, key+"="+val)
+		}
+	}
+	return out
+}
+
+func mergeWorkerUserConfigEnv(base []string, overrides []string) []string {
+	if len(overrides) == 0 {
+		return base
+	}
+	env := append([]string(nil), base...)
+	for _, entry := range overrides {
+		key, val, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if key == envHome && strings.TrimSpace(val) == "" {
+			continue
+		}
+		env = clients.SetEnv(env, key, val)
+	}
+	return env
 }
 
 func resolvePromptSource(ctx context.Context, prompt string, promptFile string) (string, error) {
@@ -597,7 +641,7 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 	if err != nil {
 		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
 	}
-	project, err := loadWorkerProjectForWorkspace(context.Background(), root, workspaceRoot, nil)
+	project, err := loadWorkerProjectForWorkspace(context.Background(), root, workspaceRoot, request.UserConfigEnv)
 	if err != nil {
 		return failWorkerBeforeExecution(root, runID, err)
 	}
@@ -605,7 +649,8 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 	if !ok {
 		return failWorkerBeforeExecution(root, runID, exitError(ExitConfig, fmt.Sprintf("unsupported dispatch provider %q", record.Agent)))
 	}
-	if err := checkCodexLinkedWorktreeTrust(project, target.Name, os.Environ()); err != nil {
+	workerEnv := mergeWorkerUserConfigEnv(os.Environ(), request.UserConfigEnv)
+	if err := checkCodexLinkedWorktreeTrust(project, target.Name, workerEnv); err != nil {
 		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
 	}
 	maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
@@ -613,7 +658,7 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 		Root: root, WorkDir: workDir, Project: project, Target: target,
 		Version: record.ProviderVersion, Prompt: request.Prompt, Mode: request.Mode,
 		Run: &dispatchRun{Record: record, Dir: filepathForRun(root, runID)}, Session: session,
-		Stdout: io.Discard, Stderr: io.Discard, Env: os.Environ(), Depth: request.Depth, MaxDepth: maxDepth,
+		Stdout: io.Discard, Stderr: io.Discard, Env: workerEnv, Depth: request.Depth, MaxDepth: maxDepth,
 		Model: request.Model, Effort: request.Effort, TargetPinned: request.TargetPinned, Skill: request.Skill,
 	})
 }

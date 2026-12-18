@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -868,6 +869,42 @@ func TestUserConfigDirAndParsing(t *testing.T) {
 	if loaded, err := LoadUserConfig(userDir); err != nil || len(loaded.Instructions) != 0 || len(loaded.Skills) != 0 {
 		t.Fatalf("LoadUserConfig = (%+v, %v)", loaded, err)
 	}
+
+	// Symlinked User Config directory works; trailing slashes and broken symlinks are handled accurately.
+	linkDir := filepath.Join(t.TempDir(), "linked-agent-layer")
+	require.NoError(t, os.Symlink(userDir, linkDir))
+	exists, err := UserConfigExists(linkDir + string(filepath.Separator))
+	require.NoError(t, err)
+	require.True(t, exists)
+	_, err = LoadUserConfig(linkDir)
+	require.NoError(t, err)
+	brokenLink := filepath.Join(t.TempDir(), "broken-agent-layer")
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing"), brokenLink))
+	_, err = UserConfigExists(brokenLink + string(filepath.Separator))
+	require.ErrorContains(t, err, "broken symlink")
+
+	// Concurrent InitUserConfig calls serialize under the user lock so exactly one succeeds.
+	raceDir := filepath.Join(t.TempDir(), "race-agent-layer")
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- InitUserConfig(raceDir)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	succeeded := 0
+	for initErr := range errs {
+		if initErr == nil {
+			succeeded++
+		} else {
+			require.ErrorContains(t, initErr, "already initialized")
+		}
+	}
+	require.Equal(t, 1, succeeded)
 }
 
 func TestComposeUserConfig(t *testing.T) {

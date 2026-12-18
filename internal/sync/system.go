@@ -59,9 +59,7 @@ func (RealSystem) DisableCodexWebSearch() bool {
 // DisableUserConfig disables machine-level User Config when AL_NO_USER_CONFIG
 // or benchmark isolation markers are set in the process environment.
 func (RealSystem) DisableUserConfig() bool {
-	return config.UserConfigDisabledByEnv() ||
-		os.Getenv(config.EnvBenchmarkWorkspace) != "" ||
-		os.Getenv(config.EnvBenchmarkDispatchTargets) != ""
+	return config.UserConfigDisabledByEnv()
 }
 
 // LookPath searches for an executable named file in the directories named by the PATH environment variable.

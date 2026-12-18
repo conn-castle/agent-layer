@@ -141,7 +141,7 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 		ctx = context.Background()
 	}
 	workspaceRoot := effectiveWorkspaceRoot(root, req.WorkspaceRoot)
-	project, err := alsync.LoadLockedSourcesForWorkspace(ctx, alsync.RealSystem{}, root, workspaceRoot, env)
+	project, err := alsync.LoadSourcesReadOnlyForWorkspace(ctx, alsync.RealSystem{}, root, workspaceRoot, env)
 	if err != nil {
 		return nil, exitError(ExitConfig, err.Error())
 	}

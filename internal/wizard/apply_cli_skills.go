@@ -264,7 +264,8 @@ func appendMissingInstructionFiles(ctx context.Context, root string, names []str
 	if err != nil {
 		return err
 	}
-	userInstructions, _, err := effectiveUserConfigState(ctx, cfg)
+	projInstrs, _ := config.LoadOrderedInstructionsFS(os.DirFS(root), root, cfg.Instructions)
+	userInstructions, _, err := effectiveUserConfigState(ctx, &config.ProjectConfig{Root: root, Config: *cfg, Instructions: projInstrs})
 	if err != nil {
 		return err
 	}

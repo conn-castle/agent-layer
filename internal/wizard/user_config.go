@@ -2,6 +2,8 @@ package wizard
 
 import (
 	"context"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -10,26 +12,36 @@ import (
 )
 
 // effectiveUserConfigState returns the normalized names of instructions and
-// skills currently contributed by machine-level User Config for projectCfg
-// (respecting AL_NO_USER_CONFIG, [user_config].enabled, and project exclusions).
-// Missing, disabled, or unresolvable User Config returns empty maps with nil
-// error; load, validation, staging, or lock errors are propagated so the wizard
-// fails before planning or applying project changes.
-func effectiveUserConfigState(ctx context.Context, projectCfg *config.Config) (map[string]bool, map[string]bool, error) {
-	composed := &config.ProjectConfig{Config: *projectCfg}
+// skills effectively contributed by machine-level User Config for project
+// (respecting AL_NO_USER_CONFIG, [user_config].enabled, project exclusions,
+// and Project-wins shadowing). Missing, disabled, or unresolvable User Config
+// returns empty maps with nil error; load, validation, staging, or lock errors
+// are propagated so the wizard fails before planning or applying project changes.
+func effectiveUserConfigState(ctx context.Context, project *config.ProjectConfig) (map[string]bool, map[string]bool, error) {
+	composed := &config.ProjectConfig{
+		Root:         project.Root,
+		Config:       project.Config,
+		Instructions: slices.Clone(project.Instructions),
+		Skills:       slices.Clone(project.Skills),
+	}
+	if composed.Root != "" {
+		if combined, err := config.CombineImportedSkillsFS(os.DirFS(composed.Root), composed.Root, composed.Skills); err == nil {
+			composed.Skills = combined
+		}
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := sync.ComposeUserConfig(ctx, sync.RealSystem{}, composed, nil); err != nil {
 		return nil, nil, err
 	}
-	instructions := make(map[string]bool, len(composed.Instructions))
-	for _, inst := range composed.Instructions {
-		instructions[strings.ToLower(skilltree.NormalizeName(inst.Name))] = true
+	instructions := make(map[string]bool, len(composed.UserConfig.ComposedInstructions))
+	for _, name := range composed.UserConfig.ComposedInstructions {
+		instructions[strings.ToLower(skilltree.NormalizeName(name))] = true
 	}
-	skills := make(map[string]bool, len(composed.Skills))
-	for _, skill := range composed.Skills {
-		skills[skilltree.NormalizeName(skill.Name)] = true
+	skills := make(map[string]bool, len(composed.UserConfig.ComposedSkills))
+	for _, name := range composed.UserConfig.ComposedSkills {
+		skills[skilltree.NormalizeName(name)] = true
 	}
 	return instructions, skills, nil
 }

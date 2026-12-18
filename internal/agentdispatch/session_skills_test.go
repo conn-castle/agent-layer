@@ -617,6 +617,18 @@ func TestDispatchOptionsAndSessionSkillsWithUserConfig(t *testing.T) {
 	if !slices.Equal(opts.Skills, wantSkills) {
 		t.Fatalf("BuildOptions.Skills = %+v, want %+v", opts.Skills, wantSkills)
 	}
+	if _, statErr := os.Stat(filepath.Join(root, ".agent-layer", "sync.lock")); !os.IsNotExist(statErr) {
+		t.Fatalf("read-only BuildOptions created project lock: %v", statErr)
+	}
+	projStaging := filepath.Join(root, ".agent-layer", "skills-imported", ".staging")
+	writeTestFile(t, filepath.Join(projStaging, "keep"), "keep", 0o600)
+	if _, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup}); err == nil || !strings.Contains(err.Error(), "unfinished project import transaction") {
+		t.Fatalf("BuildOptions with pending staging err = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(projStaging, "keep")); statErr != nil {
+		t.Fatalf("BuildOptions mutated pending project staging: %v", statErr)
+	}
+	mustNoErr(t, os.RemoveAll(projStaging))
 	mcpSession := newMCPTestSession(t, newMCPTestTools(root, env...))
 	optData, _ := json.Marshal(callMCPTool(t, mcpSession, ToolOptions, map[string]any{}).StructuredContent)
 	var mcpOpts OptionsResponse
@@ -624,11 +636,28 @@ func TestDispatchOptionsAndSessionSkillsWithUserConfig(t *testing.T) {
 	if !slices.Equal(mcpOpts.Skills, wantSkills) {
 		t.Fatalf("MCP dispatch_options.Skills = %+v, want %+v", mcpOpts.Skills, wantSkills)
 	}
-	disabledOpts, err := BuildOptions(OptionsRequest{Root: root, Env: []string{config.EnvXDGConfigHome + "=" + xdgRoot, config.EnvNoUserConfig + "=1"}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
+	disabledEnv := []string{config.EnvXDGConfigHome + "=" + xdgRoot, config.EnvNoUserConfig + "=1"}
+	disabledOpts, err := BuildOptions(OptionsRequest{Root: root, Env: disabledEnv, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
 	mustNoErr(t, err)
 	if slices.ContainsFunc(disabledOpts.Skills, func(s SkillOption) bool { return s.Scope == "user" }) {
 		t.Fatalf("AL_NO_USER_CONFIG=1 leaked user skill: %+v", disabledOpts.Skills)
 	}
+	// Worker env propagation and Reserve both honor caller Env even when host env differs.
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+	if wProj, err := loadWorkerProjectForWorkspace(t.Context(), root, root, workerUserConfigEnv(disabledEnv)); err != nil || projectHasSkill(wProj, "playwright") {
+		t.Fatalf("worker project with disabled caller env = (%v, hasPlaywright=%v)", err, projectHasSkill(wProj, "playwright"))
+	}
+	t.Setenv(config.EnvNoUserConfig, "1")
+	if wProj, err := loadWorkerProjectForWorkspace(t.Context(), root, root, workerUserConfigEnv(env)); err != nil || !projectHasSkill(wProj, "playwright") {
+		t.Fatalf("worker project with enabled caller env = (%v, hasPlaywright=%v)", err, projectHasSkill(wProj, "playwright"))
+	}
+	badXDG := t.TempDir()
+	mustNoErr(t, config.InitUserConfig(filepath.Join(badXDG, "agent-layer")))
+	writeTestFile(t, filepath.Join(badXDG, "agent-layer", "config.toml"), "[mcp]\n", 0o600)
+	t.Setenv(config.EnvXDGConfigHome, badXDG)
+	t.Setenv(config.EnvNoUserConfig, "")
+	mustNoErr(t, Reserve(ReserveOptions{Root: root, Env: disabledEnv, Stdout: io.Discard}))
 
 	project, err := sync.LoadLockedSourcesForWorkspace(t.Context(), sync.RealSystem{}, root, root, env)
 	mustNoErr(t, err)

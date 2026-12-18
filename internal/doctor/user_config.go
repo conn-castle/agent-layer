@@ -29,7 +29,11 @@ func CheckUserConfig(cfg *config.ProjectConfig) []Result {
 		config.ComposeUserConfig(cfg, nil, userDir, disabledByEnv)
 		msg := "Disabled by project [user_config].enabled = false"
 		if disabledByEnv {
-			msg = "Disabled by " + config.EnvNoUserConfig
+			if config.UserConfigDisabledByBenchmarkEnv() {
+				msg = "Disabled by benchmark isolation"
+			} else {
+				msg = "Disabled by " + config.EnvNoUserConfig
+			}
 		}
 		if userDir != "" {
 			msg = fmt.Sprintf("%s (path: %s)", msg, userDir)
@@ -41,11 +45,21 @@ func CheckUserConfig(cfg *config.ProjectConfig) []Result {
 			fmt.Sprintf("Failed to resolve User Config path: %v", dirErr),
 			"Set HOME or an absolute XDG_CONFIG_HOME, or disable User Config with AL_NO_USER_CONFIG=1.")}
 	}
-	exists, err := config.UserConfigExists(userDir)
+	resolvedDir, dirExists, err := config.ResolveUserConfigDir(userDir)
 	if err != nil {
 		return []Result{result(StatusFail,
 			fmt.Sprintf("Invalid User Config at %s: %v", userDir, err),
-			"Ensure the User Config directory is a real directory and config.toml is a regular file.")}
+			"Ensure the User Config directory exists (or links to a valid directory) and config.toml is a regular file.")}
+	}
+	if !dirExists {
+		config.ComposeUserConfig(cfg, nil, userDir, false)
+		return []Result{result(StatusOK, fmt.Sprintf("Not configured at %s", userDir), "")}
+	}
+	exists, err := config.UserConfigExists(resolvedDir)
+	if err != nil {
+		return []Result{result(StatusFail,
+			fmt.Sprintf("Invalid User Config at %s: %v", userDir, err),
+			"Ensure the User Config directory exists (or links to a valid directory) and config.toml is a regular file.")}
 	}
 	if !exists {
 		config.ComposeUserConfig(cfg, nil, userDir, false)
@@ -56,14 +70,18 @@ func CheckUserConfig(cfg *config.ProjectConfig) []Result {
 		loadedUser     *config.LoadedUserConfig
 		pendingStaging string
 	)
-	lockErr := projectlock.WithDirContext(context.Background(), projectlock.RealSystem{}, userDir, func() error {
+	lockErr := projectlock.WithDirContext(context.Background(), projectlock.RealSystem{}, resolvedDir, func() error {
 		var stagingErr error
-		pendingStaging, stagingErr = skilljournal.HasPendingStagingInDir(userDir)
+		pendingStaging, stagingErr = skilljournal.HasPendingStagingInDir(resolvedDir)
 		if stagingErr != nil || pendingStaging != "" {
 			return stagingErr
 		}
+		stillExists, stillErr := config.UserConfigExists(resolvedDir)
+		if stillErr != nil || !stillExists {
+			return stillErr
+		}
 		var loadErr error
-		loadedUser, loadErr = config.LoadUserConfig(userDir)
+		loadedUser, loadErr = config.LoadUserConfig(resolvedDir)
 		return loadErr
 	})
 	if pendingStaging != "" {
@@ -75,6 +93,10 @@ func CheckUserConfig(cfg *config.ProjectConfig) []Result {
 		return []Result{result(StatusFail,
 			fmt.Sprintf("Failed to load User Config at %s: %v", userDir, lockErr),
 			fmt.Sprintf("Fix %s or its instructions/skills (User Config supports only [instructions] and [skills]).", config.UserPaths(userDir).ConfigPath))}
+	}
+	if loadedUser == nil {
+		config.ComposeUserConfig(cfg, nil, userDir, false)
+		return []Result{result(StatusOK, fmt.Sprintf("Not configured at %s", userDir), "")}
 	}
 
 	config.ComposeUserConfig(cfg, loadedUser, userDir, false)

@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
@@ -43,9 +45,16 @@ type LoadedUserConfig struct {
 }
 
 // UserConfigDisabledByEnv reports whether machine-level User Config is disabled
-// in the current process environment.
+// in the current process environment via AL_NO_USER_CONFIG or benchmark isolation markers.
 func UserConfigDisabledByEnv() bool {
-	return strings.TrimSpace(os.Getenv(EnvNoUserConfig)) != ""
+	return strings.TrimSpace(os.Getenv(EnvNoUserConfig)) != "" || UserConfigDisabledByBenchmarkEnv()
+}
+
+// UserConfigDisabledByBenchmarkEnv reports whether benchmark isolation markers
+// disable machine-level User Config in the current process environment.
+func UserConfigDisabledByBenchmarkEnv() bool {
+	return strings.TrimSpace(os.Getenv(EnvBenchmarkWorkspace)) != "" ||
+		strings.TrimSpace(os.Getenv(EnvBenchmarkDispatchTargets)) != ""
 }
 
 // UserConfigDisabledInEnviron reports whether machine-level User Config is
@@ -110,27 +119,52 @@ func lookupEnviron(env []string, key string) (string, bool) {
 	return value, found
 }
 
-// UserConfigExists reports whether dir and dir/config.toml exist as a valid
-// real directory and regular file. Missing directories or config.toml return
-// (false, nil). Non-directory dir or non-regular config.toml fail loudly.
-func UserConfigExists(dir string) (bool, error) {
+// ResolveUserConfigDir cleans dir and resolves symlinks on the User Config root
+// directory when it exists so lock acquisition and journal operations work with
+// dotfile-manager symlinks (for example ~/.config/agent-layer -> ~/dotfiles/agent-layer).
+// Returns (cleaned, false, nil) when dir does not exist; fails loudly on broken
+// symlinks or non-directory targets.
+func ResolveUserConfigDir(dir string) (string, bool, error) {
 	if strings.TrimSpace(dir) == "" {
-		return false, fmt.Errorf("user config directory is required")
+		return "", false, fmt.Errorf("user config directory is required")
 	}
-	info, err := os.Lstat(dir)
+	cleaned := filepath.Clean(dir)
+	info, err := os.Stat(cleaned)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+			if _, lerr := os.Lstat(cleaned); lerr == nil {
+				return "", false, fmt.Errorf("user config directory %s is a broken symlink", cleaned)
+			}
+			return cleaned, false, nil
 		}
-		return false, fmt.Errorf("inspect User Config directory %s: %w", dir, err)
+		return "", false, fmt.Errorf("inspect User Config directory %s: %w", cleaned, err)
 	}
 	if !info.IsDir() {
-		return false, fmt.Errorf("user config path %s must be a real unlinked directory", dir)
+		return "", false, fmt.Errorf("user config path %s must be a directory", cleaned)
 	}
-	configPath := UserPaths(dir).ConfigPath
-	cfgInfo, err := os.Lstat(configPath)
+	resolved, err := filepath.EvalSymlinks(cleaned)
+	if err != nil {
+		return "", false, fmt.Errorf("resolve User Config directory %s: %w", cleaned, err)
+	}
+	return resolved, true, nil
+}
+
+// UserConfigExists reports whether dir and dir/config.toml exist as a valid
+// directory and regular file (following symlinks to valid targets). Missing
+// directories or config.toml return (false, nil). Broken symlinks, non-directory
+// dir, or non-regular config.toml fail loudly.
+func UserConfigExists(dir string) (bool, error) {
+	resolved, exists, err := ResolveUserConfigDir(dir)
+	if err != nil || !exists {
+		return false, err
+	}
+	configPath := UserPaths(resolved).ConfigPath
+	cfgInfo, err := os.Stat(configPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			if _, lerr := os.Lstat(configPath); lerr == nil {
+				return false, fmt.Errorf("user config file %s is a broken symlink", configPath)
+			}
 			return false, nil
 		}
 		return false, fmt.Errorf("inspect User Config file %s: %w", configPath, err)
@@ -182,14 +216,21 @@ func ParseUserConfig(data []byte, source string) (*UserConfig, error) {
 
 // LoadUserConfig reads and validates machine-level User Config from disk at dir.
 func LoadUserConfig(dir string) (*LoadedUserConfig, error) {
-	paths := UserPaths(dir)
-	if exists, err := UserConfigExists(dir); err != nil {
+	resolved, exists, err := ResolveUserConfigDir(dir)
+	if err != nil {
 		return nil, err
-	} else if !exists {
+	}
+	if !exists {
+		return nil, fmt.Errorf("missing User Config file %s: %w", UserPaths(dir).ConfigPath, os.ErrNotExist)
+	}
+	paths := UserPaths(resolved)
+	if cfgExists, err := UserConfigExists(resolved); err != nil {
+		return nil, err
+	} else if !cfgExists {
 		return nil, fmt.Errorf("missing User Config file %s: %w", paths.ConfigPath, os.ErrNotExist)
 	}
-	fsys := os.DirFS(dir)
-	data, err := readFileFS(fsys, dir, paths.ConfigPath)
+	fsys := os.DirFS(resolved)
+	data, err := readFileFS(fsys, resolved, paths.ConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf(messages.ConfigMissingFileFmt, paths.ConfigPath, err)
 	}
@@ -197,18 +238,18 @@ func LoadUserConfig(dir string) (*LoadedUserConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	instructions, err := loadOrderedInstructions(fsys, dir, paths, cfg.Instructions, ScopeUser)
+	instructions, err := loadOrderedInstructions(fsys, resolved, paths, cfg.Instructions, ScopeUser)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateUserSkillDirsFS(fsys, dir, paths); err != nil {
+	if err := validateUserSkillDirsFS(fsys, resolved, paths); err != nil {
 		return nil, err
 	}
-	localSkills, err := loadOptionalSkillsFS(fsys, dir, paths.SkillsDir)
+	localSkills, err := loadOptionalSkillsFS(fsys, resolved, paths.SkillsDir)
 	if err != nil {
 		return nil, err
 	}
-	skills, err := combineImportedSkills(fsys, dir, paths, localSkills)
+	skills, err := combineImportedSkills(fsys, resolved, paths, localSkills)
 	if err != nil {
 		return nil, err
 	}
@@ -250,39 +291,50 @@ func loadOptionalSkillsFS(fsys fs.FS, root string, dir string) ([]Skill, error) 
 }
 
 // InitUserConfig initializes a machine-level User Config directory at dir with
-// config.toml, instructions/, and skills/. It fails loudly if config.toml
-// already exists or if dir is not a real directory.
+// config.toml, instructions/, and skills/. It acquires the user-scope lock and
+// rechecks config.toml before publishing so concurrent initializers cannot
+// overwrite an already-initialized config or concurrently added imports.
 func InitUserConfig(dir string) error {
 	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("user config directory %q must be an absolute path", dir)
 	}
-	paths := UserPaths(dir)
-	if info, err := os.Lstat(paths.BaseDir); err == nil {
-		if !info.IsDir() {
-			return fmt.Errorf("user config path %s must be a real unlinked directory", paths.BaseDir)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect User Config directory %s: %w", paths.BaseDir, err)
+	cleaned := filepath.Clean(dir)
+	resolved, exists, err := ResolveUserConfigDir(cleaned)
+	if err != nil {
+		return err
 	}
-	if _, err := os.Lstat(paths.ConfigPath); err == nil {
-		return fmt.Errorf("user config is already initialized at %s", paths.ConfigPath)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect User Config file %s: %w", paths.ConfigPath, err)
+	if !exists {
+		if err := os.MkdirAll(cleaned, 0o700); err != nil {
+			return fmt.Errorf("create User Config directory %s: %w", cleaned, err)
+		}
+		resolved, _, err = ResolveUserConfigDir(cleaned)
+		if err != nil {
+			return err
+		}
 	}
 
 	templateBytes, err := templates.Read("user-config.toml")
 	if err != nil {
 		return fmt.Errorf("read embedded user-config.toml template: %w", err)
 	}
-	for _, sub := range []string{paths.BaseDir, paths.InstructionsDir, paths.SkillsDir} {
-		if err := os.MkdirAll(sub, 0o700); err != nil {
-			return fmt.Errorf("create User Config directory %s: %w", sub, err)
+	displayConfigPath := UserPaths(cleaned).ConfigPath
+	return projectlock.WithDirContext(context.Background(), projectlock.RealSystem{}, resolved, func() error {
+		paths := UserPaths(resolved)
+		if _, err := os.Lstat(paths.ConfigPath); err == nil {
+			return fmt.Errorf("user config is already initialized at %s", displayConfigPath)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect User Config file %s: %w", paths.ConfigPath, err)
 		}
-	}
-	if err := fsutil.WriteFileAtomic(paths.ConfigPath, templateBytes, 0o600); err != nil {
-		return fmt.Errorf("write User Config file %s: %w", paths.ConfigPath, err)
-	}
-	return nil
+		for _, sub := range []string{paths.InstructionsDir, paths.SkillsDir} {
+			if err := os.MkdirAll(sub, 0o700); err != nil {
+				return fmt.Errorf("create User Config directory %s: %w", sub, err)
+			}
+		}
+		if err := fsutil.WriteFileAtomic(paths.ConfigPath, templateBytes, 0o600); err != nil {
+			return fmt.Errorf("write User Config file %s: %w", paths.ConfigPath, err)
+		}
+		return nil
+	})
 }
 
 // ComposeUserConfig merges loaded machine-level User Config instructions and
