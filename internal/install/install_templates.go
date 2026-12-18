@@ -161,11 +161,23 @@ func (inst templateManager) activeAllTemplateDirs() ([]templateDir, error) {
 	return dirs, nil
 }
 
+// seedExistingMemoryTemplates restores internal templates for a checkout with
+// tracked legacy documents. Init never creates or modifies the documents.
+func (inst templateManager) seedExistingMemoryTemplates() error {
+	found, err := inst.memoryEvidenceOnDisk()
+	if err != nil || !found {
+		return err
+	}
+	for _, dir := range inst.managedMemoryTemplateDirs() {
+		if err := inst.writeTemplateDirCached(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // memoryEvidenceOnDisk identifies memory layouts seeded by historical versions.
 func (inst templateManager) memoryEvidenceOnDisk() (bool, error) {
-	if inst.freshInstall {
-		return false, nil
-	}
 	for _, dir := range inst.managedMemoryTemplateDirs() {
 		found, err := inst.anyExistingTemplateDirFile(dir)
 		if err != nil {

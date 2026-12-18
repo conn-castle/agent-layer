@@ -57,7 +57,7 @@ This creates an otherwise-empty `benchmark-study/` directory containing:
 - `treatment/project-instructions/` and `treatment/project-skills/`, with numeric order and origin recorded in `project-instructions-order.json`;
 - `treatment/prompt.md` for projects with skills, with the required `{{task}}` placeholder.
 
-`al benchmark init` snapshots local and imported Project Config instructions and skills offline, preserving instruction order. It excludes machine-level User Config, even after a composed sync. Review the frozen inputs for project-specific dependencies before a run. Existing studies with `skills_source` keep their offline provenance checks. Empty instruction and skill directories are omitted from the manifest. Only treatments with skills include the entry prompt and require independent plan review, dispatched implementation and independent code review. The runtime provides the target and role for each dispatch. The destination must be empty.
+`al benchmark init` snapshots local and imported Project Config instructions and skills offline, preserving instruction order. It excludes machine-level User Config, even after a composed sync. Initialization rejects instructions that reference excluded project files such as `CONTEXT.md`. Review the snapshot for other project-specific dependencies before running. Existing studies with `skills_source` keep their offline provenance checks. Empty instruction and skill directories are omitted from the manifest. Only treatments with skills include an entry prompt and `required_dispatch_roles = []`. To require dispatch, list the roles your workflow uses in `study.toml` and describe the workflow in `treatment/prompt.md`. The destination must be empty.
 
 ### 2. Certify only this study's tasks
 

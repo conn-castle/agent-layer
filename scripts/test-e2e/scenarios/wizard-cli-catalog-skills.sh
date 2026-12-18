@@ -70,4 +70,5 @@ JSON
       "$id catalog skill remains absent when unselected"
   done
 
+  cleanup_scenario_dir "$repo_dir"
 }

@@ -55,7 +55,6 @@ type installer struct {
 	ctx                      context.Context
 	root                     string
 	overwrite                bool
-	freshInstall             bool
 	overwriteAll             bool
 	overwriteAllDecided      bool
 	overwriteMemoryAll       bool
@@ -160,7 +159,6 @@ func run(root string, opts Options) error {
 		root:         root,
 		ctx:          opts.Context,
 		overwrite:    overwrite,
-		freshInstall: !overwrite,
 		prompter:     opts.Prompter,
 		warnWriter:   warnWriter,
 		diffMaxLines: normalizeDiffMaxLines(opts.DiffMaxLines),
@@ -214,6 +212,7 @@ func run(root string, opts Options) error {
 		steps := []func() error{
 			inst.writeVersionFile,
 			inst.templates().writeTemplateFiles,
+			inst.templates().seedExistingMemoryTemplates,
 			inst.updateGitignore,
 			inst.writeVSCodeLaunchers,
 		}

@@ -85,8 +85,10 @@ func InitStudy(options InitStudyOptions) (string, error) {
 		}
 	}
 	projectDir := filepath.Join(destination, "treatment", "project-instructions")
-	if err := os.MkdirAll(projectDir, 0o700); err != nil {
-		return "", err
+	if len(project.Instructions) > 0 {
+		if err := os.MkdirAll(projectDir, 0o700); err != nil {
+			return "", err
+		}
 	}
 	type instructionPosition struct {
 		Name     string `json:"name"`
@@ -144,16 +146,17 @@ reasoning = %q
 config = "treatment/config.toml"
 `, modelNameForPublished(model.PublishedIdentifier), effort, modelNameForPublished(model.PublishedIdentifier), effort)
 	if len(ordered) > 0 {
+		if err := validateTreatmentInstructionDependencies(projectDir); err != nil {
+			return "", err
+		}
 		study += "instructions = \"treatment/project-instructions\"\n"
 	}
 	if len(project.Skills) > 0 {
 		study += `skills = "treatment/project-skills"
 entry_prompt = "treatment/prompt.md"
-required_dispatch_roles = ["plan-reviewer", "implementer", "code-reviewer"]
+required_dispatch_roles = []
 `
 		prompt := `Complete the following task using the supplied project instructions and available skills.
-
-This study requires completed Agent Dispatch plan-reviewer, implementer, and code-reviewer roles. The benchmark runtime supplies their exact named targets and dispatch role fields in the mandatory workflow contract.
 
 {{task}}
 `

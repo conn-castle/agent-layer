@@ -960,19 +960,17 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{`required_dispatch_roles = ["plan-reviewer", "implementer", "code-reviewer"]`, `entry_prompt = "treatment/prompt.md"`, `skills = "treatment/project-skills"`, `instructions = "treatment/project-instructions"`} {
+	for _, required := range []string{`required_dispatch_roles = []`, `entry_prompt = "treatment/prompt.md"`, `skills = "treatment/project-skills"`, `instructions = "treatment/project-instructions"`} {
 		if !strings.Contains(string(studyData), required) {
-			t.Fatalf("generated study omitted mandatory workflow %q:\n%s", required, studyData)
+			t.Fatalf("generated study omitted %q:\n%s", required, studyData)
 		}
 	}
 	prompt, err := os.ReadFile(filepath.Join(destination, "treatment", "prompt.md")) // #nosec G304 -- test-owned scaffold path.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(prompt), "requires completed Agent Dispatch plan-reviewer, implementer, and code-reviewer roles") ||
-		!strings.Contains(string(prompt), "dispatch role fields") || strings.Count(string(prompt), "{{task}}") != 1 {
-		t.Fatalf("generated workflow prompt = %q", prompt)
-	}
+	require.NotContains(t, string(prompt), "Agent Dispatch")
+	require.Equal(t, 1, strings.Count(string(prompt), "{{task}}"))
 	prepared, err := prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: studyPath})
 	if err != nil {
 		t.Fatalf("generated study does not validate: %v", err)
@@ -992,18 +990,13 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 		require.Equal(t, prepared.experiments[i].inputHashes, offline.experiments[i].inputHashes)
 	}
 
-	if got := strings.Join(prepared.experiments[1].RequiredDispatchRoles, ","); got != "code-reviewer,implementer,plan-reviewer" {
-		t.Fatalf("generated required dispatch roles = %q", got)
-	}
-	outcome := studyProgress(prepared, StudyOptions{})
-	if len(outcome.Experiments) != 2 || !outcome.Experiments[1].AgentLayer || !outcome.Experiments[1].Skills || len(outcome.Experiments[1].DispatchTargets) != 3 {
-		t.Fatalf("generated workflow disclosure = %#v", outcome.Experiments)
-	}
-	for _, target := range outcome.Experiments[1].DispatchTargets {
-		if target.Agent != adapterCodex || target.Model != "gpt-5.6-luna" || target.ReasoningEffort != "low" {
-			t.Fatalf("generated workflow target = %#v", target)
-		}
-	}
+	require.Empty(t, prepared.experiments[1].RequiredDispatchRoles)
+	require.Empty(t, studyProgress(prepared, StudyOptions{}).Experiments[1].DispatchTargets)
+
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "instructions", "style.md"), []byte("Read docs/agent-layer/CONTEXT.md"), 0o600))
+	_, err = InitStudy(InitStudyOptions{RepoRoot: repo, SelectionPath: selectionPath, Directory: "invalid-study"})
+	require.ErrorContains(t, err, "style.md reference excluded project-local file")
+	require.NoDirExists(t, filepath.Join(repo, "invalid-study"))
 
 	// A bare project has no instruction or skill trees to hash.
 	empty := t.TempDir()
@@ -1015,6 +1008,7 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	defer bare.cleanupInputs()
 	require.Empty(t, bare.experiments[1].Skills)
 	require.Empty(t, bare.experiments[1].Instructions)
+	require.NoDirExists(t, filepath.Join(filepath.Dir(path), "treatment", "project-instructions"))
 }
 
 func TestHistoricalSnapshotWithoutProvenancePreservesOfflineView(t *testing.T) {

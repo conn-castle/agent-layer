@@ -1089,7 +1089,7 @@ al benchmark run benchmark-study/study.toml --dry-run
 al benchmark run benchmark-study/study.toml
 ```
 
-`al benchmark init` snapshots local and imported Project Config instructions and skills offline, preserving instruction order. It excludes machine-level User Config, even after a composed sync. Review the frozen inputs for project-specific dependencies before a run. Empty source directories are omitted. Projects without skills omit the entry prompt and required dispatch roles. Existing studies with `skills_source` keep their offline provenance checks.
+`al benchmark init` snapshots local and imported Project Config instructions and skills offline, preserving instruction order. It excludes machine-level User Config, even after a composed sync. Initialization rejects instructions that reference excluded project files such as `CONTEXT.md`. Review the snapshot for other project-specific dependencies before running. Empty source directories are omitted. Only treatments with skills include an entry prompt and `required_dispatch_roles = []`. To require dispatch, list the roles your workflow uses in `study.toml` and describe the workflow in `treatment/prompt.md`. Existing studies with `skills_source` keep their offline provenance checks.
 
 
 The study manifest is the reproducibility boundary. Its `selection` points to the exported DeltaSelect JSON, and each `[[experiments]]` entry declares a name, model, reasoning level, and any treatment inputs such as config, instructions, or skills. Every referenced path must be relative to and remain inside the directory containing `study.toml`.
