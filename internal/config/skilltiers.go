@@ -20,7 +20,12 @@ import (
 // an imported directory with no lock entry is an actionable error, and one
 // normalized skill name may not exist in both tiers.
 func CombineImportedSkillsFS(fsys fs.FS, root string, user []Skill) ([]Skill, error) {
-	paths := DefaultPaths(root)
+	return combineImportedSkills(fsys, root, DefaultPaths(root), user)
+}
+
+// combineImportedSkills loads the imported skill tier under paths
+// and merges it with local into one sorted skill set.
+func combineImportedSkills(fsys fs.FS, root string, paths Paths, local []Skill) ([]Skill, error) {
 	imported, err := LoadImportedSkillsFS(fsys, root, paths.ImportedSkillsDir)
 	if err != nil {
 		return nil, err
@@ -28,7 +33,7 @@ func CombineImportedSkillsFS(fsys fs.FS, root string, user []Skill) ([]Skill, er
 	if err := verifyImportedOwnership(fsys, root, paths); err != nil {
 		return nil, err
 	}
-	return combineSkillTiers(user, imported)
+	return combineSkillTiers(local, imported)
 }
 
 // verifyImportedOwnership rejects imported directories Agent Layer does not

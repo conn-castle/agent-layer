@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -21,6 +22,8 @@ func main() {
 }
 
 func run(args []string) int {
+	// Benchmarks must never be contaminated by host personal User Config.
+	_ = os.Setenv(config.EnvNoUserConfig, "1")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Restore default signal handling after the first cancellation so a second

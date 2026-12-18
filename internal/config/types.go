@@ -41,6 +41,17 @@ const (
 	DefaultDispatchMCPToolTimeoutMinutes = 40
 )
 
+// Scope identifies whether an instruction or skill came from Project Config
+// or machine-level User Config.
+type Scope string
+
+const (
+	// ScopeProject identifies items sourced from a repository's .agent-layer/.
+	ScopeProject Scope = "project"
+	// ScopeUser identifies items sourced from machine-level User Config.
+	ScopeUser Scope = "user"
+)
+
 // Config is the root configuration loaded from .agent-layer/config.toml.
 type Config struct {
 	Approvals     ApprovalsConfig     `toml:"approvals"`
@@ -51,7 +62,22 @@ type Config struct {
 	Notifications NotificationsConfig `toml:"notifications"`
 	Instructions  InstructionsConfig  `toml:"instructions"`
 	Skills        SkillsConfig        `toml:"skills"`
+	UserConfig    UserConfigSettings  `toml:"user_config"`
 	Warnings      WarningsConfig      `toml:"warnings"`
+}
+
+// UserConfigSettings configures per-project opt-out and item exclusions for
+// machine-level User Config under [user_config].
+type UserConfigSettings struct {
+	Enabled             *bool    `toml:"enabled"`
+	ExcludeInstructions []string `toml:"exclude_instructions"`
+	ExcludeSkills       []string `toml:"exclude_skills"`
+}
+
+// UserConfigEnabled reports whether machine-level User Config is enabled for a
+// project. Absence defaults to true.
+func UserConfigEnabled(c Config) bool {
+	return c.UserConfig.Enabled == nil || *c.UserConfig.Enabled
 }
 
 // StatuslineConfig sets the project default for supported providers.
@@ -344,8 +370,10 @@ var LegacySkillProjections = []LegacySkillProjection{
 
 // InstructionFile holds a single instruction fragment.
 type InstructionFile struct {
-	Name    string
-	Content string
+	Name       string
+	Content    string
+	SourcePath string
+	Scope      Scope
 }
 
 // Skill carries validated identity, provenance, and the exact canonical tree.
@@ -356,10 +384,34 @@ type Skill struct {
 	SourceDir   string // Absolute path to the skill directory (parent of SKILL.md)
 	Tree        skilltree.Tree
 	// Imported is true when the skill's editable source lives under
-	// .agent-layer/skills-imported/ instead of .agent-layer/skills/. Both tiers
-	// project identically; the flag exists so ownership rules and `al skills
-	// status` never have to infer provenance from a path prefix.
+	// skills-imported/ instead of skills/. Both tiers project identically; the
+	// flag exists so ownership rules and status commands never infer provenance
+	// from a path prefix.
 	Imported bool
+	// Scope records whether the skill came from Project Config or User Config.
+	Scope Scope
+}
+
+// ShadowedItem records a user-scoped instruction or skill shadowed by a
+// same-named item in Project Config.
+type ShadowedItem struct {
+	Name          string
+	ProjectSource string
+}
+
+// UserConfigReport summarizes how machine-level User Config participated in
+// loading and composing a ProjectConfig.
+type UserConfigReport struct {
+	Path                         string
+	Active                       bool
+	DisabledByEnv                bool
+	DisabledByProject            bool
+	ComposedInstructions         []string
+	ComposedSkills               []string
+	ShadowedInstructions         []ShadowedItem
+	ShadowedSkills               []ShadowedItem
+	UnmatchedExcludeInstructions []string
+	UnmatchedExcludeSkills       []string
 }
 
 // ProjectConfig is the fully loaded configuration state for sync and launch.
@@ -369,6 +421,9 @@ type ProjectConfig struct {
 	Instructions  []InstructionFile
 	Skills        []Skill
 	CommandsAllow []string
+	// UserConfig summarizes how machine-level User Config was composed into
+	// Instructions and Skills.
+	UserConfig UserConfigReport
 	// PlaceholderEnvOverride, when non-nil, is the only source of placeholder
 	// values besides built-ins: Env and the process environment are ignored.
 	PlaceholderEnvOverride map[string]string

@@ -73,7 +73,7 @@ func buildStatus(st *state) (*Status, error) {
 				ref = "(default branch)"
 			}
 			status.MissingRefEvidence = append(status.MissingRefEvidence,
-				fmt.Sprintf("%s @ %s has no recorded source state; run 'al %s pull'", repository, ref, importKind(st.instructions)))
+				fmt.Sprintf("%s @ %s has no recorded source state; run '%s'", repository, ref, st.commandHint("pull")))
 		}
 	}
 
@@ -92,7 +92,7 @@ func buildStatus(st *state) (*Status, error) {
 		workspace := ""
 		if condition == ConditionConflicted {
 			if path, ok := matchingConflictWorkspace(st, entry); ok {
-				workspace = relativeTo(st.paths.Root, path)
+				workspace = st.displayPath(path)
 			}
 		}
 		status.Entries = append(status.Entries, StatusEntry{

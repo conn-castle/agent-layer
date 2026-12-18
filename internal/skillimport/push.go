@@ -234,13 +234,13 @@ func resolveTrackedSourceCommit(ctx context.Context, source *gitrepo.Source, blo
 // Each entry is checked against its own commit: a partial pull advances only
 // the skills it succeeded on, so entries in one block can legitimately sit at
 // different commits.
-func verifySourceUnmoved(entry skilllock.Entry, sourceCommit string, instructions bool) error {
+func verifySourceUnmoved(entry skilllock.Entry, sourceCommit string, pullCmd string) error {
 	if entry.Tracking != config.SkillTrackingTracked || sourceCommit == "" {
 		return nil
 	}
 	if sourceCommit != entry.Commit {
-		return fmt.Errorf("source %s ref %s advanced from %s to %s; run 'al %s pull' before pushing",
-			entry.Repository, entry.ResolvedRef, shortCommit(entry.Commit), shortCommit(sourceCommit), importKind(instructions))
+		return fmt.Errorf("source %s ref %s advanced from %s to %s; run '%s' before pushing",
+			entry.Repository, entry.ResolvedRef, shortCommit(entry.Commit), shortCommit(sourceCommit), pullCmd)
 	}
 	return nil
 }
@@ -318,13 +318,13 @@ func reportBlockedSkills(report *Report, entries []skilllock.Entry, err error) {
 // buildPushCandidate validates one imported skill and derives its file-level
 // delta from the locked source tree without pulling.
 func buildPushCandidate(ctx context.Context, st *state, source *gitrepo.Source, block config.SkillImport, entry skilllock.Entry, sourceCommit string) (pushCandidate, error) {
-	if err := verifySourceUnmoved(entry, sourceCommit, st.instructions); err != nil {
+	if err := verifySourceUnmoved(entry, sourceCommit, st.commandHint("pull")); err != nil {
 		return pushCandidate{}, err
 	}
 	observed := st.skill(entry.Name)
 	if !observed.Present {
 		// A missing whole skill is never translated into upstream deletion.
-		return pushCandidate{}, fmt.Errorf("imported directory %s is missing; a push requires an existing, valid imported skill", relativeTo(st.paths.Root, observed.Dir))
+		return pushCandidate{}, fmt.Errorf("imported directory %s is missing; a push requires an existing, valid imported skill", st.displayPath(observed.Dir))
 	}
 	if observed.Err != nil {
 		return pushCandidate{}, observed.Err
@@ -334,7 +334,7 @@ func buildPushCandidate(ctx context.Context, st *state, source *gitrepo.Source, 
 		return pushCandidate{}, fmt.Errorf("locked source commit %s could not be read, so no merge base exists: %w", shortCommit(entry.Commit), err)
 	}
 	if base.Hash() != entry.TreeHash {
-		return pushCandidate{}, fmt.Errorf("locked upstream state does not match commit %s; run 'al %s pull' to restore a trustworthy merge base", shortCommit(entry.Commit), importKind(st.instructions))
+		return pushCandidate{}, fmt.Errorf("locked upstream state does not match commit %s; run '%s' to restore a trustworthy merge base", shortCommit(entry.Commit), st.commandHint("pull"))
 	}
 	return pushCandidate{Entry: entry, Block: block, Base: base, Local: observed.Tree}, nil
 }
@@ -668,7 +668,7 @@ func mergeAgainstDestination(ctx context.Context, runner *gitrepo.Runner, st *st
 		case workspaceErr != nil:
 			result.Err = fmt.Errorf("local and destination changes conflict in %s; could not write resolution workspace: %w", describeConflicts(conflicts), workspaceErr)
 		default:
-			result.Err = fmt.Errorf("local and destination changes conflict in %s; resolve %s with git and run 'al %s resolve %s'", describeConflicts(conflicts), relativeTo(st.paths.Root, workspace), importKind(st.instructions), candidate.Entry.Name)
+			result.Err = fmt.Errorf("local and destination changes conflict in %s; resolve %s with git and run '%s %s'", describeConflicts(conflicts), st.displayPath(workspace), st.commandHint("resolve"), candidate.Entry.Name)
 		}
 		return result, skilltree.Tree{}
 	}

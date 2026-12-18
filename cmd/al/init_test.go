@@ -1103,3 +1103,54 @@ func TestInitCmd_AgentLayerIsFileErrors(t *testing.T) {
 		t.Fatalf("expected remediation guidance, got %v", err)
 	}
 }
+
+func TestInitCmd_UserConfigFlag(t *testing.T) {
+	xdgRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdgRoot)
+
+	// Runs outside any initialized repository or git checkout.
+	nonRepo := t.TempDir()
+	origGetwd := getwd
+	t.Cleanup(func() { getwd = origGetwd })
+	getwd = func() (string, error) { return nonRepo, nil }
+
+	for _, badArgs := range [][]string{{"--user-config", "--here"}, {"--user-config", "--version", "1.0.0"}} {
+		cmd := newInitCmd()
+		cmd.SetArgs(badArgs)
+		if err := cmd.Execute(); err == nil {
+			t.Fatalf("expected error for %v", badArgs)
+		}
+	}
+
+	var out bytes.Buffer
+	cmd := newInitCmd()
+	cmd.SetArgs([]string{"--user-config"})
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("init --user-config failed: %v", err)
+	}
+	wantDir := filepath.Join(xdgRoot, "agent-layer")
+	if !strings.Contains(out.String(), wantDir) {
+		t.Fatalf("output %q does not report %q", out.String(), wantDir)
+	}
+	for _, p := range []string{
+		filepath.Join(wantDir, "config.toml"),
+		filepath.Join(wantDir, "instructions"),
+		filepath.Join(wantDir, "skills"),
+	} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected initialized path %s: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(nonRepo, ".agent-layer")); !os.IsNotExist(err) {
+		t.Fatalf("init --user-config must not touch cwd repo: %v", err)
+	}
+
+	// Second init --user-config fails loudly.
+	cmd = newInitCmd()
+	cmd.SetArgs([]string{"--user-config"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "already initialized") {
+		t.Fatalf("expected already-initialized error, got %v", err)
+	}
+}

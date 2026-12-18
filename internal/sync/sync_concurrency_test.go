@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
+	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -396,4 +398,49 @@ func receiveSyncRunError(t *testing.T, ch <-chan error) error {
 		t.Fatal("sync run did not finish")
 		return nil
 	}
+}
+
+func TestSyncSerializesAgainstUserConfigLock(t *testing.T) {
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"rule.md\"]\norder = 0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "rule.md"), []byte("USER_V1\n"), 0o600))
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+
+	root := t.TempDir()
+	tplCfg, err := templates.Read("config.toml")
+	require.NoError(t, err)
+	for _, sub := range []string{"instructions", "skills"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer", sub), 0o700))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), tplCfg, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), []byte("/AGENTS.md\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "commands.allow"), nil, 0o600))
+
+	userLockHeld, releaseUserLock := make(chan struct{}), make(chan struct{})
+	userUpdateDone := make(chan error, 1)
+	go func() {
+		userUpdateDone <- projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, userDir, func() error {
+			close(userLockHeld)
+			<-releaseUserLock
+			return os.WriteFile(filepath.Join(userDir, "instructions", "rule.md"), []byte("USER_V2\n"), 0o600)
+		})
+	}()
+	<-userLockHeld
+
+	syncDone := make(chan error, 1)
+	go func() { _, err := Run(root); syncDone <- err }()
+	select {
+	case err := <-syncDone:
+		t.Fatalf("sync completed while User Config lock was held (err=%v)", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(releaseUserLock)
+	require.NoError(t, <-userUpdateDone)
+	require.NoError(t, receiveSyncRunError(t, syncDone))
+	agentsBytes, err := os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
+	require.NoError(t, err)
+	require.Contains(t, string(agentsBytes), "USER_V2")
 }

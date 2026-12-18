@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -30,7 +31,7 @@ func Reserve(opts ReserveOptions) error {
 	if opts.ContinueHandle != nil {
 		return reserveContinuation(opts, depthState)
 	}
-	project, err := sync.LoadLockedSources(sync.RealSystem{}, opts.Root)
+	project, err := sync.LoadLockedSourcesForWorkspace(context.Background(), sync.RealSystem{}, opts.Root, opts.Root, opts.Env)
 	if err != nil {
 		return wrapExitError(ExitConfig, err.Error(), err)
 	}
@@ -70,7 +71,7 @@ func reserveContinuation(opts ReserveOptions, depthState dispatchDepthState) err
 	if err := checkDispatchStateAllowed(opts.Root, depthState, initialSession.MaxDepth); err != nil {
 		return err
 	}
-	project, err := sync.LoadLockedSources(sync.RealSystem{}, opts.Root)
+	project, err := sync.LoadLockedSourcesForWorkspace(context.Background(), sync.RealSystem{}, opts.Root, opts.Root, opts.Env)
 	if err != nil {
 		return wrapExitError(ExitConfig, err.Error(), err)
 	}
@@ -258,7 +259,7 @@ func continueReservation(opts ContinueOptions) error {
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
 	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
-	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, record.ID, session, prompt, depthState.Depth, workerCap)
+	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, record.ID, session, prompt, depthState.Depth, workerCap, env)
 	return publishInvocation(opts.Context, opts.Root, run, session, request, stdout, opts.launchWorker)
 }
 
@@ -347,6 +348,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir,
 		RunID: record.ID, Mode: dispatchModeFresh, Prompt: prompt, Depth: depthState.Depth + 1,
 		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
+		UserConfigEnv: workerUserConfigEnv(env),
 	}
 	return publishInvocation(opts.Context, opts.Root, run, session, request, stdout, opts.launchWorker)
 }

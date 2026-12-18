@@ -17,6 +17,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
@@ -760,6 +761,14 @@ func prepareTargetProjection(project *config.ProjectConfig, workspaceRoot string
 	}
 	if filepath.Clean(projectionRoot) == filepath.Clean(workspaceRoot) {
 		return projectionRoot, nil
+	}
+	// Subdirectories inside workspaceRoot inherit the canonical gitignored
+	// projections already written at workspaceRoot (/.agents/skills and
+	// /.claude/skills). Writing a duplicate tree inside a subdirectory would
+	// create unignored, trackable files (including personal User Config skills)
+	// in the repository working tree.
+	if workspaceRoot != "" && projectpaths.Contains(clients.ResolvePath(filepath.Clean(workspaceRoot)), clients.ResolvePath(filepath.Clean(projectionRoot))) {
+		return workspaceRoot, nil
 	}
 
 	var err error

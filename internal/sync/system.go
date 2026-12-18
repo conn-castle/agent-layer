@@ -22,6 +22,9 @@ type System interface {
 	OmitInstalledExecutable() bool
 	// DisableCodexWebSearch reports whether benchmark policy disables native web search.
 	DisableCodexWebSearch() bool
+	// DisableUserConfig reports whether machine-level User Config loading is
+	// disabled for this sync run.
+	DisableUserConfig() bool
 	LookPath(file string) (string, error)
 	Stat(name string) (os.FileInfo, error)
 	Lstat(name string) (os.FileInfo, error)
@@ -51,6 +54,12 @@ func (RealSystem) OmitInstalledExecutable() bool { return false }
 // DisableCodexWebSearch detects treatment processes and dispatches launched by the benchmark gate.
 func (RealSystem) DisableCodexWebSearch() bool {
 	return os.Getenv(config.EnvBenchmarkWorkspace) != "" || os.Getenv(config.EnvBenchmarkDispatchTargets) != ""
+}
+
+// DisableUserConfig disables machine-level User Config when AL_NO_USER_CONFIG
+// or benchmark isolation markers are set in the process environment.
+func (RealSystem) DisableUserConfig() bool {
+	return config.UserConfigDisabledByEnv()
 }
 
 // LookPath searches for an executable named file in the directories named by the PATH environment variable.

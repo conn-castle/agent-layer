@@ -240,10 +240,10 @@ func (s *Service) importNewAt(st *state, txn *transaction, blockCtx *blockContex
 	if dir, blocked := blockedByUserSkill(st, skill.Name); blocked {
 		result.Outcome = OutcomeFailed
 		if templates.IsRetiredSkill(skill.Name) {
-			result.Err = fmt.Errorf(messages.RetiredLocalSkillConflictFmt, relativeTo(st.paths.Root, dir), skill.Name)
+			result.Err = fmt.Errorf(messages.RetiredLocalSkillConflictFmt, st.displayPath(dir), skill.Name)
 		} else {
 			result.Err = fmt.Errorf("user-managed skill %s already owns the name %q; delete it to let this import take ownership, or narrow the selector that matches %s to keep the user-managed skill",
-				relativeTo(st.paths.Root, dir), skill.Name, skill.SelectedPath)
+				st.displayPath(dir), skill.Name, skill.SelectedPath)
 		}
 		report.Add(result)
 		return
@@ -251,14 +251,14 @@ func (s *Service) importNewAt(st *state, txn *transaction, blockCtx *blockContex
 	for name, observed := range st.local {
 		if name != skill.Name && collisionName(name) == collisionName(skill.Name) {
 			result.Outcome = OutcomeFailed
-			result.Err = fmt.Errorf("imported node %s conflicts with name %q; preserve and move it before importing", relativeTo(st.paths.Root, observed.Dir), skill.Name)
+			result.Err = fmt.Errorf("imported node %s conflicts with name %q; preserve and move it before importing", st.displayPath(observed.Dir), skill.Name)
 			report.Add(result)
 			return
 		}
 	}
 	if observed := effectiveLocal(st, txn, skill.Name); observed.Present {
 		result.Outcome = OutcomeFailed
-		result.Err = fmt.Errorf("%s already exists but is not recorded for this selector; resolve the conflicting directory before importing", relativeTo(st.paths.Root, observed.Dir))
+		result.Err = fmt.Errorf("%s already exists but is not recorded for this selector; resolve the conflicting directory before importing", st.displayPath(observed.Dir))
 		report.Add(result)
 		return
 	}
@@ -332,7 +332,7 @@ func (s *Service) advanceExisting(ctx context.Context, runner *gitrepo.Runner, s
 		case workspaceErr != nil:
 			result.Err = fmt.Errorf("upstream and local changes conflict in %s; could not write resolution workspace: %w", describeConflicts(conflicts), workspaceErr)
 		default:
-			result.Err = fmt.Errorf("upstream and local changes conflict in %s; resolve %s with git and run 'al %s resolve %s'", describeConflicts(conflicts), relativeTo(st.paths.Root, workspace), importKind(st.instructions), skill.Name)
+			result.Err = fmt.Errorf("upstream and local changes conflict in %s; resolve %s with git and run '%s %s'", describeConflicts(conflicts), st.displayPath(workspace), st.commandHint("resolve"), skill.Name)
 		}
 		report.Add(result)
 		return
@@ -373,7 +373,7 @@ func adoptMissingImports(st *state, txn *transaction, report *Report) {
 		}
 		txn.RemoveLockEntry(entry.Name)
 		result := entryResult(entry, OutcomePruned)
-		result.Detail = "adopted as user-managed at " + relativeTo(st.paths.Root, dir)
+		result.Detail = "adopted as user-managed at " + st.displayPath(dir)
 		report.Add(result)
 	}
 }
@@ -439,14 +439,14 @@ func failOnOrphans(st *state) error {
 	}
 	paths := make([]string, 0, len(orphans))
 	for _, name := range orphans {
-		paths = append(paths, relativeTo(st.paths.Root, st.skill(name).Dir))
+		paths = append(paths, st.displayPath(st.skill(name).Dir))
 	}
 	if st.instructions {
 		return fmt.Errorf("imported instruction files have no entry in %s: %s; restore verified config and lock ownership, or move them into %s and declare [[instructions.local]] with unique orders",
-			relativeTo(st.paths.Root, st.paths.SkillsLockPath), strings.Join(paths, ", "), relativeTo(st.paths.Root, st.paths.SkillsDir))
+			st.displayPath(st.paths.SkillsLockPath), strings.Join(paths, ", "), st.displayPath(st.paths.SkillsDir))
 	}
 	return fmt.Errorf("imported skill directories have no entry in %s: %s; move each one into %s to adopt it as user-managed, or delete it",
-		relativeTo(st.paths.Root, st.paths.SkillsLockPath), strings.Join(paths, ", "), relativeTo(st.paths.Root, st.paths.SkillsDir))
+		st.displayPath(st.paths.SkillsLockPath), strings.Join(paths, ", "), st.displayPath(st.paths.SkillsDir))
 }
 
 // describeConflicts renders a deterministic conflict list.

@@ -59,7 +59,7 @@ func EnsureForWorkspaceContext(ctx context.Context, configRoot, workspaceRoot st
 	}
 	sys := RealSystem{}
 	return withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
-		project, err := LoadSourcesLockedForWorkspace(sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil)
+		project, err := loadSourcesLockedForWorkspaceWithEnv(ctx, sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -88,7 +88,7 @@ func RunWithSystemFSForWorkspaceContext(ctx context.Context, sys System, fsys fs
 		workspaceRoot = configRoot
 	}
 	return withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
-		project, err := LoadSourcesLockedForWorkspace(sys, fsys, configRoot, workspaceRoot, nil)
+		project, err := loadSourcesLockedForWorkspaceWithEnv(ctx, sys, fsys, configRoot, workspaceRoot, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -148,13 +148,83 @@ func ensureLockedProjectForWorkspaceContext(ctx context.Context, sys System, con
 				return nil, err
 			}
 			var extra []warnings.Warning
-			if w := checkLinkedWorktreeSyncStale(sys, configRoot, ws, project); w != nil {
-				extra = append(extra, *w)
+			stampWriteFailed := false
+			recorded, hasStamp, stampReadErr := readLinkedWorktreeSyncStamp(sys, configRoot, ws)
+			currentUserFP := linkedWorktreeUserSyncFingerprint(project)
+			// Reconcile managed instructions and skills whenever prior User Config
+			// state is unknown (missing, unreadable, or malformed stamp) or changed,
+			// so stale personal instructions/skills never survive a cleared stamp or
+			// an isolated launch (e.g. AL_NO_USER_CONFIG=1).
+			if stampReadErr != nil || !hasStamp || !recorded.userKnown || recorded.user != currentUserFP {
+				if err := refreshLinkedWorktreeUserConfig(ctx, sys, configRoot, ws, project); err != nil {
+					return nil, err
+				}
+				if stampReadErr == nil {
+					updatedStamp := linkedWorktreeSyncStamp{
+						project:   recorded.project,
+						user:      currentUserFP,
+						userKnown: true,
+					}
+					if !hasStamp {
+						updatedStamp.project = ""
+					}
+					if err := writeLinkedWorktreeSyncStamp(sys, configRoot, ws, updatedStamp); err != nil {
+						stampWriteFailed = true
+						extra = append(extra, linkedWorktreeSyncStampWarning(configRoot, err))
+					}
+				}
+			}
+			if !stampWriteFailed {
+				if w := checkLinkedWorktreeSyncStale(sys, configRoot, ws, project); w != nil {
+					extra = append(extra, *w)
+				}
 			}
 			return collectPostSyncResult(sys, configRoot, ws, project, true, extra)
 		}
 	}
 	return runWithProjectLockedForWorkspaceContext(ctx, sys, configRoot, ws, project, linked)
+}
+
+// refreshLinkedWorktreeUserConfig updates only instruction shims and skill
+// roots in workspaceRoot when machine-level User Config changed, leaving
+// unrelated worktree files (.gitignore, MCP configs, client settings) untouched.
+func refreshLinkedWorktreeUserConfig(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
+	agents := project.Config.Agents
+	sharedSkills := config.SharedAgentSkillsEnabled(agents)
+	claudeSkills := config.IsAgentEnabled(agents.Claude.Enabled) || config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
+
+	steps := []func() error{
+		func() error {
+			return invalidateLinkedWorktreeSyncStamp(sys, configRoot, workspaceRoot)
+		},
+		func() error {
+			return writeInstructionShimsForWorkspace(sys, configRoot, workspaceRoot, project.Instructions)
+		},
+	}
+	steps = appendSkillRootSteps(steps, sys, workspaceRoot, project.Skills, sharedSkills, claudeSkills)
+	return runStepsContext(ctx, steps)
+}
+
+// appendSkillRootSteps schedules skill-root writes for enabled client tiers and
+// cleanup for disabled tiers. Claude links are replaced or removed before
+// shared targets are deleted so failures never strand broken links.
+func appendSkillRootSteps(steps []func() error, sys System, workspaceRoot string, skills []config.Skill, sharedSkills, claudeSkills bool) []func() error {
+	if sharedSkills && claudeSkills {
+		steps = append(steps, func() error { return writeLinkedSkillRoots(sys, workspaceRoot, skills) })
+	} else {
+		if sharedSkills {
+			steps = append(steps, func() error { return WriteAgentSkills(sys, workspaceRoot, skills) })
+		}
+		if claudeSkills {
+			steps = append(steps, func() error { return WriteClaudeSkills(sys, workspaceRoot, skills) })
+		} else {
+			steps = append(steps, func() error { return cleanClaudeSkills(sys, workspaceRoot) })
+		}
+	}
+	if !sharedSkills {
+		steps = append(steps, func() error { return cleanSharedAgentSkills(sys, workspaceRoot) })
+	}
+	return steps
 }
 
 func normalizeLockedProjectInputs(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (string, error) {
@@ -200,7 +270,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	if err := runReadOnlyPreflights(configRoot, workspaceRoot, project); err != nil {
 		return nil, err
 	}
-	var syncFingerprint string
+	var syncFingerprint linkedWorktreeSyncStamp
 	var syncFingerprintErr error
 	var emptySharedDirs []string
 	if linked {
@@ -284,24 +354,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		}
 		outputs = append(outputs, skillFiles...)
 	}
-	if sharedSkills && (claudeEnabled || claudeVSCodeEnabled) {
-		steps = append(steps, func() error { return writeLinkedSkillRoots(sys, workspaceRoot, project.Skills) })
-	} else {
-		if sharedSkills {
-			steps = append(steps, func() error { return WriteAgentSkills(sys, workspaceRoot, project.Skills) })
-		}
-		if claudeEnabled || claudeVSCodeEnabled {
-			steps = append(steps, func() error { return WriteClaudeSkills(sys, workspaceRoot, project.Skills) })
-		} else {
-			steps = append(steps, func() error { return cleanClaudeSkills(sys, workspaceRoot) })
-		}
-	}
-
-	// Replace Claude links with standalone copies (or remove them) before
-	// deleting their shared targets. On failure, leave those targets available.
-	if !sharedSkills {
-		steps = append(steps, func() error { return cleanSharedAgentSkills(sys, workspaceRoot) })
-	}
+	steps = appendSkillRootSteps(steps, sys, workspaceRoot, project.Skills, sharedSkills, claudeEnabled || claudeVSCodeEnabled)
 	if len(skillFiles) > 0 {
 		// Recheck skill coverage before the client writers run. Publishing a
 		// skill tree can replace the .gitignore files inside that tree.
@@ -449,6 +502,9 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		// initial sync leaves isLinkedWorktreeSynced false and is retried on
 		// the next launch or dispatch.
 		steps = append(steps, func() error { return syncLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot) })
+		steps = append([]func() error{
+			func() error { return invalidateLinkedWorktreeSyncStamp(sys, configRoot, workspaceRoot) },
+		}, steps...)
 	}
 
 	if err := runStepsContext(ctx, steps); err != nil {

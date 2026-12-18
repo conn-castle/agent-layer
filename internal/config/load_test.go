@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -792,5 +793,188 @@ func TestParseConfig_TOMLSyntaxErrorIsNotValidationError(t *testing.T) {
 	}
 	if errors.Is(err, ErrConfigValidation) {
 		t.Fatalf("TOML syntax error should not match ErrConfigValidation, got: %v", err)
+	}
+}
+
+func TestUserConfigDirAndParsing(t *testing.T) {
+	for _, tc := range []struct {
+		name, xdg, home, want string
+		homeErr               error
+	}{
+		{"default ~/.config/agent-layer", "", "/home/alice", filepath.Join("/home/alice", ".config", "agent-layer"), nil},
+		{"absolute XDG_CONFIG_HOME", "/custom/xdg", "/home/alice", filepath.Join("/custom/xdg", "agent-layer"), nil},
+		{"relative XDG ignored", "relative/config", "/home/alice", filepath.Join("/home/alice", ".config", "agent-layer"), nil},
+		{"dot-relative XDG ignored", "./cfg", "/home/alice", filepath.Join("/home/alice", ".config", "agent-layer"), nil},
+		{"missing home errors", "", "", "", errors.New("no home")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := UserConfigDirFromEnv(
+				func(k string) string {
+					if k == EnvXDGConfigHome {
+						return tc.xdg
+					}
+					return ""
+				},
+				func() (string, error) { return tc.home, tc.homeErr },
+			)
+			if tc.homeErr != nil {
+				if err == nil {
+					t.Fatalf("expected error, got %q", got)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("UserConfigDirFromEnv() = (%q, %v), want (%q, nil)", got, err, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range []struct{ name, toml, wantErr string }{
+		{"valid instructions and skills", "[[instructions.local]]\nselectors = [\"personal.md\"]\norder = 0\n[[skills.imports]]\nrepository = \"https://example.test/skills.git\"\nselectors = [\"skills/playwright\"]\n", ""},
+		{"mcp", "[mcp]\n", "[mcp]"},
+		{"agents", "[agents.claude]\nenabled = true\n", "[agents]"},
+		{"approvals", "[approvals]\nmode = \"all\"\n", "[approvals]"},
+		{"dispatch", "[dispatch]\nmax_depth = 2\n", "[dispatch]"},
+		{"warnings", "[warnings]\nnoise_mode = \"quiet\"\n", "[warnings]"},
+		{"statusline", "[statusline]\nenabled = true\n", "[statusline]"},
+		{"notifications", "[notifications]\nchime = true\n", "[notifications]"},
+		{"hooks", "[hooks]\nenabled = true\n", "[hooks]"},
+		{"user_config", "[user_config]\nenabled = false\n", "[user_config]"},
+		{"unknown key", "[skills]\nextra = true\n", "unrecognized keys"},
+	} {
+		t.Run("parse/"+tc.name, func(t *testing.T) {
+			_, err := ParseUserConfig([]byte(tc.toml), "user-config.toml")
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrConfigValidation) || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ParseUserConfig err = %v, want ErrConfigValidation containing %q", err, tc.wantErr)
+			}
+		})
+	}
+
+	userDir := filepath.Join(t.TempDir(), "agent-layer")
+	if exists, err := UserConfigExists(userDir); err != nil || exists {
+		t.Fatalf("missing user config = (%v, %v)", exists, err)
+	}
+	if err := InitUserConfig(userDir); err != nil {
+		t.Fatalf("InitUserConfig: %v", err)
+	}
+	if err := InitUserConfig(userDir); err == nil || !strings.Contains(err.Error(), "already initialized") {
+		t.Fatalf("second InitUserConfig = %v", err)
+	}
+	if loaded, err := LoadUserConfig(userDir); err != nil || len(loaded.Instructions) != 0 || len(loaded.Skills) != 0 {
+		t.Fatalf("LoadUserConfig = (%+v, %v)", loaded, err)
+	}
+
+	// Symlinked User Config directory works; trailing slashes and broken symlinks are handled accurately.
+	linkDir := filepath.Join(t.TempDir(), "linked-agent-layer")
+	require.NoError(t, os.Symlink(userDir, linkDir))
+	exists, err := UserConfigExists(linkDir + string(filepath.Separator))
+	require.NoError(t, err)
+	require.True(t, exists)
+	_, err = LoadUserConfig(linkDir)
+	require.NoError(t, err)
+	brokenLink := filepath.Join(t.TempDir(), "broken-agent-layer")
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing"), brokenLink))
+	_, err = UserConfigExists(brokenLink + string(filepath.Separator))
+	require.ErrorContains(t, err, "broken symlink")
+
+	// Concurrent InitUserConfig calls serialize under the user lock so exactly one succeeds.
+	raceDir := filepath.Join(t.TempDir(), "race-agent-layer")
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- InitUserConfig(raceDir)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	succeeded := 0
+	for initErr := range errs {
+		if initErr == nil {
+			succeeded++
+		} else {
+			require.ErrorContains(t, initErr, "already initialized")
+		}
+	}
+	require.Equal(t, 1, succeeded)
+}
+
+func TestComposeUserConfig(t *testing.T) {
+	f := false
+	user := &LoadedUserConfig{
+		Instructions: []InstructionFile{
+			{Name: "rules.md", Content: "u-rules", SourcePath: "/u/instructions/rules.md", Scope: ScopeUser},
+			{Name: "personal.md", Content: "u-pers", SourcePath: "/u/instructions/personal.md", Scope: ScopeUser},
+			{Name: "excluded.md", Content: "u-excl", SourcePath: "/u/instructions/excluded.md", Scope: ScopeUser},
+		},
+		Skills: []Skill{
+			{Name: "playwright", SourceDir: "/u/skills/playwright", Scope: ScopeUser},
+			{Name: "shared", SourceDir: "/u/skills/shared", Scope: ScopeUser},
+			{Name: "drop-me", SourceDir: "/u/skills/drop-me", Scope: ScopeUser},
+		},
+	}
+	for _, tc := range []struct {
+		name              string
+		uc                UserConfigSettings
+		disabledEnv       bool
+		wantInstr, wantSk []string
+		wantShadowed      bool
+	}{
+		{
+			name: "composed with project-wins collisions and excludes",
+			uc: UserConfigSettings{
+				ExcludeInstructions: []string{"excluded.md", "typo-inst.md"},
+				ExcludeSkills:       []string{"drop-me", "typo-skill"},
+			},
+			wantInstr:    []string{"personal.md:user", "Rules.md:project", "conventions.md:project"},
+			wantSk:       []string{"playwright:user", "repo-only:project", "shared:project"},
+			wantShadowed: true,
+		},
+		{"project opt-out", UserConfigSettings{Enabled: &f}, false, []string{"Rules.md:project", "conventions.md:project"}, []string{"shared:project", "repo-only:project"}, false},
+		{"env disabled", UserConfigSettings{}, true, []string{"Rules.md:project", "conventions.md:project"}, []string{"shared:project", "repo-only:project"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proj := &ProjectConfig{
+				Config: Config{UserConfig: tc.uc},
+				Instructions: []InstructionFile{
+					{Name: "Rules.md", SourcePath: "/p/instructions/Rules.md", Scope: ScopeProject},
+					{Name: "conventions.md", SourcePath: "/p/instructions/conventions.md", Scope: ScopeProject},
+				},
+				Skills: []Skill{
+					{Name: "shared", SourceDir: "/p/skills/shared", Scope: ScopeProject},
+					{Name: "repo-only", SourceDir: "/p/skills/repo-only", Scope: ScopeProject},
+				},
+			}
+			ComposeUserConfig(proj, user, "/u", tc.disabledEnv)
+			gotInstr := make([]string, len(proj.Instructions))
+			for i, inst := range proj.Instructions {
+				gotInstr[i] = inst.Name + ":" + string(inst.Scope)
+			}
+			gotSk := make([]string, len(proj.Skills))
+			for i, sk := range proj.Skills {
+				gotSk[i] = sk.Name + ":" + string(sk.Scope)
+			}
+			if !slices.Equal(gotInstr, tc.wantInstr) || !slices.Equal(gotSk, tc.wantSk) {
+				t.Fatalf("got instr=%v skills=%v, want %v %v", gotInstr, gotSk, tc.wantInstr, tc.wantSk)
+			}
+			if tc.wantShadowed {
+				if len(proj.UserConfig.ShadowedInstructions) != 1 || proj.UserConfig.ShadowedInstructions[0].ProjectSource != "/p/instructions/Rules.md" ||
+					len(proj.UserConfig.ShadowedSkills) != 1 || proj.UserConfig.ShadowedSkills[0].ProjectSource != "/p/skills/shared" ||
+					!slices.Equal(proj.UserConfig.UnmatchedExcludeInstructions, []string{"typo-inst.md"}) ||
+					!slices.Equal(proj.UserConfig.UnmatchedExcludeSkills, []string{"typo-skill"}) {
+					t.Fatalf("unexpected report: %+v", proj.UserConfig)
+				}
+			} else if proj.UserConfig.Active {
+				t.Fatalf("expected inactive UserConfig, got %+v", proj.UserConfig)
+			}
+		})
 	}
 }

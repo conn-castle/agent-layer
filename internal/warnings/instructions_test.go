@@ -148,3 +148,43 @@ func TestCheckInstructions_InstructionsDirReadError(t *testing.T) {
 	_, err = CheckInstructions(tmpDir, &threshold)
 	require.Error(t, err)
 }
+
+func TestCheckInstructions_UnresolvableUserConfigDirSucceeds(t *testing.T) {
+	tmpDir := t.TempDir()
+	instDir := filepath.Join(tmpDir, ".agent-layer", "instructions")
+	require.NoError(t, os.MkdirAll(instDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".agent-layer", "config.toml"), []byte(`
+[[instructions.local]]
+selectors = ["00_rules.md"]
+order = 0
+`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(instDir, "00_rules.md"), []byte("project rules\n"), 0o600))
+
+	t.Setenv("AL_NO_USER_CONFIG", "")
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	threshold := 4000
+	warns, err := CheckInstructions(tmpDir, &threshold)
+	require.NoError(t, err)
+	assert.Empty(t, warns)
+
+	// Benchmark isolation disables User Config; pending User Config staging fails without mutating.
+	xdg := t.TempDir()
+	userDir := filepath.Join(xdg, "agent-layer")
+	require.NoError(t, os.MkdirAll(filepath.Join(userDir, "instructions"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"big.md\"]\norder = 0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "big.md"), []byte(string(make([]byte, 20000))), 0o600))
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("AL_BENCHMARK_WORKSPACE", tmpDir)
+	benchTokens, _, err := MeasureInstructions(tmpDir)
+	require.NoError(t, err)
+	assert.Less(t, benchTokens, 100)
+
+	t.Setenv("AL_BENCHMARK_WORKSPACE", "")
+	staging := filepath.Join(userDir, "skills-imported", ".staging")
+	require.NoError(t, os.MkdirAll(staging, 0o700))
+	_, _, err = MeasureInstructions(tmpDir)
+	require.ErrorContains(t, err, "unfinished User Config import transaction")
+	require.DirExists(t, staging)
+}

@@ -87,7 +87,7 @@ func (s *Service) resolveDiffSide(ctx context.Context, runner *gitrepo.Runner, w
 	case diffSideLocal:
 		observed := st.skill(entry.Name)
 		if !observed.Present {
-			return skilltree.Tree{}, fmt.Errorf("imported directory %s is missing", relativeTo(st.paths.Root, observed.Dir))
+			return skilltree.Tree{}, fmt.Errorf("imported directory %s is missing", st.displayPath(observed.Dir))
 		}
 		if observed.Err != nil {
 			return skilltree.Tree{}, observed.Err

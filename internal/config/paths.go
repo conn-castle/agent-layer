@@ -14,6 +14,7 @@ const (
 // Paths holds resolved paths for config files and directories.
 type Paths struct {
 	Root                    string
+	BaseDir                 string
 	ConfigPath              string
 	EnvPath                 string
 	InstructionsDir         string
@@ -27,16 +28,27 @@ type Paths struct {
 
 // DefaultPaths returns the default config paths for a repo root.
 func DefaultPaths(root string) Paths {
+	return pathsUnder(root, filepath.Join(root, ".agent-layer"))
+}
+
+// UserPaths returns the resolved config paths for a machine-level User Config directory.
+func UserPaths(dir string) Paths {
+	dir = filepath.Clean(dir)
+	return pathsUnder(dir, dir)
+}
+
+func pathsUnder(root, base string) Paths {
 	return Paths{
 		Root:                    root,
-		ConfigPath:              filepath.Join(root, ".agent-layer", "config.toml"),
-		EnvPath:                 filepath.Join(root, ".agent-layer", ".env"),
-		InstructionsDir:         filepath.Join(root, ".agent-layer", "instructions"),
-		SkillsDir:               filepath.Join(root, ".agent-layer", "skills"),
-		ImportedSkillsDir:       filepath.Join(root, ".agent-layer", ImportedSkillsDirName),
-		SkillsLockPath:          filepath.Join(root, ".agent-layer", SkillsLockFileName),
-		ImportedInstructionsDir: filepath.Join(root, ".agent-layer", "instructions-imported"),
-		InstructionsLockPath:    filepath.Join(root, ".agent-layer", "instructions.lock.json"),
-		CommandsAllow:           filepath.Join(root, ".agent-layer", "commands.allow"),
+		BaseDir:                 base,
+		ConfigPath:              filepath.Join(base, "config.toml"),
+		EnvPath:                 filepath.Join(base, ".env"),
+		InstructionsDir:         filepath.Join(base, "instructions"),
+		SkillsDir:               filepath.Join(base, "skills"),
+		ImportedSkillsDir:       filepath.Join(base, ImportedSkillsDirName),
+		SkillsLockPath:          filepath.Join(base, SkillsLockFileName),
+		ImportedInstructionsDir: filepath.Join(base, "instructions-imported"),
+		InstructionsLockPath:    filepath.Join(base, "instructions.lock.json"),
+		CommandsAllow:           filepath.Join(base, "commands.allow"),
 	}
 }

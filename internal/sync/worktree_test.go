@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/require"
@@ -1116,4 +1117,124 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	res, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))
+}
+
+func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFiles(t *testing.T) {
+	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"user-rule.md\"]\norder = 0\n"), 0o600))
+	userRule := filepath.Join(userDir, "instructions", "user-rule.md")
+	userSkill := filepath.Join(userDir, "skills", "user-wt-skill", "SKILL.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(userSkill), 0o700))
+	require.NoError(t, os.WriteFile(userRule, []byte("USER_WT_V1\n"), 0o600))
+	require.NoError(t, os.WriteFile(userSkill, []byte("---\nname: user-wt-skill\ndescription: d.\n---\nSKILL_V1\n"), 0o600))
+
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+	hasStale := func(res *Result) bool {
+		return slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == warnings.CodeLinkedWorktreeSyncStale })
+	}
+
+	res, err := EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.False(t, hasStale(res))
+	require.Contains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V1")
+	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md")), "SKILL_V1")
+
+	sentinel := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	unrelated := []string{filepath.Join(extWT, ".gitignore"), filepath.Join(extWT, ".mcp.json"), filepath.Join(extWT, ".claude", "settings.json")}
+	for _, p := range unrelated {
+		require.NoError(t, os.Chtimes(p, sentinel, sentinel))
+	}
+
+	require.NoError(t, os.WriteFile(userRule, []byte("USER_WT_V2\n"), 0o600))
+	require.NoError(t, os.WriteFile(userSkill, []byte("---\nname: user-wt-skill\ndescription: d.\n---\nSKILL_V2\n"), 0o600))
+	res, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.False(t, hasStale(res))
+	require.Contains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
+	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md")), "SKILL_V2")
+	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
+	for _, p := range unrelated {
+		info, statErr := os.Stat(p)
+		require.NoError(t, statErr)
+		require.Equal(t, sentinel.Unix(), info.ModTime().Unix(), "unrelated file %s must not be rewritten", p)
+	}
+
+	// Cleared, malformed legacy, or unreadable sync stamps must reconcile stale personal outputs when disabled.
+	stampPath := linkedWorktreeSyncStampPath(mainDir, extWT)
+	for _, corrupt := range []string{"missing", "garbage", "dir"} {
+		t.Setenv(config.EnvNoUserConfig, "")
+		_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+		require.NoError(t, err)
+		require.NoError(t, os.RemoveAll(stampPath))
+		switch corrupt {
+		case "garbage":
+			require.NoError(t, os.WriteFile(stampPath, []byte("garbage\n"), 0o600))
+		case "dir":
+			require.NoError(t, os.MkdirAll(stampPath, 0o700))
+		}
+		t.Setenv(config.EnvNoUserConfig, "1")
+		res, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+		require.NoError(t, err)
+		require.True(t, hasStale(res))
+		require.NotContains(t, readTestFile(t, filepath.Join(extWT, "AGENTS.md")), "USER_WT_V2")
+		require.NoFileExists(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md"))
+	}
+
+	// Disabling a client tier while opting out of User Config cleans stale personal skill copies from that disabled root.
+	require.NoError(t, os.RemoveAll(stampPath))
+	t.Setenv(config.EnvNoUserConfig, "")
+	_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(extWT, ".claude", "skills", "user-wt-skill", "SKILL.md"))
+	cfgPath := config.DefaultPaths(mainDir).ConfigPath
+	cfgBytes := strings.Replace(readTestFile(t, cfgPath), "[agents.claude]\nenabled = true", "[agents.claude]\nenabled = false", 1)
+	cfgBytes = strings.Replace(cfgBytes, "[agents.claude_vscode]\nenabled = true", "[agents.claude_vscode]\nenabled = false", 1)
+	require.NoError(t, os.WriteFile(cfgPath, []byte(cfgBytes), 0o600))
+	t.Setenv(config.EnvNoUserConfig, "1")
+	_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(extWT, ".claude", "skills", "user-wt-skill", "SKILL.md"))
+
+	// Partial failure after writing personal instructions to AGENTS.md during either
+	// refresh or full sync must invalidate the prior no-User-Config stamp so a later
+	// AL_NO_USER_CONFIG=1 launch cleans up the personal instructions.
+	agentsPath := filepath.Join(extWT, "AGENTS.md")
+	for _, fullSync := range []bool{false, true} {
+		t.Setenv(config.EnvNoUserConfig, "1")
+		_, err = RunForWorkspaceContext(t.Context(), mainDir, extWT)
+		require.NoError(t, err)
+		require.NotContains(t, readTestFile(t, agentsPath), "USER_WT_V2")
+
+		t.Setenv(config.EnvNoUserConfig, "")
+		ctx, cancel := context.WithCancel(t.Context())
+		realSys := RealSystem{}
+		failAfterAgents := &MockSystem{Fallback: realSys, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
+			writeErr := realSys.WriteFileAtomic(path, data, perm)
+			if path == agentsPath {
+				cancel()
+			}
+			return writeErr
+		}}
+		if fullSync {
+			_, err = RunWithSystemFSForWorkspaceContext(ctx, failAfterAgents, os.DirFS(mainDir), mainDir, extWT)
+		} else {
+			err = WithLockedProjectForWorkspace(failAfterAgents, mainDir, extWT, func(project *config.ProjectConfig) error {
+				_, ensureErr := ensureLockedProjectForWorkspaceContext(ctx, failAfterAgents, mainDir, extWT, project)
+				return ensureErr
+			})
+		}
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		require.Contains(t, readTestFile(t, agentsPath), "USER_WT_V2")
+		require.NoFileExists(t, stampPath)
+
+		t.Setenv(config.EnvNoUserConfig, "1")
+		_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
+		require.NoError(t, err)
+		require.NotContains(t, readTestFile(t, agentsPath), "USER_WT_V2")
+	}
 }

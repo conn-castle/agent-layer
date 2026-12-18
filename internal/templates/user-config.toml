@@ -1,0 +1,33 @@
+# Machine-level Agent Layer User Config.
+# Only [instructions] and [skills] are supported here.
+# Agents, approvals, MCP servers, dispatch limits, notifications, statusline,
+# warnings, and hooks belong in each repository's .agent-layer/config.toml.
+
+[skills]
+# Git-backed Agent Skill imports shared across projects on this machine.
+# Manage with `al skills add --user-config` and `al skills pull --user-config`.
+# Imported skills live in skills-imported/<skill-name>/; local skills live in
+# skills/<skill-name>/SKILL.md.
+#
+# [[skills.imports]]
+# repository = "https://github.com/example/skills.git"
+# selectors = ["skills/*", "!skills/internal-only"]
+# ref = "main"               # branch, tag, or commit; omit for the default branch
+# tracking = "tracked"       # tracked or pinned; branches track, tags and commits pin
+# write_policy = "none"      # none | branch | direct
+# push_repository = "..."    # optional fork destination for contributions
+# push_branch = "..."        # required when write_policy = "branch"
+
+# Shared instructions are projected before project instructions (sorted by their
+# own numeric order). If a project defines an instruction with the same filename,
+# the project file wins.
+# Manage imports with `al instructions add --user-config <repository> <path.md> --order N --yes`.
+# Local instructions live in instructions/<file>.md and declare [[instructions.local]].
+#
+# [[instructions.imports]]
+# repository = "https://github.com/nicholasjconn/skills.git"
+# selectors = ["instructions/rules.md"]
+# order = 0
+# [[instructions.local]]
+# selectors = ["rules-personal.md"]
+# order = 10

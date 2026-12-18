@@ -20,21 +20,21 @@ func (s *Service) Reset(ctx context.Context, name string) (*Report, error) {
 func (s *Service) resetLocked(ctx context.Context, st *state, name string, report *Report) error {
 	entry, ok := st.lock.Entry(name)
 	if !ok {
-		return fmt.Errorf("imported skill %q has no lock entry; pass the exact name shown by 'al %s status --all'", name, importKind(st.instructions))
+		return fmt.Errorf("imported skill %q has no lock entry; pass the exact name shown by '%s --all'", name, st.commandHint("status"))
 	}
 	block, blockIndex, configured := st.configuredBlockForEntry(entry)
 	if !configured {
 		if st.configuredSelectionCount(entry) > 1 {
 			return fmt.Errorf("imported skill %q at %s is selected by multiple configured blocks; make selector ownership unambiguous before resetting", name, entry.SelectedPath)
 		}
-		return fmt.Errorf("imported skill %q is no longer selected by configuration; run 'al %s pull' to apply retirement rules before resetting", name, importKind(st.instructions))
+		return fmt.Errorf("imported skill %q is no longer selected by configuration; run '%s' to apply retirement rules before resetting", name, st.commandHint("pull"))
 	}
 	selector, selected := selectingPositiveSelector(block, entry.SelectedPath)
 	if !selected {
-		return fmt.Errorf("imported skill %q at %s is no longer selected by configuration; run 'al %s pull' before resetting", name, entry.SelectedPath, importKind(st.instructions))
+		return fmt.Errorf("imported skill %q at %s is no longer selected by configuration; run '%s' before resetting", name, entry.SelectedPath, st.commandHint("pull"))
 	}
 	if dir, collided := blockedByUserSkill(st, entry.Name); collided {
-		return fmt.Errorf("user-managed skill %s already owns the name %q; remove the collision before resetting", relativeTo(st.paths.Root, dir), entry.Name)
+		return fmt.Errorf("user-managed skill %s already owns the name %q; remove the collision before resetting", st.displayPath(dir), entry.Name)
 	}
 
 	runner, workRoot, cleanup, err := s.gitWorkspace(st, "reset")

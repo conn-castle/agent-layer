@@ -50,6 +50,7 @@ type localSkill struct {
 type state struct {
 	paths        config.Paths
 	instructions bool
+	userConfig   bool
 	// configRaw is the exact configuration file content, preserved so a
 	// selector edit rewrites nothing else.
 	configRaw string
@@ -85,7 +86,14 @@ type stateView struct {
 
 // loadStateAs reads state as view describes it.
 func loadStateAs(root string, instructions bool, view stateView) (*state, error) {
+	return loadStateForScope(root, instructions, false, view)
+}
+
+func loadStateForScope(root string, instructions bool, userConfig bool, view stateView) (*state, error) {
 	paths := config.DefaultPaths(root)
+	if userConfig {
+		paths = config.UserPaths(root)
+	}
 
 	raw, err := fsutil.ReadRegularFile(paths.ConfigPath)
 	if errors.Is(err, os.ErrNotExist) && view.seedConfig != nil {
@@ -94,7 +102,7 @@ func loadStateAs(root string, instructions bool, view stateView) (*state, error)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s: %w", paths.ConfigPath, err)
 	}
-	cfg, err := config.ParseConfig(raw, paths.ConfigPath)
+	cfg, err := parseStateConfig(raw, paths.ConfigPath, userConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +157,7 @@ func loadStateAs(root string, instructions bool, view stateView) (*state, error)
 	return &state{
 		paths:        paths,
 		instructions: instructions,
+		userConfig:   userConfig,
 		configRaw:    string(raw),
 		cfg:          cfg,
 		lock:         lock,
@@ -157,6 +166,28 @@ func loadStateAs(root string, instructions bool, view stateView) (*state, error)
 		userSkills:   userSkills,
 		env:          env,
 	}, nil
+}
+
+func parseStateConfig(raw []byte, path string, userConfig bool) (*config.Config, error) {
+	if !userConfig {
+		return config.ParseConfig(raw, path)
+	}
+	userCfg, err := config.ParseUserConfig(raw, path)
+	if err != nil {
+		return nil, err
+	}
+	return &config.Config{
+		Instructions: userCfg.Instructions,
+		Skills:       userCfg.Skills,
+	}, nil
+}
+
+func (s *state) commandHint(sub string) string {
+	cmd := "al " + importKind(s.instructions) + " " + sub
+	if s.userConfig {
+		cmd += " --user-config"
+	}
+	return cmd
 }
 
 // loadLock reads the lockfile. A missing file yields an empty document because

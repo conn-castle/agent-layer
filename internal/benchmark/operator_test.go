@@ -15,6 +15,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/skillimport"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -880,19 +881,38 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(repo, ".agent-layer", "instructions"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(repo, ".agents", "skills", "implement"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(repo, ".agent-layer", "skills", "implement"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, ".agent-layer", "instructions", "rules.md"), []byte("rules\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".agents", "skills", "implement", "SKILL.md"), []byte("skill\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".agent-layer", "skills", "implement", "SKILL.md"), []byte("---\nname: implement\ndescription: Project implement skill.\n---\nskill\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "commands.allow"), []byte(""), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "gitignore.block"), []byte("/.agents/\n/.claude/\n"), 0o600))
 	require.NoError(t, os.WriteFile(config.DefaultPaths(repo).ConfigPath, []byte(scaffoldConfig("codex", "gpt-5.6-luna", "")+"\n[[instructions.local]]\nselectors = [\"rules.md\"]\norder = 40\n"), 0o600))
 	order := 10
 	_, err := skillimport.NewInstructionsSourceOnly(repo).Add(context.Background(), skillimport.AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"instructions/memory.md"}, Order: &order})
 	require.NoError(t, err)
+
+	// Run an ordinary composed sync with an active User Config skill and instruction
+	// so .agents/skills/ and AGENTS.md contain personal files on disk before InitStudy.
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"personal-rule.md\"]\norder = 0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "personal-rule.md"), []byte("PERSONAL_RULE\n"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(userDir, "skills", "personal-skill"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "skills", "personal-skill", "SKILL.md"), []byte("---\nname: personal-skill\ndescription: Personal user skill.\n---\npersonal\n"), 0o600))
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+	_, err = alsync.Run(repo)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(repo, ".agents", "skills", "personal-skill", "SKILL.md"))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".agent-layer", "skills", "empty-wip"), 0o700))
+	t.Setenv(config.EnvNoUserConfig, "1")
 	selectionData, err := json.Marshal(matrixSelectionFixture())
 	if err != nil {
 		t.Fatal(err)
@@ -920,6 +940,10 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 			t.Fatalf("missing scaffold %s: %v", path, err)
 		}
 	}
+	// Personal User Config skills and instructions from prior composed syncs must
+	// never leak into benchmark study snapshots.
+	require.NoFileExists(t, filepath.Join(destination, "treatment", "project-skills", "personal-skill", "SKILL.md"))
+	require.NoFileExists(t, filepath.Join(destination, "treatment", "project-instructions", "personal-rule.md"))
 	config, err := os.ReadFile(filepath.Join(destination, "treatment", "config.toml")) // #nosec G304 -- test-owned destination.
 	if err != nil {
 		t.Fatal(err)
@@ -1017,12 +1041,13 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 
 }
 
-func TestCopyScaffoldTreeReportsNonDirectorySourceClearly(t *testing.T) {
-	source := filepath.Join(t.TempDir(), "skills")
-	if err := os.WriteFile(source, []byte("not a directory"), 0o600); err != nil {
+func TestSnapshotProjectSkillsReportsNonDirectorySourceClearly(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".agent-layer"), 0o700))
+	if err := os.WriteFile(filepath.Join(repo, ".agent-layer", "skills"), []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := copyScaffoldTree(source, filepath.Join(t.TempDir(), "snapshot"))
+	err := snapshotProjectSkills(repo, filepath.Join(t.TempDir(), "snapshot"))
 	if err == nil || !strings.Contains(err.Error(), "not a directory") || strings.Contains(err.Error(), "%!w") {
 		t.Fatalf("non-directory source error = %v", err)
 	}

@@ -500,3 +500,76 @@ func TestUpdateGitignoreSkipsEmptyBlockWithoutManagedMarkers(t *testing.T) {
 		t.Fatalf(".gitignore mutated: got=%q err=%v", string(got), err)
 	}
 }
+
+func TestSyncComposesUserConfigAndRespectsPrecedenceAndOptOut(t *testing.T) {
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	require.NoError(t, config.InitUserConfig(userDir))
+	writeFile := func(path, content string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	writeFile(filepath.Join(userDir, "config.toml"), "[[instructions.local]]\nselectors = [\"user-first.md\"]\norder = 0\n[[instructions.local]]\nselectors = [\"shared.md\"]\norder = 10\n[[instructions.local]]\nselectors = [\"drop-inst.md\"]\norder = 20\n")
+	writeFile(filepath.Join(userDir, "instructions", "user-first.md"), "USER_FIRST_GUIDANCE\n")
+	writeFile(filepath.Join(userDir, "instructions", "shared.md"), "USER_SHARED_SHOULD_LOSE\n")
+	writeFile(filepath.Join(userDir, "instructions", "drop-inst.md"), "USER_DROPPED_GUIDANCE\n")
+	for name, body := range map[string]string{
+		"user-tool":  "USER_TOOL_BODY",
+		"shared-sk":  "USER_SHARED_SKILL",
+		"drop-skill": "DROPPED_SKILL",
+	} {
+		writeFile(filepath.Join(userDir, "skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: d.\n---\n"+body+"\n")
+	}
+
+	root := t.TempDir()
+	tplCfg, err := templates.Read("config.toml")
+	require.NoError(t, err)
+	baseCfg := string(tplCfg) + "\n[[instructions.local]]\nselectors = [\"shared.md\"]\norder = 0\n[[instructions.local]]\nselectors = [\"project-last.md\"]\norder = 10\n"
+	writeFile(filepath.Join(root, ".agent-layer", "gitignore.block"), "/AGENTS.md\n/.agents/skills/\n/.claude/skills/\n")
+	writeFile(filepath.Join(root, ".agent-layer", "commands.allow"), "")
+	writeFile(filepath.Join(root, ".agent-layer", "instructions", "shared.md"), "PROJECT_SHARED_WINS\n")
+	writeFile(filepath.Join(root, ".agent-layer", "instructions", "project-last.md"), "PROJECT_LAST_GUIDANCE\n")
+	writeFile(filepath.Join(root, ".agent-layer", "skills", "shared-sk", "SKILL.md"), "---\nname: shared-sk\ndescription: d.\n---\nPROJECT_SHARED_SKILL\n")
+	writeFile(filepath.Join(root, ".agent-layer", "config.toml"), baseCfg+"\n[user_config]\nexclude_instructions = [\"drop-inst.md\", \"nonexistent-inst.md\"]\nexclude_skills = [\"drop-skill\", \"nonexistent-skill\"]\n")
+
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+	res, err := Run(root)
+	require.NoError(t, err)
+	require.Empty(t, res.AllWarnings, "al sync must stay quiet on shadowed/excluded items")
+
+	agentsBytes, err := os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
+	require.NoError(t, err)
+	agents := string(agentsBytes)
+	iUser, iShared, iLast := strings.Index(agents, "USER_FIRST_GUIDANCE"), strings.Index(agents, "PROJECT_SHARED_WINS"), strings.Index(agents, "PROJECT_LAST_GUIDANCE")
+	require.True(t, iUser >= 0 && iUser < iShared && iShared < iLast, "unexpected AGENTS.md order:\n%s", agents)
+	require.NotContains(t, agents, "USER_SHARED_SHOULD_LOSE")
+	require.NotContains(t, agents, "USER_DROPPED_GUIDANCE")
+	require.FileExists(t, filepath.Join(root, ".agents", "skills", "user-tool", "SKILL.md"))
+	require.NoFileExists(t, filepath.Join(root, ".agents", "skills", "drop-skill", "SKILL.md"))
+	sharedSkill, err := os.ReadFile(filepath.Join(root, ".agents", "skills", "shared-sk", "SKILL.md")) // #nosec G304 -- test temp file.
+	require.NoError(t, err)
+	require.Contains(t, string(sharedSkill), "PROJECT_SHARED_SKILL")
+
+	for _, tc := range []struct{ name, extraCfg, noUser, home, xdg string }{
+		{"project opt-out", "\n[user_config]\nenabled = false\n", "", t.TempDir(), xdgRoot},
+		{"AL_NO_USER_CONFIG", "", "1", t.TempDir(), xdgRoot},
+		{"HOME and XDG unset", "", "", "", ""},
+		{"HOME unset and relative XDG", "", "", "", "relative/xdg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFile(filepath.Join(root, ".agent-layer", "config.toml"), baseCfg+tc.extraCfg)
+			t.Setenv(config.EnvNoUserConfig, tc.noUser)
+			t.Setenv("HOME", tc.home)
+			t.Setenv(config.EnvXDGConfigHome, tc.xdg)
+			_, err := Run(root)
+			require.NoError(t, err)
+			out, err := os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
+			require.NoError(t, err)
+			require.NotContains(t, string(out), "USER_FIRST_GUIDANCE")
+			require.Contains(t, string(out), "PROJECT_LAST_GUIDANCE")
+			require.NoFileExists(t, filepath.Join(root, ".agents", "skills", "user-tool", "SKILL.md"))
+		})
+	}
+}

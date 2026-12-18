@@ -157,7 +157,38 @@ func shouldBypassDispatch(args []string) bool {
 		return false
 	}
 	command := firstCommandArg(args[1:])
-	return command == commandInit || command == commandUpdate || command == commandUpgrade || command == "__dispatch-worker" || command == "__dispatch-session-mcp"
+	if command == commandInit || command == commandUpdate || command == commandUpgrade || command == "__dispatch-worker" || command == "__dispatch-session-mcp" {
+		return true
+	}
+	if hasUserConfigFlag(args) && (command == commandSkills || command == instructionsCommandName) {
+		return true
+	}
+	return false
+}
+
+func hasUserConfigFlag(args []string) bool {
+	for i, arg := range args {
+		if i == 0 {
+			continue
+		}
+		trimmed := strings.TrimSpace(arg)
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == "--" {
+			break
+		}
+		if trimmed == flagUserConfig {
+			return true
+		}
+		if value, ok := strings.CutPrefix(trimmed, flagUserConfigPrefix); ok {
+			parsed, err := strconv.ParseBool(value)
+			if err == nil && parsed {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isDispatchQuota keeps the quota query on the invoking binary, so it
@@ -285,6 +316,9 @@ func quietFromConfigRoot(configRoot string) bool {
 }
 
 func isQuiet(args []string, cwd string) bool {
+	if hasUserConfigFlag(args) {
+		return hasQuietFlag(args)
+	}
 	return hasQuietFlag(args) || quietFromConfig(cwd)
 }
 

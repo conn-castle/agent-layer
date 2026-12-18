@@ -739,7 +739,12 @@ func CheckSkills(cfg *config.ProjectConfig) []Result {
 	results := make([]Result, 0)
 	for _, skill := range skills {
 		recommendation := messages.DoctorSkillValidationRecommend
-		if skill.Imported {
+		switch {
+		case skill.Scope == config.ScopeUser && skill.Imported:
+			recommendation = "Resolve the reported imported-skill problem in User Config; manage imported user skills with `al skills status --user-config`."
+		case skill.Scope == config.ScopeUser:
+			recommendation = "Update skill frontmatter/path conventions in User Config skills to match agentskills.io recommendations."
+		case skill.Imported:
 			recommendation = messages.DoctorImportedSkillsRecommend
 		}
 		parsed, err := skillvalidator.ParseSkillSource(skill.SourcePath)
@@ -791,7 +796,7 @@ func relPathForDoctor(root string, path string) string {
 		return filepath.ToSlash(path)
 	}
 	rel, err := filepath.Rel(root, path)
-	if err != nil {
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return filepath.ToSlash(path)
 	}
 	return filepath.ToSlash(rel)

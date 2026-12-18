@@ -12,6 +12,7 @@ const (
 
 	DoctorCheckNameStructure  = "Structure"
 	DoctorCheckNameConfig     = "Config"
+	DoctorCheckNameUserConfig = "UserConfig"
 	DoctorCheckNameSecrets    = "Secrets"
 	DoctorCheckNameAgents     = "Agents"
 	DoctorCheckNameMusePolicy = "Muse policy"

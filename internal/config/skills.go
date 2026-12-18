@@ -133,6 +133,7 @@ func loadDirectorySkill(byName map[string]skillSource, root string, dirName stri
 		SourcePath:  skillPath,
 		SourceDir:   skillDirPath,
 		Tree:        tree,
+		Scope:       ScopeProject,
 	}
 	return registerSkill(byName, skill)
 }

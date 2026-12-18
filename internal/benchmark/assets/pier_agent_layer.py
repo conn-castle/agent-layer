@@ -1511,7 +1511,7 @@ class _AgentLayerTreatment:
         # must keep AL_BENCHMARK_WORKSPACE set when MCP strips ambient env vars.
         launcher = (
             '#!/bin/sh\nunset AL_DEV_SOURCE_ROOT\n'
-            'export AL_DEV_BYPASS_VERSION_DISPATCH=1 AL_INSTALLED_EXECUTABLE=/usr/local/bin/al '
+            'export AL_DEV_BYPASS_VERSION_DISPATCH=1 AL_NO_USER_CONFIG=1 AL_INSTALLED_EXECUTABLE=/usr/local/bin/al '
             f'AL_BENCHMARK_WORKSPACE={shlex.quote(workspace)}\n'
             'exec /usr/local/bin/al-real "$@"\n'
         )
@@ -1535,7 +1535,7 @@ class _AgentLayerTreatment:
             gate_path = "/usr/local/lib/al_dispatch_gate.py"
             launcher = (
                 '#!/bin/sh\n'
-                f'export AL_BENCHMARK_WORKSPACE={shlex.quote(workspace)}\n'
+                f'export AL_NO_USER_CONFIG=1 AL_BENCHMARK_WORKSPACE={shlex.quote(workspace)}\n'
                 f'exec {shlex.quote(python3)} -IS {gate_path} "$@"\n'
             )
             policy_install = (
@@ -1578,6 +1578,7 @@ class _AgentLayerTreatment:
             env={
                 "AL_BENCHMARK_WORKSPACE": workspace,
                 "AL_INSTALLED_EXECUTABLE": "/usr/local/bin/al",
+                "AL_NO_USER_CONFIG": "1",
             },
         )
         if has_dispatch_policy:

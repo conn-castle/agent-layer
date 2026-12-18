@@ -20,6 +20,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/sync"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func mustNoErr(t *testing.T, err error) {
@@ -581,5 +583,127 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 			t.Fatalf("MCP dispatch_start(%v) unexpectedly passed %q", tc.args, tc.forbidSubstr)
 		}
 		assertObserved(fmt.Sprintf("MCP dispatch_start(%v)", tc.args), started.InvocationID, tc.wantSubstr...)
+	}
+}
+
+func TestDispatchOptionsAndSessionSkillsWithUserConfig(t *testing.T) {
+	xdgRoot := t.TempDir()
+	userDir := filepath.Join(xdgRoot, "agent-layer")
+	mustNoErr(t, config.InitUserConfig(userDir))
+	for _, name := range []string{"playwright", "shared-skill", "excluded-skill"} {
+		writeSkillFixture(t, filepath.Join(userDir, "skills"), name)
+	}
+
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	cfgPath := config.DefaultPaths(root).ConfigPath
+	writeTestFile(t, cfgPath, readTestFile(t, cfgPath)+"\n[user_config]\nexclude_skills = [\"excluded-skill\"]\n", 0o600)
+	for _, name := range []string{"shared-skill", "repo-skill"} {
+		writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), name)
+	}
+	seedImportedSkill(t, root, "imported-skill")
+
+	env := []string{config.EnvXDGConfigHome + "=" + xdgRoot, config.EnvNoUserConfig + "="}
+	alwaysFound := func(string) (string, error) { return "/bin/mock", nil }
+	wantSkills := []SkillOption{
+		{Name: "imported-skill", Scope: "project", Source: "imported"},
+		{Name: "playwright", Scope: "user", Source: "local"},
+		{Name: "repo-skill", Scope: "project", Source: "local"},
+		{Name: "review-plan", Scope: "project", Source: "local"},
+		{Name: "shared-skill", Scope: "project", Source: "local"},
+	}
+
+	opts, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
+	mustNoErr(t, err)
+	if !slices.Equal(opts.Skills, wantSkills) {
+		t.Fatalf("BuildOptions.Skills = %+v, want %+v", opts.Skills, wantSkills)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, ".agent-layer", "sync.lock")); !os.IsNotExist(statErr) {
+		t.Fatalf("read-only BuildOptions created project lock: %v", statErr)
+	}
+	projStaging := filepath.Join(root, ".agent-layer", "skills-imported", ".staging")
+	writeTestFile(t, filepath.Join(projStaging, "keep"), "keep", 0o600)
+	if _, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup}); err == nil || !strings.Contains(err.Error(), "unfinished project import transaction") {
+		t.Fatalf("BuildOptions with pending staging err = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(projStaging, "keep")); statErr != nil {
+		t.Fatalf("BuildOptions mutated pending project staging: %v", statErr)
+	}
+	mustNoErr(t, os.RemoveAll(projStaging))
+	mcpSession := newMCPTestSession(t, newMCPTestTools(root, env...))
+	optData, _ := json.Marshal(callMCPTool(t, mcpSession, ToolOptions, map[string]any{}).StructuredContent)
+	var mcpOpts OptionsResponse
+	mustNoErr(t, json.Unmarshal(optData, &mcpOpts))
+	if !slices.Equal(mcpOpts.Skills, wantSkills) {
+		t.Fatalf("MCP dispatch_options.Skills = %+v, want %+v", mcpOpts.Skills, wantSkills)
+	}
+	disabledEnv := []string{config.EnvXDGConfigHome + "=" + xdgRoot, config.EnvNoUserConfig + "=1"}
+	disabledOpts, err := BuildOptions(OptionsRequest{Root: root, Env: disabledEnv, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
+	mustNoErr(t, err)
+	if slices.ContainsFunc(disabledOpts.Skills, func(s SkillOption) bool { return s.Scope == "user" }) {
+		t.Fatalf("AL_NO_USER_CONFIG=1 leaked user skill: %+v", disabledOpts.Skills)
+	}
+	// Worker env propagation and Reserve both honor caller Env even when host env differs.
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+	if wProj, err := loadWorkerProjectForWorkspace(t.Context(), root, root, workerUserConfigEnv(disabledEnv)); err != nil || projectHasSkill(wProj, "playwright") {
+		t.Fatalf("worker project with disabled caller env = (%v, hasPlaywright=%v)", err, projectHasSkill(wProj, "playwright"))
+	}
+	t.Setenv(config.EnvNoUserConfig, "1")
+	if wProj, err := loadWorkerProjectForWorkspace(t.Context(), root, root, workerUserConfigEnv(env)); err != nil || !projectHasSkill(wProj, "playwright") {
+		t.Fatalf("worker project with enabled caller env = (%v, hasPlaywright=%v)", err, projectHasSkill(wProj, "playwright"))
+	}
+	badXDG := t.TempDir()
+	mustNoErr(t, config.InitUserConfig(filepath.Join(badXDG, "agent-layer")))
+	writeTestFile(t, filepath.Join(badXDG, "agent-layer", "config.toml"), "[mcp]\n", 0o600)
+	t.Setenv(config.EnvXDGConfigHome, badXDG)
+	t.Setenv(config.EnvNoUserConfig, "")
+	mustNoErr(t, Reserve(ReserveOptions{Root: root, Env: disabledEnv, Stdout: io.Discard}))
+
+	project, err := sync.LoadLockedSourcesForWorkspace(t.Context(), sync.RealSystem{}, root, root, env)
+	mustNoErr(t, err)
+	_, err = sync.RunLockedProjectForWorkspace(sync.RealSystem{}, root, root, project)
+	mustNoErr(t, err)
+	for _, agentName := range []string{AgentCodex, AgentClaude, AgentAntigravity, AgentGrok, AgentMuse} {
+		target, ok := lookupTarget(agentName)
+		if !ok {
+			t.Fatalf("missing target %s", agentName)
+		}
+		if _, err := validateSessionSkills(project, target, skillListPtr("playwright"), "", true); err != nil {
+			t.Fatalf("%s rejected user --allow-skill: %v", agentName, err)
+		}
+		if _, err := validateSessionSkills(project, target, skillListPtr("excluded-skill"), "", true); err == nil {
+			t.Fatalf("%s accepted excluded user skill", agentName)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		skills *[]string
+		want   []string
+	}{
+		{"allow user", skillListPtr("playwright"), []string{`{path=".agents/skills/playwright/SKILL.md",enabled=true}`, `{path=".agents/skills/repo-skill/SKILL.md",enabled=false}`}},
+		{"no-skills", skillListPtr(), []string{`{path=".agents/skills/playwright/SKILL.md",enabled=false}`, `{path=".agents/skills/repo-skill/SKILL.md",enabled=false}`}},
+	} {
+		args := strings.Join(buildSkillCmd(t, AgentCodex, project, root, env, dispatchModeFresh, "", sessionOverrides{Skills: tc.skills}, newSkillTestRun(t, root, AgentCodex, dispatchModeFresh)).Args, "\n")
+		requireAll(t, tc.name, func(w string) bool { return strings.Contains(args, w) }, args, tc.want...)
+	}
+
+	// Subdirectory dispatch keeps derived projections at the gitignored workspace root.
+	testutil.InitGitRepo(t, root)
+	writeTestFile(t, filepath.Join(root, ".gitignore"), "/.agent-layer/\n/.agents/\n/.claude/\n/.codex/\n/.copilot/\n/.github/copilot-instructions.md\n/.grok/\n/.grok-config/\n/.agy/\n/.mcp.json\n/.vscode/\n/AGENTS.md\n", 0o600)
+	subDir := filepath.Join(root, "internal")
+	writeTestFile(t, filepath.Join(subDir, "pkg.go"), "package internal\n", 0o600)
+	testutil.RunGit(t, root, "add", ".gitignore", "internal/pkg.go")
+	testutil.RunGit(t, root, "commit", "-m", "initial")
+	for _, agentName := range []string{AgentCodex, AgentClaude} {
+		target, _ := lookupTarget(agentName)
+		projRoot, err := prepareTargetProjection(project, root, subDir, target)
+		mustNoErr(t, err)
+		if filepath.Clean(projRoot) != filepath.Clean(root) {
+			t.Fatalf("%s projectionRoot = %q, want %q", agentName, projRoot, root)
+		}
+		mustNoErr(t, validateSkillProjection(projRoot, target, "playwright"))
+	}
+	if status := strings.TrimSpace(testutil.RunGit(t, root, "status", "--porcelain")); status != "" {
+		t.Fatalf("nested dispatch dirtied git status:\n%s", status)
 	}
 }

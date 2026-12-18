@@ -8,9 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 func TestBenchmarkCompanionHandoff(t *testing.T) {
+	t.Setenv(config.EnvNoUserConfig, "")
 	originalExec, originalLookPath, originalReadVersion := benchmarkExec, benchmarkLookPath, benchmarkReadVersion
 	t.Cleanup(func() {
 		benchmarkExec, benchmarkLookPath, benchmarkReadVersion = originalExec, originalLookPath, originalReadVersion
@@ -27,8 +31,9 @@ func TestBenchmarkCompanionHandoff(t *testing.T) {
 		if path != "/optional/al-benchmark" || strings.Join(args, "|") != "al-benchmark|run|study with spaces.toml|--recover-only|--task|task-a" {
 			t.Fatalf("handoff: %s %q", path, args)
 		}
-		if strings.Join(env, "\n") != strings.Join(os.Environ(), "\n") {
-			t.Fatal("handoff changed the environment")
+		wantEnv := clients.SetUniqueEnv(os.Environ(), config.EnvNoUserConfig, "1")
+		if strings.Join(env, "\n") != strings.Join(wantEnv, "\n") {
+			t.Fatal("handoff did not preserve environment with AL_NO_USER_CONFIG=1")
 		}
 		return want
 	}

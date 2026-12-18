@@ -3,6 +3,7 @@ package skillimport
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
@@ -56,7 +57,24 @@ func (s *Service) Add(ctx context.Context, opts AddOptions) (*Report, error) {
 	})
 }
 
+func requireEditableConfig(st *state) error {
+	info, err := os.Lstat(st.paths.ConfigPath)
+	if err != nil {
+		return fmt.Errorf("inspect %s before editing: %w", st.displayPath(st.paths.ConfigPath), err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("cannot edit %s because it is a symbolic link; edit the link target directly and run '%s', or replace it with a regular file", st.displayPath(st.paths.ConfigPath), st.commandHint("pull"))
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("cannot edit %s because it is not a regular file", st.displayPath(st.paths.ConfigPath))
+	}
+	return nil
+}
+
 func (s *Service) addLocked(ctx context.Context, st *state, opts AddOptions, report *Report) error {
+	if err := requireEditableConfig(st); err != nil {
+		return err
+	}
 	plan, err := planAdd(st, opts)
 	if err != nil {
 		return err
@@ -121,7 +139,7 @@ func planAdd(st *state, opts AddOptions) (addPlan, error) {
 	if err != nil {
 		return addPlan{}, err
 	}
-	proposed, err := config.ParseConfig([]byte(nextConfig), st.paths.ConfigPath)
+	proposed, err := parseStateConfig([]byte(nextConfig), st.paths.ConfigPath, st.userConfig)
 	if err != nil {
 		return addPlan{}, err
 	}
@@ -163,6 +181,9 @@ func (s *Service) Remove(ctx context.Context, repository string, selector string
 }
 
 func (s *Service) removeLocked(ctx context.Context, st *state, repository string, selector string, report *Report) error {
+	if err := requireEditableConfig(st); err != nil {
+		return err
+	}
 	if err := config.ValidateSkillSelectorPath(config.SkillExclusionPath(selector)); err != nil {
 		return fmt.Errorf("invalid selector %q: %w", selector, err)
 	}
@@ -191,6 +212,9 @@ func (s *Service) RemoveCatalogSelectors(ctx context.Context, selectors []string
 }
 
 func (s *Service) removeSelectorsLocked(ctx context.Context, st *state, block config.SkillImport, blockIndex int, selectors []string, report *Report) error {
+	if err := requireEditableConfig(st); err != nil {
+		return err
+	}
 	targets := map[string]bool{}
 	for _, selector := range selectors {
 		if err := config.ValidateSkillSelectorPath(config.SkillExclusionPath(selector)); err != nil {
@@ -223,7 +247,7 @@ func (s *Service) removeSelectorsLocked(ctx context.Context, st *state, block co
 	if err != nil {
 		return err
 	}
-	proposed, err := config.ParseConfig([]byte(nextConfig), st.paths.ConfigPath)
+	proposed, err := parseStateConfig([]byte(nextConfig), st.paths.ConfigPath, st.userConfig)
 	if err != nil {
 		return err
 	}

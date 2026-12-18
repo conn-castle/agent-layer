@@ -77,6 +77,7 @@ func (ui *ScriptedUI) AssertComplete() error {
 
 // Select applies a scripted single-choice answer for title.
 func (ui *ScriptedUI) Select(title string, options []string, current *string) error {
+	title, _, _ = strings.Cut(title, instructionSetUserConfigHeading)
 	answer, answerKey, ok := lookupScriptedAnswer(ui.answers.Select, title)
 	if !ok {
 		return missingScriptedAnswer("select", title)

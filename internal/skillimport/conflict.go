@@ -99,9 +99,19 @@ func (s *Service) Resolve(ctx context.Context, name string) (*Report, error) {
 
 func (st *state) conflictRetryCommand(kind string) string {
 	if kind == conflictKindPush {
-		return "'al " + importKind(st.instructions) + " push'"
+		return "'" + st.commandHint("push") + "'"
 	}
-	return "'al " + importKind(st.instructions) + " pull'"
+	return "'" + st.commandHint("pull") + "'"
+}
+
+func conflictWorkspaceForState(st *state, name string) (string, error) {
+	if st.userConfig {
+		if err := skilltree.ValidateRelativePath(name); err != nil {
+			return "", fmt.Errorf("invalid skill name %q: %w", name, err)
+		}
+		return filepath.Join(st.paths.BaseDir, "worktrees", "skill-conflicts", name), nil
+	}
+	return conflictWorkspace(st.paths.Root, name)
 }
 
 func conflictWorkspace(root, name string) (string, error) {
@@ -151,21 +161,21 @@ func writePushConflictWorkspace(ctx context.Context, runner *gitrepo.Runner, st 
 }
 
 func writeConflictWorkspace(ctx context.Context, runner *gitrepo.Runner, st *state, name string, spec gitrepo.ConflictWorkspaceSpec, state conflictState) (string, error) {
-	dir, err := conflictWorkspace(st.paths.Root, name)
+	dir, err := conflictWorkspaceForState(st, name)
 	if err != nil {
 		return "", err
 	}
 	if _, statErr := os.Stat(dir); statErr == nil {
 		existing, _, readErr := readConflictMetadata(st, name)
 		if readErr != nil {
-			return "", fmt.Errorf("existing conflict workspace %s is unreadable; move or remove it before retrying: %w", relativeTo(st.paths.Root, dir), readErr)
+			return "", fmt.Errorf("existing conflict workspace %s is unreadable; move or remove it before retrying: %w", st.displayPath(dir), readErr)
 		}
 		if conflictMatches(st, state.Lock, existing) {
-			return "", fmt.Errorf("active %s conflict workspace %s already exists; finish it with git and run 'al %s resolve %s'", existing.Kind, relativeTo(st.paths.Root, dir), importKind(st.instructions), name)
+			return "", fmt.Errorf("active %s conflict workspace %s already exists; finish it with git and run '%s %s'", existing.Kind, st.displayPath(dir), st.commandHint("resolve"), name)
 		}
-		return "", fmt.Errorf("existing conflict workspace %s is stale; move or remove it before retrying", relativeTo(st.paths.Root, dir))
+		return "", fmt.Errorf("existing conflict workspace %s is stale; move or remove it before retrying", st.displayPath(dir))
 	} else if !os.IsNotExist(statErr) {
-		return "", fmt.Errorf("inspect conflict workspace %s: %w", relativeTo(st.paths.Root, dir), statErr)
+		return "", fmt.Errorf("inspect conflict workspace %s: %w", st.displayPath(dir), statErr)
 	}
 	if err := runner.CreateConflictWorkspace(ctx, dir, spec); err != nil {
 		_ = os.RemoveAll(dir)
@@ -185,30 +195,30 @@ func writeConflictWorkspace(ctx context.Context, runner *gitrepo.Runner, st *sta
 }
 
 func validateConflictWorkspaceMetadata(st *state, name string) error {
-	dir, err := conflictWorkspace(st.paths.Root, name)
+	dir, err := conflictWorkspaceForState(st, name)
 	if err != nil {
 		return err
 	}
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
-		return fmt.Errorf("inspect conflict workspace %s: %w", relativeTo(st.paths.Root, dir), err)
+		return fmt.Errorf("inspect conflict workspace %s: %w", st.displayPath(dir), err)
 	}
 	if _, _, err := readConflictMetadata(st, name); err != nil {
-		return fmt.Errorf("conflict workspace %s is unreadable; move or remove it before retrying: %w", relativeTo(st.paths.Root, dir), err)
+		return fmt.Errorf("conflict workspace %s is unreadable; move or remove it before retrying: %w", st.displayPath(dir), err)
 	}
 	return nil
 }
 
 func readConflictMetadata(st *state, name string) (conflictState, string, error) {
-	dir, err := conflictWorkspace(st.paths.Root, name)
+	dir, err := conflictWorkspaceForState(st, name)
 	if err != nil {
 		return conflictState{}, "", err
 	}
 	data, err := os.ReadFile(filepath.Join(dir, ".git", conflictMetaFile)) // #nosec G304 -- name is validated above.
 	if err != nil {
 		if os.IsNotExist(err) {
-			return conflictState{}, "", fmt.Errorf("imported skill %q has no conflict workspace; run 'al %s pull' or 'al %s push' first", name, importKind(st.instructions), importKind(st.instructions))
+			return conflictState{}, "", fmt.Errorf("imported skill %q has no conflict workspace; run '%s' or '%s' first", name, st.commandHint("pull"), st.commandHint("push"))
 		}
 		return conflictState{}, "", err
 	}

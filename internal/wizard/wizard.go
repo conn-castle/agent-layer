@@ -19,6 +19,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skillimport"
+	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -139,7 +140,12 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinV
 }
 
 func applyFreshSetupDefaults(choices *Choices) {
-	choices.InstructionSet = InstructionSetRulesAndMemory
+	if slices.Contains(choices.UserConfigInstructions, rulesInstructionName) &&
+		slices.Contains(choices.UserConfigInstructions, memoryInstructionName) {
+		choices.InstructionSet = InstructionSetNone
+	} else {
+		choices.InstructionSet = InstructionSetRulesAndMemory
+	}
 	choices.EnabledAgents[AgentAntigravity] = true
 	choices.Statusline = true
 }
@@ -190,23 +196,29 @@ func installWizardConfig(ctx context.Context, root, pinVersion string, out io.Wr
 // Scripted runs defer it until all actually consumed answers are validated.
 func initializeCatalogChoices(ctx context.Context, root string, choices *Choices) error {
 	choices.InitialCLISkills = map[string]bool{}
+	choices.CLISkillStatus = ""
 	for _, entry := range choices.CLISkillsCatalog {
 		if entry.Repository == "" {
 			choices.InitialCLISkills[entry.ID] = catalogSkillIsManagedOnDisk(root, entry)
+			if !choices.InitialCLISkills[entry.ID] && choices.UserConfigSkills[skilltree.NormalizeName(entry.ID)] {
+				choices.CLISkillStatus += fmt.Sprintf("\n  %s: provided by User Config", entry.Name)
+			}
 			continue
 		}
 		members, err := skillimport.CatalogState(ctx, root, entry)
 		if err != nil {
 			return err
 		}
-		imported, missing, manual := 0, 0, 0
+		imported, userProvided, missing, manual := 0, 0, 0, 0
 		configured := false
 		for _, member := range members {
 			configured = configured || member.Configured
-			if member.Imported {
+			switch {
+			case member.Imported:
 				imported++
-			}
-			if !member.Imported {
+			case !member.Configured && choices.UserConfigSkills[skilltree.NormalizeName(member.Name)]:
+				userProvided++
+			default:
 				missing++
 			}
 			if member.Configured && !member.DefaultExact {
@@ -214,7 +226,11 @@ func initializeCatalogChoices(ctx context.Context, root string, choices *Choices
 			}
 		}
 		choices.InitialCLISkills[entry.ID] = imported > 0 || configured
-		choices.CLISkillStatus += fmt.Sprintf("\n  %s: imported %d/%d, missing %d, manual %d", entry.Name, imported, len(members), missing, manual)
+		if userProvided > 0 {
+			choices.CLISkillStatus += fmt.Sprintf("\n  %s: imported %d/%d, user config %d/%d, missing %d, manual %d", entry.Name, imported, len(members), userProvided, len(members), missing, manual)
+		} else {
+			choices.CLISkillStatus += fmt.Sprintf("\n  %s: imported %d/%d, missing %d, manual %d", entry.Name, imported, len(members), missing, manual)
+		}
 	}
 
 	return nil
@@ -234,6 +250,12 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 		return nil, err
 	}
 	choices.CLISkillsCatalog = cliSkills
+	userInstructions, userSkills, err := effectiveUserConfigState(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	choices.UserConfigInstructions = effectiveUserStandardInstructions(userInstructions)
+	choices.UserConfigSkills = userSkills
 	if inspectCatalog {
 		if err := initializeCatalogChoices(ctx, cfg.Root, choices); err != nil {
 			return nil, err
@@ -598,6 +620,8 @@ func secretsStepHasPrompts(choices *Choices) bool {
 	return false
 }
 
+const instructionSetUserConfigHeading = "\n\nProvided by User Config: "
+
 // promptInstructionSet asks which always-on instruction files to seed.
 // None is a no-op. Rules and rules-and-memory create missing files only.
 func promptInstructionSet(ui UI, choices *Choices) error {
@@ -605,7 +629,11 @@ func promptInstructionSet(ui UI, choices *Choices) error {
 	if !ok {
 		return fmt.Errorf(messages.WizardUnknownInstructionSetFmt, choices.InstructionSet)
 	}
-	if err := ui.Select(messages.WizardInstructionSetTitle, instructionSetLabels(), &instructionLabel); err != nil {
+	title := messages.WizardInstructionSetTitle
+	if len(choices.UserConfigInstructions) > 0 {
+		title += instructionSetUserConfigHeading + strings.Join(choices.UserConfigInstructions, ", ")
+	}
+	if err := ui.Select(title, instructionSetLabels(), &instructionLabel); err != nil {
 		return err
 	}
 	instructionSet, ok := instructionSetValueForLabel(instructionLabel)
