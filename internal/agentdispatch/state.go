@@ -1253,8 +1253,8 @@ func validateRunRecord(record RunRecord) error {
 		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q is termination-confirmed without a launch fence", record.ID))
 	}
 	if record.FailureKind != "" {
-		if record.FailureKind != FailureKindAuthRequired {
-			return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has unknown failure kind %q", record.ID, record.FailureKind))
+		if strings.TrimSpace(record.FailureKind) != record.FailureKind {
+			return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has invalid failure kind %q", record.ID, record.FailureKind))
 		}
 		if record.State != dispatchStateFailed && record.State != dispatchStateInterrupted {
 			return exitError(ExitConfig, fmt.Sprintf("dispatch run %q in state %q cannot record failure kind %q", record.ID, record.State, record.FailureKind))

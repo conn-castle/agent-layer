@@ -11,6 +11,8 @@ const (
 	museBase            = "https://api.meta.ai"
 )
 
+var antigravityKeyringRead = readKeyring
+
 func antigravityCredential(ctx context.Context, s credentialSource) (credential, failure) {
 	var useCredits *bool
 	canRenew := true
@@ -41,7 +43,7 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 		raw, fail = credentialFile(filepath.Join(lockDir, "antigravity-oauth-token"))
 	}
 	if s.file == "" && fail.reason == reasonMissingCredential {
-		raw, fail = readKeyring(ctx, "gemini", agentAntigravity)
+		raw, fail = antigravityKeyringRead(ctx, "gemini", agentAntigravity)
 		lockDir = s.home("", "")
 	}
 	if fail.status != "" {

@@ -152,8 +152,7 @@ type providerEvent struct {
 	preExecutionRejection bool
 	// failureKind carries a structured provider failure classification without
 	// serializing internal classification fields into provider.events.
-	failureKind      string
-	clearFailureKind bool
+	failureKind string
 }
 
 const (
@@ -452,7 +451,7 @@ func applyClaudeDispatchEnv(env []string, settings config.ProviderPassthrough) (
 }
 
 // Check only fresh conversations. Inconclusive status commands leave the
-// decision to the provider. Never interpret or expose diagnostic text.
+// decision to the provider. Never expose provider diagnostic text.
 func checkFreshLogin(command providerCommand, project *config.ProjectConfig) error {
 	if !quota.LoginFileMissing(command.Provider, project, command.WorkDir, command.Env) {
 		return nil
@@ -469,8 +468,13 @@ func checkFreshLogin(command providerCommand, project *config.ProjectConfig) err
 	cmd := exec.CommandContext(ctx, command.Path, args...) // #nosec G204 -- same provider as dispatch.
 	cmd.Dir, cmd.Env, cmd.WaitDelay = command.WorkDir, command.Env, time.Second
 	if command.Provider == AgentCodex {
-		if err := cmd.Run(); err != nil && ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
-			return withFailureKind(exitError(ExitTargetFailure, "Codex login status check failed. Check your configuration and sign-in with `al codex login status`, then continue this handle."), FailureKindAuthRequired)
+		output, err := cmd.CombinedOutput()
+		if err != nil && ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
+			checkErr := exitError(ExitTargetFailure, "Codex login status check failed. Check your configuration and sign-in with `al codex login status`, then continue this handle.")
+			if codexLoginStatusNotLoggedIn(output) {
+				return withFailureKind(checkErr, FailureKindAuthRequired)
+			}
+			return checkErr
 		}
 		return nil
 	}
@@ -483,6 +487,15 @@ func checkFreshLogin(command providerCommand, project *config.ProjectConfig) err
 		return withFailureKind(exitError(ExitTargetFailure, "Claude reports no login. Sign in and continue this handle."), FailureKindAuthRequired)
 	}
 	return nil
+}
+
+func codexLoginStatusNotLoggedIn(output []byte) bool {
+	for _, line := range strings.Split(string(output), "\n") {
+		if strings.TrimSpace(line) == "Not logged in" {
+			return true
+		}
+	}
+	return false
 }
 
 func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, diagnostics io.Writer) (providerCommand, error) {
@@ -785,30 +798,25 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 	fields, claude := record.Fields, record.Claude
 	id, _ := firstStringV013(fields, "session_id", jsonSessionIDCamelKey)
 	if id != "" && id == t.expectedSession && claude.InvalidReason == "" && !claude.ParentToolUseID.Present {
+		for _, event := range events {
+			if event.Kind == eventAnswer || event.Kind == eventComplete ||
+				(event.Kind == eventProgress && event.Activity == textDeltaActivity) {
+				t.sessionAuthFailed = false
+				break
+			}
+		}
 		switch fields[jsonTypeKey] {
 		case claudeAssistantEventType:
 			if fields[jsonErrorKey] == "authentication_failed" {
 				t.sessionAuthFailed = true
-				for i := range events {
-					if events[i].Kind == eventProgress {
-						events[i].failureKind = FailureKindAuthRequired
-						break
-					}
-				}
 			} else if (fields[jsonErrorKey] != nil && fields[jsonErrorKey] != "") || claudeAssistantTurn(record) {
 				t.sessionAuthFailed = false
-				for i := range events {
-					if events[i].Kind == eventProgress {
-						events[i].clearFailureKind = true
-					}
-				}
 			}
 		case jsonResultKey:
 			if t.sessionAuthFailed && claudeResultIsErrorV013(fields) && len(events) == 1 && events[0].Kind == eventFailure {
 				events[0].failureKind = FailureKindAuthRequired
-			} else if len(events) > 0 && events[len(events)-1].Kind == eventComplete {
-				t.sessionAuthFailed = false
 			}
+			t.sessionAuthFailed = false
 		}
 	}
 	if t.rejectionEmitted {

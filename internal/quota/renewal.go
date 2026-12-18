@@ -112,9 +112,10 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		}
 		return auth, expired
 	}
-	// Once native renewal is attempted, inconclusive paths must report
-	// reauth_required as unknown (null) even if the local credential records a
-	// future refresh-token expiration timestamp.
+	// For native-renewable logins, any path where renewal cannot run or does not
+	// conclude (lock failure, insufficient remaining deadline, missing binary,
+	// timeout, or transient error) must report reauth_required as unknown (null),
+	// even if the local credential records a future refresh-token expiration.
 	expired.reauth = nil
 	release, err := auth.native.lock(ctx)
 	if err != nil {
@@ -147,7 +148,7 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 	if next.token == "" && fail.status == "" && completed && source.Agent == agentAntigravity && !errors.Is(err, errRefreshExpired) {
 		// `agy models` does not say why sign-in failed; the login status does.
 		err = auth.native.antigravity(renewalCtx, req.Project.Root, "login", "--status")
-		completed = renewalCtx.Err() == nil
+		completed = renewalCompleted(source.Agent, renewalCtx, err)
 		next, fail = updatedCredential(ctx, req, source, auth, now, completed)
 	}
 	if next.token != "" || fail.status != "" {
@@ -248,11 +249,14 @@ func renewalCompleted(agent string, ctx context.Context, err error) bool {
 		return isCompletedProcess(err)
 	}
 	// Claude and Codex answer in-band, so only a process that could not be
-	// started, reached, or reaped normally leaves the outcome unknown.
+	// started, reached, decoded, or reaped normally leaves the outcome unknown.
 	var execErr *exec.Error
 	var pathErr *os.PathError
 	var cleanupErr *ownedprocess.CleanupError
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
 	if errors.As(err, &execErr) || errors.As(err, &pathErr) || errors.As(err, &cleanupErr) ||
+		errors.As(err, &syntaxErr) || errors.As(err, &typeErr) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return false
 	}

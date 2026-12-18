@@ -21,8 +21,15 @@ const renewalHarness = `#!/bin/sh
 set -eu
 case "${0##*/}" in
   grok) [ "$*" = '--no-auto-update models' ]; store="$GROK_AUTH_PATH" ;;
-  agy) [ "$2" != login ] || { printf '%s\n' "${AL_TEST_AGY_STATUS:-}" >&2; exit 1; }
-    [ "$2" = models ]; store="${1#--gemini_dir=}/antigravity-cli/antigravity-oauth-token" ;;
+  agy)
+    store="${1#--gemini_dir=}/antigravity-cli/antigravity-oauth-token"
+    if [ "$2" = login ]; then
+      if [ "${AL_TEST_AGY_STATUS_REMOVE:-}" = yes ]; then rm -f "$store"; fi
+      if [ "${AL_TEST_AGY_STATUS_KILL:-}" = yes ]; then kill -KILL $$; fi
+      printf '%s\n' "${AL_TEST_AGY_STATUS:-}" >&2
+      exit 1
+    fi
+    [ "$2" = models ] ;;
   muse) [ "$*" = 'usage --json' ]; [ "$MUSE_NO_AUTO_UPDATE" = 1 ]; [ "$MUSE_LOGIN" = 0 ]
     [ -z "${HTTPS_PROXY:-}" ]; store="$XDG_CONFIG_HOME/muse/auth.json" ;;
   claude)
@@ -49,6 +56,7 @@ if [ -n "${AL_TEST_AGY_MODELS:-}" ]; then
   exit 1
 fi
 if [ -n "${AL_TEST_QUOTA_ERROR:-}" ]; then
+  if [ "${AL_TEST_QUOTA_REMOVE:-}" = yes ]; then rm -f "$store"; fi
   printf '%s\n' "$AL_TEST_QUOTA_ERROR"
   exit 0
 fi
@@ -190,6 +198,11 @@ func TestQuotaCodexFailedRenewalRequiresLogin(t *testing.T) {
 	req, _ = renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
 	req.Project.Env["AL_TEST_QUOTA_ERROR"] = `{"id":2,"error":{"code":-32603,"message":"workspace routing discovery failed"}}`
 	assertInconclusiveRenewal(t, t.Context(), req, false)
+	// Corrupted non-JSON output is not a completed renewal even if auth.json vanishes.
+	req, _ = renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
+	req.Project.Env["AL_TEST_QUOTA_REMOVE"] = "yes"
+	req.Project.Env["AL_TEST_QUOTA_ERROR"] = "corrupted-non-json"
+	assertInconclusiveRenewal(t, t.Context(), req, false)
 }
 
 func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
@@ -247,15 +260,32 @@ func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
 	for _, tc := range []struct {
 		name, models, status string
 		reauth, retryable    bool
+		statusRemove         bool
+		statusKill           bool
 	}{
-		{"login status confirms expired or revoked", signIn, "Error: not signed in (saved credentials are expired or revoked); run 'agy login' to sign in", true, false},
-		{"models reports invalid_grant", `Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": oauth2: "invalid_grant" "Bad Request"`, "", true, false},
-		{"verification outage", signIn, `Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: connection refused`, false, true},
-		{"unexplained sign-out", signIn, "Error: not signed in; run 'agy login' to sign in", false, false},
+		{name: "login status confirms expired or revoked", models: signIn, status: "Error: not signed in (saved credentials are expired or revoked); run 'agy login' to sign in", reauth: true},
+		{name: "models reports invalid_grant", models: `Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": oauth2: "invalid_grant" "Bad Request"`, reauth: true},
+		{name: "verification outage", models: signIn, status: `Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: connection refused`, retryable: true},
+		{name: "verification outage with missing store stays unknown", models: signIn, status: `Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: connection refused`, retryable: true, statusRemove: true},
+		{name: "killed login status with missing store stays unknown", models: signIn, statusRemove: true, statusKill: true},
+		{name: "unexplained sign-out", models: signIn, status: "Error: not signed in; run 'agy login' to sign in"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.statusRemove {
+				orig := antigravityKeyringRead
+				antigravityKeyringRead = func(context.Context, string, string) ([]byte, failure) {
+					return nil, missingCredentials()
+				}
+				t.Cleanup(func() { antigravityKeyringRead = orig })
+			}
 			req, attempts := renewalTestRequest(t, agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", stale, stale)
 			req.Project.Env["AL_TEST_AGY_MODELS"], req.Project.Env["AL_TEST_AGY_STATUS"] = tc.models, tc.status
+			if tc.statusRemove {
+				req.Project.Env["AL_TEST_AGY_STATUS_REMOVE"] = "yes"
+			}
+			if tc.statusKill {
+				req.Project.Env["AL_TEST_AGY_STATUS_KILL"] = "yes"
+			}
 			if tc.reauth {
 				assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
 				return
