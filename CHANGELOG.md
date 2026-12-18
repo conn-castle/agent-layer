@@ -10,16 +10,20 @@ All notable changes to this project will be documented in this file.
 - `al inspect` lists effective instructions and skills offline, including their sources and whether they are active, shadowed or excluded. Use `--rendered` to preview AGENTS.md or `--json` for scripts (#659, #661).
 
 ### Changed
-- `al wizard` now runs offline with bundled skills and accepts custom models. Agent Dispatch is opt-in. `al doctor` checks live model availability and reports User Config load errors, shadowed items and unmatched exclusions (#658).
-- `al dispatch options` and MCP `dispatch_options` no longer return `skills` or load User Config to list providers (#660).
+- `al wizard` now runs offline with bundled skills and accepts custom models. `al doctor` checks live model availability and reports User Config load errors, shadowed items and unmatched exclusions (#658).
+- New benchmark studies no longer require dispatch roles by default. `al benchmark init` snapshots local and imported project instructions and skills offline, excluding User Config (#658).
+- `al dispatch options` and MCP `dispatch_options` list providers without loading User Config. The experimental `skills` field was removed before release. To discover skills, run `al inspect --json` in the dispatch workspace with the same User Config environment and select names where `skills[].status` is `active` (#660).
 
 ### Fixed
 - Antigravity quota checks and benchmarks now prefer the unified OAuth token when available (#654).
 
 ### Upgrade notes
 - `safe auto` from v1.9.7. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers. No migration operations are required.
-- `breaking/manual` for scripts that read `skills` from dispatch options. Run `al inspect --json` in the dispatch workspace with the same User Config environment and select names where `skills[].status` is `active`.
-- `needs review` for `al wizard --answers` users. Update prompt keys and remove obsolete choices as described in the upgrade guide. Benchmark users should install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.10.0`.
+- `breaking/manual` for benchmark initialization scripts. Remove `--skills-ref` from `al benchmark init` and `al-benchmark init` scripts. Configure or import the desired skill revision in the project before creating the study.
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.10.0` (Go 1.27.5 or newer). The new binary changes treatment arm identities. The updated shared Pier adapter changes all arm identities, including bare and baseline arms. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
+- `needs review` for `al wizard --answers` users. Update prompt keys and remove obsolete choices as described in the upgrade guide.
+- `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow the applicable earlier upgrade guide rows.
+- Before downgrading to v1.9.7 or earlier, remove the entire `[user_config]` table from `.agent-layer/config.toml` if present. Older versions reject unknown keys. For v1.9.3 or earlier, also follow the v1.9.5 downgrade notes.
 
 ## v1.9.7 - 2026-12-16
 
