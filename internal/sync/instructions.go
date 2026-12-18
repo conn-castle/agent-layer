@@ -194,7 +194,7 @@ func RenderAgentInstructions(configRoot, workspaceRoot string, instructions []co
 }
 
 func instructionHeaderForWorkspace(configRoot, workspaceRoot string) string {
-	if configRoot != "" && filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
+	if configRoot != "" && workspaceRoot != "" && filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
 		return linkedInstructionHeader(configRoot)
 	}
 	return instructionHeader

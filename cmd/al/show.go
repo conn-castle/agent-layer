@@ -10,6 +10,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/sync"
+	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 const showCommandName = "show"
@@ -25,7 +26,18 @@ func newShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			project, err := sync.LoadSourcesForShow(cmd.Context(), roots.ConfigRoot, roots.WorkspaceRoot)
+			if rendered {
+				requested, _, matches, err := versiondispatch.ReleaseSelectionForRoots(roots.ConfigRoot, roots.WorkspaceRoot, Version)
+				if err != nil {
+					return err
+				}
+				if !matches {
+					if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Warning: offline preview uses al %s, but al sync selects %s. Generated instructions may differ.\n", Version, requested); err != nil {
+						return err
+					}
+				}
+			}
+			project, err := sync.LoadSourcesForShow(cmd.Context(), sync.RealSystem{}, roots.ConfigRoot, roots.WorkspaceRoot)
 			if err != nil {
 				return err
 			}
@@ -112,7 +124,11 @@ func appendInactive(items []showItem, shadowed []config.ShadowedItem, excluded [
 
 func (r showReport) summary() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "User Config: %s (%s)\n", r.UserConfig.Status, r.UserConfig.Path)
+	fmt.Fprintf(&b, "User Config: %s", r.UserConfig.Status)
+	if r.UserConfig.Path != "" {
+		fmt.Fprintf(&b, " (%s)", r.UserConfig.Path)
+	}
+	b.WriteByte('\n')
 	section := func(title string, items []showItem) {
 		fmt.Fprintf(&b, "\n%s:\n", title)
 		for _, i := range items {

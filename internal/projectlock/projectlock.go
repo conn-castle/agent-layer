@@ -92,6 +92,38 @@ func WithContext(ctx context.Context, sys System, root string, fn func() error) 
 	)
 }
 
+// WithReadOnlyDir protects a snapshot without creating the writer's lock.
+// Writers create the persistent lock before publishing any changes. If the
+// first writer races an unlocked read, discard the result (including any
+// validation error from partially published files).
+func WithReadOnlyDir(ctx context.Context, sys System, baseDir string, fn func() error) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	path := DirPath(baseDir)
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0) // #nosec G304 -- fixed sync.lock under the resolved config directory.
+	if errors.Is(err, os.ErrNotExist) {
+		readErr := fn()
+		_, statErr := os.Lstat(path)
+		if errors.Is(statErr, os.ErrNotExist) {
+			return readErr
+		}
+		if statErr != nil {
+			return statErr
+		}
+		return fmt.Errorf("concurrent modification in %s: lock appeared during read; retry", baseDir)
+	}
+	if err != nil {
+		return err
+	}
+	// Closing this descriptor also releases its shared flock.
+	defer func() { err = errors.Join(err, sys.Close(file)) }()
+	if err := sys.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil { //nolint:gosec // Unix file descriptors fit in int.
+		return fmt.Errorf("cannot acquire read lock on %s; retry after writers finish: %w", path, err)
+	}
+	return fn()
+}
+
 // WithDirContext runs fn under the lock rooted at baseDir unless ctx is canceled.
 // Callers holding both a project lock and a user-config lock must always acquire
 // the project lock first so lock ordering stays acyclic.

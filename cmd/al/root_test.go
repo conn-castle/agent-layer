@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,8 @@ func TestShow(t *testing.T) {
 	writeTestRepo(t, root)
 	t.Chdir(root)
 	t.Setenv(config.EnvNoUserConfig, "")
+	t.Setenv("AL_VERSION", "")
+	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "")
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	user := config.UserPaths(filepath.Join(xdg, "agent-layer"))
@@ -52,6 +55,8 @@ func TestShow(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 		require.NoError(t, os.WriteFile(path, []byte(body), 0o600)) // #nosec G703 -- paths are confined to test-owned temporary directories.
 	}
+	empty := filepath.Join(project.SkillsDir, "abandoned")
+	require.NoError(t, os.Mkdir(empty, 0o700))
 	write(filepath.Join(root, "AGENTS.md"), "stale")
 	write(user.InstructionsLockPath, `{"version":2,"instructions":[{
  "name":"00_rules.md","repository":"local-repo","selector":"00_rules.md","selected_path":"00_rules.md",
@@ -100,6 +105,21 @@ base
 	for _, dir := range []string{project.BaseDir, user.BaseDir} {
 		require.NoFileExists(t, projectlock.DirPath(dir))
 	}
+	require.DirExists(t, empty)
+	for _, dir := range []string{project.BaseDir, user.BaseDir} {
+		require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, dir, func() error {
+			var out bytes.Buffer
+			require.ErrorContains(t, execute(t.Context(), []string{"al", "show", "--rendered"}, &out, io.Discard), "read lock")
+			require.Empty(t, out.String())
+			return nil
+		}))
+	}
+	expected := run("--rendered")
+	write(filepath.Join(project.BaseDir, "al.version"), "1.8.0")
+	var out, diag bytes.Buffer
+	require.NoError(t, execute(t.Context(), []string{"al", "show", "--rendered"}, &out, &diag))
+	require.Equal(t, expected, out.String())
+	require.Contains(t, diag.String(), "1.8.0")
 	data, err := os.ReadFile("AGENTS.md")
 	require.NoError(t, err)
 	require.Equal(t, "stale", string(data))
@@ -107,5 +127,10 @@ base
 	require.Contains(t, run("--json"), "disabled_by_project")
 	t.Setenv(config.EnvNoUserConfig, "1")
 	require.Contains(t, run("--json"), "disabled_by_env")
-	require.Error(t, execute(t.Context(), []string{"al", "show", "--json", "--rendered"}, os.Stdout, os.Stderr))
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	require.NotContains(t, run(), "()")
+	write(filepath.Join(empty, "notes.txt"), "not empty")
+	require.ErrorContains(t, execute(t.Context(), []string{"al", "show"}, io.Discard, io.Discard), "has no SKILL.md")
+	require.Error(t, execute(t.Context(), []string{"al", "show", "--json", "--rendered"}, io.Discard, io.Discard))
 }

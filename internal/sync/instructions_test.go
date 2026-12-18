@@ -41,6 +41,7 @@ func TestClaudeInstructionLinkMigrationAndUpdates(t *testing.T) {
 		claude, err := os.ReadFile(path) // #nosec G304 -- test-owned instruction path.
 		require.NoError(t, err)
 		require.Equal(t, canonical, claude)
+		require.Equal(t, string(canonical), RenderAgentInstructions(root, "", instructions))
 		if content == "" {
 			require.Empty(t, claude)
 		} else {
