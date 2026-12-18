@@ -143,39 +143,21 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 	defer cancel()
 	err = auth.native.refresh(renewalCtx, source.Agent, req.Project.Root)
 	completed := renewalCompleted(source.Agent, renewalCtx, err)
-	if next, fail := updatedCredential(ctx, req, source, auth, now, completed); next.token != "" || fail.status != "" {
+	next, fail := updatedCredential(ctx, req, source, auth, now, completed)
+	if next.token == "" && fail.status == "" && completed && source.Agent == agentAntigravity && !errors.Is(err, errRefreshExpired) {
+		// `agy models` does not say why sign-in failed; the login status does.
+		err = auth.native.antigravity(renewalCtx, req.Project.Root, "login", "--status")
+		completed = renewalCtx.Err() == nil
+		next, fail = updatedCredential(ctx, req, source, auth, now, completed)
+	}
+	if next.token != "" || fail.status != "" {
 		return next, fail
 	}
-	if completed {
-		if errors.Is(err, errRefreshRevoked) {
-			return auth, failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
-		}
-		if errors.Is(err, errRefreshExpired) {
-			return auth, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
-		}
+	if completed && errors.Is(err, errRefreshRevoked) {
+		return auth, failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
 	}
-	if source.Agent == agentAntigravity && completed {
-		verifyErr := auth.native.verifyAntigravityLogin(renewalCtx, req.Project.Root)
-		if ctx.Err() != nil {
-			return auth, contextFailure(ctx)
-		}
-		if renewalCtx.Err() != nil {
-			expired.retryable = true
-			return auth, expired
-		}
-		if verifyErr == nil {
-			if next, fail := updatedCredential(ctx, req, source, auth, now, true); next.token != "" || fail.status != "" {
-				return next, fail
-			}
-			return auth, expired
-		}
-		if errors.Is(verifyErr, errRefreshExpired) {
-			return auth, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
-		}
-		if errors.Is(verifyErr, errRefreshTransient) {
-			expired.retryable = true
-			return auth, expired
-		}
+	if completed && errors.Is(err, errRefreshExpired) {
+		return auth, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
 	expired.retryable = renewalCtx.Err() != nil || errors.Is(err, errRefreshTransient)
 	return auth, expired
@@ -203,9 +185,9 @@ func (n nativeCredential) refresh(ctx context.Context, agent, root string) error
 		}
 		// Grok's model catalog command completes native sign-in renewal
 		// before it exits, even when its catalog reports the old auth state.
-		return n.run(ctx, agentGrok, []string{"--no-auto-update", "models"}, nil)
+		return n.run(ctx, agentGrok, []string{"--no-auto-update", "models"}, nil, nil)
 	case agentAntigravity:
-		return refreshAntigravity(ctx, &n, root)
+		return n.antigravity(ctx, root, "models")
 	case agentMuse:
 		return n.museUsage(ctx, nil)
 	default:
@@ -227,14 +209,10 @@ func (n *nativeCredential) command(binary string, args []string) (*exec.Cmd, err
 func (n nativeCredential) museUsage(ctx context.Context, stdout io.Writer) error {
 	n.env = clients.SetUniqueEnv(n.env, "MUSE_NO_AUTO_UPDATE", "1")
 	n.env = clients.SetUniqueEnv(n.env, "MUSE_LOGIN", "0")
-	return n.run(ctx, agentMuse, []string{"usage", "--json"}, stdout)
+	return n.run(ctx, agentMuse, []string{"usage", "--json"}, stdout, nil)
 }
 
-func (n *nativeCredential) run(ctx context.Context, binary string, args []string, stdout io.Writer) error {
-	return n.runWithStderr(ctx, binary, args, stdout, nil)
-}
-
-func (n *nativeCredential) runWithStderr(ctx context.Context, binary string, args []string, stdout, stderr io.Writer) error {
+func (n *nativeCredential) run(ctx context.Context, binary string, args []string, stdout, stderr io.Writer) error {
 	cmd, err := n.command(binary, args)
 	if err != nil {
 		return err
@@ -257,6 +235,8 @@ func isCompletedProcess(err error) bool {
 	return ok && exit.Exited()
 }
 
+// renewalCompleted reports whether native renewal ran to a conclusive end, so
+// a login that is still missing afterwards is a verdict rather than a gap.
 func renewalCompleted(agent string, ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false
@@ -264,26 +244,20 @@ func renewalCompleted(agent string, ctx context.Context, err error) bool {
 	if errors.Is(err, errRefreshExpired) || errors.Is(err, errRefreshRevoked) {
 		return true
 	}
-	switch agent {
-	case agentGrok, agentAntigravity, agentMuse:
+	if agent != agentClaude && agent != agentCodex {
 		return isCompletedProcess(err)
-	default:
-		if err == nil {
-			return true
-		}
-		var execErr *exec.Error
-		var pathErr *os.PathError
-		var cleanupErr *ownedprocess.CleanupError
-		if errors.As(err, &execErr) || errors.As(err, &pathErr) || errors.As(err, &cleanupErr) ||
-			errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return false
-		}
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && !exitErr.Exited() {
-			return false
-		}
-		return true
 	}
+	// Claude and Codex answer in-band, so only a process that could not be
+	// started, reached, or reaped normally leaves the outcome unknown.
+	var execErr *exec.Error
+	var pathErr *os.PathError
+	var cleanupErr *ownedprocess.CleanupError
+	if errors.As(err, &execErr) || errors.As(err, &pathErr) || errors.As(err, &cleanupErr) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return false
+	}
+	var exitErr *exec.ExitError
+	return !errors.As(err, &exitErr) || exitErr.Exited()
 }
 
 // Let a provider finish writing a rotated credential before the owned process
@@ -317,44 +291,24 @@ var (
 	errRefreshTransient = errors.New("native renewal hit a transient verification error")
 )
 
-func refreshAntigravity(ctx context.Context, n *nativeCredential, root string) error {
-	n.env = antigravity.ConfigureEnvironment(n.env)
-	var stderr cappedWriter
-	err := n.runWithStderr(ctx, "agy", []string{"--gemini_dir=" + filepath.Join(root, ".agy"), "models"}, nil, &stderr)
-	if ctx.Err() != nil || err == nil || !isCompletedProcess(err) {
-		return err
-	}
-	if rejection := antigravityRefreshRejection(string(stderr.Bytes())); rejection != nil {
-		return rejection
-	}
-	return err
-}
-
-func (n nativeCredential) verifyAntigravityLogin(ctx context.Context, root string) error {
+// antigravity runs an agy subcommand that renews the stored login and maps the
+// verdict agy prints when it exits normally without one.
+func (n nativeCredential) antigravity(ctx context.Context, root string, args ...string) error {
 	n.cleanNetworkEnv()
 	n.env = antigravity.ConfigureEnvironment(n.env)
 	var stderr cappedWriter
-	err := n.runWithStderr(ctx, "agy", []string{"--gemini_dir=" + filepath.Join(root, ".agy"), "login", "--status"}, nil, &stderr)
+	err := n.run(ctx, "agy", append([]string{"--gemini_dir=" + filepath.Join(root, ".agy")}, args...), nil, &stderr)
 	if ctx.Err() != nil || err == nil || !isCompletedProcess(err) {
 		return err
 	}
-	if rejection := antigravityRefreshRejection(string(stderr.Bytes())); rejection != nil {
-		return rejection
-	}
-	return err
-}
-
-func antigravityRefreshRejection(stderr string) error {
-	lower := strings.ToLower(stderr)
+	lower := strings.ToLower(string(stderr.Bytes()))
 	switch {
-	case strings.Contains(lower, "saved credentials are expired or revoked"),
-		strings.Contains(lower, `oauth2: "invalid_grant"`):
+	case strings.Contains(lower, "saved credentials are expired or revoked"), strings.Contains(lower, `oauth2: "invalid_grant"`):
 		return errRefreshExpired
 	case strings.Contains(lower, "could not verify saved credentials"):
 		return errRefreshTransient
-	default:
-		return nil
 	}
+	return err
 }
 
 func refreshCodex(ctx context.Context, n *nativeCredential) error {

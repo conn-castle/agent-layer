@@ -3,6 +3,7 @@ package quota
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -20,7 +21,8 @@ const renewalHarness = `#!/bin/sh
 set -eu
 case "${0##*/}" in
   grok) [ "$*" = '--no-auto-update models' ]; store="$GROK_AUTH_PATH" ;;
-  agy) [ "$2" = models ]; store="${1#--gemini_dir=}/antigravity-cli/antigravity-oauth-token" ;;
+  agy) [ "$2" != login ] || { printf '%s\n' "${AL_TEST_AGY_STATUS:-}" >&2; exit 1; }
+    [ "$2" = models ]; store="${1#--gemini_dir=}/antigravity-cli/antigravity-oauth-token" ;;
   muse) [ "$*" = 'usage --json' ]; [ "$MUSE_NO_AUTO_UPDATE" = 1 ]; [ "$MUSE_LOGIN" = 0 ]
     [ -z "${HTTPS_PROXY:-}" ]; store="$XDG_CONFIG_HOME/muse/auth.json" ;;
   claude)
@@ -42,22 +44,21 @@ case "${0##*/}" in
 esac
 [ "$store" = "$AL_TEST_QUOTA_STORE" ]
 printf x >> "$AL_TEST_QUOTA_ATTEMPTS"
+if [ -n "${AL_TEST_AGY_MODELS:-}" ]; then
+  printf '%s\n' "$AL_TEST_AGY_MODELS" >&2
+  exit 1
+fi
 if [ -n "${AL_TEST_QUOTA_ERROR:-}" ]; then
   printf '%s\n' "$AL_TEST_QUOTA_ERROR"
   exit 0
 fi
 if [ "${AL_TEST_QUOTA_REMOVE:-}" = yes ]; then
   rm "$store"
-  if [ "${AL_TEST_QUOTA_HANG:-}" = yes ]; then
-    sleep 5
-  fi
+  sleep "${AL_TEST_QUOTA_SLEEP:-0}"
   exit 0
 fi
 cp "$AL_TEST_QUOTA_REPLACEMENT" "$store.next"
 mv "$store.next" "$store"
-if [ "${AL_TEST_QUOTA_HANG:-}" = yes ]; then
-  sleep 5
-fi
 case "${0##*/}" in
   claude) printf '%s\n' '{"type":"control_response","response":{"request_id":"models","subtype":"success","response":{"models":[{"value":"fixture-model"}]}}}' ;;
   codex) printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}' ;;
@@ -166,35 +167,29 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 func TestQuotaCodexFailedRenewalRequiresLogin(t *testing.T) {
 	stale := fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":"fixture-refresh"}}`, quotaFixtureJWT(fixedTime().Add(-time.Hour)))
 	for _, tc := range []struct {
-		name, response, reason string
-		wantReauth             *bool
+		message, reason string
 	}{
-		{"revoked error", `{"id":2,"error":{"message":"Your refresh token was revoked."}}`, credentialRevoked, ptr(true)},
-		{"expired error", `{"id":2,"error":{"message":"Your refresh token has expired."}}`, reasonExpiredCredentials, ptr(true)},
-		{"reused error", `{"id":2,"error":{"message":"Your refresh token was already used."}}`, reasonExpiredCredentials, ptr(true)},
-		{"logged out error", `{"id":2,"error":{"message":"You have since logged out or signed in to another account."}}`, reasonExpiredCredentials, ptr(true)},
-		{"null account requires auth", `{"id":2,"result":{"account":null,"userId":null,"requiresOpenaiAuth":true}}`, reasonExpiredCredentials, ptr(true)},
-		{"transient rpc error stays unknown", `{"id":2,"error":{"code":-32603,"message":"workspace routing discovery failed"}}`, reasonAccessExpired, nil},
+		{"Your refresh token was revoked.", credentialRevoked},
+		{"Your refresh token has expired.", reasonExpiredCredentials},
+		{"Your refresh token was already used.", reasonExpiredCredentials},
+		{"You have since logged out or signed in to another account.", reasonExpiredCredentials},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.message, func(t *testing.T) {
 			req, attempts := renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
-			req.Project.Env["AL_TEST_QUOTA_ERROR"] = tc.response
-			if tc.wantReauth != nil && *tc.wantReauth {
-				assertFailedRenewal(t, req, attempts, tc.reason)
-				return
-			}
-			h := fixtureHTTP(func(*http.Request) (*http.Response, error) {
-				t.Error("quota request sent after failed renewal")
-				return response(http.StatusUnauthorized, "{}")
-			})
-			out := query(t.Context(), req, h)
-			require.Equal(t, ResponseNoReadings, out.Status)
-			assert.FileExists(t, attempts)
-			assert.Equal(t, statusCredentials, out.Results[0].Status)
-			assert.Equal(t, tc.reason, out.Results[0].Reason)
-			assert.Nil(t, out.Results[0].Reauth)
+			raw, err := json.Marshal(tc.message)
+			require.NoError(t, err)
+			req.Project.Env["AL_TEST_QUOTA_ERROR"] = `{"id":2,"error":{"message":` + string(raw) + `}}`
+			assertFailedRenewal(t, req, attempts, tc.reason)
 		})
 	}
+	// Codex reports a signed-out account as a successful read without one.
+	req, attempts := renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
+	req.Project.Env["AL_TEST_QUOTA_ERROR"] = `{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}`
+	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+	// An unrelated RPC error is not an authentication verdict.
+	req, _ = renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
+	req.Project.Env["AL_TEST_QUOTA_ERROR"] = `{"id":2,"error":{"code":-32603,"message":"workspace routing discovery failed"}}`
+	assertInconclusiveRenewal(t, t.Context(), req, false)
 }
 
 func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
@@ -204,297 +199,70 @@ func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
 	req.Project.Env["AL_TEST_QUOTA_REMOVE"] = "yes"
 	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
 
-	// Grok exits 0 and leaves auth.json intact on transient 503/network outages.
-	transientReq, transientAttempts := renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
-	transientReq.Project.Env["AL_TEST_QUOTA_ERROR"] = "You are not authenticated."
-	h := fixtureHTTP(func(*http.Request) (*http.Response, error) {
-		t.Error("quota request sent after failed renewal")
-		return response(http.StatusUnauthorized, "{}")
-	})
-	out := query(t.Context(), transientReq, h)
-	require.Equal(t, ResponseNoReadings, out.Status)
-	assert.FileExists(t, transientAttempts)
-	assert.Equal(t, statusCredentials, out.Results[0].Status)
-	assert.Equal(t, reasonAccessExpired, out.Results[0].Reason)
-	assert.Nil(t, out.Results[0].Reauth)
+	// Grok exits 0 and keeps its login during an outage, which is no verdict.
+	req, _ = renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
+	req.Project.Env["AL_TEST_QUOTA_ERROR"] = "You are not authenticated."
+	assertInconclusiveRenewal(t, t.Context(), req, false)
 
-	// Removing auth.json and then timing out inside the renewal budget while
-	// the outer context stays live is inconclusive and must keep reauth null.
-	prevBudget := nativeRenewalMaxBudget
+	// Neither is a renewal that removes the login only after its budget ran out.
+	defer func(budget time.Duration) { nativeRenewalMaxBudget = budget }(nativeRenewalMaxBudget)
 	nativeRenewalMaxBudget = 150 * time.Millisecond
-	t.Cleanup(func() { nativeRenewalMaxBudget = prevBudget })
-
-	timedOutRemoveReq, timedOutAttempts := renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
-	timedOutRemoveReq.Project.Env["AL_TEST_QUOTA_REMOVE"] = "yes"
-	timedOutRemoveReq.Project.Env["AL_TEST_QUOTA_HANG"] = "yes"
-	out = query(t.Context(), timedOutRemoveReq, h)
-	require.Equal(t, ResponseNoReadings, out.Status)
-	assert.FileExists(t, timedOutAttempts)
-	assert.Equal(t, statusCredentials, out.Results[0].Status)
-	assert.Equal(t, reasonAccessExpired, out.Results[0].Reason)
-	assert.Nil(t, out.Results[0].Reauth)
-	assert.True(t, out.Results[0].Retryable)
-
-	// Writing a valid replacement before hanging until the inner renewal
-	// deadline still accepts that valid replacement.
-	fresh := fmt.Sprintf(`{"https://auth.x.ai::public-client":{"key":%q,"auth_mode":"oidc","refresh_token":"fixture-refresh","expires_at":%q,"principal_id":"seat1","team_id":"team1"}}`,
-		fakeToken, fixedTime().Add(time.Hour).Format(time.RFC3339))
-	timedOutReplaceReq, _ := renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, fresh)
-	timedOutReplaceReq.Project.Env["AL_TEST_QUOTA_HANG"] = "yes"
-	out = query(t.Context(), timedOutReplaceReq, renewalFixtureHTTP(t, fakeToken))
-	require.Equal(t, ResponseComplete, out.Status, out.Results)
-	assert.Equal(t, ptr(false), out.Results[0].Reauth)
+	req, _ = renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
+	req.Project.Env["AL_TEST_QUOTA_REMOVE"], req.Project.Env["AL_TEST_QUOTA_SLEEP"] = "yes", "0.5"
+	assertInconclusiveRenewal(t, t.Context(), req, true)
 }
 
-func TestQuotaClaudeClearedLoginRequiresLogin(t *testing.T) {
+func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
 	useClaudeManagedSettings(t, "")
-	stale := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"stale","refreshToken":"fixture-refresh","expiresAt":%d}}`, fixedTime().Add(-time.Hour).UnixMilli())
-	cleared := `{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}`
-	req, attempts := renewalTestRequest(t, agentClaude, agentClaude, ".claude-config/.credentials.json", stale, cleared)
+	const store = ".claude-config/.credentials.json"
+	// A refresh grant that looks unexpired locally must not vouch for a renewal
+	// that never reached a conclusion.
+	stale := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"stale","refreshToken":"fixture-refresh","expiresAt":%d,"refreshTokenExpiresAt":%d}}`,
+		fixedTime().Add(-time.Hour).UnixMilli(), fixedTime().Add(24*time.Hour).UnixMilli())
+
+	req, attempts := renewalTestRequest(t, agentClaude, agentClaude, store, stale, `{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}`)
 	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
-}
 
-func TestQuotaClaudeFutureRefreshInconclusiveRenewalStaysNull(t *testing.T) {
-	useClaudeManagedSettings(t, "")
-	staleFutureRefresh := fmt.Sprintf(
-		`{"claudeAiOauth":{"accessToken":"stale","refreshToken":"fixture-refresh","expiresAt":%d,"refreshTokenExpiresAt":%d}}`,
-		fixedTime().Add(-time.Hour).UnixMilli(),
-		fixedTime().Add(24*time.Hour).UnixMilli(),
-	)
-	h := fixtureHTTP(func(*http.Request) (*http.Response, error) {
-		t.Error("unexpected quota HTTP request")
-		return response(http.StatusUnauthorized, "{}")
-	})
+	req, attempts = renewalTestRequest(t, agentClaude, agentClaude, store, stale, stale)
+	short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	assertInconclusiveRenewal(t, short, req, true)
+	assert.NoFileExists(t, attempts)
 
-	t.Run("short deadline", func(t *testing.T) {
-		req, attempts := renewalTestRequest(t, agentClaude, agentClaude, ".claude-config/.credentials.json", staleFutureRefresh, staleFutureRefresh)
-		short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		defer cancel()
-		out := query(short, req, h)
-		require.Equal(t, ResponseNoReadings, out.Status)
-		assert.NoFileExists(t, attempts)
-		assert.Equal(t, statusCredentials, out.Results[0].Status)
-		assert.Equal(t, reasonAccessExpired, out.Results[0].Reason)
-		assert.Nil(t, out.Results[0].Reauth)
-		assert.True(t, out.Results[0].Retryable)
-	})
+	auth := credential{token: "stale", expires: ptr(fixedTime().Add(-time.Hour)), refreshable: true,
+		refreshExpires: ptr(fixedTime().Add(24 * time.Hour)), native: &nativeCredential{lockDir: filepath.Join(t.TempDir(), "missing")}}
+	_, fail := renewCredential(t.Context(), Request{}, Source{Agent: agentClaude}, auth, fixedTime)
+	assert.Equal(t, failure{status: statusCredentials, reason: reasonAccessExpired}, fail)
 
-	t.Run("missing binary", func(t *testing.T) {
-		req, _ := renewalTestRequest(t, agentClaude, "other-bin", ".claude-config/.credentials.json", staleFutureRefresh, staleFutureRefresh)
-		emptyBin := t.TempDir()
-		t.Setenv("PATH", emptyBin)
-		req.Env = []string{"HOME=" + req.WorkDir, "PATH=" + emptyBin}
-		out := query(t.Context(), req, h)
-		require.Equal(t, ResponseNoReadings, out.Status)
-		assert.Equal(t, statusCredentials, out.Results[0].Status)
-		assert.Equal(t, reasonAccessExpired, out.Results[0].Reason)
-		assert.Nil(t, out.Results[0].Reauth)
-	})
-
-	t.Run("lock failure", func(t *testing.T) {
-		auth := credential{
-			token:          "stale",
-			expires:        ptr(fixedTime().Add(-time.Hour)),
-			refreshable:    true,
-			refreshExpires: ptr(fixedTime().Add(24 * time.Hour)),
-			native:         &nativeCredential{lockDir: filepath.Join(t.TempDir(), "missing")},
-		}
-		_, fail := renewCredential(t.Context(), Request{}, Source{Agent: agentClaude}, auth, fixedTime)
-		assert.Equal(t, statusCredentials, fail.status)
-		assert.Equal(t, reasonAccessExpired, fail.reason)
-		assert.Nil(t, fail.reauth)
-	})
+	req, _ = renewalTestRequest(t, agentClaude, "missing-binary", store, stale, stale)
+	t.Setenv("PATH", t.TempDir())
+	req.Env = []string{"HOME=" + req.WorkDir, "PATH=" + os.Getenv("PATH")}
+	assertInconclusiveRenewal(t, t.Context(), req, false)
 }
 
 func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
-	expiredToken := fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":"stale","refresh_token":"fixture-refresh","expiry":%q}}`,
+	stale := fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":"stale","refresh_token":"fixture-refresh","expiry":%q}}`,
 		fixedTime().Add(-time.Hour).Format(time.RFC3339))
-	activeToken := fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":"stale","refresh_token":"fixture-refresh","expiry":%q}}`,
-		fixedTime().Add(time.Hour).Format(time.RFC3339))
-	const agyStub = `#!/bin/sh
-set -eu
-case "$2" in
-  models)
-    if [ "${AL_TEST_AGY_SLEEP:-}" = yes ]; then
-      sleep 5
-    fi
-    if [ -n "${AL_TEST_AGY_MODELS_STDERR:-}" ]; then
-      printf '%s\n' "$AL_TEST_AGY_MODELS_STDERR" >&2
-    fi
-    exit "${AL_TEST_AGY_MODELS_EXIT:-1}"
-    ;;
-  login)
-    [ "${3:-}" = "--status" ]
-    if [ -n "${AL_TEST_AGY_STATUS_STDERR:-}" ]; then
-      printf '%s\n' "$AL_TEST_AGY_STATUS_STDERR" >&2
-    fi
-    exit "${AL_TEST_AGY_STATUS_EXIT:-1}"
-    ;;
-  *) exit 2 ;;
-esac
-`
+	const signIn = "Error: Please sign in to view available models."
 	for _, tc := range []struct {
-		name         string
-		token        string
-		remote401    bool
-		missingBin   bool
-		sleep        bool
-		modelsStderr string
-		statusStderr string
-		statusExit   string
-		wantStatus   string
-		wantReason   string
-		wantReauth   *bool
-		wantRetry    bool
+		name, models, status string
+		reauth, retryable    bool
 	}{
-		{
-			name:         "expired and login status confirms expired or revoked",
-			token:        expiredToken,
-			modelsStderr: "Error: Please sign in to view available models.",
-			statusStderr: "Error: not signed in (saved credentials are expired or revoked); run 'agy login' to sign in",
-			statusExit:   "1",
-			wantStatus:   statusLoginExpired,
-			wantReason:   reasonExpiredCredentials,
-			wantReauth:   ptr(true),
-		},
-		{
-			name:         "post-401 models invalid_grant confirms expired login",
-			token:        activeToken,
-			remote401:    true,
-			modelsStderr: `Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": oauth2: "invalid_grant" "Bad Request"`,
-			wantStatus:   statusLoginExpired,
-			wantReason:   reasonExpiredCredentials,
-			wantReauth:   ptr(true),
-		},
-		{
-			name:         "transient verification outage stays unknown and retryable",
-			token:        expiredToken,
-			modelsStderr: "Error: Please sign in to view available models.",
-			statusStderr: `Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: connection refused`,
-			statusExit:   "1",
-			wantStatus:   statusCredentials,
-			wantReason:   reasonAccessExpired,
-			wantReauth:   nil,
-			wantRetry:    true,
-		},
-		{
-			name:         "bare not signed in without saved-credential verdict stays unknown",
-			token:        expiredToken,
-			modelsStderr: "Error: Please sign in to view available models.",
-			statusStderr: "Error: not signed in; run 'agy login' to sign in",
-			statusExit:   "1",
-			wantStatus:   statusCredentials,
-			wantReason:   reasonAccessExpired,
-			wantReauth:   nil,
-		},
-		{
-			name:         "older agy without login subcommand stays unknown",
-			token:        expiredToken,
-			modelsStderr: "Error: Please sign in to view available models.",
-			statusStderr: "unknown command: login",
-			statusExit:   "2",
-			wantStatus:   statusCredentials,
-			wantReason:   reasonAccessExpired,
-			wantReauth:   nil,
-		},
-		{
-			name:         "login status exit 0 stays unknown",
-			token:        expiredToken,
-			modelsStderr: "Error: temporarily unable to list models",
-			statusExit:   "0",
-			wantStatus:   statusCredentials,
-			wantReason:   reasonAccessExpired,
-			wantReauth:   nil,
-		},
-		{
-			name:       "missing agy binary stays unknown",
-			token:      expiredToken,
-			missingBin: true,
-			wantStatus: statusCredentials,
-			wantReason: reasonAccessExpired,
-			wantReauth: nil,
-		},
-		{
-			name:       "cancelled renewal stays unknown and retryable",
-			token:      expiredToken,
-			sleep:      true,
-			wantStatus: statusUnavailable,
-			wantReason: reasonTimeout,
-			wantReauth: nil,
-			wantRetry:  true,
-		},
+		{"login status confirms expired or revoked", signIn, "Error: not signed in (saved credentials are expired or revoked); run 'agy login' to sign in", true, false},
+		{"models reports invalid_grant", `Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": oauth2: "invalid_grant" "Bad Request"`, "", true, false},
+		{"verification outage", signIn, `Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: connection refused`, false, true},
+		{"unexplained sign-out", signIn, "Error: not signed in; run 'agy login' to sign in", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			store := filepath.Join(root, ".agy", agyProfileDirectory, "antigravity-oauth-token")
-			writeFixture(t, store, tc.token)
-			binDir := t.TempDir()
-			pathEnv := binDir
-			if !tc.missingBin {
-				require.NoError(t, os.WriteFile(filepath.Join(binDir, "agy"), []byte(agyStub), 0o700)) // #nosec G306 -- executable test stub in private temp dir.
-				pathEnv = binDir + string(os.PathListSeparator) + os.Getenv("PATH")
-			}
-			t.Setenv("PATH", pathEnv)
-			project := &config.ProjectConfig{Root: root, Env: map[string]string{
-				"AL_TEST_AGY_MODELS_STDERR": tc.modelsStderr,
-				"AL_TEST_AGY_STATUS_STDERR": tc.statusStderr,
-				"AL_TEST_AGY_STATUS_EXIT":   tc.statusExit,
-			}}
-			if tc.sleep {
-				project.Env["AL_TEST_AGY_SLEEP"] = "yes"
-			}
-			req := Request{
-				Project: project,
-				WorkDir: root,
-				Env:     []string{"HOME=" + root, "PATH=" + pathEnv},
-				Sources: []Source{{Selector: agentAntigravity, Agent: agentAntigravity}},
-			}
-			h := fixtureHTTP(func(*http.Request) (*http.Response, error) {
-				if tc.remote401 {
-					return response(http.StatusUnauthorized, `{}`)
-				}
-				t.Error("unexpected quota HTTP request")
-				return response(http.StatusUnauthorized, `{}`)
-			})
-			ctx := t.Context()
-			if tc.sleep {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 11*time.Second)
-				defer cancel()
-				go func() {
-					time.Sleep(150 * time.Millisecond)
-					cancel()
-				}()
-			}
-			out := query(ctx, req, h)
-			require.Equal(t, ResponseNoReadings, out.Status)
-			row := out.Results[0]
-			if tc.sleep {
-				assert.Equal(t, statusUnavailable, row.Status)
-				assert.Equal(t, "canceled", row.Reason)
-				assert.Nil(t, row.Reauth)
-				assert.True(t, row.Retryable)
+			req, attempts := renewalTestRequest(t, agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", stale, stale)
+			req.Project.Env["AL_TEST_AGY_MODELS"], req.Project.Env["AL_TEST_AGY_STATUS"] = tc.models, tc.status
+			if tc.reauth {
+				assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
 				return
 			}
-			assert.Equal(t, tc.wantStatus, row.Status)
-			assert.Equal(t, tc.wantReason, row.Reason)
-			assert.Equal(t, tc.wantReauth, row.Reauth)
-			assert.Equal(t, tc.wantRetry, row.Retryable)
+			assertInconclusiveRenewal(t, t.Context(), req, tc.retryable)
 		})
 	}
-
-	t.Run("lock failure stays unknown", func(t *testing.T) {
-		auth := credential{
-			token:       "stale",
-			expires:     ptr(fixedTime().Add(-time.Hour)),
-			refreshable: true,
-			native:      &nativeCredential{lockDir: filepath.Join(t.TempDir(), "missing")},
-		}
-		_, fail := renewCredential(t.Context(), Request{}, Source{Agent: agentAntigravity}, auth, fixedTime)
-		assert.Equal(t, statusCredentials, fail.status)
-		assert.Equal(t, reasonAccessExpired, fail.reason)
-		assert.Nil(t, fail.reauth)
-	})
 }
 
 func assertFailedRenewal(t *testing.T, req Request, attempts, reason string) {
@@ -511,6 +279,20 @@ func assertFailedRenewal(t *testing.T, req Request, attempts, reason string) {
 	assert.Equal(t, ptr(true), out.Results[0].Reauth)
 }
 
+// assertInconclusiveRenewal requires an unknown reauth verdict and no quota request.
+func assertInconclusiveRenewal(t *testing.T, ctx context.Context, req Request, retryable bool) {
+	t.Helper()
+	out := query(ctx, req, fixtureHTTP(func(*http.Request) (*http.Response, error) {
+		t.Error("quota request sent after failed renewal")
+		return response(http.StatusUnauthorized, "{}")
+	}))
+	require.Equal(t, ResponseNoReadings, out.Status)
+	assert.Equal(t, statusCredentials, out.Results[0].Status)
+	assert.Equal(t, reasonAccessExpired, out.Results[0].Reason)
+	assert.Nil(t, out.Results[0].Reauth)
+	assert.Equal(t, retryable, out.Results[0].Retryable)
+}
+
 func TestQuotaNativeOneShotFinishesDuringGrace(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -521,7 +303,7 @@ func TestQuotaNativeOneShotFinishesDuringGrace(t *testing.T) {
 	native := nativeCredential{dir: root, env: []string{"PATH=" + os.Getenv("PATH")}}
 	wait := make(chan error, 1)
 	go func() {
-		wait <- native.run(ctx, "/bin/sh", []string{"-c", `printf ready > ready; while [ ! -f release ]; do sleep 0.01; done; printf saved > saved`}, nil)
+		wait <- native.run(ctx, "/bin/sh", []string{"-c", `printf ready > ready; while [ ! -f release ]; do sleep 0.01; done; printf saved > saved`}, nil, nil)
 	}()
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(ready)

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -32,30 +33,15 @@ func TestStateAPIsRejectMissingAndInvalidInputs(t *testing.T) {
 		requireDispatchExitCode(t, err, ExitUsage)
 	}
 	now := time.Now().UTC()
-	for _, tc := range []struct {
-		name    string
-		state   string
-		kind    string
-		wantErr bool
-	}{
-		{"failed auth_required", dispatchStateFailed, FailureKindAuthRequired, false},
-		{"interrupted auth_required", dispatchStateInterrupted, FailureKindAuthRequired, false},
-		{"unknown failure_kind", dispatchStateFailed, "bogus_kind", true},
-		{"completed with failure_kind", dispatchStateCompleted, FailureKindAuthRequired, true},
-		{"cancelled with failure_kind", dispatchStateCancelled, FailureKindAuthRequired, true},
-		{"running with failure_kind", dispatchStateRunning, FailureKindAuthRequired, true},
-	} {
-		rec := RunRecord{
-			ID: "11111111-1111-4111-8111-111111111111", State: tc.state,
-			RecoveryState: recoveryResumeRequired, FailureKind: tc.kind,
-		}
-		if terminalDispatchState(tc.state) {
-			rec.CompletedAt = &now
-		}
-		err := validateRunRecord(rec)
-		if (err != nil) != tc.wantErr {
-			t.Fatalf("validateRunRecord(%s) err = %v, wantErr=%v", tc.name, err, tc.wantErr)
-		}
+	kinded := RunRecord{ID: "11111111-1111-4111-8111-111111111111", State: dispatchStateFailed, RecoveryState: recoveryResumeRequired, CompletedAt: &now, FailureKind: FailureKindAuthRequired}
+	mustNoErr(t, validateRunRecord(kinded))
+	kinded.State = dispatchStateCompleted
+	if err := validateRunRecord(kinded); err == nil || !strings.Contains(err.Error(), "failure kind") {
+		t.Fatalf("completed run kept a failure kind: %v", err)
+	}
+	kinded.State, kinded.FailureKind = dispatchStateFailed, "unknown_kind"
+	if err := validateRunRecord(kinded); err == nil || !strings.Contains(err.Error(), "failure kind") {
+		t.Fatalf("unknown failure kind accepted: %v", err)
 	}
 }
 

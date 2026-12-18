@@ -135,11 +135,8 @@ func withFailureKind(err error, kind string) error {
 }
 
 func failureKindFromError(err error) string {
-	if err == nil {
-		return ""
-	}
 	var tagged *failureKindError
-	if errors.As(err, &tagged) && tagged.kind != "" {
+	if errors.As(err, &tagged) {
 		return tagged.kind
 	}
 	var rpcErr *acpRPCError

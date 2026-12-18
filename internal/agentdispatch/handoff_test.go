@@ -935,11 +935,7 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 			require.Equal(t, tc.want, got.PromptDelivery)
 			require.Equal(t, tc.want == promptDelivered, got.ResumableSessionConfirmed)
 			wantFailureKind := FailureKindAuthRequired
-			if tc.name == "other structured error" ||
-				tc.name == "auth failure superseded by rate_limit result" ||
-				tc.name == "auth failure superseded by rate_limit without result" ||
-				tc.name == "foreign session auth failure" ||
-				tc.name == "nested subagent auth failure" {
+			if strings.Contains(tc.name, "rate_limit") || tc.name == "other structured error" || tc.name == "foreign session auth failure" || tc.name == "nested subagent auth failure" {
 				wantFailureKind = ""
 			}
 			require.Equal(t, wantFailureKind, got.FailureKind)

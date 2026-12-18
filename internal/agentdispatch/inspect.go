@@ -105,6 +105,7 @@ func inspectResultFromRecord(root string, record RunRecord) InspectResult {
 		InvocationID:           record.ID,
 		State:                  state,
 		Error:                  reason,
+		FailureKind:            record.FailureKind,
 		LastActivityAt:         record.LastActivityAt,
 		LastOutputAt:           record.LastOutputAt,
 		TerminationConfirmed:   record.TerminationConfirmed,
@@ -113,9 +114,6 @@ func inspectResultFromRecord(root string, record RunRecord) InspectResult {
 
 		PromptDelivery:            record.promptDelivery(),
 		ResumableSessionConfirmed: record.confirmedSessionID(root) != "",
-	}
-	if state == dispatchStateFailed {
-		result.FailureKind = record.FailureKind
 	}
 	if record.State == dispatchStateReserved {
 		result.ReservationExpiresAt = record.ReservationExpiresAt
@@ -153,11 +151,10 @@ func Output(request OutputRequest) error {
 	if err != nil {
 		return wrapExitError(ExitConfig, "read dispatch output", err)
 	}
-	inspection := inspectResultFromRecord(request.Root, record)
 	return writeJSONResult(writerOrDiscard(request.Stdout), OutputResult{
 		Handle: record.Name, InvocationID: record.ID, Artifact: artifact,
 		Content: page.Content, Truncated: page.Truncated, Offset: page.Offset, NextOffset: page.NextOffset, SizeBytes: page.SizeBytes,
-		State: inspection.State, FailureKind: inspection.FailureKind, TerminationConfirmed: record.TerminationConfirmed,
+		State: inspectResultFromRecord(request.Root, record).State, FailureKind: record.FailureKind, TerminationConfirmed: record.TerminationConfirmed,
 	})
 }
 

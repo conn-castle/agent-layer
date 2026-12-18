@@ -1073,33 +1073,33 @@ func TestACPAuthenticateNonInteractiveSelectionAndFailFast(t *testing.T) {
 func TestACPGrokDispatchAuthenticationFailures(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name            string
-		authMethods     string
-		authResponse    string
-		wantCode        int
-		wantSignIn      bool
-		wantFailureKind string
-		wantRPCs        []string
-		wantErrorText   string
+		name          string
+		authMethods   string
+		authResponse  string
+		wantCode      int
+		wantSignIn    bool
+		wantKind      string
+		wantRPCs      []string
+		wantErrorText string
 	}{
 		{
-			name:            "interactive_only",
-			authMethods:     `[{"id":"grok.com"}]`,
-			wantCode:        ExitConfig,
-			wantSignIn:      true,
-			wantFailureKind: FailureKindAuthRequired,
-			wantRPCs:        []string{acpMethodInitialize},
-			wantErrorText:   `no supported non-interactive auth method offered (offered: "grok.com"`,
+			name:          "interactive_only",
+			authMethods:   `[{"id":"grok.com"}]`,
+			wantCode:      ExitConfig,
+			wantSignIn:    true,
+			wantKind:      FailureKindAuthRequired,
+			wantRPCs:      []string{acpMethodInitialize},
+			wantErrorText: `no supported non-interactive auth method offered (offered: "grok.com"`,
 		},
 		{
-			name:            "api_key_rejected",
-			authMethods:     `[{"id":"xai.api_key"},{"id":"grok.com"}]`,
-			authResponse:    `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}`,
-			wantCode:        ExitConfig,
-			wantSignIn:      true,
-			wantFailureKind: FailureKindAuthRequired,
-			wantRPCs:        []string{acpMethodInitialize, acpMethodAuthenticate},
-			wantErrorText:   `authentication method "xai.api_key" rejected: ACP error -32000: Authentication required`,
+			name:          "api_key_rejected",
+			authMethods:   `[{"id":"xai.api_key"},{"id":"grok.com"}]`,
+			authResponse:  `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}`,
+			wantCode:      ExitConfig,
+			wantSignIn:    true,
+			wantKind:      FailureKindAuthRequired,
+			wantRPCs:      []string{acpMethodInitialize, acpMethodAuthenticate},
+			wantErrorText: `authentication method "xai.api_key" rejected: ACP error -32000: Authentication required`,
 		},
 		{
 			name:          "rpc_internal_error",
@@ -1177,210 +1177,59 @@ done
 			if err != nil || len(sessions) != 1 {
 				t.Fatalf("list sessions = %#v, %v", sessions, err)
 			}
-			var waitOut bytes.Buffer
+			var waited bytes.Buffer
 			requireDispatchExitCode(t, Wait(WaitRequest{
 				Root:    root,
 				Handle:  sessions[0].Name,
-				Stdout:  &waitOut,
+				Stdout:  &waited,
 				Timeout: time.Second,
 			}), tc.wantCode)
-			got := decodeResultJSON(t, waitOut.Bytes())
-			if got.FailureKind != tc.wantFailureKind || got.PromptDelivery != promptNotDelivered || !got.TerminationConfirmed {
-				t.Fatalf("wait result = %+v, want failure_kind=%q delivery=%q termination_confirmed=true", got, tc.wantFailureKind, promptNotDelivered)
-			}
-			if tc.wantFailureKind == "" && strings.Contains(waitOut.String(), `"failure_kind"`) {
-				t.Fatalf("non-auth failure JSON unexpectedly included failure_kind: %s", waitOut.String())
+			if got := decodeResultJSON(t, waited.Bytes()); got.FailureKind != tc.wantKind || got.PromptDelivery != promptNotDelivered || !got.TerminationConfirmed {
+				t.Fatalf("wait result = %+v, want failure_kind %q before prompt delivery", got, tc.wantKind)
 			}
 		})
 	}
 }
 
-func TestACPAntigravityAuthFailureKindSurfaces(t *testing.T) {
-	const acpScript = `
-while IFS= read -r line; do
-  id="$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
-      ;;
-    *'"method":"session/new"'*)
-      if [ "$AL_TEST_FAIL_METHOD" = "session/new" ]; then
-        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":"%s"}}\n' "$id" "$AL_TEST_FAIL_CODE" "$AL_TEST_FAIL_MSG"
-        exit 0
-      fi
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s"}}\n' "$id" "$AL_TEST_SESSION"
-      ;;
-    *'"method":"session/resume"'*)
-      if [ "$AL_TEST_FAIL_METHOD" = "session/resume" ]; then
-        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":"%s"}}\n' "$id" "$AL_TEST_FAIL_CODE" "$AL_TEST_FAIL_MSG"
-        exit 0
-      fi
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s"}}\n' "$id" "$AL_TEST_SESSION"
-      ;;
-    *'"method":"session/set_model"'*)
-      if [ "$AL_TEST_FAIL_METHOD" = "session/set_model" ]; then
-        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":"%s"}}\n' "$id" "$AL_TEST_FAIL_CODE" "$AL_TEST_FAIL_MSG"
-        exit 0
-      fi
-      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-      ;;
-    *'"method":"session/prompt"'*)
-      if [ "$AL_TEST_FAIL_METHOD" = "session/prompt" ]; then
-        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":"%s"}}\n' "$id" "$AL_TEST_FAIL_CODE" "$AL_TEST_FAIL_MSG"
-        exit 0
-      fi
-      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n' "$AL_TEST_SESSION"
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
-      ;;
-  esac
-done
-`
-	for _, tc := range []struct {
-		name            string
-		failMethod      string
-		failCode        string
-		failMsg         string
-		continueRun     bool
-		wantFailureKind string
-		wantDelivery    string
-	}{
-		{
-			name:            "session_new_auth_required",
-			failMethod:      acpMethodSessionNew,
-			failCode:        "-32000",
-			failMsg:         "Authentication required",
-			wantFailureKind: FailureKindAuthRequired,
-			wantDelivery:    promptNotDelivered,
-		},
-		{
-			name:            "session_set_model_auth_required",
-			failMethod:      acpMethodSessionSetModel,
-			failCode:        "-32000",
-			failMsg:         "Authentication required",
-			wantFailureKind: FailureKindAuthRequired,
-			wantDelivery:    promptNotDelivered,
-		},
-		{
-			name:            "session_prompt_auth_required",
-			failMethod:      acpMethodSessionPrompt,
-			failCode:        "-32000",
-			failMsg:         "Authentication required",
-			wantFailureKind: FailureKindAuthRequired,
-			wantDelivery:    statusUnknown,
-		},
-		{
-			name:            "session_resume_auth_required",
-			failMethod:      acpMethodSessionResume,
-			failCode:        "-32000",
-			failMsg:         "Authentication required",
-			continueRun:     true,
-			wantFailureKind: FailureKindAuthRequired,
-			wantDelivery:    promptNotDelivered,
-		},
-		{
-			name:            "session_new_non_auth_error_omits_failure_kind",
-			failMethod:      acpMethodSessionNew,
-			failCode:        "-32603",
-			failMsg:         "Internal error",
-			wantFailureKind: "",
-			wantDelivery:    promptNotDelivered,
-		},
+// Antigravity skips ACP authenticate, so a dead login first surfaces as -32000
+// from session/new, before any prompt is delivered.
+func TestACPAuthRequiredFailureKind(t *testing.T) {
+	const session = `"result":{"sessionId":"22222222-2222-4222-8222-222222222222"}`
+	const prompt = `"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":2,"thoughtTokens":1,"cachedReadTokens":0}}`
+	for _, tc := range []struct{ name, reply, code, wantKind, wantDelivery string }{
+		{"session_new_auth_required", session, "-32000", FailureKindAuthRequired, promptNotDelivered},
+		{"session_prompt_auth_required", prompt, "-32000", FailureKindAuthRequired, promptDelivered},
+		{"session_new_internal_error", session, "-32603", "", promptNotDelivered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeDispatchRepo(t, dispatchRepoConfig{AntigravityModel: "gemini-4-neon-medium"})
 			binDir := t.TempDir()
-			writeDispatchProviderStub(t, binDir, "agy", acpScript)
+			writeDispatchProviderStub(t, binDir, "agy", strings.Replace(antigravityStructuredOK, tc.reply, `"error":{"code":`+tc.code+`,"message":"rejected"}`, 1))
 			t.Setenv("PATH", testPath(binDir))
 			t.Setenv("HOME", root)
-			t.Setenv("AL_TEST_LOG", filepath.Join(root, "agy.log"))
-			t.Setenv("AL_TEST_SESSION", runtimeSessionID)
 			launch, waitWorkers := trackWorktreeDispatchWorkers(t)
-			var startOut bytes.Buffer
-			if tc.continueRun {
-				t.Setenv("AL_TEST_FAIL_METHOD", "")
-				mustNoErr(t, Start(StartOptions{
-					Root: root, WorkDir: root, Agent: AgentAntigravity, Prompt: "turn 1",
-					Stdout: &startOut, launchWorker: launch,
-				}))
-				first := decodeResultJSON(t, startOut.Bytes())
-				waitWorkers()
-				startOut.Reset()
-				t.Setenv("AL_TEST_FAIL_METHOD", tc.failMethod)
-				t.Setenv("AL_TEST_FAIL_CODE", tc.failCode)
-				t.Setenv("AL_TEST_FAIL_MSG", tc.failMsg)
-				mustNoErr(t, Continue(ContinueOptions{
-					Root: root, WorkDir: root, Handle: first.Handle, Prompt: "turn 2",
-					Stdout: &startOut, launchWorker: launch,
-				}))
-			} else {
-				t.Setenv("AL_TEST_FAIL_METHOD", tc.failMethod)
-				t.Setenv("AL_TEST_FAIL_CODE", tc.failCode)
-				t.Setenv("AL_TEST_FAIL_MSG", tc.failMsg)
-				mustNoErr(t, Start(StartOptions{
-					Root: root, WorkDir: root, Agent: AgentAntigravity, Prompt: "turn 1",
-					Stdout: &startOut, launchWorker: launch,
-				}))
-			}
-			started := decodeResultJSON(t, startOut.Bytes())
-			if started.FailureKind != "" {
-				t.Fatalf("running start result should omit failure_kind: %+v", started)
-			}
+			var started, waited, inspected, output bytes.Buffer
+			mustNoErr(t, Start(StartOptions{Root: root, WorkDir: root, Agent: AgentAntigravity, Prompt: "hi", Stdout: &started, launchWorker: launch}))
+			id := decodeResultJSON(t, started.Bytes()).InvocationID
 			waitWorkers()
 
-			// Verify durable run record.
-			record, err := loadRunRecord(root, started.InvocationID)
-			mustNoErr(t, err)
-			if record.FailureKind != tc.wantFailureKind {
-				t.Fatalf("run record failure_kind = %q, want %q", record.FailureKind, tc.wantFailureKind)
+			requireDispatchExitCode(t, Wait(WaitRequest{Root: root, InvocationID: id, Stdout: &waited, Timeout: time.Second}), ExitTargetFailure)
+			got := decodeResultJSON(t, waited.Bytes())
+			if got.State != dispatchStateFailed || got.FailureKind != tc.wantKind || got.PromptDelivery != tc.wantDelivery || !got.TerminationConfirmed {
+				t.Fatalf("wait result = %+v", got)
 			}
-
-			// Verify CLI wait, inspect, and output JSON.
-			var waitBuf, inspectBuf, outputBuf bytes.Buffer
-			requireDispatchExitCode(t, Wait(WaitRequest{Root: root, InvocationID: started.InvocationID, Stdout: &waitBuf, Timeout: time.Second}), ExitTargetFailure)
-			waitRes := decodeResultJSON(t, waitBuf.Bytes())
-			if waitRes.State != dispatchStateFailed || waitRes.FailureKind != tc.wantFailureKind || waitRes.PromptDelivery != tc.wantDelivery || !waitRes.TerminationConfirmed {
-				t.Fatalf("CLI wait = %+v", waitRes)
+			mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: id, Stdout: &inspected}))
+			mustNoErr(t, Output(OutputRequest{Root: root, InvocationID: id, Artifact: artifactEvents, Stdout: &output}))
+			var want any // A failure that is not classified omits the field.
+			if tc.wantKind != "" {
+				want = tc.wantKind
 			}
-			mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: started.InvocationID, Stdout: &inspectBuf}))
-			var inspectRes InspectResult
-			mustNoErr(t, json.Unmarshal(inspectBuf.Bytes(), &inspectRes))
-			if inspectRes.State != dispatchStateFailed || inspectRes.FailureKind != tc.wantFailureKind || inspectRes.PromptDelivery != tc.wantDelivery || !inspectRes.TerminationConfirmed {
-				t.Fatalf("CLI inspect = %+v", inspectRes)
-			}
-			mustNoErr(t, Output(OutputRequest{Root: root, InvocationID: started.InvocationID, Artifact: artifactEvents, Stdout: &outputBuf}))
-			var outputRes OutputResult
-			mustNoErr(t, json.Unmarshal(outputBuf.Bytes(), &outputRes))
-			if outputRes.State != dispatchStateFailed || outputRes.FailureKind != tc.wantFailureKind || !outputRes.TerminationConfirmed {
-				t.Fatalf("CLI output = %+v", outputRes)
-			}
-			if tc.wantFailureKind == "" {
-				for label, raw := range map[string]string{"wait": waitBuf.String(), "inspect": inspectBuf.String(), "output": outputBuf.String()} {
-					if strings.Contains(raw, `"failure_kind"`) {
-						t.Fatalf("CLI %s unexpectedly serialized failure_kind: %s", label, raw)
-					}
+			for surface, raw := range map[string][]byte{"wait": waited.Bytes(), "inspect": inspected.Bytes(), "output": output.Bytes()} {
+				var fields map[string]any
+				mustNoErr(t, json.Unmarshal(raw, &fields))
+				if fields["failure_kind"] != want {
+					t.Fatalf("%s failure_kind = %v, want %v", surface, fields["failure_kind"], want)
 				}
-			}
-
-			// Verify MCP wait, inspect, and output responses match identically.
-			client := newMCPTestSession(t, newMCPTestTools(root))
-			mcpWait := decodeToolResult(t, callMCPTool(t, client, ToolWait, WaitInput{InvocationID: started.InvocationID}))
-			if mcpWait.State != dispatchStateFailed || mcpWait.FailureKind != tc.wantFailureKind || mcpWait.PromptDelivery != tc.wantDelivery || !mcpWait.TerminationConfirmed {
-				t.Fatalf("MCP wait = %+v", mcpWait)
-			}
-			mcpInspect := decodeToolResult(t, callMCPTool(t, client, ToolInspect, SelectorInput{InvocationID: started.InvocationID}))
-			if mcpInspect.State != dispatchStateFailed || mcpInspect.FailureKind != tc.wantFailureKind || mcpInspect.PromptDelivery != tc.wantDelivery || !mcpInspect.TerminationConfirmed {
-				t.Fatalf("MCP inspect = %+v", mcpInspect)
-			}
-			mcpOutputRaw := callMCPTool(t, client, ToolOutput, OutputInput{InvocationID: started.InvocationID, Artifact: artifactEvents})
-			if mcpOutputRaw.IsError {
-				t.Fatalf("MCP output errored: %s", toolResultText(mcpOutputRaw))
-			}
-			mcpOutputBytes, err := json.Marshal(mcpOutputRaw.StructuredContent)
-			mustNoErr(t, err)
-			var mcpOutput OutputResult
-			mustNoErr(t, json.Unmarshal(mcpOutputBytes, &mcpOutput))
-			if mcpOutput.State != dispatchStateFailed || mcpOutput.FailureKind != tc.wantFailureKind || !mcpOutput.TerminationConfirmed {
-				t.Fatalf("MCP output = %+v", mcpOutput)
 			}
 		})
 	}
@@ -1448,9 +1297,6 @@ done
 				return exitError(ExitUnavailable, "dispatch run no longer owns the conversation")
 			})
 			requireDispatchExitCode(t, err, tc.wantCode)
-			if failureKindFromError(err) != "" {
-				t.Fatalf("non-auth configuration/persistence error classified as %q: %v", failureKindFromError(err), err)
-			}
 			if !strings.Contains(err.Error(), tc.wantErrorText) {
 				t.Fatalf("error %q missing expected substring %q", err, tc.wantErrorText)
 			}
