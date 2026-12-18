@@ -394,6 +394,13 @@ func validateBackups(stagingRoot string, targets Targets, doc Document, movedBac
 		if err := check(ConfigBackupName, "", false, true); err != nil {
 			return err
 		}
+		if rollback && targets.ConfigPath != "" {
+			if info, err := os.Lstat(targets.ConfigPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("an interrupted skill import could not be fully rolled back: %s is a symbolic link; preserve recovery evidence and repair the path before retrying", targets.ConfigPath)
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("cannot inspect %s before rollback: %w", targets.ConfigPath, err)
+			}
+		}
 	}
 	if doc.LockExisted {
 		if err := check(LockBackupName, "", false, true); err != nil {

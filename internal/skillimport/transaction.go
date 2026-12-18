@@ -237,6 +237,13 @@ func (t *transaction) prepareJournal() error {
 	}
 
 	if t.configRaw != nil {
+		info, statErr := os.Lstat(t.paths.ConfigPath)
+		if statErr != nil {
+			return fmt.Errorf("failed to inspect %s: %w", t.paths.ConfigPath, statErr)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("cannot write %s: must be a regular unlinked file", t.paths.ConfigPath)
+		}
 		previous, readErr := os.ReadFile(t.paths.ConfigPath) // #nosec G304 -- resolved repository configuration path.
 		if readErr != nil {
 			return fmt.Errorf("failed to read %s: %w", t.paths.ConfigPath, readErr)
