@@ -635,10 +635,29 @@ func isolatedAuthInvalidError(agent string) error {
 }
 
 func checkIsolatedTokenFresh(agent string, exp *time.Time, now time.Time) error {
-	if exp != nil && !exp.After(now.Add(isolatedAuthMinRemaining)) {
+	if exp == nil {
+		return isolatedAuthInvalidError(agent)
+	}
+	if !exp.After(now.Add(isolatedAuthMinRemaining)) {
 		return isolatedAuthExpiredError(agent)
 	}
 	return nil
+}
+
+func hasJSONValue(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+// resolveIsolatedTokenExpiry extracts an expiry from a provider timestamp field
+// (failing when the field is present but malformed) or falls back to a JWT exp
+// claim when the timestamp field is omitted.
+func resolveIsolatedTokenExpiry(raw json.RawMessage, token string) (*time.Time, bool) {
+	if hasJSONValue(raw) {
+		exp := parseIsolatedTimestamp(raw)
+		return exp, exp != nil
+	}
+	return parseIsolatedJWTExpiry(token), true
 }
 
 func validateIsolatedClaudeAuth(raw []byte, now time.Time) error {
@@ -651,9 +670,9 @@ func validateIsolatedClaudeAuth(raw []byte, now time.Time) error {
 	if json.Unmarshal(raw, &data) != nil || strings.TrimSpace(data.OAuth.Access) == "" {
 		return isolatedAuthInvalidError(AgentClaude)
 	}
-	exp := parseIsolatedTimestamp(data.OAuth.Expires)
-	if exp == nil {
-		exp = parseIsolatedJWTExpiry(data.OAuth.Access)
+	exp, ok := resolveIsolatedTokenExpiry(data.OAuth.Expires, data.OAuth.Access)
+	if !ok {
+		return isolatedAuthInvalidError(AgentClaude)
 	}
 	return checkIsolatedTokenFresh(AgentClaude, exp, now)
 }
@@ -667,6 +686,12 @@ func validateIsolatedCodexAuth(raw []byte, now time.Time) error {
 		} `json:"tokens"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
+		return isolatedAuthInvalidError(AgentCodex)
+	}
+	// Reject any auth.json carrying an API key (including legacy mixed files
+	// with omitted auth_mode) so isolated subscription jobs never mount an
+	// unrelated API key into the sandbox.
+	if strings.TrimSpace(data.APIKey) != "" {
 		return isolatedAuthInvalidError(AgentCodex)
 	}
 	switch data.Mode {
@@ -691,9 +716,9 @@ func validateIsolatedAntigravityAuth(raw []byte, now time.Time) error {
 	if json.Unmarshal(raw, &data) != nil || data.Method != "consumer" || strings.TrimSpace(data.Token.Access) == "" {
 		return isolatedAuthInvalidError(AgentAntigravity)
 	}
-	exp := parseIsolatedTimestamp(data.Token.Expires)
-	if exp == nil {
-		exp = parseIsolatedJWTExpiry(data.Token.Access)
+	exp, ok := resolveIsolatedTokenExpiry(data.Token.Expires, data.Token.Access)
+	if !ok {
+		return isolatedAuthInvalidError(AgentAntigravity)
 	}
 	return checkIsolatedTokenFresh(AgentAntigravity, exp, now)
 }
@@ -721,9 +746,9 @@ func validateIsolatedGrokAuth(raw []byte, now time.Time) error {
 		if entry.Issuer != "" && strings.TrimRight(entry.Issuer, "/") != isolatedGrokOIDCIssuer {
 			continue
 		}
-		exp := parseIsolatedTimestamp(entry.Expires)
-		if exp == nil {
-			exp = parseIsolatedJWTExpiry(entry.Key)
+		exp, ok := resolveIsolatedTokenExpiry(entry.Expires, entry.Key)
+		if !ok {
+			return isolatedAuthInvalidError(AgentGrok)
 		}
 		if err := checkIsolatedTokenFresh(AgentGrok, exp, now); err != nil {
 			return err
@@ -741,6 +766,7 @@ func validateIsolatedMuseAuth(raw []byte, now time.Time) error {
 		Providers struct {
 			Meta struct {
 				Access    string          `json:"access_token"`
+				Refresh   string          `json:"refresh_token"`
 				Mechanism string          `json:"mechanism"`
 				Storage   string          `json:"storage"`
 				Expires   json.RawMessage `json:"expires_at"`
@@ -754,9 +780,16 @@ func validateIsolatedMuseAuth(raw []byte, now time.Time) error {
 	if meta.Mechanism != "oauth" || meta.Storage == "keychain" || strings.TrimSpace(meta.Access) == "" {
 		return isolatedAuthInvalidError(AgentMuse)
 	}
-	exp := parseIsolatedTimestamp(meta.Expires)
-	if exp == nil {
-		exp = parseIsolatedJWTExpiry(meta.Access)
+	exp, ok := resolveIsolatedTokenExpiry(meta.Expires, meta.Access)
+	if !ok {
+		return isolatedAuthInvalidError(AgentMuse)
+	}
+	// Native file-backed Muse OAuth logins without a refresh_token store an
+	// opaque bearer token with no local expires_at and cannot rotate a host
+	// refresh token. Refreshable logins or files supplying expires_at still
+	// require verifiable freshness.
+	if exp == nil && strings.TrimSpace(meta.Refresh) == "" {
+		return nil
 	}
 	return checkIsolatedTokenFresh(AgentMuse, exp, now)
 }

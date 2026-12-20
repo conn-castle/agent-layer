@@ -1365,6 +1365,40 @@ func TestIsolatedPersistedSandboxValidationAndVersionProbe(t *testing.T) {
 		t.Fatalf("isolated prepareFresh executed host PATH binary directly instead of bwrap")
 	}
 	assertFileContains(t, capabilityCachePath(root), `"claude:isolated"`)
+
+	// 4. Auth validation rejects mixed Codex API-key credentials and missing or
+	// malformed expiry timestamps with FailureKindAuthRequired.
+	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	freshJWT := "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, fixedNow.Add(2*time.Hour).Unix()))) + ".sig"
+	for _, tc := range []struct {
+		name, agent, raw string
+		wantOK           bool
+	}{
+		{"codex_mixed_legacy_api_key", AgentCodex, fmt.Sprintf(`{"OPENAI_API_KEY":"sk-test","tokens":{"access_token":%q}}`, freshJWT), false},
+		{"codex_mixed_chatgpt_api_key", AgentCodex, fmt.Sprintf(`{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-test","tokens":{"access_token":%q}}`, freshJWT), false},
+		{"codex_undecodable_jwt", AgentCodex, `{"auth_mode":"chatgpt","tokens":{"access_token":"opaque.bad-payload.sig"}}`, false},
+		{"claude_missing_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok"}}`, false},
+		{"claude_malformed_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok","expiresAt":"not-a-date"}}`, false},
+		{"claude_zero_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok","expiresAt":0}}`, false},
+		{"agy_missing_expiry", AgentAntigravity, `{"auth_method":"consumer","token":{"access_token":"opaque-tok"}}`, false},
+		{"agy_malformed_expiry", AgentAntigravity, `{"auth_method":"consumer","token":{"access_token":"opaque-tok","expiry":"bad"}}`, false},
+		{"grok_missing_expiry", AgentGrok, `{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"opaque-tok"}}`, false},
+		{"grok_malformed_expiry", AgentGrok, `{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"opaque-tok","expires_at":"bad"}}`, false},
+		{"muse_malformed_expiry", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok","expires_at":"bad"}}}`, false},
+		{"muse_refreshable_missing_expiry", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok","refresh_token":"ref"}}}`, false},
+		{"muse_non_refreshable_opaque", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok"}}}`, true},
+	} {
+		err := validateIsolatedAuthBytes(tc.agent, []byte(tc.raw), fixedNow)
+		if tc.wantOK {
+			if err != nil {
+				t.Fatalf("%s: unexpected err=%v", tc.name, err)
+			}
+			continue
+		}
+		if err == nil || failureKindFromError(err) != FailureKindAuthRequired {
+			t.Fatalf("%s: err=%v (kind=%q), want FailureKindAuthRequired", tc.name, err, failureKindFromError(err))
+		}
+	}
 }
 
 func TestCodexIsolatedAppServerProtocol(t *testing.T) {
