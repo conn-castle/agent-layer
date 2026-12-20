@@ -1381,6 +1381,10 @@ func TestIsolatedPersistedSandboxValidationAndVersionProbe(t *testing.T) {
 		{"claude_missing_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok"}}`, false},
 		{"claude_malformed_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok","expiresAt":"not-a-date"}}`, false},
 		{"claude_zero_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok","expiresAt":0}}`, false},
+		{"claude_mcp_oauth_access_token", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","accessToken":"third-party-tok"}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
+		{"claude_mcp_oauth_refresh_token", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","accessToken":"","refreshToken":"third-party-ref"}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
+		{"claude_unexpected_top_key", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"extraCreds":{"apiKey":"sk"}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
+		{"claude_empty_mcp_oauth_discovery", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","serverUrl":"https://mcp.example.com","accessToken":"","discoveryState":{"tokenlessRejectedAt":123}}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), true},
 		{"agy_missing_expiry", AgentAntigravity, `{"auth_method":"consumer","token":{"access_token":"opaque-tok"}}`, false},
 		{"agy_malformed_expiry", AgentAntigravity, `{"auth_method":"consumer","token":{"access_token":"opaque-tok","expiry":"bad"}}`, false},
 		{"grok_missing_expiry", AgentGrok, `{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"opaque-tok"}}`, false},
@@ -1392,7 +1396,9 @@ func TestIsolatedPersistedSandboxValidationAndVersionProbe(t *testing.T) {
 		{"grok_single_valid_oidc", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli","key":"opaque-tok","expires_at":%q}}`, freshExpRFC), true},
 		{"muse_malformed_expiry", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok","expires_at":"bad"}}}`, false},
 		{"muse_refreshable_missing_expiry", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok","refresh_token":"ref"}}}`, false},
-		{"muse_non_refreshable_opaque", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok"}}}`, true},
+		{"muse_extra_provider", AgentMuse, `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok"},"openai":{"api_key":"sk-other"}}}`, false},
+		{"muse_unexpected_top_key", AgentMuse, `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok"}},"extra":{"secret":"val"}}`, false},
+		{"muse_non_refreshable_opaque", AgentMuse, `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok"}}}`, true},
 	} {
 		err := validateIsolatedAuthBytes(tc.agent, []byte(tc.raw), fixedNow)
 		if tc.wantOK {

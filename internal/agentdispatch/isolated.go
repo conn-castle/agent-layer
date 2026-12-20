@@ -649,6 +649,14 @@ func hasJSONValue(raw json.RawMessage) bool {
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
+func isEmptyJSONValue(raw json.RawMessage) bool {
+	if !hasJSONValue(raw) {
+		return true
+	}
+	var s string
+	return json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) == ""
+}
+
 // resolveIsolatedTokenExpiry extracts an expiry from a provider timestamp field
 // (failing when the field is present but malformed) or falls back to a JWT exp
 // claim when the timestamp field is omitted.
@@ -661,20 +669,61 @@ func resolveIsolatedTokenExpiry(raw json.RawMessage, token string) (*time.Time, 
 }
 
 func validateIsolatedClaudeAuth(raw []byte, now time.Time) error {
-	var data struct {
-		OAuth struct {
-			Access  string          `json:"accessToken"`
-			Expires json.RawMessage `json:"expiresAt"`
-		} `json:"claudeAiOauth"`
-	}
-	if json.Unmarshal(raw, &data) != nil || strings.TrimSpace(data.OAuth.Access) == "" {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
 		return isolatedAuthInvalidError(AgentClaude)
 	}
-	exp, ok := resolveIsolatedTokenExpiry(data.OAuth.Expires, data.OAuth.Access)
+	// The entire .credentials.json file is mounted read-only; reject unexpected
+	// top-level keys or third-party MCP OAuth tokens so unrelated secrets never
+	// enter the sandbox.
+	for key := range top {
+		if key != "claudeAiOauth" && key != "mcpOAuth" {
+			return withFailureKind(exitError(ExitTargetFailure,
+				fmt.Sprintf("Claude credentials file contains unexpected non-subscription entry %q; use a subscription-only CLAUDE_CONFIG_DIR before running isolated dispatch", key)), FailureKindAuthRequired)
+		}
+	}
+	if mcpRaw, ok := top["mcpOAuth"]; ok && hasJSONValue(mcpRaw) {
+		if err := validateIsolatedClaudeMCPOAuthEmpty(mcpRaw); err != nil {
+			return err
+		}
+	}
+	oauthRaw, ok := top["claudeAiOauth"]
+	if !ok {
+		return isolatedAuthInvalidError(AgentClaude)
+	}
+	var oauth struct {
+		Access  string          `json:"accessToken"`
+		Expires json.RawMessage `json:"expiresAt"`
+	}
+	if json.Unmarshal(oauthRaw, &oauth) != nil || strings.TrimSpace(oauth.Access) == "" {
+		return isolatedAuthInvalidError(AgentClaude)
+	}
+	exp, ok := resolveIsolatedTokenExpiry(oauth.Expires, oauth.Access)
 	if !ok {
 		return isolatedAuthInvalidError(AgentClaude)
 	}
 	return checkIsolatedTokenFresh(AgentClaude, exp, now)
+}
+
+func validateIsolatedClaudeMCPOAuthEmpty(raw json.RawMessage) error {
+	var entries map[string]map[string]json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return isolatedAuthInvalidError(AgentClaude)
+	}
+	for _, entry := range entries {
+		for field, val := range entry {
+			switch field {
+			case "serverName", "serverUrl", "clientId", "issuer", "redirectUri", "discoveryState", "scope", "expiresAt":
+				continue
+			default:
+				if !isEmptyJSONValue(val) {
+					return withFailureKind(exitError(ExitTargetFailure,
+						"Claude credentials file contains third-party MCP OAuth credentials; use a subscription-only CLAUDE_CONFIG_DIR or sign out of MCP OAuth servers before running isolated dispatch"), FailureKindAuthRequired)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func validateIsolatedCodexAuth(raw []byte, now time.Time) error {
@@ -762,21 +811,36 @@ func validateIsolatedGrokAuth(raw []byte, now time.Time) error {
 }
 
 func validateIsolatedMuseAuth(raw []byte, now time.Time) error {
-	var data struct {
-		Providers struct {
-			Meta struct {
-				Access    string          `json:"access_token"`
-				Refresh   string          `json:"refresh_token"`
-				Mechanism string          `json:"mechanism"`
-				Storage   string          `json:"storage"`
-				Expires   json.RawMessage `json:"expires_at"`
-			} `json:"meta"`
-		} `json:"providers"`
-	}
-	if json.Unmarshal(raw, &data) != nil {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
 		return isolatedAuthInvalidError(AgentMuse)
 	}
-	meta := data.Providers.Meta
+	for key := range top {
+		if key != "providers" && key != "schema_version" {
+			return withFailureKind(exitError(ExitTargetFailure,
+				fmt.Sprintf("Muse credentials file contains unexpected non-subscription entry %q; isolate only the Meta subscription login before running isolated dispatch", key)), FailureKindAuthRequired)
+		}
+	}
+	var providers map[string]json.RawMessage
+	if json.Unmarshal(top["providers"], &providers) != nil || len(providers) != 1 {
+		return withFailureKind(exitError(ExitTargetFailure,
+			"Muse credentials file must contain only the providers.meta subscription login before running isolated dispatch"), FailureKindAuthRequired)
+	}
+	metaRaw, ok := providers["meta"]
+	if !ok {
+		return withFailureKind(exitError(ExitTargetFailure,
+			"Muse credentials file must contain only the providers.meta subscription login before running isolated dispatch"), FailureKindAuthRequired)
+	}
+	var meta struct {
+		Access    string          `json:"access_token"`
+		Refresh   string          `json:"refresh_token"`
+		Mechanism string          `json:"mechanism"`
+		Storage   string          `json:"storage"`
+		Expires   json.RawMessage `json:"expires_at"`
+	}
+	if json.Unmarshal(metaRaw, &meta) != nil {
+		return isolatedAuthInvalidError(AgentMuse)
+	}
 	if meta.Mechanism != "oauth" || meta.Storage == "keychain" || strings.TrimSpace(meta.Access) == "" {
 		return isolatedAuthInvalidError(AgentMuse)
 	}
