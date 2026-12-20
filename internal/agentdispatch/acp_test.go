@@ -1542,3 +1542,40 @@ done`
 		}
 	})
 }
+
+func TestACPPermissionsIsolatedMode(t *testing.T) {
+	t.Parallel()
+	cfg := acpLaunchConfig{
+		Isolated:          true,
+		ApprovalsMode:     config.ApprovalModeYOLO, // Must be ignored in isolated mode.
+		AllowCommands:     true,
+		AllowMCP:          true,
+		CommandsAllow:     []string{"ls"},
+		ProjectMCPServers: []string{"host-mcp"},
+		SessionMCPServers: []string{"jobtool"},
+	}
+	cases := []struct {
+		name     string
+		provider string
+		tool     acpPermissionTool
+		want     bool
+	}{
+		{"agy-deny-read", AgentAntigravity, acpPermissionTool{Name: "read_file", Kind: "read"}, false},
+		{"agy-deny-exec", AgentAntigravity, acpPermissionTool{Name: "run_command", Kind: "execute", RawInput: map[string]any{"command": "ls"}}, false},
+		{"agy-deny-manage-task", AgentAntigravity, acpPermissionTool{Name: "manage_task", Kind: "other"}, false},
+		{"agy-deny-project-mcp", AgentAntigravity, acpPermissionTool{Name: "call_mcp_tool", Kind: "execute", Args: map[string]any{"ServerName": "host-mcp"}}, false},
+		{"agy-allow-job-mcp", AgentAntigravity, acpPermissionTool{Name: "call_mcp_tool", Kind: "execute", Args: map[string]any{"ServerName": "jobtool"}}, true},
+		{"grok-allow-search-tool", AgentGrok, acpPermissionTool{Name: "search_tool", Kind: "search", RawInput: map[string]any{"variant": "SearchTool"}}, true},
+		{"grok-allow-job-mcp", AgentGrok, acpPermissionTool{Name: "use_tool", Kind: "other", RawInput: map[string]any{"variant": "UseTool", "tool_name": "jobtool__submit_verdict"}}, true},
+		{"grok-deny-project-mcp", AgentGrok, acpPermissionTool{Name: "use_tool", Kind: "other", RawInput: map[string]any{"variant": "UseTool", "tool_name": "host-mcp__secret"}}, false},
+		{"grok-deny-shell", AgentGrok, acpPermissionTool{Name: "bash", Kind: "execute", RawInput: map[string]any{"command": "ls"}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := acpShouldApproveTool(tc.provider, cfg, tc.tool); got != tc.want {
+				t.Fatalf("acpShouldApproveTool(%s, %+v) = %v, want %v", tc.provider, tc.tool, got, tc.want)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -184,5 +185,41 @@ func TestDispatchCLIBlocksMutatingOpsAtCapAndAllowsReadOnly(t *testing.T) {
 	_, stderr, code = runDispatchCLI(t, "quota")
 	if code == agentdispatch.ExitNested {
 		t.Fatalf("quota at cap was unexpectedly blocked with ExitNested: stderr=%q", stderr)
+	}
+}
+
+func TestDispatchCLISandboxFlagAndOptions(t *testing.T) {
+	newReservationTestRepo(t, "")
+	t.Setenv("AL_NO_NETWORK", "1")
+
+	_, stderr, code := runDispatchCLI(t, "start", "--agent", "claude", "--sandbox", "invalid", "--prompt", "hi")
+	if code != agentdispatch.ExitUsage || !strings.Contains(stderr, "invalid --sandbox") {
+		t.Fatalf("invalid --sandbox: code=%d stderr=%q, want ExitUsage", code, stderr)
+	}
+
+	_, stderr, code = runDispatchCLI(t, "start", "--agent", "muse", "--sandbox", "isolated", "--prompt", "hi")
+	if code != agentdispatch.ExitUnavailable {
+		t.Fatalf("muse --sandbox isolated: code=%d stderr=%q, want ExitUnavailable", code, stderr)
+	}
+
+	var stdout, errBuf bytes.Buffer
+	root := newRootCmd()
+	root.SetOut(&stdout)
+	root.SetErr(&errBuf)
+	root.SetArgs([]string{"dispatch", "options"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("al dispatch options: %v (stderr=%q)", err, errBuf.String())
+	}
+	var opts agentdispatch.OptionsResponse
+	if err := json.Unmarshal(stdout.Bytes(), &opts); err != nil {
+		t.Fatalf("decode options: %v", err)
+	}
+	for _, a := range opts.Agents {
+		if a.IsolatedSandbox == nil {
+			t.Fatalf("CLI options agent %q omitted isolated_sandbox capability", a.Agent)
+		}
+		if a.Agent == agentdispatch.AgentMuse && a.IsolatedSandbox.Supported {
+			t.Fatalf("CLI options unexpectedly reported muse isolated_sandbox.supported=true")
+		}
 	}
 }

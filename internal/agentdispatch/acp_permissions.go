@@ -20,6 +20,7 @@ const (
 // permission policy derived from Agent Layer project configuration.
 type acpLaunchConfig struct {
 	WorkDir           string
+	Isolated          bool
 	ApprovalsMode     string
 	AllowCommands     bool
 	AllowMCP          bool
@@ -215,6 +216,23 @@ func selectACPPermissionOption(options []acpPermissionOpt, allow bool) string {
 // project MCP server allowlists, and unconditional session-scoped MCP server
 // approval on ACP session/request_permission callbacks.
 func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissionTool) bool {
+	if cfg.Isolated {
+		// Isolated mode ignores host approval/YOLO policies and allows ONLY
+		// explicitly authorized job MCP servers (plus Grok's read-only MCP
+		// schema lookup when job MCP servers are attached). Antigravity emits
+		// kind="execute" for call_mcp_tool, so check structured MCP identity
+		// directly while still rejecting any shell command payload.
+		if extractACPExecuteCommand(tool) != "" {
+			return false
+		}
+		if provider == AgentGrok && len(cfg.SessionMCPServers) > 0 && isGrokMCPSearchTool(tool) {
+			return true
+		}
+		if server, isMCP := extractACPMCPServerName(provider, tool, cfg.SessionMCPServers, nil); isMCP {
+			return slices.Contains(cfg.SessionMCPServers, server)
+		}
+		return false
+	}
 	if cfg.ApprovalsMode == config.ApprovalModeYOLO {
 		return true
 	}
@@ -249,6 +267,15 @@ func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissi
 	default:
 		return false
 	}
+}
+
+func isGrokMCPSearchTool(tool acpPermissionTool) bool {
+	if tool.RawInput != nil {
+		if variant, ok := tool.RawInput["variant"].(string); ok {
+			return variant == "SearchTool"
+		}
+	}
+	return strings.TrimSpace(tool.Name) == "search_tool"
 }
 
 func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionServers []string, projectServers []string) (string, bool) {

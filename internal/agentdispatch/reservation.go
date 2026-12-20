@@ -224,9 +224,10 @@ func continueReservation(opts ContinueOptions) error {
 		defer release()
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
+	sandbox := effectiveSessionSandbox(session.Sandbox)
 	project, target, version, prompt, err := prepareStart(runOptions{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText,
-		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
+		Sandbox: sandbox, SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
 	if err != nil {
@@ -247,6 +248,9 @@ func continueReservation(opts ContinueOptions) error {
 		current.PreviousRunID = prev.ID
 		current.ParentRunID = parent
 		current.ProviderSessionID = s.ProviderSessionID
+		if isIsolatedSandbox(s.Sandbox) {
+			current.Sandbox = SandboxIsolated
+		}
 		if claudeLineage {
 			current.LineagePath = filepath.Join(filepathForRun(opts.Root, current.ID), "provider.lineage")
 		}
@@ -328,6 +332,9 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		current.Skill = strings.TrimSpace(opts.Skill)
 		current.Role = strings.TrimSpace(opts.Role)
 		current.ParentRunID = parent
+		if isIsolatedSandbox(opts.Sandbox) {
+			current.Sandbox = SandboxIsolated
+		}
 		if claudeLineage {
 			current.LineagePath = filepath.Join(filepathForRun(opts.Root, current.ID), "provider.lineage")
 		}
@@ -339,7 +346,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		return reportClaimedReservation(record)
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
-	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP, allowedSkills, workspaceRoot, workDir)
+	session, err := claimReservedSessionWithSandbox(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP, allowedSkills, workspaceRoot, workDir, opts.Sandbox)
 	if err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: Session{Name: record.Name}}, err)
 	}
@@ -348,7 +355,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir,
 		RunID: record.ID, Mode: dispatchModeFresh, Prompt: prompt, Depth: depthState.Depth + 1,
 		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
-		UserConfigEnv: workerUserConfigEnv(env),
+		Sandbox: opts.Sandbox, UserConfigEnv: workerUserConfigEnv(env),
 	}
 	return publishInvocation(opts.Context, opts.Root, run, session, request, stdout, opts.launchWorker)
 }
@@ -487,6 +494,9 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 	}
 	if !current.TerminationConfirmed {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q has no termination confirmation for run %s", session.Name, current.ID))
+	}
+	if current.NotResumable {
+		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is ephemeral and cannot be continued; start a new isolated dispatch instead", session.Name))
 	}
 	id := current.confirmedSessionID(root)
 	if id != session.ProviderSessionID || (id == "" && !current.freshRetryAllowed()) {
@@ -634,6 +644,9 @@ func reconcileCurrentSessionRunLocked(root string, session *Session, now time.Ti
 			return RunRecord{}, removeErr
 		}
 		if removeErr := removeSessionMCPRuntimeDir(dir); removeErr != nil {
+			return RunRecord{}, removeErr
+		}
+		if removeErr := removeIsolatedRunRuntime(dir); removeErr != nil {
 			return RunRecord{}, removeErr
 		}
 		changed, err := releaseProvisionalSession(root, session, current)
@@ -827,6 +840,10 @@ func claimReservation(root string, id string, launch func(*RunRecord)) (RunRecor
 // cancelled or fenced reservation cannot reopen its conversation. Acquire the
 // session lock first, matching other session operations that reconcile runs.
 func claimReservedSession(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer, sessionSkills *[]string, originWorkspaceRoot string, originWorkDir string) (Session, error) {
+	return claimReservedSessionWithSandbox(root, name, runID, agent, model, effort, maxDepth, sessionMCP, sessionSkills, originWorkspaceRoot, originWorkDir, SandboxHost)
+}
+
+func claimReservedSessionWithSandbox(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer, sessionSkills *[]string, originWorkspaceRoot string, originWorkDir string, sandbox string) (Session, error) {
 	var claimed Session
 	err := withSessionLock(root, name, func() error {
 		return withRunLock(filepathForRun(root, runID), func() error {
@@ -847,6 +864,9 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 			session.Agent = agent
 			session.Model = model
 			session.ReasoningEffort = effort
+			if isIsolatedSandbox(sandbox) {
+				session.Sandbox = SandboxIsolated
+			}
 			if originWorkspaceRoot != "" {
 				session.OriginWorkspaceRoot = originWorkspaceRoot
 				session.OriginWorkDir = originWorkDir

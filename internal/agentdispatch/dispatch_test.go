@@ -1,19 +1,27 @@
 package agentdispatch
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
+	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/updatewarn"
@@ -965,5 +973,327 @@ func assertFileDoesNotContain(t *testing.T, path string, unwanted string) {
 	}
 	if strings.Contains(string(data), unwanted) {
 		t.Fatalf("did not expect %q in %s:\n%s", unwanted, path, string(data))
+	}
+}
+
+func TestIsolatedSandboxValidationAndGates(t *testing.T) {
+	origGOOS, origProbe, origMuse := isolatedGOOS, probeBwrapFunc, isolatedMuseEnabled
+	t.Cleanup(func() { isolatedGOOS, probeBwrapFunc, isolatedMuseEnabled = origGOOS, origProbe, origMuse })
+
+	for _, tc := range []struct {
+		raw, want string
+		wantErr   bool
+	}{
+		{"", SandboxHost, false},
+		{"host", SandboxHost, false},
+		{"ISOLATED", SandboxIsolated, false},
+		{"container", "", true},
+	} {
+		got, err := normalizeSandbox(tc.raw)
+		if (err != nil) != tc.wantErr || got != tc.want {
+			t.Fatalf("normalizeSandbox(%q) = (%q, %v), want (%q, err=%v)", tc.raw, got, err, tc.want, tc.wantErr)
+		}
+	}
+
+	fakeLook := func(name string) (string, error) {
+		if name == isolatedBwrapBinary {
+			return "/usr/bin/bwrap", nil
+		}
+		return "", exec.ErrNotFound
+	}
+	isolatedGOOS = "darwin"
+	if err := validateIsolatedStart(context.Background(), AgentClaude, fakeLook); err == nil {
+		t.Fatal("expected non-Linux isolated start to fail closed")
+	}
+
+	isolatedGOOS = "linux"
+	probeBwrapFunc = func(context.Context, string) error { return errors.New("namespaces disabled") }
+	if err := validateIsolatedStart(context.Background(), AgentClaude, fakeLook); err == nil {
+		t.Fatal("expected failing bwrap probe to fail closed")
+	}
+
+	probeBwrapFunc = func(context.Context, string) error { return nil }
+	isolatedMuseEnabled = false
+	for _, agent := range []string{AgentClaude, AgentCodex, AgentAntigravity, AgentGrok} {
+		if err := validateIsolatedStart(context.Background(), agent, fakeLook); err != nil {
+			t.Fatalf("validateIsolatedStart(%s) = %v, want nil", agent, err)
+		}
+	}
+	if err := validateIsolatedStart(context.Background(), AgentMuse, fakeLook); err == nil {
+		t.Fatal("expected Muse isolated mode to fail closed before live verification")
+	}
+}
+
+func TestIsolatedSafeSkillValidation(t *testing.T) {
+	t.Parallel()
+	if got := effectiveIsolatedSessionSkills(SandboxIsolated, nil, ""); got == nil || len(*got) != 0 {
+		t.Fatalf("isolated default skills = %v, want empty non-nil slice", got)
+	}
+	if got := effectiveIsolatedSessionSkills(SandboxIsolated, nil, "safe"); got == nil || !slices.Equal(*got, []string{"safe"}) {
+		t.Fatalf("isolated --skill default = %v, want [safe]", got)
+	}
+	mkSkill := func(name string, files ...skilltree.File) config.Skill {
+		tree, err := skilltree.NewTree(files)
+		if err != nil {
+			t.Fatalf("skilltree.NewTree(%s): %v", name, err)
+		}
+		return config.Skill{Name: name, Description: "desc", Tree: tree}
+	}
+	project := &config.ProjectConfig{
+		Skills: []config.Skill{
+			mkSkill("text-only", skilltree.File{Path: "SKILL.md", Data: []byte("---\nname: text-only\n---\nClassify text.")}),
+			mkSkill("with-script", skilltree.File{Path: "SKILL.md", Data: []byte("ok")}, skilltree.File{Path: "scripts/run.sh", Data: []byte("#!/bin/sh"), Executable: true}),
+			mkSkill("exec-md", skilltree.File{Path: "SKILL.md", Data: []byte("ok"), Executable: true}),
+			mkSkill("binary-md", skilltree.File{Path: "SKILL.md", Data: []byte{0xff, 0xfe}}),
+		},
+	}
+	allow := []string{"text-only"}
+	got, err := resolveIsolatedSkillInstructions(project, &allow)
+	if err != nil || len(got) != 1 || !strings.Contains(got[0].Content, "Classify text.") {
+		t.Fatalf("resolveIsolatedSkillInstructions(text-only) = (%+v, %v)", got, err)
+	}
+	for _, bad := range []string{"with-script", "exec-md", "binary-md", "missing"} {
+		list := []string{bad}
+		if _, err := resolveIsolatedSkillInstructions(project, &list); err == nil {
+			t.Fatalf("expected isolated skill %q to be rejected", bad)
+		}
+	}
+}
+
+func TestIsolatedConnectProxyAllowlist(t *testing.T) {
+	t.Parallel()
+	sock := filepath.Join(t.TempDir(), "proxy.sock")
+	proxy, err := startIsolatedConnectProxy(sock, map[string]bool{"api.anthropic.com:443": true}, func(_ context.Context, _, addr string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		go func() {
+			defer func() { _ = c2.Close() }()
+			_, _ = io.WriteString(c2, "OPAQUE:"+addr)
+		}()
+		return c1, nil
+	})
+	if err != nil {
+		t.Fatalf("startIsolatedConnectProxy: %v", err)
+	}
+	defer func() { _ = proxy.Close() }()
+
+	for _, tc := range []struct {
+		req, wantPrefix string
+	}{
+		{"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 405"},
+		{"CONNECT evil.example.com:443 HTTP/1.1\r\nHost: evil.example.com:443\r\n\r\n", "HTTP/1.1 403"},
+		{"CONNECT api.anthropic.com:80 HTTP/1.1\r\nHost: api.anthropic.com:80\r\n\r\n", "HTTP/1.1 403"},
+		{"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n", "HTTP/1.1 200 Connection Established\r\n\r\nOPAQUE:api.anthropic.com:443"},
+	} {
+		conn, err := net.DialTimeout("unix", sock, 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(conn, tc.req)
+		resp, _ := io.ReadAll(conn)
+		_ = conn.Close()
+		if !strings.HasPrefix(string(resp), tc.wantPrefix) {
+			t.Fatalf("proxy(%q) = %q, want prefix %q", tc.req, string(resp), tc.wantPrefix)
+		}
+	}
+}
+
+func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
+	origGOOS, origProbe, origMuse := isolatedGOOS, probeBwrapFunc, isolatedMuseEnabled
+	t.Cleanup(func() { isolatedGOOS, probeBwrapFunc, isolatedMuseEnabled = origGOOS, origProbe, origMuse })
+	isolatedGOOS = "linux"
+	probeBwrapFunc = func(context.Context, string) error { return nil }
+	isolatedMuseEnabled = true
+
+	root := t.TempDir()
+	fakeHome := t.TempDir()
+	binDir := t.TempDir()
+	bwrapBin := filepath.Join(binDir, "bwrap")
+	if err := os.WriteFile(bwrapBin, []byte("#!/bin/sh\n"), 0o700); err != nil { // #nosec G306 -- executable test fixture.
+		t.Fatal(err)
+	}
+	skillTree, err := skilltree.NewTree([]skilltree.File{{Path: "SKILL.md", Data: []byte("SENTINEL_SKILL_TEXT")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := &config.ProjectConfig{
+		Root:   root,
+		Skills: []config.Skill{{Name: "safe", Description: "d", Tree: skillTree}},
+		Config: config.Config{
+			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
+		},
+	}
+	// Seed read-only auth files for each provider in host home / repo dirs.
+	authFiles := map[string]string{
+		AgentClaude:      filepath.Join(fakeHome, ".claude", ".credentials.json"),
+		AgentCodex:       filepath.Join(fakeHome, ".codex", "auth.json"),
+		AgentAntigravity: filepath.Join(root, ".agy", "antigravity-cli", "antigravity-oauth-token"),
+		AgentGrok:        filepath.Join(root, ".grok-config", "auth.json"),
+		AgentMuse:        filepath.Join(fakeHome, ".config", "muse", "auth.json"),
+	}
+	hostEnv := []string{"HOME=" + fakeHome, "XDG_CONFIG_HOME=" + filepath.Join(fakeHome, ".config")}
+	allow := []string{"safe"}
+
+	for _, target := range targetRegistry() {
+		t.Run(target.Name, func(t *testing.T) {
+			fakeBin := filepath.Join(binDir, target.Binary)
+			if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o700); err != nil { // #nosec G306 -- executable test fixture.
+				t.Fatal(err)
+			}
+			look := func(name string) (string, error) {
+				if name == isolatedBwrapBinary {
+					return bwrapBin, nil
+				}
+				if name == target.Binary {
+					return fakeBin, nil
+				}
+				return "", exec.ErrNotFound
+			}
+			run, err := newDispatchRun(root, target.Name, supportedProviderVersions[target.Name], dispatchModeFresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Missing host auth must fail closed with FailureKindAuthRequired.
+			_, _, missingErr := buildIsolatedProviderCommand(target, project, "calm-blue-diode", root, hostEnv, []byte("hello"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", sessionOverrides{Skills: &allow}, run, look)
+			if missingErr == nil || failureKindFromError(missingErr) != FailureKindAuthRequired {
+				t.Fatalf("missing auth err = %v (kind=%q), want auth_required", missingErr, failureKindFromError(missingErr))
+			}
+
+			authPath := authFiles[target.Name]
+			if err := os.MkdirAll(filepath.Dir(authPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(authPath, []byte(`{"token":"dummy"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd, rt, err := buildIsolatedProviderCommand(target, project, "calm-blue-diode", root, hostEnv, []byte("hello"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", sessionOverrides{Skills: &allow}, run, look)
+			if err != nil {
+				t.Fatalf("buildIsolatedProviderCommand(%s): %v", target.Name, err)
+			}
+			defer func() { _ = rt.Close() }()
+
+			joined := strings.Join(cmd.Args, "\n")
+			for _, mustContain := range []string{"--unshare-all", "--die-with-parent", "--clearenv", "--ro-bind\n" + authPath, "--tmpfs\n/tmp", isolatedExecSubcommand} {
+				if !strings.Contains(joined, mustContain) {
+					t.Fatalf("%s bwrap args missing %q:\n%s", target.Name, mustContain, joined)
+				}
+			}
+			if strings.Contains(joined, "--dangerously-skip-permissions") || strings.Contains(joined, "--yolo") {
+				t.Fatalf("%s isolated args unexpectedly inherited host YOLO flags:\n%s", target.Name, joined)
+			}
+			switch target.Name {
+			case AgentClaude:
+				if !strings.Contains(joined, "--tools\n\n") || !strings.Contains(joined, "--disable-slash-commands") || !strings.Contains(joined, "SENTINEL_SKILL_TEXT") {
+					t.Fatalf("claude isolated args missing lockdown or skill:\n%s", joined)
+				}
+			case AgentCodex:
+				if !cmd.UseCodexIsolated || cmd.CodexIsolated == nil || !strings.Contains(cmd.CodexIsolated.DeveloperInstructions, "SENTINEL_SKILL_TEXT") {
+					t.Fatalf("codex isolated command missing app-server config or skill: %+v", cmd.CodexIsolated)
+				}
+			case AgentAntigravity:
+				assertFileContains(t, filepath.Join(run.Dir, isolatedRunDirName, "work", ".agents", "agents", "isolated.md"), "SENTINEL_SKILL_TEXT")
+			case AgentGrok:
+				assertFileContains(t, filepath.Join(run.Dir, isolatedRunDirName, "cfg", "isolated-agent.md"), "SENTINEL_SKILL_TEXT")
+			case AgentMuse:
+				if !strings.Contains(joined, "--preset\nempty") || !strings.Contains(joined, "--disable-web-tools") {
+					t.Fatalf("muse isolated args missing lockdown:\n%s", joined)
+				}
+				assertFileContains(t, filepath.Join(run.Dir, isolatedRunDirName, "work", "AGENTS.md"), "SENTINEL_SKILL_TEXT")
+			}
+		})
+	}
+}
+
+func TestCodexIsolatedAppServerProtocol(t *testing.T) {
+	t.Parallel()
+	for _, ackIsolated := range []bool{false, true} {
+		name := "reject_unacknowledged"
+		if ackIsolated {
+			name = "ack_and_tool_call"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inR, inW := io.Pipe()
+			outR, outW := io.Pipe()
+			var sawTurnStart atomic.Bool
+			var sawDisallowedRejection atomic.Bool
+
+			go func() {
+				defer func() { _ = outW.Close() }()
+				br := bufio.NewReader(inR)
+				send := func(v any) {
+					b, _ := json.Marshal(v)
+					_, _ = outW.Write(append(b, '\n'))
+				}
+				for {
+					line, rErr := br.ReadBytes('\n')
+					if rErr != nil {
+						return
+					}
+					var msg acpJSONRPCMessage
+					if json.Unmarshal(line, &msg) != nil {
+						continue
+					}
+					switch msg.Method {
+					case "initialize":
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+					case "thread/start":
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{
+							"isolatedDynamicTools": ackIsolated,
+							"model":                "gpt-6.3-astra",
+							"thread":               map[string]any{"id": "th-1"},
+						}})
+					case "turn/start":
+						sawTurnStart.Store(true)
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+						// Send a disallowed server request (must be rejected) and an unauthorized tool call.
+						send(map[string]any{"jsonrpc": "2.0", "id": 99, "method": "item/commandExecution/requestApproval", "params": map[string]any{}})
+						send(map[string]any{"jsonrpc": "2.0", "id": 100, "method": "item/tool/call", "params": map[string]any{"tool": "unknown_tool", "arguments": map[string]any{}, "callId": "c1", "threadId": "th-1", "turnId": "t1"}})
+						send(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"delta": "DONE"}})
+						send(map[string]any{"jsonrpc": "2.0", "method": "thread/tokenUsage/updated", "params": map[string]any{"tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 120, "cachedInputTokens": 20, "outputTokens": 10}}}})
+						send(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"turn": map[string]any{"status": "completed"}}})
+					case "":
+						var id int64
+						if json.Unmarshal(msg.ID, &id) == nil && id == 99 && msg.Error != nil {
+							sawDisallowedRejection.Store(true)
+						}
+					}
+				}
+			}()
+
+			var gotAnswer string
+			var gotUsage *Usage
+			var forceClosed atomic.Bool
+			err = runCodexIsolatedDispatch(inW, outR, io.Discard, providerCommand{
+				Provider:         AgentCodex,
+				Model:            "gpt-6.3-astra",
+				UseCodexIsolated: true,
+				CodexIsolated:    &codexIsolatedConfig{Model: "gpt-6.3-astra", BaseInstructions: "isolated"},
+			}, []byte("classify"), root, run, func(ev providerEvent) error {
+				if ev.Kind == eventAnswer {
+					gotAnswer = ev.Answer
+				}
+				if ev.Usage != nil {
+					gotUsage = ev.Usage
+				}
+				return nil
+			}, &forceClosed)
+			_ = inR.Close()
+
+			if !ackIsolated {
+				if err == nil || sawTurnStart.Load() {
+					t.Fatalf("expected fail-closed before turn/start: err=%v sawTurnStart=%v", err, sawTurnStart.Load())
+				}
+				return
+			}
+			if err != nil || gotAnswer != "DONE" || gotUsage == nil || !sawDisallowedRejection.Load() {
+				t.Fatalf("codex isolated run: err=%v answer=%q usage=%+v disallowedRejected=%v", err, gotAnswer, gotUsage, sawDisallowedRejection.Load())
+			}
+		})
 	}
 }

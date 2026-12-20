@@ -56,15 +56,16 @@ type CapabilityOption struct {
 
 // AgentOption describes one selectable provider and its optional overrides.
 type AgentOption struct {
-	Agent             string           `json:"agent"`
-	Available         bool             `json:"available"`
-	UnavailableReason string           `json:"unavailable_reason,omitempty"`
-	Model             FieldOption      `json:"model"`
-	ReasoningEffort   FieldOption      `json:"reasoning_effort"`
-	SessionMCPServers CapabilityOption `json:"session_mcp_servers"`
-	SessionSkills     CapabilityOption `json:"session_skills"`
-	SubscriptionQuota CapabilityOption `json:"subscription_quota"`
-	Pricing           PricingOption    `json:"pricing"`
+	Agent             string            `json:"agent"`
+	Available         bool              `json:"available"`
+	UnavailableReason string            `json:"unavailable_reason,omitempty"`
+	Model             FieldOption       `json:"model"`
+	ReasoningEffort   FieldOption       `json:"reasoning_effort"`
+	SessionMCPServers CapabilityOption  `json:"session_mcp_servers"`
+	SessionSkills     CapabilityOption  `json:"session_skills"`
+	SubscriptionQuota CapabilityOption  `json:"subscription_quota"`
+	IsolatedSandbox   *CapabilityOption `json:"isolated_sandbox,omitempty"`
+	Pricing           PricingOption     `json:"pricing"`
 }
 
 // CostUnavailable is used only in options when neither cost source is available.
@@ -152,6 +153,11 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	options := &OptionsResponse{
 		Agents:       agents,
 		Reservations: &ReservationOptions{Start: true, Continue: true},
+	}
+	hostIso := checkIsolatedHostSupport(ctx, lookPath)
+	for i := range options.Agents {
+		cap := isolatedSandboxCapabilityForAgent(options.Agents[i].Agent, hostIso)
+		options.Agents[i].IsolatedSandbox = &cap
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

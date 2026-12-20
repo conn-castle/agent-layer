@@ -41,6 +41,27 @@ func BuildChildPrompt(project *config.ProjectConfig, target string, prompt strin
 	return []byte(reference + "\n" + prompt), nil
 }
 
+// BuildIsolatedChildPrompt validates the optional skill and builds prompt bytes
+// for isolated mode without emitting host slash/dollar skill triggers (authorized
+// skill text is delivered directly via isolated provider instructions).
+func BuildIsolatedChildPrompt(project *config.ProjectConfig, prompt string, skill string) ([]byte, error) {
+	normalizedSkill := strings.TrimSpace(skill)
+	if strings.TrimSpace(prompt) == "" && normalizedSkill == "" {
+		return nil, exitError(ExitUsage, messages.DispatchPromptOrSkillRequired)
+	}
+	if normalizedSkill == "" {
+		return []byte(prompt), nil
+	}
+	if !projectHasSkill(project, normalizedSkill) {
+		return nil, exitError(ExitConfig, fmt.Sprintf(messages.DispatchMissingSkillFmt, normalizedSkill))
+	}
+	directive := "Apply authorized skill: " + normalizedSkill
+	if prompt == "" {
+		return []byte(directive), nil
+	}
+	return []byte(directive + "\n" + prompt), nil
+}
+
 func projectHasSkill(project *config.ProjectConfig, skill string) bool {
 	return project != nil && slices.ContainsFunc(project.Skills, func(candidate config.Skill) bool { return candidate.Name == skill })
 }

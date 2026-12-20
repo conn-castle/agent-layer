@@ -158,7 +158,7 @@ func shouldBypassDispatch(args []string) bool {
 	}
 	command := firstCommandArg(args[1:])
 	// Inspect must never download or cache a pinned binary.
-	if command == inspectCommandName || command == commandInit || command == commandUpdate || command == commandUpgrade || command == "__dispatch-worker" || command == "__dispatch-session-mcp" {
+	if command == inspectCommandName || command == commandInit || command == commandUpdate || command == commandUpgrade || command == "__dispatch-worker" || command == "__dispatch-session-mcp" || command == "__dispatch-isolated-exec" || command == "__dispatch-isolated-mcp-bridge" {
 		return true
 	}
 	if hasUserConfigFlag(args) && (command == commandSkills || command == instructionsCommandName) {

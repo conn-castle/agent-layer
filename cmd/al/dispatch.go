@@ -191,7 +191,7 @@ func newDispatchReserveCmd() *cobra.Command {
 }
 
 func newDispatchStartCmd() *cobra.Command {
-	var agent, model, effort, role, skill, prompt, promptFile, reservation string
+	var agent, model, effort, role, skill, sandbox, prompt, promptFile, reservation string
 	var maxDepth int
 	var mcpConfigs, allowSkills []string
 	var noSkills bool
@@ -210,7 +210,7 @@ func newDispatchStartCmd() *cobra.Command {
 			}
 			opts := agentdispatch.StartOptions{
 				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot, WorkDir: workingDir, Agent: agent, Model: model,
-				ReasoningEffort: effort, Role: role, Skill: skill, Prompt: prompt, PromptFile: promptFile,
+				ReasoningEffort: effort, Role: role, Skill: skill, Sandbox: sandbox, Prompt: prompt, PromptFile: promptFile,
 				MCPConfigs: mcpConfigs,
 				Stdout:     cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Env: os.Environ(),
 			}
@@ -245,6 +245,7 @@ func newDispatchStartCmd() *cobra.Command {
 	cmd.Flags().IntVar(&maxDepth, "max-depth", 0, messages.DispatchMaxDepthFlag)
 	cmd.Flags().StringVar(&reservation, "reservation", "", messages.DispatchReservationFlag)
 	cmd.Flags().StringArrayVar(&mcpConfigs, "mcp-config", nil, messages.DispatchMCPConfigFlag)
+	cmd.Flags().StringVar(&sandbox, "sandbox", "", messages.DispatchSandboxFlag)
 	addDispatchPromptFlags(cmd, &prompt, &promptFile)
 	return cmd
 }
@@ -403,6 +404,43 @@ func newDispatchSessionMCPCmd() *cobra.Command {
 	_ = cmd.MarkFlagRequired("server")
 	_ = cmd.MarkFlagRequired("spec")
 	_ = cmd.MarkFlagRequired("digest")
+	return cmd
+}
+
+func newDispatchIsolatedExecCmd() *cobra.Command {
+	var proxySock string
+	cmd := &cobra.Command{
+		Use:          "__dispatch-isolated-exec",
+		Hidden:       true,
+		Args:         cobra.MinimumNArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			err := agentdispatch.RunIsolatedExec(proxySock, args)
+			var execExit *agentdispatch.IsolatedExecExitError
+			if errors.As(err, &execExit) {
+				return &SilentExitError{Code: execExit.Code}
+			}
+			return dispatchCommandError(cmd, err)
+		},
+	}
+	cmd.Flags().StringVar(&proxySock, "proxy-sock", "", "")
+	_ = cmd.MarkFlagRequired("proxy-sock")
+	return cmd
+}
+
+func newDispatchIsolatedMCPBridgeCmd() *cobra.Command {
+	var sockPath string
+	cmd := &cobra.Command{
+		Use:          "__dispatch-isolated-mcp-bridge",
+		Hidden:       true,
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return dispatchCommandError(cmd, agentdispatch.RunIsolatedMCPBridge(sockPath))
+		},
+	}
+	cmd.Flags().StringVar(&sockPath, "sock", "", "")
+	_ = cmd.MarkFlagRequired("sock")
 	return cmd
 }
 

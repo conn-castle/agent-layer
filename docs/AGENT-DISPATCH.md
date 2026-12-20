@@ -133,6 +133,7 @@ al dispatch reserve [--continue <handle>]
 al dispatch start --agent <agent> [--model <model>] \
   [--reasoning-effort <effort>] [--role <role>] [--skill <skill>] \
   [--allow-skill <name>... | --no-skills] \
+  [--sandbox host|isolated] \
   [--max-depth <N>] [--reservation <handle>] [--mcp-config <path>]... \
   (--prompt <text> | --prompt-file <path>)
 
@@ -438,6 +439,48 @@ must fail without contacting the provider.
 When `wait` returns `running`, the provider invocation is unchanged. Call
 `wait` again with the same handle until it returns a terminal state.
 
+## Sandbox modes (`host` and `isolated`)
+
+`al dispatch start` accepts `--sandbox host|isolated` (CLI only). Omitting
+`--sandbox` or passing `--sandbox host` preserves existing host execution
+unchanged. Any other value fails validation (exit 64).
+
+`--sandbox isolated` confines the provider inside Linux Bubblewrap (`bwrap`)
+with an unshared network namespace, cleared environment, private disposable
+workspace (mounted read-only), and private provider home:
+
+- **Trust model:** the installed native provider CLI and its login handling are
+  trusted; the model and all supplied prompt content are untrusted.
+- **Network:** an opaque host-side HTTP `CONNECT` proxy over a private Unix
+  socket tunnels traffic only to narrow first-party provider domains on port
+  443 without decrypting traffic or rewriting provider protocols. General
+  internet access is blocked.
+- **Authentication:** only the target provider's existing host credential file
+  is bind-mounted read-only into the sandboxed client home (never copied into
+  dispatch evidence or modified). Missing credentials fail closed with
+  `failure_kind: "auth_required"`.
+- **Tools and job MCP servers:** native shell, file, browsing, delegation, and
+  hosted search tools are disabled via native client controls. Explicitly
+  attached `--mcp-config` servers execute and validate on the trusted host
+  outside Bubblewrap (bridged over private Unix sockets for Claude, Antigravity,
+  Grok, and Muse, or exposed directly via `codex app-server`
+  `thread/start` `isolatedDynamicTools: true` with `ephemeral: true` and
+  `environments: []` after verifying host acknowledgment before sending the
+  prompt).
+- **Skills:** zero repository skills load by default in isolated mode. Any skill
+  explicitly authorized via `--allow-skill` or `--skill` must be instruction
+  text only (a single non-executable UTF-8 `SKILL.md` with no scripts or
+  auxiliary files) and is supplied directly through the isolated client's
+  instruction surface.
+- **Lifecycle and fail-closed gates:** isolation is persisted on the
+  conversation and enforced across continuations (`continue` and
+  `continue --reservation`). Isolated Codex threads are ephemeral
+  (`not_resumable: true`, `resumable_session_confirmed: false`) so completed
+  runs fail closed on `continue` while pre-delivery failures remain retryable as
+  fresh isolated turns. Isolated mode fails closed on non-Linux hosts or when
+  `bwrap` is unavailable. Muse isolated mode remains gated fail-closed until
+  live authenticated tool-call and continuation verification completes.
+
 ## Output
 
 Every successful command writes exactly one JSON object to standard output.
@@ -494,6 +537,9 @@ Example CLI output with the model lists shortened:
       },
       "session_skills": {
         "supported": true
+      },
+      "isolated_sandbox": {
+        "supported": true
       }
     }
   ],
@@ -505,8 +551,10 @@ Example CLI output with the model lists shortened:
 ```
 
 CLI `options` includes `reservations` advertising support for start and
-continuation reservations; MCP `dispatch_options` omits it because reservations
-are CLI only. Known but unavailable agents remain present with `available: false` and an
+continuation reservations and `agents[].isolated_sandbox` advertising whether
+`--sandbox isolated` is supported on this host for each agent; MCP
+`dispatch_options` omits both because reservations and `--sandbox` are CLI only.
+Known but unavailable agents remain present with `available: false` and an
 `unavailable_reason`. Unsupported overrides have `supported: false`; callers
 must omit those flags. `session_mcp_servers.supported` reports whether an agent
 accepts `--mcp-config` session-scoped MCP servers, and

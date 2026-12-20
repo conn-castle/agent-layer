@@ -28,6 +28,13 @@ const (
 )
 
 const (
+	// SandboxHost is the default dispatch mode preserving host execution behavior.
+	SandboxHost = "host"
+	// SandboxIsolated confines the dispatched provider inside Linux Bubblewrap.
+	SandboxIsolated = "isolated"
+)
+
+const (
 	// ExitUsage is the stable dispatch usage/resolution failure exit code.
 	ExitUsage = 64
 	// ExitConfig is the stable dispatch configuration/state failure exit code.
@@ -171,6 +178,7 @@ type runOptions struct {
 	Model                     string
 	ReasoningEffort           string
 	Skill                     string
+	Sandbox                   string
 	Prompt                    string
 	SessionMCPServers         []SessionMCPServer
 	SessionSkills             *[]string
@@ -199,6 +207,10 @@ type StartOptions struct {
 	ReasoningEffort string
 	Role            string
 	Skill           string
+	// Sandbox selects the dispatch execution boundary: "host" (default when
+	// omitted, unchanged existing behavior) or "isolated" (Linux Bubblewrap).
+	// CLI-only; persisted on the conversation across continuations.
+	Sandbox string
 	// AllowedSkills restricts which configured repository skills load for this
 	// conversation: nil loads all configured repo skills (default), a pointer to
 	// an empty slice disables all repo skills, and a non-empty list allows only

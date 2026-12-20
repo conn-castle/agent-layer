@@ -46,6 +46,8 @@ func newRootCmd() *cobra.Command {
 		newDispatchCmd(),
 		newDispatchWorkerCmd(),
 		newDispatchSessionMCPCmd(),
+		newDispatchIsolatedExecCmd(),
+		newDispatchIsolatedMCPBridgeCmd(),
 		newMCPExecCmd(),
 	)
 	root.AddCommand(newLaunchCmds()...)

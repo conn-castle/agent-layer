@@ -70,6 +70,7 @@ type Session struct {
 	SessionMCPDigest          string             `json:"session_mcp_digest,omitempty"`
 	SessionMCPServers         []SessionMCPServer `json:"-"`
 	SessionSkills             *[]string          `json:"session_skills,omitempty"`
+	Sandbox                   string             `json:"sandbox,omitempty"`
 	CreatedAt                 time.Time          `json:"created_at"`
 	LastUsedAt                time.Time          `json:"last_used_at"`
 	State                     string             `json:"state,omitempty"`
@@ -92,6 +93,7 @@ type RunRecord struct {
 	ReasoningEffort         string     `json:"reasoning_effort,omitempty"`
 	Role                    string     `json:"role,omitempty"`
 	Skill                   string     `json:"skill,omitempty"`
+	Sandbox                 string     `json:"sandbox,omitempty"`
 	Mode                    string     `json:"mode"`
 	State                   string     `json:"state"`
 	RecoveryState           string     `json:"recovery_state"`
@@ -925,6 +927,9 @@ func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Dura
 			if err := removeSessionMCPRuntimeDir(dir); err != nil {
 				return err
 			}
+			if err := removeIsolatedRunRuntime(dir); err != nil {
+				return err
+			}
 			if err := os.RemoveAll(dir); err != nil {
 				return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
 			}
@@ -982,6 +987,9 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 		}
 		if session.SessionMCPID != "" && parseUUID(session.SessionMCPID) == nil {
 			_ = removePrivateSessionMCPServers(root, session.SessionMCPID)
+		}
+		if err := removeIsolatedSessionState(root, session.Name); err != nil {
+			return err
 		}
 		if session.Agent == AgentMuse && session.ProviderSessionID != "" {
 			if err := musepolicy.RemoveSessionMCPGrant(root, session.ProviderSessionID); err != nil {
@@ -1242,6 +1250,9 @@ func validateRunRecord(record RunRecord) error {
 	}
 	if record.LaunchProtocol != "" && record.LaunchProtocol != launchProtocolIntentBeforeStart {
 		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has unknown launch protocol %q", record.ID, record.LaunchProtocol))
+	}
+	if record.Sandbox != "" && record.Sandbox != SandboxHost && record.Sandbox != SandboxIsolated {
+		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has unknown sandbox mode %q", record.ID, record.Sandbox))
 	}
 	if record.TerminationConfirmed && record.TerminationConfirmedAt == nil {
 		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q is termination-confirmed without a confirmation timestamp", record.ID))

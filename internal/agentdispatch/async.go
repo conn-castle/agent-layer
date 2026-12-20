@@ -40,6 +40,7 @@ type workerRequest struct {
 	Model         string   `json:"model"`
 	Effort        string   `json:"effort"`
 	Skill         string   `json:"skill,omitempty"`
+	Sandbox       string   `json:"sandbox,omitempty"`
 	TargetPinned  bool     `json:"target_pinned,omitempty"`
 	UserConfigEnv []string `json:"user_config_env,omitempty"`
 }
@@ -59,6 +60,11 @@ func Start(opts StartOptions) error {
 	if strings.TrimSpace(opts.Agent) == "" || strings.TrimSpace(opts.Agent) == AgentRandom {
 		return exitError(ExitUsage, "dispatch start requires an explicit --agent")
 	}
+	sandbox, err := normalizeSandbox(opts.Sandbox)
+	if err != nil {
+		return err
+	}
+	opts.Sandbox = sandbox
 	if err := validateRequestedMaxDepth(opts.MaxDepth); err != nil {
 		return err
 	}
@@ -66,6 +72,7 @@ func Start(opts StartOptions) error {
 	if err != nil {
 		return err
 	}
+	allowedSkills = effectiveIsolatedSessionSkills(sandbox, allowedSkills, opts.Skill)
 	requestedMaxDepth := 0
 	if opts.MaxDepth != nil {
 		requestedMaxDepth = *opts.MaxDepth
@@ -88,6 +95,11 @@ func Start(opts StartOptions) error {
 	allowedSkills, err = validateSessionSkills(nil, requested, allowedSkills, opts.Skill, false)
 	if err != nil {
 		return err
+	}
+	if isIsolatedSandbox(sandbox) {
+		if err := validateIsolatedStart(opts.Context, requested.Name, opts.LookPath); err != nil {
+			return err
+		}
 	}
 	if policy.active {
 		model := strings.TrimSpace(opts.Model)
@@ -142,6 +154,11 @@ func Start(opts StartOptions) error {
 		if _, err := validateSessionSkills(project, requested, allowedSkills, opts.Skill, true); err != nil {
 			return err
 		}
+		if isIsolatedSandbox(sandbox) {
+			if _, err := resolveIsolatedSkillInstructions(project, allowedSkills); err != nil {
+				return err
+			}
+		}
 	}
 	promptText, err := resolvePromptSource(opts.Context, opts.Prompt, opts.PromptFile)
 	if err != nil {
@@ -186,6 +203,9 @@ func Start(opts StartOptions) error {
 	run.Record.PromptDelivery = promptNotDelivered
 	run.Record.Skill = strings.TrimSpace(opts.Skill)
 	run.Record.Role = strings.TrimSpace(opts.Role)
+	if isIsolatedSandbox(sandbox) {
+		run.Record.Sandbox = SandboxIsolated
+	}
 	if parent, ok := clients.GetEnv(env, "AL_RUN_ID"); ok {
 		run.Record.ParentRunID = parent
 		if err := writeRunRecord(run.Dir, &run.Record); err != nil {
@@ -201,6 +221,9 @@ func Start(opts StartOptions) error {
 	session.MaxDepth = explicitCap
 	session.SessionMCPServers = sessionMCP
 	session.SessionSkills = cloneSessionSkills(allowedSkills)
+	if isIsolatedSandbox(sandbox) {
+		session.Sandbox = SandboxIsolated
+	}
 	session.OriginWorkspaceRoot = workspaceRoot
 	session.OriginWorkDir = workDir
 	if err := persistSession(opts.Root, session); err != nil {
@@ -210,7 +233,7 @@ func Start(opts StartOptions) error {
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir,
 		RunID: run.Record.ID, Mode: dispatchModeFresh, Prompt: prompt, Depth: depthState.Depth + 1,
 		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
-		UserConfigEnv: workerUserConfigEnv(env),
+		Sandbox: sandbox, UserConfigEnv: workerUserConfigEnv(env),
 	}
 	return publishInvocation(opts.Context, opts.Root, run, session, request, writerOrDiscard(opts.Stdout), opts.launchWorker)
 }
@@ -218,7 +241,7 @@ func Start(opts StartOptions) error {
 func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer, sessionSkills *[]string) runOptions {
 	return runOptions{
 		Root: o.Root, WorkspaceRoot: o.WorkspaceRoot, WorkDir: o.WorkDir, Model: o.Model, ReasoningEffort: o.ReasoningEffort,
-		Skill: o.Skill, Prompt: prompt, SessionMCPServers: sessionMCP, SessionSkills: sessionSkills, RequireKnownSessionSkills: true,
+		Skill: o.Skill, Sandbox: o.Sandbox, Prompt: prompt, SessionMCPServers: sessionMCP, SessionSkills: sessionSkills, RequireKnownSessionSkills: true,
 		LookPath: o.LookPath, VersionLookup: o.VersionLookup,
 	}
 }
@@ -241,6 +264,9 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 		target, version, prompt, prepareErr = prepareFresh(project, requested, opts)
 		if prepareErr != nil {
 			return prepareErr
+		}
+		if isIsolatedSandbox(opts.Sandbox) {
+			return nil
 		}
 		if err := prepareProjection(project, opts.Root, workspaceRoot, stderr); err != nil {
 			return err
@@ -336,9 +362,10 @@ func Continue(opts ContinueOptions) error {
 		defer release()
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
+	sandbox := effectiveSessionSandbox(session.Sandbox)
 	project, target, version, prompt, err := prepareStart(runOptions{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText,
-		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
+		Sandbox: sandbox, SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
 	if err != nil {
@@ -352,6 +379,9 @@ func Continue(opts ContinueOptions) error {
 	run.Record.PreviousRunID = current.ID
 	run.Record.ProviderSessionID = session.ProviderSessionID
 	run.Record.PromptDelivery = promptNotDelivered
+	if isIsolatedSandbox(sandbox) {
+		run.Record.Sandbox = SandboxIsolated
+	}
 	if parent, ok := clients.GetEnv(env, "AL_RUN_ID"); ok {
 		run.Record.ParentRunID = parent
 	}
@@ -381,7 +411,7 @@ func continuationWorkerRequest(configRoot, workspaceRoot, workDir string, runID 
 		Root: configRoot, WorkspaceRoot: workspaceRoot, WorkDir: workDir, RunID: runID,
 		Mode: continuationMode(session), Prompt: prompt, Depth: depth + 1, MaxDepth: maxDepth,
 		Model: session.Model, Effort: session.ReasoningEffort, TargetPinned: session.TargetPinned,
-		UserConfigEnv: workerUserConfigEnv(env),
+		Sandbox: effectiveSessionSandbox(session.Sandbox), UserConfigEnv: workerUserConfigEnv(env),
 	}
 }
 
@@ -650,8 +680,14 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 		return failWorkerBeforeExecution(root, runID, exitError(ExitConfig, fmt.Sprintf("unsupported dispatch provider %q", record.Agent)))
 	}
 	workerEnv := mergeWorkerUserConfigEnv(os.Environ(), request.UserConfigEnv)
-	if err := checkCodexLinkedWorktreeTrust(project, target.Name, workerEnv); err != nil {
-		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
+	sandbox := effectiveSessionSandbox(session.Sandbox)
+	if request.Sandbox != "" && effectiveSessionSandbox(request.Sandbox) != sandbox {
+		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: exitError(ExitConfig, fmt.Sprintf("dispatch worker sandbox %q does not match session sandbox %q", request.Sandbox, sandbox))})
+	}
+	if !isIsolatedSandbox(sandbox) {
+		if err := checkCodexLinkedWorktreeTrust(project, target.Name, workerEnv); err != nil {
+			return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
+		}
 	}
 	maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 	return executeDispatch(dispatchExecution{
@@ -660,6 +696,7 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 		Run: &dispatchRun{Record: record, Dir: filepathForRun(root, runID)}, Session: session,
 		Stdout: io.Discard, Stderr: io.Discard, Env: workerEnv, Depth: request.Depth, MaxDepth: maxDepth,
 		Model: request.Model, Effort: request.Effort, TargetPinned: request.TargetPinned, Skill: request.Skill,
+		Sandbox: sandbox,
 	})
 }
 

@@ -179,6 +179,7 @@ al dispatch start --agent codex \
   [--role <role>] \
   [--skill <skill>] \
   [--allow-skill <name>... | --no-skills] \
+  [--sandbox host|isolated] \
   [--max-depth <N>] \
   [--reservation <handle>] \
   [--mcp-config <path>]... \
@@ -213,6 +214,18 @@ al dispatch start --agent codex --prompt "Summarize docs/AGENT-DISPATCH.md"
 al dispatch wait abc123
 # If the state is still running, wait again with the same handle.
 ```
+
+### Sandbox modes (`host` and `isolated`)
+
+Pass `--sandbox host` (the default when omitted) for normal host dispatch, or `--sandbox isolated` (CLI only, Linux with Bubblewrap) to confine a job that processes untrusted text without exposing host files, unrelated credentials, ambient project instructions/skills, native or hosted tools, or general internet access.
+
+In `isolated` mode:
+
+- Only first-party provider domains are reachable through an opaque host-side `CONNECT` proxy; general networking is blocked.
+- Only the selected provider's existing credential file is bind-mounted read-only into the sandboxed client home without copying secrets or modifying host logins.
+- Explicitly attached `--mcp-config` job tools run and validate on the trusted host outside Bubblewrap. Codex uses `app-server` `isolatedDynamicTools` on an ephemeral thread (one-shot isolated runs; completed runs cannot be continued, while pre-delivery failures can retry fresh).
+- No repository skills load by default; any skill explicitly authorized with `--allow-skill` or `--skill` must be instruction text only (`SKILL.md` only, no scripts or binary files).
+- Unsupported platforms, missing or unusable `bwrap`, missing credentials, and providers awaiting live isolated verification (currently Muse) fail closed. CLI `al dispatch options` reports per-agent availability under `agents[].isolated_sandbox`.
 
 ### Session-scoped MCP servers
 
