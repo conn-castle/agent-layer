@@ -362,7 +362,10 @@ func Continue(opts ContinueOptions) error {
 		defer release()
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
-	sandbox := effectiveSessionSandbox(session.Sandbox)
+	sandbox, err := resolveConsistentSandbox(session.Sandbox, current.Sandbox, session.Name, current.ID)
+	if err != nil {
+		return err
+	}
 	project, target, version, prompt, err := prepareStart(runOptions{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText,
 		Sandbox: sandbox, SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
@@ -393,7 +396,7 @@ func Continue(opts ContinueOptions) error {
 		return finishRejectedResume(run, err, writeRunRecord)
 	}
 	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
-	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, run.Record.ID, session, prompt, depthState.Depth, workerCap, env)
+	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, run.Record.ID, session, sandbox, prompt, depthState.Depth, workerCap, env)
 	return publishInvocation(opts.Context, opts.Root, run, session, request, writerOrDiscard(opts.Stdout), opts.launchWorker)
 }
 
@@ -406,12 +409,12 @@ func continuationMode(session Session) string {
 
 // continuationWorkerRequest builds the worker request shared by ordinary and
 // reserved continuations so both inherit identical session configuration.
-func continuationWorkerRequest(configRoot, workspaceRoot, workDir string, runID string, session Session, prompt []byte, depth int, maxDepth int, env []string) workerRequest {
+func continuationWorkerRequest(configRoot, workspaceRoot, workDir string, runID string, session Session, sandbox string, prompt []byte, depth int, maxDepth int, env []string) workerRequest {
 	return workerRequest{
 		Root: configRoot, WorkspaceRoot: workspaceRoot, WorkDir: workDir, RunID: runID,
 		Mode: continuationMode(session), Prompt: prompt, Depth: depth + 1, MaxDepth: maxDepth,
 		Model: session.Model, Effort: session.ReasoningEffort, TargetPinned: session.TargetPinned,
-		Sandbox: effectiveSessionSandbox(session.Sandbox), UserConfigEnv: workerUserConfigEnv(env),
+		Sandbox: sandbox, UserConfigEnv: workerUserConfigEnv(env),
 	}
 }
 
@@ -680,9 +683,16 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 		return failWorkerBeforeExecution(root, runID, exitError(ExitConfig, fmt.Sprintf("unsupported dispatch provider %q", record.Agent)))
 	}
 	workerEnv := mergeWorkerUserConfigEnv(os.Environ(), request.UserConfigEnv)
-	sandbox := effectiveSessionSandbox(session.Sandbox)
-	if request.Sandbox != "" && effectiveSessionSandbox(request.Sandbox) != sandbox {
-		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: exitError(ExitConfig, fmt.Sprintf("dispatch worker sandbox %q does not match session sandbox %q", request.Sandbox, sandbox))})
+	sandbox, err := resolveConsistentSandbox(session.Sandbox, record.Sandbox, session.Name, record.ID)
+	if err != nil {
+		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
+	}
+	reqSandbox, err := parsePersistedSandbox(request.Sandbox, fmt.Sprintf("dispatch worker request for run %s", runID))
+	if err != nil {
+		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
+	}
+	if reqSandbox != sandbox {
+		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: exitError(ExitConfig, fmt.Sprintf("dispatch worker sandbox %q does not match session/run sandbox %q", reqSandbox, sandbox))})
 	}
 	if !isIsolatedSandbox(sandbox) {
 		if err := checkCodexLinkedWorktreeTrust(project, target.Name, workerEnv); err != nil {

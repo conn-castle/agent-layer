@@ -452,13 +452,15 @@ workspace (mounted read-only), and private provider home:
 - **Trust model:** the installed native provider CLI and its login handling are
   trusted; the model and all supplied prompt content are untrusted.
 - **Network:** an opaque host-side HTTP `CONNECT` proxy over a private Unix
-  socket tunnels traffic only to narrow first-party provider domains on port
-  443 without decrypting traffic or rewriting provider protocols. General
-  internet access is blocked.
+  socket tunnels traffic only to narrow first-party provider inference domains
+  on port 443 without decrypting traffic or rewriting provider protocols. OAuth
+  token-refresh hosts and general internet access are blocked.
 - **Authentication:** only the target provider's existing host credential file
   is bind-mounted read-only into the sandboxed client home (never copied into
-  dispatch evidence or modified). Missing credentials fail closed with
-  `failure_kind: "auth_required"`.
+  dispatch evidence or modified). Missing, invalid, expired, or near-expiry
+  credentials fail closed with `failure_kind: "auth_required"` before launch so
+  sandboxed clients cannot attempt token refresh against read-only host login
+  files.
 - **Tools and job MCP servers:** native shell, file, browsing, delegation, and
   hosted search tools are disabled via native client controls. Explicitly
   attached `--mcp-config` servers execute and validate on the trusted host

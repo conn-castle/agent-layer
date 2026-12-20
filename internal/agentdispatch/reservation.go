@@ -224,7 +224,10 @@ func continueReservation(opts ContinueOptions) error {
 		defer release()
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
-	sandbox := effectiveSessionSandbox(session.Sandbox)
+	sandbox, err := resolveConsistentSandbox(session.Sandbox, current.Sandbox, session.Name, current.ID)
+	if err != nil {
+		return reportReservationChangeOrErr(opts.Root, record.ID, err)
+	}
 	project, target, version, prompt, err := prepareStart(runOptions{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText,
 		Sandbox: sandbox, SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
@@ -263,7 +266,7 @@ func continueReservation(opts ContinueOptions) error {
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
 	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
-	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, record.ID, session, prompt, depthState.Depth, workerCap, env)
+	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, record.ID, session, sandbox, prompt, depthState.Depth, workerCap, env)
 	return publishInvocation(opts.Context, opts.Root, run, session, request, stdout, opts.launchWorker)
 }
 
@@ -471,6 +474,9 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 			return targetMeta{}, reportUnstartableReservation(current, session.Name, "")
 		}
 		return targetMeta{}, exitError(ExitReservationNeverStarted, fmt.Sprintf("dispatch conversation %q is a reservation that never started; launch it with `al dispatch start --reservation`", session.Name))
+	}
+	if _, err := resolveConsistentSandbox(session.Sandbox, current.Sandbox, session.Name, current.ID); err != nil {
+		return targetMeta{}, err
 	}
 	if !terminalDispatchState(current.State) {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is running", session.Name))

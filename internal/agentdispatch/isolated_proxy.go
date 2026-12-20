@@ -24,9 +24,11 @@ const (
 	isolatedProxyMaxHeaderLen  = 16 * 1024
 )
 
-// isolatedAllowedHosts returns the narrow first-party provider host:port
-// allowlist for opaque CONNECT tunneling in isolated mode. Only port 443
-// first-party hosts required by the trusted native client are permitted.
+// isolatedAllowedHosts returns the narrow first-party provider inference
+// host:port allowlist for opaque CONNECT tunneling in isolated mode. Only port
+// 443 inference hosts are permitted; OAuth token-refresh endpoints are excluded
+// so a sandboxed client with read-only host credentials can never spend or
+// rotate single-use host refresh tokens.
 func isolatedAllowedHosts(agent string) map[string]bool {
 	switch agent {
 	case AgentClaude:
@@ -35,18 +37,15 @@ func isolatedAllowedHosts(agent string) map[string]bool {
 		}
 	case AgentCodex:
 		return map[string]bool{
-			"chatgpt.com:443":     true,
-			"auth.openai.com:443": true,
+			"chatgpt.com:443": true,
 		}
 	case AgentAntigravity:
 		return map[string]bool{
 			"daily-cloudcode-pa.googleapis.com:443": true,
-			"oauth2.googleapis.com:443":             true,
 		}
 	case AgentGrok:
 		return map[string]bool{
 			"cli-chat-proxy.grok.com:443": true,
-			"auth.x.ai:443":               true,
 		}
 	case AgentMuse:
 		return map[string]bool{

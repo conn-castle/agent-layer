@@ -130,6 +130,10 @@ func buildIsolatedProviderCommand(
 	if err != nil {
 		return providerCommand{}, nil, err
 	}
+	caBundlePath, err := resolveIsolatedCABundleFunc()
+	if err != nil {
+		return providerCommand{}, nil, err
+	}
 
 	effectiveWorkDir := workDir
 	if effectiveWorkDir == "" {
@@ -167,6 +171,16 @@ func buildIsolatedProviderCommand(
 			_ = os.RemoveAll(sockStageDir)
 			return providerCommand{}, nil, wrapExitError(ExitConfig, "create isolated sandbox directory", err)
 		}
+	}
+	// Stage private minimal name-service config so the sandbox never reads
+	// host /etc/hosts or /etc/nsswitch.conf.
+	if err := os.WriteFile(filepath.Join(cfgStageDir, "hosts"), []byte("127.0.0.1 localhost\n::1 localhost\n"), 0o600); err != nil {
+		_ = os.RemoveAll(sockStageDir)
+		return providerCommand{}, nil, wrapExitError(ExitConfig, "write isolated hosts file", err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgStageDir, "nsswitch.conf"), []byte("hosts: files\n"), 0o600); err != nil {
+		_ = os.RemoveAll(sockStageDir)
+		return providerCommand{}, nil, wrapExitError(ExitConfig, "write isolated nsswitch config", err)
 	}
 	// Record the short socket directory path so post-crash cleanup/pruning can
 	// reclaim it even if the worker exited abruptly.
@@ -273,7 +287,10 @@ func buildIsolatedProviderCommand(
 		if skillsBlock != "" {
 			sysPrompt += "\n\n" + skillsBlock
 		}
-		innerArgs = append(innerArgs, "--append-system-prompt", sysPrompt)
+		if err := os.WriteFile(filepath.Join(cfgStageDir, "system-prompt.md"), []byte(sysPrompt), 0o600); err != nil {
+			return cleanupOnErr(wrapExitError(ExitConfig, "write isolated Claude system prompt", err))
+		}
+		innerArgs = append(innerArgs, "--append-system-prompt-file", sandboxCfgDir+"/system-prompt.md")
 		innerEnv = map[string]string{
 			"CLAUDE_CONFIG_DIR":                        sandboxHomeDir + "/.claude-config",
 			"ENABLE_CLAUDEAI_MCP_SERVERS":              jsonFalseLiteral,
@@ -512,10 +529,10 @@ func buildIsolatedProviderCommand(
 		return cleanupOnErr(exitError(ExitUsage, fmt.Sprintf("unsupported isolated dispatch provider %q", target.Name)))
 	}
 
-	bwrapArgs := buildBwrapArgs(selfBin, resolvedProviderBin, sandboxProviderBin, homeStageDir, workStageDir, cfgStageDir, sockStageDir, authMounts, innerEnv, innerArgs)
+	bwrapArgs := buildBwrapArgs(selfBin, resolvedProviderBin, sandboxProviderBin, caBundlePath, homeStageDir, workStageDir, cfgStageDir, sockStageDir, authMounts, innerEnv, innerArgs)
 	cmd.Args = bwrapArgs
 	// Host env for bwrap itself is minimal; --clearenv wipes everything inside the sandbox.
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
+	cmd.Env = []string{isolatedHostPathEnv, isolatedHostLangEnv}
 	return cmd, rt, nil
 }
 
@@ -558,6 +575,7 @@ func buildBwrapArgs(
 	selfBin string,
 	providerBin string,
 	sandboxProviderBin string,
+	caBundlePath string,
 	homeDir string,
 	workDir string,
 	cfgDir string,
@@ -567,17 +585,18 @@ func buildBwrapArgs(
 	innerArgs []string,
 ) []string {
 	args := []string{
-		"--unshare-all",
-		"--die-with-parent",
-		"--clearenv",
-		bwrapSetenvFlag, "PATH", "/usr/bin:/bin",
+		bwrapUnshareAllFlag,
+		bwrapDieWithParentFlag,
+		bwrapClearenvFlag,
+		bwrapSetenvFlag, "PATH", "/opt/bin",
 		bwrapSetenvFlag, "HOME", sandboxHomeDir,
 		bwrapSetenvFlag, "XDG_CONFIG_HOME", sandboxHomeDir + "/.config",
 		bwrapSetenvFlag, "XDG_DATA_HOME", sandboxHomeDir + "/.local/share",
 		bwrapSetenvFlag, "XDG_STATE_HOME", sandboxHomeDir + "/.local/state",
 		bwrapSetenvFlag, "XDG_CACHE_HOME", sandboxHomeDir + "/.cache",
-		bwrapSetenvFlag, "TMPDIR", "/tmp",
+		bwrapSetenvFlag, "TMPDIR", sandboxTmpDir,
 		bwrapSetenvFlag, "LANG", "C.UTF-8",
+		bwrapSetenvFlag, "SSL_CERT_FILE", sandboxCACertPath,
 	}
 	// Deterministic sorted env keys.
 	if len(extraEnv) > 0 {
@@ -590,20 +609,12 @@ func buildBwrapArgs(
 			args = append(args, bwrapSetenvFlag, k, extraEnv[k])
 		}
 	}
+	args = appendBwrapRuntimeLibMounts(args)
 	args = append(args,
-		"--ro-bind", "/usr", "/usr",
-		"--symlink", "usr/lib", "/lib",
-		"--symlink", "usr/bin", "/bin",
-	)
-	if _, err := os.Lstat("/lib64"); err == nil {
-		args = append(args, "--symlink", "usr/lib64", "/lib64")
-	}
-	for _, etcPath := range []string{"/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/hosts", "/etc/nsswitch.conf"} {
-		if _, err := os.Stat(etcPath); err == nil {
-			args = append(args, "--ro-bind", etcPath, etcPath)
-		}
-	}
-	args = append(args,
+		"--ro-bind", caBundlePath, sandboxCACertPath,
+		"--ro-bind", caBundlePath, sandboxRHELCACertPath,
+		"--ro-bind", filepath.Join(cfgDir, "hosts"), "/etc/hosts",
+		"--ro-bind", filepath.Join(cfgDir, "nsswitch.conf"), "/etc/nsswitch.conf",
 		"--ro-bind", selfBin, sandboxAlBinPath,
 		"--ro-bind", providerBin, sandboxProviderBin,
 		"--bind", homeDir, sandboxHomeDir,
@@ -621,7 +632,7 @@ func buildBwrapArgs(
 	args = append(args,
 		"--proc", "/proc",
 		"--dev", "/dev",
-		"--tmpfs", "/tmp",
+		"--tmpfs", sandboxTmpDir,
 		"--chdir", sandboxWorkDir,
 		sandboxAlBinPath,
 		isolatedExecSubcommand,

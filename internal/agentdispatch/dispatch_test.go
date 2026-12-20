@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1062,6 +1063,14 @@ func TestIsolatedSafeSkillValidation(t *testing.T) {
 
 func TestIsolatedConnectProxyAllowlist(t *testing.T) {
 	t.Parallel()
+	for _, agent := range []string{AgentClaude, AgentCodex, AgentAntigravity, AgentGrok, AgentMuse} {
+		hosts := isolatedAllowedHosts(agent)
+		for _, refreshHost := range []string{"auth.openai.com:443", "auth.x.ai:443", "oauth2.googleapis.com:443"} {
+			if hosts[refreshHost] {
+				t.Fatalf("isolatedAllowedHosts(%s) must block OAuth refresh host %s", agent, refreshHost)
+			}
+		}
+	}
 	sock := filepath.Join(t.TempDir(), "proxy.sock")
 	proxy, err := startIsolatedConnectProxy(sock, map[string]bool{"api.anthropic.com:443": true}, func(_ context.Context, _, addr string) (net.Conn, error) {
 		c1, c2 := net.Pipe()
@@ -1098,15 +1107,24 @@ func TestIsolatedConnectProxyAllowlist(t *testing.T) {
 }
 
 func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
-	origGOOS, origProbe, origMuse := isolatedGOOS, probeBwrapFunc, isolatedMuseEnabled
-	t.Cleanup(func() { isolatedGOOS, probeBwrapFunc, isolatedMuseEnabled = origGOOS, origProbe, origMuse })
+	origGOOS, origProbe, origMuse, origCA, origNow := isolatedGOOS, probeBwrapFunc, isolatedMuseEnabled, resolveIsolatedCABundleFunc, isolatedNowFunc
+	t.Cleanup(func() {
+		isolatedGOOS, probeBwrapFunc, isolatedMuseEnabled, resolveIsolatedCABundleFunc, isolatedNowFunc = origGOOS, origProbe, origMuse, origCA, origNow
+	})
 	isolatedGOOS = "linux"
 	probeBwrapFunc = func(context.Context, string) error { return nil }
 	isolatedMuseEnabled = true
+	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	isolatedNowFunc = func() time.Time { return fixedNow }
 
 	root := t.TempDir()
 	fakeHome := t.TempDir()
 	binDir := t.TempDir()
+	caFile := filepath.Join(t.TempDir(), "ca-certificates.crt")
+	if err := os.WriteFile(caFile, []byte("-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolveIsolatedCABundleFunc = func() (string, error) { return caFile, nil }
 	bwrapBin := filepath.Join(binDir, "bwrap")
 	if err := os.WriteFile(bwrapBin, []byte("#!/bin/sh\n"), 0o700); err != nil { // #nosec G306 -- executable test fixture.
 		t.Fatal(err)
@@ -1129,6 +1147,28 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 		AgentAntigravity: filepath.Join(root, ".agy", "antigravity-cli", "antigravity-oauth-token"),
 		AgentGrok:        filepath.Join(root, ".grok-config", "auth.json"),
 		AgentMuse:        filepath.Join(fakeHome, ".config", "muse", "auth.json"),
+	}
+	futureExp := fixedNow.Add(2 * time.Hour)
+	nearExp := fixedNow.Add(30 * time.Second)
+	jwtWithExp := func(exp time.Time) string {
+		payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, exp.Unix())))
+		return "eyJhbGciOiJub25lIn0." + payload + ".sig"
+	}
+	makeAuthJSON := func(agent string, exp time.Time) []byte {
+		switch agent {
+		case AgentClaude:
+			return []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d}}`, exp.UnixMilli()))
+		case AgentCodex:
+			return []byte(fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q}}`, jwtWithExp(exp)))
+		case AgentAntigravity:
+			return []byte(fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":"tok","expiry":%q}}`, exp.Format(time.RFC3339)))
+		case AgentGrok:
+			return []byte(fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"tok","expires_at":%q}}`, exp.Format(time.RFC3339)))
+		case AgentMuse:
+			return []byte(fmt.Sprintf(`{"providers":{"meta":{"mechanism":"oauth","access_token":"tok","expires_at":%q}}}`, exp.Format(time.RFC3339)))
+		default:
+			return nil
+		}
 	}
 	hostEnv := []string{"HOME=" + fakeHome, "XDG_CONFIG_HOME=" + filepath.Join(fakeHome, ".config")}
 	allow := []string{"safe"}
@@ -1162,7 +1202,16 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(authPath), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(authPath, []byte(`{"token":"dummy"}`), 0o600); err != nil {
+			// Near-expiry host auth must also fail closed with FailureKindAuthRequired.
+			if err := os.WriteFile(authPath, makeAuthJSON(target.Name, nearExp), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, expiringErr := buildIsolatedProviderCommand(target, project, "calm-blue-diode", root, hostEnv, []byte("hello"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", sessionOverrides{Skills: &allow}, run, look)
+			if expiringErr == nil || failureKindFromError(expiringErr) != FailureKindAuthRequired {
+				t.Fatalf("expiring auth err = %v (kind=%q), want auth_required", expiringErr, failureKindFromError(expiringErr))
+			}
+
+			if err := os.WriteFile(authPath, makeAuthJSON(target.Name, futureExp), 0o600); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1173,19 +1222,41 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 			defer func() { _ = rt.Close() }()
 
 			joined := strings.Join(cmd.Args, "\n")
-			for _, mustContain := range []string{"--unshare-all", "--die-with-parent", "--clearenv", "--ro-bind\n" + authPath, "--tmpfs\n/tmp", isolatedExecSubcommand} {
+			cfgDir := filepath.Join(run.Dir, isolatedRunDirName, "cfg")
+			for _, mustContain := range []string{
+				"--unshare-all", "--die-with-parent", "--clearenv",
+				"--setenv\nSSL_CERT_FILE\n" + sandboxCACertPath,
+				"--ro-bind\n" + caFile + "\n" + sandboxCACertPath,
+				"--ro-bind\n" + filepath.Join(cfgDir, "hosts") + "\n/etc/hosts",
+				"--ro-bind\n" + filepath.Join(cfgDir, "nsswitch.conf") + "\n/etc/nsswitch.conf",
+				"--ro-bind\n" + authPath, "--tmpfs\n/tmp", isolatedExecSubcommand,
+			} {
 				if !strings.Contains(joined, mustContain) {
 					t.Fatalf("%s bwrap args missing %q:\n%s", target.Name, mustContain, joined)
 				}
 			}
-			if strings.Contains(joined, "--dangerously-skip-permissions") || strings.Contains(joined, "--yolo") {
-				t.Fatalf("%s isolated args unexpectedly inherited host YOLO flags:\n%s", target.Name, joined)
+			for _, forbidden := range []string{
+				"--ro-bind\n/usr\n/usr",
+				"--ro-bind\n/etc/ssl\n/etc/ssl",
+				"--ro-bind\n/etc/pki\n/etc/pki",
+				"--ro-bind\n/etc/hosts\n/etc/hosts",
+				"--ro-bind\n/etc/nsswitch.conf\n/etc/nsswitch.conf",
+				"--dangerously-skip-permissions",
+				"--yolo",
+			} {
+				if strings.Contains(joined, forbidden) {
+					t.Fatalf("%s bwrap args unexpectedly contain %q:\n%s", target.Name, forbidden, joined)
+				}
 			}
 			switch target.Name {
 			case AgentClaude:
-				if !strings.Contains(joined, "--tools\n\n") || !strings.Contains(joined, "--disable-slash-commands") || !strings.Contains(joined, "SENTINEL_SKILL_TEXT") {
-					t.Fatalf("claude isolated args missing lockdown or skill:\n%s", joined)
+				if !strings.Contains(joined, "--tools\n\n") || !strings.Contains(joined, "--disable-slash-commands") || !strings.Contains(joined, "--append-system-prompt-file\n/sandbox/cfg/system-prompt.md") {
+					t.Fatalf("claude isolated args missing lockdown or prompt file:\n%s", joined)
 				}
+				if strings.Contains(joined, "SENTINEL_SKILL_TEXT") || strings.Contains(joined, "--append-system-prompt\n") {
+					t.Fatalf("claude isolated args must not expose prompt/skill text in argv:\n%s", joined)
+				}
+				assertFileContains(t, filepath.Join(cfgDir, "system-prompt.md"), "SENTINEL_SKILL_TEXT")
 			case AgentCodex:
 				if !cmd.UseCodexIsolated || cmd.CodexIsolated == nil || !strings.Contains(cmd.CodexIsolated.DeveloperInstructions, "SENTINEL_SKILL_TEXT") {
 					t.Fatalf("codex isolated command missing app-server config or skill: %+v", cmd.CodexIsolated)
@@ -1193,7 +1264,7 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 			case AgentAntigravity:
 				assertFileContains(t, filepath.Join(run.Dir, isolatedRunDirName, "work", ".agents", "agents", "isolated.md"), "SENTINEL_SKILL_TEXT")
 			case AgentGrok:
-				assertFileContains(t, filepath.Join(run.Dir, isolatedRunDirName, "cfg", "isolated-agent.md"), "SENTINEL_SKILL_TEXT")
+				assertFileContains(t, filepath.Join(cfgDir, "isolated-agent.md"), "SENTINEL_SKILL_TEXT")
 			case AgentMuse:
 				if !strings.Contains(joined, "--preset\nempty") || !strings.Contains(joined, "--disable-web-tools") {
 					t.Fatalf("muse isolated args missing lockdown:\n%s", joined)
@@ -1202,6 +1273,98 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIsolatedPersistedSandboxValidationAndVersionProbe(t *testing.T) {
+	origGOOS, origProbe := isolatedGOOS, probeBwrapFunc
+	t.Cleanup(func() { isolatedGOOS, probeBwrapFunc = origGOOS, origProbe })
+	isolatedGOOS = "linux"
+	probeBwrapFunc = func(context.Context, string) error { return nil }
+
+	root := t.TempDir()
+	// 1. Corrupt session.Sandbox fails closed in loadSession.
+	corruptPath, err := sessionPath(root, "calm-blue-diode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONAtomic(corruptPath, Session{Name: "calm-blue-diode", Agent: AgentClaude, Sandbox: "isolatd", CreatedAt: time.Now().UTC(), LastUsedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadSession(root, "calm-blue-diode"); err == nil {
+		t.Fatal("expected loadSession to reject corrupt sandbox")
+	} else {
+		requireDispatchExitCode(t, err, ExitConfig)
+	}
+
+	// 2. Session vs run sandbox mismatch fails closed (both directly and in
+	// checkContinuationEligible); consistent legacy ""/"" passes.
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		sess, run string
+		wantErr   bool
+	}{
+		{"", "", false},
+		{"", SandboxHost, false},
+		{SandboxHost, "", false},
+		{SandboxIsolated, SandboxIsolated, false},
+		{"", SandboxIsolated, true},
+		{SandboxHost, SandboxIsolated, true},
+		{SandboxIsolated, "", true},
+		{SandboxIsolated, SandboxHost, true},
+		{"bogus", SandboxHost, true},
+	} {
+		_, err := resolveConsistentSandbox(tc.sess, tc.run, "calm-blue-diode", "run-1")
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("resolveConsistentSandbox(%q, %q) err=%v, wantErr=%v", tc.sess, tc.run, err, tc.wantErr)
+		}
+	}
+	if _, err := checkContinuationEligible(root,
+		Session{Name: "calm-blue-diode", Agent: AgentClaude, Sandbox: "", State: sessionStateDurable},
+		RunRecord{ID: "11111111-1111-4111-8111-111111111111", State: dispatchStateCompleted, Sandbox: SandboxIsolated, TerminationConfirmed: true, CompletedAt: &now, TerminationConfirmedAt: &now},
+	); err == nil {
+		t.Fatal("expected checkContinuationEligible to reject sandbox mismatch")
+	} else {
+		requireDispatchExitCode(t, err, ExitConfig)
+	}
+
+	// 3. prepareFresh in isolated mode probes version through bwrap on the
+	// resolved binary rather than executing the host PATH launcher directly.
+	binDir := t.TempDir()
+	hostMarker := filepath.Join(t.TempDir(), "host-ran")
+	fakeClaude := filepath.Join(binDir, "claude")
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\necho ran > "+hostMarker+"\necho 2.1.330\n"), 0o700); err != nil { // #nosec G306 -- test fixture.
+		t.Fatal(err)
+	}
+	fakeBwrap := filepath.Join(binDir, "bwrap")
+	if err := os.WriteFile(fakeBwrap, []byte("#!/bin/sh\necho 2.1.330\n"), 0o700); err != nil { // #nosec G306 -- test fixture.
+		t.Fatal(err)
+	}
+	claudeEnabled := true
+	project := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: &claudeEnabled}}}}
+	target, ok := lookupTarget(AgentClaude)
+	if !ok {
+		t.Fatal("missing claude target")
+	}
+	_, ver, _, err := prepareFresh(project, target, runOptions{
+		Root: root, Sandbox: SandboxIsolated, Prompt: "hi",
+		LookPath: func(name string) (string, error) {
+			switch name {
+			case isolatedBwrapBinary:
+				return fakeBwrap, nil
+			case target.Binary:
+				return fakeClaude, nil
+			default:
+				return "", exec.ErrNotFound
+			}
+		},
+	})
+	if err != nil || ver != "2.1.330" {
+		t.Fatalf("prepareFresh isolated version probe = (%q, %v), want (2.1.330, nil)", ver, err)
+	}
+	if _, statErr := os.Stat(hostMarker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("isolated prepareFresh executed host PATH binary directly instead of bwrap")
+	}
+	assertFileContains(t, capabilityCachePath(root), `"claude:isolated"`)
 }
 
 func TestCodexIsolatedAppServerProtocol(t *testing.T) {

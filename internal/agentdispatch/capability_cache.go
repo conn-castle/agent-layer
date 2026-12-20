@@ -31,8 +31,19 @@ type capabilityCacheEntry struct {
 // Missing or future check times force a fresh probe; an injected lookup bypasses
 // the cache.
 func compatibleTargetVersionCached(root string, path string, target targetMeta, lookup func(string, string) (string, error)) (targetMeta, string, error) {
-	if lookup != nil {
-		return compatibleTargetVersion(path, target, lookup)
+	return compatibleTargetVersionCachedWith(root, target.Name, path, target, lookup, nil)
+}
+
+func compatibleTargetVersionCachedWith(
+	root string,
+	cacheKey string,
+	path string,
+	target targetMeta,
+	overrideLookup func(string, string) (string, error),
+	probe func(string, string) (string, error),
+) (targetMeta, string, error) {
+	if overrideLookup != nil {
+		return compatibleTargetVersion(path, target, overrideLookup)
 	}
 	identity, err := providerBinaryIdentity(path, target.Name)
 	if err != nil {
@@ -49,18 +60,18 @@ func compatibleTargetVersionCached(root string, path string, target targetMeta, 
 			cache.Entries = map[string]capabilityCacheEntry{}
 		}
 		now := time.Now().UTC()
-		if entry, ok := cache.Entries[target.Name]; ok && entry.Identity == identity {
+		if entry, ok := cache.Entries[cacheKey]; ok && entry.Identity == identity {
 			if age := now.Sub(entry.CheckedAt); age >= 0 && age < capabilityCacheMaxAge {
 				version = entry.Version
 				return nil
 			}
 		}
-		resolved, resolveErr := requireSupportedVersion(path, target.Name, nil)
+		resolved, resolveErr := requireSupportedVersion(path, target.Name, probe)
 		if resolveErr != nil {
 			return resolveErr
 		}
 		version = resolved
-		cache.Entries[target.Name] = capabilityCacheEntry{Identity: identity, Version: resolved, CheckedAt: now}
+		cache.Entries[cacheKey] = capabilityCacheEntry{Identity: identity, Version: resolved, CheckedAt: now}
 		if err := writeJSONAtomic(cachePath, cache); err != nil {
 			return wrapExitError(ExitConfig, "publish dispatch capability cache", err)
 		}

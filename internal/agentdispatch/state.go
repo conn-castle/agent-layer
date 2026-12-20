@@ -232,6 +232,7 @@ func createDispatchRun(root string, agent string, version string, mode string, s
 		ProviderSessionID: session.ProviderSessionID,
 		Agent:             agent,
 		ProviderVersion:   version,
+		Sandbox:           session.Sandbox,
 		Mode:              mode,
 		State:             dispatchStatePending,
 		RecoveryState:     recoveryRetrySafe,
@@ -823,6 +824,9 @@ func loadSession(root string, name string) (Session, error) {
 			return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid session_skills: %v", name, syntaxErr))
 		}
 		session.SessionSkills = normalized
+	}
+	if _, sandboxErr := parsePersistedSandbox(session.Sandbox, fmt.Sprintf("dispatch session %q", name)); sandboxErr != nil {
+		return Session{}, sandboxErr
 	}
 	return session, nil
 }

@@ -3,9 +3,13 @@ package agentdispatch
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +35,11 @@ const (
 	isolatedBwrapProbeTimeout   = 5 * time.Second
 	isolatedMaxSkillBytes       = 64 * 1024
 	isolatedMaxTotalSkillBytes  = 256 * 1024
+	isolatedAuthMaxBytes        = 2 << 20
+	isolatedAuthMinRemaining    = 2 * time.Minute
+	sandboxCACertPath           = "/etc/ssl/certs/ca-certificates.crt"
+	sandboxRHELCACertPath       = "/etc/pki/tls/certs/ca-bundle.crt"
+	isolatedGrokOIDCIssuer      = "https://auth.x.ai"
 	isolatedMuseBlockedReason   = "isolated mode for muse is blocked until live authenticated tool-call and continuation verification completes"
 	jsonClientInfoKey           = "clientInfo"
 	jsonCapabilitiesKey         = "capabilities"
@@ -40,18 +49,33 @@ const (
 	flagJSON                    = "--json"
 	flagSock                    = "--sock"
 	bwrapSetenvFlag             = "--setenv"
+	bwrapUnshareAllFlag         = "--unshare-all"
+	bwrapDieWithParentFlag      = "--die-with-parent"
+	bwrapClearenvFlag           = "--clearenv"
+	isolatedHostPathEnv         = "PATH=/usr/bin:/bin"
+	isolatedHostLangEnv         = "LANG=C.UTF-8"
+	sandboxTmpDir               = "/tmp"
 	tomlEnabledFalse            = "enabled = false"
 	jsonArgsKey                 = "args"
 )
 
-// Test seams for isolated sandbox probing and platform/Muse gates. Production
-// keeps isolatedMuseEnabled=false so Muse fails closed in isolated mode until
-// live verification succeeds after quota reset.
+// Test seams for isolated sandbox probing, CA discovery, clock, and
+// platform/Muse gates. Production keeps isolatedMuseEnabled=false so Muse fails
+// closed in isolated mode until live verification succeeds after quota reset.
 var (
-	isolatedGOOS        = runtime.GOOS
-	isolatedMuseEnabled = false
-	probeBwrapFunc      = probeBwrapSupport
+	isolatedGOOS                = runtime.GOOS
+	isolatedMuseEnabled         = false
+	probeBwrapFunc              = probeBwrapSupport
+	resolveIsolatedCABundleFunc = resolvePublicCABundle
+	isolatedNowFunc             = func() time.Time { return time.Now().UTC() }
 )
+
+var isolatedPublicCABundleCandidates = []string{
+	"/etc/ssl/certs/ca-certificates.crt",
+	"/etc/pki/tls/certs/ca-bundle.crt",
+	"/etc/ssl/ca-bundle.pem",
+	"/etc/ssl/cert.pem",
+}
 
 // normalizeSandbox validates and canonicalizes a requested sandbox mode.
 // Empty and "host" normalize to SandboxHost; "isolated" normalizes to
@@ -72,11 +96,37 @@ func isIsolatedSandbox(sandbox string) bool {
 	return sandbox == SandboxIsolated
 }
 
-func effectiveSessionSandbox(sandbox string) string {
-	if sandbox == SandboxIsolated {
-		return SandboxIsolated
+// parsePersistedSandbox validates a persisted sandbox value (from a session,
+// run record, or worker request). Empty (legacy host) and "host" normalize to
+// SandboxHost; "isolated" normalizes to SandboxIsolated; any other value fails
+// closed with ExitConfig.
+func parsePersistedSandbox(raw string, label string) (string, error) {
+	switch raw {
+	case "", SandboxHost:
+		return SandboxHost, nil
+	case SandboxIsolated:
+		return SandboxIsolated, nil
+	default:
+		return "", exitError(ExitConfig, fmt.Sprintf("%s has invalid sandbox mode %q", label, raw))
 	}
-	return SandboxHost
+}
+
+// resolveConsistentSandbox validates both persisted sandbox values and rejects
+// mismatches so missing or corrupted sandbox metadata cannot downgrade an
+// isolated conversation to host mode.
+func resolveConsistentSandbox(sessionSandbox, runSandbox, sessionName, runID string) (string, error) {
+	sessMode, err := parsePersistedSandbox(sessionSandbox, fmt.Sprintf("dispatch session %q", sessionName))
+	if err != nil {
+		return "", err
+	}
+	runMode, err := parsePersistedSandbox(runSandbox, fmt.Sprintf("dispatch run %q", runID))
+	if err != nil {
+		return "", err
+	}
+	if sessMode != runMode {
+		return "", exitError(ExitConfig, fmt.Sprintf("dispatch session %q sandbox %q does not match run %s sandbox %q", sessionName, sessMode, runID, runMode))
+	}
+	return sessMode, nil
 }
 
 func checkIsolatedHostSupport(ctx context.Context, lookPath func(string) (string, error)) CapabilityOption {
@@ -124,25 +174,71 @@ func validateIsolatedStart(ctx context.Context, agent string, lookPath func(stri
 	return nil
 }
 
+// appendBwrapRuntimeLibMounts mounts only dynamic-loader and shared library
+// directories needed by ELF binaries, avoiding /usr, /usr/local, and /usr/bin.
+func appendBwrapRuntimeLibMounts(args []string) []string {
+	if info, err := os.Stat("/usr/lib"); err == nil && info.IsDir() {
+		args = append(args, "--ro-bind", "/usr/lib", "/usr/lib")
+	}
+	if info, err := os.Lstat("/lib"); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			args = append(args, "--symlink", "usr/lib", "/lib")
+		} else if info.IsDir() {
+			args = append(args, "--ro-bind", "/lib", "/lib")
+		}
+	}
+	if info, err := os.Stat("/usr/lib64"); err == nil && info.IsDir() {
+		args = append(args, "--ro-bind", "/usr/lib64", "/usr/lib64")
+	}
+	if info, err := os.Lstat("/lib64"); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			args = append(args, "--symlink", "usr/lib64", "/lib64")
+		} else if info.IsDir() {
+			args = append(args, "--ro-bind", "/lib64", "/lib64")
+		}
+	}
+	return args
+}
+
+// resolvePublicCABundle locates a single regular public CA certificate bundle
+// file on the host so Bubblewrap never mounts /etc/ssl or /etc/pki directories.
+func resolvePublicCABundle() (string, error) {
+	for _, candidate := range isolatedPublicCABundleCandidates {
+		resolved, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(resolved)
+		if err == nil && info.Mode().IsRegular() {
+			return resolved, nil
+		}
+	}
+	return "", exitError(ExitUnavailable, "no public CA certificate bundle found on host for isolated mode")
+}
+
 func probeBwrapSupport(ctx context.Context, bwrapPath string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, isolatedBwrapProbeTimeout)
 	defer cancel()
+	trueBin, err := exec.LookPath("true")
+	if err != nil {
+		return fmt.Errorf("locate `true` for Bubblewrap probe: %w", err)
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(trueBin); evalErr == nil {
+		trueBin = resolved
+	}
 	args := []string{
-		"--unshare-all",
-		"--die-with-parent",
-		"--clearenv",
-		"--ro-bind", "/usr", "/usr",
-		"--symlink", "usr/lib", "/lib",
-		"--symlink", "usr/bin", "/bin",
+		bwrapUnshareAllFlag,
+		bwrapDieWithParentFlag,
+		bwrapClearenvFlag,
 	}
-	if _, err := os.Lstat("/lib64"); err == nil {
-		args = append(args, "--symlink", "usr/lib64", "/lib64")
-	}
-	args = append(args, "/bin/true")
+	args = appendBwrapRuntimeLibMounts(args)
+	args = append(args, "--ro-bind", trueBin, "/bin/true", "/bin/true")
 	cmd := exec.CommandContext(probeCtx, bwrapPath, args...) // #nosec G204 -- bwrapPath resolved from LookPath with fixed probe args.
+	cmd.Dir = "/"
+	cmd.Env = []string{isolatedHostPathEnv, isolatedHostLangEnv}
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -153,6 +249,55 @@ func probeBwrapSupport(ctx context.Context, bwrapPath string) error {
 		return err
 	}
 	return nil
+}
+
+// isolatedProviderVersion probes `<resolvedProviderBin> --version` inside
+// Bubblewrap with no network, no credentials, no host workspace, and cleared
+// environment so isolated starts and continuations never run host PATH
+// wrappers outside the sandbox.
+func isolatedProviderVersion(parent context.Context, bwrapPath string, resolvedProviderBin string, agent string) (string, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, providerVersionTimeout)
+	defer cancel()
+	sandboxBin := "/opt/bin/" + agent
+	args := []string{
+		bwrapUnshareAllFlag,
+		bwrapDieWithParentFlag,
+		bwrapClearenvFlag,
+		bwrapSetenvFlag, "PATH", "/opt/bin",
+		bwrapSetenvFlag, "HOME", sandboxHomeDir,
+		bwrapSetenvFlag, "TMPDIR", sandboxTmpDir,
+		bwrapSetenvFlag, "LANG", "C.UTF-8",
+	}
+	args = appendBwrapRuntimeLibMounts(args)
+	args = append(args,
+		"--ro-bind", resolvedProviderBin, sandboxBin,
+		"--tmpfs", sandboxHomeDir,
+		"--tmpfs", sandboxWorkDir,
+		"--tmpfs", sandboxTmpDir,
+		"--proc", "/proc",
+		"--dev", "/dev",
+		"--chdir", sandboxWorkDir,
+		sandboxBin, "--version",
+	)
+	cmd := exec.CommandContext(ctx, bwrapPath, args...) // #nosec G204 -- bwrapPath and resolvedProviderBin are validated host executables.
+	cmd.Dir = "/"
+	cmd.Env = []string{isolatedHostPathEnv, isolatedHostLangEnv}
+	cmd.WaitDelay = time.Second
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("read %s version in isolated sandbox: %w", agent, ctx.Err())
+	}
+	if err != nil {
+		return "", fmt.Errorf("read %s version in isolated sandbox: %w", agent, err)
+	}
+	match := versionPattern.FindStringSubmatch(string(output))
+	if len(match) != 2 {
+		return "", fmt.Errorf("read %s version in isolated sandbox: no semantic version in %q", agent, strings.TrimSpace(string(output)))
+	}
+	return match[1], nil
 }
 
 // effectiveIsolatedSessionSkills enforces fail-closed skill defaults for
@@ -342,9 +487,11 @@ type isolatedBindMount struct {
 }
 
 // resolveIsolatedAuthMounts locates ONLY the existing read-only credential
-// file(s) required by the selected provider on the host. No credentials are
-// copied, modified, or written into evidence; missing credentials fail closed
-// with FailureKindAuthRequired.
+// file(s) required by the selected provider on the host and verifies that the
+// host access token is valid and not expired or near expiry. No credentials are
+// copied, modified, or written into evidence; missing, invalid, or expiring
+// credentials fail closed with FailureKindAuthRequired so sandboxed runs never
+// attempt token refresh against read-only host login files.
 func resolveIsolatedAuthMounts(agent string, project *config.ProjectConfig, hostEnv []string) ([]isolatedBindMount, error) {
 	if project == nil {
 		return nil, exitError(ExitConfig, "project configuration is required to resolve isolated provider auth")
@@ -352,8 +499,9 @@ func resolveIsolatedAuthMounts(agent string, project *config.ProjectConfig, host
 	workspaceRoot := project.EffectiveWorkspaceRoot()
 	baseEnv := clients.BuildEnv(hostEnv, project.Env, nil)
 	userHome := hostHomeDir(baseEnv)
+	now := isolatedNowFunc()
 
-	requireRegular := func(hostPath, sandboxPath, missingMsg string) (isolatedBindMount, error) {
+	requireFreshRegular := func(hostPath, sandboxPath, missingMsg string) (isolatedBindMount, error) {
 		f, err := fsutil.OpenRegularFile(hostPath)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -361,7 +509,14 @@ func resolveIsolatedAuthMounts(agent string, project *config.ProjectConfig, host
 			}
 			return isolatedBindMount{}, withFailureKind(wrapExitError(ExitTargetFailure, fmt.Sprintf("read %s auth file %s", agent, hostPath), err), FailureKindAuthRequired)
 		}
+		raw, readErr := io.ReadAll(io.LimitReader(f, isolatedAuthMaxBytes+1))
 		_ = f.Close()
+		if readErr != nil || len(raw) > isolatedAuthMaxBytes {
+			return isolatedBindMount{}, withFailureKind(exitError(ExitTargetFailure, fmt.Sprintf("%s auth file is unreadable or exceeds size limit", agent)), FailureKindAuthRequired)
+		}
+		if err := validateIsolatedAuthBytes(agent, raw, now); err != nil {
+			return isolatedBindMount{}, err
+		}
 		resolved, err := filepath.EvalSymlinks(hostPath)
 		if err != nil {
 			return isolatedBindMount{}, wrapExitError(ExitTargetFailure, fmt.Sprintf("resolve %s auth file", agent), err)
@@ -379,7 +534,7 @@ func resolveIsolatedAuthMounts(agent string, project *config.ProjectConfig, host
 			}
 			dir = filepath.Join(userHome, ".claude")
 		}
-		m, err := requireRegular(filepath.Join(dir, ".credentials.json"), "/sandbox/home/.claude-config/.credentials.json",
+		m, err := requireFreshRegular(filepath.Join(dir, ".credentials.json"), "/sandbox/home/.claude-config/.credentials.json",
 			"Claude subscription credentials file (.credentials.json) is missing; sign in on the host before running isolated dispatch")
 		if err != nil {
 			return nil, err
@@ -395,7 +550,7 @@ func resolveIsolatedAuthMounts(agent string, project *config.ProjectConfig, host
 			}
 			dir = filepath.Join(userHome, ".codex")
 		}
-		m, err := requireRegular(filepath.Join(dir, "auth.json"), "/sandbox/home/.codex/auth.json",
+		m, err := requireFreshRegular(filepath.Join(dir, "auth.json"), "/sandbox/home/.codex/auth.json",
 			"Codex file-based subscription auth (auth.json) is missing; sign in with file credential storage on the host before running isolated dispatch")
 		if err != nil {
 			return nil, err
@@ -404,18 +559,22 @@ func resolveIsolatedAuthMounts(agent string, project *config.ProjectConfig, host
 
 	case AgentAntigravity:
 		profile := filepath.Join(project.Root, ".agy", "antigravity-cli")
-		var mounts []isolatedBindMount
+		// Check the unified token file first, falling back to the legacy file
+		// only when the unified file does not exist (matching Antigravity CLI).
 		for _, name := range []string{"antigravity-oauth-token-unified", "antigravity-oauth-token"} {
 			candidate := filepath.Join(profile, name)
-			if m, err := requireRegular(candidate, "/sandbox/home/.agy/antigravity-cli/"+name, ""); err == nil {
-				mounts = append(mounts, m)
+			if _, statErr := os.Lstat(candidate); errors.Is(statErr, fs.ErrNotExist) {
+				continue
 			}
+			m, err := requireFreshRegular(candidate, "/sandbox/home/.agy/antigravity-cli/"+name,
+				"Antigravity subscription OAuth token file is missing under .agy/antigravity-cli; sign in on the host before running isolated dispatch")
+			if err != nil {
+				return nil, err
+			}
+			return []isolatedBindMount{m}, nil
 		}
-		if len(mounts) == 0 {
-			return nil, withFailureKind(exitError(ExitTargetFailure,
-				"Antigravity subscription OAuth token file is missing under .agy/antigravity-cli; sign in on the host before running isolated dispatch"), FailureKindAuthRequired)
-		}
-		return mounts, nil
+		return nil, withFailureKind(exitError(ExitTargetFailure,
+			"Antigravity subscription OAuth token file is missing under .agy/antigravity-cli; sign in on the host before running isolated dispatch"), FailureKindAuthRequired)
 
 	case AgentGrok:
 		gEnv := grok.ConfigureEnvironmentForWorkspace(project.Root, workspaceRoot, baseEnv, project.Config.Agents.Grok, nil)
@@ -423,7 +582,7 @@ func resolveIsolatedAuthMounts(agent string, project *config.ProjectConfig, host
 		if dir == "" {
 			dir = filepath.Join(project.Root, ".grok-config")
 		}
-		m, err := requireRegular(filepath.Join(dir, "auth.json"), "/sandbox/home/.grok/auth.json",
+		m, err := requireFreshRegular(filepath.Join(dir, "auth.json"), "/sandbox/home/.grok/auth.json",
 			"Grok subscription credentials file (auth.json) is missing; sign in on the host before running isolated dispatch")
 		if err != nil {
 			return nil, err
@@ -438,7 +597,7 @@ func resolveIsolatedAuthMounts(agent string, project *config.ProjectConfig, host
 			}
 			xdg = filepath.Join(userHome, ".config")
 		}
-		m, err := requireRegular(filepath.Join(xdg, "muse", "auth.json"), "/sandbox/home/.config/muse/auth.json",
+		m, err := requireFreshRegular(filepath.Join(xdg, "muse", "auth.json"), "/sandbox/home/.config/muse/auth.json",
 			"Muse subscription credentials file (auth.json) is missing; sign in on the host before running isolated dispatch")
 		if err != nil {
 			return nil, err
@@ -448,6 +607,207 @@ func resolveIsolatedAuthMounts(agent string, project *config.ProjectConfig, host
 	default:
 		return nil, exitError(ExitUsage, fmt.Sprintf("unsupported isolated dispatch provider %q", agent))
 	}
+}
+
+func validateIsolatedAuthBytes(agent string, raw []byte, now time.Time) error {
+	switch agent {
+	case AgentClaude:
+		return validateIsolatedClaudeAuth(raw, now)
+	case AgentCodex:
+		return validateIsolatedCodexAuth(raw, now)
+	case AgentAntigravity:
+		return validateIsolatedAntigravityAuth(raw, now)
+	case AgentGrok:
+		return validateIsolatedGrokAuth(raw, now)
+	case AgentMuse:
+		return validateIsolatedMuseAuth(raw, now)
+	default:
+		return exitError(ExitUsage, fmt.Sprintf("unsupported isolated dispatch provider %q", agent))
+	}
+}
+
+func isolatedAuthExpiredError(agent string) error {
+	return withFailureKind(exitError(ExitTargetFailure, fmt.Sprintf("%s subscription access token is expired or expiring soon; refresh or sign in on the host before running isolated dispatch", agent)), FailureKindAuthRequired)
+}
+
+func isolatedAuthInvalidError(agent string) error {
+	return withFailureKind(exitError(ExitTargetFailure, fmt.Sprintf("%s subscription credentials file does not contain a valid subscription access token; sign in on the host before running isolated dispatch", agent)), FailureKindAuthRequired)
+}
+
+func checkIsolatedTokenFresh(agent string, exp *time.Time, now time.Time) error {
+	if exp != nil && !exp.After(now.Add(isolatedAuthMinRemaining)) {
+		return isolatedAuthExpiredError(agent)
+	}
+	return nil
+}
+
+func validateIsolatedClaudeAuth(raw []byte, now time.Time) error {
+	var data struct {
+		OAuth struct {
+			Access  string          `json:"accessToken"`
+			Expires json.RawMessage `json:"expiresAt"`
+		} `json:"claudeAiOauth"`
+	}
+	if json.Unmarshal(raw, &data) != nil || strings.TrimSpace(data.OAuth.Access) == "" {
+		return isolatedAuthInvalidError(AgentClaude)
+	}
+	exp := parseIsolatedTimestamp(data.OAuth.Expires)
+	if exp == nil {
+		exp = parseIsolatedJWTExpiry(data.OAuth.Access)
+	}
+	return checkIsolatedTokenFresh(AgentClaude, exp, now)
+}
+
+func validateIsolatedCodexAuth(raw []byte, now time.Time) error {
+	var data struct {
+		Mode   string `json:"auth_mode"`
+		APIKey string `json:"OPENAI_API_KEY"`
+		Tokens struct {
+			Access string `json:"access_token"`
+		} `json:"tokens"`
+	}
+	if json.Unmarshal(raw, &data) != nil {
+		return isolatedAuthInvalidError(AgentCodex)
+	}
+	switch data.Mode {
+	case "", "chatgpt", "chatgptAuthTokens", "chatgpt_auth_tokens":
+	default:
+		return isolatedAuthInvalidError(AgentCodex)
+	}
+	if strings.TrimSpace(data.Tokens.Access) == "" {
+		return isolatedAuthInvalidError(AgentCodex)
+	}
+	return checkIsolatedTokenFresh(AgentCodex, parseIsolatedJWTExpiry(data.Tokens.Access), now)
+}
+
+func validateIsolatedAntigravityAuth(raw []byte, now time.Time) error {
+	var data struct {
+		Method string `json:"auth_method"`
+		Token  struct {
+			Access  string          `json:"access_token"`
+			Expires json.RawMessage `json:"expiry"`
+		} `json:"token"`
+	}
+	if json.Unmarshal(raw, &data) != nil || data.Method != "consumer" || strings.TrimSpace(data.Token.Access) == "" {
+		return isolatedAuthInvalidError(AgentAntigravity)
+	}
+	exp := parseIsolatedTimestamp(data.Token.Expires)
+	if exp == nil {
+		exp = parseIsolatedJWTExpiry(data.Token.Access)
+	}
+	return checkIsolatedTokenFresh(AgentAntigravity, exp, now)
+}
+
+func validateIsolatedGrokAuth(raw []byte, now time.Time) error {
+	type grokEntry struct {
+		Key     string          `json:"key"`
+		Mode    string          `json:"auth_mode"`
+		Issuer  string          `json:"oidc_issuer"`
+		Expires json.RawMessage `json:"expires_at"`
+	}
+	var entries map[string]grokEntry
+	if json.Unmarshal(raw, &entries) != nil || len(entries) == 0 {
+		return isolatedAuthInvalidError(AgentGrok)
+	}
+	foundValid := false
+	for slot, entry := range entries {
+		issuer, clientID, ok := strings.Cut(slot, "::")
+		if !ok || issuer != isolatedGrokOIDCIssuer || clientID == "" {
+			continue
+		}
+		if entry.Mode != "oidc" || strings.TrimSpace(entry.Key) == "" {
+			continue
+		}
+		if entry.Issuer != "" && strings.TrimRight(entry.Issuer, "/") != isolatedGrokOIDCIssuer {
+			continue
+		}
+		exp := parseIsolatedTimestamp(entry.Expires)
+		if exp == nil {
+			exp = parseIsolatedJWTExpiry(entry.Key)
+		}
+		if err := checkIsolatedTokenFresh(AgentGrok, exp, now); err != nil {
+			return err
+		}
+		foundValid = true
+	}
+	if !foundValid {
+		return isolatedAuthInvalidError(AgentGrok)
+	}
+	return nil
+}
+
+func validateIsolatedMuseAuth(raw []byte, now time.Time) error {
+	var data struct {
+		Providers struct {
+			Meta struct {
+				Access    string          `json:"access_token"`
+				Mechanism string          `json:"mechanism"`
+				Storage   string          `json:"storage"`
+				Expires   json.RawMessage `json:"expires_at"`
+			} `json:"meta"`
+		} `json:"providers"`
+	}
+	if json.Unmarshal(raw, &data) != nil {
+		return isolatedAuthInvalidError(AgentMuse)
+	}
+	meta := data.Providers.Meta
+	if meta.Mechanism != "oauth" || meta.Storage == "keychain" || strings.TrimSpace(meta.Access) == "" {
+		return isolatedAuthInvalidError(AgentMuse)
+	}
+	exp := parseIsolatedTimestamp(meta.Expires)
+	if exp == nil {
+		exp = parseIsolatedJWTExpiry(meta.Access)
+	}
+	return checkIsolatedTokenFresh(AgentMuse, exp, now)
+}
+
+func parseIsolatedJWTExpiry(token string) *time.Time {
+	_, rest, ok := strings.Cut(token, ".")
+	payload, _, end := strings.Cut(rest, ".")
+	if !ok || !end {
+		return nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return nil
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if json.Unmarshal(raw, &claims) != nil || claims.Exp <= 0 {
+		return nil
+	}
+	t := time.Unix(claims.Exp, 0).UTC()
+	return &t
+}
+
+func parseIsolatedTimestamp(raw json.RawMessage) *time.Time {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var text string
+	if json.Unmarshal(trimmed, &text) == nil {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return nil
+		}
+		if t, err := time.Parse(time.RFC3339Nano, text); err == nil {
+			u := t.UTC()
+			return &u
+		}
+		return nil
+	}
+	var num float64
+	if json.Unmarshal(trimmed, &num) == nil && !math.IsNaN(num) && !math.IsInf(num, 0) && num > 0 {
+		if num >= 1e12 {
+			t := time.UnixMilli(int64(num)).UTC()
+			return &t
+		}
+		t := time.Unix(int64(num), 0).UTC()
+		return &t
+	}
+	return nil
 }
 
 func hostHomeDir(env []string) string {

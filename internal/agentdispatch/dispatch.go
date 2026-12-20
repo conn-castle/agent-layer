@@ -758,7 +758,29 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	if err != nil {
 		return targetMeta{}, "", nil, exitError(ExitUnavailable, providerLookupMessage(target.Name, target.Binary, path, err))
 	}
-	target, version, err := compatibleTargetVersionCached(project.Root, path, target, opts.VersionLookup)
+	var version string
+	if isolated {
+		bwrapPath, bwrapErr := lookPath(isolatedBwrapBinary)
+		if bwrapErr != nil {
+			return targetMeta{}, "", nil, exitError(ExitUnavailable, "`bwrap` (Bubblewrap) not found on PATH")
+		}
+		resolvedPath, resolveErr := resolveIsolatedProviderBinary(target.Name, path)
+		if resolveErr != nil {
+			return targetMeta{}, "", nil, resolveErr
+		}
+		target, version, err = compatibleTargetVersionCachedWith(
+			project.Root,
+			target.Name+":isolated",
+			resolvedPath,
+			target,
+			opts.VersionLookup,
+			func(binPath, agent string) (string, error) {
+				return isolatedProviderVersion(context.Background(), bwrapPath, binPath, agent)
+			},
+		)
+	} else {
+		target, version, err = compatibleTargetVersionCached(project.Root, path, target, opts.VersionLookup)
+	}
 	if err != nil {
 		return targetMeta{}, "", nil, err
 	}
