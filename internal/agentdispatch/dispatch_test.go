@@ -1366,9 +1366,10 @@ func TestIsolatedPersistedSandboxValidationAndVersionProbe(t *testing.T) {
 	}
 	assertFileContains(t, capabilityCachePath(root), `"claude:isolated"`)
 
-	// 4. Auth validation rejects mixed Codex API-key credentials and missing or
-	// malformed expiry timestamps with FailureKindAuthRequired.
+	// 4. Auth validation rejects mixed Codex/Grok API-key or multi-slot files
+	// and missing or malformed expiry timestamps with FailureKindAuthRequired.
 	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	freshExpRFC := fixedNow.Add(2 * time.Hour).Format(time.RFC3339)
 	freshJWT := "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, fixedNow.Add(2*time.Hour).Unix()))) + ".sig"
 	for _, tc := range []struct {
 		name, agent, raw string
@@ -1384,6 +1385,11 @@ func TestIsolatedPersistedSandboxValidationAndVersionProbe(t *testing.T) {
 		{"agy_malformed_expiry", AgentAntigravity, `{"auth_method":"consumer","token":{"access_token":"opaque-tok","expiry":"bad"}}`, false},
 		{"grok_missing_expiry", AgentGrok, `{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"opaque-tok"}}`, false},
 		{"grok_malformed_expiry", AgentGrok, `{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"opaque-tok","expires_at":"bad"}}`, false},
+		{"grok_mixed_oidc_and_api_key", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli","key":"opaque-tok","expires_at":%q},"api":{"auth_mode":"api_key","key":"xai-secret"}}`, freshExpRFC), false},
+		{"grok_mixed_oidc_and_other_issuer", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli","key":"opaque-tok","expires_at":%q},"https://idp.example.com::ent":{"auth_mode":"oidc","oidc_issuer":"https://idp.example.com","key":"other","expires_at":%q}}`, freshExpRFC, freshExpRFC), false},
+		{"grok_two_distinct_oidc_slots", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli-a":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli-a","key":"tok-a","expires_at":%q},"https://auth.x.ai::cli-b":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli-b","key":"tok-b","expires_at":%q}}`, freshExpRFC, freshExpRFC), false},
+		{"grok_client_id_mismatch", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli-a":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli-b","key":"tok-a","expires_at":%q}}`, freshExpRFC), false},
+		{"grok_single_valid_oidc", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli","key":"opaque-tok","expires_at":%q}}`, freshExpRFC), true},
 		{"muse_malformed_expiry", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok","expires_at":"bad"}}}`, false},
 		{"muse_refreshable_missing_expiry", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok","refresh_token":"ref"}}}`, false},
 		{"muse_non_refreshable_opaque", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok"}}}`, true},

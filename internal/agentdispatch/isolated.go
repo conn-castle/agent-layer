@@ -725,40 +725,40 @@ func validateIsolatedAntigravityAuth(raw []byte, now time.Time) error {
 
 func validateIsolatedGrokAuth(raw []byte, now time.Time) error {
 	type grokEntry struct {
-		Key     string          `json:"key"`
-		Mode    string          `json:"auth_mode"`
-		Issuer  string          `json:"oidc_issuer"`
-		Expires json.RawMessage `json:"expires_at"`
+		Key      string          `json:"key"`
+		Mode     string          `json:"auth_mode"`
+		Issuer   string          `json:"oidc_issuer"`
+		ClientID string          `json:"oidc_client_id"`
+		Expires  json.RawMessage `json:"expires_at"`
 	}
 	var entries map[string]grokEntry
-	if json.Unmarshal(raw, &entries) != nil || len(entries) == 0 {
+	// The entire auth.json file is mounted read-only, so require exactly one
+	// unambiguous, internally consistent first-party OIDC subscription slot and
+	// reject files carrying additional API keys, issuers, or accounts.
+	if json.Unmarshal(raw, &entries) != nil || len(entries) != 1 {
 		return isolatedAuthInvalidError(AgentGrok)
 	}
-	foundValid := false
 	for slot, entry := range entries {
 		issuer, clientID, ok := strings.Cut(slot, "::")
 		if !ok || issuer != isolatedGrokOIDCIssuer || clientID == "" {
-			continue
+			return isolatedAuthInvalidError(AgentGrok)
 		}
 		if entry.Mode != "oidc" || strings.TrimSpace(entry.Key) == "" {
-			continue
+			return isolatedAuthInvalidError(AgentGrok)
 		}
 		if entry.Issuer != "" && strings.TrimRight(entry.Issuer, "/") != isolatedGrokOIDCIssuer {
-			continue
+			return isolatedAuthInvalidError(AgentGrok)
+		}
+		if entry.ClientID != "" && entry.ClientID != clientID {
+			return isolatedAuthInvalidError(AgentGrok)
 		}
 		exp, ok := resolveIsolatedTokenExpiry(entry.Expires, entry.Key)
 		if !ok {
 			return isolatedAuthInvalidError(AgentGrok)
 		}
-		if err := checkIsolatedTokenFresh(AgentGrok, exp, now); err != nil {
-			return err
-		}
-		foundValid = true
+		return checkIsolatedTokenFresh(AgentGrok, exp, now)
 	}
-	if !foundValid {
-		return isolatedAuthInvalidError(AgentGrok)
-	}
-	return nil
+	return isolatedAuthInvalidError(AgentGrok)
 }
 
 func validateIsolatedMuseAuth(raw []byte, now time.Time) error {
