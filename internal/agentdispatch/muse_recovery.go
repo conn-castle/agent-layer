@@ -142,17 +142,36 @@ func readMuseRecoveryBaseline(command providerCommand, root string, read museBas
 	}
 }
 
-func readMuseRecoveryBaselineOnce(command providerCommand, root string, read museBaselineRead) (*museRecoveryBaseline, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), read.timeout)
-	defer cancel()
-	// The deadline is enforced by the watcher goroutine and Kill below, not by this context.
+func museServeCommand(ctx context.Context, command providerCommand, root string) (*exec.Cmd, error) {
+	var cmd *exec.Cmd
+	if command.Isolated {
+		if len(command.MuseServeArgs) == 0 {
+			return nil, exitError(ExitConfig, "isolated Muse serve command is missing Bubblewrap arguments")
+		}
+		// #nosec G204 -- command.Path is validated bwrap with fixed isolated Muse serve args.
+		cmd = exec.CommandContext(ctx, command.Path, command.MuseServeArgs...)
+		cmd.Dir = "/"
+		cmd.Env = []string{isolatedHostPathEnv, isolatedHostLangEnv}
+		return cmd, nil
+	}
 	// #nosec G204 -- already resolved, version-checked provider executable.
-	cmd := exec.CommandContext(context.Background(), command.Path, "serve")
+	cmd = exec.CommandContext(ctx, command.Path, "serve")
 	cmd.Dir = command.WorkDir
 	if cmd.Dir == "" {
 		cmd.Dir = root
 	}
 	cmd.Env = command.Env
+	return cmd, nil
+}
+
+func readMuseRecoveryBaselineOnce(command providerCommand, root string, read museBaselineRead) (*museRecoveryBaseline, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), read.timeout)
+	defer cancel()
+	// The deadline is enforced by the watcher goroutine and Kill below, not by this context.
+	cmd, err := museServeCommand(context.Background(), command, root)
+	if err != nil {
+		return nil, err
+	}
 	// A file needs no exec copy goroutine, so a descendant holding stderr never
 	// delays this read. Only this attempt's bytes are scanned on failure.
 	stderr, stderrStart := openMuseBaselineStderr(read.stderrPath)

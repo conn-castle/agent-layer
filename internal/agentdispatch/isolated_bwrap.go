@@ -25,25 +25,32 @@ const (
 	isolatedBaseSystemText = "You are running in isolated dispatch mode with no access to the host workstation, host files, or general network. Use only the explicitly authorized job tools and skill instructions provided to you."
 )
 
-// isolatedRuntime owns the host-side proxy, trusted MCP server host/pool, and
-// per-run staging directory for one isolated dispatch invocation.
+// isolatedRuntime owns the host-side proxy, trusted MCP server host/pool,
+// in-memory credential pipe FDs, and per-run staging directory for one isolated
+// dispatch invocation.
 type isolatedRuntime struct {
 	proxy     *isolatedConnectProxy
 	mcpHost   *isolatedMCPHost
 	codexPool *codexIsolatedMCPPool
+	authFiles []*os.File
 	runIsoDir string
 	sockDir   string
 	closeOnce sync.Once
 	closeErr  error
 }
 
-// Close tears down the host-side proxy, trusted MCP servers, and sockets.
+// Close tears down the host-side proxy, trusted MCP servers, auth pipes, and sockets.
 func (r *isolatedRuntime) Close() error {
 	if r == nil {
 		return nil
 	}
 	r.closeOnce.Do(func() {
 		var errs []error
+		for _, f := range r.authFiles {
+			if f != nil {
+				_ = f.Close()
+			}
+		}
 		if r.proxy != nil {
 			if err := r.proxy.Close(); err != nil {
 				errs = append(errs, err)
@@ -126,7 +133,7 @@ func buildIsolatedProviderCommand(
 	if resolvedSelf, evalErr := filepath.EvalSymlinks(selfBin); evalErr == nil {
 		selfBin = resolvedSelf
 	}
-	authMounts, err := resolveIsolatedAuthMounts(target.Name, project, hostEnv)
+	authProj, err := resolveIsolatedAuthProjection(target.Name, project, hostEnv)
 	if err != nil {
 		return providerCommand{}, nil, err
 	}
@@ -188,24 +195,21 @@ func buildIsolatedProviderCommand(
 		_ = os.RemoveAll(sockStageDir)
 		return providerCommand{}, nil, wrapExitError(ExitConfig, "record isolated socket directory", err)
 	}
-	// Pre-create empty read-only mount targets inside homeStageDir so host
-	// auth files over-mount cleanly without copying a single credential byte.
-	for _, m := range authMounts {
-		rel := strings.TrimPrefix(m.SandboxPath, sandboxHomeDir+"/")
-		targetPath := filepath.Join(homeStageDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
-			_ = os.RemoveAll(sockStageDir)
-			return providerCommand{}, nil, wrapExitError(ExitConfig, "create isolated auth mount parent", err)
-		}
-		if _, statErr := os.Lstat(targetPath); errors.Is(statErr, os.ErrNotExist) {
-			if writeErr := os.WriteFile(targetPath, nil, 0o600); writeErr != nil {
-				_ = os.RemoveAll(sockStageDir)
-				return providerCommand{}, nil, wrapExitError(ExitConfig, "create isolated auth mount placeholder", writeErr)
-			}
-		}
+	// Pre-create parent directories inside homeStageDir (0700) so Bubblewrap
+	// --ro-bind-data mounts the in-memory credential projection cleanly without
+	// ever writing credential bytes to disk.
+	relAuth := strings.TrimPrefix(authProj.SandboxPath, sandboxHomeDir+"/")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(homeStageDir, filepath.FromSlash(relAuth))), 0o700); err != nil {
+		_ = os.RemoveAll(sockStageDir)
+		return providerCommand{}, nil, wrapExitError(ExitConfig, "create isolated auth mount parent", err)
+	}
+	authPipe, err := newIsolatedDataPipe(authProj.Data)
+	if err != nil {
+		_ = os.RemoveAll(sockStageDir)
+		return providerCommand{}, nil, err
 	}
 
-	rt := &isolatedRuntime{runIsoDir: runIsoDir, sockDir: sockStageDir}
+	rt := &isolatedRuntime{runIsoDir: runIsoDir, sockDir: sockStageDir, authFiles: []*os.File{authPipe}}
 	cleanupOnErr := func(cause error) (providerCommand, *isolatedRuntime, error) {
 		_ = rt.Close()
 		return providerCommand{}, nil, cause
@@ -524,13 +528,15 @@ func buildIsolatedProviderCommand(
 		innerEnv = map[string]string{
 			"MUSE_NO_AUTO_UPDATE": "1",
 		}
+		cmd.MuseServeArgs = buildIsolatedMuseServeArgs(resolvedProviderBin, homeStageDir)
 
 	default:
 		return cleanupOnErr(exitError(ExitUsage, fmt.Sprintf("unsupported isolated dispatch provider %q", target.Name)))
 	}
 
-	bwrapArgs := buildBwrapArgs(selfBin, resolvedProviderBin, sandboxProviderBin, caBundlePath, homeStageDir, workStageDir, cfgStageDir, sockStageDir, authMounts, innerEnv, innerArgs)
+	bwrapArgs := buildBwrapArgs(selfBin, resolvedProviderBin, sandboxProviderBin, caBundlePath, homeStageDir, workStageDir, cfgStageDir, sockStageDir, authProj.SandboxPath, innerEnv, innerArgs)
 	cmd.Args = bwrapArgs
+	cmd.ExtraFiles = []*os.File{authPipe}
 	// Host env for bwrap itself is minimal; --clearenv wipes everything inside the sandbox.
 	cmd.Env = []string{isolatedHostPathEnv, isolatedHostLangEnv}
 	return cmd, rt, nil
@@ -580,7 +586,7 @@ func buildBwrapArgs(
 	workDir string,
 	cfgDir string,
 	sockDir string,
-	authMounts []isolatedBindMount,
+	authSandboxPath string,
 	extraEnv map[string]string,
 	innerArgs []string,
 ) []string {
@@ -588,14 +594,14 @@ func buildBwrapArgs(
 		bwrapUnshareAllFlag,
 		bwrapDieWithParentFlag,
 		bwrapClearenvFlag,
-		bwrapSetenvFlag, "PATH", "/opt/bin",
-		bwrapSetenvFlag, "HOME", sandboxHomeDir,
+		bwrapSetenvFlag, envPath, sandboxBinDir,
+		bwrapSetenvFlag, envHome, sandboxHomeDir,
 		bwrapSetenvFlag, "XDG_CONFIG_HOME", sandboxHomeDir + "/.config",
 		bwrapSetenvFlag, "XDG_DATA_HOME", sandboxHomeDir + "/.local/share",
 		bwrapSetenvFlag, "XDG_STATE_HOME", sandboxHomeDir + "/.local/state",
 		bwrapSetenvFlag, "XDG_CACHE_HOME", sandboxHomeDir + "/.cache",
-		bwrapSetenvFlag, "TMPDIR", sandboxTmpDir,
-		bwrapSetenvFlag, "LANG", "C.UTF-8",
+		bwrapSetenvFlag, envTmpDir, sandboxTmpDir,
+		bwrapSetenvFlag, envLang, sandboxLangValue,
 		bwrapSetenvFlag, "SSL_CERT_FILE", sandboxCACertPath,
 	}
 	// Deterministic sorted env keys.
@@ -621,15 +627,9 @@ func buildBwrapArgs(
 		"--ro-bind", workDir, sandboxWorkDir,
 		"--ro-bind", cfgDir, sandboxCfgDir,
 		"--bind", sockDir, sandboxSockDir,
-	)
-	for _, m := range authMounts {
-		flag := "--ro-bind"
-		if !m.ReadOnly {
-			flag = "--bind"
-		}
-		args = append(args, flag, m.HostPath, m.SandboxPath)
-	}
-	args = append(args,
+		// ExtraFiles[0] maps to child FD 3; Bubblewrap copies the minimal
+		// in-memory subscription projection into a read-only tmpfs file.
+		"--ro-bind-data", "3", authSandboxPath,
 		"--proc", "/proc",
 		"--dev", "/dev",
 		"--tmpfs", sandboxTmpDir,

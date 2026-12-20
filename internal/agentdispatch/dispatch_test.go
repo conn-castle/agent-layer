@@ -22,6 +22,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
+	"github.com/conn-castle/agent-layer/internal/quota"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/templates"
@@ -1157,18 +1158,25 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 	makeAuthJSON := func(agent string, exp time.Time) []byte {
 		switch agent {
 		case AgentClaude:
-			return []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d}}`, exp.UnixMilli()))
+			return []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok-claude","refreshToken":"SECRET_REFRESH","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverUrl":"https://mcp.example.com/mcp?key=SECRET_KEY","accessToken":"SECRET_MCP_TOK"}},"extra":"SECRET_EXTRA"}`, exp.UnixMilli()))
 		case AgentCodex:
-			return []byte(fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q}}`, jwtWithExp(exp)))
+			return []byte(fmt.Sprintf(`{"auth_mode":"chatgpt","OPENAI_API_KEY":"SECRET_API_KEY","tokens":{"access_token":%q,"refresh_token":"SECRET_REFRESH"}}`, jwtWithExp(exp)))
 		case AgentAntigravity:
-			return []byte(fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":"tok","expiry":%q}}`, exp.Format(time.RFC3339)))
+			return []byte(fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":"tok-agy","refresh_token":"SECRET_REFRESH","expiry":%q}}`, exp.Format(time.RFC3339)))
 		case AgentGrok:
-			return []byte(fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"tok","expires_at":%q}}`, exp.Format(time.RFC3339)))
+			return []byte(fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli","key":"tok-grok","refresh_token":"SECRET_REFRESH","expires_at":%q},"api":{"auth_mode":"api_key","key":"SECRET_API_KEY"}}`, exp.Format(time.RFC3339)))
 		case AgentMuse:
-			return []byte(fmt.Sprintf(`{"providers":{"meta":{"mechanism":"oauth","access_token":"tok","expires_at":%q}}}`, exp.Format(time.RFC3339)))
+			return []byte(fmt.Sprintf(`{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"tok-muse","api_key":"SECRET_API_KEY","refresh_token":"SECRET_REFRESH","expires_at":%q},"openai":{"api_key":"SECRET_OTHER_PROVIDER"}}}`, exp.Format(time.RFC3339)))
 		default:
 			return nil
 		}
+	}
+	expectedSandboxAuthPath := map[string]string{
+		AgentClaude:      "/sandbox/home/.claude-config/.credentials.json",
+		AgentCodex:       "/sandbox/home/.codex/auth.json",
+		AgentAntigravity: "/sandbox/home/.agy/antigravity-cli/antigravity-oauth-token",
+		AgentGrok:        "/sandbox/home/.grok/auth.json",
+		AgentMuse:        "/sandbox/home/.config/muse/auth.json",
 	}
 	hostEnv := []string{"HOME=" + fakeHome, "XDG_CONFIG_HOME=" + filepath.Join(fakeHome, ".config")}
 	allow := []string{"safe"}
@@ -1229,13 +1237,15 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 				"--ro-bind\n" + caFile + "\n" + sandboxCACertPath,
 				"--ro-bind\n" + filepath.Join(cfgDir, "hosts") + "\n/etc/hosts",
 				"--ro-bind\n" + filepath.Join(cfgDir, "nsswitch.conf") + "\n/etc/nsswitch.conf",
-				"--ro-bind\n" + authPath, "--tmpfs\n/tmp", isolatedExecSubcommand,
+				"--ro-bind-data\n3\n" + expectedSandboxAuthPath[target.Name],
+				"--tmpfs\n/tmp", isolatedExecSubcommand,
 			} {
 				if !strings.Contains(joined, mustContain) {
 					t.Fatalf("%s bwrap args missing %q:\n%s", target.Name, mustContain, joined)
 				}
 			}
 			for _, forbidden := range []string{
+				"--ro-bind\n" + authPath,
 				"--ro-bind\n/usr\n/usr",
 				"--ro-bind\n/etc/ssl\n/etc/ssl",
 				"--ro-bind\n/etc/pki\n/etc/pki",
@@ -1246,6 +1256,21 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 			} {
 				if strings.Contains(joined, forbidden) {
 					t.Fatalf("%s bwrap args unexpectedly contain %q:\n%s", target.Name, forbidden, joined)
+				}
+			}
+			// Verify projected bytes passed via ExtraFiles[0] exclude all unrelated
+			// host secrets (mcpOAuth/?key, refresh tokens, API keys, extra providers).
+			if len(cmd.ExtraFiles) != 1 {
+				t.Fatalf("%s ExtraFiles len = %d, want 1", target.Name, len(cmd.ExtraFiles))
+			}
+			projBytes, err := io.ReadAll(cmd.ExtraFiles[0])
+			if err != nil {
+				t.Fatalf("%s read ExtraFiles[0]: %v", target.Name, err)
+			}
+			projText := string(projBytes)
+			for _, leaked := range []string{"SECRET_REFRESH", "SECRET_KEY", "SECRET_MCP_TOK", "SECRET_EXTRA", "SECRET_API_KEY", "SECRET_OTHER_PROVIDER", "mcpOAuth"} {
+				if strings.Contains(projText, leaked) {
+					t.Fatalf("%s projected auth leaked %q: %s", target.Name, leaked, projText)
 				}
 			}
 			switch target.Name {
@@ -1270,6 +1295,14 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 					t.Fatalf("muse isolated args missing lockdown:\n%s", joined)
 				}
 				assertFileContains(t, filepath.Join(run.Dir, isolatedRunDirName, "work", "AGENTS.md"), "SENTINEL_SKILL_TEXT")
+				serveCmd, serveErr := museServeCommand(context.Background(), cmd, root)
+				if serveErr != nil {
+					t.Fatalf("museServeCommand(isolated): %v", serveErr)
+				}
+				serveJoined := strings.Join(serveCmd.Args, "\n")
+				if !strings.Contains(serveJoined, "--unshare-all") || !strings.Contains(serveJoined, "/opt/bin/muse\nserve") || strings.Contains(serveJoined, "--ro-bind-data") {
+					t.Fatalf("isolated museServeCommand args invalid:\n%s", serveJoined)
+				}
 			}
 		})
 	}
@@ -1366,57 +1399,158 @@ func TestIsolatedPersistedSandboxValidationAndVersionProbe(t *testing.T) {
 	}
 	assertFileContains(t, capabilityCachePath(root), `"claude:isolated"`)
 
-	// 4. Auth validation rejects mixed Codex/Grok API-key or multi-slot files
-	// and missing or malformed expiry timestamps with FailureKindAuthRequired.
+	// 4. Subscription auth projection excludes unrelated host secrets by
+	// construction (?key, ?api_key, userinfo, mcpOAuth, extra API keys, refresh
+	// tokens, foreign providers) and fails closed on missing/malformed expiry,
+	// legacy API-key Codex files, or ambiguous multi-account Grok files.
 	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	freshExpRFC := fixedNow.Add(2 * time.Hour).Format(time.RFC3339)
 	freshJWT := "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, fixedNow.Add(2*time.Hour).Unix()))) + ".sig"
 	for _, tc := range []struct {
 		name, agent, raw string
 		wantOK           bool
+		mustExclude      []string
 	}{
-		{"codex_mixed_legacy_api_key", AgentCodex, fmt.Sprintf(`{"OPENAI_API_KEY":"sk-test","tokens":{"access_token":%q}}`, freshJWT), false},
-		{"codex_mixed_chatgpt_api_key", AgentCodex, fmt.Sprintf(`{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-test","tokens":{"access_token":%q}}`, freshJWT), false},
-		{"codex_undecodable_jwt", AgentCodex, `{"auth_mode":"chatgpt","tokens":{"access_token":"opaque.bad-payload.sig"}}`, false},
-		{"claude_missing_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok"}}`, false},
-		{"claude_malformed_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok","expiresAt":"not-a-date"}}`, false},
-		{"claude_zero_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok","expiresAt":0}}`, false},
-		{"claude_mcp_oauth_access_token", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","accessToken":"third-party-tok"}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
-		{"claude_mcp_oauth_refresh_token", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","accessToken":"","refreshToken":"third-party-ref"}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
-		{"claude_mcp_oauth_url_secret_query", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","serverUrl":"https://mcp.example.com/mcp?api_key=synthetic_secret_val","accessToken":""}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
-		{"claude_mcp_oauth_url_userinfo", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","serverUrl":"https://user:synthetic_secret_val@mcp.example.com/mcp","accessToken":""}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
-		{"claude_mcp_oauth_discovery_state_secret_url", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","serverUrl":"https://mcp.example.com/mcp","accessToken":"","discoveryState":{"resourceMetadataUrl":"https://mcp.example.com/.well-known?token=synthetic_secret_val"}}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
-		{"claude_unexpected_top_key", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"extraCreds":{"apiKey":"sk"}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
-		{"claude_empty_mcp_oauth_discovery", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","serverUrl":"https://mcp.example.com/mcp?toolsets=repos","accessToken":"","discoveryState":{"tokenlessRejectedAt":123}}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), true},
-		{"agy_missing_expiry", AgentAntigravity, `{"auth_method":"consumer","token":{"access_token":"opaque-tok"}}`, false},
-		{"agy_malformed_expiry", AgentAntigravity, `{"auth_method":"consumer","token":{"access_token":"opaque-tok","expiry":"bad"}}`, false},
-		{"grok_missing_expiry", AgentGrok, `{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"opaque-tok"}}`, false},
-		{"grok_malformed_expiry", AgentGrok, `{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"opaque-tok","expires_at":"bad"}}`, false},
-		{"grok_mixed_oidc_and_api_key", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli","key":"opaque-tok","expires_at":%q},"api":{"auth_mode":"api_key","key":"xai-secret"}}`, freshExpRFC), false},
-		{"grok_mixed_oidc_and_other_issuer", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli","key":"opaque-tok","expires_at":%q},"https://idp.example.com::ent":{"auth_mode":"oidc","oidc_issuer":"https://idp.example.com","key":"other","expires_at":%q}}`, freshExpRFC, freshExpRFC), false},
-		{"grok_two_distinct_oidc_slots", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli-a":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli-a","key":"tok-a","expires_at":%q},"https://auth.x.ai::cli-b":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli-b","key":"tok-b","expires_at":%q}}`, freshExpRFC, freshExpRFC), false},
-		{"grok_client_id_mismatch", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli-a":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli-b","key":"tok-a","expires_at":%q}}`, freshExpRFC), false},
-		{"grok_single_valid_oidc", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli","key":"opaque-tok","expires_at":%q}}`, freshExpRFC), true},
-		{"muse_malformed_expiry", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok","expires_at":"bad"}}}`, false},
-		{"muse_refreshable_missing_expiry", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok","refresh_token":"ref"}}}`, false},
-		{"muse_extra_provider", AgentMuse, `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok"},"openai":{"api_key":"sk-other"}}}`, false},
-		{"muse_unexpected_top_key", AgentMuse, `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok"}},"extra":{"secret":"val"}}`, false},
-		{"muse_non_refreshable_opaque", AgentMuse, `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok"}}}`, true},
+		{"codex_legacy_api_key", AgentCodex, fmt.Sprintf(`{"OPENAI_API_KEY":"sk-test","tokens":{"access_token":%q}}`, freshJWT), false, nil},
+		{"codex_chatgpt_strips_api_key_and_refresh", AgentCodex, fmt.Sprintf(`{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-secret","tokens":{"access_token":%q,"refresh_token":"ref-secret"}}`, freshJWT), true, []string{"sk-secret", "OPENAI_API_KEY", "ref-secret"}},
+		{"codex_undecodable_jwt", AgentCodex, `{"auth_mode":"chatgpt","tokens":{"access_token":"opaque.bad-payload.sig"}}`, false, nil},
+		{"claude_missing_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok"}}`, false, nil},
+		{"claude_malformed_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok","expiresAt":"not-a-date"}}`, false, nil},
+		{"claude_zero_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok","expiresAt":0}}`, false, nil},
+		{"claude_strips_mcp_oauth_key_query_and_tokens", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref-secret","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverUrl":"https://user:pass@mcp.example.com/mcp?key=synthetic_secret_val&api_key=other","accessToken":"third-party-tok"}},"extraCreds":{"apiKey":"sk-extra"}}`, fixedNow.Add(2*time.Hour).UnixMilli()), true, []string{"mcpOAuth", "synthetic_secret_val", "third-party-tok", "ref-secret", "sk-extra", "mcp.example.com"}},
+		{"agy_missing_expiry", AgentAntigravity, `{"auth_method":"consumer","token":{"access_token":"opaque-tok"}}`, false, nil},
+		{"agy_malformed_expiry", AgentAntigravity, `{"auth_method":"consumer","token":{"access_token":"opaque-tok","expiry":"bad"}}`, false, nil},
+		{"grok_missing_expiry", AgentGrok, `{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"opaque-tok"}}`, false, nil},
+		{"grok_malformed_expiry", AgentGrok, `{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"opaque-tok","expires_at":"bad"}}`, false, nil},
+		{"grok_strips_extra_api_key_and_refresh", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli","key":"opaque-tok","refresh_token":"ref-secret","expires_at":%q},"api":{"auth_mode":"api_key","key":"xai-secret"}}`, freshExpRFC), true, []string{"xai-secret", "ref-secret", `"api"`}},
+		{"grok_two_distinct_oidc_slots", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli-a":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli-a","key":"tok-a","expires_at":%q},"https://auth.x.ai::cli-b":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli-b","key":"tok-b","expires_at":%q}}`, freshExpRFC, freshExpRFC), false, nil},
+		{"grok_client_id_mismatch", AgentGrok, fmt.Sprintf(`{"https://auth.x.ai::cli-a":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","oidc_client_id":"cli-b","key":"tok-a","expires_at":%q}}`, freshExpRFC), false, nil},
+		{"muse_malformed_expiry", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok","expires_at":"bad"}}}`, false, nil},
+		{"muse_refreshable_missing_expiry", AgentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok","refresh_token":"ref"}}}`, false, nil},
+		{"muse_strips_extra_provider_and_api_key", AgentMuse, `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"opaque-tok","api_key":"meta-api-key"},"openai":{"api_key":"sk-other"}},"extra":{"secret":"val"}}`, true, []string{"sk-other", "meta-api-key", "openai", "extra"}},
 	} {
-		err := validateIsolatedAuthBytes(tc.agent, []byte(tc.raw), fixedNow)
+		proj, err := quota.ProjectIsolatedSubscriptionAuthBytes(tc.agent, "/sandbox/home/cred.json", []byte(tc.raw), isolatedAuthMinRemaining, fixedNow)
 		if tc.wantOK {
 			if err != nil {
 				t.Fatalf("%s: unexpected err=%v", tc.name, err)
 			}
+			out := string(proj.Data)
+			for _, excl := range tc.mustExclude {
+				if strings.Contains(out, excl) {
+					t.Fatalf("%s: projection leaked %q: %s", tc.name, excl, out)
+				}
+			}
 			continue
 		}
-		if err == nil || failureKindFromError(err) != FailureKindAuthRequired {
-			t.Fatalf("%s: err=%v (kind=%q), want FailureKindAuthRequired", tc.name, err, failureKindFromError(err))
+		if err == nil {
+			t.Fatalf("%s: expected error, got projected %s", tc.name, string(proj.Data))
 		}
 		if strings.Contains(err.Error(), "synthetic_secret_val") || strings.Contains(err.Error(), "mcp.example.com") {
-			t.Fatalf("%s: error leaked credential URL text: %v", tc.name, err)
+			t.Fatalf("%s: error leaked credential text: %v", tc.name, err)
 		}
 	}
+}
+
+func TestCodexIsolatedMCPExactNumbersAndPagination(t *testing.T) {
+	t.Parallel()
+	// 1. Verify tools/list follows nextCursor across pages and rejects cyclic cursors,
+	//    and tools/call preserves exact 64-bit integer and decimal JSON arguments.
+	srvInR, srvInW := io.Pipe()
+	srvOutR, srvOutW := io.Pipe()
+	var capturedCallArgs atomic.Value
+	go func() {
+		defer func() { _ = srvOutW.Close() }()
+		br := bufio.NewReader(srvInR)
+		send := func(v any) {
+			b, _ := json.Marshal(v)
+			_, _ = srvOutW.Write(append(b, '\n'))
+		}
+		for {
+			line, err := br.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     int64           `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if json.Unmarshal(line, &req) != nil {
+				continue
+			}
+			switch req.Method {
+			case "tools/list":
+				var p struct {
+					Cursor string `json:"cursor"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				switch p.Cursor {
+				case "":
+					send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+						"tools":      []map[string]any{{"name": "tool_a", "description": "A", "inputSchema": map[string]any{"type": "object"}}},
+						"nextCursor": "page-2",
+					}})
+				case "page-2":
+					send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+						"tools": []map[string]any{{"name": "tool_b", "description": "B", "inputSchema": map[string]any{"type": "object"}}},
+					}})
+				}
+			case "tools/call":
+				var p struct {
+					Arguments json.RawMessage `json:"arguments"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				capturedCallArgs.Store(string(p.Arguments))
+				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "ok"}},
+				}})
+			}
+		}
+	}()
+	client := &hostMCPClient{serverName: "job", stdin: srvInW, reader: bufio.NewReader(srvOutR)}
+	tools, err := client.listTools(context.Background())
+	if err != nil || len(tools) != 2 || tools[0].Name != "tool_a" || tools[1].Name != "tool_b" {
+		t.Fatalf("paginated listTools = (%+v, %v), want [tool_a, tool_b]", tools, err)
+	}
+	res := client.callTool(context.Background(), "tool_b", json.RawMessage(`{"id":9007199254740993,"amount":1.50}`))
+	_ = srvInW.Close()
+	_ = srvInR.Close()
+	if !res.Success {
+		t.Fatalf("callTool failed: %+v", res)
+	}
+	gotArgs, _ := capturedCallArgs.Load().(string)
+	if !strings.Contains(gotArgs, "9007199254740993") || !strings.Contains(gotArgs, "1.50") {
+		t.Fatalf("exact numeric args corrupted: got %s", gotArgs)
+	}
+
+	// 2. Cyclic nextCursor must fail closed.
+	cInR, cInW := io.Pipe()
+	cOutR, cOutW := io.Pipe()
+	go func() {
+		defer func() { _ = cOutW.Close() }()
+		br := bufio.NewReader(cInR)
+		for {
+			line, err := br.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID int64 `json:"id"`
+			}
+			if json.Unmarshal(line, &req) == nil {
+				b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+					"tools": []map[string]any{}, "nextCursor": "loop",
+				}})
+				_, _ = cOutW.Write(append(b, '\n'))
+			}
+		}
+	}()
+	cyclic := &hostMCPClient{serverName: "loop", stdin: cInW, reader: bufio.NewReader(cOutR)}
+	if _, err := cyclic.listTools(context.Background()); err == nil || !strings.Contains(err.Error(), "cyclic") {
+		t.Fatalf("cyclic pagination err = %v, want cyclic cursor error", err)
+	}
+	_ = cInW.Close()
+	_ = cInR.Close()
 }
 
 func TestCodexIsolatedAppServerProtocol(t *testing.T) {

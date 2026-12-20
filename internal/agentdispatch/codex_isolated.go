@@ -376,10 +376,10 @@ func (c *codexAppServerClient) handleServerRequest(msg acpJSONRPCMessage) error 
 		return c.sendError(msg.ID, acpRPCMethodNotFound, fmt.Sprintf("server request %q is disallowed in isolated mode", msg.Method))
 	}
 	var params struct {
-		Tool      string `json:"tool"`
-		Arguments any    `json:"arguments"`
-		CallID    string `json:"callId"`
-		ThreadID  string `json:"threadId"`
+		Tool      string          `json:"tool"`
+		Arguments json.RawMessage `json:"arguments"`
+		CallID    string          `json:"callId"`
+		ThreadID  string          `json:"threadId"`
 	}
 	if err := json.Unmarshal(msg.Params, &params); err != nil {
 		return c.sendResponse(msg.ID, codexDynamicToolResult{

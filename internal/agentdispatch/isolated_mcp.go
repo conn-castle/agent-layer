@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,9 +20,10 @@ import (
 )
 
 const (
-	isolatedMCPInitTimeout = 30 * time.Second
-	isolatedMCPCallTimeout = 5 * time.Minute
-	isolatedMCPMaxLineSize = 16 * 1024 * 1024
+	isolatedMCPInitTimeout  = 30 * time.Second
+	isolatedMCPCallTimeout  = 5 * time.Minute
+	isolatedMCPMaxLineSize  = 16 * 1024 * 1024
+	isolatedMCPMaxToolPages = 256
 )
 
 // isolatedMCPHost runs trusted host-side job MCP servers outside Bubblewrap
@@ -206,10 +208,10 @@ func (h *isolatedMCPHost) Close() error {
 
 // codexDynamicToolSpec matches Codex app-server v2 FunctionDynamicToolSpec.
 type codexDynamicToolSpec struct {
-	Type        string `json:"type"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	InputSchema any    `json:"inputSchema"`
+	Type        string          `json:"type"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
 // codexDynamicToolContentItem matches DynamicToolCallOutputContentItem (inputText).
@@ -375,50 +377,68 @@ func readIsolatedMCPLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
 }
 
 func (c *hostMCPClient) listTools(ctx context.Context) ([]codexDynamicToolSpec, error) {
-	raw, err := c.call(ctx, "tools/list", map[string]any{})
-	if err != nil {
-		return nil, err
-	}
-	var parsed struct {
-		Tools []struct {
-			Name        string `json:"name"`
-			Description string `json:"description"`
-			InputSchema any    `json:"inputSchema"`
-		} `json:"tools"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, fmt.Errorf("parse tools/list from %q: %w", c.serverName, err)
-	}
-	specs := make([]codexDynamicToolSpec, 0, len(parsed.Tools))
-	for _, t := range parsed.Tools {
-		if strings.TrimSpace(t.Name) == "" {
-			continue
+	var specs []codexDynamicToolSpec
+	seenCursors := make(map[string]bool)
+	cursor := ""
+	for page := 0; page < isolatedMCPMaxToolPages; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
 		}
-		schema := t.InputSchema
-		if schema == nil {
-			schema = map[string]any{jsonTypeKey: "object", "properties": map[string]any{}}
+		raw, err := c.call(ctx, "tools/list", params)
+		if err != nil {
+			return nil, err
 		}
-		desc := t.Description
-		if desc == "" {
-			desc = fmt.Sprintf("Tool %s from %s", t.Name, c.serverName)
+		var parsed struct {
+			Tools []struct {
+				Name        string          `json:"name"`
+				Description string          `json:"description"`
+				InputSchema json.RawMessage `json:"inputSchema"`
+			} `json:"tools"`
+			NextCursor string `json:"nextCursor"`
 		}
-		specs = append(specs, codexDynamicToolSpec{
-			Type:        "function",
-			Name:        t.Name,
-			Description: desc,
-			InputSchema: schema,
-		})
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return nil, fmt.Errorf("parse tools/list from %q: %w", c.serverName, err)
+		}
+		for _, t := range parsed.Tools {
+			if strings.TrimSpace(t.Name) == "" {
+				continue
+			}
+			schema := json.RawMessage(bytes.TrimSpace(t.InputSchema))
+			if len(schema) == 0 || bytes.Equal(schema, []byte("null")) {
+				schema = json.RawMessage(`{"type":"object","properties":{}}`)
+			}
+			desc := t.Description
+			if desc == "" {
+				desc = fmt.Sprintf("Tool %s from %s", t.Name, c.serverName)
+			}
+			specs = append(specs, codexDynamicToolSpec{
+				Type:        "function",
+				Name:        t.Name,
+				Description: desc,
+				InputSchema: schema,
+			})
+		}
+		if parsed.NextCursor == "" {
+			return specs, nil
+		}
+		if seenCursors[parsed.NextCursor] {
+			return nil, fmt.Errorf("cyclic tools/list pagination cursor from %q", c.serverName)
+		}
+		seenCursors[parsed.NextCursor] = true
+		cursor = parsed.NextCursor
 	}
-	return specs, nil
+	return nil, fmt.Errorf("tools/list pagination from %q exceeded %d pages", c.serverName, isolatedMCPMaxToolPages)
 }
 
-func (c *hostMCPClient) callTool(ctx context.Context, toolName string, arguments any) codexDynamicToolResult {
-	if arguments == nil {
-		arguments = map[string]any{}
+func (c *hostMCPClient) callTool(ctx context.Context, toolName string, arguments json.RawMessage) codexDynamicToolResult {
+	trimmedArgs := json.RawMessage(bytes.TrimSpace(arguments))
+	if len(trimmedArgs) == 0 || bytes.Equal(trimmedArgs, []byte("null")) {
+		trimmedArgs = json.RawMessage("{}")
 	}
 	raw, err := c.call(ctx, "tools/call", map[string]any{
 		jsonNameKey: toolName,
-		"arguments": arguments,
+		"arguments": trimmedArgs,
 	})
 	if err != nil {
 		return codexDynamicToolResult{
@@ -514,7 +534,7 @@ func startCodexIsolatedMCPPool(ctx context.Context, runDir, workDir string, host
 	return pool, specs, nil
 }
 
-func (p *codexIsolatedMCPPool) CallTool(ctx context.Context, toolName string, arguments any) codexDynamicToolResult {
+func (p *codexIsolatedMCPPool) CallTool(ctx context.Context, toolName string, arguments json.RawMessage) codexDynamicToolResult {
 	if p == nil {
 		return codexDynamicToolResult{
 			Success:      false,

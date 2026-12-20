@@ -455,12 +455,13 @@ workspace (mounted read-only), and private provider home:
   socket tunnels traffic only to narrow first-party provider inference domains
   on port 443 without decrypting traffic or rewriting provider protocols. OAuth
   token-refresh hosts and general internet access are blocked.
-- **Authentication:** only the target provider's existing host credential file
-  is bind-mounted read-only into the sandboxed client home (never copied into
-  dispatch evidence or modified). Missing, invalid, expired, or near-expiry
-  credentials fail closed with `failure_kind: "auth_required"` before launch so
-  sandboxed clients cannot attempt token refresh against read-only host login
-  files.
+- **Authentication:** only a minimal in-memory JSON projection of the target
+  provider's subscription access credential is passed to Bubblewrap via
+  `--ro-bind-data` (never written to disk, passed in argv, or modifying host
+  logins). Unrelated host secrets (such as Claude `mcpOAuth` entries, API keys,
+  other providers/accounts, and refresh tokens) are excluded by construction.
+  Missing, invalid, ambiguous, expired, or near-expiry credentials fail closed
+  with `failure_kind: "auth_required"` before launch.
 - **Tools and job MCP servers:** native shell, file, browsing, delegation, and
   hosted search tools are disabled via native client controls. Explicitly
   attached `--mcp-config` servers execute and validate on the trusted host

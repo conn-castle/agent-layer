@@ -221,8 +221,8 @@ Pass `--sandbox host` (the default when omitted) for normal host dispatch, or `-
 
 In `isolated` mode:
 
-- Only first-party provider domains are reachable through an opaque host-side `CONNECT` proxy; general networking is blocked.
-- Only the selected provider's existing credential file is bind-mounted read-only into the sandboxed client home without copying secrets or modifying host logins.
+- Only first-party provider inference domains are reachable through an opaque host-side `CONNECT` proxy; OAuth refresh hosts and general networking are blocked.
+- Only a minimal in-memory projection of the selected provider's subscription access credential enters Bubblewrap via `--ro-bind-data` (no persisted copies, argv secrets, refresh tokens, third-party MCP OAuth entries, or host login modifications).
 - Explicitly attached `--mcp-config` job tools run and validate on the trusted host outside Bubblewrap. Codex uses `app-server` `isolatedDynamicTools` on an ephemeral thread (one-shot isolated runs; completed runs cannot be continued, while pre-delivery failures can retry fresh).
 - No repository skills load by default; any skill explicitly authorized with `--allow-skill` or `--skill` must be instruction text only (`SKILL.md` only, no scripts or binary files).
 - Unsupported platforms, missing or unusable `bwrap`, missing or expired/near-expiry credentials, and providers awaiting live isolated verification (currently Muse) fail closed. CLI `al dispatch options` reports per-agent availability under `agents[].isolated_sandbox`.

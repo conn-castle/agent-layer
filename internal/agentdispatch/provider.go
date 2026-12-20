@@ -127,6 +127,8 @@ type providerCommand struct {
 	ACP                  *acpLaunchConfig
 	Isolated             bool
 	IsolatedRuntime      *isolatedRuntime
+	ExtraFiles           []*os.File
+	MuseServeArgs        []string
 	UseCodexIsolated     bool
 	CodexIsolated        *codexIsolatedConfig
 }

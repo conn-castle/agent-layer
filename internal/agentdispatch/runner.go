@@ -295,6 +295,7 @@ func executeProviderWithTermination(
 		cmd.Dir = root
 	}
 	cmd.Env = command.Env
+	cmd.ExtraFiles = append(cmd.ExtraFiles, command.ExtraFiles...)
 	stdin, interactiveStdinRead, acpStdinWrite, cleanupStdin, err := prepareProviderStdin(command, prompt, run.Dir)
 	if err != nil {
 		return executionResult{}, err
@@ -366,6 +367,7 @@ func executeProviderWithTermination(
 	if interactiveStdinRead != nil {
 		_ = interactiveStdinRead.Close()
 	}
+	closeFiles(command.ExtraFiles)
 	_ = stdoutWrite.Close()
 	_ = stderrWrite.Close()
 	leaderPID := run.Record.PID
