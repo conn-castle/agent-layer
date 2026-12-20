@@ -23,6 +23,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
@@ -713,8 +714,13 @@ func validateIsolatedClaudeMCPOAuthEmpty(raw json.RawMessage) error {
 	for _, entry := range entries {
 		for field, val := range entry {
 			switch field {
-			case "serverName", "serverUrl", "clientId", "issuer", "redirectUri", "discoveryState", "scope", "expiresAt":
+			case "serverName", "clientId", "scope", "expiresAt":
 				continue
+			case "serverUrl", "issuer", "redirectUri", "discoveryState":
+				if isolatedDiscoveryValueHasCredentials(val) {
+					return withFailureKind(exitError(ExitTargetFailure,
+						"Claude credentials file contains credential-bearing MCP discovery URLs; use a subscription-only CLAUDE_CONFIG_DIR or remove credential-bearing MCP entries before running isolated dispatch"), FailureKindAuthRequired)
+				}
 			default:
 				if !isEmptyJSONValue(val) {
 					return withFailureKind(exitError(ExitTargetFailure,
@@ -724,6 +730,72 @@ func validateIsolatedClaudeMCPOAuthEmpty(raw json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+func isolatedDiscoveryValueHasCredentials(raw json.RawMessage) bool {
+	if !hasJSONValue(raw) {
+		return false
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return isolatedURLHasCredentials(s)
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) == nil {
+		for _, val := range obj {
+			if isolatedDiscoveryValueHasCredentials(val) {
+				return true
+			}
+		}
+		return false
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) == nil {
+		for _, item := range list {
+			if isolatedDiscoveryValueHasCredentials(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isolatedURLHasCredentials(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	if hasIsolatedURLUserinfo(trimmed) {
+		return true
+	}
+	if _, found := envref.LiteralSecretQueryKey(trimmed); found {
+		return true
+	}
+	if _, frag, hasFrag := strings.Cut(trimmed, "#"); hasFrag && strings.Contains(frag, "=") {
+		if _, found := envref.LiteralSecretQueryKey("https://example.invalid/?" + frag); found {
+			return true
+		}
+	}
+	return false
+}
+
+func hasIsolatedURLUserinfo(rawURL string) bool {
+	rest, ok := strings.CutPrefix(rawURL, "//")
+	if !ok {
+		_, rest, ok = strings.Cut(rawURL, "://")
+		if !ok {
+			return false
+		}
+	}
+	authority := rest
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		authority = rest[:end]
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return false
+	}
+	return strings.TrimSpace(authority[:at]) != ""
 }
 
 func validateIsolatedCodexAuth(raw []byte, now time.Time) error {

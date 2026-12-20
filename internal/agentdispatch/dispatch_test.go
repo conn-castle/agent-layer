@@ -1383,8 +1383,11 @@ func TestIsolatedPersistedSandboxValidationAndVersionProbe(t *testing.T) {
 		{"claude_zero_expiry", AgentClaude, `{"claudeAiOauth":{"accessToken":"opaque-tok","expiresAt":0}}`, false},
 		{"claude_mcp_oauth_access_token", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","accessToken":"third-party-tok"}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
 		{"claude_mcp_oauth_refresh_token", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","accessToken":"","refreshToken":"third-party-ref"}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
+		{"claude_mcp_oauth_url_secret_query", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","serverUrl":"https://mcp.example.com/mcp?api_key=synthetic_secret_val","accessToken":""}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
+		{"claude_mcp_oauth_url_userinfo", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","serverUrl":"https://user:synthetic_secret_val@mcp.example.com/mcp","accessToken":""}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
+		{"claude_mcp_oauth_discovery_state_secret_url", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","serverUrl":"https://mcp.example.com/mcp","accessToken":"","discoveryState":{"resourceMetadataUrl":"https://mcp.example.com/.well-known?token=synthetic_secret_val"}}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
 		{"claude_unexpected_top_key", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"extraCreds":{"apiKey":"sk"}}`, fixedNow.Add(2*time.Hour).UnixMilli()), false},
-		{"claude_empty_mcp_oauth_discovery", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","serverUrl":"https://mcp.example.com","accessToken":"","discoveryState":{"tokenlessRejectedAt":123}}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), true},
+		{"claude_empty_mcp_oauth_discovery", AgentClaude, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d},"mcpOAuth":{"srv|1":{"serverName":"srv","serverUrl":"https://mcp.example.com/mcp?toolsets=repos","accessToken":"","discoveryState":{"tokenlessRejectedAt":123}}}}`, fixedNow.Add(2*time.Hour).UnixMilli()), true},
 		{"agy_missing_expiry", AgentAntigravity, `{"auth_method":"consumer","token":{"access_token":"opaque-tok"}}`, false},
 		{"agy_malformed_expiry", AgentAntigravity, `{"auth_method":"consumer","token":{"access_token":"opaque-tok","expiry":"bad"}}`, false},
 		{"grok_missing_expiry", AgentGrok, `{"https://auth.x.ai::cli":{"auth_mode":"oidc","oidc_issuer":"https://auth.x.ai","key":"opaque-tok"}}`, false},
@@ -1409,6 +1412,9 @@ func TestIsolatedPersistedSandboxValidationAndVersionProbe(t *testing.T) {
 		}
 		if err == nil || failureKindFromError(err) != FailureKindAuthRequired {
 			t.Fatalf("%s: err=%v (kind=%q), want FailureKindAuthRequired", tc.name, err, failureKindFromError(err))
+		}
+		if strings.Contains(err.Error(), "synthetic_secret_val") || strings.Contains(err.Error(), "mcp.example.com") {
+			t.Fatalf("%s: error leaked credential URL text: %v", tc.name, err)
 		}
 	}
 }
