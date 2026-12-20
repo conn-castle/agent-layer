@@ -36,29 +36,48 @@ func claudeCredential(ctx context.Context, s credentialSource) (credential, fail
 	return claudeCredentialFrom(ctx, s, read)
 }
 
+type claudeResolvedStore struct {
+	raw      []byte
+	envToken string
+	native   *nativeCredential
+}
+
 // claudeCredentialFrom loads Claude credentials for s. A nil read indicates
 // platform Keychain storage is unavailable (non-Darwin).
 func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringReader) (credential, failure) {
 	if s.file != "" {
 		return claudeFileCredential(s.file)
 	}
+	store, fail := claudeStoredCredential(ctx, s, read, true)
+	if fail.status != "" {
+		return credential{}, fail
+	}
+	if store.envToken != "" {
+		return credential{token: store.envToken, expires: jwtExpiry(store.envToken), renewalUnknown: true}, failure{}
+	}
+	auth, fail := parseClaudeCredential(store.raw)
+	auth.native = store.native
+	return auth, fail
+}
+
+func claudeStoredCredential(ctx context.Context, s credentialSource, read keyringReader, resolveNative bool) (claudeResolvedStore, failure) {
 	home := s.home(claudeConfigEnv, ".claude")
 	if home == "" {
-		return credential{}, unsupportedAuth(reasonCredentialPath)
+		return claudeResolvedStore{}, unsupportedAuth(reasonCredentialPath)
 	}
 	env, settings, failed := claudeLaunchSettings(s, home, false)
 	if failed.status != "" {
-		return credential{}, failed
+		return claudeResolvedStore{}, failed
 	}
 	nativeConfigDir := s.value(claudeConfigEnv)
 	token, failed := claudeValidateSettings(s, home, nativeConfigDir, env, settings)
 	if failed.status != "" {
-		return credential{}, failed
+		return claudeResolvedStore{}, failed
 	}
 	if token != "" {
-		return credential{token: token, expires: jwtExpiry(token), renewalUnknown: true}, failure{}
+		return claudeResolvedStore{envToken: token}, failure{}
 	}
-	canRenew := claudeDiskSettingsAllowRenewal(s, home, nativeConfigDir, env)
+	canRenew := resolveNative && claudeDiskSettingsAllowRenewal(s, home, nativeConfigDir, env)
 	launch := s
 	launch.env = env
 	secureDir, override := clients.GetEnv(env, claudeSecureStorageEnv)
@@ -75,14 +94,14 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 		}
 		raw, fail := read(ctx, service, "")
 		if fail.status == "" {
-			auth, fail := parseClaudeCredential(raw)
+			var native *nativeCredential
 			if canRenew {
 				// Keychain service names hash only four SHA-256 bytes of the raw
 				// selector string, so serialize all macOS Keychain renewals on one
 				// stable per-OS-user lock directory independent of request HOME.
-				auth.native = launch.native(osUserLockDir(), "", "")
+				native = launch.native(osUserLockDir(), "", "")
 			}
-			return auth, fail
+			return claudeResolvedStore{raw: raw, native: native}, failure{}
 		}
 		keychainFailure = fail
 	}
@@ -90,22 +109,25 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 	if override {
 		credentialDir = claudeSecureStorageDir(s, secureDir)
 		if credentialDir == "" {
-			return credential{}, unsupportedAuth(reasonCredentialPath)
+			return claudeResolvedStore{}, unsupportedAuth(reasonCredentialPath)
 		}
 	}
-	path := filepath.Join(credentialDir, claudeCredentials)
-	auth, fail := claudeFileCredential(path)
+	raw, fail := credentialFile(filepath.Join(credentialDir, claudeCredentials))
 	if fail.reason == reasonMissingCredential && keychainFailure.status != "" {
-		return credential{}, keychainFailure
+		return claudeResolvedStore{}, keychainFailure
 	}
+	if fail.status != "" {
+		return claudeResolvedStore{}, fail
+	}
+	var native *nativeCredential
 	if canRenew && (keychainFailure.status == "" || keychainFailure.reason == reasonMissingCredential) {
 		if override && secureDir == "" {
 			// Claude takes its default credential home from HOME at startup.
 			launch.env = clients.SetUniqueEnv(launch.env, "HOME", filepath.Dir(credentialDir))
 		}
-		auth.native = launch.native(credentialDir, "", "")
+		native = launch.native(credentialDir, "", "")
 	}
-	return auth, fail
+	return claudeResolvedStore{raw: raw, native: native}, failure{}
 }
 
 func claudeSecureStorageDir(s credentialSource, path string) string {
