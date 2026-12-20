@@ -1109,6 +1109,9 @@ func TestIsolatedConnectProxyAllowlist(t *testing.T) {
 }
 
 func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("isolated credential projection requires Linux memfd")
+	}
 	origGOOS, origProbe, origMuse, origCA, origNow := isolatedGOOS, probeBwrapFunc, isolatedMuseEnabled, resolveIsolatedCABundleFunc, isolatedNowFunc
 	t.Cleanup(func() {
 		isolatedGOOS, probeBwrapFunc, isolatedMuseEnabled, resolveIsolatedCABundleFunc, isolatedNowFunc = origGOOS, origProbe, origMuse, origCA, origNow
@@ -1202,7 +1205,7 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Missing host auth must fail closed with FailureKindAuthRequired.
-			_, _, missingErr := buildIsolatedProviderCommand(target, project, "calm-blue-diode", root, hostEnv, []byte("hello"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", sessionOverrides{Skills: &allow}, run, look)
+			_, missingErr := buildIsolatedProviderCommand(target, project, "calm-blue-diode", root, hostEnv, []byte("hello"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", sessionOverrides{Skills: &allow}, run, look)
 			if missingErr == nil || failureKindFromError(missingErr) != FailureKindAuthRequired {
 				t.Fatalf("missing auth err = %v (kind=%q), want auth_required", missingErr, failureKindFromError(missingErr))
 			}
@@ -1215,7 +1218,7 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 			if err := os.WriteFile(authPath, makeAuthJSON(target.Name, nearExp), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, _, expiringErr := buildIsolatedProviderCommand(target, project, "calm-blue-diode", root, hostEnv, []byte("hello"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", sessionOverrides{Skills: &allow}, run, look)
+			_, expiringErr := buildIsolatedProviderCommand(target, project, "calm-blue-diode", root, hostEnv, []byte("hello"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", sessionOverrides{Skills: &allow}, run, look)
 			if expiringErr == nil || failureKindFromError(expiringErr) != FailureKindAuthRequired {
 				t.Fatalf("expiring auth err = %v (kind=%q), want auth_required", expiringErr, failureKindFromError(expiringErr))
 			}
@@ -1224,11 +1227,11 @@ func TestBuildIsolatedProviderCommandAllFive(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			cmd, rt, err := buildIsolatedProviderCommand(target, project, "calm-blue-diode", root, hostEnv, []byte("hello"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", sessionOverrides{Skills: &allow}, run, look)
+			cmd, err := buildIsolatedProviderCommand(target, project, "calm-blue-diode", root, hostEnv, []byte("hello"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", sessionOverrides{Skills: &allow}, run, look)
 			if err != nil {
 				t.Fatalf("buildIsolatedProviderCommand(%s): %v", target.Name, err)
 			}
-			defer func() { _ = rt.Close() }()
+			defer func() { _ = cmd.IsolatedRuntime.Close() }()
 
 			joined := strings.Join(cmd.Args, "\n")
 			cfgDir := filepath.Join(run.Dir, isolatedRunDirName, "cfg")
@@ -1554,15 +1557,14 @@ func TestCodexIsolatedMCPExactNumbersAndPagination(t *testing.T) {
 	_ = cInR.Close()
 
 	// 3. In-memory auth descriptor must populate payloads larger than a reduced
-	// Linux pipe (9,000 bytes and, on Linux memfd, up to isolatedAuthProjectedMaxBytes)
-	// without a reader under a bounded timeout, and fail promptly above the size cap.
+	// Linux pipe (up to isolatedAuthProjectedMaxBytes) without a reader under a
+	// bounded timeout, and fail promptly above the size cap.
+	if runtime.GOOS != "linux" {
+		return
+	}
 	done := make(chan error, 1)
 	go func() {
-		sizes := []int{9000}
-		if runtime.GOOS == "linux" {
-			sizes = append(sizes, isolatedAuthProjectedMaxBytes)
-		}
-		for _, size := range sizes {
+		for _, size := range []int{9000, isolatedAuthProjectedMaxBytes} {
 			payload := bytes.Repeat([]byte("a"), size)
 			f, err := newIsolatedDataFD(payload)
 			if err != nil {

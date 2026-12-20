@@ -349,7 +349,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		return reportClaimedReservation(record)
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
-	session, err := claimReservedSessionWithSandbox(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP, allowedSkills, workspaceRoot, workDir, opts.Sandbox)
+	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP, allowedSkills, workspaceRoot, workDir, opts.Sandbox)
 	if err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: Session{Name: record.Name}}, err)
 	}
@@ -845,11 +845,7 @@ func claimReservation(root string, id string, launch func(*RunRecord)) (RunRecor
 // claimReservedSession keeps the run locked through the mapping update so a
 // cancelled or fenced reservation cannot reopen its conversation. Acquire the
 // session lock first, matching other session operations that reconcile runs.
-func claimReservedSession(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer, sessionSkills *[]string, originWorkspaceRoot string, originWorkDir string) (Session, error) {
-	return claimReservedSessionWithSandbox(root, name, runID, agent, model, effort, maxDepth, sessionMCP, sessionSkills, originWorkspaceRoot, originWorkDir, SandboxHost)
-}
-
-func claimReservedSessionWithSandbox(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer, sessionSkills *[]string, originWorkspaceRoot string, originWorkDir string, sandbox string) (Session, error) {
+func claimReservedSession(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer, sessionSkills *[]string, originWorkspaceRoot string, originWorkDir string, sandbox string) (Session, error) {
 	var claimed Session
 	err := withSessionLock(root, name, func() error {
 		return withRunLock(filepathForRun(root, runID), func() error {

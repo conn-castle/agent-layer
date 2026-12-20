@@ -9,12 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/quota"
 )
 
 const (
@@ -38,10 +38,6 @@ const (
 	flagStdio                     = "--stdio"
 	flagJSON                      = "--json"
 	flagSock                      = "--sock"
-	bwrapSetenvFlag               = "--setenv"
-	bwrapUnshareAllFlag           = "--unshare-all"
-	bwrapDieWithParentFlag        = "--die-with-parent"
-	bwrapClearenvFlag             = "--clearenv"
 	isolatedHostPathEnv           = "PATH=/usr/bin:/bin"
 	isolatedHostLangEnv           = "LANG=C.UTF-8"
 	sandboxBinDir                 = "/opt/bin"
@@ -169,27 +165,38 @@ func validateIsolatedStart(ctx context.Context, agent string, lookPath func(stri
 	return nil
 }
 
-// appendBwrapRuntimeLibMounts mounts only dynamic-loader and shared library
-// directories needed by ELF binaries, avoiding /usr, /usr/local, and /usr/bin.
-func appendBwrapRuntimeLibMounts(args []string) []string {
-	if info, err := os.Stat("/usr/lib"); err == nil && info.IsDir() {
-		args = append(args, "--ro-bind", "/usr/lib", "/usr/lib")
+// isolatedSandboxEnv is the baseline environment (name/value pairs) for
+// provider processes inside the sandbox.
+var isolatedSandboxEnv = []string{
+	envPath, sandboxBinDir,
+	envHome, sandboxHomeDir,
+	"XDG_CONFIG_HOME", sandboxHomeDir + "/.config",
+	"XDG_DATA_HOME", sandboxHomeDir + "/.local/share",
+	"XDG_STATE_HOME", sandboxHomeDir + "/.local/state",
+	"XDG_CACHE_HOME", sandboxHomeDir + "/.cache",
+	envTmpDir, sandboxTmpDir,
+	envLang, sandboxLangValue,
+}
+
+// bwrapSandboxArgs returns the Bubblewrap prefix shared by every isolated
+// launch: fresh namespaces, an environment holding only the given name/value
+// pairs, and read-only mounts of just the dynamic-loader and shared library
+// directories needed by ELF binaries (never /usr, /usr/local, or /usr/bin).
+func bwrapSandboxArgs(env ...string) []string {
+	args := []string{"--unshare-all", "--die-with-parent", "--clearenv"}
+	for i := 0; i+1 < len(env); i += 2 {
+		args = append(args, "--setenv", env[i], env[i+1])
 	}
-	if info, err := os.Lstat("/lib"); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			args = append(args, "--symlink", "usr/lib", "/lib")
-		} else if info.IsDir() {
-			args = append(args, "--ro-bind", "/lib", "/lib")
+	for _, lib := range []string{"lib", "lib64"} {
+		if info, err := os.Stat("/usr/" + lib); err == nil && info.IsDir() {
+			args = append(args, "--ro-bind", "/usr/"+lib, "/usr/"+lib)
 		}
-	}
-	if info, err := os.Stat("/usr/lib64"); err == nil && info.IsDir() {
-		args = append(args, "--ro-bind", "/usr/lib64", "/usr/lib64")
-	}
-	if info, err := os.Lstat("/lib64"); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			args = append(args, "--symlink", "usr/lib64", "/lib64")
-		} else if info.IsDir() {
-			args = append(args, "--ro-bind", "/lib64", "/lib64")
+		if info, err := os.Lstat("/" + lib); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				args = append(args, "--symlink", "usr/"+lib, "/"+lib)
+			} else if info.IsDir() {
+				args = append(args, "--ro-bind", "/"+lib, "/"+lib)
+			}
 		}
 	}
 	return args
@@ -229,13 +236,7 @@ func probeBwrapSupport(ctx context.Context, bwrapPath string) error {
 		return fmt.Errorf("prepare Bubblewrap --ro-bind-data probe descriptor: %w", err)
 	}
 	defer func() { _ = probeFD.Close() }()
-	args := []string{
-		bwrapUnshareAllFlag,
-		bwrapDieWithParentFlag,
-		bwrapClearenvFlag,
-	}
-	args = appendBwrapRuntimeLibMounts(args)
-	args = append(args,
+	args := append(bwrapSandboxArgs(),
 		"--tmpfs", sandboxTmpDir,
 		"--ro-bind-data", "3", sandboxTmpDir+"/probe",
 		"--ro-bind", trueBin, "/bin/true",
@@ -257,36 +258,12 @@ func probeBwrapSupport(ctx context.Context, bwrapPath string) error {
 	return nil
 }
 
-// closeFiles closes each non-nil file handle, ignoring close errors.
-func closeFiles(files []*os.File) {
-	for _, f := range files {
-		if f != nil {
-			_ = f.Close()
-		}
-	}
-}
-
 // buildIsolatedMuseServeArgs builds Bubblewrap arguments for running local
 // `muse serve` recovery queries inside the isolated session home with zero
 // network and zero credentials.
 func buildIsolatedMuseServeArgs(providerBin, homeDir string) []string {
 	sandboxBin := sandboxBinDir + "/" + AgentMuse
-	args := []string{
-		bwrapUnshareAllFlag,
-		bwrapDieWithParentFlag,
-		bwrapClearenvFlag,
-		bwrapSetenvFlag, envPath, sandboxBinDir,
-		bwrapSetenvFlag, envHome, sandboxHomeDir,
-		bwrapSetenvFlag, "XDG_CONFIG_HOME", sandboxHomeDir + "/.config",
-		bwrapSetenvFlag, "XDG_DATA_HOME", sandboxHomeDir + "/.local/share",
-		bwrapSetenvFlag, "XDG_STATE_HOME", sandboxHomeDir + "/.local/state",
-		bwrapSetenvFlag, "XDG_CACHE_HOME", sandboxHomeDir + "/.cache",
-		bwrapSetenvFlag, envTmpDir, sandboxTmpDir,
-		bwrapSetenvFlag, envLang, sandboxLangValue,
-		bwrapSetenvFlag, "MUSE_NO_AUTO_UPDATE", "1",
-	}
-	args = appendBwrapRuntimeLibMounts(args)
-	args = append(args,
+	return append(bwrapSandboxArgs(append(slices.Clone(isolatedSandboxEnv), "MUSE_NO_AUTO_UPDATE", "1")...),
 		"--ro-bind", providerBin, sandboxBin,
 		"--bind", homeDir, sandboxHomeDir,
 		"--tmpfs", sandboxWorkDir,
@@ -296,31 +273,17 @@ func buildIsolatedMuseServeArgs(providerBin, homeDir string) []string {
 		"--chdir", sandboxWorkDir,
 		sandboxBin, "serve",
 	)
-	return args
 }
 
 // isolatedProviderVersion probes `<resolvedProviderBin> --version` inside
 // Bubblewrap with no network, no credentials, no host workspace, and cleared
 // environment so isolated starts and continuations never run host PATH
 // wrappers outside the sandbox.
-func isolatedProviderVersion(parent context.Context, bwrapPath string, resolvedProviderBin string, agent string) (string, error) {
-	if parent == nil {
-		parent = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(parent, providerVersionTimeout)
+func isolatedProviderVersion(bwrapPath string, resolvedProviderBin string, agent string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), providerVersionTimeout)
 	defer cancel()
 	sandboxBin := sandboxBinDir + "/" + agent
-	args := []string{
-		bwrapUnshareAllFlag,
-		bwrapDieWithParentFlag,
-		bwrapClearenvFlag,
-		bwrapSetenvFlag, envPath, sandboxBinDir,
-		bwrapSetenvFlag, envHome, sandboxHomeDir,
-		bwrapSetenvFlag, envTmpDir, sandboxTmpDir,
-		bwrapSetenvFlag, envLang, sandboxLangValue,
-	}
-	args = appendBwrapRuntimeLibMounts(args)
-	args = append(args,
+	args := append(bwrapSandboxArgs(envPath, sandboxBinDir, envHome, sandboxHomeDir, envTmpDir, sandboxTmpDir, envLang, sandboxLangValue),
 		"--ro-bind", resolvedProviderBin, sandboxBin,
 		"--tmpfs", sandboxHomeDir,
 		"--tmpfs", sandboxWorkDir,
@@ -526,22 +489,6 @@ func resolveMuseActiveBinary(launcherPath string) (string, bool) {
 		return realCandidate, true
 	}
 	return "", false
-}
-
-// resolveIsolatedAuthProjection projects ONLY the selected provider's existing
-// subscription access credential into memory for Bubblewrap --ro-bind-data.
-// Unrelated host secrets, third-party MCP OAuth entries, API keys, and refresh
-// tokens are excluded by construction; missing, invalid, or expiring
-// credentials fail closed with FailureKindAuthRequired.
-func resolveIsolatedAuthProjection(agent string, project *config.ProjectConfig, hostEnv []string) (quota.IsolatedAuthProjection, error) {
-	if project == nil {
-		return quota.IsolatedAuthProjection{}, exitError(ExitConfig, "project configuration is required to resolve isolated provider auth")
-	}
-	proj, err := quota.ProjectIsolatedSubscriptionAuth(agent, project, hostEnv, isolatedAuthMinRemaining, isolatedNowFunc())
-	if err != nil {
-		return quota.IsolatedAuthProjection{}, withFailureKind(exitError(ExitTargetFailure, err.Error()), FailureKindAuthRequired)
-	}
-	return proj, nil
 }
 
 func isolatedSessionDir(root, name string) (string, error) {

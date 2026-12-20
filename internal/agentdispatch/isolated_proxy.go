@@ -56,15 +56,69 @@ func isolatedAllowedHosts(agent string) map[string]bool {
 	}
 }
 
+// connTracker serves accepted connections and force-closes every tracked
+// connection on shutdown so no tunnel or bridge outlives its isolated run.
+type connTracker struct {
+	mu     sync.Mutex
+	closed bool
+	conns  map[net.Conn]struct{}
+	wg     sync.WaitGroup
+}
+
+// serve accepts connections until ln closes, handling each on its own goroutine.
+func (t *connTracker) serve(ln net.Listener, handle func(net.Conn)) {
+	t.wg.Go(func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil || !t.add(conn) {
+				return
+			}
+			t.wg.Go(func() {
+				defer t.remove(conn)
+				handle(conn)
+			})
+		}
+	})
+}
+
+func (t *connTracker) add(c net.Conn) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		_ = c.Close()
+		return false
+	}
+	if t.conns == nil {
+		t.conns = make(map[net.Conn]struct{})
+	}
+	t.conns[c] = struct{}{}
+	return true
+}
+
+func (t *connTracker) remove(c net.Conn) {
+	t.mu.Lock()
+	delete(t.conns, c)
+	t.mu.Unlock()
+	_ = c.Close()
+}
+
+// shutdown closes all tracked connections and waits for their handlers. The
+// caller closes the listeners first.
+func (t *connTracker) shutdown() {
+	t.mu.Lock()
+	t.closed = true
+	for c := range t.conns {
+		_ = c.Close()
+	}
+	t.mu.Unlock()
+	t.wg.Wait()
+}
+
 type isolatedConnectProxy struct {
-	sockPath string
-	allowed  map[string]bool
-	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
-	ln       net.Listener
-	mu       sync.Mutex
-	closed   bool
-	conns    map[net.Conn]struct{}
-	wg       sync.WaitGroup
+	allowed map[string]bool
+	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	ln      net.Listener
+	conns   connTracker
 }
 
 func startIsolatedConnectProxy(sockPath string, allowed map[string]bool, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (*isolatedConnectProxy, error) {
@@ -75,63 +129,28 @@ func startIsolatedConnectProxy(sockPath string, allowed map[string]bool, dial fu
 		d := &net.Dialer{Timeout: isolatedProxyDialTimeout}
 		dial = d.DialContext
 	}
+	ln, err := listenIsolatedSocket(sockPath)
+	if err != nil {
+		return nil, wrapExitError(ExitConfig, "bind isolated proxy socket", err)
+	}
+	p := &isolatedConnectProxy{allowed: allowed, dial: dial, ln: ln}
+	p.conns.serve(ln, p.handleConn)
+	return p, nil
+}
+
+// listenIsolatedSocket binds an owner-only Unix socket at sockPath.
+func listenIsolatedSocket(sockPath string) (net.Listener, error) {
 	_ = os.Remove(sockPath)
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", sockPath)
 	if err != nil {
-		return nil, wrapExitError(ExitConfig, "bind isolated proxy socket", err)
+		return nil, err
 	}
 	if err := os.Chmod(sockPath, 0o600); err != nil {
 		_ = ln.Close()
 		_ = os.Remove(sockPath)
-		return nil, wrapExitError(ExitConfig, "chmod isolated proxy socket", err)
+		return nil, err
 	}
-	p := &isolatedConnectProxy{
-		sockPath: sockPath,
-		allowed:  allowed,
-		dial:     dial,
-		ln:       ln,
-		conns:    make(map[net.Conn]struct{}),
-	}
-	p.wg.Add(1)
-	go p.acceptLoop()
-	return p, nil
-}
-
-func (p *isolatedConnectProxy) acceptLoop() {
-	defer p.wg.Done()
-	for {
-		conn, err := p.ln.Accept()
-		if err != nil {
-			return
-		}
-		if !p.trackConn(conn) {
-			_ = conn.Close()
-			return
-		}
-		p.wg.Add(1)
-		go func(c net.Conn) {
-			defer p.wg.Done()
-			defer p.untrackConn(c)
-			p.handleConn(c)
-		}(conn)
-	}
-}
-
-func (p *isolatedConnectProxy) trackConn(c net.Conn) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return false
-	}
-	p.conns[c] = struct{}{}
-	return true
-}
-
-func (p *isolatedConnectProxy) untrackConn(c net.Conn) {
-	p.mu.Lock()
-	delete(p.conns, c)
-	p.mu.Unlock()
-	_ = c.Close()
+	return ln, nil
 }
 
 func (p *isolatedConnectProxy) handleConn(client net.Conn) {
@@ -173,11 +192,10 @@ func (p *isolatedConnectProxy) handleConn(client net.Conn) {
 		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		return
 	}
-	if !p.trackConn(upstream) {
-		_ = upstream.Close()
+	if !p.conns.add(upstream) {
 		return
 	}
-	defer p.untrackConn(upstream)
+	defer p.conns.remove(upstream)
 
 	_ = client.SetReadDeadline(time.Time{})
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
@@ -215,24 +233,8 @@ func (p *isolatedConnectProxy) Close() error {
 	if p == nil {
 		return nil
 	}
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return nil
-	}
-	p.closed = true
-	conns := make([]net.Conn, 0, len(p.conns))
-	for c := range p.conns {
-		conns = append(conns, c)
-	}
-	p.mu.Unlock()
-
 	err := p.ln.Close()
-	for _, c := range conns {
-		_ = c.Close()
-	}
-	p.wg.Wait()
-	_ = os.Remove(p.sockPath)
+	p.conns.shutdown()
 	return err
 }
 
@@ -261,71 +263,25 @@ func RunIsolatedExec(proxySock string, args []string) error {
 	}
 	defer func() { _ = ln.Close() }()
 
-	var relayWG sync.WaitGroup
-	var relayMu sync.Mutex
-	relayConns := make(map[net.Conn]struct{})
-	relayClosed := false
-	track := func(c net.Conn) bool {
-		relayMu.Lock()
-		defer relayMu.Unlock()
-		if relayClosed {
-			return false
-		}
-		relayConns[c] = struct{}{}
-		return true
-	}
-	untrack := func(c net.Conn) {
-		relayMu.Lock()
-		delete(relayConns, c)
-		relayMu.Unlock()
-		_ = c.Close()
-	}
-
-	relayWG.Add(1)
+	// Relay loopback connections to the host proxy socket for the lifetime of
+	// this wrapper process, which exits with the provider.
 	go func() {
-		defer relayWG.Done()
 		for {
-			localConn, acceptErr := ln.Accept()
+			local, acceptErr := ln.Accept()
 			if acceptErr != nil {
 				return
 			}
-			if !track(localConn) {
-				_ = localConn.Close()
-				return
-			}
-			relayWG.Add(1)
-			go func(c net.Conn) {
-				defer relayWG.Done()
-				defer untrack(c)
+			go func() {
+				defer func() { _ = local.Close() }()
 				upstream, dialErr := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(context.Background(), "unix", proxySock)
 				if dialErr != nil {
 					return
 				}
-				if !track(upstream) {
-					_ = upstream.Close()
-					return
-				}
-				defer untrack(upstream)
-				spliceConns(c, upstream)
-			}(localConn)
+				defer func() { _ = upstream.Close() }()
+				spliceConns(local, upstream)
+			}()
 		}
 	}()
-
-	closeRelay := func() {
-		relayMu.Lock()
-		relayClosed = true
-		active := make([]net.Conn, 0, len(relayConns))
-		for c := range relayConns {
-			active = append(active, c)
-		}
-		relayMu.Unlock()
-		_ = ln.Close()
-		for _, c := range active {
-			_ = c.Close()
-		}
-		relayWG.Wait()
-	}
-	defer closeRelay()
 
 	proxyURL := "http://" + ln.Addr().String()
 	env := os.Environ()
@@ -361,7 +317,6 @@ func RunIsolatedExec(proxySock string, args []string) error {
 	waitErr := cmd.Wait()
 	close(doneCh)
 	signal.Stop(sigCh)
-	closeRelay()
 
 	if waitErr == nil {
 		return nil

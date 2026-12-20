@@ -56,7 +56,6 @@ type dispatchExecution struct {
 	Skill         string
 	Sandbox       string
 	NewCommand    CommandFactory
-	LookPath      func(string) (string, error)
 	VersionLookup func(path string, agent string) (string, error)
 }
 
@@ -131,7 +130,7 @@ func executeDispatch(request dispatchExecution) error {
 			return finishDispatchFailure(request, err)
 		}
 		isolated := isIsolatedSandbox(request.Sandbox)
-		if !isolated && assignID && attempt == 2 {
+		if assignID && attempt == 2 {
 			previousSessionID := session.ProviderSessionID
 			id, err := newUUID()
 			if err != nil {
@@ -145,22 +144,9 @@ func executeDispatch(request dispatchExecution) error {
 			}
 			updated.SessionMCPServers = sessionMCP
 			session = updated
-			if request.Target.Name == AgentMuse && len(sessionMCP) > 0 && previousSessionID != "" {
+			if !isolated && request.Target.Name == AgentMuse && len(sessionMCP) > 0 && previousSessionID != "" {
 				_ = musepolicy.RemoveSessionMCPGrant(request.Root, previousSessionID)
 			}
-		} else if isolated && assignID && attempt == 2 {
-			id, err := newUUID()
-			if err != nil {
-				return wrapExitError(ExitTargetFailure, fmt.Sprintf("generate retry %s session ID", request.Target.Name), err)
-			}
-			updated, err := persistOwnedSession(request.Root, session.Name, request.Run.Record.ID, func(current *Session) {
-				current.ProviderSessionID = id
-			})
-			if err != nil {
-				return finishDispatchFailure(request, &preStartFailure{err: err})
-			}
-			updated.SessionMCPServers = sessionMCP
-			session = updated
 		}
 		if !isolated && request.Target.Name == AgentMuse && len(sessionMCP) > 0 && session.ProviderSessionID != "" {
 			if err := musepolicy.WriteSessionMCPGrant(request.Root, session.ProviderSessionID, sessionMCPServerNames(sessionMCP)); err != nil {
@@ -171,7 +157,7 @@ func executeDispatch(request dispatchExecution) error {
 		var command providerCommand
 		var err error
 		if isolated {
-			command, _, err = buildIsolatedProviderCommand(request.Target, request.Project, session.Name, request.WorkDir, request.Env, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills}, request.Run, request.LookPath)
+			command, err = buildIsolatedProviderCommand(request.Target, request.Project, session.Name, request.WorkDir, request.Env, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills}, request.Run, nil)
 		} else {
 			childEnv := dispatchEnvironment(request.Env, request.Project, request.Run, request.Depth, maxDepth)
 			command, err = buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills}, request.Run, request.Stderr)
@@ -179,11 +165,8 @@ func executeDispatch(request dispatchExecution) error {
 		if err != nil {
 			return finishDispatchFailure(request, &preStartFailure{err: err})
 		}
-		closeIsolated := func() {
-			if command.IsolatedRuntime != nil {
-				_ = command.IsolatedRuntime.Close()
-			}
-		}
+		// Covers returns before launch; executeProvider closes it afterwards.
+		defer func() { _ = command.IsolatedRuntime.Close() }()
 		session.Model = command.Model
 		session.ReasoningEffort = command.Effort
 		if session.ProviderSessionID != "" {
@@ -193,7 +176,6 @@ func executeDispatch(request dispatchExecution) error {
 				current.TargetPinned = true
 			})
 			if err != nil {
-				closeIsolated()
 				return finishDispatchFailure(request, &preStartFailure{err: err})
 			}
 			updated.SessionMCPServers = sessionMCP
@@ -209,11 +191,9 @@ func executeDispatch(request dispatchExecution) error {
 		request.Run.Record.ReasoningEffort = command.Effort
 		request.Run.Record.Skill = strings.TrimSpace(request.Skill)
 		if err := writeRunRecord(request.Run.Dir, &request.Run.Record); err != nil {
-			closeIsolated()
 			return finishDispatchFailure(request, err)
 		}
 		if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
-			closeIsolated()
 			return finishDispatchFailure(request, cancelledBeforeLaunchError(request.Run.Record.ID))
 		}
 		if !isolated && request.Mode == dispatchModeFresh && attempt == 1 {
@@ -231,7 +211,6 @@ func executeDispatch(request dispatchExecution) error {
 			codexBaseline = captureCodexUsageBaseline(command, request.Run.Dir)
 		}
 		result, err := executeProvider(command, request.Prompt, request.Run, request.Root, request.NewCommand, persist)
-		closeIsolated()
 		if !command.UseCodexIsolated && command.Provider == AgentCodex && request.Run.Record.ProviderSessionID != "" {
 			result.Usage = collectCodexUsage(command, request.Run, codexBaseline)
 		}
@@ -775,7 +754,7 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 			target,
 			opts.VersionLookup,
 			func(binPath, agent string) (string, error) {
-				return isolatedProviderVersion(context.Background(), bwrapPath, binPath, agent)
+				return isolatedProviderVersion(bwrapPath, binPath, agent)
 			},
 		)
 	} else {

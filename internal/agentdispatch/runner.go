@@ -125,7 +125,7 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		// Codex app-server only exchange setup messages until prompt delivery
 		// is fenced.
 		current.PromptDelivery = statusUnknown
-		if command.UseACP || command.UseCodexIsolated {
+		if command.interactive() {
 			current.PromptDelivery = promptNotDelivered
 		}
 		current.Revision++
@@ -223,9 +223,16 @@ func executeProvider(
 	return executeProviderWithTermination(command, prompt, run, root, newCommand, persist, newStartedProviderTermination)
 }
 
-// ACP and isolated Codex report text only for the active prompt.
+// interactive reports whether Agent Layer drives a JSON-RPC session over the
+// provider's stdin (ACP or isolated Codex app-server) instead of writing the
+// prompt up front.
+func (command providerCommand) interactive() bool {
+	return command.UseACP || command.UseCodexIsolated
+}
+
+// Interactive providers report text only for the active prompt.
 func (command providerCommand) progressProvesDelivery(activity string) bool {
-	return (command.Provider == AgentCodex && activity == "turn.started") || ((command.UseACP || command.UseCodexIsolated) && activity == textDeltaActivity)
+	return (command.Provider == AgentCodex && activity == "turn.started") || (command.interactive() && activity == textDeltaActivity)
 }
 
 func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous, id string) error {
@@ -256,9 +263,7 @@ func executeProviderWithTermination(
 	if newCommand == nil {
 		newCommand = defaultProviderCommandFactory
 	}
-	if command.IsolatedRuntime != nil {
-		defer func() { _ = command.IsolatedRuntime.Close() }()
-	}
+	defer func() { _ = command.IsolatedRuntime.Close() }()
 	providerStdout, err := newCaptureWriter(run.Record.StdoutPath)
 	if err != nil {
 		return executionResult{}, wrapExitError(ExitConfig, "create dispatch stdout capture", err)
@@ -295,13 +300,36 @@ func executeProviderWithTermination(
 		cmd.Dir = root
 	}
 	cmd.Env = command.Env
-	cmd.ExtraFiles = append(cmd.ExtraFiles, command.ExtraFiles...)
-	stdin, interactiveStdinRead, acpStdinWrite, cleanupStdin, err := prepareProviderStdin(command, prompt, run.Dir)
-	if err != nil {
-		return executionResult{}, err
+	cmd.ExtraFiles = command.ExtraFiles
+	var acpStdinRead, acpStdinWrite *os.File
+	if command.interactive() {
+		acpStdinRead, acpStdinWrite, err = os.Pipe()
+		if err != nil {
+			return executionResult{}, wrapExitError(ExitTargetFailure, "open dispatch ACP stdin", err)
+		}
+		defer func() { _ = acpStdinRead.Close() }()
+		defer func() { _ = acpStdinWrite.Close() }()
+		cmd.Stdin = acpStdinRead
+	} else {
+		// A file avoids exec's stdin-copy goroutine, which can outlive the leader
+		// when a descendant inherits an unread pipe. Unlink it while open so the
+		// prompt is not left behind as another durable artifact.
+		stdin, err := os.CreateTemp(run.Dir, "provider-stdin-*")
+		if err != nil {
+			return executionResult{}, wrapExitError(ExitConfig, "create dispatch provider stdin", err)
+		}
+		defer func() { _ = stdin.Close() }()
+		if err := os.Remove(stdin.Name()); err != nil {
+			return executionResult{}, wrapExitError(ExitConfig, "unlink dispatch provider stdin", err)
+		}
+		if _, err := stdin.Write(prompt); err != nil {
+			return executionResult{}, wrapExitError(ExitConfig, "write dispatch provider stdin", err)
+		}
+		if _, err := stdin.Seek(0, io.SeekStart); err != nil {
+			return executionResult{}, wrapExitError(ExitConfig, "rewind dispatch provider stdin", err)
+		}
+		cmd.Stdin = stdin
 	}
-	defer cleanupStdin()
-	cmd.Stdin = stdin
 	// Own the pipes so cmd.Wait can observe process exit independently without
 	// closing output that the structured reader has not consumed yet.
 	stdoutPipe, stdoutWrite, err := os.Pipe()
@@ -364,10 +392,9 @@ func executeProviderWithTermination(
 		}
 		return executionResult{}, err
 	}
-	if interactiveStdinRead != nil {
-		_ = interactiveStdinRead.Close()
+	if acpStdinRead != nil {
+		_ = acpStdinRead.Close()
 	}
-	closeFiles(command.ExtraFiles)
 	_ = stdoutWrite.Close()
 	_ = stderrWrite.Close()
 	leaderPID := run.Record.PID
@@ -647,9 +674,7 @@ func executeProviderWithTermination(
 		sessionMCPOnce.Do(func() {
 			go func() {
 				defer close(sessionMCPDone)
-				if command.IsolatedRuntime != nil {
-					_ = command.IsolatedRuntime.Close()
-				}
+				_ = command.IsolatedRuntime.Close()
 				sessionMCPErr = closeAndTerminateSessionMCPProcesses(run.Dir, providerTerminationGrace)
 			}()
 		})
@@ -687,44 +712,12 @@ func executeProviderWithTermination(
 	if !result.Complete || !result.AnswerSeen || (!command.UseCodexIsolated && result.SessionID == "") {
 		return executionResult{Usage: result.Usage}, withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", command.Provider)), diagnostic)
 	}
-	if command.UseCodexIsolated {
-		result.NotResumable = true
-	}
+	result.NotResumable = command.UseCodexIsolated
 	resultMu.Lock()
 	terminalAnswer := pendingAnswer
 	resultMu.Unlock()
 	result.Answer = terminalAnswer
 	return result, nil
-}
-
-func prepareProviderStdin(command providerCommand, prompt []byte, runDir string) (io.Reader, *os.File, *os.File, func(), error) {
-	if command.UseACP || command.UseCodexIsolated {
-		r, w, err := os.Pipe()
-		if err != nil {
-			return nil, nil, nil, func() {}, wrapExitError(ExitTargetFailure, "open dispatch interactive stdin", err)
-		}
-		return r, r, w, func() { _ = r.Close(); _ = w.Close() }, nil
-	}
-	// A file avoids exec's stdin-copy goroutine, which can outlive the leader
-	// when a descendant inherits an unread pipe. Unlink it while open so the
-	// prompt is not left behind as another durable artifact.
-	stdin, err := os.CreateTemp(runDir, "provider-stdin-*")
-	if err != nil {
-		return nil, nil, nil, func() {}, wrapExitError(ExitConfig, "create dispatch provider stdin", err)
-	}
-	if err := os.Remove(stdin.Name()); err != nil {
-		_ = stdin.Close()
-		return nil, nil, nil, func() {}, wrapExitError(ExitConfig, "unlink dispatch provider stdin", err)
-	}
-	if _, err := stdin.Write(prompt); err != nil {
-		_ = stdin.Close()
-		return nil, nil, nil, func() {}, wrapExitError(ExitConfig, "write dispatch provider stdin", err)
-	}
-	if _, err := stdin.Seek(0, io.SeekStart); err != nil {
-		_ = stdin.Close()
-		return nil, nil, nil, func() {}, wrapExitError(ExitConfig, "rewind dispatch provider stdin", err)
-	}
-	return stdin, nil, nil, func() { _ = stdin.Close() }, nil
 }
 
 func notifyTerminal(terminal chan<- struct{}) {

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -35,12 +34,10 @@ type isolatedMCPHost struct {
 	staged          stagedSessionMCP
 	verifyHandshake bool
 	listeners       []net.Listener
-	sockPaths       []string
-	mu              sync.Mutex
-	closed          bool
-	conns           map[net.Conn]struct{}
-	procs           map[*exec.Cmd]struct{}
-	wg              sync.WaitGroup
+	conns           connTracker
+	// ctx is cancelled on Close to kill every bridged host wrapper process.
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func isolatedMCPSockName(serverName string) string {
@@ -56,69 +53,24 @@ func startIsolatedMCPHost(runDir, sockDir, workDir string, hostEnv []string, ser
 	if err != nil {
 		return nil, stagedSessionMCP{}, err
 	}
-	host := &isolatedMCPHost{
-		runDir:          runDir,
-		staged:          staged,
-		verifyHandshake: verifyHandshake,
-		conns:           make(map[net.Conn]struct{}),
-		procs:           make(map[*exec.Cmd]struct{}),
-	}
+	host := &isolatedMCPHost{runDir: runDir, staged: staged, verifyHandshake: verifyHandshake}
+	host.ctx, host.cancel = context.WithCancel(context.Background())
 	for _, srv := range normalizeSessionMCPServers(servers) {
-		sockPath := filepath.Join(sockDir, isolatedMCPSockName(srv.Name))
-		_ = os.Remove(sockPath)
-		ln, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", sockPath)
+		ln, err := listenIsolatedSocket(filepath.Join(sockDir, isolatedMCPSockName(srv.Name)))
 		if err != nil {
 			_ = host.Close()
 			return nil, stagedSessionMCP{}, wrapExitError(ExitConfig, fmt.Sprintf("bind isolated MCP socket for %q", srv.Name), err)
 		}
-		if err := os.Chmod(sockPath, 0o600); err != nil {
-			_ = ln.Close()
-			_ = os.Remove(sockPath)
-			_ = host.Close()
-			return nil, stagedSessionMCP{}, wrapExitError(ExitConfig, fmt.Sprintf("chmod isolated MCP socket for %q", srv.Name), err)
-		}
 		host.listeners = append(host.listeners, ln)
-		host.sockPaths = append(host.sockPaths, sockPath)
-		host.wg.Add(1)
-		go host.acceptServer(ln, srv.Name)
+		host.conns.serve(ln, func(conn net.Conn) { host.serveConn(conn, srv.Name) })
 	}
 	return host, staged, nil
-}
-
-func (h *isolatedMCPHost) acceptServer(ln net.Listener, serverName string) {
-	defer h.wg.Done()
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		h.mu.Lock()
-		if h.closed {
-			h.mu.Unlock()
-			_ = conn.Close()
-			return
-		}
-		h.conns[conn] = struct{}{}
-		h.mu.Unlock()
-
-		h.wg.Add(1)
-		go func(c net.Conn) {
-			defer h.wg.Done()
-			defer func() {
-				h.mu.Lock()
-				delete(h.conns, c)
-				h.mu.Unlock()
-				_ = c.Close()
-			}()
-			h.serveConn(c, serverName)
-		}(conn)
-	}
 }
 
 func (h *isolatedMCPHost) serveConn(conn net.Conn, serverName string) {
 	args := sessionMCPWrapperArgsWithSpec(h.runDir, serverName, h.staged.SpecPath, h.staged.Digest, h.verifyHandshake)
 	// #nosec G204 -- staged.Executable is Agent Layer's own verified binary.
-	cmd := exec.CommandContext(context.Background(), h.staged.Executable, args...)
+	cmd := exec.CommandContext(h.ctx, h.staged.Executable, args...)
 	cmd.Stderr = io.Discard
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
@@ -134,33 +86,15 @@ func (h *isolatedMCPHost) serveConn(conn net.Conn, serverName string) {
 		_ = stdoutPipe.Close()
 		return
 	}
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return
-	}
-	h.procs[cmd] = struct{}{}
-	h.mu.Unlock()
-	defer func() {
-		h.mu.Lock()
-		delete(h.procs, cmd)
-		h.mu.Unlock()
-	}()
-
 	var copyWG sync.WaitGroup
-	copyWG.Add(2)
-	go func() {
-		defer copyWG.Done()
+	copyWG.Go(func() {
 		_, _ = io.Copy(stdinPipe, conn)
 		_ = stdinPipe.Close()
-	}()
-	go func() {
-		defer copyWG.Done()
+	})
+	copyWG.Go(func() {
 		_, _ = io.Copy(conn, stdoutPipe)
 		closeConnWrite(conn)
-	}()
+	})
 	copyWG.Wait()
 	_ = cmd.Wait()
 }
@@ -169,41 +103,13 @@ func (h *isolatedMCPHost) Close() error {
 	if h == nil {
 		return nil
 	}
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return nil
-	}
-	h.closed = true
-	conns := make([]net.Conn, 0, len(h.conns))
-	for c := range h.conns {
-		conns = append(conns, c)
-	}
-	procs := make([]*exec.Cmd, 0, len(h.procs))
-	for p := range h.procs {
-		procs = append(procs, p)
-	}
-	h.mu.Unlock()
-
-	var errs []error
+	h.cancel()
+	var err error
 	for _, ln := range h.listeners {
-		if err := ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			errs = append(errs, err)
-		}
+		err = errors.Join(err, ln.Close())
 	}
-	for _, c := range conns {
-		_ = c.Close()
-	}
-	for _, p := range procs {
-		if p.Process != nil {
-			_ = p.Process.Kill()
-		}
-	}
-	h.wg.Wait()
-	for _, p := range h.sockPaths {
-		_ = os.Remove(p)
-	}
-	return errors.Join(errs...)
+	h.conns.shutdown()
+	return err
 }
 
 // codexDynamicToolSpec matches Codex app-server v2 FunctionDynamicToolSpec.
@@ -224,6 +130,10 @@ type codexDynamicToolContentItem struct {
 type codexDynamicToolResult struct {
 	Success      bool                          `json:"success"`
 	ContentItems []codexDynamicToolContentItem `json:"contentItems"`
+}
+
+func codexToolFailure(text string) codexDynamicToolResult {
+	return codexDynamicToolResult{ContentItems: []codexDynamicToolContentItem{{Type: jsonInputTextType, Text: text}}}
 }
 
 type hostMCPClient struct {
@@ -267,24 +177,19 @@ func startHostMCPClient(ctx context.Context, runDir string, staged stagedSession
 		jsonCapabilitiesKey: map[string]any{},
 		jsonClientInfoKey:   map[string]any{jsonNameKey: acpClientName, museRPCVersionKey: acpClientVersion},
 	}); err != nil {
-		_ = c.Close()
+		c.Close()
 		return nil, fmt.Errorf("initialize host MCP server %q: %w", serverName, err)
 	}
-	if err := c.notify("notifications/initialized", map[string]any{}); err != nil {
-		_ = c.Close()
+	if err := c.send(map[string]any{"method": "notifications/initialized", "params": map[string]any{}}); err != nil {
+		c.Close()
 		return nil, fmt.Errorf("notify initialized on host MCP server %q: %w", serverName, err)
 	}
 	return c, nil
 }
 
-func (c *hostMCPClient) notify(method string, params any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	payload, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"method":  method,
-		"params":  params,
-	})
+func (c *hostMCPClient) send(msg map[string]any) error {
+	msg["jsonrpc"] = "2.0"
+	payload, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
@@ -297,16 +202,7 @@ func (c *hostMCPClient) call(ctx context.Context, method string, params any) (js
 	defer c.mu.Unlock()
 	c.nextID++
 	id := c.nextID
-	payload, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-		"params":  params,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := c.stdin.Write(append(payload, '\n')); err != nil {
+	if err := c.send(map[string]any{"id": id, "method": method, "params": params}); err != nil {
 		return nil, err
 	}
 
@@ -354,7 +250,7 @@ func (c *hostMCPClient) call(ctx context.Context, method string, params any) (js
 	case res := <-done:
 		return res.result, res.err
 	case <-ctx.Done():
-		_ = c.Close()
+		c.Close()
 		return nil, ctx.Err()
 	}
 }
@@ -441,10 +337,7 @@ func (c *hostMCPClient) callTool(ctx context.Context, toolName string, arguments
 		"arguments": trimmedArgs,
 	})
 	if err != nil {
-		return codexDynamicToolResult{
-			Success:      false,
-			ContentItems: []codexDynamicToolContentItem{{Type: jsonInputTextType, Text: err.Error()}},
-		}
+		return codexToolFailure(err.Error())
 	}
 	var parsed struct {
 		IsError bool `json:"isError"`
@@ -454,10 +347,7 @@ func (c *hostMCPClient) callTool(ctx context.Context, toolName string, arguments
 		} `json:"content"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return codexDynamicToolResult{
-			Success:      false,
-			ContentItems: []codexDynamicToolContentItem{{Type: jsonInputTextType, Text: fmt.Sprintf("malformed tool response from %s: %v", c.serverName, err)}},
-		}
+		return codexToolFailure(fmt.Sprintf("malformed tool response from %s: %v", c.serverName, err))
 	}
 	items := make([]codexDynamicToolContentItem, 0, len(parsed.Content))
 	for _, item := range parsed.Content {
@@ -474,16 +364,12 @@ func (c *hostMCPClient) callTool(ctx context.Context, toolName string, arguments
 	}
 }
 
-func (c *hostMCPClient) Close() error {
-	if c == nil {
-		return nil
-	}
+func (c *hostMCPClient) Close() {
 	_ = c.stdin.Close()
 	if c.cmd != nil && c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
 		_ = c.cmd.Wait()
 	}
-	return nil
 }
 
 // codexIsolatedMCPPool owns trusted host MCP clients backing Codex app-server
@@ -494,21 +380,19 @@ type codexIsolatedMCPPool struct {
 }
 
 func startCodexIsolatedMCPPool(ctx context.Context, runDir, workDir string, hostEnv []string, servers []SessionMCPServer) (*codexIsolatedMCPPool, []codexDynamicToolSpec, error) {
+	pool := &codexIsolatedMCPPool{byTool: map[string]*hostMCPClient{}}
+	specs := []codexDynamicToolSpec{}
 	if len(servers) == 0 {
-		return &codexIsolatedMCPPool{byTool: map[string]*hostMCPClient{}}, []codexDynamicToolSpec{}, nil
+		return pool, specs, nil
 	}
 	staged, err := stageSessionMCPSpec(runDir, workDir, hostEnv, servers)
 	if err != nil {
 		return nil, nil, err
 	}
-	pool := &codexIsolatedMCPPool{
-		byTool: make(map[string]*hostMCPClient),
-	}
-	var specs []codexDynamicToolSpec
 	for _, srv := range normalizeSessionMCPServers(servers) {
 		client, err := startHostMCPClient(ctx, runDir, staged, srv.Name)
 		if err != nil {
-			_ = pool.Close()
+			pool.Close()
 			return nil, nil, wrapExitError(ExitTargetFailure, fmt.Sprintf("start host MCP server %q for isolated Codex", srv.Name), err)
 		}
 		pool.clients = append(pool.clients, client)
@@ -516,52 +400,39 @@ func startCodexIsolatedMCPPool(ctx context.Context, runDir, workDir string, host
 		tools, err := client.listTools(listCtx)
 		cancel()
 		if err != nil {
-			_ = pool.Close()
+			pool.Close()
 			return nil, nil, wrapExitError(ExitTargetFailure, fmt.Sprintf("discover tools from host MCP server %q for isolated Codex", srv.Name), err)
 		}
 		for _, spec := range tools {
 			if prev, dup := pool.byTool[spec.Name]; dup {
-				_ = pool.Close()
+				pool.Close()
 				return nil, nil, exitError(ExitConfig, fmt.Sprintf("duplicate tool name %q across isolated session MCP servers %q and %q", spec.Name, prev.serverName, srv.Name))
 			}
 			pool.byTool[spec.Name] = client
 			specs = append(specs, spec)
 		}
 	}
-	if specs == nil {
-		specs = []codexDynamicToolSpec{}
-	}
 	return pool, specs, nil
 }
 
 func (p *codexIsolatedMCPPool) CallTool(ctx context.Context, toolName string, arguments json.RawMessage) codexDynamicToolResult {
-	if p == nil {
-		return codexDynamicToolResult{
-			Success:      false,
-			ContentItems: []codexDynamicToolContentItem{{Type: jsonInputTextType, Text: fmt.Sprintf("tool %q is not authorized in isolated mode", toolName)}},
-		}
+	var client *hostMCPClient
+	if p != nil {
+		client = p.byTool[toolName]
 	}
-	client, ok := p.byTool[toolName]
-	if !ok {
-		return codexDynamicToolResult{
-			Success:      false,
-			ContentItems: []codexDynamicToolContentItem{{Type: jsonInputTextType, Text: fmt.Sprintf("tool %q is not authorized in isolated mode", toolName)}},
-		}
+	if client == nil {
+		return codexToolFailure(fmt.Sprintf("tool %q is not authorized in isolated mode", toolName))
 	}
 	callCtx, cancel := context.WithTimeout(ctx, isolatedMCPCallTimeout)
 	defer cancel()
 	return client.callTool(callCtx, toolName, arguments)
 }
 
-func (p *codexIsolatedMCPPool) Close() error {
+func (p *codexIsolatedMCPPool) Close() {
 	if p == nil {
-		return nil
+		return
 	}
-	var errs []error
 	for _, c := range p.clients {
-		if err := c.Close(); err != nil {
-			errs = append(errs, err)
-		}
+		c.Close()
 	}
-	return errors.Join(errs...)
 }

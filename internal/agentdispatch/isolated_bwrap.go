@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/executableimage"
+	"github.com/conn-castle/agent-layer/internal/quota"
 )
 
 const (
@@ -26,56 +29,34 @@ const (
 )
 
 // isolatedRuntime owns the host-side proxy, trusted MCP server host/pool,
-// in-memory credential pipe FDs, and per-run staging directory for one isolated
+// in-memory credential descriptor, and socket directory for one isolated
 // dispatch invocation.
 type isolatedRuntime struct {
 	proxy     *isolatedConnectProxy
 	mcpHost   *isolatedMCPHost
 	codexPool *codexIsolatedMCPPool
-	authFiles []*os.File
-	runIsoDir string
+	authFile  *os.File
 	sockDir   string
 	closeOnce sync.Once
 	closeErr  error
 }
 
-// Close tears down the host-side proxy, trusted MCP servers, auth pipes, and sockets.
+// Close tears down the host-side proxy, trusted MCP servers, credential descriptor, and sockets.
 func (r *isolatedRuntime) Close() error {
 	if r == nil {
 		return nil
 	}
 	r.closeOnce.Do(func() {
-		var errs []error
-		for _, f := range r.authFiles {
-			if f != nil {
-				_ = f.Close()
-			}
-		}
-		if r.proxy != nil {
-			if err := r.proxy.Close(); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		if r.mcpHost != nil {
-			if err := r.mcpHost.Close(); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		if r.codexPool != nil {
-			if err := r.codexPool.Close(); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		if r.sockDir != "" {
-			if err := os.RemoveAll(r.sockDir); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		r.closeErr = errors.Join(errs...)
+		_ = r.authFile.Close()
+		r.codexPool.Close()
+		r.closeErr = errors.Join(r.proxy.Close(), r.mcpHost.Close(), os.RemoveAll(r.sockDir))
 	})
 	return r.closeErr
 }
 
+// buildIsolatedProviderCommand stages the private sandbox files and trusted
+// host-side services for one isolated invocation and returns the Bubblewrap
+// command. The returned command's IsolatedRuntime must be closed by the caller.
 func buildIsolatedProviderCommand(
 	target targetMeta,
 	project *config.ProjectConfig,
@@ -91,55 +72,57 @@ func buildIsolatedProviderCommand(
 	overrides sessionOverrides,
 	run *dispatchRun,
 	lookPath func(string) (string, error),
-) (providerCommand, *isolatedRuntime, error) {
+) (providerCommand, error) {
 	if project == nil || run == nil {
-		return providerCommand{}, nil, exitError(ExitConfig, "build isolated dispatch provider command without project or run")
+		return providerCommand{}, exitError(ExitConfig, "build isolated dispatch provider command without project or run")
 	}
 	if len(prompt) > MaxStdinPromptBytes {
-		return providerCommand{}, nil, exitError(ExitUsage, fmt.Sprintf("dispatch prompt is %d bytes; the maximum is %d bytes", len(prompt), MaxStdinPromptBytes))
+		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("dispatch prompt is %d bytes; the maximum is %d bytes", len(prompt), MaxStdinPromptBytes))
 	}
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
 	if err := validateIsolatedStart(context.Background(), target.Name, lookPath); err != nil {
-		return providerCommand{}, nil, err
+		return providerCommand{}, err
 	}
 	if err := validateSessionMCPServersForProject(project, target, overrides.MCP); err != nil {
-		return providerCommand{}, nil, err
+		return providerCommand{}, err
 	}
 	if _, err := validateSessionSkills(project, target, overrides.Skills, "", false); err != nil {
-		return providerCommand{}, nil, err
+		return providerCommand{}, err
 	}
 	skills, err := resolveIsolatedSkillInstructions(project, overrides.Skills)
 	if err != nil {
-		return providerCommand{}, nil, err
+		return providerCommand{}, err
 	}
 	bwrapPath, err := lookPath(isolatedBwrapBinary)
 	if err != nil {
-		return providerCommand{}, nil, exitError(ExitUnavailable, "`bwrap` (Bubblewrap) not found on PATH")
+		return providerCommand{}, exitError(ExitUnavailable, "`bwrap` (Bubblewrap) not found on PATH")
 	}
 	providerHostBin, err := lookPath(target.Binary)
 	if err != nil {
-		return providerCommand{}, nil, exitError(ExitUnavailable, fmt.Sprintf("`%s` not found on PATH", target.Binary))
+		return providerCommand{}, exitError(ExitUnavailable, fmt.Sprintf("`%s` not found on PATH", target.Binary))
 	}
 	resolvedProviderBin, err := resolveIsolatedProviderBinary(target.Name, providerHostBin)
 	if err != nil {
-		return providerCommand{}, nil, err
+		return providerCommand{}, err
 	}
 	selfBin, err := executableimage.Self()
 	if err != nil {
-		return providerCommand{}, nil, wrapExitError(ExitConfig, "resolve Agent Layer binary for isolated mode", err)
+		return providerCommand{}, wrapExitError(ExitConfig, "resolve Agent Layer binary for isolated mode", err)
 	}
 	if resolvedSelf, evalErr := filepath.EvalSymlinks(selfBin); evalErr == nil {
 		selfBin = resolvedSelf
 	}
-	authProj, err := resolveIsolatedAuthProjection(target.Name, project, hostEnv)
+	// Project ONLY the selected provider's subscription access credential into
+	// memory; missing, invalid, or expiring credentials fail closed.
+	authProj, err := quota.ProjectIsolatedSubscriptionAuth(target.Name, project, hostEnv, isolatedAuthMinRemaining, isolatedNowFunc())
 	if err != nil {
-		return providerCommand{}, nil, err
+		return providerCommand{}, withFailureKind(exitError(ExitTargetFailure, err.Error()), FailureKindAuthRequired)
 	}
 	caBundlePath, err := resolveIsolatedCABundleFunc()
 	if err != nil {
-		return providerCommand{}, nil, err
+		return providerCommand{}, err
 	}
 
 	effectiveWorkDir := workDir
@@ -153,75 +136,55 @@ func buildIsolatedProviderCommand(
 	runIsoDir := filepath.Join(run.Dir, isolatedRunDirName)
 	workStageDir := filepath.Join(runIsoDir, "work")
 	cfgStageDir := filepath.Join(runIsoDir, "cfg")
-	sockStageDir, err := os.MkdirTemp("", "al-iso-*")
-	if err != nil {
-		return providerCommand{}, nil, wrapExitError(ExitConfig, "create isolated socket directory", err)
-	}
-	if err := os.Chmod(sockStageDir, 0o700); err != nil { // #nosec G302 -- directory requires owner execute bit for socket traversal.
-		_ = os.RemoveAll(sockStageDir)
-		return providerCommand{}, nil, wrapExitError(ExitConfig, "chmod isolated socket directory", err)
-	}
-	var homeStageDir string
-	if target.Name == AgentCodex {
-		// Codex isolated threads are ephemeral; never retain home across runs.
-		homeStageDir = filepath.Join(runIsoDir, "home")
-	} else {
+	// Codex isolated threads are ephemeral; never retain home across runs.
+	homeStageDir := filepath.Join(runIsoDir, "home")
+	if target.Name != AgentCodex {
 		sessDir, dirErr := isolatedSessionDir(project.Root, sessionName)
 		if dirErr != nil {
-			_ = os.RemoveAll(sockStageDir)
-			return providerCommand{}, nil, dirErr
+			return providerCommand{}, dirErr
 		}
 		homeStageDir = filepath.Join(sessDir, "home")
 	}
-	for _, dir := range []string{runIsoDir, workStageDir, cfgStageDir, homeStageDir} {
+	sockStageDir, err := os.MkdirTemp("", "al-iso-*")
+	if err != nil {
+		return providerCommand{}, wrapExitError(ExitConfig, "create isolated socket directory", err)
+	}
+	rt := &isolatedRuntime{sockDir: sockStageDir}
+	fail := func(cause error) (providerCommand, error) {
+		_ = rt.Close()
+		return providerCommand{}, cause
+	}
+	// Pre-create the credential mount parent inside homeStageDir so Bubblewrap
+	// --ro-bind-data mounts the in-memory projection without ever writing
+	// credential bytes to disk.
+	authMountParent := filepath.Dir(filepath.Join(homeStageDir, strings.TrimPrefix(authProj.SandboxPath, sandboxHomeDir)))
+	for _, dir := range []string{workStageDir, cfgStageDir, authMountParent} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			_ = os.RemoveAll(sockStageDir)
-			return providerCommand{}, nil, wrapExitError(ExitConfig, "create isolated sandbox directory", err)
+			return fail(wrapExitError(ExitConfig, "create isolated sandbox directory", err))
 		}
-	}
-	// Stage private minimal name-service config so the sandbox never reads
-	// host /etc/hosts or /etc/nsswitch.conf.
-	if err := os.WriteFile(filepath.Join(cfgStageDir, "hosts"), []byte("127.0.0.1 localhost\n::1 localhost\n"), 0o600); err != nil {
-		_ = os.RemoveAll(sockStageDir)
-		return providerCommand{}, nil, wrapExitError(ExitConfig, "write isolated hosts file", err)
-	}
-	if err := os.WriteFile(filepath.Join(cfgStageDir, "nsswitch.conf"), []byte("hosts: files\n"), 0o600); err != nil {
-		_ = os.RemoveAll(sockStageDir)
-		return providerCommand{}, nil, wrapExitError(ExitConfig, "write isolated nsswitch config", err)
 	}
 	// Record the short socket directory path so post-crash cleanup/pruning can
 	// reclaim it even if the worker exited abruptly.
 	if err := os.WriteFile(filepath.Join(runIsoDir, isolatedSockDirMarker), []byte(sockStageDir), 0o600); err != nil {
-		_ = os.RemoveAll(sockStageDir)
-		return providerCommand{}, nil, wrapExitError(ExitConfig, "record isolated socket directory", err)
+		return fail(wrapExitError(ExitConfig, "record isolated socket directory", err))
 	}
-	// Pre-create parent directories inside homeStageDir (0700) so Bubblewrap
-	// --ro-bind-data mounts the in-memory credential projection cleanly without
-	// ever writing credential bytes to disk.
-	relAuth := strings.TrimPrefix(authProj.SandboxPath, sandboxHomeDir+"/")
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(homeStageDir, filepath.FromSlash(relAuth))), 0o700); err != nil {
-		_ = os.RemoveAll(sockStageDir)
-		return providerCommand{}, nil, wrapExitError(ExitConfig, "create isolated auth mount parent", err)
+	if rt.authFile, err = newIsolatedDataFD(authProj.Data); err != nil {
+		return fail(err)
 	}
-	authFD, err := newIsolatedDataFD(authProj.Data)
-	if err != nil {
-		_ = os.RemoveAll(sockStageDir)
-		return providerCommand{}, nil, err
+	if rt.proxy, err = startIsolatedConnectProxy(filepath.Join(sockStageDir, "proxy.sock"), isolatedAllowedHosts(target.Name), nil); err != nil {
+		return fail(err)
 	}
-
-	rt := &isolatedRuntime{runIsoDir: runIsoDir, sockDir: sockStageDir, authFiles: []*os.File{authFD}}
-	cleanupOnErr := func(cause error) (providerCommand, *isolatedRuntime, error) {
-		_ = rt.Close()
-		return providerCommand{}, nil, cause
+	// Antigravity and Grok speak ACP and verify the job MCP handshake nonce;
+	// Codex reaches job tools through app-server dynamic tools instead.
+	useACP := target.Name == AgentAntigravity || target.Name == AgentGrok
+	var staged stagedSessionMCP
+	if target.Name != AgentCodex {
+		if rt.mcpHost, staged, err = startIsolatedMCPHost(run.Dir, sockStageDir, effectiveWorkDir, hostEnv, overrides.MCP, useACP); err != nil {
+			return fail(err)
+		}
 	}
 
-	proxy, err := startIsolatedConnectProxy(filepath.Join(sockStageDir, "proxy.sock"), isolatedAllowedHosts(target.Name), nil)
-	if err != nil {
-		return cleanupOnErr(err)
-	}
-	rt.proxy = proxy
-
-	sandboxProviderBin := "/opt/bin/" + target.Name
+	sandboxProviderBin := sandboxBinDir + "/" + target.Name
 	cmd := providerCommand{
 		Path:              bwrapPath,
 		Provider:          target.Name,
@@ -230,35 +193,50 @@ func buildIsolatedProviderCommand(
 		SessionMCPServers: sessionMCPServerNames(overrides.MCP),
 		Isolated:          true,
 		IsolatedRuntime:   rt,
+		ExtraFiles:        []*os.File{rt.authFile},
+		// Host env for bwrap itself is minimal; --clearenv wipes everything inside the sandbox.
+		Env: []string{isolatedHostPathEnv, isolatedHostLangEnv},
+	}
+	if useACP {
+		cmd.UseACP = true
+		cmd.ACP = buildIsolatedACPLaunchConfig(target, overrides.MCP, staged.Nonce)
 	}
 
 	skillsBlock := formatIsolatedSkillsBlock(skills)
+	instructions := isolatedBaseSystemText + "\n"
+	if skillsBlock != "" {
+		instructions += "\n" + skillsBlock
+	}
+	// Private minimal name-service config so the sandbox never reads host
+	// /etc/hosts or /etc/nsswitch.conf, plus provider files staged below.
+	files := map[string]string{
+		filepath.Join(cfgStageDir, "hosts"):         "127.0.0.1 localhost\n::1 localhost\n",
+		filepath.Join(cfgStageDir, "nsswitch.conf"): "hosts: files\n",
+	}
 	var innerArgs []string
 	var innerEnv map[string]string
 
 	switch target.Name {
 	case AgentClaude:
 		if err := requireFreshSessionID("Claude", mode, sessionID); err != nil {
-			return cleanupOnErr(err)
+			return fail(err)
 		}
 		lineage, err := claudeLineageSupported(run.Record.ProviderVersion)
 		if err != nil {
-			return cleanupOnErr(exitError(ExitConfig, err.Error()))
+			return fail(exitError(ExitConfig, err.Error()))
 		}
-		if len(overrides.MCP) > 0 {
-			mcpHost, _, err := startIsolatedMCPHost(run.Dir, sockStageDir, effectiveWorkDir, hostEnv, overrides.MCP, false)
-			if err != nil {
-				return cleanupOnErr(err)
-			}
-			rt.mcpHost = mcpHost
+		mcpServers := map[string]any{}
+		for _, name := range cmd.SessionMCPServers {
+			mcpServers[name] = map[string]any{jsonTypeKey: "stdio", jsonCommandKey: sandboxAlBinPath, jsonArgsKey: isolatedMCPBridgeArgs(name)}
 		}
-		if err := writeIsolatedClaudeMCPConfig(filepath.Join(cfgStageDir, "mcp.json"), overrides.MCP); err != nil {
-			return cleanupOnErr(err)
+		mcpConfig, err := json.Marshal(map[string]any{"mcpServers": mcpServers})
+		if err != nil {
+			return fail(wrapExitError(ExitConfig, "encode isolated Claude MCP config", err))
 		}
-		resolvedModel := resolveSetting(model, project.Config.Agents.Claude.Model, !targetPinned)
-		resolvedEffort := resolveSetting(effort, project.Config.Agents.Claude.ReasoningEffort, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Claude.AgentSpecific, "effortLevel"))
-		cmd.Model = resolvedModel
-		cmd.Effort = resolvedEffort
+		files[filepath.Join(cfgStageDir, "mcp.json")] = string(mcpConfig) + "\n"
+		files[filepath.Join(cfgStageDir, "system-prompt.md")] = instructions
+		cmd.Model = resolveSetting(model, project.Config.Agents.Claude.Model, !targetPinned)
+		cmd.Effort = resolveSetting(effort, project.Config.Agents.Claude.ReasoningEffort, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Claude.AgentSpecific, "effortLevel"))
 		cmd.ClaudeLineage = lineage
 
 		innerArgs = []string{
@@ -273,8 +251,8 @@ func buildIsolatedProviderCommand(
 		} else {
 			innerArgs = append(innerArgs, "--session-id", sessionID)
 		}
-		innerArgs = appendFlag(innerArgs, "--model", resolvedModel)
-		innerArgs = appendFlag(innerArgs, "--effort", resolvedEffort)
+		innerArgs = appendFlag(innerArgs, "--model", cmd.Model)
+		innerArgs = appendFlag(innerArgs, "--effort", cmd.Effort)
 		innerArgs = append(innerArgs,
 			"--tools", "",
 			"--setting-sources", "",
@@ -284,15 +262,8 @@ func buildIsolatedProviderCommand(
 			"--mcp-config", sandboxCfgDir+"/mcp.json",
 			"--permission-mode", claudePermissionModeDontAsk,
 		)
-		for _, srv := range normalizeSessionMCPServers(overrides.MCP) {
-			innerArgs = append(innerArgs, "--allowedTools", "mcp__"+srv.Name+"__*")
-		}
-		sysPrompt := isolatedBaseSystemText
-		if skillsBlock != "" {
-			sysPrompt += "\n\n" + skillsBlock
-		}
-		if err := os.WriteFile(filepath.Join(cfgStageDir, "system-prompt.md"), []byte(sysPrompt), 0o600); err != nil {
-			return cleanupOnErr(wrapExitError(ExitConfig, "write isolated Claude system prompt", err))
+		for _, name := range cmd.SessionMCPServers {
+			innerArgs = append(innerArgs, "--allowedTools", "mcp__"+name+"__*")
 		}
 		innerArgs = append(innerArgs, "--append-system-prompt-file", sandboxCfgDir+"/system-prompt.md")
 		innerEnv = map[string]string{
@@ -308,72 +279,41 @@ func buildIsolatedProviderCommand(
 
 	case AgentCodex:
 		if mode == dispatchModeResume {
-			return cleanupOnErr(exitError(ExitUnavailable, "isolated Codex conversations are ephemeral and cannot be resumed; start a new isolated dispatch instead"))
+			return fail(exitError(ExitUnavailable, "isolated Codex conversations are ephemeral and cannot be resumed; start a new isolated dispatch instead"))
 		}
 		pool, dynamicTools, err := startCodexIsolatedMCPPool(context.Background(), run.Dir, effectiveWorkDir, hostEnv, overrides.MCP)
 		if err != nil {
-			return cleanupOnErr(err)
+			return fail(err)
 		}
 		rt.codexPool = pool
 
-		resolvedModel := resolveSetting(model, project.Config.Agents.Codex.Model, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexModelKey))
-		resolvedEffort := resolveSetting(effort, project.Config.Agents.Codex.ReasoningEffort, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexReasoningEffortKey))
-		cmd.Model = resolvedModel
-		cmd.Effort = resolvedEffort
+		cmd.Model = resolveSetting(model, project.Config.Agents.Codex.Model, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexModelKey))
+		cmd.Effort = resolveSetting(effort, project.Config.Agents.Codex.ReasoningEffort, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexReasoningEffortKey))
 		cmd.UseCodexIsolated = true
 		cmd.CodexIsolated = &codexIsolatedConfig{
-			Model:                 resolvedModel,
-			Effort:                resolvedEffort,
+			Model:                 cmd.Model,
+			Effort:                cmd.Effort,
 			BaseInstructions:      isolatedBaseSystemText,
 			DeveloperInstructions: skillsBlock,
 			DynamicTools:          dynamicTools,
 			MCPPool:               pool,
 		}
-		codexHome := filepath.Join(homeStageDir, ".codex")
-		if err := os.MkdirAll(codexHome, 0o700); err != nil {
-			return cleanupOnErr(wrapExitError(ExitConfig, "create isolated Codex home", err))
-		}
-		codexCfg := "cli_auth_credentials_store = \"file\"\n\n[analytics]\n" + tomlEnabledFalse + "\n"
-		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(codexCfg), 0o600); err != nil {
-			return cleanupOnErr(wrapExitError(ExitConfig, "write isolated Codex config", err))
-		}
+		files[filepath.Join(homeStageDir, ".codex", "config.toml")] = "cli_auth_credentials_store = \"file\"\n\n[analytics]\n" + tomlEnabledFalse + "\n"
 		innerArgs = []string{sandboxProviderBin, "app-server", flagStdio}
 		innerEnv = map[string]string{
 			"CODEX_HOME": sandboxHomeDir + "/.codex",
 		}
 
 	case AgentAntigravity:
-		resolvedModel := resolveSetting(model, project.Config.Agents.Antigravity.Model, true)
-		cmd.Model = resolvedModel
-		if derivedEffort, ok := antigravitySlugEffort(resolvedModel); ok {
-			configured := strings.TrimSpace(effort)
-			if configured != "" && configured != derivedEffort {
-				return cleanupOnErr(exitError(ExitConfig, fmt.Sprintf("Antigravity model %q requires reasoning effort %q, got %q", resolvedModel, derivedEffort, configured)))
+		cmd.Model = resolveSetting(model, project.Config.Agents.Antigravity.Model, true)
+		cmd.Effort = strings.TrimSpace(effort)
+		if derivedEffort, ok := antigravitySlugEffort(cmd.Model); ok {
+			if cmd.Effort != "" && cmd.Effort != derivedEffort {
+				return fail(exitError(ExitConfig, fmt.Sprintf("Antigravity model %q requires reasoning effort %q, got %q", cmd.Model, derivedEffort, cmd.Effort)))
 			}
 			cmd.Effort = derivedEffort
-		} else {
-			cmd.Effort = strings.TrimSpace(effort)
 		}
-		var staged stagedSessionMCP
-		if len(overrides.MCP) > 0 {
-			var mcpHost *isolatedMCPHost
-			mcpHost, staged, err = startIsolatedMCPHost(run.Dir, sockStageDir, effectiveWorkDir, hostEnv, overrides.MCP, true)
-			if err != nil {
-				return cleanupOnErr(err)
-			}
-			rt.mcpHost = mcpHost
-		}
-		agyAgentDir := filepath.Join(workStageDir, ".agents", "agents")
-		if err := os.MkdirAll(agyAgentDir, 0o700); err != nil {
-			return cleanupOnErr(wrapExitError(ExitConfig, "create isolated Antigravity agent dir", err))
-		}
-		agentDoc := "---\nname: isolated\ndescription: Isolated dispatch agent\ntools: []\n---\n" + isolatedBaseSystemText + "\n"
-		if skillsBlock != "" {
-			agentDoc += "\n" + skillsBlock
-		}
-		if err := os.WriteFile(filepath.Join(agyAgentDir, "isolated.md"), []byte(agentDoc), 0o600); err != nil {
-			return cleanupOnErr(wrapExitError(ExitConfig, "write isolated Antigravity agent profile", err))
-		}
+		files[filepath.Join(workStageDir, ".agents", "agents", "isolated.md")] = "---\nname: isolated\ndescription: Isolated dispatch agent\ntools: []\n---\n" + instructions
 		innerArgs = []string{
 			sandboxProviderBin, "acp", flagStdio,
 			"--gemini_dir=" + sandboxHomeDir + "/.agy",
@@ -385,28 +325,12 @@ func buildIsolatedProviderCommand(
 		innerEnv = map[string]string{
 			"AGY_CLI_DISABLE_AUTO_UPDATE": "1",
 		}
-		cmd.UseACP = true
-		cmd.ACP = buildIsolatedACPLaunchConfig(target, overrides.MCP, staged.Nonce)
 
 	case AgentGrok:
-		resolvedModel := resolveSetting(model, project.Config.Agents.Grok.Model, !targetPinned)
-		resolvedEffort := resolveSetting(effort, project.Config.Agents.Grok.ReasoningEffort, !targetPinned)
-		cmd.Model = resolvedModel
-		cmd.Effort = resolvedEffort
-		var staged stagedSessionMCP
-		if len(overrides.MCP) > 0 {
-			var mcpHost *isolatedMCPHost
-			mcpHost, staged, err = startIsolatedMCPHost(run.Dir, sockStageDir, effectiveWorkDir, hostEnv, overrides.MCP, true)
-			if err != nil {
-				return cleanupOnErr(err)
-			}
-			rt.mcpHost = mcpHost
-		}
+		cmd.Model = resolveSetting(model, project.Config.Agents.Grok.Model, !targetPinned)
+		cmd.Effort = resolveSetting(effort, project.Config.Agents.Grok.ReasoningEffort, !targetPinned)
 		grokHome := filepath.Join(homeStageDir, ".grok")
-		if err := os.MkdirAll(grokHome, 0o700); err != nil {
-			return cleanupOnErr(wrapExitError(ExitConfig, "create isolated Grok home", err))
-		}
-		grokConfig := strings.Join([]string{
+		files[filepath.Join(grokHome, "config.toml")] = strings.Join([]string{
 			"disable_web_search = true",
 			"[features]",
 			"backend_tools = false",
@@ -426,24 +350,12 @@ func buildIsolatedProviderCommand(
 			"agents = false",
 			"",
 		}, "\n")
-		if err := os.WriteFile(filepath.Join(grokHome, "config.toml"), []byte(grokConfig), 0o600); err != nil {
-			return cleanupOnErr(wrapExitError(ExitConfig, "write isolated Grok config", err))
-		}
-		trustedFolders := "[\"" + sandboxWorkDir + "\"]\ntrusted = true\n"
-		if err := os.WriteFile(filepath.Join(grokHome, "trusted_folders.toml"), []byte(trustedFolders), 0o600); err != nil {
-			return cleanupOnErr(wrapExitError(ExitConfig, "write isolated Grok trusted folders", err))
-		}
+		files[filepath.Join(grokHome, "trusted_folders.toml")] = "[\"" + sandboxWorkDir + "\"]\ntrusted = true\n"
 		toolsLine := "tools: \"\""
 		if len(overrides.MCP) > 0 {
 			toolsLine = "tools: search_tool, use_tool"
 		}
-		profileDoc := "---\nname: isolated\ndescription: Isolated dispatch agent\n" + toolsLine + "\n---\n" + isolatedBaseSystemText + "\n"
-		if skillsBlock != "" {
-			profileDoc += "\n" + skillsBlock
-		}
-		if err := os.WriteFile(filepath.Join(cfgStageDir, "isolated-agent.md"), []byte(profileDoc), 0o600); err != nil {
-			return cleanupOnErr(wrapExitError(ExitConfig, "write isolated Grok agent profile", err))
-		}
+		files[filepath.Join(cfgStageDir, "isolated-agent.md")] = "---\nname: isolated\ndescription: Isolated dispatch agent\n" + toolsLine + "\n---\n" + instructions
 		innerArgs = []string{
 			sandboxProviderBin,
 			"--no-auto-update",
@@ -453,8 +365,8 @@ func buildIsolatedProviderCommand(
 			"--no-leader",
 			"--agent-profile", sandboxCfgDir + "/isolated-agent.md",
 		}
-		innerArgs = appendFlag(innerArgs, "--model", resolvedModel)
-		innerArgs = appendFlag(innerArgs, "--reasoning-effort", resolvedEffort)
+		innerArgs = appendFlag(innerArgs, "--model", cmd.Model)
+		innerArgs = appendFlag(innerArgs, "--reasoning-effort", cmd.Effort)
 		innerArgs = append(innerArgs, "stdio")
 		innerEnv = map[string]string{
 			"GROK_HOME":                  sandboxHomeDir + "/.grok",
@@ -465,34 +377,15 @@ func buildIsolatedProviderCommand(
 			"GROK_MEMORY":                "0",
 			"GROK_CLAUDE_AGENTS_ENABLED": jsonFalseLiteral,
 		}
-		cmd.UseACP = true
-		cmd.ACP = buildIsolatedACPLaunchConfig(target, overrides.MCP, staged.Nonce)
 
 	case AgentMuse:
 		if err := requireFreshSessionID("Muse", mode, sessionID); err != nil {
-			return cleanupOnErr(err)
+			return fail(err)
 		}
-		if len(overrides.MCP) > 0 {
-			mcpHost, _, err := startIsolatedMCPHost(run.Dir, sockStageDir, effectiveWorkDir, hostEnv, overrides.MCP, false)
-			if err != nil {
-				return cleanupOnErr(err)
-			}
-			rt.mcpHost = mcpHost
-		}
-		if err := os.WriteFile(filepath.Join(cfgStageDir, "prompt.txt"), prompt, 0o600); err != nil {
-			return cleanupOnErr(wrapExitError(ExitConfig, "write isolated Muse prompt", err))
-		}
-		agentsDoc := isolatedBaseSystemText + "\n"
-		if skillsBlock != "" {
-			agentsDoc += "\n" + skillsBlock
-		}
-		if err := os.WriteFile(filepath.Join(workStageDir, "AGENTS.md"), []byte(agentsDoc), 0o600); err != nil {
-			return cleanupOnErr(wrapExitError(ExitConfig, "write isolated Muse instructions", err))
-		}
-		resolvedModel := resolveSetting(model, project.Config.Agents.Muse.Model, !targetPinned)
-		resolvedEffort := resolveSetting(effort, project.Config.Agents.Muse.ReasoningEffort, !targetPinned)
-		cmd.Model = resolvedModel
-		cmd.Effort = resolvedEffort
+		files[filepath.Join(cfgStageDir, "prompt.txt")] = string(prompt)
+		files[filepath.Join(workStageDir, "AGENTS.md")] = instructions
+		cmd.Model = resolveSetting(model, project.Config.Agents.Muse.Model, !targetPinned)
+		cmd.Effort = resolveSetting(effort, project.Config.Agents.Muse.ReasoningEffort, !targetPinned)
 		innerArgs = []string{
 			sandboxProviderBin,
 			execSubcommand, flagJSON,
@@ -513,17 +406,14 @@ func buildIsolatedProviderCommand(
 			"-c", "feature_config.enabled=false",
 			"-c", "local_session_messaging.enabled=false",
 		}
-		innerArgs = appendFlag(innerArgs, "--model", resolvedModel)
-		innerArgs = appendFlag(innerArgs, "--reasoning-effort", resolvedEffort)
-		for _, srv := range normalizeSessionMCPServers(overrides.MCP) {
-			cfgVal, err := json.Marshal(map[string]any{
-				jsonCommandKey: sandboxAlBinPath,
-				jsonArgsKey:    []string{isolatedMCPBridgeSubcommand, flagSock, sandboxSockDir + "/" + isolatedMCPSockName(srv.Name)},
-			})
+		innerArgs = appendFlag(innerArgs, "--model", cmd.Model)
+		innerArgs = appendFlag(innerArgs, "--reasoning-effort", cmd.Effort)
+		for _, name := range cmd.SessionMCPServers {
+			cfgVal, err := json.Marshal(map[string]any{jsonCommandKey: sandboxAlBinPath, jsonArgsKey: isolatedMCPBridgeArgs(name)})
 			if err != nil {
-				return cleanupOnErr(wrapExitError(ExitConfig, "encode isolated Muse MCP server config", err))
+				return fail(wrapExitError(ExitConfig, "encode isolated Muse MCP server config", err))
 			}
-			innerArgs = append(innerArgs, "-c", "mcpServers."+srv.Name+"="+string(cfgVal))
+			innerArgs = append(innerArgs, "-c", "mcpServers."+name+"="+string(cfgVal))
 		}
 		innerEnv = map[string]string{
 			"MUSE_NO_AUTO_UPDATE": "1",
@@ -531,15 +421,54 @@ func buildIsolatedProviderCommand(
 		cmd.MuseServeArgs = buildIsolatedMuseServeArgs(resolvedProviderBin, homeStageDir)
 
 	default:
-		return cleanupOnErr(exitError(ExitUsage, fmt.Sprintf("unsupported isolated dispatch provider %q", target.Name)))
+		return fail(exitError(ExitUsage, fmt.Sprintf("unsupported isolated dispatch provider %q", target.Name)))
 	}
 
-	bwrapArgs := buildBwrapArgs(selfBin, resolvedProviderBin, sandboxProviderBin, caBundlePath, homeStageDir, workStageDir, cfgStageDir, sockStageDir, authProj.SandboxPath, innerEnv, innerArgs)
-	cmd.Args = bwrapArgs
-	cmd.ExtraFiles = []*os.File{authFD}
-	// Host env for bwrap itself is minimal; --clearenv wipes everything inside the sandbox.
-	cmd.Env = []string{isolatedHostPathEnv, isolatedHostLangEnv}
-	return cmd, rt, nil
+	for name, content := range files {
+		err := os.MkdirAll(filepath.Dir(name), 0o700)
+		if err == nil {
+			err = os.WriteFile(name, []byte(content), 0o600)
+		}
+		if err != nil {
+			return fail(wrapExitError(ExitConfig, "stage isolated sandbox file "+filepath.Base(name), err))
+		}
+	}
+
+	env := append(slices.Clone(isolatedSandboxEnv), "SSL_CERT_FILE", sandboxCACertPath)
+	for _, key := range slices.Sorted(maps.Keys(innerEnv)) {
+		env = append(env, key, innerEnv[key])
+	}
+	cmd.Args = append(bwrapSandboxArgs(env...),
+		"--ro-bind", caBundlePath, sandboxCACertPath,
+		"--ro-bind", caBundlePath, sandboxRHELCACertPath,
+		"--ro-bind", filepath.Join(cfgStageDir, "hosts"), "/etc/hosts",
+		"--ro-bind", filepath.Join(cfgStageDir, "nsswitch.conf"), "/etc/nsswitch.conf",
+		"--ro-bind", selfBin, sandboxAlBinPath,
+		"--ro-bind", resolvedProviderBin, sandboxProviderBin,
+		"--bind", homeStageDir, sandboxHomeDir,
+		"--ro-bind", workStageDir, sandboxWorkDir,
+		"--ro-bind", cfgStageDir, sandboxCfgDir,
+		"--bind", sockStageDir, sandboxSockDir,
+		// ExtraFiles[0] maps to child FD 3; Bubblewrap copies the minimal
+		// in-memory subscription projection into a read-only tmpfs file.
+		"--ro-bind-data", "3", authProj.SandboxPath,
+		"--proc", "/proc",
+		"--dev", "/dev",
+		"--tmpfs", sandboxTmpDir,
+		"--chdir", sandboxWorkDir,
+		sandboxAlBinPath,
+		isolatedExecSubcommand,
+		"--proxy-sock", sandboxProxySockPath,
+		"--",
+	)
+	cmd.Args = append(cmd.Args, innerArgs...)
+	return cmd, nil
+}
+
+// isolatedMCPBridgeArgs is the in-sandbox command line that bridges a
+// provider's stdio MCP transport to the trusted host socket for serverName.
+func isolatedMCPBridgeArgs(serverName string) []string {
+	return []string{isolatedMCPBridgeSubcommand, flagSock, sandboxSockDir + "/" + isolatedMCPSockName(serverName)}
 }
 
 func buildIsolatedACPLaunchConfig(target targetMeta, sessionMCP []SessionMCPServer, handshakeNonce string) *acpLaunchConfig {
@@ -548,7 +477,7 @@ func buildIsolatedACPLaunchConfig(target targetMeta, sessionMCP []SessionMCPServ
 		specs = append(specs, acpMCPServerSpec{
 			Name:    srv.Name,
 			Command: sandboxAlBinPath,
-			Args:    []string{isolatedMCPBridgeSubcommand, flagSock, sandboxSockDir + "/" + isolatedMCPSockName(srv.Name)},
+			Args:    isolatedMCPBridgeArgs(srv.Name),
 			Env:     []acpEnvVar{},
 		})
 	}
@@ -559,94 +488,5 @@ func buildIsolatedACPLaunchConfig(target targetMeta, sessionMCP []SessionMCPServ
 		MCPServers:        specs,
 		HandshakeNonce:    handshakeNonce,
 		Authenticate:      target.Name == AgentGrok,
-	}
-}
-
-func writeIsolatedClaudeMCPConfig(path string, servers []SessionMCPServer) error {
-	doc := map[string]any{
-		"mcpServers": map[string]any{},
-	}
-	serversMap := doc["mcpServers"].(map[string]any)
-	for _, srv := range normalizeSessionMCPServers(servers) {
-		serversMap[srv.Name] = map[string]any{
-			jsonTypeKey:    "stdio",
-			jsonCommandKey: sandboxAlBinPath,
-			jsonArgsKey:    []string{isolatedMCPBridgeSubcommand, flagSock, sandboxSockDir + "/" + isolatedMCPSockName(srv.Name)},
-		}
-	}
-	return writeJSONAtomic(path, doc)
-}
-
-func buildBwrapArgs(
-	selfBin string,
-	providerBin string,
-	sandboxProviderBin string,
-	caBundlePath string,
-	homeDir string,
-	workDir string,
-	cfgDir string,
-	sockDir string,
-	authSandboxPath string,
-	extraEnv map[string]string,
-	innerArgs []string,
-) []string {
-	args := []string{
-		bwrapUnshareAllFlag,
-		bwrapDieWithParentFlag,
-		bwrapClearenvFlag,
-		bwrapSetenvFlag, envPath, sandboxBinDir,
-		bwrapSetenvFlag, envHome, sandboxHomeDir,
-		bwrapSetenvFlag, "XDG_CONFIG_HOME", sandboxHomeDir + "/.config",
-		bwrapSetenvFlag, "XDG_DATA_HOME", sandboxHomeDir + "/.local/share",
-		bwrapSetenvFlag, "XDG_STATE_HOME", sandboxHomeDir + "/.local/state",
-		bwrapSetenvFlag, "XDG_CACHE_HOME", sandboxHomeDir + "/.cache",
-		bwrapSetenvFlag, envTmpDir, sandboxTmpDir,
-		bwrapSetenvFlag, envLang, sandboxLangValue,
-		bwrapSetenvFlag, "SSL_CERT_FILE", sandboxCACertPath,
-	}
-	// Deterministic sorted env keys.
-	if len(extraEnv) > 0 {
-		keys := make([]string, 0, len(extraEnv))
-		for k := range extraEnv {
-			keys = append(keys, k)
-		}
-		sortStrings(keys)
-		for _, k := range keys {
-			args = append(args, bwrapSetenvFlag, k, extraEnv[k])
-		}
-	}
-	args = appendBwrapRuntimeLibMounts(args)
-	args = append(args,
-		"--ro-bind", caBundlePath, sandboxCACertPath,
-		"--ro-bind", caBundlePath, sandboxRHELCACertPath,
-		"--ro-bind", filepath.Join(cfgDir, "hosts"), "/etc/hosts",
-		"--ro-bind", filepath.Join(cfgDir, "nsswitch.conf"), "/etc/nsswitch.conf",
-		"--ro-bind", selfBin, sandboxAlBinPath,
-		"--ro-bind", providerBin, sandboxProviderBin,
-		"--bind", homeDir, sandboxHomeDir,
-		"--ro-bind", workDir, sandboxWorkDir,
-		"--ro-bind", cfgDir, sandboxCfgDir,
-		"--bind", sockDir, sandboxSockDir,
-		// ExtraFiles[0] maps to child FD 3; Bubblewrap copies the minimal
-		// in-memory subscription projection into a read-only tmpfs file.
-		"--ro-bind-data", "3", authSandboxPath,
-		"--proc", "/proc",
-		"--dev", "/dev",
-		"--tmpfs", sandboxTmpDir,
-		"--chdir", sandboxWorkDir,
-		sandboxAlBinPath,
-		isolatedExecSubcommand,
-		"--proxy-sock", sandboxProxySockPath,
-		"--",
-	)
-	args = append(args, innerArgs...)
-	return args
-}
-
-func sortStrings(items []string) {
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0 && items[j] < items[j-1]; j-- {
-			items[j], items[j-1] = items[j-1], items[j]
-		}
 	}
 }

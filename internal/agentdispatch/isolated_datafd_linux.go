@@ -22,9 +22,6 @@ func newIsolatedDataFD(data []byte) (*os.File, error) {
 	if err != nil {
 		return nil, wrapExitError(ExitConfig, "create isolated credential memfd", err)
 	}
-	if fd < 0 {
-		return nil, exitError(ExitConfig, "create isolated credential memfd: invalid file descriptor")
-	}
 	f := os.NewFile(uintptr(fd), "al-iso-auth")
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()

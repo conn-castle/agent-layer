@@ -7,18 +7,10 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/pricing"
-)
-
-const (
-	codexAppServerInitTimeout   = 30 * time.Second
-	codexAppServerThreadTimeout = 30 * time.Second
-	codexAppServerTurnTimeout   = 24 * time.Hour
-	codexAppServerPollInterval  = 200 * time.Millisecond
 )
 
 type codexIsolatedConfig struct {
@@ -30,20 +22,13 @@ type codexIsolatedConfig struct {
 	MCPPool               *codexIsolatedMCPPool
 }
 
+// codexAppServerClient reuses acpClient's JSON-RPC stdio plumbing (framing,
+// cancellation polling, retained answer) but handles Codex app-server frames.
 type codexAppServerClient struct {
-	stdin      io.WriteCloser
-	writeMu    sync.Mutex
-	frames     <-chan acpIncomingFrame
-	nextID     int64
-	root       string
-	runID      string
-	consume    func(providerEvent) error
+	*acpClient
 	cfg        codexIsolatedConfig
-	answer     strings.Builder
-	truncated  bool
 	turnDone   bool
 	turnErr    error
-	cancelled  bool
 	threadID   string
 	usageModel string
 }
@@ -74,11 +59,7 @@ func runCodexIsolatedDispatch(
 	go readACPFrames(stdout, rawWriter, frames, stopReader, readerDone)
 
 	client := &codexAppServerClient{
-		stdin:      stdin,
-		frames:     frames,
-		root:       root,
-		runID:      run.Record.ID,
-		consume:    consume,
+		acpClient:  &acpClient{stdin: stdin, frames: frames, root: root, runID: run.Record.ID, consume: consume},
 		cfg:        *command.CodexIsolated,
 		usageModel: command.Model,
 	}
@@ -96,10 +77,10 @@ func runCodexIsolatedDispatch(
 		jsonCapabilitiesKey: map[string]any{
 			"experimentalApi": true,
 		},
-	}, codexAppServerInitTimeout); err != nil {
+	}, acpHandshakeTimeout); err != nil {
 		return fmt.Errorf("codex app-server initialize failed: %w", err)
 	}
-	if err := client.sendNotification("initialized", nil); err != nil {
+	if err := client.sendMessage(map[string]any{jsonRPCKey: jsonRPCVersion, jsonMethodKey: "initialized"}); err != nil {
 		return fmt.Errorf("codex app-server initialized notification failed: %w", err)
 	}
 
@@ -124,7 +105,7 @@ func runCodexIsolatedDispatch(
 	if client.cfg.DeveloperInstructions != "" {
 		threadParams["developerInstructions"] = client.cfg.DeveloperInstructions
 	}
-	threadRaw, err := client.call("thread/start", threadParams, codexAppServerThreadTimeout)
+	threadRaw, err := client.call("thread/start", threadParams, acpHandshakeTimeout)
 	if err != nil {
 		return fmt.Errorf("codex app-server thread/start failed: %w", err)
 	}
@@ -171,18 +152,15 @@ func runCodexIsolatedDispatch(
 	if client.cfg.Effort != "" {
 		turnParams["effort"] = client.cfg.Effort
 	}
-	if _, err := client.call("turn/start", turnParams, codexAppServerThreadTimeout); err != nil {
-		if !client.cancelled && !isForcedPipeClose(err, pipesForceClosed) {
-			_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
-		}
-		return err
+	_, err = client.call("turn/start", turnParams, acpHandshakeTimeout)
+	if err == nil {
+		err = client.emit(providerEvent{Kind: eventProgress, Activity: "turn.started"})
 	}
-	if err := client.emit(providerEvent{Kind: eventProgress, Activity: "turn.started"}); err != nil {
-		return err
-	}
-
 	// Step 4: pump tool calls, streaming deltas, usage, and turn/completed.
-	if err := client.waitTurnComplete(codexAppServerTurnTimeout); err != nil {
+	if err == nil {
+		_, err = client.await("turn/completed", 0, acpPromptTimeout)
+	}
+	if err != nil {
 		if !client.cancelled && !isForcedPipeClose(err, pipesForceClosed) {
 			_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
 		}
@@ -190,93 +168,13 @@ func runCodexIsolatedDispatch(
 	}
 
 	answer := client.answer.String()
-	if client.truncated {
+	if client.answerTruncated {
 		answer += truncatedAnswerNotice
 	}
 	if err := client.emit(providerEvent{Kind: eventAnswer, Answer: answer}); err != nil {
 		return err
 	}
-	if err := client.emit(providerEvent{Kind: eventComplete}); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (c *codexAppServerClient) emit(event providerEvent) error {
-	if event.ReceivedAt.IsZero() {
-		event.ReceivedAt = time.Now().UTC()
-	}
-	return c.consume(event)
-}
-
-func (c *codexAppServerClient) sendMessage(payload any) error {
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	encoded = append(encoded, '\n')
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if deadliner, ok := c.stdin.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		_ = deadliner.SetWriteDeadline(time.Now().Add(acpWriteDeadline))
-		defer func() { _ = deadliner.SetWriteDeadline(time.Time{}) }()
-	}
-	_, err = c.stdin.Write(encoded)
-	return err
-}
-
-func (c *codexAppServerClient) sendRequest(method string, params any) (int64, error) {
-	c.nextID++
-	id := c.nextID
-	err := c.sendMessage(map[string]any{
-		jsonRPCKey:    jsonRPCVersion,
-		"id":          id,
-		jsonMethodKey: method,
-		jsonParamsKey: params,
-	})
-	return id, err
-}
-
-func (c *codexAppServerClient) sendNotification(method string, params any) error {
-	msg := map[string]any{
-		jsonRPCKey:    jsonRPCVersion,
-		jsonMethodKey: method,
-	}
-	if params != nil {
-		msg[jsonParamsKey] = params
-	}
-	return c.sendMessage(msg)
-}
-
-func (c *codexAppServerClient) sendResponse(id json.RawMessage, result any) error {
-	return c.sendMessage(map[string]any{
-		jsonRPCKey: jsonRPCVersion,
-		"id":       id,
-		"result":   result,
-	})
-}
-
-func (c *codexAppServerClient) sendError(id json.RawMessage, code int, message string) error {
-	return c.sendMessage(map[string]any{
-		jsonRPCKey: jsonRPCVersion,
-		"id":       id,
-		jsonErrorKey: map[string]any{
-			"code":    code,
-			"message": message,
-		},
-	})
-}
-
-func (c *codexAppServerClient) checkCancelled() bool {
-	if c.cancelled {
-		return true
-	}
-	current, err := loadRunRecord(c.root, c.runID)
-	if err == nil && current.State == dispatchStateCancelled {
-		c.cancelled = true
-		return true
-	}
-	return false
+	return client.emit(providerEvent{Kind: eventComplete})
 }
 
 func (c *codexAppServerClient) call(method string, params any, timeout time.Duration) (json.RawMessage, error) {
@@ -284,90 +182,53 @@ func (c *codexAppServerClient) call(method string, params any, timeout time.Dura
 	if err != nil {
 		return nil, err
 	}
+	return c.await(method+" response", id, timeout)
+}
+
+// await handles incoming frames until the response to waitID arrives or, when
+// waitID is zero, until the turn completes.
+func (c *codexAppServerClient) await(what string, waitID int64, timeout time.Duration) (json.RawMessage, error) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-	ticker := time.NewTicker(codexAppServerPollInterval)
+	ticker := time.NewTicker(acpCancelPollInterval)
 	defer ticker.Stop()
 
-	for {
+	for waitID != 0 || !c.turnDone {
 		select {
 		case frame, ok := <-c.frames:
 			if !ok {
-				return nil, fmt.Errorf("codex app-server closed stdout while awaiting %s", method)
+				return nil, fmt.Errorf("codex app-server closed stdout while awaiting %s", what)
 			}
 			if frame.err != nil {
 				return nil, frame.err
 			}
-			matched, res, handleErr := c.handleFrame(frame.msg, id)
-			if handleErr != nil {
-				return nil, handleErr
-			}
-			if matched {
-				return res, nil
+			msg := frame.msg
+			switch {
+			case msg.Method == "":
+				if waitID != 0 && matchRPCID(msg.ID, waitID) {
+					if msg.Error != nil {
+						return nil, msg.Error
+					}
+					return msg.Result, nil
+				}
+			case len(msg.ID) > 0:
+				if err := c.handleServerRequest(msg); err != nil {
+					return nil, err
+				}
+			default:
+				if err := c.handleNotification(msg); err != nil {
+					return nil, err
+				}
 			}
 		case <-ticker.C:
 			if c.checkCancelled() {
 				return nil, errors.New("dispatch was cancelled")
 			}
 		case <-timer.C:
-			return nil, fmt.Errorf("timed out waiting for codex app-server %s response", method)
+			return nil, fmt.Errorf("timed out waiting for codex app-server %s", what)
 		}
 	}
-}
-
-func (c *codexAppServerClient) waitTurnComplete(timeout time.Duration) error {
-	if c.turnDone {
-		return c.turnErr
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	ticker := time.NewTicker(codexAppServerPollInterval)
-	defer ticker.Stop()
-
-	for !c.turnDone {
-		select {
-		case frame, ok := <-c.frames:
-			if !ok {
-				return errors.New("codex app-server closed stdout before turn/completed")
-			}
-			if frame.err != nil {
-				return frame.err
-			}
-			if _, _, err := c.handleFrame(frame.msg, 0); err != nil {
-				return err
-			}
-		case <-ticker.C:
-			if c.checkCancelled() {
-				return errors.New("dispatch was cancelled")
-			}
-		case <-timer.C:
-			return errors.New("timed out waiting for isolated Codex turn completion")
-		}
-	}
-	return c.turnErr
-}
-
-func (c *codexAppServerClient) handleFrame(msg acpJSONRPCMessage, waitID int64) (bool, json.RawMessage, error) {
-	// Response to one of our outgoing client requests.
-	if msg.Method == "" && len(msg.ID) > 0 {
-		var respID int64
-		if err := json.Unmarshal(msg.ID, &respID); err == nil && waitID > 0 && respID == waitID {
-			if msg.Error != nil {
-				return true, nil, msg.Error
-			}
-			return true, msg.Result, nil
-		}
-		return false, nil, nil
-	}
-	// Server-initiated request (has both method and id).
-	if msg.Method != "" && len(msg.ID) > 0 {
-		return false, nil, c.handleServerRequest(msg)
-	}
-	// Server notification.
-	if msg.Method != "" {
-		return false, nil, c.handleNotification(msg)
-	}
-	return false, nil, nil
+	return nil, c.turnErr
 }
 
 func (c *codexAppServerClient) handleServerRequest(msg acpJSONRPCMessage) error {
@@ -382,20 +243,13 @@ func (c *codexAppServerClient) handleServerRequest(msg acpJSONRPCMessage) error 
 		ThreadID  string          `json:"threadId"`
 	}
 	if err := json.Unmarshal(msg.Params, &params); err != nil {
-		return c.sendResponse(msg.ID, codexDynamicToolResult{
-			Success:      false,
-			ContentItems: []codexDynamicToolContentItem{{Type: jsonInputTextType, Text: fmt.Sprintf("invalid tool call payload: %v", err)}},
-		})
+		return c.sendResponse(msg.ID, codexToolFailure(fmt.Sprintf("invalid tool call payload: %v", err)))
 	}
 	if params.ThreadID != "" && c.threadID != "" && params.ThreadID != c.threadID {
-		return c.sendResponse(msg.ID, codexDynamicToolResult{
-			Success:      false,
-			ContentItems: []codexDynamicToolContentItem{{Type: jsonInputTextType, Text: "mismatched thread ID on tool call"}},
-		})
+		return c.sendResponse(msg.ID, codexToolFailure("mismatched thread ID on tool call"))
 	}
 	_ = c.emit(providerEvent{Kind: eventProgress, Activity: "tool_call:" + params.Tool})
-	result := c.cfg.MCPPool.CallTool(context.Background(), params.Tool, params.Arguments)
-	return c.sendResponse(msg.ID, result)
+	return c.sendResponse(msg.ID, c.cfg.MCPPool.CallTool(context.Background(), params.Tool, params.Arguments))
 }
 
 func (c *codexAppServerClient) handleNotification(msg acpJSONRPCMessage) error {
@@ -405,7 +259,9 @@ func (c *codexAppServerClient) handleNotification(msg acpJSONRPCMessage) error {
 			Delta string `json:"delta"`
 		}
 		if json.Unmarshal(msg.Params, &params) == nil && params.Delta != "" {
-			c.appendAnswer(params.Delta)
+			if !c.answerTruncated {
+				c.answerTruncated = appendRetainedText(&c.answer, params.Delta)
+			}
 			return c.emit(providerEvent{Kind: eventProgress, Activity: textDeltaActivity})
 		}
 	case "item/completed":
@@ -416,7 +272,7 @@ func (c *codexAppServerClient) handleNotification(msg acpJSONRPCMessage) error {
 			} `json:"item"`
 		}
 		if json.Unmarshal(msg.Params, &params) == nil && params.Item.Type == "agentMessage" && params.Item.Text != "" && c.answer.Len() == 0 {
-			c.appendAnswer(params.Item.Text)
+			c.answerTruncated = appendRetainedText(&c.answer, params.Item.Text)
 		}
 	case "thread/tokenUsage/updated":
 		var params struct {
@@ -458,40 +314,16 @@ func (c *codexAppServerClient) handleNotification(msg acpJSONRPCMessage) error {
 				} `json:"error"`
 			} `json:"turn"`
 		}
-		if err := json.Unmarshal(msg.Params, &params); err != nil {
-			c.turnDone = true
-			c.turnErr = fmt.Errorf("malformed turn/completed notification: %w", err)
-			return nil
-		}
 		c.turnDone = true
-		switch params.Turn.Status {
-		case dispatchStateCompleted:
-			return nil
-		default:
+		if err := json.Unmarshal(msg.Params, &params); err != nil {
+			c.turnErr = fmt.Errorf("malformed turn/completed notification: %w", err)
+		} else if params.Turn.Status != dispatchStateCompleted {
 			reason := "isolated Codex turn ended with status " + params.Turn.Status
 			if params.Turn.Error != nil && strings.TrimSpace(params.Turn.Error.Message) != "" {
 				reason = strings.TrimSpace(params.Turn.Error.Message)
 			}
 			c.turnErr = errors.New(reason)
-			return nil
 		}
 	}
 	return nil
-}
-
-func (c *codexAppServerClient) appendAnswer(text string) {
-	if c.truncated || text == "" {
-		return
-	}
-	remaining := maxRetainedAnswerBytes - c.answer.Len()
-	if remaining <= 0 {
-		c.truncated = true
-		return
-	}
-	if len(text) > remaining {
-		c.answer.WriteString(text[:remaining])
-		c.truncated = true
-		return
-	}
-	c.answer.WriteString(text)
 }
