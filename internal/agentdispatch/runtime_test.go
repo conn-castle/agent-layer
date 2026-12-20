@@ -2,12 +2,29 @@ package agentdispatch
 
 import (
 	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -328,4 +345,318 @@ func TestTerminalCommitKeepsAnswerRunAndClaimCoherent(t *testing.T) {
 			t.Fatalf("claim cleanup result record=%#v stdout=%q stderr=%q err=%v", record, stdout.String(), stderr.String(), loadErr)
 		}
 	})
+}
+
+func TestIsolatedLaunchBoundary(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux Bubblewrap isolation tests require Linux")
+	}
+	hostProject := t.TempDir()
+	planted := filepath.Join(hostProject, "planted.txt")
+	if err := os.WriteFile(planted, []byte("host-secret"), 0o600); err != nil {
+		t.Fatalf("write planted file: %v", err)
+	}
+	t.Setenv("AL_ISOLATED_HOST_SECRET", "must-not-leak")
+
+	// External CLI outside /usr with a sibling secret that must stay invisible.
+	cliDir := t.TempDir()
+	siblingSecret := filepath.Join(cliDir, "sibling.secret")
+	if err := os.WriteFile(siblingSecret, []byte("sibling"), 0o600); err != nil {
+		t.Fatalf("write sibling secret: %v", err)
+	}
+	targetCLI := filepath.Join(cliDir, "probe-cli")
+	cliScript := "#!/usr/bin/python3\n" +
+		"import os, socket, ssl, sys, urllib.parse\n" +
+		"payload = sys.stdin.read()\n" +
+		"assert payload == 'stdin-payload', payload\n" +
+		"assert os.environ.get('HOME') == '/home/agent', os.environ\n" +
+		"assert os.getcwd() == '/workspace', os.getcwd()\n" +
+		"assert 'AL_ISOLATED_HOST_SECRET' not in os.environ\n" +
+		"assert os.environ.get('EXPLICIT_TOKEN') == 'visible'\n" +
+		"open('/home/agent/h.txt', 'w').write('ok')\n" +
+		"open('/workspace/w.txt', 'w').write('ok')\n" +
+		"for p in (sys.argv[1], sys.argv[2]):\n" +
+		"    assert not os.path.exists(p), f'host file leaked: {p}'\n" +
+		"try:\n" +
+		"    socket.create_connection(('127.0.0.1', int(sys.argv[3])), timeout=1)\n" +
+		"    raise AssertionError('reached host loopback')\n" +
+		"except OSError:\n" +
+		"    pass\n" +
+		"proxy = urllib.parse.urlparse(os.environ['HTTPS_PROXY'])\n" +
+		"def raw_req(req):\n" +
+		"    with socket.create_connection((proxy.hostname, proxy.port), timeout=5) as c:\n" +
+		"        c.sendall(req.encode())\n" +
+		"        return c.recv(256).decode(errors='replace').splitlines()[0]\n" +
+		"for req, want in [\n" +
+		"    ('CONNECT denied.example:443 HTTP/1.1\\r\\nHost: denied.example:443\\r\\n\\r\\n', ' 403 '),\n" +
+		"    ('CONNECT allowed.example:8443 HTTP/1.1\\r\\nHost: allowed.example:8443\\r\\n\\r\\n', ' 403 '),\n" +
+		"    ('CONNECT 127.0.0.1:443 HTTP/1.1\\r\\nHost: 127.0.0.1:443\\r\\n\\r\\n', ' 403 '),\n" +
+		"    ('GET http://allowed.example/ HTTP/1.1\\r\\nHost: allowed.example\\r\\n\\r\\n', ' 405 '),\n" +
+		"    ('CONNECT allowed.example:443 HTTP/1.1\\r\\nHost: evil.example:443\\r\\n\\r\\n', ' 400 '),\n" +
+		"]:\n" +
+		"    line = raw_req(req)\n" +
+		"    assert want in line, f'{req!r} -> {line!r}'\n" +
+		"with socket.create_connection((proxy.hostname, proxy.port), timeout=5) as c:\n" +
+		"    c.sendall(b'CONNECT allowed.example:443 HTTP/1.1\\r\\nHost: allowed.example:443\\r\\n\\r\\n')\n" +
+		"    head = b''\n" +
+		"    while b'\\r\\n\\r\\n' not in head:\n" +
+		"        head += c.recv(1024)\n" +
+		"    assert head.startswith(b'HTTP/1.1 200 '), head\n" +
+		"    ctx = ssl.create_default_context(cafile='/home/agent/ca.pem')\n" +
+		"    with ctx.wrap_socket(c, server_hostname='allowed.example') as tls:\n" +
+		"        tls.sendall(b'GET / HTTP/1.1\\r\\nHost: allowed.example\\r\\nConnection: close\\r\\n\\r\\n')\n" +
+		"        resp = b''\n" +
+		"        while chunk := tls.recv(1024):\n" +
+		"            resp += chunk\n" +
+		"    assert resp.endswith(b'tls-ok'), resp\n" +
+		"print('stdout-ok')\n" +
+		"print('stderr-ok', file=sys.stderr)\n"
+	if err := os.WriteFile(targetCLI, []byte(cliScript), 0o700); err != nil { // #nosec G306 -- executable synthetic test CLI fixture.
+		t.Fatalf("write target CLI: %v", err)
+	}
+
+	hostListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("host listener: %v", err)
+	}
+	var hostHits atomic.Int32
+	go func() {
+		for {
+			conn, acceptErr := hostListener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			hostHits.Add(1)
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = hostListener.Close() })
+	hostPort := hostListener.Addr().(*net.TCPAddr).Port
+
+	tlsServer, caPEM := startOfflineTLSServer(t, "allowed.example", "tls-ok")
+	var dialMu sync.Mutex
+	var dialed []string
+	var stdout, stderr bytes.Buffer
+	launch, err := prepareIsolatedLaunch(isolatedLaunchSpec{
+		Path:         targetCLI,
+		Args:         []string{planted, siblingSecret, strconv.Itoa(hostPort)},
+		Env:          []string{"EXPLICIT_TOKEN=visible"},
+		AllowedHosts: []string{"ALLOWED.example"},
+		Stdin:        strings.NewReader("stdin-payload"),
+		Stdout:       &stdout,
+		Stderr:       &stderr,
+		dialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialMu.Lock()
+			dialed = append(dialed, addr)
+			dialMu.Unlock()
+			if addr != "allowed.example:443" {
+				return nil, fmt.Errorf("unexpected upstream dial %q", addr)
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, tlsServer.Listener.Addr().String())
+		},
+	})
+	if err != nil {
+		t.Fatalf("prepareIsolatedLaunch: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(launch.HomeDir, "ca.pem"), caPEM, 0o600); err != nil {
+		_ = launch.Close()
+		t.Fatalf("write sandbox CA: %v", err)
+	}
+	wait, err := launch.Start(context.Background())
+	if err != nil {
+		t.Fatalf("launch.Start: %v", err)
+	}
+	if err := wait(); err != nil {
+		t.Fatalf("isolated run failed: %v (stdout=%q stderr=%q)", err, stdout.String(), stderr.String())
+	}
+	if strings.TrimSpace(stdout.String()) != "stdout-ok" || strings.TrimSpace(stderr.String()) != "stderr-ok" {
+		t.Fatalf("streams stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	if hostHits.Load() != 0 {
+		t.Fatalf("sandbox reached host loopback listener %d time(s)", hostHits.Load())
+	}
+	if !slices.Equal(dialed, []string{"allowed.example:443"}) {
+		t.Fatalf("dialed = %v, want [allowed.example:443]", dialed)
+	}
+	if _, statErr := os.Stat(launch.HomeDir); !os.IsNotExist(statErr) {
+		t.Fatalf("disposable home not reaped: %v", statErr)
+	}
+	if _, statErr := os.Stat(launch.WorkspaceDir); !os.IsNotExist(statErr) {
+		t.Fatalf("disposable workspace not reaped: %v", statErr)
+	}
+}
+
+func TestIsolatedLaunchExitCancellationAndOwnership(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux Bubblewrap isolation tests require Linux")
+	}
+	t.Run("preserves exit status", func(t *testing.T) {
+		err := runIsolatedLaunch(context.Background(), isolatedLaunchSpec{
+			Path: "/usr/bin/python3",
+			Args: []string{"-c", "import sys; sys.exit(42)"},
+		})
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 42 {
+			t.Fatalf("got err=%v, want exit code 42", err)
+		}
+	})
+
+	t.Run("cancellation reaps sandbox and detached grandchild", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("pipe: %v", err)
+		}
+		defer func() { _ = r.Close() }()
+		launch, err := prepareIsolatedLaunch(isolatedLaunchSpec{
+			Path:   "/usr/bin/python3",
+			Args:   []string{"-c", "import subprocess, time; subprocess.Popen(['/usr/bin/sleep', '60'], start_new_session=True); print('ready', flush=True); time.sleep(60)"},
+			Stdout: w,
+		})
+		if err != nil {
+			_ = w.Close()
+			t.Fatalf("prepareIsolatedLaunch: %v", err)
+		}
+		wait, err := launch.Start(ctx)
+		_ = w.Close()
+		if err != nil {
+			t.Fatalf("launch.Start: %v", err)
+		}
+		buf := make([]byte, 6)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			cancel()
+			_ = wait()
+			t.Fatalf("wait for ready: %v", err)
+		}
+		cancel()
+		if err := wait(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled wait err=%v, want context.Canceled", err)
+		}
+		if _, statErr := os.Stat(launch.WorkspaceDir); !os.IsNotExist(statErr) {
+			t.Fatalf("cancelled launch workspace not reaped: %v", statErr)
+		}
+	})
+
+	t.Run("compatible with dispatch worker process ownership", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("pipe: %v", err)
+		}
+		defer func() { _ = r.Close() }()
+		launch, err := prepareIsolatedLaunch(isolatedLaunchSpec{
+			Path:   "/usr/bin/python3",
+			Args:   []string{"-c", "import time; print('ready', flush=True); time.sleep(60)"},
+			Stdout: w,
+		})
+		if err != nil {
+			_ = w.Close()
+			t.Fatalf("prepareIsolatedLaunch: %v", err)
+		}
+		defer func() { _ = launch.Close() }()
+		prepareProviderProcessGroup(launch.Cmd)
+		if err := launch.Cmd.Start(); err != nil {
+			_ = w.Close()
+			t.Fatalf("Cmd.Start: %v", err)
+		}
+		_ = w.Close()
+		pid := launch.Cmd.Process.Pid
+		record := RunRecord{PID: pid, ProcessGroupID: pid, ProcessStartIdentity: processStartIdentity(pid)}
+		term, err := newStartedProviderTermination(launch.Cmd, record, providerTerminationGrace)
+		if err != nil {
+			_ = launch.Cmd.Process.Kill()
+			_, _ = reapOwnedProviderLeader(launch.Cmd, record.ProcessStartIdentity)
+			t.Fatalf("newStartedProviderTermination: %v", err)
+		}
+		if _, err := io.ReadFull(r, make([]byte, 6)); err != nil {
+			t.Fatalf("wait for ready: %v", err)
+		}
+		term.request()
+		// Mirror runner.go's awaitProviderCompletion: reap the exiting leader so
+		// Linux releases its process group while termination proves group death.
+		reaped := false
+		for !reaped {
+			reaped, _ = reapOwnedProviderLeader(launch.Cmd, record.ProcessStartIdentity)
+			if !reaped {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		<-term.done
+		if term.err != nil {
+			t.Fatalf("provider termination failed: %v", term.err)
+		}
+		if !providerProcessGroupDead(pid) {
+			t.Fatalf("process group %d still alive", pid)
+		}
+	})
+}
+
+func TestIsolatedLaunchFailClosed(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "host-ran.txt")
+	target := filepath.Join(t.TempDir(), "touch-host")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\necho ran >"+marker+"\n"), 0o700); err != nil { // #nosec G306 -- executable synthetic test fixture.
+		t.Fatalf("write target: %v", err)
+	}
+	cases := []struct {
+		name string
+		spec isolatedLaunchSpec
+	}{
+		{name: "empty path", spec: isolatedLaunchSpec{}},
+		{name: "relative path", spec: isolatedLaunchSpec{Path: "./touch-host"}},
+		{name: "reserved HOME env", spec: isolatedLaunchSpec{Path: target, Env: []string{"HOME=/tmp"}}},
+		{name: "reserved HTTPS_PROXY env", spec: isolatedLaunchSpec{Path: target, Env: []string{"https_proxy=http://127.0.0.1:1"}}},
+		{name: "IP literal host", spec: isolatedLaunchSpec{Path: target, AllowedHosts: []string{"127.0.0.1"}}},
+		{name: "wildcard host", spec: isolatedLaunchSpec{Path: target, AllowedHosts: []string{"*.example.com"}}},
+		{name: "single label host", spec: isolatedLaunchSpec{Path: target, AllowedHosts: []string{"localhost"}}},
+		{name: "host with port", spec: isolatedLaunchSpec{Path: target, AllowedHosts: []string{"api.example.com:443"}}},
+		{name: "missing bwrap", spec: isolatedLaunchSpec{Path: target, bwrapPath: filepath.Join(t.TempDir(), "missing-bwrap")}},
+		{name: "failing bwrap", spec: isolatedLaunchSpec{Path: target, bwrapPath: "/usr/bin/false"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := runIsolatedLaunch(context.Background(), tc.spec); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("target executed on host for %s", tc.name)
+			}
+		})
+	}
+	if runtime.GOOS != "linux" {
+		if err := runIsolatedLaunch(context.Background(), isolatedLaunchSpec{Path: target}); err == nil {
+			t.Fatal("expected unsupported platform error on non-Linux")
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatal("target executed on non-Linux host")
+		}
+	}
+}
+
+func startOfflineTLSServer(t *testing.T, dnsName string, body string) (*httptest.Server, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		DNSNames:              []string{dnsName},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create cert: %v", err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }

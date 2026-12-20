@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/update"
@@ -87,6 +88,10 @@ func runMain(ctx context.Context, args []string, stdout io.Writer, stderr io.Wri
 	}
 	if len(args) == 2 && args[1] == update.RefreshForkCommand { // #nosec G602 -- exact length checked before indexing.
 		spawnDetachedRefreshFunc()
+		return
+	}
+	if len(args) >= 2 && args[1] == agentdispatch.IsolatedBridgeCommand { // #nosec G602 -- minimum length checked before indexing.
+		exit(agentdispatch.RunIsolatedBridge(args[2:]))
 		return
 	}
 	if len(args) > 1 && isDispatchQuota(args[1:]) {
