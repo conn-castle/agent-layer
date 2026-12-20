@@ -203,13 +203,13 @@ func buildIsolatedProviderCommand(
 		_ = os.RemoveAll(sockStageDir)
 		return providerCommand{}, nil, wrapExitError(ExitConfig, "create isolated auth mount parent", err)
 	}
-	authPipe, err := newIsolatedDataPipe(authProj.Data)
+	authFD, err := newIsolatedDataFD(authProj.Data)
 	if err != nil {
 		_ = os.RemoveAll(sockStageDir)
 		return providerCommand{}, nil, err
 	}
 
-	rt := &isolatedRuntime{runIsoDir: runIsoDir, sockDir: sockStageDir, authFiles: []*os.File{authPipe}}
+	rt := &isolatedRuntime{runIsoDir: runIsoDir, sockDir: sockStageDir, authFiles: []*os.File{authFD}}
 	cleanupOnErr := func(cause error) (providerCommand, *isolatedRuntime, error) {
 		_ = rt.Close()
 		return providerCommand{}, nil, cause
@@ -536,7 +536,7 @@ func buildIsolatedProviderCommand(
 
 	bwrapArgs := buildBwrapArgs(selfBin, resolvedProviderBin, sandboxProviderBin, caBundlePath, homeStageDir, workStageDir, cfgStageDir, sockStageDir, authProj.SandboxPath, innerEnv, innerArgs)
 	cmd.Args = bwrapArgs
-	cmd.ExtraFiles = []*os.File{authPipe}
+	cmd.ExtraFiles = []*os.File{authFD}
 	// Host env for bwrap itself is minimal; --clearenv wipes everything inside the sandbox.
 	cmd.Env = []string{isolatedHostPathEnv, isolatedHostLangEnv}
 	return cmd, rt, nil

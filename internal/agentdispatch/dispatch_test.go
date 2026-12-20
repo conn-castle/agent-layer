@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1551,6 +1552,44 @@ func TestCodexIsolatedMCPExactNumbersAndPagination(t *testing.T) {
 	}
 	_ = cInW.Close()
 	_ = cInR.Close()
+
+	// 3. In-memory auth descriptor must populate payloads larger than a reduced
+	// Linux pipe (9,000 bytes and, on Linux memfd, up to isolatedAuthProjectedMaxBytes)
+	// without a reader under a bounded timeout, and fail promptly above the size cap.
+	done := make(chan error, 1)
+	go func() {
+		sizes := []int{9000}
+		if runtime.GOOS == "linux" {
+			sizes = append(sizes, isolatedAuthProjectedMaxBytes)
+		}
+		for _, size := range sizes {
+			payload := bytes.Repeat([]byte("a"), size)
+			f, err := newIsolatedDataFD(payload)
+			if err != nil {
+				done <- fmt.Errorf("newIsolatedDataFD(%d): %w", size, err)
+				return
+			}
+			got, readErr := io.ReadAll(f)
+			_ = f.Close()
+			if readErr != nil || !bytes.Equal(got, payload) {
+				done <- fmt.Errorf("newIsolatedDataFD(%d) readback len=%d err=%v", size, len(got), readErr)
+				return
+			}
+		}
+		if _, err := newIsolatedDataFD(bytes.Repeat([]byte("b"), isolatedAuthProjectedMaxBytes+1)); err == nil {
+			done <- errors.New("expected oversized projected credential to fail")
+			return
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("newIsolatedDataFD blocked without a reader")
+	}
 }
 
 func TestCodexIsolatedAppServerProtocol(t *testing.T) {

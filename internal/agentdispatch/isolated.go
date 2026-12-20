@@ -224,9 +224,9 @@ func probeBwrapSupport(ctx context.Context, bwrapPath string) error {
 	if resolved, evalErr := filepath.EvalSymlinks(trueBin); evalErr == nil {
 		trueBin = resolved
 	}
-	probeFD, err := newIsolatedDataPipe([]byte("{}"))
+	probeFD, err := newIsolatedDataFD([]byte("{}"))
 	if err != nil {
-		return fmt.Errorf("prepare Bubblewrap --ro-bind-data probe pipe: %w", err)
+		return fmt.Errorf("prepare Bubblewrap --ro-bind-data probe descriptor: %w", err)
 	}
 	defer func() { _ = probeFD.Close() }()
 	args := []string{
@@ -255,28 +255,6 @@ func probeBwrapSupport(ctx context.Context, bwrapPath string) error {
 		return err
 	}
 	return nil
-}
-
-// newIsolatedDataPipe returns an in-memory OS pipe read-end containing data
-// suitable for Bubblewrap --ro-bind-data. No bytes are ever written to disk.
-func newIsolatedDataPipe(data []byte) (*os.File, error) {
-	if len(data) > isolatedAuthProjectedMaxBytes {
-		return nil, exitError(ExitConfig, fmt.Sprintf("projected isolated credential exceeds %d bytes", isolatedAuthProjectedMaxBytes))
-	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		return nil, wrapExitError(ExitConfig, "create isolated credential pipe", err)
-	}
-	if _, err := w.Write(data); err != nil {
-		_ = w.Close()
-		_ = r.Close()
-		return nil, wrapExitError(ExitConfig, "write isolated credential pipe", err)
-	}
-	if err := w.Close(); err != nil {
-		_ = r.Close()
-		return nil, wrapExitError(ExitConfig, "close isolated credential pipe writer", err)
-	}
-	return r, nil
 }
 
 // closeFiles closes each non-nil file handle, ignoring close errors.
