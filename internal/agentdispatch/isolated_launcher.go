@@ -195,3 +195,15 @@ func normalizeAllowedHosts(hosts []string) (map[string]struct{}, error) {
 	}
 	return allowed, nil
 }
+
+func isPathWithinDir(path string, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func needsIndividualTargetMount(targetResolved string) bool {
+	return !isPathWithinDir(targetResolved, "/usr/bin") && !isPathWithinDir(targetResolved, "/bin")
+}

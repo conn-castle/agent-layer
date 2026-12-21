@@ -173,7 +173,9 @@ func (p *isolatedConnectProxy) handleConn(client net.Conn) {
 	}
 
 	dialCtx, dialCancel := context.WithTimeout(p.ctx, isolatedProxyDialTimeout)
-	upstream, err := p.dialContext(dialCtx, "tcp", net.JoinHostPort(host, isolatedHTTPSPort))
+	// Root the validated FQDN with a trailing dot so DNS search domains and
+	// ndots cannot redirect the lookup to a different host.
+	upstream, err := p.dialContext(dialCtx, "tcp", net.JoinHostPort(host+".", isolatedHTTPSPort))
 	dialCancel()
 	if err != nil {
 		writeProxyStatus(client, 502, "Bad Gateway")

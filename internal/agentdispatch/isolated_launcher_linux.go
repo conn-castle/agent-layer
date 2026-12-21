@@ -24,7 +24,7 @@ const (
 	isolatedSandboxProxySocket = isolatedSandboxRunDir + "/proxy.sock"
 	isolatedSandboxBridgePath  = isolatedSandboxRunDir + "/bridge"
 	isolatedSandboxBinDir      = isolatedSandboxRunDir + "/bin"
-	isolatedSandboxPATH        = "/usr/local/bin:/usr/bin:/bin"
+	isolatedSandboxPATH        = "/usr/bin:/bin"
 	isolatedMaxUnixSocketBytes = 100
 )
 
@@ -96,7 +96,7 @@ func prepareIsolatedLaunch(spec isolatedLaunchSpec) (*isolatedLaunch, error) {
 	}
 
 	sandboxTarget := targetResolved
-	mountTargetFile := !isPathWithinDir(targetResolved, "/usr")
+	mountTargetFile := needsIndividualTargetMount(targetResolved)
 	if mountTargetFile {
 		base := filepath.Base(spec.Path)
 		if base == "" || base == "." || base == string(filepath.Separator) {
@@ -195,14 +195,6 @@ func createIsolatedTempRoot() (string, error) {
 	return dir, nil
 }
 
-func isPathWithinDir(path string, dir string) bool {
-	rel, err := filepath.Rel(dir, path)
-	if err != nil {
-		return false
-	}
-	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
 func buildBwrapOptions(
 	homeDir string,
 	workspaceDir string,
@@ -218,9 +210,19 @@ func buildBwrapOptions(
 		"--die-with-parent",
 		"--new-session",
 		"--clearenv",
-		"--ro-bind", "/usr", "/usr",
+		"--ro-bind", "/usr/bin", "/usr/bin",
+		"--ro-bind", "/usr/lib", "/usr/lib",
 	}
-	for _, sysPath := range []string{"/bin", "/lib", "/lib64", "/sbin"} {
+	for _, usrRoTry := range []string{
+		"/usr/lib64",
+		"/usr/libexec",
+		"/usr/share/ca-certificates",
+		"/usr/share/pki",
+		"/usr/share/zoneinfo",
+	} {
+		opts = append(opts, "--ro-bind-try", usrRoTry, usrRoTry)
+	}
+	for _, sysPath := range []string{"/bin", "/lib", "/lib64"} {
 		info, err := os.Lstat(sysPath)
 		if err != nil {
 			continue
@@ -306,6 +308,10 @@ func RunIsolatedBridge(args []string) int {
 	proxySocket := args[0]
 	targetPath := args[2]
 	targetArgs := args[3:]
+	if err := verifyIsolatedBridgeEnvironment(proxySocket); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "isolated dispatch bridge refused to run outside verified isolation: %v\n", err)
+		return 1
+	}
 
 	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -342,7 +348,7 @@ func RunIsolatedBridge(args []string) int {
 					tracker.untrack(client)
 					_ = client.Close()
 				}()
-				upstream, dialErr := dialer.DialContext(ctx, "unix", proxySocket)
+				upstream, dialErr := dialer.DialContext(ctx, "unix", isolatedSandboxProxySocket)
 				if dialErr != nil {
 					return
 				}
@@ -437,4 +443,47 @@ func bridgeChildEnv(base []string, proxyURL string) []string {
 		"NO_PROXY=",
 		"no_proxy=",
 	)
+}
+
+// verifyIsolatedBridgeEnvironment confirms that RunIsolatedBridge is executing
+// inside the launcher's Bubblewrap sandbox (PID/mount/network namespace, fixed
+// sandbox paths, and live host proxy socket) before starting the target CLI.
+func verifyIsolatedBridgeEnvironment(proxySocket string) error {
+	if proxySocket != isolatedSandboxProxySocket {
+		return fmt.Errorf("unexpected proxy socket path %q", proxySocket)
+	}
+	if os.Getpid() != 2 {
+		return fmt.Errorf("expected isolated pid 2 inside Bubblewrap, got %d", os.Getpid())
+	}
+	exe, err := os.Readlink("/proc/self/exe")
+	if err != nil || exe != isolatedSandboxBridgePath {
+		return fmt.Errorf("bridge executable %q does not match sandbox mount %q", exe, isolatedSandboxBridgePath)
+	}
+	cwd, err := os.Getwd()
+	if err != nil || cwd != isolatedSandboxWorkspace {
+		return fmt.Errorf("working directory %q does not match sandbox workspace %q", cwd, isolatedSandboxWorkspace)
+	}
+	if home := os.Getenv("HOME"); home != isolatedSandboxHome {
+		return fmt.Errorf("HOME %q does not match sandbox home %q", home, isolatedSandboxHome)
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return fmt.Errorf("inspect network namespace: %w", err)
+	}
+	if len(ifaces) != 1 || ifaces[0].Flags&net.FlagLoopback == 0 {
+		return fmt.Errorf("expected loopback-only network namespace, found %d interface(s)", len(ifaces))
+	}
+	info, err := os.Lstat(isolatedSandboxProxySocket)
+	if err != nil {
+		return fmt.Errorf("stat proxy socket: %w", err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("proxy path %q is not a Unix domain socket", isolatedSandboxProxySocket)
+	}
+	probe, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(context.Background(), "unix", isolatedSandboxProxySocket)
+	if err != nil {
+		return fmt.Errorf("connect to host proxy socket: %w", err)
+	}
+	_ = probe.Close()
+	return nil
 }

@@ -375,8 +375,8 @@ func TestIsolatedLaunchBoundary(t *testing.T) {
 		"assert os.environ.get('EXPLICIT_TOKEN') == 'visible'\n" +
 		"open('/home/agent/h.txt', 'w').write('ok')\n" +
 		"open('/workspace/w.txt', 'w').write('ok')\n" +
-		"for p in (sys.argv[1], sys.argv[2]):\n" +
-		"    assert not os.path.exists(p), f'host file leaked: {p}'\n" +
+		"for p in (sys.argv[1], sys.argv[2], '/usr/local', '/usr/src', '/usr/include'):\n" +
+		"    assert not os.path.exists(p), f'host path leaked: {p}'\n" +
 		"try:\n" +
 		"    socket.create_connection(('127.0.0.1', int(sys.argv[3])), timeout=1)\n" +
 		"    raise AssertionError('reached host loopback')\n" +
@@ -449,7 +449,7 @@ func TestIsolatedLaunchBoundary(t *testing.T) {
 			dialMu.Lock()
 			dialed = append(dialed, addr)
 			dialMu.Unlock()
-			if addr != "allowed.example:443" {
+			if addr != "allowed.example.:443" {
 				return nil, fmt.Errorf("unexpected upstream dial %q", addr)
 			}
 			return (&net.Dialer{}).DialContext(ctx, network, tlsServer.Listener.Addr().String())
@@ -475,8 +475,8 @@ func TestIsolatedLaunchBoundary(t *testing.T) {
 	if hostHits.Load() != 0 {
 		t.Fatalf("sandbox reached host loopback listener %d time(s)", hostHits.Load())
 	}
-	if !slices.Equal(dialed, []string{"allowed.example:443"}) {
-		t.Fatalf("dialed = %v, want [allowed.example:443]", dialed)
+	if !slices.Equal(dialed, []string{"allowed.example.:443"}) {
+		t.Fatalf("dialed = %v, want [allowed.example.:443]", dialed)
 	}
 	if _, statErr := os.Stat(launch.HomeDir); !os.IsNotExist(statErr) {
 		t.Fatalf("disposable home not reaped: %v", statErr)
@@ -622,6 +622,43 @@ func TestIsolatedLaunchFailClosed(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{path: "/usr/bin/python3", want: false},
+		{path: "/bin/sh", want: false},
+		{path: "/usr/local/bin/mycli", want: true},
+		{path: "/usr/local/src/tool", want: true},
+		{path: "/home/user/.local/bin/claude", want: true},
+	} {
+		if got := needsIndividualTargetMount(tc.path); got != tc.want {
+			t.Fatalf("needsIndividualTargetMount(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+
+	t.Run("direct out-of-sandbox bridge invocation refuses host execution", func(t *testing.T) {
+		sockDir, err := os.MkdirTemp("/tmp", "al-br-*")
+		if err != nil {
+			t.Fatalf("mkdtemp: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+		sockPath := filepath.Join(sockDir, "p.sock")
+		ln, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", sockPath)
+		if err != nil {
+			t.Fatalf("listen unix: %v", err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		for _, socketArg := range []string{sockPath, "/run/al-isolated/proxy.sock"} {
+			if code := RunIsolatedBridge([]string{socketArg, "--", target}); code == 0 {
+				t.Fatalf("out-of-sandbox bridge exited 0 for socket %q", socketArg)
+			}
+			if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+				t.Fatalf("out-of-sandbox bridge executed target on host for socket %q", socketArg)
+			}
+		}
+	})
+
 	if runtime.GOOS != "linux" {
 		if err := runIsolatedLaunch(context.Background(), isolatedLaunchSpec{Path: target}); err == nil {
 			t.Fatal("expected unsupported platform error on non-Linux")
