@@ -37,7 +37,6 @@ const (
 	claudeConfigEnv          = "CLAUDE_CONFIG_DIR"
 	codexHomeEnv             = "CODEX_HOME"
 	codexChatGPT             = "chatgpt"
-	authModeAPIKey           = "apikey"
 	grokIssuer               = "https://auth.x.ai"
 	keyringUnavailable       = "credential_store_unavailable"
 	credentialStoreFile      = "file"
@@ -62,6 +61,11 @@ type credential struct {
 	modelAuth      map[string]string
 	useCredits     *bool
 	native         *nativeCredential
+	// stored is the native login document this credential was read from, and
+	// storedAs its file name (Antigravity) or the slot within it (Grok) where a
+	// client keeps several. Isolated selection projects its payload from them.
+	stored   []byte
+	storedAs string
 }
 
 func (c credential) expired(now time.Time) bool {
@@ -116,15 +120,16 @@ type credentialSource struct {
 	config                                    map[string]any
 }
 
-var codexSystemConfigPath = "/etc/codex/config.toml"
+// Replaced in tests.
+var (
+	codexSystemConfig = "/etc/codex/config.toml"
+	codexKeyringRead  = readCodexKeyring
+)
 
-func newCredentialSource(project *config.ProjectConfig, workDir string, env []string, agent, model string) credentialSource {
+func launchCredentialSource(project *config.ProjectConfig, workDir string, env []string, agent, model string) credentialSource {
 	s := credentialSource{
-		root:          project.Root,
-		workspaceRoot: project.EffectiveWorkspaceRoot(),
-		workDir:       workDir,
-		model:         model,
-		env:           clients.BuildEnv(env, project.Env, nil),
+		root: project.Root, workspaceRoot: project.EffectiveWorkspaceRoot(), workDir: workDir, model: model,
+		env: clients.BuildEnv(env, project.Env, nil),
 	}
 	switch agent {
 	case agentCodex:
@@ -147,7 +152,7 @@ func loadCredential(ctx context.Context, req Request, source Source) (credential
 	}
 	s := credentialSource{file: source.File, workDir: req.WorkDir}
 	if source.File == "" {
-		s = newCredentialSource(req.Project, req.WorkDir, req.Env, source.Agent, source.ConfiguredModel)
+		s = launchCredentialSource(req.Project, req.WorkDir, req.Env, source.Agent, source.ConfiguredModel)
 	}
 	var auth credential
 	var fail failure
@@ -391,13 +396,20 @@ func codexCredential(ctx context.Context, s credentialSource) (credential, failu
 	if fail.status != "" {
 		return credential{}, fail
 	}
-	raw, fail := codexStoredCredential(ctx, settings, readCodexKeyring)
+	raw, fail := codexStoredCredential(ctx, settings, codexKeyringRead)
 	if fail.status != "" {
 		return credential{}, fail
 	}
-	auth, _, fail := validateCodexCredential(settings, raw)
+	auth, fail := parseCodexCredential(raw)
 	if fail.status != "" {
+		if settings.forceChatGPT && fail.status == statusNonSubscription {
+			return credential{}, failure{status: statusCredentials, reason: "codex_chatgpt_login_required", reauth: ptr(true)}
+		}
 		return credential{}, fail
+	}
+	if settings.workspaces != nil && (!slices.Contains(settings.workspaces, auth.workspaceClaim) ||
+		auth.account != "" && auth.account != auth.workspaceClaim) {
+		return credential{}, failure{status: statusCredentials, reason: "credential_workspace_mismatch", reauth: ptr(true)}
 	}
 	lockDir := settings.home
 	if settings.store == "keyring" || settings.store == credentialStoreAuto {
@@ -407,34 +419,7 @@ func codexCredential(ctx context.Context, s credentialSource) (credential, failu
 	return auth, failure{}
 }
 
-type codexParsedCredential struct {
-	Mode    string
-	Access  string
-	IDToken string
-	Account string
-}
-
-func validateCodexCredential(settings codexSettings, raw []byte) (credential, codexParsedCredential, failure) {
-	auth, parsed, fail := decodeCodexCredential(raw)
-	if fail.status != "" {
-		if settings.forceChatGPT && fail.status == statusNonSubscription {
-			return credential{}, codexParsedCredential{}, failure{status: statusCredentials, reason: "codex_chatgpt_login_required", reauth: ptr(true)}
-		}
-		return credential{}, codexParsedCredential{}, fail
-	}
-	if settings.workspaces != nil && (!slices.Contains(settings.workspaces, auth.workspaceClaim) ||
-		auth.account != "" && auth.account != auth.workspaceClaim) {
-		return credential{}, codexParsedCredential{}, failure{status: statusCredentials, reason: "credential_workspace_mismatch", reauth: ptr(true)}
-	}
-	return auth, parsed, failure{}
-}
-
 func parseCodexCredential(raw []byte) (credential, failure) {
-	auth, _, fail := decodeCodexCredential(raw)
-	return auth, fail
-}
-
-func decodeCodexCredential(raw []byte) (credential, codexParsedCredential, failure) {
 	var data struct {
 		Mode   string `json:"auth_mode"`
 		APIKey string `json:"OPENAI_API_KEY"`
@@ -445,39 +430,32 @@ func decodeCodexCredential(raw []byte) (credential, codexParsedCredential, failu
 			Account string `json:"account_id"`
 		} `json:"tokens"`
 	}
-	if rawJSONAbsent(raw) || json.Unmarshal(raw, &data) != nil {
-		return credential{}, codexParsedCredential{}, invalidCredentials()
+	if json.Unmarshal(raw, &data) != nil {
+		return credential{}, invalidCredentials()
 	}
 	switch data.Mode {
-	case authModeAPIKey, reasonAPIKey:
-		return credential{}, codexParsedCredential{}, nonSubscription(reasonAPIKey)
+	case "apikey", reasonAPIKey:
+		return credential{}, nonSubscription(reasonAPIKey)
 	case "":
 		if data.APIKey != "" {
-			return credential{}, codexParsedCredential{}, nonSubscription(reasonAPIKey)
+			return credential{}, nonSubscription(reasonAPIKey)
 		}
 	case codexChatGPT, "chatgptAuthTokens", "chatgpt_auth_tokens":
 	default:
-		return credential{}, codexParsedCredential{}, unsupportedAuth(reasonCustomAuth)
+		return credential{}, unsupportedAuth(reasonCustomAuth)
 	}
-	if strings.TrimSpace(data.Tokens.Access) == "" {
-		return credential{}, codexParsedCredential{}, invalidCredentials()
+	if data.Tokens.Access == "" {
+		return credential{}, invalidCredentials()
 	}
-	auth := credential{
-		token: data.Tokens.Access, account: data.Tokens.Account, workspaceClaim: codexJWTAccountID(data.Tokens.IDToken),
+	return credential{
+		token: data.Tokens.Access, account: data.Tokens.Account, workspaceClaim: codexJWTAccount(data.Tokens.IDToken),
 		expires: jwtExpiry(data.Tokens.Access), refreshable: data.Tokens.Refresh != "" &&
 			(data.Mode == "" || data.Mode == codexChatGPT),
-		identity: subscription(agentCodex, data.Tokens.Account, "", false),
-	}
-	parsed := codexParsedCredential{
-		Mode:    data.Mode,
-		Access:  data.Tokens.Access,
-		IDToken: data.Tokens.IDToken,
-		Account: data.Tokens.Account,
-	}
-	return auth, parsed, failure{}
+		identity: subscription(agentCodex, data.Tokens.Account, "", false), stored: raw,
+	}, failure{}
 }
 
-func codexJWTAccountID(token string) string {
+func codexJWTAccount(token string) string {
 	var claims struct {
 		Auth struct {
 			Account string `json:"chatgpt_account_id"`
@@ -559,8 +537,8 @@ func codexLaunchSettings(s credentialSource) (codexSettings, failure) {
 		return codexSettings{}, unsupportedAuth(reasonCredentialPath)
 	}
 	var system, native map[string]any
-	if runtime.GOOS != "windows" && codexSystemConfigPath != "" {
-		if fail := settingsFile(codexSystemConfigPath, &system); fail.status != "" {
+	if runtime.GOOS != "windows" {
+		if fail := settingsFile(codexSystemConfig, &system); fail.status != "" {
 			return codexSettings{}, fail
 		}
 	}
