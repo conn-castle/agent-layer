@@ -14,6 +14,7 @@ const (
 )
 
 var antigravityKeyringRead = readKeyring
+var museKeyringRead = macOSKeyring
 
 func readAntigravityKeyring(ctx context.Context, goos string) ([]byte, failure) {
 	// Antigravity 1.6+ uses the unified macOS Keychain account.
@@ -147,7 +148,7 @@ func museCredentialPath(s credentialSource, keychain bool) (string, bool, failur
 		switch backend := s.value("TBH_CREDENTIAL_BACKEND"); backend {
 		case "", credentialStoreFile:
 			allowKeychain = keychain && backend == ""
-		case "keychain":
+		case credentialStoreKeychain:
 			if !keychain {
 				return "", false, unsupportedAuth(keyringUnavailable)
 			}
@@ -191,7 +192,7 @@ func museCredential(s credentialSource, keychain bool) (credential, failure) {
 		return credential{}, invalidCredentials()
 	}
 	meta := data.Providers.Meta
-	useKeychain := meta.Storage == "keychain"
+	useKeychain := meta.Storage == credentialStoreKeychain
 	if useKeychain && !allowKeychain {
 		return credential{}, unsupportedAuth(keyringUnavailable)
 	}

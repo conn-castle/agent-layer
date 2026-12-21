@@ -40,6 +40,7 @@ const (
 	grokIssuer               = "https://auth.x.ai"
 	keyringUnavailable       = "credential_store_unavailable"
 	credentialStoreFile      = "file"
+	credentialStoreKeychain  = "keychain"
 	credentialStoreAuto      = "auto"
 	keyringServiceAttr       = "service"
 	keyringUsernameAttr      = "username"
@@ -305,6 +306,13 @@ func jwtExpiry(token string) *time.Time {
 	}
 	// Unverified claims check local eligibility. The provider verifies identity.
 	return unixSeconds(data.Exp)
+}
+
+func macOSKeyring() keyringReader {
+	if runtime.GOOS == platformDarwin {
+		return readKeyring
+	}
+	return nil
 }
 
 func readKeyring(ctx context.Context, service, account string) ([]byte, failure) {
