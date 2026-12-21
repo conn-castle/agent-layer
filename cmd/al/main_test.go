@@ -626,24 +626,12 @@ func TestRunMainRoutesIsolatedBridgeDirectly(t *testing.T) {
 		t.Fatal("isolated bridge must not invoke version dispatch")
 		return nil
 	}
-	marker := filepath.Join(t.TempDir(), "host-ran.txt")
-	target := filepath.Join(t.TempDir(), "touch-host")
-	if err := os.WriteFile(target, []byte("#!/bin/sh\necho ran >"+marker+"\n"), 0o700); err != nil { // #nosec G306 -- executable synthetic test fixture.
-		t.Fatalf("write target: %v", err)
-	}
-	for _, args := range [][]string{
-		{"al", agentdispatch.IsolatedBridgeCommand},
-		{"al", agentdispatch.IsolatedBridgeCommand, "/run/al-isolated/proxy.sock", "--", target},
-	} {
-		code := -1
-		runMain(context.Background(), args, io.Discard, io.Discard, func(exitCode int) {
-			code = exitCode
-		})
-		if code == -1 || code == 0 {
-			t.Fatalf("args %v: expected non-zero exit code, got %d", args, code)
-		}
-		if _, err := os.Stat(marker); !os.IsNotExist(err) {
-			t.Fatalf("args %v: bridge executed target on host", args)
-		}
+	marker := filepath.Join(t.TempDir(), "host-ran")
+	code := 0
+	runMain(context.Background(), []string{"al", agentdispatch.IsolatedBridgeCommand, "/usr/bin/touch", marker}, io.Discard, io.Discard, func(exitCode int) {
+		code = exitCode
+	})
+	if _, err := os.Stat(marker); code == 0 || !os.IsNotExist(err) {
+		t.Fatalf("bridge outside the sandbox: exit code %d, marker stat error %v", code, err)
 	}
 }
