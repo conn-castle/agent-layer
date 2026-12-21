@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/probe/antigravity"
 	"github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -615,5 +616,22 @@ func TestRunMainRoutesOnlyMCPServerToImageDispatch(t *testing.T) {
 	}
 	if want := []string{"mcp-server", "mcp-server", "mcp-server", "mcp-server", "mcp-server", "mcp-server", "mcp-server", "plain", "plain", "plain", "plain", "plain", "plain", "plain", "plain"}; !slices.Equal(routed, want) {
 		t.Fatalf("routed %v, want %v", routed, want)
+	}
+}
+
+func TestRunMainRoutesIsolatedBridgeDirectly(t *testing.T) {
+	origMaybeExec := maybeExecFunc
+	t.Cleanup(func() { maybeExecFunc = origMaybeExec })
+	maybeExecFunc = func(context.Context, []string, string, string, io.Writer) error {
+		t.Fatal("isolated bridge must not invoke version dispatch")
+		return nil
+	}
+	marker := filepath.Join(t.TempDir(), "host-ran")
+	code := 0
+	runMain(context.Background(), []string{"al", agentdispatch.IsolatedBridgeCommand, "/usr/bin/touch", marker}, io.Discard, io.Discard, func(exitCode int) {
+		code = exitCode
+	})
+	if _, err := os.Stat(marker); code == 0 || !os.IsNotExist(err) {
+		t.Fatalf("bridge outside the sandbox: exit code %d, marker stat error %v", code, err)
 	}
 }

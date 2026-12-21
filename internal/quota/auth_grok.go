@@ -22,7 +22,9 @@ type grokSession struct {
 	Client    string          `json:"oidc_client_id"`
 }
 
-func grokCredential(s credentialSource) (credential, failure) {
+// grokCredential loads the Grok login for s. stored reads the login file the
+// launch settings select; ordinary selection passes grokFileCredential.
+func grokCredential(s credentialSource, stored func(path, client string) (credential, failure)) (credential, failure) {
 	if s.file != "" {
 		return grokFileCredential(s.file, "")
 	}
@@ -74,7 +76,7 @@ func grokCredential(s credentialSource) (credential, failure) {
 		if override := s.value("GROK_AUTH_PATH"); override != "" {
 			path = s.absolute(override)
 		}
-		auth, fail = grokFileCredential(path, client)
+		auth, fail = stored(path, client)
 		auth.native = s.native(filepath.Dir(path), grok.EnvAuthPath, path)
 	}
 	// The installed CLI uses an active session ahead of an API-key fallback.
@@ -138,7 +140,7 @@ func grokFileCredential(path, client string) (credential, failure) {
 			continue
 		}
 		if chosen != nil {
-			return credential{}, unsupportedAuth("ambiguous_credential_slot")
+			return credential{}, unsupportedAuth(reasonAmbiguousSlot)
 		}
 		chosen = ptr(entry)
 	}

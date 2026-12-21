@@ -2,7 +2,9 @@ package agentdispatch
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -10,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/quota"
 )
 
 const runtimeSessionID = "11111111-1111-4111-8111-111111111111"
@@ -328,4 +333,77 @@ func TestTerminalCommitKeepsAnswerRunAndClaimCoherent(t *testing.T) {
 			t.Fatalf("claim cleanup result record=%#v stdout=%q stderr=%q err=%v", record, stdout.String(), stderr.String(), loadErr)
 		}
 	})
+}
+
+// isolatedTestLogin writes synthetic Claude and Grok logins expiring at expires
+// and returns the request that selects the Claude one.
+func isolatedTestLogin(t *testing.T, expires time.Time) quota.IsolatedCredentialRequest {
+	t.Helper()
+	root, home := t.TempDir(), t.TempDir()
+	for path, body := range map[string]string{
+		filepath.Join(home, ".claude", ".credentials.json"): fmt.Sprintf(
+			`{"claudeAiOauth":{"accessToken":"claude-tok","refreshToken":"claude-ref","expiresAt":%d}}`, expires.UnixMilli()),
+		filepath.Join(root, ".grok-config", "auth.json"): fmt.Sprintf(
+			`{"https://auth.x.ai::cli":{"auth_mode":"oidc","key":"grok-tok","refresh_token":"grok-ref","expires_at":%q}}`, expires.Format(time.RFC3339)),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return quota.IsolatedCredentialRequest{
+		Agent: AgentClaude, Project: &config.ProjectConfig{Root: root}, WorkDir: root,
+		Env: []string{"HOME=" + home, "AL_ISOLATED_HOST_SECRET=must-not-leak"},
+	}
+}
+
+func TestIsolatedLaunchFailClosed(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	marker := filepath.Join(t.TempDir(), "host-ran")
+	target := filepath.Join(t.TempDir(), "touch-host")
+	// Exits 0 inside a sandbox, where the marker path does not exist, so a
+	// case that wrongly launches is caught as a missing error.
+	writeExecutable(t, target, "#!/bin/sh\necho ran >"+marker+"\nexit 0\n")
+	failingBwrap := t.TempDir()
+	if err := os.Symlink("/usr/bin/false", filepath.Join(failingBwrap, "bwrap")); err != nil {
+		t.Fatal(err)
+	}
+	login := isolatedTestLogin(t, time.Now().Add(time.Hour))
+	expiring := isolatedTestLogin(t, time.Now().Add(time.Minute))
+	for name, tc := range map[string]struct {
+		edit func(*isolatedLaunchSpec)
+		path string
+	}{
+		"unsupported agent":      {edit: func(s *isolatedLaunchSpec) { s.Login.Agent = "copilot" }},
+		"relative path":          {edit: func(s *isolatedLaunchSpec) { s.Path = "./touch-host" }},
+		"negative min remaining": {edit: func(s *isolatedLaunchSpec) { s.Login.MinRemaining = -time.Second }},
+		"missing login":          {edit: func(s *isolatedLaunchSpec) { s.Login.Env = []string{"HOME=" + t.TempDir()} }},
+		"expiring login":         {edit: func(s *isolatedLaunchSpec) { s.Login = expiring }},
+		"API key login":          {edit: func(s *isolatedLaunchSpec) { s.Login.Env = append(s.Login.Env, "ANTHROPIC_API_KEY=claude-tok") }},
+		"missing Bubblewrap":     {path: t.TempDir()},
+		"failing Bubblewrap":     {path: failingBwrap},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.path != "" {
+				t.Setenv("PATH", tc.path)
+			}
+			spec := isolatedLaunchSpec{Login: login, Path: target}
+			if tc.edit != nil {
+				tc.edit(&spec)
+			}
+			err := runIsolatedLaunch(context.Background(), spec)
+			if err == nil || strings.Contains(err.Error(), "claude-tok") {
+				t.Fatalf("err=%v, want an error that names no credential", err)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("target ran on the host (marker stat: %v)", err)
+			}
+			if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+				t.Fatalf("failed launch left %v in TMPDIR (err=%v)", left, err)
+			}
+		})
+	}
 }

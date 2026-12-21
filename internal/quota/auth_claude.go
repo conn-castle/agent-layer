@@ -29,11 +29,16 @@ var claudeManagedSettingsPath = func() string {
 }
 
 func claudeCredential(ctx context.Context, s credentialSource) (credential, failure) {
-	var read keyringReader
+	return claudeCredentialFrom(ctx, s, claudeKeyringRead())
+}
+
+// claudeKeyringRead returns the macOS Keychain reader, or nil on platforms
+// where Claude keeps its login in a file. Replaced in tests.
+var claudeKeyringRead = func() keyringReader {
 	if runtime.GOOS == platformDarwin {
-		read = readKeyring
+		return readKeyring
 	}
-	return claudeCredentialFrom(ctx, s, read)
+	return nil
 }
 
 // claudeCredentialFrom loads Claude credentials for s. A nil read indicates
@@ -42,21 +47,33 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 	if s.file != "" {
 		return claudeFileCredential(s.file)
 	}
+	auth, raw, fail := claudeStoredCredential(ctx, s, read)
+	if fail.status != "" || auth.token != "" {
+		return auth, fail
+	}
+	parsed, fail := parseClaudeCredential(raw)
+	parsed.native = auth.native
+	return parsed, fail
+}
+
+// claudeStoredCredential returns the selected Claude login record unparsed with
+// its renewal settings, or the token CLAUDE_CODE_OAUTH_TOKEN supplies in its place.
+func claudeStoredCredential(ctx context.Context, s credentialSource, read keyringReader) (credential, []byte, failure) {
 	home := s.home(claudeConfigEnv, ".claude")
 	if home == "" {
-		return credential{}, unsupportedAuth(reasonCredentialPath)
+		return credential{}, nil, unsupportedAuth(reasonCredentialPath)
 	}
 	env, settings, failed := claudeLaunchSettings(s, home, false)
 	if failed.status != "" {
-		return credential{}, failed
+		return credential{}, nil, failed
 	}
 	nativeConfigDir := s.value(claudeConfigEnv)
 	token, failed := claudeValidateSettings(s, home, nativeConfigDir, env, settings)
 	if failed.status != "" {
-		return credential{}, failed
+		return credential{}, nil, failed
 	}
 	if token != "" {
-		return credential{token: token, expires: jwtExpiry(token), renewalUnknown: true}, failure{}
+		return credential{token: token, expires: jwtExpiry(token), renewalUnknown: true}, nil, failure{}
 	}
 	canRenew := claudeDiskSettingsAllowRenewal(s, home, nativeConfigDir, env)
 	launch := s
@@ -74,15 +91,18 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 			service += fmt.Sprintf("-%x", sum[:4])
 		}
 		raw, fail := read(ctx, service, "")
+		if ctx.Err() != nil {
+			return credential{}, nil, contextFailure(ctx)
+		}
 		if fail.status == "" {
-			auth, fail := parseClaudeCredential(raw)
+			var auth credential
 			if canRenew {
 				// Keychain service names hash only four SHA-256 bytes of the raw
 				// selector string, so serialize all macOS Keychain renewals on one
 				// stable per-OS-user lock directory independent of request HOME.
 				auth.native = launch.native(osUserLockDir(), "", "")
 			}
-			return auth, fail
+			return auth, raw, failure{}
 		}
 		keychainFailure = fail
 	}
@@ -90,13 +110,13 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 	if override {
 		credentialDir = claudeSecureStorageDir(s, secureDir)
 		if credentialDir == "" {
-			return credential{}, unsupportedAuth(reasonCredentialPath)
+			return credential{}, nil, unsupportedAuth(reasonCredentialPath)
 		}
 	}
-	path := filepath.Join(credentialDir, claudeCredentials)
-	auth, fail := claudeFileCredential(path)
+	var auth credential
+	raw, fail := credentialFile(filepath.Join(credentialDir, claudeCredentials))
 	if fail.reason == reasonMissingCredential && keychainFailure.status != "" {
-		return credential{}, keychainFailure
+		return credential{}, nil, keychainFailure
 	}
 	if canRenew && (keychainFailure.status == "" || keychainFailure.reason == reasonMissingCredential) {
 		if override && secureDir == "" {
@@ -105,7 +125,7 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 		}
 		auth.native = launch.native(credentialDir, "", "")
 	}
-	return auth, fail
+	return auth, raw, fail
 }
 
 func claudeSecureStorageDir(s credentialSource, path string) string {

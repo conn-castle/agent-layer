@@ -115,40 +115,51 @@ type credentialSource struct {
 	config                                    map[string]any
 }
 
+// Replaced in tests.
+var (
+	codexSystemConfig = "/etc/codex/config.toml"
+	codexKeyringRead  = readCodexKeyring
+)
+
+func launchCredentialSource(project *config.ProjectConfig, workDir string, env []string, agent, model string) credentialSource {
+	s := credentialSource{
+		root: project.Root, workspaceRoot: project.EffectiveWorkspaceRoot(), workDir: workDir, model: model,
+		env: clients.BuildEnv(env, project.Env, nil),
+	}
+	switch agent {
+	case agentCodex:
+		s.env = codex.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, project.Config.Agents.Codex, nil)
+		s.config = project.Config.Agents.Codex.AgentSpecific
+	case agentClaude:
+		s.env = claude.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, project.Config.Agents.Claude, nil)
+		s.config = project.Config.Agents.Claude.AgentSpecific
+	case agentGrok:
+		s.env = grok.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, project.Config.Agents.Grok, nil)
+	case agentAntigravity:
+		s.config = project.Config.Agents.Antigravity.AgentSpecific
+	}
+	return s
+}
+
 func loadCredential(ctx context.Context, req Request, source Source) (credential, failure) {
 	if ctx.Err() != nil {
 		return credential{}, contextFailure(ctx)
 	}
 	s := credentialSource{file: source.File, workDir: req.WorkDir}
 	if source.File == "" {
-		s.root = req.Project.Root
-		s.workspaceRoot = req.Project.EffectiveWorkspaceRoot()
-		s.model = source.ConfiguredModel
-		s.env = clients.BuildEnv(req.Env, req.Project.Env, nil)
-		switch source.Agent {
-		case agentCodex:
-			s.env = codex.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, req.Project.Config.Agents.Codex, nil)
-			s.config = req.Project.Config.Agents.Codex.AgentSpecific
-		case agentClaude:
-			s.env = claude.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, req.Project.Config.Agents.Claude, nil)
-			s.config = req.Project.Config.Agents.Claude.AgentSpecific
-		case agentGrok:
-			s.env = grok.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, req.Project.Config.Agents.Grok, nil)
-		case agentAntigravity:
-			s.config = req.Project.Config.Agents.Antigravity.AgentSpecific
-		}
+		s = launchCredentialSource(req.Project, req.WorkDir, req.Env, source.Agent, source.ConfiguredModel)
 	}
 	var auth credential
 	var fail failure
 	switch source.Agent {
 	case agentCodex:
-		auth, fail = codexCredential(ctx, s)
+		auth, _, fail = codexCredential(ctx, s)
 	case agentClaude:
 		auth, fail = claudeCredential(ctx, s)
 	case agentGrok:
-		auth, fail = grokCredential(s)
+		auth, fail = grokCredential(s, grokFileCredential)
 	case agentAntigravity:
-		auth, fail = antigravityCredential(ctx, s)
+		auth, _, _, fail = antigravityCredential(ctx, s)
 	case agentMuse:
 		auth, fail = museCredential(s, runtime.GOOS == platformDarwin)
 	}
@@ -362,7 +373,8 @@ func (w *cappedWriter) Write(data []byte) (int, error) {
 func (w *cappedWriter) Len() int      { return w.buf.Len() }
 func (w *cappedWriter) Bytes() []byte { return w.buf.Bytes() }
 
-func codexCredential(ctx context.Context, s credentialSource) (credential, failure) {
+// codexCredential also returns the selected login record.
+func codexCredential(ctx context.Context, s credentialSource) (credential, []byte, failure) {
 	if s.file != "" {
 		var raw []byte
 		var fail failure
@@ -372,35 +384,36 @@ func codexCredential(ctx context.Context, s credentialSource) (credential, failu
 			raw, fail = credentialFile(s.file)
 		}
 		if fail.status != "" {
-			return credential{}, fail
+			return credential{}, nil, fail
 		}
-		return parseCodexCredential(raw)
+		auth, fail := parseCodexCredential(raw)
+		return auth, raw, fail
 	}
 	settings, fail := codexLaunchSettings(s)
 	if fail.status != "" {
-		return credential{}, fail
+		return credential{}, nil, fail
 	}
-	raw, fail := codexStoredCredential(ctx, settings, readCodexKeyring)
+	raw, fail := codexStoredCredential(ctx, settings, codexKeyringRead)
 	if fail.status != "" {
-		return credential{}, fail
+		return credential{}, nil, fail
 	}
 	auth, fail := parseCodexCredential(raw)
 	if fail.status != "" {
 		if settings.forceChatGPT && fail.status == statusNonSubscription {
-			return credential{}, failure{status: statusCredentials, reason: "codex_chatgpt_login_required", reauth: ptr(true)}
+			return credential{}, nil, failure{status: statusCredentials, reason: "codex_chatgpt_login_required", reauth: ptr(true)}
 		}
-		return credential{}, fail
+		return credential{}, nil, fail
 	}
 	if settings.workspaces != nil && (!slices.Contains(settings.workspaces, auth.workspaceClaim) ||
 		auth.account != "" && auth.account != auth.workspaceClaim) {
-		return credential{}, failure{status: statusCredentials, reason: "credential_workspace_mismatch", reauth: ptr(true)}
+		return credential{}, nil, failure{status: statusCredentials, reason: "credential_workspace_mismatch", reauth: ptr(true)}
 	}
 	lockDir := settings.home
 	if settings.store == "keyring" || settings.store == credentialStoreAuto {
 		lockDir = existingDirOrFallback(lockDir, osUserLockDir())
 	}
 	auth.native = s.native(lockDir, codexHomeEnv, settings.home)
-	return auth, failure{}
+	return auth, raw, failure{}
 }
 
 func parseCodexCredential(raw []byte) (credential, failure) {
@@ -431,18 +444,22 @@ func parseCodexCredential(raw []byte) (credential, failure) {
 	if data.Tokens.Access == "" {
 		return credential{}, invalidCredentials()
 	}
+	return credential{
+		token: data.Tokens.Access, account: data.Tokens.Account, workspaceClaim: codexJWTAccount(data.Tokens.IDToken),
+		expires: jwtExpiry(data.Tokens.Access), refreshable: data.Tokens.Refresh != "" &&
+			(data.Mode == "" || data.Mode == codexChatGPT),
+		identity: subscription(agentCodex, data.Tokens.Account, "", false),
+	}, failure{}
+}
+
+func codexJWTAccount(token string) string {
 	var claims struct {
 		Auth struct {
 			Account string `json:"chatgpt_account_id"`
 		} `json:"https://api.openai.com/auth"`
 	}
-	_ = decodeJWTClaims(data.Tokens.IDToken, &claims)
-	return credential{
-		token: data.Tokens.Access, account: data.Tokens.Account, workspaceClaim: claims.Auth.Account,
-		expires: jwtExpiry(data.Tokens.Access), refreshable: data.Tokens.Refresh != "" &&
-			(data.Mode == "" || data.Mode == codexChatGPT),
-		identity: subscription(agentCodex, data.Tokens.Account, "", false),
-	}, failure{}
+	_ = decodeJWTClaims(token, &claims)
+	return claims.Auth.Account
 }
 
 type codexSettings struct {
@@ -518,7 +535,7 @@ func codexLaunchSettings(s credentialSource) (codexSettings, failure) {
 	}
 	var system, native map[string]any
 	if runtime.GOOS != "windows" {
-		if fail := settingsFile("/etc/codex/config.toml", &system); fail.status != "" {
+		if fail := settingsFile(codexSystemConfig, &system); fail.status != "" {
 			return codexSettings{}, fail
 		}
 	}
@@ -736,6 +753,9 @@ func codexStoredCredential(ctx context.Context, settings codexSettings, read key
 			raw, fail = readCodexVault(ctx, filepath.Join(home, codexSecretsDirectory, codexVaultFilename), home, read)
 		} else {
 			raw, fail = read(ctx, "Codex Auth", codexKeyringAccount(home, "cli"))
+		}
+		if ctx.Err() != nil {
+			return nil, contextFailure(ctx)
 		}
 		if fail.status == "" {
 			return raw, failure{}
