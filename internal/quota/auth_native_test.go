@@ -510,7 +510,7 @@ func isolateCredentialSeams(t *testing.T, keyring keyringReader) {
 
 func TestQuotaAntigravityKeychain(t *testing.T) {
 	const unified, legacy = "antigravity-unified", "antigravity"
-	check := func(failures map[string]failure, reason string, want ...string) {
+	check := func(goos string, failures map[string]failure, reason string, want ...string) {
 		t.Helper()
 		var calls []string
 		isolateCredentialSeams(t, func(_ context.Context, service, account string) ([]byte, failure) {
@@ -521,17 +521,18 @@ func TestQuotaAntigravityKeychain(t *testing.T) {
 			}
 			return []byte(account), failure{}
 		})
-		raw, fail := readAntigravityKeyring(t.Context(), platformDarwin)
+		raw, fail := readAntigravityKeyring(t.Context(), goos)
 		assert.Equal(t, want, calls)
 		assert.Equal(t, reason, fail.reason)
 		if reason == "" {
 			assert.Equal(t, want[len(want)-1], string(raw))
 		}
 	}
-	check(nil, "", unified)
-	check(map[string]failure{unified: missingCredentials()}, "", unified, legacy)
-	check(map[string]failure{unified: unsupportedAuth(keyringUnavailable)}, keyringUnavailable, unified)
-	check(map[string]failure{unified: missingCredentials(), legacy: missingCredentials()}, reasonMissingCredential, unified, legacy)
+	check(platformDarwin, nil, "", unified)
+	check(platformDarwin, map[string]failure{unified: missingCredentials()}, "", unified, legacy)
+	check(platformDarwin, map[string]failure{unified: unsupportedAuth(keyringUnavailable)}, keyringUnavailable, unified)
+	check(platformDarwin, map[string]failure{unified: missingCredentials(), legacy: missingCredentials()}, reasonMissingCredential, unified, legacy)
+	check("linux", nil, "", legacy)
 }
 
 func TestSelectIsolatedCredential(t *testing.T) {
