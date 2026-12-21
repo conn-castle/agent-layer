@@ -29,10 +29,8 @@ const isolatedTestSessionID = "11111111-1111-4111-8111-111111111111"
 func sandboxedConversationForTest(t *testing.T, root, sessionSandbox, runSandbox string) (Session, *dispatchRun) {
 	t.Helper()
 	session, run := completedConversationForTest(t, root, AgentClaude, isolatedTestSessionID, false)
-	// Sandbox home directory for isolated conversations is stored outside both
-	// config root and workspace root.
 	run.Record.Sandbox = runSandbox
-	if err := errors.Join(session.setSandbox(root, root, sessionSandbox, AgentClaude), writeJSONAtomic(filepath.Join(run.Dir, dispatchRunFile), run.Record), persistSession(root, session)); err != nil {
+	if err := errors.Join(session.setSandbox(sessionSandbox, AgentClaude), writeJSONAtomic(filepath.Join(run.Dir, dispatchRunFile), run.Record), persistSession(root, session)); err != nil {
 		t.Fatal(err)
 	}
 	return session, run
@@ -180,27 +178,24 @@ func TestSandboxStateFailsClosed(t *testing.T) {
 	}
 
 	// Linked worktree XDG_CACHE_HOME inside the active workspace falls back
-	// outside both roots; changing XDG_CACHE_HOME later preserves and prunes
-	// the persisted home; a failed home removal retains the mapping for retry.
+	// outside both roots for both isolated homes and private session MCP specs;
+	// a failed home removal retains the session mapping for retry.
 	worktree := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(worktree, "cache"))
-	var wtSession Session
-	if err := wtSession.setSandbox(root, worktree, SandboxIsolated, AgentClaude); err != nil {
-		t.Fatal(err)
+	wtHome, err := privateIsolatedHomeDir(root, worktree, isolatedTestSessionID)
+	if err != nil || pathWithinAnyRoot(wtHome, root, worktree) {
+		t.Fatalf("linked worktree isolated home = %q (err=%v), want outside both roots", wtHome, err)
 	}
-	if pathWithinAnyRoot(wtSession.IsolatedHomeDir, root, worktree) {
-		t.Fatalf("linked worktree isolated home %q landed inside workspace", wtSession.IsolatedHomeDir)
+	wtSpec, err := privateSessionSpecPath(root, worktree, isolatedTestSessionID)
+	if err != nil || pathWithinAnyRoot(wtSpec, root, worktree) {
+		t.Fatalf("linked worktree session MCP spec = %q (err=%v), want outside both roots", wtSpec, err)
 	}
 
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	pruned, _ := sandboxedConversationForTest(t, root, SandboxIsolated, SandboxIsolated)
-	home, err := resolvePrivateIsolatedHomeDir(root, root, pruned.IsolatedHomeID, pruned.IsolatedHomeDir)
+	home, err := privateIsolatedHomeDir(root, root, pruned.IsolatedHomeID)
 	if err != nil {
 		t.Fatal(err)
-	}
-	t.Setenv("XDG_CACHE_HOME", t.TempDir()) // Change cache env before continue/pruning.
-	if resolved, err := resolvePrivateIsolatedHomeDir(root, root, pruned.IsolatedHomeID, pruned.IsolatedHomeDir); err != nil || resolved != home {
-		t.Fatalf("isolated home moved across XDG_CACHE_HOME change: got %q, want %q (err=%v)", resolved, home, err)
 	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
@@ -524,9 +519,9 @@ for line in sys.stdin:
 		return toolCallFor(99, thread, turn, "wf__echo_host", map[string]any{"x": "hi"})
 	}
 
-	// The handshake requests an isolated ephemeral thread; an early tool call
-	// arriving before the turn/start reply is deferred and served once turnID
-	// is known; image and structuredContent results encode properly; usage is reported.
+	// The handshake requests an isolated ephemeral thread, a dynamic tool call
+	// reaches the host MCP server, image and structuredContent results encode
+	// properly, and the answer and usage are reported.
 	var answer string
 	var usage *Usage
 	var threadStart, toolResult, imgResult, structResult string
@@ -544,9 +539,8 @@ for line in sys.stdin:
 			threadStart = string(msg.Params)
 			send(isolatedThread(msg, "th-1"))
 		case "turn/start":
-			// Send item/tool/call BEFORE the turn/start reply to exercise early buffering.
-			send(toolCall("th-1", "turn-1"))
 			send(map[string]any{"id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
+			send(toolCall("th-1", "turn-1"))
 			raw, _ := json.Marshal(receive()["result"])
 			toolResult = string(raw)
 			send(toolCallFor(100, "th-1", "turn-1", "wf__img_and_struct", map[string]any{"mode": "image"}))
@@ -557,7 +551,7 @@ for line in sys.stdin:
 			structResult = string(raw)
 			tokens := map[string]any{"inputTokens": 10, "cachedInputTokens": 0, "outputTokens": 5}
 			send(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"threadId": "th-1", "tokenUsage": map[string]any{"total": tokens, "last": tokens}}})
-			send(map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "th-1", "item": map[string]any{"type": "agentMessage", "text": "done-ok"}}})
+			send(map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "th-1", "turnId": "turn-1", "item": map[string]any{"type": "agentMessage", "text": "done-ok"}}})
 			send(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "th-1", "turn": map[string]any{"id": "turn-1", "status": "completed"}}})
 			return true
 		}
@@ -575,7 +569,7 @@ for line in sys.stdin:
 	}
 
 	// A pre-cancelled run rejects a queued tool call without invoking the host,
-	// and cancelling during a blocked host tool call unblocks promptly.
+	// and cancelling during a blocked host tool call unblocks via tracked MCP teardown.
 	for _, tc := range []struct {
 		name      string
 		preCancel bool
@@ -590,6 +584,10 @@ for line in sys.stdin:
 			if err != nil {
 				t.Fatal(err)
 			}
+			cBridges := bridges
+			if !tc.preCancel {
+				cBridges = testMCPBridges(t, cRun.Dir, root, []SessionMCPServer{{Name: "wf", Command: mcpScript, Env: map[string]string{"HOST_VAL": "from-host", "HOST_CALL_LOG": callLog}}})
+			}
 			markCancelled := func() {
 				if _, err := updateRunEvidence(cRun.Dir, func(r *RunRecord) error {
 					now := time.Now().UTC()
@@ -601,7 +599,7 @@ for line in sys.stdin:
 				}
 			}
 			before := hostCalls()
-			err = runFakeCodexAppServer(t, root, cRun, bridges, ignore, func(msg acpJSONRPCMessage, send func(map[string]any), _ func() map[string]any) bool {
+			err = runFakeCodexAppServer(t, root, cRun, cBridges, ignore, func(msg acpJSONRPCMessage, send func(map[string]any), _ func() map[string]any) bool {
 				switch msg.Method {
 				case "thread/start":
 					send(isolatedThread(msg, "th-c"))
@@ -615,6 +613,7 @@ for line in sys.stdin:
 						go func() {
 							time.Sleep(100 * time.Millisecond)
 							markCancelled()
+							_ = closeAndTerminateSessionMCPProcesses(cRun.Dir, 200*time.Millisecond)
 						}()
 					}
 				}
@@ -642,6 +641,8 @@ for line in sys.stdin:
 		{name: "unexpected server request", turnFrame: map[string]any{"id": 77, "method": "item/commandExecution/requestApproval", "params": map[string]any{}}, wantErr: "unexpected server request"},
 		{name: "tool call for another turn", turnFrame: toolCall("th-2", "other-turn"), wantErr: "outside the authorized turn"},
 		{name: "tool call for another thread", turnFrame: toolCall("other-thread", "turn-2"), wantErr: "outside the authorized turn"},
+		{name: "item completed missing turnId", turnFrame: map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "th-2", "item": map[string]any{"type": "agentMessage", "text": "spoof"}}}, wantErr: "outside the authorized turn"},
+		{name: "turn completed mismatched turnId", turnFrame: map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "th-2", "turn": map[string]any{"id": "other-turn", "status": "completed"}}}, wantErr: "outside the authorized turn"},
 		{name: "unauthorized turn failure", turnFrame: map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "th-2", "turn": map[string]any{"id": "turn-2", "status": "failed", "error": map[string]any{"message": "expired", "codexErrorInfo": "unauthorized"}}}}, wantErr: "expired", wantKind: FailureKindAuthRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

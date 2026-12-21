@@ -42,7 +42,6 @@ type dispatchExecution struct {
 	Version       string
 	Prompt        []byte
 	Mode          string
-	Sandbox       string
 	Run           *dispatchRun
 	Session       Session
 	Stdout        io.Writer
@@ -142,18 +141,18 @@ func executeDispatch(request dispatchExecution) error {
 			}
 			updated.SessionMCPServers = sessionMCP
 			session = updated
-			if request.Sandbox != SandboxIsolated && request.Target.Name == AgentMuse && len(sessionMCP) > 0 && previousSessionID != "" {
+			if session.Sandbox != SandboxIsolated && request.Target.Name == AgentMuse && len(sessionMCP) > 0 && previousSessionID != "" {
 				_ = musepolicy.RemoveSessionMCPGrant(request.Root, previousSessionID)
 			}
 		}
-		if request.Sandbox != SandboxIsolated && request.Target.Name == AgentMuse && len(sessionMCP) > 0 && session.ProviderSessionID != "" {
+		if session.Sandbox != SandboxIsolated && request.Target.Name == AgentMuse && len(sessionMCP) > 0 && session.ProviderSessionID != "" {
 			if err := musepolicy.WriteSessionMCPGrant(request.Root, session.ProviderSessionID, sessionMCPServerNames(sessionMCP)); err != nil {
 				return finishDispatchFailure(request, &preStartFailure{err: wrapExitError(ExitConfig, "write Muse session MCP grant", err)})
 			}
 		}
 		maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 		childEnv := dispatchEnvironment(request.Env, request.Project, request.Run, request.Depth, maxDepth)
-		command, err := buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills, Sandbox: request.Sandbox, IsolatedHomeID: session.IsolatedHomeID, IsolatedHomeDir: session.IsolatedHomeDir}, request.Run, request.Stderr)
+		command, err := buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills, Sandbox: session.Sandbox, IsolatedHomeID: session.IsolatedHomeID}, request.Run, request.Stderr)
 		if err != nil {
 			return finishDispatchFailure(request, &preStartFailure{err: err})
 		}

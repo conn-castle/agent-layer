@@ -262,11 +262,10 @@ func requireSupportedVersion(path string, agent string, lookup func(string, stri
 }
 
 type sessionOverrides struct {
-	MCP             []SessionMCPServer
-	Skills          *[]string
-	Sandbox         string
-	IsolatedHomeID  string
-	IsolatedHomeDir string
+	MCP            []SessionMCPServer
+	Skills         *[]string
+	Sandbox        string
+	IsolatedHomeID string
 }
 
 func buildProviderCommand(
@@ -341,19 +340,13 @@ func buildProviderCommandForSession(
 	}
 }
 
-func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
+func claudeBaseArgs(mode, sessionID, providerVersion, model, effort string) ([]string, bool, error) {
 	if err := requireFreshSessionID("Claude", mode, sessionID); err != nil {
-		return providerCommand{}, err
+		return nil, false, err
 	}
-	lineage, err := claudeLineageSupported(run.Record.ProviderVersion)
+	lineage, err := claudeLineageSupported(providerVersion)
 	if err != nil {
-		return providerCommand{}, exitError(ExitConfig, err.Error())
-	}
-	// Claude can discover MCP servers before --print reads project settings.
-	// Session MCP staging uses the original dispatch environment below.
-	claudeEnv, err := applyClaudeDispatchEnv(command.Env, project.Config.Agents.Claude.AgentSpecific)
-	if err != nil {
-		return providerCommand{}, err
+		return nil, false, exitError(ExitConfig, err.Error())
 	}
 	args := []string{"--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if lineage {
@@ -364,10 +357,24 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	} else {
 		args = append(args, "--session-id", sessionID)
 	}
+	args = appendFlag(args, "--model", model)
+	args = appendFlag(args, "--effort", effort)
+	return args, lineage, nil
+}
+
+func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
 	resolvedModel := resolveSetting(model, project.Config.Agents.Claude.Model, !targetPinned)
-	args = appendFlag(args, "--model", resolvedModel)
 	resolvedEffort := resolveSetting(effort, project.Config.Agents.Claude.ReasoningEffort, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Claude.AgentSpecific, "effortLevel"))
-	args = appendFlag(args, "--effort", resolvedEffort)
+	args, lineage, err := claudeBaseArgs(mode, sessionID, run.Record.ProviderVersion, resolvedModel, resolvedEffort)
+	if err != nil {
+		return providerCommand{}, err
+	}
+	// Claude can discover MCP servers before --print reads project settings.
+	// Session MCP staging uses the original dispatch environment below.
+	claudeEnv, err := applyClaudeDispatchEnv(command.Env, project.Config.Agents.Claude.AgentSpecific)
+	if err != nil {
+		return providerCommand{}, err
+	}
 	command.Model = resolvedModel
 	command.Effort = resolvedEffort
 	if len(overrides.MCP) > 0 {
@@ -574,6 +581,19 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 	return command, nil
 }
 
+func resolveAntigravityModelEffort(project *config.ProjectConfig, model, effort string) (string, string, error) {
+	resolvedModel := resolveSetting(model, project.Config.Agents.Antigravity.Model, true)
+	if derivedEffort, ok := antigravitySlugEffort(resolvedModel); ok {
+		if configured := strings.TrimSpace(effort); configured != "" && configured != derivedEffort {
+			return "", "", exitError(ExitConfig, fmt.Sprintf("Antigravity model %q requires reasoning effort %q, got %q", resolvedModel, derivedEffort, configured))
+		}
+		// The exact benchmark model slug selects its thinking tier. Passing a
+		// second effort flag risks contradictory client behavior.
+		return resolvedModel, derivedEffort, nil
+	}
+	return resolvedModel, strings.TrimSpace(effort), nil
+}
+
 func buildAntigravityCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort, sessionID string, overrides sessionOverrides, run *dispatchRun) (providerCommand, error) {
 	baseArgs, err := antigravity.BaseArgs(project.Root, project.Config)
 	if err != nil {
@@ -583,18 +603,9 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	if project.Config.Approvals.Mode != config.ApprovalModeYOLO {
 		args = append(args, "--sandbox")
 	}
-	resolvedModel := resolveSetting(model, project.Config.Agents.Antigravity.Model, true)
-	command.Model = resolvedModel
-	if derivedEffort, ok := antigravitySlugEffort(resolvedModel); ok {
-		configured := strings.TrimSpace(effort)
-		if configured != "" && configured != derivedEffort {
-			return providerCommand{}, exitError(ExitConfig, fmt.Sprintf("Antigravity model %q requires reasoning effort %q, got %q", resolvedModel, derivedEffort, configured))
-		}
-		// The exact benchmark model slug selects its thinking tier. Passing a
-		// second effort flag risks contradictory client behavior.
-		command.Effort = derivedEffort
-	} else {
-		command.Effort = strings.TrimSpace(effort)
+	command.Model, command.Effort, err = resolveAntigravityModelEffort(project, model, effort)
+	if err != nil {
+		return providerCommand{}, err
 	}
 	var staged stagedSessionMCP
 	if len(overrides.MCP) > 0 {

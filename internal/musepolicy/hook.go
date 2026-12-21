@@ -45,22 +45,32 @@ func MCPPrefixesForIDs(ids []string) ([]string, error) {
 	return prefixes, nil
 }
 
-// HandleMCP reloads canonical policy for every request, including in sessions
-// whose native hook registration predates a sync. Native denies take precedence.
-func HandleMCP(root string, input io.Reader, output io.Writer) error {
-	var event struct {
-		Event     string `json:"hook_event_name"`
-		Tool      string `json:"tool_name"`
-		CWD       string `json:"cwd"`
-		SessionID string `json:"session_id"`
-	}
+type permissionRequestEvent struct {
+	Event     string `json:"hook_event_name"`
+	Tool      string `json:"tool_name"`
+	CWD       string `json:"cwd"`
+	SessionID string `json:"session_id"`
+}
+
+func decodePermissionRequest(input io.Reader) (permissionRequestEvent, error) {
+	var event permissionRequestEvent
 	dec := json.NewDecoder(input)
 	if err := dec.Decode(&event); err != nil {
-		return fmt.Errorf("decode Muse permission request: %w", err)
+		return permissionRequestEvent{}, fmt.Errorf("decode Muse permission request: %w", err)
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		return fmt.Errorf("muse permission request must contain one JSON object")
+		return permissionRequestEvent{}, fmt.Errorf("muse permission request must contain one JSON object")
+	}
+	return event, nil
+}
+
+// HandleMCP reloads canonical policy for every request, including in sessions
+// whose native hook registration predates a sync. Native denies take precedence.
+func HandleMCP(root string, input io.Reader, output io.Writer) error {
+	event, err := decodePermissionRequest(input)
+	if err != nil {
+		return err
 	}
 	response := map[string]any{}
 	if event.Event != permissionRequest || !strings.HasPrefix(event.Tool, "mcp__") {

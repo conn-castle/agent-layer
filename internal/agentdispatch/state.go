@@ -67,7 +67,6 @@ type Session struct {
 	MaxDepth                  int                `json:"max_depth,omitempty"`
 	Sandbox                   string             `json:"sandbox,omitempty"`
 	IsolatedHomeID            string             `json:"isolated_home_id,omitempty"`
-	IsolatedHomeDir           string             `json:"isolated_home_dir,omitempty"`
 	ProviderSessionID         string             `json:"provider_session_id,omitempty"`
 	SessionMCPID              string             `json:"session_mcp_id,omitempty"`
 	SessionMCPDigest          string             `json:"session_mcp_digest,omitempty"`
@@ -570,7 +569,7 @@ func hydrateSessionMCPServers(root string, session *Session) error {
 	if session.SessionMCPID == "" {
 		return exitError(ExitConfig, fmt.Sprintf("dispatch session %q is missing session MCP identifier", session.Name))
 	}
-	servers, err := loadPrivateSessionMCPServers(root, session.SessionMCPID, session.SessionMCPDigest)
+	servers, err := loadPrivateSessionMCPServers(root, session.OriginWorkspaceRoot, session.SessionMCPID, session.SessionMCPDigest)
 	if err != nil {
 		return err
 	}
@@ -599,7 +598,7 @@ func persistSession(root string, session Session) error {
 					allocatedNewID = true
 				}
 			}
-			digest, saveErr := persistPrivateSessionMCPServers(root, session.SessionMCPID, session.SessionMCPServers)
+			digest, saveErr := persistPrivateSessionMCPServers(root, session.OriginWorkspaceRoot, session.SessionMCPID, session.SessionMCPServers)
 			if saveErr != nil {
 				return saveErr
 			}
@@ -607,7 +606,7 @@ func persistSession(root string, session Session) error {
 		}
 		if err := writeJSONAtomic(path, session); err != nil {
 			if allocatedNewID {
-				_ = removePrivateSessionMCPServers(root, session.SessionMCPID)
+				_ = removePrivateSessionMCPServers(root, session.OriginWorkspaceRoot, session.SessionMCPID)
 			}
 			return err
 		}
@@ -821,9 +820,8 @@ func loadSession(root string, name string) (Session, error) {
 		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q is invalid", name))
 	}
 	if (session.Sandbox != "" && (session.Sandbox != SandboxIsolated || unclaimedReservation)) ||
-		(session.IsolatedHomeID != "" && (session.Sandbox != SandboxIsolated || parseUUID(session.IsolatedHomeID) != nil)) ||
-		(session.IsolatedHomeDir != "" && (session.Sandbox != SandboxIsolated || session.IsolatedHomeID == "" || !validStoredIsolatedHomeDir(session.IsolatedHomeDir, session.IsolatedHomeID))) {
-		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid sandbox state (sandbox %q, isolated_home_id %q, isolated_home_dir %q)", name, session.Sandbox, session.IsolatedHomeID, session.IsolatedHomeDir))
+		(session.IsolatedHomeID != "" && (session.Sandbox != SandboxIsolated || parseUUID(session.IsolatedHomeID) != nil)) {
+		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid sandbox state (sandbox %q, isolated_home_id %q)", name, session.Sandbox, session.IsolatedHomeID))
 	}
 	if session.SessionSkills != nil {
 		normalized, syntaxErr := validateSessionSkillsSyntax(session.SessionSkills)
@@ -988,7 +986,7 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 			return err
 		}
 		if session.IsolatedHomeID != "" {
-			home, homeErr := resolvePrivateIsolatedHomeDir(root, session.OriginWorkspaceRoot, session.IsolatedHomeID, session.IsolatedHomeDir)
+			home, homeErr := privateIsolatedHomeDir(root, session.OriginWorkspaceRoot, session.IsolatedHomeID)
 			if homeErr != nil {
 				return homeErr
 			}
@@ -1000,7 +998,7 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 			return wrapExitError(ExitConfig, "prune expired dispatch mapping", err)
 		}
 		if session.SessionMCPID != "" && parseUUID(session.SessionMCPID) == nil {
-			_ = removePrivateSessionMCPServers(root, session.SessionMCPID)
+			_ = removePrivateSessionMCPServers(root, session.OriginWorkspaceRoot, session.SessionMCPID)
 		}
 		if session.Agent == AgentMuse && session.ProviderSessionID != "" {
 			if err := musepolicy.RemoveSessionMCPGrant(root, session.ProviderSessionID); err != nil {

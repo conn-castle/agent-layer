@@ -27,13 +27,6 @@ func prepareIsolatedLaunch(_ context.Context, spec isolatedLaunchSpec) (*exec.Cm
 	return nil, nil, isolatedUnsupported()
 }
 
-func runIsolatedLaunch(ctx context.Context, _ isolatedLaunchSpec) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return fmt.Errorf("isolated dispatch requires Linux Bubblewrap; unsupported on %s", runtime.GOOS)
-}
-
 // RunIsolatedBridge serves IsolatedBridgeCommand by failing closed on
 // non-Linux platforms without Bubblewrap isolation.
 func RunIsolatedBridge([]string) int {

@@ -257,7 +257,14 @@ func (command providerCommand) validateSessionEvent(current RunRecord, loadErr e
 // sandbox when the dispatch is isolated, and the cleanup to run after it exits.
 func buildProviderExecCmd(command providerCommand, root string, newCommand CommandFactory) (*exec.Cmd, func() error, error) {
 	if command.Isolated != nil {
-		cmd, isoCleanup, err := prepareIsolatedLaunch(context.Background(), *command.Isolated)
+		spec := *command.Isolated
+		if spec.Path == "" {
+			spec.Path = command.Path
+		}
+		if spec.Args == nil {
+			spec.Args = command.Args
+		}
+		cmd, isoCleanup, err := prepareIsolatedLaunch(context.Background(), spec)
 		if err != nil {
 			var credErr *quota.IsolatedCredentialError
 			if errors.As(err, &credErr) {
@@ -276,6 +283,23 @@ func buildProviderExecCmd(command providerCommand, root string, newCommand Comma
 	return cmd, func() error { return nil }, nil
 }
 
+func cleanupIsolatedSandbox(runDir string, cleanup func() error) error {
+	err := cleanup()
+	if err == nil {
+		return nil
+	}
+	wrapped := fmt.Errorf("clean up isolated sandbox: %w", err)
+	appendWorkerLog(runDir, "dispatch: "+wrapped.Error())
+	return wrapped
+}
+
+func joinCleanupError(primary, cleanup error) error {
+	if primary == nil || cleanup == nil {
+		return primary
+	}
+	return errors.Join(primary, cleanup)
+}
+
 func executeProviderWithTermination(
 	command providerCommand,
 	prompt []byte,
@@ -284,7 +308,7 @@ func executeProviderWithTermination(
 	newCommand CommandFactory,
 	persist func(string) error,
 	newTermination providerTerminationFactory,
-) (executionResult, error) {
+) (execResult executionResult, execErr error) {
 	if newCommand == nil {
 		newCommand = defaultProviderCommandFactory
 	}
@@ -322,7 +346,12 @@ func executeProviderWithTermination(
 	if err != nil {
 		return executionResult{}, err
 	}
-	defer func() { _ = isoCleanup() }()
+	var isoCleanupErr error
+	defer func() {
+		if isoCleanupErr == nil {
+			execErr = joinCleanupError(execErr, cleanupIsolatedSandbox(run.Dir, isoCleanup))
+		}
+	}()
 	var acpStdinRead, acpStdinWrite *os.File
 	if command.usesRPC() {
 		acpStdinRead, acpStdinWrite, err = os.Pipe()
@@ -693,7 +722,7 @@ func executeProviderWithTermination(
 		sessionMCPOnce.Do(func() {
 			go func() {
 				defer close(sessionMCPDone)
-				_ = isoCleanup()
+				isoCleanupErr = cleanupIsolatedSandbox(run.Dir, isoCleanup)
 				sessionMCPErr = closeAndTerminateSessionMCPProcesses(run.Dir, providerTerminationGrace)
 			}()
 		})
@@ -726,7 +755,7 @@ func executeProviderWithTermination(
 		return executionResult{Usage: result.Usage}, newUnprovenProviderTerminationError(primaryErr, "terminate dispatch provider process group", terminationErr)
 	}
 	if primaryErr != nil {
-		return executionResult{Usage: result.Usage}, primaryErr
+		return executionResult{Usage: result.Usage}, joinCleanupError(primaryErr, isoCleanupErr)
 	}
 	if !result.Complete || !result.AnswerSeen || result.SessionID == "" {
 		return executionResult{Usage: result.Usage}, withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", command.Provider)), diagnostic)

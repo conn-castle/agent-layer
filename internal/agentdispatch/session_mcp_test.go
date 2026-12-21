@@ -612,7 +612,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	// 4b. Deleting a conversation's private session MCP file must NOT brick
 	// repo-wide operations (listSessions, Reserve, Start, expired pruning),
 	// while Continue on that damaged conversation still fails closed.
-	if err := removePrivateSessionMCPServers(root, afterContinue.SessionMCPID); err != nil {
+	if err := removePrivateSessionMCPServers(root, afterContinue.OriginWorkspaceRoot, afterContinue.SessionMCPID); err != nil {
 		t.Fatal(err)
 	}
 	if sessions, listErr := listSessions(root); listErr != nil || len(sessions) == 0 {

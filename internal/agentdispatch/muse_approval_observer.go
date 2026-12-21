@@ -71,7 +71,7 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 		return nil, errors.New("muse approval observer requires a Muse command with a session ID")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd, start, release, err := newMuseServeCommand(ctx, command, root)
+	cmd, release, err := newMuseServeCommand(ctx, command, root)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("prepare Muse approval observer: %w", err)
@@ -84,23 +84,19 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
-		release()
-		return nil, fmt.Errorf("open Muse approval observer stdin: %w", err)
+		return nil, errors.Join(fmt.Errorf("open Muse approval observer stdin: %w", err), release())
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
-		release()
-		return nil, fmt.Errorf("open Muse approval observer stdout: %w", err)
+		return nil, errors.Join(fmt.Errorf("open Muse approval observer stdout: %w", err), release())
 	}
-	if err := start(); err != nil {
+	if err := cmd.Start(); err != nil {
 		cancel()
-		release()
-		return nil, fmt.Errorf("start Muse approval observer: %w", err)
+		return nil, errors.Join(fmt.Errorf("start Muse approval observer: %w", err), release())
 	}
 	observer := &museApprovalObserver{cancel: func() { cancel(); _ = stdin.Close(); _ = stdout.Close() }, done: make(chan struct{}), ready: make(chan error, 1)}
 	go func() {
-		defer release()
 		ready := false
 		reportReady := func(err error) {
 			if ready {
@@ -118,18 +114,19 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 			cancel()
 		}
 		waitErr := cmd.Wait()
+		cleanupErr := release()
 		if stopped {
-			observer.finish(nil)
+			observer.finish(cleanupErr)
 			return
 		}
 		if protocolErr != nil {
-			observer.finish(protocolErr)
+			observer.finish(errors.Join(protocolErr, cleanupErr))
 			return
 		}
 		if waitErr != nil {
-			observer.finish(fmt.Errorf("muse approval observer exited before dispatch completed: %w", waitErr))
+			observer.finish(errors.Join(fmt.Errorf("muse approval observer exited before dispatch completed: %w", waitErr), cleanupErr))
 		} else {
-			observer.finish(errors.New("muse approval observer exited before dispatch completed"))
+			observer.finish(errors.Join(errors.New("muse approval observer exited before dispatch completed"), cleanupErr))
 		}
 	}()
 	select {

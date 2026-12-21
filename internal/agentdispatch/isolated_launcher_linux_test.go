@@ -459,6 +459,9 @@ for ev, want in (
     out = json.loads(h.stdout)
     allowed = out.get('hookSpecificOutput', {}).get('decision', {}).get('behavior') == 'allow'
     assert allowed == want, (ev, out)
+trailing = subprocess.run(['/run/al-isolated/bridge', '__isolated-dispatch-bridge', '--muse-mcp-allow', 'wf'],
+                          input='{"hook_event_name":"PermissionRequest","tool_name":"mcp__wf__ping"}{}', text=True, capture_output=True)
+assert trailing.returncode != 0, trailing.stdout
 print('bridge-ok')
 `)
 

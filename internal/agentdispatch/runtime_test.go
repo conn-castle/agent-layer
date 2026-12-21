@@ -14,8 +14,22 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/quota"
 )
+
+// runIsolatedLaunch runs the target CLI in the sandbox until it exits or ctx is
+// cancelled, then reaps its process group, proxy, and disposable directories.
+func runIsolatedLaunch(ctx context.Context, spec isolatedLaunchSpec) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cmd, cleanup, err := prepareIsolatedLaunch(ctx, spec)
+	if err != nil {
+		return err
+	}
+	return errors.Join(ownedprocess.Run(ctx, cmd), cleanup())
+}
 
 const runtimeSessionID = "11111111-1111-4111-8111-111111111111"
 

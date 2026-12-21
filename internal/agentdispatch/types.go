@@ -153,7 +153,7 @@ func failureKindFromError(err error) string {
 		return FailureKindAuthRequired
 	}
 	var credErr *quota.IsolatedCredentialError
-	if errors.As(err, &credErr) && (credErr.Status == "credentials_unavailable" || credErr.Status == "login_expired") {
+	if errors.As(err, &credErr) && credErr.IsAuthRequired() {
 		return FailureKindAuthRequired
 	}
 	return ""

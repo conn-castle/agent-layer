@@ -854,7 +854,7 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 			session.Agent = agent
 			session.Model = model
 			session.ReasoningEffort = effort
-			if err := session.setSandbox(root, effectiveWorkspaceRoot(root, originWorkspaceRoot), sandbox, agent); err != nil {
+			if err := session.setSandbox(sandbox, agent); err != nil {
 				return err
 			}
 			if originWorkspaceRoot != "" {
@@ -874,7 +874,7 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 					}
 					session.SessionMCPID = id
 				}
-				digest, saveErr := persistPrivateSessionMCPServers(root, session.SessionMCPID, session.SessionMCPServers)
+				digest, saveErr := persistPrivateSessionMCPServers(root, session.OriginWorkspaceRoot, session.SessionMCPID, session.SessionMCPServers)
 				if saveErr != nil {
 					return saveErr
 				}

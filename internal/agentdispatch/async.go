@@ -209,7 +209,7 @@ func Start(opts StartOptions) error {
 	session.Model = opts.Model
 	session.ReasoningEffort = opts.ReasoningEffort
 	session.MaxDepth = explicitCap
-	if err := session.setSandbox(opts.Root, workspaceRoot, opts.Sandbox, target.Name); err != nil {
+	if err := session.setSandbox(opts.Sandbox, target.Name); err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err)
 	}
 	session.SessionMCPServers = sessionMCP
@@ -696,7 +696,7 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 	maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 	return executeDispatch(dispatchExecution{
 		Root: root, WorkDir: workDir, Project: project, Target: target,
-		Version: record.ProviderVersion, Prompt: request.Prompt, Mode: request.Mode, Sandbox: session.Sandbox,
+		Version: record.ProviderVersion, Prompt: request.Prompt, Mode: request.Mode,
 		Run: &dispatchRun{Record: record, Dir: filepathForRun(root, runID)}, Session: session,
 		Stdout: io.Discard, Stderr: io.Discard, Env: workerEnv, Depth: request.Depth, MaxDepth: maxDepth,
 		Model: request.Model, Effort: request.Effort, TargetPinned: request.TargetPinned, Skill: request.Skill,

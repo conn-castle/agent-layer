@@ -59,6 +59,12 @@ func (e *IsolatedCredentialError) Error() string {
 // Unwrap returns any underlying context cancellation or deadline cause.
 func (e *IsolatedCredentialError) Unwrap() error { return e.err }
 
+// IsAuthRequired reports whether credential selection failed because a usable,
+// unexpired subscription login is missing or expired.
+func (e *IsolatedCredentialError) IsAuthRequired() bool {
+	return e != nil && (e.Status == statusCredentials || e.Status == statusLoginExpired)
+}
+
 // SelectIsolatedCredential locates the selected native client's subscription
 // login using Agent Layer's current credential resolution, validates that it is
 // usable and sufficiently fresh without renewing or falling back, and returns

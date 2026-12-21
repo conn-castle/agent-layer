@@ -4,7 +4,6 @@ package musepolicy
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 )
 
@@ -15,12 +14,9 @@ func AllowMCPServers(ids []string, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var event struct {
-		Event string `json:"hook_event_name"`
-		Tool  string `json:"tool_name"`
-	}
-	if err := json.NewDecoder(input).Decode(&event); err != nil {
-		return fmt.Errorf("decode Muse permission request: %w", err)
+	event, err := decodePermissionRequest(input)
+	if err != nil {
+		return err
 	}
 	response := map[string]any{}
 	if event.Event == permissionRequest && matchesAllowedMCPTool(event.Tool, prefixes) {

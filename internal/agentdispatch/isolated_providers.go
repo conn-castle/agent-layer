@@ -50,7 +50,8 @@ type isolatedBuildCtx struct {
 	targetPinned bool
 	mode         string
 	sessionID    string
-	overrides    sessionOverrides
+	skillNames   *[]string
+	serverNames  []string
 	staged       stagedSessionMCP
 	stageDir     string
 	persistHome  string
@@ -66,11 +67,11 @@ func (b isolatedBuildCtx) login(agent, model string) quota.IsolatedCredentialReq
 // bridges runs each attached session MCP server's host wrapper behind a
 // sandbox socket.
 func (b isolatedBuildCtx) bridges(verifyHandshake bool) []isolatedMCPBridge {
-	bridges := make([]isolatedMCPBridge, 0, len(b.overrides.MCP))
-	for _, srv := range normalizeSessionMCPServers(b.overrides.MCP) {
+	bridges := make([]isolatedMCPBridge, 0, len(b.serverNames))
+	for _, name := range b.serverNames {
 		bridges = append(bridges, isolatedMCPBridge{
-			ServerName: srv.Name, Executable: b.staged.Executable,
-			Args: sessionMCPWrapperArgsWithSpec(b.run.Dir, srv.Name, b.staged.SpecPath, b.staged.Digest, verifyHandshake),
+			ServerName: name, Executable: b.staged.Executable,
+			Args: sessionMCPWrapperArgsWithSpec(b.run.Dir, name, b.staged.SpecPath, b.staged.Digest, verifyHandshake),
 		})
 	}
 	return bridges
@@ -87,7 +88,7 @@ func isolatedMCPBridgeArgs(serverName string) []string {
 func (b isolatedBuildCtx) allowedSkills() []config.Skill {
 	var allowed []config.Skill
 	for _, skill := range b.project.Skills {
-		if b.overrides.Skills != nil && slices.Contains(*b.overrides.Skills, skill.Name) {
+		if b.skillNames != nil && slices.Contains(*b.skillNames, skill.Name) {
 			allowed = append(allowed, skill)
 		}
 	}
@@ -125,7 +126,7 @@ func buildIsolatedProviderCommand(
 	var persistHome string
 	if isolatedNeedsPersistHome(target.Name) {
 		var err error
-		if persistHome, err = resolvePrivateIsolatedHomeDir(project.Root, project.EffectiveWorkspaceRoot(), overrides.IsolatedHomeID, overrides.IsolatedHomeDir); err != nil {
+		if persistHome, err = privateIsolatedHomeDir(project.Root, project.EffectiveWorkspaceRoot(), overrides.IsolatedHomeID); err != nil {
 			return providerCommand{}, err
 		}
 	}
@@ -140,15 +141,16 @@ func buildIsolatedProviderCommand(
 			return providerCommand{}, err
 		}
 	}
+	serverNames := sessionMCPServerNames(overrides.MCP)
 	ctx := isolatedBuildCtx{
 		project: project, workDir: workDir, env: env, prompt: prompt,
 		model: model, effort: effort, targetPinned: targetPinned,
-		mode: mode, sessionID: sessionID, overrides: overrides,
+		mode: mode, sessionID: sessionID, skillNames: overrides.Skills, serverNames: serverNames,
 		staged: staged, stageDir: stageDir, persistHome: persistHome, run: run,
 	}
 	cmd := providerCommand{
 		Path: target.Binary, Env: env, Provider: target.Name, UseACP: usesACP(target.Name),
-		RunMode: mode, SessionID: sessionID, SessionMCPServers: sessionMCPServerNames(overrides.MCP),
+		RunMode: mode, SessionID: sessionID, SessionMCPServers: serverNames,
 	}
 	switch target.Name {
 	case AgentClaude:
@@ -166,10 +168,10 @@ func buildIsolatedProviderCommand(
 	}
 }
 
-func buildIsolatedACPMCPServerSpecs(servers []SessionMCPServer) []acpMCPServerSpec {
-	specs := make([]acpMCPServerSpec, 0, len(servers))
-	for _, srv := range normalizeSessionMCPServers(servers) {
-		specs = append(specs, acpMCPServerSpec{Name: srv.Name, Command: isolatedSandboxBridge, Args: isolatedMCPBridgeArgs(srv.Name), Env: []acpEnvVar{}})
+func buildIsolatedACPMCPServerSpecs(serverNames []string) []acpMCPServerSpec {
+	specs := make([]acpMCPServerSpec, 0, len(serverNames))
+	for _, name := range serverNames {
+		specs = append(specs, acpMCPServerSpec{Name: name, Command: isolatedSandboxBridge, Args: isolatedMCPBridgeArgs(name), Env: []acpEnvVar{}})
 	}
 	return specs
 }
@@ -179,10 +181,8 @@ func buildIsolatedACPMCPServerSpecs(servers []SessionMCPServer) []acpMCPServerSp
 func formatCodexIsolatedSkillsInstructions(skills []config.Skill) string {
 	var b strings.Builder
 	for _, skill := range skills {
-		for _, file := range skill.Tree.Files() {
-			if file.Path == skillEntryFile {
-				fmt.Fprintf(&b, "\n<skill name=%q>\n%s\n</skill>\n", skill.Name, bytes.TrimRight(file.Data, "\n"))
-			}
+		if file, ok := skill.Tree.File(skillEntryFile); ok {
+			fmt.Fprintf(&b, "\n<skill name=%q>\n%s\n</skill>\n", skill.Name, bytes.TrimRight(file.Data, "\n"))
 		}
 	}
 	if b.Len() == 0 {
@@ -202,24 +202,21 @@ func writeIsolatedStageFile(path string, content []byte, label string) (string, 
 }
 
 func buildIsolatedClaudeCommand(cmd providerCommand, b isolatedBuildCtx) (providerCommand, error) {
-	if err := requireFreshSessionID("Claude", b.mode, b.sessionID); err != nil {
-		return providerCommand{}, err
-	}
-	lineage, err := claudeLineageSupported(b.run.Record.ProviderVersion)
-	if err != nil {
-		return providerCommand{}, exitError(ExitConfig, err.Error())
-	}
 	cmd.Model = resolveSetting(b.model, b.project.Config.Agents.Claude.Model, !b.targetPinned)
 	cmd.Effort = resolveSetting(b.effort, b.project.Config.Agents.Claude.ReasoningEffort, !b.targetPinned)
+	args, lineage, err := claudeBaseArgs(b.mode, b.sessionID, b.run.Record.ProviderVersion, cmd.Model, cmd.Effort)
+	if err != nil {
+		return providerCommand{}, err
+	}
 	cmd.ClaudeLineage = lineage
 
 	settingsPath, err := writeIsolatedStageFile(filepath.Join(b.stageDir, "claude-settings.json"), []byte(`{"disableAllHooks":true,"autoMemoryEnabled":false}`+"\n"), "isolated Claude settings")
 	if err != nil {
 		return providerCommand{}, err
 	}
-	mcpDoc := claudeSessionMCPConfigDoc{MCPServers: make(map[string]claudeSessionMCPEntry, len(b.overrides.MCP))}
-	for _, srv := range normalizeSessionMCPServers(b.overrides.MCP) {
-		mcpDoc.MCPServers[srv.Name] = claudeSessionMCPEntry{Type: config.TransportStdio, Command: isolatedSandboxBridge, Args: isolatedMCPBridgeArgs(srv.Name)}
+	mcpDoc := claudeSessionMCPConfigDoc{MCPServers: make(map[string]claudeSessionMCPEntry, len(cmd.SessionMCPServers))}
+	for _, name := range cmd.SessionMCPServers {
+		mcpDoc.MCPServers[name] = claudeSessionMCPEntry{Type: config.TransportStdio, Command: isolatedSandboxBridge, Args: isolatedMCPBridgeArgs(name)}
 	}
 	mcpBytes, err := json.Marshal(mcpDoc)
 	if err != nil {
@@ -238,17 +235,6 @@ func buildIsolatedClaudeCommand(cmd providerCommand, b isolatedBuildCtx) (provid
 		{HostPath: mcpPath, SandboxPath: isolatedClaudeMCPConfig},
 	}
 
-	args := []string{"--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
-	if lineage {
-		args = append(args, "--forward-subagent-text")
-	}
-	if b.mode == dispatchModeResume {
-		args = append(args, "--resume", b.sessionID)
-	} else {
-		args = append(args, "--session-id", b.sessionID)
-	}
-	args = appendFlag(args, "--model", cmd.Model)
-	args = appendFlag(args, "--effort", cmd.Effort)
 	args = append(args, "--tools", "", "--strict-mcp-config", "--mcp-config", isolatedClaudeMCPConfig, "--settings", isolatedClaudeSettings, "--no-chrome", "--permission-mode", claudePermissionModeDontAsk)
 	if skillCount > 0 {
 		mounts = append(mounts, isolatedMount{HostPath: skillsDir, SandboxPath: isolatedSandboxWorkspace + "/.claude/skills"})
@@ -256,13 +242,13 @@ func buildIsolatedClaudeCommand(cmd providerCommand, b isolatedBuildCtx) (provid
 	} else {
 		args = append(args, "--setting-sources", "", "--disable-slash-commands")
 	}
-	for _, rule := range projection.MCPRules(sessionMCPServerNames(b.overrides.MCP), projection.ClaudeMCPRule) {
+	for _, rule := range projection.MCPRules(cmd.SessionMCPServers, projection.ClaudeMCPRule) {
 		args = append(args, "--allowedTools", rule)
 	}
 	cmd.Args = args
 	cmd.Isolated = &isolatedLaunchSpec{
-		Login: b.login(AgentClaude, cmd.Model), Path: cmd.Path, Args: args,
-		PersistHomeDir: b.persistHome, Mounts: mounts, MCPBridges: b.bridges(false),
+		Login: b.login(AgentClaude, cmd.Model), PersistHomeDir: b.persistHome,
+		Mounts: mounts, MCPBridges: b.bridges(false),
 		Env: []string{
 			"CLAUDE_CODE_AUTO_CONNECT_IDE=false", "ENABLE_CLAUDEAI_MCP_SERVERS=false",
 			"DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
@@ -286,8 +272,6 @@ func buildIsolatedCodexCommand(cmd providerCommand, b isolatedBuildCtx) (provide
 	}
 	cmd.Isolated = &isolatedLaunchSpec{
 		Login:  b.login(AgentCodex, cmd.Model),
-		Path:   cmd.Path,
-		Args:   cmd.Args,
 		Mounts: []isolatedMount{{HostPath: cfgPath, SandboxPath: isolatedCodexDir + "/config.toml"}},
 		Env:    []string{"CODEX_HOME=" + isolatedCodexDir},
 	}
@@ -295,14 +279,9 @@ func buildIsolatedCodexCommand(cmd providerCommand, b isolatedBuildCtx) (provide
 }
 
 func buildIsolatedAntigravityCommand(cmd providerCommand, b isolatedBuildCtx) (providerCommand, error) {
-	cmd.Model = resolveSetting(b.model, b.project.Config.Agents.Antigravity.Model, true)
-	if derivedEffort, ok := antigravitySlugEffort(cmd.Model); ok {
-		if configured := strings.TrimSpace(b.effort); configured != "" && configured != derivedEffort {
-			return providerCommand{}, exitError(ExitConfig, fmt.Sprintf("Antigravity model %q requires reasoning effort %q, got %q", cmd.Model, derivedEffort, configured))
-		}
-		cmd.Effort = derivedEffort
-	} else {
-		cmd.Effort = strings.TrimSpace(b.effort)
+	var err error
+	if cmd.Model, cmd.Effort, err = resolveAntigravityModelEffort(b.project, b.model, b.effort); err != nil {
+		return providerCommand{}, err
 	}
 	files := []struct {
 		rel, dest, label string
@@ -332,11 +311,11 @@ func buildIsolatedAntigravityCommand(cmd providerCommand, b isolatedBuildCtx) (p
 	cmd.Args = []string{"acp", stdioFlag, "--gemini_dir=" + isolatedAgyDir, "--agent", "isolated", "--include-default-customizations=false", "--disable-telemetry", "--sandbox"}
 	cmd.ACP = &acpLaunchConfig{
 		WorkDir: isolatedSandboxWorkspace, Isolated: true, SessionMCPServers: cmd.SessionMCPServers,
-		MCPServers: buildIsolatedACPMCPServerSpecs(b.overrides.MCP), HandshakeNonce: b.staged.Nonce, Authenticate: false,
+		MCPServers: buildIsolatedACPMCPServerSpecs(cmd.SessionMCPServers), HandshakeNonce: b.staged.Nonce, Authenticate: false,
 	}
 	cmd.Isolated = &isolatedLaunchSpec{
-		Login: b.login(AgentAntigravity, cmd.Model), Path: cmd.Path, Args: cmd.Args,
-		PersistHomeDir: b.persistHome, Mounts: mounts, MCPBridges: b.bridges(true),
+		Login: b.login(AgentAntigravity, cmd.Model), PersistHomeDir: b.persistHome,
+		Mounts: mounts, MCPBridges: b.bridges(true),
 		Env: []string{"AGY_CLI_DISABLE_AUTO_UPDATE=1"},
 	}
 	return cmd, nil
@@ -350,7 +329,7 @@ func buildIsolatedGrokCommand(cmd providerCommand, b isolatedBuildCtx) (provider
 		return providerCommand{}, err
 	}
 	toolsFlag, profileTools := "", "[]"
-	if len(b.overrides.MCP) > 0 {
+	if len(cmd.SessionMCPServers) > 0 {
 		toolsFlag, profileTools = "search_tool,use_tool", "[search_tool, use_tool]"
 	}
 	profileBody := fmt.Sprintf("---\nname: isolated\ndescription: Isolated dispatch profile\ntools: %s\n---\nYou are running in an isolated sandbox without built-in tools or host filesystem access. Use only the tools explicitly provided in this session.\n", profileTools)
@@ -374,10 +353,10 @@ func buildIsolatedGrokCommand(cmd providerCommand, b isolatedBuildCtx) (provider
 	cmd.Args = args
 	cmd.ACP = &acpLaunchConfig{
 		WorkDir: isolatedSandboxWorkspace, Isolated: true, SessionMCPServers: cmd.SessionMCPServers,
-		MCPServers: buildIsolatedACPMCPServerSpecs(b.overrides.MCP), HandshakeNonce: b.staged.Nonce, Authenticate: true,
+		MCPServers: buildIsolatedACPMCPServerSpecs(cmd.SessionMCPServers), HandshakeNonce: b.staged.Nonce, Authenticate: true,
 	}
 	cmd.Isolated = &isolatedLaunchSpec{
-		Login: b.login(AgentGrok, cmd.Model), Path: cmd.Path, Args: args, PersistHomeDir: b.persistHome,
+		Login: b.login(AgentGrok, cmd.Model), PersistHomeDir: b.persistHome,
 		Mounts: []isolatedMount{
 			{HostPath: cfgPath, SandboxPath: isolatedGrokDir + "/" + grokConfigFileName},
 			{HostPath: profilePath, SandboxPath: isolatedGrokAgentProfile},
@@ -445,8 +424,8 @@ func buildIsolatedMuseCommand(cmd providerCommand, b isolatedBuildCtx) (provider
 
 	cmd.Args = args
 	cmd.Isolated = &isolatedLaunchSpec{
-		Login: b.login(AgentMuse, cmd.Model), Path: cmd.Path, Args: args,
-		PersistHomeDir: b.persistHome, Mounts: mounts, MCPBridges: b.bridges(false),
+		Login: b.login(AgentMuse, cmd.Model), PersistHomeDir: b.persistHome,
+		Mounts: mounts, MCPBridges: b.bridges(false),
 		Env: []string{
 			"XDG_CONFIG_HOME=" + isolatedSandboxHome + "/.config",
 			"XDG_DATA_HOME=" + isolatedSandboxHome + "/.local/share",

@@ -65,7 +65,7 @@ func ensureOwnedPrivateDir(dir string) error {
 	if err := fsutil.EnsurePrivateDir(dir); err != nil {
 		return err
 	}
-	info, err := os.Lstat(dir) // #nosec G703 -- callers validate dir as an absolute private Agent Layer path outside the workspace.
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
@@ -155,16 +155,10 @@ func pathWithinAnyRoot(candidate, root string, extraRoots ...string) bool {
 }
 
 // sessionMCPDurableStoreDir returns an out-of-workspace, owner-verified
-// directory for per-conversation session MCP definitions retained across
-// continuations. It refuses any path inside root.
-func sessionMCPDurableStoreDir(root string) (string, error) {
-	return sessionMCPDurableStoreDirForRoots(root)
-}
-
-// sessionMCPDurableStoreDirForRoots returns an out-of-workspace, owner-verified
-// durable store directory outside root and any extra workspace roots (such as
-// linked Git worktrees).
-func sessionMCPDurableStoreDirForRoots(root string, extraRoots ...string) (string, error) {
+// directory for per-conversation session MCP definitions and isolated homes
+// retained across continuations. It refuses any path inside root or extraRoots
+// (such as a linked Git worktree).
+func sessionMCPDurableStoreDir(root string, extraRoots ...string) (string, error) {
 	var base string
 	if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" {
 		candidate := filepath.Join(cacheDir, "agent-layer", "dispatch-session-mcp")
@@ -254,11 +248,11 @@ func newSessionMCPNonce() (string, error) {
 	return hex.EncodeToString(buf[:]), nil
 }
 
-func privateSessionSpecPath(root string, sessionMCPID string) (string, error) {
+func privateSessionSpecPath(root, workspaceRoot, sessionMCPID string) (string, error) {
 	if err := parseUUID(sessionMCPID); err != nil {
 		return "", exitError(ExitConfig, fmt.Sprintf("invalid session MCP identifier %q", sessionMCPID))
 	}
-	base, err := sessionMCPDurableStoreDir(root)
+	base, err := sessionMCPDurableStoreDir(root, workspaceRoot)
 	if err != nil {
 		return "", err
 	}
@@ -324,12 +318,12 @@ func readPrivateVerifiedJSON(path string, expectedDigest string, dst any) error 
 	return nil
 }
 
-func persistPrivateSessionMCPServers(root string, sessionMCPID string, servers []SessionMCPServer) (string, error) {
+func persistPrivateSessionMCPServers(root, workspaceRoot, sessionMCPID string, servers []SessionMCPServer) (string, error) {
 	normalized := normalizeSessionMCPServers(servers)
 	if len(normalized) == 0 {
 		return "", nil
 	}
-	path, err := privateSessionSpecPath(root, sessionMCPID)
+	path, err := privateSessionSpecPath(root, workspaceRoot, sessionMCPID)
 	if err != nil {
 		return "", err
 	}
@@ -344,11 +338,11 @@ func persistPrivateSessionMCPServers(root string, sessionMCPID string, servers [
 	return sha256Hex(data), nil
 }
 
-func loadPrivateSessionMCPServers(root string, sessionMCPID string, expectedDigest string) ([]SessionMCPServer, error) {
+func loadPrivateSessionMCPServers(root, workspaceRoot, sessionMCPID, expectedDigest string) ([]SessionMCPServer, error) {
 	if strings.TrimSpace(expectedDigest) == "" {
 		return nil, nil
 	}
-	path, err := privateSessionSpecPath(root, sessionMCPID)
+	path, err := privateSessionSpecPath(root, workspaceRoot, sessionMCPID)
 	if err != nil {
 		return nil, err
 	}
@@ -359,11 +353,11 @@ func loadPrivateSessionMCPServers(root string, sessionMCPID string, expectedDige
 	return normalizeSessionMCPServers(servers), nil
 }
 
-func removePrivateSessionMCPServers(root string, sessionMCPID string) error {
+func removePrivateSessionMCPServers(root, workspaceRoot, sessionMCPID string) error {
 	if strings.TrimSpace(sessionMCPID) == "" {
 		return nil
 	}
-	path, err := privateSessionSpecPath(root, sessionMCPID)
+	path, err := privateSessionSpecPath(root, workspaceRoot, sessionMCPID)
 	if err != nil {
 		return err
 	}

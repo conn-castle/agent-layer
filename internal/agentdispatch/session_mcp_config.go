@@ -390,20 +390,23 @@ func sessionMCPServerNames(servers []SessionMCPServer) []string {
 	return names
 }
 
-// validateSessionMCPServersForSandbox validates against the servers the
-// sandbox loads: an isolated session loads no project MCP servers or provider
-// permission rules, so only schema, duplicate, and reserved-name checks apply.
+// validateSessionMCPServersForSandbox enforces common session MCP invariants in
+// every mode and adds project MCP/permission collision checks in host mode.
 func validateSessionMCPServersForSandbox(project *config.ProjectConfig, target targetMeta, servers []SessionMCPServer, sandbox string) error {
 	if sandbox == SandboxIsolated {
-		project = &config.ProjectConfig{}
+		return validateSessionMCPServers(nil, target, servers)
 	}
-	return validateSessionMCPServersForProject(project, target, servers)
+	return validateSessionMCPServers(project, target, servers)
 }
 
 // validateSessionMCPServersForProject enforces capability discovery, server
 // schema invariants, reserved/project collisions, and provider approval policy
 // compatibility before launching a provider or claiming a reservation.
 func validateSessionMCPServersForProject(project *config.ProjectConfig, target targetMeta, servers []SessionMCPServer) error {
+	return validateSessionMCPServers(project, target, servers)
+}
+
+func validateSessionMCPServers(project *config.ProjectConfig, target targetMeta, servers []SessionMCPServer) error {
 	if len(servers) == 0 {
 		return nil
 	}
@@ -416,6 +419,7 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 	}
 	seenExact := make(map[string]struct{}, len(servers))
 	seenNormalized := make(map[string]string, len(servers))
+	builtInNormalized := strings.ReplaceAll(projection.BuiltInDispatchServerID, "-", "_")
 	for _, server := range servers {
 		if err := validateSessionMCPServer(server); err != nil {
 			return err
@@ -429,9 +433,20 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 			return exitError(ExitUsage, fmt.Sprintf("session MCP servers %q and %q share normalized namespace %q; rename one server", other, server.Name, norm))
 		}
 		seenNormalized[norm] = server.Name
+		if server.Name == projection.BuiltInDispatchServerID {
+			return exitError(ExitUsage, fmt.Sprintf("session MCP server name %q is reserved for Agent Dispatch", server.Name))
+		}
+		if norm == builtInNormalized {
+			return exitError(ExitUsage, fmt.Sprintf("session MCP server name %q collides with reserved server %q", server.Name, projection.BuiltInDispatchServerID))
+		}
+	}
+	if project == nil {
+		if target.Name == AgentAntigravity {
+			return validateAntigravitySessionMCPNamespaces(nil, nil, servers)
+		}
+		return nil
 	}
 
-	builtInNormalized := strings.ReplaceAll(projection.BuiltInDispatchServerID, "-", "_")
 	projectIDs := make(map[string]struct{}, len(project.Config.MCP.Servers))
 	for _, srv := range project.Config.MCP.Servers {
 		projectIDs[srv.ID] = struct{}{}
@@ -458,12 +473,6 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 	}
 
 	for _, server := range servers {
-		if server.Name == projection.BuiltInDispatchServerID {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server name %q is reserved for Agent Dispatch", server.Name))
-		}
-		if strings.ReplaceAll(server.Name, "-", "_") == builtInNormalized {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server name %q collides with reserved server %q", server.Name, projection.BuiltInDispatchServerID))
-		}
 		if _, exists := projectIDs[server.Name]; exists {
 			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q collides with existing project-configured MCP server %q", server.Name, server.Name))
 		}
@@ -514,8 +523,10 @@ func validateAntigravitySessionMCPNamespaces(project *config.ProjectConfig, proj
 	for existing := range projectIDs {
 		projectNorm[strings.ReplaceAll(existing, "-", "_")] = existing
 	}
-	for _, id := range projection.EffectiveServerIDs(project.Config, projection.ClientAntigravity) {
-		projectNorm[strings.ReplaceAll(id, "-", "_")] = id
+	if project != nil {
+		for _, id := range projection.EffectiveServerIDs(project.Config, projection.ClientAntigravity) {
+			projectNorm[strings.ReplaceAll(id, "-", "_")] = id
+		}
 	}
 	reservedNorm := strings.ReplaceAll(projection.BuiltInDispatchServerID, "-", "_")
 

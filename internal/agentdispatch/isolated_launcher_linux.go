@@ -25,7 +25,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
-	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/quota"
 )
 
@@ -81,16 +80,6 @@ func validateIsolatedTargetLayout(agent, targetPath string) error {
 		return exitError(ExitUnavailable, err.Error())
 	}
 	return nil
-}
-
-// runIsolatedLaunch runs the target CLI in the sandbox until it exits or ctx is
-// cancelled, then reaps its process group, proxy, and disposable directories.
-func runIsolatedLaunch(ctx context.Context, spec isolatedLaunchSpec) error {
-	cmd, cleanup, err := prepareIsolatedLaunch(ctx, spec)
-	if err != nil {
-		return err
-	}
-	return errors.Join(ownedprocess.Run(ctx, cmd), cleanup())
 }
 
 // prepareIsolatedLaunch selects the host subscription login for spec.Login and
@@ -234,8 +223,12 @@ func prepareIsolatedLaunch(ctx context.Context, spec isolatedLaunchSpec) (cmd *e
 	}
 	args = append(append(args, "--chdir", isolatedSandboxWorkspace, "--"), bridgeArgs...)
 	args = append(args, sandboxTarget)
+	cmdCtx := context.Background()
+	if spec.Offline && ctx != nil {
+		cmdCtx = ctx
+	}
 	// #nosec G204 -- bwrap comes from PATH; the dispatch worker supplies the trusted target and arguments.
-	cmd = exec.CommandContext(context.Background(), bwrap, append(args, spec.Args...)...)
+	cmd = exec.CommandContext(cmdCtx, bwrap, append(args, spec.Args...)...)
 	cmd.Env = env
 	cmd.ExtraFiles = credFiles
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = spec.Stdin, spec.Stdout, spec.Stderr
