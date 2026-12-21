@@ -110,6 +110,9 @@ func claudeStoredCredential(ctx context.Context, s credentialSource, read keyrin
 			}
 			return stored, failure{}
 		}
+		if ctx.Err() != nil {
+			return claudeStored{}, contextFailure(ctx)
+		}
 		keychainFailure = fail
 	}
 	credentialDir := home

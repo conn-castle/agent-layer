@@ -716,20 +716,21 @@ func TestSelectIsolatedCredential(t *testing.T) {
 	cancel()
 	for _, req := range []IsolatedCredentialRequest{
 		{Agent: agentCodex},
-		{Agent: agentCodex, Project: &config.ProjectConfig{Root: t.TempDir()}, MinRemaining: -time.Second},
+		{Agent: agentCodex, Project: &config.ProjectConfig{Root: root}, WorkDir: root, Env: []string{"HOME=" + home}, MinRemaining: -time.Second},
 	} {
 		_, err := SelectIsolatedCredential(t.Context(), req)
 		require.Error(t, err)
 	}
-	_, err = SelectIsolatedCredential(canceled, IsolatedCredentialRequest{Agent: agentCodex, Project: &config.ProjectConfig{Root: t.TempDir()}})
+	_, err = SelectIsolatedCredential(canceled, IsolatedCredentialRequest{Agent: agentCodex, Project: &config.ProjectConfig{Root: root}, WorkDir: root, Env: []string{"HOME=" + home}})
 	require.ErrorIs(t, err, context.Canceled)
 
+	claudeReq := IsolatedCredentialRequest{Agent: agentClaude, Project: &config.ProjectConfig{Root: root}, WorkDir: root, Env: []string{"HOME=" + home}}
 	lookupCtx, cancelLookup := context.WithCancel(t.Context())
 	isolateCredentialSeams(t, func(ctx context.Context, _, _ string) ([]byte, failure) {
 		cancelLookup()
 		return []byte(claudeLogin(secret, fresh.UnixMilli())), failure{}
 	})
-	_, err = SelectIsolatedCredential(lookupCtx, IsolatedCredentialRequest{Agent: agentClaude, Project: &config.ProjectConfig{Root: t.TempDir()}})
+	_, err = SelectIsolatedCredential(lookupCtx, claudeReq)
 	require.ErrorIs(t, err, context.Canceled)
 	var lookupErr *IsolatedCredentialError
 	require.ErrorAs(t, err, &lookupErr)
@@ -742,7 +743,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		<-ctx.Done()
 		return nil, contextFailure(ctx)
 	})
-	_, err = SelectIsolatedCredential(deadlineCtx, IsolatedCredentialRequest{Agent: agentClaude, Project: &config.ProjectConfig{Root: t.TempDir()}})
+	_, err = SelectIsolatedCredential(deadlineCtx, claudeReq)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.ErrorAs(t, err, &lookupErr)
 	assert.Equal(t, reasonTimeout, lookupErr.Reason)
