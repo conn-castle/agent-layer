@@ -600,14 +600,32 @@ func TestSelectIsolatedCredential(t *testing.T) {
 			files: files{"root/xdg/muse/auth.json": museLogin(fmt.Sprintf(`"mechanism":"oauth","access_token":"muse-tok2","refresh_token":"muse-ref","expires_at":%q`, freshRFC))},
 			keep:  []string{"muse-tok2", "expires_at"}, drop: []string{"muse-ref"},
 		},
+		{
+			name: "grok numeric epoch expires_at stays integer", agent: agentGrok, rel: ".grok/auth.json",
+			files: files{grokFile: fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","key":"grok-num","expires_at":%d}}`, fresh.Unix())},
+			keep:  []string{"grok-num", fmt.Sprintf(`"expires_at":%d`, fresh.Unix())},
+			drop:  []string{freshRFC},
+		},
+		{
+			name: "muse numeric epoch expires_at stays integer", agent: agentMuse, rel: ".config/muse/auth.json",
+			files: files{museFile: museLogin(fmt.Sprintf(`"mechanism":"oauth","access_token":"muse-num","refresh_token":"muse-ref","expires_at":%d`, fresh.Unix()))},
+			keep:  []string{"muse-num", fmt.Sprintf(`"expires_at":%d`, fresh.Unix())},
+			drop:  []string{freshRFC, "muse-ref"},
+		},
 		{name: "claude missing", agent: agentClaude, reason: reasonMissingCredential},
+		{name: "claude noncanonical field casing", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"ACCESSTOKEN":%q,"expiresAt":%d}}`, secret, fresh.UnixMilli())}, reason: invalid},
+		{name: "claude casing collision", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"ok","ACCESSTOKEN":%q,"expiresAt":%d}}`, secret, fresh.UnixMilli())}, reason: invalid},
 		{name: "claude profile-only scope", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"expiresAt":%d,"scopes":["user:profile"]}}`, secret, fresh.UnixMilli())}, reason: "oauth_scope_unavailable"},
 		{name: "claude expiring at boundary", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, boundary.UnixMilli())}, reason: reasonAccessExpired},
 		{name: "claude malformed expiry", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, `"bad"`)}, reason: invalid},
 		{name: "claude inline OAuth env", agent: agentClaude, files: files{claudeFile: claudeLogin("ok", fresh.UnixMilli())}, env: []string{"CLAUDE_CODE_OAUTH_TOKEN=" + secret}, reason: reasonCustomAuth},
+		{name: "codex missing id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-1"`)}, reason: invalid},
+		{name: "codex malformed id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"id_token":"not-a-jwt"`)}, reason: invalid},
+		{name: "codex tokens casing collision", agent: agentCodex, files: files{codexFile: fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"account_id":"ws-a","id_token":%q},"TOKENS":{"access_token":%q,"account_id":"ws-b","id_token":%q}}`, freshJWT, idToken("ws-a"), freshJWT, idToken("ws-b"))}, reason: reasonScopeMismatch},
 		{name: "codex expiring JWT", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), "")}, reason: reasonAccessExpired},
 		{name: "codex opaque token", agent: agentCodex, files: files{codexFile: codexLogin(secret, "")}, reason: invalid},
 		{name: "codex conflicting account_id and id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-a","id_token":"`+idToken("ws-b")+`"`)}, reason: reasonScopeMismatch},
+		{name: "grok null auth file stays invalid with ambient API key", agent: agentGrok, files: files{grokFile: "null"}, env: []string{"XAI_API_KEY=" + secret}, reason: invalid},
 		{name: "grok ambiguous slots", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", secret, fresh) + "," + grokSlot("b", "tok-b", fresh) + "}"}, reason: reasonAmbiguousSlot},
 		{name: "grok valid plus mismatched slot stays ambiguous in isolation", agent: agentGrok, files: files{grokFile: "{" + grokSlot("valid", secret, fresh) + `,"https://auth.x.ai::stale":{"auth_mode":"oidc","oidc_client_id":"other","key":"stale-tok","expires_at":"` + freshRFC + `"}}`}, reason: reasonAmbiguousSlot},
 		{name: "grok client ID mismatch", agent: agentGrok, files: files{grokFile: `{"https://auth.x.ai::a":{"auth_mode":"oidc","oidc_client_id":"b","key":"` + secret + `","expires_at":"` + freshRFC + `"}}`}, reason: invalid},
@@ -618,6 +636,8 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "muse API key mechanism", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"api_key","api_key":"` + secret + `"`)}, reason: reasonAPIKey},
 		{name: "muse custom transport", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","access_token":"` + secret + `"`), "home/.config/muse/settings.json": `{"endpoint_transport":{"url":"https://proxy.test"}}`}, reason: reasonCustomEndpoint},
 		{name: "muse uppercase sibling only", agent: agentMuse, files: files{museFile: `{"schema_version":1,"providers":{"META":{"mechanism":"oauth","access_token":"` + secret + `"}}}`}, reason: reasonMissingCredential},
+		{name: "muse noncanonical field casing", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","ACCESS_TOKEN":` + fmt.Sprintf("%q", secret))}, reason: invalid},
+		{name: "muse field casing collision", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","access_token":"selected","ACCESS_TOKEN":` + fmt.Sprintf("%q", secret))}, reason: invalid},
 		{name: "unsupported agent", agent: "copilot", reason: "provider_not_supported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -679,12 +699,15 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		require.Error(t, err)
 	}
 
-	// A lookup cancelled while it reads the credential store returns no login.
+	// A lookup cancelled while reading the keyring stops without falling back to disk.
+	writeFixture(t, filepath.Join(home, ".claude", claudeCredentials), claudeLogin(secret, fresh.UnixMilli()))
 	ctx, cancel := context.WithCancel(t.Context())
 	isolateCredentialSeams(t, func(context.Context, string, string) ([]byte, failure) {
 		cancel()
-		return []byte(claudeLogin(secret, fresh.UnixMilli())), failure{}
+		return nil, missingCredentials()
 	})
+	_, claudeFail := claudeCredential(ctx, credentialSource{root: root, workDir: root, env: []string{"HOME=" + home}})
+	assert.Equal(t, "canceled", claudeFail.reason)
 	_, err := SelectIsolatedCredential(ctx, req)
 	require.ErrorIs(t, err, context.Canceled)
 	var failed *IsolatedCredentialError

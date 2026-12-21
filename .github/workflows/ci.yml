@@ -101,9 +101,12 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${RUNNER_OS}" == "Linux" ]]; then
-            if ! command -v rg >/dev/null 2>&1; then
+            pkgs=()
+            command -v rg >/dev/null 2>&1 || pkgs+=(ripgrep)
+            command -v bwrap >/dev/null 2>&1 || pkgs+=(bubblewrap)
+            if [[ ${#pkgs[@]} -gt 0 ]]; then
               sudo apt-get update
-              sudo apt-get install -y ripgrep
+              sudo apt-get install -y "${pkgs[@]}"
             fi
           elif ! command -v rg >/dev/null 2>&1; then
             brew install ripgrep

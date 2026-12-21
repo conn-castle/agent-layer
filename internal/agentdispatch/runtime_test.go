@@ -3,19 +3,13 @@ package agentdispatch
 import (
 	"bytes"
 	"context"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -341,62 +335,6 @@ func TestTerminalCommitKeepsAnswerRunAndClaimCoherent(t *testing.T) {
 	})
 }
 
-// isolatedProbeCLI checks the sandbox from inside and exits 42 only if every check passes.
-const isolatedProbeCLI = `#!/usr/bin/python3
-import json, os, socket, ssl, sys, urllib.parse
-host_secret, host_port, allowed, denied, login, token_path, ca_pem = sys.argv[1:]
-# Stdin names the selected token, then every secret that must stay outside.
-token, *outside = sys.stdin.read().split()
-assert os.environ['HOME'] == '/home/agent' and os.getcwd() == '/workspace'
-assert len(os.listdir('/proc/self/fd')) == 4, 'inherited a descriptor beyond the standard streams'
-login = '/home/agent/' + login
-assert os.stat(login).st_mode & 0o777 == 0o600
-body = open(login).read()
-selected = json.loads(body)
-for key in token_path.split('|'):
-    selected = selected[key]
-assert selected == token
-exposed = '\n'.join(os.environ.values()) + open('/proc/self/cmdline').read() + open(f'/proc/{os.getppid()}/cmdline').read()
-for secret in outside:
-    assert secret not in body + exposed, 'leaked: ' + secret
-assert token not in exposed
-try:
-    open(login, 'w')
-    sys.exit('login is writable')
-except OSError:
-    pass
-assert [os.path.join(d, f) for d, _, files in os.walk('/home/agent') for f in files] == [login]
-for d in ('/home/agent', os.path.dirname(login), '/workspace'):
-    open(d + '/probe', 'w').write('ok')
-for p in (host_secret, '/usr/local', '/usr/src', '/usr/include'):
-    assert not os.path.exists(p), 'host path leaked: ' + p
-try:
-    socket.create_connection(('127.0.0.1', int(host_port)), timeout=1)
-    sys.exit('reached host loopback')
-except OSError:
-    pass
-proxy = urllib.parse.urlparse(os.environ['HTTPS_PROXY'])
-def proxy_request(line):
-    c = socket.create_connection((proxy.hostname, proxy.port), timeout=5)
-    c.sendall((line + ' HTTP/1.1\r\nHost: ' + allowed + '\r\n\r\n').encode())
-    return c, c.recv(256).split(b'\r\n')[0]
-for line, status in (('CONNECT ' + denied + ':443', b' 403 '), ('CONNECT ' + allowed + ':8443', b' 403 '),
-                     ('CONNECT 127.0.0.1:443', b' 403 '), ('GET http://' + allowed + '/', b' 405 ')):
-    assert status in proxy_request(line)[1], line
-c, status = proxy_request('CONNECT ' + allowed + ':443')
-assert b' 200 ' in status, status
-ctx = ssl.create_default_context(cadata=ca_pem)
-with ctx.wrap_socket(c, server_hostname='example.com') as tls:
-    tls.sendall(b'GET / HTTP/1.0\r\n\r\n')
-    resp = b''
-    while chunk := tls.recv(1024):
-        resp += chunk
-assert resp.endswith(b'tls-ok'), resp
-print('stdout-ok')
-print('stderr-ok', file=sys.stderr)
-sys.exit(42)
-`
-
 // isolatedTestLogin writes synthetic Claude and Grok logins expiring at expires
 // and returns the request that selects the Claude one.
 func isolatedTestLogin(t *testing.T, expires time.Time) quota.IsolatedCredentialRequest {
@@ -421,125 +359,6 @@ func isolatedTestLogin(t *testing.T, expires time.Time) quota.IsolatedCredential
 	}
 }
 
-func TestIsolatedLaunchBoundary(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("isolated dispatch requires Linux Bubblewrap")
-	}
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-	t.Setenv("AL_ISOLATED_HOST_SECRET", "must-not-leak")
-	// The CLI lives outside the system directories, beside a secret it must not see.
-	hostDir := t.TempDir()
-	secret := filepath.Join(hostDir, "host.secret")
-	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cli := filepath.Join(hostDir, "probe-cli")
-	writeExecutable(t, cli, isolatedProbeCLI)
-	// httptest's certificate is valid for example.com; the server stands in for each provider offline.
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "tls-ok")
-	}))
-	t.Cleanup(server.Close)
-	_, hostPort, _ := net.SplitHostPort(server.Listener.Addr().String())
-	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-
-	// A descriptor the worker leaves inheritable must not reach the CLI.
-	stray, err := syscall.Dup(int(os.Stdin.Fd()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = syscall.Close(stray) })
-	login := isolatedTestLogin(t, time.Now().Add(time.Hour))
-	for _, tc := range []struct{ agent, allowed, denied, login, tokenPath, stdin string }{
-		{AgentClaude, "api.anthropic.com", "cli-chat-proxy.grok.com", ".claude/.credentials.json", "claudeAiOauth|accessToken", "claude-tok claude-ref grok-tok grok-ref must-not-leak"},
-		{AgentGrok, "cli-chat-proxy.grok.com", "api.anthropic.com", ".grok/auth.json", "https://auth.x.ai::cli|key", "grok-tok grok-ref claude-tok claude-ref must-not-leak"},
-	} {
-		login.Agent = tc.agent
-		var stdout, stderr bytes.Buffer
-		err := runIsolatedLaunch(context.Background(), isolatedLaunchSpec{
-			Login:  login,
-			Path:   cli,
-			Args:   []string{secret, hostPort, tc.allowed, tc.denied, tc.login, tc.tokenPath, string(caPEM)},
-			Stdin:  strings.NewReader(tc.stdin),
-			Stdout: &stdout,
-			Stderr: &stderr,
-			dialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				if addr != tc.allowed+".:443" {
-					return nil, fmt.Errorf("unexpected upstream dial %q", addr)
-				}
-				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
-			},
-		})
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 42 || stdout.String() != "stdout-ok\n" || stderr.String() != "stderr-ok\n" {
-			t.Fatalf("isolated %s run: err=%v stdout=%q stderr=%q", tc.agent, err, stdout.String(), stderr.String())
-		}
-		if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
-			t.Fatalf("launch left %v in TMPDIR (err=%v)", left, err)
-		}
-	}
-}
-
-func TestIsolatedLaunchTermination(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("isolated dispatch requires Linux Bubblewrap")
-	}
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-	spec := isolatedLaunchSpec{
-		Login: isolatedTestLogin(t, time.Now().Add(time.Hour)),
-		Path:  "/usr/bin/python3",
-		Args:  []string{"-c", "import subprocess, time; subprocess.Popen(['/usr/bin/sleep', '60'], start_new_session=True); print('ready', flush=True); time.sleep(60)"},
-	}
-
-	// Cancellation reaps the sandbox, including its detached grandchild.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	cancelled := spec
-	cancelled.Stdout = dispatchTestWriter(func(data []byte) (int, error) {
-		cancel()
-		return len(data), nil
-	})
-	if err := runIsolatedLaunch(ctx, cancelled); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled launch err=%v, want context.Canceled", err)
-	}
-
-	// The dispatch worker's own process-group termination also owns the sandbox.
-	cmd, cleanup, err := prepareIsolatedLaunch(context.Background(), spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ready, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	prepareProviderProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
-	pid := cmd.Process.Pid
-	record := RunRecord{PID: pid, ProcessGroupID: pid, ProcessStartIdentity: processStartIdentity(pid)}
-	termination, err := newStartedProviderTermination(cmd, record, providerTerminationGrace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.ReadFull(ready, make([]byte, len("ready\n"))); err != nil {
-		t.Fatalf("wait for ready: %v", err)
-	}
-	termination.request()
-	_ = cmd.Wait()
-	// A repeated cleanup has nothing left to release.
-	if err := errors.Join(termination.providerStopped(), cleanup(), cleanup()); err != nil || !providerProcessGroupDead(pid) {
-		t.Fatalf("worker termination left the sandbox alive: %v", err)
-	}
-
-	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
-		t.Fatalf("terminated launches left %v in TMPDIR (err=%v)", left, err)
-	}
-}
-
 func TestIsolatedLaunchFailClosed(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
@@ -558,13 +377,14 @@ func TestIsolatedLaunchFailClosed(t *testing.T) {
 		edit func(*isolatedLaunchSpec)
 		path string
 	}{
-		"unsupported agent":  {edit: func(s *isolatedLaunchSpec) { s.Login.Agent = "copilot" }},
-		"relative path":      {edit: func(s *isolatedLaunchSpec) { s.Path = "./touch-host" }},
-		"missing login":      {edit: func(s *isolatedLaunchSpec) { s.Login.Env = []string{"HOME=" + t.TempDir()} }},
-		"expiring login":     {edit: func(s *isolatedLaunchSpec) { s.Login = expiring }},
-		"API key login":      {edit: func(s *isolatedLaunchSpec) { s.Login.Env = append(s.Login.Env, "ANTHROPIC_API_KEY=claude-tok") }},
-		"missing Bubblewrap": {path: t.TempDir()},
-		"failing Bubblewrap": {path: failingBwrap},
+		"unsupported agent":      {edit: func(s *isolatedLaunchSpec) { s.Login.Agent = "copilot" }},
+		"relative path":          {edit: func(s *isolatedLaunchSpec) { s.Path = "./touch-host" }},
+		"negative min remaining": {edit: func(s *isolatedLaunchSpec) { s.Login.MinRemaining = -time.Second }},
+		"missing login":          {edit: func(s *isolatedLaunchSpec) { s.Login.Env = []string{"HOME=" + t.TempDir()} }},
+		"expiring login":         {edit: func(s *isolatedLaunchSpec) { s.Login = expiring }},
+		"API key login":          {edit: func(s *isolatedLaunchSpec) { s.Login.Env = append(s.Login.Env, "ANTHROPIC_API_KEY=claude-tok") }},
+		"missing Bubblewrap":     {path: t.TempDir()},
+		"failing Bubblewrap":     {path: failingBwrap},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.path != "" {

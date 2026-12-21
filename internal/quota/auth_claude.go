@@ -91,6 +91,9 @@ func claudeStoredCredential(ctx context.Context, s credentialSource, read keyrin
 			service += fmt.Sprintf("-%x", sum[:4])
 		}
 		raw, fail := read(ctx, service, "")
+		if ctx.Err() != nil {
+			return credential{}, nil, contextFailure(ctx)
+		}
 		if fail.status == "" {
 			var auth credential
 			if canRenew {

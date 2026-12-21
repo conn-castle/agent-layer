@@ -49,6 +49,9 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 	if s.file == "" && fail.reason == reasonMissingCredential {
 		name = ""
 		raw, fail = antigravityKeyringRead(ctx, "gemini", agentAntigravity)
+		if ctx.Err() != nil {
+			return credential{}, nil, "", contextFailure(ctx)
+		}
 		lockDir = s.home("", "")
 	}
 	if fail.status != "" {

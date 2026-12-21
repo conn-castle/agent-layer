@@ -754,6 +754,9 @@ func codexStoredCredential(ctx context.Context, settings codexSettings, read key
 		} else {
 			raw, fail = read(ctx, "Codex Auth", codexKeyringAccount(home, "cli"))
 		}
+		if ctx.Err() != nil {
+			return nil, contextFailure(ctx)
+		}
 		if fail.status == "" {
 			return raw, failure{}
 		}

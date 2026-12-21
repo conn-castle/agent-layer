@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -134,8 +135,8 @@ func (c isolatedFreshness) expiry(stored json.RawMessage, token string) (time.Ti
 }
 
 // decodeMember decodes the value at an exact key path of a JSON object.
-// Decoding into nested structs alone would also accept case variants of each
-// key, letting an unrelated sibling entry stand in for the selected one.
+// Decoding into structs alone would also accept case variants of each field
+// key, letting a noncanonical entry override or stand in for the selected one.
 func decodeMember(raw []byte, out any, keys ...string) failure {
 	for _, key := range keys {
 		var members map[string]json.RawMessage
@@ -146,10 +147,60 @@ func decodeMember(raw []byte, out any, keys ...string) failure {
 			return missingCredentials()
 		}
 	}
+	if t := reflect.TypeOf(out); t != nil && t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil || fields == nil {
+			return invalidCredentials()
+		}
+		canonical := structJSONFields(t.Elem())
+		for k := range fields {
+			for _, want := range canonical {
+				if strings.EqualFold(k, want) && k != want {
+					return invalidCredentials()
+				}
+			}
+		}
+	}
 	if json.Unmarshal(raw, out) != nil {
 		return invalidCredentials()
 	}
 	return failure{}
+}
+
+func structJSONFields(t reflect.Type) []string {
+	var fields []string
+	for f := range t.Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "-" {
+			continue
+		}
+		if f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct {
+			fields = append(fields, structJSONFields(f.Type)...)
+			continue
+		}
+		if !f.IsExported() {
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		fields = append(fields, name)
+	}
+	return fields
+}
+
+// formatExpiry formats exp in the same JSON representation (integer seconds,
+// integer milliseconds, or RFC3339 string) as stored.
+func formatExpiry(stored json.RawMessage, exp time.Time) json.RawMessage {
+	var epoch int64
+	if !rawJSONAbsent(stored) && json.Unmarshal(stored, &epoch) == nil {
+		if epoch >= 100_000_000_000 {
+			return strconv.AppendInt(nil, exp.UnixMilli(), 10)
+		}
+		return strconv.AppendInt(nil, exp.Unix(), 10)
+	}
+	encoded, _ := exp.MarshalJSON()
+	return encoded
 }
 
 // isolatedJSON encodes a payload whose type names every field it carries, so
@@ -224,12 +275,19 @@ func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshn
 	if tokens.Access != auth.token {
 		return IsolatedCredential{}, invalidCredentials()
 	}
+	var idClaims map[string]any
+	if strings.TrimSpace(tokens.IDToken) == "" || !decodeJWTClaims(tokens.IDToken, &idClaims) || idClaims == nil {
+		return IsolatedCredential{}, invalidCredentials()
+	}
+	if tokens.Account != auth.account || codexJWTAccount(tokens.IDToken) != auth.workspaceClaim {
+		return IsolatedCredential{}, failure{status: statusCredentials, reason: reasonScopeMismatch}
+	}
 	var login struct {
 		Mode        string `json:"auth_mode"`
 		LastRefresh string `json:"last_refresh"`
 		Tokens      struct {
 			Access  string `json:"access_token"`
-			IDToken string `json:"id_token,omitempty"`
+			IDToken string `json:"id_token"`
 			Refresh string `json:"refresh_token"`
 			Account string `json:"account_id,omitempty"`
 		} `json:"tokens"`
@@ -270,7 +328,7 @@ func isolatedAntigravity(ctx context.Context, s credentialSource, check isolated
 		return IsolatedCredential{}, fail
 	}
 	login.Token.TokenType = textFrom(login.Token.TokenType, "Bearer")
-	login.Token.Expiry, _ = exp.MarshalJSON()
+	login.Token.Expiry = formatExpiry(login.Token.Expiry, exp)
 	if name == "" {
 		// A keyring login records which native file it stands in for.
 		name = "antigravity-oauth-token"
@@ -303,7 +361,7 @@ func isolatedGrokFile(file, client string, check isolatedFreshness) (IsolatedCre
 		return IsolatedCredential{}, fail
 	}
 	var entries map[string]json.RawMessage
-	if json.Unmarshal(raw, &entries) != nil {
+	if json.Unmarshal(raw, &entries) != nil || entries == nil {
 		return IsolatedCredential{}, invalidCredentials()
 	}
 	// Isolation is strict: a second first-party slot is ambiguous even when its
@@ -345,7 +403,7 @@ func isolatedGrokFile(file, client string, check isolatedFreshness) (IsolatedCre
 	if fail.status != "" {
 		return IsolatedCredential{}, fail
 	}
-	session.ExpiresAt, _ = exp.MarshalJSON()
+	session.ExpiresAt = formatExpiry(session.ExpiresAt, exp)
 	session.Issuer, session.ClientID = grokIssuer, clientID
 	return isolatedJSON(path.Join(".grok", authFilename), map[string]any{slot: session})
 }
@@ -416,7 +474,7 @@ func isolatedMuse(s credentialSource, check isolatedFreshness) (IsolatedCredenti
 		if fail.status != "" {
 			return IsolatedCredential{}, fail
 		}
-		meta.ExpiresAt, _ = exp.MarshalJSON()
+		meta.ExpiresAt = formatExpiry(stored, exp)
 	}
 	return isolatedJSON(path.Join(".config", agentMuse, authFilename), map[string]any{
 		"schema_version": 1, "providers": map[string]any{"meta": meta.login},
