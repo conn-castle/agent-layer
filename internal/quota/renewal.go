@@ -85,7 +85,8 @@ func updatedCredential(ctx context.Context, req Request, source Source, prior cr
 	if fail.reason == reasonMissingCredential && afterRenewal {
 		return credential{}, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
-	if fail.status == statusUnsupported || fail.status == statusNonSubscription || fail.status == statusMismatch {
+	if fail.status == statusUnsupported || fail.status == statusNonSubscription || fail.status == statusMismatch ||
+		fail.status == statusLoginExpired {
 		return credential{}, fail
 	}
 	if fail.status != "" {

@@ -235,6 +235,10 @@ func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
 
 	req, attempts := renewalTestRequest(t, agentClaude, agentClaude, store, stale, `{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}`)
 	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+	// Claude's record of a login that reached its time limit.
+	req, attempts = renewalTestRequest(t, agentClaude, agentClaude, store, stale,
+		`{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0,"loginEnded":"time_limit"}}`)
+	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
 
 	req, attempts = renewalTestRequest(t, agentClaude, agentClaude, store, stale, stale)
 	short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
