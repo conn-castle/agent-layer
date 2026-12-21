@@ -177,3 +177,36 @@ func TestLoginFileMissingDefersWithoutClaudeCredentialDirectory(t *testing.T) {
 	assert.False(t, LoginFileMissing(agentClaude, &config.ProjectConfig{Root: dir}, dir, env),
 		"an unresolved credential directory must defer to the provider")
 }
+
+func TestQuotaClaudeEndedLoginWithUnreadableKeychain(t *testing.T) {
+	useClaudeManagedSettings(t, "")
+	loginExpired := failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
+	for _, tc := range []struct {
+		name, file string
+		keychain   failure
+		want       failure
+	}{
+		{name: "time limit with empty tokens", keychain: unsupportedAuth(keyringUnavailable),
+			file: `{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0,"loginEnded":"time_limit"}}`, want: loginExpired},
+		{name: "time limit with leftover token", keychain: missingCredentials(),
+			file: `{"claudeAiOauth":{"accessToken":"old","refreshToken":"old","loginEnded":"time_limit"}}`, want: loginExpired},
+		{name: "cleared tokens", keychain: unsupportedAuth(keyringUnavailable),
+			file: `{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}`, want: missingCredentials()},
+		// Keychain may still hold a healthy login, so absence of a file proves nothing.
+		{name: "no file", keychain: unsupportedAuth(keyringUnavailable), want: unsupportedAuth(keyringUnavailable)},
+		{name: "healthy file", keychain: unsupportedAuth(keyringUnavailable), file: claudeOAuthFixture},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			if tc.file != "" {
+				writeFixture(t, filepath.Join(home, ".claude", claudeCredentials), tc.file)
+			}
+			read := func(context.Context, string, string) ([]byte, failure) { return nil, tc.keychain }
+			auth, fail := claudeCredentialFrom(t.Context(), credentialSource{root: home, env: []string{"HOME=" + home}}, read)
+			assert.Equal(t, tc.want, fail)
+			if tc.want.status == "" {
+				assert.Equal(t, fakeToken, auth.token)
+			}
+		})
+	}
+}

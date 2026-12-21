@@ -252,12 +252,17 @@ func parseClaudeCredential(raw []byte) (credential, failure) {
 			Tier           string   `json:"subscriptionType"`
 			Account        string   `json:"accountUuid"`
 			Organization   string   `json:"organizationUuid"`
+			LoginEnded     string   `json:"loginEnded"`
 		} `json:"claudeAiOauth"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
 		return credential{}, invalidCredentials()
 	}
 	oauth := data.OAuth
+	if oauth.LoginEnded != "" {
+		// Claude records why a login can no longer be renewed (e.g. "time_limit").
+		return credential{}, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
+	}
 	if oauth.Access == "" {
 		return credential{}, missingCredentials()
 	}
