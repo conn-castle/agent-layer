@@ -2,12 +2,8 @@ package versiondispatch
 
 import (
 	"context"
-	"fmt"
 	"io"
-	"strings"
-
-	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/version"
+	"runtime"
 )
 
 // PrefetchVersion ensures the requested release binary is cached locally.
@@ -15,16 +11,7 @@ import (
 // and writes download progress to progressOut. Canceling ctx stops a pending
 // download or cache-lock wait.
 func PrefetchVersion(ctx context.Context, versionInput string, progressOut io.Writer) error {
-	normalized, err := version.Normalize(strings.TrimSpace(versionInput))
-	if err != nil {
-		return fmt.Errorf(messages.DispatchInvalidEnvVersionFmt, "version", err)
-	}
-	sys := RealSystem{}
-	cacheRoot, err := cacheRootDir(sys)
-	if err != nil {
-		return err
-	}
-	_, err = ensureCachedBinaryWithSystem(ctx, sys, cacheRoot, normalized, progressOut)
+	_, err := EnsureCachedBinaryForPlatform(ctx, versionInput, runtime.GOOS, runtime.GOARCH, progressOut)
 	if err != nil {
 		return err
 	}

@@ -41,15 +41,14 @@ func EnsureCachedBinaryForPlatform(ctx context.Context, versionInput, osName, ar
 	if err != nil {
 		return "", fmt.Errorf(messages.DispatchInvalidEnvVersionFmt, "version", err)
 	}
-	if osName, arch, err = checkPlatform(osName, arch); err != nil {
+	if _, _, err := checkPlatform(osName, arch); err != nil {
 		return "", err
 	}
-	sys := RealSystem{}
-	cacheRoot, err := cacheRootDir(sys)
+	cacheRoot, err := CacheRoot()
 	if err != nil {
 		return "", err
 	}
-	return ensureCachedPlatformBinary(ctx, sys, cacheRoot, normalized, osName, arch, progressOut)
+	return ensureCachedPlatformBinary(ctx, RealSystem{}, cacheRoot, normalized, osName, arch, progressOut)
 }
 
 func ensureCachedBinaryWithSystem(ctx context.Context, sys System, cacheRoot string, version string, progressOut io.Writer) (string, error) {

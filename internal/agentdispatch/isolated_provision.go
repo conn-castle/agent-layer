@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -26,12 +25,9 @@ import (
 )
 
 const (
-	// isolatedBridgeBinEnv names a prebuilt Linux al binary for development
-	// builds that cannot reuse themselves or download a release.
 	isolatedBridgeBinEnv = "AL_ISOLATED_BRIDGE_BIN"
 	// isolatedMaxArtifactBytes bounds downloads and extraction; Muse is the largest.
 	isolatedMaxArtifactBytes = int64(1 << 30)
-	isolatedBinDir           = "/opt/al/bin"
 )
 
 // isolatedBaseDockerfile is the shared runtime layer for every provider image.
@@ -41,7 +37,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 1000 agent \
  && useradd --uid 1000 --gid 1000 --home-dir /home/agent --create-home agent \
- && mkdir -p /workspace /run/al-isolated /run/al-session ` + isolatedBinDir + ` \
+ && mkdir -p /workspace /run/al-isolated /run/al-session /opt/al/bin \
  && chown agent:agent /workspace /run/al-isolated /run/al-session
 USER 1000:1000
 WORKDIR /workspace
@@ -55,15 +51,13 @@ type isolatedImage struct {
 	Arch            string
 }
 
-// ensureIsolatedProviderImage returns the local image for agent on the local
-// Docker daemon's architecture, building the base and provider layers only
-// when their content-addressed tags are missing.
+// ensureIsolatedProviderImage builds missing layers for the Docker daemon's architecture.
 func ensureIsolatedProviderImage(ctx context.Context, agent, alVersion string) (isolatedImage, error) {
 	arch, err := localDockerArch(ctx)
 	if err != nil {
 		return isolatedImage{}, err
 	}
-	artifact, ok := isolatedManifest[isolatedArtifactKey{Agent: agent, Arch: arch}]
+	artifact, ok := isolatedManifest[isolatedArtifactKey{agent, arch}]
 	if !ok {
 		return isolatedImage{}, fmt.Errorf("isolated dispatch has no pinned %s binary for linux/%s", agent, arch)
 	}
@@ -80,19 +74,14 @@ func ensureIsolatedProviderImage(ctx context.Context, agent, alVersion string) (
 		if os.Getenv(versiondispatch.EnvNoNetwork) != "" {
 			return fmt.Errorf("isolated base image %s is not built locally and %s is set", baseTag, versiondispatch.EnvNoNetwork)
 		}
-		dir, err := os.MkdirTemp("", "al-isolated-base-*")
-		if err != nil {
-			return err
-		}
-		defer func() { _ = os.RemoveAll(dir) }()
-		return dockerBuild(ctx, baseTag, isolatedBaseDockerfile, dir)
+		return dockerBuild(ctx, baseTag, isolatedBaseDockerfile, "", nil)
 	})
 	if err != nil {
 		return isolatedImage{}, err
 	}
 
 	image := isolatedImage{ProviderVersion: artifact.Version, ProviderSHA256: artifact.SHA256, Arch: arch}
-	tag := "al-isolated-" + agent + ":" + sha256Hex([]byte(strings.Join([]string{baseID, artifact.SHA256, bridgeSHA, arch}, "\n")))
+	tag := "al-isolated-" + agent + ":" + sha256Hex([]byte(baseID+"\n"+artifact.SHA256+"\n"+bridgeSHA+"\n"+arch))
 	image.ImageID, err = ensureDockerImage(ctx, tag, func() error {
 		cacheRoot, err := versiondispatch.CacheRoot()
 		if err != nil {
@@ -102,23 +91,10 @@ func ensureIsolatedProviderImage(ctx context.Context, agent, alVersion string) (
 		if err != nil {
 			return err
 		}
-		// Build-context copies stay beside the cache so large binaries avoid a small /tmp.
-		dir, err := os.MkdirTemp(filepath.Join(cacheRoot, "isolated"), ".build-*")
-		if err != nil {
-			return err
-		}
-		defer func() { _ = os.RemoveAll(dir) }()
-		if err := copyExecutable(provider, filepath.Join(dir, agent)); err != nil {
-			return err
-		}
-		if err := copyExecutable(bridge, filepath.Join(dir, "al")); err != nil {
-			return err
-		}
-		// BuildKit cannot resolve a local image ID in FROM (it tries to pull
-		// docker.io/library/sha256:<id>), so use the content-addressed base tag;
-		// baseID in the provider tag forces a rebuild whenever the base changes.
-		dockerfile := fmt.Sprintf("FROM %s\nCOPY %s %s/%s\nCOPY al %s/al\n", baseTag, agent, isolatedBinDir, agent, isolatedBinDir)
-		return dockerBuild(ctx, tag, dockerfile, dir)
+		// BuildKit treats a local ID in FROM as a registry reference. Use the
+		// base tag there and include its resolved ID in the provider tag.
+		dockerfile := fmt.Sprintf("FROM %s\nCOPY --chmod=0755 %s al /opt/al/bin/\n", baseTag, agent)
+		return dockerBuild(ctx, tag, dockerfile, filepath.Dir(provider), map[string]string{agent: provider, "al": bridge})
 	})
 	if err != nil {
 		return isolatedImage{}, err
@@ -126,28 +102,22 @@ func ensureIsolatedProviderImage(ctx context.Context, agent, alVersion string) (
 	return image, nil
 }
 
-// localDockerArch fails closed on remote daemons so credentials never leave
-// the host, then reports the local daemon's normalized architecture.
 func localDockerArch(ctx context.Context) (string, error) {
 	host := strings.ToLower(strings.TrimSpace(os.Getenv("DOCKER_HOST")))
 	if strings.HasPrefix(host, "tcp://") || strings.HasPrefix(host, "ssh://") {
-		return "", fmt.Errorf("isolated dispatch requires a local Docker daemon; DOCKER_HOST=%s is remote", host)
+		return "", errors.New("isolated dispatch requires a local Docker daemon; DOCKER_HOST is remote")
 	}
 	out, err := runDocker(ctx, nil, "info", "--format", "{{.Architecture}}")
 	if err != nil {
 		return "", err
 	}
-	return normalizeDockerArch(out)
-}
-
-func normalizeDockerArch(raw string) (string, error) {
-	switch strings.TrimSpace(raw) {
+	switch out {
 	case "x86_64", isolatedArchAMD64:
 		return isolatedArchAMD64, nil
 	case "aarch64", isolatedArchARM64:
 		return isolatedArchARM64, nil
 	}
-	return "", fmt.Errorf("isolated dispatch does not support Docker daemon architecture %q", strings.TrimSpace(raw))
+	return "", fmt.Errorf("isolated dispatch does not support Docker daemon architecture %q", out)
 }
 
 // resolveIsolatedBridgeBinary returns a Linux al binary for targetArch.
@@ -182,8 +152,12 @@ func ensureIsolatedProviderBinary(ctx context.Context, client *http.Client, cach
 		}
 		// Extracted members are only committed after their archive verified.
 		if artifact.TarMember == "" {
-			if err := requireSHA256(target, artifact.SHA256); err != nil {
+			actual, err := imageSHA256(target)
+			if err != nil {
 				return "", err
+			}
+			if actual != artifact.SHA256 {
+				return "", fmt.Errorf("%s SHA-256 %s does not match pinned %s", target, actual, artifact.SHA256)
 			}
 		}
 		return target, nil
@@ -193,78 +167,68 @@ func ensureIsolatedProviderBinary(ctx context.Context, client *http.Client, cach
 	if os.Getenv(versiondispatch.EnvNoNetwork) != "" {
 		return "", fmt.Errorf("isolated %s %s binary is not cached at %s and %s is set", agent, artifact.Version, target, versiondispatch.EnvNoNetwork)
 	}
-	if !strings.HasPrefix(artifact.URL, "https://") {
-		return "", fmt.Errorf("isolated %s artifact URL must use HTTPS: %s", agent, artifact.URL)
-	}
 	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- user cache directory holding executables copied into local images.
 		return "", fmt.Errorf("create isolated cache directory: %w", err)
 	}
-	download, err := os.CreateTemp(dir, ".download-*")
+	err := fsutil.WriteFileAtomicFunc(target, 0o755, func(dst io.Writer) error {
+		if artifact.TarMember == "" {
+			return artifact.downloadVerified(ctx, client, dst)
+		}
+		// Verify the entire archive before decompressing the selected member.
+		archive, err := os.CreateTemp(dir, ".download-*")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = archive.Close(); _ = os.Remove(archive.Name()) }()
+		if err := artifact.downloadVerified(ctx, client, archive); err != nil {
+			return err
+		}
+		if _, err := archive.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		return extractTarMember(archive, artifact.TarMember, dst)
+	})
 	if err != nil {
 		return "", err
-	}
-	defer func() { _ = download.Close(); _ = os.Remove(download.Name()) }()
-	if err := downloadVerified(ctx, client, artifact.URL, artifact.SHA256, download); err != nil {
-		return "", err
-	}
-	staged := download
-	if artifact.TarMember != "" {
-		if staged, err = os.CreateTemp(dir, ".extract-*"); err != nil {
-			return "", err
-		}
-		defer func() { _ = staged.Close(); _ = os.Remove(staged.Name()) }()
-		if _, err := download.Seek(0, io.SeekStart); err != nil {
-			return "", err
-		}
-		if err := extractTarMember(download, artifact.TarMember, staged); err != nil {
-			return "", fmt.Errorf("extract %s from %s: %w", artifact.TarMember, artifact.URL, err)
-		}
-	}
-	if err := staged.Chmod(0o755); err != nil { // #nosec G302 -- provider executable.
-		return "", err
-	}
-	if err := staged.Sync(); err != nil {
-		return "", err
-	}
-	if err := staged.Close(); err != nil {
-		return "", err
-	}
-	if err := os.Rename(staged.Name(), target); err != nil {
-		return "", fmt.Errorf("commit isolated %s binary: %w", agent, err)
 	}
 	return target, nil
 }
 
-// downloadVerified streams url into dst and requires its exact SHA-256.
-func downloadVerified(ctx context.Context, client *http.Client, url, expected string, dst io.Writer) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func (a isolatedArtifact) downloadVerified(ctx context.Context, client *http.Client, dst io.Writer) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
 	if err != nil {
 		return err
 	}
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("isolated artifact URL must use HTTPS: %s", a.URL)
+	}
 	resp, err := client.Do(req) // #nosec G704 -- URLs come from the static isolated manifest.
 	if err != nil {
-		return fmt.Errorf("download %s: %w", url, err)
+		return fmt.Errorf("download %s: %w", a.URL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s: unexpected status %s", url, resp.Status)
+		return fmt.Errorf("download %s: unexpected status %s", a.URL, resp.Status)
 	}
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(resp.Body, isolatedMaxArtifactBytes+1))
 	if err != nil {
-		return fmt.Errorf("download %s: %w", url, err)
+		return fmt.Errorf("download %s: %w", a.URL, err)
 	}
 	if n > isolatedMaxArtifactBytes {
-		return fmt.Errorf("download %s exceeds %d bytes", url, isolatedMaxArtifactBytes)
+		return fmt.Errorf("download %s exceeds %d bytes", a.URL, isolatedMaxArtifactBytes)
 	}
-	if actual := hex.EncodeToString(h.Sum(nil)); actual != expected {
-		return fmt.Errorf("download %s: SHA-256 %s does not match pinned %s", url, actual, expected)
+	if actual := hex.EncodeToString(h.Sum(nil)); actual != a.SHA256 {
+		return fmt.Errorf("download %s: SHA-256 %s does not match pinned %s", a.URL, actual, a.SHA256)
 	}
 	return nil
 }
 
 // extractTarMember copies the single regular file named member from a .tar.gz.
 func extractTarMember(r io.Reader, member string, dst io.Writer) error {
+	if !fs.ValidPath(member) {
+		return fmt.Errorf("invalid archive member %q", member)
+	}
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return err
@@ -273,99 +237,79 @@ func extractTarMember(r io.Reader, member string, dst io.Writer) error {
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return errors.New("member not found")
+			return fmt.Errorf("archive member %q not found", member)
 		}
 		if err != nil {
 			return err
 		}
-		if path.Clean(hdr.Name) != member {
+		if strings.TrimPrefix(hdr.Name, "./") != member {
 			continue
 		}
 		if hdr.Typeflag != tar.TypeReg {
-			return fmt.Errorf("member is not a regular file (type %q)", hdr.Typeflag)
+			return fmt.Errorf("archive member %q is not a regular file", member)
 		}
-		n, err := io.Copy(dst, io.LimitReader(tr, isolatedMaxArtifactBytes+1))
-		if err == nil && n > isolatedMaxArtifactBytes {
-			err = fmt.Errorf("member exceeds %d bytes", isolatedMaxArtifactBytes)
+		if hdr.Size > isolatedMaxArtifactBytes {
+			return fmt.Errorf("member %q exceeds %d bytes", member, isolatedMaxArtifactBytes)
 		}
+		_, err = io.CopyN(dst, tr, hdr.Size)
 		return err
 	}
 }
 
-func requireSHA256(file, expected string) error {
-	actual, err := imageSHA256(file)
-	if err != nil {
-		return err
-	}
-	if actual != expected {
-		return fmt.Errorf("%s SHA-256 %s does not match pinned %s", file, actual, expected)
-	}
-	return nil
-}
-
-func copyExecutable(src, dst string) error {
-	in, err := fsutil.OpenRegularFile(src)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755) // #nosec G302,G304 -- fresh file in a private build context.
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	if err := out.Chmod(0o755); err != nil { // #nosec G302 -- executable copied into the image; COPY preserves this mode.
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
-}
-
-// ensureDockerImage returns tag's image ID, running build first when the tag is absent.
+// ensureDockerImage builds only on a confirmed miss and returns the immutable ID.
 func ensureDockerImage(ctx context.Context, tag string, build func() error) (string, error) {
-	if id, ok, err := dockerImageID(ctx, tag); err != nil || ok {
-		return id, err
+	inspect := func() (string, error) {
+		return runDocker(ctx, nil, "image", "inspect", "--format", "{{.Id}}", tag)
 	}
-	if err := build(); err != nil {
-		return "", fmt.Errorf("build isolated image %s: %w", tag, err)
-	}
-	id, ok, err := dockerImageID(ctx, tag)
-	if err == nil && !ok {
-		err = fmt.Errorf("isolated image %s is missing after build", tag)
-	}
-	return id, err
-}
-
-func dockerImageID(ctx context.Context, tag string) (string, bool, error) {
-	out, err := runDocker(ctx, nil, "image", "inspect", "--format", "{{.Id}}", tag)
-	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "no such image") {
-			return "", false, nil
+	id, err := inspect()
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such image") {
+		if err := build(); err != nil {
+			return "", fmt.Errorf("build isolated image %s: %w", tag, err)
 		}
-		return "", false, err
+		id, err = inspect()
 	}
-	id := strings.TrimSpace(out)
+	if err != nil {
+		return "", err
+	}
 	if !strings.HasPrefix(id, "sha256:") {
-		return "", false, fmt.Errorf("docker image inspect %s returned unexpected ID %q", tag, id)
+		return "", fmt.Errorf("docker image inspect %s returned unexpected ID %q", tag, id)
 	}
-	return id, true, nil
+	return id, nil
 }
 
-func dockerBuild(ctx context.Context, tag, dockerfile, contextDir string) error {
-	_, err := runDocker(ctx, strings.NewReader(dockerfile), "build", "--quiet", "--tag", tag, "--file", "-", contextDir)
+// Keep large build contexts beside the cached provider, off the system temp volume.
+func dockerBuild(ctx context.Context, tag, dockerfile, parent string, files map[string]string) error {
+	dir, err := os.MkdirTemp(parent, ".build-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	for name, src := range files {
+		in, err := fsutil.OpenRegularFile(src)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = in.Close() }()
+		out, err := os.Create(filepath.Join(dir, name)) // #nosec G304 -- fixed filenames in a private build context.
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(out, in)
+		if err := errors.Join(err, out.Close()); err != nil {
+			return err
+		}
+	}
+	_, err = runDocker(ctx, strings.NewReader(dockerfile), "build", "--quiet", "--tag", tag, "--file", "-", dir)
 	return err
 }
 
 func runDocker(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "docker", args...) // #nosec G204 -- fixed docker subcommands with Agent Layer-built arguments.
-	cmd.Stdin = stdin
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	cmd := exec.CommandContext(ctx, "docker", args...) // #nosec G204 -- fixed Docker commands with Agent Layer-built arguments.
+	var stderr bytes.Buffer
+	cmd.Stdin, cmd.Stderr = stdin, &stderr
+	out, err := cmd.Output()
+	if err != nil {
 		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
-	return stdout.String(), nil
+	return strings.TrimSpace(string(out)), nil
 }
