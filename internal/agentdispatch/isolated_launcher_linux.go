@@ -5,61 +5,37 @@ package agentdispatch
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strconv"
 
 	"golang.org/x/sys/unix"
 )
 
-// closeInheritedFDs closes every file descriptor >= 3 that crossed exec into
-// the sandbox bridge without O_CLOEXEC, preventing stray host descriptors from
-// reaching the sandboxed CLI while preserving the Go runtime's own CLOEXEC fds.
+// closeInheritedFDs marks every descriptor beyond the standard streams
+// close-on-exec, so no stray host descriptor reaches the sandboxed CLI.
 func closeInheritedFDs() error {
 	entries, err := os.ReadDir("/proc/self/fd")
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		fd, err := strconv.Atoi(entry.Name())
-		if err != nil || fd < 3 {
-			continue
-		}
-		flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
-		if err != nil {
-			continue
-		}
-		if flags&unix.FD_CLOEXEC == 0 {
-			_ = unix.Close(fd)
+		if fd, err := strconv.Atoi(entry.Name()); err == nil && fd > 2 {
+			unix.CloseOnExec(fd)
 		}
 	}
 	return nil
 }
 
-// newIsolatedMemoryFile stores data in an anonymous kernel memfd rewound to
-// offset 0 so Bubblewrap --ro-bind-data mounts it without touching host disk.
+// newIsolatedMemoryFile returns an anonymous in-memory file holding data at
+// offset 0, which Bubblewrap --ro-bind-data reads without touching host disk.
 func newIsolatedMemoryFile(data []byte) (*os.File, error) {
-	if len(data) == 0 {
-		return nil, errors.New("isolated dispatch credential payload is empty")
-	}
-	if len(data) > isolatedCredentialMaxBytes {
-		return nil, fmt.Errorf("isolated dispatch credential payload exceeds %d bytes", isolatedCredentialMaxBytes)
-	}
 	fd, err := unix.MemfdCreate("al-iso-auth", unix.MFD_CLOEXEC)
 	if err != nil {
 		return nil, fmt.Errorf("create isolated credential descriptor: %w", err)
 	}
-	if fd < 0 {
-		return nil, errors.New("create isolated credential descriptor: invalid file descriptor")
-	}
 	file := os.NewFile(uintptr(fd), "al-iso-auth")
-	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("write isolated credential descriptor: %w", err)
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("rewind isolated credential descriptor: %w", err)
+	if _, err := file.WriteAt(data, 0); err != nil {
+		return nil, errors.Join(fmt.Errorf("write isolated credential descriptor: %w", err), file.Close())
 	}
 	return file, nil
 }

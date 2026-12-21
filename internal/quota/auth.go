@@ -153,13 +153,13 @@ func loadCredential(ctx context.Context, req Request, source Source) (credential
 	var fail failure
 	switch source.Agent {
 	case agentCodex:
-		auth, fail = codexCredential(ctx, s)
+		auth, _, fail = codexCredential(ctx, s)
 	case agentClaude:
 		auth, fail = claudeCredential(ctx, s)
 	case agentGrok:
-		auth, fail = grokCredential(s)
+		auth, fail = grokCredential(s, grokFileCredential)
 	case agentAntigravity:
-		auth, fail = antigravityCredential(ctx, s)
+		auth, _, _, fail = antigravityCredential(ctx, s)
 	case agentMuse:
 		auth, fail = museCredential(s, runtime.GOOS == platformDarwin)
 	}
@@ -373,12 +373,8 @@ func (w *cappedWriter) Write(data []byte) (int, error) {
 func (w *cappedWriter) Len() int      { return w.buf.Len() }
 func (w *cappedWriter) Bytes() []byte { return w.buf.Bytes() }
 
-func codexCredential(ctx context.Context, s credentialSource) (credential, failure) {
-	auth, _, fail := codexCredentialWithRaw(ctx, s)
-	return auth, fail
-}
-
-func codexCredentialWithRaw(ctx context.Context, s credentialSource) (credential, []byte, failure) {
+// codexCredential also returns the selected login record.
+func codexCredential(ctx context.Context, s credentialSource) (credential, []byte, failure) {
 	if s.file != "" {
 		var raw []byte
 		var fail failure

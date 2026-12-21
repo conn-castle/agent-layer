@@ -22,85 +22,68 @@ type grokSession struct {
 	Client    string          `json:"oidc_client_id"`
 }
 
-type grokResolvedSource struct {
-	path      string
-	client    string
-	inline    string
-	modelAuth map[string]string
-}
-
-func resolveGrokSource(s credentialSource) (grokResolvedSource, failure) {
+// grokCredential loads the Grok login for s. stored reads the login file the
+// launch settings select; ordinary selection passes grokFileCredential.
+func grokCredential(s credentialSource, stored func(path, client string) (credential, failure)) (credential, failure) {
+	if s.file != "" {
+		return grokFileCredential(s.file, "")
+	}
 	home := s.value("GROK_HOME")
 	settings, fail := grokSettings(home)
 	if fail.status != "" {
-		return grokResolvedSource{}, fail
+		return credential{}, fail
 	}
 	options := table(settings, "grok_com_config")
 	endpoints := table(settings, "endpoints")
 	authConfig := table(settings, "auth")
 	if s.has("GROK_DEPLOYMENT_KEY") || setting(endpoints, "deployment_key") != "" ||
 		customEndpoint(textFrom(s.value("GROK_CLI_CHAT_PROXY_BASE_URL"), setting(endpoints, "cli_chat_proxy_base_url")), grokBase) {
-		return grokResolvedSource{}, unsupportedAuth(reasonCustomEndpoint)
+		return credential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
 	if textFrom(s.value("GROK_MODELS_BASE_URL"), setting(endpoints, "models_base_url")) != "" ||
 		customEndpoint(textFrom(s.value("GROK_XAI_API_BASE_URL"), setting(endpoints, "xai_api_base_url")), "https://api.x.ai/v1") {
-		return grokResolvedSource{}, nonSubscription("custom_model_endpoint")
+		return credential{}, nonSubscription("custom_model_endpoint")
 	}
 	if textFrom(s.value("GROK_AUTH_PROVIDER_COMMAND"), setting(authConfig, "auth_provider_command"), setting(options, "auth_provider_command")) != "" {
-		return grokResolvedSource{}, unsupportedAuth(reasonCustomAuth)
+		return credential{}, unsupportedAuth(reasonCustomAuth)
 	}
 	oidc := table(options, "oidc")
 	issuer := textFrom(s.value("GROK_OIDC_ISSUER"), setting(oidc, "issuer"), grokIssuer)
 	if strings.TrimRight(issuer, "/") != grokIssuer {
-		return grokResolvedSource{}, unsupportedAuth("enterprise_oidc")
+		return credential{}, unsupportedAuth("enterprise_oidc")
 	}
 	modelAuth := grokModelAuth(settings)
 	model := textFrom(s.model, setting(table(settings, "models"), "default"))
 	if mode := modelAuth[model]; mode != "" {
 		if mode == statusNonSubscription {
-			return grokResolvedSource{}, nonSubscription("model_api_key")
+			return credential{}, nonSubscription("model_api_key")
 		}
-		return grokResolvedSource{}, unsupportedAuth("model_custom_auth")
+		return credential{}, unsupportedAuth("model_custom_auth")
 	}
-	path := filepath.Join(home, authFilename)
-	if override := s.value("GROK_AUTH_PATH"); override != "" {
-		path = s.absolute(override)
-	}
-	return grokResolvedSource{
-		path:      path,
-		client:    textFrom(s.value("GROK_OIDC_CLIENT_ID"), setting(oidc, "client_id")),
-		inline:    s.value("GROK_AUTH"),
-		modelAuth: modelAuth,
-	}, failure{}
-}
-
-func grokCredential(s credentialSource) (credential, failure) {
-	if s.file != "" {
-		return grokFileCredential(s.file, "")
-	}
-	src, fail := resolveGrokSource(s)
-	if fail.status != "" {
-		return credential{}, fail
-	}
+	client := textFrom(s.value("GROK_OIDC_CLIENT_ID"), setting(oidc, "client_id"))
 	var auth credential
-	if src.inline != "" {
+	if inline := s.value("GROK_AUTH"); inline != "" {
 		var data grokSession
-		if json.Unmarshal([]byte(src.inline), &data) != nil {
+		if json.Unmarshal([]byte(inline), &data) != nil {
 			return credential{}, unsupportedAuth(reasonCustomAuth)
 		}
-		if src.client != "" && data.Client != src.client {
+		if client != "" && data.Client != client {
 			return credential{}, unsupportedAuth(reasonCustomAuth)
 		}
 		auth, fail = parseGrokSession(data)
 	} else {
-		auth, fail = grokFileCredential(src.path, src.client)
-		auth.native = s.native(filepath.Dir(src.path), grok.EnvAuthPath, src.path)
+		path := filepath.Join(home, authFilename)
+		if override := s.value("GROK_AUTH_PATH"); override != "" {
+			path = s.absolute(override)
+		}
+		auth, fail = stored(path, client)
+		auth.native = s.native(filepath.Dir(path), grok.EnvAuthPath, path)
 	}
 	// The installed CLI uses an active session ahead of an API-key fallback.
 	if fail.reason == reasonMissingCredential && s.has("XAI_API_KEY", "GROK_CODE_XAI_API_KEY") {
 		return credential{}, nonSubscription(reasonAPIKey)
 	}
-	auth.modelAuth = src.modelAuth
+	auth.modelAuth = modelAuth
 	return auth, fail
 }
 

@@ -14,12 +14,9 @@ const (
 
 var antigravityKeyringRead = readKeyring
 
-func antigravityCredential(ctx context.Context, s credentialSource) (credential, failure) {
-	auth, _, _, fail := antigravityCredentialWithRaw(ctx, s)
-	return auth, fail
-}
-
-func antigravityCredentialWithRaw(ctx context.Context, s credentialSource) (credential, []byte, string, failure) {
+// antigravityCredential also returns the selected login record and the name of
+// the native file it was read from, empty for a keyring login.
+func antigravityCredential(ctx context.Context, s credentialSource) (credential, []byte, string, failure) {
 	var useCredits *bool
 	canRenew := true
 	path := s.file
@@ -44,8 +41,7 @@ func antigravityCredentialWithRaw(ctx context.Context, s credentialSource) (cred
 		useCredits = settings.UseCredits
 	}
 	raw, fail := credentialFile(path)
-	lockDir := filepath.Dir(path)
-	name := filepath.Base(path)
+	lockDir, name := filepath.Dir(path), filepath.Base(path)
 	if s.file == "" && fail.reason == reasonMissingCredential {
 		name = "antigravity-oauth-token"
 		raw, fail = credentialFile(filepath.Join(lockDir, name))

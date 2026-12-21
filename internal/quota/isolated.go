@@ -1,11 +1,9 @@
 package quota
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"path"
 	"path/filepath"
 	"slices"
@@ -30,51 +28,19 @@ type IsolatedCredentialRequest struct {
 }
 
 // IsolatedCredential holds a client's minimum in-memory subscription login
-// material and its location relative to a private home directory. Its payload
-// bytes are unexported and redacted from formatting, logging, and serialization.
+// material and its location relative to a private home directory. The payload
+// is unexported so encoders skip it.
 type IsolatedCredential struct {
 	RelativePath string
 	data         []byte
 }
 
-// Bytes returns a copy of the projected credential payload.
-func (c IsolatedCredential) Bytes() []byte {
-	return bytes.Clone(c.data)
-}
+// Bytes returns the projected credential payload.
+func (c IsolatedCredential) Bytes() []byte { return c.data }
 
-// Clear overwrites the in-memory credential payload.
-func (c *IsolatedCredential) Clear() {
-	clear(c.data)
-	c.data = nil
-}
-
-// String redacts credential bytes so formatting never exposes secrets.
-func (c IsolatedCredential) String() string {
-	return fmt.Sprintf("IsolatedCredential{RelativePath:%q, Bytes:%d}", c.RelativePath, len(c.data))
-}
-
-// GoString redacts credential bytes so %#v formatting never exposes secrets.
-func (c IsolatedCredential) GoString() string { return c.String() }
-
-// MarshalJSON serializes only non-secret metadata so JSON encoding never exposes secrets.
-func (c IsolatedCredential) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		RelativePath string `json:"relative_path"`
-		Bytes        int    `json:"bytes"`
-	}{RelativePath: c.RelativePath, Bytes: len(c.data)})
-}
-
-// MarshalText serializes only the redacted summary so text encoders never expose secrets.
-func (c IsolatedCredential) MarshalText() ([]byte, error) {
-	return []byte(c.String()), nil
-}
-
-// LogValue redacts credential bytes for structured slog logging.
-func (c IsolatedCredential) LogValue() slog.Value {
-	return slog.GroupValue(
-		slog.String("relative_path", c.RelativePath),
-		slog.Int("bytes", len(c.data)),
-	)
+// Format redacts the payload under every formatting verb.
+func (c IsolatedCredential) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "IsolatedCredential{%s, %d bytes}", c.RelativePath, len(c.data))
 }
 
 // IsolatedCredentialError reports why isolated credential selection failed
@@ -98,22 +64,13 @@ func (e *IsolatedCredentialError) Unwrap() error { return e.err }
 // the minimum subscription login material in memory with its path relative to
 // a private home directory.
 func SelectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest) (IsolatedCredential, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		fail := contextFailure(ctx)
-		return IsolatedCredential{}, &IsolatedCredentialError{Agent: req.Agent, Status: fail.status, Reason: fail.reason, err: ctxErr}
-	}
 	cred, fail := selectIsolatedCredential(ctx, req)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		cred.Clear()
+	ctxErr := ctx.Err()
+	if ctxErr != nil {
 		fail = contextFailure(ctx)
-		return IsolatedCredential{}, &IsolatedCredentialError{Agent: req.Agent, Status: fail.status, Reason: fail.reason, err: ctxErr}
 	}
 	if fail.status != "" {
-		cred.Clear()
-		return IsolatedCredential{}, &IsolatedCredentialError{Agent: req.Agent, Status: fail.status, Reason: fail.reason}
+		return IsolatedCredential{}, &IsolatedCredentialError{Agent: req.Agent, Status: fail.status, Reason: fail.reason, err: ctxErr}
 	}
 	return cred, nil
 }
@@ -206,11 +163,11 @@ func isolatedJSON(relativePath string, payload any) (IsolatedCredential, failure
 }
 
 func isolatedClaude(ctx context.Context, s credentialSource, check isolatedFreshness) (IsolatedCredential, failure) {
-	stored, fail := claudeStoredCredential(ctx, s, claudeKeyringRead())
+	auth, raw, fail := claudeStoredCredential(ctx, s, claudeKeyringRead())
 	if fail.status != "" {
 		return IsolatedCredential{}, fail
 	}
-	if stored.token != "" {
+	if auth.token != "" {
 		// CLAUDE_CODE_OAUTH_TOKEN replaces the stored subscription login.
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
 	}
@@ -221,7 +178,7 @@ func isolatedClaude(ctx context.Context, s credentialSource, check isolatedFresh
 		SubscriptionType string          `json:"subscriptionType,omitempty"`
 		RateLimitTier    string          `json:"rateLimitTier,omitempty"`
 	}
-	if fail := decodeMember(stored.raw, &oauth, "claudeAiOauth"); fail.status != "" {
+	if fail := decodeMember(raw, &oauth, "claudeAiOauth"); fail.status != "" {
 		return IsolatedCredential{}, fail
 	}
 	if oauth.AccessToken == "" {
@@ -239,7 +196,7 @@ func isolatedClaude(ctx context.Context, s credentialSource, check isolatedFresh
 }
 
 func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshness) (IsolatedCredential, failure) {
-	auth, raw, fail := codexCredentialWithRaw(ctx, s)
+	auth, raw, fail := codexCredential(ctx, s)
 	if fail.status != "" {
 		return IsolatedCredential{}, fail
 	}
@@ -283,7 +240,7 @@ func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshn
 }
 
 func isolatedAntigravity(ctx context.Context, s credentialSource, check isolatedFreshness) (IsolatedCredential, failure) {
-	_, raw, name, fail := antigravityCredentialWithRaw(ctx, s)
+	_, raw, name, fail := antigravityCredential(ctx, s)
 	if fail.status != "" {
 		return IsolatedCredential{}, fail
 	}
@@ -325,56 +282,48 @@ func isolatedAntigravity(ctx context.Context, s credentialSource, check isolated
 }
 
 func isolatedGrok(s credentialSource, check isolatedFreshness) (IsolatedCredential, failure) {
-	src, fail := resolveGrokSource(s)
-	if fail.status != "" {
-		return IsolatedCredential{}, fail
-	}
-	if src.inline != "" {
+	var cred IsolatedCredential
+	stored := false
+	_, fail := grokCredential(s, func(file, client string) (credential, failure) {
+		stored = true
+		var fail failure
+		cred, fail = isolatedGrokFile(file, client, check)
+		return credential{}, fail
+	})
+	if fail.status == "" && !stored {
 		// An inline GROK_AUTH session replaces the stored subscription login.
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
 	}
-	raw, fail := credentialFile(src.path)
+	return cred, fail
+}
+
+func isolatedGrokFile(file, client string, check isolatedFreshness) (IsolatedCredential, failure) {
+	raw, fail := credentialFile(file)
 	if fail.status != "" {
-		if fail.reason == reasonMissingCredential && s.has("XAI_API_KEY", "GROK_CODE_XAI_API_KEY") {
-			return IsolatedCredential{}, nonSubscription(reasonAPIKey)
-		}
 		return IsolatedCredential{}, fail
 	}
 	var entries map[string]json.RawMessage
-	if json.Unmarshal(raw, &entries) != nil || entries == nil {
+	if json.Unmarshal(raw, &entries) != nil {
 		return IsolatedCredential{}, invalidCredentials()
 	}
-	var slot string
-	if src.client != "" {
-		slot = grokIssuer + "::" + src.client
-		if rawJSONAbsent(entries[slot]) {
-			if s.has("XAI_API_KEY", "GROK_CODE_XAI_API_KEY") {
-				return IsolatedCredential{}, nonSubscription(reasonAPIKey)
-			}
-			return IsolatedCredential{}, missingCredentials()
+	// Isolation is strict: a second first-party slot is ambiguous even when its
+	// metadata is mismatched and ordinary selection would skip it.
+	var slot, clientID string
+	for candidate := range entries {
+		issuer, id, ok := strings.Cut(candidate, "::")
+		if !ok || issuer != grokIssuer || id == "" || client != "" && id != client {
+			continue
 		}
-	} else {
-		// Isolation is strict: any ambiguity among first-party OIDC slots fails
-		// closed, even when another slot under the issuer has mismatched metadata.
-		for candidate := range entries {
-			issuer, id, ok := strings.Cut(candidate, "::")
-			if !ok || issuer != grokIssuer || id == "" {
-				continue
-			}
-			if slot != "" {
-				return IsolatedCredential{}, unsupportedAuth(reasonAmbiguousSlot)
-			}
-			slot = candidate
+		if slot != "" {
+			return IsolatedCredential{}, unsupportedAuth(reasonAmbiguousSlot)
 		}
-		if slot == "" {
-			if len(entries) > 0 {
-				return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
-			}
-			if s.has("XAI_API_KEY", "GROK_CODE_XAI_API_KEY") {
-				return IsolatedCredential{}, nonSubscription(reasonAPIKey)
-			}
-			return IsolatedCredential{}, missingCredentials()
+		slot, clientID = candidate, id
+	}
+	if slot == "" {
+		if client == "" && len(entries) > 0 {
+			return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
 		}
+		return IsolatedCredential{}, missingCredentials()
 	}
 	var session struct {
 		Key       string          `json:"key"`
@@ -383,16 +332,13 @@ func isolatedGrok(s credentialSource, check isolatedFreshness) (IsolatedCredenti
 		ClientID  string          `json:"oidc_client_id"`
 		ExpiresAt json.RawMessage `json:"expires_at"`
 	}
-	if rawJSONAbsent(entries[slot]) || json.Unmarshal(entries[slot], &session) != nil {
-		return IsolatedCredential{}, invalidCredentials()
+	if fail := decodeMember(raw, &session, slot); fail.status != "" {
+		return IsolatedCredential{}, fail
 	}
-	_, clientID, _ := strings.Cut(slot, "::")
 	if session.ClientID != "" && session.ClientID != clientID || customEndpoint(session.Issuer, grokIssuer) {
 		return IsolatedCredential{}, invalidCredentials()
 	}
-	if _, fail := parseGrokSession(grokSession{
-		Key: session.Key, Mode: session.Mode, Issuer: session.Issuer, Client: session.ClientID,
-	}); fail.status != "" {
+	if _, fail := parseGrokSession(grokSession{Key: session.Key, Mode: session.Mode}); fail.status != "" {
 		return IsolatedCredential{}, fail
 	}
 	exp, fail := check.expiry(session.ExpiresAt, session.Key)
@@ -400,8 +346,7 @@ func isolatedGrok(s credentialSource, check isolatedFreshness) (IsolatedCredenti
 		return IsolatedCredential{}, fail
 	}
 	session.ExpiresAt, _ = exp.MarshalJSON()
-	session.Issuer = grokIssuer
-	session.ClientID = clientID
+	session.Issuer, session.ClientID = grokIssuer, clientID
 	return isolatedJSON(path.Join(".grok", authFilename), map[string]any{slot: session})
 }
 

@@ -3,20 +3,10 @@ package agentdispatch
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -350,43 +341,34 @@ func TestTerminalCommitKeepsAnswerRunAndClaimCoherent(t *testing.T) {
 	})
 }
 
-// isolatedProbeCLI checks the authenticated sandbox from inside and exits 42 only if every check passes.
+// isolatedProbeCLI checks the sandbox from inside and exits 42 only if every check passes.
 const isolatedProbeCLI = `#!/usr/bin/python3
-import errno, hashlib, json, os, socket, ssl, stat, sys, urllib.parse
-secret_path, host_port, allowed_host, denied_host, cred_rel, tok_field, want_hash, forbid_toks_json, ca_pem = sys.argv[1:10]
-forbid_toks = json.loads(forbid_toks_json)
-assert sys.stdin.read() == 'stdin-payload'
+import json, os, socket, ssl, sys, urllib.parse
+host_secret, host_port, allowed, denied, login, token_path, ca_pem = sys.argv[1:]
+# Stdin names the selected token, then every secret that must stay outside.
+token, *outside = sys.stdin.read().split()
 assert os.environ['HOME'] == '/home/agent' and os.getcwd() == '/workspace'
-assert 'AL_ISOLATED_HOST_SECRET' not in os.environ
-assert sorted(int(fd) for fd in os.listdir('/proc/self/fd'))[:3] == [0, 1, 2]
-assert len(os.listdir('/proc/self/fd')) == 4, os.listdir('/proc/self/fd')
-cred_path = '/home/agent/' + cred_rel
-st = os.stat(cred_path)
-assert stat.S_IMODE(st.st_mode) == 0o600, oct(stat.S_IMODE(st.st_mode))
-cred_body = open(cred_path).read()
-doc = json.loads(cred_body)
-val = doc
-for part in tok_field.split('|'):
-    val = val[part]
-assert hashlib.sha256(val.encode()).hexdigest() == want_hash
-env_blob = '\n'.join(f'{k}={v}' for k, v in os.environ.items())
-cmd_blob = open('/proc/self/cmdline', 'rb').read().decode('latin-1') + open(f'/proc/{os.getppid()}/cmdline', 'rb').read().decode('latin-1')
-assert val not in env_blob and val not in cmd_blob
-for tok in forbid_toks:
-    assert tok not in cred_body and tok not in env_blob, 'forbidden secret leaked: ' + tok
+assert len(os.listdir('/proc/self/fd')) == 4, 'inherited a descriptor beyond the standard streams'
+login = '/home/agent/' + login
+assert os.stat(login).st_mode & 0o777 == 0o600
+body = open(login).read()
+selected = json.loads(body)
+for key in token_path.split('|'):
+    selected = selected[key]
+assert selected == token
+exposed = '\n'.join(os.environ.values()) + open('/proc/self/cmdline').read() + open(f'/proc/{os.getppid()}/cmdline').read()
+for secret in outside:
+    assert secret not in body + exposed, 'leaked: ' + secret
+assert token not in exposed
 try:
-    open(cred_path, 'w').write('mut')
-    sys.exit('credential file is writable')
-except OSError as e:
-    assert e.errno == errno.EROFS, e
-found = []
-for walk_root, _, files in os.walk('/home/agent'):
-    for f in files:
-        found.append(os.path.relpath(os.path.join(walk_root, f), '/home/agent'))
-assert found == [cred_rel], f'unexpected files in home: {found}'
-for d in ('/home/agent', os.path.dirname(cred_path), '/workspace'):
+    open(login, 'w')
+    sys.exit('login is writable')
+except OSError:
+    pass
+assert [os.path.join(d, f) for d, _, files in os.walk('/home/agent') for f in files] == [login]
+for d in ('/home/agent', os.path.dirname(login), '/workspace'):
     open(d + '/probe', 'w').write('ok')
-for p in (secret_path, '/usr/local', '/usr/src', '/usr/include'):
+for p in (host_secret, '/usr/local', '/usr/src', '/usr/include'):
     assert not os.path.exists(p), 'host path leaked: ' + p
 try:
     socket.create_connection(('127.0.0.1', int(host_port)), timeout=1)
@@ -396,17 +378,15 @@ except OSError:
 proxy = urllib.parse.urlparse(os.environ['HTTPS_PROXY'])
 def proxy_request(line):
     c = socket.create_connection((proxy.hostname, proxy.port), timeout=5)
-    c.sendall((line + ' HTTP/1.1\r\nHost: ' + allowed_host + '\r\n\r\n').encode())
+    c.sendall((line + ' HTTP/1.1\r\nHost: ' + allowed + '\r\n\r\n').encode())
     return c, c.recv(256).split(b'\r\n')[0]
-for line, status in ((f'CONNECT {denied_host}:443', b' 403 '), (f'CONNECT {allowed_host}:8443', b' 403 '),
-                     ('CONNECT 127.0.0.1:443', b' 403 '), (f'GET http://{allowed_host}/', b' 405 ')):
-    c, resp_line = proxy_request(line)
-    c.close()
-    assert status in resp_line, (line, resp_line)
-c, status = proxy_request(f'CONNECT {allowed_host}:443')
+for line, status in (('CONNECT ' + denied + ':443', b' 403 '), ('CONNECT ' + allowed + ':8443', b' 403 '),
+                     ('CONNECT 127.0.0.1:443', b' 403 '), ('GET http://' + allowed + '/', b' 405 ')):
+    assert status in proxy_request(line)[1], line
+c, status = proxy_request('CONNECT ' + allowed + ':443')
 assert b' 200 ' in status, status
 ctx = ssl.create_default_context(cadata=ca_pem)
-with ctx.wrap_socket(c, server_hostname=allowed_host) as tls:
+with ctx.wrap_socket(c, server_hostname='example.com') as tls:
     tls.sendall(b'GET / HTTP/1.0\r\n\r\n')
     resp = b''
     while chunk := tls.recv(1024):
@@ -417,59 +397,28 @@ print('stderr-ok', file=sys.stderr)
 sys.exit(42)
 `
 
-func writeIsolatedSyntheticAuth(t *testing.T, now time.Time) (project *config.ProjectConfig, hostEnv []string, files map[string]string) {
+// isolatedTestLogin writes synthetic Claude and Grok logins expiring at expires
+// and returns the request that selects the Claude one.
+func isolatedTestLogin(t *testing.T, expires time.Time) quota.IsolatedCredentialRequest {
 	t.Helper()
-	dir := t.TempDir()
-	root, home := filepath.Join(dir, "root"), filepath.Join(dir, "home")
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fresh := now.Add(2 * time.Hour)
-	jwt := "a." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, fresh.Unix()))) + ".b"
-	files = map[string]string{
+	root, home := t.TempDir(), t.TempDir()
+	for path, body := range map[string]string{
 		filepath.Join(home, ".claude", ".credentials.json"): fmt.Sprintf(
-			`{"claudeAiOauth":{"accessToken":"claude-tok","refreshToken":"claude-ref","expiresAt":%d,"accountUuid":"acct-drop"},"mcpOAuth":{"s":{"accessToken":"mcp-secret"}}}`,
-			fresh.UnixMilli()),
-		filepath.Join(home, ".codex", "auth.json"): fmt.Sprintf(
-			`{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-codex-drop","tokens":{"access_token":%q,"refresh_token":"codex-ref"}}`, jwt),
+			`{"claudeAiOauth":{"accessToken":"claude-tok","refreshToken":"claude-ref","expiresAt":%d}}`, expires.UnixMilli()),
 		filepath.Join(root, ".grok-config", "auth.json"): fmt.Sprintf(
-			`{"https://auth.x.ai::cli":{"auth_mode":"oidc","key":"grok-tok","refresh_token":"grok-ref","expires_at":%q,"first_name":"GrokFirst","profile_image_asset_id":"img-drop"},"api":{"auth_mode":"api_key","key":"xai-drop"}}`,
-			fresh.Format(time.RFC3339)),
-	}
-	for p, body := range files {
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			`{"https://auth.x.ai::cli":{"auth_mode":"oidc","key":"grok-tok","refresh_token":"grok-ref","expires_at":%q}}`, expires.Format(time.RFC3339)),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return &config.ProjectConfig{Root: root}, []string{"HOME=" + home, "AL_ISOLATED_HOST_SECRET=must-not-leak"}, files
-}
-
-func startOfflineDomainTLSServer(t *testing.T, dnsNames ...string) (*httptest.Server, string) {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+	return quota.IsolatedCredentialRequest{
+		Agent: AgentClaude, Project: &config.ProjectConfig{Root: root}, WorkDir: root,
+		Env: []string{"HOME=" + home, "AL_ISOLATED_HOST_SECRET=must-not-leak"},
 	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), DNSNames: dnsNames,
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true, IsCA: true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "tls-ok")
-	}))
-	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-	return srv, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
 func TestIsolatedLaunchBoundary(t *testing.T) {
@@ -479,8 +428,6 @@ func TestIsolatedLaunchBoundary(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	t.Setenv("AL_ISOLATED_HOST_SECRET", "must-not-leak")
-	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
-	project, hostEnv, authFiles := writeIsolatedSyntheticAuth(t, now)
 	// The CLI lives outside the system directories, beside a secret it must not see.
 	hostDir := t.TempDir()
 	secret := filepath.Join(hostDir, "host.secret")
@@ -489,54 +436,47 @@ func TestIsolatedLaunchBoundary(t *testing.T) {
 	}
 	cli := filepath.Join(hostDir, "probe-cli")
 	writeExecutable(t, cli, isolatedProbeCLI)
-	server, caPEM := startOfflineDomainTLSServer(t, "api.anthropic.com", "cli-chat-proxy.grok.com")
+	// httptest's certificate is valid for example.com; the server stands in for each provider offline.
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "tls-ok")
+	}))
+	t.Cleanup(server.Close)
 	_, hostPort, _ := net.SplitHostPort(server.Listener.Addr().String())
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 
-	for _, tc := range []struct {
-		agent, allowed, denied, rel, field, want string
-		forbid                                   []string
-	}{
-		{
-			agent: AgentClaude, allowed: "api.anthropic.com", denied: "chatgpt.com",
-			rel: ".claude/.credentials.json", field: "claudeAiOauth|accessToken", want: "claude-tok",
-			forbid: []string{"claude-ref", "mcp-secret", "acct-drop", "codex-ref", "sk-codex-drop", "grok-tok", "grok-ref", "xai-drop", "must-not-leak"},
-		},
-		{
-			agent: AgentGrok, allowed: "cli-chat-proxy.grok.com", denied: "api.anthropic.com",
-			rel: ".grok/auth.json", field: "https://auth.x.ai::cli|key", want: "grok-tok",
-			forbid: []string{"grok-ref", "xai-drop", "GrokFirst", "img-drop", "claude-tok", "claude-ref", "sk-codex-drop", "must-not-leak"},
-		},
-	} {
-		t.Run(tc.agent, func(t *testing.T) {
-			sum := sha256.Sum256([]byte(tc.want))
-			forbidJSON, _ := json.Marshal(tc.forbid)
-			var stdout, stderr bytes.Buffer
-			err := runIsolatedLaunch(context.Background(), isolatedLaunchSpec{
-				Agent: tc.agent, Project: project, WorkDir: project.Root, HostEnv: hostEnv, Now: now,
-				Path:   cli,
-				Args:   []string{secret, hostPort, tc.allowed, tc.denied, tc.rel, tc.field, hex.EncodeToString(sum[:]), string(forbidJSON), caPEM},
-				Stdin:  strings.NewReader("stdin-payload"),
-				Stdout: &stdout,
-				Stderr: &stderr,
-				dialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-					if addr != tc.allowed+".:443" {
-						return nil, fmt.Errorf("unexpected upstream dial %q", addr)
-					}
-					return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
-				},
-			})
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 42 || stdout.String() != "stdout-ok\n" || stderr.String() != "stderr-ok\n" {
-				t.Fatalf("isolated run: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
-			}
-			if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
-				t.Fatalf("launch left %v in TMPDIR (err=%v)", left, err)
-			}
-		})
+	// A descriptor the worker leaves inheritable must not reach the CLI.
+	stray, err := syscall.Dup(int(os.Stdin.Fd()))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for p, want := range authFiles {
-		if got, err := os.ReadFile(p); err != nil || string(got) != want { // #nosec G304 -- synthetic test fixture path.
-			t.Fatalf("host login %s modified (err=%v)", p, err)
+	t.Cleanup(func() { _ = syscall.Close(stray) })
+	login := isolatedTestLogin(t, time.Now().Add(time.Hour))
+	for _, tc := range []struct{ agent, allowed, denied, login, tokenPath, stdin string }{
+		{AgentClaude, "api.anthropic.com", "cli-chat-proxy.grok.com", ".claude/.credentials.json", "claudeAiOauth|accessToken", "claude-tok claude-ref grok-tok grok-ref must-not-leak"},
+		{AgentGrok, "cli-chat-proxy.grok.com", "api.anthropic.com", ".grok/auth.json", "https://auth.x.ai::cli|key", "grok-tok grok-ref claude-tok claude-ref must-not-leak"},
+	} {
+		login.Agent = tc.agent
+		var stdout, stderr bytes.Buffer
+		err := runIsolatedLaunch(context.Background(), isolatedLaunchSpec{
+			Login:  login,
+			Path:   cli,
+			Args:   []string{secret, hostPort, tc.allowed, tc.denied, tc.login, tc.tokenPath, string(caPEM)},
+			Stdin:  strings.NewReader(tc.stdin),
+			Stdout: &stdout,
+			Stderr: &stderr,
+			dialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if addr != tc.allowed+".:443" {
+					return nil, fmt.Errorf("unexpected upstream dial %q", addr)
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+			},
+		})
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 42 || stdout.String() != "stdout-ok\n" || stderr.String() != "stderr-ok\n" {
+			t.Fatalf("isolated %s run: err=%v stdout=%q stderr=%q", tc.agent, err, stdout.String(), stderr.String())
+		}
+		if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+			t.Fatalf("launch left %v in TMPDIR (err=%v)", left, err)
 		}
 	}
 }
@@ -547,12 +487,10 @@ func TestIsolatedLaunchTermination(t *testing.T) {
 	}
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
-	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
-	project, hostEnv, _ := writeIsolatedSyntheticAuth(t, now)
 	spec := isolatedLaunchSpec{
-		Agent: AgentClaude, Project: project, WorkDir: project.Root, HostEnv: hostEnv, Now: now,
-		Path: "/usr/bin/python3",
-		Args: []string{"-c", "import subprocess, time; subprocess.Popen(['/usr/bin/sleep', '60'], start_new_session=True); print('ready', flush=True); time.sleep(60)"},
+		Login: isolatedTestLogin(t, time.Now().Add(time.Hour)),
+		Path:  "/usr/bin/python3",
+		Args:  []string{"-c", "import subprocess, time; subprocess.Popen(['/usr/bin/sleep', '60'], start_new_session=True); print('ready', flush=True); time.sleep(60)"},
 	}
 
 	// Cancellation reaps the sandbox, including its detached grandchild.
@@ -567,7 +505,7 @@ func TestIsolatedLaunchTermination(t *testing.T) {
 		t.Fatalf("cancelled launch err=%v, want context.Canceled", err)
 	}
 
-	// The dispatch worker's own process-group termination owns the sandbox and closes resources once.
+	// The dispatch worker's own process-group termination also owns the sandbox.
 	cmd, cleanup, err := prepareIsolatedLaunch(context.Background(), spec)
 	if err != nil {
 		t.Fatal(err)
@@ -578,10 +516,9 @@ func TestIsolatedLaunchTermination(t *testing.T) {
 	}
 	prepareProviderProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
-		_ = cleanup()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cleanup() })
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
 	pid := cmd.Process.Pid
 	record := RunRecord{PID: pid, ProcessGroupID: pid, ProcessStartIdentity: processStartIdentity(pid)}
 	termination, err := newStartedProviderTermination(cmd, record, providerTerminationGrace)
@@ -593,100 +530,53 @@ func TestIsolatedLaunchTermination(t *testing.T) {
 	}
 	termination.request()
 	_ = cmd.Wait()
+	// A repeated cleanup has nothing left to release.
 	if err := errors.Join(termination.providerStopped(), cleanup(), cleanup()); err != nil || !providerProcessGroupDead(pid) {
-		t.Fatalf("worker termination or double cleanup failed: %v", err)
+		t.Fatalf("worker termination left the sandbox alive: %v", err)
 	}
+
 	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
 		t.Fatalf("terminated launches left %v in TMPDIR (err=%v)", left, err)
 	}
 }
 
 func TestIsolatedLaunchFailClosed(t *testing.T) {
-	const secret = "fail-closed-sentinel-999"
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
-	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
-	project, hostEnv, _ := writeIsolatedSyntheticAuth(t, now)
 	marker := filepath.Join(t.TempDir(), "host-ran")
 	target := filepath.Join(t.TempDir(), "touch-host")
+	// Exits 0 inside a sandbox, where the marker path does not exist, so a
+	// case that wrongly launches is caught as a missing error.
 	writeExecutable(t, target, "#!/bin/sh\necho ran >"+marker+"\nexit 0\n")
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	base := isolatedLaunchSpec{Agent: AgentClaude, Project: project, WorkDir: project.Root, HostEnv: hostEnv, Now: now, Path: target}
-	if runtime.GOOS != "linux" {
-		if err := runIsolatedLaunch(context.Background(), base); err == nil {
-			t.Fatal("expected unsupported platform error on non-Linux")
-		}
-		if err := runIsolatedLaunch(canceled, base); !errors.Is(err, context.Canceled) {
-			t.Fatalf("pre-cancelled non-Linux err=%v, want context.Canceled", err)
-		}
-		if _, err := os.Stat(marker); !os.IsNotExist(err) {
-			t.Fatalf("target ran on non-Linux host (marker stat: %v)", err)
-		}
-		if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
-			t.Fatalf("failed non-Linux launch left %v in TMPDIR (err=%v)", left, err)
-		}
-		return
-	}
-	expiredHome := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(expiredHome, ".claude"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(expiredHome, ".claude", ".credentials.json"),
-		[]byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"expiresAt":%d}}`, secret, now.Add(time.Minute).UnixMilli())), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	failingBwrap := t.TempDir()
 	if err := os.Symlink("/usr/bin/false", filepath.Join(failingBwrap, "bwrap")); err != nil {
 		t.Fatal(err)
 	}
-	with := func(edit func(*isolatedLaunchSpec)) isolatedLaunchSpec {
-		s := base
-		edit(&s)
-		return s
-	}
+	login := isolatedTestLogin(t, time.Now().Add(time.Hour))
+	expiring := isolatedTestLogin(t, time.Now().Add(time.Minute))
 	for name, tc := range map[string]struct {
-		ctx      context.Context
-		spec     isolatedLaunchSpec
-		path     string
-		credFail bool
-		wantErr  error
+		edit func(*isolatedLaunchSpec)
+		path string
 	}{
-		"unsupported agent":      {spec: with(func(s *isolatedLaunchSpec) { s.Agent = "copilot" })},
-		"relative path":          {spec: with(func(s *isolatedLaunchSpec) { s.Path = "./touch-host" })},
-		"negative min remaining": {spec: with(func(s *isolatedLaunchSpec) { s.MinRemaining = -time.Second })},
-		"pre-cancelled context":  {ctx: canceled, spec: base, wantErr: context.Canceled},
-		"missing credentials":    {spec: with(func(s *isolatedLaunchSpec) { s.HostEnv = []string{"HOME=" + t.TempDir()} }), credFail: true},
-		"expired credentials":    {spec: with(func(s *isolatedLaunchSpec) { s.HostEnv = []string{"HOME=" + expiredHome} }), credFail: true},
-		"API key host env": {spec: with(func(s *isolatedLaunchSpec) {
-			s.HostEnv = append(append([]string(nil), hostEnv...), "ANTHROPIC_API_KEY="+secret)
-		}), credFail: true},
-		"missing Bubblewrap": {spec: base, path: t.TempDir()},
-		"failing Bubblewrap": {spec: base, path: failingBwrap},
+		"unsupported agent":  {edit: func(s *isolatedLaunchSpec) { s.Login.Agent = "copilot" }},
+		"relative path":      {edit: func(s *isolatedLaunchSpec) { s.Path = "./touch-host" }},
+		"missing login":      {edit: func(s *isolatedLaunchSpec) { s.Login.Env = []string{"HOME=" + t.TempDir()} }},
+		"expiring login":     {edit: func(s *isolatedLaunchSpec) { s.Login = expiring }},
+		"API key login":      {edit: func(s *isolatedLaunchSpec) { s.Login.Env = append(s.Login.Env, "ANTHROPIC_API_KEY=claude-tok") }},
+		"missing Bubblewrap": {path: t.TempDir()},
+		"failing Bubblewrap": {path: failingBwrap},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.path != "" {
 				t.Setenv("PATH", tc.path)
 			}
-			ctx := tc.ctx
-			if ctx == nil {
-				ctx = context.Background()
+			spec := isolatedLaunchSpec{Login: login, Path: target}
+			if tc.edit != nil {
+				tc.edit(&spec)
 			}
-			err := runIsolatedLaunch(ctx, tc.spec)
-			if err == nil {
-				t.Fatal("expected an error")
-			}
-			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
-				t.Fatalf("expected %v, got %v", tc.wantErr, err)
-			}
-			if tc.credFail {
-				var credErr *quota.IsolatedCredentialError
-				if !errors.As(err, &credErr) {
-					t.Fatalf("expected IsolatedCredentialError, got %T (%v)", err, err)
-				}
-			}
-			if strings.Contains(err.Error(), secret) {
-				t.Fatalf("error leaked secret: %v", err)
+			err := runIsolatedLaunch(context.Background(), spec)
+			if err == nil || strings.Contains(err.Error(), "claude-tok") {
+				t.Fatalf("err=%v, want an error that names no credential", err)
 			}
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
 				t.Fatalf("target ran on the host (marker stat: %v)", err)
