@@ -1181,23 +1181,38 @@ func benchmarkAntigravityOAuthCredential(ctx context.Context, repoRoot string) (
 func readSystemAntigravityOAuthCredential(ctx context.Context) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, authenticationPreflightTimeout)
 	defer cancel()
-	command, err := antigravityKeyringCommand(ctx, runtime.GOOS)
-	if err != nil {
-		return nil, err
+	// Antigravity CLI 1.6+ stores its macOS Keychain login under a unified
+	// account; earlier releases used the legacy account name.
+	const legacyAccount = "antigravity"
+	accounts := []string{legacyAccount}
+	if benchmarkHostOS == platformDarwin {
+		accounts = []string{"antigravity-unified", legacyAccount}
 	}
-	output, err := command.Output()
-	if err != nil {
-		return nil, fmt.Errorf("antigravity OAuth authentication is unavailable from the Agent Layer system keyring; sign in with `al antigravity` or provide %s or %s", antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
+	for _, account := range accounts {
+		command, err := antigravityKeyringCommand(ctx, benchmarkHostOS, account)
+		if err != nil {
+			return nil, err
+		}
+		output, err := command.Output()
+		if err == nil {
+			return bytes.TrimSpace(output), nil
+		}
+		// Only security's errSecItemNotFound exit status (44) proves absence;
+		// a denied or failed lookup must not select another account.
+		var status *exec.ExitError
+		if !errors.As(err, &status) || status.ExitCode() != 44 {
+			break
+		}
 	}
-	return bytes.TrimSpace(output), nil
+	return nil, fmt.Errorf("antigravity OAuth authentication is unavailable from the Agent Layer system keyring; sign in with `al antigravity` or provide %s or %s", antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
 }
 
-func antigravityKeyringCommand(ctx context.Context, goos string) (*exec.Cmd, error) {
+func antigravityKeyringCommand(ctx context.Context, goos, account string) (*exec.Cmd, error) {
 	switch goos {
 	case platformDarwin:
-		return exec.CommandContext(ctx, "security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"), nil // #nosec G204 -- fixed native keyring lookup.
+		return exec.CommandContext(ctx, "security", "find-generic-password", "-s", "gemini", "-a", account, "-w"), nil // #nosec G204 -- fixed native keyring lookup.
 	case platformLinux:
-		return exec.CommandContext(ctx, "secret-tool", "lookup", "service", "gemini", "username", "antigravity"), nil // #nosec G204 -- fixed native keyring lookup.
+		return exec.CommandContext(ctx, "secret-tool", "lookup", "service", "gemini", "username", account), nil // #nosec G204 -- fixed native keyring lookup.
 	default:
 		return nil, fmt.Errorf("antigravity OAuth benchmark authentication is not supported on %s; provide %s or %s", goos, antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
 	}

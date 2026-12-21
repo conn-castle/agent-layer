@@ -508,6 +508,47 @@ func isolateCredentialSeams(t *testing.T, keyring keyringReader) {
 	codexKeyringRead, antigravityKeyringRead = keyring, keyring
 }
 
+func TestQuotaAntigravityKeyringAccountOrder(t *testing.T) {
+	login := func(token string) []byte {
+		return []byte(`{"auth_method":"consumer","token":{"access_token":"` + token + `"}}`)
+	}
+	for _, tc := range []struct {
+		name          string
+		store         map[string]failure
+		token, reason string
+		queried       []string
+	}{
+		{name: "unified preferred", store: map[string]failure{"antigravity-unified": {}, agentAntigravity: {}}, token: "antigravity-unified", queried: []string{"antigravity-unified"}},
+		{name: "legacy fallback", store: map[string]failure{agentAntigravity: {}}, token: agentAntigravity, queried: []string{"antigravity-unified", agentAntigravity}},
+		{name: "denied unified stays visible", store: map[string]failure{"antigravity-unified": unsupportedAuth(keyringUnavailable), agentAntigravity: {}}, reason: keyringUnavailable, queried: []string{"antigravity-unified"}},
+		{name: "both missing", reason: reasonMissingCredential, queried: []string{"antigravity-unified", agentAntigravity}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queried []string
+			isolateCredentialSeams(t, func(_ context.Context, service, account string) ([]byte, failure) {
+				assert.Equal(t, "gemini", service)
+				queried = append(queried, account)
+				fail, ok := tc.store[account]
+				if !ok {
+					return nil, missingCredentials()
+				}
+				if fail.status != "" {
+					return nil, fail
+				}
+				return login(account), failure{}
+			})
+			accounts := antigravityKeyringAccounts
+			t.Cleanup(func() { antigravityKeyringAccounts = accounts })
+			antigravityKeyringAccounts = []string{"antigravity-unified", agentAntigravity}
+			root := t.TempDir()
+			auth, fail := loadCredential(t.Context(), Request{Project: &config.ProjectConfig{Root: root}, WorkDir: root, Env: []string{"HOME=" + t.TempDir()}}, Source{Agent: agentAntigravity})
+			assert.Equal(t, tc.reason, fail.reason)
+			assert.Equal(t, tc.token, auth.token)
+			assert.Equal(t, tc.queried, queried)
+		})
+	}
+}
+
 func TestSelectIsolatedCredential(t *testing.T) {
 	const (
 		secret     = "sentinel-secret-999"

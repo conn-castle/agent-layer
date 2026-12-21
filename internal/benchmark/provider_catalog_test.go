@@ -238,38 +238,41 @@ func TestAntigravityOAuthCredentialUsesRepoFileThenSystemKeyring(t *testing.T) {
 	}
 }
 
-func TestSystemAntigravityOAuthCredentialUsesNativeKeyringWithoutLeakingOutput(t *testing.T) {
-	binary := ""
-	switch runtime.GOOS {
-	case platformDarwin:
-		binary = "security"
-	case platformLinux:
-		binary = "secret-tool"
-	default:
-		t.Skip("native Antigravity keyring command is not supported on this platform")
+func TestSystemAntigravityOAuthCredentialKeyringAccountOrder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native keyring stubs require a POSIX shell")
 	}
-	directory := t.TempDir()
-	path := filepath.Join(directory, binary)
-	credential := `{"auth_method":"oauth","token":{"access_token":"native-access","refresh_token":"native-refresh"}}` // #nosec G101 -- test-only OAuth fixture.
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' '"+credential+"'\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0o700); err != nil { // #nosec G302 -- executable test stub in a private temporary directory.
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", directory)
-	got, err := readSystemAntigravityOAuthCredential(t.Context())
-	if err != nil || string(got) != credential {
-		t.Fatalf("native Antigravity OAuth credential = %q, %v", got, err)
-	}
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf 'must-not-leak' >&2\nexit 1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0o700); err != nil { // #nosec G302 -- executable test stub in a private temporary directory.
-		t.Fatal(err)
-	}
-	if _, err := readSystemAntigravityOAuthCredential(t.Context()); err == nil || strings.Contains(err.Error(), "must-not-leak") {
-		t.Fatalf("native keyring failure leaked output or succeeded: %v", err)
+	// Both stubs receive the account as their fifth argument.
+	for _, test := range []struct {
+		name, goos, script, want string
+	}{
+		{name: "macOS prefers unified", goos: platformDarwin, script: `printf '%s\n' "$5"`, want: "antigravity-unified"},
+		{name: "macOS falls back to legacy when unified is absent", goos: platformDarwin, script: `[ "$5" = antigravity-unified ] && exit 44; printf '%s' "$5"`, want: "antigravity"},
+		{name: "macOS denied unified lookup stays visible", goos: platformDarwin, script: `[ "$5" = antigravity-unified ] && { printf must-not-leak >&2; exit 51; }; printf '%s' "$5"`},
+		{name: "Linux uses legacy", goos: platformLinux, script: `printf '%s' "$5"`, want: "antigravity"},
+		{name: "Linux failure stays visible", goos: platformLinux, script: `printf must-not-leak >&2; exit 1`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			originalOS := benchmarkHostOS
+			benchmarkHostOS = test.goos
+			t.Cleanup(func() { benchmarkHostOS = originalOS })
+			directory := t.TempDir()
+			binary := map[string]string{platformDarwin: "security", platformLinux: "secret-tool"}[test.goos]
+			if err := os.WriteFile(filepath.Join(directory, binary), []byte("#!/bin/sh\n"+test.script+"\n"), 0o700); err != nil { // #nosec G306 -- executable test stub in a private temporary directory.
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", directory)
+			got, err := readSystemAntigravityOAuthCredential(t.Context())
+			if test.want == "" {
+				if err == nil || strings.Contains(err.Error(), "must-not-leak") {
+					t.Fatalf("keyring failure = %q, %v; want error without stub output", got, err)
+				}
+				return
+			}
+			if err != nil || string(got) != test.want {
+				t.Fatalf("keyring credential = %q, %v; want %q", got, err, test.want)
+			}
+		})
 	}
 }
 
@@ -280,12 +283,12 @@ func TestAntigravityKeyringCommandCoversSupportedPlatforms(t *testing.T) {
 		{goos: platformDarwin, binary: "security"},
 		{goos: platformLinux, binary: "secret-tool"},
 	} {
-		command, err := antigravityKeyringCommand(t.Context(), test.goos)
+		command, err := antigravityKeyringCommand(t.Context(), test.goos, "antigravity")
 		if err != nil || filepath.Base(command.Path) != test.binary {
 			t.Fatalf("antigravityKeyringCommand(%q) = %#v, %v", test.goos, command, err)
 		}
 	}
-	if _, err := antigravityKeyringCommand(t.Context(), "unsupported"); err == nil || !strings.Contains(err.Error(), "not supported") {
+	if _, err := antigravityKeyringCommand(t.Context(), "unsupported", "antigravity"); err == nil || !strings.Contains(err.Error(), "not supported") {
 		t.Fatalf("unsupported Antigravity keyring platform error = %v", err)
 	}
 }
