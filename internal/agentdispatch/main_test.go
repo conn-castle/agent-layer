@@ -35,9 +35,6 @@ const testSessionMCPRuntimeRootEnv = "AL_TEST_SESSION_MCP_RUNTIME_ROOT"
 // worker it launched is still running or any session MCP runtime directory
 // leaked when it ends.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == IsolatedBridgeCommand {
-		os.Exit(RunIsolatedBridge(os.Args[2:]))
-	}
 	if inheritedRTRoot := strings.TrimSpace(os.Getenv(testSessionMCPRuntimeRootEnv)); inheritedRTRoot != "" {
 		sessionMCPRuntimeRootFunc = func() string { return inheritedRTRoot }
 	}
