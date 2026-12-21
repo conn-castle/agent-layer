@@ -398,28 +398,31 @@ func TestResolveIsolatedTarget(t *testing.T) {
 		t.Fatal("expected non-system ELF PT_INTERP to fail")
 	}
 
-	// Codex npm launcher resolves directly to its packaged static-pie musl ELF binary.
+	// Codex npm launchers resolve both vendor/<triple>/codex/codex and
+	// vendor/<triple>/bin/codex layouts directly to their native ELF binary.
 	triple, platformPkg := "x86_64-unknown-linux-musl", "codex-linux-x64"
 	if runtime.GOARCH == "arm64" {
 		triple, platformPkg = "aarch64-unknown-linux-musl", "codex-linux-arm64"
 	}
-	codexPkg := filepath.Join(root, "npm", "@openai", "codex")
-	codexJS := filepath.Join(codexPkg, "bin", "codex.js")
-	codexNative := filepath.Join(codexPkg, "node_modules", "@openai", platformPkg, "vendor", triple, "bin", "codex")
-	for _, dir := range []string{filepath.Dir(codexJS), filepath.Dir(codexNative)} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	for i, rel := range []string{filepath.Join("codex", "codex"), filepath.Join("bin", "codex")} {
+		codexPkg := filepath.Join(root, fmt.Sprintf("npm-%d", i), "@openai", "codex")
+		codexJS := filepath.Join(codexPkg, "bin", "codex.js")
+		codexNative := filepath.Join(codexPkg, "node_modules", "@openai", platformPkg, "vendor", triple, rel)
+		for _, dir := range []string{filepath.Dir(codexJS), filepath.Dir(codexNative)} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeExecutable(t, codexJS, "#!/usr/bin/env node\n")
+		writeSyntheticELFWithInterp(t, codexNative, "/lib64/ld-linux-x86-64.so.2")
+		codexLink := filepath.Join(userBin, fmt.Sprintf("codex-npm-%d", i))
+		if err := os.Symlink(codexJS, codexLink); err != nil {
 			t.Fatal(err)
 		}
-	}
-	writeExecutable(t, codexJS, "#!/usr/bin/env node\n")
-	writeSyntheticELFWithInterp(t, codexNative, "/lib64/ld-linux-x86-64.so.2")
-	codexLink := filepath.Join(userBin, "codex-npm")
-	if err := os.Symlink(codexJS, codexLink); err != nil {
-		t.Fatal(err)
-	}
-	sandboxTarget, hostBind, err = resolveIsolatedTarget(AgentCodex, codexLink, isTestSystem)
-	if err != nil || sandboxTarget != isolatedSandboxRunDir+"/bin/codex-npm" || hostBind != codexNative {
-		t.Fatalf("codex npm launcher = (%q, %q, %v), want (%q, %q, nil)", sandboxTarget, hostBind, err, isolatedSandboxRunDir+"/bin/codex-npm", codexNative)
+		sandboxTarget, hostBind, err = resolveIsolatedTarget(AgentCodex, codexLink, isTestSystem)
+		if err != nil || sandboxTarget != fmt.Sprintf("%s/bin/codex-npm-%d", isolatedSandboxRunDir, i) || hostBind != codexNative {
+			t.Fatalf("codex npm launcher (%s) = (%q, %q, %v), want (%q, %q, nil)", rel, sandboxTarget, hostBind, err, fmt.Sprintf("%s/bin/codex-npm-%d", isolatedSandboxRunDir, i), codexNative)
+		}
 	}
 }
 
@@ -442,7 +445,7 @@ func TestIsolatedMCPBridgeAndMuseHook(t *testing.T) {
 import json, os, subprocess, sys
 assert 'HOST_SECRET' not in os.environ
 assert not os.path.exists(sys.argv[1])
-p = subprocess.run(['/run/al-isolated/bridge', '__isolated-dispatch-bridge', '--mcp-socket', '/run/al-isolated/mcp/wf.sock'],
+p = subprocess.run(['/run/al-isolated/bridge', '__isolated-dispatch-bridge', '--mcp-socket', sys.argv[2]],
                    input='ping\n', text=True, capture_output=True, check=True)
 resp = json.loads(p.stdout)
 assert resp['echo'] == 'ping' and resp['env'] == 'host-only-token' and resp['cwd'] == sys.argv[1], resp
@@ -463,7 +466,7 @@ print('bridge-ok')
 	err := runIsolatedLaunch(context.Background(), isolatedLaunchSpec{
 		Login:      isolatedTestLogin(t, time.Now().Add(time.Hour)),
 		Path:       probe,
-		Args:       []string{hostWorkDir},
+		Args:       []string{hostWorkDir, isolatedSandboxMCPSocketPath("wf")},
 		MCPBridges: bridges,
 		Stdout:     &stdout,
 		Stderr:     &stderr,

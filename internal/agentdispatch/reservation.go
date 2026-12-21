@@ -225,7 +225,7 @@ func continueReservation(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
+		Context: opts.Context, Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
 		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
@@ -854,7 +854,7 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 			session.Agent = agent
 			session.Model = model
 			session.ReasoningEffort = effort
-			if err := session.setSandbox(sandbox, agent); err != nil {
+			if err := session.setSandbox(root, effectiveWorkspaceRoot(root, originWorkspaceRoot), sandbox, agent); err != nil {
 				return err
 			}
 			if originWorkspaceRoot != "" {

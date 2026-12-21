@@ -209,7 +209,7 @@ func Start(opts StartOptions) error {
 	session.Model = opts.Model
 	session.ReasoningEffort = opts.ReasoningEffort
 	session.MaxDepth = explicitCap
-	if err := session.setSandbox(opts.Sandbox, target.Name); err != nil {
+	if err := session.setSandbox(opts.Root, workspaceRoot, opts.Sandbox, target.Name); err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err)
 	}
 	session.SessionMCPServers = sessionMCP
@@ -230,7 +230,7 @@ func Start(opts StartOptions) error {
 
 func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer, sessionSkills *[]string) runOptions {
 	return runOptions{
-		Root: o.Root, WorkspaceRoot: o.WorkspaceRoot, WorkDir: o.WorkDir, Model: o.Model, ReasoningEffort: o.ReasoningEffort,
+		Context: o.Context, Root: o.Root, WorkspaceRoot: o.WorkspaceRoot, WorkDir: o.WorkDir, Model: o.Model, ReasoningEffort: o.ReasoningEffort,
 		Skill: o.Skill, Sandbox: o.Sandbox, Prompt: prompt, SessionMCPServers: sessionMCP, SessionSkills: sessionSkills, RequireKnownSessionSkills: true,
 		LookPath: o.LookPath, VersionLookup: o.VersionLookup,
 	}
@@ -272,6 +272,22 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 		}
 		return validateSkillProjection(projectionRoot, target, opts.Skill)
 	})
+	if err == nil && opts.Sandbox == SandboxIsolated {
+		lookPath := opts.LookPath
+		if lookPath == nil {
+			lookPath = exec.LookPath
+		}
+		ctx := opts.Context
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if probe := probeIsolatedSandbox(ctx, lookPath); !probe.Supported {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, targetMeta{}, "", nil, wrapExitError(ExitUnavailable, probe.Reason, ctxErr)
+			}
+			return nil, targetMeta{}, "", nil, exitError(ExitUnavailable, probe.Reason)
+		}
+	}
 	return project, target, version, prompt, err
 }
 
@@ -355,7 +371,7 @@ func Continue(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
+		Context: opts.Context, Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
 		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)

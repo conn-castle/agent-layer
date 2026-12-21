@@ -3,6 +3,9 @@ package agentdispatch
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +22,9 @@ import (
 
 const (
 	codexInputTextType            = "inputText"
+	codexInputImageType           = "inputImage"
+	codexMaxDynamicToolNameLen    = 128
+	codexMaxDeferredToolCalls     = 64
 	codexIsolatedBaseInstructions = "You are running in an isolated sandbox without built-in tools or filesystem access. Use only the tools explicitly provided in this session."
 	codexIsolatedMCPCallTimeout   = 5 * time.Minute
 	codexIsolatedMCPInitTimeout   = 30 * time.Second
@@ -55,6 +61,11 @@ type codexTextItem struct {
 	Text string `json:"text"`
 }
 
+type codexImageItem struct {
+	Type     string `json:"type"`
+	ImageURL string `json:"imageUrl"`
+}
+
 type codexTurnStartParams struct {
 	ThreadID     string          `json:"threadId"`
 	Input        []codexTextItem `json:"input"`
@@ -64,8 +75,8 @@ type codexTurnStartParams struct {
 }
 
 type codexToolResult struct {
-	Success      bool            `json:"success"`
-	ContentItems []codexTextItem `json:"contentItems"`
+	Success      bool  `json:"success"`
+	ContentItems []any `json:"contentItems"`
 }
 
 // codexAppServerTokens matches pricing.CodexTokens field for field so the
@@ -101,14 +112,16 @@ func connectCodexHostMCPTools(bridges []isolatedMCPBridge) ([]*mcp.ClientSession
 			return sessions, nil, nil, fmt.Errorf("connect Codex host MCP server %q: %w", bridge.ServerName, err)
 		}
 		sessions = append(sessions, session)
+		seenInServer := make(map[string]bool)
 		for tool, err := range session.Tools(ctx, nil) {
 			if err != nil {
 				return sessions, nil, nil, fmt.Errorf("list tools from Codex host MCP server %q: %w", bridge.ServerName, err)
 			}
-			name := codexIsolatedDynamicToolName(bridge.ServerName, tool.Name)
-			if _, duplicate := tools[name]; duplicate || tool.Name == "" {
+			if tool.Name == "" || seenInServer[tool.Name] {
 				return sessions, nil, nil, fmt.Errorf("MCP server %q returned an empty or duplicate tool name %q", bridge.ServerName, tool.Name)
 			}
+			seenInServer[tool.Name] = true
+			name := codexIsolatedDynamicToolName(bridge.ServerName, tool.Name, tools)
 			schema := json.RawMessage(`{"type":"object","properties":{}}`)
 			if encoded, err := json.Marshal(tool.InputSchema); err == nil && tool.InputSchema != nil {
 				schema = encoded
@@ -120,59 +133,128 @@ func connectCodexHostMCPTools(bridges []isolatedMCPBridge) ([]*mcp.ClientSession
 	return sessions, specs, tools, nil
 }
 
-// codexIsolatedDynamicToolName namespaces a tool as "<server>__<tool>". Codex
-// reserves the "mcp__" prefix for its native MCP integration, so a server
-// named "mcp" is renamed.
-func codexIsolatedDynamicToolName(serverName, toolName string) string {
-	server := strings.ReplaceAll(serverName, "-", "_")
-	if server == acpKindMCP {
-		server = "session_mcp"
+// sanitizeCodexToolSegment replaces any character outside Codex's permitted
+// dynamic tool identifier alphabet ([a-zA-Z0-9_-]) with '_'.
+func sanitizeCodexToolSegment(s string) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(s))
+	changed := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+			changed = true
+		}
 	}
-	return server + "__" + toolName
+	return b.String(), changed
 }
 
-func (t codexHostMCPTool) call(arguments json.RawMessage) codexToolResult {
+// codexIsolatedDynamicToolName namespaces a tool as "<server>__<tool>" using
+// only Codex's permitted characters ([a-zA-Z0-9_-]), within Codex's 128-byte
+// ceiling, avoiding Codex's reserved "mcp__" prefix, and disambiguating any
+// remapped, truncated, or colliding aliases with a deterministic hash suffix.
+func codexIsolatedDynamicToolName(serverName, toolName string, used map[string]codexHostMCPTool) string {
+	sanServer, serverChanged := sanitizeCodexToolSegment(serverName)
+	sanTool, toolChanged := sanitizeCodexToolSegment(toolName)
+	base := sanServer + "__" + sanTool
+	needsHash := serverChanged || toolChanged || len(base) > codexMaxDynamicToolNameLen
+	if strings.HasPrefix(strings.ToLower(base), acpKindMCP+"__") {
+		base = "session_" + base
+		needsHash = true
+	}
+	if !needsHash {
+		if _, exists := used[base]; !exists {
+			return base
+		}
+	}
+	sum := sha256.Sum256([]byte(serverName + "\x00" + toolName))
+	suffix := "_" + hex.EncodeToString(sum[:8])
+	maxPrefix := codexMaxDynamicToolNameLen - len(suffix)
+	prefix := base
+	if len(prefix) > maxPrefix {
+		prefix = prefix[:maxPrefix]
+	}
+	if strings.HasPrefix(strings.ToLower(prefix), acpKindMCP+"__") {
+		prefix = "s_" + prefix
+		if len(prefix) > maxPrefix {
+			prefix = prefix[:maxPrefix]
+		}
+	}
+	candidate := prefix + suffix
+	for i := 1; ; i++ {
+		if _, exists := used[candidate]; !exists {
+			return candidate
+		}
+		extra := fmt.Sprintf("_%d", i)
+		p := prefix
+		if maxP := codexMaxDynamicToolNameLen - len(suffix) - len(extra); len(p) > maxP {
+			p = p[:maxP]
+		}
+		candidate = p + suffix + extra
+	}
+}
+
+func (t codexHostMCPTool) call(ctx context.Context, arguments json.RawMessage) codexToolResult {
 	if trimmed := bytes.TrimSpace(arguments); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		arguments = json.RawMessage("{}")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), codexIsolatedMCPCallTimeout)
-	defer cancel()
 	res, err := t.session.CallTool(ctx, &mcp.CallToolParams{Name: t.name, Arguments: arguments})
 	if err != nil {
 		return codexToolError(err.Error())
 	}
-	result := codexToolResult{Success: !res.IsError, ContentItems: []codexTextItem{}}
+	result := codexToolResult{Success: !res.IsError, ContentItems: []any{}}
 	for _, entry := range res.Content {
-		if text, ok := entry.(*mcp.TextContent); ok {
-			result.ContentItems = append(result.ContentItems, codexTextItem{Type: codexInputTextType, Text: text.Text})
-		} else if raw, err := json.Marshal(entry); err == nil {
+		switch item := entry.(type) {
+		case *mcp.TextContent:
+			result.ContentItems = append(result.ContentItems, codexTextItem{Type: codexInputTextType, Text: item.Text})
+		case *mcp.ImageContent:
+			mime := strings.TrimSpace(item.MIMEType)
+			if mime == "" {
+				mime = "application/octet-stream"
+			}
+			url := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(item.Data)
+			result.ContentItems = append(result.ContentItems, codexImageItem{Type: codexInputImageType, ImageURL: url})
+		default:
+			if raw, err := json.Marshal(entry); err == nil {
+				result.ContentItems = append(result.ContentItems, codexTextItem{Type: codexInputTextType, Text: string(raw)})
+			}
+		}
+	}
+	if len(result.ContentItems) == 0 && res.StructuredContent != nil {
+		if raw, err := json.Marshal(res.StructuredContent); err == nil {
 			result.ContentItems = append(result.ContentItems, codexTextItem{Type: codexInputTextType, Text: string(raw)})
 		}
+	}
+	if len(result.ContentItems) == 0 && res.IsError {
+		result.ContentItems = append(result.ContentItems, codexTextItem{Type: codexInputTextType, Text: "tool returned an error"})
 	}
 	return result
 }
 
 func codexToolError(message string) codexToolResult {
-	return codexToolResult{ContentItems: []codexTextItem{{Type: codexInputTextType, Text: message}}}
+	return codexToolResult{ContentItems: []any{codexTextItem{Type: codexInputTextType, Text: message}}}
 }
 
 // codexIsolatedClient speaks the Codex app-server protocol over acpClient's
 // newline-delimited JSON-RPC writer, event emission, and cancellation polling.
 type codexIsolatedClient struct {
 	acpClient
-	tools        map[string]codexHostMCPTool
-	threadID     string
-	turnID       string
-	turnDone     bool
-	turnErr      error
-	finalAnswer  string
-	pricingTable pricing.Table
-	usageCost    pricing.CodexCost
-	usageTotal   *pricing.CodexTokens
-	unpriced     bool
-	pricedInput  int
-	pricedCached int
-	pricedOutput int
+	tools             map[string]codexHostMCPTool
+	threadID          string
+	turnID            string
+	turnPending       bool
+	deferredToolCalls []acpJSONRPCMessage
+	turnDone          bool
+	turnErr           error
+	finalAnswer       string
+	pricingTable      pricing.Table
+	usageCost         pricing.CodexCost
+	usageTotal        *pricing.CodexTokens
+	unpriced          bool
+	pricedInput       int
+	pricedCached      int
+	pricedOutput      int
 }
 
 // runCodexIsolatedDispatch drives `codex app-server --stdio` inside the
@@ -238,7 +320,7 @@ func runCodexIsolatedDispatch(
 		return err
 	}
 	if !started.IsolatedDynamicTools || !started.Thread.Ephemeral || started.Thread.ID == "" {
-		return errors.New("codex app-server did not acknowledge an ephemeral isolatedDynamicTools thread; refusing to send prompt")
+		return errors.New("codex app-server did not acknowledge an ephemeral isolatedDynamicTools thread (upgrade Codex CLI to a version supporting isolatedDynamicTools); refusing to send prompt")
 	}
 	client.threadID = started.Thread.ID
 	if started.Model != "" {
@@ -331,14 +413,20 @@ func (c *codexIsolatedClient) runTurn(command providerCommand, prompt []byte) er
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
-	if err := c.call("turn/start", codexTurnStartParams{
+	c.turnPending = true
+	err := c.call("turn/start", codexTurnStartParams{
 		ThreadID: c.threadID, Input: []codexTextItem{{Type: jsonTextKey, Text: string(prompt)}},
 		Environments: []string{}, Model: command.Model, Effort: command.Effort,
-	}, &started); err != nil {
+	}, &started)
+	c.turnPending = false
+	if err != nil {
 		return err
 	}
 	if c.turnID = started.Turn.ID; c.turnID == "" {
 		return errors.New("codex app-server turn/start returned an empty turn id")
+	}
+	if err := c.flushDeferredToolCalls(); err != nil {
+		return err
 	}
 	if _, err := c.serve(0, 0); err != nil {
 		return err
@@ -353,6 +441,52 @@ func (c *codexIsolatedClient) runTurn(command providerCommand, prompt []byte) er
 		return err
 	}
 	return c.emit(providerEvent{Kind: eventComplete})
+}
+
+func (c *codexIsolatedClient) flushDeferredToolCalls() error {
+	deferred := c.deferredToolCalls
+	c.deferredToolCalls = nil
+	for _, msg := range deferred {
+		if err := c.handleServerRequest(msg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// callHostMCPTool executes one host session MCP tool while polling for durable
+// dispatch cancellation so an in-flight call unblocks promptly on cancel.
+func (c *codexIsolatedClient) callHostMCPTool(tool codexHostMCPTool, arguments json.RawMessage) (codexToolResult, error) {
+	if c.checkCancelled() {
+		return codexToolResult{}, errors.New("dispatch was cancelled")
+	}
+	callCtx, cancel := context.WithTimeout(context.Background(), codexIsolatedMCPCallTimeout)
+	defer cancel()
+	done, watched := make(chan struct{}), make(chan struct{})
+	root, runID := c.root, c.runID
+	go func() {
+		defer close(watched)
+		ticker := time.NewTicker(acpCancelPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if current, err := loadRunRecord(root, runID); err == nil && current.State == dispatchStateCancelled {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	result := tool.call(callCtx, arguments)
+	close(done)
+	<-watched
+	if c.checkCancelled() {
+		return codexToolResult{}, errors.New("dispatch was cancelled")
+	}
+	return result, nil
 }
 
 // handleServerRequest serves a dynamic tool call for the authorized turn and
@@ -370,12 +504,29 @@ func (c *codexIsolatedClient) handleServerRequest(msg acpJSONRPCMessage) error {
 	if err := json.Unmarshal(msg.Params, &req); err != nil {
 		return fmt.Errorf("decode codex item/tool/call request: %w", err)
 	}
+	if c.turnPending && c.turnID == "" && !c.turnDone {
+		if c.threadID == "" || req.ThreadID != c.threadID || req.TurnID == "" {
+			return fmt.Errorf("codex isolated dispatch received item/tool/call for thread %q turn %q outside the authorized turn", req.ThreadID, req.TurnID)
+		}
+		if len(c.deferredToolCalls) >= codexMaxDeferredToolCalls {
+			return errors.New("codex isolated dispatch exceeded maximum buffered tool calls while awaiting turn/start response")
+		}
+		c.deferredToolCalls = append(c.deferredToolCalls, msg)
+		return nil
+	}
 	if c.turnID == "" || c.turnDone || req.ThreadID != c.threadID || req.TurnID != c.turnID {
 		return fmt.Errorf("codex isolated dispatch received item/tool/call for thread %q turn %q outside the authorized turn", req.ThreadID, req.TurnID)
 	}
+	if c.checkCancelled() {
+		return errors.New("dispatch was cancelled")
+	}
 	result := codexToolError(fmt.Sprintf("tool %q is not exposed in this isolated session", req.Tool))
 	if tool, ok := c.tools[req.Tool]; ok {
-		result = tool.call(req.Arguments)
+		var err error
+		result, err = c.callHostMCPTool(tool, req.Arguments)
+		if err != nil {
+			return err
+		}
 	}
 	if err := c.emit(providerEvent{Kind: eventProgress, Activity: "dynamic_tool_call"}); err != nil {
 		return err

@@ -178,6 +178,7 @@ type SessionMCPServer struct {
 // runOptions carries one prepared invocation's target and override inputs
 // between Start/Continue and the shared preparation helpers.
 type runOptions struct {
+	Context                   context.Context
 	Root                      string
 	WorkspaceRoot             string
 	WorkDir                   string
@@ -389,6 +390,8 @@ type OptionsRequest struct {
 	// Cleanup permits prompt catalog responses in a long-lived owner, which
 	// must join cleanup before shutdown or another authenticated operation.
 	Cleanup *agentoptions.DiscoveryCleanup
+	// skipSandboxProbe omits CLI-only sandbox probing for MCP option requests.
+	skipSandboxProbe bool
 }
 
 // CommandFactory creates a command for a target adapter.

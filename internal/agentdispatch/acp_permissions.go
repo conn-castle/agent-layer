@@ -276,12 +276,18 @@ func acpShouldApproveIsolatedTool(provider string, cfg acpLaunchConfig, tool acp
 }
 
 func isGrokIsolatedSearchTool(tool acpPermissionTool) bool {
+	if !strings.EqualFold(strings.TrimSpace(tool.Name), "search_tool") {
+		return false
+	}
+	if extractACPExecuteCommand(tool) != "" {
+		return false
+	}
 	if tool.RawInput != nil {
-		if variant, ok := tool.RawInput["variant"].(string); ok {
-			return variant == "SearchTool"
+		if variant, ok := tool.RawInput["variant"].(string); ok && variant != "SearchTool" {
+			return false
 		}
 	}
-	return strings.EqualFold(strings.TrimSpace(tool.Name), "search_tool")
+	return true
 }
 
 func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionServers []string, projectServers []string) (string, bool) {

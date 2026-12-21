@@ -29,8 +29,10 @@ const isolatedTestSessionID = "11111111-1111-4111-8111-111111111111"
 func sandboxedConversationForTest(t *testing.T, root, sessionSandbox, runSandbox string) (Session, *dispatchRun) {
 	t.Helper()
 	session, run := completedConversationForTest(t, root, AgentClaude, isolatedTestSessionID, false)
+	// Sandbox home directory for isolated conversations is stored outside both
+	// config root and workspace root.
 	run.Record.Sandbox = runSandbox
-	if err := errors.Join(session.setSandbox(sessionSandbox, AgentClaude), writeJSONAtomic(filepath.Join(run.Dir, dispatchRunFile), run.Record), persistSession(root, session)); err != nil {
+	if err := errors.Join(session.setSandbox(root, root, sessionSandbox, AgentClaude), writeJSONAtomic(filepath.Join(run.Dir, dispatchRunFile), run.Record), persistSession(root, session)); err != nil {
 		t.Fatal(err)
 	}
 	return session, run
@@ -80,7 +82,7 @@ func TestSandboxStateFailsClosed(t *testing.T) {
 	}
 	for _, path := range []string{hostPath, filepath.Join(hostRun.Dir, dispatchRunFile)} {
 		raw, err := os.ReadFile(path) // #nosec G304 -- test state under t.TempDir().
-		if err != nil || strings.Contains(string(raw), "sandbox") || strings.Contains(string(raw), "isolated_home_id") {
+		if err != nil || strings.Contains(string(raw), "sandbox") || strings.Contains(string(raw), "isolated_home") {
 			t.Fatalf("host state %s serialized sandbox fields (err=%v): %s", path, err, raw)
 		}
 	}
@@ -126,19 +128,48 @@ func TestSandboxStateFailsClosed(t *testing.T) {
 		}
 	}
 
-	// Without Bubblewrap, start fails before launch and options report why.
+	// Without Bubblewrap, start fails before launch (honouring caller
+	// cancellation outside the project lock) and options report why.
 	noBwrap := func(file string) (string, error) {
 		if file == "bwrap" {
 			return "", exec.ErrNotFound
 		}
-		return alwaysFound(file)
+		return "/usr/bin/true", nil
 	}
 	requireExitCode(t, Start(StartOptions{
 		Root: root, Agent: AgentClaude, Prompt: "hi", Sandbox: SandboxIsolated, Env: env, LookPath: noBwrap, VersionLookup: supportedVersionsLookup,
 	}), ExitUnavailable)
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	slowBwrap := filepath.Join(t.TempDir(), "bwrap")
+	writeExecutable(t, slowBwrap, "#!/bin/sh\nsleep 10\n")
+	requireExitCode(t, Start(StartOptions{
+		Context: cancelledCtx, Root: root, Agent: AgentClaude, Prompt: "hi", Sandbox: SandboxIsolated, Env: env,
+		LookPath: func(file string) (string, error) {
+			if file == "bwrap" {
+				return slowBwrap, nil
+			}
+			return "/usr/bin/true", nil
+		},
+		VersionLookup: supportedVersionsLookup,
+	}), ExitUnavailable)
 	options, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: noBwrap, VersionLookup: supportedVersionsLookup})
 	if err != nil || !options.Sandboxes.Host.Supported || options.Sandboxes.Isolated.Supported || options.Sandboxes.Isolated.Reason == "" {
 		t.Fatalf("BuildOptions sandboxes without bwrap = %+v, err=%v", options, err)
+	}
+	// MCP option requests skip the bwrap probe entirely.
+	bwrapProbed := false
+	mcpOpts, err := BuildOptions(OptionsRequest{
+		Root: root, Env: env, VersionLookup: supportedVersionsLookup, skipSandboxProbe: true,
+		LookPath: func(file string) (string, error) {
+			if file == "bwrap" {
+				bwrapProbed = true
+			}
+			return alwaysFound(file)
+		},
+	})
+	if err != nil || mcpOpts.Sandboxes != nil || bwrapProbed {
+		t.Fatalf("skipSandboxProbe BuildOptions: sandboxes=%+v probed=%t err=%v", mcpOpts.Sandboxes, bwrapProbed, err)
 	}
 	server, err := newDispatchToolServer(MCPServerOptions{Root: root, Version: "dev", Env: env})
 	if err != nil {
@@ -148,17 +179,57 @@ func TestSandboxStateFailsClosed(t *testing.T) {
 		t.Fatalf("MCP dispatch_options sandboxes = %+v, err=%v", mcpOptions.Sandboxes, err)
 	}
 
-	// Retention pruning removes an isolated conversation's private home.
+	// Linked worktree XDG_CACHE_HOME inside the active workspace falls back
+	// outside both roots; changing XDG_CACHE_HOME later preserves and prunes
+	// the persisted home; a failed home removal retains the mapping for retry.
+	worktree := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(worktree, "cache"))
+	var wtSession Session
+	if err := wtSession.setSandbox(root, worktree, SandboxIsolated, AgentClaude); err != nil {
+		t.Fatal(err)
+	}
+	if pathWithinAnyRoot(wtSession.IsolatedHomeDir, root, worktree) {
+		t.Fatalf("linked worktree isolated home %q landed inside workspace", wtSession.IsolatedHomeDir)
+	}
+
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	pruned, _ := sandboxedConversationForTest(t, root, SandboxIsolated, SandboxIsolated)
-	home, err := privateIsolatedHomeDir(root, pruned.IsolatedHomeID)
+	home, err := resolvePrivateIsolatedHomeDir(root, root, pruned.IsolatedHomeID, pruned.IsolatedHomeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(os.MkdirAll(home, 0o700), pruneExpiredSessions(root, time.Now().Add(40*24*time.Hour), 30*24*time.Hour, "")); err != nil {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir()) // Change cache env before continue/pruning.
+	if resolved, err := resolvePrivateIsolatedHomeDir(root, root, pruned.IsolatedHomeID, pruned.IsolatedHomeDir); err != nil || resolved != home {
+		t.Fatalf("isolated home moved across XDG_CACHE_HOME change: got %q, want %q (err=%v)", resolved, home, err)
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	// Make parent read-only so home removal fails; the mapping must stay for retry.
+	parentDir := filepath.Dir(home)
+	if err := os.Chmod(parentDir, 0o500); err != nil { // #nosec G302 -- test permission failure.
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parentDir, 0o700) }) // #nosec G302 -- test cleanup.
+	if err := pruneExpiredSessions(root, time.Now().Add(40*24*time.Hour), 30*24*time.Hour, ""); err == nil {
+		t.Fatal("pruneExpiredSessions ignored isolated home removal failure")
+	}
+	if _, err := loadSession(root, pruned.Name); err != nil {
+		t.Fatalf("session mapping was deleted despite isolated home removal failure: %v", err)
+	}
+	if err := os.Chmod(parentDir, 0o700); err != nil { // #nosec G302 -- restore test dir perms.
+		t.Fatal(err)
+	}
+	if err := pruneExpiredSessions(root, time.Now().Add(40*24*time.Hour), 30*24*time.Hour, ""); err != nil {
+		t.Fatalf("retry pruneExpiredSessions failed: %v", err)
 	}
 	if _, err := os.Stat(home); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("private isolated home %s survived pruning: %v", home, err)
+	}
+
+	// Long valid session MCP server names stay well under Linux's 108-byte sun_path limit.
+	if sock := isolatedSandboxMCPSocketPath(strings.Repeat("a", maxSessionMCPServerNameLen)); len(sock) >= 104 {
+		t.Fatalf("sandbox MCP socket path too long (%d bytes): %s", len(sock), sock)
 	}
 }
 
@@ -319,6 +390,21 @@ func TestIsolatedProviderCommands(t *testing.T) {
 	if _, err := build(t, AgentCodex, dispatchModeResume, sessionOverrides{}); err == nil {
 		t.Fatal("isolated Codex resume did not fail closed")
 	}
+
+	// Excluded native agent_specific overrides must not suppress typed defaults.
+	project.Config.Agents.Claude.ReasoningEffort = "high"
+	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{"effortLevel": "low"}
+	claudeCmd, err := build(t, AgentClaude, dispatchModeFresh, sessionOverrides{Skills: &[]string{}})
+	if err != nil || claudeCmd.Effort != "high" {
+		t.Fatalf("isolated Claude effort = %q (err=%v), want high", claudeCmd.Effort, err)
+	}
+	project.Config.Agents.Codex.Model = "gpt-5.4"
+	project.Config.Agents.Codex.ReasoningEffort = "high"
+	project.Config.Agents.Codex.AgentSpecific = config.ProviderPassthrough{config.CodexModelKey: "o3", config.CodexReasoningEffortKey: "low"}
+	codexCmd, err := build(t, AgentCodex, dispatchModeFresh, sessionOverrides{Skills: &[]string{}})
+	if err != nil || codexCmd.Model != "gpt-5.4" || codexCmd.Effort != "high" {
+		t.Fatalf("isolated Codex defaults = (%q, %q, err=%v), want (gpt-5.4, high)", codexCmd.Model, codexCmd.Effort, err)
+	}
 }
 
 // runFakeCodexAppServer drives an isolated Codex dispatch against a scripted
@@ -356,12 +442,35 @@ func runFakeCodexAppServer(t *testing.T, root string, run *dispatchRun, bridges 
 	err := runCodexIsolatedDispatch(clientWrite, clientRead, io.Discard, providerCommand{
 		Provider: AgentCodex, RunMode: dispatchModeFresh, CodexIsolated: &codexIsolatedConfig{MCPServers: bridges},
 	}, []byte("prompt"), root, run, consume, &closed)
-	_ = clientWrite.Close()
+	_, _ = clientWrite.Close(), clientRead.Close()
 	<-served
 	return err
 }
 
 func TestCodexIsolatedAppServerProtocol(t *testing.T) {
+	// Dynamic tool naming enforces Codex's [a-zA-Z0-9_-] alphabet, 128-byte cap,
+	// reserved mcp__ avoidance, and collision-free aliasing across servers.
+	usedNames := make(map[string]codexHostMCPTool)
+	for _, pair := range [][2]string{
+		{"wf", "search.docs"}, {"wf", "search_docs"},
+		{"mcp", "ping"}, {"session_mcp", "ping"},
+		{strings.Repeat("s", 64), strings.Repeat("t", 64)},
+	} {
+		alias := codexIsolatedDynamicToolName(pair[0], pair[1], usedNames)
+		if len(alias) == 0 || len(alias) > codexMaxDynamicToolNameLen || strings.HasPrefix(strings.ToLower(alias), "mcp__") {
+			t.Fatalf("invalid Codex dynamic tool alias %q for %v", alias, pair)
+		}
+		if _, dup := usedNames[alias]; dup {
+			t.Fatalf("duplicate Codex dynamic tool alias %q for %v", alias, pair)
+		}
+		for _, r := range alias {
+			if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '-' {
+				t.Fatalf("forbidden char %q in Codex dynamic tool alias %q", r, alias)
+			}
+		}
+		usedNames[alias] = codexHostMCPTool{name: pair[1]}
+	}
+
 	root := t.TempDir()
 	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
 	if err != nil {
@@ -375,18 +484,31 @@ func TestCodexIsolatedAppServerProtocol(t *testing.T) {
 	}
 	mcpScript := filepath.Join(t.TempDir(), "fake-mcp.py")
 	writeExecutable(t, mcpScript, `#!/usr/bin/python3
-import json, os, sys
+import base64, json, os, sys, time
 for line in sys.stdin:
     msg = json.loads(line)
     result = None
     if msg.get('method') == 'initialize':
         result = {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'wf', 'version': '1'}}
     elif msg.get('method') == 'tools/list':
-        result = {'tools': [{'name': 'echo_host', 'description': 'Echo', 'inputSchema': {'type': 'object', 'properties': {'x': {'type': 'string'}}}}]}
+        result = {'tools': [
+            {'name': 'echo_host', 'description': 'Echo', 'inputSchema': {'type': 'object', 'properties': {'x': {'type': 'string'}}}},
+            {'name': 'img_and_struct', 'description': 'Image/Structured', 'inputSchema': {'type': 'object', 'properties': {'mode': {'type': 'string'}}}},
+        ]}
     elif msg.get('method') == 'tools/call':
         with open(os.environ['HOST_CALL_LOG'], 'a') as f:
             f.write('call\n')
-        result = {'content': [{'type': 'text', 'text': msg['params']['arguments']['x'] + ':' + os.environ['HOST_VAL']}], 'isError': False}
+        name = msg['params']['name']
+        args = msg['params'].get('arguments') or {}
+        if name == 'echo_host':
+            result = {'content': [{'type': 'text', 'text': args['x'] + ':' + os.environ['HOST_VAL']}], 'isError': False}
+        elif args.get('mode') == 'image':
+            result = {'content': [{'type': 'image', 'data': base64.b64encode(b'pngbytes').decode(), 'mimeType': 'image/png'}], 'isError': False}
+        elif args.get('mode') == 'structured':
+            result = {'content': [], 'structuredContent': {'score': 42}, 'isError': False}
+        elif args.get('mode') == 'block':
+            time.sleep(10)
+            result = {'content': [{'type': 'text', 'text': 'late'}], 'isError': False}
     if result is not None:
         print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': result}), flush=True)
 `)
@@ -395,15 +517,19 @@ for line in sys.stdin:
 	isolatedThread := func(msg acpJSONRPCMessage, id string) map[string]any {
 		return map[string]any{"id": msg.ID, "result": map[string]any{"isolatedDynamicTools": true, "thread": map[string]any{"id": id, "ephemeral": true}}}
 	}
+	toolCallFor := func(id int, thread, turn, tool string, args map[string]any) map[string]any {
+		return map[string]any{"id": id, "method": "item/tool/call", "params": map[string]any{"threadId": thread, "turnId": turn, "tool": tool, "arguments": args}}
+	}
 	toolCall := func(thread, turn string) map[string]any {
-		return map[string]any{"id": 99, "method": "item/tool/call", "params": map[string]any{"threadId": thread, "turnId": turn, "tool": "wf__echo_host", "arguments": map[string]any{"x": "hi"}}}
+		return toolCallFor(99, thread, turn, "wf__echo_host", map[string]any{"x": "hi"})
 	}
 
-	// The handshake requests an isolated ephemeral thread, a dynamic tool call
-	// reaches the host MCP server once, and the answer and usage are reported.
+	// The handshake requests an isolated ephemeral thread; an early tool call
+	// arriving before the turn/start reply is deferred and served once turnID
+	// is known; image and structuredContent results encode properly; usage is reported.
 	var answer string
 	var usage *Usage
-	var threadStart, toolResult string
+	var threadStart, toolResult, imgResult, structResult string
 	err = runFakeCodexAppServer(t, root, run, bridges, func(event providerEvent) error {
 		if event.Kind == eventAnswer {
 			answer = event.Answer
@@ -418,10 +544,17 @@ for line in sys.stdin:
 			threadStart = string(msg.Params)
 			send(isolatedThread(msg, "th-1"))
 		case "turn/start":
-			send(map[string]any{"id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
+			// Send item/tool/call BEFORE the turn/start reply to exercise early buffering.
 			send(toolCall("th-1", "turn-1"))
+			send(map[string]any{"id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
 			raw, _ := json.Marshal(receive()["result"])
 			toolResult = string(raw)
+			send(toolCallFor(100, "th-1", "turn-1", "wf__img_and_struct", map[string]any{"mode": "image"}))
+			raw, _ = json.Marshal(receive()["result"])
+			imgResult = string(raw)
+			send(toolCallFor(101, "th-1", "turn-1", "wf__img_and_struct", map[string]any{"mode": "structured"}))
+			raw, _ = json.Marshal(receive()["result"])
+			structResult = string(raw)
 			tokens := map[string]any{"inputTokens": 10, "cachedInputTokens": 0, "outputTokens": 5}
 			send(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"threadId": "th-1", "tokenUsage": map[string]any{"total": tokens, "last": tokens}}})
 			send(map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "th-1", "item": map[string]any{"type": "agentMessage", "text": "done-ok"}}})
@@ -430,13 +563,67 @@ for line in sys.stdin:
 		}
 		return false
 	})
-	if err != nil || answer != "done-ok" || usage == nil || !strings.Contains(toolResult, "hi:from-host") || hostCalls() != 1 {
-		t.Fatalf("dispatch: err=%v answer=%q usage=%+v toolResult=%s hostCalls=%d", err, answer, usage, toolResult, hostCalls())
+	if err != nil || answer != "done-ok" || usage == nil || !strings.Contains(toolResult, "hi:from-host") ||
+		!strings.Contains(imgResult, `"type":"inputImage"`) || !strings.Contains(imgResult, "data:image/png;base64,") ||
+		!strings.Contains(structResult, `\"score\":42`) || hostCalls() != 3 {
+		t.Fatalf("dispatch: err=%v answer=%q usage=%+v tool=%s img=%s struct=%s hostCalls=%d", err, answer, usage, toolResult, imgResult, structResult, hostCalls())
 	}
 	for _, want := range []string{`"isolatedDynamicTools":true`, `"ephemeral":true`, `"environments":[]`, `"name":"wf__echo_host"`} {
 		if !strings.Contains(threadStart, want) {
 			t.Errorf("thread/start params missing %s: %s", want, threadStart)
 		}
+	}
+
+	// A pre-cancelled run rejects a queued tool call without invoking the host,
+	// and cancelling during a blocked host tool call unblocks promptly.
+	for _, tc := range []struct {
+		name      string
+		preCancel bool
+		call      map[string]any
+		wantDelta int
+	}{
+		{"cancelled-before-tool-call", true, toolCall("th-c", "turn-c"), 0},
+		{"cancelled-during-blocked-tool-call", false, toolCallFor(102, "th-c", "turn-c", "wf__img_and_struct", map[string]any{"mode": "block"}), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cRun, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			markCancelled := func() {
+				if _, err := updateRunEvidence(cRun.Dir, func(r *RunRecord) error {
+					now := time.Now().UTC()
+					r.State = dispatchStateCancelled
+					r.CompletedAt = &now
+					return nil
+				}); err != nil {
+					t.Errorf("mark cancelled failed: %v", err)
+				}
+			}
+			before := hostCalls()
+			err = runFakeCodexAppServer(t, root, cRun, bridges, ignore, func(msg acpJSONRPCMessage, send func(map[string]any), _ func() map[string]any) bool {
+				switch msg.Method {
+				case "thread/start":
+					send(isolatedThread(msg, "th-c"))
+				case "turn/start":
+					if tc.preCancel {
+						markCancelled()
+					}
+					send(map[string]any{"id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-c"}}})
+					send(tc.call)
+					if !tc.preCancel {
+						go func() {
+							time.Sleep(100 * time.Millisecond)
+							markCancelled()
+						}()
+					}
+				}
+				return false
+			})
+			if err == nil || !strings.Contains(err.Error(), "cancelled") || hostCalls()-before != tc.wantDelta {
+				t.Fatalf("%s: err=%v hostCallsDelta=%d want %d", tc.name, err, hostCalls()-before, tc.wantDelta)
+			}
+		})
 	}
 
 	// Every deviation fails closed without sending the prompt past an

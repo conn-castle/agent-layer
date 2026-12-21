@@ -262,10 +262,11 @@ func requireSupportedVersion(path string, agent string, lookup func(string, stri
 }
 
 type sessionOverrides struct {
-	MCP            []SessionMCPServer
-	Skills         *[]string
-	Sandbox        string
-	IsolatedHomeID string
+	MCP             []SessionMCPServer
+	Skills          *[]string
+	Sandbox         string
+	IsolatedHomeID  string
+	IsolatedHomeDir string
 }
 
 func buildProviderCommand(

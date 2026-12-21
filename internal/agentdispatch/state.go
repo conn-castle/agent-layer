@@ -67,6 +67,7 @@ type Session struct {
 	MaxDepth                  int                `json:"max_depth,omitempty"`
 	Sandbox                   string             `json:"sandbox,omitempty"`
 	IsolatedHomeID            string             `json:"isolated_home_id,omitempty"`
+	IsolatedHomeDir           string             `json:"isolated_home_dir,omitempty"`
 	ProviderSessionID         string             `json:"provider_session_id,omitempty"`
 	SessionMCPID              string             `json:"session_mcp_id,omitempty"`
 	SessionMCPDigest          string             `json:"session_mcp_digest,omitempty"`
@@ -820,8 +821,9 @@ func loadSession(root string, name string) (Session, error) {
 		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q is invalid", name))
 	}
 	if (session.Sandbox != "" && (session.Sandbox != SandboxIsolated || unclaimedReservation)) ||
-		(session.IsolatedHomeID != "" && (session.Sandbox != SandboxIsolated || parseUUID(session.IsolatedHomeID) != nil)) {
-		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid sandbox state (sandbox %q, isolated_home_id %q)", name, session.Sandbox, session.IsolatedHomeID))
+		(session.IsolatedHomeID != "" && (session.Sandbox != SandboxIsolated || parseUUID(session.IsolatedHomeID) != nil)) ||
+		(session.IsolatedHomeDir != "" && (session.Sandbox != SandboxIsolated || session.IsolatedHomeID == "" || !validStoredIsolatedHomeDir(session.IsolatedHomeDir, session.IsolatedHomeID))) {
+		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid sandbox state (sandbox %q, isolated_home_id %q, isolated_home_dir %q)", name, session.Sandbox, session.IsolatedHomeID, session.IsolatedHomeDir))
 	}
 	if session.SessionSkills != nil {
 		normalized, syntaxErr := validateSessionSkillsSyntax(session.SessionSkills)
@@ -985,14 +987,20 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 		if err != nil {
 			return err
 		}
+		if session.IsolatedHomeID != "" {
+			home, homeErr := resolvePrivateIsolatedHomeDir(root, session.OriginWorkspaceRoot, session.IsolatedHomeID, session.IsolatedHomeDir)
+			if homeErr != nil {
+				return homeErr
+			}
+			if rmErr := removeOverlayDir(home); rmErr != nil {
+				return wrapExitError(ExitConfig, "prune expired isolated dispatch home", rmErr)
+			}
+		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return wrapExitError(ExitConfig, "prune expired dispatch mapping", err)
 		}
 		if session.SessionMCPID != "" && parseUUID(session.SessionMCPID) == nil {
 			_ = removePrivateSessionMCPServers(root, session.SessionMCPID)
-		}
-		if home, err := privateIsolatedHomeDir(root, session.IsolatedHomeID); err == nil {
-			_ = removeOverlayDir(home)
 		}
 		if session.Agent == AgentMuse && session.ProviderSessionID != "" {
 			if err := musepolicy.RemoveSessionMCPGrant(root, session.ProviderSessionID); err != nil {

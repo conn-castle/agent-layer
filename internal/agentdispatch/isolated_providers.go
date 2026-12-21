@@ -125,7 +125,7 @@ func buildIsolatedProviderCommand(
 	var persistHome string
 	if isolatedNeedsPersistHome(target.Name) {
 		var err error
-		if persistHome, err = privateIsolatedHomeDir(project.Root, overrides.IsolatedHomeID); err != nil {
+		if persistHome, err = resolvePrivateIsolatedHomeDir(project.Root, project.EffectiveWorkspaceRoot(), overrides.IsolatedHomeID, overrides.IsolatedHomeDir); err != nil {
 			return providerCommand{}, err
 		}
 	}
@@ -210,7 +210,7 @@ func buildIsolatedClaudeCommand(cmd providerCommand, b isolatedBuildCtx) (provid
 		return providerCommand{}, exitError(ExitConfig, err.Error())
 	}
 	cmd.Model = resolveSetting(b.model, b.project.Config.Agents.Claude.Model, !b.targetPinned)
-	cmd.Effort = resolveSetting(b.effort, b.project.Config.Agents.Claude.ReasoningEffort, !b.targetPinned && !config.HasProviderPassthroughKey(b.project.Config.Agents.Claude.AgentSpecific, "effortLevel"))
+	cmd.Effort = resolveSetting(b.effort, b.project.Config.Agents.Claude.ReasoningEffort, !b.targetPinned)
 	cmd.ClaudeLineage = lineage
 
 	settingsPath, err := writeIsolatedStageFile(filepath.Join(b.stageDir, "claude-settings.json"), []byte(`{"disableAllHooks":true,"autoMemoryEnabled":false}`+"\n"), "isolated Claude settings")
@@ -273,8 +273,8 @@ func buildIsolatedClaudeCommand(cmd providerCommand, b isolatedBuildCtx) (provid
 }
 
 func buildIsolatedCodexCommand(cmd providerCommand, b isolatedBuildCtx) (providerCommand, error) {
-	cmd.Model = resolveSetting(b.model, b.project.Config.Agents.Codex.Model, !b.targetPinned && !config.HasProviderPassthroughKey(b.project.Config.Agents.Codex.AgentSpecific, config.CodexModelKey))
-	cmd.Effort = resolveSetting(b.effort, b.project.Config.Agents.Codex.ReasoningEffort, !b.targetPinned && !config.HasProviderPassthroughKey(b.project.Config.Agents.Codex.AgentSpecific, config.CodexReasoningEffortKey))
+	cmd.Model = resolveSetting(b.model, b.project.Config.Agents.Codex.Model, !b.targetPinned)
+	cmd.Effort = resolveSetting(b.effort, b.project.Config.Agents.Codex.ReasoningEffort, !b.targetPinned)
 	cfgPath, err := writeIsolatedStageFile(filepath.Join(b.stageDir, "codex-config.toml"), []byte(isolatedCodexConfigTOML), "isolated Codex config.toml")
 	if err != nil {
 		return providerCommand{}, err

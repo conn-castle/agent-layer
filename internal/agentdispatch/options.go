@@ -161,7 +161,9 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	options := &OptionsResponse{
 		Agents:       agents,
 		Reservations: &ReservationOptions{Start: true, Continue: true},
-		Sandboxes:    &SandboxOptions{Host: CapabilityOption{Supported: true}, Isolated: probeIsolatedSandbox(ctx, lookPath)},
+	}
+	if !req.skipSandboxProbe {
+		options.Sandboxes = &SandboxOptions{Host: CapabilityOption{Supported: true}, Isolated: probeIsolatedSandbox(ctx, lookPath)}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

@@ -18,7 +18,7 @@ func probeIsolatedSandbox(context.Context, func(string) (string, error)) Capabil
 	return CapabilityOption{Reason: isolatedUnsupported().Message}
 }
 
-func validateIsolatedStartPrereqs(string, string, func(string) (string, error)) error {
+func validateIsolatedTargetLayout(string, string) error {
 	return isolatedUnsupported()
 }
 

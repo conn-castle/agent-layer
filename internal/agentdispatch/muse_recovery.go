@@ -143,21 +143,39 @@ func readMuseRecoveryBaseline(command providerCommand, root string, read museBas
 }
 
 // newMuseServeCommand returns an unstarted `muse serve` for the dispatch,
-// inside the conversation's sandbox when the dispatch is isolated. Cancelling
-// ctx kills the started process; release frees the sandbox after it exits.
-func newMuseServeCommand(ctx context.Context, command providerCommand, root string) (*exec.Cmd, func(), error) {
+// inside the conversation's sandbox when the dispatch is isolated. Callers
+// must start the command via the returned start function so ctx cancellation
+// only reads cmd.Process after cmd.Start completes; release frees the sandbox
+// after it exits.
+func newMuseServeCommand(ctx context.Context, command providerCommand, root string) (*exec.Cmd, func() error, func(), error) {
 	if command.Isolated != nil {
 		cmd, cleanup, err := prepareIsolatedLaunch(ctx, museIsolatedServeSpec(command))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		// The sandbox command is not bound to ctx, so cancellation kills it here.
-		stopKill := context.AfterFunc(ctx, func() {
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
+		var stopKill func() bool
+		start := func() error {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-		})
-		return cmd, func() { stopKill(); _ = cleanup() }, nil
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			// Capture cmd.Process synchronously after Start completes so ctx
+			// cancellation never races with cmd.Start writing cmd.Process.
+			proc := cmd.Process
+			stopKill = context.AfterFunc(ctx, func() {
+				_ = proc.Kill()
+			})
+			return nil
+		}
+		release := func() {
+			if stopKill != nil {
+				stopKill()
+			}
+			_ = cleanup()
+		}
+		return cmd, start, release, nil
 	}
 	// #nosec G204 -- command.Path is the already resolved, version-checked Muse binary.
 	cmd := exec.CommandContext(ctx, command.Path, "serve")
@@ -166,14 +184,14 @@ func newMuseServeCommand(ctx context.Context, command providerCommand, root stri
 		cmd.Dir = root
 	}
 	cmd.Env = command.Env
-	return cmd, func() {}, nil
+	return cmd, cmd.Start, func() {}, nil
 }
 
 func readMuseRecoveryBaselineOnce(command providerCommand, root string, read museBaselineRead) (*museRecoveryBaseline, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), read.timeout)
 	defer cancel()
 	// The deadline is enforced by the watcher goroutine and Kill below, not by this context.
-	cmd, release, err := newMuseServeCommand(context.Background(), command, root)
+	cmd, start, release, err := newMuseServeCommand(context.Background(), command, root)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +212,7 @@ func readMuseRecoveryBaselineOnce(command providerCommand, root string, read mus
 		return nil, err
 	}
 	started := time.Now()
-	if err := cmd.Start(); err != nil {
+	if err := start(); err != nil {
 		return nil, err
 	}
 	// On the deadline, close both protocol pipes even if a host descendant

@@ -71,7 +71,7 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 		return nil, errors.New("muse approval observer requires a Muse command with a session ID")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd, release, err := newMuseServeCommand(ctx, command, root)
+	cmd, start, release, err := newMuseServeCommand(ctx, command, root)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("prepare Muse approval observer: %w", err)
@@ -93,7 +93,7 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 		release()
 		return nil, fmt.Errorf("open Muse approval observer stdout: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
+	if err := start(); err != nil {
 		cancel()
 		release()
 		return nil, fmt.Errorf("start Muse approval observer: %w", err)

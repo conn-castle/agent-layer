@@ -65,7 +65,7 @@ func ensureOwnedPrivateDir(dir string) error {
 	if err := fsutil.EnsurePrivateDir(dir); err != nil {
 		return err
 	}
-	info, err := os.Lstat(dir)
+	info, err := os.Lstat(dir) // #nosec G703 -- callers validate dir as an absolute private Agent Layer path outside the workspace.
 	if err != nil {
 		return err
 	}
@@ -142,27 +142,46 @@ func canonicalTempDir() string {
 	return "/tmp"
 }
 
+func pathWithinAnyRoot(candidate, root string, extraRoots ...string) bool {
+	if pathWithinDir(candidate, root) {
+		return true
+	}
+	for _, extra := range extraRoots {
+		if strings.TrimSpace(extra) != "" && pathWithinDir(candidate, extra) {
+			return true
+		}
+	}
+	return false
+}
+
 // sessionMCPDurableStoreDir returns an out-of-workspace, owner-verified
 // directory for per-conversation session MCP definitions retained across
 // continuations. It refuses any path inside root.
 func sessionMCPDurableStoreDir(root string) (string, error) {
+	return sessionMCPDurableStoreDirForRoots(root)
+}
+
+// sessionMCPDurableStoreDirForRoots returns an out-of-workspace, owner-verified
+// durable store directory outside root and any extra workspace roots (such as
+// linked Git worktrees).
+func sessionMCPDurableStoreDirForRoots(root string, extraRoots ...string) (string, error) {
 	var base string
 	if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" {
 		candidate := filepath.Join(cacheDir, "agent-layer", "dispatch-session-mcp")
-		if !pathWithinDir(candidate, root) {
+		if !pathWithinAnyRoot(candidate, root, extraRoots...) {
 			base = candidate
 		}
 	}
 	if base == "" {
 		base = filepath.Join(canonicalTempDir(), fmt.Sprintf("agent-layer-session-mcp-%d", os.Getuid()))
 	}
-	if pathWithinDir(base, root) {
+	if pathWithinAnyRoot(base, root, extraRoots...) {
 		return "", exitError(ExitConfig, "private session MCP store resolves inside repository workspace")
 	}
 	if err := ensureOwnedPrivateDir(base); err != nil {
 		return "", wrapExitError(ExitConfig, "prepare private session MCP store", err)
 	}
-	if pathWithinDir(base, root) {
+	if pathWithinAnyRoot(base, root, extraRoots...) {
 		return "", exitError(ExitConfig, "private session MCP store resolved inside repository workspace")
 	}
 	return base, nil

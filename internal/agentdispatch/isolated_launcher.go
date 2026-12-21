@@ -2,6 +2,8 @@ package agentdispatch
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +25,7 @@ const (
 	isolatedSandboxRunDir    = "/run/al-isolated"
 	isolatedSandboxBridge    = isolatedSandboxRunDir + "/bridge"
 	isolatedSandboxMCPDir    = isolatedSandboxRunDir + "/mcp"
+	isolatedHomesSubdir      = "isolated-homes"
 	// The sandbox cannot refresh OAuth tokens, so the login must outlive the
 	// CLI dispatch wait window.
 	isolatedDispatchMinRemaining = dispatchWaitTimeout
@@ -87,32 +90,82 @@ func isolatedNeedsPersistHome(agent string) bool {
 
 // setSandbox records the conversation's sandbox and, for an isolated provider
 // that can resume, the private home its later turns reuse.
-func (s *Session) setSandbox(sandbox string, agent string) error {
+func (s *Session) setSandbox(root, workspaceRoot, sandbox, agent string) error {
 	s.Sandbox = sandbox
-	if sandbox != SandboxIsolated || !isolatedNeedsPersistHome(agent) || s.IsolatedHomeID != "" {
+	if sandbox != SandboxIsolated || !isolatedNeedsPersistHome(agent) {
 		return nil
 	}
-	homeID, err := newUUID()
-	if err != nil {
-		return wrapExitError(ExitTargetFailure, "allocate isolated home identifier", err)
+	if s.IsolatedHomeID == "" {
+		homeID, err := newUUID()
+		if err != nil {
+			return wrapExitError(ExitTargetFailure, "allocate isolated home identifier", err)
+		}
+		s.IsolatedHomeID = homeID
 	}
-	s.IsolatedHomeID = homeID
+	if s.IsolatedHomeDir == "" {
+		homeDir, err := privateIsolatedHomeDirForRoots(root, workspaceRoot, s.IsolatedHomeID)
+		if err != nil {
+			return err
+		}
+		s.IsolatedHomeDir = homeDir
+	}
 	return nil
 }
 
-// privateIsolatedHomeDir returns a conversation's isolated home, kept beside
-// its session MCP definitions in the owner-verified store outside the workspace.
-func privateIsolatedHomeDir(root string, homeID string) (string, error) {
+// privateIsolatedHomeDirForRoots returns a conversation's isolated home, kept
+// beside its session MCP definitions in the owner-verified store outside both
+// the config root and the active workspace root.
+func privateIsolatedHomeDirForRoots(root, workspaceRoot, homeID string) (string, error) {
 	if err := parseUUID(homeID); err != nil {
 		return "", exitError(ExitConfig, fmt.Sprintf("invalid isolated home identifier %q", homeID))
 	}
-	base, err := sessionMCPDurableStoreDir(root)
+	base, err := sessionMCPDurableStoreDirForRoots(root, workspaceRoot)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "isolated-homes", homeID), nil
+	canonicalBase, err := resolvePathThroughExistingAncestors(base)
+	if err != nil {
+		return "", wrapExitError(ExitConfig, "resolve isolated conversation home store", err)
+	}
+	homeDir := filepath.Join(canonicalBase, isolatedHomesSubdir, homeID)
+	if pathWithinAnyRoot(homeDir, root, workspaceRoot) {
+		return "", exitError(ExitConfig, "isolated conversation home resolves inside repository workspace")
+	}
+	return homeDir, nil
 }
 
+func validStoredIsolatedHomeDir(dir, homeID string) bool {
+	clean := filepath.Clean(dir)
+	return filepath.IsAbs(clean) &&
+		filepath.Base(clean) == homeID &&
+		filepath.Base(filepath.Dir(clean)) == isolatedHomesSubdir
+}
+
+// resolvePrivateIsolatedHomeDir returns the conversation's persisted isolated
+// home path when recorded (so XDG_CACHE_HOME changes across invocations or
+// pruning still locate the same home), validating it stays outside both root
+// and workspaceRoot. Older mappings without storedDir fall back to deriving it.
+func resolvePrivateIsolatedHomeDir(root, workspaceRoot, homeID, storedDir string) (string, error) {
+	if err := parseUUID(homeID); err != nil {
+		return "", exitError(ExitConfig, fmt.Sprintf("invalid isolated home identifier %q", homeID))
+	}
+	if strings.TrimSpace(storedDir) == "" {
+		return privateIsolatedHomeDirForRoots(root, workspaceRoot, homeID)
+	}
+	clean := filepath.Clean(storedDir)
+	if !validStoredIsolatedHomeDir(clean, homeID) {
+		return "", exitError(ExitConfig, fmt.Sprintf("invalid isolated home directory %q", storedDir))
+	}
+	if pathWithinAnyRoot(clean, root, workspaceRoot) {
+		return "", exitError(ExitConfig, fmt.Sprintf("isolated conversation home %q resolves inside repository workspace", storedDir))
+	}
+	return clean, nil
+}
+
+// isolatedSandboxMCPSocketPath returns a fixed-length Unix socket path inside
+// the sandbox so valid 128-character server names never exceed Linux's 108-byte
+// sun_path limit.
 func isolatedSandboxMCPSocketPath(serverName string) string {
-	return isolatedSandboxMCPDir + "/" + serverName + ".sock"
+	sum := sha256.Sum256([]byte(serverName))
+	return isolatedSandboxMCPDir + "/" + hex.EncodeToString(sum[:8]) + ".sock"
 }

@@ -153,7 +153,7 @@ func executeDispatch(request dispatchExecution) error {
 		}
 		maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 		childEnv := dispatchEnvironment(request.Env, request.Project, request.Run, request.Depth, maxDepth)
-		command, err := buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills, Sandbox: request.Sandbox, IsolatedHomeID: session.IsolatedHomeID}, request.Run, request.Stderr)
+		command, err := buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills, Sandbox: request.Sandbox, IsolatedHomeID: session.IsolatedHomeID, IsolatedHomeDir: session.IsolatedHomeDir}, request.Run, request.Stderr)
 		if err != nil {
 			return finishDispatchFailure(request, &preStartFailure{err: err})
 		}
@@ -708,7 +708,7 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 		return targetMeta{}, "", nil, exitError(ExitUnavailable, providerLookupMessage(target.Name, target.Binary, path, err))
 	}
 	if opts.Sandbox == SandboxIsolated {
-		if err := validateIsolatedStartPrereqs(target.Name, path, lookPath); err != nil {
+		if err := validateIsolatedTargetLayout(target.Name, path); err != nil {
 			return targetMeta{}, "", nil, err
 		}
 	}

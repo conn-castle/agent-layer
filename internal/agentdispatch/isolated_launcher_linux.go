@@ -74,12 +74,9 @@ func probeIsolatedSandbox(ctx context.Context, lookPath func(string) (string, er
 	return CapabilityOption{Supported: true}
 }
 
-// validateIsolatedStartPrereqs fails before launch when the sandbox or the
-// provider binary layout cannot be isolated.
-func validateIsolatedStartPrereqs(agent, targetPath string, lookPath func(string) (string, error)) error {
-	if probe := probeIsolatedSandbox(context.Background(), lookPath); !probe.Supported {
-		return exitError(ExitUnavailable, probe.Reason)
-	}
+// validateIsolatedTargetLayout fails before launch when the provider binary
+// layout cannot be isolated inside Bubblewrap.
+func validateIsolatedTargetLayout(agent, targetPath string) error {
 	if _, _, err := resolveIsolatedTarget(agent, targetPath, isInBoundSystemDir); err != nil {
 		return exitError(ExitUnavailable, err.Error())
 	}
@@ -360,18 +357,21 @@ func resolveCodexLauncherTarget(launcherPath string) (string, bool) {
 		return "", false
 	}
 	pkgRoot := filepath.Dir(filepath.Dir(launcherPath))
-	candidates := []string{
-		filepath.Join(pkgRoot, "node_modules", "@openai", platformPkg, "vendor", triple, "bin", "codex"),
-		filepath.Join(filepath.Dir(pkgRoot), platformPkg, "vendor", triple, "bin", "codex"),
-		filepath.Join(pkgRoot, "vendor", triple, "bin", "codex"),
+	vendorDirs := []string{
+		filepath.Join(pkgRoot, "node_modules", "@openai", platformPkg, "vendor", triple),
+		filepath.Join(filepath.Dir(pkgRoot), platformPkg, "vendor", triple),
+		filepath.Join(pkgRoot, "vendor", triple),
 	}
-	for _, candidate := range candidates {
-		resolved, err := filepath.EvalSymlinks(candidate)
-		if err != nil || !isExecutableRegularFile(resolved) {
-			continue
-		}
-		if magic, err := readBoundedPrefix(resolved, 4); err == nil && string(magic) == elf.ELFMAG {
-			return resolved, true
+	for _, vendorDir := range vendorDirs {
+		for _, rel := range []string{filepath.Join("codex", "codex"), filepath.Join("bin", "codex")} {
+			candidate := filepath.Join(vendorDir, rel)
+			resolved, err := filepath.EvalSymlinks(candidate)
+			if err != nil || !isExecutableRegularFile(resolved) {
+				continue
+			}
+			if magic, err := readBoundedPrefix(resolved, 4); err == nil && string(magic) == elf.ELFMAG {
+				return resolved, true
+			}
 		}
 	}
 	return "", false
@@ -557,18 +557,23 @@ func startIsolatedMCPBridge(socket string, bridge isolatedMCPBridge) (stop func(
 		return nil, fmt.Errorf("listen on isolated MCP bridge socket for %q: %w", bridge.ServerName, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
+			wg.Add(1)
 			go func() {
+				defer wg.Done()
 				defer func() { _ = conn.Close() }()
 				// The wrapper owns a duplicate of the socket, so only a
 				// shutdown, not a close, ends its input.
 				stream, ok := conn.(*net.UnixConn)
-				if !ok {
+				if !ok || ctx.Err() != nil {
 					return
 				}
 				defer context.AfterFunc(ctx, func() { _ = stream.CloseRead() })()
@@ -576,17 +581,24 @@ func startIsolatedMCPBridge(socket string, bridge isolatedMCPBridge) (stop func(
 				if err != nil {
 					return
 				}
+				defer func() { _ = stdio.Close() }()
+				if ctx.Err() != nil {
+					return
+				}
 				// #nosec G204 -- the executable is the verified Agent Layer binary running __dispatch-session-mcp.
-				wrapper := exec.CommandContext(context.Background(), bridge.Executable, bridge.Args...)
+				wrapper := exec.CommandContext(ctx, bridge.Executable, bridge.Args...)
+				wrapper.Cancel = func() error { return wrapper.Process.Signal(syscall.SIGTERM) }
+				wrapper.WaitDelay = providerTerminationGrace
 				wrapper.Stdin, wrapper.Stdout = stdio, stdio
 				_ = wrapper.Run()
-				_ = stdio.Close()
 			}()
 		}
 	}()
 	return func() error {
 		cancel()
-		return listener.Close()
+		closeErr := listener.Close()
+		wg.Wait()
+		return closeErr
 	}, nil
 }
 
