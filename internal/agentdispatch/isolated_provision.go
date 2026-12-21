@@ -114,6 +114,9 @@ func ensureIsolatedProviderImage(ctx context.Context, agent, alVersion string) (
 		if err := copyExecutable(bridge, filepath.Join(dir, "al")); err != nil {
 			return err
 		}
+		// BuildKit cannot resolve a local image ID in FROM (it tries to pull
+		// docker.io/library/sha256:<id>), so use the content-addressed base tag;
+		// baseID in the provider tag forces a rebuild whenever the base changes.
 		dockerfile := fmt.Sprintf("FROM %s\nCOPY %s %s/%s\nCOPY al %s/al\n", baseTag, agent, isolatedBinDir, agent, isolatedBinDir)
 		return dockerBuild(ctx, tag, dockerfile, dir)
 	})
