@@ -28,6 +28,12 @@ Maintainability refactors belong in [GitHub Issues](https://github.com/conn-cast
 
 <!-- ENTRIES START -->
 
+- Backlog 2026-12-21 docker-isolated-dispatch: Cross-platform Docker isolated dispatch
+    Priority: High. Area: dispatch / sandbox
+    Description: Let callers run `al dispatch start --sandbox isolated` on macOS and Linux, running the verified native provider CLI in Docker with `--network none`, a stdio stream mux, a host-side CONNECT domain-allowlist proxy, and host-side `al __dispatch-session-mcp`.
+    Acceptance criteria: `--sandbox isolated` works with the same behavior on macOS and Linux, fails closed when Docker or a usable login is unavailable, and leaves `host` dispatch zero-dependency.
+    Notes: See DECISIONS.md `cross-platform-isolated-dispatch`; reuse `internal/quota/isolated.go` credential selection, which has no production callers until this lands.
+
 - Backlog 2026-11-10 muse-session-approval-rules: Use session approval rules for Muse dispatch
     Priority: Medium. Area: Muse / dispatch / approvals
     Description: Adopt client-supplied per-session command approval rules once Muse serves experimental `session/start.approvalRules`, so dispatch can stop persisting global command grants.
