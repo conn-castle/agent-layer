@@ -61,11 +61,6 @@ type credential struct {
 	modelAuth      map[string]string
 	useCredits     *bool
 	native         *nativeCredential
-	// stored is the native login document this credential was read from, and
-	// storedAs its file name (Antigravity) or the slot within it (Grok) where a
-	// client keeps several. Isolated selection projects its payload from them.
-	stored   []byte
-	storedAs string
 }
 
 func (c credential) expired(now time.Time) bool {
@@ -379,6 +374,11 @@ func (w *cappedWriter) Len() int      { return w.buf.Len() }
 func (w *cappedWriter) Bytes() []byte { return w.buf.Bytes() }
 
 func codexCredential(ctx context.Context, s credentialSource) (credential, failure) {
+	auth, _, fail := codexCredentialWithRaw(ctx, s)
+	return auth, fail
+}
+
+func codexCredentialWithRaw(ctx context.Context, s credentialSource) (credential, []byte, failure) {
 	if s.file != "" {
 		var raw []byte
 		var fail failure
@@ -388,35 +388,36 @@ func codexCredential(ctx context.Context, s credentialSource) (credential, failu
 			raw, fail = credentialFile(s.file)
 		}
 		if fail.status != "" {
-			return credential{}, fail
+			return credential{}, nil, fail
 		}
-		return parseCodexCredential(raw)
+		auth, fail := parseCodexCredential(raw)
+		return auth, raw, fail
 	}
 	settings, fail := codexLaunchSettings(s)
 	if fail.status != "" {
-		return credential{}, fail
+		return credential{}, nil, fail
 	}
 	raw, fail := codexStoredCredential(ctx, settings, codexKeyringRead)
 	if fail.status != "" {
-		return credential{}, fail
+		return credential{}, nil, fail
 	}
 	auth, fail := parseCodexCredential(raw)
 	if fail.status != "" {
 		if settings.forceChatGPT && fail.status == statusNonSubscription {
-			return credential{}, failure{status: statusCredentials, reason: "codex_chatgpt_login_required", reauth: ptr(true)}
+			return credential{}, nil, failure{status: statusCredentials, reason: "codex_chatgpt_login_required", reauth: ptr(true)}
 		}
-		return credential{}, fail
+		return credential{}, nil, fail
 	}
 	if settings.workspaces != nil && (!slices.Contains(settings.workspaces, auth.workspaceClaim) ||
 		auth.account != "" && auth.account != auth.workspaceClaim) {
-		return credential{}, failure{status: statusCredentials, reason: "credential_workspace_mismatch", reauth: ptr(true)}
+		return credential{}, nil, failure{status: statusCredentials, reason: "credential_workspace_mismatch", reauth: ptr(true)}
 	}
 	lockDir := settings.home
 	if settings.store == "keyring" || settings.store == credentialStoreAuto {
 		lockDir = existingDirOrFallback(lockDir, osUserLockDir())
 	}
 	auth.native = s.native(lockDir, codexHomeEnv, settings.home)
-	return auth, failure{}
+	return auth, raw, failure{}
 }
 
 func parseCodexCredential(raw []byte) (credential, failure) {
@@ -451,7 +452,7 @@ func parseCodexCredential(raw []byte) (credential, failure) {
 		token: data.Tokens.Access, account: data.Tokens.Account, workspaceClaim: codexJWTAccount(data.Tokens.IDToken),
 		expires: jwtExpiry(data.Tokens.Access), refreshable: data.Tokens.Refresh != "" &&
 			(data.Mode == "" || data.Mode == codexChatGPT),
-		identity: subscription(agentCodex, data.Tokens.Account, "", false), stored: raw,
+		identity: subscription(agentCodex, data.Tokens.Account, "", false),
 	}, failure{}
 }
 

@@ -9,14 +9,17 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
+	"github.com/conn-castle/agent-layer/internal/quota"
 )
 
 // IsolatedBridgeCommand is the hidden `al` entrypoint that runs inside the
@@ -25,25 +28,27 @@ import (
 const IsolatedBridgeCommand = "__isolated-dispatch-bridge"
 
 const (
-	isolatedSandboxHome      = "/home/agent"
-	isolatedSandboxWorkspace = "/workspace"
-	isolatedSandboxRunDir    = "/run/al-isolated"
-	isolatedSandboxBridge    = isolatedSandboxRunDir + "/bridge"
-	isolatedSandboxSocket    = isolatedSandboxRunDir + "/proxy.sock"
+	isolatedSandboxHome         = "/home/agent"
+	isolatedSandboxWorkspace    = "/workspace"
+	isolatedSandboxRunDir       = "/run/al-isolated"
+	isolatedSandboxBridge       = isolatedSandboxRunDir + "/bridge"
+	isolatedSandboxSocket       = isolatedSandboxRunDir + "/proxy.sock"
+	isolatedDefaultMinRemaining = 2 * time.Minute
+	isolatedCredentialMaxBytes  = 64 * 1024
 	// The sandbox has its own network namespace, so a fixed loopback port is free.
 	isolatedSandboxProxyAddr = "127.0.0.1:3128"
 )
 
-// isolatedHostname matches an exact lowercase DNS name with at least two labels
-// and a TLD that starts with a letter, which excludes IP literals, wildcards,
-// ports and paths.
-var isolatedHostname = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?$`)
-
 type isolatedLaunchSpec struct {
-	Path         string   // Absolute path or bare name of the trusted CLI.
-	Args         []string // Arguments for the CLI.
-	Env          []string // The only caller environment Bubblewrap and the CLI receive.
-	AllowedHosts []string // Exact hostnames the CLI may reach on port 443.
+	Agent        string                // Native subscription provider (e.g. AgentClaude, AgentCodex).
+	Project      *config.ProjectConfig // Host project used only to locate the selected host login.
+	WorkDir      string                // Host working directory used only to locate the selected host login.
+	HostEnv      []string              // Host environment used only to locate the selected host login; never enters the sandbox.
+	Model        string                // Optional model used during host login validation.
+	MinRemaining time.Duration         // Minimum remaining token lifetime; defaults to isolatedDefaultMinRemaining when zero.
+	Now          time.Time             // Reference clock for freshness checks; defaults to time.Now() when zero.
+	Path         string                // Absolute path or bare name of the trusted native CLI.
+	Args         []string              // Arguments for the CLI.
 	Stdin        io.Reader
 	Stdout       io.Writer
 	Stderr       io.Writer
@@ -52,56 +57,89 @@ type isolatedLaunchSpec struct {
 	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-// runIsolatedLaunch runs the target CLI in the sandbox until it exits or ctx is
-// cancelled, then reaps its process group, proxy, and disposable directories.
+// isolatedProviderHosts returns the exact first-party inference hostnames each
+// supported subscription provider may reach on port 443. OAuth token-refresh
+// endpoints are excluded so the sandbox cannot spend or rotate host refresh grants.
+func isolatedProviderHosts(agent string) ([]string, bool) {
+	switch agent {
+	case AgentClaude:
+		return []string{"api.anthropic.com"}, true
+	case AgentCodex:
+		return []string{"chatgpt.com"}, true
+	case AgentAntigravity:
+		return []string{"daily-cloudcode-pa.googleapis.com"}, true
+	case AgentGrok:
+		return []string{"cli-chat-proxy.grok.com"}, true
+	case AgentMuse:
+		return []string{"api.meta.ai"}, true
+	default:
+		return nil, false
+	}
+}
+
+func isolatedSandboxCredentialPath(relativePath string) (string, error) {
+	if relativePath == "" || strings.ContainsAny(relativePath, "\x00\\") {
+		return "", errors.New("isolated dispatch credential path is invalid")
+	}
+	clean := path.Clean(relativePath)
+	if clean != relativePath || clean == "." || clean == ".." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("isolated dispatch credential path %q must be a clean relative path", relativePath)
+	}
+	return path.Join(isolatedSandboxHome, clean), nil
+}
+
+// runIsolatedLaunch runs the target CLI in the authenticated sandbox until it
+// exits or ctx is cancelled, then reaps its process group and closes resources once.
 func runIsolatedLaunch(ctx context.Context, spec isolatedLaunchSpec) error {
-	cmd, cleanup, err := prepareIsolatedLaunch(spec)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd, cleanup, err := prepareIsolatedLaunch(ctx, spec)
 	if err != nil {
 		return err
 	}
 	return errors.Join(ownedprocess.Run(ctx, cmd), cleanup())
 }
 
-// prepareIsolatedLaunch returns an unstarted Bubblewrap command that runs the
-// target CLI with a disposable home and workspace and without the host project,
-// secrets, inherited environment, or any network access except CONNECT tunnels
-// to AllowedHosts on port 443. The caller starts the command in a process group
-// it owns and calls cleanup after that group is dead. Every failure is an
-// error: the target never runs on the host.
-func prepareIsolatedLaunch(spec isolatedLaunchSpec) (cmd *exec.Cmd, cleanup func() error, err error) {
+// prepareIsolatedLaunch selects the single native subscription login for
+// spec.Agent and returns an unstarted Bubblewrap command that runs the trusted
+// CLI with a private ephemeral home and workspace, that projected credential
+// mounted read-only from a memory-only descriptor, no host project or caller
+// environment secrets, and no network access except CONNECT tunnels to the
+// provider's exact domain allowlist on port 443. The caller starts the command
+// in a process group it owns and calls cleanup after that group is dead.
+// cleanup is idempotent and closes all host resources once. Every failure is
+// an error: the target never runs on the host.
+func prepareIsolatedLaunch(ctx context.Context, spec isolatedLaunchSpec) (cmd *exec.Cmd, cleanup func() error, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	if runtime.GOOS != "linux" {
 		return nil, nil, fmt.Errorf("isolated dispatch requires Linux Bubblewrap; unsupported on %s", runtime.GOOS)
 	}
-	allowed := make(map[string]bool, len(spec.AllowedHosts))
-	for _, host := range spec.AllowedHosts {
-		host = strings.ToLower(host)
-		if !isolatedHostname.MatchString(host) {
-			return nil, nil, fmt.Errorf("isolated dispatch allowed host %q must be an exact DNS hostname", host)
-		}
-		allowed[host] = true
+	hosts, ok := isolatedProviderHosts(spec.Agent)
+	if !ok {
+		return nil, nil, fmt.Errorf("isolated dispatch does not support agent %q", spec.Agent)
 	}
-	// Go keeps the last duplicate, so the caller may replace PATH and TMPDIR only.
-	env := []string{"PATH=/usr/bin:/bin", "TMPDIR=/tmp"}
-	for _, entry := range spec.Env {
-		key, _, ok := strings.Cut(entry, "=")
-		switch strings.ToUpper(key) {
-		case "", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY":
-			ok = false
-		}
-		if !ok {
-			return nil, nil, fmt.Errorf("isolated dispatch environment entry %q must be KEY=VALUE and not sandbox-managed", key)
-		}
-		env = append(env, entry)
+	minRemaining := spec.MinRemaining
+	if minRemaining < 0 {
+		return nil, nil, fmt.Errorf("isolated dispatch minimum remaining lifetime must be non-negative: %s", minRemaining)
 	}
-	proxyURL := "http://" + isolatedSandboxProxyAddr
-	env = append(env, "HOME="+isolatedSandboxHome,
-		"HTTPS_PROXY="+proxyURL, "https_proxy="+proxyURL, "HTTP_PROXY="+proxyURL, "http_proxy="+proxyURL)
+	if minRemaining == 0 {
+		minRemaining = isolatedDefaultMinRemaining
+	}
 
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil {
 		return nil, nil, fmt.Errorf("isolated dispatch requires Bubblewrap (bwrap): %w", err)
 	}
 	bridge, err := os.Executable()
+	if err == nil {
+		bridge, err = filepath.EvalSymlinks(bridge)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve isolated dispatch bridge executable: %w", err)
 	}
@@ -116,27 +154,68 @@ func prepareIsolatedLaunch(spec isolatedLaunchSpec) (cmd *exec.Cmd, cleanup func
 		return nil, nil, fmt.Errorf("resolve isolated dispatch target executable %q: %w", spec.Path, err)
 	}
 
+	cred, err := quota.SelectIsolatedCredential(ctx, quota.IsolatedCredentialRequest{
+		Agent:        spec.Agent,
+		Project:      spec.Project,
+		WorkDir:      spec.WorkDir,
+		Env:          spec.HostEnv,
+		Model:        spec.Model,
+		MinRemaining: minRemaining,
+		Now:          spec.Now,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer cred.Clear()
+	sandboxCredPath, err := isolatedSandboxCredentialPath(cred.RelativePath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	payload := cred.Bytes()
+	credFD, err := newIsolatedMemoryFile(payload)
+	clear(payload)
+	if err != nil {
+		return nil, nil, err
+	}
 	root, err := os.MkdirTemp("", "al-iso-*")
 	if err != nil {
-		return nil, nil, fmt.Errorf("create isolated dispatch directory: %w", err)
+		return nil, nil, errors.Join(fmt.Errorf("create isolated dispatch directory: %w", err), credFD.Close())
 	}
-	home, workspace, socket := filepath.Join(root, "home"), filepath.Join(root, "workspace"), filepath.Join(root, "proxy.sock")
-	err = errors.Join(os.Mkdir(home, 0o700), os.Mkdir(workspace, 0o700))
-	var stopProxy func() error
-	if err == nil {
-		stopProxy, err = startIsolatedConnectProxy(socket, allowed, spec.dialContext)
+	allowed := make(map[string]bool, len(hosts))
+	for _, host := range hosts {
+		allowed[host] = true
 	}
+	socket := filepath.Join(root, "proxy.sock")
+	stopProxy, err := startIsolatedConnectProxy(socket, allowed, spec.dialContext)
 	if err != nil {
-		return nil, nil, errors.Join(fmt.Errorf("create isolated dispatch sandbox: %w", err), os.RemoveAll(root))
+		return nil, nil, errors.Join(fmt.Errorf("create isolated dispatch sandbox: %w", err), credFD.Close(), os.RemoveAll(root))
+	}
+
+	var (
+		closeOnce sync.Once
+		closeErr  error
+	)
+	cleanup = func() error {
+		closeOnce.Do(func() {
+			closeErr = errors.Join(credFD.Close(), stopProxy(), os.RemoveAll(root))
+		})
+		return closeErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, errors.Join(err, cleanup())
 	}
 
 	args := []string{"--unshare-all", "--die-with-parent", "--new-session"}
-	for _, path := range []string{
+	for _, p := range []string{
 		"/usr/bin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/bin", "/lib", "/lib64",
 		"/usr/share/ca-certificates", "/usr/share/pki", "/usr/share/zoneinfo",
 		"/etc/ssl/certs", "/etc/ca-certificates", "/etc/pki/tls/certs", "/etc/pki/ca-trust", "/etc/ld.so.cache",
 	} {
-		args = append(args, "--ro-bind-try", path, path)
+		args = append(args, "--ro-bind-try", p, p)
 	}
 	sandboxTarget := target
 	if dir := filepath.Dir(target); dir != "/usr/bin" && dir != "/bin" {
@@ -148,15 +227,35 @@ func prepareIsolatedLaunch(spec isolatedLaunchSpec) (cmd *exec.Cmd, cleanup func
 		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
 		"--ro-bind", bridge, isolatedSandboxBridge,
 		"--ro-bind", socket, isolatedSandboxSocket,
-		"--bind", home, isolatedSandboxHome,
-		"--bind", workspace, isolatedSandboxWorkspace,
+		"--perms", "0700", "--tmpfs", isolatedSandboxHome,
+		// ExtraFiles[0] maps to child FD 3; Bubblewrap copies the memory-only
+		// projected credential into a read-only file inside the tmpfs home.
+		"--perms", "0600", "--ro-bind-data", "3", sandboxCredPath,
+		"--perms", "0700", "--tmpfs", isolatedSandboxWorkspace,
 		"--chdir", isolatedSandboxWorkspace,
 		"--", isolatedSandboxBridge, IsolatedBridgeCommand, sandboxTarget)
+
+	proxyURL := "http://" + isolatedSandboxProxyAddr
+	env := []string{
+		"PATH=/usr/bin:/bin",
+		"TMPDIR=/tmp",
+		"LANG=C.UTF-8",
+		"HOME=" + isolatedSandboxHome,
+		"XDG_CONFIG_HOME=" + isolatedSandboxHome + "/.config",
+		"XDG_DATA_HOME=" + isolatedSandboxHome + "/.local/share",
+		"XDG_STATE_HOME=" + isolatedSandboxHome + "/.local/state",
+		"XDG_CACHE_HOME=" + isolatedSandboxHome + "/.cache",
+		"HTTPS_PROXY=" + proxyURL,
+		"https_proxy=" + proxyURL,
+		"HTTP_PROXY=" + proxyURL,
+		"http_proxy=" + proxyURL,
+	}
 	// #nosec G204 -- bwrap comes from PATH; the dispatch worker supplies the trusted target and arguments.
 	cmd = exec.CommandContext(context.Background(), bwrap, append(args, spec.Args...)...)
 	cmd.Env = env
+	cmd.ExtraFiles = []*os.File{credFD}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = spec.Stdin, spec.Stdout, spec.Stderr
-	return cmd, func() error { return errors.Join(stopProxy(), os.RemoveAll(root)) }, nil
+	return cmd, cleanup, nil
 }
 
 // startIsolatedConnectProxy serves HTTP CONNECT on a private Unix socket and
@@ -175,16 +274,19 @@ func startIsolatedConnectProxy(
 		return nil, fmt.Errorf("listen on isolated proxy socket: %w", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	server := &http.Server{ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Only the CONNECT request target selects the destination.
-		host, port, _ := net.SplitHostPort(r.URL.Host)
-		host = strings.ToLower(host)
 		if r.Method != http.MethodConnect {
 			http.Error(w, "only CONNECT is supported", http.StatusMethodNotAllowed)
 			return
 		}
-		if port != "443" || !allowed[host] {
+		// Only an authority-form CONNECT request target selects the destination.
+		host, port, err := net.SplitHostPort(r.RequestURI)
+		host = strings.ToLower(host)
+		if err != nil || port != "443" || !allowed[host] {
 			http.Error(w, "destination is not allowed", http.StatusForbidden)
 			return
 		}
@@ -205,10 +307,16 @@ func startIsolatedConnectProxy(
 			tunnelStreams(client, buffered, upstream)
 		}
 	})
-	go func() { _ = server.Serve(listener) }()
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = server.Serve(listener)
+	}()
 	return func() error {
 		cancel()
-		return server.Close()
+		err := server.Close()
+		<-serveDone
+		return err
 	}, nil
 }
 
@@ -241,11 +349,16 @@ func RunIsolatedBridge(args []string) int {
 		_, _ = fmt.Fprintln(os.Stderr, "isolated dispatch bridge refused to run outside the isolated dispatch sandbox")
 		return 1
 	}
+	if err := closeInheritedFDs(); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "isolated dispatch bridge failed to close inherited file descriptors: %v\n", err)
+		return 1
+	}
 	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp4", isolatedSandboxProxyAddr)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "isolated dispatch bridge listen failed: %v\n", err)
 		return 1
 	}
+	defer func() { _ = listener.Close() }()
 	go func() {
 		for {
 			client, err := listener.Accept()

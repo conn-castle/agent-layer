@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -525,7 +526,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		return "a." + base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"`+account+`"}}`)) + ".b"
 	}
 	claudeLogin := func(token string, expiresAt any) string {
-		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"claude-ref","refreshTokenExpiresAt":1,"expiresAt":%v,"scopes":["user:inference"],"subscriptionType":"max"},"mcpOAuth":{"s|1":{"serverUrl":"https://u:p@mcp.test?key=mcp-secret","accessToken":"mcp-tok","refreshToken":"mcp-ref"}},"extra":{"apiKey":"sk-extra"}}`, token, expiresAt)
+		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"claude-ref","refreshTokenExpiresAt":1,"expiresAt":%v,"scopes":["user:inference"],"subscriptionType":"max","subscriptionTypeSource":"src-drop","accountUuid":"acct-drop","organizationUuid":"org-drop"},"mcpOAuth":{"s|1":{"serverUrl":"https://u:p@mcp.test?key=mcp-secret","accessToken":"mcp-tok","refreshToken":"mcp-ref"}},"extra":{"apiKey":"sk-extra"}}`, token, expiresAt)
 	}
 	codexLogin := func(access, tokens string) string {
 		return fmt.Sprintf(`{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-openai","tokens":{"access_token":%q,"refresh_token":"codex-ref"%s},"extra":"drop"}`, access, tokens)
@@ -534,7 +535,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		return fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":%q,"refresh_token":"agy-ref","expiry":%q},"extra":"drop"%s}`, token, freshRFC, fields)
 	}
 	grokSlot := func(client, key string, expires time.Time) string {
-		return fmt.Sprintf(`"https://auth.x.ai::%s":{"auth_mode":"oidc","key":%q,"refresh_token":"grok-ref","expires_at":%q}`, client, key, expires.Format(time.RFC3339))
+		return fmt.Sprintf(`"https://auth.x.ai::%s":{"auth_mode":"oidc","key":%q,"refresh_token":"grok-ref","expires_at":%q,"first_name":"GrokFirst","profile_image_asset_id":"img-123","email":"grok@example.test","user_id":"u-1","principal_id":"p-1","team_id":"t-1"}`, client, key, expires.Format(time.RFC3339))
 	}
 	museLogin := func(meta string) string { return `{"schema_version":1,"providers":{"meta":{` + meta + `}}}` }
 	stored := func(body string, fail failure) keyringReader {
@@ -555,7 +556,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 			name: "claude strips MCP logins, refresh token, and extra keys", agent: agentClaude, rel: ".claude/.credentials.json",
 			files: files{claudeFile: claudeLogin("claude-tok", fresh.UnixMilli())},
 			keep:  []string{"claude-tok", `"subscriptionType":"max"`, fmt.Sprintf(`"expiresAt":%d`, fresh.UnixMilli())},
-			drop:  []string{"claude-ref", "refreshToken", "mcpOAuth", "mcp-secret", "mcp-tok", "mcp-ref", "sk-extra"},
+			drop:  []string{"claude-ref", "refreshToken", "mcpOAuth", "mcp-secret", "mcp-tok", "mcp-ref", "sk-extra", "src-drop", "acct-drop", "org-drop"},
 		},
 		{
 			name: "claude secure storage override", agent: agentClaude, rel: ".claude/.credentials.json",
@@ -584,7 +585,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{
 			name: "antigravity unified wins over legacy and strips refresh", agent: agentAntigravity, rel: ".agy/antigravity-cli/antigravity-oauth-token-unified",
 			files: files{agyFile + "-unified": agyLogin("agy-new", `,"unified":true,"id_token_email":"u@example.test"`), agyFile: agyLogin("agy-old", "")},
-			keep:  []string{"agy-new", `"unified":true`, `"token_type":"Bearer"`}, drop: []string{"agy-ref", "agy-old", "drop"},
+			keep:  []string{"agy-new", `"unified":true`, `"token_type":"Bearer"`}, drop: []string{"agy-ref", "agy-old", "drop", "id_token_email", "u@example.test"},
 		},
 		{
 			name: "antigravity legacy file", agent: agentAntigravity, rel: ".agy/antigravity-cli/antigravity-oauth-token",
@@ -597,7 +598,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{
 			name: "grok strips unrelated API slot and refresh", agent: agentGrok, rel: ".grok/auth.json",
 			files: files{grokFile: "{" + grokSlot("cli", "grok-tok", fresh) + `,"api":{"auth_mode":"api_key","key":"xai-secret"},"https://other.test::x":{"auth_mode":"oidc","key":"other-tok"}}`},
-			keep:  []string{"grok-tok", `"https://auth.x.ai::cli"`, `"oidc_client_id":"cli"`}, drop: []string{"grok-ref", "xai-secret", "other-tok", `"api"`},
+			keep:  []string{"grok-tok", `"https://auth.x.ai::cli"`, `"oidc_client_id":"cli"`}, drop: []string{"grok-ref", "xai-secret", "other-tok", `"api"`, "GrokFirst", "img-123", "grok@example.test", "u-1", "p-1", "t-1"},
 		},
 		{
 			name: "grok explicit client ID selects one of two slots", agent: agentGrok, rel: ".grok/auth.json", env: []string{"GROK_OIDC_CLIENT_ID=cli-a"},
@@ -615,8 +616,8 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		},
 		{
 			name: "muse opaque non-refreshable strips extra provider and case sibling", agent: agentMuse, rel: ".config/muse/auth.json",
-			files: files{museFile: `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"muse-tok","api_key":"meta-key","api_base_url":"https://api.meta.ai/v1"},"META":{"access_token":"meta-upper-tok"},"openai":{"api_key":"sk-other"}},"extra":{"secret":"val"}}`},
-			keep:  []string{"muse-tok", `"schema_version":1`}, drop: []string{"meta-upper-tok", "meta-key", "sk-other", "openai", "extra", "expires_at"},
+			files: files{museFile: `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"muse-tok","api_key":"meta-key","api_base_url":"https://api.meta.ai/v1","user_full_name":"Muse Full","user_email":"muse@example.test","obtained_via":"device_flow","subs_active":true},"META":{"access_token":"meta-upper-tok"},"openai":{"api_key":"sk-other"}},"extra":{"secret":"val"}}`},
+			keep:  []string{"muse-tok", `"schema_version":1`}, drop: []string{"meta-upper-tok", "meta-key", "sk-other", "openai", "extra", "expires_at", "Muse Full", "muse@example.test", "device_flow", "subs_active"},
 		},
 		{
 			name: "muse refreshable with fresh expiry strips refresh", agent: agentMuse, rel: ".config/muse/auth.json", env: []string{"XDG_CONFIG_HOME=xdg"},
@@ -638,6 +639,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "antigravity gemini API settings", agent: agentAntigravity, files: files{agyFile: agyLogin(secret, ""), "root/.agy/antigravity-cli/settings.json": `{"modelProvider":"gemini"}`}, reason: reasonAPIKey},
 		{name: "antigravity non-consumer", agent: agentAntigravity, files: files{agyFile: `{"auth_method":"enterprise","token":{"access_token":"` + secret + `","expiry":"` + freshRFC + `"}}`}, reason: reasonCustomAuth},
 		{name: "grok ambiguous slots", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", secret, fresh) + "," + grokSlot("b", "tok-b", fresh) + "}"}, reason: reasonAmbiguousSlot},
+		{name: "grok valid plus mismatched slot stays ambiguous in isolation", agent: agentGrok, files: files{grokFile: "{" + grokSlot("valid", secret, fresh) + `,"https://auth.x.ai::stale":{"auth_mode":"oidc","oidc_client_id":"other","key":"stale-tok","expires_at":"` + freshRFC + `"}}`}, reason: reasonAmbiguousSlot},
 		{name: "grok client ID mismatch", agent: agentGrok, files: files{grokFile: `{"https://auth.x.ai::a":{"auth_mode":"oidc","oidc_client_id":"b","key":"` + secret + `","expires_at":"` + freshRFC + `"}}`}, reason: invalid},
 		{name: "grok inline env blocked", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", "ok", fresh) + "}"}, env: []string{`GROK_AUTH={"auth_mode":"oidc","key":"` + secret + `"}`}, reason: reasonCustomAuth},
 		{name: "grok expiring at boundary", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", secret, boundary) + "}"}, reason: reasonAccessExpired},
@@ -678,16 +680,36 @@ func TestSelectIsolatedCredential(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.rel, cred.RelativePath)
-			assert.True(t, json.Valid(cred.Data))
+			data := cred.Bytes()
+			assert.True(t, json.Valid(data))
 			for _, want := range tc.keep {
-				assert.Contains(t, string(cred.Data), want)
+				assert.Contains(t, string(data), want)
 			}
 			for _, unwanted := range tc.drop {
-				assert.NotContains(t, string(cred.Data), unwanted)
+				assert.NotContains(t, string(data), unwanted)
 			}
-			assert.NotContains(t, fmt.Sprintf("%v %#v", cred, cred), tc.keep[0])
+			jsonBytes, err := json.Marshal(cred)
+			require.NoError(t, err)
+			textBytes, err := cred.MarshalText()
+			require.NoError(t, err)
+			var logBuf bytes.Buffer
+			slog.New(slog.NewJSONHandler(&logBuf, nil)).Info("selected", "cred", cred)
+			for _, serialized := range []string{fmt.Sprintf("%v %+v %#v", cred, cred, cred), string(jsonBytes), string(textBytes), logBuf.String()} {
+				assert.NotContains(t, serialized, tc.keep[0])
+			}
+			cred.Clear()
+			assert.Empty(t, cred.Bytes())
 		})
 	}
+
+	// Ordinary host Grok selection skips an unrelated mismatched slot when one valid login exists.
+	dir := t.TempDir()
+	root, home := filepath.Join(dir, "root"), filepath.Join(dir, "home")
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	writeFixture(t, filepath.Join(dir, grokFile), "{"+grokSlot("valid", "grok-valid", fresh)+`,"https://auth.x.ai::stale":{"auth_mode":"oidc","oidc_client_id":"other","key":"stale-tok","expires_at":"`+freshRFC+`"}}`)
+	hostAuth, hostFail := loadCredential(t.Context(), Request{Project: &config.ProjectConfig{Root: root}, WorkDir: root, Env: []string{"HOME=" + home}}, Source{Agent: agentGrok})
+	assert.Empty(t, hostFail.status)
+	assert.Equal(t, "grok-valid", hostAuth.token)
 
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()

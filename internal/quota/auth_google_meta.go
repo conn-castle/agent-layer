@@ -7,24 +7,30 @@ import (
 )
 
 const (
-	agyProfileDirectory = "antigravity-cli"
-	museBase            = "https://api.meta.ai"
+	agyProfileDirectory   = "antigravity-cli"
+	agyAuthMethodConsumer = "consumer"
+	museBase              = "https://api.meta.ai"
 )
 
 var antigravityKeyringRead = readKeyring
 
 func antigravityCredential(ctx context.Context, s credentialSource) (credential, failure) {
+	auth, _, _, fail := antigravityCredentialWithRaw(ctx, s)
+	return auth, fail
+}
+
+func antigravityCredentialWithRaw(ctx context.Context, s credentialSource) (credential, []byte, string, failure) {
 	var useCredits *bool
 	canRenew := true
 	path := s.file
 	if path == "" {
 		if s.has("CLOUD_CODE_PA_ENDPOINT", "CLOUD_CODE_PA_BASE_URL") {
-			return credential{}, unsupportedAuth(reasonCustomEndpoint)
+			return credential{}, nil, "", unsupportedAuth(reasonCustomEndpoint)
 		}
 		profile := filepath.Join(s.root, ".agy", agyProfileDirectory)
 		var rawSettings map[string]any
 		if fail := settingsFile(filepath.Join(profile, "settings.json"), &rawSettings); fail.status != "" {
-			return credential{}, fail
+			return credential{}, nil, "", fail
 		}
 		if _, diskFail := decodeAntigravitySettings(rawSettings); diskFail.status != "" {
 			canRenew = false
@@ -32,7 +38,7 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 		rawSettings = mergeSettings(rawSettings, s.config)
 		settings, fail := decodeAntigravitySettings(rawSettings)
 		if fail.status != "" {
-			return credential{}, fail
+			return credential{}, nil, "", fail
 		}
 		path = filepath.Join(profile, "antigravity-oauth-token-unified")
 		useCredits = settings.UseCredits
@@ -50,7 +56,7 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 		lockDir = s.home("", "")
 	}
 	if fail.status != "" {
-		return credential{}, fail
+		return credential{}, nil, "", fail
 	}
 	var data struct {
 		Method string `json:"auth_method"`
@@ -62,13 +68,13 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 		} `json:"token"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
-		return credential{}, invalidCredentials()
+		return credential{}, nil, "", invalidCredentials()
 	}
-	if data.Method != "consumer" {
-		return credential{}, unsupportedAuth(reasonCustomAuth)
+	if data.Method != agyAuthMethodConsumer {
+		return credential{}, nil, "", unsupportedAuth(reasonCustomAuth)
 	}
 	if data.Token.Access == "" {
-		return credential{}, invalidCredentials()
+		return credential{}, nil, "", invalidCredentials()
 	}
 	var native *nativeCredential
 	if canRenew {
@@ -77,8 +83,8 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 	return credential{
 		token: data.Token.Access, expires: optionalTime(data.Token.Expires), refreshable: data.Token.Refresh != "",
 		identity: subscription(agentAntigravity, data.Email, "", false), useCredits: useCredits,
-		native: native, stored: raw, storedAs: name,
-	}, failure{}
+		native: native,
+	}, raw, name, failure{}
 }
 
 type antigravitySettings struct {
@@ -109,7 +115,7 @@ func decodeAntigravitySettings(raw map[string]any) (antigravitySettings, failure
 	switch textFrom(settings.Auth.Type, settings.Security.Auth.Selected) {
 	case "gemini-api-key":
 		return antigravitySettings{}, nonSubscription(reasonAPIKey)
-	case "", "oauth-personal", "consumer", "google-account":
+	case "", "oauth-personal", agyAuthMethodConsumer, "google-account":
 		return settings, failure{}
 	default:
 		return antigravitySettings{}, unsupportedAuth(reasonCustomAuth)
