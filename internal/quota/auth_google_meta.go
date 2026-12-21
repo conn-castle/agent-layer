@@ -14,15 +14,7 @@ const (
 )
 
 var antigravityKeyringRead = readKeyring
-
-// museKeyringRead returns the macOS Keychain reader, or nil on platforms where
-// Muse keeps its login in a file. Replaced in tests.
-var museKeyringRead = func() keyringReader {
-	if runtime.GOOS == platformDarwin {
-		return readKeyring
-	}
-	return nil
-}
+var museKeyringRead = macOSKeyring
 
 func readAntigravityKeyring(ctx context.Context, goos string) ([]byte, failure) {
 	// Antigravity 1.6+ uses the unified macOS Keychain account.

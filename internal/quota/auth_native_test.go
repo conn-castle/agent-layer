@@ -496,14 +496,16 @@ func TestQuotaCodexSecretServiceSelection(t *testing.T) {
 func isolateCredentialSeams(t *testing.T, keyring keyringReader) {
 	t.Helper()
 	useClaudeManagedSettings(t, "")
-	codexSystem, claudeRead, codexRead, agyRead, museRead := codexSystemConfig, claudeKeyringRead, codexKeyringRead, antigravityKeyringRead, museKeyringRead
+	claudeRead, museRead := claudeKeyringRead, museKeyringRead
+	codexSystem, codexRead, agyRead := codexSystemConfig, codexKeyringRead, antigravityKeyringRead
 	t.Cleanup(func() {
-		codexSystemConfig, claudeKeyringRead, codexKeyringRead, antigravityKeyringRead, museKeyringRead = codexSystem, claudeRead, codexRead, agyRead, museRead
+		claudeKeyringRead, museKeyringRead = claudeRead, museRead
+		codexSystemConfig, codexKeyringRead, antigravityKeyringRead = codexSystem, codexRead, agyRead
 	})
 	codexSystemConfig = filepath.Join(t.TempDir(), nativeConfig)
 	platformKeyring := keyring
 	claudeKeyringRead = func() keyringReader { return platformKeyring }
-	museKeyringRead = func() keyringReader { return platformKeyring }
+	museKeyringRead = claudeKeyringRead
 	if keyring == nil {
 		keyring = func(context.Context, string, string) ([]byte, failure) { return nil, missingCredentials() }
 	}
@@ -567,16 +569,14 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		return fmt.Sprintf(`"https://auth.x.ai::%s":{"auth_mode":"oidc","key":%q,"refresh_token":"grok-ref","expires_at":%q,"first_name":"GrokFirst","profile_image_asset_id":"img-123","email":"grok@example.test","user_id":"u-1","principal_id":"p-1","team_id":"t-1"}`, client, key, expires.Format(time.RFC3339))
 	}
 	museLogin := func(meta string) string { return `{"schema_version":1,"providers":{"meta":{` + meta + `}}}` }
-	museKeychain := museLogin(`"mechanism":"oauth","storage":"keychain","access_token":"disk-tok","user_email":"kc@example.test","expires_at":"` + freshRFC + `"`)
+	museKeychain := files{museFile: museLogin(`"mechanism":"oauth","storage":"keychain","access_token":"disk-tok","user_email":"kc@example.test","expires_at":"` + freshRFC + `"`)}
 	museSecret := func(secret string) keyringReader {
 		return func(_ context.Context, service, account string) ([]byte, failure) {
-			if service != "ai.meta.dev.credentials" || account != "meta" {
-				return nil, missingCredentials()
-			}
+			assert.Equal(t, "ai.meta.dev.credentials", service)
+			assert.Equal(t, "meta", account)
 			return []byte(secret), failure{}
 		}
 	}
-	authRequired := map[string]bool{}
 
 	for _, tc := range []struct {
 		name, agent string
@@ -640,8 +640,8 @@ func TestSelectIsolatedCredential(t *testing.T) {
 			keep:  []string{"muse-tok2", "expires_at"}, drop: []string{"muse-ref"},
 		},
 		{
-			name: "muse macOS Keychain projects file login without refresh, API key, or PII", agent: agentMuse, rel: ".config/muse/auth.json",
-			files: files{museFile: museKeychain}, keyring: museSecret(`{"secret_schema_version":1,"access_token":"kc-tok","refresh_token":"kc-ref","api_key":"kc-key"}`),
+			name: "muse Keychain projects minimal file login", agent: agentMuse, rel: ".config/muse/auth.json",
+			files: museKeychain, keyring: museSecret(`{"secret_schema_version":1,"access_token":"kc-tok","refresh_token":"kc-ref","api_key":"kc-key"}`),
 			keep: []string{"kc-tok", `"expires_at":"` + freshRFC + `"`}, drop: []string{"disk-tok", "kc-ref", "kc-key", "storage", "kc@example.test"},
 		},
 		{
@@ -675,11 +675,11 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "grok client ID mismatch", agent: agentGrok, files: files{grokFile: `{"https://auth.x.ai::a":{"auth_mode":"oidc","oidc_client_id":"b","key":"` + secret + `","expires_at":"` + freshRFC + `"}}`}, reason: invalid},
 		{name: "grok inline env blocked", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", "ok", fresh) + "}"}, env: []string{`GROK_AUTH={"auth_mode":"oidc","key":"` + secret + `"}`}, reason: reasonCustomAuth},
 		{name: "grok future expires_at with expired JWT key", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", quotaFixtureJWT(now.Add(-time.Hour)), fresh) + "}"}, reason: reasonAccessExpired},
-		{name: "muse keychain empty secret ignores disk token", agent: agentMuse, files: files{museFile: museKeychain}, keyring: museSecret(""), reason: invalid},
-		{name: "muse keychain forced file backend", agent: agentMuse, files: files{museFile: museKeychain}, env: []string{"TBH_CREDENTIAL_BACKEND=file"}, keyring: museSecret(`{"access_token":"kc-tok"}`), reason: keyringUnavailable},
-		{name: "muse keychain unsupported secret schema", agent: agentMuse, files: files{museFile: museKeychain}, keyring: museSecret(`{"secret_schema_version":2,"access_token":"` + secret + `"}`), reason: reasonCustomAuth},
-		{name: "muse keychain API-key-only secret", agent: agentMuse, files: files{museFile: museKeychain}, keyring: museSecret(`{"secret_schema_version":1,"api_key":"` + secret + `"}`), reason: reasonAPIKey},
-		{name: "muse keychain expiring login", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","storage":"keychain","expires_at":"` + boundary.Format(time.RFC3339) + `"`)}, keyring: museSecret(`{"access_token":"` + secret + `","refresh_token":"r"}`), reason: reasonAccessExpired},
+		{name: "muse keychain empty secret ignores disk token", agent: agentMuse, files: museKeychain, keyring: museSecret("{}"), reason: invalid},
+		{name: "muse keychain forced file backend", agent: agentMuse, files: museKeychain, env: []string{"TBH_CREDENTIAL_BACKEND=file"}, keyring: museSecret(`{"access_token":"kc-tok"}`), reason: keyringUnavailable},
+		{name: "muse keychain unsupported secret schema", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"secret_schema_version":2,"access_token":"` + secret + `"}`), reason: reasonCustomAuth},
+		{name: "muse keychain API-key-only secret", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"secret_schema_version":1,"api_key":"` + secret + `"}`), reason: reasonAPIKey},
+		{name: "muse keychain expiring login", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"access_token":"` + quotaFixtureJWT(boundary) + `"}`), reason: reasonAccessExpired},
 		{name: "muse keychain storage", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","storage":"keychain","access_token":"` + secret + `"`)}, reason: keyringUnavailable},
 		{name: "muse refreshable missing expiry", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","refresh_token":"ref","access_token":"` + secret + `"`)}, reason: invalid},
 		{name: "muse API key mechanism", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"api_key","api_key":"` + secret + `"`)}, reason: reasonAPIKey},
@@ -711,7 +711,8 @@ func TestSelectIsolatedCredential(t *testing.T) {
 				require.ErrorAs(t, err, &failed)
 				assert.Equal(t, tc.reason, failed.Reason)
 				assert.NotContains(t, fmt.Sprintf("%v %#v", err, err), secret)
-				authRequired[failed.Reason] = failed.IsAuthRequired()
+				needsLogin := tc.reason == invalid || tc.reason == reasonMissingCredential || tc.reason == reasonAccessExpired || tc.reason == reasonScopeMismatch
+				assert.Equal(t, needsLogin, failed.IsAuthRequired())
 				return
 			}
 			require.NoError(t, err)
@@ -749,31 +750,30 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		require.Error(t, err)
 	}
 
-	// Only logins the user must sign in to again require authentication.
-	for reason, want := range map[string]bool{reasonAccessExpired: true, invalid: true, reasonAPIKey: false, keyringUnavailable: false} {
-		got, ok := authRequired[reason]
-		assert.True(t, ok && got == want, reason)
-	}
+	assert.True(t, (&IsolatedCredentialError{Status: statusLoginExpired}).IsAuthRequired())
 
 	// A lookup cancelled while reading the keyring stops without falling back to disk.
 	writeFixture(t, filepath.Join(home, ".claude", claudeCredentials), claudeLogin(secret, fresh.UnixMilli()))
-	writeFixture(t, filepath.Join(home, ".config", agentMuse, authFilename), museKeychain)
-	for _, agent := range []string{agentClaude, agentMuse} {
-		ctx, cancel := context.WithCancel(t.Context())
-		isolateCredentialSeams(t, func(context.Context, string, string) ([]byte, failure) {
-			cancel()
-			return nil, missingCredentials()
-		})
-		if agent == agentClaude {
-			_, claudeFail := claudeCredential(ctx, credentialSource{root: root, workDir: root, env: []string{"HOME=" + home}})
-			assert.Equal(t, "canceled", claudeFail.reason)
-		}
-		req.Agent = agent
-		_, err := SelectIsolatedCredential(ctx, req)
-		require.ErrorIs(t, err, context.Canceled)
-		var failed *IsolatedCredentialError
-		require.ErrorAs(t, err, &failed)
-		assert.Equal(t, "canceled", failed.Reason)
-		assert.False(t, failed.IsAuthRequired())
-	}
+	ctx, cancel := context.WithCancel(t.Context())
+	isolateCredentialSeams(t, func(context.Context, string, string) ([]byte, failure) {
+		cancel()
+		return nil, missingCredentials()
+	})
+	_, claudeFail := claudeCredential(ctx, credentialSource{root: root, workDir: root, env: []string{"HOME=" + home}})
+	assert.Equal(t, "canceled", claudeFail.reason)
+	_, err := SelectIsolatedCredential(ctx, req)
+	require.ErrorIs(t, err, context.Canceled)
+	var failed *IsolatedCredentialError
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, "canceled", failed.Reason)
+
+	writeFixture(t, filepath.Join(dir, museFile), museKeychain[museFile])
+	req.Agent = agentMuse
+	ctx, cancel = context.WithCancel(t.Context()) // The keyring stub cancels the current lookup.
+	defer cancel()
+	_, err = SelectIsolatedCredential(ctx, req)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, "canceled", failed.Reason)
+	assert.False(t, failed.IsAuthRequired())
 }

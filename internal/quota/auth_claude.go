@@ -32,14 +32,7 @@ func claudeCredential(ctx context.Context, s credentialSource) (credential, fail
 	return claudeCredentialFrom(ctx, s, claudeKeyringRead())
 }
 
-// claudeKeyringRead returns the macOS Keychain reader, or nil on platforms
-// where Claude keeps its login in a file. Replaced in tests.
-var claudeKeyringRead = func() keyringReader {
-	if runtime.GOOS == platformDarwin {
-		return readKeyring
-	}
-	return nil
-}
+var claudeKeyringRead = macOSKeyring
 
 // claudeCredentialFrom loads Claude credentials for s. A nil read indicates
 // platform Keychain storage is unavailable (non-Darwin).

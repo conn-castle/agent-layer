@@ -59,10 +59,9 @@ func (e *IsolatedCredentialError) Error() string {
 // Unwrap returns any underlying context cancellation or deadline cause.
 func (e *IsolatedCredentialError) Unwrap() error { return e.err }
 
-// IsAuthRequired reports whether the user must sign in to the native client
-// again before isolated dispatch can use its login.
+// IsAuthRequired reports whether the native client needs a new login.
 func (e *IsolatedCredentialError) IsAuthRequired() bool {
-	return e.Status == statusCredentials || e.Status == statusLoginExpired
+	return failure{status: e.Status}.isAuth()
 }
 
 // SelectIsolatedCredential locates the selected native client's subscription
@@ -465,34 +464,26 @@ func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshne
 	if meta.Base != "" && customEndpoint(meta.Base, museBase) && customEndpoint(meta.Base, museBase+"/v1") {
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
-	switch meta.Storage {
-	case "", credentialStoreFile:
-	case credentialStoreKeychain:
-		if !allowKeychain {
-			return IsolatedCredential{}, unsupportedAuth(keyringUnavailable)
+	if meta.Storage == credentialStoreKeychain && allowKeychain {
+		raw, fail := read(ctx, "ai.meta.dev.credentials", "meta")
+		if fail.status != "" {
+			return IsolatedCredential{}, fail
 		}
-		// The Keychain secret replaces every secret field of the login file.
+		// Decode separately so missing secrets never inherit values from disk.
 		var secret struct {
 			Version int    `json:"secret_schema_version"`
 			Key     string `json:"api_key"`
 			Access  string `json:"access_token"`
 			Refresh string `json:"refresh_token"`
 		}
-		raw, fail := read(ctx, "ai.meta.dev.credentials", "meta")
-		if ctx.Err() != nil {
-			return IsolatedCredential{}, contextFailure(ctx)
-		}
-		if fail.status == "" {
-			fail = decodeMember(raw, &secret)
-		}
-		if fail.status != "" {
+		if fail := decodeMember(raw, &secret); fail.status != "" {
 			return IsolatedCredential{}, fail
 		}
 		if secret.Version != 0 && secret.Version != 1 {
 			return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
 		}
 		meta.Access, meta.Key, meta.Refresh = secret.Access, secret.Key, secret.Refresh
-	default:
+	} else if meta.Storage != "" && meta.Storage != credentialStoreFile {
 		return IsolatedCredential{}, unsupportedAuth(keyringUnavailable)
 	}
 	if strings.TrimSpace(meta.Access) == "" {

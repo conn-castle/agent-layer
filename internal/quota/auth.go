@@ -308,6 +308,13 @@ func jwtExpiry(token string) *time.Time {
 	return unixSeconds(data.Exp)
 }
 
+func macOSKeyring() keyringReader {
+	if runtime.GOOS == platformDarwin {
+		return readKeyring
+	}
+	return nil
+}
+
 func readKeyring(ctx context.Context, service, account string) ([]byte, failure) {
 	var path string
 	var args []string
