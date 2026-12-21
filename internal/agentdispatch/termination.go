@@ -54,7 +54,7 @@ func (r RunRecord) promptDelivery() string {
 }
 
 func (r RunRecord) isEphemeralIsolatedCodex() bool {
-	return r.Agent == AgentCodex && effectiveSandbox(r.Sandbox) == SandboxIsolated
+	return r.Agent == AgentCodex && r.Sandbox == SandboxIsolated
 }
 
 func (r RunRecord) usesPromptFence() bool {

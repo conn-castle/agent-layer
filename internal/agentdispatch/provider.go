@@ -73,12 +73,6 @@ const (
 	jsonMethodKey                   = "method"
 	jsonParamsKey                   = "params"
 	jsonSessionIDCamelKey           = "sessionId"
-	jsonClientInfoKey               = "clientInfo"
-	jsonCwdKey                      = "cwd"
-	jsonSuccessKey                  = "success"
-	jsonErrorMessageKey             = "errorMessage"
-	codexInputTextType              = "inputText"
-	musePermRequestHookEvent        = "PermissionRequest"
 	stdioFlag                       = "--stdio"
 	jsonFlag                        = "--json"
 	acpKindMCP                      = "mcp"
@@ -134,7 +128,6 @@ type providerCommand struct {
 	SessionMCPServers    []string
 	UseACP               bool
 	ACP                  *acpLaunchConfig
-	UseCodexAppServer    bool
 	CodexIsolated        *codexIsolatedConfig
 	Isolated             *isolatedLaunchSpec
 }
@@ -322,7 +315,7 @@ func buildProviderCommandForSession(
 	if effectiveWorkDir == "" {
 		effectiveWorkDir = project.EffectiveWorkspaceRoot()
 	}
-	if effectiveSandbox(overrides.Sandbox) == SandboxIsolated {
+	if overrides.Sandbox == SandboxIsolated {
 		return buildIsolatedProviderCommand(target, project, effectiveWorkDir, env, prompt, model, effort, targetPinned, mode, sessionID, overrides, run)
 	}
 	policy, err := loadBenchmarkPolicy(env)
@@ -790,7 +783,7 @@ func claudeAssistantTurn(record structuredRecord) bool {
 		return false
 	}
 	for _, block := range record.Claude.Content {
-		if block.Type.Value == jsonTextKey || block.Type.Value == "tool_use" {
+		if block.Type.Value == "text" || block.Type.Value == "tool_use" {
 			return true
 		}
 	}
@@ -887,7 +880,7 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 		_, denied := mapValueV013(fields, permissionDenialsKey)
 		isErr, _ := fields["is_error"].(bool)
 		turnsOK := !claude.NumTurns.Present || (claude.NumTurns.Valid && (claude.NumTurns.Value == "0" || claude.NumTurns.Value == "1"))
-		rejected := t.authFailedSeen && isErr && fields["subtype"] == jsonSuccessKey && !denied && turnsOK &&
+		rejected := t.authFailedSeen && isErr && fields["subtype"] == "success" && !denied && turnsOK &&
 			len(events) == 1 && events[0].Kind == eventFailure
 		if rejected {
 			events[0].preExecutionRejection = true
@@ -1186,7 +1179,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse terminal conflicts with authoritative recovered state"}}
 	}
 	usage := m.usage()
-	if payloadType != "run.terminal.completed" || terminal != dispatchStateCompleted {
+	if payloadType != "run.terminal.completed" || terminal != "completed" {
 		reason, _ := payload[jsonReasonKey].(string)
 		if reason == "" {
 			reason = "Muse reported terminal state " + terminal

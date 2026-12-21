@@ -148,14 +148,7 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 		return nil, err
 	}
 	versionLookup := req.VersionLookup
-	var (
-		agents      []AgentOption
-		isolatedCap CapabilityOption
-		wg          sync.WaitGroup
-	)
-	wg.Go(func() {
-		isolatedCap = probeIsolatedSandbox(ctx, lookPath)
-	})
+	var agents []AgentOption
 	if policy.active {
 		agents = policy.buildTargetOptions(ctx, project.Config, lookPath, versionLookup)
 	} else {
@@ -165,14 +158,10 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 			versionLookup,
 		)
 	}
-	wg.Wait()
 	options := &OptionsResponse{
 		Agents:       agents,
 		Reservations: &ReservationOptions{Start: true, Continue: true},
-		Sandboxes: &SandboxOptions{
-			Host:     CapabilityOption{Supported: true},
-			Isolated: isolatedCap,
-		},
+		Sandboxes:    &SandboxOptions{Host: CapabilityOption{Supported: true}, Isolated: probeIsolatedSandbox(ctx, lookPath)},
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

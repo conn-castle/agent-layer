@@ -10,23 +10,21 @@ import (
 	"runtime"
 )
 
-func probeIsolatedSandbox(_ context.Context, _ func(string) (string, error)) CapabilityOption {
-	return CapabilityOption{
-		Supported: false,
-		Reason:    fmt.Sprintf("isolated sandbox requires Linux Bubblewrap; unsupported on %s", runtime.GOOS),
-	}
-}
-
-func validateIsolatedStartPrereqs(_ string, _ string, _ func(string) (string, error)) error {
+func isolatedUnsupported() *ExitError {
 	return exitError(ExitUnavailable, fmt.Sprintf("isolated dispatch requires Linux Bubblewrap; unsupported on %s", runtime.GOOS))
 }
 
-func prepareIsolatedLaunchPlatform(ctx context.Context, spec isolatedLaunchSpec) (*exec.Cmd, func() error, error) {
-	_ = spec.dialContext
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
-	return nil, nil, exitError(ExitUnavailable, fmt.Sprintf("isolated dispatch requires Linux Bubblewrap; unsupported on %s", runtime.GOOS))
+func probeIsolatedSandbox(context.Context, func(string) (string, error)) CapabilityOption {
+	return CapabilityOption{Reason: isolatedUnsupported().Message}
+}
+
+func validateIsolatedStartPrereqs(string, string, func(string) (string, error)) error {
+	return isolatedUnsupported()
+}
+
+func prepareIsolatedLaunch(_ context.Context, spec isolatedLaunchSpec) (*exec.Cmd, func() error, error) {
+	_ = spec.dialContext // Only the Linux launcher dials.
+	return nil, nil, isolatedUnsupported()
 }
 
 func runIsolatedLaunch(ctx context.Context, _ isolatedLaunchSpec) error {

@@ -201,9 +201,6 @@ func continueReservation(opts ContinueOptions) error {
 		// never bound to the conversation.
 		return reportReservationChangeOrErr(opts.Root, record.ID, exitError(ExitUnavailable, fmt.Sprintf("dispatch continuation reservation %s is not active for conversation %q", record.ID, session.Name)))
 	}
-	if effectiveSandbox(record.Sandbox) != effectiveSandbox(session.Sandbox) {
-		return reportReservationChangeOrErr(opts.Root, record.ID, exitError(ExitConfig, fmt.Sprintf("dispatch continuation reservation %s has inconsistent sandbox state (%q vs conversation %q %q)", record.ID, effectiveSandbox(record.Sandbox), session.Name, effectiveSandbox(session.Sandbox))))
-	}
 	current, err := currentSessionRun(opts.Root, session)
 	if err != nil {
 		return err
@@ -227,9 +224,8 @@ func continueReservation(opts ContinueOptions) error {
 		defer release()
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
-	sandbox := effectiveSandbox(session.Sandbox)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: sandbox, Prompt: promptText,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
 		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
@@ -247,7 +243,6 @@ func continueReservation(opts ContinueOptions) error {
 	record, session, claimed, err := claimContinuationReservationWithMaxDepth(opts.Root, record.Name, record.ID, depthState.Depth, depthState.MaxDepth, func(current *RunRecord, s Session, prev RunRecord) {
 		current.Agent = target.Name
 		current.ProviderVersion = version
-		current.Sandbox = persistedSandbox(s.Sandbox)
 		current.Mode = continuationMode(s)
 		current.PreviousRunID = prev.ID
 		current.ParentRunID = parent
@@ -278,7 +273,7 @@ func reportReservationChangeOrErr(root string, id string, fallback error) error 
 
 // startReservation launches a reservation at most once. Every later start
 // fails without launching.
-func startReservation(opts StartOptions, requested targetMeta, sandbox string, promptText string, allowedSkills *[]string, stderr io.Writer, env []string, depthState dispatchDepthState, requestedMaxDepth int) error {
+func startReservation(opts StartOptions, requested targetMeta, promptText string, allowedSkills *[]string, stderr io.Writer, env []string, depthState dispatchDepthState, requestedMaxDepth int) error {
 	stdout := writerOrDiscard(opts.Stdout)
 	record, err := resolveReservation(opts.Root, *opts.Reservation)
 	if err != nil {
@@ -311,7 +306,7 @@ func startReservation(opts StartOptions, requested targetMeta, sandbox string, p
 		return err
 	}
 	explicitCap := minPositive(depthState.MaxDepth, reservedCap, requestedMaxDepth)
-	runOpts := opts.runOptions(promptText, sandbox, sessionMCP, allowedSkills)
+	runOpts := opts.runOptions(promptText, sessionMCP, allowedSkills)
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
 	runOpts.Env = env
@@ -332,7 +327,7 @@ func startReservation(opts StartOptions, requested targetMeta, sandbox string, p
 		current.ProviderVersion = version
 		current.Skill = strings.TrimSpace(opts.Skill)
 		current.Role = strings.TrimSpace(opts.Role)
-		current.Sandbox = persistedSandbox(sandbox)
+		current.Sandbox = opts.Sandbox
 		current.ParentRunID = parent
 		if claudeLineage {
 			current.LineagePath = filepath.Join(filepathForRun(opts.Root, current.ID), "provider.lineage")
@@ -345,7 +340,7 @@ func startReservation(opts StartOptions, requested targetMeta, sandbox string, p
 		return reportClaimedReservation(record)
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
-	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sandbox, sessionMCP, allowedSkills, workspaceRoot, workDir)
+	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, opts.Sandbox, sessionMCP, allowedSkills, workspaceRoot, workDir)
 	if err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: Session{Name: record.Name}}, err)
 	}
@@ -354,8 +349,7 @@ func startReservation(opts StartOptions, requested targetMeta, sandbox string, p
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir,
 		RunID: record.ID, Mode: dispatchModeFresh, Prompt: prompt, Depth: depthState.Depth + 1,
 		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
-		Sandbox:       persistedSandbox(sandbox),
-		UserConfigEnv: workerUserConfigEnv(env),
+		Sandbox: opts.Sandbox, UserConfigEnv: workerUserConfigEnv(env),
 	}
 	return publishInvocation(opts.Context, opts.Root, run, session, request, stdout, opts.launchWorker)
 }
@@ -472,8 +466,8 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 		}
 		return targetMeta{}, exitError(ExitReservationNeverStarted, fmt.Sprintf("dispatch conversation %q is a reservation that never started; launch it with `al dispatch start --reservation`", session.Name))
 	}
-	if current.State != dispatchStateReserved && effectiveSandbox(session.Sandbox) != effectiveSandbox(current.Sandbox) {
-		return targetMeta{}, exitError(ExitConfig, fmt.Sprintf("dispatch conversation %q has inconsistent sandbox state (%q vs invocation %s %q)", session.Name, effectiveSandbox(session.Sandbox), current.ID, effectiveSandbox(current.Sandbox)))
+	if current.State != dispatchStateReserved && session.Sandbox != current.Sandbox {
+		return targetMeta{}, exitError(ExitConfig, fmt.Sprintf("dispatch conversation %q has inconsistent sandbox state (%q vs invocation %s %q)", session.Name, session.Sandbox, current.ID, current.Sandbox))
 	}
 	if !terminalDispatchState(current.State) {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is running", session.Name))
@@ -716,8 +710,8 @@ func claimContinuationReservationWithMaxDepth(root string, name string, id strin
 				if session.ContinuationReservationID != id {
 					return exitError(ExitUnavailable, fmt.Sprintf("dispatch continuation reservation %s no longer owns conversation %q", id, name))
 				}
-				if effectiveSandbox(r.Sandbox) != effectiveSandbox(session.Sandbox) {
-					return exitError(ExitConfig, fmt.Sprintf("dispatch continuation reservation %s has inconsistent sandbox state (%q vs conversation %q %q)", r.ID, effectiveSandbox(r.Sandbox), session.Name, effectiveSandbox(session.Sandbox)))
+				if r.Sandbox != session.Sandbox {
+					return exitError(ExitConfig, fmt.Sprintf("dispatch continuation reservation %s has inconsistent sandbox state (%q vs conversation %q %q)", r.ID, r.Sandbox, session.Name, session.Sandbox))
 				}
 				prevRun, err := currentSessionRun(root, session)
 				if err != nil {
@@ -860,13 +854,8 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 			session.Agent = agent
 			session.Model = model
 			session.ReasoningEffort = effort
-			session.Sandbox = persistedSandbox(sandbox)
-			if sandbox == SandboxIsolated && isolatedNeedsPersistHome(agent) && session.IsolatedHomeID == "" {
-				homeID, idErr := newUUID()
-				if idErr != nil {
-					return wrapExitError(ExitTargetFailure, "allocate isolated home identifier", idErr)
-				}
-				session.IsolatedHomeID = homeID
+			if err := session.setSandbox(sandbox, agent); err != nil {
+				return err
 			}
 			if originWorkspaceRoot != "" {
 				session.OriginWorkspaceRoot = originWorkspaceRoot

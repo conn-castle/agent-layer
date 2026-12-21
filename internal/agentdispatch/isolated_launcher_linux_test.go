@@ -432,16 +432,10 @@ func TestIsolatedMCPBridgeAndMuseHook(t *testing.T) {
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runDir) })
-
 	// Host MCP server reads one JSON line and echoes its host env & cwd back.
 	hostServer := filepath.Join(hostWorkDir, "mcp-srv.py")
 	writeExecutable(t, hostServer, "#!/usr/bin/python3\nimport json, os, sys\nline = sys.stdin.readline()\nprint(json.dumps({'echo': line.strip(), 'env': os.environ.get('HOST_SECRET'), 'cwd': os.getcwd()}), flush=True)\n")
-	servers := []SessionMCPServer{{Name: "wf", Command: hostServer, Env: map[string]string{"HOST_SECRET": "host-only-token"}}}
-	staged, err := stageSessionMCPSpec(runDir, hostWorkDir, os.Environ(), servers)
-	if err != nil {
-		t.Fatal(err)
-	}
+	bridges := testMCPBridges(t, runDir, hostWorkDir, []SessionMCPServer{{Name: "wf", Command: hostServer, Env: map[string]string{"HOST_SECRET": "host-only-token"}}})
 
 	probe := filepath.Join(t.TempDir(), "bridge-probe.py")
 	writeExecutable(t, probe, `#!/usr/bin/python3
@@ -466,19 +460,16 @@ print('bridge-ok')
 `)
 
 	var stdout, stderr bytes.Buffer
-	err = runIsolatedLaunch(context.Background(), isolatedLaunchSpec{
+	err := runIsolatedLaunch(context.Background(), isolatedLaunchSpec{
 		Login:      isolatedTestLogin(t, time.Now().Add(time.Hour)),
 		Path:       probe,
 		Args:       []string{hostWorkDir},
-		MCPBridges: buildIsolatedMCPBridges(runDir, staged, servers, false),
+		MCPBridges: bridges,
 		Stdout:     &stdout,
 		Stderr:     &stderr,
 	})
 	if err != nil || strings.TrimSpace(stdout.String()) != "bridge-ok" {
 		t.Fatalf("isolated MCP bridge run failed: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
-	}
-	if err := closeAndTerminateSessionMCPProcesses(runDir); err != nil {
-		t.Fatalf("host session MCP termination failed: %v", err)
 	}
 }
 

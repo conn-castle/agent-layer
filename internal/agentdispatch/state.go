@@ -233,7 +233,7 @@ func createDispatchRun(root string, agent string, version string, mode string, s
 		ProviderSessionID: session.ProviderSessionID,
 		Agent:             agent,
 		ProviderVersion:   version,
-		Sandbox:           persistedSandbox(session.Sandbox),
+		Sandbox:           session.Sandbox,
 		Mode:              mode,
 		State:             dispatchStatePending,
 		RecoveryState:     recoveryRetrySafe,
@@ -819,16 +819,9 @@ func loadSession(root string, name string) (Session, error) {
 	if session.Name != name || !validDispatchName(session.Name) || (!isProvider(session.Agent) && !unclaimedReservation) || session.MaxDepth < 0 {
 		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q is invalid", name))
 	}
-	if err := validatePersistedSandbox(session.Sandbox); err != nil {
-		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid sandbox: %v", name, err))
-	}
-	if unclaimedReservation && session.Sandbox != "" {
-		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q is reserved with non-empty sandbox %q", name, session.Sandbox))
-	}
-	if session.IsolatedHomeID != "" {
-		if effectiveSandbox(session.Sandbox) != SandboxIsolated || parseUUID(session.IsolatedHomeID) != nil {
-			return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid isolated_home_id %q", name, session.IsolatedHomeID))
-		}
+	if (session.Sandbox != "" && (session.Sandbox != SandboxIsolated || unclaimedReservation)) ||
+		(session.IsolatedHomeID != "" && (session.Sandbox != SandboxIsolated || parseUUID(session.IsolatedHomeID) != nil)) {
+		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid sandbox state (sandbox %q, isolated_home_id %q)", name, session.Sandbox, session.IsolatedHomeID))
 	}
 	if session.SessionSkills != nil {
 		normalized, syntaxErr := validateSessionSkillsSyntax(session.SessionSkills)
@@ -998,8 +991,8 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 		if session.SessionMCPID != "" && parseUUID(session.SessionMCPID) == nil {
 			_ = removePrivateSessionMCPServers(root, session.SessionMCPID)
 		}
-		if session.IsolatedHomeID != "" && parseUUID(session.IsolatedHomeID) == nil {
-			_ = removePrivateIsolatedHome(root, session.IsolatedHomeID)
+		if home, err := privateIsolatedHomeDir(root, session.IsolatedHomeID); err == nil {
+			_ = removeOverlayDir(home)
 		}
 		if session.Agent == AgentMuse && session.ProviderSessionID != "" {
 			if err := musepolicy.RemoveSessionMCPGrant(root, session.ProviderSessionID); err != nil {
@@ -1278,8 +1271,8 @@ func validateRunRecord(record RunRecord) error {
 			return exitError(ExitConfig, fmt.Sprintf("dispatch run %q in state %q cannot record failure kind %q", record.ID, record.State, record.FailureKind))
 		}
 	}
-	if err := validatePersistedSandbox(record.Sandbox); err != nil {
-		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has invalid sandbox: %v", record.ID, err))
+	if record.Sandbox != "" && record.Sandbox != SandboxIsolated {
+		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has unrecognized sandbox %q", record.ID, record.Sandbox))
 	}
 	return nil
 }

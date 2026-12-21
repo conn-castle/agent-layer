@@ -261,25 +261,18 @@ func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissi
 // tools; approve ONLY explicitly attached SessionMCPServers (and Grok's
 // search_tool when SessionMCPServers are attached).
 func acpShouldApproveIsolatedTool(provider string, cfg acpLaunchConfig, tool acpPermissionTool) bool {
-	if len(cfg.SessionMCPServers) == 0 {
-		return false
-	}
 	kind := strings.ToLower(strings.TrimSpace(tool.Kind))
-	if provider == AgentGrok && isGrokIsolatedSearchTool(tool) {
-		switch kind {
-		case "", acpKindOther, "search", acpKindMCP:
-			return true
-		default:
-			return false
-		}
-	}
-	switch kind {
-	case "", acpKindOther, acpKindMCP:
+	mcpKind := kind == "" || kind == acpKindOther || kind == acpKindMCP
+	switch {
+	case len(cfg.SessionMCPServers) == 0:
+		return false
+	case provider == AgentGrok && isGrokIsolatedSearchTool(tool):
+		return mcpKind || kind == "search"
+	case mcpKind:
 		server, isMCP := extractACPMCPServerName(provider, tool, cfg.SessionMCPServers, nil)
 		return isMCP && slices.Contains(cfg.SessionMCPServers, server)
-	default:
-		return false
 	}
+	return false
 }
 
 func isGrokIsolatedSearchTool(tool acpPermissionTool) bool {

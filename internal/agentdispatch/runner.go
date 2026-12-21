@@ -127,7 +127,7 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		// Codex app-server only exchange setup messages until the prompt
 		// request is fenced.
 		current.PromptDelivery = statusUnknown
-		if command.fencesPromptBeforeSend() {
+		if command.usesRPC() {
 			current.PromptDelivery = promptNotDelivered
 		}
 		current.Revision++
@@ -225,24 +225,23 @@ func executeProvider(
 	return executeProviderWithTermination(command, prompt, run, root, newCommand, persist, newStartedProviderTermination)
 }
 
-func (command providerCommand) usesInteractiveStdin() bool {
-	return command.UseACP || command.UseCodexAppServer
-}
-
-func (command providerCommand) fencesPromptBeforeSend() bool {
-	return command.UseACP || command.UseCodexAppServer
+// usesRPC reports whether the provider is driven over stdin by ACP or the
+// isolated Codex app-server, which exchange only setup messages until the
+// prompt request is fenced.
+func (command providerCommand) usesRPC() bool {
+	return command.UseACP || command.CodexIsolated != nil
 }
 
 // ACP and isolated Codex report text only for the active prompt of their own session.
 func (command providerCommand) progressProvesDelivery(activity string) bool {
-	return (command.Provider == AgentCodex && activity == "turn.started") || (command.fencesPromptBeforeSend() && activity == textDeltaActivity)
+	return (command.Provider == AgentCodex && activity == "turn.started") || (command.usesRPC() && activity == textDeltaActivity)
 }
 
 func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous, id string) error {
 	switch {
-	case command.fencesPromptBeforeSend() && loadErr != nil:
+	case command.usesRPC() && loadErr != nil:
 		return loadErr
-	case command.fencesPromptBeforeSend() && (current.LaunchFenced || current.PromptDelivery != promptNotDelivered || !current.ProviderLaunchIntent):
+	case command.usesRPC() && (current.LaunchFenced || current.PromptDelivery != promptNotDelivered || !current.ProviderLaunchIntent):
 		return exitError(ExitUnavailable, "provider prompt handoff is no longer authorized")
 	case id == "":
 		return errors.New("provider returned an empty session ID")
@@ -254,6 +253,8 @@ func (command providerCommand) validateSessionEvent(current RunRecord, loadErr e
 	return nil
 }
 
+// buildProviderExecCmd returns the unstarted provider command, inside the
+// sandbox when the dispatch is isolated, and the cleanup to run after it exits.
 func buildProviderExecCmd(command providerCommand, root string, newCommand CommandFactory) (*exec.Cmd, func() error, error) {
 	if command.Isolated != nil {
 		cmd, isoCleanup, err := prepareIsolatedLaunch(context.Background(), *command.Isolated)
@@ -272,7 +273,7 @@ func buildProviderExecCmd(command providerCommand, root string, newCommand Comma
 		cmd.Dir = root
 	}
 	cmd.Env = command.Env
-	return cmd, nil, nil
+	return cmd, func() error { return nil }, nil
 }
 
 func executeProviderWithTermination(
@@ -321,11 +322,9 @@ func executeProviderWithTermination(
 	if err != nil {
 		return executionResult{}, err
 	}
-	if isoCleanup != nil {
-		defer func() { _ = isoCleanup() }()
-	}
+	defer func() { _ = isoCleanup() }()
 	var acpStdinRead, acpStdinWrite *os.File
-	if command.usesInteractiveStdin() {
+	if command.usesRPC() {
 		acpStdinRead, acpStdinWrite, err = os.Pipe()
 		if err != nil {
 			return executionResult{}, wrapExitError(ExitTargetFailure, "open dispatch provider stdin", err)
@@ -553,7 +552,7 @@ func executeProviderWithTermination(
 				}
 				return persistErr
 			}
-			if command.fencesPromptBeforeSend() {
+			if command.usesRPC() {
 				// The synchronous session event is the last step before
 				// sending the prompt. The revision-checked write below must
 				// revoke non-delivery before any prompt bytes can escape.
@@ -643,7 +642,7 @@ func executeProviderWithTermination(
 		switch {
 		case command.UseACP:
 			err = runACPDispatch(acpStdinWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
-		case command.UseCodexAppServer:
+		case command.CodexIsolated != nil:
 			err = runCodexIsolatedDispatch(acpStdinWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
 		default:
 			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {
@@ -694,10 +693,8 @@ func executeProviderWithTermination(
 		sessionMCPOnce.Do(func() {
 			go func() {
 				defer close(sessionMCPDone)
-				if isoCleanup != nil {
-					_ = isoCleanup()
-				}
-				sessionMCPErr = closeAndTerminateSessionMCPProcesses(run.Dir)
+				_ = isoCleanup()
+				sessionMCPErr = closeAndTerminateSessionMCPProcesses(run.Dir, providerTerminationGrace)
 			}()
 		})
 	}
@@ -934,7 +931,7 @@ func awaitProviderCompletion(
 			snapshot := providerLifecycleSnapshot{Trigger: wait.shutdownTrigger, TriggeredAt: wait.triggeredAt, Deadline: wait.deadlineAt, LeaderReaped: wait.reaped, LeaderReapedKnown: true, LeaderObservation: processStatus(leaderPID, leaderStart), TerminationRequested: termination.hasRequested()}
 			if wait.reaped {
 				if wait.waitErr == nil {
-					snapshot.ExitStatus = jsonSuccessKey
+					snapshot.ExitStatus = "success"
 				} else {
 					snapshot.ExitStatus = "nonzero"
 				}

@@ -142,30 +142,42 @@ func readMuseRecoveryBaseline(command providerCommand, root string, read museBas
 	}
 }
 
+// newMuseServeCommand returns an unstarted `muse serve` for the dispatch,
+// inside the conversation's sandbox when the dispatch is isolated. Cancelling
+// ctx kills the started process; release frees the sandbox after it exits.
+func newMuseServeCommand(ctx context.Context, command providerCommand, root string) (*exec.Cmd, func(), error) {
+	if command.Isolated != nil {
+		cmd, cleanup, err := prepareIsolatedLaunch(ctx, museIsolatedServeSpec(command))
+		if err != nil {
+			return nil, nil, err
+		}
+		// The sandbox command is not bound to ctx, so cancellation kills it here.
+		stopKill := context.AfterFunc(ctx, func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		})
+		return cmd, func() { stopKill(); _ = cleanup() }, nil
+	}
+	// #nosec G204 -- command.Path is the already resolved, version-checked Muse binary.
+	cmd := exec.CommandContext(ctx, command.Path, "serve")
+	cmd.Dir = command.WorkDir
+	if cmd.Dir == "" {
+		cmd.Dir = root
+	}
+	cmd.Env = command.Env
+	return cmd, func() {}, nil
+}
+
 func readMuseRecoveryBaselineOnce(command providerCommand, root string, read museBaselineRead) (*museRecoveryBaseline, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), read.timeout)
 	defer cancel()
-	var (
-		cmd        *exec.Cmd
-		isoCleanup func() error
-		err        error
-	)
-	if command.Isolated != nil {
-		cmd, isoCleanup, err = prepareIsolatedLaunch(ctx, museIsolatedServeSpec(command))
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = isoCleanup() }()
-	} else {
-		// The deadline is enforced by the watcher goroutine and Kill below, not by this context.
-		// #nosec G204 -- already resolved, version-checked provider executable.
-		cmd = exec.CommandContext(context.Background(), command.Path, "serve")
-		cmd.Dir = command.WorkDir
-		if cmd.Dir == "" {
-			cmd.Dir = root
-		}
-		cmd.Env = command.Env
+	// The deadline is enforced by the watcher goroutine and Kill below, not by this context.
+	cmd, release, err := newMuseServeCommand(context.Background(), command, root)
+	if err != nil {
+		return nil, err
 	}
+	defer release()
 	// A file needs no exec copy goroutine, so a descendant holding stderr never
 	// delays this read. Only this attempt's bytes are scanned on failure.
 	stderr, stderrStart := openMuseBaselineStderr(read.stderrPath)
@@ -378,7 +390,7 @@ func queryMuseRecoveryBaseline(encoder *json.Encoder, decoder *json.Decoder, ses
 func initializeMuseRPC(encoder *json.Encoder, decoder *json.Decoder) error {
 	if err := encoder.Encode(map[string]any{
 		jsonRPCKey: jsonRPCVersion, "id": 1, jsonMethodKey: acpMethodInitialize,
-		jsonParamsKey: map[string]any{jsonClientInfoKey: map[string]any{jsonNameKey: "agent_layer", museRPCVersionKey: "1"}, "capabilities": map[string]any{"userInputDialogs": false}},
+		jsonParamsKey: map[string]any{"clientInfo": map[string]any{jsonNameKey: "agent_layer", museRPCVersionKey: "1"}, "capabilities": map[string]any{"userInputDialogs": false}},
 	}); err != nil {
 		return fmt.Errorf("initialize Muse session observer: %w", err)
 	}

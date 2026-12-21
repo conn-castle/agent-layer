@@ -199,7 +199,7 @@ func runACPDispatch(
 	initResp, err := client.call(acpMethodInitialize, map[string]any{
 		"protocolVersion":    acpProtocolVersion,
 		"clientCapabilities": map[string]any{},
-		jsonClientInfoKey: map[string]any{
+		"clientInfo": map[string]any{
 			"name":    acpClientName,
 			"version": acpClientVersion,
 		},
@@ -256,8 +256,12 @@ func runACPDispatch(
 	if err := client.finishPrompt(promptResp); err != nil {
 		return err
 	}
-	// Close stdin to signal clean ACP shutdown and drain frames until EOF so
-	// trailing read/decode errors are surfaced and readerDone finishes cleanly.
+	return drainACPFrames(stdin, frames, readerDone, command.Provider+" ACP")
+}
+
+// drainACPFrames closes stdin to signal clean shutdown and drains frames until
+// EOF so trailing read/decode errors are surfaced and readerDone finishes cleanly.
+func drainACPFrames(stdin io.Closer, frames <-chan acpIncomingFrame, readerDone <-chan struct{}, name string) error {
 	_ = stdin.Close()
 	drainTimer := time.NewTimer(providerShutdownGrace)
 	defer drainTimer.Stop()
@@ -273,7 +277,7 @@ func runACPDispatch(
 				return frame.err
 			}
 		case <-drainTimer.C:
-			return fmt.Errorf("%s ACP stdout did not close within %s after prompt completion", command.Provider, providerShutdownGrace)
+			return fmt.Errorf("%s stdout did not close within %s after prompt completion", name, providerShutdownGrace)
 		}
 	}
 }
@@ -473,7 +477,7 @@ func (c *acpClient) callPrompt(sessionID string, prompt string) (json.RawMessage
 	return c.call(acpMethodSessionPrompt, map[string]any{
 		jsonSessionIDCamelKey: sessionID,
 		jsonPromptKey: []map[string]any{
-			{jsonTypeKey: jsonTextKey, jsonTextKey: prompt},
+			{"type": jsonTextKey, jsonTextKey: prompt},
 		},
 	}, acpPromptTimeout)
 }
@@ -605,7 +609,7 @@ func (c *acpClient) openSession(command providerCommand) (string, error) {
 	if command.RunMode == dispatchModeResume {
 		raw, err := c.call(acpMethodSessionResume, map[string]any{
 			jsonSessionIDCamelKey: command.SessionID,
-			jsonCwdKey:            c.cfg.WorkDir,
+			"cwd":                 c.cfg.WorkDir,
 			jsonMCPServersKey:     mcpSpecs,
 		}, acpHandshakeTimeout)
 		if err != nil {
@@ -624,7 +628,7 @@ func (c *acpClient) openSession(command providerCommand) (string, error) {
 		return command.SessionID, nil
 	}
 	raw, err := c.call(acpMethodSessionNew, map[string]any{
-		jsonCwdKey:        c.cfg.WorkDir,
+		"cwd":             c.cfg.WorkDir,
 		jsonMCPServersKey: mcpSpecs,
 	}, acpHandshakeTimeout)
 	if err != nil {
@@ -893,7 +897,7 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 	case "tool_call", "tool_call_update":
 		if id := envelope.Update.ToolCallID; id != "" {
 			switch strings.ToLower(strings.TrimSpace(envelope.Update.Status)) {
-			case dispatchStateCompleted, dispatchStateFailed, dispatchStateCancelled, "canceled":
+			case "completed", "failed", "cancelled", "canceled":
 				c.evictToolCall(id)
 			default:
 				c.cacheToolCall(id, trimACPPermissionToolForCache(acpPermissionTool{

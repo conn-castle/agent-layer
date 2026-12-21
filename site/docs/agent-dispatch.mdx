@@ -236,9 +236,9 @@ Restrict which effective skills a conversation loads without modifying shared ch
 
 ### Isolated sandbox mode
 
-CLI callers on Linux with working Bubblewrap (`bwrap`) can pass `--sandbox isolated` to `al dispatch start` (omitted or `--sandbox host` runs normally on the host; `al dispatch options` reports availability under `sandboxes`). `--sandbox` is CLI-only and works with `--reservation`, `--mcp-config`, `--allow-skill`, and `--no-skills`.
+On Linux with a working Bubblewrap (`bwrap`), `al dispatch start --sandbox isolated` runs any of the five providers with no host filesystem access, only its subscription token, network access limited to that provider's inference host, built-in tools disabled, and no repository skills unless named with `--allow-skill`. `--mcp-config` servers stay on the host and are the only tools exposed. `al dispatch options` reports availability under `sandboxes`; when the sandbox or the login is unavailable the start fails instead of falling back to `host`.
 
-In `isolated` mode, Agent Layer launches all five native CLIs (`claude`, `codex`, `antigravity`, `grok`, and `muse`) with zero host filesystem access, stripped in-memory subscription credentials, provider-host-only port-443 CONNECT egress, disabled built-in tools, zero repository skills by default, and host-side bridging for explicitly attached `--mcp-config` servers. Unavailable sandboxes or missing/expired credentials fail closed before provider launch rather than falling back to `host`. `al dispatch continue` inherits the conversation's sandbox mode automatically; Claude, Antigravity, Grok, and Muse retain private per-conversation state outside the workspace for follow-up turns (cleaned up on session retention expiry), while isolated Codex runs are ephemeral and never resumable (pre-delivery failures still allow a fresh retry). See [isolated sandbox details](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#isolated-sandbox-mode---sandbox-isolated).
+`al dispatch continue` inherits the conversation's sandbox mode. Isolated Codex conversations cannot be continued. See [isolated sandbox details](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#isolated-sandbox-mode---sandbox-isolated).
 
 ### Subscription quota
 

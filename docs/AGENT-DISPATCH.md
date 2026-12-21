@@ -368,39 +368,31 @@ prompt source and returns immediately after starting the next invocation.
 
 ### Isolated sandbox mode (`--sandbox isolated`)
 
-CLI callers can run untrusted judgment turns inside a Linux Bubblewrap
-(`bwrap`) sandbox by passing `--sandbox isolated` to `al dispatch start`
-(omitted or `--sandbox host` selects normal host execution; invalid values fail
-with exit 64). `--sandbox` is CLI-only and composes with `--reservation`,
-`--mcp-config`, `--allow-skill`, and `--no-skills`.
+`al dispatch start --sandbox isolated` runs an untrusted turn inside a Linux
+Bubblewrap (`bwrap`) sandbox. Omitting the flag or passing `--sandbox host`
+runs on the host as before; any other value fails with exit 64. The flag is
+CLI-only and composes with `--reservation`, `--mcp-config`, `--allow-skill`,
+and `--no-skills`.
 
-- **Fail-closed preflight:** `isolated` never downgrades to `host`. Non-Linux
-  hosts, missing or unusable `bwrap`, unsupported provider binary layouts, or
-  missing/expired subscription credentials fail before launching the provider
-  (expired or missing logins report `failure_kind: "auth_required"`).
-- **Zero host filesystem & narrow egress:** The provider runs in an isolated
-  Linux namespace with an empty `/workspace`, no inherited host environment, a
-  stripped in-memory subscription token mounted read-only, and a host CONNECT
-  proxy restricted to port 443 of that provider's first-party inference host.
-- **Explicit tools & skills only:** Built-in shell, filesystem, web, memory,
-  subagent, and account-connector tools are disabled across all five providers
-  (`claude`, `codex`, `antigravity`, `grok`, and `muse`). Repository skills
-  default to none unless explicitly listed with `--allow-skill`. Attached
-  `--mcp-config` servers remain strictly on the host behind the existing
-  `al __dispatch-session-mcp` wrapper (bridged over per-server Unix sockets for
-  Claude, Antigravity, Grok, and Muse, or invoked via Codex `app-server`
-  `isolatedDynamicTools: true` dynamic tool calls). Muse's `muse serve` approval
-  observer and recovery baseline reader also run inside the isolated sandbox.
-- **Durable state & continuation:** `sandbox` is persisted on conversation
-  mappings and run records only when non-default (`isolated`), keeping `host`
-  state byte-compatible with earlier releases. `al dispatch continue`
-  automatically inherits and enforces the recorded mode (never allowing mode
-  switches and failing closed on unrecognized or inconsistent state). Claude,
-  Antigravity, Grok, and Muse keep a private per-conversation isolated home
-  outside the workspace so `continue` works across turns and is pruned under
-  `dispatch.session_retention_days`. Isolated Codex runs use `ephemeral: true`
-  and never produce a resumable session (pre-delivery failures still allow a
-  fresh retry).
+- **Fails closed:** `isolated` never falls back to `host`. A non-Linux host,
+  missing or unusable `bwrap`, an unsupported provider binary layout, or a
+  missing or expired subscription login (`failure_kind: "auth_required"`)
+  fails before the provider launches.
+- **No host access:** the provider sees an empty `/workspace`, no host
+  environment, a read-only in-memory copy of its subscription token, and a
+  CONNECT proxy limited to port 443 of that provider's inference host.
+- **Explicit tools and skills only:** built-in shell, filesystem, web, memory,
+  subagent, and account-connector tools are disabled for all five providers.
+  Repository skills load only when named with `--allow-skill`. `--mcp-config`
+  servers stay on the host behind `al __dispatch-session-mcp` and are the only
+  tools exposed.
+- **Continuation:** `sandbox` is written to conversation and invocation state
+  only when `isolated`. `continue` inherits the recorded mode and fails on
+  unrecognized or inconsistent state. Claude, Antigravity, Grok, and Muse keep
+  a private per-conversation home outside the workspace, pruned with
+  `dispatch.session_retention_days`. Isolated Codex threads are ephemeral and
+  cannot be continued; a failure before the prompt is delivered still allows a
+  fresh retry.
 
 Headless Claude receives string entries from `[agents.claude.agent_specific.env]`
 in its process environment at startup, including on continuations and reserved

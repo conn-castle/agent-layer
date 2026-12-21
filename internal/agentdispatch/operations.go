@@ -238,7 +238,7 @@ func Cancel(request CancelRequest) error {
 		terminateErr = ownedGroup.terminateReverified(providerTerminationGrace)
 	}
 	runDir := filepathForRun(request.Root, record.ID)
-	if sessionMCPErr := closeAndTerminateSessionMCPProcesses(runDir); sessionMCPErr != nil {
+	if sessionMCPErr := closeAndTerminateSessionMCPProcesses(runDir, providerTerminationGrace); sessionMCPErr != nil {
 		terminateErr = errors.Join(terminateErr, sessionMCPErr)
 	}
 	confirm := terminateErr == nil

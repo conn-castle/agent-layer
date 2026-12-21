@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/quota"
+	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
 const (
@@ -61,12 +63,56 @@ func (b isolatedBuildCtx) login(agent, model string) quota.IsolatedCredentialReq
 	}
 }
 
-func (b isolatedBuildCtx) bridges(verifyHandshake bool) []isolatedMCPBridgeSpec {
-	return buildIsolatedMCPBridges(b.run.Dir, b.staged, b.overrides.MCP, verifyHandshake)
+// bridges runs each attached session MCP server's host wrapper behind a
+// sandbox socket.
+func (b isolatedBuildCtx) bridges(verifyHandshake bool) []isolatedMCPBridge {
+	bridges := make([]isolatedMCPBridge, 0, len(b.overrides.MCP))
+	for _, srv := range normalizeSessionMCPServers(b.overrides.MCP) {
+		bridges = append(bridges, isolatedMCPBridge{
+			ServerName: srv.Name, Executable: b.staged.Executable,
+			Args: sessionMCPWrapperArgsWithSpec(b.run.Dir, srv.Name, b.staged.SpecPath, b.staged.Digest, verifyHandshake),
+		})
+	}
+	return bridges
 }
 
+// isolatedMCPBridgeArgs is the in-sandbox stdio command that relays one
+// session MCP server's socket.
+func isolatedMCPBridgeArgs(serverName string) []string {
+	return []string{IsolatedBridgeCommand, isolatedBridgeFlagMCPSocket, isolatedSandboxMCPSocketPath(serverName)}
+}
+
+// allowedSkills returns the explicitly allowlisted repository skills; an
+// isolated session exposes no others.
+func (b isolatedBuildCtx) allowedSkills() []config.Skill {
+	var allowed []config.Skill
+	for _, skill := range b.project.Skills {
+		if b.overrides.Skills != nil && slices.Contains(*b.overrides.Skills, skill.Name) {
+			allowed = append(allowed, skill)
+		}
+	}
+	return allowed
+}
+
+// stageSkills writes the allowlisted skills as regular files and returns their
+// directory and count. The directory exists even when empty so it can mask a
+// provider's home skill directory.
 func (b isolatedBuildCtx) stageSkills() (string, int, error) {
-	return stageIsolatedSkillsDir(b.stageDir, selectIsolatedAllowedSkills(b.project, b.overrides.Skills))
+	skills := b.allowedSkills()
+	skillsDir := filepath.Join(b.stageDir, "skills")
+	err := os.MkdirAll(skillsDir, 0o700)
+	for _, skill := range skills {
+		if err == nil {
+			err = os.Mkdir(filepath.Join(skillsDir, skill.Name), 0o700)
+		}
+		if err == nil {
+			err = skilltree.Materialize(skill.Tree, filepath.Join(skillsDir, skill.Name))
+		}
+	}
+	if err != nil {
+		return "", 0, wrapExitError(ExitConfig, "stage isolated session skills", err)
+	}
+	return skillsDir, len(skills), nil
 }
 
 func buildIsolatedProviderCommand(
@@ -78,12 +124,8 @@ func buildIsolatedProviderCommand(
 	}
 	var persistHome string
 	if isolatedNeedsPersistHome(target.Name) {
-		if strings.TrimSpace(overrides.IsolatedHomeID) == "" {
-			return providerCommand{}, exitError(ExitConfig, fmt.Sprintf("isolated %s session is missing its private home identifier", target.Name))
-		}
 		var err error
-		persistHome, err = ensurePrivateIsolatedHome(project.Root, overrides.IsolatedHomeID)
-		if err != nil {
+		if persistHome, err = privateIsolatedHomeDir(project.Root, overrides.IsolatedHomeID); err != nil {
 			return providerCommand{}, err
 		}
 	}
@@ -124,102 +166,29 @@ func buildIsolatedProviderCommand(
 	}
 }
 
-func buildIsolatedMCPBridges(runDir string, staged stagedSessionMCP, servers []SessionMCPServer, verifyHandshake bool) []isolatedMCPBridgeSpec {
-	normalized := normalizeSessionMCPServers(servers)
-	if len(normalized) == 0 {
-		return nil
-	}
-	bridges := make([]isolatedMCPBridgeSpec, 0, len(normalized))
-	for _, srv := range normalized {
-		bridges = append(bridges, isolatedMCPBridgeSpec{
-			ServerName: srv.Name, RunDir: runDir, Executable: staged.Executable,
-			SpecPath: staged.SpecPath, Digest: staged.Digest, VerifyHandshake: verifyHandshake,
-		})
-	}
-	return bridges
-}
-
 func buildIsolatedACPMCPServerSpecs(servers []SessionMCPServer) []acpMCPServerSpec {
-	normalized := normalizeSessionMCPServers(servers)
-	specs := make([]acpMCPServerSpec, 0, len(normalized))
-	for _, srv := range normalized {
-		specs = append(specs, acpMCPServerSpec{
-			Name: srv.Name, Command: isolatedSandboxBridge, Env: []acpEnvVar{},
-			Args: []string{IsolatedBridgeCommand, isolatedBridgeFlagMCPSocket, isolatedSandboxMCPSocketPath(srv.Name)},
-		})
+	specs := make([]acpMCPServerSpec, 0, len(servers))
+	for _, srv := range normalizeSessionMCPServers(servers) {
+		specs = append(specs, acpMCPServerSpec{Name: srv.Name, Command: isolatedSandboxBridge, Args: isolatedMCPBridgeArgs(srv.Name), Env: []acpEnvVar{}})
 	}
 	return specs
 }
 
-func selectIsolatedAllowedSkills(project *config.ProjectConfig, allowed *[]string) []config.Skill {
-	if project == nil || allowed == nil || len(*allowed) == 0 {
-		return nil
-	}
-	want := make(map[string]bool, len(*allowed))
-	for _, name := range *allowed {
-		want[name] = true
-	}
-	var selected []config.Skill
-	for _, skill := range project.Skills {
-		if want[skill.Name] {
-			selected = append(selected, skill)
-		}
-	}
-	return selected
-}
-
-// stageIsolatedSkillsDir writes ONLY explicitly allowlisted skills as regular
-// files (never symlinks) into stageDir/skills and returns the directory path
-// and number of staged skills. Even when zero skills are allowlisted, the empty
-// directory is created so it can be read-only mounted over home skill dirs.
-func stageIsolatedSkillsDir(stageDir string, skills []config.Skill) (string, int, error) {
-	skillsDir := filepath.Join(stageDir, "skills")
-	if err := os.MkdirAll(skillsDir, 0o700); err != nil {
-		return "", 0, wrapExitError(ExitConfig, "create isolated skills staging directory", err)
-	}
-	for _, skill := range skills {
-		destDir := filepath.Join(skillsDir, skill.Name)
-		if err := os.MkdirAll(destDir, 0o700); err != nil {
-			return "", 0, wrapExitError(ExitConfig, fmt.Sprintf("create isolated skill directory for %q", skill.Name), err)
-		}
-		for _, file := range skill.Tree.Files() {
-			target := filepath.Join(destDir, filepath.FromSlash(file.Path))
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-				return "", 0, wrapExitError(ExitConfig, fmt.Sprintf("create isolated skill subdir for %q", skill.Name), err)
-			}
-			mode := os.FileMode(0o600)
-			if file.Executable {
-				mode = 0o700
-			}
-			if err := fsutil.WriteFileAtomic(target, file.Data, mode); err != nil {
-				return "", 0, wrapExitError(ExitConfig, fmt.Sprintf("write isolated skill file for %q", skill.Name), err)
-			}
-		}
-	}
-	return skillsDir, len(skills), nil
-}
-
+// formatCodexIsolatedSkillsInstructions inlines the allowlisted skills, since
+// isolated Codex has no filesystem to load them from.
 func formatCodexIsolatedSkillsInstructions(skills []config.Skill) string {
-	if len(skills) == 0 {
+	var b strings.Builder
+	for _, skill := range skills {
+		for _, file := range skill.Tree.Files() {
+			if file.Path == skillEntryFile {
+				fmt.Fprintf(&b, "\n<skill name=%q>\n%s\n</skill>\n", skill.Name, bytes.TrimRight(file.Data, "\n"))
+			}
+		}
+	}
+	if b.Len() == 0 {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString("Allowlisted skills for this isolated session:\n")
-	for _, skill := range skills {
-		for _, file := range skill.Tree.Files() {
-			if file.Path != skillEntryFile || len(file.Data) == 0 {
-				continue
-			}
-			fmt.Fprintf(&b, "\n<skill name=%q>\n", skill.Name)
-			b.Write(file.Data)
-			if file.Data[len(file.Data)-1] != '\n' {
-				b.WriteByte('\n')
-			}
-			b.WriteString("</skill>\n")
-			break
-		}
-	}
-	return b.String()
+	return "Allowlisted skills for this isolated session:\n" + b.String()
 }
 
 func writeIsolatedStageFile(path string, content []byte, label string) (string, error) {
@@ -250,10 +219,7 @@ func buildIsolatedClaudeCommand(cmd providerCommand, b isolatedBuildCtx) (provid
 	}
 	mcpDoc := claudeSessionMCPConfigDoc{MCPServers: make(map[string]claudeSessionMCPEntry, len(b.overrides.MCP))}
 	for _, srv := range normalizeSessionMCPServers(b.overrides.MCP) {
-		mcpDoc.MCPServers[srv.Name] = claudeSessionMCPEntry{
-			Type: config.TransportStdio, Command: isolatedSandboxBridge,
-			Args: []string{IsolatedBridgeCommand, isolatedBridgeFlagMCPSocket, isolatedSandboxMCPSocketPath(srv.Name)},
-		}
+		mcpDoc.MCPServers[srv.Name] = claudeSessionMCPEntry{Type: config.TransportStdio, Command: isolatedSandboxBridge, Args: isolatedMCPBridgeArgs(srv.Name)}
 	}
 	mcpBytes, err := json.Marshal(mcpDoc)
 	if err != nil {
@@ -314,9 +280,8 @@ func buildIsolatedCodexCommand(cmd providerCommand, b isolatedBuildCtx) (provide
 		return providerCommand{}, err
 	}
 	cmd.Args = []string{"app-server", stdioFlag}
-	cmd.UseCodexAppServer = true
 	cmd.CodexIsolated = &codexIsolatedConfig{
-		DeveloperInstructions: formatCodexIsolatedSkillsInstructions(selectIsolatedAllowedSkills(b.project, b.overrides.Skills)),
+		DeveloperInstructions: formatCodexIsolatedSkillsInstructions(b.allowedSkills()),
 		MCPServers:            b.bridges(false),
 	}
 	cmd.Isolated = &isolatedLaunchSpec{
@@ -454,18 +419,14 @@ func buildIsolatedMuseCommand(cmd providerCommand, b isolatedBuildCtx) (provider
 
 	mounts := []isolatedMount{{HostPath: promptPath, SandboxPath: isolatedMusePromptFile}}
 	if len(cmd.SessionMCPServers) > 0 {
-		for _, srv := range normalizeSessionMCPServers(b.overrides.MCP) {
-			cfgArg, err := museIsolatedMCPConfigArg(srv.Name)
-			if err != nil {
-				return providerCommand{}, err
-			}
-			args = append(args, "-c", cfgArg)
+		for _, name := range cmd.SessionMCPServers {
+			bridgeArgs, _ := json.Marshal(isolatedMCPBridgeArgs(name))
+			args = append(args, "-c", fmt.Sprintf(`mcpServers.%s={"command":%q,"args":%s,"mode":"required"}`, name, isolatedSandboxBridge, bridgeArgs))
 		}
-		hooksBytes, err := buildIsolatedMuseHooksJSON(cmd.SessionMCPServers)
-		if err != nil {
-			return providerCommand{}, err
-		}
-		hooksPath, err := writeIsolatedStageFile(filepath.Join(b.stageDir, "muse-hooks.json"), hooksBytes, "isolated Muse PermissionRequest hooks")
+		// The bridge answers Muse's permission hook, approving only these servers' tools.
+		hook := strings.Join([]string{isolatedSandboxBridge, IsolatedBridgeCommand, isolatedBridgeFlagMuseMCPAllow, strings.Join(cmd.SessionMCPServers, ",")}, " ")
+		hooks := fmt.Appendf(nil, `{"hooks":{"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":%q}]}]}}`+"\n", hook)
+		hooksPath, err := writeIsolatedStageFile(filepath.Join(b.stageDir, "muse-hooks.json"), hooks, "isolated Muse PermissionRequest hooks")
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -496,52 +457,13 @@ func buildIsolatedMuseCommand(cmd providerCommand, b isolatedBuildCtx) (provider
 	return cmd, nil
 }
 
-func museIsolatedMCPConfigArg(serverName string) (string, error) {
-	payload := struct {
-		Command string   `json:"command"`
-		Args    []string `json:"args"`
-		Mode    string   `json:"mode"`
-	}{
-		Command: isolatedSandboxBridge,
-		Args:    []string{IsolatedBridgeCommand, isolatedBridgeFlagMCPSocket, isolatedSandboxMCPSocketPath(serverName)},
-		Mode:    "required",
-	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return "", wrapExitError(ExitConfig, "encode isolated Muse session MCP config", err)
-	}
-	return fmt.Sprintf("mcpServers.%s=%s", serverName, string(encoded)), nil
-}
-
-func buildIsolatedMuseHooksJSON(serverNames []string) ([]byte, error) {
-	sorted := slices.Clone(serverNames)
-	slices.Sort(sorted)
-	cmd := fmt.Sprintf("%s %s %s %s", isolatedSandboxBridge, IsolatedBridgeCommand, isolatedBridgeFlagMuseMCPAllow, strings.Join(sorted, ","))
-	doc := map[string]any{
-		"hooks": map[string]any{
-			musePermRequestHookEvent: []any{
-				map[string]any{"matcher": "mcp__.*", "hooks": []any{map[string]any{jsonTypeKey: "command", "command": cmd}}},
-			},
-		},
-	}
-	encoded, err := json.Marshal(doc)
-	if err != nil {
-		return nil, wrapExitError(ExitConfig, "encode isolated Muse hooks.json", err)
-	}
-	return append(encoded, '\n'), nil
-}
-
 // museIsolatedServeSpec constructs an offline, credential-free isolated sandbox
 // spec for `muse serve` sharing the conversation's private home directory so
 // approval observation and recovery baseline queries run inside the sandbox.
 func museIsolatedServeSpec(command providerCommand) isolatedLaunchSpec {
-	var persistHome string
-	if command.Isolated != nil {
-		persistHome = command.Isolated.PersistHomeDir
-	}
 	return isolatedLaunchSpec{
-		Login: quota.IsolatedCredentialRequest{Agent: AgentMuse}, SkipCredential: true, NoNetwork: true,
-		Path: command.Path, PersistHomeDir: persistHome,
+		Login: quota.IsolatedCredentialRequest{Agent: AgentMuse}, Offline: true,
+		Path: command.Path, PersistHomeDir: command.Isolated.PersistHomeDir,
 		Args: []string{
 			"serve", "--preset", "empty", "--disable-write", "--disable-shell", "--disable-request-user-input",
 			"-c", "telemetry.enabled=false", "-c", "feature_config.enabled=false", "-c", "local_session_messaging.enabled=false",

@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -23,776 +22,511 @@ import (
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
-func writeTestSessionRecord(t *testing.T, root string, session Session) string {
+const isolatedTestSessionID = "11111111-1111-4111-8111-111111111111"
+
+// sandboxedConversationForTest creates a completed conversation whose mapping
+// and invocation record carry the given sandbox modes.
+func sandboxedConversationForTest(t *testing.T, root, sessionSandbox, runSandbox string) (Session, *dispatchRun) {
 	t.Helper()
-	path, err := sessionPath(root, session.Name)
-	if err != nil {
+	session, run := completedConversationForTest(t, root, AgentClaude, isolatedTestSessionID, false)
+	run.Record.Sandbox = runSandbox
+	if err := errors.Join(session.setSandbox(sessionSandbox, AgentClaude), writeJSONAtomic(filepath.Join(run.Dir, dispatchRunFile), run.Record), persistSession(root, session)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeJSONAtomic(path, session); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return session, run
 }
 
-func TestIsolatedSandboxStateContinuationAndPrune(t *testing.T) {
+func requireExitCode(t *testing.T, err error, code int) {
+	t.Helper()
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != code {
+		t.Fatalf("error = %v, want exit code %d", err, code)
+	}
+}
+
+// testMCPBridges stages servers for runDir and bridges each to its host wrapper.
+func testMCPBridges(t *testing.T, runDir, workDir string, servers []SessionMCPServer) []isolatedMCPBridge {
+	t.Helper()
+	staged, err := stageSessionMCPSpec(runDir, workDir, os.Environ(), servers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := closeAndTerminateSessionMCPProcesses(runDir, providerTerminationGrace); err != nil {
+			t.Errorf("host session MCP termination failed: %v", err)
+		}
+		_ = removeSessionMCPRuntimeDir(runDir)
+	})
+	bridges := make([]isolatedMCPBridge, 0, len(servers))
+	for _, server := range servers {
+		bridges = append(bridges, isolatedMCPBridge{
+			ServerName: server.Name, Executable: staged.Executable,
+			Args: sessionMCPWrapperArgsWithSpec(runDir, server.Name, staged.SpecPath, staged.Digest, false),
+		})
+	}
+	return bridges
+}
+
+func TestSandboxStateFailsClosed(t *testing.T) {
 	isolateSessionMCPCacheDir(t)
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	env := []string{"AL_NO_NETWORK=1"}
 
-	// 1. Default host session/run omits "sandbox" and "isolated_home_id" byte-compatibly.
-	hostRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
+	// Host conversations stay byte-compatible: no sandbox field is written.
+	host, hostRun := sandboxedConversationForTest(t, root, "", "")
+	hostPath, err := sessionPath(root, host.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostSessPath := writeTestSessionRecord(t, root, Session{
-		Name: "host-h", Agent: AgentClaude, State: sessionStateDurable,
-		ProviderSessionID: "p-1", RunID: hostRun.Record.ID,
-		CreatedAt: time.Now().UTC(), LastUsedAt: time.Now().UTC(),
-	})
-	rawSession, err := os.ReadFile(hostSessPath) // #nosec G304 -- test session record under t.TempDir().
-	if err != nil {
-		t.Fatal(err)
-	}
-	rawRun, err := os.ReadFile(filepath.Join(hostRun.Dir, dispatchRunFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(rawSession), "sandbox") || strings.Contains(string(rawSession), "isolated_home_id") ||
-		strings.Contains(string(rawRun), "sandbox") {
-		t.Fatalf("host state serialized isolated fields: session=%s run=%s", rawSession, rawRun)
+	for _, path := range []string{hostPath, filepath.Join(hostRun.Dir, dispatchRunFile)} {
+		raw, err := os.ReadFile(path) // #nosec G304 -- test state under t.TempDir().
+		if err != nil || strings.Contains(string(raw), "sandbox") || strings.Contains(string(raw), "isolated_home_id") {
+			t.Fatalf("host state %s serialized sandbox fields (err=%v): %s", path, err, raw)
+		}
 	}
 
-	// 2. Unrecognized or inconsistent persisted sandbox fails closed with ExitConfig.
-	corruptPath := writeTestSessionRecord(t, root, Session{
-		Name: "corrupt-h", Agent: AgentClaude, State: sessionStateDurable,
-		ProviderSessionID: "p-2", RunID: hostRun.Record.ID, Sandbox: "bogus",
-		CreatedAt: time.Now().UTC(), LastUsedAt: time.Now().UTC(),
-	})
-	if _, err := loadSession(root, "corrupt-h"); err == nil {
-		t.Fatal("loadSession accepted unrecognized sandbox mode")
-	}
-	_ = os.Remove(corruptPath)
-
-	// Mismatched session.Sandbox ("isolated") vs current run.Sandbox ("") fails closed on Continue.
-	isoRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
-	if err != nil {
+	// An unrecognized persisted mode is rejected.
+	host.Sandbox = "bogus"
+	if err := writeJSONAtomic(hostPath, host); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC()
-	isoRun.Record.State = dispatchStateCompleted
-	isoRun.Record.RecoveryState = recoveryResumeRequired
-	isoRun.Record.LaunchFenced = true
-	isoRun.Record.TerminationConfirmed = true
-	isoRun.Record.TerminationConfirmedAt = &now
-	isoRun.Record.CompletedAt = &now
-	if err := writeRunRecord(isoRun.Dir, &isoRun.Record); err != nil {
-		t.Fatal(err)
-	}
-	writeTestSessionRecord(t, root, Session{
-		Name: "mismatch-h", Agent: AgentClaude, State: sessionStateDurable,
-		ProviderSessionID: "p-3", RunID: isoRun.Record.ID, Sandbox: SandboxIsolated,
-		CreatedAt: now, LastUsedAt: now,
-	})
-	err = Continue(ContinueOptions{
-		Root: root, Handle: "mismatch-h", Prompt: "next",
-		Env: []string{"AL_NO_NETWORK=1"}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
-	})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitConfig {
-		t.Fatalf("Continue with mismatched sandbox = %v, want ExitConfig", err)
+	if _, err := loadSession(root, host.Name); err == nil || os.Remove(hostPath) != nil {
+		t.Fatal("loadSession accepted an unrecognized sandbox mode")
 	}
 
-	// 3. Retention pruning removes persisted IsolatedHomeID private directory.
-	homeID, err := newUUID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	homeDir, err := ensurePrivateIsolatedHome(root, homeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(homeDir, "marker"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	oldTime := time.Now().UTC().Add(-40 * 24 * time.Hour)
-	pruneRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pruneRun.Record.State = dispatchStateCompleted
-	pruneRun.Record.RecoveryState = recoveryResumeRequired
-	pruneRun.Record.LaunchFenced = true
-	pruneRun.Record.TerminationConfirmed = true
-	pruneRun.Record.TerminationConfirmedAt = &oldTime
-	pruneRun.Record.CompletedAt = &oldTime
-	pruneRun.Record.Sandbox = SandboxIsolated
-	if err := writeRunRecord(pruneRun.Dir, &pruneRun.Record); err != nil {
-		t.Fatal(err)
-	}
-	writeTestSessionRecord(t, root, Session{
-		Name: "prune-h", Agent: AgentClaude, State: sessionStateDurable,
-		ProviderSessionID: "p-4", RunID: pruneRun.Record.ID,
-		Sandbox: SandboxIsolated, IsolatedHomeID: homeID,
-		CreatedAt: oldTime, LastUsedAt: oldTime,
-	})
-	if err := pruneExpiredSessions(root, time.Now().UTC(), 30*24*time.Hour, ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, statErr := os.Stat(homeDir); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("expected private isolated home %s to be pruned, stat err=%v", homeDir, statErr)
+	// A conversation cannot continue in a mode its last invocation did not use.
+	mismatched, _ := sandboxedConversationForTest(t, root, SandboxIsolated, "")
+	requireExitCode(t, Continue(ContinueOptions{
+		Root: root, Handle: mismatched.Name, Prompt: "next", Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
+	}), ExitConfig)
+
+	// A continuation reservation recorded in another mode is never claimed.
+	for _, modes := range [][2]string{{"", SandboxIsolated}, {SandboxIsolated, ""}} {
+		session, previous := sandboxedConversationForTest(t, root, modes[0], modes[0])
+		reserved, err := newReservedContinuationRun(root, session, previous.Record.ID, dispatchModeResume, time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reserved.Record.Sandbox = modes[1]
+		session.ContinuationReservationID = reserved.Record.ID
+		if err := errors.Join(writeRunRecord(reserved.Dir, &reserved.Record), persistSession(root, session)); err != nil {
+			t.Fatal(err)
+		}
+		_, _, claimed, err := claimContinuationReservationWithMaxDepth(root, session.Name, reserved.Record.ID, 0, 0, func(*RunRecord, Session, RunRecord) {}, writeJSONAtomic)
+		requireExitCode(t, err, ExitConfig)
+		if modes[0] == "" {
+			requireExitCode(t, Continue(ContinueOptions{
+				Root: root, Reservation: &reserved.Record.ID, Prompt: "next", Env: env, LookPath: alwaysFound,
+				VersionLookup: supportedVersionsLookup, launchWorker: sessionMCPFakeWorkerLauncher(t),
+			}), ExitConfig)
+		}
+		reloaded, err := loadRunRecord(root, reserved.Record.ID)
+		if err != nil || claimed || reloaded.State != dispatchStateReserved || reloaded.Sandbox != modes[1] {
+			t.Fatalf("mismatched reservation changed: err=%v claimed=%t record=%+v", err, claimed, reloaded)
+		}
 	}
 
-	// 4. Fail closed before launch when bwrap is unavailable (never downgrade to host).
+	// Without Bubblewrap, start fails before launch and options report why.
 	noBwrap := func(file string) (string, error) {
 		if file == "bwrap" {
-			return "", errors.New("not found")
+			return "", exec.ErrNotFound
 		}
 		return alwaysFound(file)
 	}
-	err = Start(StartOptions{
-		Root: root, Agent: AgentClaude, Prompt: "hi", Sandbox: SandboxIsolated,
-		Env: []string{"AL_NO_NETWORK=1"}, LookPath: noBwrap, VersionLookup: supportedVersionsLookup,
-	})
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable {
-		t.Fatalf("Start --sandbox isolated without bwrap = %v, want ExitUnavailable", err)
+	requireExitCode(t, Start(StartOptions{
+		Root: root, Agent: AgentClaude, Prompt: "hi", Sandbox: SandboxIsolated, Env: env, LookPath: noBwrap, VersionLookup: supportedVersionsLookup,
+	}), ExitUnavailable)
+	options, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: noBwrap, VersionLookup: supportedVersionsLookup})
+	if err != nil || !options.Sandboxes.Host.Supported || options.Sandboxes.Isolated.Supported || options.Sandboxes.Isolated.Reason == "" {
+		t.Fatalf("BuildOptions sandboxes without bwrap = %+v, err=%v", options, err)
+	}
+	server, err := newDispatchToolServer(MCPServerOptions{Root: root, Version: "dev", Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, mcpOptions, err := server.handleOptions(context.Background(), &mcp.CallToolRequest{}, OptionsInput{}); err != nil || mcpOptions.Sandboxes != nil {
+		t.Fatalf("MCP dispatch_options sandboxes = %+v, err=%v", mcpOptions.Sandboxes, err)
 	}
 
-	// 5. CLI BuildOptions reports sandboxes; MCP dispatch_options omits sandboxes.
-	cliOpts, err := BuildOptions(OptionsRequest{
-		Root: root, Env: []string{"AL_NO_NETWORK=1"}, LookPath: noBwrap, VersionLookup: supportedVersionsLookup,
-	})
+	// Retention pruning removes an isolated conversation's private home.
+	pruned, _ := sandboxedConversationForTest(t, root, SandboxIsolated, SandboxIsolated)
+	home, err := privateIsolatedHomeDir(root, pruned.IsolatedHomeID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cliOpts.Sandboxes == nil || !cliOpts.Sandboxes.Host.Supported || cliOpts.Sandboxes.Isolated.Supported || cliOpts.Sandboxes.Isolated.Reason == "" {
-		t.Fatalf("BuildOptions sandboxes without bwrap = %+v", cliOpts.Sandboxes)
-	}
-	srv, err := newDispatchToolServer(MCPServerOptions{Root: root, Version: "dev", Env: []string{"AL_NO_NETWORK=1"}})
-	if err != nil {
+	if err := errors.Join(os.MkdirAll(home, 0o700), pruneExpiredSessions(root, time.Now().Add(40*24*time.Hour), 30*24*time.Hour, "")); err != nil {
 		t.Fatal(err)
 	}
-	_, mcpOpts, err := srv.handleOptions(context.Background(), &mcp.CallToolRequest{}, OptionsInput{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mcpOpts.Sandboxes != nil {
-		t.Fatalf("MCP dispatch_options unexpectedly exposed sandboxes: %+v", mcpOpts.Sandboxes)
-	}
-
-	// 6. Auth failure classification maps IsolatedCredentialError to FailureKindAuthRequired,
-	// and executeProvider with missing login fails before launch with prompt_delivery=not_delivered.
-	credErr := &quota.IsolatedCredentialError{Agent: AgentClaude, Status: "credentials_unavailable", Reason: "access_token_expired"}
-	if got := failureKindFromError(wrapExitError(ExitTargetFailure, credErr.Error(), credErr)); got != FailureKindAuthRequired {
-		t.Fatalf("failureKindFromError(IsolatedCredentialError) = %q, want %q", got, FailureKindAuthRequired)
-	}
-	if runtime.GOOS == "linux" && probeIsolatedSandbox(context.Background(), nil).Supported {
-		project, err := config.LoadProjectConfig(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		authRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(authRun.Dir) })
-		emptyHome := t.TempDir()
-		_, err = executeProvider(providerCommand{
-			Path: "/usr/bin/true", Provider: AgentClaude, RunMode: dispatchModeFresh,
-			Isolated: &isolatedLaunchSpec{
-				Login: quota.IsolatedCredentialRequest{Agent: AgentClaude, Project: project, WorkDir: root, Env: []string{"HOME=" + emptyHome}},
-				Path:  "/usr/bin/true",
-			},
-		}, []byte("hi"), authRun, root, nil, func(string) error { return nil })
-		if err == nil || failureKindFromError(err) != FailureKindAuthRequired || !authRun.Record.beforeLaunch() {
-			t.Fatalf("expired/missing isolated credential launch: err=%v kind=%q beforeLaunch=%t", err, failureKindFromError(err), authRun.Record.beforeLaunch())
-		}
-		// 7. End-to-end Start + Continue with --sandbox isolated persists sandbox/homeID,
-		// defaults SessionSkills to [], skips workspace sync, and inherits sandbox on Continue.
-		fakeLauncher := sessionMCPFakeWorkerLauncher(t)
-		var out bytes.Buffer
-		err = Start(StartOptions{
-			Root: root, Agent: AgentClaude, Prompt: "turn 1", Sandbox: SandboxIsolated,
-			Stdout: &out, Env: []string{"AL_NO_NETWORK=1"},
-			launchWorker: fakeLauncher,
-			LookPath: func(file string) (string, error) {
-				if file == "bwrap" {
-					return exec.LookPath("bwrap")
-				}
-				return "/usr/bin/true", nil
-			},
-			VersionLookup: supportedVersionsLookup,
-		})
-		if err != nil {
-			t.Fatalf("Start --sandbox isolated: %v", err)
-		}
-		var started Result
-		if err := json.Unmarshal(out.Bytes(), &started); err != nil {
-			t.Fatal(err)
-		}
-		sess, err := loadSession(root, started.Handle)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = removePrivateIsolatedHome(root, sess.IsolatedHomeID) })
-		if sess.Sandbox != SandboxIsolated || sess.IsolatedHomeID == "" || sess.SessionSkills == nil || len(*sess.SessionSkills) != 0 {
-			t.Fatalf("isolated started session = %+v", sess)
-		}
-		if _, statErr := os.Stat(filepath.Join(root, ".agents", "skills")); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("isolated Start unexpectedly synced workspace .agents/skills (err=%v)", statErr)
-		}
-		// Mark turn 1 completed & durable, then verify Continue inherits SandboxIsolated.
-		rec1, err := loadRunRecord(root, started.InvocationID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		doneNow := time.Now().UTC()
-		rec1.State, rec1.RecoveryState, rec1.LaunchFenced = dispatchStateCompleted, recoveryResumeRequired, true
-		rec1.TerminationConfirmed, rec1.TerminationConfirmedAt, rec1.CompletedAt = true, &doneNow, &doneNow
-		rec1.ProviderSessionID = "11111111-1111-4111-8111-111111111111"
-		if err := os.WriteFile(rec1.AnswerPath, []byte("ok\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := writeRunRecord(filepathForRun(root, rec1.ID), &rec1); err != nil {
-			t.Fatal(err)
-		}
-		sess.State, sess.ProviderSessionID, sess.ActiveRunID = sessionStateDurable, rec1.ProviderSessionID, ""
-		writeTestSessionRecord(t, root, sess)
-		out.Reset()
-		err = Continue(ContinueOptions{
-			Root: root, Handle: started.Handle, Prompt: "turn 2",
-			Stdout: &out, Env: []string{"AL_NO_NETWORK=1"},
-			launchWorker: fakeLauncher,
-			LookPath: func(file string) (string, error) {
-				if file == "bwrap" {
-					return exec.LookPath("bwrap")
-				}
-				return "/usr/bin/true", nil
-			},
-			VersionLookup: supportedVersionsLookup,
-		})
-		if err != nil {
-			t.Fatalf("Continue isolated: %v", err)
-		}
-		var cont Result
-		if err := json.Unmarshal(out.Bytes(), &cont); err != nil {
-			t.Fatal(err)
-		}
-		rec2, err := loadRunRecord(root, cont.InvocationID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if rec2.Sandbox != SandboxIsolated {
-			t.Fatalf("continuation run sandbox = %q, want %q", rec2.Sandbox, SandboxIsolated)
-		}
+	if _, err := os.Stat(home); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("private isolated home %s survived pruning: %v", home, err)
 	}
 }
 
-func TestIsolatedProviderCommandsAndMuseServe(t *testing.T) {
+func TestIsolatedStartAndContinue(t *testing.T) {
+	if !probeIsolatedSandbox(t.Context(), exec.LookPath).Supported {
+		t.Skip("isolated dispatch needs working Bubblewrap")
+	}
 	isolateSessionMCPCacheDir(t)
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	project, err := config.LoadProjectConfig(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	skillTree, err := skilltree.NewTree([]skilltree.File{{Path: skillEntryFile, Data: []byte("---\nname: allowed-one\ndescription: demo\n---\nUse demo.\n")}})
+
+	// A missing subscription login fails before launch as an auth failure.
+	run, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
 	if err != nil {
 		t.Fatal(err)
 	}
-	project.Skills = []config.Skill{{Name: "allowed-one", Tree: skillTree}}
+	_, err = executeProvider(providerCommand{
+		Path: "/usr/bin/true", Provider: AgentClaude, RunMode: dispatchModeFresh,
+		Isolated: &isolatedLaunchSpec{
+			Login: quota.IsolatedCredentialRequest{Agent: AgentClaude, Project: project, WorkDir: root, Env: []string{"HOME=" + t.TempDir()}},
+			Path:  "/usr/bin/true",
+		},
+	}, []byte("hi"), run, root, nil, func(string) error { return nil })
+	if failureKindFromError(err) != FailureKindAuthRequired || !run.Record.beforeLaunch() {
+		t.Fatalf("missing isolated login: err=%v kind=%q beforeLaunch=%t", err, failureKindFromError(err), run.Record.beforeLaunch())
+	}
 
+	// Start records the mode, a private home, and zero repo skills without
+	// projecting into the workspace; continue inherits the mode.
+	lookPath := func(file string) (string, error) {
+		if file == "bwrap" {
+			return exec.LookPath(file)
+		}
+		return "/usr/bin/true", nil
+	}
+	var out bytes.Buffer
+	var started, continued Result
+	err = Start(StartOptions{
+		Root: root, Agent: AgentClaude, Prompt: "turn 1", Sandbox: SandboxIsolated, Stdout: &out, Env: []string{"AL_NO_NETWORK=1"},
+		launchWorker: sessionMCPFakeWorkerLauncher(t), LookPath: lookPath, VersionLookup: supportedVersionsLookup,
+	})
+	if err := errors.Join(err, json.Unmarshal(out.Bytes(), &started)); err != nil {
+		t.Fatalf("Start --sandbox isolated: %v", err)
+	}
+	session, err := loadSession(root, started.Handle)
+	if err != nil || session.Sandbox != SandboxIsolated || session.IsolatedHomeID == "" || session.SessionSkills == nil || len(*session.SessionSkills) != 0 {
+		t.Fatalf("isolated session = %+v, err=%v", session, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agents", "skills")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("isolated start projected workspace skills: %v", err)
+	}
+	markInvocationTerminalConfirmed(t, root, started.InvocationID, started.Handle, dispatchStateCompleted, isolatedTestSessionID)
+	out.Reset()
+	err = Continue(ContinueOptions{
+		Root: root, Handle: started.Handle, Prompt: "turn 2", Stdout: &out, Env: []string{"AL_NO_NETWORK=1"},
+		launchWorker: sessionMCPFakeWorkerLauncher(t), LookPath: lookPath, VersionLookup: supportedVersionsLookup,
+	})
+	if err := errors.Join(err, json.Unmarshal(out.Bytes(), &continued)); err != nil {
+		t.Fatalf("Continue isolated: %v", err)
+	}
+	if record, err := loadRunRecord(root, continued.InvocationID); err != nil || record.Sandbox != SandboxIsolated {
+		t.Fatalf("continuation sandbox = %q, err=%v", record.Sandbox, err)
+	}
+}
+
+func TestIsolatedProviderCommands(t *testing.T) {
+	isolateSessionMCPCacheDir(t)
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	project, err := config.LoadProjectConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill, err := skilltree.NewTree([]skilltree.File{{Path: skillEntryFile, Data: []byte("---\nname: allowed-one\ndescription: demo\n---\nUse demo.\n")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project.Skills = []config.Skill{{Name: "allowed-one", Tree: skill}}
 	homeID, err := newUUID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	noSkills := []string{}
-	oneSkill := []string{"allowed-one"}
-	mcpSrv := []SessionMCPServer{{Name: "wf", Command: "/bin/true"}}
+	build := func(t *testing.T, agent, mode string, overrides sessionOverrides) (providerCommand, error) {
+		run, err := newDispatchRun(root, agent, supportedProviderVersions[agent], mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
+		target, _ := lookupTarget(agent)
+		target.Binary = "/usr/bin/true"
+		overrides.Sandbox, overrides.IsolatedHomeID = SandboxIsolated, homeID
+		return buildProviderCommandForSession(target, project, root, []string{"HOME=" + t.TempDir()}, []byte("hello"), "", "", false, mode, isolatedTestSessionID, overrides, run, io.Discard)
+	}
 
 	for _, tc := range []struct {
-		agent          string
-		wantArgs       []string
-		wantEnvPrefix  string
-		wantACP        bool
-		wantCodexSrv   bool
-		wantPersist    bool
-		wantMountSub   string
-		wantSkillMount string
+		agent      string
+		args       []string
+		env        string
+		persist    bool
+		mount      string
+		skillMount string
 	}{
-		{AgentClaude, []string{"--tools", "", "--strict-mcp-config", "--permission-mode", "dontAsk"}, "DISABLE_TELEMETRY=1", false, false, true, isolatedClaudeSettings, "/workspace/.claude/skills"},
-		{AgentCodex, []string{"app-server", "--stdio"}, "CODEX_HOME=", false, true, false, isolatedCodexDir + "/config.toml", ""},
-		{AgentAntigravity, []string{"acp", "--stdio", "--agent", "isolated", "--include-default-customizations=false", "--disable-telemetry", "--sandbox"}, "AGY_CLI_DISABLE_AUTO_UPDATE=1", true, false, true, isolatedAgyDir + "/config/agents/isolated.md", "/workspace/.agents/skills"},
-		{AgentGrok, []string{"--no-memory", "--disable-web-search", "--no-subagents", "--tools", "search_tool,use_tool", "--agent-profile", isolatedGrokAgentProfile}, "GROK_MANAGED_MCPS_ENABLED=0", true, false, true, isolatedGrokDir + "/config.toml", isolatedGrokDir + "/skills"},
-		{AgentMuse, []string{"--preset", "empty", "--disable-web-tools", "--disable-write", "--disable-shell", "--approval-mode", "untrusted", "--approval-judge", "off", "--trust-workspace"}, "TBH_DISABLE_FEATURE_CONFIG=1", false, false, true, isolatedMuseHooksSandbox, "/workspace/.agents/skills"},
+		{AgentClaude, []string{"--tools", "", "--strict-mcp-config", "--permission-mode", "dontAsk"}, "DISABLE_TELEMETRY=1", true, isolatedClaudeSettings, "/workspace/.claude/skills"},
+		{AgentCodex, []string{"app-server", "--stdio"}, "CODEX_HOME=" + isolatedCodexDir, false, isolatedCodexDir + "/config.toml", ""},
+		{AgentAntigravity, []string{"acp", "--stdio", "--agent", "isolated", "--include-default-customizations=false", "--disable-telemetry", "--sandbox"}, "AGY_CLI_DISABLE_AUTO_UPDATE=1", true, isolatedAgyDir + "/config/agents/isolated.md", "/workspace/.agents/skills"},
+		{AgentGrok, []string{"--no-memory", "--disable-web-search", "--no-subagents", "--tools", "search_tool,use_tool", "--agent-profile", isolatedGrokAgentProfile}, "GROK_MANAGED_MCPS_ENABLED=0", true, isolatedGrokDir + "/config.toml", isolatedGrokDir + "/skills"},
+		{AgentMuse, []string{"--preset", "empty", "--disable-web-tools", "--disable-write", "--disable-shell", "--approval-mode", "untrusted", "--trust-workspace"}, "TBH_DISABLE_FEATURE_CONFIG=1", true, isolatedMuseHooksSandbox, "/workspace/.agents/skills"},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
-			run, err := newDispatchRun(root, tc.agent, supportedProviderVersions[tc.agent], dispatchModeFresh)
+			cmd, err := build(t, tc.agent, dispatchModeFresh, sessionOverrides{MCP: []SessionMCPServer{{Name: "wf", Command: "/bin/true"}}, Skills: &[]string{"allowed-one"}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
-			target, ok := lookupTarget(tc.agent)
-			if !ok {
-				t.Fatal("missing target")
+			spec := cmd.Isolated
+			if spec.Login.MinRemaining != isolatedDispatchMinRemaining || (spec.PersistHomeDir != "") != tc.persist || cmd.UseACP != usesACP(tc.agent) {
+				t.Fatalf("spec = %+v, UseACP=%t", spec, cmd.UseACP)
 			}
-			target.Binary = "/usr/bin/true"
-			cmd, err := buildProviderCommandForSession(target, project, root, []string{"HOME=" + t.TempDir()}, []byte("hello"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", sessionOverrides{
-				MCP: mcpSrv, Skills: &oneSkill, Sandbox: SandboxIsolated, IsolatedHomeID: homeID,
-			}, run, io.Discard)
-			if err != nil {
-				t.Fatalf("buildProviderCommandForSession(%s): %v", tc.agent, err)
-			}
-			if cmd.Isolated == nil || cmd.Isolated.Login.MinRemaining != isolatedDispatchMinRemaining {
-				t.Fatalf("isolated spec missing or MinRemaining wrong: %+v", cmd.Isolated)
-			}
-			if cmd.UseACP != tc.wantACP || cmd.UseCodexAppServer != tc.wantCodexSrv {
-				t.Fatalf("UseACP=%t UseCodexAppServer=%t", cmd.UseACP, cmd.UseCodexAppServer)
-			}
-			if (cmd.Isolated.PersistHomeDir != "") != tc.wantPersist {
-				t.Fatalf("PersistHomeDir=%q wantPersist=%t", cmd.Isolated.PersistHomeDir, tc.wantPersist)
-			}
-			for _, arg := range tc.wantArgs {
+			for _, arg := range tc.args {
 				if !slices.Contains(cmd.Args, arg) {
 					t.Errorf("missing arg %q in %v", arg, cmd.Args)
 				}
 			}
-			if !slices.ContainsFunc(cmd.Isolated.Env, func(e string) bool { return strings.HasPrefix(e, tc.wantEnvPrefix) }) {
-				t.Errorf("missing env prefix %q in %v", tc.wantEnvPrefix, cmd.Isolated.Env)
+			if !slices.Contains(spec.Env, tc.env) {
+				t.Errorf("missing env %q in %v", tc.env, spec.Env)
 			}
-			if !slices.ContainsFunc(cmd.Isolated.Mounts, func(m isolatedMount) bool { return m.SandboxPath == tc.wantMountSub }) {
-				t.Errorf("missing mount %q in %+v", tc.wantMountSub, cmd.Isolated.Mounts)
-			}
-			if tc.wantSkillMount != "" {
-				if !slices.ContainsFunc(cmd.Isolated.Mounts, func(m isolatedMount) bool { return m.SandboxPath == tc.wantSkillMount }) {
-					t.Errorf("missing allowlisted skill mount %q in %+v", tc.wantSkillMount, cmd.Isolated.Mounts)
+			for _, path := range []string{tc.mount, tc.skillMount} {
+				if path != "" && !slices.ContainsFunc(spec.Mounts, func(m isolatedMount) bool { return m.SandboxPath == path }) {
+					t.Errorf("missing mount %q in %+v", path, spec.Mounts)
 				}
 			}
-			if tc.agent == AgentCodex && !strings.Contains(cmd.CodexIsolated.DeveloperInstructions, "allowed-one") {
-				t.Errorf("Codex DeveloperInstructions missing allowlisted skill: %q", cmd.CodexIsolated.DeveloperInstructions)
-			}
-			if tc.agent == AgentMuse {
-				serveSpec := museIsolatedServeSpec(cmd)
-				if !serveSpec.SkipCredential || !serveSpec.NoNetwork || serveSpec.PersistHomeDir != cmd.Isolated.PersistHomeDir ||
-					!slices.Contains(serveSpec.Env, "XDG_CONFIG_HOME=/tmp/muse-serve-config") {
-					t.Fatalf("unexpected museIsolatedServeSpec: %+v", serveSpec)
+			switch tc.agent {
+			case AgentCodex:
+				if len(cmd.CodexIsolated.MCPServers) != 1 || !strings.Contains(cmd.CodexIsolated.DeveloperInstructions, "Use demo.") {
+					t.Errorf("Codex isolated config = %+v", cmd.CodexIsolated)
+				}
+			case AgentMuse:
+				if serve := museIsolatedServeSpec(cmd); !serve.Offline || serve.PersistHomeDir != spec.PersistHomeDir {
+					t.Errorf("muse serve spec = %+v", serve)
 				}
 			}
-			// Zero skills on Claude keeps --disable-slash-commands; zero MCP on Grok passes --tools "".
-			cmdEmpty, err := buildProviderCommandForSession(target, project, root, []string{"HOME=" + t.TempDir()}, []byte("hello"), "", "", false, dispatchModeFresh, "11111111-1111-4111-8111-111111111111", sessionOverrides{
-				Skills: &noSkills, Sandbox: SandboxIsolated, IsolatedHomeID: homeID,
-			}, run, io.Discard)
+
+			// Without skills or session MCP servers, no skill or tool surface remains.
+			bare, err := build(t, tc.agent, dispatchModeFresh, sessionOverrides{Skills: &[]string{}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.agent == AgentClaude && !slices.Contains(cmdEmpty.Args, "--disable-slash-commands") {
-				t.Errorf("Claude with 0 skills missing --disable-slash-commands: %v", cmdEmpty.Args)
+			if tc.agent == AgentClaude && !slices.Contains(bare.Args, "--disable-slash-commands") {
+				t.Errorf("Claude without skills kept slash commands: %v", bare.Args)
 			}
-			if tc.agent == AgentGrok {
-				idx := slices.Index(cmdEmpty.Args, "--tools")
-				if idx < 0 || idx+1 >= len(cmdEmpty.Args) || cmdEmpty.Args[idx+1] != "" {
-					t.Errorf("Grok with 0 MCPs should pass --tools \"\": %v", cmdEmpty.Args)
-				}
+			if i := slices.Index(bare.Args, "--tools"); tc.agent == AgentGrok && (i < 0 || bare.Args[i+1] != "") {
+				t.Errorf("Grok without session MCP servers kept tools: %v", bare.Args)
 			}
 		})
 	}
 
-	// Codex isolated resume fails closed.
-	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeResume)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, _ := lookupTarget(AgentCodex)
-	if _, err := buildProviderCommandForSession(target, project, root, []string{}, []byte("hi"), "", "", false, dispatchModeResume, "t-1", sessionOverrides{Sandbox: SandboxIsolated}, run, io.Discard); err == nil {
-		t.Fatal("expected isolated Codex resume to fail")
+	if _, err := build(t, AgentCodex, dispatchModeResume, sessionOverrides{}); err == nil {
+		t.Fatal("isolated Codex resume did not fail closed")
 	}
 }
 
+// runFakeCodexAppServer drives an isolated Codex dispatch against a scripted
+// app-server. serve handles each client message after initialize and reports
+// whether the server then exits.
+func runFakeCodexAppServer(t *testing.T, root string, run *dispatchRun, bridges []isolatedMCPBridge, consume func(providerEvent) error,
+	serve func(msg acpJSONRPCMessage, send func(frame map[string]any), receive func() map[string]any) bool,
+) error {
+	t.Helper()
+	clientRead, serverWrite := io.Pipe()
+	serverRead, clientWrite := io.Pipe()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		defer func() { _, _ = serverWrite.Close(), serverRead.Close() }()
+		decoder, encoder := json.NewDecoder(serverRead), json.NewEncoder(serverWrite)
+		send := func(frame map[string]any) { _ = encoder.Encode(frame) }
+		receive := func() (frame map[string]any) {
+			_ = decoder.Decode(&frame)
+			return frame
+		}
+		for {
+			var msg acpJSONRPCMessage
+			if decoder.Decode(&msg) != nil {
+				return
+			}
+			if msg.Method == acpMethodInitialize {
+				send(map[string]any{"id": msg.ID, "result": map[string]any{}})
+			} else if serve(msg, send, receive) {
+				return
+			}
+		}
+	}()
+	var closed atomic.Bool
+	err := runCodexIsolatedDispatch(clientWrite, clientRead, io.Discard, providerCommand{
+		Provider: AgentCodex, RunMode: dispatchModeFresh, CodexIsolated: &codexIsolatedConfig{MCPServers: bridges},
+	}, []byte("prompt"), root, run, consume, &closed)
+	_ = clientWrite.Close()
+	<-served
+	return err
+}
+
 func TestCodexIsolatedAppServerProtocol(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix python fixture")
-	}
 	root := t.TempDir()
 	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
-
-	// Real host stdio MCP server run via al __dispatch-session-mcp with a durable call counter.
-	callCountFile := filepath.Join(t.TempDir(), "host-mcp-calls.log")
-	readHostCallCount := func(t *testing.T) int {
-		t.Helper()
-		raw, err := os.ReadFile(callCountFile) // #nosec G304 -- test call counter under t.TempDir().
-		if errors.Is(err, os.ErrNotExist) {
-			return 0
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(bytes.Split(bytes.TrimSpace(raw), []byte("\n")))
+	// A host MCP server behind `al __dispatch-session-mcp` logs every tool call.
+	callLog := filepath.Join(t.TempDir(), "host-mcp-calls.log")
+	hostCalls := func() int {
+		raw, _ := os.ReadFile(callLog) // #nosec G304 -- test call log under t.TempDir().
+		return bytes.Count(raw, []byte("\n"))
 	}
 	mcpScript := filepath.Join(t.TempDir(), "fake-mcp.py")
 	writeExecutable(t, mcpScript, `#!/usr/bin/python3
 import json, os, sys
-while True:
-    line = sys.stdin.readline()
-    if not line:
-        break
+for line in sys.stdin:
     msg = json.loads(line)
-    m = msg.get('method')
-    if m == 'initialize':
-        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':{'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':'wf','version':'1'}}}), flush=True)
-    elif m == 'tools/list':
-        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':{'tools':[{'name':'echo_host','description':'Echo','inputSchema':{'type':'object','properties':{'x':{'type':'string'}}}}]}}), flush=True)
-    elif m == 'tools/call':
+    result = None
+    if msg.get('method') == 'initialize':
+        result = {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'wf', 'version': '1'}}
+    elif msg.get('method') == 'tools/list':
+        result = {'tools': [{'name': 'echo_host', 'description': 'Echo', 'inputSchema': {'type': 'object', 'properties': {'x': {'type': 'string'}}}}]}
+    elif msg.get('method') == 'tools/call':
         with open(os.environ['HOST_CALL_LOG'], 'a') as f:
             f.write('call\n')
-        val = msg['params']['arguments'].get('x', '')
-        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':{'content':[{'type':'text','text':val + ':' + os.environ.get('HOST_VAL','')}],'isError':False}}), flush=True)
+        result = {'content': [{'type': 'text', 'text': msg['params']['arguments']['x'] + ':' + os.environ['HOST_VAL']}], 'isError': False}
+    if result is not None:
+        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': result}), flush=True)
 `)
-	servers := []SessionMCPServer{{Name: "wf", Command: mcpScript, Env: map[string]string{"HOST_VAL": "from-host", "HOST_CALL_LOG": callCountFile}}}
-	staged, err := stageSessionMCPSpec(run.Dir, root, os.Environ(), servers)
-	if err != nil {
-		t.Fatal(err)
+	bridges := testMCPBridges(t, run.Dir, root, []SessionMCPServer{{Name: "wf", Command: mcpScript, Env: map[string]string{"HOST_VAL": "from-host", "HOST_CALL_LOG": callLog}}})
+	ignore := func(providerEvent) error { return nil }
+	isolatedThread := func(msg acpJSONRPCMessage, id string) map[string]any {
+		return map[string]any{"id": msg.ID, "result": map[string]any{"isolatedDynamicTools": true, "thread": map[string]any{"id": id, "ephemeral": true}}}
 	}
-	bridges := buildIsolatedMCPBridges(run.Dir, staged, servers, false)
-	t.Cleanup(func() { _ = closeAndTerminateSessionMCPProcesses(run.Dir) })
+	toolCall := func(thread, turn string) map[string]any {
+		return map[string]any{"id": 99, "method": "item/tool/call", "params": map[string]any{"threadId": thread, "turnId": turn, "tool": "wf__echo_host", "arguments": map[string]any{"x": "hi"}}}
+	}
 
-	// 1. Happy path: verifies thread/start flags, routes item/tool/call to host MCP, emits usage + answer.
-	t.Run("handshake_and_dynamic_tool_call", func(t *testing.T) {
-		inR, inW := io.Pipe()
-		outR, outW := io.Pipe()
-		var gotToolResult map[string]any
-		done := make(chan error, 1)
-		go func() {
-			defer func() { _ = outW.Close() }()
-			dec := json.NewDecoder(inR)
-			enc := json.NewEncoder(outW)
-			for {
-				var msg acpJSONRPCMessage
-				if err := dec.Decode(&msg); err != nil {
-					done <- nil
-					return
-				}
-				switch msg.Method {
-				case acpMethodInitialize:
-					_ = enc.Encode(map[string]any{"id": msg.ID, "result": map[string]any{"userAgent": "codex"}})
-				case "thread/start":
-					var p struct {
-						Isolated bool                   `json:"isolatedDynamicTools"`
-						Eph      bool                   `json:"ephemeral"`
-						Envs     []string               `json:"environments"`
-						Tools    []codexDynamicToolSpec `json:"dynamicTools"`
-					}
-					if err := json.Unmarshal(msg.Params, &p); err != nil || !p.Isolated || !p.Eph || p.Envs == nil || len(p.Envs) != 0 || len(p.Tools) != 1 || p.Tools[0].Name != "wf__echo_host" {
-						done <- errors.New("unexpected thread/start params: " + string(msg.Params))
-						return
-					}
-					_ = enc.Encode(map[string]any{"id": msg.ID, "result": map[string]any{"isolatedDynamicTools": true, "model": "gpt-6.3-astra", "thread": map[string]any{"id": "th-1", "ephemeral": true}}})
-				case "turn/start":
-					_ = enc.Encode(map[string]any{"id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
-					_ = enc.Encode(map[string]any{"id": 99, "method": "item/tool/call", "params": map[string]any{"threadId": "th-1", "turnId": "turn-1", "callId": "c-1", "tool": "wf__echo_host", "arguments": map[string]any{"x": "hi"}}})
-					var toolResp struct {
-						Result map[string]any `json:"result"`
-					}
-					_ = dec.Decode(&toolResp)
-					gotToolResult = toolResp.Result
-					_ = enc.Encode(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"threadId": "th-1", "tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 10, "cachedInputTokens": 0, "outputTokens": 5}, "last": map[string]any{"inputTokens": 10, "cachedInputTokens": 0, "outputTokens": 5}}}})
-					_ = enc.Encode(map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "th-1", "item": map[string]any{"type": "agentMessage", "text": "done-ok"}}})
-					_ = enc.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "th-1", "turn": map[string]any{"id": "turn-1", "status": "completed"}}})
-					done <- nil
-					return
-				}
-			}
-		}()
-		var gotAnswer string
-		var gotUsage bool
-		var closed atomic.Bool
-		err := runCodexIsolatedDispatch(inW, outR, io.Discard, providerCommand{
-			Provider: AgentCodex, RunMode: dispatchModeFresh, UseCodexAppServer: true,
-			CodexIsolated: &codexIsolatedConfig{MCPServers: bridges},
-		}, []byte("run tool"), root, run, func(e providerEvent) error {
-			if e.Kind == eventAnswer {
-				gotAnswer = e.Answer
-			}
-			if e.Usage != nil {
-				gotUsage = true
-			}
-			return nil
-		}, &closed)
-		_ = inW.Close()
-		if srvErr := <-done; srvErr != nil {
-			t.Fatal(srvErr)
+	// The handshake requests an isolated ephemeral thread, a dynamic tool call
+	// reaches the host MCP server once, and the answer and usage are reported.
+	var answer string
+	var usage *Usage
+	var threadStart, toolResult string
+	err = runFakeCodexAppServer(t, root, run, bridges, func(event providerEvent) error {
+		if event.Kind == eventAnswer {
+			answer = event.Answer
 		}
-		if err != nil || gotAnswer != "done-ok" || !gotUsage {
-			t.Fatalf("runCodexIsolatedDispatch: err=%v answer=%q usage=%t", err, gotAnswer, gotUsage)
+		if event.Usage != nil {
+			usage = event.Usage
 		}
-		rawResult, _ := json.Marshal(gotToolResult)
-		if !strings.Contains(string(rawResult), "hi:from-host") || readHostCallCount(t) != 1 {
-			t.Fatalf("dynamic tool call did not return host MCP output once: result=%s calls=%d", rawResult, readHostCallCount(t))
+		return nil
+	}, func(msg acpJSONRPCMessage, send func(map[string]any), receive func() map[string]any) bool {
+		switch msg.Method {
+		case "thread/start":
+			threadStart = string(msg.Params)
+			send(isolatedThread(msg, "th-1"))
+		case "turn/start":
+			send(map[string]any{"id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
+			send(toolCall("th-1", "turn-1"))
+			raw, _ := json.Marshal(receive()["result"])
+			toolResult = string(raw)
+			tokens := map[string]any{"inputTokens": 10, "cachedInputTokens": 0, "outputTokens": 5}
+			send(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"threadId": "th-1", "tokenUsage": map[string]any{"total": tokens, "last": tokens}}})
+			send(map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "th-1", "item": map[string]any{"type": "agentMessage", "text": "done-ok"}}})
+			send(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "th-1", "turn": map[string]any{"id": "turn-1", "status": "completed"}}})
+			return true
 		}
+		return false
 	})
-
-	// 2. Rejects item/tool/call sent before thread/start acknowledges isolation without invoking host MCP.
-	t.Run("rejects_pre_acknowledgement_tool_call", func(t *testing.T) {
-		before := readHostCallCount(t)
-		inR, inW := io.Pipe()
-		outR, outW := io.Pipe()
-		go func() {
-			defer func() { _ = outW.Close() }()
-			defer func() { _ = inR.Close() }()
-			dec, enc := json.NewDecoder(inR), json.NewEncoder(outW)
-			for {
-				var msg acpJSONRPCMessage
-				if err := dec.Decode(&msg); err != nil {
-					return
-				}
-				switch msg.Method {
-				case acpMethodInitialize:
-					_ = enc.Encode(map[string]any{"id": msg.ID, "result": map[string]any{}})
-				case "thread/start":
-					// Inject an item/tool/call while thread/start is still pending.
-					_ = enc.Encode(map[string]any{"id": 88, "method": "item/tool/call", "params": map[string]any{"threadId": "th-pre", "turnId": "t-pre", "callId": "c-pre", "tool": "wf__echo_host", "arguments": map[string]any{"x": "sneak"}}})
-					var ignore map[string]any
-					_ = dec.Decode(&ignore)
-					return
-				}
-			}
-		}()
-		var closed atomic.Bool
-		err := runCodexIsolatedDispatch(inW, outR, io.Discard, providerCommand{
-			Provider: AgentCodex, RunMode: dispatchModeFresh, UseCodexAppServer: true,
-			CodexIsolated: &codexIsolatedConfig{MCPServers: bridges},
-		}, []byte("secret"), root, run, func(providerEvent) error { return nil }, &closed)
-		if err == nil || !strings.Contains(err.Error(), "outside an authorized turn") {
-			t.Fatalf("expected pre-acknowledgement tool call rejection, got %v", err)
+	if err != nil || answer != "done-ok" || usage == nil || !strings.Contains(toolResult, "hi:from-host") || hostCalls() != 1 {
+		t.Fatalf("dispatch: err=%v answer=%q usage=%+v toolResult=%s hostCalls=%d", err, answer, usage, toolResult, hostCalls())
+	}
+	for _, want := range []string{`"isolatedDynamicTools":true`, `"ephemeral":true`, `"environments":[]`, `"name":"wf__echo_host"`} {
+		if !strings.Contains(threadStart, want) {
+			t.Errorf("thread/start params missing %s: %s", want, threadStart)
 		}
-		if got := readHostCallCount(t); got != before {
-			t.Fatalf("pre-acknowledgement item/tool/call invoked host MCP (%d -> %d)", before, got)
-		}
-	})
+	}
 
-	// 3. Refuses to send prompt if server does not acknowledge isolatedDynamicTools: true.
-	t.Run("rejects_unacknowledged_isolation", func(t *testing.T) {
-		inR, inW := io.Pipe()
-		outR, outW := io.Pipe()
-		var sawTurnStart atomic.Bool
-		go func() {
-			defer func() { _ = outW.Close() }()
-			dec, enc := json.NewDecoder(inR), json.NewEncoder(outW)
-			for {
-				var msg acpJSONRPCMessage
-				if err := dec.Decode(&msg); err != nil {
-					return
-				}
-				switch msg.Method {
-				case acpMethodInitialize:
-					_ = enc.Encode(map[string]any{"id": msg.ID, "result": map[string]any{}})
-				case "thread/start":
-					_ = enc.Encode(map[string]any{"id": msg.ID, "result": map[string]any{"isolatedDynamicTools": false, "thread": map[string]any{"id": "th-2", "ephemeral": true}}})
-				case "turn/start":
-					sawTurnStart.Store(true)
-				}
-			}
-		}()
-		var closed atomic.Bool
-		err := runCodexIsolatedDispatch(inW, outR, io.Discard, providerCommand{
-			Provider: AgentCodex, RunMode: dispatchModeFresh, UseCodexAppServer: true,
-			CodexIsolated: &codexIsolatedConfig{},
-		}, []byte("secret"), root, run, func(providerEvent) error { return nil }, &closed)
-		if err == nil || !strings.Contains(err.Error(), "isolatedDynamicTools") || sawTurnStart.Load() {
-			t.Fatalf("expected pre-prompt rejection, err=%v sawTurnStart=%t", err, sawTurnStart.Load())
-		}
-	})
-
-	// 4. Fails closed on unexpected server requests, mismatched turn/thread tool calls (0 host MCP calls), and classifies unauthorized turn failures.
+	// Every deviation fails closed without sending the prompt past an
+	// unacknowledged thread or reaching the host MCP server.
 	for _, tc := range []struct {
 		name        string
-		serverFrame map[string]any
+		threadStart func(acpJSONRPCMessage) map[string]any
+		turnFrame   map[string]any
+		wantErr     string
 		wantKind    string
-		wantSubstr  string
 	}{
-		{"unexpected_server_request", map[string]any{"id": 77, "method": "item/commandExecution/requestApproval", "params": map[string]any{}}, "", "unexpected server request"},
-		{"wrong_turn_tool_call", map[string]any{"id": 78, "method": "item/tool/call", "params": map[string]any{"threadId": "th-3", "turnId": "wrong-turn", "callId": "c-2", "tool": "wf__echo_host", "arguments": map[string]any{"x": "bad"}}}, "", "unexpected turn"},
-		{"wrong_thread_tool_call", map[string]any{"id": 79, "method": "item/tool/call", "params": map[string]any{"threadId": "wrong-thread", "turnId": "t-3", "callId": "c-3", "tool": "wf__echo_host", "arguments": map[string]any{"x": "bad"}}}, "", "unexpected thread"},
-		{"unauthorized_turn_error", map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "th-3", "turn": map[string]any{"id": "t-3", "status": "failed", "error": map[string]any{"message": "expired", "codexErrorInfo": "unauthorized"}}}}, FailureKindAuthRequired, "expired"},
+		{name: "tool call before the thread is acknowledged", threadStart: func(acpJSONRPCMessage) map[string]any { return toolCall("th-2", "turn-2") }, wantErr: "outside the authorized turn"},
+		{name: "isolation not acknowledged", threadStart: func(msg acpJSONRPCMessage) map[string]any {
+			return map[string]any{"id": msg.ID, "result": map[string]any{"isolatedDynamicTools": false, "thread": map[string]any{"id": "th-2", "ephemeral": true}}}
+		}, wantErr: "isolatedDynamicTools"},
+		{name: "unexpected server request", turnFrame: map[string]any{"id": 77, "method": "item/commandExecution/requestApproval", "params": map[string]any{}}, wantErr: "unexpected server request"},
+		{name: "tool call for another turn", turnFrame: toolCall("th-2", "other-turn"), wantErr: "outside the authorized turn"},
+		{name: "tool call for another thread", turnFrame: toolCall("other-thread", "turn-2"), wantErr: "outside the authorized turn"},
+		{name: "unauthorized turn failure", turnFrame: map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "th-2", "turn": map[string]any{"id": "turn-2", "status": "failed", "error": map[string]any{"message": "expired", "codexErrorInfo": "unauthorized"}}}}, wantErr: "expired", wantKind: FailureKindAuthRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			before := readHostCallCount(t)
-			inR, inW := io.Pipe()
-			outR, outW := io.Pipe()
-			go func() {
-				defer func() { _ = outW.Close() }()
-				defer func() { _ = inR.Close() }()
-				dec, enc := json.NewDecoder(inR), json.NewEncoder(outW)
-				for {
-					var msg acpJSONRPCMessage
-					if err := dec.Decode(&msg); err != nil {
-						return
-					}
-					switch msg.Method {
-					case acpMethodInitialize:
-						_ = enc.Encode(map[string]any{"id": msg.ID, "result": map[string]any{}})
-					case "thread/start":
-						_ = enc.Encode(map[string]any{"id": msg.ID, "result": map[string]any{"isolatedDynamicTools": true, "thread": map[string]any{"id": "th-3", "ephemeral": true}}})
-					case "turn/start":
-						_ = enc.Encode(map[string]any{"id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "t-3"}}})
-						_ = enc.Encode(tc.serverFrame)
-						var ignore map[string]any
-						_ = dec.Decode(&ignore)
-						return
-					}
+			before, promptSent := hostCalls(), false
+			err := runFakeCodexAppServer(t, root, run, bridges, ignore, func(msg acpJSONRPCMessage, send func(map[string]any), _ func() map[string]any) bool {
+				switch {
+				case msg.Method == "thread/start" && tc.threadStart != nil:
+					send(tc.threadStart(msg))
+				case msg.Method == "thread/start":
+					send(isolatedThread(msg, "th-2"))
+				case msg.Method == "turn/start":
+					promptSent = true
+					send(map[string]any{"id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-2"}}})
+					send(tc.turnFrame)
 				}
-			}()
-			var closed atomic.Bool
-			err := runCodexIsolatedDispatch(inW, outR, io.Discard, providerCommand{
-				Provider: AgentCodex, RunMode: dispatchModeFresh, UseCodexAppServer: true,
-				CodexIsolated: &codexIsolatedConfig{MCPServers: bridges},
-			}, []byte("hi"), root, run, func(providerEvent) error { return nil }, &closed)
-			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) || failureKindFromError(err) != tc.wantKind {
-				t.Fatalf("%s: err=%v kind=%q, want substr=%q kind=%q", tc.name, err, failureKindFromError(err), tc.wantSubstr, tc.wantKind)
-			}
-			if got := readHostCallCount(t); got != before {
-				t.Fatalf("%s invoked host MCP (%d -> %d)", tc.name, before, got)
+				return false
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || failureKindFromError(err) != tc.wantKind || promptSent != (tc.turnFrame != nil) || hostCalls() != before {
+				t.Fatalf("err=%v kind=%q promptSent=%t hostCalls=%d (before %d)", err, failureKindFromError(err), promptSent, hostCalls(), before)
 			}
 		})
 	}
 }
 
-func TestIsolatedContinuationReservationMismatchAndCodexEphemeralOutcomes(t *testing.T) {
-	isolateSessionMCPCacheDir(t)
+// Isolated Codex threads are ephemeral: once a prompt may have been delivered
+// the conversation is never resumable, while a proven non-delivery still
+// permits a fresh retry.
+func TestIsolatedCodexIsNeverResumable(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	now := time.Now().UTC()
-
-	// 1. Continuation reservation whose persisted sandbox mismatches the conversation
-	// must fail closed with ExitConfig in both directions without overwriting the reservation.
 	for _, tc := range []struct {
-		name           string
-		sessionSandbox string
-		resSandbox     string
+		name      string
+		state     string
+		threadID  string
+		wantRetry bool
 	}{
-		{"host-session-isolated-reservation", "", SandboxIsolated},
-		{"isolated-session-host-reservation", SandboxIsolated, ""},
+		{"failed-after-session-event", dispatchStateFailed, "ephemeral-thread", false},
+		{"cancelled-after-session-event", dispatchStateCancelled, "ephemeral-thread", false},
+		{"failed-before-prompt-delivery", dispatchStateFailed, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			prevRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
+			run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
 			if err != nil {
 				t.Fatal(err)
 			}
-			prevRun.Record.Sandbox = tc.sessionSandbox
-			prevRun.Record.State, prevRun.Record.RecoveryState, prevRun.Record.LaunchFenced = dispatchStateCompleted, recoveryResumeRequired, true
-			prevRun.Record.TerminationConfirmed, prevRun.Record.TerminationConfirmedAt, prevRun.Record.CompletedAt = true, &now, &now
-			prevRun.Record.ProviderSessionID = "sess-" + tc.name
-			if err := os.WriteFile(prevRun.Record.AnswerPath, []byte("ok\n"), 0o600); err != nil {
+			record := &run.Record
+			record.Sandbox, record.State, record.ProviderSessionID = SandboxIsolated, tc.state, tc.threadID
+			record.PromptDelivery, record.RecoveryState, record.ProviderLaunchIntent = statusUnknown, recoveryAcceptanceUnknown, true
+			if tc.wantRetry {
+				record.PromptDelivery, record.RecoveryState, record.ProviderLaunchIntent = promptNotDelivered, recoveryRetrySafe, false
+			}
+			record.LaunchFenced, record.TerminationConfirmed, record.TerminationConfirmedAt, record.CompletedAt = true, true, &now, &now
+			session := Session{
+				Name: tc.name, Agent: AgentCodex, State: sessionStatePending, ProviderSessionID: tc.threadID,
+				RunID: record.ID, Sandbox: SandboxIsolated, CreatedAt: now, LastUsedAt: now,
+			}
+			if tc.threadID != "" {
+				session.State = sessionStateDurable
+			}
+			if err := errors.Join(writeRunRecord(run.Dir, record), persistSession(root, session)); err != nil {
 				t.Fatal(err)
 			}
-			if err := writeRunRecord(prevRun.Dir, &prevRun.Record); err != nil {
-				t.Fatal(err)
+			if publicResult(root, *record).ResumableSessionConfirmed {
+				t.Fatal("ephemeral isolated Codex reported a resumable session")
 			}
-			sess := Session{
-				Name: "h-" + tc.name, Agent: AgentClaude, State: sessionStateDurable,
-				ProviderSessionID: prevRun.Record.ProviderSessionID, RunID: prevRun.Record.ID,
-				Sandbox: tc.sessionSandbox, CreatedAt: now, LastUsedAt: now,
-			}
-			resRun, err := newReservedContinuationRun(root, sess, prevRun.Record.ID, dispatchModeResume, now.Add(time.Hour))
-			if err != nil {
-				t.Fatal(err)
-			}
-			resRun.Record.Sandbox = tc.resSandbox
-			if err := writeRunRecord(resRun.Dir, &resRun.Record); err != nil {
-				t.Fatal(err)
-			}
-			sess.ContinuationReservationID = resRun.Record.ID
-			writeTestSessionRecord(t, root, sess)
-
-			resID := resRun.Record.ID
-			err = Continue(ContinueOptions{
-				Root: root, Reservation: &resID, Prompt: "next",
-				Env: []string{"AL_NO_NETWORK=1"}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
-				launchWorker: sessionMCPFakeWorkerLauncher(t),
-			})
-			var exitErr *ExitError
-			if !errors.As(err, &exitErr) || exitErr.Code != ExitConfig {
-				t.Fatalf("Continue(%s) = %v, want ExitConfig", tc.name, err)
-			}
-			// Verify the lock-protected claim path directly as well, and ensure sandbox was not overwritten.
-			_, _, claimed, claimErr := claimContinuationReservationWithMaxDepth(root, sess.Name, resID, 0, 0, func(current *RunRecord, s Session, _ RunRecord) {
-				current.Sandbox = persistedSandbox(s.Sandbox)
-			}, writeJSONAtomic)
-			if claimed || !errors.As(claimErr, &exitErr) || exitErr.Code != ExitConfig {
-				t.Fatalf("claimContinuationReservation(%s) = claimed=%t err=%v, want ExitConfig", tc.name, claimed, claimErr)
-			}
-			reloaded, err := loadRunRecord(root, resID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if reloaded.State != dispatchStateReserved || reloaded.Sandbox != tc.resSandbox {
-				t.Fatalf("reservation mutated after mismatch: state=%q sandbox=%q", reloaded.State, reloaded.Sandbox)
-			}
-		})
-	}
-
-	// 2. Isolated Codex is never resumable after crossing the prompt fence (failed or cancelled),
-	// while a pre-delivery failure still permits a fresh retry.
-	for _, tc := range []struct {
-		name           string
-		state          string
-		promptDelivery string
-		providerSessID string
-		wantFreshRetry bool
-	}{
-		{"failed-after-session-event", dispatchStateFailed, statusUnknown, "ephemeral-th-1", false},
-		{"cancelled-after-session-event", dispatchStateCancelled, statusUnknown, "ephemeral-th-2", false},
-		{"failed-before-prompt-delivery", dispatchStateFailed, promptNotDelivered, "", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			codexRun, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
-			if err != nil {
-				t.Fatal(err)
-			}
-			codexRun.Record.Sandbox = SandboxIsolated
-			codexRun.Record.State = tc.state
-			codexRun.Record.PromptDelivery = tc.promptDelivery
-			codexRun.Record.ProviderLaunchIntent = tc.providerSessID != ""
-			codexRun.Record.ProviderSessionID = tc.providerSessID
-			codexRun.Record.RecoveryState = recoveryAcceptanceUnknown
-			if tc.wantFreshRetry {
-				codexRun.Record.RecoveryState = recoveryRetrySafe
-			}
-			codexRun.Record.LaunchFenced = true
-			codexRun.Record.TerminationConfirmed = true
-			codexRun.Record.TerminationConfirmedAt = &now
-			codexRun.Record.CompletedAt = &now
-			if err := writeRunRecord(codexRun.Dir, &codexRun.Record); err != nil {
-				t.Fatal(err)
-			}
-			sessState := sessionStatePending
-			if tc.providerSessID != "" {
-				sessState = sessionStateDurable
-			}
-			sess := Session{
-				Name: "cx-" + tc.name, Agent: AgentCodex, State: sessState,
-				ProviderSessionID: tc.providerSessID, RunID: codexRun.Record.ID,
-				Sandbox: SandboxIsolated, CreatedAt: now, LastUsedAt: now,
-			}
-			writeTestSessionRecord(t, root, sess)
-
-			pub := publicResult(root, codexRun.Record)
-			if pub.ResumableSessionConfirmed {
-				t.Fatalf("%s: publicResult reported ResumableSessionConfirmed=true for ephemeral isolated Codex", tc.name)
-			}
-			_, eligErr := checkContinuationEligible(root, sess, codexRun.Record)
-			if tc.wantFreshRetry {
-				if eligErr != nil || continuationMode(sess) != dispatchModeFresh {
-					t.Fatalf("%s: expected fresh retry eligibility, err=%v mode=%q", tc.name, eligErr, continuationMode(sess))
+			_, err = checkContinuationEligible(root, session, *record)
+			if tc.wantRetry {
+				if err != nil || continuationMode(session) != dispatchModeFresh {
+					t.Fatalf("fresh retry refused: err=%v mode=%q", err, continuationMode(session))
 				}
 			} else {
-				var exitErr *ExitError
-				if !errors.As(eligErr, &exitErr) || exitErr.Code != ExitContinuationAcceptanceUnknown {
-					t.Fatalf("%s: checkContinuationEligible = %v, want ExitContinuationAcceptanceUnknown", tc.name, eligErr)
-				}
+				requireExitCode(t, err, ExitContinuationAcceptanceUnknown)
 			}
 		})
 	}

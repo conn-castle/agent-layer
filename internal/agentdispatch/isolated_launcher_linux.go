@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"debug/elf"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,7 +24,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/quota"
@@ -58,49 +56,29 @@ var isolatedBoundSystemDirs = []string{
 	"/usr/bin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/bin", "/lib", "/lib64",
 }
 
-// probeIsolatedSandbox checks whether Bubblewrap (`bwrap`) is installed and
-// permitted to create unprivileged sandboxes on this Linux host.
+// probeIsolatedSandbox reports whether Bubblewrap is installed and allowed to
+// create unprivileged sandboxes on this host.
 func probeIsolatedSandbox(ctx context.Context, lookPath func(string) (string, error)) CapabilityOption {
-	if lookPath == nil {
-		lookPath = exec.LookPath
-	}
 	bwrap, err := lookPath("bwrap")
-	if errors.Is(err, exec.ErrDot) {
-		return CapabilityOption{Supported: false, Reason: relativeProviderReason("bwrap", bwrap)}
-	}
 	if err != nil {
-		return CapabilityOption{Supported: false, Reason: "Bubblewrap (`bwrap`) not found on PATH"}
+		return CapabilityOption{Reason: fmt.Sprintf("Bubblewrap (`bwrap`) is unavailable: %v", err)}
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, isolatedProbeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, isolatedProbeTimeout)
 	defer cancel()
 	// #nosec G204 -- bwrap path came from PATH lookup; fixed non-interactive probe arguments.
-	cmd := exec.CommandContext(probeCtx, bwrap, "--unshare-all", "--ro-bind", "/", "/", "/bin/sh", "-c", "true")
+	cmd := exec.CommandContext(ctx, bwrap, "--unshare-all", "--ro-bind", "/", "/", "/bin/sh", "-c", "true")
 	cmd.WaitDelay = time.Second
-	out, runErr := cmd.CombinedOutput()
-	if runErr != nil {
-		detail := strings.TrimSpace(string(out))
-		if detail != "" {
-			detail = singleLineMuseText(detail)
-			if len(detail) > 200 {
-				detail = detail[:200] + "..."
-			}
-			return CapabilityOption{Supported: false, Reason: fmt.Sprintf("Bubblewrap (`bwrap`) probe failed: %s", detail)}
-		}
-		return CapabilityOption{Supported: false, Reason: fmt.Sprintf("Bubblewrap (`bwrap`) probe failed: %v", runErr)}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return CapabilityOption{Reason: fmt.Sprintf("Bubblewrap (`bwrap`) probe failed: %v: %.200s", err, strings.Join(strings.Fields(string(out)), " "))}
 	}
 	return CapabilityOption{Supported: true}
 }
 
+// validateIsolatedStartPrereqs fails before launch when the sandbox or the
+// provider binary layout cannot be isolated.
 func validateIsolatedStartPrereqs(agent, targetPath string, lookPath func(string) (string, error)) error {
-	if _, ok := isolatedProviderHost[agent]; !ok {
-		return exitError(ExitUnavailable, fmt.Sprintf("isolated dispatch does not support agent %q", agent))
-	}
-	cap := probeIsolatedSandbox(context.Background(), lookPath)
-	if !cap.Supported {
-		return exitError(ExitUnavailable, cap.Reason)
+	if probe := probeIsolatedSandbox(context.Background(), lookPath); !probe.Supported {
+		return exitError(ExitUnavailable, probe.Reason)
 	}
 	if _, _, err := resolveIsolatedTarget(agent, targetPath, isInBoundSystemDir); err != nil {
 		return exitError(ExitUnavailable, err.Error())
@@ -118,26 +96,26 @@ func runIsolatedLaunch(ctx context.Context, spec isolatedLaunchSpec) error {
 	return errors.Join(ownedprocess.Run(ctx, cmd), cleanup())
 }
 
-// prepareIsolatedLaunchPlatform selects the host subscription login for spec.Login and
+// prepareIsolatedLaunch selects the host subscription login for spec.Login and
 // returns an unstarted Bubblewrap command that runs the target CLI with an
-// ephemeral or per-conversation isolated home, an empty workspace, that login's
+// ephemeral or per-conversation home, an empty workspace, that login's
 // projected credential mounted read-only from a memory-only descriptor, and
 // without the host project, secrets, inherited environment, or any network
 // access except CONNECT tunnels to the provider's host on port 443. The caller
 // starts the command in a process group it owns and calls cleanup after that
 // group is dead; cleanup releases its resources once. Every failure is an
 // error: the target never runs on the host.
-func prepareIsolatedLaunchPlatform(ctx context.Context, spec isolatedLaunchSpec) (cmd *exec.Cmd, cleanup func() error, err error) {
+func prepareIsolatedLaunch(ctx context.Context, spec isolatedLaunchSpec) (cmd *exec.Cmd, cleanup func() error, err error) {
 	host, ok := isolatedProviderHost[spec.Login.Agent]
 	if !ok {
 		return nil, nil, fmt.Errorf("isolated dispatch does not support agent %q", spec.Login.Agent)
 	}
 	env := []string{"PATH=/usr/bin:/bin", "TMPDIR=/tmp", "HOME=" + isolatedSandboxHome}
-	if !spec.NoNetwork {
+	if !spec.Offline {
 		proxyURL := "http://" + isolatedSandboxProxyAddr
 		env = append(env, "HTTPS_PROXY="+proxyURL, "https_proxy="+proxyURL, "HTTP_PROXY="+proxyURL, "http_proxy="+proxyURL)
 	}
-	env = appendIsolatedExtraEnv(env, spec.Env)
+	env = append(env, spec.Env...)
 
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil {
@@ -152,87 +130,47 @@ func prepareIsolatedLaunchPlatform(ctx context.Context, spec isolatedLaunchSpec)
 		return nil, nil, err
 	}
 
-	var (
-		cred     quota.IsolatedCredential
-		credFile *os.File
-	)
-	if !spec.SkipCredential {
+	// Every acquired resource is released once, in reverse order.
+	var releases []func() error
+	release := sync.OnceValue(func() error {
+		var errs []error
+		for _, fn := range slices.Backward(releases) {
+			errs = append(errs, fn())
+		}
+		return errors.Join(errs...)
+	})
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, release())
+		}
+	}()
+
+	var credFiles []*os.File
+	var credPath string
+	if !spec.Offline {
 		login := spec.Login
 		if login.MinRemaining == 0 {
 			login.MinRemaining = isolatedDefaultMinRemaining
 		}
-		cred, err = quota.SelectIsolatedCredential(ctx, login)
+		cred, err := quota.SelectIsolatedCredential(ctx, login)
 		if err != nil {
 			return nil, nil, err
 		}
-		credFile, err = newIsolatedMemoryFile(cred.Bytes())
+		credFile, err := newIsolatedMemoryFile(cred.Bytes())
 		if err != nil {
 			return nil, nil, err
 		}
+		releases = append(releases, credFile.Close)
+		credFiles, credPath = []*os.File{credFile}, isolatedSandboxHome+"/"+cred.RelativePath
 	}
-	closeCred := func() error {
-		if credFile == nil {
-			return nil
-		}
-		return credFile.Close()
-	}
-
 	root, socket, err := createIsolatedRuntimeDir()
 	if err != nil {
-		return nil, nil, errors.Join(err, closeCred())
+		return nil, nil, err
 	}
+	releases = append(releases, func() error { return os.RemoveAll(root) })
 	etcArgs, err := writeIsolatedEtcFiles(root)
 	if err != nil {
-		return nil, nil, errors.Join(err, closeCred(), os.RemoveAll(root))
-	}
-
-	var stops []func() error
-	stopAll := func() error {
-		var errs []error
-		for i := len(stops) - 1; i >= 0; i-- {
-			errs = append(errs, stops[i]())
-		}
-		return errors.Join(errs...)
-	}
-	if !spec.NoNetwork {
-		stopProxy, proxyErr := startIsolatedConnectProxy(socket, map[string]bool{host: true}, spec.dialContext)
-		if proxyErr != nil {
-			return nil, nil, errors.Join(fmt.Errorf("create isolated dispatch sandbox: %w", proxyErr), closeCred(), os.RemoveAll(root))
-		}
-		stops = append(stops, stopProxy)
-	}
-
-	var mcpMountArgs []string
-	for idx, bridgeSpec := range spec.MCPBridges {
-		if err := validateSessionMCPServerName(bridgeSpec.ServerName); err != nil {
-			return nil, nil, errors.Join(err, closeCred(), stopAll(), os.RemoveAll(root))
-		}
-		hostSock := filepath.Join(root, fmt.Sprintf("m%d.sock", idx))
-		if len(hostSock) >= isolatedMaxSocketPathLen {
-			return nil, nil, errors.Join(fmt.Errorf("isolated MCP bridge socket path %q exceeds Unix socket limit", hostSock), closeCred(), stopAll(), os.RemoveAll(root))
-		}
-		stopBridge, bridgeErr := startIsolatedMCPBridge(hostSock, bridgeSpec)
-		if bridgeErr != nil {
-			return nil, nil, errors.Join(bridgeErr, closeCred(), stopAll(), os.RemoveAll(root))
-		}
-		stops = append(stops, stopBridge)
-		mcpMountArgs = append(mcpMountArgs, "--ro-bind", hostSock, isolatedSandboxMCPSocketPath(bridgeSpec.ServerName))
-	}
-
-	if spec.PersistHomeDir != "" {
-		if err := ensureOwnedPrivateDir(spec.PersistHomeDir); err != nil {
-			return nil, nil, errors.Join(fmt.Errorf("verify isolated conversation home: %w", err), closeCred(), stopAll(), os.RemoveAll(root))
-		}
-		for _, m := range spec.Mounts {
-			if err := ensureIsolatedMountSafeInHome(spec.PersistHomeDir, m.SandboxPath); err != nil {
-				return nil, nil, errors.Join(err, closeCred(), stopAll(), os.RemoveAll(root))
-			}
-		}
-		if !spec.SkipCredential {
-			if err := ensureIsolatedMountSafeInHome(spec.PersistHomeDir, isolatedSandboxHome+"/"+cred.RelativePath); err != nil {
-				return nil, nil, errors.Join(err, closeCred(), stopAll(), os.RemoveAll(root))
-			}
-		}
+		return nil, nil, err
 	}
 
 	args := []string{"--unshare-all", "--die-with-parent", "--new-session"}
@@ -248,73 +186,75 @@ func prepareIsolatedLaunchPlatform(ctx context.Context, spec isolatedLaunchSpec)
 	}
 	args = append(args,
 		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-		"--ro-bind", bridge, isolatedSandboxBridge,
-	)
-	if !spec.NoNetwork {
+		"--ro-bind", bridge, isolatedSandboxBridge)
+	bridgeArgs := []string{isolatedSandboxBridge, IsolatedBridgeCommand}
+	if spec.Offline {
+		bridgeArgs = append(bridgeArgs, isolatedBridgeFlagNoProxy)
+	} else {
+		stopProxy, err := startIsolatedConnectProxy(socket, map[string]bool{host: true}, spec.dialContext)
+		if err != nil {
+			return nil, nil, fmt.Errorf("create isolated dispatch sandbox: %w", err)
+		}
+		releases = append(releases, stopProxy)
 		args = append(args, "--ro-bind", socket, isolatedSandboxSocket)
 	}
-	args = append(args, mcpMountArgs...)
-	if spec.PersistHomeDir != "" {
-		args = append(args, "--bind", spec.PersistHomeDir, isolatedSandboxHome)
-	} else {
+	for i, mcpBridge := range spec.MCPBridges {
+		if err := validateSessionMCPServerName(mcpBridge.ServerName); err != nil {
+			return nil, nil, err
+		}
+		hostSocket := filepath.Join(root, fmt.Sprintf("m%d.sock", i))
+		if len(hostSocket) >= isolatedMaxSocketPathLen {
+			return nil, nil, fmt.Errorf("isolated MCP bridge socket path %q exceeds Unix socket limit", hostSocket)
+		}
+		stopBridge, err := startIsolatedMCPBridge(hostSocket, mcpBridge)
+		if err != nil {
+			return nil, nil, err
+		}
+		releases = append(releases, stopBridge)
+		args = append(args, "--ro-bind", hostSocket, isolatedSandboxMCPSocketPath(mcpBridge.ServerName))
+	}
+	if spec.PersistHomeDir == "" {
 		args = append(args, "--perms", "0700", "--tmpfs", isolatedSandboxHome)
+	} else {
+		if err := ensureOwnedPrivateDir(spec.PersistHomeDir); err != nil {
+			return nil, nil, fmt.Errorf("verify isolated conversation home: %w", err)
+		}
+		for _, mount := range append([]isolatedMount{{SandboxPath: credPath}}, spec.Mounts...) {
+			if err := ensureIsolatedMountSafeInHome(spec.PersistHomeDir, mount.SandboxPath); err != nil {
+				return nil, nil, err
+			}
+		}
+		args = append(args, "--bind", spec.PersistHomeDir, isolatedSandboxHome)
 	}
 	args = append(args, "--perms", "0700", "--tmpfs", isolatedSandboxWorkspace)
-	for _, m := range spec.Mounts {
-		flag := "--ro-bind"
-		if m.ReadWrite {
-			flag = "--bind"
-		}
-		args = append(args, flag, m.HostPath, m.SandboxPath)
+	for _, mount := range spec.Mounts {
+		args = append(args, "--ro-bind", mount.HostPath, mount.SandboxPath)
 	}
-	if !spec.SkipCredential {
+	if credPath != "" {
 		// ExtraFiles[0] is the child's descriptor 3; Bubblewrap copies the
-		// credential from it into a read-only file in the home mount.
-		args = append(args, "--perms", "0600", "--ro-bind-data", "3", isolatedSandboxHome+"/"+cred.RelativePath)
+		// credential from it into a read-only file in the home.
+		args = append(args, "--perms", "0600", "--ro-bind-data", "3", credPath)
 	}
-	args = append(args, "--chdir", isolatedSandboxWorkspace, "--", isolatedSandboxBridge, IsolatedBridgeCommand)
-	if spec.NoNetwork {
-		args = append(args, isolatedBridgeFlagNoProxy)
-	}
+	args = append(append(args, "--chdir", isolatedSandboxWorkspace, "--"), bridgeArgs...)
 	args = append(args, sandboxTarget)
 	// #nosec G204 -- bwrap comes from PATH; the dispatch worker supplies the trusted target and arguments.
 	cmd = exec.CommandContext(context.Background(), bwrap, append(args, spec.Args...)...)
 	cmd.Env = env
-	if credFile != nil {
-		cmd.ExtraFiles = []*os.File{credFile}
-	}
+	cmd.ExtraFiles = credFiles
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = spec.Stdin, spec.Stdout, spec.Stderr
-	return cmd, sync.OnceValue(func() error {
-		return errors.Join(closeCred(), stopAll(), os.RemoveAll(root))
-	}), nil
+	return cmd, release, nil
 }
 
-func appendIsolatedExtraEnv(base []string, extra []string) []string {
-	protected := []string{"PATH", "TMPDIR", "HOME", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"}
-	env := base
-	for _, entry := range extra {
-		key, val, ok := strings.Cut(entry, "=")
-		if !ok || key == "" || slices.Contains(protected, key) {
-			continue
-		}
-		env = clients.SetEnv(env, key, val)
-	}
-	return env
-}
-
-// ensureIsolatedMountSafeInHome verifies that no symlink exists along any
-// existing component of a mount target inside a persisted conversation home,
-// so an earlier turn cannot redirect a subsequent turn's read-only mount.
+// ensureIsolatedMountSafeInHome rejects a symlink on any existing component
+// of a mount target inside a persisted conversation home, so an earlier turn
+// cannot redirect a later turn's read-only mount.
 func ensureIsolatedMountSafeInHome(persistHome, sandboxPath string) error {
 	rel, ok := strings.CutPrefix(filepath.Clean(sandboxPath), isolatedSandboxHome+"/")
-	if !ok || rel == "" || rel == "." {
+	if !ok {
 		return nil
 	}
 	cur := persistHome
 	for _, part := range strings.Split(rel, "/") {
-		if part == "" || part == "." || part == ".." {
-			return fmt.Errorf("invalid isolated sandbox mount path %q", sandboxPath)
-		}
 		cur = filepath.Join(cur, part)
 		info, err := os.Lstat(cur)
 		if errors.Is(err, os.ErrNotExist) {
@@ -407,14 +347,7 @@ func resolveIsolatedTarget(agent, specPath string, isSystemPath func(string) boo
 // launcher (`bin/codex.js`) directly to its packaged native Linux musl ELF
 // binary so neither Node nor unrelated package files need to enter the sandbox.
 func resolveCodexLauncherTarget(launcherPath string) (string, bool) {
-	file, err := os.Open(launcherPath) // #nosec G304 -- launcherPath was resolved from the trusted target.
-	if err != nil {
-		return "", false
-	}
-	var head [2]byte
-	_, readErr := io.ReadFull(file, head[:])
-	_ = file.Close()
-	if readErr != nil || string(head[:]) != "#!" {
+	if head, err := readBoundedPrefix(launcherPath, 2); err != nil || string(head) != "#!" {
 		return "", false
 	}
 	var triple, platformPkg string
@@ -434,10 +367,11 @@ func resolveCodexLauncherTarget(launcherPath string) (string, bool) {
 	}
 	for _, candidate := range candidates {
 		resolved, err := filepath.EvalSymlinks(candidate)
-		if err == nil && isExecutableRegularFile(resolved) {
-			if raw, readErr := readBoundedPrefix(resolved, 4); readErr == nil && bytes.HasPrefix(raw, []byte("\x7fELF")) {
-				return resolved, true
-			}
+		if err != nil || !isExecutableRegularFile(resolved) {
+			continue
+		}
+		if magic, err := readBoundedPrefix(resolved, 4); err == nil && string(magic) == elf.ELFMAG {
+			return resolved, true
 		}
 	}
 	return "", false
@@ -612,88 +546,47 @@ func writeIsolatedEtcFiles(root string) ([]string, error) {
 	return args, nil
 }
 
-// startIsolatedMCPBridge listens on a host Unix socket and spawns the existing
-// host `al __dispatch-session-mcp` wrapper for each connection from the
-// sandbox bridge, keeping host working directory, host env, process-group
-// tracking, and handshake proofs strictly on the host side.
-func startIsolatedMCPBridge(socket string, spec isolatedMCPBridgeSpec) (stop func() error, err error) {
+// startIsolatedMCPBridge listens on a host Unix socket and runs the host
+// `al __dispatch-session-mcp` wrapper on each connection from the sandbox, so
+// the server's working directory, environment, process-group tracking, and
+// handshake proof stay on the host. stop closes the listener and ends every
+// wrapper's input.
+func startIsolatedMCPBridge(socket string, bridge isolatedMCPBridge) (stop func() error, err error) {
 	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", socket)
 	if err != nil {
-		return nil, fmt.Errorf("listen on isolated MCP bridge socket for %q: %w", spec.ServerName, err)
+		return nil, fmt.Errorf("listen on isolated MCP bridge socket for %q: %w", bridge.ServerName, err)
 	}
-	var (
-		mu     sync.Mutex
-		conns  = make(map[net.Conn]struct{})
-		closed bool
-	)
-	wrapperArgs := sessionMCPWrapperArgsWithSpec(spec.RunDir, spec.ServerName, spec.SpecPath, spec.Digest, spec.VerifyHandshake)
+	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		for {
-			conn, acceptErr := listener.Accept()
-			if acceptErr != nil {
+			conn, err := listener.Accept()
+			if err != nil {
 				return
 			}
-			mu.Lock()
-			if closed {
-				mu.Unlock()
-				_ = conn.Close()
-				return
-			}
-			conns[conn] = struct{}{}
-			mu.Unlock()
 			go func() {
-				defer func() {
-					mu.Lock()
-					delete(conns, conn)
-					mu.Unlock()
-					_ = conn.Close()
-				}()
-				// #nosec G204 -- spec.Executable is the verified Agent Layer executable running __dispatch-session-mcp.
-				child := exec.CommandContext(context.Background(), spec.Executable, wrapperArgs...)
-				childStdin, pipeErr := child.StdinPipe()
-				if pipeErr != nil {
+				defer func() { _ = conn.Close() }()
+				// The wrapper owns a duplicate of the socket, so only a
+				// shutdown, not a close, ends its input.
+				stream, ok := conn.(*net.UnixConn)
+				if !ok {
 					return
 				}
-				childStdout, pipeErr := child.StdoutPipe()
-				if pipeErr != nil {
-					_ = childStdin.Close()
+				defer context.AfterFunc(ctx, func() { _ = stream.CloseRead() })()
+				stdio, err := stream.File()
+				if err != nil {
 					return
 				}
-				child.Stderr = io.Discard
-				if startErr := child.Start(); startErr != nil {
-					_ = childStdin.Close()
-					_ = childStdout.Close()
-					return
-				}
-				inDone := make(chan struct{})
-				go func() {
-					defer close(inDone)
-					_, _ = io.Copy(childStdin, conn)
-					_ = childStdin.Close()
-				}()
-				_, _ = io.Copy(conn, childStdout)
-				if half, ok := conn.(interface{ CloseWrite() error }); ok {
-					_ = half.CloseWrite()
-				}
-				_ = child.Wait()
-				_ = conn.Close()
-				<-inDone
+				// #nosec G204 -- the executable is the verified Agent Layer binary running __dispatch-session-mcp.
+				wrapper := exec.CommandContext(context.Background(), bridge.Executable, bridge.Args...)
+				wrapper.Stdin, wrapper.Stdout = stdio, stdio
+				_ = wrapper.Run()
+				_ = stdio.Close()
 			}()
 		}
 	}()
 	return func() error {
-		mu.Lock()
-		closed = true
-		active := make([]net.Conn, 0, len(conns))
-		for c := range conns {
-			active = append(active, c)
-		}
-		mu.Unlock()
-		closeErr := listener.Close()
-		for _, c := range active {
-			_ = c.Close()
-		}
-		return closeErr
+		cancel()
+		return listener.Close()
 	}, nil
 }
 
@@ -788,25 +681,17 @@ func RunIsolatedBridge(args []string) int {
 		_, _ = fmt.Fprintf(os.Stderr, "isolated dispatch bridge failed to close inherited file descriptors: %v\n", err)
 		return 1
 	}
-	switch args[0] {
-	case isolatedBridgeFlagMCPSocket:
-		if len(args) != 2 {
-			_, _ = fmt.Fprintln(os.Stderr, "isolated MCP bridge requires one socket path")
-			return 1
-		}
+	switch {
+	case args[0] == isolatedBridgeFlagMCPSocket && len(args) == 2:
 		return runIsolatedMCPSocketBridge(args[1])
-	case isolatedBridgeFlagMuseMCPAllow:
-		if len(args) != 2 {
-			_, _ = fmt.Fprintln(os.Stderr, "isolated Muse MCP hook requires server list")
+	case args[0] == isolatedBridgeFlagMuseMCPAllow && len(args) == 2:
+		if err := musepolicy.AllowMCPServers(strings.Split(args[1], ","), os.Stdin, os.Stdout); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "isolated Muse MCP approval hook failed: %v\n", err)
 			return 1
 		}
-		return runIsolatedMuseMCPAllowHook(args[1])
-	case isolatedBridgeFlagNoProxy:
-		if len(args) < 2 {
-			_, _ = fmt.Fprintln(os.Stderr, "isolated dispatch bridge requires a target command")
-			return 1
-		}
-		return runIsolatedBridgeTarget(args[1], args[2:])
+		return 0
+	case args[0] == isolatedBridgeFlagNoProxy && len(args) > 1:
+		return runIsolatedBridgeTarget(args[1:])
 	}
 	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp4", isolatedSandboxProxyAddr)
 	if err != nil {
@@ -830,12 +715,12 @@ func RunIsolatedBridge(args []string) int {
 			}()
 		}
 	}()
-	return runIsolatedBridgeTarget(args[0], args[1:])
+	return runIsolatedBridgeTarget(args)
 }
 
-func runIsolatedBridgeTarget(target string, targetArgs []string) int {
+func runIsolatedBridgeTarget(args []string) int {
 	// #nosec G204,G702 -- the host launcher validated and bind-mounted the trusted target CLI.
-	cmd := exec.CommandContext(context.Background(), target, targetArgs...)
+	cmd := exec.CommandContext(context.Background(), args[0], args[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	err := cmd.Run()
 	if cmd.ProcessState == nil {
@@ -848,72 +733,26 @@ func runIsolatedBridgeTarget(target string, targetArgs []string) int {
 	return cmd.ProcessState.ExitCode()
 }
 
+// runIsolatedMCPSocketBridge relays the CLI's stdio MCP transport to one
+// session MCP socket the launcher mounted into the sandbox.
 func runIsolatedMCPSocketBridge(socketPath string) int {
-	clean := filepath.Clean(socketPath)
-	if !strings.HasPrefix(clean, isolatedSandboxMCPDir+"/") || strings.Contains(clean, "..") {
+	if filepath.Dir(socketPath) != isolatedSandboxMCPDir {
 		_, _ = fmt.Fprintf(os.Stderr, "isolated MCP bridge refused socket path %q\n", socketPath)
 		return 1
 	}
-	conn, err := (&net.Dialer{}).DialContext(context.Background(), "unix", clean)
+	conn, err := (&net.Dialer{}).DialContext(context.Background(), "unix", socketPath)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "isolated MCP bridge dial failed: %v\n", err)
 		return 1
 	}
 	defer func() { _ = conn.Close() }()
-	inDone := make(chan struct{})
 	go func() {
-		defer close(inDone)
 		_, _ = io.Copy(conn, os.Stdin)
 		if half, ok := conn.(interface{ CloseWrite() error }); ok {
 			_ = half.CloseWrite()
 		}
 	}()
-	_, outErr := io.Copy(os.Stdout, conn)
-	_ = conn.Close()
-	<-inDone
-	if outErr != nil {
-		return 1
-	}
-	return 0
-}
-
-func runIsolatedMuseMCPAllowHook(csvServers string) int {
-	var serverIDs []string
-	for _, part := range strings.Split(csvServers, ",") {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			serverIDs = append(serverIDs, trimmed)
-		}
-	}
-	prefixes, err := musepolicy.MCPPrefixesForIDs(serverIDs)
-	if err != nil {
-		return 1
-	}
-	var event struct {
-		Event string `json:"hook_event_name"`
-		Tool  string `json:"tool_name"`
-	}
-	dec := json.NewDecoder(os.Stdin)
-	if err := dec.Decode(&event); err != nil {
-		return 1
-	}
-	response := map[string]any{}
-	if event.Event == musePermRequestHookEvent {
-		for _, prefix := range prefixes {
-			if strings.HasPrefix(event.Tool, prefix) && len(event.Tool) > len(prefix) {
-				tool := strings.TrimPrefix(event.Tool, prefix)
-				if !strings.HasPrefix(tool, "_") && !strings.Contains(tool, "__") {
-					response = map[string]any{
-						"hookSpecificOutput": map[string]any{
-							"hookEventName": musePermRequestHookEvent,
-							"decision":      map[string]any{"behavior": "allow"},
-						},
-					}
-					break
-				}
-			}
-		}
-	}
-	if err := json.NewEncoder(os.Stdout).Encode(response); err != nil {
+	if _, err := io.Copy(os.Stdout, conn); err != nil {
 		return 1
 	}
 	return 0
