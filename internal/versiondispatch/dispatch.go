@@ -333,6 +333,11 @@ func resolveRequestedVersion(sys System, rootDir string, hasRoot bool, current s
 	return current, sourceCurrent, "", "", false, nil
 }
 
+// CacheRoot returns the Agent Layer cache root, honoring AL_CACHE_DIR when set.
+func CacheRoot() (string, error) {
+	return cacheRootDir(RealSystem{})
+}
+
 // cacheRootDir resolves the cache root directory, honoring AL_CACHE_DIR when set.
 func cacheRootDir(sys System) (string, error) {
 	if override := strings.TrimSpace(sys.Getenv(EnvCacheDir)); override != "" {

@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/update"
+	"github.com/conn-castle/agent-layer/internal/version"
 )
 
 var releaseBaseURL = update.ReleasesBaseURL
@@ -32,11 +33,34 @@ const (
 	cacheLockWorkHeadroom    = 5 * time.Second
 )
 
+// EnsureCachedBinaryForPlatform returns the checksum-verified release binary
+// for osName/arch from the shared version cache, downloading it when missing.
+// It honors AL_CACHE_DIR and AL_NO_NETWORK like same-platform dispatch.
+func EnsureCachedBinaryForPlatform(ctx context.Context, versionInput, osName, arch string, progressOut io.Writer) (string, error) {
+	normalized, err := version.Normalize(strings.TrimSpace(versionInput))
+	if err != nil {
+		return "", fmt.Errorf(messages.DispatchInvalidEnvVersionFmt, "version", err)
+	}
+	if osName, arch, err = checkPlatform(osName, arch); err != nil {
+		return "", err
+	}
+	sys := RealSystem{}
+	cacheRoot, err := cacheRootDir(sys)
+	if err != nil {
+		return "", err
+	}
+	return ensureCachedPlatformBinary(ctx, sys, cacheRoot, normalized, osName, arch, progressOut)
+}
+
 func ensureCachedBinaryWithSystem(ctx context.Context, sys System, cacheRoot string, version string, progressOut io.Writer) (string, error) {
 	osName, arch, err := sys.PlatformStrings()
 	if err != nil {
 		return "", err
 	}
+	return ensureCachedPlatformBinary(ctx, sys, cacheRoot, version, osName, arch, progressOut)
+}
+
+func ensureCachedPlatformBinary(ctx context.Context, sys System, cacheRoot, version, osName, arch string, progressOut io.Writer) (string, error) {
 	asset := assetName(osName, arch)
 	binPath := filepath.Join(cacheRoot, "versions", version, osName+"-"+arch, asset)
 	if info, err := sys.Stat(binPath); err == nil {

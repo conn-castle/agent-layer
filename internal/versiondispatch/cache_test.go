@@ -1442,3 +1442,43 @@ func TestDownloadBodyFailure_ParentContextIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureCachedBinaryForPlatform(t *testing.T) {
+	cacheRoot := t.TempDir()
+	t.Setenv(EnvCacheDir, cacheRoot)
+	content := "linux-arm64-binary"
+	asset := assetName("linux", "arm64")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/download/v1.2.3/" + asset:
+			_, _ = w.Write([]byte(content))
+		case "/download/v1.2.3/checksums.txt":
+			_, _ = fmt.Fprintf(w, "%x %s\n", sha256.Sum256([]byte(content)), asset)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	oldURL := releaseBaseURL
+	releaseBaseURL = server.URL
+	t.Cleanup(func() { releaseBaseURL = oldURL })
+
+	if _, err := EnsureCachedBinaryForPlatform(context.Background(), "1.2.3", "windows", "arm64", io.Discard); err == nil {
+		t.Fatal("expected unsupported OS error")
+	}
+	t.Setenv(EnvNoNetwork, "1")
+	if _, err := EnsureCachedBinaryForPlatform(context.Background(), "1.2.3", "linux", "arm64", io.Discard); err == nil || !strings.Contains(err.Error(), EnvNoNetwork) {
+		t.Fatalf("expected %s error, got %v", EnvNoNetwork, err)
+	}
+	t.Setenv(EnvNoNetwork, "")
+	path, err := EnsureCachedBinaryForPlatform(context.Background(), "v1.2.3", "linux", "arm64", io.Discard)
+	if err != nil {
+		t.Fatalf("EnsureCachedBinaryForPlatform: %v", err)
+	}
+	if want := filepath.Join(cacheRoot, "versions", "1.2.3", "linux-arm64", asset); path != want {
+		t.Fatalf("path = %q, want %q", path, want)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != content { // #nosec G304 -- test cache path.
+		t.Fatalf("cached content = %q, %v", data, err)
+	}
+}
