@@ -20,7 +20,6 @@ import (
 
 // OptionsResponse describes the agents available for dispatch start.
 type OptionsResponse struct {
-	// ApprovalsMode is the repository's resolved approvals.mode.
 	ApprovalsMode string        `json:"approvals_mode"`
 	Agents        []AgentOption `json:"agents"`
 	// Reservations describes CLI reservation features supported by this binary.
@@ -57,8 +56,7 @@ type CapabilityOption struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-// ReadinessOption reports whether a dispatch prerequisite is satisfied and how
-// to satisfy it when it is not.
+// ReadinessOption describes a prerequisite and how to satisfy it.
 type ReadinessOption struct {
 	Ready  bool   `json:"ready"`
 	Reason string `json:"reason,omitempty"`
@@ -76,8 +74,7 @@ type AgentOption struct {
 	SessionSkills     CapabilityOption `json:"session_skills"`
 	SubscriptionQuota CapabilityOption `json:"subscription_quota"`
 	Pricing           PricingOption    `json:"pricing"`
-	// LinkedWorktreeTrust is present only for enabled Codex and reports whether
-	// the effective CODEX_HOME trusts linked worktrees of this repository.
+	// LinkedWorktreeTrust is present only for enabled Codex.
 	LinkedWorktreeTrust *ReadinessOption `json:"linked_worktree_trust,omitempty"`
 }
 
@@ -163,12 +160,10 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 			versionLookup,
 		)
 	}
-	if targetEnabled(project.Config, AgentCodex) {
-		trust := codexLinkedWorktreeTrust(project, env)
-		for i := range agents {
-			if agents[i].Agent == AgentCodex {
-				agents[i].LinkedWorktreeTrust = trust
-			}
+	for i, agent := range agents {
+		if agent.Agent == AgentCodex && targetEnabled(project.Config, AgentCodex) {
+			prereq := alsync.CheckLinkedWorktreeCodexTrust(project.Root, project.EffectiveWorkspaceRoot(), env, project.Env, project.Config.Agents.Codex)
+			agents[i].LinkedWorktreeTrust = &ReadinessOption{Ready: prereq == nil, Reason: prereq.Message(), Fix: prereq.Fix()}
 		}
 	}
 	options := &OptionsResponse{
@@ -263,16 +258,6 @@ func discoverTarget(ctx context.Context, target targetMeta, lookPath func(string
 func fieldOptionWithDiscovery(cfg config.Config, target targetMeta, kind agentoptions.Kind, discovery agentoptions.DiscoveryRequest) FieldOption {
 	resolved := agentoptions.Resolve(cfg, target.Name, kind, discovery)
 	return FieldOption{OverrideSupported: resolved.OverrideSupported, Configured: resolved.Configured, Suggestions: resolved.Suggestions, AllowCustom: resolved.AllowCustom, Source: resolved.Source, DiscoveryError: resolved.DiscoveryError}
-}
-
-// codexLinkedWorktreeTrust applies the same trust evaluation as dispatch start
-// in a linked worktree, and predicts it for new linked worktrees in the main checkout.
-func codexLinkedWorktreeTrust(project *config.ProjectConfig, env []string) *ReadinessOption {
-	prereq := alsync.CheckCodexLinkedWorktreeTrustReadiness(project.Root, project.EffectiveWorkspaceRoot(), env, project.Env, project.Config.Agents.Codex)
-	if prereq == nil {
-		return &ReadinessOption{Ready: true}
-	}
-	return &ReadinessOption{Reason: prereq.Message(), Fix: prereq.Fix()}
 }
 
 func sessionMCPServersCapability(target targetMeta) CapabilityOption {

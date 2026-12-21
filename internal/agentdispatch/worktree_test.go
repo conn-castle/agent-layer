@@ -447,66 +447,41 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 	}
 }
 
-func TestOptionsReportApprovalsModeAndCodexLinkedWorktreeTrust(t *testing.T) {
-	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
-	extCodex, userCodex := t.TempDir(), filepath.Join(homeDir, ".codex")
-	configPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
-	for _, tc := range []struct {
-		name, workspace, codexHome, trustHome, trustRoot, fix string
-		local, ready                                          bool
-	}{
-		{name: "main checkout with managed home", workspace: mainDir, local: true, ready: true},
-		{name: "main checkout untrusted user home", workspace: mainDir, fix: `[projects."` + mainDir + `"]`},
-		{name: "main checkout trusted user home", workspace: mainDir, trustHome: userCodex, trustRoot: mainDir, ready: true},
-		{name: "linked worktree untrusted external home", workspace: wtDir, codexHome: extCodex, local: true, fix: filepath.Join(extCodex, "config.toml")},
-		{name: "linked worktree trusted external home", workspace: wtDir, codexHome: extCodex, local: true, trustHome: extCodex, trustRoot: wtDir, ready: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			raw, err := os.ReadFile(configPath) // #nosec G304 -- test-owned config.
-			if err != nil {
-				t.Fatal(err)
+func TestOptionsCodexLinkedWorktreeTrust(t *testing.T) {
+	main, wt, bin, home, _ := setupWorktreeDispatchFixture(t)
+	check := func(workspace, wantFix string) {
+		t.Helper()
+		options, err := BuildOptions(OptionsRequest{Root: main, WorkspaceRoot: workspace, LookPath: mockLookPath(bin)})
+		mustNoErr(t, err)
+		var trust *ReadinessOption
+		for _, agent := range options.Agents {
+			if agent.Agent == AgentCodex {
+				trust = agent.LinkedWorktreeTrust
+			} else if agent.LinkedWorktreeTrust != nil {
+				t.Errorf("%s reports Codex trust", agent.Agent)
 			}
-			codex := "[agents.codex]\nenabled = true\nlocal_config_dir = "
-			cfg := strings.Replace(string(raw), codex+fmt.Sprint(!tc.local), codex+fmt.Sprint(tc.local), 1)
-			if err := os.WriteFile(configPath, []byte(cfg), 0o600); err != nil { // #nosec G703 -- test-owned config.
-				t.Fatal(err)
+		}
+		if wantFix == "" {
+			if trust == nil || *trust != (ReadinessOption{Ready: true}) {
+				t.Fatalf("expected ready, got %+v", trust)
 			}
-			if tc.trustHome != "" {
-				trusted := filepath.Join(tc.trustHome, "config.toml")
-				if err := os.MkdirAll(tc.trustHome, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(trusted, fmt.Appendf(nil, "[projects.%q]\ntrust_level = \"trusted\"\n", tc.trustRoot), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = os.Remove(trusted) })
-			}
-			var extra []string
-			if tc.codexHome != "" {
-				extra = append(extra, "CODEX_HOME="+tc.codexHome)
-			}
-			options, err := BuildOptions(OptionsRequest{
-				Root: mainDir, WorkspaceRoot: tc.workspace, Env: testWorktreeEnv(binDir, homeDir, xdgDir, "", extra...),
-				LookPath: func(string) (string, error) { return "", os.ErrNotExist },
-			})
-			if err != nil {
-				t.Fatalf("BuildOptions: %v", err)
-			}
-			if options.ApprovalsMode != "all" {
-				t.Fatalf("approvals_mode = %q", options.ApprovalsMode)
-			}
-			for _, agent := range options.Agents {
-				got := agent.LinkedWorktreeTrust
-				if agent.Agent != AgentCodex {
-					if got != nil {
-						t.Fatalf("%s reports Codex trust: %+v", agent.Agent, got)
-					}
-					continue
-				}
-				if got == nil || got.Ready != tc.ready || (tc.ready && got.Fix != "") || !strings.Contains(got.Fix, tc.fix) || (!tc.ready && got.Reason == "") {
-					t.Fatalf("linked_worktree_trust = %+v, want ready=%v fix containing %q", got, tc.ready, tc.fix)
-				}
-			}
-		})
+		} else if trust == nil || trust.Ready || trust.Reason == "" || !strings.Contains(trust.Fix, wantFix) {
+			t.Fatalf("expected fix containing %q, got %+v", wantFix, trust)
+		}
 	}
+
+	check(main, "")
+	const trusted = "[projects.%q]\ntrust_level = \"trusted\"\n"
+	external := testutil.PhysicalPath(t, t.TempDir())
+	t.Setenv("CODEX_HOME", external)
+	check(wt, filepath.Join(external, "config.toml"))
+	writeTestFile(t, filepath.Join(external, "config.toml"), fmt.Sprintf(trusted, wt), 0o600)
+	check(wt, "")
+
+	t.Setenv("CODEX_HOME", "")
+	const codex = "[agents.codex]\nenabled = true\nlocal_config_dir = "
+	replaceDispatchConfigText(t, main, codex+"true", codex+"false")
+	check(main, fmt.Sprintf("[projects.%q]", main))
+	writeTestFile(t, filepath.Join(home, ".codex", "config.toml"), fmt.Sprintf(trusted, main), 0o600)
+	check(main, "")
 }

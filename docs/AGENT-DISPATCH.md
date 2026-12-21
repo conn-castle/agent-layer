@@ -151,23 +151,15 @@ al dispatch cancel <handle-or-invocation-id>
 `options` returns the known dispatch agents, their current availability, configured
 defaults, and supported model and reasoning-effort overrides.
 
-`options` also reports two preflight facts for headless callers:
+For headless preflight, `approvals_mode` gives the resolved `approvals.mode`
+(`all`, `mcp`, `commands`, `none`, or `yolo`). Only enabled Codex includes
+`linked_worktree_trust` in its agent entry. When `ready` is false, `reason`
+and `fix` explain how to grant trust.
 
-- `approvals_mode` is the repository's resolved `approvals.mode` (`all`, `mcp`,
-  `commands`, `none`, or `yolo`).
-- When Codex is enabled, its agent entry includes `linked_worktree_trust`:
-  `{"ready": bool, "reason": string, "fix": string}`. `reason` and `fix` are set
-  only when `ready` is `false`. The field is omitted for other agents and for
-  disabled Codex. In a linked worktree it reports the same check `start` applies
-  before a Codex dispatch, which fails with exit code 65 when trust is missing.
-  In the main checkout it predicts that check for linked worktrees created from
-  this repository. They are ready when the effective `CODEX_HOME` is the main
-  checkout's managed `.codex` (`agents.codex.local_config_dir = true` with
-  `CODEX_HOME` unset or pointing there), because `al sync` records worktree trust
-  there. They are also ready when the effective `CODEX_HOME/config.toml` already
-  marks the main Git root as `trusted`. Otherwise `fix` names the exact
-  `[projects."<root>"]` entry and config path, or tells you to enable
-  `local_config_dir`.
+In a linked worktree, `ready` reports the same trust check as `start`. In the
+main checkout, new worktrees are ready if `al sync` manages the effective
+`CODEX_HOME` in the main checkout (`agents.codex.local_config_dir = true`)
+or if `CODEX_HOME/config.toml` already trusts the main Git root.
 
 Run `al inspect` to list effective instructions and skills. For skill filters, use names from `al inspect --json` where `skills[].status` is `active`. Project skills shadow same-name User Config skills. User instructions precede project instructions, with separate ordering in each scope.
 
