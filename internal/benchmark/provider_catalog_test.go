@@ -238,59 +238,36 @@ func TestAntigravityOAuthCredentialUsesRepoFileThenSystemKeyring(t *testing.T) {
 	}
 }
 
-func TestSystemAntigravityOAuthCredentialKeyringAccountOrder(t *testing.T) {
+func TestSystemAntigravityOAuthCredentialUsesNativeKeyringWithoutLeakingOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("native keyring stubs require a POSIX shell")
 	}
-	// Both stubs receive the account as their fifth argument.
-	for _, test := range []struct {
-		name, goos, script, want string
-	}{
-		{name: "macOS prefers unified", goos: platformDarwin, script: `printf '%s\n' "$5"`, want: "antigravity-unified"},
-		{name: "macOS falls back to legacy when unified is absent", goos: platformDarwin, script: `[ "$5" = antigravity-unified ] && exit 44; printf '%s' "$5"`, want: "antigravity"},
-		{name: "macOS denied unified lookup stays visible", goos: platformDarwin, script: `[ "$5" = antigravity-unified ] && { printf must-not-leak >&2; exit 51; }; printf '%s' "$5"`},
-		{name: "Linux uses legacy", goos: platformLinux, script: `printf '%s' "$5"`, want: "antigravity"},
-		{name: "Linux failure stays visible", goos: platformLinux, script: `printf must-not-leak >&2; exit 1`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			originalOS := benchmarkHostOS
-			benchmarkHostOS = test.goos
-			t.Cleanup(func() { benchmarkHostOS = originalOS })
-			directory := t.TempDir()
-			binary := map[string]string{platformDarwin: "security", platformLinux: "secret-tool"}[test.goos]
-			if err := os.WriteFile(filepath.Join(directory, binary), []byte("#!/bin/sh\n"+test.script+"\n"), 0o700); err != nil { // #nosec G306 -- executable test stub in a private temporary directory.
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", directory)
-			got, err := readSystemAntigravityOAuthCredential(t.Context())
-			if test.want == "" {
-				if err == nil || strings.Contains(err.Error(), "must-not-leak") {
-					t.Fatalf("keyring failure = %q, %v; want error without stub output", got, err)
-				}
-				return
-			}
-			if err != nil || string(got) != test.want {
-				t.Fatalf("keyring credential = %q, %v; want %q", got, err, test.want)
-			}
-		})
-	}
-}
-
-func TestAntigravityKeyringCommandCoversSupportedPlatforms(t *testing.T) {
-	for _, test := range []struct {
-		goos, binary string
-	}{
-		{goos: platformDarwin, binary: "security"},
-		{goos: platformLinux, binary: "secret-tool"},
-	} {
-		command, err := antigravityKeyringCommand(t.Context(), test.goos, "antigravity")
-		if err != nil || filepath.Base(command.Path) != test.binary {
-			t.Fatalf("antigravityKeyringCommand(%q) = %#v, %v", test.goos, command, err)
+	originalOS := benchmarkHostOS
+	t.Cleanup(func() { benchmarkHostOS = originalOS })
+	directory := t.TempDir()
+	t.Setenv("PATH", directory)
+	check := func(binary, script, want string) {
+		t.Helper()
+		writeExecutable(t, filepath.Join(directory, binary), "#!/bin/sh\n"+script+"\n")
+		got, err := readSystemAntigravityOAuthCredential(t.Context())
+		if want == "" {
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "must-not-leak")
+			return
 		}
+		require.NoError(t, err)
+		require.Equal(t, want, string(got))
 	}
-	if _, err := antigravityKeyringCommand(t.Context(), "unsupported", "antigravity"); err == nil || !strings.Contains(err.Error(), "not supported") {
-		t.Fatalf("unsupported Antigravity keyring platform error = %v", err)
-	}
+	benchmarkHostOS = platformDarwin
+	check("security", `echo "$5"`, "antigravity-unified")
+	check("security", `[ "$5" = antigravity-unified ] && exit 44; echo "$5"`, "antigravity")
+	check("security", `[ "$5" = antigravity-unified ] && { echo must-not-leak >&2; exit 51; }; echo "$5"`, "")
+	benchmarkHostOS = platformLinux
+	check("secret-tool", `echo "$5"`, "antigravity")
+	check("secret-tool", `echo must-not-leak >&2; exit 1`, "")
+	benchmarkHostOS = "unsupported"
+	_, err := readSystemAntigravityOAuthCredential(t.Context())
+	require.ErrorContains(t, err, "not supported")
 }
 
 func TestAntigravityPierArgumentsUseOAuthProfilePath(t *testing.T) {

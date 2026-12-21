@@ -15,15 +15,16 @@ const (
 
 var antigravityKeyringRead = readKeyring
 
-// antigravityKeyringAccounts lists the keyring accounts in lookup order.
-// Antigravity CLI 1.6+ stores its macOS Keychain login under a unified
-// account; earlier releases used the legacy account name.
-var antigravityKeyringAccounts = func() []string {
-	if runtime.GOOS == platformDarwin {
-		return []string{"antigravity-unified", agentAntigravity}
+func readAntigravityKeyring(ctx context.Context, goos string) ([]byte, failure) {
+	// Antigravity 1.6+ uses the unified macOS Keychain account.
+	if goos == platformDarwin {
+		raw, fail := antigravityKeyringRead(ctx, "gemini", "antigravity-unified")
+		if fail.reason != reasonMissingCredential || ctx.Err() != nil {
+			return raw, fail
+		}
 	}
-	return []string{agentAntigravity}
-}()
+	return antigravityKeyringRead(ctx, "gemini", agentAntigravity)
+}
 
 // antigravityCredential also returns the selected login record and the name of
 // the native file it was read from, empty for a keyring login.
@@ -59,15 +60,9 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 	}
 	if s.file == "" && fail.reason == reasonMissingCredential {
 		name = ""
-		// Only a proven absence falls through to the next account.
-		for _, account := range antigravityKeyringAccounts {
-			raw, fail = antigravityKeyringRead(ctx, "gemini", account)
-			if ctx.Err() != nil {
-				return credential{}, nil, "", contextFailure(ctx)
-			}
-			if fail.reason != reasonMissingCredential {
-				break
-			}
+		raw, fail = readAntigravityKeyring(ctx, runtime.GOOS)
+		if ctx.Err() != nil {
+			return credential{}, nil, "", contextFailure(ctx)
 		}
 		lockDir = s.home("", "")
 	}
