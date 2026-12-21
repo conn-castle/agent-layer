@@ -39,10 +39,13 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 	}
 	raw, fail := credentialFile(path)
 	lockDir := filepath.Dir(path)
+	name := filepath.Base(path)
 	if s.file == "" && fail.reason == reasonMissingCredential {
-		raw, fail = credentialFile(filepath.Join(lockDir, "antigravity-oauth-token"))
+		name = "antigravity-oauth-token"
+		raw, fail = credentialFile(filepath.Join(lockDir, name))
 	}
 	if s.file == "" && fail.reason == reasonMissingCredential {
+		name = ""
 		raw, fail = antigravityKeyringRead(ctx, "gemini", agentAntigravity)
 		lockDir = s.home("", "")
 	}
@@ -74,7 +77,7 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 	return credential{
 		token: data.Token.Access, expires: optionalTime(data.Token.Expires), refreshable: data.Token.Refresh != "",
 		identity: subscription(agentAntigravity, data.Email, "", false), useCredits: useCredits,
-		native: native,
+		native: native, stored: raw, storedAs: name,
 	}, failure{}
 }
 

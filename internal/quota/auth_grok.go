@@ -122,33 +122,30 @@ func grokFileCredential(path, client string) (credential, failure) {
 	if json.Unmarshal(raw, &entries) != nil {
 		return credential{}, invalidCredentials()
 	}
-	if client != "" {
-		if chosen, ok := entries[grokIssuer+"::"+client]; ok {
-			if chosen.Client != "" && chosen.Client != client || customEndpoint(chosen.Issuer, grokIssuer) {
-				return credential{}, invalidCredentials()
-			}
-			return parseGrokSession(chosen)
-		}
-		return credential{}, missingCredentials()
-	}
 	var chosen *grokSession
+	var chosenSlot string
 	for slot, entry := range entries {
 		issuer, id, ok := strings.Cut(slot, "::")
-		if !ok || issuer != grokIssuer || id == "" || entry.Client != "" && entry.Client != id || customEndpoint(entry.Issuer, grokIssuer) {
+		if !ok || issuer != grokIssuer || id == "" || client != "" && id != client {
 			continue
+		}
+		if entry.Client != "" && entry.Client != id || customEndpoint(entry.Issuer, grokIssuer) {
+			return credential{}, invalidCredentials()
 		}
 		if chosen != nil {
 			return credential{}, unsupportedAuth("ambiguous_credential_slot")
 		}
-		chosen = ptr(entry)
+		chosen, chosenSlot = ptr(entry), slot
 	}
 	if chosen == nil {
-		if len(entries) > 0 {
+		if client == "" && len(entries) > 0 {
 			return credential{}, unsupportedAuth(reasonCustomAuth)
 		}
 		return credential{}, missingCredentials()
 	}
-	return parseGrokSession(*chosen)
+	auth, fail := parseGrokSession(*chosen)
+	auth.stored, auth.storedAs = raw, chosenSlot
+	return auth, fail
 }
 
 func parseGrokSession(data grokSession) (credential, failure) {

@@ -29,11 +29,16 @@ var claudeManagedSettingsPath = func() string {
 }
 
 func claudeCredential(ctx context.Context, s credentialSource) (credential, failure) {
-	var read keyringReader
+	return claudeCredentialFrom(ctx, s, claudeKeyringRead())
+}
+
+// claudeKeyringRead returns the macOS Keychain reader, or nil on platforms
+// where Claude keeps its login in a file. Replaced in tests.
+var claudeKeyringRead = func() keyringReader {
 	if runtime.GOOS == platformDarwin {
-		read = readKeyring
+		return readKeyring
 	}
-	return claudeCredentialFrom(ctx, s, read)
+	return nil
 }
 
 // claudeCredentialFrom loads Claude credentials for s. A nil read indicates
@@ -42,6 +47,18 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 	if s.file != "" {
 		return claudeFileCredential(s.file)
 	}
+	auth, fail := claudeStoredCredential(ctx, s, read)
+	if fail.status != "" || auth.token != "" {
+		return auth, fail
+	}
+	parsed, fail := parseClaudeCredential(auth.stored)
+	parsed.native = auth.native
+	return parsed, fail
+}
+
+// claudeStoredCredential returns the selected Claude login record unparsed in
+// stored, or the token that CLAUDE_CODE_OAUTH_TOKEN supplies in its place.
+func claudeStoredCredential(ctx context.Context, s credentialSource, read keyringReader) (credential, failure) {
 	home := s.home(claudeConfigEnv, ".claude")
 	if home == "" {
 		return credential{}, unsupportedAuth(reasonCredentialPath)
@@ -75,14 +92,14 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 		}
 		raw, fail := read(ctx, service, "")
 		if fail.status == "" {
-			auth, fail := parseClaudeCredential(raw)
+			auth := credential{stored: raw}
 			if canRenew {
 				// Keychain service names hash only four SHA-256 bytes of the raw
 				// selector string, so serialize all macOS Keychain renewals on one
 				// stable per-OS-user lock directory independent of request HOME.
 				auth.native = launch.native(osUserLockDir(), "", "")
 			}
-			return auth, fail
+			return auth, failure{}
 		}
 		keychainFailure = fail
 	}
@@ -93,8 +110,8 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 			return credential{}, unsupportedAuth(reasonCredentialPath)
 		}
 	}
-	path := filepath.Join(credentialDir, claudeCredentials)
-	auth, fail := claudeFileCredential(path)
+	raw, fail := credentialFile(filepath.Join(credentialDir, claudeCredentials))
+	auth := credential{stored: raw}
 	if fail.reason == reasonMissingCredential && keychainFailure.status != "" {
 		return credential{}, keychainFailure
 	}
