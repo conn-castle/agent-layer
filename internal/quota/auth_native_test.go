@@ -625,6 +625,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 			keep:  []string{"muse-tok2", "expires_at"}, drop: []string{"muse-ref"},
 		},
 		{name: "claude missing", agent: agentClaude, reason: reasonMissingCredential},
+		{name: "claude profile-only scope", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"expiresAt":%d,"scopes":["user:profile"]}}`, secret, fresh.UnixMilli())}, reason: "oauth_scope_unavailable"},
 		{name: "claude expiring at boundary", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, boundary.UnixMilli())}, reason: reasonAccessExpired},
 		{name: "claude malformed expiry", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, `"bad"`)}, reason: invalid},
 		{name: "claude API key env", agent: agentClaude, env: []string{"ANTHROPIC_API_KEY=" + secret}, reason: "api_key_or_gateway_token"},
@@ -721,5 +722,28 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		require.Error(t, err)
 	}
 	_, err = SelectIsolatedCredential(canceled, IsolatedCredentialRequest{Agent: agentCodex, Project: &config.ProjectConfig{Root: t.TempDir()}})
-	require.Error(t, err)
+	require.ErrorIs(t, err, context.Canceled)
+
+	lookupCtx, cancelLookup := context.WithCancel(t.Context())
+	isolateCredentialSeams(t, func(ctx context.Context, _, _ string) ([]byte, failure) {
+		cancelLookup()
+		return []byte(claudeLogin(secret, fresh.UnixMilli())), failure{}
+	})
+	_, err = SelectIsolatedCredential(lookupCtx, IsolatedCredentialRequest{Agent: agentClaude, Project: &config.ProjectConfig{Root: t.TempDir()}})
+	require.ErrorIs(t, err, context.Canceled)
+	var lookupErr *IsolatedCredentialError
+	require.ErrorAs(t, err, &lookupErr)
+	assert.Equal(t, "canceled", lookupErr.Reason)
+	assert.NotContains(t, fmt.Sprintf("%v %#v", err, err), secret)
+
+	deadlineCtx, cancelDeadline := context.WithDeadline(t.Context(), time.Now().Add(time.Millisecond))
+	defer cancelDeadline()
+	isolateCredentialSeams(t, func(ctx context.Context, _, _ string) ([]byte, failure) {
+		<-ctx.Done()
+		return nil, contextFailure(ctx)
+	})
+	_, err = SelectIsolatedCredential(deadlineCtx, IsolatedCredentialRequest{Agent: agentClaude, Project: &config.ProjectConfig{Root: t.TempDir()}})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorAs(t, err, &lookupErr)
+	assert.Equal(t, reasonTimeout, lookupErr.Reason)
 }

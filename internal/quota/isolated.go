@@ -81,12 +81,16 @@ func (c IsolatedCredential) LogValue() slog.Value {
 // using only a result status and reason, never credential content.
 type IsolatedCredentialError struct {
 	Agent, Status, Reason string
+	err                   error
 }
 
 // Error returns the sanitized failure description.
 func (e *IsolatedCredentialError) Error() string {
 	return fmt.Sprintf("%s subscription login cannot be used for isolated dispatch: %s (%s)", e.Agent, e.Status, e.Reason)
 }
+
+// Unwrap returns any underlying context cancellation or deadline cause.
+func (e *IsolatedCredentialError) Unwrap() error { return e.err }
 
 // SelectIsolatedCredential locates the selected native client's subscription
 // login using Agent Layer's current credential resolution, validates that it is
@@ -97,14 +101,15 @@ func SelectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if ctx.Err() != nil {
+	if ctxErr := ctx.Err(); ctxErr != nil {
 		fail := contextFailure(ctx)
-		return IsolatedCredential{}, &IsolatedCredentialError{Agent: req.Agent, Status: fail.status, Reason: fail.reason}
+		return IsolatedCredential{}, &IsolatedCredentialError{Agent: req.Agent, Status: fail.status, Reason: fail.reason, err: ctxErr}
 	}
 	cred, fail := selectIsolatedCredential(ctx, req)
-	if ctx.Err() != nil {
+	if ctxErr := ctx.Err(); ctxErr != nil {
 		cred.Clear()
 		fail = contextFailure(ctx)
+		return IsolatedCredential{}, &IsolatedCredentialError{Agent: req.Agent, Status: fail.status, Reason: fail.reason, err: ctxErr}
 	}
 	if fail.status != "" {
 		cred.Clear()
@@ -221,6 +226,9 @@ func isolatedClaude(ctx context.Context, s credentialSource, check isolatedFresh
 	}
 	if oauth.AccessToken == "" {
 		return IsolatedCredential{}, missingCredentials()
+	}
+	if len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:inference") {
+		return IsolatedCredential{}, unsupportedAuth("oauth_scope_unavailable")
 	}
 	exp, fail := check.expiry(oauth.ExpiresAt, oauth.AccessToken)
 	if fail.status != "" {

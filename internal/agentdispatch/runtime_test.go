@@ -607,6 +607,27 @@ func TestIsolatedLaunchFailClosed(t *testing.T) {
 	t.Setenv("TMPDIR", tmp)
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	project, hostEnv, _ := writeIsolatedSyntheticAuth(t, now)
+	marker := filepath.Join(t.TempDir(), "host-ran")
+	target := filepath.Join(t.TempDir(), "touch-host")
+	writeExecutable(t, target, "#!/bin/sh\necho ran >"+marker+"\nexit 0\n")
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	base := isolatedLaunchSpec{Agent: AgentClaude, Project: project, WorkDir: project.Root, HostEnv: hostEnv, Now: now, Path: target}
+	if runtime.GOOS != "linux" {
+		if err := runIsolatedLaunch(context.Background(), base); err == nil {
+			t.Fatal("expected unsupported platform error on non-Linux")
+		}
+		if err := runIsolatedLaunch(canceled, base); !errors.Is(err, context.Canceled) {
+			t.Fatalf("pre-cancelled non-Linux err=%v, want context.Canceled", err)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("target ran on non-Linux host (marker stat: %v)", err)
+		}
+		if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+			t.Fatalf("failed non-Linux launch left %v in TMPDIR (err=%v)", left, err)
+		}
+		return
+	}
 	expiredHome := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(expiredHome, ".claude"), 0o700); err != nil {
 		t.Fatal(err)
@@ -615,16 +636,10 @@ func TestIsolatedLaunchFailClosed(t *testing.T) {
 		[]byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"expiresAt":%d}}`, secret, now.Add(time.Minute).UnixMilli())), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	marker := filepath.Join(t.TempDir(), "host-ran")
-	target := filepath.Join(t.TempDir(), "touch-host")
-	writeExecutable(t, target, "#!/bin/sh\necho ran >"+marker+"\nexit 0\n")
 	failingBwrap := t.TempDir()
 	if err := os.Symlink("/usr/bin/false", filepath.Join(failingBwrap, "bwrap")); err != nil {
 		t.Fatal(err)
 	}
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	base := isolatedLaunchSpec{Agent: AgentClaude, Project: project, WorkDir: project.Root, HostEnv: hostEnv, Now: now, Path: target}
 	with := func(edit func(*isolatedLaunchSpec)) isolatedLaunchSpec {
 		s := base
 		edit(&s)
@@ -635,11 +650,12 @@ func TestIsolatedLaunchFailClosed(t *testing.T) {
 		spec     isolatedLaunchSpec
 		path     string
 		credFail bool
+		wantErr  error
 	}{
 		"unsupported agent":      {spec: with(func(s *isolatedLaunchSpec) { s.Agent = "copilot" })},
 		"relative path":          {spec: with(func(s *isolatedLaunchSpec) { s.Path = "./touch-host" })},
 		"negative min remaining": {spec: with(func(s *isolatedLaunchSpec) { s.MinRemaining = -time.Second })},
-		"pre-cancelled context":  {ctx: canceled, spec: base},
+		"pre-cancelled context":  {ctx: canceled, spec: base, wantErr: context.Canceled},
 		"missing credentials":    {spec: with(func(s *isolatedLaunchSpec) { s.HostEnv = []string{"HOME=" + t.TempDir()} }), credFail: true},
 		"expired credentials":    {spec: with(func(s *isolatedLaunchSpec) { s.HostEnv = []string{"HOME=" + expiredHome} }), credFail: true},
 		"API key host env": {spec: with(func(s *isolatedLaunchSpec) {
@@ -659,6 +675,9 @@ func TestIsolatedLaunchFailClosed(t *testing.T) {
 			err := runIsolatedLaunch(ctx, tc.spec)
 			if err == nil {
 				t.Fatal("expected an error")
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected %v, got %v", tc.wantErr, err)
 			}
 			if tc.credFail {
 				var credErr *quota.IsolatedCredentialError
