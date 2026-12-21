@@ -15,11 +15,14 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 	"github.com/conn-castle/agent-layer/internal/quota"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
 
 // OptionsResponse describes the agents available for dispatch start.
 type OptionsResponse struct {
-	Agents []AgentOption `json:"agents"`
+	// ApprovalsMode is the repository's resolved approvals.mode.
+	ApprovalsMode string        `json:"approvals_mode"`
+	Agents        []AgentOption `json:"agents"`
 	// Reservations describes CLI reservation features supported by this binary.
 	// It is omitted on MCP responses because reservations are CLI-only.
 	Reservations *ReservationOptions `json:"reservations,omitempty"`
@@ -54,6 +57,14 @@ type CapabilityOption struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
+// ReadinessOption reports whether a dispatch prerequisite is satisfied and how
+// to satisfy it when it is not.
+type ReadinessOption struct {
+	Ready  bool   `json:"ready"`
+	Reason string `json:"reason,omitempty"`
+	Fix    string `json:"fix,omitempty"`
+}
+
 // AgentOption describes one selectable provider and its optional overrides.
 type AgentOption struct {
 	Agent             string           `json:"agent"`
@@ -65,6 +76,9 @@ type AgentOption struct {
 	SessionSkills     CapabilityOption `json:"session_skills"`
 	SubscriptionQuota CapabilityOption `json:"subscription_quota"`
 	Pricing           PricingOption    `json:"pricing"`
+	// LinkedWorktreeTrust is present only for enabled Codex and reports whether
+	// the effective CODEX_HOME trusts linked worktrees of this repository.
+	LinkedWorktreeTrust *ReadinessOption `json:"linked_worktree_trust,omitempty"`
 }
 
 // CostUnavailable is used only in options when neither cost source is available.
@@ -149,9 +163,18 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 			versionLookup,
 		)
 	}
+	if targetEnabled(project.Config, AgentCodex) {
+		trust := codexLinkedWorktreeTrust(project, env)
+		for i := range agents {
+			if agents[i].Agent == AgentCodex {
+				agents[i].LinkedWorktreeTrust = trust
+			}
+		}
+	}
 	options := &OptionsResponse{
-		Agents:       agents,
-		Reservations: &ReservationOptions{Start: true, Continue: true},
+		ApprovalsMode: project.Config.Approvals.Mode,
+		Agents:        agents,
+		Reservations:  &ReservationOptions{Start: true, Continue: true},
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -240,6 +263,16 @@ func discoverTarget(ctx context.Context, target targetMeta, lookPath func(string
 func fieldOptionWithDiscovery(cfg config.Config, target targetMeta, kind agentoptions.Kind, discovery agentoptions.DiscoveryRequest) FieldOption {
 	resolved := agentoptions.Resolve(cfg, target.Name, kind, discovery)
 	return FieldOption{OverrideSupported: resolved.OverrideSupported, Configured: resolved.Configured, Suggestions: resolved.Suggestions, AllowCustom: resolved.AllowCustom, Source: resolved.Source, DiscoveryError: resolved.DiscoveryError}
+}
+
+// codexLinkedWorktreeTrust applies the same trust evaluation as dispatch start
+// in a linked worktree, and predicts it for new linked worktrees in the main checkout.
+func codexLinkedWorktreeTrust(project *config.ProjectConfig, env []string) *ReadinessOption {
+	prereq := alsync.CheckCodexLinkedWorktreeTrustReadiness(project.Root, project.EffectiveWorkspaceRoot(), env, project.Env, project.Config.Agents.Codex)
+	if prereq == nil {
+		return &ReadinessOption{Ready: true}
+	}
+	return &ReadinessOption{Reason: prereq.Message(), Fix: prereq.Fix()}
 }
 
 func sessionMCPServersCapability(target targetMeta) CapabilityOption {

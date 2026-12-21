@@ -446,3 +446,67 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 		t.Fatalf("subsequent dispatch dirtied tracked .gitignore:\n%s", status)
 	}
 }
+
+func TestOptionsReportApprovalsModeAndCodexLinkedWorktreeTrust(t *testing.T) {
+	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
+	extCodex, userCodex := t.TempDir(), filepath.Join(homeDir, ".codex")
+	configPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
+	for _, tc := range []struct {
+		name, workspace, codexHome, trustHome, trustRoot, fix string
+		local, ready                                          bool
+	}{
+		{name: "main checkout with managed home", workspace: mainDir, local: true, ready: true},
+		{name: "main checkout untrusted user home", workspace: mainDir, fix: `[projects."` + mainDir + `"]`},
+		{name: "main checkout trusted user home", workspace: mainDir, trustHome: userCodex, trustRoot: mainDir, ready: true},
+		{name: "linked worktree untrusted external home", workspace: wtDir, codexHome: extCodex, local: true, fix: filepath.Join(extCodex, "config.toml")},
+		{name: "linked worktree trusted external home", workspace: wtDir, codexHome: extCodex, local: true, trustHome: extCodex, trustRoot: wtDir, ready: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile(configPath) // #nosec G304 -- test-owned config.
+			if err != nil {
+				t.Fatal(err)
+			}
+			codex := "[agents.codex]\nenabled = true\nlocal_config_dir = "
+			cfg := strings.Replace(string(raw), codex+fmt.Sprint(!tc.local), codex+fmt.Sprint(tc.local), 1)
+			if err := os.WriteFile(configPath, []byte(cfg), 0o600); err != nil { // #nosec G703 -- test-owned config.
+				t.Fatal(err)
+			}
+			if tc.trustHome != "" {
+				trusted := filepath.Join(tc.trustHome, "config.toml")
+				if err := os.MkdirAll(tc.trustHome, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(trusted, fmt.Appendf(nil, "[projects.%q]\ntrust_level = \"trusted\"\n", tc.trustRoot), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Remove(trusted) })
+			}
+			var extra []string
+			if tc.codexHome != "" {
+				extra = append(extra, "CODEX_HOME="+tc.codexHome)
+			}
+			options, err := BuildOptions(OptionsRequest{
+				Root: mainDir, WorkspaceRoot: tc.workspace, Env: testWorktreeEnv(binDir, homeDir, xdgDir, "", extra...),
+				LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+			})
+			if err != nil {
+				t.Fatalf("BuildOptions: %v", err)
+			}
+			if options.ApprovalsMode != "all" {
+				t.Fatalf("approvals_mode = %q", options.ApprovalsMode)
+			}
+			for _, agent := range options.Agents {
+				got := agent.LinkedWorktreeTrust
+				if agent.Agent != AgentCodex {
+					if got != nil {
+						t.Fatalf("%s reports Codex trust: %+v", agent.Agent, got)
+					}
+					continue
+				}
+				if got == nil || got.Ready != tc.ready || (tc.ready && got.Fix != "") || !strings.Contains(got.Fix, tc.fix) || (!tc.ready && got.Reason == "") {
+					t.Fatalf("linked_worktree_trust = %+v, want ready=%v fix containing %q", got, tc.ready, tc.fix)
+				}
+			}
+		})
+	}
+}

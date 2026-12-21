@@ -153,6 +153,8 @@ const (
 	WarningsLinkedWorktreeCodexTrustUntrustedFmt      = "Codex home config %s explicitly marks linked worktree %s as untrusted; Codex ignores %s/.codex/config.toml and .codex/rules/default.rules (approvals, rules, and project MCP)"
 	WarningsLinkedWorktreeCodexTrustRequiredFixFmt    = "Add [projects.%q] with trust_level = \"trusted\" to %s (or unset CODEX_HOME with agents.codex.local_config_dir = true so Agent Layer manages trust in the main checkout's .codex/config.toml)."
 	WarningsLinkedWorktreeCodexTrustManagedMainFixFmt = "Update [projects.%q] to trust_level = \"trusted\" (or remove the untrusted entry and run al sync) in %s."
+	WarningsMainCheckoutCodexTrustRequiredFmt         = "Codex home config %s does not trust main checkout %s; linked worktrees created from it ignore their .codex/config.toml and .codex/rules/default.rules (approvals, rules, and project MCP) until trusted"
+	WarningsMainCheckoutCodexTrustUntrustedFmt        = "Codex home config %s explicitly marks main checkout %s as untrusted; linked worktrees created from it ignore their .codex/config.toml and .codex/rules/default.rules (approvals, rules, and project MCP)"
 	WarningsLinkedWorktreeSyncStaleFmt                = "main checkout %s .agent-layer inputs changed (or this worktree predates sync tracking) since it was last synced (workspace-root generated files and .gitignore were left untouched)"
 	WarningsLinkedWorktreeSyncStaleFix                = "Run `al sync` inside this linked worktree to refresh its generated files and `.gitignore` from the main checkout."
 	WarningsPolicyYOLOAck                             = "[yolo] permission prompts disabled for supported clients"

@@ -22,16 +22,24 @@ const (
 )
 
 // CodexTrustPrerequisite describes a missing or untrusted project trust entry
-// in the effective CODEX_HOME config.toml for a linked Git worktree.
+// in the effective CODEX_HOME config.toml for a linked Git worktree. When
+// MainCheckout is set, WorkspaceRoot is the main checkout's Git root whose
+// trust linked worktrees created from it would inherit.
 type CodexTrustPrerequisite struct {
-	CodexHome, ConfigPath, WorkspaceRoot string
-	Untrusted, ManagedMainHome           bool
+	CodexHome, ConfigPath, WorkspaceRoot     string
+	Untrusted, ManagedMainHome, MainCheckout bool
 }
 
 // Message returns a concise explanation of the trust prerequisite.
 func (p *CodexTrustPrerequisite) Message() string {
 	if p == nil {
 		return ""
+	}
+	if p.MainCheckout {
+		if p.Untrusted {
+			return fmt.Sprintf(messages.WarningsMainCheckoutCodexTrustUntrustedFmt, p.ConfigPath, p.WorkspaceRoot)
+		}
+		return fmt.Sprintf(messages.WarningsMainCheckoutCodexTrustRequiredFmt, p.ConfigPath, p.WorkspaceRoot)
 	}
 	if p.Untrusted {
 		return fmt.Sprintf(messages.WarningsLinkedWorktreeCodexTrustUntrustedFmt, p.ConfigPath, p.WorkspaceRoot, p.WorkspaceRoot)
@@ -79,6 +87,34 @@ func CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot string, env []strin
 	return nil
 }
 
+// CheckCodexLinkedWorktreeTrustReadiness reports whether native Codex will load
+// the disposable .codex/ layer of linked worktrees for this repository. In a
+// linked worktree it is CheckLinkedWorktreeCodexTrust. In the main checkout it
+// predicts the result for linked worktrees created from it: they are ready when
+// the effective home is main's managed .codex (al sync records worktree trust
+// there) or when the effective home already trusts the main Git root.
+func CheckCodexLinkedWorktreeTrustReadiness(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) *CodexTrustPrerequisite {
+	if configRoot == "" || workspaceRoot == "" {
+		return nil
+	}
+	if filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
+		return CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot, env, projectEnv, cfg)
+	}
+	if codexHomeTargetsMain(configRoot, workspaceRoot, env, projectEnv, cfg) {
+		return nil
+	}
+	home := effectiveCodexHome(configRoot, workspaceRoot, env, projectEnv, cfg)
+	if home == "" {
+		return nil
+	}
+	mainRoot := mainTrustRoot(configRoot)
+	prereq := codexTrustAtHome(configRoot, mainRoot, home, []string{mainRoot})
+	if prereq != nil {
+		prereq.MainCheckout = true
+	}
+	return prereq
+}
+
 // CheckLinkedWorktreeCodexTrustForAgents checks the effective CODEX_HOME(s)
 // for enabled Codex and VS Code launchers in a linked Git worktree.
 func CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, agents config.AgentsConfig) []*CodexTrustPrerequisite {
@@ -111,10 +147,29 @@ func CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot string, en
 
 func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *CodexTrustPrerequisite {
 	canonicalWS := cleanTrustPath(workspaceRoot)
+	chain := []string{canonicalWS}
+	if roots, _, err := projectroot.FindProjectRoots(canonicalWS); err == nil && roots.LinkedWorktree && roots.WorktreeRoot != "" {
+		chain = append(chain, cleanTrustPath(roots.WorktreeRoot))
+	}
+	return codexTrustAtHome(configRoot, canonicalWS, effectiveHome, append(chain, mainTrustRoot(configRoot)))
+}
+
+// mainTrustRoot returns the main checkout's Git root (or configRoot outside
+// Git), the last trust entry a linked worktree inherits.
+func mainTrustRoot(configRoot string) string {
+	if mainGitRoot, found, err := projectroot.FindGitRoot(cleanTrustPath(configRoot)); err == nil && found {
+		return cleanTrustPath(mainGitRoot)
+	}
+	return cleanTrustPath(configRoot)
+}
+
+// codexTrustAtHome returns nil when the first chain entry recorded in
+// effectiveHome's config.toml is trusted, and a prerequisite naming subject otherwise.
+func codexTrustAtHome(configRoot, subject, effectiveHome string, chain []string) *CodexTrustPrerequisite {
 	isManagedMain := providerhome.SamePath(effectiveHome, filepath.Join(configRoot, providerhome.CodexDirName))
 	configPath := filepath.Join(effectiveHome, "config.toml")
 	prereq := func(untrusted bool) *CodexTrustPrerequisite {
-		return &CodexTrustPrerequisite{CodexHome: effectiveHome, ConfigPath: configPath, WorkspaceRoot: canonicalWS, Untrusted: untrusted, ManagedMainHome: isManagedMain}
+		return &CodexTrustPrerequisite{CodexHome: effectiveHome, ConfigPath: configPath, WorkspaceRoot: subject, Untrusted: untrusted, ManagedMainHome: isManagedMain}
 	}
 
 	data, err := os.ReadFile(configPath) // #nosec G304 -- inspects effective CODEX_HOME/config.toml read-only.
@@ -135,15 +190,6 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 		}
 	}
 
-	chain := []string{canonicalWS}
-	if roots, _, err := projectroot.FindProjectRoots(canonicalWS); err == nil && roots.LinkedWorktree && roots.WorktreeRoot != "" {
-		chain = append(chain, cleanTrustPath(roots.WorktreeRoot))
-	}
-	if mainGitRoot, found, err := projectroot.FindGitRoot(cleanTrustPath(configRoot)); err == nil && found {
-		chain = append(chain, cleanTrustPath(mainGitRoot))
-	} else {
-		chain = append(chain, cleanTrustPath(configRoot))
-	}
 	for _, candidate := range chain {
 		if level, ok := byPath[candidate]; ok {
 			if level == codexTrustLevelTrusted {
