@@ -66,9 +66,14 @@ func TestLinkedWorktreeTrustCheckInspectsLauncherHome(t *testing.T) {
 				if !clients.SamePath(launched, tc.want) {
 					t.Fatalf("launcher CODEX_HOME = %q, want %q", launched, tc.want)
 				}
-				// No home trusts the worktree yet, so the check names the home it read.
+				// No home trusts the worktree yet, so the check names the home it read,
+				// except main's managed home, which sync seeds before first launch.
 				prereq := sync.CheckLinkedWorktreeCodexTrust(mainDir, wtDir, env, nil, cfg)
-				if prereq == nil || prereq.CodexHome != tc.want {
+				if tc.local && tc.want == mainHome {
+					if prereq != nil {
+						t.Fatalf("unsynced worktree with managed home reported %+v", prereq)
+					}
+				} else if prereq == nil || prereq.CodexHome != tc.want {
 					t.Fatalf("trust check inspected %+v, want home %q", prereq, tc.want)
 				}
 			})

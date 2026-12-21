@@ -53,6 +53,9 @@ func (p *CodexTrustPrerequisite) Fix() string {
 	if p.ManagedMainHome {
 		return fmt.Sprintf(messages.WarningsLinkedWorktreeCodexTrustManagedMainFixFmt, p.WorkspaceRoot, p.ConfigPath)
 	}
+	if p.Untrusted {
+		return fmt.Sprintf(messages.WarningsLinkedWorktreeCodexTrustUntrustedFixFmt, p.WorkspaceRoot, p.ConfigPath)
+	}
 	return fmt.Sprintf(messages.WarningsLinkedWorktreeCodexTrustRequiredFixFmt, p.WorkspaceRoot, p.ConfigPath)
 }
 
@@ -73,19 +76,24 @@ func (p *CodexTrustPrerequisite) Warning() warnings.Warning {
 }
 
 // CheckLinkedWorktreeCodexTrust checks an existing linked worktree or predicts
-// trust for new ones from the main checkout. Sync adds new worktrees to the
-// managed Codex home. Other homes must already trust the main Git root.
+// trust for new ones from the main checkout. Sync seeds trust for a workspace
+// in the managed Codex home before its first dispatch, so a workspace that has
+// not been synced yet is ready there. Other homes must already trust it or the
+// main Git root.
 func CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) *CodexTrustPrerequisite {
 	if configRoot == "" || workspaceRoot == "" {
 		return nil
 	}
-	if filepath.Clean(configRoot) == filepath.Clean(workspaceRoot) && codexHomeTargetsMain(configRoot, workspaceRoot, env, projectEnv, cfg) {
+	home := effectiveCodexHome(configRoot, workspaceRoot, env, projectEnv, cfg)
+	if home == "" {
 		return nil
 	}
-	if home := effectiveCodexHome(configRoot, workspaceRoot, env, projectEnv, cfg); home != "" {
-		return checkCodexTrustAtHome(configRoot, workspaceRoot, home)
+	if config.CodexLocalConfigDirEnabled(cfg) && providerhome.SamePath(home, filepath.Join(configRoot, providerhome.CodexDirName)) {
+		if synced, err := isLinkedWorktreeSynced(RealSystem{}, configRoot, workspaceRoot); err == nil && !synced {
+			return nil
+		}
 	}
-	return nil
+	return checkCodexTrustAtHome(configRoot, workspaceRoot, home)
 }
 
 // CheckLinkedWorktreeCodexTrustForAgents checks the effective CODEX_HOME(s)
@@ -131,6 +139,8 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 	mainRoot := cleanTrustPath(configRoot)
 	if gitRoot, found, err := projectroot.FindGitRoot(mainRoot); err == nil && found {
 		mainRoot = gitRoot
+	} else if err == nil && mainCheckout {
+		return nil // Linked worktrees need a Git repository.
 	}
 	chain = append(chain, mainRoot)
 
@@ -161,12 +171,14 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 		}
 	}
 
-	for _, candidate := range chain {
+	for i, candidate := range chain {
 		if level, ok := byPath[candidate]; ok {
 			if level == codexTrustLevelTrusted {
 				return nil
 			}
-			return prereq(level == codexTrustLevelUntrusted)
+			// Only an entry on the reported root itself must be changed; an
+			// inherited one is overridden by adding that root.
+			return prereq(i == 0 && level == codexTrustLevelUntrusted)
 		}
 	}
 	return prereq(false)

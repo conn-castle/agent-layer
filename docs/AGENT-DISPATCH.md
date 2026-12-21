@@ -159,7 +159,10 @@ and `fix` explain how to grant trust.
 In a linked worktree, `ready` reports the same trust check as `start`. In the
 main checkout, new worktrees are ready if `al sync` manages the effective
 `CODEX_HOME` in the main checkout (`agents.codex.local_config_dir = true`)
-or if `CODEX_HOME/config.toml` already trusts the main Git root.
+or if `CODEX_HOME/config.toml` already trusts the main Git root. Sync adds the
+trust entry before a worktree's first dispatch, so a linked worktree that has
+not been synced yet is also ready with that managed home. A main checkout
+outside Git reports `ready: true` because it cannot have linked worktrees.
 
 Run `al inspect` to list effective instructions and skills. For skill filters, use names from `al inspect --json` where `skills[].status` is `active`. Project skills shadow same-name User Config skills. User instructions precede project instructions, with separate ordering in each scope.
 
@@ -478,6 +481,7 @@ Example CLI output with the model lists shortened:
 
 ```json
 {
+  "approvals_mode": "all",
   "agents": [
     {
       "agent": "codex",
@@ -504,6 +508,9 @@ Example CLI output with the model lists shortened:
       },
       "session_skills": {
         "supported": true
+      },
+      "linked_worktree_trust": {
+        "ready": true
       }
     }
   ],
