@@ -1542,3 +1542,44 @@ done`
 		}
 	})
 }
+
+func TestACPIsolatedPermissionPolicy(t *testing.T) {
+	base := acpLaunchConfig{
+		Isolated:          true,
+		ApprovalsMode:     config.ApprovalModeYOLO,
+		AllowCommands:     true,
+		AllowMCP:          true,
+		CommandsAllow:     []string{"echo"},
+		ProjectMCPServers: []string{"proj"},
+		SessionMCPServers: []string{"wf"},
+	}
+	noSession := base
+	noSession.SessionMCPServers = nil
+
+	for _, tc := range []struct {
+		name     string
+		provider string
+		cfg      acpLaunchConfig
+		tool     acpPermissionTool
+		want     bool
+	}{
+		{"agy-attached-eager-mcp", AgentAntigravity, base, acpPermissionTool{Kind: "other", Name: "mcp_wf_ping"}, true},
+		{"agy-attached-lazy-mcp", AgentAntigravity, base, acpPermissionTool{Kind: "other", Name: "call_mcp_tool", Args: map[string]any{"ServerName": "wf"}}, true},
+		{"agy-project-mcp-denied", AgentAntigravity, base, acpPermissionTool{Kind: "other", Name: "mcp_proj_ping"}, false},
+		{"agy-execute-denied-even-yolo", AgentAntigravity, base, acpPermissionTool{Kind: "execute", RawInput: map[string]any{"command": "echo hi"}}, false},
+		{"agy-read-denied", AgentAntigravity, base, acpPermissionTool{Kind: "read", Name: "read_file"}, false},
+		{"agy-no-session-mcp-denied", AgentAntigravity, noSession, acpPermissionTool{Kind: "other", Name: "mcp_wf_ping"}, false},
+		{"grok-attached-use-tool", AgentGrok, base, acpPermissionTool{Kind: "other", RawInput: map[string]any{"variant": "UseTool", "tool_name": "wf__ping"}}, true},
+		{"grok-search-tool-with-mcp", AgentGrok, base, acpPermissionTool{Kind: "other", Name: "search_tool", RawInput: map[string]any{"variant": "SearchTool"}}, true},
+		{"grok-search-tool-without-mcp-denied", AgentGrok, noSession, acpPermissionTool{Kind: "other", Name: "search_tool", RawInput: map[string]any{"variant": "SearchTool"}}, false},
+		{"grok-project-mcp-denied", AgentGrok, base, acpPermissionTool{Kind: "other", RawInput: map[string]any{"variant": "UseTool", "tool_name": "proj__ping"}}, false},
+		{"grok-execute-denied-even-yolo", AgentGrok, base, acpPermissionTool{Kind: "execute", RawInput: map[string]any{"command": "echo hi"}}, false},
+		{"grok-read-denied", AgentGrok, base, acpPermissionTool{Kind: "read", Name: "view_file"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := acpShouldApproveTool(tc.provider, tc.cfg, tc.tool); got != tc.want {
+				t.Fatalf("acpShouldApproveTool(%s, %+v) = %t, want %t", tc.provider, tc.tool, got, tc.want)
+			}
+		})
+	}
+}

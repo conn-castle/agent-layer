@@ -320,6 +320,7 @@ func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolR
 		return nil, nil, err
 	}
 	options.Reservations = nil
+	options.Sandboxes = nil
 	options.Server = s.serverCode()
 	return nil, options, nil
 }

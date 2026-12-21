@@ -199,7 +199,7 @@ func runACPDispatch(
 	initResp, err := client.call(acpMethodInitialize, map[string]any{
 		"protocolVersion":    acpProtocolVersion,
 		"clientCapabilities": map[string]any{},
-		"clientInfo": map[string]any{
+		jsonClientInfoKey: map[string]any{
 			"name":    acpClientName,
 			"version": acpClientVersion,
 		},
@@ -473,7 +473,7 @@ func (c *acpClient) callPrompt(sessionID string, prompt string) (json.RawMessage
 	return c.call(acpMethodSessionPrompt, map[string]any{
 		jsonSessionIDCamelKey: sessionID,
 		jsonPromptKey: []map[string]any{
-			{"type": jsonTextKey, jsonTextKey: prompt},
+			{jsonTypeKey: jsonTextKey, jsonTextKey: prompt},
 		},
 	}, acpPromptTimeout)
 }
@@ -605,7 +605,7 @@ func (c *acpClient) openSession(command providerCommand) (string, error) {
 	if command.RunMode == dispatchModeResume {
 		raw, err := c.call(acpMethodSessionResume, map[string]any{
 			jsonSessionIDCamelKey: command.SessionID,
-			"cwd":                 c.cfg.WorkDir,
+			jsonCwdKey:            c.cfg.WorkDir,
 			jsonMCPServersKey:     mcpSpecs,
 		}, acpHandshakeTimeout)
 		if err != nil {
@@ -624,7 +624,7 @@ func (c *acpClient) openSession(command providerCommand) (string, error) {
 		return command.SessionID, nil
 	}
 	raw, err := c.call(acpMethodSessionNew, map[string]any{
-		"cwd":             c.cfg.WorkDir,
+		jsonCwdKey:        c.cfg.WorkDir,
 		jsonMCPServersKey: mcpSpecs,
 	}, acpHandshakeTimeout)
 	if err != nil {
@@ -893,7 +893,7 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 	case "tool_call", "tool_call_update":
 		if id := envelope.Update.ToolCallID; id != "" {
 			switch strings.ToLower(strings.TrimSpace(envelope.Update.Status)) {
-			case "completed", "failed", "cancelled", "canceled":
+			case dispatchStateCompleted, dispatchStateFailed, dispatchStateCancelled, "canceled":
 				c.evictToolCall(id)
 			default:
 				c.cacheToolCall(id, trimACPPermissionToolForCache(acpPermissionTool{

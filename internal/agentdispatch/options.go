@@ -23,6 +23,9 @@ type OptionsResponse struct {
 	// Reservations describes CLI reservation features supported by this binary.
 	// It is omitted on MCP responses because reservations are CLI-only.
 	Reservations *ReservationOptions `json:"reservations,omitempty"`
+	// Sandboxes describes CLI sandbox modes supported on this host.
+	// It is omitted on MCP responses because sandbox selection is CLI-only.
+	Sandboxes *SandboxOptions `json:"sandboxes,omitempty"`
 	// Server is present only on MCP responses, describing the long-lived process.
 	Server *ServerCode `json:"server,omitempty"`
 }
@@ -31,6 +34,12 @@ type OptionsResponse struct {
 type ReservationOptions struct {
 	Start    bool `json:"start"`
 	Continue bool `json:"continue"`
+}
+
+// SandboxOptions describes the CLI sandbox modes supported on this host.
+type SandboxOptions struct {
+	Host     CapabilityOption `json:"host"`
+	Isolated CapabilityOption `json:"isolated"`
 }
 
 // ServerCode identifies the code serving MCP requests, independently of providers.
@@ -139,7 +148,14 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 		return nil, err
 	}
 	versionLookup := req.VersionLookup
-	var agents []AgentOption
+	var (
+		agents      []AgentOption
+		isolatedCap CapabilityOption
+		wg          sync.WaitGroup
+	)
+	wg.Go(func() {
+		isolatedCap = probeIsolatedSandbox(ctx, lookPath)
+	})
 	if policy.active {
 		agents = policy.buildTargetOptions(ctx, project.Config, lookPath, versionLookup)
 	} else {
@@ -149,9 +165,14 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 			versionLookup,
 		)
 	}
+	wg.Wait()
 	options := &OptionsResponse{
 		Agents:       agents,
 		Reservations: &ReservationOptions{Start: true, Continue: true},
+		Sandboxes: &SandboxOptions{
+			Host:     CapabilityOption{Supported: true},
+			Isolated: isolatedCap,
+		},
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

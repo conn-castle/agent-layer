@@ -1091,7 +1091,7 @@ func readSessionMCPProcsLocked(rtDir string) (sessionMCPProcsDocument, error) {
 // closeAndTerminateSessionMCPProcesses fences any new session MCP wrapper
 // starts for runDir and terminates every tracked session MCP process group,
 // returning non-nil if any tracked group could not be proven stopped.
-func closeAndTerminateSessionMCPProcesses(runDir string, grace time.Duration) error {
+func closeAndTerminateSessionMCPProcesses(runDir string) error {
 	if runDir == "" {
 		return nil
 	}
@@ -1122,7 +1122,7 @@ func closeAndTerminateSessionMCPProcesses(runDir string, grace time.Duration) er
 	}
 	var errs []error
 	for _, proc := range procs {
-		if err := terminateSessionMCPProcess(proc, grace); err != nil {
+		if err := terminateSessionMCPProcess(proc, providerTerminationGrace); err != nil {
 			errs = append(errs, err)
 		}
 	}

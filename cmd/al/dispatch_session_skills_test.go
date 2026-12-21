@@ -38,8 +38,18 @@ func TestDispatchCLISessionSkillsFlagsAndOptions(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &options); err != nil {
 		t.Fatalf("decode options JSON: %v", err)
 	}
-	if len(options) != 2 || options["agents"] == nil || options["reservations"] == nil {
-		t.Fatalf("expected only agents and reservations in dispatch options: %s", stdout.Bytes())
+	if len(options) != 3 || options["agents"] == nil || options["reservations"] == nil || options["sandboxes"] == nil {
+		t.Fatalf("expected agents, reservations, and sandboxes in dispatch options: %s", stdout.Bytes())
+	}
+	var sandboxes agentdispatch.SandboxOptions
+	if err := json.Unmarshal(options["sandboxes"], &sandboxes); err != nil {
+		t.Fatal(err)
+	}
+	if !sandboxes.Host.Supported || sandboxes.Host.Reason != "" {
+		t.Errorf("options.sandboxes.host = %+v, want supported=true", sandboxes.Host)
+	}
+	if !sandboxes.Isolated.Supported && sandboxes.Isolated.Reason == "" {
+		t.Errorf("options.sandboxes.isolated unsupported without reason: %+v", sandboxes.Isolated)
 	}
 	var agents []agentdispatch.AgentOption
 	if err := json.Unmarshal(options["agents"], &agents); err != nil {
@@ -65,6 +75,8 @@ func TestDispatchCLISessionSkillsFlagsAndOptions(t *testing.T) {
 		{"duplicate-allow", []string{"start", "--agent", "codex", "--allow-skill", "alpha", "--allow-skill", "alpha", "--prompt", "hi"}, "duplicate"},
 		{"unknown-allow", []string{"start", "--agent", "codex", "--allow-skill", "nope", "--prompt", "hi"}, "unknown allowed skill"},
 		{"excluded-skill", []string{"start", "--agent", "codex", "--no-skills", "--skill", "alpha", "--prompt", "hi"}, "cannot be used"},
+		{"invalid-sandbox", []string{"start", "--agent", "codex", "--sandbox", "bogus", "--prompt", "hi"}, "invalid --sandbox"},
+		{"empty-sandbox", []string{"start", "--agent", "codex", "--sandbox", "", "--prompt", "hi"}, "--sandbox cannot be empty"},
 	} {
 		_, stderrText, code := runDispatchCLI(t, tc.args...)
 		if code != agentdispatch.ExitUsage || !strings.Contains(stderrText, tc.want) {

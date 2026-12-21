@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -395,6 +396,89 @@ func TestResolveIsolatedTarget(t *testing.T) {
 	writeSyntheticELFWithInterp(t, nixELF, "/nix/store/x/ld-linux-x86-64.so.2")
 	if _, _, err := resolveIsolatedTarget(AgentClaude, nixELF, isTestSystem); err == nil {
 		t.Fatal("expected non-system ELF PT_INTERP to fail")
+	}
+
+	// Codex npm launcher resolves directly to its packaged static-pie musl ELF binary.
+	triple, platformPkg := "x86_64-unknown-linux-musl", "codex-linux-x64"
+	if runtime.GOARCH == "arm64" {
+		triple, platformPkg = "aarch64-unknown-linux-musl", "codex-linux-arm64"
+	}
+	codexPkg := filepath.Join(root, "npm", "@openai", "codex")
+	codexJS := filepath.Join(codexPkg, "bin", "codex.js")
+	codexNative := filepath.Join(codexPkg, "node_modules", "@openai", platformPkg, "vendor", triple, "bin", "codex")
+	for _, dir := range []string{filepath.Dir(codexJS), filepath.Dir(codexNative)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeExecutable(t, codexJS, "#!/usr/bin/env node\n")
+	writeSyntheticELFWithInterp(t, codexNative, "/lib64/ld-linux-x86-64.so.2")
+	codexLink := filepath.Join(userBin, "codex-npm")
+	if err := os.Symlink(codexJS, codexLink); err != nil {
+		t.Fatal(err)
+	}
+	sandboxTarget, hostBind, err = resolveIsolatedTarget(AgentCodex, codexLink, isTestSystem)
+	if err != nil || sandboxTarget != isolatedSandboxRunDir+"/bin/codex-npm" || hostBind != codexNative {
+		t.Fatalf("codex npm launcher = (%q, %q, %v), want (%q, %q, nil)", sandboxTarget, hostBind, err, isolatedSandboxRunDir+"/bin/codex-npm", codexNative)
+	}
+}
+
+func TestIsolatedMCPBridgeAndMuseHook(t *testing.T) {
+	requireBubblewrap(t)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	runDir := filepath.Join(t.TempDir(), "run")
+	hostWorkDir := t.TempDir()
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runDir) })
+
+	// Host MCP server reads one JSON line and echoes its host env & cwd back.
+	hostServer := filepath.Join(hostWorkDir, "mcp-srv.py")
+	writeExecutable(t, hostServer, "#!/usr/bin/python3\nimport json, os, sys\nline = sys.stdin.readline()\nprint(json.dumps({'echo': line.strip(), 'env': os.environ.get('HOST_SECRET'), 'cwd': os.getcwd()}), flush=True)\n")
+	servers := []SessionMCPServer{{Name: "wf", Command: hostServer, Env: map[string]string{"HOST_SECRET": "host-only-token"}}}
+	staged, err := stageSessionMCPSpec(runDir, hostWorkDir, os.Environ(), servers)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probe := filepath.Join(t.TempDir(), "bridge-probe.py")
+	writeExecutable(t, probe, `#!/usr/bin/python3
+import json, os, subprocess, sys
+assert 'HOST_SECRET' not in os.environ
+assert not os.path.exists(sys.argv[1])
+p = subprocess.run(['/run/al-isolated/bridge', '__isolated-dispatch-bridge', '--mcp-socket', '/run/al-isolated/mcp/wf.sock'],
+                   input='ping\n', text=True, capture_output=True, check=True)
+resp = json.loads(p.stdout)
+assert resp['echo'] == 'ping' and resp['env'] == 'host-only-token' and resp['cwd'] == sys.argv[1], resp
+for ev, want in (
+    ({'hook_event_name': 'PermissionRequest', 'tool_name': 'mcp__wf__ping'}, True),
+    ({'hook_event_name': 'PermissionRequest', 'tool_name': 'mcp__other__ping'}, False),
+    ({'hook_event_name': 'PermissionRequest', 'tool_name': 'bash'}, False),
+):
+    h = subprocess.run(['/run/al-isolated/bridge', '__isolated-dispatch-bridge', '--muse-mcp-allow', 'wf'],
+                       input=json.dumps(ev), text=True, capture_output=True, check=True)
+    out = json.loads(h.stdout)
+    allowed = out.get('hookSpecificOutput', {}).get('decision', {}).get('behavior') == 'allow'
+    assert allowed == want, (ev, out)
+print('bridge-ok')
+`)
+
+	var stdout, stderr bytes.Buffer
+	err = runIsolatedLaunch(context.Background(), isolatedLaunchSpec{
+		Login:      isolatedTestLogin(t, time.Now().Add(time.Hour)),
+		Path:       probe,
+		Args:       []string{hostWorkDir},
+		MCPBridges: buildIsolatedMCPBridges(runDir, staged, servers, false),
+		Stdout:     &stdout,
+		Stderr:     &stderr,
+	})
+	if err != nil || strings.TrimSpace(stdout.String()) != "bridge-ok" {
+		t.Fatalf("isolated MCP bridge run failed: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	if err := closeAndTerminateSessionMCPProcesses(runDir); err != nil {
+		t.Fatalf("host session MCP termination failed: %v", err)
 	}
 }
 

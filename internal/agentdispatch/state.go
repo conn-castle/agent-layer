@@ -65,6 +65,8 @@ type Session struct {
 	ReasoningEffort           string             `json:"reasoning_effort,omitempty"`
 	TargetPinned              bool               `json:"target_pinned,omitempty"`
 	MaxDepth                  int                `json:"max_depth,omitempty"`
+	Sandbox                   string             `json:"sandbox,omitempty"`
+	IsolatedHomeID            string             `json:"isolated_home_id,omitempty"`
 	ProviderSessionID         string             `json:"provider_session_id,omitempty"`
 	SessionMCPID              string             `json:"session_mcp_id,omitempty"`
 	SessionMCPDigest          string             `json:"session_mcp_digest,omitempty"`
@@ -92,6 +94,7 @@ type RunRecord struct {
 	ReasoningEffort         string     `json:"reasoning_effort,omitempty"`
 	Role                    string     `json:"role,omitempty"`
 	Skill                   string     `json:"skill,omitempty"`
+	Sandbox                 string     `json:"sandbox,omitempty"`
 	Mode                    string     `json:"mode"`
 	State                   string     `json:"state"`
 	RecoveryState           string     `json:"recovery_state"`
@@ -230,6 +233,7 @@ func createDispatchRun(root string, agent string, version string, mode string, s
 		ProviderSessionID: session.ProviderSessionID,
 		Agent:             agent,
 		ProviderVersion:   version,
+		Sandbox:           persistedSandbox(session.Sandbox),
 		Mode:              mode,
 		State:             dispatchStatePending,
 		RecoveryState:     recoveryRetrySafe,
@@ -815,6 +819,17 @@ func loadSession(root string, name string) (Session, error) {
 	if session.Name != name || !validDispatchName(session.Name) || (!isProvider(session.Agent) && !unclaimedReservation) || session.MaxDepth < 0 {
 		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q is invalid", name))
 	}
+	if err := validatePersistedSandbox(session.Sandbox); err != nil {
+		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid sandbox: %v", name, err))
+	}
+	if unclaimedReservation && session.Sandbox != "" {
+		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q is reserved with non-empty sandbox %q", name, session.Sandbox))
+	}
+	if session.IsolatedHomeID != "" {
+		if effectiveSandbox(session.Sandbox) != SandboxIsolated || parseUUID(session.IsolatedHomeID) != nil {
+			return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid isolated_home_id %q", name, session.IsolatedHomeID))
+		}
+	}
 	if session.SessionSkills != nil {
 		normalized, syntaxErr := validateSessionSkillsSyntax(session.SessionSkills)
 		if syntaxErr != nil {
@@ -982,6 +997,9 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 		}
 		if session.SessionMCPID != "" && parseUUID(session.SessionMCPID) == nil {
 			_ = removePrivateSessionMCPServers(root, session.SessionMCPID)
+		}
+		if session.IsolatedHomeID != "" && parseUUID(session.IsolatedHomeID) == nil {
+			_ = removePrivateIsolatedHome(root, session.IsolatedHomeID)
 		}
 		if session.Agent == AgentMuse && session.ProviderSessionID != "" {
 			if err := musepolicy.RemoveSessionMCPGrant(root, session.ProviderSessionID); err != nil {
@@ -1259,6 +1277,9 @@ func validateRunRecord(record RunRecord) error {
 		if record.State != dispatchStateFailed && record.State != dispatchStateInterrupted {
 			return exitError(ExitConfig, fmt.Sprintf("dispatch run %q in state %q cannot record failure kind %q", record.ID, record.State, record.FailureKind))
 		}
+	}
+	if err := validatePersistedSandbox(record.Sandbox); err != nil {
+		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has invalid sandbox: %v", record.ID, err))
 	}
 	return nil
 }

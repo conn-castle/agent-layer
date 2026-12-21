@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/conn-castle/agent-layer/internal/quota"
 )
 
 type captureWriter struct {
@@ -120,10 +123,11 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		current.AgentLayerBuild = run.Record.AgentLayerBuild
 		current.MuseRecovery = run.Record.MuseRecovery
 		current.ProviderLaunchIntent = true
-		// Direct commands have access to the prompt at Start. ACP only
-		// exchanges setup messages until the prompt request is fenced.
+		// Direct commands have access to the prompt at Start. ACP and isolated
+		// Codex app-server only exchange setup messages until the prompt
+		// request is fenced.
 		current.PromptDelivery = statusUnknown
-		if command.UseACP {
+		if command.fencesPromptBeforeSend() {
 			current.PromptDelivery = promptNotDelivered
 		}
 		current.Revision++
@@ -221,17 +225,25 @@ func executeProvider(
 	return executeProviderWithTermination(command, prompt, run, root, newCommand, persist, newStartedProviderTermination)
 }
 
-// ACP reports text only for the active prompt of its own session.
+func (command providerCommand) usesInteractiveStdin() bool {
+	return command.UseACP || command.UseCodexAppServer
+}
+
+func (command providerCommand) fencesPromptBeforeSend() bool {
+	return command.UseACP || command.UseCodexAppServer
+}
+
+// ACP and isolated Codex report text only for the active prompt of their own session.
 func (command providerCommand) progressProvesDelivery(activity string) bool {
-	return (command.Provider == AgentCodex && activity == "turn.started") || (command.UseACP && activity == textDeltaActivity)
+	return (command.Provider == AgentCodex && activity == "turn.started") || (command.fencesPromptBeforeSend() && activity == textDeltaActivity)
 }
 
 func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous, id string) error {
 	switch {
-	case command.UseACP && loadErr != nil:
+	case command.fencesPromptBeforeSend() && loadErr != nil:
 		return loadErr
-	case command.UseACP && (current.LaunchFenced || current.PromptDelivery != promptNotDelivered || !current.ProviderLaunchIntent):
-		return exitError(ExitUnavailable, "ACP prompt handoff is no longer authorized")
+	case command.fencesPromptBeforeSend() && (current.LaunchFenced || current.PromptDelivery != promptNotDelivered || !current.ProviderLaunchIntent):
+		return exitError(ExitUnavailable, "provider prompt handoff is no longer authorized")
 	case id == "":
 		return errors.New("provider returned an empty session ID")
 	case previous != "" && previous != id:
@@ -240,6 +252,27 @@ func (command providerCommand) validateSessionEvent(current RunRecord, loadErr e
 		return errors.New("provider returned a session ID different from the requested conversation")
 	}
 	return nil
+}
+
+func buildProviderExecCmd(command providerCommand, root string, newCommand CommandFactory) (*exec.Cmd, func() error, error) {
+	if command.Isolated != nil {
+		cmd, isoCleanup, err := prepareIsolatedLaunch(context.Background(), *command.Isolated)
+		if err != nil {
+			var credErr *quota.IsolatedCredentialError
+			if errors.As(err, &credErr) {
+				return nil, nil, wrapExitError(ExitTargetFailure, credErr.Error(), err)
+			}
+			return nil, nil, wrapExitError(ExitUnavailable, err.Error(), err)
+		}
+		return cmd, isoCleanup, nil
+	}
+	cmd := newCommand(command.Path, command.Args...)
+	cmd.Dir = command.WorkDir
+	if cmd.Dir == "" {
+		cmd.Dir = root
+	}
+	cmd.Env = command.Env
+	return cmd, nil, nil
 }
 
 func executeProviderWithTermination(
@@ -284,17 +317,18 @@ func executeProviderWithTermination(
 		defer func() { _ = lineage.Close() }()
 	}
 
-	cmd := newCommand(command.Path, command.Args...)
-	cmd.Dir = command.WorkDir
-	if cmd.Dir == "" {
-		cmd.Dir = root
+	cmd, isoCleanup, err := buildProviderExecCmd(command, root, newCommand)
+	if err != nil {
+		return executionResult{}, err
 	}
-	cmd.Env = command.Env
+	if isoCleanup != nil {
+		defer func() { _ = isoCleanup() }()
+	}
 	var acpStdinRead, acpStdinWrite *os.File
-	if command.UseACP {
+	if command.usesInteractiveStdin() {
 		acpStdinRead, acpStdinWrite, err = os.Pipe()
 		if err != nil {
-			return executionResult{}, wrapExitError(ExitTargetFailure, "open dispatch ACP stdin", err)
+			return executionResult{}, wrapExitError(ExitTargetFailure, "open dispatch provider stdin", err)
 		}
 		defer func() { _ = acpStdinRead.Close() }()
 		defer func() { _ = acpStdinWrite.Close() }()
@@ -519,9 +553,9 @@ func executeProviderWithTermination(
 				}
 				return persistErr
 			}
-			if command.UseACP {
+			if command.fencesPromptBeforeSend() {
 				// The synchronous session event is the last step before
-				// session/prompt. The revision-checked write below must
+				// sending the prompt. The revision-checked write below must
 				// revoke non-delivery before any prompt bytes can escape.
 				run.Record.PromptDelivery = statusUnknown
 			}
@@ -606,9 +640,12 @@ func executeProviderWithTermination(
 			return consume(event)
 		}
 		var err error
-		if command.UseACP {
+		switch {
+		case command.UseACP:
 			err = runACPDispatch(acpStdinWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
-		} else {
+		case command.UseCodexAppServer:
+			err = runCodexIsolatedDispatch(acpStdinWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
+		default:
 			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {
 				encoded, marshalErr := json.Marshal(evidence)
 				if marshalErr != nil {
@@ -657,7 +694,10 @@ func executeProviderWithTermination(
 		sessionMCPOnce.Do(func() {
 			go func() {
 				defer close(sessionMCPDone)
-				sessionMCPErr = closeAndTerminateSessionMCPProcesses(run.Dir, providerTerminationGrace)
+				if isoCleanup != nil {
+					_ = isoCleanup()
+				}
+				sessionMCPErr = closeAndTerminateSessionMCPProcesses(run.Dir)
 			}()
 		})
 	}
@@ -894,7 +934,7 @@ func awaitProviderCompletion(
 			snapshot := providerLifecycleSnapshot{Trigger: wait.shutdownTrigger, TriggeredAt: wait.triggeredAt, Deadline: wait.deadlineAt, LeaderReaped: wait.reaped, LeaderReapedKnown: true, LeaderObservation: processStatus(leaderPID, leaderStart), TerminationRequested: termination.hasRequested()}
 			if wait.reaped {
 				if wait.waitErr == nil {
-					snapshot.ExitStatus = "success"
+					snapshot.ExitStatus = jsonSuccessKey
 				} else {
 					snapshot.ExitStatus = "nonzero"
 				}

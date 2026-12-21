@@ -73,6 +73,15 @@ const (
 	jsonMethodKey                   = "method"
 	jsonParamsKey                   = "params"
 	jsonSessionIDCamelKey           = "sessionId"
+	jsonClientInfoKey               = "clientInfo"
+	jsonCwdKey                      = "cwd"
+	jsonSuccessKey                  = "success"
+	jsonErrorMessageKey             = "errorMessage"
+	codexInputTextType              = "inputText"
+	musePermRequestHookEvent        = "PermissionRequest"
+	stdioFlag                       = "--stdio"
+	jsonFlag                        = "--json"
+	acpKindMCP                      = "mcp"
 	grokSandboxEnv                  = "GROK_SANDBOX"
 )
 
@@ -125,6 +134,9 @@ type providerCommand struct {
 	SessionMCPServers    []string
 	UseACP               bool
 	ACP                  *acpLaunchConfig
+	UseCodexAppServer    bool
+	CodexIsolated        *codexIsolatedConfig
+	Isolated             *isolatedLaunchSpec
 }
 
 type providerEvent struct {
@@ -257,8 +269,10 @@ func requireSupportedVersion(path string, agent string, lookup func(string, stri
 }
 
 type sessionOverrides struct {
-	MCP    []SessionMCPServer
-	Skills *[]string
+	MCP            []SessionMCPServer
+	Skills         *[]string
+	Sandbox        string
+	IsolatedHomeID string
 }
 
 func buildProviderCommand(
@@ -298,7 +312,7 @@ func buildProviderCommandForSession(
 	if len(prompt) > MaxStdinPromptBytes {
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("dispatch prompt is %d bytes; the maximum is %d bytes", len(prompt), MaxStdinPromptBytes))
 	}
-	if err := validateSessionMCPServersForProject(project, target, overrides.MCP); err != nil {
+	if err := validateSessionMCPServersForSandbox(project, target, overrides.MCP, overrides.Sandbox); err != nil {
 		return providerCommand{}, err
 	}
 	if _, err := validateSessionSkills(project, target, overrides.Skills, "", false); err != nil {
@@ -307,6 +321,9 @@ func buildProviderCommandForSession(
 	effectiveWorkDir := workDir
 	if effectiveWorkDir == "" {
 		effectiveWorkDir = project.EffectiveWorkspaceRoot()
+	}
+	if effectiveSandbox(overrides.Sandbox) == SandboxIsolated {
+		return buildIsolatedProviderCommand(target, project, effectiveWorkDir, env, prompt, model, effort, targetPinned, mode, sessionID, overrides, run)
 	}
 	policy, err := loadBenchmarkPolicy(env)
 	if err != nil {
@@ -463,7 +480,7 @@ func checkFreshLogin(command providerCommand, project *config.ProjectConfig) err
 	defer cancel()
 	args := []string{"login", "status"}
 	if command.Provider == AgentClaude {
-		args = []string{"auth", "status", "--json"}
+		args = []string{"auth", "status", jsonFlag}
 	}
 	cmd := exec.CommandContext(ctx, command.Path, args...) // #nosec G204 -- same provider as dispatch.
 	cmd.Dir, cmd.Env, cmd.WaitDelay = command.WorkDir, command.Env, time.Second
@@ -503,7 +520,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 	if mode == dispatchModeResume {
 		args = append(args, "resume")
 	}
-	args = append(args, "--json")
+	args = append(args, jsonFlag)
 	if mode == dispatchModeResume {
 		args = append(args, sessionID)
 	}
@@ -568,7 +585,7 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	if err != nil {
 		return providerCommand{}, wrapExitError(ExitConfig, "prepare Antigravity launch", err)
 	}
-	args := append([]string{"acp", "--stdio"}, baseArgs...)
+	args := append([]string{"acp", stdioFlag}, baseArgs...)
 	if project.Config.Approvals.Mode != config.ApprovalModeYOLO {
 		args = append(args, "--sandbox")
 	}
@@ -672,7 +689,7 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 	if err != nil {
 		return providerCommand{}, err
 	}
-	args := []string{execSubcommand, "--json", promptFileFlag, promptPath, "--workspace", project.EffectiveWorkspaceRoot(), "--trust-workspace", "--session-id", sessionID, "--user-input-auto-resolve"}
+	args := []string{execSubcommand, jsonFlag, promptFileFlag, promptPath, "--workspace", project.EffectiveWorkspaceRoot(), "--trust-workspace", "--session-id", sessionID, "--user-input-auto-resolve"}
 	resolvedModel := resolveSetting(model, project.Config.Agents.Muse.Model, !targetPinned)
 	args = appendFlag(args, "--model", resolvedModel)
 	resolvedEffort := resolveSetting(effort, project.Config.Agents.Muse.ReasoningEffort, !targetPinned)
@@ -773,7 +790,7 @@ func claudeAssistantTurn(record structuredRecord) bool {
 		return false
 	}
 	for _, block := range record.Claude.Content {
-		if block.Type.Value == "text" || block.Type.Value == "tool_use" {
+		if block.Type.Value == jsonTextKey || block.Type.Value == "tool_use" {
 			return true
 		}
 	}
@@ -870,7 +887,7 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 		_, denied := mapValueV013(fields, permissionDenialsKey)
 		isErr, _ := fields["is_error"].(bool)
 		turnsOK := !claude.NumTurns.Present || (claude.NumTurns.Valid && (claude.NumTurns.Value == "0" || claude.NumTurns.Value == "1"))
-		rejected := t.authFailedSeen && isErr && fields["subtype"] == "success" && !denied && turnsOK &&
+		rejected := t.authFailedSeen && isErr && fields["subtype"] == jsonSuccessKey && !denied && turnsOK &&
 			len(events) == 1 && events[0].Kind == eventFailure
 		if rejected {
 			events[0].preExecutionRejection = true
@@ -1169,7 +1186,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse terminal conflicts with authoritative recovered state"}}
 	}
 	usage := m.usage()
-	if payloadType != "run.terminal.completed" || terminal != "completed" {
+	if payloadType != "run.terminal.completed" || terminal != dispatchStateCompleted {
 		reason, _ := payload[jsonReasonKey].(string)
 		if reason == "" {
 			reason = "Muse reported terminal state " + terminal

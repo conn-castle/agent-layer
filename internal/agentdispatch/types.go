@@ -10,6 +10,15 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
+	"github.com/conn-castle/agent-layer/internal/quota"
+)
+
+const (
+	// SandboxHost runs providers directly on the host workspace (default).
+	SandboxHost = "host"
+	// SandboxIsolated runs providers in a Linux Bubblewrap sandbox with no host
+	// workspace access, narrow provider-domain networking, and stripped auth.
+	SandboxIsolated = "isolated"
 )
 
 const (
@@ -143,6 +152,10 @@ func failureKindFromError(err error) string {
 	if errors.As(err, &rpcErr) && rpcErr.Code == acpRPCAuthRequired {
 		return FailureKindAuthRequired
 	}
+	var credErr *quota.IsolatedCredentialError
+	if errors.As(err, &credErr) && (credErr.Status == "credentials_unavailable" || credErr.Status == "login_expired") {
+		return FailureKindAuthRequired
+	}
 	return ""
 }
 
@@ -171,6 +184,7 @@ type runOptions struct {
 	Model                     string
 	ReasoningEffort           string
 	Skill                     string
+	Sandbox                   string
 	Prompt                    string
 	SessionMCPServers         []SessionMCPServer
 	SessionSkills             *[]string
@@ -199,6 +213,9 @@ type StartOptions struct {
 	ReasoningEffort string
 	Role            string
 	Skill           string
+	// Sandbox selects the execution sandbox ("host" default, or "isolated").
+	// CLI-only; persisted on the conversation only when non-default.
+	Sandbox string
 	// AllowedSkills restricts which configured repository skills load for this
 	// conversation: nil loads all configured repo skills (default), a pointer to
 	// an empty slice disables all repo skills, and a non-empty list allows only

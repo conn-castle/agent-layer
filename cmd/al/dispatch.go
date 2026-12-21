@@ -191,7 +191,7 @@ func newDispatchReserveCmd() *cobra.Command {
 }
 
 func newDispatchStartCmd() *cobra.Command {
-	var agent, model, effort, role, skill, prompt, promptFile, reservation string
+	var agent, model, effort, role, skill, prompt, promptFile, reservation, sandbox string
 	var maxDepth int
 	var mcpConfigs, allowSkills []string
 	var noSkills bool
@@ -204,13 +204,16 @@ func newDispatchStartCmd() *cobra.Command {
 			if noSkills && cmd.Flags().Changed("allow-skill") {
 				return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitUsage, Message: "--no-skills cannot be combined with --allow-skill"})
 			}
+			if cmd.Flags().Changed("sandbox") && strings.TrimSpace(sandbox) == "" {
+				return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitUsage, Message: "--sandbox cannot be empty (supported: host, isolated)"})
+			}
 			roots, workingDir, err := resolveProjectRootsAndWorkingDir()
 			if err != nil {
 				return err
 			}
 			opts := agentdispatch.StartOptions{
 				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot, WorkDir: workingDir, Agent: agent, Model: model,
-				ReasoningEffort: effort, Role: role, Skill: skill, Prompt: prompt, PromptFile: promptFile,
+				ReasoningEffort: effort, Role: role, Skill: skill, Sandbox: sandbox, Prompt: prompt, PromptFile: promptFile,
 				MCPConfigs: mcpConfigs,
 				Stdout:     cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Env: os.Environ(),
 			}
@@ -244,6 +247,7 @@ func newDispatchStartCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&noSkills, "no-skills", false, messages.DispatchNoSkillsFlag)
 	cmd.Flags().IntVar(&maxDepth, "max-depth", 0, messages.DispatchMaxDepthFlag)
 	cmd.Flags().StringVar(&reservation, "reservation", "", messages.DispatchReservationFlag)
+	cmd.Flags().StringVar(&sandbox, "sandbox", "", messages.DispatchSandboxFlag)
 	cmd.Flags().StringArrayVar(&mcpConfigs, "mcp-config", nil, messages.DispatchMCPConfigFlag)
 	addDispatchPromptFlags(cmd, &prompt, &promptFile)
 	return cmd

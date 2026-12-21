@@ -133,6 +133,7 @@ al dispatch reserve [--continue <handle>]
 al dispatch start --agent <agent> [--model <model>] \
   [--reasoning-effort <effort>] [--role <role>] [--skill <skill>] \
   [--allow-skill <name>... | --no-skills] \
+  [--sandbox host|isolated] \
   [--max-depth <N>] [--reservation <handle>] [--mcp-config <path>]... \
   (--prompt <text> | --prompt-file <path>)
 
@@ -149,7 +150,11 @@ al dispatch cancel <handle-or-invocation-id>
 ```
 
 `options` returns the known dispatch agents, their current availability, configured
-defaults, and supported model and reasoning-effort overrides.
+defaults, and supported model and reasoning-effort overrides. The CLI
+`al dispatch options` output also includes a top-level `sandboxes` object
+reporting `host` (always supported) and `isolated` (supported only on Linux with
+a working `bwrap`, with an unavailable `reason` otherwise); MCP
+`dispatch_options` omits `sandboxes`.
 
 Run `al inspect` to list effective instructions and skills. For skill filters, use names from `al inspect --json` where `skills[].status` is `active`. Project skills shadow same-name User Config skills. User instructions precede project instructions, with separate ordering in each scope.
 
@@ -357,9 +362,44 @@ while overlay `config.toml` and `skills.json` files remain temporary
 per-invocation merged settings recreated on each launch.
 
 `continue` uses the conversation's existing agent, model, reasoning effort,
-effective `max_depth` cap, session-scoped MCP servers, session-scoped skills,
-and provider context. It requires exactly one new
+effective `max_depth` cap, sandbox mode, session-scoped MCP servers,
+session-scoped skills, and provider context. It requires exactly one new
 prompt source and returns immediately after starting the next invocation.
+
+### Isolated sandbox mode (`--sandbox isolated`)
+
+CLI callers can run untrusted judgment turns inside a Linux Bubblewrap
+(`bwrap`) sandbox by passing `--sandbox isolated` to `al dispatch start`
+(omitted or `--sandbox host` selects normal host execution; invalid values fail
+with exit 64). `--sandbox` is CLI-only and composes with `--reservation`,
+`--mcp-config`, `--allow-skill`, and `--no-skills`.
+
+- **Fail-closed preflight:** `isolated` never downgrades to `host`. Non-Linux
+  hosts, missing or unusable `bwrap`, unsupported provider binary layouts, or
+  missing/expired subscription credentials fail before launching the provider
+  (expired or missing logins report `failure_kind: "auth_required"`).
+- **Zero host filesystem & narrow egress:** The provider runs in an isolated
+  Linux namespace with an empty `/workspace`, no inherited host environment, a
+  stripped in-memory subscription token mounted read-only, and a host CONNECT
+  proxy restricted to port 443 of that provider's first-party inference host.
+- **Explicit tools & skills only:** Built-in shell, filesystem, web, memory,
+  subagent, and account-connector tools are disabled across all five providers
+  (`claude`, `codex`, `antigravity`, `grok`, and `muse`). Repository skills
+  default to none unless explicitly listed with `--allow-skill`. Attached
+  `--mcp-config` servers remain strictly on the host behind the existing
+  `al __dispatch-session-mcp` wrapper (bridged over per-server Unix sockets for
+  Claude, Antigravity, Grok, and Muse, or invoked via Codex `app-server`
+  `isolatedDynamicTools: true` dynamic tool calls). Muse's `muse serve` approval
+  observer and recovery baseline reader also run inside the isolated sandbox.
+- **Durable state & continuation:** `sandbox` is persisted on conversation
+  mappings and run records only when non-default (`isolated`), keeping `host`
+  state byte-compatible with earlier releases. `al dispatch continue`
+  automatically inherits and enforces the recorded mode (never allowing mode
+  switches and failing closed on unrecognized or inconsistent state). Claude,
+  Antigravity, Grok, and Muse keep a private per-conversation isolated home
+  outside the workspace so `continue` works across turns and is pruned under
+  `dispatch.session_retention_days`. Completed isolated Codex runs use
+  `ephemeral: true` and are marked `not_resumable`.
 
 Headless Claude receives string entries from `[agents.claude.agent_specific.env]`
 in its process environment at startup, including on continuations and reserved

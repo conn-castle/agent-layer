@@ -145,14 +145,27 @@ func readMuseRecoveryBaseline(command providerCommand, root string, read museBas
 func readMuseRecoveryBaselineOnce(command providerCommand, root string, read museBaselineRead) (*museRecoveryBaseline, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), read.timeout)
 	defer cancel()
-	// The deadline is enforced by the watcher goroutine and Kill below, not by this context.
-	// #nosec G204 -- already resolved, version-checked provider executable.
-	cmd := exec.CommandContext(context.Background(), command.Path, "serve")
-	cmd.Dir = command.WorkDir
-	if cmd.Dir == "" {
-		cmd.Dir = root
+	var (
+		cmd        *exec.Cmd
+		isoCleanup func() error
+		err        error
+	)
+	if command.Isolated != nil {
+		cmd, isoCleanup, err = prepareIsolatedLaunch(ctx, museIsolatedServeSpec(command))
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = isoCleanup() }()
+	} else {
+		// The deadline is enforced by the watcher goroutine and Kill below, not by this context.
+		// #nosec G204 -- already resolved, version-checked provider executable.
+		cmd = exec.CommandContext(context.Background(), command.Path, "serve")
+		cmd.Dir = command.WorkDir
+		if cmd.Dir == "" {
+			cmd.Dir = root
+		}
+		cmd.Env = command.Env
 	}
-	cmd.Env = command.Env
 	// A file needs no exec copy goroutine, so a descendant holding stderr never
 	// delays this read. Only this attempt's bytes are scanned on failure.
 	stderr, stderrStart := openMuseBaselineStderr(read.stderrPath)
@@ -365,7 +378,7 @@ func queryMuseRecoveryBaseline(encoder *json.Encoder, decoder *json.Decoder, ses
 func initializeMuseRPC(encoder *json.Encoder, decoder *json.Decoder) error {
 	if err := encoder.Encode(map[string]any{
 		jsonRPCKey: jsonRPCVersion, "id": 1, jsonMethodKey: acpMethodInitialize,
-		jsonParamsKey: map[string]any{"clientInfo": map[string]any{jsonNameKey: "agent_layer", museRPCVersionKey: "1"}, "capabilities": map[string]any{"userInputDialogs": false}},
+		jsonParamsKey: map[string]any{jsonClientInfoKey: map[string]any{jsonNameKey: "agent_layer", museRPCVersionKey: "1"}, "capabilities": map[string]any{"userInputDialogs": false}},
 	}); err != nil {
 		return fmt.Errorf("initialize Muse session observer: %w", err)
 	}

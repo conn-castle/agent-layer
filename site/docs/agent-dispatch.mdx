@@ -76,6 +76,7 @@ Start independent conversations for parallel work. When a completed specialist n
 - [CLI commands](#cli-commands)
 - [Session-scoped MCP servers](#session-scoped-mcp-servers)
 - [Session-scoped skills](#session-scoped-skills)
+- [Isolated sandbox mode](#isolated-sandbox-mode)
 - [Subscription quota](#subscription-quota)
 - [Conversation lifecycle](#conversation-lifecycle)
 - [Results and errors](#results-and-errors)
@@ -179,6 +180,7 @@ al dispatch start --agent codex \
   [--role <role>] \
   [--skill <skill>] \
   [--allow-skill <name>... | --no-skills] \
+  [--sandbox host|isolated] \
   [--max-depth <N>] \
   [--reservation <handle>] \
   [--mcp-config <path>]... \
@@ -200,7 +202,7 @@ al dispatch cancel <handle-or-invocation-id>
 
 `--prompt-file` avoids shell escaping and command-length limits for substantial prompts. Prompt sources are limited to 10 MiB, a named pipe is read until its writer closes, and interrupting the command (or ending the MCP request) before the prompt is read cancels the start or continuation without contacting the provider. `--skill` names a known user-managed or imported Agent Layer skill. Dispatch prepends the target's native skill invocation to the prompt—for example `$review` for Codex or `/review` for another target. The skill must already be projected for that target; run `al sync` if start reports it missing. `dispatch_continue` does not accept a skill.
 
-`continue` retains the conversation's provider, model, reasoning effort, effective `max_depth` cap, session-scoped MCP servers, session-scoped skills, and provider context. It accepts a new prompt only after the current invocation reaches a terminal state.
+`continue` retains the conversation's provider, model, reasoning effort, effective `max_depth` cap, sandbox mode, session-scoped MCP servers, session-scoped skills, and provider context. It accepts a new prompt only after the current invocation reaches a terminal state.
 
 Every successful CLI command writes exactly one JSON object to standard output. Diagnostics go to standard error.
 
@@ -231,6 +233,12 @@ Restrict which effective skills a conversation loads without modifying shared ch
 - **Specific skills:** pass repeatable `--allow-skill <name>` on the CLI (mutually exclusive with `--no-skills`), or `"allowed_skills": ["skill-a", "skill-b"]` in MCP.
 
 `start` validates allowlisted names against effective skills before launch (and rejects `--skill <name>` if excluded by the session skill scope). The scope is persisted on the conversation and reused on every `continue` without rechecking skills removed later (if a previously allowlisted skill is later removed from the composed configuration, any leftover stale projection stays disabled on `continue`), across all five dispatch providers (`codex`, `claude`, `muse`, `grok`, and `antigravity`), reported via `session_skills.supported` in `options`. See [session-scoped skills](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#session-scoped-skills).
+
+### Isolated sandbox mode
+
+CLI callers on Linux with working Bubblewrap (`bwrap`) can pass `--sandbox isolated` to `al dispatch start` (omitted or `--sandbox host` runs normally on the host; `al dispatch options` reports availability under `sandboxes`). `--sandbox` is CLI-only and works with `--reservation`, `--mcp-config`, `--allow-skill`, and `--no-skills`.
+
+In `isolated` mode, Agent Layer launches all five native CLIs (`claude`, `codex`, `antigravity`, `grok`, and `muse`) with zero host filesystem access, stripped in-memory subscription credentials, provider-host-only port-443 CONNECT egress, disabled built-in tools, zero repository skills by default, and host-side bridging for explicitly attached `--mcp-config` servers. Unavailable sandboxes or missing/expired credentials fail closed before provider launch rather than falling back to `host`. `al dispatch continue` inherits the conversation's sandbox mode automatically; Claude, Antigravity, Grok, and Muse retain private per-conversation state outside the workspace for follow-up turns (cleaned up on session retention expiry), while completed isolated Codex runs are ephemeral and non-resumable. See [isolated sandbox details](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#isolated-sandbox-mode---sandbox-isolated).
 
 ### Subscription quota
 

@@ -46,6 +46,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == workerCommand {
 		os.Exit(runTestWorker(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == sessionMCPSubcommand {
+		os.Exit(runTestSessionMCP(os.Args[2:]))
+	}
 	_ = os.Unsetenv(clients.EnvDispatchActive)
 	_ = os.Unsetenv(clients.EnvDispatchMaxDepth)
 	_ = os.Unsetenv(config.EnvBenchmarkWorkspace)
@@ -135,6 +138,23 @@ func runTestWorker(args []string) int {
 	}
 	defer func() { _ = gate.Close() }()
 	if err := RunWorker(*root, *runID, gate); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func runTestSessionMCP(args []string) int {
+	flags := flag.NewFlagSet(sessionMCPSubcommand, flag.ContinueOnError)
+	runDir := flags.String("run-dir", "", "")
+	server := flags.String("server", "", "")
+	spec := flags.String("spec", "", "")
+	digest := flags.String("digest", "", "")
+	verify := flags.Bool("verify-handshake", false, "")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if err := RunSessionMCPServerWithOptions(*runDir, *server, *spec, *digest, *verify); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

@@ -394,9 +394,14 @@ func sessionMCPServerNames(servers []SessionMCPServer) []string {
 // schema invariants, reserved/project collisions, and provider approval policy
 // compatibility before launching a provider or claiming a reservation.
 func validateSessionMCPServersForProject(project *config.ProjectConfig, target targetMeta, servers []SessionMCPServer) error {
+	return validateSessionMCPServersForSandbox(project, target, servers, SandboxHost)
+}
+
+func validateSessionMCPServersForSandbox(project *config.ProjectConfig, target targetMeta, servers []SessionMCPServer, sandbox string) error {
 	if len(servers) == 0 {
 		return nil
 	}
+	isolated := effectiveSandbox(sandbox) == SandboxIsolated
 	if !target.SessionMCPServersSupported {
 		reason := target.SessionMCPServersReason
 		if reason == "" {
@@ -422,28 +427,30 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 	}
 
 	builtInNormalized := strings.ReplaceAll(projection.BuiltInDispatchServerID, "-", "_")
-	projectIDs := make(map[string]struct{}, len(project.Config.MCP.Servers))
-	for _, srv := range project.Config.MCP.Servers {
-		projectIDs[srv.ID] = struct{}{}
-	}
+	projectIDs := make(map[string]struct{})
 	codexPassthroughIDs := make(map[string]struct{})
-	if target.Name == AgentCodex {
-		if raw, ok := project.Config.Agents.Codex.AgentSpecific[config.CodexMCPServersKey].(map[string]any); ok {
-			for id := range raw {
-				codexPassthroughIDs[id] = struct{}{}
+	claudeProjectRules := make(map[string]string)
+	museProjectNormalized := make(map[string]string)
+	if !isolated {
+		for _, srv := range project.Config.MCP.Servers {
+			projectIDs[srv.ID] = struct{}{}
+		}
+		if target.Name == AgentCodex {
+			if raw, ok := project.Config.Agents.Codex.AgentSpecific[config.CodexMCPServersKey].(map[string]any); ok {
+				for id := range raw {
+					codexPassthroughIDs[id] = struct{}{}
+				}
 			}
 		}
-	}
-	claudeProjectRules := make(map[string]string)
-	if target.Name == AgentClaude {
-		for _, id := range projection.EffectiveServerIDs(project.Config, projection.ClientClaude) {
-			claudeProjectRules[projection.ClaudeMCPRule(id)] = id
+		if target.Name == AgentClaude {
+			for _, id := range projection.EffectiveServerIDs(project.Config, projection.ClientClaude) {
+				claudeProjectRules[projection.ClaudeMCPRule(id)] = id
+			}
 		}
-	}
-	museProjectNormalized := make(map[string]string)
-	if target.Name == AgentMuse {
-		for _, id := range projection.EffectiveServerIDs(project.Config, projection.ClientMuse) {
-			museProjectNormalized[strings.ReplaceAll(id, "-", "_")] = id
+		if target.Name == AgentMuse {
+			for _, id := range projection.EffectiveServerIDs(project.Config, projection.ClientMuse) {
+				museProjectNormalized[strings.ReplaceAll(id, "-", "_")] = id
+			}
 		}
 	}
 
@@ -453,6 +460,9 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 		}
 		if strings.ReplaceAll(server.Name, "-", "_") == builtInNormalized {
 			return exitError(ExitUsage, fmt.Sprintf("session MCP server name %q collides with reserved server %q", server.Name, projection.BuiltInDispatchServerID))
+		}
+		if isolated {
+			continue
 		}
 		if _, exists := projectIDs[server.Name]; exists {
 			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q collides with existing project-configured MCP server %q", server.Name, server.Name))
@@ -494,18 +504,20 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 		// ("mcp_<server>_<tool>"), normalized with hyphens replaced by
 		// underscores. Validate in O(N * nameLen) via an index of normalized
 		// names rather than an O(N^2) pair scan.
-		return validateAntigravitySessionMCPNamespaces(project, projectIDs, servers)
+		return validateAntigravitySessionMCPNamespaces(project, projectIDs, servers, isolated)
 	}
 	return nil
 }
 
-func validateAntigravitySessionMCPNamespaces(project *config.ProjectConfig, projectIDs map[string]struct{}, servers []SessionMCPServer) error {
+func validateAntigravitySessionMCPNamespaces(project *config.ProjectConfig, projectIDs map[string]struct{}, servers []SessionMCPServer, isolated bool) error {
 	projectNorm := make(map[string]string, len(projectIDs)+2)
-	for existing := range projectIDs {
-		projectNorm[strings.ReplaceAll(existing, "-", "_")] = existing
-	}
-	for _, id := range projection.EffectiveServerIDs(project.Config, projection.ClientAntigravity) {
-		projectNorm[strings.ReplaceAll(id, "-", "_")] = id
+	if !isolated {
+		for existing := range projectIDs {
+			projectNorm[strings.ReplaceAll(existing, "-", "_")] = existing
+		}
+		for _, id := range projection.EffectiveServerIDs(project.Config, projection.ClientAntigravity) {
+			projectNorm[strings.ReplaceAll(id, "-", "_")] = id
+		}
 	}
 	reservedNorm := strings.ReplaceAll(projection.BuiltInDispatchServerID, "-", "_")
 

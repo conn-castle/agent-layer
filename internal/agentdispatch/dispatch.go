@@ -42,6 +42,7 @@ type dispatchExecution struct {
 	Version       string
 	Prompt        []byte
 	Mode          string
+	Sandbox       string
 	Run           *dispatchRun
 	Session       Session
 	Stdout        io.Writer
@@ -141,18 +142,19 @@ func executeDispatch(request dispatchExecution) error {
 			}
 			updated.SessionMCPServers = sessionMCP
 			session = updated
-			if request.Target.Name == AgentMuse && len(sessionMCP) > 0 && previousSessionID != "" {
+			if effectiveSandbox(request.Sandbox) != SandboxIsolated && request.Target.Name == AgentMuse && len(sessionMCP) > 0 && previousSessionID != "" {
 				_ = musepolicy.RemoveSessionMCPGrant(request.Root, previousSessionID)
 			}
 		}
-		if request.Target.Name == AgentMuse && len(sessionMCP) > 0 && session.ProviderSessionID != "" {
+		sandbox := effectiveSandbox(request.Sandbox)
+		if sandbox != SandboxIsolated && request.Target.Name == AgentMuse && len(sessionMCP) > 0 && session.ProviderSessionID != "" {
 			if err := musepolicy.WriteSessionMCPGrant(request.Root, session.ProviderSessionID, sessionMCPServerNames(sessionMCP)); err != nil {
 				return finishDispatchFailure(request, &preStartFailure{err: wrapExitError(ExitConfig, "write Muse session MCP grant", err)})
 			}
 		}
 		maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 		childEnv := dispatchEnvironment(request.Env, request.Project, request.Run, request.Depth, maxDepth)
-		command, err := buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills}, request.Run, request.Stderr)
+		command, err := buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills, Sandbox: sandbox, IsolatedHomeID: session.IsolatedHomeID}, request.Run, request.Stderr)
 		if err != nil {
 			return finishDispatchFailure(request, &preStartFailure{err: err})
 		}
@@ -185,7 +187,7 @@ func executeDispatch(request dispatchExecution) error {
 		if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
 			return finishDispatchFailure(request, cancelledBeforeLaunchError(request.Run.Record.ID))
 		}
-		if request.Mode == dispatchModeFresh && attempt == 1 {
+		if sandbox != SandboxIsolated && request.Mode == dispatchModeFresh && attempt == 1 {
 			if err := checkFreshLogin(command, request.Project); err != nil {
 				return finishDispatchFailure(request, err)
 			}
@@ -194,11 +196,11 @@ func executeDispatch(request dispatchExecution) error {
 			return finishDispatchFailure(request, fmt.Errorf("create HerdR dispatch boundary: %w", err))
 		}
 		var codexBaseline *codexUsageBaseline
-		if command.Provider == AgentCodex && command.RunMode == dispatchModeResume {
+		if sandbox != SandboxIsolated && command.Provider == AgentCodex && command.RunMode == dispatchModeResume {
 			codexBaseline = captureCodexUsageBaseline(command, request.Run.Dir)
 		}
 		result, err := executeProvider(command, request.Prompt, request.Run, request.Root, request.NewCommand, persist)
-		if command.Provider == AgentCodex && request.Run.Record.ProviderSessionID != "" {
+		if sandbox != SandboxIsolated && command.Provider == AgentCodex && request.Run.Record.ProviderSessionID != "" {
 			result.Usage = collectCodexUsage(command, request.Run, codexBaseline)
 		}
 		request.Run.Record.setUsage(summarizeUsage(result.Usage))
@@ -253,6 +255,12 @@ func completeDispatchSuccess(request dispatchExecution, result executionResult, 
 	now := time.Now().UTC()
 	request.Run.Record.State = dispatchStateCompleted
 	request.Run.Record.RecoveryState = recoveryResumeRequired
+	if request.Run.Record.Agent == AgentCodex && effectiveSandbox(request.Run.Record.Sandbox) == SandboxIsolated {
+		// Codex isolatedDynamicTools requires ephemeral: true, so no rollout is
+		// persisted on disk and completed turns cannot be resumed.
+		request.Run.Record.NotResumable = true
+		request.Run.Record.RecoveryState = recoveryNotResumable
+	}
 	request.Run.Record.CompletedAt = &now
 	request.Run.Record.TerminalExitCode = 0
 	request.Run.Record.ProviderSessionID = session.ProviderSessionID
@@ -678,7 +686,8 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 			return targetMeta{}, "", nil, exitError(ExitUsage, fmt.Sprintf("%s does not support --reasoning-effort", target.Name))
 		}
 	}
-	if err := validateSessionMCPServersForProject(project, target, opts.SessionMCPServers); err != nil {
+	sandbox := effectiveSandbox(opts.Sandbox)
+	if err := validateSessionMCPServersForSandbox(project, target, opts.SessionMCPServers, sandbox); err != nil {
 		return targetMeta{}, "", nil, err
 	}
 	if _, err := validateSessionSkills(project, target, opts.SessionSkills, opts.Skill, opts.RequireKnownSessionSkills); err != nil {
@@ -687,7 +696,7 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	if !targetEnabled(project.Config, target.Name) {
 		return targetMeta{}, "", nil, exitError(ExitConfig, fmt.Sprintf("`al dispatch` target %s is disabled in config", target.Name))
 	}
-	if target.Name == AgentClaude {
+	if sandbox != SandboxIsolated && target.Name == AgentClaude {
 		if _, err := applyClaudeDispatchEnv(nil, project.Config.Agents.Claude.AgentSpecific); err != nil {
 			return targetMeta{}, "", nil, err
 		}
@@ -699,6 +708,11 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	path, err := lookPath(target.Binary)
 	if err != nil {
 		return targetMeta{}, "", nil, exitError(ExitUnavailable, providerLookupMessage(target.Name, target.Binary, path, err))
+	}
+	if sandbox == SandboxIsolated {
+		if err := validateIsolatedStartPrereqs(target.Name, path, lookPath); err != nil {
+			return targetMeta{}, "", nil, err
+		}
 	}
 	target, version, err := compatibleTargetVersionCached(project.Root, path, target, opts.VersionLookup)
 	if err != nil {
