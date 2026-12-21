@@ -59,6 +59,12 @@ func (e *IsolatedCredentialError) Error() string {
 // Unwrap returns any underlying context cancellation or deadline cause.
 func (e *IsolatedCredentialError) Unwrap() error { return e.err }
 
+// IsAuthRequired reports whether the user must sign in to the native client
+// again before isolated dispatch can use its login.
+func (e *IsolatedCredentialError) IsAuthRequired() bool {
+	return e.Status == statusCredentials || e.Status == statusLoginExpired
+}
+
 // SelectIsolatedCredential locates the selected native client's subscription
 // login using Agent Layer's current credential resolution, validates that it is
 // usable and sufficiently fresh without renewing or falling back, and returns
@@ -103,7 +109,7 @@ func selectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest
 	case agentGrok:
 		return isolatedGrok(s, check)
 	case agentMuse:
-		return isolatedMuse(s, check)
+		return isolatedMuse(ctx, s, check)
 	default:
 		return IsolatedCredential{}, unsupportedAuth("provider_not_supported")
 	}
@@ -408,8 +414,9 @@ func isolatedGrokFile(file, client string, check isolatedFreshness) (IsolatedCre
 	return isolatedJSON(path.Join(".grok", authFilename), map[string]any{slot: session})
 }
 
-func isolatedMuse(s credentialSource, check isolatedFreshness) (IsolatedCredential, failure) {
-	file, _, fail := museCredentialPath(s, false)
+func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshness) (IsolatedCredential, failure) {
+	read := museKeyringRead()
+	file, allowKeychain, fail := museCredentialPath(s, read != nil)
 	if fail.status != "" {
 		return IsolatedCredential{}, fail
 	}
@@ -449,20 +456,50 @@ func isolatedMuse(s credentialSource, check isolatedFreshness) (IsolatedCredenti
 	if fail := decodeMember(raw, &meta, "providers", "meta"); fail.status != "" {
 		return IsolatedCredential{}, fail
 	}
-	if meta.Storage != "" && meta.Storage != credentialStoreFile {
-		return IsolatedCredential{}, unsupportedAuth(keyringUnavailable)
-	}
 	if meta.Mechanism != "oauth" {
 		if meta.Mechanism == reasonAPIKey || meta.Key != "" {
 			return IsolatedCredential{}, nonSubscription(reasonAPIKey)
 		}
 		return IsolatedCredential{}, missingCredentials()
 	}
-	if strings.TrimSpace(meta.Access) == "" {
-		return IsolatedCredential{}, invalidCredentials()
-	}
 	if meta.Base != "" && customEndpoint(meta.Base, museBase) && customEndpoint(meta.Base, museBase+"/v1") {
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomEndpoint)
+	}
+	switch meta.Storage {
+	case "", credentialStoreFile:
+	case credentialStoreKeychain:
+		if !allowKeychain {
+			return IsolatedCredential{}, unsupportedAuth(keyringUnavailable)
+		}
+		// The Keychain secret replaces every secret field of the login file.
+		var secret struct {
+			Version int    `json:"secret_schema_version"`
+			Key     string `json:"api_key"`
+			Access  string `json:"access_token"`
+			Refresh string `json:"refresh_token"`
+		}
+		raw, fail := read(ctx, "ai.meta.dev.credentials", "meta")
+		if ctx.Err() != nil {
+			return IsolatedCredential{}, contextFailure(ctx)
+		}
+		if fail.status == "" {
+			fail = decodeMember(raw, &secret)
+		}
+		if fail.status != "" {
+			return IsolatedCredential{}, fail
+		}
+		if secret.Version != 0 && secret.Version != 1 {
+			return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
+		}
+		meta.Access, meta.Key, meta.Refresh = secret.Access, secret.Key, secret.Refresh
+	default:
+		return IsolatedCredential{}, unsupportedAuth(keyringUnavailable)
+	}
+	if strings.TrimSpace(meta.Access) == "" {
+		if meta.Key != "" {
+			return IsolatedCredential{}, nonSubscription(reasonAPIKey)
+		}
+		return IsolatedCredential{}, invalidCredentials()
 	}
 	// Native file-backed Muse OAuth logins without refresh_token store an opaque
 	// bearer token with no local expires_at and cannot rotate a host refresh

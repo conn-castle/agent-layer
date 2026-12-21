@@ -40,6 +40,7 @@ const (
 	grokIssuer               = "https://auth.x.ai"
 	keyringUnavailable       = "credential_store_unavailable"
 	credentialStoreFile      = "file"
+	credentialStoreKeychain  = "keychain"
 	credentialStoreAuto      = "auto"
 	keyringServiceAttr       = "service"
 	keyringUsernameAttr      = "username"

@@ -15,6 +15,15 @@ const (
 
 var antigravityKeyringRead = readKeyring
 
+// museKeyringRead returns the macOS Keychain reader, or nil on platforms where
+// Muse keeps its login in a file. Replaced in tests.
+var museKeyringRead = func() keyringReader {
+	if runtime.GOOS == platformDarwin {
+		return readKeyring
+	}
+	return nil
+}
+
 func readAntigravityKeyring(ctx context.Context, goos string) ([]byte, failure) {
 	// Antigravity 1.6+ uses the unified macOS Keychain account.
 	if goos == platformDarwin {
@@ -147,7 +156,7 @@ func museCredentialPath(s credentialSource, keychain bool) (string, bool, failur
 		switch backend := s.value("TBH_CREDENTIAL_BACKEND"); backend {
 		case "", credentialStoreFile:
 			allowKeychain = keychain && backend == ""
-		case "keychain":
+		case credentialStoreKeychain:
 			if !keychain {
 				return "", false, unsupportedAuth(keyringUnavailable)
 			}
@@ -191,7 +200,7 @@ func museCredential(s credentialSource, keychain bool) (credential, failure) {
 		return credential{}, invalidCredentials()
 	}
 	meta := data.Providers.Meta
-	useKeychain := meta.Storage == "keychain"
+	useKeychain := meta.Storage == credentialStoreKeychain
 	if useKeychain && !allowKeychain {
 		return credential{}, unsupportedAuth(keyringUnavailable)
 	}
