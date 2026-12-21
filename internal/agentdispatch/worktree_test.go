@@ -446,3 +446,60 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 		t.Fatalf("subsequent dispatch dirtied tracked .gitignore:\n%s", status)
 	}
 }
+
+func TestOptionsCodexLinkedWorktreeTrust(t *testing.T) {
+	main, wt, bin, home, _ := setupWorktreeDispatchFixture(t)
+	// wantFix "" expects ready; "absent" expects no Codex trust field.
+	check := func(root, workspace, wantFix string) {
+		t.Helper()
+		options, err := BuildOptions(OptionsRequest{Root: root, WorkspaceRoot: workspace, LookPath: mockLookPath(bin)})
+		mustNoErr(t, err)
+		var trust *ReadinessOption
+		for _, agent := range options.Agents {
+			if agent.Agent == AgentCodex {
+				trust = agent.LinkedWorktreeTrust
+			} else if agent.LinkedWorktreeTrust != nil {
+				t.Errorf("%s reports Codex trust", agent.Agent)
+			}
+		}
+		switch {
+		case wantFix == "absent":
+			if trust != nil {
+				t.Fatalf("expected no trust field, got %+v", trust)
+			}
+		case wantFix == "":
+			if trust == nil || *trust != (ReadinessOption{Ready: true}) {
+				t.Fatalf("expected ready, got %+v", trust)
+			}
+		case trust == nil || trust.Ready || trust.Reason == "" || !strings.Contains(trust.Fix, wantFix):
+			t.Fatalf("expected fix containing %q, got %+v", wantFix, trust)
+		}
+	}
+
+	// The managed home is seeded by sync: main and the unsynced worktree are ready.
+	check(main, main, "")
+	check(main, wt, "")
+	const trust = "[projects.%q]\ntrust_level = %q\n"
+	external := testutil.PhysicalPath(t, t.TempDir())
+	t.Setenv("CODEX_HOME", external)
+	check(main, main, fmt.Sprintf("Add [projects.%q]", main))
+	check(main, wt, filepath.Join(external, "config.toml"))
+	writeTestFile(t, filepath.Join(external, "config.toml"), fmt.Sprintf(trust, wt, "trusted"), 0o600)
+	check(main, wt, "")
+
+	t.Setenv("CODEX_HOME", "")
+	const codex = "[agents.codex]\nenabled = "
+	replaceDispatchConfigText(t, main, codex+"true\nlocal_config_dir = true", codex+"true\nlocal_config_dir = false")
+	check(main, main, fmt.Sprintf("Add [projects.%q]", main))
+	userConfig := filepath.Join(home, ".codex", "config.toml")
+	writeTestFile(t, userConfig, fmt.Sprintf(trust, main, "untrusted"), 0o600)
+	check(main, main, fmt.Sprintf("Change [projects.%q]", main))
+	writeTestFile(t, userConfig, fmt.Sprintf(trust, main, "trusted"), 0o600)
+	check(main, main, "")
+	replaceDispatchConfigText(t, main, codex+"true", codex+"false")
+	check(main, main, "absent")
+
+	// Without Git there are no linked worktrees to trust.
+	nonGit := writeDispatchRepo(t, dispatchRepoConfig{})
+	check(nonGit, nonGit, "")
+}

@@ -15,11 +15,13 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 	"github.com/conn-castle/agent-layer/internal/quota"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
 
 // OptionsResponse describes the agents available for dispatch start.
 type OptionsResponse struct {
-	Agents []AgentOption `json:"agents"`
+	ApprovalsMode string        `json:"approvals_mode"`
+	Agents        []AgentOption `json:"agents"`
 	// Reservations describes CLI reservation features supported by this binary.
 	// It is omitted on MCP responses because reservations are CLI-only.
 	Reservations *ReservationOptions `json:"reservations,omitempty"`
@@ -54,6 +56,13 @@ type CapabilityOption struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
+// ReadinessOption describes a prerequisite and how to satisfy it.
+type ReadinessOption struct {
+	Ready  bool   `json:"ready"`
+	Reason string `json:"reason,omitempty"`
+	Fix    string `json:"fix,omitempty"`
+}
+
 // AgentOption describes one selectable provider and its optional overrides.
 type AgentOption struct {
 	Agent             string           `json:"agent"`
@@ -65,6 +74,8 @@ type AgentOption struct {
 	SessionSkills     CapabilityOption `json:"session_skills"`
 	SubscriptionQuota CapabilityOption `json:"subscription_quota"`
 	Pricing           PricingOption    `json:"pricing"`
+	// LinkedWorktreeTrust is present only for enabled Codex.
+	LinkedWorktreeTrust *ReadinessOption `json:"linked_worktree_trust,omitempty"`
 }
 
 // CostUnavailable is used only in options when neither cost source is available.
@@ -149,9 +160,16 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 			versionLookup,
 		)
 	}
+	for i, agent := range agents {
+		if agent.Agent == AgentCodex && targetEnabled(project.Config, AgentCodex) {
+			prereq := alsync.CheckLinkedWorktreeCodexTrust(project.Root, project.EffectiveWorkspaceRoot(), env, project.Env, project.Config.Agents.Codex)
+			agents[i].LinkedWorktreeTrust = &ReadinessOption{Ready: prereq == nil, Reason: prereq.Message(), Fix: prereq.Fix()}
+		}
+	}
 	options := &OptionsResponse{
-		Agents:       agents,
-		Reservations: &ReservationOptions{Start: true, Continue: true},
+		ApprovalsMode: project.Config.Approvals.Mode,
+		Agents:        agents,
+		Reservations:  &ReservationOptions{Start: true, Continue: true},
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

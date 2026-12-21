@@ -548,8 +548,8 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 	optData, _ := json.Marshal(callMCPTool(t, mcpSession, ToolOptions, map[string]any{}).StructuredContent)
 	var options map[string]json.RawMessage
 	mustNoErr(t, json.Unmarshal(optData, &options))
-	if len(options) != 2 || options["agents"] == nil || options["server"] == nil {
-		t.Fatalf("expected only agents and server in dispatch_options: %s", optData)
+	if len(options) != 3 || string(options["approvals_mode"]) != `"all"` || options["agents"] == nil || options["server"] == nil {
+		t.Fatalf("expected only approvals_mode, agents, and server in dispatch_options: %s", optData)
 	}
 	var agents []AgentOption
 	mustNoErr(t, json.Unmarshal(options["agents"], &agents))

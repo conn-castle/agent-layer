@@ -38,8 +38,8 @@ func TestDispatchCLISessionSkillsFlagsAndOptions(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &options); err != nil {
 		t.Fatalf("decode options JSON: %v", err)
 	}
-	if len(options) != 2 || options["agents"] == nil || options["reservations"] == nil {
-		t.Fatalf("expected only agents and reservations in dispatch options: %s", stdout.Bytes())
+	if len(options) != 3 || string(options["approvals_mode"]) != `"all"` || options["agents"] == nil || options["reservations"] == nil {
+		t.Fatalf("expected only approvals_mode, agents, and reservations in dispatch options: %s", stdout.Bytes())
 	}
 	var agents []agentdispatch.AgentOption
 	if err := json.Unmarshal(options["agents"], &agents); err != nil {
