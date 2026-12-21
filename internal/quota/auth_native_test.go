@@ -525,6 +525,8 @@ func TestSelectIsolatedCredentialMinimalPayloads(t *testing.T) {
 	isolateCredentialSeams(t)
 	now := fixedTime()
 	freshRFC := now.Add(2 * time.Hour).Format(time.RFC3339)
+	earlierRFC := now.Add(30 * time.Minute).Format(time.RFC3339)
+	earlierJWT := syntheticJWT(fmt.Sprintf(`{"exp":%d}`, now.Add(30*time.Minute).Unix()))
 	freshMillis := now.Add(2 * time.Hour).UnixMilli()
 	freshJWT := syntheticJWT(fmt.Sprintf(`{"exp":%d}`, now.Add(2*time.Hour).Unix()))
 	idJWT := syntheticJWT(`{"https://api.openai.com/auth":{"chatgpt_account_id":"ws-1"}}`)
@@ -578,11 +580,18 @@ func TestSelectIsolatedCredentialMinimalPayloads(t *testing.T) {
 			wantInclude: []string{"tok-a"}, wantExclude: []string{"tok-b", "ref-a", "ref-b"},
 		},
 		{
-			name: "muse opaque non-refreshable strips extra provider and api_key", agent: agentMuse,
+			name: "grok uses earlier jwt expiry when explicit expires_at is later", agent: agentGrok,
+			rel: ".grok/auth.json", hostFile: "root/.grok-config/auth.json",
+			body:        fmt.Sprintf(`{"https://auth.x.ai::cli":{"auth_mode":"oidc","key":%q,"expires_at":%q}}`, earlierJWT, freshRFC),
+			wantInclude: []string{earlierJWT, fmt.Sprintf(`"expires_at":%q`, earlierRFC)},
+			wantExclude: []string{freshRFC},
+		},
+		{
+			name: "muse opaque non-refreshable strips extra provider and case sibling", agent: agentMuse,
 			rel: ".config/muse/auth.json", hostFile: "home/.config/muse/auth.json",
-			body:        `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"muse-tok","api_key":"meta-key","api_base_url":"https://api.meta.ai/v1"},"openai":{"api_key":"sk-other"}},"extra":{"secret":"val"}}`,
+			body:        `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"muse-tok","api_key":"meta-key","api_base_url":"https://api.meta.ai/v1"},"META":{"access_token":"meta-upper-tok"},"openai":{"api_key":"sk-other"}},"extra":{"secret":"val"}}`,
 			wantInclude: []string{"muse-tok", `"schema_version":1`},
-			wantExclude: []string{"meta-key", "sk-other", "openai", "extra", "expires_at"},
+			wantExclude: []string{"meta-upper-tok", "meta-key", "sk-other", "openai", "extra", "expires_at"},
 		},
 		{
 			name: "muse refreshable with fresh expiry strips refresh", agent: agentMuse,
@@ -720,6 +729,8 @@ func TestSelectIsolatedCredentialFailuresAndSanitizedErrors(t *testing.T) {
 	expiringRFC := now.Add(2 * time.Minute).Format(time.RFC3339)
 	freshJWT := syntheticJWT(fmt.Sprintf(`{"exp":%d}`, now.Add(2*time.Hour).Unix()))
 	expiredJWT := syntheticJWT(fmt.Sprintf(`{"exp":%d}`, now.Add(time.Minute).Unix()))
+	pastJWTWithSecret := syntheticJWT(fmt.Sprintf(`{"exp":%d,"sub":%q}`, now.Add(-time.Hour).Unix(), secret))
+	otherIDJWT := syntheticJWT(`{"https://api.openai.com/auth":{"chatgpt_account_id":"ws-b"}}`)
 
 	for _, tc := range []struct {
 		name, agent, file, body, model, wantReason string
@@ -735,6 +746,7 @@ func TestSelectIsolatedCredentialFailuresAndSanitizedErrors(t *testing.T) {
 		{"codex expiring jwt", agentCodex, "home/.codex/auth.json", fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q}}`, expiredJWT), "", reasonAccessExpired, nil, nil},
 		{"codex opaque token", agentCodex, "home/.codex/auth.json", fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q}}`, secret), "", "invalid_credentials", nil, nil},
 		{"codex workspace mismatch", agentCodex, "home/.codex/auth.json", fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"account_id":"other"}}`, freshJWT), "", "credential_workspace_mismatch", nil, map[string]string{"home/.codex/config.toml": "forced_chatgpt_workspace_id = \"want\"\n"}},
+		{"codex conflicting account_id and id_token", agentCodex, "home/.codex/auth.json", fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"id_token":%q,"account_id":"ws-a"}}`, freshJWT, otherIDJWT), "", reasonScopeMismatch, nil, nil},
 		{"antigravity missing", agentAntigravity, "", "", "", reasonMissingCredential, nil, nil},
 		{"antigravity gemini api settings", agentAntigravity, "root/.agy/antigravity-cli/antigravity-oauth-token", fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":%q,"expiry":%q}}`, secret, freshRFC), "", reasonAPIKey, nil, map[string]string{"root/.agy/antigravity-cli/settings.json": `{"modelProvider":"gemini"}`}},
 		{"antigravity non-consumer", agentAntigravity, "root/.agy/antigravity-cli/antigravity-oauth-token", fmt.Sprintf(`{"auth_method":"enterprise","token":{"access_token":%q,"expiry":%q}}`, secret, freshRFC), "", reasonCustomAuth, nil, nil},
@@ -742,12 +754,14 @@ func TestSelectIsolatedCredentialFailuresAndSanitizedErrors(t *testing.T) {
 		{"grok client id mismatch", agentGrok, "root/.grok-config/auth.json", fmt.Sprintf(`{"https://auth.x.ai::a":{"auth_mode":"oidc","oidc_client_id":"b","key":%q,"expires_at":%q}}`, secret, freshRFC), "", "invalid_credentials", nil, nil},
 		{"grok inline env blocked", agentGrok, "root/.grok-config/auth.json", fmt.Sprintf(`{"https://auth.x.ai::a":{"auth_mode":"oidc","key":"ok","expires_at":%q}}`, freshRFC), "", reasonCustomAuth, []string{fmt.Sprintf(`GROK_AUTH={"auth_mode":"oidc","key":%q}`, secret)}, nil},
 		{"grok expiring at boundary", agentGrok, "root/.grok-config/auth.json", fmt.Sprintf(`{"https://auth.x.ai::a":{"auth_mode":"oidc","key":%q,"expires_at":%q}}`, secret, expiringRFC), "", reasonAccessExpired, nil, nil},
+		{"grok future expires_at with expired jwt key", agentGrok, "root/.grok-config/auth.json", fmt.Sprintf(`{"https://auth.x.ai::a":{"auth_mode":"oidc","key":%q,"expires_at":%q}}`, pastJWTWithSecret, freshRFC), "", reasonAccessExpired, nil, nil},
 		{"grok per-model api key", agentGrok, "root/.grok-config/auth.json", fmt.Sprintf(`{"https://auth.x.ai::a":{"auth_mode":"oidc","key":%q,"expires_at":%q}}`, secret, freshRFC), "ext", "model_api_key", nil, map[string]string{"root/.grok-config/config.toml": "[model.ext]\nenv_key = \"X\"\n"}},
 		{"muse keychain storage", agentMuse, "home/.config/muse/auth.json", `{"providers":{"meta":{"mechanism":"oauth","storage":"keychain","access_token":"` + secret + `"}}}`, "", keyringUnavailable, nil, nil},
 		{"muse refreshable missing expiry", agentMuse, "home/.config/muse/auth.json", fmt.Sprintf(`{"providers":{"meta":{"mechanism":"oauth","access_token":%q,"refresh_token":"ref"}}}`, secret), "", "invalid_credentials", nil, nil},
 		{"muse malformed expiry", agentMuse, "home/.config/muse/auth.json", fmt.Sprintf(`{"providers":{"meta":{"mechanism":"oauth","access_token":%q,"expires_at":"bad"}}}`, secret), "", "invalid_credentials", nil, nil},
 		{"muse api key mechanism", agentMuse, "home/.config/muse/auth.json", fmt.Sprintf(`{"providers":{"meta":{"mechanism":"api_key","api_key":%q}}}`, secret), "", reasonAPIKey, nil, nil},
 		{"muse custom transport", agentMuse, "home/.config/muse/auth.json", fmt.Sprintf(`{"providers":{"meta":{"mechanism":"oauth","access_token":%q}}}`, secret), "", reasonCustomEndpoint, nil, map[string]string{"home/.config/muse/settings.json": `{"endpoint_transport":{"url":"https://proxy.test"}}`}},
+		{"muse uppercase sibling only", agentMuse, "home/.config/muse/auth.json", fmt.Sprintf(`{"schema_version":1,"providers":{"META":{"mechanism":"oauth","access_token":%q}}}`, secret), "", reasonMissingCredential, nil, nil},
 		{"unsupported agent", "copilot", "", "", "", "provider_not_supported", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

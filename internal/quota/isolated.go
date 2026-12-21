@@ -146,8 +146,12 @@ func (c isolatedFreshness) resolve(raw json.RawMessage, token string) (time.Time
 	var exp *time.Time
 	if !rawJSONAbsent(raw) {
 		exp = optionalTime(raw)
-	} else {
-		exp = jwtExpiry(token)
+		if exp == nil {
+			return time.Time{}, invalidCredentials()
+		}
+	}
+	if tokenExp := jwtExpiry(token); tokenExp != nil && (exp == nil || tokenExp.Before(*exp)) {
+		exp = tokenExp
 	}
 	if exp == nil {
 		return time.Time{}, invalidCredentials()
@@ -184,26 +188,32 @@ func selectClaudeIsolatedCredential(ctx context.Context, s credentialSource, rea
 		AccountUUID            string   `json:"accountUuid,omitempty"`
 		OrganizationUUID       string   `json:"organizationUuid,omitempty"`
 	}
-	var parsed struct {
-		OAuth *struct {
-			claudeProjectedOAuth
-			ExpiresRaw json.RawMessage `json:"expiresAt"`
-		} `json:"claudeAiOauth"`
-	}
-	if rawJSONAbsent(store.raw) || json.Unmarshal(store.raw, &parsed) != nil {
+	var top map[string]json.RawMessage
+	if rawJSONAbsent(store.raw) || json.Unmarshal(store.raw, &top) != nil {
 		return IsolatedCredential{}, invalidCredentials()
 	}
-	if parsed.OAuth == nil || parsed.OAuth.AccessToken == "" {
+	rawOAuth, ok := top["claudeAiOauth"]
+	if !ok || rawJSONAbsent(rawOAuth) {
 		return IsolatedCredential{}, missingCredentials()
 	}
-	if strings.TrimSpace(parsed.OAuth.AccessToken) == "" {
+	var oauth struct {
+		claudeProjectedOAuth
+		ExpiresRaw json.RawMessage `json:"expiresAt"`
+	}
+	if json.Unmarshal(rawOAuth, &oauth) != nil {
 		return IsolatedCredential{}, invalidCredentials()
 	}
-	exp, fail := check.resolve(parsed.OAuth.ExpiresRaw, parsed.OAuth.AccessToken)
+	if oauth.AccessToken == "" {
+		return IsolatedCredential{}, missingCredentials()
+	}
+	if strings.TrimSpace(oauth.AccessToken) == "" {
+		return IsolatedCredential{}, invalidCredentials()
+	}
+	exp, fail := check.resolve(oauth.ExpiresRaw, oauth.AccessToken)
 	if fail.status != "" {
 		return IsolatedCredential{}, fail
 	}
-	out := parsed.OAuth.claudeProjectedOAuth
+	out := oauth.claudeProjectedOAuth
 	out.ExpiresAt = exp.UnixMilli()
 	return marshalIsolatedCredential(path.Join(".claude", claudeCredentials), struct {
 		OAuth claudeProjectedOAuth `json:"claudeAiOauth"`
@@ -222,6 +232,9 @@ func selectCodexIsolatedCredential(ctx context.Context, s credentialSource, read
 	auth, parsed, fail := validateCodexCredential(settings, raw)
 	if fail.status != "" {
 		return IsolatedCredential{}, fail
+	}
+	if !consistentAccountIDs(auth.account, auth.workspaceClaim, codexJWTAccountID(auth.token)) {
+		return IsolatedCredential{}, failure{status: statusCredentials, reason: reasonScopeMismatch}
 	}
 	if _, fail := check.resolve(nil, auth.token); fail.status != "" {
 		return IsolatedCredential{}, fail
@@ -397,28 +410,41 @@ func selectMuseIsolatedCredential(s credentialSource, check isolatedFreshness) (
 		UserFullName string `json:"user_full_name,omitempty"`
 		ExpiresAt    string `json:"expires_at,omitempty"`
 	}
-	var parsed struct {
-		SchemaVersion int `json:"schema_version"`
-		Providers     struct {
-			Meta *struct {
-				museProjectedMeta
-				Key        string          `json:"api_key"`
-				Refresh    string          `json:"refresh_token"`
-				Storage    string          `json:"storage"`
-				ExpiresRaw json.RawMessage `json:"expires_at"`
-			} `json:"meta"`
-		} `json:"providers"`
-	}
-	if rawJSONAbsent(raw) || json.Unmarshal(raw, &parsed) != nil {
+	var top map[string]json.RawMessage
+	if rawJSONAbsent(raw) || json.Unmarshal(raw, &top) != nil {
 		return IsolatedCredential{}, invalidCredentials()
 	}
-	if parsed.SchemaVersion != 0 && parsed.SchemaVersion != 1 {
-		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
+	if rawVer, ok := top["schema_version"]; ok && !rawJSONAbsent(rawVer) {
+		var version int
+		if json.Unmarshal(rawVer, &version) != nil {
+			return IsolatedCredential{}, invalidCredentials()
+		}
+		if version != 0 && version != 1 {
+			return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
+		}
 	}
-	if parsed.Providers.Meta == nil {
+	rawProviders, ok := top["providers"]
+	if !ok || rawJSONAbsent(rawProviders) {
 		return IsolatedCredential{}, missingCredentials()
 	}
-	meta := parsed.Providers.Meta
+	var providers map[string]json.RawMessage
+	if json.Unmarshal(rawProviders, &providers) != nil {
+		return IsolatedCredential{}, invalidCredentials()
+	}
+	rawMeta, ok := providers["meta"]
+	if !ok || rawJSONAbsent(rawMeta) {
+		return IsolatedCredential{}, missingCredentials()
+	}
+	var meta struct {
+		museProjectedMeta
+		Key        string          `json:"api_key"`
+		Refresh    string          `json:"refresh_token"`
+		Storage    string          `json:"storage"`
+		ExpiresRaw json.RawMessage `json:"expires_at"`
+	}
+	if json.Unmarshal(rawMeta, &meta) != nil {
+		return IsolatedCredential{}, invalidCredentials()
+	}
 	if meta.Storage != "" && meta.Storage != credentialStoreFile {
 		return IsolatedCredential{}, unsupportedAuth(keyringUnavailable)
 	}
@@ -456,6 +482,21 @@ func selectMuseIsolatedCredential(s credentialSource, check isolatedFreshness) (
 	return marshalIsolatedCredential(path.Join(".config", agentMuse, authFilename), doc)
 }
 
+func consistentAccountIDs(ids ...string) bool {
+	var want string
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if want == "" {
+			want = id
+		} else if id != want {
+			return false
+		}
+	}
+	return true
+}
+
 func isolatedCredentialError(agent string, fail failure) error {
 	var msg string
 	switch fail.reason {
@@ -469,6 +510,8 @@ func isolatedCredentialError(agent string, fail failure) error {
 		msg = fmt.Sprintf("%s login store contains multiple matching subscription accounts; select one account before running isolated dispatch", agent)
 	case "credential_workspace_mismatch":
 		msg = fmt.Sprintf("%s subscription login does not match the configured workspace", agent)
+	case reasonScopeMismatch:
+		msg = fmt.Sprintf("%s subscription login contains conflicting account identifiers", agent)
 	case "codex_chatgpt_login_required", "codex_login_method_conflict":
 		msg = fmt.Sprintf("%s configuration conflicts with the selected subscription login", agent)
 	case keyringUnavailable, codexVaultUnavailable, "credential_store_timeout":

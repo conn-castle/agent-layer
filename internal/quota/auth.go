@@ -462,14 +462,8 @@ func decodeCodexCredential(raw []byte) (credential, codexParsedCredential, failu
 	if strings.TrimSpace(data.Tokens.Access) == "" {
 		return credential{}, codexParsedCredential{}, invalidCredentials()
 	}
-	var claims struct {
-		Auth struct {
-			Account string `json:"chatgpt_account_id"`
-		} `json:"https://api.openai.com/auth"`
-	}
-	_ = decodeJWTClaims(data.Tokens.IDToken, &claims)
 	auth := credential{
-		token: data.Tokens.Access, account: data.Tokens.Account, workspaceClaim: claims.Auth.Account,
+		token: data.Tokens.Access, account: data.Tokens.Account, workspaceClaim: codexJWTAccountID(data.Tokens.IDToken),
 		expires: jwtExpiry(data.Tokens.Access), refreshable: data.Tokens.Refresh != "" &&
 			(data.Mode == "" || data.Mode == codexChatGPT),
 		identity: subscription(agentCodex, data.Tokens.Account, "", false),
@@ -481,6 +475,16 @@ func decodeCodexCredential(raw []byte) (credential, codexParsedCredential, failu
 		Account: data.Tokens.Account,
 	}
 	return auth, parsed, failure{}
+}
+
+func codexJWTAccountID(token string) string {
+	var claims struct {
+		Auth struct {
+			Account string `json:"chatgpt_account_id"`
+		} `json:"https://api.openai.com/auth"`
+	}
+	_ = decodeJWTClaims(token, &claims)
+	return claims.Auth.Account
 }
 
 type codexSettings struct {
