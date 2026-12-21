@@ -508,6 +508,33 @@ func isolateCredentialSeams(t *testing.T, keyring keyringReader) {
 	codexKeyringRead, antigravityKeyringRead = keyring, keyring
 }
 
+func TestQuotaAntigravityKeychain(t *testing.T) {
+	const unified, legacy = "antigravity-unified", "antigravity"
+	check := func(goos string, failures map[string]failure, reason string, want ...string) {
+		t.Helper()
+		var calls []string
+		isolateCredentialSeams(t, func(_ context.Context, service, account string) ([]byte, failure) {
+			assert.Equal(t, "gemini", service)
+			calls = append(calls, account)
+			if fail, ok := failures[account]; ok {
+				return nil, fail
+			}
+			return []byte(account), failure{}
+		})
+		raw, fail := readAntigravityKeyring(t.Context(), goos)
+		assert.Equal(t, want, calls)
+		assert.Equal(t, reason, fail.reason)
+		if reason == "" {
+			assert.Equal(t, want[len(want)-1], string(raw))
+		}
+	}
+	check(platformDarwin, nil, "", unified)
+	check(platformDarwin, map[string]failure{unified: missingCredentials()}, "", unified, legacy)
+	check(platformDarwin, map[string]failure{unified: unsupportedAuth(keyringUnavailable)}, keyringUnavailable, unified)
+	check(platformDarwin, map[string]failure{unified: missingCredentials(), legacy: missingCredentials()}, reasonMissingCredential, unified, legacy)
+	check("linux", nil, "", legacy)
+}
+
 func TestSelectIsolatedCredential(t *testing.T) {
 	const (
 		secret     = "sentinel-secret-999"

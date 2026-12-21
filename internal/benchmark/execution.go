@@ -1181,26 +1181,28 @@ func benchmarkAntigravityOAuthCredential(ctx context.Context, repoRoot string) (
 func readSystemAntigravityOAuthCredential(ctx context.Context) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, authenticationPreflightTimeout)
 	defer cancel()
-	command, err := antigravityKeyringCommand(ctx, runtime.GOOS)
-	if err != nil {
-		return nil, err
+	var output []byte
+	var err error
+	switch benchmarkHostOS {
+	case platformDarwin:
+		lookup := func(account string) ([]byte, error) {
+			return exec.CommandContext(ctx, "security", "find-generic-password", "-s", "gemini", "-a", account, "-w").Output() // #nosec G204 -- fixed native keyring lookup.
+		}
+		output, err = lookup("antigravity-unified")
+		// Only errSecItemNotFound permits trying the legacy account.
+		var status *exec.ExitError
+		if errors.As(err, &status) && status.ExitCode() == 44 {
+			output, err = lookup("antigravity")
+		}
+	case platformLinux:
+		output, err = exec.CommandContext(ctx, "secret-tool", "lookup", "service", "gemini", "username", "antigravity").Output() // #nosec G204 -- fixed native keyring lookup.
+	default:
+		return nil, fmt.Errorf("antigravity OAuth benchmark authentication is not supported on %s; provide %s or %s", benchmarkHostOS, antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
 	}
-	output, err := command.Output()
 	if err != nil {
 		return nil, fmt.Errorf("antigravity OAuth authentication is unavailable from the Agent Layer system keyring; sign in with `al antigravity` or provide %s or %s", antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
 	}
 	return bytes.TrimSpace(output), nil
-}
-
-func antigravityKeyringCommand(ctx context.Context, goos string) (*exec.Cmd, error) {
-	switch goos {
-	case platformDarwin:
-		return exec.CommandContext(ctx, "security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"), nil // #nosec G204 -- fixed native keyring lookup.
-	case platformLinux:
-		return exec.CommandContext(ctx, "secret-tool", "lookup", "service", "gemini", "username", "antigravity"), nil // #nosec G204 -- fixed native keyring lookup.
-	default:
-		return nil, fmt.Errorf("antigravity OAuth benchmark authentication is not supported on %s; provide %s or %s", goos, antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
-	}
 }
 
 func normalizeAntigravityOAuthCredential(raw []byte) ([]byte, error) {
