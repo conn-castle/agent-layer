@@ -155,6 +155,7 @@ type codexIsolatedClient struct {
 	tools           map[string]codexDynamicToolBinding
 	threadID        string
 	turnID          string
+	allowToolCalls  bool
 	answer          strings.Builder
 	completedAnswer string
 	answerTruncated bool
@@ -318,9 +319,19 @@ func runCodexIsolatedDispatch(
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
-	if err := json.Unmarshal(rawTurn, &turnResp); err == nil && turnResp.Turn.ID != "" {
-		client.turnID = turnResp.Turn.ID
+	if err := json.Unmarshal(rawTurn, &turnResp); err != nil {
+		decodeErr := fmt.Errorf("decode codex app-server turn/start response: %w", err)
+		_ = client.emit(providerEvent{Kind: eventFailure, Reason: decodeErr.Error()})
+		return decodeErr
 	}
+	turnID := strings.TrimSpace(turnResp.Turn.ID)
+	if turnID == "" {
+		emptyErr := errors.New("codex app-server turn/start returned an empty turn id")
+		_ = client.emit(providerEvent{Kind: eventFailure, Reason: emptyErr.Error()})
+		return emptyErr
+	}
+	client.turnID = turnID
+	client.allowToolCalls = true
 
 	if err := client.waitForTurnCompletion(); err != nil {
 		if !client.cancelled && !isForcedPipeClose(err, pipesForceClosed) {
@@ -477,16 +488,24 @@ func (c *codexIsolatedClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int
 	return false, nil, nil
 }
 
+func (c *codexIsolatedClient) sendServerError(id json.RawMessage, code int, message string) {
+	_ = c.sendMessage(map[string]any{
+		"id": id,
+		jsonErrorKey: map[string]any{
+			"code":    code,
+			"message": message,
+		},
+	})
+}
+
 func (c *codexIsolatedClient) handleServerRequest(msg acpJSONRPCMessage) error {
 	if msg.Method != "item/tool/call" {
-		_ = c.sendMessage(map[string]any{
-			"id": msg.ID,
-			jsonErrorKey: map[string]any{
-				"code":    acpRPCMethodNotFound,
-				"message": fmt.Sprintf("isolated codex dispatch refuses server request %q", msg.Method),
-			},
-		})
+		c.sendServerError(msg.ID, acpRPCMethodNotFound, fmt.Sprintf("isolated codex dispatch refuses server request %q", msg.Method))
 		return fmt.Errorf("codex isolated dispatch received unexpected server request %q", msg.Method)
+	}
+	if !c.allowToolCalls || c.threadID == "" || c.turnID == "" {
+		c.sendServerError(msg.ID, -32600, "isolated codex dispatch refuses item/tool/call outside an authorized turn")
+		return errors.New("codex isolated dispatch received item/tool/call outside an authorized turn")
 	}
 	var req struct {
 		ThreadID  string          `json:"threadId"`
@@ -496,10 +515,16 @@ func (c *codexIsolatedClient) handleServerRequest(msg acpJSONRPCMessage) error {
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(msg.Params, &req); err != nil {
+		c.sendServerError(msg.ID, -32602, "invalid item/tool/call parameters")
 		return fmt.Errorf("decode codex item/tool/call request: %w", err)
 	}
-	if c.threadID != "" && req.ThreadID != c.threadID {
+	if req.ThreadID == "" || req.ThreadID != c.threadID {
+		c.sendServerError(msg.ID, -32600, "item/tool/call targeted unexpected thread")
 		return fmt.Errorf("codex item/tool/call targeted unexpected thread %q (want %q)", req.ThreadID, c.threadID)
+	}
+	if req.TurnID == "" || req.TurnID != c.turnID {
+		c.sendServerError(msg.ID, -32600, "item/tool/call targeted unexpected turn")
+		return fmt.Errorf("codex item/tool/call targeted unexpected turn %q (want %q)", req.TurnID, c.turnID)
 	}
 	var response map[string]any
 	if binding, ok := c.tools[req.Tool]; !ok {
@@ -548,6 +573,7 @@ func (c *codexIsolatedClient) handleNotification(msg acpJSONRPCMessage) error {
 		var completed struct {
 			ThreadID string `json:"threadId"`
 			Turn     struct {
+				ID     string `json:"id"`
 				Status string `json:"status"`
 				Error  *struct {
 					Message        string          `json:"message"`
@@ -561,7 +587,11 @@ func (c *codexIsolatedClient) handleNotification(msg acpJSONRPCMessage) error {
 		if c.threadID != "" && completed.ThreadID != "" && completed.ThreadID != c.threadID {
 			return nil
 		}
+		if c.turnID != "" && completed.Turn.ID != "" && completed.Turn.ID != c.turnID {
+			return nil
+		}
 		c.turnDone = true
+		c.allowToolCalls = false
 		if completed.Turn.Status != dispatchStateCompleted {
 			reason := fmt.Sprintf("Codex isolated turn ended with status %q", completed.Turn.Status)
 			var kind string

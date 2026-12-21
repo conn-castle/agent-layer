@@ -53,8 +53,12 @@ func (r RunRecord) promptDelivery() string {
 	return statusUnknown
 }
 
+func (r RunRecord) isEphemeralIsolatedCodex() bool {
+	return r.Agent == AgentCodex && effectiveSandbox(r.Sandbox) == SandboxIsolated
+}
+
 func (r RunRecord) usesPromptFence() bool {
-	return usesACP(r.Agent) || (r.Agent == AgentCodex && effectiveSandbox(r.Sandbox) == SandboxIsolated)
+	return usesACP(r.Agent) || r.isEphemeralIsolatedCodex()
 }
 
 // Only the durable mapping still bound to this invocation can corroborate
@@ -68,7 +72,7 @@ func (r RunRecord) mappedSessionID(root string) string {
 }
 
 func (r RunRecord) confirmedSessionID(root string) string {
-	if r.NotResumable || r.freshRetryAllowed() {
+	if r.NotResumable || r.isEphemeralIsolatedCodex() || r.freshRetryAllowed() {
 		return ""
 	}
 	if r.ProviderSessionID != "" {

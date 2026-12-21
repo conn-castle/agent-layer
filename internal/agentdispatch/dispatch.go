@@ -255,7 +255,7 @@ func completeDispatchSuccess(request dispatchExecution, result executionResult, 
 	now := time.Now().UTC()
 	request.Run.Record.State = dispatchStateCompleted
 	request.Run.Record.RecoveryState = recoveryResumeRequired
-	if request.Run.Record.Agent == AgentCodex && effectiveSandbox(request.Run.Record.Sandbox) == SandboxIsolated {
+	if request.Run.Record.isEphemeralIsolatedCodex() {
 		// Codex isolatedDynamicTools requires ephemeral: true, so no rollout is
 		// persisted on disk and completed turns cannot be resumed.
 		request.Run.Record.NotResumable = true

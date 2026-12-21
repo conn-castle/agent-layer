@@ -201,6 +201,9 @@ func continueReservation(opts ContinueOptions) error {
 		// never bound to the conversation.
 		return reportReservationChangeOrErr(opts.Root, record.ID, exitError(ExitUnavailable, fmt.Sprintf("dispatch continuation reservation %s is not active for conversation %q", record.ID, session.Name)))
 	}
+	if effectiveSandbox(record.Sandbox) != effectiveSandbox(session.Sandbox) {
+		return reportReservationChangeOrErr(opts.Root, record.ID, exitError(ExitConfig, fmt.Sprintf("dispatch continuation reservation %s has inconsistent sandbox state (%q vs conversation %q %q)", record.ID, effectiveSandbox(record.Sandbox), session.Name, effectiveSandbox(session.Sandbox))))
+	}
 	current, err := currentSessionRun(opts.Root, session)
 	if err != nil {
 		return err
@@ -712,6 +715,9 @@ func claimContinuationReservationWithMaxDepth(root string, name string, id strin
 				session = mapping
 				if session.ContinuationReservationID != id {
 					return exitError(ExitUnavailable, fmt.Sprintf("dispatch continuation reservation %s no longer owns conversation %q", id, name))
+				}
+				if effectiveSandbox(r.Sandbox) != effectiveSandbox(session.Sandbox) {
+					return exitError(ExitConfig, fmt.Sprintf("dispatch continuation reservation %s has inconsistent sandbox state (%q vs conversation %q %q)", r.ID, effectiveSandbox(r.Sandbox), session.Name, effectiveSandbox(session.Sandbox)))
 				}
 				prevRun, err := currentSessionRun(root, session)
 				if err != nil {

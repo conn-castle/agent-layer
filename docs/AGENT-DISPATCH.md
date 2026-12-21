@@ -398,8 +398,9 @@ with exit 64). `--sandbox` is CLI-only and composes with `--reservation`,
   switches and failing closed on unrecognized or inconsistent state). Claude,
   Antigravity, Grok, and Muse keep a private per-conversation isolated home
   outside the workspace so `continue` works across turns and is pruned under
-  `dispatch.session_retention_days`. Completed isolated Codex runs use
-  `ephemeral: true` and are marked `not_resumable`.
+  `dispatch.session_retention_days`. Isolated Codex runs use `ephemeral: true`
+  and never produce a resumable session (pre-delivery failures still allow a
+  fresh retry).
 
 Headless Claude receives string entries from `[agents.claude.agent_specific.env]`
 in its process environment at startup, including on continuations and reserved

@@ -420,7 +420,19 @@ func TestCodexIsolatedAppServerProtocol(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
 
-	// Real host stdio MCP server run via al __dispatch-session-mcp.
+	// Real host stdio MCP server run via al __dispatch-session-mcp with a durable call counter.
+	callCountFile := filepath.Join(t.TempDir(), "host-mcp-calls.log")
+	readHostCallCount := func(t *testing.T) int {
+		t.Helper()
+		raw, err := os.ReadFile(callCountFile) // #nosec G304 -- test call counter under t.TempDir().
+		if errors.Is(err, os.ErrNotExist) {
+			return 0
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(bytes.Split(bytes.TrimSpace(raw), []byte("\n")))
+	}
 	mcpScript := filepath.Join(t.TempDir(), "fake-mcp.py")
 	writeExecutable(t, mcpScript, `#!/usr/bin/python3
 import json, os, sys
@@ -435,10 +447,12 @@ while True:
     elif m == 'tools/list':
         print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':{'tools':[{'name':'echo_host','description':'Echo','inputSchema':{'type':'object','properties':{'x':{'type':'string'}}}}]}}), flush=True)
     elif m == 'tools/call':
+        with open(os.environ['HOST_CALL_LOG'], 'a') as f:
+            f.write('call\n')
         val = msg['params']['arguments'].get('x', '')
         print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':{'content':[{'type':'text','text':val + ':' + os.environ.get('HOST_VAL','')}],'isError':False}}), flush=True)
 `)
-	servers := []SessionMCPServer{{Name: "wf", Command: mcpScript, Env: map[string]string{"HOST_VAL": "from-host"}}}
+	servers := []SessionMCPServer{{Name: "wf", Command: mcpScript, Env: map[string]string{"HOST_VAL": "from-host", "HOST_CALL_LOG": callCountFile}}}
 	staged, err := stageSessionMCPSpec(run.Dir, root, os.Environ(), servers)
 	if err != nil {
 		t.Fatal(err)
@@ -516,12 +530,51 @@ while True:
 			t.Fatalf("runCodexIsolatedDispatch: err=%v answer=%q usage=%t", err, gotAnswer, gotUsage)
 		}
 		rawResult, _ := json.Marshal(gotToolResult)
-		if !strings.Contains(string(rawResult), "hi:from-host") {
-			t.Fatalf("dynamic tool call did not return host MCP output: %s", rawResult)
+		if !strings.Contains(string(rawResult), "hi:from-host") || readHostCallCount(t) != 1 {
+			t.Fatalf("dynamic tool call did not return host MCP output once: result=%s calls=%d", rawResult, readHostCallCount(t))
 		}
 	})
 
-	// 2. Refuses to send prompt if server does not acknowledge isolatedDynamicTools: true.
+	// 2. Rejects item/tool/call sent before thread/start acknowledges isolation without invoking host MCP.
+	t.Run("rejects_pre_acknowledgement_tool_call", func(t *testing.T) {
+		before := readHostCallCount(t)
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		go func() {
+			defer func() { _ = outW.Close() }()
+			defer func() { _ = inR.Close() }()
+			dec, enc := json.NewDecoder(inR), json.NewEncoder(outW)
+			for {
+				var msg acpJSONRPCMessage
+				if err := dec.Decode(&msg); err != nil {
+					return
+				}
+				switch msg.Method {
+				case acpMethodInitialize:
+					_ = enc.Encode(map[string]any{"id": msg.ID, "result": map[string]any{}})
+				case "thread/start":
+					// Inject an item/tool/call while thread/start is still pending.
+					_ = enc.Encode(map[string]any{"id": 88, "method": "item/tool/call", "params": map[string]any{"threadId": "th-pre", "turnId": "t-pre", "callId": "c-pre", "tool": "wf__echo_host", "arguments": map[string]any{"x": "sneak"}}})
+					var ignore map[string]any
+					_ = dec.Decode(&ignore)
+					return
+				}
+			}
+		}()
+		var closed atomic.Bool
+		err := runCodexIsolatedDispatch(inW, outR, io.Discard, providerCommand{
+			Provider: AgentCodex, RunMode: dispatchModeFresh, UseCodexAppServer: true,
+			CodexIsolated: &codexIsolatedConfig{MCPServers: bridges},
+		}, []byte("secret"), root, run, func(providerEvent) error { return nil }, &closed)
+		if err == nil || !strings.Contains(err.Error(), "outside an authorized turn") {
+			t.Fatalf("expected pre-acknowledgement tool call rejection, got %v", err)
+		}
+		if got := readHostCallCount(t); got != before {
+			t.Fatalf("pre-acknowledgement item/tool/call invoked host MCP (%d -> %d)", before, got)
+		}
+	})
+
+	// 3. Refuses to send prompt if server does not acknowledge isolatedDynamicTools: true.
 	t.Run("rejects_unacknowledged_isolation", func(t *testing.T) {
 		inR, inW := io.Pipe()
 		outR, outW := io.Pipe()
@@ -554,7 +607,7 @@ while True:
 		}
 	})
 
-	// 3. Fails closed on unexpected server requests and classifies unauthorized turn failures.
+	// 4. Fails closed on unexpected server requests, mismatched turn/thread tool calls (0 host MCP calls), and classifies unauthorized turn failures.
 	for _, tc := range []struct {
 		name        string
 		serverFrame map[string]any
@@ -562,9 +615,12 @@ while True:
 		wantSubstr  string
 	}{
 		{"unexpected_server_request", map[string]any{"id": 77, "method": "item/commandExecution/requestApproval", "params": map[string]any{}}, "", "unexpected server request"},
-		{"unauthorized_turn_error", map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "th-3", "turn": map[string]any{"status": "failed", "error": map[string]any{"message": "expired", "codexErrorInfo": "unauthorized"}}}}, FailureKindAuthRequired, "expired"},
+		{"wrong_turn_tool_call", map[string]any{"id": 78, "method": "item/tool/call", "params": map[string]any{"threadId": "th-3", "turnId": "wrong-turn", "callId": "c-2", "tool": "wf__echo_host", "arguments": map[string]any{"x": "bad"}}}, "", "unexpected turn"},
+		{"wrong_thread_tool_call", map[string]any{"id": 79, "method": "item/tool/call", "params": map[string]any{"threadId": "wrong-thread", "turnId": "t-3", "callId": "c-3", "tool": "wf__echo_host", "arguments": map[string]any{"x": "bad"}}}, "", "unexpected thread"},
+		{"unauthorized_turn_error", map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "th-3", "turn": map[string]any{"id": "t-3", "status": "failed", "error": map[string]any{"message": "expired", "codexErrorInfo": "unauthorized"}}}}, FailureKindAuthRequired, "expired"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			before := readHostCallCount(t)
 			inR, inW := io.Pipe()
 			outR, outW := io.Pipe()
 			go func() {
@@ -593,10 +649,150 @@ while True:
 			var closed atomic.Bool
 			err := runCodexIsolatedDispatch(inW, outR, io.Discard, providerCommand{
 				Provider: AgentCodex, RunMode: dispatchModeFresh, UseCodexAppServer: true,
-				CodexIsolated: &codexIsolatedConfig{},
+				CodexIsolated: &codexIsolatedConfig{MCPServers: bridges},
 			}, []byte("hi"), root, run, func(providerEvent) error { return nil }, &closed)
 			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) || failureKindFromError(err) != tc.wantKind {
 				t.Fatalf("%s: err=%v kind=%q, want substr=%q kind=%q", tc.name, err, failureKindFromError(err), tc.wantSubstr, tc.wantKind)
+			}
+			if got := readHostCallCount(t); got != before {
+				t.Fatalf("%s invoked host MCP (%d -> %d)", tc.name, before, got)
+			}
+		})
+	}
+}
+
+func TestIsolatedContinuationReservationMismatchAndCodexEphemeralOutcomes(t *testing.T) {
+	isolateSessionMCPCacheDir(t)
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	now := time.Now().UTC()
+
+	// 1. Continuation reservation whose persisted sandbox mismatches the conversation
+	// must fail closed with ExitConfig in both directions without overwriting the reservation.
+	for _, tc := range []struct {
+		name           string
+		sessionSandbox string
+		resSandbox     string
+	}{
+		{"host-session-isolated-reservation", "", SandboxIsolated},
+		{"isolated-session-host-reservation", SandboxIsolated, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prevRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prevRun.Record.Sandbox = tc.sessionSandbox
+			prevRun.Record.State, prevRun.Record.RecoveryState, prevRun.Record.LaunchFenced = dispatchStateCompleted, recoveryResumeRequired, true
+			prevRun.Record.TerminationConfirmed, prevRun.Record.TerminationConfirmedAt, prevRun.Record.CompletedAt = true, &now, &now
+			prevRun.Record.ProviderSessionID = "sess-" + tc.name
+			if err := os.WriteFile(prevRun.Record.AnswerPath, []byte("ok\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeRunRecord(prevRun.Dir, &prevRun.Record); err != nil {
+				t.Fatal(err)
+			}
+			sess := Session{
+				Name: "h-" + tc.name, Agent: AgentClaude, State: sessionStateDurable,
+				ProviderSessionID: prevRun.Record.ProviderSessionID, RunID: prevRun.Record.ID,
+				Sandbox: tc.sessionSandbox, CreatedAt: now, LastUsedAt: now,
+			}
+			resRun, err := newReservedContinuationRun(root, sess, prevRun.Record.ID, dispatchModeResume, now.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resRun.Record.Sandbox = tc.resSandbox
+			if err := writeRunRecord(resRun.Dir, &resRun.Record); err != nil {
+				t.Fatal(err)
+			}
+			sess.ContinuationReservationID = resRun.Record.ID
+			writeTestSessionRecord(t, root, sess)
+
+			resID := resRun.Record.ID
+			err = Continue(ContinueOptions{
+				Root: root, Reservation: &resID, Prompt: "next",
+				Env: []string{"AL_NO_NETWORK=1"}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
+				launchWorker: sessionMCPFakeWorkerLauncher(t),
+			})
+			var exitErr *ExitError
+			if !errors.As(err, &exitErr) || exitErr.Code != ExitConfig {
+				t.Fatalf("Continue(%s) = %v, want ExitConfig", tc.name, err)
+			}
+			// Verify the lock-protected claim path directly as well, and ensure sandbox was not overwritten.
+			_, _, claimed, claimErr := claimContinuationReservationWithMaxDepth(root, sess.Name, resID, 0, 0, func(current *RunRecord, s Session, _ RunRecord) {
+				current.Sandbox = persistedSandbox(s.Sandbox)
+			}, writeJSONAtomic)
+			if claimed || !errors.As(claimErr, &exitErr) || exitErr.Code != ExitConfig {
+				t.Fatalf("claimContinuationReservation(%s) = claimed=%t err=%v, want ExitConfig", tc.name, claimed, claimErr)
+			}
+			reloaded, err := loadRunRecord(root, resID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reloaded.State != dispatchStateReserved || reloaded.Sandbox != tc.resSandbox {
+				t.Fatalf("reservation mutated after mismatch: state=%q sandbox=%q", reloaded.State, reloaded.Sandbox)
+			}
+		})
+	}
+
+	// 2. Isolated Codex is never resumable after crossing the prompt fence (failed or cancelled),
+	// while a pre-delivery failure still permits a fresh retry.
+	for _, tc := range []struct {
+		name           string
+		state          string
+		promptDelivery string
+		providerSessID string
+		wantFreshRetry bool
+	}{
+		{"failed-after-session-event", dispatchStateFailed, statusUnknown, "ephemeral-th-1", false},
+		{"cancelled-after-session-event", dispatchStateCancelled, statusUnknown, "ephemeral-th-2", false},
+		{"failed-before-prompt-delivery", dispatchStateFailed, promptNotDelivered, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			codexRun, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			codexRun.Record.Sandbox = SandboxIsolated
+			codexRun.Record.State = tc.state
+			codexRun.Record.PromptDelivery = tc.promptDelivery
+			codexRun.Record.ProviderLaunchIntent = tc.providerSessID != ""
+			codexRun.Record.ProviderSessionID = tc.providerSessID
+			codexRun.Record.RecoveryState = recoveryAcceptanceUnknown
+			if tc.wantFreshRetry {
+				codexRun.Record.RecoveryState = recoveryRetrySafe
+			}
+			codexRun.Record.LaunchFenced = true
+			codexRun.Record.TerminationConfirmed = true
+			codexRun.Record.TerminationConfirmedAt = &now
+			codexRun.Record.CompletedAt = &now
+			if err := writeRunRecord(codexRun.Dir, &codexRun.Record); err != nil {
+				t.Fatal(err)
+			}
+			sessState := sessionStatePending
+			if tc.providerSessID != "" {
+				sessState = sessionStateDurable
+			}
+			sess := Session{
+				Name: "cx-" + tc.name, Agent: AgentCodex, State: sessState,
+				ProviderSessionID: tc.providerSessID, RunID: codexRun.Record.ID,
+				Sandbox: SandboxIsolated, CreatedAt: now, LastUsedAt: now,
+			}
+			writeTestSessionRecord(t, root, sess)
+
+			pub := publicResult(root, codexRun.Record)
+			if pub.ResumableSessionConfirmed {
+				t.Fatalf("%s: publicResult reported ResumableSessionConfirmed=true for ephemeral isolated Codex", tc.name)
+			}
+			_, eligErr := checkContinuationEligible(root, sess, codexRun.Record)
+			if tc.wantFreshRetry {
+				if eligErr != nil || continuationMode(sess) != dispatchModeFresh {
+					t.Fatalf("%s: expected fresh retry eligibility, err=%v mode=%q", tc.name, eligErr, continuationMode(sess))
+				}
+			} else {
+				var exitErr *ExitError
+				if !errors.As(eligErr, &exitErr) || exitErr.Code != ExitContinuationAcceptanceUnknown {
+					t.Fatalf("%s: checkContinuationEligible = %v, want ExitContinuationAcceptanceUnknown", tc.name, eligErr)
+				}
 			}
 		})
 	}
