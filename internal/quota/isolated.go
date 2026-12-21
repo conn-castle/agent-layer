@@ -2,6 +2,7 @@ package quota
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -48,6 +49,7 @@ func (c IsolatedCredential) Format(f fmt.State, _ rune) {
 // using only a result status and reason, never credential content.
 type IsolatedCredentialError struct {
 	Agent, Status, Reason string
+	reauth                *bool
 	err                   error
 }
 
@@ -59,8 +61,12 @@ func (e *IsolatedCredentialError) Error() string {
 // Unwrap returns any underlying context cancellation or deadline cause.
 func (e *IsolatedCredentialError) Unwrap() error { return e.err }
 
-// IsAuthRequired reports whether the native client needs a new login.
+// IsAuthRequired reports whether the native client needs a new login. An
+// explicit no-reauth failure, such as a login method conflict, is not.
 func (e *IsolatedCredentialError) IsAuthRequired() bool {
+	if e.reauth != nil {
+		return *e.reauth
+	}
 	return failure{status: e.Status}.isAuth()
 }
 
@@ -76,7 +82,7 @@ func SelectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest
 		fail = contextFailure(ctx)
 	}
 	if fail.status != "" {
-		return IsolatedCredential{}, &IsolatedCredentialError{Agent: req.Agent, Status: fail.status, Reason: fail.reason, err: ctxErr}
+		return IsolatedCredential{}, &IsolatedCredentialError{Agent: req.Agent, Status: fail.status, Reason: fail.reason, reauth: fail.reauth, err: ctxErr}
 	}
 	return cred, nil
 }
@@ -469,6 +475,12 @@ func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshne
 		if fail.status != "" {
 			return IsolatedCredential{}, fail
 		}
+		// Apple's security tool prints passwords containing control bytes as hex.
+		if len(raw) > 0 && raw[0] != '{' {
+			if decoded, err := hex.DecodeString(string(raw)); err == nil {
+				raw = decoded
+			}
+		}
 		// Decode separately so missing secrets never inherit values from disk.
 		var secret struct {
 			Version int    `json:"secret_schema_version"`
@@ -482,22 +494,23 @@ func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshne
 		if secret.Version != 0 && secret.Version != 1 {
 			return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
 		}
+		if strings.TrimSpace(secret.Access) == "" && strings.TrimSpace(secret.Key) != "" {
+			return IsolatedCredential{}, nonSubscription(reasonAPIKey)
+		}
 		meta.Access, meta.Key, meta.Refresh = secret.Access, secret.Key, secret.Refresh
 	} else if meta.Storage != "" && meta.Storage != credentialStoreFile {
 		return IsolatedCredential{}, unsupportedAuth(keyringUnavailable)
 	}
 	if strings.TrimSpace(meta.Access) == "" {
-		if meta.Key != "" {
-			return IsolatedCredential{}, nonSubscription(reasonAPIKey)
-		}
 		return IsolatedCredential{}, invalidCredentials()
 	}
 	// Native file-backed Muse OAuth logins without refresh_token store an opaque
 	// bearer token with no local expires_at and cannot rotate a host refresh
-	// token. Refreshable logins or files carrying an expiry require freshness.
+	// token. Keychain and refreshable logins, and files carrying an expiry,
+	// require freshness.
 	stored := meta.ExpiresAt
 	meta.ExpiresAt = nil
-	if !rawJSONAbsent(stored) || jwtExpiry(meta.Access) != nil || strings.TrimSpace(meta.Refresh) != "" {
+	if meta.Storage == credentialStoreKeychain || !rawJSONAbsent(stored) || jwtExpiry(meta.Access) != nil || strings.TrimSpace(meta.Refresh) != "" {
 		exp, fail := check.expiry(stored, meta.Access)
 		if fail.status != "" {
 			return IsolatedCredential{}, fail

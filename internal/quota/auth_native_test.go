@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -675,6 +676,13 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "grok client ID mismatch", agent: agentGrok, files: files{grokFile: `{"https://auth.x.ai::a":{"auth_mode":"oidc","oidc_client_id":"b","key":"` + secret + `","expires_at":"` + freshRFC + `"}}`}, reason: invalid},
 		{name: "grok inline env blocked", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", "ok", fresh) + "}"}, env: []string{`GROK_AUTH={"auth_mode":"oidc","key":"` + secret + `"}`}, reason: reasonCustomAuth},
 		{name: "grok future expires_at with expired JWT key", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", quotaFixtureJWT(now.Add(-time.Hour)), fresh) + "}"}, reason: reasonAccessExpired},
+		{
+			name: "muse Keychain hex output", agent: agentMuse, rel: ".config/muse/auth.json",
+			files: museKeychain, keyring: museSecret(hex.EncodeToString([]byte(`{"access_token":"kc-hex","refresh_token":"kc-ref"}`))),
+			keep: []string{"kc-hex"}, drop: []string{"kc-ref"},
+		},
+		{name: "muse keychain opaque token without expiry", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","storage":"keychain"`)}, keyring: museSecret(`{"access_token":"` + secret + `"}`), reason: invalid},
+		{name: "codex forced ChatGPT login conflicts with API key", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, ""), "home/.codex/config.toml": `forced_login_method = "chatgpt"`}, env: []string{"CODEX_API_KEY=" + secret}, reason: "codex_login_method_conflict"},
 		{name: "muse keychain empty secret ignores disk token", agent: agentMuse, files: museKeychain, keyring: museSecret("{}"), reason: invalid},
 		{name: "muse keychain forced file backend", agent: agentMuse, files: museKeychain, env: []string{"TBH_CREDENTIAL_BACKEND=file"}, keyring: museSecret(`{"access_token":"kc-tok"}`), reason: keyringUnavailable},
 		{name: "muse keychain unsupported secret schema", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"secret_schema_version":2,"access_token":"` + secret + `"}`), reason: reasonCustomAuth},
