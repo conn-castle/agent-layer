@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -242,31 +243,55 @@ func TestSystemAntigravityOAuthCredentialUsesNativeKeyringWithoutLeakingOutput(t
 	if runtime.GOOS == "windows" {
 		t.Skip("native keyring stubs require a POSIX shell")
 	}
-	originalOS := benchmarkHostOS
-	t.Cleanup(func() { benchmarkHostOS = originalOS })
-	directory := t.TempDir()
-	t.Setenv("PATH", directory)
-	check := func(binary, script, want string) {
+	originalOS, originalCommand, originalTimeout := benchmarkHostOS, antigravityKeyringCommand, authenticationPreflightTimeout
+	t.Cleanup(func() {
+		benchmarkHostOS, antigravityKeyringCommand, authenticationPreflightTimeout = originalOS, originalCommand, originalTimeout
+	})
+	check := func(ctx context.Context, binary, script, want, wantErr string) {
 		t.Helper()
-		writeExecutable(t, filepath.Join(directory, binary), "#!/bin/sh\n"+script+"\n")
-		got, err := readSystemAntigravityOAuthCredential(t.Context())
-		if want == "" {
-			require.Error(t, err)
+		antigravityKeyringCommand = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			require.Equal(t, binary, name)
+			return exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", script, name}, args...)...) // #nosec G204 -- test-owned script.
+		}
+		got, err := readSystemAntigravityOAuthCredential(ctx)
+		if wantErr != "" {
+			require.ErrorContains(t, err, wantErr)
 			require.NotContains(t, err.Error(), "must-not-leak")
 			return
 		}
 		require.NoError(t, err)
 		require.Equal(t, want, string(got))
 	}
+	const keychain, keyring, signIn = "/usr/bin/security", "/usr/bin/secret-tool", "sign in with `al antigravity`"
 	benchmarkHostOS = platformDarwin
-	check("security", `echo "$5"`, "antigravity-unified")
-	check("security", `[ "$5" = antigravity-unified ] && exit 44; echo "$5"`, "antigravity")
-	check("security", `[ "$5" = antigravity-unified ] && { echo must-not-leak >&2; exit 51; }; echo "$5"`, "")
+	check(t.Context(), keychain, `echo "$5"`, "antigravity-unified", "")
+	check(t.Context(), keychain, `[ "$5" = antigravity-unified ] && exit 44; echo "$5"`, "antigravity", "")
+	check(t.Context(), keychain, `[ "$5" = antigravity-unified ] && { echo must-not-leak >&2; exit 51; }; echo "$5"`, "", signIn)
 	benchmarkHostOS = platformLinux
-	check("secret-tool", `echo "$5"`, "antigravity")
-	check("secret-tool", `echo must-not-leak >&2; exit 1`, "")
-	benchmarkHostOS = "unsupported"
+	check(t.Context(), keyring, `echo "$5"`, "antigravity", "")
+	check(t.Context(), keyring, `echo must-not-leak >&2; exit 1`, "", signIn)
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	check(expired, keyring, `exec sleep 5`, "", "lookup interrupted: context deadline exceeded")
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	check(canceled, keyring, `exec sleep 5`, "", "lookup interrupted: context canceled")
+	// The background child keeps stdout open after the utility is killed.
+	authenticationPreflightTimeout = 200 * time.Millisecond
+	started := time.Now()
+	check(t.Context(), keyring, `sleep 5 & wait`, "", "credential store lookup timed out")
+	require.Less(t, time.Since(started), 4*time.Second)
+	authenticationPreflightTimeout = originalTimeout
+	missing := filepath.Join(t.TempDir(), "secret-tool")
+	antigravityKeyringCommand = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, missing, args...) // #nosec G204 -- test-owned missing path.
+	}
 	_, err := readSystemAntigravityOAuthCredential(t.Context())
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorContains(t, err, missing)
+	require.NotContains(t, err.Error(), signIn)
+	benchmarkHostOS = "unsupported"
+	_, err = readSystemAntigravityOAuthCredential(t.Context())
 	require.ErrorContains(t, err, "not supported")
 }
 
