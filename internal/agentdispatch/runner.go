@@ -761,6 +761,7 @@ func executeProviderWithTermination(
 	stopSessionMCPAsync()
 	<-sessionMCPDone
 	if host != nil {
+		_ = pipes.stdout.Close()
 		host.wg.Wait()
 	}
 	if command.Isolated != nil {

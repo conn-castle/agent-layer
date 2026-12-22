@@ -601,8 +601,11 @@ func TestIsolatedRunnerLifecycleFakeDocker(t *testing.T) {
 	selfExe, err := os.Executable()
 	mustNoErr(t, err)
 
+	floodFile := filepath.Join(fakeDir, "flood.jsonl")
+	floodLine := `{"type":"assistant","session_id":"sess-flood","message":{"content":[{"type":"text","text":"` + strings.Repeat("x", 200) + `"}]}}` + "\n"
+	writeTestFile(t, floodFile, strings.Repeat(floodLine, 2000), 0o600)
 	fakeClaude := filepath.Join(fakeDir, "fake-claude")
-	writeExecutable(t, fakeClaude, `#!/bin/sh
+	writeExecutable(t, fakeClaude, fmt.Sprintf(`#!/bin/sh
 set -eu
 prompt="$(cat)"
 sid=""
@@ -615,6 +618,11 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 if [ "$prompt" = "HANG" ]; then sleep 60; exit 0; fi
+if [ "$prompt" = "FLOOD" ]; then
+  printf '{"type":"system","subtype":"init","session_id":"%%s"}\n' "$sid"
+  cat %q
+  exit 0
+fi
 if [ "$mode" = "fresh" ]; then
   echo "turn1-marker" > "$HOME/.claude/projects/marker.txt"
   ans="fresh-ok"
@@ -622,10 +630,10 @@ else
   marker="$(cat "$HOME/.claude/projects/marker.txt")"
   ans="resume-ok:$marker"
 fi
-printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
-printf '{"type":"assistant","session_id":"%s","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$sid" "$ans"
-printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"%s"}\n' "$sid" "$ans"
-`)
+printf '{"type":"system","subtype":"init","session_id":"%%s"}\n' "$sid"
+printf '{"type":"assistant","session_id":"%%s","message":{"content":[{"type":"text","text":"%%s"}]}}\n' "$sid" "$ans"
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%%s","result":"%%s"}\n' "$sid" "$ans"
+`, floodFile))
 
 	bridgeHome := filepath.Join(fakeDir, "bhome")
 	bridgeMCP := filepath.Join(fakeDir, "bmcp")
@@ -800,6 +808,30 @@ esac
 	if cancelRes.State != dispatchStateCancelled {
 		t.Fatalf("cancel result = %+v", cancelRes)
 	}
+
+	// Early stdout reader exit (persist error) while >pipe-buffer provider output
+	// is queued must unblock the mux stdout writer instead of deadlocking host.wg.Wait.
+	t.Run("early-reader-exit-full-pipe", func(t *testing.T) {
+		floodRec := start("FLOOD")
+		floodRun, floodCmd := prepare(t, floodRec, dispatchModeFresh, "sess-flood")
+		done := make(chan error, 1)
+		go func() {
+			_, execErr := executeProvider(floodCmd, []byte("FLOOD"), floodRun, root, nil, func(string) error {
+				// Let the provider and mux fill pipes.stdoutWrite before the reader exits.
+				time.Sleep(50 * time.Millisecond)
+				return errors.New("persist-failed")
+			})
+			done <- execErr
+		}()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "persist-failed") {
+				t.Fatalf("early reader exit error = %v, want persist-failed", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("executeProvider deadlocked waiting for mux stdout copy on full pipe")
+		}
+	})
 
 	orphan := isolatedOrphan(t, root)
 	writeTestFile(t, filepath.Join(stateDir, orphan.IsolatedContainerID+".run"), orphan.ID, 0o600)
