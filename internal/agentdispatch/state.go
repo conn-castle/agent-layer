@@ -134,14 +134,16 @@ type RunRecord struct {
 	TerminationAttemptError string     `json:"termination_attempt_error,omitempty"`
 	TerminationProof        string     `json:"termination_proof,omitempty"`
 
-	AgentLayerBuild     agentLayerBuildIdentity `json:"agent_layer_build,omitempty"`
-	MuseRecovery        *museRecoveryBaseline   `json:"muse_recovery,omitempty"`
-	MuseRootID          string                  `json:"muse_root_id,omitempty"`
-	MuseRootCursor      string                  `json:"muse_root_cursor,omitempty"`
-	MuseRootSequence    string                  `json:"muse_root_sequence,omitempty"`
-	Sandbox             string                  `json:"sandbox,omitempty"`
-	IsolatedHomeID      string                  `json:"isolated_home_id,omitempty"`
-	IsolatedContainerID string                  `json:"isolated_container_id,omitempty"`
+	AgentLayerBuild      agentLayerBuildIdentity `json:"agent_layer_build,omitempty"`
+	MuseRecovery         *museRecoveryBaseline   `json:"muse_recovery,omitempty"`
+	MuseRootID           string                  `json:"muse_root_id,omitempty"`
+	MuseRootCursor       string                  `json:"muse_root_cursor,omitempty"`
+	MuseRootSequence     string                  `json:"muse_root_sequence,omitempty"`
+	Sandbox              string                  `json:"sandbox,omitempty"`
+	IsolatedHomeID       string                  `json:"isolated_home_id,omitempty"`
+	IsolatedContainerID  string                  `json:"isolated_container_id,omitempty"`
+	IsolatedDaemonID     string                  `json:"isolated_daemon_id,omitempty"`
+	IsolatedCreateIntent bool                    `json:"isolated_create_intent,omitempty"`
 
 	// ReservationExpiresAt marks a record created by `al dispatch reserve`.
 	ReservationExpiresAt *time.Time `json:"reservation_expires_at,omitempty"`
@@ -1284,8 +1286,8 @@ func validateRunRecord(record RunRecord) error {
 			return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has invalid isolated_home_id", record.ID))
 		}
 	}
-	if record.IsolatedContainerID != "" && record.Sandbox != SandboxIsolated {
-		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q records isolated_container_id without isolated sandbox", record.ID))
+	if (record.IsolatedContainerID != "" || record.IsolatedDaemonID != "" || record.IsolatedCreateIntent) && record.Sandbox != SandboxIsolated {
+		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q records isolated container state without isolated sandbox", record.ID))
 	}
 	return nil
 }

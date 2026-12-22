@@ -46,6 +46,7 @@ const (
 // handshake, proxy destination, and host session MCP metadata for one isolated
 // invocation executed by runner.go.
 type isolatedProviderLaunch struct {
+	DaemonID   string
 	CreateArgs []string
 	Handshake  isolatedBridgeHandshake
 	StagedMCP  stagedSessionMCP
@@ -121,15 +122,16 @@ func isolatedTmpfsSpec(target string, sizeMB, uid, gid int) string {
 	return fmt.Sprintf("%s:rw,noexec,nosuid,nodev,size=%dm,uid=%d,gid=%d,mode=0700", target, sizeMB, uid, gid)
 }
 
-func isolatedMountField(value string) string {
-	if !strings.ContainsAny(value, ",\"") {
-		return value
+func isolatedMountField(key, value string) string {
+	field := key + "=" + value
+	if !strings.ContainsAny(field, ",\"\r\n") {
+		return field
 	}
-	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
+	return `"` + strings.ReplaceAll(field, `"`, `""`) + `"`
 }
 
 func isolatedBindMount(src, dst string, readonly bool) string {
-	spec := "type=bind,src=" + isolatedMountField(src) + ",dst=" + isolatedMountField(dst)
+	spec := "type=bind," + isolatedMountField("src", src) + "," + isolatedMountField("dst", dst)
 	if readonly {
 		spec += ",readonly"
 	}
@@ -243,8 +245,27 @@ func chownForRootLinuxContainer(rootPath string) error {
 	})
 }
 
-func createIsolatedContainer(ctx context.Context, createArgs []string) (string, error) {
-	out, err := runDocker(ctx, nil, createArgs...)
+func isolatedContainerTracked(record RunRecord) bool {
+	return record.Sandbox == SandboxIsolated &&
+		(record.IsolatedCreateIntent || record.IsolatedContainerID != "" || record.ProviderLaunchIntent || record.PID != 0)
+}
+
+func verifyIsolatedDaemon(ctx context.Context, env []string, record RunRecord) error {
+	if record.IsolatedDaemonID == "" {
+		return nil
+	}
+	actualID, err := localDockerDaemonID(ctx, env)
+	if err != nil {
+		return err
+	}
+	if actualID != record.IsolatedDaemonID {
+		return fmt.Errorf("isolated container for run %s belongs to Docker daemon %s, but active daemon is %s", record.ID, record.IsolatedDaemonID, actualID)
+	}
+	return nil
+}
+
+func createIsolatedContainer(ctx context.Context, env []string, createArgs []string) (string, error) {
+	out, err := runDockerEnv(ctx, env, nil, createArgs...)
 	if err != nil {
 		return "", err
 	}
@@ -255,24 +276,28 @@ func createIsolatedContainer(ctx context.Context, createArgs []string) (string, 
 	return fields[0], nil
 }
 
-func listIsolatedContainers(ctx context.Context, runID string) ([]string, error) {
-	out, err := runDocker(ctx, nil, "ps", "-a", "-q", "--no-trunc", "--filter", "label="+isolatedLabelRunID+"="+runID)
+func listIsolatedContainers(ctx context.Context, env []string, runID string) ([]string, error) {
+	out, err := runDockerEnv(ctx, env, nil, "ps", "-a", "-q", "--no-trunc", "--filter", "label="+isolatedLabelRunID+"="+runID)
 	if err != nil {
 		return nil, err
 	}
 	return strings.Fields(out), nil
 }
 
-// removeIsolatedContainers forcibly removes every container labelled for runID.
+// removeIsolatedContainers forcibly removes every container labelled for the
+// run after confirming the active Docker daemon matches the one that created it.
 // When docker rm fails (e.g. due to a concurrent remover), absence is verified
 // strictly through structured docker ps output rather than English stderr text.
-func removeIsolatedContainers(ctx context.Context, runID string) error {
-	if strings.TrimSpace(runID) == "" {
+func removeIsolatedContainers(ctx context.Context, env []string, record RunRecord) error {
+	if strings.TrimSpace(record.ID) == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, isolatedDockerOpTimeout)
 	defer cancel()
-	ids, err := listIsolatedContainers(ctx, runID)
+	if err := verifyIsolatedDaemon(ctx, env, record); err != nil {
+		return err
+	}
+	ids, err := listIsolatedContainers(ctx, env, record.ID)
 	if err != nil {
 		return err
 	}
@@ -280,8 +305,8 @@ func removeIsolatedContainers(ctx context.Context, runID string) error {
 		return nil
 	}
 	args := append([]string{"rm", "-f"}, ids...)
-	if _, rmErr := runDocker(ctx, nil, args...); rmErr != nil {
-		remaining, listErr := listIsolatedContainers(ctx, runID)
+	if _, rmErr := runDockerEnv(ctx, env, nil, args...); rmErr != nil {
+		remaining, listErr := listIsolatedContainers(ctx, env, record.ID)
 		if listErr == nil && len(remaining) == 0 {
 			return nil
 		}
@@ -290,23 +315,31 @@ func removeIsolatedContainers(ctx context.Context, runID string) error {
 	return nil
 }
 
-// isolatedContainersAbsent reports whether docker ps confirms zero containers
-// remain for runID. Any Docker error returns false (fail closed).
-func isolatedContainersAbsent(runID string) bool {
-	if strings.TrimSpace(runID) == "" {
+// isolatedContainersAbsentEnv reports whether the originating Docker daemon
+// confirms zero containers remain for record. Any Docker or daemon-identity
+// error returns false (fail closed).
+func isolatedContainersAbsentEnv(env []string, record RunRecord) bool {
+	if strings.TrimSpace(record.ID) == "" {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
 	defer cancel()
-	ids, err := listIsolatedContainers(ctx, runID)
+	if err := verifyIsolatedDaemon(ctx, env, record); err != nil {
+		return false
+	}
+	ids, err := listIsolatedContainers(ctx, env, record.ID)
 	return err == nil && len(ids) == 0
 }
 
-func ensureIsolatedContainersRemoved(runID string) error {
-	if err := removeIsolatedContainers(context.Background(), runID); err != nil {
+func isolatedContainersAbsent(record RunRecord) bool {
+	return isolatedContainersAbsentEnv(nil, record)
+}
+
+func ensureIsolatedContainersRemoved(env []string, record RunRecord) error {
+	if err := removeIsolatedContainers(context.Background(), env, record); err != nil {
 		return err
 	}
-	if !isolatedContainersAbsent(runID) {
+	if !isolatedContainersAbsentEnv(env, record) {
 		return errors.New("isolated container still present after removal")
 	}
 	return nil
@@ -351,7 +384,7 @@ func provisionIsolatedRun(
 	if strings.TrimSpace(alVersion) == "" {
 		alVersion = "dev"
 	}
-	image, err := ensureIsolatedProviderImage(ctx, agent, alVersion)
+	image, err := ensureIsolatedProviderImage(ctx, env, agent, alVersion)
 	if err != nil {
 		if refused := dispatchLaunchRefused(root, runID); refused != nil {
 			return isolatedImage{}, quota.IsolatedCredential{}, refused
@@ -383,10 +416,12 @@ func provisionIsolatedRun(
 }
 
 func buildIsolatedClaudeCommand(
+	target targetMeta,
 	project *config.ProjectConfig,
 	workDir string,
 	hostEnv []string,
 	childEnv []string,
+	prompt []byte,
 	model, effort string,
 	targetPinned bool,
 	mode, sessionID string,
@@ -395,7 +430,10 @@ func buildIsolatedClaudeCommand(
 	image isolatedImage,
 	cred quota.IsolatedCredential,
 ) (providerCommand, error) {
-	command, err := claudeSessionCommand(providerCommand{Provider: AgentClaude, RunMode: mode}, project, model, effort, targetPinned, mode, sessionID, run.Record.ProviderVersion)
+	if err := validateProviderCommandInputs(project, target, prompt, overrides, run); err != nil {
+		return providerCommand{}, err
+	}
+	command, err := claudeSessionCommand(providerCommand{Provider: AgentClaude, RunMode: mode}, project, model, effort, targetPinned, false, mode, sessionID, run.Record.ProviderVersion)
 	if err != nil {
 		return providerCommand{}, err
 	}
@@ -454,6 +492,7 @@ func buildIsolatedClaudeCommand(
 	command.WorkDir = project.Root
 	command.SessionMCPServers = mcpNames
 	command.Isolated = &isolatedProviderLaunch{
+		DaemonID:   image.DaemonID,
 		CreateArgs: createArgs,
 		Handshake: isolatedBridgeHandshake{
 			CredentialRelPath: cred.RelativePath,
@@ -469,7 +508,7 @@ func buildIsolatedClaudeCommand(
 		},
 		Proxy:      newIsolatedConnectProxy(allowedHost),
 		StagedMCP:  staged,
-		HostMCPEnv: hostEnv,
+		HostMCPEnv: childEnv,
 		RunDir:     run.Dir,
 	}
 	return command, nil

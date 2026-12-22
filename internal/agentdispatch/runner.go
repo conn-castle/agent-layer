@@ -121,7 +121,7 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		// cleanup under the launch lock before declaring a safe failure.
 		failLaunch := func(primary error, stage string, preStart bool) error {
 			if command.Isolated != nil {
-				if err := ensureIsolatedContainersRemoved(current.ID); err != nil {
+				if err := ensureIsolatedContainersRemoved(command.Env, current); err != nil {
 					return newUnprovenProviderTerminationError(primary, "remove isolated dispatch container after "+stage+" failure", err)
 				}
 			}
@@ -130,12 +130,25 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 			}
 			return primary
 		}
+		path := filepath.Join(run.Dir, dispatchRunFile)
 		if command.Isolated != nil {
 			if err := checkLocalDockerHostEnv(command.Env); err != nil {
 				return &preStartFailure{err: wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)}
 			}
+			now := time.Now().UTC()
+			current.IsolatedCreateIntent = true
+			current.IsolatedDaemonID = command.Isolated.DaemonID
+			current.Revision++
+			current.UpdatedAt = now
+			if err := validateRunRecord(current); err != nil {
+				return err
+			}
+			if err := writeJSONAtomic(path, current); err != nil {
+				return &preStartFailure{err: wrapExitError(ExitConfig, "write isolated container create intent", err)}
+			}
+			run.Record = current
 			createCtx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
-			containerID, err := createIsolatedContainer(createCtx, command.Isolated.CreateArgs)
+			containerID, err := createIsolatedContainer(createCtx, command.Env, command.Isolated.CreateArgs)
 			cancel()
 			if err != nil {
 				primary := wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)
@@ -159,7 +172,6 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		if err := validateRunRecord(current); err != nil {
 			return failLaunch(err, "record validation", false)
 		}
-		path := filepath.Join(run.Dir, dispatchRunFile)
 		if err := writeJSONAtomic(path, current); err != nil {
 			primary := wrapExitError(ExitConfig, "write dispatch launch intent", err)
 			return failLaunch(primary, "launch intent write", false)
@@ -193,13 +205,13 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 			run.Record.PID = started.PID
 			run.Record.ProcessGroupID = started.ProcessGroupID
 			run.Record.ProcessStartIdentity = started.ProcessStartIdentity
-			return stopUnpublishedProvider(cmd, started, err, "terminate dispatch provider process group after record validation failure")
+			return stopUnpublishedProvider(cmd, command.Env, started, err, "terminate dispatch provider process group after record validation failure")
 		}
 		if err := writeJSONAtomic(path, started); err != nil {
 			run.Record.PID = started.PID
 			run.Record.ProcessGroupID = started.ProcessGroupID
 			run.Record.ProcessStartIdentity = started.ProcessStartIdentity
-			return stopUnpublishedProvider(cmd, started,
+			return stopUnpublishedProvider(cmd, command.Env, started,
 				wrapExitError(ExitConfig, "write dispatch provider identity", err),
 				"terminate dispatch provider process group after identity publication failure")
 		}
@@ -230,12 +242,12 @@ func appendWorkerLog(runDir, line string) {
 	_ = log.Close()
 }
 
-func stopUnpublishedProvider(cmd *exec.Cmd, record RunRecord, primary error, proofMessage string) error {
+func stopUnpublishedProvider(cmd *exec.Cmd, env []string, record RunRecord, primary error, proofMessage string) error {
 	killErr := cmd.Process.Kill()
 	waitErr := cmd.Wait()
 	var containerErr error
-	if record.Sandbox == SandboxIsolated {
-		containerErr = ensureIsolatedContainersRemoved(record.ID)
+	if isolatedContainerTracked(record) {
+		containerErr = ensureIsolatedContainersRemoved(env, record)
 	}
 	if !providerProcessGroupDead(record.ProcessGroupID) || containerErr != nil {
 		return newUnprovenProviderTerminationError(primary, proofMessage, errors.Join(killErr, waitErr, containerErr))
@@ -459,7 +471,7 @@ func executeProviderWithTermination(
 	termination, err := newTermination(cmd, run.Record, providerTerminationGrace)
 	if err != nil {
 		_ = approvalObserver.stop()
-		return executionResult{}, stopUnpublishedProvider(cmd, run.Record,
+		return executionResult{}, stopUnpublishedProvider(cmd, command.Env, run.Record,
 			wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err),
 			"verify dispatch provider process-group ownership and prove group death")
 	}
@@ -467,7 +479,7 @@ func executeProviderWithTermination(
 	if command.Isolated != nil {
 		termination.onBeforeStop = func() { bridge.Load().close() }
 		termination.onStop = func() error {
-			return removeIsolatedContainers(context.Background(), run.Record.ID)
+			return removeIsolatedContainers(context.Background(), command.Env, run.Record)
 		}
 	}
 	caughtSignal, stopForwarder := installProviderSignalForwarder(termination.request)
@@ -752,7 +764,7 @@ func executeProviderWithTermination(
 		host.wg.Wait()
 	}
 	if command.Isolated != nil {
-		if rmErr := removeIsolatedContainers(context.Background(), run.Record.ID); rmErr != nil {
+		if rmErr := removeIsolatedContainers(context.Background(), command.Env, run.Record); rmErr != nil {
 			terminationErr = errors.Join(terminationErr, rmErr)
 		}
 	}

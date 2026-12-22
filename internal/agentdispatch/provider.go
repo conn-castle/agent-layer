@@ -278,6 +278,22 @@ func buildProviderCommand(
 	return buildProviderCommandForSession(target, project, "", env, prompt, model, effort, targetPinned, mode, sessionID, sessionOverrides{}, run, diagnostics)
 }
 
+func validateProviderCommandInputs(project *config.ProjectConfig, target targetMeta, prompt []byte, overrides sessionOverrides, run *dispatchRun) error {
+	if project == nil || run == nil {
+		return exitError(ExitConfig, "build dispatch provider command without project or run")
+	}
+	if len(prompt) > MaxStdinPromptBytes {
+		return exitError(ExitUsage, fmt.Sprintf("dispatch prompt is %d bytes; the maximum is %d bytes", len(prompt), MaxStdinPromptBytes))
+	}
+	if err := validateSessionMCPServersForProject(project, target, overrides.MCP); err != nil {
+		return err
+	}
+	if _, err := validateSessionSkills(project, target, overrides.Skills, "", false); err != nil {
+		return err
+	}
+	return nil
+}
+
 func buildProviderCommandForSession(
 	target targetMeta,
 	project *config.ProjectConfig,
@@ -293,16 +309,7 @@ func buildProviderCommandForSession(
 	run *dispatchRun,
 	diagnostics io.Writer,
 ) (providerCommand, error) {
-	if project == nil || run == nil {
-		return providerCommand{}, exitError(ExitConfig, "build dispatch provider command without project or run")
-	}
-	if len(prompt) > MaxStdinPromptBytes {
-		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("dispatch prompt is %d bytes; the maximum is %d bytes", len(prompt), MaxStdinPromptBytes))
-	}
-	if err := validateSessionMCPServersForProject(project, target, overrides.MCP); err != nil {
-		return providerCommand{}, err
-	}
-	if _, err := validateSessionSkills(project, target, overrides.Skills, "", false); err != nil {
+	if err := validateProviderCommandInputs(project, target, prompt, overrides, run); err != nil {
 		return providerCommand{}, err
 	}
 	effectiveWorkDir := workDir
@@ -333,7 +340,7 @@ func buildProviderCommandForSession(
 
 // claudeSessionCommand builds only the flags shared by host and isolated
 // Claude. Each launcher supplies its own environment, tools and permissions.
-func claudeSessionCommand(command providerCommand, project *config.ProjectConfig, model, effort string, targetPinned bool, mode, sessionID, version string) (providerCommand, error) {
+func claudeSessionCommand(command providerCommand, project *config.ProjectConfig, model, effort string, targetPinned, suppressConfigEffort bool, mode, sessionID, version string) (providerCommand, error) {
 	if err := requireFreshSessionID("Claude", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
@@ -352,7 +359,7 @@ func claudeSessionCommand(command providerCommand, project *config.ProjectConfig
 	}
 	resolvedModel := resolveSetting(model, project.Config.Agents.Claude.Model, !targetPinned)
 	args = appendFlag(args, "--model", resolvedModel)
-	resolvedEffort := resolveSetting(effort, project.Config.Agents.Claude.ReasoningEffort, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Claude.AgentSpecific, "effortLevel"))
+	resolvedEffort := resolveSetting(effort, project.Config.Agents.Claude.ReasoningEffort, !targetPinned && !suppressConfigEffort)
 	args = appendFlag(args, "--effort", resolvedEffort)
 	command.Model = resolvedModel
 	command.Effort = resolvedEffort
@@ -363,7 +370,8 @@ func claudeSessionCommand(command providerCommand, project *config.ProjectConfig
 }
 
 func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
-	command, err := claudeSessionCommand(command, project, model, effort, targetPinned, mode, sessionID, run.Record.ProviderVersion)
+	suppressConfigEffort := config.HasProviderPassthroughKey(project.Config.Agents.Claude.AgentSpecific, "effortLevel")
+	command, err := claudeSessionCommand(command, project, model, effort, targetPinned, suppressConfigEffort, mode, sessionID, run.Record.ProviderVersion)
 	if err != nil {
 		return providerCommand{}, err
 	}

@@ -213,7 +213,7 @@ func continueReservation(opts ContinueOptions) error {
 		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
 	if err := validateContinuationSandbox(opts.Sandbox, session); err != nil {
-		return err
+		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
 	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,7 +99,7 @@ func TestIsolatedConnectProxy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { checkProxyDenial(t, testEchoProxy(t, public), tc.req, tc.want) })
 	}
-	for _, ip := range []string{"127.0.0.1", "10.0.0.5", "169.254.169.254", "::ffff:127.0.0.1", "::1", "224.0.0.1", "0.0.0.0"} {
+	for _, ip := range []string{"127.0.0.1", "10.0.0.5", "169.254.169.254", "::ffff:127.0.0.1", "::ffff:10.0.0.5", "::ffff:169.254.169.254", "::1", "224.0.0.1", "0.0.0.0"} {
 		t.Run(ip, func(t *testing.T) {
 			checkProxyDenial(t, testEchoProxy(t, public, netip.MustParseAddr(ip)), connect+"\r\n", "403")
 		})
@@ -120,10 +121,14 @@ func checkProxyDenial(t *testing.T, p *isolatedConnectProxy, req, want string) {
 }
 
 func TestIsolatedMuxHalfCloseMCPRelayAndChildKill(t *testing.T) {
-	if err := validateIsolatedBridgeHandshake(isolatedBridgeHandshake{
-		ProviderPath: "/bin/sh", SessionSubdir: ".claude/projects", CredentialRelPath: ".claude/projects/.credentials.json",
-	}); err == nil {
-		t.Fatal("expected rejection when credential overlaps session_subdir")
+	for _, bad := range []isolatedBridgeHandshake{
+		{ProviderPath: "/bin/sh", SessionSubdir: ".claude/projects", CredentialRelPath: ".claude/projects/.credentials.json"},
+		{ProviderPath: "/bin/sh", SessionSubdir: "."},
+		{ProviderPath: "/bin/sh", CredentialRelPath: "."},
+	} {
+		if err := validateIsolatedBridgeHandshake(bad); err == nil {
+			t.Fatalf("expected handshake rejection for %+v", bad)
+		}
 	}
 
 	dir := t.TempDir()
@@ -290,6 +295,51 @@ exit 7
 	if providerProcessGroupDead(helperPID) {
 		t.Fatalf("expected separate-pgid helper %d to still be alive after bounded shutdown", helperPID)
 	}
+
+	// A half-closed forwarder connection (host returned 403 + EOF while the
+	// client kept conn open) must not hang bridge shutdown.
+	proxyAddrFile := filepath.Join(dir, "proxy.addr")
+	proxySleeper := filepath.Join(dir, "proxy-sleep.sh")
+	writeExecutable(t, proxySleeper, fmt.Sprintf("#!/bin/sh\necho \"$HTTPS_PROXY\" > %q\nsleep 60\n", proxyAddrFile))
+	_, stopHalfClosed := start(isolatedBridgeHandshake{ProviderPath: proxySleeper}, "")
+	waitForTestPath(t, proxyAddrFile)
+	proxyAddr := strings.TrimPrefix(strings.TrimSpace(readTestFile(t, proxyAddrFile)), "http://")
+	dangling, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = dangling.Close() })
+	_, err = io.WriteString(dangling, "CONNECT evil.example:443 HTTP/1.1\r\n\r\n")
+	mustNoErr(t, err)
+	respLine, err := bufio.NewReader(dangling).ReadString('\n')
+	mustNoErr(t, err)
+	if !strings.HasPrefix(respLine, "HTTP/1.1 403 ") {
+		t.Fatalf("dangling proxy status = %q, want 403", respLine)
+	}
+	stopHalfClosed()
+
+	// Concurrent host MCP stream spawns are bounded by isolatedMuxMaxMCPStreams.
+	savedCap := isolatedMuxMaxMCPStreams
+	isolatedMuxMaxMCPStreams = 1
+	t.Cleanup(func() { isolatedMuxMaxMCPStreams = savedCap })
+	spawnCount := filepath.Join(dir, "mcp-spawns")
+	blockingMCP := filepath.Join(dir, "blocking-mcp")
+	writeExecutable(t, blockingMCP, fmt.Sprintf("#!/bin/sh\necho x >> %q\ncat >/dev/null\n", spawnCount))
+	mcp1, stopCap := request(blockingMCP)
+	waitForTestPath(t, spawnCount)
+	mcp2, err := net.Dial("unix", sockPath)
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = mcp2.Close() })
+	mustNoErr(t, mcp2.SetDeadline(time.Now().Add(2*time.Second)))
+	_, _ = io.WriteString(mcp2, "{}\n")
+	extra, err := io.ReadAll(mcp2)
+	mustNoErr(t, err)
+	if len(extra) != 0 {
+		t.Fatalf("capped MCP stream returned unexpected bytes %q", extra)
+	}
+	_ = mcp1.Close()
+	stopCap()
+	if n := len(strings.Fields(readTestFile(t, spawnCount))); n != 1 {
+		t.Fatalf("MCP wrapper spawns = %d, want 1", n)
+	}
 }
 
 func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
@@ -307,12 +357,33 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	run.Record.Sandbox = SandboxIsolated
 	run.Record.IsolatedHomeID = homeID
 	cred := quota.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
-	img := isolatedImage{ImageID: "sha256:abc123", ProviderVersion: "2.1.354", Arch: "amd64"}
+	img := isolatedImage{ImageID: "sha256:abc123", ProviderVersion: "2.1.354", Arch: "amd64", DaemonID: "daemon-1"}
 	mcpSrv := SessionMCPServer{Name: "my-tool", Command: "/bin/echo", Env: map[string]string{"SECRET_TOKEN": "top-secret"}}
+	claudeTarget, _ := lookupTarget(AgentClaude)
+	childEnv := append(os.Environ(), "AL_RUN_ID="+run.Record.ID)
 
 	// Fresh without --allow-skill: disables slash commands & setting sources, only session MCP allowedTools.
-	cmd, err := buildIsolatedClaudeCommand(project, root, os.Environ(), os.Environ(), "claude-sonnet", "high", false, dispatchModeFresh, "sess-1", sessionOverrides{MCP: []SessionMCPServer{mcpSrv}}, run, img, cred)
+	// Configured reasoning_effort is preserved even when agent_specific.effortLevel is present.
+	project.Config.Agents.Claude.ReasoningEffort = "high"
+	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{"effortLevel": "medium"}
+	cmd, err := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), childEnv, []byte("hello"), "claude-sonnet", "", false, dispatchModeFresh, "sess-1", sessionOverrides{MCP: []SessionMCPServer{mcpSrv}}, run, img, cred)
 	mustNoErr(t, err)
+	if !slices.Contains(cmd.Isolated.HostMCPEnv, "AL_RUN_ID="+run.Record.ID) {
+		t.Fatalf("HostMCPEnv missing AL_RUN_ID from childEnv")
+	}
+	// Shared validation rejects oversized prompts on the isolated path.
+	requireDispatchExitCode(t, func() error {
+		_, err := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), childEnv, make([]byte, MaxStdinPromptBytes+1), "", "", false, dispatchModeFresh, "sess-1", sessionOverrides{}, run, img, cred)
+		return err
+	}(), ExitUsage)
+	// Docker --mount CSV quotes the full key=value field when paths contain commas or quotes.
+	for _, sample := range []string{"/tmp/dir,comma", `/tmp/dir"quote`} {
+		fields, err := csv.NewReader(strings.NewReader(isolatedBindMount(sample, "/run/al-session", true))).Read()
+		mustNoErr(t, err)
+		if len(fields) != 4 || fields[1] != "src="+sample {
+			t.Fatalf("parsed bind mount fields = %q, want src=%s", fields, sample)
+		}
+	}
 	args := cmd.Isolated.Handshake.ProviderArgs
 	for _, pair := range [][2]string{
 		{"--tools", ""}, {"--mcp-config", "/run/al-isolated/config/claude-mcp.json"},
@@ -359,7 +430,7 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	}
 
 	// Resume with --allow-skill mounts only allowlisted skills read-only and uses --setting-sources project.
-	cmd2, err := buildIsolatedClaudeCommand(project, root, os.Environ(), os.Environ(), "", "", true, dispatchModeResume, "sess-1", sessionOverrides{Skills: skillListPtr("allowed-skill")}, run, img, cred)
+	cmd2, err := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), childEnv, []byte("turn2"), "", "", true, dispatchModeResume, "sess-1", sessionOverrides{Skills: skillListPtr("allowed-skill")}, run, img, cred)
 	mustNoErr(t, err)
 	args2 := cmd2.Isolated.Handshake.ProviderArgs
 	if !argPairPresent(args2, "--resume", "sess-1") || slices.Contains(args2, "--disable-slash-commands") {
@@ -383,7 +454,7 @@ func isolatedOrphan(t *testing.T, root string) RunRecord {
 	_, err = reserveSession(root, run, testDispatchSessionRetention)
 	mustNoErr(t, err)
 	rec := run.Record
-	rec.Sandbox, rec.IsolatedContainerID = SandboxIsolated, "cid-"+rec.ID
+	rec.Sandbox, rec.IsolatedContainerID, rec.IsolatedDaemonID, rec.IsolatedCreateIntent = SandboxIsolated, "cid-"+rec.ID, "daemon-1", true
 	rec.ProviderLaunchIntent, rec.State = true, dispatchStateRunning
 	rec.SupervisorPID, rec.SupervisorStartIdentity = 99999998, "dead-sup"
 	rec.PID, rec.ProcessGroupID, rec.ProcessStartIdentity = 99999999, 99999999, "dead-proc"
@@ -392,18 +463,26 @@ func isolatedOrphan(t *testing.T, root string) RunRecord {
 }
 
 func TestIsolatedTerminationProof(t *testing.T) {
+	dockerStub := func(daemonID, psBody string) string {
+		return fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\ninfo) echo %q ;;\nps) %s ;;\n*) exit 1 ;;\nesac\n", daemonID, psBody)
+	}
 	for _, tc := range []struct {
-		name, script string
-		withLaunch   bool
-		wantConfirm  bool
-		wantObs      string
+		name, script             string
+		withLaunch, createIntent bool
+		alreadyConfirmed         bool
+		daemonID                 string
+		wantConfirm              bool
+		wantObs                  string
 	}{
-		{"launched/empty", "#!/bin/sh\nexit 0\n", true, true, ""},
-		{"launched/present", "#!/bin/sh\necho container-abc\n", true, false, terminationObservationContainerLive},
-		{"launched/error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", true, false, terminationObservationContainerLive},
-		{"prelaunch/empty", "#!/bin/sh\nexit 0\n", false, true, ""},
-		{"prelaunch/present", "#!/bin/sh\necho container-abc\n", false, false, terminationObservationContainerLive},
-		{"prelaunch/error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", false, false, terminationObservationContainerLive},
+		{"launched/empty", dockerStub("daemon-1", "exit 0"), true, true, false, "daemon-1", true, ""},
+		{"launched/present", dockerStub("daemon-1", "echo container-abc"), true, true, false, "daemon-1", false, terminationObservationContainerLive},
+		{"launched/error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", true, true, false, "daemon-1", false, terminationObservationContainerLive},
+		{"launched/daemon-mismatch", dockerStub("daemon-other", "exit 0"), true, true, false, "daemon-1", false, terminationObservationContainerLive},
+		{"create-intent/empty", dockerStub("daemon-1", "exit 0"), false, true, false, "daemon-1", true, ""},
+		{"create-intent/present", dockerStub("daemon-1", "echo container-abc"), false, true, false, "daemon-1", false, terminationObservationContainerLive},
+		{"create-intent/error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", false, true, false, "daemon-1", false, terminationObservationContainerLive},
+		{"before-create/docker-error", "#!/bin/sh\necho 'daemon stopped' >&2; exit 1\n", false, false, false, "", true, ""},
+		{"already-confirmed/docker-error", "#!/bin/sh\necho 'daemon stopped' >&2; exit 1\n", true, true, true, "daemon-1", true, ""},
 	} {
 		t.Run("proof/"+tc.name, func(t *testing.T) {
 			binDir := t.TempDir()
@@ -412,6 +491,8 @@ func TestIsolatedTerminationProof(t *testing.T) {
 			rec := RunRecord{
 				ID: "00000000-0000-4000-8000-000000000001", Sandbox: SandboxIsolated,
 				LaunchProtocol: launchProtocolIntentBeforeStart, LaunchFenced: true,
+				IsolatedCreateIntent: tc.createIntent, IsolatedDaemonID: tc.daemonID,
+				TerminationConfirmed: tc.alreadyConfirmed,
 			}
 			if tc.withLaunch {
 				rec.IsolatedContainerID = "container-abc"
@@ -427,9 +508,34 @@ func TestIsolatedTerminationProof(t *testing.T) {
 		})
 	}
 
+	// Host Cancel with ProviderLaunchIntent=true, PID=0, and a termination error
+	// must NOT skip the provider check or falsely succeed.
+	t.Run("host-uncertain-launch-cancel", func(t *testing.T) {
+		root := writeDispatchRepo(t, dispatchRepoConfig{})
+		run, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
+		mustNoErr(t, err)
+		_, err = reserveSession(root, run, testDispatchSessionRetention)
+		mustNoErr(t, err)
+		run.Record.State = dispatchStateStarting
+		run.Record.ProviderLaunchIntent = true
+		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+		rtDir, err := ensureSessionMCPRuntimeDir(run.Dir)
+		mustNoErr(t, err)
+		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
+		// Corrupt procs JSON forces closeAndTerminateSessionMCPProcesses to return an error.
+		writeTestFile(t, filepath.Join(rtDir, sessionMCPProcsFile), "{bad-json", 0o600)
+		var out bytes.Buffer
+		if err := Cancel(CancelRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out, Env: os.Environ()}); err == nil {
+			t.Fatalf("expected Cancel error on uncertain host launch, got nil: %s", out.String())
+		}
+		if res := decodeResultJSON(t, out.Bytes()); res.TerminationConfirmed {
+			t.Fatalf("Cancel confirmed uncertain host launch: %+v", res)
+		}
+	})
+
 	// Remote DOCKER_HOST (tcp:// or ssh://) must be rejected at the shared Docker
 	// boundary without invoking docker, and cannot confirm termination or remove
-	// containers during prelaunch proof, orphan reconciliation, or cancellation.
+	// containers during create-intent proof, orphan reconciliation, or cancellation.
 	for _, remoteHost := range []string{"tcp://10.0.0.1:2376", "ssh://user@host"} {
 		t.Run("remote-docker-host/"+remoteHost, func(t *testing.T) {
 			binDir := t.TempDir()
@@ -441,11 +547,12 @@ func TestIsolatedTerminationProof(t *testing.T) {
 			prelaunch := RunRecord{
 				ID: "00000000-0000-4000-8000-000000000002", Sandbox: SandboxIsolated,
 				LaunchProtocol: launchProtocolIntentBeforeStart, LaunchFenced: true,
+				IsolatedCreateIntent: true, IsolatedDaemonID: "daemon-1",
 			}
 			if confirmed, obs, _ := observeTerminationInDir("", prelaunch); confirmed || obs != terminationObservationContainerLive {
 				t.Fatalf("prelaunch with remote DOCKER_HOST = (%v, %q), want (false, %q)", confirmed, obs, terminationObservationContainerLive)
 			}
-			if err := removeIsolatedContainers(t.Context(), prelaunch.ID); err == nil || !strings.Contains(err.Error(), "local Docker daemon") {
+			if err := removeIsolatedContainers(t.Context(), nil, prelaunch); err == nil || !strings.Contains(err.Error(), "local Docker daemon") {
 				t.Fatalf("removeIsolatedContainers error = %v, want local Docker daemon error", err)
 			}
 
@@ -479,7 +586,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 	// Host records omit all isolated fields.
 	hostBytes, err := json.Marshal(RunRecord{ID: "id", State: dispatchStateCompleted})
 	mustNoErr(t, err)
-	for _, key := range []string{"sandbox", "isolated_home_id", "isolated_container_id"} {
+	for _, key := range []string{"sandbox", "isolated_home_id", "isolated_container_id", "isolated_daemon_id", "isolated_create_intent"} {
 		if strings.Contains(string(hostBytes), key) {
 			t.Fatalf("host RunRecord unexpectedly serialized %q: %s", key, hostBytes)
 		}
@@ -526,7 +633,8 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s",
 set -eu
 state=%q
 case "$1" in
-info) echo "x86_64" ;;
+info)
+  if [ "${3:-}" = "{{.ID}}" ]; then echo "daemon-1"; else printf 'x86_64\ndaemon-1\n\n'; fi ;;
 image) echo "sha256:fakeimage0000" ;;
 create)
   run_id=""
@@ -573,12 +681,23 @@ esac
 	t.Setenv("PATH", testPath(fakeDir))
 	t.Setenv(isolatedBridgeBinEnv, fakeClaude)
 
-	// Fresh isolated credential on host HOME.
+	// Fresh isolated credential on host HOME (isolated from host env and macOS Keychain).
 	hostHome := t.TempDir()
+	claudeDir := filepath.Join(hostHome, ".claude")
 	expMs := time.Now().Add(time.Hour).UnixMilli()
-	writeTestFile(t, filepath.Join(hostHome, ".claude", ".credentials.json"),
+	writeTestFile(t, filepath.Join(claudeDir, ".credentials.json"),
 		fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok-valid","expiresAt":%d,"scopes":["user:inference"]}}`, expMs), 0o600)
-	env := append(os.Environ(), "HOME="+hostHome, "PATH="+testPath(fakeDir))
+	t.Setenv("HOME", hostHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	for _, k := range []string{
+		"CLAUDE_SECURESTORAGE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+		"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+		"CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_CUSTOM_OAUTH_URL",
+	} {
+		t.Setenv(k, "")
+	}
+	env := os.Environ()
+	claudeTarget, _ := lookupTarget(AgentClaude)
 
 	// Publish through Start and Continue, then run the real runner with
 	// the fake provider path in place of the image's /opt/al/bin/claude.
@@ -607,7 +726,7 @@ esac
 		t.Helper()
 		run := &dispatchRun{Record: rec, Dir: filepathForRun(root, rec.ID)}
 		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
-		cmd, err := buildIsolatedClaudeCommand(project, root, env, env, "", "", mode == dispatchModeResume, mode, sid, sessionOverrides{}, run, img, cred)
+		cmd, err := buildIsolatedClaudeCommand(claudeTarget, project, root, env, env, []byte("hello"), "", "", mode == dispatchModeResume, mode, sid, sessionOverrides{}, run, img, cred)
 		mustNoErr(t, err)
 		cmd.Isolated.Handshake.ProviderPath = fakeClaude
 		return run, cmd
@@ -660,7 +779,9 @@ esac
 		var out bytes.Buffer
 		mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: id, Stdout: &out, Env: env}))
 		res := decodeResultJSON(t, out.Bytes())
-		if !res.TerminationConfirmed || !isolatedContainersAbsent(id) {
+		loaded, err := loadRunRecord(root, id)
+		mustNoErr(t, err)
+		if !res.TerminationConfirmed || !isolatedContainersAbsent(loaded) {
 			t.Fatalf("unconfirmed cancellation: %+v", res)
 		}
 		return res
@@ -740,10 +861,11 @@ esac
 }
 
 func TestIsolatedLiveDockerContract(t *testing.T) {
-	arch, err := localDockerArch(t.Context())
+	info, err := localDockerInfo(t.Context(), nil)
 	if err != nil {
 		t.Skipf("Docker daemon unavailable: %v", err)
 	}
+	arch := info.Arch
 	const baseDebian = "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
 	if versiondispatch.NoNetwork() {
 		ids, lsErr := runDocker(t.Context(), nil, "image", "ls", "-q", "--no-trunc", baseDebian)
@@ -777,7 +899,7 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 
 	tag := "al-isolated-test:" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	dockerfile := fmt.Sprintf("FROM %s\nRUN mkdir -p /home/agent /workspace /run/al-isolated /run/al-session /opt/al/bin\nCOPY --chmod=0755 claude al /opt/al/bin/\nWORKDIR /workspace\n", baseDebian)
-	mustNoErr(t, dockerBuild(t.Context(), tag, arch, dockerfile, buildDir, map[string]string{"claude": probeBin, "al": alBin}))
+	mustNoErr(t, dockerBuild(t.Context(), nil, tag, arch, dockerfile, buildDir, map[string]string{"claude": probeBin, "al": alBin}))
 	t.Cleanup(func() { _, _ = runDocker(context.Background(), nil, "image", "rm", "-f", tag) })
 	imgID, err := runDocker(t.Context(), nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 	mustNoErr(t, err)
@@ -802,19 +924,20 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	cred := quota.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
 	// Build stripped credential through quota JSON payload shape.
 	rawCred := []byte(`{"claudeAiOauth":{"accessToken":"ephemeral-tok","expiresAt":9999999999000}}`)
-	img := isolatedImage{ImageID: strings.TrimSpace(imgID), ProviderVersion: "2.1.354", Arch: arch}
+	img := isolatedImage{ImageID: strings.TrimSpace(imgID), ProviderVersion: "2.1.354", Arch: arch, DaemonID: info.DaemonID}
+	claudeTarget, _ := lookupTarget(AgentClaude)
 
 	runTurn := func(mode, prompt string) (executionResult, RunRecord) {
 		run, rerr := newDispatchRun(root, AgentClaude, "2.1.354", mode)
 		mustNoErr(t, rerr)
 		t.Cleanup(func() {
-			_ = removeIsolatedContainers(context.Background(), run.Record.ID)
+			_ = removeIsolatedContainers(context.Background(), nil, run.Record)
 			_ = removeSessionMCPRuntimeDir(run.Dir)
 		})
 		run.Record.Sandbox = SandboxIsolated
 		run.Record.IsolatedHomeID = homeID
 		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-		cmd, cerr := buildIsolatedClaudeCommand(project, root, os.Environ(), os.Environ(), "", "", false, mode, sid, sessionOverrides{MCP: []SessionMCPServer{mcpServer}}, run, img, cred)
+		cmd, cerr := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), os.Environ(), []byte(prompt), "", "", false, mode, sid, sessionOverrides{MCP: []SessionMCPServer{mcpServer}}, run, img, cred)
 		mustNoErr(t, cerr)
 		cmd.Isolated.Handshake.CredentialBytes = rawCred
 		cmd.Isolated.Proxy = testProxy
@@ -827,8 +950,8 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	}
 
 	res1, rec1 := runTurn(dispatchModeFresh, "turn1")
-	if res1.Answer != "turn1-verified" || !rec1.TerminationConfirmed || !isolatedContainersAbsent(rec1.ID) {
-		t.Fatalf("turn 1 failed: answer=%q confirmed=%v absent=%v", res1.Answer, rec1.TerminationConfirmed, isolatedContainersAbsent(rec1.ID))
+	if res1.Answer != "turn1-verified" || !rec1.TerminationConfirmed || !isolatedContainersAbsent(rec1) {
+		t.Fatalf("turn 1 failed: answer=%q confirmed=%v absent=%v", res1.Answer, rec1.TerminationConfirmed, isolatedContainersAbsent(rec1))
 	}
 	// Verify host session dir holds turn1 marker and zero credentials.
 	sessDir, err := isolatedSessionDirPath(root, homeID)
@@ -841,7 +964,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	}
 
 	res2, rec2 := runTurn(dispatchModeResume, "turn2")
-	if res2.Answer != "turn2-verified:persisted-across-turns" || !rec2.TerminationConfirmed || !isolatedContainersAbsent(rec2.ID) {
+	if res2.Answer != "turn2-verified:persisted-across-turns" || !rec2.TerminationConfirmed || !isolatedContainersAbsent(rec2) {
 		t.Fatalf("turn 2 failed: answer=%q confirmed=%v", res2.Answer, rec2.TerminationConfirmed)
 	}
 }

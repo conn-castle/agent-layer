@@ -180,7 +180,7 @@ func executeDispatch(request dispatchExecution) error {
 		)
 		if request.Run.Record.Sandbox == SandboxIsolated {
 			command, err = buildIsolatedClaudeCommand(
-				request.Project, effectiveWorkDir, request.Env, childEnv,
+				request.Target, request.Project, effectiveWorkDir, request.Env, childEnv, request.Prompt,
 				request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID,
 				overrides, request.Run, isolatedImg, isolatedCred,
 			)
@@ -294,7 +294,7 @@ func completeDispatchSuccess(request dispatchExecution, result executionResult, 
 		}
 		return finishDispatchFailure(request, cause)
 	}
-	updated, err := persistConfirmedTermination(request.Run.Dir)
+	updated, err := persistConfirmedTerminationEnv(request.Run.Dir, request.Env)
 	if err != nil {
 		return finishDispatchFailure(request, err)
 	}
@@ -347,7 +347,7 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 	request.Run.Record.LaunchFenced = true
 	writeErr := writeRunRecord(request.Run.Dir, &request.Run.Record)
 	if writeErr == nil {
-		updated, persistErr := persistConfirmedTermination(request.Run.Dir)
+		updated, persistErr := persistConfirmedTerminationEnv(request.Run.Dir, request.Env)
 		if persistErr != nil {
 			writeErr = persistErr
 		} else {
@@ -406,7 +406,7 @@ func persistUnprovenFailure(request dispatchExecution, cause error) error {
 			current.setUsage(request.Run.Record.Usage)
 		}
 		if current.State == dispatchStateCancelled {
-			applyTerminationEvidenceInDir(request.Run.Dir, current, cause, false, now)
+			applyTerminationEvidenceInDirEnv(request.Run.Dir, request.Env, current, cause, false, now)
 			if current.TerminalReason == "" {
 				current.TerminalReason = cause.Error()
 			}
@@ -420,7 +420,7 @@ func persistUnprovenFailure(request dispatchExecution, cause error) error {
 			current.TerminalExitCode = terminalExitCode(primary)
 			current.FailureKind = failureKindFromError(primary)
 		}
-		applyTerminationEvidenceInDir(request.Run.Dir, current, cause, false, now)
+		applyTerminationEvidenceInDirEnv(request.Run.Dir, request.Env, current, cause, false, now)
 		return nil
 	})
 	return err
@@ -471,7 +471,7 @@ func finishDispatchCancellation(request dispatchExecution) error {
 		if request.Run.Record.Usage != nil {
 			record.setUsage(request.Run.Record.Usage)
 		}
-		applyTerminationEvidenceInDir(request.Run.Dir, record, nil, true, now)
+		applyTerminationEvidenceInDirEnv(request.Run.Dir, request.Env, record, nil, true, now)
 		return nil
 	})
 	if err != nil {

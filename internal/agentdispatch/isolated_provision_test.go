@@ -60,9 +60,6 @@ func TestEnsureIsolatedProviderBinary(t *testing.T) {
 	defer server.Close()
 	client := server.Client()
 	client.CheckRedirect = isolatedHTTPClient.CheckRedirect
-	saved := isolatedDownloadStall
-	isolatedDownloadStall = 100 * time.Millisecond
-	t.Cleanup(func() { isolatedDownloadStall = saved })
 	digest := sha256Hex(tgz.Bytes())
 	for _, tc := range []struct{ name, path, sha, member, offline, want, wantErr string }{
 		{"raw", "/", digest, "", "", tgz.String(), ""},
@@ -75,6 +72,11 @@ func TestEnsureIsolatedProviderBinary(t *testing.T) {
 		{"downgrade redirect", "/redirect", digest, "", "", "", "non-HTTPS redirect"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "stall" {
+				saved := isolatedDownloadStall
+				isolatedDownloadStall = 100 * time.Millisecond
+				t.Cleanup(func() { isolatedDownloadStall = saved })
+			}
 			t.Setenv(versiondispatch.EnvNoNetwork, tc.offline)
 			root := t.TempDir()
 			artifact := isolatedArtifact{URL: server.URL + tc.path, SHA256: tc.sha, TarMember: tc.member}
@@ -132,7 +134,8 @@ func TestEnsureIsolatedProviderImageFakeDocker(t *testing.T) {
 set -eu
 cd "$AL_CACHE_DIR"
 case "$1" in
-info) echo "$ARCH" ;;
+info)
+  if [ "${3:-}" = "{{.ID}}" ]; then echo "${DAEMON_ID:-daemon-1}"; else printf '%s\n%s\n%s\n' "$ARCH" "${DAEMON_ID:-daemon-1}" "${SEC_OPTS:-}"; fi ;;
 context) echo desktop-linux ;;
 image)
   tag="${6#reference=}"
@@ -145,18 +148,33 @@ esac
 	t.Setenv(versiondispatch.EnvCacheDir, dir)
 	for _, host := range []string{"tcp://10.0.0.1:2376", "ssh://user@host"} {
 		t.Setenv("DOCKER_HOST", host)
-		if _, err := localDockerArch(t.Context()); err == nil || !strings.Contains(err.Error(), "local Docker daemon") {
+		if _, err := localDockerInfo(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "local Docker daemon") {
 			t.Errorf("DOCKER_HOST=%s: error = %v", host, err)
 		}
 	}
 	t.Setenv("DOCKER_HOST", "")
 	for raw, want := range map[string]string{"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64", "riscv64": ""} {
 		t.Setenv("ARCH", raw)
-		if got, err := localDockerArch(t.Context()); got != want || (want == "") != (err != nil) {
-			t.Errorf("architecture %q = %q, %v; want %q", raw, got, err, want)
+		if got, err := localDockerInfo(t.Context(), nil); got.Arch != want || (want == "") != (err != nil) {
+			t.Errorf("architecture %q = %+v, %v; want %q", raw, got, err, want)
+		}
+	}
+	for _, opt := range []string{"name=rootless", "name=userns"} {
+		if err := checkSupportedLinuxDockerSecurity(isolatedOSLinux, "name=seccomp "+opt); err == nil {
+			t.Errorf("linux %s should be rejected", opt)
+		}
+		if err := checkSupportedLinuxDockerSecurity("darwin", opt); err != nil {
+			t.Errorf("darwin %s unexpected error: %v", opt, err)
 		}
 	}
 	t.Setenv("ARCH", "aarch64")
+	if runtime.GOOS == isolatedOSLinux {
+		t.Setenv("SEC_OPTS", "name=seccomp name=rootless")
+		if _, err := localDockerInfo(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "rootless") {
+			t.Fatalf("expected rootless preflight error, got %v", err)
+		}
+		t.Setenv("SEC_OPTS", "")
+	}
 	t.Setenv(isolatedBridgeBinEnv, filepath.Join(dir, "al"))
 	writeExecutable(t, filepath.Join(dir, "al"), "bridge")
 	pin := isolatedManifest[isolatedArtifactKey{AgentCodex, "arm64"}]
@@ -164,7 +182,7 @@ esac
 	writeTestFile(t, cached, "codex", 0o755)
 	builds := filepath.Join(dir, "builds")
 	writeTestFile(t, builds, "", 0o600)
-	ensure := func() (isolatedImage, error) { return ensureIsolatedProviderImage(t.Context(), AgentCodex, "dev") }
+	ensure := func() (isolatedImage, error) { return ensureIsolatedProviderImage(t.Context(), nil, AgentCodex, "dev") }
 
 	t.Setenv(versiondispatch.EnvNoNetwork, "1")
 	if _, err := ensure(); err == nil || !strings.Contains(err.Error(), "is not built locally") || readTestFile(t, builds) != "" {
@@ -187,7 +205,7 @@ esac
 	if got := readTestFile(t, provider+".context"); got != "al\ncodex\n" {
 		t.Fatalf("provider context = %q", got)
 	}
-	if image != (isolatedImage{"sha256:" + tags[1], "0.179.0", pin.SHA256, "arm64"}) {
+	if image != (isolatedImage{"sha256:" + tags[1], "0.179.0", pin.SHA256, "arm64", "daemon-1"}) {
 		t.Fatalf("image = %+v", image)
 	}
 	t.Setenv(versiondispatch.EnvNoNetwork, "1")

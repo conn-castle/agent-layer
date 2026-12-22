@@ -96,7 +96,7 @@ func reconcileOrphanLocked(dir string, current *RunRecord, now time.Time) {
 		current.TerminationObservation = terminationObservationGroupLive
 		return
 	}
-	if current.Sandbox == SandboxIsolated && !isolatedContainersAbsent(current.ID) {
+	if isolatedContainerTracked(*current) && !isolatedContainersAbsent(*current) {
 		liveContainerErr := exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s lost its worker and local Docker CLI process but its isolated container is still present; cancel the invocation to remove it before continuing", current.ID))
 		applyTerminationEvidenceInDir(dir, current, liveContainerErr, false, now)
 		current.TerminationObservation = terminationObservationContainerLive
@@ -225,7 +225,7 @@ func Cancel(request CancelRequest) error {
 			return loadErr
 		}
 	}
-	record, ownedGroup, alreadyConfirmedCancelled, err := beginCancellation(request.Root, record.ID)
+	record, ownedGroup, alreadyConfirmedCancelled, err := beginCancellationEnv(request.Root, record.ID, request.Env)
 	if err != nil {
 		return err
 	}
@@ -244,8 +244,8 @@ func Cancel(request CancelRequest) error {
 	if ownedGroup != nil {
 		terminateErr = ownedGroup.terminateReverified(providerTerminationGrace)
 	}
-	if record.Sandbox == SandboxIsolated {
-		if containerErr := removeIsolatedContainers(context.Background(), record.ID); containerErr != nil {
+	if isolatedContainerTracked(record) {
+		if containerErr := removeIsolatedContainers(context.Background(), request.Env, record); containerErr != nil {
 			terminateErr = errors.Join(terminateErr, containerErr)
 		}
 	}
@@ -254,17 +254,17 @@ func Cancel(request CancelRequest) error {
 		terminateErr = errors.Join(terminateErr, sessionMCPErr)
 	}
 	confirm := terminateErr == nil
-	updated, persistErr := persistTerminationEvidence(runDir, terminateErr, confirm)
+	updated, persistErr := persistTerminationEvidenceEnv(runDir, request.Env, terminateErr, confirm)
 	if persistErr != nil {
 		return persistErr
 	}
 	record = updated
 	if terminateErr != nil {
-		if (record.PID != 0 && !processProvenDead(record.PID, record.ProcessStartIdentity)) || !providerProcessGroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) || (record.Sandbox == SandboxIsolated && !isolatedContainersAbsent(record.ID)) {
+		if (!record.beforeLaunch() && !processProvenDead(record.PID, record.ProcessStartIdentity)) || !providerProcessGroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) || (isolatedContainerTracked(record) && !isolatedContainersAbsentEnv(request.Env, record)) {
 			_ = writeJSONResult(writerOrDiscard(request.Stdout), publicResult(request.Root, record))
 			return wrapExitError(ExitTargetFailure, "cancel dispatch process group", terminateErr)
 		}
-		record, persistErr = persistTerminationEvidence(runDir, terminateErr, true)
+		record, persistErr = persistTerminationEvidenceEnv(runDir, request.Env, terminateErr, true)
 		if persistErr != nil {
 			return persistErr
 		}
@@ -292,6 +292,10 @@ func Cancel(request CancelRequest) error {
 // a separate read followed by writeRunRecord would expose that routine race as
 // an unavailable dispatch command instead of a cancellation result.
 func beginCancellation(root string, id string) (RunRecord, *ownedProviderProcessGroup, bool, error) {
+	return beginCancellationEnv(root, id, nil)
+}
+
+func beginCancellationEnv(root string, id string, env []string) (RunRecord, *ownedProviderProcessGroup, bool, error) {
 	var record RunRecord
 	var ownedGroup *ownedProviderProcessGroup
 	alreadyConfirmedCancelled := false
@@ -331,7 +335,7 @@ func beginCancellation(root string, id string) (RunRecord, *ownedProviderProcess
 			switch current.State {
 			case dispatchStateCancelled, dispatchStateFailed, dispatchStateInterrupted:
 				candidate := current
-				if applyTerminationConfirmationInDir(dir, &candidate, time.Now().UTC()) {
+				if applyTerminationConfirmationInDirEnv(dir, env, &candidate, time.Now().UTC()) {
 					updated, updateErr := applyRunEvidenceLocked(dir, func(record *RunRecord) error {
 						*record = candidate
 						return nil
@@ -342,12 +346,12 @@ func beginCancellation(root string, id string) (RunRecord, *ownedProviderProcess
 				// If the provider already stopped and only tracked session MCP
 				// processes or isolated containers remain live, allow Cancel to
 				// clean them up.
-				if (!sessionMCPProcessesStopped(dir) || current.Sandbox == SandboxIsolated) &&
-					(current.PID == 0 || processProvenDead(current.PID, current.ProcessStartIdentity)) &&
+				if (!sessionMCPProcessesStopped(dir) || isolatedContainerTracked(current)) &&
+					(current.beforeLaunch() || processProvenDead(current.PID, current.ProcessStartIdentity)) &&
 					(providerProcessGroupDead(current.ProcessGroupID) || providerProcessGroupReused(current)) {
 					return nil
 				}
-				group, groupErr := cancellationProcessGroup(dir, current)
+				group, groupErr := cancellationProcessGroup(dir, env, current)
 				if groupErr != nil {
 					current.TerminationAttemptError = groupErr.Error()
 					current.Revision++
@@ -369,12 +373,12 @@ func beginCancellation(root string, id string) (RunRecord, *ownedProviderProcess
 		}
 		switch {
 		case current.State == dispatchStateRunning && current.PID != 0:
-			group, groupErr := cancellationProcessGroup(dir, current)
+			group, groupErr := cancellationProcessGroup(dir, env, current)
 			if groupErr != nil {
 				// If the provider leader and its process group are already dead
 				// and only tracked session MCP processes or isolated containers
 				// remain, allow Cancel to transition to cancelled and remove them.
-				if (!sessionMCPProcessesStopped(dir) || current.Sandbox == SandboxIsolated) &&
+				if (!sessionMCPProcessesStopped(dir) || isolatedContainerTracked(current)) &&
 					processProvenDead(current.PID, current.ProcessStartIdentity) &&
 					(providerProcessGroupDead(current.ProcessGroupID) || providerProcessGroupReused(current)) {
 					break
@@ -416,12 +420,12 @@ func beginCancellation(root string, id string) (RunRecord, *ownedProviderProcess
 	return record, ownedGroup, alreadyConfirmedCancelled, err
 }
 
-func cancellationProcessGroup(dir string, record RunRecord) (*ownedProviderProcessGroup, error) {
+func cancellationProcessGroup(dir string, env []string, record RunRecord) (*ownedProviderProcessGroup, error) {
 	// Prove the original group and provider stopped without obtaining a signal
 	// capability. A live submitter may still publish a valid result after provider
 	// exit. Fence only this copy until cancellation is accepted.
 	candidate := record
-	if submittersGone(record) && applyTerminationConfirmationInDir(dir, &candidate, time.Now().UTC()) {
+	if submittersGone(record) && applyTerminationConfirmationInDirEnv(dir, env, &candidate, time.Now().UTC()) {
 		return nil, nil
 	}
 	group, err := verifiedProviderProcessGroup(record)

@@ -174,11 +174,18 @@ func observeTermination(record RunRecord) (confirmed bool, observation string, p
 }
 
 func observeTerminationInDir(dir string, record RunRecord) (confirmed bool, observation string, proof string) {
+	return observeTerminationInDirEnv(dir, nil, record)
+}
+
+func observeTerminationInDirEnv(dir string, env []string, record RunRecord) (confirmed bool, observation string, proof string) {
+	if record.TerminationConfirmed {
+		return true, record.TerminationObservation, record.TerminationProof
+	}
 	confirmed, observation, proof = observeTermination(record)
 	if confirmed && dir != "" && !trySessionMCPProcessesStoppedAndFenced(dir, true) {
 		return false, terminationObservationGroupLive, ""
 	}
-	if confirmed && record.Sandbox == SandboxIsolated && !isolatedContainersAbsent(record.ID) {
+	if confirmed && isolatedContainerTracked(record) && !isolatedContainersAbsentEnv(env, record) {
 		return false, terminationObservationContainerLive, ""
 	}
 	return confirmed, observation, proof
@@ -198,10 +205,14 @@ func applyTerminationObservation(record *RunRecord, observation string, attemptE
 }
 
 func applyTerminationConfirmationInDir(dir string, record *RunRecord, now time.Time) bool {
+	return applyTerminationConfirmationInDirEnv(dir, nil, record, now)
+}
+
+func applyTerminationConfirmationInDirEnv(dir string, env []string, record *RunRecord, now time.Time) bool {
 	if usesLaunchIntentProtocol(*record) {
 		applyLaunchFence(record)
 	}
-	confirmed, observation, proof := observeTerminationInDir(dir, *record)
+	confirmed, observation, proof := observeTerminationInDirEnv(dir, env, *record)
 	if observation != "" {
 		record.TerminationObservation = observation
 	}
@@ -220,30 +231,42 @@ func applyTerminationConfirmationInDir(dir string, record *RunRecord, now time.T
 }
 
 func applyTerminationEvidenceInDir(dir string, record *RunRecord, attemptErr error, confirm bool, now time.Time) {
+	applyTerminationEvidenceInDirEnv(dir, nil, record, attemptErr, confirm, now)
+}
+
+func applyTerminationEvidenceInDirEnv(dir string, env []string, record *RunRecord, attemptErr error, confirm bool, now time.Time) {
 	if attemptErr != nil {
 		record.TerminationAttemptError = attemptErr.Error()
 	}
 	if confirm {
-		applyTerminationConfirmationInDir(dir, record, now)
+		applyTerminationConfirmationInDirEnv(dir, env, record, now)
 		return
 	}
 	if usesLaunchIntentProtocol(*record) {
 		applyLaunchFence(record)
 	}
-	_, observation, _ := observeTerminationInDir(dir, *record)
+	_, observation, _ := observeTerminationInDirEnv(dir, env, *record)
 	applyTerminationObservation(record, observation, attemptErr)
 }
 
 func persistTerminationEvidence(dir string, attemptErr error, confirm bool) (RunRecord, error) {
+	return persistTerminationEvidenceEnv(dir, nil, attemptErr, confirm)
+}
+
+func persistTerminationEvidenceEnv(dir string, env []string, attemptErr error, confirm bool) (RunRecord, error) {
 	now := time.Now().UTC()
 	return updateRunEvidence(dir, func(current *RunRecord) error {
-		applyTerminationEvidenceInDir(dir, current, attemptErr, confirm, now)
+		applyTerminationEvidenceInDirEnv(dir, env, current, attemptErr, confirm, now)
 		return nil
 	})
 }
 
 func persistConfirmedTermination(dir string) (RunRecord, error) {
 	return persistTerminationEvidence(dir, nil, true)
+}
+
+func persistConfirmedTerminationEnv(dir string, env []string) (RunRecord, error) {
+	return persistTerminationEvidenceEnv(dir, env, nil, true)
 }
 
 func releaseIfConfirmed(root string, record RunRecord) error {
