@@ -39,12 +39,15 @@ func WriteFileAtomicIfChanged(path string, data []byte, perm os.FileMode) error 
 // perm sets the file mode applied to the final file.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return WriteFileAtomicFunc(path, perm, func(w io.Writer) error {
-		_, err := w.Write(data)
-		return err
+		if _, err := w.Write(data); err != nil {
+			return fmt.Errorf(messages.FsutilWriteTempFileFmt, path, err)
+		}
+		return nil
 	})
 }
 
-// WriteFileAtomicFunc publishes a streamed file only if write succeeds.
+// WriteFileAtomicFunc publishes a streamed file only if write succeeds; write's
+// error is returned unchanged so callers keep their own failure context.
 func WriteFileAtomicFunc(path string, perm os.FileMode, write func(io.Writer) error) error {
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
@@ -63,7 +66,7 @@ func WriteFileAtomicFunc(path string, perm os.FileMode, write func(io.Writer) er
 
 	if err := write(tmp); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf(messages.FsutilWriteTempFileFmt, path, err)
+		return err
 	}
 	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()

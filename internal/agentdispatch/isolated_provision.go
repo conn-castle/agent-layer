@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/conn-castle/agent-layer/internal/executableimage"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
@@ -29,6 +30,22 @@ const (
 	// isolatedMaxArtifactBytes bounds downloads and extraction; Muse is the largest.
 	isolatedMaxArtifactBytes = int64(1 << 30)
 )
+
+// isolatedDownloadStall bounds how long a provider download may go without data.
+var isolatedDownloadStall = 30 * time.Second
+
+var errIsolatedDownloadStalled = errors.New("download stalled")
+
+// isolatedHTTPClient refuses redirects that would leave HTTPS.
+var isolatedHTTPClient = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing non-HTTPS redirect to %s", req.URL.Redacted())
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
+}}
 
 // isolatedBaseDockerfile is the shared runtime layer for every provider image.
 const isolatedBaseDockerfile = `FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
@@ -69,32 +86,32 @@ func ensureIsolatedProviderImage(ctx context.Context, agent, alVersion string) (
 	if err != nil {
 		return isolatedImage{}, fmt.Errorf("hash isolated al bridge binary %s: %w", bridge, err)
 	}
-	baseTag := "al-isolated-base:" + sha256Hex([]byte(isolatedBaseDockerfile))
+	baseTag := "al-isolated-base:" + sha256Hex([]byte(arch+"\n"+isolatedBaseDockerfile))
 	baseID, err := ensureDockerImage(ctx, baseTag, func() error {
-		if os.Getenv(versiondispatch.EnvNoNetwork) != "" {
+		if versiondispatch.NoNetwork() {
 			return fmt.Errorf("isolated base image %s is not built locally and %s is set", baseTag, versiondispatch.EnvNoNetwork)
 		}
-		return dockerBuild(ctx, baseTag, isolatedBaseDockerfile, "", nil)
+		return dockerBuild(ctx, baseTag, arch, isolatedBaseDockerfile, "", nil)
 	})
 	if err != nil {
 		return isolatedImage{}, err
 	}
 
+	// BuildKit treats a local ID in FROM as a registry reference. Use the
+	// base tag there and include its resolved ID in the provider tag.
+	dockerfile := fmt.Sprintf("FROM %s\nCOPY --chmod=0755 %s al /opt/al/bin/\n", baseTag, agent)
 	image := isolatedImage{ProviderVersion: artifact.Version, ProviderSHA256: artifact.SHA256, Arch: arch}
-	tag := "al-isolated-" + agent + ":" + sha256Hex([]byte(baseID+"\n"+artifact.SHA256+"\n"+bridgeSHA+"\n"+arch))
+	tag := "al-isolated-" + agent + ":" + sha256Hex([]byte(baseID+"\n"+artifact.SHA256+"\n"+bridgeSHA+"\n"+arch+"\n"+dockerfile))
 	image.ImageID, err = ensureDockerImage(ctx, tag, func() error {
 		cacheRoot, err := versiondispatch.CacheRoot()
 		if err != nil {
 			return err
 		}
-		provider, err := ensureIsolatedProviderBinary(ctx, http.DefaultClient, cacheRoot, agent, arch, artifact)
+		provider, err := ensureIsolatedProviderBinary(ctx, isolatedHTTPClient, cacheRoot, agent, arch, artifact)
 		if err != nil {
 			return err
 		}
-		// BuildKit treats a local ID in FROM as a registry reference. Use the
-		// base tag there and include its resolved ID in the provider tag.
-		dockerfile := fmt.Sprintf("FROM %s\nCOPY --chmod=0755 %s al /opt/al/bin/\n", baseTag, agent)
-		return dockerBuild(ctx, tag, dockerfile, filepath.Dir(provider), map[string]string{agent: provider, "al": bridge})
+		return dockerBuild(ctx, tag, arch, dockerfile, filepath.Dir(provider), map[string]string{agent: provider, "al": bridge})
 	})
 	if err != nil {
 		return isolatedImage{}, err
@@ -164,7 +181,7 @@ func ensureIsolatedProviderBinary(ctx context.Context, client *http.Client, cach
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("check cached isolated %s binary %s: %w", agent, target, err)
 	}
-	if os.Getenv(versiondispatch.EnvNoNetwork) != "" {
+	if versiondispatch.NoNetwork() {
 		return "", fmt.Errorf("isolated %s %s binary is not cached at %s and %s is set", agent, artifact.Version, target, versiondispatch.EnvNoNetwork)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- user cache directory holding executables copied into local images.
@@ -194,7 +211,19 @@ func ensureIsolatedProviderBinary(ctx context.Context, client *http.Client, cach
 	return target, nil
 }
 
+// downloadVerified streams the artifact into dst, failing if no data arrives
+// for isolatedDownloadStall or the bytes do not match the pinned SHA-256.
 func (a isolatedArtifact) downloadVerified(ctx context.Context, client *http.Client, dst io.Writer) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stall := time.AfterFunc(isolatedDownloadStall, func() { cancel(errIsolatedDownloadStalled) })
+	defer stall.Stop()
+	fail := func(err error) error {
+		if cause := context.Cause(ctx); errors.Is(cause, errIsolatedDownloadStalled) {
+			err = fmt.Errorf("%w: no data for %s", cause, isolatedDownloadStall)
+		}
+		return fmt.Errorf("download %s: %w", a.URL, err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
 	if err != nil {
 		return err
@@ -204,16 +233,17 @@ func (a isolatedArtifact) downloadVerified(ctx context.Context, client *http.Cli
 	}
 	resp, err := client.Do(req) // #nosec G704 -- URLs come from the static isolated manifest.
 	if err != nil {
-		return fmt.Errorf("download %s: %w", a.URL, err)
+		return fail(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download %s: unexpected status %s", a.URL, resp.Status)
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(resp.Body, isolatedMaxArtifactBytes+1))
+	body := stallResetReader{r: resp.Body, timer: stall}
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(body, isolatedMaxArtifactBytes+1))
 	if err != nil {
-		return fmt.Errorf("download %s: %w", a.URL, err)
+		return fail(err)
 	}
 	if n > isolatedMaxArtifactBytes {
 		return fmt.Errorf("download %s exceeds %d bytes", a.URL, isolatedMaxArtifactBytes)
@@ -222,6 +252,19 @@ func (a isolatedArtifact) downloadVerified(ctx context.Context, client *http.Cli
 		return fmt.Errorf("download %s: SHA-256 %s does not match pinned %s", a.URL, actual, a.SHA256)
 	}
 	return nil
+}
+
+type stallResetReader struct {
+	r     io.Reader
+	timer *time.Timer
+}
+
+func (s stallResetReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 {
+		s.timer.Reset(isolatedDownloadStall)
+	}
+	return n, err
 }
 
 // extractTarMember copies the single regular file named member from a .tar.gz.
@@ -233,6 +276,7 @@ func extractTarMember(r io.Reader, member string, dst io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
@@ -277,30 +321,42 @@ func ensureDockerImage(ctx context.Context, tag string, build func() error) (str
 	return id, nil
 }
 
-// Keep large build contexts beside the cached provider, off the system temp volume.
-func dockerBuild(ctx context.Context, tag, dockerfile, parent string, files map[string]string) error {
+// dockerBuild builds for linux/arch on the current context's built-in docker
+// builder, so a selected docker-container or remote buildx builder cannot
+// bypass the inspected daemon's image store. Large build contexts stay beside
+// the cached provider, off the system temp volume.
+func dockerBuild(ctx context.Context, tag, arch, dockerfile, parent string, files map[string]string) error {
+	builder, err := runDocker(ctx, nil, "context", "show")
+	if err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp(parent, ".build-*")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	for name, src := range files {
-		in, err := fsutil.OpenRegularFile(src)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = in.Close() }()
-		out, err := os.Create(filepath.Join(dir, name)) // #nosec G304 -- fixed filenames in a private build context.
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(out, in)
-		if err := errors.Join(err, out.Close()); err != nil {
+		if err := copyBuildFile(src, filepath.Join(dir, name)); err != nil {
 			return err
 		}
 	}
-	_, err = runDocker(ctx, strings.NewReader(dockerfile), "build", "--quiet", "--tag", tag, "--file", "-", dir)
+	_, err = runDocker(ctx, strings.NewReader(dockerfile), "build", "--quiet", "--tag", tag, "--file", "-",
+		"--builder", builder, "--platform", "linux/"+arch, dir)
 	return err
+}
+
+func copyBuildFile(src, dst string) error {
+	in, err := fsutil.OpenRegularFile(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.Create(dst) // #nosec G304 -- fixed filenames in a private build context.
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	return errors.Join(err, out.Close())
 }
 
 func runDocker(ctx context.Context, stdin io.Reader, args ...string) (string, error) {

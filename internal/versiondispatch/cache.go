@@ -171,6 +171,11 @@ func assetName(osName string, arch string) string {
 	return fmt.Sprintf("al-%s-%s", osName, arch)
 }
 
+// NoNetwork reports whether downloads are disabled via AL_NO_NETWORK.
+func NoNetwork() bool {
+	return noNetworkWithSystem(RealSystem{})
+}
+
 // noNetworkWithSystem reports whether downloads are disabled via AL_NO_NETWORK.
 func noNetworkWithSystem(sys System) bool {
 	return strings.TrimSpace(sys.Getenv(EnvNoNetwork)) != ""
