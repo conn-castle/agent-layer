@@ -536,7 +536,7 @@ func buildIsolatedProviderCommand(
 		}
 		command.Model = resolveSetting(model, agents.Codex.Model, !targetPinned)
 		command.Effort = resolveSetting(effort, agents.Codex.ReasoningEffort, !targetPinned)
-		launch.CodexInstructions = formatCodexIsolatedSkillsInstructions(skills)
+		launch.CodexInstructions = formatIsolatedSkillsInstructions(skills)
 		h.AllowedMCPServers = nil // Dynamic tools run entirely on the host.
 		h.ProviderArgs = []string{"app-server", stdioFlag}
 		h.ExtraEnv = []string{"CODEX_HOME=" + isolatedContainerHomeDir + "/" + isolatedCodexHome}
@@ -559,8 +559,7 @@ func buildIsolatedProviderCommand(
 		command.Model = resolveSetting(model, agents.Muse.Model, !targetPinned)
 		command.Effort = resolveSetting(effort, agents.Muse.ReasoningEffort, !targetPinned)
 		command.ObserveMuseApprovals = true
-		err = stageIsolatedMuseConfig(cfgDir, h, command, prompt)
-		skillsDir = ".config/muse/skills"
+		err = stageIsolatedMuseConfig(cfgDir, h, command, prompt, formatIsolatedSkillsInstructions(skills))
 	default:
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("unsupported isolated dispatch provider %q", target.Name))
 	}
@@ -740,9 +739,16 @@ func stageIsolatedGrokConfig(cfgDir string, h *isolatedBridgeHandshake, model, e
 	return nil
 }
 
-func stageIsolatedMuseConfig(cfgDir string, h *isolatedBridgeHandshake, command providerCommand, prompt []byte) error {
+func stageIsolatedMuseConfig(cfgDir string, h *isolatedBridgeHandshake, command providerCommand, prompt []byte, skills string) error {
 	if err := writeIsolatedFile(cfgDir, isolatedMusePromptFile, prompt); err != nil {
 		return err
+	}
+	// The empty preset has no read_skill tool, so Muse's skill catalog is
+	// turned off and the allowlisted skills are inlined as personal rules.
+	if skills != "" {
+		if err := writeIsolatedFile(cfgDir, isolatedHomeSeedSubdir+"/.config/muse/AGENTS.md", []byte(skills)); err != nil {
+			return err
+		}
 	}
 	args := []string{
 		execSubcommand, jsonFlag, promptFileFlag, isolatedContainerConfigDir + "/" + isolatedMusePromptFile,
@@ -752,6 +758,7 @@ func stageIsolatedMuseConfig(cfgDir string, h *isolatedBridgeHandshake, command 
 		"--approval-mode", "untrusted", "--approval-judge", "off",
 	}
 	args = append(args, isolatedMuseConfigArgs...)
+	args = append(args, "-c", `skills.activation.default="off"`)
 	args = appendFlag(args, "--model", command.Model)
 	args = appendFlag(args, "--reasoning-effort", command.Effort)
 	servers := h.AllowedMCPServers
@@ -853,7 +860,12 @@ func recordIsolatedHelperIntent(root string, run *dispatchRun, command providerC
 	if err := dispatchLaunchRefused(root, run.Record.ID); err != nil {
 		return err
 	}
-	run.Record.IsolatedCreateIntent = true
-	run.Record.IsolatedDaemonID = command.Isolated.DaemonID
-	return writeRunRecord(run.Dir, &run.Record)
+	next := run.Record
+	next.IsolatedCreateIntent = true
+	next.IsolatedDaemonID = command.Isolated.DaemonID
+	if err := writeRunRecord(run.Dir, &next); err != nil {
+		return err
+	}
+	run.Record = next
+	return nil
 }

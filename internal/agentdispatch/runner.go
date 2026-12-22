@@ -466,9 +466,9 @@ func executeProviderWithTermination(
 		return executionResult{}, wrapExitError(ExitTargetFailure, "start Muse approval observer", observerErr)
 	}
 	if err := startFencedProvider(root, run, cmd, command, !command.usesRPC()); err != nil {
-		if stopErr := approvalObserver.stop(); stopErr != nil {
-			return executionResult{}, errors.Join(err, stopErr)
-		}
+		// A failed isolated launch has already removed the observer's helper
+		// container by run label, so the observer's own exit is not a finding.
+		_ = approvalObserver.stop()
 		return executionResult{}, err
 	}
 	_ = pipes.childIn.Close()

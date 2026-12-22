@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -30,9 +32,9 @@ const (
 	codexIsolatedMCPInitTimeout   = 30 * time.Second
 )
 
-// formatCodexIsolatedSkillsInstructions inlines the allowlisted skills, since
-// isolated Codex has no filesystem to load them from.
-func formatCodexIsolatedSkillsInstructions(skills []config.Skill) string {
+// formatIsolatedSkillsInstructions inlines the allowlisted skills for isolated
+// Codex and Muse, which have no tool to load a skill from the filesystem.
+func formatIsolatedSkillsInstructions(skills []config.Skill) string {
 	var b strings.Builder
 	for _, skill := range skills {
 		if file, ok := skill.Tree.File(skillEntryFile); ok {
@@ -127,12 +129,10 @@ func codexText(text string) map[string]string {
 	return map[string]string{jsonTypeKey: "inputText", jsonTextKey: text}
 }
 
-func (t codexHostMCPTool) call(arguments json.RawMessage) codexToolResult {
+func (t codexHostMCPTool) call(ctx context.Context, arguments json.RawMessage) codexToolResult {
 	if len(arguments) == 0 || string(arguments) == "null" {
 		arguments = json.RawMessage("{}")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), codexIsolatedMCPCallTimeout)
-	defer cancel()
 	res, err := t.session.CallTool(ctx, &mcp.CallToolParams{Name: t.name, Arguments: arguments})
 	if err != nil {
 		return codexToolError(err.Error())
@@ -154,17 +154,26 @@ func (t codexHostMCPTool) call(arguments json.RawMessage) codexToolResult {
 			items = append(items, codexText(string(raw)))
 		}
 	}
-	if len(items) == 0 && res.StructuredContent != nil {
+	if res.StructuredContent != nil {
 		raw, err := json.Marshal(res.StructuredContent)
 		if err != nil {
 			return codexToolError(err.Error())
 		}
-		items = append(items, codexText(string(raw)))
+		// Servers usually repeat the structured result as text. Forward it
+		// separately only when they did not.
+		if !slices.ContainsFunc(items, func(item map[string]string) bool { return sameJSON(item[jsonTextKey], raw) }) {
+			items = append(items, codexText(string(raw)))
+		}
 	}
 	if len(items) == 0 && res.IsError {
 		return codexToolError("tool returned an error")
 	}
 	return codexToolResult{Success: !res.IsError, ContentItems: items}
+}
+
+func sameJSON(text string, raw []byte) bool {
+	var a, b any
+	return json.Unmarshal([]byte(text), &a) == nil && json.Unmarshal(raw, &b) == nil && reflect.DeepEqual(a, b)
 }
 
 func codexToolError(message string) codexToolResult {
@@ -178,6 +187,8 @@ type codexIsolatedClient struct {
 	tools       map[string]codexHostMCPTool
 	threadID    string
 	turnID      string
+	turnSent    bool
+	turnDone    bool
 	sessions    []*mcp.ClientSession
 	finalAnswer string
 	usage       codexUsageAccumulator
@@ -198,11 +209,6 @@ func runCodexIsolatedDispatch(
 			_ = session.Close()
 		}
 	}()
-	dynamicTools, err := client.connectTools(command.Isolated, command.SessionMCPServers)
-	if err != nil {
-		return err
-	}
-
 	stopReader := make(chan struct{})
 	readerDone := make(chan struct{})
 	go readACPFrames(stdout, rawWriter, frames, stopReader, readerDone)
@@ -210,6 +216,13 @@ func runCodexIsolatedDispatch(
 		_ = stdin.Close()
 		close(stopReader)
 	}()
+	// The app-server is already running. A setup failure closes its stdin
+	// through the defer above and records why.
+	dynamicTools, err := client.connectTools(command.Isolated, command.SessionMCPServers)
+	if err != nil {
+		_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
+		return err
+	}
 
 	initialize := map[string]any{
 		jsonClientInfoKey: map[string]string{jsonNameKey: acpClientName, jsonVersionKey: acpClientVersion},
@@ -285,7 +298,8 @@ func (c *codexIsolatedClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int
 	case msg.Method != "" && len(msg.ID) != 0 && string(msg.ID) != "null":
 		return false, nil, c.handleServerRequest(msg)
 	case msg.Method != "":
-		return msg.Method == codexTurnCompleted, nil, c.handleNotification(msg)
+		err := c.handleNotification(msg)
+		return pendingID == 0 && c.turnDone, nil, err
 	case pendingID != 0 && matchRPCID(msg.ID, pendingID):
 		if msg.Error != nil {
 			return true, nil, msg.Error
@@ -312,14 +326,17 @@ func (c *codexIsolatedClient) runTurn(command providerCommand, prompt []byte) er
 	if command.Effort != "" {
 		turn["effort"] = command.Effort
 	}
+	c.turnSent = true
 	if err := c.call("turn/start", turn, &started); err != nil {
 		return err
 	}
-	if c.turnID = started.Turn.ID; c.turnID == "" {
-		return errors.New("codex app-server turn/start returned an empty turn id")
+	if !c.authorizedTurn(c.threadID, started.Turn.ID) {
+		return fmt.Errorf("codex app-server turn/start returned turn id %q, which is empty or not the turn already reported", started.Turn.ID)
 	}
-	if _, err := c.awaitResponse("codex app-server", codexTurnCompleted, 0, 0, c.dispatchFrame); err != nil {
-		return err
+	if !c.turnDone {
+		if _, err := c.awaitResponse("codex app-server", codexTurnCompleted, 0, 0, c.dispatchFrame); err != nil {
+			return err
+		}
 	}
 	if c.finalAnswer == "" {
 		return errors.New("codex isolated turn completed without a final answer")
@@ -328,6 +345,38 @@ func (c *codexIsolatedClient) runTurn(command providerCommand, prompt []byte) er
 		return err
 	}
 	return c.emit(providerEvent{Kind: eventComplete})
+}
+
+// authorizedTurn reports whether a frame belongs to the one turn this client
+// started. Codex can report that turn before answering turn/start, so the
+// first turn ID seen on the thread after the request binds it.
+func (c *codexIsolatedClient) authorizedTurn(threadID, turnID string) bool {
+	if !c.turnSent || threadID != c.threadID || turnID == "" {
+		return false
+	}
+	c.turnID = cmp.Or(c.turnID, turnID)
+	return turnID == c.turnID
+}
+
+// callTool runs a host MCP tool while polling for cancellation, which the
+// frame loop cannot do while it waits here. It reports false when cancelled.
+func (c *codexIsolatedClient) callTool(tool codexHostMCPTool, arguments json.RawMessage) (codexToolResult, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), codexIsolatedMCPCallTimeout)
+	defer cancel()
+	done := make(chan codexToolResult, 1)
+	go func() { done <- tool.call(ctx, arguments) }()
+	ticker := time.NewTicker(acpCancelPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case result := <-done:
+			return result, !c.checkCancelled()
+		case <-ticker.C:
+			if c.checkCancelled() {
+				return codexToolResult{}, false
+			}
+		}
+	}
 }
 
 // handleServerRequest serves a dynamic tool call for the authorized turn and
@@ -345,7 +394,7 @@ func (c *codexIsolatedClient) handleServerRequest(msg acpJSONRPCMessage) error {
 	if err := json.Unmarshal(msg.Params, &req); err != nil {
 		return fmt.Errorf("decode codex item/tool/call request: %w", err)
 	}
-	if c.turnID == "" || req.ThreadID != c.threadID || req.TurnID != c.turnID {
+	if !c.authorizedTurn(req.ThreadID, req.TurnID) {
 		return fmt.Errorf("codex isolated dispatch received item/tool/call for thread %q turn %q outside the authorized turn", req.ThreadID, req.TurnID)
 	}
 	if c.checkCancelled() {
@@ -353,8 +402,8 @@ func (c *codexIsolatedClient) handleServerRequest(msg acpJSONRPCMessage) error {
 	}
 	result := codexToolError(fmt.Sprintf("tool %q is not exposed in this isolated session", req.Tool))
 	if tool, ok := c.tools[req.Tool]; ok {
-		result = tool.call(req.Arguments)
-		if c.checkCancelled() {
+		var ok bool
+		if result, ok = c.callTool(tool, req.Arguments); !ok {
 			return errors.New("dispatch was cancelled")
 		}
 	}
@@ -397,7 +446,7 @@ func (c *codexIsolatedClient) handleNotification(msg acpJSONRPCMessage) error {
 		if msg.Method == codexTurnCompleted {
 			id = params.Turn.ID
 		}
-		if c.turnID == "" || params.ThreadID != c.threadID || id != c.turnID {
+		if !c.authorizedTurn(params.ThreadID, id) {
 			return fmt.Errorf("codex received %s for thread %q turn %q outside the authorized turn", msg.Method, params.ThreadID, id)
 		}
 	} else if c.threadID != "" && params.ThreadID != "" && params.ThreadID != c.threadID {
@@ -410,7 +459,8 @@ func (c *codexIsolatedClient) handleNotification(msg acpJSONRPCMessage) error {
 	case "item/agentMessage/delta":
 		activity = textDeltaActivity
 	case "item/completed":
-		if params.Item.Type == "agentMessage" && params.Item.Text != "" {
+		// Codex can follow its answer with a blank message.
+		if params.Item.Type == "agentMessage" && strings.TrimSpace(params.Item.Text) != "" {
 			c.finalAnswer = params.Item.Text
 		}
 	case "thread/tokenUsage/updated":
@@ -430,6 +480,7 @@ func (c *codexIsolatedClient) handleNotification(msg acpJSONRPCMessage) error {
 			}
 			return errors.New(reason)
 		}
+		c.turnDone = true
 		return nil
 	}
 	return c.emit(providerEvent{Kind: eventProgress, Activity: activity, Reason: params.Error.Message})

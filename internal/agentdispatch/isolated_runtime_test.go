@@ -549,7 +549,12 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			assertFileContains(t, filepath.Join(dir, "isolated-agent.md"), "tools: [search_tool, use_tool]")
 			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[subagents]\nenabled = false")
 		case AgentMuse:
-			skillsDir = "home/.config/muse/skills"
+			// Muse has no tool to read a skill, so the catalog is off and the bodies are inlined.
+			require.Contains(t, args, `-c skills.activation.default="off"`)
+			for _, cfg := range []string{dir, resumed} {
+				assertFileContains(t, filepath.Join(cfg, "home/.config/muse/AGENTS.md"), "<skill name=\"allowed-skill\">")
+				require.NoDirExists(t, filepath.Join(cfg, "home/.config/muse/skills"))
+			}
 			require.Equal(t, ".local/share/muse", h.SessionSubdir)
 			require.Contains(t, args, "exec --json --prompt-file /run/al-isolated/config/prompt.txt --workspace /workspace --preset empty --session-id "+sessionID)
 			require.Contains(t, args, "--disable-write --disable-shell --no-foreign-personal-context --approval-mode untrusted --approval-judge off -c telemetry.enabled=false")
@@ -558,6 +563,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			require.Subset(t, h.ExtraEnv, []string{"XDG_CONFIG_HOME=/home/agent/.config", "XDG_DATA_HOME=/home/agent/.local/share", "TBH_DISABLE_FEATURE_CONFIG=1"})
 			assertFileContains(t, filepath.Join(dir, "prompt.txt"), "hello")
 			checkIsolatedMuseServe(t, root, cmd)
+			continue
 		}
 		for _, cfg := range []string{dir, resumed} {
 			require.FileExists(t, filepath.Join(cfg, skillsDir, "allowed-skill", "SKILL.md"))
@@ -623,7 +629,8 @@ while IFS= read -r msg; do
   case "$msg" in
     *'"method":"initialize"'*) result='{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}' ;;
     *'"method":"tools/list"'*) result='{"tools":[{"name":"ping","inputSchema":{"type":"object"}}]}' ;;
-    *'"method":"tools/call"'*'"name":"ping"'*) result='{"content":[{"type":"text","text":"pong"}]}' ;;
+    *'"method":"tools/call"'*'"wait"'*) sleep 3; result='{}' ;;
+    *'"method":"tools/call"'*'"name":"ping"'*) result='{"content":[{"type":"text","text":"pong"}],"structuredContent":{"records":[1,2]}}' ;;
     *'"method":"notifications/initialized"'*) continue ;;
     *) exit 1 ;;
   esac
@@ -636,11 +643,13 @@ done
 	cmd := providerCommand{Provider: AgentCodex, SessionMCPServers: []string{"demo"}, Isolated: &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}}
 	const frames = `{"id":1,"result":{}}
 {"id":2,"result":%s}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"userMessage"}}}
 {"id":3,"result":{"turn":{"id":"u1"}}}
 {"id":98,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"demo__ping"}}
 {"id":99,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"shell"}}
 {"method":"thread/tokenUsage/updated","params":{"threadId":"t1","tokenUsage":{"total":{"outputTokens":7}}}}
 {"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"agentMessage","text":"done"}}}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"agentMessage","text":" \n"}}}
 {"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}
 `
 	for _, tc := range []struct {
@@ -676,12 +685,39 @@ done
 		require.Contains(t, sent.String(), `"method":"turn/start"`)
 		require.Contains(t, sent.String(), `"name":"demo__ping"`)
 		require.Contains(t, sent.String(), `"text":"pong"`)
+		require.Contains(t, sent.String(), `{\"records\":[1,2]}`)
 		require.Contains(t, sent.String(), `"success":false`)
 		require.Contains(t, sent.String(), "not exposed in this isolated session")
 		require.Equal(t, "done", answer)
 		require.NotNil(t, usage)
 		require.Equal(t, new(7), usage.OutputTokens)
 	}
+
+	// Cancellation interrupts a running tool call instead of waiting for it to return.
+	const slow = `{"id":1,"result":{}}
+{"id":2,"result":{"isolatedDynamicTools":true,"thread":{"id":"t1","ephemeral":true}}}
+{"id":3,"result":{"turn":{"id":"u1"}}}
+{"id":98,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"demo__ping","arguments":{"wait":true}}}
+`
+	discard := func(providerEvent) error { return nil }
+	now := time.Now().UTC()
+	run.Record.State, run.Record.CompletedAt, run.Record.TerminalReason = dispatchStateCancelled, &now, terminalReasonCancelledByCaller
+	time.AfterFunc(500*time.Millisecond, func() { _ = writeRunRecord(run.Dir, &run.Record) })
+	err = runCodexIsolatedDispatch(mcpNopCloseWriter{io.Discard}, strings.NewReader(slow), io.Discard, cmd, []byte("prompt"), root, run, discard, &atomic.Bool{})
+	require.ErrorContains(t, err, "dispatch was cancelled")
+	require.Less(t, time.Since(now), 2*time.Second)
+
+	// A session MCP server that cannot start fails setup with a recorded reason.
+	staged, err = stageSessionMCPSpec(run.Dir, root, os.Environ(), []SessionMCPServer{{Name: "demo", Command: "/bin/false"}})
+	mustNoErr(t, err)
+	cmd.Isolated = &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}
+	var failure string
+	err = runCodexIsolatedDispatch(mcpNopCloseWriter{io.Discard}, strings.NewReader(""), io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
+		failure += event.Reason
+		return nil
+	}, &atomic.Bool{})
+	require.ErrorContains(t, err, `connect Codex host MCP server "demo"`)
+	require.Equal(t, err.Error(), failure)
 
 	// Isolated Codex has no persisted thread, so continue is refused outright: after a
 	// finished turn and after a failure before the prompt, which a host conversation could retry.

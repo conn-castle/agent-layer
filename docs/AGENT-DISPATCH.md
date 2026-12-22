@@ -419,7 +419,8 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
 - Run a local Docker daemon. Agent Layer rejects `tcp://` and `ssh://` in
   `DOCKER_HOST`. Check `al dispatch options` for `sandboxes.host` and
   `sandboxes.isolated`. Each reports `supported` and a `reason` if unavailable.
-  MCP `dispatch_options` omits `sandboxes`.
+  The isolated check covers only the Docker daemon, not the other prerequisites
+  below. MCP `dispatch_options` omits `sandboxes`.
 - Sign in to the provider on the host with a subscription. API keys, custom
   endpoints, and expired or nearly expired logins are rejected. Only the
   short-lived login reaches the temporary home. Refresh tokens and other
@@ -443,7 +444,8 @@ commands, MCP servers, instructions, memory and hooks do not apply.
 ones available, and the servers run on the host through the usual session wrapper.
 
 Use `--allow-skill` to include specific skills, including any named by `--skill`.
-Codex receives them inline. Other providers load them from the temporary home.
+Codex and Muse receive each skill's `SKILL.md` inline. Other providers load
+the skills from the temporary home.
 Continuation skips skills removed from the repository.
 
 ### Continuation

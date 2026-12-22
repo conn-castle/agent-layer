@@ -221,6 +221,7 @@ func TestACPIsolatedPermissionPolicy(t *testing.T) {
 		{"grok allowlisted command", AgentGrok, acpPermissionTool{Kind: "execute", RawInput: map[string]any{"command": "git status"}}, false},
 		{"grok read", AgentGrok, acpPermissionTool{Kind: "read"}, false},
 		{"grok edit", AgentGrok, acpPermissionTool{Kind: "edit"}, false},
+		{"grok search_tool with a non-string variant", AgentGrok, acpPermissionTool{Kind: "search", Name: "search_tool", RawInput: map[string]any{"variant": 1}}, false},
 		{"grok search_tool carrying a command", AgentGrok, acpPermissionTool{Kind: "search", Name: "search_tool", RawInput: map[string]any{"command": "ls"}}, false},
 		{"antigravity attached eager MCP tool", AgentAntigravity, acpPermissionTool{Kind: "other", Name: "mcp_demo_read"}, true},
 		{"antigravity attached MCP bridge call", AgentAntigravity, agyCall("execute", "demo"), true},

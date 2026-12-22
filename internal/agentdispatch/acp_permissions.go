@@ -267,8 +267,8 @@ func acpShouldApproveIsolatedTool(provider string, cfg acpLaunchConfig, tool acp
 	kind := strings.ToLower(strings.TrimSpace(tool.Kind))
 	mcpKind := kind == "" || kind == acpKindOther || kind == acpKindMCP
 	if provider == AgentGrok && strings.EqualFold(strings.TrimSpace(tool.Name), "search_tool") {
-		variant, ok := tool.RawInput["variant"].(string)
-		return (mcpKind || kind == "search") && (!ok || variant == "SearchTool") && extractACPExecuteCommand(tool) == ""
+		variant, present := tool.RawInput["variant"]
+		return (mcpKind || kind == "search") && (!present || variant == "SearchTool") && extractACPExecuteCommand(tool) == ""
 	}
 	bridge := provider == AgentAntigravity && kind == "execute" && tool.Name == "call_mcp_tool" && extractACPExecuteCommand(tool) == ""
 	if !mcpKind && !bridge {
