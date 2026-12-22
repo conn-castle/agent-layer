@@ -316,6 +316,11 @@ func (a isolatedArtifact) downloadVerified(ctx context.Context, client *http.Cli
 		return fmt.Errorf("download %s exceeds %d bytes", a.URL, isolatedMaxArtifactBytes)
 	}
 	if actual := hex.EncodeToString(h.Sum(nil)); actual != a.SHA256 {
+		// Cancellation closes the connection, and the server's reply to that can
+		// end the truncated body with a clean EOF instead of a read error.
+		if err := ctx.Err(); err != nil {
+			return fail(err)
+		}
 		return fmt.Errorf("download %s: SHA-256 %s does not match pinned %s", a.URL, actual, a.SHA256)
 	}
 	return nil
