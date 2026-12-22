@@ -315,7 +315,7 @@ func requireDispatchTools(t *testing.T, command string, args []string, env []str
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	want := []string{agentdispatch.ToolCancel, agentdispatch.ToolContinue, agentdispatch.ToolInspect, agentdispatch.ToolOptions, agentdispatch.ToolOutput, agentdispatch.ToolStart, agentdispatch.ToolWait}
+	want := []string{agentdispatch.ToolCancel, agentdispatch.ToolContinue, agentdispatch.ToolFork, agentdispatch.ToolInspect, agentdispatch.ToolOptions, agentdispatch.ToolOutput, agentdispatch.ToolStart, agentdispatch.ToolWait}
 	slices.Sort(want)
 	if !slices.Equal(names, want) {
 		t.Fatalf("listed tools = %v, want %v", names, want)

@@ -277,6 +277,8 @@ type ContinueOptions struct {
 // tools decode that same rendering from a private buffer, so both surfaces
 // report identical handles, invocation IDs, states, result paths, and failure text.
 type Result struct {
+	ForkedFrom *ForkOrigin `json:"forked_from,omitempty"`
+
 	Handle                 string     `json:"handle"`
 	InvocationID           string     `json:"invocation_id,omitempty"`
 	State                  string     `json:"state"`

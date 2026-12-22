@@ -35,7 +35,7 @@ func newDispatchCmd() *cobra.Command {
 			return cmd.Help()
 		},
 	}
-	cmd.AddCommand(newDispatchOptionsCmd(), newDispatchQuotaCmd(), newDispatchReserveCmd(), newDispatchStartCmd(), newDispatchWaitCmd(), newDispatchContinueCmd(), newDispatchCancelCmd(), newDispatchInspectCmd(), newDispatchOutputCmd(), newDispatchMCPServerCmd())
+	cmd.AddCommand(newDispatchOptionsCmd(), newDispatchQuotaCmd(), newDispatchReserveCmd(), newDispatchStartCmd(), newDispatchWaitCmd(), newDispatchContinueCmd(), newDispatchForkCmd(), newDispatchCancelCmd(), newDispatchInspectCmd(), newDispatchOutputCmd(), newDispatchMCPServerCmd())
 	return cmd
 }
 
@@ -265,6 +265,25 @@ func newDispatchWaitCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&condition, "condition", "", "Wait until terminal (default) or termination_confirmed")
+	return cmd
+}
+
+func newDispatchForkCmd() *cobra.Command {
+	var prompt, promptFile, from string
+	cmd := &cobra.Command{Use: "fork <handle>", Short: "Start an independent conversation from a completed invocation", Args: cobra.ExactArgs(1), SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			roots, _, err := resolveProjectRootsAndWorkingDir()
+			if err != nil {
+				return err
+			}
+			opts := agentdispatch.ForkOptions{Context: cmd.Context(), Root: roots.ConfigRoot, Handle: args[0], Prompt: prompt, PromptFile: promptFile, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Env: os.Environ()}
+			if cmd.Flags().Changed("from-invocation") {
+				opts.FromInvocationID = &from
+			}
+			return dispatchCommandError(cmd, agentdispatch.Fork(opts))
+		}}
+	cmd.Flags().StringVar(&from, "from-invocation", "", "Completed source invocation UUID (default latest completed)")
+	addDispatchPromptFlags(cmd, &prompt, &promptFile)
 	return cmd
 }
 

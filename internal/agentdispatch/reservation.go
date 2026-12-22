@@ -248,6 +248,7 @@ func continueReservation(opts ContinueOptions) error {
 		current.ProviderVersion = version
 		current.Mode = continuationMode(s)
 		current.PreviousRunID = prev.ID
+		current.Fork = prev.Fork
 		current.ParentRunID = parent
 		current.ProviderSessionID = s.ProviderSessionID
 		current.Sandbox = s.Sandbox
@@ -647,7 +648,7 @@ func reconcileCurrentSessionRunLocked(root string, session *Session, now time.Ti
 		if removeErr := removeSessionMCPRuntimeDir(dir); removeErr != nil {
 			return RunRecord{}, removeErr
 		}
-		changed, err := releaseProvisionalSession(root, session, current)
+		changed, err := settleConfirmedSession(root, session, current)
 		if err != nil {
 			return RunRecord{}, err
 		}

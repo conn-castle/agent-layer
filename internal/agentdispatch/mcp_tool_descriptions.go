@@ -14,6 +14,7 @@ import (
 const (
 	waitMinutesPlaceholder = "{{wait_minutes}}"
 	modelParameter         = "model"
+	promptFileParameter    = "prompt_file"
 	handleParameter        = "handle"
 	invocationIDParameter  = "invocation_id"
 )
@@ -37,9 +38,10 @@ func loadMCPToolDescriptions() (mcpToolDescriptionCatalog, error) {
 	}
 	expected := map[string][]string{
 		ToolOptions:  {},
-		ToolStart:    {"agent", modelParameter, "reasoning_effort", "role", "skill", "allowed_skills", "max_depth", jsonPromptKey, "prompt_file"},
+		ToolStart:    {"agent", modelParameter, "reasoning_effort", "role", "skill", "allowed_skills", "max_depth", jsonPromptKey, promptFileParameter},
 		ToolWait:     {handleParameter, invocationIDParameter, "condition"},
-		ToolContinue: {handleParameter, jsonPromptKey, "prompt_file"},
+		ToolFork:     {handleParameter, "from_invocation_id", jsonPromptKey, promptFileParameter},
+		ToolContinue: {handleParameter, jsonPromptKey, promptFileParameter},
 		ToolCancel:   {handleParameter, invocationIDParameter},
 		ToolInspect:  {handleParameter, invocationIDParameter},
 		ToolOutput:   {handleParameter, invocationIDParameter, "artifact", "offset", "tail"},

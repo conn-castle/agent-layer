@@ -56,6 +56,10 @@ type workerLauncher func(root string, runID string, logPath string) (launchedWor
 // authorized to begin. The worker cannot contact the provider before the
 // complete handle response has been written.
 func Start(opts StartOptions) error {
+	return startConversation(opts, nil)
+}
+
+func startConversation(opts StartOptions, source *forkSource) error {
 	if strings.TrimSpace(opts.Agent) == "" || strings.TrimSpace(opts.Agent) == AgentRandom {
 		return exitError(ExitUsage, "dispatch start requires an explicit --agent")
 	}
@@ -104,6 +108,9 @@ func Start(opts StartOptions) error {
 		effort := strings.TrimSpace(opts.ReasoningEffort)
 		if err := policy.constrainStart(requested.Name, &model, &effort); err != nil {
 			return exitError(ExitUsage, err.Error())
+		}
+		if source != nil && (model != opts.Model || effort != opts.ReasoningEffort) {
+			return exitError(ExitUsage, "benchmark policy conflicts with inherited fork settings")
 		}
 		opts.Model = model
 		opts.ReasoningEffort = effort
@@ -184,19 +191,29 @@ func Start(opts StartOptions) error {
 	if err != nil {
 		return err
 	}
+	mode := dispatchModeFresh
+	var preserve string
+	if source != nil {
+		if capability := forkCapability(target.Name, version); !capability.Supported {
+			return exitError(ExitUnavailable, capability.Reason)
+		}
+		mode = dispatchModeFork
+		preserve = source.Handle
+	}
 	workerCap := clampExplicitCap(project.Config, explicitCap)
 	retention := config.DispatchSessionRetention(project.Config)
-	if err := pruneDispatchEvidence(opts.Root, time.Now(), retention); err != nil {
+	if err := pruneDispatchEvidenceExcept(opts.Root, time.Now(), retention, preserve); err != nil {
 		return err
 	}
 	isolatedHomeID, err := newIsolatedHomeID(opts.Sandbox)
 	if err != nil {
 		return err
 	}
-	run, err := newDispatchRun(opts.Root, target.Name, version, dispatchModeFresh)
+	run, err := newDispatchRun(opts.Root, target.Name, version, mode)
 	if err != nil {
 		return err
 	}
+	run.Record.Fork = source
 	run.Record.PromptDelivery = promptNotDelivered
 	run.Record.Skill = strings.TrimSpace(opts.Skill)
 	run.Record.Role = strings.TrimSpace(opts.Role)
@@ -214,6 +231,7 @@ func Start(opts StartOptions) error {
 	if err != nil {
 		return abandonUnpublishedDispatchRun(run.Dir, err)
 	}
+	session.TargetPinned = source != nil
 	session.Model = opts.Model
 	session.ReasoningEffort = opts.ReasoningEffort
 	session.MaxDepth = explicitCap
@@ -228,7 +246,7 @@ func Start(opts StartOptions) error {
 	}
 	request := workerRequest{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir,
-		RunID: run.Record.ID, Mode: dispatchModeFresh, Prompt: prompt, Depth: depthState.Depth + 1,
+		RunID: run.Record.ID, Mode: mode, TargetPinned: session.TargetPinned, Prompt: prompt, Depth: depthState.Depth + 1,
 		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
 		UserConfigEnv: workerUserConfigEnv(env),
 	}
@@ -376,6 +394,7 @@ func Continue(opts ContinueOptions) error {
 	}
 	run.Record.Name = session.Name
 	run.Record.PreviousRunID = current.ID
+	run.Record.Fork = current.Fork
 	run.Record.ProviderSessionID = session.ProviderSessionID
 	run.Record.PromptDelivery = promptNotDelivered
 	run.Record.Sandbox = session.Sandbox
@@ -682,6 +701,9 @@ func RunWorkerWithVersion(root string, runID string, gate io.Reader, alVersion s
 	target, ok := lookupTarget(record.Agent)
 	if !ok {
 		return failWorkerBeforeExecution(root, runID, exitError(ExitConfig, fmt.Sprintf("unsupported dispatch provider %q", record.Agent)))
+	}
+	if request.Mode != record.Mode || (record.Mode == dispatchModeFork && record.Fork == nil) {
+		return failWorkerBeforeExecution(root, runID, exitError(ExitConfig, "dispatch worker mode does not match its invocation"))
 	}
 	workerEnv := mergeWorkerUserConfigEnv(os.Environ(), request.UserConfigEnv)
 	if err := checkCodexLinkedWorktreeTrust(project, target.Name, workerEnv); err != nil {

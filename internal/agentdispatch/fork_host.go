@@ -1,0 +1,218 @@
+package agentdispatch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"path/filepath"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/conn-castle/agent-layer/internal/clients/codex"
+)
+
+func (r RunRecord) usesForkHost() bool {
+	return r.Mode == dispatchModeFork && (r.Agent == AgentCodex || r.Agent == AgentMuse)
+}
+
+// Codex and Muse expose exact fork points through a separate stdio host.
+// Only the existing supervised resume path may receive the child prompt.
+func materializeFork(req dispatchExecution) (string, error) {
+	source := req.Run.Record.Fork
+	var id string
+	create := func() error {
+		if err := dispatchLaunchRefused(req.Root, req.Run.Record.ID); err != nil {
+			return err
+		}
+		var err error
+		id, err = runForkHost(req, source)
+		if err != nil {
+			return err
+		}
+		if parseUUID(id) != nil || id == source.SessionID {
+			return errors.New("fork did not return a distinct child UUID")
+		}
+		return nil
+	}
+	if req.Target.Name == AgentMuse {
+		// Simultaneous cuts of the same source can fail with InvalidCut.
+		// Never take the parent's conversation lock during provider I/O.
+		path := filepath.Join(dispatchStatePath(req.Root), source.Handle+".fork.lock")
+		_, err := flockAndRun(path, unix.LOCK_EX, "open Muse fork lock", "lock Muse fork source", create)
+		return id, err
+	}
+	err := create()
+	return id, err
+}
+
+func runForkHost(req dispatchExecution, source *forkSource) (string, error) {
+	project := req.Project
+	env := dispatchEnvironment(req.Env, project, req.Run, req.Depth, req.MaxDepth)
+	host := "serve"
+	if req.Target.Name == AgentCodex {
+		host = "app-server"
+		env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex, req.Stderr)
+		if err := codex.EnsureSelectedHome(project.Root, env, project.Config.Agents.Codex); err != nil {
+			return "", err
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), acpHandshakeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, req.Target.Binary, host) // #nosec G204 -- selected from the dispatch registry.
+	cmd.Dir, cmd.Env = req.WorkDir, env
+	prepareProviderProcessGroup(cmd)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err = startFencedProvider(req.Root, req.Run, cmd, providerCommand{Provider: req.Target.Name, Env: env}, false); err != nil {
+		return "", err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = out.Close(); _ = in.Close() })
+	defer stop()
+	enc, dec := json.NewEncoder(in), json.NewDecoder(io.LimitReader(out, acpMaxFrameBytes))
+	var id string
+	if host == "serve" {
+		id, err = forkMuse(enc, dec, source, req.Run.Record)
+	} else {
+		id, err = forkCodex(enc, dec, source, req.WorkDir)
+	}
+	_ = in.Close()
+	_, drainErr := io.Copy(io.Discard, out)
+	waitErr := cmd.Wait()
+	err = errors.Join(err, drainErr, waitErr, ctx.Err())
+	// Retire only this host's identity, after its group has stopped. The
+	// revision check prevents racing cancellation from being overwritten.
+	r := req.Run.Record
+	if !providerProcessGroupDead(r.ProcessGroupID) {
+		group := ownedProviderProcessGroup{pid: r.PID, pgid: r.ProcessGroupID, start: r.ProcessStartIdentity}
+		if proofErr := group.terminate(providerTerminationGrace); proofErr != nil {
+			return "", newUnprovenProviderTerminationError(err, "stop dispatch fork host", proofErr)
+		}
+	}
+	r.PID, r.ProcessGroupID, r.ProcessStartIdentity = 0, 0, ""
+	r.ProviderLaunchIntent = false
+	r.State = dispatchStateStarting
+	if writeErr := writeRunRecord(req.Run.Dir, &r); writeErr != nil {
+		return "", errors.Join(err, writeErr)
+	}
+	req.Run.Record = r
+	return id, err
+}
+
+func forkMuse(enc *json.Encoder, dec *json.Decoder, source *forkSource, run RunRecord) (string, error) {
+	if err := initializeMuseRPC(enc, dec); err != nil {
+		return "", err
+	}
+	// MSP requires a UUIDv7 idempotency key. Keep the invocation's random
+	// suffix and variant, and use its durable creation time for the prefix.
+	stamp := run.StartedAt.UnixMilli()
+	commandID := fmt.Sprintf("%08x-%04x-7%s", stamp>>16, stamp&0xffff, run.ID[15:])
+	if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, "id": 2, jsonMethodKey: "session/fork", jsonParamsKey: map[string]any{
+		"sessionId": source.SessionID, "commandId": commandID, "excludeItems": true, "cutPoint": map[string]string{"lastTurnId": source.Checkpoint},
+	}}); err != nil {
+		return "", err
+	}
+	frame, err := readMuseRPCResponse(dec, enc, 2)
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		Session struct {
+			ID     string `json:"sessionId"`
+			Source struct {
+				ID        string `json:"sessionId"`
+				CommandID string `json:"commandId"`
+				Explicit  bool   `json:"cutExplicit"`
+			} `json:"forkedFrom"`
+		} `json:"session"`
+	}
+	if err = json.Unmarshal(frame.Result, &result); err != nil {
+		return "", err
+	}
+	origin := result.Session.Source
+	if origin.ID != source.SessionID || origin.CommandID != commandID || !origin.Explicit {
+		return "", errors.New("missing Muse fork source, command or explicit cutoff confirmation")
+	}
+	return result.Session.ID, nil
+}
+
+func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd string) (string, error) {
+	rpc := func(id int, method string, params any) (json.RawMessage, error) {
+		if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, "id": id, jsonMethodKey: method, jsonParamsKey: params}); err != nil {
+			return nil, err
+		}
+		for {
+			var response acpJSONRPCMessage
+			if err := dec.Decode(&response); err != nil {
+				return nil, err
+			}
+			if response.Method != "" {
+				if len(response.ID) > 0 {
+					return nil, fmt.Errorf("unexpected Codex request during fork: %s", response.Method)
+				}
+				continue
+			}
+			if !matchRPCID(response.ID, int64(id)) {
+				return nil, fmt.Errorf("wrong Codex response ID for %s", method)
+			}
+			if response.Error != nil {
+				return nil, fmt.Errorf("call Codex %s: %w", method, response.Error)
+			}
+			if len(response.Result) == 0 {
+				return nil, fmt.Errorf("no result from Codex %s", method)
+			}
+			return response.Result, nil
+		}
+	}
+	if _, err := rpc(1, "initialize", map[string]any{jsonClientInfoKey: map[string]string{"name": "agent_layer", jsonVersionKey: "1"}}); err != nil {
+		return "", err
+	}
+	if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, jsonMethodKey: "initialized"}); err != nil {
+		return "", err
+	}
+	raw, err := rpc(2, "thread/fork", map[string]any{jsonThreadIDKey: source.SessionID, "lastTurnId": source.Checkpoint, jsonCWDKey: cwd, "excludeTurns": true})
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		Thread struct {
+			ID        string `json:"id"`
+			Parent    string `json:"forkedFromId"`
+			Ephemeral bool   `json:"ephemeral"`
+		} `json:"thread"`
+	}
+	if err = json.Unmarshal(raw, &result); err != nil {
+		return "", err
+	}
+	if result.Thread.Parent != source.SessionID || result.Thread.Ephemeral {
+		return "", errors.New("missing persistent Codex fork of the source thread")
+	}
+	// Child rollouts may reference the parent without repeating its events.
+	// Ask the host for the last inherited header before submitting a prompt.
+	raw, err = rpc(3, "thread/turns/list", map[string]any{jsonThreadIDKey: result.Thread.ID, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"})
+	if err != nil {
+		return "", err
+	}
+	var turns struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &turns); err != nil {
+		return "", err
+	}
+	if len(turns.Data) != 1 || turns.Data[0].ID != source.Checkpoint || turns.Data[0].Status != dispatchStateCompleted {
+		return "", errors.New("unexpected last turn in Codex fork")
+	}
+	return result.Thread.ID, nil
+}

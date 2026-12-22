@@ -3,58 +3,67 @@
 # `{{wait_minutes}}` is replaced with the configured wait duration.
 
 [tools.dispatch_options]
-description = "List configured providers and model/reasoning-effort rules. For active skill names, run al inspect --json in the server's workspace with the same User Config environment."
+description = "List providers, fork support and overrides. See al inspect --json for skills in the same workspace and User Config."
 
 [tools.dispatch_start]
-description = "Start one asynchronous dispatch. Returns handle, invocation_id, and running state."
+description = "Start work. Returns handle, invocation_id and running state."
 
 [tools.dispatch_start.parameters]
-agent = "Provider to dispatch: codex, claude, antigravity, grok, or muse."
-model = "Optional model override; resolve against dispatch_options."
-reasoning_effort = "Optional reasoning-effort override; resolve against dispatch_options."
-role = "Optional caller-defined workflow role retained as dispatch evidence."
-skill = "Optional skill the dispatched agent must run."
-allowed_skills = "Optional repo skill allowlist. Omit for all, [] for none, or name skills."
-max_depth = "Optional positive integer cap on nested dispatch depth (tighten-only)."
-prompt = "Prompt text. Provide exactly one of prompt or prompt_file."
-prompt_file = "Path to a prompt file. Provide exactly one of prompt or prompt_file."
+agent = "Provider from dispatch_options."
+model = "Model from dispatch_options."
+reasoning_effort = "Effort from dispatch_options."
+role = "Caller-defined role for evidence."
+skill = "Required skill, if any."
+allowed_skills = "Repo skills. Omit for all, [] for none."
+max_depth = "Positive depth cap. Can only tighten."
+prompt = "Text. Supply this or prompt_file."
+prompt_file = "File path. Supply this or prompt."
 
 [tools.dispatch_wait]
 description = "Wait up to {{wait_minutes}} minutes for one invocation. Default condition is terminal outcome; termination_confirmed waits for durable stop proof. Timeout returns condition_met=false. Ending this wait does not stop provider work."
 
 [tools.dispatch_wait.parameters]
-handle = "Conversation handle. Provide exactly one of handle or invocation_id."
-invocation_id = "Exact invocation UUID. Never follows a later continuation."
-condition = "Wait target: terminal (default) or termination_confirmed."
+handle = "Handle or invocation_id, never both."
+invocation_id = "Exact UUID. Never follows continuations."
+condition = "terminal (default) or termination_confirmed."
 
 [tools.dispatch_continue]
-description = "Start the next invocation in one terminal conversation. Returns the same handle, a new invocation_id, and running state."
+description = "Continue a terminal conversation. Same handle, new invocation_id."
 
 [tools.dispatch_continue.parameters]
 handle = "Terminal conversation handle."
-prompt = "Prompt text. Provide exactly one of prompt or prompt_file."
-prompt_file = "Path to a prompt file. Provide exactly one of prompt or prompt_file."
+prompt = "Text. Supply this or prompt_file."
+prompt_file = "File path. Supply this or prompt."
+
+[tools.dispatch_fork]
+description = "Fork with inherited settings. New handle and invocation_id."
+
+[tools.dispatch_fork.parameters]
+handle = "Source conversation handle."
+from_invocation_id = "Completed UUID to pin. Defaults to latest completed."
+prompt = "Text. Supply this or prompt_file."
+prompt_file = "File path. Supply this or prompt."
 
 [tools.dispatch_cancel]
 description = "Stop provider work for one invocation. Cancelled is not termination proof; inspect termination_confirmed. Repeated cancel retries an unconfirmed stop."
 
 [tools.dispatch_cancel.parameters]
-handle = "Conversation handle. Provide exactly one of handle or invocation_id."
-invocation_id = "Exact invocation UUID. Never follows a later continuation."
+handle = "Handle or invocation_id, never both."
+invocation_id = "Exact UUID. Never follows continuations."
 
 [tools.dispatch_inspect]
-description = "Prompt observation of one invocation: state, activity timestamps, and termination confirmation. Does not return prompt text or wait."
+description = "Read state, activity times and termination proof immediately, without prompt text."
 
 [tools.dispatch_inspect.parameters]
-handle = "Conversation handle. Provide exactly one of handle or invocation_id."
-invocation_id = "Exact invocation UUID. Never follows a later continuation."
+handle = "Handle or invocation_id, never both."
+invocation_id = "Exact UUID. Never follows continuations."
 
 [tools.dispatch_output]
 description = "Read output by page. While next_offset < size_bytes, repeat with offset=next_offset and the returned invocation_id. Event records may span pages; failed events are partial evidence."
 
 [tools.dispatch_output.parameters]
-handle = "Conversation handle. Provide exactly one of handle or invocation_id."
-invocation_id = "Exact invocation UUID. Never follows a later continuation."
+handle = "Handle or invocation_id, never both."
+invocation_id = "Exact UUID. Never follows continuations."
 artifact = "Output: final_answer or events."
 offset = "Byte cursor from next_offset; default 0."
 tail = "Read only the last page; cannot combine with offset."

@@ -71,7 +71,7 @@ func TestDispatchHelpWiresAsyncSurface(t *testing.T) {
 	if !strings.Contains(stdout.String(), messages.DispatchLong) {
 		t.Fatalf("expected DispatchLong in help")
 	}
-	for _, name := range []string{"options", "quota", "reserve", "start", "wait", "continue", "cancel", "inspect", "output"} {
+	for _, name := range []string{"options", "quota", "reserve", "start", "wait", "continue", "fork", "cancel", "inspect", "output"} {
 		child, _, err := cmd.Find([]string{name})
 		if err != nil || child == cmd || child.Name() != name {
 			t.Fatalf("dispatch subcommand %q not wired: child=%v err=%v", name, child, err)
@@ -153,6 +153,7 @@ func TestDispatchCLIBlocksMutatingOpsAtCapAndAllowsReadOnly(t *testing.T) {
 		{"start", "--agent", "codex", "--prompt", "Blocked"},
 		{"start", "--agent", "codex", "--reservation", reserved.Handle, "--prompt", "Blocked"},
 		{"continue", reserved.Handle, "--prompt", "Blocked"},
+		{"fork", reserved.Handle, "--prompt", "Blocked"},
 		{"continue", "--reservation", reserved.InvocationID, "--prompt", "Blocked"},
 		{"cancel", reserved.Handle},
 	}

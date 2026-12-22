@@ -74,6 +74,7 @@ type Session struct {
 	LastUsedAt                time.Time          `json:"last_used_at"`
 	State                     string             `json:"state,omitempty"`
 	RunID                     string             `json:"run_id,omitempty"`
+	LastCompletedRunID        string             `json:"last_completed_run_id,omitempty"`
 	ActiveRunID               string             `json:"active_run_id,omitempty"`
 	ActiveClaimKnown          bool               `json:"active_claim_known,omitempty"`
 	ContinuationReservationID string             `json:"continuation_reservation_id,omitempty"`
@@ -86,6 +87,10 @@ type Session struct {
 // RunRecord is private, recoverable dispatch evidence. It never contains the
 // caller prompt or a provider transcript.
 type RunRecord struct {
+	Fork              *forkSource `json:"fork,omitempty"`
+	Checkpoint        string      `json:"checkpoint,omitempty"`
+	CheckpointWorkDir string      `json:"checkpoint_work_dir,omitempty"`
+
 	ID                      string     `json:"id"`
 	Name                    string     `json:"name"`
 	Agent                   string     `json:"agent"`
@@ -701,10 +706,19 @@ func claimConversationWithMaxDepth(root string, name string, runID string, expec
 	return claimed, err
 }
 
-// Retire unused grants even when an ambiguous launch requires keeping
-// the provisional ID for diagnosis. Only a proven fresh retry discards it.
-func releaseProvisionalSession(root string, session *Session, r RunRecord) (bool, error) {
-	if session.RunID != r.ID || session.ProviderSessionID == "" || !r.TerminationConfirmed || r.Mode != dispatchModeFresh || r.State == dispatchStateCompleted {
+// Both normal release and reconciliation must retain the last completed
+// invocation when a continuation replaces the current one.
+func settleConfirmedSession(root string, session *Session, r RunRecord) (bool, error) {
+	if session.RunID != r.ID || session.ProviderSessionID == "" || !r.TerminationConfirmed {
+		return false, nil
+	}
+	if r.State == dispatchStateCompleted {
+		changed := session.LastCompletedRunID != r.ID
+		session.LastCompletedRunID = r.ID
+		return changed, nil
+	}
+	// Retire unused grants even if we must keep a provisional ID for diagnosis.
+	if r.Mode != dispatchModeFresh && r.Mode != dispatchModeFork {
 		return false, nil
 	}
 	if session.Agent == AgentMuse && r.ProviderSessionID == "" {
@@ -738,7 +752,7 @@ func releaseConversationLocked(root string, record RunRecord) error {
 		}
 		return wrapExitError(ExitConfig, "read dispatch mapping for claim release", err)
 	}
-	changed, err := releaseProvisionalSession(root, &session, record)
+	changed, err := settleConfirmedSession(root, &session, record)
 	if err != nil {
 		return err
 	}
@@ -886,6 +900,9 @@ func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Dura
 	for _, session := range sessions {
 		if session.RunID != "" {
 			current[session.RunID] = true
+		}
+		if session.LastCompletedRunID != "" {
+			current[session.LastCompletedRunID] = true
 		}
 		if session.ActiveRunID != "" {
 			current[session.ActiveRunID] = true
@@ -1229,6 +1246,9 @@ func loadRunRecord(root string, id string) (RunRecord, error) {
 }
 
 func validateRunRecord(record RunRecord) error {
+	if record.Fork != nil && (!validDispatchName(record.Fork.Handle) || parseUUID(record.Fork.InvocationID) != nil || record.Fork.SessionID == "" || record.Fork.Checkpoint == "") {
+		return exitError(ExitConfig, "invalid dispatch fork origin")
+	}
 	validState := map[string]bool{dispatchStateReserved: true, dispatchStatePending: true, dispatchStateStarting: true, dispatchStateRunning: true, dispatchStateCompleted: true, dispatchStateFailed: true, dispatchStateCancelled: true, dispatchStateInterrupted: true}
 	validRecovery := map[string]bool{recoveryRetrySafe: true, recoveryResumeRequired: true, recoveryAcceptanceUnknown: true, recoveryNotResumable: true}
 	if !validState[record.State] || !validRecovery[record.RecoveryState] {

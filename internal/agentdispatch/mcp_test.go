@@ -113,7 +113,7 @@ func toolResultText(result *mcp.CallToolResult) string {
 }
 
 // TestMCPToolsDeclareTheCanonicalDispatchSurface proves every enabled caller
-// receives exactly the seven Agent Dispatch tools, and that operations which
+// receives exactly the eight Agent Dispatch tools, and that operations which
 // can modify the repository or terminate provider work are advertised as
 // destructive while discovery, waiting, inspect, and output remain read-only.
 func TestMCPToolsDeclareTheCanonicalDispatchSurface(t *testing.T) {
@@ -126,15 +126,15 @@ func TestMCPToolsDeclareTheCanonicalDispatchSurface(t *testing.T) {
 	for _, tool := range listed.Tools {
 		byName[tool.Name] = tool
 	}
-	for _, name := range []string{ToolOptions, ToolStart, ToolWait, ToolContinue, ToolCancel, ToolInspect, ToolOutput} {
+	for _, name := range []string{ToolOptions, ToolStart, ToolWait, ToolContinue, ToolFork, ToolCancel, ToolInspect, ToolOutput} {
 		if _, ok := byName[name]; !ok {
 			t.Fatalf("tool %q is missing from %v", name, byName)
 		}
 	}
-	if len(byName) != 7 {
-		t.Fatalf("expected exactly seven dispatch tools, got %d", len(byName))
+	if len(byName) != 8 {
+		t.Fatalf("expected exactly eight dispatch tools, got %d", len(byName))
 	}
-	for _, name := range []string{ToolStart, ToolContinue, ToolCancel} {
+	for _, name := range []string{ToolStart, ToolContinue, ToolFork, ToolCancel} {
 		annotations := byName[name].Annotations
 		if annotations == nil || annotations.ReadOnlyHint ||
 			annotations.DestructiveHint == nil || !*annotations.DestructiveHint {
@@ -213,7 +213,7 @@ func TestMCPToolDescriptionsComeFromTheEditableCatalog(t *testing.T) {
 }
 
 // TestMCPToolSchemaFootprintStaysSmall guards the cost this interface trades
-// against. These five schemas sit in the always-present context of every
+// against. These schemas sit in the always-present context of every
 // enabled caller, on every turn, whether or not dispatch is used. Replacing
 // polling turns with a permanently larger prompt would be a bad trade, so the
 // budget is asserted rather than assumed. The ceiling leaves room for concise

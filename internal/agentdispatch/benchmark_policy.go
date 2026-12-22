@@ -90,6 +90,7 @@ func (p benchmarkPolicy) buildTargetOptions(ctx context.Context, cfg config.Conf
 				}
 			}
 			available, reason := false, "disabled in config"
+			var installed string
 			var sessionMCP, sessionSkills CapabilityOption
 			if targetMeta, ok := lookupTarget(agent); !ok {
 				reason = fmt.Sprintf(messages.DispatchUnknownTargetFmt, agent)
@@ -97,13 +98,14 @@ func (p benchmarkPolicy) buildTargetOptions(ctx context.Context, cfg config.Conf
 				sessionMCP = sessionMCPServersCapability(targetMeta)
 				sessionSkills = sessionSkillsCapability(targetMeta)
 				if targetEnabled(cfg, targetMeta.Name) {
-					_, available, reason = discoverTarget(ctx, targetMeta, lookPath, lookup)
+					_, installed, available, reason = discoverTarget(ctx, targetMeta, lookPath, lookup)
 				}
 			}
 			modelMeta := agentoptions.Resolve(cfg, agent, agentoptions.KindModel, agentoptions.DiscoveryRequest{Live: false})
 			effortMeta := agentoptions.Resolve(cfg, agent, agentoptions.KindReasoningEffort, agentoptions.DiscoveryRequest{Live: false})
 			result[i] = AgentOption{
 				Agent:             agent,
+				Fork:              forkCapability(agent, installed),
 				Available:         available,
 				UnavailableReason: reason,
 				Model:             FieldOption{OverrideSupported: modelMeta.OverrideSupported, Configured: models[0], Suggestions: models},
