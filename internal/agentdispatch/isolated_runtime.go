@@ -40,7 +40,7 @@ const (
 	isolatedGrokHome               = ".grok"
 	isolatedGrokProfileFile        = "isolated-agent.md"
 	isolatedMusePromptFile         = "prompt.txt"
-	isolatedMuseSessionSubdir      = ".local/share/muse"
+	isolatedMuseSessionSubdir      = ".local/share/muse/sessions"
 	isolatedMuseDataHome           = isolatedContainerHomeDir + "/.local/share"
 	isolatedMuseStateHome          = isolatedContainerHomeDir + "/.local/state"
 	isolatedLabelKey               = "al.isolated"
@@ -188,7 +188,8 @@ func (launch *isolatedProviderLaunch) containerArgs(name string) []string {
 		target string
 		sizeMB int
 	}{
-		{isolatedContainerHomeDir, 64},
+		// Muse unpacks about 90 MiB of bundled skills and plugins into its home.
+		{isolatedContainerHomeDir, 256},
 		{"/tmp", 64},
 		{isolatedContainerWorkspaceDir, 64},
 		{"/run/al-isolated", 16},

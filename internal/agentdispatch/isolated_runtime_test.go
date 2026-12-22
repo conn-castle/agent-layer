@@ -555,7 +555,9 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 				assertFileContains(t, filepath.Join(cfg, "home/.config/muse/AGENTS.md"), "<skill name=\"allowed-skill\">")
 				require.NoDirExists(t, filepath.Join(cfg, "home/.config/muse/skills"))
 			}
-			require.Equal(t, ".local/share/muse", h.SessionSubdir)
+			// Only the conversations persist. Muse's unpacked skills and plugins need the larger temporary home.
+			require.Equal(t, ".local/share/muse/sessions", h.SessionSubdir)
+			require.Contains(t, create, "/home/agent:rw,noexec,nosuid,nodev,size=256m")
 			require.Contains(t, args, "exec --json --prompt-file /run/al-isolated/config/prompt.txt --workspace /workspace --preset empty --session-id "+sessionID)
 			require.Contains(t, args, "--disable-write --disable-shell --no-foreign-personal-context --approval-mode untrusted --approval-judge off -c telemetry.enabled=false")
 			require.Contains(t, args, `-c mcpServers.demo={"args":["__dispatch-isolated-bridge","--mcp-socket",`)
