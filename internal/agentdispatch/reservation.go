@@ -212,6 +212,15 @@ func continueReservation(opts ContinueOptions) error {
 	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
 		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
+	if strings.TrimSpace(opts.Sandbox) != "" {
+		requestedSandbox, sandboxErr := normalizeSandbox(opts.Sandbox)
+		if sandboxErr != nil {
+			return sandboxErr
+		}
+		if requestedSandbox != session.Sandbox {
+			return exitError(ExitUsage, fmt.Sprintf("dispatch conversation %q uses sandbox %q and cannot be continued with %q", session.Name, effectiveSandboxName(session.Sandbox), effectiveSandboxName(requestedSandbox)))
+		}
+	}
 	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)
 	if err != nil {
 		return reportReservationChangeOrErr(opts.Root, record.ID, err)
@@ -225,7 +234,7 @@ func continueReservation(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
 		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
@@ -247,6 +256,8 @@ func continueReservation(opts ContinueOptions) error {
 		current.PreviousRunID = prev.ID
 		current.ParentRunID = parent
 		current.ProviderSessionID = s.ProviderSessionID
+		current.Sandbox = s.Sandbox
+		current.IsolatedHomeID = s.IsolatedHomeID
 		if claudeLineage {
 			current.LineagePath = filepath.Join(filepathForRun(opts.Root, current.ID), "provider.lineage")
 		}
@@ -305,8 +316,13 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 	if err != nil {
 		return err
 	}
+	sandbox, err := normalizeSandbox(opts.Sandbox)
+	if err != nil {
+		return err
+	}
 	explicitCap := minPositive(depthState.MaxDepth, reservedCap, requestedMaxDepth)
 	runOpts := opts.runOptions(promptText, sessionMCP, allowedSkills)
+	runOpts.Sandbox = sandbox
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
 	runOpts.Env = env
@@ -321,6 +337,13 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 	if err != nil {
 		return err
 	}
+	var isolatedHomeID string
+	if sandbox == SandboxIsolated {
+		isolatedHomeID, err = newUUID()
+		if err != nil {
+			return wrapExitError(ExitTargetFailure, "allocate isolated session home ID", err)
+		}
+	}
 	parent, _ := clients.GetEnv(env, "AL_RUN_ID")
 	record, claimed, err := claimReservation(opts.Root, record.ID, func(current *RunRecord) {
 		current.Agent = target.Name
@@ -328,6 +351,8 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		current.Skill = strings.TrimSpace(opts.Skill)
 		current.Role = strings.TrimSpace(opts.Role)
 		current.ParentRunID = parent
+		current.Sandbox = sandbox
+		current.IsolatedHomeID = isolatedHomeID
 		if claudeLineage {
 			current.LineagePath = filepath.Join(filepathForRun(opts.Root, current.ID), "provider.lineage")
 		}
@@ -847,6 +872,8 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 			session.Agent = agent
 			session.Model = model
 			session.ReasoningEffort = effort
+			session.Sandbox = record.Sandbox
+			session.IsolatedHomeID = record.IsolatedHomeID
 			if originWorkspaceRoot != "" {
 				session.OriginWorkspaceRoot = originWorkspaceRoot
 				session.OriginWorkDir = originWorkDir

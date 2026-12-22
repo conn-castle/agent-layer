@@ -372,7 +372,7 @@ func newDispatchWorkerCmd() *cobra.Command {
 				return errors.New("dispatch worker gate is unavailable")
 			}
 			defer func() { _ = gate.Close() }()
-			return agentdispatch.RunWorker(root, runID, gate)
+			return agentdispatch.RunWorkerWithVersion(root, runID, gate, Version)
 		},
 	}
 	cmd.Flags().StringVar(&root, "root", "", "")

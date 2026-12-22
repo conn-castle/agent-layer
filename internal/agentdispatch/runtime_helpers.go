@@ -271,12 +271,14 @@ func (group ownedProviderProcessGroup) terminateReverified(grace time.Duration) 
 }
 
 type providerTermination struct {
-	group     ownedProviderProcessGroup
-	grace     time.Duration
-	done      chan struct{}
-	err       error
-	mu        sync.Mutex
-	requested bool
+	group        ownedProviderProcessGroup
+	grace        time.Duration
+	done         chan struct{}
+	err          error
+	mu           sync.Mutex
+	requested    bool
+	onBeforeStop func()
+	onStop       func() error
 }
 
 // newStartedProviderTermination latches process-group ownership after cmd.Start
@@ -315,7 +317,14 @@ func (termination *providerTermination) request() {
 	termination.requested = true
 	termination.mu.Unlock()
 	go func() {
-		termination.err = termination.group.terminate(termination.grace)
+		if termination.onBeforeStop != nil {
+			termination.onBeforeStop()
+		}
+		termErr := termination.group.terminate(termination.grace)
+		if termination.onStop != nil {
+			termErr = errors.Join(termErr, termination.onStop())
+		}
+		termination.err = termErr
 		close(termination.done)
 	}()
 }

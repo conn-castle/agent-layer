@@ -125,6 +125,7 @@ type providerCommand struct {
 	SessionMCPServers    []string
 	UseACP               bool
 	ACP                  *acpLaunchConfig
+	Isolated             *isolatedProviderLaunch
 }
 
 type providerEvent struct {

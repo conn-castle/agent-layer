@@ -62,6 +62,10 @@ func Start(opts StartOptions) error {
 	if err := validateRequestedMaxDepth(opts.MaxDepth); err != nil {
 		return err
 	}
+	sandbox, err := normalizeSandbox(opts.Sandbox)
+	if err != nil {
+		return err
+	}
 	allowedSkills, err := validateSessionSkillsSyntax(opts.AllowedSkills)
 	if err != nil {
 		return err
@@ -84,6 +88,14 @@ func Start(opts StartOptions) error {
 	requested, ok := lookupTarget(opts.Agent)
 	if !ok {
 		return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, opts.Agent))
+	}
+	if sandbox == SandboxIsolated {
+		if err := validateIsolatedProvider(requested.Name); err != nil {
+			return err
+		}
+		if strings.TrimSpace(opts.Skill) != "" && (allowedSkills == nil || len(*allowedSkills) == 0) {
+			return exitError(ExitUsage, fmt.Sprintf("--skill %q in isolated dispatch requires --allow-skill", strings.TrimSpace(opts.Skill)))
+		}
 	}
 	allowedSkills, err = validateSessionSkills(nil, requested, allowedSkills, opts.Skill, false)
 	if err != nil {
@@ -167,6 +179,7 @@ func Start(opts StartOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, requestedMaxDepth)
 	runOpts := opts.runOptions(promptText, sessionMCP, allowedSkills)
+	runOpts.Sandbox = sandbox
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
 	runOpts.Env = env
@@ -179,6 +192,13 @@ func Start(opts StartOptions) error {
 	if err := pruneDispatchEvidence(opts.Root, time.Now(), retention); err != nil {
 		return err
 	}
+	var isolatedHomeID string
+	if sandbox == SandboxIsolated {
+		isolatedHomeID, err = newUUID()
+		if err != nil {
+			return wrapExitError(ExitTargetFailure, "allocate isolated session home ID", err)
+		}
+	}
 	run, err := newDispatchRun(opts.Root, target.Name, version, dispatchModeFresh)
 	if err != nil {
 		return err
@@ -186,8 +206,12 @@ func Start(opts StartOptions) error {
 	run.Record.PromptDelivery = promptNotDelivered
 	run.Record.Skill = strings.TrimSpace(opts.Skill)
 	run.Record.Role = strings.TrimSpace(opts.Role)
+	run.Record.Sandbox = sandbox
+	run.Record.IsolatedHomeID = isolatedHomeID
 	if parent, ok := clients.GetEnv(env, "AL_RUN_ID"); ok {
 		run.Record.ParentRunID = parent
+	}
+	if run.Record.ParentRunID != "" || sandbox != "" {
 		if err := writeRunRecord(run.Dir, &run.Record); err != nil {
 			return err
 		}
@@ -203,6 +227,8 @@ func Start(opts StartOptions) error {
 	session.SessionSkills = cloneSessionSkills(allowedSkills)
 	session.OriginWorkspaceRoot = workspaceRoot
 	session.OriginWorkDir = workDir
+	session.Sandbox = sandbox
+	session.IsolatedHomeID = isolatedHomeID
 	if err := persistSession(opts.Root, session); err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err)
 	}
@@ -241,6 +267,9 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 		target, version, prompt, prepareErr = prepareFresh(project, requested, opts)
 		if prepareErr != nil {
 			return prepareErr
+		}
+		if opts.Sandbox == SandboxIsolated {
+			return nil
 		}
 		if err := prepareProjection(project, opts.Root, workspaceRoot, stderr); err != nil {
 			return err
@@ -324,6 +353,15 @@ func Continue(opts ContinueOptions) error {
 	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
 		return err
 	}
+	if strings.TrimSpace(opts.Sandbox) != "" {
+		requestedSandbox, sandboxErr := normalizeSandbox(opts.Sandbox)
+		if sandboxErr != nil {
+			return sandboxErr
+		}
+		if requestedSandbox != session.Sandbox {
+			return exitError(ExitUsage, fmt.Sprintf("dispatch conversation %q uses sandbox %q and cannot be continued with %q", session.Name, effectiveSandboxName(session.Sandbox), effectiveSandboxName(requestedSandbox)))
+		}
+	}
 	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)
 	if err != nil {
 		return err
@@ -337,7 +375,7 @@ func Continue(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
 		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
@@ -352,6 +390,8 @@ func Continue(opts ContinueOptions) error {
 	run.Record.PreviousRunID = current.ID
 	run.Record.ProviderSessionID = session.ProviderSessionID
 	run.Record.PromptDelivery = promptNotDelivered
+	run.Record.Sandbox = session.Sandbox
+	run.Record.IsolatedHomeID = session.IsolatedHomeID
 	if parent, ok := clients.GetEnv(env, "AL_RUN_ID"); ok {
 		run.Record.ParentRunID = parent
 	}
@@ -595,6 +635,12 @@ func launchDetachedWorker(root string, runID string, logPath string) (launchedWo
 
 // RunWorker executes one prepared invocation after its parent authorizes it.
 func RunWorker(root string, runID string, gate io.Reader) error {
+	return RunWorkerWithVersion(root, runID, gate, "dev")
+}
+
+// RunWorkerWithVersion executes one prepared invocation with the running al
+// release version (used by isolated dispatch to resolve its Linux bridge binary).
+func RunWorkerWithVersion(root string, runID string, gate io.Reader, alVersion string) error {
 	var token [1]byte
 	if _, err := io.ReadFull(gate, token[:]); err != nil || token[0] != 1 {
 		cause := errors.New("dispatch worker was not authorized")
@@ -656,7 +702,7 @@ func RunWorker(root string, runID string, gate io.Reader) error {
 	maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 	return executeDispatch(dispatchExecution{
 		Root: root, WorkDir: workDir, Project: project, Target: target,
-		Version: record.ProviderVersion, Prompt: request.Prompt, Mode: request.Mode,
+		Version: record.ProviderVersion, ALVersion: alVersion, Prompt: request.Prompt, Mode: request.Mode,
 		Run: &dispatchRun{Record: record, Dir: filepathForRun(root, runID)}, Session: session,
 		Stdout: io.Discard, Stderr: io.Discard, Env: workerEnv, Depth: request.Depth, MaxDepth: maxDepth,
 		Model: request.Model, Effort: request.Effort, TargetPinned: request.TargetPinned, Skill: request.Skill,

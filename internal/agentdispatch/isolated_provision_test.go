@@ -134,7 +134,9 @@ cd "$AL_CACHE_DIR"
 case "$1" in
 info) echo "$ARCH" ;;
 context) echo desktop-linux ;;
-image) if [ -f "$5" ]; then cat "$5"; else echo "No such image: $5" >&2; exit 1; fi ;;
+image)
+  tag="${6#reference=}"
+  if [ "$2" = "ls" ] && [ -f "$tag" ]; then cat "$tag"; fi ;;
 build) cat > "$4.Dockerfile"; echo "$7 $8 $9 ${10}" > "$4.flags"; ls "${11}" > "$4.context"
   echo "sha256:$4" > "$4"; echo "$4" >> builds ;;
 esac

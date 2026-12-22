@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/quota"
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
@@ -40,6 +41,7 @@ type dispatchExecution struct {
 	Project       *config.ProjectConfig
 	Target        targetMeta
 	Version       string
+	ALVersion     string
 	Prompt        []byte
 	Mode          string
 	Run           *dispatchRun
@@ -120,6 +122,25 @@ func executeDispatch(request dispatchExecution) error {
 		return nil
 	}
 
+	var (
+		isolatedImg  isolatedImage
+		isolatedCred quota.IsolatedCredential
+	)
+	if request.Run.Record.Sandbox == SandboxIsolated {
+		effectiveWorkDir := request.WorkDir
+		if effectiveWorkDir == "" {
+			effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
+		}
+		var provErr error
+		isolatedImg, isolatedCred, provErr = provisionIsolatedRun(
+			request.Root, request.Run.Record.ID, request.Target.Name, request.ALVersion,
+			request.Project, effectiveWorkDir, request.Env, request.Model,
+		)
+		if provErr != nil {
+			return finishDispatchFailure(request, provErr)
+		}
+	}
+
 	for attempt := 1; attempt <= 2; attempt++ {
 		request.Run.Record.Attempt = attempt
 		request.Run.Record.State = dispatchStateStarting
@@ -152,7 +173,23 @@ func executeDispatch(request dispatchExecution) error {
 		}
 		maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 		childEnv := dispatchEnvironment(request.Env, request.Project, request.Run, request.Depth, maxDepth)
-		command, err := buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills}, request.Run, request.Stderr)
+		effectiveWorkDir := request.WorkDir
+		if effectiveWorkDir == "" {
+			effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
+		}
+		var (
+			command providerCommand
+			err     error
+		)
+		if request.Run.Record.Sandbox == SandboxIsolated {
+			command, err = buildIsolatedClaudeCommand(
+				request.Project, effectiveWorkDir, request.Env, childEnv,
+				request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID,
+				sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills}, request.Run, isolatedImg, isolatedCred,
+			)
+		} else {
+			command, err = buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills}, request.Run, request.Stderr)
+		}
 		if err != nil {
 			return finishDispatchFailure(request, &preStartFailure{err: err})
 		}
@@ -170,10 +207,6 @@ func executeDispatch(request dispatchExecution) error {
 			updated.SessionMCPServers = sessionMCP
 			session = updated
 		}
-		effectiveWorkDir := request.WorkDir
-		if effectiveWorkDir == "" {
-			effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
-		}
 		command.WorkDir = effectiveWorkDir
 		request.Run.Record.ProviderLogPath = command.LogPath
 		request.Run.Record.Model = command.Model
@@ -185,7 +218,7 @@ func executeDispatch(request dispatchExecution) error {
 		if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
 			return finishDispatchFailure(request, cancelledBeforeLaunchError(request.Run.Record.ID))
 		}
-		if request.Mode == dispatchModeFresh && attempt == 1 {
+		if command.Isolated == nil && request.Mode == dispatchModeFresh && attempt == 1 {
 			if err := checkFreshLogin(command, request.Project); err != nil {
 				return finishDispatchFailure(request, err)
 			}
@@ -686,6 +719,23 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	}
 	if !targetEnabled(project.Config, target.Name) {
 		return targetMeta{}, "", nil, exitError(ExitConfig, fmt.Sprintf("`al dispatch` target %s is disabled in config", target.Name))
+	}
+	if opts.Sandbox == SandboxIsolated {
+		if err := validateIsolatedProvider(target.Name); err != nil {
+			return targetMeta{}, "", nil, err
+		}
+		if strings.TrimSpace(opts.Skill) != "" && (opts.SessionSkills == nil || len(*opts.SessionSkills) == 0) {
+			return targetMeta{}, "", nil, exitError(ExitUsage, fmt.Sprintf("--skill %q in isolated dispatch requires --allow-skill", strings.TrimSpace(opts.Skill)))
+		}
+		version, err := isolatedPinnedProviderVersion(target.Name)
+		if err != nil {
+			return targetMeta{}, "", nil, err
+		}
+		prompt, err := BuildChildPrompt(project, target.Name, opts.Prompt, opts.Skill)
+		if err != nil {
+			return targetMeta{}, "", nil, err
+		}
+		return target, version, prompt, nil
 	}
 	if target.Name == AgentClaude {
 		if _, err := applyClaudeDispatchEnv(nil, project.Config.Agents.Claude.AgentSpecific); err != nil {

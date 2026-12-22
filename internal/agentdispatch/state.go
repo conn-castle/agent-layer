@@ -79,6 +79,8 @@ type Session struct {
 	ContinuationReservationID string             `json:"continuation_reservation_id,omitempty"`
 	OriginWorkspaceRoot       string             `json:"origin_workspace_root,omitempty"`
 	OriginWorkDir             string             `json:"origin_work_dir,omitempty"`
+	Sandbox                   string             `json:"sandbox,omitempty"`
+	IsolatedHomeID            string             `json:"isolated_home_id,omitempty"`
 }
 
 // RunRecord is private, recoverable dispatch evidence. It never contains the
@@ -132,11 +134,14 @@ type RunRecord struct {
 	TerminationAttemptError string     `json:"termination_attempt_error,omitempty"`
 	TerminationProof        string     `json:"termination_proof,omitempty"`
 
-	AgentLayerBuild  agentLayerBuildIdentity `json:"agent_layer_build,omitempty"`
-	MuseRecovery     *museRecoveryBaseline   `json:"muse_recovery,omitempty"`
-	MuseRootID       string                  `json:"muse_root_id,omitempty"`
-	MuseRootCursor   string                  `json:"muse_root_cursor,omitempty"`
-	MuseRootSequence string                  `json:"muse_root_sequence,omitempty"`
+	AgentLayerBuild     agentLayerBuildIdentity `json:"agent_layer_build,omitempty"`
+	MuseRecovery        *museRecoveryBaseline   `json:"muse_recovery,omitempty"`
+	MuseRootID          string                  `json:"muse_root_id,omitempty"`
+	MuseRootCursor      string                  `json:"muse_root_cursor,omitempty"`
+	MuseRootSequence    string                  `json:"muse_root_sequence,omitempty"`
+	Sandbox             string                  `json:"sandbox,omitempty"`
+	IsolatedHomeID      string                  `json:"isolated_home_id,omitempty"`
+	IsolatedContainerID string                  `json:"isolated_container_id,omitempty"`
 
 	// ReservationExpiresAt marks a record created by `al dispatch reserve`.
 	ReservationExpiresAt *time.Time `json:"reservation_expires_at,omitempty"`
@@ -822,6 +827,14 @@ func loadSession(root string, name string) (Session, error) {
 		}
 		session.SessionSkills = normalized
 	}
+	if session.Sandbox != "" && session.Sandbox != SandboxIsolated {
+		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid sandbox %q", name, session.Sandbox))
+	}
+	if session.IsolatedHomeID != "" {
+		if parseUUID(session.IsolatedHomeID) != nil || session.Sandbox != SandboxIsolated {
+			return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid isolated_home_id", name))
+		}
+	}
 	return session, nil
 }
 
@@ -982,6 +995,9 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 		}
 		if session.SessionMCPID != "" && parseUUID(session.SessionMCPID) == nil {
 			_ = removePrivateSessionMCPServers(root, session.SessionMCPID)
+		}
+		if session.IsolatedHomeID != "" && parseUUID(session.IsolatedHomeID) == nil {
+			_ = removeIsolatedSessionDir(root, session.IsolatedHomeID)
 		}
 		if session.Agent == AgentMuse && session.ProviderSessionID != "" {
 			if err := musepolicy.RemoveSessionMCPGrant(root, session.ProviderSessionID); err != nil {
@@ -1259,6 +1275,17 @@ func validateRunRecord(record RunRecord) error {
 		if record.State != dispatchStateFailed && record.State != dispatchStateInterrupted {
 			return exitError(ExitConfig, fmt.Sprintf("dispatch run %q in state %q cannot record failure kind %q", record.ID, record.State, record.FailureKind))
 		}
+	}
+	if record.Sandbox != "" && record.Sandbox != SandboxIsolated {
+		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has invalid sandbox %q", record.ID, record.Sandbox))
+	}
+	if record.IsolatedHomeID != "" {
+		if parseUUID(record.IsolatedHomeID) != nil || record.Sandbox != SandboxIsolated {
+			return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has invalid isolated_home_id", record.ID))
+		}
+	}
+	if record.IsolatedContainerID != "" && record.Sandbox != SandboxIsolated {
+		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q records isolated_container_id without isolated sandbox", record.ID))
 	}
 	return nil
 }

@@ -11,6 +11,7 @@ type isolatedArtifact struct {
 }
 
 const (
+	isolatedOSLinux   = "linux"
 	isolatedArchAMD64 = "amd64"
 	isolatedArchARM64 = "arm64"
 )

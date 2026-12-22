@@ -149,11 +149,11 @@ func resolveIsolatedBridgeBinary(ctx context.Context, alVersion, targetArch stri
 		}
 		return override, nil
 	}
-	if runtime.GOOS == "linux" && runtime.GOARCH == targetArch {
+	if runtime.GOOS == isolatedOSLinux && runtime.GOARCH == targetArch {
 		return executableimage.Self()
 	}
 	if !version.IsDev(alVersion) {
-		return versiondispatch.EnsureCachedBinaryForPlatform(ctx, alVersion, "linux", targetArch, io.Discard)
+		return versiondispatch.EnsureCachedBinaryForPlatform(ctx, alVersion, isolatedOSLinux, targetArch, io.Discard)
 	}
 	return "", fmt.Errorf("isolated dispatch needs a linux/%[1]s al binary, which a development build cannot download; build one with `CGO_ENABLED=0 GOOS=linux GOARCH=%[1]s go build -o <path> ./cmd/al` and set %[2]s=<path>", targetArch, isolatedBridgeBinEnv)
 }
@@ -302,21 +302,32 @@ func extractTarMember(r io.Reader, member string, dst io.Writer) error {
 
 // ensureDockerImage builds only on a confirmed miss and returns the immutable ID.
 func ensureDockerImage(ctx context.Context, tag string, build func() error) (string, error) {
-	inspect := func() (string, error) {
-		return runDocker(ctx, nil, "image", "inspect", "--format", "{{.Id}}", tag)
-	}
-	id, err := inspect()
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such image") {
-		if err := build(); err != nil {
-			return "", fmt.Errorf("build isolated image %s: %w", tag, err)
+	lookup := func() (string, error) {
+		out, err := runDocker(ctx, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
+		if err != nil {
+			return "", err
 		}
-		id, err = inspect()
+		lines := strings.Fields(out)
+		if len(lines) == 0 {
+			return "", nil
+		}
+		return lines[0], nil
 	}
+	id, err := lookup()
 	if err != nil {
 		return "", err
 	}
+	if id == "" {
+		if err := build(); err != nil {
+			return "", fmt.Errorf("build isolated image %s: %w", tag, err)
+		}
+		id, err = lookup()
+		if err != nil {
+			return "", err
+		}
+	}
 	if !strings.HasPrefix(id, "sha256:") {
-		return "", fmt.Errorf("docker image inspect %s returned unexpected ID %q", tag, id)
+		return "", fmt.Errorf("docker image ls %s returned unexpected ID %q", tag, id)
 	}
 	return id, nil
 }
@@ -361,6 +372,7 @@ func copyBuildFile(src, dst string) error {
 
 func runDocker(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...) // #nosec G204 -- fixed Docker commands with Agent Layer-built arguments.
+	cmd.WaitDelay = time.Second
 	var stderr bytes.Buffer
 	cmd.Stdin, cmd.Stderr = stdin, &stderr
 	out, err := cmd.Output()
