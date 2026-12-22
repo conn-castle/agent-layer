@@ -212,6 +212,9 @@ func continueReservation(opts ContinueOptions) error {
 	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
 		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
+	if err := validateContinuationSandbox(opts.Sandbox, session); err != nil {
+		return reportReservationChangeOrErr(opts.Root, record.ID, err)
+	}
 	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)
 	if err != nil {
 		return reportReservationChangeOrErr(opts.Root, record.ID, err)
@@ -225,7 +228,7 @@ func continueReservation(opts ContinueOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
 	project, target, version, prompt, err := prepareStart(runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Prompt: promptText,
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
 		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
@@ -247,6 +250,8 @@ func continueReservation(opts ContinueOptions) error {
 		current.PreviousRunID = prev.ID
 		current.ParentRunID = parent
 		current.ProviderSessionID = s.ProviderSessionID
+		current.Sandbox = s.Sandbox
+		current.IsolatedHomeID = s.IsolatedHomeID
 		if claudeLineage {
 			current.LineagePath = filepath.Join(filepathForRun(opts.Root, current.ID), "provider.lineage")
 		}
@@ -321,6 +326,10 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 	if err != nil {
 		return err
 	}
+	isolatedHomeID, err := newIsolatedHomeID(opts.Sandbox)
+	if err != nil {
+		return err
+	}
 	parent, _ := clients.GetEnv(env, "AL_RUN_ID")
 	record, claimed, err := claimReservation(opts.Root, record.ID, func(current *RunRecord) {
 		current.Agent = target.Name
@@ -328,6 +337,8 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		current.Skill = strings.TrimSpace(opts.Skill)
 		current.Role = strings.TrimSpace(opts.Role)
 		current.ParentRunID = parent
+		current.Sandbox = opts.Sandbox
+		current.IsolatedHomeID = isolatedHomeID
 		if claudeLineage {
 			current.LineagePath = filepath.Join(filepathForRun(opts.Root, current.ID), "provider.lineage")
 		}
@@ -847,6 +858,8 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 			session.Agent = agent
 			session.Model = model
 			session.ReasoningEffort = effort
+			session.Sandbox = record.Sandbox
+			session.IsolatedHomeID = record.IsolatedHomeID
 			if originWorkspaceRoot != "" {
 				session.OriginWorkspaceRoot = originWorkspaceRoot
 				session.OriginWorkDir = originWorkDir

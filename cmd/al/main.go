@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/update"
@@ -81,6 +82,12 @@ func execute(ctx context.Context, args []string, stdout io.Writer, stderr io.Wri
 
 // runMain handles version dispatch and executes the CLI, exiting on fatal errors.
 func runMain(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer, exit func(int)) {
+	if len(args) >= 2 && args[1] == agentdispatch.IsolatedBridgeCommand { // #nosec G602 -- length checked before indexing.
+		if code := agentdispatch.RunIsolatedBridge(ctx, args[2:], stderr); code != 0 {
+			exit(code)
+		}
+		return
+	}
 	if len(args) == 2 && args[1] == update.RefreshCommand { // #nosec G602 -- exact length checked before indexing.
 		update.RefreshCache(ctx)
 		return

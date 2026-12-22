@@ -125,6 +125,7 @@ type providerCommand struct {
 	SessionMCPServers    []string
 	UseACP               bool
 	ACP                  *acpLaunchConfig
+	Isolated             *isolatedProviderLaunch
 }
 
 type providerEvent struct {
@@ -277,6 +278,22 @@ func buildProviderCommand(
 	return buildProviderCommandForSession(target, project, "", env, prompt, model, effort, targetPinned, mode, sessionID, sessionOverrides{}, run, diagnostics)
 }
 
+func validateProviderCommandInputs(project *config.ProjectConfig, target targetMeta, prompt []byte, overrides sessionOverrides, run *dispatchRun) error {
+	if project == nil || run == nil {
+		return exitError(ExitConfig, "build dispatch provider command without project or run")
+	}
+	if len(prompt) > MaxStdinPromptBytes {
+		return exitError(ExitUsage, fmt.Sprintf("dispatch prompt is %d bytes; the maximum is %d bytes", len(prompt), MaxStdinPromptBytes))
+	}
+	if err := validateSessionMCPServersForProject(project, target, overrides.MCP); err != nil {
+		return err
+	}
+	if _, err := validateSessionSkills(project, target, overrides.Skills, "", false); err != nil {
+		return err
+	}
+	return nil
+}
+
 func buildProviderCommandForSession(
 	target targetMeta,
 	project *config.ProjectConfig,
@@ -292,16 +309,7 @@ func buildProviderCommandForSession(
 	run *dispatchRun,
 	diagnostics io.Writer,
 ) (providerCommand, error) {
-	if project == nil || run == nil {
-		return providerCommand{}, exitError(ExitConfig, "build dispatch provider command without project or run")
-	}
-	if len(prompt) > MaxStdinPromptBytes {
-		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("dispatch prompt is %d bytes; the maximum is %d bytes", len(prompt), MaxStdinPromptBytes))
-	}
-	if err := validateSessionMCPServersForProject(project, target, overrides.MCP); err != nil {
-		return providerCommand{}, err
-	}
-	if _, err := validateSessionSkills(project, target, overrides.Skills, "", false); err != nil {
+	if err := validateProviderCommandInputs(project, target, prompt, overrides, run); err != nil {
 		return providerCommand{}, err
 	}
 	effectiveWorkDir := workDir
@@ -330,19 +338,15 @@ func buildProviderCommandForSession(
 	}
 }
 
-func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
+// claudeSessionCommand builds only the flags shared by host and isolated
+// Claude. Each launcher supplies its own environment, tools and permissions.
+func claudeSessionCommand(command providerCommand, project *config.ProjectConfig, model, effort string, targetPinned, suppressConfigEffort bool, mode, sessionID, version string) (providerCommand, error) {
 	if err := requireFreshSessionID("Claude", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
-	lineage, err := claudeLineageSupported(run.Record.ProviderVersion)
+	lineage, err := claudeLineageSupported(version)
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
-	}
-	// Claude can discover MCP servers before --print reads project settings.
-	// Session MCP staging uses the original dispatch environment below.
-	claudeEnv, err := applyClaudeDispatchEnv(command.Env, project.Config.Agents.Claude.AgentSpecific)
-	if err != nil {
-		return providerCommand{}, err
 	}
 	args := []string{"--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if lineage {
@@ -355,10 +359,29 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	}
 	resolvedModel := resolveSetting(model, project.Config.Agents.Claude.Model, !targetPinned)
 	args = appendFlag(args, "--model", resolvedModel)
-	resolvedEffort := resolveSetting(effort, project.Config.Agents.Claude.ReasoningEffort, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Claude.AgentSpecific, "effortLevel"))
+	resolvedEffort := resolveSetting(effort, project.Config.Agents.Claude.ReasoningEffort, !targetPinned && !suppressConfigEffort)
 	args = appendFlag(args, "--effort", resolvedEffort)
 	command.Model = resolvedModel
 	command.Effort = resolvedEffort
+	command.Args = args
+	command.SessionID = sessionID
+	command.ClaudeLineage = lineage
+	return command, nil
+}
+
+func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
+	suppressConfigEffort := config.HasProviderPassthroughKey(project.Config.Agents.Claude.AgentSpecific, "effortLevel")
+	command, err := claudeSessionCommand(command, project, model, effort, targetPinned, suppressConfigEffort, mode, sessionID, run.Record.ProviderVersion)
+	if err != nil {
+		return providerCommand{}, err
+	}
+	args := command.Args
+	// Claude can discover MCP servers before --print reads project settings.
+	// Session MCP staging uses the original dispatch environment below.
+	claudeEnv, err := applyClaudeDispatchEnv(command.Env, project.Config.Agents.Claude.AgentSpecific)
+	if err != nil {
+		return providerCommand{}, err
+	}
 	if len(overrides.MCP) > 0 {
 		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
@@ -413,8 +436,6 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	command.Env = claude.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), claudeEnv, project.Config.Agents.Claude, diagnostics)
 	command.Env = clients.UnsetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv)
 	command.Env = clients.SetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv, claudePrintBackgroundWaitCeilingValue)
-	command.SessionID = sessionID
-	command.ClaudeLineage = lineage
 	return command, nil
 }
 

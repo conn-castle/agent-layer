@@ -168,6 +168,7 @@ type runOptions struct {
 	Root                      string
 	WorkspaceRoot             string
 	WorkDir                   string
+	Sandbox                   string
 	Model                     string
 	ReasoningEffort           string
 	Skill                     string
@@ -190,11 +191,14 @@ type StartOptions struct {
 	// without contacting the provider. If it ends after the publication check,
 	// even before the launch call, the worker can still launch. Nil disables
 	// caller cancellation.
-	Context         context.Context
-	Root            string
-	WorkspaceRoot   string
-	WorkDir         string
-	Agent           string
+	Context       context.Context
+	Root          string
+	WorkspaceRoot string
+	WorkDir       string
+	Agent         string
+	// Sandbox selects the execution isolation mode ("host" default or "isolated").
+	// Internal until CLI/options exposure lands in a follow-up PR.
+	Sandbox         string
 	Model           string
 	ReasoningEffort string
 	Role            string
@@ -250,6 +254,8 @@ type ContinueOptions struct {
 	WorkspaceRoot string
 	WorkDir       string
 	Handle        string
+	// Sandbox optionally asserts the conversation's execution isolation mode.
+	Sandbox string
 	// Reservation, when set, launches an `al dispatch reserve --continue`
 	// record (by its returned invocation ID) instead of creating a new
 	// continuation. A set but empty selector names no reservation and launches
@@ -297,6 +303,7 @@ const (
 	terminationObservationIncompleteID    = "process_identity_incomplete"
 	terminationObservationGroupLive       = "process_group_live"
 	terminationObservationProviderLive    = "provider_process_not_proven_dead"
+	terminationObservationContainerLive   = "isolated_container_not_proven_removed"
 	terminationObservationUnconfirmed     = "termination_not_established"
 	terminationProofGroupDead             = "process_group_dead"
 	terminationProofGroupReused           = "process_group_reused"

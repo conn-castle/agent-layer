@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,6 +117,46 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 			run.Record = current
 			return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is already %s", current.ID, current.State))
 		}
+		// Even a failed create can leave a labelled container. Prove
+		// cleanup under the launch lock before declaring a safe failure.
+		failLaunch := func(primary error, stage string, preStart bool) error {
+			if command.Isolated != nil {
+				if err := ensureIsolatedContainersRemoved(command.Env, current); err != nil {
+					return newUnprovenProviderTerminationError(primary, "remove isolated dispatch container after "+stage+" failure", err)
+				}
+			}
+			if preStart {
+				return &preStartFailure{err: primary}
+			}
+			return primary
+		}
+		path := filepath.Join(run.Dir, dispatchRunFile)
+		if command.Isolated != nil {
+			if err := checkLocalDockerHostEnv(command.Env); err != nil {
+				return &preStartFailure{err: wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)}
+			}
+			now := time.Now().UTC()
+			current.IsolatedCreateIntent = true
+			current.IsolatedDaemonID = command.Isolated.DaemonID
+			current.Revision++
+			current.UpdatedAt = now
+			if err := validateRunRecord(current); err != nil {
+				return err
+			}
+			if err := writeJSONAtomic(path, current); err != nil {
+				return &preStartFailure{err: wrapExitError(ExitConfig, "write isolated container create intent", err)}
+			}
+			run.Record = current
+			createCtx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
+			containerID, err := createIsolatedContainer(createCtx, command.Env, command.Isolated.CreateArgs)
+			cancel()
+			if err != nil {
+				primary := wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)
+				return failLaunch(primary, "create", true)
+			}
+			current.IsolatedContainerID = containerID
+			cmd.Args = append(cmd.Args, containerID)
+		}
 		now := time.Now().UTC()
 		current.AgentLayerBuild = run.Record.AgentLayerBuild
 		current.MuseRecovery = run.Record.MuseRecovery
@@ -129,24 +170,26 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		current.Revision++
 		current.UpdatedAt = now
 		if err := validateRunRecord(current); err != nil {
-			return err
+			return failLaunch(err, "record validation", false)
 		}
-		path := filepath.Join(run.Dir, dispatchRunFile)
 		if err := writeJSONAtomic(path, current); err != nil {
-			return wrapExitError(ExitConfig, "write dispatch launch intent", err)
+			primary := wrapExitError(ExitConfig, "write dispatch launch intent", err)
+			return failLaunch(primary, "launch intent write", false)
 		}
 		run.Record = current
 		if err := cmd.Start(); err != nil {
+			startErr := providerStartError(command.Provider, err)
 			cleared := current
 			cleared.ProviderLaunchIntent = false
 			cleared.PromptDelivery = promptNotDelivered
 			cleared.Revision++
 			cleared.UpdatedAt = time.Now().UTC()
 			if writeErr := writeJSONAtomic(path, cleared); writeErr != nil {
-				return errors.Join(&preStartFailure{err: providerStartError(command.Provider, err)}, wrapExitError(ExitConfig, "clear dispatch launch intent after start failure", writeErr))
+				primary := errors.Join(&preStartFailure{err: startErr}, wrapExitError(ExitConfig, "clear dispatch launch intent after start failure", writeErr))
+				return failLaunch(primary, "start", false)
 			}
 			run.Record = cleared
-			return &preStartFailure{err: providerStartError(command.Provider, err)}
+			return failLaunch(startErr, "start", true)
 		}
 		started := current
 		started.PID = cmd.Process.Pid
@@ -162,13 +205,13 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 			run.Record.PID = started.PID
 			run.Record.ProcessGroupID = started.ProcessGroupID
 			run.Record.ProcessStartIdentity = started.ProcessStartIdentity
-			return stopUnpublishedProvider(cmd, started, err, "terminate dispatch provider process group after record validation failure")
+			return stopUnpublishedProvider(cmd, command.Env, started, err, "terminate dispatch provider process group after record validation failure")
 		}
 		if err := writeJSONAtomic(path, started); err != nil {
 			run.Record.PID = started.PID
 			run.Record.ProcessGroupID = started.ProcessGroupID
 			run.Record.ProcessStartIdentity = started.ProcessStartIdentity
-			return stopUnpublishedProvider(cmd, started,
+			return stopUnpublishedProvider(cmd, command.Env, started,
 				wrapExitError(ExitConfig, "write dispatch provider identity", err),
 				"terminate dispatch provider process group after identity publication failure")
 		}
@@ -199,11 +242,15 @@ func appendWorkerLog(runDir, line string) {
 	_ = log.Close()
 }
 
-func stopUnpublishedProvider(cmd *exec.Cmd, record RunRecord, primary error, proofMessage string) error {
+func stopUnpublishedProvider(cmd *exec.Cmd, env []string, record RunRecord, primary error, proofMessage string) error {
 	killErr := cmd.Process.Kill()
 	waitErr := cmd.Wait()
-	if !providerProcessGroupDead(record.ProcessGroupID) {
-		return newUnprovenProviderTerminationError(primary, proofMessage, errors.Join(killErr, waitErr))
+	var containerErr error
+	if isolatedContainerTracked(record) {
+		containerErr = ensureIsolatedContainersRemoved(env, record)
+	}
+	if !providerProcessGroupDead(record.ProcessGroupID) || containerErr != nil {
+		return newUnprovenProviderTerminationError(primary, proofMessage, errors.Join(killErr, waitErr, containerErr))
 	}
 	return primary
 }
@@ -239,6 +286,79 @@ func (command providerCommand) validateSessionEvent(current RunRecord, loadErr e
 	case command.SessionID != "" && command.SessionID != id:
 		return errors.New("provider returned a session ID different from the requested conversation")
 	}
+	return nil
+}
+
+type providerPipes struct {
+	childIn, childOut, stderrWrite *os.File
+	stdout, stderr, stdoutWrite    *os.File
+	acpRead, acpWrite              *os.File
+	transport                      *isolatedStdioRWC
+}
+
+// close also covers partial setup and failures before cmd.Start.
+func (p *providerPipes) close() {
+	for _, f := range []*os.File{p.childIn, p.childOut, p.stderrWrite, p.stdout, p.stderr, p.stdoutWrite, p.acpRead, p.acpWrite} {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
+	if p.transport != nil {
+		_ = p.transport.Close()
+	}
+}
+
+func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir string, prompt []byte) error {
+	var err error
+	if command.UseACP {
+		p.acpRead, p.acpWrite, err = os.Pipe()
+		if err != nil {
+			return wrapExitError(ExitTargetFailure, "open dispatch ACP stdin", err)
+		}
+		p.childIn = p.acpRead
+	} else if command.Isolated == nil {
+		// An unlinked file avoids an exec copy goroutine that can outlive
+		// the leader when a descendant inherits an unread pipe.
+		p.childIn, err = os.CreateTemp(runDir, "provider-stdin-*")
+		if err != nil {
+			return wrapExitError(ExitConfig, "create dispatch provider stdin", err)
+		}
+		if err := os.Remove(p.childIn.Name()); err != nil {
+			return wrapExitError(ExitConfig, "unlink dispatch provider stdin", err)
+		}
+		if _, err := p.childIn.Write(prompt); err != nil {
+			return wrapExitError(ExitConfig, "write dispatch provider stdin", err)
+		}
+		if _, err := p.childIn.Seek(0, io.SeekStart); err != nil {
+			return wrapExitError(ExitConfig, "rewind dispatch provider stdin", err)
+		}
+	}
+	// Own the output pipes so cmd.Wait cannot close them before the readers drain.
+	p.stdout, p.stdoutWrite, err = os.Pipe()
+	if err != nil {
+		return wrapExitError(ExitTargetFailure, "open dispatch provider stdout", err)
+	}
+	p.stderr, p.stderrWrite, err = os.Pipe()
+	if err != nil {
+		return wrapExitError(ExitTargetFailure, "open dispatch provider stderr", err)
+	}
+	p.childOut = p.stdoutWrite
+	if command.Isolated != nil {
+		// Docker carries yamux frames. The mux owns the provider ends of
+		// stdout and (for ACP) stdin until shutdown.
+		var writer, reader *os.File
+		p.childIn, writer, err = os.Pipe()
+		if err != nil {
+			return wrapExitError(ExitTargetFailure, "open isolated container stdin", err)
+		}
+		reader, p.childOut, err = os.Pipe()
+		if err != nil {
+			_ = writer.Close()
+			return wrapExitError(ExitTargetFailure, "open isolated container stdout", err)
+		}
+		p.transport = &isolatedStdioRWC{ReadCloser: reader, WriteCloser: writer}
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = p.childIn, p.childOut, p.stderrWrite
 	return nil
 }
 
@@ -290,51 +410,12 @@ func executeProviderWithTermination(
 		cmd.Dir = root
 	}
 	cmd.Env = command.Env
-	var acpStdinRead, acpStdinWrite *os.File
-	if command.UseACP {
-		acpStdinRead, acpStdinWrite, err = os.Pipe()
-		if err != nil {
-			return executionResult{}, wrapExitError(ExitTargetFailure, "open dispatch ACP stdin", err)
-		}
-		defer func() { _ = acpStdinRead.Close() }()
-		defer func() { _ = acpStdinWrite.Close() }()
-		cmd.Stdin = acpStdinRead
-	} else {
-		// A file avoids exec's stdin-copy goroutine, which can outlive the leader
-		// when a descendant inherits an unread pipe. Unlink it while open so the
-		// prompt is not left behind as another durable artifact.
-		stdin, err := os.CreateTemp(run.Dir, "provider-stdin-*")
-		if err != nil {
-			return executionResult{}, wrapExitError(ExitConfig, "create dispatch provider stdin", err)
-		}
-		defer func() { _ = stdin.Close() }()
-		if err := os.Remove(stdin.Name()); err != nil {
-			return executionResult{}, wrapExitError(ExitConfig, "unlink dispatch provider stdin", err)
-		}
-		if _, err := stdin.Write(prompt); err != nil {
-			return executionResult{}, wrapExitError(ExitConfig, "write dispatch provider stdin", err)
-		}
-		if _, err := stdin.Seek(0, io.SeekStart); err != nil {
-			return executionResult{}, wrapExitError(ExitConfig, "rewind dispatch provider stdin", err)
-		}
-		cmd.Stdin = stdin
+	var pipes providerPipes
+	defer pipes.close()
+	if err := pipes.open(cmd, command, run.Dir, prompt); err != nil {
+		return executionResult{}, err
 	}
-	// Own the pipes so cmd.Wait can observe process exit independently without
-	// closing output that the structured reader has not consumed yet.
-	stdoutPipe, stdoutWrite, err := os.Pipe()
-	if err != nil {
-		return executionResult{}, wrapExitError(ExitTargetFailure, "open dispatch provider stdout", err)
-	}
-	defer func() { _ = stdoutPipe.Close() }()
-	defer func() { _ = stdoutWrite.Close() }()
-	stderrPipe, stderrWrite, err := os.Pipe()
-	if err != nil {
-		return executionResult{}, wrapExitError(ExitTargetFailure, "open dispatch provider stderr", err)
-	}
-	defer func() { _ = stderrPipe.Close() }()
-	defer func() { _ = stderrWrite.Close() }()
-	cmd.Stdout = stdoutWrite
-	cmd.Stderr = stderrWrite
+	stdoutPipe, stderrPipe := pipes.stdout, pipes.stderr
 	prepareProviderProcessGroup(cmd)
 	buildIdentity := currentBuildIdentity()
 	run.Record.AgentLayerBuild = buildIdentity
@@ -381,31 +462,25 @@ func executeProviderWithTermination(
 		}
 		return executionResult{}, err
 	}
-	if acpStdinRead != nil {
-		_ = acpStdinRead.Close()
-	}
-	_ = stdoutWrite.Close()
-	_ = stderrWrite.Close()
+	_ = pipes.childIn.Close()
+	_ = pipes.childOut.Close()
+	_ = pipes.stderrWrite.Close()
 	leaderPID := run.Record.PID
 	leaderGroupID := run.Record.ProcessGroupID
 	leaderStart := run.Record.ProcessStartIdentity
 	termination, err := newTermination(cmd, run.Record, providerTerminationGrace)
 	if err != nil {
 		_ = approvalObserver.stop()
-		// The exec.Cmd is direct proof that this leader is ours, but without a
-		// durable start identity Agent Layer must not signal its process group.
-		// Kill only the directly owned leader. Launch intent plus any published
-		// identity remain; absence of identity is uncertainty, not proof of no provider.
-		killErr := cmd.Process.Kill()
-		waitErr := cmd.Wait()
-		if !providerProcessGroupDead(run.Record.ProcessGroupID) {
-			return executionResult{}, newUnprovenProviderTerminationError(
-				wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err),
-				"verify dispatch provider process-group ownership and prove group death",
-				errors.Join(killErr, waitErr),
-			)
+		return executionResult{}, stopUnpublishedProvider(cmd, command.Env, run.Record,
+			wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err),
+			"verify dispatch provider process-group ownership and prove group death")
+	}
+	var bridge atomic.Pointer[isolatedMuxHost]
+	if command.Isolated != nil {
+		termination.onBeforeStop = func() { bridge.Load().close() }
+		termination.onStop = func() error {
+			return removeIsolatedContainers(context.Background(), command.Env, run.Record)
 		}
-		return executionResult{}, wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err)
 	}
 	caughtSignal, stopForwarder := installProviderSignalForwarder(termination.request)
 	defer stopForwarder()
@@ -607,7 +682,7 @@ func executeProviderWithTermination(
 		}
 		var err error
 		if command.UseACP {
-			err = runACPDispatch(acpStdinWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
+			err = runACPDispatch(pipes.acpWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
 		} else {
 			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {
 				encoded, marshalErr := json.Marshal(evidence)
@@ -647,6 +722,22 @@ func executeProviderWithTermination(
 		}
 		stderrErr <- err
 	}()
+	if command.Isolated != nil {
+		host, err := startIsolatedMuxHost(context.Background(), pipes.transport, command.Isolated, prompt, pipes.stdoutWrite, pipes.acpRead, setFailure)
+		if err != nil {
+			_ = pipes.stdoutWrite.Close()
+			if pipes.acpRead != nil {
+				_ = pipes.acpRead.Close()
+			}
+			setFailure(err)
+		} else {
+			bridge.Store(host)
+			// A stop request may have raced the handshake.
+			if termination.hasRequested() {
+				host.close()
+			}
+		}
+	}
 
 	var (
 		sessionMCPOnce sync.Once
@@ -665,8 +756,19 @@ func executeProviderWithTermination(
 		cmd, termination, leaderPID, leaderGroupID, leaderStart,
 		stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, terminal, setFailure, semanticTerminal, reportLifecycle, stopSessionMCPAsync,
 	)
+	host := bridge.Load()
+	host.close()
 	stopSessionMCPAsync()
 	<-sessionMCPDone
+	if host != nil {
+		_ = pipes.stdout.Close()
+		host.wg.Wait()
+	}
+	if command.Isolated != nil {
+		if rmErr := removeIsolatedContainers(context.Background(), command.Env, run.Record); rmErr != nil {
+			terminationErr = errors.Join(terminationErr, rmErr)
+		}
+	}
 	if sessionMCPErr != nil {
 		terminationErr = errors.Join(terminationErr, sessionMCPErr)
 	}

@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -42,6 +43,12 @@ func TestMain(m *testing.M) {
 	detachedLeaseHelper()
 	if len(os.Args) > 1 && os.Args[1] == workerCommand {
 		os.Exit(runTestWorker(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == sessionMCPSubcommand {
+		os.Exit(runTestSessionMCP(os.Args[2:]))
+	}
+	if os.Getenv("AL_TEST_ISOLATED_BRIDGE") == "1" {
+		os.Exit(runTestIsolatedBridge(os.Args[1:]))
 	}
 	_ = os.Unsetenv(clients.EnvDispatchActive)
 	_ = os.Unsetenv(clients.EnvDispatchMaxDepth)
@@ -136,6 +143,55 @@ func runTestWorker(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func runTestSessionMCP(args []string) int {
+	flags := flag.NewFlagSet(sessionMCPSubcommand, flag.ContinueOnError)
+	runDir := flags.String("run-dir", "", "")
+	server := flags.String("server", "", "")
+	specPath := flags.String("spec", "", "")
+	digest := flags.String("digest", "", "")
+	verify := flags.Bool("verify-handshake", false, "")
+	if err := flags.Parse(args); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if err := RunSessionMCPServerWithOptions(*runDir, *server, *specPath, *digest, *verify); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func runTestIsolatedBridge(args []string) int {
+	if len(args) == 2 && args[0] == "--mcp-socket" {
+		return runIsolatedMCPSocketRelay(context.Background(), args[1], os.Stdin, os.Stdout, os.Stderr)
+	}
+	if len(args) == 2 && args[0] == "--test-mcp-inherited-helper" {
+		helper := exec.Command("sleep", "60")
+		helper.Stdout = os.Stdout
+		helper.Stderr = os.Stderr
+		helper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := helper.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if err := os.WriteFile(args[1], []byte(strconv.Itoa(helper.Process.Pid)), 0o600); err != nil { // #nosec G703 -- test-only helper path passed by isolated_runtime_test.go.
+			_ = syscall.Kill(-helper.Process.Pid, syscall.SIGKILL)
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		_, _ = fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":1,"result":"inherited-ok"}`)
+		return 0
+	}
+	cfg := isolatedBridgeConfig{
+		HomeDir:         os.Getenv("AL_TEST_BRIDGE_HOME"),
+		WorkDir:         os.Getenv("AL_TEST_BRIDGE_WORK"),
+		SessionMountDir: os.Getenv("AL_TEST_BRIDGE_SESSION"),
+		MCPSocketDir:    os.Getenv("AL_TEST_BRIDGE_MCP"),
+		ProxyListenAddr: "127.0.0.1:0",
+	}
+	return runIsolatedBridgeServer(context.Background(), cfg, &isolatedStdioRWC{ReadCloser: os.Stdin, WriteCloser: os.Stdout}, os.Stderr)
 }
 
 // hideProviders replaces every PATH entry that contains a dispatch provider
