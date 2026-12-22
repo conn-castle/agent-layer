@@ -338,7 +338,7 @@ func buildProviderCommandForSession(
 		benchmarkWorkspace, _ := clients.GetEnv(env, config.EnvBenchmarkWorkspace)
 		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active || benchmarkWorkspace != "", diagnostics)
 	case AgentAntigravity:
-		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run)
+		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, overrides, run)
 	case AgentGrok:
 		return buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentMuse:
@@ -597,7 +597,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 	return command, nil
 }
 
-func buildAntigravityCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, overrides sessionOverrides, run *dispatchRun) (providerCommand, error) {
+func buildAntigravityCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort, sessionID string, overrides sessionOverrides, run *dispatchRun) (providerCommand, error) {
 	baseArgs, err := antigravity.BaseArgs(project.Root, project.Config)
 	if err != nil {
 		return providerCommand{}, wrapExitError(ExitConfig, "prepare Antigravity launch", err)
@@ -606,7 +606,8 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	if project.Config.Approvals.Mode != config.ApprovalModeYOLO {
 		args = append(args, "--sandbox")
 	}
-	resolvedModel := resolveSetting(model, project.Config.Agents.Antigravity.Model, !targetPinned)
+	// A fork and its continuations keep the source's unset model.
+	resolvedModel := resolveSetting(model, project.Config.Agents.Antigravity.Model, run.Record.Fork == nil)
 	command.Model = resolvedModel
 	if derivedEffort, ok := antigravitySlugEffort(resolvedModel); ok {
 		configured := strings.TrimSpace(effort)

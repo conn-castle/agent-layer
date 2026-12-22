@@ -121,11 +121,14 @@ func TestForkPreservesUnsetAntigravityModel(t *testing.T) {
 	mustNoErr(t, err)
 	project.Config.Agents.Antigravity.Model = "gemini-4-neon-high"
 	target, _ := lookupTarget(AgentAntigravity)
-	run := newSkillTestRun(t, root, AgentAntigravity, dispatchModeFork)
-	cmd, err := buildProviderCommand(target, project, nil, []byte("x"), "", "", true, dispatchModeFork, "", run, nil)
-	mustNoErr(t, err)
-	if cmd.Model != "" || cmd.Effort != "" {
-		t.Fatalf("fork applied a new project default: %q %q", cmd.Model, cmd.Effort)
+	for _, mode := range []string{dispatchModeFork, dispatchModeResume} {
+		run := newSkillTestRun(t, root, AgentAntigravity, mode)
+		run.Record.Fork = &forkSource{SessionID: "source", Checkpoint: "step-1"}
+		cmd, err := buildProviderCommand(target, project, nil, []byte("x"), "", "", true, mode, "child", run, nil)
+		mustNoErr(t, err)
+		if cmd.Model != "" || cmd.Effort != "" {
+			t.Fatalf("%s applied a new project default: %q %q", mode, cmd.Model, cmd.Effort)
+		}
 	}
 }
 
