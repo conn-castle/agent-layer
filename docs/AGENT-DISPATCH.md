@@ -13,7 +13,7 @@ handles, states, result files, and cancellation semantics.
 Agent Layer projects a built-in MCP server, `agent-layer`, into the generated
 configuration of every enabled Codex, Claude, Antigravity, VS Code, Copilot
 CLI, Grok, and Muse caller. It is derived state, not a `[[mcp.servers]]` entry, and its
-reserved ID cannot be taken by a user-defined server. It exposes seven tools:
+reserved ID cannot be taken by a user-defined server. It exposes eight tools:
 
 Projection does not prove that a client exposes MCP tools at runtime. In
 particular, the current Antigravity probe baseline accepts the generated config
@@ -41,6 +41,7 @@ Agent-facing tool and parameter descriptions are maintained in
 | `dispatch_options` | List dispatchable providers and their allowed overrides |
 | `dispatch_start` | Start a conversation and return its handle and invocation_id |
 | `dispatch_wait` | Block for the configured wait, then report state |
+| `dispatch_fork` | Create an independent conversation from a completed invocation |
 | `dispatch_continue` | Start the next invocation in a terminal conversation |
 | `dispatch_cancel` | Request that provider work stop (destructive) |
 | `dispatch_inspect` | Prompt state and termination-confirmation observation |
@@ -48,7 +49,8 @@ Agent-facing tool and parameter descriptions are maintained in
 
 `dispatch_start` accepts `agent`, optional `model`, `reasoning_effort`, `role`,
 `skill`, `allowed_skills`, and `max_depth`, and exactly one of `prompt` or `prompt_file`. `dispatch_continue`
-accepts `handle` and exactly one prompt source. `dispatch_wait`,
+accepts `handle` and exactly one prompt source. [`dispatch_fork`](#forking-a-conversation)
+also accepts an optional `from_invocation_id`. `dispatch_wait`,
 `dispatch_cancel`, `dispatch_inspect`, and `dispatch_output` accept exactly one
 of `handle` or `invocation_id`. An explicit invocation ID never follows a later
 continuation. Results carry `handle`, `invocation_id`, `state`, `result_path`,
@@ -85,8 +87,10 @@ wait timeout, and an invalid relationship fails configuration validation.
 terminal evidence (default 30). Unconfirmed execution evidence is never expired.
 `reservation_expiry_days` bounds how long an unstarted reservation stays
 startable (default 7); see [Reservations](#reservations).
-Older binaries that strictly
-decode run records will fail to read records written by this version.
+Fork checkpoints live beside the invocation in `fork-checkpoint.json`.
+Ordinary conversations retain their existing state format. Older binaries
+that reject unknown fields cannot read forked runs. Reconnect MCP servers
+after upgrading before working with forked conversations.
 
 Codex, Grok, and Muse also receive the hard bound natively as `tool_timeout_sec`.
 Claude Code documents only a client-wide `MCP_TOOL_TIMEOUT`, which Agent Layer
@@ -101,20 +105,20 @@ a cancelled tool call — stops only that wait. Provider work remains active and
 the same handle can be waited on again.
 
 Only `dispatch_cancel` (or `al dispatch cancel`) terminates provider work.
-`dispatch_start`, `dispatch_continue`, and `dispatch_cancel` are annotated
+`dispatch_start`, `dispatch_continue`, `dispatch_fork`, and `dispatch_cancel` are annotated
 destructive because dispatched agents can modify their environment; cancellation
 is never inferred from elapsed time, silence, or a `running` result.
 
 ### Transport risk
 
-An MCP `dispatch_start` or `dispatch_continue` is an RPC acknowledgement rather
-than a direct write to the caller's terminal. If the transport disconnects
+MCP clients receive an RPC acknowledgement for `dispatch_start`,
+`dispatch_continue` or `dispatch_fork`. If the transport disconnects
 after the backend has started but before the client observes the response,
 provider work remains active while the caller never learns its handle.
 `dispatch_inspect` and `dispatch_output` can read that invocation by ID when
 the ID is known; evidence remains in the [run directory](../site/docs/reference.mdx#ephemeral-artifacts-under-agent-layertmp).
 
-After preparation, `dispatch_start` and `dispatch_continue` check the request
+After preparation, `dispatch_start`, `dispatch_continue` and `dispatch_fork` check the request
 context once at the start of publication, before writing the worker request or
 launching the worker. If cancellation or the server's hard tool timeout is
 observed at that checkpoint, the request fails without launching a worker or
@@ -143,6 +147,9 @@ al dispatch inspect <handle-or-invocation-id>
 al dispatch output <handle-or-invocation-id> --artifact final_answer|events [--offset <next_offset> | --tail]
 
 al dispatch continue [--reservation <invocation-id>] [<handle>] \
+  (--prompt <text> | --prompt-file <path>)
+
+al dispatch fork <handle> [--from-invocation <invocation-id>] \
   (--prompt <text> | --prompt-file <path>)
 
 al dispatch cancel <handle-or-invocation-id>
@@ -202,10 +209,10 @@ it; it does not sync configuration or create dispatch runs.
 
 Each explicit dispatch-options request obtains fresh results; no persistent
 model cache is used. Provider-version queries also run concurrently. Launch,
-sync, and dispatch start/continue do not run model queries just to pass through
+sync, and dispatch start/continue/fork do not run model queries just to pass through
 an explicit configuration value or use the harness default.
 
-Before each start or continue, dispatch checks the provider's `--version`
+Before each start, continue or fork, dispatch checks the provider's `--version`
 against its tested version and records it on the run. The result is cached in
 `.agent-layer/state/dispatch-capabilities/cache.json`, keyed on the resolved
 command's file identity, for at most one hour. A launcher that updates a
@@ -241,8 +248,8 @@ repo-local `dispatch.max_depth` behavior. Interactive launches strip leaked
 and project `.env`); malformed or non-positive inherited values fail closed
 with exit 75. Tools and skills stay fixed for prompt-cache stability; once a
 worker is at or above its effective cap, all state-changing CLI operations
-(`reserve`, `start`, `continue`, and `cancel`) fail immediately with exit 75,
-and the MCP tools `dispatch_start`, `dispatch_continue`, and `dispatch_cancel`
+(`reserve`, `start`, `continue`, `fork`, and `cancel`) fail immediately with exit 75,
+and the MCP tools `dispatch_start`, `dispatch_continue`, `dispatch_fork`, and `dispatch_cancel`
 return a tool error with the depth-cap message (MCP has no exit codes), while
 read-only operations (`options`, `wait`, `inspect`, `output`, `quota`) remain
 allowed.
@@ -427,6 +434,7 @@ invocation.
 | --- | --- | --- | --- | --- |
 | `wait` | Waits for the bounded interval, then returns `running` | Returns `result_path` | Returns the failure | Returns `cancelled` |
 | `continue` | Errors | Starts the next invocation | Starts the next invocation | Starts the next invocation |
+| [`fork`](#forking-a-conversation) | Uses the latest completed turn if available | Branches from this or an earlier completed turn | Requires an earlier completed turn | Requires an earlier completed turn |
 | `cancel` | Requests cancellation | Errors: already completed | Retries stopping unconfirmed execution, preserving `failed` | Retries an unconfirmed stop; confirmed cancellation succeeds immediately |
 
 `failed` means the invocation could not complete, for example because of a
@@ -542,6 +550,8 @@ dispatch agents (`codex`, `claude`, `muse`, `grok`, and `antigravity`) report
   "termination_confirmed": false
 }
 ```
+
+A fork returns the same fields plus `forked_from` with the selected source handle and invocation ID.
 
 `wait` returns a `running` object when its bounded interval expires
 before the invocation reaches a terminal state. The CLI waits eight minutes;
@@ -697,8 +707,8 @@ cancelled or failed invocations it retries termination when process ownership
 can be verified. It preserves an existing failed outcome; detailed proof and
 attempt errors remain private run evidence.
 
-`start` and `continue` must durably reserve their work before contacting the
-provider. A new `start` invocation cannot become eligible to contact the
+`start`, `fork` and `continue` must durably reserve their work before contacting the
+provider. A new `start` or `fork` invocation cannot become eligible to contact the
 provider until its complete handle response has been written. If a `continue`
 response is interrupted, the caller uses the already-known handle with `wait`
 instead of repeating `continue`.
@@ -925,11 +935,105 @@ Agent Layer v1.9.0 rejects invocation records saved with normalized usage.
 Use a build that supports normalized usage to inspect those invocations or
 continue their conversations. Save any needed results before rolling back.
 
-The MCP surface exposes `options`, `start`, `wait`, `continue`, `cancel`, `inspect`,
+The MCP surface exposes `options`, `start`, `wait`, `continue`, `fork`, `cancel`, `inspect`,
 and `output` with the `dispatch_` prefix. `reserve` and `start --reservation`
 are CLI only.
 `al dispatch mcp-server`, which serves those tools over stdio, is a hidden entry
 point for generated client configuration, not a public command.
+
+## Forking a conversation
+
+Use `al dispatch fork <handle>` or MCP `dispatch_fork` to give a new prompt
+to an independent child. Supply the source handle and exactly one of
+`prompt` or `prompt_file`. Each call returns a new handle and invocation ID.
+Wait for the child to learn whether the native fork and the prompt succeeded.
+The child's results include `forked_from.handle` and
+`forked_from.invocation_id`, including on subsequent continuations.
+
+By default, Agent Layer selects the latest completed invocation under a short
+mapping lock. A running continuation can keep working. Its pending prompt and
+partial answer are excluded. If completion falls between two calls, the
+defaults can differ. **Pin the same completed invocation for every sibling**
+with `--from-invocation` or MCP `from_invocation_id` for identical history.
+
+```bash
+al dispatch fork "$handle" --from-invocation "$id" --prompt "Review the API."
+al dispatch fork "$handle" --from-invocation "$id" --prompt "Review the tests."
+```
+
+- The source must have a durable provider session and a completed,
+  termination-confirmed invocation with a recorded checkpoint. The first
+  in-flight turn has none. A different handle's invocation, an expired
+  record or an unavailable provider checkpoint fails. Complete another turn
+  after upgrading to establish a checkpoint for an older conversation.
+  The latest confirmed completion stays available while the handle is
+  retained. Older checkpoints follow normal evidence retention.
+- Forks accept no settings overrides. They inherit the provider, model and
+  reasoning settings, skill allowlist, session MCP definitions, depth cap,
+  original workspace and selected turn's working directory. An unset provider
+  default stays unset. Current trust, availability and tighter depth limits
+  still apply. A role or skill invocation belongs to its original request.
+  Isolated conversations cannot fork. Their history belongs to a separate
+  provider home and Agent Layer refuses to open it on the host.
+- Children own their provider sessions, cancellation, usage, evidence and
+  continuation history. They share the working tree, external services and
+  account quota. Coordinate conflicting writes separately. Account limits and
+  prompt caching remain under provider control.
+- Check each agent's `fork.supported` and optional `fork.reason` in
+  `dispatch_options` or `al dispatch options`. This reports provider support,
+  not the health of any particular checkpoint. Agent Layer uses native
+  operations only. There is no transcript replay or fallback to a fresh start.
+
+### Fork measurements
+
+Measured December 22, 2026 on Linux x86-64 with a Ryzen 5 7640HS and
+in-memory session storage. The versions shown are the minimums enabled
+for forking. All times are milliseconds. A dash means unmeasured.
+
+| Provider | Native boundary | Offline median / p95 | Live fork RPC | CLI acknowledgement (two children) | CLI through completed answer (same order) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Claude Code 2.1.355 | `--resume --fork-session --session-id` with `--resume-session-at` assistant UUID | 111.76 / 120.41 | — | 7 / 109 | 2,326 / 2,327 |
+| Codex 0.179.0 | app-server `thread/fork` with `lastTurnId` | 12.65 / 21.98 | — | 10 / 111 | 3,835 / 3,633 |
+| Antigravity 1.6.2 | ACP `session/fork` with `_meta.jetbrains.air.fork.messageId` | — | 726.1 | 14 / 112 | 4,344 / 3,835 |
+| Grok 1.0.25 | ACP `_x.ai/session/fork` with `targetPromptIndex` | 0.41 / 0.63 | 10.1 | 10 / 111 | 9,361 / 3,532 |
+| Muse 1.5.1 | MSP `session/fork` with `cutPoint.lastTurnId` | 260.27 / 281.27 | 1,003.2 | 12 / 111 | 7,053 / 9,062 |
+
+**Live CLI** measured one pair per provider with all five providers running
+concurrently. Start a conversation with a random label. Continue with a new
+label and a longer response. While the parent is running, launch two forks
+pinned to the first turn, asking for the current label. Time each CLI call
+from launch to receipt of its handle, then through `al dispatch wait` on its
+invocation ID. All ten children returned the original label. All five
+parents kept their continuation and returned the new label. Every family
+had three distinct provider session IDs. These observations include startup,
+contention, network, inference and wait polling in the completion column.
+Claude reported 26,781 cached input tokens per child and Codex reported
+16,000. The counters cannot establish how much caching came from the
+fork. Cache reuse, tail latency and behavior after compaction can vary.
+
+**Offline** used 20 sequential native forks per row with networking disabled.
+The p95 is the 19th sorted sample. Claude timed print-mode startup through
+exit with a simulated reply. Codex timed an initialized RPC with
+`excludeTurns: true`. Both parents had an active turn. Grok used an empty
+saved session. Muse used one completed echo turn and `excludeItems: true`.
+Antigravity required live authentication. These operations differ in scope
+and timing them does not rank provider speed.
+
+**Live fork RPC** timed one request per measured provider on an initialized
+host through receipt of the child identity, excluding resume and inference.
+Antigravity honored the message cutoff even with an intervening completed
+turn. Agent Layer also verifies the last message ID with ACP `session/load`
+before submitting the prompt and excludes replayed history from the child's
+capture. Codex can copy an unfinished prompt if the cutoff is omitted. Agent Layer
+always specifies the cutoff and verifies the child's final turn header.
+Grok verifies the copied prompt index. For Muse, two of three simultaneous
+native requests hit `InvalidCut` on both shared and separate hosts. Agent
+Layer serializes Muse session creation per source while allowing parent
+work and child inference to overlap. One fork still returned `InvalidCut`
+while the parent was active. Muse 1.5.1 marks it `retryable: false`, but
+repeating the same request succeeded in contention tests. Agent Layer
+retries only that rejection once after 350 ms with the same command ID
+and turn ID. A second rejection fails the fork before the child prompt.
 
 ## MCP code freshness
 
@@ -950,7 +1054,7 @@ back to `al` on the client `PATH`; after reinstalling `al` elsewhere, re-run
 `al sync` and reconnect the server, because a running server keeps recording
 its own entry while that file exists. Provider CLIs (`codex`, `claude`, `agy`, `grok`, `muse`) must be on
 the client's `PATH` or in that `al` directory. Otherwise `dispatch_options`
-names the missing binary, and start and continue also report the `PATH` the
+names the missing binary, and start, fork and continue also report the `PATH` the
 server searched. Provider lookup stops at the first match on `PATH`; when that
 match is under a relative or empty entry, which is refused, options, start and
 continue report it instead of a missing binary. Remove that entry or put the
@@ -987,8 +1091,8 @@ servers and dispatch workers; deleting `<cache root>/images/` or a specific entr
 is then safe, and the next snapshotted server start recreates its entry. If snapshot
 creation or handoff fails, the server runs in place after one stderr warning, and
 replacing the installed `al` then makes it stale as before. A release server records its starting selection (version and
-source: pin, `AL_VERSION`, or current). `dispatch_options`, `dispatch_start`
-and `dispatch_continue` refuse new provider work when any of these hold:
+source: pin, `AL_VERSION`, or current). `dispatch_options`, `dispatch_start`,
+`dispatch_continue` and `dispatch_fork` refuse new provider work when any of these hold:
 
 - that release selection changes, including a pin change, pin removal or a corrupt pin
   that falls back to the running version;
@@ -1040,7 +1144,7 @@ operator-restored launchers and HerdR hooks. Restore an executable at the select
 path to resume work, or restore project projections and reconnect the server.
 Rebuilds that leave a regular executable at that path keep accepting work on the
 original snapshot. Wait, inspect, output and cancel remain available. Changing
-or removing the executing snapshot itself still refuses options/start/continue.
+or removing the executing snapshot itself still refuses options/start/continue/fork.
 These checks use cached build identity and file stats without opening or hashing
 the selected executable on each request.
 The handoff preserves the development environment and `PATH` without adding shim

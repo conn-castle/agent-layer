@@ -31,7 +31,7 @@ Most coding-agent subagents are tied to one provider and one interactive session
 - **Delegate across providers.** A Claude session can dispatch Codex, a Codex session can dispatch Claude, and any supported caller can choose Grok, Muse, or Antigravity when those targets are enabled.
 - **Keep the coordinator responsive.** Starting work returns a handle immediately. The caller can make progress elsewhere and wait only when it needs the result.
 - **Continue real conversations.** Follow-up prompts preserve the target provider, model, reasoning effort, and conversation context.
-- **Use the same contract everywhere.** Agents call seven MCP tools; people and CI call matching `al dispatch` commands over the same backend.
+- **Use the same contract everywhere.** Agents call eight MCP tools; people and CI call matching `al dispatch` commands over the same backend.
 - **Retain durable evidence.** Every completed invocation has an immutable Markdown result, while explicit failure states prevent missing output from looking successful.
 - **Route through reusable skills.** A dispatch can invoke a projected [user-managed or Git-imported Agent Skill](./skill-imports.mdx) on the target.
 
@@ -129,7 +129,7 @@ pruned yet (#525); with no `agent-layer` MCP server running, deleting
 accepting work after `al update` or `brew upgrade` replaces the global `al`. If
 the copy fails, the server runs in place after one warning. After a pin change,
 pin removal or corrupt pin, or a replaced executable in an unpinned project or
-a source rebuild, options, start and continue refuse new provider work. They also
+a source rebuild, options, start, fork and continue refuse new provider work. They also
 refuse it when selected code differs or freshness cannot be verified. Wait,
 inspect, output and cancel remain available. Admitted work keeps its original
 image. Even a same-byte atomic replacement requires reconnecting; source
@@ -148,13 +148,14 @@ then reconnect when a rebuild replaces the executable; no manual pin edits are n
 launch configuration without replacing servers. Timeout changes also require a
 reconnect and a reload of projected client timeouts.
 
-The server exposes seven Agent Dispatch tools:
+The server exposes eight Agent Dispatch tools:
 
 | Tool | Purpose |
 | --- | --- |
 | `dispatch_options` | List dispatchable providers and their allowed overrides. |
 | `dispatch_start` | Start a conversation and return its handle and invocation ID. |
 | `dispatch_wait` | Wait for the configured interval, then report the current state. |
+| `dispatch_fork` | Create an independent conversation from a completed invocation |
 | `dispatch_continue` | Start the next invocation in a terminal conversation. |
 | `dispatch_cancel` | Request that provider work stop. |
 | `dispatch_inspect` | Observe invocation state and termination confirmation. |
@@ -193,12 +194,15 @@ al dispatch output <handle-or-invocation-id> --artifact final_answer
 al dispatch continue [--reservation <invocation-id>] [<handle>] \
   (--prompt <text> | --prompt-file <path>)
 
+al dispatch fork <handle> [--from-invocation <invocation-id>] \
+  (--prompt <text> | --prompt-file <path>)
+
 al dispatch cancel <handle-or-invocation-id>
 ```
 
 `start` requires `--agent` and exactly one prompt source. When model or reasoning effort is omitted, Agent Layer uses the configured value; if there is no configured value, the provider uses its own default.
 
-`--prompt-file` avoids shell escaping and command-length limits for substantial prompts. Prompt sources are limited to 10 MiB, a named pipe is read until its writer closes, and interrupting the command (or ending the MCP request) before the prompt is read cancels the start or continuation without contacting the provider. `--skill` names a known user-managed or imported Agent Layer skill. Dispatch prepends the target's native skill invocation to the prompt—for example `$review` for Codex or `/review` for another target. The skill must already be projected for that target; run `al sync` if start reports it missing. `dispatch_continue` does not accept a skill.
+`--prompt-file` avoids shell escaping and command-length limits for substantial prompts. Prompt sources are limited to 10 MiB, a named pipe is read until its writer closes, and interrupting the command (or ending the MCP request) before the prompt is read cancels the start, fork or continuation without contacting the provider. `--skill` names a known user-managed or imported Agent Layer skill. Dispatch prepends the target's native skill invocation to the prompt—for example `$review` for Codex or `/review` for another target. The skill must already be projected for that target; run `al sync` if start reports it missing. `dispatch_continue` does not accept a skill.
 
 `continue` retains the conversation's provider, model, reasoning effort, effective `max_depth` cap, session-scoped MCP servers, session-scoped skills, and provider context. It accepts a new prompt only after the current invocation reaches a terminal state.
 
@@ -354,9 +358,21 @@ Terminal states are immutable. Continuing a terminal conversation creates a new 
 | --- | --- | --- | --- | --- |
 | `wait` | Waits for the bounded interval, then returns `running`. | Returns `result_path`. | Returns the failure. | Returns `cancelled`. |
 | `continue` | Errors. | Starts the next invocation. | Starts the next invocation. | Starts the next invocation. |
+| `fork` | Uses the latest completed turn if available. | Branches from this or an earlier completed turn. | Requires an earlier completed turn. | Requires an earlier completed turn. |
 | `cancel` | Requests cancellation. | Errors: already completed. | Retries stopping unconfirmed execution, preserving `failed`. | Retries an unconfirmed stop; confirmed cancellation succeeds immediately. |
 
 Only one invocation can run for a conversation at a time. Concurrent continuation attempts cannot start duplicate provider work.
+
+### Fork a conversation
+
+Use `dispatch_fork` with a handle and exactly one of `prompt` or `prompt_file`. It selects the latest completed, termination-confirmed turn even while a later turn is running. Pin the same `from_invocation_id` for every child that needs identical history. Each child returns its own handle, invocation ID and `forked_from` origin. Wait, continue or cancel each child independently.
+
+```bash
+al dispatch fork "$handle" --from-invocation "$id" --prompt "Look for regressions."
+al dispatch fork "$handle" --from-invocation "$id" --prompt "Review the documentation."
+```
+
+Check `fork.supported` and `fork.reason` in the agent's options. The source needs a recorded checkpoint, so complete a turn after upgrading. No overrides are accepted. The child inherits the provider, model, reasoning effort, skill allowlist, session MCP servers, depth cap, workspace and working directory. Children share files and account quota. Prompt caching depends on the provider. Muse creates children from a given source one at a time, then runs their prompts independently. See the [provider benchmarks](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#fork-measurements).
 
 ### Linked Git worktrees
 
@@ -368,7 +384,8 @@ When a dispatch conversation starts inside a linked Git worktree, the provider r
 
 ## Results and errors
 
-`start` and `continue` return the handle and initial state:
+A fork also includes `forked_from` with the selected source handle and invocation ID.
+The following fields appear for `start`, `fork` and `continue`.
 
 ```json
 {
@@ -420,10 +437,10 @@ Use `--condition termination_confirmed` on the CLI, or `condition="termination_c
 
 Confirmation establishes that no owning launcher or worker can submit the invocation and that its owned provider process and group have stopped. It does not mean edits were reverted or external jobs have finished. A timeout, dead worker alone, or failed termination attempt leaves uncertainty explicit.
 
-`dispatch_options`, `dispatch_wait`, `dispatch_inspect`, and `dispatch_output` are marked read-only. `dispatch_start`, `dispatch_continue`, and `dispatch_cancel` are marked destructive because dispatched work can change the environment. An MCP client may require approval before calling them. Cancelled is not proof of termination; inspect `termination_confirmed`.
+`dispatch_options`, `dispatch_wait`, `dispatch_inspect`, and `dispatch_output` are marked read-only. `dispatch_start`, `dispatch_continue`, `dispatch_fork`, and `dispatch_cancel` are marked destructive because dispatched work can change the environment. An MCP client may require approval before calling them. Cancelled is not proof of termination; inspect `termination_confirmed`.
 
 :::caution Transport acknowledgement
-An MCP start or continue call acknowledges work that runs independently. If the transport disconnects after provider work starts but before the caller receives the response, the work remains active and the caller may not know its handle. Recovery evidence remains in the run directory listed under [project-local storage](./reference.mdx#ephemeral-artifacts-under-agent-layertmp). Upgraded CLIs also read older records from `.agent-layer/tmp/runs/`. If you roll the CLI back to a release that predates the layout change, use the upgraded CLI to recover records created in the new directory.
+An MCP start, fork or continue call acknowledges work that runs independently. If the transport disconnects after provider work starts but before the caller receives the response, the work remains active and the caller may not know its handle. Recovery evidence remains in the run directory listed under [project-local storage](./reference.mdx#ephemeral-artifacts-under-agent-layertmp). Upgraded CLIs also read older records from `.agent-layer/tmp/runs/`. If you roll the CLI back to a release that predates the layout change, use the upgraded CLI to recover records created in the new directory.
 :::
 
 `dispatch_inspect` and `dispatch_output` are the supported evidence surfaces for a known invocation ID. Prefer the CLI when a human needs to retain the handle and invocation ID directly.
@@ -453,7 +470,7 @@ mcp_tool_timeout_minutes = 40
 - `mcp_wait_timeout_minutes` controls how long one `dispatch_wait` call blocks before returning `running`. It defaults to 30.
 - `mcp_tool_timeout_minutes` is the server-side hard limit for every dispatch MCP tool call. It defaults to 40 and must be greater than the wait timeout.
 
-Records written by this version are not readable by older binaries that reject unknown run-record fields.
+Ordinary conversations keep their existing state format. Older binaries that reject unknown fields cannot read forked runs. Reconnect MCP servers after upgrading before working with forks.
 
 Inside an already-dispatched conversation, prefer the client's built-in subagent for further delegation. A blocked nested call fails rather than queuing. `max_depth` counts the initial start, so the default of 3 permits that start and two nested starts.
 

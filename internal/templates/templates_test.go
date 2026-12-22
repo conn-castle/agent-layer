@@ -22,7 +22,7 @@ func TestEmbeddedDispatchAgentSkillEncodesAsyncConversationWorkflow(t *testing.T
 	}
 	dispatchSkill := string(dispatchTemplate)
 	for _, required := range []string{
-		"dispatch_options", "dispatch_start", "dispatch_wait", "dispatch_continue", "dispatch_cancel",
+		"dispatch_options", "dispatch_start", "dispatch_wait", "dispatch_continue", "dispatch_fork", "dispatch_cancel",
 		"dispatch_inspect", "dispatch_output",
 		"mcp__agent-layer__dispatch_start", "result_path",
 	} {
@@ -30,7 +30,7 @@ func TestEmbeddedDispatchAgentSkillEncodesAsyncConversationWorkflow(t *testing.T
 			t.Fatalf("dispatch-agent skill lacks %q", required)
 		}
 	}
-	for _, forbidden := range []string{"al dispatch options", "al dispatch start", "al dispatch wait", "al dispatch continue", "al dispatch cancel"} {
+	for _, forbidden := range []string{"al dispatch options", "al dispatch start", "al dispatch wait", "al dispatch continue", "al dispatch fork", "al dispatch cancel"} {
 		if strings.Contains(dispatchSkill, forbidden) {
 			t.Fatalf("dispatch-agent skill still instructs the CLI path %q", forbidden)
 		}

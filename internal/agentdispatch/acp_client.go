@@ -99,7 +99,22 @@ type acpIncomingFrame struct {
 	err error
 }
 
+// session/load replays the source transcript. Keep that history out of the
+// child's raw capture while the reader and the protocol loop run concurrently.
+type acpForkCapture struct {
+	io.Writer
+	ready atomic.Bool
+}
+
+func (w *acpForkCapture) Write(p []byte) (int, error) {
+	if !w.ready.Load() {
+		return len(p), nil
+	}
+	return w.Writer.Write(p)
+}
+
 type acpClient struct {
+	replayCheckpoint *string
 	stdin            io.WriteCloser
 	writeMu          sync.Mutex
 	frames           <-chan acpIncomingFrame
@@ -175,6 +190,11 @@ func runACPDispatch(
 	frames := make(chan acpIncomingFrame, 64)
 	stopReader := make(chan struct{})
 	readerDone := make(chan struct{})
+	var capture *acpForkCapture
+	if command.Fork != nil && command.Provider == AgentAntigravity {
+		capture = &acpForkCapture{Writer: rawWriter}
+		rawWriter = capture
+	}
 	go readACPFrames(stdout, rawWriter, frames, stopReader, readerDone)
 
 	client := &acpClient{
@@ -199,9 +219,9 @@ func runACPDispatch(
 	initResp, err := client.call(acpMethodInitialize, map[string]any{
 		"protocolVersion":    acpProtocolVersion,
 		"clientCapabilities": map[string]any{},
-		"clientInfo": map[string]any{
-			"name":    acpClientName,
-			"version": acpClientVersion,
+		jsonClientInfoKey: map[string]any{
+			"name":         acpClientName,
+			jsonVersionKey: acpClientVersion,
 		},
 	}, acpHandshakeTimeout)
 	if err != nil {
@@ -209,6 +229,11 @@ func runACPDispatch(
 	}
 	var initParsed struct {
 		ProtocolVersion *int `json:"protocolVersion"`
+		Capabilities    struct {
+			Sessions struct {
+				Fork *struct{} `json:"fork"`
+			} `json:"sessionCapabilities"`
+		} `json:"agentCapabilities"`
 	}
 	if err := json.Unmarshal(initResp, &initParsed); err != nil {
 		return fmt.Errorf("%s ACP initialize response malformed: %w", command.Provider, err)
@@ -226,11 +251,20 @@ func runACPDispatch(
 		}
 	}
 
+	if command.Fork != nil && command.Provider == AgentAntigravity && initParsed.Capabilities.Sessions.Fork == nil {
+		return fmt.Errorf("missing Antigravity ACP session/fork capability")
+	}
 	sessionID, err := client.openSession(command)
 	if err != nil {
 		return err
 	}
 	client.sessionID = sessionID
+	if capture != nil {
+		if err := client.verifyAntigravityFork(command.Fork.Checkpoint); err != nil {
+			return err
+		}
+		capture.ready.Store(true)
+	}
 
 	if err := client.configureSession(command, sessionID); err != nil {
 		return err
@@ -597,15 +631,70 @@ type acpSessionIdentity struct {
 	} `json:"models"`
 }
 
+func (c *acpClient) sessionServers() []acpMCPServerSpec {
+	if c.cfg.MCPServers == nil {
+		return []acpMCPServerSpec{}
+	}
+	return c.cfg.MCPServers
+}
+
+func (c *acpClient) verifyAntigravityFork(checkpoint string) error {
+	var last string
+	c.replayCheckpoint = &last
+	defer func() { c.replayCheckpoint = nil }()
+	raw, err := c.call("session/load", map[string]any{
+		jsonSessionIDCamelKey: c.sessionID, jsonCWDKey: c.cfg.WorkDir, jsonMCPServersKey: c.sessionServers(),
+	}, acpHandshakeTimeout)
+	if err != nil {
+		return fmt.Errorf("load Antigravity fork: %w", err)
+	}
+	var resp acpSessionIdentity
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return fmt.Errorf("parse Antigravity fork history response: %w", err)
+	}
+	if resp.SessionID != c.sessionID || last != checkpoint {
+		return errors.New("unexpected final message in Antigravity fork")
+	}
+	return nil
+}
+
 func (c *acpClient) openSession(command providerCommand) (string, error) {
-	mcpSpecs := c.cfg.MCPServers
-	if mcpSpecs == nil {
-		mcpSpecs = []acpMCPServerSpec{}
+	mcpSpecs := c.sessionServers()
+	if source := command.Fork; source != nil && command.Provider == AgentGrok {
+		index, err := strconv.Atoi(source.Checkpoint)
+		if err != nil || index < 0 {
+			return "", fmt.Errorf("invalid Grok fork prompt index")
+		}
+		raw, err := c.call("_x.ai/session/fork", map[string]any{
+			"sourceSessionId": source.SessionID, "sourceCwd": c.cfg.WorkDir, "newCwd": c.cfg.WorkDir, "targetPromptIndex": index,
+		}, acpHandshakeTimeout)
+		if err != nil {
+			return "", fmt.Errorf("fork Grok session: %w", err)
+		}
+		var fork struct {
+			ID     string `json:"newSessionId"`
+			Parent string `json:"parentSessionId"`
+		}
+		if err := json.Unmarshal(raw, &fork); err != nil {
+			return "", fmt.Errorf("parse Grok fork: %w", err)
+		}
+		if fork.Parent != source.SessionID || fork.ID == "" || fork.ID == source.SessionID {
+			return "", fmt.Errorf("invalid Grok fork identity")
+		}
+		copied, err := grokPromptIndex(command.Env, c.cfg.WorkDir, fork.ID)
+		if err != nil {
+			return "", fmt.Errorf("verify Grok fork: %w", err)
+		}
+		if copied != index {
+			return "", fmt.Errorf("copied Grok history ends at prompt %d, expected %d", copied, index)
+		}
+		command.SessionID = fork.ID
+		command.RunMode = dispatchModeResume
 	}
 	if command.RunMode == dispatchModeResume {
 		raw, err := c.call(acpMethodSessionResume, map[string]any{
 			jsonSessionIDCamelKey: command.SessionID,
-			"cwd":                 c.cfg.WorkDir,
+			jsonCWDKey:            c.cfg.WorkDir,
 			jsonMCPServersKey:     mcpSpecs,
 		}, acpHandshakeTimeout)
 		if err != nil {
@@ -623,19 +712,27 @@ func (c *acpClient) openSession(command providerCommand) (string, error) {
 		c.model = resp.Models.Current
 		return command.SessionID, nil
 	}
-	raw, err := c.call(acpMethodSessionNew, map[string]any{
-		"cwd":             c.cfg.WorkDir,
-		jsonMCPServersKey: mcpSpecs,
-	}, acpHandshakeTimeout)
+	method := acpMethodSessionNew
+	params := map[string]any{jsonCWDKey: c.cfg.WorkDir, jsonMCPServersKey: mcpSpecs}
+	if source := command.Fork; source != nil {
+		method = "session/fork"
+		params[jsonMCPServersKey] = []acpMCPServerSpec{} // Attach once on session/load.
+		params[jsonSessionIDCamelKey] = source.SessionID
+		params["_meta"] = map[string]any{"jetbrains": map[string]any{"air": map[string]any{"fork": map[string]any{jsonVersionKey: 1, "messageId": source.Checkpoint}}}}
+	}
+	raw, err := c.call(method, params, acpHandshakeTimeout)
 	if err != nil {
-		return "", fmt.Errorf("%s ACP session/new failed: %w", command.Provider, err)
+		return "", fmt.Errorf("%s ACP %s failed: %w", command.Provider, method, err)
 	}
 	var resp acpSessionIdentity
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "", fmt.Errorf("parse %s ACP session/new response: %w", command.Provider, err)
+		return "", fmt.Errorf("parse %s ACP %s response: %w", command.Provider, method, err)
+	}
+	if command.Fork != nil && strings.TrimSpace(resp.SessionID) == command.Fork.SessionID {
+		return "", fmt.Errorf("%s fork reused its parent session", command.Provider)
 	}
 	if strings.TrimSpace(resp.SessionID) == "" {
-		return "", exitError(ExitTargetFailure, fmt.Sprintf("%s ACP session/new returned an empty sessionId", command.Provider))
+		return "", exitError(ExitTargetFailure, fmt.Sprintf("%s ACP %s returned an empty sessionId", command.Provider, method))
 	}
 	c.model = resp.Models.Current
 	return strings.TrimSpace(resp.SessionID), nil
@@ -848,6 +945,7 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 		SessionID string `json:"sessionId"`
 		Update    struct {
 			SessionUpdate string          `json:"sessionUpdate"`
+			MessageID     string          `json:"messageId"`
 			ToolCallID    string          `json:"toolCallId"`
 			Status        string          `json:"status"`
 			Name          string          `json:"name"`
@@ -863,6 +961,22 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 	}
 	if envelope.SessionID != "" && c.sessionID != "" && envelope.SessionID != c.sessionID {
 		return nil
+	}
+	if c.replayCheckpoint != nil {
+		if envelope.SessionID != c.sessionID {
+			return errors.New("missing Antigravity history session identity")
+		}
+		if envelope.Update.SessionUpdate == "agent_message_chunk" {
+			*c.replayCheckpoint = envelope.Update.MessageID
+		} else if antigravityEndsCheckpoint(envelope.Update.SessionUpdate) {
+			*c.replayCheckpoint = ""
+		}
+		return nil
+	}
+	// A live turn must lose its checkpoint on the updates that replay rejects.
+	var checkpoint *string
+	if c.provider == AgentAntigravity && antigravityEndsCheckpoint(envelope.Update.SessionUpdate) {
+		checkpoint = new("")
 	}
 	switch envelope.Update.SessionUpdate {
 	case "agent_message_chunk":
@@ -885,11 +999,15 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 					c.answerTruncated = true
 				}
 			}
-			return c.emit(providerEvent{Kind: eventProgress, Activity: textDeltaActivity})
+			event := providerEvent{Kind: eventProgress, Activity: textDeltaActivity}
+			if c.provider == AgentAntigravity {
+				event.checkpoint = new(envelope.Update.MessageID)
+			}
+			return c.emit(event)
 		}
 		return nil
 	case "agent_thought_chunk":
-		return c.emit(providerEvent{Kind: eventProgress, Activity: thoughtActivity})
+		return c.emit(providerEvent{Kind: eventProgress, Activity: thoughtActivity, checkpoint: checkpoint})
 	case "tool_call", "tool_call_update":
 		if id := envelope.Update.ToolCallID; id != "" {
 			switch strings.ToLower(strings.TrimSpace(envelope.Update.Status)) {
@@ -909,12 +1027,18 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 		if c.promptActive && c.answer.Len() > 0 {
 			c.sawToolSinceText = true
 		}
-		return c.emit(providerEvent{Kind: eventProgress, Activity: envelope.Update.SessionUpdate})
+		return c.emit(providerEvent{Kind: eventProgress, Activity: envelope.Update.SessionUpdate, checkpoint: checkpoint})
 	case "":
 		return nil
 	default:
-		return c.emit(providerEvent{Kind: eventProgress, Activity: envelope.Update.SessionUpdate})
+		return c.emit(providerEvent{Kind: eventProgress, Activity: envelope.Update.SessionUpdate, checkpoint: checkpoint})
 	}
+}
+
+// antigravityEndsCheckpoint reports the updates after which an earlier answer
+// message is no longer the end of the history.
+func antigravityEndsCheckpoint(update string) bool {
+	return update == "user_message_chunk" || update == "agent_thought_chunk" || update == "tool_call"
 }
 
 func (c *acpClient) lookupCachedToolCall(id string) (acpPermissionTool, bool) {

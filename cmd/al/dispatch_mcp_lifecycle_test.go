@@ -149,7 +149,7 @@ func TestDispatchMCPLifecycleProcess(t *testing.T) {
 			var listed struct {
 				Tools []json.RawMessage `json:"tools"`
 			}
-			if err := json.Unmarshal(receive(2), &listed); err != nil || len(listed.Tools) != 7 {
+			if err := json.Unmarshal(receive(2), &listed); err != nil || len(listed.Tools) != 8 {
 				t.Fatalf("tool discovery: %v, %d tools", err, len(listed.Tools))
 			}
 			send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"dispatch_start","arguments":{"agent":"cli-tool-response-canary","prompt":"cli-prompt-canary"}}}`)

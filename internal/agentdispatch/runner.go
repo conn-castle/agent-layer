@@ -100,7 +100,7 @@ func newUnprovenProviderTerminationError(primary error, message string, proofErr
 	)}
 }
 
-func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command providerCommand) error {
+func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command providerCommand, promptAtStart bool) error {
 	return withRunLock(run.Dir, func() error {
 		current, err := loadRunRecord(root, run.Record.ID)
 		if err != nil {
@@ -161,10 +161,9 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		current.AgentLayerBuild = run.Record.AgentLayerBuild
 		current.MuseRecovery = run.Record.MuseRecovery
 		current.ProviderLaunchIntent = true
-		// Direct commands have access to the prompt at Start. ACP only
-		// exchanges setup messages until the prompt request is fenced.
+		// Setup hosts never receive a prompt. ACP submits it under a separate fence.
 		current.PromptDelivery = statusUnknown
-		if command.UseACP {
+		if !promptAtStart {
 			current.PromptDelivery = promptNotDelivered
 		}
 		current.Revision++
@@ -456,7 +455,7 @@ func executeProviderWithTermination(
 	if observerErr != nil {
 		return executionResult{}, wrapExitError(ExitTargetFailure, "start Muse approval observer", observerErr)
 	}
-	if err := startFencedProvider(root, run, cmd, command); err != nil {
+	if err := startFencedProvider(root, run, cmd, command, !command.UseACP); err != nil {
 		if stopErr := approvalObserver.stop(); stopErr != nil {
 			return executionResult{}, errors.Join(err, stopErr)
 		}
@@ -551,6 +550,9 @@ func executeProviderWithTermination(
 		resultMu.Lock()
 		defer resultMu.Unlock()
 		usage = latestUsage(usage, command.RunMode, event)
+		if event.checkpoint != nil {
+			run.checkpoint = *event.checkpoint
+		}
 		if loadErr == nil && current.State == dispatchStateCancelled {
 			preExecutionRejection = false
 			semanticErr = errors.New("dispatch was cancelled")

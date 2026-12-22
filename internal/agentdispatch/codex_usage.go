@@ -29,7 +29,7 @@ func captureCodexUsageBaseline(command providerCommand, runDir string) *codexUsa
 	path, err := findCodexRollout(command, command.SessionID)
 	if err == nil {
 		baseline := &codexUsageBaseline{path: path}
-		baseline.offset, err = readCodexRollout(path, 0, func(model string, count pricing.CodexTokenCount) {
+		baseline.offset, err = readCodexRollout(path, 0, nil, func(model string, count pricing.CodexTokenCount) {
 			baseline.tokens, baseline.model = count.Total, model
 		})
 		if err == nil {
@@ -64,7 +64,7 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline *code
 	priced := true
 	total, model := start.tokens, cmp.Or(start.model, command.Model)
 	var usageModel string
-	_, err := readCodexRollout(start.path, start.offset, func(observedModel string, count pricing.CodexTokenCount) {
+	_, err := readCodexRollout(start.path, start.offset, &run.checkpoint, func(observedModel string, count pricing.CodexTokenCount) {
 		// Codex repeats its latest snapshot, including when a session resumes.
 		if total != nil && count.Total.RequestKey() == total.RequestKey() {
 			return
@@ -158,7 +158,7 @@ func findCodexRollout(command providerCommand, sessionID string) (string, error)
 
 // readCodexRollout passes each session token count recorded after offset to
 // consume, with the model of its turn, and returns the offset it read up to.
-func readCodexRollout(path string, offset int64, consume func(model string, count pricing.CodexTokenCount)) (int64, error) {
+func readCodexRollout(path string, offset int64, checkpoint *string, consume func(model string, count pricing.CodexTokenCount)) (int64, error) {
 	file, err := os.Open(path) // #nosec G304 -- path matches a validated session ID in the provider's sessions directory.
 	if err != nil {
 		return 0, err
@@ -175,15 +175,24 @@ func readCodexRollout(path string, offset int64, consume func(model string, coun
 		var event struct {
 			Type    string `json:"type"`
 			Payload struct {
-				Model string                   `json:"model"`
-				Type  string                   `json:"type"`
-				Info  *pricing.CodexTokenCount `json:"info"`
+				TurnID string                   `json:"turn_id"`
+				Model  string                   `json:"model"`
+				Type   string                   `json:"type"`
+				Info   *pricing.CodexTokenCount `json:"info"`
 			} `json:"payload"`
 		}
 		// An interrupted append leaves an undecodable line. Skipping one is
 		// safe because estimates require the requests to match the totals.
 		if json.Unmarshal(scanner.Bytes(), &event) != nil {
 			continue
+		}
+		if checkpoint != nil && event.Type == "event_msg" {
+			switch event.Payload.Type {
+			case "task_started":
+				*checkpoint = ""
+			case "task_complete":
+				*checkpoint = event.Payload.TurnID
+			}
 		}
 		switch {
 		case event.Type == "turn_context":

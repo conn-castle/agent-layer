@@ -65,6 +65,7 @@ type ReadinessOption struct {
 
 // AgentOption describes one selectable provider and its optional overrides.
 type AgentOption struct {
+	Fork              CapabilityOption `json:"fork"`
 	Agent             string           `json:"agent"`
 	Available         bool             `json:"available"`
 	UnavailableReason string           `json:"unavailable_reason,omitempty"`
@@ -193,9 +194,9 @@ func buildTargetOptions(cfg config.Config, discovery agentoptions.DiscoveryReque
 	var workers sync.WaitGroup
 	for i, target := range targets {
 		workers.Go(func() {
-			resolvedPath, available, reason := "", false, "disabled in config"
+			resolvedPath, installed, available, reason := "", "", false, "disabled in config"
 			if targetEnabled(cfg, target.Name) {
-				resolvedPath, available, reason = discoverTarget(discovery.Context, target, discovery.LookPath, lookup)
+				resolvedPath, installed, available, reason = discoverTarget(discovery.Context, target, discovery.LookPath, lookup)
 			}
 			fieldDiscovery := discovery
 			if !available {
@@ -210,6 +211,7 @@ func buildTargetOptions(cfg config.Config, discovery agentoptions.DiscoveryReque
 			}
 			result[i] = AgentOption{
 				Agent:             target.Name,
+				Fork:              forkCapability(target.Name, installed),
 				Available:         available,
 				UnavailableReason: reason,
 				Model:             fieldOptionWithDiscovery(cfg, target, agentoptions.KindModel, fieldDiscovery),
@@ -225,15 +227,15 @@ func buildTargetOptions(cfg config.Config, discovery agentoptions.DiscoveryReque
 	return result
 }
 
-// discoverTarget reports an enabled target's resolved binary path, availability,
+// discoverTarget reports an enabled target's resolved binary path, version, availability,
 // and unavailable reason.
-func discoverTarget(ctx context.Context, target targetMeta, lookPath func(string) (string, error), lookup func(string, string) (string, error)) (string, bool, string) {
+func discoverTarget(ctx context.Context, target targetMeta, lookPath func(string) (string, error), lookup func(string, string) (string, error)) (string, string, bool, string) {
 	path, err := lookPath(target.Binary)
 	if errors.Is(err, exec.ErrDot) {
-		return "", false, relativeProviderReason(target.Binary, path)
+		return "", "", false, relativeProviderReason(target.Binary, path)
 	}
 	if err != nil {
-		return "", false, fmt.Sprintf("`%s` not found on PATH", target.Binary)
+		return "", "", false, fmt.Sprintf("`%s` not found on PATH", target.Binary)
 	}
 	if lookup == nil {
 		if ctx == nil {
@@ -246,13 +248,13 @@ func discoverTarget(ctx context.Context, target targetMeta, lookPath func(string
 	installed, err := lookup(path, target.Name)
 	if err == nil {
 		if _, err = providerVersionCompatibility(target.Name, installed); err == nil {
-			return path, true, ""
+			return path, installed, true, ""
 		}
 		if installed != "" {
-			return path, false, "unsupported provider version; install " + supportedProviderVersions[target.Name]
+			return path, "", false, "unsupported provider version; install " + supportedProviderVersions[target.Name]
 		}
 	}
-	return path, false, "provider version could not be verified"
+	return path, "", false, "provider version could not be verified"
 }
 
 func fieldOptionWithDiscovery(cfg config.Config, target targetMeta, kind agentoptions.Kind, discovery agentoptions.DiscoveryRequest) FieldOption {

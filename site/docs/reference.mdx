@@ -642,6 +642,7 @@ Ctrl-C cancels pending project lock waits during sync and wizard apply.
 | `al dispatch wait <handle>` | Wait up to eight minutes; return `running` if work continues, otherwise return the terminal result. |
 | `al dispatch inspect <handle-or-invocation-id>` | Observe one invocation without waiting. |
 | `al dispatch output <handle-or-invocation-id>` | Read bounded final or partial output. |
+| `al dispatch fork <handle> [--from-invocation <invocation-id>]` | Start an independent conversation at a completed turn with inherited settings. |
 | `al dispatch continue [--reservation <invocation-id>] [<handle>]` | Start another invocation in a terminal conversation. |
 | `al dispatch cancel <handle>` | Cancel a running invocation. |
 | `al benchmark init <selection.json>` | Create a self-contained benchmark study from a DeltaSelect selection. |
@@ -1025,7 +1026,7 @@ Agent Dispatch is a fully asynchronous, stateful interface with two ways to use
 the same backend: MCP tools for agents and `al dispatch` commands for humans and scripts.
 The MCP tools are served by the built-in `agent-layer` MCP server, which `al sync`
 projects into every enabled client. It exposes `dispatch_options`,
-`dispatch_start`, `dispatch_wait`, `dispatch_continue`, `dispatch_cancel`,
+`dispatch_start`, `dispatch_wait`, `dispatch_continue`, `dispatch_fork`, `dispatch_cancel`,
 `dispatch_inspect`, and `dispatch_output`.
 Valid dispatch targets are `codex`, `claude`, `antigravity`, `grok`, and `muse`; VS Code
 and Copilot CLI can call the MCP tools but are not dispatch targets.
@@ -1038,11 +1039,12 @@ al dispatch wait <handle-or-invocation-id>
 al dispatch inspect <handle-or-invocation-id>
 al dispatch output <handle-or-invocation-id> --artifact final_answer
 al dispatch continue <handle> --prompt "Review the revision."
+al dispatch fork <handle> --from-invocation <invocation-id> --prompt "Check test coverage."
 al dispatch cancel <handle-or-invocation-id>
 ```
 
 `options` reports available agents, configured defaults, supported model
-and reasoning-effort overrides, and subscription quota support.
+and reasoning-effort overrides, [fork support](./agent-dispatch.mdx#fork-a-conversation) and subscription quota support.
 `quota` queries enabled project agents or detached subscription profiles.
 See [subscription quota](./agent-dispatch.mdx#subscription-quota) for flags,
 JSON fields, and exit codes.

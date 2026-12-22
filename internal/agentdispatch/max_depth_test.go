@@ -1268,19 +1268,20 @@ func TestAtCapBlocksStateChangingOpsAndAllowsReadOnlyViaAPIAndMCP(t *testing.T) 
 		t.Fatalf("running invocation mutated by blocked cancel: %+v, %v", rec, err)
 	}
 
-	// MCP surface: fixed 7-tool list (no hiding), state-changing tools rejected, read-only tools allowed.
+	// MCP surface: fixed 8-tool list (no hiding), state-changing tools rejected, read-only tools allowed.
 	mcpSession := newMCPTestSession(t, newMCPTestTools(root, atCapEnv...))
 	listed, err := mcpSession.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(listed.Tools) != 7 {
-		t.Fatalf("ListTools returned %d tools at cap, want fixed 7 tools", len(listed.Tools))
+	if len(listed.Tools) != 8 {
+		t.Fatalf("ListTools returned %d tools at cap, want fixed 8 tools", len(listed.Tools))
 	}
 
 	for name, args := range map[string]any{
 		ToolStart:    StartInput{Agent: AgentCodex, Prompt: "Blocked"},
 		ToolContinue: ContinueInput{Handle: completedRes.Handle, Prompt: "Blocked"},
+		ToolFork:     ForkInput{Handle: completedRes.Handle, Prompt: "Blocked"},
 		ToolCancel:   SelectorInput{Handle: runningSession.Name},
 	} {
 		res := callMCPTool(t, mcpSession, name, args)

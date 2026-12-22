@@ -56,6 +56,9 @@ func TestOptionsExposeSelectionFactsAndQuotaCapability(t *testing.T) {
 		t.Fatalf("BuildOptions: %v", err)
 	}
 	for _, target := range options.Agents {
+		if !target.Available && (target.Fork.Supported || target.Fork.Reason == "") {
+			t.Errorf("unavailable provider should explain why it cannot fork: %+v", target)
+		}
 		if !target.SubscriptionQuota.Supported {
 			t.Errorf("quota capability missing from %s", target.Agent)
 		}

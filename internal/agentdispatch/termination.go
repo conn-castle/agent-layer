@@ -46,7 +46,7 @@ func (r RunRecord) promptDelivery() string {
 		return promptNotDelivered
 	}
 	if r.PromptDelivery == promptNotDelivered && (r.beforeLaunch() ||
-		(r.ProviderLaunchIntent && usesACP(r.Agent)) ||
+		(r.ProviderLaunchIntent && (usesACP(r.Agent) || r.usesForkHost())) ||
 		r.preExecutionProviderRejection()) {
 		return promptNotDelivered
 	}
@@ -106,6 +106,9 @@ func publicResult(root string, record RunRecord) Result {
 
 		PromptDelivery:            record.promptDelivery(),
 		ResumableSessionConfirmed: record.confirmedSessionID(root) != "",
+	}
+	if record.Fork != nil {
+		result.ForkedFrom = &record.Fork.ForkOrigin
 	}
 	if record.State == dispatchStateReserved {
 		result.ReservationExpiresAt = record.ReservationExpiresAt

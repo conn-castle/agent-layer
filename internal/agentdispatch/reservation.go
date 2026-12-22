@@ -248,6 +248,7 @@ func continueReservation(opts ContinueOptions) error {
 		current.ProviderVersion = version
 		current.Mode = continuationMode(s)
 		current.PreviousRunID = prev.ID
+		current.Fork = prev.Fork
 		current.ParentRunID = parent
 		current.ProviderSessionID = s.ProviderSessionID
 		current.Sandbox = s.Sandbox

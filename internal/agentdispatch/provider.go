@@ -33,6 +33,7 @@ import (
 const (
 	dispatchModeFresh      = "fresh"
 	dispatchModeResume     = "resume"
+	dispatchModeFork       = "fork"
 	statusUnknown          = "unknown"
 	processStatusAlive     = "alive"
 	processStatusDead      = "dead"
@@ -73,6 +74,10 @@ const (
 	jsonMethodKey                   = "method"
 	jsonParamsKey                   = "params"
 	jsonSessionIDCamelKey           = "sessionId"
+	jsonThreadIDKey                 = "threadId"
+	jsonCWDKey                      = "cwd"
+	jsonClientInfoKey               = "clientInfo"
+	jsonVersionKey                  = "version"
 	grokSandboxEnv                  = "GROK_SANDBOX"
 )
 
@@ -109,6 +114,7 @@ func claudeDefaultPermissionModePinned(passthrough config.ProviderPassthrough) b
 var versionPattern = regexp.MustCompile(`\b(?:v)?(\d+\.\d+\.\d+)\b`)
 
 type providerCommand struct {
+	Fork                 *forkSource
 	Path                 string
 	Args                 []string
 	Env                  []string
@@ -129,6 +135,7 @@ type providerCommand struct {
 }
 
 type providerEvent struct {
+	checkpoint      *string // An empty ID invalidates an earlier partial answer.
 	Kind            string
 	ReceivedAt      time.Time `json:",omitempty"`
 	RootID          string    `json:",omitempty"`
@@ -321,6 +328,9 @@ func buildProviderCommandForSession(
 		return providerCommand{}, err
 	}
 	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, UseACP: usesACP(target.Name), RunMode: mode, SessionMCPServers: sessionMCPServerNames(overrides.MCP)}
+	if mode == dispatchModeFork {
+		command.Fork = run.Record.Fork
+	}
 	switch target.Name {
 	case AgentClaude:
 		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
@@ -352,9 +362,12 @@ func claudeSessionCommand(command providerCommand, project *config.ProjectConfig
 	if lineage {
 		args = append(args, "--forward-subagent-text")
 	}
-	if mode == dispatchModeResume {
+	switch mode {
+	case dispatchModeFork:
+		args = append(args, "--resume", command.Fork.SessionID, "--fork-session", "--session-id", sessionID, "--resume-session-at", command.Fork.Checkpoint)
+	case dispatchModeResume:
 		args = append(args, "--resume", sessionID)
-	} else {
+	default:
 		args = append(args, "--session-id", sessionID)
 	}
 	resolvedModel := resolveSetting(model, project.Config.Agents.Claude.Model, !targetPinned)
@@ -593,7 +606,8 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	if project.Config.Approvals.Mode != config.ApprovalModeYOLO {
 		args = append(args, "--sandbox")
 	}
-	resolvedModel := resolveSetting(model, project.Config.Agents.Antigravity.Model, true)
+	// A fork and its continuations keep the source's unset model.
+	resolvedModel := resolveSetting(model, project.Config.Agents.Antigravity.Model, run.Record.Fork == nil)
 	command.Model = resolvedModel
 	if derivedEffort, ok := antigravitySlugEffort(resolvedModel); ok {
 		configured := strings.TrimSpace(effort)
@@ -970,7 +984,7 @@ func (t *claudeTaskTracker) reduce(record structuredRecord, events []providerEve
 	eventType, _ := record.Fields[jsonTypeKey].(string)
 	if eventType == claudeSystemEventType && record.Claude.TaskID.Valid && strings.TrimSpace(record.Claude.TaskID.Value) != "" {
 		switch subtype, _ := record.Fields["subtype"].(string); subtype {
-		case "task_started":
+		case lineageKindTaskStarted:
 			t.outstanding[record.Claude.TaskID.Value] = struct{}{}
 		case "task_notification":
 			t.finishTask(record.Claude.TaskID.Value, record.Claude.Status.Value)
@@ -1404,7 +1418,12 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 			}
 			id, _ := firstStringV013(record.Fields, "session_id", jsonSessionIDCamelKey)
 			events = reduceClaudeEvent(expectedSession, record.Fields)
-			if !claudeTurnSeen && id != "" && id == expectedSession && claudeAssistantTurn(record) {
+			assistant := id != "" && id == expectedSession && claudeAssistantTurn(record)
+			if assistant && len(events) > 0 {
+				id, _ := firstStringV013(record.Fields, "uuid")
+				events[0].checkpoint = &id
+			}
+			if !claudeTurnSeen && assistant {
 				claudeTurnSeen = true
 				events = append([]providerEvent{{Kind: eventSession, SessionID: id}}, events...)
 			}

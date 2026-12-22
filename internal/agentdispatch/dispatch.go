@@ -68,11 +68,19 @@ func executeDispatch(request dispatchExecution) error {
 	}
 	session := request.Session
 	sessionMCP := session.SessionMCPServers
-	assignID := request.Mode == dispatchModeFresh && callerAssignsSessionID(request.Target.Name)
-	if assignID {
-		id, err := newUUID()
+	assignID := (request.Mode == dispatchModeFresh && callerAssignsSessionID(request.Target.Name)) || (request.Mode == dispatchModeFork && request.Target.Name == AgentClaude)
+	separateFork := request.Run.Record.usesForkHost()
+	if assignID || separateFork {
+		var id string
+		var err error
+		if separateFork {
+			id, err = materializeFork(request)
+			request.Mode = dispatchModeResume
+		} else {
+			id, err = newUUID()
+		}
 		if err != nil {
-			return wrapExitError(ExitTargetFailure, fmt.Sprintf("generate %s dispatch session ID", request.Target.Name), err)
+			return finishDispatchFailure(request, wrapExitError(ExitTargetFailure, fmt.Sprintf("prepare %s dispatch session", request.Target.Name), err))
 		}
 		updated, err := persistOwnedSession(request.Root, session.Name, request.Run.Record.ID, func(current *Session) {
 			current.ProviderSessionID = id
@@ -84,7 +92,7 @@ func executeDispatch(request dispatchExecution) error {
 		updated.SessionMCPServers = sessionMCP
 		session = updated
 	}
-	if err := writeIdentity(request.Stderr, session.Name, request.Target.Name, request.Mode, session.State == sessionStateDurable); err != nil {
+	if err := writeIdentity(request.Stderr, session.Name, request.Target.Name, request.Run.Record.Mode, session.State == sessionStateDurable); err != nil {
 		return wrapExitError(ExitTargetFailure, "write dispatch identity", err)
 	}
 	// The version passed the gate in requireSupportedVersion (or came from the
@@ -244,6 +252,7 @@ func executeDispatch(request dispatchExecution) error {
 			}
 			return finishDispatchFailure(request, err)
 		}
+		recordCheckpoint(command, request.Run)
 		return completeDispatchSuccess(request, result, session)
 	}
 	return finishDispatchFailure(request, exitError(ExitTargetFailure, "dispatch retry exhausted"))
@@ -554,7 +563,7 @@ func writeIdentity(stderr io.Writer, name string, agent string, mode string, dur
 	if stderr == nil {
 		return nil
 	}
-	line := fmt.Sprintf("[%s] %s · %s", name, agent, map[string]string{dispatchModeFresh: dispatchModeFresh, dispatchModeResume: "resumed"}[mode])
+	line := fmt.Sprintf("[%s] %s · %s", name, agent, map[string]string{dispatchModeFresh: dispatchModeFresh, dispatchModeResume: "resumed", dispatchModeFork: "forked"}[mode])
 	if durable {
 		line += " · durable"
 	}

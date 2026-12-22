@@ -27,6 +27,7 @@ const (
 	ToolStart    = "dispatch_start"
 	ToolWait     = "dispatch_wait"
 	ToolContinue = "dispatch_continue"
+	ToolFork     = "dispatch_fork"
 	ToolCancel   = "dispatch_cancel"
 	ToolInspect  = "dispatch_inspect"
 	ToolOutput   = "dispatch_output"
@@ -100,6 +101,14 @@ type ContinueInput struct {
 	Handle     string `json:"handle"`
 	Prompt     string `json:"prompt,omitempty"`
 	PromptFile string `json:"prompt_file,omitempty"`
+}
+
+// ForkInput selects a completed boundary in the source conversation.
+type ForkInput struct {
+	Handle           string  `json:"handle"`
+	FromInvocationID *string `json:"from_invocation_id,omitempty"`
+	Prompt           string  `json:"prompt,omitempty"`
+	PromptFile       string  `json:"prompt_file,omitempty"`
 }
 
 // HandleInput identifies one conversation by its opaque handle.
@@ -218,6 +227,9 @@ func (s *dispatchToolServer) register(server *mcp.Server) error {
 		return err
 	}
 	if err := addDispatchTool(server, s.toolTimeout, ToolContinue, catalog.Tools[ToolContinue], destructiveToolAnnotations(), s.handleContinue); err != nil {
+		return err
+	}
+	if err := addDispatchTool(server, s.toolTimeout, ToolFork, catalog.Tools[ToolFork], destructiveToolAnnotations(), s.handleFork); err != nil {
 		return err
 	}
 	if err := addDispatchTool(server, s.toolTimeout, ToolCancel, catalog.Tools[ToolCancel], destructiveToolAnnotations(), s.handleCancel); err != nil {
@@ -350,6 +362,15 @@ func (s *dispatchToolServer) handleWait(ctx context.Context, request *mcp.CallTo
 		InvocationID: strings.TrimSpace(input.InvocationID), Condition: strings.TrimSpace(input.Condition),
 		Stdout: &out, Timeout: s.waitTimeout, PollInterval: mcpWaitPollInterval,
 	})
+	return decodeResult(&out, err)
+}
+
+func (s *dispatchToolServer) handleFork(ctx context.Context, _ *mcp.CallToolRequest, input ForkInput) (*mcp.CallToolResult, *Result, error) {
+	if err := s.checkProviderWork(); err != nil {
+		return nil, nil, err
+	}
+	var out bytes.Buffer
+	err := Fork(ForkOptions{Context: ctx, Root: s.root, Handle: input.Handle, FromInvocationID: input.FromInvocationID, Prompt: input.Prompt, PromptFile: input.PromptFile, Stdout: &out, Stderr: io.Discard, Env: s.env, beforeProvider: s.acquireProvider})
 	return decodeResult(&out, err)
 }
 
