@@ -191,7 +191,7 @@ func runTestIsolatedBridge(args []string) int {
 		MCPSocketDir:    os.Getenv("AL_TEST_BRIDGE_MCP"),
 		ProxyListenAddr: "127.0.0.1:0",
 	}
-	return runIsolatedBridgeServer(context.Background(), cfg, &isolatedStdioRWC{r: os.Stdin, w: os.Stdout}, os.Stderr)
+	return runIsolatedBridgeServer(context.Background(), cfg, &isolatedStdioRWC{ReadCloser: os.Stdin, WriteCloser: os.Stdout}, os.Stderr)
 }
 
 // hideProviders replaces every PATH entry that contains a dispatch provider

@@ -178,7 +178,7 @@ func observeTerminationInDir(dir string, record RunRecord) (confirmed bool, obse
 	if confirmed && dir != "" && !trySessionMCPProcessesStoppedAndFenced(dir, true) {
 		return false, terminationObservationGroupLive, ""
 	}
-	if confirmed && isIsolatedRun(record) && !isolatedContainersAbsent(record.ID) {
+	if confirmed && record.Sandbox == SandboxIsolated && !isolatedContainersAbsent(record.ID) {
 		return false, terminationObservationContainerLive, ""
 	}
 	return confirmed, observation, proof

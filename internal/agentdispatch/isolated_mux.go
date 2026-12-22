@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -47,10 +47,6 @@ const (
 	isolatedStdoutDrainGrace     = 2 * time.Second
 )
 
-// isolatedMCPDrainGrace bounds post-exit stdout draining for host-side MCP
-// relays (overridable in tests).
-var isolatedMCPDrainGrace = isolatedStdoutDrainGrace
-
 type isolatedBridgeConfig struct {
 	HomeDir         string
 	WorkDir         string
@@ -80,19 +76,12 @@ type isolatedMuxStreamHeader struct {
 }
 
 type isolatedStdioRWC struct {
-	r         io.ReadCloser
-	w         io.WriteCloser
-	closeOnce sync.Once
-	closeErr  error
+	io.ReadCloser
+	io.WriteCloser
 }
 
-func (c *isolatedStdioRWC) Read(p []byte) (int, error)  { return c.r.Read(p) }
-func (c *isolatedStdioRWC) Write(p []byte) (int, error) { return c.w.Write(p) }
 func (c *isolatedStdioRWC) Close() error {
-	c.closeOnce.Do(func() {
-		c.closeErr = errors.Join(c.r.Close(), c.w.Close())
-	})
-	return c.closeErr
+	return errors.Join(c.ReadCloser.Close(), c.WriteCloser.Close())
 }
 
 func newIsolatedMuxConfig() *yamux.Config {
@@ -109,7 +98,7 @@ func isolatedMCPSocketPath(mcpDir, serverName string) string {
 }
 
 func validateIsolatedBridgeHandshake(h isolatedBridgeHandshake) error {
-	if strings.TrimSpace(h.ProviderPath) == "" || !filepath.IsAbs(h.ProviderPath) {
+	if !filepath.IsAbs(h.ProviderPath) {
 		return errors.New("provider_path must be an absolute path")
 	}
 	if h.SessionSubdir != "" && !fs.ValidPath(h.SessionSubdir) {
@@ -119,23 +108,15 @@ func validateIsolatedBridgeHandshake(h isolatedBridgeHandshake) error {
 		if !fs.ValidPath(h.CredentialRelPath) {
 			return fmt.Errorf("invalid credential_rel_path %q", h.CredentialRelPath)
 		}
-		if h.SessionSubdir != "" {
-			cleanCred := path.Clean(h.CredentialRelPath)
-			cleanSub := path.Clean(h.SessionSubdir)
-			if cleanCred == cleanSub || strings.HasPrefix(cleanCred, cleanSub+"/") {
-				return errors.New("credential_rel_path must not reside under session_subdir")
-			}
+		if h.SessionSubdir != "" && (h.CredentialRelPath == h.SessionSubdir || strings.HasPrefix(h.CredentialRelPath, h.SessionSubdir+"/")) {
+			return errors.New("credential_rel_path must not reside under session_subdir")
 		}
 	}
 	return nil
 }
 
-// runIsolatedBridgeServer implements container bridge Mode 1: accepts one
-// handshake control stream, stages ephemeral credentials and optional session
-// symlink, serves loopback CONNECT proxy and MCP Unix socket forwarders,
-// accepts one full-duplex provider stream with half-close, kills the child
-// process group on mux close or cancellation, and returns the provider's real
-// exit code.
+// The control stream stages the environment before the provider stream
+// carries stdin and stdout. The bridge exits with the provider's exit code.
 func runIsolatedBridgeServer(ctx context.Context, cfg isolatedBridgeConfig, transport io.ReadWriteCloser, stderr io.Writer) int {
 	signal.Ignore(syscall.SIGPIPE)
 	if stderr == nil {
@@ -146,7 +127,15 @@ func runIsolatedBridgeServer(ctx context.Context, cfg isolatedBridgeConfig, tran
 		_, _ = fmt.Fprintf(stderr, "start isolated mux server: %v\n", err)
 		return 1
 	}
-	defer func() { _ = session.Close() }()
+	var listeners []net.Listener
+	var wg sync.WaitGroup
+	defer func() {
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+		_ = session.Close()
+		wg.Wait()
+	}()
 
 	control, err := acceptStreamWithTimeout(ctx, session, isolatedMuxHandshakeTimeout)
 	if err != nil {
@@ -154,48 +143,24 @@ func runIsolatedBridgeServer(ctx context.Context, cfg isolatedBridgeConfig, tran
 		return 1
 	}
 	_ = control.SetDeadline(time.Now().Add(isolatedMuxHandshakeTimeout))
-	rawHandshake, err := io.ReadAll(io.LimitReader(control, isolatedMuxMaxHandshakeBytes+1))
-	if err != nil || len(rawHandshake) > isolatedMuxMaxHandshakeBytes {
-		writeBridgeAck(control, false, "invalid or oversized control handshake")
-		_ = control.Close()
-		_, _ = fmt.Fprintf(stderr, "read isolated control handshake: %v\n", err)
-		return 1
-	}
 	var handshake isolatedBridgeHandshake
-	dec := json.NewDecoder(bytes.NewReader(rawHandshake))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&handshake); err != nil {
-		writeBridgeAck(control, false, "decode control handshake: "+err.Error())
-		_ = control.Close()
-		_, _ = fmt.Fprintf(stderr, "decode isolated control handshake: %v\n", err)
-		return 1
+	err = readBridgeHandshake(control, &handshake)
+	if err == nil {
+		err = stageBridgeHome(cfg, handshake)
 	}
-	if err := validateIsolatedBridgeHandshake(handshake); err != nil {
-		writeBridgeAck(control, false, err.Error())
-		_ = control.Close()
-		_, _ = fmt.Fprintf(stderr, "validate isolated control handshake: %v\n", err)
-		return 1
+	if err == nil {
+		listeners, err = listenBridgeForwarders(ctx, cfg, handshake.AllowedMCPServers, session, &wg)
 	}
-
-	listeners, proxyAddr, listenerWG, setupErr := setupIsolatedBridgeEnvironment(cfg, handshake, session)
-	closeListeners := func() {
-		for _, ln := range listeners {
-			_ = ln.Close()
-		}
+	ack := isolatedBridgeAck{OK: err == nil}
+	if err != nil {
+		ack.Error = err.Error()
 	}
-	defer func() {
-		closeListeners()
-		_ = session.Close()
-		listenerWG.Wait()
-	}()
-	if setupErr != nil {
-		writeBridgeAck(control, false, setupErr.Error())
-		_ = control.Close()
-		_, _ = fmt.Fprintf(stderr, "prepare isolated container environment: %v\n", setupErr)
-		return 1
-	}
-	writeBridgeAck(control, true, "")
+	ackErr := json.NewEncoder(control).Encode(ack)
 	_ = control.Close()
+	if err := errors.Join(err, ackErr); err != nil {
+		_, _ = fmt.Fprintf(stderr, "prepare isolated container environment: %v\n", err)
+		return 1
+	}
 
 	providerStream, err := acceptStreamWithTimeout(ctx, session, isolatedMuxHandshakeTimeout)
 	if err != nil {
@@ -205,32 +170,17 @@ func runIsolatedBridgeServer(ctx context.Context, cfg isolatedBridgeConfig, tran
 
 	cmd := exec.CommandContext(context.Background(), handshake.ProviderPath, handshake.ProviderArgs...) // #nosec G204 -- trusted host handshake inside isolated container.
 	cmd.Dir = cfg.WorkDir
-	cmd.Env = buildIsolatedProviderEnv(cfg.HomeDir, "http://"+proxyAddr, handshake.ExtraEnv)
+	cmd.Env = buildIsolatedProviderEnv(cfg.HomeDir, "http://"+listeners[0].Addr().String(), handshake.ExtraEnv)
 	if stderr != io.Discard {
 		cmd.Stderr = stderr
 	}
 	cmd.WaitDelay = isolatedStdoutDrainGrace
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	childStdin, err := cmd.StdinPipe()
+	child, err := startBridgeChild(cmd, providerStream)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "open isolated provider stdin: %v\n", err)
-		return 1
-	}
-	childStdoutR, childStdoutW, err := os.Pipe()
-	if err != nil {
-		_ = childStdin.Close()
-		_, _ = fmt.Fprintf(stderr, "open isolated provider stdout: %v\n", err)
-		return 1
-	}
-	cmd.Stdout = childStdoutW
-	if err := cmd.Start(); err != nil {
-		_ = childStdin.Close()
-		_ = childStdoutR.Close()
-		_ = childStdoutW.Close()
 		_, _ = fmt.Fprintf(stderr, "start isolated provider %s: %v\n", handshake.ProviderPath, err)
 		return 1
 	}
-	_ = childStdoutW.Close()
 
 	pgid := cmd.Process.Pid
 	childDone := make(chan struct{})
@@ -248,152 +198,118 @@ func runIsolatedBridgeServer(ctx context.Context, cfg isolatedBridgeConfig, tran
 		killIsolatedChildGroup(pgid, childDone)
 	}()
 
-	stdinDone := make(chan struct{})
-	go func() {
-		defer close(stdinDone)
-		_, _ = io.Copy(childStdin, providerStream)
-		_ = childStdin.Close()
-	}()
-	stdoutDone := make(chan struct{})
-	go func() {
-		defer close(stdoutDone)
-		_, _ = io.Copy(providerStream, childStdoutR)
-		_ = childStdoutR.Close()
-		_ = providerStream.Close()
-	}()
-
 	waitErr := cmd.Wait()
 	close(childDone)
 	<-watchdogDone
-	if muxKilled && !providerProcessGroupDead(pgid) {
+	if muxKilled {
 		ensureIsolatedGroupDead(pgid)
 	}
 
-	select {
-	case <-stdoutDone:
-	case <-session.CloseChan():
-		_ = childStdoutR.Close()
-		<-stdoutDone
-	case <-time.After(isolatedStdoutDrainGrace):
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		_ = childStdoutR.Close()
-		<-stdoutDone
-	}
-
-	closeListeners()
+	child.drain(session.CloseChan(), pgid)
 	_ = session.GoAway()
-	_ = session.Close()
-	<-stdinDone
-	listenerWG.Wait()
 	return exitCodeFromWaitError(waitErr)
 }
 
-func setupIsolatedBridgeEnvironment(cfg isolatedBridgeConfig, handshake isolatedBridgeHandshake, session *yamux.Session) ([]net.Listener, string, *sync.WaitGroup, error) {
-	var wg sync.WaitGroup
+func readBridgeHandshake(control io.Reader, h *isolatedBridgeHandshake) error {
+	data, err := io.ReadAll(io.LimitReader(control, isolatedMuxMaxHandshakeBytes+1))
+	if err != nil {
+		return fmt.Errorf("read control handshake: %w", err)
+	}
+	if len(data) > isolatedMuxMaxHandshakeBytes {
+		return errors.New("oversized control handshake")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(h); err != nil {
+		return fmt.Errorf("decode control handshake: %w", err)
+	}
+	return validateIsolatedBridgeHandshake(*h)
+}
+
+func stageBridgeHome(cfg isolatedBridgeConfig, handshake isolatedBridgeHandshake) error {
 	if handshake.SessionSubdir != "" {
 		linkPath := filepath.Join(cfg.HomeDir, filepath.FromSlash(handshake.SessionSubdir))
 		if err := os.MkdirAll(filepath.Dir(linkPath), 0o700); err != nil {
-			return nil, "", &wg, fmt.Errorf("create session symlink parent: %w", err)
+			return fmt.Errorf("create session symlink parent: %w", err)
 		}
 		if err := os.RemoveAll(linkPath); err != nil {
-			return nil, "", &wg, fmt.Errorf("prepare session symlink target: %w", err)
+			return fmt.Errorf("prepare session symlink target: %w", err)
 		}
 		if err := os.Symlink(cfg.SessionMountDir, linkPath); err != nil {
-			return nil, "", &wg, fmt.Errorf("create session symlink: %w", err)
+			return fmt.Errorf("create session symlink: %w", err)
 		}
 	}
 	if handshake.CredentialRelPath != "" {
 		credPath := filepath.Join(cfg.HomeDir, filepath.FromSlash(handshake.CredentialRelPath))
 		if err := os.MkdirAll(filepath.Dir(credPath), 0o700); err != nil {
-			return nil, "", &wg, fmt.Errorf("create credential parent directory: %w", err)
+			return fmt.Errorf("create credential parent directory: %w", err)
 		}
 		if err := os.WriteFile(credPath, handshake.CredentialBytes, 0o600); err != nil {
-			return nil, "", &wg, fmt.Errorf("write ephemeral credential: %w", err)
+			return fmt.Errorf("write ephemeral credential: %w", err)
 		}
 	}
+	return nil
+}
 
-	var listeners []net.Listener
-	closeAll := func() {
-		for _, ln := range listeners {
-			_ = ln.Close()
-		}
-	}
-
-	proxyAddr := cfg.ProxyListenAddr
-	if proxyAddr == "" {
-		proxyAddr = isolatedProxyListenAddr
-	}
+// Return all opened listeners, even on failure, so the server owns cleanup.
+func listenBridgeForwarders(ctx context.Context, cfg isolatedBridgeConfig, servers []string, session *yamux.Session, wg *sync.WaitGroup) ([]net.Listener, error) {
 	var lc net.ListenConfig
-	proxyLn, err := lc.Listen(context.Background(), "tcp", proxyAddr)
+	addr := cmp.Or(cfg.ProxyListenAddr, isolatedProxyListenAddr)
+	proxy, err := lc.Listen(ctx, "tcp", addr)
 	if err != nil {
-		return nil, "", &wg, fmt.Errorf("listen on loopback CONNECT proxy %s: %w", proxyAddr, err)
+		return nil, fmt.Errorf("listen on loopback CONNECT proxy %s: %w", addr, err)
 	}
-	listeners = append(listeners, proxyLn)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		serveBridgeForwarder(&wg, proxyLn, session, isolatedMuxStreamHeader{Kind: isolatedMuxStreamKindProxy})
-	}()
-
-	if len(handshake.AllowedMCPServers) > 0 {
-		if err := os.MkdirAll(cfg.MCPSocketDir, 0o700); err != nil {
-			closeAll()
-			return nil, "", &wg, fmt.Errorf("create isolated MCP socket directory: %w", err)
-		}
-		seen := make(map[string]struct{}, len(handshake.AllowedMCPServers))
-		for _, name := range handshake.AllowedMCPServers {
-			if _, dup := seen[name]; dup {
-				continue
-			}
-			seen[name] = struct{}{}
-			sockPath := isolatedMCPSocketPath(cfg.MCPSocketDir, name)
-			_ = os.Remove(sockPath)
-			unixLn, listenErr := lc.Listen(context.Background(), "unix", sockPath)
-			if listenErr != nil {
-				closeAll()
-				return nil, "", &wg, fmt.Errorf("listen on isolated MCP socket for %q: %w", name, listenErr)
-			}
-			if chmodErr := os.Chmod(sockPath, 0o600); chmodErr != nil {
-				_ = unixLn.Close()
-				closeAll()
-				return nil, "", &wg, fmt.Errorf("chmod isolated MCP socket for %q: %w", name, chmodErr)
-			}
-			listeners = append(listeners, unixLn)
-			wg.Add(1)
-			go func(ln net.Listener, serverName string) {
-				defer wg.Done()
-				serveBridgeForwarder(&wg, ln, session, isolatedMuxStreamHeader{Kind: isolatedMuxStreamKindMCP, Server: serverName})
-			}(unixLn, name)
-		}
+	listeners := []net.Listener{proxy}
+	wg.Go(func() {
+		serveBridgeForwarder(wg, proxy, session, isolatedMuxStreamHeader{Kind: isolatedMuxStreamKindProxy})
+	})
+	if len(servers) == 0 {
+		return listeners, nil
 	}
-	return listeners, proxyLn.Addr().String(), &wg, nil
+	if err := os.MkdirAll(cfg.MCPSocketDir, 0o700); err != nil {
+		return listeners, fmt.Errorf("create isolated MCP socket directory: %w", err)
+	}
+	seen := make(map[string]bool, len(servers))
+	for _, name := range servers {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		sockPath := isolatedMCPSocketPath(cfg.MCPSocketDir, name)
+		_ = os.Remove(sockPath)
+		ln, err := lc.Listen(ctx, "unix", sockPath)
+		if err != nil {
+			return listeners, fmt.Errorf("listen on isolated MCP socket for %q: %w", name, err)
+		}
+		listeners = append(listeners, ln)
+		if err := os.Chmod(sockPath, 0o600); err != nil {
+			return listeners, fmt.Errorf("chmod isolated MCP socket for %q: %w", name, err)
+		}
+		wg.Go(func() {
+			serveBridgeForwarder(wg, ln, session, isolatedMuxStreamHeader{Kind: isolatedMuxStreamKindMCP, Server: name})
+		})
+	}
+	return listeners, nil
 }
 
 func serveBridgeForwarder(wg *sync.WaitGroup, ln net.Listener, session *yamux.Session, header isolatedMuxStreamHeader) {
-	headerBytes, err := json.Marshal(header)
-	if err != nil {
-		return
-	}
-	headerBytes = append(headerBytes, '\n')
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		wg.Add(1)
-		go func(local net.Conn) {
-			defer wg.Done()
-			defer func() { _ = local.Close() }()
+		wg.Go(func() {
+			defer func() { _ = conn.Close() }()
 			stream, openErr := session.OpenStream()
 			if openErr != nil {
 				return
 			}
 			defer func() { _ = stream.Close() }()
-			if _, writeErr := stream.Write(headerBytes); writeErr != nil {
+			if err := json.NewEncoder(stream).Encode(header); err != nil {
 				return
 			}
-			relayConnsWithIdleTimeout(local, stream, 0)
-		}(conn)
+			relayConnsWithIdleTimeout(conn, stream, 0)
+		})
 	}
 }
 
@@ -501,14 +417,6 @@ func acceptStreamWithTimeout(ctx context.Context, session *yamux.Session, timeou
 	return session.AcceptStreamWithContext(acceptCtx)
 }
 
-func writeBridgeAck(w io.Writer, ok bool, errMsg string) {
-	data, err := json.Marshal(isolatedBridgeAck{OK: ok, Error: errMsg})
-	if err != nil {
-		return
-	}
-	_, _ = w.Write(append(data, '\n'))
-}
-
 // readMuxHeaderLine reads one newline-delimited header line byte-by-byte so no
 // trailing payload bytes are buffered ahead of the caller's stream reader.
 func readMuxHeaderLine(r io.Reader, maxBytes int) ([]byte, error) {
@@ -535,91 +443,67 @@ func readMuxHeaderLine(r io.Reader, maxBytes int) ([]byte, error) {
 type isolatedMuxHost struct {
 	session      *yamux.Session
 	cancel       context.CancelFunc
-	acpStdinRead io.Closer
+	acpStdinRead *os.File
 	wg           sync.WaitGroup
 	closeOnce    sync.Once
 }
 
 func startIsolatedMuxHost(
 	ctx context.Context,
-	muxRead io.ReadCloser,
-	muxWrite io.WriteCloser,
+	transport io.ReadWriteCloser,
 	launch *isolatedProviderLaunch,
 	prompt []byte,
-	useACP bool,
 	providerStdoutWrite io.WriteCloser,
-	acpStdinRead io.ReadCloser,
+	acpStdinRead *os.File,
 	onMuxErr func(error),
 ) (*isolatedMuxHost, error) {
 	muxCtx, cancel := context.WithCancel(ctx)
-	session, err := yamux.Client(&isolatedStdioRWC{r: muxRead, w: muxWrite}, newIsolatedMuxConfig())
+	session, err := yamux.Client(transport, newIsolatedMuxConfig())
 	if err != nil {
 		cancel()
-		_ = muxRead.Close()
-		_ = muxWrite.Close()
+		_ = transport.Close()
 		return nil, fmt.Errorf("start isolated mux client: %w", err)
 	}
 	host := &isolatedMuxHost{session: session, cancel: cancel, acpStdinRead: acpStdinRead}
-	proxy := launch.Proxy
-	if proxy == nil {
-		proxy = newIsolatedConnectProxy(launch.AllowedHost)
-	}
-	allowedMCP := make(map[string]struct{}, len(launch.Handshake.AllowedMCPServers))
-	for _, name := range launch.Handshake.AllowedMCPServers {
-		allowedMCP[name] = struct{}{}
-	}
-
-	host.wg.Add(1)
-	go func() {
-		defer host.wg.Done()
+	host.wg.Go(func() {
 		for {
-			stream, acceptErr := session.AcceptStream()
-			if acceptErr != nil {
+			stream, err := session.AcceptStream()
+			if err != nil {
 				return
 			}
-			host.wg.Add(1)
-			go func(s *yamux.Stream) {
-				defer host.wg.Done()
-				host.handleContainerStream(muxCtx, s, proxy, allowedMCP, launch)
-			}(stream)
+			host.wg.Go(func() { launch.handleContainerStream(muxCtx, stream) })
 		}
-	}()
+	})
 
 	if err := host.performHandshake(launch.Handshake); err != nil {
 		host.close()
-		host.wait()
+		host.wg.Wait()
 		return nil, err
 	}
 
 	providerStream, err := session.OpenStream()
 	if err != nil {
 		host.close()
-		host.wait()
+		host.wg.Wait()
 		return nil, fmt.Errorf("open isolated provider stream: %w", err)
 	}
 
-	host.wg.Add(1)
-	go func() {
-		defer host.wg.Done()
-		if useACP {
-			if acpStdinRead != nil {
-				_, _ = io.Copy(providerStream, acpStdinRead)
-			}
-		} else if len(prompt) > 0 {
+	host.wg.Go(func() {
+		if acpStdinRead != nil {
+			_, _ = io.Copy(providerStream, acpStdinRead)
+		} else {
 			_, _ = providerStream.Write(prompt)
 		}
 		_ = providerStream.Close()
-	}()
+	})
 
-	host.wg.Add(1)
-	go func() {
-		defer host.wg.Done()
+	host.wg.Go(func() {
 		defer func() { _ = providerStdoutWrite.Close() }()
 		_, copyErr := io.Copy(providerStdoutWrite, providerStream)
 		if copyErr != nil && !errors.Is(copyErr, io.EOF) && muxCtx.Err() == nil && onMuxErr != nil {
 			onMuxErr(fmt.Errorf("isolated provider stream closed unexpectedly: %w", copyErr))
 		}
-	}()
+	})
 
 	return host, nil
 }
@@ -630,12 +514,7 @@ func (h *isolatedMuxHost) performHandshake(handshake isolatedBridgeHandshake) er
 		return fmt.Errorf("open isolated control stream: %w", err)
 	}
 	_ = control.SetDeadline(time.Now().Add(isolatedMuxHandshakeTimeout))
-	payload, err := json.Marshal(handshake)
-	if err != nil {
-		_ = control.Close()
-		return fmt.Errorf("encode isolated control handshake: %w", err)
-	}
-	if _, err := control.Write(append(payload, '\n')); err != nil {
+	if err := json.NewEncoder(control).Encode(handshake); err != nil {
 		_ = control.Close()
 		return fmt.Errorf("write isolated control handshake: %w", err)
 	}
@@ -665,106 +544,101 @@ func (h *isolatedMuxHost) performHandshake(handshake isolatedBridgeHandshake) er
 	return nil
 }
 
-func (h *isolatedMuxHost) handleContainerStream(
-	ctx context.Context,
-	stream *yamux.Stream,
-	proxy *isolatedConnectProxy,
-	allowedMCP map[string]struct{},
-	launch *isolatedProviderLaunch,
-) {
+func (launch *isolatedProviderLaunch) handleContainerStream(ctx context.Context, stream *yamux.Stream) {
+	defer func() { _ = stream.Close() }()
 	_ = stream.SetReadDeadline(time.Now().Add(isolatedMuxHeaderTimeout))
 	line, err := readMuxHeaderLine(stream, isolatedMuxMaxHeaderBytes)
-	if err != nil {
-		_ = stream.Close()
+	var hdr isolatedMuxStreamHeader
+	if err != nil || json.Unmarshal(line, &hdr) != nil {
 		return
 	}
 	_ = stream.SetReadDeadline(time.Time{})
-
-	var hdr isolatedMuxStreamHeader
-	if err := json.Unmarshal(line, &hdr); err != nil {
-		_ = stream.Close()
-		return
-	}
 	switch hdr.Kind {
 	case isolatedMuxStreamKindProxy:
-		proxy.handleConn(ctx, stream)
+		launch.Proxy.handleConn(ctx, stream)
 	case isolatedMuxStreamKindMCP:
-		if _, ok := allowedMCP[hdr.Server]; !ok || launch.StagedMCP.Executable == "" {
-			_ = stream.Close()
-			return
+		if launch.StagedMCP.Executable != "" && slices.Contains(launch.Handshake.AllowedMCPServers, hdr.Server) {
+			handleMCPStream(ctx, stream, hdr.Server, launch)
 		}
-		h.handleMCPStream(ctx, stream, hdr.Server, launch)
-	default:
-		_ = stream.Close()
 	}
 }
 
-func (h *isolatedMuxHost) handleMCPStream(ctx context.Context, stream *yamux.Stream, serverName string, launch *isolatedProviderLaunch) {
-	defer func() { _ = stream.Close() }()
-	args := sessionMCPWrapperArgsWithSpec(launch.RunDir, serverName, launch.StagedMCP.SpecPath, launch.StagedMCP.Digest, launch.VerifyMCPHandshake)
+func handleMCPStream(ctx context.Context, stream *yamux.Stream, serverName string, launch *isolatedProviderLaunch) {
+	args := sessionMCPWrapperArgsWithSpec(launch.RunDir, serverName, launch.StagedMCP.SpecPath, launch.StagedMCP.Digest, false)
 	cmd := exec.CommandContext(context.Background(), launch.StagedMCP.Executable, args...) // #nosec G204 -- Agent Layer session MCP wrapper executable.
 	cmd.Env = launch.HostMCPEnv
 	// Leave cmd.Stderr nil so os/exec attaches os.DevNull directly without a
 	// stderr pipe copy goroutine that could block cmd.Wait on inherited fds.
-	cmd.WaitDelay = isolatedMCPDrainGrace
-	mcpStdin, err := cmd.StdinPipe()
+	child, err := startBridgeChild(cmd, stream)
 	if err != nil {
 		return
 	}
-	mcpStdoutR, mcpStdoutW, err := os.Pipe()
-	if err != nil {
-		_ = mcpStdin.Close()
-		return
-	}
-	cmd.Stdout = mcpStdoutW
-	if err := cmd.Start(); err != nil {
-		_ = mcpStdin.Close()
-		_ = mcpStdoutR.Close()
-		_ = mcpStdoutW.Close()
-		return
-	}
-	_ = mcpStdoutW.Close()
-
 	stopCancel := context.AfterFunc(ctx, func() {
 		_ = stream.SetDeadline(time.Now())
 		_ = stream.Close()
-		_ = mcpStdin.Close()
+		_ = child.stdin.Close()
 	})
 	defer stopCancel()
-
-	var stdinWG sync.WaitGroup
-	stdinWG.Add(1)
-	go func() {
-		defer stdinWG.Done()
-		_, _ = io.Copy(mcpStdin, stream)
-		_ = mcpStdin.Close()
-	}()
-	stdoutDone := make(chan struct{})
-	go func() {
-		defer close(stdoutDone)
-		_, _ = io.Copy(stream, mcpStdoutR)
-		_ = mcpStdoutR.Close()
-		halfCloseWrite(stream)
-	}()
-
 	_ = cmd.Wait()
-	drainTimer := time.NewTimer(isolatedMCPDrainGrace)
-	select {
-	case <-stdoutDone:
-	case <-ctx.Done():
-		_ = stream.SetWriteDeadline(time.Now())
-		_ = mcpStdoutR.Close()
-		<-stdoutDone
-	case <-drainTimer.C:
-		_ = stream.SetWriteDeadline(time.Now())
-		_ = mcpStdoutR.Close()
-		<-stdoutDone
+	child.drain(ctx.Done(), 0)
+}
+
+// Own stdout independently of cmd.Wait so a fast exit cannot truncate a
+// response. Descendants may inherit the writer and keep it open after exit.
+type bridgeChild struct {
+	stream                *yamux.Stream
+	stdin                 io.WriteCloser
+	stdout                *os.File
+	stdinDone, stdoutDone chan struct{}
+}
+
+func startBridgeChild(cmd *exec.Cmd, stream *yamux.Stream) (*bridgeChild, error) {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("open stdin: %w", err)
 	}
-	drainTimer.Stop()
-	_ = mcpStdin.Close()
-	_ = stream.SetReadDeadline(time.Now())
-	_ = stream.Close()
-	stdinWG.Wait()
+	r, w, err := os.Pipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("open stdout: %w", err)
+	}
+	cmd.Stdout = w
+	err = cmd.Start()
+	_ = w.Close()
+	if err != nil {
+		_ = stdin.Close()
+		_ = r.Close()
+		return nil, err
+	}
+	child := &bridgeChild{stream: stream, stdin: stdin, stdout: r, stdinDone: make(chan struct{}), stdoutDone: make(chan struct{})}
+	go func() {
+		defer close(child.stdinDone)
+		_, _ = io.Copy(stdin, stream)
+		_ = stdin.Close()
+	}()
+	go func() {
+		defer close(child.stdoutDone)
+		_, _ = io.Copy(stream, r)
+		_ = r.Close()
+		_ = stream.Close()
+	}()
+	return child, nil
+}
+
+func (c *bridgeChild) drain(cancelled <-chan struct{}, containerPGID int) {
+	select {
+	case <-c.stdoutDone:
+	case <-cancelled:
+	case <-time.After(isolatedStdoutDrainGrace):
+		if containerPGID > 0 {
+			_ = syscall.Kill(-containerPGID, syscall.SIGKILL)
+		}
+	}
+	_ = c.stream.SetDeadline(time.Now())
+	_ = c.stdout.Close()
+	_ = c.stdin.Close()
+	<-c.stdoutDone
+	<-c.stdinDone
 }
 
 func (h *isolatedMuxHost) close() {
@@ -778,11 +652,4 @@ func (h *isolatedMuxHost) close() {
 		}
 		_ = h.session.Close()
 	})
-}
-
-func (h *isolatedMuxHost) wait() {
-	if h == nil {
-		return
-	}
-	h.wg.Wait()
 }

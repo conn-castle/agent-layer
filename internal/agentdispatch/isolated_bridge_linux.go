@@ -13,11 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// isolatedBridgeExecutable resolves the running binary path for the container
-// guard. Package tests may override it.
-var isolatedBridgeExecutable = defaultIsolatedBridgeExecutable
-
-func defaultIsolatedBridgeExecutable() (string, error) {
+func isolatedBridgeExecutable() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -60,7 +56,6 @@ func defaultIsolatedBridgeConfig() isolatedBridgeConfig {
 		WorkDir:         isolatedContainerWorkspaceDir,
 		SessionMountDir: isolatedContainerSessionDir,
 		MCPSocketDir:    isolatedContainerMCPDir,
-		ProxyListenAddr: isolatedProxyListenAddr,
 	}
 }
 
@@ -90,5 +85,5 @@ func openNonblockingBridgeStdio(stdin, stdout *os.File) (io.ReadWriteCloser, err
 	if inFile == nil || outFile == nil {
 		return nil, errors.New("wrap nonblocking bridge stdio descriptors")
 	}
-	return &isolatedStdioRWC{r: inFile, w: outFile}, nil
+	return &isolatedStdioRWC{ReadCloser: inFile, WriteCloser: outFile}, nil
 }

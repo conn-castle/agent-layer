@@ -89,12 +89,10 @@ func Start(opts StartOptions) error {
 	if !ok {
 		return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, opts.Agent))
 	}
+	opts.Sandbox = sandbox
 	if sandbox == SandboxIsolated {
-		if err := validateIsolatedProvider(requested.Name); err != nil {
+		if err := validateIsolatedStart(requested.Name, opts.Skill, allowedSkills); err != nil {
 			return err
-		}
-		if strings.TrimSpace(opts.Skill) != "" && (allowedSkills == nil || len(*allowedSkills) == 0) {
-			return exitError(ExitUsage, fmt.Sprintf("--skill %q in isolated dispatch requires --allow-skill", strings.TrimSpace(opts.Skill)))
 		}
 	}
 	allowedSkills, err = validateSessionSkills(nil, requested, allowedSkills, opts.Skill, false)
@@ -179,7 +177,6 @@ func Start(opts StartOptions) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, requestedMaxDepth)
 	runOpts := opts.runOptions(promptText, sessionMCP, allowedSkills)
-	runOpts.Sandbox = sandbox
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
 	runOpts.Env = env
@@ -192,12 +189,9 @@ func Start(opts StartOptions) error {
 	if err := pruneDispatchEvidence(opts.Root, time.Now(), retention); err != nil {
 		return err
 	}
-	var isolatedHomeID string
-	if sandbox == SandboxIsolated {
-		isolatedHomeID, err = newUUID()
-		if err != nil {
-			return wrapExitError(ExitTargetFailure, "allocate isolated session home ID", err)
-		}
+	isolatedHomeID, err := newIsolatedHomeID(opts.Sandbox)
+	if err != nil {
+		return err
 	}
 	run, err := newDispatchRun(opts.Root, target.Name, version, dispatchModeFresh)
 	if err != nil {
@@ -243,7 +237,7 @@ func Start(opts StartOptions) error {
 
 func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer, sessionSkills *[]string) runOptions {
 	return runOptions{
-		Root: o.Root, WorkspaceRoot: o.WorkspaceRoot, WorkDir: o.WorkDir, Model: o.Model, ReasoningEffort: o.ReasoningEffort,
+		Root: o.Root, WorkspaceRoot: o.WorkspaceRoot, WorkDir: o.WorkDir, Sandbox: o.Sandbox, Model: o.Model, ReasoningEffort: o.ReasoningEffort,
 		Skill: o.Skill, Prompt: prompt, SessionMCPServers: sessionMCP, SessionSkills: sessionSkills, RequireKnownSessionSkills: true,
 		LookPath: o.LookPath, VersionLookup: o.VersionLookup,
 	}
@@ -353,14 +347,8 @@ func Continue(opts ContinueOptions) error {
 	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
 		return err
 	}
-	if strings.TrimSpace(opts.Sandbox) != "" {
-		requestedSandbox, sandboxErr := normalizeSandbox(opts.Sandbox)
-		if sandboxErr != nil {
-			return sandboxErr
-		}
-		if requestedSandbox != session.Sandbox {
-			return exitError(ExitUsage, fmt.Sprintf("dispatch conversation %q uses sandbox %q and cannot be continued with %q", session.Name, effectiveSandboxName(session.Sandbox), effectiveSandboxName(requestedSandbox)))
-		}
+	if err := validateContinuationSandbox(opts.Sandbox, session); err != nil {
+		return err
 	}
 	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)
 	if err != nil {

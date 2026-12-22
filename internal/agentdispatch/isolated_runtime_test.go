@@ -26,117 +26,96 @@ import (
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
+func testEchoProxy(t *testing.T, ips ...netip.Addr) *isolatedConnectProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			data, _ := io.ReadAll(conn)
+			_, _ = conn.Write(append([]byte("echo:"), data...))
+			_ = conn.Close()
+		}
+	}()
+	p := newIsolatedConnectProxy("api.anthropic.com")
+	p.lookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		if host != "api.anthropic.com." {
+			return nil, fmt.Errorf("expected absolute DNS name, got %q", host)
+		}
+		return ips, nil
+	}
+	p.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != "93.184.216.34:443" {
+			return nil, fmt.Errorf("unexpected dial target %q", address)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
+	}
+	return p
+}
+
 func TestIsolatedConnectProxy(t *testing.T) {
 	for _, target := range targetRegistry() {
 		if host, err := isolatedAllowedHost(target.Name); err != nil || host == "" {
 			t.Fatalf("provider %s allowed host: %q, %v", target.Name, host, err)
 		}
 	}
-	// Upstream echo server that supports half-close (writes reply after client FIN).
-	upstreamLn, err := net.Listen("tcp", "127.0.0.1:0")
+	const connect = "CONNECT api.anthropic.com:443 HTTP/1.1\r\n"
+	public := netip.MustParseAddr("93.184.216.34")
+	// Send payload with the headers and require a reply after FIN.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	mustNoErr(t, err)
-	t.Cleanup(func() { _ = upstreamLn.Close() })
-	go func() {
-		for {
-			c, aerr := upstreamLn.Accept()
-			if aerr != nil {
-				return
-			}
-			go func(conn net.Conn) {
-				defer func() { _ = conn.Close() }()
-				data, _ := io.ReadAll(conn)
-				_, _ = conn.Write(append([]byte("echo:"), data...))
-			}(c)
-		}
-	}()
-
-	publicIP := netip.MustParseAddr("93.184.216.34")
-	newTestProxy := func(ips []netip.Addr) *isolatedConnectProxy {
-		p := newIsolatedConnectProxy("api.anthropic.com")
-		p.setupTimeout = 2 * time.Second
-		p.idleTimeout = 2 * time.Second
-		p.lookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
-			if host != "api.anthropic.com." {
-				return nil, fmt.Errorf("expected trailing dot host, got %q", host)
-			}
-			return ips, nil
-		}
-		p.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-			if address != net.JoinHostPort(publicIP.String(), "443") {
-				return nil, fmt.Errorf("unexpected dial target %q", address)
-			}
-			return (&net.Dialer{}).DialContext(ctx, network, upstreamLn.Addr().String())
-		}
-		return p
-	}
-	dialProxy := func(t *testing.T, p *isolatedConnectProxy) net.Conn {
-		t.Helper()
-		ln, lerr := net.Listen("tcp", "127.0.0.1:0")
-		mustNoErr(t, lerr)
-		t.Cleanup(func() { _ = ln.Close() })
-		go func() {
-			for {
-				c, aerr := ln.Accept()
-				if aerr != nil {
-					return
-				}
-				go p.handleConn(t.Context(), c)
-			}
-		}()
-		c, derr := net.Dial("tcp", ln.Addr().String())
-		mustNoErr(t, derr)
-		t.Cleanup(func() { _ = c.Close() })
-		return c
-	}
-
-	// Allowed host:443 succeeds with clean half-close relay.
-	conn := dialProxy(t, newTestProxy([]netip.Addr{publicIP}))
-	_, err = io.WriteString(conn, "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n")
+	t.Cleanup(func() { _ = ln.Close() })
+	conn, err := net.Dial("tcp", ln.Addr().String())
 	mustNoErr(t, err)
-	br := bufio.NewReader(conn)
-	status, err := br.ReadString('\n')
+	t.Cleanup(func() { _ = conn.Close() })
+	server, err := ln.Accept()
 	mustNoErr(t, err)
-	if !strings.Contains(status, "200") {
-		t.Fatalf("allowed CONNECT status = %q", status)
-	}
-	_, _ = br.ReadString('\n')
-	_, err = io.WriteString(conn, "hello-half-close")
+	go testEchoProxy(t, public).handleConn(t.Context(), server)
+	mustNoErr(t, conn.SetDeadline(time.Now().Add(3*time.Second)))
+	_, err = io.WriteString(conn, connect+"Host: api.anthropic.com:443\r\n\r\nhello-half-close")
 	mustNoErr(t, err)
 	mustNoErr(t, conn.(*net.TCPConn).CloseWrite())
-	reply, err := io.ReadAll(br)
+	reply, err := io.ReadAll(conn)
 	mustNoErr(t, err)
-	if string(reply) != "echo:hello-half-close" {
+	if string(reply) != "HTTP/1.1 200 Connection Established\r\n\r\necho:hello-half-close" {
 		t.Fatalf("half-close reply = %q", reply)
 	}
 
-	// Reject disallowed host/port/method/header/non-public IPs.
-	cases := []struct {
-		name, req, want string
-		ips             []netip.Addr
-	}{
-		{"other host", "CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n", "403", []netip.Addr{publicIP}},
-		{"wrong port", "CONNECT api.anthropic.com:80 HTTP/1.1\r\nHost: api.anthropic.com:80\r\n\r\n", "403", []netip.Addr{publicIP}},
-		{"host mismatch", "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n", "403", []netip.Addr{publicIP}},
-		{"non-connect", "GET https://api.anthropic.com/ HTTP/1.1\r\nHost: api.anthropic.com\r\n\r\n", "405", []netip.Addr{publicIP}},
-		{"oversized header", "CONNECT api.anthropic.com:443 HTTP/1.1\r\nX-Pad: " + strings.Repeat("a", isolatedProxyMaxHeaderBytes) + "\r\n\r\n", "431", []netip.Addr{publicIP}},
-		{"loopback ipv4", "CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n", "403", []netip.Addr{netip.MustParseAddr("127.0.0.1")}},
-		{"private ipv4", "CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n", "403", []netip.Addr{netip.MustParseAddr("10.0.0.5")}},
-		{"link-local", "CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n", "403", []netip.Addr{netip.MustParseAddr("169.254.169.254")}},
-		{"mapped loopback", "CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n", "403", []netip.Addr{netip.MustParseAddr("::ffff:127.0.0.1")}},
-		{"ipv6 loopback", "CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n", "403", []netip.Addr{netip.MustParseAddr("::1")}},
-		{"multicast", "CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n", "403", []netip.Addr{netip.MustParseAddr("224.0.0.1")}},
-		{"unspecified", "CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n", "403", []netip.Addr{netip.MustParseAddr("0.0.0.0")}},
+	for _, tc := range []struct{ name, req, want string }{
+		{"other host", "CONNECT evil.example:443 HTTP/1.1\r\n\r\n", "403"},
+		{"wrong port", "CONNECT api.anthropic.com:80 HTTP/1.1\r\n\r\n", "403"},
+		{"host mismatch", connect + "Host: evil.example:443\r\n\r\n", "403"},
+		{"non-connect", "GET https://api.anthropic.com/ HTTP/1.1\r\n\r\n", "405"},
+		{"oversized header", connect + "X-Pad: " + strings.Repeat("a", isolatedProxyMaxHeaderBytes) + "\r\n\r\n", "431"},
+		{"unterminated over limit", connect + "X-Pad: " + strings.Repeat("a", isolatedProxyMaxHeaderBytes-len(connect)), "431"},
+		{"body", connect + "Content-Length: 1\r\n\r\n", "400"},
+		{"chunked", connect + "Transfer-Encoding: chunked\r\n\r\n", "400"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkProxyDenial(t, testEchoProxy(t, public), tc.req, tc.want) })
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			c := dialProxy(t, newTestProxy(tc.ips))
-			_, _ = io.WriteString(c, tc.req)
-			line, rerr := bufio.NewReader(c).ReadString('\n')
-			mustNoErr(t, rerr)
-			if !strings.Contains(line, tc.want) {
-				t.Fatalf("status = %q, want %s", line, tc.want)
-			}
+	for _, ip := range []string{"127.0.0.1", "10.0.0.5", "169.254.169.254", "::ffff:127.0.0.1", "::1", "224.0.0.1", "0.0.0.0"} {
+		t.Run(ip, func(t *testing.T) {
+			checkProxyDenial(t, testEchoProxy(t, public, netip.MustParseAddr(ip)), connect+"\r\n", "403")
 		})
+	}
+}
+
+func checkProxyDenial(t *testing.T, p *isolatedConnectProxy, req, want string) {
+	t.Helper()
+	client, server := net.Pipe()
+	defer func() { _ = client.Close() }()
+	mustNoErr(t, client.SetDeadline(time.Now().Add(3*time.Second)))
+	go p.handleConn(t.Context(), server)
+	go func() { _, _ = io.WriteString(client, req) }()
+	line, err := bufio.NewReader(client).ReadString('\n')
+	mustNoErr(t, err)
+	if !strings.HasPrefix(line, "HTTP/1.1 "+want+" ") {
+		t.Fatalf("status = %q, want %s", line, want)
 	}
 }
 
@@ -178,40 +157,46 @@ printf 'prompt=%%s|cred=%%s|link=%%s|mcp=%%s\n' "$prompt" "$cred" "$link" "$mcp"
 exit 7
 `, selfExe, sockPath))
 
-	c2hR, c2hW, err := os.Pipe()
-	mustNoErr(t, err)
-	h2cR, h2cW, err := os.Pipe()
-	mustNoErr(t, err)
-	outR, outW, err := os.Pipe()
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = outR.Close() })
-
 	cfg := isolatedBridgeConfig{HomeDir: homeDir, WorkDir: dir, SessionMountDir: sessDir, MCPSocketDir: mcpDir, ProxyListenAddr: "127.0.0.1:0"}
-	bridgeCode := make(chan int, 1)
-	go func() {
-		bridgeCode <- runIsolatedBridgeServer(t.Context(), cfg, &isolatedStdioRWC{r: h2cR, w: c2hW}, io.Discard)
-	}()
-
-	launch := &isolatedProviderLaunch{
-		Handshake: isolatedBridgeHandshake{ // #nosec G101 -- synthetic test fixture, not a real credential.
-			CredentialRelPath: ".claude/.credentials.json",
-			CredentialBytes:   []byte(`{"ok":true}`),
-			SessionSubdir:     ".claude/projects",
-			ProviderPath:      provider,
-			AllowedMCPServers: []string{"tools"},
-		},
-		AllowedHost: "api.anthropic.com",
-		StagedMCP:   stagedSessionMCP{Executable: fakeAl, SpecPath: "/unused", Digest: "unused"},
-		HostMCPEnv:  os.Environ(),
-		RunDir:      dir,
+	start := func(handshake isolatedBridgeHandshake, wrapper string) (*os.File, func() int) {
+		t.Helper()
+		client, server := net.Pipe()
+		out, writer, err := os.Pipe()
+		mustNoErr(t, err)
+		t.Cleanup(func() { _ = out.Close(); _ = writer.Close() })
+		done := make(chan int, 1)
+		go func() { done <- runIsolatedBridgeServer(t.Context(), cfg, server, os.Stderr) }()
+		launch := &isolatedProviderLaunch{
+			Handshake: handshake, Proxy: newIsolatedConnectProxy("api.anthropic.com"), RunDir: dir, HostMCPEnv: os.Environ(),
+			StagedMCP: stagedSessionMCP{Executable: wrapper, SpecPath: "/unused", Digest: "unused"},
+		}
+		host, err := startIsolatedMuxHost(t.Context(), client, launch, []byte("hello-prompt"), writer, nil, nil)
+		mustNoErr(t, err)
+		stop := sync.OnceValue(func() int {
+			stopped := make(chan int, 1)
+			go func() {
+				host.close()
+				host.wg.Wait()
+				stopped <- <-done
+			}()
+			select {
+			case code := <-stopped:
+				return code
+			case <-time.After(2 * time.Second):
+				t.Error("bridge shutdown timed out")
+				return -1
+			}
+		})
+		t.Cleanup(func() { stop() })
+		return out, stop
 	}
-	host, err := startIsolatedMuxHost(t.Context(), c2hR, h2cW, launch, []byte("hello-prompt"), false, outW, nil, nil)
-	mustNoErr(t, err)
+	outR, stop := start(isolatedBridgeHandshake{ // #nosec G101 -- synthetic credential.
+		CredentialRelPath: ".claude/.credentials.json", CredentialBytes: []byte(`{"ok":true}`),
+		SessionSubdir: ".claude/projects", ProviderPath: provider, AllowedMCPServers: []string{"tools"},
+	}, fakeAl)
 	out, err := io.ReadAll(outR)
 	mustNoErr(t, err)
-	host.close()
-	host.wait()
-	if code := <-bridgeCode; code != 7 {
+	if code := stop(); code != 7 {
 		t.Fatalf("bridge exit code = %d, want 7", code)
 	}
 	want := fmt.Sprintf("prompt=hello-prompt|cred={\"ok\":true}|link=%s|mcp=mcp-reply:ping\n", sessDir)
@@ -228,32 +213,11 @@ exit 7
 	pidFile := filepath.Join(dir, "child.pid")
 	sleeper := filepath.Join(dir, "sleep.sh")
 	writeExecutable(t, sleeper, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nsleep 60\n", pidFile))
-	c2hR2, c2hW2, err := os.Pipe()
-	mustNoErr(t, err)
-	h2cR2, h2cW2, err := os.Pipe()
-	mustNoErr(t, err)
-	outR2, outW2, err := os.Pipe()
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = outR2.Close() })
-	done2 := make(chan int, 1)
-	go func() {
-		done2 <- runIsolatedBridgeServer(t.Context(), cfg, &isolatedStdioRWC{r: h2cR2, w: c2hW2}, io.Discard)
-	}()
-	host2, err := startIsolatedMuxHost(t.Context(), c2hR2, h2cW2, &isolatedProviderLaunch{
-		Handshake:   isolatedBridgeHandshake{ProviderPath: sleeper},
-		AllowedHost: "api.anthropic.com",
-	}, nil, false, outW2, nil, nil)
-	mustNoErr(t, err)
+	_, stopSleeper := start(isolatedBridgeHandshake{ProviderPath: sleeper}, "")
 	waitForTestPath(t, pidFile)
 	pid, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, pidFile)))
 	mustNoErr(t, err)
-	host2.close()
-	host2.wait()
-	select {
-	case <-done2:
-	case <-time.After(3 * time.Second):
-		t.Fatal("bridge did not exit after mux close")
-	}
+	stopSleeper()
 	if !providerProcessGroupDead(pid) {
 		t.Fatalf("child process group %d survived mux close", pid)
 	}
@@ -267,42 +231,27 @@ exit 7
 	exitedMarker := filepath.Join(dir, "mcp-exited")
 	fastMCP := filepath.Join(dir, "fast-mcp")
 	writeExecutable(t, fastMCP, fmt.Sprintf("#!/bin/sh\nread -r _\ncat %q\ntouch %q\n", largeFile, exitedMarker))
-	c2hR3, c2hW3, err := os.Pipe()
-	mustNoErr(t, err)
-	h2cR3, h2cW3, err := os.Pipe()
-	mustNoErr(t, err)
-	outR3, outW3, err := os.Pipe()
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = outR3.Close() })
-	delayedClient := filepath.Join(dir, "delayed-mcp.sh")
-	writeExecutable(t, delayedClient, "#!/bin/sh\nsleep 0.2\nexit 0\n")
-	done3 := make(chan int, 1)
-	go func() {
-		done3 <- runIsolatedBridgeServer(t.Context(), cfg, &isolatedStdioRWC{r: h2cR3, w: c2hW3}, io.Discard)
-	}()
-	host3, err := startIsolatedMuxHost(t.Context(), c2hR3, h2cW3, &isolatedProviderLaunch{
-		Handshake:   isolatedBridgeHandshake{ProviderPath: delayedClient, AllowedMCPServers: []string{"fast"}},
-		AllowedHost: "api.anthropic.com",
-		StagedMCP:   stagedSessionMCP{Executable: fastMCP, SpecPath: "/unused", Digest: "unused"},
-		HostMCPEnv:  os.Environ(),
-		RunDir:      dir,
-	}, nil, false, outW3, nil, nil)
-	mustNoErr(t, err)
-	mcpConn, err := net.Dial("unix", isolatedMCPSocketPath(mcpDir, "fast"))
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = mcpConn.Close() })
-	_, err = io.WriteString(mcpConn, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
-	mustNoErr(t, err)
+	request := func(wrapper string) (net.Conn, func()) {
+		t.Helper()
+		_, stop := start(isolatedBridgeHandshake{ProviderPath: sleeper, AllowedMCPServers: []string{"tools"}}, wrapper)
+		conn, err := net.Dial("unix", sockPath)
+		mustNoErr(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		mustNoErr(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+		_, err = io.WriteString(conn, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+		mustNoErr(t, err)
+		return conn, func() {
+			_ = conn.Close()
+			stop()
+		}
+	}
+	mcpConn, stopFast := request(fastMCP)
 	// Confirm the fast MCP server has written and exited under backpressure before reading.
 	waitForTestPath(t, exitedMarker)
 	time.Sleep(100 * time.Millisecond)
 	gotLarge, err := io.ReadAll(mcpConn)
 	mustNoErr(t, err)
-	_ = mcpConn.Close()
-	_, _ = io.ReadAll(outR3)
-	host3.close()
-	host3.wait()
-	<-done3
+	stopFast()
 	if string(gotLarge) != largePayload {
 		t.Fatalf("delayed MCP read got %d bytes, want %d bytes", len(gotLarge), len(largePayload))
 	}
@@ -310,9 +259,6 @@ exit 7
 	// An MCP server that spawns a long-lived helper in a separate process group
 	// inheriting stdout and stderr must still deliver its reply + EOF within the
 	// drain grace and must not block host shutdown/wait.
-	origDrainGrace := isolatedMCPDrainGrace
-	isolatedMCPDrainGrace = 150 * time.Millisecond
-	t.Cleanup(func() { isolatedMCPDrainGrace = origDrainGrace })
 	helperPIDFile := filepath.Join(dir, "mcp-helper.pid")
 	t.Cleanup(func() {
 		raw, rerr := os.ReadFile(helperPIDFile) // #nosec G304 -- test temp path created above.
@@ -329,67 +275,18 @@ exit 7
 	})
 	inheritedMCP := filepath.Join(dir, "inherited-mcp")
 	writeExecutable(t, inheritedMCP, fmt.Sprintf("#!/bin/sh\nread -r _\nexec env AL_TEST_ISOLATED_BRIDGE=1 %q --test-mcp-inherited-helper %q\n", selfExe, helperPIDFile))
-	c2hR4, c2hW4, err := os.Pipe()
+	inhConn, stopInherited := request(inheritedMCP)
+	reply, err := io.ReadAll(inhConn)
 	mustNoErr(t, err)
-	h2cR4, h2cW4, err := os.Pipe()
-	mustNoErr(t, err)
-	outR4, outW4, err := os.Pipe()
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = outR4.Close() })
-	done4 := make(chan int, 1)
-	go func() {
-		done4 <- runIsolatedBridgeServer(t.Context(), cfg, &isolatedStdioRWC{r: h2cR4, w: c2hW4}, io.Discard)
-	}()
-	host4, err := startIsolatedMuxHost(t.Context(), c2hR4, h2cW4, &isolatedProviderLaunch{
-		Handshake:   isolatedBridgeHandshake{ProviderPath: sleeper, AllowedMCPServers: []string{"inherited"}},
-		AllowedHost: "api.anthropic.com",
-		StagedMCP:   stagedSessionMCP{Executable: inheritedMCP, SpecPath: "/unused", Digest: "unused"},
-		HostMCPEnv:  os.Environ(),
-		RunDir:      dir,
-	}, nil, false, outW4, nil, nil)
-	mustNoErr(t, err)
-	inhConn, err := net.Dial("unix", isolatedMCPSocketPath(mcpDir, "inherited"))
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = inhConn.Close() })
-	_, err = io.WriteString(inhConn, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
-	mustNoErr(t, err)
-	type readResult struct {
-		data []byte
-		err  error
-	}
-	readDone := make(chan readResult, 1)
-	go func() {
-		b, rerr := io.ReadAll(inhConn)
-		readDone <- readResult{data: b, err: rerr}
-	}()
-	select {
-	case rr := <-readDone:
-		mustNoErr(t, rr.err)
-		const wantReply = `{"jsonrpc":"2.0","id":1,"result":"inherited-ok"}` + "\n"
-		if string(rr.data) != wantReply {
-			t.Fatalf("inherited-fd MCP reply = %q, want %q", string(rr.data), wantReply)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("MCP relay hung waiting on inherited stdout/stderr descriptors")
+	if string(reply) != "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"inherited-ok\"}\n" {
+		t.Fatalf("inherited-fd MCP reply = %q", reply)
 	}
 	helperPID, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, helperPIDFile)))
 	mustNoErr(t, err)
 	if providerProcessGroupDead(helperPID) {
 		t.Fatalf("expected separate-pgid helper %d to remain alive holding inherited fds", helperPID)
 	}
-	_ = inhConn.Close()
-	waitDone := make(chan struct{})
-	go func() {
-		host4.close()
-		host4.wait()
-		<-done4
-		close(waitDone)
-	}()
-	select {
-	case <-waitDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("host shutdown/wait hung on separate-pgid MCP helper with inherited fds")
-	}
+	stopInherited()
 	if providerProcessGroupDead(helperPID) {
 		t.Fatalf("expected separate-pgid helper %d to still be alive after bounded shutdown", helperPID)
 	}
@@ -397,8 +294,9 @@ exit 7
 
 func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	writeTestFile(t, filepath.Join(root, ".agent-layer", "skills", "allowed-skill", "SKILL.md"), "---\nname: allowed-skill\ndescription: Allowed\n---\n# Allowed\n", 0o600)
-	writeTestFile(t, filepath.Join(root, ".agent-layer", "skills", "other-skill", "SKILL.md"), "---\nname: other-skill\ndescription: Other\n---\n# Other\n", 0o600)
+	skills := filepath.Join(root, ".agent-layer", "skills")
+	writeSkillFixture(t, skills, "allowed-skill")
+	writeSkillFixture(t, skills, "other-skill")
 	project, err := config.LoadProjectConfig(root)
 	mustNoErr(t, err)
 	homeID, err := newUUID()
@@ -421,9 +319,9 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 		{"--settings", "/run/al-isolated/config/claude-settings.json"},
 		{"--permission-mode", "dontAsk"}, {"--allowedTools", "mcp__my-tool__*"},
 		{"--setting-sources", ""}, {"--session-id", "sess-1"},
+		{"--model", "claude-sonnet"}, {"--effort", "high"},
 	} {
-		idx := slices.Index(args, pair[0])
-		if idx < 0 || idx+1 >= len(args) || args[idx+1] != pair[1] {
+		if !argPairPresent(args, pair[0], pair[1]) {
 			t.Fatalf("missing %q %q in %v", pair[0], pair[1], args)
 		}
 	}
@@ -461,14 +359,13 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	}
 
 	// Resume with --allow-skill mounts only allowlisted skills read-only and uses --setting-sources project.
-	allow := []string{"allowed-skill"}
-	cmd2, err := buildIsolatedClaudeCommand(project, root, os.Environ(), os.Environ(), "", "", true, dispatchModeResume, "sess-1", sessionOverrides{Skills: &allow}, run, img, cred)
+	cmd2, err := buildIsolatedClaudeCommand(project, root, os.Environ(), os.Environ(), "", "", true, dispatchModeResume, "sess-1", sessionOverrides{Skills: skillListPtr("allowed-skill")}, run, img, cred)
 	mustNoErr(t, err)
 	args2 := cmd2.Isolated.Handshake.ProviderArgs
-	if !slices.Contains(args2, "--resume") || slices.Contains(args2, "--disable-slash-commands") {
+	if !argPairPresent(args2, "--resume", "sess-1") || slices.Contains(args2, "--disable-slash-commands") {
 		t.Fatalf("resume with skills args = %v", args2)
 	}
-	if idx := slices.Index(args2, "--setting-sources"); idx < 0 || args2[idx+1] != "project" {
+	if !argPairPresent(args2, "--setting-sources", "project") {
 		t.Fatalf("expected --setting-sources project, got %v", args2)
 	}
 	if !strings.Contains(strings.Join(cmd2.Isolated.CreateArgs, " "), "dst=/workspace/.claude/skills,readonly") {
@@ -479,9 +376,22 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	}
 }
 
-func TestIsolatedTerminationProofAndRunnerLifecycleFakeDocker(t *testing.T) {
-	// 1. Structured container termination proof: docker ps empty vs non-empty vs error,
-	// both with persisted launch fields and with a fenced isolated record lacking any launch fields.
+func isolatedOrphan(t *testing.T, root string) RunRecord {
+	t.Helper()
+	run, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
+	mustNoErr(t, err)
+	_, err = reserveSession(root, run, testDispatchSessionRetention)
+	mustNoErr(t, err)
+	rec := run.Record
+	rec.Sandbox, rec.IsolatedContainerID = SandboxIsolated, "cid-"+rec.ID
+	rec.ProviderLaunchIntent, rec.State = true, dispatchStateRunning
+	rec.SupervisorPID, rec.SupervisorStartIdentity = 99999998, "dead-sup"
+	rec.PID, rec.ProcessGroupID, rec.ProcessStartIdentity = 99999999, 99999999, "dead-proc"
+	mustNoErr(t, writeRunRecord(run.Dir, &rec))
+	return rec
+}
+
+func TestIsolatedTerminationProof(t *testing.T) {
 	for _, tc := range []struct {
 		name, script string
 		withLaunch   bool
@@ -540,39 +450,24 @@ func TestIsolatedTerminationProofAndRunnerLifecycleFakeDocker(t *testing.T) {
 			}
 
 			remoteRoot := writeDispatchRepo(t, dispatchRepoConfig{})
-			remoteOrphan, err := newDispatchRun(remoteRoot, AgentClaude, "2.1.354", dispatchModeFresh)
-			mustNoErr(t, err)
-			remoteSess, err := reserveSession(remoteRoot, remoteOrphan, testDispatchSessionRetention)
-			mustNoErr(t, err)
-			remoteOrphan.Record.Sandbox = SandboxIsolated
-			remoteOrphan.Record.IsolatedContainerID = "cid-" + remoteOrphan.Record.ID
-			remoteOrphan.Record.ProviderLaunchIntent = true
-			remoteOrphan.Record.State = dispatchStateRunning
-			remoteOrphan.Record.SupervisorPID = 99999998
-			remoteOrphan.Record.SupervisorStartIdentity = "dead-sup"
-			remoteOrphan.Record.PID = 99999999
-			remoteOrphan.Record.ProcessGroupID = 99999999
-			remoteOrphan.Record.ProcessStartIdentity = "dead-proc"
-			mustNoErr(t, writeRunRecord(remoteOrphan.Dir, &remoteOrphan.Record))
-
-			recOrphan, err := tryReconcileOrphan(remoteRoot, remoteOrphan.Record)
+			remoteOrphan := isolatedOrphan(t, remoteRoot)
+			recOrphan, err := tryReconcileOrphan(remoteRoot, remoteOrphan)
 			mustNoErr(t, err)
 			if recOrphan.TerminationConfirmed || recOrphan.TerminationObservation != terminationObservationContainerLive {
 				t.Fatalf("reconcile orphan with remote DOCKER_HOST: confirmed=%v obs=%q", recOrphan.TerminationConfirmed, recOrphan.TerminationObservation)
 			}
 			var cancelOut bytes.Buffer
-			cancelErr := Cancel(CancelRequest{Root: remoteRoot, InvocationID: remoteOrphan.Record.ID, Stdout: &cancelOut, Env: os.Environ()})
+			cancelErr := Cancel(CancelRequest{Root: remoteRoot, InvocationID: remoteOrphan.ID, Stdout: &cancelOut, Env: os.Environ()})
 			if cancelErr == nil || !strings.Contains(cancelErr.Error(), "local Docker daemon") {
 				t.Fatalf("Cancel with remote DOCKER_HOST error = %v, want local Docker daemon error", cancelErr)
 			}
-			var cancelRes Result
-			mustNoErr(t, json.Unmarshal(cancelOut.Bytes(), &cancelRes))
+			cancelRes := decodeResultJSON(t, cancelOut.Bytes())
 			if cancelRes.TerminationConfirmed {
 				t.Fatalf("Cancel unexpectedly confirmed termination under remote DOCKER_HOST: %+v", cancelRes)
 			}
-			stillClaimed, err := loadSession(remoteRoot, remoteSess.Name)
+			stillClaimed, err := loadSession(remoteRoot, remoteOrphan.Name)
 			mustNoErr(t, err)
-			if stillClaimed.ActiveRunID != remoteOrphan.Record.ID {
+			if stillClaimed.ActiveRunID != remoteOrphan.ID {
 				t.Fatalf("conversation claim released under remote DOCKER_HOST: %+v", stillClaimed)
 			}
 			if _, err := os.Stat(calledMarker); !os.IsNotExist(err) {
@@ -581,7 +476,7 @@ func TestIsolatedTerminationProofAndRunnerLifecycleFakeDocker(t *testing.T) {
 		})
 	}
 
-	// 2. Host RunRecord JSON omits isolated fields (byte-for-byte compatible).
+	// Host records omit all isolated fields.
 	hostBytes, err := json.Marshal(RunRecord{ID: "id", State: dispatchStateCompleted})
 	mustNoErr(t, err)
 	for _, key := range []string{"sandbox", "isolated_home_id", "isolated_container_id"} {
@@ -589,8 +484,9 @@ func TestIsolatedTerminationProofAndRunnerLifecycleFakeDocker(t *testing.T) {
 			t.Fatalf("host RunRecord unexpectedly serialized %q: %s", key, hostBytes)
 		}
 	}
+}
 
-	// 3. Full runner.go launch-intent, fresh/continuation, cancellation, and orphan recovery with fake docker.
+func TestIsolatedRunnerLifecycleFakeDocker(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	fakeDir := t.TempDir()
 	stateDir := filepath.Join(fakeDir, "docker-state")
@@ -684,37 +580,41 @@ esac
 		fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok-valid","expiresAt":%d,"scopes":["user:inference"]}}`, expMs), 0o600)
 	env := append(os.Environ(), "HOME="+hostHome, "PATH="+testPath(fakeDir))
 
-	// Override ProviderPath inside buildIsolatedClaudeCommand? Instead, run through
-	// executeProviderWithTermination / Start+RunWorker by letting our fake docker's
-	// bridge invoke fakeClaude via a tiny wrapper? Wait: handshake carries /opt/al/bin/claude!
-	// Let's test via executeProvider directly with fakeClaude AND via Start/Continue!
-	// Even cleaner: fake-claude runs via a tiny command override in executeProvider,
-	// OR let's verify Start/Continue persistence + executeProviderWithTermination!
-	var startOut bytes.Buffer
-	mustNoErr(t, Start(StartOptions{
-		Root: root, Agent: AgentClaude, Sandbox: SandboxIsolated, Prompt: "hello",
-		Stdout: &startOut, Env: env, launchWorker: noopTestWorkerLauncher(t),
-	}))
-	var startRes Result
-	mustNoErr(t, json.Unmarshal(startOut.Bytes(), &startRes))
-	rec, err := loadRunRecord(root, startRes.InvocationID)
-	mustNoErr(t, err)
+	// Publish through Start and Continue, then run the real runner with
+	// the fake provider path in place of the image's /opt/al/bin/claude.
+	start := func(prompt string) RunRecord {
+		t.Helper()
+		var out bytes.Buffer
+		mustNoErr(t, Start(StartOptions{
+			Root: root, Agent: AgentClaude, Sandbox: SandboxIsolated, Prompt: prompt,
+			Stdout: &out, Env: env, launchWorker: fakeWorkerLauncher(nil),
+		}))
+		rec, err := loadRunRecord(root, decodeResultJSON(t, out.Bytes()).InvocationID)
+		mustNoErr(t, err)
+		return rec
+	}
+	rec := start("hello")
 	if rec.Sandbox != SandboxIsolated || rec.IsolatedHomeID == "" {
 		t.Fatalf("fresh isolated record missing fields: %+v", rec)
 	}
-	sess, err := loadSession(root, startRes.Handle)
+	sess, err := loadSession(root, rec.Name)
 	mustNoErr(t, err)
 	project, err := config.LoadProjectConfig(root)
 	mustNoErr(t, err)
 	img, cred, err := provisionIsolatedRun(root, rec.ID, AgentClaude, "dev", project, root, env, "")
 	mustNoErr(t, err)
-	run := &dispatchRun{Record: rec, Dir: filepathForRun(root, rec.ID)}
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
+	prepare := func(t *testing.T, rec RunRecord, mode, sid string) (*dispatchRun, providerCommand) {
+		t.Helper()
+		run := &dispatchRun{Record: rec, Dir: filepathForRun(root, rec.ID)}
+		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
+		cmd, err := buildIsolatedClaudeCommand(project, root, env, env, "", "", mode == dispatchModeResume, mode, sid, sessionOverrides{}, run, img, cred)
+		mustNoErr(t, err)
+		cmd.Isolated.Handshake.ProviderPath = fakeClaude
+		return run, cmd
+	}
 	sess.ProviderSessionID, err = newUUID()
 	mustNoErr(t, err)
-	cmd, err := buildIsolatedClaudeCommand(project, root, env, env, "", "", false, dispatchModeFresh, sess.ProviderSessionID, sessionOverrides{}, run, img, cred)
-	mustNoErr(t, err)
-	cmd.Isolated.Handshake.ProviderPath = fakeClaude
+	run, cmd := prepare(t, rec, dispatchModeFresh, sess.ProviderSessionID)
 	res, err := executeProvider(cmd, []byte("hello"), run, root, nil, func(id string) error {
 		sess.ProviderSessionID = id
 		sess.State = sessionStateDurable
@@ -733,25 +633,20 @@ esac
 
 	// Continue rejects mismatched SandboxHost and succeeds inheriting SandboxIsolated.
 	requireDispatchExitCode(t, Continue(ContinueOptions{
-		Root: root, Handle: startRes.Handle, Sandbox: SandboxHost, Prompt: "turn2", Env: env,
+		Root: root, Handle: rec.Name, Sandbox: SandboxHost, Prompt: "turn2", Env: env,
 	}), ExitUsage)
 	var contOut bytes.Buffer
 	mustNoErr(t, Continue(ContinueOptions{
-		Root: root, Handle: startRes.Handle, Prompt: "turn2",
-		Stdout: &contOut, Env: env, launchWorker: noopTestWorkerLauncher(t),
+		Root: root, Handle: rec.Name, Prompt: "turn2",
+		Stdout: &contOut, Env: env, launchWorker: fakeWorkerLauncher(nil),
 	}))
-	var contRes Result
-	mustNoErr(t, json.Unmarshal(contOut.Bytes(), &contRes))
+	contRes := decodeResultJSON(t, contOut.Bytes())
 	rec2, err := loadRunRecord(root, contRes.InvocationID)
 	mustNoErr(t, err)
 	if rec2.Sandbox != SandboxIsolated || rec2.IsolatedHomeID != rec.IsolatedHomeID {
 		t.Fatalf("continuation did not inherit isolated home: %+v", rec2)
 	}
-	run2 := &dispatchRun{Record: rec2, Dir: filepathForRun(root, rec2.ID)}
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run2.Dir) })
-	cmd2, err := buildIsolatedClaudeCommand(project, root, env, env, "", "", true, dispatchModeResume, sess.ProviderSessionID, sessionOverrides{}, run2, img, cred)
-	mustNoErr(t, err)
-	cmd2.Isolated.Handshake.ProviderPath = fakeClaude
+	run2, cmd2 := prepare(t, rec2, dispatchModeResume, sess.ProviderSessionID)
 	res2, err := executeProvider(cmd2, []byte("turn2"), run2, root, nil, func(string) error { return nil })
 	mustNoErr(t, err)
 	if res2.Answer != "resume-ok:turn1-marker" {
@@ -760,20 +655,18 @@ esac
 	mustNoErr(t, completeDispatchSuccess(dispatchExecution{Root: root, Run: run2, Stdout: io.Discard, Stderr: io.Discard}, res2, sess))
 
 	// Cancellation removes the running container and confirms termination.
-	var hangOut bytes.Buffer
-	mustNoErr(t, Start(StartOptions{
-		Root: root, Agent: AgentClaude, Sandbox: SandboxIsolated, Prompt: "HANG",
-		Stdout: &hangOut, Env: env, launchWorker: noopTestWorkerLauncher(t),
-	}))
-	var hangRes Result
-	mustNoErr(t, json.Unmarshal(hangOut.Bytes(), &hangRes))
-	hangRec, err := loadRunRecord(root, hangRes.InvocationID)
-	mustNoErr(t, err)
-	hangRun := &dispatchRun{Record: hangRec, Dir: filepathForRun(root, hangRec.ID)}
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(hangRun.Dir) })
-	hangCmd, err := buildIsolatedClaudeCommand(project, root, env, env, "", "", false, dispatchModeFresh, "sess-hang", sessionOverrides{}, hangRun, img, cred)
-	mustNoErr(t, err)
-	hangCmd.Isolated.Handshake.ProviderPath = fakeClaude
+	cancel := func(t *testing.T, id string) Result {
+		t.Helper()
+		var out bytes.Buffer
+		mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: id, Stdout: &out, Env: env}))
+		res := decodeResultJSON(t, out.Bytes())
+		if !res.TerminationConfirmed || !isolatedContainersAbsent(id) {
+			t.Fatalf("unconfirmed cancellation: %+v", res)
+		}
+		return res
+	}
+	hangRec := start("HANG")
+	hangRun, hangCmd := prepare(t, hangRec, dispatchModeFresh, "sess-hang")
 	execDone := make(chan error, 1)
 	go func() {
 		_, execErr := executeProvider(hangCmd, []byte("HANG"), hangRun, root, nil, func(string) error { return nil })
@@ -781,132 +674,68 @@ esac
 	}()
 	waitForTestPath(t, filepath.Join(stateDir, "cid-"+hangRec.ID+".run"))
 	waitForRunState(t, root, hangRec.ID, dispatchStateRunning, 3*time.Second)
-	var cancelOut bytes.Buffer
-	mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: hangRec.ID, Stdout: &cancelOut, Env: env}))
+	cancelRes := cancel(t, hangRec.ID)
 	<-execDone
-	var cancelRes Result
-	mustNoErr(t, json.Unmarshal(cancelOut.Bytes(), &cancelRes))
-	if !cancelRes.TerminationConfirmed || cancelRes.State != dispatchStateCancelled {
+	if cancelRes.State != dispatchStateCancelled {
 		t.Fatalf("cancel result = %+v", cancelRes)
 	}
-	if !isolatedContainersAbsent(hangRec.ID) {
-		t.Fatal("container still listed after cancellation")
-	}
 
-	// Orphan recovery: dead worker + surviving container stays unconfirmed until Cancel removes it.
-	orphanRun, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
-	mustNoErr(t, err)
-	_, err = reserveSession(root, orphanRun, testDispatchSessionRetention)
-	mustNoErr(t, err)
-	orphanRun.Record.Sandbox = SandboxIsolated
-	orphanRun.Record.IsolatedHomeID = rec.IsolatedHomeID
-	orphanRun.Record.IsolatedContainerID = "cid-" + orphanRun.Record.ID
-	orphanRun.Record.ProviderLaunchIntent = true
-	orphanRun.Record.State = dispatchStateRunning
-	orphanRun.Record.SupervisorPID = 99999998
-	orphanRun.Record.SupervisorStartIdentity = "dead-sup"
-	orphanRun.Record.PID = 99999999
-	orphanRun.Record.ProcessGroupID = 99999999
-	orphanRun.Record.ProcessStartIdentity = "dead-proc"
-	mustNoErr(t, writeRunRecord(orphanRun.Dir, &orphanRun.Record))
-	writeTestFile(t, filepath.Join(stateDir, "cid-"+orphanRun.Record.ID+".run"), orphanRun.Record.ID, 0o600)
-
-	reconciled, err := tryReconcileOrphan(root, orphanRun.Record)
+	orphan := isolatedOrphan(t, root)
+	writeTestFile(t, filepath.Join(stateDir, orphan.IsolatedContainerID+".run"), orphan.ID, 0o600)
+	reconciled, err := tryReconcileOrphan(root, orphan)
 	mustNoErr(t, err)
 	if reconciled.TerminationConfirmed || reconciled.TerminationObservation != terminationObservationContainerLive {
 		t.Fatalf("orphan with live container: confirmed=%v obs=%q", reconciled.TerminationConfirmed, reconciled.TerminationObservation)
 	}
-	var orphanCancelOut bytes.Buffer
-	mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: orphanRun.Record.ID, Stdout: &orphanCancelOut, Env: env}))
-	var orphanCancel Result
-	mustNoErr(t, json.Unmarshal(orphanCancelOut.Bytes(), &orphanCancel))
-	if !orphanCancel.TerminationConfirmed {
-		t.Fatalf("cancel did not remove orphaned container and confirm termination: %+v", orphanCancel)
-	}
+	cancel(t, orphan.ID)
 
-	// Failed docker create after container allocation + failed cleanup propagates
-	// unproven termination; once Docker recovers, Cancel removes the unrecorded container by label.
-	failCreatePath := filepath.Join(stateDir, "fail-create")
-	failRMPath := filepath.Join(stateDir, "fail-rm")
-	createFailRun, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
-	mustNoErr(t, err)
-	createFailRun.Record.Sandbox = SandboxIsolated
-	createFailRun.Record.IsolatedHomeID = rec.IsolatedHomeID
-	mustNoErr(t, writeRunRecord(createFailRun.Dir, &createFailRun.Record))
-	createFailSess, err := reserveSession(root, createFailRun, testDispatchSessionRetention)
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(createFailRun.Dir) })
-	createFailCmd, err := buildIsolatedClaudeCommand(project, root, env, env, "", "", false, dispatchModeFresh, "sess-create-fail", sessionOverrides{}, createFailRun, img, cred)
-	mustNoErr(t, err)
-	writeTestFile(t, failCreatePath, "1", 0o600)
-	writeTestFile(t, failRMPath, "1", 0o600)
-	_, err = executeProvider(createFailCmd, []byte("hello"), createFailRun, root, nil, func(string) error { return nil })
-	var unproven *unprovenProviderTerminationError
-	if !errors.As(err, &unproven) {
-		t.Fatalf("create failure with failed cleanup error = %T (%v), want unprovenProviderTerminationError", err, err)
-	}
-	_ = recordDispatchFailure(dispatchExecution{Root: root, Run: createFailRun, Session: createFailSess}, err)
-	mustNoErr(t, os.Remove(failCreatePath))
-	mustNoErr(t, os.Remove(failRMPath))
-	var createCancelOut bytes.Buffer
-	mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: createFailRun.Record.ID, Stdout: &createCancelOut, Env: env}))
-	var createCancel Result
-	mustNoErr(t, json.Unmarshal(createCancelOut.Bytes(), &createCancel))
-	if !createCancel.TerminationConfirmed || !isolatedContainersAbsent(createFailRun.Record.ID) {
-		t.Fatalf("cancel after create failure did not remove container and confirm: %+v", createCancel)
-	}
-
-	// Failed local cmd.Start + transient rm failure clears ProviderLaunchIntent and
-	// records non-delivery while retaining IsolatedContainerID; once Docker recovers,
-	// Cancel removes the container, confirms termination, and releases the active claim.
-	startFailRun, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
-	mustNoErr(t, err)
-	startFailRun.Record.Sandbox = SandboxIsolated
-	startFailRun.Record.IsolatedHomeID = rec.IsolatedHomeID
-	mustNoErr(t, writeRunRecord(startFailRun.Dir, &startFailRun.Record))
-	startFailSess, err := reserveSession(root, startFailRun, testDispatchSessionRetention)
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(startFailRun.Dir) })
-	startFailCmd, err := buildIsolatedClaudeCommand(project, root, env, env, "", "", false, dispatchModeFresh, "sess-start-fail", sessionOverrides{}, startFailRun, img, cred)
-	mustNoErr(t, err)
-	writeTestFile(t, failRMPath, "1", 0o600)
-	missingDocker := func(_ string, args ...string) *exec.Cmd {
-		return exec.Command(filepath.Join(fakeDir, "no-such-docker"), args...)
-	}
-	_, startErr := executeProvider(startFailCmd, []byte("hello"), startFailRun, root, missingDocker, func(string) error { return nil })
-	if !errors.As(startErr, &unproven) {
-		t.Fatalf("start failure with failed cleanup error = %T (%v), want unprovenProviderTerminationError", startErr, startErr)
-	}
-	_ = recordDispatchFailure(dispatchExecution{Root: root, Run: startFailRun, Session: startFailSess}, startErr)
-	failedRec, err := loadRunRecord(root, startFailRun.Record.ID)
-	mustNoErr(t, err)
-	if failedRec.ProviderLaunchIntent || failedRec.PromptDelivery != promptNotDelivered || failedRec.IsolatedContainerID != "cid-"+startFailRun.Record.ID || failedRec.TerminationConfirmed {
-		t.Fatalf("post-start-failure record = %+v", failedRec)
-	}
-	mustNoErr(t, os.Remove(failRMPath))
-	var startCancelOut bytes.Buffer
-	mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: startFailRun.Record.ID, Stdout: &startCancelOut, Env: env}))
-	var startCancel Result
-	mustNoErr(t, json.Unmarshal(startCancelOut.Bytes(), &startCancel))
-	if !startCancel.TerminationConfirmed || startCancel.PromptDelivery != promptNotDelivered || !isolatedContainersAbsent(startFailRun.Record.ID) {
-		t.Fatalf("cancel after transient start-failure cleanup = %+v", startCancel)
-	}
-	releasedSess, err := loadSession(root, startFailSess.Name)
-	mustNoErr(t, err)
-	if releasedSess.ActiveRunID != "" {
-		t.Fatalf("conversation claim not released after recovery cancel: %+v", releasedSess)
-	}
-}
-
-func noopTestWorkerLauncher(t *testing.T) workerLauncher {
-	t.Helper()
-	return func(_, _, _ string) (launchedWorker, error) {
-		r, w, err := os.Pipe()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
-		return launchedWorker{gate: w, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
+	// Docker may allocate a container without returning an ID. In both
+	// failure cases cleanup must be retried by label before releasing the claim.
+	for _, stage := range []string{"create", "start"} {
+		t.Run(stage, func(t *testing.T) {
+			run, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
+			mustNoErr(t, err)
+			run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, rec.IsolatedHomeID
+			mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+			session, err := reserveSession(root, run, testDispatchSessionRetention)
+			mustNoErr(t, err)
+			run, cmd := prepare(t, run.Record, dispatchModeFresh, "sess-fail")
+			var factory CommandFactory
+			var wantID string
+			if stage == "create" {
+				writeTestFile(t, filepath.Join(stateDir, "fail-create"), "1", 0o600)
+			} else {
+				wantID = "cid-" + run.Record.ID
+				factory = func(_ string, args ...string) *exec.Cmd {
+					return exec.Command(filepath.Join(fakeDir, "no-such-docker"), args...)
+				}
+			}
+			failRM := filepath.Join(stateDir, "fail-rm")
+			writeTestFile(t, failRM, "1", 0o600)
+			_, err = executeProvider(cmd, []byte("hello"), run, root, factory, func(string) error { return nil })
+			var unproven *unprovenProviderTerminationError
+			if !errors.As(err, &unproven) {
+				t.Fatalf("expected unproven termination, got %v", err)
+			}
+			_ = recordDispatchFailure(dispatchExecution{Root: root, Run: run, Session: session}, err)
+			failed, err := loadRunRecord(root, run.Record.ID)
+			mustNoErr(t, err)
+			if failed.ProviderLaunchIntent || failed.IsolatedContainerID != wantID || failed.TerminationConfirmed || (stage == "start" && failed.PromptDelivery != promptNotDelivered) {
+				t.Fatalf("unexpected launch evidence: %+v", failed)
+			}
+			mustNoErr(t, os.Remove(failRM))
+			if stage == "create" {
+				mustNoErr(t, os.Remove(filepath.Join(stateDir, "fail-create")))
+			}
+			if result := cancel(t, failed.ID); stage == "start" && result.PromptDelivery != promptNotDelivered {
+				t.Fatalf("unexpected prompt delivery: %+v", result)
+			}
+			released, err := loadSession(root, session.Name)
+			mustNoErr(t, err)
+			if released.ActiveRunID != "" {
+				t.Fatalf("conversation claim not released after recovery: %+v", released)
+			}
+		})
 	}
 }
 
@@ -940,9 +769,8 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 		}
 		return nil
 	}
-	buildWG.Add(2)
-	go func() { defer buildWG.Done(); alErr = buildGo(alBin, "../../cmd/al") }()
-	go func() { defer buildWG.Done(); probeErr = buildGo(probeBin, probeSrc) }()
+	buildWG.Go(func() { alErr = buildGo(alBin, "../../cmd/al") })
+	probeErr = buildGo(probeBin, probeSrc)
 	buildWG.Wait()
 	mustNoErr(t, alErr)
 	mustNoErr(t, probeErr)
@@ -954,30 +782,7 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	imgID, err := runDocker(t.Context(), nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 	mustNoErr(t, err)
 
-	// Host echo server wired behind the single-host CONNECT proxy for api.anthropic.com:443.
-	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = echoLn.Close() })
-	go func() {
-		for {
-			c, aerr := echoLn.Accept()
-			if aerr != nil {
-				return
-			}
-			go func(conn net.Conn) {
-				defer func() { _ = conn.Close() }()
-				b, _ := io.ReadAll(conn)
-				_, _ = conn.Write(append([]byte("proxied:"), b...))
-			}(c)
-		}
-	}()
-	testProxy := newIsolatedConnectProxy("api.anthropic.com")
-	testProxy.lookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
-	}
-	testProxy.dialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, echoLn.Addr().String())
-	}
+	testProxy := testEchoProxy(t, netip.MustParseAddr("93.184.216.34"))
 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	writeTestFile(t, filepath.Join(root, "HOST_SECRET_FILE.txt"), "do-not-expose", 0o600)
@@ -1061,40 +866,39 @@ func fail(msg string, args ...any) {
 	os.Exit(1)
 }
 
-func connectProxy(req string) (string, net.Conn, *bufio.Reader) {
+func connectProxy(target, status string) (*net.TCPConn, *bufio.Reader) {
 	c, err := net.DialTimeout("tcp", "127.0.0.1:3128", 5*time.Second)
 	if err != nil {
 		fail("dial proxy: %v", err)
 	}
-	if _, err := io.WriteString(c, req); err != nil {
+	c.SetDeadline(time.Now().Add(5*time.Second))
+	if _, err := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target); err != nil {
 		fail("write proxy req: %v", err)
 	}
 	br := bufio.NewReader(c)
 	line, err := br.ReadString('\n')
-	if err != nil {
-		fail("read proxy status: %v", err)
+	if err != nil || !strings.HasPrefix(line, "HTTP/1.1 "+status+" ") {
+		fail("CONNECT %s: %q, %v", target, line, err)
 	}
 	for {
 		h, err := br.ReadString('\n')
-		if err != nil || h == "\r\n" || h == "\n" {
-			break
+		if err != nil {
+			fail("read proxy headers: %v", err)
+		}
+		if h == "\r\n" {
+			return c.(*net.TCPConn), br
 		}
 	}
-	return line, c, br
 }
 
 func main() {
 	promptBytes, _ := io.ReadAll(os.Stdin)
 	prompt := strings.TrimSpace(string(promptBytes))
-	var sid, mode string
-	mode = "fresh"
-	for i := 1; i < len(os.Args); i++ {
-		if os.Args[i] == "--session-id" && i+1 < len(os.Args) {
-			sid = os.Args[i+1]
-		}
-		if os.Args[i] == "--resume" && i+1 < len(os.Args) {
-			sid = os.Args[i+1]
-			mode = "resume"
+	var sid string
+	var resume bool
+	for i := 1; i+1 < len(os.Args); i++ {
+		if os.Args[i] == "--session-id" || os.Args[i] == "--resume" {
+			sid, resume = os.Args[i+1], os.Args[i] == "--resume"
 		}
 	}
 	// 1. Prove --network none: only loopback exists and direct dial fails.
@@ -1131,27 +935,16 @@ func main() {
 		fail("host MCP marker leaked into container env")
 	}
 	// 4. Prove CONNECT proxy denies disallowed host/port and allows api.anthropic.com:443.
-	if st, c, _ := connectProxy("CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n"); !strings.Contains(st, "403") {
-		_ = c.Close()
-		fail("evil host status = %q", st)
-	} else {
+	for _, target := range []string{"evil.example:443", "api.anthropic.com:80"} {
+		c, _ := connectProxy(target, "403")
 		_ = c.Close()
 	}
-	if st, c, _ := connectProxy("CONNECT api.anthropic.com:80 HTTP/1.1\r\nHost: api.anthropic.com:80\r\n\r\n"); !strings.Contains(st, "403") {
-		_ = c.Close()
-		fail("port 80 status = %q", st)
-	} else {
-		_ = c.Close()
-	}
-	st, c, br := connectProxy("CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n")
-	if !strings.Contains(st, "200") {
-		fail("allowed host status = %q", st)
-	}
+	c, br := connectProxy("api.anthropic.com:443", "200")
 	_, _ = io.WriteString(c, "ping-tls")
-	_ = c.(*net.TCPConn).CloseWrite()
+	_ = c.CloseWrite()
 	echoed, _ := io.ReadAll(br)
 	_ = c.Close()
-	if string(echoed) != "proxied:ping-tls" {
+	if string(echoed) != "echo:ping-tls" {
 		fail("proxy tunnel reply = %q", echoed)
 	}
 	// 5. Prove MCP round-trip through /run/al-isolated/config/claude-mcp.json -> --mcp-socket -> host al __dispatch-session-mcp.
@@ -1178,7 +971,7 @@ func main() {
 	// 6. Verify fresh persistence and resume visibility.
 	markerPath := filepath.Join(os.Getenv("HOME"), ".claude", "projects", "turn1.txt")
 	ans := "turn1-verified"
-	if mode == "fresh" {
+	if !resume {
 		if err := os.WriteFile(markerPath, []byte("persisted-across-turns\n"), 0o600); err != nil {
 			fail("write session marker: %v", err)
 		}

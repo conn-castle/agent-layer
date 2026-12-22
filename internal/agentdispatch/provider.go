@@ -331,19 +331,15 @@ func buildProviderCommandForSession(
 	}
 }
 
-func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
+// claudeSessionCommand builds only the flags shared by host and isolated
+// Claude. Each launcher supplies its own environment, tools and permissions.
+func claudeSessionCommand(command providerCommand, project *config.ProjectConfig, model, effort string, targetPinned bool, mode, sessionID, version string) (providerCommand, error) {
 	if err := requireFreshSessionID("Claude", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
-	lineage, err := claudeLineageSupported(run.Record.ProviderVersion)
+	lineage, err := claudeLineageSupported(version)
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
-	}
-	// Claude can discover MCP servers before --print reads project settings.
-	// Session MCP staging uses the original dispatch environment below.
-	claudeEnv, err := applyClaudeDispatchEnv(command.Env, project.Config.Agents.Claude.AgentSpecific)
-	if err != nil {
-		return providerCommand{}, err
 	}
 	args := []string{"--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if lineage {
@@ -360,6 +356,24 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	args = appendFlag(args, "--effort", resolvedEffort)
 	command.Model = resolvedModel
 	command.Effort = resolvedEffort
+	command.Args = args
+	command.SessionID = sessionID
+	command.ClaudeLineage = lineage
+	return command, nil
+}
+
+func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
+	command, err := claudeSessionCommand(command, project, model, effort, targetPinned, mode, sessionID, run.Record.ProviderVersion)
+	if err != nil {
+		return providerCommand{}, err
+	}
+	args := command.Args
+	// Claude can discover MCP servers before --print reads project settings.
+	// Session MCP staging uses the original dispatch environment below.
+	claudeEnv, err := applyClaudeDispatchEnv(command.Env, project.Config.Agents.Claude.AgentSpecific)
+	if err != nil {
+		return providerCommand{}, err
+	}
 	if len(overrides.MCP) > 0 {
 		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
@@ -414,8 +428,6 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	command.Env = claude.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), claudeEnv, project.Config.Agents.Claude, diagnostics)
 	command.Env = clients.UnsetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv)
 	command.Env = clients.SetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv, claudePrintBackgroundWaitCeilingValue)
-	command.SessionID = sessionID
-	command.ClaudeLineage = lineage
 	return command, nil
 }
 

@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/hashicorp/yamux"
 )
 
 const (
@@ -47,43 +45,28 @@ func isolatedAllowedHost(agent string) (string, error) {
 // isIsolatedPublicIP rejects any non-public address using Go's netip.Addr
 // classification without hand-rolled prefix tables.
 func isIsolatedPublicIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsValid() || ip.Zone() != "" {
-		return false
-	}
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() || ip.IsUnspecified() {
-		return false
-	}
-	return true
+	// Global unicast excludes invalid, unspecified, loopback, multicast and
+	// link-local addresses, but includes private networks.
+	return ip.Zone() == "" && ip.IsGlobalUnicast() && !ip.IsPrivate()
 }
 
 // isolatedConnectProxy is a minimal host-side HTTP CONNECT tunnel proxy that
 // allows opaque TLS connections to exactly one hardcoded destination host on
 // port 443.
 type isolatedConnectProxy struct {
-	allowedHost    string
-	maxHeaderBytes int
-	setupTimeout   time.Duration
-	dialTimeout    time.Duration
-	idleTimeout    time.Duration
-	lookupNetIP    func(ctx context.Context, network, host string) ([]netip.Addr, error)
-	dialContext    func(ctx context.Context, network, address string) (net.Conn, error)
-	sem            chan struct{}
+	allowedHost string
+	lookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
+	dialContext func(ctx context.Context, network, address string) (net.Conn, error)
+	sem         chan struct{}
 }
 
 func newIsolatedConnectProxy(allowedHost string) *isolatedConnectProxy {
 	dialer := &net.Dialer{Timeout: isolatedProxyDialTimeout, KeepAlive: 30 * time.Second}
 	return &isolatedConnectProxy{
-		allowedHost:    allowedHost,
-		maxHeaderBytes: isolatedProxyMaxHeaderBytes,
-		setupTimeout:   isolatedProxySetupTimeout,
-		dialTimeout:    isolatedProxyDialTimeout,
-		idleTimeout:    isolatedProxyIdleTimeout,
-		lookupNetIP:    net.DefaultResolver.LookupNetIP,
-		dialContext:    dialer.DialContext,
-		sem:            make(chan struct{}, isolatedProxyMaxTunnels),
+		allowedHost: allowedHost,
+		lookupNetIP: net.DefaultResolver.LookupNetIP,
+		dialContext: dialer.DialContext,
+		sem:         make(chan struct{}, isolatedProxyMaxTunnels),
 	}
 }
 
@@ -103,15 +86,12 @@ func (p *isolatedConnectProxy) handleConn(ctx context.Context, client net.Conn) 
 	})
 	defer stopClient()
 
-	if p.setupTimeout > 0 {
-		_ = client.SetDeadline(time.Now().Add(p.setupTimeout))
-	}
-	br := bufio.NewReaderSize(client, 4096)
-	status, err := p.readAndValidateConnect(br)
-	if err != nil {
-		if status != "" {
-			writeConnectResponse(client, status)
-		}
+	_ = client.SetDeadline(time.Now().Add(isolatedProxySetupTimeout))
+	// Bound the entire request, including read-ahead on an unterminated
+	// line. Any buffered tunnel payload is forwarded before direct relay.
+	br := bufio.NewReaderSize(io.LimitReader(client, isolatedProxyMaxHeaderBytes+1), isolatedProxyMaxHeaderBytes)
+	if status := p.validateConnect(br); status != "" {
+		writeConnectResponse(client, status)
 		return
 	}
 
@@ -136,88 +116,73 @@ func (p *isolatedConnectProxy) handleConn(ctx context.Context, client net.Conn) 
 			return
 		}
 	}
-	relayConnsWithIdleTimeout(client, upstream, p.idleTimeout)
+	relayConnsWithIdleTimeout(client, upstream, isolatedProxyIdleTimeout)
 }
 
-func (p *isolatedConnectProxy) readAndValidateConnect(br *bufio.Reader) (string, error) {
-	remaining := p.maxHeaderBytes
-	if remaining <= 0 {
-		remaining = isolatedProxyMaxHeaderBytes
+func (p *isolatedConnectProxy) validateConnect(br *bufio.Reader) string {
+	remaining := isolatedProxyMaxHeaderBytes
+	readLine := func() (string, string) {
+		line, err := br.ReadSlice('\n')
+		remaining -= len(line)
+		if remaining < 0 || errors.Is(err, bufio.ErrBufferFull) {
+			return "", "431 Request Header Fields Too Large"
+		}
+		if err != nil {
+			return "", httpStatusBadRequest
+		}
+		return strings.TrimSuffix(string(line[:len(line)-1]), "\r"), ""
 	}
-	reqLine, tooLarge, err := readBoundedHTTPLine(br, &remaining)
-	if err != nil {
-		return httpStatusBadRequest, err
-	}
-	if tooLarge {
-		return "431 Request Header Fields Too Large", errors.New("CONNECT request line too large")
+	reqLine, status := readLine()
+	if status != "" {
+		return status
 	}
 	parts := strings.Split(reqLine, " ")
-	if len(parts) != 3 {
-		return httpStatusBadRequest, errors.New("malformed CONNECT request line")
+	if len(parts) != 3 || (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0") {
+		return httpStatusBadRequest
 	}
-	method, target, proto := parts[0], parts[1], parts[2]
-	if proto != "HTTP/1.1" && proto != "HTTP/1.0" {
-		return httpStatusBadRequest, errors.New("unsupported HTTP version")
-	}
-	if method != "CONNECT" {
-		return "405 Method Not Allowed", errors.New("method not allowed")
+	if parts[0] != "CONNECT" {
+		return "405 Method Not Allowed"
 	}
 
 	var hostHeader string
 	for {
-		line, lineTooLarge, lineErr := readBoundedHTTPLine(br, &remaining)
-		if lineErr != nil {
-			return httpStatusBadRequest, lineErr
-		}
-		if lineTooLarge {
-			return "431 Request Header Fields Too Large", errors.New("CONNECT headers too large")
+		line, status := readLine()
+		if status != "" {
+			return status
 		}
 		if line == "" {
 			break
 		}
 		name, value, ok := strings.Cut(line, ":")
 		if !ok || strings.TrimSpace(name) == "" {
-			return httpStatusBadRequest, errors.New("malformed HTTP header")
+			return httpStatusBadRequest
 		}
 		trimmedValue := strings.TrimSpace(value)
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "transfer-encoding":
-			return httpStatusBadRequest, errors.New("transfer-encoding not allowed on CONNECT")
+			return httpStatusBadRequest
 		case "content-length":
 			if trimmedValue != "0" {
-				return httpStatusBadRequest, errors.New("request body not allowed on CONNECT")
+				return httpStatusBadRequest
 			}
 		case "host":
 			hostHeader = trimmedValue
 		}
 	}
 
-	if !p.allowedTarget(target) {
-		return httpStatusForbidden, fmt.Errorf("destination %q is not allowed", target)
+	authority := net.JoinHostPort(p.allowedHost, isolatedProxyPort)
+	host, port, err := net.SplitHostPort(parts[1])
+	if err != nil || port != isolatedProxyPort || !strings.EqualFold(host, p.allowedHost) {
+		return httpStatusForbidden
 	}
-	if hostHeader != "" && !strings.EqualFold(hostHeader, p.allowedHost) && !strings.EqualFold(hostHeader, net.JoinHostPort(p.allowedHost, isolatedProxyPort)) {
-		return httpStatusForbidden, fmt.Errorf("host header %q does not match allowed destination", hostHeader)
+	if hostHeader != "" && !strings.EqualFold(hostHeader, p.allowedHost) && !strings.EqualFold(hostHeader, authority) {
+		return httpStatusForbidden
 	}
-	return "", nil
-}
-
-func (p *isolatedConnectProxy) allowedTarget(target string) bool {
-	if target == "" || strings.ContainsAny(target, " \t\r\n/@") {
-		return false
-	}
-	host, port, err := net.SplitHostPort(target)
-	if err != nil || port != isolatedProxyPort {
-		return false
-	}
-	return strings.EqualFold(host, p.allowedHost)
+	return ""
 }
 
 func (p *isolatedConnectProxy) dialAllowedHost(ctx context.Context) (net.Conn, string) {
-	dialTimeout := p.dialTimeout
-	if dialTimeout <= 0 {
-		dialTimeout = isolatedProxyDialTimeout
-	}
-	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
+	dialCtx, cancel := context.WithTimeout(ctx, isolatedProxyDialTimeout)
 	defer cancel()
 
 	// Resolve with a trailing dot so host search domains cannot redirect DNS.
@@ -225,18 +190,17 @@ func (p *isolatedConnectProxy) dialAllowedHost(ctx context.Context) (net.Conn, s
 	if err != nil || len(addrs) == 0 {
 		return nil, "502 Bad Gateway"
 	}
-	validated := make([]netip.Addr, 0, len(addrs))
+	// Reject the entire answer before dialing any address.
 	for _, addr := range addrs {
 		if !isIsolatedPublicIP(addr) {
 			return nil, httpStatusForbidden
 		}
-		validated = append(validated, addr.Unmap())
 	}
-	for _, ip := range validated {
+	for _, ip := range addrs {
 		if dialCtx.Err() != nil {
 			break
 		}
-		conn, dialErr := p.dialContext(dialCtx, "tcp", net.JoinHostPort(ip.String(), isolatedProxyPort))
+		conn, dialErr := p.dialContext(dialCtx, "tcp", net.JoinHostPort(ip.Unmap().String(), isolatedProxyPort))
 		if dialErr == nil {
 			return conn, ""
 		}
@@ -244,43 +208,17 @@ func (p *isolatedConnectProxy) dialAllowedHost(ctx context.Context) (net.Conn, s
 	return nil, "502 Bad Gateway"
 }
 
-func readBoundedHTTPLine(br *bufio.Reader, remaining *int) (string, bool, error) {
-	var buf []byte
-	for {
-		b, err := br.ReadByte()
-		if err != nil {
-			return "", false, err
-		}
-		*remaining--
-		if *remaining < 0 {
-			return "", true, nil
-		}
-		if b == '\n' {
-			if len(buf) > 0 && buf[len(buf)-1] == '\r' {
-				buf = buf[:len(buf)-1]
-			}
-			return string(buf), false, nil
-		}
-		buf = append(buf, b)
-	}
-}
-
 func writeConnectResponse(w io.Writer, status string) {
 	_, _ = io.WriteString(w, "HTTP/1.1 "+status+"\r\nConnection: close\r\n\r\n")
 }
 
-func halfCloseWrite(c any) {
+func halfCloseWrite(c net.Conn) {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
 		return
 	}
-	if ys, ok := c.(*yamux.Stream); ok {
-		_ = ys.Close()
-		return
-	}
-	if cl, ok := c.(io.Closer); ok {
-		_ = cl.Close()
-	}
+	// yamux.Stream.Close sends FIN while leaving the read side open.
+	_ = c.Close()
 }
 
 // relayConnsWithIdleTimeout bidirectionally copies bytes between a and b,
@@ -304,7 +242,6 @@ func relayConnsWithIdleTimeout(a, b net.Conn, idle time.Duration) {
 	bump()
 	var wg sync.WaitGroup
 	copyDir := func(dst, src net.Conn) {
-		defer wg.Done()
 		buf := make([]byte, 32*1024)
 		for {
 			n, rerr := src.Read(buf)
@@ -326,9 +263,8 @@ func relayConnsWithIdleTimeout(a, b net.Conn, idle time.Duration) {
 			}
 		}
 	}
-	wg.Add(2)
-	go copyDir(b, a)
-	go copyDir(a, b)
+	wg.Go(func() { copyDir(b, a) })
+	copyDir(a, b)
 	wg.Wait()
 	_ = a.Close()
 	_ = b.Close()

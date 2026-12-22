@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -45,14 +46,12 @@ const (
 // handshake, proxy destination, and host session MCP metadata for one isolated
 // invocation executed by runner.go.
 type isolatedProviderLaunch struct {
-	CreateArgs         []string
-	Handshake          isolatedBridgeHandshake
-	AllowedHost        string
-	StagedMCP          stagedSessionMCP
-	HostMCPEnv         []string
-	RunDir             string
-	VerifyMCPHandshake bool
-	Proxy              *isolatedConnectProxy
+	CreateArgs []string
+	Handshake  isolatedBridgeHandshake
+	StagedMCP  stagedSessionMCP
+	HostMCPEnv []string
+	RunDir     string
+	Proxy      *isolatedConnectProxy
 }
 
 func normalizeSandbox(raw string) (string, error) {
@@ -66,18 +65,40 @@ func normalizeSandbox(raw string) (string, error) {
 	}
 }
 
-func effectiveSandboxName(sandbox string) string {
-	if sandbox == SandboxIsolated {
-		return SandboxIsolated
+func validateContinuationSandbox(raw string, session Session) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
 	}
-	return SandboxHost
+	requested, err := normalizeSandbox(raw)
+	if err != nil {
+		return err
+	}
+	if requested != session.Sandbox {
+		return exitError(ExitUsage, fmt.Sprintf("dispatch conversation %q uses sandbox %q and cannot be continued with %q",
+			session.Name, cmp.Or(session.Sandbox, SandboxHost), cmp.Or(requested, SandboxHost)))
+	}
+	return nil
 }
 
-func validateIsolatedProvider(agent string) error {
+func validateIsolatedStart(agent, skill string, allowed *[]string) error {
 	if agent != AgentClaude {
 		return exitError(ExitUsage, fmt.Sprintf("isolated dispatch is not yet supported for %s", agent))
 	}
+	if skill = strings.TrimSpace(skill); skill != "" && (allowed == nil || len(*allowed) == 0) {
+		return exitError(ExitUsage, fmt.Sprintf("--skill %q in isolated dispatch requires --allow-skill", skill))
+	}
 	return nil
+}
+
+func newIsolatedHomeID(sandbox string) (string, error) {
+	if sandbox != SandboxIsolated {
+		return "", nil
+	}
+	id, err := newUUID()
+	if err != nil {
+		return "", wrapExitError(ExitTargetFailure, "allocate isolated session home ID", err)
+	}
+	return id, nil
 }
 
 func isolatedPinnedProviderVersion(agent string) (string, error) {
@@ -171,18 +192,19 @@ func ensureIsolatedSessionDir(root, homeID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
-		return "", wrapExitError(ExitConfig, "create isolated sessions directory", err)
-	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", wrapExitError(ExitConfig, "create isolated session directory", err)
 	}
+	return prepareIsolatedMount(dir, "session")
+}
+
+func prepareIsolatedMount(dir, name string) (string, error) {
 	if err := chownForRootLinuxContainer(dir); err != nil {
-		return "", wrapExitError(ExitConfig, "prepare isolated session directory ownership", err)
+		return "", wrapExitError(ExitConfig, "prepare isolated "+name+" ownership", err)
 	}
 	resolved, err := resolvePathThroughExistingAncestors(dir)
 	if err != nil {
-		return "", wrapExitError(ExitConfig, "resolve isolated session directory", err)
+		return "", wrapExitError(ExitConfig, "resolve isolated "+name+" directory", err)
 	}
 	return resolved, nil
 }
@@ -195,7 +217,7 @@ func removeIsolatedSessionDir(root, homeID string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.RemoveAll(dir); err != nil {
 		return wrapExitError(ExitConfig, "remove expired isolated session directory", err)
 	}
 	return nil
@@ -227,7 +249,7 @@ func createIsolatedContainer(ctx context.Context, createArgs []string) (string, 
 		return "", err
 	}
 	fields := strings.Fields(out)
-	if len(fields) != 1 || fields[0] == "" {
+	if len(fields) != 1 {
 		return "", fmt.Errorf("docker create returned unexpected container ID %q", out)
 	}
 	return fields[0], nil
@@ -290,10 +312,6 @@ func ensureIsolatedContainersRemoved(runID string) error {
 	return nil
 }
 
-func isIsolatedRun(record RunRecord) bool {
-	return record.Sandbox == SandboxIsolated
-}
-
 // provisionIsolatedRun ensures the pinned provider image exists first, and
 // selects the stripped subscription credential only after image provisioning
 // finishes so token freshness is never stale at container launch.
@@ -308,8 +326,6 @@ func provisionIsolatedRun(
 		return isolatedImage{}, quota.IsolatedCredential{}, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stopWatch := make(chan struct{})
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
@@ -317,7 +333,7 @@ func provisionIsolatedRun(
 		defer ticker.Stop()
 		for {
 			select {
-			case <-stopWatch:
+			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				if dispatchLaunchRefused(root, runID) != nil {
@@ -328,7 +344,7 @@ func provisionIsolatedRun(
 		}
 	}()
 	defer func() {
-		close(stopWatch)
+		cancel()
 		<-watchDone
 	}()
 
@@ -379,20 +395,14 @@ func buildIsolatedClaudeCommand(
 	image isolatedImage,
 	cred quota.IsolatedCredential,
 ) (providerCommand, error) {
-	if err := requireFreshSessionID("Claude", mode, sessionID); err != nil {
-		return providerCommand{}, err
-	}
-	lineage, err := claudeLineageSupported(run.Record.ProviderVersion)
+	command, err := claudeSessionCommand(providerCommand{Provider: AgentClaude, RunMode: mode}, project, model, effort, targetPinned, mode, sessionID, run.Record.ProviderVersion)
 	if err != nil {
-		return providerCommand{}, exitError(ExitConfig, err.Error())
+		return providerCommand{}, err
 	}
 	allowedHost, err := isolatedAllowedHost(AgentClaude)
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
 	}
-
-	resolvedModel := resolveSetting(model, project.Config.Agents.Claude.Model, !targetPinned)
-	resolvedEffort := resolveSetting(effort, project.Config.Agents.Claude.ReasoningEffort, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Claude.AgentSpecific, "effortLevel"))
 
 	var staged stagedSessionMCP
 	if len(overrides.MCP) > 0 {
@@ -409,25 +419,16 @@ func buildIsolatedClaudeCommand(
 	if err != nil {
 		return providerCommand{}, err
 	}
-	var sessionDir string
+	var sessionDir, sessionSubdir string
 	if run.Record.IsolatedHomeID != "" {
+		sessionSubdir = isolatedClaudeSessionSubdir
 		sessionDir, err = ensureIsolatedSessionDir(project.Root, run.Record.IsolatedHomeID)
 		if err != nil {
 			return providerCommand{}, err
 		}
 	}
 
-	claudeArgs := []string{"--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
-	if lineage {
-		claudeArgs = append(claudeArgs, "--forward-subagent-text")
-	}
-	if mode == dispatchModeResume {
-		claudeArgs = append(claudeArgs, "--resume", sessionID)
-	} else {
-		claudeArgs = append(claudeArgs, "--session-id", sessionID)
-	}
-	claudeArgs = appendFlag(claudeArgs, "--model", resolvedModel)
-	claudeArgs = appendFlag(claudeArgs, "--effort", resolvedEffort)
+	claudeArgs := command.Args
 	claudeArgs = append(claudeArgs,
 		"--tools", "",
 		"--strict-mcp-config",
@@ -446,48 +447,32 @@ func buildIsolatedClaudeCommand(
 		claudeArgs = append(claudeArgs, "--setting-sources", "project")
 	}
 
-	var sessionSubdir string
-	if sessionDir != "" {
-		sessionSubdir = isolatedClaudeSessionSubdir
-	}
 	createArgs := buildIsolatedCreateArgs(run.Record.ID, run.Record.Attempt, image.ImageID, sessionDir, configDir, skillsDir)
-	return providerCommand{
-		Path:              "docker",
-		Args:              []string{"start", "-ai", ""},
-		Env:               hostEnv,
-		WorkDir:           project.Root,
-		SessionID:         sessionID,
-		Provider:          AgentClaude,
-		RunMode:           mode,
-		Model:             resolvedModel,
-		Effort:            resolvedEffort,
-		ClaudeLineage:     lineage,
-		SessionMCPServers: mcpNames,
-		Isolated: &isolatedProviderLaunch{
-			CreateArgs: createArgs,
-			Handshake: isolatedBridgeHandshake{
-				CredentialRelPath: cred.RelativePath,
-				CredentialBytes:   cred.Bytes(),
-				SessionSubdir:     sessionSubdir,
-				ProviderPath:      "/opt/al/bin/" + AgentClaude,
-				ProviderArgs:      claudeArgs,
-				ExtraEnv: []string{
-					claudePrintBackgroundWaitCeilingEnv + "=" + claudePrintBackgroundWaitCeilingValue,
-					claudeDisableNonEssentialEnv + "=1",
-				},
-				AllowedMCPServers: mcpNames,
+	command.Path = "docker"
+	command.Args = []string{"start", "-ai"}
+	command.Env = hostEnv
+	command.WorkDir = project.Root
+	command.SessionMCPServers = mcpNames
+	command.Isolated = &isolatedProviderLaunch{
+		CreateArgs: createArgs,
+		Handshake: isolatedBridgeHandshake{
+			CredentialRelPath: cred.RelativePath,
+			CredentialBytes:   cred.Bytes(),
+			SessionSubdir:     sessionSubdir,
+			ProviderPath:      "/opt/al/bin/" + AgentClaude,
+			ProviderArgs:      claudeArgs,
+			ExtraEnv: []string{
+				claudePrintBackgroundWaitCeilingEnv + "=" + claudePrintBackgroundWaitCeilingValue,
+				claudeDisableNonEssentialEnv + "=1",
 			},
-			AllowedHost: allowedHost,
-			StagedMCP:   staged,
-			HostMCPEnv:  hostEnv,
-			RunDir:      run.Dir,
+			AllowedMCPServers: mcpNames,
 		},
-	}, nil
-}
-
-type isolatedClaudeSettingsDoc struct {
-	DisableAllHooks   bool `json:"disableAllHooks"`
-	AutoMemoryEnabled bool `json:"autoMemoryEnabled"`
+		Proxy:      newIsolatedConnectProxy(allowedHost),
+		StagedMCP:  staged,
+		HostMCPEnv: hostEnv,
+		RunDir:     run.Dir,
+	}
+	return command, nil
 }
 
 func stageIsolatedClaudeConfig(runDir string, servers []SessionMCPServer) (string, error) {
@@ -516,21 +501,11 @@ func stageIsolatedClaudeConfig(runDir string, servers []SessionMCPServer) (strin
 	if err := writeJSONAtomic(filepath.Join(cfgDir, isolatedClaudeMCPFile), mcpDoc); err != nil {
 		return "", wrapExitError(ExitConfig, "write isolated Claude MCP config", err)
 	}
-	settingsDoc := isolatedClaudeSettingsDoc{
-		DisableAllHooks:   true,
-		AutoMemoryEnabled: false,
-	}
+	settingsDoc := map[string]bool{"disableAllHooks": true, "autoMemoryEnabled": false}
 	if err := writeJSONAtomic(filepath.Join(cfgDir, isolatedClaudeSettingsFile), settingsDoc); err != nil {
 		return "", wrapExitError(ExitConfig, "write isolated Claude settings", err)
 	}
-	if err := chownForRootLinuxContainer(cfgDir); err != nil {
-		return "", wrapExitError(ExitConfig, "prepare isolated Claude config ownership", err)
-	}
-	resolved, err := resolvePathThroughExistingAncestors(cfgDir)
-	if err != nil {
-		return "", wrapExitError(ExitConfig, "resolve isolated Claude config directory", err)
-	}
-	return resolved, nil
+	return prepareIsolatedMount(cfgDir, "Claude config")
 }
 
 func stageIsolatedClaudeSkills(runDir string, configured []config.Skill, allowed *[]string) (string, error) {
@@ -559,13 +534,5 @@ func stageIsolatedClaudeSkills(runDir string, configured []config.Skill, allowed
 	if err := sync.WriteClaudeSkills(sync.RealSystem{}, stageRoot, selected); err != nil {
 		return "", syncRunExitError(err)
 	}
-	skillsDir := filepath.Join(stageRoot, ".claude", "skills")
-	if err := chownForRootLinuxContainer(skillsDir); err != nil {
-		return "", wrapExitError(ExitConfig, "prepare isolated Claude skills ownership", err)
-	}
-	resolved, err := resolvePathThroughExistingAncestors(skillsDir)
-	if err != nil {
-		return "", wrapExitError(ExitConfig, "resolve isolated Claude skills directory", err)
-	}
-	return resolved, nil
+	return prepareIsolatedMount(filepath.Join(stageRoot, ".claude", "skills"), "Claude skills")
 }

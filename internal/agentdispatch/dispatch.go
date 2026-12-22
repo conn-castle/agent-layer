@@ -122,15 +122,15 @@ func executeDispatch(request dispatchExecution) error {
 		return nil
 	}
 
+	effectiveWorkDir := request.WorkDir
+	if effectiveWorkDir == "" {
+		effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
+	}
 	var (
 		isolatedImg  isolatedImage
 		isolatedCred quota.IsolatedCredential
 	)
 	if request.Run.Record.Sandbox == SandboxIsolated {
-		effectiveWorkDir := request.WorkDir
-		if effectiveWorkDir == "" {
-			effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
-		}
 		var provErr error
 		isolatedImg, isolatedCred, provErr = provisionIsolatedRun(
 			request.Root, request.Run.Record.ID, request.Target.Name, request.ALVersion,
@@ -173,10 +173,7 @@ func executeDispatch(request dispatchExecution) error {
 		}
 		maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 		childEnv := dispatchEnvironment(request.Env, request.Project, request.Run, request.Depth, maxDepth)
-		effectiveWorkDir := request.WorkDir
-		if effectiveWorkDir == "" {
-			effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
-		}
+		overrides := sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills}
 		var (
 			command providerCommand
 			err     error
@@ -185,10 +182,10 @@ func executeDispatch(request dispatchExecution) error {
 			command, err = buildIsolatedClaudeCommand(
 				request.Project, effectiveWorkDir, request.Env, childEnv,
 				request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID,
-				sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills}, request.Run, isolatedImg, isolatedCred,
+				overrides, request.Run, isolatedImg, isolatedCred,
 			)
 		} else {
-			command, err = buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, sessionOverrides{MCP: sessionMCP, Skills: session.SessionSkills}, request.Run, request.Stderr)
+			command, err = buildProviderCommandForSession(request.Target, request.Project, request.WorkDir, childEnv, request.Prompt, request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID, overrides, request.Run, request.Stderr)
 		}
 		if err != nil {
 			return finishDispatchFailure(request, &preStartFailure{err: err})
@@ -721,11 +718,8 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 		return targetMeta{}, "", nil, exitError(ExitConfig, fmt.Sprintf("`al dispatch` target %s is disabled in config", target.Name))
 	}
 	if opts.Sandbox == SandboxIsolated {
-		if err := validateIsolatedProvider(target.Name); err != nil {
+		if err := validateIsolatedStart(target.Name, opts.Skill, opts.SessionSkills); err != nil {
 			return targetMeta{}, "", nil, err
-		}
-		if strings.TrimSpace(opts.Skill) != "" && (opts.SessionSkills == nil || len(*opts.SessionSkills) == 0) {
-			return targetMeta{}, "", nil, exitError(ExitUsage, fmt.Sprintf("--skill %q in isolated dispatch requires --allow-skill", strings.TrimSpace(opts.Skill)))
 		}
 		version, err := isolatedPinnedProviderVersion(target.Name)
 		if err != nil {

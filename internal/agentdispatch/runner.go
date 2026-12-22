@@ -117,29 +117,36 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 			run.Record = current
 			return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is already %s", current.ID, current.State))
 		}
-		var containerID string
+		// Even a failed create can leave a labelled container. Prove
+		// cleanup under the launch lock before declaring a safe failure.
+		failLaunch := func(primary error, stage string, preStart bool) error {
+			if command.Isolated != nil {
+				if err := ensureIsolatedContainersRemoved(current.ID); err != nil {
+					return newUnprovenProviderTerminationError(primary, "remove isolated dispatch container after "+stage+" failure", err)
+				}
+			}
+			if preStart {
+				return &preStartFailure{err: primary}
+			}
+			return primary
+		}
 		if command.Isolated != nil {
 			if err := checkLocalDockerHostEnv(command.Env); err != nil {
 				return &preStartFailure{err: wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)}
 			}
 			createCtx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
-			containerID, err = createIsolatedContainer(createCtx, command.Isolated.CreateArgs)
+			containerID, err := createIsolatedContainer(createCtx, command.Isolated.CreateArgs)
 			cancel()
 			if err != nil {
 				primary := wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)
-				if rmErr := ensureIsolatedContainersRemoved(current.ID); rmErr != nil {
-					return newUnprovenProviderTerminationError(primary, "remove isolated dispatch container after create failure", rmErr)
-				}
-				return &preStartFailure{err: primary}
+				return failLaunch(primary, "create", true)
 			}
-			cmd.Args[len(cmd.Args)-1] = containerID
+			current.IsolatedContainerID = containerID
+			cmd.Args = append(cmd.Args, containerID)
 		}
 		now := time.Now().UTC()
 		current.AgentLayerBuild = run.Record.AgentLayerBuild
 		current.MuseRecovery = run.Record.MuseRecovery
-		if containerID != "" {
-			current.IsolatedContainerID = containerID
-		}
 		current.ProviderLaunchIntent = true
 		// Direct commands have access to the prompt at Start. ACP only
 		// exchanges setup messages until the prompt request is fenced.
@@ -150,22 +157,12 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		current.Revision++
 		current.UpdatedAt = now
 		if err := validateRunRecord(current); err != nil {
-			if containerID != "" {
-				if rmErr := ensureIsolatedContainersRemoved(current.ID); rmErr != nil {
-					return newUnprovenProviderTerminationError(err, "remove isolated dispatch container after record validation failure", rmErr)
-				}
-			}
-			return err
+			return failLaunch(err, "record validation", false)
 		}
 		path := filepath.Join(run.Dir, dispatchRunFile)
 		if err := writeJSONAtomic(path, current); err != nil {
 			primary := wrapExitError(ExitConfig, "write dispatch launch intent", err)
-			if containerID != "" {
-				if rmErr := ensureIsolatedContainersRemoved(current.ID); rmErr != nil {
-					return newUnprovenProviderTerminationError(primary, "remove isolated dispatch container after launch intent write failure", rmErr)
-				}
-			}
-			return primary
+			return failLaunch(primary, "launch intent write", false)
 		}
 		run.Record = current
 		if err := cmd.Start(); err != nil {
@@ -177,24 +174,10 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 			cleared.UpdatedAt = time.Now().UTC()
 			if writeErr := writeJSONAtomic(path, cleared); writeErr != nil {
 				primary := errors.Join(&preStartFailure{err: startErr}, wrapExitError(ExitConfig, "clear dispatch launch intent after start failure", writeErr))
-				if containerID != "" {
-					if rmErr := ensureIsolatedContainersRemoved(current.ID); rmErr != nil {
-						return newUnprovenProviderTerminationError(primary, "remove isolated dispatch container after start failure", rmErr)
-					}
-				}
-				return primary
+				return failLaunch(primary, "start", false)
 			}
 			run.Record = cleared
-			if containerID != "" {
-				if rmErr := ensureIsolatedContainersRemoved(current.ID); rmErr != nil {
-					return newUnprovenProviderTerminationError(
-						startErr,
-						"remove isolated dispatch container after start failure",
-						rmErr,
-					)
-				}
-			}
-			return &preStartFailure{err: startErr}
+			return failLaunch(startErr, "start", true)
 		}
 		started := current
 		started.PID = cmd.Process.Pid
@@ -251,7 +234,7 @@ func stopUnpublishedProvider(cmd *exec.Cmd, record RunRecord, primary error, pro
 	killErr := cmd.Process.Kill()
 	waitErr := cmd.Wait()
 	var containerErr error
-	if isIsolatedRun(record) {
+	if record.Sandbox == SandboxIsolated {
 		containerErr = ensureIsolatedContainersRemoved(record.ID)
 	}
 	if !providerProcessGroupDead(record.ProcessGroupID) || containerErr != nil {
@@ -294,164 +277,77 @@ func (command providerCommand) validateSessionEvent(current RunRecord, loadErr e
 	return nil
 }
 
-type providerCommandIO struct {
-	acpStdinRead   *os.File
-	acpStdinWrite  *os.File
-	muxStdinRead   *os.File
-	muxStdinWrite  *os.File
-	muxStdoutRead  *os.File
-	muxStdoutWrite *os.File
-	promptStdin    *os.File
-	stdoutPipe     *os.File
-	stdoutWrite    *os.File
-	stderrPipe     *os.File
-	stderrWrite    *os.File
+type providerPipes struct {
+	childIn, childOut, stderrWrite *os.File
+	stdout, stderr, stdoutWrite    *os.File
+	acpRead, acpWrite              *os.File
+	transport                      *isolatedStdioRWC
 }
 
-func (p *providerCommandIO) closeAll() {
-	for _, f := range []*os.File{
-		p.acpStdinRead, p.acpStdinWrite,
-		p.muxStdinRead, p.muxStdinWrite,
-		p.muxStdoutRead, p.muxStdoutWrite,
-		p.promptStdin,
-		p.stdoutPipe, p.stdoutWrite,
-		p.stderrPipe, p.stderrWrite,
-	} {
+// close also covers partial setup and failures before cmd.Start.
+func (p *providerPipes) close() {
+	for _, f := range []*os.File{p.childIn, p.childOut, p.stderrWrite, p.stdout, p.stderr, p.stdoutWrite, p.acpRead, p.acpWrite} {
 		if f != nil {
 			_ = f.Close()
 		}
 	}
-}
-
-func (p *providerCommandIO) closeParentEnds(isolated bool) {
-	if isolated {
-		_ = p.muxStdinRead.Close()
-		_ = p.muxStdoutWrite.Close()
-	} else {
-		if p.acpStdinRead != nil {
-			_ = p.acpStdinRead.Close()
-		}
-		_ = p.stdoutWrite.Close()
+	if p.transport != nil {
+		_ = p.transport.Close()
 	}
-	_ = p.stderrWrite.Close()
 }
 
-func openProviderCommandIO(cmd *exec.Cmd, command providerCommand, prompt []byte, runDir string) (*providerCommandIO, error) {
-	pipes := &providerCommandIO{}
+func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir string, prompt []byte) error {
 	var err error
 	if command.UseACP {
-		pipes.acpStdinRead, pipes.acpStdinWrite, err = os.Pipe()
+		p.acpRead, p.acpWrite, err = os.Pipe()
 		if err != nil {
-			return nil, wrapExitError(ExitTargetFailure, "open dispatch ACP stdin", err)
+			return wrapExitError(ExitTargetFailure, "open dispatch ACP stdin", err)
+		}
+		p.childIn = p.acpRead
+	} else if command.Isolated == nil {
+		// An unlinked file avoids an exec copy goroutine that can outlive
+		// the leader when a descendant inherits an unread pipe.
+		p.childIn, err = os.CreateTemp(runDir, "provider-stdin-*")
+		if err != nil {
+			return wrapExitError(ExitConfig, "create dispatch provider stdin", err)
+		}
+		if err := os.Remove(p.childIn.Name()); err != nil {
+			return wrapExitError(ExitConfig, "unlink dispatch provider stdin", err)
+		}
+		if _, err := p.childIn.Write(prompt); err != nil {
+			return wrapExitError(ExitConfig, "write dispatch provider stdin", err)
+		}
+		if _, err := p.childIn.Seek(0, io.SeekStart); err != nil {
+			return wrapExitError(ExitConfig, "rewind dispatch provider stdin", err)
 		}
 	}
-	switch {
-	case command.Isolated != nil:
-		pipes.muxStdinRead, pipes.muxStdinWrite, err = os.Pipe()
-		if err != nil {
-			pipes.closeAll()
-			return nil, wrapExitError(ExitTargetFailure, "open isolated container stdin", err)
-		}
-		pipes.muxStdoutRead, pipes.muxStdoutWrite, err = os.Pipe()
-		if err != nil {
-			pipes.closeAll()
-			return nil, wrapExitError(ExitTargetFailure, "open isolated container stdout", err)
-		}
-		cmd.Stdin = pipes.muxStdinRead
-		cmd.Stdout = pipes.muxStdoutWrite
-	case command.UseACP:
-		cmd.Stdin = pipes.acpStdinRead
-	default:
-		// A file avoids exec's stdin-copy goroutine, which can outlive the leader
-		// when a descendant inherits an unread pipe. Unlink it while open so the
-		// prompt is not left behind as another durable artifact.
-		stdin, createErr := os.CreateTemp(runDir, "provider-stdin-*")
-		if createErr != nil {
-			pipes.closeAll()
-			return nil, wrapExitError(ExitConfig, "create dispatch provider stdin", createErr)
-		}
-		pipes.promptStdin = stdin
-		if rmErr := os.Remove(stdin.Name()); rmErr != nil {
-			pipes.closeAll()
-			return nil, wrapExitError(ExitConfig, "unlink dispatch provider stdin", rmErr)
-		}
-		if _, writeErr := stdin.Write(prompt); writeErr != nil {
-			pipes.closeAll()
-			return nil, wrapExitError(ExitConfig, "write dispatch provider stdin", writeErr)
-		}
-		if _, seekErr := stdin.Seek(0, io.SeekStart); seekErr != nil {
-			pipes.closeAll()
-			return nil, wrapExitError(ExitConfig, "rewind dispatch provider stdin", seekErr)
-		}
-		cmd.Stdin = stdin
-	}
-	// Own the pipes so cmd.Wait can observe process exit independently without
-	// closing output that the structured reader has not consumed yet.
-	pipes.stdoutPipe, pipes.stdoutWrite, err = os.Pipe()
+	// Own the output pipes so cmd.Wait cannot close them before the readers drain.
+	p.stdout, p.stdoutWrite, err = os.Pipe()
 	if err != nil {
-		pipes.closeAll()
-		return nil, wrapExitError(ExitTargetFailure, "open dispatch provider stdout", err)
+		return wrapExitError(ExitTargetFailure, "open dispatch provider stdout", err)
 	}
-	pipes.stderrPipe, pipes.stderrWrite, err = os.Pipe()
+	p.stderr, p.stderrWrite, err = os.Pipe()
 	if err != nil {
-		pipes.closeAll()
-		return nil, wrapExitError(ExitTargetFailure, "open dispatch provider stderr", err)
+		return wrapExitError(ExitTargetFailure, "open dispatch provider stderr", err)
 	}
-	if command.Isolated == nil {
-		cmd.Stdout = pipes.stdoutWrite
-	}
-	cmd.Stderr = pipes.stderrWrite
-	return pipes, nil
-}
-
-type isolatedRunBridge struct {
-	mu   sync.Mutex
-	host *isolatedMuxHost
-}
-
-func (b *isolatedRunBridge) start(pipes *providerCommandIO, command providerCommand, prompt []byte, termination *providerTermination, setFailure func(error)) {
-	if command.Isolated == nil {
-		return
-	}
-	host, muxErr := startIsolatedMuxHost(
-		context.Background(),
-		pipes.muxStdoutRead,
-		pipes.muxStdinWrite,
-		command.Isolated,
-		prompt,
-		command.UseACP,
-		pipes.stdoutWrite,
-		pipes.acpStdinRead,
-		setFailure,
-	)
-	if muxErr != nil {
-		_ = pipes.stdoutWrite.Close()
-		if pipes.acpStdinRead != nil {
-			_ = pipes.acpStdinRead.Close()
+	p.childOut = p.stdoutWrite
+	if command.Isolated != nil {
+		// Docker carries yamux frames. The mux owns the provider ends of
+		// stdout and (for ACP) stdin until shutdown.
+		var writer, reader *os.File
+		p.childIn, writer, err = os.Pipe()
+		if err != nil {
+			return wrapExitError(ExitTargetFailure, "open isolated container stdin", err)
 		}
-		setFailure(muxErr)
-		return
+		reader, p.childOut, err = os.Pipe()
+		if err != nil {
+			_ = writer.Close()
+			return wrapExitError(ExitTargetFailure, "open isolated container stdout", err)
+		}
+		p.transport = &isolatedStdioRWC{ReadCloser: reader, WriteCloser: writer}
 	}
-	b.mu.Lock()
-	b.host = host
-	b.mu.Unlock()
-	if termination.hasRequested() {
-		host.close()
-	}
-}
-
-func (b *isolatedRunBridge) close() {
-	b.mu.Lock()
-	host := b.host
-	b.mu.Unlock()
-	host.close()
-}
-
-func (b *isolatedRunBridge) wait() {
-	b.mu.Lock()
-	host := b.host
-	b.mu.Unlock()
-	host.wait()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = p.childIn, p.childOut, p.stderrWrite
+	return nil
 }
 
 func executeProviderWithTermination(
@@ -502,14 +398,12 @@ func executeProviderWithTermination(
 		cmd.Dir = root
 	}
 	cmd.Env = command.Env
-	pipes, err := openProviderCommandIO(cmd, command, prompt, run.Dir)
-	if err != nil {
+	var pipes providerPipes
+	defer pipes.close()
+	if err := pipes.open(cmd, command, run.Dir, prompt); err != nil {
 		return executionResult{}, err
 	}
-	defer pipes.closeAll()
-	acpStdinWrite := pipes.acpStdinWrite
-	stdoutPipe := pipes.stdoutPipe
-	stderrPipe := pipes.stderrPipe
+	stdoutPipe, stderrPipe := pipes.stdout, pipes.stderr
 	prepareProviderProcessGroup(cmd)
 	buildIdentity := currentBuildIdentity()
 	run.Record.AgentLayerBuild = buildIdentity
@@ -556,7 +450,9 @@ func executeProviderWithTermination(
 		}
 		return executionResult{}, err
 	}
-	pipes.closeParentEnds(command.Isolated != nil)
+	_ = pipes.childIn.Close()
+	_ = pipes.childOut.Close()
+	_ = pipes.stderrWrite.Close()
 	leaderPID := run.Record.PID
 	leaderGroupID := run.Record.ProcessGroupID
 	leaderStart := run.Record.ProcessStartIdentity
@@ -567,9 +463,9 @@ func executeProviderWithTermination(
 			wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err),
 			"verify dispatch provider process-group ownership and prove group death")
 	}
-	var isolatedBridge isolatedRunBridge
+	var bridge atomic.Pointer[isolatedMuxHost]
 	if command.Isolated != nil {
-		termination.onBeforeStop = isolatedBridge.close
+		termination.onBeforeStop = func() { bridge.Load().close() }
 		termination.onStop = func() error {
 			return removeIsolatedContainers(context.Background(), run.Record.ID)
 		}
@@ -774,7 +670,7 @@ func executeProviderWithTermination(
 		}
 		var err error
 		if command.UseACP {
-			err = runACPDispatch(acpStdinWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
+			err = runACPDispatch(pipes.acpWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
 		} else {
 			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {
 				encoded, marshalErr := json.Marshal(evidence)
@@ -814,7 +710,22 @@ func executeProviderWithTermination(
 		}
 		stderrErr <- err
 	}()
-	isolatedBridge.start(pipes, command, prompt, termination, setFailure)
+	if command.Isolated != nil {
+		host, err := startIsolatedMuxHost(context.Background(), pipes.transport, command.Isolated, prompt, pipes.stdoutWrite, pipes.acpRead, setFailure)
+		if err != nil {
+			_ = pipes.stdoutWrite.Close()
+			if pipes.acpRead != nil {
+				_ = pipes.acpRead.Close()
+			}
+			setFailure(err)
+		} else {
+			bridge.Store(host)
+			// A stop request may have raced the handshake.
+			if termination.hasRequested() {
+				host.close()
+			}
+		}
+	}
 
 	var (
 		sessionMCPOnce sync.Once
@@ -833,10 +744,13 @@ func executeProviderWithTermination(
 		cmd, termination, leaderPID, leaderGroupID, leaderStart,
 		stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, terminal, setFailure, semanticTerminal, reportLifecycle, stopSessionMCPAsync,
 	)
-	isolatedBridge.close()
+	host := bridge.Load()
+	host.close()
 	stopSessionMCPAsync()
 	<-sessionMCPDone
-	isolatedBridge.wait()
+	if host != nil {
+		host.wg.Wait()
+	}
 	if command.Isolated != nil {
 		if rmErr := removeIsolatedContainers(context.Background(), run.Record.ID); rmErr != nil {
 			terminationErr = errors.Join(terminationErr, rmErr)
