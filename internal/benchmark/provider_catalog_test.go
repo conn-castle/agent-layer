@@ -243,8 +243,10 @@ func TestSystemAntigravityOAuthCredentialUsesNativeKeyringWithoutLeakingOutput(t
 	if runtime.GOOS == "windows" {
 		t.Skip("native keyring stubs require a POSIX shell")
 	}
-	originalOS, originalCommand := benchmarkHostOS, antigravityKeyringCommand
-	t.Cleanup(func() { benchmarkHostOS, antigravityKeyringCommand = originalOS, originalCommand })
+	originalOS, originalCommand, originalTimeout := benchmarkHostOS, antigravityKeyringCommand, authenticationPreflightTimeout
+	t.Cleanup(func() {
+		benchmarkHostOS, antigravityKeyringCommand, authenticationPreflightTimeout = originalOS, originalCommand, originalTimeout
+	})
 	check := func(ctx context.Context, binary, script, want, wantErr string) {
 		t.Helper()
 		antigravityKeyringCommand = func(ctx context.Context, name string, args ...string) *exec.Cmd {
@@ -268,14 +270,28 @@ func TestSystemAntigravityOAuthCredentialUsesNativeKeyringWithoutLeakingOutput(t
 	benchmarkHostOS = platformLinux
 	check(t.Context(), keyring, `echo "$5"`, "antigravity", "")
 	check(t.Context(), keyring, `echo must-not-leak >&2; exit 1`, "", signIn)
-	expiring, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	expired, stop := context.WithTimeout(t.Context(), 0)
 	defer stop()
-	check(expiring, keyring, `exec sleep 30`, "", "credential store lookup timed out")
+	check(expired, keyring, `exec sleep 5`, "", "lookup interrupted: context deadline exceeded")
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	check(canceled, keyring, `exec sleep 30`, "", "credential store lookup canceled")
-	benchmarkHostOS = "unsupported"
+	check(canceled, keyring, `exec sleep 5`, "", "lookup interrupted: context canceled")
+	// The background child keeps stdout open after the utility is killed.
+	authenticationPreflightTimeout = 200 * time.Millisecond
+	started := time.Now()
+	check(t.Context(), keyring, `sleep 5 & wait`, "", "credential store lookup timed out")
+	require.Less(t, time.Since(started), 4*time.Second)
+	authenticationPreflightTimeout = originalTimeout
+	missing := filepath.Join(t.TempDir(), "secret-tool")
+	antigravityKeyringCommand = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, missing, args...) // #nosec G204 -- test-owned missing path.
+	}
 	_, err := readSystemAntigravityOAuthCredential(t.Context())
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorContains(t, err, missing)
+	require.NotContains(t, err.Error(), signIn)
+	benchmarkHostOS = "unsupported"
+	_, err = readSystemAntigravityOAuthCredential(t.Context())
 	require.ErrorContains(t, err, "not supported")
 }
 

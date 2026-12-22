@@ -42,24 +42,24 @@ var (
 	runBenchmarkDockerCommand        = runDockerCommand
 	readAntigravitySystemCredential  = readSystemAntigravityOAuthCredential
 	antigravityKeyringCommand        = exec.CommandContext
+	authenticationPreflightTimeout   = 15 * time.Second
 	benchmarkHostOS                  = runtime.GOOS
 )
 
 const (
-	benchmarkDockerCleanupTimeout  = 3 * time.Minute
-	authenticationPreflightTimeout = 15 * time.Second
-	codexLoginStatusCheck          = "codex login status"
-	codexAuthMethodChatGPT         = "chatgpt"
-	codexAuthMethodAPIKey          = "api_key"
-	platformDarwin                 = "darwin"
-	platformLinux                  = "linux"
-	dockerFormatFlag               = "--format"
-	dockerForceFlag                = "--force"
-	dockerImageResource            = "image"
-	dockerNetworkResource          = "network"
-	dockerVolumeResource           = "volume"
-	commandRun                     = "run"
-	booleanTrue                    = "true"
+	benchmarkDockerCleanupTimeout = 3 * time.Minute
+	codexLoginStatusCheck         = "codex login status"
+	codexAuthMethodChatGPT        = "chatgpt"
+	codexAuthMethodAPIKey         = "api_key"
+	platformDarwin                = "darwin"
+	platformLinux                 = "linux"
+	dockerFormatFlag              = "--format"
+	dockerForceFlag               = "--force"
+	dockerImageResource           = "image"
+	dockerNetworkResource         = "network"
+	dockerVolumeResource          = "volume"
+	commandRun                    = "run"
+	booleanTrue                   = "true"
 	// These formats print one resource identity and its Compose project label
 	// per line. Docker expands the literal \t escape itself. Containers and
 	// networks are addressed by ID; volumes are addressed by name.
@@ -1180,37 +1180,42 @@ func benchmarkAntigravityOAuthCredential(ctx context.Context, repoRoot string) (
 }
 
 func readSystemAntigravityOAuthCredential(ctx context.Context) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, authenticationPreflightTimeout)
+	lookupCtx, cancel := context.WithTimeout(ctx, authenticationPreflightTimeout)
 	defer cancel()
+	// Absolute OS utility paths keep a PATH entry from supplying the credential.
+	lookup := func(path string, args ...string) ([]byte, error) {
+		command := antigravityKeyringCommand(lookupCtx, path, args...)
+		// A prompt helper that inherits stdout must not outlast the deadline.
+		command.WaitDelay = 100 * time.Millisecond
+		return command.Output()
+	}
 	var output []byte
 	var err error
-	// Absolute OS utility paths keep a PATH entry from supplying the credential.
+	var status *exec.ExitError
 	switch benchmarkHostOS {
 	case platformDarwin:
-		lookup := func(account string) ([]byte, error) {
-			return antigravityKeyringCommand(ctx, "/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", account, "-w").Output()
-		}
-		output, err = lookup("antigravity-unified")
+		output, err = lookup("/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity-unified", "-w")
 		// Only errSecItemNotFound permits trying the legacy account.
-		var status *exec.ExitError
 		if errors.As(err, &status) && status.ExitCode() == 44 {
-			output, err = lookup("antigravity")
+			output, err = lookup("/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w")
 		}
 	case platformLinux:
-		output, err = antigravityKeyringCommand(ctx, "/usr/bin/secret-tool", "lookup", "service", "gemini", "username", "antigravity").Output()
+		output, err = lookup("/usr/bin/secret-tool", "lookup", "service", "gemini", "username", "antigravity")
 	default:
 		return nil, fmt.Errorf("antigravity OAuth benchmark authentication is not supported on %s; provide %s or %s", benchmarkHostOS, antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
 	}
-	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, errors.New("antigravity OAuth credential store lookup timed out; unlock the system keyring or answer its access prompt, then retry")
-		}
-		if ctx.Err() != nil {
-			return nil, errors.New("antigravity OAuth credential store lookup canceled")
-		}
+	switch {
+	case err == nil:
+		return bytes.TrimSpace(output), nil
+	case ctx.Err() != nil:
+		return nil, fmt.Errorf("antigravity OAuth credential store lookup interrupted: %w", ctx.Err())
+	case lookupCtx.Err() != nil:
+		return nil, fmt.Errorf("antigravity OAuth credential store lookup timed out; unlock the system keyring or answer its access prompt, then retry: %w", lookupCtx.Err())
+	case !errors.As(err, &status):
+		return nil, fmt.Errorf("antigravity OAuth system keyring utility could not run; install it or provide %s or %s: %w", antigravityUnifiedOAuthPath, antigravityOAuthRelativePath, err)
+	default:
 		return nil, fmt.Errorf("antigravity OAuth authentication is unavailable from the Agent Layer system keyring; sign in with `al antigravity` or provide %s or %s", antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
 	}
-	return bytes.TrimSpace(output), nil
 }
 
 func normalizeAntigravityOAuthCredential(raw []byte) ([]byte, error) {
