@@ -280,8 +280,18 @@ func isolatedContainersAbsent(runID string) bool {
 	return err == nil && len(ids) == 0
 }
 
-func isIsolatedContainerTracked(record RunRecord) bool {
-	return record.Sandbox == SandboxIsolated && (record.IsolatedContainerID != "" || record.ProviderLaunchIntent || record.PID != 0)
+func ensureIsolatedContainersRemoved(runID string) error {
+	if err := removeIsolatedContainers(context.Background(), runID); err != nil {
+		return err
+	}
+	if !isolatedContainersAbsent(runID) {
+		return errors.New("isolated container still present after removal")
+	}
+	return nil
+}
+
+func isIsolatedRun(record RunRecord) bool {
+	return record.Sandbox == SandboxIsolated
 }
 
 // provisionIsolatedRun ensures the pinned provider image exists first, and

@@ -96,7 +96,7 @@ func reconcileOrphanLocked(dir string, current *RunRecord, now time.Time) {
 		current.TerminationObservation = terminationObservationGroupLive
 		return
 	}
-	if isIsolatedContainerTracked(*current) && !isolatedContainersAbsent(current.ID) {
+	if isIsolatedRun(*current) && !isolatedContainersAbsent(current.ID) {
 		liveContainerErr := exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s lost its worker and local Docker CLI process but its isolated container is still present; cancel the invocation to remove it before continuing", current.ID))
 		applyTerminationEvidenceInDir(dir, current, liveContainerErr, false, now)
 		current.TerminationObservation = terminationObservationContainerLive
@@ -244,7 +244,7 @@ func Cancel(request CancelRequest) error {
 	if ownedGroup != nil {
 		terminateErr = ownedGroup.terminateReverified(providerTerminationGrace)
 	}
-	if isIsolatedContainerTracked(record) {
+	if isIsolatedRun(record) {
 		if containerErr := removeIsolatedContainers(context.Background(), record.ID); containerErr != nil {
 			terminateErr = errors.Join(terminateErr, containerErr)
 		}
@@ -260,7 +260,7 @@ func Cancel(request CancelRequest) error {
 	}
 	record = updated
 	if terminateErr != nil {
-		if !processProvenDead(record.PID, record.ProcessStartIdentity) || !providerProcessGroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) || (isIsolatedContainerTracked(record) && !isolatedContainersAbsent(record.ID)) {
+		if (record.PID != 0 && !processProvenDead(record.PID, record.ProcessStartIdentity)) || !providerProcessGroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) || (isIsolatedRun(record) && !isolatedContainersAbsent(record.ID)) {
 			_ = writeJSONResult(writerOrDiscard(request.Stdout), publicResult(request.Root, record))
 			return wrapExitError(ExitTargetFailure, "cancel dispatch process group", terminateErr)
 		}
@@ -342,7 +342,7 @@ func beginCancellation(root string, id string) (RunRecord, *ownedProviderProcess
 				// If the provider already stopped and only tracked session MCP
 				// processes or isolated containers remain live, allow Cancel to
 				// clean them up.
-				if (!sessionMCPProcessesStopped(dir) || isIsolatedContainerTracked(current)) &&
+				if (!sessionMCPProcessesStopped(dir) || isIsolatedRun(current)) &&
 					(current.PID == 0 || processProvenDead(current.PID, current.ProcessStartIdentity)) &&
 					(providerProcessGroupDead(current.ProcessGroupID) || providerProcessGroupReused(current)) {
 					return nil
@@ -374,7 +374,7 @@ func beginCancellation(root string, id string) (RunRecord, *ownedProviderProcess
 				// If the provider leader and its process group are already dead
 				// and only tracked session MCP processes or isolated containers
 				// remain, allow Cancel to transition to cancelled and remove them.
-				if (!sessionMCPProcessesStopped(dir) || isIsolatedContainerTracked(current)) &&
+				if (!sessionMCPProcessesStopped(dir) || isIsolatedRun(current)) &&
 					processProvenDead(current.PID, current.ProcessStartIdentity) &&
 					(providerProcessGroupDead(current.ProcessGroupID) || providerProcessGroupReused(current)) {
 					break

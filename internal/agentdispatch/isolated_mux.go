@@ -723,24 +723,34 @@ func (h *isolatedMuxHost) handleMCPStream(ctx context.Context, stream *yamux.Str
 	})
 	defer stopCancel()
 
-	var stdinWG, stdoutWG sync.WaitGroup
+	var stdinWG sync.WaitGroup
 	stdinWG.Add(1)
 	go func() {
 		defer stdinWG.Done()
 		_, _ = io.Copy(mcpStdin, stream)
 		_ = mcpStdin.Close()
 	}()
-	stdoutWG.Add(1)
+	stdoutDone := make(chan struct{})
 	go func() {
-		defer stdoutWG.Done()
+		defer close(stdoutDone)
 		_, _ = io.Copy(stream, mcpStdoutR)
 		_ = mcpStdoutR.Close()
 		halfCloseWrite(stream)
 	}()
 
 	_ = cmd.Wait()
-	_ = mcpStdoutR.Close()
-	stdoutWG.Wait()
+	drainTimer := time.NewTimer(isolatedStdoutDrainGrace)
+	select {
+	case <-stdoutDone:
+	case <-ctx.Done():
+		_ = mcpStdoutR.Close()
+		<-stdoutDone
+	case <-drainTimer.C:
+		_ = stream.SetWriteDeadline(time.Now())
+		_ = mcpStdoutR.Close()
+		<-stdoutDone
+	}
+	drainTimer.Stop()
 	_ = mcpStdin.Close()
 	_ = stream.SetReadDeadline(time.Now())
 	_ = stream.Close()

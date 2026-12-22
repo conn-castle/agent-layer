@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -255,6 +256,55 @@ exit 7
 	if !providerProcessGroupDead(pid) {
 		t.Fatalf("child process group %d survived mux close", pid)
 	}
+
+	// Fast-exiting MCP server writing >256 KiB (exceeding yamux's 256 KiB window
+	// while still fitting in kernel pipe + copy buffers so the server exits before
+	// reading starts) with a delayed reader must not lose its final response after cmd.Wait().
+	largePayload := `{"jsonrpc":"2.0","id":1,"result":"` + strings.Repeat("x", 280*1024) + `"}` + "\n"
+	largeFile := filepath.Join(dir, "large-mcp-reply.json")
+	writeTestFile(t, largeFile, largePayload, 0o600)
+	exitedMarker := filepath.Join(dir, "mcp-exited")
+	fastMCP := filepath.Join(dir, "fast-mcp")
+	writeExecutable(t, fastMCP, fmt.Sprintf("#!/bin/sh\nread -r _\ncat %q\ntouch %q\n", largeFile, exitedMarker))
+	c2hR3, c2hW3, err := os.Pipe()
+	mustNoErr(t, err)
+	h2cR3, h2cW3, err := os.Pipe()
+	mustNoErr(t, err)
+	outR3, outW3, err := os.Pipe()
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = outR3.Close() })
+	delayedClient := filepath.Join(dir, "delayed-mcp.sh")
+	writeExecutable(t, delayedClient, "#!/bin/sh\nsleep 0.2\nexit 0\n")
+	done3 := make(chan int, 1)
+	go func() {
+		done3 <- runIsolatedBridgeServer(t.Context(), cfg, &isolatedStdioRWC{r: h2cR3, w: c2hW3}, io.Discard)
+	}()
+	host3, err := startIsolatedMuxHost(t.Context(), c2hR3, h2cW3, &isolatedProviderLaunch{
+		Handshake:   isolatedBridgeHandshake{ProviderPath: delayedClient, AllowedMCPServers: []string{"fast"}},
+		AllowedHost: "api.anthropic.com",
+		StagedMCP:   stagedSessionMCP{Executable: fastMCP, SpecPath: "/unused", Digest: "unused"},
+		HostMCPEnv:  os.Environ(),
+		RunDir:      dir,
+	}, nil, false, outW3, nil, nil)
+	mustNoErr(t, err)
+	mcpConn, err := net.Dial("unix", isolatedMCPSocketPath(mcpDir, "fast"))
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = mcpConn.Close() })
+	_, err = io.WriteString(mcpConn, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
+	mustNoErr(t, err)
+	// Confirm the fast MCP server has written and exited under backpressure before reading.
+	waitForTestPath(t, exitedMarker)
+	time.Sleep(100 * time.Millisecond)
+	gotLarge, err := io.ReadAll(mcpConn)
+	mustNoErr(t, err)
+	_ = mcpConn.Close()
+	_, _ = io.ReadAll(outR3)
+	host3.close()
+	host3.wait()
+	<-done3
+	if string(gotLarge) != largePayload {
+		t.Fatalf("delayed MCP read got %d bytes, want %d bytes", len(gotLarge), len(largePayload))
+	}
 }
 
 func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
@@ -342,15 +392,20 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 }
 
 func TestIsolatedTerminationProofAndRunnerLifecycleFakeDocker(t *testing.T) {
-	// 1. Structured container termination proof: docker ps empty vs non-empty vs error.
+	// 1. Structured container termination proof: docker ps empty vs non-empty vs error,
+	// both with persisted launch fields and with a fenced isolated record lacking any launch fields.
 	for _, tc := range []struct {
 		name, script string
+		withLaunch   bool
 		wantConfirm  bool
 		wantObs      string
 	}{
-		{"empty", "#!/bin/sh\nexit 0\n", true, ""},
-		{"present", "#!/bin/sh\necho container-abc\n", false, terminationObservationContainerLive},
-		{"error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", false, terminationObservationContainerLive},
+		{"launched/empty", "#!/bin/sh\nexit 0\n", true, true, ""},
+		{"launched/present", "#!/bin/sh\necho container-abc\n", true, false, terminationObservationContainerLive},
+		{"launched/error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", true, false, terminationObservationContainerLive},
+		{"prelaunch/empty", "#!/bin/sh\nexit 0\n", false, true, ""},
+		{"prelaunch/present", "#!/bin/sh\necho container-abc\n", false, false, terminationObservationContainerLive},
+		{"prelaunch/error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", false, false, terminationObservationContainerLive},
 	} {
 		t.Run("proof/"+tc.name, func(t *testing.T) {
 			binDir := t.TempDir()
@@ -358,8 +413,14 @@ func TestIsolatedTerminationProofAndRunnerLifecycleFakeDocker(t *testing.T) {
 			t.Setenv("PATH", testPath(binDir))
 			rec := RunRecord{
 				ID: "00000000-0000-4000-8000-000000000001", Sandbox: SandboxIsolated,
-				IsolatedContainerID: "container-abc", LaunchProtocol: launchProtocolIntentBeforeStart,
-				LaunchFenced: true, ProviderLaunchIntent: true, PID: 99999999, ProcessGroupID: 99999999, ProcessStartIdentity: "dead",
+				LaunchProtocol: launchProtocolIntentBeforeStart, LaunchFenced: true,
+			}
+			if tc.withLaunch {
+				rec.IsolatedContainerID = "container-abc"
+				rec.ProviderLaunchIntent = true
+				rec.PID = 99999999
+				rec.ProcessGroupID = 99999999
+				rec.ProcessStartIdentity = "dead"
 			}
 			confirmed, obs, _ := observeTerminationInDir("", rec)
 			if confirmed != tc.wantConfirm || obs != tc.wantObs {
@@ -432,6 +493,7 @@ create)
   cid="cid-$run_id"
   printf '%%s\n' "$sess_dir" > "$state/$cid.sess"
   printf '%%s\n' "$run_id" > "$state/$cid.run"
+  if [ -f "$state/fail-create" ]; then echo "create failed after allocation" >&2; exit 1; fi
   echo "$cid"
   ;;
 start)
@@ -452,6 +514,7 @@ ps)
   done
   ;;
 rm)
+  if [ -f "$state/fail-rm" ]; then echo "transient rm failure" >&2; exit 1; fi
   shift 2
   for cid in "$@"; do
     rm -f "$state/$cid.run" "$state/$cid.sess"
@@ -607,6 +670,79 @@ esac
 	mustNoErr(t, json.Unmarshal(orphanCancelOut.Bytes(), &orphanCancel))
 	if !orphanCancel.TerminationConfirmed {
 		t.Fatalf("cancel did not remove orphaned container and confirm termination: %+v", orphanCancel)
+	}
+
+	// Failed docker create after container allocation + failed cleanup propagates
+	// unproven termination; once Docker recovers, Cancel removes the unrecorded container by label.
+	failCreatePath := filepath.Join(stateDir, "fail-create")
+	failRMPath := filepath.Join(stateDir, "fail-rm")
+	createFailRun, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
+	mustNoErr(t, err)
+	createFailRun.Record.Sandbox = SandboxIsolated
+	createFailRun.Record.IsolatedHomeID = rec.IsolatedHomeID
+	mustNoErr(t, writeRunRecord(createFailRun.Dir, &createFailRun.Record))
+	createFailSess, err := reserveSession(root, createFailRun, testDispatchSessionRetention)
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(createFailRun.Dir) })
+	createFailCmd, err := buildIsolatedClaudeCommand(project, root, env, env, "", "", false, dispatchModeFresh, "sess-create-fail", sessionOverrides{}, createFailRun, img, cred)
+	mustNoErr(t, err)
+	writeTestFile(t, failCreatePath, "1", 0o600)
+	writeTestFile(t, failRMPath, "1", 0o600)
+	_, err = executeProvider(createFailCmd, []byte("hello"), createFailRun, root, nil, func(string) error { return nil })
+	var unproven *unprovenProviderTerminationError
+	if !errors.As(err, &unproven) {
+		t.Fatalf("create failure with failed cleanup error = %T (%v), want unprovenProviderTerminationError", err, err)
+	}
+	_ = recordDispatchFailure(dispatchExecution{Root: root, Run: createFailRun, Session: createFailSess}, err)
+	mustNoErr(t, os.Remove(failCreatePath))
+	mustNoErr(t, os.Remove(failRMPath))
+	var createCancelOut bytes.Buffer
+	mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: createFailRun.Record.ID, Stdout: &createCancelOut, Env: env}))
+	var createCancel Result
+	mustNoErr(t, json.Unmarshal(createCancelOut.Bytes(), &createCancel))
+	if !createCancel.TerminationConfirmed || !isolatedContainersAbsent(createFailRun.Record.ID) {
+		t.Fatalf("cancel after create failure did not remove container and confirm: %+v", createCancel)
+	}
+
+	// Failed local cmd.Start + transient rm failure clears ProviderLaunchIntent and
+	// records non-delivery while retaining IsolatedContainerID; once Docker recovers,
+	// Cancel removes the container, confirms termination, and releases the active claim.
+	startFailRun, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
+	mustNoErr(t, err)
+	startFailRun.Record.Sandbox = SandboxIsolated
+	startFailRun.Record.IsolatedHomeID = rec.IsolatedHomeID
+	mustNoErr(t, writeRunRecord(startFailRun.Dir, &startFailRun.Record))
+	startFailSess, err := reserveSession(root, startFailRun, testDispatchSessionRetention)
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(startFailRun.Dir) })
+	startFailCmd, err := buildIsolatedClaudeCommand(project, root, env, env, "", "", false, dispatchModeFresh, "sess-start-fail", sessionOverrides{}, startFailRun, img, cred)
+	mustNoErr(t, err)
+	writeTestFile(t, failRMPath, "1", 0o600)
+	missingDocker := func(_ string, args ...string) *exec.Cmd {
+		return exec.Command(filepath.Join(fakeDir, "no-such-docker"), args...)
+	}
+	_, startErr := executeProvider(startFailCmd, []byte("hello"), startFailRun, root, missingDocker, func(string) error { return nil })
+	if !errors.As(startErr, &unproven) {
+		t.Fatalf("start failure with failed cleanup error = %T (%v), want unprovenProviderTerminationError", startErr, startErr)
+	}
+	_ = recordDispatchFailure(dispatchExecution{Root: root, Run: startFailRun, Session: startFailSess}, startErr)
+	failedRec, err := loadRunRecord(root, startFailRun.Record.ID)
+	mustNoErr(t, err)
+	if failedRec.ProviderLaunchIntent || failedRec.PromptDelivery != promptNotDelivered || failedRec.IsolatedContainerID != "cid-"+startFailRun.Record.ID || failedRec.TerminationConfirmed {
+		t.Fatalf("post-start-failure record = %+v", failedRec)
+	}
+	mustNoErr(t, os.Remove(failRMPath))
+	var startCancelOut bytes.Buffer
+	mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: startFailRun.Record.ID, Stdout: &startCancelOut, Env: env}))
+	var startCancel Result
+	mustNoErr(t, json.Unmarshal(startCancelOut.Bytes(), &startCancel))
+	if !startCancel.TerminationConfirmed || startCancel.PromptDelivery != promptNotDelivered || !isolatedContainersAbsent(startFailRun.Record.ID) {
+		t.Fatalf("cancel after transient start-failure cleanup = %+v", startCancel)
+	}
+	releasedSess, err := loadSession(root, startFailSess.Name)
+	mustNoErr(t, err)
+	if releasedSess.ActiveRunID != "" {
+		t.Fatalf("conversation claim not released after recovery cancel: %+v", releasedSess)
 	}
 }
 

@@ -123,8 +123,11 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 			containerID, err = createIsolatedContainer(createCtx, command.Isolated.CreateArgs)
 			cancel()
 			if err != nil {
-				_ = removeIsolatedContainers(context.Background(), current.ID)
-				return &preStartFailure{err: wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)}
+				primary := wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)
+				if rmErr := ensureIsolatedContainersRemoved(current.ID); rmErr != nil {
+					return newUnprovenProviderTerminationError(primary, "remove isolated dispatch container after create failure", rmErr)
+				}
+				return &preStartFailure{err: primary}
 			}
 			cmd.Args[len(cmd.Args)-1] = containerID
 		}
@@ -145,38 +148,50 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		current.UpdatedAt = now
 		if err := validateRunRecord(current); err != nil {
 			if containerID != "" {
-				_ = removeIsolatedContainers(context.Background(), current.ID)
+				if rmErr := ensureIsolatedContainersRemoved(current.ID); rmErr != nil {
+					return newUnprovenProviderTerminationError(err, "remove isolated dispatch container after record validation failure", rmErr)
+				}
 			}
 			return err
 		}
 		path := filepath.Join(run.Dir, dispatchRunFile)
 		if err := writeJSONAtomic(path, current); err != nil {
+			primary := wrapExitError(ExitConfig, "write dispatch launch intent", err)
 			if containerID != "" {
-				_ = removeIsolatedContainers(context.Background(), current.ID)
+				if rmErr := ensureIsolatedContainersRemoved(current.ID); rmErr != nil {
+					return newUnprovenProviderTerminationError(primary, "remove isolated dispatch container after launch intent write failure", rmErr)
+				}
 			}
-			return wrapExitError(ExitConfig, "write dispatch launch intent", err)
+			return primary
 		}
 		run.Record = current
 		if err := cmd.Start(); err != nil {
+			startErr := providerStartError(command.Provider, err)
 			cleared := current
-			if containerID != "" {
-				if rmErr := removeIsolatedContainers(context.Background(), current.ID); rmErr != nil || !isolatedContainersAbsent(current.ID) {
-					return newUnprovenProviderTerminationError(
-						providerStartError(command.Provider, err),
-						"remove isolated dispatch container after start failure",
-						rmErr,
-					)
-				}
-			}
 			cleared.ProviderLaunchIntent = false
 			cleared.PromptDelivery = promptNotDelivered
 			cleared.Revision++
 			cleared.UpdatedAt = time.Now().UTC()
 			if writeErr := writeJSONAtomic(path, cleared); writeErr != nil {
-				return errors.Join(&preStartFailure{err: providerStartError(command.Provider, err)}, wrapExitError(ExitConfig, "clear dispatch launch intent after start failure", writeErr))
+				primary := errors.Join(&preStartFailure{err: startErr}, wrapExitError(ExitConfig, "clear dispatch launch intent after start failure", writeErr))
+				if containerID != "" {
+					if rmErr := ensureIsolatedContainersRemoved(current.ID); rmErr != nil {
+						return newUnprovenProviderTerminationError(primary, "remove isolated dispatch container after start failure", rmErr)
+					}
+				}
+				return primary
 			}
 			run.Record = cleared
-			return &preStartFailure{err: providerStartError(command.Provider, err)}
+			if containerID != "" {
+				if rmErr := ensureIsolatedContainersRemoved(current.ID); rmErr != nil {
+					return newUnprovenProviderTerminationError(
+						startErr,
+						"remove isolated dispatch container after start failure",
+						rmErr,
+					)
+				}
+			}
+			return &preStartFailure{err: startErr}
 		}
 		started := current
 		started.PID = cmd.Process.Pid
@@ -233,10 +248,10 @@ func stopUnpublishedProvider(cmd *exec.Cmd, record RunRecord, primary error, pro
 	killErr := cmd.Process.Kill()
 	waitErr := cmd.Wait()
 	var containerErr error
-	if isIsolatedContainerTracked(record) {
-		containerErr = removeIsolatedContainers(context.Background(), record.ID)
+	if isIsolatedRun(record) {
+		containerErr = ensureIsolatedContainersRemoved(record.ID)
 	}
-	if !providerProcessGroupDead(record.ProcessGroupID) || containerErr != nil || (isIsolatedContainerTracked(record) && !isolatedContainersAbsent(record.ID)) {
+	if !providerProcessGroupDead(record.ProcessGroupID) || containerErr != nil {
 		return newUnprovenProviderTerminationError(primary, proofMessage, errors.Join(killErr, waitErr, containerErr))
 	}
 	return primary
