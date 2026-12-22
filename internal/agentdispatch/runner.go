@@ -119,6 +119,9 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		}
 		var containerID string
 		if command.Isolated != nil {
+			if err := checkLocalDockerHostEnv(command.Env); err != nil {
+				return &preStartFailure{err: wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)}
+			}
 			createCtx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
 			containerID, err = createIsolatedContainer(createCtx, command.Isolated.CreateArgs)
 			cancel()

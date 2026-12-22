@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -305,6 +306,93 @@ exit 7
 	if string(gotLarge) != largePayload {
 		t.Fatalf("delayed MCP read got %d bytes, want %d bytes", len(gotLarge), len(largePayload))
 	}
+
+	// An MCP server that spawns a long-lived helper in a separate process group
+	// inheriting stdout and stderr must still deliver its reply + EOF within the
+	// drain grace and must not block host shutdown/wait.
+	origDrainGrace := isolatedMCPDrainGrace
+	isolatedMCPDrainGrace = 150 * time.Millisecond
+	t.Cleanup(func() { isolatedMCPDrainGrace = origDrainGrace })
+	helperPIDFile := filepath.Join(dir, "mcp-helper.pid")
+	t.Cleanup(func() {
+		raw, rerr := os.ReadFile(helperPIDFile) // #nosec G304 -- test temp path created above.
+		if rerr != nil {
+			return
+		}
+		if hpid, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && hpid > 0 {
+			_ = syscall.Kill(-hpid, syscall.SIGKILL)
+			deadline := time.Now().Add(2 * time.Second)
+			for !providerProcessGroupDead(hpid) && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+	})
+	inheritedMCP := filepath.Join(dir, "inherited-mcp")
+	writeExecutable(t, inheritedMCP, fmt.Sprintf("#!/bin/sh\nread -r _\nexec env AL_TEST_ISOLATED_BRIDGE=1 %q --test-mcp-inherited-helper %q\n", selfExe, helperPIDFile))
+	c2hR4, c2hW4, err := os.Pipe()
+	mustNoErr(t, err)
+	h2cR4, h2cW4, err := os.Pipe()
+	mustNoErr(t, err)
+	outR4, outW4, err := os.Pipe()
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = outR4.Close() })
+	done4 := make(chan int, 1)
+	go func() {
+		done4 <- runIsolatedBridgeServer(t.Context(), cfg, &isolatedStdioRWC{r: h2cR4, w: c2hW4}, io.Discard)
+	}()
+	host4, err := startIsolatedMuxHost(t.Context(), c2hR4, h2cW4, &isolatedProviderLaunch{
+		Handshake:   isolatedBridgeHandshake{ProviderPath: sleeper, AllowedMCPServers: []string{"inherited"}},
+		AllowedHost: "api.anthropic.com",
+		StagedMCP:   stagedSessionMCP{Executable: inheritedMCP, SpecPath: "/unused", Digest: "unused"},
+		HostMCPEnv:  os.Environ(),
+		RunDir:      dir,
+	}, nil, false, outW4, nil, nil)
+	mustNoErr(t, err)
+	inhConn, err := net.Dial("unix", isolatedMCPSocketPath(mcpDir, "inherited"))
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = inhConn.Close() })
+	_, err = io.WriteString(inhConn, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
+	mustNoErr(t, err)
+	type readResult struct {
+		data []byte
+		err  error
+	}
+	readDone := make(chan readResult, 1)
+	go func() {
+		b, rerr := io.ReadAll(inhConn)
+		readDone <- readResult{data: b, err: rerr}
+	}()
+	select {
+	case rr := <-readDone:
+		mustNoErr(t, rr.err)
+		const wantReply = `{"jsonrpc":"2.0","id":1,"result":"inherited-ok"}` + "\n"
+		if string(rr.data) != wantReply {
+			t.Fatalf("inherited-fd MCP reply = %q, want %q", string(rr.data), wantReply)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("MCP relay hung waiting on inherited stdout/stderr descriptors")
+	}
+	helperPID, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, helperPIDFile)))
+	mustNoErr(t, err)
+	if providerProcessGroupDead(helperPID) {
+		t.Fatalf("expected separate-pgid helper %d to remain alive holding inherited fds", helperPID)
+	}
+	_ = inhConn.Close()
+	waitDone := make(chan struct{})
+	go func() {
+		host4.close()
+		host4.wait()
+		<-done4
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("host shutdown/wait hung on separate-pgid MCP helper with inherited fds")
+	}
+	if providerProcessGroupDead(helperPID) {
+		t.Fatalf("expected separate-pgid helper %d to still be alive after bounded shutdown", helperPID)
+	}
 }
 
 func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
@@ -425,6 +513,70 @@ func TestIsolatedTerminationProofAndRunnerLifecycleFakeDocker(t *testing.T) {
 			confirmed, obs, _ := observeTerminationInDir("", rec)
 			if confirmed != tc.wantConfirm || obs != tc.wantObs {
 				t.Fatalf("got (%v, %q), want (%v, %q)", confirmed, obs, tc.wantConfirm, tc.wantObs)
+			}
+		})
+	}
+
+	// Remote DOCKER_HOST (tcp:// or ssh://) must be rejected at the shared Docker
+	// boundary without invoking docker, and cannot confirm termination or remove
+	// containers during prelaunch proof, orphan reconciliation, or cancellation.
+	for _, remoteHost := range []string{"tcp://10.0.0.1:2376", "ssh://user@host"} {
+		t.Run("remote-docker-host/"+remoteHost, func(t *testing.T) {
+			binDir := t.TempDir()
+			calledMarker := filepath.Join(binDir, "docker-called")
+			writeExecutable(t, filepath.Join(binDir, "docker"), fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 0\n", calledMarker))
+			t.Setenv("PATH", testPath(binDir))
+			t.Setenv(isolatedDockerHost, remoteHost)
+
+			prelaunch := RunRecord{
+				ID: "00000000-0000-4000-8000-000000000002", Sandbox: SandboxIsolated,
+				LaunchProtocol: launchProtocolIntentBeforeStart, LaunchFenced: true,
+			}
+			if confirmed, obs, _ := observeTerminationInDir("", prelaunch); confirmed || obs != terminationObservationContainerLive {
+				t.Fatalf("prelaunch with remote DOCKER_HOST = (%v, %q), want (false, %q)", confirmed, obs, terminationObservationContainerLive)
+			}
+			if err := removeIsolatedContainers(t.Context(), prelaunch.ID); err == nil || !strings.Contains(err.Error(), "local Docker daemon") {
+				t.Fatalf("removeIsolatedContainers error = %v, want local Docker daemon error", err)
+			}
+
+			remoteRoot := writeDispatchRepo(t, dispatchRepoConfig{})
+			remoteOrphan, err := newDispatchRun(remoteRoot, AgentClaude, "2.1.354", dispatchModeFresh)
+			mustNoErr(t, err)
+			remoteSess, err := reserveSession(remoteRoot, remoteOrphan, testDispatchSessionRetention)
+			mustNoErr(t, err)
+			remoteOrphan.Record.Sandbox = SandboxIsolated
+			remoteOrphan.Record.IsolatedContainerID = "cid-" + remoteOrphan.Record.ID
+			remoteOrphan.Record.ProviderLaunchIntent = true
+			remoteOrphan.Record.State = dispatchStateRunning
+			remoteOrphan.Record.SupervisorPID = 99999998
+			remoteOrphan.Record.SupervisorStartIdentity = "dead-sup"
+			remoteOrphan.Record.PID = 99999999
+			remoteOrphan.Record.ProcessGroupID = 99999999
+			remoteOrphan.Record.ProcessStartIdentity = "dead-proc"
+			mustNoErr(t, writeRunRecord(remoteOrphan.Dir, &remoteOrphan.Record))
+
+			recOrphan, err := tryReconcileOrphan(remoteRoot, remoteOrphan.Record)
+			mustNoErr(t, err)
+			if recOrphan.TerminationConfirmed || recOrphan.TerminationObservation != terminationObservationContainerLive {
+				t.Fatalf("reconcile orphan with remote DOCKER_HOST: confirmed=%v obs=%q", recOrphan.TerminationConfirmed, recOrphan.TerminationObservation)
+			}
+			var cancelOut bytes.Buffer
+			cancelErr := Cancel(CancelRequest{Root: remoteRoot, InvocationID: remoteOrphan.Record.ID, Stdout: &cancelOut, Env: os.Environ()})
+			if cancelErr == nil || !strings.Contains(cancelErr.Error(), "local Docker daemon") {
+				t.Fatalf("Cancel with remote DOCKER_HOST error = %v, want local Docker daemon error", cancelErr)
+			}
+			var cancelRes Result
+			mustNoErr(t, json.Unmarshal(cancelOut.Bytes(), &cancelRes))
+			if cancelRes.TerminationConfirmed {
+				t.Fatalf("Cancel unexpectedly confirmed termination under remote DOCKER_HOST: %+v", cancelRes)
+			}
+			stillClaimed, err := loadSession(remoteRoot, remoteSess.Name)
+			mustNoErr(t, err)
+			if stillClaimed.ActiveRunID != remoteOrphan.Record.ID {
+				t.Fatalf("conversation claim released under remote DOCKER_HOST: %+v", stillClaimed)
+			}
+			if _, err := os.Stat(calledMarker); !os.IsNotExist(err) {
+				t.Fatalf("docker CLI was invoked despite remote DOCKER_HOST=%s", remoteHost)
 			}
 		})
 	}

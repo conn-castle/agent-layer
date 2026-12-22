@@ -47,6 +47,10 @@ const (
 	isolatedStdoutDrainGrace     = 2 * time.Second
 )
 
+// isolatedMCPDrainGrace bounds post-exit stdout draining for host-side MCP
+// relays (overridable in tests).
+var isolatedMCPDrainGrace = isolatedStdoutDrainGrace
+
 type isolatedBridgeConfig struct {
 	HomeDir         string
 	WorkDir         string
@@ -202,7 +206,10 @@ func runIsolatedBridgeServer(ctx context.Context, cfg isolatedBridgeConfig, tran
 	cmd := exec.CommandContext(context.Background(), handshake.ProviderPath, handshake.ProviderArgs...) // #nosec G204 -- trusted host handshake inside isolated container.
 	cmd.Dir = cfg.WorkDir
 	cmd.Env = buildIsolatedProviderEnv(cfg.HomeDir, "http://"+proxyAddr, handshake.ExtraEnv)
-	cmd.Stderr = stderr
+	if stderr != io.Discard {
+		cmd.Stderr = stderr
+	}
+	cmd.WaitDelay = isolatedStdoutDrainGrace
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	childStdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -697,7 +704,9 @@ func (h *isolatedMuxHost) handleMCPStream(ctx context.Context, stream *yamux.Str
 	args := sessionMCPWrapperArgsWithSpec(launch.RunDir, serverName, launch.StagedMCP.SpecPath, launch.StagedMCP.Digest, launch.VerifyMCPHandshake)
 	cmd := exec.CommandContext(context.Background(), launch.StagedMCP.Executable, args...) // #nosec G204 -- Agent Layer session MCP wrapper executable.
 	cmd.Env = launch.HostMCPEnv
-	cmd.Stderr = io.Discard
+	// Leave cmd.Stderr nil so os/exec attaches os.DevNull directly without a
+	// stderr pipe copy goroutine that could block cmd.Wait on inherited fds.
+	cmd.WaitDelay = isolatedMCPDrainGrace
 	mcpStdin, err := cmd.StdinPipe()
 	if err != nil {
 		return
@@ -739,10 +748,11 @@ func (h *isolatedMuxHost) handleMCPStream(ctx context.Context, stream *yamux.Str
 	}()
 
 	_ = cmd.Wait()
-	drainTimer := time.NewTimer(isolatedStdoutDrainGrace)
+	drainTimer := time.NewTimer(isolatedMCPDrainGrace)
 	select {
 	case <-stdoutDone:
 	case <-ctx.Done():
+		_ = stream.SetWriteDeadline(time.Now())
 		_ = mcpStdoutR.Close()
 		<-stdoutDone
 	case <-drainTimer.C:

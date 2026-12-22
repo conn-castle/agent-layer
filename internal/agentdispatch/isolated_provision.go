@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/executableimage"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -27,6 +28,7 @@ import (
 
 const (
 	isolatedBridgeBinEnv = "AL_ISOLATED_BRIDGE_BIN"
+	isolatedDockerHost   = "DOCKER_HOST"
 	// isolatedMaxArtifactBytes bounds downloads and extraction; Muse is the largest.
 	isolatedMaxArtifactBytes = int64(1 << 30)
 )
@@ -119,11 +121,23 @@ func ensureIsolatedProviderImage(ctx context.Context, agent, alVersion string) (
 	return image, nil
 }
 
-func localDockerArch(ctx context.Context) (string, error) {
-	host := strings.ToLower(strings.TrimSpace(os.Getenv("DOCKER_HOST")))
+func checkLocalDockerHost(raw string) error {
+	host := strings.ToLower(strings.TrimSpace(raw))
 	if strings.HasPrefix(host, "tcp://") || strings.HasPrefix(host, "ssh://") {
-		return "", errors.New("isolated dispatch requires a local Docker daemon; DOCKER_HOST is remote")
+		return errors.New("isolated dispatch requires a local Docker daemon; DOCKER_HOST is remote")
 	}
+	return nil
+}
+
+func checkLocalDockerHostEnv(env []string) error {
+	if env == nil {
+		return checkLocalDockerHost(os.Getenv(isolatedDockerHost))
+	}
+	host, _ := clients.GetEnv(env, isolatedDockerHost)
+	return checkLocalDockerHost(host)
+}
+
+func localDockerArch(ctx context.Context) (string, error) {
 	out, err := runDocker(ctx, nil, "info", "--format", "{{.Architecture}}")
 	if err != nil {
 		return "", err
@@ -371,6 +385,9 @@ func copyBuildFile(src, dst string) error {
 }
 
 func runDocker(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
+	if err := checkLocalDockerHost(os.Getenv(isolatedDockerHost)); err != nil {
+		return "", err
+	}
 	cmd := exec.CommandContext(ctx, "docker", args...) // #nosec G204 -- fixed Docker commands with Agent Layer-built arguments.
 	cmd.WaitDelay = time.Second
 	var stderr bytes.Buffer
