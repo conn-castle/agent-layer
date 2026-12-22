@@ -69,6 +69,14 @@ const (
 	isolatedGrokCompatOff = "rules = false\nskills = false\nhooks = false\nagents = false\npermissions = false\nmcp = false\n"
 )
 
+// isolatedDockerProxyEnv are the variables the Docker client copies into new
+// containers from the proxies in its config.json, credentials included. Every
+// isolated container sets them empty at creation so those values never enter it.
+var isolatedDockerProxyEnv = []string{
+	"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "FTP_PROXY", "ftp_proxy",
+	"ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+}
+
 // isolatedMuseConfigArgs disable Muse features that phone home or reach other
 // local sessions, for both `muse exec` and the offline `muse serve` helper.
 var isolatedMuseConfigArgs = []string{"-c", "telemetry.enabled=false", "-c", "feature_config.enabled=false", "-c", "local_session_messaging.enabled=false"}
@@ -187,7 +195,7 @@ func isolatedContainerFlags(name, runID string) []string {
 		{isolatedContainerWorkspaceDir, 64},
 		{"/run/al-isolated", 16},
 	}
-	args := make([]string, 0, 23+2*len(tmpfs))
+	args := make([]string, 0, 23+2*len(tmpfs)+2*len(isolatedDockerProxyEnv))
 	args = append(args,
 		"-i",
 		"--name", name,
@@ -205,6 +213,9 @@ func isolatedContainerFlags(name, runID string) []string {
 	)
 	for _, mount := range tmpfs {
 		args = append(args, "--tmpfs", isolatedTmpfsSpec(mount.target, mount.sizeMB, uid, gid))
+	}
+	for _, name := range isolatedDockerProxyEnv {
+		args = append(args, "--env", name+"=")
 	}
 	return args
 }

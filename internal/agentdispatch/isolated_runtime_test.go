@@ -606,9 +606,15 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 				t.Errorf("muse serve helper missing %q: %s", want, created)
 			}
 		}
-		for _, banned := range []string{isolatedContainerConfigDir, "--mcp-socket", "PROXY"} {
+		for _, banned := range []string{isolatedContainerConfigDir, "--mcp-socket"} {
 			if strings.Contains(created, banned) {
 				t.Errorf("muse serve helper contains %q: %s", banned, created)
+			}
+		}
+		// Docker client proxy settings are blanked in the helper and the provider container alike.
+		for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "FTP_PROXY", "ftp_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+			if blank := "--env " + name + "= "; !strings.Contains(created, blank) || !strings.Contains(create+" ", blank) {
+				t.Errorf("container create args do not blank %s: helper %s provider %s", name, created, create)
 			}
 		}
 		if got := strings.Join(serve.Args, " "); got != "docker start -ai helper-id" {
