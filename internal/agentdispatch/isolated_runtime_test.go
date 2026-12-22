@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/quota"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
@@ -470,6 +472,9 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 		mustNoErr(t, err)
 		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
 		run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, sessionID
+		if mode == dispatchModeResume {
+			run.Record.PreviousRunID = sessionID
+		}
 		target, _ := lookupTarget(agent)
 		cmd, err := buildIsolatedProviderCommand(target, project, root, os.Environ(), os.Environ(), []byte("hello"), "", "", false, mode, sessionID,
 			overrides, run, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"}, quota.IsolatedCredential{RelativePath: "login.json"})
@@ -477,161 +482,124 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 		mustNoErr(t, dirErr)
 		return cmd, filepath.Join(rtDir, isolatedConfigSubdir), err
 	}
-	// A continuation keeps its persisted skill scope and omits a skill removed
-	// from the repository since; a start rejects the unknown name.
-	scope := []string{"allowed-skill", "removed-skill"}
-	kept, err := selectIsolatedSkills(project.Skills, &scope, true)
-	if err != nil || len(kept) != 1 || kept[0].Name != "allowed-skill" {
-		t.Fatalf("continuation skills = %v, err = %v", kept, err)
-	}
-	_, err = selectIsolatedSkills(project.Skills, &scope, false)
+	// Check skill removal at the command boundary. Existing conversations
+	// retain their scope, while fresh starts reject the unknown skill.
+	removed := sessionOverrides{Skills: skillListPtr("allowed-skill", "removed-skill")}
+	_, _, err = build(AgentGrok, dispatchModeFresh, removed)
 	requireDispatchExitCode(t, err, ExitUsage)
 
-	for _, tc := range []struct {
-		agent, sessionSubdir string
-		args, env, not       []string          // required (and forbidden) launch substrings
-		files                map[string]string // staged config file -> required content
-	}{
-		{
-			agent: AgentCodex, args: []string{"app-server --stdio"}, env: []string{"CODEX_HOME=/home/agent/.codex"},
-			not:   []string{"dst=/run/al-session", "--mcp-socket"},
-			files: map[string]string{"home/.codex/config.toml": "[analytics]\nenabled = false"},
-		},
-		{
-			agent: AgentAntigravity, sessionSubdir: ".agy/antigravity-cli/conversations",
-			args: []string{"acp --stdio --gemini_dir=/home/agent/.agy --agent isolated --include-default-customizations=false --disable-telemetry"},
-			env:  []string{"AGY_CLI_DISABLE_AUTO_UPDATE=1"}, not: []string{"--sandbox"},
-			files: map[string]string{
-				"home/.agy/config/agents/isolated.md": "tools: []", "home/.agy/config/mcp_config.json": `{"mcpServers":{}}`,
-				"home/.agy/antigravity-cli/settings.json": `"allow":[]`, "home/.agy/config/skills/allowed-skill/SKILL.md": "",
-			},
-		},
-		{
-			agent: AgentGrok, sessionSubdir: ".grok/sessions",
-			args: []string{"--no-memory --disable-web-search --no-subagents --permission-mode default --tools search_tool,use_tool agent --no-leader --agent-profile /run/al-isolated/config/isolated-agent.md"},
-			env:  []string{"GROK_HOME=/home/agent/.grok", "GROK_SANDBOX=off", "GROK_TELEMETRY_ENABLED=0", "GROK_MANAGED_MCPS_ENABLED=0"},
-			files: map[string]string{
-				"isolated-agent.md": "tools: [search_tool, use_tool]", "home/.grok/config.toml": "[subagents]\nenabled = false",
-				"home/.grok/skills/allowed-skill/SKILL.md": "",
-			},
-		},
-		{
-			agent: AgentMuse, sessionSubdir: ".local/share/muse",
-			args: []string{
-				"exec --json --prompt-file /run/al-isolated/config/prompt.txt --workspace /workspace --preset empty --session-id " + sessionID,
-				"--disable-write --disable-shell --no-foreign-personal-context --approval-mode untrusted --approval-judge off -c telemetry.enabled=false",
-				`-c mcpServers.demo={"args":["__dispatch-isolated-bridge","--mcp-socket",`,
-				// The hook is a run setting and skills are user-scope; trust only lets Muse connect the attached servers.
-				`-c hooks={"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":"/opt/al/bin/al __dispatch-isolated-bridge --muse-mcp-allow demo"}]}]} --trust-workspace`,
-			},
-			env:   []string{"XDG_CONFIG_HOME=/home/agent/.config", "XDG_DATA_HOME=/home/agent/.local/share", "TBH_DISABLE_FEATURE_CONFIG=1"},
-			files: map[string]string{"prompt.txt": "hello", "home/.config/muse/skills/allowed-skill/SKILL.md": ""},
-		},
-	} {
-		cmd, configDir, err := build(tc.agent, dispatchModeFresh, attached)
+	for _, agent := range []string{AgentCodex, AgentAntigravity, AgentGrok, AgentMuse} {
+		cmd, dir, err := build(agent, dispatchModeFresh, attached)
 		mustNoErr(t, err)
 		launch := cmd.Isolated
-		args, create := strings.Join(launch.Handshake.ProviderArgs, " "), strings.Join(launch.CreateArgs, " ")
-		if launch.Handshake.ProviderPath != "/opt/al/bin/"+tc.agent || launch.Handshake.SessionSubdir != tc.sessionSubdir || launch.Proxy == nil {
-			t.Errorf("%s launch = %q session %q proxy %v", tc.agent, launch.Handshake.ProviderPath, launch.Handshake.SessionSubdir, launch.Proxy)
-		}
-		for _, want := range tc.args {
-			if !strings.Contains(args, want) {
-				t.Errorf("%s args missing %q: %s", tc.agent, want, args)
-			}
-		}
-		for _, want := range tc.env {
-			if !slices.Contains(launch.Handshake.ExtraEnv, want) {
-				t.Errorf("%s env missing %q: %v", tc.agent, want, launch.Handshake.ExtraEnv)
-			}
-		}
-		for _, want := range []string{"--network none", "dst=/run/al-isolated/config,readonly"} {
-			if !strings.Contains(create, want) {
-				t.Errorf("%s create args missing %q: %s", tc.agent, want, create)
-			}
-		}
-		// Nothing is ever mounted into the empty workspace, even with attachments.
-		for _, banned := range append(slices.Clone(tc.not), "dst=/workspace") {
-			if strings.Contains(args+" "+create, banned) {
-				t.Errorf("%s launch contains forbidden %q: %s %s", tc.agent, banned, args, create)
-			}
-		}
-		for rel, want := range tc.files {
-			if got := readTestFile(t, filepath.Join(configDir, rel)); !strings.Contains(got, want) {
-				t.Errorf("%s staged %s = %q, want %q", tc.agent, rel, got, want)
-			}
-		}
-		// Codex serves session MCP tools on the host; the others get in-container sockets and nonce checks.
-		hostMCP := tc.agent == AgentCodex
-		if got := len(launch.Handshake.AllowedMCPServers) == 0; got != hostMCP {
-			t.Errorf("%s in-container MCP servers = %v", tc.agent, launch.Handshake.AllowedMCPServers)
-		}
-		if isACP := tc.agent == AgentAntigravity || tc.agent == AgentGrok; cmd.UseACP != isACP || isACP && (!cmd.ACP.Isolated || cmd.ACP.HandshakeNonce == "" || !launch.VerifyMCPHandshake) {
-			t.Errorf("%s ACP config = %+v", tc.agent, cmd.ACP)
-		}
-		if hostMCP && !strings.Contains(cmd.CodexIsolated.DeveloperInstructions, "allowed-skill") {
-			t.Errorf("Codex developer instructions omit the allowed skill: %q", cmd.CodexIsolated.DeveloperInstructions)
+		h := launch.Handshake
+		args, create := strings.Join(h.ProviderArgs, " "), strings.Join(launch.CreateArgs, " ")
+		require.Equal(t, "/opt/al/bin/"+agent, h.ProviderPath)
+		require.NotNil(t, launch.Proxy)
+		require.Contains(t, create, "--network none")
+		require.Contains(t, create, "dst=/run/al-isolated/config,readonly")
+		require.NotContains(t, args+" "+create, "dst=/workspace")
+		require.Equal(t, agent == AgentAntigravity || agent == AgentGrok, cmd.UseACP)
+		if cmd.UseACP {
+			require.True(t, cmd.ACP.Isolated && launch.VerifyMCPHandshake)
+			require.NotEmpty(t, cmd.ACP.HandshakeNonce)
+			require.Contains(t, cmd.ACP.MCPServers[0].Args, "--mcp-socket")
 		}
 
-		// Without session MCP servers or skills no tool, hook, or trust surface remains.
-		bare, _, err := build(tc.agent, dispatchModeFresh, sessionOverrides{})
+		bare, _, err := build(agent, dispatchModeFresh, sessionOverrides{})
 		mustNoErr(t, err)
 		bareArgs := bare.Isolated.Handshake.ProviderArgs
-		if tc.agent == AgentGrok && !argPairPresent(bareArgs, "--tools", "") || strings.Contains(strings.Join(bareArgs, " "), "hooks=") || slices.Contains(bareArgs, "--trust-workspace") || len(bare.Isolated.Handshake.AllowedMCPServers) != 0 {
-			t.Errorf("%s bare launch kept a tool surface: %v", tc.agent, bareArgs)
-		}
+		require.NotContains(t, strings.Join(bareArgs, " "), "hooks=")
+		require.NotContains(t, bareArgs, "--trust-workspace")
+		require.Empty(t, bare.Isolated.Handshake.AllowedMCPServers)
 
-		_, _, err = build(tc.agent, dispatchModeResume, sessionOverrides{})
-		if tc.agent == AgentCodex {
+		_, resumed, err := build(agent, dispatchModeResume, removed)
+		if agent == AgentCodex {
 			requireDispatchExitCode(t, err, ExitUnavailable)
+			require.Empty(t, h.SessionSubdir)
+			require.Empty(t, h.AllowedMCPServers)
+			require.NotContains(t, args+" "+create, "dst=/run/al-session")
+			require.NotContains(t, args+" "+create, "--mcp-socket")
+			require.Contains(t, launch.CodexInstructions, "allowed-skill")
+			require.Equal(t, "app-server --stdio", args)
+			require.Contains(t, h.ExtraEnv, "CODEX_HOME=/home/agent/.codex")
+			assertFileContains(t, filepath.Join(dir, "home/.codex/config.toml"), "[analytics]\nenabled = false")
 			continue
 		}
 		mustNoErr(t, err)
-		if tc.agent != AgentMuse {
-			continue
+		require.Contains(t, create, "dst=/run/al-session")
+		require.Equal(t, []string{"demo"}, h.AllowedMCPServers)
+		var skillsDir string
+		switch agent {
+		case AgentAntigravity:
+			skillsDir = "home/.agy/config/skills"
+			require.Equal(t, ".agy/antigravity-cli/conversations", h.SessionSubdir)
+			require.Equal(t, "acp --stdio --gemini_dir=/home/agent/.agy --agent isolated --include-default-customizations=false --disable-telemetry", args)
+			require.NotContains(t, create, "--sandbox")
+			require.Contains(t, h.ExtraEnv, "AGY_CLI_DISABLE_AUTO_UPDATE=1")
+			assertFileContains(t, filepath.Join(dir, "home/.agy/config/agents/isolated.md"), "tools: []")
+			assertFileContains(t, filepath.Join(dir, "home/.agy/config/mcp_config.json"), `{"mcpServers":{}}`)
+			assertFileContains(t, filepath.Join(dir, "home/.agy/antigravity-cli/settings.json"), `"allow":[]`)
+		case AgentGrok:
+			skillsDir = "home/.grok/skills"
+			require.Equal(t, ".grok/sessions", h.SessionSubdir)
+			require.True(t, argPairPresent(bareArgs, "--tools", ""))
+			require.Contains(t, args, "--no-auto-update --no-memory --disable-web-search --no-subagents --permission-mode default --tools search_tool,use_tool agent --no-leader --agent-profile /run/al-isolated/config/isolated-agent.md")
+			require.Subset(t, h.ExtraEnv, []string{"GROK_HOME=/home/agent/.grok", "GROK_SANDBOX=off", "GROK_TELEMETRY_ENABLED=0", "GROK_MANAGED_MCPS_ENABLED=0"})
+			assertFileContains(t, filepath.Join(dir, "isolated-agent.md"), "tools: [search_tool, use_tool]")
+			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[subagents]\nenabled = false")
+		case AgentMuse:
+			skillsDir = "home/.config/muse/skills"
+			require.Equal(t, ".local/share/muse", h.SessionSubdir)
+			require.Contains(t, args, "exec --json --prompt-file /run/al-isolated/config/prompt.txt --workspace /workspace --preset empty --session-id "+sessionID)
+			require.Contains(t, args, "--disable-write --disable-shell --no-foreign-personal-context --approval-mode untrusted --approval-judge off -c telemetry.enabled=false")
+			require.Contains(t, args, `-c mcpServers.demo={"args":["__dispatch-isolated-bridge","--mcp-socket",`)
+			require.Contains(t, args, `-c hooks={"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":"/opt/al/bin/al __dispatch-isolated-bridge --muse-mcp-allow demo"}]}]} --trust-workspace`)
+			require.Subset(t, h.ExtraEnv, []string{"XDG_CONFIG_HOME=/home/agent/.config", "XDG_DATA_HOME=/home/agent/.local/share", "TBH_DISABLE_FEATURE_CONFIG=1"})
+			assertFileContains(t, filepath.Join(dir, "prompt.txt"), "hello")
+			checkIsolatedMuseServe(t, root, cmd)
 		}
-		// The offline muse serve helper shares only the session directory and the run label.
-		dockerLog := filepath.Join(t.TempDir(), "docker.log")
-		fakeDocker := t.TempDir()
-		writeExecutable(t, filepath.Join(fakeDocker, "docker"), fmt.Sprintf("#!/bin/sh\necho \"$@\" >> %q\nif [ \"$1\" = create ]; then echo helper-id; fi\n", dockerLog))
-		t.Setenv("PATH", fakeDocker+string(os.PathListSeparator)+os.Getenv("PATH"))
-		serve, _, err := isolatedMuseServeCommand(t.Context(), cmd, root)
-		mustNoErr(t, err)
-		created := readTestFile(t, dockerLog)
-		for _, want := range []string{
-			"create -i --name al-isolated-" + launch.RunID + "-muse-serve-", "--label al.run_id=" + launch.RunID, "--network none", "--read-only",
-			"dst=/run/al-session", "XDG_CONFIG_HOME=/tmp/muse-serve-config", "/opt/al/bin/muse serve --preset empty --disable-write --disable-shell",
-		} {
-			if !strings.Contains(created, want) {
-				t.Errorf("muse serve helper missing %q: %s", want, created)
-			}
-		}
-		for _, banned := range []string{isolatedContainerConfigDir, "--mcp-socket"} {
-			if strings.Contains(created, banned) {
-				t.Errorf("muse serve helper contains %q: %s", banned, created)
-			}
-		}
-		// Docker client proxy settings are blanked in the helper and the provider container alike.
-		for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "FTP_PROXY", "ftp_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
-			if blank := "--env " + name + "= "; !strings.Contains(created, blank) || !strings.Contains(create+" ", blank) {
-				t.Errorf("container create args do not blank %s: helper %s provider %s", name, created, create)
-			}
-		}
-		if got := strings.Join(serve.Args, " "); got != "docker start -ai helper-id" {
-			t.Errorf("muse serve command = %q", got)
-		}
-		// Once cancellation has fenced the run, no further helper container is created.
-		record, err := loadRunRecord(root, launch.RunID)
-		mustNoErr(t, err)
-		record.LaunchFenced = true
-		mustNoErr(t, writeRunRecord(launch.RunDir, &record))
-		if _, _, err := isolatedMuseServeCommand(t.Context(), cmd, root); err == nil || !strings.Contains(err.Error(), "launch is fenced") {
-			t.Errorf("fenced muse serve helper err = %v", err)
-		}
-		if got := strings.Count(readTestFile(t, dockerLog), "create "); got != 1 {
-			t.Errorf("docker create ran %d times, want only the unfenced one", got)
+		for _, cfg := range []string{dir, resumed} {
+			require.FileExists(t, filepath.Join(cfg, skillsDir, "allowed-skill", "SKILL.md"))
+			require.NoDirExists(t, filepath.Join(cfg, skillsDir, "removed-skill"))
 		}
 	}
+}
+
+func checkIsolatedMuseServe(t *testing.T, root string, cmd providerCommand) {
+	t.Helper()
+	launch := cmd.Isolated
+	create := strings.Join(launch.CreateArgs, " ")
+	// The offline muse serve helper shares only the session directory and the run label.
+	dockerLog := filepath.Join(t.TempDir(), "docker.log")
+	fakeDocker := t.TempDir()
+	writeExecutable(t, filepath.Join(fakeDocker, "docker"), fmt.Sprintf("#!/bin/sh\necho \"$@\" >> %q\nif [ \"$1\" = create ]; then echo helper-id; fi\n", dockerLog))
+	t.Setenv("PATH", fakeDocker+string(os.PathListSeparator)+os.Getenv("PATH"))
+	serve, _, err := isolatedMuseServeCommand(t.Context(), cmd, root)
+	mustNoErr(t, err)
+	created := readTestFile(t, dockerLog)
+	for _, want := range []string{
+		"create -i --name al-isolated-" + launch.RunID + "-muse-serve-", "--label al.run_id=" + launch.RunID, "--network none", "--read-only",
+		"dst=/run/al-session", "XDG_CONFIG_HOME=/tmp/muse-serve-config", "/opt/al/bin/muse serve --preset empty --disable-write --disable-shell",
+	} {
+		require.Contains(t, created, want)
+	}
+	require.NotContains(t, created, isolatedContainerConfigDir)
+	require.NotContains(t, created, "--mcp-socket")
+	// Docker client proxy settings are blanked in the helper and the provider container alike.
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "FTP_PROXY", "ftp_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		require.Contains(t, created, "--env "+name+"= ")
+		require.Contains(t, create+" ", "--env "+name+"= ")
+	}
+	require.Equal(t, []string{"docker", "start", "-ai", "helper-id"}, serve.Args)
+	// Once cancellation has fenced the run, no further helper container is created.
+	record, err := loadRunRecord(root, launch.RunID)
+	mustNoErr(t, err)
+	record.LaunchFenced = true
+	mustNoErr(t, writeRunRecord(launch.RunDir, &record))
+	_, _, err = isolatedMuseServeCommand(t.Context(), cmd, root)
+	require.ErrorContains(t, err, "launch is fenced")
+	require.Equal(t, 1, strings.Count(readTestFile(t, dockerLog), "create "))
 }
 
 func TestCodexIsolatedAppServerProtocol(t *testing.T) {
@@ -645,80 +613,74 @@ func TestCodexIsolatedAppServerProtocol(t *testing.T) {
 		used[alias] = codexHostMCPTool{name: pair[1]}
 	}
 
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	type object = map[string]any
+	root := t.TempDir()
+	run, err := newDispatchRun(root, AgentCodex, "1", dispatchModeFresh)
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
+	server := filepath.Join(root, "demo")
+	writeExecutable(t, server, `#!/bin/sh
+while IFS= read -r msg; do
+  case "$msg" in
+    *'"method":"initialize"'*) result='{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}' ;;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"ping","inputSchema":{"type":"object"}}]}' ;;
+    *'"method":"tools/call"'*'"name":"ping"'*) result='{"content":[{"type":"text","text":"pong"}]}' ;;
+    *'"method":"notifications/initialized"'*) continue ;;
+    *) exit 1 ;;
+  esac
+  id=$(printf '%s' "$msg" | sed -E 's/.*"id":([0-9]+).*/\1/')
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`)
+	staged, err := stageSessionMCPSpec(run.Dir, root, os.Environ(), []SessionMCPServer{{Name: "demo", Command: server}})
+	mustNoErr(t, err)
+	cmd := providerCommand{Provider: AgentCodex, SessionMCPServers: []string{"demo"}, Isolated: &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}}
+	const frames = `{"id":1,"result":{}}
+{"id":2,"result":%s}
+{"id":3,"result":{"turn":{"id":"u1"}}}
+{"id":98,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"demo__ping"}}
+{"id":99,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"shell"}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"t1","tokenUsage":{"total":{"outputTokens":7}}}}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"agentMessage","text":"done"}}}
+{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}
+`
 	for _, tc := range []struct {
-		name    string
-		thread  object // thread/start result
-		wantErr string
+		thread   string
+		accepted bool
 	}{
-		{"dynamic tools unacknowledged", object{"thread": object{"id": "t1", "ephemeral": true}}, "refusing to send prompt"},
-		{"persistent thread", object{"isolatedDynamicTools": true, "thread": object{"id": "t1"}}, "refusing to send prompt"},
-		{"acknowledged", object{"isolatedDynamicTools": true, "thread": object{"id": "t1", "ephemeral": true}}, ""},
+		{`{"thread":{"id":"t1","ephemeral":true}}`, false},
+		{`{"isolatedDynamicTools":true,"thread":{"id":"t1"}}`, false},
+		{`{"isolatedDynamicTools":true,"thread":{"id":"t1","ephemeral":true}}`, true},
 	} {
-		run, err := newDispatchRun(root, AgentCodex, "1", dispatchModeFresh)
-		mustNoErr(t, err)
-		clientRead, serverWrite := io.Pipe()
-		serverRead, clientWrite := io.Pipe()
-		var methods []string
-		var threadStart, toolReply string
-		served := make(chan struct{})
-		go func() {
-			defer close(served)
-			defer func() { _ = serverWrite.Close() }()
-			decoder, encoder := json.NewDecoder(serverRead), json.NewEncoder(serverWrite)
-			for {
-				var msg acpJSONRPCMessage
-				if decoder.Decode(&msg) != nil {
-					return
-				}
-				methods = append(methods, msg.Method)
-				switch msg.Method {
-				case acpMethodInitialize:
-					_ = encoder.Encode(object{"id": msg.ID, "result": object{}})
-				case "thread/start":
-					threadStart = string(msg.Params)
-					_ = encoder.Encode(object{"id": msg.ID, "result": tc.thread})
-				case "turn/start":
-					_ = encoder.Encode(object{"id": msg.ID, "result": object{"turn": object{"id": "u1"}}})
-					// A tool outside the attached session MCP servers is refused, not run.
-					_ = encoder.Encode(object{"id": 99, "method": "item/tool/call", "params": object{"threadId": "t1", "turnId": "u1", "tool": "shell"}})
-					var reply json.RawMessage
-					_ = decoder.Decode(&reply)
-					toolReply = string(reply)
-					_ = encoder.Encode(object{"method": "item/completed", "params": object{"threadId": "t1", "turnId": "u1", "item": object{"type": "agentMessage", "text": "done"}}})
-					_ = encoder.Encode(object{"method": "turn/completed", "params": object{"threadId": "t1", "turn": object{"id": "u1", "status": "completed"}}})
-					return
-				}
-			}
-		}()
+		var sent bytes.Buffer
 		var answer string
-		var closed atomic.Bool
-		err = runCodexIsolatedDispatch(clientWrite, clientRead, io.Discard, providerCommand{
-			Provider: AgentCodex, RunMode: dispatchModeFresh, CodexIsolated: &codexIsolatedConfig{}, Isolated: &isolatedProviderLaunch{},
-		}, []byte("prompt"), root, run, func(event providerEvent) error {
+		var usage *Usage
+		input := strings.NewReader(fmt.Sprintf(frames, tc.thread))
+		err := runCodexIsolatedDispatch(mcpNopCloseWriter{&sent}, input, io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
 			if event.Kind == eventAnswer {
 				answer = event.Answer
 			}
+			if event.Usage != nil {
+				usage = event.Usage
+			}
 			return nil
-		}, &closed)
-		_ = clientWrite.Close()
-		<-served
-		for _, want := range []string{`"ephemeral":true`, `"isolatedDynamicTools":true`, `"environments":[]`, `"cwd":"/workspace"`} {
-			if !strings.Contains(threadStart, want) {
-				t.Errorf("%s: thread/start omits %s: %s", tc.name, want, threadStart)
-			}
+		}, &atomic.Bool{})
+		for _, want := range []string{`"method":"initialize"`, `"method":"initialized"`, `"method":"thread/start"`, `"ephemeral":true`, `"isolatedDynamicTools":true`, `"environments":[]`, `"cwd":"/workspace"`} {
+			require.Contains(t, sent.String(), want)
 		}
-		if tc.wantErr != "" {
-			// Fail closed: the prompt is never sent to an unconfirmed thread.
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || slices.Contains(methods, "turn/start") {
-				t.Errorf("%s: err = %v, methods = %v", tc.name, err, methods)
-			}
+		if !tc.accepted {
+			require.ErrorContains(t, err, "refusing to send prompt")
+			require.NotContains(t, sent.String(), "turn/start")
 			continue
 		}
-		if err != nil || answer != "done" || !strings.Contains(toolReply, `"success":false`) || !strings.Contains(toolReply, "not exposed in this isolated session") {
-			t.Errorf("%s: err = %v, answer = %q, tool reply = %s", tc.name, err, answer, toolReply)
-		}
+		mustNoErr(t, err)
+		require.Contains(t, sent.String(), `"method":"turn/start"`)
+		require.Contains(t, sent.String(), `"name":"demo__ping"`)
+		require.Contains(t, sent.String(), `"text":"pong"`)
+		require.Contains(t, sent.String(), `"success":false`)
+		require.Contains(t, sent.String(), "not exposed in this isolated session")
+		require.Equal(t, "done", answer)
+		require.NotNil(t, usage)
+		require.Equal(t, new(7), usage.OutputTokens)
 	}
 
 	// Isolated Codex has no persisted thread, so continue is refused outright: after a
@@ -730,15 +692,12 @@ func TestCodexIsolatedAppServerProtocol(t *testing.T) {
 	unprompted := finished
 	unprompted.State, unprompted.PromptDelivery, unprompted.ProviderSessionID = dispatchStateFailed, promptNotDelivered, ""
 	unprompted.LaunchProtocol, unprompted.ProviderLaunchIntent = launchProtocolIntentBeforeStart, true
-	if !unprompted.freshRetryAllowed() {
-		t.Fatal("fixture must be a pre-prompt failure that allows a fresh retry")
-	}
+	require.True(t, unprompted.freshRetryAllowed())
 	for _, record := range []RunRecord{finished, unprompted} {
 		_, err := checkContinuationEligible(root, Session{Name: "one-turn", Agent: AgentCodex, ProviderSessionID: record.ProviderSessionID}, record)
 		requireDispatchExitCode(t, err, ExitUnavailable)
-		if !strings.Contains(err.Error(), "single-turn") || record.confirmedSessionID(root) != "" {
-			t.Fatalf("isolated Codex continuation (%s): err = %v, confirmed session = %q", record.State, err, record.confirmedSessionID(root))
-		}
+		require.ErrorContains(t, err, "single-turn")
+		require.Empty(t, record.confirmedSessionID(root))
 	}
 }
 

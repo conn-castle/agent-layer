@@ -591,10 +591,15 @@ func (launch *isolatedProviderLaunch) handleContainerStream(ctx context.Context,
 	}
 }
 
-func handleMCPStream(ctx context.Context, stream *yamux.Stream, serverName string, launch *isolatedProviderLaunch) {
+func (launch *isolatedProviderLaunch) mcpCommand(serverName string) *exec.Cmd {
 	args := sessionMCPWrapperArgsWithSpec(launch.RunDir, serverName, launch.StagedMCP.SpecPath, launch.StagedMCP.Digest, launch.VerifyMCPHandshake)
 	cmd := exec.CommandContext(context.Background(), launch.StagedMCP.Executable, args...) // #nosec G204 -- Agent Layer session MCP wrapper executable.
 	cmd.Env = launch.HostMCPEnv
+	return cmd
+}
+
+func handleMCPStream(ctx context.Context, stream *yamux.Stream, serverName string, launch *isolatedProviderLaunch) {
+	cmd := launch.mcpCommand(serverName)
 	// Leave cmd.Stderr nil so os/exec attaches os.DevNull directly without a
 	// stderr pipe copy goroutine that could block cmd.Wait on inherited fds.
 	child, err := startBridgeChild(cmd, stream)

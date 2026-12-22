@@ -241,27 +241,17 @@ Restrict which effective skills a conversation loads without modifying shared ch
 
 ### Isolated sandbox
 
-`al dispatch start --sandbox isolated` runs the provider CLI in a local Docker container instead of on the host. `--sandbox host` is the default and needs no Docker. All five dispatch providers support both.
+All five agents support `al dispatch start --sandbox isolated` on macOS and Linux. The default, `--sandbox host`, needs no Docker. The flag is CLI-only and rejects empty values. MCP `dispatch_start` always uses the host.
 
-The flag is available through the CLI only. MCP `dispatch_start` always starts a host conversation. A conversation keeps the sandbox it started with, so `continue` needs no flag; passing `--sandbox` on `continue` only asserts the expected sandbox and fails on a mismatch. An explicitly empty `--sandbox` value is rejected.
+- Run a local Docker daemon and sign in with a provider subscription. Agent Layer rejects `tcp://` and `ssh://` in `DOCKER_HOST`, API keys, custom endpoints and expired or nearly expired logins.
+- Check `al dispatch options` for `sandboxes.host` and `sandboxes.isolated`. Each reports `supported` and a `reason` if unavailable. MCP `dispatch_options` omits `sandboxes`.
+- First use downloads and verifies the pinned provider CLI and builds a local image. Only the short-lived login reaches the temporary home.
 
-**Requirements**
+The container starts with an empty workspace and no network. A host proxy allows HTTPS only to the provider's API host. The repository, host home and environment stay outside. Built-in tools, project approvals, instructions, memory and hooks are disabled. Only skills named with `--allow-skill` are available.
 
-- A reachable local Docker daemon on macOS or Linux. Remote daemons (`DOCKER_HOST` using `tcp://` or `ssh://`) are refused. CLI `al dispatch options` reports `sandboxes.host` and `sandboxes.isolated` with `supported` and an optional `reason`; MCP `dispatch_options` omits the field.
-- A subscription login for the provider on the host. Only the short-lived token that login needs is copied into the container's temporary home. API-key, custom-endpoint, expired, and nearly expired logins fail before the container starts.
-- The first isolated dispatch for a provider downloads the provider CLI version pinned by your Agent Layer release, verifies it, and builds a local image. The host-installed provider CLI is not used.
+**Only attach trusted servers with `--mcp-config`.** Their tools are the only ones available, and the servers run on the host.
 
-**What the container can reach**
-
-- **Network:** only the provider's API host, through a host-side proxy. The container itself has no network.
-- **Files:** an empty workspace. The repository, your home directory, and your environment are not available inside the container.
-- **Tools:** built-in shell, file, web, and subagent tools are disabled. `approvals.mode`, `commands.allow`, project MCP servers, project instructions, memory, and hooks do not apply.
-- **Session MCP servers:** tools from servers attached with `--mcp-config` are the only tools the agent can call. Those servers run on the host, outside the container, so attach only servers you would let the agent use on the host.
-- **Skills:** only skills named with `--allow-skill` are available.
-
-**Continuation**
-
-Claude, Antigravity, Grok, and Muse isolated conversations are multi-turn; their history stays in Agent Layer state on the host. Isolated Codex conversations are single-turn: `continue` fails and you start a new conversation instead. Isolated conversations cannot fork.
+CLI and MCP continuations keep the original sandbox. An optional `--sandbox` on `continue` rejects a mismatch. Claude, Antigravity, Grok and Muse persist conversation history on the host. Codex is single-turn, so start a new conversation instead of continuing. Isolated conversations cannot fork.
 
 ### Subscription quota
 

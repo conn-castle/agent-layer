@@ -410,66 +410,55 @@ state under the main checkout's `.agent-layer/state/`.
 
 ## Isolated sandbox
 
-`al dispatch start --sandbox isolated` runs the provider CLI in a local Docker
-container instead of on the host. `--sandbox host` is the default, is
-unchanged, and needs no Docker. All five dispatch agents support both.
-
-The flag is CLI only. MCP `dispatch_start` has no sandbox argument and always
-starts a host conversation. A conversation keeps the sandbox it started with,
-so continuing an isolated conversation, from the CLI or MCP, runs isolated
-again. `al dispatch continue --sandbox <value>` is an optional assertion: it
-fails when the value differs from the conversation's sandbox. An explicitly
-empty `--sandbox` value is a usage error and never falls back to `host`.
+All five agents support `al dispatch start --sandbox isolated` on macOS and
+Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
+`--sandbox`. Empty values are rejected. MCP `dispatch_start` always uses the host.
 
 ### Prerequisites
 
-- A reachable local Docker daemon on macOS or Linux. A `DOCKER_HOST` that uses
-  `tcp://` or `ssh://` is refused. CLI `al dispatch options` reports
-  `sandboxes.host` and `sandboxes.isolated`, each with `supported` and, when
-  unsupported, a `reason`. MCP `dispatch_options` omits `sandboxes`.
-- A subscription login for the agent on the host. Agent Layer copies only the
-  short-lived token that login needs into the container's temporary home.
-  Refresh tokens, API keys, and other accounts stay on the host. An API-key,
-  custom-endpoint, expired, or nearly expired login fails before the container
-  starts.
-- The first isolated dispatch for an agent downloads the provider CLI version
-  pinned by this Agent Layer release, verifies its SHA-256, and builds a local
-  image. The host-installed provider CLI and its version are not used. With
-  `AL_NO_NETWORK` set, a missing image or download fails instead.
-- A development build that is not running on Linux with the daemon's
-  architecture needs `AL_ISOLATED_BRIDGE_BIN` set to a Linux `al` binary.
+- Run a local Docker daemon. Agent Layer rejects `tcp://` and `ssh://` in
+  `DOCKER_HOST`. Check `al dispatch options` for `sandboxes.host` and
+  `sandboxes.isolated`. Each reports `supported` and a `reason` if unavailable.
+  MCP `dispatch_options` omits `sandboxes`.
+- Sign in to the provider on the host with a subscription. API keys, custom
+  endpoints, and expired or nearly expired logins are rejected. Only the
+  short-lived login reaches the temporary home. Refresh tokens and other
+  accounts stay on the host.
+- First use downloads the pinned provider CLI, verifies its SHA-256 and builds
+  a local image independently of the host CLI. With `AL_NO_NETWORK`, missing
+  artifacts cause an error. Development builds need `AL_ISOLATED_BRIDGE_BIN`
+  pointing to a Linux `al` binary unless already running on Linux with the
+  daemon's architecture.
 
-### Guarantees
+### What the provider can access
 
-- **Network:** the container runs with `--network none`. Its only route out is
-  a host-side proxy that accepts HTTPS connections to one host, the agent's
-  provider API, and nothing else.
-- **Filesystem:** `/workspace` is empty. The repository, host home, and host
-  environment are not mounted or passed in. The container runs as a non-root
-  user with a read-only root filesystem and all capabilities dropped.
-- **Tools:** shell, file, web, subagent, and other built-in tools are disabled.
-  `approvals.mode`, `commands.allow`, project MCP servers, project instructions,
-  memory, and hooks do not apply.
-- **Session MCP servers:** servers attached with `--mcp-config` are the only
-  tools the agent can call. They run on the host, outside the container, with
-  the same wrapper as host dispatch. Attach only servers you would let the
-  agent use on the host.
-- **Skills:** only skills named with `--allow-skill` are copied into the
-  container's temporary home, never into `/workspace`. `--skill` requires its
-  skill to be allowlisted. On `continue`, a skill removed from the repository
-  since the conversation started is omitted.
-- **Cleanup:** cancellation and termination confirmation remove and verify the
-  absence of every container labeled for the invocation, including Muse's
-  offline `muse serve` helper container.
+The container runs as a non-root user with a read-only root filesystem, all
+capabilities dropped and `--network none`. A host proxy permits HTTPS only to
+the provider's API host. The workspace starts empty. The repository, host
+home and host environment stay outside the container.
+
+Built-in shell, file, web and subagent tools are disabled. Project approvals,
+commands, MCP servers, instructions, memory and hooks do not apply.
+**Only attach trusted servers with `--mcp-config`.** Their tools are the only
+ones available, and the servers run on the host through the usual session wrapper.
+
+Use `--allow-skill` to include specific skills, including any named by `--skill`.
+Codex receives them inline. Other providers load them from the temporary home.
+Continuation skips skills removed from the repository.
 
 ### Continuation
 
-| Agent | Isolated conversations |
-| --- | --- |
-| Claude, Antigravity, Grok, Muse | Multi-turn. Conversation history is kept under `.agent-layer/state/isolated-sessions/` on the host and is the only persistent directory mounted into the next turn's container. |
-| Codex | Single-turn. Codex runs as an ephemeral app-server thread that exposes session MCP tools as dynamic tools, so nothing is saved to resume. `continue` fails with exit code 69; start a new conversation instead. |
+CLI and MCP continuations keep the original sandbox. The optional
+`al dispatch continue --sandbox` assertion rejects a mismatch. Isolated
+conversations cannot fork.
 
-Isolated conversations cannot fork.
+Claude, Antigravity, Grok and Muse persist only conversation state under
+`.agent-layer/state/isolated-sessions/`. Codex runs one ephemeral app-server
+thread with dynamic session tools. Its `continue` fails with exit code 69.
+Start a new conversation for the next turn.
+
+Cancellation and termination checks cover every container labeled for the
+invocation, including Muse's offline `muse serve` helper.
 
 ## States
 

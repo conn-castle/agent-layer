@@ -179,9 +179,9 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	options := &OptionsResponse{
 		ApprovalsMode: project.Config.Approvals.Mode,
 		Agents:        agents,
-		Reservations:  &ReservationOptions{Start: true, Continue: true},
 	}
-	if !req.skipSandboxProbe {
+	if !req.fromMCP {
+		options.Reservations = &ReservationOptions{Start: true, Continue: true}
 		options.Sandboxes = &SandboxOptions{Host: CapabilityOption{Supported: true}, Isolated: probeIsolatedSandbox(ctx, env)}
 	}
 	if ctx.Err() != nil {

@@ -494,16 +494,8 @@ func codexSessionMCPConfigArg(runDir string, staged stagedSessionMCP, serverName
 	)
 }
 
-func museSessionMCPConfigArg(runDir string, staged stagedSessionMCP, serverName string) (string, error) {
-	payload := struct {
-		Command string   `json:"command"`
-		Args    []string `json:"args"`
-		Mode    string   `json:"mode"`
-	}{
-		Command: staged.Executable,
-		Args:    sessionMCPWrapperArgsWithSpec(runDir, serverName, staged.SpecPath, staged.Digest, false),
-		Mode:    "required",
-	}
+func museSessionMCPConfigArg(serverName, command string, args []string) (string, error) {
+	payload := map[string]any{jsonCommandKey: command, "args": args, "mode": "required"}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return "", wrapExitError(ExitConfig, "encode Muse session MCP config", err)

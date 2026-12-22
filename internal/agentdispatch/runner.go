@@ -271,7 +271,7 @@ func executeProvider(
 // isolated Codex app-server. Both exchange only setup messages until the
 // prompt request is fenced.
 func (command providerCommand) usesRPC() bool {
-	return command.UseACP || command.CodexIsolated != nil
+	return command.UseACP || (command.Provider == AgentCodex && command.Isolated != nil)
 }
 
 // RPC providers report text only for the active prompt of their own session.
@@ -696,7 +696,7 @@ func executeProviderWithTermination(
 		switch {
 		case command.UseACP:
 			err = runACPDispatch(pipes.acpWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
-		case command.CodexIsolated != nil:
+		case command.usesRPC():
 			err = runCodexIsolatedDispatch(pipes.acpWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
 		default:
 			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {

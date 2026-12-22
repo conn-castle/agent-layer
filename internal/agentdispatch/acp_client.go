@@ -464,6 +464,12 @@ func (c *acpClient) call(method string, params any, timeout time.Duration) (json
 	if err != nil {
 		return nil, err
 	}
+	return c.awaitResponse("ACP", method, id, timeout, c.dispatchFrame)
+}
+
+// ACP and Codex app-server share framing, deadlines, and cancellation, but
+// differ in message validation and how they signal turn completion.
+func (c *acpClient) awaitResponse(protocol, method string, id int64, timeout time.Duration, dispatch func(acpJSONRPCMessage, int64) (bool, json.RawMessage, error)) (json.RawMessage, error) {
 	var deadline <-chan time.Time
 	if timeout > 0 {
 		timer := time.NewTimer(timeout)
@@ -477,15 +483,13 @@ func (c *acpClient) call(method string, params any, timeout time.Duration) (json
 		select {
 		case frame, ok := <-c.frames:
 			if !ok {
-				return nil, fmt.Errorf("ACP stdout closed while awaiting %s response", method)
+				return nil, fmt.Errorf("%s stdout closed while awaiting %s response", protocol, method)
 			}
 			if frame.err != nil {
 				return nil, frame.err
 			}
-			if matched, result, err := c.dispatchFrame(frame.msg, id); matched {
+			if matched, result, err := dispatch(frame.msg, id); matched || err != nil {
 				return result, err
-			} else if err != nil {
-				return nil, err
 			}
 		case <-ticker.C:
 			if c.checkCancelled() {

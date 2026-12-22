@@ -63,7 +63,7 @@ func (a *codexUsageAccumulator) record(model string, total, last *pricing.CodexT
 	if total == nil || (a.total != nil && total.RequestKey() == a.total.RequestKey()) {
 		return false
 	}
-	a.total = new(*total)
+	a.total = total
 	if last == nil || last.InputTokens == nil || last.CachedInputTokens == nil || last.OutputTokens == nil ||
 		a.cost.AddRequest(a.table, "dispatch", model, *last) != nil {
 		a.unpriced = true
@@ -106,15 +106,15 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline *code
 	acc := newCodexUsageAccumulator(start.tokens)
 	model := cmp.Or(start.model, command.Model)
 	var usageModel string
-	seen := false
 	_, err := readCodexRollout(start.path, start.offset, &run.checkpoint, func(observedModel string, count pricing.CodexTokenCount) {
+		first := acc.total == start.tokens
 		nextModel := cmp.Or(observedModel, model)
 		if !acc.record(nextModel, count.Total, count.Last) {
 			return
 		}
 		model = nextModel
-		if !seen {
-			usageModel, seen = model, true
+		if first {
+			usageModel = model
 		} else if usageModel != model {
 			usageModel = ""
 		}
@@ -123,21 +123,22 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline *code
 		appendWorkerLog(run.Dir, "dispatch: read Codex usage: "+err.Error())
 		return nil
 	}
-	if !seen {
+	total := acc.total
+	if total == start.tokens {
 		return nil
 	}
-	tokens := *acc.total
+	tokens := *total
 	if before := start.tokens; before != nil {
 		cacheWriteBaseline := before.CacheWriteInputTokens
 		if cacheWriteBaseline != nil && *cacheWriteBaseline < 0 {
 			cacheWriteBaseline = nil
 		}
 		tokens = pricing.CodexTokens{
-			InputTokens:           countDelta(before.InputTokens, acc.total.InputTokens),
-			CachedInputTokens:     countDelta(before.CachedInputTokens, acc.total.CachedInputTokens),
-			CacheWriteInputTokens: countDelta(cacheWriteBaseline, acc.total.CacheWriteInputTokens),
-			OutputTokens:          countDelta(before.OutputTokens, acc.total.OutputTokens),
-			ReasoningOutputTokens: countDelta(before.ReasoningOutputTokens, acc.total.ReasoningOutputTokens),
+			InputTokens:           countDelta(before.InputTokens, total.InputTokens),
+			CachedInputTokens:     countDelta(before.CachedInputTokens, total.CachedInputTokens),
+			CacheWriteInputTokens: countDelta(cacheWriteBaseline, total.CacheWriteInputTokens),
+			OutputTokens:          countDelta(before.OutputTokens, total.OutputTokens),
+			ReasoningOutputTokens: countDelta(before.ReasoningOutputTokens, total.ReasoningOutputTokens),
 		}
 	}
 	return acc.usage(tokens, usageModel)

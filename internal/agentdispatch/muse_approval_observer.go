@@ -115,20 +115,15 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 			cancel()
 		}
 		waitErr := cmd.Wait()
-		cleanupErr := release()
-		if stopped {
-			observer.finish(cleanupErr)
-			return
+		switch {
+		case stopped:
+			protocolErr = nil
+		case protocolErr == nil && waitErr != nil:
+			protocolErr = fmt.Errorf("muse approval observer exited before dispatch completed: %w", waitErr)
+		case protocolErr == nil:
+			protocolErr = errors.New("muse approval observer exited before dispatch completed")
 		}
-		if protocolErr != nil {
-			observer.finish(errors.Join(protocolErr, cleanupErr))
-			return
-		}
-		if waitErr != nil {
-			observer.finish(errors.Join(fmt.Errorf("muse approval observer exited before dispatch completed: %w", waitErr), cleanupErr))
-		} else {
-			observer.finish(errors.Join(errors.New("muse approval observer exited before dispatch completed"), cleanupErr))
-		}
+		observer.finish(errors.Join(protocolErr, release()))
 	}()
 	select {
 	case err := <-observer.ready:

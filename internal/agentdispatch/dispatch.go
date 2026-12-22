@@ -239,7 +239,7 @@ func executeDispatch(request dispatchExecution) error {
 		}
 		result, err := executeProvider(command, request.Prompt, request.Run, request.Root, request.NewCommand, persist)
 		// Isolated Codex reports usage on its app-server stream and has no rollout.
-		if command.Provider == AgentCodex && command.CodexIsolated == nil && request.Run.Record.ProviderSessionID != "" {
+		if command.Provider == AgentCodex && command.Isolated == nil && request.Run.Record.ProviderSessionID != "" {
 			result.Usage = collectCodexUsage(command, request.Run, codexBaseline)
 		}
 		request.Run.Record.setUsage(summarizeUsage(result.Usage))

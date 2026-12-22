@@ -134,7 +134,6 @@ type providerCommand struct {
 	SessionMCPServers    []string
 	UseACP               bool
 	ACP                  *acpLaunchConfig
-	CodexIsolated        *codexIsolatedConfig
 	Isolated             *isolatedProviderLaunch
 }
 
@@ -733,7 +732,8 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 			return providerCommand{}, err
 		}
 		for _, server := range normalizeSessionMCPServers(overrides.MCP) {
-			cfgArg, err := museSessionMCPConfigArg(run.Dir, staged, server.Name)
+			wrapper := sessionMCPWrapperArgsWithSpec(run.Dir, server.Name, staged.SpecPath, staged.Digest, false)
+			cfgArg, err := museSessionMCPConfigArg(server.Name, staged.Executable, wrapper)
 			if err != nil {
 				return providerCommand{}, err
 			}
