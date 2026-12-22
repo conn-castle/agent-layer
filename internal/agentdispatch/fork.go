@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -40,6 +42,15 @@ type forkSource struct {
 	Checkpoint string `json:"checkpoint"`
 }
 
+// Keep optional fork evidence beside the invocation. Older MCP servers
+// strictly decode both dispatch.json and the shared conversation mapping.
+const forkCheckpointFile = "fork-checkpoint.json"
+
+type forkCheckpoint struct {
+	Boundary string `json:"boundary"`
+	WorkDir  string `json:"work_dir"`
+}
+
 // Fork pins the source under its mapping lock. The worker needs only the
 // resolved native boundary, even if the source advances or expires.
 func Fork(opts ForkOptions) error {
@@ -56,6 +67,7 @@ func Fork(opts ForkOptions) error {
 	}
 	var parent Session
 	var record RunRecord
+	var cut forkCheckpoint
 	err = withSessionLock(opts.Root, handle, func() error {
 		var err error
 		parent, err = loadSession(opts.Root, handle)
@@ -77,13 +89,20 @@ func Fork(opts ForkOptions) error {
 		if err != nil {
 			return err
 		}
+		path := filepath.Join(filepathForRun(opts.Root, record.ID), forkCheckpointFile)
+		if err := readJSON(path, &cut); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return wrapExitError(ExitConfig, "read dispatch fork checkpoint", err)
+		}
+		if record.NotResumable || cut.Boundary == "" || cut.WorkDir == "" {
+			return exitError(ExitUnavailable, fmt.Sprintf("invocation %s has no confirmed fork checkpoint; complete another turn or pin an earlier completion with --from-invocation (MCP from_invocation_id)", record.ID))
+		}
 		return hydrateSessionMCPServers(opts.Root, &parent)
 	})
 	if err != nil {
 		return err
 	}
 	start := StartOptions{
-		Context: opts.Context, Root: opts.Root, WorkspaceRoot: parent.OriginWorkspaceRoot, WorkDir: record.CheckpointWorkDir,
+		Context: opts.Context, Root: opts.Root, WorkspaceRoot: parent.OriginWorkspaceRoot, WorkDir: cut.WorkDir,
 		Agent: parent.Agent, Model: record.Model, ReasoningEffort: record.ReasoningEffort,
 		AllowedSkills: parent.SessionSkills, SessionMCPServers: parent.SessionMCPServers,
 		Prompt: opts.Prompt, PromptFile: opts.PromptFile, Stdout: opts.Stdout, Stderr: opts.Stderr, Env: env, beforeProvider: opts.beforeProvider,
@@ -93,7 +112,7 @@ func Fork(opts ForkOptions) error {
 	}
 	return startConversation(start, &forkSource{
 		ForkOrigin: ForkOrigin{Handle: handle, InvocationID: record.ID},
-		SessionID:  record.ProviderSessionID, Checkpoint: record.Checkpoint,
+		SessionID:  record.ProviderSessionID, Checkpoint: cut.Boundary,
 	})
 }
 
@@ -105,7 +124,9 @@ func resolveForkRecord(root string, s Session, from *string) (RunRecord, error) 
 			return RunRecord{}, exitError(ExitUsage, "from_invocation_id must be a completed invocation UUID")
 		}
 	}
-	for id != "" {
+	seen := make(map[string]bool)
+	for id != "" && !seen[id] {
+		seen[id] = true
 		r, err := loadRunRecord(root, id)
 		if err != nil {
 			return RunRecord{}, err
@@ -113,18 +134,17 @@ func resolveForkRecord(root string, s Session, from *string) (RunRecord, error) 
 		if r.Name != s.Name || r.Agent != s.Agent || r.Sandbox != s.Sandbox || r.ProviderSessionID != s.ProviderSessionID {
 			return RunRecord{}, exitError(ExitUnavailable, "fork source does not match the requested conversation and provider session")
 		}
-		if r.State != dispatchStateCompleted {
-			if from != nil || id == s.LastCompletedRunID {
-				break
-			}
-			id = s.LastCompletedRunID
+		// An implicit fork uses the latest termination-confirmed completion.
+		// A pinned invocation is never replaced.
+		if from == nil && r.PreviousRunID != "" && (r.State != dispatchStateCompleted || !r.TerminationConfirmed) {
+			id = r.PreviousRunID
 			continue
+		}
+		if r.State != dispatchStateCompleted {
+			break
 		}
 		if !r.TerminationConfirmed {
 			return RunRecord{}, exitError(ExitUnavailable, fmt.Sprintf("wait for termination confirmation of invocation %s before forking", r.ID))
-		}
-		if r.NotResumable || r.Checkpoint == "" || r.CheckpointWorkDir == "" {
-			return RunRecord{}, exitError(ExitUnavailable, fmt.Sprintf("invocation %s has no confirmed fork checkpoint; complete a new turn with a supported provider", r.ID))
 		}
 		return r, nil
 	}
@@ -155,17 +175,20 @@ func recordCheckpoint(command providerCommand, run *dispatchRun) {
 	r := &run.Record
 	switch command.Provider {
 	case AgentMuse:
-		r.Checkpoint = r.MuseRootID
+		run.checkpoint = r.MuseRootID
 	case AgentGrok:
 		index, err := grokPromptIndex(command.Env, command.WorkDir, r.ProviderSessionID)
 		if err != nil {
 			appendWorkerLog(run.Dir, "dispatch: Grok fork checkpoint unavailable: "+err.Error())
 			return
 		}
-		r.Checkpoint = strconv.Itoa(index)
+		run.checkpoint = strconv.Itoa(index)
 	}
-	if r.Checkpoint != "" {
-		r.CheckpointWorkDir = command.WorkDir
+	if run.checkpoint != "" && r.Sandbox != SandboxIsolated {
+		cut := forkCheckpoint{Boundary: run.checkpoint, WorkDir: command.WorkDir}
+		if err := writeJSONAtomic(filepath.Join(run.Dir, forkCheckpointFile), cut); err != nil {
+			appendWorkerLog(run.Dir, "dispatch: cannot save fork checkpoint: "+err.Error())
+		}
 	}
 }
 

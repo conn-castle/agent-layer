@@ -3,11 +3,13 @@ package agentdispatch
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Use the public MCP surface and detached workers. The provider reports
@@ -57,6 +59,16 @@ printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s/%s/%s"}
 	}
 	initial := decodeResultJSON(t, out.Bytes())
 	source := done(initial)
+	// Previous releases use strict decoders even for unrelated conversations.
+	for _, path := range []string{filepath.Join(dispatchStatePath(root), source.Name+".json"), filepath.Join(filepathForRun(root, initial.InvocationID), dispatchRunFile)} {
+		var fields map[string]json.RawMessage
+		mustNoErr(t, readJSON(path, &fields))
+		for _, field := range []string{"last_completed_run_id", "checkpoint", "checkpoint_work_dir", "fork"} {
+			if fields[field] != nil {
+				t.Fatalf("ordinary record %s would reject an older reader with %s", path, field)
+			}
+		}
+	}
 	client := newMCPTestSession(t, newMCPTestTools(root, os.Environ()...))
 	hold := filepath.Join(root, "hold")
 	writeTestFile(t, hold, "busy", 0o600)
@@ -134,11 +146,61 @@ func TestForkPreservesUnsetAntigravityModel(t *testing.T) {
 
 func TestForkRefusesMissingCheckpoint(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	_, s := terminalConversationForAsyncTest(t, root)
+	run, s := terminalConversationForAsyncTest(t, root)
+	_, err := updateRunEvidence(run.Dir, func(r *RunRecord) error {
+		r.ProviderSessionID = s.ProviderSessionID
+		return nil
+	})
+	mustNoErr(t, err)
 	var out bytes.Buffer
-	err := Fork(ForkOptions{Root: root, Handle: s.Name, Prompt: "x", Stdout: &out})
-	if err == nil || out.Len() != 0 {
+	err = Fork(ForkOptions{Root: root, Handle: s.Name, Prompt: "x", Stdout: &out})
+	if err == nil || !strings.Contains(err.Error(), "from_invocation_id") || out.Len() != 0 {
 		t.Fatalf("missing source accepted: %v %s", err, out.String())
+	}
+}
+
+// A later turn that completed without termination confirmation must not
+// hide the confirmed one from a default fork, nor be forked when pinned.
+func TestForkSelectsLatestConfirmedCompletion(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	first, s := terminalConversationForAsyncTest(t, root)
+	_, err := updateRunEvidence(first.Dir, func(r *RunRecord) error {
+		r.ProviderSessionID = s.ProviderSessionID
+		return nil
+	})
+	mustNoErr(t, err)
+	next := newSkillTestRun(t, root, AgentCodex, dispatchModeResume)
+	next.Record.Name, next.Record.ProviderSessionID, next.Record.PreviousRunID = s.Name, s.ProviderSessionID, first.Record.ID
+	next.Record.State, next.Record.RecoveryState, next.Record.CompletedAt = dispatchStateCompleted, recoveryResumeRequired, first.Record.CompletedAt
+	mustNoErr(t, writeRunRecord(next.Dir, &next.Record))
+	s, err = loadSession(root, s.Name)
+	mustNoErr(t, err)
+	s.RunID = next.Record.ID
+	if got, err := resolveForkRecord(root, s, nil); err != nil || got.ID != first.Record.ID {
+		t.Fatalf("default fork chose %q: %v", got.ID, err)
+	}
+	if _, err := resolveForkRecord(root, s, &next.Record.ID); err == nil || !strings.Contains(err.Error(), "termination confirmation") {
+		t.Fatalf("pinned unconfirmed invocation: %v", err)
+	}
+}
+
+// A child whose native fork never produced a session has no inherited
+// history, so continuing it must not fall back to a fresh conversation.
+func TestForkChildWithoutProviderSessionCannotContinue(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	run := newSkillTestRun(t, root, AgentCodex, dispatchModeFork)
+	run.Record.Fork = &forkSource{ForkOrigin: ForkOrigin{Handle: "amber", InvocationID: grokChildID}, SessionID: "source", Checkpoint: "turn"}
+	run.Record.PromptDelivery = promptNotDelivered
+	child, err := reserveSession(root, run, testDispatchSessionRetention)
+	mustNoErr(t, err)
+	setDispatchFailure(&run.Record, errors.New("native fork failed"), recoveryAcceptanceUnknown, time.Now().UTC())
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	_, err = persistConfirmedTermination(run.Dir)
+	mustNoErr(t, err)
+	var exit *ExitError
+	err = Continue(ContinueOptions{Root: root, Handle: child.Name, Prompt: "x", Stdout: &bytes.Buffer{}})
+	if !errors.As(err, &exit) || exit.Code != ExitContinuationAcceptanceUnknown {
+		t.Fatalf("continued a failed fork: %v", err)
 	}
 }
 
@@ -169,14 +231,44 @@ func TestForkRejectsAntigravityHistoryPastCut(t *testing.T) {
 	}
 }
 
+// A live turn records a checkpoint only when replaying a fork cut at that
+// message would end there too.
+func TestForkAntigravityLiveCheckpointMatchesReplay(t *testing.T) {
+	const update = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":`
+	text := update + `"agent_message_chunk","messageId":"step-1","content":{"type":"text","text":"answer"}}}}` + "\n"
+	for tail, want := range map[string]string{
+		"": "step-1",
+		update + `"tool_call","toolCallId":"t"}}}` + "\n":                             "",
+		update + `"agent_thought_chunk"}}}` + "\n":                                    "",
+		update + `"user_message_chunk"}}}` + "\n":                                     "",
+		update + `"tool_call"}}}` + "\n" + text:                                       "step-1",
+		update + `"tool_call_update","toolCallId":"t","status":"completed"}}}` + "\n": "step-1",
+	} {
+		frames := `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}` + "\n" + `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}` + "\n" +
+			text + tail + `{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}` + "\n"
+		var got string
+		cmd := providerCommand{Provider: AgentAntigravity, RunMode: dispatchModeFresh, ACP: &acpLaunchConfig{}}
+		err := runACPDispatch(mcpNopCloseWriter{&bytes.Buffer{}}, strings.NewReader(frames), &bytes.Buffer{}, cmd, []byte("x"), t.TempDir(), &dispatchRun{}, func(e providerEvent) error {
+			if e.checkpoint != nil {
+				got = *e.checkpoint
+			}
+			return nil
+		}, &atomic.Bool{})
+		if err != nil || got != want {
+			t.Fatalf("after %q: checkpoint %q, want %q (%v)", tail, got, want, err)
+		}
+	}
+}
+
 func TestForkCancelDuringSetup(t *testing.T) {
 	root, bin := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
 	run, s := terminalConversationForAsyncTest(t, root)
 	_, err := updateRunEvidence(run.Dir, func(r *RunRecord) error {
-		r.ProviderSessionID, r.Checkpoint, r.CheckpointWorkDir = s.ProviderSessionID, "first", root
+		r.ProviderSessionID = s.ProviderSessionID
 		return nil
 	})
 	mustNoErr(t, err)
+	mustNoErr(t, writeJSONAtomic(filepath.Join(run.Dir, forkCheckpointFile), forkCheckpoint{Boundary: "first", WorkDir: root}))
 	writeTestFile(t, filepath.Join(bin, "codex"), `#!/bin/sh
 case "$1" in
  --version) echo 0.179.0;;
@@ -200,23 +292,95 @@ esac
 	}
 }
 
+func TestForkMuseRetriesOnlyRejectedCut(t *testing.T) {
+	const initReply = `{"id":1,"result":{"schema":{"version":1}}}`
+	const invalid = `{"id":2,"error":{"code":-32023,"data":{"kind":"forkBoundaryInvalid","reason":"invalid_cut"}}}`
+	for reply, count := range map[string]int{
+		invalid + strings.Replace(invalid, `"id":2`, `"id":3`, 1): 2,
+		strings.Replace(invalid, "invalid_cut", "other", 1):       1,
+		"": 1, // EOF leaves the outcome unknown.
+	} {
+		var sent bytes.Buffer
+		_, err := forkMuse(json.NewEncoder(&sent), json.NewDecoder(strings.NewReader(initReply+reply)),
+			&forkSource{SessionID: "source", Checkpoint: "turn"}, RunRecord{ID: "12345678-1234-4234-8234-123456789abc", StartedAt: time.Unix(0, 0)})
+		if err == nil || strings.Count(sent.String(), `"commandId":"00000000-0000-7234-8234-123456789abc"`) != count ||
+			strings.Count(sent.String(), `"lastTurnId":"turn"`) != count {
+			t.Fatalf("unexpected Muse fork attempts for %q: %v %s", reply, err, &sent)
+		}
+	}
+}
+
 func TestForkHostsRejectMissingOrWrongProvenance(t *testing.T) {
 	source := &forkSource{SessionID: "source", Checkpoint: "turn"}
-	for _, tc := range []struct{ agent, response string }{
-		{AgentCodex, `{"thread":{"id":"child","forkedFromId":"another"}}`},
-		{AgentMuse, `{"session":{"sessionId":"child","forkedFrom":{"sessionId":"source","cutExplicit":false}}}`},
+	const codexChild = `{"thread":{"id":"child","forkedFromId":"source"}}}{"id":3,"result":{"data":[{"id":`
+	for _, tc := range []struct{ agent, response, want string }{
+		{AgentCodex, `{"thread":{"id":"child","forkedFromId":"another"}}`, ""},
+		{AgentCodex, codexChild + `"later","status":"completed"}]}`, ""},
+		{AgentCodex, codexChild + `"turn","status":"inProgress"}]}`, ""},
+		{AgentCodex, codexChild + `"turn","status":"completed"}]}`, "child"},
+		{AgentMuse, `{"session":{"sessionId":"child","forkedFrom":{"sessionId":"source","cutExplicit":false}}}`, ""},
 	} {
 		var sent bytes.Buffer
 		enc := json.NewEncoder(&sent)
 		dec := json.NewDecoder(strings.NewReader(`{"id":1,"result":{"schema":{"version":1}}}{"id":2,"result":` + tc.response + `}`))
+		var id string
 		var err error
 		if tc.agent == AgentCodex {
-			_, err = forkCodex(enc, dec, source, "/work")
+			id, err = forkCodex(enc, dec, source, "/work")
 		} else {
-			_, err = forkMuse(enc, dec, source, RunRecord{ID: "12345678-1234-4234-8234-123456789abc"})
+			id, err = forkMuse(enc, dec, source, RunRecord{ID: "12345678-1234-4234-8234-123456789abc"})
 		}
-		if err == nil || !strings.Contains(sent.String(), `"lastTurnId":"turn"`) {
-			t.Fatalf("%s failed to enforce the cut: %v %s", tc.agent, err, &sent)
+		if id != tc.want || (err == nil) != (tc.want != "") || !strings.Contains(sent.String(), `"lastTurnId":"turn"`) {
+			t.Fatalf("%s failed to enforce the cut for %s: %q %v %s", tc.agent, tc.response, id, err, &sent)
+		}
+	}
+}
+
+// Codex and Grok checkpoints come from provider-owned history files.
+func TestForkReadsNativeCheckpoints(t *testing.T) {
+	dir := t.TempDir()
+	const done = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}` + "\n"
+	for lines, want := range map[string]string{
+		done: "t1",
+		done + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}` + "\n": "",
+		`{"type":"response_item","payload":{"type":"task_complete","turn_id":"t1"}}` + "\n":   "",
+	} {
+		writeTestFile(t, filepath.Join(dir, "rollout.jsonl"), lines, 0o600)
+		var got string
+		if _, err := readCodexRollout(filepath.Join(dir, "rollout.jsonl"), 0, &got, nil); err != nil || got != want {
+			t.Fatalf("Codex checkpoint after %q: %q, want %q (%v)", lines, got, want, err)
+		}
+	}
+	history, env := grokHistoryForTest(dir, grokChildID)
+	for lines, want := range map[string]int{
+		`{"type":"user","prompt_index":0}` + "\n" + `{"type":"assistant","prompt_index":5}` + "\n" + `{"type":"user","prompt_index":2}` + "\n": 2,
+		`{"type":"assistant","prompt_index":1}` + "\n": -1,
+	} {
+		writeTestFile(t, history, lines, 0o600)
+		if got, err := grokPromptIndex(env, "/work", grokChildID); (err == nil) != (want >= 0) || (err == nil && got != want) {
+			t.Fatalf("Grok prompt index after %q: %d, want %d (%v)", lines, got, want, err)
+		}
+	}
+}
+
+const grokChildID = "12345678-1234-4234-8234-123456789abc"
+
+func grokHistoryForTest(home, id string) (string, []string) {
+	return filepath.Join(home, "sessions", "%2Fwork", id, "chat_history.jsonl"), []string{"GROK_HOME=" + home}
+}
+
+// The prompt is only sent to a Grok child whose copied history ends at the cut.
+func TestForkGrokRejectsUnverifiedChild(t *testing.T) {
+	history, env := grokHistoryForTest(t.TempDir(), grokChildID)
+	writeTestFile(t, history, `{"type":"user","prompt_index":3}`+"\n", 0o600)
+	for parent, want := range map[string]string{"another": "invalid Grok fork identity", "source": "ends at prompt 3, expected 1"} {
+		frames := `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}` + "\n" +
+			`{"jsonrpc":"2.0","id":2,"result":{"newSessionId":"` + grokChildID + `","parentSessionId":"` + parent + `"}}` + "\n"
+		var sent bytes.Buffer
+		cmd := providerCommand{Provider: AgentGrok, RunMode: dispatchModeFork, Env: env, ACP: &acpLaunchConfig{WorkDir: "/work"}, Fork: &forkSource{SessionID: "source", Checkpoint: "1"}}
+		err := runACPDispatch(mcpNopCloseWriter{&sent}, strings.NewReader(frames), &bytes.Buffer{}, cmd, []byte("child prompt"), t.TempDir(), &dispatchRun{}, func(providerEvent) error { return nil }, &atomic.Bool{})
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(sent.String(), `"sourceSessionId":"source"`) || !strings.Contains(sent.String(), `"targetPromptIndex":1`) || strings.Contains(sent.String(), "child prompt") {
+			t.Fatalf("parent %s: %v, sent %s", parent, err, &sent)
 		}
 	}
 }

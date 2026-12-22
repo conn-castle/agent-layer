@@ -551,7 +551,7 @@ func executeProviderWithTermination(
 		defer resultMu.Unlock()
 		usage = latestUsage(usage, command.RunMode, event)
 		if event.checkpoint != nil {
-			run.Record.Checkpoint = *event.checkpoint
+			run.checkpoint = *event.checkpoint
 		}
 		if loadErr == nil && current.State == dispatchStateCancelled {
 			preExecutionRejection = false

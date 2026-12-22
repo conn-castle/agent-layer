@@ -87,8 +87,10 @@ wait timeout, and an invalid relationship fails configuration validation.
 terminal evidence (default 30). Unconfirmed execution evidence is never expired.
 `reservation_expiry_days` bounds how long an unstarted reservation stays
 startable (default 7); see [Reservations](#reservations).
-Older binaries that strictly
-decode run records will fail to read records written by this version.
+Fork checkpoints live beside the invocation in `fork-checkpoint.json`.
+Ordinary conversations retain their existing state format. Older binaries
+that reject unknown fields cannot read forked runs. Reconnect MCP servers
+after upgrading before working with forked conversations.
 
 Codex, Grok, and Muse also receive the hard bound natively as `tool_timeout_sec`.
 Claude Code documents only a client-wide `MCP_TOOL_TIMEOUT`, which Agent Layer
@@ -1027,7 +1029,11 @@ always specifies the cutoff and verifies the child's final turn header.
 Grok verifies the copied prompt index. For Muse, two of three simultaneous
 native requests hit `InvalidCut` on both shared and separate hosts. Agent
 Layer serializes Muse session creation per source while allowing parent
-work and child inference to overlap.
+work and child inference to overlap. One fork still returned `InvalidCut`
+while the parent was active. Muse 1.5.1 marks it `retryable: false`, but
+repeating the same request succeeded in contention tests. Agent Layer
+retries only that rejection once after 350 ms with the same command ID
+and turn ID. A second rejection fails the fork before the child prompt.
 
 ## MCP code freshness
 

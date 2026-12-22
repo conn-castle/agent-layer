@@ -470,7 +470,7 @@ mcp_tool_timeout_minutes = 40
 - `mcp_wait_timeout_minutes` controls how long one `dispatch_wait` call blocks before returning `running`. It defaults to 30.
 - `mcp_tool_timeout_minutes` is the server-side hard limit for every dispatch MCP tool call. It defaults to 40 and must be greater than the wait timeout.
 
-Records written by this version are not readable by older binaries that reject unknown run-record fields.
+Ordinary conversations keep their existing state format. Older binaries that reject unknown fields cannot read forked runs. Reconnect MCP servers after upgrading before working with forks.
 
 Inside an already-dispatched conversation, prefer the client's built-in subagent for further delegation. A blocked nested call fails rather than queuing. `max_depth` counts the initial start, so the default of 3 permits that start and two nested starts.
 

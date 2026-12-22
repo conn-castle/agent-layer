@@ -966,13 +966,17 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 		if envelope.SessionID != c.sessionID {
 			return errors.New("missing Antigravity history session identity")
 		}
-		switch envelope.Update.SessionUpdate {
-		case "agent_message_chunk":
+		if envelope.Update.SessionUpdate == "agent_message_chunk" {
 			*c.replayCheckpoint = envelope.Update.MessageID
-		case "user_message_chunk", "agent_thought_chunk", "tool_call":
+		} else if antigravityEndsCheckpoint(envelope.Update.SessionUpdate) {
 			*c.replayCheckpoint = ""
 		}
 		return nil
+	}
+	// A live turn must lose its checkpoint on the updates that replay rejects.
+	var checkpoint *string
+	if c.provider == AgentAntigravity && antigravityEndsCheckpoint(envelope.Update.SessionUpdate) {
+		checkpoint = new("")
 	}
 	switch envelope.Update.SessionUpdate {
 	case "agent_message_chunk":
@@ -1003,7 +1007,7 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 		}
 		return nil
 	case "agent_thought_chunk":
-		return c.emit(providerEvent{Kind: eventProgress, Activity: thoughtActivity})
+		return c.emit(providerEvent{Kind: eventProgress, Activity: thoughtActivity, checkpoint: checkpoint})
 	case "tool_call", "tool_call_update":
 		if id := envelope.Update.ToolCallID; id != "" {
 			switch strings.ToLower(strings.TrimSpace(envelope.Update.Status)) {
@@ -1023,12 +1027,18 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 		if c.promptActive && c.answer.Len() > 0 {
 			c.sawToolSinceText = true
 		}
-		return c.emit(providerEvent{Kind: eventProgress, Activity: envelope.Update.SessionUpdate})
+		return c.emit(providerEvent{Kind: eventProgress, Activity: envelope.Update.SessionUpdate, checkpoint: checkpoint})
 	case "":
 		return nil
 	default:
-		return c.emit(providerEvent{Kind: eventProgress, Activity: envelope.Update.SessionUpdate})
+		return c.emit(providerEvent{Kind: eventProgress, Activity: envelope.Update.SessionUpdate, checkpoint: checkpoint})
 	}
+}
+
+// antigravityEndsCheckpoint reports the updates after which an earlier answer
+// message is no longer the end of the history.
+func antigravityEndsCheckpoint(update string) bool {
+	return update == "user_message_chunk" || update == "agent_thought_chunk" || update == "tool_call"
 }
 
 func (c *acpClient) lookupCachedToolCall(id string) (acpPermissionTool, bool) {

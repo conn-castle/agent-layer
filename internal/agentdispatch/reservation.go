@@ -648,7 +648,7 @@ func reconcileCurrentSessionRunLocked(root string, session *Session, now time.Ti
 		if removeErr := removeSessionMCPRuntimeDir(dir); removeErr != nil {
 			return RunRecord{}, removeErr
 		}
-		changed, err := settleConfirmedSession(root, session, current)
+		changed, err := releaseProvisionalSession(root, session, current)
 		if err != nil {
 			return RunRecord{}, err
 		}

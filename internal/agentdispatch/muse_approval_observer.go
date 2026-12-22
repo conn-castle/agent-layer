@@ -34,7 +34,8 @@ type museRPCError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 	Data    struct {
-		Kind string `json:"kind"`
+		Reason string `json:"reason"`
+		Kind   string `json:"kind"`
 	} `json:"data"`
 }
 

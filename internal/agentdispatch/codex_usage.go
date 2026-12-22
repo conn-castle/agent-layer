@@ -64,7 +64,7 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline *code
 	priced := true
 	total, model := start.tokens, cmp.Or(start.model, command.Model)
 	var usageModel string
-	_, err := readCodexRollout(start.path, start.offset, &run.Record.Checkpoint, func(observedModel string, count pricing.CodexTokenCount) {
+	_, err := readCodexRollout(start.path, start.offset, &run.checkpoint, func(observedModel string, count pricing.CodexTokenCount) {
 		// Codex repeats its latest snapshot, including when a session resumes.
 		if total != nil && count.Total.RequestKey() == total.RequestKey() {
 			return

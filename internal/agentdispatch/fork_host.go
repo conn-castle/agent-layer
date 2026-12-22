@@ -8,6 +8,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -116,12 +117,23 @@ func forkMuse(enc *json.Encoder, dec *json.Decoder, source *forkSource, run RunR
 	// suffix and variant, and use its durable creation time for the prefix.
 	stamp := run.StartedAt.UnixMilli()
 	commandID := fmt.Sprintf("%08x-%04x-7%s", stamp>>16, stamp&0xffff, run.ID[15:])
-	if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, "id": 2, jsonMethodKey: "session/fork", jsonParamsKey: map[string]any{
+	params := map[string]any{
 		"sessionId": source.SessionID, "commandId": commandID, "excludeItems": true, "cutPoint": map[string]string{"lastTurnId": source.Checkpoint},
-	}}); err != nil {
-		return "", err
 	}
-	frame, err := readMuseRPCResponse(dec, enc, 2)
+	request := func(id int) (museRPCFrame, error) {
+		if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, "id": id, jsonMethodKey: "session/fork", jsonParamsKey: params}); err != nil {
+			return museRPCFrame{}, err
+		}
+		return readMuseRPCResponse(dec, enc, id)
+	}
+	frame, err := request(2)
+	var rejection *museRPCError
+	if errors.As(err, &rejection) && rejection.Code == -32023 && rejection.Data.Kind == "forkBoundaryInvalid" && rejection.Data.Reason == "invalid_cut" {
+		// Muse 1.5.1 also returns this for brief contention with the parent.
+		// Retry only the explicit rejection, once with the same cut and key.
+		time.Sleep(350 * time.Millisecond)
+		frame, err = request(3)
+	}
 	if err != nil {
 		return "", err
 	}
