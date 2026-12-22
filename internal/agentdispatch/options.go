@@ -25,8 +25,17 @@ type OptionsResponse struct {
 	// Reservations describes CLI reservation features supported by this binary.
 	// It is omitted on MCP responses because reservations are CLI-only.
 	Reservations *ReservationOptions `json:"reservations,omitempty"`
+	// Sandboxes describes the CLI sandbox modes supported on this host. It is
+	// omitted on MCP responses because sandbox selection is CLI-only.
+	Sandboxes *SandboxOptions `json:"sandboxes,omitempty"`
 	// Server is present only on MCP responses, describing the long-lived process.
 	Server *ServerCode `json:"server,omitempty"`
+}
+
+// SandboxOptions describes the CLI sandbox modes supported on this host.
+type SandboxOptions struct {
+	Host     CapabilityOption `json:"host"`
+	Isolated CapabilityOption `json:"isolated"`
 }
 
 // ReservationOptions describes the CLI reservation modes supported by this binary.
@@ -171,6 +180,9 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 		ApprovalsMode: project.Config.Approvals.Mode,
 		Agents:        agents,
 		Reservations:  &ReservationOptions{Start: true, Continue: true},
+	}
+	if !req.skipSandboxProbe {
+		options.Sandboxes = &SandboxOptions{Host: CapabilityOption{Supported: true}, Isolated: probeIsolatedSandbox(ctx, env)}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

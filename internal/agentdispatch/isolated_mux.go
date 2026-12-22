@@ -34,7 +34,11 @@ const (
 	isolatedContainerSessionDir   = "/run/al-session"
 	isolatedContainerMCPDir       = "/run/al-isolated/mcp"
 	isolatedContainerConfigDir    = "/run/al-isolated/config"
-	isolatedProxyListenAddr       = "127.0.0.1:3128"
+	// isolatedHomeSeedSubdir of the read-only config mount is copied into the
+	// ephemeral home, where Docker cannot bind-mount files with writable parents.
+	isolatedHomeSeedSubdir         = "home"
+	isolatedBridgeMuseMCPAllowFlag = "--muse-mcp-allow"
+	isolatedProxyListenAddr        = "127.0.0.1:3128"
 
 	isolatedMuxHandshakeTimeout  = 30 * time.Second
 	isolatedMuxHeaderTimeout     = 5 * time.Second
@@ -57,6 +61,8 @@ type isolatedBridgeConfig struct {
 	SessionMountDir string
 	MCPSocketDir    string
 	ProxyListenAddr string
+	// HomeSeedDir, when set, must exist; its tree is copied into HomeDir.
+	HomeSeedDir string
 }
 
 type isolatedBridgeHandshake struct {
@@ -233,6 +239,11 @@ func readBridgeHandshake(control io.Reader, h *isolatedBridgeHandshake) error {
 }
 
 func stageBridgeHome(cfg isolatedBridgeConfig, handshake isolatedBridgeHandshake) error {
+	if cfg.HomeSeedDir != "" {
+		if err := os.CopyFS(cfg.HomeDir, os.DirFS(cfg.HomeSeedDir)); err != nil {
+			return fmt.Errorf("seed provider home: %w", err)
+		}
+	}
 	if handshake.SessionSubdir != "" {
 		linkPath := filepath.Join(cfg.HomeDir, filepath.FromSlash(handshake.SessionSubdir))
 		if err := os.MkdirAll(filepath.Dir(linkPath), 0o700); err != nil {
@@ -581,7 +592,7 @@ func (launch *isolatedProviderLaunch) handleContainerStream(ctx context.Context,
 }
 
 func handleMCPStream(ctx context.Context, stream *yamux.Stream, serverName string, launch *isolatedProviderLaunch) {
-	args := sessionMCPWrapperArgsWithSpec(launch.RunDir, serverName, launch.StagedMCP.SpecPath, launch.StagedMCP.Digest, false)
+	args := sessionMCPWrapperArgsWithSpec(launch.RunDir, serverName, launch.StagedMCP.SpecPath, launch.StagedMCP.Digest, launch.VerifyMCPHandshake)
 	cmd := exec.CommandContext(context.Background(), launch.StagedMCP.Executable, args...) // #nosec G204 -- Agent Layer session MCP wrapper executable.
 	cmd.Env = launch.HostMCPEnv
 	// Leave cmd.Stderr nil so os/exec attaches os.DevNull directly without a

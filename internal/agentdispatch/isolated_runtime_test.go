@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -162,7 +163,10 @@ printf 'prompt=%%s|cred=%%s|link=%%s|mcp=%%s\n' "$prompt" "$cred" "$link" "$mcp"
 exit 7
 `, selfExe, sockPath))
 
-	cfg := isolatedBridgeConfig{HomeDir: homeDir, WorkDir: dir, SessionMountDir: sessDir, MCPSocketDir: mcpDir, ProxyListenAddr: "127.0.0.1:0"}
+	// The first launch seeds the provider home from the staged read-only tree.
+	seedDir := filepath.Join(dir, "seed")
+	writeTestFile(t, filepath.Join(seedDir, ".claude", "skills", "seeded.md"), "seed", 0o600)
+	cfg := isolatedBridgeConfig{HomeDir: homeDir, HomeSeedDir: seedDir, WorkDir: dir, SessionMountDir: sessDir, MCPSocketDir: mcpDir, ProxyListenAddr: "127.0.0.1:0"}
 	start := func(handshake isolatedBridgeHandshake, wrapper string) (*os.File, func() int) {
 		t.Helper()
 		client, server := net.Pipe()
@@ -208,6 +212,10 @@ exit 7
 	if string(out) != want {
 		t.Fatalf("bridge output = %q, want %q", string(out), want)
 	}
+	if got := readTestFile(t, filepath.Join(homeDir, ".claude", "skills", "seeded.md")); got != "seed" {
+		t.Fatalf("seeded home file = %q", got)
+	}
+	cfg.HomeSeedDir = ""
 	info, err := os.Stat(filepath.Join(homeDir, ".claude", ".credentials.json"))
 	mustNoErr(t, err)
 	if info.Mode().Perm() != 0o600 {
@@ -366,14 +374,14 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	// Configured reasoning_effort is preserved even when agent_specific.effortLevel is present.
 	project.Config.Agents.Claude.ReasoningEffort = "high"
 	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{"effortLevel": "medium"}
-	cmd, err := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), childEnv, []byte("hello"), "claude-sonnet", "", false, dispatchModeFresh, "sess-1", sessionOverrides{MCP: []SessionMCPServer{mcpSrv}}, run, img, cred)
+	cmd, err := buildIsolatedProviderCommand(claudeTarget, project, root, os.Environ(), childEnv, []byte("hello"), "claude-sonnet", "", false, dispatchModeFresh, "sess-1", sessionOverrides{MCP: []SessionMCPServer{mcpSrv}}, run, img, cred)
 	mustNoErr(t, err)
 	if !slices.Contains(cmd.Isolated.HostMCPEnv, "AL_RUN_ID="+run.Record.ID) {
 		t.Fatalf("HostMCPEnv missing AL_RUN_ID from childEnv")
 	}
 	// Shared validation rejects oversized prompts on the isolated path.
 	requireDispatchExitCode(t, func() error {
-		_, err := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), childEnv, make([]byte, MaxStdinPromptBytes+1), "", "", false, dispatchModeFresh, "sess-1", sessionOverrides{}, run, img, cred)
+		_, err := buildIsolatedProviderCommand(claudeTarget, project, root, os.Environ(), childEnv, make([]byte, MaxStdinPromptBytes+1), "", "", false, dispatchModeFresh, "sess-1", sessionOverrides{}, run, img, cred)
 		return err
 	}(), ExitUsage)
 	// Docker --mount CSV quotes the full key=value field when paths contain commas or quotes.
@@ -430,7 +438,7 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	}
 
 	// Resume with --allow-skill mounts only allowlisted skills read-only and uses --setting-sources project.
-	cmd2, err := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), childEnv, []byte("turn2"), "", "", true, dispatchModeResume, "sess-1", sessionOverrides{Skills: skillListPtr("allowed-skill")}, run, img, cred)
+	cmd2, err := buildIsolatedProviderCommand(claudeTarget, project, root, os.Environ(), childEnv, []byte("turn2"), "", "", true, dispatchModeResume, "sess-1", sessionOverrides{Skills: skillListPtr("allowed-skill")}, run, img, cred)
 	mustNoErr(t, err)
 	args2 := cmd2.Isolated.Handshake.ProviderArgs
 	if !argPairPresent(args2, "--resume", "sess-1") || slices.Contains(args2, "--disable-slash-commands") {
@@ -444,6 +452,249 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(rtDir, isolatedSkillsSubdir, ".claude", "skills", "other-skill")); !os.IsNotExist(err) {
 		t.Fatalf("non-allowlisted skill was staged")
+	}
+}
+
+func TestIsolatedProviderAdapters(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), "allowed-skill")
+	project, err := config.LoadProjectConfig(root)
+	mustNoErr(t, err)
+	sessionID, err := newUUID()
+	mustNoErr(t, err)
+	attached := sessionOverrides{MCP: []SessionMCPServer{{Name: "demo", Command: "/bin/echo"}}, Skills: skillListPtr("allowed-skill")}
+	build := func(agent, mode string, overrides sessionOverrides) (providerCommand, string, error) {
+		run, err := newDispatchRun(root, agent, "1", mode)
+		mustNoErr(t, err)
+		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
+		run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, sessionID
+		target, _ := lookupTarget(agent)
+		cmd, err := buildIsolatedProviderCommand(target, project, root, os.Environ(), os.Environ(), []byte("hello"), "", "", false, mode, sessionID,
+			overrides, run, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"}, quota.IsolatedCredential{RelativePath: "login.json"})
+		rtDir, dirErr := sessionMCPRuntimeDirPath(run.Dir)
+		mustNoErr(t, dirErr)
+		return cmd, filepath.Join(rtDir, isolatedConfigSubdir), err
+	}
+	for _, tc := range []struct {
+		agent, sessionSubdir   string
+		args, env, create, not []string          // required (and forbidden) launch substrings
+		files                  map[string]string // staged config file -> required content
+	}{
+		{
+			agent: AgentCodex, args: []string{"app-server --stdio"}, env: []string{"CODEX_HOME=/home/agent/.codex"},
+			not:   []string{"dst=/run/al-session", "--mcp-socket"},
+			files: map[string]string{"home/.codex/config.toml": "[analytics]\nenabled = false"},
+		},
+		{
+			agent: AgentAntigravity, sessionSubdir: ".agy/antigravity-cli/conversations",
+			args: []string{"acp --stdio --gemini_dir=/home/agent/.agy --agent isolated --include-default-customizations=false --disable-telemetry"},
+			env:  []string{"AGY_CLI_DISABLE_AUTO_UPDATE=1"}, not: []string{"--sandbox", "dst=/workspace"},
+			files: map[string]string{
+				"home/.agy/config/agents/isolated.md": "tools: []", "home/.agy/config/mcp_config.json": `{"mcpServers":{}}`,
+				"home/.agy/antigravity-cli/settings.json": `"allow":[]`, "home/.agy/config/skills/allowed-skill/SKILL.md": "",
+			},
+		},
+		{
+			agent: AgentGrok, sessionSubdir: ".grok/sessions",
+			args: []string{"--no-memory --disable-web-search --no-subagents --permission-mode default --tools search_tool,use_tool agent --no-leader --agent-profile /run/al-isolated/config/isolated-agent.md"},
+			env:  []string{"GROK_HOME=/home/agent/.grok", "GROK_SANDBOX=off", "GROK_TELEMETRY_ENABLED=0", "GROK_MANAGED_MCPS_ENABLED=0"}, not: []string{"dst=/workspace"},
+			files: map[string]string{
+				"isolated-agent.md": "tools: [search_tool, use_tool]", "home/.grok/config.toml": "[subagents]\nenabled = false",
+				"home/.grok/skills/allowed-skill/SKILL.md": "",
+			},
+		},
+		{
+			agent: AgentMuse, sessionSubdir: ".local/share/muse",
+			args: []string{
+				"exec --json --prompt-file /run/al-isolated/config/prompt.txt --workspace /workspace --preset empty --session-id " + sessionID,
+				"--disable-write --disable-shell --no-foreign-personal-context --approval-mode untrusted --approval-judge off -c telemetry.enabled=false",
+				`-c mcpServers.demo={"args":["__dispatch-isolated-bridge","--mcp-socket",`, "--trust-workspace",
+			},
+			env:    []string{"XDG_CONFIG_HOME=/home/agent/.config", "XDG_DATA_HOME=/home/agent/.local/share", "TBH_DISABLE_FEATURE_CONFIG=1"},
+			create: []string{"dst=/workspace/.muse/hooks.json,readonly", "dst=/workspace/.agents/skills,readonly"},
+			files: map[string]string{
+				"prompt.txt": "hello", "muse-hooks.json": "/opt/al/bin/al __dispatch-isolated-bridge --muse-mcp-allow demo",
+				"muse-skills/allowed-skill/SKILL.md": "",
+			},
+		},
+	} {
+		cmd, configDir, err := build(tc.agent, dispatchModeFresh, attached)
+		mustNoErr(t, err)
+		launch := cmd.Isolated
+		args, create := strings.Join(launch.Handshake.ProviderArgs, " "), strings.Join(launch.CreateArgs, " ")
+		if launch.Handshake.ProviderPath != "/opt/al/bin/"+tc.agent || launch.Handshake.SessionSubdir != tc.sessionSubdir || launch.Proxy == nil {
+			t.Errorf("%s launch = %q session %q proxy %v", tc.agent, launch.Handshake.ProviderPath, launch.Handshake.SessionSubdir, launch.Proxy)
+		}
+		for _, want := range tc.args {
+			if !strings.Contains(args, want) {
+				t.Errorf("%s args missing %q: %s", tc.agent, want, args)
+			}
+		}
+		for _, want := range tc.env {
+			if !slices.Contains(launch.Handshake.ExtraEnv, want) {
+				t.Errorf("%s env missing %q: %v", tc.agent, want, launch.Handshake.ExtraEnv)
+			}
+		}
+		for _, want := range append(slices.Clone(tc.create), "--network none", "dst=/run/al-isolated/config,readonly") {
+			if !strings.Contains(create, want) {
+				t.Errorf("%s create args missing %q: %s", tc.agent, want, create)
+			}
+		}
+		for _, banned := range tc.not {
+			if strings.Contains(args+" "+create, banned) {
+				t.Errorf("%s launch contains forbidden %q: %s %s", tc.agent, banned, args, create)
+			}
+		}
+		for rel, want := range tc.files {
+			if got := readTestFile(t, filepath.Join(configDir, rel)); !strings.Contains(got, want) {
+				t.Errorf("%s staged %s = %q, want %q", tc.agent, rel, got, want)
+			}
+		}
+		// Codex serves session MCP tools on the host; the others get in-container sockets and nonce checks.
+		hostMCP := tc.agent == AgentCodex
+		if got := len(launch.Handshake.AllowedMCPServers) == 0; got != hostMCP {
+			t.Errorf("%s in-container MCP servers = %v", tc.agent, launch.Handshake.AllowedMCPServers)
+		}
+		if isACP := tc.agent == AgentAntigravity || tc.agent == AgentGrok; cmd.UseACP != isACP || isACP && (!cmd.ACP.Isolated || cmd.ACP.HandshakeNonce == "" || !launch.VerifyMCPHandshake) {
+			t.Errorf("%s ACP config = %+v", tc.agent, cmd.ACP)
+		}
+		if hostMCP && !strings.Contains(cmd.CodexIsolated.DeveloperInstructions, "allowed-skill") {
+			t.Errorf("Codex developer instructions omit the allowed skill: %q", cmd.CodexIsolated.DeveloperInstructions)
+		}
+
+		// Without session MCP servers or skills no tool, hook, or trust surface remains.
+		bare, _, err := build(tc.agent, dispatchModeFresh, sessionOverrides{})
+		mustNoErr(t, err)
+		bareArgs := bare.Isolated.Handshake.ProviderArgs
+		if tc.agent == AgentGrok && !argPairPresent(bareArgs, "--tools", "") || slices.Contains(bareArgs, "--trust-workspace") || len(bare.Isolated.Handshake.AllowedMCPServers) != 0 {
+			t.Errorf("%s bare launch kept a tool surface: %v", tc.agent, bareArgs)
+		}
+
+		_, _, err = build(tc.agent, dispatchModeResume, sessionOverrides{})
+		if tc.agent == AgentCodex {
+			requireDispatchExitCode(t, err, ExitUnavailable)
+			continue
+		}
+		mustNoErr(t, err)
+		if tc.agent != AgentMuse {
+			continue
+		}
+		// The offline muse serve helper shares only the session directory and the run label.
+		serve, _, err := isolatedMuseServeCommand(t.Context(), cmd)
+		mustNoErr(t, err)
+		serveArgs := strings.Join(serve.Args, " ")
+		for _, want := range []string{
+			"docker run -i --name al-isolated-" + launch.RunID + "-muse-serve-", "--label al.run_id=" + launch.RunID, "--network none", "--read-only",
+			"dst=/run/al-session", "XDG_CONFIG_HOME=/tmp/muse-serve-config", "/opt/al/bin/muse serve --preset empty --disable-write --disable-shell",
+		} {
+			if !strings.Contains(serveArgs, want) {
+				t.Errorf("muse serve helper missing %q: %s", want, serveArgs)
+			}
+		}
+		for _, banned := range []string{isolatedContainerConfigDir, "--mcp-socket", "PROXY", "--rm"} {
+			if strings.Contains(serveArgs, banned) {
+				t.Errorf("muse serve helper contains %q: %s", banned, serveArgs)
+			}
+		}
+	}
+}
+
+func TestCodexIsolatedAppServerProtocol(t *testing.T) {
+	// Dynamic tool aliases stay within Codex's alphabet and off its reserved mcp__ prefix.
+	used := map[string]codexHostMCPTool{}
+	for _, pair := range [][2]string{{"wf", "search.docs"}, {"wf", "search_docs"}, {"mcp", "ping"}, {strings.Repeat("s", 64), strings.Repeat("t", 80)}} {
+		alias := codexIsolatedDynamicToolName(pair[0], pair[1], used)
+		if _, dup := used[alias]; dup || alias == "" || len(alias) > 128 || strings.HasPrefix(alias, "mcp__") || strings.ContainsAny(alias, ". ") {
+			t.Fatalf("invalid or duplicate dynamic tool alias %q for %v", alias, pair)
+		}
+		used[alias] = codexHostMCPTool{name: pair[1]}
+	}
+
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	type object = map[string]any
+	for _, tc := range []struct {
+		name    string
+		thread  object // thread/start result
+		wantErr string
+	}{
+		{"dynamic tools unacknowledged", object{"thread": object{"id": "t1", "ephemeral": true}}, "refusing to send prompt"},
+		{"persistent thread", object{"isolatedDynamicTools": true, "thread": object{"id": "t1"}}, "refusing to send prompt"},
+		{"acknowledged", object{"isolatedDynamicTools": true, "thread": object{"id": "t1", "ephemeral": true}}, ""},
+	} {
+		run, err := newDispatchRun(root, AgentCodex, "1", dispatchModeFresh)
+		mustNoErr(t, err)
+		clientRead, serverWrite := io.Pipe()
+		serverRead, clientWrite := io.Pipe()
+		var methods []string
+		var threadStart, toolReply string
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			defer func() { _ = serverWrite.Close() }()
+			decoder, encoder := json.NewDecoder(serverRead), json.NewEncoder(serverWrite)
+			for {
+				var msg acpJSONRPCMessage
+				if decoder.Decode(&msg) != nil {
+					return
+				}
+				methods = append(methods, msg.Method)
+				switch msg.Method {
+				case acpMethodInitialize:
+					_ = encoder.Encode(object{"id": msg.ID, "result": object{}})
+				case "thread/start":
+					threadStart = string(msg.Params)
+					_ = encoder.Encode(object{"id": msg.ID, "result": tc.thread})
+				case "turn/start":
+					_ = encoder.Encode(object{"id": msg.ID, "result": object{"turn": object{"id": "u1"}}})
+					// A tool outside the attached session MCP servers is refused, not run.
+					_ = encoder.Encode(object{"id": 99, "method": "item/tool/call", "params": object{"threadId": "t1", "turnId": "u1", "tool": "shell"}})
+					var reply json.RawMessage
+					_ = decoder.Decode(&reply)
+					toolReply = string(reply)
+					_ = encoder.Encode(object{"method": "item/completed", "params": object{"threadId": "t1", "turnId": "u1", "item": object{"type": "agentMessage", "text": "done"}}})
+					_ = encoder.Encode(object{"method": "turn/completed", "params": object{"threadId": "t1", "turn": object{"id": "u1", "status": "completed"}}})
+					return
+				}
+			}
+		}()
+		var answer string
+		var closed atomic.Bool
+		err = runCodexIsolatedDispatch(clientWrite, clientRead, io.Discard, providerCommand{
+			Provider: AgentCodex, RunMode: dispatchModeFresh, CodexIsolated: &codexIsolatedConfig{}, Isolated: &isolatedProviderLaunch{},
+		}, []byte("prompt"), root, run, func(event providerEvent) error {
+			if event.Kind == eventAnswer {
+				answer = event.Answer
+			}
+			return nil
+		}, &closed)
+		_ = clientWrite.Close()
+		<-served
+		for _, want := range []string{`"ephemeral":true`, `"isolatedDynamicTools":true`, `"environments":[]`, `"cwd":"/workspace"`} {
+			if !strings.Contains(threadStart, want) {
+				t.Errorf("%s: thread/start omits %s: %s", tc.name, want, threadStart)
+			}
+		}
+		if tc.wantErr != "" {
+			// Fail closed: the prompt is never sent to an unconfirmed thread.
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || slices.Contains(methods, "turn/start") {
+				t.Errorf("%s: err = %v, methods = %v", tc.name, err, methods)
+			}
+			continue
+		}
+		if err != nil || answer != "done" || !strings.Contains(toolReply, `"success":false`) || !strings.Contains(toolReply, "not exposed in this isolated session") {
+			t.Errorf("%s: err = %v, answer = %q, tool reply = %s", tc.name, err, answer, toolReply)
+		}
+	}
+
+	// A finished isolated Codex turn has no persisted thread, so continue is refused outright.
+	finished := RunRecord{
+		ID: "run", Agent: AgentCodex, Sandbox: SandboxIsolated, Mode: dispatchModeFresh, State: dispatchStateCompleted,
+		TerminationConfirmed: true, PromptDelivery: promptDelivered, ProviderSessionID: "t1",
+	}
+	_, err := checkContinuationEligible(root, Session{Name: "one-turn", Agent: AgentCodex, ProviderSessionID: "t1"}, finished)
+	requireDispatchExitCode(t, err, ExitUnavailable)
+	if !strings.Contains(err.Error(), "single-turn") || finished.confirmedSessionID(root) != "" {
+		t.Fatalf("isolated Codex continuation: err = %v, confirmed session = %q", err, finished.confirmedSessionID(root))
 	}
 }
 
@@ -734,7 +985,7 @@ esac
 		t.Helper()
 		run := &dispatchRun{Record: rec, Dir: filepathForRun(root, rec.ID)}
 		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
-		cmd, err := buildIsolatedClaudeCommand(claudeTarget, project, root, env, env, []byte("hello"), "", "", mode == dispatchModeResume, mode, sid, sessionOverrides{}, run, img, cred)
+		cmd, err := buildIsolatedProviderCommand(claudeTarget, project, root, env, env, []byte("hello"), "", "", mode == dispatchModeResume, mode, sid, sessionOverrides{}, run, img, cred)
 		mustNoErr(t, err)
 		cmd.Isolated.Handshake.ProviderPath = fakeClaude
 		return run, cmd
@@ -900,7 +1151,7 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	arch := info.Arch
 	const baseDebian = "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
 	if versiondispatch.NoNetwork() {
-		ids, lsErr := runDocker(t.Context(), nil, "image", "ls", "-q", "--no-trunc", baseDebian)
+		ids, lsErr := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", baseDebian)
 		if lsErr != nil || strings.TrimSpace(ids) == "" {
 			t.Skip("base image not cached locally and AL_NO_NETWORK is set")
 		}
@@ -932,8 +1183,8 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	tag := "al-isolated-test:" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	dockerfile := fmt.Sprintf("FROM %s\nRUN mkdir -p /home/agent /workspace /run/al-isolated /run/al-session /opt/al/bin\nCOPY --chmod=0755 claude al /opt/al/bin/\nWORKDIR /workspace\n", baseDebian)
 	mustNoErr(t, dockerBuild(t.Context(), nil, tag, arch, dockerfile, buildDir, map[string]string{"claude": probeBin, "al": alBin}))
-	t.Cleanup(func() { _, _ = runDocker(context.Background(), nil, "image", "rm", "-f", tag) })
-	imgID, err := runDocker(t.Context(), nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
+	t.Cleanup(func() { _, _ = runDocker(context.Background(), nil, nil, "image", "rm", "-f", tag) })
+	imgID, err := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 	mustNoErr(t, err)
 
 	testProxy := testEchoProxy(t, netip.MustParseAddr("93.184.216.34"))
@@ -969,7 +1220,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 		run.Record.Sandbox = SandboxIsolated
 		run.Record.IsolatedHomeID = homeID
 		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-		cmd, cerr := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), os.Environ(), []byte(prompt), "", "", false, mode, sid, sessionOverrides{MCP: []SessionMCPServer{mcpServer}}, run, img, cred)
+		cmd, cerr := buildIsolatedProviderCommand(claudeTarget, project, root, os.Environ(), os.Environ(), []byte(prompt), "", "", false, mode, sid, sessionOverrides{MCP: []SessionMCPServer{mcpServer}}, run, img, cred)
 		mustNoErr(t, cerr)
 		cmd.Isolated.Handshake.CredentialBytes = rawCred
 		cmd.Isolated.Proxy = testProxy

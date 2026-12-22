@@ -618,7 +618,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{
 			name: "grok strips unrelated API slot and refresh", agent: agentGrok, rel: ".grok/auth.json",
 			files: files{grokFile: "{" + grokSlot("cli", "grok-tok", fresh) + `,"api":{"auth_mode":"api_key","key":"xai-secret"},"https://other.test::x":{"auth_mode":"oidc","key":"other-tok"}}`},
-			keep:  []string{"grok-tok", `"https://auth.x.ai::cli"`, `"oidc_client_id":"cli"`}, drop: []string{"grok-ref", "xai-secret", "other-tok", `"api"`, "GrokFirst", "img-123", "grok@example.test", "u-1", "p-1", "t-1"},
+			keep:  []string{"grok-tok", `"https://auth.x.ai::cli"`, `"oidc_client_id":"cli"`, `"create_time":"1970-01-01T00:00:00Z"`, `"user_id":"00000000-0000-0000-0000-000000000000"`}, drop: []string{"grok-ref", "xai-secret", "other-tok", `"api"`, "GrokFirst", "img-123", "grok@example.test", "u-1", "p-1", "t-1"},
 		},
 		{
 			name: "grok explicit client ID selects one of two slots", agent: agentGrok, rel: ".grok/auth.json", env: []string{"GROK_OIDC_CLIENT_ID=cli-a"},
@@ -633,7 +633,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{
 			name: "muse opaque non-refreshable strips extra provider and case sibling", agent: agentMuse, rel: ".config/muse/auth.json",
 			files: files{museFile: `{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"muse-tok","api_key":"meta-key","api_base_url":"https://api.meta.ai/v1","user_full_name":"Muse Full","user_email":"muse@example.test","obtained_via":"device_flow","subs_active":true},"META":{"access_token":"meta-upper-tok"},"openai":{"api_key":"sk-other"}},"extra":{"secret":"val"}}`},
-			keep:  []string{"muse-tok", `"schema_version":1`}, drop: []string{"meta-upper-tok", "meta-key", "sk-other", "openai", "extra", "expires_at", "Muse Full", "muse@example.test", "device_flow", "subs_active"},
+			keep:  []string{"muse-tok", `"schema_version":1`, `"obtained_via":"device_flow"`}, drop: []string{"meta-upper-tok", "meta-key", "sk-other", "openai", "extra", "expires_at", "Muse Full", "muse@example.test", "subs_active"},
 		},
 		{
 			name: "muse refreshable with fresh expiry strips refresh", agent: agentMuse, rel: ".config/muse/auth.json", env: []string{"XDG_CONFIG_HOME=xdg"},

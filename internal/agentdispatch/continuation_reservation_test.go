@@ -951,7 +951,7 @@ func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	options, err := BuildOptions(OptionsRequest{
-		Root: root, Env: []string{}, LookPath: alwaysFound,
+		Root: root, Env: []string{"DOCKER_HOST=tcp://docker.example:2375"}, LookPath: alwaysFound,
 		VersionLookup: func(_ string, agent string) (string, error) { return supportedProviderVersions[agent], nil },
 	})
 	if err != nil {
@@ -959,6 +959,11 @@ func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 	}
 	if options.Reservations == nil || !options.Reservations.Start || !options.Reservations.Continue {
 		t.Fatalf("CLI options.Reservations = %#v, want start=true continue=true", options.Reservations)
+	}
+	// CLI options report sandboxes; isolated dispatch refuses a remote Docker daemon.
+	if sandboxes := options.Sandboxes; sandboxes == nil || !sandboxes.Host.Supported || sandboxes.Isolated.Supported ||
+		!strings.Contains(sandboxes.Isolated.Reason, "DOCKER_HOST is remote") {
+		t.Fatalf("CLI options.Sandboxes = %#v, want host supported and isolated refused for remote DOCKER_HOST", options.Sandboxes)
 	}
 
 	// MCP dispatch_options omits CLI-only reservations.
@@ -975,8 +980,8 @@ func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 	if err := json.Unmarshal(data, &mcpOptions); err != nil {
 		t.Fatal(err)
 	}
-	if mcpOptions.Reservations != nil {
-		t.Fatalf("MCP dispatch_options unexpectedly included CLI-only reservations: %#v", mcpOptions.Reservations)
+	if mcpOptions.Reservations != nil || mcpOptions.Sandboxes != nil || strings.Contains(string(data), "sandbox") {
+		t.Fatalf("MCP dispatch_options unexpectedly included CLI-only reservations or sandboxes: %s", data)
 	}
 }
 
@@ -1193,10 +1198,10 @@ func TestFreshContinuationInterruptedBeforeProviderIntentStaysContinuable(t *tes
 					t.Fatal(err)
 				}
 			case tc.skipCancellationCleanup:
-				if _, _, _, err := beginCancellation(root, reserved.InvocationID); err != nil {
+				if _, _, _, err := beginCancellation(root, reserved.InvocationID, nil); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := persistConfirmedTermination(filepathForRun(root, reserved.InvocationID)); err != nil {
+				if _, err := persistConfirmedTermination(filepathForRun(root, reserved.InvocationID), nil); err != nil {
 					t.Fatal(err)
 				}
 			default:
@@ -1508,10 +1513,10 @@ func TestContinuationReservationRetirementSurvivesPruningBeforeSlotCleanup(t *te
 			dir := filepathForRun(root, reserved.InvocationID)
 			var record RunRecord
 			if outcome == "cancelled" {
-				if _, _, _, err := beginCancellation(root, reserved.InvocationID); err != nil {
+				if _, _, _, err := beginCancellation(root, reserved.InvocationID, nil); err != nil {
 					t.Fatal(err)
 				}
-				record, err = persistConfirmedTermination(dir)
+				record, err = persistConfirmedTermination(dir, nil)
 			} else {
 				record, err = updateRunEvidence(dir, func(r *RunRecord) error {
 					r.ReservationExpiresAt = &retiredAt

@@ -188,7 +188,7 @@ func TestLegacyRecordWithoutLaunchProtocolStaysUnconfirmed(t *testing.T) {
 	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
 		t.Fatal(err)
 	}
-	updated, err := persistTerminationEvidence(run.Dir, nil, true)
+	updated, err := persistTerminationEvidence(run.Dir, nil, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +458,7 @@ func TestFailedKillPersistsAttemptAndAllowsRetry(t *testing.T) {
 	if err := syscall.Kill(proc.Pid, 0); err != nil {
 		t.Fatalf("test process is not alive: %v", err)
 	}
-	record, err := persistTerminationEvidence(run.Dir, syscall.EPERM, false)
+	record, err := persistTerminationEvidence(run.Dir, nil, syscall.EPERM, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -801,7 +801,7 @@ func TestLegacyFenceDoesNotConfirmWhileSubmitterLives(t *testing.T) {
 	if err := writeJSONAtomic(filepath.Join(run.Dir, dispatchRunFile), run.Record); err != nil {
 		t.Fatal(err)
 	}
-	updated, err := persistTerminationEvidence(run.Dir, nil, true)
+	updated, err := persistTerminationEvidence(run.Dir, nil, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -925,7 +925,7 @@ func TestTerminationProofSurvivesReload(t *testing.T) {
 	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := persistConfirmedTermination(run.Dir); err != nil {
+	if _, err := persistConfirmedTermination(run.Dir, nil); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := loadRunRecord(root, run.Record.ID)

@@ -1052,7 +1052,8 @@ JSON fields, and exit codes.
 `start` requires an agent and either `--prompt`
 or `--prompt-file`; `--model`, `--reasoning-effort`, `--role`, `--skill`,
 `--allow-skill` / `--no-skills` (session-scoped repository skill filtering),
-`--mcp-config`, and `--max-depth` (positive integer, tighten-only nested dispatch depth cap) are
+`--mcp-config`, `--max-depth` (positive integer, tighten-only nested dispatch depth cap), and
+`--sandbox host|isolated` ([isolated sandbox](./agent-dispatch.mdx#isolated-sandbox), CLI only, requires local Docker) are
 optional. It returns a conversation handle immediately. `continue` inherits that
 conversation's resolved target configuration, session-scoped MCP servers,
 session-scoped skills, and any persisted explicit

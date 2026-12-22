@@ -31,6 +31,7 @@ const (
 	isolatedDockerHost   = "DOCKER_HOST"
 	// isolatedMaxArtifactBytes bounds downloads and extraction; Muse is the largest.
 	isolatedMaxArtifactBytes = int64(1 << 30)
+	isolatedProbeTimeout     = 5 * time.Second
 )
 
 // isolatedDownloadStall bounds how long a provider download may go without data.
@@ -168,7 +169,7 @@ func checkSupportedLinuxDockerSecurity(goos, securityOptions string) error {
 }
 
 func localDockerInfo(ctx context.Context, env []string) (isolatedDockerInfo, error) {
-	out, err := runDockerEnv(ctx, env, nil, "info", "--format", "{{.Architecture}}\n{{.ID}}\n{{range .SecurityOptions}}{{.}} {{end}}")
+	out, err := runDocker(ctx, env, nil, "info", "--format", "{{.Architecture}}\n{{.ID}}\n{{range .SecurityOptions}}{{.}} {{end}}")
 	if err != nil {
 		return isolatedDockerInfo{}, err
 	}
@@ -193,8 +194,19 @@ func localDockerInfo(ctx context.Context, env []string) (isolatedDockerInfo, err
 	return isolatedDockerInfo{Arch: arch, DaemonID: daemonID}, nil
 }
 
+// probeIsolatedSandbox reports whether isolated dispatch can reach a supported
+// local Docker daemon.
+func probeIsolatedSandbox(ctx context.Context, env []string) CapabilityOption {
+	ctx, cancel := context.WithTimeout(ctx, isolatedProbeTimeout)
+	defer cancel()
+	if _, err := localDockerInfo(ctx, env); err != nil {
+		return CapabilityOption{Reason: "isolated dispatch requires a reachable local Docker daemon: " + err.Error()}
+	}
+	return CapabilityOption{Supported: true}
+}
+
 func localDockerDaemonID(ctx context.Context, env []string) (string, error) {
-	out, err := runDockerEnv(ctx, env, nil, "info", "--format", "{{.ID}}")
+	out, err := runDocker(ctx, env, nil, "info", "--format", "{{.ID}}")
 	if err != nil {
 		return "", err
 	}
@@ -375,7 +387,7 @@ func extractTarMember(r io.Reader, member string, dst io.Writer) error {
 // ensureDockerImage builds only on a confirmed miss and returns the immutable ID.
 func ensureDockerImage(ctx context.Context, env []string, tag string, build func() error) (string, error) {
 	lookup := func() (string, error) {
-		out, err := runDockerEnv(ctx, env, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
+		out, err := runDocker(ctx, env, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 		if err != nil {
 			return "", err
 		}
@@ -409,7 +421,7 @@ func ensureDockerImage(ctx context.Context, env []string, tag string, build func
 // bypass the inspected daemon's image store. Large build contexts stay beside
 // the cached provider, off the system temp volume.
 func dockerBuild(ctx context.Context, env []string, tag, arch, dockerfile, parent string, files map[string]string) error {
-	builder, err := runDockerEnv(ctx, env, nil, "context", "show")
+	builder, err := runDocker(ctx, env, nil, "context", "show")
 	if err != nil {
 		return err
 	}
@@ -423,7 +435,7 @@ func dockerBuild(ctx context.Context, env []string, tag, arch, dockerfile, paren
 			return err
 		}
 	}
-	_, err = runDockerEnv(ctx, env, strings.NewReader(dockerfile), "build", "--quiet", "--tag", tag, "--file", "-",
+	_, err = runDocker(ctx, env, strings.NewReader(dockerfile), "build", "--quiet", "--tag", tag, "--file", "-",
 		"--builder", builder, "--platform", "linux/"+arch, dir)
 	return err
 }
@@ -442,11 +454,7 @@ func copyBuildFile(src, dst string) error {
 	return errors.Join(err, out.Close())
 }
 
-func runDocker(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
-	return runDockerEnv(ctx, nil, stdin, args...)
-}
-
-func runDockerEnv(ctx context.Context, env []string, stdin io.Reader, args ...string) (string, error) {
+func runDocker(ctx context.Context, env []string, stdin io.Reader, args ...string) (string, error) {
 	if err := checkLocalDockerHostEnv(env); err != nil {
 		return "", err
 	}

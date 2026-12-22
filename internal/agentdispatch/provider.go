@@ -69,6 +69,9 @@ const (
 	antigravityEffortHigh           = "high"
 	execSubcommand                  = "exec"
 	promptFileFlag                  = "--prompt-file"
+	jsonFlag                        = "--json"
+	stdioFlag                       = "--stdio"
+	rpcInitializedMethod            = "initialized"
 	jsonRPCKey                      = "jsonrpc"
 	jsonRPCVersion                  = "2.0"
 	jsonMethodKey                   = "method"
@@ -131,6 +134,7 @@ type providerCommand struct {
 	SessionMCPServers    []string
 	UseACP               bool
 	ACP                  *acpLaunchConfig
+	CodexIsolated        *codexIsolatedConfig
 	Isolated             *isolatedProviderLaunch
 }
 
@@ -497,7 +501,7 @@ func checkFreshLogin(command providerCommand, project *config.ProjectConfig) err
 	defer cancel()
 	args := []string{"login", "status"}
 	if command.Provider == AgentClaude {
-		args = []string{"auth", "status", "--json"}
+		args = []string{"auth", "status", jsonFlag}
 	}
 	cmd := exec.CommandContext(ctx, command.Path, args...) // #nosec G204 -- same provider as dispatch.
 	cmd.Dir, cmd.Env, cmd.WaitDelay = command.WorkDir, command.Env, time.Second
@@ -537,7 +541,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 	if mode == dispatchModeResume {
 		args = append(args, "resume")
 	}
-	args = append(args, "--json")
+	args = append(args, jsonFlag)
 	if mode == dispatchModeResume {
 		args = append(args, sessionID)
 	}
@@ -597,28 +601,33 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 	return command, nil
 }
 
+func resolveAntigravityModelEffort(project *config.ProjectConfig, model, effort string, inherit bool) (string, string, error) {
+	resolvedModel := resolveSetting(model, project.Config.Agents.Antigravity.Model, inherit)
+	derivedEffort, ok := antigravitySlugEffort(resolvedModel)
+	if !ok {
+		return resolvedModel, strings.TrimSpace(effort), nil
+	}
+	if configured := strings.TrimSpace(effort); configured != "" && configured != derivedEffort {
+		return "", "", exitError(ExitConfig, fmt.Sprintf("Antigravity model %q requires reasoning effort %q, got %q", resolvedModel, derivedEffort, configured))
+	}
+	// The exact benchmark model slug selects its thinking tier. Passing a
+	// second effort flag risks contradictory client behavior.
+	return resolvedModel, derivedEffort, nil
+}
+
 func buildAntigravityCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort, sessionID string, overrides sessionOverrides, run *dispatchRun) (providerCommand, error) {
 	baseArgs, err := antigravity.BaseArgs(project.Root, project.Config)
 	if err != nil {
 		return providerCommand{}, wrapExitError(ExitConfig, "prepare Antigravity launch", err)
 	}
-	args := append([]string{"acp", "--stdio"}, baseArgs...)
+	args := append([]string{"acp", stdioFlag}, baseArgs...)
 	if project.Config.Approvals.Mode != config.ApprovalModeYOLO {
 		args = append(args, "--sandbox")
 	}
 	// A fork and its continuations keep the source's unset model.
-	resolvedModel := resolveSetting(model, project.Config.Agents.Antigravity.Model, run.Record.Fork == nil)
-	command.Model = resolvedModel
-	if derivedEffort, ok := antigravitySlugEffort(resolvedModel); ok {
-		configured := strings.TrimSpace(effort)
-		if configured != "" && configured != derivedEffort {
-			return providerCommand{}, exitError(ExitConfig, fmt.Sprintf("Antigravity model %q requires reasoning effort %q, got %q", resolvedModel, derivedEffort, configured))
-		}
-		// The exact benchmark model slug selects its thinking tier. Passing a
-		// second effort flag risks contradictory client behavior.
-		command.Effort = derivedEffort
-	} else {
-		command.Effort = strings.TrimSpace(effort)
+	command.Model, command.Effort, err = resolveAntigravityModelEffort(project, model, effort, run.Record.Fork == nil)
+	if err != nil {
+		return providerCommand{}, err
 	}
 	var staged stagedSessionMCP
 	if len(overrides.MCP) > 0 {
@@ -707,7 +716,7 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 	if err != nil {
 		return providerCommand{}, err
 	}
-	args := []string{execSubcommand, "--json", promptFileFlag, promptPath, "--workspace", project.EffectiveWorkspaceRoot(), "--trust-workspace", "--session-id", sessionID, "--user-input-auto-resolve"}
+	args := []string{execSubcommand, jsonFlag, promptFileFlag, promptPath, "--workspace", project.EffectiveWorkspaceRoot(), "--trust-workspace", "--session-id", sessionID, "--user-input-auto-resolve"}
 	resolvedModel := resolveSetting(model, project.Config.Agents.Muse.Model, !targetPinned)
 	args = appendFlag(args, "--model", resolvedModel)
 	resolvedEffort := resolveSetting(effort, project.Config.Agents.Muse.ReasoningEffort, !targetPinned)

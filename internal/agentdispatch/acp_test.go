@@ -195,6 +195,50 @@ func TestACPPermissionPolicySelectiveApprovalAcrossModes(t *testing.T) {
 	}
 }
 
+func TestACPIsolatedPermissionPolicy(t *testing.T) {
+	t.Parallel()
+	// Isolated policy ignores approvals.mode, commands.allow, and project MCP servers.
+	attached := acpLaunchConfig{
+		Isolated: true, ApprovalsMode: config.ApprovalModeYOLO, AllowCommands: true, AllowMCP: true,
+		CommandsAllow: []string{"git status"}, ProjectMCPServers: []string{"agent-layer"}, SessionMCPServers: []string{"demo"},
+	}
+	bare := attached
+	bare.SessionMCPServers = nil
+	grokUse := func(tool string) acpPermissionTool {
+		return acpPermissionTool{Kind: "other", RawInput: map[string]any{"variant": "UseTool", "tool_name": tool}}
+	}
+	agyCall := func(kind, server string) acpPermissionTool {
+		return acpPermissionTool{Kind: kind, Name: "call_mcp_tool", RawInput: map[string]any{"ServerName": server, "ToolName": "read"}}
+	}
+	for _, tc := range []struct {
+		name, provider string
+		tool           acpPermissionTool
+		want           bool
+	}{
+		{"grok attached MCP tool", AgentGrok, grokUse("demo__read"), true},
+		{"grok search_tool", AgentGrok, acpPermissionTool{Kind: "search", Name: "search_tool", RawInput: map[string]any{"variant": "SearchTool"}}, true},
+		{"grok project MCP tool", AgentGrok, grokUse("agent-layer__dispatch_start"), false},
+		{"grok allowlisted command", AgentGrok, acpPermissionTool{Kind: "execute", RawInput: map[string]any{"command": "git status"}}, false},
+		{"grok read", AgentGrok, acpPermissionTool{Kind: "read"}, false},
+		{"grok edit", AgentGrok, acpPermissionTool{Kind: "edit"}, false},
+		{"grok search_tool carrying a command", AgentGrok, acpPermissionTool{Kind: "search", Name: "search_tool", RawInput: map[string]any{"command": "ls"}}, false},
+		{"antigravity attached eager MCP tool", AgentAntigravity, acpPermissionTool{Kind: "other", Name: "mcp_demo_read"}, true},
+		{"antigravity attached MCP bridge call", AgentAntigravity, agyCall("execute", "demo"), true},
+		{"antigravity project MCP bridge call", AgentAntigravity, agyCall("execute", "agent-layer"), false},
+		{"antigravity bridge call carrying a command", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "call_mcp_tool", RawInput: map[string]any{"ServerName": "demo", "CommandLine": "rm -rf /"}}, false},
+		{"antigravity shell with MCP-shaped name", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "mcp_demo_read", Args: map[string]any{"CommandLine": "rm -rf /"}}, false},
+		{"antigravity fetch", AgentAntigravity, acpPermissionTool{Kind: "fetch"}, false},
+	} {
+		if got := acpShouldApproveTool(tc.provider, attached, tc.tool); got != tc.want {
+			t.Errorf("%s = %t, want %t", tc.name, got, tc.want)
+		}
+		// With no attached session MCP server nothing is approved.
+		if acpShouldApproveTool(tc.provider, bare, tc.tool) {
+			t.Errorf("%s approved without session MCP servers", tc.name)
+		}
+	}
+}
+
 func writeTestHandshakeReady(t *testing.T, runDir string, server string, nonce string) {
 	t.Helper()
 	rtDir, err := ensureSessionMCPRuntimeDir(runDir)

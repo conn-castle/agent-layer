@@ -400,6 +400,10 @@ func isolatedGrokFile(file, client string, check isolatedFreshness) (IsolatedCre
 		Issuer    string          `json:"oidc_issuer"`
 		ClientID  string          `json:"oidc_client_id"`
 		ExpiresAt json.RawMessage `json:"expires_at"`
+		// The pinned Grok CLI rejects a login store without these two fields.
+		// Placeholders satisfy it without copying account identity.
+		CreateTime string `json:"create_time"`
+		UserID     string `json:"user_id"`
 	}
 	if fail := decodeMember(raw, &session, slot); fail.status != "" {
 		return IsolatedCredential{}, fail
@@ -416,6 +420,7 @@ func isolatedGrokFile(file, client string, check isolatedFreshness) (IsolatedCre
 	}
 	session.ExpiresAt = formatExpiry(session.ExpiresAt, exp)
 	session.Issuer, session.ClientID = grokIssuer, clientID
+	session.CreateTime, session.UserID = "1970-01-01T00:00:00Z", "00000000-0000-0000-0000-000000000000"
 	return isolatedJSON(path.Join(".grok", authFilename), map[string]any{slot: session})
 }
 
@@ -451,6 +456,8 @@ func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshne
 		Base      string          `json:"api_base_url,omitempty"`
 		Mechanism string          `json:"mechanism"`
 		ExpiresAt json.RawMessage `json:"expires_at,omitempty"`
+		// The pinned Muse CLI rejects a login without this non-secret label.
+		ObtainedVia string `json:"obtained_via,omitempty"`
 	}
 	var meta struct {
 		login

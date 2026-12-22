@@ -149,6 +149,8 @@ func executeDispatch(request dispatchExecution) error {
 		}
 	}
 
+	// Isolated Muse approves session MCP tools through its in-container hook.
+	museGrants := request.Target.Name == AgentMuse && len(sessionMCP) > 0 && request.Run.Record.Sandbox != SandboxIsolated
 	for attempt := 1; attempt <= 2; attempt++ {
 		request.Run.Record.Attempt = attempt
 		request.Run.Record.State = dispatchStateStarting
@@ -170,11 +172,11 @@ func executeDispatch(request dispatchExecution) error {
 			}
 			updated.SessionMCPServers = sessionMCP
 			session = updated
-			if request.Target.Name == AgentMuse && len(sessionMCP) > 0 && previousSessionID != "" {
+			if museGrants && previousSessionID != "" {
 				_ = musepolicy.RemoveSessionMCPGrant(request.Root, previousSessionID)
 			}
 		}
-		if request.Target.Name == AgentMuse && len(sessionMCP) > 0 && session.ProviderSessionID != "" {
+		if museGrants && session.ProviderSessionID != "" {
 			if err := musepolicy.WriteSessionMCPGrant(request.Root, session.ProviderSessionID, sessionMCPServerNames(sessionMCP)); err != nil {
 				return finishDispatchFailure(request, &preStartFailure{err: wrapExitError(ExitConfig, "write Muse session MCP grant", err)})
 			}
@@ -187,7 +189,7 @@ func executeDispatch(request dispatchExecution) error {
 			err     error
 		)
 		if request.Run.Record.Sandbox == SandboxIsolated {
-			command, err = buildIsolatedClaudeCommand(
+			command, err = buildIsolatedProviderCommand(
 				request.Target, request.Project, effectiveWorkDir, request.Env, childEnv, request.Prompt,
 				request.Model, request.Effort, request.TargetPinned, request.Mode, session.ProviderSessionID,
 				overrides, request.Run, isolatedImg, isolatedCred,
@@ -236,7 +238,8 @@ func executeDispatch(request dispatchExecution) error {
 			codexBaseline = captureCodexUsageBaseline(command, request.Run.Dir)
 		}
 		result, err := executeProvider(command, request.Prompt, request.Run, request.Root, request.NewCommand, persist)
-		if command.Provider == AgentCodex && request.Run.Record.ProviderSessionID != "" {
+		// Isolated Codex reports usage on its app-server stream and has no rollout.
+		if command.Provider == AgentCodex && command.CodexIsolated == nil && request.Run.Record.ProviderSessionID != "" {
 			result.Usage = collectCodexUsage(command, request.Run, codexBaseline)
 		}
 		request.Run.Record.setUsage(summarizeUsage(result.Usage))
@@ -292,6 +295,10 @@ func completeDispatchSuccess(request dispatchExecution, result executionResult, 
 	now := time.Now().UTC()
 	request.Run.Record.State = dispatchStateCompleted
 	request.Run.Record.RecoveryState = recoveryResumeRequired
+	if request.Run.Record.isEphemeralIsolatedCodex() {
+		request.Run.Record.NotResumable = true
+		request.Run.Record.RecoveryState = recoveryNotResumable
+	}
 	request.Run.Record.CompletedAt = &now
 	request.Run.Record.TerminalExitCode = 0
 	request.Run.Record.ProviderSessionID = session.ProviderSessionID
@@ -303,7 +310,7 @@ func completeDispatchSuccess(request dispatchExecution, result executionResult, 
 		}
 		return finishDispatchFailure(request, cause)
 	}
-	updated, err := persistConfirmedTerminationEnv(request.Run.Dir, request.Env)
+	updated, err := persistConfirmedTermination(request.Run.Dir, request.Env)
 	if err != nil {
 		return finishDispatchFailure(request, err)
 	}
@@ -356,7 +363,7 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 	request.Run.Record.LaunchFenced = true
 	writeErr := writeRunRecord(request.Run.Dir, &request.Run.Record)
 	if writeErr == nil {
-		updated, persistErr := persistConfirmedTerminationEnv(request.Run.Dir, request.Env)
+		updated, persistErr := persistConfirmedTermination(request.Run.Dir, request.Env)
 		if persistErr != nil {
 			writeErr = persistErr
 		} else {
@@ -727,7 +734,7 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 		return targetMeta{}, "", nil, exitError(ExitConfig, fmt.Sprintf("`al dispatch` target %s is disabled in config", target.Name))
 	}
 	if opts.Sandbox == SandboxIsolated {
-		if err := validateIsolatedStart(target.Name, opts.Skill, opts.SessionSkills); err != nil {
+		if err := validateIsolatedStart(opts.Skill, opts.SessionSkills); err != nil {
 			return targetMeta{}, "", nil, err
 		}
 		version, err := isolatedPinnedProviderVersion(target.Name)

@@ -138,7 +138,7 @@ al dispatch start --agent <agent> [--model <model>] \
   [--reasoning-effort <effort>] [--role <role>] [--skill <skill>] \
   [--allow-skill <name>... | --no-skills] \
   [--max-depth <N>] [--reservation <handle>] [--mcp-config <path>]... \
-  (--prompt <text> | --prompt-file <path>)
+  [--sandbox host|isolated] (--prompt <text> | --prompt-file <path>)
 
 al dispatch wait <handle-or-invocation-id> [--condition terminal|termination_confirmed]
 
@@ -147,7 +147,7 @@ al dispatch inspect <handle-or-invocation-id>
 al dispatch output <handle-or-invocation-id> --artifact final_answer|events [--offset <next_offset> | --tail]
 
 al dispatch continue [--reservation <invocation-id>] [<handle>] \
-  (--prompt <text> | --prompt-file <path>)
+  [--sandbox host|isolated] (--prompt <text> | --prompt-file <path>)
 
 al dispatch fork <handle> [--from-invocation <invocation-id>] \
   (--prompt <text> | --prompt-file <path>)
@@ -407,6 +407,67 @@ state under the main checkout's `.agent-layer/state/`.
 - Linked worktrees run full sync on first use. Later launches and dispatches automatically refresh instruction shims and skill roots when User Config changes. Run `al sync` in the worktree to apply changes from the main checkout and refresh other generated files. Dispatch from a subdirectory reuses the canonical skill projections at the workspace root. Per-session filters and `--skill` validation use those same projections.
 - **Main checkout unchanged:** When `ConfigRoot == WorkspaceRoot`, dispatch
   keeps automatic workspace sync on every `start` and `continue`.
+
+## Isolated sandbox
+
+`al dispatch start --sandbox isolated` runs the provider CLI in a local Docker
+container instead of on the host. `--sandbox host` is the default, is
+unchanged, and needs no Docker. All five dispatch agents support both.
+
+The flag is CLI only. MCP `dispatch_start` has no sandbox argument and always
+starts a host conversation. A conversation keeps the sandbox it started with,
+so continuing an isolated conversation, from the CLI or MCP, runs isolated
+again. `al dispatch continue --sandbox <value>` is an optional assertion: it
+fails when the value differs from the conversation's sandbox. An explicitly
+empty `--sandbox` value is a usage error and never falls back to `host`.
+
+### Prerequisites
+
+- A reachable local Docker daemon on macOS or Linux. A `DOCKER_HOST` that uses
+  `tcp://` or `ssh://` is refused. CLI `al dispatch options` reports
+  `sandboxes.host` and `sandboxes.isolated`, each with `supported` and, when
+  unsupported, a `reason`. MCP `dispatch_options` omits `sandboxes`.
+- A subscription login for the agent on the host. Agent Layer copies only the
+  short-lived token that login needs into the container's temporary home.
+  Refresh tokens, API keys, and other accounts stay on the host. An API-key,
+  custom-endpoint, expired, or nearly expired login fails before the container
+  starts.
+- The first isolated dispatch for an agent downloads the provider CLI version
+  pinned by this Agent Layer release, verifies its SHA-256, and builds a local
+  image. The host-installed provider CLI and its version are not used. With
+  `AL_NO_NETWORK` set, a missing image or download fails instead.
+- A development build that is not running on Linux with the daemon's
+  architecture needs `AL_ISOLATED_BRIDGE_BIN` set to a Linux `al` binary.
+
+### Guarantees
+
+- **Network:** the container runs with `--network none`. Its only route out is
+  a host-side proxy that accepts HTTPS connections to one host, the agent's
+  provider API, and nothing else.
+- **Filesystem:** `/workspace` is empty. The repository, host home, and host
+  environment are not mounted or passed in. The container runs as a non-root
+  user with a read-only root filesystem and all capabilities dropped.
+- **Tools:** shell, file, web, subagent, and other built-in tools are disabled.
+  `approvals.mode`, `commands.allow`, project MCP servers, project instructions,
+  memory, and hooks do not apply.
+- **Session MCP servers:** servers attached with `--mcp-config` are the only
+  tools the agent can call. They run on the host, outside the container, with
+  the same wrapper as host dispatch. Attach only servers you would let the
+  agent use on the host.
+- **Skills:** only skills named with `--allow-skill` are copied in, read-only.
+  `--skill` requires its skill to be allowlisted.
+- **Cleanup:** cancellation and termination confirmation remove and verify the
+  absence of every container labeled for the invocation, including Muse's
+  offline `muse serve` helper container.
+
+### Continuation
+
+| Agent | Isolated conversations |
+| --- | --- |
+| Claude, Antigravity, Grok, Muse | Multi-turn. Conversation history is kept under `.agent-layer/state/isolated-sessions/` on the host and is the only persistent directory mounted into the next turn's container. |
+| Codex | Single-turn. Codex runs as an ephemeral app-server thread that exposes session MCP tools as dynamic tools, so nothing is saved to resume. `continue` fails with exit code 69; start a new conversation instead. |
+
+Isolated conversations cannot fork.
 
 ## States
 
@@ -936,8 +997,8 @@ Use a build that supports normalized usage to inspect those invocations or
 continue their conversations. Save any needed results before rolling back.
 
 The MCP surface exposes `options`, `start`, `wait`, `continue`, `fork`, `cancel`, `inspect`,
-and `output` with the `dispatch_` prefix. `reserve` and `start --reservation`
-are CLI only.
+and `output` with the `dispatch_` prefix. `reserve`, `start --reservation`,
+`--sandbox`, and the `sandboxes` options field are CLI only.
 `al dispatch mcp-server`, which serves those tools over stdio, is a hidden entry
 point for generated client configuration, not a public command.
 

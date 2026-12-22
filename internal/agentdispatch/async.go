@@ -95,7 +95,7 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	}
 	opts.Sandbox = sandbox
 	if sandbox == SandboxIsolated {
-		if err := validateIsolatedStart(requested.Name, opts.Skill, allowedSkills); err != nil {
+		if err := validateIsolatedStart(opts.Skill, allowedSkills); err != nil {
 			return err
 		}
 	}
@@ -641,13 +641,9 @@ func launchDetachedWorker(root string, runID string, logPath string) (launchedWo
 }
 
 // RunWorker executes one prepared invocation after its parent authorizes it.
-func RunWorker(root string, runID string, gate io.Reader) error {
-	return RunWorkerWithVersion(root, runID, gate, "dev")
-}
-
-// RunWorkerWithVersion executes one prepared invocation with the running al
-// release version (used by isolated dispatch to resolve its Linux bridge binary).
-func RunWorkerWithVersion(root string, runID string, gate io.Reader, alVersion string) error {
+// alVersion is the running al release version, which isolated dispatch uses to
+// resolve its Linux bridge binary.
+func RunWorker(root string, runID string, gate io.Reader, alVersion string) error {
 	var token [1]byte
 	if _, err := io.ReadFull(gate, token[:]); err != nil || token[0] != 1 {
 		cause := errors.New("dispatch worker was not authorized")
@@ -706,8 +702,11 @@ func RunWorkerWithVersion(root string, runID string, gate io.Reader, alVersion s
 		return failWorkerBeforeExecution(root, runID, exitError(ExitConfig, "dispatch worker mode does not match its invocation"))
 	}
 	workerEnv := mergeWorkerUserConfigEnv(os.Environ(), request.UserConfigEnv)
-	if err := checkCodexLinkedWorktreeTrust(project, target.Name, workerEnv); err != nil {
-		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
+	// Isolated execution never opens the host workspace.
+	if record.Sandbox != SandboxIsolated {
+		if err := checkCodexLinkedWorktreeTrust(project, target.Name, workerEnv); err != nil {
+			return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
+		}
 	}
 	maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 	return executeDispatch(dispatchExecution{

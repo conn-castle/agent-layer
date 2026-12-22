@@ -74,7 +74,7 @@ done`
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := RunWorker(root, session.RunID, gate); err == nil || !strings.Contains(err.Error(), tc.reason) {
+			if err := RunWorker(root, session.RunID, gate, "dev"); err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("worker failure = %v, want %q", err, tc.reason)
 			}
 			out.Reset()
@@ -101,7 +101,7 @@ done`
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := RunWorker(root, session.RunID, gate); err != nil {
+			if err := RunWorker(root, session.RunID, gate, "dev"); err != nil {
 				t.Fatal(err)
 			}
 			assertFileHasACPSessionResume(t, filepath.Join(root, "provider-args"), id)
@@ -144,7 +144,7 @@ func TestContinueWithoutIdentityRequiresProvenSafeRetry(t *testing.T) {
 			}
 			// An inactive mapping alone cannot establish that the worker stopped.
 			requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name}), ExitUnavailable)
-			_, confirmErr := persistConfirmedTermination(run.Dir)
+			_, confirmErr := persistConfirmedTermination(run.Dir, nil)
 			mustNoErr(t, confirmErr)
 			launched := false
 			err := Continue(ContinueOptions{

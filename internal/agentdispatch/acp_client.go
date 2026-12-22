@@ -290,8 +290,12 @@ func runACPDispatch(
 	if err := client.finishPrompt(promptResp); err != nil {
 		return err
 	}
-	// Close stdin to signal clean ACP shutdown and drain frames until EOF so
-	// trailing read/decode errors are surfaced and readerDone finishes cleanly.
+	return drainACPFrames(stdin, frames, readerDone, command.Provider+" ACP")
+}
+
+// drainACPFrames closes stdin to signal clean shutdown and drains frames until
+// EOF so trailing read/decode errors are surfaced and readerDone finishes cleanly.
+func drainACPFrames(stdin io.Closer, frames <-chan acpIncomingFrame, readerDone <-chan struct{}, name string) error {
 	_ = stdin.Close()
 	drainTimer := time.NewTimer(providerShutdownGrace)
 	defer drainTimer.Stop()
@@ -307,7 +311,7 @@ func runACPDispatch(
 				return frame.err
 			}
 		case <-drainTimer.C:
-			return fmt.Errorf("%s ACP stdout did not close within %s after prompt completion", command.Provider, providerShutdownGrace)
+			return fmt.Errorf("%s stdout did not close within %s after prompt completion", name, providerShutdownGrace)
 		}
 	}
 }

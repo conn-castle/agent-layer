@@ -138,7 +138,7 @@ func runTestWorker(args []string) int {
 		return 1
 	}
 	defer func() { _ = gate.Close() }()
-	if err := RunWorker(*root, *runID, gate); err != nil {
+	if err := RunWorker(*root, *runID, gate, "dev"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

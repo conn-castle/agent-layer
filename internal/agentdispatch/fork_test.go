@@ -195,7 +195,7 @@ func TestForkChildWithoutProviderSessionCannotContinue(t *testing.T) {
 	mustNoErr(t, err)
 	setDispatchFailure(&run.Record, errors.New("native fork failed"), recoveryAcceptanceUnknown, time.Now().UTC())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-	_, err = persistConfirmedTermination(run.Dir)
+	_, err = persistConfirmedTermination(run.Dir, nil)
 	mustNoErr(t, err)
 	var exit *ExitError
 	err = Continue(ContinueOptions{Root: root, Handle: child.Name, Prompt: "x", Stdout: &bytes.Buffer{}})

@@ -326,7 +326,7 @@ func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolR
 	defer release()
 	options, err := BuildOptions(OptionsRequest{
 		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
-		Env: s.env, Cleanup: s.discoveryCleanup,
+		Env: s.env, Cleanup: s.discoveryCleanup, skipSandboxProbe: true,
 	})
 	if err != nil {
 		return nil, nil, err
