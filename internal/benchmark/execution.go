@@ -41,6 +41,7 @@ var (
 	verifyBenchmarkPier              = verifyPinnedPier
 	runBenchmarkDockerCommand        = runDockerCommand
 	readAntigravitySystemCredential  = readSystemAntigravityOAuthCredential
+	antigravityKeyringCommand        = exec.CommandContext
 	benchmarkHostOS                  = runtime.GOOS
 )
 
@@ -1183,10 +1184,11 @@ func readSystemAntigravityOAuthCredential(ctx context.Context) ([]byte, error) {
 	defer cancel()
 	var output []byte
 	var err error
+	// Absolute OS utility paths keep a PATH entry from supplying the credential.
 	switch benchmarkHostOS {
 	case platformDarwin:
 		lookup := func(account string) ([]byte, error) {
-			return exec.CommandContext(ctx, "security", "find-generic-password", "-s", "gemini", "-a", account, "-w").Output() // #nosec G204 -- fixed native keyring lookup.
+			return antigravityKeyringCommand(ctx, "/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", account, "-w").Output()
 		}
 		output, err = lookup("antigravity-unified")
 		// Only errSecItemNotFound permits trying the legacy account.
@@ -1195,11 +1197,17 @@ func readSystemAntigravityOAuthCredential(ctx context.Context) ([]byte, error) {
 			output, err = lookup("antigravity")
 		}
 	case platformLinux:
-		output, err = exec.CommandContext(ctx, "secret-tool", "lookup", "service", "gemini", "username", "antigravity").Output() // #nosec G204 -- fixed native keyring lookup.
+		output, err = antigravityKeyringCommand(ctx, "/usr/bin/secret-tool", "lookup", "service", "gemini", "username", "antigravity").Output()
 	default:
 		return nil, fmt.Errorf("antigravity OAuth benchmark authentication is not supported on %s; provide %s or %s", benchmarkHostOS, antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
 	}
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, errors.New("antigravity OAuth credential store lookup timed out; unlock the system keyring or answer its access prompt, then retry")
+		}
+		if ctx.Err() != nil {
+			return nil, errors.New("antigravity OAuth credential store lookup canceled")
+		}
 		return nil, fmt.Errorf("antigravity OAuth authentication is unavailable from the Agent Layer system keyring; sign in with `al antigravity` or provide %s or %s", antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
 	}
 	return bytes.TrimSpace(output), nil
