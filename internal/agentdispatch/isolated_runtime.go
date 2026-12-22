@@ -34,7 +34,6 @@ const (
 	isolatedCancelPollInterval     = 200 * time.Millisecond
 	isolatedSessionsDir            = "isolated-sessions"
 	isolatedConfigSubdir           = "isolated-config"
-	isolatedSkillsSubdir           = "isolated-skills"
 	isolatedClaudeMCPFile          = "claude-mcp.json"
 	isolatedClaudeSettingsFile     = "claude-settings.json"
 	isolatedClaudeSessionSubdir    = ".claude/projects"
@@ -43,8 +42,6 @@ const (
 	isolatedGrokHome               = ".grok"
 	isolatedGrokProfileFile        = "isolated-agent.md"
 	isolatedMusePromptFile         = "prompt.txt"
-	isolatedMuseHooksFile          = "muse-hooks.json"
-	isolatedMuseSkillsDir          = "muse-skills"
 	isolatedMuseSessionSubdir      = ".local/share/muse"
 	isolatedMuseDataHome           = isolatedContainerHomeDir + "/.local/share"
 	isolatedMuseStateHome          = isolatedContainerHomeDir + "/.local/state"
@@ -176,9 +173,6 @@ func isolatedBindMount(src, dst string, readonly bool) string {
 	return spec
 }
 
-// isolatedMount is one extra read-only bind mount of a provider container.
-type isolatedMount struct{ Source, Target string }
-
 // isolatedContainerFlags returns the identity, hardening, and tmpfs flags of
 // every container of a run. The shared run label lets cancellation and
 // termination proof cover the provider container and any helper container.
@@ -215,7 +209,7 @@ func isolatedContainerFlags(name, runID string) []string {
 	return args
 }
 
-func buildIsolatedCreateArgs(runID string, attempt int, imageID, sessionDir, configDir string, mounts []isolatedMount) []string {
+func buildIsolatedCreateArgs(runID string, attempt int, imageID, sessionDir, configDir string) []string {
 	name := "al-isolated-" + runID
 	if attempt > 1 {
 		name = fmt.Sprintf("al-isolated-%s-%d", runID, attempt)
@@ -225,9 +219,6 @@ func buildIsolatedCreateArgs(runID string, attempt int, imageID, sessionDir, con
 		args = append(args, "--mount", isolatedBindMount(sessionDir, isolatedContainerSessionDir, false))
 	}
 	args = append(args, "--mount", isolatedBindMount(configDir, isolatedContainerConfigDir, true))
-	for _, mount := range mounts {
-		args = append(args, "--mount", isolatedBindMount(mount.Source, mount.Target, true))
-	}
 	return append(args, imageID, isolatedBridgeBinaryPath, IsolatedBridgeCommand)
 }
 
@@ -494,8 +485,6 @@ type isolatedStage struct {
 	// hostMCP serves attached servers from the host instead of bridging them
 	// into the container.
 	hostMCP bool
-	// mounts are extra read-only mounts; a relative Source is under cfgDir.
-	mounts []isolatedMount
 }
 
 func buildIsolatedProviderCommand(
@@ -520,7 +509,7 @@ func buildIsolatedProviderCommand(
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
 	}
-	skills, err := selectIsolatedSkills(project.Skills, overrides.Skills)
+	skills, err := selectIsolatedSkills(project.Skills, overrides.Skills, run.Record.PreviousRunID != "")
 	if err != nil {
 		return providerCommand{}, err
 	}
@@ -572,11 +561,6 @@ func buildIsolatedProviderCommand(
 	if err != nil {
 		return providerCommand{}, err
 	}
-	for i, mount := range stage.mounts {
-		if !filepath.IsAbs(mount.Source) {
-			stage.mounts[i].Source = filepath.Join(configDir, mount.Source)
-		}
-	}
 	var sessionDir string
 	if stage.sessionSubdir != "" {
 		sessionDir, err = ensureIsolatedSessionDir(project.Root, run.Record.IsolatedHomeID)
@@ -599,7 +583,7 @@ func buildIsolatedProviderCommand(
 		ImageID:    image.ImageID,
 		RunID:      run.Record.ID,
 		SessionDir: sessionDir,
-		CreateArgs: buildIsolatedCreateArgs(run.Record.ID, run.Record.Attempt, image.ImageID, sessionDir, configDir, stage.mounts),
+		CreateArgs: buildIsolatedCreateArgs(run.Record.ID, run.Record.Attempt, image.ImageID, sessionDir, configDir),
 		Handshake: isolatedBridgeHandshake{
 			CredentialRelPath: cred.RelativePath,
 			CredentialBytes:   cred.Bytes(),
@@ -619,18 +603,21 @@ func buildIsolatedProviderCommand(
 }
 
 // selectIsolatedSkills returns the explicitly allowlisted repository skills;
-// an isolated session exposes no others.
-func selectIsolatedSkills(configured []config.Skill, allowed *[]string) ([]config.Skill, error) {
+// an isolated session exposes no others. As on the host, a continuation keeps
+// its persisted scope and omits a skill removed from the repository since.
+func selectIsolatedSkills(configured []config.Skill, allowed *[]string, continuation bool) ([]config.Skill, error) {
 	if allowed == nil {
 		return nil, nil
 	}
 	selected := make([]config.Skill, 0, len(*allowed))
 	for _, name := range *allowed {
 		idx := slices.IndexFunc(configured, func(s config.Skill) bool { return s.Name == name })
-		if idx < 0 {
+		switch {
+		case idx >= 0:
+			selected = append(selected, configured[idx])
+		case !continuation:
 			return nil, exitError(ExitUsage, fmt.Sprintf("unknown allowed skill %q (not found in configured repository skills)", name))
 		}
-		selected = append(selected, configured[idx])
 	}
 	return selected, nil
 }
@@ -716,12 +703,11 @@ func (s *isolatedStage) claude() error {
 	if len(s.skills) == 0 {
 		args = append(args, "--setting-sources", "", "--disable-slash-commands")
 	} else {
-		skillsDir, err := stageIsolatedClaudeSkills(s.run.Dir, s.skills)
-		if err != nil {
-			return err
+		// Skills load from the seeded home, so /workspace stays empty.
+		if err := sync.WriteClaudeSkills(sync.RealSystem{}, filepath.Join(s.cfgDir, isolatedHomeSeedSubdir), s.skills); err != nil {
+			return syncRunExitError(err)
 		}
-		s.mounts = append(s.mounts, isolatedMount{Source: skillsDir, Target: isolatedContainerWorkspaceDir + "/.claude/skills"})
-		args = append(args, "--setting-sources", "project")
+		args = append(args, "--setting-sources", "user")
 	}
 	s.command, s.args, s.sessionSubdir = command, args, isolatedClaudeSessionSubdir
 	s.env = []string{
@@ -729,24 +715,6 @@ func (s *isolatedStage) claude() error {
 		claudeDisableNonEssentialEnv + "=1",
 	}
 	return nil
-}
-
-func stageIsolatedClaudeSkills(runDir string, selected []config.Skill) (string, error) {
-	rtDir, err := ensureSessionMCPRuntimeDir(runDir)
-	if err != nil {
-		return "", err
-	}
-	stageRoot := filepath.Join(rtDir, isolatedSkillsSubdir)
-	if err := removeOverlayDir(stageRoot); err != nil {
-		return "", wrapExitError(ExitConfig, "reset isolated Claude skills directory", err)
-	}
-	if err := fsutil.EnsurePrivateDir(stageRoot); err != nil {
-		return "", wrapExitError(ExitConfig, "create isolated Claude skills directory", err)
-	}
-	if err := sync.WriteClaudeSkills(sync.RealSystem{}, stageRoot, selected); err != nil {
-		return "", syncRunExitError(err)
-	}
-	return prepareIsolatedMount(filepath.Join(stageRoot, ".claude", "skills"), "Claude skills")
 }
 
 // codex runs `codex app-server --stdio` for one ephemeral thread. Attached
@@ -866,23 +834,16 @@ func (s *isolatedStage) muse() error {
 		args = append(args, "-c", "mcpServers."+name+"="+string(entry))
 	}
 	if len(servers) > 0 {
-		// The bridge answers Muse's permission hook, approving only these servers' tools.
+		// The bridge answers Muse's permission hook, approving only these
+		// servers' tools. Muse connects run-setting MCP servers only in a
+		// trusted workspace; the workspace is empty, so trust loads nothing.
 		hook := strings.Join([]string{isolatedBridgeBinaryPath, IsolatedBridgeCommand, isolatedBridgeMuseMCPAllowFlag, strings.Join(servers, ",")}, " ")
-		hooks := fmt.Appendf(nil, `{"hooks":{"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":%q}]}]}}`+"\n", hook)
-		if err := s.write(isolatedMuseHooksFile, hooks); err != nil {
-			return err
-		}
-		s.mounts = append(s.mounts, isolatedMount{Source: isolatedMuseHooksFile, Target: isolatedContainerWorkspaceDir + "/.muse/hooks.json"})
+		args = append(args, "-c", fmt.Sprintf(`hooks={"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":%q}]}]}`, hook), "--trust-workspace")
 	}
-	if len(s.skills) > 0 {
-		if err := s.writeSkills(isolatedMuseSkillsDir); err != nil {
-			return err
-		}
-		s.mounts = append(s.mounts, isolatedMount{Source: isolatedMuseSkillsDir, Target: isolatedContainerWorkspaceDir + "/.agents/skills"})
-	}
-	if len(s.mounts) > 0 {
-		// Muse loads workspace hooks and skills only from a trusted workspace.
-		args = append(args, "--trust-workspace")
+	// The hook is a run setting and skills are user-scope, so nothing is
+	// placed in the workspace.
+	if err := s.writeSkills(isolatedHomeSeedSubdir + "/.config/" + AgentMuse + "/skills"); err != nil {
+		return err
 	}
 	s.args = args
 	s.env = []string{
@@ -895,12 +856,13 @@ func (s *isolatedStage) muse() error {
 	return nil
 }
 
-// isolatedMuseServeCommand returns an unstarted `muse serve` in an offline
-// helper container that shares only the conversation's session directory with
-// the provider container: no network, proxy, credential, or MCP server. It
-// carries the run label, so cancellation and termination proof cover it. The
-// returned release removes the container after the command exits or is killed.
-func isolatedMuseServeCommand(ctx context.Context, command providerCommand) (*exec.Cmd, func() error, error) {
+// isolatedMuseServeCommand creates an offline helper container for `muse serve`
+// and returns the unstarted command that attaches to it. The container shares
+// only the conversation's session directory with the provider container: no
+// network, proxy, credential, or MCP server. It carries the run label, so
+// cancellation and termination proof cover it. The returned release removes
+// the container after the command exits or is killed.
+func isolatedMuseServeCommand(ctx context.Context, command providerCommand, root string) (*exec.Cmd, func() error, error) {
 	launch := command.Isolated
 	if err := checkLocalDockerHostEnv(command.Env); err != nil {
 		return nil, nil, err
@@ -910,8 +872,7 @@ func isolatedMuseServeCommand(ctx context.Context, command providerCommand) (*ex
 		return nil, nil, err
 	}
 	name := "al-isolated-" + launch.RunID + "-muse-serve-" + suffix[:8]
-	// No --rm: release removes the container, so Docker auto-removal cannot race it.
-	args := append([]string{"run"}, isolatedContainerFlags(name, launch.RunID)...)
+	args := append([]string{"create"}, isolatedContainerFlags(name, launch.RunID)...)
 	args = append(args, "--mount", isolatedBindMount(launch.SessionDir, isolatedContainerSessionDir, false))
 	for _, entry := range []string{
 		"HOME=" + isolatedContainerHomeDir,
@@ -931,13 +892,37 @@ func isolatedMuseServeCommand(ctx context.Context, command providerCommand) (*ex
 		"/opt/al/bin/"+AgentMuse, "serve", "--preset", "empty",
 		"--disable-write", "--disable-shell", "--disable-request-user-input")
 	args = append(args, isolatedMuseConfigArgs...)
-	cmd := exec.CommandContext(ctx, "docker", args...) // #nosec G204 -- fixed Docker command with Agent Layer-built arguments.
-	cmd.Env = command.Env
 	release := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
 		defer cancel()
 		return removeMatchingIsolatedContainers(ctx, command.Env, "name=^/"+name+"$")
 	}
+	// Create under the run lock with the launch fence checked inside it, as
+	// the provider launch does: cancellation either fences first and prevents
+	// this container, or finds it by its run label.
+	var containerID string
+	err = withRunLock(launch.RunDir, func() error {
+		current, err := loadRunRecord(root, launch.RunID)
+		if err != nil {
+			return err
+		}
+		if err := startFencedProviderError(current, nil); err != nil {
+			return err
+		}
+		if terminalDispatchState(current.State) {
+			return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is already %s", current.ID, current.State))
+		}
+		createCtx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
+		defer cancel()
+		containerID, err = createIsolatedContainer(createCtx, command.Env, args)
+		return err
+	})
+	if err != nil {
+		// Even a failed create can leave a labelled container.
+		return nil, nil, errors.Join(fmt.Errorf("create isolated muse serve container: %w", err), release())
+	}
+	cmd := exec.CommandContext(ctx, "docker", "start", "-ai", containerID) // #nosec G204 -- fixed Docker command with a Docker-issued container ID.
+	cmd.Env = command.Env
 	return cmd, release, nil
 }
 

@@ -142,12 +142,13 @@ func readMuseRecoveryBaseline(command providerCommand, root string, read museBas
 	}
 }
 
-// newMuseServeCommand returns an unstarted `muse serve` for the dispatch, in an
-// offline helper container when the dispatch is isolated. Cancelling ctx kills
-// the started process; release removes any helper container after it exits.
+// newMuseServeCommand returns an unstarted `muse serve` for the dispatch,
+// attached to a freshly created offline helper container when the dispatch is
+// isolated. Cancelling ctx kills the started process; release removes any
+// helper container after it exits.
 func newMuseServeCommand(ctx context.Context, command providerCommand, root string) (*exec.Cmd, func() error, error) {
 	if command.Isolated != nil {
-		return isolatedMuseServeCommand(ctx, command)
+		return isolatedMuseServeCommand(ctx, command, root)
 	}
 	// #nosec G204 -- command.Path is the already resolved, version-checked Muse binary.
 	cmd := exec.CommandContext(ctx, command.Path, "serve")

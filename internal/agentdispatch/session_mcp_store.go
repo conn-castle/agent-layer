@@ -546,7 +546,7 @@ func removeSessionMCPArtifacts(runDir string) error {
 				errs = append(errs, wrapExitError(ExitConfig, fmt.Sprintf("remove staged session artifact %s", path), rmErr))
 			}
 		}
-		for _, subDir := range []string{sessionMCPHandshakeDir, isolatedConfigSubdir, isolatedSkillsSubdir} {
+		for _, subDir := range []string{sessionMCPHandshakeDir, isolatedConfigSubdir} {
 			if rmErr := removeOverlayDir(filepath.Join(rtDir, subDir)); rmErr != nil {
 				errs = append(errs, wrapExitError(ExitConfig, fmt.Sprintf("remove session runtime directory %s", subDir), rmErr))
 			}

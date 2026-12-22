@@ -454,8 +454,10 @@ empty `--sandbox` value is a usage error and never falls back to `host`.
   tools the agent can call. They run on the host, outside the container, with
   the same wrapper as host dispatch. Attach only servers you would let the
   agent use on the host.
-- **Skills:** only skills named with `--allow-skill` are copied in, read-only.
-  `--skill` requires its skill to be allowlisted.
+- **Skills:** only skills named with `--allow-skill` are copied into the
+  container's temporary home, never into `/workspace`. `--skill` requires its
+  skill to be allowlisted. On `continue`, a skill removed from the repository
+  since the conversation started is omitted.
 - **Cleanup:** cancellation and termination confirmation remove and verify the
   absence of every container labeled for the invocation, including Muse's
   offline `muse serve` helper container.

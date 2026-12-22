@@ -500,7 +500,7 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 	if !current.TerminationConfirmed {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q has no termination confirmation for run %s", session.Name, current.ID))
 	}
-	if current.isEphemeralIsolatedCodex() && !current.freshRetryAllowed() {
+	if current.isEphemeralIsolatedCodex() {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q cannot be continued: isolated Codex conversations are single-turn; start a new conversation", session.Name))
 	}
 	id := current.confirmedSessionID(root)
