@@ -3,6 +3,27 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.11.0 - 2026-12-22
+
+### Added
+- `al dispatch fork` and MCP `dispatch_fork` fork conversations from completed provider checkpoints across Claude, Codex, Antigravity, Grok, and Muse so independent work can run from a pinned invocation while the parent continues (#678).
+- `al dispatch options` and MCP `dispatch_options` now report repository `approvals_mode` and Codex `linked_worktree_trust` readiness so headless orchestrators can preflight before creating linked worktrees (#672).
+- Internal cross-platform Docker isolated dispatch plumbing (pinned provider image provisioning, runtime lifecycle, Claude adapter, and macOS Keychain Muse projection) ahead of public CLI `--sandbox` exposure (#671, #676, #677).
+
+### Changed
+- Removed the Linux-only Bubblewrap isolated dispatch launcher and hidden bridge route ahead of cross-platform Docker isolated dispatch (#670).
+
+### Fixed
+- `al dispatch quota` now reports Claude `.credentials.json` records with `claudeAiOauth.loginEnded` (such as `"time_limit"`) as `login_expired` with `reauth_required: true`, including on macOS (#675).
+- Antigravity macOS Keychain quota and benchmark lookups now prefer the unified `antigravity-unified` account used by Antigravity CLI 1.6+ (#668).
+
+### Upgrade notes
+- `safe auto` from v1.10.0. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers. No migration operations are required.
+- `needs review` for strict `al dispatch options` and MCP `dispatch_options` JSON consumers. Allow top-level `approvals_mode` and per-agent `linked_worktree_trust`.
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.11.0` (Go 1.27.5 or newer). The new binary changes treatment arm identities. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
+- `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow the applicable earlier upgrade guide rows.
+- Before downgrading to v1.10.0 or earlier, finish active forked runs, archive copies of forked run records, and leave the originals in place. Ordinary conversations keep their existing state format, while fork checkpoints live beside the invocation in `fork-checkpoint.json`; older binaries that reject unknown fields cannot read forked runs. For affected conversations, use `AL_VERSION=1.11.0 al dispatch inspect HANDLE` or, when resumable, `AL_VERSION=1.11.0 al dispatch continue HANDLE --prompt 'Follow-up prompt'`. For v1.9.7 or earlier, also follow the v1.10.0 downgrade notes.
+
 ## v1.10.0 - 2026-12-18
 
 ### Added
