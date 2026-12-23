@@ -1005,7 +1005,7 @@ the end is unknown, so absence does not mean the login lasts indefinitely.
 
 | Provider | Login with a refresh token | Login without a refresh token |
 | --- | --- | --- |
-| Claude | `refreshTokenExpiresAt` from the stored login. Omitted if not recorded. | The token's `expiresAt`. For `CLAUDE_CODE_OAUTH_TOKEN`, the expiry is known only if the token is a JWT with an `exp` claim. |
+| Claude | `refreshTokenExpiresAt` from the stored login. Omitted if not recorded. | The token's `expiresAt`. Omitted for `CLAUDE_CODE_OAUTH_TOKEN`, because whatever supplies that token may also renew it. |
 | Codex | Omitted. The refresh token is opaque and the login records no limit for it. | The access token's JWT `exp` claim. |
 | Antigravity | Omitted. The login records only the access token's `expiry`. | The token's `expiry`. |
 | Grok | Omitted. The login records only the access token's `expires_at`. | The token's `expires_at`. |
@@ -1018,8 +1018,9 @@ refresh token, because renewing that token does not need a person.
 The timestamp comes from the credential used for the final read, so it reflects
 any renewal during the query. It is also present on failed readings such as
 `no_usage`, and on `login_expired` when the stored login still records it. If
-renewal fails, the value comes from the login as it was before the attempt. It
-is omitted when no credential is read, for example when the network is disabled.
+renewal fails, the value comes from the login as the attempt left it, and is
+omitted if the login was removed or no longer records an end. It is also omitted
+when no credential is read, for example when the network is disabled.
 
 Providers can end a login early, for example by revoking it. Treat `status` and
 `reauth_required` as authoritative: a `login_expired` result can carry a future

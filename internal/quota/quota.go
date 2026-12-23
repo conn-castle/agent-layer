@@ -296,6 +296,7 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 	if wasExpired {
 		var renewal failure
 		auth, renewal = renewCredential(ctx, req, source, auth, http.now)
+		result.LoginExpiresAt = auth.loginExpires()
 		if renewal.status != "" {
 			return renewal
 		}
@@ -308,6 +309,7 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 	}
 	next, reload := updatedCredential(ctx, req, source, auth, http.now, false)
 	if reload.status != "" {
+		result.LoginExpiresAt = next.loginExpires()
 		return reload
 	}
 	if next.token == "" {
@@ -315,6 +317,7 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 			return fail
 		}
 		next, reload = renewCredential(ctx, req, source, auth, http.now)
+		result.LoginExpiresAt = next.loginExpires()
 		if reload.status != "" {
 			if reload.reason == reasonAccessExpired && fail.reason != reasonAccessExpired {
 				fail.retryable = reload.retryable

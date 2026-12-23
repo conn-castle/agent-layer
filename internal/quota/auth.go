@@ -95,9 +95,9 @@ func (c credential) canRenew(now time.Time) bool {
 }
 
 // loginExpires returns when the login itself ends and a person must sign in
-// again. An access-token expiry does not end a login that can still renew.
+// again. An access-token expiry does not end a login that can, or might, renew.
 func (c credential) loginExpires() *time.Time {
-	if c.refreshable {
+	if c.refreshable || c.renewalUnknown {
 		return c.refreshExpires
 	}
 	return c.expires

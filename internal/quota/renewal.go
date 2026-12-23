@@ -77,17 +77,18 @@ func (n *nativeCredential) lock(ctx context.Context) (func(), error) {
 }
 
 // updatedCredential only accepts a replacement from the same selected store.
+// With a failure, it returns what is still known about the stored login.
 func updatedCredential(ctx context.Context, req Request, source Source, prior credential, now func() time.Time, afterRenewal bool) (credential, failure) {
 	next, fail := loadCredential(ctx, req, source)
 	if ctx.Err() != nil {
-		return credential{}, contextFailure(ctx)
+		return prior, contextFailure(ctx)
 	}
 	if fail.reason == reasonMissingCredential && afterRenewal {
 		return credential{}, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
 	if fail.status == statusUnsupported || fail.status == statusNonSubscription || fail.status == statusMismatch ||
 		fail.status == statusLoginExpired {
-		return credential{}, fail
+		return next, fail
 	}
 	if fail.status != "" {
 		return credential{}, failure{}
