@@ -408,7 +408,12 @@ func createExclusiveSession(root string, name string, run *dispatchRun, maxDepth
 	if run.Record.State == dispatchStateReserved {
 		state = sessionStateReserved
 	}
-	session := Session{Name: name, Agent: run.Record.Agent, MaxDepth: maxDepth, CreatedAt: now, LastUsedAt: now, State: state, RunID: run.Record.ID, ActiveRunID: run.Record.ID, ActiveClaimKnown: true}
+	session := Session{
+		Name: name, Agent: run.Record.Agent, MaxDepth: maxDepth,
+		CreatedAt: now, LastUsedAt: now, State: state,
+		RunID: run.Record.ID, ActiveRunID: run.Record.ID, ActiveClaimKnown: true,
+		Sandbox: run.Record.Sandbox, IsolatedHomeID: run.Record.IsolatedHomeID,
+	}
 	reserved, err := createJSONExclusive(path, session)
 	if err != nil {
 		return Session{}, false, wrapExitError(ExitConfig, "reserve dispatch name", err)
@@ -1094,6 +1099,19 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 			return nil
 		}
 		active, retiredAt, reservationUnreadable := dispatchSessionActivity(root, session)
+		// Reconcile pre-launch invocations whose launcher died before worker
+		// publication (for example, SIGKILL mid-checkpoint copy) so retention
+		// can reclaim their owned isolated session directory without touching
+		// forks whose launcher is still alive.
+		if active {
+			if activeRunID := sessionOwnerRunID(session); activeRunID != "" {
+				if rec, loadErr := loadRunRecord(root, activeRunID); loadErr == nil && rec.State == dispatchStatePending && rec.beforeLaunch() {
+					if reconciled, recErr := tryReconcileOrphan(root, rec); recErr == nil && reconciled.TerminationConfirmed {
+						active, retiredAt, reservationUnreadable = dispatchSessionActivity(root, session)
+					}
+				}
+			}
+		}
 		if reservationUnreadable || active || !retiredAt.Before(cutoff) {
 			return nil
 		}

@@ -211,20 +211,9 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	if err != nil {
 		return err
 	}
-	if source != nil && sandbox == SandboxIsolated {
-		srcCheckpoint := filepath.Join(filepathForRun(opts.Root, source.InvocationID), isolatedCheckpointDir)
-		err := seedIsolatedSessionDirFromCheckpoint(opts.Root, isolatedHomeID, srcCheckpoint)
-		source.releaseCheckpointPin()
-		if err != nil {
-			return err
-		}
-	}
-	cleanupIsolatedHome := func(cause error) error {
-		return errors.Join(cause, removeIsolatedSessionDir(opts.Root, isolatedHomeID))
-	}
 	run, err := newDispatchRun(opts.Root, target.Name, version, mode)
 	if err != nil {
-		return cleanupIsolatedHome(err)
+		return err
 	}
 	run.Record.Fork = source
 	run.Record.PromptDelivery = promptNotDelivered
@@ -237,12 +226,12 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	}
 	if run.Record.ParentRunID != "" || sandbox != "" {
 		if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-			return cleanupIsolatedHome(abandonUnpublishedDispatchRun(run.Dir, err))
+			return abandonUnpublishedDispatchRun(run.Dir, err)
 		}
 	}
 	session, err := reserveSession(opts.Root, run, retention)
 	if err != nil {
-		return cleanupIsolatedHome(abandonUnpublishedDispatchRun(run.Dir, err))
+		return abandonUnpublishedDispatchRun(run.Dir, err)
 	}
 	session.TargetPinned = source != nil
 	session.Model = opts.Model
@@ -255,7 +244,20 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	session.Sandbox = sandbox
 	session.IsolatedHomeID = isolatedHomeID
 	if err := persistSession(opts.Root, session); err != nil {
-		return cleanupIsolatedHome(finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err))
+		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err)
+	}
+	// Seed only after the child run and session durably own isolatedHomeID so
+	// an abrupt launcher kill mid-copy leaves a retention-reclaimable owner.
+	if source != nil && sandbox == SandboxIsolated {
+		srcCheckpoint := filepath.Join(filepathForRun(opts.Root, source.InvocationID), isolatedCheckpointDir)
+		seedErr := seedIsolatedSessionDirFromCheckpoint(opts.Root, isolatedHomeID, srcCheckpoint)
+		source.releaseCheckpointPin()
+		if seedErr != nil {
+			return errors.Join(
+				finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, seedErr),
+				removeIsolatedSessionDir(opts.Root, isolatedHomeID),
+			)
+		}
 	}
 	request := workerRequest{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir,

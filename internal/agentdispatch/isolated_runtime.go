@@ -492,27 +492,15 @@ func seedIsolatedSessionDirFromCheckpoint(root, homeID, srcCheckpointDir string)
 	if err != nil {
 		return err
 	}
-	parentDir := filepath.Dir(target)
-	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return wrapExitError(ExitConfig, "create isolated sessions directory", err)
 	}
-	stage, err := os.MkdirTemp(parentDir, ".seed-*")
-	if err != nil {
-		return wrapExitError(ExitConfig, "stage isolated fork session directory", err)
+	if err := os.Mkdir(target, 0o700); err != nil {
+		return wrapExitError(ExitConfig, "create isolated fork session directory", err)
 	}
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.RemoveAll(stage)
-		}
-	}()
-	if err := copyIsolatedTree(srcCheckpointDir, stage); err != nil {
-		return wrapExitError(ExitConfig, "copy isolated fork checkpoint", err)
+	if err := copyIsolatedTree(srcCheckpointDir, target); err != nil {
+		return wrapExitError(ExitConfig, "copy isolated fork checkpoint", errors.Join(err, os.RemoveAll(target)))
 	}
-	if err := os.Rename(stage, target); err != nil {
-		return wrapExitError(ExitConfig, "publish isolated fork session directory", err)
-	}
-	cleanup = false
 	return nil
 }
 

@@ -1389,6 +1389,46 @@ esac
 	mustNoErr(t, pruneDispatchEvidence(root, now, 24*time.Hour))
 	require.NoDirExists(t, activeTomb)
 
+	// Interrupted checkpoint seeding is owned by the child session and reclaimed
+	// once its dead launcher is reconciled by retention, without deleting an active fork.
+	mkPendingFork := func(launcherPID int, launcherStart string) (Session, string, string) {
+		r, rerr := newDispatchRun(root, AgentClaude, "2.1.355", dispatchModeFork)
+		mustNoErr(t, rerr)
+		hid, uerr := newUUID()
+		mustNoErr(t, uerr)
+		r.Record.Sandbox, r.Record.IsolatedHomeID = SandboxIsolated, hid
+		r.Record.LauncherPID, r.Record.LauncherStartIdentity = launcherPID, launcherStart
+		r.Record.Fork = &forkSource{ForkOrigin: ForkOrigin{Handle: mcpForkRes.Handle, InvocationID: mcpCont.InvocationID}, SessionID: "src", Checkpoint: "cut"}
+		mustNoErr(t, writeRunRecord(r.Dir, &r.Record))
+		s, serr := reserveSession(root, r, testDispatchSessionRetention)
+		mustNoErr(t, serr)
+		s.LastUsedAt = now.Add(-48 * time.Hour)
+		mustNoErr(t, persistSession(root, s))
+		homeDir, herr := isolatedSessionDirPath(root, hid)
+		mustNoErr(t, herr)
+		writeTestFile(t, filepath.Join(homeDir, "marker.txt"), "partial-copy", 0o600)
+		return s, r.Record.ID, homeDir
+	}
+	deadSess, deadRunID, deadHome := mkPendingFork(99999999, "dead-launcher")
+	liveSess, _, liveHome := mkPendingFork(os.Getpid(), processStartIdentity(os.Getpid()))
+	mustNoErr(t, pruneDispatchEvidence(root, now, 24*time.Hour))
+	require.NoDirExists(t, deadHome)
+	_, err = loadSession(root, deadSess.Name)
+	require.ErrorIs(t, err, errDispatchSessionNotFound)
+	deadRec, err := loadRunRecord(root, deadRunID)
+	mustNoErr(t, err)
+	require.Equal(t, dispatchStateFailed, deadRec.State)
+	require.True(t, deadRec.TerminationConfirmed)
+	require.FileExists(t, filepath.Join(liveHome, "marker.txt"))
+	_, err = loadSession(root, liveSess.Name)
+	mustNoErr(t, err)
+	// No stray .seed-* staging directories exist under isolated-sessions/.
+	entries, err := os.ReadDir(filepath.Join(root, ".agent-layer", "state", isolatedSessionsDir))
+	mustNoErr(t, err)
+	for _, entry := range entries {
+		require.False(t, strings.HasPrefix(entry.Name(), ".seed-"))
+	}
+
 	// Cancellation removes the running container and confirms termination.
 	cancel := func(t *testing.T, id string) Result {
 		t.Helper()
