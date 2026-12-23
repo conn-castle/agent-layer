@@ -261,7 +261,9 @@ func parseClaudeCredential(raw []byte) (credential, failure) {
 	oauth := data.OAuth
 	if oauth.LoginEnded != "" {
 		// Claude records why a login can no longer be renewed (e.g. "time_limit").
-		return credential{}, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
+		// Keep the renewal limit, which outlives the cleared tokens, for reporting.
+		ended := credential{refreshable: true, refreshExpires: millis(oauth.RefreshExpires)}
+		return ended, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
 	if oauth.Access == "" {
 		return credential{}, missingCredentials()

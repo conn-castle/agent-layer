@@ -995,6 +995,36 @@ and `output` with the `dispatch_` prefix. `reserve`, `start --reservation`,
 `al dispatch mcp-server`, which serves those tools over stdio, is a hidden entry
 point for generated client configuration, not a public command.
 
+## Subscription login expiration
+
+`al dispatch quota` reports `login_expires_at` on each result in both `full` and
+`summary` output when the stored login records a hard end. It is an RFC 3339 UTC
+timestamp for when the login can no longer renew and a person must sign in
+again. Use it to remind the user before a job fails. The field is omitted when
+the end is unknown, so absence does not mean the login lasts indefinitely.
+
+| Provider | Login with a refresh token | Login without a refresh token |
+| --- | --- | --- |
+| Claude | `refreshTokenExpiresAt` from the stored login. Omitted if not recorded. | The token's `expiresAt`. For `CLAUDE_CODE_OAUTH_TOKEN`, the expiry is known only if the token is a JWT with an `exp` claim. |
+| Codex | Omitted. The refresh token is opaque and the login records no limit for it. | The access token's JWT `exp` claim. |
+| Antigravity | Omitted. The login records only the access token's `expiry`. | The token's `expiry`. |
+| Grok | Omitted. The login records only the access token's `expires_at`. | The token's `expires_at`. |
+| Muse | Omitted. The login records only the access token's `expires_at`. | The token's `expires_at`, or its JWT `exp` claim. Omitted for opaque tokens with neither, and for macOS Keychain logins. |
+
+The usage responses that the query reads carry no login expiration for any
+provider. An access-token expiry is never reported for a login that has a
+refresh token, because renewing that token does not need a person.
+
+The timestamp comes from the credential used for the final read, so it reflects
+any renewal during the query. It is also present on failed readings such as
+`no_usage`, and on `login_expired` when the stored login still records it. If
+renewal fails, the value comes from the login as it was before the attempt. It
+is omitted when no credential is read, for example when the network is disabled.
+
+Providers can end a login early, for example by revoking it. Treat `status` and
+`reauth_required` as authoritative: a `login_expired` result can carry a future
+`login_expires_at`.
+
 ## Forking a conversation
 
 Use `al dispatch fork <handle>` or MCP `dispatch_fork` to give a new prompt

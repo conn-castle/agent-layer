@@ -117,7 +117,8 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 		return fmt.Sprintf(`{"https://auth.x.ai::public-client":{"key":%q,"auth_mode":"oidc","refresh_token":"fixture-refresh","expires_at":%q,"principal_id":"seat1","team_id":"team1"}}`, token, expires.Format(time.RFC3339))
 	}
 	claudeLogin := func(token string, expires time.Time) string {
-		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"fixture-refresh","expiresAt":%d}}`, token, expires.UnixMilli())
+		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"fixture-refresh","expiresAt":%d,"refreshTokenExpiresAt":%d}}`,
+			token, expires.UnixMilli(), expires.Add(2*time.Hour).UnixMilli())
 	}
 	codexLogin := func(at time.Time) string {
 		return fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":"fixture-refresh","account_id":"workspace-fixture"}}`, quotaFixtureJWT(at))
@@ -163,6 +164,11 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 			for _, result := range out.Results {
 				assert.Equal(t, ptr(false), result.Reauth)
 				assert.Zero(t, result.Retries)
+				if tc.agent == agentClaude {
+					assert.Equal(t, ptr(fresh.Add(2*time.Hour)), result.LoginExpiresAt)
+				} else {
+					assert.Nil(t, result.LoginExpiresAt)
+				}
 			}
 			assert.Equal(t, ResponseComplete, query(t.Context(), req, h).Status)
 			count, err := os.ReadFile(attempts) // #nosec G304 -- fixture path in t.TempDir.
