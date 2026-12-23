@@ -952,15 +952,51 @@ func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Dura
 			if loadErr != nil || current[entry.Name()] || !record.TerminationConfirmed || !terminalDispatchState(record.State) || record.CompletedAt == nil || !record.CompletedAt.Before(cutoff) {
 				continue
 			}
-			if err := removeSessionMCPRuntimeDir(dir); err != nil {
+			if err := pruneExpiredRunDir(runsDir, entry.Name(), dir); err != nil {
 				return err
-			}
-			if err := os.RemoveAll(dir); err != nil {
-				return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
 			}
 		}
 	}
 	return pruneLegacyFanoutState(root)
+}
+
+// pruneExpiredRunDir coordinates deletion with any concurrent isolated fork
+// pinning the run's checkpoint. If a fork holds LOCK_SH, pruning skips the run
+// until the next retention pass. Otherwise it renames the directory out of
+// sight while holding LOCK_EX so waiting readers never touch the removed tree.
+func pruneExpiredRunDir(runsDir, entryName, dir string) error {
+	lockPath := filepath.Join(dir, isolatedCheckpointLockFile)
+	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- path is an expired invocation run directory lock file.
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return wrapExitError(ExitConfig, "open dispatch checkpoint retention lock", err)
+	}
+	if err := flockFile(file, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = file.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			return nil
+		}
+		return wrapExitError(ExitConfig, "lock expired dispatch evidence for retention", err)
+	}
+	if err := removeSessionMCPRuntimeDir(dir); err != nil {
+		_ = file.Close()
+		return err
+	}
+	tomb := filepath.Join(runsDir, fmt.Sprintf(".pruning-%s-%d", entryName, time.Now().UnixNano()))
+	if err := os.Rename(dir, tomb); err != nil {
+		_ = file.Close()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
+	}
+	_ = file.Close()
+	if err := os.RemoveAll(tomb); err != nil {
+		return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
+	}
+	return nil
 }
 
 // pruneLegacyFanoutState removes the retired synchronous fanout state root.

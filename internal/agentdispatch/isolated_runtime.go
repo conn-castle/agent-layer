@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/projection"
@@ -33,6 +35,7 @@ const (
 	isolatedCancelPollInterval     = 200 * time.Millisecond
 	isolatedSessionsDir            = "isolated-sessions"
 	isolatedCheckpointDir          = "isolated-checkpoint"
+	isolatedCheckpointLockFile     = ".checkpoint.lock"
 	isolatedConfigSubdir           = "isolated-config"
 	isolatedClaudeMCPFile          = "claude-mcp.json"
 	isolatedClaudeSettingsFile     = "claude-settings.json"
@@ -326,6 +329,25 @@ func removeIsolatedSessionDir(root, homeID string) error {
 	return nil
 }
 
+// openRootRegularFile opens rel inside root without following symlinks or
+// blocking on a FIFO, and rejects any non-regular file before callers read it.
+func openRootRegularFile(root *os.Root, rel string) (*os.File, error) {
+	file, err := root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("%q is not a regular file", rel)
+	}
+	return file, nil
+}
+
 // copyIsolatedTree copies regular files and directories from srcDir into dstDir
 // without following symlinks, rejecting symlinks and special files that an
 // untrusted container could plant in its writable session mount.
@@ -353,18 +375,11 @@ func copyIsolatedTree(srcDir, dstDir string) error {
 		if !d.Type().IsRegular() {
 			return fmt.Errorf("isolated session contains non-regular file %q", rel)
 		}
-		in, err := srcRoot.Open(rel)
+		in, err := openRootRegularFile(srcRoot, rel)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = in.Close() }()
-		info, err := in.Stat()
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("isolated session contains non-regular file %q", rel)
-		}
 		out, err := dstRoot.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 		if err != nil {
 			return err
@@ -388,11 +403,7 @@ func saveIsolatedCheckpoint(runDir, sessionDir string) error {
 	if err := copyIsolatedTree(sessionDir, stage); err != nil {
 		return err
 	}
-	target := filepath.Join(runDir, isolatedCheckpointDir)
-	if err := os.RemoveAll(target); err != nil {
-		return err
-	}
-	if err := os.Rename(stage, target); err != nil {
+	if err := os.Rename(stage, filepath.Join(runDir, isolatedCheckpointDir)); err != nil {
 		return err
 	}
 	cleanup = false
@@ -402,6 +413,52 @@ func saveIsolatedCheckpoint(runDir, sessionDir string) error {
 func isolatedCheckpointPresent(runDir string) bool {
 	info, err := os.Lstat(filepath.Join(runDir, isolatedCheckpointDir))
 	return err == nil && info.IsDir()
+}
+
+func flockFile(file *os.File, how int) error {
+	for {
+		err := unix.Flock(int(file.Fd()), how) //nolint:gosec // supported Unix file descriptor.
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		return err
+	}
+}
+
+// pinIsolatedCheckpoint acquires a shared lock on the invocation's checkpoint
+// lock file and verifies that neither the run directory nor its checkpoint was
+// pruned while acquiring the lock. Closing the returned handle releases the pin.
+func pinIsolatedCheckpoint(runDir string) (io.Closer, bool, error) {
+	lockPath := filepath.Join(runDir, isolatedCheckpointLockFile)
+	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- path is an invocation run directory lock file.
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if err := flockFile(file, unix.LOCK_SH); err != nil {
+		_ = file.Close()
+		return nil, false, err
+	}
+	fdInfo, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, false, err
+	}
+	pathInfo, err := os.Lstat(lockPath)
+	if err != nil {
+		_ = file.Close()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if !os.SameFile(fdInfo, pathInfo) || !isolatedCheckpointPresent(runDir) {
+		_ = file.Close()
+		return nil, false, nil
+	}
+	return file, true, nil
 }
 
 func seedIsolatedSessionDirFromCheckpoint(root, homeID, srcCheckpointDir string) error {

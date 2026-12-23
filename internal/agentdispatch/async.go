@@ -213,7 +213,9 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	}
 	if source != nil && sandbox == SandboxIsolated {
 		srcCheckpoint := filepath.Join(filepathForRun(opts.Root, source.InvocationID), isolatedCheckpointDir)
-		if err := seedIsolatedSessionDirFromCheckpoint(opts.Root, isolatedHomeID, srcCheckpoint); err != nil {
+		err := seedIsolatedSessionDirFromCheckpoint(opts.Root, isolatedHomeID, srcCheckpoint)
+		source.releaseCheckpointPin()
+		if err != nil {
 			return err
 		}
 	}

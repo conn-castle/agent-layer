@@ -42,8 +42,16 @@ type ForkOrigin struct {
 
 type forkSource struct {
 	ForkOrigin
-	SessionID  string `json:"provider_session_id"`
-	Checkpoint string `json:"checkpoint"`
+	SessionID     string    `json:"provider_session_id"`
+	Checkpoint    string    `json:"checkpoint"`
+	checkpointPin io.Closer `json:"-"`
+}
+
+func (s *forkSource) releaseCheckpointPin() {
+	if s != nil && s.checkpointPin != nil {
+		_ = s.checkpointPin.Close()
+		s.checkpointPin = nil
+	}
 }
 
 // Keep optional fork evidence beside the invocation. Older MCP servers
@@ -75,6 +83,12 @@ func Fork(opts ForkOptions) error {
 	var parent Session
 	var record RunRecord
 	var cut forkCheckpoint
+	var checkpointPin io.Closer
+	defer func() {
+		if checkpointPin != nil {
+			_ = checkpointPin.Close()
+		}
+	}()
 	err = withSessionLock(opts.Root, handle, func() error {
 		var err error
 		parent, err = loadSession(opts.Root, handle)
@@ -104,8 +118,18 @@ func Fork(opts ForkOptions) error {
 		if err := readJSON(path, &cut); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return wrapExitError(ExitConfig, "read dispatch fork checkpoint", err)
 		}
-		if record.NotResumable || cut.Boundary == "" || cut.WorkDir == "" || (parent.Sandbox == SandboxIsolated && !isolatedCheckpointPresent(runDir)) {
+		if record.NotResumable || cut.Boundary == "" || cut.WorkDir == "" {
 			return exitError(ExitUnavailable, fmt.Sprintf("invocation %s has no confirmed fork checkpoint; complete another turn or pin an earlier completion with --from-invocation (MCP from_invocation_id)", record.ID))
+		}
+		if parent.Sandbox == SandboxIsolated {
+			var pinned bool
+			checkpointPin, pinned, err = pinIsolatedCheckpoint(runDir)
+			if err != nil {
+				return wrapExitError(ExitConfig, "pin isolated fork checkpoint", err)
+			}
+			if !pinned {
+				return exitError(ExitUnavailable, fmt.Sprintf("invocation %s has no confirmed fork checkpoint; complete another turn or pin an earlier completion with --from-invocation (MCP from_invocation_id)", record.ID))
+			}
 		}
 		return hydrateSessionMCPServers(opts.Root, &parent)
 	})
@@ -122,10 +146,13 @@ func Fork(opts ForkOptions) error {
 	if parent.MaxDepth > 0 {
 		start.MaxDepth = &parent.MaxDepth
 	}
-	return startConversation(start, &forkSource{
+	source := &forkSource{
 		ForkOrigin: ForkOrigin{Handle: handle, InvocationID: record.ID},
-		SessionID:  record.ProviderSessionID, Checkpoint: cut.Boundary,
-	})
+		SessionID:  record.ProviderSessionID, Checkpoint: cut.Boundary, checkpointPin: checkpointPin,
+	}
+	checkpointPin = nil
+	defer source.releaseCheckpointPin()
+	return startConversation(start, source)
 }
 
 func resolveForkRecord(root string, s Session, from *string) (RunRecord, error) {
@@ -240,18 +267,11 @@ func grokPromptIndexInSessionsDir(sessionsDir, cwd, id string) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = sessionsRoot.Close() }()
-	file, err := sessionsRoot.Open(filepath.Join(url.PathEscape(cwd), id, "chat_history.jsonl"))
+	file, err := openRootRegularFile(sessionsRoot, filepath.Join(url.PathEscape(cwd), id, "chat_history.jsonl"))
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return 0, err
-	}
-	if !info.Mode().IsRegular() {
-		return 0, fmt.Errorf("grok chat history is not a regular file")
-	}
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	index := -1

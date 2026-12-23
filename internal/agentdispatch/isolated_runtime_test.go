@@ -569,7 +569,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			require.Subset(t, h.ExtraEnv, []string{"GROK_HOME=/home/agent/.grok", "GROK_SANDBOX=off", "GROK_TELEMETRY_ENABLED=0", "GROK_MANAGED_MCPS_ENABLED=0"})
 			assertFileContains(t, filepath.Join(dir, "isolated-agent.md"), "tools: [search_tool, use_tool]")
 			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[subagents]\nenabled = false")
-			// Isolated Grok prompt index resolves /workspace inside SessionDir and rejects symlinks.
+			// Isolated Grok prompt index resolves /workspace inside SessionDir and rejects symlinks and FIFOs without blocking.
 			hist := filepath.Join(launch.SessionDir, "%2Fworkspace", sessionID, "chat_history.jsonl")
 			writeTestFile(t, hist, `{"type":"user","prompt_index":2}`+"\n", 0o600)
 			idx, idxErr := grokPromptIndexForCommand(cmd, root, sessionID)
@@ -577,6 +577,10 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			require.Equal(t, 2, idx)
 			mustNoErr(t, os.Remove(hist))
 			mustNoErr(t, os.Symlink("/etc/passwd", hist))
+			_, idxErr = grokPromptIndexForCommand(cmd, root, sessionID)
+			require.Error(t, idxErr)
+			mustNoErr(t, os.Remove(hist))
+			mustNoErr(t, syscall.Mkfifo(hist, 0o600))
 			_, idxErr = grokPromptIndexForCommand(cmd, root, sessionID)
 			require.Error(t, idxErr)
 			mustNoErr(t, os.Remove(hist))
@@ -613,15 +617,21 @@ func checkIsolatedMuseServe(t *testing.T, root string, project *config.ProjectCo
 	launch := cmd.Isolated
 	create := strings.Join(launch.CreateArgs, " ")
 	// The offline muse serve helper shares only the session directory and the run label.
-	dockerLog := filepath.Join(t.TempDir(), "docker.log")
-	liveMarker := filepath.Join(t.TempDir(), "helper.live")
+	dockerDir := t.TempDir()
+	dockerLog := filepath.Join(dockerDir, "docker.log")
+	liveMarker := filepath.Join(dockerDir, "helper.live")
+	hangMarker := filepath.Join(dockerDir, "hang-fork")
+	startedMarker := filepath.Join(dockerDir, "fork-started")
+	failRM := filepath.Join(dockerDir, "fail-rm")
 	fakeDocker := t.TempDir()
 	writeExecutable(t, filepath.Join(fakeDocker, "docker"), fmt.Sprintf(`#!/bin/sh
 echo "$@" >> %q
 case "$1" in
-  info) echo daemon-1 ;;
+  info) if [ "${3:-}" = "{{.ID}}" ]; then echo daemon-1; else printf 'x86_64\ndaemon-1\n\n'; fi ;;
+  image) echo sha256:abc123 ;;
   create) touch %q; echo helper-id ;;
   start)
+    if [ -f %q ]; then touch %q; exec sleep 60; fi
     while IFS= read -r line; do
       case "$line" in
         *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":1,"result":{"schema":{"version":1}}}\n' ;;
@@ -631,9 +641,9 @@ case "$1" in
       esac
     done ;;
   ps) [ -f %q ] && echo helper-id; exit 0 ;;
-  rm) rm -f %q ;;
+  rm) if [ -f %q ]; then echo "rm failed" >&2; exit 1; fi; rm -f %q ;;
 esac
-`, dockerLog, liveMarker, liveMarker, liveMarker))
+`, dockerLog, liveMarker, hangMarker, startedMarker, liveMarker, failRM, liveMarker))
 	t.Setenv("PATH", fakeDocker+string(os.PathListSeparator)+os.Getenv("PATH"))
 	serve, _, err := isolatedMuseServeCommand(t.Context(), cmd, root)
 	mustNoErr(t, err)
@@ -672,6 +682,80 @@ esac
 		require.Contains(t, readTestFile(t, dockerLog), want)
 	}
 
+	// Cancelling an isolated Muse fork while its fork helper runs never launches the child prompt,
+	// confirms termination only after helper removal, and leaves parent and sibling intact.
+	replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
+	xdgDir := t.TempDir()
+	writeTestFile(t, filepath.Join(xdgDir, "muse", "auth.json"), `{"schema_version":1,"providers":{"meta":{"access_token":"tok-valid","mechanism":"oauth","obtained_via":"browser"}}}`, 0o600)
+	t.Setenv("XDG_CONFIG_HOME", xdgDir)
+	t.Setenv("MUSE_API_KEY", "")
+	t.Setenv("MUSE_API_BASE_URL", "")
+	bridgeBin := filepath.Join(dockerDir, "fake-al")
+	writeExecutable(t, bridgeBin, "#!/bin/sh\nexit 0\n")
+	t.Setenv(isolatedBridgeBinEnv, bridgeBin)
+	makeMuse := func(mode, sid, marker string, src *forkSource) (*dispatchRun, Session, string) {
+		r, rerr := newDispatchRun(root, AgentMuse, "1.5.1", mode)
+		mustNoErr(t, rerr)
+		hid, uerr := newUUID()
+		mustNoErr(t, uerr)
+		r.Record.Sandbox, r.Record.IsolatedHomeID, r.Record.Fork = SandboxIsolated, hid, src
+		mustNoErr(t, writeRunRecord(r.Dir, &r.Record))
+		s, serr := reserveSession(root, r, testDispatchSessionRetention)
+		mustNoErr(t, serr)
+		s.Sandbox, s.IsolatedHomeID = SandboxIsolated, hid
+		if sid != "" {
+			now := time.Now().UTC()
+			writeTestFile(t, r.Record.AnswerPath, "ok\n", 0o600)
+			r.Record.State, r.Record.RecoveryState, r.Record.CompletedAt, r.Record.TerminationConfirmed, r.Record.TerminationConfirmedAt, r.Record.LaunchFenced = dispatchStateCompleted, recoveryResumeRequired, &now, true, &now, true
+			r.Record.ProviderSessionID, r.Record.PromptDelivery = sid, promptDelivered
+			mustNoErr(t, writeRunRecord(r.Dir, &r.Record))
+			s.ProviderSessionID, s.State, s.ActiveRunID = sid, sessionStateDurable, ""
+		}
+		mustNoErr(t, persistSession(root, s))
+		dir, derr := ensureIsolatedSessionDir(root, hid)
+		mustNoErr(t, derr)
+		if marker != "" {
+			writeTestFile(t, filepath.Join(dir, "keep.txt"), marker, 0o600)
+		}
+		return r, s, dir
+	}
+	parentRun, parentSess, parentSessDir := makeMuse(dispatchModeFresh, "parent-sess", "parent", nil)
+	src := &forkSource{ForkOrigin: ForkOrigin{Handle: parentSess.Name, InvocationID: parentRun.Record.ID}, SessionID: "parent-sess", Checkpoint: "turn-1"}
+	_, sibSess, sibSessDir := makeMuse(dispatchModeFork, "sib-sess", "sibling", src)
+	cancelRun, cancelSess, _ := makeMuse(dispatchModeFork, "", "", src)
+	cancelRunID := cancelRun.Record.ID
+	writeTestFile(t, hangMarker, "1", 0o600)
+	writeTestFile(t, failRM, "1", 0o600)
+	execDone := make(chan error, 1)
+	go func() {
+		execDone <- executeDispatch(dispatchExecution{
+			Root: root, WorkDir: root, Project: project, Target: museTarget, Version: "1.5.1", ALVersion: "dev",
+			Prompt: []byte("never-run"), Mode: dispatchModeFork, Run: cancelRun, Session: cancelSess,
+			Stdout: io.Discard, Stderr: io.Discard, Env: os.Environ(),
+		})
+	}()
+	waitForTestPath(t, startedMarker)
+	waitForRunState(t, root, cancelRunID, dispatchStateRunning, 3*time.Second)
+	var cancelOut bytes.Buffer
+	require.Error(t, Cancel(CancelRequest{Root: root, InvocationID: cancelRunID, Stdout: &cancelOut, Env: os.Environ()}))
+	unconfirmed := decodeResultJSON(t, cancelOut.Bytes())
+	require.Equal(t, dispatchStateCancelled, unconfirmed.State)
+	require.False(t, unconfirmed.TerminationConfirmed)
+	require.Equal(t, statusUnknown, unconfirmed.PromptDelivery)
+	<-execDone
+	mustNoErr(t, os.Remove(failRM))
+	cancelOut.Reset()
+	mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: cancelRunID, Stdout: &cancelOut, Env: os.Environ()}))
+	confirmed := decodeResultJSON(t, cancelOut.Bytes())
+	require.Equal(t, dispatchStateCancelled, confirmed.State)
+	require.True(t, confirmed.TerminationConfirmed)
+	require.Equal(t, promptNotDelivered, confirmed.PromptDelivery)
+	require.NotContains(t, readTestFile(t, dockerLog), "--name al-isolated-"+cancelRunID+" ")
+	for name, pair := range map[string][2]string{parentSess.Name: {parentSessDir, "parent"}, sibSess.Name: {sibSessDir, "sibling"}} {
+		mustNoErr(t, Continue(ContinueOptions{Root: root, Handle: name, Prompt: "next", Stdout: io.Discard, Env: os.Environ(), launchWorker: fakeWorkerLauncher(nil)}))
+		require.Equal(t, pair[1], readTestFile(t, filepath.Join(pair[0], "keep.txt")))
+	}
+
 	// Once cancellation has fenced the run, no further helper container is created.
 	record, err := loadRunRecord(root, launch.RunID)
 	mustNoErr(t, err)
@@ -679,7 +763,7 @@ esac
 	mustNoErr(t, writeRunRecord(launch.RunDir, &record))
 	_, _, err = isolatedMuseServeCommand(t.Context(), cmd, root)
 	require.ErrorContains(t, err, "launch is fenced")
-	require.Equal(t, 2, strings.Count(readTestFile(t, dockerLog), "create "))
+	require.Equal(t, 3, strings.Count(readTestFile(t, dockerLog), "create "))
 }
 
 func TestCodexIsolatedAppServerProtocol(t *testing.T) {
@@ -1244,6 +1328,28 @@ esac
 	mustNoErr(t, err)
 	require.Equal(t, "resume-ok:mcp-child-marker", c2Res.Answer)
 	mustNoErr(t, completeDispatchSuccess(dispatchExecution{Root: root, Run: c2Run, Stdout: io.Discard, Stderr: io.Discard}, c2Res, mcpChildSess))
+
+	// A concurrent retention pass cannot prune an expired checkpoint while a fork pins it.
+	expiredRunDir := filepathForRun(root, mcpForkRes.InvocationID)
+	expiredAt := time.Now().UTC().Add(-48 * time.Hour)
+	_, err = updateRunEvidence(expiredRunDir, func(r *RunRecord) error { r.CompletedAt = &expiredAt; return nil })
+	mustNoErr(t, err)
+	var pinnedOut bytes.Buffer
+	mustNoErr(t, Fork(ForkOptions{
+		Root: root, Handle: mcpForkRes.Handle, FromInvocationID: &mcpForkRes.InvocationID, Prompt: "pinned",
+		Stdout: &pinnedOut, Env: env, launchWorker: fakeWorkerLauncher(nil),
+		beforeProvider: func(context.Context, string) (func(), error) {
+			mustNoErr(t, pruneDispatchEvidence(root, time.Now().UTC(), 24*time.Hour))
+			require.DirExists(t, filepath.Join(expiredRunDir, isolatedCheckpointDir))
+			return func() {}, nil
+		},
+	}))
+	grandChild, err := loadSession(root, decodeResultJSON(t, pinnedOut.Bytes()).Handle)
+	mustNoErr(t, err)
+	grandHomeDir, _ := isolatedSessionDirPath(root, grandChild.IsolatedHomeID)
+	require.Equal(t, "mcp-child-marker\n", readTestFile(t, filepath.Join(grandHomeDir, "marker.txt")))
+	mustNoErr(t, pruneDispatchEvidence(root, time.Now().UTC(), 24*time.Hour))
+	require.NoDirExists(t, expiredRunDir)
 
 	// Cancellation removes the running container and confirms termination.
 	cancel := func(t *testing.T, id string) Result {
