@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -213,17 +214,28 @@ func recordCheckpoint(command providerCommand, run *dispatchRun) {
 // Grok counts user prompts, not model turns or Agent Layer invocations.
 // Reading the native index also handles histories inherited by another fork.
 func grokPromptIndex(command providerCommand, cwd, id string) (int, error) {
-	var sessions string
-	if command.Isolated != nil {
-		// The container keeps its Grok sessions in the mounted session directory.
-		sessions, cwd = command.Isolated.SessionDir, isolatedContainerWorkspaceDir
-	} else if home, _ := clients.GetEnv(command.Env, grok.EnvHome); home != "" {
-		sessions = filepath.Join(home, "sessions")
-	}
-	if sessions == "" || parseUUID(id) != nil {
+	if parseUUID(id) != nil {
 		return 0, fmt.Errorf("invalid Grok home or session ID")
 	}
-	file, err := openRegularNoFollow(sessions, url.PathEscape(cwd), id, "chat_history.jsonl")
+	var (
+		file *os.File
+		err  error
+	)
+	if command.Isolated != nil {
+		if command.Isolated.SessionDir == "" {
+			return 0, fmt.Errorf("invalid Grok home or session ID")
+		}
+		// Isolated mounts are container-writable, so reject symlinks at every
+		// component inside the session directory.
+		file, err = openRegularNoFollow(command.Isolated.SessionDir, url.PathEscape(isolatedContainerWorkspaceDir), id, "chat_history.jsonl")
+	} else {
+		home, _ := clients.GetEnv(command.Env, grok.EnvHome)
+		if home == "" {
+			return 0, fmt.Errorf("invalid Grok home or session ID")
+		}
+		dir := filepath.Join(home, "sessions", url.PathEscape(cwd), id)
+		file, err = openOwnedRegularFile(dir, "chat_history.jsonl")
+	}
 	if err != nil {
 		return 0, err
 	}

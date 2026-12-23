@@ -361,13 +361,13 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	mustNoErr(t, err)
 	homeID, err := newUUID()
 	mustNoErr(t, err)
-	run, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
+	run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
 	mustNoErr(t, err)
 	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
 	run.Record.Sandbox = SandboxIsolated
 	run.Record.IsolatedHomeID = homeID
 	cred := quota.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
-	img := isolatedImage{ImageID: "sha256:abc123", ProviderVersion: "2.1.354", Arch: "amd64", DaemonID: "daemon-1"}
+	img := isolatedImage{ImageID: "sha256:abc123", ProviderVersion: isolatedClaudeVersion, Arch: "amd64", DaemonID: "daemon-1"}
 	mcpSrv := SessionMCPServer{Name: "my-tool", Command: "/bin/echo", Env: map[string]string{"SECRET_TOKEN": "top-secret"}}
 	claudeTarget, _ := lookupTarget(AgentClaude)
 	childEnv := append(os.Environ(), "AL_RUN_ID="+run.Record.ID)
@@ -376,8 +376,13 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	// Configured reasoning_effort is preserved even when agent_specific.effortLevel is present.
 	project.Config.Agents.Claude.ReasoningEffort = "high"
 	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{"effortLevel": "medium"}
-	cmd, err := buildIsolatedProviderCommand(claudeTarget, project, root, os.Environ(), childEnv, []byte("hello"), "claude-sonnet", "", false, dispatchModeFresh, "sess-1", sessionOverrides{MCP: []SessionMCPServer{mcpSrv}}, run, img, cred)
+	subDir := filepath.Join(root, "sub")
+	mustNoErr(t, os.MkdirAll(subDir, 0o700))
+	cmd, err := buildIsolatedProviderCommand(claudeTarget, project, subDir, os.Environ(), childEnv, []byte("hello"), "claude-sonnet", "", false, dispatchModeFresh, "sess-1", sessionOverrides{MCP: []SessionMCPServer{mcpSrv}}, run, img, cred)
 	mustNoErr(t, err)
+	if cmd.WorkDir != subDir {
+		t.Fatalf("isolated command WorkDir = %q, want %q", cmd.WorkDir, subDir)
+	}
 	if !slices.Contains(cmd.Isolated.HostMCPEnv, "AL_RUN_ID="+run.Record.ID) {
 		t.Fatalf("HostMCPEnv missing AL_RUN_ID from childEnv")
 	}
@@ -633,7 +638,8 @@ func checkIsolatedMuseServe(t *testing.T, root string, project *config.ProjectCo
 	writeExecutable(t, filepath.Join(fakeDocker, "docker"), fmt.Sprintf(`#!/bin/sh
 echo "$@" >> %[1]q
 case "$1" in
-  info) echo daemon-1 ;;
+  info) if [ "${3:-}" = "{{.ID}}" ]; then echo daemon-1; else printf 'x86_64\ndaemon-1\n\n'; fi ;;
+  image) echo sha256:abc123 ;;
   create) touch %[2]q; echo helper-id ;;
   start)
     if [ -f %[3]q ]; then touch %[3]q.started; exec sleep 60; fi
@@ -720,6 +726,32 @@ esac
 	require.True(t, confirmed.TerminationConfirmed)
 	require.Equal(t, promptNotDelivered, confirmed.PromptDelivery)
 
+	// runForkHost itself refuses isolated non-Muse targets even if called directly.
+	codexTarget, _ := lookupTarget(AgentCodex)
+	_, err = runForkHost(dispatchExecution{Root: root, Project: project, Target: codexTarget, Run: forkRun, Env: os.Environ()}, forkRun.Record.Fork, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"})
+	requireDispatchExitCode(t, err, ExitUnavailable)
+
+	// Isolated start writes its stderr identity before provisioning fails, and an isolated
+	// Muse fork checks credential freshness only after materializeFork finishes.
+	mustNoErr(t, os.Remove(hangMarker))
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MUSE_API_KEY", "")
+	t.Setenv("MUSE_API_BASE_URL", "")
+	bridgeBin := filepath.Join(filepath.Dir(dockerLog), "fake-al")
+	writeExecutable(t, bridgeBin, "#!/bin/sh\nexit 0\n")
+	t.Setenv(isolatedBridgeBinEnv, bridgeBin)
+	credRun, _ := fork()
+	credSess, err := loadSession(root, credRun.Record.Name)
+	mustNoErr(t, err)
+	var credStderr bytes.Buffer
+	require.Error(t, executeDispatch(dispatchExecution{
+		Root: root, WorkDir: root, Project: project, Target: museTarget, Version: "1.5.1", ALVersion: "dev",
+		Prompt: []byte("p"), Mode: dispatchModeFork, Run: credRun, Session: credSess,
+		Stdout: io.Discard, Stderr: &credStderr, Env: os.Environ(),
+	}))
+	require.Contains(t, credStderr.String(), "["+credSess.Name+"]")
+	require.Contains(t, readTestFile(t, dockerLog), "--name al-isolated-"+credRun.Record.ID+"-muse-fork")
+
 	// Once cancellation has fenced the run, no further helper container is created.
 	record, err := loadRunRecord(root, launch.RunID)
 	mustNoErr(t, err)
@@ -727,7 +759,7 @@ esac
 	mustNoErr(t, writeRunRecord(launch.RunDir, &record))
 	_, _, err = isolatedMuseServeCommand(t.Context(), cmd, root)
 	require.ErrorContains(t, err, "launch is fenced")
-	require.Equal(t, 3, strings.Count(readTestFile(t, dockerLog), "create "))
+	require.Equal(t, 4, strings.Count(readTestFile(t, dockerLog), "create "))
 }
 
 func TestCodexIsolatedAppServerProtocol(t *testing.T) {
@@ -861,7 +893,7 @@ done
 
 func isolatedOrphan(t *testing.T, root string) RunRecord {
 	t.Helper()
-	run, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
+	run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
 	mustNoErr(t, err)
 	_, err = reserveSession(root, run, testDispatchSessionRetention)
 	mustNoErr(t, err)
@@ -924,7 +956,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 	// must NOT skip the provider check or falsely succeed.
 	t.Run("host-uncertain-launch-cancel", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{})
-		run, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
+		run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
 		mustNoErr(t, err)
 		_, err = reserveSession(root, run, testDispatchSessionRetention)
 		mustNoErr(t, err)
@@ -1288,6 +1320,16 @@ esac
 		},
 	}), ExitUnavailable)
 	require.NoDirExists(t, expiredRunDir)
+	// Cancelled seeding or pre-launch publication failure removes the seeded home immediately.
+	cancelledCtx, cancelSeed := context.WithCancel(t.Context())
+	cancelSeed()
+	requireDispatchExitCode(t, Fork(ForkOptions{
+		Context: cancelledCtx, Root: root, Handle: cliFork.Handle, Prompt: "aborted", Env: env, launchWorker: fakeWorkerLauncher(nil),
+	}), ExitUnavailable)
+	require.Error(t, Fork(ForkOptions{
+		Root: root, Handle: cliFork.Handle, Prompt: "launch-fail", Env: env,
+		launchWorker: func(string, string, string) (launchedWorker, error) { return launchedWorker{}, errors.New("boom") },
+	}))
 	homesAfter, err := os.ReadDir(filepath.Dir(cmd.Isolated.SessionDir))
 	mustNoErr(t, err)
 	require.Len(t, homesAfter, len(homes))
@@ -1391,7 +1433,7 @@ esac
 	// failure cases cleanup must be retried by label before releasing the claim.
 	for _, stage := range []string{"create", "start"} {
 		t.Run(stage, func(t *testing.T) {
-			run, err := newDispatchRun(root, AgentClaude, "2.1.354", dispatchModeFresh)
+			run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
 			mustNoErr(t, err)
 			run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, rec.IsolatedHomeID
 			mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
@@ -1501,12 +1543,12 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	cred := quota.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
 	// Build stripped credential through quota JSON payload shape.
 	rawCred := []byte(`{"claudeAiOauth":{"accessToken":"ephemeral-tok","expiresAt":9999999999000}}`)
-	img := isolatedImage{ImageID: strings.TrimSpace(imgID), ProviderVersion: "2.1.354", Arch: arch, DaemonID: info.DaemonID}
+	img := isolatedImage{ImageID: strings.TrimSpace(imgID), ProviderVersion: isolatedClaudeVersion, Arch: arch, DaemonID: info.DaemonID}
 	claudeTarget, _ := lookupTarget(AgentClaude)
 
 	var forkSrc *forkSource
 	runTurn := func(mode, prompt string) (executionResult, RunRecord) {
-		run, rerr := newDispatchRun(root, AgentClaude, "2.1.354", mode)
+		run, rerr := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, mode)
 		mustNoErr(t, rerr)
 		t.Cleanup(func() {
 			_ = removeIsolatedContainers(context.Background(), nil, run.Record)
@@ -1555,7 +1597,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	mustNoErr(t, err)
 	sid, err = newUUID()
 	mustNoErr(t, err)
-	mustNoErr(t, seedIsolatedSessionDir(root, homeID, filepathForRun(root, rec1.ID)))
+	mustNoErr(t, seedIsolatedSessionDir(t.Context(), root, homeID, filepathForRun(root, rec1.ID)))
 	resFork, recFork := runTurn(dispatchModeFork, "fork1")
 	if resFork.Answer != "fork1-verified:persisted-across-turns" || !recFork.TerminationConfirmed || !isolatedContainersAbsent(recFork) {
 		t.Fatalf("isolated fork failed: answer=%q confirmed=%v", resFork.Answer, recFork.TerminationConfirmed)

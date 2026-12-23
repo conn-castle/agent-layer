@@ -76,24 +76,21 @@ func executeDispatch(request dispatchExecution) error {
 	if effectiveWorkDir == "" {
 		effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
 	}
-	var (
-		isolatedImg  isolatedImage
-		isolatedCred quota.IsolatedCredential
-	)
-	if request.Run.Record.Sandbox == SandboxIsolated {
-		var provErr error
-		isolatedImg, isolatedCred, provErr = provisionIsolatedRun(
-			request.Root, request.Run.Record.ID, request.Target.Name, request.ALVersion,
-			request.Project, effectiveWorkDir, request.Env, request.Model,
-		)
-		if provErr != nil {
-			return finishDispatchFailure(request, provErr)
-		}
-	}
 	session := request.Session
 	sessionMCP := session.SessionMCPServers
 	assignID := (request.Mode == dispatchModeFresh && callerAssignsSessionID(request.Target.Name)) || (request.Mode == dispatchModeFork && request.Target.Name == AgentClaude)
 	separateFork := request.Run.Record.usesForkHost()
+	var (
+		isolatedImg  isolatedImage
+		isolatedCred quota.IsolatedCredential
+	)
+	if separateFork && request.Run.Record.Sandbox == SandboxIsolated {
+		var provErr error
+		isolatedImg, provErr = provisionIsolatedImage(request.Root, request.Run.Record.ID, request.Target.Name, request.ALVersion, request.Env)
+		if provErr != nil {
+			return finishDispatchFailure(request, provErr)
+		}
+	}
 	if assignID || separateFork {
 		var id string
 		var err error
@@ -122,6 +119,24 @@ func executeDispatch(request dispatchExecution) error {
 	if warning != "" {
 		if _, err := fmt.Fprintln(request.Stderr, warning); err != nil {
 			return wrapExitError(ExitTargetFailure, "write dispatch compatibility warning", err)
+		}
+	}
+	if request.Run.Record.Sandbox == SandboxIsolated {
+		var provErr error
+		if isolatedImg.ImageID == "" {
+			isolatedImg, provErr = provisionIsolatedImage(request.Root, request.Run.Record.ID, request.Target.Name, request.ALVersion, request.Env)
+			if provErr != nil {
+				return finishDispatchFailure(request, provErr)
+			}
+		}
+		// Select the stripped credential after image provisioning and any fork
+		// host so token freshness is checked immediately before container launch.
+		isolatedCred, provErr = selectIsolatedRunCredential(
+			request.Root, request.Run.Record.ID, request.Target.Name,
+			request.Project, effectiveWorkDir, request.Env, request.Model,
+		)
+		if provErr != nil {
+			return finishDispatchFailure(request, provErr)
 		}
 	}
 

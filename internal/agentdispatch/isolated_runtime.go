@@ -338,9 +338,29 @@ func openRegularNoFollow(dir string, parts ...string) (*os.File, error) {
 	return file, nil
 }
 
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if c.ctx != nil {
+		if err := c.ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	return c.r.Read(p)
+}
+
 // copyIsolatedTree copies the directories and regular files of srcDir into the
-// existing dstDir without leaving either, failing on anything else.
-func copyIsolatedTree(srcDir, dstDir string) error {
+// existing dstDir without leaving either, failing on anything else or context
+// cancellation.
+func copyIsolatedTree(ctx context.Context, srcDir, dstDir string) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	src, err := os.OpenRoot(srcDir)
 	if err != nil {
 		return err
@@ -354,6 +374,11 @@ func copyIsolatedTree(srcDir, dstDir string) error {
 	return fs.WalkDir(src.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || rel == "." {
 			return walkErr
+		}
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
 		if d.IsDir() {
 			return dst.Mkdir(rel, 0o700)
@@ -370,7 +395,7 @@ func copyIsolatedTree(srcDir, dstDir string) error {
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(out, in)
+		_, copyErr := io.Copy(out, ctxReader{ctx: ctx, r: in})
 		return errors.Join(copyErr, out.Close())
 	})
 }
@@ -382,16 +407,22 @@ func saveIsolatedCheckpoint(runDir, sessionDir string) error {
 	if err != nil {
 		return err
 	}
-	if err := copyIsolatedTree(sessionDir, stage); err != nil {
+	if err := copyIsolatedTree(context.Background(), sessionDir, stage); err != nil {
 		return errors.Join(err, os.RemoveAll(stage))
 	}
-	return os.Rename(stage, filepath.Join(runDir, isolatedCheckpointDir))
+	if err := os.Rename(stage, filepath.Join(runDir, isolatedCheckpointDir)); err != nil {
+		return errors.Join(err, os.RemoveAll(stage))
+	}
+	return nil
 }
 
 // seedIsolatedSessionDir gives a fork its own copy of the source checkpoint.
 // Retention removes the fork checkpoint file before the rest of an invocation,
 // so a file that outlives the copy proves the copy is complete.
-func seedIsolatedSessionDir(root, homeID, sourceRunDir string) error {
+func seedIsolatedSessionDir(ctx context.Context, root, homeID, sourceRunDir string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return wrapExitError(ExitUnavailable, "dispatch request ended before the agent was started; nothing was sent to the provider", ctx.Err())
+	}
 	target, err := isolatedSessionDirPath(root, homeID)
 	if err != nil {
 		return err
@@ -399,7 +430,10 @@ func seedIsolatedSessionDir(root, homeID, sourceRunDir string) error {
 	if err := os.MkdirAll(target, 0o700); err != nil {
 		return wrapExitError(ExitConfig, "create isolated fork session directory", err)
 	}
-	copyErr := copyIsolatedTree(filepath.Join(sourceRunDir, isolatedCheckpointDir), target)
+	copyErr := copyIsolatedTree(ctx, filepath.Join(sourceRunDir, isolatedCheckpointDir), target)
+	if ctx != nil && ctx.Err() != nil {
+		return wrapExitError(ExitUnavailable, "dispatch request ended before the agent was started; nothing was sent to the provider", ctx.Err())
+	}
 	if _, err := os.Stat(filepath.Join(sourceRunDir, forkCheckpointFile)); err != nil {
 		return exitError(ExitUnavailable, fmt.Sprintf("invocation %s expired during the fork", filepath.Base(sourceRunDir)))
 	}
@@ -539,18 +573,9 @@ func ensureIsolatedContainersRemoved(env []string, record RunRecord) error {
 	return nil
 }
 
-// provisionIsolatedRun ensures the pinned provider image exists first, and
-// selects the stripped subscription credential only after image provisioning
-// finishes so token freshness is never stale at container launch.
-func provisionIsolatedRun(
-	root, runID, agent, alVersion string,
-	project *config.ProjectConfig,
-	workDir string,
-	env []string,
-	model string,
-) (isolatedImage, quota.IsolatedCredential, error) {
+func withIsolatedCancelWatch(root, runID string, fn func(context.Context) error) error {
 	if err := dispatchLaunchRefused(root, runID); err != nil {
-		return isolatedImage{}, quota.IsolatedCredential{}, err
+		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	watchDone := make(chan struct{})
@@ -574,37 +599,78 @@ func provisionIsolatedRun(
 		cancel()
 		<-watchDone
 	}()
+	return fn(ctx)
+}
 
+func provisionIsolatedImage(root, runID, agent, alVersion string, env []string) (isolatedImage, error) {
 	if strings.TrimSpace(alVersion) == "" {
 		alVersion = "dev"
 	}
-	image, err := ensureIsolatedProviderImage(ctx, env, agent, alVersion)
-	if err != nil {
-		if refused := dispatchLaunchRefused(root, runID); refused != nil {
-			return isolatedImage{}, quota.IsolatedCredential{}, refused
+	var image isolatedImage
+	err := withIsolatedCancelWatch(root, runID, func(ctx context.Context) error {
+		var err error
+		image, err = ensureIsolatedProviderImage(ctx, env, agent, alVersion)
+		if err != nil {
+			if refused := dispatchLaunchRefused(root, runID); refused != nil {
+				return refused
+			}
+			return wrapExitError(ExitUnavailable, fmt.Sprintf("provision isolated %s image", agent), err)
 		}
-		return isolatedImage{}, quota.IsolatedCredential{}, wrapExitError(ExitUnavailable, fmt.Sprintf("provision isolated %s image", agent), err)
-	}
-	if err := dispatchLaunchRefused(root, runID); err != nil {
+		return nil
+	})
+	return image, err
+}
+
+func selectIsolatedRunCredential(
+	root, runID, agent string,
+	project *config.ProjectConfig,
+	workDir string,
+	env []string,
+	model string,
+) (quota.IsolatedCredential, error) {
+	var cred quota.IsolatedCredential
+	err := withIsolatedCancelWatch(root, runID, func(ctx context.Context) error {
+		var err error
+		cred, err = quota.SelectIsolatedCredential(ctx, quota.IsolatedCredentialRequest{
+			Agent:        agent,
+			Project:      project,
+			WorkDir:      workDir,
+			Env:          env,
+			Model:        model,
+			MinRemaining: isolatedCredentialMinRemaining,
+		})
+		if err != nil {
+			if refused := dispatchLaunchRefused(root, runID); refused != nil {
+				return refused
+			}
+			var credErr *quota.IsolatedCredentialError
+			if errors.As(err, &credErr) && credErr.IsAuthRequired() {
+				return withFailureKind(exitError(ExitTargetFailure, err.Error()), FailureKindAuthRequired)
+			}
+			return exitError(ExitUnavailable, err.Error())
+		}
+		return nil
+	})
+	return cred, err
+}
+
+// provisionIsolatedRun ensures the pinned provider image exists first, and
+// selects the stripped subscription credential only after image provisioning
+// finishes so token freshness is never stale at container launch.
+func provisionIsolatedRun(
+	root, runID, agent, alVersion string,
+	project *config.ProjectConfig,
+	workDir string,
+	env []string,
+	model string,
+) (isolatedImage, quota.IsolatedCredential, error) {
+	image, err := provisionIsolatedImage(root, runID, agent, alVersion, env)
+	if err != nil {
 		return isolatedImage{}, quota.IsolatedCredential{}, err
 	}
-	cred, err := quota.SelectIsolatedCredential(ctx, quota.IsolatedCredentialRequest{
-		Agent:        agent,
-		Project:      project,
-		WorkDir:      workDir,
-		Env:          env,
-		Model:        model,
-		MinRemaining: isolatedCredentialMinRemaining,
-	})
+	cred, err := selectIsolatedRunCredential(root, runID, agent, project, workDir, env, model)
 	if err != nil {
-		if refused := dispatchLaunchRefused(root, runID); refused != nil {
-			return isolatedImage{}, quota.IsolatedCredential{}, refused
-		}
-		var credErr *quota.IsolatedCredentialError
-		if errors.As(err, &credErr) && credErr.IsAuthRequired() {
-			return isolatedImage{}, quota.IsolatedCredential{}, withFailureKind(exitError(ExitTargetFailure, err.Error()), FailureKindAuthRequired)
-		}
-		return isolatedImage{}, quota.IsolatedCredential{}, exitError(ExitUnavailable, err.Error())
+		return isolatedImage{}, quota.IsolatedCredential{}, err
 	}
 	return image, cred, nil
 }
@@ -745,7 +811,7 @@ func buildIsolatedProviderCommand(
 	command.Path = "docker"
 	command.Args = []string{"start", "-ai"}
 	command.Env = hostEnv
-	command.WorkDir = project.Root
+	command.WorkDir = cmp.Or(workDir, project.Root)
 	command.Isolated = launch
 	return command, nil
 }

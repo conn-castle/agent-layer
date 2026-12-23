@@ -377,6 +377,21 @@ func TestForkReadsNativeCheckpoints(t *testing.T) {
 			t.Fatalf("Grok prompt index after %q: %d, want %d (%v)", lines, got, want, err)
 		}
 	}
+	// Host Grok allows a symlinked session directory while still rejecting a symlinked history file.
+	linkHome := t.TempDir()
+	realSession := filepath.Join(t.TempDir(), grokChildID)
+	writeTestFile(t, filepath.Join(realSession, "chat_history.jsonl"), `{"type":"user","prompt_index":4}`+"\n", 0o600)
+	linkParent := filepath.Join(linkHome, "sessions", "%2Fwork")
+	mustNoErr(t, os.MkdirAll(linkParent, 0o700))
+	mustNoErr(t, os.Symlink(realSession, filepath.Join(linkParent, grokChildID)))
+	if got, err := grokPromptIndex(providerCommand{Env: []string{"GROK_HOME=" + linkHome}}, "/work", grokChildID); err != nil || got != 4 {
+		t.Fatalf("symlinked host Grok session dir = %d, %v", got, err)
+	}
+	mustNoErr(t, os.Remove(filepath.Join(realSession, "chat_history.jsonl")))
+	mustNoErr(t, os.Symlink(history, filepath.Join(realSession, "chat_history.jsonl")))
+	if _, err := grokPromptIndex(providerCommand{Env: []string{"GROK_HOME=" + linkHome}}, "/work", grokChildID); err == nil {
+		t.Fatal("host Grok accepted symlinked chat_history.jsonl")
+	}
 }
 
 const grokChildID = "12345678-1234-4234-8234-123456789abc"

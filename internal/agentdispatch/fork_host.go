@@ -50,6 +50,9 @@ func materializeFork(req dispatchExecution, isolatedImg isolatedImage) (string, 
 }
 
 func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolatedImage) (string, error) {
+	if req.Run.Record.Sandbox == SandboxIsolated && req.Target.Name != AgentMuse {
+		return "", exitError(ExitUnavailable, isolatedCapabilities(req.Target.Name).Fork.Reason)
+	}
 	project := req.Project
 	env := dispatchEnvironment(req.Env, project, req.Run, req.Depth, req.MaxDepth)
 	host := "serve"

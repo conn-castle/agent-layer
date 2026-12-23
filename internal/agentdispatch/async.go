@@ -250,7 +250,7 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	// Seed only after the child run and session durably own isolatedHomeID so
 	// an abrupt launcher kill mid-copy leaves a retention-reclaimable owner.
 	if source != nil && sandbox == SandboxIsolated {
-		if err := seedIsolatedSessionDir(opts.Root, isolatedHomeID, filepathForRun(opts.Root, source.InvocationID)); err != nil {
+		if err := seedIsolatedSessionDir(opts.Context, opts.Root, isolatedHomeID, filepathForRun(opts.Root, source.InvocationID)); err != nil {
 			return errors.Join(
 				finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err),
 				removeIsolatedSessionDir(opts.Root, isolatedHomeID),
@@ -556,6 +556,9 @@ func publishInvocation(ctx context.Context, root string, run *dispatchRun, sessi
 func failBeforePublication(root string, run *dispatchRun, session Session, cause error) error {
 	failure := finishDispatchFailure(dispatchExecution{Root: root, Run: run, Session: session}, errors.Join(cause, removeWorkerRequest(run.Dir)))
 	if run.Record.PreviousRunID == "" {
+		if run.Record.Sandbox == SandboxIsolated && run.Record.IsolatedHomeID != "" {
+			failure = errors.Join(failure, removeIsolatedSessionDir(root, run.Record.IsolatedHomeID))
+		}
 		return failure
 	}
 	restoreErr := restorePreviousInvocation(root, session.Name, run.Record.ID, run.Record.PreviousRunID)
