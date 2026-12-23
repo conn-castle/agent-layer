@@ -221,11 +221,21 @@ func providerVersionWithContext(parent context.Context, path string, agent strin
 	if err != nil {
 		return "", fmt.Errorf("read %s version: %w", agent, err)
 	}
-	match := versionPattern.FindStringSubmatch(string(output))
-	if len(match) != 2 {
+	semantic, ok := extractSemanticVersion(string(output))
+	if !ok {
 		return "", fmt.Errorf("read %s version: no semantic version in %q", agent, strings.TrimSpace(string(output)))
 	}
-	return match[1], nil
+	return semantic, nil
+}
+
+// extractSemanticVersion returns the first X.Y.Z version in text, dropping any
+// provider-specific release suffix.
+func extractSemanticVersion(text string) (string, bool) {
+	match := versionPattern.FindStringSubmatch(text)
+	if len(match) != 2 {
+		return "", false
+	}
+	return match[1], true
 }
 
 // providerVersionCompatibility is the canonical compatibility comparison

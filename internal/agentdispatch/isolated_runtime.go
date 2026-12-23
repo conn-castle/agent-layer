@@ -144,11 +144,18 @@ func newIsolatedHomeID(sandbox string) (string, error) {
 	return id, nil
 }
 
+// isolatedPinnedProviderVersion returns the semantic version of the pinned
+// release; every architecture pins the same release.
 func isolatedPinnedProviderVersion(agent string) (string, error) {
-	if a, ok := isolatedManifest[isolatedArtifactKey{agent, isolatedArchAMD64}]; ok && a.Version != "" {
-		return a.Version, nil
+	pinned := isolatedManifest[isolatedArtifactKey{agent, isolatedArchAMD64}].Version
+	if pinned == "" {
+		return "", exitError(ExitUnavailable, fmt.Sprintf("isolated dispatch has no pinned version for %s", agent))
 	}
-	return "", exitError(ExitUnavailable, fmt.Sprintf("isolated dispatch has no pinned version for %s", agent))
+	semantic, ok := extractSemanticVersion(pinned)
+	if !ok {
+		return "", exitError(ExitUnavailable, fmt.Sprintf("isolated dispatch pin for %s has no semantic version in %q", agent, pinned))
+	}
+	return semantic, nil
 }
 
 func isolatedContainerUser() (int, int) {

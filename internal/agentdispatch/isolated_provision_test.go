@@ -30,6 +30,17 @@ func TestIsolatedManifestComplete(t *testing.T) {
 			if a.Version == "" || !strings.HasPrefix(a.URL, "https://") || !hexDigest.MatchString(a.SHA256) || (a.TarMember != "" && !fs.ValidPath(a.TarMember)) {
 				t.Errorf("%v: invalid entry %+v", key, a)
 			}
+			if amd := isolatedManifest[isolatedArtifactKey{target.Name, "amd64"}]; a.Version != amd.Version {
+				t.Errorf("%v pins %q, amd64 pins %q", key, a.Version, amd.Version)
+			}
+		}
+		version, err := isolatedPinnedProviderVersion(target.Name)
+		mustNoErr(t, err)
+		if _, err := providerVersionCompatibility(target.Name, version); err != nil {
+			t.Errorf("incompatible isolated pin: %v", err)
+		}
+		if target.Name == AgentMuse && version != "1.5.1" {
+			t.Errorf("Muse pin normalized to %q, want 1.5.1", version)
 		}
 	}
 }

@@ -547,8 +547,8 @@ func TestResumeFailureWithUnclearedLaunchIntentIsNotRetrySafe(t *testing.T) {
 	}
 }
 
-func TestWorkerPublishesPreStartOwnershipRefusal(t *testing.T) {
-	for _, attempt := range []string{"initial", "retry"} {
+func TestWorkerPublishesPreStartRefusal(t *testing.T) {
+	for _, attempt := range []string{"initial", "retry", "incompatible version"} {
 		t.Run(attempt, func(t *testing.T) {
 			root := t.TempDir()
 			run, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
@@ -564,17 +564,21 @@ func TestWorkerPublishesPreStartOwnershipRefusal(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if attempt == "initial" {
+			version, wantReason := supportedProviderVersions[AgentClaude], "no longer owns conversation"
+			switch attempt {
+			case "initial":
 				releaseClaim()
+			case "incompatible version":
+				version, wantReason = "corrupted", "not a semantic version"
 			}
 			project := &config.ProjectConfig{Root: root, Config: dispatchTestConfig(AgentClaude)}
 			err = executeDispatch(dispatchExecution{
 				Root: root, Project: project, Target: targetMeta{Name: AgentClaude},
-				Version: supportedProviderVersions[AgentClaude], Run: run, Session: session, Mode: dispatchModeFresh,
+				Version: version, Run: run, Session: session, Mode: dispatchModeFresh,
 				Stderr: io.Discard, Stdout: io.Discard,
 				NewCommand: func(string, ...string) *exec.Cmd {
-					if attempt == "initial" {
-						t.Fatal("worker reached the provider without ownership")
+					if attempt != "retry" {
+						t.Fatal("worker reached the provider after a pre-start refusal")
 					}
 					releaseClaim()
 					return exec.Command(filepath.Join(root, "missing-provider")) // #nosec G204 -- missing test executable simulates a safe start failure.
@@ -583,8 +587,8 @@ func TestWorkerPublishesPreStartOwnershipRefusal(t *testing.T) {
 			requireDispatchExitCode(t, err, ExitUnavailable)
 			record, err := loadRunRecord(root, run.Record.ID)
 			if err != nil || record.State != dispatchStateFailed || record.RecoveryState != recoveryRetrySafe ||
-				!record.TerminationConfirmed || !strings.Contains(record.TerminalReason, "no longer owns conversation") {
-				t.Fatalf("worker did not finalize the ownership refusal: %#v, %v", record, err)
+				!record.TerminationConfirmed || !strings.Contains(record.TerminalReason, wantReason) {
+				t.Fatalf("worker did not finalize the refusal: %#v, %v", record, err)
 			}
 		})
 	}
