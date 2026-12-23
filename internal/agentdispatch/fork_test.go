@@ -211,32 +211,23 @@ func TestForkChildWithoutProviderSessionCannotContinue(t *testing.T) {
 func TestForkRefusesIsolatedSource(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	run, session := terminalConversationForAsyncTest(t, root)
-	homeID, err := newUUID()
-	mustNoErr(t, err)
-	session.Sandbox, session.IsolatedHomeID = SandboxIsolated, homeID
+	session.Sandbox = SandboxIsolated
 	mustNoErr(t, persistSession(root, session))
-	_, err = updateRunEvidence(run.Dir, func(r *RunRecord) error {
-		r.Sandbox, r.IsolatedHomeID, r.ProviderSessionID = SandboxIsolated, homeID, session.ProviderSessionID
-		return nil
-	})
+	_, err := updateRunEvidence(run.Dir, func(r *RunRecord) error { r.Sandbox = SandboxIsolated; return nil })
 	mustNoErr(t, err)
-	// Sandbox mismatch fails with exit 64 before Codex's exit 69 unavailability.
-	requireDispatchExitCode(t, Fork(ForkOptions{Root: root, Handle: session.Name, Sandbox: SandboxHost, Prompt: "x", Stdout: &bytes.Buffer{}}), ExitUsage)
-	requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: session.Name, Sandbox: SandboxHost, Prompt: "x", Stdout: &bytes.Buffer{}}), ExitUsage)
-	// Isolated Codex fork, continue, and reserve --continue fail with exit 69 (CLI and MCP).
+	// A sandbox mismatch (exit 64) wins over isolated Codex being single-turn (exit 69).
 	var out bytes.Buffer
-	requireDispatchExitCode(t, Fork(ForkOptions{Root: root, Handle: session.Name, Sandbox: SandboxIsolated, Prompt: "x", Stdout: &out}), ExitUnavailable)
-	if out.Len() != 0 {
-		t.Fatalf("unexpected stdout: %s", out.String())
+	for sandbox, code := range map[string]int{SandboxHost: ExitUsage, SandboxIsolated: ExitUnavailable} {
+		requireDispatchExitCode(t, Fork(ForkOptions{Root: root, Handle: session.Name, Sandbox: sandbox, Prompt: "x", Stdout: &out}), code)
+		requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: session.Name, Sandbox: sandbox, Prompt: "x", Stdout: &out}), code)
 	}
-	requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: session.Name, Sandbox: SandboxIsolated, Prompt: "x", Stdout: &bytes.Buffer{}}), ExitUnavailable)
-	requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name, Stdout: &bytes.Buffer{}}), ExitUnavailable)
+	requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name, Stdout: &out}), ExitUnavailable)
 	client := newMCPTestSession(t, newMCPTestTools(root, os.Environ()...))
-	for tool, in := range map[string]any{ToolFork: ForkInput{Handle: session.Name, Prompt: "x"}, ToolContinue: ContinueInput{Handle: session.Name, Prompt: "x"}} {
-		res := callMCPTool(t, client, tool, in)
+	for _, tool := range []string{ToolFork, ToolContinue} {
+		res := callMCPTool(t, client, tool, map[string]any{"handle": session.Name, "prompt": "x"})
 		raw, _ := json.Marshal(res.StructuredContent)
-		if !res.IsError || !strings.Contains(string(raw), `"exit_code":69`) {
-			t.Fatalf("MCP %s on isolated Codex = isError:%v structured:%s", tool, res.IsError, raw)
+		if !res.IsError || !strings.Contains(string(raw), `"exit_code":69`) || out.Len() != 0 {
+			t.Fatalf("MCP %s on isolated Codex = isError:%v structured:%s stdout:%s", tool, res.IsError, raw, out.String())
 		}
 	}
 }
@@ -382,7 +373,7 @@ func TestForkReadsNativeCheckpoints(t *testing.T) {
 		`{"type":"assistant","prompt_index":1}` + "\n": -1,
 	} {
 		writeTestFile(t, history, lines, 0o600)
-		if got, err := grokPromptIndex(env, "/work", grokChildID); (err == nil) != (want >= 0) || (err == nil && got != want) {
+		if got, err := grokPromptIndex(providerCommand{Env: env}, "/work", grokChildID); (err == nil) != (want >= 0) || (err == nil && got != want) {
 			t.Fatalf("Grok prompt index after %q: %d, want %d (%v)", lines, got, want, err)
 		}
 	}

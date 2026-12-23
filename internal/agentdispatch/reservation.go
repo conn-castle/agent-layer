@@ -500,10 +500,8 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 	if !current.TerminationConfirmed {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q has no termination confirmation for run %s", session.Name, current.ID))
 	}
-	if current.Sandbox == SandboxIsolated {
-		if capability := isolatedContinueCapability(current.Agent); !capability.Supported {
-			return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q cannot be continued: %s", session.Name, capability.Reason))
-		}
+	if capability := isolatedCapabilities(current.Agent).Continue; current.Sandbox == SandboxIsolated && !capability.Supported {
+		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q cannot be continued: %s", session.Name, capability.Reason))
 	}
 	id := current.confirmedSessionID(root)
 	if id != session.ProviderSessionID || (id == "" && !current.freshRetryAllowed()) {

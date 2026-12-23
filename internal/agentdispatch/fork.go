@@ -41,16 +41,8 @@ type ForkOrigin struct {
 
 type forkSource struct {
 	ForkOrigin
-	SessionID     string    `json:"provider_session_id"`
-	Checkpoint    string    `json:"checkpoint"`
-	checkpointPin io.Closer `json:"-"`
-}
-
-func (s *forkSource) releaseCheckpointPin() {
-	if s != nil && s.checkpointPin != nil {
-		_ = s.checkpointPin.Close()
-		s.checkpointPin = nil
-	}
+	SessionID  string `json:"provider_session_id"`
+	Checkpoint string `json:"checkpoint"`
 }
 
 // Keep optional fork evidence beside the invocation. Older MCP servers
@@ -82,12 +74,6 @@ func Fork(opts ForkOptions) error {
 	var parent Session
 	var record RunRecord
 	var cut forkCheckpoint
-	var checkpointPin io.Closer
-	defer func() {
-		if checkpointPin != nil {
-			_ = checkpointPin.Close()
-		}
-	}()
 	err = withSessionLock(opts.Root, handle, func() error {
 		var err error
 		parent, err = loadSession(opts.Root, handle)
@@ -100,10 +86,8 @@ func Fork(opts ForkOptions) error {
 		if err := validateSandboxAssertion(opts.Sandbox, parent, "forked"); err != nil {
 			return err
 		}
-		if parent.Sandbox == SandboxIsolated {
-			if capability := isolatedForkCapability(parent.Agent); !capability.Supported {
-				return exitError(ExitUnavailable, capability.Reason)
-			}
+		if capability := isolatedCapabilities(parent.Agent).Fork; parent.Sandbox == SandboxIsolated && !capability.Supported {
+			return exitError(ExitUnavailable, capability.Reason)
 		}
 		if parent.State != sessionStateDurable || parent.ProviderSessionID == "" {
 			return exitError(ExitUnavailable, "fork requires a durable provider session with a completed invocation")
@@ -112,23 +96,12 @@ func Fork(opts ForkOptions) error {
 		if err != nil {
 			return err
 		}
-		runDir := filepathForRun(opts.Root, record.ID)
-		path := filepath.Join(runDir, forkCheckpointFile)
+		path := filepath.Join(filepathForRun(opts.Root, record.ID), forkCheckpointFile)
 		if err := readJSON(path, &cut); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return wrapExitError(ExitConfig, "read dispatch fork checkpoint", err)
 		}
 		if record.NotResumable || cut.Boundary == "" || cut.WorkDir == "" {
 			return exitError(ExitUnavailable, fmt.Sprintf("invocation %s has no confirmed fork checkpoint; complete another turn or pin an earlier completion with --from-invocation (MCP from_invocation_id)", record.ID))
-		}
-		if parent.Sandbox == SandboxIsolated {
-			var pinned bool
-			checkpointPin, pinned, err = pinIsolatedCheckpoint(runDir)
-			if err != nil {
-				return wrapExitError(ExitConfig, "pin isolated fork checkpoint", err)
-			}
-			if !pinned {
-				return exitError(ExitUnavailable, fmt.Sprintf("invocation %s has no confirmed fork checkpoint; complete another turn or pin an earlier completion with --from-invocation (MCP from_invocation_id)", record.ID))
-			}
 		}
 		return hydrateSessionMCPServers(opts.Root, &parent)
 	})
@@ -145,13 +118,10 @@ func Fork(opts ForkOptions) error {
 	if parent.MaxDepth > 0 {
 		start.MaxDepth = &parent.MaxDepth
 	}
-	source := &forkSource{
+	return startConversation(start, &forkSource{
 		ForkOrigin: ForkOrigin{Handle: handle, InvocationID: record.ID},
-		SessionID:  record.ProviderSessionID, Checkpoint: cut.Boundary, checkpointPin: checkpointPin,
-	}
-	checkpointPin = nil
-	defer source.releaseCheckpointPin()
-	return startConversation(start, source)
+		SessionID:  record.ProviderSessionID, Checkpoint: cut.Boundary,
+	})
 }
 
 func resolveForkRecord(root string, s Session, from *string) (RunRecord, error) {
@@ -215,7 +185,7 @@ func recordCheckpoint(command providerCommand, run *dispatchRun) {
 	case AgentMuse:
 		run.checkpoint = r.MuseRootID
 	case AgentGrok:
-		index, err := grokPromptIndexForCommand(command, command.WorkDir, r.ProviderSessionID)
+		index, err := grokPromptIndex(command, command.WorkDir, r.ProviderSessionID)
 		if err != nil {
 			appendWorkerLog(run.Dir, "dispatch: Grok fork checkpoint unavailable: "+err.Error())
 			return
@@ -240,28 +210,20 @@ func recordCheckpoint(command providerCommand, run *dispatchRun) {
 	}
 }
 
-func grokPromptIndexForCommand(command providerCommand, cwd, id string) (int, error) {
-	if command.Isolated != nil {
-		return grokPromptIndexInSessionsDir(command.Isolated.SessionDir, isolatedContainerWorkspaceDir, id)
-	}
-	return grokPromptIndex(command.Env, cwd, id)
-}
-
 // Grok counts user prompts, not model turns or Agent Layer invocations.
 // Reading the native index also handles histories inherited by another fork.
-func grokPromptIndex(env []string, cwd, id string) (int, error) {
-	home, _ := clients.GetEnv(env, grok.EnvHome)
-	if home == "" {
+func grokPromptIndex(command providerCommand, cwd, id string) (int, error) {
+	var sessions string
+	if command.Isolated != nil {
+		// The container keeps its Grok sessions in the mounted session directory.
+		sessions, cwd = command.Isolated.SessionDir, isolatedContainerWorkspaceDir
+	} else if home, _ := clients.GetEnv(command.Env, grok.EnvHome); home != "" {
+		sessions = filepath.Join(home, "sessions")
+	}
+	if sessions == "" || parseUUID(id) != nil {
 		return 0, fmt.Errorf("invalid Grok home or session ID")
 	}
-	return grokPromptIndexInSessionsDir(filepath.Join(home, "sessions"), cwd, id)
-}
-
-func grokPromptIndexInSessionsDir(sessionsDir, cwd, id string) (int, error) {
-	if sessionsDir == "" || parseUUID(id) != nil {
-		return 0, fmt.Errorf("invalid Grok home or session ID")
-	}
-	file, err := openContainedNoFollowRegularFile(sessionsDir, url.PathEscape(cwd), id, "chat_history.jsonl")
+	file, err := openRegularNoFollow(sessions, url.PathEscape(cwd), id, "chat_history.jsonl")
 	if err != nil {
 		return 0, err
 	}

@@ -965,23 +965,20 @@ func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 		!strings.Contains(sandboxes.Isolated.Reason, "DOCKER_HOST is remote") {
 		t.Fatalf("CLI options.Sandboxes = %#v, want host supported and isolated refused for remote DOCKER_HOST", options.Sandboxes)
 	}
-	checkIsolatedCaps := func(label string, agents []AgentOption) {
+	// Isolated lifecycle support comes from the pinned providers: these host CLIs predate fork support.
+	checkIsolated := func(agents []AgentOption) {
 		t.Helper()
 		for _, a := range agents {
 			want := a.Agent != AgentCodex
-			if a.Isolated.Continue.Supported != want || a.Isolated.Fork.Supported != want ||
+			if (want && a.Fork.Supported) || a.Isolated.Continue.Supported != want || a.Isolated.Fork.Supported != want ||
 				(!want && (a.Isolated.Continue.Reason == "" || a.Isolated.Fork.Reason == "")) {
-				t.Fatalf("%s %s isolated caps = %+v, want supported=%v", label, a.Agent, a.Isolated, want)
-			}
-			// Host versions in this test predate fork minimums; isolated fork must derive from pins, not host CLIs.
-			if want && a.Fork.Supported {
-				t.Fatalf("%s %s host fork unexpectedly true for baseline version", label, a.Agent)
+				t.Fatalf("%s options = %+v, want isolated continue and fork supported=%v", a.Agent, a, want)
 			}
 		}
 	}
-	checkIsolatedCaps("CLI", options.Agents)
+	checkIsolated(options.Agents)
 
-	// MCP dispatch_options omits CLI-only reservations and sandboxes, while reporting per-provider isolated capabilities.
+	// MCP dispatch_options omits CLI-only reservations.
 	session := newMCPTestSession(t, newMCPTestTools(root))
 	result := callMCPTool(t, session, ToolOptions, map[string]any{})
 	if result.IsError {
@@ -998,7 +995,7 @@ func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 	if mcpOptions.Reservations != nil || mcpOptions.Sandboxes != nil || strings.Contains(string(data), "sandbox") {
 		t.Fatalf("MCP dispatch_options unexpectedly included CLI-only reservations or sandboxes: %s", data)
 	}
-	checkIsolatedCaps("MCP", mcpOptions.Agents)
+	checkIsolated(mcpOptions.Agents)
 }
 
 func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.T) {

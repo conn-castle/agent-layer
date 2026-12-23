@@ -51,48 +51,35 @@ func materializeFork(req dispatchExecution, isolatedImg isolatedImage) (string, 
 
 func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolatedImage) (string, error) {
 	project := req.Project
+	env := dispatchEnvironment(req.Env, project, req.Run, req.Depth, req.MaxDepth)
+	host := "serve"
+	if req.Target.Name == AgentCodex {
+		host = "app-server"
+		env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex, req.Stderr)
+		if err := codex.EnsureSelectedHome(project.Root, env, project.Config.Agents.Codex); err != nil {
+			return "", err
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), acpHandshakeTimeout)
 	defer cancel()
-	var (
-		cmd      *exec.Cmd
-		startCmd providerCommand
-		env      []string
-		isMuse   = req.Target.Name == AgentMuse
-	)
+	cmd := exec.CommandContext(ctx, req.Target.Binary, host) // #nosec G204 -- selected from the dispatch registry.
+	cmd.Dir, cmd.Env = req.WorkDir, env
+	command := providerCommand{Provider: req.Target.Name, Env: env}
 	if req.Run.Record.Sandbox == SandboxIsolated {
-		if !isMuse {
-			return "", exitError(ExitUnavailable, isolatedForkCapability(req.Target.Name).Reason)
-		}
+		// Fork refuses isolated Codex, so this is Muse. Its offline helper
+		// container shares only the child's session directory.
 		sessionDir, err := ensureIsolatedSessionDir(project.Root, req.Run.Record.IsolatedHomeID)
 		if err != nil {
 			return "", err
 		}
 		launch := &isolatedProviderLaunch{
-			DaemonID:           isolatedImg.DaemonID,
-			ImageID:            isolatedImg.ImageID,
-			RunID:              req.Run.Record.ID,
-			RunDir:             req.Run.Dir,
-			SessionDir:         sessionDir,
-			SessionMountTarget: isolatedMuseSessionMountDir,
+			DaemonID: isolatedImg.DaemonID, ImageID: isolatedImg.ImageID, RunID: req.Run.Record.ID, RunDir: req.Run.Dir,
+			SessionDir: sessionDir, SessionMountTarget: isolatedMuseSessionMountDir,
 		}
 		launch.CreateArgs = isolatedMuseServeCreateArgs(launch, "al-isolated-"+launch.RunID+"-muse-fork")
-		env = req.Env
-		cmd = exec.CommandContext(ctx, "docker", "start", "-ai") // #nosec G204 -- fixed Docker command; container ID appended by startFencedProvider.
-		cmd.Dir, cmd.Env = project.Root, env
-		startCmd = providerCommand{Provider: AgentMuse, Env: env, Isolated: launch}
-	} else {
-		env = dispatchEnvironment(req.Env, project, req.Run, req.Depth, req.MaxDepth)
-		host := "serve"
-		if req.Target.Name == AgentCodex {
-			host = "app-server"
-			env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex, req.Stderr)
-			if err := codex.EnsureSelectedHome(project.Root, env, project.Config.Agents.Codex); err != nil {
-				return "", err
-			}
-		}
-		cmd = exec.CommandContext(ctx, req.Target.Binary, host) // #nosec G204 -- selected from the dispatch registry.
-		cmd.Dir, cmd.Env = req.WorkDir, env
-		startCmd = providerCommand{Provider: req.Target.Name, Env: env}
+		cmd = exec.CommandContext(ctx, "docker", "start", "-ai") // #nosec G204 -- fixed Docker command; startFencedProvider appends the container ID.
+		cmd.Dir, cmd.Env = project.Root, req.Env
+		command = providerCommand{Provider: AgentMuse, Env: req.Env, Isolated: launch}
 	}
 	cmd.WaitDelay = providerShutdownGrace
 	prepareProviderProcessGroup(cmd)
@@ -105,14 +92,14 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	if err != nil {
 		return "", err
 	}
-	if err = startFencedProvider(req.Root, req.Run, cmd, startCmd, false); err != nil {
+	if err = startFencedProvider(req.Root, req.Run, cmd, command, false); err != nil {
 		return "", err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = out.Close(); _ = in.Close() })
 	defer stop()
 	enc, dec := json.NewEncoder(in), json.NewDecoder(io.LimitReader(out, acpMaxFrameBytes))
 	var id string
-	if isMuse {
+	if host == "serve" {
 		id, err = forkMuse(enc, dec, source, req.Run.Record)
 	} else {
 		id, err = forkCodex(enc, dec, source, req.WorkDir)
@@ -130,8 +117,8 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 			return "", newUnprovenProviderTerminationError(err, "stop dispatch fork host", proofErr)
 		}
 	}
-	if startCmd.Isolated != nil {
-		if rmErr := ensureIsolatedContainersRemoved(env, r); rmErr != nil {
+	if command.Isolated != nil {
+		if rmErr := ensureIsolatedContainersRemoved(command.Env, r); rmErr != nil {
 			return "", newUnprovenProviderTerminationError(err, "remove isolated dispatch fork host container", rmErr)
 		}
 		r.IsolatedContainerID = ""

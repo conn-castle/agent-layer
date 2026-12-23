@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -408,12 +407,7 @@ func createExclusiveSession(root string, name string, run *dispatchRun, maxDepth
 	if run.Record.State == dispatchStateReserved {
 		state = sessionStateReserved
 	}
-	session := Session{
-		Name: name, Agent: run.Record.Agent, MaxDepth: maxDepth,
-		CreatedAt: now, LastUsedAt: now, State: state,
-		RunID: run.Record.ID, ActiveRunID: run.Record.ID, ActiveClaimKnown: true,
-		Sandbox: run.Record.Sandbox, IsolatedHomeID: run.Record.IsolatedHomeID,
-	}
+	session := Session{Name: name, Agent: run.Record.Agent, MaxDepth: maxDepth, CreatedAt: now, LastUsedAt: now, State: state, RunID: run.Record.ID, ActiveRunID: run.Record.ID, ActiveClaimKnown: true}
 	reserved, err := createJSONExclusive(path, session)
 	if err != nil {
 		return Session{}, false, wrapExitError(ExitConfig, "reserve dispatch name", err)
@@ -890,11 +884,9 @@ func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Dura
 	if err != nil {
 		return err
 	}
-	current := make(map[string]bool, len(sessions)+len(preserveRuns))
+	current := make(map[string]bool, len(sessions))
 	for _, id := range preserveRuns {
-		if id != "" {
-			current[id] = true
-		}
+		current[id] = true
 	}
 	activeMuseSessions := make(map[string]bool)
 	for _, session := range sessions {
@@ -942,16 +934,7 @@ func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Dura
 			return wrapExitError(ExitConfig, "list dispatch evidence for retention", err)
 		}
 		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			if tombTime, retired := parseRetiredPruningRunDir(entry.Name()); retired {
-				if err := cleanupRetiredPruningRunDir(filepath.Join(runsDir, entry.Name()), tombTime, now.UTC()); err != nil {
-					return err
-				}
-				continue
-			}
-			if parseUUID(entry.Name()) != nil {
+			if !entry.IsDir() || parseUUID(entry.Name()) != nil {
 				continue
 			}
 			dir := filepath.Join(runsDir, entry.Name())
@@ -967,99 +950,20 @@ func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Dura
 			if loadErr != nil || current[entry.Name()] || !record.TerminationConfirmed || !terminalDispatchState(record.State) || record.CompletedAt == nil || !record.CompletedAt.Before(cutoff) {
 				continue
 			}
-			if err := pruneExpiredRunDir(runsDir, entry.Name(), dir, now.UTC()); err != nil {
+			if err := removeSessionMCPRuntimeDir(dir); err != nil {
 				return err
+			}
+			// A fork seeding from this invocation trusts its copy only while
+			// the checkpoint file exists, so remove that file first.
+			if err := os.Remove(filepath.Join(dir, forkCheckpointFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
 			}
 		}
 	}
 	return pruneLegacyFanoutState(root)
-}
-
-const (
-	pruningRunDirPrefix = ".pruning-"
-	retiredPruningGrace = 5 * time.Second
-)
-
-func parseRetiredPruningRunDir(name string) (time.Time, bool) {
-	rest, ok := strings.CutPrefix(name, pruningRunDirPrefix)
-	if !ok {
-		return time.Time{}, false
-	}
-	sep := strings.LastIndexByte(rest, '-')
-	if sep <= 0 || parseUUID(rest[:sep]) != nil {
-		return time.Time{}, false
-	}
-	nanos, err := strconv.ParseInt(rest[sep+1:], 10, 64)
-	if err != nil || nanos <= 0 {
-		return time.Time{}, false
-	}
-	return time.Unix(0, nanos).UTC(), true
-}
-
-// pruneExpiredRunDir coordinates deletion with any concurrent isolated fork
-// pinning the run's checkpoint. If a fork holds LOCK_SH, pruning skips the run
-// until the next retention pass. Otherwise it renames the directory out of
-// sight while holding LOCK_EX and keeps the lock until removal finishes so
-// interrupted removals can be retried safely by later retention passes.
-func pruneExpiredRunDir(runsDir, entryName, dir string, now time.Time) error {
-	lockPath := filepath.Join(dir, isolatedCheckpointLockFile)
-	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- path is an expired invocation run directory lock file.
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return wrapExitError(ExitConfig, "open dispatch checkpoint retention lock", err)
-	}
-	defer func() { _ = file.Close() }()
-	if err := flockFile(file, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
-			return nil
-		}
-		return wrapExitError(ExitConfig, "lock expired dispatch evidence for retention", err)
-	}
-	if err := removeSessionMCPRuntimeDir(dir); err != nil {
-		return err
-	}
-	tomb := filepath.Join(runsDir, fmt.Sprintf("%s%s-%d", pruningRunDirPrefix, entryName, now.UTC().UnixNano()))
-	if err := os.Rename(dir, tomb); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
-	}
-	if err := os.RemoveAll(tomb); err != nil {
-		return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
-	}
-	return nil
-}
-
-// cleanupRetiredPruningRunDir retries deletion of an already-retired run
-// directory left behind by an earlier failed or interrupted prune.
-func cleanupRetiredPruningRunDir(dir string, tombTime, now time.Time) error {
-	lockPath := filepath.Join(dir, isolatedCheckpointLockFile)
-	file, err := os.OpenFile(lockPath, os.O_RDWR, 0o600) // #nosec G304 -- path is an already-retired run directory lock file.
-	switch {
-	case err == nil:
-		defer func() { _ = file.Close() }()
-		if lockErr := flockFile(file, unix.LOCK_EX|unix.LOCK_NB); lockErr != nil {
-			if errors.Is(lockErr, unix.EWOULDBLOCK) || errors.Is(lockErr, unix.EAGAIN) {
-				return nil
-			}
-			return wrapExitError(ExitConfig, "lock retired dispatch evidence for retention", lockErr)
-		}
-	case errors.Is(err, fs.ErrNotExist):
-		// If the lock file was already unlinked by an active RemoveAll, wait
-		// briefly before retrying so concurrent pruners do not race its rmdir.
-		if now.Sub(tombTime) < retiredPruningGrace {
-			return nil
-		}
-	default:
-		return wrapExitError(ExitConfig, "open retired dispatch evidence lock", err)
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		return wrapExitError(ExitConfig, "prune retired dispatch evidence", err)
-	}
-	return nil
 }
 
 // pruneLegacyFanoutState removes the retired synchronous fanout state root.
@@ -1099,16 +1003,13 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 			return nil
 		}
 		active, retiredAt, reservationUnreadable := dispatchSessionActivity(root, session)
-		// Reconcile pre-launch invocations whose launcher died before worker
-		// publication (for example, SIGKILL mid-checkpoint copy) so retention
-		// can reclaim their owned isolated session directory without touching
-		// forks whose launcher is still alive.
-		if active {
-			if activeRunID := sessionOwnerRunID(session); activeRunID != "" {
-				if rec, loadErr := loadRunRecord(root, activeRunID); loadErr == nil && rec.State == dispatchStatePending && rec.beforeLaunch() {
-					if reconciled, recErr := tryReconcileOrphan(root, rec); recErr == nil && reconciled.TerminationConfirmed {
-						active, retiredAt, reservationUnreadable = dispatchSessionActivity(root, session)
-					}
+		// A launcher killed before it published its worker (for example while
+		// seeding a fork) leaves a pending claim that only reconciliation
+		// retires. A live launcher keeps its claim and its session directory.
+		if id := sessionOwnerRunID(session); active && id != "" {
+			if rec, loadErr := loadRunRecord(root, id); loadErr == nil && rec.State == dispatchStatePending && rec.beforeLaunch() {
+				if _, recErr := tryReconcileOrphan(root, rec); recErr == nil {
+					active, retiredAt, reservationUnreadable = dispatchSessionActivity(root, session)
 				}
 			}
 		}

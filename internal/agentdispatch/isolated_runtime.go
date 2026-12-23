@@ -35,7 +35,6 @@ const (
 	isolatedCancelPollInterval     = 200 * time.Millisecond
 	isolatedSessionsDir            = "isolated-sessions"
 	isolatedCheckpointDir          = "isolated-checkpoint"
-	isolatedCheckpointLockFile     = ".checkpoint.lock"
 	isolatedConfigSubdir           = "isolated-config"
 	isolatedClaudeMCPFile          = "claude-mcp.json"
 	isolatedClaudeSettingsFile     = "claude-settings.json"
@@ -133,46 +132,24 @@ func validateSandboxAssertion(raw string, session Session, action string) error 
 	return nil
 }
 
-func isolatedContinueCapability(agent string) CapabilityOption {
-	version, err := isolatedPinnedProviderVersion(agent)
-	if err != nil {
-		return CapabilityOption{Reason: err.Error()}
-	}
-	if _, compatErr := providerVersionCompatibility(agent, version); compatErr != nil {
-		return CapabilityOption{Reason: compatErr.Error()}
-	}
-	if agent == AgentCodex {
-		return CapabilityOption{Reason: "isolated Codex conversations are single-turn; upstream Codex requires an ephemeral isolatedDynamicTools thread to disable built-in tools and does not persist it for continuation"}
-	}
-	return CapabilityOption{Supported: true}
-}
-
-func isolatedForkCapability(agent string) CapabilityOption {
-	version, err := isolatedPinnedProviderVersion(agent)
-	if err != nil {
-		return CapabilityOption{Reason: err.Error()}
-	}
-	if _, compatErr := providerVersionCompatibility(agent, version); compatErr != nil {
-		return CapabilityOption{Reason: compatErr.Error()}
-	}
-	if agent == AgentCodex {
-		return CapabilityOption{Reason: "isolated Codex conversations cannot fork; upstream Codex requires an ephemeral isolatedDynamicTools thread to disable built-in tools and does not persist rollouts for forking"}
-	}
-	return forkCapability(agent, version)
-}
-
+// isolatedCapabilities reports isolated lifecycle support from the pinned
+// provider release rather than the host CLI.
 func isolatedCapabilities(agent string) IsolatedCapabilities {
-	return IsolatedCapabilities{
-		Continue: isolatedContinueCapability(agent),
-		Fork:     isolatedForkCapability(agent),
+	version, err := isolatedPinnedProviderVersion(agent)
+	if err == nil {
+		_, err = providerVersionCompatibility(agent, version)
 	}
-}
-
-func forkCapabilityForSandbox(agent, installed, sandbox string) CapabilityOption {
-	if sandbox == SandboxIsolated {
-		return isolatedForkCapability(agent)
+	if err != nil {
+		unavailable := CapabilityOption{Reason: err.Error()}
+		return IsolatedCapabilities{Continue: unavailable, Fork: unavailable}
 	}
-	return forkCapability(agent, installed)
+	if agent == AgentCodex {
+		return IsolatedCapabilities{
+			Continue: CapabilityOption{Reason: "isolated Codex conversations are single-turn; upstream Codex requires an ephemeral isolatedDynamicTools thread to disable built-in tools and does not persist it for continuation"},
+			Fork:     CapabilityOption{Reason: "isolated Codex conversations cannot fork; upstream Codex requires an ephemeral isolatedDynamicTools thread to disable built-in tools and does not persist rollouts for forking"},
+		}
+	}
+	return IsolatedCapabilities{Continue: CapabilityOption{Supported: true}, Fork: forkCapability(agent, version)}
 }
 
 func validateIsolatedStart(skill string, allowed *[]string) error {
@@ -329,84 +306,67 @@ func removeIsolatedSessionDir(root, homeID string) error {
 	return nil
 }
 
-// openContainedNoFollowRegularFile opens relParts under baseDir
-// component-by-component with O_NOFOLLOW (rejecting both absolute and relative
-// symlinks at every directory and leaf component) and O_NONBLOCK on the leaf
-// (rejecting FIFOs without waiting for a writer), then verifies the opened fd
-// is a regular file.
-func openContainedNoFollowRegularFile(baseDir string, relParts ...string) (*os.File, error) {
-	if baseDir == "" || len(relParts) == 0 {
-		return nil, fmt.Errorf("invalid regular file path")
-	}
-	for _, part := range relParts {
-		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, "/\x00") {
-			return nil, fmt.Errorf("invalid path component %q", part)
+// openRegularNoFollow opens a regular file below dir. O_NOFOLLOW at every
+// component rejects symlinks a container planted in its session mount, and
+// O_NONBLOCK rejects a FIFO without waiting for a writer.
+func openRegularNoFollow(dir string, parts ...string) (*os.File, error) {
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0) // #nosec G304 -- dir is a validated Agent Layer directory.
+	for i, part := range parts {
+		if err != nil {
+			return nil, err
 		}
+		kind := unix.O_DIRECTORY
+		if i == len(parts)-1 {
+			kind = unix.O_NONBLOCK
+		}
+		parent := fd
+		fd, err = unix.Openat(parent, part, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|kind, 0)
+		_ = unix.Close(parent)
 	}
-	dirFD, err := unix.Open(baseDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0) // #nosec G304 -- baseDir is a validated Agent Layer directory.
 	if err != nil {
 		return nil, err
 	}
-	for _, part := range relParts[:len(relParts)-1] {
-		nextFD, openErr := unix.Openat(dirFD, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		_ = unix.Close(dirFD)
-		if openErr != nil {
-			return nil, openErr
-		}
-		dirFD = nextFD
-	}
-	leaf := relParts[len(relParts)-1]
-	leafFD, err := unix.Openat(dirFD, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	_ = unix.Close(dirFD)
-	if err != nil {
-		return nil, err
-	}
-	file := os.NewFile(uintptr(leafFD), leaf) //nolint:gosec // leafFD is a non-negative Unix file descriptor returned by unix.Openat.
+	file := os.NewFile(uintptr(fd), filepath.Join(parts...)) //nolint:gosec // fd is a descriptor returned by unix.Openat.
 	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%q is not a regular file", file.Name())
+	}
 	if err != nil {
 		_ = file.Close()
 		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		_ = file.Close()
-		return nil, fmt.Errorf("%q is not a regular file", leaf)
 	}
 	return file, nil
 }
 
-// copyIsolatedTree copies regular files and directories from srcDir into dstDir
-// without following symlinks, rejecting symlinks and special files that an
-// untrusted container could plant in its writable session mount.
+// copyIsolatedTree copies the directories and regular files of srcDir into the
+// existing dstDir without leaving either, failing on anything else.
 func copyIsolatedTree(srcDir, dstDir string) error {
-	srcRoot, err := os.OpenRoot(srcDir)
+	src, err := os.OpenRoot(srcDir)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = srcRoot.Close() }()
-	dstRoot, err := os.OpenRoot(dstDir)
+	defer func() { _ = src.Close() }()
+	dst, err := os.OpenRoot(dstDir)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = dstRoot.Close() }()
-	return fs.WalkDir(srcRoot.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+	defer func() { _ = dst.Close() }()
+	return fs.WalkDir(src.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || rel == "." {
 			return walkErr
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("isolated session contains symlink %q", rel)
-		}
 		if d.IsDir() {
-			return dstRoot.Mkdir(rel, 0o700)
+			return dst.Mkdir(rel, 0o700)
 		}
 		if !d.Type().IsRegular() {
-			return fmt.Errorf("isolated session contains non-regular file %q", rel)
+			return fmt.Errorf("isolated session contains symlink or special file %q", rel)
 		}
-		in, err := openContainedNoFollowRegularFile(srcDir, strings.Split(rel, "/")...)
+		in, err := openRegularNoFollow(srcDir, strings.Split(rel, "/")...)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = in.Close() }()
-		out, err := dstRoot.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+		out, err := dst.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 		if err != nil {
 			return err
 		}
@@ -415,91 +375,36 @@ func copyIsolatedTree(srcDir, dstDir string) error {
 	})
 }
 
+// saveIsolatedCheckpoint snapshots a completed turn's session history beside
+// its invocation, where no container can change it.
 func saveIsolatedCheckpoint(runDir, sessionDir string) error {
 	stage, err := os.MkdirTemp(runDir, ".isolated-checkpoint-*")
 	if err != nil {
 		return err
 	}
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.RemoveAll(stage)
-		}
-	}()
 	if err := copyIsolatedTree(sessionDir, stage); err != nil {
-		return err
+		return errors.Join(err, os.RemoveAll(stage))
 	}
-	if err := os.Rename(stage, filepath.Join(runDir, isolatedCheckpointDir)); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return os.Rename(stage, filepath.Join(runDir, isolatedCheckpointDir))
 }
 
-func isolatedCheckpointPresent(runDir string) bool {
-	info, err := os.Lstat(filepath.Join(runDir, isolatedCheckpointDir))
-	return err == nil && info.IsDir()
-}
-
-func flockFile(file *os.File, how int) error {
-	for {
-		err := unix.Flock(int(file.Fd()), how) //nolint:gosec // supported Unix file descriptor.
-		if errors.Is(err, unix.EINTR) {
-			continue
-		}
-		return err
-	}
-}
-
-// pinIsolatedCheckpoint acquires a shared lock on the invocation's checkpoint
-// lock file and verifies that neither the run directory nor its checkpoint was
-// pruned while acquiring the lock. Closing the returned handle releases the pin.
-func pinIsolatedCheckpoint(runDir string) (io.Closer, bool, error) {
-	lockPath := filepath.Join(runDir, isolatedCheckpointLockFile)
-	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- path is an invocation run directory lock file.
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	if err := flockFile(file, unix.LOCK_SH); err != nil {
-		_ = file.Close()
-		return nil, false, err
-	}
-	fdInfo, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, false, err
-	}
-	pathInfo, err := os.Lstat(lockPath)
-	if err != nil {
-		_ = file.Close()
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	if !os.SameFile(fdInfo, pathInfo) || !isolatedCheckpointPresent(runDir) {
-		_ = file.Close()
-		return nil, false, nil
-	}
-	return file, true, nil
-}
-
-func seedIsolatedSessionDirFromCheckpoint(root, homeID, srcCheckpointDir string) error {
+// seedIsolatedSessionDir gives a fork its own copy of the source checkpoint.
+// Retention removes the fork checkpoint file before the rest of an invocation,
+// so a file that outlives the copy proves the copy is complete.
+func seedIsolatedSessionDir(root, homeID, sourceRunDir string) error {
 	target, err := isolatedSessionDirPath(root, homeID)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		return wrapExitError(ExitConfig, "create isolated sessions directory", err)
-	}
-	if err := os.Mkdir(target, 0o700); err != nil {
+	if err := os.MkdirAll(target, 0o700); err != nil {
 		return wrapExitError(ExitConfig, "create isolated fork session directory", err)
 	}
-	if err := copyIsolatedTree(srcCheckpointDir, target); err != nil {
-		return wrapExitError(ExitConfig, "copy isolated fork checkpoint", errors.Join(err, os.RemoveAll(target)))
+	copyErr := copyIsolatedTree(filepath.Join(sourceRunDir, isolatedCheckpointDir), target)
+	if _, err := os.Stat(filepath.Join(sourceRunDir, forkCheckpointFile)); err != nil {
+		return exitError(ExitUnavailable, fmt.Sprintf("invocation %s expired during the fork", filepath.Base(sourceRunDir)))
+	}
+	if copyErr != nil {
+		return wrapExitError(ExitConfig, "copy isolated fork checkpoint", copyErr)
 	}
 	return nil
 }
@@ -774,11 +679,8 @@ func buildIsolatedProviderCommand(
 		}
 		skillsDir = ".claude/skills"
 	case AgentCodex:
-		if mode == dispatchModeFork {
-			return providerCommand{}, exitError(ExitUnavailable, isolatedForkCapability(AgentCodex).Reason)
-		}
-		if mode == dispatchModeResume {
-			return providerCommand{}, exitError(ExitUnavailable, isolatedContinueCapability(AgentCodex).Reason)
+		if mode != dispatchModeFresh {
+			return providerCommand{}, exitError(ExitUnavailable, "isolated Codex conversations are single-turn and cannot be resumed")
 		}
 		command.Model = resolveSetting(model, agents.Codex.Model, !targetPinned)
 		command.Effort = resolveSetting(effort, agents.Codex.ReasoningEffort, !targetPinned)

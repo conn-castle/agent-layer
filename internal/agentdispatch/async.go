@@ -195,7 +195,8 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	mode := dispatchModeFresh
 	var preserve, preserveRun string
 	if source != nil {
-		if capability := forkCapabilityForSandbox(target.Name, version, sandbox); !capability.Supported {
+		// Fork already checked an isolated source against its pinned provider.
+		if capability := forkCapability(target.Name, version); sandbox != SandboxIsolated && !capability.Supported {
 			return exitError(ExitUnavailable, capability.Reason)
 		}
 		mode = dispatchModeFork
@@ -226,7 +227,7 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	}
 	if run.Record.ParentRunID != "" || sandbox != "" {
 		if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-			return abandonUnpublishedDispatchRun(run.Dir, err)
+			return err
 		}
 	}
 	session, err := reserveSession(opts.Root, run, retention)
@@ -249,12 +250,9 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	// Seed only after the child run and session durably own isolatedHomeID so
 	// an abrupt launcher kill mid-copy leaves a retention-reclaimable owner.
 	if source != nil && sandbox == SandboxIsolated {
-		srcCheckpoint := filepath.Join(filepathForRun(opts.Root, source.InvocationID), isolatedCheckpointDir)
-		seedErr := seedIsolatedSessionDirFromCheckpoint(opts.Root, isolatedHomeID, srcCheckpoint)
-		source.releaseCheckpointPin()
-		if seedErr != nil {
+		if err := seedIsolatedSessionDir(opts.Root, isolatedHomeID, filepathForRun(opts.Root, source.InvocationID)); err != nil {
 			return errors.Join(
-				finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, seedErr),
+				finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err),
 				removeIsolatedSessionDir(opts.Root, isolatedHomeID),
 			)
 		}
@@ -328,9 +326,6 @@ func Continue(opts ContinueOptions) error {
 	handle := strings.TrimSpace(opts.Handle)
 	if handle == "" {
 		return exitError(ExitUsage, "dispatch continue requires a conversation handle")
-	}
-	if _, err := normalizeSandbox(opts.Sandbox); err != nil {
-		return err
 	}
 	// Check any persisted session cap before reading the prompt (so a caller
 	// blocked by session.MaxDepth fails immediately without waiting on a FIFO)

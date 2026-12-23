@@ -689,7 +689,7 @@ func (c *acpClient) openSession(command providerCommand) (string, error) {
 		if fork.Parent != source.SessionID || fork.ID == "" || fork.ID == source.SessionID {
 			return "", fmt.Errorf("invalid Grok fork identity")
 		}
-		copied, err := grokPromptIndexForCommand(command, c.cfg.WorkDir, fork.ID)
+		copied, err := grokPromptIndex(command, c.cfg.WorkDir, fork.ID)
 		if err != nil {
 			return "", fmt.Errorf("verify Grok fork: %w", err)
 		}
