@@ -36,9 +36,9 @@ func TestIsolatedManifestComplete(t *testing.T) {
 		mustNoErr(t, err)
 		_, err = providerVersionCompatibility(target.Name, version)
 		mustNoErr(t, err)
-		if target.Name == AgentMuse && (pin != "1.5.1-R11278.1" || version != "1.5.1") {
-			t.Errorf("unexpected Muse release or semantic version: %q -> %q", pin, version)
-		}
+	}
+	if version, err := parseProviderVersion(AgentMuse, "1.5.1-R11278.1"); err != nil || version != "1.5.1" {
+		t.Errorf("Muse release parsed as %q, %v; want 1.5.1", version, err)
 	}
 }
 

@@ -476,11 +476,15 @@ func TestPreStartFailureDowngradesUnstartedDurableMapping(t *testing.T) {
 	session.State = sessionStateDurable
 	mustNoErr(t, persistSession(root, session))
 
+	var stderr strings.Builder
 	err := executeDispatch(dispatchExecution{
 		Root: root, Project: &config.ProjectConfig{Root: root}, Target: targetMeta{Name: session.Agent},
-		Version: "corrupted", Run: run, Session: session, Mode: dispatchModeFresh,
+		Version: "corrupted", Run: run, Session: session, Mode: dispatchModeFresh, Stderr: &stderr,
 	})
 	requireDispatchExitCode(t, err, ExitUnavailable)
+	if stderr.Len() != 0 {
+		t.Fatalf("rejected run announced a session: %q", stderr.String())
+	}
 	retained, err := loadSession(root, session.Name)
 	if err != nil {
 		t.Fatalf("pre-start failure lost its history mapping: %v", err)

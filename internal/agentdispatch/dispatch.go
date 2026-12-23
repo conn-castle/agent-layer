@@ -66,6 +66,12 @@ func executeDispatch(request dispatchExecution) error {
 	if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
 		return finishDispatchCancellation(request)
 	}
+	// Preparation checked compatibility, so a failure here means the recorded or
+	// tested version changed since. Reject it before creating a provider session.
+	warning, compatErr := providerVersionCompatibility(request.Target.Name, request.Version)
+	if compatErr != nil {
+		return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitUnavailable, compatErr.Error())})
+	}
 	session := request.Session
 	sessionMCP := session.SessionMCPServers
 	assignID := (request.Mode == dispatchModeFresh && callerAssignsSessionID(request.Target.Name)) || (request.Mode == dispatchModeFork && request.Target.Name == AgentClaude)
@@ -94,11 +100,6 @@ func executeDispatch(request dispatchExecution) error {
 	}
 	if err := writeIdentity(request.Stderr, session.Name, request.Target.Name, request.Run.Record.Mode, session.State == sessionStateDurable); err != nil {
 		return wrapExitError(ExitTargetFailure, "write dispatch identity", err)
-	}
-	// Preparation checked compatibility. A failure here indicates corrupt state.
-	warning, compatErr := providerVersionCompatibility(request.Target.Name, request.Version)
-	if compatErr != nil {
-		return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitUnavailable, compatErr.Error())})
 	}
 	if warning != "" {
 		if _, err := fmt.Fprintln(request.Stderr, warning); err != nil {
