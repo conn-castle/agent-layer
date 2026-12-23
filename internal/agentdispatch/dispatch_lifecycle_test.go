@@ -471,24 +471,16 @@ func TestClaimReplacementBlockedByCompatibilityOwnerWithUnprovableOwnership(t *t
 
 func TestPreStartFailureDowngradesUnstartedDurableMapping(t *testing.T) {
 	root := t.TempDir()
-	run, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
-	if err != nil {
-		t.Fatalf("new run: %v", err)
-	}
-	session, err := reserveSession(root, run, testDispatchSessionRetention)
-	if err != nil {
-		t.Fatalf("reserve session: %v", err)
-	}
+	run, session := newWaitTestRun(t, root)
 	session.ProviderSessionID = runtimeSessionID
 	session.State = sessionStateDurable
-	if err := persistSession(root, session); err != nil {
-		t.Fatalf("persist durable mapping: %v", err)
-	}
-	project := &config.ProjectConfig{Root: root, Config: dispatchTestConfig(AgentClaude)}
-	cause := &preStartFailure{err: exitError(ExitTargetFailure, "provider never started")}
-	if err := finishDispatchFailure(dispatchExecution{Root: root, Project: project, Run: run, Session: session, Mode: dispatchModeFresh}, cause); err == nil {
-		t.Fatal("finishDispatchFailure hid the cause")
-	}
+	mustNoErr(t, persistSession(root, session))
+
+	err := executeDispatch(dispatchExecution{
+		Root: root, Project: &config.ProjectConfig{Root: root}, Target: targetMeta{Name: session.Agent},
+		Version: "corrupted", Run: run, Session: session, Mode: dispatchModeFresh,
+	})
+	requireDispatchExitCode(t, err, ExitUnavailable)
 	retained, err := loadSession(root, session.Name)
 	if err != nil {
 		t.Fatalf("pre-start failure lost its history mapping: %v", err)
@@ -500,10 +492,9 @@ func TestPreStartFailureDowngradesUnstartedDurableMapping(t *testing.T) {
 		t.Fatalf("mapping lost run history: %#v", retained)
 	}
 	record, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if record.State != dispatchStateFailed || record.RecoveryState != recoveryRetrySafe {
+	mustNoErr(t, err)
+	if record.State != dispatchStateFailed || record.RecoveryState != recoveryRetrySafe ||
+		!record.TerminationConfirmed || !strings.Contains(record.TerminalReason, "not a semantic version") {
 		t.Fatalf("pre-start failure record = %#v", record)
 	}
 }
@@ -547,8 +538,8 @@ func TestResumeFailureWithUnclearedLaunchIntentIsNotRetrySafe(t *testing.T) {
 	}
 }
 
-func TestWorkerPublishesPreStartRefusal(t *testing.T) {
-	for _, attempt := range []string{"initial", "retry", "incompatible version"} {
+func TestWorkerPublishesPreStartOwnershipRefusal(t *testing.T) {
+	for _, attempt := range []string{"initial", "retry"} {
 		t.Run(attempt, func(t *testing.T) {
 			root := t.TempDir()
 			run, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
@@ -564,21 +555,17 @@ func TestWorkerPublishesPreStartRefusal(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			version, wantReason := supportedProviderVersions[AgentClaude], "no longer owns conversation"
-			switch attempt {
-			case "initial":
+			if attempt == "initial" {
 				releaseClaim()
-			case "incompatible version":
-				version, wantReason = "corrupted", "not a semantic version"
 			}
 			project := &config.ProjectConfig{Root: root, Config: dispatchTestConfig(AgentClaude)}
 			err = executeDispatch(dispatchExecution{
 				Root: root, Project: project, Target: targetMeta{Name: AgentClaude},
-				Version: version, Run: run, Session: session, Mode: dispatchModeFresh,
+				Version: supportedProviderVersions[AgentClaude], Run: run, Session: session, Mode: dispatchModeFresh,
 				Stderr: io.Discard, Stdout: io.Discard,
 				NewCommand: func(string, ...string) *exec.Cmd {
-					if attempt != "retry" {
-						t.Fatal("worker reached the provider after a pre-start refusal")
+					if attempt == "initial" {
+						t.Fatal("worker reached the provider without ownership")
 					}
 					releaseClaim()
 					return exec.Command(filepath.Join(root, "missing-provider")) // #nosec G204 -- missing test executable simulates a safe start failure.
@@ -587,8 +574,8 @@ func TestWorkerPublishesPreStartRefusal(t *testing.T) {
 			requireDispatchExitCode(t, err, ExitUnavailable)
 			record, err := loadRunRecord(root, run.Record.ID)
 			if err != nil || record.State != dispatchStateFailed || record.RecoveryState != recoveryRetrySafe ||
-				!record.TerminationConfirmed || !strings.Contains(record.TerminalReason, wantReason) {
-				t.Fatalf("worker did not finalize the refusal: %#v, %v", record, err)
+				!record.TerminationConfirmed || !strings.Contains(record.TerminalReason, "no longer owns conversation") {
+				t.Fatalf("worker did not finalize the ownership refusal: %#v, %v", record, err)
 			}
 		})
 	}

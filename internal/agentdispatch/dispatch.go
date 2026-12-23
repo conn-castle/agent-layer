@@ -95,9 +95,7 @@ func executeDispatch(request dispatchExecution) error {
 	if err := writeIdentity(request.Stderr, session.Name, request.Target.Name, request.Run.Record.Mode, session.State == sessionStateDurable); err != nil {
 		return wrapExitError(ExitTargetFailure, "write dispatch identity", err)
 	}
-	// Preparation already gated the version (requireSupportedVersion, the
-	// capability cache it fills, or the isolated pin check), so a comparison
-	// error here means corrupted state and must fail loud.
+	// Preparation checked compatibility. A failure here indicates corrupt state.
 	warning, compatErr := providerVersionCompatibility(request.Target.Name, request.Version)
 	if compatErr != nil {
 		return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitUnavailable, compatErr.Error())})

@@ -24,23 +24,20 @@ func TestIsolatedManifestComplete(t *testing.T) {
 		t.Fatalf("manifest has %d entries", len(isolatedManifest))
 	}
 	for _, target := range targetRegistry() {
+		pin := isolatedManifest[isolatedArtifactKey{target.Name, isolatedArchAMD64}].Version
 		for _, arch := range []string{"amd64", "arm64"} {
 			key := isolatedArtifactKey{target.Name, arch}
 			a := isolatedManifest[key]
-			if a.Version == "" || !strings.HasPrefix(a.URL, "https://") || !hexDigest.MatchString(a.SHA256) || (a.TarMember != "" && !fs.ValidPath(a.TarMember)) {
+			if a.Version == "" || a.Version != pin || !strings.HasPrefix(a.URL, "https://") || !hexDigest.MatchString(a.SHA256) || (a.TarMember != "" && !fs.ValidPath(a.TarMember)) {
 				t.Errorf("%v: invalid entry %+v", key, a)
-			}
-			if amd := isolatedManifest[isolatedArtifactKey{target.Name, "amd64"}]; a.Version != amd.Version {
-				t.Errorf("%v pins %q, amd64 pins %q", key, a.Version, amd.Version)
 			}
 		}
 		version, err := isolatedPinnedProviderVersion(target.Name)
 		mustNoErr(t, err)
-		if _, err := providerVersionCompatibility(target.Name, version); err != nil {
-			t.Errorf("incompatible isolated pin: %v", err)
-		}
-		if target.Name == AgentMuse && version != "1.5.1" {
-			t.Errorf("Muse pin normalized to %q, want 1.5.1", version)
+		_, err = providerVersionCompatibility(target.Name, version)
+		mustNoErr(t, err)
+		if target.Name == AgentMuse && (pin != "1.5.1-R11278.1" || version != "1.5.1") {
+			t.Errorf("unexpected Muse release or semantic version: %q -> %q", pin, version)
 		}
 	}
 }
