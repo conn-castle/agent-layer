@@ -11,7 +11,7 @@ All notable changes to this project will be documented in this file.
 - `al dispatch options` now reports `sandboxes.host` and `sandboxes.isolated`, each with `supported` and an optional `reason`. The isolated check covers only the Docker daemon. Sandbox selection is CLI-only, so MCP `dispatch_options` omits the field and MCP `dispatch_start` always uses the host (#682).
 
 ### Fixed
-- Dispatch session and run state files with unknown fields no longer fail to load, so this and later releases can read state written by newer versions. Malformed files and invalid known values are still rejected (#683).
+- Dispatch session and run records with unknown fields no longer fail to load, so this and later releases can read records that newer versions extend. Malformed records and invalid known values are still rejected, and session MCP files are still read strictly (#683).
 - An incompatible provider version found when a dispatch worker starts is now recorded as a terminal, retry-safe failure instead of leaving the run unfinished. Isolated runs also check the pinned provider version before creating a run, and accept Muse release strings such as `1.5.1-R11278.1` (#684).
 - Antigravity benchmark keyring lookups now report timeouts, cancellation and a missing keyring utility as such instead of asking you to sign in. They run the system utilities by absolute path, so an executable earlier in `PATH` cannot supply the credential (#681).
 
@@ -21,7 +21,8 @@ All notable changes to this project will be documented in this file.
 - `needs review` for tools that read dispatch state files. Isolated runs and sessions record `sandbox: "isolated"` and `isolated_home_id`, and isolated runs also record container fields. Host records omit them.
 - `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.12.0` (Go 1.27.5 or newer). The new binary changes treatment arm identities. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
 - `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow the applicable earlier upgrade guide rows.
-- Before downgrading to v1.11.0 or earlier, finish active isolated runs, archive copies of isolated run records, and leave the originals in place. v1.11.0 can read isolated records but cannot reliably continue them, and v1.10.0 and earlier reject them. For affected conversations, use `AL_VERSION=1.12.0 al dispatch inspect HANDLE` or, when resumable, `AL_VERSION=1.12.0 al dispatch continue HANDLE --prompt 'Follow-up prompt'`. v1.11.0 and earlier still reject any dispatch state field they do not know. For v1.10.0 or earlier, also follow the v1.11.0 downgrade notes.
+- Before downgrading to v1.11.0, finish active isolated runs. v1.11.0 can read isolated records but cannot reliably continue isolated conversations. Use `AL_VERSION=1.12.0 al dispatch continue HANDLE --prompt 'Follow-up prompt'` for those that are resumable.
+- If you have used `--sandbox isolated`, stay on v1.11.0 or later where possible. On v1.10.0 and earlier, a single isolated session file blocks every `al dispatch start` and `al dispatch reserve` in the project, including host dispatches. If you must downgrade that far, finish active isolated runs, then move each `.agent-layer/state/dispatch/HANDLE.json` that contains `"sandbox":"isolated"` to a directory outside `.agent-layer/state/`. Leave run records in place. To use those handles again, return to v1.12.0 or later and move the files back. Also follow the v1.11.0 downgrade notes.
 
 ## v1.11.0 - 2026-12-22
 
