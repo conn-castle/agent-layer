@@ -105,20 +105,21 @@ type MissingReading struct {
 
 // Result is a subscription observation, or a sanitized explanation of its absence.
 type Result struct {
-	Selector    string     `json:"selector"`
-	Agent       string     `json:"agent"`
-	Status      string     `json:"status"`
-	Reason      string     `json:"reason,omitempty"`
-	AttemptedAt time.Time  `json:"attempted_at"`
-	ObservedAt  *time.Time `json:"observed_at"`
-	Reauth      *bool      `json:"reauth_required"`
-	// LoginExpiresAt is when the login itself ends, not a renewable access token.
-	LoginExpiresAt *time.Time    `json:"login_expires_at,omitempty"`
-	Retryable      bool          `json:"retryable"`
-	Retries        int           `json:"retries"`
-	RetryAt        *time.Time    `json:"retry_at,omitempty"`
-	AccountCheck   string        `json:"account_check"`
-	Subscription   *Subscription `json:"subscription"`
+	Selector     string        `json:"selector"`
+	Agent        string        `json:"agent"`
+	Status       string        `json:"status"`
+	Reason       string        `json:"reason,omitempty"`
+	AttemptedAt  time.Time     `json:"attempted_at"`
+	ObservedAt   *time.Time    `json:"observed_at"`
+	Reauth       *bool         `json:"reauth_required"`
+	Retryable    bool          `json:"retryable"`
+	Retries      int           `json:"retries"`
+	RetryAt      *time.Time    `json:"retry_at,omitempty"`
+	AccountCheck string        `json:"account_check"`
+	Subscription *Subscription `json:"subscription"`
+
+	// LoginExpiresAt is the known deadline for signing in again.
+	LoginExpiresAt *time.Time `json:"login_expires_at,omitempty"`
 	Admission
 	Pools            []Pool   `json:"pools"`
 	Models           []Model  `json:"models"`
@@ -287,7 +288,8 @@ func readSource(ctx context.Context, req Request, source Source, http *httpReade
 
 func readWithCredential(ctx context.Context, req Request, source Source, read reader, http *httpReader, result *Result) failure {
 	auth, fail := loadCredential(ctx, req, source)
-	result.LoginExpiresAt = auth.loginExpires()
+	// A renewal or an external rotation can replace the login even on failure.
+	defer func() { result.LoginExpiresAt = auth.loginExpires() }()
 	if fail.status != "" {
 		return fail
 	}
@@ -296,28 +298,25 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 	if wasExpired {
 		var renewal failure
 		auth, renewal = renewCredential(ctx, req, source, auth, http.now)
-		result.LoginExpiresAt = auth.loginExpires()
 		if renewal.status != "" {
 			return renewal
 		}
 	}
 	beforeRead := *result
-	result.useCredential(auth)
+	result.Subscription, result.modelAuth = auth.identity, auth.modelAuth
 	fail = read(ctx, http, auth, result)
 	if !fail.isAuth() || !fail.remote {
 		return fail
 	}
-	next, reload := updatedCredential(ctx, req, source, auth, http.now, false)
+	auth, rotated, reload := reloadCredential(ctx, req, source, auth, http.now, false)
 	if reload.status != "" {
-		result.LoginExpiresAt = next.loginExpires()
 		return reload
 	}
-	if next.token == "" {
+	if !rotated {
 		if wasExpired || auth.native == nil || !auth.canRenew(http.now()) || fail.reauth != nil && *fail.reauth {
 			return fail
 		}
-		next, reload = renewCredential(ctx, req, source, auth, http.now)
-		result.LoginExpiresAt = next.loginExpires()
+		auth, reload = renewCredential(ctx, req, source, auth, http.now)
 		if reload.status != "" {
 			if reload.reason == reasonAccessExpired && fail.reason != reasonAccessExpired {
 				fail.retryable = reload.retryable
@@ -327,12 +326,8 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 		}
 	}
 	*result = beforeRead
-	result.useCredential(next)
-	return read(ctx, http, next, result)
-}
-
-func (r *Result) useCredential(auth credential) {
-	r.Subscription, r.modelAuth, r.LoginExpiresAt = auth.identity, auth.modelAuth, auth.loginExpires()
+	result.Subscription, result.modelAuth = auth.identity, auth.modelAuth
+	return read(ctx, http, auth, result)
 }
 
 type failure struct {

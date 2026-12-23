@@ -997,34 +997,21 @@ point for generated client configuration, not a public command.
 
 ## Subscription login expiration
 
-`al dispatch quota` reports `login_expires_at` on each result in both `full` and
-`summary` output when the stored login records a hard end. It is an RFC 3339 UTC
-timestamp for when the login can no longer renew and a person must sign in
-again. Use it to remind the user before a job fails. The field is omitted when
-the end is unknown, so absence does not mean the login lasts indefinitely.
+In `full` and `summary`, `al dispatch quota` reports `login_expires_at` (RFC 3339
+UTC) when the latest credential gives a deadline for signing in again. This
+includes renewed credentials and `no_usage` or `login_expired` results. Unknown
+deadlines are omitted. Check `status` and `reauth_required` for early revocation.
 
-| Provider | Login with a refresh token | Login without a refresh token |
-| --- | --- | --- |
-| Claude | `refreshTokenExpiresAt` from the stored login. Omitted if not recorded. | The token's `expiresAt`. Omitted for `CLAUDE_CODE_OAUTH_TOKEN`, because whatever supplies that token may also renew it. |
-| Codex | Omitted. The refresh token is opaque and the login records no limit for it. | The access token's JWT `exp` claim. |
-| Antigravity | Omitted. The login records only the access token's `expiry`. | The token's `expiry`. |
-| Grok | Omitted. The login records only the access token's `expires_at`. | The token's `expires_at`. |
-| Muse | Omitted. The login records only the access token's `expires_at`. | The token's `expires_at`, or its JWT `exp` claim. Omitted for opaque tokens with neither, and for macOS Keychain logins. |
+With a refresh token, only Claude exposes a deadline (`refreshTokenExpiresAt`,
+when recorded). It can survive token removal on a `loginEnded` record.
+Renewable access-token expiries are always excluded.
 
-The usage responses that the query reads carry no login expiration for any
-provider. An access-token expiry is never reported for a login that has a
-refresh token, because renewing that token does not need a person.
+Without a refresh token, the deadline is the token's own expiry when known.
 
-The timestamp comes from the credential used for the final read, so it reflects
-any renewal during the query. It is also present on failed readings such as
-`no_usage`, and on `login_expired` when the stored login still records it. If
-renewal fails, the value comes from the login as the attempt left it, and is
-omitted if the login was removed or no longer records an end. It is also omitted
-when no credential is read, for example when the network is disabled.
-
-Providers can end a login early, for example by revoking it. Treat `status` and
-`reauth_required` as authoritative: a `login_expired` result can carry a future
-`login_expires_at`.
+- Claude uses `expiresAt`. Externally supplied `CLAUDE_CODE_OAUTH_TOKEN` is excluded.
+- Codex uses the access token's JWT `exp` claim.
+- Antigravity uses `expiry` and Grok uses `expires_at`.
+- Muse uses `expires_at` or, if absent, JWT `exp`. Keychain logins are excluded.
 
 ## Forking a conversation
 

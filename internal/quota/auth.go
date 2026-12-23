@@ -57,6 +57,7 @@ type credential struct {
 	expires        *time.Time
 	refreshExpires *time.Time
 	refreshable    bool
+	externalAuth   bool
 	renewalUnknown bool
 	identity       *Subscription
 	modelAuth      map[string]string
@@ -91,13 +92,12 @@ func (c credential) authenticationFailure(reason string, now time.Time) failure 
 }
 
 func (c credential) canRenew(now time.Time) bool {
-	return c.refreshable && (c.refreshExpires == nil || now.Before(*c.refreshExpires))
+	return c.refreshable && !c.externalAuth && (c.refreshExpires == nil || now.Before(*c.refreshExpires))
 }
 
-// loginExpires returns when the login itself ends and a person must sign in
-// again. An access-token expiry does not end a login that can, or might, renew.
+// Only a fixed-lifetime access token ends the login at its own expiry.
 func (c credential) loginExpires() *time.Time {
-	if c.refreshable || c.renewalUnknown {
+	if c.token == "" || c.refreshable || c.renewalUnknown {
 		return c.refreshExpires
 	}
 	return c.expires
@@ -463,9 +463,9 @@ func parseCodexCredential(raw []byte) (credential, failure) {
 	}
 	return credential{
 		token: data.Tokens.Access, account: data.Tokens.Account, workspaceClaim: codexJWTAccount(data.Tokens.IDToken),
-		expires: jwtExpiry(data.Tokens.Access), refreshable: data.Tokens.Refresh != "" &&
-			(data.Mode == "" || data.Mode == codexChatGPT),
-		identity: subscription(agentCodex, data.Tokens.Account, "", false),
+		expires: jwtExpiry(data.Tokens.Access), refreshable: data.Tokens.Refresh != "",
+		externalAuth: data.Mode != "" && data.Mode != codexChatGPT,
+		identity:     subscription(agentCodex, data.Tokens.Account, "", false),
 	}, failure{}
 }
 

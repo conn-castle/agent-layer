@@ -76,43 +76,41 @@ func (n *nativeCredential) lock(ctx context.Context) (func(), error) {
 	return nil, ctx.Err()
 }
 
-// updatedCredential only accepts a replacement from the same selected store.
-// With a failure, it returns what is still known about the stored login.
-func updatedCredential(ctx context.Context, req Request, source Source, prior credential, now func() time.Time, afterRenewal bool) (credential, failure) {
+// reloadCredential returns the latest login and whether a new access token
+// is ready to retry the request. The login deadline can change independently.
+func reloadCredential(ctx context.Context, req Request, source Source, prior credential, now func() time.Time, afterRenewal bool) (credential, bool, failure) {
 	next, fail := loadCredential(ctx, req, source)
 	if ctx.Err() != nil {
-		return prior, contextFailure(ctx)
+		return prior, false, contextFailure(ctx)
 	}
 	if fail.reason == reasonMissingCredential && afterRenewal {
-		return credential{}, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
+		return credential{}, false, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
 	if fail.status == statusUnsupported || fail.status == statusNonSubscription || fail.status == statusMismatch ||
 		fail.status == statusLoginExpired {
-		return next, fail
+		return next, false, fail
 	}
 	if fail.status != "" {
-		return credential{}, failure{}
+		return prior, false, failure{}
 	}
 	if prior.identity != nil && next.identity != nil && prior.identity.ID != "" &&
 		next.identity.ID != "" && prior.identity.ID != next.identity.ID {
-		return credential{}, failure{status: statusMismatch, reason: reasonScopeMismatch, reauth: ptr(false)}
+		return credential{}, false, failure{status: statusMismatch, reason: reasonScopeMismatch, reauth: ptr(false)}
 	}
 	if prior.account != "" && next.account != "" && prior.account != next.account {
-		return credential{}, failure{status: statusMismatch, reason: reasonScopeMismatch, reauth: ptr(false)}
+		return credential{}, false, failure{status: statusMismatch, reason: reasonScopeMismatch, reauth: ptr(false)}
 	}
-	if next.token == prior.token || next.expired(now()) {
-		return credential{}, failure{}
-	}
-	return next, failure{}
+	return next, next.token != "" && next.token != prior.token && !next.expired(now()), failure{}
 }
 
 func renewCredential(ctx context.Context, req Request, source Source, auth credential, now func() time.Time) (credential, failure) {
 	expired := auth.authenticationFailure(reasonExpiredCredentials, now())
 	if auth.native == nil || !auth.canRenew(now()) {
-		if next, fail := updatedCredential(ctx, req, source, auth, now, false); next.token != "" || fail.status != "" {
-			return next, fail
+		next, rotated, fail := reloadCredential(ctx, req, source, auth, now, false)
+		if !rotated && fail.status == "" {
+			fail = expired
 		}
-		return auth, expired
+		return next, fail
 	}
 	// For native-renewable logins, any path where renewal cannot run or does not
 	// conclude (lock failure, insufficient remaining deadline, missing binary,
@@ -127,7 +125,7 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		return auth, expired
 	}
 	defer release()
-	if next, fail := updatedCredential(ctx, req, source, auth, now, false); next.token != "" || fail.status != "" {
+	if next, rotated, fail := reloadCredential(ctx, req, source, auth, now, false); rotated || fail.status != "" {
 		return next, fail
 	}
 	// Leave part of the caller's deadline for the actual quota request.
@@ -146,24 +144,24 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 	defer cancel()
 	err = auth.native.refresh(renewalCtx, source.Agent, req.Project.Root)
 	completed := renewalCompleted(source.Agent, renewalCtx, err)
-	next, fail := updatedCredential(ctx, req, source, auth, now, completed)
-	if next.token == "" && fail.status == "" && completed && source.Agent == agentAntigravity && !errors.Is(err, errRefreshExpired) {
+	next, rotated, fail := reloadCredential(ctx, req, source, auth, now, completed)
+	if !rotated && fail.status == "" && completed && source.Agent == agentAntigravity && !errors.Is(err, errRefreshExpired) {
 		// `agy models` does not say why sign-in failed; the login status does.
 		err = auth.native.antigravity(renewalCtx, req.Project.Root, "login", "--status")
 		completed = renewalCompleted(source.Agent, renewalCtx, err)
-		next, fail = updatedCredential(ctx, req, source, auth, now, completed)
+		next, rotated, fail = reloadCredential(ctx, req, source, auth, now, completed)
 	}
-	if next.token != "" || fail.status != "" {
+	if rotated || fail.status != "" {
 		return next, fail
 	}
 	if completed && errors.Is(err, errRefreshRevoked) {
-		return auth, failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
+		return next, failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
 	}
 	if completed && errors.Is(err, errRefreshExpired) {
-		return auth, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
+		return next, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
 	expired.retryable = renewalCtx.Err() != nil || errors.Is(err, errRefreshTransient)
-	return auth, expired
+	return next, expired
 }
 
 func (n *nativeCredential) cleanNetworkEnv() {

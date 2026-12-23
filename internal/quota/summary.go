@@ -15,17 +15,18 @@ type SummaryResponse struct {
 }
 
 type summaryResult struct {
-	Selector       string     `json:"selector"`
-	Agent          string     `json:"agent"`
-	Status         string     `json:"status"`
-	Reason         string     `json:"reason,omitempty"`
-	ObservedAt     *time.Time `json:"observed_at"`
-	Reauth         *bool      `json:"reauth_required"`
+	Selector     string     `json:"selector"`
+	Agent        string     `json:"agent"`
+	Status       string     `json:"status"`
+	Reason       string     `json:"reason,omitempty"`
+	ObservedAt   *time.Time `json:"observed_at"`
+	Reauth       *bool      `json:"reauth_required"`
+	Retryable    bool       `json:"retryable"`
+	Retries      int        `json:"retries,omitempty"`
+	RetryAt      *time.Time `json:"retry_at,omitempty"`
+	AccountCheck string     `json:"account_check,omitempty"`
+
 	LoginExpiresAt *time.Time `json:"login_expires_at,omitempty"`
-	Retryable      bool       `json:"retryable"`
-	Retries        int        `json:"retries,omitempty"`
-	RetryAt        *time.Time `json:"retry_at,omitempty"`
-	AccountCheck   string     `json:"account_check,omitempty"`
 	Admission
 	BlockReason  string         `json:"block_reason,omitempty"`
 	HighestUsage *summaryWindow `json:"highest_usage,omitempty"`
@@ -61,8 +62,8 @@ func (r Response) Summary(sources []Source) SummaryResponse {
 	for _, result := range r.Results {
 		row := summaryResult{
 			Selector: result.Selector, Agent: result.Agent, Status: result.Status, Reason: result.Reason,
-			ObservedAt: result.ObservedAt, Reauth: result.Reauth, LoginExpiresAt: result.LoginExpiresAt,
-			Retryable: result.Retryable, Retries: result.Retries, RetryAt: result.RetryAt,
+			ObservedAt: result.ObservedAt, Reauth: result.Reauth, Retryable: result.Retryable,
+			Retries: result.Retries, RetryAt: result.RetryAt, LoginExpiresAt: result.LoginExpiresAt,
 		}
 		if result.AccountCheck != "not_requested" {
 			row.AccountCheck = result.AccountCheck
