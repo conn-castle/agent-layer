@@ -1003,8 +1003,9 @@ includes renewed credentials and `no_usage` or `login_expired` results. Unknown
 deadlines are omitted. Check `status` and `reauth_required` for early revocation.
 
 With a refresh token, only Claude exposes a deadline (`refreshTokenExpiresAt`,
-when recorded). It can survive token removal on a `loginEnded` record.
-Renewable access-token expiries are always excluded.
+when recorded, or the access token's `expiresAt` if that is later). It can
+survive token removal on a `loginEnded` record.
+For the other providers, a renewable login omits the field.
 
 Without a refresh token, the deadline is the token's own expiry when known.
 

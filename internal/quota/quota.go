@@ -289,7 +289,7 @@ func readSource(ctx context.Context, req Request, source Source, http *httpReade
 func readWithCredential(ctx context.Context, req Request, source Source, read reader, http *httpReader, result *Result) failure {
 	auth, fail := loadCredential(ctx, req, source)
 	// A renewal or an external rotation can replace the login even on failure.
-	defer func() { result.LoginExpiresAt = auth.loginExpires() }()
+	defer func() { result.LoginExpiresAt = auth.loginExpires }()
 	if fail.status != "" {
 		return fail
 	}

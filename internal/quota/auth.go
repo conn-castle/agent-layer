@@ -57,8 +57,8 @@ type credential struct {
 	expires        *time.Time
 	refreshExpires *time.Time
 	refreshable    bool
-	externalAuth   bool
 	renewalUnknown bool
+	loginExpires   *time.Time // Set by loadCredential.
 	identity       *Subscription
 	modelAuth      map[string]string
 	useCredits     *bool
@@ -92,12 +92,16 @@ func (c credential) authenticationFailure(reason string, now time.Time) failure 
 }
 
 func (c credential) canRenew(now time.Time) bool {
-	return c.refreshable && !c.externalAuth && (c.refreshExpires == nil || now.Before(*c.refreshExpires))
+	return c.refreshable && (c.refreshExpires == nil || now.Before(*c.refreshExpires))
 }
 
-// Only a fixed-lifetime access token ends the login at its own expiry.
-func (c credential) loginExpires() *time.Time {
-	if c.token == "" || c.refreshable || c.renewalUnknown {
+// loginDeadline returns when a person must sign in again, if known. A renewable
+// login ends at its renewal limit, or with an access token that outlives it.
+func (c credential) loginDeadline() *time.Time {
+	if c.renewalUnknown || c.refreshable && c.refreshExpires == nil {
+		return nil
+	}
+	if c.refreshable && (c.expires == nil || c.refreshExpires.After(*c.expires)) {
 		return c.refreshExpires
 	}
 	return c.expires
@@ -176,6 +180,7 @@ func loadCredential(ctx context.Context, req Request, source Source) (credential
 	if ctx.Err() != nil {
 		return credential{}, contextFailure(ctx)
 	}
+	auth.loginExpires = auth.loginDeadline()
 	return auth, fail
 }
 
@@ -463,9 +468,9 @@ func parseCodexCredential(raw []byte) (credential, failure) {
 	}
 	return credential{
 		token: data.Tokens.Access, account: data.Tokens.Account, workspaceClaim: codexJWTAccount(data.Tokens.IDToken),
-		expires: jwtExpiry(data.Tokens.Access), refreshable: data.Tokens.Refresh != "",
-		externalAuth: data.Mode != "" && data.Mode != codexChatGPT,
-		identity:     subscription(agentCodex, data.Tokens.Account, "", false),
+		expires: jwtExpiry(data.Tokens.Access), refreshable: data.Tokens.Refresh != "" &&
+			(data.Mode == "" || data.Mode == codexChatGPT),
+		identity: subscription(agentCodex, data.Tokens.Account, "", false),
 	}, failure{}
 }
 

@@ -199,11 +199,11 @@ func TestQuotaCodexFailedRenewalRequiresLogin(t *testing.T) {
 			assertFailedRenewal(t, req, attempts, tc.reason)
 		})
 	}
-	// Codex cannot renew an externally managed login, but its supplier may.
+	// The query cannot renew an externally managed login, so its token expiry ends it.
 	external := detachedFixture(t, t.TempDir(), "external", agentCodex, strings.Replace(stale, "chatgpt", "chatgptAuthTokens", 1))
 	expired := query(t.Context(), Request{Sources: []Source{external}}, renewalFixtureHTTP(t, fakeToken)).Results[0]
 	assert.Equal(t, statusLoginExpired, expired.Status)
-	assert.Nil(t, expired.LoginExpiresAt)
+	assert.Equal(t, ptr(fixedTime().Add(-time.Hour)), expired.LoginExpiresAt)
 	// Codex reports a signed-out account as a successful read without one.
 	req, attempts := renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
 	req.Project.Env["AL_TEST_QUOTA_ERROR"] = `{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}`
@@ -277,6 +277,43 @@ func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	req.Env = []string{"HOME=" + req.WorkDir, "PATH=" + os.Getenv("PATH")}
 	assertInconclusiveRenewal(t, t.Context(), req, false)
+}
+
+func TestQuotaClaudeUnrotatedReload(t *testing.T) {
+	useClaudeManagedSettings(t, "")
+	const store = ".claude-config/.credentials.json"
+	login := func(token, account string, expires, limit time.Duration) string {
+		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"r","accountUuid":%q,"expiresAt":%d,"refreshTokenExpiresAt":%d}}`,
+			token, account, fixedTime().Add(expires).UnixMilli(), fixedTime().Add(limit).UnixMilli())
+	}
+	// An unusable record written after the request must not replace the account
+	// check or stop renewal of the login that was sent.
+	req, attempts := renewalTestRequest(t, agentClaude, agentClaude, store,
+		login("sent", "acct-1", time.Hour, 24*time.Hour), login("renewed", "acct-2", time.Hour, 24*time.Hour))
+	path := filepath.Join(req.WorkDir, store)
+	out := query(t.Context(), req, fixtureHTTP(func(*http.Request) (*http.Response, error) {
+		writeFixture(t, path, login("other", "", -time.Hour, -time.Hour))
+		return response(http.StatusUnauthorized, "{}")
+	})).Results[0]
+	assert.FileExists(t, attempts)
+	assert.Equal(t, reasonScopeMismatch, out.Reason)
+
+	// A deadline recorded before the lock survives too little time to renew.
+	writeFixture(t, path, login("sent", "acct-1", -time.Hour, 24*time.Hour))
+	auth, fail := loadCredential(t.Context(), req, req.Sources[0])
+	require.Empty(t, fail.status)
+	writeFixture(t, path, login("sent", "acct-1", -time.Hour, 48*time.Hour))
+	short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	auth, fail = renewCredential(short, req, req.Sources[0], auth, fixedTime)
+	assert.True(t, fail.retryable)
+	assert.Equal(t, ptr(fixedTime().Add(48*time.Hour)), auth.loginExpires)
+
+	// An access token that outlives the renewal limit still works until it expires.
+	writeFixture(t, path, login(fakeToken, "a1", time.Hour, -time.Hour))
+	out = query(t.Context(), req, renewalFixtureHTTP(t, fakeToken)).Results[0]
+	assert.Equal(t, statusOK, out.Status)
+	assert.Equal(t, ptr(fixedTime().Add(time.Hour)), out.LoginExpiresAt)
 }
 
 func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
