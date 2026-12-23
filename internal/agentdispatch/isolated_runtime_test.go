@@ -1020,6 +1020,14 @@ esac
 	mustNoErr(t, err)
 	project, err := config.LoadProjectConfig(root)
 	mustNoErr(t, err)
+	pinKey := isolatedArtifactKey{AgentClaude, isolatedArchAMD64}
+	pin := isolatedManifest[pinKey]
+	for _, bad := range []string{"", "latest", "0.0.1"} {
+		isolatedManifest[pinKey] = isolatedArtifact{Version: bad}
+		_, _, _, err = prepareFresh(project, claudeTarget, runOptions{Sandbox: SandboxIsolated, Prompt: "hello"})
+		isolatedManifest[pinKey] = pin
+		requireDispatchExitCode(t, err, ExitUnavailable)
+	}
 	img, cred, err := provisionIsolatedRun(root, rec.ID, AgentClaude, "dev", project, root, env, "")
 	mustNoErr(t, err)
 	prepare := func(t *testing.T, rec RunRecord, mode, sid string) (*dispatchRun, providerCommand) {

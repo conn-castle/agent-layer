@@ -221,9 +221,13 @@ func providerVersionWithContext(parent context.Context, path string, agent strin
 	if err != nil {
 		return "", fmt.Errorf("read %s version: %w", agent, err)
 	}
-	match := versionPattern.FindStringSubmatch(string(output))
+	return parseProviderVersion(agent, string(output))
+}
+
+func parseProviderVersion(agent, output string) (string, error) {
+	match := versionPattern.FindStringSubmatch(output)
 	if len(match) != 2 {
-		return "", fmt.Errorf("read %s version: no semantic version in %q", agent, strings.TrimSpace(string(output)))
+		return "", fmt.Errorf("read %s version: no semantic version in %q", agent, strings.TrimSpace(output))
 	}
 	return match[1], nil
 }

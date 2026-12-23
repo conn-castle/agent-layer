@@ -145,10 +145,16 @@ func newIsolatedHomeID(sandbox string) (string, error) {
 }
 
 func isolatedPinnedProviderVersion(agent string) (string, error) {
-	if a, ok := isolatedManifest[isolatedArtifactKey{agent, isolatedArchAMD64}]; ok && a.Version != "" {
-		return a.Version, nil
+	// Both architectures pin the same release, which may include a build suffix.
+	pinned := isolatedManifest[isolatedArtifactKey{agent, isolatedArchAMD64}].Version
+	if pinned == "" {
+		return "", exitError(ExitUnavailable, fmt.Sprintf("isolated dispatch has no pinned version for %s", agent))
 	}
-	return "", exitError(ExitUnavailable, fmt.Sprintf("isolated dispatch has no pinned version for %s", agent))
+	version, err := parseProviderVersion(agent, pinned)
+	if err != nil {
+		return "", wrapExitError(ExitUnavailable, "invalid isolated dispatch pin", err)
+	}
+	return version, nil
 }
 
 func isolatedContainerUser() (int, int) {

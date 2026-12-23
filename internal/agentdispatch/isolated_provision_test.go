@@ -24,13 +24,21 @@ func TestIsolatedManifestComplete(t *testing.T) {
 		t.Fatalf("manifest has %d entries", len(isolatedManifest))
 	}
 	for _, target := range targetRegistry() {
+		pin := isolatedManifest[isolatedArtifactKey{target.Name, isolatedArchAMD64}].Version
 		for _, arch := range []string{"amd64", "arm64"} {
 			key := isolatedArtifactKey{target.Name, arch}
 			a := isolatedManifest[key]
-			if a.Version == "" || !strings.HasPrefix(a.URL, "https://") || !hexDigest.MatchString(a.SHA256) || (a.TarMember != "" && !fs.ValidPath(a.TarMember)) {
+			if a.Version == "" || a.Version != pin || !strings.HasPrefix(a.URL, "https://") || !hexDigest.MatchString(a.SHA256) || (a.TarMember != "" && !fs.ValidPath(a.TarMember)) {
 				t.Errorf("%v: invalid entry %+v", key, a)
 			}
 		}
+		version, err := isolatedPinnedProviderVersion(target.Name)
+		mustNoErr(t, err)
+		_, err = providerVersionCompatibility(target.Name, version)
+		mustNoErr(t, err)
+	}
+	if version, err := parseProviderVersion(AgentMuse, "1.5.1-R11278.1"); err != nil || version != "1.5.1" {
+		t.Errorf("Muse release parsed as %q, %v; want 1.5.1", version, err)
 	}
 }
 

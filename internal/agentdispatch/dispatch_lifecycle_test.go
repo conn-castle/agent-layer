@@ -471,23 +471,19 @@ func TestClaimReplacementBlockedByCompatibilityOwnerWithUnprovableOwnership(t *t
 
 func TestPreStartFailureDowngradesUnstartedDurableMapping(t *testing.T) {
 	root := t.TempDir()
-	run, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
-	if err != nil {
-		t.Fatalf("new run: %v", err)
-	}
-	session, err := reserveSession(root, run, testDispatchSessionRetention)
-	if err != nil {
-		t.Fatalf("reserve session: %v", err)
-	}
+	run, session := newWaitTestRun(t, root)
 	session.ProviderSessionID = runtimeSessionID
 	session.State = sessionStateDurable
-	if err := persistSession(root, session); err != nil {
-		t.Fatalf("persist durable mapping: %v", err)
-	}
-	project := &config.ProjectConfig{Root: root, Config: dispatchTestConfig(AgentClaude)}
-	cause := &preStartFailure{err: exitError(ExitTargetFailure, "provider never started")}
-	if err := finishDispatchFailure(dispatchExecution{Root: root, Project: project, Run: run, Session: session, Mode: dispatchModeFresh}, cause); err == nil {
-		t.Fatal("finishDispatchFailure hid the cause")
+	mustNoErr(t, persistSession(root, session))
+
+	var stderr strings.Builder
+	err := executeDispatch(dispatchExecution{
+		Root: root, Project: &config.ProjectConfig{Root: root}, Target: targetMeta{Name: session.Agent},
+		Version: "corrupted", Run: run, Session: session, Mode: dispatchModeFresh, Stderr: &stderr,
+	})
+	requireDispatchExitCode(t, err, ExitUnavailable)
+	if stderr.Len() != 0 {
+		t.Fatalf("rejected run announced a session: %q", stderr.String())
 	}
 	retained, err := loadSession(root, session.Name)
 	if err != nil {
@@ -500,10 +496,9 @@ func TestPreStartFailureDowngradesUnstartedDurableMapping(t *testing.T) {
 		t.Fatalf("mapping lost run history: %#v", retained)
 	}
 	record, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if record.State != dispatchStateFailed || record.RecoveryState != recoveryRetrySafe {
+	mustNoErr(t, err)
+	if record.State != dispatchStateFailed || record.RecoveryState != recoveryRetrySafe ||
+		!record.TerminationConfirmed || !strings.Contains(record.TerminalReason, "not a semantic version") {
 		t.Fatalf("pre-start failure record = %#v", record)
 	}
 }

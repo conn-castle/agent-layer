@@ -66,6 +66,12 @@ func executeDispatch(request dispatchExecution) error {
 	if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
 		return finishDispatchCancellation(request)
 	}
+	// Preparation checked compatibility, so a failure here means the recorded or
+	// tested version changed since. Reject it before creating a provider session.
+	warning, compatErr := providerVersionCompatibility(request.Target.Name, request.Version)
+	if compatErr != nil {
+		return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitUnavailable, compatErr.Error())})
+	}
 	session := request.Session
 	sessionMCP := session.SessionMCPServers
 	assignID := (request.Mode == dispatchModeFresh && callerAssignsSessionID(request.Target.Name)) || (request.Mode == dispatchModeFork && request.Target.Name == AgentClaude)
@@ -94,13 +100,6 @@ func executeDispatch(request dispatchExecution) error {
 	}
 	if err := writeIdentity(request.Stderr, session.Name, request.Target.Name, request.Run.Record.Mode, session.State == sessionStateDurable); err != nil {
 		return wrapExitError(ExitTargetFailure, "write dispatch identity", err)
-	}
-	// The version passed the gate in requireSupportedVersion (or came from the
-	// capability cache, whose entries also passed it), so a comparison error
-	// here means corrupted state and must fail loud.
-	warning, compatErr := providerVersionCompatibility(request.Target.Name, request.Version)
-	if compatErr != nil {
-		return exitError(ExitUnavailable, compatErr.Error())
 	}
 	if warning != "" {
 		if _, err := fmt.Fprintln(request.Stderr, warning); err != nil {
@@ -740,6 +739,9 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 		version, err := isolatedPinnedProviderVersion(target.Name)
 		if err != nil {
 			return targetMeta{}, "", nil, err
+		}
+		if _, compatErr := providerVersionCompatibility(target.Name, version); compatErr != nil {
+			return targetMeta{}, "", nil, exitError(ExitUnavailable, compatErr.Error())
 		}
 		prompt, err := BuildChildPrompt(project, target.Name, opts.Prompt, opts.Skill)
 		if err != nil {
