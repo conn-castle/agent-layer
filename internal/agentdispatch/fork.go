@@ -9,7 +9,6 @@ import (
 	"io"
 	"io/fs"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -262,12 +261,7 @@ func grokPromptIndexInSessionsDir(sessionsDir, cwd, id string) (int, error) {
 	if sessionsDir == "" || parseUUID(id) != nil {
 		return 0, fmt.Errorf("invalid Grok home or session ID")
 	}
-	sessionsRoot, err := os.OpenRoot(sessionsDir)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = sessionsRoot.Close() }()
-	file, err := openRootRegularFile(sessionsRoot, filepath.Join(url.PathEscape(cwd), id, "chat_history.jsonl"))
+	file, err := openContainedNoFollowRegularFile(sessionsDir, url.PathEscape(cwd), id, "chat_history.jsonl")
 	if err != nil {
 		return 0, err
 	}

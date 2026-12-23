@@ -329,13 +329,39 @@ func removeIsolatedSessionDir(root, homeID string) error {
 	return nil
 }
 
-// openRootRegularFile opens rel inside root without following symlinks or
-// blocking on a FIFO, and rejects any non-regular file before callers read it.
-func openRootRegularFile(root *os.Root, rel string) (*os.File, error) {
-	file, err := root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK, 0)
+// openContainedNoFollowRegularFile opens relParts under baseDir
+// component-by-component with O_NOFOLLOW (rejecting both absolute and relative
+// symlinks at every directory and leaf component) and O_NONBLOCK on the leaf
+// (rejecting FIFOs without waiting for a writer), then verifies the opened fd
+// is a regular file.
+func openContainedNoFollowRegularFile(baseDir string, relParts ...string) (*os.File, error) {
+	if baseDir == "" || len(relParts) == 0 {
+		return nil, fmt.Errorf("invalid regular file path")
+	}
+	for _, part := range relParts {
+		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, "/\x00") {
+			return nil, fmt.Errorf("invalid path component %q", part)
+		}
+	}
+	dirFD, err := unix.Open(baseDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0) // #nosec G304 -- baseDir is a validated Agent Layer directory.
 	if err != nil {
 		return nil, err
 	}
+	for _, part := range relParts[:len(relParts)-1] {
+		nextFD, openErr := unix.Openat(dirFD, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		_ = unix.Close(dirFD)
+		if openErr != nil {
+			return nil, openErr
+		}
+		dirFD = nextFD
+	}
+	leaf := relParts[len(relParts)-1]
+	leafFD, err := unix.Openat(dirFD, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	_ = unix.Close(dirFD)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(leafFD), leaf) //nolint:gosec // leafFD is a non-negative Unix file descriptor returned by unix.Openat.
 	info, err := file.Stat()
 	if err != nil {
 		_ = file.Close()
@@ -343,7 +369,7 @@ func openRootRegularFile(root *os.Root, rel string) (*os.File, error) {
 	}
 	if !info.Mode().IsRegular() {
 		_ = file.Close()
-		return nil, fmt.Errorf("%q is not a regular file", rel)
+		return nil, fmt.Errorf("%q is not a regular file", leaf)
 	}
 	return file, nil
 }
@@ -375,7 +401,7 @@ func copyIsolatedTree(srcDir, dstDir string) error {
 		if !d.Type().IsRegular() {
 			return fmt.Errorf("isolated session contains non-regular file %q", rel)
 		}
-		in, err := openRootRegularFile(srcRoot, rel)
+		in, err := openContainedNoFollowRegularFile(srcDir, strings.Split(rel, "/")...)
 		if err != nil {
 			return err
 		}

@@ -569,21 +569,32 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			require.Subset(t, h.ExtraEnv, []string{"GROK_HOME=/home/agent/.grok", "GROK_SANDBOX=off", "GROK_TELEMETRY_ENABLED=0", "GROK_MANAGED_MCPS_ENABLED=0"})
 			assertFileContains(t, filepath.Join(dir, "isolated-agent.md"), "tools: [search_tool, use_tool]")
 			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[subagents]\nenabled = false")
-			// Isolated Grok prompt index resolves /workspace inside SessionDir and rejects symlinks and FIFOs without blocking.
+			// Isolated Grok prompt index resolves /workspace inside SessionDir and rejects symlinks (absolute, relative, directory) and FIFOs without blocking.
+			parentSID, uerr := newUUID()
+			mustNoErr(t, uerr)
+			parentHist := filepath.Join(launch.SessionDir, "%2Fworkspace", parentSID, "chat_history.jsonl")
+			writeTestFile(t, parentHist, `{"type":"user","prompt_index":2}`+"\n", 0o600)
 			hist := filepath.Join(launch.SessionDir, "%2Fworkspace", sessionID, "chat_history.jsonl")
 			writeTestFile(t, hist, `{"type":"user","prompt_index":2}`+"\n", 0o600)
 			idx, idxErr := grokPromptIndexForCommand(cmd, root, sessionID)
 			mustNoErr(t, idxErr)
 			require.Equal(t, 2, idx)
-			mustNoErr(t, os.Remove(hist))
-			mustNoErr(t, os.Symlink("/etc/passwd", hist))
-			_, idxErr = grokPromptIndexForCommand(cmd, root, sessionID)
-			require.Error(t, idxErr)
+			for _, target := range []string{"/etc/passwd", filepath.Join("..", parentSID, "chat_history.jsonl")} {
+				mustNoErr(t, os.Remove(hist))
+				mustNoErr(t, os.Symlink(target, hist))
+				_, idxErr = grokPromptIndexForCommand(cmd, root, sessionID)
+				require.Error(t, idxErr)
+			}
 			mustNoErr(t, os.Remove(hist))
 			mustNoErr(t, syscall.Mkfifo(hist, 0o600))
 			_, idxErr = grokPromptIndexForCommand(cmd, root, sessionID)
 			require.Error(t, idxErr)
-			mustNoErr(t, os.Remove(hist))
+			mustNoErr(t, os.RemoveAll(filepath.Dir(hist)))
+			mustNoErr(t, os.Symlink(parentSID, filepath.Dir(hist)))
+			_, idxErr = grokPromptIndexForCommand(cmd, root, sessionID)
+			require.Error(t, idxErr)
+			mustNoErr(t, os.Remove(filepath.Dir(hist)))
+			mustNoErr(t, os.RemoveAll(filepath.Dir(parentHist)))
 		case AgentMuse:
 			// Muse has no tool to read a skill, so the catalog is off and the bodies are inlined.
 			require.Contains(t, args, `-c skills.activation.default="off"`)
@@ -1350,6 +1361,33 @@ esac
 	require.Equal(t, "mcp-child-marker\n", readTestFile(t, filepath.Join(grandHomeDir, "marker.txt")))
 	mustNoErr(t, pruneDispatchEvidence(root, time.Now().UTC(), 24*time.Hour))
 	require.NoDirExists(t, expiredRunDir)
+
+	// Interrupted retired .pruning-<uuid>-<ts> directories are retried on later retention passes
+	// without disturbing an actively locked retirement.
+	now := time.Now().UTC()
+	mkRetired := func(ts time.Time, withLock bool) string {
+		id, uerr := newUUID()
+		mustNoErr(t, uerr)
+		dir := filepath.Join(dispatchRunPath(root), fmt.Sprintf("%s%s-%d", pruningRunDirPrefix, id, ts.UnixNano()))
+		writeTestFile(t, filepath.Join(dir, isolatedCheckpointDir, "leftover.txt"), "x", 0o600)
+		if withLock {
+			writeTestFile(t, filepath.Join(dir, isolatedCheckpointLockFile), "", 0o600)
+		}
+		return dir
+	}
+	staleWithLock := mkRetired(now, true)
+	staleNoLock := mkRetired(now.Add(-time.Minute), false)
+	activeTomb := mkRetired(now, true)
+	activeLock, err := os.OpenFile(filepath.Join(activeTomb, isolatedCheckpointLockFile), os.O_RDWR, 0o600) // #nosec G304 -- test temp path created above.
+	mustNoErr(t, err)
+	mustNoErr(t, flockFile(activeLock, syscall.LOCK_EX|syscall.LOCK_NB))
+	mustNoErr(t, pruneDispatchEvidence(root, now, 24*time.Hour))
+	require.NoDirExists(t, staleWithLock)
+	require.NoDirExists(t, staleNoLock)
+	require.DirExists(t, activeTomb)
+	mustNoErr(t, activeLock.Close())
+	mustNoErr(t, pruneDispatchEvidence(root, now, 24*time.Hour))
+	require.NoDirExists(t, activeTomb)
 
 	// Cancellation removes the running container and confirms termination.
 	cancel := func(t *testing.T, id string) Result {
