@@ -32,7 +32,7 @@ func TestStateRejectsMalformedMappingsAndRecords(t *testing.T) {
 		`{"name":"tiny-round-capacitor","agent":"codex"} trailing`,
 		`{"name":"tiny-round-capacitor","agent":"codex"} {}`,
 		`{"name":"tiny-round-capacitor","agent":7}`,
-		`{"name":"tiny-round-capacitor","future_field":true}`,
+		`{"name":"tiny-round-capacitor"}`,
 	} {
 		if err := os.WriteFile(filepath.Join(stateDir, name+".json"), []byte(content), 0o600); err != nil {
 			t.Fatalf("write malformed mapping: %v", err)
