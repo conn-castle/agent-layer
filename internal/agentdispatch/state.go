@@ -1380,6 +1380,9 @@ func publishBytes(path string, data []byte, publish func(oldpath, newpath string
 	return publish(temp, path)
 }
 
+// readJSON decodes exactly one JSON value from persisted dispatch state.
+// Unknown fields are ignored because other al versions share these files:
+// newer ones add fields, and older ones left since-retired fields behind.
 func readJSON(path string, target any) error {
 	file, err := fsutil.OpenRegularFile(path)
 	if err != nil {
@@ -1387,27 +1390,8 @@ func readJSON(path string, target any) error {
 	}
 	defer func() { _ = file.Close() }()
 	decoder := json.NewDecoder(file)
-	decoder.DisallowUnknownFields()
-	decodeTarget := target
-	// Run records written before the asynchronous cutover carry retired
-	// fields; tolerate and drop them so retention pruning and wait can still
-	// read that evidence.
-	type legacyRunRecordFields struct {
-		*runRecordJSON
-		LastActivityKind json.RawMessage `json:"last_activity_kind,omitempty"`
-		FanoutGroupID    json.RawMessage `json:"fanout_group_id,omitempty"`
-	}
-	var compatible *legacyRunRecordFields
-	if record, ok := target.(*RunRecord); ok {
-		alias := runRecordJSON(*record)
-		compatible = &legacyRunRecordFields{runRecordJSON: &alias}
-		decodeTarget = compatible
-	}
-	if err := decoder.Decode(decodeTarget); err != nil {
+	if err := decoder.Decode(target); err != nil {
 		return err
-	}
-	if compatible != nil {
-		*target.(*RunRecord) = RunRecord(*compatible.runRecordJSON)
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
@@ -1418,8 +1402,6 @@ func readJSON(path string, target any) error {
 	}
 	return nil
 }
-
-type runRecordJSON RunRecord
 
 func listSessions(root string) ([]Session, error) {
 	entries, err := os.ReadDir(dispatchStatePath(root))

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -604,31 +605,35 @@ func TestRunWorkerUnauthorizedOnlySupervisorTerminalizes(t *testing.T) {
 	}
 }
 
-func TestLegacyActivityFieldDoesNotBreakCurrentConversation(t *testing.T) {
+func TestUnknownFieldsDoNotBreakPersistedState(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	run, _ := newWaitTestRun(t, root)
-	data, err := os.ReadFile(filepath.Join(run.Dir, dispatchRunFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record map[string]any
-	if err := json.Unmarshal(data, &record); err != nil {
-		t.Fatal(err)
-	}
-	record["last_activity_kind"] = "answer_candidate"
-	data, err = json.Marshal(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(run.Dir, dispatchRunFile), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatalf("load legacy run record: %v", err)
-	}
-	if loaded.ID != run.Record.ID {
-		t.Fatalf("loaded wrong invocation: %s", loaded.ID)
+	run, session := terminalConversationForAsyncTest(t, root)
+	mapping, err := sessionPath(root, session.Name)
+	mustNoErr(t, err)
+	for _, tc := range []struct {
+		name string
+		path string
+		load func() (any, error)
+	}{
+		{"session", mapping, func() (any, error) { return loadSession(root, session.Name) }},
+		{"run record", filepath.Join(run.Dir, dispatchRunFile), func() (any, error) { return loadRunRecord(root, run.Record.ID) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := tc.load()
+			mustNoErr(t, err)
+			data, err := os.ReadFile(tc.path)
+			mustNoErr(t, err)
+			var fields map[string]any
+			mustNoErr(t, json.Unmarshal(data, &fields))
+			fields["future_field"] = map[string]any{"nested": true}
+			fields["last_activity_kind"] = "answer_candidate" // Retired field.
+			mustNoErr(t, writeJSONAtomic(tc.path, fields))
+			got, err := tc.load()
+			mustNoErr(t, err)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("known fields changed:\n got %+v\nwant %+v", got, want)
+			}
+		})
 	}
 }
 
