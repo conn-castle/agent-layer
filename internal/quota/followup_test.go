@@ -207,7 +207,7 @@ func TestQuotaAntigravityExhaustionWithAndWithoutCredits(t *testing.T) {
 
 func TestQuotaClaudeRevocationAndUnknownRenewal(t *testing.T) {
 	source := detachedFixture(t, t.TempDir(), agentClaude, agentClaude,
-		`{"claudeAiOauth":{"accessToken":"fixture-token","refreshToken":"fixture-refresh"}}`)
+		`{"claudeAiOauth":{"accessToken":"fixture-token","refreshToken":"fixture-refresh","expiresAt":1800000000000}}`)
 	h := fixtureHTTP(func(*http.Request) (*http.Response, error) {
 		return response(http.StatusForbidden, `{"error":{"type":"permission_error","message":"OAuth token has been revoked. private text"}}`)
 	})
@@ -218,11 +218,15 @@ func TestQuotaClaudeRevocationAndUnknownRenewal(t *testing.T) {
 	serialized, err := json.Marshal(out)
 	require.NoError(t, err)
 	assert.NotContains(t, string(serialized), "private text")
+	assert.Nil(t, out.Results[0].LoginExpiresAt)
 
 	h = fixtureHTTP(func(*http.Request) (*http.Response, error) {
+		// Another process records the deadline without rotating the access token.
+		writeFixture(t, source.File, `{"claudeAiOauth":{"accessToken":"fixture-token","refreshToken":"fixture-refresh","refreshTokenExpiresAt":1893456000000}}`)
 		return response(http.StatusUnauthorized, `{"error":{"code":"refresh_token_revoked"}}`)
 	})
 	out = query(t.Context(), Request{Sources: []Source{source}}, h)
+	assert.Equal(t, parseTime("2030-01-01T00:00:00Z"), out.Results[0].LoginExpiresAt)
 	assert.Equal(t, statusLoginExpired, out.Results[0].Status)
 	assert.Equal(t, credentialRevoked, out.Results[0].Reason)
 	assert.Equal(t, ptr(true), out.Results[0].Reauth)

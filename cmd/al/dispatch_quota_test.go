@@ -131,6 +131,7 @@ func TestDispatchQuotaCLIProjectAndMixedSelection(t *testing.T) {
 }
 
 func TestDispatchQuotaCLIFormats(t *testing.T) {
+	expiry := time.Date(2027, 1, 15, 8, 0, 0, 0, time.UTC)
 	response := quota.Response{
 		SchemaVersion: quota.SchemaVersion, Status: quota.ResponsePartial,
 		Missing: []quota.MissingReading{{Selector: "personal", Agent: "muse", Status: "unavailable", Reason: "no_usage"}},
@@ -138,7 +139,7 @@ func TestDispatchQuotaCLIFormats(t *testing.T) {
 			{Selector: "work", Agent: "codex", Status: "ok",
 				Subscription: &quota.Subscription{ID: "test-subscription"},
 				Models:       []quota.Model{{ID: "chosen", Coverage: "complete"}, {ID: "catalog-extra", Coverage: "complete"}}},
-			{Selector: "personal", Agent: "muse", Status: "unavailable", Reason: "no_usage"},
+			{Selector: "personal", Agent: "muse", Status: "unavailable", Reason: "no_usage", LoginExpiresAt: &expiry},
 		},
 	}
 	for _, tc := range []struct {
@@ -162,6 +163,8 @@ func TestDispatchQuotaCLIFormats(t *testing.T) {
 				"--model", "work=chosen"}, tc.flags...))
 			assertQuotaExit(t, cmd.ExecuteContext(t.Context()), agentdispatch.ExitQuotaPartial)
 			assert.Equal(t, 1, calls)
+			assert.Equal(t, 1, strings.Count(out.String(), `"login_expires_at"`))
+			assert.Contains(t, out.String(), `"login_expires_at":"2027-01-15T08:00:00Z"`)
 			if tc.name != quotaFormatSummary {
 				expected, err := json.Marshal(response)
 				require.NoError(t, err)
@@ -176,6 +179,7 @@ func TestDispatchQuotaCLIFormats(t *testing.T) {
 					 "retryable":false,"blocked":null,"lockout_clears_at":null,
 					 "models":[{"id":"chosen","coverage":"complete","blocked":null,"lockout_clears_at":null}]},
 					{"selector":"personal","agent":"muse","status":"unavailable","reason":"no_usage","observed_at":null,
+					 "login_expires_at":"2027-01-15T08:00:00Z",
 					 "reauth_required":null,"retryable":false,"blocked":null,"lockout_clears_at":null}
 				]
 			}`, out.String())

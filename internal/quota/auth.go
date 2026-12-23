@@ -58,6 +58,7 @@ type credential struct {
 	refreshExpires *time.Time
 	refreshable    bool
 	renewalUnknown bool
+	loginExpires   *time.Time // Set by loadCredential.
 	identity       *Subscription
 	modelAuth      map[string]string
 	useCredits     *bool
@@ -92,6 +93,18 @@ func (c credential) authenticationFailure(reason string, now time.Time) failure 
 
 func (c credential) canRenew(now time.Time) bool {
 	return c.refreshable && (c.refreshExpires == nil || now.Before(*c.refreshExpires))
+}
+
+// loginDeadline returns when a person must sign in again, if known. A renewable
+// login ends at its renewal limit, or with an access token that outlives it.
+func (c credential) loginDeadline() *time.Time {
+	if c.renewalUnknown || c.refreshable && c.refreshExpires == nil {
+		return nil
+	}
+	if c.refreshable && (c.expires == nil || c.refreshExpires.After(*c.expires)) {
+		return c.refreshExpires
+	}
+	return c.expires
 }
 
 func missingCredentials() failure {
@@ -167,6 +180,7 @@ func loadCredential(ctx context.Context, req Request, source Source) (credential
 	if ctx.Err() != nil {
 		return credential{}, contextFailure(ctx)
 	}
+	auth.loginExpires = auth.loginDeadline()
 	return auth, fail
 }
 

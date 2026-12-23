@@ -995,6 +995,25 @@ and `output` with the `dispatch_` prefix. `reserve`, `start --reservation`,
 `al dispatch mcp-server`, which serves those tools over stdio, is a hidden entry
 point for generated client configuration, not a public command.
 
+## Subscription login expiration
+
+In `full` and `summary`, `al dispatch quota` reports `login_expires_at` (RFC 3339
+UTC) when the latest credential gives a deadline for signing in again. This
+includes renewed credentials and `no_usage` or `login_expired` results. Unknown
+deadlines are omitted. Check `status` and `reauth_required` for early revocation.
+
+With a refresh token, only Claude exposes a deadline (`refreshTokenExpiresAt`,
+when recorded, or the access token's `expiresAt` if that is later). It can
+survive token removal on a `loginEnded` record.
+For the other providers, a renewable login omits the field.
+
+Without a refresh token, the deadline is the token's own expiry when known.
+
+- Claude uses `expiresAt`. Externally supplied `CLAUDE_CODE_OAUTH_TOKEN` is excluded.
+- Codex uses the access token's JWT `exp` claim.
+- Antigravity uses `expiry` and Grok uses `expires_at`.
+- Muse uses `expires_at` or, if absent, JWT `exp`. Keychain logins are excluded.
+
 ## Forking a conversation
 
 Use `al dispatch fork <handle>` or MCP `dispatch_fork` to give a new prompt

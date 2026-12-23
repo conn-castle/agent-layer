@@ -117,6 +117,9 @@ type Result struct {
 	RetryAt      *time.Time    `json:"retry_at,omitempty"`
 	AccountCheck string        `json:"account_check"`
 	Subscription *Subscription `json:"subscription"`
+
+	// LoginExpiresAt is the known deadline for signing in again.
+	LoginExpiresAt *time.Time `json:"login_expires_at,omitempty"`
 	Admission
 	Pools            []Pool   `json:"pools"`
 	Models           []Model  `json:"models"`
@@ -285,6 +288,8 @@ func readSource(ctx context.Context, req Request, source Source, http *httpReade
 
 func readWithCredential(ctx context.Context, req Request, source Source, read reader, http *httpReader, result *Result) failure {
 	auth, fail := loadCredential(ctx, req, source)
+	// A renewal or an external rotation can replace the login even on failure.
+	defer func() { result.LoginExpiresAt = auth.loginExpires }()
 	if fail.status != "" {
 		return fail
 	}
@@ -303,15 +308,15 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 	if !fail.isAuth() || !fail.remote {
 		return fail
 	}
-	next, reload := updatedCredential(ctx, req, source, auth, http.now, false)
+	auth, rotated, reload := reloadCredential(ctx, req, source, auth, http.now, false)
 	if reload.status != "" {
 		return reload
 	}
-	if next.token == "" {
+	if !rotated {
 		if wasExpired || auth.native == nil || !auth.canRenew(http.now()) || fail.reauth != nil && *fail.reauth {
 			return fail
 		}
-		next, reload = renewCredential(ctx, req, source, auth, http.now)
+		auth, reload = renewCredential(ctx, req, source, auth, http.now)
 		if reload.status != "" {
 			if reload.reason == reasonAccessExpired && fail.reason != reasonAccessExpired {
 				fail.retryable = reload.retryable
@@ -321,8 +326,8 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 		}
 	}
 	*result = beforeRead
-	result.Subscription, result.modelAuth = next.identity, next.modelAuth
-	return read(ctx, http, next, result)
+	result.Subscription, result.modelAuth = auth.identity, auth.modelAuth
+	return read(ctx, http, auth, result)
 }
 
 type failure struct {

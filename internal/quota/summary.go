@@ -25,6 +25,8 @@ type summaryResult struct {
 	Retries      int        `json:"retries,omitempty"`
 	RetryAt      *time.Time `json:"retry_at,omitempty"`
 	AccountCheck string     `json:"account_check,omitempty"`
+
+	LoginExpiresAt *time.Time `json:"login_expires_at,omitempty"`
 	Admission
 	BlockReason  string         `json:"block_reason,omitempty"`
 	HighestUsage *summaryWindow `json:"highest_usage,omitempty"`
@@ -61,7 +63,7 @@ func (r Response) Summary(sources []Source) SummaryResponse {
 		row := summaryResult{
 			Selector: result.Selector, Agent: result.Agent, Status: result.Status, Reason: result.Reason,
 			ObservedAt: result.ObservedAt, Reauth: result.Reauth, Retryable: result.Retryable,
-			Retries: result.Retries, RetryAt: result.RetryAt,
+			Retries: result.Retries, RetryAt: result.RetryAt, LoginExpiresAt: result.LoginExpiresAt,
 		}
 		if result.AccountCheck != "not_requested" {
 			row.AccountCheck = result.AccountCheck
