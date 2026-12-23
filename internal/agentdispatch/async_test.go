@@ -578,7 +578,7 @@ func TestRunWorkerUnauthorizedOnlySupervisorTerminalizes(t *testing.T) {
 	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
 		t.Fatal(err)
 	}
-	if err := RunWorker(root, run.Record.ID, bytes.NewReader(nil)); err == nil {
+	if err := RunWorker(root, run.Record.ID, bytes.NewReader(nil), "dev"); err == nil {
 		t.Fatal("impostor worker reported success")
 	}
 	current, err := loadRunRecord(root, run.Record.ID)
@@ -592,7 +592,7 @@ func TestRunWorkerUnauthorizedOnlySupervisorTerminalizes(t *testing.T) {
 	if err := writeRunRecord(filepathForRun(root, current.ID), &current); err != nil {
 		t.Fatal(err)
 	}
-	if err := RunWorker(root, current.ID, bytes.NewReader(nil)); err == nil {
+	if err := RunWorker(root, current.ID, bytes.NewReader(nil), "dev"); err == nil {
 		t.Fatal("unauthorized recorded worker reported success")
 	}
 	current, err = loadRunRecord(root, current.ID)
@@ -652,7 +652,7 @@ func terminalConversationForAsyncTest(t *testing.T, root string) (*dispatchRun, 
 	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := persistConfirmedTermination(run.Dir); err != nil {
+	if _, err := persistConfirmedTermination(run.Dir, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := releaseConversation(root, run.Record); err != nil {

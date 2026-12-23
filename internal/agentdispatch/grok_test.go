@@ -131,7 +131,7 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 			if err := json.Unmarshal(started.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
-			err = RunWorker(root, result.InvocationID, gate)
+			err = RunWorker(root, result.InvocationID, gate, "dev")
 			if mode == "success" && err != nil {
 				t.Fatal(err)
 			}

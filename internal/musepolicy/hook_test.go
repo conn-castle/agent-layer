@@ -68,6 +68,26 @@ func TestMCPHookRereadsModeEnablementAndClients(t *testing.T) {
 	require.NotContains(t, out.String(), `"allow"`)
 }
 
+func TestAllowMCPServersApprovesOnlyNamedServers(t *testing.T) {
+	for _, tc := range []struct {
+		event, tool string
+		allowed     bool
+	}{
+		{"PermissionRequest", "mcp__demo__read", true}, {"PermissionRequest", "mcp__second__read", true},
+		{"PermissionRequest", "mcp__demo_extra__read", false}, {"PermissionRequest", "mcp__other__read", false},
+		{"PermissionRequest", "bash", false}, {"PreToolUse", "mcp__demo__read", false},
+	} {
+		data, err := json.Marshal(map[string]string{"hook_event_name": tc.event, "tool_name": tc.tool})
+		require.NoError(t, err)
+		var out bytes.Buffer
+		require.NoError(t, AllowMCPServers([]string{"demo", "second"}, bytes.NewReader(data), &out))
+		require.Equal(t, tc.allowed, strings.Contains(out.String(), `"allow"`), tc.tool)
+	}
+	var out bytes.Buffer
+	require.Error(t, AllowMCPServers([]string{"demo"}, strings.NewReader(`{} {}`), &out))
+	require.Empty(t, out.String())
+}
+
 func TestMCPNamespacesRejectAmbiguousGrants(t *testing.T) {
 	enabled := true
 	for _, ids := range [][]string{{"a-b", "a_b"}, {"agent_layer"}, {"a__b"}, {"a.b"}, {"a_"}, {"_a"}, {"a-"}, {"-a"}} {

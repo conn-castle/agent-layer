@@ -59,7 +59,7 @@ func TestPublishedInvocationIsExecutedExactlyOnceByItsWorker(t *testing.T) {
 		t.Fatalf("Start did not publish a worker request for the handle it returned: %v", err)
 	}
 
-	if err := RunWorker(root, runID, gate); err != nil {
+	if err := RunWorker(root, runID, gate, "dev"); err != nil {
 		t.Fatalf("authorized worker failed to execute its published invocation: %v", err)
 	}
 	record, err := loadRunRecord(root, runID)
@@ -103,7 +103,7 @@ func TestPublishedInvocationIsExecutedExactlyOnceByItsWorker(t *testing.T) {
 	if err := replayGateWrite.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := RunWorker(root, runID, replayGateRead); err == nil {
+	if err := RunWorker(root, runID, replayGateRead, "dev"); err == nil {
 		t.Fatal("a consumed invocation was executed a second time")
 	}
 	after, err := os.ReadFile(providerLog) // #nosec G304 -- test-owned path.
@@ -148,7 +148,7 @@ func TestWorkerRejectsAnInvocationItWasNotPreparedFor(t *testing.T) {
 	if err := gateWrite.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := RunWorker(root, run.Record.ID, gateRead); err == nil {
+	if err := RunWorker(root, run.Record.ID, gateRead, "dev"); err == nil {
 		t.Fatal("worker executed a request prepared for another project")
 	}
 	record, err := loadRunRecord(root, run.Record.ID)

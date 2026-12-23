@@ -131,6 +131,25 @@ func TestDispatchStartMaxDepthFlagValidation(t *testing.T) {
 	}
 }
 
+func TestDispatchSandboxFlagValidation(t *testing.T) {
+	newReservationTestRepo(t, "")
+	t.Setenv(clients.EnvDispatchActive, "0")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		// An explicitly empty value (such as an unset shell variable) never falls back to host.
+		{[]string{"start", "--agent", "codex", "--sandbox=", "--prompt", "Review"}, "--sandbox cannot be empty"},
+		{[]string{"continue", "missing", "--sandbox=", "--prompt", "Review"}, "--sandbox cannot be empty"},
+		{[]string{"start", "--agent", "codex", "--sandbox=vm", "--prompt", "Review"}, `invalid sandbox "vm"`},
+	} {
+		_, stderr, code := runDispatchCLI(t, tc.args...)
+		if code != agentdispatch.ExitUsage || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%v: exit code = %d, stderr = %q, want usage error %q", tc.args, code, stderr, tc.want)
+		}
+	}
+}
+
 func TestDispatchCLIBlocksMutatingOpsAtCapAndAllowsReadOnly(t *testing.T) {
 	newReservationTestRepo(t, "")
 	t.Setenv(clients.EnvDispatchActive, "0")

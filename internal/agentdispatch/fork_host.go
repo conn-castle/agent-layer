@@ -188,7 +188,7 @@ func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd str
 	if _, err := rpc(1, "initialize", map[string]any{jsonClientInfoKey: map[string]string{"name": "agent_layer", jsonVersionKey: "1"}}); err != nil {
 		return "", err
 	}
-	if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, jsonMethodKey: "initialized"}); err != nil {
+	if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, jsonMethodKey: rpcInitializedMethod}); err != nil {
 		return "", err
 	}
 	raw, err := rpc(2, "thread/fork", map[string]any{jsonThreadIDKey: source.SessionID, "lastTurnId": source.Checkpoint, jsonCWDKey: cwd, "excludeTurns": true})

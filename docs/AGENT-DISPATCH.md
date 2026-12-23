@@ -138,7 +138,7 @@ al dispatch start --agent <agent> [--model <model>] \
   [--reasoning-effort <effort>] [--role <role>] [--skill <skill>] \
   [--allow-skill <name>... | --no-skills] \
   [--max-depth <N>] [--reservation <handle>] [--mcp-config <path>]... \
-  (--prompt <text> | --prompt-file <path>)
+  [--sandbox host|isolated] (--prompt <text> | --prompt-file <path>)
 
 al dispatch wait <handle-or-invocation-id> [--condition terminal|termination_confirmed]
 
@@ -147,7 +147,7 @@ al dispatch inspect <handle-or-invocation-id>
 al dispatch output <handle-or-invocation-id> --artifact final_answer|events [--offset <next_offset> | --tail]
 
 al dispatch continue [--reservation <invocation-id>] [<handle>] \
-  (--prompt <text> | --prompt-file <path>)
+  [--sandbox host|isolated] (--prompt <text> | --prompt-file <path>)
 
 al dispatch fork <handle> [--from-invocation <invocation-id>] \
   (--prompt <text> | --prompt-file <path>)
@@ -407,6 +407,60 @@ state under the main checkout's `.agent-layer/state/`.
 - Linked worktrees run full sync on first use. Later launches and dispatches automatically refresh instruction shims and skill roots when User Config changes. Run `al sync` in the worktree to apply changes from the main checkout and refresh other generated files. Dispatch from a subdirectory reuses the canonical skill projections at the workspace root. Per-session filters and `--skill` validation use those same projections.
 - **Main checkout unchanged:** When `ConfigRoot == WorkspaceRoot`, dispatch
   keeps automatic workspace sync on every `start` and `continue`.
+
+## Isolated sandbox
+
+All five agents support `al dispatch start --sandbox isolated` on macOS and
+Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
+`--sandbox`. Empty values are rejected. MCP `dispatch_start` always uses the host.
+
+### Prerequisites
+
+- Run a local Docker daemon. Agent Layer rejects `tcp://` and `ssh://` in
+  `DOCKER_HOST`. Check `al dispatch options` for `sandboxes.host` and
+  `sandboxes.isolated`. Each reports `supported` and a `reason` if unavailable.
+  The isolated check covers only the Docker daemon, not the other prerequisites
+  below. MCP `dispatch_options` omits `sandboxes`.
+- Sign in to the provider on the host with a subscription. API keys, custom
+  endpoints, and expired or nearly expired logins are rejected. Only the
+  short-lived login reaches the temporary home. Refresh tokens and other
+  accounts stay on the host.
+- First use downloads the pinned provider CLI, verifies its SHA-256 and builds
+  a local image independently of the host CLI. With `AL_NO_NETWORK`, missing
+  artifacts cause an error. Development builds need `AL_ISOLATED_BRIDGE_BIN`
+  pointing to a Linux `al` binary unless already running on Linux with the
+  daemon's architecture.
+
+### What the provider can access
+
+The container runs as a non-root user with a read-only root filesystem, all
+capabilities dropped and `--network none`. A host proxy permits HTTPS only to
+the provider's API host. The workspace starts empty. The repository, host
+home and host environment stay outside the container.
+
+Built-in shell, file, web and subagent tools are disabled. Project approvals,
+commands, MCP servers, instructions, memory and hooks do not apply.
+**Only attach trusted servers with `--mcp-config`.** Their tools are the only
+ones available, and the servers run on the host through the usual session wrapper.
+
+Use `--allow-skill` to include specific skills, including any named by `--skill`.
+Codex and Muse receive each skill's `SKILL.md` inline. Other providers load
+the skills from the temporary home.
+Continuation skips skills removed from the repository.
+
+### Continuation
+
+CLI and MCP continuations keep the original sandbox. The optional
+`al dispatch continue --sandbox` assertion rejects a mismatch. Isolated
+conversations cannot fork.
+
+Claude, Antigravity, Grok and Muse persist only conversation state under
+`.agent-layer/state/isolated-sessions/`. Codex runs one ephemeral app-server
+thread with dynamic session tools. Its `continue` fails with exit code 69.
+Start a new conversation for the next turn.
+
+Cancellation and termination checks cover every container labeled for the
+invocation, including Muse's offline `muse serve` helper.
 
 ## States
 
@@ -936,8 +990,8 @@ Use a build that supports normalized usage to inspect those invocations or
 continue their conversations. Save any needed results before rolling back.
 
 The MCP surface exposes `options`, `start`, `wait`, `continue`, `fork`, `cancel`, `inspect`,
-and `output` with the `dispatch_` prefix. `reserve` and `start --reservation`
-are CLI only.
+and `output` with the `dispatch_` prefix. `reserve`, `start --reservation`,
+`--sandbox`, and the `sandboxes` options field are CLI only.
 `al dispatch mcp-server`, which serves those tools over stdio, is a hidden entry
 point for generated client configuration, not a public command.
 

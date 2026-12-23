@@ -76,6 +76,7 @@ Start independent conversations for parallel work. When a completed specialist n
 - [CLI commands](#cli-commands)
 - [Session-scoped MCP servers](#session-scoped-mcp-servers)
 - [Session-scoped skills](#session-scoped-skills)
+- [Isolated sandbox](#isolated-sandbox)
 - [Subscription quota](#subscription-quota)
 - [Conversation lifecycle](#conversation-lifecycle)
 - [Results and errors](#results-and-errors)
@@ -183,6 +184,7 @@ al dispatch start --agent codex \
   [--max-depth <N>] \
   [--reservation <handle>] \
   [--mcp-config <path>]... \
+  [--sandbox host|isolated] \
   (--prompt <text> | --prompt-file <path>)
 
 al dispatch wait <handle-or-invocation-id>
@@ -192,6 +194,7 @@ al dispatch inspect <handle-or-invocation-id>
 al dispatch output <handle-or-invocation-id> --artifact final_answer
 
 al dispatch continue [--reservation <invocation-id>] [<handle>] \
+  [--sandbox host|isolated] \
   (--prompt <text> | --prompt-file <path>)
 
 al dispatch fork <handle> [--from-invocation <invocation-id>] \
@@ -235,6 +238,20 @@ Restrict which effective skills a conversation loads without modifying shared ch
 - **Specific skills:** pass repeatable `--allow-skill <name>` on the CLI (mutually exclusive with `--no-skills`), or `"allowed_skills": ["skill-a", "skill-b"]` in MCP.
 
 `start` validates allowlisted names against effective skills before launch (and rejects `--skill <name>` if excluded by the session skill scope). The scope is persisted on the conversation and reused on every `continue` without rechecking skills removed later (if a previously allowlisted skill is later removed from the composed configuration, any leftover stale projection stays disabled on `continue`), across all five dispatch providers (`codex`, `claude`, `muse`, `grok`, and `antigravity`), reported via `session_skills.supported` in `options`. See [session-scoped skills](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#session-scoped-skills).
+
+### Isolated sandbox
+
+All five agents support `al dispatch start --sandbox isolated` on macOS and Linux. The default, `--sandbox host`, needs no Docker. The flag is CLI-only and rejects empty values. MCP `dispatch_start` always uses the host.
+
+- Run a local Docker daemon and sign in with a provider subscription. Agent Layer rejects `tcp://` and `ssh://` in `DOCKER_HOST`, API keys, custom endpoints and expired or nearly expired logins.
+- Check `al dispatch options` for `sandboxes.host` and `sandboxes.isolated`. Each reports `supported` and a `reason` if unavailable. The isolated check covers only the Docker daemon. MCP `dispatch_options` omits `sandboxes`.
+- First use downloads and verifies the pinned provider CLI and builds a local image. Only the short-lived login reaches the temporary home.
+
+The container starts with an empty workspace and no network. A host proxy allows HTTPS only to the provider's API host. The repository, host home and environment stay outside. Built-in tools, project approvals, instructions, memory and hooks are disabled. Only skills named with `--allow-skill` are available.
+
+**Only attach trusted servers with `--mcp-config`.** Their tools are the only ones available, and the servers run on the host.
+
+CLI and MCP continuations keep the original sandbox. An optional `--sandbox` on `continue` rejects a mismatch. Claude, Antigravity, Grok and Muse persist conversation history on the host. Codex is single-turn, so start a new conversation instead of continuing. Isolated conversations cannot fork.
 
 ### Subscription quota
 

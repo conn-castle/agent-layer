@@ -142,17 +142,37 @@ func readMuseRecoveryBaseline(command providerCommand, root string, read museBas
 	}
 }
 
-func readMuseRecoveryBaselineOnce(command providerCommand, root string, read museBaselineRead) (*museRecoveryBaseline, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), read.timeout)
-	defer cancel()
-	// The deadline is enforced by the watcher goroutine and Kill below, not by this context.
-	// #nosec G204 -- already resolved, version-checked provider executable.
-	cmd := exec.CommandContext(context.Background(), command.Path, "serve")
+// newMuseServeCommand returns an unstarted `muse serve` for the dispatch,
+// attached to a freshly created offline helper container when the dispatch is
+// isolated. Cancelling ctx kills the started process; release removes any
+// helper container after it exits.
+func newMuseServeCommand(ctx context.Context, command providerCommand, root string) (*exec.Cmd, func() error, error) {
+	if command.Isolated != nil {
+		return isolatedMuseServeCommand(ctx, command, root)
+	}
+	// #nosec G204 -- command.Path is the already resolved, version-checked Muse binary.
+	cmd := exec.CommandContext(ctx, command.Path, "serve")
 	cmd.Dir = command.WorkDir
 	if cmd.Dir == "" {
 		cmd.Dir = root
 	}
 	cmd.Env = command.Env
+	return cmd, func() error { return nil }, nil
+}
+
+func readMuseRecoveryBaselineOnce(command providerCommand, root string, read museBaselineRead) (baseline *museRecoveryBaseline, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), read.timeout)
+	defer cancel()
+	// The deadline is enforced by the watcher goroutine and Kill below, not by this context.
+	cmd, release, err := newMuseServeCommand(context.Background(), command, root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if releaseErr := release(); releaseErr != nil {
+			baseline, err = nil, errors.Join(err, fmt.Errorf("remove isolated muse serve container: %w", releaseErr))
+		}
+	}()
 	// A file needs no exec copy goroutine, so a descendant holding stderr never
 	// delays this read. Only this attempt's bytes are scanned on failure.
 	stderr, stderrStart := openMuseBaselineStderr(read.stderrPath)
@@ -187,7 +207,7 @@ func readMuseRecoveryBaselineOnce(command providerCommand, root string, read mus
 		case <-done:
 		}
 	}()
-	baseline, err := queryMuseRecoveryBaseline(json.NewEncoder(stdin), json.NewDecoder(stdout), command.SessionID)
+	baseline, err = queryMuseRecoveryBaseline(json.NewEncoder(stdin), json.NewDecoder(stdout), command.SessionID)
 	close(done)
 	<-watched
 	timedOut := deadlineClosed.Load() && errors.Is(err, os.ErrClosed)
@@ -381,7 +401,7 @@ func initializeMuseRPC(encoder *json.Encoder, decoder *json.Decoder) error {
 	if err := json.Unmarshal(frame.Result, &initialized); err != nil || initialized.Schema.Version != 1 {
 		return errors.New("initialize Muse session observer: unsupported protocol response")
 	}
-	return encoder.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, jsonMethodKey: "initialized", jsonParamsKey: map[string]any{}})
+	return encoder.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, jsonMethodKey: rpcInitializedMethod, jsonParamsKey: map[string]any{}})
 }
 
 // The view fold can lag runtime linkage after a crash. Retained root evidence

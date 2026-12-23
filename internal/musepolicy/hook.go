@@ -45,22 +45,56 @@ func MCPPrefixesForIDs(ids []string) ([]string, error) {
 	return prefixes, nil
 }
 
-// HandleMCP reloads canonical policy for every request, including in sessions
-// whose native hook registration predates a sync. Native denies take precedence.
-func HandleMCP(root string, input io.Reader, output io.Writer) error {
-	var event struct {
-		Event     string `json:"hook_event_name"`
-		Tool      string `json:"tool_name"`
-		CWD       string `json:"cwd"`
-		SessionID string `json:"session_id"`
-	}
+type permissionRequestEvent struct {
+	Event     string `json:"hook_event_name"`
+	Tool      string `json:"tool_name"`
+	CWD       string `json:"cwd"`
+	SessionID string `json:"session_id"`
+}
+
+// decodePermissionRequest accepts exactly one JSON object.
+func decodePermissionRequest(input io.Reader) (permissionRequestEvent, error) {
+	var event permissionRequestEvent
 	dec := json.NewDecoder(input)
 	if err := dec.Decode(&event); err != nil {
-		return fmt.Errorf("decode Muse permission request: %w", err)
+		return permissionRequestEvent{}, fmt.Errorf("decode Muse permission request: %w", err)
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		return fmt.Errorf("muse permission request must contain one JSON object")
+		return permissionRequestEvent{}, fmt.Errorf("muse permission request must contain one JSON object")
+	}
+	return event, nil
+}
+
+func allowDecision() map[string]any {
+	return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": permissionRequest, "decision": map[string]any{"behavior": policyAllow}}}
+}
+
+// AllowMCPServers answers one Muse permission request, allowing only tools in
+// the native namespaces of the given MCP server IDs. Isolated dispatch uses it
+// inside the container, where no project policy exists.
+func AllowMCPServers(ids []string, input io.Reader, output io.Writer) error {
+	prefixes, err := MCPPrefixesForIDs(ids)
+	if err != nil {
+		return err
+	}
+	event, err := decodePermissionRequest(input)
+	if err != nil {
+		return err
+	}
+	response := map[string]any{}
+	if event.Event == permissionRequest && matchesAllowedMCPTool(event.Tool, prefixes) {
+		response = allowDecision()
+	}
+	return json.NewEncoder(output).Encode(response)
+}
+
+// HandleMCP reloads canonical policy for every request, including in sessions
+// whose native hook registration predates a sync. Native denies take precedence.
+func HandleMCP(root string, input io.Reader, output io.Writer) error {
+	event, err := decodePermissionRequest(input)
+	if err != nil {
+		return err
 	}
 	response := map[string]any{}
 	if event.Event != permissionRequest || !strings.HasPrefix(event.Tool, "mcp__") {
@@ -104,9 +138,6 @@ func HandleMCP(root string, input io.Reader, output io.Writer) error {
 	}
 	if !config.IsAgentEnabled(cfg.Agents.Muse.Enabled) {
 		return json.NewEncoder(output).Encode(response)
-	}
-	allowDecision := func() map[string]any {
-		return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": permissionRequest, "decision": map[string]any{"behavior": policyAllow}}}
 	}
 	if projection.BuildApprovals(*cfg, nil).AllowMCP {
 		prefixes, err := MCPPrefixes(*cfg)

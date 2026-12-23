@@ -40,6 +40,51 @@ func captureCodexUsageBaseline(command providerCommand, runDir string) *codexUsa
 	return nil
 }
 
+// codexUsageAccumulator tracks Codex's cumulative token snapshots and prices
+// each per-request delta, for both rollout files and the app-server stream.
+type codexUsageAccumulator struct {
+	table        pricing.Table
+	cost         pricing.CodexCost
+	total        *pricing.CodexTokens
+	unpriced     bool
+	pricedInput  int
+	pricedCached int
+	pricedOutput int
+}
+
+func newCodexUsageAccumulator(baseline *pricing.CodexTokens) codexUsageAccumulator {
+	table, _ := pricing.Load()
+	return codexUsageAccumulator{table: table, total: baseline}
+}
+
+// record applies one token snapshot and reports whether it was new. Codex
+// repeats its latest snapshot, including when a session resumes.
+func (a *codexUsageAccumulator) record(model string, total, last *pricing.CodexTokens) bool {
+	if total == nil || (a.total != nil && total.RequestKey() == a.total.RequestKey()) {
+		return false
+	}
+	a.total = total
+	if last == nil || last.InputTokens == nil || last.CachedInputTokens == nil || last.OutputTokens == nil ||
+		a.cost.AddRequest(a.table, "dispatch", model, *last) != nil {
+		a.unpriced = true
+		return true
+	}
+	a.pricedInput += *last.InputTokens
+	a.pricedCached += *last.CachedInputTokens
+	a.pricedOutput += *last.OutputTokens
+	return true
+}
+
+func (a *codexUsageAccumulator) usage(tokens pricing.CodexTokens, model string) *Usage {
+	usage := &Usage{Tokens: tokens.Tokens(), Model: model}
+	// Estimate only when the priced requests account for the reported totals.
+	if !a.unpriced && matchesCount(tokens.InputTokens, a.pricedInput) &&
+		matchesCount(tokens.CachedInputTokens, a.pricedCached) && matchesCount(tokens.OutputTokens, a.pricedOutput) {
+		usage.EstimatedCostUSD = new(a.cost.Range().Midpoint())
+	}
+	return usage
+}
+
 // collectCodexUsage reads the token counts an invocation appended to its
 // session rollout. A resumed invocation without a baseline reports no usage,
 // because the session counters include earlier invocations.
@@ -58,38 +103,27 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline *code
 		}
 	}
 
-	table, _ := pricing.Load()
-	var cost pricing.CodexCost
-	var pricedInput, pricedCached, pricedOutput int
-	priced := true
-	total, model := start.tokens, cmp.Or(start.model, command.Model)
+	acc := newCodexUsageAccumulator(start.tokens)
+	model := cmp.Or(start.model, command.Model)
 	var usageModel string
 	_, err := readCodexRollout(start.path, start.offset, &run.checkpoint, func(observedModel string, count pricing.CodexTokenCount) {
-		// Codex repeats its latest snapshot, including when a session resumes.
-		if total != nil && count.Total.RequestKey() == total.RequestKey() {
+		first := acc.total == start.tokens
+		nextModel := cmp.Or(observedModel, model)
+		if !acc.record(nextModel, count.Total, count.Last) {
 			return
 		}
-		model = cmp.Or(observedModel, model)
-		if total == start.tokens {
+		model = nextModel
+		if first {
 			usageModel = model
 		} else if usageModel != model {
 			usageModel = ""
 		}
-		total = count.Total
-		request := count.Last
-		if request == nil || request.InputTokens == nil || request.CachedInputTokens == nil || request.OutputTokens == nil ||
-			cost.AddRequest(table, "dispatch", model, *request) != nil {
-			priced = false
-			return
-		}
-		pricedInput += *request.InputTokens
-		pricedCached += *request.CachedInputTokens
-		pricedOutput += *request.OutputTokens
 	})
 	if err != nil {
 		appendWorkerLog(run.Dir, "dispatch: read Codex usage: "+err.Error())
 		return nil
 	}
+	total := acc.total
 	if total == start.tokens {
 		return nil
 	}
@@ -107,13 +141,7 @@ func collectCodexUsage(command providerCommand, run *dispatchRun, baseline *code
 			ReasoningOutputTokens: countDelta(before.ReasoningOutputTokens, total.ReasoningOutputTokens),
 		}
 	}
-	usage := &Usage{Tokens: tokens.Tokens(), Model: usageModel}
-	// Estimate only when the priced requests account for the reported totals.
-	if priced && matchesCount(tokens.InputTokens, pricedInput) &&
-		matchesCount(tokens.CachedInputTokens, pricedCached) && matchesCount(tokens.OutputTokens, pricedOutput) {
-		usage.EstimatedCostUSD = new(cost.Range().Midpoint())
-	}
-	return usage
+	return acc.usage(tokens, usageModel)
 }
 
 func matchesCount(count *int, expected int) bool {

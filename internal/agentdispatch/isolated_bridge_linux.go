@@ -9,8 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/conn-castle/agent-layer/internal/musepolicy"
 )
 
 func isolatedBridgeExecutable() (string, error) {
@@ -38,8 +41,16 @@ func RunIsolatedBridge(ctx context.Context, args []string, stderr io.Writer) int
 	if len(args) == 2 && args[0] == "--mcp-socket" && args[1] != "" {
 		return runIsolatedMCPSocketRelay(ctx, args[1], os.Stdin, os.Stdout, stderr)
 	}
+	if len(args) == 2 && args[0] == isolatedBridgeMuseMCPAllowFlag {
+		// Muse runs this as its PermissionRequest hook.
+		if err := musepolicy.AllowMCPServers(strings.Split(args[1], ","), os.Stdin, os.Stdout); err != nil {
+			_, _ = fmt.Fprintf(stderr, "answer Muse permission request: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	if len(args) != 0 {
-		_, _ = fmt.Fprintf(stderr, "usage: %s [--mcp-socket <path>]\n", IsolatedBridgeCommand)
+		_, _ = fmt.Fprintf(stderr, "usage: %s [--mcp-socket <path> | %s <servers>]\n", IsolatedBridgeCommand, isolatedBridgeMuseMCPAllowFlag)
 		return 2
 	}
 	transport, err := openNonblockingBridgeStdio(os.Stdin, os.Stdout)
@@ -56,6 +67,7 @@ func defaultIsolatedBridgeConfig() isolatedBridgeConfig {
 		WorkDir:         isolatedContainerWorkspaceDir,
 		SessionMountDir: isolatedContainerSessionDir,
 		MCPSocketDir:    isolatedContainerMCPDir,
+		HomeSeedDir:     isolatedContainerConfigDir + "/" + isolatedHomeSeedSubdir,
 	}
 }
 

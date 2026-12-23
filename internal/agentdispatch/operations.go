@@ -225,7 +225,7 @@ func Cancel(request CancelRequest) error {
 			return loadErr
 		}
 	}
-	record, ownedGroup, alreadyConfirmedCancelled, err := beginCancellationEnv(request.Root, record.ID, request.Env)
+	record, ownedGroup, alreadyConfirmedCancelled, err := beginCancellation(request.Root, record.ID, request.Env)
 	if err != nil {
 		return err
 	}
@@ -254,7 +254,7 @@ func Cancel(request CancelRequest) error {
 		terminateErr = errors.Join(terminateErr, sessionMCPErr)
 	}
 	confirm := terminateErr == nil
-	updated, persistErr := persistTerminationEvidenceEnv(runDir, request.Env, terminateErr, confirm)
+	updated, persistErr := persistTerminationEvidence(runDir, request.Env, terminateErr, confirm)
 	if persistErr != nil {
 		return persistErr
 	}
@@ -264,7 +264,7 @@ func Cancel(request CancelRequest) error {
 			_ = writeJSONResult(writerOrDiscard(request.Stdout), publicResult(request.Root, record))
 			return wrapExitError(ExitTargetFailure, "cancel dispatch process group", terminateErr)
 		}
-		record, persistErr = persistTerminationEvidenceEnv(runDir, request.Env, terminateErr, true)
+		record, persistErr = persistTerminationEvidence(runDir, request.Env, terminateErr, true)
 		if persistErr != nil {
 			return persistErr
 		}
@@ -291,11 +291,7 @@ func Cancel(request CancelRequest) error {
 // worker can update process identity at the same time as a caller cancels, so
 // a separate read followed by writeRunRecord would expose that routine race as
 // an unavailable dispatch command instead of a cancellation result.
-func beginCancellation(root string, id string) (RunRecord, *ownedProviderProcessGroup, bool, error) {
-	return beginCancellationEnv(root, id, nil)
-}
-
-func beginCancellationEnv(root string, id string, env []string) (RunRecord, *ownedProviderProcessGroup, bool, error) {
+func beginCancellation(root string, id string, env []string) (RunRecord, *ownedProviderProcessGroup, bool, error) {
 	var record RunRecord
 	var ownedGroup *ownedProviderProcessGroup
 	alreadyConfirmedCancelled := false

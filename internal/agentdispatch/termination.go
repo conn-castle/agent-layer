@@ -46,11 +46,23 @@ func (r RunRecord) promptDelivery() string {
 		return promptNotDelivered
 	}
 	if r.PromptDelivery == promptNotDelivered && (r.beforeLaunch() ||
-		(r.ProviderLaunchIntent && (usesACP(r.Agent) || r.usesForkHost())) ||
+		(r.ProviderLaunchIntent && (r.usesPromptFence() || r.usesForkHost())) ||
 		r.preExecutionProviderRejection()) {
 		return promptNotDelivered
 	}
 	return statusUnknown
+}
+
+// Codex isolatedDynamicTools threads are ephemeral: no rollout is persisted,
+// so a turn can never be resumed.
+func (r RunRecord) isEphemeralIsolatedCodex() bool {
+	return r.Agent == AgentCodex && r.Sandbox == SandboxIsolated
+}
+
+// usesPromptFence reports providers that record their session and submit the
+// prompt under one fence, so an unrecorded session means no prompt was sent.
+func (r RunRecord) usesPromptFence() bool {
+	return usesACP(r.Agent) || r.isEphemeralIsolatedCodex()
 }
 
 // Only the durable mapping still bound to this invocation can corroborate
@@ -64,7 +76,7 @@ func (r RunRecord) mappedSessionID(root string) string {
 }
 
 func (r RunRecord) confirmedSessionID(root string) string {
-	if r.NotResumable || r.freshRetryAllowed() {
+	if r.NotResumable || r.isEphemeralIsolatedCodex() || r.freshRetryAllowed() {
 		return ""
 	}
 	if r.ProviderSessionID != "" {
@@ -74,9 +86,8 @@ func (r RunRecord) confirmedSessionID(root string) string {
 	// fresh mappings held unconfirmed IDs and never qualify.
 	legacy := r.PromptDelivery == "" && (r.Mode == dispatchModeResume || r.State == dispatchStateCompleted)
 	// A direct provider's worker can stop after publishing a validated
-	// session but before recording it. ACP records both under the prompt
-	// fence, so its unrecorded session means the prompt was never sent.
-	unrecorded := r.PromptDelivery == statusUnknown && r.ProviderLaunchIntent && !usesACP(r.Agent)
+	// session but before recording it.
+	unrecorded := r.PromptDelivery == statusUnknown && r.ProviderLaunchIntent && !r.usesPromptFence()
 	if legacy || unrecorded {
 		return r.mappedSessionID(root)
 	}
@@ -252,11 +263,7 @@ func applyTerminationEvidenceInDirEnv(dir string, env []string, record *RunRecor
 	applyTerminationObservation(record, observation, attemptErr)
 }
 
-func persistTerminationEvidence(dir string, attemptErr error, confirm bool) (RunRecord, error) {
-	return persistTerminationEvidenceEnv(dir, nil, attemptErr, confirm)
-}
-
-func persistTerminationEvidenceEnv(dir string, env []string, attemptErr error, confirm bool) (RunRecord, error) {
+func persistTerminationEvidence(dir string, env []string, attemptErr error, confirm bool) (RunRecord, error) {
 	now := time.Now().UTC()
 	return updateRunEvidence(dir, func(current *RunRecord) error {
 		applyTerminationEvidenceInDirEnv(dir, env, current, attemptErr, confirm, now)
@@ -264,12 +271,8 @@ func persistTerminationEvidenceEnv(dir string, env []string, attemptErr error, c
 	})
 }
 
-func persistConfirmedTermination(dir string) (RunRecord, error) {
-	return persistTerminationEvidence(dir, nil, true)
-}
-
-func persistConfirmedTerminationEnv(dir string, env []string) (RunRecord, error) {
-	return persistTerminationEvidenceEnv(dir, env, nil, true)
+func persistConfirmedTermination(dir string, env []string) (RunRecord, error) {
+	return persistTerminationEvidence(dir, env, nil, true)
 }
 
 func releaseIfConfirmed(root string, record RunRecord) error {

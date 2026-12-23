@@ -429,7 +429,7 @@ func TestMCPContinueStartsTheNextInvocation(t *testing.T) {
 	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := persistConfirmedTermination(run.Dir); err != nil {
+	if _, err := persistConfirmedTermination(run.Dir, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := releaseConversation(root, run.Record); err != nil {

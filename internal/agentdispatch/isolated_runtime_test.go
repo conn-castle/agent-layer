@@ -18,9 +18,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/quota"
@@ -162,7 +165,10 @@ printf 'prompt=%%s|cred=%%s|link=%%s|mcp=%%s\n' "$prompt" "$cred" "$link" "$mcp"
 exit 7
 `, selfExe, sockPath))
 
-	cfg := isolatedBridgeConfig{HomeDir: homeDir, WorkDir: dir, SessionMountDir: sessDir, MCPSocketDir: mcpDir, ProxyListenAddr: "127.0.0.1:0"}
+	// The first launch seeds the provider home from the staged read-only tree.
+	seedDir := filepath.Join(dir, "seed")
+	writeTestFile(t, filepath.Join(seedDir, ".claude", "skills", "seeded.md"), "seed", 0o600)
+	cfg := isolatedBridgeConfig{HomeDir: homeDir, HomeSeedDir: seedDir, WorkDir: dir, SessionMountDir: sessDir, MCPSocketDir: mcpDir, ProxyListenAddr: "127.0.0.1:0"}
 	start := func(handshake isolatedBridgeHandshake, wrapper string) (*os.File, func() int) {
 		t.Helper()
 		client, server := net.Pipe()
@@ -208,6 +214,10 @@ exit 7
 	if string(out) != want {
 		t.Fatalf("bridge output = %q, want %q", string(out), want)
 	}
+	if got := readTestFile(t, filepath.Join(homeDir, ".claude", "skills", "seeded.md")); got != "seed" {
+		t.Fatalf("seeded home file = %q", got)
+	}
+	cfg.HomeSeedDir = ""
 	info, err := os.Stat(filepath.Join(homeDir, ".claude", ".credentials.json"))
 	mustNoErr(t, err)
 	if info.Mode().Perm() != 0o600 {
@@ -366,14 +376,14 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	// Configured reasoning_effort is preserved even when agent_specific.effortLevel is present.
 	project.Config.Agents.Claude.ReasoningEffort = "high"
 	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{"effortLevel": "medium"}
-	cmd, err := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), childEnv, []byte("hello"), "claude-sonnet", "", false, dispatchModeFresh, "sess-1", sessionOverrides{MCP: []SessionMCPServer{mcpSrv}}, run, img, cred)
+	cmd, err := buildIsolatedProviderCommand(claudeTarget, project, root, os.Environ(), childEnv, []byte("hello"), "claude-sonnet", "", false, dispatchModeFresh, "sess-1", sessionOverrides{MCP: []SessionMCPServer{mcpSrv}}, run, img, cred)
 	mustNoErr(t, err)
 	if !slices.Contains(cmd.Isolated.HostMCPEnv, "AL_RUN_ID="+run.Record.ID) {
 		t.Fatalf("HostMCPEnv missing AL_RUN_ID from childEnv")
 	}
 	// Shared validation rejects oversized prompts on the isolated path.
 	requireDispatchExitCode(t, func() error {
-		_, err := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), childEnv, make([]byte, MaxStdinPromptBytes+1), "", "", false, dispatchModeFresh, "sess-1", sessionOverrides{}, run, img, cred)
+		_, err := buildIsolatedProviderCommand(claudeTarget, project, root, os.Environ(), childEnv, make([]byte, MaxStdinPromptBytes+1), "", "", false, dispatchModeFresh, "sess-1", sessionOverrides{}, run, img, cred)
 		return err
 	}(), ExitUsage)
 	// Docker --mount CSV quotes the full key=value field when paths contain commas or quotes.
@@ -425,25 +435,307 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 			t.Fatalf("docker create args missing %q: %s", want, createStr)
 		}
 	}
-	if strings.Contains(createStr, "/workspace/.claude/skills") {
-		t.Fatalf("unexpected skills mount without --allow-skill: %s", createStr)
+	if strings.Contains(createStr, "dst=/workspace/") {
+		t.Fatalf("unexpected workspace mount: %s", createStr)
 	}
 
-	// Resume with --allow-skill mounts only allowlisted skills read-only and uses --setting-sources project.
-	cmd2, err := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), childEnv, []byte("turn2"), "", "", true, dispatchModeResume, "sess-1", sessionOverrides{Skills: skillListPtr("allowed-skill")}, run, img, cred)
+	// Resume with --allow-skill seeds only allowlisted skills into the home and uses --setting-sources user.
+	cmd2, err := buildIsolatedProviderCommand(claudeTarget, project, root, os.Environ(), childEnv, []byte("turn2"), "", "", true, dispatchModeResume, "sess-1", sessionOverrides{Skills: skillListPtr("allowed-skill")}, run, img, cred)
 	mustNoErr(t, err)
 	args2 := cmd2.Isolated.Handshake.ProviderArgs
 	if !argPairPresent(args2, "--resume", "sess-1") || slices.Contains(args2, "--disable-slash-commands") {
 		t.Fatalf("resume with skills args = %v", args2)
 	}
-	if !argPairPresent(args2, "--setting-sources", "project") {
-		t.Fatalf("expected --setting-sources project, got %v", args2)
+	if !argPairPresent(args2, "--setting-sources", "user") {
+		t.Fatalf("expected --setting-sources user, got %v", args2)
 	}
-	if !strings.Contains(strings.Join(cmd2.Isolated.CreateArgs, " "), "dst=/workspace/.claude/skills,readonly") {
-		t.Fatalf("missing skills ro mount: %v", cmd2.Isolated.CreateArgs)
+	if strings.Contains(strings.Join(cmd2.Isolated.CreateArgs, " "), "dst=/workspace/") {
+		t.Fatalf("skills must not be mounted into the workspace: %v", cmd2.Isolated.CreateArgs)
 	}
-	if _, err := os.Stat(filepath.Join(rtDir, isolatedSkillsSubdir, ".claude", "skills", "other-skill")); !os.IsNotExist(err) {
+	seededSkills := filepath.Join(rtDir, isolatedConfigSubdir, isolatedHomeSeedSubdir, ".claude", "skills")
+	readTestFile(t, filepath.Join(seededSkills, "allowed-skill", "SKILL.md"))
+	if _, err := os.Stat(filepath.Join(seededSkills, "other-skill")); !os.IsNotExist(err) {
 		t.Fatalf("non-allowlisted skill was staged")
+	}
+}
+
+func TestIsolatedProviderAdapters(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), "allowed-skill")
+	project, err := config.LoadProjectConfig(root)
+	mustNoErr(t, err)
+	sessionID, err := newUUID()
+	mustNoErr(t, err)
+	attached := sessionOverrides{MCP: []SessionMCPServer{{Name: "demo", Command: "/bin/echo"}}, Skills: skillListPtr("allowed-skill")}
+	build := func(agent, mode string, overrides sessionOverrides) (providerCommand, string, error) {
+		run, err := newDispatchRun(root, agent, "1", mode)
+		mustNoErr(t, err)
+		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
+		run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, sessionID
+		if mode == dispatchModeResume {
+			run.Record.PreviousRunID = sessionID
+		}
+		target, _ := lookupTarget(agent)
+		cmd, err := buildIsolatedProviderCommand(target, project, root, os.Environ(), os.Environ(), []byte("hello"), "", "", false, mode, sessionID,
+			overrides, run, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"}, quota.IsolatedCredential{RelativePath: "login.json"})
+		rtDir, dirErr := sessionMCPRuntimeDirPath(run.Dir)
+		mustNoErr(t, dirErr)
+		return cmd, filepath.Join(rtDir, isolatedConfigSubdir), err
+	}
+	// Check skill removal at the command boundary. Existing conversations
+	// retain their scope, while fresh starts reject the unknown skill.
+	removed := sessionOverrides{Skills: skillListPtr("allowed-skill", "removed-skill")}
+	_, _, err = build(AgentGrok, dispatchModeFresh, removed)
+	requireDispatchExitCode(t, err, ExitUsage)
+
+	for _, agent := range []string{AgentCodex, AgentAntigravity, AgentGrok, AgentMuse} {
+		cmd, dir, err := build(agent, dispatchModeFresh, attached)
+		mustNoErr(t, err)
+		launch := cmd.Isolated
+		h := launch.Handshake
+		args, create := strings.Join(h.ProviderArgs, " "), strings.Join(launch.CreateArgs, " ")
+		require.Equal(t, "/opt/al/bin/"+agent, h.ProviderPath)
+		require.NotNil(t, launch.Proxy)
+		require.Contains(t, create, "--network none")
+		require.Contains(t, create, "dst=/run/al-isolated/config,readonly")
+		require.NotContains(t, args+" "+create, "dst=/workspace")
+		require.Equal(t, agent == AgentAntigravity || agent == AgentGrok, cmd.UseACP)
+		if cmd.UseACP {
+			require.True(t, cmd.ACP.Isolated && launch.VerifyMCPHandshake)
+			require.NotEmpty(t, cmd.ACP.HandshakeNonce)
+			require.Contains(t, cmd.ACP.MCPServers[0].Args, "--mcp-socket")
+		}
+
+		bare, _, err := build(agent, dispatchModeFresh, sessionOverrides{})
+		mustNoErr(t, err)
+		bareArgs := bare.Isolated.Handshake.ProviderArgs
+		require.NotContains(t, strings.Join(bareArgs, " "), "hooks=")
+		require.NotContains(t, bareArgs, "--trust-workspace")
+		require.Empty(t, bare.Isolated.Handshake.AllowedMCPServers)
+
+		_, resumed, err := build(agent, dispatchModeResume, removed)
+		if agent == AgentCodex {
+			requireDispatchExitCode(t, err, ExitUnavailable)
+			require.Empty(t, h.SessionSubdir)
+			require.Empty(t, h.AllowedMCPServers)
+			require.NotContains(t, args+" "+create, "dst=/run/al-session")
+			require.NotContains(t, args+" "+create, "--mcp-socket")
+			require.Contains(t, launch.CodexInstructions, "allowed-skill")
+			require.Equal(t, "app-server --stdio", args)
+			require.Contains(t, h.ExtraEnv, "CODEX_HOME=/home/agent/.codex")
+			assertFileContains(t, filepath.Join(dir, "home/.codex/config.toml"), "[analytics]\nenabled = false")
+			continue
+		}
+		mustNoErr(t, err)
+		require.Contains(t, create, "dst=/run/al-session")
+		require.Equal(t, []string{"demo"}, h.AllowedMCPServers)
+		var skillsDir string
+		switch agent {
+		case AgentAntigravity:
+			skillsDir = "home/.agy/config/skills"
+			require.Equal(t, ".agy/antigravity-cli/conversations", h.SessionSubdir)
+			require.Equal(t, "acp --stdio --gemini_dir=/home/agent/.agy --agent isolated --include-default-customizations=false --disable-telemetry", args)
+			require.NotContains(t, create, "--sandbox")
+			require.Contains(t, h.ExtraEnv, "AGY_CLI_DISABLE_AUTO_UPDATE=1")
+			assertFileContains(t, filepath.Join(dir, "home/.agy/config/agents/isolated.md"), "tools: []")
+			assertFileContains(t, filepath.Join(dir, "home/.agy/config/mcp_config.json"), `{"mcpServers":{}}`)
+			assertFileContains(t, filepath.Join(dir, "home/.agy/antigravity-cli/settings.json"), `"allow":[]`)
+		case AgentGrok:
+			skillsDir = "home/.grok/skills"
+			require.Equal(t, ".grok/sessions", h.SessionSubdir)
+			require.True(t, argPairPresent(bareArgs, "--tools", ""))
+			require.Contains(t, args, "--no-auto-update --no-memory --disable-web-search --no-subagents --permission-mode default --tools search_tool,use_tool agent --no-leader --agent-profile /run/al-isolated/config/isolated-agent.md")
+			require.Subset(t, h.ExtraEnv, []string{"GROK_HOME=/home/agent/.grok", "GROK_SANDBOX=off", "GROK_TELEMETRY_ENABLED=0", "GROK_MANAGED_MCPS_ENABLED=0"})
+			assertFileContains(t, filepath.Join(dir, "isolated-agent.md"), "tools: [search_tool, use_tool]")
+			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[subagents]\nenabled = false")
+		case AgentMuse:
+			// Muse has no tool to read a skill, so the catalog is off and the bodies are inlined.
+			require.Contains(t, args, `-c skills.activation.default="off"`)
+			for _, cfg := range []string{dir, resumed} {
+				assertFileContains(t, filepath.Join(cfg, "home/.config/muse/AGENTS.md"), "<skill name=\"allowed-skill\">")
+				require.NoDirExists(t, filepath.Join(cfg, "home/.config/muse/skills"))
+			}
+			// Only the conversations persist. Muse's unpacked skills and plugins need the larger temporary home.
+			require.Equal(t, ".local/share/muse/sessions", h.SessionSubdir)
+			require.Contains(t, create, "/home/agent:rw,noexec,nosuid,nodev,size=256m")
+			require.Contains(t, args, "exec --json --prompt-file /run/al-isolated/config/prompt.txt --workspace /workspace --preset empty --session-id "+sessionID)
+			require.Contains(t, args, "--disable-write --disable-shell --no-foreign-personal-context --approval-mode untrusted --approval-judge off -c telemetry.enabled=false")
+			require.Contains(t, args, `-c mcpServers.demo={"args":["__dispatch-isolated-bridge","--mcp-socket",`)
+			require.Contains(t, args, `-c hooks={"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":"/opt/al/bin/al __dispatch-isolated-bridge --muse-mcp-allow demo"}]}]} --trust-workspace`)
+			require.Subset(t, h.ExtraEnv, []string{"XDG_CONFIG_HOME=/home/agent/.config", "XDG_DATA_HOME=/home/agent/.local/share", "TBH_DISABLE_FEATURE_CONFIG=1"})
+			assertFileContains(t, filepath.Join(dir, "prompt.txt"), "hello")
+			checkIsolatedMuseServe(t, root, cmd)
+			continue
+		}
+		for _, cfg := range []string{dir, resumed} {
+			require.FileExists(t, filepath.Join(cfg, skillsDir, "allowed-skill", "SKILL.md"))
+			require.NoDirExists(t, filepath.Join(cfg, skillsDir, "removed-skill"))
+		}
+	}
+}
+
+func checkIsolatedMuseServe(t *testing.T, root string, cmd providerCommand) {
+	t.Helper()
+	launch := cmd.Isolated
+	create := strings.Join(launch.CreateArgs, " ")
+	// The offline muse serve helper shares only the session directory and the run label.
+	dockerLog := filepath.Join(t.TempDir(), "docker.log")
+	fakeDocker := t.TempDir()
+	writeExecutable(t, filepath.Join(fakeDocker, "docker"), fmt.Sprintf("#!/bin/sh\necho \"$@\" >> %q\nif [ \"$1\" = create ]; then echo helper-id; fi\n", dockerLog))
+	t.Setenv("PATH", fakeDocker+string(os.PathListSeparator)+os.Getenv("PATH"))
+	serve, _, err := isolatedMuseServeCommand(t.Context(), cmd, root)
+	mustNoErr(t, err)
+	created := readTestFile(t, dockerLog)
+	for _, want := range []string{
+		"create -i --name al-isolated-" + launch.RunID + "-muse-serve-", "--label al.run_id=" + launch.RunID, "--network none", "--read-only",
+		"dst=/run/al-session", "XDG_CONFIG_HOME=/tmp/muse-serve-config", "/opt/al/bin/muse serve --preset empty --disable-write --disable-shell",
+	} {
+		require.Contains(t, created, want)
+	}
+	require.NotContains(t, created, isolatedContainerConfigDir)
+	require.NotContains(t, created, "--mcp-socket")
+	// Docker client proxy settings are blanked in the helper and the provider container alike.
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "FTP_PROXY", "ftp_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		require.Contains(t, created, "--env "+name+"= ")
+		require.Contains(t, create+" ", "--env "+name+"= ")
+	}
+	require.Equal(t, []string{"docker", "start", "-ai", "helper-id"}, serve.Args)
+	// Once cancellation has fenced the run, no further helper container is created.
+	record, err := loadRunRecord(root, launch.RunID)
+	mustNoErr(t, err)
+	record.LaunchFenced = true
+	mustNoErr(t, writeRunRecord(launch.RunDir, &record))
+	_, _, err = isolatedMuseServeCommand(t.Context(), cmd, root)
+	require.ErrorContains(t, err, "launch is fenced")
+	require.Equal(t, 1, strings.Count(readTestFile(t, dockerLog), "create "))
+}
+
+func TestCodexIsolatedAppServerProtocol(t *testing.T) {
+	// Dynamic tool aliases stay within Codex's alphabet and off its reserved mcp__ prefix.
+	used := map[string]codexHostMCPTool{}
+	for _, pair := range [][2]string{{"wf", "search.docs"}, {"wf", "search_docs"}, {"mcp", "ping"}, {strings.Repeat("s", 64), strings.Repeat("t", 80)}} {
+		alias := codexIsolatedDynamicToolName(pair[0], pair[1], used)
+		if _, dup := used[alias]; dup || alias == "" || len(alias) > 128 || strings.HasPrefix(alias, "mcp__") || strings.ContainsAny(alias, ". ") {
+			t.Fatalf("invalid or duplicate dynamic tool alias %q for %v", alias, pair)
+		}
+		used[alias] = codexHostMCPTool{name: pair[1]}
+	}
+
+	root := t.TempDir()
+	run, err := newDispatchRun(root, AgentCodex, "1", dispatchModeFresh)
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
+	server := filepath.Join(root, "demo")
+	writeExecutable(t, server, `#!/bin/sh
+while IFS= read -r msg; do
+  case "$msg" in
+    *'"method":"initialize"'*) result='{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}' ;;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"ping","inputSchema":{"type":"object"}}]}' ;;
+    *'"method":"tools/call"'*'"wait"'*) sleep 3; result='{}' ;;
+    *'"method":"tools/call"'*'"name":"ping"'*) result='{"content":[{"type":"text","text":"pong"}],"structuredContent":{"records":[1,2]}}' ;;
+    *'"method":"notifications/initialized"'*) continue ;;
+    *) exit 1 ;;
+  esac
+  id=$(printf '%s' "$msg" | sed -E 's/.*"id":([0-9]+).*/\1/')
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`)
+	staged, err := stageSessionMCPSpec(run.Dir, root, os.Environ(), []SessionMCPServer{{Name: "demo", Command: server}})
+	mustNoErr(t, err)
+	cmd := providerCommand{Provider: AgentCodex, SessionMCPServers: []string{"demo"}, Isolated: &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}}
+	const frames = `{"id":1,"result":{}}
+{"id":2,"result":%s}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"userMessage"}}}
+{"id":3,"result":{"turn":{"id":"u1"}}}
+{"id":98,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"demo__ping"}}
+{"id":99,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"shell"}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"t1","tokenUsage":{"total":{"outputTokens":7}}}}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"agentMessage","text":"done"}}}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"agentMessage","text":" \n"}}}
+{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}
+`
+	for _, tc := range []struct {
+		thread   string
+		accepted bool
+	}{
+		{`{"thread":{"id":"t1","ephemeral":true}}`, false},
+		{`{"isolatedDynamicTools":true,"thread":{"id":"t1"}}`, false},
+		{`{"isolatedDynamicTools":true,"thread":{"id":"t1","ephemeral":true}}`, true},
+	} {
+		var sent bytes.Buffer
+		var answer string
+		var usage *Usage
+		input := strings.NewReader(fmt.Sprintf(frames, tc.thread))
+		err := runCodexIsolatedDispatch(mcpNopCloseWriter{&sent}, input, io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
+			if event.Kind == eventAnswer {
+				answer = event.Answer
+			}
+			if event.Usage != nil {
+				usage = event.Usage
+			}
+			return nil
+		}, &atomic.Bool{})
+		for _, want := range []string{`"method":"initialize"`, `"method":"initialized"`, `"method":"thread/start"`, `"ephemeral":true`, `"isolatedDynamicTools":true`, `"environments":[]`, `"cwd":"/workspace"`} {
+			require.Contains(t, sent.String(), want)
+		}
+		if !tc.accepted {
+			require.ErrorContains(t, err, "refusing to send prompt")
+			require.NotContains(t, sent.String(), "turn/start")
+			continue
+		}
+		mustNoErr(t, err)
+		require.Contains(t, sent.String(), `"method":"turn/start"`)
+		require.Contains(t, sent.String(), `"name":"demo__ping"`)
+		require.Contains(t, sent.String(), `"text":"pong"`)
+		require.Contains(t, sent.String(), `{\"records\":[1,2]}`)
+		require.Contains(t, sent.String(), `"success":false`)
+		require.Contains(t, sent.String(), "not exposed in this isolated session")
+		require.Equal(t, "done", answer)
+		require.NotNil(t, usage)
+		require.Equal(t, new(7), usage.OutputTokens)
+	}
+
+	// Cancellation interrupts a running tool call instead of waiting for it to return.
+	const slow = `{"id":1,"result":{}}
+{"id":2,"result":{"isolatedDynamicTools":true,"thread":{"id":"t1","ephemeral":true}}}
+{"id":3,"result":{"turn":{"id":"u1"}}}
+{"id":98,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"demo__ping","arguments":{"wait":true}}}
+`
+	discard := func(providerEvent) error { return nil }
+	now := time.Now().UTC()
+	run.Record.State, run.Record.CompletedAt, run.Record.TerminalReason = dispatchStateCancelled, &now, terminalReasonCancelledByCaller
+	time.AfterFunc(500*time.Millisecond, func() { _ = writeRunRecord(run.Dir, &run.Record) })
+	err = runCodexIsolatedDispatch(mcpNopCloseWriter{io.Discard}, strings.NewReader(slow), io.Discard, cmd, []byte("prompt"), root, run, discard, &atomic.Bool{})
+	require.ErrorContains(t, err, "dispatch was cancelled")
+	require.Less(t, time.Since(now), 2*time.Second)
+
+	// A session MCP server that cannot start fails setup with a recorded reason.
+	staged, err = stageSessionMCPSpec(run.Dir, root, os.Environ(), []SessionMCPServer{{Name: "demo", Command: "/bin/false"}})
+	mustNoErr(t, err)
+	cmd.Isolated = &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}
+	var failure string
+	err = runCodexIsolatedDispatch(mcpNopCloseWriter{io.Discard}, strings.NewReader(""), io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
+		failure += event.Reason
+		return nil
+	}, &atomic.Bool{})
+	require.ErrorContains(t, err, `connect Codex host MCP server "demo"`)
+	require.Equal(t, err.Error(), failure)
+
+	// Isolated Codex has no persisted thread, so continue is refused outright: after a
+	// finished turn and after a failure before the prompt, which a host conversation could retry.
+	finished := RunRecord{
+		ID: "run", Agent: AgentCodex, Sandbox: SandboxIsolated, Mode: dispatchModeFresh, State: dispatchStateCompleted,
+		TerminationConfirmed: true, PromptDelivery: promptDelivered, ProviderSessionID: "t1",
+	}
+	unprompted := finished
+	unprompted.State, unprompted.PromptDelivery, unprompted.ProviderSessionID = dispatchStateFailed, promptNotDelivered, ""
+	unprompted.LaunchProtocol, unprompted.ProviderLaunchIntent = launchProtocolIntentBeforeStart, true
+	require.True(t, unprompted.freshRetryAllowed())
+	for _, record := range []RunRecord{finished, unprompted} {
+		_, err := checkContinuationEligible(root, Session{Name: "one-turn", Agent: AgentCodex, ProviderSessionID: record.ProviderSessionID}, record)
+		requireDispatchExitCode(t, err, ExitUnavailable)
+		require.ErrorContains(t, err, "single-turn")
+		require.Empty(t, record.confirmedSessionID(root))
 	}
 }
 
@@ -734,7 +1026,7 @@ esac
 		t.Helper()
 		run := &dispatchRun{Record: rec, Dir: filepathForRun(root, rec.ID)}
 		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
-		cmd, err := buildIsolatedClaudeCommand(claudeTarget, project, root, env, env, []byte("hello"), "", "", mode == dispatchModeResume, mode, sid, sessionOverrides{}, run, img, cred)
+		cmd, err := buildIsolatedProviderCommand(claudeTarget, project, root, env, env, []byte("hello"), "", "", mode == dispatchModeResume, mode, sid, sessionOverrides{}, run, img, cred)
 		mustNoErr(t, err)
 		cmd.Isolated.Handshake.ProviderPath = fakeClaude
 		return run, cmd
@@ -900,7 +1192,7 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	arch := info.Arch
 	const baseDebian = "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
 	if versiondispatch.NoNetwork() {
-		ids, lsErr := runDocker(t.Context(), nil, "image", "ls", "-q", "--no-trunc", baseDebian)
+		ids, lsErr := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", baseDebian)
 		if lsErr != nil || strings.TrimSpace(ids) == "" {
 			t.Skip("base image not cached locally and AL_NO_NETWORK is set")
 		}
@@ -932,8 +1224,8 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	tag := "al-isolated-test:" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	dockerfile := fmt.Sprintf("FROM %s\nRUN mkdir -p /home/agent /workspace /run/al-isolated /run/al-session /opt/al/bin\nCOPY --chmod=0755 claude al /opt/al/bin/\nWORKDIR /workspace\n", baseDebian)
 	mustNoErr(t, dockerBuild(t.Context(), nil, tag, arch, dockerfile, buildDir, map[string]string{"claude": probeBin, "al": alBin}))
-	t.Cleanup(func() { _, _ = runDocker(context.Background(), nil, "image", "rm", "-f", tag) })
-	imgID, err := runDocker(t.Context(), nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
+	t.Cleanup(func() { _, _ = runDocker(context.Background(), nil, nil, "image", "rm", "-f", tag) })
+	imgID, err := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 	mustNoErr(t, err)
 
 	testProxy := testEchoProxy(t, netip.MustParseAddr("93.184.216.34"))
@@ -969,7 +1261,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 		run.Record.Sandbox = SandboxIsolated
 		run.Record.IsolatedHomeID = homeID
 		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-		cmd, cerr := buildIsolatedClaudeCommand(claudeTarget, project, root, os.Environ(), os.Environ(), []byte(prompt), "", "", false, mode, sid, sessionOverrides{MCP: []SessionMCPServer{mcpServer}}, run, img, cred)
+		cmd, cerr := buildIsolatedProviderCommand(claudeTarget, project, root, os.Environ(), os.Environ(), []byte(prompt), "", "", false, mode, sid, sessionOverrides{MCP: []SessionMCPServer{mcpServer}}, run, img, cred)
 		mustNoErr(t, cerr)
 		cmd.Isolated.Handshake.CredentialBytes = rawCred
 		cmd.Isolated.Proxy = testProxy

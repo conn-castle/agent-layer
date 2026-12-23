@@ -14,12 +14,15 @@ import (
 const (
 	acpRPCMethodNotFound = -32601
 	jsonCmdKey           = "cmd"
+	acpKindOther         = "other"
+	acpKindMCP           = "mcp"
 )
 
 // acpLaunchConfig holds provider-agnostic ACP session parameters and
 // permission policy derived from Agent Layer project configuration.
 type acpLaunchConfig struct {
 	WorkDir           string
+	Isolated          bool
 	ApprovalsMode     string
 	AllowCommands     bool
 	AllowMCP          bool
@@ -215,6 +218,9 @@ func selectACPPermissionOption(options []acpPermissionOpt, allow bool) string {
 // project MCP server allowlists, and unconditional session-scoped MCP server
 // approval on ACP session/request_permission callbacks.
 func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissionTool) bool {
+	if cfg.Isolated {
+		return acpShouldApproveIsolatedTool(provider, cfg, tool)
+	}
 	if cfg.ApprovalsMode == config.ApprovalModeYOLO {
 		return true
 	}
@@ -235,7 +241,7 @@ func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissi
 			return false
 		}
 		return acpCommandAllowed(command, cfg.CommandsAllow)
-	case "", "other", "mcp":
+	case "", acpKindOther, acpKindMCP:
 		if server, isMCP := extractACPMCPServerName(provider, tool, cfg.SessionMCPServers, cfg.ProjectMCPServers); isMCP {
 			if slices.Contains(cfg.SessionMCPServers, server) {
 				return true
@@ -249,6 +255,27 @@ func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissi
 	default:
 		return false
 	}
+}
+
+// Isolated sessions have no project grants or built-in tools. Grok needs
+// search_tool to discover attached tools. Antigravity reports its MCP bridge
+// as an execute request without a shell command.
+func acpShouldApproveIsolatedTool(provider string, cfg acpLaunchConfig, tool acpPermissionTool) bool {
+	if len(cfg.SessionMCPServers) == 0 {
+		return false
+	}
+	kind := strings.ToLower(strings.TrimSpace(tool.Kind))
+	mcpKind := kind == "" || kind == acpKindOther || kind == acpKindMCP
+	if provider == AgentGrok && strings.EqualFold(strings.TrimSpace(tool.Name), "search_tool") {
+		variant, present := tool.RawInput["variant"]
+		return (mcpKind || kind == "search") && (!present || variant == "SearchTool") && extractACPExecuteCommand(tool) == ""
+	}
+	bridge := provider == AgentAntigravity && kind == "execute" && tool.Name == "call_mcp_tool" && extractACPExecuteCommand(tool) == ""
+	if !mcpKind && !bridge {
+		return false
+	}
+	server, ok := extractACPMCPServerName(provider, tool, cfg.SessionMCPServers, nil)
+	return ok && slices.Contains(cfg.SessionMCPServers, server)
 }
 
 func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionServers []string, projectServers []string) (string, bool) {

@@ -19,6 +19,7 @@ import (
 
 const (
 	dispatchStartCommand     = "start"
+	dispatchSandboxFlag      = "sandbox"
 	dispatchMCPServerCommand = "mcp-server"
 	dispatchMCPWorkingDirEnv = "AL_MCP_WORKING_DIR"        //nolint:gosec // Internal working-directory metadata, not a credential.
 	dispatchMCPSharedHomeEnv = projection.EnvMCPSharedHome //nolint:gosec // Internal MCP routing marker, not a credential.
@@ -191,7 +192,7 @@ func newDispatchReserveCmd() *cobra.Command {
 }
 
 func newDispatchStartCmd() *cobra.Command {
-	var agent, model, effort, role, skill, prompt, promptFile, reservation string
+	var agent, model, effort, role, skill, prompt, promptFile, reservation, sandbox string
 	var maxDepth int
 	var mcpConfigs, allowSkills []string
 	var noSkills bool
@@ -204,13 +205,16 @@ func newDispatchStartCmd() *cobra.Command {
 			if noSkills && cmd.Flags().Changed("allow-skill") {
 				return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitUsage, Message: "--no-skills cannot be combined with --allow-skill"})
 			}
+			if err := requireDispatchSandboxValue(cmd, sandbox); err != nil {
+				return err
+			}
 			roots, workingDir, err := resolveProjectRootsAndWorkingDir()
 			if err != nil {
 				return err
 			}
 			opts := agentdispatch.StartOptions{
 				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot, WorkDir: workingDir, Agent: agent, Model: model,
-				ReasoningEffort: effort, Role: role, Skill: skill, Prompt: prompt, PromptFile: promptFile,
+				ReasoningEffort: effort, Role: role, Skill: skill, Sandbox: sandbox, Prompt: prompt, PromptFile: promptFile,
 				MCPConfigs: mcpConfigs,
 				Stdout:     cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Env: os.Environ(),
 			}
@@ -245,8 +249,18 @@ func newDispatchStartCmd() *cobra.Command {
 	cmd.Flags().IntVar(&maxDepth, "max-depth", 0, messages.DispatchMaxDepthFlag)
 	cmd.Flags().StringVar(&reservation, "reservation", "", messages.DispatchReservationFlag)
 	cmd.Flags().StringArrayVar(&mcpConfigs, "mcp-config", nil, messages.DispatchMCPConfigFlag)
+	cmd.Flags().StringVar(&sandbox, dispatchSandboxFlag, "", messages.DispatchSandboxFlag)
 	addDispatchPromptFlags(cmd, &prompt, &promptFile)
 	return cmd
+}
+
+// requireDispatchSandboxValue rejects a present but empty --sandbox (such as
+// an unset shell variable), which must never fall back to the host sandbox.
+func requireDispatchSandboxValue(cmd *cobra.Command, sandbox string) error {
+	if cmd.Flags().Changed(dispatchSandboxFlag) && strings.TrimSpace(sandbox) == "" {
+		return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitUsage, Message: fmt.Sprintf("--sandbox cannot be empty; expected %q or %q", agentdispatch.SandboxHost, agentdispatch.SandboxIsolated)})
+	}
+	return nil
 }
 
 func newDispatchWaitCmd() *cobra.Command {
@@ -288,17 +302,20 @@ func newDispatchForkCmd() *cobra.Command {
 }
 
 func newDispatchContinueCmd() *cobra.Command {
-	var prompt, promptFile, reservation string
+	var prompt, promptFile, reservation, sandbox string
 	cmd := &cobra.Command{
 		Use: "continue [<handle>]", Short: "Continue a terminal agent conversation or launch a continuation reservation",
 		Args: cobra.MaximumNArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireDispatchSandboxValue(cmd, sandbox); err != nil {
+				return err
+			}
 			roots, workingDir, err := resolveProjectRootsAndWorkingDir()
 			if err != nil {
 				return err
 			}
 			opts := agentdispatch.ContinueOptions{
-				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot, WorkDir: workingDir, Prompt: prompt,
+				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot, WorkDir: workingDir, Sandbox: sandbox, Prompt: prompt,
 				PromptFile: promptFile, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Env: os.Environ(),
 			}
 			if len(args) == 1 {
@@ -318,6 +335,7 @@ func newDispatchContinueCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&reservation, "reservation", "", messages.DispatchContinueReservationFlag)
+	cmd.Flags().StringVar(&sandbox, dispatchSandboxFlag, "", messages.DispatchContinueSandboxFlag)
 	addDispatchPromptFlags(cmd, &prompt, &promptFile)
 	return cmd
 }
@@ -391,7 +409,7 @@ func newDispatchWorkerCmd() *cobra.Command {
 				return errors.New("dispatch worker gate is unavailable")
 			}
 			defer func() { _ = gate.Close() }()
-			return agentdispatch.RunWorkerWithVersion(root, runID, gate, Version)
+			return agentdispatch.RunWorker(root, runID, gate, Version)
 		},
 	}
 	cmd.Flags().StringVar(&root, "root", "", "")

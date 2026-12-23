@@ -161,7 +161,7 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		current.AgentLayerBuild = run.Record.AgentLayerBuild
 		current.MuseRecovery = run.Record.MuseRecovery
 		current.ProviderLaunchIntent = true
-		// Setup hosts never receive a prompt. ACP submits it under a separate fence.
+		// Setup hosts never receive a prompt. RPC providers submit it under a separate fence.
 		current.PromptDelivery = statusUnknown
 		if !promptAtStart {
 			current.PromptDelivery = promptNotDelivered
@@ -267,17 +267,24 @@ func executeProvider(
 	return executeProviderWithTermination(command, prompt, run, root, newCommand, persist, newStartedProviderTermination)
 }
 
-// ACP reports text only for the active prompt of its own session.
+// usesRPC reports whether the provider is driven over stdin by ACP or the
+// isolated Codex app-server. Both exchange only setup messages until the
+// prompt request is fenced.
+func (command providerCommand) usesRPC() bool {
+	return command.UseACP || (command.Provider == AgentCodex && command.Isolated != nil)
+}
+
+// RPC providers report text only for the active prompt of their own session.
 func (command providerCommand) progressProvesDelivery(activity string) bool {
-	return (command.Provider == AgentCodex && activity == "turn.started") || (command.UseACP && activity == textDeltaActivity)
+	return (command.Provider == AgentCodex && activity == "turn.started") || (command.usesRPC() && activity == textDeltaActivity)
 }
 
 func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous, id string) error {
 	switch {
-	case command.UseACP && loadErr != nil:
+	case command.usesRPC() && loadErr != nil:
 		return loadErr
-	case command.UseACP && (current.LaunchFenced || current.PromptDelivery != promptNotDelivered || !current.ProviderLaunchIntent):
-		return exitError(ExitUnavailable, "ACP prompt handoff is no longer authorized")
+	case command.usesRPC() && (current.LaunchFenced || current.PromptDelivery != promptNotDelivered || !current.ProviderLaunchIntent):
+		return exitError(ExitUnavailable, "provider prompt handoff is no longer authorized")
 	case id == "":
 		return errors.New("provider returned an empty session ID")
 	case previous != "" && previous != id:
@@ -309,7 +316,7 @@ func (p *providerPipes) close() {
 
 func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir string, prompt []byte) error {
 	var err error
-	if command.UseACP {
+	if command.usesRPC() {
 		p.acpRead, p.acpWrite, err = os.Pipe()
 		if err != nil {
 			return wrapExitError(ExitTargetFailure, "open dispatch ACP stdin", err)
@@ -418,6 +425,9 @@ func executeProviderWithTermination(
 	prepareProviderProcessGroup(cmd)
 	buildIdentity := currentBuildIdentity()
 	run.Record.AgentLayerBuild = buildIdentity
+	if err := recordIsolatedHelperIntent(root, run, command); err != nil {
+		return executionResult{}, err
+	}
 	if command.Provider == AgentMuse && command.RunMode == dispatchModeResume {
 		if command.MuseBaseline == nil {
 			baseline, err := readMuseRecoveryBaseline(command, root, museBaselineRead{
@@ -455,10 +465,10 @@ func executeProviderWithTermination(
 	if observerErr != nil {
 		return executionResult{}, wrapExitError(ExitTargetFailure, "start Muse approval observer", observerErr)
 	}
-	if err := startFencedProvider(root, run, cmd, command, !command.UseACP); err != nil {
-		if stopErr := approvalObserver.stop(); stopErr != nil {
-			return executionResult{}, errors.Join(err, stopErr)
-		}
+	if err := startFencedProvider(root, run, cmd, command, !command.usesRPC()); err != nil {
+		// A failed isolated launch has already removed the observer's helper
+		// container by run label, so the observer's own exit is not a finding.
+		_ = approvalObserver.stop()
 		return executionResult{}, err
 	}
 	_ = pipes.childIn.Close()
@@ -596,9 +606,9 @@ func executeProviderWithTermination(
 				}
 				return persistErr
 			}
-			if command.UseACP {
+			if command.usesRPC() {
 				// The synchronous session event is the last step before
-				// session/prompt. The revision-checked write below must
+				// the prompt request. The revision-checked write below must
 				// revoke non-delivery before any prompt bytes can escape.
 				run.Record.PromptDelivery = statusUnknown
 			}
@@ -683,9 +693,12 @@ func executeProviderWithTermination(
 			return consume(event)
 		}
 		var err error
-		if command.UseACP {
+		switch {
+		case command.UseACP:
 			err = runACPDispatch(pipes.acpWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
-		} else {
+		case command.usesRPC():
+			err = runCodexIsolatedDispatch(pipes.acpWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
+		default:
 			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {
 				encoded, marshalErr := json.Marshal(evidence)
 				if marshalErr != nil {
@@ -766,6 +779,11 @@ func executeProviderWithTermination(
 		_ = pipes.stdout.Close()
 		host.wg.Wait()
 	}
+	// Stop the observer first: an isolated observer runs in a helper container
+	// that the run-wide removal below would otherwise kill underneath it.
+	if err := approvalObserver.stop(); err != nil {
+		setFailure(err)
+	}
 	if command.Isolated != nil {
 		if rmErr := removeIsolatedContainers(context.Background(), command.Env, run.Record); rmErr != nil {
 			terminationErr = errors.Join(terminationErr, rmErr)
@@ -773,9 +791,6 @@ func executeProviderWithTermination(
 	}
 	if sessionMCPErr != nil {
 		terminationErr = errors.Join(terminationErr, sessionMCPErr)
-	}
-	if err := approvalObserver.stop(); err != nil {
-		setFailure(err)
 	}
 	signal := caughtSignal()
 	resultMu.Lock()

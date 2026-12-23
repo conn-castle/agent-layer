@@ -381,6 +381,8 @@ type OptionsRequest struct {
 	// Cleanup permits prompt catalog responses in a long-lived owner, which
 	// must join cleanup before shutdown or another authenticated operation.
 	Cleanup *agentoptions.DiscoveryCleanup
+	// fromMCP omits CLI-only options and the Docker probe.
+	fromMCP bool
 }
 
 // CommandFactory creates a command for a target adapter.
