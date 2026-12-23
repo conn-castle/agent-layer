@@ -27,13 +27,21 @@ func TestStateRejectsMalformedMappingsAndRecords(t *testing.T) {
 		t.Fatalf("create state: %v", err)
 	}
 	name := "tiny-round-capacitor"
-	if err := os.WriteFile(filepath.Join(stateDir, name+".json"), []byte(`{"name":"tiny-round-capacitor","agent":"codex","extra":true}`), 0o600); err != nil {
-		t.Fatalf("write malformed mapping: %v", err)
-	}
-	if _, err := loadSession(root, name); err == nil {
-		t.Fatal("loadSession accepted unknown JSON fields")
-	} else {
-		requireDispatchExitCode(t, err, ExitConfig)
+	for _, content := range []string{
+		`{"name":"tiny-round-capacitor","agent":"codex"`,
+		`{"name":"tiny-round-capacitor","agent":"codex"} trailing`,
+		`{"name":"tiny-round-capacitor","agent":"codex"} {}`,
+		`{"name":"tiny-round-capacitor","agent":7}`,
+		`{"name":"tiny-round-capacitor"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(stateDir, name+".json"), []byte(content), 0o600); err != nil {
+			t.Fatalf("write malformed mapping: %v", err)
+		}
+		if _, err := loadSession(root, name); err == nil {
+			t.Fatalf("loadSession accepted %s", content)
+		} else {
+			requireDispatchExitCode(t, err, ExitConfig)
+		}
 	}
 	if err := os.Remove(filepath.Join(stateDir, name+".json")); err != nil {
 		t.Fatalf("remove malformed mapping: %v", err)
