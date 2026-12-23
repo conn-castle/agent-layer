@@ -201,6 +201,9 @@ func continueReservation(opts ContinueOptions) error {
 		// never bound to the conversation.
 		return reportReservationChangeOrErr(opts.Root, record.ID, exitError(ExitUnavailable, fmt.Sprintf("dispatch continuation reservation %s is not active for conversation %q", record.ID, session.Name)))
 	}
+	if err := validateSandboxAssertion(opts.Sandbox, session, "continued"); err != nil {
+		return reportReservationChangeOrErr(opts.Root, record.ID, err)
+	}
 	current, err := currentSessionRun(opts.Root, session)
 	if err != nil {
 		return err
@@ -210,9 +213,6 @@ func continueReservation(opts ContinueOptions) error {
 		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
 	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
-		return reportReservationChangeOrErr(opts.Root, record.ID, err)
-	}
-	if err := validateContinuationSandbox(opts.Sandbox, session); err != nil {
 		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
 	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)
@@ -500,8 +500,10 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 	if !current.TerminationConfirmed {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q has no termination confirmation for run %s", session.Name, current.ID))
 	}
-	if current.isEphemeralIsolatedCodex() {
-		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q cannot be continued: isolated Codex conversations are single-turn; start a new conversation", session.Name))
+	if current.Sandbox == SandboxIsolated {
+		if capability := isolatedContinueCapability(current.Agent); !capability.Supported {
+			return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q cannot be continued: %s", session.Name, capability.Reason))
+		}
 	}
 	id := current.confirmedSessionID(root)
 	if id != session.ProviderSessionID || (id == "" && !current.freshRetryAllowed()) {

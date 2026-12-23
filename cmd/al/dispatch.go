@@ -283,20 +283,24 @@ func newDispatchWaitCmd() *cobra.Command {
 }
 
 func newDispatchForkCmd() *cobra.Command {
-	var prompt, promptFile, from string
+	var prompt, promptFile, from, sandbox string
 	cmd := &cobra.Command{Use: "fork <handle>", Short: "Start an independent conversation from a completed invocation", Args: cobra.ExactArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireDispatchSandboxValue(cmd, sandbox); err != nil {
+				return err
+			}
 			roots, _, err := resolveProjectRootsAndWorkingDir()
 			if err != nil {
 				return err
 			}
-			opts := agentdispatch.ForkOptions{Context: cmd.Context(), Root: roots.ConfigRoot, Handle: args[0], Prompt: prompt, PromptFile: promptFile, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Env: os.Environ()}
+			opts := agentdispatch.ForkOptions{Context: cmd.Context(), Root: roots.ConfigRoot, Handle: args[0], Sandbox: sandbox, Prompt: prompt, PromptFile: promptFile, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Env: os.Environ()}
 			if cmd.Flags().Changed("from-invocation") {
 				opts.FromInvocationID = &from
 			}
 			return dispatchCommandError(cmd, agentdispatch.Fork(opts))
 		}}
 	cmd.Flags().StringVar(&from, "from-invocation", "", "Completed source invocation UUID (default latest completed)")
+	cmd.Flags().StringVar(&sandbox, dispatchSandboxFlag, "", messages.DispatchForkSandboxFlag)
 	addDispatchPromptFlags(cmd, &prompt, &promptFile)
 	return cmd
 }

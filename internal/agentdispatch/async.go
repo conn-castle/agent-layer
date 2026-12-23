@@ -145,8 +145,8 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	// Skip for already-claimed or expired reservations so startReservation
 	// returns ExitReservationAlreadyStarted / ExitReservationExpired, and
 	// validate any linked worktree first so stale worktrees preserve ExitUnavailable.
-	skipEarlySkillInventoryCheck := resolvedReservation != nil && (resolvedReservation.State != dispatchStateReserved ||
-		(resolvedReservation.ReservationExpiresAt != nil && !time.Now().UTC().Before(*resolvedReservation.ReservationExpiresAt)))
+	skipEarlySkillInventoryCheck := source != nil || (resolvedReservation != nil && (resolvedReservation.State != dispatchStateReserved ||
+		(resolvedReservation.ReservationExpiresAt != nil && !time.Now().UTC().Before(*resolvedReservation.ReservationExpiresAt))))
 	if !skipEarlySkillInventoryCheck && allowedSkills != nil && len(*allowedSkills) > 0 && opts.Root != "" {
 		workspaceRoot, _, wsErr := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
 		if wsErr != nil {
@@ -184,6 +184,7 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, requestedMaxDepth)
 	runOpts := opts.runOptions(promptText, sessionMCP, allowedSkills)
+	runOpts.RequireKnownSessionSkills = source == nil
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
 	runOpts.Env = env
@@ -192,26 +193,36 @@ func startConversation(opts StartOptions, source *forkSource) error {
 		return err
 	}
 	mode := dispatchModeFresh
-	var preserve string
+	var preserve, preserveRun string
 	if source != nil {
-		if capability := forkCapability(target.Name, version); !capability.Supported {
+		if capability := forkCapabilityForSandbox(target.Name, version, sandbox); !capability.Supported {
 			return exitError(ExitUnavailable, capability.Reason)
 		}
 		mode = dispatchModeFork
 		preserve = source.Handle
+		preserveRun = source.InvocationID
 	}
 	workerCap := clampExplicitCap(project.Config, explicitCap)
 	retention := config.DispatchSessionRetention(project.Config)
-	if err := pruneDispatchEvidenceExcept(opts.Root, time.Now(), retention, preserve); err != nil {
+	if err := pruneDispatchEvidenceExcept(opts.Root, time.Now(), retention, preserve, preserveRun); err != nil {
 		return err
 	}
 	isolatedHomeID, err := newIsolatedHomeID(opts.Sandbox)
 	if err != nil {
 		return err
 	}
+	if source != nil && sandbox == SandboxIsolated {
+		srcCheckpoint := filepath.Join(filepathForRun(opts.Root, source.InvocationID), isolatedCheckpointDir)
+		if err := seedIsolatedSessionDirFromCheckpoint(opts.Root, isolatedHomeID, srcCheckpoint); err != nil {
+			return err
+		}
+	}
+	cleanupIsolatedHome := func(cause error) error {
+		return errors.Join(cause, removeIsolatedSessionDir(opts.Root, isolatedHomeID))
+	}
 	run, err := newDispatchRun(opts.Root, target.Name, version, mode)
 	if err != nil {
-		return err
+		return cleanupIsolatedHome(err)
 	}
 	run.Record.Fork = source
 	run.Record.PromptDelivery = promptNotDelivered
@@ -224,12 +235,12 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	}
 	if run.Record.ParentRunID != "" || sandbox != "" {
 		if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-			return err
+			return cleanupIsolatedHome(abandonUnpublishedDispatchRun(run.Dir, err))
 		}
 	}
 	session, err := reserveSession(opts.Root, run, retention)
 	if err != nil {
-		return abandonUnpublishedDispatchRun(run.Dir, err)
+		return cleanupIsolatedHome(abandonUnpublishedDispatchRun(run.Dir, err))
 	}
 	session.TargetPinned = source != nil
 	session.Model = opts.Model
@@ -242,7 +253,7 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	session.Sandbox = sandbox
 	session.IsolatedHomeID = isolatedHomeID
 	if err := persistSession(opts.Root, session); err != nil {
-		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err)
+		return cleanupIsolatedHome(finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err))
 	}
 	request := workerRequest{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir,
@@ -314,6 +325,9 @@ func Continue(opts ContinueOptions) error {
 	if handle == "" {
 		return exitError(ExitUsage, "dispatch continue requires a conversation handle")
 	}
+	if _, err := normalizeSandbox(opts.Sandbox); err != nil {
+		return err
+	}
 	// Check any persisted session cap before reading the prompt (so a caller
 	// blocked by session.MaxDepth fails immediately without waiting on a FIFO)
 	// while still letting unknown handles keep their prompt-validation order
@@ -345,6 +359,9 @@ func Continue(opts ContinueOptions) error {
 		if capErr := checkDispatchStateAllowed(opts.Root, depthState, session.MaxDepth); capErr != nil {
 			return capErr
 		}
+		if sandboxErr := validateSandboxAssertion(opts.Sandbox, session, "continued"); sandboxErr != nil {
+			return sandboxErr
+		}
 		pending, hasPending, settleErr := settlePendingContinuationReservationLocked(opts.Root, &session, now)
 		if settleErr != nil {
 			return settleErr
@@ -363,9 +380,6 @@ func Continue(opts ContinueOptions) error {
 		return err
 	}
 	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
-		return err
-	}
-	if err := validateContinuationSandbox(opts.Sandbox, session); err != nil {
 		return err
 	}
 	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)

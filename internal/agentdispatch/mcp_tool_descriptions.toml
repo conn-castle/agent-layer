@@ -3,7 +3,7 @@
 # `{{wait_minutes}}` is replaced with the configured wait duration.
 
 [tools.dispatch_options]
-description = "List providers, fork support and overrides. See al inspect --json for skills in the same workspace and User Config."
+description = "List providers, host and isolated lifecycle support, and overrides. See al inspect --json for skills in the same workspace and User Config."
 
 [tools.dispatch_start]
 description = "Start work. Returns handle, invocation_id and running state."

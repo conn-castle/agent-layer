@@ -36,6 +36,11 @@ func TestIsolatedManifestComplete(t *testing.T) {
 		mustNoErr(t, err)
 		_, err = providerVersionCompatibility(target.Name, version)
 		mustNoErr(t, err)
+		caps := isolatedCapabilities(target.Name)
+		want := target.Name != AgentCodex
+		if caps.Continue.Supported != want || caps.Fork.Supported != want || (!want && (caps.Continue.Reason == "" || caps.Fork.Reason == "")) {
+			t.Errorf("%s isolated capabilities = %+v, want supported=%v", target.Name, caps, want)
+		}
 	}
 	if version, err := parseProviderVersion(AgentMuse, "1.5.1-R11278.1"); err != nil || version != "1.5.1" {
 		t.Errorf("Muse release parsed as %q, %v; want 1.5.1", version, err)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -31,6 +32,7 @@ const (
 	isolatedDockerOpTimeout        = 30 * time.Second
 	isolatedCancelPollInterval     = 200 * time.Millisecond
 	isolatedSessionsDir            = "isolated-sessions"
+	isolatedCheckpointDir          = "isolated-checkpoint"
 	isolatedConfigSubdir           = "isolated-config"
 	isolatedClaudeMCPFile          = "claude-mcp.json"
 	isolatedClaudeSettingsFile     = "claude-settings.json"
@@ -40,8 +42,9 @@ const (
 	isolatedGrokHome               = ".grok"
 	isolatedGrokProfileFile        = "isolated-agent.md"
 	isolatedMusePromptFile         = "prompt.txt"
-	isolatedMuseSessionSubdir      = ".local/share/muse/sessions"
-	isolatedMuseDataHome           = isolatedContainerHomeDir + "/.local/share"
+	isolatedMuseDataHome           = "/run/al-isolated/muse-data"
+	isolatedMuseDataDir            = isolatedMuseDataHome + "/muse"
+	isolatedMuseSessionMountDir    = isolatedMuseDataDir + "/sessions"
 	isolatedMuseStateHome          = isolatedContainerHomeDir + "/.local/state"
 	isolatedLabelKey               = "al.isolated"
 	isolatedLabelRunID             = "al.run_id"
@@ -90,10 +93,11 @@ type isolatedProviderLaunch struct {
 	HostMCPEnv []string
 	RunDir     string
 	Proxy      *isolatedConnectProxy
-	// RunID, ImageID, and SessionDir let a helper container join the run.
-	RunID      string
-	ImageID    string
-	SessionDir string
+	// RunID, ImageID, SessionDir, and SessionMountTarget let a helper container join the run.
+	RunID              string
+	ImageID            string
+	SessionDir         string
+	SessionMountTarget string
 	// VerifyMCPHandshake makes host session MCP wrappers publish the startup
 	// handshake that ACP readiness checks require.
 	VerifyMCPHandshake bool
@@ -111,7 +115,7 @@ func normalizeSandbox(raw string) (string, error) {
 	}
 }
 
-func validateContinuationSandbox(raw string, session Session) error {
+func validateSandboxAssertion(raw string, session Session, action string) error {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
@@ -120,10 +124,52 @@ func validateContinuationSandbox(raw string, session Session) error {
 		return err
 	}
 	if requested != session.Sandbox {
-		return exitError(ExitUsage, fmt.Sprintf("dispatch conversation %q uses sandbox %q and cannot be continued with %q",
-			session.Name, cmp.Or(session.Sandbox, SandboxHost), cmp.Or(requested, SandboxHost)))
+		return exitError(ExitUsage, fmt.Sprintf("dispatch conversation %q uses sandbox %q and cannot be %s with %q",
+			session.Name, cmp.Or(session.Sandbox, SandboxHost), action, cmp.Or(requested, SandboxHost)))
 	}
 	return nil
+}
+
+func isolatedContinueCapability(agent string) CapabilityOption {
+	version, err := isolatedPinnedProviderVersion(agent)
+	if err != nil {
+		return CapabilityOption{Reason: err.Error()}
+	}
+	if _, compatErr := providerVersionCompatibility(agent, version); compatErr != nil {
+		return CapabilityOption{Reason: compatErr.Error()}
+	}
+	if agent == AgentCodex {
+		return CapabilityOption{Reason: "isolated Codex conversations are single-turn; upstream Codex requires an ephemeral isolatedDynamicTools thread to disable built-in tools and does not persist it for continuation"}
+	}
+	return CapabilityOption{Supported: true}
+}
+
+func isolatedForkCapability(agent string) CapabilityOption {
+	version, err := isolatedPinnedProviderVersion(agent)
+	if err != nil {
+		return CapabilityOption{Reason: err.Error()}
+	}
+	if _, compatErr := providerVersionCompatibility(agent, version); compatErr != nil {
+		return CapabilityOption{Reason: compatErr.Error()}
+	}
+	if agent == AgentCodex {
+		return CapabilityOption{Reason: "isolated Codex conversations cannot fork; upstream Codex requires an ephemeral isolatedDynamicTools thread to disable built-in tools and does not persist rollouts for forking"}
+	}
+	return forkCapability(agent, version)
+}
+
+func isolatedCapabilities(agent string) IsolatedCapabilities {
+	return IsolatedCapabilities{
+		Continue: isolatedContinueCapability(agent),
+		Fork:     isolatedForkCapability(agent),
+	}
+}
+
+func forkCapabilityForSandbox(agent, installed, sandbox string) CapabilityOption {
+	if sandbox == SandboxIsolated {
+		return isolatedForkCapability(agent)
+	}
+	return forkCapability(agent, installed)
 }
 
 func validateIsolatedStart(skill string, allowed *[]string) error {
@@ -194,11 +240,19 @@ func (launch *isolatedProviderLaunch) containerArgs(name string) []string {
 		target string
 		sizeMB int
 	}{
-		// Muse unpacks about 90 MiB of bundled skills and plugins into its home.
+		// Muse unpacks about 90 MiB of bundled skills and plugins into its data dir.
 		{isolatedContainerHomeDir, 256},
 		{"/tmp", 64},
 		{isolatedContainerWorkspaceDir, 64},
 		{"/run/al-isolated", 16},
+	}
+	if launch.SessionMountTarget == isolatedMuseSessionMountDir {
+		// Muse requires sessions/ to be a real directory (not a symlink) to resume
+		// forked sessions, while keeping unpacked bundled skills in ephemeral tmpfs.
+		tmpfs = append(tmpfs, struct {
+			target string
+			sizeMB int
+		}{isolatedMuseDataDir, 256})
 	}
 	args := make([]string, 0, 26+2*len(tmpfs)+2*len(isolatedDockerProxyEnv))
 	args = append(args,
@@ -223,7 +277,8 @@ func (launch *isolatedProviderLaunch) containerArgs(name string) []string {
 		args = append(args, "--env", name+"=")
 	}
 	if launch.SessionDir != "" {
-		args = append(args, "--mount", isolatedBindMount(launch.SessionDir, isolatedContainerSessionDir, false))
+		target := cmp.Or(launch.SessionMountTarget, isolatedContainerSessionDir)
+		args = append(args, "--mount", isolatedBindMount(launch.SessionDir, target, false))
 	}
 	return args
 }
@@ -268,6 +323,113 @@ func removeIsolatedSessionDir(root, homeID string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return wrapExitError(ExitConfig, "remove expired isolated session directory", err)
 	}
+	return nil
+}
+
+// copyIsolatedTree copies regular files and directories from srcDir into dstDir
+// without following symlinks, rejecting symlinks and special files that an
+// untrusted container could plant in its writable session mount.
+func copyIsolatedTree(srcDir, dstDir string) error {
+	srcRoot, err := os.OpenRoot(srcDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = srcRoot.Close() }()
+	dstRoot, err := os.OpenRoot(dstDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dstRoot.Close() }()
+	return fs.WalkDir(srcRoot.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || rel == "." {
+			return walkErr
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("isolated session contains symlink %q", rel)
+		}
+		if d.IsDir() {
+			return dstRoot.Mkdir(rel, 0o700)
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("isolated session contains non-regular file %q", rel)
+		}
+		in, err := srcRoot.Open(rel)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = in.Close() }()
+		info, err := in.Stat()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("isolated session contains non-regular file %q", rel)
+		}
+		out, err := dstRoot.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(out, in)
+		return errors.Join(copyErr, out.Close())
+	})
+}
+
+func saveIsolatedCheckpoint(runDir, sessionDir string) error {
+	stage, err := os.MkdirTemp(runDir, ".isolated-checkpoint-*")
+	if err != nil {
+		return err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	if err := copyIsolatedTree(sessionDir, stage); err != nil {
+		return err
+	}
+	target := filepath.Join(runDir, isolatedCheckpointDir)
+	if err := os.RemoveAll(target); err != nil {
+		return err
+	}
+	if err := os.Rename(stage, target); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func isolatedCheckpointPresent(runDir string) bool {
+	info, err := os.Lstat(filepath.Join(runDir, isolatedCheckpointDir))
+	return err == nil && info.IsDir()
+}
+
+func seedIsolatedSessionDirFromCheckpoint(root, homeID, srcCheckpointDir string) error {
+	target, err := isolatedSessionDirPath(root, homeID)
+	if err != nil {
+		return err
+	}
+	parentDir := filepath.Dir(target)
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		return wrapExitError(ExitConfig, "create isolated sessions directory", err)
+	}
+	stage, err := os.MkdirTemp(parentDir, ".seed-*")
+	if err != nil {
+		return wrapExitError(ExitConfig, "stage isolated fork session directory", err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	if err := copyIsolatedTree(srcCheckpointDir, stage); err != nil {
+		return wrapExitError(ExitConfig, "copy isolated fork checkpoint", err)
+	}
+	if err := os.Rename(stage, target); err != nil {
+		return wrapExitError(ExitConfig, "publish isolated fork session directory", err)
+	}
+	cleanup = false
 	return nil
 }
 
@@ -493,7 +655,7 @@ func buildIsolatedProviderCommand(
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
 	}
-	skills, err := selectIsolatedSkills(project.Skills, overrides.Skills, run.Record.PreviousRunID != "")
+	skills, err := selectIsolatedSkills(project.Skills, overrides.Skills, run.Record.PreviousRunID != "" || run.Record.Fork != nil)
 	if err != nil {
 		return providerCommand{}, err
 	}
@@ -518,6 +680,9 @@ func buildIsolatedProviderCommand(
 		Provider: target.Name, RunMode: mode, SessionID: sessionID, UseACP: usesACP(target.Name),
 		SessionMCPServers: sessionMCPServerNames(overrides.MCP),
 	}
+	if mode == dispatchModeFork {
+		command.Fork = run.Record.Fork
+	}
 	launch := &isolatedProviderLaunch{
 		DaemonID: image.DaemonID, ImageID: image.ImageID, RunID: run.Record.ID, RunDir: run.Dir,
 		Proxy: newIsolatedConnectProxy(allowedHost), StagedMCP: staged, HostMCPEnv: childEnv,
@@ -538,8 +703,11 @@ func buildIsolatedProviderCommand(
 		}
 		skillsDir = ".claude/skills"
 	case AgentCodex:
+		if mode == dispatchModeFork {
+			return providerCommand{}, exitError(ExitUnavailable, isolatedForkCapability(AgentCodex).Reason)
+		}
 		if mode == dispatchModeResume {
-			return providerCommand{}, exitError(ExitUnavailable, "isolated Codex conversations are single-turn and cannot be resumed")
+			return providerCommand{}, exitError(ExitUnavailable, isolatedContinueCapability(AgentCodex).Reason)
 		}
 		command.Model = resolveSetting(model, agents.Codex.Model, !targetPinned)
 		command.Effort = resolveSetting(effort, agents.Codex.ReasoningEffort, !targetPinned)
@@ -549,7 +717,8 @@ func buildIsolatedProviderCommand(
 		h.ExtraEnv = []string{"CODEX_HOME=" + isolatedContainerHomeDir + "/" + isolatedCodexHome}
 		err = writeIsolatedFile(home, isolatedCodexHome+"/config.toml", []byte(codexIsolatedConfigTOML))
 	case AgentAntigravity:
-		command.Model, command.Effort, err = resolveAntigravityModelEffort(project, model, effort, true)
+		// A fork and its continuations keep the source's unset model.
+		command.Model, command.Effort, err = resolveAntigravityModelEffort(project, model, effort, run.Record.Fork == nil)
 		if err == nil {
 			err = stageIsolatedAntigravityConfig(home, h)
 		}
@@ -566,6 +735,7 @@ func buildIsolatedProviderCommand(
 		command.Model = resolveSetting(model, agents.Muse.Model, !targetPinned)
 		command.Effort = resolveSetting(effort, agents.Muse.ReasoningEffort, !targetPinned)
 		command.ObserveMuseApprovals = true
+		launch.SessionMountTarget = isolatedMuseSessionMountDir
 		err = stageIsolatedMuseConfig(cfgDir, h, command, prompt, formatIsolatedSkillsInstructions(skills))
 	default:
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("unsupported isolated dispatch provider %q", target.Name))
@@ -587,7 +757,7 @@ func buildIsolatedProviderCommand(
 	if err != nil {
 		return providerCommand{}, err
 	}
-	if h.SessionSubdir != "" {
+	if h.SessionSubdir != "" || launch.SessionMountTarget != "" {
 		launch.SessionDir, err = ensureIsolatedSessionDir(project.Root, run.Record.IsolatedHomeID)
 		if err != nil {
 			return providerCommand{}, err
@@ -785,7 +955,6 @@ func stageIsolatedMuseConfig(cfgDir string, h *isolatedBridgeHandshake, command 
 	}
 	h.ProviderArgs = args
 	h.ExtraEnv = isolatedMuseEnv(isolatedContainerHomeDir + "/.config")
-	h.SessionSubdir = isolatedMuseSessionSubdir
 	return nil
 }
 
@@ -796,6 +965,17 @@ func isolatedMuseEnv(configHome string) []string {
 		"XDG_STATE_HOME=" + isolatedMuseStateHome,
 		"TBH_DISABLE_FEATURE_CONFIG=1",
 	}
+}
+
+func isolatedMuseServeCreateArgs(launch *isolatedProviderLaunch, name string) []string {
+	args := launch.containerArgs(name)
+	args = append(args, "--env", "HOME="+isolatedContainerHomeDir)
+	for _, entry := range isolatedMuseEnv("/tmp/muse-serve-config") {
+		args = append(args, "--env", entry)
+	}
+	args = append(args, launch.ImageID, "/opt/al/bin/"+AgentMuse, "serve", "--preset", "empty",
+		"--disable-write", "--disable-shell", "--disable-request-user-input")
+	return append(args, isolatedMuseConfigArgs...)
 }
 
 // The offline Muse helper shares only the session directory. Its private
@@ -810,19 +990,7 @@ func isolatedMuseServeCommand(ctx context.Context, command providerCommand, root
 		return nil, nil, err
 	}
 	name := "al-isolated-" + launch.RunID + "-muse-serve-" + suffix[:8]
-	args := launch.containerArgs(name)
-	args = append(args, "--env", "HOME="+isolatedContainerHomeDir)
-	for _, entry := range isolatedMuseEnv("/tmp/muse-serve-config") {
-		args = append(args, "--env", entry)
-	}
-	// The bridge links the session directory in the provider container; this
-	// container has no bridge, so a shell creates the same link.
-	args = append(args, launch.ImageID, "/bin/sh", "-c",
-		`mkdir -p "$(dirname "$1")" && ln -s "$2" "$1" && shift 2 && exec "$@"`, "sh",
-		isolatedContainerHomeDir+"/"+isolatedMuseSessionSubdir, isolatedContainerSessionDir,
-		"/opt/al/bin/"+AgentMuse, "serve", "--preset", "empty",
-		"--disable-write", "--disable-shell", "--disable-request-user-input")
-	args = append(args, isolatedMuseConfigArgs...)
+	args := isolatedMuseServeCreateArgs(launch, name)
 	release := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
 		defer cancel()

@@ -875,7 +875,7 @@ func pruneDispatchEvidence(root string, now time.Time, retention time.Duration) 
 	return pruneDispatchEvidenceExcept(root, now, retention, "")
 }
 
-func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Duration, preserveSession string) error {
+func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Duration, preserveSession string, preserveRuns ...string) error {
 	if err := pruneExpiredSessions(root, now, retention, preserveSession); err != nil {
 		return err
 	}
@@ -884,7 +884,12 @@ func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Dura
 	if err != nil {
 		return err
 	}
-	current := make(map[string]bool, len(sessions))
+	current := make(map[string]bool, len(sessions)+len(preserveRuns))
+	for _, id := range preserveRuns {
+		if id != "" {
+			current[id] = true
+		}
+	}
 	activeMuseSessions := make(map[string]bool)
 	for _, session := range sessions {
 		// Keep the chain needed by an implicit fork while a continuation

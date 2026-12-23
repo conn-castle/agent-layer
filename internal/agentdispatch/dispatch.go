@@ -72,6 +72,24 @@ func executeDispatch(request dispatchExecution) error {
 	if compatErr != nil {
 		return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitUnavailable, compatErr.Error())})
 	}
+	effectiveWorkDir := request.WorkDir
+	if effectiveWorkDir == "" {
+		effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
+	}
+	var (
+		isolatedImg  isolatedImage
+		isolatedCred quota.IsolatedCredential
+	)
+	if request.Run.Record.Sandbox == SandboxIsolated {
+		var provErr error
+		isolatedImg, isolatedCred, provErr = provisionIsolatedRun(
+			request.Root, request.Run.Record.ID, request.Target.Name, request.ALVersion,
+			request.Project, effectiveWorkDir, request.Env, request.Model,
+		)
+		if provErr != nil {
+			return finishDispatchFailure(request, provErr)
+		}
+	}
 	session := request.Session
 	sessionMCP := session.SessionMCPServers
 	assignID := (request.Mode == dispatchModeFresh && callerAssignsSessionID(request.Target.Name)) || (request.Mode == dispatchModeFork && request.Target.Name == AgentClaude)
@@ -80,7 +98,7 @@ func executeDispatch(request dispatchExecution) error {
 		var id string
 		var err error
 		if separateFork {
-			id, err = materializeFork(request)
+			id, err = materializeFork(request, isolatedImg)
 			request.Mode = dispatchModeResume
 		} else {
 			id, err = newUUID()
@@ -127,25 +145,6 @@ func executeDispatch(request dispatchExecution) error {
 		updated.SessionMCPServers = sessionMCP
 		session = updated
 		return nil
-	}
-
-	effectiveWorkDir := request.WorkDir
-	if effectiveWorkDir == "" {
-		effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
-	}
-	var (
-		isolatedImg  isolatedImage
-		isolatedCred quota.IsolatedCredential
-	)
-	if request.Run.Record.Sandbox == SandboxIsolated {
-		var provErr error
-		isolatedImg, isolatedCred, provErr = provisionIsolatedRun(
-			request.Root, request.Run.Record.ID, request.Target.Name, request.ALVersion,
-			request.Project, effectiveWorkDir, request.Env, request.Model,
-		)
-		if provErr != nil {
-			return finishDispatchFailure(request, provErr)
-		}
 	}
 
 	// Isolated Muse approves session MCP tools through its in-container hook.

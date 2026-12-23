@@ -120,10 +120,14 @@ printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s/%s/%s"}
 		{"handle": source.Name, "prompt": "x", "from_invocation_id": a.InvocationID},
 		{"handle": source.Name, "prompt": "x", "from_invocation_id": ""},
 		{"handle": source.Name, "prompt": "x", "model": "opus"},
+		{"handle": source.Name, "prompt": "x", "sandbox": "isolated"},
 	} {
 		if !callMCPTool(t, client, ToolFork, input).IsError {
 			t.Fatalf("accepted invalid fork %v", input)
 		}
+	}
+	if !callMCPTool(t, client, ToolContinue, map[string]any{"handle": source.Name, "prompt": "x", "sandbox": "host"}).IsError {
+		t.Fatal("MCP dispatch_continue accepted sandbox override")
 	}
 }
 
@@ -206,13 +210,34 @@ func TestForkChildWithoutProviderSessionCannotContinue(t *testing.T) {
 
 func TestForkRefusesIsolatedSource(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	_, session := terminalConversationForAsyncTest(t, root)
-	session.Sandbox = SandboxIsolated
+	run, session := terminalConversationForAsyncTest(t, root)
+	homeID, err := newUUID()
+	mustNoErr(t, err)
+	session.Sandbox, session.IsolatedHomeID = SandboxIsolated, homeID
 	mustNoErr(t, persistSession(root, session))
+	_, err = updateRunEvidence(run.Dir, func(r *RunRecord) error {
+		r.Sandbox, r.IsolatedHomeID, r.ProviderSessionID = SandboxIsolated, homeID, session.ProviderSessionID
+		return nil
+	})
+	mustNoErr(t, err)
+	// Sandbox mismatch fails with exit 64 before Codex's exit 69 unavailability.
+	requireDispatchExitCode(t, Fork(ForkOptions{Root: root, Handle: session.Name, Sandbox: SandboxHost, Prompt: "x", Stdout: &bytes.Buffer{}}), ExitUsage)
+	requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: session.Name, Sandbox: SandboxHost, Prompt: "x", Stdout: &bytes.Buffer{}}), ExitUsage)
+	// Isolated Codex fork, continue, and reserve --continue fail with exit 69 (CLI and MCP).
 	var out bytes.Buffer
-	err := Fork(ForkOptions{Root: root, Handle: session.Name, Prompt: "x", Stdout: &out})
-	if err == nil || !strings.Contains(err.Error(), "isolated") || out.Len() != 0 {
-		t.Fatalf("isolated fork: %v %s", err, out.String())
+	requireDispatchExitCode(t, Fork(ForkOptions{Root: root, Handle: session.Name, Sandbox: SandboxIsolated, Prompt: "x", Stdout: &out}), ExitUnavailable)
+	if out.Len() != 0 {
+		t.Fatalf("unexpected stdout: %s", out.String())
+	}
+	requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: session.Name, Sandbox: SandboxIsolated, Prompt: "x", Stdout: &bytes.Buffer{}}), ExitUnavailable)
+	requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name, Stdout: &bytes.Buffer{}}), ExitUnavailable)
+	client := newMCPTestSession(t, newMCPTestTools(root, os.Environ()...))
+	for tool, in := range map[string]any{ToolFork: ForkInput{Handle: session.Name, Prompt: "x"}, ToolContinue: ContinueInput{Handle: session.Name, Prompt: "x"}} {
+		res := callMCPTool(t, client, tool, in)
+		raw, _ := json.Marshal(res.StructuredContent)
+		if !res.IsError || !strings.Contains(string(raw), `"exit_code":69`) {
+			t.Fatalf("MCP %s on isolated Codex = isError:%v structured:%s", tool, res.IsError, raw)
+		}
 	}
 }
 

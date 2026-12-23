@@ -965,8 +965,23 @@ func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 		!strings.Contains(sandboxes.Isolated.Reason, "DOCKER_HOST is remote") {
 		t.Fatalf("CLI options.Sandboxes = %#v, want host supported and isolated refused for remote DOCKER_HOST", options.Sandboxes)
 	}
+	checkIsolatedCaps := func(label string, agents []AgentOption) {
+		t.Helper()
+		for _, a := range agents {
+			want := a.Agent != AgentCodex
+			if a.Isolated.Continue.Supported != want || a.Isolated.Fork.Supported != want ||
+				(!want && (a.Isolated.Continue.Reason == "" || a.Isolated.Fork.Reason == "")) {
+				t.Fatalf("%s %s isolated caps = %+v, want supported=%v", label, a.Agent, a.Isolated, want)
+			}
+			// Host versions in this test predate fork minimums; isolated fork must derive from pins, not host CLIs.
+			if want && a.Fork.Supported {
+				t.Fatalf("%s %s host fork unexpectedly true for baseline version", label, a.Agent)
+			}
+		}
+	}
+	checkIsolatedCaps("CLI", options.Agents)
 
-	// MCP dispatch_options omits CLI-only reservations.
+	// MCP dispatch_options omits CLI-only reservations and sandboxes, while reporting per-provider isolated capabilities.
 	session := newMCPTestSession(t, newMCPTestTools(root))
 	result := callMCPTool(t, session, ToolOptions, map[string]any{})
 	if result.IsError {
@@ -983,6 +998,7 @@ func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 	if mcpOptions.Reservations != nil || mcpOptions.Sandboxes != nil || strings.Contains(string(data), "sandbox") {
 		t.Fatalf("MCP dispatch_options unexpectedly included CLI-only reservations or sandboxes: %s", data)
 	}
+	checkIsolatedCaps("MCP", mcpOptions.Agents)
 }
 
 func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.T) {
