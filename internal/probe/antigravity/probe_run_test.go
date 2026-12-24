@@ -301,12 +301,30 @@ printf 'stderr=%s\n' "$GEMINI_API_KEY" >&2
 		t.Fatalf("default Probe log = %q (err=%v)", defLog, readErr)
 	}
 
-	// Publish failure into tmpRoot must leave no unredacted files in tmpRoot.
+	// TMPDIR pointing into the repo working dir must still stage outside the repo.
+	repo := t.TempDir()
+	working := filepath.Join(repo, ".agent-layer", "working")
+	if err := os.MkdirAll(working, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", working)
+	if _, err := ProbeWithOptions(context.Background(), working, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey}}); err != nil {
+		t.Fatalf("ProbeWithOptions with repo TMPDIR: %v", err)
+	}
+	if strings.Contains(strings.Join(readFakeAgyArgs(t, argsFile), " "), repo) {
+		t.Fatalf("agy staged inside repo when TMPDIR=%q: %v", working, readFakeAgyArgs(t, argsFile))
+	}
+
+	// Unwritable/invalid tmpRoot must fail before launching agy.
 	blockedRoot := filepath.Join(t.TempDir(), "not-a-dir")
 	if err := os.WriteFile(blockedRoot, []byte("file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	_ = os.Remove(argsFile)
 	if _, err := ProbeWithOptions(context.Background(), blockedRoot, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey}}); err == nil {
-		t.Fatal("expected publish error for non-directory tmpRoot")
+		t.Fatal("expected pre-launch error for non-directory tmpRoot")
+	}
+	if _, statErr := os.Stat(argsFile); !os.IsNotExist(statErr) {
+		t.Fatalf("agy was launched despite unusable tmpRoot: stat=%v", statErr)
 	}
 }

@@ -100,9 +100,20 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		return nil, fmt.Errorf("grok probe requires grok on PATH: %w", err)
 	}
 	probedAt := time.Now().UTC()
-	stageDir, err := os.MkdirTemp("", "al-probe-grok-")
+	probeDir, err := probe.CreateDir(tmpRoot, "grok", probedAt)
 	if err != nil {
-		return nil, fmt.Errorf("create grok probe staging dir: %w", err)
+		return nil, err
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(probeDir)
+		}
+	}()
+
+	stageDir, err := probe.CreateStagingDir("grok", tmpRoot)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(stageDir) }()
 
@@ -175,18 +186,13 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 	redactedStdout := []byte(config.RedactSecrets(string(stdout.Bytes()), secrets...))
 	redactedStderr := []byte(config.RedactSecrets(string(stderr.Bytes()), secrets...))
 
-	probeDir, err := probe.CreateDir(tmpRoot, "grok", probedAt)
-	if err != nil {
-		return nil, err
-	}
 	if err := probe.PublishSanitizedDir(stageDir, probeDir, secrets); err != nil {
-		_ = os.RemoveAll(probeDir)
 		return nil, fmt.Errorf("publish sanitized grok probe outputs: %w", err)
 	}
 	if err := probe.WriteOutputs(probeDir, "grok", redactedStdout, redactedStderr); err != nil {
-		_ = os.RemoveAll(probeDir)
 		return nil, err
 	}
+	published = true
 
 	result := &Result{
 		GrokVersion:      version,

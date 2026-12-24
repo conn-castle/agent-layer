@@ -53,9 +53,20 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, opts Options) (*Resul
 		return nil, fmt.Errorf("antigravity probe requires agy on PATH: %w", err)
 	}
 	probedAt := time.Now().UTC()
-	stageDir, err := os.MkdirTemp("", "al-probe-antigravity-")
+	probeDir, err := probe.CreateDir(tmpRoot, "antigravity", probedAt)
 	if err != nil {
-		return nil, fmt.Errorf("create antigravity probe staging dir: %w", err)
+		return nil, err
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(probeDir)
+		}
+	}()
+
+	stageDir, err := probe.CreateStagingDir("antigravity", tmpRoot)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(stageDir) }()
 
@@ -123,18 +134,13 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, opts Options) (*Resul
 	stageLogPath, rawLogText, logErr := latestLogText(stageLogDir)
 	logText := config.RedactSecrets(rawLogText, secrets...)
 
-	probeDir, err := probe.CreateDir(tmpRoot, "antigravity", probedAt)
-	if err != nil {
-		return nil, err
-	}
 	if err := probe.PublishSanitizedDir(stageDir, probeDir, secrets); err != nil {
-		_ = os.RemoveAll(probeDir)
 		return nil, fmt.Errorf("publish sanitized antigravity probe outputs: %w", err)
 	}
 	if err := probe.WriteOutputs(probeDir, "antigravity", []byte(redactedStdout), []byte(redactedStderr)); err != nil {
-		_ = os.RemoveAll(probeDir)
 		return nil, err
 	}
+	published = true
 
 	workspaceDir := filepath.Join(probeDir, "workspace")
 	geminiDir := filepath.Join(probeDir, "agycfg")

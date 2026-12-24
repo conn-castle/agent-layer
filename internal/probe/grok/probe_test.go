@@ -382,4 +382,20 @@ func TestProbeAPIKeyAuthSkipsStoredLoginAndRedactsOutputs(t *testing.T) {
 	if logData, readErr := os.ReadFile(filepath.Join(defResult.GrokHomeDir, "probe.log")); readErr != nil || !strings.Contains(string(logData), "key=[REDACTED]") || strings.Contains(string(logData), nativeKey) { // #nosec G304 -- probe-owned artifact.
 		t.Fatalf("default grok probe did not preserve/redact native XAI_API_KEY: %q (%v)", logData, readErr)
 	}
+
+	// Unwritable/invalid tmpRoot must fail before launching grok.
+	launchedMarker := filepath.Join(t.TempDir(), "launched")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho ran > \""+launchedMarker+"\"\nexit 0\n"), 0o700); err != nil { // #nosec G306 -- test stub.
+		t.Fatal(err)
+	}
+	blockedRoot := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockedRoot, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProbeWithOptions(context.Background(), blockedRoot, authHome, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey}}); err == nil {
+		t.Fatal("expected pre-launch error for non-directory tmpRoot")
+	}
+	if _, statErr := os.Stat(launchedMarker); !os.IsNotExist(statErr) {
+		t.Fatalf("grok was launched despite unusable tmpRoot: stat=%v", statErr)
+	}
 }
