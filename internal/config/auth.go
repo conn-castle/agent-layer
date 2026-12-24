@@ -122,6 +122,20 @@ func WithoutAPIKeyEnvVars(env []string, keep ...string) []string {
 	return out
 }
 
+// WithoutAgentAPIKeyEnvVars strips AL_<AGENT>_API_KEY variables while leaving
+// provider-native variables untouched.
+func WithoutAgentAPIKeyEnvVars(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if IsAgentAPIKeyEnvVar(key) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // CollectAPIKeySecrets includes both sources even when one overrides the other.
 // Redact longer keys first when one is a prefix of another.
 func CollectAPIKeySecrets(env []string, projectEnv map[string]string, extra ...string) []string {

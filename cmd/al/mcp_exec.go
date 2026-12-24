@@ -85,7 +85,11 @@ func runMCPExec(client, serverID string) error {
 	}
 	env = clients.UnsetEnv(env, dispatchMCPWorkingDirEnv)
 	env = clients.UnsetEnv(env, dispatchMCPSharedHomeEnv)
-	env = config.WithoutAPIKeyEnvVars(env)
+	if config.UsesAPIKeyAuth(project.Config, client) {
+		env = config.WithoutAPIKeyEnvVars(env)
+	} else {
+		env = config.WithoutAgentAPIKeyEnvVars(env)
+	}
 	envKeys := make([]string, 0, len(server.Env))
 	for k := range server.Env {
 		envKeys = append(envKeys, k)

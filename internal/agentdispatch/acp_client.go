@@ -1192,10 +1192,7 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 	}
 	if c.executorErr != "" {
 		err := errors.New(c.executorErr)
-		if antigravityExecutorErrorIsAuthRequired(c.executorErr) {
-			err = withFailureKind(err, FailureKindAuthRequired)
-		}
-		_ = c.emit(providerEvent{Kind: eventFailure, Reason: err.Error(), failureKind: failureKindFromError(err)})
+		_ = c.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
 		return err
 	}
 	if resp.StopReason == "" {
@@ -1220,24 +1217,4 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 		return err
 	}
 	return c.emit(providerEvent{Kind: eventComplete})
-}
-
-func antigravityExecutorErrorIsAuthRequired(message string) bool {
-	lower := strings.ToLower(message)
-	for _, token := range []string{
-		"api_key_invalid",
-		"api_key_expired",
-		"api_key_service_blocked",
-		"api key not valid",
-		"api key expired",
-		"invalid api key",
-		"status: unauthenticated",
-		"error 401",
-		"authentication required",
-	} {
-		if strings.Contains(lower, token) {
-			return true
-		}
-	}
-	return false
 }

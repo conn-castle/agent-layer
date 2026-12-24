@@ -214,19 +214,57 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 
 	call := testutil.CaptureExec(t, &mcpExecSyscall, nil)
 	t.Setenv(config.EnvWorkspaceRoot, wtDir)
-	t.Setenv("AL_CLAUDE_API_KEY", "sk-al-secret")
-	t.Setenv("ANTHROPIC_API_KEY", "sk-native-secret")
+	t.Setenv("AL_CLAUDE_API_KEY", "fixture-al-claude-secret")
+	t.Setenv("AL_ANTIGRAVITY_API_KEY", "fixture-al-agy-secret")
+	t.Setenv("OPENAI_API_KEY", "fixture-native-openai")
+	t.Setenv("GEMINI_API_KEY", "fixture-native-gemini")
+
+	// Default subscription mode strips AL_*_API_KEY vars while preserving provider-native keys.
 	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
-		t.Fatalf("__mcp-exec failed: %v", err)
+		t.Fatalf("__mcp-exec subscription mode failed: %v", err)
 	}
 	call.AssertCalled(t, "/bin/echo", []string{"/bin/echo", wtDir})
-	joinedEnv := strings.Join(call.Env, "\n")
-	if !strings.Contains(joinedEnv, "TOKEN=cli-secret") {
-		t.Fatalf("__mcp-exec env missing resolved secret TOKEN=cli-secret")
+	subEnv := strings.Join(call.Env, "\n")
+	for _, want := range []string{"TOKEN=cli-secret", "OPENAI_API_KEY=fixture-native-openai", "GEMINI_API_KEY=fixture-native-gemini"} {
+		if !strings.Contains(subEnv, want) {
+			t.Fatalf("__mcp-exec subscription env missing %s", want)
+		}
 	}
-	for _, forbidden := range []string{"sk-al-secret", "sk-native-secret", "AL_CLAUDE_API_KEY=", "ANTHROPIC_API_KEY="} {
-		if strings.Contains(joinedEnv, forbidden) {
-			t.Fatalf("__mcp-exec env leaked agent API key (%s)", forbidden)
+	for _, forbidden := range []string{"fixture-al-claude-secret", "fixture-al-agy-secret", "AL_CLAUDE_API_KEY=", "AL_ANTIGRAVITY_API_KEY="} {
+		if strings.Contains(subEnv, forbidden) {
+			t.Fatalf("__mcp-exec subscription env leaked agent API key (%s)", forbidden)
+		}
+	}
+
+	// Switching the launching client to auth_method = "api_key" strips provider-native keys too.
+	cfgPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
+	rawCfg, err := os.ReadFile(cfgPath) // #nosec G304 -- test-owned fixture path.
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedCfg := strings.Replace(string(rawCfg), "[agents.antigravity]\nenabled = true", "[agents.antigravity]\nenabled = true\nauth_method = \"api_key\"", 1)
+	if updatedCfg == string(rawCfg) {
+		t.Fatalf("could not enable api_key in fixture config:\n%s", rawCfg)
+	}
+	if err := os.WriteFile(cfgPath, []byte(updatedCfg), 0o600); err != nil { // #nosec G703 -- test-owned fixture path.
+		t.Fatal(err)
+	}
+	apiCall := testutil.CaptureExec(t, &mcpExecSyscall, nil)
+	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
+		t.Fatalf("__mcp-exec api_key mode failed: %v", err)
+	}
+	apiEnv := strings.Join(apiCall.Env, "\n")
+	if !strings.Contains(apiEnv, "TOKEN=cli-secret") {
+		t.Fatalf("__mcp-exec api_key env missing resolved secret TOKEN=cli-secret")
+	}
+	for _, forbidden := range []string{
+		"fixture-al-claude-secret", "fixture-al-agy-secret",
+		"fixture-native-openai", "fixture-native-gemini",
+		"AL_CLAUDE_API_KEY=", "AL_ANTIGRAVITY_API_KEY=",
+		"OPENAI_API_KEY=", "GEMINI_API_KEY=",
+	} {
+		if strings.Contains(apiEnv, forbidden) {
+			t.Fatalf("__mcp-exec api_key env leaked key (%s)", forbidden)
 		}
 	}
 }

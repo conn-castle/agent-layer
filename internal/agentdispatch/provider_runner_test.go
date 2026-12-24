@@ -1277,21 +1277,22 @@ func TestAPIKeyAuthenticationFailures(t *testing.T) {
 		t.Fatalf("ACP api_key fallback/hint error = %v", err)
 	}
 	// Antigravity executor errors arrive as an agent_message_chunk prefixed with "⚠ agent executor error:".
+	// They fail with the provider's message without guessing failure_kind from text.
 	for _, tc := range []struct {
-		name, text, wantKind string
-		wantErr              bool
+		name, text string
+		wantErr    bool
 	}{
-		{"invalid_key", "\n⚠ agent executor error: Error 400, Message: API key not valid., reason:API_KEY_INVALID\n", FailureKindAuthRequired, true},
-		{"quota_error", "\n⚠ agent executor error: Error 429, RESOURCE_EXHAUSTED\n", "", true},
-		{"real_answer", "Note: agy prints ⚠ agent executor error: when a key fails.", "", false},
+		{"invalid_key", "\n⚠ agent executor error: Error 400, Message: API key not valid., reason:API_KEY_INVALID\n", true},
+		{"quota_error", "\n⚠ agent executor error: Error 429, RESOURCE_EXHAUSTED\n", true},
+		{"real_answer", "Note: agy prints ⚠ agent executor error: when a key fails.", false},
 	} {
 		var emitted []providerEvent
 		client := &acpClient{provider: AgentAntigravity, promptActive: true, consume: func(e providerEvent) error { emitted = append(emitted, e); return nil }}
 		chunk, _ := json.Marshal(map[string]any{"update": map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": "step-1", "content": map[string]any{"type": "text", "text": tc.text}}})
 		mustNoErr(t, client.handleSessionUpdate(chunk))
 		err := client.finishPrompt(json.RawMessage(`{"stopReason":"end_turn"}`))
-		if (err != nil) != tc.wantErr || failureKindFromError(err) != tc.wantKind {
-			t.Fatalf("antigravity executor %s: err=%v kind=%q wantErr=%v wantKind=%q", tc.name, err, failureKindFromError(err), tc.wantErr, tc.wantKind)
+		if (err != nil) != tc.wantErr || failureKindFromError(err) != "" {
+			t.Fatalf("antigravity executor %s: err=%v kind=%q wantErr=%v", tc.name, err, failureKindFromError(err), tc.wantErr)
 		}
 		if tc.wantErr && slices.ContainsFunc(emitted, func(e providerEvent) bool { return e.Kind == eventComplete || e.Kind == eventAnswer }) {
 			t.Fatalf("antigravity executor %s emitted answer/complete: %+v", tc.name, emitted)
