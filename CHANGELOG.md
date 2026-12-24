@@ -3,6 +3,25 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.12.1 - 2026-12-23
+
+### Added
+- Native `--sandbox isolated` fork parity for Claude, Antigravity, Grok, and Muse. Each completed isolated turn saves a quiescent per-invocation checkpoint so concurrent CLI and MCP forks start from independent isolated session copies without seeing later parent or sibling turns, and cancelling or expiring one conversation leaves the others intact (#688).
+- `al dispatch fork --sandbox host|isolated` optionally asserts the source conversation's sandbox and rejects a mismatch with exit code 64. MCP `dispatch_fork` inherits the source sandbox (#688).
+- `al dispatch options` and MCP `dispatch_options` now report per-agent `isolated.continue` and `isolated.fork` capabilities (`supported` and optional `reason`), reflecting pinned isolated provider releases. Isolated Codex remains single-turn because upstream Codex requires ephemeral `isolatedDynamicTools` threads to disable built-in tools and does not persist rollouts, so its isolated `continue` and `fork` report `supported: false` and fail with exit code 69 (#688).
+- `al dispatch quota` now reports optional `login_expires_at` (RFC 3339 UTC) in `full` and `summary` results when the latest credential carries a known sign-in deadline, including renewed credentials and `no_usage` or `login_expired` results (`schema_version` stays `1`). For renewable logins, the deadline is omitted unless a renewal limit is known (reporting the later of the renewal limit and access-token expiry) (#689).
+
+### Changed
+- Updated pinned isolated container provider releases to Claude `2.1.355` and Antigravity `1.6.3` (#688).
+
+### Upgrade notes
+- `safe auto` from v1.12.0. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers. No migration operations are required.
+- `needs review` for strict JSON consumers of `al dispatch options`, MCP `dispatch_options`, and `al dispatch quota`. Allow per-agent `isolated` (`continue` and `fork`, each with `supported` and optional `reason`) in CLI and MCP `dispatch_options`, and optional `login_expires_at` (RFC 3339 UTC) in `al dispatch quota` `full` and `summary` results (`schema_version` stays `1`).
+- `needs review` for isolated fork users. Existing isolated conversations started before v1.12.1 need another completed turn to record an isolated checkpoint before they can fork. Isolated Codex remains single-turn.
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.12.1` (Go 1.27.5 or newer). The new binary changes treatment arm identities. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
+- `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow the applicable earlier upgrade guide rows.
+- Before downgrading to v1.12.0, finish active isolated forks. v1.12.0 can read and continue forked isolated conversations, but cannot create new isolated forks. For downgrades to v1.11.0 or earlier, follow the v1.12.0 downgrade notes.
+
 ## v1.12.0 - 2026-12-22
 
 ### Added
