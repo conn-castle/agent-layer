@@ -691,7 +691,7 @@ func writeCodexHTTPServer(builder *strings.Builder, server projection.ResolvedMC
 			fmt.Fprintf(builder, "http_headers = %s\n", tomlInlineTable(headerSpec.HTTPHeaders))
 		}
 	}
-	if keys := referencedAPIKeyEnvVars(server.URL); len(keys) > 0 {
+	if keys := config.ReferencedAPIKeyEnvVars(server.URL); len(keys) > 0 {
 		return fmt.Errorf("mcp server %s: url references %s, which cannot be resolved at runtime in Codex config; refuse to write agent API keys to generated files", server.ID, strings.Join(keys, ", "))
 	}
 	// Resolve actual values in the URL (Codex doesn't support ${VAR} placeholders in URLs).
@@ -712,6 +712,12 @@ func writeCodexStdioServer(
 	launcherOpts projection.DispatchLauncherOptions,
 	dispatchAPIKeyEnvVars []string,
 ) error {
+	if keys := config.ReferencedAPIKeyEnvVars(server.Command); len(keys) > 0 {
+		return fmt.Errorf("mcp server %s: command must not reference agent API key %s; pass it via env instead", server.ID, strings.Join(keys, ", "))
+	}
+	if keys := config.ReferencedAPIKeyEnvVars(server.Args...); len(keys) > 0 {
+		return fmt.Errorf("mcp server %s: args must not reference agent API key %s; pass it via env instead", server.ID, strings.Join(keys, ", "))
+	}
 	var forwardedEnvVars []string
 	if server.ID != projection.BuiltInDispatchServerID && codexStdioNeedsMCPExecForAPIKeys(server) {
 		wrapped, err := projection.RootedMCPExecServer(projection.ClientCodex, server.ID, targetRoot, configRoot, launcherOpts)
@@ -787,15 +793,11 @@ func writeCodexStdioServer(
 }
 
 // codexStdioNeedsMCPExecForAPIKeys reports whether a Codex stdio server
-// references an agent API key in command, args, or a non-same-name env entry
-// that Codex's native env_vars cannot pass through without writing the secret
-// to .codex/config.toml.
+// references an agent API key in a non-same-name env entry that Codex's native
+// env_vars cannot pass through without writing the secret to .codex/config.toml.
 func codexStdioNeedsMCPExecForAPIKeys(server projection.ResolvedMCPServer) bool {
-	if len(referencedAPIKeyEnvVars(server.Command)) > 0 || len(referencedAPIKeyEnvVars(server.Args...)) > 0 {
-		return true
-	}
 	for key, value := range server.Env {
-		if len(referencedAPIKeyEnvVars(value)) == 0 {
+		if len(config.ReferencedAPIKeyEnvVars(value)) == 0 {
 			continue
 		}
 		if envVar, ok := envref.ExactPlaceholder(value); ok && envVar == key && config.IsAgentAPIKeyEnvVar(envVar) {

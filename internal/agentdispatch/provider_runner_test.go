@@ -1485,4 +1485,18 @@ func TestAPIKeyHostDispatchCredentialsRedactionAndOptions(t *testing.T) {
 			}
 		})
 	}
+
+	// Version probes must strip billing keys and never echo unparseable output verbatim.
+	t.Setenv(config.EnvCodexAPIKey, otherKey)
+	t.Setenv("OPENAI_API_KEY", otherKey)
+	probeDir := t.TempDir()
+	probeEnvFile := filepath.Join(probeDir, "seen.env")
+	probeStub := filepath.Join(probeDir, "codex-probe")
+	mustNoErr(t, os.WriteFile(probeStub, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s,%%s' \"$AL_CODEX_API_KEY\" \"$OPENAI_API_KEY\" > %q\necho \"raw=sentinel-probe-secret\"\n", probeEnvFile)), 0o700)) // #nosec G306 -- test fixture script.
+	if _, verErr := providerVersion(probeStub, AgentCodex); verErr == nil || strings.Contains(verErr.Error(), otherKey) || strings.Contains(verErr.Error(), "sentinel-probe-secret") {
+		t.Fatalf("providerVersion leaked probe output or key: %v", verErr)
+	}
+	if seen, readErr := os.ReadFile(probeEnvFile); readErr != nil || string(seen) != "," { // #nosec G304 -- test-owned fixture output.
+		t.Fatalf("providerVersion child saw billing env = %q (err=%v)", seen, readErr)
+	}
 }

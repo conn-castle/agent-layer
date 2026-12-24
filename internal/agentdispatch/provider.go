@@ -214,6 +214,7 @@ func providerVersionWithContext(parent context.Context, path string, agent strin
 	ctx, cancel := context.WithTimeout(parent, providerVersionTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version") // #nosec G204 -- path is resolved from the static provider registry.
+	cmd.Env = config.WithoutAPIKeyEnvVars(os.Environ())
 	cmd.WaitDelay = time.Second
 	output, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
@@ -228,7 +229,7 @@ func providerVersionWithContext(parent context.Context, path string, agent strin
 func parseProviderVersion(agent, output string) (string, error) {
 	match := versionPattern.FindStringSubmatch(output)
 	if len(match) != 2 {
-		return "", fmt.Errorf("read %s version: no semantic version in %q", agent, strings.TrimSpace(output))
+		return "", fmt.Errorf("read %s version: no semantic version in provider output", agent)
 	}
 	return match[1], nil
 }

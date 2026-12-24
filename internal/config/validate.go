@@ -160,6 +160,12 @@ func (c *Config) Validate(path string) error {
 			if server.Command == "" {
 				return fmt.Errorf(messages.ConfigMcpServerCommandRequiredFmt, path, i)
 			}
+			if keys := ReferencedAPIKeyEnvVars(server.Command); len(keys) > 0 {
+				return fmt.Errorf("%s: mcp.servers[%d].command must not reference agent API key %s; pass agent API keys via mcp.servers[%d].env instead", path, i, strings.Join(keys, ", "), i)
+			}
+			if keys := ReferencedAPIKeyEnvVars(server.Args...); len(keys) > 0 {
+				return fmt.Errorf("%s: mcp.servers[%d].args must not reference agent API key %s; pass agent API keys via mcp.servers[%d].env instead", path, i, strings.Join(keys, ", "), i)
+			}
 		default:
 			return fmt.Errorf(messages.ConfigMcpServerTransportInvalidFmt, path, i)
 		}

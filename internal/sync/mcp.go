@@ -103,7 +103,7 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 			if server.Transport == config.TransportHTTP && server.HTTPTransport != config.HTTPTransportStreamable {
 				return nil, fmt.Errorf("MCP server %q uses %s HTTP transport, which Muse does not support; set http_transport = %q or exclude muse in clients", server.ID, server.HTTPTransport, config.HTTPTransportStreamable)
 			}
-			resolvedServer, resolveErr := resolveMuseServerWithoutAPIKeys(server, placeholderEnv, project.Root, options)
+			resolvedServer, resolveErr := resolveMuseServerWithoutAPIKeys(server, placeholderEnv)
 			if resolveErr != nil {
 				return nil, resolveErr
 			}
@@ -168,20 +168,18 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 
 // resolveMuseServerWithoutAPIKeys resolves non-API-key placeholders for Muse's
 // .mcp.json entry while keeping AL_*_API_KEY values off disk: stdio env keeps
-// native ${AL_*_API_KEY} placeholders, stdio command/args wrap via al __mcp-exec,
+// native ${AL_*_API_KEY} placeholders, stdio command/args reject agent API keys,
 // and HTTP URL/header references fail closed because Muse cannot expand them at runtime.
 func resolveMuseServerWithoutAPIKeys(
 	server projection.ResolvedMCPServer,
 	env map[string]string,
-	configRoot string,
-	options projection.DispatchLauncherOptions,
 ) (projection.ResolvedMCPServer, error) {
 	if server.ID == projection.BuiltInDispatchServerID {
 		return server, nil
 	}
 	switch server.Transport {
 	case config.TransportHTTP:
-		if keys := referencedAPIKeyEnvVars(server.URL); len(keys) > 0 {
+		if keys := config.ReferencedAPIKeyEnvVars(server.URL); len(keys) > 0 {
 			return projection.ResolvedMCPServer{}, fmt.Errorf("mcp server %s: url references %s, which Muse cannot resolve at runtime; refuse to write agent API keys to %s", server.ID, strings.Join(keys, ", "), projectMCPPath)
 		}
 		url, err := config.SubstituteEnvVars(server.URL, env)
@@ -193,7 +191,7 @@ func resolveMuseServerWithoutAPIKeys(
 			headers := make(map[string]string, len(server.Headers))
 			for _, key := range slices.Sorted(maps.Keys(server.Headers)) {
 				value := server.Headers[key]
-				if keys := referencedAPIKeyEnvVars(value); len(keys) > 0 {
+				if keys := config.ReferencedAPIKeyEnvVars(value); len(keys) > 0 {
 					return projection.ResolvedMCPServer{}, fmt.Errorf("mcp server %s: header %s references %s, which Muse cannot resolve at runtime; refuse to write agent API keys to %s", server.ID, key, strings.Join(keys, ", "), projectMCPPath)
 				}
 				resolvedValue, err := config.SubstituteEnvVars(value, env)
@@ -206,22 +204,11 @@ func resolveMuseServerWithoutAPIKeys(
 		}
 		return server, nil
 	case config.TransportStdio:
-		if len(referencedAPIKeyEnvVars(server.Command)) > 0 || len(referencedAPIKeyEnvVars(server.Args...)) > 0 {
-			wrapped, err := projection.RootedMCPExecServer(projection.ClientMuse, server.ID, configRoot, configRoot, options)
-			if err != nil {
-				return projection.ResolvedMCPServer{}, fmt.Errorf(messages.SyncMCPServerErrorFmt, server.ID, err)
-			}
-			wrapped.ToolTimeoutSeconds = server.ToolTimeoutSeconds
-			forwardVars := append(projection.BuiltInDispatchEnvVars(), serverNonBuiltInPlaceholderEnvVars(server)...)
-			wrapped.Env = make(map[string]string, len(forwardVars))
-			for _, key := range dedupePreservingOrder(forwardVars) {
-				fallback := ""
-				if key == "AL_DISPATCH_ACTIVE" {
-					fallback = "0"
-				}
-				wrapped.Env[key] = "${" + key + ":-" + fallback + "}"
-			}
-			return wrapped, nil
+		if keys := config.ReferencedAPIKeyEnvVars(server.Command); len(keys) > 0 {
+			return projection.ResolvedMCPServer{}, fmt.Errorf("mcp server %s: command must not reference agent API key %s; pass it via env instead", server.ID, strings.Join(keys, ", "))
+		}
+		if keys := config.ReferencedAPIKeyEnvVars(server.Args...); len(keys) > 0 {
+			return projection.ResolvedMCPServer{}, fmt.Errorf("mcp server %s: args must not reference agent API key %s; pass it via env instead", server.ID, strings.Join(keys, ", "))
 		}
 		command, err := config.SubstituteEnvVars(server.Command, env)
 		if err != nil {
@@ -260,19 +247,6 @@ func resolveMuseServerWithoutAPIKeys(
 	default:
 		return server, nil
 	}
-}
-
-func referencedAPIKeyEnvVars(values ...string) []string {
-	var found []string
-	for _, value := range values {
-		for _, name := range envref.Names(value) {
-			if config.IsAgentAPIKeyEnvVar(name) && !slices.Contains(found, name) {
-				found = append(found, name)
-			}
-		}
-	}
-	slices.Sort(found)
-	return found
 }
 
 func serverNonBuiltInPlaceholderEnvVars(server projection.ResolvedMCPServer) []string {

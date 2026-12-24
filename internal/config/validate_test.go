@@ -793,6 +793,16 @@ func TestValidateAgentAuthMethodAndKeyResolution(t *testing.T) {
 		if _, err := ParseConfig([]byte(emptyTOML), "config.toml"); !errors.Is(err, ErrConfigValidation) || !strings.Contains(err.Error(), "agents."+a.name+".auth_method") {
 			t.Fatalf("%s explicit empty auth_method ParseConfig error = %v", a.name, err)
 		}
+		for _, srv := range []MCPServer{
+			{ID: "cmd-key", Enabled: &enabled, Transport: TransportStdio, Command: "tool-${" + a.envVar + "}"},
+			{ID: "arg-key", Enabled: &enabled, Transport: TransportStdio, Command: "tool", Args: []string{"--key", "${" + a.envVar + "}"}},
+		} {
+			cfgWithMCP := base
+			cfgWithMCP.MCP.Servers = []MCPServer{srv}
+			if err := cfgWithMCP.Validate("config.toml"); err == nil || !strings.Contains(err.Error(), a.envVar) {
+				t.Fatalf("%s %s validation error = %v", a.name, srv.ID, err)
+			}
+		}
 		for _, tc := range []struct {
 			env     []string
 			projEnv map[string]string

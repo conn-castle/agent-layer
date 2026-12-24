@@ -13,6 +13,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/probe"
 )
@@ -264,6 +265,7 @@ func detectAgyVersion(ctx context.Context, agyPath string) string {
 	// #nosec G204 -- agyPath is resolved from exec.LookPath("agy") and is the explicit probe target.
 	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
 	cmd := exec.Command(agyPath, "--version")
+	cmd.Env = config.WithoutAPIKeyEnvVars(os.Environ())
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	err := ownedprocess.Run(runCtx, cmd)

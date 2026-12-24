@@ -16,6 +16,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	clientgrok "github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/probe"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
@@ -340,6 +341,7 @@ func detectGrokVersion(ctx context.Context, grokPath string) string {
 	// #nosec G204 -- grokPath is resolved from exec.LookPath("grok") and is the explicit probe target.
 	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
 	cmd := exec.Command(grokPath, "--version")
+	cmd.Env = config.WithoutAPIKeyEnvVars(os.Environ())
 	cmd.Stdout = output
 	cmd.Stderr = output
 	if err := ownedprocess.Run(runCtx, cmd); err != nil || output.truncated {

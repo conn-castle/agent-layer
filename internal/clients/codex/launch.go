@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -39,10 +40,12 @@ var conflictingAuthEnvVars = []string{
 }
 
 // InteractiveAPIKeyArgs returns the Codex CLI flags that route interactive
-// launches directly to OpenAI using OPENAI_API_KEY without touching stored
-// subscription credentials in auth.json.
+// launches directly to OpenAI using OPENAI_API_KEY without reading or modifying
+// stored subscription credentials in auth.json.
 func InteractiveAPIKeyArgs() []string {
 	return []string{
+		"-c", `cli_auth_credentials_store="ephemeral"`,
+		"-c", `forced_login_method="api"`,
 		"-c", `model_provider="al_openai"`,
 		"-c", `model_providers.al_openai.name="OpenAI"`,
 		"-c", `model_providers.al_openai.base_url="https://api.openai.com/v1"`,
@@ -110,9 +113,12 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		if err != nil {
 			return err
 		}
+		if err := validateInteractiveAPIKeyPassArgs(passArgs); err != nil {
+			return err
+		}
 	}
 
-	args := make([]string, 0, len(passArgs)+12)
+	args := make([]string, 0, len(passArgs)+16)
 	if useAPIKey {
 		args = append(args, InteractiveAPIKeyArgs()...)
 	}
@@ -204,4 +210,59 @@ func EnsureSelectedHome(root string, env []string, cfg config.CodexConfig) error
 	}
 	// A non-directory or a dangling symlink occupies the home path.
 	return fmt.Errorf(messages.ClientsCodexHomeNotDirectoryFmt, home)
+}
+
+func validateInteractiveAPIKeyPassArgs(passArgs []string) error {
+	for i := 0; i < len(passArgs); i++ {
+		arg := passArgs[i]
+		if arg == "--" {
+			return nil
+		}
+		switch {
+		case arg == "-c" || arg == "--config":
+			if i+1 >= len(passArgs) {
+				return fmt.Errorf("codex %s requires a value when agents.codex.auth_method = %q", arg, config.AuthMethodAPIKey)
+			}
+			i++
+			if err := validateInteractiveAPIKeyConfigOverride(passArgs[i]); err != nil {
+				return err
+			}
+		case strings.HasPrefix(arg, "--config="):
+			if err := validateInteractiveAPIKeyConfigOverride(strings.TrimPrefix(arg, "--config=")); err != nil {
+				return err
+			}
+		case strings.HasPrefix(arg, "-c") && len(arg) > 2:
+			if err := validateInteractiveAPIKeyConfigOverride(strings.TrimPrefix(arg, "-c")); err != nil {
+				return err
+			}
+		case arg == "-p" || arg == "--profile" || strings.HasPrefix(arg, "--profile=") || (strings.HasPrefix(arg, "-p") && len(arg) > 2):
+			return fmt.Errorf("codex profile flag %q cannot be used when agents.codex.auth_method = %q", arg, config.AuthMethodAPIKey)
+		case arg == "--oss" || arg == "--local-provider" || strings.HasPrefix(arg, "--local-provider="):
+			return fmt.Errorf("codex local provider flag %q cannot be used when agents.codex.auth_method = %q", arg, config.AuthMethodAPIKey)
+		}
+	}
+	return nil
+}
+
+func validateInteractiveAPIKeyConfigOverride(raw string) error {
+	keyPart, _, _ := strings.Cut(raw, "=")
+	segments := strings.Split(strings.TrimSpace(keyPart), ".")
+	cleaned := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		seg = strings.Trim(strings.TrimSpace(seg), `"'`)
+		if seg != "" {
+			cleaned = append(cleaned, seg)
+		}
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+	root := cleaned[0]
+	if root == "model_provider" || root == "forced_login_method" || root == "cli_auth_credentials_store" || root == "profile" || root == "profiles" {
+		return fmt.Errorf("codex config override %q cannot be used when agents.codex.auth_method = %q", strings.Join(cleaned, "."), config.AuthMethodAPIKey)
+	}
+	if root == "model_providers" && (len(cleaned) == 1 || cleaned[1] == "al_openai") {
+		return fmt.Errorf("codex config override %q cannot be used when agents.codex.auth_method = %q", strings.Join(cleaned, "."), config.AuthMethodAPIKey)
+	}
+	return nil
 }

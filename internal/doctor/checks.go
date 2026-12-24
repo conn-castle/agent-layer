@@ -65,6 +65,7 @@ func commandOutputWithTimeout(ctx context.Context, timeout time.Duration, name s
 	// #nosec G204 -- command name is resolved by doctor checks from a fixed executable lookup.
 	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
 	cmd := exec.Command(name, args...)
+	cmd.Env = config.WithoutAPIKeyEnvVars(os.Environ())
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
@@ -470,7 +471,8 @@ func CheckMuseBinary(ctx context.Context) []Result {
 	}
 	output, err := commandOutputFunc(ctx, path, "--version")
 	if err != nil {
-		return []Result{{Status: StatusWarn, CheckName: messages.DoctorCheckNameAgents, Message: fmt.Sprintf("Muse version check failed: %v", err)}}
+		msg := config.RedactSecrets(fmt.Sprintf("Muse version check failed: %v", err), config.CollectAPIKeySecrets(os.Environ(), nil)...)
+		return []Result{{Status: StatusWarn, CheckName: messages.DoctorCheckNameAgents, Message: msg}}
 	}
 	match := museVersionRE.FindStringSubmatch(string(output))
 	if len(match) != 2 {
@@ -496,10 +498,11 @@ func CheckAntigravityBinary(ctx context.Context) []Result {
 	}
 	output, err := commandOutputFunc(ctx, path, "--version")
 	if err != nil {
+		msg := config.RedactSecrets(fmt.Sprintf(messages.DoctorAntigravityVersionFailedFmt, err), config.CollectAPIKeySecrets(os.Environ(), nil)...)
 		return []Result{{
 			Status:         StatusFail,
 			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        fmt.Sprintf(messages.DoctorAntigravityVersionFailedFmt, err),
+			Message:        msg,
 			Recommendation: messages.DoctorAntigravityInstallRecommend,
 		}}
 	}
@@ -511,7 +514,7 @@ func CheckAntigravityBinary(ctx context.Context) []Result {
 		return []Result{{
 			Status:         StatusFail,
 			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        fmt.Sprintf(messages.DoctorAntigravityVersionUnknownFmt, strings.TrimSpace(versionText)),
+			Message:        messages.DoctorAntigravityVersionUnknown,
 			Recommendation: messages.DoctorAntigravityInstallRecommend,
 		}}
 	}
@@ -520,7 +523,7 @@ func CheckAntigravityBinary(ctx context.Context) []Result {
 		return []Result{{
 			Status:         StatusFail,
 			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        fmt.Sprintf(messages.DoctorAntigravityVersionUnknownFmt, strings.TrimSpace(versionText)),
+			Message:        messages.DoctorAntigravityVersionUnknown,
 			Recommendation: messages.DoctorAntigravityInstallRecommend,
 		}}
 	}
@@ -556,10 +559,11 @@ func CheckGrokBinary(ctx context.Context) []Result {
 	}
 	output, err := commandOutputFunc(ctx, path, "--version")
 	if err != nil {
+		msg := config.RedactSecrets(fmt.Sprintf(messages.DoctorGrokVersionFailedFmt, err), config.CollectAPIKeySecrets(os.Environ(), nil)...)
 		return []Result{{
 			Status:         StatusWarn,
 			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        fmt.Sprintf(messages.DoctorGrokVersionFailedFmt, err),
+			Message:        msg,
 			Recommendation: grokInstallRecommend(),
 		}}
 	}
@@ -569,7 +573,7 @@ func CheckGrokBinary(ctx context.Context) []Result {
 		return []Result{{
 			Status:         StatusWarn,
 			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        fmt.Sprintf(messages.DoctorGrokVersionUnknownFmt, strings.TrimSpace(versionText)),
+			Message:        messages.DoctorGrokVersionUnknown,
 			Recommendation: grokInstallRecommend(),
 		}}
 	}

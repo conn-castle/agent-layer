@@ -2,6 +2,7 @@ package projection
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -98,6 +99,12 @@ func resolveSingleServer(server config.MCPServer, env map[string]string, resolve
 			entry.Headers = headers
 		}
 	case config.TransportStdio:
+		if keys := config.ReferencedAPIKeyEnvVars(server.Command); len(keys) > 0 {
+			return entry, fmt.Errorf("command must not reference agent API key %s; pass it via env instead", strings.Join(keys, ", "))
+		}
+		if keys := config.ReferencedAPIKeyEnvVars(server.Args...); len(keys) > 0 {
+			return entry, fmt.Errorf("args must not reference agent API key %s; pass it via env instead", strings.Join(keys, ", "))
+		}
 		command, err := config.SubstituteEnvVarsWith(server.Command, env, resolver)
 		if err != nil {
 			return entry, fmt.Errorf("command: %w", err)

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/conn-castle/agent-layer/internal/envref"
 )
 
 // Auth method values accepted by per-agent [agents.<name>].auth_method.
@@ -101,6 +103,38 @@ func AllAPIKeyEnvVars() []string {
 // API key environment variables.
 func IsAgentAPIKeyEnvVar(name string) bool {
 	return slices.Contains(agentAPIKeyEnvVars, name)
+}
+
+// ReferencedAPIKeyEnvVars returns the sorted unique AL_* agent API key
+// environment variable names referenced via ${VAR} placeholders in values.
+func ReferencedAPIKeyEnvVars(values ...string) []string {
+	var found []string
+	for _, value := range values {
+		for _, name := range envref.Names(value) {
+			if IsAgentAPIKeyEnvVar(name) && !slices.Contains(found, name) {
+				found = append(found, name)
+			}
+		}
+	}
+	slices.Sort(found)
+	return found
+}
+
+// WithoutAPIKeyEnvVars returns a copy of env with all AL_* and provider-native
+// API key environment variables removed.
+func WithoutAPIKeyEnvVars(env []string) []string {
+	if len(env) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if slices.Contains(agentAPIKeyEnvVars, key) || slices.Contains(providerAPIKeyEnvVars, key) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 // CollectAPIKeySecrets returns all non-empty API key values present for the

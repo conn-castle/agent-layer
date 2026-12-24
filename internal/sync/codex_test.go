@@ -1431,6 +1431,16 @@ func TestCodexMCPNeverMaterializesAgentAPIKeys(t *testing.T) {
 			wantSub: []string{"__mcp-exec", `"AL_CODEX_API_KEY"`},
 		},
 		{
+			name:    "stdio_command_rejected",
+			server:  config.MCPServer{ID: "cmd-ref", Enabled: &enabled, Transport: config.TransportStdio, Command: "tool-${" + config.EnvCodexAPIKey + "}"},
+			wantErr: true,
+		},
+		{
+			name:    "stdio_args_rejected",
+			server:  config.MCPServer{ID: "arg-ref", Enabled: &enabled, Transport: config.TransportStdio, Command: "tool", Args: []string{"--key", "${" + config.EnvCodexAPIKey + "}"}},
+			wantErr: true,
+		},
+		{
 			name:    "http_bearer_uses_bearer_token_env_var",
 			server:  config.MCPServer{ID: "http-hdr", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://example.test/mcp", Headers: map[string]string{"Authorization": "Bearer ${" + config.EnvCodexAPIKey + "}"}},
 			wantSub: []string{`bearer_token_env_var = "AL_CODEX_API_KEY"`},

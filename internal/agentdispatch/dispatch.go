@@ -796,7 +796,7 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	}
 	target, version, err := compatibleTargetVersionCached(project.Root, path, target, opts.VersionLookup)
 	if err != nil {
-		return targetMeta{}, "", nil, err
+		return targetMeta{}, "", nil, redactError(err, config.CollectAPIKeySecrets(opts.Env, project.Env)...)
 	}
 	prompt, err := BuildChildPrompt(project, target.Name, opts.Prompt, opts.Skill)
 	if err != nil {

@@ -452,9 +452,14 @@ func TestMuseMCPNeverMaterializesAgentAPIKeys(t *testing.T) {
 			wantSub: []string{`"TOKEN":"${AL_CODEX_API_KEY}"`},
 		},
 		{
-			name:    "stdio_args_wraps_with_mcp_exec",
+			name:    "stdio_command_rejected",
+			server:  config.MCPServer{ID: "cmd-ref", Enabled: &enabled, Transport: config.TransportStdio, Command: "tool-${" + config.EnvCodexAPIKey + "}"},
+			wantErr: true,
+		},
+		{
+			name:    "stdio_args_rejected",
 			server:  config.MCPServer{ID: "arg-ref", Enabled: &enabled, Transport: config.TransportStdio, Command: "tool", Args: []string{"--key", "${" + config.EnvCodexAPIKey + "}"}},
-			wantSub: []string{"__mcp-exec", `"AL_CODEX_API_KEY":"${AL_CODEX_API_KEY:-}"`},
+			wantErr: true,
 		},
 		{
 			name:    "http_header_rejected",

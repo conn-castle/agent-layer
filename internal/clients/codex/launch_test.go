@@ -400,12 +400,25 @@ func TestLaunchCodexAPIKeyAuth(t *testing.T) {
 	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path)}, nil); err == nil || !strings.Contains(err.Error(), config.EnvCodexAPIKey) {
 		t.Fatalf("missing key error = %v", err)
 	}
+	for _, blocked := range [][]string{
+		{"-c", "model_provider=openai"},
+		{"--config=model_provider=\"openai\""},
+		{"-cmodel_providers.al_openai.env_key=\"\""},
+		{"-c", "forced_login_method=chatgpt"},
+		{"-c", "cli_auth_credentials_store=file"},
+		{"-p", "sub"},
+		{"--oss"},
+	} {
+		if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path), config.EnvCodexAPIKey + "=key-codex"}, blocked); err == nil || !strings.Contains(err.Error(), config.AuthMethodAPIKey) {
+			t.Fatalf("blocked passArgs %v error = %v", blocked, err)
+		}
+	}
 	call := testutil.CaptureExec(t, &execFunc, nil)
-	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path), config.EnvCodexAPIKey + "=key-codex", "CODEX_API_KEY=stale"}, []string{"--search"}); err != nil {
+	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path), config.EnvCodexAPIKey + "=key-codex", "CODEX_API_KEY=stale"}, []string{"--search", "-c", "model=gpt-5.3-codex", "--", "-c", "model_provider=openai"}); err != nil {
 		t.Fatalf("Launch api_key: %v", err)
 	}
 	joined := strings.Join(call.Argv, " ")
-	if strings.Contains(joined, "key-codex") || !strings.Contains(joined, `model_provider="al_openai"`) || !strings.Contains(joined, `https://api.openai.com/v1`) || !strings.Contains(joined, `env_key="OPENAI_API_KEY"`) {
+	if strings.Contains(joined, "key-codex") || !strings.Contains(joined, `cli_auth_credentials_store="ephemeral"`) || !strings.Contains(joined, `forced_login_method="api"`) || !strings.Contains(joined, `model_provider="al_openai"`) || !strings.Contains(joined, `https://api.openai.com/v1`) || !strings.Contains(joined, `env_key="OPENAI_API_KEY"`) {
 		t.Fatalf("unexpected argv: %v", call.Argv)
 	}
 	if got, _ := clients.GetEnv(call.Env, EnvOpenAIAPIKey); got != "key-codex" {
