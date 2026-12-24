@@ -429,23 +429,29 @@ func hasACPExecuteCommand(tool acpPermissionTool) bool {
 }
 
 func inspectACPExecuteCommand(tool acpPermissionTool) (string, bool) {
+	hasNonString := false
 	for _, m := range []map[string]any{tool.RawInput, tool.Args} {
 		if m == nil {
 			continue
 		}
-		if cmd, present := inspectACPCommandKeys(m, jsonCommandKey, "CommandLine", jsonCmdKey); present {
+		cmd, nonString := inspectACPCommandKeys(m, jsonCommandKey, "CommandLine", jsonCmdKey)
+		if cmd != "" {
 			return cmd, true
 		}
+		hasNonString = hasNonString || nonString
 		if nested, ok := m["tool_input"].(map[string]any); ok {
-			if cmd, present := inspectACPCommandKeys(nested, jsonCommandKey, jsonCmdKey); present {
+			cmd, nonString = inspectACPCommandKeys(nested, jsonCommandKey, jsonCmdKey)
+			if cmd != "" {
 				return cmd, true
 			}
+			hasNonString = hasNonString || nonString
 		}
 	}
-	return "", false
+	return "", hasNonString
 }
 
 func inspectACPCommandKeys(m map[string]any, keys ...string) (string, bool) {
+	hasNonString := false
 	for _, key := range keys {
 		val, ok := m[key]
 		if !ok || val == nil {
@@ -453,13 +459,14 @@ func inspectACPCommandKeys(m map[string]any, keys ...string) (string, bool) {
 		}
 		s, isStr := val.(string)
 		if !isStr {
-			return "", true
+			hasNonString = true
+			continue
 		}
 		if trimmed := strings.TrimSpace(s); trimmed != "" {
 			return trimmed, true
 		}
 	}
-	return "", false
+	return "", hasNonString
 }
 
 func acpCommandAllowed(command string, allowlist []string) bool {
