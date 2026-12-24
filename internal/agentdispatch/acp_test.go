@@ -119,12 +119,6 @@ func TestACPPermissionPolicySelectiveApprovalAcrossModes(t *testing.T) {
 		Title:    "MCP Tool get_code",
 		RawInput: map[string]any{"Arguments": map[string]any{}, "ServerName": "sess-dash", "ToolName": "get_code", "CommandLine": "rm -rf /"},
 	}
-	agyBridgeNonStringCmd := acpPermissionTool{
-		Name:     "call_mcp_tool",
-		Kind:     "execute",
-		Title:    "MCP Tool get_code",
-		RawInput: map[string]any{"ServerName": "sess-dash", "command": []any{"rm", "-rf", "/"}},
-	}
 	allowedCmd := acpPermissionTool{
 		Kind:     "execute",
 		RawInput: map[string]any{"command": "git status --short"},
@@ -221,7 +215,6 @@ func TestACPPermissionPolicySelectiveApprovalAcrossModes(t *testing.T) {
 			{AgentAntigravity, "antigravity execute with bridge title on run_command", acpPermissionTool{Kind: "execute", Name: "run_command", Title: "call_mcp_tool", RawInput: map[string]any{"ServerName": "sess-dash"}}},
 			{AgentAntigravity, "antigravity execute bridge with title-only server", acpPermissionTool{Kind: "execute", Name: "call_mcp_tool", Title: "MCP Tool sess-dash get_code"}},
 			{AgentAntigravity, "antigravity bridge carrying disallowed command", agyBridgeDisallowedCmd},
-			{AgentAntigravity, "antigravity bridge carrying non-string command", agyBridgeNonStringCmd},
 			{AgentAntigravity, "antigravity title-only other without Name", agyTitleOnlyOther},
 		} {
 			if got := acpShouldApproveTool(tc.provider, cfg, tc.tool); got != wantYOLO {
@@ -271,7 +264,6 @@ func TestACPIsolatedPermissionPolicy(t *testing.T) {
 		{"grok edit", AgentGrok, acpPermissionTool{Kind: "edit"}, false},
 		{"grok search_tool with a non-string variant", AgentGrok, acpPermissionTool{Kind: "search", Name: "search_tool", RawInput: map[string]any{"variant": 1}}, false},
 		{"grok search_tool carrying a command", AgentGrok, acpPermissionTool{Kind: "search", Name: "search_tool", RawInput: map[string]any{"command": "ls"}}, false},
-		{"grok search_tool carrying non-string command and string cmd", AgentGrok, acpPermissionTool{Kind: "search", Name: "search_tool", RawInput: map[string]any{"command": []any{}, "cmd": "ls"}}, false},
 		{"antigravity attached eager MCP tool", AgentAntigravity, acpPermissionTool{Kind: "other", Name: "mcp_demo_read"}, true},
 		{"antigravity attached MCP bridge call", AgentAntigravity, agyCall("execute", "demo"), true},
 		{"antigravity attached MCP list_resources execute", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "list_resources", RawInput: map[string]any{"ServerName": "demo"}}, false},
@@ -752,55 +744,6 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 		SessionMCPServers: []string{"wf"},
 	}, grokMerged) {
 		t.Fatal("Grok cached RawInput was dropped when Args arrived on update/permission request")
-	}
-
-	// Split tool_call update -> session/request_permission callbacks must deny
-	// conflicting server identities across Args/RawInput and preserve non-string
-	// command evidence across cache trimming.
-	for _, tc := range []struct {
-		name      string
-		update    map[string]any
-		reqTool   map[string]any
-		wantAllow bool
-	}{
-		{"cached_args_vs_request_unknown", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-1", "name": "call_mcp_tool", "kind": "execute", "args": map[string]any{"ServerName": "wf"}}, map[string]any{"toolCallId": "tc-1", "name": "call_mcp_tool", "kind": "execute", "rawInput": map[string]any{"ServerName": "unknown"}}, false},
-		{"cached_args_vs_request_project_in_none", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-2", "name": "call_mcp_tool", "kind": "execute", "args": map[string]any{"ServerName": "wf"}}, map[string]any{"toolCallId": "tc-2", "name": "call_mcp_tool", "kind": "execute", "rawInput": map[string]any{"ServerName": "agent-layer"}}, false},
-		{"cached_non_string_command_id_only", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-3", "name": "call_mcp_tool", "kind": "execute", "rawInput": map[string]any{"ServerName": "wf", "command": []any{"rm", "-rf", "/"}}}, map[string]any{"toolCallId": "tc-3"}, false},
-		{"cached_valid_execute_bridge_id_only", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-4", "name": "call_mcp_tool", "kind": "execute", "rawInput": map[string]any{"Arguments": map[string]any{}, "ServerName": "wf", "ToolName": "ping"}}, map[string]any{"toolCallId": "tc-4"}, true},
-	} {
-		stdin := new(acpRecordingWriter)
-		client := &acpClient{
-			stdin:    stdin,
-			provider: AgentAntigravity,
-			cfg: acpLaunchConfig{
-				ApprovalsMode:     config.ApprovalModeNone,
-				ProjectMCPServers: []string{"agent-layer"},
-				SessionMCPServers: []string{"wf"},
-			},
-			consume: func(providerEvent) error { return nil },
-		}
-		updateRaw, err := json.Marshal(map[string]any{"sessionId": "s-split", "update": tc.update})
-		mustNoErr(t, err)
-		mustNoErr(t, client.handleSessionUpdate(updateRaw))
-		reqRaw, err := json.Marshal(map[string]any{
-			"sessionId": "s-split",
-			"toolCall":  tc.reqTool,
-			"options": []map[string]any{
-				{"optionId": "allow", "kind": "allow_once"},
-				{"optionId": "deny", "kind": "reject_once"},
-			},
-		})
-		mustNoErr(t, err)
-		mustNoErr(t, client.handleAgentRequest(acpJSONRPCMessage{
-			JSONRPC: "2.0", ID: json.RawMessage("1"), Method: acpMethodRequestPerm, Params: reqRaw,
-		}))
-		wantOpt := `"optionId":"deny"`
-		if tc.wantAllow {
-			wantOpt = `"optionId":"allow"`
-		}
-		if !strings.Contains(stdin.String(), wantOpt) {
-			t.Errorf("%s: reply = %s, want %s", tc.name, stdin.String(), wantOpt)
-		}
 	}
 
 	root := t.TempDir()

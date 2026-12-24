@@ -78,7 +78,7 @@ func mergeACPPermissionTool(base, override acpPermissionTool) acpPermissionTool 
 	// If the permission request itself supplies an execute command (via Args or
 	// RawInput), replace both input maps with the request's maps so a stale
 	// cached RawInput command can never shadow a request-supplied Args command.
-	if hasACPExecuteCommand(override) {
+	if extractACPExecuteCommand(override) != "" {
 		merged.Args = override.Args
 		merged.RawInput = override.RawInput
 	}
@@ -114,38 +114,20 @@ func pickAuthToolFields(src map[string]any) map[string]any {
 		ensureDst()
 		dst["variant"] = val
 	}
-	if val, ok := src["tool_name"].(string); ok && val != "" {
-		ensureDst()
-		dst["tool_name"] = val
-	}
-	for _, key := range []string{jsonCommandKey, "CommandLine", jsonCmdKey} {
-		if kept, ok := pickAuthCommandField(src, key); ok {
+	for _, key := range []string{jsonCommandKey, "CommandLine", jsonCmdKey, "tool_name", "ServerName", "serverName"} {
+		if val, ok := src[key].(string); ok && val != "" {
 			ensureDst()
-			dst[key] = kept
-		}
-	}
-	for _, key := range []string{"ServerName", "serverName"} {
-		val, ok := src[key]
-		if !ok || val == nil {
-			continue
-		}
-		ensureDst()
-		if s, isStr := val.(string); isStr {
-			dst[key] = s
-		} else {
-			// Preserve presence of a non-string server field without retaining
-			// large arbitrary payloads in the tool-call cache.
-			dst[key] = true
+			dst[key] = val
 		}
 	}
 	if nested, ok := src["tool_input"].(map[string]any); ok {
 		var nestedDst map[string]any
 		for _, key := range []string{jsonCommandKey, jsonCmdKey} {
-			if kept, ok := pickAuthCommandField(nested, key); ok {
+			if val, ok := nested[key].(string); ok && val != "" {
 				if nestedDst == nil {
 					nestedDst = make(map[string]any, 2)
 				}
-				nestedDst[key] = kept
+				nestedDst[key] = val
 			}
 		}
 		if len(nestedDst) > 0 {
@@ -154,23 +136,6 @@ func pickAuthToolFields(src map[string]any) map[string]any {
 		}
 	}
 	return dst
-}
-
-// pickAuthCommandField extracts a non-blank string command or a bounded
-// sentinel (true) for non-string command values so cache trimming never drops
-// evidence of an invalid command payload.
-func pickAuthCommandField(src map[string]any, key string) (any, bool) {
-	val, ok := src[key]
-	if !ok || val == nil {
-		return nil, false
-	}
-	if s, isStr := val.(string); isStr {
-		if strings.TrimSpace(s) == "" {
-			return nil, false
-		}
-		return s, true
-	}
-	return true, true
 }
 
 func acpToolLabel(tool acpPermissionTool) string {
@@ -309,9 +274,9 @@ func isAntigravityMCPBridgeTool(name string) bool {
 
 // isAntigravityMCPBridgeExecute reports whether an ACP execute request is one
 // of Antigravity's lazy MCP bridge calls carrying no shell command. Any request
-// with a command field stays on the shell command policy path.
+// with a shell command stays on the command approval path.
 func isAntigravityMCPBridgeExecute(provider, kind string, tool acpPermissionTool) bool {
-	return provider == AgentAntigravity && kind == acpKindExecute && isAntigravityMCPBridgeTool(tool.Name) && !hasACPExecuteCommand(tool)
+	return provider == AgentAntigravity && kind == acpKindExecute && isAntigravityMCPBridgeTool(tool.Name) && extractACPExecuteCommand(tool) == ""
 }
 
 // Isolated sessions have no project grants or built-in tools. Grok needs
@@ -374,27 +339,19 @@ func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionSer
 
 	case AgentAntigravity:
 		// Lazy MCP bridge tools carry ServerName in args / rawInput.
-		// Deny conflicting, blank, or non-string server identities across maps.
 		if isAntigravityMCPBridgeTool(tool.Name) {
-			var found string
 			for _, m := range []map[string]any{tool.Args, tool.RawInput} {
 				if m == nil {
 					continue
 				}
-				for _, key := range []string{"ServerName", "serverName"} {
-					val, ok := m[key]
-					if !ok || val == nil {
-						continue
-					}
-					srv, isStr := val.(string)
-					trimmed := strings.TrimSpace(srv)
-					if !isStr || trimmed == "" || (found != "" && found != trimmed) {
-						return "", true
-					}
-					found = trimmed
+				if srv, ok := m["ServerName"].(string); ok && strings.TrimSpace(srv) != "" {
+					return strings.TrimSpace(srv), true
+				}
+				if srv, ok := m["serverName"].(string); ok && strings.TrimSpace(srv) != "" {
+					return strings.TrimSpace(srv), true
 				}
 			}
-			return found, true
+			return "", true
 		}
 		// Eager MCP tools are named mcp_<server>_<tool> in structured tool.Name
 		// (Antigravity normalizes hyphens to underscores in tool names).
@@ -419,54 +376,24 @@ func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionSer
 }
 
 func extractACPExecuteCommand(tool acpPermissionTool) string {
-	cmd, _ := inspectACPExecuteCommand(tool)
-	return cmd
-}
-
-func hasACPExecuteCommand(tool acpPermissionTool) bool {
-	_, present := inspectACPExecuteCommand(tool)
-	return present
-}
-
-func inspectACPExecuteCommand(tool acpPermissionTool) (string, bool) {
-	hasNonString := false
 	for _, m := range []map[string]any{tool.RawInput, tool.Args} {
 		if m == nil {
 			continue
 		}
-		cmd, nonString := inspectACPCommandKeys(m, jsonCommandKey, "CommandLine", jsonCmdKey)
-		if cmd != "" {
-			return cmd, true
-		}
-		hasNonString = hasNonString || nonString
-		if nested, ok := m["tool_input"].(map[string]any); ok {
-			cmd, nonString = inspectACPCommandKeys(nested, jsonCommandKey, jsonCmdKey)
-			if cmd != "" {
-				return cmd, true
+		for _, key := range []string{jsonCommandKey, "CommandLine", jsonCmdKey} {
+			if val, ok := m[key].(string); ok && strings.TrimSpace(val) != "" {
+				return strings.TrimSpace(val)
 			}
-			hasNonString = hasNonString || nonString
+		}
+		if nested, ok := m["tool_input"].(map[string]any); ok {
+			for _, key := range []string{jsonCommandKey, jsonCmdKey} {
+				if val, ok := nested[key].(string); ok && strings.TrimSpace(val) != "" {
+					return strings.TrimSpace(val)
+				}
+			}
 		}
 	}
-	return "", hasNonString
-}
-
-func inspectACPCommandKeys(m map[string]any, keys ...string) (string, bool) {
-	hasNonString := false
-	for _, key := range keys {
-		val, ok := m[key]
-		if !ok || val == nil {
-			continue
-		}
-		s, isStr := val.(string)
-		if !isStr {
-			hasNonString = true
-			continue
-		}
-		if trimmed := strings.TrimSpace(s); trimmed != "" {
-			return trimmed, true
-		}
-	}
-	return "", hasNonString
+	return ""
 }
 
 func acpCommandAllowed(command string, allowlist []string) bool {
