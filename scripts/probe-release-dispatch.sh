@@ -143,7 +143,7 @@ print(handle)' < "$1"
     local provider="$1" pdir="$2" step launched handle parent=""
     for step in start continue fork; do
       if [[ "${step}" == start ]]; then
-        set -- start --agent "${provider}" --prompt "Remember the code word ${code_word}. Reply with exactly release-probe-isolated. Do not use tools or modify files."
+        set -- start --agent "${provider}" --prompt "This is an Agent Layer release check that you remember earlier messages in this conversation. The code word is ${code_word}, and my next message will ask you for it. For now, reply with exactly release-probe-isolated. Do not use tools or modify files."
       else
         local sup_rc=0
         python3 -c 'import json, sys
