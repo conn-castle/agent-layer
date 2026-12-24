@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -58,11 +59,15 @@ func TestCapabilityCacheReprobesDelegatedBinaryAfterMaxAge(t *testing.T) {
 	}
 }
 
-// writeExecutable creates or replaces an executable test stub, failing the test
-// if the file cannot be written.
-func writeExecutable(t *testing.T, path string, content string) {
+// writeExecutable creates or replaces an executable test fixture.
+func writeExecutable[T string | []byte](t *testing.T, path string, content T) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o700); err != nil { // #nosec G306 -- test stub must be executable.
-		t.Fatalf("write %s: %v", path, err)
+	// A concurrent fork can inherit the writable descriptor until exec,
+	// causing an immediate exec of the fixture to fail with ETXTBSY.
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte(content), 0o700) // #nosec G306,G703 -- test-owned executable fixture.
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

@@ -36,9 +36,7 @@ while [ ! -f "$AL_TEST_CLEANUP_DIR/release" ]; do sleep 0.01; done
 printf saved > "$AL_TEST_CLEANUP_DIR/saved"
 exit "${AL_TEST_CLEANUP_EXIT:-0}"
 `, claudeTestedVersion)
-	if err := os.WriteFile(filepath.Join(binDir, AgentClaude), []byte(body), 0o700); err != nil { // #nosec G306 -- executable test fixture.
-		t.Fatal(err)
-	}
+	writeExecutable(t, filepath.Join(binDir, AgentClaude), body)
 	release = func() {
 		if err := os.WriteFile(filepath.Join(markerDir, "release"), nil, 0o600); err != nil {
 			t.Error(err)

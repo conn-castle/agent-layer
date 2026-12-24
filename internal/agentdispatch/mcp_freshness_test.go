@@ -104,9 +104,7 @@ func TestMCPFreshnessReleaseSelection(t *testing.T) {
 	t.Setenv("AL_SHIM_ACTIVE", "")
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	bin, marker := t.TempDir(), filepath.Join(t.TempDir(), "native-access")
-	if err := os.WriteFile(filepath.Join(bin, AgentClaude), []byte("#!/bin/sh\ntouch \"$AL_TEST_NATIVE_MARKER\"\nexit 1\n"), 0o700); err != nil { // #nosec G306 -- synthetic native credential-access canary.
-		t.Fatal(err)
-	}
+	writeExecutable(t, filepath.Join(bin, AgentClaude), "#!/bin/sh\ntouch \"$AL_TEST_NATIVE_MARKER\"\nexit 1\n")
 	t.Setenv("PATH", testPath(bin))
 	t.Setenv("AL_TEST_NATIVE_MARKER", marker)
 	pin := filepath.Join(root, ".agent-layer", "al.version")
@@ -257,9 +255,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 				}
 			}
 			marker := filepath.Join(t.TempDir(), "native-access")
-			if err := os.WriteFile(filepath.Join(bin, AgentClaude), []byte("#!/bin/sh\ntouch \"$AL_TEST_NATIVE_MARKER\"\nexit 1\n"), 0o700); err != nil {
-				t.Fatal(err)
-			} // #nosec G306 -- synthetic provider.
+			writeExecutable(t, filepath.Join(bin, AgentClaude), "#!/bin/sh\ntouch \"$AL_TEST_NATIVE_MARKER\"\nexit 1\n")
 			env = append(env, "AL_TEST_NATIVE_MARKER="+marker)
 			session := connect(t, root, image, bin, env...)
 			if err := os.Rename(image, image+".old"); err != nil {
@@ -339,9 +335,7 @@ if [ "$1" = "--version" ]; then printf '%%s\n' %q; exit 0; fi
 cat >/dev/null
 printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}' '{"type":"item.completed","item":{"type":"agent_message","text":"pinned image"}}' '{"type":"turn.completed"}'
 `, supportedProviderVersions[AgentCodex])
-		if err := os.WriteFile(filepath.Join(bin, AgentCodex), []byte(stub), 0o700); err != nil {
-			t.Fatal(err)
-		} // #nosec G306 -- synthetic provider.
+		writeExecutable(t, filepath.Join(bin, AgentCodex), stub)
 		session := connect(t, root, image, bin, "AL_CACHE_DIR="+cache)
 		data, err := os.ReadFile(a) // #nosec G304 -- test-built CLI image.
 		if err != nil {
@@ -474,9 +468,7 @@ fi
 cat >/dev/null
 printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}' '{"type":"item.completed","item":{"type":"agent_message","text":"same image"}}' '{"type":"turn.completed"}'
 `, supportedProviderVersions[AgentCodex])
-		if err := os.WriteFile(filepath.Join(bin, AgentCodex), []byte(stub), 0o700); err != nil {
-			t.Fatal(err)
-		} // #nosec G306 -- synthetic provider.
+		writeExecutable(t, filepath.Join(bin, AgentCodex), stub)
 		// Let initial options discovery finish, then re-arm the version barrier
 		// so the later start is still admitted before replacement.
 		freshnessWrite(t, filepath.Join(signalDir, "release"), "")

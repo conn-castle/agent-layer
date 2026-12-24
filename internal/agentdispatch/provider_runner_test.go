@@ -1365,7 +1365,7 @@ func TestAPIKeyDispatchRedaction(t *testing.T) {
 		session := Session{Name: name, Agent: AgentCodex, RunID: run.Record.ID, State: sessionStatePending}
 		mustNoErr(t, persistSession(repo, session))
 		stub := filepath.Join(t.TempDir(), "codex")
-		mustNoErr(t, os.WriteFile(stub, []byte("#!/bin/sh\n"+script), 0o700)) // #nosec G306 -- executable test fixture.
+		writeExecutable(t, stub, "#!/bin/sh\n"+script)
 		err = executeDispatch(dispatchExecution{
 			Root: repo, WorkDir: repo, Project: &project, Target: targetMeta{Name: AgentCodex, Binary: stub},
 			Version: supportedProviderVersions[AgentCodex], Prompt: []byte("hi"), Mode: dispatchModeFresh, Run: run, Session: session,
@@ -1428,7 +1428,7 @@ func TestAPIKeyVersionProbe(t *testing.T) {
 	probeDir := t.TempDir()
 	probeEnvFile := filepath.Join(probeDir, "seen.env")
 	probeStub := filepath.Join(probeDir, "codex-probe")
-	mustNoErr(t, os.WriteFile(probeStub, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s,%%s' \"$AL_CODEX_API_KEY\" \"$OPENAI_API_KEY\" > %q\necho \"raw=sentinel-probe-secret\"\n", probeEnvFile)), 0o700)) // #nosec G306 -- test fixture script.
+	writeExecutable(t, probeStub, fmt.Sprintf("#!/bin/sh\nprintf '%%s,%%s' \"$AL_CODEX_API_KEY\" \"$OPENAI_API_KEY\" > %q\necho \"raw=sentinel-probe-secret\"\n", probeEnvFile))
 	if _, verErr := providerVersion(probeStub, AgentCodex); verErr == nil || strings.Contains(verErr.Error(), otherKey) || strings.Contains(verErr.Error(), "sentinel-probe-secret") {
 		t.Fatalf("providerVersion leaked probe output or key: %v", verErr)
 	}

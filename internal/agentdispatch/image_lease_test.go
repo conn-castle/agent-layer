@@ -95,7 +95,7 @@ func testDetachedWorkerLease(t *testing.T, retry bool) {
 	dir := filepath.Join(cache, "images", fmt.Sprintf("%x", sha256.Sum256(data)))
 	require.NoError(t, os.MkdirAll(dir, 0o700)) // #nosec G703 -- disposable test cache.
 	path := filepath.Join(dir, "al")
-	require.NoError(t, os.WriteFile(path, data, 0o700))                    // #nosec G306,G703 -- disposable test executable.
+	writeExecutable(t, path, data)
 	lease, err := os.OpenFile(path+".lease", os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304,G703 -- disposable image lease.
 	require.NoError(t, err)
 	defer func() { _ = lease.Close() }()
@@ -203,7 +203,7 @@ func TestWorkerWithoutInheritedLeaseLeasesOwnImage(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o700)) // #nosec G703 -- disposable test cache.
 	path := filepath.Join(dir, "al")
 	require.NoError(t, os.WriteFile(path+".lock", nil, 0o600)) // #nosec G703 -- writers create the lock before publishing an image.
-	require.NoError(t, os.WriteFile(path, data, 0o700))        // #nosec G306,G703 -- disposable executable.
+	writeExecutable(t, path, data)
 	gate, writer, err := os.Pipe()
 	require.NoError(t, err)
 	defer func() { _ = gate.Close(); _ = writer.Close() }()
@@ -248,7 +248,7 @@ func TestUnauthorizedWorkerDoesNotAcquireOrRefreshLease(t *testing.T) {
 			dir := filepath.Join(cache, "images", fmt.Sprintf("%x", sha256.Sum256(data)))
 			require.NoError(t, os.MkdirAll(dir, 0o700)) // #nosec G703 -- disposable image cache.
 			path := filepath.Join(dir, "al")
-			require.NoError(t, os.WriteFile(path, data, 0o700)) // #nosec G306,G703 -- disposable executable.
+			writeExecutable(t, path, data)
 			var before time.Time
 			if existing {
 				require.NoError(t, os.WriteFile(path+".lease", nil, 0o600)) // #nosec G703 -- disposable image-cache fixture.

@@ -709,9 +709,7 @@ func TestRunSessionMCPServerEnvWorkDirAndClosedFence(t *testing.T) {
 
 	// Create an executable inside customBin (NOT on process PATH).
 	toolPath := filepath.Join(customBin, "custom-wf-mcp")
-	if err := os.WriteFile(toolPath, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
-		t.Fatal(err)
-	}
+	writeExecutable(t, toolPath, "#!/bin/sh\nexit 0\n")
 	staged, err := stageSessionMCPSpec(runDir, workDir, []string{"AMBIENT_CALLER=kept-through-muse", "AL_SESSION_MCP_LEAK=strip-me"}, []SessionMCPServer{{
 		Name:    "wf",
 		Command: "custom-wf-mcp",
@@ -1194,9 +1192,7 @@ while :; do
 done
 printf '%%s\n' "$start"
 `, pid)
-	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
-		t.Fatal(err)
-	}
+	writeExecutable(t, filepath.Join(bin, "ps"), script)
 	t.Setenv("PATH", testPath(bin))
 	if err := verifySessionMCPProcessLive(pid, start, "server", "child process"); err == nil || !strings.Contains(err.Error(), "exited before inference started") {
 		t.Fatalf("expected exit during identity lookup, got %v", err)
