@@ -2,19 +2,26 @@ package clients
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 )
 
 // MergeJSONSettingsArg overlays required settings on the last --settings
 // object or file. When the caller passed a file path, the merged object is
-// written to a private temporary file so file contents stay out of argv.
-// Leave arguments after the option terminator untouched.
-func MergeJSONSettingsArg(args []string, overrides map[string]any) ([]string, func(), error) {
-	noop := func() {}
+// written to a private temporary file strictly outside excludeRoots so file
+// contents stay out of argv and out of the repository; cleanup is non-nil only
+// when a temporary file was created. Leave arguments after the option
+// terminator untouched.
+func MergeJSONSettingsArg(args []string, overrides map[string]any, excludeRoots ...string) ([]string, func(), error) {
 	out := make([]string, 2, len(args)+2)
 	var raw string
 	found := false
@@ -24,7 +31,7 @@ func MergeJSONSettingsArg(args []string, overrides map[string]any) ([]string, fu
 		switch {
 		case arg == "--settings":
 			if len(args) == 0 {
-				return nil, noop, fmt.Errorf("--settings requires a JSON object or file path")
+				return nil, nil, fmt.Errorf("--settings requires a JSON object or file path")
 			}
 			raw, args = args[0], args[1:]
 		case strings.HasPrefix(arg, "--settings="):
@@ -41,21 +48,21 @@ func MergeJSONSettingsArg(args []string, overrides map[string]any) ([]string, fu
 		var err error
 		settings, fileBacked, err = decodeSettingsObject(raw)
 		if err != nil {
-			return nil, noop, err
+			return nil, nil, err
 		}
 		maps.Copy(settings, overrides)
 		overrides = settings
 	}
 	encoded, err := json.Marshal(overrides)
 	if err != nil {
-		return nil, noop, fmt.Errorf("encode --settings: %w", err)
+		return nil, nil, fmt.Errorf("encode --settings: %w", err)
 	}
 	value := string(encoded)
-	cleanup := noop
+	var cleanup func()
 	if fileBacked {
-		path, err := writeTempSettingsFile(encoded)
+		path, err := writeTempSettingsFile(encoded, excludeRoots)
 		if err != nil {
-			return nil, noop, err
+			return nil, nil, err
 		}
 		value = path
 		cleanup = func() { _ = os.Remove(path) }
@@ -82,22 +89,60 @@ func decodeSettingsObject(raw string) (map[string]any, bool, error) {
 	return obj, fileBacked, nil
 }
 
-func writeTempSettingsFile(data []byte) (string, error) {
-	file, err := os.CreateTemp("", "al-settings-*.json")
-	if err != nil {
-		return "", fmt.Errorf("create merged --settings file: %w", err)
+func writeTempSettingsFile(data []byte, excludeRoots []string) (string, error) {
+	excluded := make([]string, 0, len(excludeRoots))
+	for _, root := range excludeRoots {
+		if root == "" {
+			continue
+		}
+		resolved := providerhome.ResolvePath(root)
+		if gitRoot, found, err := projectroot.FindGitRoot(resolved); err == nil && found {
+			resolved = gitRoot
+		}
+		for dir := resolved; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			if filepath.Base(dir) == ".agent-layer" {
+				resolved = filepath.Dir(dir)
+			}
+		}
+		if !slices.Contains(excluded, resolved) {
+			excluded = append(excluded, resolved)
+		}
 	}
-	path := file.Name()
-	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-		_ = os.Remove(path)
-		return "", fmt.Errorf("write merged --settings file: %w", err)
+	insideExcluded := func(path string) bool {
+		return slices.ContainsFunc(excluded, func(root string) bool { return projectpaths.Contains(root, path) })
 	}
-	if err := file.Close(); err != nil {
-		_ = os.Remove(path)
-		return "", fmt.Errorf("close merged --settings file: %w", err)
+	var lastErr error
+	for _, parent := range []string{os.TempDir(), "/tmp", "/var/tmp"} {
+		parent = providerhome.ResolvePath(parent)
+		if insideExcluded(parent) {
+			continue
+		}
+		file, err := os.CreateTemp(parent, "al-settings-*.json") // #nosec G304 -- parent is a verified system temp directory outside the repository.
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		path := file.Name()
+		if insideExcluded(providerhome.ResolvePath(path)) {
+			_ = file.Close()
+			_ = os.Remove(path)
+			continue
+		}
+		if _, err := file.Write(data); err != nil {
+			_ = file.Close()
+			_ = os.Remove(path)
+			return "", fmt.Errorf("write merged --settings file: %w", err)
+		}
+		if err := file.Close(); err != nil {
+			_ = os.Remove(path)
+			return "", fmt.Errorf("close merged --settings file: %w", err)
+		}
+		return path, nil
 	}
-	return path, nil
+	if lastErr == nil {
+		lastErr = errors.New("no temporary directory available outside the repository")
+	}
+	return "", fmt.Errorf("create merged --settings file: %w", lastErr)
 }
 
 // MergeArgs removes generated options explicitly supplied by the caller before

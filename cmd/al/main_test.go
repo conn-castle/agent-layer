@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/probe"
 	"github.com/conn-castle/agent-layer/internal/probe/antigravity"
 	"github.com/conn-castle/agent-layer/internal/root"
@@ -349,18 +350,20 @@ func TestRunMain_QuietDispatchUsesDiscard(t *testing.T) {
 func TestRunMain_SilentExitError(t *testing.T) {
 	orig := maybeExecFunc
 	defer func() { maybeExecFunc = orig }()
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
-		return &SilentExitError{Code: 3}
-	}
+	for _, err := range []error{&SilentExitError{Code: 3}, &clients.ExitCodeError{Code: 3, Err: errors.New("exit status 3")}} {
+		maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+			return err
+		}
 
-	var out bytes.Buffer
-	exitCode := 0
-	runMain(context.Background(), []string{"al"}, &out, &out, func(code int) { exitCode = code })
-	if exitCode != 3 {
-		t.Fatalf("expected exit 3, got %d", exitCode)
-	}
-	if out.String() != "" {
-		t.Fatalf("expected no output, got %q", out.String())
+		var out bytes.Buffer
+		exitCode := 0
+		runMain(context.Background(), []string{"al"}, &out, &out, func(code int) { exitCode = code })
+		if exitCode != 3 {
+			t.Fatalf("expected exit 3, got %d", exitCode)
+		}
+		if out.String() != "" {
+			t.Fatalf("expected no output, got %q", out.String())
+		}
 	}
 }
 

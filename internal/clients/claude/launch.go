@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -52,7 +53,7 @@ func ApplyAPIKeyEnv(env []string, key string) []string {
 }
 
 // Launch starts the Claude Code CLI with the configured options.
-func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) (err error) {
+func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
 	apiKey, err := cfg.APIKey("claude", env)
 	if err != nil {
 		return err
@@ -81,12 +82,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	args = clients.MergeArgs(args, passArgs, nil, []string{flagModel, flagEffort})
 
 	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Claude, os.Stderr)
-	cleanupSettings := func() {}
-	defer func() {
-		if err != nil {
-			cleanupSettings()
-		}
-	}()
+	var cleanupSettings func()
 	if apiKey != "" {
 		// The CLI prompts before accepting a custom ANTHROPIC_API_KEY.
 		// A helper reads the approved project variable without exposing it in argv.
@@ -94,9 +90,12 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		args, cleanupSettings, err = clients.MergeJSONSettingsArg(args, map[string]any{
 			"forceLoginMethod": "console",
 			"apiKeyHelper":     `printf '%s\n' "$` + name + `"`,
-		})
+		}, cfg.Root, cfg.EffectiveWorkspaceRoot())
 		if err != nil {
 			return err
+		}
+		if cleanupSettings != nil {
+			defer cleanupSettings()
 		}
 		env = clients.SetUniqueEnv(clearAuthEnv(env), name, apiKey)
 	}
@@ -108,6 +107,16 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	}
 
 	argv := append([]string{executableName}, args...)
+	if cleanupSettings != nil {
+		if err := clients.RunHandoff(path, argv, env); err != nil {
+			var exitCode *clients.ExitCodeError
+			if errors.As(err, &exitCode) {
+				return err
+			}
+			return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, executableName, err)
+		}
+		return nil
+	}
 	if err := execFunc(path, argv, env); err != nil {
 		return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, executableName, err)
 	}

@@ -96,7 +96,9 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, auth probe.Auth) (*Re
 		if err != nil {
 			return nil, err
 		}
-		defer cleanupSettings()
+		if cleanupSettings != nil {
+			defer cleanupSettings()
+		}
 	}
 	args = append(args, "--print", probePrompt)
 	// #nosec G204 -- agyPath is resolved from exec.LookPath("agy") and is the explicit probe target.

@@ -14,6 +14,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -441,13 +443,37 @@ func TestLaunchClaudeAPIKeyAuth(t *testing.T) {
 		_, ok := clients.GetEnv(call.Env, name)
 		require.False(t, ok, name)
 	}
+	// File-backed --settings stays out of argv and repo TMPDIR, and is removed on exit.
+	repoWorking := filepath.Join(cfg.Root, ".agent-layer", "working")
+	require.NoError(t, os.MkdirAll(repoWorking, 0o700))
+	t.Setenv("TMPDIR", repoWorking)
 	settingsFile := filepath.Join(t.TempDir(), "user-settings.json")
 	require.NoError(t, os.WriteFile(settingsFile, []byte(`{"env":{"FILE_TOKEN":"keep-out-of-argv"}}`), 0o600))
-	call = testutil.CaptureExec(t, &execFunc, nil)
-	require.NoError(t, Launch(cfg, nil, nil, []string{"--settings", settingsFile}))
-	require.NotContains(t, strings.Join(call.Argv, " "), "keep-out-of-argv")
-	merged, err := os.ReadFile(call.Argv[2]) // #nosec G304 -- test-owned merged settings temp file.
-	require.NoError(t, err)
-	require.Contains(t, string(merged), `"FILE_TOKEN":"keep-out-of-argv"`)
-	require.Contains(t, string(merged), `"forceLoginMethod":"console"`)
+	outDir := t.TempDir()
+	binDir := t.TempDir()
+	stub := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %q\nIFS= read -r body < \"$2\"\nprintf '%%s' \"$body\" > %q\nexit \"${TEST_EXIT:-0}\"\n", filepath.Join(outDir, "argv.txt"), filepath.Join(outDir, "merged.json"))
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "claude"), []byte(stub), 0o700)) // #nosec G306 -- executable test fixture.
+	t.Setenv("PATH", binDir)
+	testutil.ForbidExec(t, &execFunc)
+	for _, wantCode := range []int{0, 7} {
+		err := Launch(cfg, nil, []string{"PATH=" + os.Getenv("PATH"), fmt.Sprintf("TEST_EXIT=%d", wantCode)}, []string{"--settings", settingsFile})
+		if wantCode == 0 {
+			require.NoError(t, err)
+		} else {
+			var exitCode *clients.ExitCodeError
+			require.ErrorAs(t, err, &exitCode)
+			require.Equal(t, wantCode, exitCode.Code)
+		}
+		argvRaw, readErr := os.ReadFile(filepath.Join(outDir, "argv.txt")) // #nosec G304 -- test-owned fixture output.
+		require.NoError(t, readErr)
+		argvLines := strings.Split(strings.TrimSpace(string(argvRaw)), "\n")
+		require.Len(t, argvLines, 2)
+		require.NotContains(t, string(argvRaw), "keep-out-of-argv")
+		require.False(t, projectpaths.Contains(providerhome.ResolvePath(cfg.Root), providerhome.ResolvePath(argvLines[1])))
+		require.NoFileExists(t, argvLines[1])
+		merged, readErr := os.ReadFile(filepath.Join(outDir, "merged.json")) // #nosec G304 -- test-owned fixture output.
+		require.NoError(t, readErr)
+		require.Contains(t, string(merged), `"FILE_TOKEN":"keep-out-of-argv"`)
+		require.Contains(t, string(merged), `"forceLoginMethod":"console"`)
+	}
 }

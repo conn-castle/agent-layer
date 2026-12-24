@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +34,7 @@ var lookPathFunc = exec.LookPath
 var execFunc = clients.ExecHandoff
 
 // Launch starts Antigravity through agy with a repo-local --gemini_dir.
-func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) (err error) {
+func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
 	if !filepath.IsAbs(cfg.Root) {
 		return fmt.Errorf(messages.ClientsAntigravityRelativeRootFmt, cfg.Root)
 	}
@@ -53,16 +54,14 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		return err
 	}
 	args = clients.MergeArgs(args, passArgs, nil, nil)
-	cleanupSettings := func() {}
-	defer func() {
-		if err != nil {
-			cleanupSettings()
-		}
-	}()
+	var cleanupSettings func()
 	if apiKey != "" {
-		args, cleanupSettings, err = clients.MergeJSONSettingsArg(args, APIKeySettingsOverride())
+		args, cleanupSettings, err = clients.MergeJSONSettingsArg(args, APIKeySettingsOverride(), cfg.Root, cfg.EffectiveWorkspaceRoot())
 		if err != nil {
 			return err
+		}
+		if cleanupSettings != nil {
+			defer cleanupSettings()
 		}
 	}
 	if runInfo != nil {
@@ -76,6 +75,16 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	}
 
 	argv := append([]string{executableName}, args...)
+	if cleanupSettings != nil {
+		if err := clients.RunHandoff(agyPath, argv, env); err != nil {
+			var exitCode *clients.ExitCodeError
+			if errors.As(err, &exitCode) {
+				return err
+			}
+			return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, "antigravity", err)
+		}
+		return nil
+	}
 	if err := execFunc(agyPath, argv, env); err != nil {
 		return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, "antigravity", err)
 	}
