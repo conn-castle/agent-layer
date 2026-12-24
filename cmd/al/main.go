@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/update"
@@ -138,6 +139,11 @@ func handleRunError(err error, stderr io.Writer, exit func(int), allowDispatched
 	var silent *SilentExitError
 	if errors.As(err, &silent) {
 		exit(silent.Code)
+		return true
+	}
+	var exitCode *clients.ExitCodeError
+	if errors.As(err, &exitCode) {
+		exit(exitCode.Code)
 		return true
 	}
 	var exitErr *exec.ExitError

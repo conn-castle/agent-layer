@@ -28,6 +28,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
@@ -961,7 +962,7 @@ func runSessionMCPServerWithHandshake(rtDir, serverName, nonce, resolvedBinary s
 }
 
 func buildSessionMCPProcessEnv(base []string, overrides map[string]string) []string {
-	env := withoutSessionMCPEnvironment(base)
+	env := sessionMCPBaseEnvironment(base)
 	if len(overrides) == 0 {
 		return env
 	}
@@ -979,6 +980,13 @@ func withoutSessionMCPEnvironment(environment []string) []string {
 		}
 	}
 	return result
+}
+
+// sessionMCPBaseEnvironment removes both internal wrapper markers and agent API
+// key variables (AL_* and provider-native names) so session MCP servers never
+// inherit agent billing keys unless explicitly configured in their own env.
+func sessionMCPBaseEnvironment(environment []string) []string {
+	return config.WithoutAPIKeyEnvVars(withoutSessionMCPEnvironment(environment))
 }
 
 func resolveSessionMCPCommand(command string, env []string) (string, error) {

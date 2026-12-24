@@ -21,6 +21,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/clients/muse"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -65,13 +67,16 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 		req.Env = os.Environ()
 	}
 	req.Env = slices.Clone(req.Env)
+	var projectEnv map[string]string
 	effectiveEnv := req.Env
 	if req.Project != nil {
-		effectiveEnv = clients.BuildEnv(effectiveEnv, req.Project.Env, nil)
+		projectEnv = req.Project.Env
+		effectiveEnv = clients.BuildEnv(effectiveEnv, projectEnv, nil)
 	}
 	if offline, _ := clients.GetEnv(effectiveEnv, versiondispatch.EnvNoNetwork); strings.TrimSpace(offline) != "" {
 		return nil, fmt.Errorf("model discovery disabled by %s", versiondispatch.EnvNoNetwork)
 	}
+	secrets := config.CollectAPIKeySecrets(req.Env, projectEnv)
 	if req.LookPath == nil {
 		req.LookPath = exec.LookPath
 	}
@@ -93,6 +98,9 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 		models, err = discoverCommandModels(agent, req, nil, &grokLogin)
 	}
 	if errors.Is(err, errGrokUnauthenticated) && ownedCleanupError(err) == nil {
+		if req.Project != nil && config.UsesAPIKeyAuth(req.Project.Config, agent) {
+			return nil, fmt.Errorf("grok model discovery: harness rejected API key authentication; verify %s for agents.grok.auth_method = %q", config.AgentAPIKeyEnvVar(agent), config.AuthMethodAPIKey)
+		}
 		// Grok prints its authentication status before it silently refreshes an
 		// expired session, so a second run reports the refresh the first persisted.
 		models, err = discoverCommandModels(agent, req, nil, nil)
@@ -110,10 +118,15 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 		if cleanupErr := ownedCleanupError(err); cleanupErr != nil {
 			ctxErr = errors.Join(ctxErr, cleanupErr)
 		}
-		return nil, fmt.Errorf("%s model discovery: %w", agent, ctxErr)
+		err = ctxErr
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s model discovery: %w", agent, err)
+		return nil, fmt.Errorf("%s model discovery: %w", agent, redactDiscoveryError(err, secrets...))
+	}
+	for _, model := range models {
+		if config.ContainsAnySecret(model, secrets) {
+			return nil, fmt.Errorf("%s model discovery returned a model name containing a configured API key", agent)
+		}
 	}
 	if agent == agentClaude {
 		return models, nil
@@ -214,7 +227,15 @@ func normalizeModels(agent string, models []string) ([]string, error) {
 	return result, nil
 }
 
-func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
+func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, error) {
+	var apiKey string
+	if req.Project != nil {
+		var err error
+		apiKey, err = req.Project.APIKey(agent, req.Env)
+		if err != nil {
+			return nil, "", err
+		}
+	}
 	binary := agent
 	switch agent {
 	case agentAntigravity:
@@ -226,7 +247,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 	// project state such as the Antigravity home.
 	path, err := req.LookPath(binary)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	env := slices.Clone(req.Env)
 	args := []string{modelsCommand}
@@ -235,7 +256,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 		switch agent {
 		case agentAntigravity:
 			if args, err = antigravity.BaseArgs(project.Root, project.Config); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			args = append(args, modelsCommand)
 		case agentClaude:
@@ -243,11 +264,11 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 		case agentCodex:
 			env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex, nil)
 			if err := codex.EnsureSelectedHome(project.Root, env, project.Config.Agents.Codex); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 		case agentGrok:
 			if err := grok.EnsureHome(project.Root); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			env = grok.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Grok, nil)
 		}
@@ -255,18 +276,38 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 	switch agent {
 	case agentAntigravity:
 		env = antigravity.ConfigureEnvironment(env)
+		if apiKey != "" {
+			if args, _, err = clients.MergeJSONSettingsArg(args, antigravity.APIKeySettingsOverride()); err != nil {
+				return nil, "", err
+			}
+			env = clients.SetUniqueEnv(env, antigravity.EnvAPIKey, apiKey)
+		}
 	case agentClaude:
 		args = []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 			"--no-session-persistence", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 			"--settings", `{"disableAllHooks":true}`, "--tools", ""}
+		if apiKey != "" {
+			env = claude.ApplyAPIKeyEnv(env, apiKey)
+		}
 	case agentCodex:
 		args = []string{"app-server"}
+		if apiKey != "" {
+			args = append(codex.APIKeyArgs(), args...)
+			env = codex.ClearAuthEnv(env)
+		}
 	case agentCopilotCLI:
 		args = []string{"--headless", "--stdio", "--no-auto-update"}
 	case agentGrok:
 		args = []string{"--no-auto-update", modelsCommand}
+		if apiKey != "" {
+			grokHome, _ := clients.GetEnv(env, grok.EnvHome)
+			env = grok.ApplyAPIKeyEnv(env, grokHome, apiKey)
+		}
 	case agentMuse:
 		args = []string{"serve", "--no-session-log"}
+		if apiKey != "" {
+			env = clients.SetUniqueEnv(env, muse.EnvAPIKey, apiKey)
+		}
 	}
 	var cmd *exec.Cmd
 	if agent == agentClaude {
@@ -281,7 +322,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 	if req.Project != nil {
 		cmd.Dir = req.Project.EffectiveWorkspaceRoot()
 	}
-	return cmd, nil
+	return cmd, apiKey, nil
 }
 
 // grokLoginState records only the selected login file's metadata.
@@ -387,7 +428,7 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 	ctx, cancel := context.WithCancel(req.Context)
 	defer cancel()
 	req.Context = ctx
-	cmd, err := discoveryCommand(agent, req)
+	cmd, apiKey, err := discoveryCommand(agent, req)
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +589,7 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 		}
 		return models, nil
 	}
-	return readCodexModels(decoder, encoder)
+	return readCodexModels(decoder, encoder, apiKey)
 }
 
 // ownedCleanupError returns a failed stop proof from an owned wait result, if any.
@@ -558,6 +599,18 @@ func ownedCleanupError(err error) error {
 		return cleanupErr
 	}
 	return nil
+}
+
+func redactDiscoveryError(err error, secrets ...string) error {
+	if err == nil || len(secrets) == 0 {
+		return err
+	}
+	orig := err.Error()
+	redacted := config.RedactSecrets(orig, secrets...)
+	if redacted == orig {
+		return err
+	}
+	return errors.New(redacted)
 }
 
 func claudeProcessWait(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser) func() error {
@@ -790,7 +843,7 @@ func codexRequest(decoder *json.Decoder, encoder *json.Encoder, id int, method s
 	}
 }
 
-func readCodexModels(decoder *json.Decoder, encoder *json.Encoder) ([]string, error) {
+func readCodexModels(decoder *json.Decoder, encoder *json.Encoder, apiKey string) ([]string, error) {
 	var initialized map[string]any
 	if err := codexRequest(decoder, encoder, 1, initializeMethod, map[string]any{"clientInfo": map[string]string{clientNameKey: "agent_layer", "version": "1"}}, &initialized); err != nil {
 		return nil, err
@@ -798,10 +851,18 @@ func readCodexModels(decoder *json.Decoder, encoder *json.Encoder) ([]string, er
 	if err := encoder.Encode(map[string]any{methodKey: initializedMethod, paramsKey: map[string]any{}}); err != nil {
 		return nil, err
 	}
+	nextID := 2
+	if apiKey != "" {
+		var loginResult map[string]any
+		if err := codexRequest(decoder, encoder, nextID, "account/login/start", map[string]any{"type": "apiKey", "apiKey": apiKey}, &loginResult); err != nil {
+			return nil, err
+		}
+		nextID++
+	}
 	var models []string
 	cursor := ""
 	seen := map[string]bool{}
-	for id := 2; ; id++ {
+	for id := nextID; ; id++ {
 		params := map[string]any{"includeHidden": false}
 		if cursor != "" {
 			params["cursor"] = cursor

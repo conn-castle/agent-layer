@@ -4,16 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/probe"
 	"github.com/conn-castle/agent-layer/internal/probe/antigravity"
 	probegrok "github.com/conn-castle/agent-layer/internal/probe/grok"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
 // TestProbeAntigravityCommandHonorsTmpRoot exercises the path-construction
@@ -30,7 +34,7 @@ func TestProbeAntigravityCommandHonorsTmpRoot(t *testing.T) {
 	t.Cleanup(func() { getwd = originalGetwd })
 
 	originalProbe := runAntigravityProbe
-	runAntigravityProbe = func(ctx context.Context, tmpRoot string) (*antigravity.Result, error) {
+	runAntigravityProbe = func(ctx context.Context, tmpRoot string, _ probe.Auth) (*antigravity.Result, error) {
 		if !strings.HasSuffix(tmpRoot, projectpaths.Working) {
 			t.Fatalf("tmp root = %q, want %q", tmpRoot, projectpaths.Working)
 		}
@@ -98,7 +102,7 @@ func TestProbeAntigravityCommandSurfacesValidationFailure(t *testing.T) {
 	t.Cleanup(func() { getwd = originalGetwd })
 
 	originalProbe := runAntigravityProbe
-	runAntigravityProbe = func(ctx context.Context, tmpRoot string) (*antigravity.Result, error) {
+	runAntigravityProbe = func(ctx context.Context, tmpRoot string, _ probe.Auth) (*antigravity.Result, error) {
 		return &antigravity.Result{
 			AgyVersion: "1.0.0",
 			ProbedAt:   time.Date(2026, 5, 21, 12, 0, 0, 0, time.UTC),
@@ -183,7 +187,7 @@ func TestProbeGrokCommandHonorsTmpRoot(t *testing.T) {
 	t.Cleanup(func() { getwd = originalGetwd })
 
 	originalProbe := runGrokProbe
-	runGrokProbe = func(ctx context.Context, tmpRoot string, _ string) (*probegrok.Result, error) {
+	runGrokProbe = func(ctx context.Context, tmpRoot string, _ string, _ probe.Auth) (*probegrok.Result, error) {
 		if !strings.HasSuffix(tmpRoot, projectpaths.Working) {
 			t.Fatalf("tmp root = %q, want %q", tmpRoot, projectpaths.Working)
 		}
@@ -214,4 +218,60 @@ func TestProbeGrokCommandHonorsTmpRoot(t *testing.T) {
 			t.Fatalf("expected JSON key %s in output, got:\n%s", key, rendered)
 		}
 	}
+}
+
+func TestProbeCommandsHonorProjectAuthMethod(t *testing.T) {
+	root := t.TempDir()
+	writeTestRepo(t, root)
+	paths := config.DefaultPaths(root)
+	data, err := os.ReadFile(paths.ConfigPath)
+	require.NoError(t, err)
+	for _, agent := range []string{"antigravity", "grok"} {
+		header := "[agents." + agent + "]"
+		data = bytes.Replace(data, []byte(header), []byte(header+"\nauth_method = 'api_key'"), 1)
+	}
+	require.NoError(t, os.WriteFile(paths.ConfigPath, data, 0o600)) // #nosec G703 -- test-owned project config.
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".grok-config"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".grok-config", "auth.json"), []byte(`{"token":"sub"}`), 0o600))
+	t.Chdir(root)
+	agy, grok := runAntigravityProbe, runGrokProbe
+	t.Cleanup(func() { runAntigravityProbe, runGrokProbe = agy, grok })
+	var received []string
+	runAntigravityProbe = func(_ context.Context, _ string, auth probe.Auth) (*antigravity.Result, error) {
+		received = append(received, auth.APIKey)
+		return &antigravity.Result{}, nil
+	}
+	runGrokProbe = func(_ context.Context, _, home string, auth probe.Auth) (*probegrok.Result, error) {
+		require.Empty(t, home)
+		received = append(received, auth.APIKey)
+		return &probegrok.Result{}, nil
+	}
+	for _, key := range []string{"AL_ANTIGRAVITY_API_KEY", "AL_GROK_API_KEY"} {
+		t.Setenv(key, "")
+	}
+	agyCmd, grokCmd := newProbeAntigravityCmd(), newProbeGrokCmd()
+	agyCmd.SetOut(io.Discard)
+	grokCmd.SetOut(io.Discard)
+	require.ErrorContains(t, agyCmd.RunE(agyCmd, nil), "AL_ANTIGRAVITY_API_KEY")
+	require.ErrorContains(t, grokCmd.RunE(grokCmd, nil), "AL_GROK_API_KEY")
+	require.Empty(t, received)
+	t.Setenv("AL_ANTIGRAVITY_API_KEY", "fixture-agy")
+	require.NoError(t, os.WriteFile(paths.EnvPath, []byte("AL_GROK_API_KEY=fixture-grok\n"), 0o600))
+	require.NoError(t, agyCmd.RunE(agyCmd, nil))
+	require.NoError(t, grokCmd.RunE(grokCmd, nil))
+	require.Equal(t, []string{"fixture-agy", "fixture-grok"}, received)
+
+	// Subscription probes still run despite unrelated config validation errors or a malformed .env.
+	require.NoError(t, os.WriteFile(paths.ConfigPath, []byte("[agents.grok]\nenabled = true\n[[mcp.servers]]\nid = \"bad\"\n"), 0o600))
+	require.NoError(t, os.WriteFile(paths.EnvPath, []byte("BAD LINE\n"), 0o600))
+	runGrokProbe = func(_ context.Context, _, _ string, auth probe.Auth) (*probegrok.Result, error) {
+		require.Empty(t, auth.APIKey)
+		return &probegrok.Result{}, nil
+	}
+	require.NoError(t, grokCmd.RunE(grokCmd, nil))
+	// Invalid auth_method or malformed .env in api_key mode still fails closed.
+	require.NoError(t, os.WriteFile(paths.ConfigPath, []byte("[agents.grok]\nauth_method = \"api_key\"\n"), 0o600))
+	require.Error(t, grokCmd.RunE(grokCmd, nil))
+	require.NoError(t, os.WriteFile(paths.ConfigPath, []byte("[agents.grok]\nauth_method = \"invalid\"\n"), 0o600))
+	require.ErrorContains(t, grokCmd.RunE(grokCmd, nil), "agents.grok.auth_method")
 }

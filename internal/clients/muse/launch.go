@@ -27,6 +27,8 @@ const (
 	ExecutableName = "muse"
 	// SupportedVersion is the Muse Code version covered by integration evidence.
 	SupportedVersion = "1.3.0"
+	// EnvAPIKey is Muse Code's native API-key environment variable.
+	EnvAPIKey = "META_API_KEY" // #nosec G101 -- environment variable name, not a credential.
 )
 
 var execFunc = clients.ExecHandoff
@@ -50,6 +52,11 @@ func BaseArgs(root string, cfg config.Config) []string {
 
 // Launch replaces the current process with Muse Code for the project.
 func Launch(project *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+	apiKey, err := project.APIKey("muse", env)
+	if err != nil {
+		return err
+	}
+
 	path, err := exec.LookPath(ExecutableName)
 	if err != nil {
 		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, ExecutableName, err)
@@ -57,6 +64,9 @@ func Launch(project *config.ProjectConfig, runInfo *run.Info, env []string, pass
 	args := BaseArgs(project.EffectiveWorkspaceRoot(), project.Config)
 	if project.Config.StatuslineEnabled(project.Config.Agents.Muse.Statusline) {
 		args = append(args, hudArgs(path, env, passArgs)...)
+	}
+	if apiKey != "" {
+		env = clients.SetUniqueEnv(env, EnvAPIKey, apiKey)
 	}
 	// -c is repeatable, so the caller's own settings add to the HUD setting.
 	args = clients.MergeArgs(args, passArgs, nil,

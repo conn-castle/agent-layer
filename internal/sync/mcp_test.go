@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
@@ -432,5 +434,52 @@ func TestNoMCPConsumersRemoveOnlyGeneratedOutput(t *testing.T) {
 		} else if err != nil || string(data) != test.body {
 			t.Fatalf("user file changed: %s %v", data, err)
 		}
+	}
+}
+
+func TestMCPBillingKeyReferences(t *testing.T) {
+	t.Parallel()
+	const secret = "fixture-never-on-disk"
+	const key = "AL_CODEX_API_KEY"
+	project := &config.ProjectConfig{Root: t.TempDir(), PlaceholderEnvOverride: map[string]string{key: secret}}
+	agents := &project.Config.Agents
+	agents.Claude.Enabled, agents.Codex.Enabled, agents.Muse.Enabled = new(true), new(true), new(true)
+	for _, tc := range []struct {
+		name        string
+		server      config.MCPServer
+		codex, muse string // Empty means the client cannot safely represent the reference.
+	}{
+		{"same", config.MCPServer{Command: "tool", Env: map[string]string{key: "${AL_CODEX_API_KEY}"}}, `env_vars = ["AL_CODEX_API_KEY"]`, `"AL_CODEX_API_KEY":"${AL_CODEX_API_KEY}"`},
+		{"renamed", config.MCPServer{Command: "tool", Env: map[string]string{"CUSTOM": "${AL_CODEX_API_KEY}"}}, "__mcp-exec", `"CUSTOM":"${AL_CODEX_API_KEY}"`},
+		{"command", config.MCPServer{Command: "tool-${AL_CODEX_API_KEY}"}, "", ""},
+		{"args", config.MCPServer{Command: "tool", Args: []string{"--key", "${AL_CODEX_API_KEY}"}}, "", ""},
+		{"header", config.MCPServer{URL: "https://example.test", Headers: map[string]string{"Authorization": "Bearer ${AL_CODEX_API_KEY}"}}, `bearer_token_env_var = "AL_CODEX_API_KEY"`, ""},
+		{"url", config.MCPServer{URL: "https://example.test/?key=${AL_CODEX_API_KEY}"}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := tc.server
+			server.ID, server.Enabled, server.Transport = tc.name, new(true), config.TransportStdio
+			if server.URL != "" {
+				server.Transport, server.HTTPTransport = config.TransportHTTP, config.HTTPTransportStreamable
+			}
+			project.Config.MCP.Servers = []config.MCPServer{server}
+			check := func(out, want string, err error) {
+				require.NotContains(t, out, secret)
+				if want == "" {
+					require.Error(t, err)
+					require.NotContains(t, err.Error(), secret)
+					return
+				}
+				require.NoError(t, err)
+				require.Contains(t, out, want)
+				require.Contains(t, out, key)
+			}
+			out, err := buildCodexConfigWithSystem(RealSystem{}, project.Root, project)
+			check(out, tc.codex, err)
+			cfg, err := buildMCPConfig(project, projection.DispatchLauncherOptions{})
+			raw, marshalErr := json.Marshal(cfg)
+			require.NoError(t, marshalErr)
+			check(string(raw), tc.muse, err)
+		})
 	}
 }

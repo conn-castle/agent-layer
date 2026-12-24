@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,10 +22,47 @@ var execFunc = clients.ExecHandoff
 const (
 	flagModel  = "--model"
 	flagEffort = "--effort"
+
+	// EnvAPIKey is Claude Code's native API-key environment variable.
+	EnvAPIKey = "ANTHROPIC_API_KEY" // #nosec G101 -- environment variable name, not a credential.
 )
+
+func clearAuthEnv(env []string) []string {
+	for _, name := range []string{
+		EnvAPIKey,
+		"ANTHROPIC_AUTH_TOKEN",
+		"CLAUDE_CODE_OAUTH_TOKEN",
+		"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+		"CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+		"CLAUDE_CODE_USE_BEDROCK",
+		"CLAUDE_CODE_USE_VERTEX",
+		"CLAUDE_CODE_USE_FOUNDRY",
+		"CLAUDE_CODE_CUSTOM_OAUTH_URL",
+		"ANTHROPIC_PROFILE",
+		"ANTHROPIC_FEDERATION_RULE_ID",
+	} {
+		env = clients.UnsetEnv(env, name)
+	}
+	return env
+}
+
+// ApplyAPIKeyEnv configures env for headless Claude Code API-key launches and
+// clears conflicting subscription or token environment variables.
+func ApplyAPIKeyEnv(env []string, key string) []string {
+	return clients.SetEnv(clearAuthEnv(env), EnvAPIKey, key)
+}
 
 // Launch starts the Claude Code CLI with the configured options.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+	apiKey, err := cfg.APIKey("claude", env)
+	if err != nil {
+		return err
+	}
+	path, err := exec.LookPath(executableName)
+	if err != nil {
+		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, executableName, err)
+	}
+
 	args := []string{}
 	model := cfg.Config.Agents.Claude.Model
 	if model != "" {
@@ -44,18 +82,41 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	args = clients.MergeArgs(args, passArgs, nil, []string{flagModel, flagEffort})
 
 	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Claude, os.Stderr)
+	var cleanupSettings func()
+	if apiKey != "" {
+		// The CLI prompts before accepting a custom ANTHROPIC_API_KEY.
+		// A helper reads the approved project variable without exposing it in argv.
+		name := config.AgentAPIKeyEnvVar("claude")
+		args, cleanupSettings, err = clients.MergeJSONSettingsArg(args, map[string]any{
+			"forceLoginMethod": "console",
+			"apiKeyHelper":     `printf '%s\n' "$` + name + `"`,
+		}, cfg.Root, cfg.EffectiveWorkspaceRoot())
+		if err != nil {
+			return err
+		}
+		if cleanupSettings != nil {
+			defer cleanupSettings()
+		}
+		env = clients.SetUniqueEnv(clearAuthEnv(env), name, apiKey)
+	}
 
 	if runInfo != nil {
 		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "claude"); err != nil {
 			return fmt.Errorf("prepare Claude HerdR recovery: %w", err)
 		}
 	}
-	path, err := exec.LookPath(executableName)
-	if err != nil {
-		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, executableName, err)
-	}
 
 	argv := append([]string{executableName}, args...)
+	if cleanupSettings != nil {
+		if err := clients.RunHandoff(path, argv, env); err != nil {
+			var exitCode *clients.ExitCodeError
+			if errors.As(err, &exitCode) {
+				return err
+			}
+			return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, executableName, err)
+		}
+		return nil
+	}
 	if err := execFunc(path, argv, env); err != nil {
 		return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, executableName, err)
 	}

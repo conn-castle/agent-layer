@@ -89,8 +89,27 @@ func SandboxArgs(cfg config.Config, commandsAllow []string) []string {
 	return []string{"--sandbox", SandboxReadOnly}
 }
 
+// ApplyAPIKeyEnv configures env for Grok API-key launches, clears inline and
+// alternate-variable session credentials, and isolates GROK_AUTH_PATH from any
+// stored subscription auth.json under home.
+func ApplyAPIKeyEnv(env []string, home string, key string) []string {
+	env = clients.UnsetEnv(env, EnvAuth)
+	env = clients.UnsetEnv(env, EnvCodeAPIKey)
+	if strings.TrimSpace(home) != "" {
+		env = clients.SetUniqueEnv(env, EnvAuthPath, filepath.Join(home, ".api-key-auth-disabled.json"))
+	} else {
+		env = clients.UnsetEnv(env, EnvAuthPath)
+	}
+	return clients.SetUniqueEnv(env, EnvAPIKey, key)
+}
+
 // Launch starts the Grok Build CLI with the configured options.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+	apiKey, err := cfg.APIKey("grok", env)
+	if err != nil {
+		return err
+	}
+
 	args := []string{"--no-auto-update"}
 	model := strings.TrimSpace(cfg.Config.Agents.Grok.Model)
 	if model != "" {
@@ -122,6 +141,9 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		return err
 	}
 	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Grok, os.Stderr)
+	if apiKey != "" {
+		env = ApplyAPIKeyEnv(env, HomeDir(cfg.Root), apiKey)
+	}
 	if runInfo != nil {
 		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "grok"); err != nil {
 			return fmt.Errorf("prepare Grok HerdR recovery: %w", err)

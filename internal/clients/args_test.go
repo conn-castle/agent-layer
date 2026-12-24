@@ -1,8 +1,14 @@
 package clients
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 func TestMergeArgs(t *testing.T) {
@@ -49,5 +55,65 @@ func TestMergeArgs(t *testing.T) {
 				t.Fatal("input arguments mutated")
 			}
 		})
+	}
+}
+
+func TestMergeJSONSettingsArgKeepsFilesOutOfArgv(t *testing.T) {
+	repo := t.TempDir()
+	working := filepath.Join(repo, ".agent-layer", "working")
+	if err := os.MkdirAll(working, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "working-link")
+	if err := os.Symlink(working, alias); err != nil {
+		t.Fatal(err)
+	}
+	args, cleanup, err := MergeJSONSettingsArg([]string{"--settings", `{"theme":"dark"}`}, map[string]any{"modelProvider": "gemini"}, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleanup != nil {
+		t.Fatal("inline settings unexpectedly created a temp file")
+	}
+	if len(args) != 2 || args[0] != "--settings" || !strings.Contains(args[1], `"theme":"dark"`) || !strings.Contains(args[1], `"modelProvider":"gemini"`) {
+		t.Fatalf("inline args = %q", args)
+	}
+
+	src := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(src, []byte(`{"env":{"FILE_SECRET":"keep-private"},"modelProvider":"antigravity"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolvedRepo := providerhome.ResolvePath(repo)
+	for _, tmp := range []string{working, repo, alias} {
+		t.Setenv("TMPDIR", tmp)
+		args, cleanup, err = MergeJSONSettingsArg([]string{"--settings", src, "--debug"}, map[string]any{"modelProvider": "gemini"}, repo)
+		if err != nil {
+			t.Fatalf("TMPDIR=%q: %v", tmp, err)
+		}
+		if cleanup == nil {
+			t.Fatalf("TMPDIR=%q: expected cleanup for file-backed settings", tmp)
+		}
+		if len(args) != 3 || args[0] != "--settings" || args[2] != "--debug" || strings.Contains(args[1], "keep-private") || strings.HasPrefix(args[1], "{") {
+			cleanup()
+			t.Fatalf("file-backed args = %q", args)
+		}
+		if projectpaths.Contains(resolvedRepo, providerhome.ResolvePath(args[1])) {
+			cleanup()
+			t.Fatalf("merged settings %q stayed inside repo %q when TMPDIR=%q", args[1], repo, tmp)
+		}
+		info, err := os.Stat(args[1])
+		if err != nil || info.Mode().Perm() != 0o600 {
+			cleanup()
+			t.Fatalf("merged settings stat=%v err=%v", info, err)
+		}
+		data, err := os.ReadFile(args[1])
+		if err != nil || !strings.Contains(string(data), `"FILE_SECRET":"keep-private"`) || !strings.Contains(string(data), `"modelProvider":"gemini"`) {
+			cleanup()
+			t.Fatalf("merged settings data=%q err=%v", data, err)
+		}
+		cleanup()
+		if _, err := os.Stat(args[1]); !os.IsNotExist(err) {
+			t.Fatalf("cleanup did not remove %s: %v", args[1], err)
+		}
 	}
 }

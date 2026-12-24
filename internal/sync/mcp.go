@@ -7,6 +7,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -90,7 +92,14 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 	museEnabled := config.IsAgentEnabled(project.Config.Agents.Muse.Enabled)
 	museIDs := make(map[string]bool)
 	if museEnabled {
-		museServers, err := projection.EffectiveMCPServersForRoots(project.Config, project.PlaceholderEnv(), projection.ClientMuse, project.Root, nil, options)
+		// Muse expands stdio env at launch. Its HTTP fields cannot defer a key.
+		resolve := func(name, value string) string {
+			if config.IsAgentAPIKeyEnvVar(name) {
+				return "${" + name + "}"
+			}
+			return value
+		}
+		museServers, err := projection.EffectiveMCPServersForRoots(project.Config, project.PlaceholderEnv(), projection.ClientMuse, project.Root, resolve, options)
 		if err != nil {
 			return nil, err
 		}
@@ -98,10 +107,15 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 			if server.Transport == config.TransportHTTP && server.HTTPTransport != config.HTTPTransportStreamable {
 				return nil, fmt.Errorf("MCP server %q uses %s HTTP transport, which Muse does not support; set http_transport = %q or exclude muse in clients", server.ID, server.HTTPTransport, config.HTTPTransportStreamable)
 			}
+			if server.Transport == config.TransportHTTP {
+				values := append(slices.Collect(maps.Values(server.Headers)), server.URL)
+				if keys := config.ReferencedAPIKeyEnvVars(values...); len(keys) > 0 {
+					return nil, fmt.Errorf("MCP server %q: Muse cannot resolve %s at runtime in HTTP URLs or headers", server.ID, strings.Join(keys, ", "))
+				}
+			}
 			museIDs[server.ID] = true
 		}
-		// Muse entries follow Claude entries, replacing shared IDs with fully
-		// resolved values. A single definition serves both clients.
+		// A single definition serves both clients for shared IDs.
 		resolved = append(resolved, museServers...)
 	}
 
@@ -139,7 +153,8 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 				}
 			}
 			if server.ID == projection.BuiltInDispatchServerID {
-				for _, key := range projection.BuiltInDispatchEnvVars() {
+				dispatchEnv := append(projection.BuiltInDispatchEnvVars(), config.RequiredAPIKeyEnvVars(project.Config)...)
+				for _, key := range dispatchEnv {
 					fallback := ""
 					if key == "AL_DISPATCH_ACTIVE" {
 						// Empty depth is invalid; an ordinary session starts at zero.

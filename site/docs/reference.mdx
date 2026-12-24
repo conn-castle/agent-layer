@@ -117,9 +117,11 @@ chime = false
 
 [agents.antigravity]
 enabled = true
+# auth_method = "subscription" # "subscription" (default) | "api_key" (reads AL_ANTIGRAVITY_API_KEY)
 
 [agents.claude]
 enabled = true
+# auth_method = "subscription" # "subscription" (default) | "api_key" (reads AL_CLAUDE_API_KEY)
 # model = "..."
 # reasoning_effort is optional; Claude Code applies it where the active model supports it.
 # reasoning_effort = "medium" # low | medium | high | xhigh | max (custom values pass through with a warning)
@@ -142,6 +144,7 @@ enabled = true
 
 [agents.codex]
 enabled = true
+# auth_method = "subscription" # "subscription" (default) | "api_key" (reads AL_CODEX_API_KEY)
 # model is optional; when omitted, Agent Layer does not pass a model setting and the client uses its default.
 # model = "gpt-5.6-sol"
 # reasoning_effort is optional; when omitted, the client uses its default.
@@ -171,6 +174,7 @@ enabled = true
 
 [agents.grok]
 enabled = false
+# auth_method = "subscription" # "subscription" (default) | "api_key" (reads AL_GROK_API_KEY)
 # model is optional; when omitted, the client uses its default.
 # model = "grok-4.6" # grok-4.6 | grok-4.5
 # reasoning_effort is optional; Grok applies it where the active model supports it.
@@ -182,6 +186,7 @@ enabled = false
 
 [agents.muse]
 enabled = false
+# auth_method = "subscription" # "subscription" (default) | "api_key" (reads AL_MUSE_API_KEY)
 # model = "..."
 # reasoning_effort = "high" # none | minimal | low | medium | high | xhigh | max | ultra
 
@@ -311,6 +316,24 @@ selects it; it does not sync configuration or create dispatch runs.
 - Copilot CLI supports `model` but not `reasoning_effort`.
 - Grok supports `model` (discovered using `grok models`) and `reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
 - Muse supports `model` through a bounded, non-inference MSP `model/list` query and `reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`). Muse 1.3.0 can return an empty native catalog; Agent Layer explains that model suggestions are unavailable and lets you choose the client default or enter a custom model. Discovery never substitutes a static model list.
+
+**Authentication (`auth_method`)**
+
+Each CLI and dispatch agent (`claude`, `codex`, `antigravity`, `grok`, and `muse`) accepts an optional `auth_method` setting with two valid values: `"subscription"` (default when omitted) and `"api_key"`. Any other value is a configuration validation error.
+
+| Agent | Environment variable (`auth_method = "api_key"`) | Isolated HTTPS host (`subscription` / `api_key`) |
+| --- | --- | --- |
+| `claude` | `AL_CLAUDE_API_KEY` | `api.anthropic.com` / `api.anthropic.com` |
+| `codex` | `AL_CODEX_API_KEY` | `chatgpt.com` / `api.openai.com` |
+| `antigravity` | `AL_ANTIGRAVITY_API_KEY` | `daily-cloudcode-pa.googleapis.com` / `generativelanguage.googleapis.com` |
+| `grok` | `AL_GROK_API_KEY` | `cli-chat-proxy.grok.com` / `api.x.ai` |
+| `muse` | `AL_MUSE_API_KEY` | `api.meta.ai` / `api.meta.ai` |
+
+- **Secret resolution:** With `auth_method = "api_key"`, Agent Layer resolves the agent's `AL_*` variable using the same precedence as other `AL_` secrets: a non-empty process environment value wins over `.agent-layer/.env`. Missing or blank keys fail before the provider starts.
+- **No subscription fallback:** When `auth_method = "api_key"` is set, a missing, rejected, or out-of-credit key fails the launch even if a valid subscription login exists on the host. Stored subscription logins are never used or copied into isolated containers.
+- **Full launch coverage:** `auth_method` applies to interactive `al <agent>`, host dispatch, isolated dispatch (start, reserved start, continue, and fork), capability probes (`al probe agy` and `al probe grok`), model discovery, and `al doctor` secret checks. It does not apply to `al vscode` or the VS Code extensions (`agents.vscode` and `agents.claude_vscode`), which continue using their own sign-in. `al dispatch options` reports `subscription_quota.supported: false` and `al dispatch quota` reports `non_subscription` (`reason: "api_key"`) without inspecting host subscription logins.
+- **Secret isolation:** Key values are never passed in CLI or Docker arguments, written to repository config or generated files, or persisted in run records, logs, errors, or JSON outputs. Isolated runs pass the key in memory over the bridge handshake. Session MCP servers strip these keys (under both `AL_*` and provider-native names) from the inherited environment unless the server's own MCP config explicitly specifies one. Project MCP servers launched through Agent Layer's `al __mcp-exec` wrapper strip `AL_*_API_KEY` variables unless the server's own `env` references them, and also strip provider-native API key variables when the launching client uses `auth_method = "api_key"` (preserving inherited provider-native variables in subscription mode).
+- **Interactive Codex sessions:** Interactive `al codex` with `auth_method = "api_key"` connects directly to OpenAI (`https://api.openai.com/v1`) through a dedicated `al_openai` profile so `~/.codex/auth.json` stays untouched. You can list and reopen those API-key sessions through `al codex` in API-key mode only, and you cannot resume existing built-in OpenAI sessions while in API-key mode.
 
 **Repo-local isolation**
 

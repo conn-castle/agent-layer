@@ -475,7 +475,7 @@ func (c *codexIsolatedClient) handleNotification(msg acpJSONRPCMessage) error {
 			if strings.TrimSpace(reason) == "" {
 				reason = fmt.Sprintf("Codex isolated turn ended with status %q", params.Turn.Status)
 			}
-			if params.Turn.Error.CodexErrorInfo == "unauthorized" {
+			if codexErrorInfoIsUnauthorized(params.Turn.Error.CodexErrorInfo) {
 				return withFailureKind(errors.New(reason), FailureKindAuthRequired)
 			}
 			return errors.New(reason)
@@ -484,4 +484,23 @@ func (c *codexIsolatedClient) handleNotification(msg acpJSONRPCMessage) error {
 		return nil
 	}
 	return c.emit(providerEvent{Kind: eventProgress, Activity: activity, Reason: params.Error.Message})
+}
+
+func codexErrorInfoIsUnauthorized(info any) bool {
+	if s, ok := info.(string); ok {
+		return s == "unauthorized"
+	}
+	m, ok := info.(map[string]any)
+	if !ok {
+		return false
+	}
+	if status, ok := m["httpStatusCode"].(float64); ok && status == 401 {
+		return true
+	}
+	for _, value := range m {
+		if codexErrorInfoIsUnauthorized(value) {
+			return true
+		}
+	}
+	return false
 }

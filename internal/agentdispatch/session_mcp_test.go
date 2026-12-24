@@ -2159,3 +2159,24 @@ func TestSessionMCPRelayRawPassthroughAndRaceSafety(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionMCPStripsAgentAPIKeysUnlessExplicit(t *testing.T) {
+	base := []string{"KEEP=1"}
+	for _, key := range strings.Fields(`AL_CLAUDE_API_KEY AL_CODEX_API_KEY AL_GROK_API_KEY AL_MUSE_API_KEY AL_ANTIGRAVITY_API_KEY
+		ANTHROPIC_API_KEY CODEX_API_KEY OPENAI_API_KEY XAI_API_KEY GROK_CODE_XAI_API_KEY META_API_KEY GEMINI_API_KEY`) {
+		base = append(base, key+"=inherited-secret")
+	}
+	dir := t.TempDir()
+	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(dir) })
+	server := SessionMCPServer{Name: "demo", Command: "/bin/echo", Env: map[string]string{"ANTHROPIC_API_KEY": "explicit"}}
+	staged, err := stageSessionMCPSpec(dir, dir, base, []SessionMCPServer{server})
+	mustNoErr(t, err)
+	raw, err := os.ReadFile(staged.SpecPath)
+	mustNoErr(t, err)
+	if bytes.Contains(raw, []byte("inherited-secret")) {
+		t.Fatal("inherited billing key in session MCP spec")
+	}
+	if env := buildSessionMCPProcessEnv(base, server.Env); !slices.Equal(env, []string{"KEEP=1", "ANTHROPIC_API_KEY=explicit"}) {
+		t.Fatalf("unexpected server environment: %v", env)
+	}
+}

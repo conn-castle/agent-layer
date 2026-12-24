@@ -495,6 +495,9 @@ type codexSettings struct {
 // environment. Alternate or uncertain routes always defer to the provider.
 // Only check file metadata, never open the credential store.
 func LoginFileMissing(agent string, project *config.ProjectConfig, workDir string, env []string) bool {
+	if project != nil && config.UsesAPIKeyAuth(project.Config, agent) {
+		return false
+	}
 	s := credentialSource{root: project.Root, workspaceRoot: project.EffectiveWorkspaceRoot(), workDir: workDir, env: env}
 	var path string
 	switch agent {

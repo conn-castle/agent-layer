@@ -254,6 +254,8 @@ func readSource(ctx context.Context, req Request, source Source, http *httpReade
 		fail = failure{status: statusUnsupported, reason: "provider_not_supported"}
 	case source.Disabled:
 		fail = unsupportedAuth("agent_disabled")
+	case source.File == "" && req.Project != nil && config.UsesAPIKeyAuth(req.Project.Config, source.Agent):
+		fail = nonSubscription(reasonAPIKey)
 	case req.Offline:
 		fail = unavailable("network_disabled")
 	case ctx.Err() != nil:

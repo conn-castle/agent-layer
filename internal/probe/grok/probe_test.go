@@ -8,7 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	clientgrok "github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/probe"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
@@ -309,7 +313,7 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 			t.Setenv("PATH", binDir)
 
 			const outputLimit = 256
-			result, err := probeWithOutputLimit(context.Background(), t.TempDir(), "", outputLimit)
+			result, err := probeWithOutputLimit(context.Background(), t.TempDir(), "", outputLimit, probe.Auth{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -325,4 +329,50 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProbeAPIKeyAuthSkipsStoredLoginAndRedactsOutputs(t *testing.T) {
+	const fixtureKey, nativeKey, otherKey = "fixture-grok-probe-key-789", "fixture-native-xai-key-321", "fixture-other-claude-key-654"
+	authHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(authHome, "auth.json"), []byte(`{"token":"sub-must-not-copy"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	stub := filepath.Join(binDir, "grok")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--version\" ]; then echo 'grok 1.0.25'; exit 0; fi\n" +
+		"if [ -n \"$AL_CLAUDE_API_KEY\" ]; then exit 7; fi\n" +
+		"printf 'home=%s key=%s\\n' \"$GROK_HOME\" \"$XAI_API_KEY\" > \"$GROK_HOME/probe.log\"\n" +
+		"if [ \"$XAI_API_KEY\" = \"" + fixtureKey + "\" ] && { [ -e \"$GROK_HOME/auth.json\" ] || [ -n \"$GROK_AUTH\" ]; }; then exit 9; fi\n" +
+		"printf '{\"type\":\"text\",\"data\":\"leaked %s\"}\\n' \"$XAI_API_KEY\"\n" +
+		"printf 'stderr %s\\n' \"$XAI_API_KEY\" >&2\n" +
+		"echo '{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"probe\"}'\n"
+	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil { // #nosec G306 -- test stub.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	t.Setenv(clientgrok.EnvAuth, "inline-sub-token")
+	t.Setenv("AL_CLAUDE_API_KEY", otherKey)
+	t.Setenv("AL_GROK_API_KEY", fixtureKey)
+
+	tmpRoot := t.TempDir()
+	t.Setenv(clientgrok.EnvAPIKey, nativeKey)
+	for _, key := range []string{fixtureKey, ""} {
+		result, err := ProbeWithOptions(t.Context(), tmpRoot, authHome, probe.Auth{APIKey: key})
+		require.NoError(t, err)
+		require.Zero(t, result.ExitCode)
+		require.True(t, result.Capabilities.StreamingJSONUsed)
+		files := testutil.SnapshotEvidence(t, result.ProbeDir)
+		for _, p := range []string{filepath.Join(result.ProbeDir, "stdout.txt"), filepath.Join(result.ProbeDir, "stderr.txt"), filepath.Join(result.GrokHomeDir, "probe.log")} {
+			require.Contains(t, files[p], "[REDACTED]")
+			require.NotContains(t, files[p], fixtureKey)
+			require.NotContains(t, files[p], nativeKey)
+			require.NotContains(t, files[p], tmpRoot)
+		}
+	}
+	marker := filepath.Join(binDir, "launched")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\necho ran > "+marker), 0o700)) // #nosec G306 -- executable test fixture.
+	_, err := ProbeWithOptions(t.Context(), stub, authHome, probe.Auth{APIKey: fixtureKey})
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
 }

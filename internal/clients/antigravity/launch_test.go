@@ -8,8 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -198,4 +202,44 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 	if got := info.Mode().Perm(); got != want {
 		t.Fatalf("%s mode = %04o, want %04o", path, got, want)
 	}
+}
+
+func TestLaunchAntigravityAPIKeyAuth(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	writeResolvableAgy(t)
+	cfg := &config.ProjectConfig{Root: t.TempDir()}
+	cfg.Config.Agents.Antigravity.AuthMethod = new("api_key")
+	testutil.ForbidExec(t, &execFunc)
+	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_ANTIGRAVITY_API_KEY")
+	require.NoDirExists(t, filepath.Join(cfg.Root, ".agy"))
+	call := testutil.CaptureExec(t, &execFunc, nil)
+	require.NoError(t, Launch(cfg, nil, []string{"AL_ANTIGRAVITY_API_KEY=key-gemini"}, []string{"--settings", `{"modelProvider":"antigravity","theme":"dark"}`}))
+	require.NotContains(t, strings.Join(call.Argv, " "), "key-gemini")
+	require.Contains(t, call.Argv, `{"modelProvider":"gemini","theme":"dark"}`)
+	require.Contains(t, call.Env, "GEMINI_API_KEY=key-gemini")
+
+	// File-backed --settings stays out of argv and repo TMPDIR, and is removed on exit.
+	repoWorking := filepath.Join(cfg.Root, ".agent-layer", "working")
+	require.NoError(t, os.MkdirAll(repoWorking, 0o700))
+	t.Setenv("TMPDIR", repoWorking)
+	settingsFile := filepath.Join(t.TempDir(), "user-settings.json")
+	require.NoError(t, os.WriteFile(settingsFile, []byte(`{"env":{"FILE_TOKEN":"keep-out-of-argv"},"modelProvider":"antigravity"}`), 0o600))
+	outDir := t.TempDir()
+	binDir := t.TempDir()
+	stub := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %q\nIFS= read -r body < \"$2\"\nprintf '%%s' \"$body\" > %q\n", filepath.Join(outDir, "argv.txt"), filepath.Join(outDir, "merged.json"))
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "agy"), []byte(stub), 0o700)) // #nosec G306 -- executable test fixture.
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.ForbidExec(t, &execFunc)
+	require.NoError(t, Launch(cfg, nil, []string{"PATH=" + os.Getenv("PATH"), "AL_ANTIGRAVITY_API_KEY=key-gemini"}, []string{"--settings", settingsFile}))
+	argvRaw, err := os.ReadFile(filepath.Join(outDir, "argv.txt")) // #nosec G304 -- test-owned fixture output.
+	require.NoError(t, err)
+	argvLines := strings.Split(strings.TrimSpace(string(argvRaw)), "\n")
+	require.GreaterOrEqual(t, len(argvLines), 2)
+	require.NotContains(t, string(argvRaw), "keep-out-of-argv")
+	require.False(t, projectpaths.Contains(providerhome.ResolvePath(cfg.Root), providerhome.ResolvePath(argvLines[1])))
+	require.NoFileExists(t, argvLines[1])
+	merged, err := os.ReadFile(filepath.Join(outDir, "merged.json")) // #nosec G304 -- test-owned fixture output.
+	require.NoError(t, err)
+	require.Contains(t, string(merged), `"FILE_TOKEN":"keep-out-of-argv"`)
+	require.Contains(t, string(merged), `"modelProvider":"gemini"`)
 }

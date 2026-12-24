@@ -247,7 +247,7 @@ func TestProbeSeedsTheValidMCPFixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve fixture command: %v", err)
 	}
-	if _, _, _, err := seedProbeWorkspace(probeDir, fixture); err != nil {
+	if _, _, _, err := seedProbeWorkspace(probeDir, fixture, false); err != nil {
 		t.Fatalf("seed probe workspace: %v", err)
 	}
 	for _, rel := range []string{

@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 func TestCreateDirAvoidsSecondLevelCollisions(t *testing.T) {
@@ -60,5 +63,28 @@ func TestExitCode(t *testing.T) {
 	}
 	if got := ExitCode(errors.New("launch")); got != -1 {
 		t.Fatalf("launch exit code = %d", got)
+	}
+}
+
+func TestCreateStagingDirEscapesRepoTMPDIR(t *testing.T) {
+	repo := t.TempDir()
+	working := filepath.Join(repo, ".agent-layer", "working")
+	if err := os.MkdirAll(working, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "working-link")
+	if err := os.Symlink(working, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, tmp := range []string{working, repo, alias} {
+		t.Setenv("TMPDIR", tmp)
+		stageDir, err := CreateStagingDir("grok", working)
+		if err != nil {
+			t.Fatalf("CreateStagingDir(TMPDIR=%q): %v", tmp, err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(stageDir) })
+		if projectpaths.Contains(providerhome.ResolvePath(repo), providerhome.ResolvePath(stageDir)) {
+			t.Fatalf("stageDir %q stayed inside repo %q when TMPDIR=%q", stageDir, repo, tmp)
+		}
 	}
 }

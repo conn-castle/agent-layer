@@ -57,12 +57,14 @@ type dispatchExecution struct {
 	Skill         string
 	NewCommand    CommandFactory
 	VersionLookup func(path string, agent string) (string, error)
+	redactSecrets []string
 }
 
 func executeDispatch(request dispatchExecution) error {
 	if request.Run == nil || request.Project == nil {
 		return exitError(ExitConfig, "dispatch execution was not initialized")
 	}
+	request.redactSecrets = config.CollectAPIKeySecrets(request.Env, request.Project.Env)
 	if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
 		return finishDispatchCancellation(request)
 	}
@@ -71,6 +73,9 @@ func executeDispatch(request dispatchExecution) error {
 	warning, compatErr := providerVersionCompatibility(request.Target.Name, request.Version)
 	if compatErr != nil {
 		return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitUnavailable, compatErr.Error())})
+	}
+	if _, keyErr := request.Project.APIKey(request.Target.Name, request.Env); keyErr != nil {
+		return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitConfig, keyErr.Error())})
 	}
 	effectiveWorkDir := request.WorkDir
 	if effectiveWorkDir == "" {
@@ -228,6 +233,7 @@ func executeDispatch(request dispatchExecution) error {
 			session = updated
 		}
 		command.WorkDir = effectiveWorkDir
+		command.RedactSecrets = request.redactSecrets
 		request.Run.Record.ProviderLogPath = command.LogPath
 		request.Run.Record.Model = command.Model
 		request.Run.Record.ReasoningEffort = command.Effort
@@ -254,6 +260,12 @@ func executeDispatch(request dispatchExecution) error {
 		// Isolated Codex reports usage on its app-server stream and has no rollout.
 		if command.Provider == AgentCodex && command.Isolated == nil && request.Run.Record.ProviderSessionID != "" {
 			result.Usage = collectCodexUsage(command, request.Run, codexBaseline)
+		}
+		if result.Usage != nil && result.Usage.Model != "" {
+			result.Usage.Model = config.RedactSecrets(result.Usage.Model, request.redactSecrets...)
+		}
+		if config.ContainsAnySecret(request.Run.checkpoint, request.redactSecrets) {
+			request.Run.checkpoint = ""
 		}
 		request.Run.Record.setUsage(summarizeUsage(result.Usage))
 		if err != nil {
@@ -347,6 +359,7 @@ func finishDispatchFailure(request dispatchExecution, cause error) error {
 }
 
 func recordDispatchFailure(request dispatchExecution, cause error) error {
+	cause = redactError(cause, request.redactSecrets...)
 	var terminationFailure *unprovenProviderTerminationError
 	if errors.As(cause, &terminationFailure) {
 		if err := retainUnprovenProviderOwnership(request); err != nil {
@@ -490,7 +503,7 @@ func retainUnprovenProviderOwnership(request dispatchExecution) error {
 // boundary, rather than publication of the cancelled state, releases the
 // conversation for another execution.
 func finishDispatchCancellation(request dispatchExecution) error {
-	cleanupErr := removeDispatchPrompt(request)
+	cleanupErr := redactError(removeDispatchPrompt(request), request.redactSecrets...)
 	now := time.Now().UTC()
 	updated, err := updateRunEvidence(request.Run.Dir, func(record *RunRecord) error {
 		if cleanupErr != nil {
@@ -746,6 +759,9 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	if !targetEnabled(project.Config, target.Name) {
 		return targetMeta{}, "", nil, exitError(ExitConfig, fmt.Sprintf("`al dispatch` target %s is disabled in config", target.Name))
 	}
+	if _, err := project.APIKey(target.Name, opts.Env); err != nil {
+		return targetMeta{}, "", nil, exitError(ExitConfig, err.Error())
+	}
 	if opts.Sandbox == SandboxIsolated {
 		if err := validateIsolatedStart(opts.Skill, opts.SessionSkills); err != nil {
 			return targetMeta{}, "", nil, err
@@ -778,7 +794,7 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	}
 	target, version, err := compatibleTargetVersionCached(project.Root, path, target, opts.VersionLookup)
 	if err != nil {
-		return targetMeta{}, "", nil, err
+		return targetMeta{}, "", nil, redactError(err, config.CollectAPIKeySecrets(opts.Env, project.Env)...)
 	}
 	prompt, err := BuildChildPrompt(project, target.Name, opts.Prompt, opts.Skill)
 	if err != nil {

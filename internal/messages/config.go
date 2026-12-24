@@ -31,6 +31,7 @@ const (
 	ConfigCopilotCLIEnabledRequiredFmt            = "%s: agents.copilot_cli.enabled is required"
 	ConfigCopilotCLIReasoningEffortUnsupportedFmt = "%s: agents.copilot_cli.reasoning_effort is not supported in this release"
 	ConfigGrokEnabledRequiredFmt                  = "%s: agents.grok.enabled is required"
+	ConfigAgentAuthMethodInvalidFmt               = "%s: agents.%s.auth_method %q is invalid (allowed: subscription, api_key)"
 	ConfigGrokAgentSpecificReservedKeyFmt         = "%s: agents.grok.agent_specific.%s is not supported; %s"
 	ConfigDispatchMaxDepthInvalidFmt              = "%s: dispatch.max_depth must be greater than zero"
 	ConfigDispatchSessionRetentionInvalidFmt      = "%s: dispatch.session_retention_days must be greater than zero and representable as a duration"

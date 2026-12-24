@@ -342,13 +342,20 @@ func TestForkHostsRejectMissingOrWrongProvenance(t *testing.T) {
 		var id string
 		var err error
 		if tc.agent == AgentCodex {
-			id, err = forkCodex(enc, dec, source, "/work")
+			id, err = forkCodex(enc, dec, source, "/work", "")
 		} else {
 			id, err = forkMuse(enc, dec, source, RunRecord{ID: "12345678-1234-4234-8234-123456789abc"})
 		}
 		if id != tc.want || (err == nil) != (tc.want != "") || !strings.Contains(sent.String(), `"lastTurnId":"turn"`) {
 			t.Fatalf("%s failed to enforce the cut for %s: %q %v %s", tc.agent, tc.response, id, err, &sent)
 		}
+	}
+	var apiSent bytes.Buffer
+	apiReplies := `{"id":1,"result":{}}{"id":2,"result":{"type":"apiKey"}}` +
+		`{"id":3,"result":{"thread":{"id":"child","forkedFromId":"source"}}}` +
+		`{"id":4,"result":{"data":[{"id":"turn","status":"completed"}]}}`
+	if id, err := forkCodex(json.NewEncoder(&apiSent), json.NewDecoder(strings.NewReader(apiReplies)), source, "/work", "sk-fork-key"); err != nil || id != "child" || !strings.Contains(apiSent.String(), `"method":"account/login/start"`) || !strings.Contains(apiSent.String(), `"apiKey":"sk-fork-key"`) {
+		t.Fatalf("forkCodex apiKey = (%q, %v), sent=%s", id, err, apiSent.String())
 	}
 }
 

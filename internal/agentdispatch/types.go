@@ -140,7 +140,7 @@ func failureKindFromError(err error) string {
 		return tagged.kind
 	}
 	var rpcErr *acpRPCError
-	if errors.As(err, &rpcErr) && rpcErr.Code == acpRPCAuthRequired {
+	if errors.As(err, &rpcErr) && acpRPCErrorIsAuthRequired(rpcErr) {
 		return FailureKindAuthRequired
 	}
 	return ""

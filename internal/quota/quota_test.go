@@ -521,3 +521,39 @@ func TestQuotaCodexWorkspaceSeatsHaveDistinctIdentity(t *testing.T) {
 	data.Tier = "unrecognized_plan"
 	assert.False(t, codexSubscription(data, nil).Verified)
 }
+
+func TestQuotaAPIKeyAuthReturnsNonSubscription(t *testing.T) {
+	project := &config.ProjectConfig{Root: t.TempDir()}
+	project.Config.Agents = config.AgentsConfig{
+		Claude:      config.ClaudeConfig{Enabled: new(true), AuthMethod: new("api_key")},
+		Codex:       config.CodexConfig{Enabled: new(true), AuthMethod: new("api_key")},
+		Antigravity: config.AntigravityConfig{Enabled: new(true), AuthMethod: new("api_key")},
+		Grok:        config.GrokConfig{Enabled: new(true), AuthMethod: new("api_key")},
+		Muse:        config.MuseConfig{Enabled: new(true), AuthMethod: new("api_key")},
+	}
+	h := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected network call for api_key agent: %s", req.URL)
+		return nil, nil
+	})
+	agents := []string{agentClaude, agentCodex, agentAntigravity, agentGrok, agentMuse}
+	sources := make([]Source, len(agents))
+	for i, agent := range agents {
+		sources[i] = Source{Selector: agent, Agent: agent}
+	}
+	out := query(t.Context(), Request{Project: project, Sources: sources}, h)
+	assert.Equal(t, ResponseNoReadings, out.Status)
+	require.Len(t, out.Results, len(agents))
+	for i, agent := range agents {
+		res := out.Results[i]
+		assert.Equal(t, statusNonSubscription, res.Status, agent)
+		assert.Equal(t, reasonAPIKey, res.Reason, agent)
+		assert.Equal(t, ptr(false), res.Reauth, agent)
+		assert.False(t, LoginFileMissing(agent, project, project.Root, nil), agent)
+		_, err := SelectIsolatedCredential(t.Context(), IsolatedCredentialRequest{Agent: agent, Project: project})
+		var credErr *IsolatedCredentialError
+		require.ErrorAs(t, err, &credErr)
+		assert.Equal(t, statusNonSubscription, credErr.Status, agent)
+		assert.Equal(t, reasonAPIKey, credErr.Reason, agent)
+		assert.False(t, credErr.IsAuthRequired(), agent)
+	}
+}

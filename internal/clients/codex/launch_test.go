@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -391,4 +393,32 @@ func TestConfigureEnvironmentCodexHomeRelativeValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLaunchCodexAPIKeyAuth(t *testing.T) {
+	writeResolvableCodex(t)
+	cfg := &config.ProjectConfig{Root: t.TempDir()}
+	cfg.Config.Agents.Codex.AuthMethod = new("api_key")
+	testutil.ForbidExec(t, &execFunc)
+	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_CODEX_API_KEY")
+	env := []string{"AL_CODEX_API_KEY=key-codex", "CODEX_API_KEY=stale"}
+	for _, blocked := range [][]string{
+		{"-c", "model_provider=openai"}, {"-c=model_provider=openai"}, {"--config=model_provider=openai"},
+		{"-cmodel_providers.al_openai.env_key=other"}, {"-c=model_providers.al_openai.env_key=X"},
+		{"-c", "forced_login_method=chatgpt"}, {"-c=forced_login_method=chatgpt"},
+		{"-c", "cli_auth_credentials_store=file"}, {"-c=cli_auth_credentials_store=file"},
+		{"--config", "\n'model_providers' . 'al_openai' . env_key=other"},
+		{"-p", "sub"}, {"-p=sub"}, {"--oss"},
+	} {
+		require.ErrorContains(t, Launch(cfg, nil, env, blocked), "api_key")
+	}
+	call := testutil.CaptureExec(t, &execFunc, nil)
+	require.NoError(t, Launch(cfg, nil, env, []string{"--search", "-c", "model=gpt-5.3-codex", "--", "-c", "model_provider=openai"}))
+	for _, arg := range []string{`cli_auth_credentials_store="ephemeral"`, `forced_login_method="api"`, `model_provider="al_openai"`, `model_providers.al_openai.base_url="https://api.openai.com/v1"`, `model_providers.al_openai.env_key="OPENAI_API_KEY"`} {
+		require.Contains(t, call.Argv, arg)
+	}
+	require.NotContains(t, strings.Join(call.Argv, " "), "key-codex")
+	require.Contains(t, call.Env, "OPENAI_API_KEY=key-codex")
+	_, present := clients.GetEnv(call.Env, EnvAPIKey)
+	require.False(t, present)
 }

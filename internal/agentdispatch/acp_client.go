@@ -16,8 +16,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 )
+
+const antigravityExecutorErrorPrefix = "⚠ agent executor error:"
 
 const (
 	acpProtocolVersion        = 1
@@ -88,6 +91,14 @@ func (e *acpRPCError) Error() string {
 	return e.Message
 }
 
+func acpRPCErrorIsAuthRequired(rpcErr *acpRPCError) bool {
+	var status struct {
+		HTTPStatus     int `json:"http_status"`
+		HTTPStatusCode int `json:"httpStatusCode"`
+	}
+	return rpcErr.Code == acpRPCAuthRequired || (json.Unmarshal(rpcErr.Data, &status) == nil && (status.HTTPStatus == 401 || status.HTTPStatusCode == 401))
+}
+
 // acpConfigError identifies configuration failures detected by the ACP adapter.
 // Its wrapped ExitError also exposes the exit code to callers of the adapter.
 type acpConfigError struct{ *ExitError }
@@ -129,6 +140,8 @@ type acpClient struct {
 	answer           strings.Builder
 	answerTruncated  bool
 	sawToolSinceText bool
+	executorErr      strings.Builder
+	executorErrMsgID string
 	deniedTools      []string
 	toolCalls        map[string]*list.Element
 	toolCallOrder    *list.List
@@ -562,11 +575,27 @@ func matchRPCID(raw json.RawMessage, want int64) bool {
 	return json.Unmarshal(raw, &numeric) == nil && numeric == want
 }
 
-var acpNonInteractiveAuthMethods = []string{"cached_token", "api_key", "xai.api_key"}
+var acpNonInteractiveAuthMethods = []string{"cached_token", config.AuthMethodAPIKey, "xai.api_key"}
+
+func (cfg acpLaunchConfig) authMethods(agent string) []string {
+	if !cfg.APIKeyAuth {
+		return acpNonInteractiveAuthMethods
+	}
+	switch agent {
+	case AgentAntigravity:
+		return []string{"gemini-api-key"}
+	case AgentGrok:
+		return []string{"xai.api_key", config.AuthMethodAPIKey}
+	default:
+		return nil
+	}
+}
 
 func (c *acpClient) authConfigError(cause error) error {
 	hint := "sign in to the provider CLI or configure non-interactive credentials"
-	if c.provider == AgentGrok {
+	if c.cfg.APIKeyAuth {
+		hint = fmt.Sprintf("verify %s for agents.%s.auth_method = %q", config.AgentAPIKeyEnvVar(c.provider), c.provider, config.AuthMethodAPIKey)
+	} else if c.provider == AgentGrok {
 		hint = "sign in using `al grok` or configure non-interactive credentials"
 	}
 	message := fmt.Sprintf("%s. Before dispatching, %s", cause, hint)
@@ -582,11 +611,12 @@ func (c *acpClient) authenticate(initResult json.RawMessage) error {
 	if err := json.Unmarshal(initResult, &parsed); err != nil {
 		return fmt.Errorf("parse initialize authMethods: %w", err)
 	}
-	if len(parsed.AuthMethods) == 0 {
+	if len(parsed.AuthMethods) == 0 && !c.cfg.APIKeyAuth {
 		return nil
 	}
+	preferredMethods := c.cfg.authMethods(c.provider)
 	methodID := ""
-	for _, preferred := range acpNonInteractiveAuthMethods {
+	for _, preferred := range preferredMethods {
 		for _, candidate := range parsed.AuthMethods {
 			if candidate.ID == preferred {
 				methodID = preferred
@@ -618,7 +648,7 @@ func (c *acpClient) authenticate(initResult json.RawMessage) error {
 		return c.authConfigError(fmt.Errorf(
 			"not authenticated: no supported non-interactive auth method offered (offered: %s, supported: %s)",
 			offeredDesc,
-			strings.Join(acpNonInteractiveAuthMethods, ", "),
+			strings.Join(preferredMethods, ", "),
 		))
 	}
 	_, err := c.call(acpMethodAuthenticate, map[string]any{
@@ -626,7 +656,7 @@ func (c *acpClient) authenticate(initResult json.RawMessage) error {
 		"_meta":    map[string]any{"headless": true},
 	}, acpHandshakeTimeout)
 	var rpcErr *acpRPCError
-	if errors.As(err, &rpcErr) && rpcErr.Code == acpRPCAuthRequired {
+	if errors.As(err, &rpcErr) && acpRPCErrorIsAuthRequired(rpcErr) {
 		return c.authConfigError(fmt.Errorf("authentication method %q rejected: %w", methodID, err))
 	}
 	return err
@@ -996,6 +1026,18 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 			return c.emit(providerEvent{Kind: eventProgress, Activity: invalidStructuredEvent, Reason: "malformed agent_message_chunk content"})
 		}
 		if c.promptActive && content.Type == jsonTextKey && content.Text != "" {
+			if c.provider == AgentAntigravity && strings.HasPrefix(strings.TrimPrefix(content.Text, "\n"), antigravityExecutorErrorPrefix) {
+				c.executorErr.Reset()
+				appendRetainedText(&c.executorErr, content.Text)
+				c.executorErrMsgID = envelope.Update.MessageID
+				return c.emit(providerEvent{Kind: eventProgress, Activity: "agent_executor_error", Reason: strings.TrimSpace(c.executorErr.String())})
+			}
+			if c.provider == AgentAntigravity && c.executorErr.Len() > 0 && c.executorErrMsgID != "" && envelope.Update.MessageID == c.executorErrMsgID {
+				appendRetainedText(&c.executorErr, content.Text)
+				return nil
+			}
+			c.executorErr.Reset()
+			c.executorErrMsgID = ""
 			if !c.answerTruncated {
 				if c.sawToolSinceText && c.answer.Len() > 0 {
 					if appendRetainedText(&c.answer, "\n\n") {
@@ -1032,6 +1074,8 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 				}))
 			}
 		}
+		c.executorErr.Reset()
+		c.executorErrMsgID = ""
 		if c.promptActive && c.answer.Len() > 0 {
 			c.sawToolSinceText = true
 		}
@@ -1155,6 +1199,11 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 				return err
 			}
 		}
+	}
+	if msg := strings.TrimSpace(c.executorErr.String()); msg != "" {
+		err := errors.New(msg)
+		_ = c.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
+		return err
 	}
 	if resp.StopReason == "" {
 		return fmt.Errorf("%s ACP session/prompt response omitted stopReason", c.provider)

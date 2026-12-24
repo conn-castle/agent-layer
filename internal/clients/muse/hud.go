@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
@@ -58,8 +59,11 @@ func hudSaved() bool {
 func hudSupported(path string, env []string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	if env == nil {
+		env = os.Environ()
+	}
 	cmd := exec.CommandContext(ctx, path, "--version") // #nosec G204 -- path is the Muse binary resolved by LookPath.
-	cmd.Env = env
+	cmd.Env = config.WithoutAPIKeyEnvVars(env)
 	cmd.WaitDelay = time.Second
 	output, err := cmd.Output()
 	if err != nil {

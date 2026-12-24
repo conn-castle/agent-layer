@@ -27,6 +27,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/quota"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
@@ -64,8 +65,10 @@ func testEchoProxy(t *testing.T, ips ...netip.Addr) *isolatedConnectProxy {
 
 func TestIsolatedConnectProxy(t *testing.T) {
 	for _, target := range targetRegistry() {
-		if host, err := isolatedAllowedHost(target.Name); err != nil || host == "" {
-			t.Fatalf("provider %s allowed host: %q, %v", target.Name, host, err)
+		for _, apiKey := range []bool{false, true} {
+			if host, err := isolatedAllowedHost(target.Name, apiKey); err != nil || host == "" {
+				t.Fatalf("provider %s (api_key=%t) allowed host: %q, %v", target.Name, apiKey, host, err)
+			}
 		}
 	}
 	const connect = "CONNECT api.anthropic.com:443 HTTP/1.1\r\n"
@@ -1601,6 +1604,118 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	resFork, recFork := runTurn(dispatchModeFork, "fork1")
 	if resFork.Answer != "fork1-verified:persisted-across-turns" || !recFork.TerminationConfirmed || !isolatedContainersAbsent(recFork) {
 		t.Fatalf("isolated fork failed: answer=%q confirmed=%v", resFork.Answer, recFork.TerminationConfirmed)
+	}
+}
+
+func TestAPIKeyDispatchCredentials(t *testing.T) {
+	const testKey = "fixture-isolated-key-value-42"
+	for _, tc := range []struct{ agent, nativeVar, subHost, apiHost, conflict string }{
+		{AgentClaude, "ANTHROPIC_API_KEY", "api.anthropic.com", "api.anthropic.com", "CLAUDE_CODE_OAUTH_TOKEN"},
+		{AgentCodex, "CODEX_API_KEY", "chatgpt.com", "api.openai.com", "OPENAI_API_KEY"},
+		{AgentAntigravity, "GEMINI_API_KEY", "daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", ""},
+		{AgentGrok, "XAI_API_KEY", "cli-chat-proxy.grok.com", "api.x.ai", "GROK_AUTH"},
+		{AgentMuse, "META_API_KEY", "api.meta.ai", "api.meta.ai", ""},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			root := t.TempDir()
+			project := &config.ProjectConfig{Root: root}
+			cfg, err := config.ParseConfigLenient([]byte("agents."+tc.agent+".auth_method = 'api_key'"), "test")
+			require.NoError(t, err)
+			project.Config = *cfg
+			project.Config.Approvals.Mode = config.ApprovalModeYOLO
+			target, _ := lookupTarget(tc.agent)
+			alVar := "AL_" + strings.ToUpper(tc.agent) + "_API_KEY"
+			env := []string{alVar + "=" + testKey, tc.nativeVar + "=stale"}
+			if tc.conflict != "" {
+				env = append(env, tc.conflict+"=subscription")
+			}
+			run := newSkillTestRun(t, root, tc.agent, dispatchModeFresh)
+			app := filepath.Join(root, ".agy", "antigravity-cli")
+			if tc.agent == AgentAntigravity {
+				require.NoError(t, os.MkdirAll(filepath.Join(app, "cache"), 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(app, "antigravity-oauth-token.json"), []byte(`{"token":"sub"}`), 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(app, "settings.json"), []byte(`{"modelProvider":"antigravity"}`), 0o600))
+			}
+			_, err = buildProviderCommand(target, project, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
+			requireDispatchExitCode(t, err, ExitConfig)
+			require.ErrorContains(t, err, alVar)
+			require.ErrorContains(t, err, "auth_method")
+			host, err := buildProviderCommand(target, project, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
+			require.NoError(t, err)
+			require.NotContains(t, strings.Join(host.Args, " "), testKey)
+			require.Equal(t, []string{testKey}, envValues(host.Env, tc.nativeVar))
+			if tc.conflict != "" {
+				require.Empty(t, envValues(host.Env, tc.conflict))
+			}
+			switch tc.agent {
+			case AgentCodex:
+				require.Contains(t, host.Args, `cli_auth_credentials_store="ephemeral"`)
+			case AgentAntigravity:
+				var overlay string
+				for _, arg := range host.Args {
+					if dir, ok := strings.CutPrefix(arg, "--gemini_dir="); ok {
+						overlay = filepath.Join(dir, "antigravity-cli")
+					}
+				}
+				require.NotEmpty(t, overlay)
+				require.NotEqual(t, app, overlay)
+				_, err := os.Lstat(filepath.Join(overlay, "antigravity-oauth-token.json"))
+				require.ErrorIs(t, err, os.ErrNotExist)
+				cache, err := os.Lstat(filepath.Join(overlay, "cache"))
+				require.NoError(t, err)
+				require.True(t, cache.IsDir())
+				assertFileContains(t, filepath.Join(overlay, "settings.json"), `"gemini"`)
+				assertFileContains(t, filepath.Join(app, "settings.json"), `"antigravity"`)
+			}
+			gotSub, err := isolatedAllowedHost(tc.agent, false)
+			require.NoError(t, err)
+			require.Equal(t, tc.subHost, gotSub)
+			ver, err := isolatedPinnedProviderVersion(tc.agent)
+			require.NoError(t, err)
+			isolatedRun, err := newDispatchRun(root, tc.agent, ver, dispatchModeFresh)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(isolatedRun.Dir) })
+			isolatedRun.Record.Sandbox = SandboxIsolated
+			isolatedRun.Record.IsolatedHomeID, err = newUUID()
+			require.NoError(t, err)
+
+			_, err = buildIsolatedProviderCommand(target, project, root, nil, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedImage{ImageID: "img"}, quota.IsolatedCredential{})
+			requireDispatchExitCode(t, err, ExitConfig)
+
+			cmd, err := buildIsolatedProviderCommand(target, project, root, env, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedImage{ImageID: "img"}, quota.IsolatedCredential{RelativePath: ".sub/login.json"})
+			require.NoError(t, err)
+			require.Equal(t, tc.apiHost, cmd.Isolated.Proxy.allowedHost)
+			require.NotContains(t, strings.Join(cmd.Isolated.CreateArgs, " "), testKey)
+			require.Empty(t, envValues(cmd.Isolated.HostMCPEnv, alVar))
+			require.Empty(t, envValues(cmd.Isolated.HostMCPEnv, tc.nativeVar))
+			require.NotContains(t, strings.Join(cmd.Isolated.HostMCPEnv, " "), testKey)
+			h := cmd.Isolated.Handshake
+			require.NotEqual(t, ".sub/login.json", h.CredentialRelPath)
+			if tc.agent == AgentCodex {
+				require.Equal(t, ".codex/auth.json", h.CredentialRelPath)
+				require.Contains(t, string(h.CredentialBytes), `"auth_mode":"apikey"`)
+				require.Contains(t, string(h.CredentialBytes), testKey)
+			} else {
+				require.Empty(t, h.CredentialRelPath)
+				require.Empty(t, h.CredentialBytes)
+				require.Contains(t, h.ExtraEnv, tc.nativeVar+"="+testKey)
+			}
+			if tc.agent == AgentAntigravity || tc.agent == AgentGrok {
+				methods := []string{"gemini-api-key"}
+				if tc.agent == AgentGrok {
+					methods = []string{"xai.api_key", "api_key"}
+				}
+				for _, acp := range []*acpLaunchConfig{host.ACP, cmd.ACP} {
+					require.True(t, acp.Authenticate && acp.APIKeyAuth)
+					require.Equal(t, methods, acp.authMethods(tc.agent))
+				}
+			}
+			rtDir, err := sessionMCPRuntimeDirPath(isolatedRun.Dir)
+			require.NoError(t, err)
+			for path, data := range testutil.SnapshotEvidence(t, filepath.Join(rtDir, isolatedConfigSubdir)) {
+				require.NotContains(t, data, testKey, path)
+			}
+		})
 	}
 }
 

@@ -239,7 +239,7 @@ func buildTargetOptions(cfg config.Config, discovery agentoptions.DiscoveryReque
 				ReasoningEffort:   fieldOptionWithDiscovery(cfg, target, agentoptions.KindReasoningEffort, fieldDiscovery),
 				SessionMCPServers: sessionMCPServersCapability(target),
 				SessionSkills:     sessionSkillsCapability(target),
-				SubscriptionQuota: subscriptionQuotaCapability(target.Name),
+				SubscriptionQuota: subscriptionQuotaCapability(cfg, target.Name),
 				Pricing:           pricingOption(target.Name),
 			}
 		})
@@ -297,7 +297,10 @@ func sessionSkillsCapability(target targetMeta) CapabilityOption {
 	}
 }
 
-func subscriptionQuotaCapability(agent string) CapabilityOption {
+func subscriptionQuotaCapability(cfg config.Config, agent string) CapabilityOption {
+	if config.UsesAPIKeyAuth(cfg, agent) {
+		return CapabilityOption{Reason: fmt.Sprintf("agent is configured with auth_method = %q", config.AuthMethodAPIKey)}
+	}
 	if quota.Supported(agent) {
 		return CapabilityOption{Supported: true}
 	}

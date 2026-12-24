@@ -2,9 +2,13 @@ package config
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateConfigErrors(t *testing.T) {
@@ -740,4 +744,56 @@ func TestValidateSanitizesTransportIncompatibleFields(t *testing.T) {
 			t.Errorf("expected auth to be preserved, got %q", srv.Auth)
 		}
 	})
+}
+
+func TestAgentAuthMethod(t *testing.T) {
+	const base = baseConfigTOML + "\n[agents.muse]\nenabled = true\n"
+	for _, agent := range []string{"claude", "codex", "antigravity", "grok", "muse"} {
+		header := "[agents." + agent + "]"
+		name := "AL_" + strings.ToUpper(agent) + "_API_KEY"
+		for _, setting := range []string{"", `auth_method = "subscription"`, `auth_method = "api_key"`, `auth_method = ""`, `auth_method = "oauth"`} {
+			cfg, err := ParseConfig([]byte(strings.Replace(base, header, header+"\n"+setting, 1)), "config.toml")
+			if setting == `auth_method = ""` || setting == `auth_method = "oauth"` {
+				require.ErrorIs(t, err, ErrConfigValidation)
+				require.ErrorContains(t, err, "agents."+agent+".auth_method")
+				continue
+			}
+			require.NoError(t, err)
+			require.Equal(t, setting == `auth_method = "api_key"`, UsesAPIKeyAuth(*cfg, agent), agent, setting)
+			if setting != `auth_method = "api_key"` {
+				continue
+			}
+			project := ProjectConfig{Config: *cfg, Env: map[string]string{name: "dotenv"}}
+			for value, want := range map[string]string{"": "dotenv", "env": "env", "   ": "", "bad\nkey": ""} {
+				got, err := project.APIKey(agent, []string{name + "=" + value})
+				require.Equal(t, want, got)
+				if want == "" {
+					require.ErrorContains(t, err, name)
+					require.NotContains(t, err.Error(), "bad")
+				} else {
+					require.NoError(t, err)
+				}
+			}
+		}
+		for _, field := range []string{`command = "tool-${` + name + `}"`, "command = 'tool'\nargs = ['${" + name + "}']"} {
+			_, err := ParseConfig([]byte(base+"\n[[mcp.servers]]\nid = 'demo'\nenabled = true\ntransport = 'stdio'\n"+field), "config.toml")
+			require.ErrorContains(t, err, name)
+		}
+	}
+	// Redaction covers URL-encoded and quote/JSON-escaped spellings of keys.
+	const specialKey = `sk+a=b"c\d`
+	secrets := CollectAPIKeySecrets([]string{"AL_CLAUDE_API_KEY=" + specialKey}, nil)
+	encoded := RedactSecrets(`raw=`+specialKey+` url=sk%2Ba%3Db%22c%5Cd json=sk+a=b\"c\\d`, secrets...)
+	require.Equal(t, `raw=[REDACTED] url=[REDACTED] json=[REDACTED]`, encoded)
+	require.True(t, ContainsAnySecret(`sk%2Ba%3Db%22c%5Cd`, []string{specialKey}))
+
+	// LoadAgentAuthMethod reads only the target agent's auth_method and fails closed on invalid TOML or values.
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("[agents.grok]\nauth_method = \"subscription\"\n[[mcp.servers]]\nid = \"bad\"\n"), 0o600))
+	method, err := LoadAgentAuthMethod(cfgPath, "grok")
+	require.NoError(t, err)
+	require.Equal(t, AuthMethodSubscription, method)
+	require.NoError(t, os.WriteFile(cfgPath, []byte("[agents.grok]\nauth_method = \"bad\"\n"), 0o600))
+	_, err = LoadAgentAuthMethod(cfgPath, "grok")
+	require.ErrorContains(t, err, "agents.grok.auth_method")
 }

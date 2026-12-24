@@ -244,19 +244,19 @@ Restrict which effective skills a conversation loads without modifying shared ch
 
 All five agents support `al dispatch start --sandbox isolated` on macOS and Linux. The default, `--sandbox host`, needs no Docker. The flag is CLI-only and rejects empty values. MCP `dispatch_start` always uses the host.
 
-- Run a local Docker daemon and sign in with a provider subscription. Agent Layer rejects `tcp://` and `ssh://` in `DOCKER_HOST`, API keys, custom endpoints and expired or nearly expired logins.
+- Run a local Docker daemon. Agent Layer rejects `tcp://` and `ssh://` in `DOCKER_HOST`. With the default `auth_method = "subscription"`, sign in with a provider subscription (native API keys, custom endpoints, and expired or nearly expired logins are rejected). With `auth_method = "api_key"`, set the agent's `AL_<AGENT>_API_KEY` variable in the environment or `.agent-layer/.env`; Agent Layer delivers it in memory over the bridge handshake and never copies or falls back to a host subscription login.
 - Check `al dispatch options` for `sandboxes.host` and `sandboxes.isolated`. Each reports `supported` and a `reason` if unavailable. The isolated check covers only the Docker daemon. MCP `dispatch_options` omits `sandboxes`. Both report each agent's `isolated.continue` and `isolated.fork` support, based on the pinned isolated provider rather than the host CLI.
-- First use downloads and verifies the pinned provider CLI and builds a local image. Only the short-lived login reaches the temporary home.
+- First use downloads and verifies the pinned provider CLI and builds a local image. Only the selected credential reaches the temporary home in memory.
 
-The container starts with an empty workspace and no network. A host proxy allows HTTPS only to the provider's API host. The repository, host home and environment stay outside. Built-in tools, project approvals, instructions, memory and hooks are disabled. Only skills named with `--allow-skill` are available.
+The container starts with an empty workspace and no network. A host proxy allows HTTPS on port 443 only to the single destination host required by the provider and `auth_method` (`api.anthropic.com` for Claude; `chatgpt.com` or `api.openai.com` for Codex; `daily-cloudcode-pa.googleapis.com` or `generativelanguage.googleapis.com` for Antigravity; `cli-chat-proxy.grok.com` or `api.x.ai` for Grok; `api.meta.ai` for Muse). The repository, host home and environment stay outside. Built-in tools, project approvals, instructions, memory and hooks are disabled. Only skills named with `--allow-skill` are available.
 
-**Only attach trusted servers with `--mcp-config`.** Their tools are the only ones available, and the servers run on the host.
+**Only attach trusted servers with `--mcp-config`.** Their tools are the only ones available, and the servers run on the host without inheriting `AL_*_API_KEY` or provider-native API key variables unless explicitly set in the server's own `env`.
 
 CLI and MCP continuations and forks keep the original sandbox. An optional `--sandbox` on `continue` or `fork` rejects a mismatch with exit code 64. Claude, Antigravity, Grok and Muse persist conversation history on the host and fork it into a separate directory for each child, so a fork never sees later parent or sibling turns. A conversation started before an upgrade needs another completed turn before it can fork. Codex is single-turn, so `continue` and `fork` fail with exit code 69. Start a new conversation instead.
 
 ### Subscription quota
 
-`al dispatch quota` returns current subscription usage for Codex, Claude, Grok, Antigravity, and Muse. Run it from the target project to query the subscriptions its enabled dispatch agents would use. Use repeatable `--agent` flags to select project agents. The `subscription_quota.supported` field in `al dispatch options` describes reader availability independently of the selected login.
+`al dispatch quota` returns current subscription usage for Codex, Claude, Grok, Antigravity, and Muse. Run it from the target project to query the subscriptions its enabled dispatch agents would use. Use repeatable `--agent` flags to select project agents. Project agents configured with `auth_method = "api_key"` report `subscription_quota.supported: false` in `al dispatch options` and `non_subscription` (`reason: "api_key"`) in `al dispatch quota` without reading host subscription logins.
 
 ```bash
 al dispatch quota --format summary

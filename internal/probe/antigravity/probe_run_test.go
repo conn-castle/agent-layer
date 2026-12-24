@@ -9,6 +9,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/probe"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 const headlessPermissionDenial = `no output produced — a tool required the "command" permission that headless mode cannot prompt for`
@@ -184,7 +189,8 @@ func TestProbeHeadlessRunRequiresAutoApprovalAndSandbox(t *testing.T) {
 		assertHeadlessPermissionDenial(t, agyPath, append([]string{"--sandbox"}, printArgs...))
 	})
 
-	result, err := Probe(context.Background(), t.TempDir())
+	tmpRoot := t.TempDir()
+	result, err := Probe(context.Background(), tmpRoot)
 	if err != nil {
 		t.Fatalf("probe of a healthy client failed: %v", err)
 	}
@@ -202,11 +208,16 @@ func TestProbeHeadlessRunRequiresAutoApprovalAndSandbox(t *testing.T) {
 		"--print-timeout=30s",
 		"--print",
 		probePrompt,
-		"--gemini_dir=" + result.AgyConfigDir,
 	} {
 		if !slices.Contains(args, want) {
 			t.Fatalf("probe argv %q missing %q", args, want)
 		}
+	}
+	if !slices.ContainsFunc(args, func(arg string) bool {
+		dir, ok := strings.CutPrefix(arg, "--gemini_dir=")
+		return ok && strings.HasSuffix(dir, string(filepath.Separator)+"agycfg") && !strings.HasPrefix(dir, tmpRoot)
+	}) {
+		t.Fatalf("probe argv %q must stage --gemini_dir outside tmpRoot %q", args, tmpRoot)
 	}
 }
 
@@ -249,4 +260,45 @@ func TestProbeRequiresATemporaryRootAndAnInstalledClient(t *testing.T) {
 		!strings.Contains(err.Error(), "requires agy on PATH") {
 		t.Fatalf("probe without an installed client = %v", err)
 	}
+}
+
+func TestProbeAPIKeyAuthAndRedaction(t *testing.T) {
+	const fixtureKey, fixtureEscaped, otherKey, nativeKey = "fixture+agy=123", "fixture%2Bagy%3D123", "fixture-other-claude-key-456", "fixture-native-gemini-key-789"
+	t.Setenv("AL_CLAUDE_API_KEY", otherKey)
+	argsFile := installFakeAgy(t, `mkdir -p "$log_dir"
+printf 'key=%s escaped=fixture%%2Bagy%%3D123 other=%s\n' "$GEMINI_API_KEY" "$AL_CLAUDE_API_KEY" > "$log_dir/cli.log"
+printf '⚠ agent executor error: API key not valid (%s)\n' "$GEMINI_API_KEY"
+printf 'stderr=%s\n' "$GEMINI_API_KEY" >&2
+`)
+	repo := t.TempDir()
+	root := filepath.Join(repo, ".agent-layer", "working")
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	t.Setenv("TMPDIR", root)
+	auth := probe.Auth{APIKey: fixtureKey}
+	result, err := ProbeWithOptions(t.Context(), root, auth)
+	require.NoError(t, err)
+	args := strings.Join(readFakeAgyArgs(t, argsFile), " ")
+	require.NotContains(t, args, fixtureKey)
+	require.NotContains(t, args, repo)
+	require.Contains(t, args, `"modelProvider":"gemini"`)
+	require.Contains(t, result.Error, "[REDACTED]")
+	require.NotContains(t, result.Error, fixtureKey)
+	files := testutil.SnapshotEvidence(t, result.ProbeDir)
+	require.Contains(t, files[filepath.Join(result.AgyConfigDir, "antigravity-cli", "settings.json")], `"modelProvider": "gemini"`)
+	for _, path := range []string{filepath.Join(result.ProbeDir, "stdout.txt"), filepath.Join(result.ProbeDir, "stderr.txt"), result.LogPath} {
+		require.Contains(t, files[path], "[REDACTED]")
+		require.NotContains(t, files[path], fixtureKey)
+		require.NotContains(t, files[path], fixtureEscaped)
+		require.NotContains(t, files[path], otherKey)
+	}
+	t.Setenv("GEMINI_API_KEY", nativeKey)
+	def, err := Probe(t.Context(), root)
+	require.NoError(t, err)
+	log := testutil.SnapshotEvidence(t, def.LogPath)[def.LogPath]
+	require.Contains(t, log, "key=[REDACTED] escaped=fixture%2Bagy%3D123 other=\n")
+	require.NotContains(t, log, nativeKey)
+	require.NoError(t, os.Remove(argsFile))
+	_, err = ProbeWithOptions(t.Context(), result.LogPath, auth)
+	require.Error(t, err)
+	require.NoFileExists(t, argsFile)
 }

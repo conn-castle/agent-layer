@@ -10,25 +10,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 type captureWriter struct {
-	file   *os.File
-	mu     sync.Mutex
-	closed bool
+	file    *os.File
+	mu      sync.Mutex
+	closed  bool
+	secrets []string
+	pending string
 }
 
-func newCaptureWriter(path string) (*captureWriter, error) {
+func newCaptureWriter(path string, secrets []string) (*captureWriter, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- path is in an isolated dispatch run directory.
 	if err != nil {
 		return nil, err
 	}
-	return &captureWriter{file: file}, nil
+	return &captureWriter{file: file, secrets: secrets}, nil
 }
 
 func (w *captureWriter) Write(data []byte) (int, error) {
@@ -37,14 +42,17 @@ func (w *captureWriter) Write(data []byte) (int, error) {
 	if w.closed || w.file == nil {
 		return 0, fs.ErrClosed
 	}
-	n, err := w.file.Write(data)
-	if err != nil {
-		return n, err
+	if len(w.secrets) == 0 {
+		return w.file.Write(data)
 	}
-	if n != len(data) {
-		return n, io.ErrShortWrite
+	// A key can span writes. Retain only a suffix that could start a key.
+	text := config.RedactSecrets(w.pending+string(data), w.secrets...)
+	cut := len(text) - longestSecretPrefixSuffix(text, w.secrets)
+	if _, err := w.file.WriteString(text[:cut]); err != nil {
+		return 0, err
 	}
-	return n, nil
+	w.pending = strings.Clone(text[cut:])
+	return len(data), nil
 }
 
 func (w *captureWriter) Close() error {
@@ -57,7 +65,56 @@ func (w *captureWriter) Close() error {
 		return nil
 	}
 	w.closed = true
-	return w.file.Close()
+	var err error
+	if w.pending != "" {
+		_, err = w.file.WriteString(w.pending)
+	}
+	return errors.Join(err, w.file.Close())
+}
+
+func longestSecretPrefixSuffix(text string, secrets []string) int {
+	best := 0
+	for _, secret := range secrets {
+		limit := min(len(text), len(secret)-1)
+		for n := limit; n > best; n-- {
+			if text[len(text)-n:] == secret[:n] {
+				best = n
+				break
+			}
+		}
+	}
+	return best
+}
+
+// redactError replaces any configured secret values in err while preserving
+// dispatch exit codes, failure kinds, and retry/termination wrapper markers.
+func redactError(err error, secrets ...string) error {
+	if err == nil || len(secrets) == 0 {
+		return err
+	}
+	orig := err.Error()
+	redacted := config.RedactSecrets(orig, secrets...)
+	if redacted == orig {
+		return err
+	}
+	out := withFailureKind(errors.New(redacted), failureKindFromError(err))
+	var dispatchErr *ExitError
+	if errors.As(err, &dispatchErr) {
+		out = &ExitError{Code: dispatchErr.Code, Err: out}
+	}
+	var rejection *preExecutionRejectionError
+	if errors.As(err, &rejection) {
+		out = &preExecutionRejectionError{err: out}
+	}
+	var preStart *preStartFailure
+	if errors.As(err, &preStart) {
+		out = &preStartFailure{err: out}
+	}
+	var unproven *unprovenProviderTerminationError
+	if errors.As(err, &unproven) {
+		out = &unprovenProviderTerminationError{err: out}
+	}
+	return out
 }
 
 type executionResult struct {
@@ -368,6 +425,33 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir stri
 	return nil
 }
 
+// Sanitize before persisting or interpreting events. Rewriting an identifier
+// would break subsequent resume or fork requests, so reject it instead.
+func (event *providerEvent) sanitize(secrets []string) error {
+	if len(secrets) == 0 {
+		return nil
+	}
+	ids := []string{event.SessionID, event.RootID, event.CandidateID, event.BackgroundID, event.Cursor, event.Sequence}
+	if event.checkpoint != nil {
+		ids = append(ids, *event.checkpoint)
+	}
+	if r := event.Recovery; r != nil {
+		ids = append(ids, r.SessionID, r.RootID, r.ViewCursor, r.Source, r.PreviousRunID, r.RootCursor, r.RootSequence, r.TerminalRootID, r.TerminalState)
+	}
+	for _, id := range ids {
+		if config.ContainsAnySecret(id, secrets) {
+			return exitError(ExitTargetFailure, "provider emitted an identifier containing a configured API key")
+		}
+	}
+	for _, field := range []*string{&event.Answer, &event.Reason, &event.Activity, &event.LineageSource, &event.CompletionScope} {
+		*field = config.RedactSecrets(*field, secrets...)
+	}
+	if event.Usage != nil && event.Usage.Model != "" {
+		event.Usage.Model = config.RedactSecrets(event.Usage.Model, secrets...)
+	}
+	return nil
+}
+
 func executeProviderWithTermination(
 	command providerCommand,
 	prompt []byte,
@@ -380,12 +464,12 @@ func executeProviderWithTermination(
 	if newCommand == nil {
 		newCommand = defaultProviderCommandFactory
 	}
-	providerStdout, err := newCaptureWriter(run.Record.StdoutPath)
+	providerStdout, err := newCaptureWriter(run.Record.StdoutPath, command.RedactSecrets)
 	if err != nil {
 		return executionResult{}, wrapExitError(ExitConfig, "create dispatch stdout capture", err)
 	}
 	defer func() { _ = providerStdout.Close() }()
-	providerStderr, err := newCaptureWriter(run.Record.StderrPath)
+	providerStderr, err := newCaptureWriter(run.Record.StderrPath, command.RedactSecrets)
 	if err != nil {
 		return executionResult{}, wrapExitError(ExitConfig, "create dispatch stderr capture", err)
 	}
@@ -393,7 +477,7 @@ func executeProviderWithTermination(
 	if run.Record.EventsPath == "" {
 		run.Record.EventsPath = filepath.Join(run.Dir, "provider.events")
 	}
-	events, err := newCaptureWriter(run.Record.EventsPath)
+	events, err := newCaptureWriter(run.Record.EventsPath, command.RedactSecrets)
 	if err != nil {
 		return executionResult{}, wrapExitError(ExitConfig, "create dispatch event capture", err)
 	}
@@ -403,7 +487,7 @@ func executeProviderWithTermination(
 		if run.Record.LineagePath == "" {
 			return executionResult{}, exitError(ExitConfig, "Claude lineage-capable command has no lineage artifact path")
 		}
-		lineage, err = newCaptureWriter(run.Record.LineagePath)
+		lineage, err = newCaptureWriter(run.Record.LineagePath, command.RedactSecrets)
 		if err != nil {
 			return executionResult{}, wrapExitError(ExitConfig, "create dispatch lineage capture", err)
 		}
@@ -508,14 +592,6 @@ func executeProviderWithTermination(
 	var lastPersisted time.Time
 	var lastEvent providerEvent
 	var stdoutDrained, stderrDrained, stdoutReaderDone, stderrReaderDone, pipesForceClosed atomic.Bool
-	appendEvent := func(event providerEvent) error {
-		encoded, err := json.Marshal(event)
-		if err != nil {
-			return err
-		}
-		_, err = events.Write(append(encoded, '\n'))
-		return err
-	}
 	semanticTerminal := func() bool {
 		resultMu.Lock()
 		defer resultMu.Unlock()
@@ -540,7 +616,7 @@ func executeProviderWithTermination(
 		snapshot.StderrWritersClosed = snapshot.StderrDrained || providerPipeWritersClosed(stderrPipe)
 		snapshot.Build = buildIdentity
 		snapshot.Recovery = command.MuseBaseline
-		return appendEvent(providerEvent{Kind: "lifecycle", ReceivedAt: snapshot.ObservedAt, Lifecycle: &snapshot})
+		return json.NewEncoder(events).Encode(providerEvent{Kind: "lifecycle", ReceivedAt: snapshot.ObservedAt, Lifecycle: &snapshot})
 	}
 	terminal := make(chan struct{}, 1)
 	setFailure := func(err error) {
@@ -677,10 +753,13 @@ func executeProviderWithTermination(
 	stderrErr := make(chan error, 1)
 	go func() {
 		consumeProviderEvent := func(event providerEvent) error {
+			if err := event.sanitize(command.RedactSecrets); err != nil {
+				return err
+			}
 			resultMu.Lock()
 			lastEvent = event
 			resultMu.Unlock()
-			if err := appendEvent(event); err != nil {
+			if err := json.NewEncoder(events).Encode(event); err != nil {
 				return err
 			}
 			if event.Kind == eventFailure {
@@ -700,11 +779,7 @@ func executeProviderWithTermination(
 			err = runCodexIsolatedDispatch(pipes.acpWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
 		default:
 			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {
-				encoded, marshalErr := json.Marshal(evidence)
-				if marshalErr != nil {
-					return marshalErr
-				}
-				if _, writeErr := lineage.Write(append(encoded, '\n')); writeErr != nil {
+				if writeErr := json.NewEncoder(lineage).Encode(evidence); writeErr != nil {
 					return writeErr
 				}
 				activity := "claude_lineage_invalid"

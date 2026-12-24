@@ -65,11 +65,21 @@ func TestCheckStructure(t *testing.T) {
 
 func TestCheckSecretsUsesRequiredEnvVars(t *testing.T) {
 	t.Setenv("HEADER_TOKEN", "present")
+	t.Setenv("AL_CLAUDE_API_KEY", "sk-claude-secret")
+	t.Setenv("AL_CODEX_API_KEY", "  ")
+	t.Setenv("AL_GROK_API_KEY", "")
+	t.Setenv("AL_MUSE_API_KEY", "")
 
 	enabled := true
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
-			Agents: config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: &enabled}},
+			Agents: config.AgentsConfig{
+				Claude:      config.ClaudeConfig{Enabled: &enabled, AuthMethod: new("api_key")},
+				Codex:       config.CodexConfig{Enabled: &enabled, AuthMethod: new("api_key")},
+				Grok:        config.GrokConfig{Enabled: &enabled, AuthMethod: new("api_key")},
+				Muse:        config.MuseConfig{Enabled: &enabled, AuthMethod: new("api_key")},
+				Antigravity: config.AntigravityConfig{Enabled: new(false), AuthMethod: new("api_key")},
+			},
 			MCP: config.MCPConfig{
 				Servers: []config.MCPServer{
 					{
@@ -85,19 +95,27 @@ func TestCheckSecretsUsesRequiredEnvVars(t *testing.T) {
 			},
 		},
 		Env: map[string]string{
-			"ARG_TOKEN": "set",
+			"ARG_TOKEN":        "set",
+			"AL_CODEX_API_KEY": "sk-shadowed", "AL_GROK_API_KEY": "sk-dotenv",
 		},
 	}
 
 	results := CheckSecrets(cfg)
 	expected := map[string]Status{
-		fmt.Sprintf(messages.DoctorMissingSecretFmt, "URL_TOKEN"):      StatusFail,
-		fmt.Sprintf(messages.DoctorMissingSecretFmt, "CMD_TOKEN"):      StatusFail,
-		fmt.Sprintf(messages.DoctorMissingSecretFmt, "ENV_TOKEN"):      StatusFail,
-		fmt.Sprintf(messages.DoctorSecretFoundEnvFileFmt, "ARG_TOKEN"): StatusOK,
-		fmt.Sprintf(messages.DoctorSecretFoundEnvFmt, "HEADER_TOKEN"):  StatusOK,
+		fmt.Sprintf(messages.DoctorSecretFoundEnvFmt, "AL_CLAUDE_API_KEY"):   StatusOK,
+		fmt.Sprintf(messages.DoctorMissingSecretFmt, "AL_CODEX_API_KEY"):     StatusFail,
+		fmt.Sprintf(messages.DoctorSecretFoundEnvFileFmt, "AL_GROK_API_KEY"): StatusOK,
+		fmt.Sprintf(messages.DoctorMissingSecretFmt, "AL_MUSE_API_KEY"):      StatusFail,
+		fmt.Sprintf(messages.DoctorMissingSecretFmt, "URL_TOKEN"):            StatusFail,
+		fmt.Sprintf(messages.DoctorMissingSecretFmt, "CMD_TOKEN"):            StatusFail,
+		fmt.Sprintf(messages.DoctorMissingSecretFmt, "ENV_TOKEN"):            StatusFail,
+		fmt.Sprintf(messages.DoctorSecretFoundEnvFileFmt, "ARG_TOKEN"):       StatusOK,
+		fmt.Sprintf(messages.DoctorSecretFoundEnvFmt, "HEADER_TOKEN"):        StatusOK,
 	}
 
+	if len(results) != len(expected) || strings.Contains(fmt.Sprint(results), "sk-") {
+		t.Fatalf("unexpected secrets report: %+v", results)
+	}
 	for msg, status := range expected {
 		found := false
 		for _, result := range results {

@@ -22,6 +22,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -40,6 +42,14 @@ func TestMain(m *testing.M) {
 }
 
 func runModelHarness(mode string) {
+	if native := os.Getenv("AL_TEST_EXPECT_KEY"); native != "" {
+		if os.Getenv(native) != "fixture-discovery-key" || strings.Contains(strings.Join(os.Args, " "), "fixture-discovery-key") {
+			os.Exit(9)
+		}
+		if mode == "antigravity" && !slices.Contains(os.Args, `{"modelProvider":"gemini"}`) {
+			os.Exit(10)
+		}
+	}
 	if path := os.Getenv("AL_TEST_GROK_RUNS"); path != "" {
 		file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304,G703 -- test-owned run log.
 		if err != nil {
@@ -226,6 +236,7 @@ func runModelHarness(mode string) {
 		fmt.Println()
 		return
 	}
+	loggedIn := false
 	scanner := bufio.NewScanner(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
 	for scanner.Scan() {
@@ -252,7 +263,20 @@ func runModelHarness(mode string) {
 			}
 			_ = encoder.Encode(map[string]any{"id": msg["id"], "result": map[string]string{"userAgent": "fixture"}})
 		case "initialized":
+		case "account/login/start":
+			params := msg["params"].(map[string]any)
+			if params["type"] != "apiKey" || params["apiKey"] != "fixture-discovery-key" {
+				os.Exit(7)
+			}
+			loggedIn = true
+			_ = encoder.Encode(map[string]any{"id": msg["id"], "result": map[string]string{"type": "apiKey"}})
 		case "model/list":
+			if mode == "codex" && os.Getenv("AL_CODEX_API_KEY") != "" {
+				args := strings.Join(os.Args, " ")
+				if !loggedIn || strings.Contains(args, "fixture-discovery-key") || !strings.Contains(args, `cli_auth_credentials_store="ephemeral"`) || !strings.Contains(args, `forced_login_method="api"`) || os.Getenv("CODEX_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
+					os.Exit(8)
+				}
+			}
 			params := msg["params"].(map[string]any)
 			if mode == "muse" || mode == "muse-noisy" || mode == "muse-empty" || mode == "muse-missing-models" {
 				if mode == "muse-missing-models" {
@@ -1465,7 +1489,7 @@ func TestMuseDiscoveryPreservesNativeEnvironment(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	env := []string{"HOME=/native/home", "XDG_CONFIG_HOME=/native/config", "XDG_DATA_HOME=/native/data"}
-	cmd, err := discoveryCommand(agentMuse, DiscoveryRequest{Context: context.Background(), Project: &config.ProjectConfig{Root: root}, Env: env, LookPath: func(string) (string, error) { return "/fixture/muse", nil }})
+	cmd, _, err := discoveryCommand(agentMuse, DiscoveryRequest{Context: context.Background(), Project: &config.ProjectConfig{Root: root}, Env: env, LookPath: func(string) (string, error) { return "/fixture/muse", nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1494,7 +1518,7 @@ func TestDiscoveryNormalizesHomesAndClearsDisabledCodexHome(t *testing.T) {
 		req := harnessRequest(t, "codex")
 		req.Env = []string{"CODEX_HOME=" + value}
 		req.Project = &config.ProjectConfig{Root: root}
-		cmd, err := discoveryCommand(agentCodex, req)
+		cmd, _, err := discoveryCommand(agentCodex, req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1510,4 +1534,43 @@ func TestDiscoveryNormalizesHomesAndClearsDisabledCodexHome(t *testing.T) {
 			t.Fatalf("disabled discovery created home: %v", err)
 		}
 	}
+}
+
+func TestDiscoveryAPIKeyAuth(t *testing.T) {
+	const secret = "fixture-discovery-key"
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	project := &config.ProjectConfig{Root: root}
+	a := &project.Config.Agents
+	a.Claude.AuthMethod, a.Codex.AuthMethod, a.Grok.AuthMethod = new("api_key"), new("api_key"), new("api_key")
+	a.Antigravity.AuthMethod, a.Muse.AuthMethod = new("api_key"), new("api_key")
+	for agent, native := range map[string]string{
+		agentClaude: "ANTHROPIC_API_KEY", agentCodex: "", agentAntigravity: "GEMINI_API_KEY", agentGrok: "XAI_API_KEY", agentMuse: "META_API_KEY",
+	} {
+		t.Run(agent, func(t *testing.T) {
+			key := "AL_" + strings.ToUpper(agent) + "_API_KEY"
+			req := harnessRequest(t, agent)
+			req.Project = project
+			_, err := DiscoverModels(agent, req)
+			require.ErrorContains(t, err, key)
+			req.Env = append(req.Env, key+"="+secret, "AL_TEST_EXPECT_KEY="+native, "CODEX_API_KEY=stale", "OPENAI_API_KEY=stale", "AL_TEST_PROJECT_VALUE=project-value")
+			models, err := DiscoverModels(agent, req)
+			require.NoError(t, err)
+			require.NotEmpty(t, models)
+		})
+	}
+	for _, agent := range []string{agentClaude, agentCodex} {
+		req := harnessRequest(t, agent)
+		req.Env = append(req.Env, "AL_CLAUDE_API_KEY=future-"+agent)
+		_, err := DiscoverModels(agent, req)
+		require.ErrorContains(t, err, "configured API key")
+		require.NotContains(t, err.Error(), "future-"+agent)
+	}
+	req := harnessRequest(t, "unauthenticated")
+	req.Project = project
+	req.Env = append(req.Env, "AL_GROK_API_KEY="+secret)
+	_, err = DiscoverModels(agentGrok, req)
+	require.ErrorContains(t, err, "AL_GROK_API_KEY")
+	require.NotContains(t, err.Error(), "sign in")
+	require.NotContains(t, err.Error(), secret)
 }

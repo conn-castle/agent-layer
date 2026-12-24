@@ -85,6 +85,11 @@ func runMCPExec(client, serverID string) error {
 	}
 	env = clients.UnsetEnv(env, dispatchMCPWorkingDirEnv)
 	env = clients.UnsetEnv(env, dispatchMCPSharedHomeEnv)
+	if config.UsesAPIKeyAuth(project.Config, client) {
+		env = config.WithoutAPIKeyEnvVars(env)
+	} else {
+		env = config.WithoutAgentAPIKeyEnvVars(env)
+	}
 	envKeys := make([]string, 0, len(server.Env))
 	for k := range server.Env {
 		envKeys = append(envKeys, k)
@@ -97,14 +102,18 @@ func runMCPExec(client, serverID string) error {
 	if err := os.Chdir(workDir); err != nil {
 		return fmt.Errorf("change directory to %s: %w", workDir, err)
 	}
+	secrets := config.CollectAPIKeySecrets(parentEnv, project.Env)
 	execPath, err := resolveMCPExecPath(server.Command, env)
 	if err != nil {
-		return fmt.Errorf("resolve MCP server %q command %q: %w", serverID, server.Command, err)
+		return fmt.Errorf("resolve MCP server %q command %q: %s", serverID, config.RedactSecrets(server.Command, secrets...), config.RedactSecrets(err.Error(), secrets...))
 	}
 	argv := make([]string, 0, 1+len(server.Args))
 	argv = append(argv, server.Command)
 	argv = append(argv, server.Args...)
-	return mcpExecSyscall(execPath, argv, env)
+	if err := mcpExecSyscall(execPath, argv, env); err != nil {
+		return fmt.Errorf("%s", config.RedactSecrets(err.Error(), secrets...))
+	}
+	return nil
 }
 
 func resolveMCPExecPath(command string, env []string) (string, error) {

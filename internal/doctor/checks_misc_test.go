@@ -470,8 +470,8 @@ func TestCheckAntigravityBinary(t *testing.T) {
 		if len(results) != 1 || results[0].Status != StatusFail {
 			t.Fatalf("expected FAIL on unparseable output, got: %#v", results)
 		}
-		if !strings.Contains(results[0].Message, "Could not parse Antigravity version") {
-			t.Fatalf("expected unparseable marker, got: %q", results[0].Message)
+		if !strings.Contains(results[0].Message, "Could not parse Antigravity version") || strings.Contains(results[0].Message, "agy custom-build") {
+			t.Fatalf("expected sanitized unparseable marker, got: %q", results[0].Message)
 		}
 	})
 
@@ -556,11 +556,25 @@ func TestCheckGrokBinary(t *testing.T) {
 	t.Run("unparseable version is a warning", func(t *testing.T) {
 		lookPathFunc = func(file string) (string, error) { return "/test/bin/grok", nil }
 		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("grok development build"), nil
+			return []byte("grok development build sentinel-raw-output"), nil
 		}
 		results := CheckGrokBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusWarn || !strings.Contains(results[0].Message, "Could not parse") {
+		if len(results) != 1 || results[0].Status != StatusWarn || !strings.Contains(results[0].Message, "Could not parse") || strings.Contains(results[0].Message, "sentinel-raw-output") {
 			t.Fatalf("unexpected result: %#v", results)
+		}
+	})
+
+	t.Run("version probe strips billing env vars", func(t *testing.T) {
+		const fixtureKey = "fixture-doctor-probe-key-123"
+		t.Setenv("AL_ANTIGRAVITY_API_KEY", fixtureKey)
+		t.Setenv("GEMINI_API_KEY", fixtureKey)
+		stub := filepath.Join(t.TempDir(), "probe-bin")
+		if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf 'al=%s native=%s\\n' \"$AL_ANTIGRAVITY_API_KEY\" \"$GEMINI_API_KEY\"\n"), 0o700); err != nil { // #nosec G306 -- test fixture script.
+			t.Fatal(err)
+		}
+		out, err := commandOutputWithTimeout(context.Background(), 5*time.Second, stub, "--version")
+		if err != nil || string(out) != "al= native=\n" {
+			t.Fatalf("commandOutputWithTimeout = (%q, %v), want stripped env", out, err)
 		}
 	})
 
@@ -635,7 +649,7 @@ func TestCheckBinaries_OverflowingVersionSegment(t *testing.T) {
 			want: Result{
 				Status:         StatusFail,
 				CheckName:      messages.DoctorCheckNameAgents,
-				Message:        `Could not parse Antigravity version from "agy 99999999999999999999.0.0"`,
+				Message:        messages.DoctorAntigravityVersionUnknown,
 				Recommendation: messages.DoctorAntigravityInstallRecommend,
 			},
 		},

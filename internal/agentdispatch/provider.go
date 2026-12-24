@@ -132,6 +132,7 @@ type providerCommand struct {
 	ObserveMuseApprovals bool
 	MuseBaseline         *museRecoveryBaseline
 	SessionMCPServers    []string
+	RedactSecrets        []string
 	UseACP               bool
 	ACP                  *acpLaunchConfig
 	Isolated             *isolatedProviderLaunch
@@ -213,6 +214,7 @@ func providerVersionWithContext(parent context.Context, path string, agent strin
 	ctx, cancel := context.WithTimeout(parent, providerVersionTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version") // #nosec G204 -- path is resolved from the static provider registry.
+	cmd.Env = config.WithoutAPIKeyEnvVars(os.Environ())
 	cmd.WaitDelay = time.Second
 	output, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
@@ -227,7 +229,7 @@ func providerVersionWithContext(parent context.Context, path string, agent strin
 func parseProviderVersion(agent, output string) (string, error) {
 	match := versionPattern.FindStringSubmatch(output)
 	if len(match) != 2 {
-		return "", fmt.Errorf("read %s version: no semantic version in %q", agent, strings.TrimSpace(output))
+		return "", fmt.Errorf("read %s version: no semantic version in provider output", agent)
 	}
 	return match[1], nil
 }
@@ -334,25 +336,49 @@ func buildProviderCommandForSession(
 	if err != nil {
 		return providerCommand{}, err
 	}
+	apiKey, err := project.APIKey(target.Name, env)
+	if err != nil {
+		return providerCommand{}, exitError(ExitConfig, err.Error())
+	}
 	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, UseACP: usesACP(target.Name), RunMode: mode, SessionMCPServers: sessionMCPServerNames(overrides.MCP)}
 	if mode == dispatchModeFork {
 		command.Fork = run.Record.Fork
 	}
 	switch target.Name {
 	case AgentClaude:
-		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
+		command, err = buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentCodex:
 		benchmarkWorkspace, _ := clients.GetEnv(env, config.EnvBenchmarkWorkspace)
-		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active || benchmarkWorkspace != "", diagnostics)
+		command, err = buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active || benchmarkWorkspace != "", diagnostics)
 	case AgentAntigravity:
-		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, overrides, run)
+		command, err = buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, overrides, run)
 	case AgentGrok:
-		return buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, policy.active, diagnostics)
+		command, err = buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentMuse:
-		return buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, overrides, run)
+		command, err = buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, overrides, run)
 	default:
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("unsupported dispatch provider %q", target.Name))
 	}
+	if err != nil || apiKey == "" {
+		return command, err
+	}
+	// Apply billing credentials last, after provider settings and session
+	// overlays, so neither can reintroduce a conflicting login.
+	switch target.Name {
+	case AgentClaude:
+		command.Env = claude.ApplyAPIKeyEnv(command.Env, apiKey)
+	case AgentCodex:
+		command.Args = append(codex.APIKeyArgs(), command.Args...)
+		command.Env = clients.SetEnv(codex.ClearAuthEnv(command.Env), codex.EnvAPIKey, apiKey)
+	case AgentAntigravity:
+		command.Env = clients.SetUniqueEnv(command.Env, antigravity.EnvAPIKey, apiKey)
+	case AgentGrok:
+		home, _ := clients.GetEnv(command.Env, grok.EnvHome)
+		command.Env = grok.ApplyAPIKeyEnv(command.Env, home, apiKey)
+	case AgentMuse:
+		command.Env = clients.SetUniqueEnv(command.Env, muse.EnvAPIKey, apiKey)
+	}
+	return command, nil
 }
 
 // claudeSessionCommand builds only the flags shared by host and isolated
@@ -639,8 +665,9 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 			return providerCommand{}, err
 		}
 	}
-	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
-		overlayDir, err := stageAntigravitySessionSkillsGeminiDir(project.Root, run.Dir, scope.allSkills, scope.allowed)
+	apiKeyAuth := config.UsesAPIKeyAuth(project.Config, target.Name)
+	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active || apiKeyAuth {
+		overlayDir, err := stageAntigravityGeminiDirOverlay(project.Root, run.Dir, scope, apiKeyAuth)
 		if err != nil {
 			return providerCommand{}, err
 		}

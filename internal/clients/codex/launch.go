@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"unicode"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -23,9 +25,51 @@ var execFunc = clients.ExecHandoff
 // HomeDirName is the repo-local CODEX_HOME directory under the project root.
 const HomeDirName = providerhome.CodexDirName
 
+const (
+	// EnvAPIKey is Codex's non-interactive API-key environment variable (codex exec).
+	EnvAPIKey = "CODEX_API_KEY" // #nosec G101 -- environment variable name, not a credential.
+	// EnvOpenAIAPIKey is the OpenAI API-key variable consumed by the interactive
+	// OpenAI API-key provider profile.
+	EnvOpenAIAPIKey = "OPENAI_API_KEY" // #nosec G101 -- environment variable name, not a credential.
+)
+
+// APIKeyArgs keeps both exec and app-server independent of saved logins.
+// The interactive CLI also needs an explicit provider using OPENAI_API_KEY.
+func APIKeyArgs() []string {
+	return []string{"-c", `cli_auth_credentials_store="ephemeral"`, "-c", `forced_login_method="api"`}
+}
+
+// ClearAuthEnv removes competing credentials. App-server receives the key
+// through account/login/start on stdin, while exec and the TUI use env.
+func ClearAuthEnv(env []string) []string {
+	for _, name := range []string{EnvAPIKey, EnvOpenAIAPIKey, "CODEX_ACCESS_TOKEN", "CODEX_AUTH_TOKEN", "OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN_FILE"} {
+		env = clients.UnsetEnv(env, name)
+	}
+	return env
+}
+
 // Launch starts the Codex CLI with the configured options.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
-	args := append([]string{}, passArgs...)
+	apiKey, err := cfg.APIKey("codex", env)
+	if err != nil {
+		return err
+	}
+	args := passArgs
+	if apiKey != "" {
+		if err := validateInteractiveAPIKeyPassArgs(passArgs); err != nil {
+			return err
+		}
+		args = append(APIKeyArgs(),
+			"-c", `model_provider="al_openai"`,
+			"-c", `model_providers.al_openai.name="OpenAI"`,
+			"-c", `model_providers.al_openai.base_url="https://api.openai.com/v1"`,
+			"-c", `model_providers.al_openai.env_key="`+EnvOpenAIAPIKey+`"`,
+			"-c", `model_providers.al_openai.wire_api="responses"`,
+			"-c", "model_providers.al_openai.supports_websockets=true",
+		)
+		args = append(args, passArgs...)
+		env = clients.SetEnv(ClearAuthEnv(env), EnvOpenAIAPIKey, apiKey)
+	}
 
 	path, err := exec.LookPath("codex")
 	if err != nil {
@@ -110,4 +154,44 @@ func EnsureSelectedHome(root string, env []string, cfg config.CodexConfig) error
 	}
 	// A non-directory or a dangling symlink occupies the home path.
 	return fmt.Errorf(messages.ClientsCodexHomeNotDirectoryFmt, home)
+}
+
+func validateInteractiveAPIKeyPassArgs(args []string) error {
+	for i := 0; i < len(args) && args[i] != "--"; i++ {
+		arg := args[i]
+		var override string
+		switch {
+		case arg == "-c" || arg == "--config":
+			i++
+			if i == len(args) {
+				return fmt.Errorf("codex %s requires a value when agents.codex.auth_method = %q", arg, config.AuthMethodAPIKey)
+			}
+			override = args[i]
+		case strings.HasPrefix(arg, "--config="):
+			override = strings.TrimPrefix(arg, "--config=")
+		case strings.HasPrefix(arg, "-c"):
+			override = strings.TrimPrefix(arg[2:], "=")
+		case strings.HasPrefix(arg, "-p"), arg == "--profile", strings.HasPrefix(arg, "--profile="),
+			arg == "--oss", arg == "--local-provider", strings.HasPrefix(arg, "--local-provider="):
+			return fmt.Errorf("codex profile and local provider flags conflict with agents.codex.auth_method = %q", config.AuthMethodAPIKey)
+		default:
+			continue
+		}
+		key, _, _ := strings.Cut(override, "=")
+		parts := strings.FieldsFunc(key, func(r rune) bool { return r == '.' || r == '"' || r == '\'' || unicode.IsSpace(r) })
+		if len(parts) == 0 {
+			continue
+		}
+		switch parts[0] {
+		case "model_providers":
+			if len(parts) > 1 && parts[1] != "al_openai" {
+				continue
+			}
+		case "model_provider", "forced_login_method", "cli_auth_credentials_store", "profile", "profiles":
+		default:
+			continue
+		}
+		return fmt.Errorf("codex config override %q conflicts with agents.codex.auth_method = %q", parts[0], config.AuthMethodAPIKey)
+	}
+	return nil
 }

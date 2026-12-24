@@ -12,7 +12,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
+	"github.com/conn-castle/agent-layer/internal/clients/muse"
+	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 func (r RunRecord) usesForkHost() bool {
@@ -55,17 +58,27 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	}
 	project := req.Project
 	env := dispatchEnvironment(req.Env, project, req.Run, req.Depth, req.MaxDepth)
-	host := "serve"
+	apiKey, err := project.APIKey(req.Target.Name, req.Env)
+	if err != nil {
+		return "", exitError(ExitConfig, err.Error())
+	}
+	hostArgs := []string{"serve"}
 	if req.Target.Name == AgentCodex {
-		host = "app-server"
+		hostArgs = []string{"app-server"}
 		env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex, req.Stderr)
 		if err := codex.EnsureSelectedHome(project.Root, env, project.Config.Agents.Codex); err != nil {
 			return "", err
 		}
+		if apiKey != "" {
+			hostArgs = append(codex.APIKeyArgs(), hostArgs...)
+			env = codex.ClearAuthEnv(env)
+		}
+	} else if apiKey != "" && req.Run.Record.Sandbox != SandboxIsolated {
+		env = clients.SetUniqueEnv(env, muse.EnvAPIKey, apiKey)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), acpHandshakeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, req.Target.Binary, host) // #nosec G204 -- selected from the dispatch registry.
+	cmd := exec.CommandContext(ctx, req.Target.Binary, hostArgs...) // #nosec G204 -- selected from the dispatch registry.
 	cmd.Dir, cmd.Env = req.WorkDir, env
 	command := providerCommand{Provider: req.Target.Name, Env: env}
 	if req.Run.Record.Sandbox == SandboxIsolated {
@@ -102,10 +115,10 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	defer stop()
 	enc, dec := json.NewEncoder(in), json.NewDecoder(io.LimitReader(out, acpMaxFrameBytes))
 	var id string
-	if host == "serve" {
+	if req.Target.Name == AgentMuse {
 		id, err = forkMuse(enc, dec, source, req.Run.Record)
 	} else {
-		id, err = forkCodex(enc, dec, source, req.WorkDir)
+		id, err = forkCodex(enc, dec, source, req.WorkDir, apiKey)
 	}
 	_ = in.Close()
 	_, drainErr := io.Copy(io.Discard, out)
@@ -133,6 +146,9 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 		return "", errors.Join(err, writeErr)
 	}
 	req.Run.Record = r
+	if config.ContainsAnySecret(id, req.redactSecrets) {
+		return "", errors.New("fork host returned a session identifier containing a configured API key")
+	}
 	return id, err
 }
 
@@ -184,7 +200,7 @@ func forkMuse(enc *json.Encoder, dec *json.Decoder, source *forkSource, run RunR
 	return result.Session.ID, nil
 }
 
-func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd string) (string, error) {
+func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd string, apiKey string) (string, error) {
 	rpc := func(id int, method string, params any) (json.RawMessage, error) {
 		if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, "id": id, jsonMethodKey: method, jsonParamsKey: params}); err != nil {
 			return nil, err
@@ -218,7 +234,14 @@ func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd str
 	if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, jsonMethodKey: rpcInitializedMethod}); err != nil {
 		return "", err
 	}
-	raw, err := rpc(2, "thread/fork", map[string]any{jsonThreadIDKey: source.SessionID, "lastTurnId": source.Checkpoint, jsonCWDKey: cwd, "excludeTurns": true})
+	nextID := 2
+	if apiKey != "" {
+		if _, err := rpc(nextID, "account/login/start", map[string]any{"type": "apiKey", "apiKey": apiKey}); err != nil {
+			return "", err
+		}
+		nextID++
+	}
+	raw, err := rpc(nextID, "thread/fork", map[string]any{jsonThreadIDKey: source.SessionID, "lastTurnId": source.Checkpoint, jsonCWDKey: cwd, "excludeTurns": true})
 	if err != nil {
 		return "", err
 	}
@@ -237,7 +260,7 @@ func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd str
 	}
 	// Child rollouts may reference the parent without repeating its events.
 	// Ask the host for the last inherited header before submitting a prompt.
-	raw, err = rpc(3, "thread/turns/list", map[string]any{jsonThreadIDKey: result.Thread.ID, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"})
+	raw, err = rpc(nextID+1, "thread/turns/list", map[string]any{jsonThreadIDKey: result.Thread.ID, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"})
 	if err != nil {
 		return "", err
 	}

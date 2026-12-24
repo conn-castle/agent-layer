@@ -63,6 +63,7 @@ const (
 )
 
 var (
+	authMethodOptions            = fieldOptions(AuthMethodSubscription, AuthMethodAPIKey)
 	claudeReasoningEffortOptions = fieldOptions("low", "medium", "high", "xhigh", "max")
 	codexReasoningEffortOptions  = fieldOptions("low", "medium", "high", "xhigh", "max", "ultra")
 	grokReasoningEffortOptions   = fieldOptions("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -92,12 +93,14 @@ var fields = []FieldDef{
 	{Key: "agents.antigravity.statusline", Type: FieldBool},
 	{Key: "agents.grok.statusline", Type: FieldBool},
 	{Key: "agents.antigravity.enabled", Type: FieldBool, Required: true},
+	{Key: "agents.antigravity.auth_method", Type: FieldEnum, Options: authMethodOptions},
 	{
 		Key:         AntigravityModelFieldKey,
 		Type:        FieldEnum,
 		AllowCustom: true,
 	},
 	{Key: "agents.claude.enabled", Type: FieldBool, Required: true},
+	{Key: "agents.claude.auth_method", Type: FieldEnum, Options: authMethodOptions},
 	{
 		Key:         ClaudeModelFieldKey,
 		Type:        FieldEnum,
@@ -114,6 +117,7 @@ var fields = []FieldDef{
 	{Key: "agents.claude.statusline", Type: FieldBool},
 	{Key: "agents.claude_vscode.enabled", Type: FieldBool, Required: true},
 	{Key: "agents.codex.enabled", Type: FieldBool, Required: true},
+	{Key: "agents.codex.auth_method", Type: FieldEnum, Options: authMethodOptions},
 	{
 		Key:         CodexModelFieldKey,
 		Type:        FieldEnum,
@@ -137,6 +141,7 @@ var fields = []FieldDef{
 		AllowCustom: true,
 	},
 	{Key: "agents.grok.enabled", Type: FieldBool, Required: true},
+	{Key: "agents.grok.auth_method", Type: FieldEnum, Options: authMethodOptions},
 	{
 		Key:         GrokModelFieldKey,
 		Type:        FieldEnum,
@@ -149,6 +154,7 @@ var fields = []FieldDef{
 		Options:     grokReasoningEffortOptions,
 	},
 	{Key: "agents.muse.enabled", Type: FieldBool},
+	{Key: "agents.muse.auth_method", Type: FieldEnum, Options: authMethodOptions},
 	{Key: "agents.muse.statusline", Type: FieldBool},
 	{Key: MuseModelFieldKey, Type: FieldEnum, AllowCustom: true},
 	{Key: MuseReasoningEffortFieldKey, Type: FieldEnum, AllowCustom: true, Options: museReasoningEffortOptions},

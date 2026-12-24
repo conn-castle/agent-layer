@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/herdr"
@@ -379,5 +381,25 @@ func TestConfigureEnvironmentSubfolderHomeShorthandWarning(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLaunchGrokAPIKeyAuth(t *testing.T) {
+	writeResolvableGrok(t)
+	cfg := &config.ProjectConfig{Root: t.TempDir()}
+	cfg.Config.Agents.Grok.AuthMethod = new("api_key")
+	testutil.ForbidExec(t, &execFunc)
+	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_GROK_API_KEY")
+	require.NoDirExists(t, HomeDir(cfg.Root))
+	call := testutil.CaptureExec(t, &execFunc, nil)
+	require.NoError(t, Launch(cfg, nil, []string{"AL_GROK_API_KEY=key-xai", EnvAuth + "=sub", EnvCodeAPIKey + "=other"}, nil))
+	require.NotContains(t, strings.Join(call.Argv, " "), "key-xai")
+	require.Contains(t, call.Env, "XAI_API_KEY=key-xai")
+	path, ok := clients.GetEnv(call.Env, EnvAuthPath)
+	require.True(t, ok)
+	require.NotEqual(t, filepath.Join(HomeDir(cfg.Root), "auth.json"), path)
+	for _, name := range []string{EnvAuth, EnvCodeAPIKey} {
+		_, ok := clients.GetEnv(call.Env, name)
+		require.False(t, ok, name)
 	}
 }
