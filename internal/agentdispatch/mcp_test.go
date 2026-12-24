@@ -439,13 +439,23 @@ func TestMCPContinueStartsTheNextInvocation(t *testing.T) {
 	binDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "codex.log")
 	promptPath := filepath.Join(t.TempDir(), "prompt.txt")
-	writeDispatchStub(t, binDir, "codex", "sleep 60")
+	writeDispatchStub(t, binDir, "codex", "exec sleep 60")
 	t.Setenv("PATH", testPath(binDir))
 	env := append(os.Environ(), "AL_TEST_LOG="+logPath, "AL_TEST_PROMPT="+promptPath)
 	session := newMCPTestSession(t, newMCPTestTools(root, env...))
 	t.Cleanup(func() {
-		if current, err := resolveWaitRun(root, dispatchSession.Name); err == nil && current.SupervisorPID != 0 {
+		current, err := resolveWaitRun(root, dispatchSession.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.ID == run.Record.ID {
+			return
+		}
+		if current.SupervisorPID != 0 {
 			defer waitForDetachedWorker(t, current.SupervisorPID)
+		}
+		if t.Failed() && current.TerminationConfirmed {
+			return
 		}
 		cancelled := decodeToolResult(t, callMCPTool(t, session, ToolCancel, HandleInput{Handle: dispatchSession.Name}))
 		if cancelled.State != dispatchStateCancelled {
