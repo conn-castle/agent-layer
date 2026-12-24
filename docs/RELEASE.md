@@ -21,7 +21,7 @@ Before changing any release-versioned file, dispatching a release workflow, or p
    ./scripts/generate-template-manifest.sh --tag "$VERSION"
    ```
 3. **Changelog and upgrade docs** — finalize the `## vX.Y.Z - YYYY-MM-DD` section in `CHANGELOG.md` and add the matching migration-rules row in `site/docs/upgrades.mdx`.
-4. **Live Agent Dispatch compatibility evidence (when Agent Dispatch changed)** — run the committed parallel probe script (~1 min):
+4. **Live Agent Dispatch compatibility evidence (when Agent Dispatch changed)** — run the committed parallel probe script (~2–3 min):
    ```bash
    make release-probe
    ```
@@ -80,7 +80,7 @@ Rehearsal executes the exact same `release-readiness`, `build-release` (signing,
 
 ## Agent Dispatch compatibility evidence
 
-For a release that changes Agent Dispatch, attach a short evidence record under `docs/release-evidence/` to the Release PR before merging. Record the exact `claude --version`, `codex --version`, `agy --version`, `grok --version`, and `muse --version` values, plus a fresh `start`/`wait` probe and a `continue`/`wait` probe for each locally enabled dispatch provider. List every declared supported provider in the evidence, marking disabled or unavailable providers as untested with the reason; do not enable them just for the probe.
+For a release that changes Agent Dispatch, attach a short evidence record under `docs/release-evidence/` to the Release PR before merging. Record the exact `claude --version`, `codex --version`, `agy --version`, `grok --version`, and `muse --version` values, plus host (`start`/`wait` and `continue`/`wait`) and isolated sandbox (`start`/`wait`, plus `continue`/`wait` and `fork`/`wait` where supported) probes for each locally enabled dispatch provider. List every declared supported provider in the evidence, marking disabled or unavailable providers as untested with the reason; do not enable them just for the probe.
 
 Run the committed parallel probe script from the existing local release checkout using its `.agent-layer/config.toml`, `.agent-layer/.env`, and normal repo-local provider configuration and sign-ins:
 
@@ -88,20 +88,20 @@ Run the committed parallel probe script from the existing local release checkout
 make release-probe
 ```
 
-`scripts/probe-release-dispatch.sh` builds a scratch candidate executable (`make al-dev-build AL_DEV_BIN_DIR=<scratch>`), records its SHA-256 and installed provider CLI versions, probes all locally enabled, available providers **in parallel** inside a clean probe environment (preserving configured models, reasoning efforts, and permissions without copying credentials or creating scratch projects), waits for `termination_confirmed` on every invocation, restores local projections via `make al-sync`, removes the scratch binary directory, validates all pass criteria (including Antigravity structured ACP session/usage evidence), and prints a ready-to-attach Markdown table.
+`scripts/probe-release-dispatch.sh` builds a scratch candidate executable (`make al-dev-build AL_DEV_BIN_DIR=<scratch>`), records its SHA-256 and installed provider CLI versions, probes all locally enabled, available providers **in parallel** inside a clean probe environment (preserving configured models, reasoning efforts, and permissions without copying credentials or creating scratch projects) for both host (`start` + `continue`) and isolated sandbox (`start` + supported `continue` and `fork`), waits for `termination_confirmed` on every invocation, restores local projections via `make al-sync`, removes the scratch binary directory, validates all pass criteria (including conversation memory for isolated `continue`/`fork` and Antigravity structured ACP session/usage evidence), and prints ready-to-attach Markdown tables.
 
 Exit statuses:
-- `0`: every available provider passed fresh + continuation probes; projections restored and scratch removed.
-- `1`: build failed or one or more providers failed after confirmed termination (projections restored and scratch removed after termination confirmation).
+- `0`: every available provider passed host fresh + continuation and isolated start + supported continuation/fork probes; projections restored and scratch removed.
+- `1`: build failed, isolated sandbox was unavailable, or one or more providers failed after confirmed termination (projections restored and scratch removed after termination confirmation).
 - `20`: unsafe stop (CLI call failed, invalid response, no providers available, or termination unconfirmed). Scratch is retained; confirm termination of every started invocation, run `make al-sync`, and remove scratch manually.
 - `30`: projection restoration (`make al-sync`) failed after all invocations terminated; fix restoration and rerun `make al-sync` before removing scratch.
 
 Pass criteria (every provider):
-- Fresh and continuation invocations both reach `completed` with `termination_confirmed = true`.
-- Continuation reports the same `provider_session_id` as the fresh invocation.
-- Each final answer contains its requested token (`release-probe-fresh` or `release-probe-continue`). Other text/punctuation/whitespace is not a failure; record verbatim.
+- Host fresh and continuation invocations both reach `completed` with `termination_confirmed = true`, continuation reports the same `provider_session_id` as the fresh invocation, and each final answer contains its requested token (`release-probe-fresh` or `release-probe-continue`). Other text/punctuation/whitespace is not a failure; record verbatim.
+- `sandboxes.isolated.supported` is `true` in `al dispatch options`. Every available provider runs isolated `start`, plus isolated `continue` when `isolated.continue.supported = true` and isolated `fork` when `isolated.fork.supported = true` (unsupported operations such as isolated Codex `continue`/`fork` are recorded as unsupported rather than failed).
+- Every isolated invocation reaches `completed` with `termination_confirmed = true`, records `sandbox = "isolated"`, and returns its requested token (`release-probe-isolated-fresh`, `release-probe-isolated-continue`, or `release-probe-isolated-fork`). Isolated continuation reuses the fresh `provider_session_id` and echoes the fresh turn's generated code word; isolated fork creates a distinct handle and `provider_session_id` with `forked_from.handle` matching the parent handle and echoes the parent's generated code word(s) (both fresh and continuation code words when continuation is supported).
 - Authentication and quota failures are not passing evidence. Only an explicitly transient provider error (e.g., an OAuth refresh lock) may be retried once after its requested delay on a new handle, recording the failed attempt alongside the retry.
-- Antigravity evidence must include structured ACP session/conversation ID, terminal `usage`, and `complete` events in `provider.events` (recorded by `events_path` in `dispatch.json`); plain provider output cannot substitute.
+- Antigravity evidence must include structured ACP session/conversation ID, terminal `usage`, and `complete` events in `provider.events` (recorded by `events_path` in `dispatch.json`) on both host and isolated invocations; plain provider output cannot substitute.
 - If a later PR commit changes only documentation/manifests (no changes to `cmd/`, `internal/`, `go.mod`, or `go.sum`), existing probe evidence from the unchanged executable remains valid—record that `git diff --exit-code <probed-commit> HEAD -- cmd internal go.mod go.sum` is empty.
 
 ## Homebrew tap PR — automatic after successful validation

@@ -325,7 +325,7 @@ make release-probe
 ```
 Run from: repo root
 Prerequisites: Installed/authenticated locally enabled providers, Python 3, Go 1.27.0+
-Notes: Builds a scratch candidate executable (`make al-dev-build AL_DEV_BIN_DIR=<scratch>`), probes all locally enabled available providers concurrently (fresh start + continuation), restores local projections (`make al-sync`), removes scratch, validates pass criteria including Antigravity structured ACP evidence, and prints a Markdown evidence table.
+Notes: Builds a scratch candidate executable (`make al-dev-build AL_DEV_BIN_DIR=<scratch>`), probes all locally enabled available providers concurrently (host fresh + continuation, and isolated start + supported continuation/fork), restores local projections (`make al-sync`), removes scratch, validates pass criteria including isolated conversation memory and Antigravity structured ACP evidence, and prints Markdown evidence tables.
 
 - Fast fail-fast release artifact and vulnerability preflight (~10–15s)
 ```bash

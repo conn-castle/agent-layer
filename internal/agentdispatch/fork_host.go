@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"time"
@@ -68,16 +69,29 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	cmd := exec.CommandContext(ctx, req.Target.Binary, host) // #nosec G204 -- selected from the dispatch registry.
 	cmd.Dir, cmd.Env = req.WorkDir, env
 	command := providerCommand{Provider: req.Target.Name, Env: env}
+	var forkSessionDir, forkDataDir string
+	cleanupForkData := true
+	defer func() {
+		if cleanupForkData && forkDataDir != "" {
+			_ = os.RemoveAll(forkDataDir)
+		}
+	}()
 	if req.Run.Record.Sandbox == SandboxIsolated {
 		// Fork refuses isolated Codex, so this is Muse. Its offline helper
-		// container shares only the child's session directory.
+		// container mounts a per-fork data directory so .fork-staging and
+		// sessions/ share one filesystem mount.
 		sessionDir, err := ensureIsolatedSessionDir(project.Root, req.Run.Record.IsolatedHomeID)
 		if err != nil {
 			return "", err
 		}
+		rawForkDataDir, mountForkDataDir, err := prepareIsolatedMuseForkDataDir(ctx, req.Run.Dir, sessionDir)
+		if err != nil {
+			return "", err
+		}
+		forkSessionDir, forkDataDir = sessionDir, rawForkDataDir
 		launch := &isolatedProviderLaunch{
 			DaemonID: isolatedImg.DaemonID, ImageID: isolatedImg.ImageID, RunID: req.Run.Record.ID, RunDir: req.Run.Dir,
-			SessionDir: sessionDir, SessionMountTarget: isolatedMuseSessionMountDir,
+			SessionDir: mountForkDataDir, SessionMountTarget: isolatedMuseDataDir,
 		}
 		launch.CreateArgs = isolatedMuseServeCreateArgs(launch, "al-isolated-"+launch.RunID+"-muse-fork")
 		cmd = exec.CommandContext(ctx, "docker", "start", "-ai") // #nosec G204 -- fixed Docker command; startFencedProvider appends the container ID.
@@ -95,7 +109,10 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	if err != nil {
 		return "", err
 	}
+	cleanupForkData = false
 	if err = startFencedProvider(req.Root, req.Run, cmd, command, false); err != nil {
+		var unproven *unprovenProviderTerminationError
+		cleanupForkData = !errors.As(err, &unproven)
 		return "", err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = out.Close(); _ = in.Close() })
@@ -125,6 +142,12 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 			return "", newUnprovenProviderTerminationError(err, "remove isolated dispatch fork host container", rmErr)
 		}
 		r.IsolatedContainerID = ""
+	}
+	cleanupForkData = true
+	if err == nil && forkDataDir != "" {
+		if syncErr := syncIsolatedMuseForkSessions(forkDataDir, forkSessionDir); syncErr != nil {
+			id, err = "", syncErr
+		}
 	}
 	r.PID, r.ProcessGroupID, r.ProcessStartIdentity = 0, 0, ""
 	r.ProviderLaunchIntent = false

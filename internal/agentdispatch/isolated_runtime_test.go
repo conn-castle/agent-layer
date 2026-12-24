@@ -633,20 +633,35 @@ func checkIsolatedMuseServe(t *testing.T, root string, project *config.ProjectCo
 	// The offline muse serve helper shares only the session directory and the run label.
 	dockerDir := t.TempDir()
 	dockerLog, liveMarker := filepath.Join(dockerDir, "docker.log"), filepath.Join(dockerDir, "helper.live")
-	hangMarker, failRM := filepath.Join(dockerDir, "hang-fork"), filepath.Join(dockerDir, "fail-rm")
+	hangMarker, failRM, mountFile, symlinkMarker := filepath.Join(dockerDir, "hang-fork"), filepath.Join(dockerDir, "fail-rm"), filepath.Join(dockerDir, "mount-src"), filepath.Join(dockerDir, "symlink-sessions")
 	fakeDocker := t.TempDir()
 	writeExecutable(t, filepath.Join(fakeDocker, "docker"), fmt.Sprintf(`#!/bin/sh
 echo "$@" >> %[1]q
 case "$1" in
   info) if [ "${3:-}" = "{{.ID}}" ]; then echo daemon-1; else printf 'x86_64\ndaemon-1\n\n'; fi ;;
   image) echo sha256:abc123 ;;
-  create) touch %[2]q; echo helper-id ;;
+  create)
+    for arg in "$@"; do
+      case "$arg" in
+        type=bind,src=*,dst=/run/al-isolated/muse-data/muse) printf '%%s' "$arg" | sed -E 's/^type=bind,src=([^,]+),.*/\1/' > %[5]q ;;
+      esac
+    done
+    touch %[2]q; echo helper-id ;;
   start)
     if [ -f %[3]q ]; then touch %[3]q.started; exec sleep 60; fi
     while IFS= read -r line; do
       case "$line" in
         *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":1,"result":{"schema":{"version":1}}}\n' ;;
         *'"method":"session/fork"'*)
+          if [ -s %[5]q ]; then
+            m=$(cat %[5]q)
+            if [ -f %[6]q ]; then rm -rf "$m/sessions" && ln -s /tmp "$m/sessions"; else
+              mkdir -p "$m/.fork-staging/s1" "$m/sessions/child"
+              printf 'child\n' > "$m/.fork-staging/s1/session.jsonl"
+              ln "$m/.fork-staging/s1/session.jsonl" "$m/sessions/child/session.jsonl"
+              printf 'db\n' > "$m/session-index.db"
+            fi
+          fi
           cid=$(printf '%%s' "$line" | sed -E 's/.*"commandId":"([^"]+)".*/\1/')
           printf '{"jsonrpc":"2.0","id":2,"result":{"session":{"sessionId":"22222222-2222-4222-8222-222222222222","forkedFrom":{"sessionId":"parent-sess","commandId":"%%s","cutExplicit":true}}}}\n' "$cid" ;;
       esac
@@ -654,7 +669,7 @@ case "$1" in
   ps) [ -f %[2]q ] && echo helper-id; exit 0 ;;
   rm) if [ -f %[4]q ]; then echo "rm failed" >&2; exit 1; fi; rm -f %[2]q ;;
 esac
-`, dockerLog, liveMarker, hangMarker, failRM))
+`, dockerLog, liveMarker, hangMarker, failRM, mountFile, symlinkMarker))
 	t.Setenv("PATH", fakeDocker+string(os.PathListSeparator)+os.Getenv("PATH"))
 	serve, _, err := isolatedMuseServeCommand(t.Context(), cmd, root)
 	mustNoErr(t, err)
@@ -693,13 +708,39 @@ esac
 		}
 	}
 	forkRun, materialize := fork()
+	forkSessionDir, err := ensureIsolatedSessionDir(root, forkRun.Record.IsolatedHomeID)
+	mustNoErr(t, err)
+	writeTestFile(t, filepath.Join(forkSessionDir, "parent", "session.jsonl"), "parent\n", 0o600)
 	childID, err := materialize()
 	mustNoErr(t, err)
 	require.Equal(t, "22222222-2222-4222-8222-222222222222", childID)
 	require.Empty(t, forkRun.Record.IsolatedContainerID)
-	for _, want := range []string{"--name al-isolated-" + forkRun.Record.ID + "-muse-fork", "rm -f helper-id"} {
+	for _, want := range []string{
+		"--name al-isolated-" + forkRun.Record.ID + "-muse-fork",
+		"dst=/run/al-isolated/muse-data/muse ",
+		"--tmpfs /run/al-isolated/muse-data/muse/skills:",
+		"--tmpfs /run/al-isolated/muse-data/muse/plugins:",
+		"rm -f helper-id",
+	} {
 		require.Contains(t, readTestFile(t, dockerLog), want)
 	}
+	require.Equal(t, "parent\n", readTestFile(t, filepath.Join(forkSessionDir, "parent", "session.jsonl")))
+	require.Equal(t, "child\n", readTestFile(t, filepath.Join(forkSessionDir, "child", "session.jsonl")))
+	require.NoFileExists(t, filepath.Join(forkSessionDir, "session-index.db"))
+	require.NoDirExists(t, filepath.Join(forkSessionDir, ".fork-staging"))
+	leftovers, err := filepath.Glob(filepath.Join(forkRun.Dir, ".muse-fork-*"))
+	mustNoErr(t, err)
+	require.Empty(t, leftovers)
+
+	// A symlink replacing sessions/ inside the fork staging dir is rejected and cleaned up.
+	writeTestFile(t, symlinkMarker, "1", 0o600)
+	badRun, materializeBad := fork()
+	_, err = materializeBad()
+	require.ErrorContains(t, err, "symlink")
+	leftovers, err = filepath.Glob(filepath.Join(badRun.Dir, ".muse-fork-*"))
+	mustNoErr(t, err)
+	require.Empty(t, leftovers)
+	mustNoErr(t, os.Remove(symlinkMarker))
 
 	// Cancelling while the helper runs yields no child session and confirms
 	// termination only after the helper container is removed.
@@ -759,7 +800,7 @@ esac
 	mustNoErr(t, writeRunRecord(launch.RunDir, &record))
 	_, _, err = isolatedMuseServeCommand(t.Context(), cmd, root)
 	require.ErrorContains(t, err, "launch is fenced")
-	require.Equal(t, 4, strings.Count(readTestFile(t, dockerLog), "create "))
+	require.Equal(t, 5, strings.Count(readTestFile(t, dockerLog), "create "))
 }
 
 func TestCodexIsolatedAppServerProtocol(t *testing.T) {
