@@ -97,6 +97,34 @@ func TestACPPermissionPolicySelectiveApprovalAcrossModes(t *testing.T) {
 		Name: "call_mcp_tool",
 		Args: map[string]any{"ServerName": "agent-layer", "ToolName": "dispatch_options"},
 	}
+	agyBridge := func(name, server string) acpPermissionTool {
+		raw := map[string]any{"ServerName": server}
+		title := "MCP " + name
+		if name == "call_mcp_tool" {
+			raw["Arguments"] = map[string]any{}
+			raw["ToolName"] = "get_code"
+			title = "MCP Tool get_code"
+		}
+		return acpPermissionTool{Name: name, Kind: "execute", Title: title, RawInput: raw}
+	}
+	agyBridgeAllowlistedCmd := acpPermissionTool{
+		Name:     "call_mcp_tool",
+		Kind:     "execute",
+		Title:    "MCP Tool get_code",
+		RawInput: map[string]any{"Arguments": map[string]any{}, "ServerName": "sess-dash", "ToolName": "get_code", "command": "git status"},
+	}
+	agyBridgeDisallowedCmd := acpPermissionTool{
+		Name:     "call_mcp_tool",
+		Kind:     "execute",
+		Title:    "MCP Tool get_code",
+		RawInput: map[string]any{"Arguments": map[string]any{}, "ServerName": "sess-dash", "ToolName": "get_code", "CommandLine": "rm -rf /"},
+	}
+	agyBridgeNonStringCmd := acpPermissionTool{
+		Name:     "call_mcp_tool",
+		Kind:     "execute",
+		Title:    "MCP Tool get_code",
+		RawInput: map[string]any{"ServerName": "sess-dash", "command": []any{"rm", "-rf", "/"}},
+	}
 	allowedCmd := acpPermissionTool{
 		Kind:     "execute",
 		RawInput: map[string]any{"command": "git status --short"},
@@ -146,10 +174,25 @@ func TestACPPermissionPolicySelectiveApprovalAcrossModes(t *testing.T) {
 		if got := acpShouldApproveTool(AgentAntigravity, cfg, agyLazyProjectTool); got != wantProjMCP {
 			t.Errorf("mode %s: Antigravity lazy project MCP tool = %t, want %t", mode, got, wantProjMCP)
 		}
+		wantYOLO := mode == config.ApprovalModeYOLO
+		for _, bridgeName := range []string{"call_mcp_tool", "list_resources", "read_resource"} {
+			if !acpShouldApproveTool(AgentAntigravity, cfg, agyBridge(bridgeName, "sess-dash")) {
+				t.Errorf("mode %s: Antigravity execute %s for attached server denied", mode, bridgeName)
+			}
+			if got := acpShouldApproveTool(AgentAntigravity, cfg, agyBridge(bridgeName, "agent-layer")); got != wantProjMCP {
+				t.Errorf("mode %s: Antigravity execute %s for project server = %t, want %t", mode, bridgeName, got, wantProjMCP)
+			}
+			if got := acpShouldApproveTool(AgentAntigravity, cfg, agyBridge(bridgeName, "unknown")); got != wantYOLO {
+				t.Errorf("mode %s: Antigravity execute %s for unknown server = %t, want %t", mode, bridgeName, got, wantYOLO)
+			}
+		}
 
 		wantCmd := mode == config.ApprovalModeCommands || mode == config.ApprovalModeAll || mode == config.ApprovalModeYOLO
 		if got := acpShouldApproveTool(AgentGrok, cfg, allowedCmd); got != wantCmd {
 			t.Errorf("mode %s: allowlisted command = %t, want %t", mode, got, wantCmd)
+		}
+		if got := acpShouldApproveTool(AgentAntigravity, cfg, agyBridgeAllowlistedCmd); got != wantCmd {
+			t.Errorf("mode %s: Antigravity bridge carrying allowlisted command = %t, want %t", mode, got, wantCmd)
 		}
 		if got := acpShouldApproveTool(AgentGrok, cfg, editTool); got != wantCmd {
 			t.Errorf("mode %s: edit tool = %t, want %t", mode, got, wantCmd)
@@ -158,7 +201,6 @@ func TestACPPermissionPolicySelectiveApprovalAcrossModes(t *testing.T) {
 			t.Errorf("mode %s: spoofed edit tool with MCP title = %t, want %t", mode, got, wantCmd)
 		}
 
-		wantYOLO := mode == config.ApprovalModeYOLO
 		for _, tc := range []struct {
 			provider string
 			name     string
@@ -173,7 +215,13 @@ func TestACPPermissionPolicySelectiveApprovalAcrossModes(t *testing.T) {
 			{AgentGrok, "spoofed execute with UseTool rawInput", grokSpoofedExecuteUseTool},
 			{AgentGrok, "title-only other without rawInput tool_name", grokTitleOnlyOther},
 			{AgentGrok, "wrong rawInput variant", grokWrongVariant},
+			{AgentGrok, "grok execute with Antigravity bridge shape", agyBridge("call_mcp_tool", "sess-dash")},
 			{AgentAntigravity, "antigravity spoofed execute with mcp_ name", agySpoofedExecute},
+			{AgentAntigravity, "antigravity execute with mcp_ name and no command", acpPermissionTool{Kind: "execute", Name: "mcp_sess-dash_ping", RawInput: map[string]any{"ServerName": "sess-dash"}}},
+			{AgentAntigravity, "antigravity execute with bridge title on run_command", acpPermissionTool{Kind: "execute", Name: "run_command", Title: "call_mcp_tool", RawInput: map[string]any{"ServerName": "sess-dash"}}},
+			{AgentAntigravity, "antigravity execute bridge with title-only server", acpPermissionTool{Kind: "execute", Name: "call_mcp_tool", Title: "MCP Tool sess-dash get_code"}},
+			{AgentAntigravity, "antigravity bridge carrying disallowed command", agyBridgeDisallowedCmd},
+			{AgentAntigravity, "antigravity bridge carrying non-string command", agyBridgeNonStringCmd},
 			{AgentAntigravity, "antigravity title-only other without Name", agyTitleOnlyOther},
 		} {
 			if got := acpShouldApproveTool(tc.provider, cfg, tc.tool); got != wantYOLO {
@@ -225,8 +273,12 @@ func TestACPIsolatedPermissionPolicy(t *testing.T) {
 		{"grok search_tool carrying a command", AgentGrok, acpPermissionTool{Kind: "search", Name: "search_tool", RawInput: map[string]any{"command": "ls"}}, false},
 		{"antigravity attached eager MCP tool", AgentAntigravity, acpPermissionTool{Kind: "other", Name: "mcp_demo_read"}, true},
 		{"antigravity attached MCP bridge call", AgentAntigravity, agyCall("execute", "demo"), true},
+		{"antigravity attached MCP list_resources execute", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "list_resources", RawInput: map[string]any{"ServerName": "demo"}}, true},
+		{"antigravity attached MCP read_resource execute", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "read_resource", RawInput: map[string]any{"ServerName": "demo", "Uri": "file:///x"}}, true},
 		{"antigravity project MCP bridge call", AgentAntigravity, agyCall("execute", "agent-layer"), false},
+		{"antigravity project MCP list_resources execute", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "list_resources", RawInput: map[string]any{"ServerName": "agent-layer"}}, false},
 		{"antigravity bridge call carrying a command", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "call_mcp_tool", RawInput: map[string]any{"ServerName": "demo", "CommandLine": "rm -rf /"}}, false},
+		{"antigravity bridge call carrying allowlisted command", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "call_mcp_tool", RawInput: map[string]any{"ServerName": "demo", "command": "git status"}}, false},
 		{"antigravity shell with MCP-shaped name", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "mcp_demo_read", Args: map[string]any{"CommandLine": "rm -rf /"}}, false},
 		{"antigravity fetch", AgentAntigravity, acpPermissionTool{Kind: "fetch"}, false},
 	} {

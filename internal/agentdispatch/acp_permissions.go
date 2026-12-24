@@ -14,6 +14,7 @@ import (
 const (
 	acpRPCMethodNotFound = -32601
 	jsonCmdKey           = "cmd"
+	acpKindExecute       = "execute"
 	acpKindOther         = "other"
 	acpKindMCP           = "mcp"
 )
@@ -77,7 +78,7 @@ func mergeACPPermissionTool(base, override acpPermissionTool) acpPermissionTool 
 	// If the permission request itself supplies an execute command (via Args or
 	// RawInput), replace both input maps with the request's maps so a stale
 	// cached RawInput command can never shadow a request-supplied Args command.
-	if extractACPExecuteCommand(override) != "" {
+	if hasACPExecuteCommand(override) {
 		merged.Args = override.Args
 		merged.RawInput = override.RawInput
 	}
@@ -232,7 +233,10 @@ func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissi
 		return true
 	case "edit", "delete", "move", "fetch", "switch_mode":
 		return cfg.AllowCommands
-	case "execute":
+	case acpKindExecute:
+		if isAntigravityMCPBridgeExecute(provider, kind, tool) {
+			return acpShouldApproveMCPTool(provider, cfg, tool)
+		}
 		if !cfg.AllowCommands {
 			return false
 		}
@@ -242,19 +246,37 @@ func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissi
 		}
 		return acpCommandAllowed(command, cfg.CommandsAllow)
 	case "", acpKindOther, acpKindMCP:
-		if server, isMCP := extractACPMCPServerName(provider, tool, cfg.SessionMCPServers, cfg.ProjectMCPServers); isMCP {
-			if slices.Contains(cfg.SessionMCPServers, server) {
-				return true
-			}
-			if cfg.AllowMCP && slices.Contains(cfg.ProjectMCPServers, server) {
-				return true
-			}
-			return false
-		}
-		return false
+		return acpShouldApproveMCPTool(provider, cfg, tool)
 	default:
 		return false
 	}
+}
+
+func acpShouldApproveMCPTool(provider string, cfg acpLaunchConfig, tool acpPermissionTool) bool {
+	server, isMCP := extractACPMCPServerName(provider, tool, cfg.SessionMCPServers, cfg.ProjectMCPServers)
+	if !isMCP || server == "" {
+		return false
+	}
+	if slices.Contains(cfg.SessionMCPServers, server) {
+		return true
+	}
+	return cfg.AllowMCP && slices.Contains(cfg.ProjectMCPServers, server)
+}
+
+func isAntigravityMCPBridgeTool(name string) bool {
+	switch name {
+	case "call_mcp_tool", "list_resources", "read_resource":
+		return true
+	default:
+		return false
+	}
+}
+
+// isAntigravityMCPBridgeExecute reports whether an ACP execute request is one
+// of Antigravity's lazy MCP bridge calls carrying no shell command. Any request
+// with a command field stays on the shell command policy path.
+func isAntigravityMCPBridgeExecute(provider, kind string, tool acpPermissionTool) bool {
+	return provider == AgentAntigravity && kind == acpKindExecute && isAntigravityMCPBridgeTool(tool.Name) && !hasACPExecuteCommand(tool)
 }
 
 // Isolated sessions have no project grants or built-in tools. Grok needs
@@ -268,14 +290,13 @@ func acpShouldApproveIsolatedTool(provider string, cfg acpLaunchConfig, tool acp
 	mcpKind := kind == "" || kind == acpKindOther || kind == acpKindMCP
 	if provider == AgentGrok && strings.EqualFold(strings.TrimSpace(tool.Name), "search_tool") {
 		variant, present := tool.RawInput["variant"]
-		return (mcpKind || kind == "search") && (!present || variant == "SearchTool") && extractACPExecuteCommand(tool) == ""
+		return (mcpKind || kind == "search") && (!present || variant == "SearchTool") && !hasACPExecuteCommand(tool)
 	}
-	bridge := provider == AgentAntigravity && kind == "execute" && tool.Name == "call_mcp_tool" && extractACPExecuteCommand(tool) == ""
-	if !mcpKind && !bridge {
+	if !mcpKind && !isAntigravityMCPBridgeExecute(provider, kind, tool) {
 		return false
 	}
 	server, ok := extractACPMCPServerName(provider, tool, cfg.SessionMCPServers, nil)
-	return ok && slices.Contains(cfg.SessionMCPServers, server)
+	return ok && server != "" && slices.Contains(cfg.SessionMCPServers, server)
 }
 
 func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionServers []string, projectServers []string) (string, bool) {
@@ -317,8 +338,7 @@ func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionSer
 
 	case AgentAntigravity:
 		// Lazy MCP bridge tools carry ServerName in args / rawInput.
-		switch tool.Name {
-		case "call_mcp_tool", "list_resources", "read_resource":
+		if isAntigravityMCPBridgeTool(tool.Name) {
 			for _, m := range []map[string]any{tool.Args, tool.RawInput} {
 				if m == nil {
 					continue
@@ -355,24 +375,47 @@ func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionSer
 }
 
 func extractACPExecuteCommand(tool acpPermissionTool) string {
+	cmd, _ := inspectACPExecuteCommand(tool)
+	return cmd
+}
+
+func hasACPExecuteCommand(tool acpPermissionTool) bool {
+	_, present := inspectACPExecuteCommand(tool)
+	return present
+}
+
+func inspectACPExecuteCommand(tool acpPermissionTool) (string, bool) {
 	for _, m := range []map[string]any{tool.RawInput, tool.Args} {
 		if m == nil {
 			continue
 		}
-		for _, key := range []string{jsonCommandKey, "CommandLine", jsonCmdKey} {
-			if val, ok := m[key].(string); ok && strings.TrimSpace(val) != "" {
-				return strings.TrimSpace(val)
-			}
+		if cmd, present := inspectACPCommandKeys(m, jsonCommandKey, "CommandLine", jsonCmdKey); present {
+			return cmd, true
 		}
 		if nested, ok := m["tool_input"].(map[string]any); ok {
-			for _, key := range []string{jsonCommandKey, jsonCmdKey} {
-				if val, ok := nested[key].(string); ok && strings.TrimSpace(val) != "" {
-					return strings.TrimSpace(val)
-				}
+			if cmd, present := inspectACPCommandKeys(nested, jsonCommandKey, jsonCmdKey); present {
+				return cmd, true
 			}
 		}
 	}
-	return ""
+	return "", false
+}
+
+func inspectACPCommandKeys(m map[string]any, keys ...string) (string, bool) {
+	for _, key := range keys {
+		val, ok := m[key]
+		if !ok || val == nil {
+			continue
+		}
+		s, isStr := val.(string)
+		if !isStr {
+			return "", true
+		}
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			return trimmed, true
+		}
+	}
+	return "", false
 }
 
 func acpCommandAllowed(command string, allowlist []string) bool {
