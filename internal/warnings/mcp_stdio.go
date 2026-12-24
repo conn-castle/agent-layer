@@ -15,9 +15,10 @@ import (
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
-// mcpStdioShutdownGrace matches the SDK command transport's wait for a server
-// to exit after end of input, and again after SIGTERM.
-var mcpStdioShutdownGrace = 5 * time.Second
+// mcpStdioShutdownGrace starts one grace. It matches the SDK command
+// transport's wait for a server to exit after end of input, and again after
+// SIGTERM. Tests replace it to end a grace on an observed event.
+var mcpStdioShutdownGrace = func() <-chan time.Time { return time.After(5 * time.Second) }
 
 var startOwnedProcess = ownedprocess.Start
 
@@ -81,19 +82,16 @@ func (t *ownedStdioTransport) Close() error {
 		}
 		defer t.stop()
 		inputErr := t.stdin.Close()
-		grace := time.NewTimer(mcpStdioShutdownGrace)
-		defer grace.Stop()
 		var waitErr error
 		select {
 		case waitErr = <-t.exited:
-		case <-grace.C:
+		case <-mcpStdioShutdownGrace():
 			// The owned runner reaps the leader only after its own stop, so this
 			// signal cannot reach a reused process ID.
 			_ = t.cmd.Process.Signal(syscall.SIGTERM)
-			grace.Reset(mcpStdioShutdownGrace)
 			select {
 			case waitErr = <-t.exited:
-			case <-grace.C:
+			case <-mcpStdioShutdownGrace():
 				t.stop()
 				waitErr = <-t.exited
 			}
