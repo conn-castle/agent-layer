@@ -169,14 +169,22 @@ func TestLaunchAddsHUDWhereSupported(t *testing.T) {
 
 func TestLaunchMuseAPIKeyAuth(t *testing.T) {
 	bin := t.TempDir()
-	testutil.WriteStub(t, bin, ExecutableName)
+	seenFile := filepath.Join(t.TempDir(), "version.env")
+	stub := "#!/bin/sh\nprintf '%s,%s,%s' \"$META_API_KEY\" \"$AL_MUSE_API_KEY\" \"$OPENAI_API_KEY\" > " + seenFile + "\necho 'Muse Code 1.4.28'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, ExecutableName), []byte(stub), 0o700)) // #nosec G306 -- executable test fixture.
 	t.Setenv("PATH", bin)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
+	cfg.Config.Statusline.Enabled = new(true)
 	cfg.Config.Agents.Muse.AuthMethod = new("api_key")
 	testutil.ForbidExec(t, &execFunc)
 	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_MUSE_API_KEY")
 	call := testutil.CaptureExec(t, &execFunc, nil)
-	require.NoError(t, Launch(cfg, nil, []string{"AL_MUSE_API_KEY=key-meta"}, nil))
+	require.NoError(t, Launch(cfg, nil, []string{"AL_MUSE_API_KEY=key-meta", "OPENAI_API_KEY=other-key"}, nil))
 	require.NotContains(t, strings.Join(call.Argv, " "), "key-meta")
+	require.Contains(t, call.Argv, hudSetting)
 	require.Contains(t, call.Env, "META_API_KEY=key-meta")
+	seen, err := os.ReadFile(seenFile) // #nosec G304 -- test-owned fixture output.
+	require.NoError(t, err)
+	require.Equal(t, ",,", string(seen))
 }

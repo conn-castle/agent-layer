@@ -33,6 +33,12 @@ func clearAuthEnv(env []string) []string {
 		"CLAUDE_CODE_OAUTH_TOKEN",
 		"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
 		"CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+		"CLAUDE_CODE_USE_BEDROCK",
+		"CLAUDE_CODE_USE_VERTEX",
+		"CLAUDE_CODE_USE_FOUNDRY",
+		"CLAUDE_CODE_CUSTOM_OAUTH_URL",
+		"ANTHROPIC_PROFILE",
+		"ANTHROPIC_FEDERATION_RULE_ID",
 	} {
 		env = clients.UnsetEnv(env, name)
 	}
@@ -46,10 +52,14 @@ func ApplyAPIKeyEnv(env []string, key string) []string {
 }
 
 // Launch starts the Claude Code CLI with the configured options.
-func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) (err error) {
 	apiKey, err := cfg.APIKey("claude", env)
 	if err != nil {
 		return err
+	}
+	path, err := exec.LookPath(executableName)
+	if err != nil {
+		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, executableName, err)
 	}
 
 	args := []string{}
@@ -71,11 +81,17 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	args = clients.MergeArgs(args, passArgs, nil, []string{flagModel, flagEffort})
 
 	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Claude, os.Stderr)
+	cleanupSettings := func() {}
+	defer func() {
+		if err != nil {
+			cleanupSettings()
+		}
+	}()
 	if apiKey != "" {
 		// The CLI prompts before accepting a custom ANTHROPIC_API_KEY.
 		// A helper reads the approved project variable without exposing it in argv.
 		name := config.AgentAPIKeyEnvVar("claude")
-		args, err = clients.MergeJSONSettingsArg(args, map[string]any{
+		args, cleanupSettings, err = clients.MergeJSONSettingsArg(args, map[string]any{
 			"forceLoginMethod": "console",
 			"apiKeyHelper":     `printf '%s\n' "$` + name + `"`,
 		})
@@ -89,10 +105,6 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "claude"); err != nil {
 			return fmt.Errorf("prepare Claude HerdR recovery: %w", err)
 		}
-	}
-	path, err := exec.LookPath(executableName)
-	if err != nil {
-		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, executableName, err)
 	}
 
 	argv := append([]string{executableName}, args...)

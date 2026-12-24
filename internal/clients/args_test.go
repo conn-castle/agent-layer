@@ -1,7 +1,10 @@
 package clients
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -49,5 +52,41 @@ func TestMergeArgs(t *testing.T) {
 				t.Fatal("input arguments mutated")
 			}
 		})
+	}
+}
+
+func TestMergeJSONSettingsArgKeepsFilesOutOfArgv(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	args, cleanup, err := MergeJSONSettingsArg([]string{"--settings", `{"theme":"dark"}`}, map[string]any{"modelProvider": "gemini"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	if len(args) != 2 || args[0] != "--settings" || !strings.Contains(args[1], `"theme":"dark"`) || !strings.Contains(args[1], `"modelProvider":"gemini"`) {
+		t.Fatalf("inline args = %q", args)
+	}
+
+	src := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(src, []byte(`{"env":{"FILE_SECRET":"keep-private"},"modelProvider":"antigravity"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args, cleanup, err = MergeJSONSettingsArg([]string{"--settings", src, "--debug"}, map[string]any{"modelProvider": "gemini"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(args) != 3 || args[0] != "--settings" || args[2] != "--debug" || strings.Contains(args[1], "keep-private") || strings.HasPrefix(args[1], "{") {
+		t.Fatalf("file-backed args = %q", args)
+	}
+	info, err := os.Stat(args[1])
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("merged settings stat=%v err=%v", info, err)
+	}
+	data, err := os.ReadFile(args[1])
+	if err != nil || !strings.Contains(string(data), `"FILE_SECRET":"keep-private"`) || !strings.Contains(string(data), `"modelProvider":"gemini"`) {
+		t.Fatalf("merged settings data=%q err=%v", data, err)
+	}
+	cleanup()
+	if _, err := os.Stat(args[1]); !os.IsNotExist(err) {
+		t.Fatalf("cleanup did not remove %s: %v", args[1], err)
 	}
 }

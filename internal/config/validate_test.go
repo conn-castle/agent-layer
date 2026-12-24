@@ -2,6 +2,8 @@ package config
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -778,4 +780,20 @@ func TestAgentAuthMethod(t *testing.T) {
 			require.ErrorContains(t, err, name)
 		}
 	}
+	// Redaction covers URL-encoded and quote/JSON-escaped spellings of keys.
+	const specialKey = `sk+a=b"c\d`
+	secrets := CollectAPIKeySecrets([]string{"AL_CLAUDE_API_KEY=" + specialKey}, nil)
+	encoded := RedactSecrets(`raw=`+specialKey+` url=sk%2Ba%3Db%22c%5Cd json=sk+a=b\"c\\d`, secrets...)
+	require.Equal(t, `raw=[REDACTED] url=[REDACTED] json=[REDACTED]`, encoded)
+	require.True(t, ContainsAnySecret(`sk%2Ba%3Db%22c%5Cd`, []string{specialKey}))
+
+	// LoadAgentAuthMethod reads only the target agent's auth_method and fails closed on invalid TOML or values.
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("[agents.grok]\nauth_method = \"subscription\"\n[[mcp.servers]]\nid = \"bad\"\n"), 0o600))
+	method, err := LoadAgentAuthMethod(cfgPath, "grok")
+	require.NoError(t, err)
+	require.Equal(t, AuthMethodSubscription, method)
+	require.NoError(t, os.WriteFile(cfgPath, []byte("[agents.grok]\nauth_method = \"bad\"\n"), 0o600))
+	_, err = LoadAgentAuthMethod(cfgPath, "grok")
+	require.ErrorContains(t, err, "agents.grok.auth_method")
 }

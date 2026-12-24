@@ -203,6 +203,7 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 }
 
 func TestLaunchAntigravityAPIKeyAuth(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
 	writeResolvableAgy(t)
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Antigravity.AuthMethod = new("api_key")
@@ -214,4 +215,14 @@ func TestLaunchAntigravityAPIKeyAuth(t *testing.T) {
 	require.NotContains(t, strings.Join(call.Argv, " "), "key-gemini")
 	require.Contains(t, call.Argv, `{"modelProvider":"gemini","theme":"dark"}`)
 	require.Contains(t, call.Env, "GEMINI_API_KEY=key-gemini")
+
+	settingsFile := filepath.Join(t.TempDir(), "user-settings.json")
+	require.NoError(t, os.WriteFile(settingsFile, []byte(`{"env":{"FILE_TOKEN":"keep-out-of-argv"},"modelProvider":"antigravity"}`), 0o600))
+	call = testutil.CaptureExec(t, &execFunc, nil)
+	require.NoError(t, Launch(cfg, nil, []string{"AL_ANTIGRAVITY_API_KEY=key-gemini"}, []string{"--settings", settingsFile}))
+	require.NotContains(t, strings.Join(call.Argv, " "), "keep-out-of-argv")
+	merged, err := os.ReadFile(call.Argv[2]) // #nosec G304 -- test-owned merged settings temp file.
+	require.NoError(t, err)
+	require.Contains(t, string(merged), `"FILE_TOKEN":"keep-out-of-argv"`)
+	require.Contains(t, string(merged), `"modelProvider":"gemini"`)
 }

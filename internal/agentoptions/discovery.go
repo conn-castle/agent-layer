@@ -277,7 +277,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	case agentAntigravity:
 		env = antigravity.ConfigureEnvironment(env)
 		if apiKey != "" {
-			if args, err = clients.MergeJSONSettingsArg(args, antigravity.APIKeySettingsOverride()); err != nil {
+			if args, _, err = clients.MergeJSONSettingsArg(args, antigravity.APIKeySettingsOverride()); err != nil {
 				return nil, "", err
 			}
 			env = clients.SetUniqueEnv(env, antigravity.EnvAPIKey, apiKey)

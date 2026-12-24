@@ -418,6 +418,7 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 }
 
 func TestLaunchClaudeAPIKeyAuth(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
 	writeResolvableClaude(t)
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Claude.AuthMethod = new("api_key")
@@ -425,15 +426,28 @@ func TestLaunchClaudeAPIKeyAuth(t *testing.T) {
 	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_CLAUDE_API_KEY")
 	cfg.Env = map[string]string{"AL_CLAUDE_API_KEY": "key-ant-dotenv"}
 	call := testutil.CaptureExec(t, &execFunc, nil)
-	require.NoError(t, Launch(cfg, nil, []string{"ANTHROPIC_API_KEY=stale", "CLAUDE_CODE_OAUTH_TOKEN=sub"}, []string{"--settings", `{"theme":"dark"}`}))
+	env := []string{
+		"ANTHROPIC_API_KEY=stale", "CLAUDE_CODE_OAUTH_TOKEN=sub",
+		"CLAUDE_CODE_USE_BEDROCK=1", "CLAUDE_CODE_USE_VERTEX=1", "CLAUDE_CODE_USE_FOUNDRY=1",
+	}
+	require.NoError(t, Launch(cfg, nil, env, []string{"--settings", `{"theme":"dark"}`}))
 	args := strings.Join(call.Argv, " ")
 	require.NotContains(t, args, "key-ant-dotenv")
 	require.Contains(t, args, `"forceLoginMethod":"console"`)
 	require.Contains(t, args, `"apiKeyHelper"`)
 	require.Contains(t, args, `"theme":"dark"`)
 	require.Contains(t, call.Env, "AL_CLAUDE_API_KEY=key-ant-dotenv")
-	for _, name := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} {
+	for _, name := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
 		_, ok := clients.GetEnv(call.Env, name)
 		require.False(t, ok, name)
 	}
+	settingsFile := filepath.Join(t.TempDir(), "user-settings.json")
+	require.NoError(t, os.WriteFile(settingsFile, []byte(`{"env":{"FILE_TOKEN":"keep-out-of-argv"}}`), 0o600))
+	call = testutil.CaptureExec(t, &execFunc, nil)
+	require.NoError(t, Launch(cfg, nil, nil, []string{"--settings", settingsFile}))
+	require.NotContains(t, strings.Join(call.Argv, " "), "keep-out-of-argv")
+	merged, err := os.ReadFile(call.Argv[2]) // #nosec G304 -- test-owned merged settings temp file.
+	require.NoError(t, err)
+	require.Contains(t, string(merged), `"FILE_TOKEN":"keep-out-of-argv"`)
+	require.Contains(t, string(merged), `"forceLoginMethod":"console"`)
 }

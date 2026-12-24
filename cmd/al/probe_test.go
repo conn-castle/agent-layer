@@ -260,4 +260,18 @@ func TestProbeCommandsHonorProjectAuthMethod(t *testing.T) {
 	require.NoError(t, agyCmd.RunE(agyCmd, nil))
 	require.NoError(t, grokCmd.RunE(grokCmd, nil))
 	require.Equal(t, []string{"fixture-agy", "fixture-grok"}, received)
+
+	// Subscription probes still run despite unrelated config validation errors or a malformed .env.
+	require.NoError(t, os.WriteFile(paths.ConfigPath, []byte("[agents.grok]\nenabled = true\n[[mcp.servers]]\nid = \"bad\"\n"), 0o600))
+	require.NoError(t, os.WriteFile(paths.EnvPath, []byte("BAD LINE\n"), 0o600))
+	runGrokProbe = func(_ context.Context, _, _ string, auth probe.Auth) (*probegrok.Result, error) {
+		require.Empty(t, auth.APIKey)
+		return &probegrok.Result{}, nil
+	}
+	require.NoError(t, grokCmd.RunE(grokCmd, nil))
+	// Invalid auth_method or malformed .env in api_key mode still fails closed.
+	require.NoError(t, os.WriteFile(paths.ConfigPath, []byte("[agents.grok]\nauth_method = \"api_key\"\n"), 0o600))
+	require.Error(t, grokCmd.RunE(grokCmd, nil))
+	require.NoError(t, os.WriteFile(paths.ConfigPath, []byte("[agents.grok]\nauth_method = \"invalid\"\n"), 0o600))
+	require.ErrorContains(t, grokCmd.RunE(grokCmd, nil), "agents.grok.auth_method")
 }

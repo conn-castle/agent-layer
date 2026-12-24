@@ -91,10 +91,12 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, auth probe.Auth) (*Re
 		"--print-timeout=30s",
 	)
 	if auth.APIKey != "" {
-		args, err = clients.MergeJSONSettingsArg(args, clientantigravity.APIKeySettingsOverride())
+		var cleanupSettings func()
+		args, cleanupSettings, err = clients.MergeJSONSettingsArg(args, clientantigravity.APIKeySettingsOverride())
 		if err != nil {
 			return nil, err
 		}
+		defer cleanupSettings()
 	}
 	args = append(args, "--print", probePrompt)
 	// #nosec G204 -- agyPath is resolved from exec.LookPath("agy") and is the explicit probe target.

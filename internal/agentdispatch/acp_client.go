@@ -140,7 +140,8 @@ type acpClient struct {
 	answer           strings.Builder
 	answerTruncated  bool
 	sawToolSinceText bool
-	executorErr      string
+	executorErr      strings.Builder
+	executorErrMsgID string
 	deniedTools      []string
 	toolCalls        map[string]*list.Element
 	toolCallOrder    *list.List
@@ -1026,10 +1027,17 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 		}
 		if c.promptActive && content.Type == jsonTextKey && content.Text != "" {
 			if c.provider == AgentAntigravity && strings.HasPrefix(strings.TrimPrefix(content.Text, "\n"), antigravityExecutorErrorPrefix) {
-				trimmed := strings.TrimSpace(content.Text)
-				c.executorErr = trimmed
-				return c.emit(providerEvent{Kind: eventProgress, Activity: "agent_executor_error", Reason: trimmed})
+				c.executorErr.Reset()
+				appendRetainedText(&c.executorErr, content.Text)
+				c.executorErrMsgID = envelope.Update.MessageID
+				return c.emit(providerEvent{Kind: eventProgress, Activity: "agent_executor_error", Reason: strings.TrimSpace(c.executorErr.String())})
 			}
+			if c.provider == AgentAntigravity && c.executorErr.Len() > 0 && c.executorErrMsgID != "" && envelope.Update.MessageID == c.executorErrMsgID {
+				appendRetainedText(&c.executorErr, content.Text)
+				return nil
+			}
+			c.executorErr.Reset()
+			c.executorErrMsgID = ""
 			if !c.answerTruncated {
 				if c.sawToolSinceText && c.answer.Len() > 0 {
 					if appendRetainedText(&c.answer, "\n\n") {
@@ -1066,6 +1074,8 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 				}))
 			}
 		}
+		c.executorErr.Reset()
+		c.executorErrMsgID = ""
 		if c.promptActive && c.answer.Len() > 0 {
 			c.sawToolSinceText = true
 		}
@@ -1190,8 +1200,8 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 			}
 		}
 	}
-	if c.executorErr != "" {
-		err := errors.New(c.executorErr)
+	if msg := strings.TrimSpace(c.executorErr.String()); msg != "" {
+		err := errors.New(msg)
 		_ = c.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
 		return err
 	}

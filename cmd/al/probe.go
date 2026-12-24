@@ -89,19 +89,20 @@ func newProbeGrokCmd() *cobra.Command {
 
 func resolveProbeAuth(root, agent string) (probe.Auth, error) {
 	paths := config.DefaultPaths(root)
-	if _, err := os.Stat(paths.ConfigPath); os.IsNotExist(err) {
-		return probe.Auth{}, nil
-	}
-	cfg, err := config.LoadConfigFS(os.DirFS(root), root, paths.ConfigPath)
+	method, err := config.LoadAgentAuthMethod(paths.ConfigPath, agent)
 	if err != nil {
 		return probe.Auth{}, err
 	}
-	projectEnv, err := config.LoadEnv(paths.EnvPath)
-	if err != nil {
-		return probe.Auth{}, err
+	projectEnv, envErr := config.LoadEnv(paths.EnvPath)
+	if method != config.AuthMethodAPIKey {
+		// Subscription probes do not depend on .env; retain readable AL_* values
+		// only so probe artifacts still redact them.
+		return probe.Auth{ProjectEnv: projectEnv}, nil
 	}
-	project := config.ProjectConfig{Config: *cfg, Env: projectEnv}
-	apiKey, err := project.APIKey(agent, os.Environ())
+	if envErr != nil {
+		return probe.Auth{}, envErr
+	}
+	apiKey, err := config.ResolveAPIKey(agent, os.Environ(), projectEnv)
 	return probe.Auth{APIKey: apiKey, ProjectEnv: projectEnv}, err
 }
 

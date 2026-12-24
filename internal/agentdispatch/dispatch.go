@@ -64,10 +64,10 @@ func executeDispatch(request dispatchExecution) error {
 	if request.Run == nil || request.Project == nil {
 		return exitError(ExitConfig, "dispatch execution was not initialized")
 	}
+	request.redactSecrets = config.CollectAPIKeySecrets(request.Env, request.Project.Env)
 	if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
 		return finishDispatchCancellation(request)
 	}
-	request.redactSecrets = config.CollectAPIKeySecrets(request.Env, request.Project.Env)
 	// Preparation checked compatibility, so a failure here means the recorded or
 	// tested version changed since. Reject it before creating a provider session.
 	warning, compatErr := providerVersionCompatibility(request.Target.Name, request.Version)
@@ -260,6 +260,12 @@ func executeDispatch(request dispatchExecution) error {
 		// Isolated Codex reports usage on its app-server stream and has no rollout.
 		if command.Provider == AgentCodex && command.Isolated == nil && request.Run.Record.ProviderSessionID != "" {
 			result.Usage = collectCodexUsage(command, request.Run, codexBaseline)
+		}
+		if result.Usage != nil && result.Usage.Model != "" {
+			result.Usage.Model = config.RedactSecrets(result.Usage.Model, request.redactSecrets...)
+		}
+		if config.ContainsAnySecret(request.Run.checkpoint, request.redactSecrets) {
+			request.Run.checkpoint = ""
 		}
 		request.Run.Record.setUsage(summarizeUsage(result.Usage))
 		if err != nil {

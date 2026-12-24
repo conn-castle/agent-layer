@@ -61,12 +61,12 @@ func Launch(project *config.ProjectConfig, runInfo *run.Info, env []string, pass
 	if err != nil {
 		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, ExecutableName, err)
 	}
-	if apiKey != "" {
-		env = clients.SetUniqueEnv(env, EnvAPIKey, apiKey)
-	}
 	args := BaseArgs(project.EffectiveWorkspaceRoot(), project.Config)
 	if project.Config.StatuslineEnabled(project.Config.Agents.Muse.Statusline) {
 		args = append(args, hudArgs(path, env, passArgs)...)
+	}
+	if apiKey != "" {
+		env = clients.SetUniqueEnv(env, EnvAPIKey, apiKey)
 	}
 	// -c is repeatable, so the caller's own settings add to the HUD setting.
 	args = clients.MergeArgs(args, passArgs, nil,

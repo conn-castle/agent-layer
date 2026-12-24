@@ -33,7 +33,7 @@ var lookPathFunc = exec.LookPath
 var execFunc = clients.ExecHandoff
 
 // Launch starts Antigravity through agy with a repo-local --gemini_dir.
-func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) (err error) {
 	if !filepath.IsAbs(cfg.Root) {
 		return fmt.Errorf(messages.ClientsAntigravityRelativeRootFmt, cfg.Root)
 	}
@@ -53,8 +53,14 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		return err
 	}
 	args = clients.MergeArgs(args, passArgs, nil, nil)
+	cleanupSettings := func() {}
+	defer func() {
+		if err != nil {
+			cleanupSettings()
+		}
+	}()
 	if apiKey != "" {
-		args, err = clients.MergeJSONSettingsArg(args, APIKeySettingsOverride())
+		args, cleanupSettings, err = clients.MergeJSONSettingsArg(args, APIKeySettingsOverride())
 		if err != nil {
 			return err
 		}

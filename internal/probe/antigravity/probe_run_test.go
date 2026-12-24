@@ -263,10 +263,10 @@ func TestProbeRequiresATemporaryRootAndAnInstalledClient(t *testing.T) {
 }
 
 func TestProbeAPIKeyAuthAndRedaction(t *testing.T) {
-	const fixtureKey, otherKey, nativeKey = "fixture-agy-probe-key-123", "fixture-other-claude-key-456", "fixture-native-gemini-key-789"
+	const fixtureKey, fixtureEscaped, otherKey, nativeKey = "fixture+agy=123", "fixture%2Bagy%3D123", "fixture-other-claude-key-456", "fixture-native-gemini-key-789"
 	t.Setenv("AL_CLAUDE_API_KEY", otherKey)
 	argsFile := installFakeAgy(t, `mkdir -p "$log_dir"
-printf 'key=%s other=%s\n' "$GEMINI_API_KEY" "$AL_CLAUDE_API_KEY" > "$log_dir/cli.log"
+printf 'key=%s escaped=fixture%%2Bagy%%3D123 other=%s\n' "$GEMINI_API_KEY" "$AL_CLAUDE_API_KEY" > "$log_dir/cli.log"
 printf '⚠ agent executor error: API key not valid (%s)\n' "$GEMINI_API_KEY"
 printf 'stderr=%s\n' "$GEMINI_API_KEY" >&2
 `)
@@ -288,13 +288,14 @@ printf 'stderr=%s\n' "$GEMINI_API_KEY" >&2
 	for _, path := range []string{filepath.Join(result.ProbeDir, "stdout.txt"), filepath.Join(result.ProbeDir, "stderr.txt"), result.LogPath} {
 		require.Contains(t, files[path], "[REDACTED]")
 		require.NotContains(t, files[path], fixtureKey)
+		require.NotContains(t, files[path], fixtureEscaped)
 		require.NotContains(t, files[path], otherKey)
 	}
 	t.Setenv("GEMINI_API_KEY", nativeKey)
 	def, err := Probe(t.Context(), root)
 	require.NoError(t, err)
 	log := testutil.SnapshotEvidence(t, def.LogPath)[def.LogPath]
-	require.Contains(t, log, "key=[REDACTED] other=\n")
+	require.Contains(t, log, "key=[REDACTED] escaped=fixture%2Bagy%3D123 other=\n")
 	require.NotContains(t, log, nativeKey)
 	require.NoError(t, os.Remove(argsFile))
 	_, err = ProbeWithOptions(t.Context(), result.LogPath, auth)

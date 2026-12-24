@@ -446,6 +446,9 @@ func (event *providerEvent) sanitize(secrets []string) error {
 	for _, field := range []*string{&event.Answer, &event.Reason, &event.Activity, &event.LineageSource, &event.CompletionScope} {
 		*field = config.RedactSecrets(*field, secrets...)
 	}
+	if event.Usage != nil && event.Usage.Model != "" {
+		event.Usage.Model = config.RedactSecrets(event.Usage.Model, secrets...)
+	}
 	return nil
 }
 

@@ -1538,7 +1538,9 @@ func TestDiscoveryNormalizesHomesAndClearsDisabledCodexHome(t *testing.T) {
 
 func TestDiscoveryAPIKeyAuth(t *testing.T) {
 	const secret = "fixture-discovery-key"
-	project := &config.ProjectConfig{Root: t.TempDir()}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	project := &config.ProjectConfig{Root: root}
 	a := &project.Config.Agents
 	a.Claude.AuthMethod, a.Codex.AuthMethod, a.Grok.AuthMethod = new("api_key"), new("api_key"), new("api_key")
 	a.Antigravity.AuthMethod, a.Muse.AuthMethod = new("api_key"), new("api_key")
@@ -1567,7 +1569,7 @@ func TestDiscoveryAPIKeyAuth(t *testing.T) {
 	req := harnessRequest(t, "unauthenticated")
 	req.Project = project
 	req.Env = append(req.Env, "AL_GROK_API_KEY="+secret)
-	_, err := DiscoverModels(agentGrok, req)
+	_, err = DiscoverModels(agentGrok, req)
 	require.ErrorContains(t, err, "AL_GROK_API_KEY")
 	require.NotContains(t, err.Error(), "sign in")
 	require.NotContains(t, err.Error(), secret)
