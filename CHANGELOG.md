@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 ### Added
 - Per-agent `auth_method` setting (`"subscription"` default, or `"api_key"`) under `[agents.claude]`, `[agents.codex]`, `[agents.antigravity]`, `[agents.grok]`, and `[agents.muse]` (does not apply to `al vscode` or the VS Code extensions, which keep using their own sign-in). With `"api_key"`, Agent Layer reads `AL_CLAUDE_API_KEY`, `AL_CODEX_API_KEY`, `AL_ANTIGRAVITY_API_KEY`, `AL_GROK_API_KEY`, or `AL_MUSE_API_KEY` from the environment or `.agent-layer/.env`, fails fast if missing or blank, never falls back to or copies a stored subscription login, redacts keys from dispatch and probe artifacts and errors, strips keys from session MCP server environments unless explicitly configured (and strips `AL_*` keys—plus provider-native keys when the launching client uses `auth_method = "api_key"`—for project MCP servers launched via `al __mcp-exec` unless referenced in the server's `env`), and applies across interactive launches, host dispatch, isolated dispatch (using each method's single allowed HTTPS host and in-memory bridge handshake delivery), capability probes, model discovery, `al dispatch options`, `al dispatch quota`, and `al doctor`.
 
+### Fixed
+- Host Antigravity dispatches now recognize Antigravity MCP bridge requests (`call_mcp_tool`, `list_resources`, `read_resource`) arriving with `kind: "execute"` and no shell command, so servers attached via `--mcp-config` run in every `approvals.mode` and configured project MCP servers follow MCP approval rules without weakening shell command checks.
+
 ## v1.12.1 - 2026-12-23
 
 ### Added

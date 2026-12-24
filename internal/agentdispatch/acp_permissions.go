@@ -228,6 +228,9 @@ func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissi
 	// Check tool.Kind first so execute/edit/delete/move calls can never bypass
 	// command or edit policy by spoofing an MCP-shaped title or payload.
 	kind := strings.ToLower(strings.TrimSpace(tool.Kind))
+	if isAntigravityMCPBridgeExecute(provider, kind, tool) {
+		kind = acpKindMCP
+	}
 	switch kind {
 	case "read", "search", "think":
 		return true
@@ -258,6 +261,17 @@ func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissi
 	}
 }
 
+// antigravityMCPBridgeTools are Antigravity's lazy MCP bridge tool names.
+var antigravityMCPBridgeTools = []string{"call_mcp_tool", "list_resources", "read_resource"}
+
+// isAntigravityMCPBridgeExecute reports whether a request is an Antigravity MCP
+// bridge call, which arrives as an execute request without a shell command. A
+// request carrying a command is not one, so it stays under command approval.
+func isAntigravityMCPBridgeExecute(provider, kind string, tool acpPermissionTool) bool {
+	return provider == AgentAntigravity && kind == "execute" &&
+		slices.Contains(antigravityMCPBridgeTools, tool.Name) && extractACPExecuteCommand(tool) == ""
+}
+
 // Isolated sessions have no project grants or built-in tools. Grok needs
 // search_tool to discover attached tools. Antigravity reports its MCP bridge
 // as an execute request without a shell command.
@@ -271,7 +285,7 @@ func acpShouldApproveIsolatedTool(provider string, cfg acpLaunchConfig, tool acp
 		variant, present := tool.RawInput["variant"]
 		return (mcpKind || kind == "search") && (!present || variant == "SearchTool") && extractACPExecuteCommand(tool) == ""
 	}
-	bridge := provider == AgentAntigravity && kind == "execute" && tool.Name == "call_mcp_tool" && extractACPExecuteCommand(tool) == ""
+	bridge := tool.Name == "call_mcp_tool" && isAntigravityMCPBridgeExecute(provider, kind, tool)
 	if !mcpKind && !bridge {
 		return false
 	}
@@ -318,8 +332,7 @@ func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionSer
 
 	case AgentAntigravity:
 		// Lazy MCP bridge tools carry ServerName in args / rawInput.
-		switch tool.Name {
-		case "call_mcp_tool", "list_resources", "read_resource":
+		if slices.Contains(antigravityMCPBridgeTools, tool.Name) {
 			for _, m := range []map[string]any{tool.Args, tool.RawInput} {
 				if m == nil {
 					continue
