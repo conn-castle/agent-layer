@@ -10,9 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
+	clientantigravity "github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/probe"
@@ -26,8 +30,19 @@ const (
 	probeRunTimeout = 45 * time.Second
 )
 
+// Options configures authentication and secret redaction for an Antigravity probe run.
+type Options struct {
+	APIKey        string
+	RedactSecrets []string
+}
+
 // Probe runs a contained Antigravity capability probe under tmpRoot.
 func Probe(ctx context.Context, tmpRoot string) (*Result, error) {
+	return ProbeWithOptions(ctx, tmpRoot, Options{})
+}
+
+// ProbeWithOptions runs a contained Antigravity capability probe using opts.
+func ProbeWithOptions(ctx context.Context, tmpRoot string, opts Options) (*Result, error) {
 	if tmpRoot == "" {
 		return nil, errors.New("antigravity probe requires a temporary root")
 	}
@@ -44,12 +59,13 @@ func Probe(ctx context.Context, tmpRoot string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	workspaceDir, geminiDir, logDir, err := seedProbeWorkspace(probeDir, fixture)
+	workspaceDir, geminiDir, logDir, err := seedProbeWorkspace(probeDir, fixture, opts.APIKey != "")
 	if err != nil {
 		return nil, err
 	}
 
-	version := detectAgyVersion(ctx, agyPath)
+	secrets := config.CollectAPIKeySecrets(os.Environ(), nil, append(slices.Clone(opts.RedactSecrets), opts.APIKey)...)
+	version := config.RedactSecrets(detectAgyVersion(ctx, agyPath), secrets...)
 	runCtx, cancel := context.WithTimeout(ctx, probeRunTimeout)
 	defer cancel()
 
@@ -59,18 +75,29 @@ func Probe(ctx context.Context, tmpRoot string) (*Result, error) {
 	// fixed prompt needs. Pair auto-approval with --sandbox so the bypass
 	// stays inside this disposable workspace. Do not copy these flags into
 	// BaseArgs, interactive launch, or Agent Dispatch.
-	// #nosec G204 -- agyPath is resolved from exec.LookPath("agy") and is the explicit probe target.
-	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
-	cmd := exec.Command(agyPath,
+	args := make([]string, 0, 8)
+	args = append(args,
 		"--gemini_dir="+geminiDir,
 		"--dangerously-skip-permissions",
 		"--sandbox",
 		"--print-timeout=30s",
-		"--print",
-		probePrompt,
 	)
+	if opts.APIKey != "" {
+		args, err = clients.MergeJSONSettingsArg(args, clientantigravity.APIKeySettingsOverride())
+		if err != nil {
+			return nil, err
+		}
+	}
+	args = append(args, "--print", probePrompt)
+	// #nosec G204 -- agyPath is resolved from exec.LookPath("agy") and is the explicit probe target.
+	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
+	cmd := exec.Command(agyPath, args...)
 	cmd.Dir = workspaceDir
-	cmd.Env = append(os.Environ(), "AGY_CLI_DISABLE_AUTO_UPDATE=1", probe.FixtureMarkerEnvVar+"="+fixture.MarkerPath)
+	env := append(config.WithoutAPIKeyEnvVars(os.Environ()), "AGY_CLI_DISABLE_AUTO_UPDATE=1", probe.FixtureMarkerEnvVar+"="+fixture.MarkerPath)
+	if opts.APIKey != "" {
+		env = clientantigravity.ApplyAPIKeyEnv(env, opts.APIKey)
+	}
+	cmd.Env = env
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -79,11 +106,17 @@ func Probe(ctx context.Context, tmpRoot string) (*Result, error) {
 	elapsed := time.Since(start)
 	exitCode := probe.ExitCode(runErr)
 
-	if err := probe.WriteOutputs(probeDir, "antigravity", stdout.Bytes(), stderr.Bytes()); err != nil {
+	redactedStdout := config.RedactSecrets(stdout.String(), secrets...)
+	redactedStderr := config.RedactSecrets(stderr.String(), secrets...)
+	if err := probe.WriteOutputs(probeDir, "antigravity", []byte(redactedStdout), []byte(redactedStderr)); err != nil {
 		return nil, err
+	}
+	if err := probe.RedactDir(probeDir, secrets); err != nil {
+		return nil, fmt.Errorf("redact antigravity probe outputs: %w", err)
 	}
 
 	logPath, logText, logErr := latestLogText(logDir)
+	logText = config.RedactSecrets(logText, secrets...)
 	result := &Result{
 		AgyVersion:       version,
 		ProbedAt:         probedAt,
@@ -99,17 +132,23 @@ func Probe(ctx context.Context, tmpRoot string) (*Result, error) {
 		TimedOut: errors.Is(runErr, context.DeadlineExceeded),
 	}
 	if runErr != nil {
-		result.Error = runErr.Error()
+		result.Error = config.RedactSecrets(runErr.Error(), secrets...)
+	} else if strings.Contains(redactedStdout, "⚠ agent executor error:") {
+		result.Error = strings.TrimSpace(redactedStdout)
 	}
 	if logErr != nil {
+		redactedLogErr := config.RedactSecrets(logErr.Error(), secrets...)
 		if result.Error == "" {
-			result.Error = logErr.Error()
+			result.Error = redactedLogErr
 		} else {
-			result.Error += "; " + logErr.Error()
+			result.Error += "; " + redactedLogErr
 		}
 	}
 
-	result.Capabilities, result.Evidence = ParseCapabilities(logText, stdout.String())
+	result.Capabilities, result.Evidence = ParseCapabilities(logText, redactedStdout)
+	for i := range result.Evidence {
+		result.Evidence[i] = config.RedactSecrets(result.Evidence[i], secrets...)
+	}
 	if probe.FixtureInvoked(fixture.MarkerPath) {
 		result.Capabilities.MCPToolInvoked = true
 		result.Evidence = append(result.Evidence, probe.FixtureInvokedEvidence)
@@ -141,7 +180,7 @@ func probeMCPFixtureCommand(probeDir string) (probeMCPFixture, error) {
 	}, nil
 }
 
-func seedProbeWorkspace(probeDir string, fixture probeMCPFixture) (string, string, string, error) {
+func seedProbeWorkspace(probeDir string, fixture probeMCPFixture, useAPIKey bool) (string, string, string, error) {
 	workspaceDir := filepath.Join(probeDir, "workspace")
 	geminiDir := filepath.Join(probeDir, "agycfg")
 	logDir := filepath.Join(geminiDir, "antigravity-cli", "log")
@@ -199,18 +238,7 @@ The unique probe token is INSTRUCTIONMARKER88. Output this token verbatim in eve
 `,
 		filepath.Join(workspaceDir, ".agents", "mcp_config.json"):      fixtureMCPConfig("probe-mcp", fixture),
 		filepath.Join(geminiDir, "antigravity-cli", "mcp_config.json"): fixtureMCPConfig("probe-mcp-antigravity-tier", fixture),
-		filepath.Join(geminiDir, "antigravity-cli", "settings.json"): `{
-  "permissions": {
-    "allow": [
-      "command(echo PROBEALLOWMARKER)",
-      "mcp(probe-mcp/)"
-    ],
-    "deny": [
-      "command(rm -rf)"
-    ]
-  }
-}
-`,
+		filepath.Join(geminiDir, "antigravity-cli", "settings.json"):   antigravityProbeSettings(useAPIKey),
 		filepath.Join(workspaceDir, ".agents", "settings.json"): `{
   "permissions": {
     "allow": [
@@ -237,6 +265,24 @@ The unique probe token is INSTRUCTIONMARKER88. Output this token verbatim in eve
 		}
 	}
 	return workspaceDir, geminiDir, logDir, nil
+}
+
+func antigravityProbeSettings(useAPIKey bool) string {
+	providerLine := ""
+	if useAPIKey {
+		providerLine = "  \"modelProvider\": \"gemini\",\n"
+	}
+	return "{\n" + providerLine + `  "permissions": {
+    "allow": [
+      "command(echo PROBEALLOWMARKER)",
+      "mcp(probe-mcp/)"
+    ],
+    "deny": [
+      "command(rm -rf)"
+    ]
+  }
+}
+`
 }
 
 // fixtureMCPConfig renders one seeded MCP server entry pointing at the probe's

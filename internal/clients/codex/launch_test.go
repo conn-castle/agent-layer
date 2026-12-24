@@ -402,11 +402,16 @@ func TestLaunchCodexAPIKeyAuth(t *testing.T) {
 	}
 	for _, blocked := range [][]string{
 		{"-c", "model_provider=openai"},
+		{"-c=model_provider=openai"},
 		{"--config=model_provider=\"openai\""},
 		{"-cmodel_providers.al_openai.env_key=\"\""},
+		{"-c=model_providers.al_openai.env_key=X"},
 		{"-c", "forced_login_method=chatgpt"},
+		{"-c=forced_login_method=chatgpt"},
 		{"-c", "cli_auth_credentials_store=file"},
+		{"-c=cli_auth_credentials_store=file"},
 		{"-p", "sub"},
+		{"-p=sub"},
 		{"--oss"},
 	} {
 		if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path), config.EnvCodexAPIKey + "=key-codex"}, blocked); err == nil || !strings.Contains(err.Error(), config.AuthMethodAPIKey) {

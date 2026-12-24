@@ -9,6 +9,7 @@ import (
 	"time"
 
 	clientgrok "github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
@@ -309,7 +310,7 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 			t.Setenv("PATH", binDir)
 
 			const outputLimit = 256
-			result, err := probeWithOutputLimit(context.Background(), t.TempDir(), "", outputLimit)
+			result, err := probeWithOutputLimit(context.Background(), t.TempDir(), "", outputLimit, Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -324,5 +325,42 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 				t.Fatalf("bounded %s artifact length=%d content=%q", stream, len(artifact), artifact)
 			}
 		})
+	}
+}
+
+func TestProbeAPIKeyAuthSkipsStoredLoginAndRedactsOutputs(t *testing.T) {
+	const fixtureKey = "fixture-grok-probe-key-789"
+	authHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(authHome, "auth.json"), []byte(`{"token":"sub-must-not-copy"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	stub := filepath.Join(binDir, "grok")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--version\" ]; then echo 'grok 1.0.25'; exit 0; fi\n" +
+		"if [ -e \"$GROK_HOME/auth.json\" ]; then exit 9; fi\n" +
+		"if [ -n \"$GROK_AUTH\" ] || [ \"$XAI_API_KEY\" != \"" + fixtureKey + "\" ]; then exit 8; fi\n" +
+		"printf '{\"type\":\"text\",\"data\":\"leaked %s\"}\\n' \"$XAI_API_KEY\"\n" +
+		"printf 'stderr %s\\n' \"$XAI_API_KEY\" >&2\n" +
+		"echo '{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"probe\"}'\n"
+	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil { // #nosec G306 -- test stub.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	t.Setenv(clientgrok.EnvAuth, "inline-sub-token")
+	t.Setenv(config.EnvGrokAPIKey, fixtureKey)
+
+	result, err := ProbeWithOptions(context.Background(), t.TempDir(), authHome, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey}})
+	if err != nil {
+		t.Fatalf("ProbeWithOptions: %v", err)
+	}
+	if result.ExitCode != 0 || !result.Capabilities.StreamingJSONUsed {
+		t.Fatalf("api_key grok probe failed: %+v", result)
+	}
+	for _, name := range []string{"stdout.txt", "stderr.txt"} {
+		data, readErr := os.ReadFile(filepath.Join(result.ProbeDir, name)) // #nosec G304 -- probe-owned artifact.
+		if readErr != nil || strings.Contains(string(data), fixtureKey) || !strings.Contains(string(data), "[REDACTED]") {
+			t.Fatalf("%s leaked or missed redaction: %q (%v)", name, data, readErr)
+		}
 	}
 }

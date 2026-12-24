@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 // CreateDir creates a unique provider probe directory under tmpRoot, creating
@@ -36,6 +39,37 @@ func WriteOutputs(probeDir string, provider string, stdout []byte, stderr []byte
 		return fmt.Errorf("write %s probe stderr: %w", provider, err)
 	}
 	return nil
+}
+
+// RedactDir scrubs occurrences of secrets from every regular file under dir
+// when secrets is non-empty, leaving symlinks and file permissions intact.
+func RedactDir(dir string, secrets []string) error {
+	if dir == "" || len(secrets) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || rel == "." || d.IsDir() || d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
+			return walkErr
+		}
+		data, err := root.ReadFile(rel)
+		if err != nil {
+			return err
+		}
+		text := string(data)
+		if !config.ContainsAnySecret(text, secrets) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return root.WriteFile(rel, []byte(config.RedactSecrets(text, secrets...)), info.Mode().Perm())
+	})
 }
 
 // ExitCode maps a Run error to the exit code a probe result reports:

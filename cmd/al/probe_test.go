@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/projectpaths"
-
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/probe/antigravity"
 	probegrok "github.com/conn-castle/agent-layer/internal/probe/grok"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
 // TestProbeAntigravityCommandHonorsTmpRoot exercises the path-construction
@@ -30,7 +30,7 @@ func TestProbeAntigravityCommandHonorsTmpRoot(t *testing.T) {
 	t.Cleanup(func() { getwd = originalGetwd })
 
 	originalProbe := runAntigravityProbe
-	runAntigravityProbe = func(ctx context.Context, tmpRoot string) (*antigravity.Result, error) {
+	runAntigravityProbe = func(ctx context.Context, tmpRoot string, _ antigravity.Options) (*antigravity.Result, error) {
 		if !strings.HasSuffix(tmpRoot, projectpaths.Working) {
 			t.Fatalf("tmp root = %q, want %q", tmpRoot, projectpaths.Working)
 		}
@@ -98,7 +98,7 @@ func TestProbeAntigravityCommandSurfacesValidationFailure(t *testing.T) {
 	t.Cleanup(func() { getwd = originalGetwd })
 
 	originalProbe := runAntigravityProbe
-	runAntigravityProbe = func(ctx context.Context, tmpRoot string) (*antigravity.Result, error) {
+	runAntigravityProbe = func(ctx context.Context, tmpRoot string, _ antigravity.Options) (*antigravity.Result, error) {
 		return &antigravity.Result{
 			AgyVersion: "1.0.0",
 			ProbedAt:   time.Date(2026, 5, 21, 12, 0, 0, 0, time.UTC),
@@ -183,7 +183,7 @@ func TestProbeGrokCommandHonorsTmpRoot(t *testing.T) {
 	t.Cleanup(func() { getwd = originalGetwd })
 
 	originalProbe := runGrokProbe
-	runGrokProbe = func(ctx context.Context, tmpRoot string, _ string) (*probegrok.Result, error) {
+	runGrokProbe = func(ctx context.Context, tmpRoot string, _ string, _ probegrok.Options) (*probegrok.Result, error) {
 		if !strings.HasSuffix(tmpRoot, projectpaths.Working) {
 			t.Fatalf("tmp root = %q, want %q", tmpRoot, projectpaths.Working)
 		}
@@ -213,5 +213,79 @@ func TestProbeGrokCommandHonorsTmpRoot(t *testing.T) {
 		if !strings.Contains(rendered, key) {
 			t.Fatalf("expected JSON key %s in output, got:\n%s", key, rendered)
 		}
+	}
+}
+
+func TestProbeCommandsHonorProjectAuthMethod(t *testing.T) {
+	root := t.TempDir()
+	alDir := filepath.Join(root, ".agent-layer")
+	if err := os.MkdirAll(alDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgTOML := "[approvals]\nmode = \"all\"\n" +
+		"[agents.antigravity]\nenabled = true\nauth_method = \"api_key\"\n" +
+		"[agents.claude]\nenabled = false\n[agents.claude_vscode]\nenabled = false\n" +
+		"[agents.codex]\nenabled = false\n[agents.vscode]\nenabled = false\n" +
+		"[agents.copilot_cli]\nenabled = false\n" +
+		"[agents.grok]\nenabled = true\nauth_method = \"api_key\"\n[agents.muse]\nenabled = false\n"
+	if err := os.WriteFile(filepath.Join(alDir, "config.toml"), []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a stored Grok subscription auth.json to verify api_key mode never uses it.
+	if err := os.MkdirAll(filepath.Join(root, ".grok-config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".grok-config", "auth.json"), []byte(`{"token":"sub"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	originalGetwd := getwd
+	getwd = func() (string, error) { return root, nil }
+	t.Cleanup(func() { getwd = originalGetwd })
+
+	origAgy, origGrok := runAntigravityProbe, runGrokProbe
+	t.Cleanup(func() { runAntigravityProbe, runGrokProbe = origAgy, origGrok })
+
+	t.Setenv(config.EnvAntigravityAPIKey, "")
+	t.Setenv(config.EnvGrokAPIKey, "")
+	runAntigravityProbe = func(context.Context, string, antigravity.Options) (*antigravity.Result, error) {
+		t.Fatal("antigravity probe launched despite missing key")
+		return nil, nil
+	}
+	runGrokProbe = func(context.Context, string, string, probegrok.Options) (*probegrok.Result, error) {
+		t.Fatal("grok probe launched despite missing key")
+		return nil, nil
+	}
+	if err := newProbeAntigravityCmd().RunE(newProbeAntigravityCmd(), nil); err == nil || !strings.Contains(err.Error(), config.EnvAntigravityAPIKey) {
+		t.Fatalf("missing antigravity key error = %v", err)
+	}
+	if err := newProbeGrokCmd().RunE(newProbeGrokCmd(), nil); err == nil || !strings.Contains(err.Error(), config.EnvGrokAPIKey) {
+		t.Fatalf("missing grok key error = %v", err)
+	}
+
+	const agyKey, grokKey = "fixture-probe-agy-key", "fixture-probe-grok-key"
+	t.Setenv(config.EnvAntigravityAPIKey, agyKey)
+	t.Setenv(config.EnvGrokAPIKey, grokKey)
+	var gotAgyOpts antigravity.Options
+	var gotGrokAuthHome string
+	var gotGrokOpts probegrok.Options
+	runAntigravityProbe = func(_ context.Context, _ string, opts antigravity.Options) (*antigravity.Result, error) {
+		gotAgyOpts = opts
+		return &antigravity.Result{ExitCode: 0}, nil
+	}
+	runGrokProbe = func(_ context.Context, _ string, authHome string, opts probegrok.Options) (*probegrok.Result, error) {
+		gotGrokAuthHome, gotGrokOpts = authHome, opts
+		return &probegrok.Result{ExitCode: 0}, nil
+	}
+	var out bytes.Buffer
+	agyCmd := newProbeAntigravityCmd()
+	agyCmd.SetOut(&out)
+	if err := agyCmd.RunE(agyCmd, nil); err != nil || gotAgyOpts.APIKey != agyKey {
+		t.Fatalf("agy probe api_key = (%+v, %v)", gotAgyOpts, err)
+	}
+	out.Reset()
+	grokCmd := newProbeGrokCmd()
+	grokCmd.SetOut(&out)
+	if err := grokCmd.RunE(grokCmd, nil); err != nil || gotGrokAuthHome != "" || gotGrokOpts.APIKey != grokKey {
+		t.Fatalf("grok probe api_key = (authHome=%q, opts=%+v, err=%v)", gotGrokAuthHome, gotGrokOpts, err)
 	}
 }

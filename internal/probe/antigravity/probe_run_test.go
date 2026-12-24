@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 const headlessPermissionDenial = `no output produced — a tool required the "command" permission that headless mode cannot prompt for`
@@ -248,5 +250,37 @@ func TestProbeRequiresATemporaryRootAndAnInstalledClient(t *testing.T) {
 	if _, err := Probe(context.Background(), t.TempDir()); err == nil ||
 		!strings.Contains(err.Error(), "requires agy on PATH") {
 		t.Fatalf("probe without an installed client = %v", err)
+	}
+}
+
+func TestProbeAPIKeyAuthAndRedaction(t *testing.T) {
+	const fixtureKey, otherKey = "fixture-agy-probe-key-123", "fixture-other-claude-key-456"
+	t.Setenv(config.EnvClaudeAPIKey, otherKey)
+	argsFile := installFakeAgy(t, `mkdir -p "$log_dir"
+printf 'key=%s other=%s\n' "$GEMINI_API_KEY" "$AL_CLAUDE_API_KEY" > "$log_dir/cli.log"
+printf '⚠ agent executor error: API key not valid (%s)\n' "$GEMINI_API_KEY"
+printf 'stderr=%s\n' "$GEMINI_API_KEY" >&2
+`)
+	result, err := ProbeWithOptions(context.Background(), t.TempDir(), Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey, otherKey}})
+	if err != nil {
+		t.Fatalf("ProbeWithOptions: %v", err)
+	}
+	args := readFakeAgyArgs(t, argsFile)
+	joined := strings.Join(args, " ")
+	if strings.Contains(joined, fixtureKey) || !strings.Contains(joined, `"modelProvider":"gemini"`) {
+		t.Fatalf("unexpected api_key probe argv: %v", args)
+	}
+	settings, err := os.ReadFile(filepath.Join(result.AgyConfigDir, "antigravity-cli", "settings.json")) // #nosec G304 -- probe-owned fixture.
+	if err != nil || !strings.Contains(string(settings), `"modelProvider": "gemini"`) {
+		t.Fatalf("seeded settings missing gemini provider: %s (%v)", settings, err)
+	}
+	if result.Error == "" || strings.Contains(result.Error, fixtureKey) || !strings.Contains(result.Error, "[REDACTED]") {
+		t.Fatalf("unexpected api_key probe result.Error = %q", result.Error)
+	}
+	for _, p := range []string{filepath.Join(result.ProbeDir, "stdout.txt"), filepath.Join(result.ProbeDir, "stderr.txt"), result.LogPath} {
+		data, readErr := os.ReadFile(p) // #nosec G304 -- probe-owned artifact.
+		if readErr != nil || strings.Contains(string(data), fixtureKey) || strings.Contains(string(data), otherKey) {
+			t.Fatalf("artifact %s leaked key or unreadable: %q (%v)", filepath.Base(p), data, readErr)
+		}
 	}
 }

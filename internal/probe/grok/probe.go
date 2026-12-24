@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,14 +68,27 @@ func (w *boundedProbeOutput) Bytes() []byte {
 	return w.buffer.Bytes()
 }
 
+// Options configures authentication and secret redaction for a Grok probe run.
+type Options struct {
+	APIKey        string
+	RedactSecrets []string
+}
+
 // Probe runs a contained Grok capability probe under tmpRoot. When authHome
 // contains Grok credentials, only auth.json is copied into the disposable
 // home for the duration of the provider process.
 func Probe(ctx context.Context, tmpRoot string, authHome string) (*Result, error) {
-	return probeWithOutputLimit(ctx, tmpRoot, authHome, maxProbeOutputBytes)
+	return ProbeWithOptions(ctx, tmpRoot, authHome, Options{})
 }
 
-func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, outputLimit int) (*Result, error) {
+// ProbeWithOptions runs a contained Grok capability probe using opts. When
+// opts.APIKey is non-empty, stored subscription credentials in authHome are
+// never read or copied.
+func ProbeWithOptions(ctx context.Context, tmpRoot string, authHome string, opts Options) (*Result, error) {
+	return probeWithOutputLimit(ctx, tmpRoot, authHome, maxProbeOutputBytes, opts)
+}
+
+func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, outputLimit int, opts Options) (*Result, error) {
 	if tmpRoot == "" {
 		return nil, errors.New("grok probe requires a temporary root")
 	}
@@ -95,15 +109,19 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 	if err != nil {
 		return nil, err
 	}
-	authPath, err := seedProbeAuthentication(authHome, grokHome)
-	if err != nil {
-		return nil, err
-	}
-	if authPath != "" {
-		defer func() { _ = os.Remove(authPath) }()
+	var authPath string
+	if opts.APIKey == "" {
+		authPath, err = seedProbeAuthentication(authHome, grokHome)
+		if err != nil {
+			return nil, err
+		}
+		if authPath != "" {
+			defer func() { _ = os.Remove(authPath) }()
+		}
 	}
 
-	version := detectGrokVersion(ctx, grokPath)
+	secrets := config.CollectAPIKeySecrets(os.Environ(), nil, append(slices.Clone(opts.RedactSecrets), opts.APIKey)...)
+	version := config.RedactSecrets(detectGrokVersion(ctx, grokPath), secrets...)
 	runCtx, cancel := context.WithTimeout(ctx, probeRunTimeout)
 	defer cancel()
 
@@ -122,7 +140,11 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		"--prompt-file", promptPath,
 	)
 	cmd.Dir = workspaceDir
-	cmd.Env = clients.SetEnv(os.Environ(), clientgrok.EnvHome, grokHome)
+	env := clients.SetEnv(config.WithoutAPIKeyEnvVars(os.Environ()), clientgrok.EnvHome, grokHome)
+	if opts.APIKey != "" {
+		env = clientgrok.ApplyAPIKeyEnv(env, grokHome, opts.APIKey)
+	}
+	cmd.Env = env
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
@@ -137,8 +159,13 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		authPath = ""
 	}
 
-	if err := probe.WriteOutputs(probeDir, "grok", stdout.Bytes(), stderr.Bytes()); err != nil {
+	redactedStdout := []byte(config.RedactSecrets(string(stdout.Bytes()), secrets...))
+	redactedStderr := []byte(config.RedactSecrets(string(stderr.Bytes()), secrets...))
+	if err := probe.WriteOutputs(probeDir, "grok", redactedStdout, redactedStderr); err != nil {
 		return nil, err
+	}
+	if err := probe.RedactDir(probeDir, secrets); err != nil {
+		return nil, fmt.Errorf("redact grok probe outputs: %w", err)
 	}
 
 	result := &Result{
@@ -152,7 +179,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		TimedOut:         errors.Is(runErr, context.DeadlineExceeded),
 	}
 	if runErr != nil {
-		result.Error = runErr.Error()
+		result.Error = config.RedactSecrets(runErr.Error(), secrets...)
 	}
 	overflowed := make([]string, 0, 2)
 	if stdout.truncated {
@@ -171,13 +198,14 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		}
 	}
 
-	if streamErr := validateStreamingJSON(bytes.NewReader(stdout.Bytes())); streamErr == nil {
+	if streamErr := validateStreamingJSON(bytes.NewReader(redactedStdout)); streamErr == nil {
 		result.Capabilities.StreamingJSONUsed = true
 		result.Evidence = append(result.Evidence, "grok stdout contained a valid streaming-json sequence ending with a completed turn")
 	} else {
-		result.Evidence = append(result.Evidence, "invalid grok streaming-json output: "+streamErr.Error())
+		redactedStreamErr := config.RedactSecrets(streamErr.Error(), secrets...)
+		result.Evidence = append(result.Evidence, "invalid grok streaming-json output: "+redactedStreamErr)
 		if result.Error == "" {
-			result.Error = streamErr.Error()
+			result.Error = redactedStreamErr
 		}
 	}
 	if probe.FixtureInvoked(markerPath) {

@@ -420,7 +420,7 @@ func TestRunMainCancellationReachesContextAwareCommand(t *testing.T) {
 
 	started := make(chan struct{})
 	originalProbe := runAntigravityProbe
-	runAntigravityProbe = func(ctx context.Context, _ string) (*antigravity.Result, error) {
+	runAntigravityProbe = func(ctx context.Context, _ string, _ antigravity.Options) (*antigravity.Result, error) {
 		close(started)
 		<-ctx.Done()
 		return nil, ctx.Err()

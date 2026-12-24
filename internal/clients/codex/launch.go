@@ -232,7 +232,9 @@ func validateInteractiveAPIKeyPassArgs(passArgs []string) error {
 				return err
 			}
 		case strings.HasPrefix(arg, "-c") && len(arg) > 2:
-			if err := validateInteractiveAPIKeyConfigOverride(strings.TrimPrefix(arg, "-c")); err != nil {
+			val := strings.TrimPrefix(arg, "-c")
+			val = strings.TrimPrefix(val, "=")
+			if err := validateInteractiveAPIKeyConfigOverride(val); err != nil {
 				return err
 			}
 		case arg == "-p" || arg == "--profile" || strings.HasPrefix(arg, "--profile=") || (strings.HasPrefix(arg, "-p") && len(arg) > 2):
