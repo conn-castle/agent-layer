@@ -11,9 +11,10 @@ type isolatedArtifact struct {
 }
 
 const (
-	isolatedOSLinux   = "linux"
-	isolatedArchAMD64 = "amd64"
-	isolatedArchARM64 = "arm64"
+	isolatedOSLinux       = "linux"
+	isolatedArchAMD64     = "amd64"
+	isolatedArchARM64     = "arm64"
+	isolatedClaudeVersion = "2.1.355"
 )
 
 type isolatedArtifactKey struct {
@@ -25,14 +26,14 @@ type isolatedArtifactKey struct {
 // dispatch. Provider updates require bumping these pins.
 var isolatedManifest = map[isolatedArtifactKey]isolatedArtifact{
 	{AgentClaude, isolatedArchAMD64}: {
-		Version: "2.1.354",
-		URL:     "https://downloads.claude.ai/claude-code-releases/2.1.354/linux-x64/claude",
-		SHA256:  "90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5",
+		Version: isolatedClaudeVersion,
+		URL:     "https://downloads.claude.ai/claude-code-releases/2.1.355/linux-x64/claude",
+		SHA256:  "74c5538dddbdbacc701f55ada9b49f5b28790929678fcefe7e2e0c0331e48eb2",
 	},
 	{AgentClaude, isolatedArchARM64}: {
-		Version: "2.1.354",
-		URL:     "https://downloads.claude.ai/claude-code-releases/2.1.354/linux-arm64/claude",
-		SHA256:  "55193c39ec51dd1c4629b69717761f1ce4ff2fa1f119f8d9d99e5a23c27546ef",
+		Version: isolatedClaudeVersion,
+		URL:     "https://downloads.claude.ai/claude-code-releases/2.1.355/linux-arm64/claude",
+		SHA256:  "9122e782be1afe2477fc686d38ef821670a92d5a9ae1b7a24835bf924b4d9947",
 	},
 	{AgentCodex, isolatedArchAMD64}: {
 		Version:   "0.179.0",
@@ -47,15 +48,15 @@ var isolatedManifest = map[isolatedArtifactKey]isolatedArtifact{
 		TarMember: "package/vendor/aarch64-unknown-linux-musl/bin/codex",
 	},
 	{AgentAntigravity, isolatedArchAMD64}: {
-		Version:   "1.6.1",
-		URL:       "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz",
-		SHA256:    "773d7e6bdcd48d5d522e09ffa100b56d3247a95d570f41ad72fe4ce4dd2f963b",
+		Version:   "1.6.3",
+		URL:       "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376/linux-x64/cli_linux_x64.tar.gz",
+		SHA256:    "1896de6a1430d1d3d2441dacba76750fa1c525186acb7bdba4fd1a17d727417d",
 		TarMember: "antigravity",
 	},
 	{AgentAntigravity, isolatedArchARM64}: {
-		Version:   "1.6.1",
-		URL:       "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-arm/cli_linux_arm64.tar.gz",
-		SHA256:    "ca5075ade756035c111c4e7a94387e28aa51d07e2eba7f3cdebd44a01ae895aa",
+		Version:   "1.6.3",
+		URL:       "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376/linux-arm/cli_linux_arm64.tar.gz",
+		SHA256:    "5706f8bdf8214035790e93fd4c334a330c139fe1b1812ec56eb41c0d322e6fac",
 		TarMember: "antigravity",
 	},
 	{AgentGrok, isolatedArchAMD64}: {

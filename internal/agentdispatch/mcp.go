@@ -77,6 +77,8 @@ type dispatchToolServer struct {
 	start       releaseSelection
 	development developmentSelection
 	snapshot    bool
+	// launchWorker replaces the worker launch in tests.
+	launchWorker workerLauncher
 }
 
 // OptionsInput is the (empty) input of dispatch_options.
@@ -369,7 +371,7 @@ func (s *dispatchToolServer) handleFork(ctx context.Context, _ *mcp.CallToolRequ
 		return nil, nil, err
 	}
 	var out bytes.Buffer
-	err := Fork(ForkOptions{Context: ctx, Root: s.root, Handle: input.Handle, FromInvocationID: input.FromInvocationID, Prompt: input.Prompt, PromptFile: input.PromptFile, Stdout: &out, Stderr: io.Discard, Env: s.env, beforeProvider: s.acquireProvider})
+	err := Fork(ForkOptions{Context: ctx, Root: s.root, Handle: input.Handle, FromInvocationID: input.FromInvocationID, Prompt: input.Prompt, PromptFile: input.PromptFile, Stdout: &out, Stderr: io.Discard, Env: s.env, beforeProvider: s.acquireProvider, launchWorker: s.launchWorker})
 	return decodeResult(&out, err)
 }
 
@@ -384,6 +386,7 @@ func (s *dispatchToolServer) handleContinue(ctx context.Context, _ *mcp.CallTool
 		Prompt: input.Prompt, PromptFile: input.PromptFile,
 		Stdout: &out, Stderr: io.Discard, Env: s.env,
 		beforeProvider: s.acquireProvider,
+		launchWorker:   s.launchWorker,
 	})
 	return decodeResult(&out, err)
 }

@@ -106,6 +106,7 @@ func (p benchmarkPolicy) buildTargetOptions(ctx context.Context, cfg config.Conf
 			result[i] = AgentOption{
 				Agent:             agent,
 				Fork:              forkCapability(agent, installed),
+				Isolated:          isolatedCapabilities(agent),
 				Available:         available,
 				UnavailableReason: reason,
 				Model:             FieldOption{OverrideSupported: modelMeta.OverrideSupported, Configured: models[0], Suggestions: models},

@@ -21,7 +21,7 @@ func (r RunRecord) usesForkHost() bool {
 
 // Codex and Muse expose exact fork points through a separate stdio host.
 // Only the existing supervised resume path may receive the child prompt.
-func materializeFork(req dispatchExecution) (string, error) {
+func materializeFork(req dispatchExecution, isolatedImg isolatedImage) (string, error) {
 	source := req.Run.Record.Fork
 	var id string
 	create := func() error {
@@ -29,7 +29,7 @@ func materializeFork(req dispatchExecution) (string, error) {
 			return err
 		}
 		var err error
-		id, err = runForkHost(req, source)
+		id, err = runForkHost(req, source, isolatedImg)
 		if err != nil {
 			return err
 		}
@@ -38,8 +38,8 @@ func materializeFork(req dispatchExecution) (string, error) {
 		}
 		return nil
 	}
-	if req.Target.Name == AgentMuse {
-		// Simultaneous cuts of the same source can fail with InvalidCut.
+	if req.Target.Name == AgentMuse && req.Run.Record.Sandbox != SandboxIsolated {
+		// Simultaneous cuts of the same source can fail with InvalidCut on shared host storage.
 		// Never take the parent's conversation lock during provider I/O.
 		path := filepath.Join(dispatchStatePath(req.Root), source.Handle+".fork.lock")
 		_, err := flockAndRun(path, unix.LOCK_EX, "open Muse fork lock", "lock Muse fork source", create)
@@ -49,7 +49,10 @@ func materializeFork(req dispatchExecution) (string, error) {
 	return id, err
 }
 
-func runForkHost(req dispatchExecution, source *forkSource) (string, error) {
+func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolatedImage) (string, error) {
+	if req.Run.Record.Sandbox == SandboxIsolated && req.Target.Name != AgentMuse {
+		return "", exitError(ExitUnavailable, isolatedCapabilities(req.Target.Name).Fork.Reason)
+	}
 	project := req.Project
 	env := dispatchEnvironment(req.Env, project, req.Run, req.Depth, req.MaxDepth)
 	host := "serve"
@@ -64,6 +67,24 @@ func runForkHost(req dispatchExecution, source *forkSource) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, req.Target.Binary, host) // #nosec G204 -- selected from the dispatch registry.
 	cmd.Dir, cmd.Env = req.WorkDir, env
+	command := providerCommand{Provider: req.Target.Name, Env: env}
+	if req.Run.Record.Sandbox == SandboxIsolated {
+		// Fork refuses isolated Codex, so this is Muse. Its offline helper
+		// container shares only the child's session directory.
+		sessionDir, err := ensureIsolatedSessionDir(project.Root, req.Run.Record.IsolatedHomeID)
+		if err != nil {
+			return "", err
+		}
+		launch := &isolatedProviderLaunch{
+			DaemonID: isolatedImg.DaemonID, ImageID: isolatedImg.ImageID, RunID: req.Run.Record.ID, RunDir: req.Run.Dir,
+			SessionDir: sessionDir, SessionMountTarget: isolatedMuseSessionMountDir,
+		}
+		launch.CreateArgs = isolatedMuseServeCreateArgs(launch, "al-isolated-"+launch.RunID+"-muse-fork")
+		cmd = exec.CommandContext(ctx, "docker", "start", "-ai") // #nosec G204 -- fixed Docker command; startFencedProvider appends the container ID.
+		cmd.Dir, cmd.Env = project.Root, req.Env
+		command = providerCommand{Provider: AgentMuse, Env: req.Env, Isolated: launch}
+	}
+	cmd.WaitDelay = providerShutdownGrace
 	prepareProviderProcessGroup(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -74,7 +95,7 @@ func runForkHost(req dispatchExecution, source *forkSource) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err = startFencedProvider(req.Root, req.Run, cmd, providerCommand{Provider: req.Target.Name, Env: env}, false); err != nil {
+	if err = startFencedProvider(req.Root, req.Run, cmd, command, false); err != nil {
 		return "", err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = out.Close(); _ = in.Close() })
@@ -90,14 +111,20 @@ func runForkHost(req dispatchExecution, source *forkSource) (string, error) {
 	_, drainErr := io.Copy(io.Discard, out)
 	waitErr := cmd.Wait()
 	err = errors.Join(err, drainErr, waitErr, ctx.Err())
-	// Retire only this host's identity, after its group has stopped. The
-	// revision check prevents racing cancellation from being overwritten.
+	// Retire only this host's identity, after its group and container have stopped.
+	// The revision check prevents racing cancellation from being overwritten.
 	r := req.Run.Record
 	if !providerProcessGroupDead(r.ProcessGroupID) {
 		group := ownedProviderProcessGroup{pid: r.PID, pgid: r.ProcessGroupID, start: r.ProcessStartIdentity}
 		if proofErr := group.terminate(providerTerminationGrace); proofErr != nil {
 			return "", newUnprovenProviderTerminationError(err, "stop dispatch fork host", proofErr)
 		}
+	}
+	if command.Isolated != nil {
+		if rmErr := ensureIsolatedContainersRemoved(command.Env, r); rmErr != nil {
+			return "", newUnprovenProviderTerminationError(err, "remove isolated dispatch fork host container", rmErr)
+		}
+		r.IsolatedContainerID = ""
 	}
 	r.PID, r.ProcessGroupID, r.ProcessStartIdentity = 0, 0, ""
 	r.ProviderLaunchIntent = false

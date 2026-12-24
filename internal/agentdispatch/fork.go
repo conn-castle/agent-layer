@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,15 +19,18 @@ import (
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
-// ForkOptions only accepts a source and a prompt. The source owns all settings.
+// ForkOptions only accepts a source, optional sandbox assertion, and a prompt.
+// The source owns all settings.
 type ForkOptions struct {
 	Context            context.Context
 	Root, Handle       string
+	Sandbox            string
 	FromInvocationID   *string
 	Prompt, PromptFile string
 	Stdout, Stderr     io.Writer
 	Env                []string
 	beforeProvider     func(context.Context, string) (func(), error)
+	launchWorker       workerLauncher
 }
 
 // ForkOrigin identifies the source independently of the caller and the
@@ -65,6 +69,9 @@ func Fork(opts ForkOptions) error {
 	if !validDispatchName(handle) {
 		return exitError(ExitUsage, "dispatch fork requires a valid conversation handle")
 	}
+	if _, err := normalizeSandbox(opts.Sandbox); err != nil {
+		return err
+	}
 	var parent Session
 	var record RunRecord
 	var cut forkCheckpoint
@@ -77,10 +84,11 @@ func Fork(opts ForkOptions) error {
 		if err := checkDispatchStateAllowed(opts.Root, depth, parent.MaxDepth); err != nil {
 			return err
 		}
-		// Isolated sessions keep provider history in a separate home. Never
-		// resolve their native identifiers against the host's credentials.
-		if parent.Sandbox == SandboxIsolated {
-			return exitError(ExitUnavailable, "fork is unavailable for isolated conversations")
+		if err := validateSandboxAssertion(opts.Sandbox, parent, "forked"); err != nil {
+			return err
+		}
+		if capability := isolatedCapabilities(parent.Agent).Fork; parent.Sandbox == SandboxIsolated && !capability.Supported {
+			return exitError(ExitUnavailable, capability.Reason)
 		}
 		if parent.State != sessionStateDurable || parent.ProviderSessionID == "" {
 			return exitError(ExitUnavailable, "fork requires a durable provider session with a completed invocation")
@@ -103,9 +111,10 @@ func Fork(opts ForkOptions) error {
 	}
 	start := StartOptions{
 		Context: opts.Context, Root: opts.Root, WorkspaceRoot: parent.OriginWorkspaceRoot, WorkDir: cut.WorkDir,
-		Agent: parent.Agent, Model: record.Model, ReasoningEffort: record.ReasoningEffort,
+		Agent: parent.Agent, Sandbox: parent.Sandbox, Model: record.Model, ReasoningEffort: record.ReasoningEffort,
 		AllowedSkills: parent.SessionSkills, SessionMCPServers: parent.SessionMCPServers,
-		Prompt: opts.Prompt, PromptFile: opts.PromptFile, Stdout: opts.Stdout, Stderr: opts.Stderr, Env: env, beforeProvider: opts.beforeProvider,
+		Prompt: opts.Prompt, PromptFile: opts.PromptFile, Stdout: opts.Stdout, Stderr: opts.Stderr, Env: env,
+		beforeProvider: opts.beforeProvider, launchWorker: opts.launchWorker,
 	}
 	if parent.MaxDepth > 0 {
 		start.MaxDepth = &parent.MaxDepth
@@ -177,30 +186,56 @@ func recordCheckpoint(command providerCommand, run *dispatchRun) {
 	case AgentMuse:
 		run.checkpoint = r.MuseRootID
 	case AgentGrok:
-		index, err := grokPromptIndex(command.Env, command.WorkDir, r.ProviderSessionID)
+		index, err := grokPromptIndex(command, command.WorkDir, r.ProviderSessionID)
 		if err != nil {
 			appendWorkerLog(run.Dir, "dispatch: Grok fork checkpoint unavailable: "+err.Error())
 			return
 		}
 		run.checkpoint = strconv.Itoa(index)
 	}
-	if run.checkpoint != "" && r.Sandbox != SandboxIsolated {
-		cut := forkCheckpoint{Boundary: run.checkpoint, WorkDir: command.WorkDir}
-		if err := writeJSONAtomic(filepath.Join(run.Dir, forkCheckpointFile), cut); err != nil {
-			appendWorkerLog(run.Dir, "dispatch: cannot save fork checkpoint: "+err.Error())
+	if run.checkpoint == "" {
+		return
+	}
+	if r.Sandbox == SandboxIsolated {
+		if command.Isolated == nil || command.Isolated.SessionDir == "" {
+			return
 		}
+		if err := saveIsolatedCheckpoint(run.Dir, command.Isolated.SessionDir); err != nil {
+			appendWorkerLog(run.Dir, "dispatch: cannot save isolated fork checkpoint: "+err.Error())
+			return
+		}
+	}
+	cut := forkCheckpoint{Boundary: run.checkpoint, WorkDir: command.WorkDir}
+	if err := writeJSONAtomic(filepath.Join(run.Dir, forkCheckpointFile), cut); err != nil {
+		appendWorkerLog(run.Dir, "dispatch: cannot save fork checkpoint: "+err.Error())
 	}
 }
 
 // Grok counts user prompts, not model turns or Agent Layer invocations.
 // Reading the native index also handles histories inherited by another fork.
-func grokPromptIndex(env []string, cwd, id string) (int, error) {
-	home, _ := clients.GetEnv(env, grok.EnvHome)
-	if home == "" || parseUUID(id) != nil {
+func grokPromptIndex(command providerCommand, cwd, id string) (int, error) {
+	if parseUUID(id) != nil {
 		return 0, fmt.Errorf("invalid Grok home or session ID")
 	}
-	dir := filepath.Join(home, "sessions", url.PathEscape(cwd), id)
-	file, err := openOwnedRegularFile(dir, "chat_history.jsonl")
+	var (
+		file *os.File
+		err  error
+	)
+	if command.Isolated != nil {
+		if command.Isolated.SessionDir == "" {
+			return 0, fmt.Errorf("invalid Grok home or session ID")
+		}
+		// Isolated mounts are container-writable, so reject symlinks at every
+		// component inside the session directory.
+		file, err = openRegularNoFollow(command.Isolated.SessionDir, url.PathEscape(isolatedContainerWorkspaceDir), id, "chat_history.jsonl")
+	} else {
+		home, _ := clients.GetEnv(command.Env, grok.EnvHome)
+		if home == "" {
+			return 0, fmt.Errorf("invalid Grok home or session ID")
+		}
+		dir := filepath.Join(home, "sessions", url.PathEscape(cwd), id)
+		file, err = openOwnedRegularFile(dir, "chat_history.jsonl")
+	}
 	if err != nil {
 		return 0, err
 	}

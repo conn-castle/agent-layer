@@ -875,7 +875,7 @@ func pruneDispatchEvidence(root string, now time.Time, retention time.Duration) 
 	return pruneDispatchEvidenceExcept(root, now, retention, "")
 }
 
-func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Duration, preserveSession string) error {
+func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Duration, preserveSession string, preserveRuns ...string) error {
 	if err := pruneExpiredSessions(root, now, retention, preserveSession); err != nil {
 		return err
 	}
@@ -885,6 +885,9 @@ func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Dura
 		return err
 	}
 	current := make(map[string]bool, len(sessions))
+	for _, id := range preserveRuns {
+		current[id] = true
+	}
 	activeMuseSessions := make(map[string]bool)
 	for _, session := range sessions {
 		// Keep the chain needed by an implicit fork while a continuation
@@ -950,6 +953,11 @@ func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Dura
 			if err := removeSessionMCPRuntimeDir(dir); err != nil {
 				return err
 			}
+			// A fork seeding from this invocation trusts its copy only while
+			// the checkpoint file exists, so remove that file first.
+			if err := os.Remove(filepath.Join(dir, forkCheckpointFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
+			}
 			if err := os.RemoveAll(dir); err != nil {
 				return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
 			}
@@ -995,6 +1003,16 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 			return nil
 		}
 		active, retiredAt, reservationUnreadable := dispatchSessionActivity(root, session)
+		// A launcher killed before it published its worker (for example while
+		// seeding a fork) leaves a pending claim that only reconciliation
+		// retires. A live launcher keeps its claim and its session directory.
+		if id := sessionOwnerRunID(session); active && id != "" {
+			if rec, loadErr := loadRunRecord(root, id); loadErr == nil && rec.State == dispatchStatePending && rec.beforeLaunch() {
+				if _, recErr := tryReconcileOrphan(root, rec); recErr == nil {
+					active, retiredAt, reservationUnreadable = dispatchSessionActivity(root, session)
+				}
+			}
+		}
 		if reservationUnreadable || active || !retiredAt.Before(cutoff) {
 			return nil
 		}

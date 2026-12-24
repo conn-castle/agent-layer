@@ -150,7 +150,7 @@ al dispatch continue [--reservation <invocation-id>] [<handle>] \
   [--sandbox host|isolated] (--prompt <text> | --prompt-file <path>)
 
 al dispatch fork <handle> [--from-invocation <invocation-id>] \
-  (--prompt <text> | --prompt-file <path>)
+  [--sandbox host|isolated] (--prompt <text> | --prompt-file <path>)
 
 al dispatch cancel <handle-or-invocation-id>
 ```
@@ -448,19 +448,33 @@ Codex and Muse receive each skill's `SKILL.md` inline. Other providers load
 the skills from the temporary home.
 Continuation skips skills removed from the repository.
 
-### Continuation
+### Continuation and forking
 
-CLI and MCP continuations keep the original sandbox. The optional
-`al dispatch continue --sandbox` assertion rejects a mismatch. Isolated
-conversations cannot fork.
+CLI and MCP continuations and forks keep the source conversation's sandbox. The
+optional `--sandbox` assertion on `al dispatch continue` and `al dispatch fork`
+rejects a mismatch with exit code 64. MCP `dispatch_continue` and
+`dispatch_fork` accept no sandbox.
 
 Claude, Antigravity, Grok and Muse persist only conversation state under
-`.agent-layer/state/isolated-sessions/`. Codex runs one ephemeral app-server
-thread with dynamic session tools. Its `continue` fails with exit code 69.
-Start a new conversation for the next turn.
+`.agent-layer/state/isolated-sessions/`, one directory per conversation. Each
+completed turn saves a copy of that state beside its invocation. A fork starts
+from the copy in a directory of its own, so forks of one checkpoint can run
+concurrently, even while the parent runs a later turn, and never see later
+parent or sibling history. Cancelling or expiring one conversation leaves the
+others intact. A conversation without a saved checkpoint needs another
+completed turn before it can fork. A fork fails with exit code 69 if retention
+removes its source invocation first.
+
+Codex runs one ephemeral app-server thread with dynamic session tools. Upstream
+Codex (`0.179.0` pinned; also verified on `0.180.0`) keeps built-in tools
+disabled only on ephemeral `isolatedDynamicTools` threads and does not persist
+them for `thread/resume` or `thread/fork`. To keep the isolation boundary,
+isolated Codex stays single-turn: `continue`, `reserve --continue` and `fork`
+fail with exit code 69 (MCP `structuredContent.exit_code: 69`). Start a new
+conversation for the next turn.
 
 Cancellation and termination checks cover every container labeled for the
-invocation, including Muse's offline `muse serve` helper.
+invocation, including Muse's offline `muse serve` helpers.
 
 ## States
 
@@ -548,6 +562,19 @@ Example CLI output with the model lists shortened:
     {
       "agent": "codex",
       "available": true,
+      "fork": {
+        "supported": true
+      },
+      "isolated": {
+        "continue": {
+          "supported": false,
+          "reason": "isolated Codex conversations are single-turn; upstream Codex requires an ephemeral isolatedDynamicTools thread to disable built-in tools and does not persist it for continuation"
+        },
+        "fork": {
+          "supported": false,
+          "reason": "isolated Codex conversations cannot fork; upstream Codex requires an ephemeral isolatedDynamicTools thread to disable built-in tools and does not persist rollouts for forking"
+        }
+      },
       "pricing": {
         "kind": "estimated_api_equivalent",
         "provider_reported": false,
@@ -593,6 +620,11 @@ accepts `--mcp-config` session-scoped MCP servers, and
 filtering (`--allow-skill` / `--no-skills` / `allowed_skills`). All five
 dispatch agents (`codex`, `claude`, `muse`, `grok`, and `antigravity`) report
 `supported: true` for both.
+
+Each agent's `fork` reflects the installed host CLI. Its `isolated.continue` and
+`isolated.fork`, in both CLI and MCP options, reflect the pinned isolated
+provider release instead, with a `reason` when unsupported. Only Codex reports
+them as unsupported.
 
 `start` and `continue` return:
 
@@ -1041,19 +1073,21 @@ al dispatch fork "$handle" --from-invocation "$id" --prompt "Review the tests."
   after upgrading to establish a checkpoint for an older conversation.
   The latest confirmed completion stays available while the handle is
   retained. Older checkpoints follow normal evidence retention.
-- Forks accept no settings overrides. They inherit the provider, model and
-  reasoning settings, skill allowlist, session MCP definitions, depth cap,
+- Forks accept no settings overrides. They inherit the provider, sandbox, model
+  and reasoning settings, skill allowlist, session MCP definitions, depth cap,
   original workspace and selected turn's working directory. An unset provider
   default stays unset. Current trust, availability and tighter depth limits
   still apply. A role or skill invocation belongs to its original request.
-  Isolated conversations cannot fork. Their history belongs to a separate
-  provider home and Agent Layer refuses to open it on the host.
+  CLI `--sandbox` only asserts the source's sandbox. See
+  [Continuation and forking](#continuation-and-forking) for isolated forks.
 - Children own their provider sessions, cancellation, usage, evidence and
   continuation history. They share the working tree, external services and
   account quota. Coordinate conflicting writes separately. Account limits and
-  prompt caching remain under provider control.
+  prompt caching remain under provider control. An isolated child has its own
+  empty workspace and session directory.
 - Check each agent's `fork.supported` and optional `fork.reason` in
-  `dispatch_options` or `al dispatch options`. This reports provider support,
+  `dispatch_options` or `al dispatch options`, or `isolated.fork` for an
+  isolated conversation. This reports provider support,
   not the health of any particular checkpoint. Agent Layer uses native
   operations only. There is no transcript replay or fallback to a fresh start.
 

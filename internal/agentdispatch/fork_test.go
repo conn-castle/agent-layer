@@ -120,10 +120,14 @@ printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s/%s/%s"}
 		{"handle": source.Name, "prompt": "x", "from_invocation_id": a.InvocationID},
 		{"handle": source.Name, "prompt": "x", "from_invocation_id": ""},
 		{"handle": source.Name, "prompt": "x", "model": "opus"},
+		{"handle": source.Name, "prompt": "x", "sandbox": "isolated"},
 	} {
 		if !callMCPTool(t, client, ToolFork, input).IsError {
 			t.Fatalf("accepted invalid fork %v", input)
 		}
+	}
+	if !callMCPTool(t, client, ToolContinue, map[string]any{"handle": source.Name, "prompt": "x", "sandbox": "host"}).IsError {
+		t.Fatal("MCP dispatch_continue accepted sandbox override")
 	}
 }
 
@@ -206,13 +210,25 @@ func TestForkChildWithoutProviderSessionCannotContinue(t *testing.T) {
 
 func TestForkRefusesIsolatedSource(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	_, session := terminalConversationForAsyncTest(t, root)
+	run, session := terminalConversationForAsyncTest(t, root)
 	session.Sandbox = SandboxIsolated
 	mustNoErr(t, persistSession(root, session))
+	_, err := updateRunEvidence(run.Dir, func(r *RunRecord) error { r.Sandbox = SandboxIsolated; return nil })
+	mustNoErr(t, err)
+	// A sandbox mismatch (exit 64) wins over isolated Codex being single-turn (exit 69).
 	var out bytes.Buffer
-	err := Fork(ForkOptions{Root: root, Handle: session.Name, Prompt: "x", Stdout: &out})
-	if err == nil || !strings.Contains(err.Error(), "isolated") || out.Len() != 0 {
-		t.Fatalf("isolated fork: %v %s", err, out.String())
+	for sandbox, code := range map[string]int{SandboxHost: ExitUsage, SandboxIsolated: ExitUnavailable} {
+		requireDispatchExitCode(t, Fork(ForkOptions{Root: root, Handle: session.Name, Sandbox: sandbox, Prompt: "x", Stdout: &out}), code)
+		requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: session.Name, Sandbox: sandbox, Prompt: "x", Stdout: &out}), code)
+	}
+	requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name, Stdout: &out}), ExitUnavailable)
+	client := newMCPTestSession(t, newMCPTestTools(root, os.Environ()...))
+	for _, tool := range []string{ToolFork, ToolContinue} {
+		res := callMCPTool(t, client, tool, map[string]any{"handle": session.Name, "prompt": "x"})
+		raw, _ := json.Marshal(res.StructuredContent)
+		if !res.IsError || !strings.Contains(string(raw), `"exit_code":69`) || out.Len() != 0 {
+			t.Fatalf("MCP %s on isolated Codex = isError:%v structured:%s stdout:%s", tool, res.IsError, raw, out.String())
+		}
 	}
 }
 
@@ -357,9 +373,24 @@ func TestForkReadsNativeCheckpoints(t *testing.T) {
 		`{"type":"assistant","prompt_index":1}` + "\n": -1,
 	} {
 		writeTestFile(t, history, lines, 0o600)
-		if got, err := grokPromptIndex(env, "/work", grokChildID); (err == nil) != (want >= 0) || (err == nil && got != want) {
+		if got, err := grokPromptIndex(providerCommand{Env: env}, "/work", grokChildID); (err == nil) != (want >= 0) || (err == nil && got != want) {
 			t.Fatalf("Grok prompt index after %q: %d, want %d (%v)", lines, got, want, err)
 		}
+	}
+	// Host Grok allows a symlinked session directory while still rejecting a symlinked history file.
+	linkHome := t.TempDir()
+	realSession := filepath.Join(t.TempDir(), grokChildID)
+	writeTestFile(t, filepath.Join(realSession, "chat_history.jsonl"), `{"type":"user","prompt_index":4}`+"\n", 0o600)
+	linkParent := filepath.Join(linkHome, "sessions", "%2Fwork")
+	mustNoErr(t, os.MkdirAll(linkParent, 0o700))
+	mustNoErr(t, os.Symlink(realSession, filepath.Join(linkParent, grokChildID)))
+	if got, err := grokPromptIndex(providerCommand{Env: []string{"GROK_HOME=" + linkHome}}, "/work", grokChildID); err != nil || got != 4 {
+		t.Fatalf("symlinked host Grok session dir = %d, %v", got, err)
+	}
+	mustNoErr(t, os.Remove(filepath.Join(realSession, "chat_history.jsonl")))
+	mustNoErr(t, os.Symlink(history, filepath.Join(realSession, "chat_history.jsonl")))
+	if _, err := grokPromptIndex(providerCommand{Env: []string{"GROK_HOME=" + linkHome}}, "/work", grokChildID); err == nil {
+		t.Fatal("host Grok accepted symlinked chat_history.jsonl")
 	}
 }
 

@@ -198,6 +198,7 @@ al dispatch continue [--reservation <invocation-id>] [<handle>] \
   (--prompt <text> | --prompt-file <path>)
 
 al dispatch fork <handle> [--from-invocation <invocation-id>] \
+  [--sandbox host|isolated] \
   (--prompt <text> | --prompt-file <path>)
 
 al dispatch cancel <handle-or-invocation-id>
@@ -244,14 +245,14 @@ Restrict which effective skills a conversation loads without modifying shared ch
 All five agents support `al dispatch start --sandbox isolated` on macOS and Linux. The default, `--sandbox host`, needs no Docker. The flag is CLI-only and rejects empty values. MCP `dispatch_start` always uses the host.
 
 - Run a local Docker daemon and sign in with a provider subscription. Agent Layer rejects `tcp://` and `ssh://` in `DOCKER_HOST`, API keys, custom endpoints and expired or nearly expired logins.
-- Check `al dispatch options` for `sandboxes.host` and `sandboxes.isolated`. Each reports `supported` and a `reason` if unavailable. The isolated check covers only the Docker daemon. MCP `dispatch_options` omits `sandboxes`.
+- Check `al dispatch options` for `sandboxes.host` and `sandboxes.isolated`. Each reports `supported` and a `reason` if unavailable. The isolated check covers only the Docker daemon. MCP `dispatch_options` omits `sandboxes`. Both report each agent's `isolated.continue` and `isolated.fork` support, based on the pinned isolated provider rather than the host CLI.
 - First use downloads and verifies the pinned provider CLI and builds a local image. Only the short-lived login reaches the temporary home.
 
 The container starts with an empty workspace and no network. A host proxy allows HTTPS only to the provider's API host. The repository, host home and environment stay outside. Built-in tools, project approvals, instructions, memory and hooks are disabled. Only skills named with `--allow-skill` are available.
 
 **Only attach trusted servers with `--mcp-config`.** Their tools are the only ones available, and the servers run on the host.
 
-CLI and MCP continuations keep the original sandbox. An optional `--sandbox` on `continue` rejects a mismatch. Claude, Antigravity, Grok and Muse persist conversation history on the host. Codex is single-turn, so start a new conversation instead of continuing. Isolated conversations cannot fork.
+CLI and MCP continuations and forks keep the original sandbox. An optional `--sandbox` on `continue` or `fork` rejects a mismatch with exit code 64. Claude, Antigravity, Grok and Muse persist conversation history on the host and fork it into a separate directory for each child, so a fork never sees later parent or sibling turns. A conversation started before an upgrade needs another completed turn before it can fork. Codex is single-turn, so `continue` and `fork` fail with exit code 69. Start a new conversation instead.
 
 ### Subscription quota
 
@@ -390,7 +391,7 @@ al dispatch fork "$handle" --from-invocation "$id" --prompt "Look for regression
 al dispatch fork "$handle" --from-invocation "$id" --prompt "Review the documentation."
 ```
 
-Check `fork.supported` and `fork.reason` in the agent's options. The source needs a recorded checkpoint, so complete a turn after upgrading. No overrides are accepted. The child inherits the provider, model, reasoning effort, skill allowlist, session MCP servers, depth cap, workspace and working directory. Children share files and account quota. Prompt caching depends on the provider. Muse creates children from a given source one at a time, then runs their prompts independently. See the [provider benchmarks](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#fork-measurements).
+Check `fork.supported` and `fork.reason` in the agent's options, or `isolated.fork` for an isolated conversation. The source needs a recorded checkpoint, so complete a turn after upgrading. No overrides are accepted. The child inherits the provider, sandbox, model, reasoning effort, skill allowlist, session MCP servers, depth cap, workspace and working directory. Host children share files and account quota. Isolated children share only the quota. Prompt caching depends on the provider. Muse creates children from a given source one at a time, then runs their prompts independently. See the [provider benchmarks](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#fork-measurements).
 
 ### Linked Git worktrees
 

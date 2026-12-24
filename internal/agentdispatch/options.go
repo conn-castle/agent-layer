@@ -72,18 +72,26 @@ type ReadinessOption struct {
 	Fix    string `json:"fix,omitempty"`
 }
 
+// IsolatedCapabilities reports per-provider isolated lifecycle support derived
+// from pinned isolated provider releases rather than host CLI versions.
+type IsolatedCapabilities struct {
+	Continue CapabilityOption `json:"continue"`
+	Fork     CapabilityOption `json:"fork"`
+}
+
 // AgentOption describes one selectable provider and its optional overrides.
 type AgentOption struct {
-	Fork              CapabilityOption `json:"fork"`
-	Agent             string           `json:"agent"`
-	Available         bool             `json:"available"`
-	UnavailableReason string           `json:"unavailable_reason,omitempty"`
-	Model             FieldOption      `json:"model"`
-	ReasoningEffort   FieldOption      `json:"reasoning_effort"`
-	SessionMCPServers CapabilityOption `json:"session_mcp_servers"`
-	SessionSkills     CapabilityOption `json:"session_skills"`
-	SubscriptionQuota CapabilityOption `json:"subscription_quota"`
-	Pricing           PricingOption    `json:"pricing"`
+	Fork              CapabilityOption     `json:"fork"`
+	Isolated          IsolatedCapabilities `json:"isolated"`
+	Agent             string               `json:"agent"`
+	Available         bool                 `json:"available"`
+	UnavailableReason string               `json:"unavailable_reason,omitempty"`
+	Model             FieldOption          `json:"model"`
+	ReasoningEffort   FieldOption          `json:"reasoning_effort"`
+	SessionMCPServers CapabilityOption     `json:"session_mcp_servers"`
+	SessionSkills     CapabilityOption     `json:"session_skills"`
+	SubscriptionQuota CapabilityOption     `json:"subscription_quota"`
+	Pricing           PricingOption        `json:"pricing"`
 	// LinkedWorktreeTrust is present only for enabled Codex.
 	LinkedWorktreeTrust *ReadinessOption `json:"linked_worktree_trust,omitempty"`
 }
@@ -224,6 +232,7 @@ func buildTargetOptions(cfg config.Config, discovery agentoptions.DiscoveryReque
 			result[i] = AgentOption{
 				Agent:             target.Name,
 				Fork:              forkCapability(target.Name, installed),
+				Isolated:          isolatedCapabilities(target.Name),
 				Available:         available,
 				UnavailableReason: reason,
 				Model:             fieldOptionWithDiscovery(cfg, target, agentoptions.KindModel, fieldDiscovery),

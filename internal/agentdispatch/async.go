@@ -145,8 +145,8 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	// Skip for already-claimed or expired reservations so startReservation
 	// returns ExitReservationAlreadyStarted / ExitReservationExpired, and
 	// validate any linked worktree first so stale worktrees preserve ExitUnavailable.
-	skipEarlySkillInventoryCheck := resolvedReservation != nil && (resolvedReservation.State != dispatchStateReserved ||
-		(resolvedReservation.ReservationExpiresAt != nil && !time.Now().UTC().Before(*resolvedReservation.ReservationExpiresAt)))
+	skipEarlySkillInventoryCheck := source != nil || (resolvedReservation != nil && (resolvedReservation.State != dispatchStateReserved ||
+		(resolvedReservation.ReservationExpiresAt != nil && !time.Now().UTC().Before(*resolvedReservation.ReservationExpiresAt))))
 	if !skipEarlySkillInventoryCheck && allowedSkills != nil && len(*allowedSkills) > 0 && opts.Root != "" {
 		workspaceRoot, _, wsErr := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
 		if wsErr != nil {
@@ -184,6 +184,7 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	}
 	explicitCap := minPositive(depthState.MaxDepth, requestedMaxDepth)
 	runOpts := opts.runOptions(promptText, sessionMCP, allowedSkills)
+	runOpts.RequireKnownSessionSkills = source == nil
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
 	runOpts.Env = env
@@ -192,17 +193,19 @@ func startConversation(opts StartOptions, source *forkSource) error {
 		return err
 	}
 	mode := dispatchModeFresh
-	var preserve string
+	var preserve, preserveRun string
 	if source != nil {
-		if capability := forkCapability(target.Name, version); !capability.Supported {
+		// Fork already checked an isolated source against its pinned provider.
+		if capability := forkCapability(target.Name, version); sandbox != SandboxIsolated && !capability.Supported {
 			return exitError(ExitUnavailable, capability.Reason)
 		}
 		mode = dispatchModeFork
 		preserve = source.Handle
+		preserveRun = source.InvocationID
 	}
 	workerCap := clampExplicitCap(project.Config, explicitCap)
 	retention := config.DispatchSessionRetention(project.Config)
-	if err := pruneDispatchEvidenceExcept(opts.Root, time.Now(), retention, preserve); err != nil {
+	if err := pruneDispatchEvidenceExcept(opts.Root, time.Now(), retention, preserve, preserveRun); err != nil {
 		return err
 	}
 	isolatedHomeID, err := newIsolatedHomeID(opts.Sandbox)
@@ -243,6 +246,16 @@ func startConversation(opts StartOptions, source *forkSource) error {
 	session.IsolatedHomeID = isolatedHomeID
 	if err := persistSession(opts.Root, session); err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err)
+	}
+	// Seed only after the child run and session durably own isolatedHomeID so
+	// an abrupt launcher kill mid-copy leaves a retention-reclaimable owner.
+	if source != nil && sandbox == SandboxIsolated {
+		if err := seedIsolatedSessionDir(opts.Context, opts.Root, isolatedHomeID, filepathForRun(opts.Root, source.InvocationID)); err != nil {
+			return errors.Join(
+				finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err),
+				removeIsolatedSessionDir(opts.Root, isolatedHomeID),
+			)
+		}
 	}
 	request := workerRequest{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir,
@@ -345,6 +358,9 @@ func Continue(opts ContinueOptions) error {
 		if capErr := checkDispatchStateAllowed(opts.Root, depthState, session.MaxDepth); capErr != nil {
 			return capErr
 		}
+		if sandboxErr := validateSandboxAssertion(opts.Sandbox, session, "continued"); sandboxErr != nil {
+			return sandboxErr
+		}
 		pending, hasPending, settleErr := settlePendingContinuationReservationLocked(opts.Root, &session, now)
 		if settleErr != nil {
 			return settleErr
@@ -363,9 +379,6 @@ func Continue(opts ContinueOptions) error {
 		return err
 	}
 	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
-		return err
-	}
-	if err := validateContinuationSandbox(opts.Sandbox, session); err != nil {
 		return err
 	}
 	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)
@@ -543,6 +556,9 @@ func publishInvocation(ctx context.Context, root string, run *dispatchRun, sessi
 func failBeforePublication(root string, run *dispatchRun, session Session, cause error) error {
 	failure := finishDispatchFailure(dispatchExecution{Root: root, Run: run, Session: session}, errors.Join(cause, removeWorkerRequest(run.Dir)))
 	if run.Record.PreviousRunID == "" {
+		if run.Record.Sandbox == SandboxIsolated && run.Record.IsolatedHomeID != "" {
+			failure = errors.Join(failure, removeIsolatedSessionDir(root, run.Record.IsolatedHomeID))
+		}
 		return failure
 	}
 	restoreErr := restorePreviousInvocation(root, session.Name, run.Record.ID, run.Record.PreviousRunID)

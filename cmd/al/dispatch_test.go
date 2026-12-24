@@ -141,7 +141,9 @@ func TestDispatchSandboxFlagValidation(t *testing.T) {
 		// An explicitly empty value (such as an unset shell variable) never falls back to host.
 		{[]string{"start", "--agent", "codex", "--sandbox=", "--prompt", "Review"}, "--sandbox cannot be empty"},
 		{[]string{"continue", "missing", "--sandbox=", "--prompt", "Review"}, "--sandbox cannot be empty"},
+		{[]string{"fork", "missing", "--sandbox=", "--prompt", "Review"}, "--sandbox cannot be empty"},
 		{[]string{"start", "--agent", "codex", "--sandbox=vm", "--prompt", "Review"}, `invalid sandbox "vm"`},
+		{[]string{"fork", "missing", "--sandbox=vm", "--prompt", "Review"}, `invalid sandbox "vm"`},
 	} {
 		_, stderr, code := runDispatchCLI(t, tc.args...)
 		if code != agentdispatch.ExitUsage || !strings.Contains(stderr, tc.want) {

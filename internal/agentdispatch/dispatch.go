@@ -72,15 +72,30 @@ func executeDispatch(request dispatchExecution) error {
 	if compatErr != nil {
 		return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitUnavailable, compatErr.Error())})
 	}
+	effectiveWorkDir := request.WorkDir
+	if effectiveWorkDir == "" {
+		effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
+	}
 	session := request.Session
 	sessionMCP := session.SessionMCPServers
 	assignID := (request.Mode == dispatchModeFresh && callerAssignsSessionID(request.Target.Name)) || (request.Mode == dispatchModeFork && request.Target.Name == AgentClaude)
 	separateFork := request.Run.Record.usesForkHost()
+	var (
+		isolatedImg  isolatedImage
+		isolatedCred quota.IsolatedCredential
+	)
+	if separateFork && request.Run.Record.Sandbox == SandboxIsolated {
+		var provErr error
+		isolatedImg, provErr = provisionIsolatedImage(request.Root, request.Run.Record.ID, request.Target.Name, request.ALVersion, request.Env)
+		if provErr != nil {
+			return finishDispatchFailure(request, provErr)
+		}
+	}
 	if assignID || separateFork {
 		var id string
 		var err error
 		if separateFork {
-			id, err = materializeFork(request)
+			id, err = materializeFork(request, isolatedImg)
 			request.Mode = dispatchModeResume
 		} else {
 			id, err = newUUID()
@@ -106,6 +121,24 @@ func executeDispatch(request dispatchExecution) error {
 			return wrapExitError(ExitTargetFailure, "write dispatch compatibility warning", err)
 		}
 	}
+	if request.Run.Record.Sandbox == SandboxIsolated {
+		var provErr error
+		if isolatedImg.ImageID == "" {
+			isolatedImg, provErr = provisionIsolatedImage(request.Root, request.Run.Record.ID, request.Target.Name, request.ALVersion, request.Env)
+			if provErr != nil {
+				return finishDispatchFailure(request, provErr)
+			}
+		}
+		// Select the stripped credential after image provisioning and any fork
+		// host so token freshness is checked immediately before container launch.
+		isolatedCred, provErr = selectIsolatedRunCredential(
+			request.Root, request.Run.Record.ID, request.Target.Name,
+			request.Project, effectiveWorkDir, request.Env, request.Model,
+		)
+		if provErr != nil {
+			return finishDispatchFailure(request, provErr)
+		}
+	}
 
 	persist := func(id string) error {
 		if request.Mode == dispatchModeResume && id != session.ProviderSessionID {
@@ -127,25 +160,6 @@ func executeDispatch(request dispatchExecution) error {
 		updated.SessionMCPServers = sessionMCP
 		session = updated
 		return nil
-	}
-
-	effectiveWorkDir := request.WorkDir
-	if effectiveWorkDir == "" {
-		effectiveWorkDir = request.Project.EffectiveWorkspaceRoot()
-	}
-	var (
-		isolatedImg  isolatedImage
-		isolatedCred quota.IsolatedCredential
-	)
-	if request.Run.Record.Sandbox == SandboxIsolated {
-		var provErr error
-		isolatedImg, isolatedCred, provErr = provisionIsolatedRun(
-			request.Root, request.Run.Record.ID, request.Target.Name, request.ALVersion,
-			request.Project, effectiveWorkDir, request.Env, request.Model,
-		)
-		if provErr != nil {
-			return finishDispatchFailure(request, provErr)
-		}
 	}
 
 	// Isolated Muse approves session MCP tools through its in-container hook.
