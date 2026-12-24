@@ -164,21 +164,18 @@ func TestMCPDiscoveryStopsLingeringStdioServer(t *testing.T) {
 		// late that is. Without the record, the discovery timeout stops the server.
 		records := []string{pidFile + ".eof", pidFile + ".term"}
 		mcpStdioShutdownGrace = func() <-chan time.Time {
-			ended, record := make(chan time.Time), records[0]
+			record := records[0]
 			records = records[1:]
-			go func() {
-				defer close(ended)
-				for ; t.Context().Err() == nil; time.Sleep(5 * time.Millisecond) {
-					if _, err := os.Stat(record); err == nil {
-						return
-					}
-				}
-			}()
-			return ended
+			return stdioFixtureRecorded(t, record)
 		}
-		start := time.Now()
+		realStart := startOwnedProcess
+		t.Cleanup(func() { startOwnedProcess = realStart })
+		var stopErr error
+		startOwnedProcess = func(ctx context.Context, cmd *exec.Cmd) (func() error, error) {
+			wait, err := realStart(ctx, cmd)
+			return func() error { stopErr = wait(); return stopErr }, err
+		}
 		got := (&RealConnector{}).ConnectAndDiscover(context.Background(), server)
-		elapsed := time.Since(start)
 		if got.Error != nil || len(got.Tools) != 1 {
 			t.Fatalf("successful discovery lost: %+v", got)
 		}
@@ -188,14 +185,15 @@ func TestMCPDiscoveryStopsLingeringStdioServer(t *testing.T) {
 		if len(records) != 0 {
 			t.Fatalf("server stopped without a grace for %v", records)
 		}
-		if elapsed >= mcpDiscoveryTimeout {
-			t.Fatal("the discovery timeout, not the second grace, stopped the server")
+		// The discovery timeout would report DeadlineExceeded instead.
+		if !errors.Is(stopErr, context.Canceled) {
+			t.Fatalf("the second grace did not stop the server: %v", stopErr)
 		}
 		assertStdioFixtureStopped(t, pidFile)
 	})
 	t.Run("cancel-during-grace", func(t *testing.T) {
 		// This grace never ends, so only cancellation can stop the server.
-		graceStarted := make(chan struct{})
+		graceStarted := make(chan time.Time)
 		mcpStdioShutdownGrace = func() <-chan time.Time {
 			close(graceStarted)
 			return nil
@@ -205,10 +203,12 @@ func TestMCPDiscoveryStopsLingeringStdioServer(t *testing.T) {
 		defer cancel()
 		result := make(chan DiscoveryResult, 1)
 		go func() { result <- (&RealConnector{}).ConnectAndDiscover(ctx, server) }()
-		select {
-		case <-graceStarted:
-		case got := <-result:
-			t.Fatalf("discovery returned without a shutdown grace: %+v", got)
+		for _, ready := range []<-chan time.Time{graceStarted, stdioFixtureRecorded(t, pidFile+".eof")} {
+			select {
+			case <-ready:
+			case got := <-result:
+				t.Fatalf("discovery returned before cancellation: %+v", got)
+			}
 		}
 		cancel()
 		select {
@@ -238,6 +238,20 @@ func TestMCPDiscoveryReportsStdioCleanupFailure(t *testing.T) {
 	if !errors.As(got.Error, &cleanupErr) {
 		t.Fatalf("cleanup failure hidden behind catalog: %+v", got)
 	}
+}
+
+// stdioFixtureRecorded closes its channel once path exists or the test ends.
+func stdioFixtureRecorded(t *testing.T, path string) <-chan time.Time {
+	recorded := make(chan time.Time)
+	go func() {
+		defer close(recorded)
+		for ; t.Context().Err() == nil; time.Sleep(5 * time.Millisecond) {
+			if _, err := os.Stat(path); err == nil {
+				return
+			}
+		}
+	}()
+	return recorded
 }
 
 func assertStdioFixtureStopped(t *testing.T, pidFile string) {
