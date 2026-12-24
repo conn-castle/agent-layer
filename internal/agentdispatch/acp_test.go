@@ -273,8 +273,8 @@ func TestACPIsolatedPermissionPolicy(t *testing.T) {
 		{"grok search_tool carrying a command", AgentGrok, acpPermissionTool{Kind: "search", Name: "search_tool", RawInput: map[string]any{"command": "ls"}}, false},
 		{"antigravity attached eager MCP tool", AgentAntigravity, acpPermissionTool{Kind: "other", Name: "mcp_demo_read"}, true},
 		{"antigravity attached MCP bridge call", AgentAntigravity, agyCall("execute", "demo"), true},
-		{"antigravity attached MCP list_resources execute", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "list_resources", RawInput: map[string]any{"ServerName": "demo"}}, true},
-		{"antigravity attached MCP read_resource execute", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "read_resource", RawInput: map[string]any{"ServerName": "demo", "Uri": "file:///x"}}, true},
+		{"antigravity attached MCP list_resources execute", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "list_resources", RawInput: map[string]any{"ServerName": "demo"}}, false},
+		{"antigravity attached MCP read_resource execute", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "read_resource", RawInput: map[string]any{"ServerName": "demo", "Uri": "file:///x"}}, false},
 		{"antigravity project MCP bridge call", AgentAntigravity, agyCall("execute", "agent-layer"), false},
 		{"antigravity project MCP list_resources execute", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "list_resources", RawInput: map[string]any{"ServerName": "agent-layer"}}, false},
 		{"antigravity bridge call carrying a command", AgentAntigravity, acpPermissionTool{Kind: "execute", Name: "call_mcp_tool", RawInput: map[string]any{"ServerName": "demo", "CommandLine": "rm -rf /"}}, false},
@@ -751,6 +751,55 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 		SessionMCPServers: []string{"wf"},
 	}, grokMerged) {
 		t.Fatal("Grok cached RawInput was dropped when Args arrived on update/permission request")
+	}
+
+	// Split tool_call update -> session/request_permission callbacks must deny
+	// conflicting server identities across Args/RawInput and preserve non-string
+	// command evidence across cache trimming.
+	for _, tc := range []struct {
+		name      string
+		update    map[string]any
+		reqTool   map[string]any
+		wantAllow bool
+	}{
+		{"cached_args_vs_request_unknown", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-1", "name": "call_mcp_tool", "kind": "execute", "args": map[string]any{"ServerName": "wf"}}, map[string]any{"toolCallId": "tc-1", "name": "call_mcp_tool", "kind": "execute", "rawInput": map[string]any{"ServerName": "unknown"}}, false},
+		{"cached_args_vs_request_project_in_none", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-2", "name": "call_mcp_tool", "kind": "execute", "args": map[string]any{"ServerName": "wf"}}, map[string]any{"toolCallId": "tc-2", "name": "call_mcp_tool", "kind": "execute", "rawInput": map[string]any{"ServerName": "agent-layer"}}, false},
+		{"cached_non_string_command_id_only", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-3", "name": "call_mcp_tool", "kind": "execute", "rawInput": map[string]any{"ServerName": "wf", "command": []any{"rm", "-rf", "/"}}}, map[string]any{"toolCallId": "tc-3"}, false},
+		{"cached_valid_execute_bridge_id_only", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-4", "name": "call_mcp_tool", "kind": "execute", "rawInput": map[string]any{"Arguments": map[string]any{}, "ServerName": "wf", "ToolName": "ping"}}, map[string]any{"toolCallId": "tc-4"}, true},
+	} {
+		stdin := new(acpRecordingWriter)
+		client := &acpClient{
+			stdin:    stdin,
+			provider: AgentAntigravity,
+			cfg: acpLaunchConfig{
+				ApprovalsMode:     config.ApprovalModeNone,
+				ProjectMCPServers: []string{"agent-layer"},
+				SessionMCPServers: []string{"wf"},
+			},
+			consume: func(providerEvent) error { return nil },
+		}
+		updateRaw, err := json.Marshal(map[string]any{"sessionId": "s-split", "update": tc.update})
+		mustNoErr(t, err)
+		mustNoErr(t, client.handleSessionUpdate(updateRaw))
+		reqRaw, err := json.Marshal(map[string]any{
+			"sessionId": "s-split",
+			"toolCall":  tc.reqTool,
+			"options": []map[string]any{
+				{"optionId": "allow", "kind": "allow_once"},
+				{"optionId": "deny", "kind": "reject_once"},
+			},
+		})
+		mustNoErr(t, err)
+		mustNoErr(t, client.handleAgentRequest(acpJSONRPCMessage{
+			JSONRPC: "2.0", ID: json.RawMessage("1"), Method: acpMethodRequestPerm, Params: reqRaw,
+		}))
+		wantOpt := `"optionId":"deny"`
+		if tc.wantAllow {
+			wantOpt = `"optionId":"allow"`
+		}
+		if !strings.Contains(stdin.String(), wantOpt) {
+			t.Errorf("%s: reply = %s, want %s", tc.name, stdin.String(), wantOpt)
+		}
 	}
 
 	root := t.TempDir()

@@ -114,20 +114,38 @@ func pickAuthToolFields(src map[string]any) map[string]any {
 		ensureDst()
 		dst["variant"] = val
 	}
-	for _, key := range []string{jsonCommandKey, "CommandLine", jsonCmdKey, "tool_name", "ServerName", "serverName"} {
-		if val, ok := src[key].(string); ok && val != "" {
+	if val, ok := src["tool_name"].(string); ok && val != "" {
+		ensureDst()
+		dst["tool_name"] = val
+	}
+	for _, key := range []string{jsonCommandKey, "CommandLine", jsonCmdKey} {
+		if kept, ok := pickAuthCommandField(src, key); ok {
 			ensureDst()
-			dst[key] = val
+			dst[key] = kept
+		}
+	}
+	for _, key := range []string{"ServerName", "serverName"} {
+		val, ok := src[key]
+		if !ok || val == nil {
+			continue
+		}
+		ensureDst()
+		if s, isStr := val.(string); isStr {
+			dst[key] = s
+		} else {
+			// Preserve presence of a non-string server field without retaining
+			// large arbitrary payloads in the tool-call cache.
+			dst[key] = true
 		}
 	}
 	if nested, ok := src["tool_input"].(map[string]any); ok {
 		var nestedDst map[string]any
 		for _, key := range []string{jsonCommandKey, jsonCmdKey} {
-			if val, ok := nested[key].(string); ok && val != "" {
+			if kept, ok := pickAuthCommandField(nested, key); ok {
 				if nestedDst == nil {
 					nestedDst = make(map[string]any, 2)
 				}
-				nestedDst[key] = val
+				nestedDst[key] = kept
 			}
 		}
 		if len(nestedDst) > 0 {
@@ -136,6 +154,23 @@ func pickAuthToolFields(src map[string]any) map[string]any {
 		}
 	}
 	return dst
+}
+
+// pickAuthCommandField extracts a non-blank string command or a bounded
+// sentinel (true) for non-string command values so cache trimming never drops
+// evidence of an invalid command payload.
+func pickAuthCommandField(src map[string]any, key string) (any, bool) {
+	val, ok := src[key]
+	if !ok || val == nil {
+		return nil, false
+	}
+	if s, isStr := val.(string); isStr {
+		if strings.TrimSpace(s) == "" {
+			return nil, false
+		}
+		return s, true
+	}
+	return true, true
 }
 
 func acpToolLabel(tool acpPermissionTool) string {
@@ -290,9 +325,10 @@ func acpShouldApproveIsolatedTool(provider string, cfg acpLaunchConfig, tool acp
 	mcpKind := kind == "" || kind == acpKindOther || kind == acpKindMCP
 	if provider == AgentGrok && strings.EqualFold(strings.TrimSpace(tool.Name), "search_tool") {
 		variant, present := tool.RawInput["variant"]
-		return (mcpKind || kind == "search") && (!present || variant == "SearchTool") && !hasACPExecuteCommand(tool)
+		return (mcpKind || kind == "search") && (!present || variant == "SearchTool") && extractACPExecuteCommand(tool) == ""
 	}
-	if !mcpKind && !isAntigravityMCPBridgeExecute(provider, kind, tool) {
+	bridge := tool.Name == "call_mcp_tool" && isAntigravityMCPBridgeExecute(provider, kind, tool)
+	if !mcpKind && !bridge {
 		return false
 	}
 	server, ok := extractACPMCPServerName(provider, tool, cfg.SessionMCPServers, nil)
@@ -338,19 +374,27 @@ func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionSer
 
 	case AgentAntigravity:
 		// Lazy MCP bridge tools carry ServerName in args / rawInput.
+		// Deny conflicting, blank, or non-string server identities across maps.
 		if isAntigravityMCPBridgeTool(tool.Name) {
+			var found string
 			for _, m := range []map[string]any{tool.Args, tool.RawInput} {
 				if m == nil {
 					continue
 				}
-				if srv, ok := m["ServerName"].(string); ok && strings.TrimSpace(srv) != "" {
-					return strings.TrimSpace(srv), true
-				}
-				if srv, ok := m["serverName"].(string); ok && strings.TrimSpace(srv) != "" {
-					return strings.TrimSpace(srv), true
+				for _, key := range []string{"ServerName", "serverName"} {
+					val, ok := m[key]
+					if !ok || val == nil {
+						continue
+					}
+					srv, isStr := val.(string)
+					trimmed := strings.TrimSpace(srv)
+					if !isStr || trimmed == "" || (found != "" && found != trimmed) {
+						return "", true
+					}
+					found = trimmed
 				}
 			}
-			return "", true
+			return found, true
 		}
 		// Eager MCP tools are named mcp_<server>_<tool> in structured tool.Name
 		// (Antigravity normalizes hyphens to underscores in tool names).
