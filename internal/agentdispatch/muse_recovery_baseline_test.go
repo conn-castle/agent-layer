@@ -236,10 +236,13 @@ func TestMuseRecoveryBaselineRetryFailureKeepsEarlierTimeout(t *testing.T) {
 	t.Parallel()
 	path, attempts := writeMuseBaselineHost(t, museHostHangs, museHostExitsEarly)
 	_, err := readTestMuseBaseline(path, museBaselineRead{attempts: museBaselineAttempts, timeout: museAnswerTimeout})
-	if err == nil || !errors.Is(err, io.EOF) || attempts() != 2 {
+	// The host can exit before we write initialize (EPIPE) or while we await its reply (EOF).
+	if (!errors.Is(err, io.EOF) && !errors.Is(err, syscall.EPIPE)) || attempts() != 2 {
 		t.Fatalf("error = %v, attempts = %d", err, attempts())
 	}
-	if message := err.Error(); !strings.HasPrefix(message, "muse serve stopped before answering initialize after ") || !strings.HasSuffix(message, stderrSuffix(path, "host crashed")+" (after attempt 1 timed out waiting for initialize)") {
+	if message := err.Error(); !strings.HasPrefix(message, "muse serve stopped before answering initialize after ") ||
+		!strings.Contains(message, "(exit status 3): ") ||
+		!strings.HasSuffix(message, stderrSuffix(path, "host crashed")+" (after attempt 1 timed out waiting for initialize)") {
 		t.Fatalf("error = %q", message)
 	}
 }
