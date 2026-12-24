@@ -1085,11 +1085,11 @@ func prepareIsolatedMuseForkDataDir(ctx context.Context, runDir, sessionDir stri
 }
 
 // syncIsolatedMuseForkSessions stages and verifies the sessions/ subtree
-// written by the offline Muse fork helper before atomically swapping it into
-// sessionDir, discarding .fork-staging, session-index.db, and local tracing.
-func syncIsolatedMuseForkSessions(forkDataDir, sessionDir string) error {
-	parent := filepath.Dir(sessionDir)
-	stage, err := os.MkdirTemp(parent, ".muse-fork-sessions-*")
+// written by the offline Muse fork helper under the retention-managed runDir
+// before swapping it into sessionDir, discarding .fork-staging,
+// session-index.db, and local tracing.
+func syncIsolatedMuseForkSessions(runDir, forkDataDir, sessionDir string) error {
+	stage, err := os.MkdirTemp(runDir, ".muse-fork-sessions-*")
 	if err != nil {
 		return wrapExitError(ExitConfig, "create isolated Muse session staging directory", err)
 	}
@@ -1102,7 +1102,7 @@ func syncIsolatedMuseForkSessions(forkDataDir, sessionDir string) error {
 	if err := copyIsolatedSubtree(context.Background(), forkDataDir, stage, "sessions"); err != nil {
 		return wrapExitError(ExitConfig, "copy isolated Muse fork result sessions", err)
 	}
-	backupDir, err := os.MkdirTemp(parent, ".muse-fork-backup-*")
+	backupDir, err := os.MkdirTemp(runDir, ".muse-fork-backup-*")
 	if err != nil {
 		return wrapExitError(ExitConfig, "prepare isolated Muse session swap", err)
 	}

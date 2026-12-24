@@ -145,7 +145,7 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	}
 	cleanupForkData = true
 	if err == nil && forkDataDir != "" {
-		if syncErr := syncIsolatedMuseForkSessions(forkDataDir, forkSessionDir); syncErr != nil {
+		if syncErr := syncIsolatedMuseForkSessions(req.Run.Dir, forkDataDir, forkSessionDir); syncErr != nil {
 			id, err = "", syncErr
 		}
 	}
