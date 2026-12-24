@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -713,16 +714,42 @@ esac
 	// seeded sessions, and only the session directory outlives it.
 	require.Equal(t, "parent\n", readTestFile(t, filepath.Join(forkSessions, "parent")))
 	require.Equal(t, "child\n", readTestFile(t, filepath.Join(forkSessions, "child")))
-	require.NoDirExists(t, filepath.Join(forkRun.Dir, "muse-fork-data"))
+	require.NoDirExists(t, filepath.Join(forkSessions, ".fork-staging"))
+	leftovers, err := filepath.Glob(filepath.Join(forkRun.Dir, ".muse-fork-*"))
+	mustNoErr(t, err)
+	require.Empty(t, leftovers)
 
-	// A helper that swaps sessions/ for a symlink fails the fork and never
-	// becomes the session directory.
+	// A helper that swaps sessions/ for a symlink fails the fork without
+	// destroying the seeded session directory, and cleans up its staging dir.
 	writeTestFile(t, swapMarker, "1", 0o600)
 	swapRun, materializeSwap := fork()
+	swapSessions, err := ensureIsolatedSessionDir(root, swapRun.Record.IsolatedHomeID)
+	mustNoErr(t, err)
+	writeTestFile(t, filepath.Join(swapSessions, "parent"), "parent\n", 0o600)
 	_, err = materializeSwap()
-	require.ErrorContains(t, err, "left no sessions directory")
-	require.NoFileExists(t, filepath.Join(filepath.Dir(forkSessions), swapRun.Record.IsolatedHomeID))
+	require.ErrorContains(t, err, "symlink")
+	require.Equal(t, "parent\n", readTestFile(t, filepath.Join(swapSessions, "parent")))
+	_, statErr := os.Lstat(filepath.Join(swapSessions, "child"))
+	require.ErrorIs(t, statErr, fs.ErrNotExist)
+	leftovers, err = filepath.Glob(filepath.Join(swapRun.Dir, ".muse-fork-*"))
+	mustNoErr(t, err)
+	require.Empty(t, leftovers)
 	mustNoErr(t, os.Remove(swapMarker))
+
+	// A startup failure (fenced run) leaves the seeded session directory intact
+	// and cleans up its staging directory.
+	fencedRun, materializeFenced := fork()
+	fencedSessions, err := ensureIsolatedSessionDir(root, fencedRun.Record.IsolatedHomeID)
+	mustNoErr(t, err)
+	writeTestFile(t, filepath.Join(fencedSessions, "parent"), "parent\n", 0o600)
+	fencedRun.Record.LaunchFenced = true
+	mustNoErr(t, writeRunRecord(fencedRun.Dir, &fencedRun.Record))
+	_, err = materializeFenced()
+	require.ErrorContains(t, err, "fenced")
+	require.Equal(t, "parent\n", readTestFile(t, filepath.Join(fencedSessions, "parent")))
+	leftovers, err = filepath.Glob(filepath.Join(fencedRun.Dir, ".muse-fork-*"))
+	mustNoErr(t, err)
+	require.Empty(t, leftovers)
 
 	// Cancelling while the helper runs yields no child session and confirms
 	// termination only after the helper container is removed.

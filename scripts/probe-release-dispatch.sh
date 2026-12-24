@@ -69,6 +69,42 @@ probe_status=0
   options="$(al dispatch options)" || exit 20
   printf '%s\n' "${options}" > "${work_dir}/options.json"
 
+  isolated_reason=""
+  isolated_reason="$(python3 -c 'import json, sys
+iso = (json.load(sys.stdin).get("sandboxes") or {}).get("isolated") or {}
+if iso.get("supported") is True:
+    sys.exit(0)
+print(iso.get("reason") or "isolated sandbox unavailable")
+sys.exit(1)' < "${work_dir}/options.json")" || {
+    echo "ERROR: isolated sandbox is unavailable: ${isolated_reason}" >&2
+    exit 2
+  }
+
+  if [[ -n "${AL_ISOLATED_BRIDGE_BIN:-}" ]]; then
+    if [[ ! -f "${AL_ISOLATED_BRIDGE_BIN}" || ! -x "${AL_ISOLATED_BRIDGE_BIN}" ]]; then
+      echo "ERROR: AL_ISOLATED_BRIDGE_BIN=${AL_ISOLATED_BRIDGE_BIN} must name an executable regular file" >&2
+      exit 2
+    fi
+  else
+    host_goos="$(go env GOOS)" || exit 2
+    host_goarch="$(go env GOARCH)" || exit 2
+    docker_arch_raw="$(docker info --format '{{.Architecture}}')" || exit 2
+    case "${docker_arch_raw}" in
+      x86_64|amd64) docker_arch="amd64" ;;
+      aarch64|arm64) docker_arch="arm64" ;;
+      *)
+        echo "ERROR: unsupported Docker daemon architecture: ${docker_arch_raw}" >&2
+        exit 2
+        ;;
+    esac
+    if [[ "${host_goos}" != "linux" || "${host_goarch}" != "${docker_arch}" ]]; then
+      bridge_bin="${probe_bin_dir}/al-bridge-linux-${docker_arch}"
+      echo "Building scratch linux/${docker_arch} isolated bridge in ${bridge_bin}..."
+      CGO_ENABLED=0 GOOS=linux GOARCH="${docker_arch}" go build -o "${bridge_bin}" ./cmd/al || exit 2
+      export AL_ISOLATED_BRIDGE_BIN="${bridge_bin}"
+    fi
+  fi
+
   providers=()
   while IFS= read -r provider; do
     [[ -n "${provider}" ]] && providers+=("${provider}")
@@ -109,9 +145,18 @@ print(handle)' < "$1"
       if [[ "${step}" == start ]]; then
         set -- start --agent "${provider}" --prompt "Remember the code word ${code_word}. Reply with exactly release-probe-isolated. Do not use tools or modify files."
       else
+        local sup_rc=0
         python3 -c 'import json, sys
 agent = next(a for a in json.load(sys.stdin)["agents"] if a["agent"] == sys.argv[1])
-sys.exit(0 if agent["isolated"][sys.argv[2]]["supported"] is True else 1)' "${provider}" "${step}" < "${work_dir}/options.json" || continue
+sup = agent["isolated"][sys.argv[2]]["supported"]
+if not isinstance(sup, bool):
+    raise ValueError("non-boolean isolated capability")
+sys.exit(0 if sup else 10)' "${provider}" "${step}" < "${work_dir}/options.json" || sup_rc=$?
+        if [[ "${sup_rc}" -eq 10 ]]; then
+          continue
+        elif [[ "${sup_rc}" -ne 0 ]]; then
+          return 20
+        fi
         set -- "${step}" "${parent}" --prompt 'Reply with exactly the code word from my first message. Do not use tools or modify files.'
       fi
       launched="$(al dispatch "$@" --sandbox isolated)" || return 20
@@ -188,6 +233,12 @@ sys.exit(0 if agent["isolated"][sys.argv[2]]["supported"] is True else 1)' "${pr
   exit "${probe_failed}"
 ) || probe_status=$?
 
+# Pre-probe failures happen before any provider runs or projections change.
+if [[ "${probe_status}" -eq 2 ]]; then
+  rm -rf -- "${probe_bin_dir}" "${work_dir}"
+  exit 1
+fi
+
 # Only success or confirmed failures permit projection restoration and scratch cleanup.
 if [[ "${probe_status}" -ne 0 && "${probe_status}" -ne 1 ]]; then
   echo "Unsafe probe stop (exit ${probe_status}); scratch retained at ${probe_bin_dir} and work at ${work_dir}" >&2
@@ -205,7 +256,7 @@ rm -rf -- "${probe_bin_dir}"
 # Validate all probe artifacts against docs/RELEASE.md criteria and print markdown summary.
 eval_status=0
 python3 - "${root_dir}" "${work_dir}" "${probe_sha}" "${code_word}" <<'PY' || eval_status=$?
-import json, pathlib, re, sys
+import json, pathlib, re, subprocess, sys
 
 root = pathlib.Path(sys.argv[1])
 work = pathlib.Path(sys.argv[2])
@@ -214,11 +265,25 @@ code_word = sys.argv[4]
 options = json.loads((work / "options.json").read_text())
 versions = (work / "versions.txt").read_text().strip()
 
+run_bases = [root]
+try:
+    git_common = subprocess.check_output(
+        ["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        text=True, stderr=subprocess.DEVNULL,
+    ).strip()
+    if git_common:
+        common_root = pathlib.Path(git_common).parent
+        if common_root not in run_bases:
+            run_bases.append(common_root)
+except Exception:
+    pass
+
 def load_dispatch_record(inv_id):
-    for base in (root / ".agent-layer/state/runs", root / ".agent-layer/tmp/runs"):
-        p = base / inv_id / "dispatch.json"
-        if p.exists():
-            return json.loads(p.read_text()), base / inv_id
+    for base_root in run_bases:
+        for rel in (".agent-layer/state/runs", ".agent-layer/tmp/runs"):
+            p = base_root / rel / inv_id / "dispatch.json"
+            if p.exists():
+                return json.loads(p.read_text()), base_root / rel / inv_id
     return None, None
 
 def load_result_text(run_dir):
@@ -345,21 +410,48 @@ for agent in options["agents"]:
     # Isolated steps: the start returns its token; continue and fork return the
     # code word only the start prompt contained, which shows they remembered it.
     iso_cells, iso_errs, iso_answers = [], [], []
+    iso_start_sid = ""
     for step in ("start", "continue", "fork"):
-        if step != "start" and agent["isolated"][step]["supported"] is not True:
-            iso_cells.append("unsupported")
-            continue
+        if step != "start":
+            sup = ((agent.get("isolated") or {}).get(step) or {}).get("supported")
+            if sup is False:
+                iso_cells.append("unsupported")
+                continue
+            if sup is not True:
+                iso_cells.append("—")
+                iso_errs.append(f"isolated {step} capability missing")
+                continue
         launch_path, wait_path = pdir / f"isolated-{step}.json", pdir / f"wait-isolated-{step}.json"
         if not (launch_path.exists() and wait_path.exists()):
             iso_cells.append("—")
             iso_errs.append(f"isolated {step} missing")
             continue
         iso_id = json.loads(launch_path.read_text())["invocation_id"]
-        iso_ans = load_result_text(load_dispatch_record(iso_id)[1])
-        if json.loads(wait_path.read_text()).get("state") != "completed":
-            iso_errs.append(f"isolated {step} did not complete")
+        iso_wait = json.loads(wait_path.read_text())
+        iso_rec, iso_dir = load_dispatch_record(iso_id)
+        iso_sid = (iso_rec or {}).get("provider_session_id", "")
+        iso_ans = load_result_text(iso_dir)
+        iso_done = (
+            iso_wait.get("condition_met") is True
+            and iso_wait.get("termination_confirmed") is True
+            and iso_wait.get("state") == "completed"
+        )
+        if step == "start":
+            iso_start_sid = iso_sid
+        if not iso_done:
+            iso_errs.append(f"isolated {step} did not complete with termination confirmed")
+        elif not iso_sid:
+            iso_errs.append(f"isolated {step} missing provider session ID")
+        elif step == "continue" and iso_start_sid and iso_sid != iso_start_sid:
+            iso_errs.append(f"isolated continue session mismatch ({iso_start_sid!r} != {iso_sid!r})")
+        elif step == "fork" and iso_start_sid and iso_sid == iso_start_sid:
+            iso_errs.append("isolated fork reused parent session ID")
         elif ("release-probe-isolated" if step == "start" else code_word) not in iso_ans:
             iso_errs.append(f"isolated {step} answer lacks " + ("its token" if step == "start" else f"code word {code_word}"))
+        elif name == "antigravity":
+            ev_err = validate_antigravity_events(iso_rec, iso_dir, iso_sid, f"isolated {step}")
+            if ev_err:
+                iso_errs.append(ev_err)
         iso_cells.append(f"`{iso_id}`")
         iso_answers.append((f"isolated {step}", iso_id, iso_ans))
 
