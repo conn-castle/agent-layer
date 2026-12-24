@@ -139,6 +139,7 @@ type AgentConfig struct {
 // ClaudeConfig extends AgentConfig with Claude-specific settings.
 type ClaudeConfig struct {
 	Enabled         *bool  `toml:"enabled"`
+	AuthMethod      string `toml:"auth_method"`
 	Model           string `toml:"model"`
 	ReasoningEffort string `toml:"reasoning_effort"`
 	LocalConfigDir  *bool  `toml:"local_config_dir"`
@@ -164,6 +165,7 @@ type EnableOnlyConfig struct {
 // .agy/antigravity-cli/settings.json.
 type AntigravityConfig struct {
 	Enabled       *bool               `toml:"enabled"`
+	AuthMethod    string              `toml:"auth_method"`
 	Model         string              `toml:"model"`
 	Statusline    *bool               `toml:"statusline"`
 	AgentSpecific ProviderPassthrough `toml:"agent_specific"`
@@ -172,6 +174,7 @@ type AntigravityConfig struct {
 // CodexConfig extends AgentConfig with Codex-specific settings.
 type CodexConfig struct {
 	Enabled         *bool  `toml:"enabled"`
+	AuthMethod      string `toml:"auth_method"`
 	Model           string `toml:"model"`
 	ReasoningEffort string `toml:"reasoning_effort"`
 	LocalConfigDir  *bool  `toml:"local_config_dir"`
@@ -186,6 +189,7 @@ type CodexConfig struct {
 // GrokConfig extends AgentConfig with Grok-specific settings.
 type GrokConfig struct {
 	Enabled         *bool  `toml:"enabled"`
+	AuthMethod      string `toml:"auth_method"`
 	Model           string `toml:"model"`
 	ReasoningEffort string `toml:"reasoning_effort"`
 	// DisableMemory, when true, force-disables Grok's experimental memory via
@@ -198,6 +202,7 @@ type GrokConfig struct {
 // MuseConfig holds interactive HUD, launch, and dispatch settings for Muse Code.
 type MuseConfig struct {
 	Enabled         *bool  `toml:"enabled"`
+	AuthMethod      string `toml:"auth_method"`
 	Model           string `toml:"model"`
 	ReasoningEffort string `toml:"reasoning_effort"`
 	Statusline      *bool  `toml:"statusline"`

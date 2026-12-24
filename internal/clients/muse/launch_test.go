@@ -164,3 +164,21 @@ func TestLaunchAddsHUDWhereSupported(t *testing.T) {
 		})
 	}
 }
+
+func TestLaunchMuseAPIKeyAuth(t *testing.T) {
+	root, binDir := t.TempDir(), t.TempDir()
+	testutil.WriteStub(t, binDir, ExecutableName)
+	t.Setenv("PATH", binDir)
+	cfg := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{AuthMethod: config.AuthMethodAPIKey}}}}
+	testutil.ForbidExec(t, &execFunc)
+	if err := Launch(cfg, nil, []string{"PATH=" + binDir}, nil); err == nil || !strings.Contains(err.Error(), config.EnvMuseAPIKey) {
+		t.Fatalf("missing key error = %v", err)
+	}
+	call := testutil.CaptureExec(t, &execFunc, nil)
+	if err := Launch(cfg, nil, []string{"PATH=" + binDir, config.EnvMuseAPIKey + "=key-meta"}, nil); err != nil {
+		t.Fatalf("Launch api_key: %v", err)
+	}
+	if strings.Contains(strings.Join(call.Argv, " "), "key-meta") || !slices.Contains(call.Env, EnvAPIKey+"=key-meta") {
+		t.Fatalf("unexpected argv=%v env=%v", call.Argv, call.Env)
+	}
+}

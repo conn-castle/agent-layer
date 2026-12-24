@@ -23,9 +23,78 @@ var execFunc = clients.ExecHandoff
 // HomeDirName is the repo-local CODEX_HOME directory under the project root.
 const HomeDirName = providerhome.CodexDirName
 
+const (
+	// EnvAPIKey is Codex's non-interactive API-key environment variable (codex exec).
+	EnvAPIKey = "CODEX_API_KEY" // #nosec G101 -- environment variable name, not a credential.
+	// EnvOpenAIAPIKey is the OpenAI API-key variable consumed by the interactive
+	// OpenAI API-key provider profile.
+	EnvOpenAIAPIKey = "OPENAI_API_KEY" // #nosec G101 -- environment variable name, not a credential.
+)
+
+var conflictingAuthEnvVars = []string{
+	"CODEX_ACCESS_TOKEN",
+	"CODEX_AUTH_TOKEN",
+	"OPENAI_FEDERATION_RULE_ID",
+	"OPENAI_IDENTITY_TOKEN_FILE",
+}
+
+// InteractiveAPIKeyArgs returns the Codex CLI flags that route interactive
+// launches directly to OpenAI using OPENAI_API_KEY without touching stored
+// subscription credentials in auth.json.
+func InteractiveAPIKeyArgs() []string {
+	return []string{
+		"-c", `model_provider="al_openai"`,
+		"-c", `model_providers.al_openai.name="OpenAI"`,
+		"-c", `model_providers.al_openai.base_url="https://api.openai.com/v1"`,
+		"-c", `model_providers.al_openai.env_key="` + EnvOpenAIAPIKey + `"`,
+		"-c", `model_providers.al_openai.wire_api="responses"`,
+		"-c", "model_providers.al_openai.supports_websockets=true",
+	}
+}
+
+// DispatchAPIKeyArgs returns the Codex CLI flags that force API-key billing on
+// host non-interactive dispatch and app-server discovery/fork commands.
+func DispatchAPIKeyArgs() []string {
+	return []string{"-c", `forced_login_method="api"`}
+}
+
+// ApplyInteractiveAPIKeyEnv sets OPENAI_API_KEY and clears conflicting Codex
+// credential variables for interactive API-key launches.
+func ApplyInteractiveAPIKeyEnv(env []string, key string) []string {
+	env = clients.UnsetEnv(env, EnvAPIKey)
+	for _, name := range conflictingAuthEnvVars {
+		env = clients.UnsetEnv(env, name)
+	}
+	return clients.SetUniqueEnv(env, EnvOpenAIAPIKey, key)
+}
+
+// ApplyDispatchAPIKeyEnv sets CODEX_API_KEY and clears conflicting Codex
+// credential variables for non-interactive host dispatch and app-server calls.
+func ApplyDispatchAPIKeyEnv(env []string, key string) []string {
+	env = clients.UnsetEnv(env, EnvOpenAIAPIKey)
+	for _, name := range conflictingAuthEnvVars {
+		env = clients.UnsetEnv(env, name)
+	}
+	return clients.SetUniqueEnv(env, EnvAPIKey, key)
+}
+
 // Launch starts the Codex CLI with the configured options.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
-	args := append([]string{}, passArgs...)
+	var apiKey string
+	useAPIKey := config.UsesAPIKeyAuth(cfg.Config, "codex")
+	if useAPIKey {
+		var err error
+		apiKey, err = config.ResolveAgentAPIKey("codex", env, cfg.Env)
+		if err != nil {
+			return err
+		}
+	}
+
+	args := make([]string, 0, len(passArgs)+12)
+	if useAPIKey {
+		args = append(args, InteractiveAPIKeyArgs()...)
+	}
+	args = append(args, passArgs...)
 
 	path, err := exec.LookPath("codex")
 	if err != nil {
@@ -35,6 +104,9 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Codex, os.Stderr)
 	if err := EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Codex); err != nil {
 		return err
+	}
+	if useAPIKey {
+		env = ApplyInteractiveAPIKeyEnv(env, apiKey)
 	}
 
 	if runInfo != nil {

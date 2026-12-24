@@ -57,6 +57,7 @@ type dispatchExecution struct {
 	Skill         string
 	NewCommand    CommandFactory
 	VersionLookup func(path string, agent string) (string, error)
+	redactSecrets []string
 }
 
 func executeDispatch(request dispatchExecution) error {
@@ -71,6 +72,14 @@ func executeDispatch(request dispatchExecution) error {
 	warning, compatErr := providerVersionCompatibility(request.Target.Name, request.Version)
 	if compatErr != nil {
 		return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitUnavailable, compatErr.Error())})
+	}
+	useAPIKey := config.UsesAPIKeyAuth(request.Project.Config, request.Target.Name)
+	if useAPIKey {
+		apiKey, keyErr := config.ResolveAgentAPIKey(request.Target.Name, request.Env, request.Project.Env)
+		if keyErr != nil {
+			return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitConfig, keyErr.Error())})
+		}
+		request.redactSecrets = []string{apiKey}
 	}
 	effectiveWorkDir := request.WorkDir
 	if effectiveWorkDir == "" {
@@ -129,14 +138,16 @@ func executeDispatch(request dispatchExecution) error {
 				return finishDispatchFailure(request, provErr)
 			}
 		}
-		// Select the stripped credential after image provisioning and any fork
-		// host so token freshness is checked immediately before container launch.
-		isolatedCred, provErr = selectIsolatedRunCredential(
-			request.Root, request.Run.Record.ID, request.Target.Name,
-			request.Project, effectiveWorkDir, request.Env, request.Model,
-		)
-		if provErr != nil {
-			return finishDispatchFailure(request, provErr)
+		if !useAPIKey {
+			// Select the stripped credential after image provisioning and any fork
+			// host so token freshness is checked immediately before container launch.
+			isolatedCred, provErr = selectIsolatedRunCredential(
+				request.Root, request.Run.Record.ID, request.Target.Name,
+				request.Project, effectiveWorkDir, request.Env, request.Model,
+			)
+			if provErr != nil {
+				return finishDispatchFailure(request, provErr)
+			}
 		}
 	}
 
@@ -238,7 +249,7 @@ func executeDispatch(request dispatchExecution) error {
 		if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
 			return finishDispatchFailure(request, cancelledBeforeLaunchError(request.Run.Record.ID))
 		}
-		if command.Isolated == nil && request.Mode == dispatchModeFresh && attempt == 1 {
+		if command.Isolated == nil && request.Mode == dispatchModeFresh && attempt == 1 && !useAPIKey {
 			if err := checkFreshLogin(command, request.Project); err != nil {
 				return finishDispatchFailure(request, err)
 			}
@@ -343,10 +354,11 @@ func finishDispatchFailure(request dispatchExecution, cause error) error {
 	if cleanupErr := removeDispatchPrompt(request); cleanupErr != nil {
 		cause = errors.Join(cause, cleanupErr)
 	}
-	return recordDispatchFailure(request, cause)
+	return recordDispatchFailure(request, redactError(cause, request.redactSecrets...))
 }
 
 func recordDispatchFailure(request dispatchExecution, cause error) error {
+	cause = redactError(cause, request.redactSecrets...)
 	var terminationFailure *unprovenProviderTerminationError
 	if errors.As(cause, &terminationFailure) {
 		if err := retainUnprovenProviderOwnership(request); err != nil {
@@ -490,7 +502,7 @@ func retainUnprovenProviderOwnership(request dispatchExecution) error {
 // boundary, rather than publication of the cancelled state, releases the
 // conversation for another execution.
 func finishDispatchCancellation(request dispatchExecution) error {
-	cleanupErr := removeDispatchPrompt(request)
+	cleanupErr := redactError(removeDispatchPrompt(request), request.redactSecrets...)
 	now := time.Now().UTC()
 	updated, err := updateRunEvidence(request.Run.Dir, func(record *RunRecord) error {
 		if cleanupErr != nil {
@@ -745,6 +757,11 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	}
 	if !targetEnabled(project.Config, target.Name) {
 		return targetMeta{}, "", nil, exitError(ExitConfig, fmt.Sprintf("`al dispatch` target %s is disabled in config", target.Name))
+	}
+	if config.UsesAPIKeyAuth(project.Config, target.Name) {
+		if _, err := config.ResolveAgentAPIKey(target.Name, opts.Env, project.Env); err != nil {
+			return targetMeta{}, "", nil, exitError(ExitConfig, err.Error())
+		}
 	}
 	if opts.Sandbox == SandboxIsolated {
 		if err := validateIsolatedStart(opts.Skill, opts.SessionSkills); err != nil {

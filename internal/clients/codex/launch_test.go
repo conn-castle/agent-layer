@@ -392,3 +392,26 @@ func TestConfigureEnvironmentCodexHomeRelativeValues(t *testing.T) {
 		})
 	}
 }
+
+func TestLaunchCodexAPIKeyAuth(t *testing.T) {
+	root, path := t.TempDir(), writeResolvableCodex(t)
+	cfg := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Codex: config.CodexConfig{AuthMethod: config.AuthMethodAPIKey}}}}
+	testutil.ForbidExec(t, &execFunc)
+	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path)}, nil); err == nil || !strings.Contains(err.Error(), config.EnvCodexAPIKey) {
+		t.Fatalf("missing key error = %v", err)
+	}
+	call := testutil.CaptureExec(t, &execFunc, nil)
+	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path), config.EnvCodexAPIKey + "=key-codex", "CODEX_API_KEY=stale"}, []string{"--search"}); err != nil {
+		t.Fatalf("Launch api_key: %v", err)
+	}
+	joined := strings.Join(call.Argv, " ")
+	if strings.Contains(joined, "key-codex") || !strings.Contains(joined, `model_provider="al_openai"`) || !strings.Contains(joined, `https://api.openai.com/v1`) || !strings.Contains(joined, `env_key="OPENAI_API_KEY"`) {
+		t.Fatalf("unexpected argv: %v", call.Argv)
+	}
+	if got, _ := clients.GetEnv(call.Env, EnvOpenAIAPIKey); got != "key-codex" {
+		t.Fatalf("OPENAI_API_KEY = %q", got)
+	}
+	if _, ok := clients.GetEnv(call.Env, EnvAPIKey); ok {
+		t.Fatal("stale CODEX_API_KEY was not unset")
+	}
+}

@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+- Per-agent `auth_method` setting (`"subscription"` default, or `"api_key"`) under `[agents.claude]`, `[agents.codex]`, `[agents.antigravity]`, `[agents.grok]`, and `[agents.muse]`. With `"api_key"`, Agent Layer reads `AL_CLAUDE_API_KEY`, `AL_CODEX_API_KEY`, `AL_ANTIGRAVITY_API_KEY`, `AL_GROK_API_KEY`, or `AL_MUSE_API_KEY` from the environment or `.agent-layer/.env`, fails fast if missing or blank, never falls back to or copies a stored subscription login, redacts keys from dispatch artifacts and errors, strips keys from session MCP server environments unless explicitly configured, and applies across interactive launches, host dispatch, isolated dispatch (using each method's single allowed HTTPS host and in-memory bridge handshake delivery), model discovery, `al dispatch options`, `al dispatch quota`, and `al doctor`.
+
 ## v1.12.1 - 2026-12-23
 
 ### Added

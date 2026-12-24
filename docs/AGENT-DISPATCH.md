@@ -28,8 +28,9 @@ hook, including Agent Dispatch, without saving global MCP permissions.
 Codex and Muse filter MCP subprocess environments. Their generated built-in
 server definitions explicitly forward dispatch depth (`AL_DISPATCH_ACTIVE`),
 the effective depth cap (`AL_DISPATCH_MAX_DEPTH`),
-parent-run metadata (`AL_RUN_ID`, `AL_RUN_DIR`), and development executable
-selection. These are launch-time values, so a later session does not inherit the
+parent-run metadata (`AL_RUN_ID`, `AL_RUN_DIR`), development executable
+selection, and the `AL_<AGENT>_API_KEY` variable names required by any enabled
+agent configured with `auth_method = "api_key"`. These are launch-time values, so a later session does not inherit the
 session that ran `al sync`. Muse uses depth zero when `AL_DISPATCH_ACTIVE` is
 unset and no inherited cap when `AL_DISPATCH_MAX_DEPTH` is unset.
 
@@ -318,8 +319,10 @@ repository working tree is never modified.
 
 Session servers run with the dispatch working directory (the repository root
 when launched from the root, or the caller's working directory otherwise) and
-receive all caller-specified environment variables (including `PATH`, which is
-also used to resolve bare commands). Tools exposed by session servers are
+receive caller-specified environment variables (including `PATH`, which is
+also used to resolve bare commands). Agent billing API key variables (both
+`AL_<AGENT>_API_KEY` and provider-native names) are stripped from the inherited
+environment unless the server's own `--mcp-config` `env` explicitly sets them. Tools exposed by session servers are
 permitted without interactive approval prompts in every `approvals.mode` without
 changing approvals for any other tool. Startup or tool-discovery failures fail
 the invocation with an actionable error instead of running without the server
@@ -421,10 +424,18 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
   `sandboxes.isolated`. Each reports `supported` and a `reason` if unavailable.
   The isolated check covers only the Docker daemon, not the other prerequisites
   below. MCP `dispatch_options` omits `sandboxes`.
-- Sign in to the provider on the host with a subscription. API keys, custom
-  endpoints, and expired or nearly expired logins are rejected. Only the
-  short-lived login reaches the temporary home. Refresh tokens and other
-  accounts stay on the host.
+- Authenticate the selected provider according to `[agents.<name>].auth_method`:
+  - `auth_method = "subscription"` (default): sign in to the provider on the
+    host with a subscription. Native API keys, custom endpoints, and expired or
+    nearly expired logins are rejected. Only the short-lived login reaches the
+    temporary home; refresh tokens and other accounts stay on the host.
+  - `auth_method = "api_key"`: set the agent's documented `AL_<AGENT>_API_KEY`
+    variable (`AL_CLAUDE_API_KEY`, `AL_CODEX_API_KEY`, `AL_ANTIGRAVITY_API_KEY`,
+    `AL_GROK_API_KEY`, or `AL_MUSE_API_KEY`) in the environment or
+    `.agent-layer/.env`. Agent Layer delivers the key to the container in memory
+    through the bridge handshake (never via Docker arguments, `docker inspect`,
+    or host disk files) and never reads or copies any stored host subscription
+    login. Missing or blank keys fail before container creation.
 - First use downloads the pinned provider CLI, verifies its SHA-256 and builds
   a local image independently of the host CLI. With `AL_NO_NETWORK`, missing
   artifacts cause an error. Development builds need `AL_ISOLATED_BRIDGE_BIN`
@@ -434,9 +445,13 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
 ### What the provider can access
 
 The container runs as a non-root user with a read-only root filesystem, all
-capabilities dropped and `--network none`. A host proxy permits HTTPS only to
-the provider's API host. The workspace starts empty. The repository, host
-home and host environment stay outside the container.
+capabilities dropped and `--network none`. A host proxy permits HTTPS on port
+443 only to the single destination host required by the provider and its
+configured `auth_method` (`api.anthropic.com` for Claude; `chatgpt.com` or
+`api.openai.com` for Codex; `daily-cloudcode-pa.googleapis.com` or
+`generativelanguage.googleapis.com` for Antigravity; `cli-chat-proxy.grok.com`
+or `api.x.ai` for Grok; `api.meta.ai` for Muse). The workspace starts empty. The
+repository, host home and host environment stay outside the container.
 
 Built-in shell, file, web and subagent tools are disabled. Project approvals,
 commands, MCP servers, instructions, memory and hooks do not apply.
@@ -677,7 +692,8 @@ an error rather than as completed.
 ```
 
 When a failure comes from a structured, deterministic provider authentication
-check — ACP JSON-RPC `-32000` or interactive-only auth negotiation, pre-launch
+check — ACP JSON-RPC `-32000`, HTTP 401 RPC errors, or interactive-only auth
+negotiation, Codex isolated `unauthorized` or HTTP 401 turn errors, pre-launch
 fresh-login checks on Codex/Claude/Muse, or Claude's structured
 `"error": "authentication_failed"` stream event — the run record persists
 `failure_kind: "auth_required"` and `wait`, `inspect`, `output` (when an output

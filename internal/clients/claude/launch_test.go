@@ -414,3 +414,28 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	}
 	call.AssertCalled(t, filepath.Join(binDir, "claude"), []string{"claude", "--model=chosen", "--effort", "low", "--dangerously-skip-permissions"})
 }
+
+func TestLaunchClaudeAPIKeyAuth(t *testing.T) {
+	root, path := t.TempDir(), writeResolvableClaude(t)
+	cfg := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Claude: config.ClaudeConfig{AuthMethod: config.AuthMethodAPIKey}}}, Env: map[string]string{config.EnvClaudeAPIKey: "key-ant-dotenv"}}
+	testutil.ForbidExec(t, &execFunc)
+	if err := Launch(&config.ProjectConfig{Root: root, Config: cfg.Config}, nil, []string{"PATH=" + filepath.Dir(path)}, nil); err == nil || !strings.Contains(err.Error(), config.EnvClaudeAPIKey) {
+		t.Fatalf("missing key error = %v", err)
+	}
+	call := testutil.CaptureExec(t, &execFunc, nil)
+	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path), "ANTHROPIC_API_KEY=stale", "CLAUDE_CODE_OAUTH_TOKEN=sub"}, []string{"--settings", `{"theme":"dark"}`}); err != nil {
+		t.Fatalf("Launch api_key: %v", err)
+	}
+	joined := strings.Join(call.Argv, " ")
+	if strings.Contains(joined, "key-ant-dotenv") || !strings.Contains(joined, `"forceLoginMethod":"console"`) || !strings.Contains(joined, `"apiKeyHelper"`) || !strings.Contains(joined, `"theme":"dark"`) {
+		t.Fatalf("unexpected argv: %v", call.Argv)
+	}
+	if got, _ := clients.GetEnv(call.Env, config.EnvClaudeAPIKey); got != "key-ant-dotenv" {
+		t.Fatalf("AL_CLAUDE_API_KEY = %q", got)
+	}
+	for _, k := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		if _, ok := clients.GetEnv(call.Env, k); ok {
+			t.Fatalf("conflicting env %s not cleared", k)
+		}
+	}
+}

@@ -1511,3 +1511,60 @@ func TestDiscoveryNormalizesHomesAndClearsDisabledCodexHome(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoveryAPIKeyAuth(t *testing.T) {
+	const secret = "sk-discovery-secret-555"
+	root := t.TempDir()
+	cases := []struct {
+		agent, alVar, nativeVar, wantArg string
+		setAuth                          func(*config.Config)
+	}{
+		{agentClaude, config.EnvClaudeAPIKey, "ANTHROPIC_API_KEY", "", func(c *config.Config) { c.Agents.Claude.AuthMethod = config.AuthMethodAPIKey }},
+		{agentCodex, config.EnvCodexAPIKey, "CODEX_API_KEY", `forced_login_method="api"`, func(c *config.Config) { c.Agents.Codex.AuthMethod = config.AuthMethodAPIKey }},
+		{agentAntigravity, config.EnvAntigravityAPIKey, "GEMINI_API_KEY", `{"modelProvider":"gemini"}`, func(c *config.Config) { c.Agents.Antigravity.AuthMethod = config.AuthMethodAPIKey }},
+		{agentGrok, config.EnvGrokAPIKey, "XAI_API_KEY", "", func(c *config.Config) { c.Agents.Grok.AuthMethod = config.AuthMethodAPIKey }},
+		{agentMuse, config.EnvMuseAPIKey, "META_API_KEY", "", func(c *config.Config) { c.Agents.Muse.AuthMethod = config.AuthMethodAPIKey }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.agent, func(t *testing.T) {
+			project := &config.ProjectConfig{Root: root}
+			tc.setAuth(&project.Config)
+			// Missing key fails before spawning the harness.
+			_, err := DiscoverModels(tc.agent, DiscoveryRequest{
+				Project:  project,
+				Env:      []string{},
+				LookPath: func(string) (string, error) { t.Fatalf("%s spawned despite missing key", tc.agent); return "", nil },
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.alVar) {
+				t.Fatalf("%s missing key error = %v", tc.agent, err)
+			}
+			cmd, err := discoveryCommand(tc.agent, DiscoveryRequest{
+				Context:  context.Background(),
+				Project:  project,
+				Env:      []string{tc.alVar + "=" + secret},
+				LookPath: func(string) (string, error) { return "/fixture/" + tc.agent, nil },
+			})
+			if err != nil {
+				t.Fatalf("%s discoveryCommand: %v", tc.agent, err)
+			}
+			if strings.Contains(strings.Join(cmd.Args, " "), secret) {
+				t.Fatalf("%s leaked key in argv: %v", tc.agent, cmd.Args)
+			}
+			if got, ok := clients.GetEnv(cmd.Env, tc.nativeVar); !ok || got != secret {
+				t.Fatalf("%s %s = %q (%v)", tc.agent, tc.nativeVar, got, ok)
+			}
+			if tc.wantArg != "" && !slices.Contains(cmd.Args, tc.wantArg) {
+				t.Fatalf("%s args %v missing %q", tc.agent, cmd.Args, tc.wantArg)
+			}
+		})
+	}
+
+	// Grok API-key unauthenticated error must not suggest signing in via `al grok`.
+	grokReq := harnessRequest(t, "unauthenticated")
+	grokReq.Env = append(grokReq.Env, config.EnvGrokAPIKey+"="+secret)
+	grokReq.Project = &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Grok: config.GrokConfig{AuthMethod: config.AuthMethodAPIKey}}}}
+	_, err := DiscoverModels(agentGrok, grokReq)
+	if err == nil || strings.Contains(err.Error(), "sign in using al grok") || !strings.Contains(err.Error(), config.EnvGrokAPIKey) || strings.Contains(err.Error(), secret) {
+		t.Fatalf("grok api_key discovery error = %v", err)
+	}
+}

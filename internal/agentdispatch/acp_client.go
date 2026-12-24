@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
@@ -86,6 +87,28 @@ func (e *acpRPCError) Error() string {
 		return fmt.Sprintf("ACP error %d: %s", e.Code, e.Message)
 	}
 	return e.Message
+}
+
+func acpRPCErrorIsAuthRequired(rpcErr *acpRPCError) bool {
+	if rpcErr == nil {
+		return false
+	}
+	if rpcErr.Code == acpRPCAuthRequired {
+		return true
+	}
+	if len(rpcErr.Data) == 0 {
+		return false
+	}
+	var data map[string]any
+	if json.Unmarshal(rpcErr.Data, &data) != nil {
+		return false
+	}
+	for _, key := range []string{"http_status", "httpStatusCode"} {
+		if status, ok := data[key].(float64); ok && status == 401 {
+			return true
+		}
+	}
+	return false
 }
 
 // acpConfigError identifies configuration failures detected by the ACP adapter.
@@ -562,12 +585,29 @@ func matchRPCID(raw json.RawMessage, want int64) bool {
 	return json.Unmarshal(raw, &numeric) == nil && numeric == want
 }
 
-var acpNonInteractiveAuthMethods = []string{"cached_token", "api_key", "xai.api_key"}
+var acpNonInteractiveAuthMethods = []string{"cached_token", config.AuthMethodAPIKey, "xai.api_key"}
+
+func acpAPIKeyAuthMethods(agent string) []string {
+	switch agent {
+	case AgentAntigravity:
+		return []string{"gemini-api-key"}
+	case AgentGrok:
+		return []string{"xai.api_key", config.AuthMethodAPIKey}
+	default:
+		return nil
+	}
+}
 
 func (c *acpClient) authConfigError(cause error) error {
-	hint := "sign in to the provider CLI or configure non-interactive credentials"
-	if c.provider == AgentGrok {
-		hint = "sign in using `al grok` or configure non-interactive credentials"
+	var hint string
+	if c.cfg.APIKeyAuth {
+		envVar, _ := config.AgentAPIKeyEnvVar(c.provider)
+		hint = fmt.Sprintf("verify %s for agents.%s.auth_method = %q", envVar, c.provider, config.AuthMethodAPIKey)
+	} else {
+		hint = "sign in to the provider CLI or configure non-interactive credentials"
+		if c.provider == AgentGrok {
+			hint = "sign in using `al grok` or configure non-interactive credentials"
+		}
 	}
 	message := fmt.Sprintf("%s. Before dispatching, %s", cause, hint)
 	return &acpConfigError{wrapExitError(ExitConfig, message, withFailureKind(cause, FailureKindAuthRequired))}
@@ -582,11 +622,21 @@ func (c *acpClient) authenticate(initResult json.RawMessage) error {
 	if err := json.Unmarshal(initResult, &parsed); err != nil {
 		return fmt.Errorf("parse initialize authMethods: %w", err)
 	}
+	preferredMethods := c.cfg.AuthMethods
+	if len(preferredMethods) == 0 {
+		preferredMethods = acpNonInteractiveAuthMethods
+	}
 	if len(parsed.AuthMethods) == 0 {
+		if c.cfg.APIKeyAuth {
+			return c.authConfigError(fmt.Errorf(
+				"not authenticated: provider offered no API key auth methods (expected one of: %s)",
+				strings.Join(preferredMethods, ", "),
+			))
+		}
 		return nil
 	}
 	methodID := ""
-	for _, preferred := range acpNonInteractiveAuthMethods {
+	for _, preferred := range preferredMethods {
 		for _, candidate := range parsed.AuthMethods {
 			if candidate.ID == preferred {
 				methodID = preferred
@@ -618,7 +668,7 @@ func (c *acpClient) authenticate(initResult json.RawMessage) error {
 		return c.authConfigError(fmt.Errorf(
 			"not authenticated: no supported non-interactive auth method offered (offered: %s, supported: %s)",
 			offeredDesc,
-			strings.Join(acpNonInteractiveAuthMethods, ", "),
+			strings.Join(preferredMethods, ", "),
 		))
 	}
 	_, err := c.call(acpMethodAuthenticate, map[string]any{
@@ -626,7 +676,7 @@ func (c *acpClient) authenticate(initResult json.RawMessage) error {
 		"_meta":    map[string]any{"headless": true},
 	}, acpHandshakeTimeout)
 	var rpcErr *acpRPCError
-	if errors.As(err, &rpcErr) && rpcErr.Code == acpRPCAuthRequired {
+	if errors.As(err, &rpcErr) && acpRPCErrorIsAuthRequired(rpcErr) {
 		return c.authConfigError(fmt.Errorf("authentication method %q rejected: %w", methodID, err))
 	}
 	return err

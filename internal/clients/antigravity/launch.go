@@ -13,7 +13,22 @@ import (
 	"github.com/conn-castle/agent-layer/internal/run"
 )
 
-const disableAutoUpdateEnv = "AGY_CLI_DISABLE_AUTO_UPDATE"
+const (
+	disableAutoUpdateEnv = "AGY_CLI_DISABLE_AUTO_UPDATE"
+	// EnvAPIKey is Antigravity's native Gemini Developer API key variable.
+	EnvAPIKey = "GEMINI_API_KEY" // #nosec G101 -- environment variable name, not a credential.
+)
+
+// APIKeySettingsOverride returns the Antigravity settings overlay required for
+// GEMINI_API_KEY to take effect without falling back to a stored OAuth login.
+func APIKeySettingsOverride() map[string]any {
+	return map[string]any{"modelProvider": "gemini"}
+}
+
+// ApplyAPIKeyEnv configures env for Antigravity API-key launches.
+func ApplyAPIKeyEnv(env []string, key string) []string {
+	return clients.SetUniqueEnv(env, EnvAPIKey, key)
+}
 
 // lookPathFunc is overridable for tests that need to simulate `agy` missing
 // from PATH without manipulating the test process's actual PATH.
@@ -27,6 +42,15 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	if !filepath.IsAbs(cfg.Root) {
 		return fmt.Errorf(messages.ClientsAntigravityRelativeRootFmt, cfg.Root)
 	}
+	var apiKey string
+	useAPIKey := config.UsesAPIKeyAuth(cfg.Config, "antigravity")
+	if useAPIKey {
+		var err error
+		apiKey, err = config.ResolveAgentAPIKey("antigravity", env, cfg.Env)
+		if err != nil {
+			return err
+		}
+	}
 	// Preflight `agy` discovery BEFORE creating `.agy/` so a missing-binary
 	// failure does not pollute the user's repo with a stray directory
 	// (Round 2 F-B2-5).
@@ -39,12 +63,21 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		return err
 	}
 	args = clients.MergeArgs(args, passArgs, nil, nil)
+	if useAPIKey {
+		args, err = clients.MergeJSONSettingsArg(args, APIKeySettingsOverride())
+		if err != nil {
+			return err
+		}
+	}
 	if runInfo != nil {
 		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "agy"); err != nil {
 			return fmt.Errorf("prepare Antigravity HerdR recovery: %w", err)
 		}
 	}
 	env = ConfigureEnvironment(env)
+	if useAPIKey {
+		env = ApplyAPIKeyEnv(env, apiKey)
+	}
 
 	argv := append([]string{executableName}, args...)
 	if err := execFunc(agyPath, argv, env); err != nil {

@@ -384,7 +384,7 @@ func stageSessionMCPSpec(runDir string, workDir string, baseEnv []string, server
 	spec := sessionMCPSpec{
 		WorkDir: absWorkDir,
 		Nonce:   nonce,
-		BaseEnv: withoutSessionMCPEnvironment(baseEnv),
+		BaseEnv: sessionMCPBaseEnvironment(baseEnv),
 		Servers: normalizeSessionMCPServers(servers),
 	}
 	data, err := json.Marshal(spec)

@@ -2159,3 +2159,41 @@ func TestSessionMCPRelayRawPassthroughAndRaceSafety(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionMCPStripsAgentAPIKeysUnlessExplicit(t *testing.T) {
+	base := []string{"KEEP=1"}
+	for _, key := range config.AllAPIKeyEnvVars() {
+		base = append(base, key+"=secret-"+key)
+	}
+	runDir := t.TempDir()
+	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runDir) })
+	staged, err := stageSessionMCPSpec(runDir, runDir, base, []SessionMCPServer{{
+		Name: "demo", Command: "/bin/echo", Env: map[string]string{"ANTHROPIC_API_KEY": "explicit-user-key"},
+	}})
+	if err != nil {
+		t.Fatalf("stageSessionMCPSpec: %v", err)
+	}
+	rawSpec, err := os.ReadFile(staged.SpecPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range config.AllAPIKeyEnvVars() {
+		if strings.Contains(string(rawSpec), "secret-"+key) {
+			t.Fatalf("staged session MCP spec leaked %s", key)
+		}
+	}
+	env := buildSessionMCPProcessEnv(base, map[string]string{"ANTHROPIC_API_KEY": "explicit-user-key"})
+	if !slices.Contains(env, "KEEP=1") || !slices.Contains(env, "ANTHROPIC_API_KEY=explicit-user-key") {
+		t.Fatalf("missing expected env entries: %v", env)
+	}
+	for _, key := range config.AllAPIKeyEnvVars() {
+		if key == "ANTHROPIC_API_KEY" {
+			continue
+		}
+		for _, entry := range env {
+			if strings.HasPrefix(entry, key+"=") {
+				t.Fatalf("session MCP env leaked %s", key)
+			}
+		}
+	}
+}

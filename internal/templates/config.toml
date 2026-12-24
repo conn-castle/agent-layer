@@ -42,6 +42,7 @@ chime = false
 
 [agents.antigravity]
 enabled = false
+# auth_method = "subscription" # "subscription" (default) | "api_key" (reads AL_ANTIGRAVITY_API_KEY)
 # statusline = true # overrides [statusline].enabled
 # Antigravity model selection is projected into .agy/antigravity-cli/settings.json.
 # Run `agy models` for the current CLI surface; some agy model names include
@@ -54,6 +55,7 @@ enabled = false
 
 [agents.claude]
 enabled = true
+# auth_method = "subscription" # "subscription" (default) | "api_key" (reads AL_CLAUDE_API_KEY)
 # model is optional; when omitted, Agent Layer does not pass a model flag and the client uses its default.
 # model = "..."
 # reasoning_effort is optional; Claude Code applies it where the active model supports it.
@@ -94,6 +96,7 @@ enabled = true
 
 [agents.codex]
 enabled = true
+# auth_method = "subscription" # "subscription" (default) | "api_key" (reads AL_CODEX_API_KEY)
 # model is optional; when omitted, Agent Layer does not pass a model setting and the client uses its default.
 # model = "..."
 # reasoning_effort is optional; when omitted, the client uses its default.
@@ -133,6 +136,7 @@ enabled = true
 
 [agents.grok]
 enabled = false
+# auth_method = "subscription" # "subscription" (default) | "api_key" (reads AL_GROK_API_KEY)
 # model is optional; when omitted, Agent Layer does not pass a model flag and the client uses its default.
 # model = "..."
 # reasoning_effort is optional; Grok applies it where the active model supports it.
@@ -149,6 +153,7 @@ enabled = false
 [agents.muse]
 # Optional: missing or false leaves Muse disabled for existing installations.
 enabled = false
+# auth_method = "subscription" # "subscription" (default) | "api_key" (reads AL_MUSE_API_KEY)
 # statusline = true # overrides [statusline].enabled (Muse Code 1.4.0+)
 # model and reasoning_effort are optional; Muse uses its native defaults when omitted.
 # model = "..."

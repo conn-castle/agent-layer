@@ -27,7 +27,15 @@ const (
 	ExecutableName = "muse"
 	// SupportedVersion is the Muse Code version covered by integration evidence.
 	SupportedVersion = "1.3.0"
+	// EnvAPIKey is Muse Code's native API-key environment variable.
+	EnvAPIKey = "META_API_KEY" // #nosec G101 -- environment variable name, not a credential.
 )
+
+// ApplyAPIKeyEnv configures env for Muse API-key launches. META_API_KEY takes
+// strict priority over stored subscription logins in Muse.
+func ApplyAPIKeyEnv(env []string, key string) []string {
+	return clients.SetUniqueEnv(env, EnvAPIKey, key)
+}
 
 var execFunc = clients.ExecHandoff
 
@@ -50,9 +58,22 @@ func BaseArgs(root string, cfg config.Config) []string {
 
 // Launch replaces the current process with Muse Code for the project.
 func Launch(project *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+	var apiKey string
+	useAPIKey := config.UsesAPIKeyAuth(project.Config, "muse")
+	if useAPIKey {
+		var err error
+		apiKey, err = config.ResolveAgentAPIKey("muse", env, project.Env)
+		if err != nil {
+			return err
+		}
+	}
+
 	path, err := exec.LookPath(ExecutableName)
 	if err != nil {
 		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, ExecutableName, err)
+	}
+	if useAPIKey {
+		env = ApplyAPIKeyEnv(env, apiKey)
 	}
 	args := BaseArgs(project.EffectiveWorkspaceRoot(), project.Config)
 	if project.Config.StatuslineEnabled(project.Config.Agents.Muse.Statusline) {

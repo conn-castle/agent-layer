@@ -132,6 +132,7 @@ type providerCommand struct {
 	ObserveMuseApprovals bool
 	MuseBaseline         *museRecoveryBaseline
 	SessionMCPServers    []string
+	RedactSecrets        []string
 	UseACP               bool
 	ACP                  *acpLaunchConfig
 	Isolated             *isolatedProviderLaunch
@@ -334,22 +335,32 @@ func buildProviderCommandForSession(
 	if err != nil {
 		return providerCommand{}, err
 	}
+	var apiKey string
+	if config.UsesAPIKeyAuth(project.Config, target.Name) {
+		apiKey, err = config.ResolveAgentAPIKey(target.Name, env, project.Env)
+		if err != nil {
+			return providerCommand{}, exitError(ExitConfig, err.Error())
+		}
+	}
 	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, UseACP: usesACP(target.Name), RunMode: mode, SessionMCPServers: sessionMCPServerNames(overrides.MCP)}
+	if apiKey != "" {
+		command.RedactSecrets = []string{apiKey}
+	}
 	if mode == dispatchModeFork {
 		command.Fork = run.Record.Fork
 	}
 	switch target.Name {
 	case AgentClaude:
-		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
+		return buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, apiKey, diagnostics)
 	case AgentCodex:
 		benchmarkWorkspace, _ := clients.GetEnv(env, config.EnvBenchmarkWorkspace)
-		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active || benchmarkWorkspace != "", diagnostics)
+		return buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active || benchmarkWorkspace != "", apiKey, diagnostics)
 	case AgentAntigravity:
-		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, overrides, run)
+		return buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, overrides, run, apiKey)
 	case AgentGrok:
-		return buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, policy.active, diagnostics)
+		return buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, policy.active, apiKey, diagnostics)
 	case AgentMuse:
-		return buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, overrides, run)
+		return buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, overrides, run, apiKey)
 	default:
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("unsupported dispatch provider %q", target.Name))
 	}
@@ -389,7 +400,7 @@ func claudeSessionCommand(command providerCommand, project *config.ProjectConfig
 	return command, nil
 }
 
-func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
+func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, apiKey string, diagnostics io.Writer) (providerCommand, error) {
 	suppressConfigEffort := config.HasProviderPassthroughKey(project.Config.Agents.Claude.AgentSpecific, "effortLevel")
 	command, err := claudeSessionCommand(command, project, model, effort, targetPinned, suppressConfigEffort, mode, sessionID, run.Record.ProviderVersion)
 	if err != nil {
@@ -456,6 +467,9 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	command.Env = claude.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), claudeEnv, project.Config.Agents.Claude, diagnostics)
 	command.Env = clients.UnsetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv)
 	command.Env = clients.SetEnv(command.Env, claudePrintBackgroundWaitCeilingEnv, claudePrintBackgroundWaitCeilingValue)
+	if apiKey != "" {
+		command.Env = claude.ApplyAPIKeyEnv(command.Env, apiKey)
+	}
 	return command, nil
 }
 
@@ -539,8 +553,12 @@ func codexLoginStatusNotLoggedIn(output []byte) bool {
 	return false
 }
 
-func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, diagnostics io.Writer) (providerCommand, error) {
-	args := []string{execSubcommand}
+func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, apiKey string, diagnostics io.Writer) (providerCommand, error) {
+	var args []string
+	if apiKey != "" {
+		args = append(args, codex.DispatchAPIKeyArgs()...)
+	}
+	args = append(args, execSubcommand)
 	if mode == dispatchModeResume {
 		args = append(args, "resume")
 	}
@@ -600,6 +618,9 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 	if err := codex.EnsureSelectedHome(project.Root, command.Env, project.Config.Agents.Codex); err != nil {
 		return providerCommand{}, &ExitError{Code: ExitConfig, Err: err}
 	}
+	if apiKey != "" {
+		command.Env = codex.ApplyDispatchAPIKeyEnv(command.Env, apiKey)
+	}
 	command.SessionID = sessionID
 	return command, nil
 }
@@ -618,7 +639,7 @@ func resolveAntigravityModelEffort(project *config.ProjectConfig, model, effort 
 	return resolvedModel, derivedEffort, nil
 }
 
-func buildAntigravityCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort, sessionID string, overrides sessionOverrides, run *dispatchRun) (providerCommand, error) {
+func buildAntigravityCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort, sessionID string, overrides sessionOverrides, run *dispatchRun, apiKey string) (providerCommand, error) {
 	baseArgs, err := antigravity.BaseArgs(project.Root, project.Config)
 	if err != nil {
 		return providerCommand{}, wrapExitError(ExitConfig, "prepare Antigravity launch", err)
@@ -648,12 +669,15 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	}
 	command.Args = args
 	command.Env = antigravity.ConfigureEnvironment(command.Env)
+	if apiKey != "" {
+		command.Env = antigravity.ApplyAPIKeyEnv(command.Env, apiKey)
+	}
 	command.SessionID = sessionID
 	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, overrides.MCP, run.Dir)
 	return command, nil
 }
 
-func buildGrokCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, diagnostics io.Writer) (providerCommand, error) {
+func buildGrokCommand(command providerCommand, target targetMeta, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, overrides sessionOverrides, run *dispatchRun, benchmarkActive bool, apiKey string, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{"--no-auto-update"}
 	if config.GrokDisableMemory(project.Config.Agents.Grok) {
 		args = append(args, "--no-memory")
@@ -704,6 +728,10 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 			return providerCommand{}, err
 		}
 	}
+	if apiKey != "" {
+		grokHome, _ := clients.GetEnv(env, grok.EnvHome)
+		env = grok.ApplyAPIKeyEnv(env, grokHome, apiKey)
+	}
 	command.Args = args
 	command.Env = env
 	command.SessionID = sessionID
@@ -711,7 +739,7 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	return command, nil
 }
 
-func buildMuseCommand(command providerCommand, project *config.ProjectConfig, workDir string, prompt []byte, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun) (providerCommand, error) {
+func buildMuseCommand(command providerCommand, project *config.ProjectConfig, workDir string, prompt []byte, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, apiKey string) (providerCommand, error) {
 	if err := requireFreshSessionID("Muse", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
@@ -752,6 +780,9 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 		args = append(args, "-c", cfgArg)
 	}
 	command.Args = args
+	if apiKey != "" {
+		command.Env = muse.ApplyAPIKeyEnv(command.Env, apiKey)
+	}
 	command.SessionID = sessionID
 	command.Model = resolvedModel
 	command.Effort = resolvedEffort

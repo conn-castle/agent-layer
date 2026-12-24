@@ -199,3 +199,26 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 		t.Fatalf("%s mode = %04o, want %04o", path, got, want)
 	}
 }
+
+func TestLaunchAntigravityAPIKeyAuth(t *testing.T) {
+	root, path := t.TempDir(), writeResolvableAgy(t)
+	cfg := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Antigravity: config.AntigravityConfig{AuthMethod: config.AuthMethodAPIKey}}}}
+	testutil.ForbidExec(t, &execFunc)
+	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path)}, nil); err == nil || !strings.Contains(err.Error(), config.EnvAntigravityAPIKey) {
+		t.Fatalf("missing key error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agy")); !os.IsNotExist(err) {
+		t.Fatalf("missing key created .agy: %v", err)
+	}
+	call := testutil.CaptureExec(t, &execFunc, nil)
+	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path), config.EnvAntigravityAPIKey + "=key-gemini"}, []string{"--settings", `{"modelProvider":"antigravity","theme":"dark"}`}); err != nil {
+		t.Fatalf("Launch api_key: %v", err)
+	}
+	joined := strings.Join(call.Argv, " ")
+	if strings.Contains(joined, "key-gemini") || !strings.Contains(joined, `"modelProvider":"gemini"`) || !strings.Contains(joined, `"theme":"dark"`) {
+		t.Fatalf("unexpected argv: %v", call.Argv)
+	}
+	if got, _ := clients.GetEnv(call.Env, EnvAPIKey); got != "key-gemini" {
+		t.Fatalf("GEMINI_API_KEY = %q", got)
+	}
+}

@@ -13,6 +13,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
+	"github.com/conn-castle/agent-layer/internal/clients/muse"
+	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 func (r RunRecord) usesForkHost() bool {
@@ -56,16 +58,36 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	project := req.Project
 	env := dispatchEnvironment(req.Env, project, req.Run, req.Depth, req.MaxDepth)
 	host := "serve"
+	var hostArgs []string
+	var apiKey string
+	if req.Run.Record.Sandbox != SandboxIsolated && config.UsesAPIKeyAuth(project.Config, req.Target.Name) {
+		var err error
+		apiKey, err = config.ResolveAgentAPIKey(req.Target.Name, req.Env, project.Env)
+		if err != nil {
+			return "", exitError(ExitConfig, err.Error())
+		}
+	}
 	if req.Target.Name == AgentCodex {
 		host = "app-server"
 		env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex, req.Stderr)
 		if err := codex.EnsureSelectedHome(project.Root, env, project.Config.Agents.Codex); err != nil {
 			return "", err
 		}
+		if apiKey != "" {
+			hostArgs = append(codex.DispatchAPIKeyArgs(), host)
+			env = codex.ApplyDispatchAPIKeyEnv(env, apiKey)
+		} else {
+			hostArgs = []string{host}
+		}
+	} else {
+		hostArgs = []string{host}
+		if apiKey != "" && req.Target.Name == AgentMuse {
+			env = muse.ApplyAPIKeyEnv(env, apiKey)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), acpHandshakeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, req.Target.Binary, host) // #nosec G204 -- selected from the dispatch registry.
+	cmd := exec.CommandContext(ctx, req.Target.Binary, hostArgs...) // #nosec G204 -- selected from the dispatch registry.
 	cmd.Dir, cmd.Env = req.WorkDir, env
 	command := providerCommand{Provider: req.Target.Name, Env: env}
 	if req.Run.Record.Sandbox == SandboxIsolated {
@@ -133,6 +155,9 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 		return "", errors.Join(err, writeErr)
 	}
 	req.Run.Record = r
+	if apiKey != "" {
+		err = redactError(err, apiKey)
+	}
 	return id, err
 }
 

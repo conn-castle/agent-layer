@@ -3,6 +3,7 @@ package agentdispatch
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
+	"github.com/conn-castle/agent-layer/internal/clients/claude"
+	"github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/projection"
@@ -668,6 +673,9 @@ func provisionIsolatedRun(
 	if err != nil {
 		return isolatedImage{}, quota.IsolatedCredential{}, err
 	}
+	if project != nil && config.UsesAPIKeyAuth(project.Config, agent) {
+		return image, quota.IsolatedCredential{}, nil
+	}
 	cred, err := selectIsolatedRunCredential(root, runID, agent, project, workDir, env, model)
 	if err != nil {
 		return isolatedImage{}, quota.IsolatedCredential{}, err
@@ -693,9 +701,18 @@ func buildIsolatedProviderCommand(
 	if err := validateProviderCommandInputs(project, target, prompt, overrides, run); err != nil {
 		return providerCommand{}, err
 	}
-	allowedHost, err := isolatedAllowedHost(target.Name)
+	authMethod := config.AgentAuthMethod(project.Config, target.Name)
+	useAPIKey := authMethod == config.AuthMethodAPIKey
+	allowedHost, err := isolatedAllowedHost(target.Name, authMethod)
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
+	}
+	var apiKey string
+	if useAPIKey {
+		apiKey, err = config.ResolveAgentAPIKey(target.Name, hostEnv, project.Env)
+		if err != nil {
+			return providerCommand{}, exitError(ExitConfig, err.Error())
+		}
 	}
 	skills, err := selectIsolatedSkills(project.Skills, overrides.Skills, run.Record.PreviousRunID != "" || run.Record.Fork != nil)
 	if err != nil {
@@ -722,17 +739,22 @@ func buildIsolatedProviderCommand(
 		Provider: target.Name, RunMode: mode, SessionID: sessionID, UseACP: usesACP(target.Name),
 		SessionMCPServers: sessionMCPServerNames(overrides.MCP),
 	}
+	if useAPIKey {
+		command.RedactSecrets = []string{apiKey}
+	}
 	if mode == dispatchModeFork {
 		command.Fork = run.Record.Fork
 	}
 	launch := &isolatedProviderLaunch{
 		DaemonID: image.DaemonID, ImageID: image.ImageID, RunID: run.Record.ID, RunDir: run.Dir,
-		Proxy: newIsolatedConnectProxy(allowedHost), StagedMCP: staged, HostMCPEnv: childEnv,
+		Proxy: newIsolatedConnectProxy(allowedHost), StagedMCP: staged, HostMCPEnv: sessionMCPBaseEnvironment(childEnv),
 		VerifyMCPHandshake: command.UseACP,
 	}
 	h := &launch.Handshake
 	h.ProviderPath = "/opt/al/bin/" + target.Name
-	h.CredentialRelPath, h.CredentialBytes = cred.RelativePath, cred.Bytes()
+	if !useAPIKey {
+		h.CredentialRelPath, h.CredentialBytes = cred.RelativePath, cred.Bytes()
+	}
 	h.AllowedMCPServers = command.SessionMCPServers
 
 	agents := project.Config.Agents
@@ -742,6 +764,9 @@ func buildIsolatedProviderCommand(
 		command, err = claudeSessionCommand(command, project, model, effort, targetPinned, false, mode, sessionID, run.Record.ProviderVersion)
 		if err == nil {
 			err = stageIsolatedClaudeConfig(cfgDir, h, command.Args, len(skills) > 0)
+		}
+		if err == nil && useAPIKey {
+			h.ExtraEnv = append(h.ExtraEnv, claude.EnvAPIKey+"="+apiKey)
 		}
 		skillsDir = ".claude/skills"
 	case AgentCodex:
@@ -754,18 +779,43 @@ func buildIsolatedProviderCommand(
 		h.AllowedMCPServers = nil // Dynamic tools run entirely on the host.
 		h.ProviderArgs = []string{"app-server", stdioFlag}
 		h.ExtraEnv = []string{"CODEX_HOME=" + isolatedContainerHomeDir + "/" + isolatedCodexHome}
-		err = writeIsolatedFile(home, isolatedCodexHome+"/config.toml", []byte(codexIsolatedConfigTOML))
+		codexConfig := codexIsolatedConfigTOML
+		if useAPIKey {
+			codexConfig = "forced_login_method = \"api\"\n" + codexIsolatedConfigTOML
+			var authPayload []byte
+			authPayload, err = json.Marshal(struct {
+				AuthMode     string `json:"auth_mode"`
+				OpenAIAPIKey string `json:"OPENAI_API_KEY"`
+				LastRefresh  string `json:"last_refresh"`
+			}{
+				AuthMode:     "apikey",
+				OpenAIAPIKey: apiKey,
+				LastRefresh:  time.Now().UTC().Format(time.RFC3339),
+			})
+			if err != nil {
+				return providerCommand{}, wrapExitError(ExitConfig, "encode isolated Codex API key credential", err)
+			}
+			h.CredentialRelPath = isolatedCodexHome + "/auth.json"
+			h.CredentialBytes = authPayload
+		}
+		err = writeIsolatedFile(home, isolatedCodexHome+"/config.toml", []byte(codexConfig))
 	case AgentAntigravity:
 		// A fork and its continuations keep the source's unset model.
 		command.Model, command.Effort, err = resolveAntigravityModelEffort(project, model, effort, run.Record.Fork == nil)
 		if err == nil {
-			err = stageIsolatedAntigravityConfig(home, h)
+			err = stageIsolatedAntigravityConfig(home, h, useAPIKey)
+		}
+		if err == nil && useAPIKey {
+			h.ExtraEnv = append(h.ExtraEnv, antigravity.EnvAPIKey+"="+apiKey)
 		}
 		skillsDir = isolatedAgyHome + "/config/skills"
 	case AgentGrok:
 		command.Model = resolveSetting(model, agents.Grok.Model, !targetPinned)
 		command.Effort = resolveSetting(effort, agents.Grok.ReasoningEffort, !targetPinned)
 		err = stageIsolatedGrokConfig(cfgDir, h, command.Model, command.Effort)
+		if err == nil && useAPIKey {
+			h.ExtraEnv = append(h.ExtraEnv, grok.EnvAPIKey+"="+apiKey)
+		}
 		skillsDir = isolatedGrokHome + "/skills"
 	case AgentMuse:
 		if err := requireFreshSessionID("Muse", mode, sessionID); err != nil {
@@ -776,6 +826,9 @@ func buildIsolatedProviderCommand(
 		command.ObserveMuseApprovals = true
 		launch.SessionMountTarget = isolatedMuseSessionMountDir
 		err = stageIsolatedMuseConfig(cfgDir, h, command, prompt, formatIsolatedSkillsInstructions(skills))
+		if err == nil && useAPIKey {
+			h.ExtraEnv = append(h.ExtraEnv, muse.EnvAPIKey+"="+apiKey)
+		}
 	default:
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("unsupported isolated dispatch provider %q", target.Name))
 	}
@@ -783,7 +836,7 @@ func buildIsolatedProviderCommand(
 		return providerCommand{}, err
 	}
 	if command.UseACP {
-		command.ACP = isolatedACPConfig(command.SessionMCPServers, staged.Nonce, target.Name == AgentGrok)
+		command.ACP = isolatedACPConfig(target.Name, authMethod, command.SessionMCPServers, staged.Nonce)
 	}
 	if skillsDir != "" {
 		for _, skill := range skills {
@@ -853,14 +906,21 @@ func isolatedMCPBridgeArgs(server string) []string {
 	return []string{IsolatedBridgeCommand, "--mcp-socket", isolatedMCPSocketPath(isolatedContainerMCPDir, server)}
 }
 
-func isolatedACPConfig(servers []string, nonce string, authenticate bool) *acpLaunchConfig {
+func isolatedACPConfig(agent, authMethod string, servers []string, nonce string) *acpLaunchConfig {
 	specs := make([]acpMCPServerSpec, 0, len(servers))
 	for _, name := range servers {
 		specs = append(specs, acpMCPServerSpec{Name: name, Command: isolatedBridgeBinaryPath, Args: isolatedMCPBridgeArgs(name), Env: []acpEnvVar{}})
 	}
+	apiKeyAuth := config.EffectiveAuthMethod(authMethod) == config.AuthMethodAPIKey
+	authenticate := agent == AgentGrok || apiKeyAuth
+	var authMethods []string
+	if apiKeyAuth {
+		authMethods = acpAPIKeyAuthMethods(agent)
+	}
 	return &acpLaunchConfig{
 		WorkDir: isolatedContainerWorkspaceDir, Isolated: true, SessionMCPServers: servers,
 		MCPServers: specs, HandshakeNonce: nonce, Authenticate: authenticate,
+		AuthMethods: authMethods, APIKeyAuth: apiKeyAuth,
 	}
 }
 
@@ -903,12 +963,16 @@ func stageIsolatedClaudeConfig(cfgDir string, h *isolatedBridgeHandshake, args [
 
 // Docker is the sandbox. Antigravity's nested --sandbox needs capabilities
 // that are deliberately dropped.
-func stageIsolatedAntigravityConfig(home string, h *isolatedBridgeHandshake) error {
+func stageIsolatedAntigravityConfig(home string, h *isolatedBridgeHandshake, useAPIKey bool) error {
+	settingsJSON := `{"permissions":{"allow":[]}}` + "\n"
+	if useAPIKey {
+		settingsJSON = `{"modelProvider":"gemini","permissions":{"allow":[]}}` + "\n"
+	}
 	for rel, data := range map[string]string{
 		"config/agents/isolated.md":     isolatedAgyAgentProfile,
 		"config/.migrated":              "",
 		"config/" + agyMCPConfigFile:    `{"mcpServers":{}}` + "\n",
-		"antigravity-cli/settings.json": `{"permissions":{"allow":[]}}` + "\n",
+		"antigravity-cli/settings.json": settingsJSON,
 	} {
 		if err := writeIsolatedFile(home, isolatedAgyHome+"/"+rel, []byte(data)); err != nil {
 			return err

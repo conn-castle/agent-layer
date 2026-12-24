@@ -450,7 +450,7 @@ func buildCodexManagedConfigAtTarget(
 				return codexManagedConfig{}, err
 			}
 		case config.TransportStdio:
-			if err := writeCodexStdioServer(&builder, server, placeholderEnv); err != nil {
+			if err := writeCodexStdioServer(&builder, server, placeholderEnv, config.RequiredAPIKeyEnvVars(project.Config)); err != nil {
 				return codexManagedConfig{}, err
 			}
 		default:
@@ -700,7 +700,7 @@ func writeCodexHTTPServer(builder *strings.Builder, server projection.ResolvedMC
 	return nil
 }
 
-func writeCodexStdioServer(builder *strings.Builder, server projection.ResolvedMCPServer, env map[string]string) error {
+func writeCodexStdioServer(builder *strings.Builder, server projection.ResolvedMCPServer, env map[string]string, dispatchAPIKeyEnvVars []string) error {
 	// Resolve actual values in command (Codex doesn't support ${VAR} placeholders).
 	resolvedCommand, err := config.SubstituteEnvVars(server.Command, env)
 	if err != nil {
@@ -738,6 +738,7 @@ func writeCodexStdioServer(builder *strings.Builder, server projection.ResolvedM
 		dispatchEnv := append(projection.BuiltInDispatchEnvVars(),
 			"CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
 			"http_proxy", "https_proxy", "no_proxy")
+		dispatchEnv = append(dispatchEnv, dispatchAPIKeyEnvVars...)
 		fmt.Fprintf(builder, "env_vars = %s\n", tomlStringArray(dispatchEnv))
 	}
 

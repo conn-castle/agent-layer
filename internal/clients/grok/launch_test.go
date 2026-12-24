@@ -381,3 +381,33 @@ func TestConfigureEnvironmentSubfolderHomeShorthandWarning(t *testing.T) {
 		})
 	}
 }
+
+func TestLaunchGrokAPIKeyAuth(t *testing.T) {
+	root, path := t.TempDir(), writeResolvableGrok(t)
+	cfg := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Grok: config.GrokConfig{AuthMethod: config.AuthMethodAPIKey}}}}
+	testutil.ForbidExec(t, &execFunc)
+	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path)}, nil); err == nil || !strings.Contains(err.Error(), config.EnvGrokAPIKey) {
+		t.Fatalf("missing key error = %v", err)
+	}
+	if _, err := os.Lstat(HomeDir(root)); !os.IsNotExist(err) {
+		t.Fatalf("missing key created grok home: %v", err)
+	}
+	call := testutil.CaptureExec(t, &execFunc, nil)
+	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path), config.EnvGrokAPIKey + "=key-xai", EnvAuth + "=sub", EnvCodeAPIKey + "=other"}, nil); err != nil {
+		t.Fatalf("Launch api_key: %v", err)
+	}
+	if strings.Contains(strings.Join(call.Argv, " "), "key-xai") {
+		t.Fatalf("API key leaked into argv: %v", call.Argv)
+	}
+	if got, _ := clients.GetEnv(call.Env, EnvAPIKey); got != "key-xai" {
+		t.Fatalf("XAI_API_KEY = %q", got)
+	}
+	if authPath, ok := clients.GetEnv(call.Env, EnvAuthPath); !ok || authPath == filepath.Join(HomeDir(root), "auth.json") {
+		t.Fatalf("GROK_AUTH_PATH = %q (%v)", authPath, ok)
+	}
+	for _, k := range []string{EnvAuth, EnvCodeAPIKey} {
+		if _, ok := clients.GetEnv(call.Env, k); ok {
+			t.Fatalf("conflicting env %s not cleared", k)
+		}
+	}
+}

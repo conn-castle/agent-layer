@@ -32,6 +32,8 @@ type acpLaunchConfig struct {
 	MCPServers        []acpMCPServerSpec
 	HandshakeNonce    string
 	Authenticate      bool
+	AuthMethods       []string
+	APIKeyAuth        bool
 }
 
 type acpPermissionRequest struct {
@@ -411,10 +413,15 @@ func buildACPLaunchConfig(
 ) *acpLaunchConfig {
 	approvals := projection.BuildApprovals(project.Config, project.CommandsAllow)
 	clientID := projection.ClientGrok
+	apiKeyAuth := config.UsesAPIKeyAuth(project.Config, target.Name)
 	authenticate := true
+	var authMethods []string
 	if target.Name == AgentAntigravity {
 		clientID = projection.ClientAntigravity
-		authenticate = false
+		authenticate = apiKeyAuth
+	}
+	if apiKeyAuth {
+		authMethods = acpAPIKeyAuthMethods(target.Name)
 	}
 	var mcpSpecs []acpMCPServerSpec
 	if len(sessionMCP) > 0 {
@@ -435,5 +442,7 @@ func buildACPLaunchConfig(
 		MCPServers:        mcpSpecs,
 		HandshakeNonce:    staged.Nonce,
 		Authenticate:      authenticate,
+		AuthMethods:       authMethods,
+		APIKeyAuth:        apiKeyAuth,
 	}
 }

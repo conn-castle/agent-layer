@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -339,17 +340,17 @@ func appendImportedSkills(results []Result, cfg *config.ProjectConfig) []Result 
 }
 
 // CheckSecrets scans the configuration for missing environment variables.
-// Only enabled MCP servers that an enabled client receives are considered.
+// Only enabled MCP servers that an enabled client receives and enabled agents
+// using auth_method = "api_key" are considered.
 func CheckSecrets(cfg *config.ProjectConfig) []Result {
 	var results []Result
-	required := config.RequiredEnvVarsForMCPServers(projection.ReceivedMCPServers(cfg.Config))
+	required := requiredSecretsForDoctor(cfg.Config)
 
-	// Scan .env for missing values
 	for _, secret := range required {
-		val, ok := cfg.Env[secret]
-		if !ok || val == "" {
-			// Check if it's in the actual environment
-			if os.Getenv(secret) == "" {
+		envVal, envSet := os.LookupEnv(secret)
+		switch {
+		case envSet && envVal != "":
+			if strings.TrimSpace(envVal) == "" {
 				results = append(results, Result{
 					Status:         StatusFail,
 					CheckName:      messages.DoctorCheckNameSecrets,
@@ -363,11 +364,18 @@ func CheckSecrets(cfg *config.ProjectConfig) []Result {
 					Message:   fmt.Sprintf(messages.DoctorSecretFoundEnvFmt, secret),
 				})
 			}
-		} else {
+		case strings.TrimSpace(cfg.Env[secret]) != "":
 			results = append(results, Result{
 				Status:    StatusOK,
 				CheckName: messages.DoctorCheckNameSecrets,
 				Message:   fmt.Sprintf(messages.DoctorSecretFoundEnvFileFmt, secret),
+			})
+		default:
+			results = append(results, Result{
+				Status:         StatusFail,
+				CheckName:      messages.DoctorCheckNameSecrets,
+				Message:        fmt.Sprintf(messages.DoctorMissingSecretFmt, secret),
+				Recommendation: fmt.Sprintf(messages.DoctorMissingSecretRecommendFmt, secret),
 			})
 		}
 	}
@@ -381,6 +389,19 @@ func CheckSecrets(cfg *config.ProjectConfig) []Result {
 	}
 
 	return results
+}
+
+func requiredSecretsForDoctor(cfg config.Config) []string {
+	mcpSecrets := config.RequiredEnvVarsForMCPServers(projection.ReceivedMCPServers(cfg))
+	apiKeySecrets := config.RequiredAPIKeyEnvVars(cfg)
+	if len(apiKeySecrets) == 0 {
+		return mcpSecrets
+	}
+	combined := make([]string, 0, len(mcpSecrets)+len(apiKeySecrets))
+	combined = append(combined, mcpSecrets...)
+	combined = append(combined, apiKeySecrets...)
+	slices.Sort(combined)
+	return slices.Compact(combined)
 }
 
 // CheckAgents reports which agents are enabled or disabled. Cancelling ctx

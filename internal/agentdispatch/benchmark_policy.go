@@ -113,7 +113,7 @@ func (p benchmarkPolicy) buildTargetOptions(ctx context.Context, cfg config.Conf
 				ReasoningEffort:   FieldOption{OverrideSupported: effortMeta.OverrideSupported, Configured: efforts[0], Suggestions: efforts},
 				SessionMCPServers: sessionMCP,
 				SessionSkills:     sessionSkills,
-				SubscriptionQuota: subscriptionQuotaCapability(agent),
+				SubscriptionQuota: subscriptionQuotaCapability(cfg, agent),
 				Pricing:           pricingOption(agent),
 			}
 		})

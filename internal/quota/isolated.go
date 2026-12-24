@@ -94,6 +94,9 @@ func selectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest
 	if req.MinRemaining < 0 {
 		return IsolatedCredential{}, unsupportedAuth("invalid_min_remaining")
 	}
+	if config.UsesAPIKeyAuth(req.Project.Config, req.Agent) {
+		return IsolatedCredential{}, nonSubscription(reasonAPIKey)
+	}
 	now := req.Now
 	if now.IsZero() {
 		now = time.Now()

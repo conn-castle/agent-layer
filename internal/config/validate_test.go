@@ -741,3 +741,63 @@ func TestValidateSanitizesTransportIncompatibleFields(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateAgentAuthMethodAndKeyResolution(t *testing.T) {
+	enabled := true
+	base := Config{
+		Approvals: ApprovalsConfig{Mode: ApprovalModeAll},
+		Agents: AgentsConfig{
+			Antigravity: AntigravityConfig{Enabled: &enabled}, Claude: ClaudeConfig{Enabled: &enabled},
+			ClaudeVSCode: EnableOnlyConfig{Enabled: &enabled}, Codex: CodexConfig{Enabled: &enabled},
+			VSCode: EnableOnlyConfig{Enabled: &enabled}, CopilotCLI: AgentConfig{Enabled: &enabled},
+			Grok: GrokConfig{Enabled: &enabled}, Muse: MuseConfig{Enabled: &enabled},
+		},
+	}
+	agents := []struct {
+		name, envVar string
+		set          func(*Config, string)
+	}{
+		{"claude", EnvClaudeAPIKey, func(c *Config, v string) { c.Agents.Claude.AuthMethod = v }},
+		{"codex", EnvCodexAPIKey, func(c *Config, v string) { c.Agents.Codex.AuthMethod = v }},
+		{"antigravity", EnvAntigravityAPIKey, func(c *Config, v string) { c.Agents.Antigravity.AuthMethod = v }},
+		{"grok", EnvGrokAPIKey, func(c *Config, v string) { c.Agents.Grok.AuthMethod = v }},
+		{"muse", EnvMuseAPIKey, func(c *Config, v string) { c.Agents.Muse.AuthMethod = v }},
+	}
+	for _, a := range agents {
+		if AgentAuthMethod(base, a.name) != AuthMethodSubscription || UsesAPIKeyAuth(base, a.name) {
+			t.Fatalf("%s default auth_method = %q", a.name, AgentAuthMethod(base, a.name))
+		}
+		for _, val := range []string{"", AuthMethodSubscription, AuthMethodAPIKey} {
+			cfg := base
+			a.set(&cfg, val)
+			if err := cfg.Validate("config.toml"); err != nil {
+				t.Fatalf("%s auth_method=%q: %v", a.name, val, err)
+			}
+		}
+		cfg := base
+		a.set(&cfg, "oauth")
+		if err := cfg.Validate("config.toml"); err == nil || !strings.Contains(err.Error(), "agents."+a.name+".auth_method") {
+			t.Fatalf("%s invalid auth_method error = %v", a.name, err)
+		}
+		for _, tc := range []struct {
+			env     []string
+			projEnv map[string]string
+			want    string
+		}{
+			{nil, nil, ""},
+			{[]string{a.envVar + "=   "}, map[string]string{a.envVar: "dotenv"}, ""},
+			{[]string{a.envVar + "="}, map[string]string{a.envVar: "dotenv"}, "dotenv"},
+			{[]string{a.envVar + "=env"}, map[string]string{a.envVar: "dotenv"}, "env"},
+			{[]string{a.envVar + "=bad\nkey"}, nil, ""},
+		} {
+			got, err := ResolveAgentAPIKey(a.name, tc.env, tc.projEnv)
+			if tc.want != "" {
+				if err != nil || got != tc.want {
+					t.Fatalf("%s = (%q, %v), want %q", a.name, got, err, tc.want)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), a.name) || !strings.Contains(err.Error(), "agents."+a.name+".auth_method") || !strings.Contains(err.Error(), a.envVar) || strings.Contains(err.Error(), "bad") {
+				t.Fatalf("%s error = %v", a.name, err)
+			}
+		}
+	}
+}

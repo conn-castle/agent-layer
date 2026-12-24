@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 const (
@@ -25,7 +27,8 @@ const (
 )
 
 // isolatedProviderHosts maps each supported dispatch provider to the single
-// HTTPS destination host its isolated container may tunnel to on port 443.
+// HTTPS destination host its isolated container may tunnel to on port 443 when
+// using subscription auth.
 var isolatedProviderHosts = map[string]string{
 	AgentClaude:      "api.anthropic.com",
 	AgentCodex:       "chatgpt.com",
@@ -34,8 +37,23 @@ var isolatedProviderHosts = map[string]string{
 	AgentMuse:        "api.meta.ai",
 }
 
-func isolatedAllowedHost(agent string) (string, error) {
-	host, ok := isolatedProviderHosts[agent]
+// isolatedAPIKeyProviderHosts maps each supported dispatch provider to the
+// single HTTPS destination host its isolated container may tunnel to on port
+// 443 when using auth_method = "api_key".
+var isolatedAPIKeyProviderHosts = map[string]string{
+	AgentClaude:      "api.anthropic.com",
+	AgentCodex:       "api.openai.com",
+	AgentAntigravity: "generativelanguage.googleapis.com",
+	AgentGrok:        "api.x.ai",
+	AgentMuse:        "api.meta.ai",
+}
+
+func isolatedAllowedHost(agent, authMethod string) (string, error) {
+	hosts := isolatedProviderHosts
+	if config.EffectiveAuthMethod(authMethod) == config.AuthMethodAPIKey {
+		hosts = isolatedAPIKeyProviderHosts
+	}
+	host, ok := hosts[agent]
 	if !ok {
 		return "", fmt.Errorf("isolated dispatch has no allowed destination host for provider %q", agent)
 	}

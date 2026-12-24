@@ -21,6 +21,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/clients/muse"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -72,6 +74,15 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 	if offline, _ := clients.GetEnv(effectiveEnv, versiondispatch.EnvNoNetwork); strings.TrimSpace(offline) != "" {
 		return nil, fmt.Errorf("model discovery disabled by %s", versiondispatch.EnvNoNetwork)
 	}
+	useAPIKey := req.Project != nil && config.UsesAPIKeyAuth(req.Project.Config, agent)
+	var apiKey string
+	if useAPIKey {
+		var keyErr error
+		apiKey, keyErr = config.ResolveAgentAPIKey(agent, req.Env, req.Project.Env)
+		if keyErr != nil {
+			return nil, fmt.Errorf("%s model discovery: %w", agent, keyErr)
+		}
+	}
 	if req.LookPath == nil {
 		req.LookPath = exec.LookPath
 	}
@@ -93,15 +104,23 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 		models, err = discoverCommandModels(agent, req, nil, &grokLogin)
 	}
 	if errors.Is(err, errGrokUnauthenticated) && ownedCleanupError(err) == nil {
-		// Grok prints its authentication status before it silently refreshes an
-		// expired session, so a second run reports the refresh the first persisted.
-		models, err = discoverCommandModels(agent, req, nil, nil)
-		if errors.Is(err, errGrokUnauthenticated) && ownedCleanupError(err) == nil && grokLogin.known {
-			after := inspectGrokLoginFile(grokLogin.path)
-			if after.known {
-				err = &grokLoginError{grokLoginState: grokLogin, removed: !after.stored, cause: err}
+		if useAPIKey {
+			envVar, _ := config.AgentAPIKeyEnvVar(agentGrok)
+			err = fmt.Errorf("harness rejected API key authentication; verify %s for agents.grok.auth_method = %q", envVar, config.AuthMethodAPIKey)
+		} else {
+			// Grok prints its authentication status before it silently refreshes an
+			// expired session, so a second run reports the refresh the first persisted.
+			models, err = discoverCommandModels(agent, req, nil, nil)
+			if errors.Is(err, errGrokUnauthenticated) && ownedCleanupError(err) == nil && grokLogin.known {
+				after := inspectGrokLoginFile(grokLogin.path)
+				if after.known {
+					err = &grokLoginError{grokLoginState: grokLogin, removed: !after.stored, cause: err}
+				}
 			}
 		}
+	}
+	if apiKey != "" && err != nil {
+		err = redactDiscoveryError(err, apiKey)
 	}
 	// Claude captures the lookup deadline at its reply, then preserves native
 	// shutdown errors even if graceful cleanup outlasts that deadline.
@@ -228,6 +247,13 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
+	var apiKey string
+	if req.Project != nil && config.UsesAPIKeyAuth(req.Project.Config, agent) {
+		apiKey, err = config.ResolveAgentAPIKey(agent, req.Env, req.Project.Env)
+		if err != nil {
+			return nil, err
+		}
+	}
 	env := slices.Clone(req.Env)
 	args := []string{modelsCommand}
 	if project := req.Project; project != nil {
@@ -255,18 +281,38 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 	switch agent {
 	case agentAntigravity:
 		env = antigravity.ConfigureEnvironment(env)
+		if apiKey != "" {
+			if args, err = clients.MergeJSONSettingsArg(args, antigravity.APIKeySettingsOverride()); err != nil {
+				return nil, err
+			}
+			env = antigravity.ApplyAPIKeyEnv(env, apiKey)
+		}
 	case agentClaude:
 		args = []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 			"--no-session-persistence", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 			"--settings", `{"disableAllHooks":true}`, "--tools", ""}
+		if apiKey != "" {
+			env = claude.ApplyAPIKeyEnv(env, apiKey)
+		}
 	case agentCodex:
 		args = []string{"app-server"}
+		if apiKey != "" {
+			args = append(codex.DispatchAPIKeyArgs(), args...)
+			env = codex.ApplyDispatchAPIKeyEnv(env, apiKey)
+		}
 	case agentCopilotCLI:
 		args = []string{"--headless", "--stdio", "--no-auto-update"}
 	case agentGrok:
 		args = []string{"--no-auto-update", modelsCommand}
+		if apiKey != "" {
+			grokHome, _ := clients.GetEnv(env, grok.EnvHome)
+			env = grok.ApplyAPIKeyEnv(env, grokHome, apiKey)
+		}
 	case agentMuse:
 		args = []string{"serve", "--no-session-log"}
+		if apiKey != "" {
+			env = muse.ApplyAPIKeyEnv(env, apiKey)
+		}
 	}
 	var cmd *exec.Cmd
 	if agent == agentClaude {
@@ -558,6 +604,18 @@ func ownedCleanupError(err error) error {
 		return cleanupErr
 	}
 	return nil
+}
+
+func redactDiscoveryError(err error, secret string) error {
+	if err == nil || secret == "" {
+		return err
+	}
+	orig := err.Error()
+	redacted := config.RedactSecrets(orig, secret)
+	if redacted == orig {
+		return err
+	}
+	return errors.New(redacted)
 }
 
 func claudeProcessWait(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser) func() error {

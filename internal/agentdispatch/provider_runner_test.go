@@ -1262,3 +1262,134 @@ func TestBenchmarkPolicyDisablesProviderWebSearch(t *testing.T) {
 		})
 	}
 }
+
+func TestAPIKeyHostDispatchCredentialsRedactionAndOptions(t *testing.T) {
+	const testKey = "fixture-dispatch-key-987654321"
+	root := t.TempDir()
+	enabled := true
+	cases := []struct {
+		agent, alVar, nativeVar, wantArg string
+		setAuth                          func(*config.Config)
+		extraEnv, wantACPAuth            []string
+	}{
+		{AgentClaude, config.EnvClaudeAPIKey, "ANTHROPIC_API_KEY", "", func(c *config.Config) { c.Agents.Claude.AuthMethod = config.AuthMethodAPIKey }, []string{"CLAUDE_CODE_OAUTH_TOKEN=sub"}, nil},
+		{AgentCodex, config.EnvCodexAPIKey, "CODEX_API_KEY", `forced_login_method="api"`, func(c *config.Config) { c.Agents.Codex.AuthMethod = config.AuthMethodAPIKey }, []string{"OPENAI_API_KEY=stale"}, nil},
+		{AgentAntigravity, config.EnvAntigravityAPIKey, "GEMINI_API_KEY", "", func(c *config.Config) { c.Agents.Antigravity.AuthMethod = config.AuthMethodAPIKey }, nil, []string{"gemini-api-key"}},
+		{AgentGrok, config.EnvGrokAPIKey, "XAI_API_KEY", "", func(c *config.Config) { c.Agents.Grok.AuthMethod = config.AuthMethodAPIKey }, []string{"GROK_AUTH=sub"}, []string{"xai.api_key", "api_key"}},
+		{AgentMuse, config.EnvMuseAPIKey, "META_API_KEY", "", func(c *config.Config) { c.Agents.Muse.AuthMethod = config.AuthMethodAPIKey }, nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run("credentials/"+tc.agent, func(t *testing.T) {
+			project := &config.ProjectConfig{Root: root, Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO}}}
+			tc.setAuth(&project.Config)
+			target, _ := lookupTarget(tc.agent)
+			run, err := newDispatchRun(root, tc.agent, supportedProviderVersions[tc.agent], dispatchModeFresh)
+			mustNoErr(t, err)
+			_, err = buildProviderCommand(target, project, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
+			requireDispatchExitCode(t, err, ExitConfig)
+			if !strings.Contains(err.Error(), tc.alVar) || !strings.Contains(err.Error(), "auth_method") {
+				t.Fatalf("%s missing-key error = %v", tc.agent, err)
+			}
+			cmd, err := buildProviderCommand(target, project, append([]string{tc.alVar + "=" + testKey}, tc.extraEnv...), []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
+			mustNoErr(t, err)
+			if strings.Contains(strings.Join(cmd.Args, " "), testKey) {
+				t.Fatalf("%s leaked key into argv: %v", tc.agent, cmd.Args)
+			}
+			if got, ok := clients.GetEnv(cmd.Env, tc.nativeVar); !ok || got != testKey {
+				t.Fatalf("%s %s = %q (%v)", tc.agent, tc.nativeVar, got, ok)
+			}
+			for _, stripped := range tc.extraEnv {
+				if k, _, _ := strings.Cut(stripped, "="); len(envValues(cmd.Env, k)) != 0 {
+					t.Fatalf("%s did not clear conflicting env %s", tc.agent, k)
+				}
+			}
+			if tc.wantArg != "" && !slices.Contains(cmd.Args, tc.wantArg) {
+				t.Fatalf("%s args %v missing %q", tc.agent, cmd.Args, tc.wantArg)
+			}
+			if len(tc.wantACPAuth) > 0 && (cmd.ACP == nil || !cmd.ACP.Authenticate || !cmd.ACP.APIKeyAuth || !slices.Equal(cmd.ACP.AuthMethods, tc.wantACPAuth)) {
+				t.Fatalf("%s ACP auth = %#v, want %v", tc.agent, cmd.ACP, tc.wantACPAuth)
+			}
+		})
+	}
+
+	if got := failureKindFromError(&acpRPCError{Code: -32603, Message: "unauthorized", Data: json.RawMessage(`{"http_status":401}`)}); got != FailureKindAuthRequired {
+		t.Fatalf("ACP 401 failure kind = %q", got)
+	}
+	if !codexErrorInfoIsUnauthorized(map[string]any{"httpConnectionFailed": map[string]any{"httpStatusCode": float64(401)}}) {
+		t.Fatal("Codex 401 error info not classified as unauthorized")
+	}
+	acpSubOnly := &acpClient{provider: AgentGrok, cfg: acpLaunchConfig{APIKeyAuth: true, Authenticate: true, AuthMethods: []string{"xai.api_key", "api_key"}}}
+	if err := acpSubOnly.authenticate(json.RawMessage(`{"authMethods":[{"id":"cached_token"}]}`)); err == nil || failureKindFromError(err) != FailureKindAuthRequired || strings.Contains(err.Error(), "sign in") || !strings.Contains(err.Error(), config.EnvGrokAPIKey) {
+		t.Fatalf("ACP api_key fallback/hint error = %v", err)
+	}
+
+	repo := writeDispatchRepo(t, dispatchRepoConfig{})
+	cfgPath := filepath.Join(repo, ".agent-layer", "config.toml")
+	rawCfg, err := os.ReadFile(cfgPath) // #nosec G304 -- test-owned dispatch fixture repo.
+	mustNoErr(t, err)
+	mustNoErr(t, os.WriteFile(cfgPath, []byte(strings.Replace(string(rawCfg), "[agents.codex]\nenabled = true", "[agents.codex]\nenabled = true\nauth_method = \"api_key\"", 1)), 0o600)) // #nosec G703 -- test-owned dispatch fixture repo.
+
+	var reserveOut bytes.Buffer
+	mustNoErr(t, Reserve(ReserveOptions{Root: repo, Stdout: &reserveOut, Env: []string{"PATH=" + os.Getenv("PATH")}}))
+	var reserved Result
+	mustNoErr(t, json.Unmarshal(reserveOut.Bytes(), &reserved))
+	for _, res := range []*string{nil, &reserved.Handle} {
+		err := Start(StartOptions{Root: repo, Agent: AgentCodex, Prompt: "hi", Reservation: res, Env: []string{"PATH=" + os.Getenv("PATH")}})
+		requireDispatchExitCode(t, err, ExitConfig)
+		if !strings.Contains(err.Error(), config.EnvCodexAPIKey) {
+			t.Fatalf("Start missing-key error = %v", err)
+		}
+	}
+	if rec, err := loadRunRecord(repo, reserved.InvocationID); err != nil || rec.State != dispatchStateReserved {
+		t.Fatalf("reservation was consumed on missing key: rec=%+v err=%v", rec, err)
+	}
+
+	opts, err := BuildOptions(OptionsRequest{
+		Root: repo, Env: []string{config.EnvCodexAPIKey + "=" + testKey, "AL_NO_NETWORK=1"},
+		LookPath:      func(string) (string, error) { return "/bin/true", nil },
+		VersionLookup: func(_, agent string) (string, error) { return supportedProviderVersions[agent], nil },
+	})
+	mustNoErr(t, err)
+	if optsJSON, _ := json.Marshal(opts); bytes.Contains(optsJSON, []byte(testKey)) {
+		t.Fatalf("options JSON leaked API key: %s", optsJSON)
+	}
+	for _, a := range opts.Agents {
+		if a.Agent == AgentCodex && (a.SubscriptionQuota.Supported || !strings.Contains(a.SubscriptionQuota.Reason, config.AuthMethodAPIKey)) {
+			t.Fatalf("Codex subscription_quota = %#v", a.SubscriptionQuota)
+		}
+	}
+
+	proj, err := config.LoadProjectConfig(repo)
+	mustNoErr(t, err)
+	proj.Config.Agents.Codex.Enabled = &enabled
+	run, err := newDispatchRun(repo, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+	mustNoErr(t, err)
+	half := len(testKey) / 2
+	stub := filepath.Join(t.TempDir(), "codex")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' '{\"type\":\"turn.failed\",\"error\":{\"message\":\"rejected %s'; printf '%%s\\n' '%s\"}}'\nprintf 'stderr leak %s\\n' >&2\nexit 1\n", testKey[:half], testKey[half:], testKey)
+	mustNoErr(t, os.WriteFile(stub, []byte(script), 0o700)) // #nosec G306 -- test fixture script.
+	execErr := executeDispatch(dispatchExecution{
+		Root: repo, WorkDir: repo, Project: proj, Target: targetMeta{Name: AgentCodex, Binary: stub},
+		Version: supportedProviderVersions[AgentCodex], Prompt: []byte("hi"), Mode: dispatchModeFresh,
+		Run: run, Session: Session{Name: run.Record.Name, Agent: AgentCodex, RunID: run.Record.ID},
+		Stdout: io.Discard, Stderr: io.Discard, Env: []string{"PATH=" + os.Getenv("PATH"), config.EnvCodexAPIKey + "=" + testKey},
+	})
+	if execErr == nil || strings.Contains(execErr.Error(), testKey) {
+		t.Fatalf("executeDispatch error leaked or missing: %v", execErr)
+	}
+	var inspectBuf, outputBuf bytes.Buffer
+	mustNoErr(t, Inspect(InspectRequest{Root: repo, InvocationID: run.Record.ID, Stdout: &inspectBuf}))
+	mustNoErr(t, Output(OutputRequest{Root: repo, InvocationID: run.Record.ID, Artifact: artifactEvents, Stdout: &outputBuf}))
+	for name, blob := range map[string]string{"inspect": inspectBuf.String(), "output": outputBuf.String()} {
+		if strings.Contains(blob, testKey) || !strings.Contains(blob, "[REDACTED]") {
+			t.Fatalf("%s redaction check failed: %s", name, blob)
+		}
+	}
+	for _, path := range []string{run.Record.StdoutPath, run.Record.StderrPath, run.Record.EventsPath, filepath.Join(run.Dir, dispatchRunFile)} {
+		data, err := os.ReadFile(path) // #nosec G304 -- test-owned dispatch run artifact.
+		mustNoErr(t, err)
+		if bytes.Contains(data, []byte(testKey)) || !bytes.Contains(data, []byte("[REDACTED]")) {
+			t.Fatalf("%s leaked or missed redaction: %s", filepath.Base(path), data)
+		}
+	}
+}

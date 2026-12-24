@@ -166,6 +166,49 @@ func TestCheckSecretsSkipsDisabledServers(t *testing.T) {
 	}
 }
 
+func TestCheckSecretsAPIKeyAgents(t *testing.T) {
+	enabled, disabled := true, false
+	t.Setenv(config.EnvClaudeAPIKey, "sk-claude-secret")
+	t.Setenv(config.EnvCodexAPIKey, "   ") // whitespace-only overrides .env and fails
+	cfg := &config.ProjectConfig{
+		Config: config.Config{
+			Agents: config.AgentsConfig{
+				Claude:      config.ClaudeConfig{Enabled: &enabled, AuthMethod: config.AuthMethodAPIKey},
+				Codex:       config.CodexConfig{Enabled: &enabled, AuthMethod: config.AuthMethodAPIKey},
+				Grok:        config.GrokConfig{Enabled: &enabled, AuthMethod: config.AuthMethodAPIKey},
+				Muse:        config.MuseConfig{Enabled: &enabled, AuthMethod: config.AuthMethodAPIKey},
+				Antigravity: config.AntigravityConfig{Enabled: &disabled, AuthMethod: config.AuthMethodAPIKey},
+			},
+		},
+		Env: map[string]string{
+			config.EnvCodexAPIKey: "sk-codex-dotenv",
+			config.EnvGrokAPIKey:  "sk-grok-dotenv",
+		},
+	}
+	results := CheckSecrets(cfg)
+	got := make(map[string]Status, len(results))
+	for _, r := range results {
+		if strings.Contains(r.Message, "sk-") || strings.Contains(r.Recommendation, "sk-") {
+			t.Fatalf("doctor leaked secret value: %+v", r)
+		}
+		got[r.Message] = r.Status
+	}
+	want := map[string]Status{
+		fmt.Sprintf(messages.DoctorSecretFoundEnvFmt, config.EnvClaudeAPIKey):   StatusOK,
+		fmt.Sprintf(messages.DoctorMissingSecretFmt, config.EnvCodexAPIKey):     StatusFail,
+		fmt.Sprintf(messages.DoctorSecretFoundEnvFileFmt, config.EnvGrokAPIKey): StatusOK,
+		fmt.Sprintf(messages.DoctorMissingSecretFmt, config.EnvMuseAPIKey):      StatusFail,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d results %#v, want %d %#v", len(got), got, len(want), want)
+	}
+	for msg, status := range want {
+		if got[msg] != status {
+			t.Fatalf("result %q = %s, want %s", msg, got[msg], status)
+		}
+	}
+}
+
 func TestCheckConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 
