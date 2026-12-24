@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+- Host Antigravity dispatches now recognize Antigravity MCP bridge requests (`call_mcp_tool`, `list_resources`, `read_resource`) arriving with `kind: "execute"` and no shell command, so servers attached via `--mcp-config` run in every `approvals.mode` and configured project MCP servers follow MCP approval rules without weakening shell command checks.
+
 ## v1.12.1 - 2026-12-23
 
 ### Added
