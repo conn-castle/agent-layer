@@ -100,18 +100,19 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		return nil, fmt.Errorf("grok probe requires grok on PATH: %w", err)
 	}
 	probedAt := time.Now().UTC()
-	probeDir, err := probe.CreateDir(tmpRoot, "grok", probedAt)
+	stageDir, err := os.MkdirTemp("", "al-probe-grok-")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create grok probe staging dir: %w", err)
 	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
 
-	workspaceDir, grokHome, promptPath, markerPath, err := seedGrokProbeWorkspace(probeDir)
+	stageWorkspaceDir, stageGrokHome, stagePromptPath, stageMarkerPath, err := seedGrokProbeWorkspace(stageDir)
 	if err != nil {
 		return nil, err
 	}
 	var authPath string
 	if opts.APIKey == "" {
-		authPath, err = seedProbeAuthentication(authHome, grokHome)
+		authPath, err = seedProbeAuthentication(authHome, stageGrokHome)
 		if err != nil {
 			return nil, err
 		}
@@ -120,7 +121,11 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		}
 	}
 
-	secrets := config.CollectAPIKeySecrets(os.Environ(), nil, append(slices.Clone(opts.RedactSecrets), opts.APIKey)...)
+	extraSecrets := append(slices.Clone(opts.RedactSecrets), opts.APIKey)
+	if opts.APIKey == "" {
+		extraSecrets = append(extraSecrets, os.Getenv(clientgrok.EnvAPIKey), os.Getenv(clientgrok.EnvCodeAPIKey))
+	}
+	secrets := config.CollectAPIKeySecrets(os.Environ(), nil, extraSecrets...)
 	version := config.RedactSecrets(detectGrokVersion(ctx, grokPath), secrets...)
 	runCtx, cancel := context.WithTimeout(ctx, probeRunTimeout)
 	defer cancel()
@@ -137,12 +142,19 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		"--no-memory",
 		"--no-subagents",
 		"--output-format", "streaming-json",
-		"--prompt-file", promptPath,
+		"--prompt-file", stagePromptPath,
 	)
-	cmd.Dir = workspaceDir
-	env := clients.SetEnv(config.WithoutAPIKeyEnvVars(os.Environ()), clientgrok.EnvHome, grokHome)
+	cmd.Dir = stageWorkspaceDir
+	var env []string
 	if opts.APIKey != "" {
-		env = clientgrok.ApplyAPIKeyEnv(env, grokHome, opts.APIKey)
+		env = clients.SetEnv(config.WithoutAPIKeyEnvVars(os.Environ()), clientgrok.EnvHome, stageGrokHome)
+		env = clientgrok.ApplyAPIKeyEnv(env, stageGrokHome, opts.APIKey)
+	} else {
+		env = clients.SetEnv(
+			config.WithoutAPIKeyEnvVarsExcept(os.Environ(), clientgrok.EnvAPIKey, clientgrok.EnvCodeAPIKey),
+			clientgrok.EnvHome,
+			stageGrokHome,
+		)
 	}
 	cmd.Env = env
 	cmd.Stdout = stdout
@@ -152,6 +164,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 	runErr := ownedprocess.Run(runCtx, cmd)
 	elapsed := time.Since(start)
 	exitCode := probe.ExitCode(runErr)
+	mcpInvoked := probe.FixtureInvoked(stageMarkerPath)
 	if authPath != "" {
 		if err := os.Remove(authPath); err != nil && !os.IsNotExist(err) {
 			return nil, fmt.Errorf("remove disposable grok probe credentials: %w", err)
@@ -161,19 +174,26 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 
 	redactedStdout := []byte(config.RedactSecrets(string(stdout.Bytes()), secrets...))
 	redactedStderr := []byte(config.RedactSecrets(string(stderr.Bytes()), secrets...))
-	if err := probe.WriteOutputs(probeDir, "grok", redactedStdout, redactedStderr); err != nil {
+
+	probeDir, err := probe.CreateDir(tmpRoot, "grok", probedAt)
+	if err != nil {
 		return nil, err
 	}
-	if err := probe.RedactDir(probeDir, secrets); err != nil {
-		return nil, fmt.Errorf("redact grok probe outputs: %w", err)
+	if err := probe.PublishSanitizedDir(stageDir, probeDir, secrets); err != nil {
+		_ = os.RemoveAll(probeDir)
+		return nil, fmt.Errorf("publish sanitized grok probe outputs: %w", err)
+	}
+	if err := probe.WriteOutputs(probeDir, "grok", redactedStdout, redactedStderr); err != nil {
+		_ = os.RemoveAll(probeDir)
+		return nil, err
 	}
 
 	result := &Result{
 		GrokVersion:      version,
 		ProbedAt:         probedAt,
 		ProbeDir:         probeDir,
-		WorkspaceDir:     workspaceDir,
-		GrokHomeDir:      grokHome,
+		WorkspaceDir:     filepath.Join(probeDir, "workspace"),
+		GrokHomeDir:      filepath.Join(probeDir, "grok-home"),
 		ExitCode:         exitCode,
 		WallClockSeconds: int(elapsed.Round(time.Second).Seconds()),
 		TimedOut:         errors.Is(runErr, context.DeadlineExceeded),
@@ -208,7 +228,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 			result.Error = redactedStreamErr
 		}
 	}
-	if probe.FixtureInvoked(markerPath) {
+	if mcpInvoked {
 		result.Capabilities.MCPToolInvoked = true
 		result.Evidence = append(result.Evidence, probe.FixtureInvokedEvidence)
 	}

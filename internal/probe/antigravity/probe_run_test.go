@@ -186,7 +186,8 @@ func TestProbeHeadlessRunRequiresAutoApprovalAndSandbox(t *testing.T) {
 		assertHeadlessPermissionDenial(t, agyPath, append([]string{"--sandbox"}, printArgs...))
 	})
 
-	result, err := Probe(context.Background(), t.TempDir())
+	tmpRoot := t.TempDir()
+	result, err := Probe(context.Background(), tmpRoot)
 	if err != nil {
 		t.Fatalf("probe of a healthy client failed: %v", err)
 	}
@@ -204,11 +205,16 @@ func TestProbeHeadlessRunRequiresAutoApprovalAndSandbox(t *testing.T) {
 		"--print-timeout=30s",
 		"--print",
 		probePrompt,
-		"--gemini_dir=" + result.AgyConfigDir,
 	} {
 		if !slices.Contains(args, want) {
 			t.Fatalf("probe argv %q missing %q", args, want)
 		}
+	}
+	if !slices.ContainsFunc(args, func(arg string) bool {
+		dir, ok := strings.CutPrefix(arg, "--gemini_dir=")
+		return ok && strings.HasSuffix(dir, string(filepath.Separator)+"agycfg") && !strings.HasPrefix(dir, tmpRoot)
+	}) {
+		t.Fatalf("probe argv %q must stage --gemini_dir outside tmpRoot %q", args, tmpRoot)
 	}
 }
 
@@ -254,20 +260,21 @@ func TestProbeRequiresATemporaryRootAndAnInstalledClient(t *testing.T) {
 }
 
 func TestProbeAPIKeyAuthAndRedaction(t *testing.T) {
-	const fixtureKey, otherKey = "fixture-agy-probe-key-123", "fixture-other-claude-key-456"
+	const fixtureKey, otherKey, nativeKey = "fixture-agy-probe-key-123", "fixture-other-claude-key-456", "fixture-native-gemini-key-789"
 	t.Setenv(config.EnvClaudeAPIKey, otherKey)
 	argsFile := installFakeAgy(t, `mkdir -p "$log_dir"
 printf 'key=%s other=%s\n' "$GEMINI_API_KEY" "$AL_CLAUDE_API_KEY" > "$log_dir/cli.log"
 printf '⚠ agent executor error: API key not valid (%s)\n' "$GEMINI_API_KEY"
 printf 'stderr=%s\n' "$GEMINI_API_KEY" >&2
 `)
-	result, err := ProbeWithOptions(context.Background(), t.TempDir(), Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey, otherKey}})
+	tmpRoot := t.TempDir()
+	result, err := ProbeWithOptions(context.Background(), tmpRoot, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey, otherKey}})
 	if err != nil {
 		t.Fatalf("ProbeWithOptions: %v", err)
 	}
 	args := readFakeAgyArgs(t, argsFile)
 	joined := strings.Join(args, " ")
-	if strings.Contains(joined, fixtureKey) || !strings.Contains(joined, `"modelProvider":"gemini"`) {
+	if strings.Contains(joined, fixtureKey) || !strings.Contains(joined, `"modelProvider":"gemini"`) || strings.Contains(joined, tmpRoot) {
 		t.Fatalf("unexpected api_key probe argv: %v", args)
 	}
 	settings, err := os.ReadFile(filepath.Join(result.AgyConfigDir, "antigravity-cli", "settings.json")) // #nosec G304 -- probe-owned fixture.
@@ -282,5 +289,24 @@ printf 'stderr=%s\n' "$GEMINI_API_KEY" >&2
 		if readErr != nil || strings.Contains(string(data), fixtureKey) || strings.Contains(string(data), otherKey) {
 			t.Fatalf("artifact %s leaked key or unreadable: %q (%v)", filepath.Base(p), data, readErr)
 		}
+	}
+
+	// Default path preserves native GEMINI_API_KEY, strips unrelated AL_* keys, and redacts retained files.
+	t.Setenv("GEMINI_API_KEY", nativeKey)
+	defResult, err := Probe(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("default Probe: %v", err)
+	}
+	if defLog, readErr := os.ReadFile(defResult.LogPath); readErr != nil || !strings.Contains(string(defLog), "key=[REDACTED] other=") || strings.Contains(string(defLog), nativeKey) { // #nosec G304 -- probe-owned artifact.
+		t.Fatalf("default Probe log = %q (err=%v)", defLog, readErr)
+	}
+
+	// Publish failure into tmpRoot must leave no unredacted files in tmpRoot.
+	blockedRoot := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockedRoot, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProbeWithOptions(context.Background(), blockedRoot, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey}}); err == nil {
+		t.Fatal("expected publish error for non-directory tmpRoot")
 	}
 }

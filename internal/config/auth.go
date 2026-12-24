@@ -123,12 +123,22 @@ func ReferencedAPIKeyEnvVars(values ...string) []string {
 // WithoutAPIKeyEnvVars returns a copy of env with all AL_* and provider-native
 // API key environment variables removed.
 func WithoutAPIKeyEnvVars(env []string) []string {
+	return WithoutAPIKeyEnvVarsExcept(env)
+}
+
+// WithoutAPIKeyEnvVarsExcept returns a copy of env with all AL_* and
+// provider-native API key environment variables removed except those in keep.
+func WithoutAPIKeyEnvVarsExcept(env []string, keep ...string) []string {
 	if len(env) == 0 {
 		return nil
 	}
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
+		if slices.Contains(keep, key) {
+			out = append(out, entry)
+			continue
+		}
 		if slices.Contains(agentAPIKeyEnvVars, key) || slices.Contains(providerAPIKeyEnvVars, key) {
 			continue
 		}

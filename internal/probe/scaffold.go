@@ -41,34 +41,48 @@ func WriteOutputs(probeDir string, provider string, stdout []byte, stderr []byte
 	return nil
 }
 
-// RedactDir scrubs occurrences of secrets from every regular file under dir
-// when secrets is non-empty, leaving symlinks and file permissions intact.
-func RedactDir(dir string, secrets []string) error {
-	if dir == "" || len(secrets) == 0 {
-		return nil
-	}
-	root, err := os.OpenRoot(dir)
+// PublishSanitizedDir copies directories and regular files from srcDir into
+// dstDir, redacting occurrences of secrets in memory before writing any file to
+// dstDir so raw secret-bearing artifacts never touch dstDir. Symlinks and
+// non-regular entries are skipped.
+func PublishSanitizedDir(srcDir, dstDir string, secrets []string) error {
+	srcRoot, err := os.OpenRoot(srcDir)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
-	return fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || rel == "." || d.IsDir() || d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
+	defer func() { _ = srcRoot.Close() }()
+	dstRoot, err := os.OpenRoot(dstDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dstRoot.Close() }()
+
+	return fs.WalkDir(srcRoot.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || rel == "." || d.Type()&fs.ModeSymlink != 0 {
 			return walkErr
 		}
-		data, err := root.ReadFile(rel)
+		if d.IsDir() {
+			return dstRoot.MkdirAll(rel, 0o700)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, err := srcRoot.ReadFile(rel)
 		if err != nil {
 			return err
 		}
-		text := string(data)
-		if !config.ContainsAnySecret(text, secrets) {
-			return nil
+		if len(secrets) > 0 && config.ContainsAnySecret(string(data), secrets) {
+			data = []byte(config.RedactSecrets(string(data), secrets...))
 		}
 		info, err := d.Info()
 		if err != nil {
 			return err
 		}
-		return root.WriteFile(rel, []byte(config.RedactSecrets(text, secrets...)), info.Mode().Perm())
+		mode := info.Mode().Perm()
+		if mode == 0 {
+			mode = 0o600
+		}
+		return dstRoot.WriteFile(rel, data, mode)
 	})
 }
 

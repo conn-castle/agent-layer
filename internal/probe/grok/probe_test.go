@@ -329,7 +329,7 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 }
 
 func TestProbeAPIKeyAuthSkipsStoredLoginAndRedactsOutputs(t *testing.T) {
-	const fixtureKey = "fixture-grok-probe-key-789"
+	const fixtureKey, nativeKey, otherKey = "fixture-grok-probe-key-789", "fixture-native-xai-key-321", "fixture-other-claude-key-654"
 	authHome := t.TempDir()
 	if err := os.WriteFile(filepath.Join(authHome, "auth.json"), []byte(`{"token":"sub-must-not-copy"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -338,8 +338,9 @@ func TestProbeAPIKeyAuthSkipsStoredLoginAndRedactsOutputs(t *testing.T) {
 	stub := filepath.Join(binDir, "grok")
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = \"--version\" ]; then echo 'grok 1.0.25'; exit 0; fi\n" +
-		"if [ -e \"$GROK_HOME/auth.json\" ]; then exit 9; fi\n" +
-		"if [ -n \"$GROK_AUTH\" ] || [ \"$XAI_API_KEY\" != \"" + fixtureKey + "\" ]; then exit 8; fi\n" +
+		"if [ -n \"$AL_CLAUDE_API_KEY\" ]; then exit 7; fi\n" +
+		"printf 'home=%s key=%s\\n' \"$GROK_HOME\" \"$XAI_API_KEY\" > \"$GROK_HOME/probe.log\"\n" +
+		"if [ \"$XAI_API_KEY\" = \"" + fixtureKey + "\" ] && { [ -e \"$GROK_HOME/auth.json\" ] || [ -n \"$GROK_AUTH\" ]; }; then exit 9; fi\n" +
 		"printf '{\"type\":\"text\",\"data\":\"leaked %s\"}\\n' \"$XAI_API_KEY\"\n" +
 		"printf 'stderr %s\\n' \"$XAI_API_KEY\" >&2\n" +
 		"echo '{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"probe\"}'\n"
@@ -348,19 +349,37 @@ func TestProbeAPIKeyAuthSkipsStoredLoginAndRedactsOutputs(t *testing.T) {
 	}
 	t.Setenv("PATH", binDir)
 	t.Setenv(clientgrok.EnvAuth, "inline-sub-token")
+	t.Setenv(config.EnvClaudeAPIKey, otherKey)
 	t.Setenv(config.EnvGrokAPIKey, fixtureKey)
 
-	result, err := ProbeWithOptions(context.Background(), t.TempDir(), authHome, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey}})
+	tmpRoot := t.TempDir()
+	result, err := ProbeWithOptions(context.Background(), tmpRoot, authHome, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey}})
 	if err != nil {
 		t.Fatalf("ProbeWithOptions: %v", err)
 	}
 	if result.ExitCode != 0 || !result.Capabilities.StreamingJSONUsed {
 		t.Fatalf("api_key grok probe failed: %+v", result)
 	}
-	for _, name := range []string{"stdout.txt", "stderr.txt"} {
-		data, readErr := os.ReadFile(filepath.Join(result.ProbeDir, name)) // #nosec G304 -- probe-owned artifact.
+	for _, p := range []string{filepath.Join(result.ProbeDir, "stdout.txt"), filepath.Join(result.ProbeDir, "stderr.txt"), filepath.Join(result.GrokHomeDir, "probe.log")} {
+		data, readErr := os.ReadFile(p) // #nosec G304 -- probe-owned artifact.
 		if readErr != nil || strings.Contains(string(data), fixtureKey) || !strings.Contains(string(data), "[REDACTED]") {
-			t.Fatalf("%s leaked or missed redaction: %q (%v)", name, data, readErr)
+			t.Fatalf("%s leaked or missed redaction: %q (%v)", filepath.Base(p), data, readErr)
 		}
+		if filepath.Base(p) == "probe.log" && strings.Contains(string(data), tmpRoot) {
+			t.Fatalf("grok staged inside tmpRoot: %s", data)
+		}
+	}
+
+	// Default path preserves native XAI_API_KEY while stripping unrelated AL_* keys and redacting outputs.
+	t.Setenv(clientgrok.EnvAPIKey, nativeKey)
+	defResult, err := Probe(context.Background(), t.TempDir(), authHome)
+	if err != nil {
+		t.Fatalf("default Probe: %v", err)
+	}
+	if defResult.ExitCode != 0 || !defResult.Capabilities.StreamingJSONUsed {
+		t.Fatalf("default grok probe with native XAI_API_KEY failed: %+v", defResult)
+	}
+	if logData, readErr := os.ReadFile(filepath.Join(defResult.GrokHomeDir, "probe.log")); readErr != nil || !strings.Contains(string(logData), "key=[REDACTED]") || strings.Contains(string(logData), nativeKey) { // #nosec G304 -- probe-owned artifact.
+		t.Fatalf("default grok probe did not preserve/redact native XAI_API_KEY: %q (%v)", logData, readErr)
 	}
 }
