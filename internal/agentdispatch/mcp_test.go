@@ -445,7 +445,11 @@ func TestMCPContinueStartsTheNextInvocation(t *testing.T) {
 	session := newMCPTestSession(t, newMCPTestTools(root, env...))
 	t.Cleanup(func() {
 		if current, err := resolveWaitRun(root, dispatchSession.Name); err == nil && current.SupervisorPID != 0 {
-			waitForDetachedWorker(t, current.SupervisorPID)
+			defer waitForDetachedWorker(t, current.SupervisorPID)
+		}
+		cancelled := decodeToolResult(t, callMCPTool(t, session, ToolCancel, HandleInput{Handle: dispatchSession.Name}))
+		if cancelled.State != dispatchStateCancelled {
+			t.Fatalf("dispatch_cancel result = %#v, want cancelled cleanup", cancelled)
 		}
 	})
 
@@ -456,16 +460,15 @@ func TestMCPContinueStartsTheNextInvocation(t *testing.T) {
 	if started.Handle != dispatchSession.Name || started.State != dispatchStateRunning {
 		t.Fatalf("dispatch_continue result = %#v, want running handle %q", started, dispatchSession.Name)
 	}
+	// Publication also records running before the worker enters starting.
+	// Wait for the provider PID to distinguish the later running state.
+	waitForProviderPID(t, root, started.InvocationID)
 	current, err := resolveWaitRun(root, dispatchSession.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if current.State != dispatchStateRunning || current.PreviousRunID != run.Record.ID {
-		t.Fatalf("continued invocation = %#v, want running successor to %q", current, run.Record.ID)
-	}
-	cancelled := decodeToolResult(t, callMCPTool(t, session, ToolCancel, HandleInput{Handle: dispatchSession.Name}))
-	if cancelled.State != dispatchStateCancelled {
-		t.Fatalf("dispatch_cancel result = %#v, want cancelled cleanup", cancelled)
+	if current.ID != started.InvocationID || current.State != dispatchStateRunning || current.PreviousRunID != run.Record.ID {
+		t.Fatalf("continued invocation = %#v, want running invocation %q linked to %q", current, started.InvocationID, run.Record.ID)
 	}
 }
 
