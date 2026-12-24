@@ -21,9 +21,7 @@ import (
 func TestOptionsCancellationStopsVersionProbes(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	binary := filepath.Join(t.TempDir(), "slow-provider")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil { // #nosec G306 -- executable provider fixture.
-		t.Fatal(err)
-	}
+	writeExecutable(t, binary, "#!/bin/sh\nexec sleep 30\n")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
@@ -80,9 +78,7 @@ func TestOptionsExposeSelectionFactsAndQuotaCapability(t *testing.T) {
 func TestOptionsReportExactUnsupportedInstalledVersion(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	binary := filepath.Join(t.TempDir(), "claude")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\necho 1.0.0\n"), 0o700); err != nil { // #nosec G306 -- test provider must be executable.
-		t.Fatal(err)
-	}
+	writeExecutable(t, binary, "#!/bin/sh\necho 1.0.0\n")
 	options, err := BuildOptions(OptionsRequest{
 		Root: root,
 		Env:  []string{},

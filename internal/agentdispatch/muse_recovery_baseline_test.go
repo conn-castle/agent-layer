@@ -35,9 +35,7 @@ func writeMuseBaselineHost(t *testing.T, behaviors ...string) (string, func() in
 		script.WriteString("if " + condition + "; then\n" + behavior + "\nfi\n")
 	}
 	path := filepath.Join(root, "fake-muse")
-	if err := os.WriteFile(path, []byte(script.String()), 0o700); err != nil { // #nosec G306 -- executable test fixture.
-		t.Fatal(err)
-	}
+	writeExecutable(t, path, script.String())
 	return path, func() int {
 		data, err := os.ReadFile(counter) // #nosec G304 -- test-owned temporary path.
 		if err != nil {

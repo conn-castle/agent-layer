@@ -223,9 +223,7 @@ if [ "${1:-}" = "--version" ]; then
 fi
 printf 'answer without a provider id'
 `, supportedProviderVersions[AgentAntigravity])
-	if err := os.WriteFile(path, []byte(stub), 0o700); err != nil { // #nosec G306 -- test-controlled provider stub.
-		t.Fatalf("write agy stub: %v", err)
-	}
+	writeExecutable(t, path, stub)
 	var stdout bytes.Buffer
 	err := executeFreshDispatch(dispatchExecRequest{
 		Root:     root,
@@ -277,9 +275,7 @@ if [ "${1:-}" = "--version" ]; then
 fi
 printf 'resumed answer without a provider id'
 `, supportedProviderVersions[AgentAntigravity])
-	if err := os.WriteFile(path, []byte(stub), 0o700); err != nil { // #nosec G306 -- test-controlled provider stub.
-		t.Fatalf("write agy stub: %v", err)
-	}
+	writeExecutable(t, path, stub)
 	if err := executeContinueDispatch(dispatchExecRequest{
 		Root:     root,
 		Prompt:   "resume",

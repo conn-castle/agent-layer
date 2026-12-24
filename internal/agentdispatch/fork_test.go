@@ -17,7 +17,7 @@ import (
 func TestForkPinsCompletedInvocationAndIsolatesChildren(t *testing.T) {
 	isolateSessionMCPCacheDir(t)
 	root, bin := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
-	writeTestFile(t, filepath.Join(bin, "claude"), `#!/bin/sh
+	writeExecutable(t, filepath.Join(bin, "claude"), `#!/bin/sh
 set -eu
 case "$1" in
  --version) echo 2.1.355; exit;;
@@ -45,7 +45,7 @@ if [ "$prompt" = follow-up ]; then
 fi
 printf '{"type":"assistant","session_id":"%s","uuid":"%s","message":{"content":[{"type":"text","text":"done"}]}}\n' "$id" "$prompt"
 printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s/%s/%s"}\n' "$id" "$branch" "$parent" "$cut"
-`, 0o700)
+`)
 	t.Setenv("PATH", testPath(bin))
 	var out bytes.Buffer
 	limit := 2
@@ -285,13 +285,13 @@ func TestForkCancelDuringSetup(t *testing.T) {
 	})
 	mustNoErr(t, err)
 	mustNoErr(t, writeJSONAtomic(filepath.Join(run.Dir, forkCheckpointFile), forkCheckpoint{Boundary: "first", WorkDir: root}))
-	writeTestFile(t, filepath.Join(bin, "codex"), `#!/bin/sh
+	writeExecutable(t, filepath.Join(bin, "codex"), `#!/bin/sh
 case "$1" in
  --version) echo 0.179.0;;
  app-server) touch setup; exec sleep 30;;
  *) touch unexpected; exit 1;;
 esac
-`, 0o700)
+`)
 	t.Setenv("PATH", testPath(bin))
 	var out bytes.Buffer
 	mustNoErr(t, Fork(ForkOptions{Root: root, Handle: s.Name, Prompt: "blocked", Stdout: &out}))

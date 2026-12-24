@@ -194,9 +194,7 @@ if [ "$1" = serve ]; then
 fi
 cat "$2"
 `
-	if err := os.WriteFile(provider, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	} // #nosec G306 -- executable test fixture.
+	writeExecutable(t, provider, script)
 	first, err := newDispatchRun(root, AgentMuse, "1.4.6", dispatchModeFresh)
 	if err != nil {
 		t.Fatal(err)
@@ -495,9 +493,7 @@ fi
 : > "$ROOT_MARKER"
 cat "$2"
 `
-			if err := os.WriteFile(provider, []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			} // #nosec G306 -- executable test fixture.
+			writeExecutable(t, provider, script)
 			run, err := newDispatchRun(root, AgentMuse, "1.4.6", dispatchModeResume)
 			if err != nil {
 				t.Fatal(err)

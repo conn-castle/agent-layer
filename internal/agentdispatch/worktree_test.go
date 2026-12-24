@@ -94,9 +94,7 @@ fi
 %s
 %s
 `, version, name, drain, body)
-	if err := os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o700); err != nil { // #nosec G306 -- test stub executable.
-		t.Fatal(err)
-	}
+	writeExecutable(t, filepath.Join(binDir, name), script)
 }
 
 const (

@@ -927,9 +927,7 @@ if [ %q = "codex" ]; then
   printf '{"type":"turn.completed"}\n'
 fi
 `, version, drainStdin, name, outputScript, name, name)
-	if err := os.WriteFile(path, []byte(content), 0o700); err != nil { // #nosec G306 -- test writes an executable shell stub in a test-owned bin directory.
-		t.Fatalf("write stub: %v", err)
-	}
+	writeExecutable(t, path, content)
 }
 
 func mockLookPath(binDir string) func(string) (string, error) {

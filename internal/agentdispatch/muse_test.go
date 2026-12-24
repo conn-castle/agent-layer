@@ -128,12 +128,7 @@ fi
 printf '%s\n' '{"schema_version":1,"stream":{"kind":"session","id":"11111111-1111-4111-8111-111111111111"},"payload_type":"session.run.linked","payload":{"kind":"session_run_linked","command_id":"root","run_stream":{"kind":"run","id":"root"}}}'
 while :; do sleep 1; done
 `
-	if err := os.WriteFile(providerPath, []byte(script), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(providerPath, 0o700); err != nil { // #nosec G302 -- this private test fixture must be executable.
-		t.Fatal(err)
-	}
+	writeExecutable(t, providerPath, script)
 	run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
 	if err != nil {
 		t.Fatal(err)
@@ -238,9 +233,7 @@ EXEC_BODY
 `
 			script = strings.ReplaceAll(script, "POST_PENDING", test.postPending)
 			script = strings.ReplaceAll(script, "EXEC_BODY", test.execBody)
-			if err := os.WriteFile(providerPath, []byte(script), 0o700); err != nil { // #nosec G306 -- executable fixture in a test-owned temporary directory.
-				t.Fatal(err)
-			}
+			writeExecutable(t, providerPath, script)
 			run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeResume)
 			if err != nil {
 				t.Fatal(err)
@@ -383,12 +376,7 @@ func TestMuseObserverReadinessTimeout(t *testing.T) {
 	root := t.TempDir()
 	providerPath := filepath.Join(root, "fake-muse-silent")
 	// The observer host starts but never answers the initialize handshake.
-	if err := os.WriteFile(providerPath, []byte("#!/bin/sh\nsleep 30\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(providerPath, 0o700); err != nil { // #nosec G302 -- this private test fixture must be executable.
-		t.Fatal(err)
-	}
+	writeExecutable(t, providerPath, "#!/bin/sh\nsleep 30\n")
 	started := time.Now()
 	_, err := startMuseApprovalObserver(providerCommand{
 		Path:                 providerPath,
@@ -467,9 +455,7 @@ func TestMuseDispatchWaitsForBackgroundWorkflow(t *testing.T) {
 	// A workflow may take longer than the five-second post-terminal shutdown
 	// grace. Its empty submitting turn must neither fail nor start that timer.
 	script := "#!/bin/sh\nsed -n '1,3p' \"$1\"\nsleep 6\nsed -n '4,6p' \"$1\"\n"
-	if err := os.WriteFile(providerPath, []byte(script), 0o700); err != nil { // #nosec G306 -- executable test fixture.
-		t.Fatal(err)
-	}
+	writeExecutable(t, providerPath, script)
 	run, err := newDispatchRun(root, AgentMuse, "1.4.0", dispatchModeFresh)
 	if err != nil {
 		t.Fatal(err)
