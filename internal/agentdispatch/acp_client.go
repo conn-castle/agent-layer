@@ -21,35 +21,36 @@ import (
 )
 
 const (
-	acpProtocolVersion        = 1
-	acpHandshakeTimeout       = 30 * time.Second
-	acpMCPVerifyTimeout       = 30 * time.Second
-	acpConfigRequestTimeout   = 15 * time.Second
-	acpPromptTimeout          = 24 * time.Hour
-	acpWriteDeadline          = 30 * time.Second
-	acpMaxFrameBytes          = 16 * 1024 * 1024
-	acpMaxCachedToolCalls     = 256
-	acpCancelPollInterval     = 200 * time.Millisecond
-	acpClientName             = "agent-layer"
-	acpClientVersion          = "1.0"
-	acpStopReasonEndTurn      = "end_turn"
-	acpMethodInitialize       = "initialize"
-	acpMethodAuthenticate     = "authenticate"
-	acpRPCAuthRequired        = -32000
-	acpMethodSessionNew       = "session/new"
-	acpMethodSessionResume    = "session/resume"
-	acpMethodSessionSetModel  = "session/set_model"
-	acpMethodSessionSetConfig = "session/set_config_option"
-	acpMethodSessionPrompt    = "session/prompt"
-	acpMethodSessionCancel    = "session/cancel"
-	acpMethodSessionUpdate    = "session/update"
-	acpMethodRequestPerm      = "session/request_permission"
-	acpGrokMCPInitMethod      = "_x.ai/mcp_initialized"
-	acpGrokMCPStatusMethod    = "_x.ai/mcp/server_status"
-	jsonMCPServersKey         = "mcpServers"
-	jsonPromptKey             = "prompt"
-	jsonCommandKey            = "command"
-	jsonOutcomeKey            = "outcome"
+	acpProtocolVersion             = 1
+	acpHandshakeTimeout            = 30 * time.Second
+	acpMCPVerifyTimeout            = 30 * time.Second
+	acpConfigRequestTimeout        = 15 * time.Second
+	acpPromptTimeout               = 24 * time.Hour
+	acpWriteDeadline               = 30 * time.Second
+	acpMaxFrameBytes               = 16 * 1024 * 1024
+	acpMaxCachedToolCalls          = 256
+	acpCancelPollInterval          = 200 * time.Millisecond
+	acpClientName                  = "agent-layer"
+	acpClientVersion               = "1.0"
+	acpStopReasonEndTurn           = "end_turn"
+	acpMethodInitialize            = "initialize"
+	acpMethodAuthenticate          = "authenticate"
+	acpRPCAuthRequired             = -32000
+	acpMethodSessionNew            = "session/new"
+	acpMethodSessionResume         = "session/resume"
+	acpMethodSessionSetModel       = "session/set_model"
+	acpMethodSessionSetConfig      = "session/set_config_option"
+	acpMethodSessionPrompt         = "session/prompt"
+	acpMethodSessionCancel         = "session/cancel"
+	acpMethodSessionUpdate         = "session/update"
+	acpMethodRequestPerm           = "session/request_permission"
+	acpGrokMCPInitMethod           = "_x.ai/mcp_initialized"
+	acpGrokMCPStatusMethod         = "_x.ai/mcp/server_status"
+	antigravityExecutorErrorPrefix = "⚠ agent executor error:"
+	jsonMCPServersKey              = "mcpServers"
+	jsonPromptKey                  = "prompt"
+	jsonCommandKey                 = "command"
+	jsonOutcomeKey                 = "outcome"
 )
 
 type acpMCPServerSpec struct {
@@ -152,6 +153,7 @@ type acpClient struct {
 	answer           strings.Builder
 	answerTruncated  bool
 	sawToolSinceText bool
+	executorErr      string
 	deniedTools      []string
 	toolCalls        map[string]*list.Element
 	toolCallOrder    *list.List
@@ -1046,6 +1048,11 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 			return c.emit(providerEvent{Kind: eventProgress, Activity: invalidStructuredEvent, Reason: "malformed agent_message_chunk content"})
 		}
 		if c.promptActive && content.Type == jsonTextKey && content.Text != "" {
+			if c.provider == AgentAntigravity && (strings.HasPrefix(content.Text, "\n"+antigravityExecutorErrorPrefix) || strings.HasPrefix(content.Text, antigravityExecutorErrorPrefix)) {
+				trimmed := strings.TrimSpace(content.Text)
+				c.executorErr = trimmed
+				return c.emit(providerEvent{Kind: eventProgress, Activity: "agent_executor_error", Reason: trimmed})
+			}
 			if !c.answerTruncated {
 				if c.sawToolSinceText && c.answer.Len() > 0 {
 					if appendRetainedText(&c.answer, "\n\n") {
@@ -1206,6 +1213,14 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 			}
 		}
 	}
+	if c.executorErr != "" {
+		err := errors.New(c.executorErr)
+		if antigravityExecutorErrorIsAuthRequired(c.executorErr) {
+			err = withFailureKind(err, FailureKindAuthRequired)
+		}
+		_ = c.emit(providerEvent{Kind: eventFailure, Reason: err.Error(), failureKind: failureKindFromError(err)})
+		return err
+	}
 	if resp.StopReason == "" {
 		return fmt.Errorf("%s ACP session/prompt response omitted stopReason", c.provider)
 	}
@@ -1228,4 +1243,24 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 		return err
 	}
 	return c.emit(providerEvent{Kind: eventComplete})
+}
+
+func antigravityExecutorErrorIsAuthRequired(message string) bool {
+	lower := strings.ToLower(message)
+	for _, token := range []string{
+		"api_key_invalid",
+		"api_key_expired",
+		"api_key_service_blocked",
+		"api key not valid",
+		"api key expired",
+		"invalid api key",
+		"status: unauthenticated",
+		"error 401",
+		"authentication required",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
 }

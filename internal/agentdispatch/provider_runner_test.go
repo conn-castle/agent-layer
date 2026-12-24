@@ -1273,7 +1273,7 @@ func TestAPIKeyHostDispatchCredentialsRedactionAndOptions(t *testing.T) {
 		extraEnv, wantACPAuth            []string
 	}{
 		{AgentClaude, config.EnvClaudeAPIKey, "ANTHROPIC_API_KEY", "", func(c *config.Config) { c.Agents.Claude.AuthMethod = config.AuthMethodAPIKey }, []string{"CLAUDE_CODE_OAUTH_TOKEN=sub"}, nil},
-		{AgentCodex, config.EnvCodexAPIKey, "CODEX_API_KEY", `forced_login_method="api"`, func(c *config.Config) { c.Agents.Codex.AuthMethod = config.AuthMethodAPIKey }, []string{"OPENAI_API_KEY=stale"}, nil},
+		{AgentCodex, config.EnvCodexAPIKey, "CODEX_API_KEY", `cli_auth_credentials_store="ephemeral"`, func(c *config.Config) { c.Agents.Codex.AuthMethod = config.AuthMethodAPIKey }, []string{"OPENAI_API_KEY=stale"}, nil},
 		{AgentAntigravity, config.EnvAntigravityAPIKey, "GEMINI_API_KEY", "", func(c *config.Config) { c.Agents.Antigravity.AuthMethod = config.AuthMethodAPIKey }, nil, []string{"gemini-api-key"}},
 		{AgentGrok, config.EnvGrokAPIKey, "XAI_API_KEY", "", func(c *config.Config) { c.Agents.Grok.AuthMethod = config.AuthMethodAPIKey }, []string{"GROK_AUTH=sub"}, []string{"xai.api_key", "api_key"}},
 		{AgentMuse, config.EnvMuseAPIKey, "META_API_KEY", "", func(c *config.Config) { c.Agents.Muse.AuthMethod = config.AuthMethodAPIKey }, nil, nil},
@@ -1285,6 +1285,13 @@ func TestAPIKeyHostDispatchCredentialsRedactionAndOptions(t *testing.T) {
 			target, _ := lookupTarget(tc.agent)
 			run, err := newDispatchRun(root, tc.agent, supportedProviderVersions[tc.agent], dispatchModeFresh)
 			mustNoErr(t, err)
+			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
+			if tc.agent == AgentAntigravity {
+				agyApp := filepath.Join(root, ".agy", "antigravity-cli")
+				mustNoErr(t, os.MkdirAll(filepath.Join(agyApp, "cache"), 0o700))
+				mustNoErr(t, os.WriteFile(filepath.Join(agyApp, "antigravity-oauth-token.json"), []byte(`{"token":"sub"}`), 0o600))
+				mustNoErr(t, os.WriteFile(filepath.Join(agyApp, "settings.json"), []byte(`{"modelProvider":"antigravity"}`), 0o600))
+			}
 			_, err = buildProviderCommand(target, project, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
 			requireDispatchExitCode(t, err, ExitConfig)
 			if !strings.Contains(err.Error(), tc.alVar) || !strings.Contains(err.Error(), "auth_method") {
@@ -1292,6 +1299,34 @@ func TestAPIKeyHostDispatchCredentialsRedactionAndOptions(t *testing.T) {
 			}
 			cmd, err := buildProviderCommand(target, project, append([]string{tc.alVar + "=" + testKey}, tc.extraEnv...), []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
 			mustNoErr(t, err)
+			if tc.agent == AgentAntigravity {
+				var overlayDir string
+				for _, arg := range cmd.Args {
+					if rest, ok := strings.CutPrefix(arg, "--gemini_dir="); ok {
+						overlayDir = rest
+					}
+				}
+				if overlayDir == "" || overlayDir == filepath.Join(root, ".agy") {
+					t.Fatalf("antigravity api_key did not isolate --gemini_dir: %v", cmd.Args)
+				}
+				if _, err := os.Lstat(filepath.Join(overlayDir, "antigravity-cli", "antigravity-oauth-token.json")); !os.IsNotExist(err) {
+					t.Fatalf("antigravity api_key overlay exposed oauth token: %v", err)
+				}
+				cacheInfo, err := os.Lstat(filepath.Join(overlayDir, "antigravity-cli", "cache"))
+				if err != nil || !cacheInfo.IsDir() || cacheInfo.Mode()&os.ModeSymlink != 0 {
+					t.Fatalf("antigravity api_key cache must be private dir, got err=%v mode=%v", err, cacheInfo)
+				}
+				settingsBytes, err := os.ReadFile(filepath.Join(overlayDir, "antigravity-cli", "settings.json")) // #nosec G304 -- test-owned overlay.
+				mustNoErr(t, err)
+				if !strings.Contains(string(settingsBytes), `"modelProvider": "gemini"`) && !strings.Contains(string(settingsBytes), `"modelProvider":"gemini"`) {
+					t.Fatalf("overlay settings missing gemini provider: %s", settingsBytes)
+				}
+				canonSettings, err := os.ReadFile(filepath.Join(root, ".agy", "antigravity-cli", "settings.json")) // #nosec G304 -- test-owned fixture.
+				mustNoErr(t, err)
+				if !strings.Contains(string(canonSettings), `"antigravity"`) {
+					t.Fatalf("canonical settings mutated: %s", canonSettings)
+				}
+			}
 			if strings.Contains(strings.Join(cmd.Args, " "), testKey) {
 				t.Fatalf("%s leaked key into argv: %v", tc.agent, cmd.Args)
 			}
@@ -1321,6 +1356,27 @@ func TestAPIKeyHostDispatchCredentialsRedactionAndOptions(t *testing.T) {
 	acpSubOnly := &acpClient{provider: AgentGrok, cfg: acpLaunchConfig{APIKeyAuth: true, Authenticate: true, AuthMethods: []string{"xai.api_key", "api_key"}}}
 	if err := acpSubOnly.authenticate(json.RawMessage(`{"authMethods":[{"id":"cached_token"}]}`)); err == nil || failureKindFromError(err) != FailureKindAuthRequired || strings.Contains(err.Error(), "sign in") || !strings.Contains(err.Error(), config.EnvGrokAPIKey) {
 		t.Fatalf("ACP api_key fallback/hint error = %v", err)
+	}
+	// Antigravity executor errors arrive as an agent_message_chunk prefixed with "⚠ agent executor error:".
+	for _, tc := range []struct {
+		name, msgID, text, wantKind string
+		wantErr                     bool
+	}{
+		{"invalid_key", "step-1", "\n⚠ agent executor error: Error 400, Message: API key not valid., reason:API_KEY_INVALID\n", FailureKindAuthRequired, true},
+		{"quota_error", "step-1", "\n⚠ agent executor error: Error 429, RESOURCE_EXHAUSTED\n", "", true},
+		{"real_answer", "step-1", "Note: agy prints ⚠ agent executor error: when a key fails.", "", false},
+	} {
+		var emitted []providerEvent
+		client := &acpClient{provider: AgentAntigravity, promptActive: true, consume: func(e providerEvent) error { emitted = append(emitted, e); return nil }}
+		chunk, _ := json.Marshal(map[string]any{"update": map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": tc.msgID, "content": map[string]any{"type": "text", "text": tc.text}}})
+		mustNoErr(t, client.handleSessionUpdate(chunk))
+		err := client.finishPrompt(json.RawMessage(`{"stopReason":"end_turn"}`))
+		if (err != nil) != tc.wantErr || failureKindFromError(err) != tc.wantKind {
+			t.Fatalf("antigravity executor %s: err=%v kind=%q wantErr=%v wantKind=%q", tc.name, err, failureKindFromError(err), tc.wantErr, tc.wantKind)
+		}
+		if tc.wantErr && slices.ContainsFunc(emitted, func(e providerEvent) bool { return e.Kind == eventComplete || e.Kind == eventAnswer }) {
+			t.Fatalf("antigravity executor %s emitted answer/complete: %+v", tc.name, emitted)
+		}
 	}
 
 	repo := writeDispatchRepo(t, dispatchRepoConfig{})
@@ -1391,5 +1447,42 @@ func TestAPIKeyHostDispatchCredentialsRedactionAndOptions(t *testing.T) {
 		if bytes.Contains(data, []byte(testKey)) || !bytes.Contains(data, []byte("[REDACTED]")) {
 			t.Fatalf("%s leaked or missed redaction: %s", filepath.Base(path), data)
 		}
+	}
+
+	// Subscription dispatch redacts other AL_*_API_KEY values from child output, and
+	// secret-bearing provider session IDs are rejected before persisting anywhere.
+	const otherKey = "fixture-other-claude-key-44444"
+	subProj := *proj
+	subProj.Config.Agents.Codex.AuthMethod = config.AuthMethodSubscription
+	for _, tc := range []struct {
+		name, handle, script string
+		wantErr              bool
+	}{
+		{"subscription_redacts_other_key", "sub-redacts-other-key", fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"tid-ok\"}'\nprintf '%%s\\n' '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"leaked %s\"}}'\nprintf '%%s\\n' '{\"type\":\"turn.completed\"}'\n", otherKey), false},
+		{"reject_secret_thread_id", "reject-secret-thread-id", fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"tid-%s\"}'\nprintf '%%s\\n' '{\"type\":\"turn.completed\"}'\n", otherKey), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := newDispatchRun(repo, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+			mustNoErr(t, err)
+			r.Record.Name = tc.handle
+			mustNoErr(t, writeRunRecord(r.Dir, &r.Record))
+			mustNoErr(t, persistSession(repo, Session{Name: tc.handle, Agent: AgentCodex, RunID: r.Record.ID, State: sessionStatePending}))
+			sPath := filepath.Join(t.TempDir(), "codex")
+			mustNoErr(t, os.WriteFile(sPath, []byte(tc.script), 0o700)) // #nosec G306 -- test fixture script.
+			err = executeDispatch(dispatchExecution{
+				Root: repo, WorkDir: repo, Project: &subProj, Target: targetMeta{Name: AgentCodex, Binary: sPath},
+				Version: supportedProviderVersions[AgentCodex], Prompt: []byte("hi"), Mode: dispatchModeFresh,
+				Run: r, Session: Session{Name: tc.handle, Agent: AgentCodex, RunID: r.Record.ID},
+				Stdout: io.Discard, Stderr: io.Discard, Env: []string{"PATH=" + os.Getenv("PATH"), config.EnvClaudeAPIKey + "=" + otherKey},
+			})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("%s err=%v wantErr=%v", tc.name, err, tc.wantErr)
+			}
+			for _, p := range []string{r.Record.StdoutPath, r.Record.EventsPath, filepath.Join(r.Dir, dispatchRunFile), filepath.Join(dispatchStatePath(repo), tc.handle+".json")} {
+				if data, readErr := os.ReadFile(p); readErr == nil && bytes.Contains(data, []byte(otherKey)) { // #nosec G304 -- test-owned dispatch artifact.
+					t.Fatalf("%s leaked other key into %s: %s", tc.name, filepath.Base(p), data)
+				}
+			}
+		})
 	}
 }

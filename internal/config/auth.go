@@ -97,6 +97,60 @@ func AllAPIKeyEnvVars() []string {
 	return out
 }
 
+// IsAgentAPIKeyEnvVar reports whether name is one of the documented AL_* agent
+// API key environment variables.
+func IsAgentAPIKeyEnvVar(name string) bool {
+	return slices.Contains(agentAPIKeyEnvVars, name)
+}
+
+// CollectAPIKeySecrets returns all non-empty API key values present for the
+// documented AL_* agent API key variables across env and projectEnv, plus any
+// explicit extra secrets. Values are deduplicated and ordered longest-first so
+// longer secrets are redacted before any shorter prefix.
+func CollectAPIKeySecrets(env []string, projectEnv map[string]string, extra ...string) []string {
+	seen := make(map[string]bool)
+	var secrets []string
+	add := func(raw string) {
+		val := strings.TrimSpace(raw)
+		if val == "" || seen[val] {
+			return
+		}
+		seen[val] = true
+		secrets = append(secrets, val)
+	}
+	for _, varName := range agentAPIKeyEnvVars {
+		if val, present := lookupEnvValue(env, varName); present {
+			add(val)
+		}
+		if val := projectEnv[varName]; val != "" {
+			add(val)
+		}
+	}
+	for _, val := range extra {
+		add(val)
+	}
+	slices.SortFunc(secrets, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+	return secrets
+}
+
+// ContainsAnySecret reports whether text contains any non-empty secret value.
+func ContainsAnySecret(text string, secrets []string) bool {
+	if text == "" || len(secrets) == 0 {
+		return false
+	}
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(text, secret) {
+			return true
+		}
+	}
+	return false
+}
+
 // RequiredAPIKeyEnvVars returns the sorted AL_* API key variable names required
 // by enabled agents configured with auth_method = "api_key".
 func RequiredAPIKeyEnvVars(cfg Config) []string {

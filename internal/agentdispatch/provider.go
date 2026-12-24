@@ -342,9 +342,14 @@ func buildProviderCommandForSession(
 			return providerCommand{}, exitError(ExitConfig, err.Error())
 		}
 	}
-	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, UseACP: usesACP(target.Name), RunMode: mode, SessionMCPServers: sessionMCPServerNames(overrides.MCP)}
-	if apiKey != "" {
-		command.RedactSecrets = []string{apiKey}
+	command := providerCommand{
+		Path:              target.Binary,
+		Env:               env,
+		Provider:          target.Name,
+		UseACP:            usesACP(target.Name),
+		RunMode:           mode,
+		SessionMCPServers: sessionMCPServerNames(overrides.MCP),
+		RedactSecrets:     config.CollectAPIKeySecrets(env, project.Env, apiKey),
 	}
 	if mode == dispatchModeFork {
 		command.Fork = run.Record.Fork
@@ -660,8 +665,13 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 			return providerCommand{}, err
 		}
 	}
-	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
-		overlayDir, err := stageAntigravitySessionSkillsGeminiDir(project.Root, run.Dir, scope.allSkills, scope.allowed)
+	scope, skillsActive := resolveSessionSkillScope(project, workDir, overrides.Skills)
+	if skillsActive || apiKey != "" {
+		var skillsPtr *resolvedSessionSkillScope
+		if skillsActive {
+			skillsPtr = &scope
+		}
+		overlayDir, err := stageAntigravityGeminiDirOverlay(project.Root, run.Dir, skillsPtr, apiKey != "")
 		if err != nil {
 			return providerCommand{}, err
 		}

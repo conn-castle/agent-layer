@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -778,6 +779,19 @@ func TestValidateAgentAuthMethodAndKeyResolution(t *testing.T) {
 		a.set(&cfg, "oauth")
 		if err := cfg.Validate("config.toml"); err == nil || !strings.Contains(err.Error(), "agents."+a.name+".auth_method") {
 			t.Fatalf("%s invalid auth_method error = %v", a.name, err)
+		}
+		// ParseConfig must reject explicit auth_method = "" while allowing omission.
+		baseTOML := "[approvals]\nmode = \"all\"\n" +
+			"[agents.antigravity]\nenabled = true\n[agents.claude]\nenabled = true\n" +
+			"[agents.claude_vscode]\nenabled = true\n[agents.codex]\nenabled = true\n" +
+			"[agents.vscode]\nenabled = true\n[agents.copilot_cli]\nenabled = true\n" +
+			"[agents.grok]\nenabled = true\n[agents.muse]\nenabled = true\n"
+		if _, err := ParseConfig([]byte(baseTOML), "config.toml"); err != nil {
+			t.Fatalf("%s omitted auth_method ParseConfig error = %v", a.name, err)
+		}
+		emptyTOML := strings.Replace(baseTOML, "[agents."+a.name+"]\nenabled = true", "[agents."+a.name+"]\nenabled = true\nauth_method = \"\"", 1)
+		if _, err := ParseConfig([]byte(emptyTOML), "config.toml"); !errors.Is(err, ErrConfigValidation) || !strings.Contains(err.Error(), "agents."+a.name+".auth_method") {
+			t.Fatalf("%s explicit empty auth_method ParseConfig error = %v", a.name, err)
 		}
 		for _, tc := range []struct {
 			env     []string

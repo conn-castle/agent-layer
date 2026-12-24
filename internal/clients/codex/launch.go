@@ -53,9 +53,19 @@ func InteractiveAPIKeyArgs() []string {
 }
 
 // DispatchAPIKeyArgs returns the Codex CLI flags that force API-key billing on
-// host non-interactive dispatch and app-server discovery/fork commands.
+// host non-interactive dispatch without reading stored credentials.
 func DispatchAPIKeyArgs() []string {
-	return []string{"-c", `forced_login_method="api"`}
+	return []string{
+		"-c", `cli_auth_credentials_store="ephemeral"`,
+		"-c", `forced_login_method="api"`,
+	}
+}
+
+// AppServerAPIKeyArgs returns the Codex CLI flags that keep codex app-server
+// isolated from stored credentials so authentication comes solely from the
+// in-memory account/login/start RPC.
+func AppServerAPIKeyArgs() []string {
+	return DispatchAPIKeyArgs()
 }
 
 // ApplyInteractiveAPIKeyEnv sets OPENAI_API_KEY and clears conflicting Codex
@@ -69,13 +79,25 @@ func ApplyInteractiveAPIKeyEnv(env []string, key string) []string {
 }
 
 // ApplyDispatchAPIKeyEnv sets CODEX_API_KEY and clears conflicting Codex
-// credential variables for non-interactive host dispatch and app-server calls.
+// credential variables for non-interactive host dispatch.
 func ApplyDispatchAPIKeyEnv(env []string, key string) []string {
 	env = clients.UnsetEnv(env, EnvOpenAIAPIKey)
 	for _, name := range conflictingAuthEnvVars {
 		env = clients.UnsetEnv(env, name)
 	}
 	return clients.SetUniqueEnv(env, EnvAPIKey, key)
+}
+
+// ApplyAppServerAPIKeyEnv clears API-key and conflicting Codex credential
+// variables before launching codex app-server, which receives the key over
+// stdin via account/login/start instead of environment variables.
+func ApplyAppServerAPIKeyEnv(env []string) []string {
+	env = clients.UnsetEnv(env, EnvAPIKey)
+	env = clients.UnsetEnv(env, EnvOpenAIAPIKey)
+	for _, name := range conflictingAuthEnvVars {
+		env = clients.UnsetEnv(env, name)
+	}
+	return env
 }
 
 // Launch starts the Codex CLI with the configured options.

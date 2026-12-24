@@ -67,6 +67,7 @@ func executeDispatch(request dispatchExecution) error {
 	if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
 		return finishDispatchCancellation(request)
 	}
+	request.redactSecrets = config.CollectAPIKeySecrets(request.Env, request.Project.Env)
 	// Preparation checked compatibility, so a failure here means the recorded or
 	// tested version changed since. Reject it before creating a provider session.
 	warning, compatErr := providerVersionCompatibility(request.Target.Name, request.Version)
@@ -79,7 +80,7 @@ func executeDispatch(request dispatchExecution) error {
 		if keyErr != nil {
 			return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitConfig, keyErr.Error())})
 		}
-		request.redactSecrets = []string{apiKey}
+		request.redactSecrets = config.CollectAPIKeySecrets(request.Env, request.Project.Env, apiKey)
 	}
 	effectiveWorkDir := request.WorkDir
 	if effectiveWorkDir == "" {

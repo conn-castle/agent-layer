@@ -7,9 +7,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
@@ -90,18 +93,25 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 	museEnabled := config.IsAgentEnabled(project.Config.Agents.Muse.Enabled)
 	museIDs := make(map[string]bool)
 	if museEnabled {
-		museServers, err := projection.EffectiveMCPServersForRoots(project.Config, project.PlaceholderEnv(), projection.ClientMuse, project.Root, nil, options)
+		placeholderEnv := project.PlaceholderEnv()
+		musePlaceholders, err := projection.EffectiveMCPServersForRoots(project.Config, placeholderEnv, projection.ClientMuse, project.Root, projection.ClientPlaceholderResolver("${%s}"), options)
 		if err != nil {
 			return nil, err
 		}
-		for _, server := range museServers {
+		museServers := make([]projection.ResolvedMCPServer, 0, len(musePlaceholders))
+		for _, server := range musePlaceholders {
 			if server.Transport == config.TransportHTTP && server.HTTPTransport != config.HTTPTransportStreamable {
 				return nil, fmt.Errorf("MCP server %q uses %s HTTP transport, which Muse does not support; set http_transport = %q or exclude muse in clients", server.ID, server.HTTPTransport, config.HTTPTransportStreamable)
 			}
-			museIDs[server.ID] = true
+			resolvedServer, resolveErr := resolveMuseServerWithoutAPIKeys(server, placeholderEnv, project.Root, options)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			museIDs[resolvedServer.ID] = true
+			museServers = append(museServers, resolvedServer)
 		}
-		// Muse entries follow Claude entries, replacing shared IDs with fully
-		// resolved values. A single definition serves both clients.
+		// Muse entries follow Claude entries, replacing shared IDs with Muse's
+		// projection while keeping agent API key values out of .mcp.json.
 		resolved = append(resolved, museServers...)
 	}
 
@@ -154,6 +164,139 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 	}
 
 	return cfg, nil
+}
+
+// resolveMuseServerWithoutAPIKeys resolves non-API-key placeholders for Muse's
+// .mcp.json entry while keeping AL_*_API_KEY values off disk: stdio env keeps
+// native ${AL_*_API_KEY} placeholders, stdio command/args wrap via al __mcp-exec,
+// and HTTP URL/header references fail closed because Muse cannot expand them at runtime.
+func resolveMuseServerWithoutAPIKeys(
+	server projection.ResolvedMCPServer,
+	env map[string]string,
+	configRoot string,
+	options projection.DispatchLauncherOptions,
+) (projection.ResolvedMCPServer, error) {
+	if server.ID == projection.BuiltInDispatchServerID {
+		return server, nil
+	}
+	switch server.Transport {
+	case config.TransportHTTP:
+		if keys := referencedAPIKeyEnvVars(server.URL); len(keys) > 0 {
+			return projection.ResolvedMCPServer{}, fmt.Errorf("mcp server %s: url references %s, which Muse cannot resolve at runtime; refuse to write agent API keys to %s", server.ID, strings.Join(keys, ", "), projectMCPPath)
+		}
+		url, err := config.SubstituteEnvVars(server.URL, env)
+		if err != nil {
+			return projection.ResolvedMCPServer{}, fmt.Errorf(messages.MCPServerURLFmt, server.ID, err)
+		}
+		server.URL = url
+		if len(server.Headers) > 0 {
+			headers := make(map[string]string, len(server.Headers))
+			for _, key := range slices.Sorted(maps.Keys(server.Headers)) {
+				value := server.Headers[key]
+				if keys := referencedAPIKeyEnvVars(value); len(keys) > 0 {
+					return projection.ResolvedMCPServer{}, fmt.Errorf("mcp server %s: header %s references %s, which Muse cannot resolve at runtime; refuse to write agent API keys to %s", server.ID, key, strings.Join(keys, ", "), projectMCPPath)
+				}
+				resolvedValue, err := config.SubstituteEnvVars(value, env)
+				if err != nil {
+					return projection.ResolvedMCPServer{}, fmt.Errorf("mcp server %s: header %s: %w", server.ID, key, err)
+				}
+				headers[key] = resolvedValue
+			}
+			server.Headers = headers
+		}
+		return server, nil
+	case config.TransportStdio:
+		if len(referencedAPIKeyEnvVars(server.Command)) > 0 || len(referencedAPIKeyEnvVars(server.Args...)) > 0 {
+			wrapped, err := projection.RootedMCPExecServer(projection.ClientMuse, server.ID, configRoot, configRoot, options)
+			if err != nil {
+				return projection.ResolvedMCPServer{}, fmt.Errorf(messages.SyncMCPServerErrorFmt, server.ID, err)
+			}
+			wrapped.ToolTimeoutSeconds = server.ToolTimeoutSeconds
+			forwardVars := append(projection.BuiltInDispatchEnvVars(), serverNonBuiltInPlaceholderEnvVars(server)...)
+			wrapped.Env = make(map[string]string, len(forwardVars))
+			for _, key := range dedupePreservingOrder(forwardVars) {
+				fallback := ""
+				if key == "AL_DISPATCH_ACTIVE" {
+					fallback = "0"
+				}
+				wrapped.Env[key] = "${" + key + ":-" + fallback + "}"
+			}
+			return wrapped, nil
+		}
+		command, err := config.SubstituteEnvVars(server.Command, env)
+		if err != nil {
+			return projection.ResolvedMCPServer{}, fmt.Errorf(messages.MCPServerCommandFmt, server.ID, err)
+		}
+		server.Command = command
+		if len(server.Args) > 0 {
+			args := make([]string, 0, len(server.Args))
+			for _, arg := range server.Args {
+				resolvedArg, err := config.SubstituteEnvVars(arg, env)
+				if err != nil {
+					return projection.ResolvedMCPServer{}, fmt.Errorf(messages.SyncMCPServerArgFailedFmt, server.ID, err)
+				}
+				args = append(args, resolvedArg)
+			}
+			server.Args = args
+		}
+		if len(server.Env) > 0 {
+			keepAPIKeys := func(name, value string) string {
+				if config.IsAgentAPIKeyEnvVar(name) {
+					return "${" + name + "}"
+				}
+				return value
+			}
+			resolvedEnv := make(map[string]string, len(server.Env))
+			for _, key := range slices.Sorted(maps.Keys(server.Env)) {
+				resolvedValue, err := config.SubstituteEnvVarsWith(server.Env[key], env, keepAPIKeys)
+				if err != nil {
+					return projection.ResolvedMCPServer{}, fmt.Errorf(messages.MCPServerEnvFmt, server.ID, key, err)
+				}
+				resolvedEnv[key] = resolvedValue
+			}
+			server.Env = resolvedEnv
+		}
+		return server, nil
+	default:
+		return server, nil
+	}
+}
+
+func referencedAPIKeyEnvVars(values ...string) []string {
+	var found []string
+	for _, value := range values {
+		for _, name := range envref.Names(value) {
+			if config.IsAgentAPIKeyEnvVar(name) && !slices.Contains(found, name) {
+				found = append(found, name)
+			}
+		}
+	}
+	slices.Sort(found)
+	return found
+}
+
+func serverNonBuiltInPlaceholderEnvVars(server projection.ResolvedMCPServer) []string {
+	var found []string
+	collect := func(value string) {
+		for _, name := range envref.Names(value) {
+			if !config.IsBuiltInEnvVar(name) && !slices.Contains(found, name) {
+				found = append(found, name)
+			}
+		}
+	}
+	collect(server.Command)
+	for _, arg := range server.Args {
+		collect(arg)
+	}
+	for _, key := range slices.Sorted(maps.Keys(server.Env)) {
+		collect(server.Env[key])
+	}
+	collect(server.URL)
+	for _, key := range slices.Sorted(maps.Keys(server.Headers)) {
+		collect(server.Headers[key])
+	}
+	slices.Sort(found)
+	return found
 }
 
 // cleanMCPConfig removes only Agent Layer's generated file once no client uses it.

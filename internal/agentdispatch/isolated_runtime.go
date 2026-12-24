@@ -735,12 +735,13 @@ func buildIsolatedProviderCommand(
 		return providerCommand{}, wrapExitError(ExitConfig, "create isolated config directory", err)
 	}
 
+	combinedEnv := make([]string, 0, len(hostEnv)+len(childEnv))
+	combinedEnv = append(combinedEnv, hostEnv...)
+	combinedEnv = append(combinedEnv, childEnv...)
 	command := providerCommand{
 		Provider: target.Name, RunMode: mode, SessionID: sessionID, UseACP: usesACP(target.Name),
 		SessionMCPServers: sessionMCPServerNames(overrides.MCP),
-	}
-	if useAPIKey {
-		command.RedactSecrets = []string{apiKey}
+		RedactSecrets:     config.CollectAPIKeySecrets(combinedEnv, project.Env, apiKey),
 	}
 	if mode == dispatchModeFork {
 		command.Fork = run.Record.Fork

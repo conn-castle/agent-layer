@@ -74,8 +74,8 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 			return "", err
 		}
 		if apiKey != "" {
-			hostArgs = append(codex.DispatchAPIKeyArgs(), host)
-			env = codex.ApplyDispatchAPIKeyEnv(env, apiKey)
+			hostArgs = append(codex.AppServerAPIKeyArgs(), host)
+			env = codex.ApplyAppServerAPIKeyEnv(env)
 		} else {
 			hostArgs = []string{host}
 		}
@@ -85,6 +85,7 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 			env = muse.ApplyAPIKeyEnv(env, apiKey)
 		}
 	}
+	secrets := config.CollectAPIKeySecrets(req.Env, project.Env, apiKey)
 	ctx, cancel := context.WithTimeout(context.Background(), acpHandshakeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, req.Target.Binary, hostArgs...) // #nosec G204 -- selected from the dispatch registry.
@@ -127,7 +128,7 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	if host == "serve" {
 		id, err = forkMuse(enc, dec, source, req.Run.Record)
 	} else {
-		id, err = forkCodex(enc, dec, source, req.WorkDir)
+		id, err = forkCodex(enc, dec, source, req.WorkDir, apiKey)
 	}
 	_ = in.Close()
 	_, drainErr := io.Copy(io.Discard, out)
@@ -155,8 +156,9 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 		return "", errors.Join(err, writeErr)
 	}
 	req.Run.Record = r
-	if apiKey != "" {
-		err = redactError(err, apiKey)
+	err = redactError(err, secrets...)
+	if config.ContainsAnySecret(id, secrets) {
+		return "", errors.New("fork host returned a session identifier containing a configured API key")
 	}
 	return id, err
 }
@@ -209,7 +211,7 @@ func forkMuse(enc *json.Encoder, dec *json.Decoder, source *forkSource, run RunR
 	return result.Session.ID, nil
 }
 
-func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd string) (string, error) {
+func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd string, apiKey string) (string, error) {
 	rpc := func(id int, method string, params any) (json.RawMessage, error) {
 		if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, "id": id, jsonMethodKey: method, jsonParamsKey: params}); err != nil {
 			return nil, err
@@ -243,7 +245,14 @@ func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd str
 	if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, jsonMethodKey: rpcInitializedMethod}); err != nil {
 		return "", err
 	}
-	raw, err := rpc(2, "thread/fork", map[string]any{jsonThreadIDKey: source.SessionID, "lastTurnId": source.Checkpoint, jsonCWDKey: cwd, "excludeTurns": true})
+	nextID := 2
+	if apiKey != "" {
+		if _, err := rpc(nextID, "account/login/start", map[string]any{"type": "apiKey", "apiKey": apiKey}); err != nil {
+			return "", err
+		}
+		nextID++
+	}
+	raw, err := rpc(nextID, "thread/fork", map[string]any{jsonThreadIDKey: source.SessionID, "lastTurnId": source.Checkpoint, jsonCWDKey: cwd, "excludeTurns": true})
 	if err != nil {
 		return "", err
 	}
@@ -262,7 +271,7 @@ func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd str
 	}
 	// Child rollouts may reference the parent without repeating its events.
 	// Ask the host for the last inherited header before submitting a prompt.
-	raw, err = rpc(3, "thread/turns/list", map[string]any{jsonThreadIDKey: result.Thread.ID, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"})
+	raw, err = rpc(nextID+1, "thread/turns/list", map[string]any{jsonThreadIDKey: result.Thread.ID, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"})
 	if err != nil {
 		return "", err
 	}

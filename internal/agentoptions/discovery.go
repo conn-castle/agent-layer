@@ -74,6 +74,10 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 	if offline, _ := clients.GetEnv(effectiveEnv, versiondispatch.EnvNoNetwork); strings.TrimSpace(offline) != "" {
 		return nil, fmt.Errorf("model discovery disabled by %s", versiondispatch.EnvNoNetwork)
 	}
+	var projectEnv map[string]string
+	if req.Project != nil {
+		projectEnv = req.Project.Env
+	}
 	useAPIKey := req.Project != nil && config.UsesAPIKeyAuth(req.Project.Config, agent)
 	var apiKey string
 	if useAPIKey {
@@ -83,6 +87,7 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 			return nil, fmt.Errorf("%s model discovery: %w", agent, keyErr)
 		}
 	}
+	secrets := config.CollectAPIKeySecrets(req.Env, projectEnv, apiKey)
 	if req.LookPath == nil {
 		req.LookPath = exec.LookPath
 	}
@@ -119,8 +124,8 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 			}
 		}
 	}
-	if apiKey != "" && err != nil {
-		err = redactDiscoveryError(err, apiKey)
+	if err != nil {
+		err = redactDiscoveryError(err, secrets...)
 	}
 	// Claude captures the lookup deadline at its reply, then preserves native
 	// shutdown errors even if graceful cleanup outlasts that deadline.
@@ -129,15 +134,23 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 		if cleanupErr := ownedCleanupError(err); cleanupErr != nil {
 			ctxErr = errors.Join(ctxErr, cleanupErr)
 		}
-		return nil, fmt.Errorf("%s model discovery: %w", agent, ctxErr)
+		return nil, fmt.Errorf("%s model discovery: %w", agent, redactDiscoveryError(ctxErr, secrets...))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s model discovery: %w", agent, err)
 	}
-	if agent == agentClaude {
-		return models, nil
+	if agent != agentClaude {
+		models, err = normalizeModels(agent, models)
+		if err != nil {
+			return nil, redactDiscoveryError(err, secrets...)
+		}
 	}
-	return normalizeModels(agent, models)
+	for _, model := range models {
+		if config.ContainsAnySecret(model, secrets) {
+			return nil, fmt.Errorf("%s model discovery returned a model name containing a configured API key", agent)
+		}
+	}
+	return models, nil
 }
 
 func discoverClaudeModelsInBackground(req DiscoveryRequest) ([]string, error) {
@@ -233,7 +246,7 @@ func normalizeModels(agent string, models []string) ([]string, error) {
 	return result, nil
 }
 
-func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
+func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, error) {
 	binary := agent
 	switch agent {
 	case agentAntigravity:
@@ -245,13 +258,13 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 	// project state such as the Antigravity home.
 	path, err := req.LookPath(binary)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var apiKey string
 	if req.Project != nil && config.UsesAPIKeyAuth(req.Project.Config, agent) {
 		apiKey, err = config.ResolveAgentAPIKey(agent, req.Env, req.Project.Env)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
 	env := slices.Clone(req.Env)
@@ -261,7 +274,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 		switch agent {
 		case agentAntigravity:
 			if args, err = antigravity.BaseArgs(project.Root, project.Config); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			args = append(args, modelsCommand)
 		case agentClaude:
@@ -269,11 +282,11 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 		case agentCodex:
 			env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex, nil)
 			if err := codex.EnsureSelectedHome(project.Root, env, project.Config.Agents.Codex); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 		case agentGrok:
 			if err := grok.EnsureHome(project.Root); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			env = grok.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Grok, nil)
 		}
@@ -283,7 +296,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 		env = antigravity.ConfigureEnvironment(env)
 		if apiKey != "" {
 			if args, err = clients.MergeJSONSettingsArg(args, antigravity.APIKeySettingsOverride()); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			env = antigravity.ApplyAPIKeyEnv(env, apiKey)
 		}
@@ -297,8 +310,8 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 	case agentCodex:
 		args = []string{"app-server"}
 		if apiKey != "" {
-			args = append(codex.DispatchAPIKeyArgs(), args...)
-			env = codex.ApplyDispatchAPIKeyEnv(env, apiKey)
+			args = append(codex.AppServerAPIKeyArgs(), args...)
+			env = codex.ApplyAppServerAPIKeyEnv(env)
 		}
 	case agentCopilotCLI:
 		args = []string{"--headless", "--stdio", "--no-auto-update"}
@@ -327,7 +340,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, error) {
 	if req.Project != nil {
 		cmd.Dir = req.Project.EffectiveWorkspaceRoot()
 	}
-	return cmd, nil
+	return cmd, apiKey, nil
 }
 
 // grokLoginState records only the selected login file's metadata.
@@ -433,7 +446,7 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 	ctx, cancel := context.WithCancel(req.Context)
 	defer cancel()
 	req.Context = ctx
-	cmd, err := discoveryCommand(agent, req)
+	cmd, apiKey, err := discoveryCommand(agent, req)
 	if err != nil {
 		return nil, err
 	}
@@ -594,7 +607,7 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 		}
 		return models, nil
 	}
-	return readCodexModels(decoder, encoder)
+	return readCodexModels(decoder, encoder, apiKey)
 }
 
 // ownedCleanupError returns a failed stop proof from an owned wait result, if any.
@@ -606,12 +619,12 @@ func ownedCleanupError(err error) error {
 	return nil
 }
 
-func redactDiscoveryError(err error, secret string) error {
-	if err == nil || secret == "" {
+func redactDiscoveryError(err error, secrets ...string) error {
+	if err == nil || len(secrets) == 0 {
 		return err
 	}
 	orig := err.Error()
-	redacted := config.RedactSecrets(orig, secret)
+	redacted := config.RedactSecrets(orig, secrets...)
 	if redacted == orig {
 		return err
 	}
@@ -848,7 +861,7 @@ func codexRequest(decoder *json.Decoder, encoder *json.Encoder, id int, method s
 	}
 }
 
-func readCodexModels(decoder *json.Decoder, encoder *json.Encoder) ([]string, error) {
+func readCodexModels(decoder *json.Decoder, encoder *json.Encoder, apiKey string) ([]string, error) {
 	var initialized map[string]any
 	if err := codexRequest(decoder, encoder, 1, initializeMethod, map[string]any{"clientInfo": map[string]string{clientNameKey: "agent_layer", "version": "1"}}, &initialized); err != nil {
 		return nil, err
@@ -856,10 +869,18 @@ func readCodexModels(decoder *json.Decoder, encoder *json.Encoder) ([]string, er
 	if err := encoder.Encode(map[string]any{methodKey: initializedMethod, paramsKey: map[string]any{}}); err != nil {
 		return nil, err
 	}
+	nextID := 2
+	if apiKey != "" {
+		var loginResult map[string]any
+		if err := codexRequest(decoder, encoder, nextID, "account/login/start", map[string]any{"type": "apiKey", "apiKey": apiKey}, &loginResult); err != nil {
+			return nil, err
+		}
+		nextID++
+	}
 	var models []string
 	cursor := ""
 	seen := map[string]bool{}
-	for id := 2; ; id++ {
+	for id := nextID; ; id++ {
 		params := map[string]any{"includeHidden": false}
 		if cursor != "" {
 			params["cursor"] = cursor

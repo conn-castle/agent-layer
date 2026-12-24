@@ -461,12 +461,75 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir stri
 	return nil
 }
 
+func providerEventIdentifierContainsSecret(event providerEvent, secrets []string) bool {
+	if len(secrets) == 0 {
+		return false
+	}
+	fields := []string{
+		event.SessionID,
+		event.RootID,
+		event.CandidateID,
+		event.BackgroundID,
+		event.Cursor,
+		event.Sequence,
+	}
+	if event.checkpoint != nil {
+		fields = append(fields, *event.checkpoint)
+	}
+	if event.Recovery != nil {
+		fields = append(fields,
+			event.Recovery.SessionID,
+			event.Recovery.RootID,
+			event.Recovery.ViewCursor,
+			event.Recovery.Source,
+			event.Recovery.PreviousRunID,
+			event.Recovery.RootCursor,
+			event.Recovery.RootSequence,
+			event.Recovery.TerminalRootID,
+			event.Recovery.TerminalState,
+		)
+	}
+	for _, field := range fields {
+		if config.ContainsAnySecret(field, secrets) {
+			return true
+		}
+	}
+	return false
+}
+
+func recordProtocolRejectionLifecycle(kind string, leaderPID, leaderGroupID int, leaderStart string, terminationRequested bool, report func(providerLifecycleSnapshot) error) error {
+	if kind != eventFailure {
+		return nil
+	}
+	snapshot := providerLifecycleSnapshot{
+		Trigger:              "protocol_rejection",
+		LeaderObservation:    processStatus(leaderPID, leaderStart),
+		TerminationRequested: terminationRequested,
+	}
+	_, snapshot.GroupObservation, snapshot.GroupProof = observeTermination(RunRecord{
+		PID:                  leaderPID,
+		ProcessGroupID:       leaderGroupID,
+		ProcessStartIdentity: leaderStart,
+	})
+	return report(snapshot)
+}
+
+func sanitizeProviderEvent(event providerEvent, secrets []string) (providerEvent, error) {
+	if providerEventIdentifierContainsSecret(event, secrets) {
+		return providerEvent{}, exitError(ExitTargetFailure, "provider emitted an identifier containing a configured API key")
+	}
+	return redactProviderEvent(event, secrets), nil
+}
+
 func redactProviderEvent(event providerEvent, secrets []string) providerEvent {
 	if len(secrets) == 0 {
 		return event
 	}
 	event.Answer = config.RedactSecrets(event.Answer, secrets...)
 	event.Reason = config.RedactSecrets(event.Reason, secrets...)
+	event.Activity = config.RedactSecrets(event.Activity, secrets...)
+	event.LineageSource = config.RedactSecrets(event.LineageSource, secrets...)
+	event.CompletionScope = config.RedactSecrets(event.CompletionScope, secrets...)
 	return event
 }
 
@@ -779,19 +842,18 @@ func executeProviderWithTermination(
 	stderrErr := make(chan error, 1)
 	go func() {
 		consumeProviderEvent := func(event providerEvent) error {
-			event = redactProviderEvent(event, command.RedactSecrets)
+			event, err := sanitizeProviderEvent(event, command.RedactSecrets)
+			if err != nil {
+				return err
+			}
 			resultMu.Lock()
 			lastEvent = event
 			resultMu.Unlock()
 			if err := appendEvent(event); err != nil {
 				return err
 			}
-			if event.Kind == eventFailure {
-				snapshot := providerLifecycleSnapshot{Trigger: "protocol_rejection", LeaderObservation: processStatus(leaderPID, leaderStart), TerminationRequested: termination.hasRequested()}
-				_, snapshot.GroupObservation, snapshot.GroupProof = observeTermination(RunRecord{PID: leaderPID, ProcessGroupID: leaderGroupID, ProcessStartIdentity: leaderStart})
-				if err := reportLifecycle(snapshot); err != nil {
-					return err
-				}
+			if err := recordProtocolRejectionLifecycle(event.Kind, leaderPID, leaderGroupID, leaderStart, termination.hasRequested(), reportLifecycle); err != nil {
+				return err
 			}
 			return consume(event)
 		}

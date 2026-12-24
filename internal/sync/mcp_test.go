@@ -434,3 +434,71 @@ func TestNoMCPConsumersRemoveOnlyGeneratedOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestMuseMCPNeverMaterializesAgentAPIKeys(t *testing.T) {
+	t.Parallel()
+	const fixtureKey = "fixture-muse-mcp-never-on-disk-888"
+	enabled := true
+	root := t.TempDir()
+	cases := []struct {
+		name    string
+		server  config.MCPServer
+		wantSub []string
+		wantErr bool
+	}{
+		{
+			name:    "stdio_env_keeps_placeholder",
+			server:  config.MCPServer{ID: "env-ref", Enabled: &enabled, Transport: config.TransportStdio, Command: "tool", Env: map[string]string{"TOKEN": "${" + config.EnvCodexAPIKey + "}"}},
+			wantSub: []string{`"TOKEN":"${AL_CODEX_API_KEY}"`},
+		},
+		{
+			name:    "stdio_args_wraps_with_mcp_exec",
+			server:  config.MCPServer{ID: "arg-ref", Enabled: &enabled, Transport: config.TransportStdio, Command: "tool", Args: []string{"--key", "${" + config.EnvCodexAPIKey + "}"}},
+			wantSub: []string{"__mcp-exec", `"AL_CODEX_API_KEY":"${AL_CODEX_API_KEY:-}"`},
+		},
+		{
+			name:    "http_header_rejected",
+			server:  config.MCPServer{ID: "http-hdr", Enabled: &enabled, Transport: config.TransportHTTP, HTTPTransport: config.HTTPTransportStreamable, URL: "https://example.test/mcp", Headers: map[string]string{"Authorization": "Bearer ${" + config.EnvCodexAPIKey + "}"}},
+			wantErr: true,
+		},
+		{
+			name:    "http_url_rejected",
+			server:  config.MCPServer{ID: "http-url", Enabled: &enabled, Transport: config.TransportHTTP, HTTPTransport: config.HTTPTransportStreamable, URL: "https://example.test/mcp?k=${" + config.EnvCodexAPIKey + "}"},
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			project := &config.ProjectConfig{
+				Root: root,
+				Env:  map[string]string{config.EnvCodexAPIKey: fixtureKey},
+				Config: config.Config{
+					Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}, Claude: config.ClaudeConfig{Enabled: &enabled}},
+					MCP:    config.MCPConfig{Servers: []config.MCPServer{tc.server}},
+				},
+			}
+			cfg, err := buildMCPConfig(project, projection.DispatchLauncherOptions{})
+			if tc.wantErr {
+				if err == nil || strings.Contains(err.Error(), fixtureKey) {
+					t.Fatalf("expected error without secret, got err=%v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("buildMCPConfig: %v", err)
+			}
+			raw, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), fixtureKey) {
+				t.Fatalf(".mcp.json materialized agent API key: %s", raw)
+			}
+			for _, sub := range tc.wantSub {
+				if !strings.Contains(string(raw), sub) {
+					t.Fatalf(".mcp.json missing %q: %s", sub, raw)
+				}
+			}
+		})
+	}
+}
