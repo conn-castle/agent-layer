@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - Host Antigravity dispatches now recognize Antigravity MCP bridge requests (`call_mcp_tool`, `list_resources`, `read_resource`) arriving with `kind: "execute"` and no shell command, so servers attached via `--mcp-config` run in every `approvals.mode` and configured project MCP servers follow MCP approval rules without weakening shell command checks.
-- Forking a Muse conversation in `--sandbox isolated` no longer fails with a cross-device link (`EXDEV`) error. The offline Muse fork helper now mounts a per-fork data directory so `.fork-staging/` and `sessions/` share one filesystem mount (keeping bundled `skills/` and `plugins/` in ephemeral tmpfs), then copies only the verified `sessions/` subtree back into the child's isolated session directory.
+- Forking a Muse conversation in `--sandbox isolated` no longer fails with a cross-device link (`EXDEV`) error. The offline Muse fork helper now gets the child's session directory as `sessions/` of a per-fork data directory, so Muse's `.fork-staging/` and `sessions/` share one mount.
 
 ## v1.12.1 - 2026-12-23
 

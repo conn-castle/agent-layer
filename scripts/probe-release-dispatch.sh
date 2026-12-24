@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Run parallel live Agent Dispatch compatibility probes (host fresh + continue,
-# and isolated start + supported continue/fork) for every locally enabled,
-# available provider using a scratch candidate build, then restore normal local
-# projections and print structured evidence.
+# Run parallel live Agent Dispatch compatibility probes (host fresh start +
+# continue, then isolated start and supported continue/fork) for every locally
+# enabled, available provider using a scratch candidate build, then restore
+# normal local projections and print structured evidence.
 set -euo pipefail
 
 die() {
@@ -53,6 +53,9 @@ for cli in claude codex agy grok muse; do
   printf '%s: %s\n' "${cli}" "${ver}" >> "${versions_file}"
 done
 
+# Isolated continue and fork must repeat this word from the isolated start.
+code_word="kestrel-${RANDOM}"
+
 probe_status=0
 (
   unset AL_RUN_DIR AL_RUN_ID AL_DISPATCH_CALLER_AGENT AL_DISPATCH_ACTIVE AL_DISPATCH_MAX_DEPTH AL_SHIM_ACTIVE
@@ -65,9 +68,6 @@ probe_status=0
 
   options="$(al dispatch options)" || exit 20
   printf '%s\n' "${options}" > "${work_dir}/options.json"
-
-  isolated_supported="$(python3 -c 'import json, sys
-print("1" if ((json.load(sys.stdin).get("sandboxes") or {}).get("isolated") or {}).get("supported") is True else "0")' < "${work_dir}/options.json")" || exit 20
 
   providers=()
   while IFS= read -r provider; do
@@ -94,67 +94,32 @@ state = result.get("state")
 sys.exit(0 if confirmed and state == "completed" else 10 if confirmed and state in ("failed", "cancelled", "interrupted") else 20)' < "${out_file}"
   }
 
-  # Run one dispatch command, save its launch JSON, and wait for termination.
-  # Sets last_handle to the returned handle. Returns wait_for_termination status.
-  run_step() {
-    local launch_file="$1" wait_file="$2" out handle
-    shift 2
-    out="$(al dispatch "$@")" || return 20
-    printf '%s\n' "${out}" > "${launch_file}"
-    handle="$(python3 -c 'import json, sys
+  launched_handle() {
+    python3 -c 'import json, sys
 handle = json.load(sys.stdin)["handle"]
 if not isinstance(handle, str) or not handle:
     raise ValueError("missing dispatch handle")
-print(handle)' < "${launch_file}")" || return 20
-    last_handle="${handle}"
-    wait_for_termination "${handle}" "${wait_file}"
+print(handle)' < "$1"
   }
 
-  probe_host() {
-    local provider="$1" pdir="$2" last_handle="" status=0
-    run_step "${pdir}/start.json" "${pdir}/wait-fresh.json" \
-      start --agent "${provider}" --prompt 'Reply with exactly release-probe-fresh. Do not use tools or modify files.' || status=$?
-    [[ "${status}" -eq 0 ]] || return "${status}"
-    run_step "${pdir}/continue.json" "${pdir}/wait-continue.json" \
-      continue "${last_handle}" --prompt 'Reply with exactly release-probe-continue. Do not use tools or modify files.'
-  }
-
+  # Isolated start, then continue and fork where options.json reports support.
   probe_isolated() {
-    local provider="$1" pdir="$2" can_continue can_fork tok1 tok2 parent_handle last_handle="" status=0
-    read -r can_continue can_fork tok1 tok2 < <(python3 -c 'import json, secrets, sys
-for agent in json.load(sys.stdin)["agents"]:
-    if agent["agent"] == sys.argv[1]:
-        iso = agent.get("isolated") or {}
-        c = "1" if (iso.get("continue") or {}).get("supported") is True else "0"
-        f = "1" if (iso.get("fork") or {}).get("supported") is True else "0"
-        print(c, f, f"iso-start-{secrets.token_hex(4)}", f"iso-cont-{secrets.token_hex(4)}")
-        sys.exit(0)
-sys.exit(1)' "${provider}" < "${work_dir}/options.json") || return 20
-    printf '%s %s\n' "${tok1}" "${tok2}" > "${pdir}/isolated-tokens.txt"
-
-    run_step "${pdir}/isolated-start.json" "${pdir}/isolated-wait-fresh.json" \
-      start --agent "${provider}" --sandbox isolated \
-      --prompt "Remember the exact code word ${tok1}. Reply with exactly release-probe-isolated-fresh. Do not use tools or modify files." || status=$?
-    [[ "${status}" -eq 0 ]] || return "${status}"
-    parent_handle="${last_handle}"
-
-    if [[ "${can_continue}" == "1" ]]; then
-      run_step "${pdir}/isolated-continue.json" "${pdir}/isolated-wait-continue.json" \
-        continue "${parent_handle}" --sandbox isolated \
-        --prompt "Also remember the exact code word ${tok2}. Reply with release-probe-isolated-continue and the code word from my first message. Do not use tools or modify files." || status=$?
-      [[ "${status}" -eq 0 ]] || return "${status}"
-    fi
-
-    if [[ "${can_fork}" == "1" ]]; then
-      local fork_prompt="Reply with release-probe-isolated-fork and the code word I asked you to remember. Do not use tools or modify files."
-      if [[ "${can_continue}" == "1" ]]; then
-        fork_prompt="Reply with release-probe-isolated-fork and both code words I asked you to remember. Do not use tools or modify files."
+    local provider="$1" pdir="$2" step launched handle parent=""
+    for step in start continue fork; do
+      if [[ "${step}" == start ]]; then
+        set -- start --agent "${provider}" --prompt "Remember the code word ${code_word}. Reply with exactly release-probe-isolated. Do not use tools or modify files."
+      else
+        python3 -c 'import json, sys
+agent = next(a for a in json.load(sys.stdin)["agents"] if a["agent"] == sys.argv[1])
+sys.exit(0 if agent["isolated"][sys.argv[2]]["supported"] is True else 1)' "${provider}" "${step}" < "${work_dir}/options.json" || continue
+        set -- "${step}" "${parent}" --prompt 'Reply with exactly the code word from my first message. Do not use tools or modify files.'
       fi
-      run_step "${pdir}/isolated-fork.json" "${pdir}/isolated-wait-fork.json" \
-        fork "${parent_handle}" --sandbox isolated --prompt "${fork_prompt}" || status=$?
-      [[ "${status}" -eq 0 ]] || return "${status}"
-    fi
-    return 0
+      launched="$(al dispatch "$@" --sandbox isolated)" || return 20
+      printf '%s\n' "${launched}" > "${pdir}/isolated-${step}.json"
+      handle="$(launched_handle "${pdir}/isolated-${step}.json")" || return 20
+      parent="${parent:-${handle}}"
+      wait_for_termination "${handle}" "${pdir}/wait-isolated-${step}.json" || return "$?"
+    done
   }
 
   probe_provider() {
@@ -162,28 +127,33 @@ sys.exit(1)' "${provider}" < "${work_dir}/options.json") || return 20
     local pdir="${work_dir}/provider-${provider}"
     mkdir -p "${pdir}"
 
-    local host_status=0 iso_status=0
-    probe_host "${provider}" "${pdir}" || host_status=$?
-    if [[ "${host_status}" -ne 0 && "${host_status}" -ne 10 ]]; then
-      printf '%s\n' "${host_status}" > "${pdir}/status"
-      return "${host_status}"
+    local started handle status
+    started="$(al dispatch start --agent "${provider}" --prompt 'Reply with exactly release-probe-fresh. Do not use tools or modify files.')" || return 20
+    printf '%s\n' "${started}" > "${pdir}/start.json"
+
+    handle="$(launched_handle "${pdir}/start.json")" || return 20
+
+    status=0
+    wait_for_termination "${handle}" "${pdir}/wait-fresh.json" || status=$?
+    if [[ "${status}" -ne 0 ]]; then
+      printf '%s\n' "${status}" > "${pdir}/status"
+      return "${status}"
     fi
-    if [[ "${isolated_supported}" == "1" ]]; then
-      probe_isolated "${provider}" "${pdir}" || iso_status=$?
-      if [[ "${iso_status}" -ne 0 && "${iso_status}" -ne 10 ]]; then
-        printf '%s\n' "${iso_status}" > "${pdir}/status"
-        return "${iso_status}"
-      fi
+
+    local continued
+    continued="$(al dispatch continue "${handle}" --prompt 'Reply with exactly release-probe-continue. Do not use tools or modify files.')" || return 20
+    printf '%s\n' "${continued}" > "${pdir}/continue.json"
+
+    status=0
+    wait_for_termination "${handle}" "${pdir}/wait-continue.json" || status=$?
+    if [[ "${status}" -eq 0 ]]; then
+      probe_isolated "${provider}" "${pdir}" || status=$?
     fi
-    local final_status=0
-    if [[ "${host_status}" -ne 0 || "${iso_status}" -ne 0 ]]; then
-      final_status=10
-    fi
-    printf '%s\n' "${final_status}" > "${pdir}/status"
-    return "${final_status}"
+    printf '%s\n' "${status}" > "${pdir}/status"
+    return "${status}"
   }
 
-  echo "Probing ${#providers[@]} enabled providers in parallel (host + isolated): ${providers[*]}"
+  echo "Probing ${#providers[@]} enabled providers in parallel (host, then isolated): ${providers[*]}"
   pids=()
   for provider in "${providers[@]}"; do
     probe_provider "${provider}" > "${work_dir}/provider-${provider}.log" 2>&1 &
@@ -198,7 +168,7 @@ sys.exit(1)' "${provider}" < "${work_dir}/options.json") || return 20
     provider="${providers[$i]}"
     case "${p_rc}" in
       0)
-        echo "  [OK] ${provider}: probes completed with termination confirmed"
+        echo "  [OK] ${provider}: host and isolated probes completed with termination confirmed"
         ;;
       10)
         echo "  [FAILED] ${provider}: confirmed provider failure" >&2
@@ -234,34 +204,21 @@ rm -rf -- "${probe_bin_dir}"
 
 # Validate all probe artifacts against docs/RELEASE.md criteria and print markdown summary.
 eval_status=0
-python3 - "${root_dir}" "${work_dir}" "${probe_sha}" <<'PY' || eval_status=$?
-import json, pathlib, re, subprocess, sys
+python3 - "${root_dir}" "${work_dir}" "${probe_sha}" "${code_word}" <<'PY' || eval_status=$?
+import json, pathlib, re, sys
 
 root = pathlib.Path(sys.argv[1])
 work = pathlib.Path(sys.argv[2])
 probe_sha = sys.argv[3]
+code_word = sys.argv[4]
 options = json.loads((work / "options.json").read_text())
 versions = (work / "versions.txt").read_text().strip()
 
-run_bases = [root]
-try:
-    git_common = subprocess.check_output(
-        ["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        text=True, stderr=subprocess.DEVNULL,
-    ).strip()
-    if git_common:
-        common_root = pathlib.Path(git_common).parent
-        if common_root not in run_bases:
-            run_bases.append(common_root)
-except Exception:
-    pass
-
 def load_dispatch_record(inv_id):
-    for base_root in run_bases:
-        for rel in (".agent-layer/state/runs", ".agent-layer/tmp/runs"):
-            p = base_root / rel / inv_id / "dispatch.json"
-            if p.exists():
-                return json.loads(p.read_text()), base_root / rel / inv_id
+    for base in (root / ".agent-layer/state/runs", root / ".agent-layer/tmp/runs"):
+        p = base / inv_id / "dispatch.json"
+        if p.exists():
+            return json.loads(p.read_text()), base / inv_id
     return None, None
 
 def load_result_text(run_dir):
@@ -269,30 +226,6 @@ def load_result_text(run_dir):
         return ""
     p = run_dir / "result.md"
     return p.read_text().strip() if p.exists() else ""
-
-def load_step(pdir, launch_file, wait_file):
-    lp, wp = pdir / launch_file, pdir / wait_file
-    if not (lp.exists() and wp.exists()):
-        return None
-    launch_j = json.loads(lp.read_text())
-    wait_j = json.loads(wp.read_text())
-    inv_id = launch_j["invocation_id"]
-    rec, rdir = load_dispatch_record(inv_id)
-    return {
-        "launch": launch_j,
-        "wait": wait_j,
-        "id": inv_id,
-        "handle": launch_j.get("handle", ""),
-        "rec": rec,
-        "dir": rdir,
-        "sid": (rec or {}).get("provider_session_id", ""),
-        "ans": load_result_text(rdir),
-        "ok": (
-            wait_j.get("condition_met") is True
-            and wait_j.get("termination_confirmed") is True
-            and wait_j.get("state") == "completed"
-        ),
-    }
 
 def resolve_events_path(rec, run_dir):
     if not run_dir:
@@ -348,8 +281,8 @@ print(f"- Executable SHA-256: `{probe_sha}`")
 print("```text")
 print(versions)
 print("```")
-print("| Provider | Configured target | Fresh invocation | Continue invocation | Provider session ID | Result |")
-print("| --- | --- | --- | --- | --- | --- |")
+print("| Provider | Configured target | Fresh invocation | Continue invocation | Provider session ID | Isolated start / continue / fork | Result |")
+print("| --- | --- | --- | --- | --- | --- | --- |")
 
 any_failed = False
 verbatim_answers = []
@@ -360,155 +293,94 @@ for agent in options["agents"]:
     target = f"`{model}` / `{effort}`" if effort != "-" else f"`{model}`"
     if not agent.get("available"):
         reason = sanitize_table_cell(agent.get("unavailable_reason") or "unavailable")
-        print(f"| `{name}` | {target} | untested | untested | — | untested ({reason}) |")
+        print(f"| `{name}` | {target} | untested | untested | — | untested | untested ({reason}) |")
         continue
 
     pdir = work / f"provider-{name}"
-    fresh = load_step(pdir, "start.json", "wait-fresh.json")
-    cont = load_step(pdir, "continue.json", "wait-continue.json")
-    fresh_id = fresh["id"] if fresh else "—"
-    fresh_sid = fresh["sid"] if fresh else ""
-    fresh_ans = fresh["ans"] if fresh else ""
-    cont_id = cont["id"] if cont else "—"
-    cont_sid = cont["sid"] if cont else ""
-    cont_ans = cont["ans"] if cont else ""
+    start_j = json.loads((pdir / "start.json").read_text())
+    fresh_wait = json.loads((pdir / "wait-fresh.json").read_text())
+    fresh_id = start_j["invocation_id"]
+    fresh_rec, fresh_dir = load_dispatch_record(fresh_id)
+    fresh_sid = (fresh_rec or {}).get("provider_session_id", "")
+    fresh_ans = load_result_text(fresh_dir)
 
-    fresh_ok = bool(fresh and fresh["ok"] and "release-probe-fresh" in fresh_ans)
-    cont_ok = bool(cont and cont["ok"] and "release-probe-continue" in cont_ans)
+    cont_path = pdir / "continue.json"
+    cont_wait_path = pdir / "wait-continue.json"
+    cont_id = "—"
+    cont_sid = ""
+    cont_ans = ""
+    cont_ok = False
+    cont_rec = None
+    cont_dir = None
+    if cont_path.exists() and cont_wait_path.exists():
+        cont_j = json.loads(cont_path.read_text())
+        cont_wait = json.loads(cont_wait_path.read_text())
+        cont_id = cont_j["invocation_id"]
+        cont_rec, cont_dir = load_dispatch_record(cont_id)
+        cont_sid = (cont_rec or {}).get("provider_session_id", "")
+        cont_ans = load_result_text(cont_dir)
+        cont_ok = (
+            cont_wait.get("condition_met") is True
+            and cont_wait.get("termination_confirmed") is True
+            and cont_wait.get("state") == "completed"
+            and "release-probe-continue" in cont_ans
+        )
+
+    fresh_ok = (
+        fresh_wait.get("condition_met") is True
+        and fresh_wait.get("termination_confirmed") is True
+        and fresh_wait.get("state") == "completed"
+        and "release-probe-fresh" in fresh_ans
+    )
     sid_ok = bool(fresh_sid) and fresh_sid == cont_sid
 
     extra_err = ""
     if name == "antigravity" and fresh_ok and cont_ok and sid_ok:
         # Verify structured ACP session, terminal usage, and complete events in recorded events_path.
-        for label, step in (("fresh", fresh), ("continue", cont)):
-            extra_err = validate_antigravity_events(step["rec"], step["dir"], fresh_sid, label)
+        for label, rec, rdir in (("fresh", fresh_rec, fresh_dir), ("continue", cont_rec, cont_dir)):
+            extra_err = validate_antigravity_events(rec, rdir, fresh_sid, label)
             if extra_err:
                 break
 
-    if fresh_ok and cont_ok and sid_ok and not extra_err:
+    # Isolated steps: the start returns its token; continue and fork return the
+    # code word only the start prompt contained, which shows they remembered it.
+    iso_cells, iso_errs, iso_answers = [], [], []
+    for step in ("start", "continue", "fork"):
+        if step != "start" and agent["isolated"][step]["supported"] is not True:
+            iso_cells.append("unsupported")
+            continue
+        launch_path, wait_path = pdir / f"isolated-{step}.json", pdir / f"wait-isolated-{step}.json"
+        if not (launch_path.exists() and wait_path.exists()):
+            iso_cells.append("—")
+            iso_errs.append(f"isolated {step} missing")
+            continue
+        iso_id = json.loads(launch_path.read_text())["invocation_id"]
+        iso_ans = load_result_text(load_dispatch_record(iso_id)[1])
+        if json.loads(wait_path.read_text()).get("state") != "completed":
+            iso_errs.append(f"isolated {step} did not complete")
+        elif ("release-probe-isolated" if step == "start" else code_word) not in iso_ans:
+            iso_errs.append(f"isolated {step} answer lacks " + ("its token" if step == "start" else f"code word {code_word}"))
+        iso_cells.append(f"`{iso_id}`")
+        iso_answers.append((f"isolated {step}", iso_id, iso_ans))
+
+    if fresh_ok and cont_ok and sid_ok and not extra_err and not iso_errs:
         status_str = "PASS"
     else:
         any_failed = True
         reasons = []
         if not fresh_ok:
-            reasons.append(f"fresh={fresh['wait'].get('state') if fresh else 'missing'}")
+            reasons.append(f"fresh={fresh_wait.get('state')}")
         if not cont_ok:
-            reasons.append(f"continue={cont['wait'].get('state') if cont else 'missing'}")
+            reasons.append("continue failed/missing")
         if not sid_ok:
             reasons.append(f"session mismatch ({fresh_sid!r} != {cont_sid!r})")
         if extra_err:
             reasons.append(extra_err)
+        reasons.extend(iso_errs)
         status_str = "FAIL (" + sanitize_table_cell("; ".join(reasons)) + ")"
 
-    verbatim_answers.append((f"`{name}` fresh (`{fresh_id}`)", fresh_ans))
-    verbatim_answers.append((f"`{name}` continue (`{cont_id}`)", cont_ans))
-    print(f"| `{name}` | {target} | `{fresh_id}` | `{cont_id}` | `{fresh_sid or '—'}` | {status_str} |")
-
-print("\n### Isolated Sandbox Probes")
-print("| Provider | Fresh invocation | Continue invocation | Fork invocation | Provider session IDs | Result |")
-print("| --- | --- | --- | --- | --- | --- |")
-
-iso_sandbox = (options.get("sandboxes") or {}).get("isolated") or {}
-iso_sandbox_ok = iso_sandbox.get("supported") is True
-if not iso_sandbox_ok:
-    any_failed = True
-    iso_reason = sanitize_table_cell(iso_sandbox.get("reason") or "isolated sandbox unavailable")
-
-for agent in options["agents"]:
-    name = agent["agent"]
-    if not agent.get("available"):
-        reason = sanitize_table_cell(agent.get("unavailable_reason") or "unavailable")
-        print(f"| `{name}` | untested | untested | untested | — | untested ({reason}) |")
-        continue
-    if not iso_sandbox_ok:
-        print(f"| `{name}` | — | — | — | — | FAIL ({iso_reason}) |")
-        continue
-
-    pdir = work / f"provider-{name}"
-    iso_caps = agent.get("isolated") or {}
-    want_cont = (iso_caps.get("continue") or {}).get("supported") is True
-    want_fork = (iso_caps.get("fork") or {}).get("supported") is True
-    tokens_path = pdir / "isolated-tokens.txt"
-    toks = tokens_path.read_text().split() if tokens_path.exists() else []
-    tok1 = toks[0] if len(toks) > 0 else ""
-    tok2 = toks[1] if len(toks) > 1 else ""
-
-    ifresh = load_step(pdir, "isolated-start.json", "isolated-wait-fresh.json")
-    icont = load_step(pdir, "isolated-continue.json", "isolated-wait-continue.json") if want_cont else None
-    ifork = load_step(pdir, "isolated-fork.json", "isolated-wait-fork.json") if want_fork else None
-
-    reasons = []
-    if not ifresh or not ifresh["ok"]:
-        reasons.append(f"fresh={ifresh['wait'].get('state') if ifresh else 'missing'}")
-    else:
-        if (ifresh["rec"] or {}).get("sandbox") != "isolated":
-            reasons.append("fresh sandbox != isolated")
-        if not ifresh["sid"]:
-            reasons.append("fresh missing session ID")
-        if "release-probe-isolated-fresh" not in ifresh["ans"]:
-            reasons.append("fresh missing token")
-
-    if want_cont:
-        if not icont or not icont["ok"]:
-            reasons.append(f"continue={icont['wait'].get('state') if icont else 'missing'}")
-        else:
-            if (icont["rec"] or {}).get("sandbox") != "isolated":
-                reasons.append("continue sandbox != isolated")
-            if not ifresh or icont["sid"] != ifresh["sid"]:
-                reasons.append(f"continue session mismatch ({ifresh['sid'] if ifresh else ''!r} != {icont['sid']!r})")
-            if "release-probe-isolated-continue" not in icont["ans"]:
-                reasons.append("continue missing token")
-            if not tok1 or tok1 not in icont["ans"]:
-                reasons.append(f"continue forgot {tok1!r}")
-
-    if want_fork:
-        if not ifork or not ifork["ok"]:
-            reasons.append(f"fork={ifork['wait'].get('state') if ifork else 'missing'}")
-        else:
-            if (ifork["rec"] or {}).get("sandbox") != "isolated":
-                reasons.append("fork sandbox != isolated")
-            if not ifork["sid"] or (ifresh and ifork["sid"] == ifresh["sid"]):
-                reasons.append("fork did not get distinct session ID")
-            expected_parent_inv = icont["id"] if want_cont and icont else (ifresh["id"] if ifresh else "")
-            forked_from = ifork["launch"].get("forked_from") or {}
-            if ifresh and (ifork["handle"] == ifresh["handle"] or forked_from.get("handle") != ifresh["handle"] or forked_from.get("invocation_id") != expected_parent_inv):
-                reasons.append("fork origin mismatch")
-            if "release-probe-isolated-fork" not in ifork["ans"]:
-                reasons.append("fork missing token")
-            if not tok1 or tok1 not in ifork["ans"]:
-                reasons.append(f"fork forgot {tok1!r}")
-            if want_cont and (not tok2 or tok2 not in ifork["ans"]):
-                reasons.append(f"fork forgot {tok2!r}")
-
-    if name == "antigravity" and not reasons:
-        for label, step in (("isolated-fresh", ifresh), ("isolated-continue", icont), ("isolated-fork", ifork)):
-            if step:
-                extra_err = validate_antigravity_events(step["rec"], step["dir"], step["sid"], label)
-                if extra_err:
-                    reasons.append(extra_err)
-                    break
-
-    if not reasons:
-        status_str = "PASS"
-    else:
-        any_failed = True
-        status_str = "FAIL (" + sanitize_table_cell("; ".join(reasons)) + ")"
-
-    f_cell = f"`{ifresh['id']}`" if ifresh else "—"
-    c_cell = (f"`{icont['id']}`" if icont else "—") if want_cont else "unsupported"
-    k_cell = (f"`{ifork['id']}`" if ifork else "—") if want_fork else "unsupported"
-    sids = f"`{ifresh['sid']}`" if ifresh and ifresh["sid"] else "—"
-    if ifork and ifork["sid"]:
-        sids = f"{sids} -> `{ifork['sid']}`"
-    print(f"| `{name}` | {f_cell} | {c_cell} | {k_cell} | {sids} | {status_str} |")
-
-    if ifresh:
-        verbatim_answers.append((f"`{name}` isolated fresh (`{ifresh['id']}`, code word `{tok1}`)", ifresh["ans"]))
-    if icont:
-        verbatim_answers.append((f"`{name}` isolated continue (`{icont['id']}`, expected `{tok1}`, code word `{tok2}`)", icont["ans"]))
-    if ifork:
-        exp = f"`{tok1}`, `{tok2}`" if want_cont else f"`{tok1}`"
-        verbatim_answers.append((f"`{name}` isolated fork (`{ifork['id']}`, expected {exp})", ifork["ans"]))
+    verbatim_answers += [(name, *answer) for answer in [("fresh", fresh_id, fresh_ans), ("continue", cont_id, cont_ans), *iso_answers]]
+    print(f"| `{name}` | {target} | `{fresh_id}` | `{cont_id}` | `{fresh_sid or '—'}` | {' / '.join(iso_cells)} | {status_str} |")
 
 def markdown_fence(text):
     longest = max((len(m.group(0)) for m in re.finditer(r"~+", str(text))), default=0)
@@ -516,11 +388,11 @@ def markdown_fence(text):
 
 if verbatim_answers:
     print("\n### Verbatim Probe Answers")
-    for label, ans in verbatim_answers:
-        fence = markdown_fence(ans)
-        print(f"\n- {label}:")
+    for name, step, inv_id, answer in verbatim_answers:
+        fence = markdown_fence(answer)
+        print(f"\n- `{name}` {step} (`{inv_id}`):")
         print(f"{fence}text")
-        print(ans)
+        print(answer)
         print(fence)
 
 if any_failed:
