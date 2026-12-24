@@ -156,38 +156,64 @@ func TestMCPDiscoveryStopsStdioDescendants(t *testing.T) {
 }
 
 func TestMCPDiscoveryStopsLingeringStdioServer(t *testing.T) {
+	realGrace := mcpStdioShutdownGrace
+	t.Cleanup(func() { mcpStdioShutdownGrace = realGrace })
 	t.Run("terminate", func(t *testing.T) {
-		realGrace := mcpStdioShutdownGrace
-		t.Cleanup(func() { mcpStdioShutdownGrace = realGrace })
-		mcpStdioShutdownGrace = 50 * time.Millisecond
 		server, pidFile := stdioFixtureServer(t, "linger")
+		// Each grace ends once the server records the step before it, however
+		// late that is. Without the record, the discovery timeout stops the server.
+		records := []string{pidFile + ".eof", pidFile + ".term"}
+		mcpStdioShutdownGrace = func() <-chan time.Time {
+			ended, record := make(chan time.Time), records[0]
+			records = records[1:]
+			go func() {
+				defer close(ended)
+				for ; t.Context().Err() == nil; time.Sleep(5 * time.Millisecond) {
+					if _, err := os.Stat(record); err == nil {
+						return
+					}
+				}
+			}()
+			return ended
+		}
+		start := time.Now()
 		got := (&RealConnector{}).ConnectAndDiscover(context.Background(), server)
+		elapsed := time.Since(start)
 		if got.Error != nil || len(got.Tools) != 1 {
 			t.Fatalf("successful discovery lost: %+v", got)
 		}
 		if _, err := os.Stat(pidFile + ".term"); err != nil {
 			t.Fatalf("server did not receive SIGTERM after the grace: %v", err)
 		}
+		if len(records) != 0 {
+			t.Fatalf("server stopped without a grace for %v", records)
+		}
+		if elapsed >= mcpDiscoveryTimeout {
+			t.Fatal("the discovery timeout, not the second grace, stopped the server")
+		}
 		assertStdioFixtureStopped(t, pidFile)
 	})
 	t.Run("cancel-during-grace", func(t *testing.T) {
+		// This grace never ends, so only cancellation can stop the server.
+		graceStarted := make(chan struct{})
+		mcpStdioShutdownGrace = func() <-chan time.Time {
+			close(graceStarted)
+			return nil
+		}
 		server, pidFile := stdioFixtureServer(t, "linger")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		result := make(chan DiscoveryResult, 1)
 		go func() { result <- (&RealConnector{}).ConnectAndDiscover(ctx, server) }()
-		for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-			if _, err := os.Stat(pidFile + ".eof"); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("server never reached end of input")
-			}
+		select {
+		case <-graceStarted:
+		case got := <-result:
+			t.Fatalf("discovery returned without a shutdown grace: %+v", got)
 		}
 		cancel()
 		select {
 		case <-result:
-		case <-time.After(mcpStdioShutdownGrace / 2):
+		case <-time.After(5 * time.Second):
 			t.Fatal("cancellation waited for the shutdown grace")
 		}
 		assertStdioFixtureStopped(t, pidFile)
