@@ -450,7 +450,30 @@ func buildCodexManagedConfigAtTarget(
 				return codexManagedConfig{}, err
 			}
 		case config.TransportStdio:
-			if err := writeCodexStdioServer(&builder, server, placeholderEnv, targetRoot, configRoot, launcherOpts, config.RequiredAPIKeyEnvVars(project.Config)); err != nil {
+			var forwarded []string
+			if server.ID == projection.BuiltInDispatchServerID {
+				forwarded = append(projection.BuiltInDispatchEnvVars(), "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
+				forwarded = append(forwarded, config.RequiredAPIKeyEnvVars(project.Config)...)
+			} else {
+				// Codex can forward same-name variables directly. Resolve renamed
+				// or interpolated billing keys in the runtime MCP launcher.
+				for key, value := range server.Env {
+					if value == "${"+key+"}" || len(config.ReferencedAPIKeyEnvVars(value)) == 0 {
+						continue
+					}
+					refs := config.RequiredEnvVarsForMCPServer(config.MCPServer{Command: server.Command, Args: server.Args, Env: server.Env})
+					forwarded = append(projection.BuiltInDispatchEnvVars(), refs...)
+					slices.Sort(forwarded)
+					forwarded = slices.Compact(forwarded)
+					wrapped, err := projection.RootedMCPExecServer(projection.ClientCodex, server.ID, targetRoot, configRoot, launcherOpts)
+					if err != nil {
+						return codexManagedConfig{}, fmt.Errorf(messages.SyncMCPServerErrorFmt, server.ID, err)
+					}
+					server = wrapped
+					break
+				}
+			}
+			if err := writeCodexStdioServer(&builder, server, placeholderEnv, forwarded); err != nil {
 				return codexManagedConfig{}, err
 			}
 		default:
@@ -703,33 +726,7 @@ func writeCodexHTTPServer(builder *strings.Builder, server projection.ResolvedMC
 	return nil
 }
 
-func writeCodexStdioServer(
-	builder *strings.Builder,
-	server projection.ResolvedMCPServer,
-	env map[string]string,
-	targetRoot string,
-	configRoot string,
-	launcherOpts projection.DispatchLauncherOptions,
-	dispatchAPIKeyEnvVars []string,
-) error {
-	if keys := config.ReferencedAPIKeyEnvVars(server.Command); len(keys) > 0 {
-		return fmt.Errorf("mcp server %s: command must not reference agent API key %s; pass it via env instead", server.ID, strings.Join(keys, ", "))
-	}
-	if keys := config.ReferencedAPIKeyEnvVars(server.Args...); len(keys) > 0 {
-		return fmt.Errorf("mcp server %s: args must not reference agent API key %s; pass it via env instead", server.ID, strings.Join(keys, ", "))
-	}
-	var forwardedEnvVars []string
-	if server.ID != projection.BuiltInDispatchServerID && codexStdioNeedsMCPExecForAPIKeys(server) {
-		wrapped, err := projection.RootedMCPExecServer(projection.ClientCodex, server.ID, targetRoot, configRoot, launcherOpts)
-		if err != nil {
-			return fmt.Errorf(messages.SyncMCPServerErrorFmt, server.ID, err)
-		}
-		wrapped.ToolTimeoutSeconds = server.ToolTimeoutSeconds
-		forwardedEnvVars = append(forwardedEnvVars, projection.BuiltInDispatchEnvVars()...)
-		forwardedEnvVars = append(forwardedEnvVars, serverNonBuiltInPlaceholderEnvVars(server)...)
-		server = wrapped
-	}
-
+func writeCodexStdioServer(builder *strings.Builder, server projection.ResolvedMCPServer, env map[string]string, forwarded []string) error {
 	// Resolve actual values in command (Codex doesn't support ${VAR} placeholders).
 	resolvedCommand, err := config.SubstituteEnvVars(server.Command, env)
 	if err != nil {
@@ -755,8 +752,8 @@ func writeCodexStdioServer(
 		resolvedEnv := make(map[string]string, len(server.Env))
 		for _, key := range slices.Sorted(maps.Keys(server.Env)) {
 			value := server.Env[key]
-			if envVar, ok := envref.ExactPlaceholder(value); ok && envVar == key && config.IsAgentAPIKeyEnvVar(envVar) {
-				forwardedEnvVars = append(forwardedEnvVars, envVar)
+			if config.IsAgentAPIKeyEnvVar(key) && value == "${"+key+"}" {
+				forwarded = append(forwarded, key)
 				continue
 			}
 			resolvedValue, err := config.SubstituteEnvVars(value, env)
@@ -770,16 +767,8 @@ func writeCodexStdioServer(
 		}
 	}
 
-	if server.ID == projection.BuiltInDispatchServerID {
-		// Dispatched clients need the coordinator's Codex home and proxy.
-		forwardedEnvVars = append(forwardedEnvVars, projection.BuiltInDispatchEnvVars()...)
-		forwardedEnvVars = append(forwardedEnvVars,
-			"CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-			"http_proxy", "https_proxy", "no_proxy")
-		forwardedEnvVars = append(forwardedEnvVars, dispatchAPIKeyEnvVars...)
-	}
-	if len(forwardedEnvVars) > 0 {
-		fmt.Fprintf(builder, "env_vars = %s\n", tomlStringArray(dedupePreservingOrder(forwardedEnvVars)))
+	if len(forwarded) > 0 {
+		fmt.Fprintf(builder, "env_vars = %s\n", tomlStringArray(forwarded))
 	}
 
 	// Codex is the only supported client with a documented per-server execution
@@ -790,32 +779,6 @@ func writeCodexStdioServer(
 	}
 
 	return nil
-}
-
-// codexStdioNeedsMCPExecForAPIKeys reports whether a Codex stdio server
-// references an agent API key in a non-same-name env entry that Codex's native
-// env_vars cannot pass through without writing the secret to .codex/config.toml.
-func codexStdioNeedsMCPExecForAPIKeys(server projection.ResolvedMCPServer) bool {
-	for key, value := range server.Env {
-		if len(config.ReferencedAPIKeyEnvVars(value)) == 0 {
-			continue
-		}
-		if envVar, ok := envref.ExactPlaceholder(value); ok && envVar == key && config.IsAgentAPIKeyEnvVar(envVar) {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-func dedupePreservingOrder(values []string) []string {
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		if !slices.Contains(out, value) {
-			out = append(out, value)
-		}
-	}
-	return out
 }
 
 type codexHeaderSpec struct {

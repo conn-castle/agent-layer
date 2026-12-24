@@ -9,75 +9,43 @@ import (
 	"strings"
 )
 
-// MergeJSONSettingsArg ensures args carries a single --settings JSON object
-// before "--" containing every entry in overrides. When args already includes
-// --settings <json-or-file> or --settings=<json-or-file>, the last occurrence
-// is parsed as a JSON object, overlaid with overrides, and earlier --settings
-// occurrences before "--" are removed so last-wins providers cannot drop the
-// required settings.
+// MergeJSONSettingsArg overlays required settings on the last --settings
+// object or file. Leave arguments after the option terminator untouched.
 func MergeJSONSettingsArg(args []string, overrides map[string]any) ([]string, error) {
-	if len(overrides) == 0 {
-		return args, nil
-	}
-	type settingsSpan struct {
-		start, end int
-		raw        string
-	}
-	var spans []settingsSpan
-	stop := len(args)
-	for i := 0; i < len(args); i++ {
-		if args[i] == "--" {
-			stop = i
-			break
-		}
-		if args[i] == "--settings" {
-			if i+1 >= len(args) {
+	out := make([]string, 2, len(args)+2)
+	var raw string
+	found := false
+	for len(args) > 0 && args[0] != "--" {
+		arg := args[0]
+		args = args[1:]
+		switch {
+		case arg == "--settings":
+			if len(args) == 0 {
 				return nil, fmt.Errorf("--settings requires a JSON object or file path")
 			}
-			spans = append(spans, settingsSpan{start: i, end: i + 2, raw: args[i+1]})
-			i++
+			raw, args = args[0], args[1:]
+		case strings.HasPrefix(arg, "--settings="):
+			raw = strings.TrimPrefix(arg, "--settings=")
+		default:
+			out = append(out, arg)
 			continue
 		}
-		if raw, ok := strings.CutPrefix(args[i], "--settings="); ok {
-			spans = append(spans, settingsSpan{start: i, end: i + 1, raw: raw})
-		}
+		found = true
 	}
-	if len(spans) == 0 {
-		encoded, err := json.Marshal(overrides)
+	if found {
+		settings, err := decodeSettingsObject(raw)
 		if err != nil {
-			return nil, fmt.Errorf("encode --settings overrides: %w", err)
+			return nil, err
 		}
-		out := make([]string, 0, len(args)+2)
-		out = append(out, "--settings", string(encoded))
-		return append(out, args...), nil
+		maps.Copy(settings, overrides)
+		overrides = settings
 	}
-
-	last := spans[len(spans)-1]
-	merged, err := decodeSettingsObject(last.raw)
+	encoded, err := json.Marshal(overrides)
 	if err != nil {
-		return nil, fmt.Errorf("merge --settings with auth_method settings: %w", err)
+		return nil, fmt.Errorf("encode --settings: %w", err)
 	}
-	maps.Copy(merged, overrides)
-	encoded, err := json.Marshal(merged)
-	if err != nil {
-		return nil, fmt.Errorf("encode merged --settings: %w", err)
-	}
-
-	out := make([]string, 0, len(args)+1)
-	spanIdx := 0
-	for i := 0; i < stop; {
-		if spanIdx < len(spans) && i == spans[spanIdx].start {
-			if spanIdx == len(spans)-1 {
-				out = append(out, "--settings", string(encoded))
-			}
-			i = spans[spanIdx].end
-			spanIdx++
-			continue
-		}
-		out = append(out, args[i])
-		i++
-	}
-	return append(out, args[stop:]...), nil
+	out[0], out[1] = "--settings", string(encoded)
+	return append(out, args...), nil
 }
 
 func decodeSettingsObject(raw string) (map[string]any, error) {

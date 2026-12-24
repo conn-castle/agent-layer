@@ -634,6 +634,9 @@ func selectIsolatedRunCredential(
 	model string,
 ) (quota.IsolatedCredential, error) {
 	var cred quota.IsolatedCredential
+	if project != nil && config.UsesAPIKeyAuth(project.Config, agent) {
+		return cred, nil // The bridge receives the key directly, without reading a stored login.
+	}
 	err := withIsolatedCancelWatch(root, runID, func(ctx context.Context) error {
 		var err error
 		cred, err = quota.SelectIsolatedCredential(ctx, quota.IsolatedCredentialRequest{
@@ -673,9 +676,6 @@ func provisionIsolatedRun(
 	if err != nil {
 		return isolatedImage{}, quota.IsolatedCredential{}, err
 	}
-	if project != nil && config.UsesAPIKeyAuth(project.Config, agent) {
-		return image, quota.IsolatedCredential{}, nil
-	}
 	cred, err := selectIsolatedRunCredential(root, runID, agent, project, workDir, env, model)
 	if err != nil {
 		return isolatedImage{}, quota.IsolatedCredential{}, err
@@ -701,18 +701,14 @@ func buildIsolatedProviderCommand(
 	if err := validateProviderCommandInputs(project, target, prompt, overrides, run); err != nil {
 		return providerCommand{}, err
 	}
-	authMethod := config.AgentAuthMethod(project.Config, target.Name)
-	useAPIKey := authMethod == config.AuthMethodAPIKey
-	allowedHost, err := isolatedAllowedHost(target.Name, authMethod)
+	apiKey, err := project.APIKey(target.Name, hostEnv)
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
 	}
-	var apiKey string
-	if useAPIKey {
-		apiKey, err = config.ResolveAgentAPIKey(target.Name, hostEnv, project.Env)
-		if err != nil {
-			return providerCommand{}, exitError(ExitConfig, err.Error())
-		}
+	useAPIKey := apiKey != ""
+	allowedHost, err := isolatedAllowedHost(target.Name, useAPIKey)
+	if err != nil {
+		return providerCommand{}, exitError(ExitConfig, err.Error())
 	}
 	skills, err := selectIsolatedSkills(project.Skills, overrides.Skills, run.Record.PreviousRunID != "" || run.Record.Fork != nil)
 	if err != nil {
@@ -735,13 +731,9 @@ func buildIsolatedProviderCommand(
 		return providerCommand{}, wrapExitError(ExitConfig, "create isolated config directory", err)
 	}
 
-	combinedEnv := make([]string, 0, len(hostEnv)+len(childEnv))
-	combinedEnv = append(combinedEnv, hostEnv...)
-	combinedEnv = append(combinedEnv, childEnv...)
 	command := providerCommand{
 		Provider: target.Name, RunMode: mode, SessionID: sessionID, UseACP: usesACP(target.Name),
 		SessionMCPServers: sessionMCPServerNames(overrides.MCP),
-		RedactSecrets:     config.CollectAPIKeySecrets(combinedEnv, project.Env, apiKey),
 	}
 	if mode == dispatchModeFork {
 		command.Fork = run.Record.Fork
@@ -759,16 +751,14 @@ func buildIsolatedProviderCommand(
 	h.AllowedMCPServers = command.SessionMCPServers
 
 	agents := project.Config.Agents
-	var skillsDir string
+	var skillsDir, keyEnv string
 	switch target.Name {
 	case AgentClaude:
 		command, err = claudeSessionCommand(command, project, model, effort, targetPinned, false, mode, sessionID, run.Record.ProviderVersion)
 		if err == nil {
 			err = stageIsolatedClaudeConfig(cfgDir, h, command.Args, len(skills) > 0)
 		}
-		if err == nil && useAPIKey {
-			h.ExtraEnv = append(h.ExtraEnv, claude.EnvAPIKey+"="+apiKey)
-		}
+		keyEnv = claude.EnvAPIKey
 		skillsDir = ".claude/skills"
 	case AgentCodex:
 		if mode != dispatchModeFresh {
@@ -783,21 +773,13 @@ func buildIsolatedProviderCommand(
 		codexConfig := codexIsolatedConfigTOML
 		if useAPIKey {
 			codexConfig = "forced_login_method = \"api\"\n" + codexIsolatedConfigTOML
-			var authPayload []byte
-			authPayload, err = json.Marshal(struct {
-				AuthMode     string `json:"auth_mode"`
-				OpenAIAPIKey string `json:"OPENAI_API_KEY"`
-				LastRefresh  string `json:"last_refresh"`
-			}{
-				AuthMode:     "apikey",
-				OpenAIAPIKey: apiKey,
-				LastRefresh:  time.Now().UTC().Format(time.RFC3339),
+			h.CredentialRelPath = isolatedCodexHome + "/auth.json"
+			h.CredentialBytes, err = json.Marshal(map[string]string{
+				"auth_mode": "apikey", "OPENAI_API_KEY": apiKey, "last_refresh": time.Now().UTC().Format(time.RFC3339),
 			})
 			if err != nil {
 				return providerCommand{}, wrapExitError(ExitConfig, "encode isolated Codex API key credential", err)
 			}
-			h.CredentialRelPath = isolatedCodexHome + "/auth.json"
-			h.CredentialBytes = authPayload
 		}
 		err = writeIsolatedFile(home, isolatedCodexHome+"/config.toml", []byte(codexConfig))
 	case AgentAntigravity:
@@ -806,17 +788,13 @@ func buildIsolatedProviderCommand(
 		if err == nil {
 			err = stageIsolatedAntigravityConfig(home, h, useAPIKey)
 		}
-		if err == nil && useAPIKey {
-			h.ExtraEnv = append(h.ExtraEnv, antigravity.EnvAPIKey+"="+apiKey)
-		}
+		keyEnv = antigravity.EnvAPIKey
 		skillsDir = isolatedAgyHome + "/config/skills"
 	case AgentGrok:
 		command.Model = resolveSetting(model, agents.Grok.Model, !targetPinned)
 		command.Effort = resolveSetting(effort, agents.Grok.ReasoningEffort, !targetPinned)
 		err = stageIsolatedGrokConfig(cfgDir, h, command.Model, command.Effort)
-		if err == nil && useAPIKey {
-			h.ExtraEnv = append(h.ExtraEnv, grok.EnvAPIKey+"="+apiKey)
-		}
+		keyEnv = grok.EnvAPIKey
 		skillsDir = isolatedGrokHome + "/skills"
 	case AgentMuse:
 		if err := requireFreshSessionID("Muse", mode, sessionID); err != nil {
@@ -827,17 +805,19 @@ func buildIsolatedProviderCommand(
 		command.ObserveMuseApprovals = true
 		launch.SessionMountTarget = isolatedMuseSessionMountDir
 		err = stageIsolatedMuseConfig(cfgDir, h, command, prompt, formatIsolatedSkillsInstructions(skills))
-		if err == nil && useAPIKey {
-			h.ExtraEnv = append(h.ExtraEnv, muse.EnvAPIKey+"="+apiKey)
-		}
+		keyEnv = muse.EnvAPIKey
 	default:
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("unsupported isolated dispatch provider %q", target.Name))
 	}
 	if err != nil {
 		return providerCommand{}, err
 	}
+	if useAPIKey && keyEnv != "" {
+		h.ExtraEnv = append(h.ExtraEnv, keyEnv+"="+apiKey)
+	}
 	if command.UseACP {
-		command.ACP = isolatedACPConfig(target.Name, authMethod, command.SessionMCPServers, staged.Nonce)
+		command.ACP = isolatedACPConfig(command.SessionMCPServers, staged.Nonce, target.Name == AgentGrok || useAPIKey)
+		command.ACP.APIKeyAuth = useAPIKey
 	}
 	if skillsDir != "" {
 		for _, skill := range skills {
@@ -907,21 +887,14 @@ func isolatedMCPBridgeArgs(server string) []string {
 	return []string{IsolatedBridgeCommand, "--mcp-socket", isolatedMCPSocketPath(isolatedContainerMCPDir, server)}
 }
 
-func isolatedACPConfig(agent, authMethod string, servers []string, nonce string) *acpLaunchConfig {
+func isolatedACPConfig(servers []string, nonce string, authenticate bool) *acpLaunchConfig {
 	specs := make([]acpMCPServerSpec, 0, len(servers))
 	for _, name := range servers {
 		specs = append(specs, acpMCPServerSpec{Name: name, Command: isolatedBridgeBinaryPath, Args: isolatedMCPBridgeArgs(name), Env: []acpEnvVar{}})
 	}
-	apiKeyAuth := config.EffectiveAuthMethod(authMethod) == config.AuthMethodAPIKey
-	authenticate := agent == AgentGrok || apiKeyAuth
-	var authMethods []string
-	if apiKeyAuth {
-		authMethods = acpAPIKeyAuthMethods(agent)
-	}
 	return &acpLaunchConfig{
 		WorkDir: isolatedContainerWorkspaceDir, Isolated: true, SessionMCPServers: servers,
 		MCPServers: specs, HandshakeNonce: nonce, Authenticate: authenticate,
-		AuthMethods: authMethods, APIKeyAuth: apiKeyAuth,
 	}
 }
 

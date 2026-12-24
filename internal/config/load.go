@@ -105,9 +105,6 @@ func ParseConfig(data []byte, source string) (*Config, error) {
 		}
 		return nil, fmt.Errorf("%w: "+messages.ConfigUnrecognizedKeysFmt+" "+messages.ConfigValidationGuidance, ErrConfigValidation, source, err)
 	}
-	if err := validateExplicitAgentAuthMethods(data, source); err != nil {
-		return nil, fmt.Errorf("%w: %w "+messages.ConfigValidationGuidance, ErrConfigValidation, err)
-	}
 	if err := cfg.Validate(source); err != nil {
 		if errors.Is(err, ErrConfigNeedsUpgrade) {
 			return nil, fmt.Errorf("%w: %w", ErrConfigValidation, err)
@@ -115,35 +112,6 @@ func ParseConfig(data []byte, source string) (*Config, error) {
 		return nil, fmt.Errorf("%w: %w "+messages.ConfigValidationGuidance, ErrConfigValidation, err)
 	}
 	return &cfg, nil
-}
-
-// validateExplicitAgentAuthMethods rejects explicit empty auth_method = ""
-// values during TOML decoding so omission (which defaults to "subscription")
-// is distinguished from an explicitly empty setting.
-func validateExplicitAgentAuthMethods(data []byte, source string) error {
-	var raw map[string]any
-	if err := toml.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	agents, ok := raw["agents"].(map[string]any)
-	if !ok {
-		return nil
-	}
-	for _, name := range []string{agentAntigravity, agentClaude, agentCodex, agentGrok, agentMuse} {
-		table, ok := agents[name].(map[string]any)
-		if !ok {
-			continue
-		}
-		val, present := table["auth_method"]
-		if !present {
-			continue
-		}
-		str, ok := val.(string)
-		if !ok || (str != AuthMethodSubscription && str != AuthMethodAPIKey) {
-			return fmt.Errorf(messages.ConfigAgentAuthMethodInvalidFmt, source, name, fmt.Sprint(val))
-		}
-	}
-	return nil
 }
 
 // HasLegacyGeminiConfig reports whether `data` contains a legacy `[agents.gemini]`

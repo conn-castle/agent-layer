@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -416,26 +418,22 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 }
 
 func TestLaunchClaudeAPIKeyAuth(t *testing.T) {
-	root, path := t.TempDir(), writeResolvableClaude(t)
-	cfg := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Claude: config.ClaudeConfig{AuthMethod: config.AuthMethodAPIKey}}}, Env: map[string]string{config.EnvClaudeAPIKey: "key-ant-dotenv"}}
+	writeResolvableClaude(t)
+	cfg := &config.ProjectConfig{Root: t.TempDir()}
+	cfg.Config.Agents.Claude.AuthMethod = new("api_key")
 	testutil.ForbidExec(t, &execFunc)
-	if err := Launch(&config.ProjectConfig{Root: root, Config: cfg.Config}, nil, []string{"PATH=" + filepath.Dir(path)}, nil); err == nil || !strings.Contains(err.Error(), config.EnvClaudeAPIKey) {
-		t.Fatalf("missing key error = %v", err)
-	}
+	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_CLAUDE_API_KEY")
+	cfg.Env = map[string]string{"AL_CLAUDE_API_KEY": "key-ant-dotenv"}
 	call := testutil.CaptureExec(t, &execFunc, nil)
-	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path), "ANTHROPIC_API_KEY=stale", "CLAUDE_CODE_OAUTH_TOKEN=sub"}, []string{"--settings", `{"theme":"dark"}`}); err != nil {
-		t.Fatalf("Launch api_key: %v", err)
-	}
-	joined := strings.Join(call.Argv, " ")
-	if strings.Contains(joined, "key-ant-dotenv") || !strings.Contains(joined, `"forceLoginMethod":"console"`) || !strings.Contains(joined, `"apiKeyHelper"`) || !strings.Contains(joined, `"theme":"dark"`) {
-		t.Fatalf("unexpected argv: %v", call.Argv)
-	}
-	if got, _ := clients.GetEnv(call.Env, config.EnvClaudeAPIKey); got != "key-ant-dotenv" {
-		t.Fatalf("AL_CLAUDE_API_KEY = %q", got)
-	}
-	for _, k := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} {
-		if _, ok := clients.GetEnv(call.Env, k); ok {
-			t.Fatalf("conflicting env %s not cleared", k)
-		}
+	require.NoError(t, Launch(cfg, nil, []string{"ANTHROPIC_API_KEY=stale", "CLAUDE_CODE_OAUTH_TOKEN=sub"}, []string{"--settings", `{"theme":"dark"}`}))
+	args := strings.Join(call.Argv, " ")
+	require.NotContains(t, args, "key-ant-dotenv")
+	require.Contains(t, args, `"forceLoginMethod":"console"`)
+	require.Contains(t, args, `"apiKeyHelper"`)
+	require.Contains(t, args, `"theme":"dark"`)
+	require.Contains(t, call.Env, "AL_CLAUDE_API_KEY=key-ant-dotenv")
+	for _, name := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		_, ok := clients.GetEnv(call.Env, name)
+		require.False(t, ok, name)
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -30,21 +29,15 @@ const (
 	probeRunTimeout = 45 * time.Second
 )
 
-// Options configures authentication and secret redaction for an Antigravity probe run.
-type Options struct {
-	APIKey        string
-	RedactSecrets []string
-}
-
 // Probe runs a contained Antigravity capability probe under tmpRoot.
 func Probe(ctx context.Context, tmpRoot string) (*Result, error) {
-	return ProbeWithOptions(ctx, tmpRoot, Options{})
+	return ProbeWithOptions(ctx, tmpRoot, probe.Auth{})
 }
 
-// ProbeWithOptions runs a contained Antigravity capability probe using opts.
+// ProbeWithOptions runs a contained Antigravity capability probe using project authentication.
 // Raw provider execution happens inside a private temporary staging directory
 // outside tmpRoot, and only redacted outputs are published into tmpRoot.
-func ProbeWithOptions(ctx context.Context, tmpRoot string, opts Options) (*Result, error) {
+func ProbeWithOptions(ctx context.Context, tmpRoot string, auth probe.Auth) (*Result, error) {
 	if tmpRoot == "" {
 		return nil, errors.New("antigravity probe requires a temporary root")
 	}
@@ -74,16 +67,12 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, opts Options) (*Resul
 	if err != nil {
 		return nil, err
 	}
-	stageWorkspaceDir, stageGeminiDir, stageLogDir, err := seedProbeWorkspace(stageDir, fixture, opts.APIKey != "")
+	stageWorkspaceDir, stageGeminiDir, stageLogDir, err := seedProbeWorkspace(stageDir, fixture, auth.APIKey != "")
 	if err != nil {
 		return nil, err
 	}
 
-	extraSecrets := append(slices.Clone(opts.RedactSecrets), opts.APIKey)
-	if opts.APIKey == "" {
-		extraSecrets = append(extraSecrets, os.Getenv(clientantigravity.EnvAPIKey))
-	}
-	secrets := config.CollectAPIKeySecrets(os.Environ(), nil, extraSecrets...)
+	env, secrets := auth.Environment(clientantigravity.EnvAPIKey)
 	version := config.RedactSecrets(detectAgyVersion(ctx, agyPath), secrets...)
 	runCtx, cancel := context.WithTimeout(ctx, probeRunTimeout)
 	defer cancel()
@@ -101,7 +90,7 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, opts Options) (*Resul
 		"--sandbox",
 		"--print-timeout=30s",
 	)
-	if opts.APIKey != "" {
+	if auth.APIKey != "" {
 		args, err = clients.MergeJSONSettingsArg(args, clientantigravity.APIKeySettingsOverride())
 		if err != nil {
 			return nil, err
@@ -112,14 +101,11 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, opts Options) (*Resul
 	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
 	cmd := exec.Command(agyPath, args...)
 	cmd.Dir = stageWorkspaceDir
-	var baseEnv []string
-	if opts.APIKey != "" {
-		baseEnv = clientantigravity.ApplyAPIKeyEnv(config.WithoutAPIKeyEnvVars(os.Environ()), opts.APIKey)
-	} else {
-		baseEnv = config.WithoutAPIKeyEnvVarsExcept(os.Environ(), clientantigravity.EnvAPIKey)
+	if auth.APIKey != "" {
+		env = clients.SetEnv(env, clientantigravity.EnvAPIKey, auth.APIKey)
 	}
-	baseEnv = append(baseEnv, "AGY_CLI_DISABLE_AUTO_UPDATE=1", probe.FixtureMarkerEnvVar+"="+fixture.MarkerPath)
-	cmd.Env = baseEnv
+	env = append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=1", probe.FixtureMarkerEnvVar+"="+fixture.MarkerPath)
+	cmd.Env = env
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -142,7 +128,6 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, opts Options) (*Resul
 	}
 	published = true
 
-	workspaceDir := filepath.Join(probeDir, "workspace")
 	geminiDir := filepath.Join(probeDir, "agycfg")
 	logPath := ""
 	if stageLogPath != "" {
@@ -152,7 +137,7 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, opts Options) (*Resul
 		AgyVersion:       version,
 		ProbedAt:         probedAt,
 		ProbeDir:         probeDir,
-		WorkspaceDir:     workspaceDir,
+		WorkspaceDir:     filepath.Join(probeDir, "workspace"),
 		AgyConfigDir:     geminiDir,
 		LogPath:          logPath,
 		ExitCode:         exitCode,

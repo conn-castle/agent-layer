@@ -139,7 +139,6 @@ type AgentConfig struct {
 // ClaudeConfig extends AgentConfig with Claude-specific settings.
 type ClaudeConfig struct {
 	Enabled         *bool  `toml:"enabled"`
-	AuthMethod      string `toml:"auth_method"`
 	Model           string `toml:"model"`
 	ReasoningEffort string `toml:"reasoning_effort"`
 	LocalConfigDir  *bool  `toml:"local_config_dir"`
@@ -152,6 +151,7 @@ type ClaudeConfig struct {
 	// and wires statusLine into .claude/settings.json on sync. Nil inherits
 	// the project default.
 	Statusline    *bool               `toml:"statusline"`
+	AuthMethod    *string             `toml:"auth_method"`
 	AgentSpecific ProviderPassthrough `toml:"agent_specific"`
 }
 
@@ -165,7 +165,7 @@ type EnableOnlyConfig struct {
 // .agy/antigravity-cli/settings.json.
 type AntigravityConfig struct {
 	Enabled       *bool               `toml:"enabled"`
-	AuthMethod    string              `toml:"auth_method"`
+	AuthMethod    *string             `toml:"auth_method"`
 	Model         string              `toml:"model"`
 	Statusline    *bool               `toml:"statusline"`
 	AgentSpecific ProviderPassthrough `toml:"agent_specific"`
@@ -174,7 +174,6 @@ type AntigravityConfig struct {
 // CodexConfig extends AgentConfig with Codex-specific settings.
 type CodexConfig struct {
 	Enabled         *bool  `toml:"enabled"`
-	AuthMethod      string `toml:"auth_method"`
 	Model           string `toml:"model"`
 	ReasoningEffort string `toml:"reasoning_effort"`
 	LocalConfigDir  *bool  `toml:"local_config_dir"`
@@ -183,29 +182,30 @@ type CodexConfig struct {
 	// tui.status_line list into .codex/config.toml on sync. Nil inherits
 	// the project default.
 	Statusline    *bool               `toml:"statusline"`
+	AuthMethod    *string             `toml:"auth_method"`
 	AgentSpecific ProviderPassthrough `toml:"agent_specific"`
 }
 
 // GrokConfig extends AgentConfig with Grok-specific settings.
 type GrokConfig struct {
 	Enabled         *bool  `toml:"enabled"`
-	AuthMethod      string `toml:"auth_method"`
 	Model           string `toml:"model"`
 	ReasoningEffort string `toml:"reasoning_effort"`
 	// DisableMemory, when true, force-disables Grok's experimental memory via
 	// --no-memory and GROK_MEMORY=0. nil/false leave Grok's own default (off).
 	DisableMemory *bool               `toml:"disable_memory"`
 	Statusline    *bool               `toml:"statusline"`
+	AuthMethod    *string             `toml:"auth_method"`
 	AgentSpecific ProviderPassthrough `toml:"agent_specific"`
 }
 
 // MuseConfig holds interactive HUD, launch, and dispatch settings for Muse Code.
 type MuseConfig struct {
-	Enabled         *bool  `toml:"enabled"`
-	AuthMethod      string `toml:"auth_method"`
-	Model           string `toml:"model"`
-	ReasoningEffort string `toml:"reasoning_effort"`
-	Statusline      *bool  `toml:"statusline"`
+	Enabled         *bool   `toml:"enabled"`
+	AuthMethod      *string `toml:"auth_method"`
+	Model           string  `toml:"model"`
+	ReasoningEffort string  `toml:"reasoning_effort"`
+	Statusline      *bool   `toml:"statusline"`
 }
 
 // MCPConfig contains the external MCP servers configuration.

@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	clientgrok "github.com/conn-castle/agent-layer/internal/clients/grok"
-	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/probe"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
@@ -310,7 +313,7 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 			t.Setenv("PATH", binDir)
 
 			const outputLimit = 256
-			result, err := probeWithOutputLimit(context.Background(), t.TempDir(), "", outputLimit, Options{})
+			result, err := probeWithOutputLimit(context.Background(), t.TempDir(), "", outputLimit, probe.Auth{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -349,53 +352,27 @@ func TestProbeAPIKeyAuthSkipsStoredLoginAndRedactsOutputs(t *testing.T) {
 	}
 	t.Setenv("PATH", binDir)
 	t.Setenv(clientgrok.EnvAuth, "inline-sub-token")
-	t.Setenv(config.EnvClaudeAPIKey, otherKey)
-	t.Setenv(config.EnvGrokAPIKey, fixtureKey)
+	t.Setenv("AL_CLAUDE_API_KEY", otherKey)
+	t.Setenv("AL_GROK_API_KEY", fixtureKey)
 
 	tmpRoot := t.TempDir()
-	result, err := ProbeWithOptions(context.Background(), tmpRoot, authHome, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey}})
-	if err != nil {
-		t.Fatalf("ProbeWithOptions: %v", err)
-	}
-	if result.ExitCode != 0 || !result.Capabilities.StreamingJSONUsed {
-		t.Fatalf("api_key grok probe failed: %+v", result)
-	}
-	for _, p := range []string{filepath.Join(result.ProbeDir, "stdout.txt"), filepath.Join(result.ProbeDir, "stderr.txt"), filepath.Join(result.GrokHomeDir, "probe.log")} {
-		data, readErr := os.ReadFile(p) // #nosec G304 -- probe-owned artifact.
-		if readErr != nil || strings.Contains(string(data), fixtureKey) || !strings.Contains(string(data), "[REDACTED]") {
-			t.Fatalf("%s leaked or missed redaction: %q (%v)", filepath.Base(p), data, readErr)
-		}
-		if filepath.Base(p) == "probe.log" && strings.Contains(string(data), tmpRoot) {
-			t.Fatalf("grok staged inside tmpRoot: %s", data)
-		}
-	}
-
-	// Default path preserves native XAI_API_KEY while stripping unrelated AL_* keys and redacting outputs.
 	t.Setenv(clientgrok.EnvAPIKey, nativeKey)
-	defResult, err := Probe(context.Background(), t.TempDir(), authHome)
-	if err != nil {
-		t.Fatalf("default Probe: %v", err)
+	for _, key := range []string{fixtureKey, ""} {
+		result, err := ProbeWithOptions(t.Context(), tmpRoot, authHome, probe.Auth{APIKey: key})
+		require.NoError(t, err)
+		require.Zero(t, result.ExitCode)
+		require.True(t, result.Capabilities.StreamingJSONUsed)
+		files := testutil.SnapshotEvidence(t, result.ProbeDir)
+		for _, p := range []string{filepath.Join(result.ProbeDir, "stdout.txt"), filepath.Join(result.ProbeDir, "stderr.txt"), filepath.Join(result.GrokHomeDir, "probe.log")} {
+			require.Contains(t, files[p], "[REDACTED]")
+			require.NotContains(t, files[p], fixtureKey)
+			require.NotContains(t, files[p], nativeKey)
+			require.NotContains(t, files[p], tmpRoot)
+		}
 	}
-	if defResult.ExitCode != 0 || !defResult.Capabilities.StreamingJSONUsed {
-		t.Fatalf("default grok probe with native XAI_API_KEY failed: %+v", defResult)
-	}
-	if logData, readErr := os.ReadFile(filepath.Join(defResult.GrokHomeDir, "probe.log")); readErr != nil || !strings.Contains(string(logData), "key=[REDACTED]") || strings.Contains(string(logData), nativeKey) { // #nosec G304 -- probe-owned artifact.
-		t.Fatalf("default grok probe did not preserve/redact native XAI_API_KEY: %q (%v)", logData, readErr)
-	}
-
-	// Unwritable/invalid tmpRoot must fail before launching grok.
-	launchedMarker := filepath.Join(t.TempDir(), "launched")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho ran > \""+launchedMarker+"\"\nexit 0\n"), 0o700); err != nil { // #nosec G306 -- test stub.
-		t.Fatal(err)
-	}
-	blockedRoot := filepath.Join(t.TempDir(), "not-a-dir")
-	if err := os.WriteFile(blockedRoot, []byte("file"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ProbeWithOptions(context.Background(), blockedRoot, authHome, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey}}); err == nil {
-		t.Fatal("expected pre-launch error for non-directory tmpRoot")
-	}
-	if _, statErr := os.Stat(launchedMarker); !os.IsNotExist(statErr) {
-		t.Fatalf("grok was launched despite unusable tmpRoot: stat=%v", statErr)
-	}
+	marker := filepath.Join(binDir, "launched")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\necho ran > "+marker), 0o700)) // #nosec G306 -- executable test fixture.
+	_, err := ProbeWithOptions(t.Context(), stub, authHome, probe.Auth{APIKey: fixtureKey})
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
 }

@@ -24,39 +24,32 @@ const (
 
 	// EnvAPIKey is Claude Code's native API-key environment variable.
 	EnvAPIKey = "ANTHROPIC_API_KEY" // #nosec G101 -- environment variable name, not a credential.
-
-	// interactiveAPIKeyHelper outputs the resolved AL_CLAUDE_API_KEY via POSIX sh
-	// so interactive Claude Code uses API billing directly without showing its
-	// custom-API-key confirmation prompt or falling back to a stored OAuth login.
-	interactiveAPIKeyHelper = `printf '%s\n' "$` + config.EnvClaudeAPIKey + `"`
 )
 
-var conflictingAuthEnvVars = []string{
-	"ANTHROPIC_AUTH_TOKEN",
-	"CLAUDE_CODE_OAUTH_TOKEN",
-	"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
-	"CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+func clearAuthEnv(env []string) []string {
+	for _, name := range []string{
+		EnvAPIKey,
+		"ANTHROPIC_AUTH_TOKEN",
+		"CLAUDE_CODE_OAUTH_TOKEN",
+		"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+		"CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+	} {
+		env = clients.UnsetEnv(env, name)
+	}
+	return env
 }
 
 // ApplyAPIKeyEnv configures env for headless Claude Code API-key launches and
 // clears conflicting subscription or token environment variables.
 func ApplyAPIKeyEnv(env []string, key string) []string {
-	for _, name := range conflictingAuthEnvVars {
-		env = clients.UnsetEnv(env, name)
-	}
-	return clients.SetUniqueEnv(env, EnvAPIKey, key)
+	return clients.SetEnv(clearAuthEnv(env), EnvAPIKey, key)
 }
 
 // Launch starts the Claude Code CLI with the configured options.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
-	var apiKey string
-	useAPIKey := config.UsesAPIKeyAuth(cfg.Config, "claude")
-	if useAPIKey {
-		var err error
-		apiKey, err = config.ResolveAgentAPIKey("claude", env, cfg.Env)
-		if err != nil {
-			return err
-		}
+	apiKey, err := cfg.APIKey("claude", env)
+	if err != nil {
+		return err
 	}
 
 	args := []string{}
@@ -78,20 +71,18 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	args = clients.MergeArgs(args, passArgs, nil, []string{flagModel, flagEffort})
 
 	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Claude, os.Stderr)
-	if useAPIKey {
-		var err error
+	if apiKey != "" {
+		// The CLI prompts before accepting a custom ANTHROPIC_API_KEY.
+		// A helper reads the approved project variable without exposing it in argv.
+		name := config.AgentAPIKeyEnvVar("claude")
 		args, err = clients.MergeJSONSettingsArg(args, map[string]any{
 			"forceLoginMethod": "console",
-			"apiKeyHelper":     interactiveAPIKeyHelper,
+			"apiKeyHelper":     `printf '%s\n' "$` + name + `"`,
 		})
 		if err != nil {
 			return err
 		}
-		env = clients.UnsetEnv(env, EnvAPIKey)
-		for _, name := range conflictingAuthEnvVars {
-			env = clients.UnsetEnv(env, name)
-		}
-		env = clients.SetUniqueEnv(env, config.EnvClaudeAPIKey, apiKey)
+		env = clients.SetUniqueEnv(clearAuthEnv(env), name, apiKey)
 	}
 
 	if runInfo != nil {

@@ -67,27 +67,16 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 		req.Env = os.Environ()
 	}
 	req.Env = slices.Clone(req.Env)
+	var projectEnv map[string]string
 	effectiveEnv := req.Env
 	if req.Project != nil {
-		effectiveEnv = clients.BuildEnv(effectiveEnv, req.Project.Env, nil)
+		projectEnv = req.Project.Env
+		effectiveEnv = clients.BuildEnv(effectiveEnv, projectEnv, nil)
 	}
 	if offline, _ := clients.GetEnv(effectiveEnv, versiondispatch.EnvNoNetwork); strings.TrimSpace(offline) != "" {
 		return nil, fmt.Errorf("model discovery disabled by %s", versiondispatch.EnvNoNetwork)
 	}
-	var projectEnv map[string]string
-	if req.Project != nil {
-		projectEnv = req.Project.Env
-	}
-	useAPIKey := req.Project != nil && config.UsesAPIKeyAuth(req.Project.Config, agent)
-	var apiKey string
-	if useAPIKey {
-		var keyErr error
-		apiKey, keyErr = config.ResolveAgentAPIKey(agent, req.Env, req.Project.Env)
-		if keyErr != nil {
-			return nil, fmt.Errorf("%s model discovery: %w", agent, keyErr)
-		}
-	}
-	secrets := config.CollectAPIKeySecrets(req.Env, projectEnv, apiKey)
+	secrets := config.CollectAPIKeySecrets(req.Env, projectEnv)
 	if req.LookPath == nil {
 		req.LookPath = exec.LookPath
 	}
@@ -109,23 +98,18 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 		models, err = discoverCommandModels(agent, req, nil, &grokLogin)
 	}
 	if errors.Is(err, errGrokUnauthenticated) && ownedCleanupError(err) == nil {
-		if useAPIKey {
-			envVar, _ := config.AgentAPIKeyEnvVar(agentGrok)
-			err = fmt.Errorf("harness rejected API key authentication; verify %s for agents.grok.auth_method = %q", envVar, config.AuthMethodAPIKey)
-		} else {
-			// Grok prints its authentication status before it silently refreshes an
-			// expired session, so a second run reports the refresh the first persisted.
-			models, err = discoverCommandModels(agent, req, nil, nil)
-			if errors.Is(err, errGrokUnauthenticated) && ownedCleanupError(err) == nil && grokLogin.known {
-				after := inspectGrokLoginFile(grokLogin.path)
-				if after.known {
-					err = &grokLoginError{grokLoginState: grokLogin, removed: !after.stored, cause: err}
-				}
+		if req.Project != nil && config.UsesAPIKeyAuth(req.Project.Config, agent) {
+			return nil, fmt.Errorf("grok model discovery: harness rejected API key authentication; verify %s for agents.grok.auth_method = %q", config.AgentAPIKeyEnvVar(agent), config.AuthMethodAPIKey)
+		}
+		// Grok prints its authentication status before it silently refreshes an
+		// expired session, so a second run reports the refresh the first persisted.
+		models, err = discoverCommandModels(agent, req, nil, nil)
+		if errors.Is(err, errGrokUnauthenticated) && ownedCleanupError(err) == nil && grokLogin.known {
+			after := inspectGrokLoginFile(grokLogin.path)
+			if after.known {
+				err = &grokLoginError{grokLoginState: grokLogin, removed: !after.stored, cause: err}
 			}
 		}
-	}
-	if err != nil {
-		err = redactDiscoveryError(err, secrets...)
 	}
 	// Claude captures the lookup deadline at its reply, then preserves native
 	// shutdown errors even if graceful cleanup outlasts that deadline.
@@ -134,23 +118,20 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 		if cleanupErr := ownedCleanupError(err); cleanupErr != nil {
 			ctxErr = errors.Join(ctxErr, cleanupErr)
 		}
-		return nil, fmt.Errorf("%s model discovery: %w", agent, redactDiscoveryError(ctxErr, secrets...))
+		err = ctxErr
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s model discovery: %w", agent, err)
-	}
-	if agent != agentClaude {
-		models, err = normalizeModels(agent, models)
-		if err != nil {
-			return nil, redactDiscoveryError(err, secrets...)
-		}
+		return nil, fmt.Errorf("%s model discovery: %w", agent, redactDiscoveryError(err, secrets...))
 	}
 	for _, model := range models {
 		if config.ContainsAnySecret(model, secrets) {
 			return nil, fmt.Errorf("%s model discovery returned a model name containing a configured API key", agent)
 		}
 	}
-	return models, nil
+	if agent == agentClaude {
+		return models, nil
+	}
+	return normalizeModels(agent, models)
 }
 
 func discoverClaudeModelsInBackground(req DiscoveryRequest) ([]string, error) {
@@ -247,6 +228,14 @@ func normalizeModels(agent string, models []string) ([]string, error) {
 }
 
 func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, error) {
+	var apiKey string
+	if req.Project != nil {
+		var err error
+		apiKey, err = req.Project.APIKey(agent, req.Env)
+		if err != nil {
+			return nil, "", err
+		}
+	}
 	binary := agent
 	switch agent {
 	case agentAntigravity:
@@ -259,13 +248,6 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	path, err := req.LookPath(binary)
 	if err != nil {
 		return nil, "", err
-	}
-	var apiKey string
-	if req.Project != nil && config.UsesAPIKeyAuth(req.Project.Config, agent) {
-		apiKey, err = config.ResolveAgentAPIKey(agent, req.Env, req.Project.Env)
-		if err != nil {
-			return nil, "", err
-		}
 	}
 	env := slices.Clone(req.Env)
 	args := []string{modelsCommand}
@@ -298,7 +280,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 			if args, err = clients.MergeJSONSettingsArg(args, antigravity.APIKeySettingsOverride()); err != nil {
 				return nil, "", err
 			}
-			env = antigravity.ApplyAPIKeyEnv(env, apiKey)
+			env = clients.SetUniqueEnv(env, antigravity.EnvAPIKey, apiKey)
 		}
 	case agentClaude:
 		args = []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -310,8 +292,8 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	case agentCodex:
 		args = []string{"app-server"}
 		if apiKey != "" {
-			args = append(codex.AppServerAPIKeyArgs(), args...)
-			env = codex.ApplyAppServerAPIKeyEnv(env)
+			args = append(codex.APIKeyArgs(), args...)
+			env = codex.ClearAuthEnv(env)
 		}
 	case agentCopilotCLI:
 		args = []string{"--headless", "--stdio", "--no-auto-update"}
@@ -324,7 +306,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	case agentMuse:
 		args = []string{"serve", "--no-session-log"}
 		if apiKey != "" {
-			env = muse.ApplyAPIKeyEnv(env, apiKey)
+			env = clients.SetUniqueEnv(env, muse.EnvAPIKey, apiKey)
 		}
 	}
 	var cmd *exec.Cmd

@@ -1,11 +1,12 @@
 package config
 
 import (
-	"errors"
 	"math"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateConfigErrors(t *testing.T) {
@@ -743,85 +744,38 @@ func TestValidateSanitizesTransportIncompatibleFields(t *testing.T) {
 	})
 }
 
-func TestValidateAgentAuthMethodAndKeyResolution(t *testing.T) {
-	enabled := true
-	base := Config{
-		Approvals: ApprovalsConfig{Mode: ApprovalModeAll},
-		Agents: AgentsConfig{
-			Antigravity: AntigravityConfig{Enabled: &enabled}, Claude: ClaudeConfig{Enabled: &enabled},
-			ClaudeVSCode: EnableOnlyConfig{Enabled: &enabled}, Codex: CodexConfig{Enabled: &enabled},
-			VSCode: EnableOnlyConfig{Enabled: &enabled}, CopilotCLI: AgentConfig{Enabled: &enabled},
-			Grok: GrokConfig{Enabled: &enabled}, Muse: MuseConfig{Enabled: &enabled},
-		},
-	}
-	agents := []struct {
-		name, envVar string
-		set          func(*Config, string)
-	}{
-		{"claude", EnvClaudeAPIKey, func(c *Config, v string) { c.Agents.Claude.AuthMethod = v }},
-		{"codex", EnvCodexAPIKey, func(c *Config, v string) { c.Agents.Codex.AuthMethod = v }},
-		{"antigravity", EnvAntigravityAPIKey, func(c *Config, v string) { c.Agents.Antigravity.AuthMethod = v }},
-		{"grok", EnvGrokAPIKey, func(c *Config, v string) { c.Agents.Grok.AuthMethod = v }},
-		{"muse", EnvMuseAPIKey, func(c *Config, v string) { c.Agents.Muse.AuthMethod = v }},
-	}
-	for _, a := range agents {
-		if AgentAuthMethod(base, a.name) != AuthMethodSubscription || UsesAPIKeyAuth(base, a.name) {
-			t.Fatalf("%s default auth_method = %q", a.name, AgentAuthMethod(base, a.name))
-		}
-		for _, val := range []string{"", AuthMethodSubscription, AuthMethodAPIKey} {
-			cfg := base
-			a.set(&cfg, val)
-			if err := cfg.Validate("config.toml"); err != nil {
-				t.Fatalf("%s auth_method=%q: %v", a.name, val, err)
+func TestAgentAuthMethod(t *testing.T) {
+	const base = baseConfigTOML + "\n[agents.muse]\nenabled = true\n"
+	for _, agent := range []string{"claude", "codex", "antigravity", "grok", "muse"} {
+		header := "[agents." + agent + "]"
+		name := "AL_" + strings.ToUpper(agent) + "_API_KEY"
+		for _, setting := range []string{"", `auth_method = "subscription"`, `auth_method = "api_key"`, `auth_method = ""`, `auth_method = "oauth"`} {
+			cfg, err := ParseConfig([]byte(strings.Replace(base, header, header+"\n"+setting, 1)), "config.toml")
+			if setting == `auth_method = ""` || setting == `auth_method = "oauth"` {
+				require.ErrorIs(t, err, ErrConfigValidation)
+				require.ErrorContains(t, err, "agents."+agent+".auth_method")
+				continue
 			}
-		}
-		cfg := base
-		a.set(&cfg, "oauth")
-		if err := cfg.Validate("config.toml"); err == nil || !strings.Contains(err.Error(), "agents."+a.name+".auth_method") {
-			t.Fatalf("%s invalid auth_method error = %v", a.name, err)
-		}
-		// ParseConfig must reject explicit auth_method = "" while allowing omission.
-		baseTOML := "[approvals]\nmode = \"all\"\n" +
-			"[agents.antigravity]\nenabled = true\n[agents.claude]\nenabled = true\n" +
-			"[agents.claude_vscode]\nenabled = true\n[agents.codex]\nenabled = true\n" +
-			"[agents.vscode]\nenabled = true\n[agents.copilot_cli]\nenabled = true\n" +
-			"[agents.grok]\nenabled = true\n[agents.muse]\nenabled = true\n"
-		if _, err := ParseConfig([]byte(baseTOML), "config.toml"); err != nil {
-			t.Fatalf("%s omitted auth_method ParseConfig error = %v", a.name, err)
-		}
-		emptyTOML := strings.Replace(baseTOML, "[agents."+a.name+"]\nenabled = true", "[agents."+a.name+"]\nenabled = true\nauth_method = \"\"", 1)
-		if _, err := ParseConfig([]byte(emptyTOML), "config.toml"); !errors.Is(err, ErrConfigValidation) || !strings.Contains(err.Error(), "agents."+a.name+".auth_method") {
-			t.Fatalf("%s explicit empty auth_method ParseConfig error = %v", a.name, err)
-		}
-		for _, srv := range []MCPServer{
-			{ID: "cmd-key", Enabled: &enabled, Transport: TransportStdio, Command: "tool-${" + a.envVar + "}"},
-			{ID: "arg-key", Enabled: &enabled, Transport: TransportStdio, Command: "tool", Args: []string{"--key", "${" + a.envVar + "}"}},
-		} {
-			cfgWithMCP := base
-			cfgWithMCP.MCP.Servers = []MCPServer{srv}
-			if err := cfgWithMCP.Validate("config.toml"); err == nil || !strings.Contains(err.Error(), a.envVar) {
-				t.Fatalf("%s %s validation error = %v", a.name, srv.ID, err)
+			require.NoError(t, err)
+			require.Equal(t, setting == `auth_method = "api_key"`, UsesAPIKeyAuth(*cfg, agent), agent, setting)
+			if setting != `auth_method = "api_key"` {
+				continue
 			}
-		}
-		for _, tc := range []struct {
-			env     []string
-			projEnv map[string]string
-			want    string
-		}{
-			{nil, nil, ""},
-			{[]string{a.envVar + "=   "}, map[string]string{a.envVar: "dotenv"}, ""},
-			{[]string{a.envVar + "="}, map[string]string{a.envVar: "dotenv"}, "dotenv"},
-			{[]string{a.envVar + "=env"}, map[string]string{a.envVar: "dotenv"}, "env"},
-			{[]string{a.envVar + "=bad\nkey"}, nil, ""},
-		} {
-			got, err := ResolveAgentAPIKey(a.name, tc.env, tc.projEnv)
-			if tc.want != "" {
-				if err != nil || got != tc.want {
-					t.Fatalf("%s = (%q, %v), want %q", a.name, got, err, tc.want)
+			project := ProjectConfig{Config: *cfg, Env: map[string]string{name: "dotenv"}}
+			for value, want := range map[string]string{"": "dotenv", "env": "env", "   ": "", "bad\nkey": ""} {
+				got, err := project.APIKey(agent, []string{name + "=" + value})
+				require.Equal(t, want, got)
+				if want == "" {
+					require.ErrorContains(t, err, name)
+					require.NotContains(t, err.Error(), "bad")
+				} else {
+					require.NoError(t, err)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), a.name) || !strings.Contains(err.Error(), "agents."+a.name+".auth_method") || !strings.Contains(err.Error(), a.envVar) || strings.Contains(err.Error(), "bad") {
-				t.Fatalf("%s error = %v", a.name, err)
 			}
+		}
+		for _, field := range []string{`command = "tool-${` + name + `}"`, "command = 'tool'\nargs = ['${" + name + "}']"} {
+			_, err := ParseConfig([]byte(base+"\n[[mcp.servers]]\nid = 'demo'\nenabled = true\ntransport = 'stdio'\n"+field), "config.toml")
+			require.ErrorContains(t, err, name)
 		}
 	}
 }

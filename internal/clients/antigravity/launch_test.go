@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/run"
@@ -201,24 +203,15 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 }
 
 func TestLaunchAntigravityAPIKeyAuth(t *testing.T) {
-	root, path := t.TempDir(), writeResolvableAgy(t)
-	cfg := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Antigravity: config.AntigravityConfig{AuthMethod: config.AuthMethodAPIKey}}}}
+	writeResolvableAgy(t)
+	cfg := &config.ProjectConfig{Root: t.TempDir()}
+	cfg.Config.Agents.Antigravity.AuthMethod = new("api_key")
 	testutil.ForbidExec(t, &execFunc)
-	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path)}, nil); err == nil || !strings.Contains(err.Error(), config.EnvAntigravityAPIKey) {
-		t.Fatalf("missing key error = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".agy")); !os.IsNotExist(err) {
-		t.Fatalf("missing key created .agy: %v", err)
-	}
+	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_ANTIGRAVITY_API_KEY")
+	require.NoDirExists(t, filepath.Join(cfg.Root, ".agy"))
 	call := testutil.CaptureExec(t, &execFunc, nil)
-	if err := Launch(cfg, nil, []string{"PATH=" + filepath.Dir(path), config.EnvAntigravityAPIKey + "=key-gemini"}, []string{"--settings", `{"modelProvider":"antigravity","theme":"dark"}`}); err != nil {
-		t.Fatalf("Launch api_key: %v", err)
-	}
-	joined := strings.Join(call.Argv, " ")
-	if strings.Contains(joined, "key-gemini") || !strings.Contains(joined, `"modelProvider":"gemini"`) || !strings.Contains(joined, `"theme":"dark"`) {
-		t.Fatalf("unexpected argv: %v", call.Argv)
-	}
-	if got, _ := clients.GetEnv(call.Env, EnvAPIKey); got != "key-gemini" {
-		t.Fatalf("GEMINI_API_KEY = %q", got)
-	}
+	require.NoError(t, Launch(cfg, nil, []string{"AL_ANTIGRAVITY_API_KEY=key-gemini"}, []string{"--settings", `{"modelProvider":"antigravity","theme":"dark"}`}))
+	require.NotContains(t, strings.Join(call.Argv, " "), "key-gemini")
+	require.Contains(t, call.Argv, `{"modelProvider":"gemini","theme":"dark"}`)
+	require.Contains(t, call.Env, "GEMINI_API_KEY=key-gemini")
 }

@@ -16,6 +16,26 @@ import (
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 )
 
+// Auth carries the selected key and project secrets to redact in probe artifacts.
+type Auth struct {
+	APIKey     string
+	ProjectEnv map[string]string
+}
+
+// Environment preserves the provider's native variables in subscription mode.
+func (a Auth) Environment(native ...string) (env, secrets []string) {
+	extra := make([]string, 1, len(native)+1)
+	extra[0] = a.APIKey
+	if a.APIKey != "" {
+		native = nil
+	}
+	for _, name := range native {
+		extra = append(extra, os.Getenv(name))
+	}
+	caller := os.Environ()
+	return config.WithoutAPIKeyEnvVars(caller, native...), config.CollectAPIKeySecrets(caller, a.ProjectEnv, extra...)
+}
+
 // CreateDir creates a unique provider probe directory under tmpRoot, creating
 // tmpRoot first when needed. The returned path is absolute.
 func CreateDir(tmpRoot string, provider string, probedAt time.Time) (string, error) {
@@ -37,77 +57,38 @@ func CreateDir(tmpRoot string, provider string, probedAt time.Time) (string, err
 // capability probe strictly outside tmpRoot and its containing repository
 // workspace, even when TMPDIR points inside the repository.
 func CreateStagingDir(provider string, tmpRoot string) (string, error) {
-	disallowed := stagingDisallowedRoots(tmpRoot)
-	candidates := []string{os.TempDir(), "/tmp", "/var/tmp"}
-	seen := make(map[string]bool, len(candidates))
+	// The outermost containing workspace also covers nested worktrees.
+	root := providerhome.ResolvePath(tmpRoot)
+	if gitRoot, found, err := projectroot.FindGitRoot(root); err != nil {
+		return "", err
+	} else if found {
+		root = gitRoot
+	}
+	for dir := root; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if filepath.Base(dir) == ".agent-layer" {
+			root = filepath.Dir(dir)
+		}
+	}
 	var lastErr error
-	for _, parent := range candidates {
-		if parent == "" {
+	for _, parent := range []string{os.TempDir(), "/tmp", "/var/tmp"} {
+		parent = providerhome.ResolvePath(parent)
+		if projectpaths.Contains(root, parent) {
 			continue
 		}
-		resolvedParent := providerhome.ResolvePath(parent)
-		if resolvedParent == "" || seen[resolvedParent] {
-			continue
-		}
-		seen[resolvedParent] = true
-		if pathWithinAny(resolvedParent, disallowed) {
-			continue
-		}
-		stageDir, err := os.MkdirTemp(resolvedParent, "al-probe-"+provider+"-")
+		stage, err := os.MkdirTemp(parent, "al-probe-"+provider+"-")
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		resolvedStage := providerhome.ResolvePath(stageDir)
-		if pathWithinAny(resolvedStage, disallowed) {
-			_ = os.RemoveAll(stageDir)
-			continue
+		if !projectpaths.Contains(root, providerhome.ResolvePath(stage)) {
+			return stage, nil
 		}
-		return stageDir, nil
+		_ = os.RemoveAll(stage)
 	}
-	if lastErr != nil {
-		return "", fmt.Errorf("create %s probe staging dir outside repository: %w", provider, lastErr)
+	if lastErr == nil {
+		lastErr = errors.New("no temporary directory available outside the repository")
 	}
-	return "", fmt.Errorf("create %s probe staging dir: no temporary directory is available outside the repository", provider)
-}
-
-func stagingDisallowedRoots(tmpRoot string) []string {
-	absTmp, err := filepath.Abs(tmpRoot)
-	if err != nil {
-		return nil
-	}
-	resolved := providerhome.ResolvePath(absTmp)
-	if resolved == "" {
-		return nil
-	}
-	roots := []string{resolved}
-	for cur := resolved; ; {
-		if filepath.Base(cur) == ".agent-layer" {
-			if parent := filepath.Dir(cur); parent != cur {
-				roots = append(roots, parent)
-			}
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		cur = parent
-	}
-	if gitRoot, found, err := projectroot.FindGitRoot(resolved); err == nil && found {
-		if resolvedGit := providerhome.ResolvePath(gitRoot); resolvedGit != "" {
-			roots = append(roots, resolvedGit)
-		}
-	}
-	return roots
-}
-
-func pathWithinAny(candidate string, disallowed []string) bool {
-	for _, root := range disallowed {
-		if root != "" && projectpaths.Contains(root, candidate) {
-			return true
-		}
-	}
-	return false
+	return "", fmt.Errorf("create %s probe staging directory: %w", provider, lastErr)
 }
 
 // WriteOutputs records a provider run's stdout and stderr in probeDir.
@@ -141,6 +122,9 @@ func PublishSanitizedDir(srcDir, dstDir string, secrets []string) error {
 		if walkErr != nil || rel == "." || d.Type()&fs.ModeSymlink != 0 {
 			return walkErr
 		}
+		if config.ContainsAnySecret(rel, secrets) {
+			return errors.New("probe artifact filename contains a configured API key")
+		}
 		if d.IsDir() {
 			return dstRoot.MkdirAll(rel, 0o700)
 		}
@@ -151,7 +135,7 @@ func PublishSanitizedDir(srcDir, dstDir string, secrets []string) error {
 		if err != nil {
 			return err
 		}
-		if len(secrets) > 0 && config.ContainsAnySecret(string(data), secrets) {
+		if len(secrets) > 0 {
 			data = []byte(config.RedactSecrets(string(data), secrets...))
 		}
 		info, err := d.Info()

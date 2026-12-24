@@ -20,37 +20,38 @@ import (
 	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
+const antigravityExecutorErrorPrefix = "⚠ agent executor error:"
+
 const (
-	acpProtocolVersion             = 1
-	acpHandshakeTimeout            = 30 * time.Second
-	acpMCPVerifyTimeout            = 30 * time.Second
-	acpConfigRequestTimeout        = 15 * time.Second
-	acpPromptTimeout               = 24 * time.Hour
-	acpWriteDeadline               = 30 * time.Second
-	acpMaxFrameBytes               = 16 * 1024 * 1024
-	acpMaxCachedToolCalls          = 256
-	acpCancelPollInterval          = 200 * time.Millisecond
-	acpClientName                  = "agent-layer"
-	acpClientVersion               = "1.0"
-	acpStopReasonEndTurn           = "end_turn"
-	acpMethodInitialize            = "initialize"
-	acpMethodAuthenticate          = "authenticate"
-	acpRPCAuthRequired             = -32000
-	acpMethodSessionNew            = "session/new"
-	acpMethodSessionResume         = "session/resume"
-	acpMethodSessionSetModel       = "session/set_model"
-	acpMethodSessionSetConfig      = "session/set_config_option"
-	acpMethodSessionPrompt         = "session/prompt"
-	acpMethodSessionCancel         = "session/cancel"
-	acpMethodSessionUpdate         = "session/update"
-	acpMethodRequestPerm           = "session/request_permission"
-	acpGrokMCPInitMethod           = "_x.ai/mcp_initialized"
-	acpGrokMCPStatusMethod         = "_x.ai/mcp/server_status"
-	antigravityExecutorErrorPrefix = "⚠ agent executor error:"
-	jsonMCPServersKey              = "mcpServers"
-	jsonPromptKey                  = "prompt"
-	jsonCommandKey                 = "command"
-	jsonOutcomeKey                 = "outcome"
+	acpProtocolVersion        = 1
+	acpHandshakeTimeout       = 30 * time.Second
+	acpMCPVerifyTimeout       = 30 * time.Second
+	acpConfigRequestTimeout   = 15 * time.Second
+	acpPromptTimeout          = 24 * time.Hour
+	acpWriteDeadline          = 30 * time.Second
+	acpMaxFrameBytes          = 16 * 1024 * 1024
+	acpMaxCachedToolCalls     = 256
+	acpCancelPollInterval     = 200 * time.Millisecond
+	acpClientName             = "agent-layer"
+	acpClientVersion          = "1.0"
+	acpStopReasonEndTurn      = "end_turn"
+	acpMethodInitialize       = "initialize"
+	acpMethodAuthenticate     = "authenticate"
+	acpRPCAuthRequired        = -32000
+	acpMethodSessionNew       = "session/new"
+	acpMethodSessionResume    = "session/resume"
+	acpMethodSessionSetModel  = "session/set_model"
+	acpMethodSessionSetConfig = "session/set_config_option"
+	acpMethodSessionPrompt    = "session/prompt"
+	acpMethodSessionCancel    = "session/cancel"
+	acpMethodSessionUpdate    = "session/update"
+	acpMethodRequestPerm      = "session/request_permission"
+	acpGrokMCPInitMethod      = "_x.ai/mcp_initialized"
+	acpGrokMCPStatusMethod    = "_x.ai/mcp/server_status"
+	jsonMCPServersKey         = "mcpServers"
+	jsonPromptKey             = "prompt"
+	jsonCommandKey            = "command"
+	jsonOutcomeKey            = "outcome"
 )
 
 type acpMCPServerSpec struct {
@@ -91,25 +92,11 @@ func (e *acpRPCError) Error() string {
 }
 
 func acpRPCErrorIsAuthRequired(rpcErr *acpRPCError) bool {
-	if rpcErr == nil {
-		return false
+	var status struct {
+		HTTPStatus     int `json:"http_status"`
+		HTTPStatusCode int `json:"httpStatusCode"`
 	}
-	if rpcErr.Code == acpRPCAuthRequired {
-		return true
-	}
-	if len(rpcErr.Data) == 0 {
-		return false
-	}
-	var data map[string]any
-	if json.Unmarshal(rpcErr.Data, &data) != nil {
-		return false
-	}
-	for _, key := range []string{"http_status", "httpStatusCode"} {
-		if status, ok := data[key].(float64); ok && status == 401 {
-			return true
-		}
-	}
-	return false
+	return rpcErr.Code == acpRPCAuthRequired || (json.Unmarshal(rpcErr.Data, &status) == nil && (status.HTTPStatus == 401 || status.HTTPStatusCode == 401))
 }
 
 // acpConfigError identifies configuration failures detected by the ACP adapter.
@@ -589,7 +576,10 @@ func matchRPCID(raw json.RawMessage, want int64) bool {
 
 var acpNonInteractiveAuthMethods = []string{"cached_token", config.AuthMethodAPIKey, "xai.api_key"}
 
-func acpAPIKeyAuthMethods(agent string) []string {
+func (cfg acpLaunchConfig) authMethods(agent string) []string {
+	if !cfg.APIKeyAuth {
+		return acpNonInteractiveAuthMethods
+	}
 	switch agent {
 	case AgentAntigravity:
 		return []string{"gemini-api-key"}
@@ -601,15 +591,11 @@ func acpAPIKeyAuthMethods(agent string) []string {
 }
 
 func (c *acpClient) authConfigError(cause error) error {
-	var hint string
+	hint := "sign in to the provider CLI or configure non-interactive credentials"
 	if c.cfg.APIKeyAuth {
-		envVar, _ := config.AgentAPIKeyEnvVar(c.provider)
-		hint = fmt.Sprintf("verify %s for agents.%s.auth_method = %q", envVar, c.provider, config.AuthMethodAPIKey)
-	} else {
-		hint = "sign in to the provider CLI or configure non-interactive credentials"
-		if c.provider == AgentGrok {
-			hint = "sign in using `al grok` or configure non-interactive credentials"
-		}
+		hint = fmt.Sprintf("verify %s for agents.%s.auth_method = %q", config.AgentAPIKeyEnvVar(c.provider), c.provider, config.AuthMethodAPIKey)
+	} else if c.provider == AgentGrok {
+		hint = "sign in using `al grok` or configure non-interactive credentials"
 	}
 	message := fmt.Sprintf("%s. Before dispatching, %s", cause, hint)
 	return &acpConfigError{wrapExitError(ExitConfig, message, withFailureKind(cause, FailureKindAuthRequired))}
@@ -624,19 +610,10 @@ func (c *acpClient) authenticate(initResult json.RawMessage) error {
 	if err := json.Unmarshal(initResult, &parsed); err != nil {
 		return fmt.Errorf("parse initialize authMethods: %w", err)
 	}
-	preferredMethods := c.cfg.AuthMethods
-	if len(preferredMethods) == 0 {
-		preferredMethods = acpNonInteractiveAuthMethods
-	}
-	if len(parsed.AuthMethods) == 0 {
-		if c.cfg.APIKeyAuth {
-			return c.authConfigError(fmt.Errorf(
-				"not authenticated: provider offered no API key auth methods (expected one of: %s)",
-				strings.Join(preferredMethods, ", "),
-			))
-		}
+	if len(parsed.AuthMethods) == 0 && !c.cfg.APIKeyAuth {
 		return nil
 	}
+	preferredMethods := c.cfg.authMethods(c.provider)
 	methodID := ""
 	for _, preferred := range preferredMethods {
 		for _, candidate := range parsed.AuthMethods {
@@ -1048,7 +1025,7 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 			return c.emit(providerEvent{Kind: eventProgress, Activity: invalidStructuredEvent, Reason: "malformed agent_message_chunk content"})
 		}
 		if c.promptActive && content.Type == jsonTextKey && content.Text != "" {
-			if c.provider == AgentAntigravity && (strings.HasPrefix(content.Text, "\n"+antigravityExecutorErrorPrefix) || strings.HasPrefix(content.Text, antigravityExecutorErrorPrefix)) {
+			if c.provider == AgentAntigravity && strings.HasPrefix(strings.TrimPrefix(content.Text, "\n"), antigravityExecutorErrorPrefix) {
 				trimmed := strings.TrimSpace(content.Text)
 				c.executorErr = trimmed
 				return c.emit(providerEvent{Kind: eventProgress, Activity: "agent_executor_error", Reason: trimmed})

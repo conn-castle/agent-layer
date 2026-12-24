@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/probe"
 	"github.com/conn-castle/agent-layer/internal/probe/antigravity"
 	"github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -420,7 +421,7 @@ func TestRunMainCancellationReachesContextAwareCommand(t *testing.T) {
 
 	started := make(chan struct{})
 	originalProbe := runAntigravityProbe
-	runAntigravityProbe = func(ctx context.Context, _ string, _ antigravity.Options) (*antigravity.Result, error) {
+	runAntigravityProbe = func(ctx context.Context, _ string, _ probe.Auth) (*antigravity.Result, error) {
 		close(started)
 		<-ctx.Done()
 		return nil, ctx.Err()

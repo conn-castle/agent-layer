@@ -74,13 +74,8 @@ func executeDispatch(request dispatchExecution) error {
 	if compatErr != nil {
 		return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitUnavailable, compatErr.Error())})
 	}
-	useAPIKey := config.UsesAPIKeyAuth(request.Project.Config, request.Target.Name)
-	if useAPIKey {
-		apiKey, keyErr := config.ResolveAgentAPIKey(request.Target.Name, request.Env, request.Project.Env)
-		if keyErr != nil {
-			return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitConfig, keyErr.Error())})
-		}
-		request.redactSecrets = config.CollectAPIKeySecrets(request.Env, request.Project.Env, apiKey)
+	if _, keyErr := request.Project.APIKey(request.Target.Name, request.Env); keyErr != nil {
+		return finishDispatchFailure(request, &preStartFailure{err: exitError(ExitConfig, keyErr.Error())})
 	}
 	effectiveWorkDir := request.WorkDir
 	if effectiveWorkDir == "" {
@@ -139,16 +134,14 @@ func executeDispatch(request dispatchExecution) error {
 				return finishDispatchFailure(request, provErr)
 			}
 		}
-		if !useAPIKey {
-			// Select the stripped credential after image provisioning and any fork
-			// host so token freshness is checked immediately before container launch.
-			isolatedCred, provErr = selectIsolatedRunCredential(
-				request.Root, request.Run.Record.ID, request.Target.Name,
-				request.Project, effectiveWorkDir, request.Env, request.Model,
-			)
-			if provErr != nil {
-				return finishDispatchFailure(request, provErr)
-			}
+		// Select the stripped credential after image provisioning and any fork
+		// host so token freshness is checked immediately before container launch.
+		isolatedCred, provErr = selectIsolatedRunCredential(
+			request.Root, request.Run.Record.ID, request.Target.Name,
+			request.Project, effectiveWorkDir, request.Env, request.Model,
+		)
+		if provErr != nil {
+			return finishDispatchFailure(request, provErr)
 		}
 	}
 
@@ -240,6 +233,7 @@ func executeDispatch(request dispatchExecution) error {
 			session = updated
 		}
 		command.WorkDir = effectiveWorkDir
+		command.RedactSecrets = request.redactSecrets
 		request.Run.Record.ProviderLogPath = command.LogPath
 		request.Run.Record.Model = command.Model
 		request.Run.Record.ReasoningEffort = command.Effort
@@ -250,7 +244,7 @@ func executeDispatch(request dispatchExecution) error {
 		if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
 			return finishDispatchFailure(request, cancelledBeforeLaunchError(request.Run.Record.ID))
 		}
-		if command.Isolated == nil && request.Mode == dispatchModeFresh && attempt == 1 && !useAPIKey {
+		if command.Isolated == nil && request.Mode == dispatchModeFresh && attempt == 1 {
 			if err := checkFreshLogin(command, request.Project); err != nil {
 				return finishDispatchFailure(request, err)
 			}
@@ -355,7 +349,7 @@ func finishDispatchFailure(request dispatchExecution, cause error) error {
 	if cleanupErr := removeDispatchPrompt(request); cleanupErr != nil {
 		cause = errors.Join(cause, cleanupErr)
 	}
-	return recordDispatchFailure(request, redactError(cause, request.redactSecrets...))
+	return recordDispatchFailure(request, cause)
 }
 
 func recordDispatchFailure(request dispatchExecution, cause error) error {
@@ -759,10 +753,8 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	if !targetEnabled(project.Config, target.Name) {
 		return targetMeta{}, "", nil, exitError(ExitConfig, fmt.Sprintf("`al dispatch` target %s is disabled in config", target.Name))
 	}
-	if config.UsesAPIKeyAuth(project.Config, target.Name) {
-		if _, err := config.ResolveAgentAPIKey(target.Name, opts.Env, project.Env); err != nil {
-			return targetMeta{}, "", nil, exitError(ExitConfig, err.Error())
-		}
+	if _, err := project.APIKey(target.Name, opts.Env); err != nil {
+		return targetMeta{}, "", nil, exitError(ExitConfig, err.Error())
 	}
 	if opts.Sandbox == SandboxIsolated {
 		if err := validateIsolatedStart(opts.Skill, opts.SessionSkills); err != nil {

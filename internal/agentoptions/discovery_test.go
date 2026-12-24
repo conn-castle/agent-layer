@@ -2,7 +2,6 @@ package agentoptions
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +22,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -41,6 +42,14 @@ func TestMain(m *testing.M) {
 }
 
 func runModelHarness(mode string) {
+	if native := os.Getenv("AL_TEST_EXPECT_KEY"); native != "" {
+		if os.Getenv(native) != "fixture-discovery-key" || strings.Contains(strings.Join(os.Args, " "), "fixture-discovery-key") {
+			os.Exit(9)
+		}
+		if mode == "antigravity" && !slices.Contains(os.Args, `{"modelProvider":"gemini"}`) {
+			os.Exit(10)
+		}
+	}
 	if path := os.Getenv("AL_TEST_GROK_RUNS"); path != "" {
 		file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304,G703 -- test-owned run log.
 		if err != nil {
@@ -227,6 +236,7 @@ func runModelHarness(mode string) {
 		fmt.Println()
 		return
 	}
+	loggedIn := false
 	scanner := bufio.NewScanner(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
 	for scanner.Scan() {
@@ -253,7 +263,20 @@ func runModelHarness(mode string) {
 			}
 			_ = encoder.Encode(map[string]any{"id": msg["id"], "result": map[string]string{"userAgent": "fixture"}})
 		case "initialized":
+		case "account/login/start":
+			params := msg["params"].(map[string]any)
+			if params["type"] != "apiKey" || params["apiKey"] != "fixture-discovery-key" {
+				os.Exit(7)
+			}
+			loggedIn = true
+			_ = encoder.Encode(map[string]any{"id": msg["id"], "result": map[string]string{"type": "apiKey"}})
 		case "model/list":
+			if mode == "codex" && os.Getenv("AL_CODEX_API_KEY") != "" {
+				args := strings.Join(os.Args, " ")
+				if !loggedIn || strings.Contains(args, "fixture-discovery-key") || !strings.Contains(args, `cli_auth_credentials_store="ephemeral"`) || !strings.Contains(args, `forced_login_method="api"`) || os.Getenv("CODEX_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
+					os.Exit(8)
+				}
+			}
 			params := msg["params"].(map[string]any)
 			if mode == "muse" || mode == "muse-noisy" || mode == "muse-empty" || mode == "muse-missing-models" {
 				if mode == "muse-missing-models" {
@@ -1514,106 +1537,38 @@ func TestDiscoveryNormalizesHomesAndClearsDisabledCodexHome(t *testing.T) {
 }
 
 func TestDiscoveryAPIKeyAuth(t *testing.T) {
-	const secret = "sk-discovery-secret-555"
-	root := t.TempDir()
-	cases := []struct {
-		agent, alVar, nativeVar string
-		wantArgs                []string
-		setAuth                 func(*config.Config)
-	}{
-		{agentClaude, config.EnvClaudeAPIKey, "ANTHROPIC_API_KEY", nil, func(c *config.Config) { c.Agents.Claude.AuthMethod = config.AuthMethodAPIKey }},
-		{agentCodex, config.EnvCodexAPIKey, "", []string{`cli_auth_credentials_store="ephemeral"`, `forced_login_method="api"`}, func(c *config.Config) { c.Agents.Codex.AuthMethod = config.AuthMethodAPIKey }},
-		{agentAntigravity, config.EnvAntigravityAPIKey, "GEMINI_API_KEY", []string{`{"modelProvider":"gemini"}`}, func(c *config.Config) { c.Agents.Antigravity.AuthMethod = config.AuthMethodAPIKey }},
-		{agentGrok, config.EnvGrokAPIKey, "XAI_API_KEY", nil, func(c *config.Config) { c.Agents.Grok.AuthMethod = config.AuthMethodAPIKey }},
-		{agentMuse, config.EnvMuseAPIKey, "META_API_KEY", nil, func(c *config.Config) { c.Agents.Muse.AuthMethod = config.AuthMethodAPIKey }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.agent, func(t *testing.T) {
-			project := &config.ProjectConfig{Root: root}
-			tc.setAuth(&project.Config)
-			// Missing key fails before spawning the harness.
-			_, err := DiscoverModels(tc.agent, DiscoveryRequest{
-				Project:  project,
-				Env:      []string{},
-				LookPath: func(string) (string, error) { t.Fatalf("%s spawned despite missing key", tc.agent); return "", nil },
-			})
-			if err == nil || !strings.Contains(err.Error(), tc.alVar) {
-				t.Fatalf("%s missing key error = %v", tc.agent, err)
-			}
-			cmd, gotKey, err := discoveryCommand(tc.agent, DiscoveryRequest{
-				Context:  context.Background(),
-				Project:  project,
-				Env:      []string{tc.alVar + "=" + secret, "CODEX_API_KEY=stale", "OPENAI_API_KEY=stale"},
-				LookPath: func(string) (string, error) { return "/fixture/" + tc.agent, nil },
-			})
-			if err != nil {
-				t.Fatalf("%s discoveryCommand: %v", tc.agent, err)
-			}
-			if gotKey != secret {
-				t.Fatalf("%s resolved apiKey = %q, want %q", tc.agent, gotKey, secret)
-			}
-			if strings.Contains(strings.Join(cmd.Args, " "), secret) {
-				t.Fatalf("%s leaked key in argv: %v", tc.agent, cmd.Args)
-			}
-			if tc.nativeVar != "" {
-				if got, ok := clients.GetEnv(cmd.Env, tc.nativeVar); !ok || got != secret {
-					t.Fatalf("%s %s = %q (%v)", tc.agent, tc.nativeVar, got, ok)
-				}
-			} else {
-				for _, cleared := range []string{"CODEX_API_KEY", "OPENAI_API_KEY"} {
-					if _, present := clients.GetEnv(cmd.Env, cleared); present {
-						t.Fatalf("%s left %s in app-server env", tc.agent, cleared)
-					}
-				}
-			}
-			for _, wantArg := range tc.wantArgs {
-				if !slices.Contains(cmd.Args, wantArg) {
-					t.Fatalf("%s args %v missing %q", tc.agent, cmd.Args, wantArg)
-				}
-			}
-		})
-	}
-
-	// Codex app-server API-key discovery authenticates in memory via account/login/start.
-	var sent bytes.Buffer
-	replies := `{"id":1,"result":{}}` + "\n" +
-		`{"id":2,"result":{"type":"apiKey"}}` + "\n" +
-		`{"id":3,"result":{"data":[{"model":"gpt-5.3-codex"}],"nextCursor":null}}` + "\n"
-	gotModels, err := readCodexModels(json.NewDecoder(strings.NewReader(replies)), json.NewEncoder(&sent), secret)
-	if err != nil || !slices.Equal(gotModels, []string{"gpt-5.3-codex"}) {
-		t.Fatalf("readCodexModels apiKey = (%v, %v)", gotModels, err)
-	}
-	if !strings.Contains(sent.String(), `"method":"account/login/start"`) || !strings.Contains(sent.String(), `"apiKey":"`+secret+`"`) {
-		t.Fatalf("codex discovery did not send account/login/start: %s", sent.String())
-	}
-
-	// Secret-bearing model suggestions must be rejected for both Claude and protocol agents.
-	for _, tc := range []struct {
-		agent, script string
-	}{
-		{agentClaude, fmt.Sprintf("#!/bin/sh\nread -r _\nprintf '%%s\\n' '{\"type\":\"control_response\",\"response\":{\"request_id\":\"models\",\"subtype\":\"success\",\"response\":{\"models\":[{\"value\":\"leak-%s\"}]}}}'\n", secret)},
-		{agentCodex, fmt.Sprintf("#!/bin/sh\nread -r _\nprintf '%%s\\n' '{\"id\":1,\"result\":{}}'\nread -r _\nread -r _\nprintf '%%s\\n' '{\"id\":2,\"result\":{\"data\":[{\"model\":\"leak-%s\"}],\"nextCursor\":null}}'\n", secret)},
+	const secret = "fixture-discovery-key"
+	project := &config.ProjectConfig{Root: t.TempDir()}
+	a := &project.Config.Agents
+	a.Claude.AuthMethod, a.Codex.AuthMethod, a.Grok.AuthMethod = new("api_key"), new("api_key"), new("api_key")
+	a.Antigravity.AuthMethod, a.Muse.AuthMethod = new("api_key"), new("api_key")
+	for agent, native := range map[string]string{
+		agentClaude: "ANTHROPIC_API_KEY", agentCodex: "", agentAntigravity: "GEMINI_API_KEY", agentGrok: "XAI_API_KEY", agentMuse: "META_API_KEY",
 	} {
-		stub := filepath.Join(t.TempDir(), tc.agent)
-		if writeErr := os.WriteFile(stub, []byte(tc.script), 0o700); writeErr != nil { // #nosec G306 -- test fixture script.
-			t.Fatal(writeErr)
-		}
-		_, discErr := DiscoverModels(tc.agent, DiscoveryRequest{
-			Project:  &config.ProjectConfig{Root: root},
-			Env:      []string{"PATH=" + os.Getenv("PATH"), config.EnvClaudeAPIKey + "=" + secret},
-			LookPath: func(string) (string, error) { return stub, nil },
+		t.Run(agent, func(t *testing.T) {
+			key := "AL_" + strings.ToUpper(agent) + "_API_KEY"
+			req := harnessRequest(t, agent)
+			req.Project = project
+			_, err := DiscoverModels(agent, req)
+			require.ErrorContains(t, err, key)
+			req.Env = append(req.Env, key+"="+secret, "AL_TEST_EXPECT_KEY="+native, "CODEX_API_KEY=stale", "OPENAI_API_KEY=stale", "AL_TEST_PROJECT_VALUE=project-value")
+			models, err := DiscoverModels(agent, req)
+			require.NoError(t, err)
+			require.NotEmpty(t, models)
 		})
-		if discErr == nil || strings.Contains(discErr.Error(), secret) {
-			t.Fatalf("%s secret-bearing model discovery error = %v", tc.agent, discErr)
-		}
 	}
-
-	// Grok API-key unauthenticated error must not suggest signing in via `al grok`.
-	grokReq := harnessRequest(t, "unauthenticated")
-	grokReq.Env = append(grokReq.Env, config.EnvGrokAPIKey+"="+secret)
-	grokReq.Project = &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Grok: config.GrokConfig{AuthMethod: config.AuthMethodAPIKey}}}}
-	_, err = DiscoverModels(agentGrok, grokReq)
-	if err == nil || strings.Contains(err.Error(), "sign in using al grok") || !strings.Contains(err.Error(), config.EnvGrokAPIKey) || strings.Contains(err.Error(), secret) {
-		t.Fatalf("grok api_key discovery error = %v", err)
+	for _, agent := range []string{agentClaude, agentCodex} {
+		req := harnessRequest(t, agent)
+		req.Env = append(req.Env, "AL_CLAUDE_API_KEY=future-"+agent)
+		_, err := DiscoverModels(agent, req)
+		require.ErrorContains(t, err, "configured API key")
+		require.NotContains(t, err.Error(), "future-"+agent)
 	}
+	req := harnessRequest(t, "unauthenticated")
+	req.Project = project
+	req.Env = append(req.Env, "AL_GROK_API_KEY="+secret)
+	_, err := DiscoverModels(agentGrok, req)
+	require.ErrorContains(t, err, "AL_GROK_API_KEY")
+	require.NotContains(t, err.Error(), "sign in")
+	require.NotContains(t, err.Error(), secret)
 }

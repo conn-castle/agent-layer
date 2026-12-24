@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 const (
@@ -26,38 +24,24 @@ const (
 	httpStatusForbidden         = "403 Forbidden"
 )
 
-// isolatedProviderHosts maps each supported dispatch provider to the single
-// HTTPS destination host its isolated container may tunnel to on port 443 when
-// using subscription auth.
-var isolatedProviderHosts = map[string]string{
-	AgentClaude:      "api.anthropic.com",
-	AgentCodex:       "chatgpt.com",
-	AgentAntigravity: "daily-cloudcode-pa.googleapis.com",
-	AgentGrok:        "cli-chat-proxy.grok.com",
-	AgentMuse:        "api.meta.ai",
+// Each run allows exactly one HTTPS destination, selected by billing method.
+var isolatedProviderHosts = map[string]struct{ subscription, apiKey string }{
+	AgentClaude:      {"api.anthropic.com", "api.anthropic.com"},
+	AgentCodex:       {"chatgpt.com", "api.openai.com"},
+	AgentAntigravity: {"daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com"},
+	AgentGrok:        {"cli-chat-proxy.grok.com", "api.x.ai"},
+	AgentMuse:        {"api.meta.ai", "api.meta.ai"},
 }
 
-// isolatedAPIKeyProviderHosts maps each supported dispatch provider to the
-// single HTTPS destination host its isolated container may tunnel to on port
-// 443 when using auth_method = "api_key".
-var isolatedAPIKeyProviderHosts = map[string]string{
-	AgentClaude:      "api.anthropic.com",
-	AgentCodex:       "api.openai.com",
-	AgentAntigravity: "generativelanguage.googleapis.com",
-	AgentGrok:        "api.x.ai",
-	AgentMuse:        "api.meta.ai",
-}
-
-func isolatedAllowedHost(agent, authMethod string) (string, error) {
-	hosts := isolatedProviderHosts
-	if config.EffectiveAuthMethod(authMethod) == config.AuthMethodAPIKey {
-		hosts = isolatedAPIKeyProviderHosts
-	}
-	host, ok := hosts[agent]
+func isolatedAllowedHost(agent string, apiKey bool) (string, error) {
+	host, ok := isolatedProviderHosts[agent]
 	if !ok {
 		return "", fmt.Errorf("isolated dispatch has no allowed destination host for provider %q", agent)
 	}
-	return host, nil
+	if apiKey {
+		return host.apiKey, nil
+	}
+	return host.subscription, nil
 }
 
 // isIsolatedPublicIP rejects any non-public address using Go's netip.Addr

@@ -25,11 +25,6 @@ func APIKeySettingsOverride() map[string]any {
 	return map[string]any{"modelProvider": "gemini"}
 }
 
-// ApplyAPIKeyEnv configures env for Antigravity API-key launches.
-func ApplyAPIKeyEnv(env []string, key string) []string {
-	return clients.SetUniqueEnv(env, EnvAPIKey, key)
-}
-
 // lookPathFunc is overridable for tests that need to simulate `agy` missing
 // from PATH without manipulating the test process's actual PATH.
 var lookPathFunc = exec.LookPath
@@ -42,14 +37,9 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	if !filepath.IsAbs(cfg.Root) {
 		return fmt.Errorf(messages.ClientsAntigravityRelativeRootFmt, cfg.Root)
 	}
-	var apiKey string
-	useAPIKey := config.UsesAPIKeyAuth(cfg.Config, "antigravity")
-	if useAPIKey {
-		var err error
-		apiKey, err = config.ResolveAgentAPIKey("antigravity", env, cfg.Env)
-		if err != nil {
-			return err
-		}
+	apiKey, err := cfg.APIKey("antigravity", env)
+	if err != nil {
+		return err
 	}
 	// Preflight `agy` discovery BEFORE creating `.agy/` so a missing-binary
 	// failure does not pollute the user's repo with a stray directory
@@ -63,7 +53,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		return err
 	}
 	args = clients.MergeArgs(args, passArgs, nil, nil)
-	if useAPIKey {
+	if apiKey != "" {
 		args, err = clients.MergeJSONSettingsArg(args, APIKeySettingsOverride())
 		if err != nil {
 			return err
@@ -75,8 +65,8 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		}
 	}
 	env = ConfigureEnvironment(env)
-	if useAPIKey {
-		env = ApplyAPIKeyEnv(env, apiKey)
+	if apiKey != "" {
+		env = clients.SetUniqueEnv(env, EnvAPIKey, apiKey)
 	}
 
 	argv := append([]string{executableName}, args...)

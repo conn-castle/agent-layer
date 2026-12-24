@@ -2162,38 +2162,21 @@ func TestSessionMCPRelayRawPassthroughAndRaceSafety(t *testing.T) {
 
 func TestSessionMCPStripsAgentAPIKeysUnlessExplicit(t *testing.T) {
 	base := []string{"KEEP=1"}
-	for _, key := range config.AllAPIKeyEnvVars() {
-		base = append(base, key+"=secret-"+key)
+	for _, key := range strings.Fields(`AL_CLAUDE_API_KEY AL_CODEX_API_KEY AL_GROK_API_KEY AL_MUSE_API_KEY AL_ANTIGRAVITY_API_KEY
+		ANTHROPIC_API_KEY CODEX_API_KEY OPENAI_API_KEY XAI_API_KEY GROK_CODE_XAI_API_KEY META_API_KEY GEMINI_API_KEY`) {
+		base = append(base, key+"=inherited-secret")
 	}
-	runDir := t.TempDir()
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runDir) })
-	staged, err := stageSessionMCPSpec(runDir, runDir, base, []SessionMCPServer{{
-		Name: "demo", Command: "/bin/echo", Env: map[string]string{"ANTHROPIC_API_KEY": "explicit-user-key"},
-	}})
-	if err != nil {
-		t.Fatalf("stageSessionMCPSpec: %v", err)
+	dir := t.TempDir()
+	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(dir) })
+	server := SessionMCPServer{Name: "demo", Command: "/bin/echo", Env: map[string]string{"ANTHROPIC_API_KEY": "explicit"}}
+	staged, err := stageSessionMCPSpec(dir, dir, base, []SessionMCPServer{server})
+	mustNoErr(t, err)
+	raw, err := os.ReadFile(staged.SpecPath)
+	mustNoErr(t, err)
+	if bytes.Contains(raw, []byte("inherited-secret")) {
+		t.Fatal("inherited billing key in session MCP spec")
 	}
-	rawSpec, err := os.ReadFile(staged.SpecPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range config.AllAPIKeyEnvVars() {
-		if strings.Contains(string(rawSpec), "secret-"+key) {
-			t.Fatalf("staged session MCP spec leaked %s", key)
-		}
-	}
-	env := buildSessionMCPProcessEnv(base, map[string]string{"ANTHROPIC_API_KEY": "explicit-user-key"})
-	if !slices.Contains(env, "KEEP=1") || !slices.Contains(env, "ANTHROPIC_API_KEY=explicit-user-key") {
-		t.Fatalf("missing expected env entries: %v", env)
-	}
-	for _, key := range config.AllAPIKeyEnvVars() {
-		if key == "ANTHROPIC_API_KEY" {
-			continue
-		}
-		for _, entry := range env {
-			if strings.HasPrefix(entry, key+"=") {
-				t.Fatalf("session MCP env leaked %s", key)
-			}
-		}
+	if env := buildSessionMCPProcessEnv(base, server.Env); !slices.Equal(env, []string{"KEEP=1", "ANTHROPIC_API_KEY=explicit"}) {
+		t.Fatalf("unexpected server environment: %v", env)
 	}
 }

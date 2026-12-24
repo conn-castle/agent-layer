@@ -105,14 +105,9 @@ func ApplyAPIKeyEnv(env []string, home string, key string) []string {
 
 // Launch starts the Grok Build CLI with the configured options.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
-	var apiKey string
-	useAPIKey := config.UsesAPIKeyAuth(cfg.Config, "grok")
-	if useAPIKey {
-		var err error
-		apiKey, err = config.ResolveAgentAPIKey("grok", env, cfg.Env)
-		if err != nil {
-			return err
-		}
+	apiKey, err := cfg.APIKey("grok", env)
+	if err != nil {
+		return err
 	}
 
 	args := []string{"--no-auto-update"}
@@ -146,7 +141,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		return err
 	}
 	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Grok, os.Stderr)
-	if useAPIKey {
+	if apiKey != "" {
 		env = ApplyAPIKeyEnv(env, HomeDir(cfg.Root), apiKey)
 	}
 	if runInfo != nil {

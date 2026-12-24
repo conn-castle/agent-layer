@@ -214,7 +214,7 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 
 	call := testutil.CaptureExec(t, &mcpExecSyscall, nil)
 	t.Setenv(config.EnvWorkspaceRoot, wtDir)
-	t.Setenv(config.EnvClaudeAPIKey, "sk-al-secret")
+	t.Setenv("AL_CLAUDE_API_KEY", "sk-al-secret")
 	t.Setenv("ANTHROPIC_API_KEY", "sk-native-secret")
 	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
 		t.Fatalf("__mcp-exec failed: %v", err)
@@ -224,7 +224,7 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	if !strings.Contains(joinedEnv, "TOKEN=cli-secret") {
 		t.Fatalf("__mcp-exec env missing resolved secret TOKEN=cli-secret")
 	}
-	for _, forbidden := range []string{"sk-al-secret", "sk-native-secret", config.EnvClaudeAPIKey + "=", "ANTHROPIC_API_KEY="} {
+	for _, forbidden := range []string{"sk-al-secret", "sk-native-secret", "AL_CLAUDE_API_KEY=", "ANTHROPIC_API_KEY="} {
 		if strings.Contains(joinedEnv, forbidden) {
 			t.Fatalf("__mcp-exec env leaked agent API key (%s)", forbidden)
 		}

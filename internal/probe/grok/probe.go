@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -68,27 +67,21 @@ func (w *boundedProbeOutput) Bytes() []byte {
 	return w.buffer.Bytes()
 }
 
-// Options configures authentication and secret redaction for a Grok probe run.
-type Options struct {
-	APIKey        string
-	RedactSecrets []string
-}
-
 // Probe runs a contained Grok capability probe under tmpRoot. When authHome
 // contains Grok credentials, only auth.json is copied into the disposable
 // home for the duration of the provider process.
 func Probe(ctx context.Context, tmpRoot string, authHome string) (*Result, error) {
-	return ProbeWithOptions(ctx, tmpRoot, authHome, Options{})
+	return ProbeWithOptions(ctx, tmpRoot, authHome, probe.Auth{})
 }
 
-// ProbeWithOptions runs a contained Grok capability probe using opts. When
-// opts.APIKey is non-empty, stored subscription credentials in authHome are
+// ProbeWithOptions runs a contained Grok capability probe using project authentication. When
+// auth.APIKey is non-empty, stored subscription credentials in authHome are
 // never read or copied.
-func ProbeWithOptions(ctx context.Context, tmpRoot string, authHome string, opts Options) (*Result, error) {
-	return probeWithOutputLimit(ctx, tmpRoot, authHome, maxProbeOutputBytes, opts)
+func ProbeWithOptions(ctx context.Context, tmpRoot string, authHome string, auth probe.Auth) (*Result, error) {
+	return probeWithOutputLimit(ctx, tmpRoot, authHome, maxProbeOutputBytes, auth)
 }
 
-func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, outputLimit int, opts Options) (*Result, error) {
+func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, outputLimit int, auth probe.Auth) (*Result, error) {
 	if tmpRoot == "" {
 		return nil, errors.New("grok probe requires a temporary root")
 	}
@@ -121,22 +114,18 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 	if err != nil {
 		return nil, err
 	}
-	var authPath string
-	if opts.APIKey == "" {
-		authPath, err = seedProbeAuthentication(authHome, stageGrokHome)
-		if err != nil {
-			return nil, err
-		}
-		if authPath != "" {
-			defer func() { _ = os.Remove(authPath) }()
-		}
+	if auth.APIKey != "" {
+		authHome = ""
+	}
+	authPath, err := seedProbeAuthentication(authHome, stageGrokHome)
+	if err != nil {
+		return nil, err
+	}
+	if authPath != "" {
+		defer func() { _ = os.Remove(authPath) }()
 	}
 
-	extraSecrets := append(slices.Clone(opts.RedactSecrets), opts.APIKey)
-	if opts.APIKey == "" {
-		extraSecrets = append(extraSecrets, os.Getenv(clientgrok.EnvAPIKey), os.Getenv(clientgrok.EnvCodeAPIKey))
-	}
-	secrets := config.CollectAPIKeySecrets(os.Environ(), nil, extraSecrets...)
+	env, secrets := auth.Environment(clientgrok.EnvAPIKey, clientgrok.EnvCodeAPIKey)
 	version := config.RedactSecrets(detectGrokVersion(ctx, grokPath), secrets...)
 	runCtx, cancel := context.WithTimeout(ctx, probeRunTimeout)
 	defer cancel()
@@ -156,16 +145,9 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		"--prompt-file", stagePromptPath,
 	)
 	cmd.Dir = stageWorkspaceDir
-	var env []string
-	if opts.APIKey != "" {
-		env = clients.SetEnv(config.WithoutAPIKeyEnvVars(os.Environ()), clientgrok.EnvHome, stageGrokHome)
-		env = clientgrok.ApplyAPIKeyEnv(env, stageGrokHome, opts.APIKey)
-	} else {
-		env = clients.SetEnv(
-			config.WithoutAPIKeyEnvVarsExcept(os.Environ(), clientgrok.EnvAPIKey, clientgrok.EnvCodeAPIKey),
-			clientgrok.EnvHome,
-			stageGrokHome,
-		)
+	env = clients.SetEnv(env, clientgrok.EnvHome, stageGrokHome)
+	if auth.APIKey != "" {
+		env = clientgrok.ApplyAPIKeyEnv(env, stageGrokHome, auth.APIKey)
 	}
 	cmd.Env = env
 	cmd.Stdout = stdout

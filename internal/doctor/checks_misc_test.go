@@ -566,7 +566,7 @@ func TestCheckGrokBinary(t *testing.T) {
 
 	t.Run("version probe strips billing env vars", func(t *testing.T) {
 		const fixtureKey = "fixture-doctor-probe-key-123"
-		t.Setenv(config.EnvAntigravityAPIKey, fixtureKey)
+		t.Setenv("AL_ANTIGRAVITY_API_KEY", fixtureKey)
 		t.Setenv("GEMINI_API_KEY", fixtureKey)
 		stub := filepath.Join(t.TempDir(), "probe-bin")
 		if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf 'al=%s native=%s\\n' \"$AL_ANTIGRAVITY_API_KEY\" \"$GEMINI_API_KEY\"\n"), 0o700); err != nil { // #nosec G306 -- test fixture script.

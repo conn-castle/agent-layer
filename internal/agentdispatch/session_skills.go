@@ -28,20 +28,16 @@ const (
 	injectedGrokHomeEnv     = "AL_DISPATCH_INJECTED_GROK_HOME"
 	injectedGrokAuthPathEnv = "AL_DISPATCH_INJECTED_GROK_AUTH_PATH" // #nosec G101 -- internal env marker, not a credential.
 
-	skillDirAgents      = ".agents"
-	skillDirClaude      = ".claude"
-	skillDirName        = "skills"
-	skillEntryFile      = "SKILL.md"
-	agyConfigDirName    = "config"
-	agyAppDataDirName   = "antigravity-cli"
-	agyCacheDirName     = "cache"
-	agySettingsFileName = "settings.json"
-	agyOAuthTokenPrefix = "antigravity-oauth-token" // #nosec G101 -- filename prefix excluded from API-key overlay, not a credential.
-	agySkillsFileName   = "skills.json"
-	agyMCPConfigFile    = "mcp_config.json"
-	grokConfigFileName  = "config.toml"
-	grokHooksDirName    = "hooks"
-	grokHooksPathsFile  = "hooks-paths"
+	skillDirAgents     = ".agents"
+	skillDirClaude     = ".claude"
+	skillDirName       = "skills"
+	skillEntryFile     = "SKILL.md"
+	agyConfigDirName   = "config"
+	agySkillsFileName  = "skills.json"
+	agyMCPConfigFile   = "mcp_config.json"
+	grokConfigFileName = "config.toml"
+	grokHooksDirName   = "hooks"
+	grokHooksPathsFile = "hooks-paths"
 )
 
 // codexMaxInlineSkillsConfigBytes bounds a single Codex `-c skills.config=[...]`
@@ -312,9 +308,9 @@ func museSessionSkillsConfigArg(workspaceRoot string, configuredSkills []config.
 // session-scoped config/skills.json and/or API-key auth state (private cache
 // so acp-auth-state.json never leaks into canonical .agy, merged modelProvider
 // settings, and excluded OAuth token files).
-func stageAntigravityGeminiDirOverlay(configRoot, runDir string, skillsScope *resolvedSessionSkillScope, apiKeyAuth bool) (string, error) {
+func stageAntigravityGeminiDirOverlay(configRoot, runDir string, skillsScope resolvedSessionSkillScope, apiKeyAuth bool) (string, error) {
 	canonicalAgy := filepath.Join(configRoot, ".agy")
-	canonicalAppData, canonicalConfig := filepath.Join(canonicalAgy, agyAppDataDirName), filepath.Join(canonicalAgy, agyConfigDirName)
+	canonicalAppData, canonicalConfig := filepath.Join(canonicalAgy, "antigravity-cli"), filepath.Join(canonicalAgy, agyConfigDirName)
 	if err := fsutil.EnsurePrivateDir(canonicalAgy); err != nil {
 		return "", wrapExitError(ExitConfig, "prepare canonical Antigravity home", err)
 	}
@@ -335,54 +331,23 @@ func stageAntigravityGeminiDirOverlay(configRoot, runDir string, skillsScope *re
 		return "", err
 	}
 	skipTop := func(name string) bool {
-		return (skillsScope != nil && name == agyConfigDirName) || (apiKeyAuth && name == agyAppDataDirName)
+		return (skillsScope.allowed != nil && name == agyConfigDirName) || (apiKeyAuth && name == "antigravity-cli")
 	}
-	if _, err := symlinkDirEntriesExcept(canonicalAgy, overlayDir, skipTop, "canonical Antigravity home"); err != nil {
+	if _, err := symlinkDirEntries(canonicalAgy, overlayDir, skipTop, "canonical Antigravity home"); err != nil {
 		return "", err
 	}
-	if skillsScope != nil {
-		overlayConfig := filepath.Join(overlayDir, agyConfigDirName)
-		if err := os.MkdirAll(overlayConfig, 0o700); err != nil {
-			return "", wrapExitError(ExitConfig, "create Antigravity session skills overlay config", err)
-		}
-		linkedCfg, err := symlinkDirEntries(canonicalConfig, overlayConfig, agySkillsFileName, "canonical Antigravity config")
-		if err != nil {
-			return "", err
-		}
-		// Prevent agy's one-time migrator from moving canonical mcp_config.json into this ephemeral overlay.
-		if !slices.Contains(linkedCfg, ".migrated") {
-			if err := fsutil.WriteFileAtomic(filepath.Join(overlayConfig, ".migrated"), nil, 0o600); err != nil {
-				return "", wrapExitError(ExitConfig, "write Antigravity overlay migration guard", err)
-			}
-		}
-		if !slices.Contains(linkedCfg, agyMCPConfigFile) {
-			legacyMCP := filepath.Join(canonicalAppData, agyMCPConfigFile)
-			if _, statErr := os.Lstat(legacyMCP); statErr == nil {
-				if err := os.Symlink(legacyMCP, filepath.Join(overlayConfig, agyMCPConfigFile)); err != nil {
-					return "", wrapExitError(ExitConfig, "link canonical Antigravity MCP config", err)
-				}
-			}
-		}
-		mergedDoc, err := buildAntigravityMergedSkillsDoc(filepath.Join(canonicalConfig, agySkillsFileName), skillsScope.allSkills, skillsScope.allowed)
-		if err != nil {
-			return "", err
-		}
-		if err := writeJSONAtomic(filepath.Join(overlayConfig, agySkillsFileName), mergedDoc); err != nil {
-			return "", wrapExitError(ExitConfig, "write Antigravity session skills config", err)
-		}
-	}
 	if apiKeyAuth {
-		overlayAppData := filepath.Join(overlayDir, agyAppDataDirName)
-		if err := os.MkdirAll(filepath.Join(overlayAppData, agyCacheDirName), 0o700); err != nil {
+		overlayAppData := filepath.Join(overlayDir, "antigravity-cli")
+		if err := os.MkdirAll(filepath.Join(overlayAppData, "cache"), 0o700); err != nil {
 			return "", wrapExitError(ExitConfig, "create Antigravity API-key cache overlay", err)
 		}
 		skipAppData := func(name string) bool {
-			return name == agyCacheDirName || name == agySettingsFileName || strings.HasPrefix(name, agyOAuthTokenPrefix)
+			return name == "cache" || name == "settings.json" || strings.HasPrefix(name, "antigravity-oauth-token")
 		}
-		if _, err := symlinkDirEntriesExcept(canonicalAppData, overlayAppData, skipAppData, "canonical Antigravity app data"); err != nil {
+		if _, err := symlinkDirEntries(canonicalAppData, overlayAppData, skipAppData, "canonical Antigravity app data"); err != nil {
 			return "", err
 		}
-		settingsDoc, err := readCanonicalConfigDoc(filepath.Join(canonicalAppData, agySettingsFileName), "canonical Antigravity settings.json", json.Unmarshal)
+		settingsDoc, err := readCanonicalConfigDoc(filepath.Join(canonicalAppData, "settings.json"), "canonical Antigravity settings.json", json.Unmarshal)
 		if err != nil {
 			return "", err
 		}
@@ -390,9 +355,41 @@ func stageAntigravityGeminiDirOverlay(configRoot, runDir string, skillsScope *re
 			return "", exitError(ExitConfig, "parse canonical Antigravity settings.json: expected JSON object, got null")
 		}
 		maps.Copy(settingsDoc, antigravity.APIKeySettingsOverride())
-		if err := writeJSONAtomic(filepath.Join(overlayAppData, agySettingsFileName), settingsDoc); err != nil {
+		if err := writeJSONAtomic(filepath.Join(overlayAppData, "settings.json"), settingsDoc); err != nil {
 			return "", wrapExitError(ExitConfig, "write Antigravity API-key settings overlay", err)
 		}
+	}
+	if skillsScope.allowed == nil {
+		return overlayDir, nil
+	}
+	overlayConfig := filepath.Join(overlayDir, agyConfigDirName)
+	if err := os.MkdirAll(overlayConfig, 0o700); err != nil {
+		return "", wrapExitError(ExitConfig, "create Antigravity session skills overlay config", err)
+	}
+	linkedCfg, err := symlinkDirEntries(canonicalConfig, overlayConfig, func(name string) bool { return name == agySkillsFileName }, "canonical Antigravity config")
+	if err != nil {
+		return "", err
+	}
+	// Prevent agy's one-time migrator from moving canonical mcp_config.json into this ephemeral overlay.
+	if !slices.Contains(linkedCfg, ".migrated") {
+		if err := fsutil.WriteFileAtomic(filepath.Join(overlayConfig, ".migrated"), nil, 0o600); err != nil {
+			return "", wrapExitError(ExitConfig, "write Antigravity overlay migration guard", err)
+		}
+	}
+	if !slices.Contains(linkedCfg, agyMCPConfigFile) {
+		legacyMCP := filepath.Join(canonicalAppData, agyMCPConfigFile)
+		if _, statErr := os.Lstat(legacyMCP); statErr == nil {
+			if err := os.Symlink(legacyMCP, filepath.Join(overlayConfig, agyMCPConfigFile)); err != nil {
+				return "", wrapExitError(ExitConfig, "link canonical Antigravity MCP config", err)
+			}
+		}
+	}
+	mergedDoc, err := buildAntigravityMergedSkillsDoc(filepath.Join(canonicalConfig, agySkillsFileName), skillsScope.allSkills, skillsScope.allowed)
+	if err != nil {
+		return "", err
+	}
+	if err := writeJSONAtomic(filepath.Join(overlayConfig, agySkillsFileName), mergedDoc); err != nil {
+		return "", wrapExitError(ExitConfig, "write Antigravity session skills config", err)
 	}
 	return overlayDir, nil
 }
@@ -629,11 +626,7 @@ func resetOverlayDir(runDir, subDir, extraSubDir, label string) (string, error) 
 	return overlayDir, nil
 }
 
-func symlinkDirEntries(srcDir, dstDir, skip, label string) ([]string, error) {
-	return symlinkDirEntriesExcept(srcDir, dstDir, func(name string) bool { return name == skip }, label)
-}
-
-func symlinkDirEntriesExcept(srcDir, dstDir string, skip func(string) bool, label string) ([]string, error) {
+func symlinkDirEntries(srcDir, dstDir string, skip func(string) bool, label string) ([]string, error) {
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
 		return nil, wrapExitError(ExitConfig, "read "+label, err)
@@ -641,7 +634,7 @@ func symlinkDirEntriesExcept(srcDir, dstDir string, skip func(string) bool, labe
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if skip != nil && skip(name) {
+		if skip(name) {
 			continue
 		}
 		if err := os.Symlink(filepath.Join(srcDir, name), filepath.Join(dstDir, name)); err != nil {

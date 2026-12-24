@@ -10,7 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/probe"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 const headlessPermissionDenial = `no output produced — a tool required the "command" permission that headless mode cannot prompt for`
@@ -261,70 +264,40 @@ func TestProbeRequiresATemporaryRootAndAnInstalledClient(t *testing.T) {
 
 func TestProbeAPIKeyAuthAndRedaction(t *testing.T) {
 	const fixtureKey, otherKey, nativeKey = "fixture-agy-probe-key-123", "fixture-other-claude-key-456", "fixture-native-gemini-key-789"
-	t.Setenv(config.EnvClaudeAPIKey, otherKey)
+	t.Setenv("AL_CLAUDE_API_KEY", otherKey)
 	argsFile := installFakeAgy(t, `mkdir -p "$log_dir"
 printf 'key=%s other=%s\n' "$GEMINI_API_KEY" "$AL_CLAUDE_API_KEY" > "$log_dir/cli.log"
 printf '⚠ agent executor error: API key not valid (%s)\n' "$GEMINI_API_KEY"
 printf 'stderr=%s\n' "$GEMINI_API_KEY" >&2
 `)
-	tmpRoot := t.TempDir()
-	result, err := ProbeWithOptions(context.Background(), tmpRoot, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey, otherKey}})
-	if err != nil {
-		t.Fatalf("ProbeWithOptions: %v", err)
-	}
-	args := readFakeAgyArgs(t, argsFile)
-	joined := strings.Join(args, " ")
-	if strings.Contains(joined, fixtureKey) || !strings.Contains(joined, `"modelProvider":"gemini"`) || strings.Contains(joined, tmpRoot) {
-		t.Fatalf("unexpected api_key probe argv: %v", args)
-	}
-	settings, err := os.ReadFile(filepath.Join(result.AgyConfigDir, "antigravity-cli", "settings.json")) // #nosec G304 -- probe-owned fixture.
-	if err != nil || !strings.Contains(string(settings), `"modelProvider": "gemini"`) {
-		t.Fatalf("seeded settings missing gemini provider: %s (%v)", settings, err)
-	}
-	if result.Error == "" || strings.Contains(result.Error, fixtureKey) || !strings.Contains(result.Error, "[REDACTED]") {
-		t.Fatalf("unexpected api_key probe result.Error = %q", result.Error)
-	}
-	for _, p := range []string{filepath.Join(result.ProbeDir, "stdout.txt"), filepath.Join(result.ProbeDir, "stderr.txt"), result.LogPath} {
-		data, readErr := os.ReadFile(p) // #nosec G304 -- probe-owned artifact.
-		if readErr != nil || strings.Contains(string(data), fixtureKey) || strings.Contains(string(data), otherKey) {
-			t.Fatalf("artifact %s leaked key or unreadable: %q (%v)", filepath.Base(p), data, readErr)
-		}
-	}
-
-	// Default path preserves native GEMINI_API_KEY, strips unrelated AL_* keys, and redacts retained files.
-	t.Setenv("GEMINI_API_KEY", nativeKey)
-	defResult, err := Probe(context.Background(), t.TempDir())
-	if err != nil {
-		t.Fatalf("default Probe: %v", err)
-	}
-	if defLog, readErr := os.ReadFile(defResult.LogPath); readErr != nil || !strings.Contains(string(defLog), "key=[REDACTED] other=") || strings.Contains(string(defLog), nativeKey) { // #nosec G304 -- probe-owned artifact.
-		t.Fatalf("default Probe log = %q (err=%v)", defLog, readErr)
-	}
-
-	// TMPDIR pointing into the repo working dir must still stage outside the repo.
 	repo := t.TempDir()
-	working := filepath.Join(repo, ".agent-layer", "working")
-	if err := os.MkdirAll(working, 0o700); err != nil {
-		t.Fatal(err)
+	root := filepath.Join(repo, ".agent-layer", "working")
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	t.Setenv("TMPDIR", root)
+	auth := probe.Auth{APIKey: fixtureKey}
+	result, err := ProbeWithOptions(t.Context(), root, auth)
+	require.NoError(t, err)
+	args := strings.Join(readFakeAgyArgs(t, argsFile), " ")
+	require.NotContains(t, args, fixtureKey)
+	require.NotContains(t, args, repo)
+	require.Contains(t, args, `"modelProvider":"gemini"`)
+	require.Contains(t, result.Error, "[REDACTED]")
+	require.NotContains(t, result.Error, fixtureKey)
+	files := testutil.SnapshotEvidence(t, result.ProbeDir)
+	require.Contains(t, files[filepath.Join(result.AgyConfigDir, "antigravity-cli", "settings.json")], `"modelProvider": "gemini"`)
+	for _, path := range []string{filepath.Join(result.ProbeDir, "stdout.txt"), filepath.Join(result.ProbeDir, "stderr.txt"), result.LogPath} {
+		require.Contains(t, files[path], "[REDACTED]")
+		require.NotContains(t, files[path], fixtureKey)
+		require.NotContains(t, files[path], otherKey)
 	}
-	t.Setenv("TMPDIR", working)
-	if _, err := ProbeWithOptions(context.Background(), working, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey}}); err != nil {
-		t.Fatalf("ProbeWithOptions with repo TMPDIR: %v", err)
-	}
-	if strings.Contains(strings.Join(readFakeAgyArgs(t, argsFile), " "), repo) {
-		t.Fatalf("agy staged inside repo when TMPDIR=%q: %v", working, readFakeAgyArgs(t, argsFile))
-	}
-
-	// Unwritable/invalid tmpRoot must fail before launching agy.
-	blockedRoot := filepath.Join(t.TempDir(), "not-a-dir")
-	if err := os.WriteFile(blockedRoot, []byte("file"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Remove(argsFile)
-	if _, err := ProbeWithOptions(context.Background(), blockedRoot, Options{APIKey: fixtureKey, RedactSecrets: []string{fixtureKey}}); err == nil {
-		t.Fatal("expected pre-launch error for non-directory tmpRoot")
-	}
-	if _, statErr := os.Stat(argsFile); !os.IsNotExist(statErr) {
-		t.Fatalf("agy was launched despite unusable tmpRoot: stat=%v", statErr)
-	}
+	t.Setenv("GEMINI_API_KEY", nativeKey)
+	def, err := Probe(t.Context(), root)
+	require.NoError(t, err)
+	log := testutil.SnapshotEvidence(t, def.LogPath)[def.LogPath]
+	require.Contains(t, log, "key=[REDACTED] other=\n")
+	require.NotContains(t, log, nativeKey)
+	require.NoError(t, os.Remove(argsFile))
+	_, err = ProbeWithOptions(t.Context(), result.LogPath, auth)
+	require.Error(t, err)
+	require.NoFileExists(t, argsFile)
 }

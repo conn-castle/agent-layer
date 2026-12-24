@@ -982,24 +982,11 @@ func withoutSessionMCPEnvironment(environment []string) []string {
 	return result
 }
 
-func withoutAPIKeyEnvironment(environment []string) []string {
-	stripped := config.AllAPIKeyEnvVars()
-	result := make([]string, 0, len(environment))
-	for _, entry := range environment {
-		key, _, ok := strings.Cut(entry, "=")
-		if ok && slices.Contains(stripped, key) {
-			continue
-		}
-		result = append(result, entry)
-	}
-	return result
-}
-
 // sessionMCPBaseEnvironment removes both internal wrapper markers and agent API
 // key variables (AL_* and provider-native names) so session MCP servers never
 // inherit agent billing keys unless explicitly configured in their own env.
 func sessionMCPBaseEnvironment(environment []string) []string {
-	return withoutAPIKeyEnvironment(withoutSessionMCPEnvironment(environment))
+	return config.WithoutAPIKeyEnvVars(withoutSessionMCPEnvironment(environment))
 }
 
 func resolveSessionMCPCommand(command string, env []string) (string, error) {

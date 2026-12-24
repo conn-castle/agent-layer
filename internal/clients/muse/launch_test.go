@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -166,19 +168,15 @@ func TestLaunchAddsHUDWhereSupported(t *testing.T) {
 }
 
 func TestLaunchMuseAPIKeyAuth(t *testing.T) {
-	root, binDir := t.TempDir(), t.TempDir()
-	testutil.WriteStub(t, binDir, ExecutableName)
-	t.Setenv("PATH", binDir)
-	cfg := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{AuthMethod: config.AuthMethodAPIKey}}}}
+	bin := t.TempDir()
+	testutil.WriteStub(t, bin, ExecutableName)
+	t.Setenv("PATH", bin)
+	cfg := &config.ProjectConfig{Root: t.TempDir()}
+	cfg.Config.Agents.Muse.AuthMethod = new("api_key")
 	testutil.ForbidExec(t, &execFunc)
-	if err := Launch(cfg, nil, []string{"PATH=" + binDir}, nil); err == nil || !strings.Contains(err.Error(), config.EnvMuseAPIKey) {
-		t.Fatalf("missing key error = %v", err)
-	}
+	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_MUSE_API_KEY")
 	call := testutil.CaptureExec(t, &execFunc, nil)
-	if err := Launch(cfg, nil, []string{"PATH=" + binDir, config.EnvMuseAPIKey + "=key-meta"}, nil); err != nil {
-		t.Fatalf("Launch api_key: %v", err)
-	}
-	if strings.Contains(strings.Join(call.Argv, " "), "key-meta") || !slices.Contains(call.Env, EnvAPIKey+"=key-meta") {
-		t.Fatalf("unexpected argv=%v env=%v", call.Argv, call.Env)
-	}
+	require.NoError(t, Launch(cfg, nil, []string{"AL_MUSE_API_KEY=key-meta"}, nil))
+	require.NotContains(t, strings.Join(call.Argv, " "), "key-meta")
+	require.Contains(t, call.Env, "META_API_KEY=key-meta")
 }

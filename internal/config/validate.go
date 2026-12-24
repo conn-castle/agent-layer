@@ -88,8 +88,10 @@ func (c *Config) Validate(path string) error {
 	if err := validateGrokAgentSpecific(path, c.Agents.Grok); err != nil {
 		return err
 	}
-	if err := validateAgentAuthMethods(path, c.Agents); err != nil {
-		return err
+	for _, a := range c.Agents.authSettings() {
+		if a.method != nil && *a.method != AuthMethodSubscription && *a.method != AuthMethodAPIKey {
+			return fmt.Errorf(messages.ConfigAgentAuthMethodInvalidFmt, path, a.name, *a.method)
+		}
 	}
 	if strings.TrimSpace(c.Agents.CopilotCLI.ReasoningEffort) != "" {
 		return fmt.Errorf(messages.ConfigCopilotCLIReasoningEffortUnsupportedFmt, path)
@@ -221,27 +223,6 @@ func validateVSCodeRootMCP(path string, cfg Config) error {
 			(claudeConsumesRoot && server.AppliesToClient(agentClaude))
 		if entersRoot {
 			return fmt.Errorf(messages.ConfigMcpServerVSCodeRootFileFmt, path, server.ID, i)
-		}
-	}
-	return nil
-}
-
-func validateAgentAuthMethods(path string, agents AgentsConfig) error {
-	checks := []struct {
-		name  string
-		value string
-	}{
-		{agentAntigravity, agents.Antigravity.AuthMethod},
-		{agentClaude, agents.Claude.AuthMethod},
-		{agentCodex, agents.Codex.AuthMethod},
-		{agentGrok, agents.Grok.AuthMethod},
-		{agentMuse, agents.Muse.AuthMethod},
-	}
-	for _, check := range checks {
-		switch check.value {
-		case "", AuthMethodSubscription, AuthMethodAPIKey:
-		default:
-			return fmt.Errorf(messages.ConfigAgentAuthMethodInvalidFmt, path, check.name, check.value)
 		}
 	}
 	return nil

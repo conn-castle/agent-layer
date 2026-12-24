@@ -345,40 +345,21 @@ func appendImportedSkills(results []Result, cfg *config.ProjectConfig) []Result 
 // using auth_method = "api_key" are considered.
 func CheckSecrets(cfg *config.ProjectConfig) []Result {
 	var results []Result
-	required := requiredSecretsForDoctor(cfg.Config)
-
-	for _, secret := range required {
-		envVal, envSet := os.LookupEnv(secret)
-		switch {
-		case envSet && envVal != "":
-			if strings.TrimSpace(envVal) == "" {
-				results = append(results, Result{
-					Status:         StatusFail,
-					CheckName:      messages.DoctorCheckNameSecrets,
-					Message:        fmt.Sprintf(messages.DoctorMissingSecretFmt, secret),
-					Recommendation: fmt.Sprintf(messages.DoctorMissingSecretRecommendFmt, secret),
-				})
-			} else {
-				results = append(results, Result{
-					Status:    StatusOK,
-					CheckName: messages.DoctorCheckNameSecrets,
-					Message:   fmt.Sprintf(messages.DoctorSecretFoundEnvFmt, secret),
-				})
-			}
-		case strings.TrimSpace(cfg.Env[secret]) != "":
-			results = append(results, Result{
-				Status:    StatusOK,
-				CheckName: messages.DoctorCheckNameSecrets,
-				Message:   fmt.Sprintf(messages.DoctorSecretFoundEnvFileFmt, secret),
-			})
-		default:
-			results = append(results, Result{
-				Status:         StatusFail,
-				CheckName:      messages.DoctorCheckNameSecrets,
-				Message:        fmt.Sprintf(messages.DoctorMissingSecretFmt, secret),
-				Recommendation: fmt.Sprintf(messages.DoctorMissingSecretRecommendFmt, secret),
-			})
+	required := config.RequiredEnvVarsForMCPServers(projection.ReceivedMCPServers(cfg.Config))
+	required = append(required, config.RequiredAPIKeyEnvVars(cfg.Config)...)
+	slices.Sort(required)
+	for _, secret := range slices.Compact(required) {
+		value, format := os.Getenv(secret), messages.DoctorSecretFoundEnvFmt
+		if value == "" {
+			value, format = cfg.Env[secret], messages.DoctorSecretFoundEnvFileFmt
 		}
+		result := Result{CheckName: messages.DoctorCheckNameSecrets, Status: StatusOK, Message: fmt.Sprintf(format, secret)}
+		if strings.TrimSpace(value) == "" {
+			result.Status = StatusFail
+			result.Message = fmt.Sprintf(messages.DoctorMissingSecretFmt, secret)
+			result.Recommendation = fmt.Sprintf(messages.DoctorMissingSecretRecommendFmt, secret)
+		}
+		results = append(results, result)
 	}
 
 	if len(required) == 0 {
@@ -390,19 +371,6 @@ func CheckSecrets(cfg *config.ProjectConfig) []Result {
 	}
 
 	return results
-}
-
-func requiredSecretsForDoctor(cfg config.Config) []string {
-	mcpSecrets := config.RequiredEnvVarsForMCPServers(projection.ReceivedMCPServers(cfg))
-	apiKeySecrets := config.RequiredAPIKeyEnvVars(cfg)
-	if len(apiKeySecrets) == 0 {
-		return mcpSecrets
-	}
-	combined := make([]string, 0, len(mcpSecrets)+len(apiKeySecrets))
-	combined = append(combined, mcpSecrets...)
-	combined = append(combined, apiKeySecrets...)
-	slices.Sort(combined)
-	return slices.Compact(combined)
 }
 
 // CheckAgents reports which agents are enabled or disabled. Cancelling ctx

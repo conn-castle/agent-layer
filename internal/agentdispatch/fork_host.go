@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -57,35 +58,24 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	}
 	project := req.Project
 	env := dispatchEnvironment(req.Env, project, req.Run, req.Depth, req.MaxDepth)
-	host := "serve"
-	var hostArgs []string
-	var apiKey string
-	if req.Run.Record.Sandbox != SandboxIsolated && config.UsesAPIKeyAuth(project.Config, req.Target.Name) {
-		var err error
-		apiKey, err = config.ResolveAgentAPIKey(req.Target.Name, req.Env, project.Env)
-		if err != nil {
-			return "", exitError(ExitConfig, err.Error())
-		}
+	apiKey, err := project.APIKey(req.Target.Name, req.Env)
+	if err != nil {
+		return "", exitError(ExitConfig, err.Error())
 	}
+	hostArgs := []string{"serve"}
 	if req.Target.Name == AgentCodex {
-		host = "app-server"
+		hostArgs = []string{"app-server"}
 		env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex, req.Stderr)
 		if err := codex.EnsureSelectedHome(project.Root, env, project.Config.Agents.Codex); err != nil {
 			return "", err
 		}
 		if apiKey != "" {
-			hostArgs = append(codex.AppServerAPIKeyArgs(), host)
-			env = codex.ApplyAppServerAPIKeyEnv(env)
-		} else {
-			hostArgs = []string{host}
+			hostArgs = append(codex.APIKeyArgs(), hostArgs...)
+			env = codex.ClearAuthEnv(env)
 		}
-	} else {
-		hostArgs = []string{host}
-		if apiKey != "" && req.Target.Name == AgentMuse {
-			env = muse.ApplyAPIKeyEnv(env, apiKey)
-		}
+	} else if apiKey != "" && req.Run.Record.Sandbox != SandboxIsolated {
+		env = clients.SetUniqueEnv(env, muse.EnvAPIKey, apiKey)
 	}
-	secrets := config.CollectAPIKeySecrets(req.Env, project.Env, apiKey)
 	ctx, cancel := context.WithTimeout(context.Background(), acpHandshakeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, req.Target.Binary, hostArgs...) // #nosec G204 -- selected from the dispatch registry.
@@ -125,7 +115,7 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	defer stop()
 	enc, dec := json.NewEncoder(in), json.NewDecoder(io.LimitReader(out, acpMaxFrameBytes))
 	var id string
-	if host == "serve" {
+	if req.Target.Name == AgentMuse {
 		id, err = forkMuse(enc, dec, source, req.Run.Record)
 	} else {
 		id, err = forkCodex(enc, dec, source, req.WorkDir, apiKey)
@@ -156,8 +146,7 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 		return "", errors.Join(err, writeErr)
 	}
 	req.Run.Record = r
-	err = redactError(err, secrets...)
-	if config.ContainsAnySecret(id, secrets) {
+	if config.ContainsAnySecret(id, req.redactSecrets) {
 		return "", errors.New("fork host returned a session identifier containing a configured API key")
 	}
 	return id, err

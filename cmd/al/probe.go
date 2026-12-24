@@ -20,7 +20,7 @@ import (
 var runAntigravityProbe = probeantigravity.ProbeWithOptions
 var runGrokProbe = probegrok.ProbeWithOptions
 
-type probeExecution func(context.Context, string, string) (result any, exitCode int, resultError string, err error)
+type probeExecution func(context.Context, string, string, probe.Auth) (result any, exitCode int, resultError string, err error)
 
 func newProbeCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -57,12 +57,8 @@ func newProbeAntigravityCmd() *cobra.Command {
 		Short: messages.ProbeAntigravityShort,
 		Long:  messages.ProbeAntigravityLong,
 		Args:  cobra.NoArgs,
-		RunE: probeCommandRunner(func(ctx context.Context, root string, tmpRoot string) (any, int, string, error) {
-			apiKey, secrets, err := resolveProbeAuth(root, "antigravity")
-			if err != nil {
-				return nil, 0, "", err
-			}
-			result, err := runAntigravityProbe(ctx, tmpRoot, probeantigravity.Options{APIKey: apiKey, RedactSecrets: secrets})
+		RunE: probeCommandRunner("antigravity", func(ctx context.Context, _, tmpRoot string, auth probe.Auth) (any, int, string, error) {
+			result, err := runAntigravityProbe(ctx, tmpRoot, auth)
 			if err != nil {
 				return nil, 0, "", err
 			}
@@ -77,16 +73,12 @@ func newProbeGrokCmd() *cobra.Command {
 		Short: messages.ProbeGrokShort,
 		Long:  messages.ProbeGrokLong,
 		Args:  cobra.NoArgs,
-		RunE: probeCommandRunner(func(ctx context.Context, root string, tmpRoot string) (any, int, string, error) {
-			apiKey, secrets, err := resolveProbeAuth(root, "grok")
-			if err != nil {
-				return nil, 0, "", err
-			}
+		RunE: probeCommandRunner("grok", func(ctx context.Context, root, tmpRoot string, auth probe.Auth) (any, int, string, error) {
 			authHome := ""
-			if apiKey == "" {
+			if auth.APIKey == "" {
 				authHome = probegrok.PreferredAuthHome(root)
 			}
-			result, err := runGrokProbe(ctx, tmpRoot, authHome, probegrok.Options{APIKey: apiKey, RedactSecrets: secrets})
+			result, err := runGrokProbe(ctx, tmpRoot, authHome, auth)
 			if err != nil {
 				return nil, 0, "", err
 			}
@@ -95,39 +87,36 @@ func newProbeGrokCmd() *cobra.Command {
 	}
 }
 
-func resolveProbeAuth(root string, agent string) (string, []string, error) {
-	env := os.Environ()
+func resolveProbeAuth(root, agent string) (probe.Auth, error) {
 	paths := config.DefaultPaths(root)
 	if _, err := os.Stat(paths.ConfigPath); os.IsNotExist(err) {
-		return "", config.CollectAPIKeySecrets(env, nil), nil
+		return probe.Auth{}, nil
 	}
 	cfg, err := config.LoadConfigFS(os.DirFS(root), root, paths.ConfigPath)
 	if err != nil {
-		return "", nil, err
+		return probe.Auth{}, err
 	}
 	projectEnv, err := config.LoadEnv(paths.EnvPath)
 	if err != nil {
-		return "", nil, err
+		return probe.Auth{}, err
 	}
-	secrets := config.CollectAPIKeySecrets(env, projectEnv)
-	if !config.UsesAPIKeyAuth(*cfg, agent) {
-		return "", secrets, nil
-	}
-	apiKey, err := config.ResolveAgentAPIKey(agent, env, projectEnv)
-	if err != nil {
-		return "", nil, err
-	}
-	return apiKey, config.CollectAPIKeySecrets(env, projectEnv, apiKey), nil
+	project := config.ProjectConfig{Config: *cfg, Env: projectEnv}
+	apiKey, err := project.APIKey(agent, os.Environ())
+	return probe.Auth{APIKey: apiKey, ProjectEnv: projectEnv}, err
 }
 
-func probeCommandRunner(execute probeExecution, nonZeroFormat string) func(*cobra.Command, []string) error {
+func probeCommandRunner(agent string, execute probeExecution, nonZeroFormat string) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
 		roots, err := resolveProjectRoots()
 		if err != nil {
 			return err
 		}
 		root := roots.ConfigRoot
-		result, exitCode, resultError, err := execute(cmd.Context(), root, filepath.Join(root, projectpaths.Working))
+		auth, err := resolveProbeAuth(root, agent)
+		if err != nil {
+			return err
+		}
+		result, exitCode, resultError, err := execute(cmd.Context(), root, filepath.Join(root, projectpaths.Working), auth)
 		if err != nil {
 			return err
 		}

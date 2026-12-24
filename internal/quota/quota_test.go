@@ -523,16 +523,13 @@ func TestQuotaCodexWorkspaceSeatsHaveDistinctIdentity(t *testing.T) {
 }
 
 func TestQuotaAPIKeyAuthReturnsNonSubscription(t *testing.T) {
-	enabled := true
-	project := &config.ProjectConfig{
-		Root: t.TempDir(),
-		Config: config.Config{Agents: config.AgentsConfig{
-			Claude:      config.ClaudeConfig{Enabled: &enabled, AuthMethod: config.AuthMethodAPIKey},
-			Codex:       config.CodexConfig{Enabled: &enabled, AuthMethod: config.AuthMethodAPIKey},
-			Antigravity: config.AntigravityConfig{Enabled: &enabled, AuthMethod: config.AuthMethodAPIKey},
-			Grok:        config.GrokConfig{Enabled: &enabled, AuthMethod: config.AuthMethodAPIKey},
-			Muse:        config.MuseConfig{Enabled: &enabled, AuthMethod: config.AuthMethodAPIKey},
-		}},
+	project := &config.ProjectConfig{Root: t.TempDir()}
+	project.Config.Agents = config.AgentsConfig{
+		Claude:      config.ClaudeConfig{Enabled: new(true), AuthMethod: new("api_key")},
+		Codex:       config.CodexConfig{Enabled: new(true), AuthMethod: new("api_key")},
+		Antigravity: config.AntigravityConfig{Enabled: new(true), AuthMethod: new("api_key")},
+		Grok:        config.GrokConfig{Enabled: new(true), AuthMethod: new("api_key")},
+		Muse:        config.MuseConfig{Enabled: new(true), AuthMethod: new("api_key")},
 	}
 	h := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		t.Fatalf("unexpected network call for api_key agent: %s", req.URL)
@@ -545,6 +542,7 @@ func TestQuotaAPIKeyAuthReturnsNonSubscription(t *testing.T) {
 	}
 	out := query(t.Context(), Request{Project: project, Sources: sources}, h)
 	assert.Equal(t, ResponseNoReadings, out.Status)
+	require.Len(t, out.Results, len(agents))
 	for i, agent := range agents {
 		res := out.Results[i]
 		assert.Equal(t, statusNonSubscription, res.Status, agent)
