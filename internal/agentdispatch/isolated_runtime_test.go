@@ -732,15 +732,33 @@ esac
 	mustNoErr(t, err)
 	require.Empty(t, leftovers)
 
-	// A symlink replacing sessions/ inside the fork staging dir is rejected and cleaned up.
+	// A symlink replacing sessions/ inside the fork staging dir is rejected without
+	// destroying the seeded session directory, and staging directories are cleaned up.
 	writeTestFile(t, symlinkMarker, "1", 0o600)
 	badRun, materializeBad := fork()
+	badSessionDir, err := ensureIsolatedSessionDir(root, badRun.Record.IsolatedHomeID)
+	mustNoErr(t, err)
+	writeTestFile(t, filepath.Join(badSessionDir, "parent", "session.jsonl"), "parent\n", 0o600)
 	_, err = materializeBad()
 	require.ErrorContains(t, err, "symlink")
-	leftovers, err = filepath.Glob(filepath.Join(badRun.Dir, ".muse-fork-*"))
+	require.Equal(t, "parent\n", readTestFile(t, filepath.Join(badSessionDir, "parent", "session.jsonl")))
+	for _, pattern := range []string{filepath.Join(badRun.Dir, ".muse-fork-*"), filepath.Join(filepath.Dir(badSessionDir), ".muse-fork-*")} {
+		leftovers, gerr := filepath.Glob(pattern)
+		mustNoErr(t, gerr)
+		require.Empty(t, leftovers)
+	}
+	mustNoErr(t, os.Remove(symlinkMarker))
+
+	// A preparation error while copying seeded sessions cleans up its .muse-fork-* directory.
+	prepRun, materializePrep := fork()
+	prepSessionDir, err := ensureIsolatedSessionDir(root, prepRun.Record.IsolatedHomeID)
+	mustNoErr(t, err)
+	mustNoErr(t, os.Symlink("/tmp", filepath.Join(prepSessionDir, "bad-link")))
+	_, err = materializePrep()
+	require.ErrorContains(t, err, "symlink")
+	leftovers, err = filepath.Glob(filepath.Join(prepRun.Dir, ".muse-fork-*"))
 	mustNoErr(t, err)
 	require.Empty(t, leftovers)
-	mustNoErr(t, os.Remove(symlinkMarker))
 
 	// Cancelling while the helper runs yields no child session and confirms
 	// termination only after the helper container is removed.

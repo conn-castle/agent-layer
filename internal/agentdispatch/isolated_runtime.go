@@ -1057,46 +1057,65 @@ func isolatedMuseServeCreateArgs(launch *isolatedProviderLaunch, name string) []
 // ephemeral skills/ and plugins/ tmpfs submounts. Keeping .fork-staging and
 // sessions/ on the same bind mount prevents EXDEV when Muse hard-links staged
 // fork logs into sessions/.
-func prepareIsolatedMuseForkDataDir(ctx context.Context, runDir, sessionDir string) (rawDir, mountDir string, err error) {
-	rawDir, err = os.MkdirTemp(runDir, ".muse-fork-*")
+func prepareIsolatedMuseForkDataDir(ctx context.Context, runDir, sessionDir string) (string, string, error) {
+	dir, err := os.MkdirTemp(runDir, ".muse-fork-*")
 	if err != nil {
 		return "", "", wrapExitError(ExitConfig, "create isolated Muse fork directory", err)
 	}
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = os.RemoveAll(rawDir)
+			_ = os.RemoveAll(dir)
 		}
 	}()
 	for _, sub := range []string{"sessions", "skills", "plugins"} {
-		if err := os.Mkdir(filepath.Join(rawDir, sub), 0o700); err != nil {
+		if err := os.Mkdir(filepath.Join(dir, sub), 0o700); err != nil {
 			return "", "", wrapExitError(ExitConfig, "create isolated Muse fork "+sub+" directory", err)
 		}
 	}
-	if err := copyIsolatedTree(ctx, sessionDir, filepath.Join(rawDir, "sessions")); err != nil {
+	if err := copyIsolatedTree(ctx, sessionDir, filepath.Join(dir, "sessions")); err != nil {
 		return "", "", wrapExitError(ExitConfig, "copy isolated Muse fork sessions", err)
 	}
-	mountDir, err = prepareIsolatedMount(rawDir, "Muse fork data")
+	mountDir, err := prepareIsolatedMount(dir, "Muse fork data")
 	if err != nil {
 		return "", "", err
 	}
 	cleanup = false
-	return rawDir, mountDir, nil
+	return dir, mountDir, nil
 }
 
-// syncIsolatedMuseForkSessions replaces sessionDir with only the verified
-// sessions/ subtree written by the offline Muse fork helper, discarding
-// .fork-staging, session-index.db, and local tracing files.
+// syncIsolatedMuseForkSessions stages and verifies the sessions/ subtree
+// written by the offline Muse fork helper before atomically swapping it into
+// sessionDir, discarding .fork-staging, session-index.db, and local tracing.
 func syncIsolatedMuseForkSessions(forkDataDir, sessionDir string) error {
-	if err := os.RemoveAll(sessionDir); err != nil {
-		return wrapExitError(ExitConfig, "reset isolated Muse session directory", err)
+	parent := filepath.Dir(sessionDir)
+	stage, err := os.MkdirTemp(parent, ".muse-fork-sessions-*")
+	if err != nil {
+		return wrapExitError(ExitConfig, "create isolated Muse session staging directory", err)
 	}
-	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
-		return wrapExitError(ExitConfig, "recreate isolated Muse session directory", err)
-	}
-	if err := copyIsolatedSubtree(context.Background(), forkDataDir, sessionDir, "sessions"); err != nil {
+	cleanupStage := true
+	defer func() {
+		if cleanupStage {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	if err := copyIsolatedSubtree(context.Background(), forkDataDir, stage, "sessions"); err != nil {
 		return wrapExitError(ExitConfig, "copy isolated Muse fork result sessions", err)
 	}
+	backupDir, err := os.MkdirTemp(parent, ".muse-fork-backup-*")
+	if err != nil {
+		return wrapExitError(ExitConfig, "prepare isolated Muse session swap", err)
+	}
+	defer func() { _ = os.RemoveAll(backupDir) }()
+	backup := filepath.Join(backupDir, "sessions")
+	if err := os.Rename(sessionDir, backup); err != nil {
+		return wrapExitError(ExitConfig, "swap isolated Muse session directory", err)
+	}
+	if err := os.Rename(stage, sessionDir); err != nil {
+		_ = os.Rename(backup, sessionDir)
+		return wrapExitError(ExitConfig, "publish isolated Muse session directory", err)
+	}
+	cleanupStage = false
 	return nil
 }
 
