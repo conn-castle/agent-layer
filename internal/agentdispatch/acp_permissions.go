@@ -14,7 +14,6 @@ import (
 const (
 	acpRPCMethodNotFound = -32601
 	jsonCmdKey           = "cmd"
-	acpKindExecute       = "execute"
 	acpKindOther         = "other"
 	acpKindMCP           = "mcp"
 )
@@ -228,15 +227,15 @@ func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissi
 	// Check tool.Kind first so execute/edit/delete/move calls can never bypass
 	// command or edit policy by spoofing an MCP-shaped title or payload.
 	kind := strings.ToLower(strings.TrimSpace(tool.Kind))
+	if isAntigravityMCPBridgeExecute(provider, kind, tool) {
+		kind = acpKindMCP
+	}
 	switch kind {
 	case "read", "search", "think":
 		return true
 	case "edit", "delete", "move", "fetch", "switch_mode":
 		return cfg.AllowCommands
-	case acpKindExecute:
-		if isAntigravityMCPBridgeExecute(provider, kind, tool) {
-			return acpShouldApproveMCPTool(provider, cfg, tool)
-		}
+	case "execute":
 		if !cfg.AllowCommands {
 			return false
 		}
@@ -246,37 +245,30 @@ func acpShouldApproveTool(provider string, cfg acpLaunchConfig, tool acpPermissi
 		}
 		return acpCommandAllowed(command, cfg.CommandsAllow)
 	case "", acpKindOther, acpKindMCP:
-		return acpShouldApproveMCPTool(provider, cfg, tool)
+		if server, isMCP := extractACPMCPServerName(provider, tool, cfg.SessionMCPServers, cfg.ProjectMCPServers); isMCP {
+			if slices.Contains(cfg.SessionMCPServers, server) {
+				return true
+			}
+			if cfg.AllowMCP && slices.Contains(cfg.ProjectMCPServers, server) {
+				return true
+			}
+			return false
+		}
+		return false
 	default:
 		return false
 	}
 }
 
-func acpShouldApproveMCPTool(provider string, cfg acpLaunchConfig, tool acpPermissionTool) bool {
-	server, isMCP := extractACPMCPServerName(provider, tool, cfg.SessionMCPServers, cfg.ProjectMCPServers)
-	if !isMCP || server == "" {
-		return false
-	}
-	if slices.Contains(cfg.SessionMCPServers, server) {
-		return true
-	}
-	return cfg.AllowMCP && slices.Contains(cfg.ProjectMCPServers, server)
-}
+// antigravityMCPBridgeTools are Antigravity's lazy MCP bridge tool names.
+var antigravityMCPBridgeTools = []string{"call_mcp_tool", "list_resources", "read_resource"}
 
-func isAntigravityMCPBridgeTool(name string) bool {
-	switch name {
-	case "call_mcp_tool", "list_resources", "read_resource":
-		return true
-	default:
-		return false
-	}
-}
-
-// isAntigravityMCPBridgeExecute reports whether an ACP execute request is one
-// of Antigravity's lazy MCP bridge calls carrying no shell command. Any request
-// with a shell command stays on the command approval path.
+// isAntigravityMCPBridgeExecute reports whether a request is an Antigravity MCP
+// bridge call, which arrives as an execute request without a shell command. A
+// request carrying a command is not one, so it stays under command approval.
 func isAntigravityMCPBridgeExecute(provider, kind string, tool acpPermissionTool) bool {
-	return provider == AgentAntigravity && kind == acpKindExecute && isAntigravityMCPBridgeTool(tool.Name) && extractACPExecuteCommand(tool) == ""
+	return provider == AgentAntigravity && kind == "execute" &&
+		slices.Contains(antigravityMCPBridgeTools, tool.Name) && extractACPExecuteCommand(tool) == ""
 }
 
 // Isolated sessions have no project grants or built-in tools. Grok needs
@@ -297,7 +289,7 @@ func acpShouldApproveIsolatedTool(provider string, cfg acpLaunchConfig, tool acp
 		return false
 	}
 	server, ok := extractACPMCPServerName(provider, tool, cfg.SessionMCPServers, nil)
-	return ok && server != "" && slices.Contains(cfg.SessionMCPServers, server)
+	return ok && slices.Contains(cfg.SessionMCPServers, server)
 }
 
 func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionServers []string, projectServers []string) (string, bool) {
@@ -339,7 +331,7 @@ func extractACPMCPServerName(provider string, tool acpPermissionTool, sessionSer
 
 	case AgentAntigravity:
 		// Lazy MCP bridge tools carry ServerName in args / rawInput.
-		if isAntigravityMCPBridgeTool(tool.Name) {
+		if slices.Contains(antigravityMCPBridgeTools, tool.Name) {
 			for _, m := range []map[string]any{tool.Args, tool.RawInput} {
 				if m == nil {
 					continue
