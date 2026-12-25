@@ -187,6 +187,9 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 			}
 			return primary
 		}
+		// Include launch metadata in the first intent write, which replaces run.Record.
+		current.AgentLayerBuild = run.Record.AgentLayerBuild
+		current.MuseRecovery = run.Record.MuseRecovery
 		path := filepath.Join(run.Dir, dispatchRunFile)
 		if command.Isolated != nil {
 			if err := checkLocalDockerHostEnv(command.Env); err != nil {
@@ -215,8 +218,6 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 			cmd.Args = append(cmd.Args, containerID)
 		}
 		now := time.Now().UTC()
-		current.AgentLayerBuild = run.Record.AgentLayerBuild
-		current.MuseRecovery = run.Record.MuseRecovery
 		current.ProviderLaunchIntent = true
 		// Setup hosts never receive a prompt. RPC providers submit it under a separate fence.
 		current.PromptDelivery = statusUnknown

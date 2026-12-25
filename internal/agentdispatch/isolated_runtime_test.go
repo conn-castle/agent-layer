@@ -1271,6 +1271,7 @@ esac
 	require.DirExists(t, filepath.Join(run.Dir, isolatedCheckpointDir))
 	finished, err := loadRunRecord(root, rec.ID)
 	mustNoErr(t, err)
+	require.Equal(t, currentBuildIdentity(), finished.AgentLayerBuild)
 	if !finished.TerminationConfirmed {
 		t.Fatal("expected confirmed termination after container removal")
 	}
@@ -1435,6 +1436,9 @@ esac
 	require.FileExists(t, filepath.Join(stateDir, "cid-"+rec2.ID+".run"))
 	cancelRes := cancel(t, rec2.ID)
 	<-execDone
+	cancelled, err := loadRunRecord(root, rec2.ID)
+	mustNoErr(t, err)
+	require.Equal(t, currentBuildIdentity(), cancelled.AgentLayerBuild)
 	if cancelRes.State != dispatchStateCancelled {
 		t.Fatalf("cancel result = %+v", cancelRes)
 	}
@@ -1482,6 +1486,31 @@ esac
 	}
 	cancel(t, orphan.ID)
 
+	t.Run("Muse continuation create failure", func(t *testing.T) {
+		run, err := newDispatchRun(root, AgentMuse, "1.5.1", dispatchModeResume)
+		mustNoErr(t, err)
+		run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, run.Record.ID
+		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+		cmd := providerCommand{
+			Provider: AgentMuse, RunMode: dispatchModeResume, SessionID: capturedMuseSession,
+			Path: "docker", Env: env,
+			Isolated: &isolatedProviderLaunch{
+				DaemonID:   img.DaemonID,
+				CreateArgs: []string{"create", "--label", "al.run_id=" + run.Record.ID},
+			},
+			MuseBaseline: &museRecoveryBaseline{SessionID: capturedMuseSession, ViewCursor: "before"},
+		}
+		flag := filepath.Join(stateDir, "fail-create")
+		writeTestFile(t, flag, "1", 0o600)
+		_, err = executeProvider(cmd, []byte("hello"), run, root, nil, nil)
+		mustNoErr(t, os.Remove(flag))
+		require.ErrorContains(t, err, "create failed after allocation")
+		saved, err := loadRunRecord(root, run.Record.ID)
+		mustNoErr(t, err)
+		require.NotNil(t, saved.MuseRecovery)
+		require.Equal(t, "before", saved.MuseRecovery.ViewCursor)
+	})
+
 	// Docker may allocate a container without returning an ID. In both
 	// failure cases cleanup must be retried by label before releasing the claim.
 	for _, stage := range []string{"create", "start"} {
@@ -1513,6 +1542,7 @@ esac
 			_ = recordDispatchFailure(dispatchExecution{Root: root, Run: run, Session: session}, err)
 			failed, err := loadRunRecord(root, run.Record.ID)
 			mustNoErr(t, err)
+			require.Equal(t, currentBuildIdentity(), failed.AgentLayerBuild)
 			if failed.ProviderLaunchIntent || failed.IsolatedContainerID != wantID || failed.TerminationConfirmed || (stage == "start" && failed.PromptDelivery != promptNotDelivered) {
 				t.Fatalf("unexpected launch evidence: %+v", failed)
 			}
