@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Fixed
-- Isolated dispatches now save the Agent Layer build identity in `dispatch.json` before container creation, including when creation fails or the run is cancelled. Isolated Muse continuations also retain their recovery baseline.
+- Isolated dispatches now save the Agent Layer build identity in `dispatch.json` when container creation begins. The identity remains available if creation fails or the run is cancelled after that point. Isolated Muse continuations also retain their recovery baseline.
 
 ## v1.13.0 - 2026-12-24
 

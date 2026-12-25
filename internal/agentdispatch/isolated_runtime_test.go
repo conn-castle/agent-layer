@@ -1491,6 +1491,8 @@ esac
 		mustNoErr(t, err)
 		run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, run.Record.ID
 		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+		session, err := reserveSession(root, run, testDispatchSessionRetention)
+		mustNoErr(t, err)
 		cmd := providerCommand{
 			Provider: AgentMuse, RunMode: dispatchModeResume, SessionID: capturedMuseSession,
 			Path: "docker", Env: env,
@@ -1505,10 +1507,21 @@ esac
 		_, err = executeProvider(cmd, []byte("hello"), run, root, nil, nil)
 		mustNoErr(t, os.Remove(flag))
 		require.ErrorContains(t, err, "create failed after allocation")
-		saved, err := loadRunRecord(root, run.Record.ID)
-		mustNoErr(t, err)
-		require.NotNil(t, saved.MuseRecovery)
-		require.Equal(t, "before", saved.MuseRecovery.ViewCursor)
+		checkMetadata := func() RunRecord {
+			t.Helper()
+			saved, loadErr := loadRunRecord(root, run.Record.ID)
+			mustNoErr(t, loadErr)
+			require.Equal(t, currentBuildIdentity(), saved.AgentLayerBuild)
+			require.NotNil(t, saved.MuseRecovery)
+			require.Equal(t, "before", saved.MuseRecovery.ViewCursor)
+			return saved
+		}
+		checkMetadata()
+		request := dispatchExecution{Root: root, Run: run, Session: session, Env: env}
+		require.ErrorIs(t, recordDispatchFailure(request, err), err)
+		failed := checkMetadata()
+		require.Equal(t, dispatchStateFailed, failed.State)
+		require.True(t, failed.TerminationConfirmed)
 	})
 
 	// Docker may allocate a container without returning an ID. In both
