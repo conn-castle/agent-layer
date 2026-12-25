@@ -1,6 +1,8 @@
 ---
 name: skill-sync
-description: Manage local skills backed by known remote Git repositories. Use when the user wants to import, inspect, diff, pull, resolve, push, reset, or remove them, or project current local skills to enabled clients with `al sync`. Do not use to discover new skills or create user-owned skills.
+description: >-
+  Manage Git-backed local skills (import, update, push, remove) and project
+  skills to clients with `al sync`. Not for creating or discovering skills.
 compatibility: Requires al and Git access for remote operations.
 allowed-tools: Bash(al skills *) Bash(al sync)
 ---
