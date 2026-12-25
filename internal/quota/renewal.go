@@ -169,14 +169,13 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 	}
 	expired.retryable = renewalCtx.Err() != nil || errors.Is(err, errRefreshTransient)
 	// Other errors can quote provider output, so they are not reported.
-	var missing *exec.Error
 	switch {
 	case renewalCtx.Err() != nil:
-		expired.renewal = "its client timed out"
-	case errors.As(err, &missing):
-		expired.renewal = missing.Error()
+		expired.renewal = "the client timed out"
+	case errors.Is(err, exec.ErrNotFound):
+		expired.renewal = "client executable not found on PATH"
 	case errors.Is(err, errRefreshTransient):
-		expired.renewal = "its client could not reach the provider"
+		expired.renewal = "the client could not reach the provider"
 	}
 	return auth, expired
 }

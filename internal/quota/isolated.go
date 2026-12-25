@@ -58,9 +58,9 @@ type IsolatedCredentialError struct {
 func (e *IsolatedCredentialError) Error() string {
 	message := fmt.Sprintf("%s subscription login cannot be used for isolated dispatch: %s (%s)", e.Agent, e.Status, e.Reason)
 	if e.renewal != "" {
-		message += "; could not renew it on the host: " + e.renewal
+		message += ". Agent Layer could not renew it on the host: " + e.renewal
 	} else if e.IsAuthRequired() {
-		message += fmt.Sprintf("; sign in to %s on the host", e.Agent)
+		message += fmt.Sprintf(". Please sign in to %s on the host", e.Agent)
 	}
 	return message
 }
@@ -68,9 +68,7 @@ func (e *IsolatedCredentialError) Error() string {
 // Unwrap returns any underlying context cancellation or deadline cause.
 func (e *IsolatedCredentialError) Unwrap() error { return e.err }
 
-// IsAuthRequired reports whether the native client needs a new login. An
-// explicit no-reauth failure, such as a login method conflict, is not. Neither
-// is a renewal that could not finish.
+// IsAuthRequired reports whether the native client needs a new login.
 func (e *IsolatedCredentialError) IsAuthRequired() bool {
 	if e.reauth != nil {
 		return *e.reauth
@@ -78,24 +76,23 @@ func (e *IsolatedCredentialError) IsAuthRequired() bool {
 	return e.renewal == "" && failure{status: e.Status}.isAuth()
 }
 
-// isolatedRenewalTimeout bounds one renewal, including the wait for another
-// process renewing the same login.
-const isolatedRenewalTimeout = time.Minute
-
-// SelectIsolatedCredential locates the selected native client's subscription
-// login using Agent Layer's current credential resolution, validates that it is
-// usable and sufficiently fresh, and returns the minimum subscription login
-// material in memory with its path relative to a private home directory. A login
-// that is not fresh enough is renewed once on the host and selected again.
+// SelectIsolatedCredential returns the minimum login material for isolated
+// dispatch. If the access token expires too soon, renew once on the host and
+// repeat strict selection. Muse cannot renew its login.
 func SelectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest) (IsolatedCredential, error) {
+	if req.Agent == agentGrok && req.Project != nil {
+		req.Model = textFrom(req.Model, req.Project.Config.Agents.Grok.Model)
+	}
 	cred, fail := selectIsolatedCredential(ctx, req)
-	// Muse cannot renew a login, so an expired one needs a new sign-in.
 	if fail.reason == reasonAccessExpired && req.Agent != agentMuse {
 		if fail = renewIsolatedLogin(ctx, req); fail.status == "" {
 			cred, fail = selectIsolatedCredential(ctx, req)
 		}
-		if fail.reason == reasonAccessExpired || fail.reason == reasonTimeout {
-			fail.renewal = textFrom(fail.renewal, "no renewed login was returned; check network access and try again")
+		switch fail.reason {
+		case reasonAccessExpired:
+			fail.renewal = textFrom(fail.renewal, "no renewed login was returned. Check network access and try again")
+		case reasonTimeout:
+			fail.renewal = "renewal timed out"
 		}
 	}
 	ctxErr := ctx.Err()
@@ -103,33 +100,38 @@ func SelectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest
 		fail = contextFailure(ctx)
 	}
 	if fail.status != "" {
-		return IsolatedCredential{}, &IsolatedCredentialError{Agent: req.Agent, Status: fail.status, Reason: fail.reason, renewal: fail.renewal, reauth: fail.reauth, err: ctxErr}
+		return IsolatedCredential{}, &IsolatedCredentialError{
+			Agent: req.Agent, Status: fail.status, Reason: fail.reason,
+			renewal: fail.renewal, reauth: fail.reauth, err: ctxErr,
+		}
 	}
 	return cred, nil
 }
 
-// renewIsolatedLogin renews the host login the way a quota check does, except
-// that a login expires once it is too close to its expiry to launch with.
+func (req IsolatedCredentialRequest) now() time.Time {
+	if req.Now.IsZero() {
+		return time.Now()
+	}
+	return req.Now
+}
+
 func renewIsolatedLogin(ctx context.Context, req IsolatedCredentialRequest) failure {
-	ctx, cancel := context.WithTimeout(ctx, isolatedRenewalTimeout)
+	ctx, cancel := context.WithTimeout(ctx, time.Minute) // Includes waiting for the renewal lock.
 	defer cancel()
-	now := func() time.Time {
-		if req.Now.IsZero() {
-			return time.Now().Add(req.MinRemaining)
-		}
-		return req.Now.Add(req.MinRemaining)
-	}
-	source := Source{Agent: req.Agent, ConfiguredModel: req.Model}
-	if req.Agent == agentGrok {
-		source.ConfiguredModel = textFrom(req.Model, req.Project.Config.Agents.Grok.Model)
-	}
 	launch := Request{Project: req.Project, WorkDir: req.WorkDir, Env: req.Env}
+	source := Source{Agent: req.Agent, ConfiguredModel: req.Model}
 	auth, fail := loadCredential(ctx, launch, source)
-	switch {
-	case fail.status != "" && fail.reauth == nil:
-		return failure{status: statusCredentials, reason: reasonAccessExpired, renewal: "its login could not be read for renewal (" + fail.reason + ")"}
-	case fail.status == "" && auth.expired(now()): // Another process may have just renewed it.
-		_, fail = renewCredential(ctx, launch, source, auth, now)
+	if fail.status != "" {
+		if fail.reauth == nil {
+			fail.renewal = "could not read the host login"
+		}
+		return fail
+	}
+	// Another caller may have renewed it. Apply the launch margin only to
+	// the access token, since the refresh grant need only be valid now.
+	deadline := req.now().Add(req.MinRemaining)
+	if exp := jwtExpiry(auth.token); auth.expired(deadline) || exp != nil && !exp.After(deadline) {
+		_, fail = renewCredential(ctx, launch, source, auth, req.now)
 	}
 	return fail
 }
@@ -144,16 +146,9 @@ func selectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest
 	if config.UsesAPIKeyAuth(req.Project.Config, req.Agent) {
 		return IsolatedCredential{}, nonSubscription(reasonAPIKey)
 	}
-	now := req.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
+	now := req.now()
 	check := isolatedFreshness{now: now.UTC(), deadline: now.Add(req.MinRemaining)}
-	model := req.Model
-	if req.Agent == agentGrok {
-		model = textFrom(model, req.Project.Config.Agents.Grok.Model)
-	}
-	s := launchCredentialSource(req.Project, req.WorkDir, req.Env, req.Agent, model)
+	s := launchCredentialSource(req.Project, req.WorkDir, req.Env, req.Agent, req.Model)
 	switch req.Agent {
 	case agentClaude:
 		return isolatedClaude(ctx, s, check)

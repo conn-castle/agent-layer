@@ -35,9 +35,6 @@ const (
 	// SandboxIsolated runs the provider inside a hardened local Docker container.
 	SandboxIsolated = "isolated"
 
-	// Provider clients renew a login only inside their own window before expiry,
-	// so a margin longer than the shortest window would refuse logins that no
-	// client will renew yet. Claude, Codex, Antigravity and Grok renew at this one.
 	isolatedCredentialMinRemaining = 2 * time.Minute
 	isolatedDockerOpTimeout        = 30 * time.Second
 	isolatedCancelPollInterval     = 200 * time.Millisecond

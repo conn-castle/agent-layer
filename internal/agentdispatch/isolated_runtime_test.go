@@ -1530,6 +1530,31 @@ esac
 			}
 		})
 	}
+
+	// Failed renewals stop the worker before launch and keep secrets out of evidence.
+	store, client := filepath.Join(claudeDir, ".credentials.json"), filepath.Join(fakeDir, "claude")
+	const stale = `{"claudeAiOauth":{"accessToken":"secret-old","refreshToken":"secret-refresh","expiresAt":1}}`
+	writeTestFile(t, store, stale, 0o600)
+	writeExecutable(t, client, "#!/bin/sh\nread -r frame\necho $$ > \"$HOME/renew.pid\"\nexec sleep 60")
+	id := start("cancel renewal").ID
+	go func() { execDone <- RunWorker(root, id, strings.NewReader("\x01"), "dev") }()
+	pid := waitForProviderChildPID(t, filepath.Join(hostHome, "renew.pid"))
+	mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: id, Stdout: io.Discard, Env: env}))
+	require.ErrorContains(t, <-execDone, "cancelled")
+	waitForProviderProcessExit(t, pid)
+	require.Equal(t, stale, readTestFile(t, store))
+	for _, tc := range []struct{ script, message, kind string }{
+		{`echo secret-error; exit 1`, "could not renew", ""},
+		{`echo '{"claudeAiOauth":{"loginEnded":"time_limit"}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"`, "sign in to claude", FailureKindAuthRequired},
+	} {
+		writeExecutable(t, client, "#!/bin/sh\nread -r frame\n"+tc.script)
+		id := start("renew").ID
+		require.ErrorContains(t, RunWorker(root, id, strings.NewReader("\x01"), "dev"), tc.message)
+		failed, err := loadRunRecord(root, id)
+		mustNoErr(t, err)
+		require.Equal(t, tc.kind, failed.FailureKind)
+		require.NotContains(t, readTestFile(t, filepath.Join(filepathForRun(root, id), dispatchRunFile)), "secret-")
+	}
 }
 
 func TestIsolatedLiveDockerContract(t *testing.T) {
@@ -1912,89 +1937,3 @@ func main() {
 	fmt.Printf("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":%q,\"result\":%q}\n", sid, ans)
 }
 `
-
-// TestIsolatedLaunchRenewsHostLogin runs launches of one shared login against a
-// fake host client that renews it, refuses it, fails, or hangs.
-func TestIsolatedLaunchRenewsHostLogin(t *testing.T) {
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	project, err := config.LoadProjectConfig(root)
-	mustNoErr(t, err)
-	binDir := t.TempDir()
-	t.Setenv("PATH", testPath(binDir))
-	writeExecutable(t, filepath.Join(binDir, "claude"), `#!/bin/sh
-set -eu
-IFS= read -r frame
-store="$CLAUDE_CONFIG_DIR/.credentials.json"
-echo $$ >> "$HOME/clients"
-case "$AL_TEST_RENEWAL" in
-renew) sleep 0.2; cp "$HOME/renewed" "$store.next"; mv "$store.next" "$store" ;;
-refuse) printf '{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}' > "$store" ;;
-hang) exec sleep 60 ;;
-esac
-printf '%s\n' '{"type":"control_response","response":{"request_id":"models","subtype":"success","response":{"models":[{"value":"fixture-model"}]}}}'
-`)
-	login := func(token string, left time.Duration) string {
-		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"secret-refresh","expiresAt":%d}}`, token, time.Now().Add(left).UnixMilli())
-	}
-	for _, tc := range []struct {
-		name, client       string
-		left               time.Duration
-		launches, renewals int
-		token, kind, msg   string
-	}{
-		{name: "fresh", client: "renew", left: time.Hour, launches: 1, token: "secret-stored"},
-		{name: "expired", client: "renew", left: -time.Hour, launches: 1, renewals: 1, token: "secret-renewed"},
-		{name: "close to expiry", client: "renew", left: time.Minute, launches: 1, renewals: 1, token: "secret-renewed"},
-		{name: "two at once", client: "renew", left: -time.Hour, launches: 2, renewals: 1, token: "secret-renewed"},
-		{name: "needs sign-in", client: "refuse", left: -time.Hour, launches: 1, renewals: 1, kind: FailureKindAuthRequired, msg: "sign in to claude"},
-		{name: "unfinished", client: "offline", left: -time.Hour, launches: 1, renewals: 1, msg: "could not renew it on the host"},
-		{name: "cancelled", client: "hang", left: -time.Hour, launches: 1, renewals: 1, msg: "cancelled before provider launch"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			clients, store := filepath.Join(home, "clients"), filepath.Join(home, ".claude", ".credentials.json")
-			writeTestFile(t, store, login("secret-stored", tc.left), 0o600)
-			writeTestFile(t, filepath.Join(home, "renewed"), login("secret-renewed", 8*time.Hour), 0o600)
-			env := []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Dir(store), "PATH=" + os.Getenv("PATH"), "AL_TEST_RENEWAL=" + tc.client}
-			var launches sync.WaitGroup
-			for range tc.launches {
-				run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
-				mustNoErr(t, err)
-				session, err := reserveSession(root, run, testDispatchSessionRetention)
-				mustNoErr(t, err)
-				launches.Go(func() {
-					cred, err := selectIsolatedRunCredential(root, run.Record.ID, AgentClaude, project, root, env, "")
-					require.Contains(t, string(cred.Bytes()), tc.token)
-					require.NotContains(t, string(cred.Bytes()), "secret-refresh")
-					if tc.token != "" {
-						mustNoErr(t, err)
-						return
-					}
-					require.ErrorContains(t, err, tc.msg)
-					_ = finishDispatchFailure(dispatchExecution{Root: root, Project: project, Run: run, Session: session, Mode: dispatchModeFresh}, err)
-					raw, err := os.ReadFile(filepath.Join(run.Dir, dispatchRunFile))
-					mustNoErr(t, err)
-					require.NotContains(t, string(raw), "secret-")
-					record, err := loadRunRecord(root, run.Record.ID)
-					mustNoErr(t, err)
-					require.Equal(t, tc.kind, record.FailureKind)
-				})
-				if tc.client == "hang" {
-					waitForTestPath(t, clients)
-					mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: run.Record.ID, Stdout: io.Discard, Env: env}))
-				}
-			}
-			launches.Wait()
-			pids, _ := os.ReadFile(clients) // #nosec G304 -- fixture path in t.TempDir.
-			require.Len(t, strings.Fields(string(pids)), tc.renewals)
-			if tc.client == "hang" {
-				pid, err := strconv.Atoi(strings.TrimSpace(string(pids)))
-				mustNoErr(t, err)
-				require.ErrorIs(t, syscall.Kill(pid, 0), syscall.ESRCH)
-				after, err := os.ReadFile(store) // #nosec G304 -- fixture path in t.TempDir.
-				mustNoErr(t, err)
-				require.Contains(t, string(after), "secret-refresh")
-			}
-		})
-	}
-}

@@ -444,29 +444,21 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
 
 ### Login renewal
 
-A subscription login must stay valid for at least two more minutes when an
-isolated run launches. If it will not, Agent Layer first renews it on the host
-by running that agent's own CLI, which must be installed on the host, and then
-selects the login again. This is the same renewal that `al dispatch quota` uses,
-and it sends no model prompt. A login that is still valid for longer is used
-without running the CLI.
+If a subscription access token has expired or has two minutes or less left,
+Agent Layer runs the host's Claude, Codex, Antigravity or Grok CLI once and
+checks the login again. Fresher tokens need no host CLI. Launches share the
+renewal lock with `al dispatch quota` and allow up to one minute for renewal,
+including the lock wait. Renewal sends no prompt, rejects a known account
+change and adds no fallback to another login or an API key.
 
-- Launches and quota checks that share a login take turns, so one renewal
-  serves all of them. A launch waits at most one minute.
-- Renewal adds no fallback. The login is selected by the same rules before and
-  after it, an API key is never used instead, and a renewal that returns a
-  different known account is refused.
-- If the provider refuses the login, the run fails with `failure_kind`
-  `auth_required`. Sign in on the host and start again.
-- If renewal could not finish, for example because of a timeout, a network
-  failure or a missing CLI, the error gives the reason and `failure_kind` is
-  not set. This does not mean that you need to sign in again.
+If the provider refuses the login, the run fails with `auth_required`. Sign in
+again on the host. If renewal cannot finish, check the host CLI and network
+and retry. The error leaves `failure_kind` unset.
 
-Claude, Codex, Antigravity and Grok logins can be renewed. Muse logins cannot:
-Muse 1.5.1 never exchanges a refresh token and asks for a new sign-in when its
-access token is refused. A Muse login whose stored expiry is too close fails
-with `auth_required`. Muse usually stores no expiry, so such a login is used as
-is, and the provider decides whether it still works.
+Muse 1.5.1 sends the expired access token even with a refresh token on file
+and requests sign-in instead of refreshing it. A known expiry within the
+launch window requires sign-in. Muse's usual file login has no stored expiry
+or refresh token, so the provider checks it at launch.
 
 ### What the provider can access
 

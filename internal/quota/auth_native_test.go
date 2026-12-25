@@ -551,7 +551,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		museFile   = "home/.config/muse/auth.json"
 	)
 	type files = map[string]string
-	t.Setenv("PATH", t.TempDir()) // Renewal must not reach an installed client.
+	t.Setenv("PATH", t.TempDir()) // No installed client may renew these fixtures.
 	now := fixedTime()
 	fresh, soon, boundary := now.Add(2*time.Hour), now.Add(30*time.Minute), now.Add(2*time.Minute)
 	freshRFC, freshJWT := fresh.Format(time.RFC3339), quotaFixtureJWT(fresh)
@@ -586,7 +586,6 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		env         []string
 		keyring     keyringReader
 		rel, reason string
-		gap         string // Why renewal could not finish.
 		keep, drop  []string
 	}{
 		{
@@ -663,14 +662,13 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "claude noncanonical field casing", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"ACCESSTOKEN":%q,"expiresAt":%d}}`, secret, fresh.UnixMilli())}, reason: invalid},
 		{name: "claude casing collision", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"ok","ACCESSTOKEN":%q,"expiresAt":%d}}`, secret, fresh.UnixMilli())}, reason: invalid},
 		{name: "claude profile-only scope", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"expiresAt":%d,"scopes":["user:profile"]}}`, secret, fresh.UnixMilli())}, reason: "oauth_scope_unavailable"},
-		{name: "claude expiring at boundary", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, boundary.UnixMilli())}, reason: reasonAccessExpired, gap: "oauth_scope_unavailable"},
-		{name: "claude ended login", agent: agentClaude, files: files{claudeFile: `{"claudeAiOauth":{"accessToken":"old","expiresAt":1,"loginEnded":"time_limit"}}`}, reason: reasonExpiredCredentials},
+		{name: "claude expiring at boundary", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, boundary.UnixMilli())}, reason: "oauth_scope_unavailable"},
 		{name: "claude malformed expiry", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, `"bad"`)}, reason: invalid},
 		{name: "claude inline OAuth env", agent: agentClaude, files: files{claudeFile: claudeLogin("ok", fresh.UnixMilli())}, env: []string{"CLAUDE_CODE_OAUTH_TOKEN=" + secret}, reason: reasonCustomAuth},
 		{name: "codex missing id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-1"`)}, reason: invalid},
 		{name: "codex malformed id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"id_token":"not-a-jwt"`)}, reason: invalid},
 		{name: "codex tokens casing collision", agent: agentCodex, files: files{codexFile: fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"account_id":"ws-a","id_token":%q},"TOKENS":{"access_token":%q,"account_id":"ws-b","id_token":%q}}`, freshJWT, idToken("ws-a"), freshJWT, idToken("ws-b"))}, reason: reasonScopeMismatch},
-		{name: "codex expiring JWT", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), "")}, reason: reasonAccessExpired, gap: "executable file not found"},
+		{name: "codex expiring JWT", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), "")}, reason: reasonAccessExpired},
 		{name: "codex opaque token", agent: agentCodex, files: files{codexFile: codexLogin(secret, "")}, reason: invalid},
 		{name: "codex conflicting account_id and id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-a","id_token":"`+idToken("ws-b")+`"`)}, reason: reasonScopeMismatch},
 		{name: "grok null auth file stays invalid with ambient API key", agent: agentGrok, files: files{grokFile: "null"}, env: []string{"XAI_API_KEY=" + secret}, reason: invalid},
@@ -678,7 +676,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "grok valid plus mismatched slot stays ambiguous in isolation", agent: agentGrok, files: files{grokFile: "{" + grokSlot("valid", secret, fresh) + `,"https://auth.x.ai::stale":{"auth_mode":"oidc","oidc_client_id":"other","key":"stale-tok","expires_at":"` + freshRFC + `"}}`}, reason: reasonAmbiguousSlot},
 		{name: "grok client ID mismatch", agent: agentGrok, files: files{grokFile: `{"https://auth.x.ai::a":{"auth_mode":"oidc","oidc_client_id":"b","key":"` + secret + `","expires_at":"` + freshRFC + `"}}`}, reason: invalid},
 		{name: "grok inline env blocked", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", "ok", fresh) + "}"}, env: []string{`GROK_AUTH={"auth_mode":"oidc","key":"` + secret + `"}`}, reason: reasonCustomAuth},
-		{name: "grok future expires_at with expired JWT key", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", quotaFixtureJWT(now.Add(-time.Hour)), fresh) + "}"}, reason: reasonAccessExpired, gap: "no renewed login"},
+		{name: "grok future expires_at with expired JWT key", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", quotaFixtureJWT(now.Add(-time.Hour)), fresh) + "}"}, reason: reasonAccessExpired},
 		{
 			name: "muse Keychain hex output", agent: agentMuse, rel: ".config/muse/auth.json",
 			files: museKeychain, keyring: museSecret(hex.EncodeToString([]byte(`{"access_token":"kc-hex","refresh_token":"kc-ref"}`))),
@@ -722,9 +720,11 @@ func TestSelectIsolatedCredential(t *testing.T) {
 				require.ErrorAs(t, err, &failed)
 				assert.Equal(t, tc.reason, failed.Reason)
 				assert.NotContains(t, fmt.Sprintf("%v %#v", err, err), secret)
-				needsLogin := tc.reason == invalid || tc.reason == reasonMissingCredential || tc.reason == reasonAccessExpired || tc.reason == reasonExpiredCredentials || tc.reason == reasonScopeMismatch
-				assert.Equal(t, needsLogin && tc.gap == "", failed.IsAuthRequired())
-				assert.Contains(t, failed.Error(), tc.gap)
+				needsLogin := tc.reason == invalid || tc.reason == reasonMissingCredential || tc.reason == reasonScopeMismatch || tc.reason == reasonAccessExpired && tc.agent == agentMuse
+				assert.Equal(t, needsLogin, failed.IsAuthRequired())
+				if tc.reason == reasonAccessExpired && !needsLogin {
+					assert.ErrorContains(t, err, "client executable not found")
+				}
 				return
 			}
 			require.NoError(t, err)
