@@ -549,7 +549,8 @@ func TestQuotaKeyringLockUsesOSUserHome(t *testing.T) {
 
 	osUserHome = func() string { return filepath.Join(fakeUserHome, "nonexistent") }
 	assert.Nil(t, s.native(existingDirOrFallback(missingCodexHome, osUserLockDir()), codexHomeEnv, missingCodexHome))
-	agy, _, _, _ = antigravityCredential(t.Context(), s)
+	agy, _, _, fail = antigravityCredential(t.Context(), s)
+	require.Empty(t, fail.status)
 	assert.Equal(t, requestHome, agy.native.lockDir)
 }
 
