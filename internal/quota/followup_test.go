@@ -887,7 +887,7 @@ func TestQuotaAntigravityNullTimestampsAndGroupMembershipOrder(t *testing.T) {
 }
 
 func TestQuotaClaudeUnverifiedAccountOnlyIdentityUnset(t *testing.T) {
-	auth, fail := parseClaudeCredential([]byte(`{"claudeAiOauth":{"accessToken":"fixture-token","accountUuid":"acct-1","subscriptionType":"max"}}`), claudeProfileScope)
+	auth, fail := parseClaudeCredential([]byte(`{"claudeAiOauth":{"accessToken":"fixture-token","accountUuid":"acct-1","subscriptionType":"max"}}`))
 	require.Empty(t, fail.status)
 	require.NotNil(t, auth.identity)
 	assert.Empty(t, auth.identity.ID)

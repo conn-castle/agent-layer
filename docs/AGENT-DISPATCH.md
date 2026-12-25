@@ -446,14 +446,16 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
 
 A subscription login must stay valid for at least two more minutes when an
 isolated run launches. If it will not, Agent Layer first renews it on the host
-by running that agent's own CLI, which must be installed on the host. This uses
-the same renewal as `al dispatch quota` and sends no
-model prompt. A login that is still valid for longer is used without running
-the CLI.
+by running that agent's own CLI, which must be installed on the host, and then
+selects the login again. This is the same renewal that `al dispatch quota` uses,
+and it sends no model prompt. A login that is still valid for longer is used
+without running the CLI.
 
 - Launches and quota checks that share a login take turns, so one renewal
   serves all of them. A launch waits at most one minute.
-- Agent Layer never switches to another account, another login or an API key.
+- Renewal adds no fallback. The login is selected by the same rules before and
+  after it, an API key is never used instead, and a renewal that returns a
+  different known account is refused.
 - If the provider refuses the login, the run fails with `failure_kind`
   `auth_required`. Sign in on the host and start again.
 - If renewal could not finish, for example because of a timeout, a network
@@ -462,10 +464,9 @@ the CLI.
 
 Claude, Codex, Antigravity and Grok logins can be renewed. Muse logins cannot:
 Muse 1.5.1 never exchanges a refresh token and asks for a new sign-in when its
-access token is refused. A Muse login stored with an expiry fails with
-`auth_required` once Muse confirms that the provider refuses it. Muse usually
-stores no expiry, so such a login is used as is, and the provider decides
-whether it still works.
+access token is refused. A Muse login whose stored expiry is too close fails
+with `auth_required`. Muse usually stores no expiry, so such a login is used as
+is, and the provider decides whether it still works.
 
 ### What the provider can access
 

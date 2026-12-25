@@ -41,7 +41,6 @@ const (
 	keyringUnavailable       = "credential_store_unavailable"
 	credentialStoreFile      = "file"
 	credentialStoreKeychain  = "keychain"
-	credentialStoreKeyring   = "keyring"
 	credentialStoreAuto      = "auto"
 	keyringServiceAttr       = "service"
 	keyringUsernameAttr      = "username"
@@ -64,9 +63,6 @@ type credential struct {
 	modelAuth      map[string]string
 	useCredits     *bool
 	native         *nativeCredential
-	isolated       IsolatedCredential // Projected from this same read for an isolated Source.
-	fallback       int                // How many preferred stores had no login before this one.
-	grokClient     string             // The Grok client whose slot holds an isolated login.
 }
 
 func (c credential) expired(now time.Time) bool {
@@ -131,7 +127,6 @@ type credentialSource struct {
 	root, workspaceRoot, workDir, file, model string
 	env                                       []string
 	config                                    map[string]any
-	selected                                  *credential // The login an isolated launch is renewing.
 }
 
 // Replaced in tests.
@@ -170,18 +165,16 @@ func loadCredential(ctx context.Context, req Request, source Source) (credential
 	}
 	var auth credential
 	var fail failure
-	switch {
-	case source.isolated != nil:
-		auth, fail = source.isolated.load(ctx, s, source.Agent)
-	case source.Agent == agentCodex:
+	switch source.Agent {
+	case agentCodex:
 		auth, _, fail = codexCredential(ctx, s)
-	case source.Agent == agentClaude:
+	case agentClaude:
 		auth, fail = claudeCredential(ctx, s)
-	case source.Agent == agentGrok:
+	case agentGrok:
 		auth, fail = grokCredential(s, grokFileCredential)
-	case source.Agent == agentAntigravity:
+	case agentAntigravity:
 		auth, _, _, fail = antigravityCredential(ctx, s)
-	case source.Agent == agentMuse:
+	case agentMuse:
 		auth, fail = museCredential(s, runtime.GOOS == platformDarwin)
 	}
 	if ctx.Err() != nil {
@@ -203,14 +196,6 @@ func (s credentialSource) has(names ...string) bool {
 		}
 	}
 	return false
-}
-
-// searches reports whether a search for the login may reach the store that
-// comes after this many preferred ones. Renewing an isolated launch's login
-// stops at the store it came from, because a later one holds another login. An
-// earlier one stays allowed: a client can move a login it renews there.
-func (s credentialSource) searches(fallback int) bool {
-	return s.selected == nil || fallback <= s.selected.fallback
 }
 
 func (s credentialSource) enabledFlag(names ...string) bool {
@@ -430,10 +415,7 @@ func codexCredential(ctx context.Context, s credentialSource) (credential, []byt
 	if fail.status != "" {
 		return credential{}, nil, fail
 	}
-	if settings.store == credentialStoreAuto && !s.searches(1) {
-		settings.store = credentialStoreKeyring
-	}
-	raw, fallback, fail := codexStoredCredential(ctx, settings, codexKeyringRead)
+	raw, fail := codexStoredCredential(ctx, settings, codexKeyringRead)
 	if fail.status != "" {
 		return credential{}, nil, fail
 	}
@@ -449,10 +431,10 @@ func codexCredential(ctx context.Context, s credentialSource) (credential, []byt
 		return credential{}, nil, failure{status: statusCredentials, reason: "credential_workspace_mismatch", reauth: ptr(true)}
 	}
 	lockDir := settings.home
-	if settings.store == credentialStoreKeyring || settings.store == credentialStoreAuto {
+	if settings.store == "keyring" || settings.store == credentialStoreAuto {
 		lockDir = existingDirOrFallback(lockDir, osUserLockDir())
 	}
-	auth.native, auth.fallback = s.native(lockDir, codexHomeEnv, settings.home), fallback
+	auth.native = s.native(lockDir, codexHomeEnv, settings.home)
 	return auth, raw, failure{}
 }
 
@@ -784,14 +766,12 @@ func codexTrustLevel(projects map[string]any, dir string) string {
 	return matched
 }
 
-// codexStoredCredential also returns how many preferred stores had no login.
-func codexStoredCredential(ctx context.Context, settings codexSettings, read keyringReader) ([]byte, int, failure) {
+func codexStoredCredential(ctx context.Context, settings codexSettings, read keyringReader) ([]byte, failure) {
 	home := settings.home
 	switch settings.store {
 	case "", credentialStoreFile:
-		raw, fail := credentialFile(filepath.Join(home, authFilename))
-		return raw, 0, fail
-	case credentialStoreKeyring, credentialStoreAuto:
+		return credentialFile(filepath.Join(home, authFilename))
+	case "keyring", credentialStoreAuto:
 		var raw []byte
 		var fail failure
 		if settings.vault {
@@ -800,20 +780,19 @@ func codexStoredCredential(ctx context.Context, settings codexSettings, read key
 			raw, fail = read(ctx, "Codex Auth", codexKeyringAccount(home, "cli"))
 		}
 		if ctx.Err() != nil {
-			return nil, 0, contextFailure(ctx)
+			return nil, contextFailure(ctx)
 		}
 		if fail.status == "" {
-			return raw, 0, failure{}
+			return raw, failure{}
 		}
 		if settings.store == credentialStoreAuto && fail.reason == reasonMissingCredential {
-			raw, fail = credentialFile(filepath.Join(home, authFilename))
-			return raw, 1, fail
+			return credentialFile(filepath.Join(home, authFilename))
 		}
 		// Our helper cannot establish that Codex itself could not open an
 		// inaccessible store. Falling back here could report an older login.
-		return nil, 0, fail
+		return nil, fail
 	default:
-		return nil, 0, unsupportedAuth(keyringUnavailable)
+		return nil, unsupportedAuth(keyringUnavailable)
 	}
 }
 

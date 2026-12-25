@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,7 +22,7 @@ import (
 const renewalHarness = `#!/bin/sh
 set -eu
 case "${0##*/}" in
-  grok) [ "$*" = '--no-auto-update models' ]; [ -z "${XAI_API_KEY:-}" ]; store="$GROK_AUTH_PATH" ;;
+  grok) [ "$*" = '--no-auto-update models' ]; store="$GROK_AUTH_PATH" ;;
   agy)
     store="${1#--gemini_dir=}/antigravity-cli/antigravity-oauth-token"
     if [ "$2" = login ]; then
@@ -54,8 +53,8 @@ case "${0##*/}" in
 esac
 [ "$store" = "$AL_TEST_QUOTA_STORE" ]
 printf x >> "$AL_TEST_QUOTA_ATTEMPTS"
-if [ -n "${AL_TEST_CLIENT_ERROR:-}" ]; then
-  printf '%s\n' "$AL_TEST_CLIENT_ERROR" >&2
+if [ -n "${AL_TEST_AGY_MODELS:-}" ]; then
+  printf '%s\n' "$AL_TEST_AGY_MODELS" >&2
   exit 1
 fi
 if [ -n "${AL_TEST_QUOTA_ERROR:-}" ]; then
@@ -64,7 +63,7 @@ if [ -n "${AL_TEST_QUOTA_ERROR:-}" ]; then
   exit 0
 fi
 if [ "${AL_TEST_QUOTA_REMOVE:-}" = yes ]; then
-  rm "$store${AL_TEST_QUOTA_REMOVE_SUFFIX:-}"
+  rm "$store"
   sleep "${AL_TEST_QUOTA_SLEEP:-0}"
   exit 0
 fi
@@ -140,7 +139,7 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 		{agentClaude, agentClaude, ".claude-config/.credentials.json", claudeLogin("stale", old), claudeLogin("stale", soon), claudeLogin(fakeToken, fresh), fakeToken},
 		{agentCodex, agentCodex, ".codex/auth.json", codexLogin(old), codexLogin(soon), codexLogin(fresh), quotaFixtureJWT(fresh)},
 		{agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", agyLogin("stale", old), agyLogin("stale", soon), agyLogin(fakeToken, fresh), fakeToken},
-		{agentMuse, agentMuse, ".config/muse/auth.json", museLogin("stale", old), museLogin("stale", soon), museLogin(fakeToken, fresh), fakeToken},
+		{agentMuse, agentMuse, ".config/muse/auth.json", museLogin("stale", old), "", museLogin(fakeToken, fresh), fakeToken},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			req, attempts := renewalTestRequest(t, tc.agent, tc.binary, tc.relative, tc.stale, tc.ready)
@@ -175,28 +174,30 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "x", string(count))
 
-			// Isolated launches use a fresh login as is, and share one renewal of
-			// an expired login with each other and with a quota check.
-			login := IsolatedCredentialRequest{Agent: tc.agent, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, MinRemaining: 2 * time.Minute, Now: fixedTime()}
-			selectRenewed := func() {
-				cred, err := SelectIsolatedCredential(t.Context(), login)
-				assert.NoError(t, err)
-				assert.Contains(t, string(cred.Bytes()), tc.token)
-				assert.NotContains(t, string(cred.Bytes()), "fixture-refresh")
+			// Isolated launches use a fresh login as is, and share one renewal of an
+			// expired login with each other and with a quota check. Muse cannot renew.
+			if tc.agent != agentMuse {
+				login := IsolatedCredentialRequest{Agent: tc.agent, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, MinRemaining: 2 * time.Minute, Now: fixedTime()}
+				selectRenewed := func() {
+					cred, err := SelectIsolatedCredential(t.Context(), login)
+					assert.NoError(t, err)
+					assert.Contains(t, string(cred.Bytes()), tc.token)
+					assert.NotContains(t, string(cred.Bytes()), "fixture-refresh")
+				}
+				selectRenewed()
+				writeFixture(t, detached.Sources[0].File, tc.stale)
+				var launches sync.WaitGroup
+				launches.Go(selectRenewed)
+				launches.Go(selectRenewed)
+				launches.Go(func() { assert.Equal(t, ResponseComplete, query(t.Context(), req, h).Status) })
+				launches.Wait()
+				// An unexpired login that cannot outlive the margin is also renewed.
+				writeFixture(t, detached.Sources[0].File, tc.closing)
+				selectRenewed()
+				count, err = os.ReadFile(attempts) // #nosec G304 -- fixture path in t.TempDir.
+				require.NoError(t, err)
+				assert.Equal(t, "xxx", string(count))
 			}
-			selectRenewed()
-			writeFixture(t, detached.Sources[0].File, tc.stale)
-			var launches sync.WaitGroup
-			launches.Go(selectRenewed)
-			launches.Go(selectRenewed)
-			launches.Go(func() { assert.Equal(t, ResponseComplete, query(t.Context(), req, h).Status) })
-			launches.Wait()
-			// An unexpired login that cannot outlive the margin is also renewed.
-			writeFixture(t, detached.Sources[0].File, tc.closing)
-			selectRenewed()
-			count, err = os.ReadFile(attempts) // #nosec G304 -- fixture path in t.TempDir.
-			require.NoError(t, err)
-			assert.Equal(t, "xxx", string(count))
 
 			writeFixture(t, detached.Sources[0].File, strings.Replace(tc.ready, "fixture-refresh", "", 1))
 			out = query(t.Context(), detached, h)
@@ -247,12 +248,14 @@ func TestQuotaCodexFailedRenewalRequiresLogin(t *testing.T) {
 func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
 	stale := fmt.Sprintf(`{"https://auth.x.ai::public-client":{"key":"stale","auth_mode":"oidc","refresh_token":"fixture-refresh","expires_at":%q}}`,
 		fixedTime().Add(-time.Hour).Format(time.RFC3339))
-	req, attempts := renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
-	req.Project.Env["AL_TEST_QUOTA_REMOVE"] = "yes"
-	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+	for _, apiKey := range []string{"", "key"} { // An API key is not the login that was renewed.
+		req, attempts := renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
+		req.Project.Env["AL_TEST_QUOTA_REMOVE"], req.Project.Env["XAI_API_KEY"] = "yes", apiKey
+		assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+	}
 
 	// Grok exits 0 and keeps its login during an outage, which is no verdict.
-	req, _ = renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
+	req, _ := renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
 	req.Project.Env["AL_TEST_QUOTA_ERROR"] = "You are not authenticated."
 	assertInconclusiveRenewal(t, t.Context(), req, false)
 
@@ -262,96 +265,6 @@ func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
 	req, _ = renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
 	req.Project.Env["AL_TEST_QUOTA_REMOVE"], req.Project.Env["AL_TEST_QUOTA_SLEEP"] = "yes", "0.5"
 	assertInconclusiveRenewal(t, t.Context(), req, true)
-}
-
-// Renewing an isolated launch's login never turns to another login, whatever
-// else the host could use once the selected one is gone.
-func TestIsolatedRenewalKeepsSelectedLogin(t *testing.T) {
-	old, fresh := fixedTime().Add(-time.Hour), fixedTime().Add(time.Hour)
-	jwt := func(claims string) string { return "a." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".b" }
-	claude := func(at time.Time) string {
-		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"claude-%d","refreshToken":"ref","expiresAt":%d}}`, at.Unix(), at.UnixMilli())
-	}
-	codex := func(at time.Time, workspace string) string {
-		return fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"id_token":%q,"refresh_token":"ref"}}`,
-			quotaFixtureJWT(at), jwt(`{"https://api.openai.com/auth":{"chatgpt_account_id":"`+workspace+`"}}`))
-	}
-	agy := func(at time.Time) string {
-		return fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":"agy-%d","refresh_token":"ref","expiry":%q}}`, at.Unix(), at.Format(time.RFC3339))
-	}
-	grok := func(slots string, at time.Time) string { // One login per slot.
-		login := fmt.Sprintf(`":{"key":"grok-%d","auth_mode":"oidc","refresh_token":"ref","expires_at":%q}`, at.Unix(), at.Format(time.RFC3339))
-		return `{"` + strings.ReplaceAll(slots, " ", login+`,"`) + login + "}"
-	}
-	const grokFile, locked = ".grok-config/auth.json", "locked"
-	const claudeFile, codexFile, agyFile = ".claude-config/.credentials.json", ".codex/auth.json", ".agy/antigravity-cli/antigravity-oauth-token"
-	claudeDone := `{"type":"control_response","response":{"request_id":"models","subtype":"success","response":{"models":[{"value":"m"}]}}}`
-	for _, tc := range []struct {
-		name, agent, binary, file, stored, renewed string
-		keyring                                    [2]string // Before and after the client runs.
-		early                                      bool      // The keyring changes before the client can run.
-		env                                        map[string]string
-		reason                                     string
-	}{
-		{name: "grok slot removed with an API key set", agent: agentGrok, binary: agentGrok, file: grokFile, stored: grok("https://auth.x.ai::cli https://other.test::x", old),
-			renewed: grok("https://other.test::x", old), env: map[string]string{"XAI_API_KEY": "key"}, reason: reasonExpiredCredentials},
-		{name: "grok slot of another client", agent: agentGrok, binary: agentGrok, file: grokFile, stored: grok("https://auth.x.ai::cli", old),
-			renewed: grok("https://auth.x.ai::new", fresh), reason: reasonExpiredCredentials},
-		{name: "antigravity unified file removed", agent: agentAntigravity, binary: "agy", file: agyFile, stored: agy(fresh),
-			env: map[string]string{"AL_TEST_QUOTA_REMOVE": "yes", "AL_TEST_QUOTA_REMOVE_SUFFIX": "-unified"}, reason: reasonExpiredCredentials},
-		{name: "antigravity legacy file removed with the keyring locked", agent: agentAntigravity, binary: "agy", file: agyFile, stored: agy(old),
-			keyring: [2]string{locked, locked}, env: map[string]string{"AL_TEST_QUOTA_REMOVE": "yes"}, reason: reasonExpiredCredentials},
-		{name: "claude Keychain locked", agent: agentClaude, binary: agentClaude, file: claudeFile, stored: claude(fresh),
-			keyring: [2]string{claude(old), locked}, env: map[string]string{"AL_TEST_QUOTA_ERROR": claudeDone}, reason: keyringUnavailable},
-		{name: "claude Keychain login removed before renewal", agent: agentClaude, binary: agentClaude, file: claudeFile, stored: claude(fresh),
-			keyring: [2]string{claude(old), ""}, early: true, reason: reasonExpiredCredentials},
-		{name: "claude Keychain login removed", agent: agentClaude, binary: agentClaude, file: claudeFile, stored: claude(fresh),
-			keyring: [2]string{claude(old), ""}, env: map[string]string{"AL_TEST_QUOTA_ERROR": claudeDone}, reason: reasonExpiredCredentials},
-		{name: "claude file login moved to the Keychain", agent: agentClaude, binary: agentClaude, file: claudeFile, stored: claude(old),
-			keyring: [2]string{"", claude(fresh)}, env: map[string]string{"AL_TEST_QUOTA_ERROR": claudeDone}},
-		{name: "codex keyring login removed", agent: agentCodex, binary: agentCodex, file: codexFile, stored: `{"auth_mode":"apikey","OPENAI_API_KEY":"key"}`,
-			keyring: [2]string{codex(old, "a"), ""}, env: map[string]string{"AL_TEST_QUOTA_ERROR": `{"id":2,"result":{"account":{"type":"chatgpt"}}}`}, reason: reasonExpiredCredentials},
-		{name: "codex workspace changed", agent: agentCodex, binary: agentCodex, file: codexFile, stored: codex(old, "a"), renewed: codex(fresh, "b"), reason: reasonScopeMismatch},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req, attempts := renewalTestRequest(t, tc.agent, tc.binary, tc.file, tc.stored, tc.renewed)
-			maps.Copy(req.Project.Env, tc.env)
-			writeFixture(t, filepath.Join(req.WorkDir, ".codex/config.toml"), `cli_auth_credentials_store = "auto"`)
-			if suffix := tc.env["AL_TEST_QUOTA_REMOVE_SUFFIX"]; suffix != "" {
-				writeFixture(t, filepath.Join(req.WorkDir, tc.file+suffix), agy(old))
-			}
-			read := false
-			isolateCredentialSeams(t, func(context.Context, string, string) ([]byte, failure) {
-				raw := tc.keyring[0]
-				if _, err := os.Stat(attempts); err == nil || tc.early && read {
-					raw = tc.keyring[1]
-				}
-				read = true
-				switch raw {
-				case "":
-					return nil, missingCredentials()
-				case locked:
-					return nil, unsupportedAuth(keyringUnavailable)
-				}
-				return []byte(raw), failure{}
-			})
-			cred, err := SelectIsolatedCredential(t.Context(), IsolatedCredentialRequest{Agent: tc.agent, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, Now: fixedTime()})
-			if _, statErr := os.Stat(attempts); tc.early {
-				assert.ErrorIs(t, statErr, os.ErrNotExist)
-			} else {
-				assert.NoError(t, statErr)
-			}
-			if tc.reason == "" {
-				require.NoError(t, err)
-				assert.Contains(t, string(cred.Bytes()), fmt.Sprintf("claude-%d", fresh.Unix()))
-				return
-			}
-			var failed *IsolatedCredentialError
-			require.ErrorAs(t, err, &failed)
-			assert.Equal(t, tc.reason, failed.Reason)
-			assert.Equal(t, tc.reason == reasonExpiredCredentials, failed.IsAuthRequired())
-		})
-	}
 }
 
 func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
@@ -386,7 +299,7 @@ func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
 	auth := credential{token: "stale", expires: ptr(fixedTime().Add(-time.Hour)), refreshable: true,
 		refreshExpires: ptr(fixedTime().Add(24 * time.Hour)), native: &nativeCredential{lockDir: filepath.Join(t.TempDir(), "missing")}}
 	_, fail := renewCredential(t.Context(), Request{}, Source{Agent: agentClaude}, auth, fixedTime)
-	assert.Equal(t, failure{status: statusCredentials, reason: reasonAccessExpired, renewal: "its credential store could not be locked"}, fail)
+	assert.Equal(t, failure{status: statusCredentials, reason: reasonAccessExpired}, fail)
 
 	req, _ = renewalTestRequest(t, agentClaude, "missing-binary", store, stale, stale)
 	t.Setenv("PATH", t.TempDir())
@@ -457,7 +370,7 @@ func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
 				t.Cleanup(func() { antigravityKeyringRead = orig })
 			}
 			req, attempts := renewalTestRequest(t, agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", stale, stale)
-			req.Project.Env["AL_TEST_CLIENT_ERROR"], req.Project.Env["AL_TEST_AGY_STATUS"] = tc.models, tc.status
+			req.Project.Env["AL_TEST_AGY_MODELS"], req.Project.Env["AL_TEST_AGY_STATUS"] = tc.models, tc.status
 			if tc.statusRemove {
 				req.Project.Env["AL_TEST_AGY_STATUS_REMOVE"] = "yes"
 			}
@@ -471,16 +384,6 @@ func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
 			assertInconclusiveRenewal(t, t.Context(), req, tc.retryable)
 		})
 	}
-}
-
-// Muse cannot exchange a refresh token, but it reports a login the provider refused.
-func TestQuotaMuseRenewalVerdicts(t *testing.T) {
-	stale := `{"providers":{"meta":{"mechanism":"oauth","access_token":"stale","refresh_token":"fixture-refresh","expires_at":1000}}}`
-	req, attempts := renewalTestRequest(t, agentMuse, agentMuse, ".config/muse/auth.json", stale, stale)
-	req.Project.Env["AL_TEST_CLIENT_ERROR"] = "muse usage: usage refresh failed (credential_rejected)"
-	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
-	req.Project.Env["AL_TEST_CLIENT_ERROR"] = "muse usage: usage refresh failed (transient)"
-	assertInconclusiveRenewal(t, t.Context(), req, true)
 }
 
 func assertFailedRenewal(t *testing.T, req Request, attempts, reason string) Result {
@@ -623,7 +526,7 @@ func TestQuotaClaudeRenewalRejectsAccountRotationWithoutOrg(t *testing.T) {
 	assert.Equal(t, "credential_scope_mismatch", errFail.reason)
 }
 
-func TestQuotaCodexKeyringLockFallbackUsesOSUserHome(t *testing.T) {
+func TestQuotaKeyringLockUsesOSUserHome(t *testing.T) {
 	realOSUserHome := osUserHome
 	t.Cleanup(func() { osUserHome = realOSUserHome })
 	fakeUserHome := t.TempDir()
@@ -636,6 +539,13 @@ func TestQuotaCodexKeyringLockFallbackUsesOSUserHome(t *testing.T) {
 	native := s.native(lockDir, codexHomeEnv, missingCodexHome)
 	require.NotNil(t, native)
 	assert.Equal(t, fakeUserHome, native.lockDir)
+
+	isolateCredentialSeams(t, func(context.Context, string, string) ([]byte, failure) {
+		return []byte(`{"auth_method":"consumer","token":{"access_token":"agy","refresh_token":"ref"}}`), failure{}
+	})
+	agy, _, _, fail := antigravityCredential(t.Context(), s)
+	require.Empty(t, fail.status)
+	assert.Equal(t, fakeUserHome, agy.native.lockDir)
 
 	osUserHome = func() string { return filepath.Join(fakeUserHome, "nonexistent") }
 	assert.Nil(t, s.native(existingDirOrFallback(missingCodexHome, osUserLockDir()), codexHomeEnv, missingCodexHome))

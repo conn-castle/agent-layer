@@ -12,8 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -53,7 +51,7 @@ func TestQuotaCodexVaultSelectsNativeSlot(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf("secrets|%x", sum[:8]), account)
 		return []byte(key), failure{}
 	}
-	raw, _, fail := codexStoredCredential(t.Context(), settings, readKey)
+	raw, fail := codexStoredCredential(t.Context(), settings, readKey)
 	require.Empty(t, fail.status)
 	auth, fail := parseCodexCredential(raw)
 	require.Empty(t, fail.status)
@@ -69,7 +67,7 @@ func TestQuotaCodexVaultSelectsNativeSlot(t *testing.T) {
 		assert.Equal(t, authJSON, string(raw))
 	})
 
-	raw, _, fail = codexStoredCredential(t.Context(), settings, func(context.Context, string, string) ([]byte, failure) {
+	raw, fail = codexStoredCredential(t.Context(), settings, func(context.Context, string, string) ([]byte, failure) {
 		return nil, missingCredentials()
 	})
 	assert.Empty(t, raw)
@@ -480,14 +478,14 @@ func TestQuotaCodexSecretServiceSelection(t *testing.T) {
 	writeFixture(t, filepath.Join(home, authFilename), fileAuth)
 	settings := codexSettings{home: home, store: "auto"}
 	emptyUnlocked := &syntheticSecretService{defaultCollection: defCol}
-	raw, _, fail := codexStoredCredential(t.Context(), settings, func(ctx context.Context, svc, acct string) ([]byte, failure) {
+	raw, fail := codexStoredCredential(t.Context(), settings, func(ctx context.Context, svc, acct string) ([]byte, failure) {
 		return readCodexSecretService(ctx, ctx, emptyUnlocked, svc, acct)
 	})
 	require.Empty(t, fail.status)
 	assert.Equal(t, fileAuth, string(raw))
 
 	lockedCol := &syntheticSecretService{defaultCollection: defCol, lockedCollections: map[string]bool{defCol: true}}
-	raw, _, fail = codexStoredCredential(t.Context(), settings, func(ctx context.Context, svc, acct string) ([]byte, failure) {
+	raw, fail = codexStoredCredential(t.Context(), settings, func(ctx context.Context, svc, acct string) ([]byte, failure) {
 		return readCodexSecretService(ctx, ctx, lockedCol, svc, acct)
 	})
 	assert.Empty(t, raw)
@@ -517,7 +515,6 @@ func isolateCredentialSeams(t *testing.T, keyring keyringReader) {
 
 func TestQuotaAntigravityKeychain(t *testing.T) {
 	const unified, legacy = "antigravity-unified", "antigravity"
-	var s credentialSource
 	check := func(goos string, failures map[string]failure, reason string, want ...string) {
 		t.Helper()
 		var calls []string
@@ -529,7 +526,7 @@ func TestQuotaAntigravityKeychain(t *testing.T) {
 			}
 			return []byte(account), failure{}
 		})
-		raw, _, fail := readAntigravityKeyring(t.Context(), s, goos)
+		raw, fail := readAntigravityKeyring(t.Context(), goos)
 		assert.Equal(t, want, calls)
 		assert.Equal(t, reason, fail.reason)
 		if reason == "" {
@@ -541,8 +538,6 @@ func TestQuotaAntigravityKeychain(t *testing.T) {
 	check(platformDarwin, map[string]failure{unified: unsupportedAuth(keyringUnavailable)}, keyringUnavailable, unified)
 	check(platformDarwin, map[string]failure{unified: missingCredentials(), legacy: missingCredentials()}, reasonMissingCredential, unified, legacy)
 	check("linux", nil, "", legacy)
-	s.selected = &credential{fallback: 2} // Renewing the login of the unified account.
-	check(platformDarwin, map[string]failure{unified: missingCredentials()}, reasonMissingCredential, unified)
 }
 
 func TestSelectIsolatedCredential(t *testing.T) {
@@ -591,6 +586,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		env         []string
 		keyring     keyringReader
 		rel, reason string
+		gap         string // Why renewal could not finish.
 		keep, drop  []string
 	}{
 		{
@@ -598,11 +594,6 @@ func TestSelectIsolatedCredential(t *testing.T) {
 			files: files{claudeFile: claudeLogin("claude-tok", fresh.UnixMilli())},
 			keep:  []string{"claude-tok", `"subscriptionType":"max"`, fmt.Sprintf(`"expiresAt":%d`, fresh.UnixMilli())},
 			drop:  []string{"claude-ref", "refreshToken", "mcpOAuth", "mcp-secret", "mcp-tok", "mcp-ref", "sk-extra", "src-drop", "acct-drop", "org-drop"},
-		},
-		{
-			name: "claude RFC 3339 expiry", agent: agentClaude, rel: ".claude/.credentials.json",
-			files: files{claudeFile: claudeLogin("claude-tok", strconv.Quote(freshRFC))},
-			keep:  []string{"claude-tok", fmt.Sprintf(`"expiresAt":%d`, fresh.UnixMilli())}, drop: []string{"claude-ref"},
 		},
 		{
 			name: "codex strips API key and refresh token", agent: agentCodex, rel: ".codex/auth.json",
@@ -672,13 +663,14 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "claude noncanonical field casing", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"ACCESSTOKEN":%q,"expiresAt":%d}}`, secret, fresh.UnixMilli())}, reason: invalid},
 		{name: "claude casing collision", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"ok","ACCESSTOKEN":%q,"expiresAt":%d}}`, secret, fresh.UnixMilli())}, reason: invalid},
 		{name: "claude profile-only scope", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"expiresAt":%d,"scopes":["user:profile"]}}`, secret, fresh.UnixMilli())}, reason: "oauth_scope_unavailable"},
-		{name: "claude expiring at boundary with an expired refresh token", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, boundary.UnixMilli())}, reason: reasonExpiredCredentials},
+		{name: "claude expiring at boundary", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, boundary.UnixMilli())}, reason: reasonAccessExpired, gap: "oauth_scope_unavailable"},
+		{name: "claude ended login", agent: agentClaude, files: files{claudeFile: `{"claudeAiOauth":{"accessToken":"old","expiresAt":1,"loginEnded":"time_limit"}}`}, reason: reasonExpiredCredentials},
 		{name: "claude malformed expiry", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, `"bad"`)}, reason: invalid},
 		{name: "claude inline OAuth env", agent: agentClaude, files: files{claudeFile: claudeLogin("ok", fresh.UnixMilli())}, env: []string{"CLAUDE_CODE_OAUTH_TOKEN=" + secret}, reason: reasonCustomAuth},
 		{name: "codex missing id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-1"`)}, reason: invalid},
 		{name: "codex malformed id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"id_token":"not-a-jwt"`)}, reason: invalid},
 		{name: "codex tokens casing collision", agent: agentCodex, files: files{codexFile: fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"account_id":"ws-a","id_token":%q},"TOKENS":{"access_token":%q,"account_id":"ws-b","id_token":%q}}`, freshJWT, idToken("ws-a"), freshJWT, idToken("ws-b"))}, reason: reasonScopeMismatch},
-		{name: "codex expiring JWT", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), `,"id_token":"`+idToken("")+`"`)}, reason: reasonAccessExpired},
+		{name: "codex expiring JWT", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), "")}, reason: reasonAccessExpired, gap: "executable file not found"},
 		{name: "codex opaque token", agent: agentCodex, files: files{codexFile: codexLogin(secret, "")}, reason: invalid},
 		{name: "codex conflicting account_id and id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-a","id_token":"`+idToken("ws-b")+`"`)}, reason: reasonScopeMismatch},
 		{name: "grok null auth file stays invalid with ambient API key", agent: agentGrok, files: files{grokFile: "null"}, env: []string{"XAI_API_KEY=" + secret}, reason: invalid},
@@ -686,7 +678,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "grok valid plus mismatched slot stays ambiguous in isolation", agent: agentGrok, files: files{grokFile: "{" + grokSlot("valid", secret, fresh) + `,"https://auth.x.ai::stale":{"auth_mode":"oidc","oidc_client_id":"other","key":"stale-tok","expires_at":"` + freshRFC + `"}}`}, reason: reasonAmbiguousSlot},
 		{name: "grok client ID mismatch", agent: agentGrok, files: files{grokFile: `{"https://auth.x.ai::a":{"auth_mode":"oidc","oidc_client_id":"b","key":"` + secret + `","expires_at":"` + freshRFC + `"}}`}, reason: invalid},
 		{name: "grok inline env blocked", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", "ok", fresh) + "}"}, env: []string{`GROK_AUTH={"auth_mode":"oidc","key":"` + secret + `"}`}, reason: reasonCustomAuth},
-		{name: "grok future expires_at with expired JWT key", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", quotaFixtureJWT(now.Add(-time.Hour)), fresh) + "}"}, reason: reasonAccessExpired},
+		{name: "grok future expires_at with expired JWT key", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", quotaFixtureJWT(now.Add(-time.Hour)), fresh) + "}"}, reason: reasonAccessExpired, gap: "no renewed login"},
 		{
 			name: "muse Keychain hex output", agent: agentMuse, rel: ".config/muse/auth.json",
 			files: museKeychain, keyring: museSecret(hex.EncodeToString([]byte(`{"access_token":"kc-hex","refresh_token":"kc-ref"}`))),
@@ -698,7 +690,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "muse keychain forced file backend", agent: agentMuse, files: museKeychain, env: []string{"TBH_CREDENTIAL_BACKEND=file"}, keyring: museSecret(`{"access_token":"kc-tok"}`), reason: keyringUnavailable},
 		{name: "muse keychain unsupported secret schema", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"secret_schema_version":2,"access_token":"` + secret + `"}`), reason: reasonCustomAuth},
 		{name: "muse keychain API-key-only secret", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"secret_schema_version":1,"api_key":"` + secret + `"}`), reason: reasonAPIKey},
-		{name: "muse keychain expiring login", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"access_token":"` + quotaFixtureJWT(boundary) + `"}`), reason: reasonExpiredCredentials},
+		{name: "muse keychain expiring login", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"access_token":"` + quotaFixtureJWT(boundary) + `"}`), reason: reasonAccessExpired},
 		{name: "muse keychain storage", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","storage":"keychain","access_token":"` + secret + `"`)}, reason: keyringUnavailable},
 		{name: "muse refreshable missing expiry", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","refresh_token":"ref","access_token":"` + secret + `"`)}, reason: invalid},
 		{name: "muse API key mechanism", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"api_key","api_key":"` + secret + `"`)}, reason: reasonAPIKey},
@@ -730,9 +722,9 @@ func TestSelectIsolatedCredential(t *testing.T) {
 				require.ErrorAs(t, err, &failed)
 				assert.Equal(t, tc.reason, failed.Reason)
 				assert.NotContains(t, fmt.Sprintf("%v %#v", err, err), secret)
-				needsLogin := tc.reason == invalid || tc.reason == reasonMissingCredential || tc.reason == reasonExpiredCredentials || tc.reason == reasonScopeMismatch
-				assert.Equal(t, needsLogin, failed.IsAuthRequired())
-				assert.Equal(t, tc.reason == reasonAccessExpired, strings.Contains(failed.Error(), "executable file not found"))
+				needsLogin := tc.reason == invalid || tc.reason == reasonMissingCredential || tc.reason == reasonAccessExpired || tc.reason == reasonExpiredCredentials || tc.reason == reasonScopeMismatch
+				assert.Equal(t, needsLogin && tc.gap == "", failed.IsAuthRequired())
+				assert.Contains(t, failed.Error(), tc.gap)
 				return
 			}
 			require.NoError(t, err)

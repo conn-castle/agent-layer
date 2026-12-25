@@ -9,18 +9,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"time"
 
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 )
 
-const (
-	claudeSecureStorageEnv = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
-	claudeProfileScope     = "user:profile"   // Reading subscription usage.
-	claudeInferenceScope   = "user:inference" // Running a session.
-)
+const claudeSecureStorageEnv = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
 
 var claudeManagedSettingsPath = func() string {
 	switch runtime.GOOS {
@@ -49,7 +44,7 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 	if fail.status != "" || auth.token != "" {
 		return auth, fail
 	}
-	parsed, fail := parseClaudeCredential(raw, claudeProfileScope)
+	parsed, fail := parseClaudeCredential(raw)
 	parsed.native = auth.native
 	return parsed, fail
 }
@@ -102,9 +97,6 @@ func claudeStoredCredential(ctx context.Context, s credentialSource, read keyrin
 			}
 			return auth, raw, failure{}
 		}
-		if !s.searches(1) {
-			return credential{}, nil, fail
-		}
 		keychainFailure = fail
 	}
 	credentialDir := home
@@ -115,9 +107,6 @@ func claudeStoredCredential(ctx context.Context, s credentialSource, read keyrin
 		}
 	}
 	var auth credential
-	if read != nil {
-		auth.fallback = 1
-	}
 	raw, fail := credentialFile(filepath.Join(credentialDir, claudeCredentials))
 	if fail.reason == reasonMissingCredential && keychainFailure.status != "" {
 		return credential{}, nil, keychainFailure
@@ -249,62 +238,44 @@ func claudeFileCredential(path string) (credential, failure) {
 	if fail.status != "" {
 		return credential{}, fail
 	}
-	return parseClaudeCredential(raw, claudeProfileScope)
+	return parseClaudeCredential(raw)
 }
 
-// parseClaudeCredential reads a stored login that must grant scope if it lists any.
-func parseClaudeCredential(raw []byte, scope string) (credential, failure) {
+func parseClaudeCredential(raw []byte) (credential, failure) {
 	var data struct {
 		OAuth struct {
-			Access         string          `json:"accessToken"`
-			Refresh        string          `json:"refreshToken"`
-			Expires        json.RawMessage `json:"expiresAt"`
-			RefreshExpires json.RawMessage `json:"refreshTokenExpiresAt"`
-			Scopes         []string        `json:"scopes"`
-			Tier           string          `json:"subscriptionType"`
-			Account        string          `json:"accountUuid"`
-			Organization   string          `json:"organizationUuid"`
-			LoginEnded     string          `json:"loginEnded"`
+			Access         string   `json:"accessToken"`
+			Refresh        string   `json:"refreshToken"`
+			Expires        int64    `json:"expiresAt"`
+			RefreshExpires int64    `json:"refreshTokenExpiresAt"`
+			Scopes         []string `json:"scopes"`
+			Tier           string   `json:"subscriptionType"`
+			Account        string   `json:"accountUuid"`
+			Organization   string   `json:"organizationUuid"`
+			LoginEnded     string   `json:"loginEnded"`
 		} `json:"claudeAiOauth"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
 		return credential{}, invalidCredentials()
 	}
 	oauth := data.OAuth
-	expires, ok := claudeTime(oauth.Expires)
-	if !ok {
-		return credential{}, invalidCredentials()
-	}
-	// An unreadable renewal limit counts as unrecorded. The access token does not depend on it.
-	refreshExpires, _ := claudeTime(oauth.RefreshExpires)
 	if oauth.LoginEnded != "" {
 		// Claude records why a login can no longer be renewed (e.g. "time_limit").
 		// Keep the renewal limit, which outlives the cleared tokens, for reporting.
-		ended := credential{refreshable: true, refreshExpires: refreshExpires}
+		ended := credential{refreshable: true, refreshExpires: millis(oauth.RefreshExpires)}
 		return ended, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
 	if oauth.Access == "" {
 		return credential{}, missingCredentials()
 	}
-	if len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, scope) {
+	if len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile") {
 		return credential{}, unsupportedAuth("oauth_scope_unavailable")
 	}
 	return credential{
-		token: oauth.Access, account: oauth.Account, expires: expires, refreshable: oauth.Refresh != "",
-		refreshExpires: refreshExpires,
+		token: oauth.Access, account: oauth.Account, expires: millis(oauth.Expires), refreshable: oauth.Refresh != "",
+		refreshExpires: millis(oauth.RefreshExpires),
 		identity:       subscription(agentClaude, claudePrincipal(oauth.Organization, oauth.Account), oauth.Tier, false),
 	}, failure{}
-}
-
-// claudeTime reads a Claude timestamp: epoch milliseconds or an RFC 3339 string.
-// It reports false for a value that is neither, and nil for an unset time.
-func claudeTime(raw json.RawMessage) (*time.Time, bool) {
-	var epoch int64
-	if rawJSONAbsent(raw) || json.Unmarshal(raw, &epoch) == nil {
-		return millis(epoch), true
-	}
-	at := optionalTime(raw)
-	return at, at != nil
 }
 
 var osUserHome = func() string {

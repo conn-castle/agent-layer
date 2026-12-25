@@ -16,20 +16,15 @@ const (
 var antigravityKeyringRead = readKeyring
 var museKeyringRead = macOSKeyring
 
-// readAntigravityKeyring also returns how many preferred stores had no login,
-// counting the two login files that come before the keyring.
-func readAntigravityKeyring(ctx context.Context, s credentialSource, goos string) ([]byte, int, failure) {
-	fallback := 2
+func readAntigravityKeyring(ctx context.Context, goos string) ([]byte, failure) {
 	// Antigravity 1.6+ uses the unified macOS Keychain account.
 	if goos == platformDarwin {
 		raw, fail := antigravityKeyringRead(ctx, "gemini", "antigravity-unified")
-		if fail.reason != reasonMissingCredential || ctx.Err() != nil || !s.searches(fallback+1) {
-			return raw, fallback, fail
+		if fail.reason != reasonMissingCredential || ctx.Err() != nil {
+			return raw, fail
 		}
-		fallback++
 	}
-	raw, fail := antigravityKeyringRead(ctx, "gemini", agentAntigravity)
-	return raw, fallback, fail
+	return antigravityKeyringRead(ctx, "gemini", agentAntigravity)
 }
 
 // antigravityCredential also returns the selected login record and the name of
@@ -59,18 +54,18 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 		useCredits = settings.UseCredits
 	}
 	raw, fail := credentialFile(path)
-	lockDir, name, fallback := filepath.Dir(path), filepath.Base(path), 0
-	if s.file == "" && fail.reason == reasonMissingCredential && s.searches(1) {
-		name, fallback = "antigravity-oauth-token", 1
+	lockDir, name := filepath.Dir(path), filepath.Base(path)
+	if s.file == "" && fail.reason == reasonMissingCredential {
+		name = "antigravity-oauth-token"
 		raw, fail = credentialFile(filepath.Join(lockDir, name))
 	}
-	if s.file == "" && fail.reason == reasonMissingCredential && s.searches(2) {
+	if s.file == "" && fail.reason == reasonMissingCredential {
 		name = ""
-		raw, fallback, fail = readAntigravityKeyring(ctx, s, runtime.GOOS)
+		raw, fail = readAntigravityKeyring(ctx, runtime.GOOS)
 		if ctx.Err() != nil {
 			return credential{}, nil, "", contextFailure(ctx)
 		}
-		lockDir = s.home("", "")
+		lockDir = osUserLockDir() // One keyring login serves every HOME of this user.
 	}
 	if fail.status != "" {
 		return credential{}, nil, "", fail
@@ -100,7 +95,7 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 	return credential{
 		token: data.Token.Access, expires: optionalTime(data.Token.Expires), refreshable: data.Token.Refresh != "",
 		identity: subscription(agentAntigravity, data.Email, "", false), useCredits: useCredits,
-		native: native, fallback: fallback,
+		native: native,
 	}, raw, name, failure{}
 }
 
@@ -213,28 +208,21 @@ func museCredential(s credentialSource, keychain bool) (credential, failure) {
 	if meta.Base != "" && customEndpoint(meta.Base, museBase) && customEndpoint(meta.Base, museBase+"/v1") {
 		return credential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
-	auth := credential{identity: subscription(agentMuse, meta.Email, "", false), native: s.museNative(path, useKeychain)}
+	auth := credential{identity: subscription(agentMuse, meta.Email, "", false)}
+	xdg := filepath.Dir(filepath.Dir(path))
 	if useKeychain {
 		// Muse owns both token access and renewal for the shared Keychain login.
+		auth.native = s.native(osUserLockDir(), "XDG_CONFIG_HOME", xdg)
 		if auth.native == nil {
 			return credential{}, unsupportedAuth(reasonCredentialPath)
 		}
 		return auth, failure{}
 	}
+	auth.native = s.native(filepath.Dir(path), "XDG_CONFIG_HOME", xdg)
 	auth.token, auth.refreshable = meta.Access, meta.Refresh != ""
 	auth.expires = optionalTime(meta.Expires)
 	if auth.expires == nil {
 		auth.expires = jwtExpiry(meta.Access)
 	}
 	return auth, failure{}
-}
-
-// museNative returns how Muse renews the login recorded at path. Keychain logins
-// share one item per OS user, so they all lock that user's home directory.
-func (s credentialSource) museNative(path string, keychain bool) *nativeCredential {
-	lockDir := filepath.Dir(path)
-	if keychain {
-		lockDir = osUserLockDir()
-	}
-	return s.native(lockDir, "XDG_CONFIG_HOME", filepath.Dir(filepath.Dir(path)))
 }
