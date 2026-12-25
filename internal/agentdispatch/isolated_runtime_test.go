@@ -1573,6 +1573,31 @@ esac
 			}
 		})
 	}
+
+	// Failed renewals stop the worker before launch and keep secrets out of evidence.
+	store, client := filepath.Join(claudeDir, ".credentials.json"), filepath.Join(fakeDir, "claude")
+	const stale = `{"claudeAiOauth":{"accessToken":"secret-old","refreshToken":"secret-refresh","expiresAt":1}}`
+	writeTestFile(t, store, stale, 0o600)
+	writeExecutable(t, client, "#!/bin/sh\nread -r frame\necho $$ > \"$HOME/renew.pid\"\nexec sleep 60")
+	id := start("cancel renewal").ID
+	go func() { execDone <- RunWorker(root, id, strings.NewReader("\x01"), "dev") }()
+	pid := waitForProviderChildPID(t, filepath.Join(hostHome, "renew.pid"))
+	mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: id, Stdout: io.Discard, Env: env}))
+	require.ErrorContains(t, <-execDone, "cancelled")
+	waitForProviderProcessExit(t, pid)
+	require.Equal(t, stale, readTestFile(t, store))
+	for _, tc := range []struct{ script, message, kind string }{
+		{`echo secret-error; exit 1`, "could not renew", ""},
+		{`echo '{"claudeAiOauth":{"loginEnded":"time_limit"}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"`, "sign in to claude", FailureKindAuthRequired},
+	} {
+		writeExecutable(t, client, "#!/bin/sh\nread -r frame\n"+tc.script)
+		id := start("renew").ID
+		require.ErrorContains(t, RunWorker(root, id, strings.NewReader("\x01"), "dev"), tc.message)
+		failed, err := loadRunRecord(root, id)
+		mustNoErr(t, err)
+		require.Equal(t, tc.kind, failed.FailureKind)
+		require.NotContains(t, readTestFile(t, filepath.Join(filepathForRun(root, id), dispatchRunFile)), "secret-")
+	}
 }
 
 func TestIsolatedLiveDockerContract(t *testing.T) {

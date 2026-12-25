@@ -46,45 +46,94 @@ func (c IsolatedCredential) Format(f fmt.State, _ rune) {
 }
 
 // IsolatedCredentialError reports why isolated credential selection failed
-// using only a result status and reason, never credential content.
+// using only a result status, reason, and renewal outcome, never credential content.
 type IsolatedCredentialError struct {
 	Agent, Status, Reason string
+	renewal               string
 	reauth                *bool
 	err                   error
 }
 
 // Error returns the sanitized failure description.
 func (e *IsolatedCredentialError) Error() string {
-	return fmt.Sprintf("%s subscription login cannot be used for isolated dispatch: %s (%s)", e.Agent, e.Status, e.Reason)
+	message := fmt.Sprintf("%s subscription login cannot be used for isolated dispatch: %s (%s)", e.Agent, e.Status, e.Reason)
+	if e.renewal != "" {
+		message += ". Agent Layer could not renew it on the host: " + e.renewal
+	} else if e.IsAuthRequired() {
+		message += fmt.Sprintf(". Please sign in to %s on the host", e.Agent)
+	}
+	return message
 }
 
 // Unwrap returns any underlying context cancellation or deadline cause.
 func (e *IsolatedCredentialError) Unwrap() error { return e.err }
 
-// IsAuthRequired reports whether the native client needs a new login. An
-// explicit no-reauth failure, such as a login method conflict, is not.
+// IsAuthRequired reports whether the native client needs a new login.
 func (e *IsolatedCredentialError) IsAuthRequired() bool {
 	if e.reauth != nil {
 		return *e.reauth
 	}
-	return failure{status: e.Status}.isAuth()
+	return e.renewal == "" && failure{status: e.Status}.isAuth()
 }
 
-// SelectIsolatedCredential locates the selected native client's subscription
-// login using Agent Layer's current credential resolution, validates that it is
-// usable and sufficiently fresh without renewing or falling back, and returns
-// the minimum subscription login material in memory with its path relative to
-// a private home directory.
+// SelectIsolatedCredential returns the minimum login material for isolated
+// dispatch. If the access token expires too soon, renew once on the host and
+// repeat strict selection. Muse cannot renew its login.
 func SelectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest) (IsolatedCredential, error) {
+	if req.Agent == agentGrok && req.Project != nil {
+		req.Model = textFrom(req.Model, req.Project.Config.Agents.Grok.Model)
+	}
 	cred, fail := selectIsolatedCredential(ctx, req)
+	if fail.reason == reasonAccessExpired && req.Agent != agentMuse {
+		if fail = renewIsolatedLogin(ctx, req); fail.status == "" {
+			cred, fail = selectIsolatedCredential(ctx, req)
+		}
+		switch fail.reason {
+		case reasonAccessExpired:
+			fail.renewal = textFrom(fail.renewal, "no renewed login was returned. Check the host CLI and network, then try again")
+		case reasonTimeout:
+			fail.renewal = "renewal timed out"
+		}
+	}
 	ctxErr := ctx.Err()
 	if ctxErr != nil {
 		fail = contextFailure(ctx)
 	}
 	if fail.status != "" {
-		return IsolatedCredential{}, &IsolatedCredentialError{Agent: req.Agent, Status: fail.status, Reason: fail.reason, reauth: fail.reauth, err: ctxErr}
+		return IsolatedCredential{}, &IsolatedCredentialError{
+			Agent: req.Agent, Status: fail.status, Reason: fail.reason,
+			renewal: fail.renewal, reauth: fail.reauth, err: ctxErr,
+		}
 	}
 	return cred, nil
+}
+
+func (req IsolatedCredentialRequest) now() time.Time {
+	if req.Now.IsZero() {
+		return time.Now()
+	}
+	return req.Now
+}
+
+func renewIsolatedLogin(ctx context.Context, req IsolatedCredentialRequest) failure {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute) // Includes waiting for the renewal lock.
+	defer cancel()
+	launch := Request{Project: req.Project, WorkDir: req.WorkDir, Env: req.Env}
+	source := Source{Agent: req.Agent, ConfiguredModel: req.Model}
+	auth, fail := loadCredential(ctx, launch, source)
+	if fail.status != "" {
+		if fail.reauth == nil {
+			fail.renewal = "could not read the host login"
+		}
+		return fail
+	}
+	// Another caller may have renewed it. Apply the launch margin only to
+	// the access token, since the refresh grant need only be valid now.
+	deadline := req.now().Add(req.MinRemaining)
+	if exp := jwtExpiry(auth.token); auth.expired(deadline) || exp != nil && !exp.After(deadline) {
+		_, fail = renewCredential(ctx, launch, source, auth, req.now)
+	}
+	return fail
 }
 
 func selectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest) (IsolatedCredential, failure) {
@@ -97,16 +146,9 @@ func selectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest
 	if config.UsesAPIKeyAuth(req.Project.Config, req.Agent) {
 		return IsolatedCredential{}, nonSubscription(reasonAPIKey)
 	}
-	now := req.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
+	now := req.now()
 	check := isolatedFreshness{now: now.UTC(), deadline: now.Add(req.MinRemaining)}
-	model := req.Model
-	if req.Agent == agentGrok {
-		model = textFrom(model, req.Project.Config.Agents.Grok.Model)
-	}
-	s := launchCredentialSource(req.Project, req.WorkDir, req.Env, req.Agent, model)
+	s := launchCredentialSource(req.Project, req.WorkDir, req.Env, req.Agent, req.Model)
 	switch req.Agent {
 	case agentClaude:
 		return isolatedClaude(ctx, s, check)
@@ -271,9 +313,6 @@ func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshn
 	if len(slices.Compact(accounts)) > 1 {
 		return IsolatedCredential{}, failure{status: statusCredentials, reason: reasonScopeMismatch}
 	}
-	if _, fail := check.expiry(nil, auth.token); fail.status != "" {
-		return IsolatedCredential{}, fail
-	}
 	var mode string
 	if fail := decodeMember(raw, &mode, "auth_mode"); fail.status != "" && fail.reason != reasonMissingCredential {
 		return IsolatedCredential{}, fail
@@ -295,6 +334,9 @@ func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshn
 	}
 	if tokens.Account != auth.account || codexJWTAccount(tokens.IDToken) != auth.workspaceClaim {
 		return IsolatedCredential{}, failure{status: statusCredentials, reason: reasonScopeMismatch}
+	}
+	if _, fail := check.expiry(nil, auth.token); fail.status != "" {
+		return IsolatedCredential{}, fail
 	}
 	var login struct {
 		Mode        string `json:"auth_mode"`

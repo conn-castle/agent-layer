@@ -295,6 +295,9 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 	if fail.status != "" {
 		return fail
 	}
+	if auth.noQuotaScope {
+		return unsupportedAuth("oauth_scope_unavailable")
+	}
 	result.Subscription = auth.identity
 	wasExpired := auth.expired(http.now())
 	if wasExpired {
@@ -339,6 +342,7 @@ type failure struct {
 	retryable bool
 	retryAt   *time.Time
 	remote    bool
+	renewal   string // Why native renewal could not finish, without credential content.
 }
 
 func unavailable(reason string) failure { return failure{status: statusUnavailable, reason: reason} }

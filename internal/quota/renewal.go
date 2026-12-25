@@ -84,7 +84,8 @@ func reloadCredential(ctx context.Context, req Request, source Source, prior cre
 	if ctx.Err() != nil {
 		return prior, false, contextFailure(ctx)
 	}
-	if fail.reason == reasonMissingCredential && afterRenewal {
+	// A client can remove a refused login and leave only an API key in use.
+	if afterRenewal && (fail.reason == reasonMissingCredential || fail.reason == reasonAPIKey) {
 		return credential{}, false, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
 	if fail.status == statusUnsupported || fail.status == statusNonSubscription || fail.status == statusMismatch ||
@@ -141,7 +142,7 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		// Avoid starting a token exchange when there is little time for the
 		// provider to commit its replacement. Leave time for cleanup and HTTP.
 		if remaining < 10*time.Second {
-			expired.retryable = true
+			expired.retryable, expired.renewal = true, "too little time was left after waiting for the renewal lock"
 			return auth, expired
 		}
 		budget = min(budget, remaining-3*nativeRenewalGrace)
@@ -167,6 +168,15 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		return auth, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
 	expired.retryable = renewalCtx.Err() != nil || errors.Is(err, errRefreshTransient)
+	// Other errors can quote provider output, so they are not reported.
+	switch {
+	case renewalCtx.Err() != nil:
+		expired.renewal = "the client timed out"
+	case errors.Is(err, exec.ErrNotFound):
+		expired.renewal = "client executable not found on PATH"
+	case errors.Is(err, errRefreshTransient):
+		expired.renewal = "the client could not reach the provider"
+	}
 	return auth, expired
 }
 

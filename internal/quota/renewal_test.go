@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -122,7 +123,7 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 			token, expires.UnixMilli(), expires.Add(2*time.Hour).UnixMilli())
 	}
 	codexLogin := func(at time.Time) string {
-		return fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":"fixture-refresh","account_id":"workspace-fixture"}}`, quotaFixtureJWT(at))
+		return fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"id_token":"a.e30.b","refresh_token":"fixture-refresh","account_id":"workspace-fixture"}}`, quotaFixtureJWT(at))
 	}
 	agyLogin := func(token string, expires time.Time) string {
 		return fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":%q,"refresh_token":"fixture-refresh","expiry":%q}}`, token, expires.Format(time.RFC3339))
@@ -169,9 +170,30 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 				assert.Zero(t, result.Retries)
 			}
 			assert.Equal(t, ResponseComplete, query(t.Context(), req, h).Status)
+			wantAttempts := "x"
+			if tc.agent != agentMuse {
+				login := IsolatedCredentialRequest{Agent: tc.agent, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, Now: fixedTime(), MinRemaining: 2 * time.Minute}
+				launch := func() {
+					cred, err := SelectIsolatedCredential(t.Context(), login)
+					assert.NoError(t, err)
+					assert.Contains(t, string(cred.Bytes()), tc.token)
+					assert.NotContains(t, string(cred.Bytes()), "fixture-refresh")
+				}
+				launch() // Fresh login from quota.
+				writeFixture(t, detached.Sources[0].File, tc.stale)
+				var launches sync.WaitGroup
+				launches.Go(launch)
+				launches.Go(launch)
+				assert.Equal(t, ResponseComplete, query(t.Context(), req, h).Status)
+				launches.Wait()
+				writeFixture(t, detached.Sources[0].File, tc.stale)
+				login.Now = old.Add(-login.MinRemaining)
+				launch() // Exactly at the launch cutoff.
+				wantAttempts = "xxx"
+			}
 			count, err := os.ReadFile(attempts) // #nosec G304 -- fixture path in t.TempDir.
 			require.NoError(t, err)
-			assert.Equal(t, "x", string(count))
+			assert.Equal(t, wantAttempts, string(count))
 
 			writeFixture(t, detached.Sources[0].File, strings.Replace(tc.ready, "fixture-refresh", "", 1))
 			out = query(t.Context(), detached, h)
@@ -224,6 +246,7 @@ func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
 		fixedTime().Add(-time.Hour).Format(time.RFC3339))
 	req, attempts := renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
 	req.Project.Env["AL_TEST_QUOTA_REMOVE"] = "yes"
+	req.Project.Env["XAI_API_KEY"] = "key" // Only the subscription login was refused.
 	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
 
 	// Grok exits 0 and keeps its login during an outage, which is no verdict.
@@ -266,6 +289,11 @@ func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
 	short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	assertInconclusiveRenewal(t, short, req, true)
+	_, err := SelectIsolatedCredential(short, IsolatedCredentialRequest{Agent: agentClaude, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, Now: fixedTime()})
+	assert.ErrorContains(t, err, "too little time")
+	// Quota neither renews nor sends a login that cannot read usage.
+	writeFixture(t, filepath.Join(req.WorkDir, store), strings.Replace(stale, `"expiresAt"`, `"scopes":["user:inference"],"expiresAt"`, 1))
+	assert.Equal(t, "oauth_scope_unavailable", query(t.Context(), req, renewalFixtureHTTP(t, "")).Results[0].Reason)
 	assert.NoFileExists(t, attempts)
 
 	auth := credential{token: "stale", expires: ptr(fixedTime().Add(-time.Hour)), refreshable: true,
@@ -498,7 +526,7 @@ func TestQuotaClaudeRenewalRejectsAccountRotationWithoutOrg(t *testing.T) {
 	assert.Equal(t, "credential_scope_mismatch", errFail.reason)
 }
 
-func TestQuotaCodexKeyringLockFallbackUsesOSUserHome(t *testing.T) {
+func TestQuotaKeyringLockUsesOSUserHome(t *testing.T) {
 	realOSUserHome := osUserHome
 	t.Cleanup(func() { osUserHome = realOSUserHome })
 	fakeUserHome := t.TempDir()
@@ -512,8 +540,18 @@ func TestQuotaCodexKeyringLockFallbackUsesOSUserHome(t *testing.T) {
 	require.NotNil(t, native)
 	assert.Equal(t, fakeUserHome, native.lockDir)
 
+	isolateCredentialSeams(t, func(context.Context, string, string) ([]byte, failure) {
+		return []byte(`{"auth_method":"consumer","token":{"access_token":"agy","refresh_token":"ref"}}`), failure{}
+	})
+	agy, _, _, fail := antigravityCredential(t.Context(), s)
+	require.Empty(t, fail.status)
+	assert.Equal(t, fakeUserHome, agy.native.lockDir)
+
 	osUserHome = func() string { return filepath.Join(fakeUserHome, "nonexistent") }
 	assert.Nil(t, s.native(existingDirOrFallback(missingCodexHome, osUserLockDir()), codexHomeEnv, missingCodexHome))
+	agy, _, _, fail = antigravityCredential(t.Context(), s)
+	require.Empty(t, fail.status)
+	assert.Equal(t, requestHome, agy.native.lockDir)
 }
 
 func TestQuotaGrokExternalAuthRenewalEnsuresPrivateHome(t *testing.T) {

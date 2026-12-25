@@ -63,6 +63,7 @@ type credential struct {
 	modelAuth      map[string]string
 	useCredits     *bool
 	native         *nativeCredential
+	noQuotaScope   bool // The login can run sessions but not read usage.
 }
 
 func (c credential) expired(now time.Time) bool {

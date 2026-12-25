@@ -426,9 +426,9 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
   below. MCP `dispatch_options` omits `sandboxes`.
 - Authenticate the selected provider according to `[agents.<name>].auth_method`:
   - `auth_method = "subscription"` (default): sign in to the provider on the
-    host with a subscription. Native API keys, custom endpoints, and expired or
-    nearly expired logins are rejected. Only the short-lived login reaches the
-    temporary home; refresh tokens and other accounts stay on the host.
+    host with a subscription. Native API keys and custom endpoints are rejected.
+    Only the short-lived login reaches the temporary home; refresh tokens and
+    other accounts stay on the host. See [Login renewal](#login-renewal).
   - `auth_method = "api_key"`: set the agent's documented `AL_<AGENT>_API_KEY`
     variable (`AL_CLAUDE_API_KEY`, `AL_CODEX_API_KEY`, `AL_ANTIGRAVITY_API_KEY`,
     `AL_GROK_API_KEY`, or `AL_MUSE_API_KEY`) in the environment or
@@ -441,6 +441,24 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
   artifacts cause an error. Development builds need `AL_ISOLATED_BRIDGE_BIN`
   pointing to a Linux `al` binary unless already running on Linux with the
   daemon's architecture.
+
+### Login renewal
+
+If a subscription access token has expired or has two minutes or less left,
+Agent Layer runs the host's Claude, Codex, Antigravity or Grok CLI once and
+checks the login again. Fresher tokens need no host CLI. Launches share the
+renewal lock with `al dispatch quota` and allow up to one minute for renewal,
+including the lock wait. Renewal sends no prompt, rejects a known account
+change and adds no fallback to another login or an API key.
+
+If the provider refuses the login, the run fails with `auth_required`. Sign in
+again on the host. If renewal cannot finish, check the host CLI and network
+and retry. The error leaves `failure_kind` unset.
+
+Muse 1.5.1 sends the expired access token even with a refresh token on file
+and requests sign-in instead of refreshing it. A known expiry within the
+launch window requires sign-in. Muse's usual file login has no stored expiry
+or refresh token, so the provider checks it at launch.
 
 ### What the provider can access
 
