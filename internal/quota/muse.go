@@ -80,7 +80,7 @@ func readMuseUsage(ctx context.Context, h *httpReader, n nativeCredential, r *Re
 	defer release()
 	n.cleanNetworkEnv()
 	var stdout cappedWriter
-	err = n.museUsage(ctx, &stdout)
+	err = n.museUsage(ctx, &stdout, nil)
 	if ctx.Err() != nil {
 		return contextFailure(ctx)
 	}

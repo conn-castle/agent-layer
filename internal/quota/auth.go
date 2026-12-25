@@ -63,6 +63,7 @@ type credential struct {
 	modelAuth      map[string]string
 	useCredits     *bool
 	native         *nativeCredential
+	isolated       IsolatedCredential // Projected from this same read for an isolated Source.
 }
 
 func (c credential) expired(now time.Time) bool {
@@ -165,16 +166,18 @@ func loadCredential(ctx context.Context, req Request, source Source) (credential
 	}
 	var auth credential
 	var fail failure
-	switch source.Agent {
-	case agentCodex:
+	switch {
+	case source.isolated != nil:
+		auth, fail = source.isolated.load(ctx, s, source.Agent)
+	case source.Agent == agentCodex:
 		auth, _, fail = codexCredential(ctx, s)
-	case agentClaude:
+	case source.Agent == agentClaude:
 		auth, fail = claudeCredential(ctx, s)
-	case agentGrok:
+	case source.Agent == agentGrok:
 		auth, fail = grokCredential(s, grokFileCredential)
-	case agentAntigravity:
+	case source.Agent == agentAntigravity:
 		auth, _, _, fail = antigravityCredential(ctx, s)
-	case agentMuse:
+	case source.Agent == agentMuse:
 		auth, fail = museCredential(s, runtime.GOOS == platformDarwin)
 	}
 	if ctx.Err() != nil {

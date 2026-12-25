@@ -75,6 +75,7 @@ type Source struct {
 	Models          []string
 	ConfiguredModel string
 	Disabled        bool
+	isolated        *isolatedFreshness // Set to load the login for an isolated launch.
 }
 
 // Request carries already validated selectors and the launch context.
@@ -339,6 +340,7 @@ type failure struct {
 	retryable bool
 	retryAt   *time.Time
 	remote    bool
+	renewal   string // Why native renewal reached no verdict, without credential content.
 }
 
 func unavailable(reason string) failure { return failure{status: statusUnavailable, reason: reason} }

@@ -15,7 +15,11 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 )
 
-const claudeSecureStorageEnv = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+const (
+	claudeSecureStorageEnv = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+	claudeProfileScope     = "user:profile"   // Reading subscription usage.
+	claudeInferenceScope   = "user:inference" // Running a session.
+)
 
 var claudeManagedSettingsPath = func() string {
 	switch runtime.GOOS {
@@ -44,7 +48,7 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 	if fail.status != "" || auth.token != "" {
 		return auth, fail
 	}
-	parsed, fail := parseClaudeCredential(raw)
+	parsed, fail := parseClaudeCredential(raw, claudeProfileScope)
 	parsed.native = auth.native
 	return parsed, fail
 }
@@ -238,10 +242,11 @@ func claudeFileCredential(path string) (credential, failure) {
 	if fail.status != "" {
 		return credential{}, fail
 	}
-	return parseClaudeCredential(raw)
+	return parseClaudeCredential(raw, claudeProfileScope)
 }
 
-func parseClaudeCredential(raw []byte) (credential, failure) {
+// parseClaudeCredential reads a stored login that must grant scope if it lists any.
+func parseClaudeCredential(raw []byte, scope string) (credential, failure) {
 	var data struct {
 		OAuth struct {
 			Access         string   `json:"accessToken"`
@@ -268,7 +273,7 @@ func parseClaudeCredential(raw []byte) (credential, failure) {
 	if oauth.Access == "" {
 		return credential{}, missingCredentials()
 	}
-	if len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile") {
+	if len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, scope) {
 		return credential{}, unsupportedAuth("oauth_scope_unavailable")
 	}
 	return credential{

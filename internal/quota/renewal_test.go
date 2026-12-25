@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,8 +53,8 @@ case "${0##*/}" in
 esac
 [ "$store" = "$AL_TEST_QUOTA_STORE" ]
 printf x >> "$AL_TEST_QUOTA_ATTEMPTS"
-if [ -n "${AL_TEST_AGY_MODELS:-}" ]; then
-  printf '%s\n' "$AL_TEST_AGY_MODELS" >&2
+if [ -n "${AL_TEST_CLIENT_ERROR:-}" ]; then
+  printf '%s\n' "$AL_TEST_CLIENT_ERROR" >&2
   exit 1
 fi
 if [ -n "${AL_TEST_QUOTA_ERROR:-}" ]; then
@@ -113,7 +114,7 @@ func quotaFixtureJWT(at time.Time) string {
 
 func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 	useClaudeManagedSettings(t, "")
-	old, fresh := fixedTime().Add(-time.Hour), fixedTime().Add(time.Hour)
+	old, soon, fresh := fixedTime().Add(-time.Hour), fixedTime().Add(2*time.Minute), fixedTime().Add(time.Hour)
 	grokLogin := func(token string, expires time.Time) string {
 		return fmt.Sprintf(`{"https://auth.x.ai::public-client":{"key":%q,"auth_mode":"oidc","refresh_token":"fixture-refresh","expires_at":%q,"principal_id":"seat1","team_id":"team1"}}`, token, expires.Format(time.RFC3339))
 	}
@@ -122,7 +123,7 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 			token, expires.UnixMilli(), expires.Add(2*time.Hour).UnixMilli())
 	}
 	codexLogin := func(at time.Time) string {
-		return fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":"fixture-refresh","account_id":"workspace-fixture"}}`, quotaFixtureJWT(at))
+		return fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"id_token":"a.e30.b","refresh_token":"fixture-refresh","account_id":"workspace-fixture"}}`, quotaFixtureJWT(at))
 	}
 	agyLogin := func(token string, expires time.Time) string {
 		return fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":%q,"refresh_token":"fixture-refresh","expiry":%q}}`, token, expires.Format(time.RFC3339))
@@ -132,13 +133,13 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 	}
 	loginExpiry := map[string]*time.Time{agentClaude: ptr(fresh.Add(2 * time.Hour))}
 	for _, tc := range []struct {
-		agent, binary, relative, stale, ready, token string
+		agent, binary, relative, stale, closing, ready, token string
 	}{
-		{agentGrok, agentGrok, ".grok-config/auth.json", grokLogin("stale", old), grokLogin(fakeToken, fresh), fakeToken},
-		{agentClaude, agentClaude, ".claude-config/.credentials.json", claudeLogin("stale", old), claudeLogin(fakeToken, fresh), fakeToken},
-		{agentCodex, agentCodex, ".codex/auth.json", codexLogin(old), codexLogin(fresh), quotaFixtureJWT(fresh)},
-		{agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", agyLogin("stale", old), agyLogin(fakeToken, fresh), fakeToken},
-		{agentMuse, agentMuse, ".config/muse/auth.json", museLogin("stale", old), museLogin(fakeToken, fresh), fakeToken},
+		{agentGrok, agentGrok, ".grok-config/auth.json", grokLogin("stale", old), grokLogin("stale", soon), grokLogin(fakeToken, fresh), fakeToken},
+		{agentClaude, agentClaude, ".claude-config/.credentials.json", claudeLogin("stale", old), claudeLogin("stale", soon), claudeLogin(fakeToken, fresh), fakeToken},
+		{agentCodex, agentCodex, ".codex/auth.json", codexLogin(old), codexLogin(soon), codexLogin(fresh), quotaFixtureJWT(fresh)},
+		{agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", agyLogin("stale", old), agyLogin("stale", soon), agyLogin(fakeToken, fresh), fakeToken},
+		{agentMuse, agentMuse, ".config/muse/auth.json", museLogin("stale", old), museLogin("stale", soon), museLogin(fakeToken, fresh), fakeToken},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			req, attempts := renewalTestRequest(t, tc.agent, tc.binary, tc.relative, tc.stale, tc.ready)
@@ -172,6 +173,29 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 			count, err := os.ReadFile(attempts) // #nosec G304 -- fixture path in t.TempDir.
 			require.NoError(t, err)
 			assert.Equal(t, "x", string(count))
+
+			// Isolated launches use a fresh login as is, and share one renewal of
+			// an expired login with each other and with a quota check.
+			login := IsolatedCredentialRequest{Agent: tc.agent, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, MinRemaining: 2 * time.Minute, Now: fixedTime()}
+			selectRenewed := func() {
+				cred, err := SelectIsolatedCredential(t.Context(), login)
+				assert.NoError(t, err)
+				assert.Contains(t, string(cred.Bytes()), tc.token)
+				assert.NotContains(t, string(cred.Bytes()), "fixture-refresh")
+			}
+			selectRenewed()
+			writeFixture(t, detached.Sources[0].File, tc.stale)
+			var launches sync.WaitGroup
+			launches.Go(selectRenewed)
+			launches.Go(selectRenewed)
+			launches.Go(func() { assert.Equal(t, ResponseComplete, query(t.Context(), req, h).Status) })
+			launches.Wait()
+			// An unexpired login that cannot outlive the margin is also renewed.
+			writeFixture(t, detached.Sources[0].File, tc.closing)
+			selectRenewed()
+			count, err = os.ReadFile(attempts) // #nosec G304 -- fixture path in t.TempDir.
+			require.NoError(t, err)
+			assert.Equal(t, "xxx", string(count))
 
 			writeFixture(t, detached.Sources[0].File, strings.Replace(tc.ready, "fixture-refresh", "", 1))
 			out = query(t.Context(), detached, h)
@@ -271,7 +295,7 @@ func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
 	auth := credential{token: "stale", expires: ptr(fixedTime().Add(-time.Hour)), refreshable: true,
 		refreshExpires: ptr(fixedTime().Add(24 * time.Hour)), native: &nativeCredential{lockDir: filepath.Join(t.TempDir(), "missing")}}
 	_, fail := renewCredential(t.Context(), Request{}, Source{Agent: agentClaude}, auth, fixedTime)
-	assert.Equal(t, failure{status: statusCredentials, reason: reasonAccessExpired}, fail)
+	assert.Equal(t, failure{status: statusCredentials, reason: reasonAccessExpired, renewal: "its credential store could not be locked"}, fail)
 
 	req, _ = renewalTestRequest(t, agentClaude, "missing-binary", store, stale, stale)
 	t.Setenv("PATH", t.TempDir())
@@ -342,7 +366,7 @@ func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
 				t.Cleanup(func() { antigravityKeyringRead = orig })
 			}
 			req, attempts := renewalTestRequest(t, agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", stale, stale)
-			req.Project.Env["AL_TEST_AGY_MODELS"], req.Project.Env["AL_TEST_AGY_STATUS"] = tc.models, tc.status
+			req.Project.Env["AL_TEST_CLIENT_ERROR"], req.Project.Env["AL_TEST_AGY_STATUS"] = tc.models, tc.status
 			if tc.statusRemove {
 				req.Project.Env["AL_TEST_AGY_STATUS_REMOVE"] = "yes"
 			}
@@ -356,6 +380,16 @@ func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
 			assertInconclusiveRenewal(t, t.Context(), req, tc.retryable)
 		})
 	}
+}
+
+// Muse cannot exchange a refresh token, but it reports a login the provider refused.
+func TestQuotaMuseRenewalVerdicts(t *testing.T) {
+	stale := `{"providers":{"meta":{"mechanism":"oauth","access_token":"stale","refresh_token":"fixture-refresh","expires_at":1000}}}`
+	req, attempts := renewalTestRequest(t, agentMuse, agentMuse, ".config/muse/auth.json", stale, stale)
+	req.Project.Env["AL_TEST_CLIENT_ERROR"] = "muse usage: usage refresh failed (credential_rejected)"
+	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+	req.Project.Env["AL_TEST_CLIENT_ERROR"] = "muse usage: usage refresh failed (transient)"
+	assertInconclusiveRenewal(t, t.Context(), req, true)
 }
 
 func assertFailedRenewal(t *testing.T, req Request, attempts, reason string) Result {

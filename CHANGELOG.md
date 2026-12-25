@@ -3,6 +3,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+- `--sandbox isolated` no longer refuses to launch when the host's subscription login has expired or expires within two minutes. Agent Layer first renews the login on the host through the agent's own CLI, as `al dispatch quota` already does, and launches with the renewed login. Concurrent launches and quota checks share one renewal, the refresh token stays on the host, and there is no fallback to another login or an API key. A refused login fails with `failure_kind` `auth_required`, and a renewal that could not finish says why without asking for a new sign-in. Claude, Codex, Antigravity, and Grok logins can be renewed. Muse 1.5.1 cannot renew a login, so an expired Muse login still needs a new sign-in.
+- `al dispatch quota` now reports an expired Muse login as `login_expired` when Muse says the provider rejected it, and as retryable when Muse could not reach the provider.
+
 ## v1.13.0 - 2026-12-24
 
 ### Added

@@ -114,6 +114,9 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		next, rotated, fail := reloadCredential(ctx, req, source, auth, now, false)
 		if !rotated && fail.status == "" {
 			fail = expired
+			if auth.canRenew(now()) {
+				fail.renewal = "the current settings do not let its client renew it safely"
+			}
 		}
 		return next, fail
 	}
@@ -125,8 +128,11 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 	release, err := auth.native.lock(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
-			return auth, contextFailure(ctx)
+			fail := contextFailure(ctx)
+			fail.renewal = "timed out waiting for another renewal of the same login"
+			return auth, fail
 		}
+		expired.renewal = "its credential store could not be locked"
 		return auth, expired
 	}
 	defer release()
@@ -141,7 +147,7 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		// Avoid starting a token exchange when there is little time for the
 		// provider to commit its replacement. Leave time for cleanup and HTTP.
 		if remaining < 10*time.Second {
-			expired.retryable = true
+			expired.retryable, expired.renewal = true, "not enough time remained to renew it"
 			return auth, expired
 		}
 		budget = min(budget, remaining-3*nativeRenewalGrace)
@@ -167,7 +173,24 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		return auth, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
 	expired.retryable = renewalCtx.Err() != nil || errors.Is(err, errRefreshTransient)
+	expired.renewal = renewalGap(renewalCtx, err)
 	return auth, expired
+}
+
+// renewalGap says why native renewal reached no verdict. Only fixed text and the
+// name of a missing command are safe: other errors can quote provider output.
+func renewalGap(ctx context.Context, err error) string {
+	var missing *exec.Error
+	switch {
+	case ctx.Err() != nil:
+		return "its client timed out"
+	case errors.As(err, &missing):
+		return missing.Error()
+	case errors.Is(err, errRefreshTransient):
+		return "its client could not reach the provider"
+	default:
+		return "its client did not return a renewed login; check network access and try again"
+	}
 }
 
 func (n *nativeCredential) cleanNetworkEnv() {
@@ -196,7 +219,7 @@ func (n nativeCredential) refresh(ctx context.Context, agent, root string) error
 	case agentAntigravity:
 		return n.antigravity(ctx, root, "models")
 	case agentMuse:
-		return n.museUsage(ctx, nil)
+		return n.refreshMuse(ctx)
 	default:
 		return nil
 	}
@@ -213,10 +236,27 @@ func (n *nativeCredential) command(binary string, args []string) (*exec.Cmd, err
 	return cmd, nil
 }
 
-func (n nativeCredential) museUsage(ctx context.Context, stdout io.Writer) error {
+// refreshMuse asks Muse to use the stored login. Muse 1.5.1 cannot exchange a
+// refresh token, so its answer is a verdict on the login rather than a renewal.
+func (n nativeCredential) refreshMuse(ctx context.Context) error {
+	var stderr cappedWriter
+	err := n.museUsage(ctx, nil, &stderr)
+	if ctx.Err() != nil || err == nil || !isCompletedProcess(err) {
+		return err
+	}
+	switch output := string(stderr.Bytes()); {
+	case strings.Contains(output, "(credential_rejected)"):
+		return errRefreshExpired
+	case strings.Contains(output, "(transient)"):
+		return errRefreshTransient
+	}
+	return err
+}
+
+func (n nativeCredential) museUsage(ctx context.Context, stdout, stderr io.Writer) error {
 	n.env = clients.SetUniqueEnv(n.env, "MUSE_NO_AUTO_UPDATE", "1")
 	n.env = clients.SetUniqueEnv(n.env, "MUSE_LOGIN", "0")
-	return n.run(ctx, agentMuse, []string{"usage", "--json"}, stdout, nil)
+	return n.run(ctx, agentMuse, []string{"usage", "--json"}, stdout, stderr)
 }
 
 func (n *nativeCredential) run(ctx context.Context, binary string, args []string, stdout, stderr io.Writer) error {

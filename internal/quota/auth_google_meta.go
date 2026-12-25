@@ -208,21 +208,28 @@ func museCredential(s credentialSource, keychain bool) (credential, failure) {
 	if meta.Base != "" && customEndpoint(meta.Base, museBase) && customEndpoint(meta.Base, museBase+"/v1") {
 		return credential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
-	auth := credential{identity: subscription(agentMuse, meta.Email, "", false)}
-	xdg := filepath.Dir(filepath.Dir(path))
+	auth := credential{identity: subscription(agentMuse, meta.Email, "", false), native: s.museNative(path, useKeychain)}
 	if useKeychain {
 		// Muse owns both token access and renewal for the shared Keychain login.
-		auth.native = s.native(osUserLockDir(), "XDG_CONFIG_HOME", xdg)
 		if auth.native == nil {
 			return credential{}, unsupportedAuth(reasonCredentialPath)
 		}
 		return auth, failure{}
 	}
-	auth.native = s.native(filepath.Dir(path), "XDG_CONFIG_HOME", xdg)
 	auth.token, auth.refreshable = meta.Access, meta.Refresh != ""
 	auth.expires = optionalTime(meta.Expires)
 	if auth.expires == nil {
 		auth.expires = jwtExpiry(meta.Access)
 	}
 	return auth, failure{}
+}
+
+// museNative returns how Muse renews the login recorded at path. Keychain logins
+// share one item per OS user, so they all lock that user's home directory.
+func (s credentialSource) museNative(path string, keychain bool) *nativeCredential {
+	lockDir := filepath.Dir(path)
+	if keychain {
+		lockDir = osUserLockDir()
+	}
+	return s.native(lockDir, "XDG_CONFIG_HOME", filepath.Dir(filepath.Dir(path)))
 }

@@ -426,9 +426,9 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
   below. MCP `dispatch_options` omits `sandboxes`.
 - Authenticate the selected provider according to `[agents.<name>].auth_method`:
   - `auth_method = "subscription"` (default): sign in to the provider on the
-    host with a subscription. Native API keys, custom endpoints, and expired or
-    nearly expired logins are rejected. Only the short-lived login reaches the
-    temporary home; refresh tokens and other accounts stay on the host.
+    host with a subscription. Native API keys and custom endpoints are rejected.
+    Only the short-lived login reaches the temporary home; refresh tokens and
+    other accounts stay on the host. See [Login renewal](#login-renewal).
   - `auth_method = "api_key"`: set the agent's documented `AL_<AGENT>_API_KEY`
     variable (`AL_CLAUDE_API_KEY`, `AL_CODEX_API_KEY`, `AL_ANTIGRAVITY_API_KEY`,
     `AL_GROK_API_KEY`, or `AL_MUSE_API_KEY`) in the environment or
@@ -441,6 +441,31 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
   artifacts cause an error. Development builds need `AL_ISOLATED_BRIDGE_BIN`
   pointing to a Linux `al` binary unless already running on Linux with the
   daemon's architecture.
+
+### Login renewal
+
+A subscription login must stay valid for at least two more minutes when an
+isolated run launches. If it will not, Agent Layer first renews it on the host
+by running that agent's own CLI, which must be installed on the host. This uses
+the same renewal as `al dispatch quota` and sends no
+model prompt. A login that is still valid for longer is used without running
+the CLI.
+
+- Launches and quota checks that share a login take turns, so one renewal
+  serves all of them. A launch waits at most one minute.
+- Agent Layer never switches to another account, another login or an API key.
+- If the provider refuses the login, the run fails with `failure_kind`
+  `auth_required`. Sign in on the host and start again.
+- If renewal could not finish, for example because of a timeout, a network
+  failure or a missing CLI, the error gives the reason and `failure_kind` is
+  not set. This does not mean that you need to sign in again.
+
+Claude, Codex, Antigravity and Grok logins can be renewed. Muse logins cannot:
+Muse 1.5.1 never exchanges a refresh token and asks for a new sign-in when its
+access token is refused. A Muse login stored with an expiry fails with
+`auth_required` once Muse confirms that the provider refuses it. Muse usually
+stores no expiry, so such a login is used as is, and the provider decides
+whether it still works.
 
 ### What the provider can access
 
