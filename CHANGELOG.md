@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 - Isolated dispatch now renews expired or nearly expired Claude, Codex, Antigravity and Grok logins on the host. Concurrent launches and quota checks share the renewal. A refused login requires sign-in (`auth_required`), while an interrupted renewal can be retried. Muse 1.5.1 still requires sign-in after expiry.
 - Antigravity keyring renewals now share a lock across home directories. Quota checks report `login_expired` when Grok removes a refused login even if an API key is set.
+- Isolated dispatches now save the Agent Layer build identity in `dispatch.json` when container creation begins. The identity remains available if creation fails or the run is cancelled after that point. Isolated Muse continuations also retain their recovery baseline.
 
 ## v1.13.0 - 2026-12-24
 
