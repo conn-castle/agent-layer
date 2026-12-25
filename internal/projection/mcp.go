@@ -17,8 +17,7 @@ type ResolvedMCPServer struct {
 	Args          []string
 	Env           map[string]string
 	// ToolTimeoutSeconds is a per-server execution bound. Only the built-in
-	// Agent Dispatch server sets it, and only clients with a documented
-	// per-server timeout field project it; zero means the client default.
+	// Agent Dispatch server sets it. Zero keeps the client default.
 	ToolTimeoutSeconds int
 }
 

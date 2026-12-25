@@ -10,7 +10,8 @@
         "",
         "__INSTALLED_AL_DIR__/al",
         "__INSTALLED_AL_DIR__"
-      ]
+      ],
+      "timeoutSeconds": 2400
     },
     "example": {
       "serverUrl": "https://mcp.example.com?token=${AL_EXAMPLE_TOKEN}",
