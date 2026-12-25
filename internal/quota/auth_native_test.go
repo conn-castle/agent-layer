@@ -517,6 +517,7 @@ func isolateCredentialSeams(t *testing.T, keyring keyringReader) {
 
 func TestQuotaAntigravityKeychain(t *testing.T) {
 	const unified, legacy = "antigravity-unified", "antigravity"
+	var s credentialSource
 	check := func(goos string, failures map[string]failure, reason string, want ...string) {
 		t.Helper()
 		var calls []string
@@ -528,7 +529,7 @@ func TestQuotaAntigravityKeychain(t *testing.T) {
 			}
 			return []byte(account), failure{}
 		})
-		raw, _, fail := readAntigravityKeyring(t.Context(), goos)
+		raw, _, fail := readAntigravityKeyring(t.Context(), s, goos)
 		assert.Equal(t, want, calls)
 		assert.Equal(t, reason, fail.reason)
 		if reason == "" {
@@ -540,6 +541,8 @@ func TestQuotaAntigravityKeychain(t *testing.T) {
 	check(platformDarwin, map[string]failure{unified: unsupportedAuth(keyringUnavailable)}, keyringUnavailable, unified)
 	check(platformDarwin, map[string]failure{unified: missingCredentials(), legacy: missingCredentials()}, reasonMissingCredential, unified, legacy)
 	check("linux", nil, "", legacy)
+	s.selected = &credential{fallback: 2} // Renewing the login of the unified account.
+	check(platformDarwin, map[string]failure{unified: missingCredentials()}, reasonMissingCredential, unified)
 }
 
 func TestSelectIsolatedCredential(t *testing.T) {

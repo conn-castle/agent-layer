@@ -16,19 +16,20 @@ const (
 var antigravityKeyringRead = readKeyring
 var museKeyringRead = macOSKeyring
 
-// readAntigravityKeyring also returns how many preferred accounts had no login.
-func readAntigravityKeyring(ctx context.Context, goos string) ([]byte, int, failure) {
-	skipped := 0
+// readAntigravityKeyring also returns how many preferred stores had no login,
+// counting the two login files that come before the keyring.
+func readAntigravityKeyring(ctx context.Context, s credentialSource, goos string) ([]byte, int, failure) {
+	fallback := 2
 	// Antigravity 1.6+ uses the unified macOS Keychain account.
 	if goos == platformDarwin {
 		raw, fail := antigravityKeyringRead(ctx, "gemini", "antigravity-unified")
-		if fail.reason != reasonMissingCredential || ctx.Err() != nil {
-			return raw, skipped, fail
+		if fail.reason != reasonMissingCredential || ctx.Err() != nil || !s.searches(fallback+1) {
+			return raw, fallback, fail
 		}
-		skipped++
+		fallback++
 	}
 	raw, fail := antigravityKeyringRead(ctx, "gemini", agentAntigravity)
-	return raw, skipped, fail
+	return raw, fallback, fail
 }
 
 // antigravityCredential also returns the selected login record and the name of
@@ -59,15 +60,13 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 	}
 	raw, fail := credentialFile(path)
 	lockDir, name, fallback := filepath.Dir(path), filepath.Base(path), 0
-	if s.file == "" && fail.reason == reasonMissingCredential {
+	if s.file == "" && fail.reason == reasonMissingCredential && s.searches(1) {
 		name, fallback = "antigravity-oauth-token", 1
 		raw, fail = credentialFile(filepath.Join(lockDir, name))
 	}
-	if s.file == "" && fail.reason == reasonMissingCredential {
+	if s.file == "" && fail.reason == reasonMissingCredential && s.searches(2) {
 		name = ""
-		var skipped int
-		raw, skipped, fail = readAntigravityKeyring(ctx, runtime.GOOS)
-		fallback = 2 + skipped
+		raw, fallback, fail = readAntigravityKeyring(ctx, s, runtime.GOOS)
 		if ctx.Err() != nil {
 			return credential{}, nil, "", contextFailure(ctx)
 		}

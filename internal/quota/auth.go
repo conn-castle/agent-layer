@@ -41,6 +41,7 @@ const (
 	keyringUnavailable       = "credential_store_unavailable"
 	credentialStoreFile      = "file"
 	credentialStoreKeychain  = "keychain"
+	credentialStoreKeyring   = "keyring"
 	credentialStoreAuto      = "auto"
 	keyringServiceAttr       = "service"
 	keyringUsernameAttr      = "username"
@@ -65,6 +66,7 @@ type credential struct {
 	native         *nativeCredential
 	isolated       IsolatedCredential // Projected from this same read for an isolated Source.
 	fallback       int                // How many preferred stores had no login before this one.
+	grokClient     string             // The Grok client whose slot holds an isolated login.
 }
 
 func (c credential) expired(now time.Time) bool {
@@ -129,6 +131,7 @@ type credentialSource struct {
 	root, workspaceRoot, workDir, file, model string
 	env                                       []string
 	config                                    map[string]any
+	selected                                  *credential // The login an isolated launch is renewing.
 }
 
 // Replaced in tests.
@@ -200,6 +203,14 @@ func (s credentialSource) has(names ...string) bool {
 		}
 	}
 	return false
+}
+
+// searches reports whether a search for the login may reach the store that
+// comes after this many preferred ones. Renewing an isolated launch's login
+// stops at the store it came from, because a later one holds another login. An
+// earlier one stays allowed: a client can move a login it renews there.
+func (s credentialSource) searches(fallback int) bool {
+	return s.selected == nil || fallback <= s.selected.fallback
 }
 
 func (s credentialSource) enabledFlag(names ...string) bool {
@@ -419,6 +430,9 @@ func codexCredential(ctx context.Context, s credentialSource) (credential, []byt
 	if fail.status != "" {
 		return credential{}, nil, fail
 	}
+	if settings.store == credentialStoreAuto && !s.searches(1) {
+		settings.store = credentialStoreKeyring
+	}
 	raw, fallback, fail := codexStoredCredential(ctx, settings, codexKeyringRead)
 	if fail.status != "" {
 		return credential{}, nil, fail
@@ -435,7 +449,7 @@ func codexCredential(ctx context.Context, s credentialSource) (credential, []byt
 		return credential{}, nil, failure{status: statusCredentials, reason: "credential_workspace_mismatch", reauth: ptr(true)}
 	}
 	lockDir := settings.home
-	if settings.store == "keyring" || settings.store == credentialStoreAuto {
+	if settings.store == credentialStoreKeyring || settings.store == credentialStoreAuto {
 		lockDir = existingDirOrFallback(lockDir, osUserLockDir())
 	}
 	auth.native, auth.fallback = s.native(lockDir, codexHomeEnv, settings.home), fallback
@@ -777,7 +791,7 @@ func codexStoredCredential(ctx context.Context, settings codexSettings, read key
 	case "", credentialStoreFile:
 		raw, fail := credentialFile(filepath.Join(home, authFilename))
 		return raw, 0, fail
-	case "keyring", credentialStoreAuto:
+	case credentialStoreKeyring, credentialStoreAuto:
 		var raw []byte
 		var fail failure
 		if settings.vault {

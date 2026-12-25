@@ -79,12 +79,13 @@ func (n *nativeCredential) lock(ctx context.Context) (func(), error) {
 // reloadCredential returns a replacement login and whether its new access token
 // is ready to retry the request. Without one, it returns prior with the latest
 // login deadline, so account checks and renewal still use the login that was sent.
-func reloadCredential(ctx context.Context, req Request, source Source, prior credential, now func() time.Time, afterRenewal bool) (credential, bool, failure) {
+// goneIsFinal reports a login that is no longer stored as needing a new sign-in.
+func reloadCredential(ctx context.Context, req Request, source Source, prior credential, now func() time.Time, goneIsFinal bool) (credential, bool, failure) {
 	next, fail := loadCredential(ctx, req, source)
 	if ctx.Err() != nil {
 		return prior, false, contextFailure(ctx)
 	}
-	if fail.reason == reasonMissingCredential && afterRenewal {
+	if fail.reason == reasonMissingCredential && goneIsFinal {
 		return credential{}, false, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
 	if fail.status == statusUnsupported || fail.status == statusNonSubscription || fail.status == statusMismatch ||
@@ -136,7 +137,9 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		return auth, expired
 	}
 	defer release()
-	auth, rotated, fail := reloadCredential(ctx, req, source, auth, now, false)
+	// Another renewal may have removed the login while this one waited. An
+	// isolated launch stops there: its client could renew another login.
+	auth, rotated, fail := reloadCredential(ctx, req, source, auth, now, source.isolated != nil)
 	if rotated || fail.status != "" {
 		return auth, fail
 	}

@@ -146,6 +146,7 @@ type isolatedFreshness struct {
 func (c isolatedFreshness) load(ctx context.Context, s credentialSource, agent string) (credential, failure) {
 	var auth credential
 	var fail failure
+	s.selected = c.selected
 	switch agent {
 	case agentClaude:
 		auth, fail = isolatedClaude(ctx, s)
@@ -154,16 +155,11 @@ func (c isolatedFreshness) load(ctx context.Context, s credentialSource, agent s
 	case agentAntigravity:
 		auth, fail = isolatedAntigravity(ctx, s)
 	case agentGrok:
-		auth, fail = isolatedGrok(s, c.selected != nil)
+		auth, fail = isolatedGrok(s)
 	case agentMuse:
 		auth, fail = isolatedMuse(ctx, s)
 	default:
 		return credential{}, unsupportedAuth("provider_not_supported")
-	}
-	// A client can move the login it renews to a store it prefers. A less
-	// preferred store holds another login, so the selected one is gone.
-	if c.selected != nil && fail.status == "" && auth.fallback > c.selected.fallback {
-		return credential{}, missingCredentials()
 	}
 	if auth.expires != nil {
 		auth.expires = ptr(auth.expires.Add(-c.minRemaining))
@@ -401,11 +397,17 @@ func isolatedAntigravity(ctx context.Context, s credentialSource) (credential, f
 
 // isolatedGrok hides ambient API keys from renewal. They explain a missing login
 // only before one is selected; afterwards its absence means Grok removed it.
-func isolatedGrok(s credentialSource, selected bool) (credential, failure) {
+// Renewal reads only the slot of the client whose login was selected.
+func isolatedGrok(s credentialSource) (credential, failure) {
 	apiKey := s.has(grok.EnvAPIKey, grok.EnvCodeAPIKey)
 	s.env = clients.UnsetEnv(clients.UnsetEnv(s.env, grok.EnvAPIKey), grok.EnvCodeAPIKey)
-	auth, fail := grokCredential(s, isolatedGrokFile)
-	if apiKey && !selected && fail.reason == reasonMissingCredential {
+	auth, fail := grokCredential(s, func(file, client string) (credential, failure) {
+		if s.selected != nil {
+			client = s.selected.grokClient
+		}
+		return isolatedGrokFile(file, client)
+	})
+	if apiKey && s.selected == nil && fail.reason == reasonMissingCredential {
 		return credential{}, nonSubscription(reasonAPIKey)
 	}
 	if fail.status == "" && auth.isolated.RelativePath == "" {
@@ -473,7 +475,7 @@ func isolatedGrokFile(file, client string) (credential, failure) {
 		return credential{}, fail
 	}
 	session.ExpiresAt = formatExpiry(session.ExpiresAt, *auth.expires)
-	session.Issuer, session.ClientID = grokIssuer, clientID
+	session.Issuer, session.ClientID, auth.grokClient = grokIssuer, clientID, clientID
 	session.CreateTime, session.UserID = "1970-01-01T00:00:00Z", "00000000-0000-0000-0000-000000000000"
 	return isolatedJSON(auth, path.Join(".grok", authFilename), map[string]any{slot: session})
 }
