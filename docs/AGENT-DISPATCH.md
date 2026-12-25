@@ -93,11 +93,17 @@ Ordinary conversations retain their existing state format. Older binaries
 that reject unknown fields cannot read forked runs. Reconnect MCP servers
 after upgrading before working with forked conversations.
 
-Codex, Grok, and Muse also receive the hard bound natively as `tool_timeout_sec`.
-Claude Code documents only a client-wide `MCP_TOOL_TIMEOUT`, which Agent Layer
-does not change because that would affect every unrelated MCP server;
-Antigravity documents no per-server timeout key. For those clients the
-server-side guard is the recovery bound.
+Antigravity normally allows three minutes per tool call and five minutes to
+connect to an MCP server and list its tools. For the built-in `agent-layer`
+server, sync converts `dispatch.mcp_tool_timeout_minutes` to seconds and writes
+[`timeoutSeconds`](https://antigravity.google/docs/mcp/#mcp-server-timeouts)
+in `mcp_config.json`. The default value of 2400 gives each operation 40 minutes.
+A setting below five minutes shortens the time available for startup and
+can prevent a slow server from connecting.
+
+Codex, Grok, and Muse read the same timeout in seconds as `tool_timeout_sec`.
+Agent Layer leaves Claude Code's client-wide
+`MCP_TOOL_TIMEOUT` unchanged because it affects unrelated MCP servers.
 
 ### Cancelling a request is not cancelling a dispatch
 

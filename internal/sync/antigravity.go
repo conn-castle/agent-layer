@@ -25,11 +25,12 @@ type antigravityMCPConfig struct {
 }
 
 type antigravityMCPServer struct {
-	Command   string            `json:"command,omitempty"`
-	Args      []string          `json:"args,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	ServerURL string            `json:"serverUrl,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
+	Command        string            `json:"command,omitempty"`
+	Args           []string          `json:"args,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	ServerURL      string            `json:"serverUrl,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	TimeoutSeconds int               `json:"timeoutSeconds,omitempty"`
 }
 
 // writeAntigravitySettings patches Agent Layer-managed keys into the user's
@@ -351,10 +352,6 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 	// via `al __mcp-exec` ONLY when running in a linked worktree or when main
 	// currently has live linked worktrees, preserving direct projections for
 	// ordinary standalone repositories.
-	//
-	// Antigravity documents no per-server tool-timeout key, so the built-in
-	// server is projected with its documented fields only; its server-side
-	// guard is the recovery bound here too.
 	wrapRepoRootStdio := project.Root != "" && (project.IsLinkedWorktree() || projectroot.HasLiveLinkedWorktrees(project.Root))
 	if wrapRepoRootStdio {
 		options.SharedHome = true
@@ -397,11 +394,12 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 			server = wrapped
 		}
 		entry := antigravityMCPServer{
-			Command:   server.Command,
-			Args:      server.Args,
-			Env:       server.Env,
-			ServerURL: server.URL,
-			Headers:   server.Headers,
+			Command:        server.Command,
+			Args:           server.Args,
+			Env:            server.Env,
+			ServerURL:      server.URL,
+			Headers:        server.Headers,
+			TimeoutSeconds: server.ToolTimeoutSeconds,
 		}
 		cfg.Servers[server.ID] = entry
 	}

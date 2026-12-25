@@ -69,12 +69,10 @@ func TestClaudeReceivesTheBuiltInDispatchServer(t *testing.T) {
 	}
 }
 
-// TestAntigravityReceivesTheBuiltInDispatchServer proves Antigravity receives
-// the same canonical definition using only its documented schema keys; it has
-// no tool-timeout field and none may be invented.
 func TestAntigravityReceivesTheBuiltInDispatchServer(t *testing.T) {
 	t.Parallel()
 	project := builtInProject(t)
+	project.Config.Dispatch.MCPToolTimeoutMinutes = new(55)
 	cfg, err := buildAntigravityMCPConfig(project, projection.DispatchLauncherOptions{})
 	if err != nil {
 		t.Fatalf("build antigravity mcp config: %v", err)
@@ -84,6 +82,7 @@ func TestAntigravityReceivesTheBuiltInDispatchServer(t *testing.T) {
 		t.Fatalf("antigravity mcp config is missing %q: %#v", projection.BuiltInDispatchServerID, cfg.Servers)
 	}
 	wantBuiltInDispatchInvocation(t, server.Command, server.Args, project.Root)
+	require.Equal(t, 55*60, server.TimeoutSeconds)
 	if server.ServerURL != "" || len(server.Headers) != 0 {
 		t.Fatalf("built-in antigravity server carries unexpected fields: %#v", server)
 	}

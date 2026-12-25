@@ -106,9 +106,10 @@ reservation_expiry_days = 7
 # How long one `dispatch_wait` MCP tool call blocks before reporting that the
 # conversation is still running. Optional; defaults to 30.
 mcp_wait_timeout_minutes = 30
-# Hard bound on every Agent Dispatch MCP tool call, also projected as Codex's
-# and Grok's per-server `tool_timeout_sec`. Optional; defaults to 40. Must be
-# greater than mcp_wait_timeout_minutes.
+# Hard bound on every Agent Dispatch MCP tool call. Sync sets this in seconds
+# as timeoutSeconds for Antigravity and tool_timeout_sec for Codex, Grok, and
+# Muse. Antigravity also uses this limit to connect and list tools.
+# Optional. Defaults to 40 and must exceed mcp_wait_timeout_minutes.
 mcp_tool_timeout_minutes = 40
 
 [notifications]
