@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
+	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
 
@@ -122,6 +124,8 @@ func selectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest
 	launch := Request{Project: req.Project, WorkDir: req.WorkDir, Env: req.Env}
 	auth, fail := loadCredential(ctx, launch, source)
 	if fail.status == "" && auth.expired(now()) {
+		selected := auth
+		source.isolated.selected = &selected
 		renewalCtx, cancel := context.WithTimeout(ctx, isolatedRenewalTimeout)
 		defer cancel()
 		auth, fail = renewCredential(renewalCtx, launch, source, auth, now)
@@ -133,6 +137,7 @@ func selectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest
 type isolatedFreshness struct {
 	now          func() time.Time
 	minRemaining time.Duration
+	selected     *credential // The login being renewed, once selection has chosen one.
 }
 
 // load reads the selected login under the strict rules for isolated dispatch
@@ -149,11 +154,16 @@ func (c isolatedFreshness) load(ctx context.Context, s credentialSource, agent s
 	case agentAntigravity:
 		auth, fail = isolatedAntigravity(ctx, s)
 	case agentGrok:
-		auth, fail = isolatedGrok(s)
+		auth, fail = isolatedGrok(s, c.selected != nil)
 	case agentMuse:
 		auth, fail = isolatedMuse(ctx, s)
 	default:
 		return credential{}, unsupportedAuth("provider_not_supported")
+	}
+	// A client can move the login it renews to a store it prefers. A less
+	// preferred store holds another login, so the selected one is gone.
+	if c.selected != nil && fail.status == "" && auth.fallback > c.selected.fallback {
+		return credential{}, missingCredentials()
 	}
 	if auth.expires != nil {
 		auth.expires = ptr(auth.expires.Add(-c.minRemaining))
@@ -279,12 +289,12 @@ func isolatedClaude(ctx context.Context, s credentialSource) (credential, failur
 	if fail := decodeMember(raw, &oauth, "claudeAiOauth"); fail.status != "" {
 		return credential{}, fail
 	}
-	native := auth.native
+	native, fallback := auth.native, auth.fallback
 	auth, fail = parseClaudeCredential(raw, claudeInferenceScope)
 	if fail.status != "" {
 		return credential{}, fail
 	}
-	auth.native = native
+	auth.native, auth.fallback = native, fallback
 	auth.expires, fail = isolatedExpiry(oauth.ExpiresAt, oauth.AccessToken)
 	if fail.status != "" {
 		return credential{}, fail
@@ -341,6 +351,9 @@ func isolatedCodex(ctx context.Context, s credentialSource, now time.Time) (cred
 	}
 	login.Mode, login.LastRefresh = textFrom(mode, codexChatGPT), now.UTC().Format(time.RFC3339)
 	login.Tokens.Access, login.Tokens.IDToken, login.Tokens.Account = auth.token, tokens.IDToken, auth.account
+	if len(accounts) > 0 {
+		auth.account = accounts[0] // Renewal must keep this account even if only a token names it.
+	}
 	return isolatedJSON(auth, path.Join(codex.HomeDirName, authFilename), login)
 }
 
@@ -386,8 +399,15 @@ func isolatedAntigravity(ctx context.Context, s credentialSource) (credential, f
 	return isolatedJSON(auth, path.Join(".agy", agyProfileDirectory, name), login)
 }
 
-func isolatedGrok(s credentialSource) (credential, failure) {
+// isolatedGrok hides ambient API keys from renewal. They explain a missing login
+// only before one is selected; afterwards its absence means Grok removed it.
+func isolatedGrok(s credentialSource, selected bool) (credential, failure) {
+	apiKey := s.has(grok.EnvAPIKey, grok.EnvCodeAPIKey)
+	s.env = clients.UnsetEnv(clients.UnsetEnv(s.env, grok.EnvAPIKey), grok.EnvCodeAPIKey)
 	auth, fail := grokCredential(s, isolatedGrokFile)
+	if apiKey && !selected && fail.reason == reasonMissingCredential {
+		return credential{}, nonSubscription(reasonAPIKey)
+	}
 	if fail.status == "" && auth.isolated.RelativePath == "" {
 		// An inline GROK_AUTH session replaces the stored subscription login.
 		return credential{}, unsupportedAuth(reasonCustomAuth)

@@ -64,6 +64,7 @@ type credential struct {
 	useCredits     *bool
 	native         *nativeCredential
 	isolated       IsolatedCredential // Projected from this same read for an isolated Source.
+	fallback       int                // How many preferred stores had no login before this one.
 }
 
 func (c credential) expired(now time.Time) bool {
@@ -418,7 +419,7 @@ func codexCredential(ctx context.Context, s credentialSource) (credential, []byt
 	if fail.status != "" {
 		return credential{}, nil, fail
 	}
-	raw, fail := codexStoredCredential(ctx, settings, codexKeyringRead)
+	raw, fallback, fail := codexStoredCredential(ctx, settings, codexKeyringRead)
 	if fail.status != "" {
 		return credential{}, nil, fail
 	}
@@ -437,7 +438,7 @@ func codexCredential(ctx context.Context, s credentialSource) (credential, []byt
 	if settings.store == "keyring" || settings.store == credentialStoreAuto {
 		lockDir = existingDirOrFallback(lockDir, osUserLockDir())
 	}
-	auth.native = s.native(lockDir, codexHomeEnv, settings.home)
+	auth.native, auth.fallback = s.native(lockDir, codexHomeEnv, settings.home), fallback
 	return auth, raw, failure{}
 }
 
@@ -769,11 +770,13 @@ func codexTrustLevel(projects map[string]any, dir string) string {
 	return matched
 }
 
-func codexStoredCredential(ctx context.Context, settings codexSettings, read keyringReader) ([]byte, failure) {
+// codexStoredCredential also returns how many preferred stores had no login.
+func codexStoredCredential(ctx context.Context, settings codexSettings, read keyringReader) ([]byte, int, failure) {
 	home := settings.home
 	switch settings.store {
 	case "", credentialStoreFile:
-		return credentialFile(filepath.Join(home, authFilename))
+		raw, fail := credentialFile(filepath.Join(home, authFilename))
+		return raw, 0, fail
 	case "keyring", credentialStoreAuto:
 		var raw []byte
 		var fail failure
@@ -783,19 +786,20 @@ func codexStoredCredential(ctx context.Context, settings codexSettings, read key
 			raw, fail = read(ctx, "Codex Auth", codexKeyringAccount(home, "cli"))
 		}
 		if ctx.Err() != nil {
-			return nil, contextFailure(ctx)
+			return nil, 0, contextFailure(ctx)
 		}
 		if fail.status == "" {
-			return raw, failure{}
+			return raw, 0, failure{}
 		}
 		if settings.store == credentialStoreAuto && fail.reason == reasonMissingCredential {
-			return credentialFile(filepath.Join(home, authFilename))
+			raw, fail = credentialFile(filepath.Join(home, authFilename))
+			return raw, 1, fail
 		}
 		// Our helper cannot establish that Codex itself could not open an
 		// inaccessible store. Falling back here could report an older login.
-		return nil, fail
+		return nil, 0, fail
 	default:
-		return nil, unsupportedAuth(keyringUnavailable)
+		return nil, 0, unsupportedAuth(keyringUnavailable)
 	}
 }
 

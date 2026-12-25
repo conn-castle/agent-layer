@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestQuotaCodexVaultSelectsNativeSlot(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf("secrets|%x", sum[:8]), account)
 		return []byte(key), failure{}
 	}
-	raw, fail := codexStoredCredential(t.Context(), settings, readKey)
+	raw, _, fail := codexStoredCredential(t.Context(), settings, readKey)
 	require.Empty(t, fail.status)
 	auth, fail := parseCodexCredential(raw)
 	require.Empty(t, fail.status)
@@ -68,7 +69,7 @@ func TestQuotaCodexVaultSelectsNativeSlot(t *testing.T) {
 		assert.Equal(t, authJSON, string(raw))
 	})
 
-	raw, fail = codexStoredCredential(t.Context(), settings, func(context.Context, string, string) ([]byte, failure) {
+	raw, _, fail = codexStoredCredential(t.Context(), settings, func(context.Context, string, string) ([]byte, failure) {
 		return nil, missingCredentials()
 	})
 	assert.Empty(t, raw)
@@ -479,14 +480,14 @@ func TestQuotaCodexSecretServiceSelection(t *testing.T) {
 	writeFixture(t, filepath.Join(home, authFilename), fileAuth)
 	settings := codexSettings{home: home, store: "auto"}
 	emptyUnlocked := &syntheticSecretService{defaultCollection: defCol}
-	raw, fail := codexStoredCredential(t.Context(), settings, func(ctx context.Context, svc, acct string) ([]byte, failure) {
+	raw, _, fail := codexStoredCredential(t.Context(), settings, func(ctx context.Context, svc, acct string) ([]byte, failure) {
 		return readCodexSecretService(ctx, ctx, emptyUnlocked, svc, acct)
 	})
 	require.Empty(t, fail.status)
 	assert.Equal(t, fileAuth, string(raw))
 
 	lockedCol := &syntheticSecretService{defaultCollection: defCol, lockedCollections: map[string]bool{defCol: true}}
-	raw, fail = codexStoredCredential(t.Context(), settings, func(ctx context.Context, svc, acct string) ([]byte, failure) {
+	raw, _, fail = codexStoredCredential(t.Context(), settings, func(ctx context.Context, svc, acct string) ([]byte, failure) {
 		return readCodexSecretService(ctx, ctx, lockedCol, svc, acct)
 	})
 	assert.Empty(t, raw)
@@ -527,7 +528,7 @@ func TestQuotaAntigravityKeychain(t *testing.T) {
 			}
 			return []byte(account), failure{}
 		})
-		raw, fail := readAntigravityKeyring(t.Context(), goos)
+		raw, _, fail := readAntigravityKeyring(t.Context(), goos)
 		assert.Equal(t, want, calls)
 		assert.Equal(t, reason, fail.reason)
 		if reason == "" {
@@ -594,6 +595,11 @@ func TestSelectIsolatedCredential(t *testing.T) {
 			files: files{claudeFile: claudeLogin("claude-tok", fresh.UnixMilli())},
 			keep:  []string{"claude-tok", `"subscriptionType":"max"`, fmt.Sprintf(`"expiresAt":%d`, fresh.UnixMilli())},
 			drop:  []string{"claude-ref", "refreshToken", "mcpOAuth", "mcp-secret", "mcp-tok", "mcp-ref", "sk-extra", "src-drop", "acct-drop", "org-drop"},
+		},
+		{
+			name: "claude RFC 3339 expiry", agent: agentClaude, rel: ".claude/.credentials.json",
+			files: files{claudeFile: claudeLogin("claude-tok", strconv.Quote(freshRFC))},
+			keep:  []string{"claude-tok", fmt.Sprintf(`"expiresAt":%d`, fresh.UnixMilli())}, drop: []string{"claude-ref"},
 		},
 		{
 			name: "codex strips API key and refresh token", agent: agentCodex, rel: ".codex/auth.json",

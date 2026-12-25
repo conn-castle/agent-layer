@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"time"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -111,6 +112,9 @@ func claudeStoredCredential(ctx context.Context, s credentialSource, read keyrin
 		}
 	}
 	var auth credential
+	if read != nil {
+		auth.fallback = 1
+	}
 	raw, fail := credentialFile(filepath.Join(credentialDir, claudeCredentials))
 	if fail.reason == reasonMissingCredential && keychainFailure.status != "" {
 		return credential{}, nil, keychainFailure
@@ -249,25 +253,31 @@ func claudeFileCredential(path string) (credential, failure) {
 func parseClaudeCredential(raw []byte, scope string) (credential, failure) {
 	var data struct {
 		OAuth struct {
-			Access         string   `json:"accessToken"`
-			Refresh        string   `json:"refreshToken"`
-			Expires        int64    `json:"expiresAt"`
-			RefreshExpires int64    `json:"refreshTokenExpiresAt"`
-			Scopes         []string `json:"scopes"`
-			Tier           string   `json:"subscriptionType"`
-			Account        string   `json:"accountUuid"`
-			Organization   string   `json:"organizationUuid"`
-			LoginEnded     string   `json:"loginEnded"`
+			Access         string          `json:"accessToken"`
+			Refresh        string          `json:"refreshToken"`
+			Expires        json.RawMessage `json:"expiresAt"`
+			RefreshExpires json.RawMessage `json:"refreshTokenExpiresAt"`
+			Scopes         []string        `json:"scopes"`
+			Tier           string          `json:"subscriptionType"`
+			Account        string          `json:"accountUuid"`
+			Organization   string          `json:"organizationUuid"`
+			LoginEnded     string          `json:"loginEnded"`
 		} `json:"claudeAiOauth"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
 		return credential{}, invalidCredentials()
 	}
 	oauth := data.OAuth
+	expires, ok := claudeTime(oauth.Expires)
+	if !ok {
+		return credential{}, invalidCredentials()
+	}
+	// An unreadable renewal limit counts as unrecorded. The access token does not depend on it.
+	refreshExpires, _ := claudeTime(oauth.RefreshExpires)
 	if oauth.LoginEnded != "" {
 		// Claude records why a login can no longer be renewed (e.g. "time_limit").
 		// Keep the renewal limit, which outlives the cleared tokens, for reporting.
-		ended := credential{refreshable: true, refreshExpires: millis(oauth.RefreshExpires)}
+		ended := credential{refreshable: true, refreshExpires: refreshExpires}
 		return ended, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
 	}
 	if oauth.Access == "" {
@@ -277,10 +287,21 @@ func parseClaudeCredential(raw []byte, scope string) (credential, failure) {
 		return credential{}, unsupportedAuth("oauth_scope_unavailable")
 	}
 	return credential{
-		token: oauth.Access, account: oauth.Account, expires: millis(oauth.Expires), refreshable: oauth.Refresh != "",
-		refreshExpires: millis(oauth.RefreshExpires),
+		token: oauth.Access, account: oauth.Account, expires: expires, refreshable: oauth.Refresh != "",
+		refreshExpires: refreshExpires,
 		identity:       subscription(agentClaude, claudePrincipal(oauth.Organization, oauth.Account), oauth.Tier, false),
 	}, failure{}
+}
+
+// claudeTime reads a Claude timestamp: epoch milliseconds or an RFC 3339 string.
+// It reports false for a value that is neither, and nil for an unset time.
+func claudeTime(raw json.RawMessage) (*time.Time, bool) {
+	var epoch int64
+	if rawJSONAbsent(raw) || json.Unmarshal(raw, &epoch) == nil {
+		return millis(epoch), true
+	}
+	at := optionalTime(raw)
+	return at, at != nil
 }
 
 var osUserHome = func() string {

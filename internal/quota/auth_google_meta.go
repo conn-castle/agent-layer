@@ -16,15 +16,19 @@ const (
 var antigravityKeyringRead = readKeyring
 var museKeyringRead = macOSKeyring
 
-func readAntigravityKeyring(ctx context.Context, goos string) ([]byte, failure) {
+// readAntigravityKeyring also returns how many preferred accounts had no login.
+func readAntigravityKeyring(ctx context.Context, goos string) ([]byte, int, failure) {
+	skipped := 0
 	// Antigravity 1.6+ uses the unified macOS Keychain account.
 	if goos == platformDarwin {
 		raw, fail := antigravityKeyringRead(ctx, "gemini", "antigravity-unified")
 		if fail.reason != reasonMissingCredential || ctx.Err() != nil {
-			return raw, fail
+			return raw, skipped, fail
 		}
+		skipped++
 	}
-	return antigravityKeyringRead(ctx, "gemini", agentAntigravity)
+	raw, fail := antigravityKeyringRead(ctx, "gemini", agentAntigravity)
+	return raw, skipped, fail
 }
 
 // antigravityCredential also returns the selected login record and the name of
@@ -54,14 +58,16 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 		useCredits = settings.UseCredits
 	}
 	raw, fail := credentialFile(path)
-	lockDir, name := filepath.Dir(path), filepath.Base(path)
+	lockDir, name, fallback := filepath.Dir(path), filepath.Base(path), 0
 	if s.file == "" && fail.reason == reasonMissingCredential {
-		name = "antigravity-oauth-token"
+		name, fallback = "antigravity-oauth-token", 1
 		raw, fail = credentialFile(filepath.Join(lockDir, name))
 	}
 	if s.file == "" && fail.reason == reasonMissingCredential {
 		name = ""
-		raw, fail = readAntigravityKeyring(ctx, runtime.GOOS)
+		var skipped int
+		raw, skipped, fail = readAntigravityKeyring(ctx, runtime.GOOS)
+		fallback = 2 + skipped
 		if ctx.Err() != nil {
 			return credential{}, nil, "", contextFailure(ctx)
 		}
@@ -95,7 +101,7 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 	return credential{
 		token: data.Token.Access, expires: optionalTime(data.Token.Expires), refreshable: data.Token.Refresh != "",
 		identity: subscription(agentAntigravity, data.Email, "", false), useCredits: useCredits,
-		native: native,
+		native: native, fallback: fallback,
 	}, raw, name, failure{}
 }
 

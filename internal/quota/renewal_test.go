@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,7 +23,7 @@ import (
 const renewalHarness = `#!/bin/sh
 set -eu
 case "${0##*/}" in
-  grok) [ "$*" = '--no-auto-update models' ]; store="$GROK_AUTH_PATH" ;;
+  grok) [ "$*" = '--no-auto-update models' ]; [ -z "${XAI_API_KEY:-}" ]; store="$GROK_AUTH_PATH" ;;
   agy)
     store="${1#--gemini_dir=}/antigravity-cli/antigravity-oauth-token"
     if [ "$2" = login ]; then
@@ -63,7 +64,7 @@ if [ -n "${AL_TEST_QUOTA_ERROR:-}" ]; then
   exit 0
 fi
 if [ "${AL_TEST_QUOTA_REMOVE:-}" = yes ]; then
-  rm "$store"
+  rm "$store${AL_TEST_QUOTA_REMOVE_SUFFIX:-}"
   sleep "${AL_TEST_QUOTA_SLEEP:-0}"
   exit 0
 fi
@@ -261,6 +262,74 @@ func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
 	req, _ = renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
 	req.Project.Env["AL_TEST_QUOTA_REMOVE"], req.Project.Env["AL_TEST_QUOTA_SLEEP"] = "yes", "0.5"
 	assertInconclusiveRenewal(t, t.Context(), req, true)
+}
+
+// Renewing an isolated launch's login never turns to another login, whatever
+// else the host could use once the selected one is gone.
+func TestIsolatedRenewalKeepsSelectedLogin(t *testing.T) {
+	old, fresh := fixedTime().Add(-time.Hour), fixedTime().Add(time.Hour)
+	jwt := func(claims string) string { return "a." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".b" }
+	claude := func(at time.Time) string {
+		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"claude-%d","refreshToken":"ref","expiresAt":%d}}`, at.Unix(), at.UnixMilli())
+	}
+	codex := func(at time.Time, workspace string) string {
+		return fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"id_token":%q,"refresh_token":"ref"}}`,
+			quotaFixtureJWT(at), jwt(`{"https://api.openai.com/auth":{"chatgpt_account_id":"`+workspace+`"}}`))
+	}
+	agy := func(at time.Time) string {
+		return fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":"agy-%d","refresh_token":"ref","expiry":%q}}`, at.Unix(), at.Format(time.RFC3339))
+	}
+	grok := fmt.Sprintf(`{"https://auth.x.ai::cli":{"key":"stale","auth_mode":"oidc","refresh_token":"ref","expires_at":%q}}`, old.Format(time.RFC3339))
+	const claudeFile, codexFile, agyFile = ".claude-config/.credentials.json", ".codex/auth.json", ".agy/antigravity-cli/antigravity-oauth-token"
+	claudeDone := `{"type":"control_response","response":{"request_id":"models","subtype":"success","response":{"models":[{"value":"m"}]}}}`
+	for _, tc := range []struct {
+		name, agent, binary, file, stored, renewed string
+		keyring                                    [2]string // Before and after the client runs.
+		env                                        map[string]string
+		reason                                     string
+	}{
+		{name: "grok removed with an API key set", agent: agentGrok, binary: agentGrok, file: ".grok-config/auth.json", stored: grok,
+			env: map[string]string{"XAI_API_KEY": "key", "AL_TEST_QUOTA_REMOVE": "yes"}, reason: reasonExpiredCredentials},
+		{name: "antigravity unified file removed", agent: agentAntigravity, binary: "agy", file: agyFile, stored: agy(fresh),
+			env: map[string]string{"AL_TEST_QUOTA_REMOVE": "yes", "AL_TEST_QUOTA_REMOVE_SUFFIX": "-unified"}, reason: reasonExpiredCredentials},
+		{name: "claude Keychain login removed", agent: agentClaude, binary: agentClaude, file: claudeFile, stored: claude(fresh),
+			keyring: [2]string{claude(old), ""}, env: map[string]string{"AL_TEST_QUOTA_ERROR": claudeDone}, reason: reasonExpiredCredentials},
+		{name: "claude file login moved to the Keychain", agent: agentClaude, binary: agentClaude, file: claudeFile, stored: claude(old),
+			keyring: [2]string{"", claude(fresh)}, env: map[string]string{"AL_TEST_QUOTA_ERROR": claudeDone}},
+		{name: "codex keyring login removed", agent: agentCodex, binary: agentCodex, file: codexFile, stored: codex(fresh, "a"),
+			keyring: [2]string{codex(old, "a"), ""}, env: map[string]string{"AL_TEST_QUOTA_ERROR": `{"id":2,"result":{"account":{"type":"chatgpt"}}}`}, reason: reasonExpiredCredentials},
+		{name: "codex workspace changed", agent: agentCodex, binary: agentCodex, file: codexFile, stored: codex(old, "a"), renewed: codex(fresh, "b"), reason: reasonScopeMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, attempts := renewalTestRequest(t, tc.agent, tc.binary, tc.file, tc.stored, tc.renewed)
+			maps.Copy(req.Project.Env, tc.env)
+			writeFixture(t, filepath.Join(req.WorkDir, ".codex/config.toml"), `cli_auth_credentials_store = "auto"`)
+			if tc.agent == agentAntigravity {
+				writeFixture(t, filepath.Join(req.WorkDir, agyFile+"-unified"), agy(old))
+			}
+			isolateCredentialSeams(t, func(context.Context, string, string) ([]byte, failure) {
+				raw := tc.keyring[0]
+				if _, err := os.Stat(attempts); err == nil {
+					raw = tc.keyring[1]
+				}
+				if raw == "" {
+					return nil, missingCredentials()
+				}
+				return []byte(raw), failure{}
+			})
+			cred, err := SelectIsolatedCredential(t.Context(), IsolatedCredentialRequest{Agent: tc.agent, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, Now: fixedTime()})
+			assert.FileExists(t, attempts)
+			if tc.reason == "" {
+				require.NoError(t, err)
+				assert.Contains(t, string(cred.Bytes()), fmt.Sprintf("claude-%d", fresh.Unix()))
+				return
+			}
+			var failed *IsolatedCredentialError
+			require.ErrorAs(t, err, &failed)
+			assert.Equal(t, tc.reason, failed.Reason)
+			assert.Equal(t, tc.reason == reasonExpiredCredentials, failed.IsAuthRequired())
+		})
+	}
 }
 
 func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
