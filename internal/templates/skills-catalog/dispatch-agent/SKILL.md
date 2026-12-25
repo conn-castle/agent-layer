@@ -1,6 +1,8 @@
 ---
 name: dispatch-agent
-description: Use Agent Dispatch MCP tools only when the user names an external dispatch target or another skill explicitly requires dispatch. Do not use it for generic subagent, second-agent, or fresh-context requests; use the built-in subagent instead.
+description: >-
+  Use a named external agent (e.g., Codex, Claude) or Agent Dispatch when a
+  skill requires it. Use built-in subagents for generic or fresh-context work.
 compatibility: Requires the built-in `agent-layer` MCP server and a configured provider.
 allowed-tools: mcp__agent-layer__dispatch_options mcp__agent-layer__dispatch_start mcp__agent-layer__dispatch_wait mcp__agent-layer__dispatch_continue mcp__agent-layer__dispatch_fork mcp__agent-layer__dispatch_cancel mcp__agent-layer__dispatch_inspect mcp__agent-layer__dispatch_output
 ---
