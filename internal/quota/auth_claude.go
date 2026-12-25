@@ -244,15 +244,15 @@ func claudeFileCredential(path string) (credential, failure) {
 func parseClaudeCredential(raw []byte) (credential, failure) {
 	var data struct {
 		OAuth struct {
-			Access         string   `json:"accessToken"`
-			Refresh        string   `json:"refreshToken"`
-			Expires        int64    `json:"expiresAt"`
-			RefreshExpires int64    `json:"refreshTokenExpiresAt"`
-			Scopes         []string `json:"scopes"`
-			Tier           string   `json:"subscriptionType"`
-			Account        string   `json:"accountUuid"`
-			Organization   string   `json:"organizationUuid"`
-			LoginEnded     string   `json:"loginEnded"`
+			Access         string          `json:"accessToken"`
+			Refresh        string          `json:"refreshToken"`
+			Expires        json.RawMessage `json:"expiresAt"`
+			RefreshExpires int64           `json:"refreshTokenExpiresAt"`
+			Scopes         []string        `json:"scopes"`
+			Tier           string          `json:"subscriptionType"`
+			Account        string          `json:"accountUuid"`
+			Organization   string          `json:"organizationUuid"`
+			LoginEnded     string          `json:"loginEnded"`
 		} `json:"claudeAiOauth"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
@@ -268,13 +268,11 @@ func parseClaudeCredential(raw []byte) (credential, failure) {
 	if oauth.Access == "" {
 		return credential{}, missingCredentials()
 	}
-	if len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile") {
-		return credential{}, unsupportedAuth("oauth_scope_unavailable")
-	}
 	return credential{
-		token: oauth.Access, account: oauth.Account, expires: millis(oauth.Expires), refreshable: oauth.Refresh != "",
+		token: oauth.Access, account: oauth.Account, expires: optionalTime(oauth.Expires), refreshable: oauth.Refresh != "",
 		refreshExpires: millis(oauth.RefreshExpires),
 		identity:       subscription(agentClaude, claudePrincipal(oauth.Organization, oauth.Account), oauth.Tier, false),
+		noQuotaScope:   len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile"),
 	}, failure{}
 }
 

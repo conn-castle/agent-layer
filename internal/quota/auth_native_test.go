@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -559,7 +560,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		return "a." + base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"`+account+`"}}`)) + ".b"
 	}
 	claudeLogin := func(token string, expiresAt any) string {
-		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"claude-ref","refreshTokenExpiresAt":1,"expiresAt":%v,"scopes":["user:inference"],"subscriptionType":"max","subscriptionTypeSource":"src-drop","accountUuid":"acct-drop","organizationUuid":"org-drop"},"mcpOAuth":{"s|1":{"serverUrl":"https://u:p@mcp.test?key=mcp-secret","accessToken":"mcp-tok","refreshToken":"mcp-ref"}},"extra":{"apiKey":"sk-extra"}}`, token, expiresAt)
+		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"claude-ref","refreshTokenExpiresAt":4102444800000,"expiresAt":%v,"scopes":["user:inference"],"subscriptionType":"max","subscriptionTypeSource":"src-drop","accountUuid":"acct-drop","organizationUuid":"org-drop"},"mcpOAuth":{"s|1":{"serverUrl":"https://u:p@mcp.test?key=mcp-secret","accessToken":"mcp-tok","refreshToken":"mcp-ref"}},"extra":{"apiKey":"sk-extra"}}`, token, expiresAt)
 	}
 	codexLogin := func(access, tokens string) string {
 		return fmt.Sprintf(`{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-openai","tokens":{"access_token":%q,"refresh_token":"codex-ref"%s},"extra":"drop"}`, access, tokens)
@@ -662,14 +663,16 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "claude noncanonical field casing", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"ACCESSTOKEN":%q,"expiresAt":%d}}`, secret, fresh.UnixMilli())}, reason: invalid},
 		{name: "claude casing collision", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"ok","ACCESSTOKEN":%q,"expiresAt":%d}}`, secret, fresh.UnixMilli())}, reason: invalid},
 		{name: "claude profile-only scope", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"expiresAt":%d,"scopes":["user:profile"]}}`, secret, fresh.UnixMilli())}, reason: "oauth_scope_unavailable"},
-		{name: "claude expiring at boundary", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, boundary.UnixMilli())}, reason: "oauth_scope_unavailable"},
+		{name: "claude expiring at boundary", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, boundary.UnixMilli())}, reason: reasonAccessExpired},
+		{name: "claude expiring at boundary in RFC 3339", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, strconv.Quote(boundary.Format(time.RFC3339)))}, reason: reasonAccessExpired},
 		{name: "claude malformed expiry", agent: agentClaude, files: files{claudeFile: claudeLogin(secret, `"bad"`)}, reason: invalid},
 		{name: "claude inline OAuth env", agent: agentClaude, files: files{claudeFile: claudeLogin("ok", fresh.UnixMilli())}, env: []string{"CLAUDE_CODE_OAUTH_TOKEN=" + secret}, reason: reasonCustomAuth},
 		{name: "codex missing id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-1"`)}, reason: invalid},
 		{name: "codex malformed id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"id_token":"not-a-jwt"`)}, reason: invalid},
 		{name: "codex tokens casing collision", agent: agentCodex, files: files{codexFile: fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"account_id":"ws-a","id_token":%q},"TOKENS":{"access_token":%q,"account_id":"ws-b","id_token":%q}}`, freshJWT, idToken("ws-a"), freshJWT, idToken("ws-b"))}, reason: reasonScopeMismatch},
-		{name: "codex expiring JWT", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), "")}, reason: reasonAccessExpired},
-		{name: "codex opaque token", agent: agentCodex, files: files{codexFile: codexLogin(secret, "")}, reason: invalid},
+		{name: "codex expiring JWT", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), `,"id_token":"`+idToken("")+`"`)}, reason: reasonAccessExpired},
+		{name: "codex expiring JWT without id_token", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), "")}, reason: invalid},
+		{name: "codex opaque token", agent: agentCodex, files: files{codexFile: codexLogin(secret, `,"id_token":"`+idToken("")+`"`)}, reason: invalid},
 		{name: "codex conflicting account_id and id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-a","id_token":"`+idToken("ws-b")+`"`)}, reason: reasonScopeMismatch},
 		{name: "grok null auth file stays invalid with ambient API key", agent: agentGrok, files: files{grokFile: "null"}, env: []string{"XAI_API_KEY=" + secret}, reason: invalid},
 		{name: "grok ambiguous slots", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", secret, fresh) + "," + grokSlot("b", "tok-b", fresh) + "}"}, reason: reasonAmbiguousSlot},

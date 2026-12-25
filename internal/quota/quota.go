@@ -295,6 +295,9 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 	if fail.status != "" {
 		return fail
 	}
+	if auth.noQuotaScope {
+		return unsupportedAuth("oauth_scope_unavailable")
+	}
 	result.Subscription = auth.identity
 	wasExpired := auth.expired(http.now())
 	if wasExpired {

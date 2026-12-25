@@ -289,6 +289,11 @@ func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
 	short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	assertInconclusiveRenewal(t, short, req, true)
+	_, err := SelectIsolatedCredential(short, IsolatedCredentialRequest{Agent: agentClaude, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, Now: fixedTime()})
+	assert.ErrorContains(t, err, "too little time")
+	// Quota neither renews nor sends a login that cannot read usage.
+	writeFixture(t, filepath.Join(req.WorkDir, store), strings.Replace(stale, `"expiresAt"`, `"scopes":["user:inference"],"expiresAt"`, 1))
+	assert.Equal(t, "oauth_scope_unavailable", query(t.Context(), req, renewalFixtureHTTP(t, "")).Results[0].Reason)
 	assert.NoFileExists(t, attempts)
 
 	auth := credential{token: "stale", expires: ptr(fixedTime().Add(-time.Hour)), refreshable: true,
@@ -544,6 +549,8 @@ func TestQuotaKeyringLockUsesOSUserHome(t *testing.T) {
 
 	osUserHome = func() string { return filepath.Join(fakeUserHome, "nonexistent") }
 	assert.Nil(t, s.native(existingDirOrFallback(missingCodexHome, osUserLockDir()), codexHomeEnv, missingCodexHome))
+	agy, _, _, _ = antigravityCredential(t.Context(), s)
+	assert.Equal(t, requestHome, agy.native.lockDir)
 }
 
 func TestQuotaGrokExternalAuthRenewalEnsuresPrivateHome(t *testing.T) {

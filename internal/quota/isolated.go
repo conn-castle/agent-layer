@@ -90,7 +90,7 @@ func SelectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest
 		}
 		switch fail.reason {
 		case reasonAccessExpired:
-			fail.renewal = textFrom(fail.renewal, "no renewed login was returned. Check network access and try again")
+			fail.renewal = textFrom(fail.renewal, "no renewed login was returned. Check the host CLI and network, then try again")
 		case reasonTimeout:
 			fail.renewal = "renewal timed out"
 		}
@@ -313,9 +313,6 @@ func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshn
 	if len(slices.Compact(accounts)) > 1 {
 		return IsolatedCredential{}, failure{status: statusCredentials, reason: reasonScopeMismatch}
 	}
-	if _, fail := check.expiry(nil, auth.token); fail.status != "" {
-		return IsolatedCredential{}, fail
-	}
 	var mode string
 	if fail := decodeMember(raw, &mode, "auth_mode"); fail.status != "" && fail.reason != reasonMissingCredential {
 		return IsolatedCredential{}, fail
@@ -337,6 +334,9 @@ func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshn
 	}
 	if tokens.Account != auth.account || codexJWTAccount(tokens.IDToken) != auth.workspaceClaim {
 		return IsolatedCredential{}, failure{status: statusCredentials, reason: reasonScopeMismatch}
+	}
+	if _, fail := check.expiry(nil, auth.token); fail.status != "" {
+		return IsolatedCredential{}, fail
 	}
 	var login struct {
 		Mode        string `json:"auth_mode"`

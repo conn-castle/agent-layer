@@ -142,7 +142,7 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		// Avoid starting a token exchange when there is little time for the
 		// provider to commit its replacement. Leave time for cleanup and HTTP.
 		if remaining < 10*time.Second {
-			expired.retryable = true
+			expired.retryable, expired.renewal = true, "too little time was left after waiting for the renewal lock"
 			return auth, expired
 		}
 		budget = min(budget, remaining-3*nativeRenewalGrace)

@@ -65,7 +65,8 @@ func antigravityCredential(ctx context.Context, s credentialSource) (credential,
 		if ctx.Err() != nil {
 			return credential{}, nil, "", contextFailure(ctx)
 		}
-		lockDir = osUserLockDir() // One keyring login serves every HOME of this user.
+		// One keyring login serves every HOME of this user.
+		lockDir = existingDirOrFallback(osUserHome(), s.home("", ""))
 	}
 	if fail.status != "" {
 		return credential{}, nil, "", fail
