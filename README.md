@@ -622,9 +622,10 @@ Agent Layer treats a denial as a failure rather than passing that answer through
 
 The one exception is Claude Code's built-in safety check, which can block a single shell
 command, such as `rm -f $L/*.log`, even under `yolo`. A `yolo` dispatch can still complete
-when Claude reported every denied call as a safety check; each one is recorded in the run's
-`provider.events`. Agent Layer does not judge whether Claude found another way, so a turn
-that ends by explaining it could not run the blocked command completes with that answer.
+when Claude reported every denied call as a safety check, both when it happened and in its
+result; each one is recorded in the run's `provider.events`. Agent Layer does not judge
+whether Claude found another way, so a turn that ends by explaining it could not run the
+blocked command completes with that answer.
 Isolated dispatches do not use `approvals.mode` and still fail on any denial.
 
 ### Secrets: `.agent-layer/.env`

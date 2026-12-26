@@ -976,12 +976,14 @@ type toleratedClaudeDenial struct {
 type claudeDenialTracker struct {
 	yolo            bool
 	expectedSession string
-	// safetyChecks maps the tool-use ID of each safety-check denial to its tool name.
-	safetyChecks map[string]string
-	// otherDenied reports a permission_denied event that was not a well-formed
-	// safety check, and otherTool names its tool.
-	otherDenied bool
-	otherTool   string
+	// events holds the session's permission_denied events by tool-use ID.
+	events map[string]*claudeDenialEvent
+}
+
+type claudeDenialEvent struct {
+	tool   string
+	other  bool // Not a well-formed safety check.
+	listed bool // Listed by a terminal result.
 }
 
 func (t *claudeDenialTracker) observe(record structuredRecord) {
@@ -990,40 +992,50 @@ func (t *claudeDenialTracker) observe(record structuredRecord) {
 		return
 	}
 	claude := record.Claude
-	if claude.InvalidReason != "" || strings.TrimSpace(claude.ToolUseID.Value) == "" || claude.DecisionReasonType.Value != claudeSafetyCheckReason {
-		t.otherDenied, t.otherTool = true, claude.ToolName.Value
-		return
+	event := t.events[claude.ToolUseID.Value]
+	if event == nil {
+		event = &claudeDenialEvent{tool: claude.ToolName.Value}
+		t.events[claude.ToolUseID.Value] = event
 	}
-	t.safetyChecks[claude.ToolUseID.Value] = claude.ToolName.Value
+	if claude.InvalidReason != "" || strings.TrimSpace(claude.ToolUseID.Value) == "" || claude.DecisionReasonType.Value != claudeSafetyCheckReason {
+		event.other = true
+	}
 }
 
-// reduce returns one progress event per denial when all are tolerated, or a
-// single failure. permission_denials is authoritative and permission_denied
-// events are best-effort, so a denial without a matching event fails. An event
-// for any other denial also fails, even if the list omits it. A safety check
-// missing from the list does not: Claude does not document whether each
-// result's list covers earlier results in the same stream.
+// reduce returns one progress event per listed denial when all are tolerated,
+// or a single failure. Listed denials and permission_denied events must line up.
+// An event has to be listed only once, because Claude does not document whether
+// each result's list covers earlier results in the same stream.
 func (t *claudeDenialTracker) reduce(denials []claudePermissionDenial) (events []providerEvent, tolerated bool) {
 	for _, denial := range denials {
-		eventTool, matched := t.safetyChecks[denial.ToolUseID.Value]
-		tool := cmp.Or(denial.ToolName.Value, eventTool)
-		if !t.yolo || !matched || t.otherDenied {
-			example := cmp.Or(t.otherTool, tool)
-			if example != "" {
-				example = fmt.Sprintf(" (for example %s)", example)
-			}
-			// The remedy is not always a wider allowlist: a deny rule or managed
-			// policy denies a call whatever approvals.mode says, and Agent Layer
-			// itself denies AskUserQuestion, so the message points at the effective
-			// permissions rather than prescribing one fix.
-			reason := fmt.Sprintf("Claude denied at least one tool call%s, so the dispatch could not do the requested work. Check the effective Claude permissions before dispatching again: approvals.mode and .agent-layer/commands.allow decide what is allowed, and a deny rule or managed policy overrides both.", example)
-			return []providerEvent{{Kind: eventFailure, Reason: reason}}, false
+		event := t.events[denial.ToolUseID.Value]
+		if !t.yolo || event == nil || event.other {
+			return claudeDenialFailure(denial.ToolName.Value), false
 		}
+		event.listed = true
 		events = append(events, providerEvent{Kind: eventProgress, Activity: "claude_safety_check_denial_tolerated", ToleratedDenial: &toleratedClaudeDenial{
-			ToolName: tool, ToolUseID: denial.ToolUseID.Value, ReasonType: claudeSafetyCheckReason,
+			ToolName: cmp.Or(denial.ToolName.Value, event.tool), ToolUseID: denial.ToolUseID.Value, ReasonType: claudeSafetyCheckReason,
 		}})
 	}
+	for _, event := range t.events {
+		if event.other || !event.listed {
+			return claudeDenialFailure(event.tool), false
+		}
+	}
 	return events, true
+}
+
+func claudeDenialFailure(tool string) []providerEvent {
+	example := ""
+	if tool != "" {
+		example = fmt.Sprintf(" (for example %s)", tool)
+	}
+	// The remedy is not always a wider allowlist: a deny rule or managed
+	// policy denies a call whatever approvals.mode says, and Agent Layer
+	// itself denies AskUserQuestion, so the message points at the effective
+	// permissions rather than prescribing one fix.
+	reason := fmt.Sprintf("Claude denied at least one tool call%s, so the dispatch could not do the requested work. Check the effective Claude permissions before dispatching again: approvals.mode and .agent-layer/commands.allow decide what is allowed, and a deny rule or managed policy overrides both.", example)
+	return []providerEvent{{Kind: eventFailure, Reason: reason}}
 }
 
 func reduceClaudeEvent(expected string, record structuredRecord, denials *claudeDenialTracker) []providerEvent {
@@ -1430,7 +1442,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 	claudeTasks := claudeTaskTracker{outstanding: make(map[string]struct{})}
 	claudeSessionMCP := claudeSessionMCPTracker{expected: expectedSessionMCP}
 	claudeAuthFailure := claudeAuthFailureTracker{expectedSession: expectedSession}
-	claudeDenials := claudeDenialTracker{yolo: claudeYOLO, expectedSession: expectedSession, safetyChecks: make(map[string]string)}
+	claudeDenials := claudeDenialTracker{yolo: claudeYOLO, expectedSession: expectedSession, events: make(map[string]*claudeDenialEvent)}
 	finish := func() error {
 		if agent == AgentMuse && museState.awaitingBackground {
 			return consume(providerEvent{Kind: eventFailure, Reason: "Muse completed without a final answer"})
@@ -1441,6 +1453,10 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 			}
 			if len(claudeSessionMCP.expected) > 0 && !claudeSessionMCP.confirmed {
 				return consume(providerEvent{Kind: eventFailure, Reason: fmt.Sprintf("Claude completed without confirming startup of required session MCP servers (%s)", strings.Join(claudeSessionMCP.expected, ", "))})
+			}
+			// No result can list a denial reported since the latest one.
+			if failure, tolerated := claudeDenials.reduce(nil); !tolerated {
+				return consume(failure[0])
 			}
 			// The stream ended without a later result, so the latest
 			// successful result is the final answer.
