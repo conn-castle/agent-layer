@@ -28,6 +28,56 @@ func TestPIDLiveRejectsInvalidPIDs(t *testing.T) {
 		if live, err := PIDLive(pid); live || err == nil || !strings.Contains(err.Error(), "invalid process ID") {
 			t.Fatalf("PIDLive(%d) = %t, %v, want an invalid PID error", pid, live, err)
 		}
+		if stopped, err := GroupStopped(pid); stopped || err == nil || !strings.Contains(err.Error(), "invalid process ID") {
+			t.Fatalf("GroupStopped(%d) = %t, %v, want an invalid PID error", pid, stopped, err)
+		}
+		if err := signalGroup(pid, 0); err == nil || !strings.Contains(err.Error(), "invalid process group ID") {
+			t.Fatalf("signalGroup(%d) = %v, want an invalid PGID error", pid, err)
+		}
+	}
+	if err := signalGroup(1, 0); err == nil || !strings.Contains(err.Error(), "invalid process group ID") {
+		t.Fatalf("signalGroup(1, 0) = %v, want rejection before kill(-1)", err)
+	}
+	if err := TerminateGroup(nil); err == nil || !strings.Contains(err.Error(), "invalid process leader") {
+		t.Fatalf("TerminateGroup(nil) = %v, want invalid leader error", err)
+	}
+	if err := TerminateGroup(&os.Process{Pid: 1}); err == nil || !strings.Contains(err.Error(), "invalid process group ID") {
+		t.Fatalf("TerminateGroup(pid 1) = %v, want invalid PGID error", err)
+	}
+	if err := signalGroup(math.MaxInt32, 0); err != nil {
+		t.Fatalf("absent group: %v", err)
+	}
+}
+
+func TestTerminateGroup(t *testing.T) {
+	release, err := RetainChildProcesses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	cmd := exec.Command("/bin/sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pgid := cmd.Process.Pid
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+
+	if stopped, err := GroupStopped(pgid); err != nil || stopped {
+		t.Fatalf("GroupStopped(%d) = %t, %v; want running group", pgid, stopped, err)
+	}
+	if err := stopGroup(cmd.Process, 0); err == nil {
+		t.Fatal("stopGroup(0) on running group unexpectedly succeeded")
+	}
+	if err := TerminateGroup(cmd.Process); err != nil {
+		t.Fatalf("TerminateGroup(%d) = %v", pgid, err)
+	}
+	if stopped, err := GroupStopped(pgid); err != nil || !stopped {
+		t.Fatalf("GroupStopped(%d) after TerminateGroup = %t, %v; want stopped", pgid, stopped, err)
 	}
 }
 

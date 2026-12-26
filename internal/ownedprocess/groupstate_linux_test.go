@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -36,7 +38,7 @@ func TestParseProcStat(t *testing.T) {
 		{"bad group", "123 (git) S 1 nope", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pid, state, group, ok := parseProcStat(tc.content)
+			pid, state, group, _, ok := parseProcStat(tc.content)
 			if ok != tc.ok || (ok && (pid != 123 || state != tc.state || group != 456)) {
 				t.Fatalf("parseProcStat(%q) = %d, %c, %d, %v", tc.content, pid, state, group, ok)
 			}
@@ -117,13 +119,13 @@ func TestScanProcConservativeErrors(t *testing.T) {
 			} else {
 				writeProcFixture(t, root, path+"/stat", tc.content)
 			}
-			leader, group, err := scanProc(root, tc.group)
+			leader, group, err := scanProc(root, tc.group, nil, false)
 			if leader || group || (err != nil) != tc.wantErr {
 				t.Fatalf("scanProc: leader=%v group=%v err=%v", leader, group, err)
 			}
 		})
 	}
-	_, _, err = scanProc(filepath.Join(t.TempDir(), "missing"), pgid)
+	_, _, err = scanProc(filepath.Join(t.TempDir(), "missing"), pgid, nil, false)
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing /proc error lost: %v", err)
 	}
@@ -138,7 +140,7 @@ func TestScanProcLiveness(t *testing.T) {
 			root := t.TempDir()
 			writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (leader) %c 1 %d", pid, state, pid))
 			writeProcFixture(t, root, "self/stat", "unrelated")
-			leader, group, err := scanProc(root, pid)
+			leader, group, err := scanProc(root, pid, nil, false)
 			if err != nil || leader != (state == 'S') || group != leader {
 				t.Fatalf("scanProc: leader=%v group=%v err=%v", leader, group, err)
 			}
@@ -147,12 +149,12 @@ func TestScanProcLiveness(t *testing.T) {
 	root := t.TempDir()
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (leader) Z 1 %d", pid, pid))
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/task/124/stat", fmt.Sprintf("124 (thread) S 1 %d", pid))
-	leader, group, err := scanProc(root, pid)
+	leader, group, err := scanProc(root, pid, nil, false)
 	if err != nil || !leader || !group {
 		t.Fatalf("live zombie leader thread lost: leader=%v group=%v err=%v", leader, group, err)
 	}
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (moved leader) S 1 0", pid))
-	leader, group, err = scanProc(root, pid)
+	leader, group, err = scanProc(root, pid, nil, false)
 	if err != nil || !leader || group {
 		t.Fatalf("moved leader: leader=%v group=%v err=%v", leader, group, err)
 	}
@@ -161,9 +163,66 @@ func TestScanProcLiveness(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (member) S 1 %d", pid, pgid))
-	leader, group, err = scanProc(root, pgid)
+	leader, group, err = scanProc(root, pgid, nil, false)
 	if err != nil || leader != (pid == pgid) || !group {
 		t.Fatalf("group member: leader=%v group=%v err=%v", leader, group, err)
+	}
+}
+
+// Model two /proc listings. A member that appeared and died between them
+// could itself have forked after the second listing; without a subreaper,
+// a vanished PID during the confirmation pass also forces a retry.
+func TestGroupStoppedForkDuringConfirmation(t *testing.T) {
+	leaderCmd := exec.Command("/bin/sleep", "30")
+	leaderCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := leaderCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pgid := leaderCmd.Process.Pid
+	defer func() { _ = leaderCmd.Process.Kill(); _ = leaderCmd.Wait() }()
+
+	member := exec.Command("/bin/sleep", "30")
+	member.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
+	if err := member.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = member.Process.Kill(); _ = member.Wait() }()
+
+	root := t.TempDir()
+	zombie := func(pid int, start string) {
+		stat := fmt.Sprintf("%d (worker) Z 1 %d %s%s", pid, pgid, strings.Repeat("0 ", 16), start)
+		writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", stat)
+	}
+	zombie(pgid, "1")
+	scan := func(id int, dead map[int]string, confirm bool) (bool, bool, error) {
+		return scanProc(root, id, dead, false)
+	}
+	stopped, err := confirmStopped(pgid, func(id int, dead map[int]string, confirm bool) (bool, bool, error) {
+		leader, group, err := scan(id, dead, confirm)
+		zombie(member.Process.Pid, "2")
+		return leader, group, err
+	})
+	if err != nil || stopped {
+		t.Fatalf("late fork: stopped=%v err=%v", stopped, err)
+	}
+	if stopped, err := confirmStopped(pgid, scan); err != nil || !stopped {
+		t.Fatalf("stable group: stopped=%v err=%v", stopped, err)
+	}
+	// Simulate an unclassified vanished PID during pass 2 without a subreaper.
+	if err := os.Mkdir(filepath.Join(root, "2147483647"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if stopped, err := confirmStopped(pgid, func(id int, dead map[int]string, confirm bool) (bool, bool, error) {
+		return scanProc(root, id, dead, confirm)
+	}); err != nil || stopped {
+		t.Fatalf("vanished PID during confirmation without subreaper: stopped=%v err=%v", stopped, err)
+	}
+	if err := os.Remove(filepath.Join(root, "2147483647")); err != nil {
+		t.Fatal(err)
+	}
+	writeProcFixture(t, root, strconv.Itoa(pgid)+"/stat", "bad")
+	if _, err := confirmStopped(pgid, scan); err == nil {
+		t.Fatal("unobservable leader accepted")
 	}
 }
 

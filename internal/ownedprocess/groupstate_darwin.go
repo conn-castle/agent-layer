@@ -24,28 +24,40 @@ func pidLive(pid int) (bool, error) {
 	if len(procs) == 0 {
 		return false, syscall.ESRCH
 	}
-	return anyLive(procs), nil
+	return anyLive(procs, nil), nil
+}
+
+// RetainChildProcesses is a no-op on Darwin, which has no child subreaper.
+// Without a subreaper, launchd can reap orphaned descendants between two
+// GroupStopped snapshots during natural completion; TerminateGroup therefore
+// always escalates to SIGKILL with two-pass confirmation before Wait.
+func RetainChildProcesses() (func() error, error) {
+	return func() error { return nil }, nil
 }
 
 // groupState observes the leader by PID, even if it moved groups, and the
 // members of its original group, without reaping.
-func groupState(pgid int) (leaderLive, groupLive bool, err error) {
-	leaderLive, err = PIDLive(pgid)
+func groupState(pgid int, dead map[int]string, _ bool) (leaderLive, groupLive bool, err error) {
+	leader, err := unix.SysctlKinfoProcSlice("kern.proc.pid", pgid)
 	if err != nil && !errors.Is(err, syscall.ESRCH) {
-		return false, false, err
+		return false, false, fmt.Errorf("observe process %d: %w", pgid, err)
 	}
 	procs, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", pgid)
 	if err != nil {
 		return false, false, fmt.Errorf("observe owned process group: %w", err)
 	}
-	return leaderLive, anyLive(procs), nil
+	return anyLive(leader, dead), anyLive(procs, dead), nil
 }
 
 // anyLive reports whether any listed process is not a zombie.
-func anyLive(procs []unix.KinfoProc) bool {
+func anyLive(procs []unix.KinfoProc, dead map[int]string) bool {
 	for _, proc := range procs {
 		if proc.Proc.P_stat != darwinZombie {
 			return true
+		}
+		if dead != nil {
+			start := proc.Proc.P_starttime
+			dead[int(proc.Proc.P_pid)] = fmt.Sprintf("%d:%d", start.Sec, start.Usec)
 		}
 	}
 	return false

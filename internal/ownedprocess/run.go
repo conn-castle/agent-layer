@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -45,6 +47,51 @@ func PIDLive(pid int) (bool, error) {
 		return false, fmt.Errorf("invalid process ID %d", pid)
 	}
 	return pidLive(pid)
+}
+
+// GroupStopped checks an unreaped leader and its original group while
+// RetainChildProcesses is active. Avoid a full scan while the leader runs.
+func GroupStopped(pgid int) (bool, error) {
+	if live, err := PIDLive(pgid); err != nil || live {
+		return false, err
+	}
+	return confirmStopped(pgid, groupState)
+}
+
+// A member can fork after the listing and exit before its state is read.
+// Once all listed members are dead, only those identities may appear again.
+func confirmStopped(pgid int, scan func(int, map[int]string, bool) (bool, bool, error)) (bool, error) {
+	first, second := make(map[int]string), make(map[int]string)
+	for i, dead := range []map[int]string{first, second} {
+		leader, group, err := scan(pgid, dead, i == 1)
+		if err != nil || leader || group {
+			return false, err
+		}
+		if dead[pgid] == "" {
+			return false, fmt.Errorf("owned process leader %d missing from process table", pgid)
+		}
+	}
+	for pid, start := range second {
+		if first[pid] != start {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// TerminateGroup gives an unreaped group time for exit traps before killing
+// any survivors. Call with RetainChildProcesses active, before Wait.
+func TerminateGroup(leader *os.Process) error {
+	if _, err := validateLeader(leader); err != nil {
+		return err
+	}
+	termErr := stopGroup(leader, syscall.SIGTERM)
+	// Always follow with SIGKILL and two-pass confirmation before Wait,
+	// including on Darwin where launchd can reap orphans between passes.
+	if err := stopGroup(leader, syscall.SIGKILL); err != nil {
+		return errors.Join(termErr, err)
+	}
+	return nil
 }
 
 // Run owns a new process group until all signaling is finished, then reaps its
@@ -127,14 +174,7 @@ func Start(ctx context.Context, cmd *exec.Cmd) (wait func() error, err error) {
 			}
 			timer.Stop()
 		}
-		// The unreaped leader may have moved groups. Signal only its owned PID and
-		// original group, never its destination group. Darwin may reject zombie
-		// signals; only the bounded proof of both stops decides cleanup success.
-		signalErr := errors.Join(cmd.Process.Kill(), syscall.Kill(-pgid, syscall.SIGKILL))
-		cleanupErr := awaitGroupStopped(pgid)
-		if cleanupErr != nil {
-			cleanupErr = errors.Join(signalErr, cleanupErr)
-		}
+		cleanupErr := stopGroup(cmd.Process, syscall.SIGKILL)
 		// All signal decisions precede Wait; there is no delayed escalation that
 		// could hit a reused group. WaitDelay also bounds escaped pipe holders.
 		waitErr := reap(cmd, output, cleanupErr != nil)
@@ -201,21 +241,59 @@ func (w *guardedWriter) Write(data []byte) (int, error) {
 	return w.writer.Write(data)
 }
 
-func awaitGroupStopped(pgid int) error {
+func validateLeader(leader *os.Process) (int, error) {
+	if leader == nil {
+		return 0, errors.New("invalid process leader: nil")
+	}
+	if leader.Pid <= 1 || leader.Pid > math.MaxInt32 {
+		return 0, fmt.Errorf("invalid process group ID %d", leader.Pid)
+	}
+	return leader.Pid, nil
+}
+
+// Signal only the original group, never a group the leader moved into.
+func signalGroup(pgid int, sig syscall.Signal) error {
+	// kill(-1, sig) would broadcast to all signalable processes.
+	if pgid <= 1 || pgid > math.MaxInt32 {
+		return fmt.Errorf("invalid process group ID %d", pgid)
+	}
+	err := syscall.Kill(-pgid, sig)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	return err
+}
+
+// Darwin may reject zombie signals. Only the bounded two-pass proof of both
+// stops decides cleanup success. On SIGKILL, retry signaling survivors within
+// the cleanup deadline in case a child forked during initial signal delivery.
+func stopGroup(leader *os.Process, sig syscall.Signal) error {
+	pgid, err := validateLeader(leader)
+	if err != nil {
+		return err
+	}
+	send := func() error {
+		var err error
+		if sig == syscall.SIGKILL {
+			err = leader.Kill() // Also stop a leader that moved groups.
+		}
+		return errors.Join(err, signalGroup(pgid, sig))
+	}
+	signalErr := send()
 	deadline := time.Now().Add(cleanupAllowance)
 	for {
-		leaderLive, groupLive, err := groupState(pgid)
-		if errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if err == nil && !leaderLive && !groupLive {
+		done, err := GroupStopped(pgid)
+		if err == nil && done {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		if errors.Is(err, os.ErrNotExist) || time.Now().After(deadline) {
 			if err != nil {
-				return fmt.Errorf("owned leader or process group %d stop unproven after SIGKILL: %w", pgid, err)
+				return errors.Join(signalErr, fmt.Errorf("owned leader or process group %d stop unproven after %s: %w", pgid, unix.SignalName(sig), err))
 			}
-			return fmt.Errorf("owned leader or process group %d remained running after SIGKILL", pgid)
+			return errors.Join(signalErr, fmt.Errorf("owned leader or process group %d remained running after %s", pgid, unix.SignalName(sig)))
+		}
+		if sig == syscall.SIGKILL && err == nil {
+			signalErr = send()
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
