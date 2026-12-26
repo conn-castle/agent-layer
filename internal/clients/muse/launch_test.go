@@ -102,6 +102,37 @@ func TestConfigureEnvironmentSelectsSessionsDir(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(blocked, ".muse-data"), []byte("x"), 0o600))
 	_, err = ConfigureEnvironment(&config.ProjectConfig{Root: blocked, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: &on}}}}, nil, nil)
 	require.ErrorContains(t, err, "prepare repo-local Muse data directory")
+
+	// Multi-segment shorthand and explicit relative override from subfolder and linked worktree.
+	sub := filepath.Join(root, "sub")
+	require.NoError(t, os.MkdirAll(sub, 0o700))
+	t.Chdir(sub)
+	project := &config.ProjectConfig{Root: root, WorkspaceRoot: root, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: &on}}}}
+	var warn bytes.Buffer
+	got, err := ConfigureEnvironment(project, []string{"MUSE_SESSIONS_DIR=.muse-data/muse/sessions"}, &warn)
+	require.NoError(t, err)
+	require.Equal(t, []string{"MUSE_SESSIONS_DIR=" + local}, got)
+	require.Empty(t, warn.String())
+
+	got, err = ConfigureEnvironment(&config.ProjectConfig{Root: root, WorkspaceRoot: root}, []string{"MUSE_SESSIONS_DIR=.muse-data/muse/sessions"}, nil)
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	warn.Reset()
+	got, err = ConfigureEnvironment(project, []string{"MUSE_SESSIONS_DIR=../other-sessions"}, &warn)
+	require.NoError(t, err)
+	realRoot, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	require.Equal(t, []string{"MUSE_SESSIONS_DIR=" + filepath.Join(realRoot, "other-sessions")}, got)
+	require.Contains(t, warn.String(), "MUSE_SESSIONS_DIR is set to")
+
+	t.Chdir(wt)
+	warn.Reset()
+	wtProject := &config.ProjectConfig{Root: root, WorkspaceRoot: wt, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: &on}}}}
+	got, err = ConfigureEnvironment(wtProject, []string{"MUSE_SESSIONS_DIR=.muse-data/muse/sessions"}, &warn)
+	require.NoError(t, err)
+	require.Equal(t, []string{"MUSE_SESSIONS_DIR=" + local}, got)
+	require.Empty(t, warn.String())
 }
 
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {

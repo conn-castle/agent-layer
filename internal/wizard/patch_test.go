@@ -92,6 +92,12 @@ func TestPatchConfig_UpdatesMuseSection(t *testing.T) {
 	assert.Contains(t, out, "enabled = true")
 	assert.Contains(t, out, `model = "muse-spark"`)
 	assert.Contains(t, out, `reasoning_effort = "high"`)
+
+	choices.MuseLocalConfigDir = false
+	out, err = PatchConfig(out, choices)
+	require.NoError(t, err)
+	assert.Contains(t, out, "# local_config_dir")
+	assert.NotContains(t, out, "\nlocal_config_dir = true")
 }
 
 func TestOrderedWizardSections_UsesPreferredOrderWithTemplateFallback(t *testing.T) {

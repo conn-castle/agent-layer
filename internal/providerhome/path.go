@@ -7,6 +7,7 @@ package providerhome
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -105,17 +106,18 @@ func ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, name st
 	if current == "" || filepath.IsAbs(current) {
 		return selected
 	}
+	nativeName := filepath.FromSlash(name)
 	if homeShorthand(current, name) {
-		if workspaceRoot != "" && SamePath(selected, filepath.Join(workspaceRoot, name)) {
-			return filepath.Join(configRoot, name)
+		if workspaceRoot != "" && SamePath(selected, filepath.Join(workspaceRoot, nativeName)) {
+			return filepath.Join(configRoot, nativeName)
 		}
 		// Inspect the bare caller-relative entry without following it. Trailing
 		// dot components would traverse a dangling symlink and report it absent.
-		if _, err := os.Lstat(name); os.IsNotExist(err) {
-			return filepath.Join(configRoot, name)
+		if _, err := os.Lstat(nativeName); os.IsNotExist(err) {
+			return filepath.Join(configRoot, nativeName)
 		}
 	}
-	if expected := filepath.Join(configRoot, name); SamePath(selected, expected) {
+	if expected := filepath.Join(configRoot, nativeName); SamePath(selected, expected) {
 		return expected
 	}
 	return selected
@@ -130,18 +132,20 @@ func IsHomeShorthand(current, name string) bool {
 // homeShorthand recognizes spelling variations without cleaning .. or other
 // components, whose meaning may depend on the filesystem.
 func homeShorthand(current, name string) bool {
-	found := false
-	for _, part := range strings.FieldsFunc(current, func(r rune) bool { return r == '/' || r == rune(os.PathSeparator) }) {
-		switch part {
-		case ".":
-		case name:
-			if found {
-				return false
-			}
-			found = true
-		default:
-			return false
-		}
+	want := shorthandParts(name)
+	if len(want) == 0 {
+		return false
 	}
-	return found
+	return slices.Equal(shorthandParts(current), want)
+}
+
+func shorthandParts(path string) []string {
+	var parts []string
+	for _, part := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == rune(os.PathSeparator) }) {
+		if part == "." {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	return parts
 }

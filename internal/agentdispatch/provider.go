@@ -742,11 +742,13 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 	if err := requireFreshSessionID("Muse", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
-	env, err := muse.ConfigureEnvironment(project, command.Env, diagnostics)
-	if err != nil {
-		return providerCommand{}, wrapExitError(ExitConfig, "configure Muse environment", err)
+	if run.Record.Sandbox != SandboxIsolated {
+		env, err := muse.ConfigureEnvironment(project, command.Env, diagnostics)
+		if err != nil {
+			return providerCommand{}, wrapExitError(ExitConfig, "configure Muse environment", err)
+		}
+		command.Env = env
 	}
-	command.Env = env
 	promptPath, err := writeDispatchPromptFile(run, prompt, "Muse")
 	if err != nil {
 		return providerCommand{}, err

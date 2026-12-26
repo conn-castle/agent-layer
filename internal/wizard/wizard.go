@@ -613,6 +613,10 @@ func promptEnabledAgents(ui UI, choices *Choices) error {
 		choices.GrokDisableMemory = false
 		choices.GrokDisableMemoryTouched = false
 	}
+	if !choices.EnabledAgents[AgentMuse] {
+		choices.MuseLocalConfigDir = false
+		choices.MuseLocalConfigDirTouched = false
+	}
 	return nil
 }
 
