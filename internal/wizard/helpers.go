@@ -30,6 +30,9 @@ func buildSummary(c *Choices) string {
 	if c.CodexLocalConfigDirTouched && c.CodexLocalConfigDir {
 		sb.WriteString(messages.WizardSummaryCodexLocalConfigDir)
 	}
+	if c.MuseLocalConfigDirTouched && c.MuseLocalConfigDir {
+		sb.WriteString(messages.WizardSummaryMuseLocalConfigDir)
+	}
 	if c.CodexAppsTouched && codexRuntimeToggleVisible(c) {
 		if c.CodexApps {
 			sb.WriteString(messages.WizardSummaryCodexAppsEnabled)

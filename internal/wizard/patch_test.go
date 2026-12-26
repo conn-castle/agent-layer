@@ -84,9 +84,11 @@ func TestPatchConfig_UpdatesMuseSection(t *testing.T) {
 	choices.EnabledAgentsTouched = true
 	choices.EnabledAgents[AgentMuse] = true
 	choices.AgentModels[AgentMuse] = AgentModelChoice{ModelTouched: true, Model: "muse-spark", ReasoningTouched: true, Reasoning: "high"}
+	choices.MuseLocalConfigDir, choices.MuseLocalConfigDirTouched = true, true
 	out, err := PatchConfig(content, choices)
 	require.NoError(t, err)
 	assert.Contains(t, out, "[agents.muse]")
+	assert.Contains(t, out, "\nlocal_config_dir = true")
 	assert.Contains(t, out, "enabled = true")
 	assert.Contains(t, out, `model = "muse-spark"`)
 	assert.Contains(t, out, `reasoning_effort = "high"`)

@@ -1,6 +1,7 @@
 package muse
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,47 @@ func TestLaunchPreservesNativeEnvironment(t *testing.T) {
 			t.Fatalf("unexpected isolated root %s: %v", name, err)
 		}
 	}
+}
+
+func TestConfigureEnvironmentSelectsSessionsDir(t *testing.T) {
+	root, wt, foreign := t.TempDir(), t.TempDir(), t.TempDir()
+	local, wtLocal := filepath.Join(root, ".muse-data", "muse", "sessions"), filepath.Join(wt, ".muse-data", "muse", "sessions")
+	on, off := true, false
+	for _, tc := range []struct {
+		setting          *bool
+		inherit, wantDir string
+		wantWarn         string
+	}{
+		{nil, local, "", ""},
+		{nil, wtLocal, "", ""},
+		{&off, foreign, foreign, ""},
+		{&on, foreign, foreign, "MUSE_SESSIONS_DIR is set to"},
+		{&on, wtLocal, local, "redirecting worktree"},
+		{&on, "", local, ""},
+	} {
+		project := &config.ProjectConfig{Root: root, WorkspaceRoot: wt, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: tc.setting}}}}
+		env := []string{"HOME=/native/home"}
+		if tc.inherit != "" {
+			env = append(env, "MUSE_SESSIONS_DIR="+tc.inherit)
+		}
+		var warn bytes.Buffer
+		got, err := ConfigureEnvironment(project, env, &warn)
+		require.NoError(t, err)
+		want := []string{"HOME=/native/home"}
+		if tc.wantDir != "" {
+			want = append(want, "MUSE_SESSIONS_DIR="+tc.wantDir)
+		}
+		require.ElementsMatch(t, want, got)
+		require.Contains(t, warn.String(), tc.wantWarn)
+	}
+	info, err := os.Stat(filepath.Join(root, ".muse-data"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+
+	blocked := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(blocked, ".muse-data"), []byte("x"), 0o600))
+	_, err = ConfigureEnvironment(&config.ProjectConfig{Root: blocked, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: &on}}}}, nil, nil)
+	require.ErrorContains(t, err, "prepare repo-local Muse data directory")
 }
 
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {

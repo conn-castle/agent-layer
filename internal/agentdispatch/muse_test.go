@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -466,5 +467,30 @@ func TestMuseDispatchWaitsForBackgroundWorkflow(t *testing.T) {
 	}, nil, run, root, nil, func(string) error { return nil })
 	if err != nil || !result.Complete || result.Answer != "Fixture complete" {
 		t.Fatalf("result = %#v, error = %v", result, err)
+	}
+}
+
+func TestMuseLocalConfigDirAppliesToDispatchAndHostFork(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	project, on := loadApprovalsTestProject(t, root), true
+	project.Config.Agents.Muse.LocalConfigDir = &on
+	target, _ := lookupTarget(AgentMuse)
+	run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := buildProviderCommand(target, project, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
+	if err != nil || !slices.Contains(cmd.Env, "MUSE_SESSIONS_DIR="+filepath.Join(root, ".muse-data", "muse", "sessions")) {
+		t.Fatalf("build muse command: env=%q err=%v", cmd.Env, err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, ".muse-data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".muse-data"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	forkRun, _ := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFork)
+	if _, err = runForkHost(dispatchExecution{Root: root, WorkDir: root, Project: project, Target: target, Run: forkRun, Stderr: io.Discard}, &forkSource{Handle: "src", SessionID: runtimeSessionID}, isolatedImage{}); err == nil || !strings.Contains(err.Error(), "prepare repo-local Muse data directory") {
+		t.Fatalf("host fork error = %v", err)
 	}
 }

@@ -355,7 +355,7 @@ func buildProviderCommandForSession(
 	case AgentGrok:
 		command, err = buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentMuse:
-		command, err = buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, overrides, run)
+		command, err = buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, overrides, run, diagnostics)
 	default:
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("unsupported dispatch provider %q", target.Name))
 	}
@@ -738,10 +738,15 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	return command, nil
 }
 
-func buildMuseCommand(command providerCommand, project *config.ProjectConfig, workDir string, prompt []byte, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun) (providerCommand, error) {
+func buildMuseCommand(command providerCommand, project *config.ProjectConfig, workDir string, prompt []byte, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
 	if err := requireFreshSessionID("Muse", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
+	env, err := muse.ConfigureEnvironment(project, command.Env, diagnostics)
+	if err != nil {
+		return providerCommand{}, wrapExitError(ExitConfig, "configure Muse environment", err)
+	}
+	command.Env = env
 	promptPath, err := writeDispatchPromptFile(run, prompt, "Muse")
 	if err != nil {
 		return providerCommand{}, err

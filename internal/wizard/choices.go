@@ -53,6 +53,9 @@ type Choices struct {
 	CodexLocalConfigDir        bool
 	CodexLocalConfigDirTouched bool
 
+	MuseLocalConfigDir        bool
+	MuseLocalConfigDirTouched bool
+
 	CodexApps        bool
 	CodexAppsTouched bool
 
