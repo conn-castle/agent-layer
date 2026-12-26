@@ -19,7 +19,7 @@ All notable changes to this project will be documented in this file.
 - Scripted `al wizard --answers` files that enable Grok must include the new `confirm` key `"Use repo-local Grok home (.grok-config/) for auth, sessions, trust seeding, and status line?"`.
 - `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.14.0` (Go 1.27.5 or newer). The new binary changes treatment arm identities. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
 - `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow the applicable earlier upgrade guide rows.
-- Before downgrading to v1.13.1 or earlier, remove `local_config_dir` from `[agents.muse]` and `[agents.grok]` in `.agent-layer/config.toml` and User Config. This applies to every upgraded repository, because the migration adds the Grok setting. Older versions reject unknown keys. For downgrades to v1.12.1 or earlier, also follow the v1.13.0 downgrade notes.
+- Before downgrading to v1.13.1 or earlier, remove `local_config_dir` from `[agents.muse]` and `[agents.grok]` in `.agent-layer/config.toml`. This applies to every upgraded repository, because the migration adds the Grok setting. Older versions reject unknown keys. For downgrades to v1.12.1 or earlier, also follow the v1.13.0 downgrade notes.
 
 ## v1.13.1 - 2026-12-26
 
