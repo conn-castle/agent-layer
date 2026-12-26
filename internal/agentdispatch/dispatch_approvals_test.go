@@ -44,6 +44,9 @@ func dispatchCommandForMode(t *testing.T, agent string, mode string, dispatchMod
 	if err != nil {
 		t.Fatalf("build %s command: %v", agent, err)
 	}
+	if agent == AgentClaude && command.ClaudeYOLO != (mode == config.ApprovalModeYOLO) {
+		t.Errorf("Claude %s/%s: ClaudeYOLO = %t", mode, dispatchMode, command.ClaudeYOLO)
+	}
 	return command
 }
 
@@ -392,6 +395,74 @@ func TestClaudeDeniedToolCallsFailDispatch(t *testing.T) {
 	}
 	if answer != "Created hello.txt." {
 		t.Errorf("clean result answer = %q, want the final answer", answer)
+	}
+}
+
+func TestClaudeSafetyCheckDenials(t *testing.T) {
+	t.Parallel()
+	const (
+		session = `"session_id":"` + runtimeSessionID + `"`
+		safety  = `"decision_reason_type":"safetyCheck",`
+		a       = `{"tool_name":"Bash","tool_use_id":"a","tool_input":{"tool_use_id":"x"}}`
+		b       = `{"tool_use_id":"b"}`
+		blocked = "Claude denied"
+	)
+	denied := func(id, reason string) string {
+		return `{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"` + id + `",` + reason + session + `}` + "\n"
+	}
+	result := func(entries string) string {
+		return `{"type":"result","is_error":false,"result":"done","permission_denials":[` + entries + `],` + session + `}` + "\n"
+	}
+	first, second := denied("a", safety), denied("b", safety)
+	rule := denied("b", `"decision_reason_type":"rule",`)
+	both := result(a + "," + b)
+	success := first + second + both
+	check := func(t *testing.T, yolo bool, stream, wantEvents, wantFailure string) {
+		t.Helper()
+		var got []string
+		var failure string
+		err := readStructuredEventsWithSessionMCP(strings.NewReader(stream), io.Discard, AgentClaude, runtimeSessionID, false, yolo, nil, func(event providerEvent) error {
+			if d := event.ToleratedDenial; d != nil {
+				if d.ToolName != "Bash" || d.ReasonType != "safetyCheck" {
+					t.Errorf("tolerated denial = %#v", d)
+				}
+				got = append(got, d.ToolUseID)
+			}
+			if event.Kind == eventComplete || event.Kind == eventFailure {
+				got = append(got, event.Kind)
+				failure = event.Reason
+			}
+			return nil
+		}, nil)
+		if err != nil || strings.Join(got, " ") != wantEvents || !strings.Contains(failure, wantFailure) {
+			t.Errorf("got events %q, failure %q, error %v, want %q with %q", got, failure, err, wantEvents, wantFailure)
+		}
+	}
+	check(t, true, success, "a b complete", "")
+	check(t, false, success, "failure", blocked)
+	check(t, false, first+result(""), "failure", blocked)
+	check(t, true, first+result(a)+second+result(b), "a complete b complete", "")
+	check(t, true, success+rule+result(""), "a b complete failure", blocked)
+	check(t, true, result("")+rule, "complete failure", blocked)
+	check(t, true, rule, "", "")
+	check(t, true, strings.Replace(success, "done", "", 1), "a b failure", "final answer")
+	check(t, true, first+second+strings.Replace(both, runtimeSessionID, "other", 1), "a b failure", "session ID")
+	for name, stream := range map[string]string{
+		"other last":            first + rule + both,
+		"other first":           first + rule + result(b+","+a),
+		"missing reason":        denied("a", "") + result(a),
+		"unlisted rule":         first + rule + result(a),
+		"unlisted safety check": first + second + result(a),
+		"empty list":            rule + result(""),
+		"pending task":          `{"type":"system","subtype":"task_started","task_id":"t"}` + "\n" + result("") + rule,
+		"missing event":         first + both,
+		"other session":         strings.Replace(first, runtimeSessionID, "other", 1) + result(a),
+		"session array":         strings.Replace(first, session, `"session_id":["`+runtimeSessionID+`"]`, 1) + result(a),
+		"missing ID":            first + result(`{},`+a),
+		"malformed ID":          first + result(`{"tool_use_id":["a"]}`),
+		"malformed list":        first + strings.Replace(result(a), "["+a+"]", a, 1),
+	} {
+		t.Run(name, func(t *testing.T) { check(t, true, stream, "failure", blocked) })
 	}
 }
 

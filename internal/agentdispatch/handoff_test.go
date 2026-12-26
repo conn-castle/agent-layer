@@ -912,6 +912,7 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 		{"more than one turn", initEvent + authFailed + result(`"num_turns":2`), statusUnknown},
 		{"token usage", initEvent + authFailed + result(`"num_turns":1,"usage":{"input_tokens":12,"output_tokens":0}`), statusUnknown},
 		{"cost", initEvent + authFailed + result(`"num_turns":1,"total_cost_usd":0.01`), statusUnknown},
+		{"denied tool call", initEvent + authFailed + result(`"num_turns":1,"permission_denials":[{"tool_name":"Bash","tool_use_id":"tool-1"}]`), statusUnknown},
 		{"server tool use", initEvent + authFailed + result(`"num_turns":1,"usage":{"server_tool_use":{"web_search_requests":1,"web_fetch_requests":0}}`), statusUnknown},
 		{"nested thinking tokens usage", initEvent + authFailed + result(`"num_turns":1,"usage":{"output_tokens_details":{"thinking_tokens":5}}`), statusUnknown},
 		{"per-model web search usage", initEvent + authFailed + result(`"num_turns":1,"modelUsage":{"claude-opus-5-5":{"webSearchRequests":1,"contextWindow":200000}}`), statusUnknown},

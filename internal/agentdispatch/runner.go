@@ -444,7 +444,11 @@ func (event *providerEvent) sanitize(secrets []string) error {
 			return exitError(ExitTargetFailure, "provider emitted an identifier containing a configured API key")
 		}
 	}
-	for _, field := range []*string{&event.Answer, &event.Reason, &event.Activity, &event.LineageSource, &event.CompletionScope} {
+	fields := []*string{&event.Answer, &event.Reason, &event.Activity, &event.LineageSource, &event.CompletionScope}
+	if denial := event.ToleratedDenial; denial != nil {
+		fields = append(fields, &denial.ToolName, &denial.ToolUseID)
+	}
+	for _, field := range fields {
 		*field = config.RedactSecrets(*field, secrets...)
 	}
 	if event.Usage != nil && event.Usage.Model != "" {
@@ -779,7 +783,7 @@ func executeProviderWithTermination(
 		case command.usesRPC():
 			err = runCodexIsolatedDispatch(pipes.acpWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
 		default:
-			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {
+			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.ClaudeYOLO, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {
 				if writeErr := json.NewEncoder(lineage).Encode(evidence); writeErr != nil {
 					return writeErr
 				}

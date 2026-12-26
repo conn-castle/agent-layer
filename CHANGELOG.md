@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 ### Added
 - Optional `local_config_dir = true` under `[agents.muse]` stores Muse sessions in `<repo>/.muse-data` for `al muse` and host dispatch, and `al wizard` offers it. The default is `false`. Muse login and settings stay in user storage, and existing sessions are not moved.
 
+### Fixed
+- Under `approvals.mode = "yolo"`, Claude dispatches now keep the final answer when every denial matches a built-in safety check. Each is recorded in `provider.events`. Other denials and mismatches between events and results fail dispatch in every mode.
+
 ### Upgrade notes
 - Scripted `al wizard --answers` files that enable Muse must include the new `confirm` key `"Store Muse sessions in this repo? (login and settings stay shared)"`.
 - Before downgrading, remove `local_config_dir` from `[agents.muse]` in `.agent-layer/config.toml`. Older versions reject unknown keys.

@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -55,6 +56,8 @@ const (
 	claudeDefaultModePassthroughKey = "defaultMode"
 	permissionDenialsKey            = "permission_denials"
 	toolNameKey                     = "tool_name"
+	toolUseIDKey                    = "tool_use_id"
+	claudeSafetyCheckReason         = "safetyCheck"
 	textDeltaActivity               = "text_delta"
 	thoughtActivity                 = "thought"
 	grokToolUpdateType              = "tool_call_update"
@@ -129,6 +132,7 @@ type providerCommand struct {
 	Model                string
 	Effort               string
 	ClaudeLineage        bool
+	ClaudeYOLO           bool
 	ObserveMuseApprovals bool
 	MuseBaseline         *museRecoveryBaseline
 	SessionMCPServers    []string
@@ -158,6 +162,7 @@ type providerEvent struct {
 	Recovery          *museRecoveryBaseline      `json:",omitempty"`
 	Lifecycle         *providerLifecycleSnapshot `json:",omitempty"`
 	Usage             *Usage                     `json:",omitempty"`
+	ToleratedDenial   *toleratedClaudeDenial     `json:",omitempty"`
 	usageSessionTotal bool
 	// preExecutionRejection marks a structured provider failure proven to occur
 	// before any model turn, streaming output, tool execution, or usage.
@@ -448,6 +453,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 	}
 	if project.Config.Approvals.Mode == config.ApprovalModeYOLO {
 		args = append(args, "--dangerously-skip-permissions")
+		command.ClaudeYOLO = true
 	} else {
 		if !claudeDefaultPermissionModePinned(project.Config.Agents.Claude.AgentSpecific) {
 			args = append(args, "--permission-mode", claudeDispatchPermissionMode(project.Config, project.CommandsAllow))
@@ -949,10 +955,9 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 		}
 		t.authFailedSeen = expected
 	case jsonResultKey:
-		_, denied := mapValueV013(fields, permissionDenialsKey)
 		isErr, _ := fields["is_error"].(bool)
 		turnsOK := !claude.NumTurns.Present || (claude.NumTurns.Valid && (claude.NumTurns.Value == "0" || claude.NumTurns.Value == "1"))
-		rejected := t.authFailedSeen && isErr && fields["subtype"] == "success" && !denied && turnsOK &&
+		rejected := t.authFailedSeen && isErr && fields["subtype"] == "success" && len(claude.Denials) == 0 && turnsOK &&
 			len(events) == 1 && events[0].Kind == eventFailure
 		if rejected {
 			events[0].preExecutionRejection = true
@@ -964,7 +969,59 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 	return events
 }
 
-func reduceClaudeEvent(expected string, value map[string]any) []providerEvent {
+// toleratedClaudeDenial records a denied tool call that did not fail the dispatch.
+type toleratedClaudeDenial struct {
+	ToolName   string
+	ToolUseID  string
+	ReasonType string
+}
+
+type claudeReducer struct {
+	expectedSession string
+	yolo            bool
+	acceptedResult  bool
+	denials         map[string]*claudeDenialEvent
+}
+
+type claudeDenialEvent struct {
+	tool    string
+	blocked bool // A single non-safety denial disqualifies this ID.
+	listed  bool // A previous result may already have listed this call.
+}
+
+func (c *claudeReducer) unmatchedDenial() *claudeDenialEvent {
+	for _, denial := range c.denials {
+		if denial.blocked || !denial.listed {
+			return denial
+		}
+	}
+	return nil
+}
+
+func claudeDenialFailure(tool string) providerEvent {
+	example := ""
+	if tool != "" {
+		example = fmt.Sprintf(" (for example %s)", tool)
+	}
+	// The remedy is not always a wider allowlist: a deny rule or managed
+	// policy denies a call whatever approvals.mode says, and Agent Layer
+	// itself denies AskUserQuestion, so the message points at the effective
+	// permissions rather than prescribing one fix.
+	reason := fmt.Sprintf("Claude denied at least one tool call%s, so the dispatch could not do the requested work. Check the effective Claude permissions before dispatching again: approvals.mode and .agent-layer/commands.allow decide what is allowed, and a deny rule or managed policy overrides both.", example)
+	return providerEvent{Kind: eventFailure, Reason: reason}
+}
+
+func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEvent {
+	value, claude := record.Fields, record.Claude
+	if id == c.expectedSession && value[jsonTypeKey] == claudeSystemEventType && value["subtype"] == "permission_denied" {
+		key := claude.ToolUseID.Value
+		if c.denials[key] == nil {
+			c.denials[key] = &claudeDenialEvent{tool: claude.ToolName.Value}
+		}
+		if !c.yolo || claude.InvalidReason != "" || strings.TrimSpace(key) == "" || claude.ReasonType.Value != claudeSafetyCheckReason {
+			c.denials[key].blocked = true
+		}
+	}
 	events := make([]providerEvent, 0, 2)
 	if text, ok := claudeTextDeltaV013(value); ok && text != "" {
 		events = append(events, providerEvent{Kind: eventProgress, Activity: textDeltaActivity})
@@ -982,6 +1039,7 @@ func reduceClaudeEvent(expected string, value map[string]any) []providerEvent {
 		}
 		return events
 	}
+	c.acceptedResult = false
 	if claudeResultIsErrorV013(value) {
 		reason, _ := value[jsonResultKey].(string)
 		if reason == "" {
@@ -989,29 +1047,31 @@ func reduceClaudeEvent(expected string, value map[string]any) []providerEvent {
 		}
 		return append(events, providerEvent{Kind: eventFailure, Reason: reason})
 	}
-	// Claude reports a run whose tool calls were all denied as a success, with
-	// is_error false and a fluent final answer. Treating that as completion
-	// hides work that never happened, so a denial fails the dispatch.
-	if denied, ok := mapValueV013(value, permissionDenialsKey); ok {
-		example := ""
-		if name, _ := denied[toolNameKey].(string); name != "" {
-			example = fmt.Sprintf(" (for example %s)", name)
+	// Match both ways. Claude can report success even when it denied every call.
+	// Only publish tolerated denials once the whole result checks out.
+	tolerated := events
+	for _, denial := range claude.Denials {
+		match := c.denials[denial.ToolUseID.Value]
+		if match == nil || match.blocked {
+			return append(events, claudeDenialFailure(denial.ToolName.Value))
 		}
-		// The remedy is not always a wider allowlist: a deny rule or managed
-		// policy denies a call whatever approvals.mode says, and Agent Layer
-		// itself denies AskUserQuestion, so the message points at the effective
-		// permissions rather than prescribing one fix.
-		reason := fmt.Sprintf("Claude denied at least one tool call%s, so the dispatch could not do the requested work. Check the effective Claude permissions before dispatching again: approvals.mode and .agent-layer/commands.allow decide what is allowed, and a deny rule or managed policy overrides both.", example)
-		return append(events, providerEvent{Kind: eventFailure, Reason: reason})
+		match.listed = true
+		tolerated = append(tolerated, providerEvent{Kind: eventProgress, Activity: "claude_safety_check_denial_tolerated", ToleratedDenial: &toleratedClaudeDenial{
+			ToolName: cmp.Or(denial.ToolName.Value, match.tool), ToolUseID: denial.ToolUseID.Value, ReasonType: claudeSafetyCheckReason,
+		}})
 	}
-	id, _ := firstStringV013(value, "session_id", jsonSessionIDCamelKey)
-	if id == "" || id != expected {
+	if unmatched := c.unmatchedDenial(); unmatched != nil {
+		return append(events, claudeDenialFailure(unmatched.tool))
+	}
+	events = tolerated
+	if id == "" || id != c.expectedSession {
 		return append(events, providerEvent{Kind: eventFailure, Reason: "Claude terminal result did not return the caller-assigned session ID"})
 	}
 	answer, _ := value[jsonResultKey].(string)
 	if answer == "" {
 		return append(events, providerEvent{Kind: eventFailure, Reason: "Claude terminal result did not contain a final answer"})
 	}
+	c.acceptedResult = true
 	events = append(events, providerEvent{Kind: eventSession, SessionID: id}, providerEvent{Kind: eventAnswer, Answer: answer}, providerEvent{Kind: eventComplete})
 	return events
 }
@@ -1325,10 +1385,10 @@ func (t *claudeSessionMCPTracker) reduce(record structuredRecord, events []provi
 }
 
 func readStructuredEventsWithLineage(reader io.Reader, rawWriter io.Writer, agent string, expectedSession string, claudeLineage bool, consume func(providerEvent) error, consumeLineage func(claudeLineageEvidence) error, recovery ...*museRecoveryBaseline) error {
-	return readStructuredEventsWithSessionMCP(reader, rawWriter, agent, expectedSession, claudeLineage, nil, consume, consumeLineage, recovery...)
+	return readStructuredEventsWithSessionMCP(reader, rawWriter, agent, expectedSession, claudeLineage, false, nil, consume, consumeLineage, recovery...)
 }
 
-func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, agent string, expectedSession string, claudeLineage bool, expectedSessionMCP []string, consume func(providerEvent) error, consumeLineage func(claudeLineageEvidence) error, recovery ...*museRecoveryBaseline) error {
+func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, agent string, expectedSession string, claudeLineage, claudeYOLO bool, expectedSessionMCP []string, consume func(providerEvent) error, consumeLineage func(claudeLineageEvidence) error, recovery ...*museRecoveryBaseline) error {
 	source := bufio.NewReaderSize(io.TeeReader(reader, rawWriter), structuredJSONBufferBytes)
 	parser := newSelectiveJSONReader()
 	if len(expectedSessionMCP) > 0 {
@@ -1373,6 +1433,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 	claudeTasks := claudeTaskTracker{outstanding: make(map[string]struct{})}
 	claudeSessionMCP := claudeSessionMCPTracker{expected: expectedSessionMCP}
 	claudeAuthFailure := claudeAuthFailureTracker{expectedSession: expectedSession}
+	claude := claudeReducer{yolo: claudeYOLO, expectedSession: expectedSession, denials: make(map[string]*claudeDenialEvent)}
 	finish := func() error {
 		if agent == AgentMuse && museState.awaitingBackground {
 			return consume(providerEvent{Kind: eventFailure, Reason: "Muse completed without a final answer"})
@@ -1384,6 +1445,12 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 			if len(claudeSessionMCP.expected) > 0 && !claudeSessionMCP.confirmed {
 				return consume(providerEvent{Kind: eventFailure, Reason: fmt.Sprintf("Claude completed without confirming startup of required session MCP servers (%s)", strings.Join(claudeSessionMCP.expected, ", "))})
 			}
+		}
+		// A denial after the last accepted result cannot be listed.
+		if denial := claude.unmatchedDenial(); claude.acceptedResult && denial != nil {
+			return consume(claudeDenialFailure(denial.tool))
+		}
+		if claudeTasks.completionPending {
 			// The stream ended without a later result, so the latest
 			// successful result is the final answer.
 			return consume(providerEvent{Kind: eventComplete})
@@ -1464,7 +1531,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 				}
 			}
 			id, _ := firstStringV013(record.Fields, "session_id", jsonSessionIDCamelKey)
-			events = reduceClaudeEvent(expectedSession, record.Fields)
+			events = claude.reduce(record, id)
 			assistant := id != "" && id == expectedSession && claudeAssistantTurn(record)
 			if assistant && len(events) > 0 {
 				id, _ := firstStringV013(record.Fields, "uuid")
