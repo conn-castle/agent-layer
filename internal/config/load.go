@@ -226,7 +226,7 @@ func HasRetiredConfigAliases(data []byte) bool {
 		table, _ := server.(map[string]any)
 		clients, _ := table["clients"].([]any)
 		for _, client := range clients {
-			if client == "gemini" {
+			if client == legacyGemini {
 				return true
 			}
 		}

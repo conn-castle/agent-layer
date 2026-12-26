@@ -261,7 +261,6 @@ enabled = false
 
 	results, load = CheckConfigForWorkspace(tmpDir, tmpDir)
 	require.NotNil(t, load.Config)
-	require.False(t, load.LenientFallback)
 	require.True(t, load.EnvAvailable)
 	require.True(t, load.SkillsAvailable)
 	require.NoError(t, load.InstructionsErr)
@@ -482,6 +481,18 @@ func TestCheckUserConfig(t *testing.T) {
 	require.Contains(t, results[0].Recommendation, "XDG_CONFIG_HOME")
 
 	t.Setenv(config.EnvXDGConfigHome, activeXDG)
+	// A directory at sync.lock must fail doctor without modifying the directory.
+	lockDir := projectlock.DirPath(activeDir)
+	lockMarker := filepath.Join(lockDir, "keep")
+	require.NoError(t, os.Mkdir(lockDir, 0o700))
+	require.NoError(t, os.WriteFile(lockMarker, []byte("ok"), 0o600))
+	results, err = CheckUserConfig(t.Context(), makeProj(config.UserConfigSettings{}))
+	require.Error(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, StatusFail, results[0].Status)
+	require.FileExists(t, lockMarker)
+	require.NoError(t, os.RemoveAll(lockDir))
+
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = CheckUserConfig(ctx, &config.ProjectConfig{})

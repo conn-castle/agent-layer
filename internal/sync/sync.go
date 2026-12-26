@@ -593,10 +593,21 @@ func preflightMuseApprovals(project *config.ProjectConfig) error {
 // collectWarnings gathers all sync-time warnings based on the project config.
 // extra warnings (e.g. from post-steps) are included before noise control is applied.
 func collectWarnings(ctx context.Context, project *config.ProjectConfig, extra []warnings.Warning) ([]warnings.Warning, error) {
-	// Instructions size checks run after sync generation.
-	instructionWarnings, err := warnings.CheckInstructionsForWorkspace(ctx, project.Root, project.EffectiveWorkspaceRoot(), project.Config.Warnings.InstructionTokenThreshold)
-	if err != nil {
-		return nil, err
+	// Instructions size checks run after sync generation; reuse project.Instructions
+	// when AGENTS.md is absent so sync never re-reads process-env User Config.
+	var instructionWarnings []warnings.Warning
+	if threshold := project.Config.Warnings.InstructionTokenThreshold; threshold != nil {
+		var err error
+		instructionWarnings, _, err = warnings.CheckInstructionsContext(
+			ctx,
+			project.Root,
+			project.EffectiveWorkspaceRoot(),
+			threshold,
+			&warnings.InstructionFallback{Instructions: project.Instructions},
+		)
+		if err != nil {
+			return nil, err
+		}
 	}
 	policyWarnings := warnings.CheckPolicy(project)
 	collected := make([]warnings.Warning, 0, len(extra)+len(instructionWarnings)+len(policyWarnings))

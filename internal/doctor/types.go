@@ -26,7 +26,6 @@ type Result struct {
 // A missing .env or skills directory counts as available and empty.
 type ConfigLoadStatus struct {
 	Config          *config.ProjectConfig
-	LenientFallback bool
 	EnvAvailable    bool
 	SkillsAvailable bool
 	InstructionsErr error

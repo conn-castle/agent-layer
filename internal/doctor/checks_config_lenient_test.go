@@ -58,8 +58,8 @@ enabled = false
 
 	results, load := CheckConfigForWorkspace(root, root)
 	cfg := load.Config
-	if !load.LenientFallback || load.InstructionsErr == nil {
-		t.Fatalf("expected LenientFallback=true and InstructionsErr!=nil, got %+v", load)
+	if load.InstructionsErr == nil {
+		t.Fatalf("expected InstructionsErr!=nil, got %+v", load)
 	}
 
 	// Should report a FAIL result for the validation error.

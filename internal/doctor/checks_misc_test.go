@@ -65,7 +65,7 @@ enabled = true
 	if configResult.Status != StatusFail {
 		t.Fatalf("expected config FAIL result, got %v", results)
 	}
-	if cfg == nil || !load.LenientFallback || !load.EnvAvailable {
+	if cfg == nil || !load.EnvAvailable {
 		t.Fatalf("expected a lenient config with usable env, got %+v", load)
 	}
 

@@ -1000,6 +1000,18 @@ func TestDoctorCommand_UserConfigSnapshot(t *testing.T) {
 	require.Contains(t, out, "Instructions: size unavailable (unfinished User Config import transaction")
 
 	checkInstructions = orig
+	// A directory at User Config sync.lock must fail al doctor without modifying it.
+	require.NoError(t, os.RemoveAll(filepath.Join(user.ImportedSkillsDir, ".staging")))
+	lockDir := projectlock.DirPath(user.BaseDir)
+	lockMarker := filepath.Join(lockDir, "keep")
+	require.NoError(t, os.Mkdir(lockDir, 0o700))
+	require.NoError(t, os.WriteFile(lockMarker, []byte("ok"), 0o600))
+	out, _, err = runCLICmd(t, root, "doctor")
+	require.Error(t, err)
+	require.Contains(t, out, "[FAIL]")
+	require.FileExists(t, lockMarker)
+	require.NoError(t, os.RemoveAll(lockDir))
+
 	t.Chdir(root)
 	require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, user.BaseDir, func() error {
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)

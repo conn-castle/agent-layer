@@ -25,17 +25,6 @@ type InstructionFallback struct {
 	Err          error
 }
 
-// CheckInstructionsForWorkspace checks instruction size using workspaceRoot's
-// generated AGENTS.md when present, falling back to configRoot's sources.
-// When threshold is nil, it returns immediately without reading disk.
-func CheckInstructionsForWorkspace(ctx context.Context, configRoot, workspaceRoot string, threshold *int) ([]Warning, error) {
-	if threshold == nil {
-		return nil, nil
-	}
-	warns, _, err := CheckInstructionsContext(ctx, configRoot, workspaceRoot, threshold, nil)
-	return warns, err
-}
-
 // CheckInstructionsContext measures once, even when the warning is disabled.
 func CheckInstructionsContext(ctx context.Context, configRoot, workspaceRoot string, threshold *int, fallback *InstructionFallback) ([]Warning, InstructionSummary, error) {
 	if workspaceRoot == "" {

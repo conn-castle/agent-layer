@@ -22,7 +22,7 @@ func TestCheckInstructions_AgentsMD(t *testing.T) {
 	err := os.WriteFile(filepath.Join(tmpDir, "AGENTS.md"), []byte("small content"), 0600)
 	require.NoError(t, err)
 
-	warnings, err := CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
+	warnings, _, err := CheckInstructionsContext(t.Context(), tmpDir, tmpDir, &threshold, nil)
 	require.NoError(t, err)
 	assert.Empty(t, warnings)
 
@@ -65,7 +65,7 @@ func TestCheckInstructions_Fallback(t *testing.T) {
 	payload, _, err := getInstructionPayloadForWorkspace(t.Context(), tmpDir, tmpDir, nil)
 	require.NoError(t, err)
 	require.Equal(t, "part two\n\npart one", payload)
-	warnings, err := CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
+	warnings, _, err := CheckInstructionsContext(t.Context(), tmpDir, tmpDir, &threshold, nil)
 	require.NoError(t, err)
 	assert.Empty(t, warnings)
 
@@ -77,7 +77,7 @@ func TestCheckInstructions_Fallback(t *testing.T) {
 	err = os.WriteFile(filepath.Join(instDir, "02_b.md"), largeContent, 0600)
 	require.NoError(t, err)
 
-	warnings, err = CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
+	warnings, _, err = CheckInstructionsContext(t.Context(), tmpDir, tmpDir, &threshold, nil)
 	require.NoError(t, err)
 	assert.Len(t, warnings, 1)
 	assert.Equal(t, CodeInstructionsTooLarge, warnings[0].Code)
@@ -103,12 +103,8 @@ func TestCheckInstructions_AgentsMDReadError(t *testing.T) {
 	err := os.Mkdir(agentsPath, 0700)
 	require.NoError(t, err)
 
-	_, err = CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
+	_, _, err = CheckInstructionsContext(t.Context(), tmpDir, tmpDir, &threshold, nil)
 	require.Error(t, err)
-	// With warnings disabled sync must skip the unreadable file.
-	warnings, err := CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, nil)
-	require.NoError(t, err)
-	assert.Empty(t, warnings)
 }
 
 func TestCheckInstructions_InstructionsDirReadError(t *testing.T) {
@@ -122,7 +118,7 @@ func TestCheckInstructions_InstructionsDirReadError(t *testing.T) {
 	err = os.WriteFile(instDir, []byte("not a directory"), 0600)
 	require.NoError(t, err)
 
-	_, err = CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
+	_, _, err = CheckInstructionsContext(t.Context(), tmpDir, tmpDir, &threshold, nil)
 	require.Error(t, err)
 }
 
@@ -142,7 +138,7 @@ order = 0
 	t.Setenv("XDG_CONFIG_HOME", "")
 
 	threshold := 4000
-	warns, err := CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
+	warns, _, err := CheckInstructionsContext(t.Context(), tmpDir, tmpDir, &threshold, nil)
 	require.NoError(t, err)
 	assert.Empty(t, warns)
 
@@ -169,7 +165,7 @@ order = 0
 	t.Setenv("AL_BENCHMARK_WORKSPACE", "")
 	staging := filepath.Join(userDir, "skills-imported", ".staging")
 	require.NoError(t, os.MkdirAll(staging, 0o700))
-	_, err = CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
+	_, _, err = CheckInstructionsContext(t.Context(), tmpDir, tmpDir, &threshold, nil)
 	require.ErrorContains(t, err, "unfinished User Config import transaction")
 	var pending *config.UserConfigPendingStagingError
 	require.ErrorAs(t, err, &pending)
@@ -188,7 +184,7 @@ order = 0
 		fallback.Err = pending
 		_, _, err = CheckInstructionsContext(ctx, tmpDir, tmpDir, nil, fallback)
 		require.ErrorIs(t, err, pending)
-		_, err = CheckInstructionsForWorkspace(ctx, tmpDir, tmpDir, &threshold)
+		_, _, err = CheckInstructionsContext(ctx, tmpDir, tmpDir, &threshold, nil)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		return nil
 	}))

@@ -439,4 +439,39 @@ func TestReadOnlyRejectsFirstWriterDuringRead(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "concurrent modification") {
 		t.Fatalf("expected concurrent modification, got %v", err)
 	}
+
+	// A directory at sync.lock must fail without running fn or modifying it.
+	lockDir := DirPath(t.TempDir())
+	marker := filepath.Join(lockDir, "keep")
+	if err := os.Mkdir(lockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = WithReadOnlyDir(t.Context(), realSystem{}, filepath.Dir(lockDir), func() error {
+		t.Fatal("callback ran on directory sync.lock")
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("directory lock err = %v, want not a regular file", err)
+	}
+	if data, readErr := os.ReadFile(marker); readErr != nil || string(data) != "ok" { // #nosec G304 -- test temp path.
+		t.Fatalf("directory lock was modified: data=%q err=%v", data, readErr)
+	}
+
+	// Non-contention flock errors stay wrapped even when ctx cancels concurrently.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sys := &mockSystem{
+		Fallback: realSystem{},
+		FlockFunc: func(int, int) error {
+			cancel()
+			return unix.EPERM
+		},
+	}
+	err = WithReadOnlyDir(ctx, sys, dir, func() error { t.Fatal("callback ran on flock error"); return nil })
+	if !errors.Is(err, unix.EPERM) || !strings.Contains(err.Error(), "cannot acquire read lock") {
+		t.Fatalf("flock error = %v, want wrapped EPERM", err)
+	}
 }

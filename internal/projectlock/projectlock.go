@@ -119,12 +119,19 @@ func WithReadOnlyDir(ctx context.Context, sys System, baseDir string, fn func() 
 	}
 	// Closing this descriptor also releases its shared flock.
 	defer func() { err = errors.Join(err, sys.Close(file)) }()
+	info, statErr := file.Stat()
+	if statErr != nil {
+		return statErr
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf(messages.FsutilRequireRegularFileFmt, path, errors.New(messages.FsutilNotRegularFile))
+	}
 	deadline := sys.Now().Add(waitTimeout)
 	if lockErr := lockFile(ctx, sys, file, unix.LOCK_SH, deadline); lockErr != nil {
 		if errors.Is(lockErr, errDeadline) {
 			return fmt.Errorf("timed out waiting %s for read lock on %s; retry after writers finish", waitTimeout, path)
 		}
-		if ctx.Err() != nil {
+		if errors.Is(lockErr, context.Canceled) || errors.Is(lockErr, context.DeadlineExceeded) {
 			return lockErr
 		}
 		return fmt.Errorf("cannot acquire read lock on %s; retry after writers finish: %w", path, lockErr)

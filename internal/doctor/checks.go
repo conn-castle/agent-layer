@@ -216,7 +216,7 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, Config
 		})
 		partial := &config.ProjectConfig{Config: *lenientCfg, Root: configRoot, WorkspaceRoot: workspaceRoot}
 
-		load := ConfigLoadStatus{Config: partial, LenientFallback: true}
+		load := ConfigLoadStatus{Config: partial}
 		paths := config.DefaultPaths(configRoot)
 		env, envErr := config.LoadEnv(paths.EnvPath)
 		load.EnvAvailable = envErr == nil
