@@ -28,6 +28,44 @@ func TestPIDLiveRejectsInvalidPIDs(t *testing.T) {
 		if live, err := PIDLive(pid); live || err == nil || !strings.Contains(err.Error(), "invalid process ID") {
 			t.Fatalf("PIDLive(%d) = %t, %v, want an invalid PID error", pid, live, err)
 		}
+		if leader, group, err := GroupState(pid); leader || group || err == nil || !strings.Contains(err.Error(), "invalid process ID") {
+			t.Fatalf("GroupState(%d) = %t, %t, %v, want an invalid PID error", pid, leader, group, err)
+		}
+		if err := SignalGroup(pid, syscall.SIGTERM); err == nil || !strings.Contains(err.Error(), "invalid process ID") {
+			t.Fatalf("SignalGroup(%d) = %v, want an invalid PID error", pid, err)
+		}
+		if err := AwaitGroupStopped(pid, time.Millisecond); err == nil || !strings.Contains(err.Error(), "invalid process ID") {
+			t.Fatalf("AwaitGroupStopped(%d) = %v, want an invalid PID error", pid, err)
+		}
+	}
+}
+
+func TestGroupHelpersObserveSignalAndAwaitStop(t *testing.T) {
+	cmd := exec.Command("/bin/sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pgid := cmd.Process.Pid
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+
+	if leader, group, err := GroupState(pgid); err != nil || !leader || !group {
+		t.Fatalf("GroupState(%d) = %t, %t, %v; want live leader and group", pgid, leader, group, err)
+	}
+	if err := AwaitGroupStopped(pgid, 20*time.Millisecond); err == nil || !strings.Contains(err.Error(), "remained running") {
+		t.Fatalf("AwaitGroupStopped on running group = %v, want timeout error", err)
+	}
+	if err := SignalGroup(pgid, syscall.SIGTERM); err != nil {
+		t.Fatalf("SignalGroup(%d, SIGTERM) = %v", pgid, err)
+	}
+	if err := AwaitGroupStopped(pgid, time.Second); err != nil {
+		t.Fatalf("AwaitGroupStopped(%d) = %v", pgid, err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("terminated sleep unexpectedly exited 0")
+	}
+	if err := SignalGroup(math.MaxInt32, syscall.SIGKILL); err != nil {
+		t.Fatalf("SignalGroup on absent group = %v, want nil (ESRCH ignored)", err)
 	}
 }
 

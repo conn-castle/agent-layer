@@ -16,6 +16,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skillimport"
+	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 	"github.com/conn-castle/agent-layer/internal/wizard"
 )
@@ -636,7 +637,7 @@ func writeUpgradeVersionBanner(out io.Writer, root, targetPin string) error {
 	if target == "" {
 		target = Version
 	}
-	_, err = fmt.Fprintf(out, messages.UpgradeStartFmt, formatCLIVersion(current), formatCLIVersion(target))
+	_, err = fmt.Fprintf(out, messages.UpgradeStartFmt, update.FormatCLIVersion(current), update.FormatCLIVersion(target))
 	return err
 }
 

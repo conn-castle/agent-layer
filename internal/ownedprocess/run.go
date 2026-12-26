@@ -38,13 +38,50 @@ func (e *CleanupError) Error() string { return "owned process cleanup failed: " 
 
 func (e *CleanupError) Unwrap() error { return e.Err }
 
+func validatePID(pid int) error {
+	if pid <= 0 || pid > math.MaxInt32 {
+		return fmt.Errorf("invalid process ID %d", pid)
+	}
+	return nil
+}
+
 // PIDLive reports whether a process has any live threads. A retained exited
 // process returns false. A missing or unreadable process entry returns an error.
 func PIDLive(pid int) (bool, error) {
-	if pid <= 0 || pid > math.MaxInt32 {
-		return false, fmt.Errorf("invalid process ID %d", pid)
+	if err := validatePID(pid); err != nil {
+		return false, err
 	}
 	return pidLive(pid)
+}
+
+// GroupState reports whether the unreaped leader process or any member of its
+// process group has live threads.
+func GroupState(pgid int) (leaderLive, groupLive bool, err error) {
+	if err := validatePID(pgid); err != nil {
+		return false, false, err
+	}
+	return groupState(pgid)
+}
+
+// SignalGroup sends sig to every member of process group pgid. Missing groups
+// (ESRCH) are treated as already stopped and return nil.
+func SignalGroup(pgid int, sig syscall.Signal) error {
+	if err := validatePID(pgid); err != nil {
+		return err
+	}
+	if err := syscall.Kill(-pgid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return nil
+}
+
+// AwaitGroupStopped polls GroupState until neither the unreaped leader nor any
+// member of its process group has live threads, or until timeout elapses.
+func AwaitGroupStopped(pgid int, timeout time.Duration) error {
+	if err := validatePID(pgid); err != nil {
+		return err
+	}
+	return awaitGroupStoppedWithin(pgid, timeout, "")
 }
 
 // Run owns a new process group until all signaling is finished, then reaps its
@@ -130,7 +167,7 @@ func Start(ctx context.Context, cmd *exec.Cmd) (wait func() error, err error) {
 		// The unreaped leader may have moved groups. Signal only its owned PID and
 		// original group, never its destination group. Darwin may reject zombie
 		// signals; only the bounded proof of both stops decides cleanup success.
-		signalErr := errors.Join(cmd.Process.Kill(), syscall.Kill(-pgid, syscall.SIGKILL))
+		signalErr := errors.Join(cmd.Process.Kill(), SignalGroup(pgid, syscall.SIGKILL))
 		cleanupErr := awaitGroupStopped(pgid)
 		if cleanupErr != nil {
 			cleanupErr = errors.Join(signalErr, cleanupErr)
@@ -202,7 +239,11 @@ func (w *guardedWriter) Write(data []byte) (int, error) {
 }
 
 func awaitGroupStopped(pgid int) error {
-	deadline := time.Now().Add(cleanupAllowance)
+	return awaitGroupStoppedWithin(pgid, cleanupAllowance, " after SIGKILL")
+}
+
+func awaitGroupStoppedWithin(pgid int, timeout time.Duration, suffix string) error {
+	deadline := time.Now().Add(timeout)
 	for {
 		leaderLive, groupLive, err := groupState(pgid)
 		if errors.Is(err, os.ErrNotExist) {
@@ -213,9 +254,9 @@ func awaitGroupStopped(pgid int) error {
 		}
 		if time.Now().After(deadline) {
 			if err != nil {
-				return fmt.Errorf("owned leader or process group %d stop unproven after SIGKILL: %w", pgid, err)
+				return fmt.Errorf("owned leader or process group %d stop unproven%s: %w", pgid, suffix, err)
 			}
-			return fmt.Errorf("owned leader or process group %d remained running after SIGKILL", pgid)
+			return fmt.Errorf("owned leader or process group %d remained running%s", pgid, suffix)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
