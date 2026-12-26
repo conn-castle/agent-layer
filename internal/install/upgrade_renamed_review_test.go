@@ -453,7 +453,7 @@ func TestTemplateOrigins_RenamedSymlinkParentStatError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	templatePaths, err := inst.templates().ungatedTemplatePathByRel()
+	templatePaths, err := inst.ungatedTemplatePathByRel()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -98,7 +98,7 @@ func TestUpgradeRollbackPreservesUnmanagedSkillEdits(t *testing.T) {
 	custom := filepath.Join(root, ".agent-layer", "skills", "user-skill", "SKILL.md")
 	require.NoError(t, os.MkdirAll(filepath.Dir(custom), 0o750))
 	require.NoError(t, os.WriteFile(custom, []byte("before upgrade"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", UpgradeKeepListFileName), []byte(".agent-layer/skills/user-skill\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", upgradeKeepListFileName), []byte(".agent-layer/skills/user-skill\n"), 0o600))
 	retained := filepath.Join(root, ".agent-layer", "skills", "dispatch-agent", "SKILL.md")
 	require.NoError(t, os.MkdirAll(filepath.Dir(retained), 0o750))
 	require.NoError(t, os.WriteFile(retained, []byte("custom dispatch-agent"), 0o600))

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 func TestDisabledMuseCleanupPreservesNativeSettings(t *testing.T) {
@@ -94,7 +96,7 @@ func TestDisabledMuseCleanupRemovesOnlyTrackedEntries(t *testing.T) {
 	if got["theme"] != "dark" {
 		t.Fatalf("native key lost: %s", data)
 	}
-	if _, exists := got[agentLayerManagedMcpKey]; exists {
+	if _, exists := got[projection.MuseManagedMCPKey]; exists {
 		t.Fatalf("tracking record retained: %s", data)
 	}
 }

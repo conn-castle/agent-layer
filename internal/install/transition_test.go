@@ -199,7 +199,7 @@ func TestTransitionDetectorRefusesLinkedSkillsRoot(t *testing.T) {
 	testutil.WriteTransitionSkill(t, outside, "implement")
 	require.NoError(t, os.Symlink(filepath.Join(outside, ".agent-layer/skills"), filepath.Join(root, ".agent-layer/skills")))
 	before := testutil.SnapshotEvidence(t, root, outside)
-	require.NoError(t, CheckTransitionState(root, RealSystem{}))
+	require.NoError(t, checkTransitionState(root, RealSystem{}))
 	_, err := PlanPristineConversions(root, RealSystem{})
 	require.ErrorContains(t, err, "must be a real unlinked directory")
 	require.Equal(t, before, testutil.SnapshotEvidence(t, root, outside))

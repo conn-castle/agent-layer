@@ -91,7 +91,7 @@ func TestRunUpgradePreservesGitignoreTrackingSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read upgraded gitignore block: %v", err)
 	}
-	settings, err := ParseGitignoreTrackingSettings(string(upgradedBlock))
+	settings, err := parseGitignoreTrackingSettings(string(upgradedBlock))
 	if err != nil {
 		t.Fatalf("parse upgraded tracking settings: %v", err)
 	}
@@ -104,11 +104,11 @@ func TestRunUpgradePreservesGitignoreTrackingSettings(t *testing.T) {
 		t.Fatalf("read root gitignore: %v", err)
 	}
 	lines := strings.Split(string(rootGitignore), "\n")
-	if slices.Contains(lines, AgentLayerGitignorePattern) {
-		t.Fatalf("root gitignore unexpectedly ignores %s", AgentLayerGitignorePattern)
+	if slices.Contains(lines, agentLayerGitignorePattern) {
+		t.Fatalf("root gitignore unexpectedly ignores %s", agentLayerGitignorePattern)
 	}
-	if !slices.Contains(lines, DocsAgentLayerGitignorePattern) {
-		t.Fatalf("root gitignore does not ignore %s", DocsAgentLayerGitignorePattern)
+	if !slices.Contains(lines, docsAgentLayerGitignorePattern) {
+		t.Fatalf("root gitignore does not ignore %s", docsAgentLayerGitignorePattern)
 	}
 }
 
@@ -545,7 +545,7 @@ func TestListManagedDiffs_ReportsGitignoreBlockHash(t *testing.T) {
 	}
 
 	inst := &installer{root: root, sys: RealSystem{}}
-	diffs, err := inst.templates().listManagedDiffs()
+	diffs, err := inst.listManagedDiffs()
 	if err != nil {
 		t.Fatalf("listManagedDiffs: %v", err)
 	}
@@ -579,7 +579,7 @@ func TestListManagedDiffs_GitignoreBlockTrackingSettingsAreNotDiffs(t *testing.T
 	}
 
 	inst := &installer{root: root, sys: RealSystem{}}
-	diffs, err := inst.templates().listManagedDiffs()
+	diffs, err := inst.listManagedDiffs()
 	if err != nil {
 		t.Fatalf("listManagedDiffs: %v", err)
 	}

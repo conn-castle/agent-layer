@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 func TestListGeneratedFilesWithSuffix_ErrorBranches(t *testing.T) {
@@ -15,7 +17,7 @@ func TestListGeneratedFilesWithSuffix_ErrorBranches(t *testing.T) {
 		t.Fatalf("mkdir prompts root: %v", err)
 	}
 	promptPath := filepath.Join(promptRoot, "alpha.prompt.md")
-	if err := os.WriteFile(promptPath, []byte("<!--\n  "+generatedFileMarker+"\n-->\n"), 0o600); err != nil {
+	if err := os.WriteFile(promptPath, []byte("<!--\n  "+projection.GeneratedFileMarker+"\n-->\n"), 0o600); err != nil {
 		t.Fatalf("write prompt: %v", err)
 	}
 

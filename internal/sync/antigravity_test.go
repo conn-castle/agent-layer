@@ -21,8 +21,8 @@ func TestBuildAntigravitySettingsPermissions(t *testing.T) {
 		Config: config.Config{
 			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeAll},
 			MCP: config.MCPConfig{Servers: []config.MCPServer{
-				{ID: "zeta", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://z.example", Clients: []string{antigravityClientID}},
-				{ID: "alpha", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://a.example", Clients: []string{antigravityClientID}},
+				{ID: "zeta", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://z.example", Clients: []string{projection.ClientAntigravity}},
+				{ID: "alpha", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://a.example", Clients: []string{projection.ClientAntigravity}},
 			}},
 		},
 		CommandsAllow: []string{"git status"},
@@ -117,7 +117,7 @@ func TestBuildAntigravityMCPConfig(t *testing.T) {
 				{
 					ID:        "remote",
 					Enabled:   &enabled,
-					Clients:   []string{antigravityClientID},
+					Clients:   []string{projection.ClientAntigravity},
 					Transport: config.TransportHTTP,
 					URL:       "https://mcp.example.com/${AL_TOKEN}",
 					Headers:   map[string]string{"Authorization": "Bearer ${AL_TOKEN}"},
@@ -125,7 +125,7 @@ func TestBuildAntigravityMCPConfig(t *testing.T) {
 				{
 					ID:        "stdio",
 					Enabled:   &enabled,
-					Clients:   []string{antigravityClientID},
+					Clients:   []string{projection.ClientAntigravity},
 					Transport: config.TransportStdio,
 					Command:   "./bin/server",
 					Args:      []string{"--token", "${AL_TOKEN}"},
@@ -134,7 +134,7 @@ func TestBuildAntigravityMCPConfig(t *testing.T) {
 				{
 					ID:        "disabled",
 					Enabled:   &disabled,
-					Clients:   []string{antigravityClientID},
+					Clients:   []string{projection.ClientAntigravity},
 					Transport: config.TransportHTTP,
 					URL:       "https://disabled.example.com",
 				},
@@ -174,7 +174,7 @@ func TestWriteAntigravityOutputs(t *testing.T) {
 		Config: config.Config{
 			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeAll},
 			MCP: config.MCPConfig{Servers: []config.MCPServer{
-				{ID: "example", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://example.com", Clients: []string{antigravityClientID}},
+				{ID: "example", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://example.com", Clients: []string{projection.ClientAntigravity}},
 			}},
 		},
 		CommandsAllow: []string{"git status"},
@@ -616,7 +616,7 @@ func TestWriteAntigravityMCPConfigUpdatesMigratedSymlinkTarget(t *testing.T) {
 	project := &config.ProjectConfig{
 		Config: config.Config{
 			MCP: config.MCPConfig{Servers: []config.MCPServer{
-				{ID: "updated", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://updated.example", Clients: []string{antigravityClientID}},
+				{ID: "updated", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://updated.example", Clients: []string{projection.ClientAntigravity}},
 			}},
 		},
 	}
@@ -664,7 +664,7 @@ func TestWriteAntigravityMCPConfigRejectsEscapedMigratedSymlinkParent(t *testing
 	project := &config.ProjectConfig{
 		Config: config.Config{
 			MCP: config.MCPConfig{Servers: []config.MCPServer{
-				{ID: "updated", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://updated.example", Clients: []string{antigravityClientID}},
+				{ID: "updated", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://updated.example", Clients: []string{projection.ClientAntigravity}},
 			}},
 		},
 	}
@@ -698,7 +698,7 @@ func TestWriteAntigravityMCPConfigRejectsEscapedDirectMigratedParent(t *testing.
 	project := &config.ProjectConfig{
 		Config: config.Config{
 			MCP: config.MCPConfig{Servers: []config.MCPServer{
-				{ID: "updated", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://updated.example", Clients: []string{antigravityClientID}},
+				{ID: "updated", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://updated.example", Clients: []string{projection.ClientAntigravity}},
 			}},
 		},
 	}

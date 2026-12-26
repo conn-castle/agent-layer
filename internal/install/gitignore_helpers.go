@@ -28,17 +28,17 @@ func HasManagedGitignoreBlock(content string) bool {
 }
 
 const (
-	// AgentLayerGitignorePattern controls whether the repo-local Agent Layer
+	// agentLayerGitignorePattern controls whether the repo-local Agent Layer
 	// configuration directory is tracked by git.
-	AgentLayerGitignorePattern = "/.agent-layer/"
-	// DocsAgentLayerGitignorePattern controls whether Agent Layer project memory
+	agentLayerGitignorePattern = "/.agent-layer/"
+	// docsAgentLayerGitignorePattern controls whether Agent Layer project memory
 	// is tracked by git.
-	DocsAgentLayerGitignorePattern = "/docs/agent-layer/"
+	docsAgentLayerGitignorePattern = "/docs/agent-layer/"
 )
 
-// GitignoreTrackingSettings captures the user-owned tracking choices stored in
+// gitignoreTrackingSettings captures the user-owned tracking choices stored in
 // the managed gitignore block.
-type GitignoreTrackingSettings struct {
+type gitignoreTrackingSettings struct {
 	TrackAgentLayerDir     bool
 	TrackDocsAgentLayerDir bool
 }
@@ -93,31 +93,31 @@ func ValidateGitignoreBlock(block string, blockPath string) (string, error) {
 	return normalized, nil
 }
 
-// ParseGitignoreTrackingSettings reads the two user-owned tracking choices from
+// parseGitignoreTrackingSettings reads the two user-owned tracking choices from
 // a gitignore block. A missing or commented pattern means the path is tracked.
-func ParseGitignoreTrackingSettings(content string) (GitignoreTrackingSettings, error) {
-	trackAgentLayer, _, err := gitignorePatternIsTracked(content, AgentLayerGitignorePattern)
+func parseGitignoreTrackingSettings(content string) (gitignoreTrackingSettings, error) {
+	trackAgentLayer, _, err := gitignorePatternIsTracked(content, agentLayerGitignorePattern)
 	if err != nil {
-		return GitignoreTrackingSettings{}, err
+		return gitignoreTrackingSettings{}, err
 	}
-	trackDocsAgentLayer, _, err := gitignorePatternIsTracked(content, DocsAgentLayerGitignorePattern)
+	trackDocsAgentLayer, _, err := gitignorePatternIsTracked(content, docsAgentLayerGitignorePattern)
 	if err != nil {
-		return GitignoreTrackingSettings{}, err
+		return gitignoreTrackingSettings{}, err
 	}
-	return GitignoreTrackingSettings{
+	return gitignoreTrackingSettings{
 		TrackAgentLayerDir:     trackAgentLayer,
 		TrackDocsAgentLayerDir: trackDocsAgentLayer,
 	}, nil
 }
 
-// ApplyGitignoreTrackingSettings updates the two tracking choices while leaving
+// applyGitignoreTrackingSettings updates the two tracking choices while leaving
 // all unrelated template content intact.
-func ApplyGitignoreTrackingSettings(content string, settings GitignoreTrackingSettings) (string, error) {
-	next, err := setGitignorePatternTracked(content, AgentLayerGitignorePattern, settings.TrackAgentLayerDir)
+func applyGitignoreTrackingSettings(content string, settings gitignoreTrackingSettings) (string, error) {
+	next, err := setGitignorePatternTracked(content, agentLayerGitignorePattern, settings.TrackAgentLayerDir)
 	if err != nil {
 		return "", err
 	}
-	return setGitignorePatternTracked(next, DocsAgentLayerGitignorePattern, settings.TrackDocsAgentLayerDir)
+	return setGitignorePatternTracked(next, docsAgentLayerGitignorePattern, settings.TrackDocsAgentLayerDir)
 }
 
 // gitignorePatternIsTracked reports whether pattern is tracked and whether a

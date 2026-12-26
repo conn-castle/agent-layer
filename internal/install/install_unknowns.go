@@ -57,19 +57,22 @@ func (inst *installer) handleUnknowns() error {
 	if len(unknowns) == 0 {
 		return nil
 	}
-	if inst.prompter == nil {
+	interactiveDeletions := !inst.policy.NonInteractive && (!inst.policy.ExplicitCategories() || inst.policy.ApplyDeletions)
+	if interactiveDeletions && inst.prompter == nil {
 		return fmt.Errorf(messages.InstallDeleteUnknownPromptRequired)
 	}
 	tmpUnknowns, otherUnknowns := inst.partitionTmpUnknowns(unknowns)
-	if err := inst.offerUnknownsToKeep(otherUnknowns); err != nil {
-		return err
+	if interactiveDeletions {
+		if err := inst.offerUnknownsToKeep(otherUnknowns); err != nil {
+			return err
+		}
+		kept, err := inst.loadUpgradeKeepList()
+		if err != nil {
+			return err
+		}
+		otherUnknowns = inst.filterKeptAbsolutePaths(otherUnknowns, kept)
+		tmpUnknowns = inst.filterKeptAbsolutePaths(tmpUnknowns, kept)
 	}
-	kept, err := inst.loadUpgradeKeepList()
-	if err != nil {
-		return err
-	}
-	otherUnknowns = inst.filterKeptAbsolutePaths(otherUnknowns, kept)
-	tmpUnknowns = inst.filterKeptAbsolutePaths(tmpUnknowns, kept)
 	if err := inst.handleNonTmpUnknowns(tmpUnknowns, otherUnknowns); err != nil {
 		return err
 	}
@@ -122,6 +125,14 @@ func (inst *installer) handleNonTmpUnknowns(tmpUnknowns, otherUnknowns []string)
 	if len(otherUnknowns) == 0 {
 		return nil
 	}
+	if inst.policy.NonInteractive || inst.policy.ExplicitCategories() {
+		if !inst.policy.ApplyDeletions {
+			return nil
+		}
+		if inst.policy.NonInteractive {
+			return inst.deleteUnknowns(otherUnknowns)
+		}
+	}
 	rel := inst.collapsedRelativePathList(tmpUnknowns, otherUnknowns)
 	deleteAll, err := inst.prompter.deleteUnknownAll(rel)
 	if err != nil {
@@ -155,6 +166,14 @@ func (inst *installer) handleNonTmpUnknowns(tmpUnknowns, otherUnknowns []string)
 func (inst *installer) handleTmpUnknowns(tmpUnknowns []string) error {
 	if len(tmpUnknowns) == 0 {
 		return nil
+	}
+	if inst.policy.NonInteractive || inst.policy.ExplicitCategories() {
+		if !inst.policy.ApplyTmpDeletions {
+			return nil
+		}
+		if inst.policy.NonInteractive {
+			return inst.deleteUnknowns(tmpUnknowns)
+		}
 	}
 	rel := inst.relativePathList(tmpUnknowns)
 	deleteTmp, err := inst.prompter.deleteUnknownTmpAll(rel)
@@ -325,8 +344,8 @@ func (inst *installer) relativePathList(paths []string) []string {
 	return rel
 }
 
-// SyncLockFileName aliases the shared project lock filename so it remains known.
-const SyncLockFileName = projectlock.FileName
+// syncLockFileName aliases the shared project lock filename so it remains known.
+const syncLockFileName = projectlock.FileName
 
 func (inst *installer) buildKnownPaths() (map[string]struct{}, error) {
 	known := make(map[string]struct{})
@@ -353,16 +372,16 @@ func (inst *installer) buildKnownPaths() (map[string]struct{}, error) {
 	add(filepath.Join(root, ".agent-layer", ".env.bak"))
 
 	// Root-level managed files.
-	for _, file := range inst.templates().knownTemplateFiles() {
+	for _, file := range inst.knownTemplateFiles() {
 		add(file.path)
 	}
 	add(filepath.Join(root, ".agent-layer", "al.version"))
-	add(filepath.Join(root, ".agent-layer", UpgradeKeepListFileName))
+	add(filepath.Join(root, ".agent-layer", upgradeKeepListFileName))
 	// Per-project sync lock created under .agent-layer/ by internal/sync. Known so
 	// `al upgrade` never flags it as an unknown file (deleting it while a sync holds
 	// the lock would let a concurrent sync acquire a fresh flock and defeat
 	// serialization).
-	add(filepath.Join(root, ".agent-layer", SyncLockFileName))
+	add(filepath.Join(root, ".agent-layer", syncLockFileName))
 	// Machine-managed skill import state. The lockfile and the entire imported
 	// tree are Agent Layer-owned, but their contents are not upgrade templates:
 	// they are registered as known so `al upgrade` never offers to delete a

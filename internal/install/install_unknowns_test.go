@@ -63,7 +63,7 @@ func TestScanUnknowns_SyncLockIsKnown(t *testing.T) {
 	// concurrent sync acquire a fresh flock and defeats serialization. Assert the
 	// installer recognizes the real lock path as known.
 	root := t.TempDir()
-	lockPath := filepath.Join(root, ".agent-layer", SyncLockFileName)
+	lockPath := filepath.Join(root, ".agent-layer", syncLockFileName)
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		t.Fatalf("mkdir .agent-layer: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestScanUnknowns_SyncLockIsKnown(t *testing.T) {
 		t.Fatalf("scanUnknowns: %v", err)
 	}
 	if rel := inst.relativePathList(inst.unknowns); len(rel) != 0 {
-		t.Fatalf("sync lock %q should be known to the installer, got unknowns %v", SyncLockFileName, rel)
+		t.Fatalf("sync lock %q should be known to the installer, got unknowns %v", syncLockFileName, rel)
 	}
 }
 

@@ -277,7 +277,7 @@ func TestBuildSingleDiffPreview_SectionAwareMarkerError(t *testing.T) {
 		sys:          RealSystem{},
 		diffMaxLines: 20,
 	}
-	templatePathByRel, err := inst.templates().memoryTemplatePathByRel()
+	templatePathByRel, err := inst.memoryTemplatePathByRel()
 	if err != nil {
 		t.Fatalf("memoryTemplatePathByRel: %v", err)
 	}

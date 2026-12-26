@@ -113,11 +113,20 @@ func (p *PromptFuncs) hasStatuslineSource() bool {
 
 // validate checks the required callbacks before overwrite work begins.
 func (p *PromptFuncs) validate() error {
-	if p == nil || p.OverwriteAllUnifiedPreviewFunc == nil || p.OverwritePreviewFunc == nil {
-		return fmt.Errorf(messages.InstallOverwritePromptRequired)
+	return p.validateForPolicy(ApplyPolicy{})
+}
+
+// validateForPolicy checks only the callbacks required by policy in interactive mode.
+func (p *PromptFuncs) validateForPolicy(policy ApplyPolicy) error {
+	if !policy.ExplicitCategories() {
+		if p == nil || p.OverwriteAllUnifiedPreviewFunc == nil || p.OverwritePreviewFunc == nil {
+			return fmt.Errorf(messages.InstallOverwritePromptRequired)
+		}
 	}
-	if p.DeleteUnknownAllFunc == nil || p.DeleteUnknownFunc == nil {
-		return fmt.Errorf(messages.InstallDeleteUnknownPromptRequired)
+	if !policy.ExplicitCategories() || policy.ApplyDeletions {
+		if p == nil || p.DeleteUnknownAllFunc == nil || p.DeleteUnknownFunc == nil {
+			return fmt.Errorf(messages.InstallDeleteUnknownPromptRequired)
+		}
 	}
 	return nil
 }

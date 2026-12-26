@@ -20,8 +20,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
-// PromptOverwriteFunc asks whether to overwrite a given path.
-type PromptOverwriteFunc func(path string) (bool, error)
+// promptOverwriteFunc asks whether to overwrite a given path.
+type promptOverwriteFunc func(path string) (bool, error)
 
 // PromptDeleteUnknownAllFunc asks whether to delete all unknown paths.
 type PromptDeleteUnknownAllFunc func(paths []string) (bool, error)
@@ -38,11 +38,36 @@ type PromptDeleteUnknownTmpAllFunc func(paths []string) (bool, error)
 // be persisted in the local upgrade keep list.
 type PromptSelectUnknownsToKeepFunc func(paths []string) ([]string, error)
 
+// ApplyPolicy controls category-scoped and non-interactive upgrade decisions.
+// The zero value defers overwrite and deletion decisions to Prompter.
+type ApplyPolicy struct {
+	// NonInteractive accepts policy-enabled categories without prompting, uses
+	// manifest defaults for required config migrations, skips interactive-only
+	// keep-list and statusline source reviews, and converts unmodified shipped
+	// copies automatically.
+	NonInteractive bool
+	// ApplyManagedUpdates selects managed template updates under .agent-layer/.
+	ApplyManagedUpdates bool
+	// ApplyMemoryUpdates selects section-aware memory updates under docs/agent-layer/.
+	ApplyMemoryUpdates bool
+	// ApplyDeletions selects unknown-path deletions outside .agent-layer/tmp/.
+	ApplyDeletions bool
+	// ApplyTmpDeletions selects destructive deletions under .agent-layer/tmp/.
+	ApplyTmpDeletions bool
+}
+
+// ExplicitCategories reports whether any category-specific apply flag is set.
+func (p ApplyPolicy) ExplicitCategories() bool {
+	return p.ApplyManagedUpdates || p.ApplyMemoryUpdates || p.ApplyDeletions || p.ApplyTmpDeletions
+}
+
 // Options controls installer behavior.
 type Options struct {
 	Context      context.Context // nil preserves context-free callers.
 	Overwrite    bool
-	Prompter     *PromptFuncs // nil means no interactive prompts.
+	ApplyPolicy  ApplyPolicy
+	Prompter     *PromptFuncs // nil is valid when Overwrite is false or ApplyPolicy.NonInteractive is true.
+	OutWriter    io.Writer    // optional stdout writer for non-interactive announcements.
 	WarnWriter   io.Writer
 	PinVersion   string
 	DiffMaxLines int
@@ -52,24 +77,27 @@ type Options struct {
 }
 
 type installer struct {
-	ctx                      context.Context
-	root                     string
-	overwrite                bool
-	overwriteAll             bool
-	overwriteAllDecided      bool
-	overwriteMemoryAll       bool
-	prompter                 *PromptFuncs
-	warnWriter               io.Writer
-	diffs                    []string
-	unknowns                 []string
-	pinVersion               string
-	templateEntries          map[string][]templateEntry
-	templateMatchCache       map[string]matchCacheEntry
-	diffMaxLines             int
-	managedDiffPreviews      map[string]DiffPreview
-	memoryDiffPreviews       map[string]DiffPreview
-	pendingMigrationOps      []upgradeMigrationOperation
-	migrationRollbackTargets []string
+	ctx                           context.Context
+	root                          string
+	overwrite                     bool
+	policy                        ApplyPolicy
+	overwriteAll                  bool
+	overwriteAllDecided           bool
+	overwriteMemoryAll            bool
+	statuslineSourceSkipAnnounced bool
+	prompter                      *PromptFuncs
+	outWriter                     io.Writer
+	warnWriter                    io.Writer
+	diffs                         []string
+	unknowns                      []string
+	pinVersion                    string
+	templateEntries               map[string][]templateEntry
+	templateMatchCache            map[string]matchCacheEntry
+	diffMaxLines                  int
+	managedDiffPreviews           map[string]DiffPreview
+	memoryDiffPreviews            map[string]DiffPreview
+	pendingMigrationOps           []upgradeMigrationOperation
+	migrationRollbackTargets      []string
 	// Non-rename coverage filters managed reviews built after migrations run.
 	migrationManifestCoverage map[string]struct{}
 	migrationConfigMigrations []ConfigKeyMigration
@@ -143,7 +171,7 @@ func run(root string, opts Options) error {
 	}
 
 	overwrite := opts.Overwrite
-	if err := validatePrompter(opts.Prompter, overwrite); err != nil {
+	if err := validateUpgradeOptions(opts.Prompter, overwrite, opts.ApplyPolicy); err != nil {
 		return err
 	}
 
@@ -159,7 +187,9 @@ func run(root string, opts Options) error {
 		root:         root,
 		ctx:          opts.Context,
 		overwrite:    overwrite,
+		policy:       opts.ApplyPolicy,
 		prompter:     opts.Prompter,
+		outWriter:    opts.OutWriter,
 		warnWriter:   warnWriter,
 		diffMaxLines: normalizeDiffMaxLines(opts.DiffMaxLines),
 		sys:          sys,
@@ -192,27 +222,27 @@ func run(root string, opts Options) error {
 		if err := inst.ctx.Err(); err != nil {
 			return err
 		}
-		if err := inst.upgrades().ensureBaseDirs(); err != nil {
+		if err := inst.ensureBaseDirs(); err != nil {
 			return err
 		}
 		snapshot, err := inst.createUpgradeSnapshot()
 		if err != nil {
 			return err
 		}
-		if err := inst.upgrades().runUpgradeTransaction(&snapshot); err != nil {
+		if err := inst.runUpgradeTransaction(&snapshot); err != nil {
 			return err
 		}
 	} else {
 		if err := inst.ctx.Err(); err != nil {
 			return err
 		}
-		if err := inst.upgrades().ensureBaseDirs(); err != nil {
+		if err := inst.ensureBaseDirs(); err != nil {
 			return err
 		}
 		steps := []func() error{
 			inst.writeVersionFile,
-			inst.templates().writeTemplateFiles,
-			inst.templates().seedExistingMemoryTemplates,
+			inst.writeTemplateFiles,
+			inst.seedExistingMemoryTemplates,
 			inst.updateGitignore,
 			inst.writeVSCodeLaunchers,
 		}
@@ -220,9 +250,9 @@ func run(root string, opts Options) error {
 			return err
 		}
 	}
-	baselineSource := BaselineStateSourceWrittenByInit
+	baselineSource := baselineStateSourceWrittenByInit
 	if overwrite {
-		baselineSource = BaselineStateSourceWrittenByUpgrade
+		baselineSource = baselineStateSourceWrittenByUpgrade
 	}
 	if err := inst.writeManagedBaselineIfConsistent(baselineSource); err != nil {
 		return err
@@ -242,14 +272,14 @@ type transactionStep struct {
 // upgradeTransactionSteps is the single source of step rollback targets:
 // snapshot capture covers the union of these targets, so every path a failed
 // step can roll back has a snapshot entry to restore.
-func (inst upgradeOrchestrator) upgradeTransactionSteps(catalogDirs []templateDir) []transactionStep {
+func (inst *installer) upgradeTransactionSteps(catalogDirs []templateDir) []transactionStep {
 	return []transactionStep{
 		{name: "runMigrations", run: inst.runMigrations, rollbackTargets: inst.runMigrationsTargetPaths},
 		// The pin advances only after unmodified shipped copies are converted.
 		{name: "convertPristineCopies", run: inst.convertPristineCopies, rollbackTargets: inst.convertPristineCopiesTargetPaths},
 		{name: "writeVersionFile", run: inst.writeVersionFile, rollbackTargets: inst.writeVersionFileTargetPaths},
-		{name: "writeTemplateFiles", run: inst.templates().writeTemplateFiles, rollbackTargets: inst.writeTemplateFilesTargetPaths},
-		{name: "writeTemplateDirs", run: inst.templates().writeTemplateDirs, rollbackTargets: func() []string { return inst.writeTemplateDirsTargetPaths(catalogDirs) }},
+		{name: "writeTemplateFiles", run: inst.writeTemplateFiles, rollbackTargets: inst.writeTemplateFilesTargetPaths},
+		{name: "writeTemplateDirs", run: inst.writeTemplateDirs, rollbackTargets: func() []string { return inst.writeTemplateDirsTargetPaths(catalogDirs) }},
 		// Statusline sources run after the managed/memory template steps so their
 		// interactive diff prompt comes after the main overwrite prompt rather than
 		// ahead of it; when nothing else changes it is naturally the only prompt.
@@ -263,8 +293,8 @@ func (inst upgradeOrchestrator) upgradeTransactionSteps(catalogDirs []templateDi
 	}
 }
 
-func (inst upgradeOrchestrator) runUpgradeTransaction(snapshot *upgradeSnapshot) error {
-	catalogDirs, err := inst.templates().installedCatalogSkillTemplateDirs()
+func (inst *installer) runUpgradeTransaction(snapshot *upgradeSnapshot) error {
+	catalogDirs, err := inst.installedCatalogSkillTemplateDirs()
 	if err != nil {
 		return err
 	}
@@ -320,14 +350,14 @@ func runSteps(steps []func() error) error {
 	return nil
 }
 
-func validatePrompter(prompter *PromptFuncs, overwrite bool) error {
-	if !overwrite {
+func validateUpgradeOptions(prompter *PromptFuncs, overwrite bool, policy ApplyPolicy) error {
+	if !overwrite || policy.NonInteractive {
 		return nil
 	}
-	return prompter.validate()
+	return prompter.validateForPolicy(policy)
 }
 
-func (inst upgradeOrchestrator) ensureBaseDirs() error {
+func (inst *installer) ensureBaseDirs() error {
 	root := inst.root
 	sys := inst.sys
 	dirs := []string{
@@ -362,7 +392,7 @@ func (inst *installer) writeVSCodeLaunchers() error {
 	return launchers.WriteVSCodeLaunchers(inst.sys, inst.root)
 }
 
-func (inst templateManager) writeTemplateFiles() error {
+func (inst *installer) writeTemplateFiles() error {
 	for _, file := range inst.userOwnedSeedFiles() {
 		missing, err := inst.seedFileMissing(file.path)
 		if err != nil {
@@ -440,7 +470,7 @@ func (inst *installer) writeVersionFile() error {
 	return nil
 }
 
-func (inst templateManager) writeTemplateDirs() error {
+func (inst *installer) writeTemplateDirs() error {
 	dirs, err := inst.activeAllTemplateDirs()
 	if err != nil {
 		return err

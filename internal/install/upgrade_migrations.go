@@ -20,6 +20,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/skillmigration"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -344,40 +345,19 @@ func (inst *installer) runMigrations() error {
 	return writeUpgradeMigrationReport(inst.warnOutput(), inst.migrationReport)
 }
 
-// errWriter wraps an io.Writer and accumulates the first error encountered,
-// allowing sequential writes without per-call error checks.
-type errWriter struct {
-	w   io.Writer
-	err error
-}
-
-func (ew *errWriter) printf(format string, args ...any) {
-	if ew.err != nil {
-		return
-	}
-	_, ew.err = fmt.Fprintf(ew.w, format, args...)
-}
-
-func (ew *errWriter) println(args ...any) {
-	if ew.err != nil {
-		return
-	}
-	_, ew.err = fmt.Fprintln(ew.w, args...)
-}
-
 func writeUpgradeMigrationReport(out io.Writer, report UpgradeMigrationReport) error {
 	if len(report.Entries) == 0 {
 		return nil
 	}
-	ew := &errWriter{w: out}
+	var b strings.Builder
 	// Lead with a blank line so the report is separated from any preceding
 	// prompt (e.g., a config_set_default choice), matching how other section
 	// headers in the upgrade output lead with a blank line.
-	ew.println("\nMigration report:")
-	ew.printf("  - target version: %s\n", report.TargetVersion)
-	ew.printf("  - source version: %s (%s)\n", report.SourceVersion, report.SourceVersionOrigin)
+	b.WriteString("\nMigration report:\n")
+	fmt.Fprintf(&b, "  - target version: %s\n", report.TargetVersion)
+	fmt.Fprintf(&b, "  - source version: %s (%s)\n", report.SourceVersion, report.SourceVersionOrigin)
 	for _, note := range report.SourceResolutionNotes {
-		ew.printf("  - source note: %s\n", note)
+		fmt.Fprintf(&b, "  - source note: %s\n", note)
 	}
 	for _, entry := range report.Entries {
 		// No-op migrations made no repository change and are internal bookkeeping
@@ -387,25 +367,26 @@ func writeUpgradeMigrationReport(out io.Writer, report UpgradeMigrationReport) e
 		if entry.Status == UpgradeMigrationStatusNoop {
 			continue
 		}
-		ew.printf("  - [%s] %s (%s): %s\n", entry.Status, entry.ID, entry.Kind, entry.Rationale)
+		fmt.Fprintf(&b, "  - [%s] %s (%s): %s\n", entry.Status, entry.ID, entry.Kind, entry.Rationale)
 		if entry.SkipReason != "" {
-			ew.printf("    reason: %s\n", entry.SkipReason)
+			fmt.Fprintf(&b, "    reason: %s\n", entry.SkipReason)
 		}
 		if entry.From != "" {
-			ew.printf("    from: %s\n", entry.From)
+			fmt.Fprintf(&b, "    from: %s\n", entry.From)
 		}
 		if entry.To != "" {
-			ew.printf("    to: %s\n", entry.To)
+			fmt.Fprintf(&b, "    to: %s\n", entry.To)
 		}
 		if entry.Path != "" {
-			ew.printf("    path: %s\n", entry.Path)
+			fmt.Fprintf(&b, "    path: %s\n", entry.Path)
 		}
 		if entry.Key != "" {
-			ew.printf("    key: %s\n", entry.Key)
+			fmt.Fprintf(&b, "    key: %s\n", entry.Key)
 		}
 	}
-	ew.println()
-	return ew.err
+	b.WriteByte('\n')
+	_, err := io.WriteString(out, b.String())
+	return err
 }
 
 func (inst *installer) executeUpgradeMigrationOperation(op upgradeMigrationOperation) (bool, error) {
@@ -558,7 +539,7 @@ func (inst *installer) executeDeleteMigration(relPath string, requireGeneratedWa
 		if readErr != nil {
 			return false, fmt.Errorf(messages.InstallFailedStatFmt, absPath, readErr)
 		}
-		if !strings.Contains(string(data), generatedFileMarker) {
+		if !projection.HasGeneratedFileMarker(data) {
 			return false, nil
 		}
 	}
@@ -638,9 +619,13 @@ func (inst *installer) executeConfigSetDefaultMigration(op upgradeMigrationOpera
 		if f, found := config.LookupField(keyPath); found {
 			fieldPtr = &f
 		}
-		value, promptErr := inst.prompter.configSetDefault(keyPath, decoded, op.Rationale, fieldPtr)
-		if promptErr != nil {
-			return false, fmt.Errorf("prompt for config key %s: %w", keyPath, promptErr)
+		value := decoded
+		if !inst.policy.NonInteractive {
+			var promptErr error
+			value, promptErr = inst.prompter.configSetDefault(keyPath, decoded, op.Rationale, fieldPtr)
+			if promptErr != nil {
+				return false, fmt.Errorf("prompt for config key %s: %w", keyPath, promptErr)
+			}
 		}
 		if setErr := setNestedConfigValue(cfg, parts, value, true); setErr != nil {
 			return false, setErr

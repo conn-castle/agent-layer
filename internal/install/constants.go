@@ -16,6 +16,4 @@ const (
 	claudeStatuslineTemplate = "claude-statusline.sh"
 	codexStatuslineKey       = "agents.codex.statusline"
 	unsetValue               = "(unset)"
-	agentAntigravity         = "antigravity"
-	agentClaude              = "claude"
 )

@@ -11,32 +11,27 @@ import (
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
-// The checks below read the evidence recorded for a differing or removable
-// managed file (repo-local baseline, pinned release manifest, legacy docs
-// snapshot) and fail when that evidence is unreadable or malformed. They return
-// no result: planning and overwrite review only need the validation.
-
-// parseOwnershipComparable reports whether relPath's content can be compared.
-// An unparseable local file skips evidence reads, as it did during classification.
-func parseOwnershipComparable(relPath string, content []byte) (ownershipComparable, bool) {
-	comp, _, err := classifyComparable(relPath, content)
-	if err != nil {
-		return ownershipComparable{}, false
-	}
-	return comp, true
-}
+// The checks below validate recorded baseline and manifest evidence for a
+// differing or removable managed file so corrupt managed-baseline.json,
+// unreadable source or pin files, invalid pinned manifests, or malformed
+// legacy docs snapshots fail loudly before planning or overwrite review.
 
 func (inst *installer) checkTemplateDiffEvidence(relPath, templatePath string) error {
-	localPath := filepath.Join(inst.root, filepath.FromSlash(relPath))
-	localBytes, err := inst.sys.ReadFile(localPath)
-	if err != nil {
+	return inst.checkTemplateDiffEvidenceAtPath(relPath, filepath.Join(inst.root, filepath.FromSlash(relPath)), templatePath)
+}
+
+func (inst *installer) checkTemplateDiffEvidenceAtPath(relPath, localPath, templatePath string) error {
+	if _, err := inst.sys.ReadFile(localPath); err != nil {
 		return err
 	}
 	templateBytes, err := templates.Read(templatePath)
 	if err != nil {
 		return err
 	}
-	return inst.checkOwnershipEvidence(relPath, localBytes, templateBytes, false)
+	if reasonCode, err := validateComparable(relPath, templateBytes); err != nil {
+		return fmt.Errorf("parse target comparable for %s (%s): %w", relPath, reasonCode, err)
+	}
+	return inst.checkBaselineEvidence(relPath)
 }
 
 func (inst *installer) checkRemovalEvidence(relPath string) error {
@@ -52,39 +47,23 @@ func (inst *installer) checkRemovalEvidence(relPath string) error {
 	if !info.Mode().IsRegular() {
 		return nil
 	}
-	localBytes, err := inst.sys.ReadFile(localPath)
-	if err != nil {
+	if _, err := inst.sys.ReadFile(localPath); err != nil {
 		return err
 	}
 	if strings.HasPrefix(relPath, ".agent-layer/templates/docs/") {
 		return nil
 	}
-	return inst.checkOwnershipEvidence(relPath, localBytes, nil, true)
+	return inst.checkBaselineEvidence(relPath)
 }
 
-func (inst *installer) checkOwnershipEvidence(relPath string, localBytes, templateBytes []byte, orphan bool) error {
-	localComp, ok := parseOwnershipComparable(relPath, localBytes)
-	if !ok {
-		return nil
-	}
-	if !orphan {
-		_, reasonCode, err := classifyComparable(relPath, templateBytes)
-		if err != nil {
-			return fmt.Errorf("parse target comparable for %s (%s): %w", relPath, reasonCode, err)
-		}
-	}
-	return inst.checkBaselineEvidence(relPath, localComp)
-}
-
-func (inst *installer) checkBaselineEvidence(relPath string, localComp ownershipComparable) error {
+func (inst *installer) checkBaselineEvidence(relPath string) error {
 	canonicalState, err := readManagedBaselineState(inst.root, inst.sys)
 	if err == nil {
-		if entry, ok := manifestFileMap(canonicalState.Files)[relPath]; ok {
+		if entry, ok := findManifestFileEntry(canonicalState.Files, relPath); ok {
 			_, parseErr := comparableFromManifestEntry(entry)
 			return parseErr
 		}
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
@@ -97,21 +76,9 @@ func (inst *installer) checkBaselineEvidence(relPath string, localComp ownership
 		manifest, manifestErr := loadTemplateManifestByVersion(pinVersion)
 		switch {
 		case manifestErr == nil:
-			if entry, ok := manifestFileMap(manifest.Files)[relPath]; ok {
-				comp, parseErr := comparableFromManifestEntry(entry)
-				if parseErr != nil {
-					return parseErr
-				}
-				switch {
-				case comp.PolicyID != localComp.PolicyID:
-					// A different policy falls through to legacy evidence.
-				case comparableKey(comp) == comparableKey(localComp):
-					return nil
-				default:
-					if _, checkErr := matchAnyOtherManifest(relPath, pinVersion, comparableKey(localComp)); checkErr != nil {
-						return checkErr
-					}
-				}
+			if entry, ok := findManifestFileEntry(manifest.Files, relPath); ok {
+				_, parseErr := comparableFromManifestEntry(entry)
+				return parseErr
 			}
 		case !errors.Is(manifestErr, os.ErrNotExist):
 			return manifestErr
@@ -133,7 +100,7 @@ func (inst *installer) checkLegacyDocsBaseline(relPath string) error {
 		}
 		return err
 	}
-	_, reasonCode, compErr := classifyComparable(relPath, legacyBytes)
+	reasonCode, compErr := validateComparable(relPath, legacyBytes)
 	if compErr != nil {
 		if reasonCode == "" {
 			reasonCode = ownershipReasonPolicyPayloadInvalid
@@ -143,39 +110,22 @@ func (inst *installer) checkLegacyDocsBaseline(relPath string) error {
 	return nil
 }
 
-func matchAnyOtherManifest(relPath string, pinnedVersion string, key string) (bool, error) {
-	manifests, err := loadAllTemplateManifests()
-	if err != nil {
-		return false, err
-	}
-	for versionValue, manifest := range manifests {
-		if versionValue == pinnedVersion {
-			continue
-		}
-		entries := manifestFileMap(manifest.Files)
-		entry, ok := entries[relPath]
-		if !ok {
-			continue
-		}
-		comp, compErr := comparableFromManifestEntry(entry)
-		if compErr != nil {
-			return false, compErr
-		}
-		if comparableKey(comp) == key {
-			return true, nil
+func findManifestFileEntry(entries []manifestFileEntry, relPath string) (manifestFileEntry, bool) {
+	for _, entry := range entries {
+		if entry.Path == relPath {
+			return entry, true
 		}
 	}
-	return false, nil
+	return manifestFileEntry{}, false
 }
 
-func classifyComparable(relPath string, content []byte) (ownershipComparable, string, error) {
-	comp, err := buildOwnershipComparable(relPath, content)
-	if err == nil {
-		return comp, "", nil
+func validateComparable(relPath string, content []byte) (string, error) {
+	if _, err := buildOwnershipComparable(relPath, content); err != nil {
+		var compErr ownershipComparableError
+		if errors.As(err, &compErr) {
+			return compErr.reasonCode, compErr
+		}
+		return ownershipReasonPolicyPayloadInvalid, err
 	}
-	var compErr ownershipComparableError
-	if errors.As(err, &compErr) {
-		return ownershipComparable{}, compErr.reasonCode, compErr
-	}
-	return ownershipComparable{}, ownershipReasonPolicyPayloadInvalid, err
+	return "", nil
 }

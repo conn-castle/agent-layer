@@ -389,7 +389,7 @@ func TestBuildUpgradePlan_DetectsCategoriesAndRename(t *testing.T) {
 	// Simulate a rename candidate for a selected catalog skill. LICENSE keeps
 	// the directory active after SKILL.md is moved to the orphan path.
 	playwrightDir := filepath.Join(root, ".agent-layer", "skills", "benchmark")
-	manager := (&installer{root: root, sys: RealSystem{}}).templates()
+	manager := &installer{root: root, sys: RealSystem{}}
 	if err := manager.writeTemplateDirCached(templateDir{templateRoot: "skills-catalog/benchmark", destRoot: playwrightDir}); err != nil {
 		t.Fatalf("seed playwright catalog skill: %v", err)
 	}
@@ -535,10 +535,10 @@ func TestUpgradeEvidence_ManagedDiffBaselineValidation(t *testing.T) {
 				},
 			}
 			plan, planErr := BuildUpgradePlan(root, UpgradePlanOptions{System: sys})
-			_, listErr := inst.templates().listManagedDiffs()
+			_, listErr := inst.listManagedDiffs()
 			_, lookupErr := inst.lookupDiffPreview(".agent-layer/gitignore.block")
 			reviewErr := inst.resolveOverwriteAllDecisions()
-			writeErr := inst.writeManagedBaselineIfConsistent(BaselineStateSourceWrittenByOverwrite)
+			writeErr := inst.writeManagedBaselineIfConsistent(baselineStateSourceWrittenByUpgrade)
 			if tc.stateDir != "" {
 				require.NoError(t, stateErr)
 				require.Error(t, baselineErr)
@@ -622,7 +622,7 @@ func TestPinVersionDiff_EdgeCases(t *testing.T) {
 	}
 
 	inst := &installer{root: root, pinVersion: "1.2.3", sys: RealSystem{}}
-	diff, err := inst.templates().pinVersionDiff()
+	diff, err := inst.pinVersionDiff()
 	if err != nil {
 		t.Fatalf("pinVersionDiff missing file: %v", err)
 	}
@@ -633,7 +633,7 @@ func TestPinVersionDiff_EdgeCases(t *testing.T) {
 	if err := os.WriteFile(path, []byte("\n"), 0o600); err != nil {
 		t.Fatalf("write empty pin: %v", err)
 	}
-	diff, err = inst.templates().pinVersionDiff()
+	diff, err = inst.pinVersionDiff()
 	if err != nil {
 		t.Fatalf("pinVersionDiff empty file: %v", err)
 	}
@@ -644,7 +644,7 @@ func TestPinVersionDiff_EdgeCases(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not-semver\n"), 0o600); err != nil {
 		t.Fatalf("write corrupt pin: %v", err)
 	}
-	diff, err = inst.templates().pinVersionDiff()
+	diff, err = inst.pinVersionDiff()
 	if err != nil {
 		t.Fatalf("pinVersionDiff corrupt file: %v", err)
 	}
@@ -655,7 +655,7 @@ func TestPinVersionDiff_EdgeCases(t *testing.T) {
 	if err := os.WriteFile(path, []byte("# team pin\nv1.2.2\n"), 0o600); err != nil {
 		t.Fatalf("write commented pin: %v", err)
 	}
-	diff, err = inst.templates().pinVersionDiff()
+	diff, err = inst.pinVersionDiff()
 	if err != nil {
 		t.Fatalf("pinVersionDiff commented file: %v", err)
 	}
@@ -750,7 +750,7 @@ func TestPinVersionDiff_RemoveNoneAndReadError(t *testing.T) {
 	}
 
 	inst := &installer{root: root, pinVersion: "", sys: RealSystem{}}
-	diff, err := inst.templates().pinVersionDiff()
+	diff, err := inst.pinVersionDiff()
 	if err != nil {
 		t.Fatalf("pinVersionDiff remove: %v", err)
 	}
@@ -759,7 +759,7 @@ func TestPinVersionDiff_RemoveNoneAndReadError(t *testing.T) {
 	}
 
 	inst.pinVersion = "1.2.3"
-	diff, err = inst.templates().pinVersionDiff()
+	diff, err = inst.pinVersionDiff()
 	if err != nil {
 		t.Fatalf("pinVersionDiff none: %v", err)
 	}
@@ -770,7 +770,7 @@ func TestPinVersionDiff_RemoveNoneAndReadError(t *testing.T) {
 	readFault := newFaultSystem(RealSystem{})
 	readFault.readErrs[normalizePath(pinPath)] = errors.New("read boom")
 	inst.sys = readFault
-	if _, err := inst.templates().pinVersionDiff(); err == nil {
+	if _, err := inst.pinVersionDiff(); err == nil {
 		t.Fatal("expected read error")
 	}
 }
@@ -794,7 +794,7 @@ func TestBuildUpgradePlan_RemovalsMatchApplyDeletionsAcrossMigrations(t *testing
 				require.NoError(t, os.MkdirAll(filepath.Dir(abs), 0o700))
 				require.NoError(t, os.WriteFile(abs, []byte("local\n"), 0o600))
 			}
-			keep := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+			keep := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 			require.NoError(t, os.WriteFile(keep, []byte(".agent-layer/skills/review-scope\n"), 0o600))
 
 			plan, err := BuildUpgradePlan(root, UpgradePlanOptions{System: RealSystem{}})
@@ -831,7 +831,7 @@ func TestBuildUpgradePlan_RemovalEvidenceFailuresBeforeFiltering(t *testing.T) {
 				absPath := filepath.Join(root, filepath.FromSlash(path))
 				require.NoError(t, os.WriteFile(absPath, []byte("local\n"), 0o600))
 				inst := &installer{root: root, sys: RealSystem{}}
-				entries, err := inst.templates().currentTemplateEntries()
+				entries, err := inst.currentTemplateEntries()
 				require.NoError(t, err)
 				for _, entry := range entries {
 					_, err := os.Stat(filepath.Join(root, filepath.FromSlash(entry.relPath)))

@@ -24,6 +24,25 @@ const (
 	openVSCodeAppExecTemplatePath = "launchers/open-vscode.app/Contents/MacOS/open-vscode"
 )
 
+// VSCodeLauncherFile maps one VS Code launcher output path to its embedded template.
+type VSCodeLauncherFile struct {
+	Path         string
+	TemplatePath string
+}
+
+// VSCodeTemplateFiles returns the canonical VS Code launcher files and their
+// embedded template paths under root (or repo-relative when root is empty).
+func VSCodeTemplateFiles(root string) []VSCodeLauncherFile {
+	paths := VSCodePaths(root)
+	return []VSCodeLauncherFile{
+		{Path: paths.Command, TemplatePath: openVSCodeCommandTemplatePath},
+		{Path: paths.Shell, TemplatePath: openVSCodeShellTemplatePath},
+		{Path: paths.Desktop, TemplatePath: openVSCodeDesktopTemplatePath},
+		{Path: paths.AppInfoPlist, TemplatePath: openVSCodeAppInfoTemplatePath},
+		{Path: paths.AppExec, TemplatePath: openVSCodeAppExecTemplatePath},
+	}
+}
+
 var readTemplate = templates.Read
 
 // WriteVSCodeLaunchers generates VS Code launchers for macOS and Linux:

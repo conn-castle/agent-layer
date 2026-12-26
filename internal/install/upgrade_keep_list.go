@@ -11,9 +11,9 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
-// UpgradeKeepListFileName is the repo-local, gitignored list of paths that
+// upgradeKeepListFileName is the repo-local, gitignored list of paths that
 // upgrade should treat as intentional user-owned content.
-const UpgradeKeepListFileName = "upgrade-keep-list"
+const upgradeKeepListFileName = "upgrade-keep-list"
 
 // agentLayerTmpKeepPath is the keep-list entry that retains the whole
 // .agent-layer/tmp directory and skips the grouped tmp deletion prompt.
@@ -23,7 +23,7 @@ const agentLayerTmpKeepPath = ".agent-layer/tmp"
 type upgradeKeepList map[string]struct{}
 
 func (inst *installer) upgradeKeepListPath() string {
-	return filepath.Join(inst.root, ".agent-layer", UpgradeKeepListFileName)
+	return filepath.Join(inst.root, ".agent-layer", upgradeKeepListFileName)
 }
 
 func (inst *installer) loadUpgradeKeepList() (upgradeKeepList, error) {
@@ -66,7 +66,7 @@ func normalizeUpgradeKeepPath(path string) (string, error) {
 	if strings.HasPrefix(clean, agentLayerTmpKeepPath+"/") {
 		return "", fmt.Errorf("individual paths under .agent-layer/tmp/ cannot be kept; list .agent-layer/tmp to keep the whole directory")
 	}
-	if clean == ".agent-layer/"+UpgradeKeepListFileName {
+	if clean == ".agent-layer/"+upgradeKeepListFileName {
 		return "", fmt.Errorf("the keep list cannot contain itself")
 	}
 	return clean, nil

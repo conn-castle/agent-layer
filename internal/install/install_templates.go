@@ -21,7 +21,7 @@ const templateGitignoreBlock = "gitignore.block"
 // These files are considered part of the upgradeable template surface area:
 // they appear in `al upgrade plan`, are eligible for overwrite prompts, and are
 // captured in managed baseline evidence.
-func (inst templateManager) managedTemplateFiles() []templateFile {
+func (inst *installer) managedTemplateFiles() []templateFile {
 	root := inst.root
 	return []templateFile{
 		{filepath.Join(root, ".agent-layer", templateGitignoreBlock), templateGitignoreBlock, 0o644},
@@ -30,7 +30,7 @@ func (inst templateManager) managedTemplateFiles() []templateFile {
 
 // userOwnedSeedFiles lists user-owned files under .agent-layer that are seeded
 // only when missing.
-func (inst templateManager) userOwnedSeedFiles() []templateFile {
+func (inst *installer) userOwnedSeedFiles() []templateFile {
 	root := inst.root
 	return []templateFile{
 		{filepath.Join(root, ".agent-layer", configFileName), configFileName, 0o644},
@@ -40,7 +40,7 @@ func (inst templateManager) userOwnedSeedFiles() []templateFile {
 }
 
 // seedFileMissing treats a dangling symlink as an existing user-owned file.
-func (inst templateManager) seedFileMissing(path string) (bool, error) {
+func (inst *installer) seedFileMissing(path string) (bool, error) {
 	_, err := inst.sys.Lstat(path)
 	if err == nil || errors.Is(err, os.ErrNotExist) {
 		return err != nil, nil
@@ -50,7 +50,7 @@ func (inst templateManager) seedFileMissing(path string) (bool, error) {
 
 // agentOnlyFiles lists agent-owned files under .agent-layer that are safe to
 // overwrite unconditionally and should not be surfaced as upgrade actions.
-func (inst templateManager) agentOnlyFiles() []templateFile {
+func (inst *installer) agentOnlyFiles() []templateFile {
 	root := inst.root
 	return []templateFile{
 		{filepath.Join(root, ".agent-layer", ".gitignore"), "agent-layer.gitignore", 0o644},
@@ -59,7 +59,7 @@ func (inst templateManager) agentOnlyFiles() []templateFile {
 
 // knownTemplateFiles returns all template-related file paths that should be
 // treated as known (never "unknown") within .agent-layer.
-func (inst templateManager) knownTemplateFiles() []templateFile {
+func (inst *installer) knownTemplateFiles() []templateFile {
 	out := make([]templateFile, 0, len(inst.managedTemplateFiles())+len(inst.userOwnedSeedFiles())+len(inst.userOwnedStatuslineSourceFiles())+len(inst.agentOnlyFiles()))
 	out = append(out, inst.managedTemplateFiles()...)
 	out = append(out, inst.userOwnedSeedFiles()...)
@@ -68,7 +68,7 @@ func (inst templateManager) knownTemplateFiles() []templateFile {
 	return out
 }
 
-func (inst templateManager) userOwnedStatuslineSourceFiles() []templateFile {
+func (inst *installer) userOwnedStatuslineSourceFiles() []templateFile {
 	root := inst.root
 	sources := StatuslineSourceTemplates()
 	out := make([]templateFile, 0, len(sources)+1)
@@ -90,14 +90,14 @@ func (inst templateManager) userOwnedStatuslineSourceFiles() []templateFile {
 }
 
 // managedTemplateDirs lists template-managed directories under .agent-layer.
-func (inst templateManager) managedTemplateDirs() []templateDir {
+func (inst *installer) managedTemplateDirs() []templateDir {
 	root := inst.root
 	return []templateDir{
 		{docsAgentLayerDir, filepath.Join(root, ".agent-layer", "templates", "docs")},
 	}
 }
 
-func (inst templateManager) managedMemoryTemplateDirs() []templateDir {
+func (inst *installer) managedMemoryTemplateDirs() []templateDir {
 	return []templateDir{{
 		templateRoot: docsAgentLayerDir,
 		destRoot:     filepath.Join(inst.root, ".agent-layer", "templates", "docs"),
@@ -105,7 +105,7 @@ func (inst templateManager) managedMemoryTemplateDirs() []templateDir {
 }
 
 // memoryTemplateDirs lists template-managed memory directories under docs/agent-layer.
-func (inst templateManager) memoryTemplateDirs() []templateDir {
+func (inst *installer) memoryTemplateDirs() []templateDir {
 	root := inst.root
 	return []templateDir{
 		{docsAgentLayerDir, filepath.Join(root, "docs", "agent-layer")},
@@ -115,7 +115,7 @@ func (inst templateManager) memoryTemplateDirs() []templateDir {
 // activeManagedTemplateDirs returns .agent-layer template dirs that should
 // participate in install, upgrade, diff, and baseline operations for the current
 // on-disk layout.
-func (inst templateManager) activeManagedTemplateDirs() ([]templateDir, error) {
+func (inst *installer) activeManagedTemplateDirs() ([]templateDir, error) {
 	dirs := []templateDir{}
 	if hasMemory, err := inst.memoryEvidenceOnDisk(); err != nil {
 		return nil, err
@@ -133,7 +133,7 @@ func (inst templateManager) activeManagedTemplateDirs() ([]templateDir, error) {
 // activeMemoryTemplateDirs returns memory template dirs that should participate
 // in install, upgrade, diff, and baseline operations for the current on-disk
 // layout.
-func (inst templateManager) activeMemoryTemplateDirs() ([]templateDir, error) {
+func (inst *installer) activeMemoryTemplateDirs() ([]templateDir, error) {
 	hasMemory, err := inst.memoryEvidenceOnDisk()
 	if err != nil {
 		return nil, err
@@ -146,7 +146,7 @@ func (inst templateManager) activeMemoryTemplateDirs() ([]templateDir, error) {
 
 // activeAllTemplateDirs returns all template dirs that should participate in
 // install, upgrade, diff, and baseline operations for the current on-disk layout.
-func (inst templateManager) activeAllTemplateDirs() ([]templateDir, error) {
+func (inst *installer) activeAllTemplateDirs() ([]templateDir, error) {
 	managed, err := inst.activeManagedTemplateDirs()
 	if err != nil {
 		return nil, err
@@ -163,7 +163,7 @@ func (inst templateManager) activeAllTemplateDirs() ([]templateDir, error) {
 
 // seedExistingMemoryTemplates restores internal templates for a checkout with
 // tracked legacy documents. Init never creates or modifies the documents.
-func (inst templateManager) seedExistingMemoryTemplates() error {
+func (inst *installer) seedExistingMemoryTemplates() error {
 	found, err := inst.memoryEvidenceOnDisk()
 	if err != nil || !found {
 		return err
@@ -177,7 +177,7 @@ func (inst templateManager) seedExistingMemoryTemplates() error {
 }
 
 // memoryEvidenceOnDisk identifies memory layouts seeded by historical versions.
-func (inst templateManager) memoryEvidenceOnDisk() (bool, error) {
+func (inst *installer) memoryEvidenceOnDisk() (bool, error) {
 	for _, dir := range inst.managedMemoryTemplateDirs() {
 		found, err := inst.anyExistingTemplateDirFile(dir)
 		if err != nil {
@@ -201,7 +201,7 @@ func (inst templateManager) memoryEvidenceOnDisk() (bool, error) {
 
 // anyExistingTemplateDirFile reports whether any embedded file for dir already
 // exists at its destination.
-func (inst templateManager) anyExistingTemplateDirFile(dir templateDir) (bool, error) {
+func (inst *installer) anyExistingTemplateDirFile(dir templateDir) (bool, error) {
 	entries, err := inst.templateDirEntries(dir)
 	if err != nil {
 		return false, err
@@ -216,7 +216,7 @@ func (inst templateManager) anyExistingTemplateDirFile(dir templateDir) (bool, e
 	return false, nil
 }
 
-func (inst templateManager) catalogSkillTemplateDirs() ([]templateDir, error) {
+func (inst *installer) catalogSkillTemplateDirs() ([]templateDir, error) {
 	ids := make(map[string]struct{})
 	if err := templates.Walk("skills-catalog", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -252,7 +252,7 @@ func (inst templateManager) catalogSkillTemplateDirs() ([]templateDir, error) {
 }
 
 // installedCatalogSkillTemplateDirs filters retained catalog trees to installed skills.
-func (inst templateManager) installedCatalogSkillTemplateDirs() ([]templateDir, error) {
+func (inst *installer) installedCatalogSkillTemplateDirs() ([]templateDir, error) {
 	dirs, err := inst.catalogSkillTemplateDirs()
 	if err != nil {
 		return nil, err
@@ -274,7 +274,7 @@ func (inst templateManager) installedCatalogSkillTemplateDirs() ([]templateDir, 
 }
 
 // ungatedTemplatePathByRel includes destinations that migrations may activate.
-func (inst templateManager) ungatedTemplatePathByRel() (map[string]string, error) {
+func (inst *installer) ungatedTemplatePathByRel() (map[string]string, error) {
 	dirs := inst.managedMemoryTemplateDirs()
 	skillDirs, err := inst.catalogSkillTemplateDirs()
 	if err != nil {
@@ -286,7 +286,7 @@ func (inst templateManager) ungatedTemplatePathByRel() (map[string]string, error
 }
 
 // listManagedDiffs returns relative paths for managed files that differ from templates.
-func (inst templateManager) listManagedDiffs() ([]string, error) {
+func (inst *installer) listManagedDiffs() ([]string, error) {
 	diffs := make(map[string]struct{})
 	if err := inst.appendTemplateFileDiffs(diffs, inst.managedTemplateFiles()); err != nil {
 		return nil, err
@@ -312,7 +312,7 @@ func (inst templateManager) listManagedDiffs() ([]string, error) {
 }
 
 // listMemoryDiffs returns relative paths for memory files that differ from templates.
-func (inst templateManager) listMemoryDiffs() ([]string, error) {
+func (inst *installer) listMemoryDiffs() ([]string, error) {
 	diffs := make(map[string]struct{})
 	dirs, err := inst.activeMemoryTemplateDirs()
 	if err != nil {
@@ -336,7 +336,7 @@ func (inst templateManager) listMemoryDiffs() ([]string, error) {
 
 // checkDiffEvidence validates the recorded evidence for each differing path
 // that has a template mapping, in sorted order.
-func (inst templateManager) checkDiffEvidence(paths []string, templatePathByRel map[string]string) error {
+func (inst *installer) checkDiffEvidence(paths []string, templatePathByRel map[string]string) error {
 	for _, path := range paths {
 		relPath := normalizeRelPath(path)
 		if templatePath := templatePathByRel[relPath]; templatePath != "" {
@@ -349,7 +349,7 @@ func (inst templateManager) checkDiffEvidence(paths []string, templatePathByRel 
 }
 
 // appendTemplateFileDiffs adds relative paths for files that differ from templates.
-func (inst templateManager) appendTemplateFileDiffs(diffs map[string]struct{}, files []templateFile) error {
+func (inst *installer) appendTemplateFileDiffs(diffs map[string]struct{}, files []templateFile) error {
 	sys := inst.sys
 	for _, file := range files {
 		info, err := sys.Stat(file.path)
@@ -371,7 +371,7 @@ func (inst templateManager) appendTemplateFileDiffs(diffs map[string]struct{}, f
 }
 
 // appendTemplateDirDiffs adds relative paths for directory template diffs.
-func (inst templateManager) appendTemplateDirDiffs(diffs map[string]struct{}, dir templateDir) error {
+func (inst *installer) appendTemplateDirDiffs(diffs map[string]struct{}, dir templateDir) error {
 	entries, err := inst.templateDirEntries(dir)
 	if err != nil {
 		return err
@@ -409,7 +409,7 @@ func (inst templateManager) appendTemplateDirDiffs(diffs map[string]struct{}, di
 	return nil
 }
 
-func (inst templateManager) managedTemplatePathByRel() (map[string]string, error) {
+func (inst *installer) managedTemplatePathByRel() (map[string]string, error) {
 	dirs := inst.managedTemplateDirs()
 	catalogDirs, err := inst.installedCatalogSkillTemplateDirs()
 	if err != nil {
@@ -419,11 +419,11 @@ func (inst templateManager) managedTemplatePathByRel() (map[string]string, error
 	return inst.templatePathByRel(dirs, true)
 }
 
-func (inst templateManager) memoryTemplatePathByRel() (map[string]string, error) {
+func (inst *installer) memoryTemplatePathByRel() (map[string]string, error) {
 	return inst.templatePathByRel(inst.memoryTemplateDirs(), false)
 }
 
-func (inst templateManager) templatePathByRel(dirs []templateDir, includeManagedFiles bool) (map[string]string, error) {
+func (inst *installer) templatePathByRel(dirs []templateDir, includeManagedFiles bool) (map[string]string, error) {
 	m := make(map[string]string)
 	if includeManagedFiles {
 		for _, file := range inst.managedTemplateFiles() {
@@ -444,7 +444,7 @@ func (inst templateManager) templatePathByRel(dirs []templateDir, includeManaged
 	return m, nil
 }
 
-func (inst templateManager) writeTemplateDirCached(dir templateDir) error {
+func (inst *installer) writeTemplateDirCached(dir templateDir) error {
 	entries, err := inst.templateDirEntries(dir)
 	if err != nil {
 		return err
@@ -464,7 +464,7 @@ func (inst templateManager) writeTemplateDirCached(dir templateDir) error {
 	return nil
 }
 
-func (inst templateManager) writeSectionAwareTemplateFile(path string, templatePath string, perm fs.FileMode, relPath string, marker string) error {
+func (inst *installer) writeSectionAwareTemplateFile(path string, templatePath string, perm fs.FileMode, relPath string, marker string) error {
 	_, err := inst.sys.Stat(path)
 	if err == nil {
 		localBytes, readErr := inst.sys.ReadFile(path)
@@ -510,7 +510,7 @@ func (inst templateManager) writeSectionAwareTemplateFile(path string, templateP
 	return inst.writeTemplateFile(path, templatePath, perm, inst.shouldOverwrite, inst.recordDiff)
 }
 
-func (inst templateManager) templateDirEntries(dir templateDir) ([]templateEntry, error) {
+func (inst *installer) templateDirEntries(dir templateDir) ([]templateEntry, error) {
 	if inst.templateEntries == nil {
 		inst.templateEntries = make(map[string][]templateEntry)
 	}
@@ -552,7 +552,7 @@ func normalizeRelPath(path string) string {
 	return strings.ReplaceAll(filepath.ToSlash(path), "\\", "/")
 }
 
-func (inst templateManager) matchTemplate(path string, templatePath string, info fs.FileInfo) (bool, error) {
+func (inst *installer) matchTemplate(path string, templatePath string, info fs.FileInfo) (bool, error) {
 	key := inst.matchCacheKey(path, templatePath)
 	if cached, ok := inst.templateMatchCache[key]; ok && cached.size == info.Size() && cached.modTime == info.ModTime().UnixNano() {
 		return cached.matches, nil
@@ -572,14 +572,14 @@ func (inst templateManager) matchTemplate(path string, templatePath string, info
 	return matches, nil
 }
 
-func (inst templateManager) matchCacheKey(path string, templatePath string) string {
+func (inst *installer) matchCacheKey(path string, templatePath string) string {
 	return path + "\n" + templatePath
 }
 
 // writeTemplateFile writes templatePath to path when the file is missing. An
 // existing file that differs from the template is overwritten only when
 // shouldOverwrite approves; otherwise it is reported to recordDiff.
-func (inst templateManager) writeTemplateFile(path string, templatePath string, perm fs.FileMode, shouldOverwrite PromptOverwriteFunc, recordDiff func(string)) error {
+func (inst *installer) writeTemplateFile(path string, templatePath string, perm fs.FileMode, shouldOverwrite promptOverwriteFunc, recordDiff func(string)) error {
 	info, err := inst.sys.Stat(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf(messages.InstallFailedStatFmt, path, err)

@@ -26,6 +26,9 @@ func (inst *installer) shouldOverwrite(path string) (bool, error) {
 	} else if inst.overwriteAll {
 		return true, nil
 	}
+	if inst.policy.NonInteractive || inst.policy.ExplicitCategories() {
+		return false, nil
+	}
 	if inst.prompter == nil {
 		return false, fmt.Errorf(messages.InstallOverwritePromptRequired)
 	}
@@ -46,11 +49,12 @@ func (inst *installer) resolveOverwriteAllDecisions() error {
 	if inst.overwriteAllDecided {
 		return nil
 	}
-	if inst.prompter == nil || inst.prompter.OverwriteAllUnifiedPreviewFunc == nil {
+	policyDecidesOverwrites := inst.policy.NonInteractive || inst.policy.ExplicitCategories()
+	if !policyDecidesOverwrites && (inst.prompter == nil || inst.prompter.OverwriteAllUnifiedPreviewFunc == nil) {
 		return fmt.Errorf(messages.InstallOverwritePromptRequired)
 	}
 
-	managedDiffs, err := inst.templates().listManagedDiffs()
+	managedDiffs, err := inst.listManagedDiffs()
 	if err != nil {
 		return err
 	}
@@ -60,7 +64,7 @@ func (inst *installer) resolveOverwriteAllDecisions() error {
 	}
 	inst.managedDiffPreviews = managedIndex
 
-	memoryDiffs, err := inst.templates().listMemoryDiffs()
+	memoryDiffs, err := inst.listMemoryDiffs()
 	if err != nil {
 		return err
 	}
@@ -73,6 +77,13 @@ func (inst *installer) resolveOverwriteAllDecisions() error {
 	if len(managedPreviews) == 0 && len(memoryPreviews) == 0 {
 		inst.overwriteAll = false
 		inst.overwriteMemoryAll = false
+		inst.overwriteAllDecided = true
+		return nil
+	}
+
+	if policyDecidesOverwrites {
+		inst.overwriteAll = inst.policy.ApplyManagedUpdates
+		inst.overwriteMemoryAll = inst.policy.ApplyMemoryUpdates
 		inst.overwriteAllDecided = true
 		return nil
 	}
@@ -96,12 +107,12 @@ func (inst *installer) isMemoryPath(path string) bool {
 	if err != nil {
 		return false
 	}
-	rel = filepath.Clean(rel)
-	memoryRoot := filepath.Join("docs", "agent-layer")
-	if rel == memoryRoot {
-		return true
-	}
-	return strings.HasPrefix(rel, memoryRoot+string(os.PathSeparator))
+	return isMemoryRelPath(rel)
+}
+
+func isMemoryRelPath(rel string) bool {
+	clean := normalizeRelPath(filepath.Clean(filepath.FromSlash(strings.TrimSpace(rel))))
+	return clean == docsAgentLayerDir || strings.HasPrefix(clean, docsAgentLayerDir+"/")
 }
 
 func (inst *installer) relativePath(path string) string {
@@ -126,12 +137,12 @@ func (inst *installer) lookupDiffPreview(relPath string) (DiffPreview, error) {
 		return preview, nil
 	}
 	absPath := filepath.Join(inst.root, filepath.FromSlash(relPath))
-	templatePathByRel, err := inst.templates().managedTemplatePathByRel()
+	templatePathByRel, err := inst.managedTemplatePathByRel()
 	if err != nil {
 		return DiffPreview{}, err
 	}
 	if inst.isMemoryPath(absPath) {
-		templatePathByRel, err = inst.templates().memoryTemplatePathByRel()
+		templatePathByRel, err = inst.memoryTemplatePathByRel()
 		if err != nil {
 			return DiffPreview{}, err
 		}
@@ -153,6 +164,7 @@ func (inst *installer) lookupDiffPreview(relPath string) (DiffPreview, error) {
 		return DiffPreview{}, err
 	}
 	return DiffPreview{
-		Path: relPath,
+		Path:     relPath,
+		Category: diffPreviewCategoryForPath(relPath),
 	}, nil
 }

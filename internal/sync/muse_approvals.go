@@ -11,14 +11,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
-const museHooksPath = ".muse/hooks.json"
-
-const musePolicyReceiptPath = ".muse/agent-layer-policy.json"
-
-const (
-	museApprovalHookMarker    = " # agent-layer-mcp-approvals"
-	musePermissionRequestHook = "PermissionRequest"
-)
+const musePermissionRequestHook = "PermissionRequest"
 
 // writeMuseApprovals patches only our marked command hook, preserving user hooks. Native
 // command grants live in Muse's shared policy store but carry workspace scope.
@@ -41,15 +34,15 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	path := filepath.Join(workspaceRoot, museHooksPath)
+	path := filepath.Join(workspaceRoot, filepath.FromSlash(projection.MuseHooksPath))
 	herdROwned := false
-	receiptPath := filepath.Join(workspaceRoot, musePolicyReceiptPath)
+	receiptPath := filepath.Join(workspaceRoot, filepath.FromSlash(projection.MusePolicyReceiptPath))
 	_, receiptErr := sys.Lstat(receiptPath)
 	if receiptErr != nil && !os.IsNotExist(receiptErr) {
 		return musePolicyReceiptReadError(receiptPath, receiptErr)
 	}
 	if !enabled && os.IsNotExist(receiptErr) {
-		owned, err := museLocalOwnershipEvidence(sys, path, "al hook muse-mcp ", museApprovalHookMarker)
+		owned, err := museLocalOwnershipEvidence(sys, path, projection.MuseApprovalHookCommandPrefix, projection.MuseApprovalHookMarker)
 		if err != nil || !owned {
 			if err != nil {
 				return err
@@ -96,7 +89,7 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 			for _, handler := range handlers {
 				object, ok := handler.(map[string]any)
 				command, _ := object[chimeHandlerCommandKey].(string)
-				if ok && strings.HasPrefix(command, "al hook muse-mcp ") && strings.HasSuffix(command, museApprovalHookMarker) {
+				if ok && strings.HasPrefix(command, projection.MuseApprovalHookCommandPrefix) && strings.HasSuffix(command, projection.MuseApprovalHookMarker) {
 					owned = true
 					continue
 				}
@@ -120,8 +113,7 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 		return err
 	}
 	if enabled {
-		command := "al hook muse-mcp " + shellSingleQuote(canonical)
-		command += museApprovalHookMarker
+		command := projection.MuseApprovalHookCommandPrefix + shellSingleQuote(canonical) + projection.MuseApprovalHookMarker
 		entries = append(entries, map[string]any{matcherKey: "mcp__.*", hooksKey: []any{map[string]any{chimeHandlerTypeKey: chimeHandlerCommandType, chimeHandlerCommandKey: command}}})
 	}
 	// Retire a previous native directory only for this trusted workspace root.

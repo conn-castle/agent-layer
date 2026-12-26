@@ -30,11 +30,7 @@ type upgradeKeepListUI interface {
 var newUpgradeKeepListUI = func(ctx context.Context) upgradeKeepListUI { return wizard.NewHuhUIWithContext(ctx) }
 
 func newUpgradeCmd() *cobra.Command {
-	var yes bool
-	var applyManagedUpdates bool
-	var applyMemoryUpdates bool
-	var applyDeletions bool
-	var applyTmpDeletions bool
+	var policy install.ApplyPolicy
 	var diffLines int
 	var pinVersion string
 
@@ -55,18 +51,11 @@ func newUpgradeCmd() *cobra.Command {
 			}
 			root := roots.ConfigRoot
 
-			policy, err := resolveUpgradeApplyPolicy(upgradeApplyInputs{
-				interactive:       isTerminal(),
-				yes:               yes,
-				applyManaged:      applyManagedUpdates,
-				applyMemory:       applyMemoryUpdates,
-				applyDeletions:    applyDeletions,
-				applyTmpDeletions: applyTmpDeletions,
-			})
+			resolvedPolicy, err := resolveUpgradeApplyPolicy(isTerminal(), policy)
 			if err != nil {
 				return err
 			}
-			if err := writeUpgradeSkippedCategoryNotes(cmd.ErrOrStderr(), policy); err != nil {
+			if err := writeUpgradeSkippedCategoryNotes(cmd.ErrOrStderr(), resolvedPolicy); err != nil {
 				return err
 			}
 
@@ -88,12 +77,17 @@ func newUpgradeCmd() *cobra.Command {
 			opts := install.Options{
 				Overwrite:    true,
 				Context:      commandContext(cmd),
+				ApplyPolicy:  resolvedPolicy,
+				OutWriter:    cmd.OutOrStdout(),
+				WarnWriter:   cmd.ErrOrStderr(),
 				PinVersion:   targetPin,
 				DiffMaxLines: diffLines,
 				System:       install.RealSystem{},
 				Converter:    skillimport.UpgradeConverter{},
 			}
-			opts.Prompter = buildUpgradePrompter(cmd, policy)
+			if !resolvedPolicy.NonInteractive {
+				opts.Prompter = buildUpgradePrompter(cmd)
+			}
 			if err := installRun(root, opts); err != nil {
 				return err
 			}
@@ -117,11 +111,11 @@ func newUpgradeCmd() *cobra.Command {
 		newUpgradeRepairGitignoreBlockCmd(),
 	)
 
-	cmd.Flags().BoolVar(&yes, "yes", false, messages.UpgradeFlagYes)
-	cmd.Flags().BoolVar(&applyManagedUpdates, "apply-managed-updates", false, messages.UpgradeFlagApplyManagedUpdates)
-	cmd.Flags().BoolVar(&applyMemoryUpdates, "apply-memory-updates", false, messages.UpgradeFlagApplyMemoryUpdates)
-	cmd.Flags().BoolVar(&applyDeletions, "apply-deletions", false, messages.UpgradeFlagApplyDeletions)
-	cmd.Flags().BoolVar(&applyTmpDeletions, "apply-tmp-deletions", false, messages.UpgradeFlagApplyTmpDeletions)
+	cmd.Flags().BoolVar(&policy.NonInteractive, "yes", false, messages.UpgradeFlagYes)
+	cmd.Flags().BoolVar(&policy.ApplyManagedUpdates, "apply-managed-updates", false, messages.UpgradeFlagApplyManagedUpdates)
+	cmd.Flags().BoolVar(&policy.ApplyMemoryUpdates, "apply-memory-updates", false, messages.UpgradeFlagApplyMemoryUpdates)
+	cmd.Flags().BoolVar(&policy.ApplyDeletions, "apply-deletions", false, messages.UpgradeFlagApplyDeletions)
+	cmd.Flags().BoolVar(&policy.ApplyTmpDeletions, "apply-tmp-deletions", false, messages.UpgradeFlagApplyTmpDeletions)
 	cmd.Flags().StringVar(&pinVersion, "version", "", messages.UpgradeFlagVersion)
 	cmd.PersistentFlags().IntVar(&diffLines, "diff-lines", install.DefaultDiffMaxLines, messages.UpgradeFlagDiffLines)
 	return cmd
@@ -254,51 +248,21 @@ func runPostUpgradeSync(ctx context.Context, stdout, stderr io.Writer, root stri
 	return nil
 }
 
-type upgradeApplyInputs struct {
-	interactive       bool
-	yes               bool
-	applyManaged      bool
-	applyMemory       bool
-	applyDeletions    bool
-	applyTmpDeletions bool
-}
-
-func (in upgradeApplyInputs) hasAnyApply() bool {
-	return in.applyManaged || in.applyMemory || in.applyDeletions || in.applyTmpDeletions
-}
-
-type upgradeApplyPolicy struct {
-	interactive       bool
-	yes               bool
-	explicitCategory  bool
-	applyManaged      bool
-	applyMemory       bool
-	applyDeletions    bool
-	applyTmpDeletions bool
-}
-
-func resolveUpgradeApplyPolicy(in upgradeApplyInputs) (upgradeApplyPolicy, error) {
-	if in.yes && !in.hasAnyApply() {
-		return upgradeApplyPolicy{}, fmt.Errorf(messages.UpgradeYesRequiresApply)
+func resolveUpgradeApplyPolicy(interactive bool, policy install.ApplyPolicy) (install.ApplyPolicy, error) {
+	explicit := policy.ExplicitCategories()
+	if policy.NonInteractive && !explicit {
+		return install.ApplyPolicy{}, fmt.Errorf(messages.UpgradeYesRequiresApply)
 	}
-	if !in.interactive && !in.hasAnyApply() {
-		return upgradeApplyPolicy{}, fmt.Errorf(messages.UpgradeRequiresTerminal)
+	if !interactive && !explicit {
+		return install.ApplyPolicy{}, fmt.Errorf(messages.UpgradeRequiresTerminal)
 	}
-	if !in.interactive && !in.yes {
-		return upgradeApplyPolicy{}, fmt.Errorf(messages.UpgradeNonInteractiveRequiresYesApply)
+	if !interactive && !policy.NonInteractive {
+		return install.ApplyPolicy{}, fmt.Errorf(messages.UpgradeNonInteractiveRequiresYesApply)
 	}
-	return upgradeApplyPolicy{
-		interactive:       in.interactive,
-		yes:               in.yes,
-		explicitCategory:  in.hasAnyApply(),
-		applyManaged:      in.applyManaged,
-		applyMemory:       in.applyMemory,
-		applyDeletions:    in.applyDeletions,
-		applyTmpDeletions: in.applyTmpDeletions,
-	}, nil
+	return policy, nil
 }
 
-func buildUpgradePrompter(cmd *cobra.Command, policy upgradeApplyPolicy) *install.PromptFuncs {
+func buildUpgradePrompter(cmd *cobra.Command) *install.PromptFuncs {
 	// Shared buffered reader for all prompts in this upgrade session. Creating
 	// a single reader prevents buffered stdin bytes from being lost when
 	// multiple prompts are issued sequentially (e.g., chained config_set_default
@@ -306,11 +270,9 @@ func buildUpgradePrompter(cmd *cobra.Command, policy upgradeApplyPolicy) *instal
 	ctx := commandContext(cmd)
 	stdinReader := newCommandPromptReader(cmd)
 
-	statuslineSourceSkipAnnounced := false
-
 	return &install.PromptFuncs{
 		SelectUnknownsToKeepFunc: func(paths []string) ([]string, error) {
-			if policy.yes || !policy.interactive || len(paths) == 0 || (policy.explicitCategory && !policy.applyDeletions) {
+			if len(paths) == 0 {
 				return nil, nil
 			}
 			noun := "path"
@@ -335,9 +297,6 @@ func buildUpgradePrompter(cmd *cobra.Command, policy upgradeApplyPolicy) *instal
 			return selected, nil
 		},
 		ConfigSetDefaultFunc: func(key string, manifestValue any, rationale string, field *config.FieldDef) (any, error) {
-			if policy.yes {
-				return manifestValue, nil
-			}
 			_, err := fmt.Fprintf(cmd.OutOrStdout(), messages.UpgradeNewConfigKeyFmt, key, rationale)
 			if err != nil {
 				return nil, err
@@ -356,18 +315,9 @@ func buildUpgradePrompter(cmd *cobra.Command, policy upgradeApplyPolicy) *instal
 			return nil, fmt.Errorf(messages.UpgradeDeclinedRequiredKeyFmt, key)
 		},
 		OverwriteAllUnifiedPreviewFunc: func(managedPreviews []install.DiffPreview, memoryPreviews []install.DiffPreview) (bool, bool, error) {
-			if policy.explicitCategory {
-				return policy.applyManaged, policy.applyMemory, nil
-			}
 			return promptUnifiedOverwriteSections(stdinReader, cmd.OutOrStdout(), managedPreviews, memoryPreviews)
 		},
 		OverwritePreviewFunc: func(preview install.DiffPreview) (bool, error) {
-			if policy.explicitCategory {
-				if isMemoryPreviewPath(preview.Path) {
-					return policy.applyMemory, nil
-				}
-				return policy.applyManaged, nil
-			}
 			if err := printDiffPreviews(cmd.OutOrStdout(), "", []install.DiffPreview{preview}); err != nil {
 				return false, err
 			}
@@ -375,15 +325,6 @@ func buildUpgradePrompter(cmd *cobra.Command, policy upgradeApplyPolicy) *instal
 			return promptYesNo(stdinReader, cmd.OutOrStdout(), prompt, true)
 		},
 		StatuslineSourcePreviewFunc: func(preview install.DiffPreview) (bool, error) {
-			if policy.yes || !policy.interactive {
-				if !statuslineSourceSkipAnnounced {
-					if _, err := fmt.Fprintln(cmd.ErrOrStderr(), messages.UpgradeSkipStatuslineSourceUpdatesInfo); err != nil {
-						return false, err
-					}
-					statuslineSourceSkipAnnounced = true
-				}
-				return false, nil
-			}
 			if err := printDiffPreviews(cmd.OutOrStdout(), messages.UpgradeStatuslineSourceDiffHeader, []install.DiffPreview{preview}); err != nil {
 				return false, err
 			}
@@ -391,51 +332,19 @@ func buildUpgradePrompter(cmd *cobra.Command, policy upgradeApplyPolicy) *instal
 			return promptYesNo(stdinReader, cmd.OutOrStdout(), prompt, false)
 		},
 		DeleteUnknownAllFunc: func(paths []string) (bool, error) {
-			if policy.explicitCategory {
-				// Explicit deletion policy has three states:
-				// 1) no --apply-deletions: skip all deletions,
-				// 2) --apply-deletions --yes: auto-approve deletions,
-				// 3) --apply-deletions without --yes: still prompt in interactive mode.
-				if !policy.applyDeletions {
-					return false, nil
-				}
-				if policy.yes {
-					return true, nil
-				}
-			}
 			if err := printFilePaths(cmd.OutOrStdout(), messages.InstallUnknownHeader, paths); err != nil {
 				return false, err
 			}
 			return promptYesNo(stdinReader, cmd.OutOrStdout(), messages.UpgradeDeleteUnknownAllPrompt, false)
 		},
 		DeleteUnknownFunc: func(path string) (bool, error) {
-			if policy.explicitCategory {
-				// Mirror DeleteUnknownAllFunc so per-path prompts follow the same
-				// explicit-category behavior (skip/auto-approve/prompt).
-				if !policy.applyDeletions {
-					return false, nil
-				}
-				if policy.yes {
-					return true, nil
-				}
-			}
 			prompt := fmt.Sprintf(messages.UpgradeDeleteUnknownPromptFmt, path)
 			return promptYesNo(stdinReader, cmd.OutOrStdout(), prompt, false)
 		},
 		DeleteUnknownTmpAllFunc: func(paths []string) (bool, error) {
-			// Tmp deletion is destructive and not snapshot-rollback-protected,
-			// so it is gated by its own flag (--apply-tmp-deletions),
-			// independent of --apply-deletions. In interactive mode it
-			// requires a destructive double-confirm; both prompts default to
-			// "no" so a stray Enter cannot wipe tmp content.
-			if policy.explicitCategory {
-				if !policy.applyTmpDeletions {
-					return false, nil
-				}
-				if policy.yes {
-					return true, nil
-				}
-			}
+			// Tmp deletion is destructive and not snapshot-rollback-protected.
+			// In interactive mode it requires a destructive double-confirm;
+			// both prompts default to "no" so a stray Enter cannot wipe tmp content.
 			if err := printFilePaths(cmd.OutOrStdout(), messages.UpgradeDeleteUnknownTmpHeader, paths); err != nil {
 				return false, err
 			}
@@ -453,17 +362,13 @@ func buildUpgradePrompter(cmd *cobra.Command, policy upgradeApplyPolicy) *instal
 			return promptYesNo(stdinReader, cmd.OutOrStdout(), messages.UpgradeDeleteUnknownTmpDestructiveConfirmPrompt, false)
 		},
 		ConvertPristineCopiesFunc: func(items []install.PristineConversion) (bool, error) {
-			ew := &errWriter{w: cmd.OutOrStdout()}
-			ew.printf(messages.UpgradeConvertPristineHeaderFmt, len(items))
+			var b strings.Builder
+			fmt.Fprintf(&b, messages.UpgradeConvertPristineHeaderFmt, len(items))
 			for _, item := range items {
-				writePristineConversionItem(ew, item, messages.UpgradeConvertPristineItemFmt, messages.UpgradeConvertPristineDeleteFmt)
+				writePristineConversionItem(&b, item, messages.UpgradeConvertPristineItemFmt, messages.UpgradeConvertPristineDeleteFmt)
 			}
-			if ew.err != nil {
-				return false, ew.err
-			}
-			// Non-interactive runs require --yes with an apply flag, which accepts.
-			if policy.yes || !policy.interactive {
-				return true, nil
+			if _, err := io.WriteString(cmd.OutOrStdout(), b.String()); err != nil {
+				return false, err
 			}
 			return promptYesNo(stdinReader, cmd.OutOrStdout(), fmt.Sprintf(messages.UpgradeConvertPristinePromptFmt, len(items)), true)
 		},
@@ -547,32 +452,28 @@ func hasNonEmptyDiff(previews []install.DiffPreview) bool {
 	return false
 }
 
-func isMemoryPreviewPath(path string) bool {
-	path = strings.TrimSpace(path)
-	if path == "docs/agent-layer" {
-		return true
-	}
-	return strings.HasPrefix(path, "docs/agent-layer/")
-}
-
-func writeUpgradeSkippedCategoryNotes(out io.Writer, policy upgradeApplyPolicy) error {
-	if !policy.explicitCategory {
+func writeUpgradeSkippedCategoryNotes(out io.Writer, policy install.ApplyPolicy) error {
+	if !policy.ExplicitCategories() {
 		return nil
 	}
-	ew := &errWriter{w: out}
-	if !policy.applyManaged {
-		ew.println(messages.UpgradeSkipManagedUpdatesInfo)
+	var b strings.Builder
+	if !policy.ApplyManagedUpdates {
+		fmt.Fprintln(&b, messages.UpgradeSkipManagedUpdatesInfo)
 	}
-	if !policy.applyMemory {
-		ew.println(messages.UpgradeSkipMemoryUpdatesInfo)
+	if !policy.ApplyMemoryUpdates {
+		fmt.Fprintln(&b, messages.UpgradeSkipMemoryUpdatesInfo)
 	}
-	if !policy.applyDeletions {
-		ew.println(messages.UpgradeSkipDeletionsInfo)
+	if !policy.ApplyDeletions {
+		fmt.Fprintln(&b, messages.UpgradeSkipDeletionsInfo)
 	}
-	if !policy.applyTmpDeletions {
-		ew.println(messages.UpgradeSkipTmpDeletionsInfo)
+	if !policy.ApplyTmpDeletions {
+		fmt.Fprintln(&b, messages.UpgradeSkipTmpDeletionsInfo)
 	}
-	return ew.err
+	if b.Len() == 0 {
+		return nil
+	}
+	_, err := io.WriteString(out, b.String())
+	return err
 }
 
 func newUpgradePlanCmd(diffLines *int) *cobra.Command {
@@ -658,48 +559,49 @@ func requireUpgradeTargetCLI(targetVersion string) error {
 }
 
 func renderUpgradePlanText(out io.Writer, plan install.UpgradePlan, previews map[string]install.DiffPreview) error {
-	ew := &errWriter{w: out}
-	ew.println(messages.UpgradePlanDryRunNoFiles)
-	writeUpgradeSummary(ew, plan)
+	var b strings.Builder
+	fmt.Fprintln(&b, messages.UpgradePlanDryRunNoFiles)
+	writeUpgradeSummary(&b, plan)
 	allUpdates := make([]install.UpgradeChange, 0, len(plan.TemplateUpdates)+len(plan.SectionAwareUpdates))
 	allUpdates = append(allUpdates, plan.TemplateUpdates...)
 	allUpdates = append(allUpdates, plan.SectionAwareUpdates...)
-	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionFilesToAdd, plan.TemplateAdditions, previews)
-	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionStatuslineFilesToAdd, plan.StatuslineSourceAdditions, previews)
-	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionFilesToUpdate, allUpdates, previews)
-	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionStatuslineToReview, plan.StatuslineSourceUpdates, previews)
-	ew.printf(messages.UpgradePlanSectionTitleFmt, messages.UpgradePlanSectionFilesToRename)
-	writeUpgradePlanItems(ew, plan.TemplateRenames, func(rename install.UpgradeRename) {
-		ew.printf(messages.UpgradePlanRenameItemFmt, rename.From, rename.To)
+	writeUpgradeChangeSection(&b, messages.UpgradePlanSectionFilesToAdd, plan.TemplateAdditions, previews)
+	writeUpgradeChangeSection(&b, messages.UpgradePlanSectionStatuslineFilesToAdd, plan.StatuslineSourceAdditions, previews)
+	writeUpgradeChangeSection(&b, messages.UpgradePlanSectionFilesToUpdate, allUpdates, previews)
+	writeUpgradeChangeSection(&b, messages.UpgradePlanSectionStatuslineToReview, plan.StatuslineSourceUpdates, previews)
+	fmt.Fprintf(&b, messages.UpgradePlanSectionTitleFmt, messages.UpgradePlanSectionFilesToRename)
+	writeUpgradePlanItems(&b, plan.TemplateRenames, func(rename install.UpgradeRename) {
+		fmt.Fprintf(&b, messages.UpgradePlanRenameItemFmt, rename.From, rename.To)
 	})
-	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionFilesToReviewRemoval, plan.TemplateRemovalsOrOrphans, previews)
-	ew.printf(messages.UpgradePlanSectionTitleFmt, messages.UpgradePlanSectionConfigUpdates)
-	writeUpgradePlanItems(ew, plan.ConfigKeyMigrations, func(migration install.ConfigKeyMigration) {
-		ew.printf(messages.UpgradePlanConfigItemFmt, migration.Key, migration.From, migration.To)
+	writeUpgradeChangeSection(&b, messages.UpgradePlanSectionFilesToReviewRemoval, plan.TemplateRemovalsOrOrphans, previews)
+	fmt.Fprintf(&b, messages.UpgradePlanSectionTitleFmt, messages.UpgradePlanSectionConfigUpdates)
+	writeUpgradePlanItems(&b, plan.ConfigKeyMigrations, func(migration install.ConfigKeyMigration) {
+		fmt.Fprintf(&b, messages.UpgradePlanConfigItemFmt, migration.Key, migration.From, migration.To)
 	})
-	writeMigrationReportSection(ew, plan.MigrationReport)
-	writePinVersionSection(ew, plan.PinVersionChange)
-	writeReadinessSection(ew, plan.ReadinessChecks)
-	ew.printf(messages.UpgradePlanSectionTitleFmt, messages.UpgradePlanSectionConversions)
-	writeUpgradePlanItems(ew, plan.PristineConversions, func(item install.PristineConversion) {
-		writePristineConversionItem(ew, item, messages.UpgradePlanConversionItemFmt, messages.UpgradePlanConversionDeleteFmt)
+	writeMigrationReportSection(&b, plan.MigrationReport)
+	writePinVersionSection(&b, plan.PinVersionChange)
+	writeReadinessSection(&b, plan.ReadinessChecks)
+	fmt.Fprintf(&b, messages.UpgradePlanSectionTitleFmt, messages.UpgradePlanSectionConversions)
+	writeUpgradePlanItems(&b, plan.PristineConversions, func(item install.PristineConversion) {
+		writePristineConversionItem(&b, item, messages.UpgradePlanConversionItemFmt, messages.UpgradePlanConversionDeleteFmt)
 	})
-	return ew.err
+	_, err := io.WriteString(out, b.String())
+	return err
 }
 
-func writePristineConversionItem(ew *errWriter, item install.PristineConversion, convertFmt, deleteFmt string) {
+func writePristineConversionItem(b *strings.Builder, item install.PristineConversion, convertFmt, deleteFmt string) {
 	format := convertFmt
 	if item.DeleteOnly {
 		format = deleteFmt
 	}
-	ew.printf(format, item.Path, item.Selector)
+	fmt.Fprintf(b, format, item.Path, item.Selector)
 }
 
 // writeUpgradePlanItems writes each item of a plan section, or the "(none)"
 // line when the section is empty.
-func writeUpgradePlanItems[T any](ew *errWriter, items []T, writeItem func(T)) {
+func writeUpgradePlanItems[T any](b *strings.Builder, items []T, writeItem func(T)) {
 	if len(items) == 0 {
-		ew.println(messages.UpgradePlanNone)
+		fmt.Fprintln(b, messages.UpgradePlanNone)
 		return
 	}
 	for _, item := range items {
@@ -707,80 +609,55 @@ func writeUpgradePlanItems[T any](ew *errWriter, items []T, writeItem func(T)) {
 	}
 }
 
-func writeUpgradeChangeSection(ew *errWriter, title string, changes []install.UpgradeChange, previews map[string]install.DiffPreview) {
-	ew.printf(messages.UpgradePlanSectionTitleFmt, title)
-	writeUpgradePlanItems(ew, changes, func(change install.UpgradeChange) {
-		ew.printf(messages.UpgradePlanItemFmt, change.Path)
-		writeSinglePreviewBlock(ew, previews[change.Path])
+func writeUpgradeChangeSection(b *strings.Builder, title string, changes []install.UpgradeChange, previews map[string]install.DiffPreview) {
+	fmt.Fprintf(b, messages.UpgradePlanSectionTitleFmt, title)
+	writeUpgradePlanItems(b, changes, func(change install.UpgradeChange) {
+		fmt.Fprintf(b, messages.UpgradePlanItemFmt, change.Path)
+		writeSinglePreviewBlock(b, previews[change.Path])
 	})
 }
 
-// errWriter wraps an io.Writer and accumulates the first error encountered,
-// allowing sequential writes without per-call error checks.
-type errWriter struct {
-	w   io.Writer
-	err error
-}
-
-func (ew *errWriter) printf(format string, args ...any) {
-	if ew.err != nil {
-		return
-	}
-	_, ew.err = fmt.Fprintf(ew.w, format, args...)
-}
-
-func (ew *errWriter) println(args ...any) {
-	if ew.err != nil {
-		return
-	}
-	_, ew.err = fmt.Fprintln(ew.w, args...)
-}
-
-func writeMigrationReportSection(ew *errWriter, report install.UpgradeMigrationReport) {
-	ew.printf(messages.UpgradePlanSectionTitleFmt, messages.UpgradePlanSectionMigrations)
+func writeMigrationReportSection(b *strings.Builder, report install.UpgradeMigrationReport) {
+	fmt.Fprintf(b, messages.UpgradePlanSectionTitleFmt, messages.UpgradePlanSectionMigrations)
 	if len(report.Entries) == 0 {
-		ew.println(messages.UpgradePlanNone)
+		fmt.Fprintln(b, messages.UpgradePlanNone)
 		return
 	}
-	ew.printf(messages.UpgradePlanMigrationTargetVersionFmt, report.TargetVersion)
-	ew.printf(messages.UpgradePlanMigrationSourceVersionFmt, report.SourceVersion, report.SourceVersionOrigin)
+	fmt.Fprintf(b, messages.UpgradePlanMigrationTargetVersionFmt, report.TargetVersion)
+	fmt.Fprintf(b, messages.UpgradePlanMigrationSourceVersionFmt, report.SourceVersion, report.SourceVersionOrigin)
 	for _, note := range report.SourceResolutionNotes {
-		ew.printf(messages.UpgradePlanMigrationSourceNoteFmt, note)
+		fmt.Fprintf(b, messages.UpgradePlanMigrationSourceNoteFmt, note)
 	}
 	for _, entry := range report.Entries {
-		ew.printf(messages.UpgradePlanMigrationEntryFmt, entry.Status, entry.ID, entry.Kind, entry.Rationale)
+		fmt.Fprintf(b, messages.UpgradePlanMigrationEntryFmt, entry.Status, entry.ID, entry.Kind, entry.Rationale)
 		if entry.SkipReason != "" {
-			ew.printf(messages.UpgradePlanMigrationReasonFmt, entry.SkipReason)
+			fmt.Fprintf(b, messages.UpgradePlanMigrationReasonFmt, entry.SkipReason)
 		}
 		if entry.Breaking && entry.Status == install.UpgradeMigrationStatusPlanned {
 			if entry.BreakingNotice != "" {
-				ew.println(color.YellowString(messages.UpgradePlanMigrationBreakingNoticeFmt, entry.BreakingNotice))
+				fmt.Fprintln(b, color.YellowString(messages.UpgradePlanMigrationBreakingNoticeFmt, entry.BreakingNotice))
 			}
 			for _, detail := range entry.BreakingDetails {
-				ew.println(color.YellowString(messages.UpgradePlanMigrationBreakingDetailFmt, detail))
+				fmt.Fprintln(b, color.YellowString(messages.UpgradePlanMigrationBreakingDetailFmt, detail))
 			}
-			ew.println(color.YellowString(messages.UpgradePlanMigrationBreakingRunHint))
+			fmt.Fprintln(b, color.YellowString(messages.UpgradePlanMigrationBreakingRunHint))
 		}
 	}
 }
 
-func writePinVersionSection(ew *errWriter, pin install.UpgradePinVersionDiff) {
-	ew.println(messages.UpgradePlanPinVersionHeader)
-	ew.printf(messages.UpgradePlanPinCurrentFmt, pin.Current)
-	ew.printf(messages.UpgradePlanPinTargetFmt, pin.Target)
-	ew.printf(messages.UpgradePlanPinActionFmt, pin.Action)
+func writePinVersionSection(b *strings.Builder, pin install.UpgradePinVersionDiff) {
+	fmt.Fprintln(b, messages.UpgradePlanPinVersionHeader)
+	fmt.Fprintf(b, messages.UpgradePlanPinCurrentFmt, pin.Current)
+	fmt.Fprintf(b, messages.UpgradePlanPinTargetFmt, pin.Target)
+	fmt.Fprintf(b, messages.UpgradePlanPinActionFmt, pin.Action)
 }
 
-func writeSinglePreviewBlock(ew *errWriter, preview install.DiffPreview) {
+func writeSinglePreviewBlock(b *strings.Builder, preview install.DiffPreview) {
 	if strings.TrimSpace(preview.UnifiedDiff) == "" {
 		return
 	}
-	ew.println(messages.UpgradePlanDiffLabel)
-	// Stop before the terminal check, and keep the assignment below from clearing an earlier error.
-	if ew.err != nil {
-		return
-	}
-	ew.err = writeUnifiedDiff(ew.w, preview.UnifiedDiff, shouldColorizeDiffOutput(), "      ")
+	fmt.Fprintln(b, messages.UpgradePlanDiffLabel)
+	appendUnifiedDiff(b, preview.UnifiedDiff, shouldColorizeDiffOutput(), "      ")
 }
 
 // printDiffPreviews renders the file-list summary (with +/- stats) followed
@@ -890,7 +767,7 @@ func formatUnifiedDiffLine(line string, colorize bool) string {
 	}
 }
 
-func writeUnifiedDiff(out io.Writer, diff string, colorize bool, indent string) error {
+func appendUnifiedDiff(b *strings.Builder, diff string, colorize bool, indent string) {
 	trimmed := strings.TrimRight(diff, "\n")
 	lines := strings.Split(trimmed, "\n")
 	hasTrailingNewline := strings.HasSuffix(diff, "\n")
@@ -899,41 +776,41 @@ func writeUnifiedDiff(out io.Writer, diff string, colorize bool, indent string) 
 		if indent != "" {
 			formatted = indent + formatted
 		}
-		isLast := idx == len(lines)-1
-		if isLast && !hasTrailingNewline {
-			if _, err := fmt.Fprint(out, formatted); err != nil {
-				return err
-			}
-			continue
-		}
-		if _, err := fmt.Fprintln(out, formatted); err != nil {
-			return err
+		b.WriteString(formatted)
+		if idx < len(lines)-1 || hasTrailingNewline {
+			b.WriteByte('\n')
 		}
 	}
-	return nil
 }
 
-func writeReadinessSection(ew *errWriter, checks []install.UpgradeReadinessCheck) {
-	ew.println(messages.UpgradePlanReadinessHeader)
-	writeUpgradePlanItems(ew, checks, func(check install.UpgradeReadinessCheck) {
-		ew.printf(messages.UpgradePlanReadinessItemFmt, color.YellowString("%s", check.Summary))
+func writeUnifiedDiff(out io.Writer, diff string, colorize bool, indent string) error {
+	var b strings.Builder
+	appendUnifiedDiff(&b, diff, colorize, indent)
+	_, err := io.WriteString(out, b.String())
+	return err
+}
+
+func writeReadinessSection(b *strings.Builder, checks []install.UpgradeReadinessCheck) {
+	fmt.Fprintln(b, messages.UpgradePlanReadinessHeader)
+	writeUpgradePlanItems(b, checks, func(check install.UpgradeReadinessCheck) {
+		fmt.Fprintf(b, messages.UpgradePlanReadinessItemFmt, color.YellowString("%s", check.Summary))
 		if check.Action != "" {
-			ew.printf(messages.UpgradePlanReadinessRecommendationFmt, check.Action)
+			fmt.Fprintf(b, messages.UpgradePlanReadinessRecommendationFmt, check.Action)
 		}
 		details := check.Details
 		if len(details) > 3 {
 			details = details[:3]
 		}
 		for _, detail := range details {
-			ew.printf(messages.UpgradePlanReadinessNoteFmt, detail)
+			fmt.Fprintf(b, messages.UpgradePlanReadinessNoteFmt, detail)
 		}
 		if len(check.Details) > len(details) {
-			ew.printf(messages.UpgradePlanReadinessNoteMoreFmt, len(check.Details)-len(details))
+			fmt.Fprintf(b, messages.UpgradePlanReadinessNoteMoreFmt, len(check.Details)-len(details))
 		}
 	})
 }
 
-func writeUpgradeSummary(ew *errWriter, plan install.UpgradePlan) {
+func writeUpgradeSummary(b *strings.Builder, plan install.UpgradePlan) {
 	filesToUpdate := len(plan.TemplateUpdates) + len(plan.SectionAwareUpdates)
 	migrationsPlanned := 0
 	for _, entry := range plan.MigrationReport.Entries {
@@ -946,26 +823,26 @@ func writeUpgradeSummary(ew *errWriter, plan install.UpgradePlan) {
 	if !needsReview {
 		reviewState = "no"
 	}
-	ew.println(messages.UpgradePlanSummaryHeader)
-	ew.printf(messages.UpgradePlanSummaryFilesToAddFmt, len(plan.TemplateAdditions))
-	ew.printf(messages.UpgradePlanSummaryFilesToUpdateFmt, filesToUpdate)
-	ew.printf(messages.UpgradePlanSummaryFilesToRenameFmt, len(plan.TemplateRenames))
+	fmt.Fprintln(b, messages.UpgradePlanSummaryHeader)
+	fmt.Fprintf(b, messages.UpgradePlanSummaryFilesToAddFmt, len(plan.TemplateAdditions))
+	fmt.Fprintf(b, messages.UpgradePlanSummaryFilesToUpdateFmt, filesToUpdate)
+	fmt.Fprintf(b, messages.UpgradePlanSummaryFilesToRenameFmt, len(plan.TemplateRenames))
 	removals := len(plan.TemplateRemovalsOrOrphans)
-	writeHighlightedSummaryLine(ew, removals > 0, messages.UpgradePlanSummaryFilesToReviewFmt, removals)
-	ew.printf(messages.UpgradePlanSummaryConfigUpdatesFmt, len(plan.ConfigKeyMigrations))
-	ew.printf(messages.UpgradePlanSummaryMigrationsFmt, migrationsPlanned)
-	writeHighlightedSummaryLine(ew, len(plan.ReadinessChecks) > 0, messages.UpgradePlanSummaryReadinessWarnFmt, len(plan.ReadinessChecks))
-	writeHighlightedSummaryLine(ew, needsReview, messages.UpgradePlanSummaryNeedsReviewFmt, reviewState)
+	writeHighlightedSummaryLine(b, removals > 0, messages.UpgradePlanSummaryFilesToReviewFmt, removals)
+	fmt.Fprintf(b, messages.UpgradePlanSummaryConfigUpdatesFmt, len(plan.ConfigKeyMigrations))
+	fmt.Fprintf(b, messages.UpgradePlanSummaryMigrationsFmt, migrationsPlanned)
+	writeHighlightedSummaryLine(b, len(plan.ReadinessChecks) > 0, messages.UpgradePlanSummaryReadinessWarnFmt, len(plan.ReadinessChecks))
+	writeHighlightedSummaryLine(b, needsReview, messages.UpgradePlanSummaryNeedsReviewFmt, reviewState)
 }
 
 // writeHighlightedSummaryLine writes a "  - <text>\n" summary line, optionally
 // highlighted in yellow when highlight is true.
-func writeHighlightedSummaryLine(ew *errWriter, highlight bool, format string, a ...any) {
+func writeHighlightedSummaryLine(b *strings.Builder, highlight bool, format string, a ...any) {
 	if highlight {
-		ew.printf(messages.UpgradePlanSummaryLineFmt, color.YellowString(format, a...))
+		fmt.Fprintf(b, messages.UpgradePlanSummaryLineFmt, color.YellowString(format, a...))
 		return
 	}
-	ew.printf("  - "+format+"\n", a...)
+	fmt.Fprintf(b, "  - "+format+"\n", a...)
 }
 
 // promptConfigChoice presents a type-aware numbered choice prompt for a config field.

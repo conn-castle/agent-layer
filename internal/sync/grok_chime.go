@@ -9,12 +9,13 @@ import (
 	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 const grokChimeHookFileName = "agent-layer-chime.json"
 
 func grokChimeHookPath(root string) string {
-	return filepath.Join(root, ".grok", "hooks", grokChimeHookFileName)
+	return filepath.Join(root, filepath.FromSlash(projection.GrokChimeHookPath))
 }
 
 func writeGrokChimeHook(sys System, root string, project *config.ProjectConfig) error {

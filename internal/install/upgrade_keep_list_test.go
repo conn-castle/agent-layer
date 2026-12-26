@@ -24,7 +24,7 @@ func TestScanUnknowns_UpgradeKeepListSuppressesFilesAndDirectories(t *testing.T)
 			t.Fatalf("write %s: %v", path, err)
 		}
 	}
-	keepPath := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	keepPath := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 	if err := os.WriteFile(keepPath, []byte("# intentional local content\n.agent-layer/local/\ndocs/agent-layer/NOTES.md\n"), 0o600); err != nil {
 		t.Fatalf("write keep list: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestScanUnknowns_NestedKeptFileProtectsUnknownParentDirectory(t *testing.T)
 	if err := os.WriteFile(nested, []byte("local\n"), 0o600); err != nil {
 		t.Fatalf("write nested file: %v", err)
 	}
-	keepPath := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	keepPath := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 	if err := os.WriteFile(keepPath, []byte(".agent-layer/local/nested.txt\n"), 0o600); err != nil {
 		t.Fatalf("write keep list: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestScanUnknowns_NestedKeptFileDoesNotSuppressSiblingUnknowns(t *testing.T)
 			t.Fatalf("write %s: %v", path, err)
 		}
 	}
-	keepPath := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	keepPath := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 	if err := os.WriteFile(keepPath, []byte(".agent-layer/local/keep.txt\n"), 0o600); err != nil {
 		t.Fatalf("write keep list: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestHandleUnknowns_NestedKeptFileCannotBeDeletedWithParent(t *testing.T) {
 	if err := os.WriteFile(nested, []byte("local\n"), 0o600); err != nil {
 		t.Fatalf("write nested file: %v", err)
 	}
-	keepPath := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	keepPath := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 	if err := os.WriteFile(keepPath, []byte(".agent-layer/local/nested.txt\n"), 0o600); err != nil {
 		t.Fatalf("write keep list: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestHandleUnknowns_DeletesSiblingOfNestedKeptFile(t *testing.T) {
 			t.Fatalf("write %s: %v", path, err)
 		}
 	}
-	keepPath := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	keepPath := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 	if err := os.WriteFile(keepPath, []byte(".agent-layer/local/keep.txt\n"), 0o600); err != nil {
 		t.Fatalf("write keep list: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestHandleUnknowns_SelectsKeepPathsThenUsesExistingDeletionFlow(t *testing.
 			t.Fatalf("write %s: %v", path, err)
 		}
 	}
-	keepListPath := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	keepListPath := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 	if err := os.WriteFile(keepListPath, []byte("# keep local upgrade intent\n.agent-layer/temporarily-missing\n"), 0o600); err != nil {
 		t.Fatalf("seed keep list: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestHandleUnknowns_RereadsKeepListEditedDuringPrompt(t *testing.T) {
 			t.Fatalf("write %s: %v", path, err)
 		}
 	}
-	keepListPath := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	keepListPath := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 
 	var deletionPaths []string
 	inst := &installer{
@@ -312,7 +312,7 @@ func TestHandleUnknowns_RereadsKeepListEditedDuringPromptWithoutSelection(t *tes
 			t.Fatalf("write %s: %v", path, err)
 		}
 	}
-	keepListPath := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	keepListPath := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 
 	var deletionPaths []string
 	inst := &installer{
@@ -351,7 +351,7 @@ func TestHandleUnknowns_NoSelectionDoesNotCreateKeepList(t *testing.T) {
 	if err := inst.handleUnknowns(); err != nil {
 		t.Fatalf("handleUnknowns: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(inst.root, ".agent-layer", UpgradeKeepListFileName)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(inst.root, ".agent-layer", upgradeKeepListFileName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("keep list should not exist, stat error = %v", err)
 	}
 }
@@ -365,7 +365,7 @@ func TestHandleUnknowns_AllPathsAlreadyKeptDoesNotPrompt(t *testing.T) {
 	if err := os.WriteFile(unknownPath, []byte("local\n"), 0o600); err != nil {
 		t.Fatalf("write unknown: %v", err)
 	}
-	keepPath := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	keepPath := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 	if err := os.MkdirAll(filepath.Dir(keepPath), 0o700); err != nil {
 		t.Fatalf("mkdir .agent-layer: %v", err)
 	}
@@ -402,7 +402,7 @@ func TestLoadUpgradeKeepList_RejectsInvalidPaths(t *testing.T) {
 	for _, content := range tests {
 		t.Run(strings.TrimSpace(content), func(t *testing.T) {
 			root := t.TempDir()
-			path := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+			path := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatalf("mkdir: %v", err)
 			}
@@ -419,7 +419,7 @@ func TestLoadUpgradeKeepList_RejectsInvalidPaths(t *testing.T) {
 
 func TestLoadUpgradeKeepList_AcceptsTmpDirectory(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	path := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -448,7 +448,7 @@ func TestScanUnknowns_KeptTmpDirectorySuppressesTmpUnknowns(t *testing.T) {
 			t.Fatalf("write %s: %v", path, err)
 		}
 	}
-	keepPath := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	keepPath := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 	if err := os.WriteFile(keepPath, []byte(".agent-layer/tmp\n"), 0o600); err != nil {
 		t.Fatalf("write keep list: %v", err)
 	}
@@ -471,7 +471,7 @@ func TestHandleUnknowns_KeptTmpDirectoryAndNoOtherUnknownsDoesNotPrompt(t *testi
 	if err := os.WriteFile(tmpFile, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write tmp file: %v", err)
 	}
-	keepPath := filepath.Join(root, ".agent-layer", UpgradeKeepListFileName)
+	keepPath := filepath.Join(root, ".agent-layer", upgradeKeepListFileName)
 	if err := os.WriteFile(keepPath, []byte(".agent-layer/tmp\n"), 0o600); err != nil {
 		t.Fatalf("write keep list: %v", err)
 	}
@@ -509,7 +509,7 @@ func TestHandleUnknowns_KeptTmpDirectoryAndNoOtherUnknownsDoesNotPrompt(t *testi
 
 func TestHandleUnknowns_KeptTmpDirectorySkipsTmpPrompt(t *testing.T) {
 	inst, tmpFile, otherFile := setupTmpAndOtherUnknowns(t)
-	keepPath := filepath.Join(inst.root, ".agent-layer", UpgradeKeepListFileName)
+	keepPath := filepath.Join(inst.root, ".agent-layer", upgradeKeepListFileName)
 	if err := os.WriteFile(keepPath, []byte(".agent-layer/tmp\n"), 0o600); err != nil {
 		t.Fatalf("write keep list: %v", err)
 	}
@@ -601,7 +601,7 @@ func TestHandleUnknowns_SelectingTmpKeepPathSkipsTmpPrompt(t *testing.T) {
 	if _, err := os.Stat(otherFile); err != nil {
 		t.Fatalf("non-tmp unknown should remain when deletion is declined: %v", err)
 	}
-	data, err := os.ReadFile(filepath.Join(inst.root, ".agent-layer", UpgradeKeepListFileName)) // #nosec G304 -- path is constructed from test-controlled inputs.
+	data, err := os.ReadFile(filepath.Join(inst.root, ".agent-layer", upgradeKeepListFileName)) // #nosec G304 -- path is constructed from test-controlled inputs.
 	if err != nil {
 		t.Fatalf("read keep list: %v", err)
 	}
@@ -686,7 +686,7 @@ func TestBuildUpgradePlan_SuppressesKeptOrphans(t *testing.T) {
 		}
 	}
 	keepData := ".agent-layer/skills/local-skill\ndocs/agent-layer/NOTES.md\n"
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", UpgradeKeepListFileName), []byte(keepData), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", upgradeKeepListFileName), []byte(keepData), 0o600); err != nil {
 		t.Fatalf("write keep list: %v", err)
 	}
 

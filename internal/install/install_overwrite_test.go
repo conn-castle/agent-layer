@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -220,7 +221,7 @@ func TestLookupDiffPreview_NotExistFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lookupDiffPreview: %v", err)
 	}
-	if preview != (DiffPreview{Path: ".agent-layer/gitignore.block"}) {
+	if preview != (DiffPreview{Path: ".agent-layer/gitignore.block", Category: DiffPreviewCategoryManaged}) {
 		t.Fatalf("expected bare preview, got %#v", preview)
 	}
 }
@@ -239,7 +240,7 @@ func TestListMemoryDiffs_Success(t *testing.T) {
 	}
 
 	inst := &installer{root: root, sys: RealSystem{}}
-	diffs, err := inst.templates().listMemoryDiffs()
+	diffs, err := inst.listMemoryDiffs()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -335,5 +336,170 @@ func TestResolveOverwriteAllDecisions_PreviewErrorsBeforePrompt(t *testing.T) {
 				t.Fatal("failed preview must not cache a decision")
 			}
 		})
+	}
+}
+
+func TestDiffPreviewCategoryForPath(t *testing.T) {
+	cases := []struct {
+		path string
+		want DiffPreviewCategory
+	}{
+		{"docs/agent-layer", DiffPreviewCategoryMemory},
+		{"docs/agent-layer/ROADMAP.md", DiffPreviewCategoryMemory},
+		{".agent-layer/claude-statusline.sh", DiffPreviewCategoryStatusline},
+		{".agent-layer/codex-statusline.toml", DiffPreviewCategoryStatusline},
+		{".agent-layer/gitignore.block", DiffPreviewCategoryManaged},
+		{"docs/other/file.md", DiffPreviewCategoryManaged},
+	}
+	for _, tc := range cases {
+		if got := diffPreviewCategoryForPath(tc.path); got != tc.want {
+			t.Errorf("diffPreviewCategoryForPath(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestRun_ApplyPolicyMatrix(t *testing.T) {
+	cases := []struct {
+		name           string
+		policy         ApplyPolicy
+		prompter       *PromptFuncs
+		wantManaged    bool
+		wantMemory     bool
+		wantUnknownDel bool
+		wantTmpDel     bool
+		wantPrompted   bool
+	}{
+		{
+			name:        "managed only non-interactive",
+			policy:      ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true},
+			wantManaged: true,
+		},
+		{
+			name:       "memory only non-interactive",
+			policy:     ApplyPolicy{NonInteractive: true, ApplyMemoryUpdates: true},
+			wantMemory: true,
+		},
+		{
+			name:           "deletions without tmp preserves tmp",
+			policy:         ApplyPolicy{NonInteractive: true, ApplyDeletions: true},
+			wantUnknownDel: true,
+		},
+		{
+			name:       "tmp deletions alone leaves non-tmp unknowns",
+			policy:     ApplyPolicy{NonInteractive: true, ApplyTmpDeletions: true},
+			wantTmpDel: true,
+		},
+		{
+			name:           "all categories non-interactive",
+			policy:         ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true, ApplyMemoryUpdates: true, ApplyDeletions: true, ApplyTmpDeletions: true},
+			wantManaged:    true,
+			wantMemory:     true,
+			wantUnknownDel: true,
+			wantTmpDel:     true,
+		},
+		{
+			name:        "interactive managed only skips prompts",
+			policy:      ApplyPolicy{ApplyManagedUpdates: true},
+			wantManaged: true,
+		},
+		{
+			name:           "interactive deletions prompts for non-tmp and skips tmp",
+			policy:         ApplyPolicy{ApplyDeletions: true},
+			wantUnknownDel: true,
+			wantPrompted:   true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := Run(root, Options{System: RealSystem{}}); err != nil {
+				t.Fatalf("seed repo: %v", err)
+			}
+			seedWorkflowBundleForTest(t, root)
+			managedPath := filepath.Join(root, ".agent-layer", "gitignore.block")
+			memoryPath := filepath.Join(root, "docs", "agent-layer", "ISSUES.md")
+			unknownPath := filepath.Join(root, ".agent-layer", "extra.txt")
+			tmpPath := filepath.Join(root, ".agent-layer", "tmp", "scratch.txt")
+			if err := os.WriteFile(managedPath, []byte("# custom block\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(memoryPath, []byte("# custom header\n<!-- ENTRIES START -->\n- keep\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(unknownPath, []byte("extra\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(tmpPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(tmpPath, []byte("tmp\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			prompted := false
+			prompter := tc.prompter
+			if tc.wantPrompted {
+				prompter = &PromptFuncs{
+					DeleteUnknownAllFunc: func([]string) (bool, error) { prompted = true; return true, nil },
+					DeleteUnknownFunc:    func(string) (bool, error) { return true, nil },
+					DeleteUnknownTmpAllFunc: func([]string) (bool, error) {
+						t.Fatal("tmp prompt must not run without ApplyTmpDeletions")
+						return false, nil
+					},
+				}
+			}
+			if err := Run(root, Options{Overwrite: true, ApplyPolicy: tc.policy, Prompter: prompter, System: RealSystem{}}); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if prompted != tc.wantPrompted {
+				t.Errorf("prompted = %v, want %v", prompted, tc.wantPrompted)
+			}
+			managedData, _ := os.ReadFile(managedPath) // #nosec G304 -- test temporary file.
+			if got := string(managedData) != "# custom block\n"; got != tc.wantManaged {
+				t.Errorf("managed updated = %v, want %v", got, tc.wantManaged)
+			}
+			memoryData, _ := os.ReadFile(memoryPath) // #nosec G304 -- test temporary file.
+			if got := string(memoryData) != "# custom header\n<!-- ENTRIES START -->\n- keep\n"; got != tc.wantMemory {
+				t.Errorf("memory updated = %v, want %v", got, tc.wantMemory)
+			}
+			_, unknownErr := os.Stat(unknownPath)
+			if got := errors.Is(unknownErr, os.ErrNotExist); got != tc.wantUnknownDel {
+				t.Errorf("unknown deleted = %v, want %v", got, tc.wantUnknownDel)
+			}
+			_, tmpErr := os.Stat(tmpPath)
+			if got := errors.Is(tmpErr, os.ErrNotExist); got != tc.wantTmpDel {
+				t.Errorf("tmp deleted = %v, want %v", got, tc.wantTmpDel)
+			}
+		})
+	}
+}
+
+func TestWriteStatuslineSources_NonInteractiveSkipsAndWarnsOnce(t *testing.T) {
+	root := t.TempDir()
+	if err := Run(root, Options{System: RealSystem{}}); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(root, ".agent-layer", "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("[agents.claude]\nenabled = true\nstatusline = true\n[agents.codex]\nenabled = true\nstatusline = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{claudeStatuslineSourceRelPath, codexStatuslineSourceRelPath} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), []byte("# custom\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buf := &strings.Builder{}
+	inst := &installer{
+		root:       root,
+		overwrite:  true,
+		policy:     ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true},
+		warnWriter: buf,
+		sys:        RealSystem{},
+	}
+	if err := inst.writeStatuslineSources(); err != nil {
+		t.Fatalf("writeStatuslineSources: %v", err)
+	}
+	if got := strings.Count(buf.String(), messages.UpgradeSkipStatuslineSourceUpdatesInfo); got != 1 {
+		t.Fatalf("skip note count = %d, want 1 in %q", got, buf.String())
 	}
 }

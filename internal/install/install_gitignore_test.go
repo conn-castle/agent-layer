@@ -250,7 +250,7 @@ func TestWriteTemplateFile_GitignoreBlockKeepsTemplateVerbatim(t *testing.T) {
 		t.Fatalf("write template: %v", err)
 	}
 
-	if err := inst.templates().writeTemplateFile(path, "gitignore.block", 0o644, nil, nil); err != nil {
+	if err := inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, nil); err != nil {
 		t.Fatalf("writeTemplateFile error: %v", err)
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
@@ -275,7 +275,7 @@ func TestWriteTemplateFile_GitignoreBlockPreservesCustom(t *testing.T) {
 		t.Fatalf("write custom: %v", err)
 	}
 
-	if err := inst.templates().writeTemplateFile(path, "gitignore.block", 0o644, nil, nil); err != nil {
+	if err := inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, nil); err != nil {
 		t.Fatalf("writeTemplateFile error: %v", err)
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
@@ -315,14 +315,14 @@ func TestWriteTemplateFile_GitignoreBlockMergesTrackingSettingsIntoTemplateUpdat
 	t.Cleanup(func() { templates.ReadFunc = originalRead })
 
 	approve := func(string) (bool, error) { return true, nil }
-	if err := inst.templates().writeTemplateFile(path, "gitignore.block", 0o644, approve, nil); err != nil {
+	if err := inst.writeTemplateFile(path, "gitignore.block", 0o644, approve, nil); err != nil {
 		t.Fatalf("writeTemplateFile: %v", err)
 	}
 	updated, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
 	if err != nil {
 		t.Fatalf("read updated block: %v", err)
 	}
-	settings, err := ParseGitignoreTrackingSettings(string(updated))
+	settings, err := parseGitignoreTrackingSettings(string(updated))
 	if err != nil {
 		t.Fatalf("parse updated tracking settings: %v", err)
 	}
@@ -352,7 +352,7 @@ func TestWriteTemplateFile_GitignoreBlockTrackingOnlyChangeIsNoop(t *testing.T) 
 	}
 
 	var recorded []string
-	if err := inst.templates().writeTemplateFile(path, "gitignore.block", 0o644, nil, func(p string) {
+	if err := inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, func(p string) {
 		recorded = append(recorded, p)
 	}); err != nil {
 		t.Fatalf("writeTemplateFile error: %v", err)
@@ -370,13 +370,13 @@ func TestWriteTemplateFile_GitignoreBlockTrackingOnlyChangeIsNoop(t *testing.T) 
 }
 
 func customizeGitignoreTracking(content string) string {
-	customized := strings.Replace(content, AgentLayerGitignorePattern, "# "+AgentLayerGitignorePattern, 1)
-	return customized + DocsAgentLayerGitignorePattern + "\n"
+	customized := strings.Replace(content, agentLayerGitignorePattern, "# "+agentLayerGitignorePattern, 1)
+	return customized + docsAgentLayerGitignorePattern + "\n"
 }
 
 func TestGitignoreTrackingSettings(t *testing.T) {
 	t.Run("missing patterns are tracked", func(t *testing.T) {
-		settings, err := ParseGitignoreTrackingSettings("# unrelated\n")
+		settings, err := parseGitignoreTrackingSettings("# unrelated\n")
 		if err != nil {
 			t.Fatalf("parse settings: %v", err)
 		}
@@ -386,20 +386,20 @@ func TestGitignoreTrackingSettings(t *testing.T) {
 	})
 
 	t.Run("unsupported inline comment is rejected", func(t *testing.T) {
-		content := AgentLayerGitignorePattern + " # local reason\n"
-		if _, err := ParseGitignoreTrackingSettings(content); err == nil ||
+		content := agentLayerGitignorePattern + " # local reason\n"
+		if _, err := parseGitignoreTrackingSettings(content); err == nil ||
 			!strings.Contains(err.Error(), "unsupported inline comment") ||
-			!strings.Contains(err.Error(), AgentLayerGitignorePattern) {
+			!strings.Contains(err.Error(), agentLayerGitignorePattern) {
 			t.Fatalf("expected unsupported inline-comment parse error, got %v", err)
 		}
-		if _, err := ApplyGitignoreTrackingSettings(content, GitignoreTrackingSettings{}); err == nil ||
+		if _, err := applyGitignoreTrackingSettings(content, gitignoreTrackingSettings{}); err == nil ||
 			!strings.Contains(err.Error(), "unsupported inline comment") {
 			t.Fatalf("expected unsupported inline-comment apply error, got %v", err)
 		}
 	})
 
 	t.Run("full-line comments with extra text stay tracked", func(t *testing.T) {
-		settings, err := ParseGitignoreTrackingSettings("# " + AgentLayerGitignorePattern + " # local reason\n")
+		settings, err := parseGitignoreTrackingSettings("# " + agentLayerGitignorePattern + " # local reason\n")
 		if err != nil {
 			t.Fatalf("parse settings: %v", err)
 		}
@@ -410,10 +410,10 @@ func TestGitignoreTrackingSettings(t *testing.T) {
 
 	t.Run("duplicate source patterns fail", func(t *testing.T) {
 		for _, content := range []string{
-			AgentLayerGitignorePattern + "\n# " + AgentLayerGitignorePattern + "\n",
-			DocsAgentLayerGitignorePattern + "\n# " + DocsAgentLayerGitignorePattern + "\n",
+			agentLayerGitignorePattern + "\n# " + agentLayerGitignorePattern + "\n",
+			docsAgentLayerGitignorePattern + "\n# " + docsAgentLayerGitignorePattern + "\n",
 		} {
-			_, err := ParseGitignoreTrackingSettings(content)
+			_, err := parseGitignoreTrackingSettings(content)
 			if err == nil {
 				t.Fatalf("expected duplicate pattern error for %q", content)
 			}
@@ -424,12 +424,12 @@ func TestGitignoreTrackingSettings(t *testing.T) {
 	})
 
 	t.Run("duplicate template patterns fail", func(t *testing.T) {
-		settings := GitignoreTrackingSettings{}
+		settings := gitignoreTrackingSettings{}
 		for _, content := range []string{
-			AgentLayerGitignorePattern + "\n# " + AgentLayerGitignorePattern + "\n",
-			DocsAgentLayerGitignorePattern + "\n# " + DocsAgentLayerGitignorePattern + "\n",
+			agentLayerGitignorePattern + "\n# " + agentLayerGitignorePattern + "\n",
+			docsAgentLayerGitignorePattern + "\n# " + docsAgentLayerGitignorePattern + "\n",
 		} {
-			_, err := ApplyGitignoreTrackingSettings(content, settings)
+			_, err := applyGitignoreTrackingSettings(content, settings)
 			if err == nil {
 				t.Fatalf("expected duplicate pattern error for %q", content)
 			}
@@ -440,12 +440,12 @@ func TestGitignoreTrackingSettings(t *testing.T) {
 	})
 
 	t.Run("missing ignored patterns are appended", func(t *testing.T) {
-		next, err := ApplyGitignoreTrackingSettings("# unrelated\n", GitignoreTrackingSettings{})
+		next, err := applyGitignoreTrackingSettings("# unrelated\n", gitignoreTrackingSettings{})
 		if err != nil {
 			t.Fatalf("apply settings: %v", err)
 		}
-		if !strings.Contains(next, "\n"+AgentLayerGitignorePattern+"\n") ||
-			!strings.Contains(next, "\n"+DocsAgentLayerGitignorePattern+"\n") {
+		if !strings.Contains(next, "\n"+agentLayerGitignorePattern+"\n") ||
+			!strings.Contains(next, "\n"+docsAgentLayerGitignorePattern+"\n") {
 			t.Fatalf("ignored patterns were not appended:\n%s", next)
 		}
 	})
@@ -471,7 +471,7 @@ func TestWriteTemplateFile_GitignoreBlockRecordsDiff(t *testing.T) {
 	}
 
 	// Call without overwrite - should record diff.
-	if err := inst.templates().writeTemplateFile(path, "gitignore.block", 0o644, nil, recordDiff); err != nil {
+	if err := inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, recordDiff); err != nil {
 		t.Fatalf("writeTemplateFile error: %v", err)
 	}
 
@@ -594,7 +594,7 @@ func TestRepairedGitignoreKeepsHandAuthoredRootClaudeTracked(t *testing.T) {
 
 func TestGitDoesNotTreatHashAfterPatternAsComment(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(AgentLayerGitignorePattern+" # local reason\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(agentLayerGitignorePattern+" # local reason\n"), 0o600); err != nil {
 		t.Fatalf("write gitignore: %v", err)
 	}
 	probe := filepath.Join(root, ".agent-layer", "probe")
@@ -641,7 +641,7 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 		"state/",
 		"sync.lock",
 		"tmp/",
-		UpgradeKeepListFileName,
+		upgradeKeepListFileName,
 		// The import transaction's scratch space is machine-local even though
 		// the imported skills around it are committed.
 		"skills-imported/.staging/",
@@ -694,7 +694,7 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 	if !isIgnored("skills-imported/.staging/transaction") {
 		t.Error("agent-layer.gitignore template must ignore imported-skill staging content")
 	}
-	if !isIgnored(UpgradeKeepListFileName) {
+	if !isIgnored(upgradeKeepListFileName) {
 		t.Error("agent-layer.gitignore template must ignore the repo-local upgrade keep list")
 	}
 
@@ -803,15 +803,15 @@ func TestRepairGitignoreBlock_KeepsStatedTrackingChoices(t *testing.T) {
 		t.Fatalf("read template: %v", err)
 	}
 	template := string(templateBytes)
-	privateMemory, err := ApplyGitignoreTrackingSettings(template, GitignoreTrackingSettings{TrackAgentLayerDir: true})
+	privateMemory, err := applyGitignoreTrackingSettings(template, gitignoreTrackingSettings{TrackAgentLayerDir: true})
 	if err != nil {
 		t.Fatalf("apply tracking settings: %v", err)
 	}
-	trackedConfig, err := ApplyGitignoreTrackingSettings(template, GitignoreTrackingSettings{TrackAgentLayerDir: true, TrackDocsAgentLayerDir: true})
+	trackedConfig, err := applyGitignoreTrackingSettings(template, gitignoreTrackingSettings{TrackAgentLayerDir: true, TrackDocsAgentLayerDir: true})
 	if err != nil {
 		t.Fatalf("apply tracking settings: %v", err)
 	}
-	ignoredMemory, err := ApplyGitignoreTrackingSettings(template, GitignoreTrackingSettings{})
+	ignoredMemory, err := applyGitignoreTrackingSettings(template, gitignoreTrackingSettings{})
 	if err != nil {
 		t.Fatalf("apply tracking settings: %v", err)
 	}
@@ -826,7 +826,7 @@ func TestRepairGitignoreBlock_KeepsStatedTrackingChoices(t *testing.T) {
 	}{
 		{
 			name:          "pasted managed block keeps both stated choices",
-			block:         "# >>> agent-layer\r\n# Template hash: abc\r\n# " + AgentLayerGitignorePattern + "\r\n" + DocsAgentLayerGitignorePattern + "\r\n# <<< agent-layer\r\n",
+			block:         "# >>> agent-layer\r\n# Template hash: abc\r\n# " + agentLayerGitignorePattern + "\r\n" + docsAgentLayerGitignorePattern + "\r\n# <<< agent-layer\r\n",
 			want:          privateMemory,
 			ignoredConfig: false,
 			ignoredMemory: true,
@@ -842,21 +842,21 @@ func TestRepairGitignoreBlock_KeepsStatedTrackingChoices(t *testing.T) {
 		},
 		{
 			name:          "ambiguous pattern keeps its template default only",
-			block:         AgentLayerGitignorePattern + "\n# " + AgentLayerGitignorePattern + "\n# " + DocsAgentLayerGitignorePattern + "\n",
+			block:         agentLayerGitignorePattern + "\n# " + agentLayerGitignorePattern + "\n# " + docsAgentLayerGitignorePattern + "\n",
 			want:          template,
 			ignoredConfig: true,
 			ignoredMemory: false,
 		},
 		{
 			name:          "unsupported inline comment keeps its template default only",
-			block:         DocsAgentLayerGitignorePattern + "\n" + AgentLayerGitignorePattern + " # reason\n",
+			block:         docsAgentLayerGitignorePattern + "\n" + agentLayerGitignorePattern + " # reason\n",
 			want:          ignoredMemory,
 			ignoredConfig: true,
 			ignoredMemory: true,
 		},
 		{
 			name:          "one stated choice is kept beside an ambiguous one",
-			block:         "# " + AgentLayerGitignorePattern + "\n" + DocsAgentLayerGitignorePattern + "\n# " + DocsAgentLayerGitignorePattern + "\n",
+			block:         "# " + agentLayerGitignorePattern + "\n" + docsAgentLayerGitignorePattern + "\n# " + docsAgentLayerGitignorePattern + "\n",
 			want:          trackedConfig,
 			ignoredConfig: false,
 			ignoredMemory: false,

@@ -2,7 +2,6 @@ package install
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,12 +15,10 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/envfile"
-	"github.com/conn-castle/agent-layer/internal/launchers"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/templates"
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 const (
@@ -34,12 +31,6 @@ const (
 	readinessCheckFloatingDependencies          = "floating_external_dependency_specs"
 	readinessCheckDisabledArtifacts             = "stale_disabled_agent_artifacts"
 	readinessCheckMissingRequiredConfigFields   = "missing_required_config_fields"
-)
-
-const (
-	generatedFileMarker = "GENERATED FILE"
-	vscodeManagedStart  = "// >>> agent-layer"
-	vscodeManagedEnd    = "// <<< agent-layer"
 )
 
 var floatingDependencyPattern = regexp.MustCompile(`(?i)@(latest|next|canary)\b`)
@@ -391,13 +382,13 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 
 	// .vscode/mcp.json is only generated when agents.vscode is enabled (Codex MCP config).
 	if vscodeEnabled {
-		if err := noteGeneratedOutput(filepath.Join(inst.root, ".vscode", "mcp.json")); err != nil {
+		if err := noteGeneratedOutput(filepath.Join(inst.root, filepath.FromSlash(projection.VSCodeMCPConfigPath))); err != nil {
 			return nil, err
 		}
 	}
 
 	// .vscode/settings.json managed block is generated when either agent is enabled.
-	settingsPath := filepath.Join(inst.root, ".vscode", "settings.json")
+	settingsPath := filepath.Join(inst.root, filepath.FromSlash(projection.VSCodeSettingsPath))
 	settingsInfo, err := inst.sys.Stat(settingsPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -410,7 +401,7 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 		if readErr != nil {
 			return nil, readinessErr("read", settingsPath, readErr)
 		}
-		if strings.Contains(string(settingsData), vscodeManagedStart) && strings.Contains(string(settingsData), vscodeManagedEnd) {
+		if projection.HasVSCodeManagedBlock(settingsData) {
 			latestGenerated = maxModTime(latestGenerated, settingsInfo.ModTime())
 		} else {
 			details = append(details, fmt.Sprintf("missing Agent Layer managed block in %s", filepath.ToSlash(inst.relativePath(settingsPath))))
@@ -427,13 +418,13 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 		}
 		if skillCount > 0 {
 			// Current skill projections preserve source bytes without a generated marker.
-			sharedSkillsDir := filepath.Join(inst.root, ".agents", "skills")
+			sharedSkillsDir := filepath.Join(inst.root, filepath.FromSlash(projection.SharedSkillsDir))
 			skillFiles, newestSkill, skillsErr := listReadinessFilesWithSuffix(inst, sharedSkillsDir, skillManifestFileName, false)
 			if skillsErr != nil {
 				return nil, skillsErr
 			}
 			if len(skillFiles) == 0 {
-				details = append(details, "missing generated shared skills under .agents/skills")
+				details = append(details, "missing generated shared skills under "+projection.SharedSkillsDir)
 			} else {
 				latestGenerated = maxModTime(latestGenerated, newestSkill)
 			}
@@ -442,14 +433,14 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 
 	// VS Code also imports the shared root MCP file when Muse generates it.
 	// Claude settings remain specific to the Claude integrations.
-	claudeEnabled := config.IsAgentEnabled(cfg.Agents.Claude.Enabled)
-	if claudeEnabled || claudeVSCodeEnabled || (vscodeEnabled && config.IsAgentEnabled(cfg.Agents.Muse.Enabled)) {
-		if err := noteGeneratedOutput(filepath.Join(inst.root, ".mcp.json")); err != nil {
+	claudeEnabled := projection.ClaudeEnabled(cfg.Agents)
+	if claudeEnabled || (vscodeEnabled && config.IsAgentEnabled(cfg.Agents.Muse.Enabled)) {
+		if err := noteGeneratedOutput(filepath.Join(inst.root, filepath.FromSlash(projection.ProjectMCPPath))); err != nil {
 			return nil, err
 		}
 	}
-	if claudeEnabled || claudeVSCodeEnabled {
-		if err := noteGeneratedOutput(filepath.Join(inst.root, ".claude", "settings.json")); err != nil {
+	if claudeEnabled {
+		if err := noteGeneratedOutput(filepath.Join(inst.root, filepath.FromSlash(projection.ClaudeSettingsPath))); err != nil {
 			return nil, err
 		}
 	}
@@ -493,161 +484,41 @@ func floatingDetails(serverIndex int, serverID string, field string, value strin
 	return []string{fmt.Sprintf("mcp.servers[%d] id=%q %s=%q", serverIndex, serverID, field, value)}
 }
 
-type disabledArtifactFileSpec struct {
-	path     string
-	evidence func([]byte) (bool, error)
-}
-
-type disabledArtifactDirSpec struct {
-	root             string
-	suffix           string
-	exclusive        bool // The entire root is managed; no marker or target reads needed.
-	preservedEntries []string
-}
-
-type disabledAgentArtifactRule struct {
-	agent   string
-	enabled *bool
-	files   []disabledArtifactFileSpec
-	dirs    []disabledArtifactDirSpec
-}
-
 func detectDisabledAgentArtifacts(inst *installer, cfg *config.Config) (*UpgradeReadinessCheck, error) {
-	launcherPaths := launchers.VSCodePaths(inst.root)
-	rules := []disabledAgentArtifactRule{
-		{
-			agent:   agentAntigravity,
-			enabled: cfg.Agents.Antigravity.Enabled,
-			files: []disabledArtifactFileSpec{
-				{
-					path:     filepath.Join(inst.root, ".agy", "antigravity-cli", "mcp_config.json"),
-					evidence: isJSONObject,
-				},
-			},
-		},
-		// .mcp.json and .claude/settings.json are generated when either agents.claude
-		// or agents.claude_vscode is enabled.
-		{
-			agent:   agentClaude,
-			enabled: combinedBoolOr(cfg.Agents.Claude.Enabled, cfg.Agents.ClaudeVSCode.Enabled),
-			files: []disabledArtifactFileSpec{
-				{path: filepath.Join(inst.root, ".claude", "settings.json"), evidence: isJSONObject},
-			},
-			dirs: []disabledArtifactDirSpec{
-				{root: filepath.Join(inst.root, ".claude", "skills"), exclusive: true},
-			},
-		},
-		{
-			agent:   "codex",
-			enabled: cfg.Agents.Codex.Enabled,
-			files: []disabledArtifactFileSpec{
-				{path: filepath.Join(inst.root, ".codex", "rules", "default.rules"), evidence: hasGeneratedFileMarker},
-			},
-		},
-		// .vscode/settings.json is generated when either agents.vscode or agents.claude_vscode is enabled.
-		{
-			agent:   "vscode",
-			enabled: combinedBoolOr(cfg.Agents.VSCode.Enabled, cfg.Agents.ClaudeVSCode.Enabled),
-			files: []disabledArtifactFileSpec{
-				{path: filepath.Join(inst.root, ".vscode", "settings.json"), evidence: hasVSCodeManagedBlock},
-			},
-		},
-		// Launchers are only generated when agents.vscode is enabled.
-		{
-			agent:   "vscode",
-			enabled: cfg.Agents.VSCode.Enabled,
-			files: []disabledArtifactFileSpec{
-				{path: launcherPaths.Command, evidence: exactTemplateMatcher("launchers/open-vscode.command")},
-				{path: launcherPaths.Shell, evidence: exactTemplateMatcher("launchers/open-vscode.sh")},
-				{path: launcherPaths.Desktop, evidence: exactTemplateMatcher("launchers/open-vscode.desktop")},
-				{path: launcherPaths.AppInfoPlist, evidence: exactTemplateMatcher("launchers/open-vscode.app/Contents/Info.plist")},
-				{path: launcherPaths.AppExec, evidence: exactTemplateMatcher("launchers/open-vscode.app/Contents/MacOS/open-vscode")},
-			},
-		},
-		{
-			agent:   "grok",
-			enabled: cfg.Agents.Grok.Enabled,
-			files: []disabledArtifactFileSpec{
-				{path: filepath.Join(inst.root, ".grok", "config.toml"), evidence: hasGeneratedFileMarker},
-				{path: filepath.Join(inst.root, ".grok", "hooks", "agent-layer-chime.json"), evidence: isGrokChimeHookDocument},
-			},
-		},
-		{
-			agent:   "project-mcp",
-			enabled: combinedBoolOr(combinedBoolOr(cfg.Agents.Claude.Enabled, cfg.Agents.ClaudeVSCode.Enabled), cfg.Agents.Muse.Enabled),
-			files:   []disabledArtifactFileSpec{{path: filepath.Join(inst.root, ".mcp.json"), evidence: hasAgentLayerMCPSignature}},
-		},
-		// Historical Muse output is still recognized so upgrades can clean it.
-		{
-			agent:   "muse",
-			enabled: cfg.Agents.Muse.Enabled,
-			files: []disabledArtifactFileSpec{
-				{path: filepath.Join(inst.root, ".muse-config", "muse", "settings.json"), evidence: hasMuseManagedMCP},
-				{path: filepath.Join(inst.root, ".muse", "hooks.json"), evidence: hasMuseApprovalHook},
-			},
-		},
-		{
-			agent:   "shared-skills",
-			enabled: boolPtr(config.SharedAgentSkillsEnabled(cfg.Agents)),
-			dirs: []disabledArtifactDirSpec{
-				{root: filepath.Join(inst.root, ".agents", "skills"), exclusive: true},
-			},
-		},
-		{
-			agent:   "legacy-skills",
-			enabled: boolPtr(false),
-			dirs:    legacySkillProjectionDirs(inst.root),
-		},
-	}
-
 	details := make([]string, 0)
-	for _, rule := range rules {
-		if rule.enabled != nil && *rule.enabled {
+	for _, group := range projection.ClientArtifactGroups() {
+		if group.Enabled(*cfg) {
 			continue
 		}
-		for _, file := range rule.files {
-			if err := appendDisabledArtifactDetail(inst, &details, rule.agent, file.path, file.evidence); err != nil {
+		for _, file := range group.Files {
+			absPath := filepath.Join(inst.root, filepath.FromSlash(file.RelPath))
+			if err := appendDisabledArtifactDetail(inst, &details, group.ID, absPath, file.Evidence); err != nil {
 				return nil, err
 			}
 		}
-		for _, dir := range rule.dirs {
-			if dir.exclusive {
-				if _, err := inst.sys.Lstat(dir.root); err != nil {
+		for _, dir := range group.Dirs {
+			absDir := filepath.Join(inst.root, filepath.FromSlash(dir.RelPath))
+			if dir.Exclusive {
+				if _, err := inst.sys.Lstat(absDir); err != nil {
 					if errors.Is(err, os.ErrNotExist) {
 						continue
 					}
-					return nil, readinessErr("lstat", dir.root, err)
+					return nil, readinessErr("lstat", absDir, err)
 				}
-				details = append(details, fmt.Sprintf("%s: %s", rule.agent, filepath.ToSlash(inst.relativePath(dir.root))))
+				details = append(details, fmt.Sprintf("%s: %s", group.ID, filepath.ToSlash(inst.relativePath(absDir))))
 				continue
 			}
-			paths, _, err := listReadinessFilesWithSuffix(inst, dir.root, dir.suffix, true, dir.preservedEntries...)
+			paths, _, err := listReadinessFilesWithSuffix(inst, absDir, dir.Suffix, true, dir.PreservedEntries...)
 			if err != nil {
 				return nil, err
 			}
 			for _, path := range paths {
-				details = append(details, fmt.Sprintf("%s: %s", rule.agent, filepath.ToSlash(inst.relativePath(path))))
+				details = append(details, fmt.Sprintf("%s: %s", group.ID, filepath.ToSlash(inst.relativePath(path))))
 			}
 		}
 	}
 
 	return newReadinessCheck(readinessCheckDisabledArtifacts, details), nil
-}
-
-// legacySkillProjectionDirs converts the canonical retired-projection list
-// from config into the disabledArtifactDirSpec shape used by the readiness
-// rules engine.
-func legacySkillProjectionDirs(repoRoot string) []disabledArtifactDirSpec {
-	specs := make([]disabledArtifactDirSpec, 0, len(config.LegacySkillProjections))
-	for _, projection := range config.LegacySkillProjections {
-		path := filepath.Join(append([]string{repoRoot}, projection.Dir...)...)
-		specs = append(specs, disabledArtifactDirSpec{root: path, suffix: projection.Suffix, preservedEntries: projection.PreservedEntries})
-	}
-	return specs
-}
-
-func boolPtr(value bool) *bool {
-	return &value
 }
 
 // appendDisabledArtifactDetail reports absPath only when it is a regular file
@@ -682,7 +553,7 @@ func appendDisabledArtifactDetail(inst *installer, details *[]string, agent stri
 		}
 		matched, evidenceErr := evidence(data)
 		if evidenceErr != nil {
-			return evidenceErr
+			return fmt.Errorf("readiness check failed: %w", evidenceErr)
 		}
 		if !matched {
 			return nil
@@ -690,71 +561,6 @@ func appendDisabledArtifactDetail(inst *installer, details *[]string, agent stri
 	}
 	*details = append(*details, fmt.Sprintf("%s: %s", agent, filepath.ToSlash(inst.relativePath(absPath))))
 	return nil
-}
-
-func hasGeneratedFileMarker(data []byte) (bool, error) {
-	return strings.Contains(string(data), generatedFileMarker), nil
-}
-
-// isGrokChimeHookDocument mirrors sync ownership: only the complete managed
-// document is cleaned, and lookalike user hooks make sync refuse instead.
-func isGrokChimeHookDocument(data []byte) (bool, error) {
-	return chime.IsGrokHookDocument(data), nil
-}
-
-func hasVSCodeManagedBlock(data []byte) (bool, error) {
-	content := string(data)
-	return strings.Contains(content, vscodeManagedStart) && strings.Contains(content, vscodeManagedEnd), nil
-}
-
-// hasAgentLayerMCPSignature reports whether data looks like an agent-layer-generated
-// MCP config file (.mcp.json or .gemini/settings.json). Current output includes a
-// "_generatedBy":"agent-layer" field; legacy output included an "agent-layer" server
-// entry with "mcp-prompts" args. Both patterns are checked for backward compatibility.
-func hasAgentLayerMCPSignature(data []byte) (bool, error) {
-	content := string(data)
-	// Current format: explicit provenance marker.
-	if strings.Contains(content, "\"_generatedBy\"") && strings.Contains(content, "\"agent-layer\"") {
-		return true, nil
-	}
-	// Legacy format: internal prompt server entry.
-	if strings.Contains(content, "\"agent-layer\"") && strings.Contains(content, "\"mcp-prompts\"") {
-		return true, nil
-	}
-	return false, nil
-}
-
-func hasMuseApprovalHook(data []byte) (bool, error) {
-	return strings.Contains(string(data), "al hook muse-mcp ") && strings.Contains(string(data), " # agent-layer-mcp-approvals"), nil
-}
-
-func hasMuseManagedMCP(data []byte) (bool, error) {
-	var document map[string]json.RawMessage
-	if json.Unmarshal(data, &document) != nil {
-		return false, nil //nolint:nilerr // Invalid user JSON is not ownership evidence.
-	}
-	var names []string
-	marker, present := document["agentLayerManagedMcpServers"]
-	return present && json.Unmarshal(marker, &names) == nil && len(names) > 0, nil
-}
-
-// isJSONObject reports whether data looks like a JSON object.
-// .claude/settings.json is wholly generated by al sync and always contains a
-// JSON object (with or without a "permissions" key). This is sufficient provenance
-// because the check only fires when both Claude agents are disabled.
-func isJSONObject(data []byte) (bool, error) {
-	trimmed := bytes.TrimSpace(data)
-	return len(trimmed) > 0 && trimmed[0] == '{', nil
-}
-
-func exactTemplateMatcher(templatePath string) func([]byte) (bool, error) {
-	return func(content []byte) (bool, error) {
-		templateData, err := templates.Read(templatePath)
-		if err != nil {
-			return false, readinessErr("read embedded template", templatePath, err)
-		}
-		return bytes.Equal(content, templateData), nil
-	}
 }
 
 func sortReadinessChecks(checks []UpgradeReadinessCheck) {
@@ -821,7 +627,7 @@ func listReadinessFilesWithSuffix(inst *installer, root string, suffix string, r
 			if err != nil {
 				return readinessErr("read", path, err)
 			}
-			if !strings.Contains(string(data), generatedFileMarker) {
+			if !projection.HasGeneratedFileMarker(data) {
 				return nil
 			}
 		}
@@ -845,10 +651,4 @@ func maxModTime(current time.Time, candidate time.Time) time.Time {
 		return candidate
 	}
 	return current
-}
-
-// combinedBoolOr returns a pointer to true if either a or b is non-nil and true.
-func combinedBoolOr(a, b *bool) *bool {
-	v := (a != nil && *a) || (b != nil && *b)
-	return &v
 }

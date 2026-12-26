@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -52,9 +53,17 @@ func (inst *installer) preparePristineConversions() error {
 	// always removed: sync cannot load it beside its import.
 	imports := pendingImports(items)
 	if len(imports) > 0 {
-		accepted, err := inst.prompter.convertPristineCopies(imports)
-		if err != nil {
-			return err
+		accepted := true
+		if inst.policy.NonInteractive {
+			if err := writePristineConversionAnnouncement(inst.outWriter, imports); err != nil {
+				return err
+			}
+		} else {
+			var err error
+			accepted, err = inst.prompter.convertPristineCopies(imports)
+			if err != nil {
+				return err
+			}
 		}
 		if !accepted {
 			_, _ = fmt.Fprintln(inst.warnOutput(), messages.UpgradeConvertPristineDeclined)
@@ -139,7 +148,7 @@ func (inst *installer) convertPristineCopies() error {
 		// Imports edit the configuration, which a project may lack until
 		// writeTemplateFiles seeds it; seed it here, inside the snapshotted step.
 		configPath := config.DefaultPaths(inst.root).ConfigPath
-		if err := inst.templates().writeTemplateFile(configPath, configFileName, 0o644, nil, nil); err != nil {
+		if err := inst.writeTemplateFile(configPath, configFileName, 0o644, nil, nil); err != nil {
 			return inst.failConversion(err)
 		}
 		if err := inst.preparedConversion.Import(inst.ctx, imports, removeLocal); err != nil {
@@ -333,6 +342,23 @@ func (inst *installer) closePreparedConversion() {
 		inst.preparedConversion.Close()
 		inst.preparedConversion = nil
 	}
+}
+
+func writePristineConversionAnnouncement(out io.Writer, items []PristineConversion) error {
+	if out == nil || len(items) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, messages.UpgradeConvertPristineHeaderFmt, len(items))
+	for _, item := range items {
+		format := messages.UpgradeConvertPristineItemFmt
+		if item.DeleteOnly {
+			format = messages.UpgradeConvertPristineDeleteFmt
+		}
+		fmt.Fprintf(&b, format, item.Path, item.Selector)
+	}
+	_, err := io.WriteString(out, b.String())
+	return err
 }
 
 // pendingImports returns the items that still need an import; the rest are

@@ -265,23 +265,12 @@ func TestUpgradeCmd_NonInteractiveYesApplyManagedRunsInstallWithPrompter(t *test
 	if !captured.Overwrite {
 		t.Fatalf("captured opts.Overwrite = false, want true")
 	}
-	if captured.Prompter == nil {
-		t.Fatal("captured opts.Prompter = nil, want non-nil")
+	wantPolicy := install.ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true}
+	if captured.ApplyPolicy != wantPolicy {
+		t.Fatalf("captured opts.ApplyPolicy = %+v, want %+v", captured.ApplyPolicy, wantPolicy)
 	}
-	promptFuncs := captured.Prompter
-	if promptFuncs.OverwriteAllUnifiedPreviewFunc == nil ||
-		promptFuncs.OverwritePreviewFunc == nil ||
-		promptFuncs.DeleteUnknownAllFunc == nil ||
-		promptFuncs.DeleteUnknownFunc == nil ||
-		promptFuncs.DeleteUnknownTmpAllFunc == nil {
-		t.Fatalf("expected all prompt callbacks to be wired: %+v", promptFuncs)
-	}
-
-	if managed, memory, err := promptFuncs.OverwriteAllUnifiedPreviewFunc(nil, nil); err != nil || !managed || memory {
-		t.Fatalf("unified overwrite = (%v, %v, %v), want (true, false, nil)", managed, memory, err)
-	}
-	if deleteAll, err := promptFuncs.DeleteUnknownAllFunc(nil); err != nil || deleteAll {
-		t.Fatalf("DeleteUnknownAll = (%v, %v), want (false, nil)", deleteAll, err)
+	if captured.Prompter != nil {
+		t.Fatalf("captured opts.Prompter = %+v, want nil in non-interactive mode", captured.Prompter)
 	}
 }
 
@@ -798,12 +787,12 @@ func TestUpgradeCmd_InteractiveApplyManagedAutoApprovesOnlyManaged(t *testing.T)
 		}
 	})
 
-	promptFuncs := captured.Prompter
-	if managed, memory, err := promptFuncs.OverwriteAllUnifiedPreviewFunc(nil, nil); err != nil || !managed || memory {
-		t.Fatalf("unified overwrite = (%v, %v, %v), want (true, false, nil)", managed, memory, err)
+	wantPolicy := install.ApplyPolicy{ApplyManagedUpdates: true}
+	if captured.ApplyPolicy != wantPolicy {
+		t.Fatalf("captured opts.ApplyPolicy = %+v, want %+v", captured.ApplyPolicy, wantPolicy)
 	}
-	if deleteAll, err := promptFuncs.DeleteUnknownAllFunc(nil); err != nil || deleteAll {
-		t.Fatalf("DeleteUnknownAll = (%v, %v), want (false, nil)", deleteAll, err)
+	if captured.Prompter == nil {
+		t.Fatal("captured opts.Prompter = nil, want interactive prompter")
 	}
 }
 
@@ -972,12 +961,8 @@ func TestWriteMigrationReportSection_BreakingAnnotation(t *testing.T) {
 		},
 	}
 
-	var buf bytes.Buffer
-	ew := &errWriter{w: &buf}
-	writeMigrationReportSection(ew, report)
-	if ew.err != nil {
-		t.Fatalf("writeMigrationReportSection: %v", ew.err)
-	}
+	var buf strings.Builder
+	writeMigrationReportSection(&buf, report)
 
 	out := buf.String()
 	if !strings.Contains(out, "BREAKING CHANGE: Slash-commands are being renamed") {
@@ -1006,12 +991,8 @@ func TestWriteMigrationReportSection_NonBreakingNoAnnotation(t *testing.T) {
 		},
 	}
 
-	var buf bytes.Buffer
-	ew := &errWriter{w: &buf}
-	writeMigrationReportSection(ew, report)
-	if ew.err != nil {
-		t.Fatalf("writeMigrationReportSection: %v", ew.err)
-	}
+	var buf strings.Builder
+	writeMigrationReportSection(&buf, report)
 
 	out := buf.String()
 	if strings.Contains(out, "BREAKING") {
@@ -1037,12 +1018,8 @@ func TestWriteMigrationReportSection_SkippedBreakingNoAnnotation(t *testing.T) {
 		},
 	}
 
-	var buf bytes.Buffer
-	ew := &errWriter{w: &buf}
-	writeMigrationReportSection(ew, report)
-	if ew.err != nil {
-		t.Fatalf("writeMigrationReportSection: %v", ew.err)
-	}
+	var buf strings.Builder
+	writeMigrationReportSection(&buf, report)
 
 	out := buf.String()
 	if strings.Contains(out, "BREAKING") {
@@ -1071,12 +1048,8 @@ func TestWriteMigrationReportSection_SkippedSourceTooOldBreakingNoAnnotation(t *
 		},
 	}
 
-	var buf bytes.Buffer
-	ew := &errWriter{w: &buf}
-	writeMigrationReportSection(ew, report)
-	if ew.err != nil {
-		t.Fatalf("writeMigrationReportSection: %v", ew.err)
-	}
+	var buf strings.Builder
+	writeMigrationReportSection(&buf, report)
 
 	out := buf.String()
 	if strings.Contains(out, "BREAKING") {

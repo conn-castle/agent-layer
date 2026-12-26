@@ -13,8 +13,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
-const vscodeSettingsPath = ".vscode/settings.json"
-
 type vscodeSettings struct {
 	ChatToolsTerminalAutoApprove        map[string]bool `json:"chat.tools.terminal.autoApprove,omitempty"`
 	ChatAgentSkillsLocations            map[string]bool `json:"chat.agentSkillsLocations,omitempty"`
@@ -44,7 +42,7 @@ func writeVSCodeSettings(sys System, root string, project *config.ProjectConfig)
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, vscodeDir, err)
 	}
 
-	path := filepath.Join(root, vscodeSettingsPath)
+	path := filepath.Join(root, filepath.FromSlash(projection.VSCodeSettingsPath))
 	existing, err := readRegularFile(sys, path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
@@ -100,12 +98,12 @@ func buildVSCodeSettings(project *config.ProjectConfig) *vscodeSettings {
 
 func buildVSCodeAgentSkillsLocations() map[string]bool {
 	return map[string]bool{
-		".agents/skills":    true,
-		githubSkillsDir:     false,
-		".claude/skills":    false,
-		"~/.copilot/skills": true,
-		"~/.claude/skills":  true,
-		"~/.agents/skills":  true,
+		projection.SharedSkillsDir: true,
+		githubSkillsDir:            false,
+		projection.ClaudeSkillsDir: false,
+		"~/.copilot/skills":        true,
+		"~/.claude/skills":         true,
+		"~/.agents/skills":         true,
 	}
 }
 

@@ -78,8 +78,11 @@ func TestPromptFuncs_Validate(t *testing.T) {
 			} else if err == nil || err.Error() != tc.want {
 				t.Fatalf("validate = %v, want %q", err, tc.want)
 			}
-			if err := validatePrompter(p, false); err != nil {
+			if err := validateUpgradeOptions(p, false, ApplyPolicy{}); err != nil {
 				t.Fatalf("non-overwrite validation: %v", err)
+			}
+			if err := validateUpgradeOptions(nil, true, ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true}); err != nil {
+				t.Fatalf("non-interactive policy validation: %v", err)
 			}
 		})
 	}
