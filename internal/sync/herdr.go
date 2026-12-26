@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
@@ -427,10 +428,9 @@ func injectMuseHerdRHook(document map[string]any, enabled bool, configRoot strin
 
 func applyCodexHerdRHook(editor *tomlpatch.Editor, path string, enabled bool, roots ...string) (bool, error) {
 	// Markers inside multiline strings are user content, not an owned block.
-	lines := editor.Lines()
 	start, end := -1, -1
 	var markerErr error
-	tomlpatch.WalkLinesOutsideMultiline(lines, func(index int, line string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
+	tomlpatch.WalkLinesOutsideMultiline(editor.Lines, func(index int, line string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
 		switch strings.TrimSpace(line) {
 		case codexHerdRBeginMarker:
 			if start >= 0 {
@@ -456,8 +456,8 @@ func applyCodexHerdRHook(editor *tomlpatch.Editor, path string, enabled bool, ro
 	changed := false
 	var preserved []string
 	if start >= 0 {
-		preserved = preserveCodexNativeHookState(lines[start+1 : end])
-		editor.RemoveRanges([]tomlpatch.LineRange{{Start: start, End: end}})
+		preserved = preserveCodexNativeHookState(editor.Lines[start+1 : end])
+		editor.Lines = slices.Delete(editor.Lines, start, end+1)
 		changed = true
 	}
 	if !enabled {

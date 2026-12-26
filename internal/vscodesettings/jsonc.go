@@ -22,13 +22,13 @@ type Settings struct {
 // markers in .vscode/settings.json.
 var ErrInvalidSettings = errors.New("invalid vscode settings.json")
 
-// retiredManagedKeys lists settings that earlier releases wrote inside the managed block.
+// vscodeRetiredManagedKeys lists settings that earlier releases wrote inside the managed block.
 // Sync drops them from the block instead of preserving them as user settings.
-var retiredManagedKeys = []string{
+var vscodeRetiredManagedKeys = []string{
 	"chat.tools.global.autoApprove",
 }
 
-var managedHeader = []string{
+var vscodeSettingsManagedHeader = []string{
 	"// Managed by Agent Layer. To customize, edit .agent-layer/config.toml",
 	"// and .agent-layer/commands.allow, then re-run `al sync`.",
 	"//",
@@ -36,14 +36,14 @@ var managedHeader = []string{
 
 // Merge merges Agent Layer's managed settings block into existing JSONC content.
 // Existing blocks retain recovery of bare literals and missing object-property separators.
-func Merge(existing string, settings *Settings) (string, error) {
+func Merge(existing string, settings Settings) (string, error) {
 	newline := detectNewline(existing)
 	normalized := normalizeNewlines(existing)
 	bom, stripped := stripUTF8BOM(normalized)
 	normalized = stripped
 
 	if strings.TrimSpace(normalized) == "" {
-		blockLines, err := buildManagedBlock(settings, "  ", "  ", false)
+		blockLines, err := buildVSCodeManagedBlock(settings, "  ", "  ", false)
 		if err != nil {
 			return "", err
 		}
@@ -53,15 +53,15 @@ func Merge(existing string, settings *Settings) (string, error) {
 	}
 
 	lines := strings.Split(normalized, "\n")
-	blockStart, blockEnd, blockIndent, found, err := findManagedBlock(lines, 0, len(lines)-1)
+	blockStart, blockEnd, blockIndent, found, err := findVSCodeManagedBlock(lines, 0, len(lines)-1)
 	if err != nil {
-		return "", invalidSettingsError(err.Error())
+		return "", invalidVSCodeSettingsError(err.Error())
 	}
 
 	if found {
 		indentBase := blockIndent
 		if indentBase == "" {
-			indentBase = detectIndent(lines, 0, len(lines)-1)
+			indentBase = detectVSCodeIndent(lines, 0, len(lines)-1)
 		}
 		if indentBase == "" {
 			indentBase = "  "
@@ -72,36 +72,36 @@ func Merge(existing string, settings *Settings) (string, error) {
 		following := strings.Join(lines[blockEnd+1:], "\n")
 		next, err := skipJSONCTrivia(following, 0)
 		if err != nil {
-			return "", invalidSettingsError("after managed block: " + err.Error())
+			return "", invalidVSCodeSettingsError("after managed block: " + err.Error())
 		}
 		needsTrailingComma := next < len(following) && following[next] != ',' && following[next] != '}'
 
 		// VS Code appends new settings after the last property, which lands them inside a
 		// trailing managed block; keep them by moving them to just after the block.
-		userEntries, movesProperty, err := extractUserEntries(strings.Join(lines[blockStart+1:blockEnd], "\n"))
+		userEntries, movesProperty, err := extractVSCodeUserEntries(strings.Join(lines[blockStart+1:blockEnd], "\n"))
 		if err != nil {
-			return "", invalidSettingsError("managed block: " + err.Error())
+			return "", invalidVSCodeSettingsError("managed block: " + err.Error())
 		}
 
-		blockLines, err := buildManagedBlock(settings, indentBase, indentUnit, needsTrailingComma || movesProperty)
+		blockLines, err := buildVSCodeManagedBlock(settings, indentBase, indentUnit, needsTrailingComma || movesProperty)
 		if err != nil {
 			return "", err
 		}
-		blockLines = append(blockLines, renderUserEntries(userEntries, indentBase, needsTrailingComma)...)
+		blockLines = append(blockLines, renderVSCodeUserEntries(userEntries, indentBase, needsTrailingComma)...)
 		// A property before a comment-only block needs no comma until the block gains content.
 		blockText := strings.Join(blockLines, "\n")
 		if blockToken, err := skipJSONCTrivia(blockText, 0); err != nil || blockToken < len(blockText) {
 			if err := separateJSONCContentBefore(lines, blockStart); err != nil {
-				return "", invalidSettingsError("before managed block: " + err.Error())
+				return "", invalidVSCodeSettingsError("before managed block: " + err.Error())
 			}
 		}
-		lines = replaceManagedBlock(lines, blockStart, blockEnd, blockLines)
+		lines = replaceVSCodeManagedBlock(lines, blockStart, blockEnd, blockLines)
 		updated := strings.Join(lines, "\n")
 		// Scan the complete document even for a comment-only block, so invalid strings,
 		// comments, and structure on either side cannot bypass validation. Recovery keeps
 		// user values moved out of earlier managed blocks verbatim on subsequent syncs.
 		if _, _, err := findJSONCRootBounds(updated, jsoncRecovery); err != nil {
-			return "", invalidSettingsError(err.Error())
+			return "", invalidVSCodeSettingsError(err.Error())
 		}
 		updated = bom + updated
 		if !strings.HasSuffix(updated, "\n") {
@@ -112,12 +112,12 @@ func Merge(existing string, settings *Settings) (string, error) {
 
 	startIdx, endIdx, err := findJSONCRootBounds(normalized, jsoncStrict)
 	if err != nil {
-		return "", invalidSettingsError(err.Error())
+		return "", invalidVSCodeSettingsError(err.Error())
 	}
 	startLine, startCol := indexToLineCol(normalized, startIdx)
 	endLine, _ := indexToLineCol(normalized, endIdx)
 
-	indentBase := detectIndent(lines, startLine, endLine)
+	indentBase := detectVSCodeIndent(lines, startLine, endLine)
 	if indentBase == "" {
 		indentBase = "  "
 	}
@@ -125,16 +125,16 @@ func Merge(existing string, settings *Settings) (string, error) {
 	// The root object is validated, so its first token is a property name or its closing brace.
 	firstToken, err := skipJSONCTrivia(normalized, startIdx+1)
 	if err != nil {
-		return "", invalidSettingsError(err.Error())
+		return "", invalidVSCodeSettingsError(err.Error())
 	}
 	needsTrailingComma := normalized[firstToken] != '}'
 
-	blockLines, err := buildManagedBlock(settings, indentBase, indentUnit, needsTrailingComma)
+	blockLines, err := buildVSCodeManagedBlock(settings, indentBase, indentUnit, needsTrailingComma)
 	if err != nil {
 		return "", err
 	}
 
-	lines = insertManagedBlock(lines, startLine, startCol, blockLines)
+	lines = insertVSCodeManagedBlock(lines, startLine, startCol, blockLines)
 	updated := bom + strings.Join(lines, "\n")
 	if !strings.HasSuffix(updated, "\n") {
 		updated += "\n"
@@ -237,10 +237,10 @@ func indexToLineCol(content string, idx int) (int, int) {
 	return line, idx - lastNewline - 1
 }
 
-// findManagedBlock locates the managed block markers within the provided bounds.
+// findVSCodeManagedBlock locates the managed block markers within the provided bounds.
 // Args: lines are normalized content lines, startLine/endLine bound the scan range.
 // Returns: block start/end line indices, indent, found flag, or error if malformed.
-func findManagedBlock(lines []string, startLine, endLine int) (int, int, string, bool, error) {
+func findVSCodeManagedBlock(lines []string, startLine, endLine int) (int, int, string, bool, error) {
 	starts, ends := ManagedMarkerLines(lines)
 	if len(starts) > 1 {
 		return -1, -1, "", false, fmt.Errorf("duplicate managed block start")
@@ -265,10 +265,10 @@ func findManagedBlock(lines []string, startLine, endLine int) (int, int, string,
 	return start, end, leadingWhitespace(lines[start]), true, nil
 }
 
-// detectIndent finds the indentation used for root-level properties.
+// detectVSCodeIndent finds the indentation used for root-level properties.
 // Args: lines are normalized content lines, startLine/endLine bound the root object.
 // Returns: the leading whitespace used for root-level properties, or empty if unknown.
-func detectIndent(lines []string, startLine, endLine int) string {
+func detectVSCodeIndent(lines []string, startLine, endLine int) string {
 	if startLine < 0 {
 		startLine = 0
 	}
@@ -344,14 +344,11 @@ func leadingWhitespace(line string) string {
 	return line[:i]
 }
 
-// buildManagedBlock builds the managed block lines for VS Code settings JSONC.
+// buildVSCodeManagedBlock builds the managed block lines for VS Code settings JSONC.
 // Args: settings is the managed config, indentBase is the root-level indent, indentUnit is one indent level,
 // needsTrailingComma indicates whether a trailing comma is required after the managed block.
 // Returns: block lines including start/end markers, or an error.
-func buildManagedBlock(settings *Settings, indentBase, indentUnit string, needsTrailingComma bool) ([]string, error) {
-	if settings == nil {
-		settings = &Settings{}
-	}
+func buildVSCodeManagedBlock(settings Settings, indentBase, indentUnit string, needsTrailingComma bool) ([]string, error) {
 	if indentUnit == "" {
 		indentUnit = "  "
 	}
@@ -374,7 +371,7 @@ func buildManagedBlock(settings *Settings, indentBase, indentUnit string, needsT
 	}
 
 	block := []string{indentBase + ManagedBlockStart}
-	for _, line := range managedHeader {
+	for _, line := range vscodeSettingsManagedHeader {
 		block = append(block, indentBase+line)
 	}
 	if len(innerLines) > 0 {
@@ -397,22 +394,22 @@ func buildManagedBlock(settings *Settings, indentBase, indentUnit string, needsT
 	return block, nil
 }
 
-// blockEntry is user content found inside the managed block: a property with its
+// vscodeBlockEntry is user content found inside the managed block: a property with its
 // comments, or comments that no property follows.
-type blockEntry struct {
+type vscodeBlockEntry struct {
 	comments []string // leading comment lines, verbatim
 	property string   // `"key": value` source text; empty for a comment-only entry
 	trailing string   // comment after the value on the same line
 }
 
-// extractUserEntries scans the lines between the managed block markers and returns
+// extractVSCodeUserEntries scans the lines between the managed block markers and returns
 // the content Agent Layer does not own, in source order.
 // Args: text is the normalized block content without the marker lines.
 // Returns: the user entries, whether any of them is a property, or an error if the content
 // is not a sequence of JSONC object properties.
-func extractUserEntries(text string) ([]blockEntry, bool, error) {
-	owned := managedKeys()
-	var entries []blockEntry
+func extractVSCodeUserEntries(text string) ([]vscodeBlockEntry, bool, error) {
+	managedKeys := vscodeManagedKeys()
+	var entries []vscodeBlockEntry
 	hasProperty := false
 	first := true
 	needsComma := false
@@ -469,9 +466,9 @@ func extractUserEntries(text string) ([]blockEntry, bool, error) {
 			return nil, false, err
 		}
 
-		comments := commentLines(leading.String(), first)
-		if !owned[key] {
-			entries = append(entries, blockEntry{comments: comments, property: text[pos:valueEnd], trailing: trailing})
+		comments := vscodeCommentLines(leading.String(), first)
+		if !managedKeys[key] {
+			entries = append(entries, vscodeBlockEntry{comments: comments, property: text[pos:valueEnd], trailing: trailing})
 			hasProperty = true
 		}
 		leading.Reset()
@@ -480,17 +477,17 @@ func extractUserEntries(text string) ([]blockEntry, bool, error) {
 		pos = after
 	}
 
-	if comments := commentLines(leading.String(), first); len(comments) > 0 {
-		entries = append(entries, blockEntry{comments: comments})
+	if comments := vscodeCommentLines(leading.String(), first); len(comments) > 0 {
+		entries = append(entries, vscodeBlockEntry{comments: comments})
 	}
 	return entries, hasProperty, nil
 }
 
-// renderUserEntries renders user entries moved out of the managed block.
+// renderVSCodeUserEntries renders user entries moved out of the managed block.
 // Args: entries are the moved entries, indent is the root-level indent, needsTrailingComma
 // reports whether the last moved property needs a separator added for following content.
 // Returns: the lines to place after the managed block end marker.
-func renderUserEntries(entries []blockEntry, indent string, needsTrailingComma bool) []string {
+func renderVSCodeUserEntries(entries []vscodeBlockEntry, indent string, needsTrailingComma bool) []string {
 	lastProperty := -1
 	for i, entry := range entries {
 		if entry.property != "" {
@@ -515,30 +512,30 @@ func renderUserEntries(entries []blockEntry, indent string, needsTrailingComma b
 	return out
 }
 
-// managedKeys returns the setting keys the managed block owns: every field Agent Layer
+// vscodeManagedKeys returns the setting keys the managed block owns: every field Agent Layer
 // writes plus the retired keys earlier releases wrote.
-func managedKeys() map[string]bool {
+func vscodeManagedKeys() map[string]bool {
 	keys := make(map[string]bool)
 	settingsType := reflect.TypeOf(Settings{})
 	for i := 0; i < settingsType.NumField(); i++ {
 		name, _, _ := strings.Cut(settingsType.Field(i).Tag.Get("json"), ",")
 		keys[name] = true
 	}
-	for _, key := range retiredManagedKeys {
+	for _, key := range vscodeRetiredManagedKeys {
 		keys[key] = true
 	}
 	return keys
 }
 
-// commentLines converts trivia before a block entry into comment lines to keep.
+// vscodeCommentLines converts trivia before a block entry into comment lines to keep.
 // Args: trivia is whitespace and comments; stripHeader removes the managed block header lines,
 // which precede the first entry.
 // Returns: the trivia lines without surrounding blank lines, or nil if only whitespace remains.
-func commentLines(trivia string, stripHeader bool) []string {
+func vscodeCommentLines(trivia string, stripHeader bool) []string {
 	lines := strings.Split(trivia, "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if stripHeader && slices.Contains(managedHeader, strings.TrimSpace(line)) {
+		if stripHeader && slices.Contains(vscodeSettingsManagedHeader, strings.TrimSpace(line)) {
 			continue
 		}
 		kept = append(kept, strings.TrimRight(line, " \t"))
@@ -745,20 +742,20 @@ func scanJSONCContainer(text string, pos int, mode jsoncScanMode) (int, error) {
 	}
 }
 
-// replaceManagedBlock replaces the existing managed block with updated lines.
+// replaceVSCodeManagedBlock replaces the existing managed block with updated lines.
 // Args: lines are normalized content lines, start/end are block line indices, blockLines are replacements.
 // Returns: updated lines with the managed block replaced.
-func replaceManagedBlock(lines []string, start, end int, blockLines []string) []string {
+func replaceVSCodeManagedBlock(lines []string, start, end int, blockLines []string) []string {
 	updated := append([]string{}, lines[:start]...)
 	updated = append(updated, blockLines...)
 	updated = append(updated, lines[end+1:]...)
 	return updated
 }
 
-// insertManagedBlock inserts the managed block after the root object opening brace.
+// insertVSCodeManagedBlock inserts the managed block after the root object opening brace.
 // Args: lines are normalized content lines, startLine/startCol locate the root '{', blockLines are the block.
 // Returns: updated lines with the block inserted.
-func insertManagedBlock(lines []string, startLine, startCol int, blockLines []string) []string {
+func insertVSCodeManagedBlock(lines []string, startLine, startCol int, blockLines []string) []string {
 	if startLine < 0 || startLine >= len(lines) {
 		return lines
 	}
@@ -783,9 +780,9 @@ func insertManagedBlock(lines []string, startLine, startCol int, blockLines []st
 	return updated
 }
 
-// invalidSettingsError wraps a validation error for settings.json parsing.
+// invalidVSCodeSettingsError wraps a validation error for settings.json parsing.
 // Args: message describes the parsing error.
 // Returns: a wrapped error tagged as invalid VS Code settings.
-func invalidSettingsError(message string) error {
+func invalidVSCodeSettingsError(message string) error {
 	return fmt.Errorf("%w: %s", ErrInvalidSettings, message)
 }

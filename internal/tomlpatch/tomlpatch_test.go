@@ -1,12 +1,11 @@
 package tomlpatch
 
 import (
-	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMultilineValueEndIndex_TripleQuotedStringInsideArray(t *testing.T) {
@@ -815,246 +814,130 @@ func TestRenderHelpers_WhitespaceOnlyLines(t *testing.T) {
 	}
 }
 
-func parseTOMLMap(t *testing.T, content string) map[string]any {
-	t.Helper()
-	var parsed map[string]any
-	if err := toml.Unmarshal([]byte(content), &parsed); err != nil {
-		t.Fatalf("invalid TOML: %v\n%s", err, content)
-	}
-	return parsed
+func TestBlockEditing(t *testing.T) {
+	t.Parallel()
+	const server = "[[mcp.servers]]\nid = \"a\"\n[mcp.servers.env]\nK = \"1\""
+	doc := ParseDocument(server)
+	section := doc.EnsureSection("agents.claude")
+	require.Same(t, section, doc.EnsureSection("agents.claude"))
+	require.Equal(t, []string{"agents.claude"}, doc.Order)
+	require.Equal(t, "[agents.claude]", section.Lines[0])
+
+	original := doc.Arrays["mcp.servers"][0]
+	clone := original.Clone()
+	clone.Lines[1] = `id = "b"`
+	clone.SubTables[0].Lines[1] = `K = "2"`
+	require.Equal(t, server, strings.Join(original.RenderedLines(), "\n"))
+	require.Nil(t, (*Block)(nil).Clone())
+	require.Nil(t, (*Block)(nil).RenderedLines())
 }
 
-func TestBlockDocumentAndActiveKeyHelpers(t *testing.T) {
+func TestActiveKeys(t *testing.T) {
 	t.Parallel()
-	var doc Document
-	sec := doc.EnsureSection("agents.claude")
-	if doc.EnsureSection("agents.claude") != sec || len(doc.Order) != 1 || sec.Lines[0] != "[agents.claude]" {
-		t.Fatalf("EnsureSection produced unexpected doc: %#v", doc)
-	}
-
-	orig := &Block{
-		Name:      "mcp.servers",
-		Lines:     []string{"[[mcp.servers]]", `id = "a"`},
-		SubTables: []*Block{{Name: "mcp.servers.env", Lines: []string{"[mcp.servers.env]", `K = "1"`}}},
-	}
-	cloned := orig.Clone()
-	cloned.Lines[1] = `id = "b"`
-	cloned.SubTables[0].Lines[1] = `K = "2"`
-	if orig.Lines[1] != `id = "a"` || orig.SubTables[0].Lines[1] != `K = "1"` {
-		t.Fatalf("Clone aliased source block: %#v", orig)
-	}
-	if (*Block)(nil).Clone() != nil || (*Block)(nil).RenderedLines() != nil || CloneBlocks(nil) != nil {
-		t.Fatal("nil block/slice helpers must return nil")
-	}
-	if got := strings.Join(orig.RenderedLines(), "\n"); got != "[[mcp.servers]]\nid = \"a\"\n[mcp.servers.env]\nK = \"1\"" {
-		t.Fatalf("RenderedLines = %q", got)
-	}
-
-	lines := []string{
-		"[agents.codex.agent_specific]",
-		`# features.apps = true`,
-		`notes = """`,
-		`features.hidden = true`,
-		`"""`,
-		`features.apps = false`,
-	}
-	if !HasAnyActiveKey(lines) || HasAnyActiveKey([]string{"[empty]", "# k = 1"}) || HasAnyActiveKey([]string{`[warnings."a=b"]`}) {
-		t.Fatal("HasAnyActiveKey mismatch")
-	}
-	for _, quotedLine := range []string{`"custom=key" = true`, `'custom=key' = true`, `"" = true`, `a."b=c" = "x=y"`} {
-		if !HasAnyActiveKey([]string{quotedLine}) {
-			t.Fatalf("HasAnyActiveKey(%q) = false, want true", quotedLine)
-		}
-	}
-	if !HasActiveKey(lines, "features.apps") || HasActiveKey(lines, "features.hidden") || HasActiveKey(lines, "features") || HasActiveKey(lines, "") {
-		t.Fatal("HasActiveKey mismatch")
-	}
-	if !HasActiveKey([]string{`"custom=key" = true`}, `"custom=key"`) || !HasActiveSubKey([]string{`"features"."a=b" = true`}, "features") {
-		t.Fatal("quoted-equals key matching failed")
-	}
-	if !HasActiveSubKey(lines, "features") || HasActiveSubKey([]string{`features = { apps = true }`}, "features") || !HasActiveSubKey(lines) {
-		t.Fatal("HasActiveSubKey mismatch")
+	lines := []string{`[warnings."a=b"]`, "# features.apps = true"}
+	require.False(t, HasAnyActiveKey(lines))
+	lines = append(lines, `notes = """`, "features.hidden = true", `"""`, "features.apps = false")
+	require.True(t, HasActiveKey(lines, "features.apps"))
+	require.False(t, HasActiveKey(lines, "features.hidden"))
+	require.False(t, HasActiveKey(lines, "features"))
+	require.False(t, HasActiveKey(lines, ""))
+	require.True(t, HasAnyActiveKey(lines, "features"))
+	require.False(t, HasAnyActiveKey([]string{"features = { apps = true }"}, "features"))
+	require.True(t, HasAnyActiveKey([]string{`"features"."a=b" = true`}, "features"))
+	for _, key := range []string{`"custom=key"`, `'custom=key'`, `""`, `a."b=c"`} {
+		assignment := []string{key + ` = "x=y"`}
+		require.True(t, HasAnyActiveKey(assignment), key)
+		require.True(t, HasActiveKey(assignment, key), key)
 	}
 }
 
-func TestFormatInlineValue(t *testing.T) {
+func TestFormatValueComposite(t *testing.T) {
 	t.Parallel()
-	got := FormatInlineValue(map[string]any{
-		"enabled": true,
-		"limit":   int64(3),
-		"count":   2,
-		"names":   []any{"one", "two"},
-		"tags":    []string{"a"},
-		"ratio":   1.5,
+	got := FormatValue(map[string]any{
+		"enabled": true, "limit": int64(3), "count": 2, "ratio": 1.5,
+		"names": []any{"one", "two"}, "tags": []string{"a"},
 	})
-	for _, want := range []string{`count = 2`, `enabled = true`, `limit = 3`, `names = ["one", "two"]`, `ratio = 1.5`, `tags = ["a"]`} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("expected %q in %q", want, got)
-		}
-	}
+	require.Equal(t, `{ count = 2, enabled = true, limit = 3, names = ["one", "two"], ratio = 1.5, tags = ["a"] }`, got)
 }
 
-func TestEditor_SetPathAndComments(t *testing.T) {
+func TestEditorSetPathValue(t *testing.T) {
 	t.Parallel()
-	editor := NewEditor("model = \"old\" # keep me\n[tui]\nstatus_line = [\"old\"] # and me\n")
-	editor.SetPathValue([]string{"model"}, "gpt-5")
-	editor.SetPathValue([]string{"tui", "status_line"}, []string{"new"})
-	out := editor.Render()
-	if !strings.Contains(out, `model = "gpt-5" # keep me`) || !strings.Contains(out, `status_line = ["new"] # and me`) {
-		t.Fatalf("inline comments not preserved:\n%s", out)
-	}
-	parseTOMLMap(t, out)
-
-	dup := NewEditor("model = \"a\"\nmodel = \"b\"\n[hooks]\nx = 1\n")
-	dup.SetPathValue([]string{"model"}, "gpt-5")
-	if out := dup.Render(); strings.Count(out, "model = ") != 1 || !strings.Contains(out, `model = "gpt-5"`) || !strings.Contains(out, "[hooks]") {
-		t.Fatalf("duplicate collapse failed:\n%s", out)
-	}
-
-	rootTable := NewEditor("[hooks.state]\nlast_seen = \"keep\"\n")
-	rootTable.SetPathValue([]string{"model"}, "gpt-5")
-	rootTable.SetPathValue([]string{"tui", "status_line"}, []string{"weekly-limit"})
-	out = rootTable.Render()
-	if !strings.HasPrefix(out, "model = \"gpt-5\"\n[hooks.state]") || !strings.Contains(out, "\n[tui]\nstatus_line = [\"weekly-limit\"]") {
-		t.Fatalf("unexpected root/table insertion:\n%s", out)
-	}
-	parseTOMLMap(t, out)
-
-	commented := NewEditor("[compat.claude]\n  # agents = true # local policy\n")
-	if !commented.SetSectionKey([]string{"compat", "claude"}, "agents", false) {
-		t.Fatal("SetSectionKey returned false for existing section")
-	}
-	if got, want := commented.String(), "[compat.claude]\n  agents = false # local policy\n"; got != want {
-		t.Fatalf("SetSectionKey = %q, want %q", got, want)
-	}
-	if commented.SetSectionKey([]string{"missing"}, "k", true) {
-		t.Fatal("SetSectionKey returned true for missing section")
-	}
-
-	quotedEq := NewEditor("\"custom=key\" = \"old\" # keep\n")
-	quotedEq.SetPathValue([]string{"custom=key"}, "new")
-	if got, want := quotedEq.String(), "\"custom=key\" = \"new\" # keep\n"; got != want {
-		t.Fatalf("quoted-equals SetPathValue = %q, want %q", got, want)
-	}
-}
-
-func TestEditor_RootInsertPreservesLeadingComments(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name  string
-		input string
-		want  string
+	const hooks = "# hooks settings\n# kept with the table\n[hooks]\nx = 1\n"
+	const preamble = "# file preamble\n\n"
+	const notes = "notes = \"\"\"\n[tui]\nstatus_line = [\"from-string\"]\n\"\"\"\n"
+	const model = "model = \"gpt-5\"\n"
+	const status = "[tui]\nstatus_line = [\"new\"]\n"
+	for _, tc := range []struct {
+		name, input string
+		path        []string
+		value       any
+		want        string
 	}{
-		{"attached comment block", "# hooks settings\n# kept with the table\n[hooks]\nx = 1\n", "model = \"gpt-5\"\n# hooks settings\n# kept with the table\n[hooks]\nx = 1\n"},
-		{"blank-separated preamble", "# file preamble\n\n# hooks settings\n# kept with the table\n[hooks]\nx = 1\n", "# file preamble\n\nmodel = \"gpt-5\"\n# hooks settings\n# kept with the table\n[hooks]\nx = 1\n"},
-		{"no table terminal comment", "# terminal comment", "# terminal comment\n\nmodel = \"gpt-5\"\n"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			editor := NewEditor(tt.input)
-			editor.SetPathValue([]string{"model"}, "gpt-5")
-			if out := editor.Render(); out != tt.want {
-				t.Fatalf("got:\n%s\nwant:\n%s", out, tt.want)
-			}
+		{"root comment", `model = "old" # keep`, []string{"model"}, "gpt-5", "model = \"gpt-5\" # keep\n"},
+		{"table comment", "[tui]\nstatus_line = [\"old\"] # keep", []string{"tui", "status_line"}, []string{"new"}, "[tui]\nstatus_line = [\"new\"] # keep\n"},
+		{"quoted equals", `"custom=key" = "old" # keep`, []string{"custom=key"}, "new", "\"custom=key\" = \"new\" # keep\n"},
+		{"duplicate", "model = \"a\"\nmodel = \"b\"\n" + hooks, []string{"model"}, "gpt-5", model + hooks},
+		{"attached comments", hooks, []string{"model"}, "gpt-5", model + hooks},
+		{"file preamble", preamble + hooks, []string{"model"}, "gpt-5", preamble + model + hooks},
+		{"terminal comment", "# end", []string{"model"}, "gpt-5", "# end\n\n" + model},
+		{"root after string", notes + hooks, []string{"model"}, "gpt-5", notes + "\n" + model + hooks},
+		{"table after string", notes, []string{"tui", "status_line"}, []string{"new"}, notes + "\n" + status},
+		{"new table", hooks, []string{"tui", "status_line"}, []string{"new"}, hooks + "\n" + status},
+		{"root inline", "  features = { apps = true, custom = true } # keep", []string{"features", "apps"}, false,
+			"  features = { apps = false, custom = true } # keep\n"},
+		{"nested inline", "[compat]\nclaude = { agents = true, skills = true } # note", []string{"compat", "claude", "agents"}, false,
+			"[compat]\nclaude = { agents = false, skills = true } # note\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			editor := NewEditor(tc.input)
+			editor.SetPathValue(tc.path, tc.value)
+			require.Equal(t, tc.want, editor.Render())
+			var parsed map[string]any
+			require.NoError(t, toml.Unmarshal([]byte(editor.Render()), &parsed))
 		})
 	}
 }
 
-func TestEditor_MultilineStringsNotMisparsedAsHeaders(t *testing.T) {
+func TestEditorRemovePath(t *testing.T) {
 	t.Parallel()
-	t.Run("remove namespace skips multiline headers", func(t *testing.T) {
-		t.Parallel()
-		editor := NewEditor("notes = \"\"\"\n[mcp_servers.example]\ncommand = \"demo\"\n\"\"\"\n\n[mcp_servers.real]\ncommand = \"real-tool\"\n\n[hooks]\nx = 1\n")
-		editor.RemoveNamespace([]string{"mcp_servers"})
-		out := editor.Render()
-		parsed := parseTOMLMap(t, out)
-		if strings.Contains(out, "real-tool") || !strings.Contains(parsed["notes"].(string), "[mcp_servers.example]") {
-			t.Fatalf("unexpected output:\n%s", out)
-		}
-	})
-	t.Run("remove namespace after multiline ending in quotes", func(t *testing.T) {
-		t.Parallel()
-		editor := NewEditor("developer_instructions = \"\"\"Always end with \"Done.\"\"\"\"\n\n[profiles.review]\nmodel_instructions = \"\"\"\n[mcp_servers.example]\n\"\"\"\n\n[mcp_servers.old]\ncommand = \"old-tool\"\n")
-		editor.RemoveNamespace([]string{"mcp_servers"})
-		out := editor.Render()
-		parsed := parseTOMLMap(t, out)
-		if strings.Contains(out, "old-tool") || parsed["developer_instructions"] != `Always end with "Done."` {
-			t.Fatalf("unexpected output:\n%s", out)
-		}
-	})
-	t.Run("root and table inserts skip multiline headers", func(t *testing.T) {
-		t.Parallel()
-		editor := NewEditor("notes = \"\"\"\n[tui]\nstatus_line = [\"from-string\"]\n\"\"\"\n")
-		editor.SetPathValue([]string{"model"}, "gpt-5")
-		editor.SetPathValue([]string{"tui", "status_line"}, []string{"real"})
-		parsed := parseTOMLMap(t, editor.Render())
-		if parsed["model"] != "gpt-5" {
-			t.Fatalf("model = %#v", parsed["model"])
-		}
-		if got, _ := ValueAtPath(parsed, []string{"tui", "status_line"}); !reflect.DeepEqual(got, []any{"real"}) {
-			t.Fatalf("tui.status_line = %#v", got)
-		}
-	})
+	const other = "[other]\nk = 1\n"
+	editor := NewEditor("features = { apps = false }\n" + other)
+	editor.RemovePath([]string{"features", "apps"})
+	require.Equal(t, other, editor.Render())
+
+	unchanged := "features = {  custom = true  }\n\n" + other
+	editor = NewEditor(unchanged)
+	editor.RemovePath([]string{"features", "apps"})
+	require.Equal(t, unchanged, editor.String())
 }
 
-func TestEditor_InlineTablesAndDottedContexts(t *testing.T) {
+func TestEditorRemoveNamespace(t *testing.T) {
 	t.Parallel()
-	t.Run("root inline table preserves indent and comment", func(t *testing.T) {
-		t.Parallel()
-		editor := NewEditor("  features = { apps = true, custom = true } # keep me\n")
-		editor.SetPathValue([]string{"features", "apps"}, false)
-		out := editor.Render()
-		if !strings.HasPrefix(out, "  features = {") || !strings.HasSuffix(strings.TrimSpace(out), "# keep me") {
-			t.Fatalf("lost indent or comment:\n%s", out)
-		}
-		parsed := parseTOMLMap(t, out)
-		if got, _ := ValueAtPath(parsed, []string{"features", "apps"}); got != false {
-			t.Fatalf("features.apps = %#v", got)
-		}
-	})
-	t.Run("nested inline table updated in place", func(t *testing.T) {
-		t.Parallel()
-		editor := NewEditor("[compat]\nclaude = { agents = true, skills = true } # note\n")
-		editor.SetPathValue([]string{"compat", "claude", "agents"}, false)
-		out := editor.String()
-		if !strings.Contains(out, "# note") {
-			t.Fatalf("lost inline comment:\n%s", out)
-		}
-		parsed := parseTOMLMap(t, out)
-		if got, _ := ValueAtPath(parsed, []string{"compat", "claude", "agents"}); got != false {
-			t.Fatalf("compat.claude.agents = %#v", got)
-		}
-	})
-	t.Run("remove path drops empty inline table and leaves untouched inline table alone", func(t *testing.T) {
-		t.Parallel()
-		editor := NewEditor("features = { apps = false }\n[hooks.state]\nkeep = true\n")
-		editor.RemovePath([]string{"features", "apps"})
-		out := editor.Render()
-		if strings.Contains(out, "features") || !strings.Contains(out, "[hooks.state]") {
-			t.Fatalf("unexpected removal:\n%s", out)
-		}
-		unchanged := "features = {  custom = true  }\n\n[other]\nk = 1\n"
-		ed2 := NewEditor(unchanged)
-		ed2.RemovePath([]string{"features", "apps"})
-		if ed2.String() != unchanged {
-			t.Fatalf("untouched inline table or blank lines changed:\n%q", ed2.String())
-		}
-	})
-	t.Run("remove namespace covers inline, dotted, and table forms", func(t *testing.T) {
-		t.Parallel()
-		editor := NewEditor("\nmcp_servers = { inline = { command = \"old\" } }\nmcp_servers.dotted.command = \"old\"\n\n[mcp_servers.table]\ncommand = \"old\"\n\n[unrelated]\nmcp_servers = \"not-root\"\n")
+	const notes = `developer_instructions = """Always end with "Done.""""
+
+[profiles.review]
+notes = """
+[mcp_servers.example]
+command = "demo"
+"""
+`
+	const other = "[unrelated]\nmcp_servers = \"not-root\"\n"
+	const stale = "[mcp_servers.old]\ncommand = \"old-tool\"\n\n"
+	for _, tc := range []struct{ input, want string }{
+		{notes + "\n" + stale + other, notes + "\n" + other},
+		{"mcp_servers = { inline = { command = \"old\" } }\nmcp_servers.dotted.command = \"old\"\n\n" + stale + other, "\n" + other},
+	} {
+		editor := NewEditor(tc.input)
 		editor.RemoveNamespace([]string{"mcp_servers"})
-		out := editor.Render()
-		if strings.Contains(out, "inline") || strings.Contains(out, "dotted") || strings.Contains(out, "[mcp_servers.table]") || !strings.Contains(out, `mcp_servers = "not-root"`) {
-			t.Fatalf("unexpected namespace removal:\n%s", out)
-		}
-		parseTOMLMap(t, out)
-	})
+		require.Equal(t, tc.want, editor.Render())
+		var parsed map[string]any
+		require.NoError(t, toml.Unmarshal([]byte(editor.Render()), &parsed))
+	}
 }
 
-func TestEditor_ArrayTableReplacement(t *testing.T) {
+func TestEditorArrayTableReplacement(t *testing.T) {
 	t.Parallel()
+	const other = "[other]\nk = 1\nnotes = \"\"\"\n[[x.y.fake]]\n\"\"\"\n"
 	const existing = `[[x.y]]
 name = "a"
 [[x.y.z]]
@@ -1064,57 +947,36 @@ name = "b"
 script = '''
 echo hi
 # done'''
-[other]
-k = 1
-notes = """
-[[x.y.fake]]
-"""
-[x.y.extra]
+` + other + `[x.y.extra]
 old = true
 # trailing note
 `
-	parsed := parseTOMLMap(t, existing)
-	tests := []struct {
-		name        string
-		value       any
-		wantHeaders int
+	for _, tc := range []struct {
+		name  string
+		value any
+		want  string
 	}{
-		{"array tables", []any{map[string]any{"name": "c", "quoted key": map[string]any{"enabled": true}, "z": []any{map[string]any{"new": true}}}, map[string]any{"name": "d"}}, 2},
-		{"empty array", []any{}, 0},
-		{"scalar array", []any{"c", "d"}, 0},
-		{"scalar", "c", 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+		{"array tables", []any{
+			map[string]any{"name": "c", "quoted key": map[string]any{"enabled": true}, "z": []any{map[string]any{"new": true}}},
+			map[string]any{"name": "d"},
+		}, `[[x.y]]
+name = "c"
+"quoted key" = { enabled = true }
+z = [{ new = true }]
+[[x.y]]
+name = "d"`},
+		{"empty array", []any{}, "x.y = []"},
+		{"scalar array", []any{"c", "d"}, `x.y = ["c", "d"]`},
+		{"scalar", "c", `x.y = "c"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			editor := NewEditor(existing)
-			editor.SetPathValue([]string{"x", "y"}, tt.value)
-			content := editor.Render()
-			result := parseTOMLMap(t, content)
-			if got, ok := ValueAtPath(result, []string{"x", "y"}); !ok || !reflect.DeepEqual(got, tt.value) {
-				t.Fatalf("got %#v, want %#v", got, tt.value)
-			}
-			if !reflect.DeepEqual(result["other"], parsed["other"]) || !strings.Contains(content, "# trailing note") || strings.Contains(content, "echo hi") {
-				t.Fatalf("unexpected surrounding content:\n%s", content)
-			}
-			if !strings.Contains(content, "[other]\nk = 1\nnotes = \"\"\"\n[[x.y.fake]]\n\"\"\"") {
-				t.Fatalf("expected unrelated table text untouched, got:\n%s", content)
-			}
-			arrayHeaders := 0
-			for _, header := range editor.Headers() {
-				if header.Parsed && PathHasPrefix(header.Path, []string{"x", "y"}) {
-					if !header.IsArray || !slices.Equal(header.Path, []string{"x", "y"}) {
-						t.Fatalf("unexpected descendant header: %#v", header)
-					}
-					arrayHeaders++
-				}
-			}
-			if tt.wantHeaders > 0 && (strings.Contains(content, "\n[x]\n") || !strings.HasPrefix(content, "[[x.y]]\n")) {
-				t.Fatalf("expected array tables replaced in place without parent header, got:\n%s", content)
-			}
-			if arrayHeaders != tt.wantHeaders {
-				t.Fatalf("array headers = %d, want %d", arrayHeaders, tt.wantHeaders)
-			}
+			editor.SetPathValue([]string{"x", "y"}, tc.value)
+			out := editor.Render()
+			require.Equal(t, tc.want+"\n"+other+"# trailing note\n", out)
+			var parsed map[string]any
+			require.NoError(t, toml.Unmarshal([]byte(out), &parsed))
+			require.Equal(t, map[string]any{"y": tc.value}, parsed["x"])
 		})
 	}
 }

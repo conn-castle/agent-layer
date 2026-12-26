@@ -296,7 +296,7 @@ func applyGrokClaudeAgentsCompat(content string) string {
 	}
 	editor := tomlpatch.NewEditor(content)
 	if editor.SetSectionKey([]string{grokCompatKeyCompat, grokCompatKeyClaude}, grokCompatKeyAgents, false) {
-		return strings.Join(editor.Lines(), "\n")
+		return strings.Join(editor.Lines, "\n")
 	}
 	editor.SetPathValue([]string{grokCompatKeyCompat, grokCompatKeyClaude, grokCompatKeyAgents}, false)
 	return editor.String()

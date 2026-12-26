@@ -46,9 +46,9 @@ func writeVSCodeSettings(sys System, root string, project *config.ProjectConfig)
 	return nil
 }
 
-func buildVSCodeSettings(project *config.ProjectConfig) *vscodesettings.Settings {
+func buildVSCodeSettings(project *config.ProjectConfig) vscodesettings.Settings {
 	approvals := projection.BuildApprovals(project.Config, project.CommandsAllow)
-	settings := &vscodesettings.Settings{}
+	var settings vscodesettings.Settings
 
 	vscodeEnabled := config.IsAgentEnabled(project.Config.Agents.VSCode.Enabled)
 	claudeVSCodeEnabled := config.IsAgentEnabled(project.Config.Agents.ClaudeVSCode.Enabled)

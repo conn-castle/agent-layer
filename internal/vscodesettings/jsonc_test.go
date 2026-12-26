@@ -15,7 +15,7 @@ func TestRenderVSCodeSettingsIgnoresMarkerExamples(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			existing := test.prefix + "{\n" + test.body + "  \"editor.wordWrap\": \"on\"\n}\n"
-			settings := &Settings{ChatAgentSkillsLocations: map[string]bool{".agents/skills": true}}
+			settings := Settings{ChatAgentSkillsLocations: map[string]bool{".agents/skills": true}}
 			updated, err := Merge(existing, settings)
 			if err != nil {
 				t.Fatal(err)
@@ -33,7 +33,7 @@ func TestRenderVSCodeSettingsIgnoresMarkerExamples(t *testing.T) {
 
 func TestRenderVSCodeSettingsContentPreservesBOMAndNewlines(t *testing.T) {
 	t.Parallel()
-	settings := &Settings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
 	existing := "\ufeff\r\n"
@@ -54,7 +54,7 @@ func TestRenderVSCodeSettingsContentPreservesBOMAndNewlines(t *testing.T) {
 
 func TestRenderVSCodeSettingsContentEmpty(t *testing.T) {
 	t.Parallel()
-	settings := &Settings{}
+	settings := Settings{}
 	updated, err := Merge(" \n", settings)
 	if err != nil {
 		t.Fatalf("Merge error: %v", err)
@@ -73,7 +73,7 @@ func TestRenderVSCodeSettingsContentEmpty(t *testing.T) {
 func TestRenderVSCodeSettingsContentReplaceManagedBlockFallbackIndent(t *testing.T) {
 	t.Parallel()
 	existing := "{\n// >>> agent-layer\n// Managed by Agent Layer. To customize, edit .agent-layer/config.toml\n// and .agent-layer/commands.allow, then re-run `al sync`.\n//\n\"chat.tools.terminal.autoApprove\": {\n  \"/^old(\\\\b.*)?$/\": true\n}\n// <<< agent-layer\n}\n"
-	settings := &Settings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
 
@@ -92,7 +92,7 @@ func TestRenderVSCodeSettingsContentReplaceManagedBlockFallbackIndent(t *testing
 func TestRenderVSCodeSettingsContentInsertBlockComplexJSONC(t *testing.T) {
 	t.Parallel()
 	existing := "{\n  // line comment\n  \"path\": \"C:\\tmp\\\"{\\\"}\",\n  /* block comment { } */\n  \"nested\": {\"inner\": \"value\"}\n}\n"
-	settings := &Settings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
 
@@ -113,7 +113,7 @@ func TestRenderVSCodeSettingsContentInsertBlockComplexJSONC(t *testing.T) {
 func TestRenderVSCodeSettingsContentManagedBlockMalformed(t *testing.T) {
 	t.Parallel()
 	existing := "{\n  // >>> agent-layer\n  \"editor.tabSize\": 2\n}\n"
-	settings := &Settings{}
+	settings := Settings{}
 	if _, err := Merge(existing, settings); err == nil {
 		t.Fatalf("expected error for malformed managed block")
 	}
@@ -214,7 +214,7 @@ func TestFindVSCodeManagedBlockErrors(t *testing.T) {
 		"// <<< agent-layer",
 		"}",
 	}
-	if _, _, _, _, err := findManagedBlock(lines, 0, len(lines)-1); err == nil {
+	if _, _, _, _, err := findVSCodeManagedBlock(lines, 0, len(lines)-1); err == nil {
 		t.Fatalf("expected duplicate start error")
 	}
 
@@ -225,7 +225,7 @@ func TestFindVSCodeManagedBlockErrors(t *testing.T) {
 		"// <<< agent-layer",
 		"}",
 	}
-	if _, _, _, _, err := findManagedBlock(lines, 0, len(lines)-1); err == nil {
+	if _, _, _, _, err := findVSCodeManagedBlock(lines, 0, len(lines)-1); err == nil {
 		t.Fatalf("expected duplicate end error")
 	}
 
@@ -234,7 +234,7 @@ func TestFindVSCodeManagedBlockErrors(t *testing.T) {
 		"// >>> agent-layer",
 		"}",
 	}
-	if _, _, _, _, err := findManagedBlock(lines, 0, len(lines)-1); err == nil {
+	if _, _, _, _, err := findVSCodeManagedBlock(lines, 0, len(lines)-1); err == nil {
 		t.Fatalf("expected incomplete markers error")
 	}
 
@@ -244,7 +244,7 @@ func TestFindVSCodeManagedBlockErrors(t *testing.T) {
 		"// >>> agent-layer",
 		"}",
 	}
-	if _, _, _, _, err := findManagedBlock(lines, 0, len(lines)-1); err == nil {
+	if _, _, _, _, err := findVSCodeManagedBlock(lines, 0, len(lines)-1); err == nil {
 		t.Fatalf("expected end-before-start error")
 	}
 
@@ -254,7 +254,7 @@ func TestFindVSCodeManagedBlockErrors(t *testing.T) {
 		"// <<< agent-layer",
 		"}",
 	}
-	if _, _, _, _, err := findManagedBlock(lines, 1, 1); err == nil {
+	if _, _, _, _, err := findVSCodeManagedBlock(lines, 1, 1); err == nil {
 		t.Fatalf("expected outside scan range error")
 	}
 }
@@ -263,7 +263,7 @@ func TestFindVSCodeManagedBlockNotFound(t *testing.T) {
 	t.Parallel()
 	lines := []string{"{", "  \"editor.tabSize\": 2", "}"}
 	//nolint:dogsled // we only need found and err in this test
-	_, _, _, found, err := findManagedBlock(lines, 0, len(lines)-1)
+	_, _, _, found, err := findVSCodeManagedBlock(lines, 0, len(lines)-1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestDetectVSCodeIndentSkipsComments(t *testing.T) {
 		"  \"editor.tabSize\": 2",
 		"}",
 	}
-	indent := detectIndent(lines, 0, len(lines)-1)
+	indent := detectVSCodeIndent(lines, 0, len(lines)-1)
 	if indent != "  " {
 		t.Fatalf("expected two-space indent, got %q", indent)
 	}
@@ -294,7 +294,7 @@ func TestDetectVSCodeIndentEmpty(t *testing.T) {
 		"  * continuation",
 		"}",
 	}
-	indent := detectIndent(lines, 0, len(lines)-1)
+	indent := detectVSCodeIndent(lines, 0, len(lines)-1)
 	if indent != "" {
 		t.Fatalf("expected empty indent, got %q", indent)
 	}
@@ -307,7 +307,7 @@ func TestDetectVSCodeIndentBounds(t *testing.T) {
 		"\t\"editor.tabSize\": 2",
 		"}",
 	}
-	indent := detectIndent(lines, -5, 99)
+	indent := detectVSCodeIndent(lines, -5, 99)
 	if indent != "\t" {
 		t.Fatalf("expected tab indent, got %q", indent)
 	}
@@ -315,12 +315,12 @@ func TestDetectVSCodeIndentBounds(t *testing.T) {
 
 func TestBuildVSCodeManagedBlockTrailingComma(t *testing.T) {
 	t.Parallel()
-	settings := &Settings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
-	block, err := buildManagedBlock(settings, "  ", "  ", true)
+	block, err := buildVSCodeManagedBlock(settings, "  ", "  ", true)
 	if err != nil {
-		t.Fatalf("buildManagedBlock error: %v", err)
+		t.Fatalf("buildVSCodeManagedBlock error: %v", err)
 	}
 	last := block[len(block)-2]
 	if !strings.HasSuffix(strings.TrimSpace(last), ",") {
@@ -330,9 +330,9 @@ func TestBuildVSCodeManagedBlockTrailingComma(t *testing.T) {
 
 func TestBuildVSCodeManagedBlockEmptySettings(t *testing.T) {
 	t.Parallel()
-	block, err := buildManagedBlock(&Settings{}, "  ", "", false)
+	block, err := buildVSCodeManagedBlock(Settings{}, "  ", "", false)
 	if err != nil {
-		t.Fatalf("buildManagedBlock error: %v", err)
+		t.Fatalf("buildVSCodeManagedBlock error: %v", err)
 	}
 	if len(block) < 3 {
 		t.Fatalf("expected managed block with header lines")
@@ -349,12 +349,12 @@ func TestInsertVSCodeManagedBlockBounds(t *testing.T) {
 	lines := []string{"{"}
 	block := []string{"  // >>> agent-layer", "  // <<< agent-layer"}
 
-	updated := insertManagedBlock(lines, -1, 0, block)
+	updated := insertVSCodeManagedBlock(lines, -1, 0, block)
 	if len(updated) != len(lines) {
 		t.Fatalf("expected unchanged lines when startLine is invalid")
 	}
 
-	updated = insertManagedBlock(lines, 0, 10, block)
+	updated = insertVSCodeManagedBlock(lines, 0, 10, block)
 	if len(updated) != len(lines)+len(block) {
 		t.Fatalf("expected managed block insertion")
 	}
@@ -364,7 +364,7 @@ func TestInsertVSCodeManagedBlockPreservesAfter(t *testing.T) {
 	t.Parallel()
 	lines := []string{"{\"editor.tabSize\": 2}"}
 	block := []string{"  // >>> agent-layer", "  // <<< agent-layer"}
-	updated := insertManagedBlock(lines, 0, 0, block)
+	updated := insertVSCodeManagedBlock(lines, 0, 0, block)
 	if len(updated) < 3 {
 		t.Fatalf("expected block insertion with trailing content")
 	}
@@ -377,7 +377,7 @@ func TestInsertVSCodeManagedBlockEmptyLine(t *testing.T) {
 	t.Parallel()
 	lines := []string{""}
 	block := []string{"  // >>> agent-layer", "  // <<< agent-layer"}
-	updated := insertManagedBlock(lines, 0, 0, block)
+	updated := insertVSCodeManagedBlock(lines, 0, 0, block)
 	if len(updated) != len(lines) {
 		t.Fatalf("expected unchanged lines for empty start line")
 	}
@@ -386,7 +386,7 @@ func TestInsertVSCodeManagedBlockEmptyLine(t *testing.T) {
 func TestRenderVSCodeSettingsContentUnexpectedContentBefore(t *testing.T) {
 	t.Parallel()
 	existing := "garbage { \"editor.tabSize\": 2 }"
-	settings := &Settings{}
+	settings := Settings{}
 	_, err := Merge(existing, settings)
 	if err == nil {
 		t.Fatalf("expected error for content before root object")
@@ -399,7 +399,7 @@ func TestRenderVSCodeSettingsContentUnexpectedContentBefore(t *testing.T) {
 func TestRenderVSCodeSettingsContentUnexpectedContentAfter(t *testing.T) {
 	t.Parallel()
 	existing := "{ \"editor.tabSize\": 2 } garbage"
-	settings := &Settings{}
+	settings := Settings{}
 	_, err := Merge(existing, settings)
 	if err == nil {
 		t.Fatalf("expected error for content after root object")
@@ -430,7 +430,7 @@ func TestDetectVSCodeIndentBlockComment(t *testing.T) {
 		"  \"key\": \"value\"",
 		"}",
 	}
-	indent := detectIndent(lines, 0, len(lines)-1)
+	indent := detectVSCodeIndent(lines, 0, len(lines)-1)
 	if indent != "  " {
 		t.Fatalf("expected two-space indent, got %q", indent)
 	}
@@ -445,7 +445,7 @@ func TestDetectVSCodeIndentAllComments(t *testing.T) {
 		"  *",
 		"}",
 	}
-	indent := detectIndent(lines, 0, len(lines)-1)
+	indent := detectVSCodeIndent(lines, 0, len(lines)-1)
 	if indent != "" {
 		t.Fatalf("expected empty indent when all lines are comments, got %q", indent)
 	}
@@ -454,7 +454,7 @@ func TestDetectVSCodeIndentAllComments(t *testing.T) {
 func TestRenderVSCodeSettingsTrailingCommaNeeded(t *testing.T) {
 	t.Parallel()
 	existing := "{\n  \"editor.tabSize\": 2\n}\n"
-	settings := &Settings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
 	updated, err := Merge(existing, settings)
@@ -470,7 +470,7 @@ func TestRenderVSCodeSettingsTrailingCommaNeeded(t *testing.T) {
 func TestDetectVSCodeIndentEmptyFile(t *testing.T) {
 	t.Parallel()
 	lines := []string{""}
-	indent := detectIndent(lines, 0, 0)
+	indent := detectVSCodeIndent(lines, 0, 0)
 	if indent != "" {
 		t.Fatalf("expected empty indent for empty file, got %q", indent)
 	}
@@ -484,7 +484,7 @@ func TestDetectVSCodeIndentEmptyLines(t *testing.T) {
 		"",
 		"}",
 	}
-	indent := detectIndent(lines, 0, len(lines)-1)
+	indent := detectVSCodeIndent(lines, 0, len(lines)-1)
 	if indent != "" {
 		t.Fatalf("expected empty indent for empty lines, got %q", indent)
 	}
@@ -509,7 +509,7 @@ func TestRenderVSCodeSettingsNoTrailingNewline(t *testing.T) {
 	t.Parallel()
 	// Input without trailing newline
 	existing := "{}"
-	settings := &Settings{}
+	settings := Settings{}
 	updated, err := Merge(existing, settings)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -522,7 +522,7 @@ func TestRenderVSCodeSettingsNoTrailingNewline(t *testing.T) {
 func TestRenderVSCodeSettingsExistingBlockNoIndent(t *testing.T) {
 	t.Parallel()
 	existing := "{\n// >>> agent-layer\n// <<< agent-layer\n}\n"
-	settings := &Settings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
 	updated, err := Merge(existing, settings)
@@ -536,7 +536,7 @@ func TestRenderVSCodeSettingsExistingBlockNoIndent(t *testing.T) {
 
 func TestRenderVSCodeSettingsContentMovesUserSettingsOutOfManagedBlock(t *testing.T) {
 	t.Parallel()
-	settings := &Settings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
 	header := "  // >>> agent-layer\n" +
@@ -671,7 +671,7 @@ func TestRenderVSCodeSettingsContentMovesUserSettingsWithBOMAndCRLF(t *testing.T
 		"  //\r\n" +
 		"  // <<< agent-layer\r\n  \"editor.formatOnSave\": true\r\n}\r\n"
 
-	updated, err := Merge(existing, &Settings{})
+	updated, err := Merge(existing, Settings{})
 	if err != nil {
 		t.Fatalf("Merge error: %v", err)
 	}
@@ -689,7 +689,7 @@ func TestRenderVSCodeSettingsContentMovesUserSettingsFromEmptyManagedBlock(t *te
 		"  //\n" +
 		"  // <<< agent-layer\n  \"a\": 1,\n  // note\n  \"b\": 2\n}\n"
 
-	updated, err := Merge(existing, &Settings{})
+	updated, err := Merge(existing, Settings{})
 	if err != nil {
 		t.Fatalf("Merge error: %v", err)
 	}
@@ -728,7 +728,7 @@ func TestRenderVSCodeSettingsContentRejectsInvalidManagedBlockContent(t *testing
 		t.Run(inner, func(t *testing.T) {
 			t.Parallel()
 			existing := "{\n  // >>> agent-layer\n" + inner + "\n  // <<< agent-layer\n}\n"
-			updated, err := Merge(existing, &Settings{})
+			updated, err := Merge(existing, Settings{})
 			if !errors.Is(err, ErrInvalidSettings) {
 				t.Fatalf("block %q: expected invalid settings error, got %v", inner, err)
 			}
@@ -742,7 +742,7 @@ func TestRenderVSCodeSettingsContentRejectsInvalidManagedBlockContent(t *testing
 func TestRenderVSCodeSettingsContentSeparatesPropertyBeforeManagedBlock(t *testing.T) {
 	t.Parallel()
 	skip := true
-	settings := &Settings{ClaudeCodeAllowDangerouslySkipPerms: &skip}
+	settings := Settings{ClaudeCodeAllowDangerouslySkipPerms: &skip}
 	block := "  // >>> agent-layer\n" +
 		"  // Managed by Agent Layer. To customize, edit .agent-layer/config.toml\n" +
 		"  // and .agent-layer/commands.allow, then re-run `al sync`.\n" +
@@ -818,7 +818,7 @@ func TestRenderVSCodeSettingsContentKeepsPropertyBeforeEmptyManagedBlock(t *test
 		"  // and .agent-layer/commands.allow, then re-run `al sync`.\n" +
 		"  //\n  // <<< agent-layer\n}\n"
 
-	updated, err := Merge(existing, &Settings{})
+	updated, err := Merge(existing, Settings{})
 	if err != nil {
 		t.Fatalf("Merge error: %v", err)
 	}
@@ -830,7 +830,7 @@ func TestRenderVSCodeSettingsContentKeepsPropertyBeforeEmptyManagedBlock(t *test
 func TestRenderVSCodeSettingsContentInsertsBlockSeparatorOnlyBeforeProperties(t *testing.T) {
 	t.Parallel()
 	skip := true
-	settings := &Settings{ClaudeCodeAllowDangerouslySkipPerms: &skip}
+	settings := Settings{ClaudeCodeAllowDangerouslySkipPerms: &skip}
 	block := "  // >>> agent-layer\n" +
 		"  // Managed by Agent Layer. To customize, edit .agent-layer/config.toml\n" +
 		"  // and .agent-layer/commands.allow, then re-run `al sync`.\n" +
@@ -904,7 +904,7 @@ func TestRenderVSCodeSettingsContentRejectsMalformedSettings(t *testing.T) {
 		t.Run(existing, func(t *testing.T) {
 			t.Parallel()
 			skip := true
-			for _, settings := range []*Settings{{}, {ClaudeCodeAllowDangerouslySkipPerms: &skip}} {
+			for _, settings := range []Settings{{}, {ClaudeCodeAllowDangerouslySkipPerms: &skip}} {
 				updated, err := Merge(existing, settings)
 				if !errors.Is(err, ErrInvalidSettings) {
 					t.Fatalf("settings %+v: expected invalid settings error, got %v", settings, err)
@@ -920,7 +920,7 @@ func TestRenderVSCodeSettingsContentRejectsMalformedSettings(t *testing.T) {
 func TestRenderVSCodeSettingsContentPreservesStrictJSONCValues(t *testing.T) {
 	t.Parallel()
 	skip := true
-	for _, settings := range []*Settings{{}, {ClaudeCodeAllowDangerouslySkipPerms: &skip}} {
+	for _, settings := range []Settings{{}, {ClaudeCodeAllowDangerouslySkipPerms: &skip}} {
 		// Every primitive form, comments at token boundaries, and trailing commas are valid.
 		existing := "\ufeff/* before */\r\n{\r\n\t\"values\": [null, true, false, 0, -0, 12, -3, 1.25, 2e3, -4.5E-6, 7e+8,],\r\n" +
 			"\t\"nested\" /* key */: {\"a\": 1/* value */, \"b\": [\"escaped\\\"quote\", \"\\u0061\"],},\r\n}\r\n/* after */\r\n"

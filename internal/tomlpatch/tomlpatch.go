@@ -98,15 +98,13 @@ type KeyLine struct {
 func ScanLineForComment(line string, state StringState) (commentPos int, nextState StringState) {
 	// NUL never affects string state, so the discarded depth is the only effect
 	// of using it as the opener and closer.
-	commentPos, _, nextState = scanLine(line, state, 0, 0)
+	commentPos, _, nextState = scanLine(line, state, '#', 0, 0)
 	return commentPos, nextState
 }
 
-// scanLine is the TOML string state machine shared by comment detection and
-// bracket counting. It returns the position of any inline comment (or -1), the
-// net opener/closer depth seen outside strings before that comment, and the
-// state carried into the next line.
-func scanLine(line string, state StringState, opener, closer byte) (commentPos int, depth int, nextState StringState) {
+// scanLine finds the first delimiter outside strings, counting unmatched
+// brackets before it and tracking string state across lines.
+func scanLine(line string, state StringState, delimiter, opener, closer byte) (position int, depth int, nextState StringState) {
 	i := 0
 	for i < len(line) {
 		ch := line[i]
@@ -119,7 +117,7 @@ func scanLine(line string, state StringState, opener, closer byte) (commentPos i
 		switch state {
 		case StateNone:
 			switch ch {
-			case '#':
+			case delimiter:
 				return i, depth, state
 			case '"':
 				if len(line) > i+2 && line[i:i+3] == tripleBasicQuote {
@@ -233,50 +231,19 @@ func ExtractBlockKeyValue(lines []string, key string) string {
 // RemoveKeyFromBlock removes all uncommented lines for key from block,
 // including multiline continuation lines and dotted sub-key assignments.
 func RemoveKeyFromBlock(block *Block, key string) {
-	type lineRange struct{ start, end int }
-	var ranges []lineRange
-	WalkLinesOutsideMultiline(block.Lines, func(i int, line string, state StringState) LineWalkResult {
-		parsed, ok := ParseKeyLineWithState(line, key, state)
-		if !ok {
-			parsed, ok = parseDottedPrefixLine(line, key)
-		}
-		if ok && !parsed.Commented {
-			endIdx := MultilineValueEndIndex(block.Lines, i)
-			ranges = append(ranges, lineRange{i, endIdx})
-			return LineWalkResult{AdvanceTo: endIdx}
-		}
-		return LineWalkResult{}
-	})
-	for i := len(ranges) - 1; i >= 0; i-- {
-		r := ranges[i]
-		block.Lines = append(block.Lines[:r.start], block.Lines[r.end+1:]...)
-	}
-}
-
-// parseDottedPrefixLine checks if line defines a dotted sub-key of key.
-func parseDottedPrefixLine(line string, key string) (KeyLine, bool) {
-	indentLen := len(line) - len(strings.TrimLeft(line, " \t"))
-	indent := line[:indentLen]
-	trimmed := strings.TrimLeft(line[indentLen:], " \t")
-	commented := false
-	if strings.HasPrefix(trimmed, "#") {
-		commented = true
-		trimmed = strings.TrimLeft(strings.TrimPrefix(trimmed, "#"), " \t")
-	}
-	commentPos, _ := ScanLineForComment(trimmed, StateNone)
-	clean := trimmed
-	if commentPos >= 0 {
-		clean = strings.TrimSpace(trimmed[:commentPos])
-	}
-	left, _, ok := splitAssignment(clean)
+	path, ok := ParseKeyPath(key)
 	if !ok {
-		return KeyLine{}, false
+		return
 	}
-	path, ok := ParseKeyPath(strings.TrimSpace(left))
-	if !ok || len(path) < 2 || path[0] != key {
-		return KeyLine{}, false
+	var ranges []LineRange
+	for info := range Assignments(block.Lines) {
+		if PathHasPrefix(info.KeyPath, path) {
+			ranges = append(ranges, info.LineRange)
+		}
 	}
-	return KeyLine{Raw: line, Indent: indent, Commented: commented}, true
+	editor := Editor{Lines: block.Lines}
+	editor.RemoveRanges(ranges)
+	block.Lines = editor.Lines
 }
 
 // MultilineValueEndIndex returns the index of the last line of a value that
@@ -286,7 +253,7 @@ func MultilineValueEndIndex(lines []string, startIdx int) int {
 		return startIdx
 	}
 	line := lines[startIdx]
-	eqIdx := assignmentEqualsIndex(line)
+	eqIdx, _, _ := scanLine(line, StateNone, '=', 0, 0)
 	if eqIdx < 0 {
 		return startIdx
 	}
@@ -329,7 +296,7 @@ func MultilineValueEndIndex(lines []string, startIdx int) int {
 			from = eqIdx + 1
 		}
 		var delta int
-		_, delta, state = scanLine(lines[i][from:], state, opener, closer)
+		_, delta, state = scanLine(lines[i][from:], state, '#', opener, closer)
 		depth += delta
 		if depth <= 0 {
 			return i
@@ -364,7 +331,11 @@ func ParseKeyValueWithState(line string, key string, state StringState) (string,
 	if commentPos >= 0 {
 		clean = strings.TrimSpace(line[:commentPos])
 	}
-	path, ok := assignmentKeyPath(clean)
+	left, value, ok := splitAssignment(clean)
+	if !ok {
+		return "", "", false
+	}
+	path, ok := ParseKeyPath(left)
 	if !ok {
 		return "", "", false
 	}
@@ -372,9 +343,7 @@ func ParseKeyValueWithState(line string, key string, state StringState) (string,
 	if !ok || !slices.Equal(path, wantPath) {
 		return "", "", false
 	}
-	_, value, _ := splitAssignment(clean)
-	value = strings.TrimSpace(value)
-	return key, value, true
+	return key, strings.TrimSpace(value), true
 }
 
 // SetKeyValue updates or inserts key = value in a section block.
@@ -541,7 +510,7 @@ func FindInsertIndex(lines []string, afterKey string) int {
 	return 1
 }
 
-// FormatValue converts a scalar value into a TOML literal string.
+// FormatValue renders scalars, arrays and inline tables as TOML literals.
 func FormatValue(value any) string {
 	switch v := value.(type) {
 	case string:
@@ -550,9 +519,28 @@ func FormatValue(value any) string {
 		return strconv.FormatBool(v)
 	case int:
 		return strconv.Itoa(v)
+	case []any:
+		return formatArray(v)
+	case []string:
+		return formatArray(v)
+	case map[string]any:
+		keys := slices.Sorted(maps.Keys(v))
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			parts = append(parts, FormatKey(key)+" = "+FormatValue(v[key]))
+		}
+		return "{ " + strings.Join(parts, ", ") + " }"
 	default:
 		return fmt.Sprintf("%v", v)
 	}
+}
+
+func formatArray[T any](values []T) string {
+	parts := make([]string, len(values))
+	for i, value := range values {
+		parts[i] = FormatValue(value)
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
 }
 
 // ParseDocument splits TOML content into a line-aware document.
@@ -866,45 +854,13 @@ func assignmentKeyPath(clean string) ([]string, bool) {
 	return ParseKeyPath(strings.TrimSpace(left))
 }
 
-// assignmentEqualsIndex returns the byte index of the key/value '=' separator
-// outside single-line quoted key segments, or -1 if none is found.
-func assignmentEqualsIndex(line string) int {
-	state := StateNone
-	for i := 0; i < len(line); i++ {
-		ch := line[i]
-		switch state {
-		case StateNone:
-			switch ch {
-			case '=':
-				return i
-			case '"':
-				state = StateBasic
-			case '\'':
-				state = StateLiteral
-			}
-		case StateBasic:
-			if ch == '\\' {
-				i++
-				continue
-			}
-			if ch == '"' {
-				state = StateNone
-			}
-		case StateLiteral:
-			if ch == '\'' {
-				state = StateNone
-			}
-		}
+// splitAssignment ignores equals signs inside quoted key segments.
+func splitAssignment(line string) (string, string, bool) {
+	i, _, _ := scanLine(line, StateNone, '=', 0, 0)
+	if i < 0 {
+		return line, "", false
 	}
-	return -1
-}
-
-func splitAssignment(clean string) (left, right string, ok bool) {
-	eq := assignmentEqualsIndex(clean)
-	if eq < 0 {
-		return "", "", false
-	}
-	return clean[:eq], clean[eq+1:], true
+	return line[:i], line[i+1:], true
 }
 
 // EnsureSection returns the named section block, creating and recording an
@@ -927,23 +883,11 @@ func (b *Block) Clone() *Block {
 	if b == nil {
 		return nil
 	}
-	return &Block{
-		Name:      b.Name,
-		Lines:     CloneLines(b.Lines),
-		SubTables: CloneBlocks(b.SubTables),
+	clone := &Block{Name: b.Name, Lines: CloneLines(b.Lines), SubTables: slices.Clone(b.SubTables)}
+	for i, sub := range b.SubTables {
+		clone.SubTables[i] = sub.Clone()
 	}
-}
-
-// CloneBlocks returns deep copies of blocks.
-func CloneBlocks(blocks []*Block) []*Block {
-	if len(blocks) == 0 {
-		return nil
-	}
-	cloned := make([]*Block, 0, len(blocks))
-	for _, block := range blocks {
-		cloned = append(cloned, block.Clone())
-	}
-	return cloned
+	return clone
 }
 
 // RenderedLines returns b's lines followed by each nested sub-table's lines,
@@ -962,55 +906,29 @@ func (b *Block) RenderedLines() []string {
 	return lines
 }
 
-// HasActiveKey reports whether lines contains an uncommented assignment for key
-// outside multiline strings.
+// HasActiveKey reports whether the block contains an uncommented assignment for key.
 func HasActiveKey(lines []string, key string) bool {
-	wantPath, ok := ParseKeyPath(key)
+	path, ok := ParseKeyPath(key)
 	if !ok {
 		return false
 	}
-	found := false
-	WalkLinesOutsideMultiline(lines, func(_ int, line string, state StringState) LineWalkResult {
-		path, ok := AssignmentKeyPath(line, state)
-		if ok && slices.Equal(path, wantPath) {
-			found = true
-			return LineWalkResult{Stop: true}
+	for info := range Assignments(lines) {
+		if slices.Equal(info.KeyPath, path) {
+			return true
 		}
-		return LineWalkResult{}
-	})
-	return found
-}
-
-// HasActiveSubKey reports whether lines contains an uncommented dotted key
-// assignment strictly beneath prefix outside multiline strings.
-func HasActiveSubKey(lines []string, prefix ...string) bool {
-	if len(prefix) == 0 {
-		return HasAnyActiveKey(lines)
 	}
-	found := false
-	WalkLinesOutsideMultiline(lines, func(_ int, line string, state StringState) LineWalkResult {
-		path, ok := AssignmentKeyPath(line, state)
-		if ok && len(path) > len(prefix) && PathHasPrefix(path, prefix) {
-			found = true
-			return LineWalkResult{Stop: true}
-		}
-		return LineWalkResult{}
-	})
-	return found
+	return false
 }
 
-// HasAnyActiveKey reports whether lines contains any uncommented key assignment
-// outside multiline strings.
-func HasAnyActiveKey(lines []string) bool {
-	found := false
-	WalkLinesOutsideMultiline(lines, func(_ int, line string, state StringState) LineWalkResult {
-		if _, ok := AssignmentKeyPath(line, state); ok {
-			found = true
-			return LineWalkResult{Stop: true}
+// HasAnyActiveKey reports whether the block has any uncommented assignment
+// strictly beneath prefix, or any assignment at all when prefix is omitted.
+func HasAnyActiveKey(lines []string, prefix ...string) bool {
+	for info := range Assignments(lines) {
+		if len(info.KeyPath) > len(prefix) && PathHasPrefix(info.KeyPath, prefix) {
+			return true
 		}
-		return LineWalkResult{}
-	})
-	return found
+	}
+	return false
 }
 
 // StripLineComment returns line with any trailing TOML comment removed.
@@ -1024,10 +942,7 @@ func StripLineComment(line string) string {
 
 // PathHasPrefix reports whether path begins with all segments of prefix.
 func PathHasPrefix(path []string, prefix []string) bool {
-	if len(path) < len(prefix) {
-		return false
-	}
-	return slices.Equal(path[:len(prefix)], prefix)
+	return len(path) >= len(prefix) && slices.Equal(path[:len(prefix)], prefix)
 }
 
 // ValueAtPath walks nested map[string]any tables along path and returns the
@@ -1045,42 +960,4 @@ func ValueAtPath(root map[string]any, path []string) (any, bool) {
 		}
 	}
 	return current, true
-}
-
-// FormatInlineValue renders a Go value as a single-line TOML literal, including
-// arrays and inline tables with sorted keys.
-func FormatInlineValue(value any) string {
-	switch v := value.(type) {
-	case string:
-		return strconv.Quote(v)
-	case bool:
-		return strconv.FormatBool(v)
-	case int:
-		return strconv.Itoa(v)
-	case int64:
-		return strconv.FormatInt(v, 10)
-	case float64:
-		return fmt.Sprintf("%v", v)
-	case []any:
-		parts := make([]string, 0, len(v))
-		for _, item := range v {
-			parts = append(parts, FormatInlineValue(item))
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
-	case []string:
-		parts := make([]string, 0, len(v))
-		for _, item := range v {
-			parts = append(parts, FormatInlineValue(item))
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
-	case map[string]any:
-		keys := slices.Sorted(maps.Keys(v))
-		parts := make([]string, 0, len(keys))
-		for _, key := range keys {
-			parts = append(parts, FormatKey(key)+" = "+FormatInlineValue(v[key]))
-		}
-		return "{ " + strings.Join(parts, ", ") + " }"
-	default:
-		return fmt.Sprintf("%v", v)
-	}
 }

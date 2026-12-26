@@ -259,60 +259,26 @@ func TestWriteGrokHomeClaudeCompatSetsExistingTrue(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	existing := "# keep me\n[ui]\ncompact_mode = true\n\n[compat.claude]\nskills = true\nagents = true\n"
 	path := filepath.Join(home, "config.toml")
-	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err != nil {
-		t.Fatalf("writeGrokHomeClaudeCompat: %v", err)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- test-controlled path.
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := string(data)
-	if !strings.Contains(got, "# keep me") || !strings.Contains(got, "compact_mode = true") || !strings.Contains(got, "skills = true") {
-		t.Fatalf("expected existing keys preserved, got:\n%s", got)
-	}
-	if strings.Contains(got, "agents = true") {
-		t.Fatalf("expected agents = true to be replaced, got:\n%s", got)
-	}
-	disabled, err := grokClaudeAgentsDisabled(data)
-	if err != nil || !disabled {
-		t.Fatalf("compat not applied: disabled=%v err=%v\n%s", disabled, err, got)
-	}
-
-	// Commented key inside [compat.claude] is uncommented in place with indent and comment preserved.
-	const commented = "[compat.claude]\n  # agents = true # local policy\n"
-	if err := os.WriteFile(path, []byte(commented), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err != nil {
-		t.Fatalf("writeGrokHomeClaudeCompat commented: %v", err)
-	}
-	data, err = os.ReadFile(path) // #nosec G304 -- test-controlled path.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "[compat.claude]\n  agents = false # local policy\n"; string(data) != want {
-		t.Fatalf("commented compat = %q, want %q", string(data), want)
-	}
-
-	// Updating an existing [compat.claude] section preserves absence of a final newline.
-	const noTrailingNewline = "[compat.claude]\nagents = true\n[ui]\nstatus_line = \"custom\""
-	if err := os.WriteFile(path, []byte(noTrailingNewline), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err != nil {
-		t.Fatalf("writeGrokHomeClaudeCompat no-newline: %v", err)
-	}
-	data, err = os.ReadFile(path) // #nosec G304 -- test-controlled path.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "[compat.claude]\nagents = false\n[ui]\nstatus_line = \"custom\""; string(data) != want {
-		t.Fatalf("no-newline compat = %q, want %q", string(data), want)
+	for _, tc := range []struct{ existing, want string }{
+		{"# keep me\n[ui]\ncompact_mode = true\n\n[compat.claude]\nskills = true\nagents = true\n",
+			"# keep me\n[ui]\ncompact_mode = true\n\n[compat.claude]\nskills = true\nagents = false\n"},
+		{"[compat.claude]\n  # agents = true # local policy\n", "[compat.claude]\n  agents = false # local policy\n"},
+		{"[compat.claude]\nagents = true\n[ui]\nstatus_line = \"custom\"", "[compat.claude]\nagents = false\n[ui]\nstatus_line = \"custom\""},
+	} {
+		if err := os.WriteFile(path, []byte(tc.existing), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path) // #nosec G304 -- test-controlled path.
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != tc.want {
+			t.Fatalf("compat = %q, want %q", data, tc.want)
+		}
 	}
 }
 

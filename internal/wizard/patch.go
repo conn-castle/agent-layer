@@ -308,9 +308,8 @@ func applySectionUpdates(name string, block *tomlpatch.Block, templateBlock *tom
 }
 
 type mcpBlock struct {
-	id        string
-	lines     []string
-	subTables []*tomlpatch.Block
+	id string
+	*tomlpatch.Block
 }
 
 // stdioIncompatibleKeys are TOML keys that are not valid for stdio transport MCP servers.
@@ -328,7 +327,7 @@ var httpIncompatibleKeys = []string{"command", "args", envKey}
 // enabled = false rather than deleted. A default that is absent from config is inserted from the
 // catalog only when the user selected (enabled) it; an unselected missing default stays absent.
 // User-defined non-catalog blocks follow the same never-delete rule (see the trailing loop).
-func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Document, choices *Choices) ([]tomlpatch.Block, error) {
+func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Document, choices *Choices) ([]*tomlpatch.Block, error) {
 	currentBlocks := parseMCPBlocks(currentDoc.Arrays[mcpServersSection])
 	catalogBlocks := parseMCPBlocks(catalogDoc.Arrays[mcpServersSection])
 
@@ -352,7 +351,7 @@ func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Do
 		defaultSet[id] = struct{}{}
 	}
 
-	var ordered []tomlpatch.Block
+	var ordered []*tomlpatch.Block
 	for _, id := range defaultIDs {
 		block, ok := currentByID[id]
 		if !ok {
@@ -371,8 +370,11 @@ func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Do
 		}
 		// Keep the block and set enabled to the user's choice. Disabling sets
 		// enabled = false rather than deleting the entry.
-		tb := updateMCPEnabled(block, catalogByID[id], choices, id)
-		sanitizeMCPServerBlock(&tb)
+		tb := block.Clone()
+		if choices.EnabledMCPServersTouched {
+			tomlpatch.SetKeyValue(tb, catalogByID[id].Block, "enabled", tomlpatch.FormatValue(choices.EnabledMCPServers[id]), "id")
+		}
+		sanitizeMCPServerBlock(tb)
 		ordered = append(ordered, tb)
 	}
 
@@ -382,7 +384,7 @@ func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Do
 				continue
 			}
 		}
-		tb := tomlpatch.Block{Name: mcpServersSection, Lines: tomlpatch.CloneLines(block.lines), SubTables: tomlpatch.CloneBlocks(block.subTables)}
+		tb := block.Clone()
 		// Honor the custom-server keep/disable decision. Unlike catalog defaults,
 		// a custom server has no template to restore from, so disabling sets
 		// enabled = false rather than pruning the block. Untouched configs pass
@@ -391,10 +393,10 @@ func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Do
 		// forced to false, so we never impose a decision the user did not make.
 		if choices.CustomMCPServersTouched && block.id != "" {
 			if enabled, ok := choices.CustomMCPServersEnabled[block.id]; ok {
-				tomlpatch.SetKeyValue(&tb, nil, "enabled", tomlpatch.FormatValue(enabled), "id")
+				tomlpatch.SetKeyValue(tb, nil, "enabled", tomlpatch.FormatValue(enabled), "id")
 			}
 		}
-		sanitizeMCPServerBlock(&tb)
+		sanitizeMCPServerBlock(tb)
 		ordered = append(ordered, tb)
 	}
 
@@ -450,20 +452,6 @@ func trailingCommentLines(lines []string) []string {
 	return lines[end:]
 }
 
-// updateMCPEnabled applies the enabled toggle to a server block when requested.
-// block holds the current server text; templateBlock provides canonical formatting; id identifies the server.
-func updateMCPEnabled(block mcpBlock, templateBlock mcpBlock, choices *Choices, id string) tomlpatch.Block {
-	updated := tomlpatch.Block{Name: mcpServersSection, Lines: tomlpatch.CloneLines(block.lines), SubTables: tomlpatch.CloneBlocks(block.subTables)}
-	if choices.EnabledMCPServersTouched {
-		tpl := (*tomlpatch.Block)(nil)
-		if len(templateBlock.lines) > 0 {
-			tpl = &tomlpatch.Block{Name: mcpServersSection, Lines: tomlpatch.CloneLines(templateBlock.lines)}
-		}
-		tomlpatch.SetKeyValue(&updated, tpl, "enabled", tomlpatch.FormatValue(choices.EnabledMCPServers[id]), "id")
-	}
-	return updated
-}
-
 // defaultServerIDs returns default MCP server IDs in template order.
 // choices provides explicit defaults; templateBlocks are used as a fallback.
 func defaultServerIDs(choices *Choices, templateBlocks []mcpBlock) []string {
@@ -491,7 +479,7 @@ func parseMCPBlocks(blocks []*tomlpatch.Block) []mcpBlock {
 	result := make([]mcpBlock, 0, len(blocks))
 	for _, block := range blocks {
 		id := tomlpatch.ExtractBlockKeyValue(block.Lines, "id")
-		result = append(result, mcpBlock{id: id, lines: tomlpatch.CloneLines(block.Lines), subTables: tomlpatch.CloneBlocks(block.SubTables)})
+		result = append(result, mcpBlock{id: id, Block: block})
 	}
 	return result
 }
@@ -571,7 +559,7 @@ func applyCodexBooleanFeatureUpdate(doc *tomlpatch.Document, choices *Choices, k
 			}
 			return fmt.Errorf(messages.WizardCodexInlineFeaturesUnsupported)
 		}
-		if tomlpatch.HasActiveSubKey(parentBlock.Lines, "features") {
+		if tomlpatch.HasAnyActiveKey(parentBlock.Lines, "features") {
 			tomlpatch.SetKeyValue(parentBlock, nil, dottedKey, tomlpatch.FormatValue(enabled), "")
 			return nil
 		}
@@ -611,7 +599,7 @@ func applyCodexBrowserUpdate(doc *tomlpatch.Document, choices *Choices) error {
 			}
 			return nil
 		}
-		if choices.CodexDisableBrowser || tomlpatch.HasActiveSubKey(parentBlock.Lines, "features") {
+		if choices.CodexDisableBrowser || tomlpatch.HasAnyActiveKey(parentBlock.Lines, "features") {
 			applyCodexBrowserKeys(parentBlock, "features.", choices.CodexDisableBrowser)
 		}
 		return nil
