@@ -74,8 +74,13 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 			hostArgs = append(codex.APIKeyArgs(), hostArgs...)
 			env = codex.ClearAuthEnv(env)
 		}
-	} else if apiKey != "" && req.Run.Record.Sandbox != SandboxIsolated {
-		env = clients.SetUniqueEnv(env, muse.EnvAPIKey, apiKey)
+	} else if req.Run.Record.Sandbox != SandboxIsolated {
+		if env, err = muse.ConfigureEnvironment(project, env, req.Stderr); err != nil {
+			return "", exitError(ExitConfig, err.Error())
+		}
+		if apiKey != "" {
+			env = clients.SetUniqueEnv(env, muse.EnvAPIKey, apiKey)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), acpHandshakeTimeout)
 	defer cancel()

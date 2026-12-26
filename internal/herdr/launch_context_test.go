@@ -142,8 +142,8 @@ func TestMuseLaunchContextChildProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"AL_DEV_BYPASS_VERSION_DISPATCH=1", "AL_DEV_EXECUTABLE=" + canonicalDev, canonicalDev, "muse", "resume", "child-session"}
-	if len(argv) < 2 || argv[0] != commandEnv || !strings.HasPrefix(argv[1], envRecoveryGeneration+"=") || !slices.Equal(argv[2:], want) {
-		t.Fatalf("persisted argv = %#v, want generation-prefixed %#v", argv, want)
+	if len(argv) < 5 || !slices.Equal(argv[:4], []string{commandEnv, "-u", "MUSE_SESSIONS_DIR", commandEnv}) || !strings.HasPrefix(argv[4], envRecoveryGeneration+"=") || !slices.Equal(argv[5:], want) {
+		t.Fatalf("persisted argv = %#v, want home-and-generation-prefixed %#v", argv, want)
 	}
 	for _, argument := range argv {
 		if strings.HasPrefix(argument, "HOME=") || strings.HasPrefix(argument, "PATH=") {
@@ -377,7 +377,7 @@ func writeLaunchContextFixture(t *testing.T, path string, context launchContext)
 }
 
 func TestLaunchHomeRecoveryPreservesLegacyRecords(t *testing.T) {
-	for _, provider := range []string{providerCodex, providerClaude, providerGrok} {
+	for _, provider := range []string{providerCodex, providerClaude, providerGrok, providerMuse} {
 		legacy := []string{"al", provider, "resume", "fixture"}
 		if got := withLaunchHome(legacy, launchContext{Provider: provider}); !slices.Equal(got, legacy) {
 			t.Fatalf("legacy recovery changed: %v", got)
@@ -386,7 +386,7 @@ func TestLaunchHomeRecoveryPreservesLegacyRecords(t *testing.T) {
 }
 
 func TestCaptureLaunchRejectsRelativeProviderHome(t *testing.T) {
-	for _, provider := range []string{providerCodex, providerClaude, providerGrok} {
+	for _, provider := range []string{providerCodex, providerClaude, providerGrok, providerMuse} {
 		t.Run(provider, func(t *testing.T) {
 			root := t.TempDir()
 			runDir := filepath.Join(root, ".agent-layer", "tmp", "runs", "capture")
@@ -406,7 +406,7 @@ func TestCaptureLaunchRejectsRelativeProviderHome(t *testing.T) {
 }
 
 func TestReadLaunchContextRejectsRelativeProviderHome(t *testing.T) {
-	for _, provider := range []string{providerCodex, providerClaude, providerGrok} {
+	for _, provider := range []string{providerCodex, providerClaude, providerGrok, providerMuse} {
 		t.Run(provider, func(t *testing.T) {
 			root, err := canonicalDirectory(t.TempDir())
 			if err != nil {

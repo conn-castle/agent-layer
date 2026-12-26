@@ -11,7 +11,7 @@ import (
 func recoveryExecutables(t *testing.T) (binDir, devExecutable string) {
 	t.Helper()
 	binDir = t.TempDir()
-	script := `printf 'CODEX_HOME=%s\nCLAUDE_CONFIG_DIR=%s\nGROK_HOME=%s\nAL_HERDR_RECOVERY_GENERATION=%s\nAL_DEV_BYPASS_VERSION_DISPATCH=%s\n' "${CODEX_HOME-<unset>}" "${CLAUDE_CONFIG_DIR-<unset>}" "${GROK_HOME-<unset>}" "${AL_HERDR_RECOVERY_GENERATION-<unset>}" "${AL_DEV_BYPASS_VERSION_DISPATCH-<unset>}"
+	script := `printf 'CODEX_HOME=%s\nCLAUDE_CONFIG_DIR=%s\nGROK_HOME=%s\nMUSE_SESSIONS_DIR=%s\nAL_HERDR_RECOVERY_GENERATION=%s\nAL_DEV_BYPASS_VERSION_DISPATCH=%s\n' "${CODEX_HOME-<unset>}" "${CLAUDE_CONFIG_DIR-<unset>}" "${GROK_HOME-<unset>}" "${MUSE_SESSIONS_DIR-<unset>}" "${AL_HERDR_RECOVERY_GENERATION-<unset>}" "${AL_DEV_BYPASS_VERSION_DISPATCH-<unset>}"
 printf 'arg=%s\n' "$@"
 `
 	for name, launcher := range map[string]string{"al": "release", "dev-al": "dev"} {
@@ -40,7 +40,7 @@ func assertRecoveryExecutes(t *testing.T, argv []string, binDir string, wantEnv 
 	}
 	command := exec.Command(path, argv[1:]...) // #nosec G702 -- production-reported argv and test-owned executable fixtures.
 	command.Dir = t.TempDir()
-	command.Env = []string{"HOME=" + t.TempDir(), "PATH=" + binDir + ":/usr/bin:/bin", "CODEX_HOME=conflicting-codex", "CLAUDE_CONFIG_DIR=conflicting-claude", "GROK_HOME=conflicting-grok"}
+	command.Env = []string{"HOME=" + t.TempDir(), "PATH=" + binDir + ":/usr/bin:/bin", "CODEX_HOME=conflicting-codex", "CLAUDE_CONFIG_DIR=conflicting-claude", "GROK_HOME=conflicting-grok", "MUSE_SESSIONS_DIR=conflicting-muse"}
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("execute reported recipe %v: %v\n%s", argv, err, output)
@@ -50,7 +50,7 @@ func assertRecoveryExecutes(t *testing.T, argv []string, binDir string, wantEnv 
 		launcher = "dev"
 	}
 	want := "launcher=" + launcher + "\n"
-	for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", envRecoveryGeneration, EnvDevBypass} {
+	for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "MUSE_SESSIONS_DIR", envRecoveryGeneration, EnvDevBypass} {
 		want += key + "=" + wantEnv[key] + "\n"
 	}
 	want += "arg=" + strings.Join(wantArgs, "\narg=") + "\n"
