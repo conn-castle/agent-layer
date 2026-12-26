@@ -373,8 +373,7 @@ func buildProviderCommandForSession(
 	case AgentAntigravity:
 		command.Env = clients.SetUniqueEnv(command.Env, antigravity.EnvAPIKey, apiKey)
 	case AgentGrok:
-		home, _ := clients.GetEnv(command.Env, grok.EnvHome)
-		command.Env = grok.ApplyAPIKeyEnv(command.Env, home, apiKey)
+		command.Env = grok.ApplyAPIKeyEnv(command.Env, grok.EffectiveHomeDir(command.Env), apiKey)
 	case AgentMuse:
 		command.Env = clients.SetUniqueEnv(command.Env, muse.EnvAPIKey, apiKey)
 	}
@@ -704,10 +703,12 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 		args = append(args, "--always-approve")
 	}
 	args = append(args, "stdio")
-	if err := grok.EnsureHome(project.Root); err != nil {
-		return providerCommand{}, wrapExitError(ExitConfig, "prepare Grok home", err)
-	}
 	env := grok.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Grok, diagnostics)
+	if run.Record.Sandbox != SandboxIsolated {
+		if err := grok.EnsureSelectedHome(project.Root, env, project.Config.Agents.Grok); err != nil {
+			return providerCommand{}, wrapExitError(ExitConfig, "prepare Grok home", err)
+		}
+	}
 	switch {
 	case project.Config.Approvals.Mode == config.ApprovalModeYOLO:
 		env = clients.UnsetEnv(env, grokSandboxEnv)
@@ -726,7 +727,7 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	}
 	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
 		var err error
-		env, err = stageGrokSessionSkillsHome(project.Root, run.Dir, env, scope)
+		env, err = stageGrokSessionSkillsHome(project.Root, run.Dir, env, project.Config.Agents.Grok, scope)
 		if err != nil {
 			return providerCommand{}, err
 		}

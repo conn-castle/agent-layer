@@ -191,6 +191,11 @@ type GrokConfig struct {
 	Enabled         *bool  `toml:"enabled"`
 	Model           string `toml:"model"`
 	ReasoningEffort string `toml:"reasoning_effort"`
+	// LocalConfigDir, when true, sets GROK_HOME=<repo>/.grok-config for per-repo
+	// auth, sessions, folder-trust seeding, and statusline config. When nil or
+	// false, Agent Layer leaves GROK_HOME unset (using ~/.grok) and clears only
+	// stale repo-local values.
+	LocalConfigDir *bool `toml:"local_config_dir"`
 	// DisableMemory, when true, force-disables Grok's experimental memory via
 	// --no-memory and GROK_MEMORY=0. nil/false leave Grok's own default (off).
 	DisableMemory *bool               `toml:"disable_memory"`
@@ -258,6 +263,13 @@ func (c *Config) StatuslineEnabled(override *bool) bool {
 // to the repo-local .codex directory. It is explicit opt-in: only true enables
 // it.
 func CodexLocalConfigDirEnabled(c CodexConfig) bool {
+	return c.LocalConfigDir != nil && *c.LocalConfigDir
+}
+
+// GrokLocalConfigDirEnabled reports whether Agent Layer should set GROK_HOME
+// to the repo-local .grok-config directory. It is explicit opt-in: only true
+// enables it.
+func GrokLocalConfigDirEnabled(c GrokConfig) bool {
 	return c.LocalConfigDir != nil && *c.LocalConfigDir
 }
 

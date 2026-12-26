@@ -14,6 +14,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
 
@@ -26,7 +27,8 @@ const (
 
 const (
 	executableName = "grok"
-	homeDirName    = ".grok-config"
+	// HomeDirName is the repo-local GROK_HOME directory under the project root.
+	HomeDirName = providerhome.GrokDirName
 	// SupportedVersion is the Grok CLI version Agent Layer tests against.
 	SupportedVersion = "1.0.25"
 	// EnvHome is the Grok home directory override.
@@ -61,9 +63,9 @@ func IsSuccessfulStopReason(reason string) bool {
 // execFunc is overridable for tests; on success it never returns.
 var execFunc = clients.ExecHandoff
 
-// HomeDir is the repo-local GROK_HOME Agent Layer always sets.
+// HomeDir is the repo-local GROK_HOME Agent Layer uses when local_config_dir is enabled.
 func HomeDir(root string) string {
-	return filepath.Join(root, homeDirName)
+	return filepath.Join(root, HomeDirName)
 }
 
 // EnsureHome creates or tightens the repo-local GROK_HOME to owner-only
@@ -74,6 +76,17 @@ func EnsureHome(root string) error {
 		return fmt.Errorf(messages.SyncGrokHomeEnsureFailedFmt, err)
 	}
 	return nil
+}
+
+// EnsureSelectedHome creates or tightens the repo-local GROK_HOME only when
+// local_config_dir is enabled and env selects that directory. Foreign homes and
+// shared user homes are never created or modified.
+func EnsureSelectedHome(root string, env []string, cfg config.GrokConfig) error {
+	current, ok := clients.GetEnv(env, EnvHome)
+	if !config.GrokLocalConfigDirEnabled(cfg) || !ok || !clients.SamePath(current, HomeDir(root)) {
+		return nil
+	}
+	return EnsureHome(root)
 }
 
 // SandboxArgs maps approvals.mode onto Grok --sandbox flags. YOLO leaves
@@ -87,6 +100,21 @@ func SandboxArgs(cfg config.Config, commandsAllow []string) []string {
 		return []string{"--sandbox", SandboxWorkspace}
 	}
 	return []string{"--sandbox", SandboxReadOnly}
+}
+
+// EffectiveHomeDir returns the active Grok home directory for env: an explicit
+// GROK_HOME when set, otherwise $HOME/.grok (or os.UserHomeDir()/.grok).
+func EffectiveHomeDir(env []string) string {
+	if home, ok := clients.GetEnv(env, EnvHome); ok && strings.TrimSpace(home) != "" {
+		return clients.ResolveHome(home)
+	}
+	if homeDir, ok := clients.GetEnv(env, "HOME"); ok && strings.TrimSpace(homeDir) != "" {
+		return filepath.Join(clients.ResolveHome(homeDir), ".grok")
+	}
+	if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
+		return filepath.Join(homeDir, ".grok")
+	}
+	return ""
 }
 
 // ApplyAPIKeyEnv configures env for Grok API-key launches, clears inline and
@@ -137,12 +165,12 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	if err != nil {
 		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, executableName, err)
 	}
-	if err := EnsureHome(cfg.Root); err != nil {
+	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Grok, os.Stderr)
+	if err := EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Grok); err != nil {
 		return err
 	}
-	env = ConfigureEnvironmentForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), env, cfg.Config.Agents.Grok, os.Stderr)
 	if apiKey != "" {
-		env = ApplyAPIKeyEnv(env, HomeDir(cfg.Root), apiKey)
+		env = ApplyAPIKeyEnv(env, EffectiveHomeDir(env), apiKey)
 	}
 	if runInfo != nil {
 		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "grok"); err != nil {
@@ -158,20 +186,39 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 
 // ConfigureEnvironment applies the Grok environment rules shared by
 // interactive launching, headless Agent Dispatch, and al vscode.
-// Callers that set GROK_HOME must call EnsureHome first so the Grok CLI
-// cannot create the isolated home with default 0755 permissions.
+// Callers should follow with EnsureSelectedHome so .grok-config is created or
+// tightened to 0700 only when selected.
 func ConfigureEnvironment(root string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
 	return ConfigureEnvironmentForWorkspace(root, root, env, cfg, warning)
 }
 
 // ConfigureEnvironmentForWorkspace applies Grok environment rules with
-// GROK_HOME anchored to configRoot (main checkout) while resolving shorthand
-// relative overrides against workspaceRoot.
+// repo-local GROK_HOME anchored to configRoot (main checkout) when
+// local_config_dir is true, while redirecting worktree overrides and clearing
+// stale repo-local homes when local_config_dir is false.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	env = ensureGrokHomeWithWarningForWorkspace(configRoot, workspaceRoot, env, warning)
+	current, ok := clients.GetEnv(env, EnvHome)
+	localConfigDir := config.GrokLocalConfigDirEnabled(cfg)
+	if ok || localConfigDir {
+		selection := providerhome.SelectGrok(configRoot, workspaceRoot, current, ok, localConfigDir)
+		if !selection.Export {
+			env = clients.UnsetEnv(env, EnvHome)
+		} else {
+			if warning != nil {
+				expected := HomeDir(configRoot)
+				switch {
+				case selection.WorktreeRedirect && !clients.IsHomeShorthand(current, HomeDirName):
+					_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvHome, current, expected)
+				case selection.Foreign:
+					_, _ = fmt.Fprintf(warning, messages.ClientsGrokHomeWarningFmt, current, expected)
+				}
+			}
+			env = clients.SetUniqueEnv(env, EnvHome, selection.Home)
+		}
+	}
 	env = clients.SetEnv(env, EnvClaudeAgents, "false")
 	if config.GrokDisableMemory(cfg) {
 		env = clients.SetEnv(env, EnvMemory, "0")
@@ -189,14 +236,5 @@ func ClearStaleHome(root string, env []string) []string {
 // ClearStaleHomeForWorkspace removes inherited GROK_HOME matching either
 // configRoot or workspaceRoot.
 func ClearStaleHomeForWorkspace(configRoot, workspaceRoot string, env []string) []string {
-	return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, homeDirName)
-}
-
-func ensureGrokHomeWithWarningForWorkspace(configRoot, workspaceRoot string, env []string, warning io.Writer) []string {
-	expected := HomeDir(configRoot)
-	current, ok := clients.GetEnv(env, EnvHome)
-	if ok && current != "" && !clients.SamePath(clients.ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, homeDirName), expected) && warning != nil {
-		_, _ = fmt.Fprintf(warning, messages.ClientsGrokHomeWarningFmt, current, expected)
-	}
-	return clients.SetUniqueEnv(env, EnvHome, expected)
+	return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName)
 }

@@ -65,6 +65,9 @@ type Choices struct {
 	CodexDisableBrowser        bool
 	CodexDisableBrowserTouched bool
 
+	GrokLocalConfigDir        bool
+	GrokLocalConfigDirTouched bool
+
 	// GrokDisableMemory is disable-intent: true writes disable_memory = true.
 	GrokDisableMemory        bool
 	GrokDisableMemoryTouched bool

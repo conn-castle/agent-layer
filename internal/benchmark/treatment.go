@@ -397,6 +397,10 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	if err != nil {
 		return nil, fmt.Errorf("prepare study config %s: %w", config, err)
 	}
+	orderedConfig, err = configureStudyGrok(orderedConfig, hasDispatchPolicy && experiment.model.Adapter == adapterGrok)
+	if err != nil {
+		return nil, fmt.Errorf("prepare study config %s: %w", config, err)
+	}
 	if err := os.WriteFile(stagedConfig, []byte(orderedConfig), 0o600); err != nil { // #nosec G703 -- stagedConfig is inside the controlled private staging root.
 		return nil, err
 	}
@@ -407,6 +411,12 @@ func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 		project.PlaceholderEnvOverride = make(map[string]string, len(credentialNames))
 		for _, name := range credentialNames {
 			project.PlaceholderEnvOverride[name] = "benchmark-placeholder"
+		}
+		if project.Config.Agents.Grok.Enabled != nil && *project.Config.Agents.Grok.Enabled {
+			// Pier containers set GROK_HOME=/app/.grok-config; seed folder trust
+			// without rewriting staged config.toml for historical instructions-only studies.
+			localGrok := true
+			project.Config.Agents.Grok.LocalConfigDir = &localGrok
 		}
 		_, err := sync.RunLockedProject(benchmarkSyncSystem{}, root, project)
 		return err
@@ -556,6 +566,31 @@ func configureStudyCodex(content string, requireLocalHome bool) (string, error) 
 	data, err := toml.Marshal(config)
 	if err != nil {
 		return "", fmt.Errorf("write benchmark Codex configuration: %w", err)
+	}
+	return string(data), nil
+}
+
+func configureStudyGrok(content string, requireLocalHome bool) (string, error) {
+	if !requireLocalHome {
+		return content, nil
+	}
+	var config map[string]any
+	if err := toml.Unmarshal([]byte(content), &config); err != nil {
+		return "", fmt.Errorf("read benchmark Grok configuration: %w", err)
+	}
+	agents, _ := config["agents"].(map[string]any)
+	grok, _ := agents["grok"].(map[string]any)
+	if grok["enabled"] != true {
+		return "", fmt.Errorf("benchmark Grok dispatch treatment requires agents.grok.enabled = true")
+	}
+	if grok["local_config_dir"] == true {
+		return content, nil
+	}
+	// Coordinator and dispatched clients inside Pier share /app/.grok-config.
+	grok["local_config_dir"] = true
+	data, err := toml.Marshal(config)
+	if err != nil {
+		return "", fmt.Errorf("write benchmark Grok configuration: %w", err)
 	}
 	return string(data), nil
 }

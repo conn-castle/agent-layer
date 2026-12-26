@@ -317,6 +317,16 @@ func appendLinkedWorktreeConfigWarnings(results []Result, cfg *config.ProjectCon
 			})
 		}
 	}
+	if config.IsAgentEnabled(cfg.Config.Agents.Grok.Enabled) {
+		if prereq := alsync.CheckGrokTrust(configRoot, workspaceRoot, os.Environ(), cfg.Env, cfg.Config.Agents.Grok); prereq != nil {
+			results = append(results, Result{
+				Status:         StatusWarn,
+				CheckName:      messages.DoctorCheckNameConfig,
+				Message:        prereq.Message(),
+				Recommendation: prereq.Fix(),
+			})
+		}
+	}
 	return results
 }
 

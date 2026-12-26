@@ -19,6 +19,7 @@ const (
 	WizardCopilotCLIModelTitle       = "Copilot CLI Model"
 	WizardGrokModelTitle             = "Grok Model"
 	WizardGrokReasoningEffortTitle   = "Grok Reasoning Effort"
+	WizardGrokLocalConfigDirPrompt   = "Use repo-local Grok home (.grok-config/) for auth, sessions, trust seeding, and status line?"
 	WizardMuseModelTitle             = "Muse Model"
 	WizardMuseReasoningEffortTitle   = "Muse Reasoning Effort"
 	WizardGrokFeatureMemoryLabel     = "Experimental memory"

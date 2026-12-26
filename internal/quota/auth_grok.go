@@ -28,7 +28,7 @@ func grokCredential(s credentialSource, stored func(path, client string) (creden
 	if s.file != "" {
 		return grokFileCredential(s.file, "")
 	}
-	home := s.value("GROK_HOME")
+	home := s.home("GROK_HOME", ".grok")
 	settings, fail := grokSettings(home)
 	if fail.status != "" {
 		return credential{}, fail

@@ -299,7 +299,7 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 		if err := prepareProjection(project, opts.Root, workspaceRoot, stderr); err != nil {
 			return err
 		}
-		if err := checkCodexLinkedWorktreeTrust(project, target.Name, opts.Env); err != nil {
+		if err := checkProviderTrust(project, target.Name, opts.Env); err != nil {
 			return err
 		}
 		projectionRoot, err := prepareTargetProjection(project, workspaceRoot, opts.WorkDir, target)
@@ -720,7 +720,7 @@ func RunWorker(root string, runID string, gate io.Reader, alVersion string) erro
 	workerEnv := mergeWorkerUserConfigEnv(os.Environ(), request.UserConfigEnv)
 	// Isolated execution never opens the host workspace.
 	if record.Sandbox != SandboxIsolated {
-		if err := checkCodexLinkedWorktreeTrust(project, target.Name, workerEnv); err != nil {
+		if err := checkProviderTrust(project, target.Name, workerEnv); err != nil {
 			return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
 		}
 	}

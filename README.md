@@ -453,7 +453,9 @@ enabled = false
 # model = "grok-4.6" # grok-4.6 | grok-4.5
 # reasoning_effort is optional; Grok applies it where the active model supports it.
 # reasoning_effort = "high" # none | minimal | low | medium | high | xhigh | max
-# GROK_HOME is always <repo>/.grok-config for al grok, dispatch, and al vscode.
+# local_config_dir is optional (default false); set to true for per-repo GROK_HOME=<repo>/.grok-config
+# (isolated auth, sessions, seeded folder trust, and managed status line).
+# local_config_dir = false
 # disable_memory = true   # force --no-memory / GROK_MEMORY=0
 # Optional project plugin configuration may be placed under
 # [agents.grok.agent_specific.plugins]. Other Grok settings are user-level.
@@ -508,7 +510,7 @@ Set `chime = true` to project one Agent Layer-owned, project-shareable `Stop` ha
 
 This is best-effort notification, not proof of correctness or semantic task completion. Codex runs matching hooks concurrently, so its initial `Stop` can chime before another hook requests continuation; filtering later `stop_hook_active` events prevents repeat chimes but cannot eliminate every early first chime. No global provider settings, Codex `notify`, or repo-local `CODEX_HOME` mode are required.
 
-`al hook chime` uses macOS `/usr/bin/afplay` with the system Blow sound. On Linux it uses `canberra-gtk-play --id=complete` when that command is available on `PATH`; no sound asset is bundled, and Linux systems without the command remain silent with a diagnostic. Generated commands invoke the installed `al` on `PATH` and fail open with each provider's valid allow response, so a missing handler or sound failure cannot alter agent control flow. Other operating systems are unsupported. Codex project hooks still require trusted project config and enabled hooks; Grok project hooks, MCP, and LSP use the seeded repo-local folder-trust store under `.grok-config/trusted_folders.toml`; Claude hooks can be disabled by `--bare`, `--safe-mode`, or policy settings. Gemini CLI is not projected because Antigravity is Agent Layer's supported Google client.
+`al hook chime` uses macOS `/usr/bin/afplay` with the system Blow sound. On Linux it uses `canberra-gtk-play --id=complete` when that command is available on `PATH`; no sound asset is bundled, and Linux systems without the command remain silent with a diagnostic. Generated commands invoke the installed `al` on `PATH` and fail open with each provider's valid allow response, so a missing handler or sound failure cannot alter agent control flow. Other operating systems are unsupported. Codex project hooks still require trusted project config and enabled hooks; Grok project hooks, MCP, and LSP require folder trust in `GROK_HOME/trusted_folders.toml` (seeded automatically under `.grok-config/` when `agents.grok.local_config_dir = true`, or verified read-only under `~/.grok` by default); Claude hooks can be disabled by `--bare`, `--safe-mode`, or policy settings. Gemini CLI is not projected because Antigravity is Agent Layer's supported Google client.
 
 #### Built-in placeholders
 
@@ -789,7 +791,7 @@ settings, see
 `al vscode` is the single command for launching VS Code with both Codex and Claude extension support. It is enabled when either `[agents.vscode]` or `[agents.claude_vscode]` is set to `enabled = true` in `config.toml`.
 
 - When `[agents.vscode]` is enabled and `[agents.codex] local_config_dir = true` is set, `CODEX_HOME=<repo>/.codex` is set for the Codex extension. Otherwise Agent Layer preserves any inherited `CODEX_HOME`.
-- When `[agents.grok]` is enabled, `al grok`, Grok dispatch, and `al vscode` set `GROK_HOME=<repo>/.grok-config`. Grok auth and sessions are therefore per repository; a new repo-local home may require login even when global Grok is already authenticated. If Grok is disabled, `al vscode` clears only a stale repo-local `GROK_HOME`.
+- When `[agents.grok]` is enabled and `[agents.grok] local_config_dir = true` is set, `al grok`, Grok dispatch, and `al vscode` set `GROK_HOME=<repo>/.grok-config` for per-repo auth, sessions, seeded folder trust, and managed status line. Otherwise Agent Layer leaves `GROK_HOME` unset (using `~/.grok`), clears only a stale repo-local `GROK_HOME`, and preserves foreign overrides.
 - When `[agents.claude_vscode]` is enabled, Claude files (`.mcp.json`, `.claude/settings.json`) are generated. YOLO mode sets `claudeCode.allowDangerouslySkipPermissions` in `.vscode/settings.json`.
 - When `[agents.claude] local_config_dir = true` is set, `al claude` sets `CLAUDE_CONFIG_DIR` for per-repo settings, caches, and `/login` credentials. For `al vscode`, `CLAUDE_CONFIG_DIR` is set only when **both** `local_config_dir = true` and `[agents.claude_vscode]` is enabled; otherwise `al vscode` clears only stale repo-local values and preserves user-defined non-repo values. This is opt-in; when disabled (the default), Claude uses your global `~/.claude/` configuration. For `al claude` only, a user-set `CLAUDE_CONFIG_DIR` pointing outside the repo is preserved even when `local_config_dir` is disabled. On macOS, Claude Code keys its Keychain entry to `CLAUDE_CONFIG_DIR` and falls back to `.credentials.json` there if the Keychain write fails; Linux and Windows use `.credentials.json` under that directory. Other authentication modes may use external credential sources. See [Claude Code authentication](https://code.claude.com/docs/en/authentication).
 - VS Code settings are generated when either agent is enabled.
