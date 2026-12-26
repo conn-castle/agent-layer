@@ -39,11 +39,16 @@ type Target struct {
 	ReasoningEffort string `toml:"reasoning_effort" json:"reasoning_effort"`
 }
 
-// Complete reports whether every identifying field of target is non-empty.
+// Complete reports whether every identifying field of target is non-empty and
+// free of leading or trailing whitespace.
 func (t Target) Complete() bool {
-	return strings.TrimSpace(t.Agent) != "" &&
-		strings.TrimSpace(t.Model) != "" &&
-		strings.TrimSpace(t.ReasoningEffort) != ""
+	return trimmedNonEmpty(t.Agent) &&
+		trimmedNonEmpty(t.Model) &&
+		trimmedNonEmpty(t.ReasoningEffort)
+}
+
+func trimmedNonEmpty(value string) bool {
+	return value != "" && strings.TrimSpace(value) == value
 }
 
 // ParseTargets decodes the AL_BENCHMARK_DISPATCH_TARGETS array exported by the gate.

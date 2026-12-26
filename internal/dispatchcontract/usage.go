@@ -8,17 +8,13 @@ import (
 	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
-// CodexEvent is one record in a Codex session rollout.
+// CodexEvent is the shared rollout record decoded during Codex usage scans.
 type CodexEvent struct {
 	Type    string `json:"type"`
 	Payload struct {
-		ID     string                   `json:"id"`
-		Source any                      `json:"source"`
 		TurnID string                   `json:"turn_id"`
 		Model  string                   `json:"model"`
 		Type   string                   `json:"type"`
-		Name   string                   `json:"name"`
-		Item   json.RawMessage          `json:"item"`
 		Info   *pricing.CodexTokenCount `json:"info"`
 	} `json:"payload"`
 }
@@ -58,15 +54,13 @@ func (s *CodexScanner) Event() (CodexEvent, error) {
 // ACPStopReasonEndTurn identifies a successfully completed ACP turn.
 const ACPStopReasonEndTurn = "end_turn"
 
-// ACPPromptResult shares the usage locations and stop reason. Live dispatch
-// defers decoding usage to tolerate malformed telemetry, while billing decodes
-// both payloads strictly, including historical Antigravity counters.
+// ACPPromptResult holds the stop reason and usage locations shared by live ACP
+// dispatch and benchmark billing. Live dispatch uses json.RawMessage to
+// tolerate malformed telemetry; billing uses pricing.ACPUsage.
 type ACPPromptResult[Usage any] struct {
-	SessionID  string `json:"sessionId"`
 	StopReason string `json:"stopReason"`
 	Usage      Usage  `json:"usage"`
 	Meta       struct {
-		SessionID string `json:"sessionId"`
-		Usage     Usage  `json:"usage"`
+		Usage Usage `json:"usage"`
 	} `json:"_meta"`
 }

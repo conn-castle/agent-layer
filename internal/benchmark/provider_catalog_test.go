@@ -512,22 +512,24 @@ func TestGrokStreamCostRejectsInvalidReportedTotalAndSupportsLegacyFallback(t *t
 		t.Fatalf("legacy Grok token-pricing fallback = %#v", cost)
 	}
 
-	// Billing uses complete provider metadata even when direct usage is partial.
+	// Billing uses complete provider metadata even when direct usage is partial
+	// or _meta.usage carries unrelated legacy-named extension fields.
 	for _, tc := range []struct {
-		direct, ticks string
+		direct, extra string
+		wantReported  bool
 		want          float64
 	}{
-		{`{"inputTokens":90,"outputTokens":10,"cachedReadTokens":0,"cacheCreationTokens":0}`, `,"costUsdTicks":500000000`, .05},
-		{`{"inputTokens":90}`, "", (40*2 + 80*0.3 + 30*6) / 1e6},
-		{`{}`, "", (40*2 + 80*0.3 + 30*6) / 1e6},
-		{`null`, "", (40*2 + 80*0.3 + 30*6) / 1e6},
+		{`{"inputTokens":90,"outputTokens":10,"cachedReadTokens":0,"cacheCreationTokens":0}`, `,"costUsdTicks":500000000`, true, .05},
+		{`{"inputTokens":90}`, "", false, (40*2 + 80*0.3 + 30*6) / 1e6},
+		{`{}`, `,"input_tokens":"120"`, false, (40*2 + 80*0.3 + 30*6) / 1e6},
+		{`null`, "", false, (40*2 + 80*0.3 + 30*6) / 1e6},
 	} {
 		stream := `{"jsonrpc":"2.0","result":{"sessionId":"coordinator","stopReason":"end_turn","usage":` + tc.direct +
-			`,"_meta":{"usage":{"inputTokens":120,"outputTokens":30,"cachedReadTokens":80,"cacheCreationTokens":0,"reasoningTokens":10` + tc.ticks + `}}}}`
+			`,"_meta":{"usage":{"inputTokens":120,"outputTokens":30,"cachedReadTokens":80,"cacheCreationTokens":0,"reasoningTokens":10` + tc.extra + `}}}}`
 		require.NoError(t, os.WriteFile(path, []byte(stream), 0o600))
 		cost, err := streamProviderAttemptCost(stage, adapterGrok, modelGrok45)
 		require.NoError(t, err)
-		require.Equal(t, tc.ticks != "", cost.providerReported)
+		require.Equal(t, tc.wantReported, cost.providerReported)
 		require.InDelta(t, tc.want, cost.total.Minimum, 1e-12)
 		require.InDelta(t, tc.want, cost.total.Maximum, 1e-12)
 	}

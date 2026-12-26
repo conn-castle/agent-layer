@@ -229,10 +229,17 @@ func TestDispatchACPUsageSurvivesMalformedTelemetryAndFailure(t *testing.T) {
 		require.Nil(t, dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted))
 	}
 
+	// Non-string unused sessionId fields in a prompt result must not fail live dispatch.
+	nonStringSession := acpUsageStub("gemini-4-neon-low", acpPromptUsage, `"sessionId":123,"_meta":{"sessionId":{"nested":true}},`+acpPromptUsage)
+	req, session := runUsageFixture(t, AgentAntigravity, "agy", nonStringSession, "")
+	usage := dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted)
+	require.NotNil(t, usage)
+	require.Equal(t, new(1), usage.InputTokens)
+
 	// An unpriced model keeps its token counts without a cost.
 	stopped := acpUsageStub("unpriced-test-model", `"stopReason":"end_turn"`, `"stopReason":"max_tokens"`)
-	req, session := runUsageFixture(t, AgentAntigravity, "agy", stopped, "max_tokens")
-	usage := dispatchUsage(t, req.Root, session.RunID, dispatchStateFailed)
+	req, session = runUsageFixture(t, AgentAntigravity, "agy", stopped, "max_tokens")
+	usage = dispatchUsage(t, req.Root, session.RunID, dispatchStateFailed)
 	require.Equal(t, "unpriced-test-model", usage.Model)
 	require.Equal(t, new(1), usage.InputTokens)
 	require.Equal(t, new(2), usage.OutputTokens)

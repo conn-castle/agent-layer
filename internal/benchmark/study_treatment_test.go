@@ -462,6 +462,7 @@ gate.main()
 		_, err = dispatchcontract.ParseTargets(raw)
 		require.Error(t, err, raw)
 	}
+	require.False(t, TreatmentDispatchTarget{Agent: " codex ", Model: "gpt-5", ReasoningEffort: "low"}.Complete())
 }
 
 func TestStudyTreatmentBundleConfigOnlyStagesRuntimeWithoutWorkflow(t *testing.T) {

@@ -1115,15 +1115,6 @@ func parseStreamProviderUsage(path, provider string) (string, []pricing.StreamUs
 	return id, usage, cost, err
 }
 
-// Historical Antigravity results use snake_case in the same usage object as ACP.
-type streamResultUsage struct {
-	pricing.ACPUsage
-	InputTokens     *int `json:"input_tokens"`
-	OutputTokens    *int `json:"output_tokens"`
-	ThinkingTokens  *int `json:"thinking_tokens"`
-	CacheReadTokens *int `json:"cache_read_tokens"`
-}
-
 func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID string) (string, []pricing.StreamUsage, *float64, bool, error) {
 	file, err := os.Open(path) // #nosec G304 -- path is discovered inside the restricted stage.
 	if err != nil {
@@ -1151,32 +1142,45 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 			StopReason     string              `json:"stopReason"`
 			TotalCostUSD   *float64            `json:"total_cost_usd"`
 			Usage          pricing.StreamUsage `json:"usage"`
-			Result         struct {
-				dispatchcontract.ACPPromptResult[streamResultUsage]
-				ConversationID string `json:"conversation_id"`
-				Status         string `json:"status"`
-			} `json:"result"`
+			Result         json.RawMessage     `json:"result"`
 		}
 		if err := json.Unmarshal(line, &event); err != nil {
 			return "", nil, nil, false, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
 		}
 		if event.JSONRPC == "2.0" {
 			isACP = true
-			if event.Result.SessionID != "" && id == "" {
-				id = event.Result.SessionID
+			var acpResult struct {
+				dispatchcontract.ACPPromptResult[pricing.ACPUsage]
+				SessionID string `json:"sessionId"`
 			}
-			if event.Result.Meta.SessionID != "" && id == "" {
-				id = event.Result.Meta.SessionID
+			if len(event.Result) > 0 {
+				if err := json.Unmarshal(event.Result, &acpResult); err != nil {
+					return "", nil, nil, true, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
+				}
+				if id == "" {
+					id = acpResult.SessionID
+				}
+				if id == "" {
+					var meta struct {
+						Meta struct {
+							SessionID string `json:"sessionId"`
+						} `json:"_meta"`
+					}
+					if err := json.Unmarshal(event.Result, &meta); err != nil {
+						return "", nil, nil, true, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
+					}
+					id = meta.Meta.SessionID
+				}
 			}
-			if event.Result.StopReason != "" {
-				if event.Result.StopReason != dispatchcontract.ACPStopReasonEndTurn {
-					return "", nil, nil, true, fmt.Errorf("%s usage %s ended with %q", provider, filepath.Base(path), event.Result.StopReason)
+			if acpResult.StopReason != "" {
+				if acpResult.StopReason != dispatchcontract.ACPStopReasonEndTurn {
+					return "", nil, nil, true, fmt.Errorf("%s usage %s ended with %q", provider, filepath.Base(path), acpResult.StopReason)
 				}
 				terminals++
 				// Provider billing metadata takes precedence over direct usage.
-				acp := event.Result.Meta.Usage.ACPUsage
+				acp := acpResult.Meta.Usage
 				if acp.InputTokens == nil {
-					acp = event.Result.Usage.ACPUsage
+					acp = acpResult.Usage
 				}
 				if acp.InputTokens != nil {
 					usage = append(usage, acp.StreamUsage(provider))
@@ -1208,12 +1212,27 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 			}
 		case adapterAntigravity:
 			if event.Event == "result" {
-				terminals++
-				id = event.Result.ConversationID
-				if event.Result.Status != "SUCCESS" {
-					return "", nil, nil, false, fmt.Errorf("antigravity usage %s ended with %q", filepath.Base(path), event.Result.Status)
+				var legacyResult struct {
+					ConversationID string `json:"conversation_id"`
+					Status         string `json:"status"`
+					Usage          struct {
+						InputTokens     *int `json:"input_tokens"`
+						OutputTokens    *int `json:"output_tokens"`
+						ThinkingTokens  *int `json:"thinking_tokens"`
+						CacheReadTokens *int `json:"cache_read_tokens"`
+					} `json:"usage"`
 				}
-				legacy := event.Result.Usage
+				if len(event.Result) > 0 {
+					if err := json.Unmarshal(event.Result, &legacyResult); err != nil {
+						return "", nil, nil, false, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
+					}
+				}
+				terminals++
+				id = legacyResult.ConversationID
+				if legacyResult.Status != "SUCCESS" {
+					return "", nil, nil, false, fmt.Errorf("antigravity usage %s ended with %q", filepath.Base(path), legacyResult.Status)
+				}
+				legacy := legacyResult.Usage
 				usage = append(usage, pricing.StreamUsage{
 					InputTokens:            legacy.InputTokens,
 					OutputTokens:           legacy.OutputTokens,
@@ -1417,17 +1436,28 @@ func parseCodexSessionCost(path string, table pricing.Table) (codexSessionUsage,
 			}
 			return codexSessionUsage{}, fmt.Errorf("decode codex session %s: %w", filepath.Base(path), err)
 		}
-		if codexEventUsedWebSearch(event.Type, event.Payload.Type, event.Payload.Name, event.Payload.Item) {
+		if codexEventUsedWebSearch(event.Type, event.Payload.Type, scanner.Bytes()) {
 			result.usedWebSearch = true
 		}
-		if event.Type == "session_meta" && result.id == "" {
-			result.id = event.Payload.ID
-			source, _ := event.Payload.Source.(map[string]any)
-			subagent, _ := source["subagent"].(map[string]any)
-			if raw, ok := subagent["thread_spawn"]; ok {
-				result.isChild, result.isNativeSubagent = true, true
-				spawn, _ := raw.(map[string]any)
-				result.parentThreadID, _ = spawn["parent_thread_id"].(string)
+		if event.Type == "session_meta" {
+			var meta struct {
+				Payload struct {
+					ID     string `json:"id"`
+					Source any    `json:"source"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(scanner.Bytes(), &meta); err != nil {
+				return codexSessionUsage{}, fmt.Errorf("decode codex session %s: %w", filepath.Base(path), err)
+			}
+			if result.id == "" {
+				result.id = meta.Payload.ID
+				source, _ := meta.Payload.Source.(map[string]any)
+				subagent, _ := source["subagent"].(map[string]any)
+				if raw, ok := subagent["thread_spawn"]; ok {
+					result.isChild, result.isNativeSubagent = true, true
+					spawn, _ := raw.(map[string]any)
+					result.parentThreadID, _ = spawn["parent_thread_id"].(string)
+				}
 			}
 		}
 		count := event.TokenCount()
@@ -1462,28 +1492,38 @@ const codexWebSearchToolName = "web_search"
 // codexEventUsedWebSearch detects recorded server-side Codex web search tool
 // executions across direct Responses API items, function/custom tool calls, and
 // completed web.search extension items (emitted for code-mode tools.web__run).
-func codexEventUsedWebSearch(eventType, payloadType, toolName string, rawItem json.RawMessage) bool {
+func codexEventUsedWebSearch(eventType, payloadType string, rawLine []byte) bool {
 	switch eventType {
 	case "response_item":
 		switch payloadType {
 		case "web_search_call", codexWebSearchToolName:
 			return true
 		case "function_call", "custom_tool_call":
-			return toolName == codexWebSearchToolName || strings.HasPrefix(toolName, "web__")
+			var call struct {
+				Payload struct {
+					Name string `json:"name"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(rawLine, &call) == nil {
+				return call.Payload.Name == codexWebSearchToolName || strings.HasPrefix(call.Payload.Name, "web__")
+			}
 		}
 	case "event_msg":
 		switch payloadType {
 		case "web_search_begin", "web_search_end":
 			return true
 		case "item_completed":
-			if len(rawItem) > 0 {
-				var item struct {
-					Type string `json:"type"`
-					Kind string `json:"kind"`
-				}
-				if json.Unmarshal(rawItem, &item) == nil {
-					return item.Type == codexWebSearchToolName || (item.Type == "Extension" && item.Kind == "web.search")
-				}
+			var completed struct {
+				Payload struct {
+					Item struct {
+						Type string `json:"type"`
+						Kind string `json:"kind"`
+					} `json:"item"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(rawLine, &completed) == nil {
+				item := completed.Payload.Item
+				return item.Type == codexWebSearchToolName || (item.Type == "Extension" && item.Kind == "web.search")
 			}
 		}
 	}
