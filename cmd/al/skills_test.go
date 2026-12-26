@@ -341,10 +341,16 @@ func TestConfirmSkillsMutationStopsOnCancellation(t *testing.T) {
 	isTerminal = func() bool { return true }
 
 	const prompt = "Apply import change?"
-	for _, newCmd := range []func() *cobra.Command{newSkillsCmd, newInstructionsCmd} {
+	for _, tc := range []struct {
+		newCmd func() *cobra.Command
+		spec   importCommandSpec
+	}{
+		{newCmd: newSkillsCmd, spec: skillsCommandSpec},
+		{newCmd: newInstructionsCmd, spec: instructionsCommandSpec},
+	} {
 		for _, buffered := range []bool{false, true} {
 			ctx, cancel := context.WithCancel(context.Background())
-			cmd := newCmd()
+			cmd := tc.newCmd()
 			cmd.SetContext(ctx)
 			prompted := make(chan struct{}, 1)
 			var input io.Reader = strings.NewReader("yes\n")
@@ -364,7 +370,7 @@ func TestConfirmSkillsMutationStopsOnCancellation(t *testing.T) {
 			cmd.SetIn(input)
 
 			done := make(chan error, 1)
-			go func() { done <- confirmSkillsMutation(cmd, "add", prompt, false) }()
+			go func() { done <- confirmSkillsMutation(cmd, tc.spec, "add", prompt, false) }()
 			if !buffered {
 				select {
 				case <-prompted:
@@ -434,7 +440,7 @@ func TestFinishSkillsOperationExitsNonZeroOnPartialFailure(t *testing.T) {
 		{Name: "alpha", Outcome: skillimport.OutcomeImported},
 		{Name: "beta", Outcome: skillimport.OutcomeFailed, Err: errors.New("merge conflict")},
 	}}
-	err := finishSkillsOperation(cmd, "pull", report, nil)
+	err := finishSkillsOperation(cmd, instructionsCommandSpec, "pull", report, nil)
 
 	var silent *SilentExitError
 	if !errors.As(err, &silent) || silent.Code != 1 {
@@ -455,13 +461,13 @@ func TestFinishSkillsOperationExitsNonZeroOnPartialFailure(t *testing.T) {
 // error rather than a silent exit.
 func TestFinishSkillsOperationReturnsSetupFailuresDirectly(t *testing.T) {
 	t.Parallel()
-	cmd := newSkillsPullCmd()
+	cmd := newImportPullCmd(skillsCommandSpec)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
 
 	setupErr := errors.New("orphan imported directory")
-	if err := finishSkillsOperation(cmd, "pull", &skillimport.Report{}, setupErr); !errors.Is(err, setupErr) {
+	if err := finishSkillsOperation(cmd, skillsCommandSpec, "pull", &skillimport.Report{}, setupErr); !errors.Is(err, setupErr) {
 		t.Fatalf("error = %v, want the setup failure", err)
 	}
 	if out.Len() != 0 {
@@ -469,7 +475,7 @@ func TestFinishSkillsOperationReturnsSetupFailuresDirectly(t *testing.T) {
 	}
 
 	success := &skillimport.Report{Skills: []skillimport.SkillResult{{Name: "alpha", Outcome: skillimport.OutcomeImported}}}
-	if err := finishSkillsOperation(cmd, "pull", success, nil); err != nil {
+	if err := finishSkillsOperation(cmd, skillsCommandSpec, "pull", success, nil); err != nil {
 		t.Fatalf("a successful operation returned %v", err)
 	}
 }
@@ -486,8 +492,34 @@ func TestInstructionsCommandRequiresOrderAndAcceptsZero(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if len(newInstructionsCmd().Commands()) != len(newSkillsCmd().Commands()) {
+	instCmd := newInstructionsCmd()
+	if len(instCmd.Commands()) != len(newSkillsCmd().Commands()) {
 		t.Fatal("instruction command parity lost")
+	}
+	if strings.Contains(instCmd.Short, "Agent Instruction") || !strings.Contains(instCmd.Short, "instruction") {
+		t.Fatalf("instructions short description = %q", instCmd.Short)
+	}
+	for _, tc := range []struct {
+		sub, want, forbid string
+	}{
+		{"add", "add <repository> <path.md>", "Agent Instruction"},
+		{"remove", "order block", "adopt"},
+		{"pull", "skill-conflicts/<name>/", "'al skills resolve'"},
+		{"reset", "instruction filename", "wildcard"},
+		{"resolve", "'al instructions push'", "'al skills"},
+		{"push", "'al instructions resolve'", "'al skills"},
+	} {
+		sub, _, err := instCmd.Find([]string{tc.sub})
+		if err != nil {
+			t.Fatalf("find instructions %s: %v", tc.sub, err)
+		}
+		combined := sub.Use + "\n" + sub.Short + "\n" + sub.Long
+		if !strings.Contains(combined, tc.want) {
+			t.Fatalf("instructions %s help missing %q:\n%s", tc.sub, tc.want, combined)
+		}
+		if strings.Contains(combined, tc.forbid) {
+			t.Fatalf("instructions %s help unexpectedly contains %q:\n%s", tc.sub, tc.forbid, combined)
+		}
 	}
 	run := func(args ...string) (string, error) {
 		cmd := newRootCmd()

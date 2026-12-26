@@ -191,9 +191,10 @@ func parse(data []byte, source string, instructions bool) (*File, error) {
 		return nil, fmt.Errorf("%w: %s: unsupported schema version %d (this Agent Layer supports %d through %d)", ErrMalformed, source, file.Version, firstReadableVersion, Version)
 	}
 	if file.Version < Version {
+		field := entryListField(instructions)
 		for i, entry := range file.Skills {
 			if entry.Publication != nil {
-				return nil, fmt.Errorf("%w: %s: skills[%d]: publication requires schema version %d", ErrMalformed, source, i, Version)
+				return nil, fmt.Errorf("%w: %s: %s[%d]: publication requires schema version %d", ErrMalformed, source, field, i, Version)
 			}
 		}
 	}
@@ -211,15 +212,17 @@ func parse(data []byte, source string, instructions bool) (*File, error) {
 // comparisons. Anything that would make one of those unsafe or meaningless is
 // malformed state, so it fails loudly here instead of being trusted later.
 func validate(file *File, source string) error {
+	field := entryListField(file.instructions)
+	noun := entryNoun(file.instructions)
 	names := make(map[string]int, len(file.Skills))
 	pathsByRepository := make(map[string][]string, len(file.Skills))
 	for i, entry := range file.Skills {
 		if err := validateEntry(entry, file.instructions); err != nil {
-			return fmt.Errorf("%w: %s: skills[%d]: %w", ErrMalformed, source, i, err)
+			return fmt.Errorf("%w: %s: %s[%d]: %w", ErrMalformed, source, field, i, err)
 		}
 		key := skilltree.NormalizeName(entry.Name)
 		if first, duplicate := names[key]; duplicate {
-			return fmt.Errorf("%w: %s: skills[%d]: skill name %q is already recorded by skills[%d]", ErrMalformed, source, i, entry.Name, first)
+			return fmt.Errorf("%w: %s: %s[%d]: %s name %q is already recorded by %s[%d]", ErrMalformed, source, field, i, noun, entry.Name, field, first)
 		}
 		names[key] = i
 		pathsByRepository[entry.Repository] = append(pathsByRepository[entry.Repository], entry.SelectedPath)
@@ -645,7 +648,8 @@ func (f *File) Marshal() ([]byte, error) {
 	if document.Skills == nil {
 		document.Skills = []Entry{}
 	}
-	if err := validate(&document, "skill lock"); err != nil {
+	label := lockLabel(f.instructions)
+	if err := validate(&document, label); err != nil {
 		return nil, err
 	}
 	var value any = document
@@ -657,9 +661,30 @@ func (f *File) Marshal() ([]byte, error) {
 	}
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
-		return nil, fmt.Errorf("failed to encode skill lock: %w", err)
+		return nil, fmt.Errorf("failed to encode %s: %w", label, err)
 	}
 	return append(data, '\n'), nil
+}
+
+func entryListField(instructions bool) string {
+	if instructions {
+		return "instructions"
+	}
+	return "skills"
+}
+
+func entryNoun(instructions bool) string {
+	if instructions {
+		return "instruction"
+	}
+	return "skill"
+}
+
+func lockLabel(instructions bool) string {
+	if instructions {
+		return "instruction lock"
+	}
+	return "skill lock"
 }
 
 // Save writes the lock document to path atomically.

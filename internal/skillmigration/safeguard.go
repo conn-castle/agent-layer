@@ -131,6 +131,9 @@ func CheckVersionLocked(root, target string) error {
 func CheckVersion(ctx context.Context, root, target string) error {
 	// A capable target must receive its own recovery evidence, including schemas
 	// this reader does not yet understand. Install/rollback still use WithRecoveredContext.
+	if version.IsDev(target) {
+		return nil
+	}
 	cmp, err := version.Compare(target, MinimumCLI)
 	if err != nil {
 		return err

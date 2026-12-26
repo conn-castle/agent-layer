@@ -496,6 +496,7 @@ use.
 	SkillsPushBranchFlag     = "Destination branch, required when --write=branch"
 	SkillsAllFlag            = "Expand the summary into one entry per resolved skill and exclusion"
 	SkillsYesFlag            = "Confirm the mutation without prompting"
+	SkillsUserConfigFlag     = "Manage machine-level User Config ($XDG_CONFIG_HOME/agent-layer/) instead of the current repository"
 	SkillsAddConfirmFmt      = "Import selectors %s from %s and update project configuration?"
 	SkillsRemoveConfirmFmt   = "Remove selector %s from %s and update project configuration?"
 	SkillsResetConfirmFmt    = "Permanently discard local edits to imported skill %q?"
@@ -506,4 +507,110 @@ use.
 
 	// SkillsOperationFailedFmt reports a failed or partially failed operation.
 	SkillsOperationFailedFmt = "al skills %s did not complete successfully"
+)
+
+// Instruction import command messages.
+const (
+	// InstructionsUse is the instructions command name.
+	InstructionsUse   = "instructions"
+	InstructionsShort = "Manage Git-backed instruction imports"
+	InstructionsLong  = "Manage Git-backed regular Markdown instructions using the skills lifecycle. Each import selects one exact file and declares a globally unique numeric order. Local files remain in .agent-layer/instructions; imports live in .agent-layer/instructions-imported. Pass --user-config to manage machine-level User Config. Sync and status are offline."
+
+	InstructionsAddUse    = "add <repository> <path.md>"
+	InstructionsAddShort  = "Import an instruction from a Git repository"
+	InstructionsAddLong   = "Import one exact regular Markdown file. --order is required and must be nonnegative and globally unique across imported and local instructions; zero and gaps are valid. Wildcards and exclusions are unsupported. Uses the skills ref, tracking, write and push defaults."
+	InstructionsOrderFlag = "Required nonnegative instruction order; zero is valid"
+
+	InstructionsRemoveUse   = "remove <repository> <path.md>"
+	InstructionsRemoveShort = "Remove one configured instruction import"
+	InstructionsRemoveLong  = "Remove one exact instruction import and its order block. Local modifications block removal; inspect diff and explicitly reset first when needed. Local-only instructions remain untouched."
+
+	InstructionsStatusUse   = "status"
+	InstructionsStatusShort = "Report local imported-instruction state"
+	InstructionsStatusLong  = "Inspect instruction imports and conflicts offline, without fetching or changing files. --all includes clean imports."
+	InstructionsAllFlag     = "Expand the summary into one entry per resolved instruction"
+
+	InstructionsDiffUse   = "diff <name>"
+	InstructionsDiffShort = "Show a Git diff between two live instruction sides"
+	InstructionsDiffLong  = `Compare two live sides of one imported instruction and print an ordinary Git
+unified diff.
+
+Supported sides are base (the locked source tree), local (the live imported
+tree), upstream (the current configured source target), and destination (the
+current configured push destination tree). Defaults are local to upstream.
+Fetch runs only for sides that require it. Identical trees produce no output.
+For a pinned import, upstream is the current ref tip even though ordinary pull
+does not follow that tip until the configured ref changes.
+
+The destination side requires a writable import whose configured branch exists.
+An absent instruction path on that branch is treated as an empty tree.`
+
+	InstructionsPullUse   = "pull"
+	InstructionsPullShort = "Fetch and reconcile configured instruction sources"
+	InstructionsPullLong  = `Fetch every configured source, reconcile it with local content, update recorded
+state, and project the results.
+
+Tracked imports advance to current source targets. Pinned imports stay at
+their locked commits unless the configured ref itself changed. Local edits are
+merged against the locked upstream tree and are never overwritten. A conflict
+leaves a Git workspace under ` + projectpaths.Worktrees + `/skill-conflicts/<name>/ for
+'al instructions resolve'; it fails only that instruction.
+
+'al instructions pull' never commits or pushes upstream.`
+
+	InstructionsResolveUse   = "resolve <name>"
+	InstructionsResolveShort = "Finish a conflicted instruction pull or push"
+	InstructionsResolveLong  = `Apply the staged Git index of a conflict workspace left by a conflicted
+'al instructions pull' or 'al instructions push'.
+
+Resolve the merge with ordinary git commands in the workspace path printed by
+the failed operation, git add the result, then run this command with the exact
+instruction filename. Resolve uses the staged index only: unmerged or unstaged
+tracked changes are refused, and untracked mergetool files are ignored. It
+validates the file and that recorded lock and configuration still match.
+
+A pull resolution applies the staged file and advances the recorded upstream
+lock. A push resolution applies the staged file locally and records the
+destination head that was reconciled as the publication checkpoint without
+moving the source lock; rerun 'al instructions push' afterwards. Successful
+resolve removes the workspace and projects the imported instruction. It does
+not fetch, prompt, commit, or push.`
+
+	InstructionsResetUse   = "reset <name>"
+	InstructionsResetShort = "Discard one imported instruction's local edits"
+	InstructionsResetLong  = `Permanently discard one imported instruction's local edits and replace its file
+and lock entry with the current configured upstream version.
+
+Exactly one imported instruction filename is required. Reset does not retire
+other instructions, inspect version-control status, or create a commit, stash,
+copy, or backup. Preserve any edits you want to keep yourself before running
+this command. A pinned branch is deliberately repinned to its current resolved
+commit; ordinary pull leaves that new pin fixed. The command prompts before
+discarding edits; pass --yes for non-interactive use.`
+
+	InstructionsPushUse   = "push"
+	InstructionsPushShort = "Contribute local instruction changes to configured destinations"
+	InstructionsPushLong  = `Publish local imported-instruction changes to each block's configured write
+destination.
+
+Blocks with write_policy = "none" (the default) are skipped. Changes for one
+destination repository and branch are committed and pushed together. Agent
+Layer never force-pushes, never generates a branch name, and never falls back
+to another destination or mode. A destination merge conflict leaves the same
+kind of Git workspace as pull; finish it with 'al instructions resolve' and
+rerun push. The command prompts before publishing; pass --yes for
+non-interactive use.
+
+'al instructions push' never pulls first.`
+
+	InstructionsAddConfirmFmt    = "Import instruction %s from %s and update project configuration?"
+	InstructionsRemoveConfirmFmt = "Remove instruction %s from %s and update project configuration?"
+	InstructionsResetConfirmFmt  = "Permanently discard local edits to imported instruction %q?"
+	InstructionsPushConfirm      = "Publish local changes to every configured writable instruction destination?"
+
+	InstructionsNonInteractiveRequiresYesFmt = "al instructions %s requires --yes outside a terminal"
+	InstructionsConfirmationDeclinedFmt      = "al instructions %s confirmation declined"
+
+	// InstructionsOperationFailedFmt reports a failed or partially failed operation.
+	InstructionsOperationFailedFmt = "al instructions %s did not complete successfully"
 )

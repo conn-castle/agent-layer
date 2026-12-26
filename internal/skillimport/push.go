@@ -71,8 +71,9 @@ func (s *Service) Push(ctx context.Context) (*Report, error) {
 }
 
 func (s *Service) pushLocked(ctx context.Context, st *state, report *Report) error {
-	writable := make([]config.SkillImport, 0, len(st.cfg.Skills.Imports))
-	for _, block := range st.cfg.Skills.Imports {
+	blocks := st.importBlocks()
+	writable := make([]config.SkillImport, 0, len(blocks))
+	for _, block := range blocks {
 		if block.WriteEnabled() {
 			writable = append(writable, block)
 		}
@@ -93,7 +94,7 @@ func (s *Service) pushLocked(ctx context.Context, st *state, report *Report) err
 
 	for index, block := range writable {
 		repository := config.NormalizeSkillRepository(block.Repository)
-		entries := selectedPushEntries(report, block, st.entriesForBlock(st.lock.Skills, block))
+		entries := selectedPushEntries(st, report, block, st.entriesForBlock(st.lock.Skills, block))
 		if len(entries) == 0 {
 			continue
 		}
@@ -194,7 +195,7 @@ func (s *Service) pushLocked(ctx context.Context, st *state, report *Report) err
 // stop sharing. Pull applies its retirement rules instead. Excluded entries
 // are filtered before any block-level step so they cannot block the block,
 // trigger a source freshness check, or decide its destination grouping.
-func selectedPushEntries(report *Report, block config.SkillImport, entries []skilllock.Entry) []skilllock.Entry {
+func selectedPushEntries(st *state, report *Report, block config.SkillImport, entries []skilllock.Entry) []skilllock.Entry {
 	selected := make([]skilllock.Entry, 0, len(entries))
 	for _, entry := range entries {
 		if _, ok := selectingPositiveSelector(block, entry.SelectedPath); ok {
@@ -202,7 +203,7 @@ func selectedPushEntries(report *Report, block config.SkillImport, entries []ski
 			continue
 		}
 		result := entryResult(entry, OutcomeSkipped)
-		result.Detail = "no longer selected by its import block; run 'al " + importKind(block.ExactFile) + " pull' to apply retirement rules"
+		result.Detail = "no longer selected by its import block; run '" + st.commandHint("pull") + "' to apply retirement rules"
 		report.Add(result)
 	}
 	return selected

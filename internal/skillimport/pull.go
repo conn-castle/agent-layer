@@ -29,14 +29,15 @@ func (s *Service) pullLocked(ctx context.Context, st *state, report *Report) err
 	txn := newTransaction(pathSetFor(st), st.lock)
 	adoptMissingImports(st, txn, report)
 
-	if len(st.cfg.Skills.Imports) > 0 {
+	blocks := st.importBlocks()
+	if len(blocks) > 0 {
 		runner, workRoot, cleanup, err := s.gitWorkspace(st, "pull")
 		if err != nil {
 			return err
 		}
 		defer cleanup()
 
-		for index, block := range st.cfg.Skills.Imports {
+		for index, block := range blocks {
 			s.pullBlock(ctx, runner, workRoot, st, txn, index, block, report)
 		}
 	}
@@ -441,12 +442,12 @@ func failOnOrphans(st *state) error {
 	for _, name := range orphans {
 		paths = append(paths, st.displayPath(st.skill(name).Dir))
 	}
-	if st.instructions {
+	if st.scope.instructions {
 		return fmt.Errorf("imported instruction files have no entry in %s: %s; restore verified config and lock ownership, or move them into %s and declare [[instructions.local]] with unique orders",
-			st.displayPath(st.paths.SkillsLockPath), strings.Join(paths, ", "), st.displayPath(st.paths.SkillsDir))
+			st.displayPath(st.lockPath()), strings.Join(paths, ", "), st.displayPath(st.localDir()))
 	}
 	return fmt.Errorf("imported skill directories have no entry in %s: %s; move each one into %s to adopt it as user-managed, or delete it",
-		st.displayPath(st.paths.SkillsLockPath), strings.Join(paths, ", "), st.displayPath(st.paths.SkillsDir))
+		st.displayPath(st.lockPath()), strings.Join(paths, ", "), st.displayPath(st.localDir()))
 }
 
 // describeConflicts renders a deterministic conflict list.
@@ -460,11 +461,5 @@ func describeConflicts(conflicts []skilltree.Conflict) string {
 
 // pathSetFor extracts the paths a transaction writes.
 func pathSetFor(st *state) pathSet {
-	return pathSet{
-		ConfigPath:        st.paths.ConfigPath,
-		SkillsLockPath:    st.paths.SkillsLockPath,
-		ImportedSkillsDir: st.paths.ImportedSkillsDir,
-		LocalSkillsDir:    st.paths.SkillsDir,
-		ExactFiles:        st.instructions,
-	}
+	return st.targets()
 }

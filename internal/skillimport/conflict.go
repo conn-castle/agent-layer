@@ -56,7 +56,7 @@ func (s *Service) Resolve(ctx context.Context, name string) (*Report, error) {
 		if err != nil {
 			return err
 		}
-		if _, err := skilltree.ValidateNode(tree, entry.SelectedPath, st.instructions); err != nil {
+		if _, err := skilltree.ValidateNode(tree, entry.SelectedPath, st.scope.instructions); err != nil {
 			return fmt.Errorf("resolved tree is not a valid skill: %w", err)
 		}
 
@@ -105,7 +105,7 @@ func (st *state) conflictRetryCommand(kind string) string {
 }
 
 func conflictWorkspaceForState(st *state, name string) (string, error) {
-	if st.userConfig {
+	if st.scope.userConfig {
 		if err := skilltree.ValidateRelativePath(name); err != nil {
 			return "", fmt.Errorf("invalid skill name %q: %w", name, err)
 		}

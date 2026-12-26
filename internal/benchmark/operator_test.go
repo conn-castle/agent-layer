@@ -895,7 +895,7 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "gitignore.block"), []byte("/.agents/\n/.claude/\n"), 0o600))
 	require.NoError(t, os.WriteFile(config.DefaultPaths(repo).ConfigPath, []byte(scaffoldConfig("codex", "gpt-5.6-luna", "")+"\n[[instructions.local]]\nselectors = [\"style.md\"]\norder = 40\n"), 0o600))
 	order := 10
-	_, err := skillimport.NewInstructionsSourceOnly(repo).Add(context.Background(), skillimport.AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"instructions/rules.md"}, Order: &order})
+	_, err := skillimport.NewInstructions(repo).Add(context.Background(), skillimport.AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"instructions/rules.md"}, Order: &order})
 	require.NoError(t, err)
 
 	// Run an ordinary composed sync with an active User Config skill and instruction

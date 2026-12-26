@@ -36,7 +36,7 @@ func catalogMember(st *state, repository, selector string) CatalogMember {
 	member := CatalogMember{Name: name}
 	_, localPresent := st.userSkills[collisionName(name)]
 	member.Local = localPresent
-	for _, block := range st.cfg.Skills.Imports {
+	for _, block := range st.importBlocks() {
 		if config.NormalizeSkillRepository(block.Repository) != config.NormalizeSkillRepository(repository) {
 			continue
 		}

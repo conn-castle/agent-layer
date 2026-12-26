@@ -88,11 +88,11 @@ func TestUpgradeConversionMatchesFreshSetupImports(t *testing.T) {
 
 	fresh := t.TempDir()
 	require.NoError(t, install.Run(fresh, install.Options{System: install.RealSystem{}, PinVersion: "1.1.0"}))
-	_, err := NewSourceOnly(fresh).Add(t.Context(), AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"skills/development/implement", "skills/development/ship-pr"}})
+	_, err := newSourceOnly(fresh, false).Add(t.Context(), AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"skills/development/implement", "skills/development/ship-pr"}})
 	require.NoError(t, err)
 	for i, name := range []string{"rules.md", "memory.md"} {
 		order := i * 10
-		_, err := NewInstructionsSourceOnly(fresh).Add(t.Context(), AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"instructions/" + name}, Order: &order})
+		_, err := newSourceOnly(fresh, true).Add(t.Context(), AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"instructions/" + name}, Order: &order})
 		require.NoError(t, err)
 	}
 	converted, err := config.LoadConfigFS(os.DirFS(root), root, config.DefaultPaths(root).ConfigPath)

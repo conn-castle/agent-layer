@@ -27,7 +27,7 @@ func instructionAddConfig(st *state, opts AddOptions, block config.SkillImport) 
 		return config.AddInstructionImport(content, block, opts.Order)
 	}
 	if old != "" {
-		source := filepath.Join(st.paths.InstructionsDir, old)
+		source := filepath.Join(st.localDir(), old)
 		if _, err := os.Lstat(source); err == nil {
 			return "", fmt.Errorf(messages.LegacyInstructionConflictFmt, source)
 		} else if !os.IsNotExist(err) {
