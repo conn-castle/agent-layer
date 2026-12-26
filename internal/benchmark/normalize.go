@@ -1234,11 +1234,11 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 					return "", nil, nil, true, fmt.Errorf("%s usage %s ended with %q", provider, filepath.Base(path), acpResult.StopReason)
 				}
 				terminals++
-				acp, hasUsage, err := acpResult.ParseUsage()
+				acp, hasUsage, err := acpResult.ParseMetaPreferredUsage()
 				if err != nil {
 					return "", nil, nil, true, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
 				}
-				if hasUsage && acp.InputTokens != nil {
+				if hasUsage {
 					usage = append(usage, acp.StreamUsage(provider))
 					if cost := acp.ReportedCost(); cost != nil {
 						reportedCost = cost

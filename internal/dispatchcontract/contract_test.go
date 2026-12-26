@@ -89,26 +89,42 @@ func TestScanCodexRolloutFileAndACPPromptResult(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		raw     string
-		wantHas bool
-		wantIn  int
-		wantErr bool
+		raw           string
+		wantDirectHas bool
+		wantDirectIn  *int
+		wantDirectErr bool
+		wantMetaHas   bool
+		wantMetaIn    *int
+		wantMetaCost  bool
+		wantMetaErr   bool
 	}{
-		{raw: `{"usage":{"inputTokens":12}}`, wantHas: true, wantIn: 12},
-		{raw: `{"usage":{},"_meta":{"usage":{"inputTokens":34}}}`, wantHas: true, wantIn: 34},
-		{raw: `{"usage":null,"_meta":{"usage":null}}`, wantHas: false},
-		{raw: `{"usage":"bad"}`, wantHas: true, wantErr: true},
+		{raw: `{"usage":{"inputTokens":12}}`, wantDirectHas: true, wantDirectIn: new(12), wantMetaHas: true, wantMetaIn: new(12)},
+		{raw: `{"_meta":{"usage":{"inputTokens":34}}}`, wantDirectHas: true, wantDirectIn: new(34), wantMetaHas: true, wantMetaIn: new(34)},
+		{raw: `{"usage":{"inputTokens":1},"_meta":{"usage":{"inputTokens":999,"costUsdTicks":500000000}}}`, wantDirectHas: true, wantDirectIn: new(1), wantMetaHas: true, wantMetaIn: new(999), wantMetaCost: true},
+		{raw: `{"usage":{},"_meta":{"usage":{"inputTokens":34}}}`, wantDirectHas: true, wantMetaHas: true, wantMetaIn: new(34)},
+		{raw: `{"usage":null,"_meta":{"usage":{"inputTokens":34}}}`, wantDirectHas: true, wantMetaHas: true, wantMetaIn: new(34)},
+		{raw: `{"usage":null,"_meta":{"usage":null}}`, wantDirectHas: true, wantMetaHas: false},
+		{raw: `{}`, wantDirectHas: false, wantMetaHas: false},
+		{raw: `{"usage":"bad"}`, wantDirectHas: true, wantDirectErr: true, wantMetaHas: true, wantMetaErr: true},
 	} {
 		var res ACPPromptResult
 		if err := json.Unmarshal([]byte(tc.raw), &res); err != nil {
 			t.Fatal(err)
 		}
-		usage, has, err := res.ParseUsage()
-		if has != tc.wantHas || (err != nil) != tc.wantErr {
-			t.Fatalf("ParseUsage(%s) = has=%t err=%v", tc.raw, has, err)
+		direct, hasDirect, directErr := res.ParseDirectUsage()
+		if hasDirect != tc.wantDirectHas || (directErr != nil) != tc.wantDirectErr || !equalIntPtr(direct.InputTokens, tc.wantDirectIn) {
+			t.Fatalf("ParseDirectUsage(%s) = in=%v has=%t err=%v", tc.raw, direct.InputTokens, hasDirect, directErr)
 		}
-		if !tc.wantErr && tc.wantHas && (usage.InputTokens == nil || *usage.InputTokens != tc.wantIn) {
-			t.Fatalf("ParseUsage(%s) input = %v, want %d", tc.raw, usage.InputTokens, tc.wantIn)
+		meta, hasMeta, metaErr := res.ParseMetaPreferredUsage()
+		if hasMeta != tc.wantMetaHas || (metaErr != nil) != tc.wantMetaErr || !equalIntPtr(meta.InputTokens, tc.wantMetaIn) || (meta.ReportedCost() != nil) != tc.wantMetaCost {
+			t.Fatalf("ParseMetaPreferredUsage(%s) = in=%v cost=%v has=%t err=%v", tc.raw, meta.InputTokens, meta.ReportedCost(), hasMeta, metaErr)
 		}
 	}
+}
+
+func equalIntPtr(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }

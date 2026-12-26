@@ -1180,7 +1180,7 @@ func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 	}
 	// Antigravity reports usage on the result and Grok under _meta. Record it
 	// before validating the stop reason, because a failed turn still has usage.
-	if reported, hasUsage, err := resp.ParseUsage(); err != nil {
+	if reported, hasUsage, err := resp.ParseDirectUsage(); err != nil {
 		appendWorkerLog(c.runDir, "dispatch: invalid "+c.provider+" ACP prompt usage: "+err.Error())
 	} else if hasUsage {
 		if usage := streamUsage(c.provider, c.model, reported.StreamUsage(c.provider), reported.ReportedCost()); usage != nil {

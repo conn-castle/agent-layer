@@ -2,7 +2,6 @@ package dispatchcontract
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"io"
 	"os"
@@ -166,35 +165,47 @@ type ACPPromptResult struct {
 	} `json:"_meta"`
 }
 
-// ParseUsage decodes the provider usage payload from result.usage (Antigravity)
-// or result._meta.usage (Grok). It reports whether a non-null usage payload was
-// present and any decode error encountered.
-func (r ACPPromptResult) ParseUsage() (pricing.ACPUsage, bool, error) {
-	directRaw := trimNonNullJSON(r.Usage)
-	metaRaw := trimNonNullJSON(r.Meta.Usage)
-	if len(directRaw) > 0 {
-		var usage pricing.ACPUsage
-		if err := json.Unmarshal(directRaw, &usage); err != nil {
-			return pricing.ACPUsage{}, true, err
-		}
-		if usage.InputTokens != nil || len(metaRaw) == 0 {
-			return usage, true, nil
-		}
+// ParseDirectUsage decodes result.usage when present and falls back to
+// result._meta.usage only when result.usage is omitted. This preserves live
+// agentdispatch ACP prompt handling where a present direct usage payload takes
+// precedence over _meta.usage.
+func (r ACPPromptResult) ParseDirectUsage() (pricing.ACPUsage, bool, error) {
+	raw := r.Usage
+	if len(raw) == 0 {
+		raw = r.Meta.Usage
 	}
-	if len(metaRaw) == 0 {
+	return decodeACPUsage(raw)
+}
+
+// ParseMetaPreferredUsage decodes both result._meta.usage and result.usage,
+// returning _meta.usage whenever it provides inputTokens and falling back to
+// result.usage otherwise. This preserves benchmark cost attribution where
+// provider-billed metadata (such as Grok costUsdTicks) takes precedence.
+func (r ACPPromptResult) ParseMetaPreferredUsage() (pricing.ACPUsage, bool, error) {
+	meta, hasMeta, err := decodeACPUsage(r.Meta.Usage)
+	if err != nil {
+		return pricing.ACPUsage{}, true, err
+	}
+	direct, hasDirect, err := decodeACPUsage(r.Usage)
+	if err != nil {
+		return pricing.ACPUsage{}, true, err
+	}
+	if hasMeta && meta.InputTokens != nil {
+		return meta, true, nil
+	}
+	if hasDirect && direct.InputTokens != nil {
+		return direct, true, nil
+	}
+	return pricing.ACPUsage{}, false, nil
+}
+
+func decodeACPUsage(raw json.RawMessage) (pricing.ACPUsage, bool, error) {
+	if len(raw) == 0 {
 		return pricing.ACPUsage{}, false, nil
 	}
 	var usage pricing.ACPUsage
-	if err := json.Unmarshal(metaRaw, &usage); err != nil {
+	if err := json.Unmarshal(raw, &usage); err != nil {
 		return pricing.ACPUsage{}, true, err
 	}
 	return usage, true, nil
-}
-
-func trimNonNullJSON(raw json.RawMessage) []byte {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil
-	}
-	return trimmed
 }

@@ -592,6 +592,44 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 		t.Fatalf("grok ACP result.usage = id=%q usage=%#v err=%v", id, u, err)
 	}
 
+	// Dual-payload Grok ACP prefers _meta.usage: both when direct usage omits
+	// costUsdTicks and when direct usage lacks outputTokens needed by PriceStream.
+	for _, tc := range []struct {
+		name         string
+		resultJSON   string
+		wantReported bool
+		wantCost     float64
+	}{
+		{
+			name:         "preserves_meta_cost_ticks",
+			resultJSON:   `{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":0,"cacheCreationTokens":0},"_meta":{"usage":{"inputTokens":120,"outputTokens":30,"cachedReadTokens":80,"cacheCreationTokens":0,"reasoningTokens":10,"costUsdTicks":500000000}}}`,
+			wantReported: true,
+			wantCost:     0.05,
+		},
+		{
+			name:         "prefers_complete_meta_over_partial_direct",
+			resultJSON:   `{"stopReason":"end_turn","usage":{"inputTokens":90},"_meta":{"usage":{"inputTokens":120,"outputTokens":30,"cachedReadTokens":80,"cacheCreationTokens":0,"reasoningTokens":10}}}`,
+			wantReported: false,
+			wantCost:     (40*2 + 80*0.3 + 30*6) / 1e6,
+		},
+	} {
+		dualStage := t.TempDir()
+		dualLog := filepath.Join(dualStage, "jobs", "task", "agent", "grok.jsonl")
+		if err := os.MkdirAll(filepath.Dir(dualLog), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dualStream := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"55555555-5555-4555-8555-555555555555"}}` + "\n" +
+			`{"jsonrpc":"2.0","id":3,"result":` + tc.resultJSON + `}` + "\n"
+		if err := os.WriteFile(dualLog, []byte(dualStream), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dualCost, err := streamProviderAttemptCost(dualStage, adapterGrok, modelGrok45)
+		require.NoError(t, err, tc.name)
+		require.Equal(t, tc.wantReported, dualCost.providerReported, tc.name)
+		require.InDelta(t, tc.wantCost, dualCost.total.Minimum, 1e-12, tc.name)
+		require.InDelta(t, tc.wantCost, dualCost.total.Maximum, 1e-12, tc.name)
+	}
+
 	// Resumed ACP conversation (fresh + continue sharing one provider_session_id) sums both invocations.
 	acpStage := t.TempDir()
 	coordPath := filepath.Join(acpStage, "jobs", "task", "agent", "antigravity.jsonl")
