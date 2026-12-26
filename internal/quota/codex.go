@@ -1,11 +1,14 @@
 package quota
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/clients"
 
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
@@ -84,7 +87,7 @@ func readCodex(ctx context.Context, h *httpReader, auth providerauth.Credential,
 	if fail.status != "" {
 		return fail
 	}
-	r.Subscription = codexSubscription(data, subscriptionFromAuth(auth.Identity))
+	r.Subscription = codexSubscription(data, r.Subscription)
 	if data.AccountID != "" && auth.Account != "" && data.AccountID != auth.Account {
 		// The service reached a different workspace than the selected launch.
 		return failure{status: statusMismatch, reason: providerauth.ReasonCredentialScopeMismatch, reauth: ptr(false)}
@@ -124,7 +127,7 @@ func readCodex(ctx context.Context, h *httpReader, auth providerauth.Credential,
 		} else {
 			r.ModelCoverage = coveragePartial
 		}
-		pool := makeCodexPool(textFrom(limit.Meter, limit.ID, limit.Name, "additional"), scope, models, limit.Limit)
+		pool := makeCodexPool(cmp.Or(limit.Meter, limit.ID, limit.Name, "additional"), scope, models, limit.Limit)
 		pool.Label = limit.Name
 		r.Pools = append(r.Pools, pool)
 	}
@@ -144,7 +147,7 @@ func readCodex(ctx context.Context, h *httpReader, auth providerauth.Credential,
 			case state.CreditsWouldEnable && credits == nil:
 				bypassesIncluded = true
 			default:
-				gate = knownBlocked(optionalTime(state.AvailableAt))
+				gate = knownBlocked(clients.OptionalTime(state.AvailableAt))
 			}
 		}
 		r.Models = append(r.Models, Model{
@@ -187,7 +190,7 @@ func applyCodexAdmission(data codexUsageResponse, kind string, r *Result) {
 		return
 	case "workspace_member_usage_limit_reached":
 		if data.SpendControl.Reached && data.SpendControl.Individual != nil {
-			clear = optionalTime(data.SpendControl.Individual.Reset)
+			clear = clients.OptionalTime(data.SpendControl.Individual.Reset)
 		}
 	case "workspace_owner_credits_depleted", "workspace_member_credits_depleted", "workspace_owner_usage_limit_reached":
 	default:
@@ -241,7 +244,7 @@ func makeCodexPool(id, scope string, models []string, limit *codexLimit) Pool {
 			state = windowPending
 		}
 		id := []string{"primary", "secondary"}[i]
-		p.Windows = append(p.Windows, newWindow(id, raw.Used, durationSeconds(optionalInt64(raw.Duration)), optionalTime(raw.Reset), state))
+		p.Windows = append(p.Windows, newWindow(id, raw.Used, durationSeconds(optionalInt64(raw.Duration)), clients.OptionalTime(raw.Reset), state))
 	}
 	switch {
 	case limit.Allowed != nil && *limit.Allowed:

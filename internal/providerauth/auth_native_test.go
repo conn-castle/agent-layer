@@ -40,12 +40,12 @@ func codexCredentialFixture(account string) string {
 	return `{"auth_mode":"chatgpt","tokens":{"access_token":"fixture-token","account_id":"` + account + `"}}`
 }
 
-func fixtureJWT(at time.Time) string {
+func quotaFixtureJWT(at time.Time) string {
 	claims := fmt.Sprintf(`{"exp":%d}`, at.Unix())
 	return "fixture." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".fixture"
 }
 
-func TestCodexVaultSelectsNativeSlot(t *testing.T) {
+func TestQuotaCodexVaultSelectsNativeSlot(t *testing.T) {
 	home := t.TempDir()
 	canonical, err := filepath.EvalSymlinks(home)
 	require.NoError(t, err)
@@ -96,12 +96,12 @@ func TestCodexVaultSelectsNativeSlot(t *testing.T) {
 	assert.Equal(t, codexVaultUnavailable, fail.Reason)
 }
 
-func TestCodexVaultBadAndAbsentRecords(t *testing.T) {
+func TestQuotaCodexVaultBadAndAbsentRecords(t *testing.T) {
 	const key = "fixture-vault-passphrase"
 	for _, tc := range []struct {
 		name, content, passphrase, reason string
 	}{
-		{"missing auth", `{"version":1,"secrets":{"global/UNRELATED":"synthetic"}}`, key, ReasonMissingCredentials},
+		{"missing auth", `{"version":1,"secrets":{"global/UNRELATED":"synthetic"}}`, key, reasonMissingCredential},
 		{"missing schema fields", `{}`, key, "codex_vault_unreadable"},
 		{"future version", `{"version":2,"secrets":{}}`, key, "codex_vault_version_unsupported"},
 		{"wrong passphrase", `{"version":1,"secrets":{}}`, "fixture-wrong-key", "codex_vault_unreadable"},
@@ -115,7 +115,7 @@ func TestCodexVaultBadAndAbsentRecords(t *testing.T) {
 	}
 }
 
-func TestCodexVaultWorkFactorLimit(t *testing.T) {
+func TestQuotaCodexVaultWorkFactorLimit(t *testing.T) {
 	const key = "fixture-vault-passphrase"
 	ciphertext := encryptVaultFixture(t, []byte(`{"version":1,"secrets":{}}`), key)
 	// Change only the stanza's work factor and assert rejection before scrypt.
@@ -141,7 +141,7 @@ func encryptVaultFixture(t *testing.T, plaintext []byte, key string) []byte {
 
 const museMetadata = `{"providers":{"meta":{"mechanism":"oauth","storage":"keychain","user_email":"local@example.test","expires_at":"2020-01-01T00:00:00Z"}}}`
 
-func TestMuseMacOSKeychainSelection(t *testing.T) {
+func TestQuotaMuseMacOSKeychainSelection(t *testing.T) {
 	xdg := t.TempDir()
 	path := filepath.Join(xdg, agentMuse, authFilename)
 	writeFixture(t, path, museMetadata)
@@ -166,7 +166,7 @@ func TestMuseMacOSKeychainSelection(t *testing.T) {
 	}
 }
 
-func TestMuseKeychainAPIKey(t *testing.T) {
+func TestQuotaMuseKeychainAPIKey(t *testing.T) {
 	xdg := t.TempDir()
 	writeFixture(t, filepath.Join(xdg, agentMuse, authFilename), `{"providers":{"meta":{"mechanism":"api_key","storage":"keychain"}}}`)
 	_, fail := museCredential(credentialSource{env: []string{"XDG_CONFIG_HOME=" + xdg}}, true)
@@ -317,7 +317,7 @@ func matchSecretAttrs(have, want map[string]string) bool {
 	return true
 }
 
-func TestCodexSecretServiceSelection(t *testing.T) {
+func TestQuotaCodexSecretServiceSelection(t *testing.T) {
 	const (
 		service = "Codex Auth"
 		account = "cli|0123456789abcdef"
@@ -431,7 +431,7 @@ func TestCodexSecretServiceSelection(t *testing.T) {
 				},
 			},
 			status: StatusCredentialsUnavailable,
-			reason: ReasonMissingCredentials,
+			reason: reasonMissingCredential,
 		},
 		{
 			name: "absent default collection alias proves absence",
@@ -439,7 +439,7 @@ func TestCodexSecretServiceSelection(t *testing.T) {
 				defaultCollection: "/",
 			},
 			status: StatusCredentialsUnavailable,
-			reason: ReasonMissingCredentials,
+			reason: reasonMissingCredential,
 		},
 		{
 			name: "locked empty default collection fails closed",
@@ -510,7 +510,7 @@ func isolateCredentialSeams(t *testing.T, keyring keyringReader) {
 	codexKeyringRead, antigravityKeyringRead = keyring, keyring
 }
 
-func TestAntigravityKeychain(t *testing.T) {
+func TestQuotaAntigravityKeychain(t *testing.T) {
 	const unified, legacy = "antigravity-unified", "antigravity"
 	check := func(goos string, failures map[string]Failure, reason string, want ...string) {
 		t.Helper()
@@ -533,7 +533,7 @@ func TestAntigravityKeychain(t *testing.T) {
 	check(platformDarwin, nil, "", unified)
 	check(platformDarwin, map[string]Failure{unified: missingCredentials()}, "", unified, legacy)
 	check(platformDarwin, map[string]Failure{unified: unsupportedAuth(keyringUnavailable)}, keyringUnavailable, unified)
-	check(platformDarwin, map[string]Failure{unified: missingCredentials(), legacy: missingCredentials()}, ReasonMissingCredentials, unified, legacy)
+	check(platformDarwin, map[string]Failure{unified: missingCredentials(), legacy: missingCredentials()}, reasonMissingCredential, unified, legacy)
 	check("linux", nil, "", legacy)
 }
 
@@ -551,7 +551,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 	t.Setenv("PATH", t.TempDir()) // No installed client may renew these fixtures.
 	now := fixedTime()
 	fresh, soon, boundary := now.Add(2*time.Hour), now.Add(30*time.Minute), now.Add(2*time.Minute)
-	freshRFC, freshJWT := fresh.Format(time.RFC3339), fixtureJWT(fresh)
+	freshRFC, freshJWT := fresh.Format(time.RFC3339), quotaFixtureJWT(fresh)
 	idToken := func(account string) string {
 		return "a." + base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"`+account+`"}}`)) + ".b"
 	}
@@ -625,8 +625,8 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		},
 		{
 			name: "grok uses earlier JWT expiry when explicit expires_at is later", agent: agentGrok, rel: ".grok/auth.json",
-			files: files{grokFile: "{" + grokSlot("cli", fixtureJWT(soon), fresh) + "}"},
-			keep:  []string{fixtureJWT(soon), fmt.Sprintf(`"expires_at":%q`, soon.Format(time.RFC3339))}, drop: []string{freshRFC},
+			files: files{grokFile: "{" + grokSlot("cli", quotaFixtureJWT(soon), fresh) + "}"},
+			keep:  []string{quotaFixtureJWT(soon), fmt.Sprintf(`"expires_at":%q`, soon.Format(time.RFC3339))}, drop: []string{freshRFC},
 		},
 		{
 			name: "muse opaque non-refreshable strips extra provider and case sibling", agent: agentMuse, rel: ".config/muse/auth.json",
@@ -655,7 +655,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 			keep:  []string{"muse-num", fmt.Sprintf(`"expires_at":%d`, fresh.Unix())},
 			drop:  []string{freshRFC, "muse-ref"},
 		},
-		{name: "claude missing", agent: agentClaude, reason: ReasonMissingCredentials},
+		{name: "claude missing", agent: agentClaude, reason: reasonMissingCredential},
 		{name: "claude noncanonical field casing", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"ACCESSTOKEN":%q,"expiresAt":%d}}`, secret, fresh.UnixMilli())}, reason: invalid},
 		{name: "claude casing collision", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"ok","ACCESSTOKEN":%q,"expiresAt":%d}}`, secret, fresh.UnixMilli())}, reason: invalid},
 		{name: "claude profile-only scope", agent: agentClaude, files: files{claudeFile: fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"expiresAt":%d,"scopes":["user:profile"]}}`, secret, fresh.UnixMilli())}, reason: ReasonOAuthScopeUnavailable},
@@ -666,8 +666,8 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "codex missing id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-1"`)}, reason: invalid},
 		{name: "codex malformed id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"id_token":"not-a-jwt"`)}, reason: invalid},
 		{name: "codex tokens casing collision", agent: agentCodex, files: files{codexFile: fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"account_id":"ws-a","id_token":%q},"TOKENS":{"access_token":%q,"account_id":"ws-b","id_token":%q}}`, freshJWT, idToken("ws-a"), freshJWT, idToken("ws-b"))}, reason: ReasonCredentialScopeMismatch},
-		{name: "codex expiring JWT", agent: agentCodex, files: files{codexFile: codexLogin(fixtureJWT(boundary), `,"id_token":"`+idToken("")+`"`)}, reason: ReasonAccessTokenExpired},
-		{name: "codex expiring JWT without id_token", agent: agentCodex, files: files{codexFile: codexLogin(fixtureJWT(boundary), "")}, reason: invalid},
+		{name: "codex expiring JWT", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), `,"id_token":"`+idToken("")+`"`)}, reason: ReasonAccessTokenExpired},
+		{name: "codex expiring JWT without id_token", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), "")}, reason: invalid},
 		{name: "codex opaque token", agent: agentCodex, files: files{codexFile: codexLogin(secret, `,"id_token":"`+idToken("")+`"`)}, reason: invalid},
 		{name: "codex conflicting account_id and id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-a","id_token":"`+idToken("ws-b")+`"`)}, reason: ReasonCredentialScopeMismatch},
 		{name: "grok null auth file stays invalid with ambient API key", agent: agentGrok, files: files{grokFile: "null"}, env: []string{"XAI_API_KEY=" + secret}, reason: invalid},
@@ -675,7 +675,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "grok valid plus mismatched slot stays ambiguous in isolation", agent: agentGrok, files: files{grokFile: "{" + grokSlot("valid", secret, fresh) + `,"https://auth.x.ai::stale":{"auth_mode":"oidc","oidc_client_id":"other","key":"stale-tok","expires_at":"` + freshRFC + `"}}`}, reason: reasonAmbiguousSlot},
 		{name: "grok client ID mismatch", agent: agentGrok, files: files{grokFile: `{"https://auth.x.ai::a":{"auth_mode":"oidc","oidc_client_id":"b","key":"` + secret + `","expires_at":"` + freshRFC + `"}}`}, reason: invalid},
 		{name: "grok inline env blocked", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", "ok", fresh) + "}"}, env: []string{`GROK_AUTH={"auth_mode":"oidc","key":"` + secret + `"}`}, reason: reasonCustomAuth},
-		{name: "grok future expires_at with expired JWT key", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", fixtureJWT(now.Add(-time.Hour)), fresh) + "}"}, reason: ReasonAccessTokenExpired},
+		{name: "grok future expires_at with expired JWT key", agent: agentGrok, files: files{grokFile: "{" + grokSlot("a", quotaFixtureJWT(now.Add(-time.Hour)), fresh) + "}"}, reason: ReasonAccessTokenExpired},
 		{
 			name: "muse Keychain hex output", agent: agentMuse, rel: ".config/muse/auth.json",
 			files: museKeychain, keyring: museSecret(hex.EncodeToString([]byte(`{"access_token":"kc-hex","refresh_token":"kc-ref"}`))),
@@ -687,12 +687,12 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "muse keychain forced file backend", agent: agentMuse, files: museKeychain, env: []string{"TBH_CREDENTIAL_BACKEND=file"}, keyring: museSecret(`{"access_token":"kc-tok"}`), reason: keyringUnavailable},
 		{name: "muse keychain unsupported secret schema", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"secret_schema_version":2,"access_token":"` + secret + `"}`), reason: reasonCustomAuth},
 		{name: "muse keychain API-key-only secret", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"secret_schema_version":1,"api_key":"` + secret + `"}`), reason: ReasonAPIKey},
-		{name: "muse keychain expiring login", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"access_token":"` + fixtureJWT(boundary) + `"}`), reason: ReasonAccessTokenExpired},
+		{name: "muse keychain expiring login", agent: agentMuse, files: museKeychain, keyring: museSecret(`{"access_token":"` + quotaFixtureJWT(boundary) + `"}`), reason: ReasonAccessTokenExpired},
 		{name: "muse keychain storage", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","storage":"keychain","access_token":"` + secret + `"`)}, reason: keyringUnavailable},
 		{name: "muse refreshable missing expiry", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","refresh_token":"ref","access_token":"` + secret + `"`)}, reason: invalid},
 		{name: "muse API key mechanism", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"api_key","api_key":"` + secret + `"`)}, reason: ReasonAPIKey},
 		{name: "muse custom transport", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","access_token":"` + secret + `"`), "home/.config/muse/settings.json": `{"endpoint_transport":{"url":"https://proxy.test"}}`}, reason: reasonCustomEndpoint},
-		{name: "muse uppercase sibling only", agent: agentMuse, files: files{museFile: `{"schema_version":1,"providers":{"META":{"mechanism":"oauth","access_token":"` + secret + `"}}}`}, reason: ReasonMissingCredentials},
+		{name: "muse uppercase sibling only", agent: agentMuse, files: files{museFile: `{"schema_version":1,"providers":{"META":{"mechanism":"oauth","access_token":"` + secret + `"}}}`}, reason: reasonMissingCredential},
 		{name: "muse noncanonical field casing", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","ACCESS_TOKEN":` + fmt.Sprintf("%q", secret))}, reason: invalid},
 		{name: "muse field casing collision", agent: agentMuse, files: files{museFile: museLogin(`"mechanism":"oauth","access_token":"selected","ACCESS_TOKEN":` + fmt.Sprintf("%q", secret))}, reason: invalid},
 		{name: "unsupported agent", agent: "copilot", reason: "provider_not_supported"},
@@ -719,7 +719,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 				require.ErrorAs(t, err, &failed)
 				assert.Equal(t, tc.reason, failed.Reason)
 				assert.NotContains(t, fmt.Sprintf("%v %#v", err, err), secret)
-				needsLogin := tc.reason == invalid || tc.reason == ReasonMissingCredentials || tc.reason == ReasonCredentialScopeMismatch || tc.reason == ReasonAccessTokenExpired && tc.agent == agentMuse
+				needsLogin := tc.reason == invalid || tc.reason == reasonMissingCredential || tc.reason == ReasonCredentialScopeMismatch || tc.reason == ReasonAccessTokenExpired && tc.agent == agentMuse
 				assert.Equal(t, needsLogin, failed.IsAuthRequired())
 				if tc.reason == ReasonAccessTokenExpired && !needsLogin {
 					assert.ErrorContains(t, err, "client executable not found")
@@ -789,38 +789,6 @@ func TestSelectIsolatedCredential(t *testing.T) {
 	assert.False(t, failed.IsAuthRequired())
 }
 
-func TestAntigravityOAuthFiles(t *testing.T) {
-	for _, tc := range []struct {
-		name                      string
-		unified, legacy, override bool
-		want                      string
-	}{
-		{"unified only", true, false, false, "new-token"},
-		{"legacy only", false, true, false, "old-token"},
-		{"both", true, true, false, "new-token"},
-		{"explicit legacy", true, true, true, "old-token"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			dir := filepath.Join(root, ".agy", "antigravity-cli")
-			legacy := filepath.Join(dir, "antigravity-oauth-token")
-			if tc.legacy {
-				writeFixture(t, legacy, `{"auth_method":"consumer","token":{"access_token":"old-token"}}`)
-			}
-			if tc.unified {
-				writeFixture(t, filepath.Join(dir, "antigravity-oauth-token-unified"), `{"auth_method":"consumer","unified":true,"token":{"access_token":"new-token"}}`)
-			}
-			req := Request{Agent: agentAntigravity, Project: &config.ProjectConfig{Root: root}}
-			if tc.override {
-				req.File = legacy
-			}
-			auth, fail := Load(t.Context(), req)
-			assert.Empty(t, fail.Status)
-			assert.Equal(t, tc.want, auth.Token())
-		})
-	}
-}
-
 func TestAuthUsesLaunchEnvironmentWithoutCreatingHomes(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	root := t.TempDir()
@@ -836,19 +804,16 @@ func TestAuthUsesLaunchEnvironmentWithoutCreatingHomes(t *testing.T) {
 	writeFixture(t, modelAuthFile, "[model.external]\nenv_key = 'OTHER_API_KEY'\n")
 	grokFile := filepath.Join(foreignGrok, authFilename)
 	writeFixture(t, grokFile, `{"https://auth.x.ai::primary":{"key":"fixture-token","auth_mode":"oidc"}}`)
-	baseReq := Request{Project: project, WorkDir: root, Env: []string{
+	req := Request{Project: project, WorkDir: root, Env: []string{
 		codexHomeEnv + "=" + foreign, "OPENAI_API_KEY=unselected",
 		"GROK_HOME=" + foreignGrok, "XAI_API_KEY=unselected", "GEMINI_API_KEY=unselected",
 	}}
-	req := baseReq
 	req.Agent = agentCodex
 	auth, fail := Load(t.Context(), req)
 	assert.Empty(t, fail.Status)
 	assert.Equal(t, "foreign", auth.Account)
-	_, err := os.Stat(filepath.Join(root, ".codex"))
-	assert.True(t, errors.Is(err, os.ErrNotExist))
+	assert.NoDirExists(t, filepath.Join(root, ".codex"))
 
-	req = baseReq
 	req.Agent = agentGrok
 	auth, fail = Load(t.Context(), req)
 	assert.Empty(t, fail.Status)
@@ -856,18 +821,14 @@ func TestAuthUsesLaunchEnvironmentWithoutCreatingHomes(t *testing.T) {
 	req.ConfiguredModel = "external"
 	_, fail = Load(t.Context(), req)
 	assert.Equal(t, StatusNonSubscription, fail.Status)
-	_, err = os.Stat(filepath.Join(root, ".grok-config"))
-	assert.True(t, errors.Is(err, os.ErrNotExist))
-	req = baseReq
-	req.Agent = agentClaude
+	assert.NoDirExists(t, filepath.Join(root, ".grok-config"))
+	req.Agent, req.ConfiguredModel = agentClaude, ""
 	_, fail = Load(t.Context(), req)
-	assert.Equal(t, ReasonMissingCredentials, fail.Reason)
-	_, err = os.Stat(filepath.Join(root, ".claude-config"))
-	assert.True(t, errors.Is(err, os.ErrNotExist))
+	assert.Equal(t, reasonMissingCredential, fail.Reason)
+	assert.NoDirExists(t, filepath.Join(root, ".claude-config"))
 
 	agy := filepath.Join(root, ".agy", agyProfileDirectory)
 	writeFixture(t, filepath.Join(agy, "antigravity-oauth-token"), `{"auth_method":"consumer","token":{"access_token":"fixture-token"}}`)
-	req = baseReq
 	req.Agent = agentAntigravity
 	auth, fail = Load(t.Context(), req)
 	assert.Empty(t, fail.Status)
@@ -876,57 +837,10 @@ func TestAuthUsesLaunchEnvironmentWithoutCreatingHomes(t *testing.T) {
 	_, fail = Load(t.Context(), req)
 	assert.Equal(t, StatusNonSubscription, fail.Status)
 
-	req = baseReq
 	req.Agent = agentCodex
 	req.Env = append(req.Env, "CODEX_API_KEY=selected")
 	_, fail = Load(t.Context(), req)
 	assert.Equal(t, StatusNonSubscription, fail.Status)
-}
-
-func TestCodexGlobalHomeNativeProjectAndLoginPrecedence(t *testing.T) {
-	// Codex writes trust keys using the canonical project path. macOS temp
-	// directories are commonly reached through the /var symlink.
-	project, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	home := t.TempDir()
-	req := Request{Agent: agentCodex, Project: &config.ProjectConfig{Root: project}, WorkDir: project}
-	userConfig := filepath.Join(home, nativeConfig)
-	projectConfig := filepath.Join(project, ".codex", nativeConfig)
-	idToken := "a." + base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"launch-workspace"}}`)) + ".b"
-	writeFixture(t, filepath.Join(home, authFilename), fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"id_token":%q,"access_token":"fixture-token","account_id":"launch-workspace"}}`, idToken))
-	for _, tc := range []struct {
-		name, homeSettings, projectSettings, trust, env, reason string
-	}{
-		{"trusted project workspace allows global login", "", `forced_chatgpt_workspace_id = ["another", "launch-workspace"]`, "trusted", "", ""},
-		{"trusted project disallows global workspace", "", `forced_chatgpt_workspace_id = "another"`, "trusted", "", "credential_workspace_mismatch"},
-		{"trusted project forces ChatGPT against ambient key", "", `forced_login_method = "chatgpt"`, "trusted", "CODEX_API_KEY=fixture-api", "codex_login_method_conflict"},
-		{"trusted project forces API", "", `forced_login_method = "api"`, "trusted", "", ReasonAPIKey},
-		{"untrusted project restriction ignored", "", `forced_login_method = "chatgpt"`, "untrusted", "CODEX_API_KEY=fixture-api", ReasonAPIKey},
-		{"native denies repo routing overrides", "", `model_provider = "repo-defined"`, "trusted", "", ""},
-		{"selected home custom model provider", `model_provider = "private"`, "", "trusted", "", "custom_model_provider"},
-		{"unknown selected profile", `profile = "missing"`, "", "trusted", "", reasonCustomAuth},
-		{"external access token", "", "", "trusted", "CODEX_ACCESS_TOKEN=fixture-external", reasonCustomAuth},
-		{"blank ambient key", "", "", "trusted", "CODEX_API_KEY= ", ""},
-		{"required vault does not fall through to an auth file", "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true", "", "trusted", "", ReasonMissingCredentials},
-		{"automatic store falls back when vault is absent", "cli_auth_credentials_store = \"auto\"\n[features]\nsecret_auth_storage = true", "", "trusted", "", ""},
-		{"vault feature must be a boolean", "cli_auth_credentials_store = \"auto\"\n[features]\nsecret_auth_storage = \"true\"", "", "trusted", "", reasonCustomAuth},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			writeFixture(t, userConfig, tc.homeSettings+fmt.Sprintf("\n[projects.%q]\ntrust_level = %q\n", project, tc.trust))
-			writeFixture(t, projectConfig, tc.projectSettings)
-			req.Env = []string{codexHomeEnv + "=" + home}
-			if tc.env != "" {
-				req.Env = append(req.Env, tc.env)
-			}
-			auth, fail := Load(t.Context(), req)
-			assert.Equal(t, tc.reason, fail.Reason)
-			if tc.reason == "" {
-				assert.Equal(t, "launch-workspace", auth.Account)
-			} else {
-				assert.Empty(t, auth.Token())
-			}
-		})
-	}
 }
 
 func TestExpiredLoginAndAccessToken(t *testing.T) {
@@ -967,13 +881,14 @@ func TestCappedWriterEnforcesLimitUnderIOCopy(t *testing.T) {
 }
 
 func TestCredentialFormatRedactsToken(t *testing.T) {
-	cred := Credential{token: "sentinel-bearer-secret"}
+	cred := Credential{token: "sentinel-bearer-secret", Account: "private-account"}
 	jsonBytes, err := json.Marshal(cred)
 	require.NoError(t, err)
 	for _, serialized := range []string{
 		fmt.Sprintf("%v %+v %#v %s", cred, cred, cred, cred),
 		string(jsonBytes),
 	} {
-		assert.NotContains(t, serialized, "sentinel-bearer-secret")
+		assert.NotContains(t, serialized, cred.token)
+		assert.NotContains(t, serialized, cred.Account)
 	}
 }

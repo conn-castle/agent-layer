@@ -28,7 +28,7 @@ func useClaudeManagedSettings(t *testing.T, contents string) {
 	t.Cleanup(func() { claudeManagedSettingsPath = original })
 }
 
-func TestClaudeFileSecureStorage(t *testing.T) {
+func TestQuotaClaudeFileSecureStorage(t *testing.T) {
 	absoluteDir := t.TempDir()
 	for _, tc := range []struct {
 		name, env, settings, managedSettings, wantDir string
@@ -88,7 +88,7 @@ func TestClaudeFileSecureStorage(t *testing.T) {
 	}
 }
 
-func TestClaudeFileSecureStorageIgnoresProjectSelectors(t *testing.T) {
+func TestQuotaClaudeFileSecureStorageIgnoresProjectSelectors(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	for _, tc := range []struct {
 		name         string
@@ -137,7 +137,7 @@ func TestClaudeFileSecureStorageIgnoresProjectSelectors(t *testing.T) {
 	}
 }
 
-func TestClaudeEmptySecureStorageUsesStartupHome(t *testing.T) {
+func TestQuotaClaudeEmptySecureStorageUsesStartupHome(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	root, home, otherHome := t.TempDir(), t.TempDir(), t.TempDir()
 	configDir := filepath.Join(root, ".claude-config")
@@ -154,7 +154,7 @@ func TestClaudeEmptySecureStorageUsesStartupHome(t *testing.T) {
 	assert.Equal(t, home, launchHome)
 }
 
-func TestClaudeKeychainMissUsesFileSecureStorage(t *testing.T) {
+func TestQuotaClaudeKeychainMissUsesFileSecureStorage(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	home, store := t.TempDir(), t.TempDir()
 	writeFixture(t, filepath.Join(store, claudeCredentials), claudeOAuthFixture)
@@ -178,7 +178,7 @@ func TestLoginFileMissingDefersWithoutClaudeCredentialDirectory(t *testing.T) {
 		"an unresolved credential directory must defer to the provider")
 }
 
-func TestClaudeEndedLoginWithUnreadableKeychain(t *testing.T) {
+func TestQuotaClaudeEndedLoginWithUnreadableKeychain(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	loginExpired := Failure{Status: StatusLoginExpired, Reason: ReasonExpiredCredentials, Reauth: ptr(true)}
 	for _, tc := range []struct {

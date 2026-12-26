@@ -47,16 +47,12 @@ const (
 
 	// ReasonAPIKey reports API-key authentication instead of a subscription login.
 	ReasonAPIKey = "api_key"
-	// ReasonMissingCredentials reports that no login credential was found.
-	ReasonMissingCredentials = "missing_credentials"
 	// ReasonExpiredCredentials reports an expired login that requires re-authentication.
 	ReasonExpiredCredentials = "expired_credentials" // #nosec G101 -- public result reason.
 	// ReasonAccessTokenExpired reports an expired access token whose renewal state is renewable or unknown.
 	ReasonAccessTokenExpired = "access_token_expired" // #nosec G101 -- public result reason.
 	// ReasonRevokedCredentials reports a login explicitly revoked by the provider.
 	ReasonRevokedCredentials = "revoked_credentials" // #nosec G101 -- public result reason.
-	// ReasonCredentialsRejected reports that the provider rejected the presented token.
-	ReasonCredentialsRejected = "credentials_rejected" // #nosec G101 -- public result reason.
 	// ReasonCredentialScopeMismatch reports an account or workspace mismatch across credential fields or reloads.
 	ReasonCredentialScopeMismatch = "credential_scope_mismatch" // #nosec G101 -- public result reason.
 	// ReasonOAuthScopeUnavailable reports that the login lacks the OAuth scope required for the operation.
@@ -83,6 +79,7 @@ const (
 	codexChatGPT            = "chatgpt"
 	grokIssuer              = "https://auth.x.ai"
 	platformDarwin          = "darwin"
+	reasonMissingCredential = "missing_credentials"
 	reasonCustomEndpoint    = "custom_endpoint"
 	reasonCustomAuth        = "custom_auth"
 	reasonCredentialPath    = "credential_path_unavailable" // #nosec G101 -- sanitized status reason.
@@ -115,7 +112,7 @@ type Identity struct {
 // The bearer token is unexported so formatters and encoders omit it.
 type Credential struct {
 	token          string
-	Account        string
+	Account        string `json:"-"`
 	workspaceClaim string
 	expires        *time.Time
 	refreshExpires *time.Time
@@ -197,11 +194,6 @@ type Failure struct {
 	renewal   string // Why native renewal could not finish, without credential content.
 }
 
-// IsAuth reports whether the failure represents unavailable or expired credentials.
-func (f Failure) IsAuth() bool {
-	return f.Status == StatusCredentialsUnavailable || f.Status == StatusLoginExpired
-}
-
 // HashPrincipal returns the canonical hashed principal identifier for an agent.
 func HashPrincipal(agent, principal string) string {
 	if principal == "" {
@@ -216,7 +208,7 @@ func localIdentity(agent, principal, tier string) *Identity {
 }
 
 func missingCredentials() Failure {
-	return Failure{Status: StatusCredentialsUnavailable, Reason: ReasonMissingCredentials, Reauth: ptr(true)}
+	return Failure{Status: StatusCredentialsUnavailable, Reason: reasonMissingCredential, Reauth: ptr(true)}
 }
 
 func invalidCredentials() Failure {
@@ -303,6 +295,8 @@ func Load(ctx context.Context, req Request) (Credential, Failure) {
 		auth, _, _, fail = antigravityCredential(ctx, s)
 	case agentMuse:
 		auth, fail = museCredential(s, runtime.GOOS == platformDarwin)
+	default:
+		return Credential{}, unsupportedAuth("provider_not_supported")
 	}
 	if ctx.Err() != nil {
 		return Credential{}, contextFailure(ctx)
@@ -437,43 +431,6 @@ func rawJSONAbsent(raw json.RawMessage) bool {
 	return trimmed == "" || trimmed == "null"
 }
 
-func parseTime(value string) *time.Time {
-	t, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
-		return nil
-	}
-	return ptr(t.UTC())
-}
-
-func unixSeconds(value int64) *time.Time {
-	if value <= 0 || value >= 253402300800 {
-		return nil
-	}
-	return ptr(time.Unix(value, 0).UTC())
-}
-
-func millis(value int64) *time.Time {
-	if value <= 0 || value >= 253402300800000 {
-		return nil
-	}
-	return ptr(time.UnixMilli(value).UTC())
-}
-
-func optionalTime(raw json.RawMessage) *time.Time {
-	var date string
-	if json.Unmarshal(raw, &date) == nil {
-		return parseTime(date)
-	}
-	var epoch int64
-	if json.Unmarshal(raw, &epoch) != nil {
-		return nil
-	}
-	if epoch >= 100_000_000_000 {
-		return millis(epoch)
-	}
-	return unixSeconds(epoch)
-}
-
 func decodeJWTClaims(token string, claims any) bool {
 	_, rest, ok := strings.Cut(token, ".")
 	payload, _, end := strings.Cut(rest, ".")
@@ -490,7 +447,7 @@ func jwtExpiry(token string) *time.Time {
 		return nil
 	}
 	// Unverified claims check local eligibility. The provider verifies identity.
-	return unixSeconds(data.Exp)
+	return clients.UnixSeconds(data.Exp)
 }
 
 func macOSKeyring() keyringReader {
@@ -956,7 +913,7 @@ func codexStoredCredential(ctx context.Context, settings codexSettings, read key
 		if fail.Status == "" {
 			return raw, Failure{}
 		}
-		if settings.store == credentialStoreAuto && fail.Reason == ReasonMissingCredentials {
+		if settings.store == credentialStoreAuto && fail.Reason == reasonMissingCredential {
 			return credentialFile(filepath.Join(home, authFilename))
 		}
 		// Our helper cannot establish that Codex itself could not open an

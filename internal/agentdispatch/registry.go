@@ -61,6 +61,19 @@ func targetRegistry() []targetMeta {
 	}
 }
 
+// TargetNames lists dispatch agents in registry order, filtering to enabled
+// agents when a project configuration is supplied.
+func TargetNames(cfg *config.Config) []string {
+	targets := targetRegistry()
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		if cfg == nil || targetEnabled(*cfg, target.Name) {
+			names = append(names, target.Name)
+		}
+	}
+	return names
+}
+
 func lookupTarget(name string) (targetMeta, bool) {
 	normalized := normalizeAgent(name)
 	for _, target := range targetRegistry() {

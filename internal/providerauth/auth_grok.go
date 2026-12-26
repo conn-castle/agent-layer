@@ -5,10 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
+
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 )
 
-const grokBase = "https://cli-chat-proxy.grok.com/v1"
+// GrokBase is the official Grok subscription endpoint.
+const GrokBase = "https://cli-chat-proxy.grok.com/v1"
 
 type grokSession struct {
 	Key       string          `json:"key"`
@@ -37,7 +40,7 @@ func grokCredential(s credentialSource, stored func(path, client string) (Creden
 	endpoints := table(settings, "endpoints")
 	authConfig := table(settings, "auth")
 	if s.has("GROK_DEPLOYMENT_KEY") || setting(endpoints, "deployment_key") != "" ||
-		customEndpoint(textFrom(s.value("GROK_CLI_CHAT_PROXY_BASE_URL"), setting(endpoints, "cli_chat_proxy_base_url")), grokBase) {
+		customEndpoint(textFrom(s.value("GROK_CLI_CHAT_PROXY_BASE_URL"), setting(endpoints, "cli_chat_proxy_base_url")), GrokBase) {
 		return Credential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
 	if textFrom(s.value("GROK_MODELS_BASE_URL"), setting(endpoints, "models_base_url")) != "" ||
@@ -80,7 +83,7 @@ func grokCredential(s credentialSource, stored func(path, client string) (Creden
 		auth.native = s.native(filepath.Dir(path), grok.EnvAuthPath, path)
 	}
 	// The installed CLI uses an active session ahead of an API-key fallback.
-	if fail.Reason == ReasonMissingCredentials && s.has("XAI_API_KEY", "GROK_CODE_XAI_API_KEY") {
+	if fail.Reason == reasonMissingCredential && s.has("XAI_API_KEY", "GROK_CODE_XAI_API_KEY") {
 		return Credential{}, nonSubscription(ReasonAPIKey)
 	}
 	auth.ModelAuth = modelAuth
@@ -168,12 +171,13 @@ func parseGrokSession(data grokSession) (Credential, Failure) {
 		return Credential{}, invalidCredentials()
 	}
 	return Credential{
-		token: data.Key, expires: optionalTime(data.Expires), refreshable: data.Refresh != "",
-		Identity: localIdentity(agentGrok, grokPrincipal(data.User, data.Principal, data.Team), ""),
+		token: data.Key, expires: clients.OptionalTime(data.Expires), refreshable: data.Refresh != "",
+		Identity: localIdentity(agentGrok, GrokPrincipal(data.User, data.Principal, data.Team), ""),
 	}, Failure{}
 }
 
-func grokPrincipal(user, principal, team string) string {
+// GrokPrincipal identifies the same account in login metadata and provider responses.
+func GrokPrincipal(user, principal, team string) string {
 	id := textFrom(principal, user)
 	if id == "" {
 		return ""

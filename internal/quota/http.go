@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -20,7 +21,7 @@ import (
 
 const (
 	maxPayloadSize     = 2 << 20
-	credentialRejected = providerauth.ReasonCredentialsRejected
+	credentialRejected = "credentials_rejected"
 	credentialRevoked  = providerauth.ReasonRevokedCredentials
 	maxRetryHint       = 24 * time.Hour
 	reasonTimeout      = providerauth.ReasonTimeout
@@ -272,7 +273,7 @@ func httpAuthFailure(response *http.Response, host string, auth providerauth.Cre
 			(strings.Contains(nested.Message, "OAuth token has been revoked") || strings.Contains(body.Message, "OAuth token has been revoked")) {
 			return failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
 		}
-		switch textFrom(nested.Code, nested.Type, code, body.Code, body.Type) {
+		switch cmp.Or(nested.Code, nested.Type, code, body.Code, body.Type) {
 		case "session_revoked", "refresh_token_revoked":
 			return failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
 		case "token_revoked", "revoked_token":

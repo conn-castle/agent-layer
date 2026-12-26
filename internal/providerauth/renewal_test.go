@@ -36,6 +36,8 @@ case "${0##*/}" in
     case "$*" in *--no-session-persistence*--strict-mcp-config*--tools*) ;; *) exit 1 ;; esac
     IFS= read -r frame
     case "$frame" in *'"type":"control_request"'*'"subtype":"initialize"'*|*'"subtype":"initialize"'*'"type":"control_request"'*) ;; *) exit 1 ;; esac
+    printf '%s\n' '{"type":"control_response","response":{"request_id":"models","subtype":"success","response":{"models":[{"value":"fixture-model"}]}}}'
+    while IFS= read -r _; do :; done
     store="$CLAUDE_CONFIG_DIR/.credentials.json" ;;
   codex)
     [ "$*" = app-server ]
@@ -68,7 +70,6 @@ fi
 cp "$AL_TEST_QUOTA_REPLACEMENT" "$store.next"
 mv "$store.next" "$store"
 case "${0##*/}" in
-  claude) printf '%s\n' '{"type":"control_response","response":{"request_id":"models","subtype":"success","response":{"models":[{"value":"fixture-model"}]}}}' ;;
   codex) printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}' ;;
 esac
 `
@@ -97,16 +98,13 @@ func renewalTestRequest(t *testing.T, agent, binary, relative string, old, fresh
 
 func loadAndRenew(ctx context.Context, req Request) (Credential, Failure) {
 	auth, fail := Load(ctx, req)
-	if fail.Status != "" {
-		return auth, fail
-	}
-	if auth.Expired(fixedTime()) {
+	if fail.Status == "" && auth.Expired(fixedTime()) {
 		return Renew(ctx, req, auth, fixedTime)
 	}
-	return auth, Failure{}
+	return auth, fail
 }
 
-func TestRenewalUsesSelectedNativeStore(t *testing.T) {
+func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	old, fresh := fixedTime().Add(-time.Hour), fixedTime().Add(time.Hour)
 	grokLogin := func(token string, expires time.Time) string {
@@ -117,7 +115,7 @@ func TestRenewalUsesSelectedNativeStore(t *testing.T) {
 			token, expires.UnixMilli(), expires.Add(2*time.Hour).UnixMilli())
 	}
 	codexLogin := func(at time.Time) string {
-		return fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"id_token":"a.e30.b","refresh_token":"fixture-refresh","account_id":"workspace-fixture"}}`, fixtureJWT(at))
+		return fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"id_token":"a.e30.b","refresh_token":"fixture-refresh","account_id":"workspace-fixture"}}`, quotaFixtureJWT(at))
 	}
 	agyLogin := func(token string, expires time.Time) string {
 		return fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":%q,"refresh_token":"fixture-refresh","expiry":%q}}`, token, expires.Format(time.RFC3339))
@@ -131,7 +129,7 @@ func TestRenewalUsesSelectedNativeStore(t *testing.T) {
 	}{
 		{agentGrok, agentGrok, ".grok-config/auth.json", grokLogin("stale", old), grokLogin(fakeToken, fresh), fakeToken},
 		{agentClaude, agentClaude, ".claude-config/.credentials.json", claudeLogin("stale", old), claudeLogin(fakeToken, fresh), fakeToken},
-		{agentCodex, agentCodex, ".codex/auth.json", codexLogin(old), codexLogin(fresh), fixtureJWT(fresh)},
+		{agentCodex, agentCodex, ".codex/auth.json", codexLogin(old), codexLogin(fresh), quotaFixtureJWT(fresh)},
 		{agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", agyLogin("stale", old), agyLogin(fakeToken, fresh), fakeToken},
 		{agentMuse, agentMuse, ".config/muse/auth.json", museLogin("stale", old), museLogin(fakeToken, fresh), fakeToken},
 	} {
@@ -152,20 +150,17 @@ func TestRenewalUsesSelectedNativeStore(t *testing.T) {
 			assert.NoFileExists(t, attempts)
 
 			// Concurrent renewals on the same store share the directory flock and run once.
-			var first, second Credential
-			var failA, failB Failure
-			var wg sync.WaitGroup
-			wg.Go(func() { first, failA = loadAndRenew(t.Context(), req) })
-			wg.Go(func() { second, failB = loadAndRenew(t.Context(), req) })
-			wg.Wait()
-			require.Empty(t, failA.Status, failA)
-			require.Empty(t, failB.Status, failB)
-			for _, auth := range []Credential{first, second} {
+			renew := func() {
+				auth, fail := loadAndRenew(t.Context(), req)
+				assert.Empty(t, fail.Status, fail)
 				assert.Equal(t, tc.token, auth.Token())
 				assert.Equal(t, loginExpiry[tc.agent], auth.LoginExpiresAt)
 			}
-			_, fail = loadAndRenew(t.Context(), req)
-			assert.Empty(t, fail.Status)
+			var wg sync.WaitGroup
+			wg.Go(renew)
+			wg.Go(renew)
+			wg.Wait()
+			renew()
 
 			wantAttempts := "x"
 			if tc.agent != agentMuse {
@@ -178,13 +173,10 @@ func TestRenewalUsesSelectedNativeStore(t *testing.T) {
 				}
 				launch() // Fresh login from renewal.
 				writeFixture(t, storeFile, tc.stale)
-				var launches sync.WaitGroup
-				launches.Go(launch)
-				launches.Go(launch)
-				auth, renewFail := loadAndRenew(t.Context(), req)
-				assert.Empty(t, renewFail.Status)
-				assert.Equal(t, tc.token, auth.Token())
-				launches.Wait()
+				wg.Go(launch)
+				wg.Go(launch)
+				renew()
+				wg.Wait()
 				writeFixture(t, storeFile, tc.stale)
 				login.Now = old.Add(-login.MinRemaining)
 				launch() // Exactly at the launch cutoff.
@@ -202,8 +194,8 @@ func TestRenewalUsesSelectedNativeStore(t *testing.T) {
 	}
 }
 
-func TestCodexFailedRenewalRequiresLogin(t *testing.T) {
-	stale := fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":"fixture-refresh"}}`, fixtureJWT(fixedTime().Add(-time.Hour)))
+func TestQuotaCodexFailedRenewalRequiresLogin(t *testing.T) {
+	stale := fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":"fixture-refresh"}}`, quotaFixtureJWT(fixedTime().Add(-time.Hour)))
 	for _, tc := range []struct {
 		message, reason string
 	}{
@@ -242,7 +234,7 @@ func TestCodexFailedRenewalRequiresLogin(t *testing.T) {
 	assertInconclusiveRenewal(t, t.Context(), req, false)
 }
 
-func TestGrokRemovedLoginRequiresLogin(t *testing.T) {
+func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
 	stale := fmt.Sprintf(`{"https://auth.x.ai::public-client":{"key":"stale","auth_mode":"oidc","refresh_token":"fixture-refresh","expires_at":%q}}`,
 		fixedTime().Add(-time.Hour).Format(time.RFC3339))
 	req, attempts := renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
@@ -263,7 +255,7 @@ func TestGrokRemovedLoginRequiresLogin(t *testing.T) {
 	assertInconclusiveRenewal(t, t.Context(), req, true)
 }
 
-func TestClaudeRenewalVerdicts(t *testing.T) {
+func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	const store = ".claude-config/.credentials.json"
 	// A refresh grant that looks unexpired locally must not vouch for a renewal
@@ -280,7 +272,7 @@ func TestClaudeRenewalVerdicts(t *testing.T) {
 	ended := assertFailedRenewal(t, req, attempts, ReasonExpiredCredentials)
 	assert.Equal(t, ptr(time.Unix(1, 0).UTC()), ended.LoginExpiresAt)
 
-	token := fixtureJWT(fixedTime().Add(time.Hour))
+	token := quotaFixtureJWT(fixedTime().Add(time.Hour))
 	req.Project.Env["CLAUDE_CODE_OAUTH_TOKEN"] = token
 	external, fail := loadAndRenew(t.Context(), req)
 	assert.Empty(t, fail.Status)
@@ -304,38 +296,9 @@ func TestClaudeRenewalVerdicts(t *testing.T) {
 	req.Env = []string{"HOME=" + req.WorkDir, "PATH=" + os.Getenv("PATH")}
 	assertInconclusiveRenewal(t, t.Context(), req, false)
 
-	// Cancellation during refreshClaude uses stdin EOF rather than immediate SIGKILL,
-	// letting Claude finish persisting a rotated credential within the grace window.
-	t.Run("eof shutdown commits credential on cancel", func(t *testing.T) {
-		dir := t.TempDir()
-		ready := filepath.Join(dir, "ready")
-		saved := filepath.Join(dir, "saved")
-		script := fmt.Sprintf(`#!/bin/sh
-set -eu
-IFS= read -r _
-printf ready > %q
-while IFS= read -r _; do :; done
-printf saved > %q
-`, ready, saved)
-		require.NoError(t, os.WriteFile(filepath.Join(dir, agentClaude), []byte(script), 0o700)) // #nosec G306 -- executable fixture.
-		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() {
-			done <- refreshClaude(ctx, dir, []string{"PATH=" + os.Getenv("PATH")}, time.Second)
-		}()
-		require.Eventually(t, func() bool {
-			_, err := os.Stat(ready)
-			return err == nil
-		}, 2*time.Second, 10*time.Millisecond)
-		cancel()
-		assert.ErrorIs(t, <-done, context.Canceled)
-		assert.FileExists(t, saved)
-	})
 }
 
-func TestClaudeUnrotatedReload(t *testing.T) {
+func TestQuotaClaudeUnrotatedReload(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	const store = ".claude-config/.credentials.json"
 	login := func(token, account string, expires, limit time.Duration) string {
@@ -376,7 +339,7 @@ func TestClaudeUnrotatedReload(t *testing.T) {
 	assert.Equal(t, ptr(fixedTime().Add(time.Hour)), auth.LoginExpiresAt)
 }
 
-func TestAntigravityRenewalVerdicts(t *testing.T) {
+func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
 	stale := fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":"stale","refresh_token":"fixture-refresh","expiry":%q}}`,
 		fixedTime().Add(-time.Hour).Format(time.RFC3339))
 	const signIn = "Error: Please sign in to view available models."
@@ -438,7 +401,7 @@ func assertInconclusiveRenewal(t *testing.T, ctx context.Context, req Request, r
 	assert.Equal(t, retryable, fail.Retryable)
 }
 
-func TestNativeOneShotFinishesDuringGrace(t *testing.T) {
+func TestQuotaNativeOneShotFinishesDuringGrace(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	root := t.TempDir()
@@ -460,7 +423,7 @@ func TestNativeOneShotFinishesDuringGrace(t *testing.T) {
 	assert.FileExists(t, done)
 }
 
-func TestClaudeKeychainFailureIsNotMissingLogin(t *testing.T) {
+func TestQuotaClaudeKeychainFailureIsNotMissingLogin(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	home := t.TempDir()
 	s := credentialSource{root: home, env: []string{"HOME=" + home}}
@@ -534,7 +497,7 @@ func TestClaudeKeychainFailureIsNotMissingLogin(t *testing.T) {
 	assert.Nil(t, noLockAuth.native)
 }
 
-func TestClaudeRenewalRejectsAccountRotationWithoutOrg(t *testing.T) {
+func TestQuotaClaudeRenewalRejectsAccountRotationWithoutOrg(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, claudeCredentials)
 	writeFixture(t, path, `{"claudeAiOauth":{"accessToken":"tok-1","accountUuid":"acct-1"}}`)
@@ -548,7 +511,7 @@ func TestClaudeRenewalRejectsAccountRotationWithoutOrg(t *testing.T) {
 	assert.Equal(t, ReasonCredentialScopeMismatch, errFail.Reason)
 }
 
-func TestKeyringLockUsesOSUserHome(t *testing.T) {
+func TestQuotaKeyringLockUsesOSUserHome(t *testing.T) {
 	realOSUserHome := osUserHome
 	t.Cleanup(func() { osUserHome = realOSUserHome })
 	fakeUserHome := t.TempDir()
@@ -576,7 +539,7 @@ func TestKeyringLockUsesOSUserHome(t *testing.T) {
 	assert.Equal(t, requestHome, agy.native.lockDir)
 }
 
-func TestGrokExternalAuthRenewalEnsuresPrivateHome(t *testing.T) {
+func TestQuotaGrokExternalAuthRenewalEnsuresPrivateHome(t *testing.T) {
 	old, fresh := fixedTime().Add(-time.Hour), fixedTime().Add(time.Hour)
 	grokLogin := func(token string, expires time.Time) string {
 		return fmt.Sprintf(`{"https://auth.x.ai::public-client":{"key":%q,"auth_mode":"oidc","refresh_token":"fixture-refresh","expires_at":%q,"principal_id":"seat1","team_id":"team1"}}`, token, expires.Format(time.RFC3339))

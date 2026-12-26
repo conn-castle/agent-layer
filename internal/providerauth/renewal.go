@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +15,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
+	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
@@ -93,7 +92,7 @@ func reloadCredential(ctx context.Context, req Request, prior Credential, now fu
 		return prior, false, contextFailure(ctx)
 	}
 	// A client can remove a refused login and leave only an API key in use.
-	if afterRenewal && (fail.Reason == ReasonMissingCredentials || fail.Reason == ReasonAPIKey) {
+	if afterRenewal && (fail.Reason == reasonMissingCredential || fail.Reason == ReasonAPIKey) {
 		return Credential{}, false, Failure{Status: StatusLoginExpired, Reason: ReasonExpiredCredentials, Reauth: ptr(true)}
 	}
 	if fail.Status == StatusUnsupported || fail.Status == StatusNonSubscription || fail.Status == StatusAccountMismatch ||
@@ -120,13 +119,9 @@ func reloadCredential(ctx context.Context, req Request, prior Credential, now fu
 // Renew refreshes auth under a directory flock using the provider's native
 // non-turn CLI workflow, returning the rotated credential or a sanitized failure.
 func Renew(ctx context.Context, req Request, auth Credential, now func() time.Time) (Credential, Failure) {
-	return renewCredential(ctx, req, auth, now)
-}
-
-func renewCredential(ctx context.Context, req Request, auth Credential, now func() time.Time) (Credential, Failure) {
 	expired := auth.AuthenticationFailure(ReasonExpiredCredentials, now())
-	if auth.native == nil || !auth.canRenew(now()) {
-		next, rotated, fail := reloadCredential(ctx, req, auth, now, false)
+	if !auth.CanRenewNative(now()) {
+		next, rotated, fail := Reload(ctx, req, auth, now)
 		if !rotated && fail.Status == "" {
 			fail = expired
 		}
@@ -145,7 +140,7 @@ func renewCredential(ctx context.Context, req Request, auth Credential, now func
 		return auth, expired
 	}
 	defer release()
-	auth, rotated, fail := reloadCredential(ctx, req, auth, now, false)
+	auth, rotated, fail := Reload(ctx, req, auth, now)
 	if rotated || fail.Status != "" {
 		return auth, fail
 	}
@@ -224,15 +219,10 @@ func (c Credential) RunMuseUsage(ctx context.Context) ([]byte, bool, Failure) {
 	if errors.Is(err, exec.ErrNotFound) {
 		return nil, false, unsupportedAuth("muse_cli_unavailable")
 	}
-	if err != nil {
-		// A joined error can include both an exit status and a cleanup failure.
-		exit, ok := err.(*exec.ExitError)
-		if !ok || !exit.Exited() {
-			return nil, false, unavailable("muse_usage_failed")
-		}
-		return stdout.Bytes(), true, Failure{}
+	if !isCompletedProcess(err) {
+		return nil, false, unavailable("muse_usage_failed")
 	}
-	return stdout.Bytes(), false, Failure{}
+	return stdout.Bytes(), err != nil, Failure{}
 }
 
 func (n *nativeCredential) cleanNetworkEnv() {
@@ -245,10 +235,15 @@ func (n *nativeCredential) cleanNetworkEnv() {
 
 func (n nativeCredential) refresh(ctx context.Context, agent, root string) error {
 	n.cleanNetworkEnv()
-	if agent == agentClaude {
-		return refreshClaude(ctx, n.dir, n.env, nativeRenewalGrace)
-	}
 	switch agent {
+	case agentClaude:
+		path, err := exec.LookPath(agentClaude)
+		if err != nil {
+			return err
+		}
+		cmd := claude.ProbeCommand(ctx, path)
+		cmd.Dir, cmd.Env, cmd.WaitDelay = n.dir, n.env, nativeRenewalGrace
+		return errors.Join(claude.Probe(ctx, cmd, nil))
 	case agentCodex:
 		return refreshCodex(ctx, &n)
 	case agentGrok:
@@ -386,130 +381,6 @@ func (n nativeCredential) antigravity(ctx context.Context, root string, args ...
 		return errRefreshTransient
 	}
 	return err
-}
-
-// refreshClaude initializes Claude's print protocol and shuts it down via stdin
-// EOF so an in-flight OAuth refresh commits before exit.
-func refreshClaude(ctx context.Context, dir string, env []string, grace time.Duration) error {
-	path, err := exec.LookPath(agentClaude)
-	if err != nil {
-		return err
-	}
-	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--no-session-persistence", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
-		"--settings", `{"disableAllHooks":true}`, "--tools", ""}
-	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- PATH-resolved harness; fixed print-protocol initialization arguments, no prompt.
-	cmd.WaitDelay = grace
-	cmd.Env = slices.Clone(env)
-	cmd.Dir = dir
-	stdout, stdoutWriter, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = stdout.Close(); _ = stdoutWriter.Close() }()
-	cmd.Stdout = stdoutWriter
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	// EOF enters Claude's graceful shutdown, which waits for a held OAuth
-	// refresh before exiting. SIGKILL can spend the refresh token before its
-	// replacement is saved. Use EOF on cancellation too, bounded by grace.
-	cmd.Cancel = func() error {
-		if err := stdin.Close(); errors.Is(err, os.ErrClosed) {
-			return os.ErrProcessDone
-		} else {
-			return err
-		}
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	_ = stdoutWriter.Close()
-	waitProcess := claudeProcessWait(ctx, cmd, stdout)
-	stopClose := context.AfterFunc(ctx, func() { _ = stdin.Close() })
-	defer stopClose()
-
-	reader := &io.LimitedReader{R: stdout, N: maxPayloadSize + 1}
-	err = readClaudeInitialize(json.NewDecoder(reader), json.NewEncoder(stdin))
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
-	_ = stdin.Close()
-	// Drain after success or a protocol error so shutdown cannot block on
-	// a full stdout pipe while credential persistence is still running.
-	drainErr, waitErr := waitForClaudeExit(waitProcess, stdout)
-	if ctx.Err() != nil && errors.Is(waitErr, ctx.Err()) {
-		waitErr = nil
-	}
-	return errors.Join(err, drainErr, waitErr)
-}
-
-func readClaudeInitialize(decoder *json.Decoder, encoder *json.Encoder) error {
-	const requestID = "models"
-	if err := encoder.Encode(map[string]any{"type": "control_request", "request_id": requestID, "request": map[string]any{"subtype": "initialize"}}); err != nil {
-		return err
-	}
-	for {
-		var msg struct {
-			Type     string `json:"type"`
-			Response struct {
-				ID      string `json:"request_id"`
-				Subtype string `json:"subtype"`
-			} `json:"response"`
-		}
-		if err := decoder.Decode(&msg); err != nil {
-			return fmt.Errorf("read initialization response: %w", err)
-		}
-		if msg.Type != "control_response" || msg.Response.ID != requestID {
-			continue
-		}
-		if msg.Response.Subtype != "success" {
-			return errors.New("harness rejected initialization; check Claude authentication and configuration")
-		}
-		return nil
-	}
-}
-
-func claudeProcessWait(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser) func() error {
-	exited := make(chan struct{})
-	var exitErr error
-	go func() {
-		exitErr = cmd.Wait()
-		close(exited)
-	}()
-	readClosed := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		defer close(readClosed)
-		// Release a parser waiting on inherited stdout only after native exit.
-		// Buffered replies remain readable until the lookup is cancelled.
-		<-exited
-		_ = stdout.Close()
-	})
-	return func() error {
-		<-exited
-		if !stop() {
-			<-readClosed
-		}
-		return exitErr
-	}
-}
-
-func waitForClaudeExit(wait func() error, stdout io.ReadCloser) (drainErr, waitErr error) {
-	drained := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(io.Discard, stdout)
-		drained <- err
-	}()
-	waitErr = wait()
-	// Claude is now gone, so closing the reader cannot interrupt its
-	// credential writes. Descendants need not keep cleanup blocked.
-	_ = stdout.Close()
-	drainErr = <-drained
-	if errors.Is(drainErr, os.ErrClosed) {
-		drainErr = nil
-	}
-	return drainErr, waitErr
 }
 
 func refreshCodex(ctx context.Context, n *nativeCredential) error {

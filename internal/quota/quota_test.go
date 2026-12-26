@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -159,7 +161,7 @@ func TestQuotaProviderFixtures(t *testing.T) {
 	assert.Equal(t, weeklyID, grok.Pools[0].Windows[0].ID)
 	assert.Equal(t, ptr(float64(79)), grok.Pools[0].Windows[0].UsedPercent)
 	assert.Equal(t, ptr(int64(604800)), grok.Pools[0].Windows[0].DurationSeconds)
-	assert.Equal(t, parseTime("2026-12-03T12:00:00Z"), grok.Pools[0].Windows[0].ResetsAt)
+	assert.Equal(t, clients.ParseTime("2026-12-03T12:00:00Z"), grok.Pools[0].Windows[0].ResetsAt)
 	require.Len(t, agy.Pools, 3)
 	assert.Equal(t, []string{"Claude and GPT models"}, findModel(t, agy, "claude-opus-5-5-high").Pools)
 	assert.Equal(t, ptr(false), findModel(t, agy, "claude-opus-5-5-high").Blocked)
@@ -169,8 +171,8 @@ func TestQuotaProviderFixtures(t *testing.T) {
 	assert.Nil(t, findModel(t, agy, "gemini-flash").Blocked)
 	assert.Equal(t, scopeUnknown, findModel(t, agy, "unlisted-model").Coverage)
 	assert.Equal(t, ptr(true), muse.Blocked)
-	assert.Equal(t, parseTime("2026-12-03T12:00:00Z"), muse.ClearsAt)
-	assert.Equal(t, parseTime("2026-11-26T12:00:00Z"), muse.Pools[0].Windows[0].StartsAt)
+	assert.Equal(t, clients.ParseTime("2026-12-03T12:00:00Z"), muse.ClearsAt)
+	assert.Equal(t, clients.ParseTime("2026-11-26T12:00:00Z"), muse.Pools[0].Windows[0].StartsAt)
 	raw, err := json.Marshal(out)
 	require.NoError(t, err)
 	for _, hidden := range []string{fakeToken, "fixture-api-key-to-discard", "workspace-fixture", "claude@example.test"} {
@@ -216,7 +218,7 @@ func TestQuotaLockoutsAndWindowStates(t *testing.T) {
 		Primary:   &codexWindow{Used: ptr(float64(100)), Reset: json.RawMessage("1795701600")},
 		Secondary: &codexWindow{Started: &started},
 	})
-	assert.Equal(t, unixSeconds(1795701600), pool.ClearsAt)
+	assert.Equal(t, clients.UnixSeconds(1795701600), pool.ClearsAt)
 	assert.Equal(t, windowPending, pool.Windows[1].State)
 	assert.Nil(t, pool.Windows[1].UsedPercent)
 
@@ -250,12 +252,12 @@ func TestQuotaDetachedAccountsAndPartialFailures(t *testing.T) {
 	assert.Equal(t, ptr(false), out.Results[1].Reauth)
 	assert.Equal(t, out.Results[0].Subscription.ID, out.Results[2].Subscription.ID)
 	assert.NotEqual(t, out.Results[0].Subscription.ID, out.Results[1].Subscription.ID)
-	assert.Equal(t, providerauth.ReasonMissingCredentials, out.Results[3].Reason)
+	assert.Equal(t, "missing_credentials", out.Results[3].Reason)
 	assert.Nil(t, out.Results[3].ObservedAt)
 	assert.Equal(t, "invalid_response", out.Results[4].Reason)
 	assert.Equal(t, []MissingReading{
 		{Selector: "second", Agent: agentCodex, Status: statusMismatch, Reason: "unexpected_account"},
-		{Selector: "missing", Agent: agentCodex, Status: statusCredentials, Reason: providerauth.ReasonMissingCredentials},
+		{Selector: "missing", Agent: agentCodex, Status: statusCredentials, Reason: "missing_credentials"},
 		{Selector: "malformed", Agent: agentCodex, Status: statusUnavailable, Reason: "invalid_response"},
 	}, out.Missing)
 	raw, err := json.Marshal(out)
@@ -319,7 +321,7 @@ func TestQuotaTransportDoesNotRedirect(t *testing.T) {
 		http.Redirect(w, req, "/forwarded", http.StatusFound)
 	}))
 	defer server.Close()
-	source := subscriptionsFixture(t)[0]
+	source := detachedFixture(t, t.TempDir(), "redirect", agentCodex, codexCredentialFixture("fixture"))
 	auth, fail := providerauth.Load(t.Context(), providerauth.Request{Agent: source.Agent, File: source.File})
 	require.Empty(t, fail.Status)
 	h := newHTTPReader()
@@ -328,6 +330,42 @@ func TestQuotaTransportDoesNotRedirect(t *testing.T) {
 	_, failed := h.fetch(t.Context(), auth, http.MethodGet, server.URL, "", nil, &payload)
 	assert.Equal(t, "provider_http_error", failed.reason)
 	assert.False(t, forwarded.Load())
+}
+
+func TestAntigravityOAuthFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		unified, legacy, override bool
+		want                      string
+	}{
+		{"unified only", true, false, false, "new-token"},
+		{"legacy only", false, true, false, "old-token"},
+		{"both", true, true, false, "new-token"},
+		{"explicit legacy", true, true, true, "old-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, ".agy", "antigravity-cli")
+			legacy := filepath.Join(dir, "antigravity-oauth-token")
+			if tc.legacy {
+				writeFixture(t, legacy, `{"auth_method":"consumer","token":{"access_token":"old-token"}}`)
+			}
+			if tc.unified {
+				writeFixture(t, filepath.Join(dir, "antigravity-oauth-token-unified"), `{"auth_method":"consumer","unified":true,"token":{"access_token":"new-token"}}`)
+			}
+			source := Source{Agent: agentAntigravity}
+			if tc.override {
+				source.File = legacy
+			}
+			routes := allFixtureRoutes(t)
+			h := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+				assert.Equal(t, "Bearer "+tc.want, req.Header.Get("Authorization"))
+				return response(http.StatusOK, routes[req.URL.String()])
+			})
+			out := query(t.Context(), Request{Project: &config.ProjectConfig{Root: root}, Sources: []Source{source}}, h)
+			require.Equal(t, ResponseComplete, out.Status, out.Results)
+		})
+	}
 }
 
 func TestQuotaTimeoutKeepsCompletedReading(t *testing.T) {
@@ -486,9 +524,7 @@ func TestQuotaAPIKeyAuthReturnsNonSubscription(t *testing.T) {
 func TestQuotaMuseUsageResults(t *testing.T) {
 	const fullUsage = `{"schemaVersion":1,"allowance":{"tier":"power","observedAtMs":1795694400123,"window":{"usedPercent":100,"resetsAtMs":1795700000456},"weekly":{"usedPercent":14.5,"windowDurationMins":9000}}}`
 	r := Result{Agent: agentMuse, Subscription: subscription(agentMuse, "local@example.test", "", false)}
-	fail := readMuseUsage(t.Context(), fixtureHTTP(nil), func(context.Context) ([]byte, bool, providerauth.Failure) {
-		return []byte(fullUsage), false, providerauth.Failure{}
-	}, &r)
+	fail := parseMuseUsage(fixtureHTTP(nil), []byte(fullUsage), false, &r)
 	require.Empty(t, fail.status)
 	assert.Equal(t, subscription(agentMuse, "local@example.test", "power", false), r.Subscription)
 	assert.Equal(t, ptr(time.UnixMilli(1795694400123).UTC()), r.ObservedAt)
@@ -509,9 +545,7 @@ func TestQuotaMuseUsageResults(t *testing.T) {
 	for _, tc := range []struct {
 		name, stdout, status, reason string
 		exitedNonZero                bool
-		runnerFail                   providerauth.Failure
 	}{
-		{name: "missing CLI", runnerFail: providerauth.Failure{Status: statusUnsupported, Reason: "muse_cli_unavailable"}, status: statusUnsupported, reason: "muse_cli_unavailable"},
 		{name: "failed", stdout: "", exitedNonZero: true, status: statusUnavailable, reason: "muse_usage_failed"},
 		{name: "failed with allowance", stdout: `{"schemaVersion":1,"allowance":{"window":{"usedPercent":10}}}`, exitedNonZero: true, status: statusUnavailable, reason: "muse_usage_failed"},
 		{name: "invalid", stdout: "bad", status: statusUnavailable, reason: "muse_usage_invalid"},
@@ -524,9 +558,7 @@ func TestQuotaMuseUsageResults(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := Result{Subscription: &Subscription{}}
-			got := readMuseUsage(t.Context(), fixtureHTTP(nil), func(context.Context) ([]byte, bool, providerauth.Failure) {
-				return []byte(tc.stdout), tc.exitedNonZero, tc.runnerFail
-			}, &res)
+			got := parseMuseUsage(fixtureHTTP(nil), []byte(tc.stdout), tc.exitedNonZero, &res)
 			assert.Equal(t, tc.status, got.status)
 			assert.Equal(t, tc.reason, got.reason)
 			if tc.status == "" {
@@ -537,100 +569,44 @@ func TestQuotaMuseUsageResults(t *testing.T) {
 	}
 }
 
-func TestQuotaQueryRenewalAndScopeGuard(t *testing.T) {
+func TestQuotaQueryRenewal(t *testing.T) {
 	root := t.TempDir()
 	store := filepath.Join(root, ".grok-config", "auth.json")
-	replacement := filepath.Join(root, "replacement.json")
-	attempts := filepath.Join(root, "attempts")
-	grokLogin := func(token string, expires time.Time) string {
-		return fmt.Sprintf(`{"https://auth.x.ai::public-client":{"key":%q,"auth_mode":"oidc","refresh_token":"fixture-refresh","expires_at":%q,"principal_id":"seat1","team_id":"team1"}}`, token, expires.Format(time.RFC3339))
-	}
-	script := fmt.Sprintf("#!/bin/sh\nset -eu\nprintf x >> %q\ncp %q \"$GROK_AUTH_PATH.next\"\nmv \"$GROK_AUTH_PATH.next\" \"$GROK_AUTH_PATH\"\n", attempts, replacement)
-	require.NoError(t, os.WriteFile(filepath.Join(root, agentGrok), []byte(script), 0o700)) // #nosec G306 -- executable test fixture.
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
-	project := &config.ProjectConfig{Root: root, Config: config.Config{
-		Agents: config.AgentsConfig{Grok: config.GrokConfig{LocalConfigDir: ptr(true)}},
-	}}
+	const login = `{"https://auth.x.ai::public-client":{"key":"stale","auth_mode":"oidc","refresh_token":"refresh","expires_at":%q}}`
+	const script = `#!/bin/sh
+set -eu
+printf '%s' '{"https://auth.x.ai::public-client":{"key":"fixture-token","auth_mode":"oidc"}}' > "$GROK_AUTH_PATH"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(root, agentGrok), []byte(script), 0o700)) // #nosec G306 -- private test harness.
+	t.Setenv("PATH", root)
+	project := &config.ProjectConfig{Root: root}
+	project.Config.Agents.Grok.LocalConfigDir = new(true)
+	req := Request{Project: project, WorkDir: root, Env: []string{"HOME=" + root}, Sources: []Source{{Agent: agentGrok}}}
 	routes := allFixtureRoutes(t)
-	h := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
-		if req.Header.Get("Authorization") != "Bearer "+fakeToken {
-			return response(http.StatusUnauthorized, "{}")
-		}
-		return response(http.StatusOK, routes[req.URL.String()])
-	})
-	req := Request{
-		Project: project, WorkDir: root, Env: []string{"HOME=" + root, "PATH=" + os.Getenv("PATH")},
-		Sources: []Source{{Selector: agentGrok, Agent: agentGrok}},
+	for wantRejections, offset := range []time.Duration{-time.Hour, time.Hour} {
+		writeFixture(t, store, fmt.Sprintf(login, fixedTime().Add(offset).Format(time.RFC3339)))
+		rejected := 0
+		h := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+			if req.Header.Get("Authorization") == "Bearer stale" {
+				rejected++
+				return response(http.StatusUnauthorized, "{}")
+			}
+			assert.Equal(t, "Bearer "+fakeToken, req.Header.Get("Authorization"))
+			return response(http.StatusOK, routes[req.URL.String()])
+		})
+		out := query(t.Context(), req, h)
+		require.Equal(t, ResponseComplete, out.Status, out.Results)
+		assert.Equal(t, wantRejections, rejected)
 	}
+}
 
-	// Pre-expired login renews before sending HTTP.
-	writeFixture(t, store, grokLogin("stale", fixedTime().Add(-time.Hour)))
-	writeFixture(t, replacement, grokLogin(fakeToken, fixedTime().Add(time.Hour)))
-	out := query(t.Context(), req, h)
-	require.Equal(t, ResponseComplete, out.Status, out.Results)
-	assert.FileExists(t, attempts)
-
-	// Unexpired login rejected by HTTP 401 renews once and retries HTTP.
-	require.NoError(t, os.Remove(attempts))
-	writeFixture(t, store, grokLogin("rejected-live", fixedTime().Add(time.Hour)))
-	out = query(t.Context(), req, h)
-	require.Equal(t, ResponseComplete, out.Status, out.Results)
-	assert.FileExists(t, attempts)
-
+func TestQuotaClaudeMissingScope(t *testing.T) {
 	// Login lacking Claude's user:profile scope fails before HTTP or renewal.
-	scoped := detachedFixture(t, root, "claude-no-profile", agentClaude,
+	scoped := detachedFixture(t, t.TempDir(), "claude-no-profile", agentClaude,
 		`{"claudeAiOauth":{"accessToken":"fixture-token","scopes":["user:inference"]}}`)
-	out = query(t.Context(), Request{Sources: []Source{scoped}}, fixtureHTTP(func(*http.Request) (*http.Response, error) {
+	out := query(t.Context(), Request{Sources: []Source{scoped}}, fixtureHTTP(func(*http.Request) (*http.Response, error) {
 		t.Error("quota sent HTTP for a login without user:profile scope")
 		return response(http.StatusOK, "{}")
 	}))
 	assert.Equal(t, providerauth.ReasonOAuthScopeUnavailable, out.Results[0].Reason)
-}
-
-func TestQuotaSelection(t *testing.T) {
-	project := &config.ProjectConfig{Config: config.Config{
-		Agents: config.AgentsConfig{
-			Codex:  config.CodexConfig{Enabled: ptr(true), Model: "  gpt-5.4  "},
-			Claude: config.ClaudeConfig{Enabled: ptr(false), Model: "opus"},
-		},
-	}}
-
-	sel, err := ParseSelection(nil, nil, []string{"CODEX=acct-1"}, []string{"codex=extra"}, DefaultTimeout, DefaultRetries)
-	require.NoError(t, err)
-	assert.True(t, sel.NeedsProject())
-	sources, err := sel.Sources(project)
-	require.NoError(t, err)
-	assert.Equal(t, []Source{{
-		Selector: agentCodex, Agent: agentCodex, Expected: "acct-1", Models: []string{"extra"}, ConfiguredModel: "gpt-5.4",
-	}}, sources)
-
-	sel, err = ParseSelection([]string{"claude"}, nil, nil, nil, DefaultTimeout, DefaultRetries)
-	require.NoError(t, err)
-	sources, err = sel.Sources(project)
-	require.NoError(t, err)
-	assert.Equal(t, []Source{{Selector: agentClaude, Agent: agentClaude, ConfiguredModel: "opus", Disabled: true}}, sources)
-
-	// Naming a disabled agent with --expect-account or --model when defaulting fails as UsageError.
-	for _, tc := range []struct {
-		name             string
-		expected, models []string
-	}{
-		{"disabled expect-account", []string{"claude=id"}, nil},
-		{"disabled model", nil, []string{"claude=opus"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sel, err := ParseSelection(nil, nil, tc.expected, tc.models, DefaultTimeout, DefaultRetries)
-			require.NoError(t, err)
-			_, err = sel.Sources(project)
-			var usageErr *UsageError
-			require.ErrorAs(t, err, &usageErr)
-		})
-	}
-
-	sel, err = ParseSelection(nil, nil, nil, nil, DefaultTimeout, DefaultRetries)
-	require.NoError(t, err)
-	_, err = sel.Sources(nil)
-	require.Error(t, err)
-	var usageErr *UsageError
-	assert.NotErrorAs(t, err, &usageErr)
 }

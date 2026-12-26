@@ -2,6 +2,7 @@
 package quota
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"math"
@@ -284,12 +285,8 @@ func readSource(ctx context.Context, req Request, source Source, http *httpReade
 
 func readWithCredential(ctx context.Context, req Request, source Source, read reader, http *httpReader, result *Result) failure {
 	authReq := providerauth.Request{
-		Agent:           source.Agent,
-		Project:         req.Project,
-		WorkDir:         req.WorkDir,
-		Env:             req.Env,
-		File:            source.File,
-		ConfiguredModel: source.ConfiguredModel,
+		Agent: source.Agent, File: source.File, ConfiguredModel: source.ConfiguredModel,
+		Project: req.Project, WorkDir: req.WorkDir, Env: req.Env,
 	}
 	auth, authFail := providerauth.Load(ctx, authReq)
 	// A renewal or an external rotation can replace the login even on failure.
@@ -300,18 +297,20 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 	if auth.NoQuotaScope {
 		return unsupportedAuth(providerauth.ReasonOAuthScopeUnavailable)
 	}
-	result.Subscription = subscriptionFromAuth(auth.Identity)
 	wasExpired := auth.Expired(http.now())
 	if wasExpired {
-		var renewal providerauth.Failure
-		auth, renewal = providerauth.Renew(ctx, authReq, auth, http.now)
-		if renewal.Status != "" {
-			return fromAuthFailure(renewal)
+		result.Subscription = subscriptionFromAuth(auth.Identity)
+		auth, authFail = providerauth.Renew(ctx, authReq, auth, http.now)
+		if authFail.Status != "" {
+			return fromAuthFailure(authFail)
 		}
 	}
+	attempt := func() failure {
+		result.Subscription, result.modelAuth = subscriptionFromAuth(auth.Identity), auth.ModelAuth
+		return read(ctx, http, auth, result)
+	}
 	beforeRead := *result
-	result.Subscription, result.modelAuth = subscriptionFromAuth(auth.Identity), auth.ModelAuth
-	fail := read(ctx, http, auth, result)
+	fail := attempt()
 	if !fail.isAuth() || !fail.remote {
 		return fail
 	}
@@ -333,8 +332,7 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 		}
 	}
 	*result = beforeRead
-	result.Subscription, result.modelAuth = subscriptionFromAuth(auth.Identity), auth.ModelAuth
-	return read(ctx, http, auth, result)
+	return attempt()
 }
 
 type failure struct {
@@ -391,15 +389,6 @@ func subscription(agent, principal, tier string, verified bool, aliases ...strin
 		return &Subscription{Tier: tier}
 	}
 	return &Subscription{ID: providerauth.HashPrincipal(agent, principal), Verified: verified, Tier: tier, aliases: aliases}
-}
-
-func textFrom(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func (r *Result) checkAccount(want string, now time.Time) {
@@ -509,7 +498,7 @@ func (r *Result) evaluateModels(requested []string) {
 
 func (r *Result) evaluateModel(id string) Model {
 	m := Model{ID: id, Coverage: coverageComplete, Pools: []string{}}
-	id = textFrom(r.modelAliases[id], id)
+	id = cmp.Or(r.modelAliases[id], id)
 	if status := r.modelAuth[id]; status != "" {
 		m.Coverage, m.AuthStatus = scopeUnknown, status
 		return m
@@ -582,48 +571,11 @@ func appliesTo(agent string, scope []string, id string) bool {
 	})
 }
 
-func parseTime(value string) *time.Time {
-	t, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
-		return nil
-	}
-	return ptr(t.UTC())
-}
-
-func unixSeconds(value int64) *time.Time {
-	if value <= 0 || value >= 253402300800 {
-		return nil
-	}
-	return ptr(time.Unix(value, 0).UTC())
-}
-
-func millis(value int64) *time.Time {
-	if value <= 0 || value >= 253402300800000 {
-		return nil
-	}
-	return ptr(time.UnixMilli(value).UTC())
-}
-
 func durationSeconds(value int64) time.Duration {
 	if value <= 0 || value > int64(time.Duration(1<<63-1)/time.Second) {
 		return 0
 	}
 	return time.Duration(value) * time.Second
-}
-
-func optionalTime(raw json.RawMessage) *time.Time {
-	var date string
-	if json.Unmarshal(raw, &date) == nil {
-		return parseTime(date)
-	}
-	var epoch int64
-	if json.Unmarshal(raw, &epoch) != nil {
-		return nil
-	}
-	if epoch >= 100_000_000_000 {
-		return millis(epoch)
-	}
-	return unixSeconds(epoch)
 }
 
 func optionalInt64(raw json.RawMessage) int64 {

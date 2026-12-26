@@ -108,10 +108,10 @@ func claudeStoredCredential(ctx context.Context, s credentialSource, read keyrin
 	}
 	var auth Credential
 	raw, fail := credentialFile(filepath.Join(credentialDir, claudeCredentials))
-	if fail.Reason == ReasonMissingCredentials && keychainFailure.Status != "" {
+	if fail.Reason == reasonMissingCredential && keychainFailure.Status != "" {
 		return Credential{}, nil, keychainFailure
 	}
-	if canRenew && (keychainFailure.Status == "" || keychainFailure.Reason == ReasonMissingCredentials) {
+	if canRenew && (keychainFailure.Status == "" || keychainFailure.Reason == reasonMissingCredential) {
 		if override && secureDir == "" {
 			// Claude takes its default credential home from HOME at startup.
 			launch.env = clients.SetUniqueEnv(launch.env, "HOME", filepath.Dir(credentialDir))
@@ -262,16 +262,16 @@ func parseClaudeCredential(raw []byte) (Credential, Failure) {
 	if oauth.LoginEnded != "" {
 		// Claude records why a login can no longer be renewed (e.g. "time_limit").
 		// Keep the renewal limit, which outlives the cleared tokens, for reporting.
-		ended := Credential{refreshable: true, refreshExpires: millis(oauth.RefreshExpires)}
+		ended := Credential{refreshable: true, refreshExpires: clients.UnixMillis(oauth.RefreshExpires)}
 		return ended, Failure{Status: StatusLoginExpired, Reason: ReasonExpiredCredentials, Reauth: ptr(true)}
 	}
 	if oauth.Access == "" {
 		return Credential{}, missingCredentials()
 	}
 	return Credential{
-		token: oauth.Access, Account: oauth.Account, expires: optionalTime(oauth.Expires), refreshable: oauth.Refresh != "",
-		refreshExpires: millis(oauth.RefreshExpires),
-		Identity:       localIdentity(agentClaude, claudePrincipal(oauth.Organization, oauth.Account), oauth.Tier),
+		token: oauth.Access, Account: oauth.Account, expires: clients.OptionalTime(oauth.Expires), refreshable: oauth.Refresh != "",
+		refreshExpires: clients.UnixMillis(oauth.RefreshExpires),
+		Identity:       localIdentity(agentClaude, ClaudePrincipal(oauth.Organization, oauth.Account), oauth.Tier),
 		NoQuotaScope:   len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile"),
 	}, Failure{}
 }
@@ -287,7 +287,8 @@ func osUserLockDir() string {
 	return existingDirOrFallback(osUserHome(), "")
 }
 
-func claudePrincipal(org, account string) string {
+// ClaudePrincipal identifies the same account in login metadata and provider responses.
+func ClaudePrincipal(org, account string) string {
 	if org == "" || account == "" {
 		return ""
 	}

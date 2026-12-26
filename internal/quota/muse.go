@@ -1,16 +1,19 @@
 package quota
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
+
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
-const museBase = "https://api.meta.ai"
+const museBase = providerauth.MuseBase
 
 type museUsage struct {
 	Active *bool  `json:"is_subs_active"`
@@ -34,7 +37,11 @@ type museWindow struct {
 func readMuse(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
 	// Only Keychain-backed logins delegate token access to Muse.
 	if auth.Token() == "" {
-		return readMuseUsage(ctx, h, auth.RunMuseUsage, r)
+		raw, nonZero, fail := auth.RunMuseUsage(ctx)
+		if fail.Status != "" {
+			return fromAuthFailure(fail)
+		}
+		return parseMuseUsage(h, raw, nonZero, r)
 	}
 	headers := http.Header{userAgentHeader: {"muse-build/0.1.0"}}
 	headers.Set("x-api-version", "1.0.0")
@@ -49,7 +56,7 @@ func readMuse(ctx context.Context, h *httpReader, auth providerauth.Credential, 
 	if data.Email != "" {
 		tier := data.Tier
 		if data.Usage != nil {
-			tier = textFrom(tier, data.Usage.Tier)
+			tier = cmp.Or(tier, data.Usage.Tier)
 		}
 		r.Subscription = subscription(r.Agent, strings.ToLower(data.Email), tier, true, data.Email)
 	}
@@ -71,11 +78,7 @@ type museCLIWindow struct {
 	Reset   int64           `json:"resetsAtMs"`
 }
 
-func readMuseUsage(ctx context.Context, h *httpReader, run func(context.Context) ([]byte, bool, providerauth.Failure), r *Result) failure {
-	raw, exitedNonZero, authFail := run(ctx)
-	if authFail.Status != "" {
-		return fromAuthFailure(authFail)
-	}
+func parseMuseUsage(h *httpReader, raw []byte, exitedNonZero bool, r *Result) failure {
 	var data struct {
 		Version   int    `json:"schemaVersion"`
 		Reason    string `json:"reason"`
@@ -109,7 +112,7 @@ func readMuseUsage(ctx context.Context, h *httpReader, run func(context.Context)
 		}
 	}
 	r.Subscription.Tier = a.Tier
-	r.ObservedAt = millis(a.Observed)
+	r.ObservedAt = clients.UnixMillis(a.Observed)
 	if r.ObservedAt == nil {
 		r.ObservedAt = ptr(h.now())
 	}
@@ -131,14 +134,14 @@ func (raw *museCLIWindow) window(id string, length time.Duration) Window {
 	if raw == nil {
 		return newWindow(id, nil, length, nil, windowUnknown)
 	}
-	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), millis(raw.Reset), windowFixed)
+	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), clients.UnixMillis(raw.Reset), windowFixed)
 }
 
 func (raw *museWindow) window(id string, length time.Duration) Window {
 	if raw == nil {
 		return newWindow(id, nil, length, nil, windowUnknown)
 	}
-	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), optionalTime(raw.Reset), raw.State)
+	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), clients.OptionalTime(raw.Reset), raw.State)
 }
 
 func makeMuseWindow(id string, length time.Duration, used *float64, minutes int64, reset *time.Time, state string) Window {

@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"runtime"
+
+	"github.com/conn-castle/agent-layer/internal/clients"
 )
 
 const (
 	agyProfileDirectory   = "antigravity-cli"
 	agyAuthMethodConsumer = "consumer"
-	museBase              = "https://api.meta.ai"
+	// MuseBase is the official Muse subscription endpoint.
+	MuseBase = "https://api.meta.ai"
 )
 
 var antigravityKeyringRead = readKeyring
@@ -20,7 +23,7 @@ func readAntigravityKeyring(ctx context.Context, goos string) ([]byte, Failure) 
 	// Antigravity 1.6+ uses the unified macOS Keychain account.
 	if goos == platformDarwin {
 		raw, fail := antigravityKeyringRead(ctx, "gemini", "antigravity-unified")
-		if fail.Reason != ReasonMissingCredentials || ctx.Err() != nil {
+		if fail.Reason != reasonMissingCredential || ctx.Err() != nil {
 			return raw, fail
 		}
 	}
@@ -55,11 +58,11 @@ func antigravityCredential(ctx context.Context, s credentialSource) (Credential,
 	}
 	raw, fail := credentialFile(path)
 	lockDir, name := filepath.Dir(path), filepath.Base(path)
-	if s.file == "" && fail.Reason == ReasonMissingCredentials {
+	if s.file == "" && fail.Reason == reasonMissingCredential {
 		name = "antigravity-oauth-token"
 		raw, fail = credentialFile(filepath.Join(lockDir, name))
 	}
-	if s.file == "" && fail.Reason == ReasonMissingCredentials {
+	if s.file == "" && fail.Reason == reasonMissingCredential {
 		name = ""
 		raw, fail = readAntigravityKeyring(ctx, runtime.GOOS)
 		if ctx.Err() != nil {
@@ -94,7 +97,7 @@ func antigravityCredential(ctx context.Context, s credentialSource) (Credential,
 		native = s.native(lockDir, "", "")
 	}
 	return Credential{
-		token: data.Token.Access, expires: optionalTime(data.Token.Expires), refreshable: data.Token.Refresh != "",
+		token: data.Token.Access, expires: clients.OptionalTime(data.Token.Expires), refreshable: data.Token.Refresh != "",
 		Identity: localIdentity(agentAntigravity, data.Email, ""), UseCredits: useCredits,
 		native: native,
 	}, raw, name, Failure{}
@@ -142,7 +145,7 @@ func museCredentialPath(s credentialSource, keychain bool) (string, bool, Failur
 		if s.has("META_API_KEY") {
 			return "", false, nonSubscription(ReasonAPIKey)
 		}
-		if customEndpoint(s.value("TBH_MINT_BASE_URL"), museBase) ||
+		if customEndpoint(s.value("TBH_MINT_BASE_URL"), MuseBase) ||
 			s.has("META_API_BASE_URL", "MUSE_API_BASE_URL", "TBH_API_BASE_URL") {
 			return "", false, unsupportedAuth(reasonCustomEndpoint)
 		}
@@ -206,7 +209,7 @@ func museCredential(s credentialSource, keychain bool) (Credential, Failure) {
 	if !useKeychain && meta.Access == "" {
 		return Credential{}, invalidCredentials()
 	}
-	if meta.Base != "" && customEndpoint(meta.Base, museBase) && customEndpoint(meta.Base, museBase+"/v1") {
+	if meta.Base != "" && customEndpoint(meta.Base, MuseBase) && customEndpoint(meta.Base, MuseBase+"/v1") {
 		return Credential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
 	auth := Credential{Identity: localIdentity(agentMuse, meta.Email, "")}
@@ -221,7 +224,7 @@ func museCredential(s credentialSource, keychain bool) (Credential, Failure) {
 	}
 	auth.native = s.native(filepath.Dir(path), "XDG_CONFIG_HOME", xdg)
 	auth.token, auth.refreshable = meta.Access, meta.Refresh != ""
-	auth.expires = optionalTime(meta.Expires)
+	auth.expires = clients.OptionalTime(meta.Expires)
 	if auth.expires == nil {
 		auth.expires = jwtExpiry(meta.Access)
 	}

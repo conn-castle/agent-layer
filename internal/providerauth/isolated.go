@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
+
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
@@ -73,7 +75,7 @@ func (e *IsolatedCredentialError) IsAuthRequired() bool {
 	if e.reauth != nil {
 		return *e.reauth
 	}
-	return e.renewal == "" && Failure{Status: e.Status}.IsAuth()
+	return e.renewal == "" && (e.Status == StatusCredentialsUnavailable || e.Status == StatusLoginExpired)
 }
 
 // SelectIsolatedCredential returns the minimum login material for isolated
@@ -130,7 +132,7 @@ func renewIsolatedLogin(ctx context.Context, req IsolatedCredentialRequest) Fail
 	// the access token, since the refresh grant need only be valid now.
 	deadline := req.now().Add(req.MinRemaining)
 	if exp := jwtExpiry(auth.token); auth.Expired(deadline) || exp != nil && !exp.After(deadline) {
-		_, fail = renewCredential(ctx, authReq, auth, req.now)
+		_, fail = Renew(ctx, authReq, auth, req.now)
 	}
 	return fail
 }
@@ -172,7 +174,7 @@ type isolatedFreshness struct{ now, deadline time.Time }
 func (c isolatedFreshness) expiry(stored json.RawMessage, token string) (time.Time, Failure) {
 	exp := jwtExpiry(token)
 	if !rawJSONAbsent(stored) {
-		at := optionalTime(stored)
+		at := clients.OptionalTime(stored)
 		if at == nil {
 			return time.Time{}, invalidCredentials()
 		}
@@ -313,7 +315,7 @@ func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshn
 		return IsolatedCredential{}, Failure{Status: StatusCredentialsUnavailable, Reason: ReasonCredentialScopeMismatch}
 	}
 	var mode string
-	if fail := decodeMember(raw, &mode, "auth_mode"); fail.Status != "" && fail.Reason != ReasonMissingCredentials {
+	if fail := decodeMember(raw, &mode, "auth_mode"); fail.Status != "" && fail.Reason != reasonMissingCredential {
 		return IsolatedCredential{}, fail
 	}
 	var tokens struct {
@@ -372,7 +374,7 @@ func isolatedAntigravity(ctx context.Context, s credentialSource, check isolated
 	if login.Method != agyAuthMethodConsumer {
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
 	}
-	if fail := decodeMember(raw, &login.Unified, "unified"); fail.Status != "" && fail.Reason != ReasonMissingCredentials {
+	if fail := decodeMember(raw, &login.Unified, "unified"); fail.Status != "" && fail.Reason != reasonMissingCredential {
 		return IsolatedCredential{}, fail
 	}
 	if fail := decodeMember(raw, &login.Token, "token"); fail.Status != "" {
@@ -489,7 +491,7 @@ func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshne
 		return IsolatedCredential{}, fail
 	}
 	var version int
-	if fail := decodeMember(raw, &version, "schema_version"); fail.Status != "" && fail.Reason != ReasonMissingCredentials {
+	if fail := decodeMember(raw, &version, "schema_version"); fail.Status != "" && fail.Reason != reasonMissingCredential {
 		return IsolatedCredential{}, fail
 	}
 	if version != 0 && version != 1 {
@@ -518,7 +520,7 @@ func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshne
 		}
 		return IsolatedCredential{}, missingCredentials()
 	}
-	if meta.Base != "" && customEndpoint(meta.Base, museBase) && customEndpoint(meta.Base, museBase+"/v1") {
+	if meta.Base != "" && customEndpoint(meta.Base, MuseBase) && customEndpoint(meta.Base, MuseBase+"/v1") {
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
 	if meta.Storage == credentialStoreKeychain && allowKeychain {
