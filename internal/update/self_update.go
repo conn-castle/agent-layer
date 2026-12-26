@@ -27,19 +27,9 @@ const (
 	agentLayerFormulaName     = "agent-layer"
 	homebrewAgentLayerFormula = "conn-castle/tap/agent-layer"
 	homebrewBinaryName        = "brew"
-	homebrewCellarDir         = "Cellar"
-	installedBinaryName       = "al"
 	installedBinDir           = "bin"
-	installerCommandName      = "bash"
 	unknownCLIVersion         = "unknown"
 	updateInstallerMaxBytes   = 1 << 20
-	selfUpdateHTTPTimeout     = 30 * time.Second
-
-	installerGracePeriod   = time.Second
-	installerStopTimeout   = time.Second
-	installerReapWaitDelay = time.Second
-	installerReapTimeout   = 2 * time.Second
-	installerPollInterval  = 100 * time.Millisecond
 
 	// Keep these consistent with versiondispatch's environment contract. That
 	// package imports update, so importing it here would create a cycle.
@@ -48,56 +38,32 @@ const (
 	envDevelopmentBypassVersionDispatch = "AL_DEV_BYPASS_VERSION_DISPATCH" //nolint:gosec // Environment key, not a credential.
 )
 
-// SelfUpdateOptions configures an in-place CLI self-update invocation.
-type SelfUpdateOptions struct {
-	CurrentVersion string
-	Stdin          io.Reader
-	Stdout         io.Writer
-	Stderr         io.Writer
-}
-
-// SelfUpdater updates the installed Agent Layer CLI using injected
-// dependencies. Zero-value fields default to real OS, process, and HTTP
-// implementations.
+// SelfUpdater updates the installed CLI. The zero value uses the running
+// executable and the official release endpoint with a 30-second timeout.
 type SelfUpdater struct {
-	Executable       func() (string, error)
-	EvalSymlinks     func(string) (string, error)
-	LookPath         func(string) (string, error)
-	CommandOutput    func(ctx context.Context, name string, args ...string) ([]byte, error)
-	RunCommand       func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
-	HTTPClient       *http.Client
-	InstalledVersion func(ctx context.Context, executable string) (string, error)
+	Executable func() (string, error)
+	HTTPClient *http.Client
 }
 
-// Run updates the installed Agent Layer CLI via Homebrew or the official
-// installer script and reports the before and after CLI versions.
-func (u SelfUpdater) Run(ctx context.Context, opts SelfUpdateOptions) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	stdout := opts.Stdout
-	if stdout == nil {
-		stdout = io.Discard
-	}
-	stderr := opts.Stderr
-	if stderr == nil {
-		stderr = io.Discard
-	}
-
-	if version.IsDev(opts.CurrentVersion) {
+// Run upgrades through Homebrew or the official installer and reports the result.
+func (u SelfUpdater) Run(ctx context.Context, currentVersion string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if version.IsDev(currentVersion) {
 		return errors.New(messages.UpdateDevBuildUnsupported)
 	}
 
-	executable, err := u.executable()
+	if u.Executable == nil {
+		u.Executable = os.Executable
+	}
+	executable, err := u.Executable()
 	if err != nil {
 		return fmt.Errorf(messages.UpdateResolveExecutableErrFmt, err)
 	}
-	resolvedExecutable, err := u.evalSymlinks(executable)
+	resolvedExecutable, err := filepath.EvalSymlinks(executable)
 	if err != nil {
 		return fmt.Errorf(messages.UpdateResolveExecutableLinkErrFmt, err)
 	}
 
-	homebrew, err := u.detectHomebrewInstallation(ctx, resolvedExecutable)
+	homebrew, err := detectHomebrewInstallation(ctx, resolvedExecutable)
 	if err != nil {
 		return err
 	}
@@ -106,33 +72,36 @@ func (u SelfUpdater) Run(ctx context.Context, opts SelfUpdateOptions) error {
 		// On Linux, os.Executable already resolves to the pre-upgrade keg,
 		// which brew upgrade removes or leaves at the old version. The formula
 		// prefix is Homebrew's opt link, which the upgrade repoints to the new keg.
-		versionProbe = filepath.Join(homebrew.formulaPrefix, installedBinDir, installedBinaryName)
+		versionProbe = filepath.Join(homebrew.formulaPrefix, installedBinDir, "al")
 		_, _ = fmt.Fprintln(stdout, messages.UpdateHomebrewStart)
-		if err := u.runCommand(ctx, opts.Stdin, stdout, stderr, homebrew.brew, "upgrade", homebrewAgentLayerFormula); err != nil {
+		// Keep Homebrew in the foreground group so terminal prompts can read stdin.
+		brew := exec.CommandContext(ctx, homebrew.brew, "upgrade", homebrewAgentLayerFormula) //nolint:gosec // Resolved Homebrew path and fixed formula.
+		brew.Stdin, brew.Stdout, brew.Stderr = stdin, stdout, stderr
+		if err := brew.Run(); err != nil {
 			return fmt.Errorf(messages.UpdateHomebrewRunErrFmt, err)
 		}
 	} else {
-		prefix, err := scriptInstallPrefix(resolvedExecutable)
-		if err != nil {
+		if filepath.Base(resolvedExecutable) != "al" || filepath.Base(filepath.Dir(resolvedExecutable)) != installedBinDir {
 			if strings.TrimSpace(os.Getenv(envShimActive)) != "" {
 				return errors.New(messages.UpdateDispatchedCLIUnsupported)
 			}
-			return err
+			return fmt.Errorf(messages.UpdateScriptLayoutErrFmt, resolvedExecutable)
 		}
+		prefix := filepath.Dir(filepath.Dir(resolvedExecutable))
 		_, _ = fmt.Fprintf(stdout, messages.UpdateScriptStartFmt, prefix)
-		installerPath, cleanup, err := u.downloadUpdateInstaller(ctx)
+		installerPath, err := u.downloadUpdateInstaller(ctx)
 		if err != nil {
 			return err
 		}
-		defer cleanup()
-		if err := u.runCommand(ctx, nil, stdout, stderr, installerCommandName, installerPath, "--prefix", prefix, "--no-completions"); err != nil {
+		defer func() { _ = os.Remove(installerPath) }() // #nosec G703 -- temporary script created by downloadUpdateInstaller.
+		if err := runDetachedInstaller(ctx, stdout, stderr, installerPath, "--prefix", prefix, "--no-completions"); err != nil {
 			return fmt.Errorf(messages.UpdateScriptRunErrFmt, err)
 		}
 	}
 
-	fromVersion := FormatCLIVersion(opts.CurrentVersion)
+	fromVersion := FormatCLIVersion(currentVersion)
 	toVersion := unknownCLIVersion
-	installed, err := u.readUpdatedCLIVersion(ctx, versionProbe)
+	installed, err := readUpdatedCLIVersion(ctx, versionProbe)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, messages.UpdateInstalledVersionWarnFmt, err)
 	} else {
@@ -142,79 +111,10 @@ func (u SelfUpdater) Run(ctx context.Context, opts SelfUpdateOptions) error {
 	return nil
 }
 
-func (u SelfUpdater) executable() (string, error) {
-	if u.Executable != nil {
-		return u.Executable()
-	}
-	return os.Executable()
-}
-
-func (u SelfUpdater) evalSymlinks(path string) (string, error) {
-	if u.EvalSymlinks != nil {
-		return u.EvalSymlinks(path)
-	}
-	return filepath.EvalSymlinks(path)
-}
-
-func (u SelfUpdater) lookPath(file string) (string, error) {
-	if u.LookPath != nil {
-		return u.LookPath(file)
-	}
-	return exec.LookPath(file)
-}
-
-func (u SelfUpdater) commandOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
-	if u.CommandOutput != nil {
-		return u.CommandOutput(ctx, name, args...)
-	}
-	return defaultCommandOutput(ctx, name, args...)
-}
-
-func (u SelfUpdater) runCommand(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
-	if u.RunCommand != nil {
-		return u.RunCommand(ctx, stdin, stdout, stderr, name, args...)
-	}
-	return defaultRunCommand(ctx, stdin, stdout, stderr, name, args...)
-}
-
-func (u SelfUpdater) httpClient() *http.Client {
-	if u.HTTPClient != nil {
-		return u.HTTPClient
-	}
-	return &http.Client{Timeout: selfUpdateHTTPTimeout}
-}
-
-func (u SelfUpdater) installedVersion(ctx context.Context, executable string) (string, error) {
-	if u.InstalledVersion != nil {
-		return u.InstalledVersion(ctx, executable)
-	}
-	return readInstalledCLIVersion(ctx, executable)
-}
-
-func defaultCommandOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
-	// Keep Homebrew's stderr progress out of the path, but retain it on failure.
-	output, err := exec.CommandContext(ctx, name, args...).Output() //nolint:gosec // Callers supply the resolved Homebrew executable and fixed arguments.
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		err = commandOutputError(err, exitErr.Stderr)
-	}
-	return output, err
-}
-
-func defaultRunCommand(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
-	// Only the script installer uses fixed "bash"; resolved Homebrew keeps
-	// its original foreground group so terminal prompts can read stdin.
-	if name == installerCommandName {
-		return runDetachedInstaller(ctx, stdin, stdout, stderr, name, args...)
-	}
-	command := exec.CommandContext(ctx, name, args...) //nolint:gosec // Callers supply the resolved Homebrew executable and fixed arguments.
-	command.Stdin, command.Stdout, command.Stderr = stdin, stdout, stderr
-	return command.Run()
-}
-
 // runDetachedInstaller keeps the group leader unreaped until cancellation
 // signaling finishes. Bash gets a SIGTERM grace period to run the installer's
 // EXIT trap before SIGKILL escalation.
-func runDetachedInstaller(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) (resultErr error) {
+func runDetachedInstaller(ctx context.Context, stdout, stderr io.Writer, args ...string) (resultErr error) {
 	// The detached installer no longer receives the terminal's HUP or QUIT.
 	signals := []os.Signal{syscall.SIGQUIT}
 	if !signal.Ignored(syscall.SIGHUP) {
@@ -235,10 +135,9 @@ func runDetachedInstaller(ctx context.Context, stdin io.Reader, stdout, stderr i
 		}
 	}()
 
-	command := exec.Command(name, args...) //nolint:gosec,noctx // Fixed installer command; cancellation owns the unreaped process group below.
+	command := exec.Command("bash", args...) //nolint:gosec,noctx // Fixed installer command; cancellation owns the unreaped process group below.
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	output := &installerOutputGuard{}
-	command.Stdin = stdin
 	command.Stdout = output.wrap(stdout)
 	command.Stderr = output.wrap(stderr)
 
@@ -249,34 +148,26 @@ func runDetachedInstaller(ctx context.Context, stdin io.Reader, stdout, stderr i
 	if err := command.Start(); err != nil {
 		return err
 	}
-	pid := command.Process.Pid
-
-	ticker := time.NewTicker(installerPollInterval)
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-
 	var shutdownErr error
-	observationFailures := 0
+	failures := 0
 	for {
 		// Even an exited leader reserves its ID until the entire group stops.
-		stopped, err := installerGroupStopped(pid)
-		if err != nil {
-			observationFailures++
-			if observationFailures < 3 {
-				err = nil
-			}
+		stopped, err := ownedprocess.GroupStopped(command.Process.Pid)
+		exitCh := exited
+		if err == nil {
+			failures = 0
 		} else {
-			observationFailures = 0
+			failures++
+			exitCh = nil // Pace observation retries even during a burst of SIGCHLD.
 		}
-		if ctx.Err() != nil || err != nil {
-			shutdownErr = errors.Join(ctx.Err(), err, terminateInstallerGroup(command.Process, pid))
+		if ctx.Err() != nil || failures >= 3 {
+			shutdownErr = errors.Join(ctx.Err(), err, ownedprocess.TerminateGroup(command.Process))
 			break
 		}
 		if stopped {
 			break
-		}
-		var exitCh <-chan os.Signal
-		if observationFailures == 0 {
-			exitCh = exited
 		}
 		select {
 		case <-ctx.Done():
@@ -288,14 +179,11 @@ func runDetachedInstaller(ctx context.Context, stdin io.Reader, stdout, stderr i
 	// All signaling precedes Wait: no timer can later hit a reused process group.
 	// Bound shutdown, but let normal completion drain slow terminal output.
 	var timeout <-chan time.Time
-	var canceled <-chan struct{}
+	canceled := ctx.Done()
 	if shutdownErr != nil {
-		command.WaitDelay = installerReapWaitDelay
-		timer := time.NewTimer(installerReapTimeout)
-		defer timer.Stop()
-		timeout = timer.C
-	} else {
-		canceled = ctx.Done()
+		command.WaitDelay = time.Second
+		timeout = time.After(2 * time.Second)
+		canceled = nil
 	}
 
 	done := make(chan error, 1)
@@ -304,63 +192,20 @@ func runDetachedInstaller(ctx context.Context, stdin io.Reader, stdout, stderr i
 
 	select {
 	case err := <-done:
-		if shutdownErr != nil && err != nil {
+		if shutdownErr == nil {
+			return err
+		}
+		if err != nil {
 			// Cancellation stays a CLI error (exit 1), rather than exposing the
 			// installer's TERM trap status as the CLI's normal command exit.
 			return fmt.Errorf("%w: %v", shutdownErr, err)
 		}
-		return errors.Join(shutdownErr, err)
+		return shutdownErr
 	case <-canceled:
 		// The group was already stopped before Wait; never signal after reaping.
 		return ctx.Err()
 	case <-timeout:
 		return errors.Join(shutdownErr, errors.New("update command did not finish reaping within shutdown allowance"))
-	}
-}
-
-func installerGroupStopped(pid int) (bool, error) {
-	leaderLive, err := ownedprocess.PIDLive(pid)
-	if err != nil {
-		return false, err
-	}
-	if leaderLive {
-		return false, nil
-	}
-	return ownedprocess.GroupStopped(pid)
-}
-
-func terminateInstallerGroup(leader *os.Process, pid int) error {
-	// No Wait has run, so even an exited leader still reserves this ID.
-	termErr := ownedprocess.SignalGroup(pid, syscall.SIGTERM)
-	if awaitInstallerGroupStopped(pid, installerGracePeriod) == nil {
-		return nil
-	}
-	// Also stop the owned leader if it moved out of its original group.
-	killErr := leader.Kill()
-	if errors.Is(killErr, os.ErrProcessDone) {
-		killErr = nil
-	}
-	signalErr := errors.Join(killErr, ownedprocess.SignalGroup(pid, syscall.SIGKILL))
-	if cleanupErr := ownedprocess.AwaitGroupStopped(pid, installerStopTimeout); cleanupErr != nil {
-		return errors.Join(termErr, signalErr, cleanupErr)
-	}
-	return nil
-}
-
-func awaitInstallerGroupStopped(pid int, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for {
-		stopped, err := ownedprocess.GroupStopped(pid)
-		if err == nil && stopped {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			if err != nil {
-				return err
-			}
-			return errors.New("installer process group remained running")
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -396,16 +241,16 @@ func (w *installerOutputWriter) Write(data []byte) (int, error) {
 	return w.writer.Write(data)
 }
 
-func (u SelfUpdater) readUpdatedCLIVersion(ctx context.Context, executable string) (string, error) {
-	installed, err := u.installedVersion(ctx, executable)
+func readUpdatedCLIVersion(ctx context.Context, executable string) (string, error) {
+	installed, err := readInstalledCLIVersion(ctx, executable)
 	if err == nil {
 		return installed, nil
 	}
-	resolved, resolveErr := u.evalSymlinks(executable)
+	resolved, resolveErr := filepath.EvalSymlinks(executable)
 	if resolveErr != nil || resolved == "" || resolved == executable {
 		return "", err
 	}
-	installed, resolvedErr := u.installedVersion(ctx, resolved)
+	installed, resolvedErr := readInstalledCLIVersion(ctx, resolved)
 	if resolvedErr != nil {
 		return "", err
 	}
@@ -467,45 +312,41 @@ type homebrewInstallation struct {
 
 // detectHomebrewInstallation returns nil when executable does not belong to the
 // active agent-layer keg.
-func (u SelfUpdater) detectHomebrewInstallation(ctx context.Context, executable string) (*homebrewInstallation, error) {
-	brew, associatedBrew := homebrewExecutableFor(executable)
-	if !associatedBrew {
-		var err error
-		brew, err = u.lookPath(homebrewBinaryName)
-		if err != nil {
-			if looksHomebrewManaged(executable) {
-				return nil, fmt.Errorf(messages.UpdateHomebrewPrefixErrFmt, err)
-			}
-			return nil, nil
-		}
+func detectHomebrewInstallation(ctx context.Context, executable string) (*homebrewInstallation, error) {
+	brew, managed := homebrewExecutableFor(executable)
+	var err error
+	if brew == "" {
+		brew, err = exec.LookPath(homebrewBinaryName)
 	}
-	formulaPrefix, err := u.homebrewFormulaPrefix(ctx, brew)
+	var prefix, resolved string
+	if err == nil {
+		prefix, err = homebrewFormulaPrefix(ctx, brew)
+	}
+	if err == nil {
+		resolved, err = filepath.EvalSymlinks(prefix)
+	}
 	if err != nil {
-		if looksHomebrewManaged(executable) {
+		if managed {
 			return nil, fmt.Errorf(messages.UpdateHomebrewPrefixErrFmt, err)
 		}
 		return nil, nil
 	}
-	resolvedFormulaPrefix, err := u.evalSymlinks(formulaPrefix)
-	if err != nil {
-		if looksHomebrewManaged(executable) {
-			return nil, fmt.Errorf(messages.UpdateHomebrewPrefixErrFmt, err)
-		}
-		return nil, nil
+	if pathWithin(executable, resolved) {
+		return &homebrewInstallation{brew: brew, formulaPrefix: prefix}, nil
 	}
-	if !pathWithin(executable, resolvedFormulaPrefix) {
-		if looksHomebrewManaged(executable) {
-			return nil, errors.New(messages.UpdateHomebrewOwnershipMismatch)
-		}
-		return nil, nil
+	if managed {
+		return nil, errors.New(messages.UpdateHomebrewOwnershipMismatch)
 	}
-	return &homebrewInstallation{brew: brew, formulaPrefix: formulaPrefix}, nil
+	return nil, nil
 }
 
-func (u SelfUpdater) homebrewFormulaPrefix(ctx context.Context, brew string) (string, error) {
-	output, err := u.commandOutput(ctx, brew, "--prefix", homebrewAgentLayerFormula)
+func homebrewFormulaPrefix(ctx context.Context, brew string) (string, error) {
+	// Keep Homebrew's stderr progress out of the path, but retain it on failure.
+	output, err := exec.CommandContext(ctx, brew, "--prefix", homebrewAgentLayerFormula).Output() //nolint:gosec // Resolved Homebrew path and fixed formula.
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return "", commandOutputError(err, exitErr.Stderr)
+	}
 	if err != nil {
-		// commandOutput already includes Homebrew's stderr in err.
 		return "", err
 	}
 	// Homebrew may print API download progress, including carriage-return
@@ -521,10 +362,12 @@ func (u SelfUpdater) homebrewFormulaPrefix(ctx context.Context, brew string) (st
 	return "", fmt.Errorf(messages.UpdateHomebrewPrefixMalformedFmt, strings.TrimSpace(string(output)))
 }
 
-func homebrewExecutableFor(executable string) (string, bool) {
+// A custom cellar is managed even when HOMEBREW_PREFIX is unset and brew
+// must be located on PATH.
+func homebrewExecutableFor(executable string) (brew string, managed bool) {
 	for directory := filepath.Dir(filepath.Clean(executable)); ; directory = filepath.Dir(directory) {
 		parent := filepath.Dir(directory)
-		if filepath.Base(directory) == agentLayerFormulaName && filepath.Base(parent) == homebrewCellarDir {
+		if filepath.Base(directory) == agentLayerFormulaName && filepath.Base(parent) == "Cellar" {
 			return filepath.Join(filepath.Dir(parent), installedBinDir, homebrewBinaryName), true
 		}
 		if parent == directory {
@@ -534,7 +377,10 @@ func homebrewExecutableFor(executable string) (string, bool) {
 
 	cellar := strings.TrimSpace(os.Getenv("HOMEBREW_CELLAR"))
 	prefix := strings.TrimSpace(os.Getenv("HOMEBREW_PREFIX"))
-	if cellar != "" && prefix != "" && pathWithin(executable, filepath.Join(cellar, agentLayerFormulaName)) {
+	if cellar != "" && pathWithin(executable, filepath.Join(cellar, agentLayerFormulaName)) {
+		if prefix == "" {
+			return "", true
+		}
 		return filepath.Join(prefix, installedBinDir, homebrewBinaryName), true
 	}
 	return "", false
@@ -548,26 +394,6 @@ func commandOutputError(err error, output []byte) error {
 	return fmt.Errorf("%w: %s", err, detail)
 }
 
-func scriptInstallPrefix(executable string) (string, error) {
-	if filepath.Base(executable) != installedBinaryName || filepath.Base(filepath.Dir(executable)) != installedBinDir {
-		return "", fmt.Errorf(messages.UpdateScriptLayoutErrFmt, executable)
-	}
-	return filepath.Dir(filepath.Dir(executable)), nil
-}
-
-func looksHomebrewManaged(path string) bool {
-	if cellar := strings.TrimSpace(os.Getenv("HOMEBREW_CELLAR")); cellar != "" && pathWithin(path, filepath.Join(cellar, agentLayerFormulaName)) {
-		return true
-	}
-	parts := strings.Split(filepath.Clean(path), string(filepath.Separator))
-	for i := 0; i+1 < len(parts); i++ {
-		if parts[i] == homebrewCellarDir && parts[i+1] == agentLayerFormulaName {
-			return true
-		}
-	}
-	return false
-}
-
 func pathWithin(path, root string) bool {
 	relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
 	if err != nil {
@@ -576,42 +402,41 @@ func pathWithin(path, root string) bool {
 	return relative != ".." && relative != "." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
-func (u SelfUpdater) downloadUpdateInstaller(ctx context.Context) (string, func(), error) {
+func (u SelfUpdater) downloadUpdateInstaller(ctx context.Context) (string, error) {
 	url := ReleasesBaseURL + "/latest/download/al-install.sh"
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", func() {}, fmt.Errorf(messages.UpdateInstallerRequestErrFmt, err)
+		return "", fmt.Errorf(messages.UpdateInstallerRequestErrFmt, err)
 	}
 	request.Header.Set("User-Agent", "agent-layer")
-	response, err := u.httpClient().Do(request) //nolint:gosec // The URL is the fixed official Agent Layer release endpoint.
+	if u.HTTPClient == nil {
+		u.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	response, err := u.HTTPClient.Do(request) //nolint:gosec // The URL is the fixed official Agent Layer release endpoint.
 	if err != nil {
-		return "", func() {}, fmt.Errorf(messages.UpdateInstallerDownloadErrFmt, err)
+		return "", fmt.Errorf(messages.UpdateInstallerDownloadErrFmt, err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return "", func() {}, fmt.Errorf(messages.UpdateInstallerStatusErrFmt, response.Status)
+		return "", fmt.Errorf(messages.UpdateInstallerStatusErrFmt, response.Status)
 	}
 
 	temporary, err := os.CreateTemp("", "agent-layer-update-*.sh")
 	if err != nil {
-		return "", func() {}, fmt.Errorf(messages.UpdateInstallerTempErrFmt, err)
+		return "", fmt.Errorf(messages.UpdateInstallerTempErrFmt, err)
 	}
-	path := temporary.Name()
-	cleanup := func() { _ = os.Remove(path) } // #nosec G703 -- CreateTemp-generated path owned by this update run.
-	written, err := io.Copy(temporary, io.LimitReader(response.Body, updateInstallerMaxBytes+1))
-	if err != nil {
-		_ = temporary.Close()
-		cleanup()
-		return "", func() {}, fmt.Errorf(messages.UpdateInstallerWriteErrFmt, err)
+	written, copyErr := io.Copy(temporary, io.LimitReader(response.Body, updateInstallerMaxBytes+1))
+	closeErr := temporary.Close()
+	switch {
+	case copyErr != nil:
+		err = fmt.Errorf(messages.UpdateInstallerWriteErrFmt, copyErr)
+	case written > updateInstallerMaxBytes:
+		err = errors.New(messages.UpdateInstallerTooLarge)
+	case closeErr != nil:
+		err = fmt.Errorf(messages.UpdateInstallerCloseErrFmt, closeErr)
+	default:
+		return temporary.Name(), nil
 	}
-	if written > updateInstallerMaxBytes {
-		_ = temporary.Close()
-		cleanup()
-		return "", func() {}, errors.New(messages.UpdateInstallerTooLarge)
-	}
-	if err := temporary.Close(); err != nil {
-		cleanup()
-		return "", func() {}, fmt.Errorf(messages.UpdateInstallerCloseErrFmt, err)
-	}
-	return path, cleanup, nil
+	_ = os.Remove(temporary.Name()) // #nosec G703 -- CreateTemp-generated path.
+	return "", err
 }

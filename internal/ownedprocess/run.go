@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -38,60 +40,56 @@ func (e *CleanupError) Error() string { return "owned process cleanup failed: " 
 
 func (e *CleanupError) Unwrap() error { return e.Err }
 
-func validatePID(pid int) error {
-	if pid <= 0 || pid > math.MaxInt32 {
-		return fmt.Errorf("invalid process ID %d", pid)
-	}
-	return nil
-}
-
 // PIDLive reports whether a process has any live threads. A retained exited
 // process returns false. A missing or unreadable process entry returns an error.
 func PIDLive(pid int) (bool, error) {
-	if err := validatePID(pid); err != nil {
-		return false, err
+	if pid <= 0 || pid > math.MaxInt32 {
+		return false, fmt.Errorf("invalid process ID %d", pid)
 	}
 	return pidLive(pid)
 }
 
-// RetainChildProcesses configures the current process to adopt orphaned
-// descendants until the returned restore function is called. On platforms
-// without child-subreaper support, it is a no-op.
-func RetainChildProcesses() (func() error, error) {
-	return retainChildProcesses()
-}
-
-// GroupStopped reports whether the unreaped leader process and every member
-// of process group pgid have stopped, using two-pass identity confirmation so
-// a member that forks and exits mid-scan cannot be missed. It returns an error
-// if the leader is missing from the process table or cannot be observed.
+// GroupStopped checks an unreaped leader and its original group while
+// RetainChildProcesses is active. Avoid a full scan while the leader runs.
 func GroupStopped(pgid int) (bool, error) {
-	if err := validatePID(pgid); err != nil {
+	if live, err := PIDLive(pgid); err != nil || live {
 		return false, err
 	}
-	return groupStopped(pgid)
+	return confirmStopped(pgid, groupState)
 }
 
-// SignalGroup sends sig to every member of process group pgid. Missing groups
-// (ESRCH) are treated as already stopped and return nil. Process group ID 1 is
-// rejected because kill(-1, sig) broadcasts to all signalable processes.
-func SignalGroup(pgid int, sig syscall.Signal) error {
-	if pgid <= 1 || pgid > math.MaxInt32 {
-		return fmt.Errorf("invalid process group ID %d", pgid)
+// A member can fork after the listing and exit before its state is read.
+// Once all listed members are dead, only those identities may appear again.
+func confirmStopped(pgid int, scan func(int, map[int]string) (bool, bool, error)) (bool, error) {
+	first, second := make(map[int]string), make(map[int]string)
+	for _, dead := range []map[int]string{first, second} {
+		leader, group, err := scan(pgid, dead)
+		if err != nil || leader || group {
+			return false, err
+		}
+		if dead[pgid] == "" {
+			return false, fmt.Errorf("owned process leader %d missing from process table", pgid)
+		}
 	}
-	if err := syscall.Kill(-pgid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return err
+	for pid, start := range second {
+		if first[pid] != start {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// TerminateGroup gives an unreaped group time for exit traps before killing
+// any survivors. Call with RetainChildProcesses active, before Wait.
+func TerminateGroup(leader *os.Process) error {
+	termErr := stopGroup(leader, syscall.SIGTERM)
+	if termErr == nil {
+		return nil
+	}
+	if err := stopGroup(leader, syscall.SIGKILL); err != nil {
+		return errors.Join(termErr, err)
 	}
 	return nil
-}
-
-// AwaitGroupStopped polls process group state until neither the unreaped leader
-// nor any member of its process group has live threads, or until timeout elapses.
-func AwaitGroupStopped(pgid int, timeout time.Duration) error {
-	if err := validatePID(pgid); err != nil {
-		return err
-	}
-	return awaitGroupStoppedWithin(pgid, timeout, "")
 }
 
 // Run owns a new process group until all signaling is finished, then reaps its
@@ -174,14 +172,7 @@ func Start(ctx context.Context, cmd *exec.Cmd) (wait func() error, err error) {
 			}
 			timer.Stop()
 		}
-		// The unreaped leader may have moved groups. Signal only its owned PID and
-		// original group, never its destination group. Darwin may reject zombie
-		// signals; only the bounded proof of both stops decides cleanup success.
-		signalErr := errors.Join(cmd.Process.Kill(), SignalGroup(pgid, syscall.SIGKILL))
-		cleanupErr := awaitGroupStopped(pgid)
-		if cleanupErr != nil {
-			cleanupErr = errors.Join(signalErr, cleanupErr)
-		}
+		cleanupErr := stopGroup(cmd.Process, syscall.SIGKILL)
 		// All signal decisions precede Wait; there is no delayed escalation that
 		// could hit a reused group. WaitDelay also bounds escaped pipe holders.
 		waitErr := reap(cmd, output, cleanupErr != nil)
@@ -248,25 +239,46 @@ func (w *guardedWriter) Write(data []byte) (int, error) {
 	return w.writer.Write(data)
 }
 
-func awaitGroupStopped(pgid int) error {
-	return awaitGroupStoppedWithin(pgid, cleanupAllowance, " after SIGKILL")
+// Signal only the original group, never a group the leader moved into.
+func signalGroup(pgid int, sig syscall.Signal) error {
+	// kill(-1, sig) would broadcast to all signalable processes.
+	if pgid <= 1 || pgid > math.MaxInt32 {
+		return fmt.Errorf("invalid process group ID %d", pgid)
+	}
+	err := syscall.Kill(-pgid, sig)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	return err
 }
 
-func awaitGroupStoppedWithin(pgid int, timeout time.Duration, suffix string) error {
-	deadline := time.Now().Add(timeout)
-	for {
-		leaderLive, groupLive, err := groupState(pgid)
-		if errors.Is(err, os.ErrNotExist) {
-			return err
+// Darwin may reject zombie signals. Only the bounded proof of both stops
+// decides cleanup success.
+func stopGroup(leader *os.Process, sig syscall.Signal) error {
+	pgid := leader.Pid
+	var signalErr error
+	// During the TERM grace period members can still fork. After SIGKILL
+	// verify the leader and its original group in a single scan.
+	stopped := GroupStopped
+	if sig == syscall.SIGKILL {
+		signalErr = leader.Kill() // Also stop a leader that moved groups.
+		stopped = func(pgid int) (bool, error) {
+			leaderLive, groupLive, err := groupState(pgid, nil)
+			return !leaderLive && !groupLive, err
 		}
-		if err == nil && !leaderLive && !groupLive {
+	}
+	signalErr = errors.Join(signalErr, signalGroup(pgid, sig))
+	deadline := time.Now().Add(cleanupAllowance)
+	for {
+		done, err := stopped(pgid)
+		if err == nil && done {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		if errors.Is(err, os.ErrNotExist) || time.Now().After(deadline) {
 			if err != nil {
-				return fmt.Errorf("owned leader or process group %d stop unproven%s: %w", pgid, suffix, err)
+				return errors.Join(signalErr, fmt.Errorf("owned leader or process group %d stop unproven after %s: %w", pgid, unix.SignalName(sig), err))
 			}
-			return fmt.Errorf("owned leader or process group %d remained running%s", pgid, suffix)
+			return errors.Join(signalErr, fmt.Errorf("owned leader or process group %d remained running after %s", pgid, unix.SignalName(sig)))
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

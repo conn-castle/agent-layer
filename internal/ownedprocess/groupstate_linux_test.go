@@ -3,7 +3,6 @@
 package ownedprocess
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // TestParseProcStat handles parenthesized command names and rejects partial or
@@ -121,13 +119,13 @@ func TestScanProcConservativeErrors(t *testing.T) {
 			} else {
 				writeProcFixture(t, root, path+"/stat", tc.content)
 			}
-			leader, group, err := scanProc(root, tc.group)
+			leader, group, err := scanProc(root, tc.group, nil)
 			if leader || group || (err != nil) != tc.wantErr {
 				t.Fatalf("scanProc: leader=%v group=%v err=%v", leader, group, err)
 			}
 		})
 	}
-	_, _, err = scanProc(filepath.Join(t.TempDir(), "missing"), pgid)
+	_, _, err = scanProc(filepath.Join(t.TempDir(), "missing"), pgid, nil)
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing /proc error lost: %v", err)
 	}
@@ -142,7 +140,7 @@ func TestScanProcLiveness(t *testing.T) {
 			root := t.TempDir()
 			writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (leader) %c 1 %d", pid, state, pid))
 			writeProcFixture(t, root, "self/stat", "unrelated")
-			leader, group, err := scanProc(root, pid)
+			leader, group, err := scanProc(root, pid, nil)
 			if err != nil || leader != (state == 'S') || group != leader {
 				t.Fatalf("scanProc: leader=%v group=%v err=%v", leader, group, err)
 			}
@@ -151,12 +149,12 @@ func TestScanProcLiveness(t *testing.T) {
 	root := t.TempDir()
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (leader) Z 1 %d", pid, pid))
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/task/124/stat", fmt.Sprintf("124 (thread) S 1 %d", pid))
-	leader, group, err := scanProc(root, pid)
+	leader, group, err := scanProc(root, pid, nil)
 	if err != nil || !leader || !group {
 		t.Fatalf("live zombie leader thread lost: leader=%v group=%v err=%v", leader, group, err)
 	}
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (moved leader) S 1 0", pid))
-	leader, group, err = scanProc(root, pid)
+	leader, group, err = scanProc(root, pid, nil)
 	if err != nil || !leader || group {
 		t.Fatalf("moved leader: leader=%v group=%v err=%v", leader, group, err)
 	}
@@ -165,77 +163,43 @@ func TestScanProcLiveness(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (member) S 1 %d", pid, pgid))
-	leader, group, err = scanProc(root, pgid)
+	leader, group, err = scanProc(root, pgid, nil)
 	if err != nil || leader != (pid == pgid) || !group {
 		t.Fatalf("group member: leader=%v group=%v err=%v", leader, group, err)
 	}
 }
 
-// TestGroupStoppedForkDuringConfirmation verifies that a member forking a
-// descendant after ReadDir (during pass 0 or pass 1) cannot pass two-pass
-// stop confirmation, and an unreadable owned leader fails closed.
+// Model two /proc listings. A member that appeared and died between them
+// could itself have forked after the second listing.
 func TestGroupStoppedForkDuringConfirmation(t *testing.T) {
-	release, err := RetainChildProcesses()
-	if err != nil {
+	member := exec.Command("/bin/sleep", "30")
+	if err := member.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if err := release(); err != nil {
-			t.Error(err)
-		}
-	}()
-	dir := t.TempDir()
-	gate, childFile, childGate := filepath.Join(dir, "fork"), filepath.Join(dir, "child"), filepath.Join(dir, "fork-child")
-	forker := exec.Command("/bin/bash", "-c", `while [[ ! -e "$1" ]]; do :; done; ( echo "$BASHPID" > "$2"; while [[ ! -e "$3" ]]; do :; done; /bin/sleep 30 & exit 0 ) & exit 0`, "fixture", gate, childFile, childGate)
-	forker.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := forker.Start(); err != nil {
-		t.Fatal(err)
+	defer func() { _ = member.Process.Kill(); _ = member.Wait() }()
+	root, pgid := t.TempDir(), syscall.Getpgrp()
+	zombie := func(pid int, start string) {
+		stat := fmt.Sprintf("%d (worker) Z 1 %d %s%s", pid, pgid, strings.Repeat("0 ", 16), start)
+		writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", stat)
 	}
-	defer func() { _ = SignalGroup(forker.Process.Pid, syscall.SIGKILL); _ = forker.Wait() }()
-
-	leaderPath := filepath.Join("/proc", strconv.Itoa(forker.Process.Pid), "stat")
-	released := false
-	readStat := func(path string) ([]byte, error) {
-		gatePath := ""
-		if path == leaderPath && !released {
-			released = true // ReadDir has finished; its list cannot contain the child.
-			gatePath = gate
-		} else if child, err := os.ReadFile(childFile); err == nil && path == filepath.Join("/proc", strings.TrimSpace(string(child)), "stat") { // #nosec G304 -- test-owned TempDir path.
-			gatePath = childGate // Fork the grandchild after the confirmation listing.
-		}
-		if gatePath == "" {
-			return os.ReadFile(path) // #nosec G304 -- /proc stat path from scan.
-		}
-		if err := os.WriteFile(gatePath, nil, 0o600); err != nil {
-			return nil, err
-		}
-		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
-			data, err := os.ReadFile(path) // #nosec G304 -- /proc stat path from scan.
-			if err != nil {
-				return nil, err
-			}
-			if strings.HasPrefix(string(data)[strings.LastIndexByte(string(data), ')')+1:], " Z ") {
-				if _, err := os.Stat(childFile); err == nil {
-					return data, nil // Adopted children are retained; never reap during proof.
-				}
-			}
-			time.Sleep(time.Millisecond)
-		}
-		return nil, context.DeadlineExceeded
+	zombie(pgid, "1")
+	scan := func(id int, dead map[int]string) (bool, bool, error) {
+		return scanProc(root, id, dead)
 	}
-	if stopped, err := groupStoppedWithReader("/proc", forker.Process.Pid, readStat); err != nil || stopped {
-		t.Fatalf("new orphan forked during confirmation: stopped=%v err=%v", stopped, err)
+	stopped, err := confirmStopped(pgid, func(id int, dead map[int]string) (bool, bool, error) {
+		leader, group, err := scan(id, dead)
+		zombie(member.Process.Pid, "2")
+		return leader, group, err
+	})
+	if err != nil || stopped {
+		t.Fatalf("late fork: stopped=%v err=%v", stopped, err)
 	}
-
-	ownedPath := filepath.Join("/proc", strconv.Itoa(os.Getpid()), "stat")
-	unreadable := func(path string) ([]byte, error) {
-		if path == ownedPath {
-			return nil, os.ErrPermission
-		}
-		return os.ReadFile(path) // #nosec G304 -- /proc stat path from scan.
+	if stopped, err := confirmStopped(pgid, scan); err != nil || !stopped {
+		t.Fatalf("stable group: stopped=%v err=%v", stopped, err)
 	}
-	if _, err := groupStoppedWithReader("/proc", os.Getpid(), unreadable); !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("unreadable owned leader: %v", err)
+	writeProcFixture(t, root, strconv.Itoa(pgid)+"/stat", "bad")
+	if _, err := confirmStopped(pgid, scan); err == nil {
+		t.Fatal("unobservable leader accepted")
 	}
 }
 

@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -39,12 +37,13 @@ func TestUpdateCmdRejectsDevBuildAndDispatchedInvocation(t *testing.T) {
 	}
 
 	Version = "1.2.3"
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(versiondispatch.EnvShimActive, "")
+	if err := newUpdateCmd().Execute(); err == nil || !strings.Contains(err.Error(), "expected <prefix>/bin/al") {
+		t.Fatalf("unexpected layout: %v", err)
+	}
 	t.Setenv(versiondispatch.EnvShimActive, "1")
-	cmd := newUpdateCmdWithUpdater(update.SelfUpdater{
-		Executable:   func() (string, error) { return "/tmp/cache/versions/1.2.3/linux-amd64/al-linux-amd64", nil },
-		EvalSymlinks: func(path string) (string, error) { return path, nil },
-		LookPath:     func(string) (string, error) { return "", errors.New("brew not found") },
-	})
+	cmd := newUpdateCmd()
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "older global CLI") || !strings.Contains(err.Error(), "brew upgrade") {
 		t.Fatalf("error = %v, want manual-update guidance", err)
 	}
@@ -70,18 +69,18 @@ func TestUpdateReportsInstalledVersionInsidePinnedRepository(t *testing.T) {
 		t.Fatalf("build installed CLI: %v\n%s", err, output)
 	}
 
+	if err := os.Symlink("/bin/bash", filepath.Join(binDir, "bash")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
 	updater := update.SelfUpdater{
 		Executable: func() (string, error) { return executable, nil },
-		LookPath:   func(string) (string, error) { return "", errors.New("brew not found") },
 		HTTPClient: &http.Client{Transport: updateRoundTripFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Body:       io.NopCloser(strings.NewReader("#!/usr/bin/env bash\n")),
 			}, nil
 		})},
-		RunCommand: func(context.Context, io.Reader, io.Writer, io.Writer, string, ...string) error {
-			return nil
-		},
 	}
 
 	repo := t.TempDir()

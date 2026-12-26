@@ -17,12 +17,7 @@ func newUpdateCmdWithUpdater(updater update.SelfUpdater) *cobra.Command {
 		Short: messages.UpdateShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return updater.Run(cmd.Context(), update.SelfUpdateOptions{
-				CurrentVersion: Version,
-				Stdin:          cmd.InOrStdin(),
-				Stdout:         cmd.OutOrStdout(),
-				Stderr:         cmd.ErrOrStderr(),
-			})
+			return updater.Run(cmd.Context(), Version, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 }

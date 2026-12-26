@@ -15,29 +15,23 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func retainChildProcesses() (func() error, error) {
-	prior, err := childSubreaperState()
-	if err != nil {
-		return nil, err
+// RetainChildProcesses adopts orphaned descendants until restore is called.
+// This process-wide setting assumes a single owner and no other orphan reaper.
+func RetainChildProcesses() (func() error, error) {
+	var state uint32
+	_, _, err := unix.Syscall6(unix.SYS_PRCTL, unix.PR_GET_CHILD_SUBREAPER, uintptr(unsafe.Pointer(&state)), 0, 0, 0, 0) // #nosec G103 -- prctl synchronously writes the local 32-bit flag.
+	if err != 0 {
+		return nil, fmt.Errorf("read owned child subreaper state: %w", err)
 	}
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		return nil, fmt.Errorf("retain owned child processes: %w", err)
 	}
 	return func() error {
-		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, uintptr(prior), 0, 0, 0); err != nil {
+		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, uintptr(state), 0, 0, 0); err != nil {
 			return fmt.Errorf("restore owned child subreaper state: %w", err)
 		}
 		return nil
 	}, nil
-}
-
-func childSubreaperState() (uint32, error) {
-	var state uint32
-	_, _, err := unix.Syscall6(unix.SYS_PRCTL, unix.PR_GET_CHILD_SUBREAPER, uintptr(unsafe.Pointer(&state)), 0, 0, 0, 0) // #nosec G103 -- prctl synchronously writes the local 32-bit flag.
-	if err != 0 {
-		return 0, fmt.Errorf("read owned child subreaper state: %w", err)
-	}
-	return state, nil
 }
 
 func pidLive(pid int) (bool, error) {
@@ -52,96 +46,14 @@ func pidLive(pid int) (bool, error) {
 	return procProcessLive("/proc", pid, state)
 }
 
-func groupStopped(leader int) (bool, error) {
-	return groupStoppedWithReader("/proc", leader, os.ReadFile)
-}
-
-// groupStoppedWithReader confirms that the unreaped leader and every member of
-// its process group have stopped without reaping. A member can fork after
-// ReadDir and exit before its stat is read; requiring the exact same dead
-// PID+start-time set across two scans (with retained orphans when subreaper is
-// active, or retrying on vanished PIDs otherwise) prevents missing late forks.
-func groupStoppedWithReader(root string, leader int, readFile func(string) ([]byte, error)) (bool, error) {
-	subreaper, err := childSubreaperState()
-	if err != nil {
-		return false, err
-	}
-	dead := make(map[string]bool)
-	for pass := 0; pass < 2; pass++ {
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			return false, fmt.Errorf("observe owned process group: %w", err)
-		}
-		leaderSeen := false
-		for _, entry := range entries {
-			pid, ok := procPID(entry.Name())
-			if !ok {
-				continue
-			}
-			var groupErr error
-			if pid != leader {
-				var actualGroup int
-				actualGroup, groupErr = syscall.Getpgid(pid)
-				if errors.Is(groupErr, syscall.ESRCH) {
-					if pass == 1 && subreaper == 0 {
-						return false, nil
-					}
-					continue
-				}
-				if groupErr == nil && actualGroup != leader {
-					continue
-				}
-			}
-			content, readErr := readFile(filepath.Join(root, strconv.Itoa(pid), "stat"))
-			if pid != leader && processVanished(readErr) {
-				if pass == 1 && subreaper == 0 {
-					return false, nil
-				}
-				continue
-			}
-			statPID, state, pgrp, startTime, parsed := parseProcStat(string(content))
-			if readErr != nil || !parsed || statPID != pid {
-				if readErr == nil {
-					readErr = errors.New("malformed stat")
-				}
-				return false, fmt.Errorf("observe owned process %d: %w", pid, errors.Join(readErr, groupErr))
-			}
-			if pid != leader && pgrp != leader {
-				continue
-			}
-			live, err := procProcessLive(root, pid, state)
-			if err != nil {
-				return false, err
-			}
-			if live {
-				return false, nil
-			}
-			if startTime == "" {
-				return false, fmt.Errorf("observe owned process %d: missing start time in stat", pid)
-			}
-			leaderSeen = leaderSeen || pid == leader
-			identity := strconv.Itoa(pid) + ":" + startTime
-			if pass == 0 {
-				dead[identity] = true
-			} else if !dead[identity] {
-				return false, nil
-			}
-		}
-		if !leaderSeen {
-			return false, fmt.Errorf("owned process leader %d missing from process table", leader)
-		}
-	}
-	return true, nil
-}
-
 // groupState observes the leader and its original group without reaping.
-func groupState(pgid int) (leaderLive, groupLive bool, err error) {
-	return scanProc("/proc", pgid)
+func groupState(pgid int, dead map[int]string) (leaderLive, groupLive bool, err error) {
+	return scanProc("/proc", pgid, dead)
 }
 
 // scanProc skips unobservable unrelated processes, but fails closed for members
 // of the owned group or an unreaped leader that has moved to another group.
-func scanProc(root string, pgid int) (leaderLive, groupLive bool, err error) {
+func scanProc(root string, pgid int, dead map[int]string) (leaderLive, groupLive bool, err error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return false, false, fmt.Errorf("observe owned process group: %w", err)
@@ -161,7 +73,7 @@ func scanProc(root string, pgid int) (leaderLive, groupLive bool, err error) {
 		if processVanished(readErr) {
 			continue
 		}
-		statPID, state, pgrp, _, parsed := parseProcStat(string(content))
+		statPID, state, pgrp, start, parsed := parseProcStat(string(content))
 		if readErr != nil || !parsed || statPID != pid {
 			if readErr == nil {
 				readErr = errors.New("malformed stat")
@@ -178,6 +90,11 @@ func scanProc(root string, pgid int) (leaderLive, groupLive bool, err error) {
 		if live {
 			leaderLive = leaderLive || pid == pgid
 			groupLive = groupLive || pgrp == pgid
+		} else if dead != nil {
+			if start == "" {
+				return false, false, fmt.Errorf("observe owned process %d: missing start time in stat", pid)
+			}
+			dead[pid] = start
 		}
 	}
 	return leaderLive, groupLive, nil
