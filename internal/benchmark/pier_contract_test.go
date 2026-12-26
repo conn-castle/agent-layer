@@ -375,7 +375,7 @@ func TestMCPPreflightAcceptsGeneratedLaunchers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle, err := BuildStudyTreatmentBundle(root, preparedStudyExperiment{
+	bundle, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{
 		studyExperiment: studyExperiment{Config: filepath.Base(configPath)},
 		model:           model,
 		effort:          effort,

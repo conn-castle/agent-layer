@@ -2,15 +2,14 @@ package agentdispatch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
@@ -18,13 +17,7 @@ import (
 // A zero value means no policy is in force and dispatch behaves normally.
 type benchmarkPolicy struct {
 	active  bool
-	targets []benchmarkPolicyTarget
-}
-
-type benchmarkPolicyTarget struct {
-	Agent  string `json:"agent"`
-	Model  string `json:"model"`
-	Effort string `json:"reasoning_effort"`
+	targets []dispatchcontract.Target
 }
 
 // loadBenchmarkPolicy reads the locked execution targets from the environment.
@@ -35,20 +28,12 @@ func loadBenchmarkPolicy(env []string) (benchmarkPolicy, error) {
 	if !hasTargets {
 		return benchmarkPolicy{}, nil
 	}
-	encodedTargets = strings.TrimSpace(encodedTargets)
-	var targets []benchmarkPolicyTarget
-	if encodedTargets == "" || json.Unmarshal([]byte(encodedTargets), &targets) != nil || len(targets) == 0 {
-		return benchmarkPolicy{}, exitError(ExitConfig, "benchmark dispatch target policy must be a non-empty JSON array")
+	targets, err := dispatchcontract.ParseTargets(encodedTargets)
+	if err != nil {
+		return benchmarkPolicy{}, exitError(ExitConfig, err.Error())
 	}
-	seen := make(map[benchmarkPolicyTarget]bool, len(targets))
-	for i := range targets {
-		target := targets[i]
-		target.Agent = strings.TrimSpace(target.Agent)
-		target.Model = strings.TrimSpace(target.Model)
-		target.Effort = strings.TrimSpace(target.Effort)
-		if target.Agent == "" || target.Model == "" || target.Effort == "" {
-			return benchmarkPolicy{}, exitError(ExitConfig, "benchmark dispatch target policy contains an incomplete target")
-		}
+	seen := make(map[dispatchcontract.Target]bool, len(targets))
+	for i, target := range targets {
 		meta, ok := lookupTarget(target.Agent)
 		if !ok {
 			return benchmarkPolicy{}, exitError(ExitConfig, fmt.Sprintf("benchmark dispatch target policy contains unknown agent %q", target.Agent))
@@ -85,8 +70,8 @@ func (p benchmarkPolicy) buildTargetOptions(ctx context.Context, cfg config.Conf
 				if !slices.Contains(models, target.Model) {
 					models = append(models, target.Model)
 				}
-				if !slices.Contains(efforts, target.Effort) {
-					efforts = append(efforts, target.Effort)
+				if !slices.Contains(efforts, target.ReasoningEffort) {
+					efforts = append(efforts, target.ReasoningEffort)
 				}
 			}
 			available, reason := false, "disabled in config"
@@ -129,9 +114,9 @@ func (p benchmarkPolicy) constrainStart(agent string, model *string, effort *str
 	if !p.active {
 		return nil
 	}
-	var matches []benchmarkPolicyTarget
+	var matches []dispatchcontract.Target
 	for _, target := range p.targets {
-		if target.Agent == agent && (*model == "" || target.Model == *model) && (*effort == "" || target.Effort == *effort) {
+		if target.Agent == agent && (*model == "" || target.Model == *model) && (*effort == "" || target.ReasoningEffort == *effort) {
 			matches = append(matches, target)
 		}
 	}
@@ -139,6 +124,6 @@ func (p benchmarkPolicy) constrainStart(agent string, model *string, effort *str
 		return fmt.Errorf("benchmark dispatch constraint: selection must resolve to exactly one configured target")
 	}
 	*model = matches[0].Model
-	*effort = matches[0].Effort
+	*effort = matches[0].ReasoningEffort
 	return nil
 }

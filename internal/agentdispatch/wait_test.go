@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 )
 
 func TestWaitReturnsDurableCompletedResult(t *testing.T) {
@@ -47,7 +49,7 @@ func TestCompletedResultPathRejectsEmptyAndNonFilePaths(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	run, _ := newWaitTestRun(t, root)
 	for _, answerPath := range []string{"", run.Dir, t.TempDir()} {
-		_, err := completedResultPath(root, RunRecord{ID: run.Record.ID, AnswerPath: answerPath})
+		_, err := completedResultPath(root, RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: run.Record.ID}, AnswerPath: answerPath})
 		requireDispatchExitCode(t, err, ExitConfig)
 	}
 }
@@ -58,7 +60,7 @@ func TestCompletedResultPathResolvesRelativePathInsideRun(t *testing.T) {
 	if err := os.WriteFile(run.Record.AnswerPath, []byte("done"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	path, err := completedResultPath(root, RunRecord{ID: run.Record.ID, AnswerPath: filepath.Base(run.Record.AnswerPath)})
+	path, err := completedResultPath(root, RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: run.Record.ID}, AnswerPath: filepath.Base(run.Record.AnswerPath)})
 	if err != nil {
 		t.Fatal(err)
 	}

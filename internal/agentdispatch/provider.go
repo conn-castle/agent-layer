@@ -23,6 +23,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
@@ -32,9 +33,9 @@ import (
 )
 
 const (
-	dispatchModeFresh      = "fresh"
-	dispatchModeResume     = "resume"
-	dispatchModeFork       = "fork"
+	dispatchModeFresh      = dispatchcontract.ModeFresh
+	dispatchModeResume     = dispatchcontract.ModeResume
+	dispatchModeFork       = dispatchcontract.ModeFork
 	statusUnknown          = "unknown"
 	processStatusAlive     = "alive"
 	processStatusDead      = "dead"

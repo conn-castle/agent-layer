@@ -54,7 +54,7 @@ func newRootCmd() *cobra.Command {
 		newWizardCmd(),
 		newBenchmarkCmd(),
 		newOrganizeScratchCmd(),
+		newCompletionCmd(),
 	)
-	addPlatformCommands(root)
 	return root
 }

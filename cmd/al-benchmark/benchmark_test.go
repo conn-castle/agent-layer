@@ -308,24 +308,24 @@ func TestFormatBenchmarkStudyProgressReportsActivePhaseAndEffectiveTimeout(t *te
 func TestBenchmarkProgressStateRetainsActiveSiblingAfterCompletion(t *testing.T) {
 	state := newBenchmarkProgressState()
 	firstStarted := time.Date(2026, 8, 30, 1, 0, 0, 0, time.UTC)
-	state.observe(bench.StudyProgress{Phase: "provider", Message: "Running provider inference", Experiment: "bare", Task: "task-a", Attempt: 1, StartedAt: firstStarted})
-	state.observe(bench.StudyProgress{Phase: "provider", Message: "Running provider inference", Experiment: "agent-layer", Task: "task-b", Attempt: 1, StartedAt: firstStarted.Add(time.Second)})
-	state.observe(bench.StudyProgress{Phase: "run", Message: benchmarkCellCompleted, Experiment: "agent-layer", Task: "task-b", Attempt: 1, Completed: 17, Required: 18})
+	state.observe(bench.StudyProgress{Kind: bench.StudyProgressCellPhase, Phase: "provider", Message: "Running provider inference", Experiment: "bare", Task: "task-a", Attempt: 1, StartedAt: firstStarted})
+	state.observe(bench.StudyProgress{Kind: bench.StudyProgressCellPhase, Phase: "provider", Message: "Running provider inference", Experiment: "agent-layer", Task: "task-b", Attempt: 1, StartedAt: firstStarted.Add(time.Second)})
+	state.observe(bench.StudyProgress{Kind: bench.StudyProgressCellCompleted, Phase: "run", Message: "Cell finished", Experiment: "agent-layer", Task: "task-b", Attempt: 1, Completed: 17, Required: 18})
 
 	got := state.current()
 	if got.Experiment != "bare" || got.Task != "task-a" || got.Phase != "provider" || got.StartedAt != firstStarted {
 		t.Fatalf("current progress = %#v, want remaining active provider cell", got)
 	}
 
-	state.observe(bench.StudyProgress{Phase: "run", Message: benchmarkCellCompleted, Experiment: "bare", Task: "task-a", Attempt: 1, Completed: 18, Required: 18})
-	if got := state.current(); got.Message != benchmarkCellCompleted || got.Completed != 18 {
+	state.observe(bench.StudyProgress{Kind: bench.StudyProgressCellCompleted, Phase: "run", Message: "Cell finished", Experiment: "bare", Task: "task-a", Attempt: 1, Completed: 18, Required: 18})
+	if got := state.current(); got.Kind != bench.StudyProgressCellCompleted || got.Completed != 18 {
 		t.Fatalf("terminal progress = %#v", got)
 	}
 }
 
 func TestBenchmarkRunDryRunDoesNotInvokeProviderInference(t *testing.T) {
 	original := runStudy
-	runStudy = func(_ context.Context, options bench.StudyOptions, _ bench.TaskExecutor) (bench.StudyOutcome, error) {
+	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		if !options.DryRun || options.StudyPath != "study.toml" || options.TaskConcurrency != 4 {
 			t.Fatalf("options = %#v", options)
 		}
@@ -384,7 +384,7 @@ func TestFormatBenchmarkWorkflowDisclosesEffectiveContract(t *testing.T) {
 
 func TestBenchmarkRunDescribesAutomaticPaidConcurrencyAsPolicy(t *testing.T) {
 	original := runStudy
-	runStudy = func(_ context.Context, options bench.StudyOptions, _ bench.TaskExecutor) (bench.StudyOutcome, error) {
+	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		if options.TaskConcurrency != 1 {
 			t.Fatalf("automatic paid concurrency = %d", options.TaskConcurrency)
 		}
@@ -414,7 +414,7 @@ func TestBenchmarkRunDescribesAutomaticPaidConcurrencyAsPolicy(t *testing.T) {
 
 func TestBenchmarkRunDryRunUsesAutomaticNonProviderConcurrency(t *testing.T) {
 	original, want := runStudy, bench.AutomaticTaskConcurrency(false)
-	runStudy = func(_ context.Context, options bench.StudyOptions, _ bench.TaskExecutor) (bench.StudyOutcome, error) {
+	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		if !options.DryRun || !options.AutomaticTaskConcurrency || options.TaskConcurrency != want {
 			t.Fatalf("dry-run options = %#v, want automatic concurrency %d", options, want)
 		}
@@ -435,7 +435,7 @@ func TestBenchmarkRunImageRetentionAndReclaimFlag(t *testing.T) {
 	origRun, origRetention := runStudy, resolveTaskImageRetention
 	t.Cleanup(func() { runStudy, resolveTaskImageRetention = origRun, origRetention })
 	var gotReclaim bool
-	runStudy = func(_ context.Context, options bench.StudyOptions, _ bench.TaskExecutor) (bench.StudyOutcome, error) {
+	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		gotReclaim = options.ReclaimTaskImages
 		return bench.StudyOutcome{}, nil
 	}
@@ -482,9 +482,9 @@ func TestBenchmarkRunImageRetentionAndReclaimFlag(t *testing.T) {
 
 func TestBenchmarkRunRecoveryOnlyDoesNotAuthorizeExecution(t *testing.T) {
 	original := runStudy
-	runStudy = func(_ context.Context, options bench.StudyOptions, executor bench.TaskExecutor) (bench.StudyOutcome, error) {
-		if !options.RecoveryOnly || options.DryRun || options.TaskConcurrency != 1 || executor != nil {
-			t.Fatalf("recovery options = %#v executor=%#v", options, executor)
+	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
+		if !options.RecoveryOnly || options.DryRun || options.TaskConcurrency != 1 {
+			t.Fatalf("recovery options = %#v", options)
 		}
 		outcome := bench.StudyOutcome{StudyID: strings.Repeat("a", 64), Required: 16, Completed: 1, Missing: 15, RecoveredCells: 1}
 		if err := options.OnPrepared(bench.StudyOutcome{StudyID: outcome.StudyID, Required: 16, Missing: 16}); err != nil {
@@ -512,9 +512,9 @@ func TestBenchmarkRunRecoveryOnlyDoesNotAuthorizeExecution(t *testing.T) {
 
 func TestBenchmarkRunRecoveryOnlyPrintsRegeneratedReportPath(t *testing.T) {
 	original := runStudy
-	runStudy = func(_ context.Context, options bench.StudyOptions, executor bench.TaskExecutor) (bench.StudyOutcome, error) {
-		if !options.RecoveryOnly || executor != nil {
-			t.Fatalf("recovery options = %#v executor=%#v", options, executor)
+	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
+		if !options.RecoveryOnly {
+			t.Fatalf("recovery options = %#v", options)
 		}
 		return bench.StudyOutcome{
 			StudyID: strings.Repeat("a", 64), Required: 16, Completed: 16, Missing: 0, JSONPath: "/tmp/report.json",
@@ -544,7 +544,7 @@ func TestBenchmarkCommandsWarnOnlyWhenTaskContainersRequireEmulation(t *testing.
 	t.Cleanup(func() { benchmarkArchitectureWarning = originalWarning })
 
 	originalRun := runStudy
-	runStudy = func(_ context.Context, options bench.StudyOptions, _ bench.TaskExecutor) (bench.StudyOutcome, error) {
+	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		return bench.StudyOutcome{}, nil
 	}
 	t.Cleanup(func() { runStudy = originalRun })
@@ -632,7 +632,7 @@ func TestBenchmarkRunHeartbeatWaitsForInactivityAndUsesLatestProgress(t *testing
 			return errors.New("timed out waiting for benchmark test advancement")
 		}
 	}
-	runStudy = func(_ context.Context, options bench.StudyOptions, _ bench.TaskExecutor) (bench.StudyOutcome, error) {
+	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		options.OnProgress(bench.StudyProgress{Phase: "resources", Message: "Checking Docker disk capacity before image pulls"})
 		stages <- "capacity"
 		if err := waitForAdvance(); err != nil {

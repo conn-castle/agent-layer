@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
@@ -34,7 +35,7 @@ func TestMain(m *testing.M) {
 }
 
 // installCachedGoBuildShim caches the cross-compiled ./cmd/al Linux binary
-// once per test run so repeated BuildStudyTreatmentBundle tests do not
+// once per test run so repeated buildStudyTreatmentBundle tests do not
 // re-compile the same binary. Tests that prepend their own fake "go" on PATH
 // still take precedence over this shim.
 func installCachedGoBuildShim() func() {
@@ -415,6 +416,55 @@ else:
 	}
 }
 
+func TestBenchmarkDispatchGateWireContractParity(t *testing.T) {
+	const script = `
+import os, sys
+from pathlib import Path
+sys.path.insert(0, "assets")
+import al_dispatch_gate as gate
+gate.CONSTRAINTS = Path(sys.argv[1])
+gate.os.execv = lambda *_: print(os.environ[sys.argv[2]])
+gate.main()
+`
+	path := filepath.Join(t.TempDir(), "constraints.json")
+	t.Setenv(config.EnvBenchmarkDispatchTargets, "")
+	runGate := func(document string) ([]byte, error) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(document), 0o600))
+		return exec.CommandContext(t.Context(), "python3", "-ISB", "-c", script, path, config.EnvBenchmarkDispatchTargets).CombinedOutput()
+	}
+
+	targets := []TreatmentDispatchTarget{
+		{Agent: "codex", Model: "gpt-5", ReasoningEffort: "low"},
+		{Agent: "claude", Model: "opus", ReasoningEffort: "high"},
+	}
+	for _, want := range [][]TreatmentDispatchTarget{targets[:1], targets} {
+		raw, err := json.Marshal(want)
+		require.NoError(t, err)
+		exported, err := runGate(`{"targets":` + string(raw) + "}")
+		require.NoError(t, err, "%s", exported)
+		got, err := dispatchcontract.ParseTargets(string(exported))
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	for _, raw := range []string{
+		"", "{", "[]", "[null]", `[{"agent":"a","model":"m"}]`,
+		`[{"agent":"a","model":" ","reasoning_effort":"low"}]`,
+		`[{"agent":"a","model":1,"reasoning_effort":"low"}]`,
+	} {
+		document := `{"targets":` + raw + "}"
+		if raw == "" {
+			document = "{}"
+		}
+		out, err := runGate(document)
+		require.Error(t, err, document)
+		require.Contains(t, string(out), "cannot load constraints")
+		_, err = dispatchcontract.ParseTargets(raw)
+		require.Error(t, err, raw)
+	}
+	require.False(t, TreatmentDispatchTarget{Agent: " codex ", Model: "gpt-5", ReasoningEffort: "low"}.Complete())
+}
+
 func TestStudyTreatmentBundleConfigOnlyStagesRuntimeWithoutWorkflow(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -423,7 +473,7 @@ func TestStudyTreatmentBundleConfigOnlyStagesRuntimeWithoutWorkflow(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle, err := BuildStudyTreatmentBundle(root, preparedStudyExperiment{
+	bundle, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{
 		studyExperiment: studyExperiment{Config: filepath.Base(configPath)}, model: model, effort: effort,
 		inputs: studyExperimentInputs{Config: configPath},
 	})
@@ -497,7 +547,7 @@ shell_tool = true
 				require.NoError(t, os.WriteFile(filepath.Join(experiment.inputs.Runner, "run"), []byte("#!/bin/sh\nexit 0\n"), 0o600))
 			}
 
-			bundle, err := BuildStudyTreatmentBundle(root, experiment)
+			bundle, err := buildStudyTreatmentBundle(root, experiment)
 			require.NoError(t, err)
 			require.Equal(t, tc.mode, bundle.Manifest.Mode)
 			workspace := t.TempDir()
@@ -541,7 +591,7 @@ web_search = "disabled"
 chmie = false
 `
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-	_, err := BuildStudyTreatmentBundle(root, preparedStudyExperiment{
+	_, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{
 		studyExperiment: studyExperiment{Config: "config.toml"},
 		inputs:          studyExperimentInputs{Config: path},
 	})
@@ -617,7 +667,7 @@ printf 'built\n' > "$AL_TEST_BUILD_MARKER"
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			configPath := writeStudyTreatmentConfig(t, root)
-			bundle, err := BuildStudyTreatmentBundle(root, preparedStudyExperiment{
+			bundle, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{
 				studyExperiment: studyExperiment{Config: filepath.Base(configPath)},
 				inputs:          studyExperimentInputs{Config: configPath},
 			})
@@ -689,14 +739,14 @@ func TestStudyTreatmentBundleIdentityIsDeterministic(t *testing.T) {
 		effort:          effort,
 		inputs:          studyExperimentInputs{Config: configPath},
 	}
-	first, err := BuildStudyTreatmentBundle(root, experiment)
+	first, err := buildStudyTreatmentBundle(root, experiment)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(first.Root) })
 	t.Setenv(config.EnvBenchmarkWorkspace, "/host-workspace")
 	t.Setenv(config.EnvBenchmarkDispatchTargets, `[{"agent":"codex","model":"gpt-6-luna","reasoning_effort":"low"}]`)
-	second, err := BuildStudyTreatmentBundle(root, experiment)
+	second, err := buildStudyTreatmentBundle(root, experiment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -771,7 +821,7 @@ func TestStudyTreatmentBundleIdentityIgnoresHostInstalledAl(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", installDir+string(os.PathListSeparator)+hostPath)
-		bundle, err := BuildStudyTreatmentBundle(root, experiment)
+		bundle, err := buildStudyTreatmentBundle(root, experiment)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -837,7 +887,7 @@ env = { TOKEN = "${AL_STDIO_TOKEN}", CUSTOM = "${CUSTOM_HOST_TOKEN}" }
 	t.Setenv("AL_STDIO_TOKEN", "host-value-al")
 	t.Setenv("CUSTOM_HOST_TOKEN", "host-value-custom")
 
-	bundle, err := BuildStudyTreatmentBundle(root, preparedStudyExperiment{
+	bundle, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{
 		studyExperiment: studyExperiment{Config: filepath.Base(configPath)},
 		model:           model,
 		effort:          effort,
@@ -878,13 +928,13 @@ func TestTreatmentStudyDryRunIdentityIsDeterministicAcrossInvocations(t *testing
 
 	first, err := RunStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	second, err := RunStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, TaskConcurrency: 4,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -944,11 +994,11 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 		dockerHostArchitecture = originalArchitecture
 	})
 
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, nil)
+	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, nil)
+	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -980,7 +1030,7 @@ func TestStudyTreatmentBundleUsesCertifiedAMD64Target(t *testing.T) {
 	if benchmarkTaskContainerPlatform != "linux/amd64" || benchmarkTaskContainerArchitecture != "amd64" {
 		t.Fatalf("certified task platform = %q/%q", benchmarkTaskContainerPlatform, benchmarkTaskContainerArchitecture)
 	}
-	// BuildStudyTreatmentBundle has no host-architecture parameter: this value
+	// buildStudyTreatmentBundle has no host-architecture parameter: this value
 	// is deliberately derived only from the certified task container contract.
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
@@ -988,7 +1038,7 @@ func TestStudyTreatmentBundleUsesCertifiedAMD64Target(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle, err := BuildStudyTreatmentBundle(root, preparedStudyExperiment{studyExperiment: studyExperiment{Config: "config.toml"}, model: model, effort: effort, inputs: studyExperimentInputs{Config: configPath}})
+	bundle, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{studyExperiment: studyExperiment{Config: "config.toml"}, model: model, effort: effort, inputs: studyExperimentInputs{Config: configPath}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1012,7 +1062,7 @@ func TestStudySkillsRequireTheDeclaredEntryPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = BuildStudyTreatmentBundle(root, preparedStudyExperiment{
+	_, err = buildStudyTreatmentBundle(root, preparedStudyExperiment{
 		studyExperiment: studyExperiment{Config: filepath.Base(configPath), Skills: "skills"}, model: model, effort: effort,
 		inputs: studyExperimentInputs{Config: configPath, Skills: skills},
 	})
@@ -1100,7 +1150,7 @@ func TestStudyTreatmentBundlePropagatesRequiredDispatchRoles(t *testing.T) {
 		model: model, effort: effort,
 		inputs: studyExperimentInputs{Config: configPath, Skills: filepath.Dir(skills), EntryPrompt: prompt},
 	}
-	bundle, err := BuildStudyTreatmentBundle(root, experiment)
+	bundle, err := buildStudyTreatmentBundle(root, experiment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1116,7 +1166,7 @@ func TestStudyTreatmentBundlePropagatesRequiredDispatchRoles(t *testing.T) {
 		t.Fatalf("constrained manifest encoding = %s", encoded)
 	}
 	experiment.RequiredDispatchRoles = nil
-	unconstrained, err := BuildStudyTreatmentBundle(root, experiment)
+	unconstrained, err := buildStudyTreatmentBundle(root, experiment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1135,7 +1185,7 @@ func TestStudyTreatmentBundlePropagatesRequiredDispatchRoles(t *testing.T) {
 		t.Fatal("nonempty required roles did not change treatment manifest identity")
 	}
 	experiment.RequiredDispatchRoles = []string{}
-	empty, err := BuildStudyTreatmentBundle(root, experiment)
+	empty, err := buildStudyTreatmentBundle(root, experiment)
 	if err != nil {
 		t.Fatal(err)
 	}

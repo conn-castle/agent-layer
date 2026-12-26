@@ -133,8 +133,11 @@ func TestSplitLaunchArgs(t *testing.T) {
 	}{
 		{name: "quiet flag", args: []string{"--quiet", "--foo"}, wantQuiet: true, wantArgs: []string{"--foo"}},
 		{name: "quiet shorthand", args: []string{"-q", "--foo"}, wantQuiet: true, wantArgs: []string{"--foo"}},
+		{name: "short assignment", args: []string{"-q=true", "--foo"}, wantQuiet: true, wantArgs: []string{"--foo"}},
 		{name: "quiet value true", args: []string{"--quiet=true", "--foo"}, wantQuiet: true, wantArgs: []string{"--foo"}},
 		{name: "quiet value false consumed", args: []string{"--quiet=false", "--foo"}, wantArgs: []string{"--foo"}},
+		{name: "short invalid value", args: []string{"-q=bad"}, wantErr: true},
+		{name: "empty assignment", args: []string{"--quiet="}, wantErr: true},
 		{name: "quiet invalid value", args: []string{"--quiet=maybe"}, wantErr: true},
 		{name: "quiet after separator", args: []string{"--", "--quiet"}, wantArgs: []string{"--quiet"}},
 		{name: "pass-through without separator", args: []string{"--reuse-window"}, wantArgs: []string{"--reuse-window"}},

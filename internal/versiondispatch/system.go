@@ -25,7 +25,6 @@ type System interface {
 	Environ() []string
 	ExecBinary(path string, args []string, env []string) error
 	LookPath(file string) (string, error)
-	FindAgentLayerRoot(start string) (string, bool, error)
 	FindProjectRoots(start string) (root.ProjectRoots, bool, error)
 	Stderr() io.Writer
 	Stat(name string) (os.FileInfo, error)
@@ -76,11 +75,6 @@ func (RealSystem) ExecBinary(path string, args []string, env []string) error {
 // LookPath searches PATH for an executable named file.
 func (RealSystem) LookPath(file string) (string, error) {
 	return exec.LookPath(file)
-}
-
-// FindAgentLayerRoot searches upwards from start for an .agent-layer directory.
-func (RealSystem) FindAgentLayerRoot(start string) (string, bool, error) {
-	return root.FindAgentLayerRoot(start)
 }
 
 // FindProjectRoots resolves both configuration and workspace roots from start.

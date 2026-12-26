@@ -196,7 +196,7 @@ func TestDispatchACPUsage(t *testing.T) {
 			30, 80, new(0.05), (40*2 + 80*0.3 + 30*6) / 1e6},
 		// Antigravity reports cache reads separately from input.
 		{AgentAntigravity, "agy", "gemini-4-neon-low",
-			`"usage":{"inputTokens":100,"cachedReadTokens":800,"cachedWriteTokens":10,"outputTokens":30,"thoughtTokens":10,"totalTokens":940}`,
+			`"usage":{"inputTokens":100,"cachedReadTokens":800,"cachedWriteTokens":10,"outputTokens":30,"thoughtTokens":10,"totalTokens":940},"_meta":{"usage":{"inputTokens":999}}`,
 			100, 800, nil, (100*3 + 800*0.15 + 10*3 + 30*15) / 1e6},
 	} {
 		t.Run(test.agent, func(t *testing.T) {
@@ -222,14 +222,24 @@ func TestDispatchACPUsage(t *testing.T) {
 }
 
 func TestDispatchACPUsageSurvivesMalformedTelemetryAndFailure(t *testing.T) {
-	malformed := acpUsageStub("gemini-4-neon-low", acpPromptUsage, `"usage":"malformed"`)
-	req, session := runUsageFixture(t, AgentAntigravity, "agy", malformed, "")
-	require.Nil(t, dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted))
+	// Even empty or malformed direct usage takes precedence over metadata.
+	for _, raw := range []string{`"malformed"`, "{}", "null"} {
+		script := acpUsageStub("gemini-4-neon-low", acpPromptUsage, `"usage":`+raw+`,"_meta":{"usage":{"inputTokens":999}}`)
+		req, session := runUsageFixture(t, AgentAntigravity, "agy", script, "")
+		require.Nil(t, dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted))
+	}
+
+	// Non-string unused sessionId fields in a prompt result must not fail live dispatch.
+	nonStringSession := acpUsageStub("gemini-4-neon-low", acpPromptUsage, `"sessionId":123,"_meta":{"sessionId":{"nested":true}},`+acpPromptUsage)
+	req, session := runUsageFixture(t, AgentAntigravity, "agy", nonStringSession, "")
+	usage := dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted)
+	require.NotNil(t, usage)
+	require.Equal(t, new(1), usage.InputTokens)
 
 	// An unpriced model keeps its token counts without a cost.
 	stopped := acpUsageStub("unpriced-test-model", `"stopReason":"end_turn"`, `"stopReason":"max_tokens"`)
 	req, session = runUsageFixture(t, AgentAntigravity, "agy", stopped, "max_tokens")
-	usage := dispatchUsage(t, req.Root, session.RunID, dispatchStateFailed)
+	usage = dispatchUsage(t, req.Root, session.RunID, dispatchStateFailed)
 	require.Equal(t, "unpriced-test-model", usage.Model)
 	require.Equal(t, new(1), usage.InputTokens)
 	require.Equal(t, new(2), usage.OutputTokens)

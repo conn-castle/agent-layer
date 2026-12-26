@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
@@ -533,10 +534,10 @@ func TestRecoveryOnlyReconstructsTreatmentWorkflowForDispatchConformance(t *test
 	request, stage := terminalVerifierTimeoutFixture(t)
 	roles := []string{requiredRoleImplementer}
 	config := defaultTreatmentDispatchConfig(request.Model, request.Effort)
-	writeDispatchRecords(t, filepath.Join(stage, "jobs", "one", dispatchEvidenceDir), dispatchConformanceRecord{
+	writeDispatchRecords(t, filepath.Join(stage, "jobs", "one", dispatchEvidenceDir), dispatchcontract.RunEvidence{
 		ID: "run-0", Agent: config.Implementer.Agent, Model: config.Implementer.Model,
 		ReasoningEffort: config.Implementer.ReasoningEffort, Role: requiredRoleImplementer,
-		Mode: dispatchRunModeFresh, State: "completed",
+		Mode: dispatchcontract.ModeFresh, State: dispatchcontract.StateCompleted,
 	})
 	pinnedManifest := TreatmentManifest{
 		SchemaVersion:          TreatmentSchemaVersion,

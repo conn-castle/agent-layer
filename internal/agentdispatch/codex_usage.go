@@ -1,9 +1,7 @@
 package agentdispatch
 
 import (
-	"bufio"
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,6 +11,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
@@ -196,22 +195,12 @@ func readCodexRollout(path string, offset int64, checkpoint *string, consume fun
 	if err != nil {
 		return 0, err
 	}
-	scanner := bufio.NewScanner(io.NewSectionReader(file, offset, info.Size()-offset))
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	model := ""
+	scanner := dispatchcontract.NewCodexScanner(io.NewSectionReader(file, offset, info.Size()-offset))
 	for scanner.Scan() {
-		var event struct {
-			Type    string `json:"type"`
-			Payload struct {
-				TurnID string                   `json:"turn_id"`
-				Model  string                   `json:"model"`
-				Type   string                   `json:"type"`
-				Info   *pricing.CodexTokenCount `json:"info"`
-			} `json:"payload"`
-		}
+		event, err := scanner.Event()
 		// An interrupted append leaves an undecodable line. Skipping one is
 		// safe because estimates require the requests to match the totals.
-		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+		if err != nil {
 			continue
 		}
 		if checkpoint != nil && event.Type == "event_msg" {
@@ -222,11 +211,8 @@ func readCodexRollout(path string, offset int64, checkpoint *string, consume fun
 				*checkpoint = event.Payload.TurnID
 			}
 		}
-		switch {
-		case event.Type == "turn_context":
-			model = event.Payload.Model
-		case event.Type == "event_msg" && event.Payload.Type == "token_count" && event.Payload.Info != nil && event.Payload.Info.Total != nil:
-			consume(model, *event.Payload.Info)
+		if count := event.TokenCount(); count != nil && count.Total != nil {
+			consume(scanner.Model, *count)
 		}
 	}
 	return info.Size(), scanner.Err()

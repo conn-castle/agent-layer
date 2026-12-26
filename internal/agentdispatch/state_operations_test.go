@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 )
 
 func TestStateRejectsMalformedMappingsAndRecords(t *testing.T) {
@@ -58,7 +59,7 @@ func TestStateRejectsMalformedMappingsAndRecords(t *testing.T) {
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatalf("create run directory: %v", err)
 	}
-	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{ID: "22222222-2222-4222-8222-222222222222"}); err != nil {
+	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "22222222-2222-4222-8222-222222222222"}}); err != nil {
 		t.Fatalf("write mismatched record: %v", err)
 	}
 	if _, err := loadRunRecord(root, runID); err == nil {
@@ -261,14 +262,14 @@ func TestDispatchSessionRetentionPrunesOnlyExpiredInactiveMappings(t *testing.T)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatalf("create active run: %v", err)
 	}
-	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{ID: runtimeSessionID, State: dispatchStateRunning, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: processStartIdentity(os.Getpid())}); err != nil {
+	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: runtimeSessionID, State: dispatchStateRunning}, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: processStartIdentity(os.Getpid())}); err != nil {
 		t.Fatalf("write active run: %v", err)
 	}
 	cancelledRunDir := filepath.Join(dispatchRunPath(root), cancelledRunID)
 	if err := os.MkdirAll(cancelledRunDir, 0o700); err != nil {
 		t.Fatalf("create cancelled run: %v", err)
 	}
-	if err := writeJSONAtomic(filepath.Join(cancelledRunDir, dispatchRunFile), RunRecord{ID: cancelledRunID, State: dispatchStateCancelled, RecoveryState: recoveryAcceptanceUnknown, CompletedAt: &old}); err != nil {
+	if err := writeJSONAtomic(filepath.Join(cancelledRunDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: cancelledRunID, State: dispatchStateCancelled}, RecoveryState: recoveryAcceptanceUnknown, CompletedAt: &old}); err != nil {
 		t.Fatalf("write cancelled run: %v", err)
 	}
 	if err := pruneExpiredSessions(root, now, testDispatchSessionRetention, ""); err != nil {
@@ -653,7 +654,7 @@ func TestReserveSessionReportsClassifiedExhaustionForActiveAndRetainedOccupants(
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatalf("create active run: %v", err)
 	}
-	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{ID: activeRunID, State: dispatchStateRunning, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: processStartIdentity(os.Getpid())}); err != nil {
+	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: activeRunID, State: dispatchStateRunning}, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: processStartIdentity(os.Getpid())}); err != nil {
 		t.Fatalf("write active run: %v", err)
 	}
 	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
@@ -696,7 +697,7 @@ func TestReserveSessionActiveOnlyExhaustionDoesNotRecommendShorteningRetention(t
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatalf("create active run: %v", err)
 	}
-	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{ID: activeRunID, State: dispatchStateRunning, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: processStartIdentity(os.Getpid())}); err != nil {
+	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: activeRunID, State: dispatchStateRunning}, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: processStartIdentity(os.Getpid())}); err != nil {
 		t.Fatalf("write active run: %v", err)
 	}
 	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)

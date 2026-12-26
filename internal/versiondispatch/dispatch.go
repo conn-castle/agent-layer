@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/quietflag"
 	"github.com/conn-castle/agent-layer/internal/skillmigration"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
@@ -140,6 +141,10 @@ func maybeExecWithOptions(ctx context.Context, sys System, args []string, curren
 			return err
 		}
 	}
+	args, err = argsForRequestedVersion(args, requested)
+	if err != nil {
+		return err
+	}
 	cacheRoot, err := cacheRootDir(sys)
 	if err != nil {
 		return err
@@ -152,7 +157,7 @@ func maybeExecWithOptions(ctx context.Context, sys System, args []string, curren
 		return err
 	}
 
-	if err := execHandoff(sys, path, argsForRequestedVersion(args, requested), current, cacheRoot); err != nil {
+	if err := execHandoff(sys, path, args, current, cacheRoot); err != nil {
 		return err
 	}
 	return ErrDispatched
@@ -244,11 +249,15 @@ func withoutEnv(env []string, key string) []string {
 	return slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, key+"=") })
 }
 
-func argsForRequestedVersion(args []string, requested string) []string {
-	if supportsQuietFlag(requested) {
-		return args
+func argsForRequestedVersion(args []string, requested string) ([]string, error) {
+	if len(args) < 2 || supportsQuietFlag(requested) {
+		return args, nil
 	}
-	return stripQuietFlags(args)
+	stripped, err := quietflag.Strip(args[1:])
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{args[0]}, stripped...), nil
 }
 
 func supportsQuietFlag(rawVersion string) bool {
@@ -265,25 +274,6 @@ func semverAtLeast(versionA string, versionB string) bool {
 		return false
 	}
 	return comparison >= 0
-}
-
-func stripQuietFlags(args []string) []string {
-	if len(args) == 0 {
-		return nil
-	}
-	stripped := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			stripped = append(stripped, args[i:]...)
-			break
-		}
-		if arg == quietFlag || arg == "-q" || strings.HasPrefix(arg, "--quiet=") {
-			continue
-		}
-		stripped = append(stripped, arg)
-	}
-	return stripped
 }
 
 // normalizeCurrentVersion validates the running build version and returns it in X.Y.Z form.
