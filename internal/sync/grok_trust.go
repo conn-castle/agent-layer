@@ -12,7 +12,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
-	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -63,7 +62,10 @@ func (p *GrokTrustPrerequisite) Fix() string {
 		return ""
 	}
 	if p.ManagedMainHome {
-		return fmt.Sprintf(messages.WarningsGrokTrustManagedMainFixFmt, p.WorkspaceRoot, p.TrustPath)
+		if p.Untrusted {
+			return fmt.Sprintf(messages.WarningsGrokTrustManagedMainFixFmt, p.WorkspaceRoot, p.TrustPath)
+		}
+		return fmt.Sprintf(messages.WarningsGrokTrustManagedMainSyncFixFmt, p.WorkspaceRoot, p.TrustPath)
 	}
 	return fmt.Sprintf(messages.WarningsGrokTrustRequiredFixFmt, p.WorkspaceRoot)
 }
@@ -84,11 +86,8 @@ func (p *GrokTrustPrerequisite) Warning() warnings.Warning {
 	}
 }
 
-// CheckGrokTrust verifies that the effective GROK_HOME trusts workspaceRoot (or
-// its Git root). When local_config_dir is true and selects main's managed
-// .grok-config, sync seeds missing entries, so only an explicit untrusted entry
-// is reported; for shared ~/.grok or foreign GROK_HOME, missing entries are
-// reported because Agent Layer does not edit external Grok homes.
+// CheckGrokTrust verifies that the effective GROK_HOME trusts workspaceRoot or
+// any ancestor directory (matching Grok 1.0.25 folder-trust inheritance).
 func CheckGrokTrust(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.GrokConfig) *GrokTrustPrerequisite {
 	if configRoot == "" || workspaceRoot == "" {
 		return nil
@@ -99,32 +98,19 @@ func CheckGrokTrust(configRoot, workspaceRoot string, env []string, projectEnv m
 	}
 	managedMain := config.GrokLocalConfigDirEnabled(cfg) && providerhome.SamePath(home, filepath.Join(configRoot, providerhome.GrokDirName))
 	canonicalWS := cleanTrustPath(workspaceRoot)
-	chain := []string{canonicalWS}
-	if gitRoot, found, err := projectroot.FindGitRoot(canonicalWS); err == nil && found {
-		canonicalGit := cleanTrustPath(gitRoot)
-		if canonicalGit != canonicalWS {
-			chain = append(chain, canonicalGit)
-		}
-	}
 	trustPath := filepath.Join(home, "trusted_folders.toml")
 	prereq := func(untrusted bool) *GrokTrustPrerequisite {
 		return &GrokTrustPrerequisite{
-			GrokHome: home, TrustPath: trustPath, WorkspaceRoot: chain[0],
+			GrokHome: home, TrustPath: trustPath, WorkspaceRoot: canonicalWS,
 			Untrusted: untrusted, ManagedMainHome: managedMain,
 		}
 	}
-	data, err := os.ReadFile(trustPath) // #nosec G304 -- inspects effective GROK_HOME/trusted_folders.toml read-only.
+	data, err := fsutil.ReadRegularFile(trustPath)
 	if err != nil {
-		if managedMain {
-			return nil
-		}
 		return prereq(false)
 	}
 	var parsed grokTrustedFoldersFile
 	if err := toml.Unmarshal(data, &parsed); err != nil {
-		if managedMain {
-			return nil
-		}
 		return prereq(false)
 	}
 	byPath := make(map[string]bool, len(parsed.Folders))
@@ -135,16 +121,19 @@ func CheckGrokTrust(configRoot, workspaceRoot string, env []string, projectEnv m
 			}
 		}
 	}
-	for _, candidate := range chain {
-		if trusted, ok := byPath[candidate]; ok {
-			if trusted {
-				return nil
-			}
-			return prereq(true)
+	// Grok trusts a folder when it or any ancestor directory has trusted = true.
+	for dir := canonicalWS; ; {
+		if byPath[dir] {
+			return nil
 		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
 	}
-	if managedMain {
-		return nil
+	if trusted, ok := byPath[canonicalWS]; ok && !trusted {
+		return prereq(true)
 	}
 	return prereq(false)
 }

@@ -454,21 +454,11 @@ func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg con
 	}
 	for _, name := range grokPersistedDirs {
 		src, dst := filepath.Join(canonicalHome, name), filepath.Join(overlayHome, name)
-		if managedHome {
-			if err := os.MkdirAll(src, 0o700); err != nil {
-				return nil, wrapExitError(ExitConfig, "prepare canonical Grok directory", err)
-			}
-			if err := os.Symlink(src, dst); err != nil {
-				return nil, wrapExitError(ExitConfig, "link canonical Grok directory", err)
-			}
-			continue
+		if err := os.MkdirAll(src, 0o700); err != nil {
+			return nil, wrapExitError(ExitConfig, "prepare canonical Grok directory", err)
 		}
-		if _, statErr := os.Stat(src); statErr == nil {
-			if err := os.Symlink(src, dst); err != nil {
-				return nil, wrapExitError(ExitConfig, "link canonical Grok directory", err)
-			}
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return nil, wrapExitError(ExitConfig, "stat canonical Grok directory", statErr)
+		if err := os.Symlink(src, dst); err != nil {
+			return nil, wrapExitError(ExitConfig, "link canonical Grok directory", err)
 		}
 	}
 	entries, err := os.ReadDir(canonicalHome)
@@ -574,18 +564,21 @@ func writeGrokOverlayHooksPaths(canonicalHome, overlayHome string, managedHome b
 		}
 	}
 	resolvedHome := clients.ResolvePath(canonicalHome)
-	for _, p := range []string{
-		filepath.Join(resolvedHome, grokHooksDirName),
-		clients.ResolvePath(filepath.Join(canonicalHome, grokHooksDirName)),
-	} {
-		if p != "" && !slices.Contains(lines, p) {
-			lines = append(lines, p)
+	appendProtected := func(p string) {
+		if p == "" || slices.Contains(lines, p) {
+			return
 		}
+		if !managedHome {
+			if _, statErr := os.Lstat(p); statErr != nil {
+				return
+			}
+		}
+		lines = append(lines, p)
 	}
+	appendProtected(filepath.Join(resolvedHome, grokHooksDirName))
+	appendProtected(clients.ResolvePath(filepath.Join(canonicalHome, grokHooksDirName)))
 	for _, name := range grokCanonicalProtectedFiles {
-		if p := filepath.Join(resolvedHome, name); !slices.Contains(lines, p) {
-			lines = append(lines, p)
-		}
+		appendProtected(filepath.Join(resolvedHome, name))
 	}
 	if err := fsutil.WriteFileAtomic(filepath.Join(overlayHome, grokHooksPathsFile), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		return wrapExitError(ExitConfig, "write Grok overlay hooks-paths", err)

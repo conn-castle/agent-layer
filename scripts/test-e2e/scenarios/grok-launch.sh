@@ -57,13 +57,20 @@ PROFILE
   assert_mock_agent_has_arg "$MOCK_AGENT_LOG" "--permission-mode"
   assert_mock_agent_has_arg "$MOCK_AGENT_LOG" "bypassPermissions"
   assert_mock_agent_has_arg "$MOCK_AGENT_LOG" "--always-approve"
-  assert_mock_agent_env_unset "$MOCK_AGENT_LOG" "GROK_HOME"
+  if grep -q '^GROK_HOME=' "$MOCK_AGENT_LOG" 2>/dev/null; then
+    fail "mock agent env: GROK_HOME should be unset by default"
+  else
+    pass "mock agent env: GROK_HOME is unset by default"
+  fi
   assert_mock_agent_env_non_empty "$MOCK_AGENT_LOG" "AL_RUN_DIR"
   assert_mock_agent_env_non_empty "$MOCK_AGENT_LOG" "AL_RUN_ID"
   assert_file_contains "$repo_dir/.grok/config.toml" "GENERATED FILE" \
     "grok project config has managed marker"
-  assert_dir_not_exists "$repo_dir/.grok-config" \
-    "default shared-home mode does not create .grok-config"
+  if [[ -e "$repo_dir/.grok-config" ]]; then
+    fail "default shared-home mode should not create .grok-config"
+  else
+    pass "default shared-home mode does not create .grok-config"
+  fi
 
   # Opt-in: local_config_dir = true injects GROK_HOME=<repo>/.grok-config and seeds folder trust.
   cat > "$grok_profile" <<'PROFILE'

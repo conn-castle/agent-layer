@@ -300,11 +300,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	case agentGrok:
 		args = []string{"--no-auto-update", modelsCommand}
 		if apiKey != "" {
-			grokHome, _ := clients.GetEnv(env, grok.EnvHome)
-			if strings.TrimSpace(grokHome) == "" && req.Project != nil {
-				grokHome = filepath.Join(req.Project.Root, ".grok")
-			}
-			env = grok.ApplyAPIKeyEnv(env, grokHome, apiKey)
+			env = grok.ApplyAPIKeyEnv(env, grok.EffectiveHomeDir(env), apiKey)
 		}
 	case agentMuse:
 		args = []string{"serve", "--no-session-log"}

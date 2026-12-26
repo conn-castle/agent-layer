@@ -14,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
-	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
@@ -229,8 +227,8 @@ func grokPromptIndex(command providerCommand, cwd, id string) (int, error) {
 		// component inside the session directory.
 		file, err = openRegularNoFollow(command.Isolated.SessionDir, url.PathEscape(isolatedContainerWorkspaceDir), id, "chat_history.jsonl")
 	} else {
-		home, _ := clients.GetEnv(command.Env, grok.EnvHome)
-		if home == "" {
+		home, homeErr := resolveCanonicalGrokHome(command.Env)
+		if homeErr != nil || home == "" {
 			return 0, fmt.Errorf("invalid Grok home or session ID")
 		}
 		dir := filepath.Join(home, "sessions", url.PathEscape(cwd), id)
