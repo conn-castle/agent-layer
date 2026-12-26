@@ -54,20 +54,30 @@ func PIDLive(pid int) (bool, error) {
 	return pidLive(pid)
 }
 
-// GroupState reports whether the unreaped leader process or any member of its
-// process group has live threads.
-func GroupState(pgid int) (leaderLive, groupLive bool, err error) {
+// RetainChildProcesses configures the current process to adopt orphaned
+// descendants until the returned restore function is called. On platforms
+// without child-subreaper support, it is a no-op.
+func RetainChildProcesses() (func() error, error) {
+	return retainChildProcesses()
+}
+
+// GroupStopped reports whether the unreaped leader process and every member
+// of process group pgid have stopped, using two-pass identity confirmation so
+// a member that forks and exits mid-scan cannot be missed. It returns an error
+// if the leader is missing from the process table or cannot be observed.
+func GroupStopped(pgid int) (bool, error) {
 	if err := validatePID(pgid); err != nil {
-		return false, false, err
+		return false, err
 	}
-	return groupState(pgid)
+	return groupStopped(pgid)
 }
 
 // SignalGroup sends sig to every member of process group pgid. Missing groups
-// (ESRCH) are treated as already stopped and return nil.
+// (ESRCH) are treated as already stopped and return nil. Process group ID 1 is
+// rejected because kill(-1, sig) broadcasts to all signalable processes.
 func SignalGroup(pgid int, sig syscall.Signal) error {
-	if err := validatePID(pgid); err != nil {
-		return err
+	if pgid <= 1 || pgid > math.MaxInt32 {
+		return fmt.Errorf("invalid process group ID %d", pgid)
 	}
 	if err := syscall.Kill(-pgid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
@@ -75,8 +85,8 @@ func SignalGroup(pgid int, sig syscall.Signal) error {
 	return nil
 }
 
-// AwaitGroupStopped polls GroupState until neither the unreaped leader nor any
-// member of its process group has live threads, or until timeout elapses.
+// AwaitGroupStopped polls process group state until neither the unreaped leader
+// nor any member of its process group has live threads, or until timeout elapses.
 func AwaitGroupStopped(pgid int, timeout time.Duration) error {
 	if err := validatePID(pgid); err != nil {
 		return err

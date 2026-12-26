@@ -491,6 +491,13 @@ func TestDefaultRunCommandForegroundAndDraining(t *testing.T) {
 	if err := defaultRunCommand(context.Background(), nil, nil, nil, "bash", "-c", "exit 0"); err != nil {
 		t.Fatalf("installer success without ps: %v", err)
 	}
+	lateFile := filepath.Join(t.TempDir(), "late")
+	if err := defaultRunCommand(context.Background(), nil, nil, nil, "bash", "-c", `(/bin/sleep 0.2; printf done > "$1") & exit 0`, "fixture", lateFile); err != nil {
+		t.Fatalf("late descendant normal completion: %v", err)
+	}
+	if data, err := os.ReadFile(lateFile); err != nil || string(data) != "done" { // #nosec G304 -- test-owned TempDir path.
+		t.Fatalf("late descendant did not finish naturally: data=%q err=%v", data, err)
+	}
 
 	reader, writer := io.Pipe()
 	defer func() { _ = reader.Close(); _ = writer.Close() }()

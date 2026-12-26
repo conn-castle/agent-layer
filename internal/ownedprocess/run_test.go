@@ -28,19 +28,31 @@ func TestPIDLiveRejectsInvalidPIDs(t *testing.T) {
 		if live, err := PIDLive(pid); live || err == nil || !strings.Contains(err.Error(), "invalid process ID") {
 			t.Fatalf("PIDLive(%d) = %t, %v, want an invalid PID error", pid, live, err)
 		}
-		if leader, group, err := GroupState(pid); leader || group || err == nil || !strings.Contains(err.Error(), "invalid process ID") {
-			t.Fatalf("GroupState(%d) = %t, %t, %v, want an invalid PID error", pid, leader, group, err)
+		if stopped, err := GroupStopped(pid); stopped || err == nil || !strings.Contains(err.Error(), "invalid process ID") {
+			t.Fatalf("GroupStopped(%d) = %t, %v, want an invalid PID error", pid, stopped, err)
 		}
-		if err := SignalGroup(pid, syscall.SIGTERM); err == nil || !strings.Contains(err.Error(), "invalid process ID") {
-			t.Fatalf("SignalGroup(%d) = %v, want an invalid PID error", pid, err)
+		if err := SignalGroup(pid, syscall.Signal(0)); err == nil || !strings.Contains(err.Error(), "invalid process group ID") {
+			t.Fatalf("SignalGroup(%d) = %v, want an invalid PGID error", pid, err)
 		}
 		if err := AwaitGroupStopped(pid, time.Millisecond); err == nil || !strings.Contains(err.Error(), "invalid process ID") {
 			t.Fatalf("AwaitGroupStopped(%d) = %v, want an invalid PID error", pid, err)
 		}
 	}
+	if err := SignalGroup(1, syscall.Signal(0)); err == nil || !strings.Contains(err.Error(), "invalid process group ID") {
+		t.Fatalf("SignalGroup(1, 0) = %v, want rejection before kill(-1)", err)
+	}
 }
 
 func TestGroupHelpersObserveSignalAndAwaitStop(t *testing.T) {
+	release, err := RetainChildProcesses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	}()
 	cmd := exec.Command("/bin/sleep", "30")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
@@ -49,8 +61,8 @@ func TestGroupHelpersObserveSignalAndAwaitStop(t *testing.T) {
 	pgid := cmd.Process.Pid
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 
-	if leader, group, err := GroupState(pgid); err != nil || !leader || !group {
-		t.Fatalf("GroupState(%d) = %t, %t, %v; want live leader and group", pgid, leader, group, err)
+	if stopped, err := GroupStopped(pgid); err != nil || stopped {
+		t.Fatalf("GroupStopped(%d) = %t, %v; want running group", pgid, stopped, err)
 	}
 	if err := AwaitGroupStopped(pgid, 20*time.Millisecond); err == nil || !strings.Contains(err.Error(), "remained running") {
 		t.Fatalf("AwaitGroupStopped on running group = %v, want timeout error", err)
@@ -60,6 +72,9 @@ func TestGroupHelpersObserveSignalAndAwaitStop(t *testing.T) {
 	}
 	if err := AwaitGroupStopped(pgid, time.Second); err != nil {
 		t.Fatalf("AwaitGroupStopped(%d) = %v", pgid, err)
+	}
+	if stopped, err := GroupStopped(pgid); err != nil || !stopped {
+		t.Fatalf("GroupStopped(%d) after SIGTERM = %t, %v; want stopped", pgid, stopped, err)
 	}
 	if err := cmd.Wait(); err == nil {
 		t.Fatal("terminated sleep unexpectedly exited 0")

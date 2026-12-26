@@ -214,7 +214,7 @@ func defaultRunCommand(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 // runDetachedInstaller keeps the group leader unreaped until cancellation
 // signaling finishes. Bash gets a SIGTERM grace period to run the installer's
 // EXIT trap before SIGKILL escalation.
-func runDetachedInstaller(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
+func runDetachedInstaller(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) (resultErr error) {
 	// The detached installer no longer receives the terminal's HUP or QUIT.
 	signals := []os.Signal{syscall.SIGQUIT}
 	if !signal.Ignored(syscall.SIGHUP) {
@@ -225,6 +225,15 @@ func runDetachedInstaller(ctx context.Context, stdin io.Reader, stdout, stderr i
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	release, err := ownedprocess.RetainChildProcesses()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := release(); err != nil {
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
 
 	command := exec.Command(name, args...) //nolint:gosec,noctx // Fixed installer command; cancellation owns the unreaped process group below.
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -263,9 +272,6 @@ func runDetachedInstaller(ctx context.Context, stdin io.Reader, stdout, stderr i
 			break
 		}
 		if stopped {
-			// Guard against a member forking and exiting during the final scan:
-			// the leader is still unreaped, so -pid remains exclusively owned.
-			shutdownErr = stopRemainingInstallerGroup(command.Process, pid)
 			break
 		}
 		var exitCh <-chan os.Signal
@@ -320,24 +326,15 @@ func installerGroupStopped(pid int) (bool, error) {
 	if leaderLive {
 		return false, nil
 	}
-	leaderLive, groupLive, err := ownedprocess.GroupState(pid)
-	if err != nil {
-		return false, err
-	}
-	return !leaderLive && !groupLive, nil
+	return ownedprocess.GroupStopped(pid)
 }
 
 func terminateInstallerGroup(leader *os.Process, pid int) error {
 	// No Wait has run, so even an exited leader still reserves this ID.
 	termErr := ownedprocess.SignalGroup(pid, syscall.SIGTERM)
-	_ = ownedprocess.AwaitGroupStopped(pid, installerGracePeriod)
-	if stopErr := stopRemainingInstallerGroup(leader, pid); stopErr != nil {
-		return errors.Join(termErr, stopErr)
+	if awaitInstallerGroupStopped(pid, installerGracePeriod) == nil {
+		return nil
 	}
-	return nil
-}
-
-func stopRemainingInstallerGroup(leader *os.Process, pid int) error {
 	// Also stop the owned leader if it moved out of its original group.
 	killErr := leader.Kill()
 	if errors.Is(killErr, os.ErrProcessDone) {
@@ -345,9 +342,26 @@ func stopRemainingInstallerGroup(leader *os.Process, pid int) error {
 	}
 	signalErr := errors.Join(killErr, ownedprocess.SignalGroup(pid, syscall.SIGKILL))
 	if cleanupErr := ownedprocess.AwaitGroupStopped(pid, installerStopTimeout); cleanupErr != nil {
-		return errors.Join(signalErr, cleanupErr)
+		return errors.Join(termErr, signalErr, cleanupErr)
 	}
 	return nil
+}
+
+func awaitInstallerGroupStopped(pid int, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		stopped, err := ownedprocess.GroupStopped(pid)
+		if err == nil && stopped {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return err
+			}
+			return errors.New("installer process group remained running")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 type installerOutputGuard struct {

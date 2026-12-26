@@ -41,6 +41,43 @@ func groupState(pgid int) (leaderLive, groupLive bool, err error) {
 	return leaderLive, anyLive(procs), nil
 }
 
+func retainChildProcesses() (func() error, error) {
+	return func() error { return nil }, nil
+}
+
+// groupStopped confirms via two passes over the leader and its original group
+// that every member is a zombie and no newly forked member appeared mid-scan.
+func groupStopped(leader int) (bool, error) {
+	dead := make(map[string]bool)
+	for pass := 0; pass < 2; pass++ {
+		leaderProcs, err := unix.SysctlKinfoProcSlice("kern.proc.pid", leader)
+		if err != nil {
+			return false, fmt.Errorf("observe process %d: %w", leader, err)
+		}
+		if len(leaderProcs) == 0 {
+			return false, fmt.Errorf("owned process leader %d missing from process table", leader)
+		}
+		groupProcs, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", leader)
+		if err != nil {
+			return false, fmt.Errorf("observe owned process group: %w", err)
+		}
+		for _, procs := range [][]unix.KinfoProc{leaderProcs, groupProcs} {
+			for _, proc := range procs {
+				if proc.Proc.P_stat != darwinZombie {
+					return false, nil
+				}
+				identity := fmt.Sprintf("%d:%d:%d", proc.Proc.P_pid, proc.Proc.P_starttime.Sec, proc.Proc.P_starttime.Usec)
+				if pass == 0 {
+					dead[identity] = true
+				} else if !dead[identity] {
+					return false, nil
+				}
+			}
+		}
+	}
+	return true, nil
+}
+
 // anyLive reports whether any listed process is not a zombie.
 func anyLive(procs []unix.KinfoProc) bool {
 	for _, proc := range procs {

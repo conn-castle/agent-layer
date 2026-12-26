@@ -3,13 +3,17 @@
 package ownedprocess
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // TestParseProcStat handles parenthesized command names and rejects partial or
@@ -36,7 +40,7 @@ func TestParseProcStat(t *testing.T) {
 		{"bad group", "123 (git) S 1 nope", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pid, state, group, ok := parseProcStat(tc.content)
+			pid, state, group, _, ok := parseProcStat(tc.content)
 			if ok != tc.ok || (ok && (pid != 123 || state != tc.state || group != 456)) {
 				t.Fatalf("parseProcStat(%q) = %d, %c, %d, %v", tc.content, pid, state, group, ok)
 			}
@@ -164,6 +168,74 @@ func TestScanProcLiveness(t *testing.T) {
 	leader, group, err = scanProc(root, pgid)
 	if err != nil || leader != (pid == pgid) || !group {
 		t.Fatalf("group member: leader=%v group=%v err=%v", leader, group, err)
+	}
+}
+
+// TestGroupStoppedForkDuringConfirmation verifies that a member forking a
+// descendant after ReadDir (during pass 0 or pass 1) cannot pass two-pass
+// stop confirmation, and an unreadable owned leader fails closed.
+func TestGroupStoppedForkDuringConfirmation(t *testing.T) {
+	release, err := RetainChildProcesses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	dir := t.TempDir()
+	gate, childFile, childGate := filepath.Join(dir, "fork"), filepath.Join(dir, "child"), filepath.Join(dir, "fork-child")
+	forker := exec.Command("/bin/bash", "-c", `while [[ ! -e "$1" ]]; do :; done; ( echo "$BASHPID" > "$2"; while [[ ! -e "$3" ]]; do :; done; /bin/sleep 30 & exit 0 ) & exit 0`, "fixture", gate, childFile, childGate)
+	forker.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := forker.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = SignalGroup(forker.Process.Pid, syscall.SIGKILL); _ = forker.Wait() }()
+
+	leaderPath := filepath.Join("/proc", strconv.Itoa(forker.Process.Pid), "stat")
+	released := false
+	readStat := func(path string) ([]byte, error) {
+		gatePath := ""
+		if path == leaderPath && !released {
+			released = true // ReadDir has finished; its list cannot contain the child.
+			gatePath = gate
+		} else if child, err := os.ReadFile(childFile); err == nil && path == filepath.Join("/proc", strings.TrimSpace(string(child)), "stat") { // #nosec G304 -- test-owned TempDir path.
+			gatePath = childGate // Fork the grandchild after the confirmation listing.
+		}
+		if gatePath == "" {
+			return os.ReadFile(path) // #nosec G304 -- /proc stat path from scan.
+		}
+		if err := os.WriteFile(gatePath, nil, 0o600); err != nil {
+			return nil, err
+		}
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+			data, err := os.ReadFile(path) // #nosec G304 -- /proc stat path from scan.
+			if err != nil {
+				return nil, err
+			}
+			if strings.HasPrefix(string(data)[strings.LastIndexByte(string(data), ')')+1:], " Z ") {
+				if _, err := os.Stat(childFile); err == nil {
+					return data, nil // Adopted children are retained; never reap during proof.
+				}
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return nil, context.DeadlineExceeded
+	}
+	if stopped, err := groupStoppedWithReader("/proc", forker.Process.Pid, readStat); err != nil || stopped {
+		t.Fatalf("new orphan forked during confirmation: stopped=%v err=%v", stopped, err)
+	}
+
+	ownedPath := filepath.Join("/proc", strconv.Itoa(os.Getpid()), "stat")
+	unreadable := func(path string) ([]byte, error) {
+		if path == ownedPath {
+			return nil, os.ErrPermission
+		}
+		return os.ReadFile(path) // #nosec G304 -- /proc stat path from scan.
+	}
+	if _, err := groupStoppedWithReader("/proc", os.Getpid(), unreadable); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("unreadable owned leader: %v", err)
 	}
 }
 
