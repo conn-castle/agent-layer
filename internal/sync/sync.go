@@ -413,11 +413,6 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		}
 		steps = append(steps,
 			func() error { return writeGrokConfig(sys, workspaceRoot, project) },
-			func() error { return writeGrokTrustedFoldersForWorkspace(sys, configRoot, workspaceRoot) },
-			func() error { return writeGrokHomeClaudeCompat(sys, configRoot) },
-			func() error {
-				return writeGrokStatusline(sys, configRoot, project.Config.StatuslineEnabled(agents.Grok.Statusline))
-			},
 			func() error { return writeGrokChimeHook(sys, workspaceRoot, project) },
 			func() error {
 				command, err := herdrCommandForWorkspace("grok", configRoot, workspaceRoot)
@@ -427,6 +422,15 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 				return writeProviderHerdRHook(sys, workspaceRoot, "grok", "SessionStart", command)
 			},
 		)
+		if config.GrokLocalConfigDirEnabled(agents.Grok) {
+			steps = append(steps,
+				func() error { return writeGrokTrustedFoldersForWorkspace(sys, configRoot, workspaceRoot) },
+				func() error { return writeGrokHomeClaudeCompat(sys, configRoot) },
+				func() error {
+					return writeGrokStatusline(sys, configRoot, project.Config.StatuslineEnabled(agents.Grok.Statusline))
+				},
+			)
+		}
 	} else {
 		steps = append(steps,
 			func() error { return cleanGrokOutputs(sys, workspaceRoot) },
@@ -540,6 +544,11 @@ func collectPostSyncResult(sys System, configRoot, workspaceRoot string, project
 	}
 	if linked && (codexEnabled || vscodeEnabled) {
 		for _, prereq := range CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), project.Env, agents) {
+			extraWarnings = append(extraWarnings, prereq.Warning())
+		}
+	}
+	if config.IsAgentEnabled(agents.Grok.Enabled) {
+		if prereq := CheckGrokTrust(configRoot, workspaceRoot, os.Environ(), project.Env, agents.Grok); prereq != nil {
 			extraWarnings = append(extraWarnings, prereq.Warning())
 		}
 	}

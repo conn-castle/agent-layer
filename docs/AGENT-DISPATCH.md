@@ -210,8 +210,8 @@ Doctor checks only enabled
 harnesses with configured model overrides and reports discovery
 failures or configured models absent from their lists as warnings. Neither
 operation syncs as part of model discovery. Discovery may create the normal
-repo-local `.agy` and `.grok-config` directories when absent, and an empty
-owner-only `.codex` home when `agents.codex.local_config_dir = true` selects
+repo-local `.agy` directory when absent, and an empty
+owner-only `.codex` or `.grok-config` home when `local_config_dir = true` selects
 it; it does not sync configuration or create dispatch runs.
 
 Each explicit dispatch-options request obtains fresh results; no persistent
@@ -375,15 +375,16 @@ the 64 KiB inline argument safety limit), Muse receives native per-invocation
 `-c` overrides, Claude receives a per-invocation `--settings` JSON file in the
 private runtime directory, and Antigravity and Grok receive private
 per-invocation overlays (`--gemini_dir` and `GROK_HOME`) that symlink every
-canonical repo-local state store (`.agy/antigravity-cli/`,
-`.agy/config/projects/`, `.grok-config/sessions/`, `.grok-config/logs/`, etc.),
-register canonical `.grok-config` hook and policy files in the overlay's
-`hooks-paths` so Grok's sandbox keeps them read-only, and keep Grok auth at
-canonical `.grok-config/auth.json` via `GROK_AUTH_PATH`, so canonical symlinked
-state stores (conversation history, sessions, and credentials) persist directly
-in their repo-local homes across concurrent runs, sandboxes, and continuations
-while overlay `config.toml` and `skills.json` files remain temporary
-per-invocation merged settings recreated on each launch.
+canonical home state store (`.agy/antigravity-cli/`,
+`.agy/config/projects/`, and the effective Grok home's `sessions/`, `logs/`, etc. —
+`.grok-config/` when `local_config_dir = true`, or `~/.grok/` otherwise, without
+writing into external user homes), register existing canonical Grok hook and policy
+files in the overlay's `hooks-paths` so Grok's sandbox keeps them read-only, and
+keep Grok auth at canonical `<effective-grok-home>/auth.json` via `GROK_AUTH_PATH`,
+so canonical symlinked state stores (conversation history, sessions, and
+credentials) persist directly in their canonical homes across concurrent runs,
+sandboxes, and continuations while overlay `config.toml` and `skills.json` files
+remain temporary per-invocation merged settings recreated on each launch.
 
 `continue` uses the conversation's existing agent, model, reasoning effort,
 effective `max_depth` cap, session-scoped MCP servers, session-scoped skills,

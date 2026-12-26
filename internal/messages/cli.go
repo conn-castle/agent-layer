@@ -352,7 +352,7 @@ const (
 	ClientsCodexHomeEnsureFailedFmt    = "prepare repo-local CODEX_HOME %s: %w"
 	ClientsCodexHomeNotDirectoryFmt    = "repo-local CODEX_HOME %s exists but is not a directory; move it aside or set agents.codex.local_config_dir = false"
 	ClientsClaudeConfigDirWarningFmt   = "Warning: CLAUDE_CONFIG_DIR is set to %s; expected %s\n"
-	ClientsGrokHomeWarningFmt          = "Warning: overriding inherited GROK_HOME=%s with repo-local %s\n"
+	ClientsGrokHomeWarningFmt          = "Warning: GROK_HOME is set to %s; expected %s\n"
 	ClientsWorktreeHomeRedirectWarning = "Warning: redirecting worktree %s=%s to main checkout %s\n"
 	LinkedWorktreeNoticeFmt            = "Linked Git worktree: using .agent-layer/ config and shared state from main checkout %s"
 	LinkedWorktreeNoticeWithConfigFmt  = "Linked Git worktree: using .agent-layer/ config and shared state from main checkout %s (inactive .agent-layer/config.toml in this worktree is ignored until merged)"

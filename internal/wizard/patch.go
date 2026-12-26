@@ -282,8 +282,12 @@ func applySectionUpdates(name string, block *tomlpatch.Block, templateBlock *tom
 		applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentCopilotCLI])
 	case "agents.grok":
 		applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentGrok])
-		if choices.GrokDisableMemoryTouched {
+		if choices.GrokLocalConfigDirTouched {
 			anchor := firstExistingKey(block, "reasoning_effort", modelKey, enabledKey)
+			writeOrCommentKey(block, templateBlock, "local_config_dir", tomlpatch.FormatValue(true), choices.GrokLocalConfigDir, anchor)
+		}
+		if choices.GrokDisableMemoryTouched {
+			anchor := firstExistingKey(block, "local_config_dir", "reasoning_effort", modelKey, enabledKey)
 			writeOrCommentKey(block, templateBlock, "disable_memory", tomlpatch.FormatValue(true), choices.GrokDisableMemory, anchor)
 		}
 	case museSection:

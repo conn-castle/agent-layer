@@ -49,10 +49,13 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	}
 
 	if config.IsAgentEnabled(cfg.Config.Agents.Grok.Enabled) {
-		if err := grok.EnsureHome(cfg.Root); err != nil {
-			return err
+		if config.GrokLocalConfigDirEnabled(cfg.Config.Agents.Grok) {
+			env = clients.SetUniqueEnv(env, grok.EnvHome, grok.HomeDir(cfg.Root))
 		}
 		env = grok.ConfigureEnvironmentForWorkspace(cfg.Root, workspaceRoot, env, cfg.Config.Agents.Grok, os.Stderr)
+		if err := grok.EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Grok); err != nil {
+			return err
+		}
 	} else {
 		env = grok.ClearStaleHomeForWorkspace(cfg.Root, workspaceRoot, env)
 	}

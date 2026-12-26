@@ -32,6 +32,7 @@ func newStatuslineSyncHarness(t *testing.T, defaultOn bool) (*statuslineSyncHarn
 	cfg.Agents.Codex.Statusline = nil
 	cfg.Agents.Antigravity.Enabled = testutil.BoolPtr(true)
 	cfg.Agents.Grok.Enabled = testutil.BoolPtr(true)
+	cfg.Agents.Grok.LocalConfigDir = testutil.BoolPtr(true)
 	h := &statuslineSyncHarness{
 		t:        t,
 		root:     root,

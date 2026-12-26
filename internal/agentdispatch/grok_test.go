@@ -66,7 +66,9 @@ func TestGrokDispatchCommandUsesACPAndMuseStagesPromptPath(t *testing.T) {
 func TestGrokDispatchEarlyFailureRemovesPrompt(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	project := loadApprovalsTestProject(t, root)
-	// EnsureHome runs after buildProviderCommand has written prompt.txt.
+	on := true
+	project.Config.Agents.Grok.LocalConfigDir = &on
+	// EnsureSelectedHome runs when local_config_dir is enabled.
 	if err := os.WriteFile(filepath.Join(root, ".grok-config"), []byte("occupied"), 0o600); err != nil {
 		t.Fatal(err)
 	}

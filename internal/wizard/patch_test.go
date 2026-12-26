@@ -1570,6 +1570,24 @@ local_config_dir = true
 	assert.NotContains(t, section, "local_config_dir = true")
 }
 
+func TestPatchConfig_GrokLocalConfigDir(t *testing.T) {
+	choices := NewChoices()
+	choices.GrokLocalConfigDirTouched = true
+	choices.GrokLocalConfigDir = true
+	out, err := PatchConfig("\n[agents.grok]\nenabled = true\n# local_config_dir = false\n", choices)
+	require.NoError(t, err)
+	section := strings.Join(tomlpatch.ParseDocument(out).Sections["agents.grok"].Lines, "\n")
+	assert.Contains(t, section, "local_config_dir = true")
+	assert.NotContains(t, section, "# local_config_dir")
+
+	choices.GrokLocalConfigDir = false
+	out, err = PatchConfig(out, choices)
+	require.NoError(t, err)
+	section = strings.Join(tomlpatch.ParseDocument(out).Sections["agents.grok"].Lines, "\n")
+	assert.Contains(t, section, "# local_config_dir")
+	assert.NotContains(t, section, "local_config_dir = true")
+}
+
 func TestPatchConfig_StatuslinePreservesProviderOverrides(t *testing.T) {
 	content := `
 [agents.claude]

@@ -153,6 +153,7 @@ var fields = []FieldDef{
 		AllowCustom: true,
 		Options:     grokReasoningEffortOptions,
 	},
+	{Key: "agents.grok.local_config_dir", Type: FieldBool},
 	{Key: "agents.muse.enabled", Type: FieldBool},
 	{Key: "agents.muse.auth_method", Type: FieldEnum, Options: authMethodOptions},
 	{Key: "agents.muse.statusline", Type: FieldBool},

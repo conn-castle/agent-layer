@@ -51,8 +51,9 @@ Treat generated client outputs as build artifacts and keep them gitignored.
 - `.codex/config.toml` may contain resolved MCP server URLs, commands, or environment variables. When `[agents.codex] local_config_dir = true`, `.codex/` is also used as `CODEX_HOME` and may contain Codex auth, sessions, logs, and other runtime state.
 - `.mcp.json` contains resolved Muse MCP values when Muse is enabled and is written with owner-only permissions (`0600`). Sync refuses to write it when tracked or unignored in a Git worktree. Muse authentication and sessions use native user storage; Agent Layer does not isolate them. Historical `.muse-config/` and `.muse-data/` may still contain sensitive state and should be preserved.
 - When `[agents.claude] local_config_dir = true`, `.claude-config/` is used as `CLAUDE_CONFIG_DIR` and may contain user-level settings and caches.
+- When `[agents.grok] local_config_dir = true`, `.grok-config/` is used as `GROK_HOME` and may contain Grok auth, sessions, folder trust, and user-level settings.
 
-Treat `.codex/`, `.claude-config/`, `.muse-config/`, and `.muse-data/` as sensitive local state and keep them out of Git. The default template ignores these directories; preserve those rules if you customize the managed gitignore block.
+Treat `.codex/`, `.claude-config/`, `.grok-config/`, `.muse-config/`, and `.muse-data/` as sensitive local state and keep them out of Git. The default template ignores these directories; preserve those rules if you customize the managed gitignore block.
 
 Claude Code stores `/login` credentials in the encrypted macOS Keychain on macOS. On Linux and Windows, it stores them in `.credentials.json` under the default config directory, or under `CLAUDE_CONFIG_DIR` when that variable is set. Other authentication modes can use environment API keys or OAuth tokens, `apiKeyHelper`, or external credential sources for Bedrock, Vertex, and Foundry. See [Claude Code authentication](https://code.claude.com/docs/en/authentication).
 
