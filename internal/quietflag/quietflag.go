@@ -26,17 +26,20 @@ func Parse(arg string) (enabled, valid bool, err error) {
 	return enabled, true, nil
 }
 
-// Strip returns args without valid quiet flags, preserving malformed
-// arguments and everything from the first "--" onward.
-func Strip(args []string) []string {
+// Strip removes quiet flags before "--" and rejects malformed assignments.
+func Strip(args []string) ([]string, error) {
 	var out []string
 	for i, arg := range args {
 		if arg == "--" {
-			return append(out, args[i:]...)
+			return append(out, args[i:]...), nil
 		}
-		if _, valid, _ := Parse(arg); !valid {
+		_, valid, err := Parse(arg)
+		if err != nil {
+			return nil, err
+		}
+		if !valid {
 			out = append(out, arg)
 		}
 	}
-	return out
+	return out, nil
 }

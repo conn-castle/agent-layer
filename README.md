@@ -565,7 +565,7 @@ Warning thresholds are optional. When a threshold is omitted, its warning is dis
 Set `version_update_on_sync = true` to opt in to update warnings during `al sync` and `al <client>`. If you omit this setting or set it to `false`, only `al init` and `al doctor` show update warnings.
 Set `noise_mode = "default"` to keep all warnings (recommended), `noise_mode = "reduce"` to hide only suppressible non-critical warnings, or `noise_mode = "quiet"` to suppress agent-layer informational output. Errors still print, client output is unaffected, and `al doctor` prints warnings by default regardless of noise mode. For one-off doctor runs, `al --quiet doctor` suppresses warning-only doctor output while still showing failures. The `al doctor` size summary is informational and always prints, regardless of noise mode or `--quiet`.
 
-Use `al <client> --quiet` (or `-q`) for one-off quiet runs; the flag always wins over config.
+Use `al <client> --quiet` (or `-q`) for one-off quiet runs; the flag always wins over config. Launchers also accept boolean assignments such as `-q=true` and `--quiet=false`. The last quiet flag before `--` wins. Invalid boolean values are rejected. To pass a literal flag to the client, use `al <client> -- -q=foo`.
 
 #### Approvals modes (`approvals.mode`)
 

@@ -141,6 +141,10 @@ func maybeExecWithOptions(ctx context.Context, sys System, args []string, curren
 			return err
 		}
 	}
+	args, err = argsForRequestedVersion(args, requested)
+	if err != nil {
+		return err
+	}
 	cacheRoot, err := cacheRootDir(sys)
 	if err != nil {
 		return err
@@ -153,7 +157,7 @@ func maybeExecWithOptions(ctx context.Context, sys System, args []string, curren
 		return err
 	}
 
-	if err := execHandoff(sys, path, argsForRequestedVersion(args, requested), current, cacheRoot); err != nil {
+	if err := execHandoff(sys, path, args, current, cacheRoot); err != nil {
 		return err
 	}
 	return ErrDispatched
@@ -245,11 +249,15 @@ func withoutEnv(env []string, key string) []string {
 	return slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, key+"=") })
 }
 
-func argsForRequestedVersion(args []string, requested string) []string {
-	if supportsQuietFlag(requested) {
-		return args
+func argsForRequestedVersion(args []string, requested string) ([]string, error) {
+	if len(args) < 2 || supportsQuietFlag(requested) {
+		return args, nil
 	}
-	return quietflag.Strip(args)
+	stripped, err := quietflag.Strip(args[1:])
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{args[0]}, stripped...), nil
 }
 
 func supportsQuietFlag(rawVersion string) bool {

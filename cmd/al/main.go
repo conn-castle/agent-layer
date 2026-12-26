@@ -233,7 +233,10 @@ func isDispatchMCPServer(args []string) bool {
 	if len(args) < 2 {
 		return false
 	}
-	path := quietflag.Strip(args[1:])
+	path, err := quietflag.Strip(args[1:])
+	if err != nil {
+		return false
+	}
 	if i := slices.Index(path, "--"); i >= 0 {
 		path = slices.Delete(path, i, i+1)
 	}
@@ -262,19 +265,31 @@ func firstCommandArg(args []string) string {
 }
 
 func hasQuietFlag(args []string) bool {
-	quiet := false
-	for i, arg := range args {
-		if i == 0 {
-			continue
-		}
+	if len(args) < 2 {
+		return false
+	}
+	args = args[1:]
+	for _, arg := range args {
 		if arg == "--" {
 			break
 		}
-		if enabled, valid, _ := quietflag.Parse(arg); valid {
-			quiet = enabled
+		if _, valid, _ := quietflag.Parse(arg); !valid {
+			continue
 		}
+
+		// Let Cobra consume values such as --prompt "--quiet=false".
+		// Only inspect flags here. The selected binary reports parse errors.
+		cmd, rest, err := newRootCmd().Find(args)
+		if err == nil && !cmd.DisableFlagParsing {
+			_ = cmd.ParseFlags(rest)
+			quiet, _ := cmd.Flags().GetBool("quiet")
+			return quiet
+		}
+		// Launchers parse their own arguments, including flags after the command.
+		_, quiet, _, _ := splitLaunchArgs(args, false)
+		return quiet
 	}
-	return quiet
+	return false
 }
 
 func quietFromConfig(cwd string) bool {

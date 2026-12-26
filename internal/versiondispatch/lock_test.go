@@ -74,6 +74,16 @@ func TestAcquireFileLock_LockError(t *testing.T) {
 		},
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := acquireFileLock(ctx, sys, path, time.Second); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted lock after cancellation: %v", err)
+	}
+	interrupted = false
+	if _, err := acquireFileLock(context.Background(), sys, path, 0); err == nil || !strings.Contains(err.Error(), "timed out waiting for lock") {
+		t.Fatalf("interrupted lock after timeout: %v", err)
+	}
+	interrupted = false
 	lock, err := acquireFileLock(context.Background(), sys, path, time.Second)
 	if lock != nil {
 		t.Fatalf("expected nil lock on error, got %+v", lock)

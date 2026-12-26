@@ -876,6 +876,8 @@ func TestMaybeExec_DispatchRoundTrip_OverrideWithPin_PrintsOnce(t *testing.T) {
 }
 
 func TestArgsForRequestedVersion(t *testing.T) {
+	_, err := argsForRequestedVersion([]string{"al", "--quiet=bad", "sync"}, "0.8.6")
+	require.ErrorContains(t, err, "invalid value for --quiet")
 	cases := []struct {
 		name      string
 		requested string
@@ -891,8 +893,8 @@ func TestArgsForRequestedVersion(t *testing.T) {
 		{
 			name:      "strips quiet flags for older target",
 			requested: "0.8.6",
-			args:      []string{"al", "--quiet", "-q", "--quiet=false", "-q=true", "-q=0", "--quiet=bad", "--foo", "--", "-q"},
-			want:      []string{"al", "--quiet=bad", "--foo", "--", "-q"},
+			args:      []string{"-q", "--quiet", "-q", "--quiet=false", "-q=true", "-q=0", "--foo", "--", "--quiet=bad"},
+			want:      []string{"-q", "--foo", "--", "--quiet=bad"},
 		},
 		{
 			name:      "keeps quiet flags for newer target",
@@ -904,7 +906,8 @@ func TestArgsForRequestedVersion(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := argsForRequestedVersion(tc.args, tc.requested)
+			got, err := argsForRequestedVersion(tc.args, tc.requested)
+			require.NoError(t, err)
 			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
 				t.Fatalf("expected %v, got %v", tc.want, got)
 			}
