@@ -233,7 +233,7 @@ func isDispatchMCPServer(args []string) bool {
 	if len(args) < 2 {
 		return false
 	}
-	path := quietflag.Strip(args)[1:]
+	path := quietflag.Strip(args[1:])
 	if i := slices.Index(path, "--"); i >= 0 {
 		path = slices.Delete(path, i, i+1)
 	}
