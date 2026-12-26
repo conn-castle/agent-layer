@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -121,7 +123,9 @@ base
 	for _, dir := range []string{project.BaseDir, user.BaseDir} {
 		require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, dir, func() error {
 			var out bytes.Buffer
-			require.ErrorContains(t, execute(t.Context(), []string{"al", "inspect", "--rendered"}, &out, io.Discard), "read lock")
+			ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+			defer cancel()
+			require.ErrorIs(t, execute(ctx, []string{"al", "inspect", "--rendered"}, &out, io.Discard), context.DeadlineExceeded)
 			require.Empty(t, out.String())
 			return nil
 		}))

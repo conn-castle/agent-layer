@@ -428,3 +428,54 @@ func TestReadOnlyRejectsFirstWriterDuringRead(t *testing.T) {
 		t.Fatalf("expected concurrent modification, got %v", err)
 	}
 }
+
+func TestWithReadOnlyDir_NoLockFileAndBoundedSharedWait(t *testing.T) {
+	// Absent sync.lock: runs callback without creating sync.lock.
+	dir := t.TempDir()
+	ran := false
+	if err := WithReadOnlyDir(t.Context(), realSystem{}, dir, func() error { ran = true; return nil }); err != nil || !ran {
+		t.Fatalf("WithReadOnlyDir absent = (%v, ran=%v)", err, ran)
+	}
+	if _, err := os.Lstat(DirPath(dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("sync.lock should not be created, lstat err = %v", err)
+	}
+
+	// Existing sync.lock held by writer: waits boundedly until released, then succeeds.
+	held, release := make(chan struct{}), make(chan struct{})
+	writerDone, readDone := make(chan error, 1), make(chan error, 1)
+	go func() {
+		writerDone <- WithDirContext(t.Context(), realSystem{}, dir, func() error { close(held); <-release; return nil })
+	}()
+	<-held
+	go func() { readDone <- WithReadOnlyDir(t.Context(), realSystem{}, dir, func() error { return nil }) }()
+	select {
+	case err := <-readDone:
+		t.Fatalf("read completed while writer held lock: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(release)
+	if err := <-writerDone; err != nil {
+		t.Fatalf("writer: %v", err)
+	}
+	if err := <-readDone; err != nil {
+		t.Fatalf("read after release: %v", err)
+	}
+
+	// Sustained contention: honors ctx cancellation and times out under waitTimeout.
+	now := time.Date(2026, time.July, 11, 12, 0, 0, 0, time.UTC)
+	sys := &mockSystem{
+		Fallback:  realSystem{},
+		FlockFunc: func(int, int) error { return unix.EWOULDBLOCK },
+		NowFunc:   func() time.Time { return now },
+		SleepFunc: func(d time.Duration) { now = now.Add(d) },
+	}
+	if err := WithReadOnlyDir(t.Context(), sys, dir, func() error { t.Fatal("ran under contention"); return nil }); err == nil || !strings.Contains(err.Error(), "read lock") {
+		t.Fatalf("timeout err = %v, want read lock timeout", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sys.SleepFunc = func(time.Duration) { cancel() }
+	if err := WithReadOnlyDir(ctx, sys, dir, func() error { t.Fatal("canceled callback ran"); return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel err = %v, want context.Canceled", err)
+	}
+}

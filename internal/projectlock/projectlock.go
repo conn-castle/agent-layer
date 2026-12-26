@@ -93,10 +93,18 @@ func WithContext(ctx context.Context, sys System, root string, fn func() error) 
 }
 
 // WithReadOnlyDir protects a snapshot without creating the writer's lock.
+// When sync.lock already exists, it waits boundedly for a shared lock
+// (honoring ctx cancellation) without creating sync.lock when absent.
 // Writers create the persistent lock before publishing any changes. If the
 // first writer races an unlocked read, discard the result (including any
 // validation error from partially published files).
 func WithReadOnlyDir(ctx context.Context, sys System, baseDir string, fn func() error) (err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if sys == nil {
+		sys = RealSystem{}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -118,8 +126,18 @@ func WithReadOnlyDir(ctx context.Context, sys System, baseDir string, fn func() 
 	}
 	// Closing this descriptor also releases its shared flock.
 	defer func() { err = errors.Join(err, sys.Close(file)) }()
-	if err := sys.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil { //nolint:gosec // Unix file descriptors fit in int.
-		return fmt.Errorf("cannot acquire read lock on %s; retry after writers finish: %w", path, err)
+	deadline := sys.Now().Add(waitTimeout)
+	if lockErr := lockFile(ctx, sys, file, unix.LOCK_SH|unix.LOCK_NB, deadline); lockErr != nil {
+		if errors.Is(lockErr, errDeadline) {
+			return fmt.Errorf("timed out waiting %s for read lock on %s; retry after writers finish", waitTimeout, path)
+		}
+		if errors.Is(lockErr, context.Canceled) || errors.Is(lockErr, context.DeadlineExceeded) {
+			return lockErr
+		}
+		return fmt.Errorf("cannot acquire read lock on %s; retry after writers finish: %w", path, lockErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return fn()
 }
@@ -214,7 +232,7 @@ func acquire(ctx context.Context, sys System, path string, process *processLock,
 	if err != nil {
 		return nil, fmt.Errorf(messages.SyncOpenLockFmt, path, err)
 	}
-	if err := lockFile(ctx, sys, file, deadline); err != nil {
+	if err := lockFile(ctx, sys, file, unix.LOCK_EX|unix.LOCK_NB, deadline); err != nil {
 		closeErr := sys.Close(file)
 		if errors.Is(err, errDeadline) {
 			timeoutErr := timeoutError(path)
@@ -231,7 +249,7 @@ func acquire(ctx context.Context, sys System, path string, process *processLock,
 	return &heldLock{file: file, path: path, sys: sys, process: process}, nil
 }
 
-func lockFile(ctx context.Context, sys System, file *os.File, deadline time.Time) error {
+func lockFile(ctx context.Context, sys System, file *os.File, how int, deadline time.Time) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -239,7 +257,7 @@ func lockFile(ctx context.Context, sys System, file *os.File, deadline time.Time
 		if !sys.Now().Before(deadline) {
 			return errDeadline
 		}
-		err := sys.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB) //nolint:gosec // Unix file descriptors are small non-negative ints on supported platforms.
+		err := sys.Flock(int(file.Fd()), how) //nolint:gosec // Unix file descriptors are small non-negative ints on supported platforms.
 		if err == nil {
 			return nil
 		}

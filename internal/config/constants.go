@@ -1,7 +1,9 @@
 package config
 
 const (
+	agentsSectionKey     = "agents"
 	approvalsModeKey     = "approvals.mode"
+	dispatchKey          = "dispatch"
 	agentCodex           = "codex"
 	agentClaude          = "claude"
 	agentAntigravity     = "antigravity"

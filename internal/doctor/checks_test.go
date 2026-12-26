@@ -1,14 +1,18 @@
 package doctor
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 )
 
 func TestCheckStructure(t *testing.T) {
@@ -188,9 +192,9 @@ func TestCheckConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	// Missing config
-	results, cfg := CheckConfig(tmpDir)
-	if cfg != nil {
-		t.Error("Expected nil config for missing file")
+	results, load := CheckConfig(tmpDir)
+	if load.Config != nil || load.EnvAvailable || load.SkillsAvailable {
+		t.Errorf("Expected empty load status for missing file, got %+v", load)
 	}
 	if len(results) != 1 || results[0].Status != StatusFail {
 		t.Error("Expected failure for missing config")
@@ -204,8 +208,8 @@ func TestCheckConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	results, cfg = CheckConfig(tmpDir)
-	if cfg != nil {
+	results, load = CheckConfig(tmpDir)
+	if load.Config != nil {
 		t.Error("Expected nil config for invalid file")
 	}
 	if len(results) != 1 || results[0].Status != StatusFail {
@@ -256,9 +260,9 @@ enabled = false
 		t.Fatal(err)
 	}
 
-	results, cfg = CheckConfig(tmpDir)
-	if cfg == nil {
-		t.Error("Expected valid config")
+	results, load = CheckConfig(tmpDir)
+	if load.Config == nil || load.LenientFallback || !load.EnvAvailable || !load.SkillsAvailable {
+		t.Errorf("Expected valid config load status, got %+v", load)
 	}
 	if len(results) != 1 || results[0].Status != StatusOK {
 		t.Errorf("Expected success for valid config, got %v", results)
@@ -372,7 +376,7 @@ func TestCheckUserConfig(t *testing.T) {
 		t.Helper()
 		xdg := t.TempDir()
 		userDir := filepath.Join(xdg, "agent-layer")
-		if err := config.InitUserConfig(userDir); err != nil {
+		if err := os.MkdirAll(filepath.Join(userDir, "instructions"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"personal.md\"]\norder = 0\n[[instructions.local]]\nselectors = [\"shared.md\"]\norder = 10\n"), 0o600); err != nil {
@@ -403,7 +407,7 @@ func TestCheckUserConfig(t *testing.T) {
 	}
 	brokenXDG := t.TempDir()
 	brokenDir := filepath.Join(brokenXDG, "agent-layer")
-	if err := config.InitUserConfig(brokenDir); err != nil {
+	if err := os.MkdirAll(brokenDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(brokenDir, "config.toml"), []byte("[mcp]\n"), 0o600); err != nil {
@@ -411,7 +415,10 @@ func TestCheckUserConfig(t *testing.T) {
 	}
 	stagingXDG := t.TempDir()
 	stagingDir := filepath.Join(stagingXDG, "agent-layer")
-	if err := config.InitUserConfig(stagingDir); err != nil {
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagingDir, "config.toml"), []byte(""), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	staging := filepath.Join(stagingDir, "skills-imported", ".staging")
@@ -444,7 +451,7 @@ func TestCheckUserConfig(t *testing.T) {
 			t.Setenv(config.EnvXDGConfigHome, tc.xdg)
 			t.Setenv(config.EnvNoUserConfig, tc.noUser)
 			t.Setenv(config.EnvBenchmarkWorkspace, tc.benchWS)
-			results := CheckUserConfig(makeProj(tc.uc))
+			results := CheckUserConfig(t.Context(), makeProj(tc.uc))
 			var msgs []string
 			warns := 0
 			for _, r := range results {
@@ -466,7 +473,27 @@ func TestCheckUserConfig(t *testing.T) {
 			}
 		})
 	}
+	for _, dir := range []string{activeDir, brokenDir, stagingDir} {
+		if _, err := os.Lstat(projectlock.DirPath(dir)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("read-only CheckUserConfig created sync.lock in %s (err=%v)", dir, err)
+		}
+	}
 	if _, err := os.Stat(staging); err != nil {
 		t.Fatalf("doctor must not mutate pending staging directory: %v", err)
+	}
+
+	// Canceled ctx stops a bounded read-lock wait and drops partial results.
+	t.Setenv(config.EnvXDGConfigHome, activeXDG)
+	t.Setenv(config.EnvNoUserConfig, "")
+	t.Setenv(config.EnvBenchmarkWorkspace, "")
+	if err := projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, activeDir, func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+		defer cancel()
+		if results := CheckUserConfig(ctx, makeProj(config.UserConfigSettings{})); len(results) != 0 {
+			t.Fatalf("expected nil results on canceled ctx, got %+v", results)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("hold user lock: %v", err)
 	}
 }

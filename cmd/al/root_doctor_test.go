@@ -20,6 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/doctor"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
@@ -45,8 +46,8 @@ func stubUpdateCheck(t *testing.T, result update.CheckResult, err error) *int {
 func stubNoMCPServerWarnings(t *testing.T) {
 	t.Helper()
 	orig := checkMCPServers
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, nil
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+		return nil, warnings.MCPSummary{}
 	}
 	t.Cleanup(func() { checkMCPServers = orig })
 }
@@ -117,9 +118,11 @@ func TestDoctorCommand_UpdateSkippedNoNetwork(t *testing.T) {
 		checkInstructions = origInstructions
 		checkMCPServers = origMCP
 	})
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) { return nil, nil }
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, nil
+	checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
+		return nil, warnings.InstructionSummary{}, nil
+	}
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+		return nil, warnings.MCPSummary{}
 	}
 
 	t.Setenv(versiondispatch.EnvNoNetwork, "1")
@@ -145,9 +148,11 @@ func TestDoctorCommand_UpdateCheckRateLimitedIsMinimized(t *testing.T) {
 		checkInstructions = origInstructions
 		checkMCPServers = origMCP
 	})
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) { return nil, nil }
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, nil
+	checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
+		return nil, warnings.InstructionSummary{}, nil
+	}
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+		return nil, warnings.MCPSummary{}
 	}
 
 	origStdout := os.Stdout
@@ -199,13 +204,13 @@ func TestDoctorCommand_ConfigErrorSkipsWarningSystem(t *testing.T) {
 		checkInstructions = origInstructions
 		checkMCPServers = origMCP
 	})
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) {
+	checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		calledInstructions = true
-		return nil, nil
+		return nil, warnings.InstructionSummary{}, nil
 	}
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
 		calledMCP = true
-		return nil, warnings.MCPSummary{}, nil
+		return nil, warnings.MCPSummary{}
 	}
 
 	testutil.WithWorkingDir(t, root, func() {
@@ -385,11 +390,11 @@ func TestDoctorCommand_InstructionsError(t *testing.T) {
 		checkMCPServers = origMCP
 	})
 
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) {
-		return nil, errors.New("instructions failed")
+	checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
+		return nil, warnings.InstructionSummary{}, errors.New("instructions failed")
 	}
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, nil
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+		return nil, warnings.MCPSummary{}
 	}
 
 	testutil.WithWorkingDir(t, root, func() {
@@ -404,7 +409,7 @@ func TestDoctorCommand_InstructionsError(t *testing.T) {
 	}
 }
 
-func TestDoctorCommand_MCPError(t *testing.T) {
+func TestDoctorCommand_MCPWarningFails(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
 	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
@@ -416,11 +421,11 @@ func TestDoctorCommand_MCPError(t *testing.T) {
 		checkMCPServers = origMCP
 	})
 
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) {
-		return nil, nil
+	checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
+		return nil, warnings.InstructionSummary{}, nil
 	}
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, errors.New("mcp failed")
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+		return []warnings.Warning{{Code: warnings.CodeMCPServerUnreachable, Subject: "srv", Message: "mcp failed"}}, warnings.MCPSummary{}
 	}
 
 	testutil.WithWorkingDir(t, root, func() {
@@ -813,19 +818,20 @@ func TestDoctorCommand_SizeSummaryAlwaysPrinted(t *testing.T) {
 			stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
 			origInstructions := checkInstructions
-			origMeasure := measureInstructions
 			origMCP := checkMCPServers
 			origPolicy := checkPolicy
 			t.Cleanup(func() {
 				checkInstructions = origInstructions
-				measureInstructions = origMeasure
 				checkMCPServers = origMCP
 				checkPolicy = origPolicy
 			})
-			checkInstructions = func(string, *int) ([]warnings.Warning, error) { return nil, nil }
-			measureInstructions = func(string) (int, string, error) { return 1234, "AGENTS.md", nil }
-			checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-				return nil, warnings.MCPSummary{Available: true, EnabledServers: 3, ReachableServers: 3, TotalTools: 7, TotalSchemaTokens: 4200}, nil
+			instructionCalls := 0
+			checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
+				instructionCalls++
+				return nil, warnings.InstructionSummary{Tokens: 1234, Subject: "AGENTS.md"}, nil
+			}
+			checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+				return nil, warnings.MCPSummary{Available: true, EnabledServers: 3, ReachableServers: 3, TotalTools: 7, TotalSchemaTokens: 4200}
 			}
 			checkPolicy = func(*config.ProjectConfig) []warnings.Warning { return nil }
 
@@ -842,6 +848,10 @@ func TestDoctorCommand_SizeSummaryAlwaysPrinted(t *testing.T) {
 					t.Fatalf("doctor command failed (quiet=%v): %v\noutput:\n%s", quiet, err, out.String())
 				}
 			})
+
+			if instructionCalls != 1 {
+				t.Fatalf("expected instructions to be measured once, got %d calls", instructionCalls)
+			}
 
 			s := out.String()
 			for _, want := range []string{
@@ -948,9 +958,9 @@ func TestDoctorInterruptStopsVersionCheckAndSkipsLaterWork(t *testing.T) {
 	checkModels = func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result {
 		return nil
 	}
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
 		t.Error("MCP discovery started after cancellation")
-		return nil, warnings.MCPSummary{}, nil
+		return nil, warnings.MCPSummary{}
 	}
 	// agy is checked first and hangs; grok would run next if cancellation were ignored.
 	binDir := t.TempDir()
@@ -991,4 +1001,36 @@ func TestDoctorInterruptStopsVersionCheckAndSkipsLaterWork(t *testing.T) {
 	if _, err := os.Stat(later); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("grok version check ran after cancellation: %v", err)
 	}
+}
+
+func TestDoctorCommand_UserConfigReadOnlyAndCancellation(t *testing.T) {
+	root := t.TempDir()
+	writeDoctorTestRepo(t, root)
+	stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	stubNoMCPServerWarnings(t)
+
+	xdg := t.TempDir()
+	userDir := filepath.Join(xdg, "agent-layer")
+	require.NoError(t, os.MkdirAll(filepath.Join(userDir, "instructions"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"u.md\"]\norder = 0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "u.md"), []byte("user rules\n"), 0o600))
+	t.Setenv(config.EnvXDGConfigHome, xdg)
+	t.Setenv(config.EnvNoUserConfig, "")
+
+	testutil.WithWorkingDir(t, root, func() {
+		cmd := newDoctorCmd()
+		cmd.SetOut(io.Discard)
+		require.NoError(t, cmd.RunE(cmd, nil))
+		require.NoFileExists(t, projectlock.DirPath(userDir))
+
+		require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, userDir, func() error {
+			ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+			defer cancel()
+			cmd := newDoctorCmd()
+			cmd.SetOut(io.Discard)
+			cmd.SetContext(ctx)
+			require.ErrorIs(t, cmd.RunE(cmd, nil), context.DeadlineExceeded)
+			return nil
+		}))
+	})
 }

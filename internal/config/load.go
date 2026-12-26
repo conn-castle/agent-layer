@@ -114,6 +114,87 @@ func ParseConfig(data []byte, source string) (*Config, error) {
 	return &cfg, nil
 }
 
+var (
+	legacyGeminiKeyPath    = []string{agentsSectionKey, "gemini"}
+	retiredAliasKeyPaths   = [][]string{{agentsSectionKey, "claude-vscode"}}
+	legacyDispatchKeyPaths = [][]string{
+		{agentsSectionKey, agentAntigravity, dispatchKey},
+		{agentsSectionKey, agentClaude, dispatchKey},
+		{agentsSectionKey, agentCodex, dispatchKey},
+	}
+)
+
+// IsRetiredConfigKeyPath reports whether a formatted config key path (such as
+// "agents.gemini.enabled" or `agents["claude-vscode"]`) names or descends from
+// a retired config key handled by an upgrade migration.
+func IsRetiredConfigKeyPath(path string) bool {
+	for _, segs := range retiredUpgradeKeyPaths() {
+		if matchesConfigKeyPath(path, strings.Join(segs, ".")) ||
+			matchesConfigKeyPath(path, formatConfigKeyPath(segs)) {
+			return true
+		}
+	}
+	return false
+}
+
+func retiredUpgradeKeyPaths() [][]string {
+	paths := make([][]string, 0, 1+len(retiredAliasKeyPaths)+len(legacyDispatchKeyPaths))
+	paths = append(paths, legacyGeminiKeyPath)
+	paths = append(paths, retiredAliasKeyPaths...)
+	paths = append(paths, legacyDispatchKeyPaths...)
+	return paths
+}
+
+func matchesConfigKeyPath(path, prefix string) bool {
+	return path == prefix || strings.HasPrefix(path, prefix+".") || strings.HasPrefix(path, prefix+"[")
+}
+
+func formatConfigKeyPath(segments []string) string {
+	var b strings.Builder
+	for i, seg := range segments {
+		if isSimpleConfigKeySegment(seg) {
+			if i > 0 {
+				b.WriteByte('.')
+			}
+			b.WriteString(seg)
+			continue
+		}
+		_, _ = fmt.Fprintf(&b, "[%q]", seg)
+	}
+	return b.String()
+}
+
+func isSimpleConfigKeySegment(key string) bool {
+	return key != "" && strings.IndexFunc(key, func(r rune) bool {
+		return r != '_' &&
+			(r < 'a' || r > 'z') &&
+			(r < 'A' || r > 'Z') &&
+			(r < '0' || r > '9')
+	}) == -1
+}
+
+func hasRawTOMLKeyPath(raw map[string]any, path []string) bool {
+	if len(path) == 0 {
+		return false
+	}
+	current := raw
+	for i, segment := range path {
+		val, ok := current[segment]
+		if !ok {
+			return false
+		}
+		if i == len(path)-1 {
+			return true
+		}
+		next, ok := val.(map[string]any)
+		if !ok {
+			return false
+		}
+		current = next
+	}
+	return false
+}
+
 // HasLegacyGeminiConfig reports whether `data` contains a legacy `[agents.gemini]`
 // table or any subkey under it. Parses the raw TOML map so whitespace, tabs,
 // comments, and TOML inline-table forms are all handled correctly — the previous
@@ -123,12 +204,7 @@ func HasLegacyGeminiConfig(data []byte) bool {
 	if err := toml.Unmarshal(data, &raw); err != nil {
 		return false
 	}
-	agents, ok := raw["agents"].(map[string]any)
-	if !ok {
-		return false
-	}
-	_, ok = agents["gemini"]
-	return ok
+	return hasRawTOMLKeyPath(raw, legacyGeminiKeyPath)
 }
 
 // HasLegacyDispatchConfig reports whether data contains retired per-agent
@@ -138,16 +214,8 @@ func HasLegacyDispatchConfig(data []byte) bool {
 	if err := toml.Unmarshal(data, &raw); err != nil {
 		return false
 	}
-	agents, ok := raw["agents"].(map[string]any)
-	if !ok {
-		return false
-	}
-	for _, agent := range []string{agentAntigravity, agentClaude, agentCodex} {
-		config, ok := agents[agent].(map[string]any)
-		if !ok {
-			continue
-		}
-		if _, ok := config["dispatch"]; ok {
+	for _, path := range legacyDispatchKeyPaths {
+		if hasRawTOMLKeyPath(raw, path) {
 			return true
 		}
 	}
@@ -192,9 +260,10 @@ func HasRetiredConfigAliases(data []byte) bool {
 	if toml.Unmarshal(data, &raw) != nil {
 		return false
 	}
-	agents, _ := raw["agents"].(map[string]any)
-	if _, ok := agents["claude-vscode"]; ok {
-		return true
+	for _, path := range retiredAliasKeyPaths {
+		if hasRawTOMLKeyPath(raw, path) {
+			return true
+		}
 	}
 	mcp, _ := raw["mcp"].(map[string]any)
 	servers, _ := mcp["servers"].([]any)

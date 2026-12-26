@@ -40,6 +40,12 @@ func IsIgnoredName(name string) bool {
 	return ignored
 }
 
+// IsLocalInstructionEntry selects active local Markdown instruction sources;
+// directories, hidden entries, and non-Markdown files are ignored.
+func IsLocalInstructionEntry(entry fs.DirEntry) bool {
+	return !entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") && strings.HasSuffix(entry.Name(), ".md")
+}
+
 // FS is the filesystem surface a tree read needs. It is deliberately small so
 // the sync package's injectable System and a plain OS implementation both
 // satisfy it.

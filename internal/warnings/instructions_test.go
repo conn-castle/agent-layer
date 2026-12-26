@@ -1,12 +1,16 @@
 package warnings
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 )
 
 func TestCheckInstructions_AgentsMD(t *testing.T) {
@@ -17,7 +21,7 @@ func TestCheckInstructions_AgentsMD(t *testing.T) {
 	err := os.WriteFile(filepath.Join(tmpDir, "AGENTS.md"), []byte("small content"), 0600)
 	require.NoError(t, err)
 
-	warnings, err := CheckInstructions(tmpDir, &threshold)
+	warnings, err := CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
 	require.NoError(t, err)
 	assert.Empty(t, warnings)
 
@@ -31,11 +35,13 @@ func TestCheckInstructions_AgentsMD(t *testing.T) {
 	err = os.WriteFile(filepath.Join(tmpDir, "AGENTS.md"), largeContent, 0600)
 	require.NoError(t, err)
 
-	warnings, err = CheckInstructions(tmpDir, &threshold)
+	warnings, summary, err := CheckInstructionsContext(t.Context(), tmpDir, tmpDir, &threshold)
 	require.NoError(t, err)
 	assert.Len(t, warnings, 1)
 	assert.Equal(t, CodeInstructionsTooLarge, warnings[0].Code)
 	assert.Equal(t, "AGENTS.md", warnings[0].Subject)
+	assert.Equal(t, "AGENTS.md", summary.Subject)
+	assert.Equal(t, EstimateTokens(string(largeContent)), summary.Tokens)
 }
 
 func TestCheckInstructions_Fallback(t *testing.T) {
@@ -53,10 +59,10 @@ func TestCheckInstructions_Fallback(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".agent-layer", "config.toml"), []byte("[[instructions.local]]\nselectors = [\"02_b.md\"]\norder = 0\n[[instructions.local]]\nselectors = [\"01_a.md\"]\norder = 10\n"), 0o600))
-	payload, _, err := getInstructionPayload(tmpDir)
+	payload, _, err := getInstructionPayloadForWorkspace(t.Context(), tmpDir, tmpDir)
 	require.NoError(t, err)
 	require.Equal(t, "part two\n\npart one", payload)
-	warnings, err := CheckInstructions(tmpDir, &threshold)
+	warnings, err := CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
 	require.NoError(t, err)
 	assert.Empty(t, warnings)
 
@@ -68,7 +74,7 @@ func TestCheckInstructions_Fallback(t *testing.T) {
 	err = os.WriteFile(filepath.Join(instDir, "02_b.md"), largeContent, 0600)
 	require.NoError(t, err)
 
-	warnings, err = CheckInstructions(tmpDir, &threshold)
+	warnings, err = CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
 	require.NoError(t, err)
 	assert.Len(t, warnings, 1)
 	assert.Equal(t, CodeInstructionsTooLarge, warnings[0].Code)
@@ -84,7 +90,7 @@ func TestMeasureInstructions_ReportsTokensAndSubject(t *testing.T) {
 	err := os.WriteFile(filepath.Join(tmpDir, "AGENTS.md"), content, 0600)
 	require.NoError(t, err)
 
-	tokens, subject, err := MeasureInstructions(tmpDir)
+	tokens, subject, err := MeasureInstructionsContext(t.Context(), tmpDir, tmpDir)
 	require.NoError(t, err)
 	assert.Equal(t, "AGENTS.md", subject)
 	assert.Equal(t, EstimateTokens(string(content)), tokens)
@@ -93,7 +99,7 @@ func TestMeasureInstructions_ReportsTokensAndSubject(t *testing.T) {
 
 func TestMeasureInstructions_NoFilesReturnsZero(t *testing.T) {
 	tmpDir := t.TempDir()
-	tokens, subject, err := MeasureInstructions(tmpDir)
+	tokens, subject, err := MeasureInstructionsContext(t.Context(), tmpDir, tmpDir)
 	require.NoError(t, err)
 	assert.Equal(t, 0, tokens)
 	assert.Equal(t, "local and imported", subject)
@@ -108,7 +114,7 @@ func TestCheckInstructions_Disabled(t *testing.T) {
 	err := os.WriteFile(filepath.Join(tmpDir, "AGENTS.md"), largeContent, 0600)
 	require.NoError(t, err)
 
-	warnings, err := CheckInstructions(tmpDir, nil)
+	warnings, err := CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, nil)
 	require.NoError(t, err)
 	assert.Empty(t, warnings)
 }
@@ -116,7 +122,7 @@ func TestCheckInstructions_Disabled(t *testing.T) {
 func TestCheckInstructions_NoFiles(t *testing.T) {
 	tmpDir := t.TempDir()
 	threshold := 4000
-	warnings, err := CheckInstructions(tmpDir, &threshold)
+	warnings, err := CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
 	require.NoError(t, err)
 	assert.Empty(t, warnings)
 }
@@ -130,7 +136,7 @@ func TestCheckInstructions_AgentsMDReadError(t *testing.T) {
 	err := os.Mkdir(agentsPath, 0700)
 	require.NoError(t, err)
 
-	_, err = CheckInstructions(tmpDir, &threshold)
+	_, err = CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
 	require.Error(t, err)
 }
 
@@ -145,11 +151,11 @@ func TestCheckInstructions_InstructionsDirReadError(t *testing.T) {
 	err = os.WriteFile(instDir, []byte("not a directory"), 0600)
 	require.NoError(t, err)
 
-	_, err = CheckInstructions(tmpDir, &threshold)
+	_, err = CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
 	require.Error(t, err)
 }
 
-func TestCheckInstructions_UnresolvableUserConfigDirSucceeds(t *testing.T) {
+func TestCheckInstructions_UserConfigReadOnlyAndCancellation(t *testing.T) {
 	tmpDir := t.TempDir()
 	instDir := filepath.Join(tmpDir, ".agent-layer", "instructions")
 	require.NoError(t, os.MkdirAll(instDir, 0o700))
@@ -165,26 +171,45 @@ order = 0
 	t.Setenv("XDG_CONFIG_HOME", "")
 
 	threshold := 4000
-	warns, err := CheckInstructions(tmpDir, &threshold)
+	warns, err := CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
 	require.NoError(t, err)
 	assert.Empty(t, warns)
 
-	// Benchmark isolation disables User Config; pending User Config staging fails without mutating.
+	// Active User Config is composed read-only without creating sync.lock.
 	xdg := t.TempDir()
 	userDir := filepath.Join(xdg, "agent-layer")
 	require.NoError(t, os.MkdirAll(filepath.Join(userDir, "instructions"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"big.md\"]\norder = 0\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "big.md"), []byte(string(make([]byte, 20000))), 0o600))
 	t.Setenv("XDG_CONFIG_HOME", xdg)
+
+	tokens, _, err := MeasureInstructionsContext(t.Context(), tmpDir, tmpDir)
+	require.NoError(t, err)
+	assert.Greater(t, tokens, 4000)
+	require.NoFileExists(t, projectlock.DirPath(userDir))
+
+	// Benchmark isolation disables User Config.
 	t.Setenv("AL_BENCHMARK_WORKSPACE", tmpDir)
-	benchTokens, _, err := MeasureInstructions(tmpDir)
+	benchTokens, _, err := MeasureInstructionsContext(t.Context(), tmpDir, tmpDir)
 	require.NoError(t, err)
 	assert.Less(t, benchTokens, 100)
 
+	// Pending User Config staging fails without mutating disk or creating sync.lock.
 	t.Setenv("AL_BENCHMARK_WORKSPACE", "")
 	staging := filepath.Join(userDir, "skills-imported", ".staging")
 	require.NoError(t, os.MkdirAll(staging, 0o700))
-	_, _, err = MeasureInstructions(tmpDir)
+	_, _, err = MeasureInstructionsContext(t.Context(), tmpDir, tmpDir)
 	require.ErrorContains(t, err, "unfinished User Config import transaction")
 	require.DirExists(t, staging)
+	require.NoFileExists(t, projectlock.DirPath(userDir))
+	require.NoError(t, os.RemoveAll(staging))
+
+	// Holding an exclusive lock on User Config blocks read-only measurement until ctx cancels.
+	require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, userDir, func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+		defer cancel()
+		_, _, err := MeasureInstructionsContext(ctx, tmpDir, tmpDir)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		return nil
+	}))
 }

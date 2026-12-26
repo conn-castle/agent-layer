@@ -10,70 +10,74 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/projectlock"
-	"github.com/conn-castle/agent-layer/internal/skilljournal"
 )
 
-// MeasureInstructions returns the estimated token count of the combined instruction
-// payload along with the source subject (e.g. "AGENTS.md" or "local and imported").
-// It is the single source for instruction sizing used by both CheckInstructions and the
-// doctor size summary. It returns an error only if the payload cannot be read.
-func MeasureInstructions(rootDir string) (int, string, error) {
-	return MeasureInstructionsForWorkspace(rootDir, rootDir)
+// InstructionSummary holds instruction token-sizing measurements produced
+// alongside threshold evaluation so callers read instructions once.
+type InstructionSummary struct {
+	Tokens  int
+	Subject string
 }
 
-// MeasureInstructionsForWorkspace sizes the generated AGENTS.md in workspaceRoot
-// when present, falling back to the ordered instruction sources in configRoot.
-func MeasureInstructionsForWorkspace(configRoot, workspaceRoot string) (int, string, error) {
+// MeasureInstructionsContext sizes the generated AGENTS.md in workspaceRoot
+// when present, falling back to the ordered instruction sources in configRoot
+// and read-only User Config composition while honoring ctx cancellation.
+func MeasureInstructionsContext(ctx context.Context, configRoot, workspaceRoot string) (int, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	content, subject, err := getInstructionPayloadForWorkspace(configRoot, workspaceRoot)
+	content, subject, err := getInstructionPayloadForWorkspace(ctx, configRoot, workspaceRoot)
 	if err != nil {
 		return 0, "", err
 	}
 	return EstimateTokens(content), subject, nil
 }
 
-// CheckInstructions checks if the combined instruction payload exceeds the threshold.
-// rootDir is the project root directory; threshold is the max token count (nil disables warnings).
-// It returns any warnings and an error if the payload cannot be read.
-func CheckInstructions(rootDir string, threshold *int) ([]Warning, error) {
-	return CheckInstructionsForWorkspace(rootDir, rootDir, threshold)
+// CheckInstructionsContext measures instructions once and evaluates threshold
+// when non-nil, returning any warnings alongside the measurement summary.
+func CheckInstructionsContext(ctx context.Context, configRoot, workspaceRoot string, threshold *int) ([]Warning, InstructionSummary, error) {
+	tokens, subject, err := MeasureInstructionsContext(ctx, configRoot, workspaceRoot)
+	if err != nil {
+		return nil, InstructionSummary{}, err
+	}
+	summary := InstructionSummary{Tokens: tokens, Subject: subject}
+	return checkInstructionThreshold(tokens, subject, threshold), summary, nil
 }
 
 // CheckInstructionsForWorkspace checks instruction size using workspaceRoot's
 // generated AGENTS.md when present, falling back to configRoot's sources.
-func CheckInstructionsForWorkspace(configRoot, workspaceRoot string, threshold *int) ([]Warning, error) {
+// When threshold is nil, it returns immediately without reading disk.
+func CheckInstructionsForWorkspace(ctx context.Context, configRoot, workspaceRoot string, threshold *int) ([]Warning, error) {
 	if threshold == nil {
 		return nil, nil
 	}
-	tokens, subject, err := MeasureInstructionsForWorkspace(configRoot, workspaceRoot)
-	if err != nil {
-		return nil, err
-	}
-
-	if tokens > *threshold {
-		return []Warning{{
-			Code:              CodeInstructionsTooLarge,
-			Subject:           subject,
-			Message:           fmt.Sprintf(messages.WarningsInstructionsTooLargeFmt, *threshold, tokens, *threshold),
-			Fix:               messages.WarningsInstructionsTooLargeFix,
-			Source:            SourceInternal,
-			Severity:          SeverityWarning,
-			NoiseSuppressible: true,
-		}}, nil
-	}
-
-	return nil, nil
+	warns, _, err := CheckInstructionsContext(ctx, configRoot, workspaceRoot, threshold)
+	return warns, err
 }
 
-// getInstructionPayload returns the combined instruction content and the source subject.
-func getInstructionPayload(rootDir string) (string, string, error) {
-	return getInstructionPayloadForWorkspace(rootDir, rootDir)
+func checkInstructionThreshold(tokens int, subject string, threshold *int) []Warning {
+	if threshold == nil || tokens <= *threshold {
+		return nil
+	}
+	return []Warning{{
+		Code:              CodeInstructionsTooLarge,
+		Subject:           subject,
+		Message:           fmt.Sprintf(messages.WarningsInstructionsTooLargeFmt, *threshold, tokens, *threshold),
+		Fix:               messages.WarningsInstructionsTooLargeFix,
+		Source:            SourceInternal,
+		Severity:          SeverityWarning,
+		NoiseSuppressible: true,
+	}}
 }
 
-func getInstructionPayloadForWorkspace(configRoot, workspaceRoot string) (string, string, error) {
+func getInstructionPayloadForWorkspace(ctx context.Context, configRoot, workspaceRoot string) (string, string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+
 	// 1. Try AGENTS.md in workspaceRoot.
 	agentsPath := filepath.Join(workspaceRoot, "AGENTS.md")
 	if _, err := os.Stat(agentsPath); err == nil {
@@ -96,48 +100,12 @@ func getInstructionPayloadForWorkspace(configRoot, workspaceRoot string) (string
 	if err != nil {
 		return "", "", err
 	}
-	if !config.UserConfigDisabledByEnv() && config.UserConfigEnabled(*cfg) {
-		if userDir, dirErr := config.UserConfigDir(); dirErr == nil {
-			resolvedDir, dirExists, resolveErr := config.ResolveUserConfigDir(userDir)
-			if resolveErr != nil {
-				return "", "", resolveErr
-			}
-			if dirExists {
-				exists, existsErr := config.UserConfigExists(resolvedDir)
-				if existsErr != nil {
-					return "", "", existsErr
-				}
-				if exists {
-					var userCfg *config.LoadedUserConfig
-					if lockErr := projectlock.WithDirContext(context.Background(), projectlock.RealSystem{}, resolvedDir, func() error {
-						pending, stagingErr := skilljournal.HasPendingStagingInDir(resolvedDir)
-						if stagingErr != nil {
-							return stagingErr
-						}
-						if pending != "" {
-							return fmt.Errorf("unfinished User Config import transaction at %s; run an 'al skills' or 'al instructions' command with '--user-config' to recover", pending)
-						}
-						stillExists, stillErr := config.UserConfigExists(resolvedDir)
-						if stillErr != nil || !stillExists {
-							return stillErr
-						}
-						var loadErr error
-						userCfg, loadErr = config.LoadUserConfig(resolvedDir)
-						return loadErr
-					}); lockErr != nil {
-						return "", "", lockErr
-					}
-					if userCfg != nil {
-						project := &config.ProjectConfig{Config: *cfg, Instructions: files}
-						config.ComposeUserConfig(project, userCfg, userDir, false)
-						files = project.Instructions
-					}
-				}
-			}
-		}
+	project := &config.ProjectConfig{Config: *cfg, Instructions: files}
+	if err := config.LoadAndComposeUserConfig(ctx, project, config.UserConfigLoadOptions{ReadOnly: true}); err != nil {
+		return "", "", err
 	}
 	var sb strings.Builder
-	for i, file := range files {
+	for i, file := range project.Instructions {
 		if i > 0 {
 			sb.WriteString("\n\n")
 		}

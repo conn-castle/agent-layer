@@ -107,12 +107,13 @@ func TestCheckConfig_IncludesImportedSkills(t *testing.T) {
 		writeImportedSkill(t, root, "remote", "The remote imported skill.")
 		writeImportedSkillsLock(t, root, "remote")
 
-		results, cfg := CheckConfig(root)
+		results, load := CheckConfig(root)
+		cfg := load.Config
 		if cfg == nil {
 			t.Fatalf("lenient=%v: expected a config, results %#v", lenient, results)
 		}
-		if HasFailResultForCheck(results, messages.DoctorCheckNameSkills) {
-			t.Fatalf("lenient=%v: unexpected Skills FAIL: %#v", lenient, results)
+		if !load.SkillsAvailable {
+			t.Fatalf("lenient=%v: expected SkillsAvailable, results: %#v", lenient, results)
 		}
 		if len(cfg.Skills) != 2 || cfg.Skills[0].Name != "local" || cfg.Skills[1].Name != "remote" || !cfg.Skills[1].Imported {
 			t.Fatalf("lenient=%v: skills = %+v, want local and imported remote", lenient, cfg.Skills)
@@ -174,9 +175,13 @@ func TestCheckConfig_ReportsImportedSkillFailures(t *testing.T) {
 				root := newImportedSkillsTestRoot(t, lenient)
 				tt.setup(t, root)
 
-				results, cfg := CheckConfig(root)
+				results, load := CheckConfig(root)
+				cfg := load.Config
 				if cfg == nil {
 					t.Fatalf("expected a config, results %#v", results)
+				}
+				if load.SkillsAvailable {
+					t.Fatalf("expected SkillsAvailable=false on imported skills failure, results %#v", results)
 				}
 				result := requireResultByCheckName(t, results, messages.DoctorCheckNameSkills)
 				if result.Status != StatusFail {
@@ -207,7 +212,8 @@ func TestCheckSkills_ImportedSkillWarningsUseImportedGuidance(t *testing.T) {
 	}
 	writeImportedSkillsLock(t, root, "remote")
 
-	_, cfg := CheckConfig(root)
+	_, load := CheckConfig(root)
+	cfg := load.Config
 	if cfg == nil {
 		t.Fatal("expected a config")
 	}

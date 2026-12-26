@@ -39,7 +39,7 @@ type MCPSummary struct {
 // statusFn is an optional callback invoked with discovery events; it is safe to pass nil.
 // It returns the emitted warnings plus an MCPSummary of the aggregate measurements from the
 // same discovery pass (summary.Available is false when servers could not be resolved).
-func CheckMCPServers(ctx context.Context, cfg *config.ProjectConfig, connector Connector, statusFn MCPDiscoveryStatusFunc) ([]Warning, MCPSummary, error) {
+func CheckMCPServers(ctx context.Context, cfg *config.ProjectConfig, connector Connector, statusFn MCPDiscoveryStatusFunc) ([]Warning, MCPSummary) {
 	if connector == nil {
 		connector = &RealConnector{}
 	}
@@ -60,7 +60,7 @@ func CheckMCPServers(ctx context.Context, cfg *config.ProjectConfig, connector C
 			Fix:      messages.WarningsResolveConfigFix,
 			Source:   SourceInternal,
 			Severity: SeverityCritical,
-		}}, MCPSummary{}, nil
+		}}, MCPSummary{}
 	}
 
 	var warnings []Warning
@@ -227,7 +227,7 @@ func CheckMCPServers(ctx context.Context, cfg *config.ProjectConfig, connector C
 		TotalSchemaTokens:       totalSchemaTokens,
 	}
 
-	return warnings, summary, nil
+	return warnings, summary
 }
 
 // ToolDef represents a discovered tool from an MCP server.

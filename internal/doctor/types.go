@@ -1,5 +1,7 @@
 package doctor
 
+import "github.com/conn-castle/agent-layer/internal/config"
+
 // Status represents the health status of a check (OK, WARN, FAIL).
 type Status string
 
@@ -20,18 +22,18 @@ type Result struct {
 	Recommendation string
 }
 
-// HasFailResultForCheck reports whether results contains a StatusFail result for
-// checkName. It is used to detect when CheckConfig's lenient fallback already
-// emitted a blocking result for a check (Secrets/Skills) so the orchestrator can
-// skip the corresponding standalone check and avoid a contradictory cascade.
-// Only StatusFail results suppress the standalone check; an OK or WARN result
-// for the same check name does not, so non-blocking diagnostics never silence a
-// check that could still report meaningful results.
-func HasFailResultForCheck(results []Result, checkName string) bool {
-	for _, r := range results {
-		if r.Status == StatusFail && r.CheckName == checkName {
-			return true
-		}
-	}
-	return false
+// ConfigLoadStatus reports the loaded project configuration (when strict or
+// lenient loading succeeded) alongside typed availability flags so downstream
+// doctor checks do not infer lenient-fallback failures from Result text.
+type ConfigLoadStatus struct {
+	Config *config.ProjectConfig
+	// LenientFallback is true when strict validation failed and Config was
+	// populated via lenient loading.
+	LenientFallback bool
+	// EnvAvailable is true when .env loaded (or was absent) so CheckSecrets
+	// can inspect required secrets without cascading on an unreadable .env.
+	EnvAvailable bool
+	// SkillsAvailable is true when user-managed and imported skills loaded
+	// cleanly so CheckSkills and the size summary can inspect them.
+	SkillsAvailable bool
 }

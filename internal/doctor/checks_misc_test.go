@@ -58,11 +58,15 @@ enabled = true
 		t.Fatal(err)
 	}
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfig(root)
+	cfg := load.Config
 
 	configResult := requireResultByCheckName(t, results, messages.DoctorCheckNameConfig)
 	if configResult.Status != StatusFail {
 		t.Fatalf("expected config FAIL result, got %v", results)
+	}
+	if !load.LenientFallback || !load.EnvAvailable {
+		t.Fatalf("expected LenientFallback and EnvAvailable, got %+v", load)
 	}
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
@@ -117,11 +121,15 @@ enabled = true
 		t.Fatal(err)
 	}
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfig(root)
+	cfg := load.Config
 
 	secretsResult := requireResultByCheckName(t, results, messages.DoctorCheckNameSecrets)
 	if secretsResult.Status != StatusFail {
 		t.Fatalf("expected Secrets FAIL for malformed .env, got %v", secretsResult)
+	}
+	if load.EnvAvailable {
+		t.Fatalf("expected EnvAvailable=false for malformed .env, got %+v", load)
 	}
 	if secretsResult.Recommendation != messages.DoctorEnvFileUnreadableRecommend {
 		t.Fatalf("expected actionable recommendation, got %q", secretsResult.Recommendation)

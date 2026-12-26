@@ -152,24 +152,20 @@ func CheckStructureForWorkspace(configRoot, workspaceRoot string) []Result {
 // CheckConfig validates that the configuration file can be loaded and parsed.
 // When strict loading fails but lenient loading succeeds (e.g., missing required
 // fields from a newer version), CheckConfig returns a FAIL result with the
-// validation error AND the leniently-loaded config so downstream checks still run.
+// validation error AND a ConfigLoadStatus carrying the leniently-loaded config
+// plus typed EnvAvailable/SkillsAvailable flags so downstream checks still run
+// without cascading on failed .env or skills loads.
 //
-// On the lenient-fallback path CheckConfig may also emit blocking results owned
-// by later checks: a DoctorCheckNameSecrets FAIL when .env is malformed (so
-// CheckSecrets is not run on top of an unreadable .env) and a
-// DoctorCheckNameSkills FAIL when skills loading fails (so CheckSkills does not
-// add a contradictory "No skills configured" line). On both paths it also
-// combines the imported skill tier into the returned config the way sync does,
-// emitting a DoctorCheckNameSkills FAIL when that tier cannot be combined.
-// The doctor orchestrator uses HasFailResultForCheck to skip the corresponding
-// standalone check when one of these results is present.
-func CheckConfig(root string) ([]Result, *config.ProjectConfig) {
+// On both paths it also combines the imported skill tier into the returned
+// config the way sync does, emitting a DoctorCheckNameSkills FAIL and setting
+// SkillsAvailable = false when that tier cannot be combined.
+func CheckConfig(root string) ([]Result, ConfigLoadStatus) {
 	return CheckConfigForWorkspace(root, root)
 }
 
 // CheckConfigForWorkspace validates configuration loaded from configRoot while
 // binding workspace placeholders (such as AL_REPO_ROOT) to workspaceRoot.
-func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *config.ProjectConfig) {
+func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, ConfigLoadStatus) {
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
@@ -185,7 +181,7 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 				Message:        fmt.Sprintf(messages.DoctorConfigLoadFailedFmt, err),
 				Recommendation: messages.DoctorConfigLoadRecommend,
 			})
-			return results, nil
+			return results, ConfigLoadStatus{}
 		}
 
 		// Config has validation errors. Try lenient loading so downstream
@@ -200,7 +196,7 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 				Message:        fmt.Sprintf(messages.DoctorConfigLoadFailedFmt, lenientErr),
 				Recommendation: messages.DoctorConfigLoadRecommend,
 			})
-			return results, nil
+			return results, ConfigLoadStatus{}
 		}
 
 		// Lenient loading succeeded — report the validation error but return
@@ -236,9 +232,11 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 		// from CheckSecrets that points at the wrong root cause.
 		envPath := filepath.Join(configRoot, ".agent-layer", ".env")
 		var env map[string]string
+		envAvailable := true
 		if loaded, envErr := config.LoadEnv(envPath); envErr == nil {
 			env = loaded
 		} else if !errors.Is(envErr, os.ErrNotExist) {
+			envAvailable = false
 			results = append(results, Result{
 				Status:         StatusFail,
 				CheckName:      messages.DoctorCheckNameSecrets,
@@ -253,10 +251,12 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 		paths := config.DefaultPaths(configRoot)
 		skillsRelPath := relPathForDoctor(configRoot, paths.SkillsDir)
 		skillsDirInfo, statErr := os.Stat(paths.SkillsDir)
+		skillsAvailable := true
 		switch {
 		case errors.Is(statErr, os.ErrNotExist):
 			// Missing skills directory is valid for repos with no skills.
 		case statErr != nil:
+			skillsAvailable = false
 			results = append(results, Result{
 				Status:         StatusFail,
 				CheckName:      messages.DoctorCheckNameSkills,
@@ -264,6 +264,7 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 				Recommendation: messages.DoctorSkillValidationRecommend,
 			})
 		case !skillsDirInfo.IsDir():
+			skillsAvailable = false
 			results = append(results, Result{
 				Status:         StatusFail,
 				CheckName:      messages.DoctorCheckNameSkills,
@@ -273,6 +274,7 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 		default:
 			skills, skillsErr := config.LoadSkills(paths.SkillsDir)
 			if skillsErr != nil {
+				skillsAvailable = false
 				results = append(results, Result{
 					Status:         StatusFail,
 					CheckName:      messages.DoctorCheckNameSkills,
@@ -283,10 +285,15 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 				partial.Skills = skills
 			}
 		}
-		if !HasFailResultForCheck(results, messages.DoctorCheckNameSkills) {
-			results = appendImportedSkills(results, partial)
+		if skillsAvailable {
+			results, skillsAvailable = appendImportedSkills(results, partial)
 		}
-		return appendLinkedWorktreeConfigWarnings(results, partial, configRoot, workspaceRoot), partial
+		return appendLinkedWorktreeConfigWarnings(results, partial, configRoot, workspaceRoot), ConfigLoadStatus{
+			Config:          partial,
+			LenientFallback: true,
+			EnvAvailable:    envAvailable,
+			SkillsAvailable: skillsAvailable,
+		}
 	}
 
 	results = append(results, Result{
@@ -295,7 +302,12 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, *confi
 		Message:   messages.DoctorConfigLoaded,
 	})
 	results = appendLinkedWorktreeConfigWarnings(results, cfg, configRoot, workspaceRoot)
-	return appendImportedSkills(results, cfg), cfg
+	results, skillsAvailable := appendImportedSkills(results, cfg)
+	return results, ConfigLoadStatus{
+		Config:          cfg,
+		EnvAvailable:    true,
+		SkillsAvailable: skillsAvailable,
+	}
 }
 
 func appendLinkedWorktreeConfigWarnings(results []Result, cfg *config.ProjectConfig, configRoot, workspaceRoot string) []Result {
@@ -333,9 +345,8 @@ func appendLinkedWorktreeConfigWarnings(results []Result, cfg *config.ProjectCon
 // appendImportedSkills adds the imported skill tier to cfg.Skills with the same
 // ownership and name-collision rules sync applies, so skill validation and the
 // catalog budget cover every projected skill. When the tier cannot be combined
-// it leaves cfg.Skills unchanged and appends a Skills FAIL, which makes the
-// doctor orchestrator skip CheckSkills and report skill size as unavailable.
-func appendImportedSkills(results []Result, cfg *config.ProjectConfig) []Result {
+// it leaves cfg.Skills unchanged, appends a Skills FAIL, and returns false.
+func appendImportedSkills(results []Result, cfg *config.ProjectConfig) ([]Result, bool) {
 	skills, err := config.CombineImportedSkillsFS(os.DirFS(cfg.Root), cfg.Root, cfg.Skills)
 	if err != nil {
 		importedRelPath := relPathForDoctor(cfg.Root, config.DefaultPaths(cfg.Root).ImportedSkillsDir)
@@ -344,10 +355,10 @@ func appendImportedSkills(results []Result, cfg *config.ProjectConfig) []Result 
 			CheckName:      messages.DoctorCheckNameSkills,
 			Message:        fmt.Sprintf(messages.DoctorSkillsLoadFailedFmt, importedRelPath, err),
 			Recommendation: messages.DoctorImportedSkillsRecommend,
-		})
+		}), false
 	}
 	cfg.Skills = skills
-	return results
+	return results, true
 }
 
 // CheckSecrets scans the configuration for missing environment variables.

@@ -24,7 +24,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
@@ -256,7 +255,7 @@ func validateRecoveryRoots(targets Targets, recovering bool) error {
 				return err
 			}
 			for _, entry := range entries {
-				if root == targets.LocalSkillsDir && !config.LocalInstructionEntry(entry) {
+				if root == targets.LocalSkillsDir && !skilltree.IsLocalInstructionEntry(entry) {
 					continue
 				}
 				if !strings.HasPrefix(entry.Name(), ".") && entry.Type()&os.ModeSymlink != 0 {

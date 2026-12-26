@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -97,86 +96,16 @@ func loadSourcesLockedForWorkspaceWithEnv(ctx context.Context, sys System, fsys 
 // user-scope lock, resolving User Config settings from env when non-nil.
 // Callers holding the project lock keep the ProjectLock -> UserLock ordering.
 func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string) error {
-	return composeUserConfig(ctx, sys, project, env, projectlock.WithDirContext)
+	return composeUserConfig(ctx, sys, project, env, false)
 }
 
-type dirLock func(context.Context, projectlock.System, string, func() error) error
-
-func composeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string, lockUser dirLock) error {
-	// When neither an absolute XDG_CONFIG_HOME nor a home directory is
-	// available (e.g. `env -i`), User Config is absent so ordinary project
-	// sync/launch/dispatch preserve zero-breaking-change behavior.
-	userDir, dirErr := resolveUserConfigDir(env)
-	disabled := userConfigDisabled(sys, env)
-	if disabled || dirErr != nil || !config.UserConfigEnabled(project.Config) {
-		config.ComposeUserConfig(project, nil, userDir, disabled)
-		return nil //nolint:nilerr // Unresolvable HOME/XDG means no User Config is configured.
-	}
-	resolvedDir, dirExists, err := config.ResolveUserConfigDir(userDir)
-	if err != nil {
-		return err
-	}
-	var loadedUser *config.LoadedUserConfig
-	if dirExists {
-		exists, existsErr := config.UserConfigExists(resolvedDir)
-		if existsErr != nil {
-			return existsErr
-		}
-		if exists {
-			load := func() error {
-				pending, stagingErr := skilljournal.HasPendingStagingInDir(resolvedDir)
-				if stagingErr != nil {
-					return stagingErr
-				}
-				if pending != "" {
-					return fmt.Errorf("unfinished User Config import transaction at %s; run an 'al skills' or 'al instructions' command with '--user-config' to recover", pending)
-				}
-				stillExists, stillErr := config.UserConfigExists(resolvedDir)
-				if stillErr != nil || !stillExists {
-					return stillErr
-				}
-				var loadErr error
-				loadedUser, loadErr = config.LoadUserConfig(resolvedDir)
-				return loadErr
-			}
-			err = lockUser(ctx, sys, resolvedDir, load)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	config.ComposeUserConfig(project, loadedUser, userDir, false)
-	return nil
-}
-
-func userConfigDisabled(sys System, env []string) bool {
-	if env != nil {
-		if hasBenchmarkEnvMarker(env) {
-			return true
-		}
-		if disabled, set := config.UserConfigDisabledInEnviron(env); set {
-			return disabled
-		}
-	}
-	return sys.DisableUserConfig()
-}
-
-func hasBenchmarkEnvMarker(env []string) bool {
-	for _, entry := range env {
-		for _, key := range []string{config.EnvBenchmarkWorkspace, config.EnvBenchmarkDispatchTargets} {
-			if val, ok := strings.CutPrefix(entry, key+"="); ok && strings.TrimSpace(val) != "" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func resolveUserConfigDir(env []string) (string, error) {
-	if env != nil {
-		return config.UserConfigDirFromEnviron(env)
-	}
-	return config.UserConfigDir()
+func composeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string, readOnly bool) error {
+	return config.LoadAndComposeUserConfig(ctx, project, config.UserConfigLoadOptions{
+		ReadOnly:   readOnly,
+		LockSystem: sys,
+		Env:        env,
+		Disabled:   sys.DisableUserConfig(),
+	})
 }
 
 // removeEmptyDeployedSkillDirs removes empty immediate children from the
@@ -234,7 +163,7 @@ func LoadSourcesForInspect(ctx context.Context, sys System, configRoot, workspac
 	var project *config.ProjectConfig
 	err := projectlock.WithReadOnlyDir(ctx, sys, config.DefaultPaths(configRoot).BaseDir, func() error {
 		var loadErr error
-		project, loadErr = loadSourcesReadOnlyForWorkspace(ctx, sys, &previewFS{FS: os.DirFS(configRoot)}, configRoot, workspaceRoot, nil, projectlock.WithReadOnlyDir)
+		project, loadErr = loadSourcesReadOnlyForWorkspace(ctx, sys, &previewFS{FS: os.DirFS(configRoot)}, configRoot, workspaceRoot, nil)
 		return loadErr
 	})
 	if err != nil {
@@ -264,7 +193,7 @@ func (p *previewFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	return p.skills, err
 }
 
-func loadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string, env []string, lockUser dirLock) (*config.ProjectConfig, error) {
+func loadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
 	if sys == nil {
 		return nil, fmt.Errorf(messages.SyncSystemRequired)
 	}
@@ -285,7 +214,7 @@ func loadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, fsys fs.FS
 	if err != nil {
 		return nil, err
 	}
-	if err := composeUserConfig(ctx, sys, project, env, lockUser); err != nil {
+	if err := composeUserConfig(ctx, sys, project, env, true); err != nil {
 		return nil, err
 	}
 	return project, nil
