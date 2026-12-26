@@ -71,9 +71,8 @@ func (s *Service) Push(ctx context.Context) (*Report, error) {
 }
 
 func (s *Service) pushLocked(ctx context.Context, st *state, report *Report) error {
-	blocks := st.importBlocks()
-	writable := make([]config.SkillImport, 0, len(blocks))
-	for _, block := range blocks {
+	writable := make([]config.SkillImport, 0, len(st.blocks))
+	for _, block := range st.blocks {
 		if block.WriteEnabled() {
 			writable = append(writable, block)
 		}

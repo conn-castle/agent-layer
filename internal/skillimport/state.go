@@ -46,120 +46,17 @@ type localSkill struct {
 	Err error
 }
 
-// importScope identifies which asset tier (skills vs instructions) and config
-// root (project vs machine-level User Config) an import operation targets.
+// importScope selects the asset family and configuration root for an operation.
 type importScope struct {
 	instructions bool
 	userConfig   bool
 }
 
-func (sc importScope) kind() string {
-	if sc.instructions {
-		return "instructions"
-	}
-	return "skills"
-}
-
-func (sc importScope) paths(root string) config.Paths {
-	if sc.userConfig {
-		return config.UserPaths(root)
-	}
-	return config.DefaultPaths(root)
-}
-
-func (sc importScope) localDir(paths config.Paths) string {
-	if sc.instructions {
-		return paths.InstructionsDir
-	}
-	return paths.SkillsDir
-}
-
-func (sc importScope) importedDir(paths config.Paths) string {
-	if sc.instructions {
-		return paths.ImportedInstructionsDir
-	}
-	return paths.ImportedSkillsDir
-}
-
-func (sc importScope) lockPath(paths config.Paths) string {
-	if sc.instructions {
-		return paths.InstructionsLockPath
-	}
-	return paths.SkillsLockPath
-}
-
-func (sc importScope) targets(paths config.Paths) pathSet {
-	return pathSet{
-		ConfigPath:        paths.ConfigPath,
-		SkillsLockPath:    sc.lockPath(paths),
-		ImportedSkillsDir: sc.importedDir(paths),
-		LocalSkillsDir:    sc.localDir(paths),
-		ExactFiles:        sc.instructions,
-	}
-}
-
-func (sc importScope) importBlocks(cfg *config.Config) []config.SkillImport {
-	if cfg == nil {
-		return nil
-	}
-	if !sc.instructions {
-		return cfg.Skills.Imports
-	}
-	blocks := make([]config.SkillImport, 0, len(cfg.Instructions.Imports))
-	for _, imp := range cfg.Instructions.Imports {
-		block := imp.SkillImport
-		block.ExactFile = true
-		blocks = append(blocks, block)
-	}
-	return blocks
-}
-
-func (sc importScope) parseConfig(raw []byte, path string) (*config.Config, error) {
-	if !sc.userConfig {
-		return config.ParseConfig(raw, path)
-	}
-	userCfg, err := config.ParseUserConfig(raw, path)
-	if err != nil {
-		return nil, err
-	}
-	return &config.Config{
-		Instructions: userCfg.Instructions,
-		Skills:       userCfg.Skills,
-	}, nil
-}
-
-// loadLock reads the lockfile. A missing file yields an empty document because
-// a project with no imports has no lock; a malformed file fails loudly so no
-// operation invents a merge base.
-func (sc importScope) loadLock(paths config.Paths) (*skilllock.File, bool, error) {
-	loader := skilllock.Load
-	empty := skilllock.New
-	if sc.instructions {
-		loader = skilllock.LoadInstructions
-		empty = skilllock.NewInstructions
-	}
-	file, err := loader(sc.lockPath(paths))
-	if err == nil {
-		return file, true, nil
-	}
-	if errors.Is(err, skilllock.ErrMissing) {
-		return empty(), false, nil
-	}
-	return nil, false, err
-}
-
-func (sc importScope) commandHint(sub string) string {
-	cmd := "al " + sc.kind() + " " + sub
-	if sc.userConfig {
-		cmd += " --user-config"
-	}
-	return cmd
-}
-
 // state is the immutable observation an operation is planned against.
 type state struct {
-	scope importScope
-	paths config.Paths
+	importScope
+	paths  config.Paths
+	blocks []config.SkillImport
 	// configRaw is the exact configuration file content, preserved so a
 	// selector edit rewrites nothing else.
 	configRaw string
@@ -178,13 +75,6 @@ type state struct {
 	env map[string]string
 }
 
-func (s *state) localDir() string                   { return s.scope.localDir(s.paths) }
-func (s *state) importedDir() string                { return s.scope.importedDir(s.paths) }
-func (s *state) lockPath() string                   { return s.scope.lockPath(s.paths) }
-func (s *state) importBlocks() []config.SkillImport { return s.scope.importBlocks(s.cfg) }
-func (s *state) targets() pathSet                   { return s.scope.targets(s.paths) }
-func (s *state) commandHint(sub string) string      { return s.scope.commandHint(sub) }
-
 // loadState reads configuration, lock state, and every imported directory.
 // Callers must already hold the project lock.
 func loadState(root string, instructions bool) (*state, error) {
@@ -202,12 +92,10 @@ type stateView struct {
 
 // loadStateAs reads state as view describes it.
 func loadStateAs(root string, instructions bool, view stateView) (*state, error) {
-	return loadStateForScope(root, importScope{instructions: instructions}, view)
+	return importScope{instructions: instructions}.loadState(config.DefaultPaths(root), view)
 }
 
-func loadStateForScope(root string, scope importScope, view stateView) (*state, error) {
-	paths := scope.paths(root)
-
+func (sc importScope) loadState(paths config.Paths, view stateView) (*state, error) {
 	raw, err := fsutil.ReadRegularFile(paths.ConfigPath)
 	if errors.Is(err, os.ErrNotExist) && view.seedConfig != nil {
 		raw, err = view.seedConfig, nil
@@ -215,39 +103,47 @@ func loadStateForScope(root string, scope importScope, view stateView) (*state, 
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s: %w", paths.ConfigPath, err)
 	}
-	cfg, err := scope.parseConfig(raw, paths.ConfigPath)
+	cfg, err := parseStateConfig(raw, paths.ConfigPath, sc.userConfig)
 	if err != nil {
 		return nil, err
 	}
 
-	lock, present, err := scope.loadLock(paths)
+	st := &state{
+		importScope: sc,
+		paths:       paths,
+		cfg:         cfg,
+		configRaw:   string(raw),
+		blocks:      cfg.ImportBlocks(sc.instructions),
+	}
+	targets := pathSetFor(st)
+	st.lock, st.lockPresent, err = loadLock(targets.SkillsLockPath, sc.instructions)
 	if err != nil {
 		return nil, err
 	}
 
-	local, err := readImportedSkills(scope.importedDir(paths), scope.instructions)
+	st.local, err = readImportedSkills(targets.ImportedSkillsDir, sc.instructions)
 	if err != nil {
 		return nil, err
 	}
 
-	userSkills, err := readUserSkillNames(scope.localDir(paths), scope.instructions)
+	st.userSkills, err = readUserSkillNames(targets.LocalSkillsDir, sc.instructions)
 	if err != nil {
 		return nil, err
 	}
 	for name := range view.removed {
-		delete(userSkills, collisionName(name))
+		delete(st.userSkills, collisionName(name))
 	}
 
-	if scope.instructions {
+	if sc.instructions {
 		configured := map[string]bool{}
 		for _, file := range cfg.Instructions.Local {
 			name := file.Selectors[0]
 			configured[collisionName(name)] = true
-			if _, err := skilltree.ReadFileNode(skilltree.OSFS{}, filepath.Join(scope.localDir(paths), name), name); err != nil {
+			if _, err := skilltree.ReadFileNode(skilltree.OSFS{}, filepath.Join(paths.InstructionsDir, name), name); err != nil {
 				return nil, err
 			}
 		}
-		for name, source := range userSkills {
+		for name, source := range st.userSkills {
 			if !configured[name] {
 				return nil, config.UnconfiguredLocalInstruction(source)
 			}
@@ -256,22 +152,53 @@ func loadStateForScope(root string, scope importScope, view stateView) (*state, 
 
 	// Secret values are read here but never enter configuration identity, lock
 	// state, or any report; they are handed to the Git access boundary alone.
-	env, err := config.LoadEnv(paths.EnvPath)
+	st.env, err = config.LoadEnv(paths.EnvPath)
 	if err != nil {
 		return nil, err
 	}
+	return st, nil
+}
 
-	return &state{
-		scope:       scope,
-		paths:       paths,
-		configRaw:   string(raw),
-		cfg:         cfg,
-		lock:        lock,
-		lockPresent: present,
-		local:       local,
-		userSkills:  userSkills,
-		env:         env,
+func parseStateConfig(raw []byte, path string, userConfig bool) (*config.Config, error) {
+	if !userConfig {
+		return config.ParseConfig(raw, path)
+	}
+	userCfg, err := config.ParseUserConfig(raw, path)
+	if err != nil {
+		return nil, err
+	}
+	return &config.Config{
+		Instructions: userCfg.Instructions,
+		Skills:       userCfg.Skills,
 	}, nil
+}
+
+func (s *state) commandHint(sub string) string {
+	cmd := "al " + importKind(s.instructions) + " " + sub
+	if s.userConfig {
+		cmd += " --user-config"
+	}
+	return cmd
+}
+
+// loadLock reads the lockfile. A missing file yields an empty document because
+// a project with no imports has no lock; a malformed file fails loudly so no
+// operation invents a merge base.
+func loadLock(path string, instructions bool) (*skilllock.File, bool, error) {
+	loader := skilllock.Load
+	empty := skilllock.New
+	if instructions {
+		loader = skilllock.LoadInstructions
+		empty = skilllock.NewInstructions
+	}
+	file, err := loader(path)
+	if err == nil {
+		return file, true, nil
+	}
+	if errors.Is(err, skilllock.ErrMissing) {
+		return empty(), false, nil
+	}
+	return nil, false, err
 }
 
 // readImportedSkills observes every directory in the imported tier without
@@ -375,7 +302,7 @@ func (s *state) skill(name string) localSkill {
 	if observed, ok := s.local[name]; ok {
 		return observed
 	}
-	return localSkill{Name: name, Dir: filepath.Join(s.importedDir(), name)}
+	return localSkill{Name: name, Dir: filepath.Join(pathSetFor(s).ImportedSkillsDir, name)}
 }
 
 // classify returns the condition of a locked skill.
@@ -410,7 +337,7 @@ func (s *state) orphanDirectories() []string {
 	var orphans []string
 	for name, observed := range s.local {
 		// Regular files remain collision evidence, but are not orphan skill directories.
-		if info, err := os.Lstat(observed.Dir); err == nil && info.Mode().IsRegular() && !s.scope.instructions {
+		if info, err := os.Lstat(observed.Dir); err == nil && info.Mode().IsRegular() && !s.instructions {
 			continue
 		}
 		if _, ok := locked[name]; !ok {
@@ -428,10 +355,9 @@ func (s *state) orphanDirectories() []string {
 // manual selector rewrite keep ownership of an already-selected path without
 // inventing a block identifier or shared block state.
 func (s *state) entriesForBlock(skills []skilllock.Entry, block config.SkillImport) []skilllock.Entry {
-	blocks := s.importBlocks()
 	var entries []skilllock.Entry
 	for _, entry := range skills {
-		if entryBelongsToBlock(blocks, block, entry) {
+		if s.entryBelongsToBlock(block, entry) {
 			entries = append(entries, entry)
 		}
 	}
@@ -445,7 +371,7 @@ func (s *state) entriesForBlock(skills []skilllock.Entry, block config.SkillImpo
 // entry follows its recorded path only when exactly one current block in that
 // repository selects it; ambiguous ownership is left for desired-set
 // validation instead of being guessed.
-func entryBelongsToBlock(blocks []config.SkillImport, block config.SkillImport, entry skilllock.Entry) bool {
+func (s *state) entryBelongsToBlock(block config.SkillImport, entry skilllock.Entry) bool {
 	if config.NormalizeSkillRepository(entry.Repository) != config.NormalizeSkillRepository(block.Repository) {
 		return false
 	}
@@ -455,12 +381,12 @@ func entryBelongsToBlock(blocks []config.SkillImport, block config.SkillImport, 
 			return true
 		}
 	}
-	if _, _, configured := blockForSelectorIn(blocks, entry.Repository, entry.Selector); configured {
+	if _, _, configured := s.blockForSelector(entry.Repository, entry.Selector); configured {
 		return false
 	}
 	var owner *config.SkillImport
-	for i := range blocks {
-		candidate := &blocks[i]
+	for i := range s.blocks {
+		candidate := &s.blocks[i]
 		if config.NormalizeSkillRepository(candidate.Repository) != config.NormalizeSkillRepository(entry.Repository) {
 			continue
 		}
@@ -475,12 +401,12 @@ func entryBelongsToBlock(blocks []config.SkillImport, block config.SkillImport, 
 	return owner != nil && owner.Identity() == block.Identity()
 }
 
-// blockForSelectorIn finds the configured block in blocks that owns a
-// repository and selector pair.
-func blockForSelectorIn(blocks []config.SkillImport, repository string, selector string) (config.SkillImport, int, bool) {
+// blockForSelector finds the configured block that owns a repository and
+// selector pair.
+func (s *state) blockForSelector(repository string, selector string) (config.SkillImport, int, bool) {
 	normalizedRepository := config.NormalizeSkillRepository(repository)
 	normalizedSelector := config.NormalizeSkillSelector(selector)
-	for i, block := range blocks {
+	for i, block := range s.blocks {
 		if config.NormalizeSkillRepository(block.Repository) != normalizedRepository {
 			continue
 		}
@@ -493,22 +419,15 @@ func blockForSelectorIn(blocks []config.SkillImport, repository string, selector
 	return config.SkillImport{}, 0, false
 }
 
-// blockForSelector finds the configured block that owns a repository and
-// selector pair.
-func (s *state) blockForSelector(repository string, selector string) (config.SkillImport, int, bool) {
-	return blockForSelectorIn(s.importBlocks(), repository, selector)
-}
-
 // configuredBlockForEntry finds the unique current block that owns an
 // independent entry, including after a manual selector replacement that still
 // selects the recorded path.
 func (s *state) configuredBlockForEntry(entry skilllock.Entry) (config.SkillImport, int, bool) {
-	blocks := s.importBlocks()
-	if block, index, ok := blockForSelectorIn(blocks, entry.Repository, entry.Selector); ok {
+	if block, index, ok := s.blockForSelector(entry.Repository, entry.Selector); ok {
 		return block, index, true
 	}
-	for index, block := range blocks {
-		if entryBelongsToBlock(blocks, block, entry) {
+	for index, block := range s.blocks {
+		if s.entryBelongsToBlock(block, entry) {
 			return block, index, true
 		}
 	}
@@ -520,7 +439,7 @@ func (s *state) configuredBlockForEntry(entry skilllock.Entry) (config.SkillImpo
 // ownership error; callers must not choose one block arbitrarily.
 func (s *state) configuredSelectionCount(entry skilllock.Entry) int {
 	count := 0
-	for _, block := range s.importBlocks() {
+	for _, block := range s.blocks {
 		if config.NormalizeSkillRepository(block.Repository) != config.NormalizeSkillRepository(entry.Repository) {
 			continue
 		}

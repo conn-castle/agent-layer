@@ -191,10 +191,9 @@ func parse(data []byte, source string, instructions bool) (*File, error) {
 		return nil, fmt.Errorf("%w: %s: unsupported schema version %d (this Agent Layer supports %d through %d)", ErrMalformed, source, file.Version, firstReadableVersion, Version)
 	}
 	if file.Version < Version {
-		field := entryListField(instructions)
 		for i, entry := range file.Skills {
 			if entry.Publication != nil {
-				return nil, fmt.Errorf("%w: %s: %s[%d]: publication requires schema version %d", ErrMalformed, source, field, i, Version)
+				return nil, fmt.Errorf("%w: %s: %s[%d]: publication requires schema version %d", ErrMalformed, source, file.noun()+"s", i, Version)
 			}
 		}
 	}
@@ -212,8 +211,8 @@ func parse(data []byte, source string, instructions bool) (*File, error) {
 // comparisons. Anything that would make one of those unsafe or meaningless is
 // malformed state, so it fails loudly here instead of being trusted later.
 func validate(file *File, source string) error {
-	field := entryListField(file.instructions)
-	noun := entryNoun(file.instructions)
+	noun := file.noun()
+	field := noun + "s"
 	names := make(map[string]int, len(file.Skills))
 	pathsByRepository := make(map[string][]string, len(file.Skills))
 	for i, entry := range file.Skills {
@@ -648,7 +647,7 @@ func (f *File) Marshal() ([]byte, error) {
 	if document.Skills == nil {
 		document.Skills = []Entry{}
 	}
-	label := lockLabel(f.instructions)
+	label := f.noun() + " lock"
 	if err := validate(&document, label); err != nil {
 		return nil, err
 	}
@@ -666,25 +665,11 @@ func (f *File) Marshal() ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-func entryListField(instructions bool) string {
-	if instructions {
-		return "instructions"
-	}
-	return "skills"
-}
-
-func entryNoun(instructions bool) string {
-	if instructions {
+func (f *File) noun() string {
+	if f.instructions {
 		return "instruction"
 	}
 	return "skill"
-}
-
-func lockLabel(instructions bool) string {
-	if instructions {
-		return "instruction lock"
-	}
-	return "skill lock"
 }
 
 // Save writes the lock document to path atomically.

@@ -18,8 +18,8 @@ import (
 
 // Service performs skill import operations for one repository root or User Config directory.
 type Service struct {
-	root            string
-	scope           importScope
+	root string
+	importScope
 	sys             sync.System
 	deferProjection bool
 	// newRunner is injected so tests can exercise reporting without git. It
@@ -39,27 +39,19 @@ func New(root string) *Service {
 	return &Service{root: root, sys: sync.RealSystem{}, newRunner: gitrepo.NewRunner, newTransaction: newTransaction}
 }
 
-// NewInstructions uses the same lifecycle with regular Markdown file nodes.
-func NewInstructions(root string) *Service {
+// newSourceOnly commits imports for a caller that owns the final project sync.
+func newSourceOnly(root string, instructions bool) *Service {
 	s := New(root)
-	s.scope.instructions = true
+	s.instructions = instructions
+	s.deferProjection = true
 	return s
 }
 
 // NewUserConfig returns a skills or instructions service bound to a
 // machine-level User Config directory.
 func NewUserConfig(dir string, instructions bool) *Service {
-	s := New(dir)
-	s.scope = importScope{instructions: instructions, userConfig: true}
-	s.deferProjection = true
-	return s
-}
-
-// newSourceOnly commits imports for an internal caller that owns final sync.
-func newSourceOnly(root string, instructions bool) *Service {
-	s := New(root)
-	s.scope.instructions = instructions
-	s.deferProjection = true
+	s := newSourceOnly(dir, instructions)
+	s.userConfig = true
 	return s
 }
 
@@ -79,8 +71,9 @@ type blockContext struct {
 // before fn runs.
 func (s *Service) withLockedState(ctx context.Context, fn func(st *state) error) error {
 	root := s.root
+	paths := config.DefaultPaths(root)
 	lock := projectlock.WithContext
-	if s.scope.userConfig {
+	if s.userConfig {
 		resolved, dirExists, err := config.ResolveUserConfigDir(root)
 		if err != nil {
 			return err
@@ -94,19 +87,19 @@ func (s *Service) withLockedState(ctx context.Context, fn func(st *state) error)
 			return fmt.Errorf("user config is not initialized at %s (run 'al init --user-config' first)", config.UserPaths(root).ConfigPath)
 		}
 		root = resolved
+		paths = config.UserPaths(root)
 		lock = projectlock.WithDirContext
 	}
-	paths := s.scope.paths(root)
 	return lock(ctx, s.sys, root, func() error {
 		if err := skilljournal.RecoverBothInDir(paths.BaseDir); err != nil {
 			return err
 		}
-		if s.scope.instructions {
+		if s.instructions {
 			if err := config.ValidateInstructionRootsWithPathsFS(os.DirFS(root), root, paths); err != nil {
 				return err
 			}
 		}
-		st, err := loadStateForScope(root, s.scope, stateView{})
+		st, err := s.loadState(paths, stateView{})
 		if err != nil {
 			return err
 		}
@@ -120,7 +113,7 @@ func (s *Service) withLockedState(ctx context.Context, fn func(st *state) error)
 // withLockedReport runs fn under withLockedState and returns the sorted report
 // it filled, alongside any error.
 func (s *Service) withLockedReport(ctx context.Context, fn func(st *state, report *Report) error) (*Report, error) {
-	report := &Report{instructions: s.scope.instructions}
+	report := &Report{instructions: s.instructions}
 	err := s.withLockedState(ctx, func(st *state) error {
 		return fn(st, report)
 	})
@@ -262,10 +255,10 @@ func retire(st *state, txn *transaction, entry skilllock.Entry, report *Report) 
 		result.Outcome = OutcomeRetired
 	default:
 		result.Outcome = OutcomeFailed
-		if st.scope.instructions || templates.IsRetiredSkill(entry.Name) {
+		if st.instructions || templates.IsRetiredSkill(entry.Name) {
 			result.Err = fmt.Errorf("%s has local modifications blocking removal; use %s %s and explicitly %s %s before %s %s %s", st.displayPath(observed.Dir), st.commandHint("diff"), entry.Name, st.commandHint("reset"), entry.Name, st.commandHint("remove"), entry.Repository, entry.Selector)
 		} else {
-			result.Err = fmt.Errorf("%s is no longer selected but has local changes; move it into %s to adopt it as user-managed, or delete it explicitly", st.displayPath(observed.Dir), st.displayPath(st.localDir()))
+			result.Err = fmt.Errorf("%s is no longer selected but has local changes; move it into %s to adopt it as user-managed, or delete it explicitly", st.displayPath(observed.Dir), st.displayPath(st.paths.SkillsDir))
 		}
 
 	}
@@ -289,7 +282,7 @@ func effectiveLocal(st *state, txn *transaction, name string) localSkill {
 // displayPath formats path for diagnostics and conflict guidance: full path in
 // user-config mode (since commands run from any cwd) and root-relative in projects.
 func (st *state) displayPath(path string) string {
-	if st.scope.userConfig {
+	if st.userConfig {
 		return filepath.Clean(path)
 	}
 	return relativeTo(st.paths.Root, path)
@@ -309,4 +302,14 @@ func relativeTo(root string, path string) string {
 func blockedByUserSkill(st *state, name string) (string, bool) {
 	dir, ok := st.userSkills[collisionName(name)]
 	return dir, ok
+}
+
+// NewInstructions uses the same lifecycle with regular Markdown file nodes.
+func NewInstructions(root string) *Service { s := New(root); s.instructions = true; return s }
+
+func importKind(instructions bool) string {
+	if instructions {
+		return "instructions"
+	}
+	return "skills"
 }

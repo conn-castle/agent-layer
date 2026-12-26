@@ -96,12 +96,12 @@ func planAdd(st *state, opts AddOptions) (addPlan, error) {
 	if len(opts.Selectors) == 0 {
 		return addPlan{}, fmt.Errorf("at least one selector is required")
 	}
-	if st.scope.instructions && (len(opts.Selectors) != 1 || opts.Order == nil) {
+	if st.instructions && (len(opts.Selectors) != 1 || opts.Order == nil) {
 		return addPlan{}, fmt.Errorf("instructions add requires one exact Markdown selector and --order")
 	}
 	for _, selector := range opts.Selectors {
 		var err error
-		if st.scope.instructions {
+		if st.instructions {
 			err = config.ValidateInstructionSelector(selector)
 		} else {
 			err = config.ValidateSkillSelectorPath(config.SkillExclusionPath(selector))
@@ -111,12 +111,12 @@ func planAdd(st *state, opts AddOptions) (addPlan, error) {
 		}
 	}
 
-	requested := opts.importBlock(st.scope.instructions)
+	requested := opts.importBlock(st.instructions)
 	identity := requested.Identity()
-	existing, existingIndex, hasExisting := findBlockByIdentity(st.importBlocks(), identity)
+	existing, existingIndex, hasExisting := findBlockByIdentity(st.blocks, identity)
 	var nextConfig string
 	var err error
-	if st.scope.instructions {
+	if st.instructions {
 		nextConfig, err = instructionAddConfig(st, opts, requested)
 	} else {
 		if !hasExisting && !hasPositiveSelector(opts.Selectors) {
@@ -138,11 +138,11 @@ func planAdd(st *state, opts AddOptions) (addPlan, error) {
 	if err != nil {
 		return addPlan{}, err
 	}
-	proposed, err := st.scope.parseConfig([]byte(nextConfig), st.paths.ConfigPath)
+	proposed, err := parseStateConfig([]byte(nextConfig), st.paths.ConfigPath, st.userConfig)
 	if err != nil {
 		return addPlan{}, err
 	}
-	block, blockIndex, ok := findBlockByIdentity(st.scope.importBlocks(proposed), identity)
+	block, blockIndex, ok := findBlockByIdentity(proposed.ImportBlocks(st.instructions), identity)
 	if !ok {
 		return addPlan{}, fmt.Errorf("the updated configuration does not contain the expected import block")
 	}
@@ -185,7 +185,7 @@ func (s *Service) removeLocked(ctx context.Context, st *state, repository string
 	}
 	block, blockIndex, ok := st.blockForSelector(repository, selector)
 	if !ok {
-		return fmt.Errorf("no configured %s.imports block declares selector %q for %s", st.scope.kind(), selector, config.NormalizeSkillRepository(repository))
+		return fmt.Errorf("no configured %s.imports block declares selector %q for %s", importKind(st.instructions), selector, config.NormalizeSkillRepository(repository))
 	}
 
 	return s.removeSelectorsLocked(ctx, st, block, blockIndex, []string{selector}, report)
@@ -219,7 +219,7 @@ func (s *Service) removeSelectorsLocked(ctx context.Context, st *state, block co
 
 	var nextConfig string
 	var err error
-	if st.scope.instructions {
+	if st.instructions {
 		nextConfig, err = config.SetInstructionImport(st.configRaw, block, nil, true)
 	} else {
 		nextConfig, err = config.SetSkillImportSelectors(st.configRaw, block.Identity(), remaining)
@@ -227,7 +227,7 @@ func (s *Service) removeSelectorsLocked(ctx context.Context, st *state, block co
 	if err != nil {
 		return err
 	}
-	proposed, err := st.scope.parseConfig([]byte(nextConfig), st.paths.ConfigPath)
+	proposed, err := parseStateConfig([]byte(nextConfig), st.paths.ConfigPath, st.userConfig)
 	if err != nil {
 		return err
 	}
@@ -243,9 +243,9 @@ func (s *Service) removeSelectorsLocked(ctx context.Context, st *state, block co
 		return s.commitSelectorEdit(txn, report)
 	}
 
-	nextBlock, _, ok := findBlockByIdentity(st.scope.importBlocks(proposed), block.Identity())
+	nextBlock, _, ok := findBlockByIdentity(proposed.ImportBlocks(st.instructions), block.Identity())
 	if !ok {
-		return fmt.Errorf("the updated configuration does not contain the expected %s.imports block", st.scope.kind())
+		return fmt.Errorf("the updated configuration does not contain the expected %s.imports block", importKind(st.instructions))
 	}
 	return s.applySelectorEdit(ctx, st, txn, selectorEdit{
 		op:            selectorEditRemove,

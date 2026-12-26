@@ -65,7 +65,7 @@ func setImportSelectors(content string, identity SkillImportBlockIdentity, selec
 	if err := toml.Unmarshal([]byte(content), &cfg); err != nil {
 		return "", fmt.Errorf(messages.ConfigSkillImportsDocumentUnparsableFmt, err)
 	}
-	for _, imp := range importBlocks(cfg, table) {
+	for _, imp := range cfg.ImportBlocks(table != skillImportsTableName) {
 		if imp.Identity() == identity {
 			return "", fmt.Errorf("import requires its own [[%s]] header before editing", table)
 		}
@@ -93,8 +93,10 @@ func setImportSelectors(content string, identity SkillImportBlockIdentity, selec
 	return appendImportBlock(content, block), nil
 }
 
-func importBlocks(cfg Config, table string) []SkillImport {
-	if table == skillImportsTableName {
+// ImportBlocks returns the selected imports for read-only use. Instruction
+// blocks include the exact file selector in their identity.
+func (cfg *Config) ImportBlocks(instructions bool) []SkillImport {
+	if !instructions {
 		return cfg.Skills.Imports
 	}
 	imports := make([]SkillImport, 0, len(cfg.Instructions.Imports))
@@ -131,7 +133,7 @@ func findImportBlocks(lines []string, table string) ([]skillImportBlockSpan, err
 		if err := toml.Unmarshal([]byte(strings.Join(lines[span.start:span.end], "\n")), &cfg); err != nil {
 			return nil, fmt.Errorf(messages.ConfigSkillImportBlockUnparsableFmt, err)
 		}
-		imports := importBlocks(cfg, table)
+		imports := cfg.ImportBlocks(table != skillImportsTableName)
 		if len(imports) != 1 {
 			return nil, fmt.Errorf("expected one %s block, found %d", table, len(imports))
 		}

@@ -60,9 +60,9 @@ func (s *Service) Status() (*Status, error) {
 }
 
 func buildStatus(st *state) (*Status, error) {
-	status := &Status{instructions: st.scope.instructions}
+	status := &Status{instructions: st.instructions}
 
-	for _, block := range st.importBlocks() {
+	for _, block := range st.blocks {
 		repository := config.NormalizeSkillRepository(block.Repository)
 		for _, selector := range block.ExclusionSelectors() {
 			status.Exclusions = append(status.Exclusions, StatusExclusion{Repository: repository, Selector: selector})
@@ -139,7 +139,7 @@ func (s *Status) Render(all bool) string {
 	}
 
 	fmt.Fprintf(&builder, "imported %s: %d total, %d clean, %d modified, %d missing, %d invalid, %d collided, %d conflicted\n",
-		importScope{instructions: s.instructions}.kind(), len(s.Entries), counts[ConditionClean], counts[ConditionModified], counts[ConditionMissing],
+		importKind(s.instructions), len(s.Entries), counts[ConditionClean], counts[ConditionModified], counts[ConditionMissing],
 		counts[ConditionInvalid], counts[ConditionCollided], counts[ConditionConflicted])
 	fmt.Fprintf(&builder, "tracking: %d tracked, %d pinned, %d write-enabled\n", tracked, pinned, writeEnabled)
 	fmt.Fprintf(&builder, "configured exclusions: %d\n", len(s.Exclusions))

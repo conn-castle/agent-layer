@@ -101,7 +101,7 @@ func (s *Service) resolveDiffSide(ctx context.Context, runner *gitrepo.Runner, w
 		if err := source.Fetch(ctx, entry.Commit); err != nil {
 			return skilltree.Tree{}, err
 		}
-		return source.ReadNode(ctx, entry.Commit, entry.SelectedPath, st.scope.instructions)
+		return source.ReadNode(ctx, entry.Commit, entry.SelectedPath, st.instructions)
 	case diffSideUpstream:
 		block, index, configured := st.configuredBlockForEntry(entry)
 		if !configured {
@@ -162,7 +162,7 @@ func (s *Service) readLiveDestinationTree(ctx context.Context, runner *gitrepo.R
 	if err := destination.FetchCommit(ctx, destinationRef, head); err != nil {
 		return skilltree.Tree{}, err
 	}
-	return destination.ReadNode(ctx, head, entry.SelectedPath, st.scope.instructions)
+	return destination.ReadNode(ctx, head, entry.SelectedPath, st.instructions)
 }
 
 func liveDestinationBranch(ctx context.Context, destination *gitrepo.Destination, destinationRef gitrepo.Repository, block config.SkillImport) (string, error) {

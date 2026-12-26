@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func validEntry(name string) Entry {
@@ -706,73 +708,29 @@ func TestInstructionLockPreservesUnicodeRefs(t *testing.T) {
 
 func TestInstructionLockValidationReportsInstructionsField(t *testing.T) {
 	t.Parallel()
-	validInstruction := func(name, sel string) Entry {
-		entry := validEntry(name)
-		entry.Selector = sel
-		entry.SelectedPath = sel
-		return entry
-	}
-	marshalDoc := func(version int, entries ...Entry) []byte {
+	check := func(version int, want string, entries ...Entry) {
 		t.Helper()
-		data, err := json.Marshal(struct {
-			Version      int     `json:"version"`
-			Instructions []Entry `json:"instructions"`
-		}{Version: version, Instructions: entries})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
+		data, err := json.Marshal(map[string]any{"version": version, "instructions": entries})
+		require.NoError(t, err)
+		_, err = ParseInstructions(data, "instructions.lock.json")
+		require.ErrorIs(t, err, ErrMalformed)
+		require.ErrorContains(t, err, want)
+		require.NotContains(t, err.Error(), "skills[")
 	}
 
-	withPub := validInstruction("rules.md", "instructions/rules.md")
-	withPub.Publication = &Publication{Repository: withPub.Repository, Branch: "updates", Commit: withPub.Commit, TreeHash: withPub.TreeHash}
-	missingCommit := validInstruction("rules.md", "instructions/rules.md")
-	missingCommit.Commit = ""
+	entry := validEntry("rules.md")
+	other := entry
+	other.Selector, other.SelectedPath = "other/rules.md", "other/rules.md"
+	check(Version, `instructions[1]: instruction name "rules.md" is already recorded by instructions[0]`, entry, other)
+	other.Publication = &Publication{Repository: other.Repository, Branch: "updates", Commit: other.Commit, TreeHash: other.TreeHash}
+	check(1, "instructions[0]: publication requires schema version 2", other)
+	entry.Commit = ""
+	check(Version, "instructions[0]: commit is required", entry)
 
-	tests := []struct {
-		name string
-		data []byte
-		want string
-	}{
-		{
-			name: "version 1 with publication",
-			data: marshalDoc(1, withPub),
-			want: "instructions[0]: publication requires schema version 2",
-		},
-		{
-			name: "missing commit",
-			data: marshalDoc(Version, missingCommit),
-			want: "instructions[0]: commit is required",
-		},
-		{
-			name: "duplicate instruction name",
-			data: marshalDoc(Version,
-				validInstruction("rules.md", "instructions/rules.md"),
-				validInstruction("rules.md", "other/rules.md"),
-			),
-			want: `instructions[1]: instruction name "rules.md" is already recorded by instructions[0]`,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			_, err := ParseInstructions(tt.data, "instructions.lock.json")
-			if !errors.Is(err, ErrMalformed) {
-				t.Fatalf("error = %v, want ErrMalformed", err)
-			}
-			if !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("error = %q, want %q", err.Error(), tt.want)
-			}
-			if strings.Contains(err.Error(), "skills[") {
-				t.Fatalf("instruction lock error misreported skills index: %q", err.Error())
-			}
-		})
-	}
-
-	invalidFile := NewInstructions()
-	invalidFile.Upsert(missingCommit)
-	_, err := invalidFile.Marshal()
-	if !errors.Is(err, ErrMalformed) || !strings.Contains(err.Error(), "instruction lock: instructions[0]:") || strings.Contains(err.Error(), "skills[") {
-		t.Fatalf("Marshal invalid instruction lock error = %v", err)
-	}
+	file := NewInstructions()
+	file.Upsert(entry)
+	_, err := file.Marshal()
+	require.ErrorIs(t, err, ErrMalformed)
+	require.ErrorContains(t, err, "instruction lock: instructions[0]: commit is required")
+	require.NotContains(t, err.Error(), "skills[")
 }

@@ -207,11 +207,11 @@ func (r *Report) Render(operation string) string {
 	}
 	switch {
 	case r.Partial():
-		fmt.Fprintf(&builder, "%s partially succeeded: %d of %d %s completed\n", operation, r.Succeeded(), len(r.Skills), importScope{instructions: r.instructions}.kind())
+		fmt.Fprintf(&builder, "%s partially succeeded: %d of %d %s completed\n", operation, r.Succeeded(), len(r.Skills), importKind(r.instructions))
 	case r.Failed():
 		fmt.Fprintf(&builder, "%s failed\n", operation)
 	default:
-		fmt.Fprintf(&builder, "%s succeeded: %d %s\n", operation, len(r.Skills), importScope{instructions: r.instructions}.kind())
+		fmt.Fprintf(&builder, "%s succeeded: %d %s\n", operation, len(r.Skills), importKind(r.instructions))
 	}
 	return builder.String()
 }

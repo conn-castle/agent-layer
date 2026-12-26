@@ -418,31 +418,35 @@ workspace is reported as conflicted; --all includes that workspace path.`
 	SkillsDiffLong  = `Compare two live sides of one imported skill and print an ordinary Git unified
 diff.
 
-Supported sides are base (the locked source tree), local (the live imported
+` + diffSides + `
+An absent skill path on that branch is treated as an empty tree.`
+
+	diffSides = `Supported sides are base (the locked source tree), local (the live imported
 tree), upstream (the current configured source target), and destination (the
 current configured push destination tree). Defaults are local to upstream.
 Fetch runs only for sides that require it. Identical trees produce no output.
 For a pinned import, upstream is the current ref tip even though ordinary pull
 does not follow that tip until the configured ref changes.
 
-The destination side requires a writable import whose configured branch exists.
-An absent skill path on that branch is treated as an empty tree.`
+The destination side requires a writable import whose configured branch exists.`
 
 	SkillsDiffFromFlag = "Source side: base, local, upstream, or destination"
 	SkillsDiffToFlag   = "Destination side: base, local, upstream, or destination"
 
 	SkillsPullUse   = "pull"
 	SkillsPullShort = "Fetch and reconcile configured skill sources"
-	SkillsPullLong  = `Fetch every configured source, reconcile it with local content, update recorded
+	SkillsPullLong  = pullBehavior + `
+'al skills resolve'; it fails only that skill.
+
+'al skills pull' never commits or pushes upstream.`
+
+	pullBehavior = `Fetch every configured source, reconcile it with local content, update recorded
 state, and project the results.
 
 Tracked imports advance to current source targets. Pinned imports stay at
 their locked commits unless the configured ref itself changed. Local edits are
 merged against the locked upstream tree and are never overwritten. A conflict
-leaves a Git workspace under ` + projectpaths.Worktrees + `/skill-conflicts/<name>/ for
-'al skills resolve'; it fails only that skill.
-
-'al skills pull' never commits or pushes upstream.`
+leaves a Git workspace under ` + projectpaths.Worktrees + `/skill-conflicts/<name>/ for`
 
 	SkillsResolveUse   = "resolve <name>"
 	SkillsResolveShort = "Finish a conflicted skill pull or push"
@@ -479,15 +483,17 @@ prompts before discarding edits; pass --yes for non-interactive use.`
 	SkillsPushLong  = `Publish local imported-skill changes to each block's configured write
 destination.
 
-Blocks with write_policy = "none" (the default) are skipped. Changes for one
-destination repository and branch are committed and pushed together. Agent
-Layer never force-pushes, never generates a branch name, and never falls back
-to another destination or mode. A destination merge conflict leaves the same
-kind of Git workspace as pull; finish it with 'al skills resolve' and rerun
+` + pushBehavior + ` finish it with 'al skills resolve' and rerun
 push. The command prompts before publishing; pass --yes for non-interactive
 use.
 
 'al skills push' never pulls first.`
+
+	pushBehavior = `Blocks with write_policy = "none" (the default) are skipped. Changes for one
+destination repository and branch are committed and pushed together. Agent
+Layer never force-pushes, never generates a branch name, and never falls back
+to another destination or mode. A destination merge conflict leaves the same
+kind of Git workspace as pull;`
 
 	SkillsRefFlag            = "Source branch, tag, or commit (default: the repository's default branch)"
 	SkillsTrackingFlag       = "Tracking mode: tracked or pinned (default: tracked for branches, pinned for tags and commits)"
@@ -502,11 +508,11 @@ use.
 	SkillsResetConfirmFmt    = "Permanently discard local edits to imported skill %q?"
 	SkillsPushConfirm        = "Publish local changes to every configured writable skill destination?"
 
-	SkillsNonInteractiveRequiresYesFmt = "al skills %s requires --yes outside a terminal"
-	SkillsConfirmationDeclinedFmt      = "al skills %s confirmation declined"
+	ImportNonInteractiveRequiresYesFmt = "al %s %s requires --yes outside a terminal"
+	ImportConfirmationDeclinedFmt      = "al %s %s confirmation declined"
 
-	// SkillsOperationFailedFmt reports a failed or partially failed operation.
-	SkillsOperationFailedFmt = "al skills %s did not complete successfully"
+	// ImportOperationFailedFmt reports a failed or partially failed operation.
+	ImportOperationFailedFmt = "al %s %s did not complete successfully"
 )
 
 // Instruction import command messages.
@@ -525,40 +531,23 @@ const (
 	InstructionsRemoveShort = "Remove one configured instruction import"
 	InstructionsRemoveLong  = "Remove one exact instruction import and its order block. Local modifications block removal; inspect diff and explicitly reset first when needed. Local-only instructions remain untouched."
 
-	InstructionsStatusUse   = "status"
 	InstructionsStatusShort = "Report local imported-instruction state"
 	InstructionsStatusLong  = "Inspect instruction imports and conflicts offline, without fetching or changing files. --all includes clean imports."
 	InstructionsAllFlag     = "Expand the summary into one entry per resolved instruction"
 
-	InstructionsDiffUse   = "diff <name>"
 	InstructionsDiffShort = "Show a Git diff between two live instruction sides"
 	InstructionsDiffLong  = `Compare two live sides of one imported instruction and print an ordinary Git
 unified diff.
 
-Supported sides are base (the locked source tree), local (the live imported
-tree), upstream (the current configured source target), and destination (the
-current configured push destination tree). Defaults are local to upstream.
-Fetch runs only for sides that require it. Identical trees produce no output.
-For a pinned import, upstream is the current ref tip even though ordinary pull
-does not follow that tip until the configured ref changes.
-
-The destination side requires a writable import whose configured branch exists.
+` + diffSides + `
 An absent instruction path on that branch is treated as an empty tree.`
 
-	InstructionsPullUse   = "pull"
 	InstructionsPullShort = "Fetch and reconcile configured instruction sources"
-	InstructionsPullLong  = `Fetch every configured source, reconcile it with local content, update recorded
-state, and project the results.
-
-Tracked imports advance to current source targets. Pinned imports stay at
-their locked commits unless the configured ref itself changed. Local edits are
-merged against the locked upstream tree and are never overwritten. A conflict
-leaves a Git workspace under ` + projectpaths.Worktrees + `/skill-conflicts/<name>/ for
+	InstructionsPullLong  = pullBehavior + `
 'al instructions resolve'; it fails only that instruction.
 
 'al instructions pull' never commits or pushes upstream.`
 
-	InstructionsResolveUse   = "resolve <name>"
 	InstructionsResolveShort = "Finish a conflicted instruction pull or push"
 	InstructionsResolveLong  = `Apply the staged Git index of a conflict workspace left by a conflicted
 'al instructions pull' or 'al instructions push'.
@@ -576,7 +565,6 @@ moving the source lock; rerun 'al instructions push' afterwards. Successful
 resolve removes the workspace and projects the imported instruction. It does
 not fetch, prompt, commit, or push.`
 
-	InstructionsResetUse   = "reset <name>"
 	InstructionsResetShort = "Discard one imported instruction's local edits"
 	InstructionsResetLong  = `Permanently discard one imported instruction's local edits and replace its file
 and lock entry with the current configured upstream version.
@@ -588,16 +576,11 @@ this command. A pinned branch is deliberately repinned to its current resolved
 commit; ordinary pull leaves that new pin fixed. The command prompts before
 discarding edits; pass --yes for non-interactive use.`
 
-	InstructionsPushUse   = "push"
 	InstructionsPushShort = "Contribute local instruction changes to configured destinations"
 	InstructionsPushLong  = `Publish local imported-instruction changes to each block's configured write
 destination.
 
-Blocks with write_policy = "none" (the default) are skipped. Changes for one
-destination repository and branch are committed and pushed together. Agent
-Layer never force-pushes, never generates a branch name, and never falls back
-to another destination or mode. A destination merge conflict leaves the same
-kind of Git workspace as pull; finish it with 'al instructions resolve' and
+` + pushBehavior + ` finish it with 'al instructions resolve' and
 rerun push. The command prompts before publishing; pass --yes for
 non-interactive use.
 
@@ -607,10 +590,4 @@ non-interactive use.
 	InstructionsRemoveConfirmFmt = "Remove instruction %s from %s and update project configuration?"
 	InstructionsResetConfirmFmt  = "Permanently discard local edits to imported instruction %q?"
 	InstructionsPushConfirm      = "Publish local changes to every configured writable instruction destination?"
-
-	InstructionsNonInteractiveRequiresYesFmt = "al instructions %s requires --yes outside a terminal"
-	InstructionsConfirmationDeclinedFmt      = "al instructions %s confirmation declined"
-
-	// InstructionsOperationFailedFmt reports a failed or partially failed operation.
-	InstructionsOperationFailedFmt = "al instructions %s did not complete successfully"
 )

@@ -14,158 +14,23 @@ import (
 
 const instructionsCommandName = messages.InstructionsUse
 
-// importCommandSpec holds explicit per-scope CLI metadata for `al skills` and
-// `al instructions`.
-type importCommandSpec struct {
-	instructions bool
-	name         string
-	short        string
-	long         string
+type importCommand string
 
-	addUse        string
-	addShort      string
-	addLong       string
-	addArgs       cobra.PositionalArgs
-	addConfirmFmt string
-
-	removeUse        string
-	removeShort      string
-	removeLong       string
-	removeConfirmFmt string
-
-	statusUse     string
-	statusShort   string
-	statusLong    string
-	statusAllFlag string
-
-	diffUse   string
-	diffShort string
-	diffLong  string
-
-	pullUse   string
-	pullShort string
-	pullLong  string
-
-	resetUse        string
-	resetShort      string
-	resetLong       string
-	resetConfirmFmt string
-
-	resolveUse   string
-	resolveShort string
-	resolveLong  string
-
-	pushUse     string
-	pushShort   string
-	pushLong    string
-	pushConfirm string
-
-	nonInteractiveRequiresYesFmt string
-	confirmationDeclinedFmt      string
-	operationFailedFmt           string
-}
-
-var skillsCommandSpec = importCommandSpec{
-	name:                         messages.SkillsUse,
-	short:                        messages.SkillsShort,
-	long:                         messages.SkillsLong,
-	addUse:                       messages.SkillsAddUse,
-	addShort:                     messages.SkillsAddShort,
-	addLong:                      messages.SkillsAddLong,
-	addArgs:                      cobra.MinimumNArgs(2),
-	addConfirmFmt:                messages.SkillsAddConfirmFmt,
-	removeUse:                    messages.SkillsRemoveUse,
-	removeShort:                  messages.SkillsRemoveShort,
-	removeLong:                   messages.SkillsRemoveLong,
-	removeConfirmFmt:             messages.SkillsRemoveConfirmFmt,
-	statusUse:                    messages.SkillsStatusUse,
-	statusShort:                  messages.SkillsStatusShort,
-	statusLong:                   messages.SkillsStatusLong,
-	statusAllFlag:                messages.SkillsAllFlag,
-	diffUse:                      messages.SkillsDiffUse,
-	diffShort:                    messages.SkillsDiffShort,
-	diffLong:                     messages.SkillsDiffLong,
-	pullUse:                      messages.SkillsPullUse,
-	pullShort:                    messages.SkillsPullShort,
-	pullLong:                     messages.SkillsPullLong,
-	resetUse:                     messages.SkillsResetUse,
-	resetShort:                   messages.SkillsResetShort,
-	resetLong:                    messages.SkillsResetLong,
-	resetConfirmFmt:              messages.SkillsResetConfirmFmt,
-	resolveUse:                   messages.SkillsResolveUse,
-	resolveShort:                 messages.SkillsResolveShort,
-	resolveLong:                  messages.SkillsResolveLong,
-	pushUse:                      messages.SkillsPushUse,
-	pushShort:                    messages.SkillsPushShort,
-	pushLong:                     messages.SkillsPushLong,
-	pushConfirm:                  messages.SkillsPushConfirm,
-	nonInteractiveRequiresYesFmt: messages.SkillsNonInteractiveRequiresYesFmt,
-	confirmationDeclinedFmt:      messages.SkillsConfirmationDeclinedFmt,
-	operationFailedFmt:           messages.SkillsOperationFailedFmt,
-}
-
-var instructionsCommandSpec = importCommandSpec{
-	instructions:                 true,
-	name:                         messages.InstructionsUse,
-	short:                        messages.InstructionsShort,
-	long:                         messages.InstructionsLong,
-	addUse:                       messages.InstructionsAddUse,
-	addShort:                     messages.InstructionsAddShort,
-	addLong:                      messages.InstructionsAddLong,
-	addArgs:                      cobra.ExactArgs(2),
-	addConfirmFmt:                messages.InstructionsAddConfirmFmt,
-	removeUse:                    messages.InstructionsRemoveUse,
-	removeShort:                  messages.InstructionsRemoveShort,
-	removeLong:                   messages.InstructionsRemoveLong,
-	removeConfirmFmt:             messages.InstructionsRemoveConfirmFmt,
-	statusUse:                    messages.InstructionsStatusUse,
-	statusShort:                  messages.InstructionsStatusShort,
-	statusLong:                   messages.InstructionsStatusLong,
-	statusAllFlag:                messages.InstructionsAllFlag,
-	diffUse:                      messages.InstructionsDiffUse,
-	diffShort:                    messages.InstructionsDiffShort,
-	diffLong:                     messages.InstructionsDiffLong,
-	pullUse:                      messages.InstructionsPullUse,
-	pullShort:                    messages.InstructionsPullShort,
-	pullLong:                     messages.InstructionsPullLong,
-	resetUse:                     messages.InstructionsResetUse,
-	resetShort:                   messages.InstructionsResetShort,
-	resetLong:                    messages.InstructionsResetLong,
-	resetConfirmFmt:              messages.InstructionsResetConfirmFmt,
-	resolveUse:                   messages.InstructionsResolveUse,
-	resolveShort:                 messages.InstructionsResolveShort,
-	resolveLong:                  messages.InstructionsResolveLong,
-	pushUse:                      messages.InstructionsPushUse,
-	pushShort:                    messages.InstructionsPushShort,
-	pushLong:                     messages.InstructionsPushLong,
-	pushConfirm:                  messages.InstructionsPushConfirm,
-	nonInteractiveRequiresYesFmt: messages.InstructionsNonInteractiveRequiresYesFmt,
-	confirmationDeclinedFmt:      messages.InstructionsConfirmationDeclinedFmt,
-	operationFailedFmt:           messages.InstructionsOperationFailedFmt,
-}
-
-func (spec importCommandSpec) newService(root string) *skillimport.Service {
-	if spec.instructions {
-		return skillimport.NewInstructions(root)
+func (kind importCommand) text(skills, instructions string) string {
+	if kind == instructionsCommandName {
+		return instructions
 	}
-	return skillimport.New(root)
+	return skills
 }
 
-func (spec importCommandSpec) newUserConfigService(dir string) *skillimport.Service {
-	return skillimport.NewUserConfig(dir, spec.instructions)
-}
+func newSkillsCmd() *cobra.Command       { return newImportCmd(commandSkills) }
+func newInstructionsCmd() *cobra.Command { return newImportCmd(instructionsCommandName) }
 
-// newSkillsCmd builds the `al skills` command family.
-func newSkillsCmd() *cobra.Command { return newImportCmd(skillsCommandSpec) }
-
-// newInstructionsCmd builds the `al instructions` command family.
-func newInstructionsCmd() *cobra.Command { return newImportCmd(instructionsCommandSpec) }
-
-func newImportCmd(spec importCommandSpec) *cobra.Command {
+func newImportCmd(kind importCommand) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   spec.name,
-		Short: spec.short,
-		Long:  spec.long,
+		Use:   string(kind),
+		Short: kind.text(messages.SkillsShort, messages.InstructionsShort),
+		Long:  kind.text(messages.SkillsLong, messages.InstructionsLong),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
@@ -173,28 +38,28 @@ func newImportCmd(spec importCommandSpec) *cobra.Command {
 	}
 	cmd.PersistentFlags().Bool("user-config", false, messages.SkillsUserConfigFlag)
 	cmd.AddCommand(
-		newImportAddCmd(spec),
-		newImportRemoveCmd(spec),
-		newImportStatusCmd(spec),
-		newImportDiffCmd(spec),
-		newImportPullCmd(spec),
-		newImportResetCmd(spec),
-		newImportResolveCmd(spec),
-		newImportPushCmd(spec),
+		newImportAddCmd(kind),
+		newImportRemoveCmd(kind),
+		newImportStatusCmd(kind),
+		newImportDiffCmd(kind),
+		newImportPullCmd(kind),
+		newImportResetCmd(kind),
+		newImportResolveCmd(kind),
+		newImportPushCmd(kind),
 	)
 	return cmd
 }
 
-func newImportDiffCmd(spec importCommandSpec) *cobra.Command {
+func newImportDiffCmd(kind importCommand) *cobra.Command {
 	var from string
 	var to string
 	cmd := &cobra.Command{
-		Use:   spec.diffUse,
-		Short: spec.diffShort,
-		Long:  spec.diffLong,
+		Use:   messages.SkillsDiffUse,
+		Short: kind.text(messages.SkillsDiffShort, messages.InstructionsDiffShort),
+		Long:  kind.text(messages.SkillsDiffLong, messages.InstructionsDiffLong),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, spec, "diff", false)
+			svc, err := resolveImportService(cmd, "diff", false)
 			if err != nil {
 				return err
 			}
@@ -211,71 +76,74 @@ func newImportDiffCmd(spec importCommandSpec) *cobra.Command {
 	return cmd
 }
 
-func newImportResolveCmd(spec importCommandSpec) *cobra.Command {
+func newImportResolveCmd(kind importCommand) *cobra.Command {
 	return &cobra.Command{
-		Use:   spec.resolveUse,
-		Short: spec.resolveShort,
-		Long:  spec.resolveLong,
+		Use:   messages.SkillsResolveUse,
+		Short: kind.text(messages.SkillsResolveShort, messages.InstructionsResolveShort),
+		Long:  kind.text(messages.SkillsResolveLong, messages.InstructionsResolveLong),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, spec, "resolve", true)
+			svc, err := resolveImportService(cmd, "resolve", true)
 			if err != nil {
 				return err
 			}
 			report, err := svc.Resolve(cmd.Context(), args[0])
-			return finishSkillsOperation(cmd, spec, "resolve", report, err)
+			return finishSkillsOperation(cmd, "resolve", report, err)
 		},
 	}
 }
 
-func newImportResetCmd(spec importCommandSpec) *cobra.Command {
+func newImportResetCmd(kind importCommand) *cobra.Command {
 	var yes bool
+	promptFmt := kind.text(messages.SkillsResetConfirmFmt, messages.InstructionsResetConfirmFmt)
 	cmd := &cobra.Command{
-		Use:   spec.resetUse,
-		Short: spec.resetShort,
-		Long:  spec.resetLong,
+		Use:   messages.SkillsResetUse,
+		Short: kind.text(messages.SkillsResetShort, messages.InstructionsResetShort),
+		Long:  kind.text(messages.SkillsResetLong, messages.InstructionsResetLong),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, spec, "reset", true)
+			svc, err := resolveImportService(cmd, "reset", true)
 			if err != nil {
 				return err
 			}
-			if err := confirmSkillsMutation(cmd, spec, "reset", fmt.Sprintf(spec.resetConfirmFmt, args[0]), yes); err != nil {
+			if err := confirmSkillsMutation(cmd, "reset", fmt.Sprintf(promptFmt, args[0]), yes); err != nil {
 				return err
 			}
 			report, err := svc.Reset(cmd.Context(), args[0])
-			return finishSkillsOperation(cmd, spec, "reset", report, err)
+			return finishSkillsOperation(cmd, "reset", report, err)
 		},
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, messages.SkillsYesFlag)
 	return cmd
 }
 
-func newImportAddCmd(spec importCommandSpec) *cobra.Command {
+func newImportAddCmd(kind importCommand) *cobra.Command {
 	var opts skillimport.AddOptions
 	var yes bool
+	promptFmt := kind.text(messages.SkillsAddConfirmFmt, messages.InstructionsAddConfirmFmt)
 	cmd := &cobra.Command{
-		Use:   spec.addUse,
-		Short: spec.addShort,
-		Long:  spec.addLong,
-		Args:  spec.addArgs,
+		Use:   kind.text(messages.SkillsAddUse, messages.InstructionsAddUse),
+		Short: kind.text(messages.SkillsAddShort, messages.InstructionsAddShort),
+		Long:  kind.text(messages.SkillsAddLong, messages.InstructionsAddLong),
+		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, spec, "add", true)
+			svc, err := resolveImportService(cmd, "add", true)
 			if err != nil {
 				return err
 			}
-			if err := confirmSkillsMutation(cmd, spec, "add", fmt.Sprintf(spec.addConfirmFmt, strings.Join(args[1:], ", "), args[0]), yes); err != nil {
+			if err := confirmSkillsMutation(cmd, "add", fmt.Sprintf(promptFmt, strings.Join(args[1:], ", "), args[0]), yes); err != nil {
 				return err
 			}
 			opts.Repository = args[0]
 			opts.Selectors = args[1:]
-			if spec.instructions {
-				order, _ := cmd.Flags().GetInt("order")
-				opts.Order = &order
-			}
 			report, err := svc.Add(cmd.Context(), opts)
-			return finishSkillsOperation(cmd, spec, "add", report, err)
+			return finishSkillsOperation(cmd, "add", report, err)
 		},
+	}
+	if kind == instructionsCommandName {
+		cmd.Args = cobra.ExactArgs(2)
+		opts.Order = cmd.Flags().Int("order", 0, messages.InstructionsOrderFlag)
+		_ = cmd.MarkFlagRequired("order")
 	}
 	cmd.Flags().StringVar(&opts.Ref, "ref", "", messages.SkillsRefFlag)
 	cmd.Flags().StringVar(&opts.Tracking, "tracking", "", messages.SkillsTrackingFlag)
@@ -283,44 +151,41 @@ func newImportAddCmd(spec importCommandSpec) *cobra.Command {
 	cmd.Flags().StringVar(&opts.PushRepository, "push-repository", "", messages.SkillsPushRepositoryFlag)
 	cmd.Flags().StringVar(&opts.PushBranch, "push-branch", "", messages.SkillsPushBranchFlag)
 	cmd.Flags().BoolVar(&yes, "yes", false, messages.SkillsYesFlag)
-	if spec.instructions {
-		cmd.Flags().Int("order", 0, messages.InstructionsOrderFlag)
-		_ = cmd.MarkFlagRequired("order")
-	}
 	return cmd
 }
 
-func newImportRemoveCmd(spec importCommandSpec) *cobra.Command {
+func newImportRemoveCmd(kind importCommand) *cobra.Command {
 	var yes bool
+	promptFmt := kind.text(messages.SkillsRemoveConfirmFmt, messages.InstructionsRemoveConfirmFmt)
 	cmd := &cobra.Command{
-		Use:   spec.removeUse,
-		Short: spec.removeShort,
-		Long:  spec.removeLong,
+		Use:   kind.text(messages.SkillsRemoveUse, messages.InstructionsRemoveUse),
+		Short: kind.text(messages.SkillsRemoveShort, messages.InstructionsRemoveShort),
+		Long:  kind.text(messages.SkillsRemoveLong, messages.InstructionsRemoveLong),
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, spec, "remove", true)
+			svc, err := resolveImportService(cmd, "remove", true)
 			if err != nil {
 				return err
 			}
-			if err := confirmSkillsMutation(cmd, spec, "remove", fmt.Sprintf(spec.removeConfirmFmt, args[1], args[0]), yes); err != nil {
+			if err := confirmSkillsMutation(cmd, "remove", fmt.Sprintf(promptFmt, args[1], args[0]), yes); err != nil {
 				return err
 			}
 			report, err := svc.Remove(cmd.Context(), args[0], args[1])
-			return finishSkillsOperation(cmd, spec, "remove", report, err)
+			return finishSkillsOperation(cmd, "remove", report, err)
 		},
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, messages.SkillsYesFlag)
 	return cmd
 }
 
-func newImportStatusCmd(spec importCommandSpec) *cobra.Command {
+func newImportStatusCmd(kind importCommand) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   spec.statusUse,
-		Short: spec.statusShort,
-		Long:  spec.statusLong,
+		Use:   messages.SkillsStatusUse,
+		Short: kind.text(messages.SkillsStatusShort, messages.InstructionsStatusShort),
+		Long:  kind.text(messages.SkillsStatusLong, messages.InstructionsStatusLong),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, spec, "status", false)
+			svc, err := resolveImportService(cmd, "status", false)
 			if err != nil {
 				return err
 			}
@@ -333,86 +198,87 @@ func newImportStatusCmd(spec importCommandSpec) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().Bool("all", false, spec.statusAllFlag)
+	cmd.Flags().Bool("all", false, kind.text(messages.SkillsAllFlag, messages.InstructionsAllFlag))
 	return cmd
 }
 
-func newImportPullCmd(spec importCommandSpec) *cobra.Command {
+func newImportPullCmd(kind importCommand) *cobra.Command {
 	return &cobra.Command{
-		Use:   spec.pullUse,
-		Short: spec.pullShort,
-		Long:  spec.pullLong,
+		Use:   messages.SkillsPullUse,
+		Short: kind.text(messages.SkillsPullShort, messages.InstructionsPullShort),
+		Long:  kind.text(messages.SkillsPullLong, messages.InstructionsPullLong),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, spec, "pull", true)
+			svc, err := resolveImportService(cmd, "pull", true)
 			if err != nil {
 				return err
 			}
 			report, err := svc.Pull(cmd.Context())
-			return finishSkillsOperation(cmd, spec, "pull", report, err)
+			return finishSkillsOperation(cmd, "pull", report, err)
 		},
 	}
 }
 
-func newImportPushCmd(spec importCommandSpec) *cobra.Command {
+func newImportPushCmd(kind importCommand) *cobra.Command {
 	var yes bool
+	prompt := kind.text(messages.SkillsPushConfirm, messages.InstructionsPushConfirm)
 	cmd := &cobra.Command{
-		Use:   spec.pushUse,
-		Short: spec.pushShort,
-		Long:  spec.pushLong,
+		Use:   messages.SkillsPushUse,
+		Short: kind.text(messages.SkillsPushShort, messages.InstructionsPushShort),
+		Long:  kind.text(messages.SkillsPushLong, messages.InstructionsPushLong),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, spec, "push", true)
+			svc, err := resolveImportService(cmd, "push", true)
 			if err != nil {
 				return err
 			}
-			if err := confirmSkillsMutation(cmd, spec, "push", spec.pushConfirm, yes); err != nil {
+			if err := confirmSkillsMutation(cmd, "push", prompt, yes); err != nil {
 				return err
 			}
 			report, err := svc.Push(cmd.Context())
-			return finishSkillsOperation(cmd, spec, "push", report, err)
+			return finishSkillsOperation(cmd, "push", report, err)
 		},
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, messages.SkillsYesFlag)
 	return cmd
 }
 
-func resolveImportService(cmd *cobra.Command, spec importCommandSpec, operation string, mutating bool) (*skillimport.Service, error) {
+func resolveImportService(cmd *cobra.Command, operation string, mutating bool) (*skillimport.Service, error) {
 	if isUserConfigCommand(cmd) {
 		userDir, err := config.UserConfigDir()
 		if err != nil {
 			return nil, err
 		}
-		return spec.newUserConfigService(userDir), nil
+		return skillimport.NewUserConfig(userDir, isInstructionsCommand(cmd)), nil
 	}
 	roots, err := resolveProjectRoots()
 	if err != nil {
 		return nil, err
 	}
 	if mutating {
-		if err := refuseLinkedWorktreeMutation(spec.name+" "+operation, roots); err != nil {
+		if err := refuseLinkedWorktreeMutation(importCommandName(cmd)+" "+operation, roots); err != nil {
 			return nil, err
 		}
 	}
-	return spec.newService(roots.ConfigRoot), nil
+	return importService(cmd, roots.ConfigRoot), nil
 }
 
 // confirmSkillsMutation protects persistent configuration changes, destructive
 // imported-skill replacement, and remote publication. Interactive calls use a
 // default-no prompt; automation must opt in explicitly with --yes.
-func confirmSkillsMutation(cmd *cobra.Command, spec importCommandSpec, operation string, prompt string, yes bool) error {
+func confirmSkillsMutation(cmd *cobra.Command, operation string, prompt string, yes bool) error {
 	if yes {
 		return nil
 	}
 	if !isTerminal() {
-		return fmt.Errorf("%s", fmt.Sprintf(spec.nonInteractiveRequiresYesFmt, operation))
+		return fmt.Errorf(messages.ImportNonInteractiveRequiresYesFmt, importCommandName(cmd), operation)
 	}
 	confirmed, err := promptYesNo(newCommandPromptReader(cmd), cmd.OutOrStdout(), prompt, false)
 	if err != nil {
-		return fmt.Errorf("read al %s %s confirmation: %w", spec.name, operation, err)
+		return fmt.Errorf("read al %s %s confirmation: %w", importCommandName(cmd), operation, err)
 	}
 	if !confirmed {
-		return fmt.Errorf(spec.confirmationDeclinedFmt, operation)
+		return fmt.Errorf(messages.ImportConfirmationDeclinedFmt, importCommandName(cmd), operation)
 	}
 	return nil
 }
@@ -424,8 +290,8 @@ func confirmSkillsMutation(cmd *cobra.Command, spec importCommandSpec, operation
 // ordinary error. Once per-skill results exist, the report is printed first so
 // the user sees every outcome, and the command exits nonzero without repeating
 // the report as an error message.
-func finishSkillsOperation(cmd *cobra.Command, spec importCommandSpec, operation string, report *skillimport.Report, err error) error {
-	opLabel := "al " + spec.name + " " + operation
+func finishSkillsOperation(cmd *cobra.Command, operation string, report *skillimport.Report, err error) error {
+	opLabel := "al " + importCommandName(cmd) + " " + operation
 	if isUserConfigCommand(cmd) {
 		opLabel += " --user-config"
 	}
@@ -437,7 +303,7 @@ func finishSkillsOperation(cmd *cobra.Command, spec importCommandSpec, operation
 			return err
 		}
 		if report.Failed() {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), spec.operationFailedFmt+"\n", operation)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), messages.ImportOperationFailedFmt+"\n", importCommandName(cmd), operation)
 			return &SilentExitError{Code: 1}
 		}
 		return nil
@@ -455,4 +321,25 @@ func finishSkillsOperation(cmd *cobra.Command, spec importCommandSpec, operation
 func isUserConfigCommand(cmd *cobra.Command) bool {
 	enabled, _ := cmd.Flags().GetBool("user-config")
 	return enabled
+}
+
+func isInstructionsCommand(cmd *cobra.Command) bool {
+	for c := cmd; c != nil; c = c.Parent() {
+		if c.Name() == instructionsCommandName {
+			return true
+		}
+	}
+	return false
+}
+func importCommandName(cmd *cobra.Command) string {
+	if isInstructionsCommand(cmd) {
+		return instructionsCommandName
+	}
+	return commandSkills
+}
+func importService(cmd *cobra.Command, root string) *skillimport.Service {
+	if isInstructionsCommand(cmd) {
+		return skillimport.NewInstructions(root)
+	}
+	return skillimport.New(root)
 }

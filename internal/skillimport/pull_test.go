@@ -1294,14 +1294,12 @@ func TestRetireUnconfiguredIgnoresRepositorySpelling(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := &config.Config{}
-			cfg.Skills.Imports = []config.SkillImport{{
-				Repository: canonical,
-				Selectors:  []string{"skills/alpha"},
-			}}
 			st := &state{
+				blocks: []config.SkillImport{{
+					Repository: canonical,
+					Selectors:  []string{"skills/alpha"},
+				}},
 				paths: config.DefaultPaths(t.TempDir()),
-				cfg:   cfg,
 				lock:  skilllock.New(),
 				local: map[string]localSkill{},
 			}
