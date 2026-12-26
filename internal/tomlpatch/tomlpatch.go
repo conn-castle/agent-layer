@@ -4,6 +4,7 @@ package tomlpatch
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -863,4 +864,182 @@ func assignmentKeyPath(clean string) ([]string, bool) {
 		return nil, false
 	}
 	return ParseKeyPath(strings.TrimSpace(left))
+}
+
+// EnsureSection returns the named section block, creating and recording an
+// empty section in document order when absent.
+func (d *Document) EnsureSection(name string) *Block {
+	if d.Sections == nil {
+		d.Sections = make(map[string]*Block)
+	}
+	if block, exists := d.Sections[name]; exists {
+		return block
+	}
+	block := &Block{Name: name, Lines: []string{"[" + name + "]"}}
+	d.Sections[name] = block
+	d.Order = append(d.Order, name)
+	return block
+}
+
+// Clone returns a deep copy of b, including its lines and nested sub-tables.
+func (b *Block) Clone() *Block {
+	if b == nil {
+		return nil
+	}
+	return &Block{
+		Name:      b.Name,
+		Lines:     CloneLines(b.Lines),
+		SubTables: CloneBlocks(b.SubTables),
+	}
+}
+
+// CloneBlocks returns deep copies of blocks.
+func CloneBlocks(blocks []*Block) []*Block {
+	if len(blocks) == 0 {
+		return nil
+	}
+	cloned := make([]*Block, 0, len(blocks))
+	for _, block := range blocks {
+		cloned = append(cloned, block.Clone())
+	}
+	return cloned
+}
+
+// RenderedLines returns b's lines followed by each nested sub-table's lines,
+// keeping an array element and its nested tables together as one unit.
+func (b *Block) RenderedLines() []string {
+	if b == nil {
+		return nil
+	}
+	if len(b.SubTables) == 0 {
+		return b.Lines
+	}
+	lines := CloneLines(b.Lines)
+	for _, subTable := range b.SubTables {
+		lines = append(lines, subTable.Lines...)
+	}
+	return lines
+}
+
+// HasActiveKey reports whether lines contains an uncommented assignment for key
+// outside multiline strings.
+func HasActiveKey(lines []string, key string) bool {
+	wantPath, ok := ParseKeyPath(key)
+	if !ok {
+		return false
+	}
+	found := false
+	WalkLinesOutsideMultiline(lines, func(_ int, line string, state StringState) LineWalkResult {
+		path, ok := AssignmentKeyPath(line, state)
+		if ok && slices.Equal(path, wantPath) {
+			found = true
+			return LineWalkResult{Stop: true}
+		}
+		return LineWalkResult{}
+	})
+	return found
+}
+
+// HasActiveSubKey reports whether lines contains an uncommented dotted key
+// assignment strictly beneath prefix outside multiline strings.
+func HasActiveSubKey(lines []string, prefix ...string) bool {
+	if len(prefix) == 0 {
+		return HasAnyActiveKey(lines)
+	}
+	found := false
+	WalkLinesOutsideMultiline(lines, func(_ int, line string, state StringState) LineWalkResult {
+		path, ok := AssignmentKeyPath(line, state)
+		if ok && len(path) > len(prefix) && PathHasPrefix(path, prefix) {
+			found = true
+			return LineWalkResult{Stop: true}
+		}
+		return LineWalkResult{}
+	})
+	return found
+}
+
+// HasAnyActiveKey reports whether lines contains any uncommented key assignment
+// outside multiline strings.
+func HasAnyActiveKey(lines []string) bool {
+	found := false
+	WalkLinesOutsideMultiline(lines, func(_ int, line string, state StringState) LineWalkResult {
+		if _, ok := AssignmentKeyPath(line, state); ok {
+			found = true
+			return LineWalkResult{Stop: true}
+		}
+		return LineWalkResult{}
+	})
+	return found
+}
+
+// StripLineComment returns line with any trailing TOML comment removed.
+func StripLineComment(line string) string {
+	commentPos, _ := ScanLineForComment(line, StateNone)
+	if commentPos < 0 {
+		return line
+	}
+	return line[:commentPos]
+}
+
+// PathHasPrefix reports whether path begins with all segments of prefix.
+func PathHasPrefix(path []string, prefix []string) bool {
+	if len(path) < len(prefix) {
+		return false
+	}
+	return slices.Equal(path[:len(prefix)], prefix)
+}
+
+// ValueAtPath walks nested map[string]any tables along path and returns the
+// value when present.
+func ValueAtPath(root map[string]any, path []string) (any, bool) {
+	var current any = root
+	for _, part := range path {
+		table, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		current, ok = table[part]
+		if !ok {
+			return nil, false
+		}
+	}
+	return current, true
+}
+
+// FormatInlineValue renders a Go value as a single-line TOML literal, including
+// arrays and inline tables with sorted keys.
+func FormatInlineValue(value any) string {
+	switch v := value.(type) {
+	case string:
+		return strconv.Quote(v)
+	case bool:
+		return strconv.FormatBool(v)
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case float64:
+		return fmt.Sprintf("%v", v)
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			parts = append(parts, FormatInlineValue(item))
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case []string:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			parts = append(parts, FormatInlineValue(item))
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case map[string]any:
+		keys := slices.Sorted(maps.Keys(v))
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			parts = append(parts, FormatKey(key)+" = "+FormatInlineValue(v[key]))
+		}
+		return "{ " + strings.Join(parts, ", ") + " }"
+	default:
+		return fmt.Sprintf("%v", v)
+	}
 }

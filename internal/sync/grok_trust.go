@@ -29,7 +29,6 @@ const grokClaudeAgentsCompatSection = `[compat.claude]
 agents = false
 `
 
-const grokCompatClaudeSection = "compat.claude"
 const grokCompatKeyCompat = "compat"
 const grokCompatKeyClaude = "claude"
 const grokCompatKeyAgents = "agents"
@@ -262,10 +261,7 @@ func writeGrokHomeClaudeCompat(sys System, root string) error {
 		return nil
 	}
 
-	updated, err := applyGrokClaudeAgentsCompat(string(existing))
-	if err != nil {
-		return fmt.Errorf(messages.SyncGrokHomeConfigParseFailedFmt, path, err)
-	}
+	updated := applyGrokClaudeAgentsCompat(string(existing))
 	if err := grokClaudeAgentsCompatApplied([]byte(updated)); err != nil {
 		return fmt.Errorf(messages.SyncGrokHomeConfigCompatFmt, path, err)
 	}
@@ -294,133 +290,11 @@ func grokClaudeAgentsCompatApplied(data []byte) error {
 	return nil
 }
 
-func applyGrokClaudeAgentsCompat(content string) (string, error) {
+func applyGrokClaudeAgentsCompat(content string) string {
 	if strings.TrimSpace(content) == "" {
-		return grokHomeClaudeCompatHeader + grokClaudeAgentsCompatSection, nil
+		return grokHomeClaudeCompatHeader + grokClaudeAgentsCompatSection
 	}
-
-	doc := tomlpatch.ParseDocument(content)
-	if block, ok := doc.Sections[grokCompatClaudeSection]; ok {
-		return applyGrokClaudeAgentsSection(content, block)
-	}
-
-	updated, handled, err := applyGrokClaudeAgentsParsed(content)
-	if err != nil {
-		return "", err
-	}
-	if handled {
-		return updated, nil
-	}
-
-	trimmed := strings.TrimRight(content, "\n")
-	return trimmed + "\n\n" + grokClaudeAgentsCompatSection, nil
-}
-
-func applyGrokClaudeAgentsSection(content string, block *tomlpatch.Block) (string, error) {
-	oldSection := strings.Join(block.Lines, "\n")
-	tomlpatch.SetKeyValue(block, nil, "agents", "false", "")
-	newSection := strings.Join(block.Lines, "\n")
-	if oldSection == newSection {
-		return content, nil
-	}
-	if !strings.Contains(content, oldSection) {
-		return "", fmt.Errorf("%s", messages.SyncGrokHomeConfigCompatUnapplied)
-	}
-	return strings.Replace(content, oldSection, newSection, 1), nil
-}
-
-// applyGrokClaudeAgentsParsed updates inline-table or dotted compat.claude
-// assignments. Appending [compat.claude] would redefine those paths.
-func applyGrokClaudeAgentsParsed(content string) (string, bool, error) {
-	var parsed map[string]any
-	if err := toml.Unmarshal([]byte(content), &parsed); err != nil {
-		return "", false, err
-	}
-	_, claudeExists := valueAtPath(parsed, []string{grokCompatKeyCompat, grokCompatKeyClaude})
-	compatVal, compatExists := valueAtPath(parsed, []string{grokCompatKeyCompat})
-	_, compatIsTable := compatVal.(map[string]any)
-	editor := newCodexTomlEditor(content)
-	compatInline := compatExists && compatIsTable && editor.rootInlineTableExists(grokCompatKeyCompat)
-	if !claudeExists && !compatInline {
-		return "", false, nil
-	}
-
-	path := []string{grokCompatKeyCompat, grokCompatKeyClaude, grokCompatKeyAgents}
-	if !mutateGrokInlineTablePrefix(editor, path, "false") {
-		if ranges := editor.rangesForExactPath(path); len(ranges) > 0 {
-			editor.replaceAssignmentValue(ranges, "false")
-		} else if !insertGrokClaudeAgentsAssignment(editor) {
-			return "", false, fmt.Errorf("%s", messages.SyncGrokHomeConfigCompatUnapplied)
-		}
-	}
-	return renderUpdatedTOML(editor.lines), true, nil
-}
-
-func mutateGrokInlineTablePrefix(editor *codexTomlEditor, path []string, literal string) bool {
-	var target assignmentInfo
-	found := false
-	editor.walkAssignments(func(info assignmentInfo) {
-		if len(info.fullPath) == 0 || len(info.fullPath) >= len(path) {
-			return
-		}
-		if !pathHasPrefix(path, info.fullPath) {
-			return
-		}
-		if found && len(info.fullPath) <= len(target.fullPath) {
-			return
-		}
-		target = info
-		found = true
-	})
-	if !found {
-		return false
-	}
-	return rewriteGrokInlineTableAssignment(editor, target, path[len(target.fullPath):], literal)
-}
-
-func rewriteGrokInlineTableAssignment(editor *codexTomlEditor, target assignmentInfo, rest []string, literal string) bool {
-	assignment := strings.Join(editor.lines[target.start:target.end+1], "\n")
-	var parsed map[string]any
-	if err := toml.Unmarshal([]byte(assignment), &parsed); err != nil {
-		return false
-	}
-	value, ok := valueAtPath(parsed, target.keyPath)
-	if !ok {
-		return false
-	}
-	table, ok := value.(map[string]any)
-	if !ok {
-		return false
-	}
-	setNestedValue(table, rest, literalValue{literal: literal})
-
-	editor.rewriteAssignment(target.start, target.end, formatInlineValue(table))
-	return true
-}
-
-func insertGrokClaudeAgentsAssignment(editor *codexTomlEditor) bool {
-	full := []string{grokCompatKeyCompat, grokCompatKeyClaude, grokCompatKeyAgents}
-	var last assignmentInfo
-	found := false
-	editor.walkAssignments(func(info assignmentInfo) {
-		if pathHasPrefix(info.fullPath, []string{grokCompatKeyCompat}) {
-			last = info
-			found = true
-		}
-	})
-	if !found || !pathHasPrefix(full, last.tablePath) {
-		return false
-	}
-	newLine := tomlpatch.FormatDottedKeyPath(full[len(last.tablePath):]) + " = false"
-	insertAt := last.end + 1
-	editor.lines = append(editor.lines[:insertAt], append([]string{newLine}, editor.lines[insertAt:]...)...)
-	return true
-}
-
-func renderUpdatedTOML(lines []string) string {
-	out := strings.Join(lines, "\n")
-	if !strings.HasSuffix(out, "\n") {
-		out += "\n"
-	}
-	return out
+	editor := tomlpatch.NewEditor(content)
+	editor.SetPathValue([]string{grokCompatKeyCompat, grokCompatKeyClaude, grokCompatKeyAgents}, false)
+	return editor.String()
 }

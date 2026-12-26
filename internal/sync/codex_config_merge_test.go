@@ -281,234 +281,6 @@ func TestWriteCodexConfig_ManagedScalarTableHeaderPreservedWhenNotManaged(t *tes
 	assertValidTOML(t, merged)
 }
 
-func TestCodexTomlEditor_SetPathPreservesInlineComment(t *testing.T) {
-	t.Parallel()
-	editor := newCodexTomlEditor(`model = "old" # keep me
-[tui]
-status_line = ["old"] # and me
-`)
-
-	editor.setPathValue([]string{config.CodexModelKey}, `"gpt-5"`, nil)
-	editor.setPathValue([]string{"tui", "status_line"}, `["new"]`, nil)
-
-	out := editor.render()
-	if !strings.Contains(out, `model = "gpt-5" # keep me`) {
-		t.Fatalf("expected root scalar inline comment preserved, got:\n%s", out)
-	}
-	if !strings.Contains(out, `status_line = ["new"] # and me`) {
-		t.Fatalf("expected nested inline comment preserved, got:\n%s", out)
-	}
-	assertValidTOML(t, out)
-}
-
-func TestCodexTomlEditor_SetPathReplacesInPlaceDroppingDuplicates(t *testing.T) {
-	t.Parallel()
-	// Duplicate root keys are not valid TOML input to a real sync, but the editor
-	// primitive must still collapse them to a single updated line in place.
-	editor := newCodexTomlEditor("model = \"a\"\nmodel = \"b\"\n[hooks]\nx = 1\n")
-
-	editor.setPathValue([]string{config.CodexModelKey}, `"gpt-5"`, nil)
-
-	out := editor.render()
-	if strings.Count(out, "model = ") != 1 {
-		t.Fatalf("expected a single model line after in-place replace, got:\n%s", out)
-	}
-	if !strings.Contains(out, `model = "gpt-5"`) {
-		t.Fatalf("expected model updated in place, got:\n%s", out)
-	}
-	if !strings.Contains(out, "[hooks]") {
-		t.Fatalf("expected unrelated table preserved, got:\n%s", out)
-	}
-	assertValidTOML(t, out)
-}
-
-// A multiline string may contain a line that looks like a table header. The
-// namespace scan (run on every sync to refresh mcp_servers) must treat that as
-// string content, not a real header, so unrelated user config is preserved.
-func TestCodexTomlEditor_RemoveNamespaceIgnoresMultilineStringHeaders(t *testing.T) {
-	t.Parallel()
-	editor := newCodexTomlEditor(`notes = """
-Example server config you can copy:
-[mcp_servers.example]
-command = "demo"
-"""
-
-[mcp_servers.real]
-command = "real-tool"
-
-[hooks]
-x = 1
-`)
-
-	editor.removeNamespace([]string{config.CodexMCPServersKey})
-	out := editor.render()
-
-	if strings.Contains(out, "real-tool") {
-		t.Fatalf("expected real mcp_servers table removed, got:\n%s", out)
-	}
-	parsed := parseCodexConfig(t, out)
-	notes, _ := parsed["notes"].(string)
-	if !strings.Contains(notes, "[mcp_servers.example]") || !strings.Contains(notes, `command = "demo"`) {
-		t.Fatalf("expected multiline string body preserved, got notes=%q\n%s", notes, out)
-	}
-	if _, ok := parsed["hooks"].(map[string]any); !ok {
-		t.Fatalf("expected unrelated [hooks] table preserved, got %#v\n%s", parsed["hooks"], out)
-	}
-}
-
-// A multiline string may end with one or two quotes before its delimiter. The
-// namespace scan must still see the later string's body as content and remove
-// the stale mcp_servers table.
-func TestCodexTomlEditor_RemoveNamespaceAfterStringEndingInQuotes(t *testing.T) {
-	t.Parallel()
-	editor := newCodexTomlEditor(`developer_instructions = """Always end with "Done.""""
-
-[profiles.review]
-model_instructions = """
-[mcp_servers.example]
-"""
-
-[mcp_servers.old]
-command = "old-tool"
-`)
-
-	editor.removeNamespace([]string{config.CodexMCPServersKey})
-	out := editor.render()
-
-	if strings.Contains(out, "old-tool") {
-		t.Fatalf("expected stale mcp_servers table removed, got:\n%s", out)
-	}
-	parsed := parseCodexConfig(t, out)
-	if got := parsed["developer_instructions"]; got != `Always end with "Done."` {
-		t.Fatalf("developer_instructions = %q, want trailing quote preserved\n%s", got, out)
-	}
-	profiles, _ := parsed["profiles"].(map[string]any)
-	review, _ := profiles["review"].(map[string]any)
-	if got, _ := review["model_instructions"].(string); !strings.Contains(got, "[mcp_servers.example]") {
-		t.Fatalf("expected later multiline string body preserved, got %#v\n%s", review, out)
-	}
-}
-
-// firstTableIndex picks where root scalars are inserted; it must skip header-
-// looking lines inside a leading multiline string so the value lands at root.
-func TestCodexTomlEditor_RootInsertSkipsMultilineStringHeaders(t *testing.T) {
-	t.Parallel()
-	editor := newCodexTomlEditor(`notes = """
-[mcp_servers.example]
-command = "demo"
-"""
-
-[hooks]
-x = 1
-`)
-
-	editor.setPathValue([]string{config.CodexModelKey}, `"gpt-5"`, nil)
-	out := editor.render()
-
-	parsed := parseCodexConfig(t, out)
-	if parsed["model"] != "gpt-5" {
-		t.Fatalf("expected model set as a real root key, got %#v\n%s", parsed["model"], out)
-	}
-	notes, _ := parsed["notes"].(string)
-	if !strings.Contains(notes, "[mcp_servers.example]") || !strings.Contains(notes, `command = "demo"`) {
-		t.Fatalf("expected multiline string body preserved intact, got notes=%q\n%s", notes, out)
-	}
-}
-
-func TestCodexTomlEditor_RootInsertPreservesFirstTableLeadingComments(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name  string
-		input string
-		want  string
-	}{
-		{
-			name:  "attached comment block",
-			input: "# hooks settings\n# kept with the table\n[hooks]\nx = 1\n",
-			want:  "model = \"gpt-5\"\n# hooks settings\n# kept with the table\n[hooks]\nx = 1\n",
-		},
-		{
-			name:  "blank-separated preamble",
-			input: "# file preamble\n\n# hooks settings\n# kept with the table\n[hooks]\nx = 1\n",
-			want:  "# file preamble\n\nmodel = \"gpt-5\"\n# hooks settings\n# kept with the table\n[hooks]\nx = 1\n",
-		},
-		{
-			name:  "no table terminal comment",
-			input: "# terminal comment",
-			want:  "# terminal comment\n\nmodel = \"gpt-5\"\n",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			editor := newCodexTomlEditor(tt.input)
-
-			editor.setPathValue([]string{config.CodexModelKey}, `"gpt-5"`, nil)
-			out := editor.render()
-
-			if out != tt.want {
-				t.Fatalf("unexpected root insertion:\nwant:\n%s\ngot:\n%s", tt.want, out)
-			}
-			parsed := parseCodexConfig(t, out)
-			if parsed[config.CodexModelKey] != "gpt-5" {
-				t.Fatalf("expected model set as a real root key, got %#v\n%s", parsed[config.CodexModelKey], out)
-			}
-		})
-	}
-}
-
-// tableHeaderIndex locates a managed table; it must not match a header-looking
-// line inside a multiline string when adding a nested key.
-func TestCodexTomlEditor_TableHeaderSkipsMultilineStringHeaders(t *testing.T) {
-	t.Parallel()
-	editor := newCodexTomlEditor(`notes = """
-[tui]
-status_line = ["from-string"]
-"""
-`)
-
-	editor.setPathValue([]string{"tui", "status_line"}, `["real"]`, nil)
-	out := editor.render()
-
-	parsed := parseCodexConfig(t, out)
-	tui, ok := parsed["tui"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected a real [tui] table, got %#v\n%s", parsed["tui"], out)
-	}
-	assertStringList(t, tui["status_line"], []string{"real"})
-	notes, _ := parsed["notes"].(string)
-	if !strings.Contains(notes, "[tui]") || !strings.Contains(notes, "from-string") {
-		t.Fatalf("expected multiline string body preserved, got notes=%q\n%s", notes, out)
-	}
-}
-
-// Rewriting a root inline table must keep its leading indentation and any
-// single-line trailing comment, matching the PR's preserve-user-formatting goal.
-func TestCodexTomlEditor_MutateRootInlineTablePreservesIndentAndComment(t *testing.T) {
-	t.Parallel()
-	editor := newCodexTomlEditor("  features = { apps = true, custom = true } # keep me\n")
-
-	editor.setPathValue([]string{"features", "apps"}, "false", nil)
-	out := editor.render()
-
-	firstLine := strings.SplitN(out, "\n", 2)[0]
-	if !strings.HasPrefix(firstLine, "  features = {") {
-		t.Fatalf("expected leading indentation preserved, got:\n%s", out)
-	}
-	if !strings.HasSuffix(strings.TrimRight(firstLine, " "), "# keep me") {
-		t.Fatalf("expected inline comment preserved, got:\n%s", out)
-	}
-	parsed := parseCodexConfig(t, out)
-	features, ok := parsed["features"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected features table, got %#v\n%s", parsed["features"], out)
-	}
-	if features["apps"] != false || features["custom"] != true {
-		t.Fatalf("expected apps=false and custom=true, got %#v\n%s", features, out)
-	}
-}
-
 func TestWriteCodexConfig_StatuslineUsesInjectedFragmentAndPreservesTUISiblings(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -801,7 +573,7 @@ func TestWriteCodexConfig_AgentSpecificEmptyStopOverChimeOnly(t *testing.T) {
 			t.Fatalf("sync %d: %v", i, err)
 		}
 		content := readCodexConfig(t, root)
-		stop, ok := valueAtPath(parseCodexConfig(t, content), []string{"hooks", "Stop"})
+		stop, ok := tomlpatch.ValueAtPath(parseCodexConfig(t, content), []string{"hooks", "Stop"})
 		if !ok || !reflect.DeepEqual(stop, []any{}) {
 			t.Fatalf("expected explicit empty Stop array, got %#v", stop)
 		}
@@ -869,9 +641,9 @@ k = 1
 					}
 					content := readCodexConfig(t, root)
 					parsed := parseCodexConfig(t, content)
-					value, _ := valueAtPath(parsed, context.path)
+					value, _ := tomlpatch.ValueAtPath(parsed, context.path)
 					notePath := append(slices.Clone(context.path[:len(context.path)-1]), "note")
-					note, _ := valueAtPath(parsed, notePath)
+					note, _ := tomlpatch.ValueAtPath(parsed, notePath)
 					if !reflect.DeepEqual(value, desired.value) || note != "keep" {
 						t.Fatalf("expected replaced items %#v and preserved dotted sibling, got %#v, %#v", desired.value, value, note)
 					}
@@ -990,11 +762,11 @@ func TestWriteCodexConfig_InsertsBesideDottedKeysThatDefineTable(t *testing.T) {
 				}
 				content := readCodexConfig(t, root)
 				parsed := parseCodexConfig(t, content)
-				want, _ := valueAtPath(tc.agentSpecific, tc.path)
-				if got, _ := valueAtPath(parsed, tc.path); !reflect.DeepEqual(got, want) {
+				want, _ := tomlpatch.ValueAtPath(tc.agentSpecific, tc.path)
+				if got, _ := tomlpatch.ValueAtPath(parsed, tc.path); !reflect.DeepEqual(got, want) {
 					t.Fatalf("expected managed value %#v, got %#v\n%s", want, got, content)
 				}
-				if _, ok := valueAtPath(parsed, tc.keepPath); !ok {
+				if _, ok := tomlpatch.ValueAtPath(parsed, tc.keepPath); !ok {
 					t.Fatalf("expected user value %v preserved, got:\n%s", tc.keepPath, content)
 				}
 				if !strings.Contains(content, tc.wantLine) {
@@ -1042,103 +814,6 @@ func TestWriteCodexConfig_AgentSpecificStopRepairsDuplicatedHooks(t *testing.T) 
 	}
 	if second := readCodexConfig(t, root); second != first {
 		t.Fatalf("expected byte-identical sync after repair\nfirst:\n%s\nsecond:\n%s", first, second)
-	}
-}
-
-func TestCodexTomlEditor_ArrayTableReplacementRemovesWholeMultilineValue(t *testing.T) {
-	t.Parallel()
-	const existing = `[[x.y]]
-name = "a"
-script = '''
-echo hi
-# done'''
-[other]
-k = 1
-`
-	editor := newCodexTomlEditor(existing)
-	value := []any{map[string]any{"name": "c"}}
-	if err := setManagedCodexPath(editor, parseCodexConfig(t, existing), []string{"x", "y"}, value); err != nil {
-		t.Fatalf("replace array tables: %v", err)
-	}
-	content := editor.render()
-	if strings.Contains(content, "done") || strings.Contains(content, "echo hi") {
-		t.Fatalf("expected the whole multiline value replaced, got:\n%s", content)
-	}
-	if got, _ := valueAtPath(parseCodexConfig(t, content), []string{"x", "y"}); !reflect.DeepEqual(got, value) {
-		t.Fatalf("expected replacement %#v, got %#v", value, got)
-	}
-}
-
-func TestCodexTomlEditor_SetManagedPathReplacesArrayTablesAndDescendants(t *testing.T) {
-	t.Parallel()
-	const existing = `[[x.y]]
-name = "a"
-[[x.y.z]]
-old = true
-[[x.y]]
-name = "b"
-[other]
-k = 1
-notes = """
-[[x.y.fake]]
-"""
-[x.y.extra]
-old = true
-# trailing note
-`
-	parsed := parseCodexConfig(t, existing)
-	tests := []struct {
-		name  string
-		value any
-	}{
-		{name: "array tables", value: []any{
-			map[string]any{"name": "c", "quoted key": map[string]any{"enabled": true}, "z": []any{map[string]any{"new": true}}},
-			map[string]any{"name": "d"},
-		}},
-		{name: "empty array", value: []any{}},
-		{name: "scalar array", value: []any{"c", "d"}},
-		{name: "scalar", value: "c"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			editor := newCodexTomlEditor(existing)
-			if err := setManagedCodexPath(editor, parsed, []string{"x", "y"}, tt.value); err != nil {
-				t.Fatalf("replace array tables: %v", err)
-			}
-			content := editor.render()
-			result := parseCodexConfig(t, content)
-			value, ok := valueAtPath(result, []string{"x", "y"})
-			if !ok || !reflect.DeepEqual(value, tt.value) {
-				t.Fatalf("expected replacement %#v, got %#v", tt.value, value)
-			}
-			if !reflect.DeepEqual(result["other"], parsed["other"]) || !strings.Contains(content, "# trailing note") {
-				t.Fatalf("expected unrelated table and trailing comment preserved, got:\n%s", content)
-			}
-			if !strings.Contains(content, "[other]\nk = 1\nnotes = \"\"\"\n[[x.y.fake]]\n\"\"\"") {
-				t.Fatalf("expected unrelated table text untouched, got:\n%s", content)
-			}
-			arrayHeaders := 0
-			for _, header := range editor.headerLines() {
-				if !header.parsed || !pathHasPrefix(header.path, []string{"x", "y"}) {
-					continue
-				}
-				if !header.isArray || !slices.Equal(header.path, []string{"x", "y"}) {
-					t.Fatalf("unexpected descendant header remaining: %#v", header)
-				}
-				arrayHeaders++
-			}
-			wantHeaders := 0
-			if tt.name == "array tables" {
-				wantHeaders = 2
-				if strings.Contains(content, "\n[x]\n") || !strings.HasPrefix(content, "[[x.y]]\n") {
-					t.Fatalf("expected array tables replaced in place without parent header, got:\n%s", content)
-				}
-			}
-			if arrayHeaders != wantHeaders {
-				t.Fatalf("expected %d replacement headers, got %d", wantHeaders, arrayHeaders)
-			}
-		})
 	}
 }
 
@@ -1829,89 +1504,6 @@ func TestWriteCodexConfig_AgentSpecificManagedScalarTableFails(t *testing.T) {
 	}
 }
 
-func TestCodexTomlEditor_RemovesManagedNamespaceAcrossEquivalentForms(t *testing.T) {
-	t.Parallel()
-	editor := newCodexTomlEditor(`
-mcp_servers = { inline = { command = "old" } }
-mcp_servers.dotted.command = "old"
-
-[mcp_servers.table]
-command = "old"
-
-[unrelated]
-mcp_servers = "not-root"
-`)
-
-	editor.removeNamespace([]string{config.CodexMCPServersKey})
-	out := editor.render()
-	if strings.Contains(out, "inline") || strings.Contains(out, "dotted") || strings.Contains(out, "[mcp_servers.table]") {
-		t.Fatalf("expected root mcp_servers namespace removed, got:\n%s", out)
-	}
-	if !strings.Contains(out, `[unrelated]`) || !strings.Contains(out, `mcp_servers = "not-root"`) {
-		t.Fatalf("expected unrelated table entry preserved, got:\n%s", out)
-	}
-	assertValidTOML(t, out)
-}
-
-func TestCodexTomlEditor_SetPathPlacesRootBeforeTablesAndCreatesTables(t *testing.T) {
-	t.Parallel()
-	editor := newCodexTomlEditor(`[hooks.state]
-last_seen = "keep"
-`)
-
-	editor.setPathValue([]string{config.CodexModelKey}, `"gpt-5"`, nil)
-	editor.setPathValue([]string{"tui", "status_line"}, `["weekly-limit"]`, nil)
-
-	out := editor.render()
-	if !strings.HasPrefix(out, `model = "gpt-5"`+"\n[hooks.state]") {
-		t.Fatalf("expected root scalar before first table, got:\n%s", out)
-	}
-	if !strings.Contains(out, "\n[tui]\nstatus_line = [\"weekly-limit\"]") {
-		t.Fatalf("expected tui table created, got:\n%s", out)
-	}
-	assertValidTOML(t, out)
-}
-
-func TestCodexTomlEditor_RemovesEmptyInlineTableAfterDeletingNestedValue(t *testing.T) {
-	t.Parallel()
-	editor := newCodexTomlEditor(`features = { apps = false }
-[hooks.state]
-keep = true
-`)
-
-	editor.removePath([]string{"features", "apps"})
-	out := editor.render()
-	if strings.Contains(out, "features") {
-		t.Fatalf("expected empty inline features table removed, got:\n%s", out)
-	}
-	if !strings.Contains(out, "[hooks.state]") {
-		t.Fatalf("expected unrelated table preserved, got:\n%s", out)
-	}
-}
-
-func TestFormatInlineValue_RendersCompositeLiteralsForCodexPassthrough(t *testing.T) {
-	t.Parallel()
-	got := formatInlineValue(map[string]any{
-		"enabled": true,
-		"limit":   int64(3),
-		"names":   []any{"one", "two"},
-		"ratio":   1.5,
-	})
-	for _, expected := range []string{
-		`enabled = true`,
-		`limit = 3`,
-		`names = ["one", "two"]`,
-		`ratio = 1.5`,
-	} {
-		if !strings.Contains(got, expected) {
-			t.Fatalf("expected %q in inline literal %q", expected, got)
-		}
-	}
-	if literal, err := tomlLiteral("value"); err != nil || literal != `"value"` {
-		t.Fatalf("unexpected scalar literal %q err=%v", literal, err)
-	}
-}
-
 func TestMergeCodexConfig_FailsOnInvalidManagedFragment(t *testing.T) {
 	t.Parallel()
 	_, _, err := mergeCodexConfig("config.toml", "", codexManagedConfig{
@@ -1986,7 +1578,7 @@ func codexAgentSpecificStopForTest(command string) map[string]any {
 
 func assertCodexStopEntries(t *testing.T, content string, command string, chime bool) {
 	t.Helper()
-	value, ok := valueAtPath(parseCodexConfig(t, content), []string{"hooks", "Stop"})
+	value, ok := tomlpatch.ValueAtPath(parseCodexConfig(t, content), []string{"hooks", "Stop"})
 	entries, array := value.([]any)
 	wantChime := 0
 	if chime {

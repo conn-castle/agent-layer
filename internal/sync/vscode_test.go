@@ -10,6 +10,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/vscodesettings"
 )
 
 func TestBuildVSCodeSettings(t *testing.T) {
@@ -459,7 +460,7 @@ func TestWriteVSCodeSettingsInvalidJSONC(t *testing.T) {
 					Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
 				},
 			}
-			if err := writeVSCodeSettings(RealSystem{}, root, project); !errors.Is(err, errInvalidVSCodeSettings) {
+			if err := writeVSCodeSettings(RealSystem{}, root, project); !errors.Is(err, vscodesettings.ErrInvalidSettings) {
 				t.Fatalf("expected invalid settings error, got %v", err)
 			}
 			unchanged, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.

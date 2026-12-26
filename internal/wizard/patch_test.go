@@ -1485,7 +1485,7 @@ Authorization = "keep"
 		t.Run(tt.name, func(t *testing.T) {
 			doc := tomlpatch.ParseDocument(tt.content)
 			require.Len(t, doc.Arrays[mcpServersSection], 1)
-			block := cloneBlock(doc.Arrays[mcpServersSection][0])
+			block := doc.Arrays[mcpServersSection][0].Clone()
 
 			sanitizeMCPServerBlock(block)
 
