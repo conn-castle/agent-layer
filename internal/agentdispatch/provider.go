@@ -373,11 +373,7 @@ func buildProviderCommandForSession(
 	case AgentAntigravity:
 		command.Env = clients.SetUniqueEnv(command.Env, antigravity.EnvAPIKey, apiKey)
 	case AgentGrok:
-		home, _ := clients.GetEnv(command.Env, grok.EnvHome)
-		if strings.TrimSpace(home) == "" {
-			home = filepath.Join(project.Root, ".grok")
-		}
-		command.Env = grok.ApplyAPIKeyEnv(command.Env, home, apiKey)
+		command.Env = grok.ApplyAPIKeyEnv(command.Env, grok.EffectiveHomeDir(command.Env), apiKey)
 	case AgentMuse:
 		command.Env = clients.SetUniqueEnv(command.Env, muse.EnvAPIKey, apiKey)
 	}
@@ -707,9 +703,8 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 		args = append(args, "--always-approve")
 	}
 	args = append(args, "stdio")
-	env := command.Env
+	env := grok.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Grok, diagnostics)
 	if run.Record.Sandbox != SandboxIsolated {
-		env = grok.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Grok, diagnostics)
 		if err := grok.EnsureSelectedHome(project.Root, env, project.Config.Agents.Grok); err != nil {
 			return providerCommand{}, wrapExitError(ExitConfig, "prepare Grok home", err)
 		}

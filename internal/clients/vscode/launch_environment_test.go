@@ -159,6 +159,23 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 			want:       func(string) map[string]string { return nil },
 			absent:     []string{"CODEX_HOME"},
 		},
+		{
+			name:        "enabled Grok with local_config_dir false clears stale repo home",
+			grokEnabled: true,
+			inherited: func(root string) map[string]string {
+				return map[string]string{"GROK_HOME": filepath.Join(root, ".grok-config")}
+			},
+			want:   func(string) map[string]string { return map[string]string{"GROK_CLAUDE_AGENTS_ENABLED": "false"} },
+			absent: []string{"GROK_HOME"},
+		},
+		{
+			name:        "enabled Grok with local_config_dir false preserves foreign GROK_HOME",
+			grokEnabled: true,
+			inherited:   func(string) map[string]string { return map[string]string{"GROK_HOME": "/external/grok"} },
+			want: func(string) map[string]string {
+				return map[string]string{"GROK_HOME": "/external/grok", "GROK_CLAUDE_AGENTS_ENABLED": "false"}
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()

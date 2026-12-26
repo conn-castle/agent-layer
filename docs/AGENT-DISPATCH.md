@@ -376,11 +376,11 @@ the 64 KiB inline argument safety limit), Muse receives native per-invocation
 private runtime directory, and Antigravity and Grok receive private
 per-invocation overlays (`--gemini_dir` and `GROK_HOME`) that symlink every
 canonical home state store (`.agy/antigravity-cli/`,
-`.agy/config/projects/`, and the effective Grok home's `sessions/`, `logs/`, etc. —
-`.grok-config/` when `local_config_dir = true`, or `~/.grok/` otherwise, without
-writing into external user homes), register existing canonical Grok hook and policy
-files in the overlay's `hooks-paths` so Grok's sandbox keeps them read-only, and
-keep Grok auth at canonical `<effective-grok-home>/auth.json` via `GROK_AUTH_PATH`,
+`.agy/config/projects/`, and the effective Grok home's `sessions/`, `logs/`,
+`memory/` — `.grok-config/` when `local_config_dir = true`, or `~/.grok/`
+otherwise), register existing canonical Grok hook and policy files in the
+overlay's `hooks-paths` so Grok's sandbox keeps them read-only, and keep Grok
+auth at canonical `<effective-grok-home>/auth.json` via `GROK_AUTH_PATH`,
 so canonical symlinked state stores (conversation history, sessions, and
 credentials) persist directly in their canonical homes across concurrent runs,
 sandboxes, and continuations while overlay `config.toml` and `skills.json` files

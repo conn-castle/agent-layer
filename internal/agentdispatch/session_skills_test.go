@@ -422,6 +422,23 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	grokTarget, _ := lookupTarget(AgentGrok)
 	_, err = buildProviderCommandForSession(grokTarget, project, root, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", allowAlpha, newSkillTestRun(t, root, AgentGrok, dispatchModeFresh), io.Discard)
 	requireDispatchExitCode(t, err, ExitConfig)
+
+	// Shared-home default (local_config_dir=false) uses ~/.grok without creating .grok-config/
+	// and registers only existing protected files in overlay hooks-paths.
+	sharedRoot := writeDispatchRepo(t, dispatchRepoConfig{})
+	sharedProj, err := loadWorkerProject(sharedRoot)
+	mustNoErr(t, err)
+	userHome := t.TempDir()
+	sharedGrok := filepath.Join(userHome, ".grok")
+	writeTestFile(t, filepath.Join(sharedGrok, "config.toml"), "model = \"grok-4.6\"\n", 0o600)
+	sharedOverlay, _ := clients.GetEnv(buildSkillCmd(t, AgentGrok, sharedProj, sharedRoot, []string{"HOME=" + userHome}, dispatchModeFresh, "", allowAlpha, newSkillTestRun(t, sharedRoot, AgentGrok, dispatchModeFresh)).Env, grok.EnvHome)
+	if _, err := os.Stat(filepath.Join(sharedRoot, ".grok-config")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("shared-home skills overlay created .grok-config: %v", err)
+	}
+	hpText := readTestFile(t, filepath.Join(sharedOverlay, "hooks-paths"))
+	if !strings.Contains(hpText, "config.toml") || strings.Contains(hpText, "sandbox.toml") {
+		t.Fatalf("shared-home hooks-paths should list only existing protected files:\n%s", hpText)
+	}
 }
 
 func TestSessionSkillsCodexLargeCatalogAndInlineLimit(t *testing.T) {

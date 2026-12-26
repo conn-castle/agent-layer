@@ -102,6 +102,21 @@ func SandboxArgs(cfg config.Config, commandsAllow []string) []string {
 	return []string{"--sandbox", SandboxReadOnly}
 }
 
+// EffectiveHomeDir returns the active Grok home directory for env: an explicit
+// GROK_HOME when set, otherwise $HOME/.grok (or os.UserHomeDir()/.grok).
+func EffectiveHomeDir(env []string) string {
+	if home, ok := clients.GetEnv(env, EnvHome); ok && strings.TrimSpace(home) != "" {
+		return clients.ResolveHome(home)
+	}
+	if homeDir, ok := clients.GetEnv(env, "HOME"); ok && strings.TrimSpace(homeDir) != "" {
+		return filepath.Join(clients.ResolveHome(homeDir), ".grok")
+	}
+	if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
+		return filepath.Join(homeDir, ".grok")
+	}
+	return ""
+}
+
 // ApplyAPIKeyEnv configures env for Grok API-key launches, clears inline and
 // alternate-variable session credentials, and isolates GROK_AUTH_PATH from any
 // stored subscription auth.json under home.
@@ -155,11 +170,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		return err
 	}
 	if apiKey != "" {
-		authSentinelDir, _ := clients.GetEnv(env, EnvHome)
-		if strings.TrimSpace(authSentinelDir) == "" {
-			authSentinelDir = filepath.Join(cfg.Root, ".grok")
-		}
-		env = ApplyAPIKeyEnv(env, authSentinelDir, apiKey)
+		env = ApplyAPIKeyEnv(env, EffectiveHomeDir(env), apiKey)
 	}
 	if runInfo != nil {
 		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "grok"); err != nil {
@@ -175,8 +186,8 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 
 // ConfigureEnvironment applies the Grok environment rules shared by
 // interactive launching, headless Agent Dispatch, and al vscode.
-// Callers that set GROK_HOME must call EnsureHome first so the Grok CLI
-// cannot create the isolated home with default 0755 permissions.
+// Callers should follow with EnsureSelectedHome so .grok-config is created or
+// tightened to 0700 only when selected.
 func ConfigureEnvironment(root string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
 	return ConfigureEnvironmentForWorkspace(root, root, env, cfg, warning)
 }
