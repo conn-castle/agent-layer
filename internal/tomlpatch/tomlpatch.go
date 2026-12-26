@@ -5,9 +5,11 @@ package tomlpatch
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/pelletier/go-toml/v2"
@@ -514,11 +516,25 @@ func FindInsertIndex(lines []string, afterKey string) int {
 func FormatValue(value any) string {
 	switch v := value.(type) {
 	case string:
-		return strconv.Quote(v)
+		return formatBasicString(v)
 	case bool:
 		return strconv.FormatBool(v)
 	case int:
 		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case float64:
+		return formatFloat(v, 64)
+	case float32:
+		return formatFloat(float64(v), 32)
+	case time.Time:
+		return v.Format(time.RFC3339Nano)
+	case toml.LocalDateTime:
+		return v.String()
+	case toml.LocalDate:
+		return v.String()
+	case toml.LocalTime:
+		return v.String()
 	case []any:
 		return formatArray(v)
 	case []string:
@@ -533,6 +549,56 @@ func FormatValue(value any) string {
 	default:
 		return fmt.Sprintf("%v", v)
 	}
+}
+
+// formatBasicString renders s as a TOML basic string using only TOML-valid
+// escapes (\b, \t, \n, \f, \r, \", \\, and \uXXXX for other control bytes).
+func formatBasicString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func formatFloat(v float64, bitSize int) string {
+	switch {
+	case math.IsNaN(v):
+		return "nan"
+	case math.IsInf(v, 1):
+		return "inf"
+	case math.IsInf(v, -1):
+		return "-inf"
+	}
+	s := strconv.FormatFloat(v, 'g', -1, bitSize)
+	if !strings.ContainsAny(s, ".eE") {
+		s += ".0"
+	}
+	return s
 }
 
 func formatArray[T any](values []T) string {
@@ -813,7 +879,7 @@ func FormatKey(key string) string {
 	if isBareKey(key) {
 		return key
 	}
-	return strconv.Quote(key)
+	return formatBasicString(key)
 }
 
 func isBareKey(key string) bool {

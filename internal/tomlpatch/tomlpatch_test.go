@@ -1,8 +1,10 @@
 package tomlpatch
 
 import (
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/require"
@@ -853,11 +855,25 @@ func TestActiveKeys(t *testing.T) {
 
 func TestFormatValueComposite(t *testing.T) {
 	t.Parallel()
+	ts := time.Date(1979, 5, 27, 7, 32, 0, 0, time.UTC)
 	got := FormatValue(map[string]any{
-		"enabled": true, "limit": int64(3), "count": 2, "ratio": 1.5,
+		"enabled": true, "limit": int64(3), "count": 2, "ratio": 1.5, "whole": 1.0,
 		"names": []any{"one", "two"}, "tags": []string{"a"},
+		"ansi": "\x1b[32m\a\v\x7f", "ts": ts,
+		"ldt": toml.LocalDateTime{LocalDate: toml.LocalDate{Year: 2026, Month: 12, Day: 26}, LocalTime: toml.LocalTime{Hour: 8, Minute: 30}},
+		"ld":  toml.LocalDate{Year: 2026, Month: 12, Day: 26},
+		"lt":  toml.LocalTime{Hour: 8, Minute: 30, Second: 5},
 	})
-	require.Equal(t, `{ count = 2, enabled = true, limit = 3, names = ["one", "two"], ratio = 1.5, tags = ["a"] }`, got)
+	require.Equal(t, `{ ansi = "\u001b[32m\u0007\u000b\u007f", count = 2, enabled = true, ld = 2026-12-26, ldt = 2026-12-26T08:30:00, limit = 3, lt = 08:30:05, names = ["one", "two"], ratio = 1.5, tags = ["a"], ts = 1979-05-27T07:32:00Z, whole = 1.0 }`, got)
+	var decoded map[string]any
+	require.NoError(t, toml.Unmarshal([]byte("v = "+got+"\n"), &decoded))
+	inner := decoded["v"].(map[string]any)
+	require.Equal(t, float64(1.0), inner["whole"])
+	require.Equal(t, "\x1b[32m\a\v\x7f", inner["ansi"])
+	require.Equal(t, ts, inner["ts"])
+	require.Equal(t, "nan", FormatValue(math.NaN()))
+	require.Equal(t, "inf", FormatValue(math.Inf(1)))
+	require.Equal(t, "-inf", FormatValue(math.Inf(-1)))
 }
 
 func TestEditorSetPathValue(t *testing.T) {
@@ -887,6 +903,9 @@ func TestEditorSetPathValue(t *testing.T) {
 			"  features = { apps = false, custom = true } # keep\n"},
 		{"nested inline", "[compat]\nclaude = { agents = true, skills = true } # note", []string{"compat", "claude", "agents"}, false,
 			"[compat]\nclaude = { agents = false, skills = true } # note\n"},
+		{"nested inline preserves float and datetime", "[features]\ncode_mode = { ratio = 1.0, created = 1979-05-27T07:32:00Z, enabled = true }",
+			[]string{"features", "code_mode", "direct_only_tool_namespaces"}, []string{"mcp__agent_layer"},
+			"[features]\ncode_mode = { created = 1979-05-27T07:32:00Z, direct_only_tool_namespaces = [\"mcp__agent_layer\"], enabled = true, ratio = 1.0 }\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			editor := NewEditor(tc.input)
@@ -896,6 +915,72 @@ func TestEditorSetPathValue(t *testing.T) {
 			require.NoError(t, toml.Unmarshal([]byte(editor.Render()), &parsed))
 		})
 	}
+}
+
+func TestEditorSetSectionKeyAndEdgeCases(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		input   string
+		section []string
+		key     string
+		value   any
+		wantOK  bool
+		want    string
+	}{
+		{
+			name:    "preserves commented example and active comment in quoted section",
+			input:   "[compat.\"claude\"]\n# agents = false # example\n  agents = true # active note\n",
+			section: []string{"compat", "claude"}, key: "agents", value: false, wantOK: true,
+			want: "[compat.\"claude\"]\n# agents = false # example\n  agents = false # active note\n",
+		},
+		{
+			name:    "uncomments commented example when no active key",
+			input:   "[compat.claude]\n  # agents = true # local policy\n",
+			section: []string{"compat", "claude"}, key: "agents", value: false, wantOK: true,
+			want: "[compat.claude]\n  agents = false # local policy\n",
+		},
+		{
+			name:    "replaces multiline active value without orphans",
+			input:   "[section]\nitems = [\n  \"a\",\n  \"b\",\n]\nkeep = true\n",
+			section: []string{"section"}, key: "items", value: []string{"c"}, wantOK: true,
+			want: "[section]\nitems = [\"c\"]\nkeep = true\n",
+		},
+		{
+			name:    "quotes non-bare key segment",
+			input:   "[section]\n# \"my=key\" = \"old\" # note\n",
+			section: []string{"section"}, key: "my=key", value: "new", wantOK: true,
+			want: "[section]\n\"my=key\" = \"new\" # note\n",
+		},
+		{
+			name:  "missing section returns false",
+			input: "[other]\na = 1\n", section: []string{"missing"}, key: "k", value: true, wantOK: false, want: "[other]\na = 1\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			editor := NewEditor(tc.input)
+			require.Equal(t, tc.wantOK, editor.SetSectionKey(tc.section, tc.key, tc.value))
+			require.Equal(t, tc.want, strings.Join(editor.Lines, "\n"))
+		})
+	}
+
+	// Render collapses blank lines outside multiline strings but keeps them inside string bodies.
+	multiline := "developer_instructions = \"\"\"\nPara 1\n\n\nPara 2\n\"\"\"\n\n\n[other]\nk = 1\n"
+	require.Equal(t, "developer_instructions = \"\"\"\nPara 1\n\n\nPara 2\n\"\"\"\n\n[other]\nk = 1\n", NewEditor(multiline).Render())
+
+	// Path lookups and HasRootAssignment ignore assignments under unparsable headers.
+	unparsable := "[\"bad\\q\"]\nmodel = \"inner\"\nhooks = 1\n"
+	ed := NewEditor(unparsable)
+	require.False(t, ed.HasRootAssignment("hooks"))
+	ed.SetPathValue([]string{"model"}, "root-model")
+	require.Equal(t, "model = \"root-model\"\n"+unparsable, ed.Render())
+
+	// RemoveRanges does not mutate caller's slice.
+	callerRanges := []LineRange{{Start: 2, End: 2}, {Start: 0, End: 0}}
+	ed2 := NewEditor("a\nb\nc")
+	ed2.RemoveRanges(callerRanges)
+	require.Equal(t, []LineRange{{Start: 2, End: 2}, {Start: 0, End: 0}}, callerRanges)
+	require.Equal(t, "b\n", ed2.Render())
 }
 
 func TestEditorRemovePath(t *testing.T) {

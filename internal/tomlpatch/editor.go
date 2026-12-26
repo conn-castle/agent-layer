@@ -1,10 +1,10 @@
 package tomlpatch
 
 import (
+	"cmp"
 	"iter"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -47,12 +47,21 @@ func NewEditor(content string) *Editor {
 	return &Editor{Lines: strings.Split(content, "\n")}
 }
 
-// Render trims trailing empty lines, collapses consecutive blank lines, and
-// returns the document ending with a single newline.
+// Render trims trailing empty lines, collapses consecutive blank lines outside
+// multiline strings, and returns the document ending with a single newline.
 func (e *Editor) Render() string {
-	lines := slices.CompactFunc(slices.Clone(TrimTrailingEmptyLines(e.Lines)), func(a, b string) bool {
-		return strings.TrimSpace(a) == "" && strings.TrimSpace(b) == ""
-	})
+	trimmed := TrimTrailingEmptyLines(e.Lines)
+	outside := outsideMultilineMask(trimmed)
+	lines := make([]string, 0, len(trimmed))
+	prevBlank := false
+	for i, line := range trimmed {
+		blank := outside[i] && strings.TrimSpace(line) == ""
+		if blank && prevBlank {
+			continue
+		}
+		lines = append(lines, line)
+		prevBlank = blank
+	}
 	return strings.Join(lines, "\n") + "\n"
 }
 
@@ -134,16 +143,48 @@ func (e *Editor) SetPathValue(path []string, value any) {
 	e.AppendBlock([]string{"[" + FormatDottedKeyPath(tablePath) + "]", line})
 }
 
-// SetSectionKey updates an existing section, reusing a commented key's
-// indentation and inline comment. It returns false if the section is absent.
+// SetSectionKey updates or inserts an unescaped key segment inside an existing
+// standard [section] table. Active assignments (including multiline values) are
+// updated in place, preserving their indentation, inline comments, and any
+// surrounding commented examples. When no active assignment exists, a matching
+// commented key line is uncommented in place; otherwise key = value is inserted
+// after the header. It returns false if the section is absent.
 func (e *Editor) SetSectionKey(section []string, key string, value any) bool {
 	table, ok := e.FindTable(section)
 	if !ok {
 		return false
 	}
-	block := &Block{Lines: CloneLines(e.Lines[table.Start : table.End+1])}
-	SetKeyValue(block, nil, key, FormatValue(value), "")
-	e.Lines = slices.Replace(e.Lines, table.Start, table.End+1, block.Lines...)
+	literal := FormatValue(value)
+	var active []LineRange
+	for info := range Assignments(e.Lines) {
+		if info.StandardContext && info.Start > table.Start && info.Start <= table.End && slices.Equal(info.KeyPath, []string{key}) {
+			active = append(active, info.LineRange)
+		}
+	}
+	if len(active) > 0 {
+		e.RemoveRanges(active[1:])
+		e.RewriteAssignment(active[0], literal)
+		return true
+	}
+	formattedKey := FormatKey(key)
+	commentIdx := -1
+	var commented KeyLine
+	WalkLinesOutsideMultiline(e.Lines[table.Start:table.End+1], func(i int, line string, state StringState) LineWalkResult {
+		if i == 0 {
+			return LineWalkResult{}
+		}
+		if parsed, ok := ParseKeyLineWithState(line, formattedKey, state); ok && parsed.Commented {
+			commentIdx = table.Start + i
+			commented = parsed
+			return LineWalkResult{Stop: true}
+		}
+		return LineWalkResult{}
+	})
+	if commentIdx >= 0 {
+		e.Lines[commentIdx] = BuildKeyLine(commented, formattedKey, literal, false)
+		return true
+	}
+	e.Lines = slices.Insert(e.Lines, table.Start+1, formattedKey+" = "+literal)
 	return true
 }
 
@@ -262,7 +303,7 @@ func Assignments(lines []string) iter.Seq[AssignmentInfo] {
 // HasRootAssignment reports whether key is assigned directly at the document root.
 func (e *Editor) HasRootAssignment(key string) bool {
 	for info := range Assignments(e.Lines) {
-		if len(info.FullPath) == 1 && info.FullPath[0] == key {
+		if info.StandardContext && len(info.FullPath) == 1 && info.FullPath[0] == key {
 			return true
 		}
 	}
@@ -308,7 +349,7 @@ func (e *Editor) dottedAncestorAssignment(tablePath []string) (AssignmentInfo, b
 func (e *Editor) rangesForExactPath(path []string) []LineRange {
 	var ranges []LineRange
 	for info := range Assignments(e.Lines) {
-		if slices.Equal(info.FullPath, path) {
+		if info.StandardContext && slices.Equal(info.FullPath, path) {
 			ranges = append(ranges, info.LineRange)
 		}
 	}
@@ -327,11 +368,7 @@ func (e *Editor) rangesForArrayTablePath(path []string) []LineRange {
 	}
 	ranges := mergeLineRanges(tableRanges(tables, path))
 	// Lines inside a multiline string body are value content, never trimmable comments.
-	outsideMultiline := make([]bool, len(e.Lines))
-	WalkLinesOutsideMultiline(e.Lines, func(i int, _ string, _ StringState) LineWalkResult {
-		outsideMultiline[i] = true
-		return LineWalkResult{}
-	})
+	outsideMultiline := outsideMultilineMask(e.Lines)
 	for i := range ranges {
 		for ranges[i].End > ranges[i].Start && outsideMultiline[ranges[i].End] {
 			line := strings.TrimSpace(e.Lines[ranges[i].End])
@@ -342,6 +379,15 @@ func (e *Editor) rangesForArrayTablePath(path []string) []LineRange {
 		}
 	}
 	return ranges
+}
+
+func outsideMultilineMask(lines []string) []bool {
+	outside := make([]bool, len(lines))
+	WalkLinesOutsideMultiline(lines, func(i int, _ string, _ StringState) LineWalkResult {
+		outside[i] = true
+		return LineWalkResult{}
+	})
+	return outside
 }
 
 func tableRanges(tables []Table, path []string) []LineRange {
@@ -360,7 +406,7 @@ func (e *Editor) rangesForNamespace(path []string) []LineRange {
 	}
 	ranges := tableRanges(e.Tables(), path)
 	for info := range Assignments(e.Lines) {
-		if PathHasPrefix(info.FullPath, path) {
+		if info.StandardContext && PathHasPrefix(info.FullPath, path) {
 			ranges = append(ranges, info.LineRange)
 		}
 	}
@@ -462,8 +508,12 @@ func mergeLineRanges(ranges []LineRange) []LineRange {
 	if len(ranges) == 0 {
 		return nil
 	}
-	sort.Slice(ranges, func(i, j int) bool {
-		return ranges[i].Start < ranges[j].Start
+	ranges = slices.Clone(ranges)
+	slices.SortFunc(ranges, func(a, b LineRange) int {
+		if c := cmp.Compare(a.Start, b.Start); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.End, b.End)
 	})
 	merged := []LineRange{ranges[0]}
 	for _, r := range ranges[1:] {

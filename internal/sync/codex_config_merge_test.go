@@ -1515,6 +1515,26 @@ func TestMergeCodexConfig_FailsOnInvalidManagedFragment(t *testing.T) {
 	}
 }
 
+func TestMergeCodexConfig_PreservesNestedInlineFloatAndMultilineBlankLines(t *testing.T) {
+	t.Parallel()
+	existing := codexPartialHeader + "\ndeveloper_instructions = \"\"\"\nPara 1\n\n\nPara 2\n\"\"\"\n\n[features]\ncode_mode = { ratio = 1.0, enabled = true }\n"
+	managed := codexManagedConfig{
+		Content:     codexPartialHeader + "\n[features.code_mode]\ndirect_only_tool_namespaces = [\"mcp__agent_layer\"]\n",
+		TrustedRoot: t.TempDir(),
+	}
+	merged, _, err := mergeCodexConfig("config.toml", existing, managed)
+	if err != nil {
+		t.Fatalf("mergeCodexConfig: %v", err)
+	}
+	parsed := parseCodexConfig(t, merged)
+	if got := parsed["developer_instructions"]; got != "Para 1\n\n\nPara 2\n" {
+		t.Fatalf("developer_instructions = %q, want preserved triple newline", got)
+	}
+	if ratio, ok := tomlpatch.ValueAtPath(parsed, []string{"features", "code_mode", "ratio"}); !ok || ratio != float64(1.0) {
+		t.Fatalf("features.code_mode.ratio = %#v (%T), want float64(1.0)", ratio, ratio)
+	}
+}
+
 func TestCodexPathHandledElsewhere_ClassifiesManagedAndPassthroughPaths(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

@@ -264,6 +264,8 @@ func TestWriteGrokHomeClaudeCompatSetsExistingTrue(t *testing.T) {
 		{"# keep me\n[ui]\ncompact_mode = true\n\n[compat.claude]\nskills = true\nagents = true\n",
 			"# keep me\n[ui]\ncompact_mode = true\n\n[compat.claude]\nskills = true\nagents = false\n"},
 		{"[compat.claude]\n  # agents = true # local policy\n", "[compat.claude]\n  agents = false # local policy\n"},
+		{"[compat.\"claude\"]\n# agents = false # example\n  agents = true # active note\n",
+			"[compat.\"claude\"]\n# agents = false # example\n  agents = false # active note\n"},
 		{"[compat.claude]\nagents = true\n[ui]\nstatus_line = \"custom\"", "[compat.claude]\nagents = false\n[ui]\nstatus_line = \"custom\""},
 	} {
 		if err := os.WriteFile(path, []byte(tc.existing), 0o600); err != nil {
