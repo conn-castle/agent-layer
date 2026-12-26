@@ -1,4 +1,4 @@
-package quota
+package providerauth
 
 import (
 	"context"
@@ -28,7 +28,7 @@ var claudeManagedSettingsPath = func() string {
 	}
 }
 
-func claudeCredential(ctx context.Context, s credentialSource) (credential, failure) {
+func claudeCredential(ctx context.Context, s credentialSource) (Credential, Failure) {
 	return claudeCredentialFrom(ctx, s, claudeKeyringRead())
 }
 
@@ -36,12 +36,12 @@ var claudeKeyringRead = macOSKeyring
 
 // claudeCredentialFrom loads Claude credentials for s. A nil read indicates
 // platform Keychain storage is unavailable (non-Darwin).
-func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringReader) (credential, failure) {
+func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringReader) (Credential, Failure) {
 	if s.file != "" {
 		return claudeFileCredential(s.file)
 	}
 	auth, raw, fail := claudeStoredCredential(ctx, s, read)
-	if fail.status != "" || auth.token != "" {
+	if fail.Status != "" || auth.token != "" {
 		return auth, fail
 	}
 	parsed, fail := parseClaudeCredential(raw)
@@ -51,28 +51,28 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 
 // claudeStoredCredential returns the selected Claude login record unparsed with
 // its renewal settings, or the token CLAUDE_CODE_OAUTH_TOKEN supplies in its place.
-func claudeStoredCredential(ctx context.Context, s credentialSource, read keyringReader) (credential, []byte, failure) {
+func claudeStoredCredential(ctx context.Context, s credentialSource, read keyringReader) (Credential, []byte, Failure) {
 	home := s.home(claudeConfigEnv, ".claude")
 	if home == "" {
-		return credential{}, nil, unsupportedAuth(reasonCredentialPath)
+		return Credential{}, nil, unsupportedAuth(reasonCredentialPath)
 	}
 	env, settings, failed := claudeLaunchSettings(s, home, false)
-	if failed.status != "" {
-		return credential{}, nil, failed
+	if failed.Status != "" {
+		return Credential{}, nil, failed
 	}
 	nativeConfigDir := s.value(claudeConfigEnv)
 	token, failed := claudeValidateSettings(s, home, nativeConfigDir, env, settings)
-	if failed.status != "" {
-		return credential{}, nil, failed
+	if failed.Status != "" {
+		return Credential{}, nil, failed
 	}
 	if token != "" {
-		return credential{token: token, expires: jwtExpiry(token), renewalUnknown: true}, nil, failure{}
+		return Credential{token: token, expires: jwtExpiry(token), renewalUnknown: true}, nil, Failure{}
 	}
 	canRenew := claudeDiskSettingsAllowRenewal(s, home, nativeConfigDir, env)
 	launch := s
 	launch.env = env
 	secureDir, override := clients.GetEnv(env, claudeSecureStorageEnv)
-	var keychainFailure failure
+	var keychainFailure Failure
 	if read != nil {
 		service := "Claude Code-credentials"
 		selected := secureDir
@@ -85,17 +85,17 @@ func claudeStoredCredential(ctx context.Context, s credentialSource, read keyrin
 		}
 		raw, fail := read(ctx, service, "")
 		if ctx.Err() != nil {
-			return credential{}, nil, contextFailure(ctx)
+			return Credential{}, nil, contextFailure(ctx)
 		}
-		if fail.status == "" {
-			var auth credential
+		if fail.Status == "" {
+			var auth Credential
 			if canRenew {
 				// Keychain service names hash only four SHA-256 bytes of the raw
 				// selector string, so serialize all macOS Keychain renewals on one
 				// stable per-OS-user lock directory independent of request HOME.
 				auth.native = launch.native(osUserLockDir(), "", "")
 			}
-			return auth, raw, failure{}
+			return auth, raw, Failure{}
 		}
 		keychainFailure = fail
 	}
@@ -103,15 +103,15 @@ func claudeStoredCredential(ctx context.Context, s credentialSource, read keyrin
 	if override {
 		credentialDir = claudeSecureStorageDir(s, secureDir)
 		if credentialDir == "" {
-			return credential{}, nil, unsupportedAuth(reasonCredentialPath)
+			return Credential{}, nil, unsupportedAuth(reasonCredentialPath)
 		}
 	}
-	var auth credential
+	var auth Credential
 	raw, fail := credentialFile(filepath.Join(credentialDir, claudeCredentials))
-	if fail.reason == reasonMissingCredential && keychainFailure.status != "" {
-		return credential{}, nil, keychainFailure
+	if fail.Reason == ReasonMissingCredentials && keychainFailure.Status != "" {
+		return Credential{}, nil, keychainFailure
 	}
-	if canRenew && (keychainFailure.status == "" || keychainFailure.reason == reasonMissingCredential) {
+	if canRenew && (keychainFailure.Status == "" || keychainFailure.Reason == ReasonMissingCredentials) {
 		if override && secureDir == "" {
 			// Claude takes its default credential home from HOME at startup.
 			launch.env = clients.SetUniqueEnv(launch.env, "HOME", filepath.Dir(credentialDir))
@@ -133,7 +133,7 @@ func claudeSecureStorageDir(s credentialSource, path string) string {
 	return filepath.Join(clients.ResolvePath(s.nativeWorkDir()), path)
 }
 
-func claudeValidateSettings(s credentialSource, home, nativeConfigDir string, env []string, settings map[string]any) (string, failure) {
+func claudeValidateSettings(s credentialSource, home, nativeConfigDir string, env []string, settings map[string]any) (string, Failure) {
 	s.env = env
 	if s.enabledFlag("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY") ||
 		s.has("CLAUDE_CODE_CUSTOM_OAUTH_URL") ||
@@ -147,7 +147,7 @@ func claudeValidateSettings(s credentialSource, home, nativeConfigDir string, en
 		return "", unsupportedAuth(reasonCustomAuth)
 	}
 	if token := s.value("CLAUDE_CODE_OAUTH_TOKEN"); token != "" {
-		return token, failure{}
+		return token, Failure{}
 	}
 	if s.has("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "ANTHROPIC_PROFILE", "ANTHROPIC_FEDERATION_RULE_ID") ||
 		setting(settings, "forceLoginGatewayUrl") != "" || setting(settings, "forceLoginMethod") == "gateway" {
@@ -158,16 +158,16 @@ func claudeValidateSettings(s credentialSource, home, nativeConfigDir string, en
 	if nativeConfigDir != s.value(claudeConfigEnv) || !clients.SamePath(home, s.home(claudeConfigEnv, ".claude")) {
 		return "", unsupportedAuth(reasonCustomAuth)
 	}
-	return "", failure{}
+	return "", Failure{}
 }
 
 func claudeDiskSettingsAllowRenewal(s credentialSource, home, nativeConfigDir string, projectedEnv []string) bool {
 	diskEnv, diskSettings, failed := claudeLaunchSettings(s, home, true)
-	if failed.status != "" {
+	if failed.Status != "" {
 		return false
 	}
 	diskToken, failed := claudeValidateSettings(s, home, nativeConfigDir, diskEnv, diskSettings)
-	if failed.status != "" || diskToken != "" {
+	if failed.Status != "" || diskToken != "" {
 		return false
 	}
 	projSecure, projHas := clients.GetEnv(projectedEnv, claudeSecureStorageEnv)
@@ -175,9 +175,9 @@ func claudeDiskSettingsAllowRenewal(s credentialSource, home, nativeConfigDir st
 	return projHas == diskHas && projSecure == diskSecure
 }
 
-func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) ([]string, map[string]any, failure) {
+func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) ([]string, map[string]any, Failure) {
 	var settings map[string]any
-	if fail := settingsFile(filepath.Join(home, "settings.json"), &settings); fail.status != "" {
+	if fail := settingsFile(filepath.Join(home, "settings.json"), &settings); fail.Status != "" {
 		return nil, nil, fail
 	}
 	// Claude only applies this selector from user and managed settings.
@@ -187,7 +187,7 @@ func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) 
 	workspace := filepath.Join(s.nativeWorkDir(), ".claude")
 	if useDiskProject {
 		var layer map[string]any
-		if fail := settingsFile(filepath.Join(project, "settings.json"), &layer); fail.status != "" {
+		if fail := settingsFile(filepath.Join(project, "settings.json"), &layer); fail.Status != "" {
 			return nil, nil, fail
 		}
 		settings = mergeSettings(settings, layer)
@@ -206,14 +206,14 @@ func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) 
 	}
 	for _, path := range paths {
 		var layer map[string]any
-		if fail := settingsFile(path, &layer); fail.status != "" {
+		if fail := settingsFile(path, &layer); fail.Status != "" {
 			return nil, nil, fail
 		}
 		settings = mergeSettings(settings, layer)
 	}
 	if managedPath := claudeManagedSettingsPath(); managedPath != "" {
 		var managed map[string]any
-		if fail := settingsFile(managedPath, &managed); fail.status != "" {
+		if fail := settingsFile(managedPath, &managed); fail.Status != "" {
 			return nil, nil, fail
 		}
 		if value, ok := table(managed, "env")[claudeSecureStorageEnv].(string); ok {
@@ -230,18 +230,18 @@ func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) 
 	if hasSecureDir {
 		env = clients.SetUniqueEnv(env, claudeSecureStorageEnv, secureDir)
 	}
-	return env, settings, failure{}
+	return env, settings, Failure{}
 }
 
-func claudeFileCredential(path string) (credential, failure) {
+func claudeFileCredential(path string) (Credential, Failure) {
 	raw, fail := credentialFile(path)
-	if fail.status != "" {
-		return credential{}, fail
+	if fail.Status != "" {
+		return Credential{}, fail
 	}
 	return parseClaudeCredential(raw)
 }
 
-func parseClaudeCredential(raw []byte) (credential, failure) {
+func parseClaudeCredential(raw []byte) (Credential, Failure) {
 	var data struct {
 		OAuth struct {
 			Access         string          `json:"accessToken"`
@@ -256,24 +256,24 @@ func parseClaudeCredential(raw []byte) (credential, failure) {
 		} `json:"claudeAiOauth"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
-		return credential{}, invalidCredentials()
+		return Credential{}, invalidCredentials()
 	}
 	oauth := data.OAuth
 	if oauth.LoginEnded != "" {
 		// Claude records why a login can no longer be renewed (e.g. "time_limit").
 		// Keep the renewal limit, which outlives the cleared tokens, for reporting.
-		ended := credential{refreshable: true, refreshExpires: millis(oauth.RefreshExpires)}
-		return ended, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
+		ended := Credential{refreshable: true, refreshExpires: millis(oauth.RefreshExpires)}
+		return ended, Failure{Status: StatusLoginExpired, Reason: ReasonExpiredCredentials, Reauth: ptr(true)}
 	}
 	if oauth.Access == "" {
-		return credential{}, missingCredentials()
+		return Credential{}, missingCredentials()
 	}
-	return credential{
-		token: oauth.Access, account: oauth.Account, expires: optionalTime(oauth.Expires), refreshable: oauth.Refresh != "",
+	return Credential{
+		token: oauth.Access, Account: oauth.Account, expires: optionalTime(oauth.Expires), refreshable: oauth.Refresh != "",
 		refreshExpires: millis(oauth.RefreshExpires),
-		identity:       subscription(agentClaude, claudePrincipal(oauth.Organization, oauth.Account), oauth.Tier, false),
-		noQuotaScope:   len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile"),
-	}, failure{}
+		Identity:       localIdentity(agentClaude, claudePrincipal(oauth.Organization, oauth.Account), oauth.Tier),
+		NoQuotaScope:   len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile"),
+	}, Failure{}
 }
 
 var osUserHome = func() string {

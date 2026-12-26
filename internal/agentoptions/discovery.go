@@ -29,7 +29,6 @@ import (
 
 const discoveryTimeout = 10 * time.Second
 const maxDiscoveryBytes = 2 * 1024 * 1024
-const agentAntigravity = "antigravity"
 const antigravityBinary = "agy"
 const modelsCommand = "models"
 const initializeMethod = "initialize"
@@ -46,14 +45,6 @@ var errGrokUnauthenticated = errors.New("harness is not authenticated; sign in u
 // HasModelDiscovery reports whether the installed harness can supply a catalog.
 func HasModelDiscovery(agent string) bool {
 	return slices.Contains([]string{agentAntigravity, agentClaude, agentCodex, agentCopilotCLI, agentGrok, agentMuse}, agent)
-}
-
-// RefreshClaudeCredentials initializes Claude's print protocol and waits for
-// its credential-safe shutdown. Env is the already resolved launch environment.
-func RefreshClaudeCredentials(ctx context.Context, dir string, env []string, grace time.Duration) error {
-	request := DiscoveryRequest{Context: ctx, Env: env, LookPath: exec.LookPath, workDir: dir, shutdownGrace: grace}
-	_, err := discoverCommandModels(agentClaude, request, nil, nil)
-	return err
 }
 
 // DiscoverModels queries the harness without sync or inference. It uses the same
@@ -311,13 +302,11 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	var cmd *exec.Cmd
 	if agent == agentClaude {
 		cmd = exec.CommandContext(req.Context, path, args...) // #nosec G204 -- PATH-resolved harness; fixed discovery arguments, no prompt.
-		cmd.WaitDelay = req.shutdownGrace
 	} else {
 		//nolint:noctx // ownedprocess.Start owns cancellation while retaining the leader until cleanup.
 		cmd = exec.Command(path, args...) // #nosec G204 -- PATH-resolved harness; fixed discovery arguments, no prompt.
 	}
 	cmd.Env = env
-	cmd.Dir = req.workDir
 	if req.Project != nil {
 		cmd.Dir = req.Project.EffectiveWorkspaceRoot()
 	}
@@ -452,8 +441,7 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 		}
 		// EOF enters Claude's graceful shutdown, which waits for a held OAuth
 		// refresh before exiting. SIGKILL can spend the refresh token before its
-		// replacement is saved. Use EOF on cancellation too. Model discovery
-		// waits for native exit, while the quota probe supplies a bounded grace.
+		// replacement is saved. Use EOF on cancellation too, without a later kill.
 		cmd.Cancel = func() error {
 			if err := stdin.Close(); errors.Is(err, os.ErrClosed) {
 				return os.ErrProcessDone

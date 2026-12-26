@@ -60,8 +60,8 @@ func dispatchQuotaCommandWithReader(query func(context.Context, quota.Request) q
 	cmd.Flags().StringArrayVar(&options.profiles, "profile", nil, "Detached native credential file, LABEL=AGENT:FILE (repeatable)")
 	cmd.Flags().StringArrayVar(&options.expected, "expect-account", nil, "Require a verified account, SELECTOR=ID (repeatable)")
 	cmd.Flags().StringArrayVar(&options.models, "model", nil, "Evaluate an additional dispatch model, SELECTOR=MODEL (repeatable)")
-	cmd.Flags().DurationVar(&options.timeout, "timeout", agentdispatch.DefaultQuotaTimeout, "Overall timeout, at most 1m")
-	cmd.Flags().IntVar(&options.retries, "retries", agentdispatch.DefaultQuotaRetries, "Additional attempts per HTTP read (0–5)")
+	cmd.Flags().DurationVar(&options.timeout, "timeout", quota.DefaultTimeout, "Overall timeout, at most 1m")
+	cmd.Flags().IntVar(&options.retries, "retries", quota.DefaultRetries, "Additional attempts per HTTP read (0–5)")
 	cmd.Flags().StringVar(&options.format, "format", quotaFormatFull, "JSON detail level (full or summary)")
 	cmd.Flags().Bool("json", true, "Emit structured JSON")
 	return cmd
@@ -78,9 +78,9 @@ func runDispatchQuota(cmd *cobra.Command, options dispatchQuotaFlags, query func
 	if options.format != quotaFormatFull && options.format != quotaFormatSummary {
 		return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitUsage, Message: "quota --format must be full or summary"})
 	}
-	selection, err := agentdispatch.ParseQuotaSelection(options.agents, options.profiles, options.expected, options.models, options.timeout, options.retries)
+	selection, err := quota.ParseSelection(options.agents, options.profiles, options.expected, options.models, options.timeout, options.retries)
 	if err != nil {
-		return dispatchCommandError(cmd, err)
+		return dispatchQuotaError(cmd, err)
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), options.timeout)
 	defer cancel()
@@ -98,7 +98,7 @@ func runDispatchQuota(cmd *cobra.Command, options dispatchQuotaFlags, query func
 	}
 	req.Sources, err = selection.Sources(req.Project)
 	if err != nil {
-		return dispatchCommandError(cmd, err)
+		return dispatchQuotaError(cmd, err)
 	}
 	req.Env = os.Environ()
 	effective := req.Env
@@ -131,4 +131,12 @@ func runDispatchQuota(cmd *cobra.Command, options dispatchQuotaFlags, query func
 	default:
 		return &SilentExitError{Code: agentdispatch.ExitQuotaNone}
 	}
+}
+
+func dispatchQuotaError(cmd *cobra.Command, err error) error {
+	var usageErr *quota.UsageError
+	if errors.As(err, &usageErr) {
+		return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitUsage, Message: usageErr.Error()})
+	}
+	return dispatchCommandError(cmd, err)
 }

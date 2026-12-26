@@ -1,4 +1,4 @@
-package quota
+package providerauth
 
 import "context"
 
@@ -19,7 +19,7 @@ type codexSecretService interface {
 // default collection by service+username and requiring uniqueness across all
 // matches. Ambiguous or locked stores fail closed; only an unlocked default
 // collection (or absent default alias) with no matching item proves absence.
-func readCodexSecretService(ctx, callCtx context.Context, store codexSecretService, service, account string) ([]byte, failure) {
+func readCodexSecretService(ctx, callCtx context.Context, store codexSecretService, service, account string) ([]byte, Failure) {
 	unlocked, locked, err := store.searchItems(callCtx, map[string]string{
 		keyringServiceAttr:  service,
 		keyringUsernameAttr: account,
@@ -75,7 +75,7 @@ func readCodexSecretService(ctx, callCtx context.Context, store codexSecretServi
 	return nil, missingCredentials()
 }
 
-func readCodexSecretItem(ctx, callCtx context.Context, store codexSecretService, item string) ([]byte, failure) {
+func readCodexSecretItem(ctx, callCtx context.Context, store codexSecretService, item string) ([]byte, Failure) {
 	secret, err := store.itemSecret(callCtx, item)
 	if err != nil {
 		return nil, secretServiceFailure(ctx, callCtx)
@@ -86,10 +86,10 @@ func readCodexSecretItem(ctx, callCtx context.Context, store codexSecretService,
 	if len(secret) == 0 {
 		return nil, invalidCredentials()
 	}
-	return secret, failure{}
+	return secret, Failure{}
 }
 
-func secretServiceFailure(ctx, callCtx context.Context) failure {
+func secretServiceFailure(ctx, callCtx context.Context) Failure {
 	if ctx.Err() != nil {
 		return contextFailure(ctx)
 	}

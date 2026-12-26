@@ -1,6 +1,6 @@
 //go:build linux
 
-package quota
+package providerauth
 
 import (
 	"context"
@@ -15,12 +15,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestQuotaCodexSessionBusOnlyUsesLocalSockets(t *testing.T) {
+func TestCodexSessionBusOnlyUsesLocalSockets(t *testing.T) {
 	address := "tcp:host=fixture.example,port=1234;autolaunch:;unix:path=/run/user/1/bus,guid=abc;unix:abstract=fixture%2Cbus"
 	assert.Equal(t, []string{"/run/user/1/bus", "@fixture,bus"}, codexSessionBusSockets(address, "/tmp/runtime-1", 1))
 }
 
-func TestQuotaCodexSessionBusSockets(t *testing.T) {
+func TestCodexSessionBusSockets(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		address       string
@@ -84,7 +84,7 @@ func TestQuotaCodexSessionBusSockets(t *testing.T) {
 	}
 }
 
-func TestQuotaCodexSessionBusAuthenticationDeadline(t *testing.T) {
+func TestCodexSessionBusAuthenticationDeadline(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "bus")
 	listener, err := net.Listen("unix", socket)
 	require.NoError(t, err)

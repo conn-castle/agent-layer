@@ -1,11 +1,9 @@
-package quota
+package providerauth
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,27 +92,21 @@ func renewalTestRequest(t *testing.T, agent, binary, relative string, old, fresh
 	project.Config.Agents.Claude.LocalConfigDir = ptr(true)
 	project.Config.Agents.Codex.LocalConfigDir = ptr(true)
 	env := []string{"HOME=" + root, "PATH=" + os.Getenv("PATH")}
-	return Request{Project: project, WorkDir: root, Env: env, Sources: []Source{{Selector: agent, Agent: agent}}}, attempts
+	return Request{Agent: agent, Project: project, WorkDir: root, Env: env}, attempts
 }
 
-func renewalFixtureHTTP(t *testing.T, wantToken string) *httpReader {
-	t.Helper()
-	routes := allFixtureRoutes(t)
-	return fixtureHTTP(func(req *http.Request) (*http.Response, error) {
-		if req.Header.Get("Authorization") != "Bearer "+wantToken {
-			t.Error("quota request did not use the renewed fixture credential")
-		}
-		assert.Contains(t, routes, req.URL.String())
-		return response(http.StatusOK, routes[req.URL.String()])
-	})
+func loadAndRenew(ctx context.Context, req Request) (Credential, Failure) {
+	auth, fail := Load(ctx, req)
+	if fail.Status != "" {
+		return auth, fail
+	}
+	if auth.Expired(fixedTime()) {
+		return Renew(ctx, req, auth, fixedTime)
+	}
+	return auth, Failure{}
 }
 
-func quotaFixtureJWT(at time.Time) string {
-	claims := fmt.Sprintf(`{"exp":%d}`, at.Unix())
-	return "fixture." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".fixture"
-}
-
-func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
+func TestRenewalUsesSelectedNativeStore(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	old, fresh := fixedTime().Add(-time.Hour), fixedTime().Add(time.Hour)
 	grokLogin := func(token string, expires time.Time) string {
@@ -125,7 +117,7 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 			token, expires.UnixMilli(), expires.Add(2*time.Hour).UnixMilli())
 	}
 	codexLogin := func(at time.Time) string {
-		return fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"id_token":"a.e30.b","refresh_token":"fixture-refresh","account_id":"workspace-fixture"}}`, quotaFixtureJWT(at))
+		return fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"id_token":"a.e30.b","refresh_token":"fixture-refresh","account_id":"workspace-fixture"}}`, fixtureJWT(at))
 	}
 	agyLogin := func(token string, expires time.Time) string {
 		return fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":%q,"refresh_token":"fixture-refresh","expiry":%q}}`, token, expires.Format(time.RFC3339))
@@ -139,39 +131,42 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 	}{
 		{agentGrok, agentGrok, ".grok-config/auth.json", grokLogin("stale", old), grokLogin(fakeToken, fresh), fakeToken},
 		{agentClaude, agentClaude, ".claude-config/.credentials.json", claudeLogin("stale", old), claudeLogin(fakeToken, fresh), fakeToken},
-		{agentCodex, agentCodex, ".codex/auth.json", codexLogin(old), codexLogin(fresh), quotaFixtureJWT(fresh)},
+		{agentCodex, agentCodex, ".codex/auth.json", codexLogin(old), codexLogin(fresh), fixtureJWT(fresh)},
 		{agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", agyLogin("stale", old), agyLogin(fakeToken, fresh), fakeToken},
 		{agentMuse, agentMuse, ".config/muse/auth.json", museLogin("stale", old), museLogin(fakeToken, fresh), fakeToken},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			req, attempts := renewalTestRequest(t, tc.agent, tc.binary, tc.relative, tc.stale, tc.ready)
-			second := req.Sources[0]
-			second.Selector = "second"
-			req.Sources = append(req.Sources, second)
-			h := renewalFixtureHTTP(t, tc.token)
-			offline := req
-			offline.Offline = true
-			assert.Equal(t, ResponseNoReadings, query(t.Context(), offline, h).Status)
-			detached := Request{Sources: []Source{{Agent: tc.agent, File: filepath.Join(req.WorkDir, tc.relative)}}}
-			out := query(t.Context(), detached, h)
-			assert.Equal(t, "access_token_expired", out.Results[0].Reason)
+			storeFile := filepath.Join(req.WorkDir, tc.relative)
+
+			detached := Request{Agent: tc.agent, File: storeFile}
+			_, fail := loadAndRenew(t.Context(), detached)
+			assert.Equal(t, ReasonAccessTokenExpired, fail.Reason)
 			assert.NoFileExists(t, attempts)
 
 			short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-			out = query(short, req, h)
+			_, fail = loadAndRenew(short, req)
 			cancel()
-			assert.Equal(t, reasonAccessExpired, out.Results[0].Reason)
-			assert.True(t, out.Results[0].Retryable)
+			assert.Equal(t, ReasonAccessTokenExpired, fail.Reason)
+			assert.True(t, fail.Retryable)
 			assert.NoFileExists(t, attempts)
 
-			out = query(t.Context(), req, h)
-			require.Equal(t, ResponseComplete, out.Status, out.Results)
-			for _, result := range out.Results {
-				assert.Equal(t, loginExpiry[tc.agent], result.LoginExpiresAt)
-				assert.Equal(t, ptr(false), result.Reauth)
-				assert.Zero(t, result.Retries)
+			// Concurrent renewals on the same store share the directory flock and run once.
+			var first, second Credential
+			var failA, failB Failure
+			var wg sync.WaitGroup
+			wg.Go(func() { first, failA = loadAndRenew(t.Context(), req) })
+			wg.Go(func() { second, failB = loadAndRenew(t.Context(), req) })
+			wg.Wait()
+			require.Empty(t, failA.Status, failA)
+			require.Empty(t, failB.Status, failB)
+			for _, auth := range []Credential{first, second} {
+				assert.Equal(t, tc.token, auth.Token())
+				assert.Equal(t, loginExpiry[tc.agent], auth.LoginExpiresAt)
 			}
-			assert.Equal(t, ResponseComplete, query(t.Context(), req, h).Status)
+			_, fail = loadAndRenew(t.Context(), req)
+			assert.Empty(t, fail.Status)
+
 			wantAttempts := "x"
 			if tc.agent != agentMuse {
 				login := IsolatedCredentialRequest{Agent: tc.agent, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, Now: fixedTime(), MinRemaining: 2 * time.Minute}
@@ -181,14 +176,16 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 					assert.Contains(t, string(cred.Bytes()), tc.token)
 					assert.NotContains(t, string(cred.Bytes()), "fixture-refresh")
 				}
-				launch() // Fresh login from quota.
-				writeFixture(t, detached.Sources[0].File, tc.stale)
+				launch() // Fresh login from renewal.
+				writeFixture(t, storeFile, tc.stale)
 				var launches sync.WaitGroup
 				launches.Go(launch)
 				launches.Go(launch)
-				assert.Equal(t, ResponseComplete, query(t.Context(), req, h).Status)
+				auth, renewFail := loadAndRenew(t.Context(), req)
+				assert.Empty(t, renewFail.Status)
+				assert.Equal(t, tc.token, auth.Token())
 				launches.Wait()
-				writeFixture(t, detached.Sources[0].File, tc.stale)
+				writeFixture(t, storeFile, tc.stale)
 				login.Now = old.Add(-login.MinRemaining)
 				launch() // Exactly at the launch cutoff.
 				wantAttempts = "xxx"
@@ -197,23 +194,23 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, wantAttempts, string(count))
 
-			writeFixture(t, detached.Sources[0].File, strings.Replace(tc.ready, "fixture-refresh", "", 1))
-			out = query(t.Context(), detached, h)
-			require.Equal(t, ResponseComplete, out.Status)
-			assert.Equal(t, &fresh, out.Results[0].LoginExpiresAt)
+			writeFixture(t, storeFile, strings.Replace(tc.ready, "fixture-refresh", "", 1))
+			auth, fail := loadAndRenew(t.Context(), detached)
+			require.Empty(t, fail.Status)
+			assert.Equal(t, &fresh, auth.LoginExpiresAt)
 		})
 	}
 }
 
-func TestQuotaCodexFailedRenewalRequiresLogin(t *testing.T) {
-	stale := fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":"fixture-refresh"}}`, quotaFixtureJWT(fixedTime().Add(-time.Hour)))
+func TestCodexFailedRenewalRequiresLogin(t *testing.T) {
+	stale := fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":"fixture-refresh"}}`, fixtureJWT(fixedTime().Add(-time.Hour)))
 	for _, tc := range []struct {
 		message, reason string
 	}{
-		{"Your refresh token was revoked.", credentialRevoked},
-		{"Your refresh token has expired.", reasonExpiredCredentials},
-		{"Your refresh token was already used.", reasonExpiredCredentials},
-		{"You have since logged out or signed in to another account.", reasonExpiredCredentials},
+		{"Your refresh token was revoked.", ReasonRevokedCredentials},
+		{"Your refresh token has expired.", ReasonExpiredCredentials},
+		{"Your refresh token was already used.", ReasonExpiredCredentials},
+		{"You have since logged out or signed in to another account.", ReasonExpiredCredentials},
 	} {
 		t.Run(tc.message, func(t *testing.T) {
 			req, attempts := renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
@@ -223,15 +220,17 @@ func TestQuotaCodexFailedRenewalRequiresLogin(t *testing.T) {
 			assertFailedRenewal(t, req, attempts, tc.reason)
 		})
 	}
-	// The query cannot renew an externally managed login, so its token expiry ends it.
-	external := detachedFixture(t, t.TempDir(), "external", agentCodex, strings.Replace(stale, "chatgpt", "chatgptAuthTokens", 1))
-	expired := query(t.Context(), Request{Sources: []Source{external}}, renewalFixtureHTTP(t, fakeToken)).Results[0]
-	assert.Equal(t, statusLoginExpired, expired.Status)
-	assert.Equal(t, ptr(fixedTime().Add(-time.Hour)), expired.LoginExpiresAt)
+	// Renewal cannot refresh an externally managed login, so its token expiry ends it.
+	externalFile := filepath.Join(t.TempDir(), "external.json")
+	writeFixture(t, externalFile, strings.Replace(stale, "chatgpt", "chatgptAuthTokens", 1))
+	expiredAuth, expiredFail := loadAndRenew(t.Context(), Request{Agent: agentCodex, File: externalFile})
+	assert.Equal(t, StatusLoginExpired, expiredFail.Status)
+	assert.Equal(t, ptr(fixedTime().Add(-time.Hour)), expiredAuth.LoginExpiresAt)
+
 	// Codex reports a signed-out account as a successful read without one.
 	req, attempts := renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
 	req.Project.Env["AL_TEST_QUOTA_ERROR"] = `{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}`
-	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+	assertFailedRenewal(t, req, attempts, ReasonExpiredCredentials)
 	// An unrelated RPC error is not an authentication verdict.
 	req, _ = renewalTestRequest(t, agentCodex, agentCodex, ".codex/auth.json", stale, stale)
 	req.Project.Env["AL_TEST_QUOTA_ERROR"] = `{"id":2,"error":{"code":-32603,"message":"workspace routing discovery failed"}}`
@@ -243,13 +242,13 @@ func TestQuotaCodexFailedRenewalRequiresLogin(t *testing.T) {
 	assertInconclusiveRenewal(t, t.Context(), req, false)
 }
 
-func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
+func TestGrokRemovedLoginRequiresLogin(t *testing.T) {
 	stale := fmt.Sprintf(`{"https://auth.x.ai::public-client":{"key":"stale","auth_mode":"oidc","refresh_token":"fixture-refresh","expires_at":%q}}`,
 		fixedTime().Add(-time.Hour).Format(time.RFC3339))
 	req, attempts := renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
 	req.Project.Env["AL_TEST_QUOTA_REMOVE"] = "yes"
 	req.Project.Env["XAI_API_KEY"] = "key" // Only the subscription login was refused.
-	assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+	assertFailedRenewal(t, req, attempts, ReasonExpiredCredentials)
 
 	// Grok exits 0 and keeps its login during an outage, which is no verdict.
 	req, _ = renewalTestRequest(t, agentGrok, agentGrok, ".grok-config/auth.json", stale, stale)
@@ -264,7 +263,7 @@ func TestQuotaGrokRemovedLoginRequiresLogin(t *testing.T) {
 	assertInconclusiveRenewal(t, t.Context(), req, true)
 }
 
-func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
+func TestClaudeRenewalVerdicts(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	const store = ".claude-config/.credentials.json"
 	// A refresh grant that looks unexpired locally must not vouch for a renewal
@@ -273,80 +272,111 @@ func TestQuotaClaudeRenewalVerdicts(t *testing.T) {
 		fixedTime().Add(-time.Hour).UnixMilli(), fixedTime().Add(24*time.Hour).UnixMilli())
 
 	req, attempts := renewalTestRequest(t, agentClaude, agentClaude, store, stale, `{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}`)
-	cleared := assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+	cleared := assertFailedRenewal(t, req, attempts, ReasonExpiredCredentials)
 	assert.Nil(t, cleared.LoginExpiresAt)
 	// Claude's record of a login that reached its time limit.
 	req, attempts = renewalTestRequest(t, agentClaude, agentClaude, store, stale,
 		`{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0,"loginEnded":"time_limit","refreshTokenExpiresAt":1000}}`)
-	ended := assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+	ended := assertFailedRenewal(t, req, attempts, ReasonExpiredCredentials)
 	assert.Equal(t, ptr(time.Unix(1, 0).UTC()), ended.LoginExpiresAt)
 
-	token := quotaFixtureJWT(fixedTime().Add(time.Hour))
+	token := fixtureJWT(fixedTime().Add(time.Hour))
 	req.Project.Env["CLAUDE_CODE_OAUTH_TOKEN"] = token
-	external := query(t.Context(), req, renewalFixtureHTTP(t, token)).Results[0]
-	assert.Equal(t, statusOK, external.Status)
+	external, fail := loadAndRenew(t.Context(), req)
+	assert.Empty(t, fail.Status)
+	assert.Equal(t, token, external.Token())
 	assert.Nil(t, external.LoginExpiresAt)
 
-	req, attempts = renewalTestRequest(t, agentClaude, agentClaude, store, stale, stale)
+	req, _ = renewalTestRequest(t, agentClaude, agentClaude, store, stale, stale)
 	short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	assertInconclusiveRenewal(t, short, req, true)
 	_, err := SelectIsolatedCredential(short, IsolatedCredentialRequest{Agent: agentClaude, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, Now: fixedTime()})
 	assert.ErrorContains(t, err, "too little time")
-	// Quota neither renews nor sends a login that cannot read usage.
-	writeFixture(t, filepath.Join(req.WorkDir, store), strings.Replace(stale, `"expiresAt"`, `"scopes":["user:inference"],"expiresAt"`, 1))
-	assert.Equal(t, "oauth_scope_unavailable", query(t.Context(), req, renewalFixtureHTTP(t, "")).Results[0].Reason)
-	assert.NoFileExists(t, attempts)
 
-	auth := credential{token: "stale", expires: ptr(fixedTime().Add(-time.Hour)), refreshable: true,
+	auth := Credential{token: "stale", expires: ptr(fixedTime().Add(-time.Hour)), refreshable: true,
 		refreshExpires: ptr(fixedTime().Add(24 * time.Hour)), native: &nativeCredential{lockDir: filepath.Join(t.TempDir(), "missing")}}
-	_, fail := renewCredential(t.Context(), Request{}, Source{Agent: agentClaude}, auth, fixedTime)
-	assert.Equal(t, failure{status: statusCredentials, reason: reasonAccessExpired}, fail)
+	_, fail = Renew(t.Context(), Request{Agent: agentClaude}, auth, fixedTime)
+	assert.Equal(t, Failure{Status: StatusCredentialsUnavailable, Reason: ReasonAccessTokenExpired}, fail)
 
 	req, _ = renewalTestRequest(t, agentClaude, "missing-binary", store, stale, stale)
 	t.Setenv("PATH", t.TempDir())
 	req.Env = []string{"HOME=" + req.WorkDir, "PATH=" + os.Getenv("PATH")}
 	assertInconclusiveRenewal(t, t.Context(), req, false)
+
+	// Cancellation during refreshClaude uses stdin EOF rather than immediate SIGKILL,
+	// letting Claude finish persisting a rotated credential within the grace window.
+	t.Run("eof shutdown commits credential on cancel", func(t *testing.T) {
+		dir := t.TempDir()
+		ready := filepath.Join(dir, "ready")
+		saved := filepath.Join(dir, "saved")
+		script := fmt.Sprintf(`#!/bin/sh
+set -eu
+IFS= read -r _
+printf ready > %q
+while IFS= read -r _; do :; done
+printf saved > %q
+`, ready, saved)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, agentClaude), []byte(script), 0o700)) // #nosec G306 -- executable fixture.
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- refreshClaude(ctx, dir, []string{"PATH=" + os.Getenv("PATH")}, time.Second)
+		}()
+		require.Eventually(t, func() bool {
+			_, err := os.Stat(ready)
+			return err == nil
+		}, 2*time.Second, 10*time.Millisecond)
+		cancel()
+		assert.ErrorIs(t, <-done, context.Canceled)
+		assert.FileExists(t, saved)
+	})
 }
 
-func TestQuotaClaudeUnrotatedReload(t *testing.T) {
+func TestClaudeUnrotatedReload(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	const store = ".claude-config/.credentials.json"
 	login := func(token, account string, expires, limit time.Duration) string {
 		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"r","accountUuid":%q,"expiresAt":%d,"refreshTokenExpiresAt":%d}}`,
 			token, account, fixedTime().Add(expires).UnixMilli(), fixedTime().Add(limit).UnixMilli())
 	}
-	// An unusable record written after the request must not replace the account
+	// An unusable record written after Load must not replace the account
 	// check or stop renewal of the login that was sent.
 	req, attempts := renewalTestRequest(t, agentClaude, agentClaude, store,
 		login("sent", "acct-1", time.Hour, 24*time.Hour), login("renewed", "acct-2", time.Hour, 24*time.Hour))
 	path := filepath.Join(req.WorkDir, store)
-	out := query(t.Context(), req, fixtureHTTP(func(*http.Request) (*http.Response, error) {
-		writeFixture(t, path, login("other", "", -time.Hour, -time.Hour))
-		return response(http.StatusUnauthorized, "{}")
-	})).Results[0]
+	prior, fail := Load(t.Context(), req)
+	require.Empty(t, fail.Status)
+	writeFixture(t, path, login("other", "", -time.Hour, -time.Hour))
+	reloaded, rotated, reloadFail := Reload(t.Context(), req, prior, fixedTime)
+	require.Empty(t, reloadFail.Status)
+	assert.False(t, rotated)
+	_, renewFail := Renew(t.Context(), req, reloaded, fixedTime)
 	assert.FileExists(t, attempts)
-	assert.Equal(t, reasonScopeMismatch, out.Reason)
+	assert.Equal(t, ReasonCredentialScopeMismatch, renewFail.Reason)
 
 	// A deadline recorded before the lock survives too little time to renew.
 	writeFixture(t, path, login("sent", "acct-1", -time.Hour, 24*time.Hour))
-	auth, fail := loadCredential(t.Context(), req, req.Sources[0])
-	require.Empty(t, fail.status)
+	auth, fail := Load(t.Context(), req)
+	require.Empty(t, fail.Status)
 	writeFixture(t, path, login("sent", "acct-1", -time.Hour, 48*time.Hour))
 	short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	auth, fail = renewCredential(short, req, req.Sources[0], auth, fixedTime)
-	assert.True(t, fail.retryable)
-	assert.Equal(t, ptr(fixedTime().Add(48*time.Hour)), auth.loginExpires)
+	auth, fail = Renew(short, req, auth, fixedTime)
+	assert.True(t, fail.Retryable)
+	assert.Equal(t, ptr(fixedTime().Add(48*time.Hour)), auth.LoginExpiresAt)
 
 	// An access token that outlives the renewal limit still works until it expires.
 	writeFixture(t, path, login(fakeToken, "a1", time.Hour, -time.Hour))
-	out = query(t.Context(), req, renewalFixtureHTTP(t, fakeToken)).Results[0]
-	assert.Equal(t, statusOK, out.Status)
-	assert.Equal(t, ptr(fixedTime().Add(time.Hour)), out.LoginExpiresAt)
+	auth, fail = loadAndRenew(t.Context(), req)
+	assert.Empty(t, fail.Status)
+	assert.Equal(t, fakeToken, auth.Token())
+	assert.Equal(t, ptr(fixedTime().Add(time.Hour)), auth.LoginExpiresAt)
 }
 
-func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
+func TestAntigravityRenewalVerdicts(t *testing.T) {
 	stale := fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":"stale","refresh_token":"fixture-refresh","expiry":%q}}`,
 		fixedTime().Add(-time.Hour).Format(time.RFC3339))
 	const signIn = "Error: Please sign in to view available models."
@@ -366,7 +396,7 @@ func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.statusRemove {
 				orig := antigravityKeyringRead
-				antigravityKeyringRead = func(context.Context, string, string) ([]byte, failure) {
+				antigravityKeyringRead = func(context.Context, string, string) ([]byte, Failure) {
 					return nil, missingCredentials()
 				}
 				t.Cleanup(func() { antigravityKeyringRead = orig })
@@ -380,7 +410,7 @@ func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
 				req.Project.Env["AL_TEST_AGY_STATUS_KILL"] = "yes"
 			}
 			if tc.reauth {
-				assertFailedRenewal(t, req, attempts, reasonExpiredCredentials)
+				assertFailedRenewal(t, req, attempts, ReasonExpiredCredentials)
 				return
 			}
 			assertInconclusiveRenewal(t, t.Context(), req, tc.retryable)
@@ -388,36 +418,27 @@ func TestQuotaAntigravityRenewalVerdicts(t *testing.T) {
 	}
 }
 
-func assertFailedRenewal(t *testing.T, req Request, attempts, reason string) Result {
+func assertFailedRenewal(t *testing.T, req Request, attempts, reason string) Credential {
 	t.Helper()
-	h := fixtureHTTP(func(*http.Request) (*http.Response, error) {
-		t.Error("quota request sent after failed renewal")
-		return response(http.StatusUnauthorized, "{}")
-	})
-	out := query(t.Context(), req, h)
-	require.Equal(t, ResponseNoReadings, out.Status)
+	auth, fail := loadAndRenew(t.Context(), req)
 	assert.FileExists(t, attempts)
-	assert.Equal(t, statusLoginExpired, out.Results[0].Status)
-	assert.Equal(t, reason, out.Results[0].Reason)
-	assert.Equal(t, ptr(true), out.Results[0].Reauth)
-	return out.Results[0]
+	assert.Equal(t, StatusLoginExpired, fail.Status)
+	assert.Equal(t, reason, fail.Reason)
+	assert.Equal(t, ptr(true), fail.Reauth)
+	return auth
 }
 
-// assertInconclusiveRenewal requires an unknown reauth verdict and no quota request.
+// assertInconclusiveRenewal requires an unknown reauth verdict.
 func assertInconclusiveRenewal(t *testing.T, ctx context.Context, req Request, retryable bool) {
 	t.Helper()
-	out := query(ctx, req, fixtureHTTP(func(*http.Request) (*http.Response, error) {
-		t.Error("quota request sent after failed renewal")
-		return response(http.StatusUnauthorized, "{}")
-	}))
-	require.Equal(t, ResponseNoReadings, out.Status)
-	assert.Equal(t, statusCredentials, out.Results[0].Status)
-	assert.Equal(t, reasonAccessExpired, out.Results[0].Reason)
-	assert.Nil(t, out.Results[0].Reauth)
-	assert.Equal(t, retryable, out.Results[0].Retryable)
+	_, fail := loadAndRenew(ctx, req)
+	assert.Equal(t, StatusCredentialsUnavailable, fail.Status)
+	assert.Equal(t, ReasonAccessTokenExpired, fail.Reason)
+	assert.Nil(t, fail.Reauth)
+	assert.Equal(t, retryable, fail.Retryable)
 }
 
-func TestQuotaNativeOneShotFinishesDuringGrace(t *testing.T) {
+func TestNativeOneShotFinishesDuringGrace(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	root := t.TempDir()
@@ -439,21 +460,21 @@ func TestQuotaNativeOneShotFinishesDuringGrace(t *testing.T) {
 	assert.FileExists(t, done)
 }
 
-func TestQuotaClaudeKeychainFailureIsNotMissingLogin(t *testing.T) {
+func TestClaudeKeychainFailureIsNotMissingLogin(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	home := t.TempDir()
 	s := credentialSource{root: home, env: []string{"HOME=" + home}}
-	read := func(context.Context, string, string) ([]byte, failure) {
+	read := func(context.Context, string, string) ([]byte, Failure) {
 		return nil, unsupportedAuth(keyringUnavailable)
 	}
 	_, fail := claudeCredentialFrom(t.Context(), s, read)
-	assert.Equal(t, keyringUnavailable, fail.reason)
+	assert.Equal(t, keyringUnavailable, fail.Reason)
 	writeFixture(t, filepath.Join(home, ".claude", claudeCredentials), `{"claudeAiOauth":{"accessToken":"fixture-token"}}`)
 	auth, fail := claudeCredentialFrom(t.Context(), s, read)
-	assert.Empty(t, fail.status)
+	assert.Empty(t, fail.Status)
 	assert.Nil(t, auth.native)
 	fileOnly, fail := claudeCredentialFrom(t.Context(), s, nil)
-	assert.Empty(t, fail.status)
+	assert.Empty(t, fail.Status)
 	require.NotNil(t, fileOnly.native)
 	assert.Equal(t, filepath.Join(home, ".claude"), fileOnly.native.lockDir)
 
@@ -468,11 +489,11 @@ func TestQuotaClaudeKeychainFailureIsNotMissingLogin(t *testing.T) {
 	// relative CLAUDE_SECURESTORAGE_CONFIG_DIR is used across different directories.
 	missingHome := t.TempDir()
 	keychainSource := credentialSource{root: missingHome, env: []string{"HOME=" + missingHome}}
-	keychainRead := func(context.Context, string, string) ([]byte, failure) {
-		return []byte(`{"claudeAiOauth":{"accessToken":"fixture-token","refreshToken":"fixture-refresh"}}`), failure{}
+	keychainRead := func(context.Context, string, string) ([]byte, Failure) {
+		return []byte(`{"claudeAiOauth":{"accessToken":"fixture-token","refreshToken":"fixture-refresh"}}`), Failure{}
 	}
 	auth, fail = claudeCredentialFrom(t.Context(), keychainSource, keychainRead)
-	require.Empty(t, fail.status)
+	require.Empty(t, fail.Status)
 	require.NotNil(t, auth.native)
 	assert.Equal(t, fakeUserHome, auth.native.lockDir)
 	unlock, err := auth.native.lock(t.Context())
@@ -483,11 +504,11 @@ func TestQuotaClaudeKeychainFailureIsNotMissingLogin(t *testing.T) {
 	viaConfigDir, failA := claudeCredentialFrom(t.Context(), credentialSource{
 		root: missingHome, env: []string{"HOME=" + missingHome, claudeConfigEnv + "=" + alt},
 	}, keychainRead)
-	require.Empty(t, failA.status)
+	require.Empty(t, failA.Status)
 	viaSecureStorage, failB := claudeCredentialFrom(t.Context(), credentialSource{
 		root: missingHome, env: []string{"HOME=" + missingHome, "CLAUDE_SECURESTORAGE_CONFIG_DIR=" + alt},
 	}, keychainRead)
-	require.Empty(t, failB.status)
+	require.Empty(t, failB.Status)
 	assert.Equal(t, fakeUserHome, viaConfigDir.native.lockDir)
 	assert.Equal(t, fakeUserHome, viaSecureStorage.native.lockDir)
 
@@ -497,11 +518,11 @@ func TestQuotaClaudeKeychainFailureIsNotMissingLogin(t *testing.T) {
 	relA, failRelA := claudeCredentialFrom(t.Context(), credentialSource{
 		root: dirA, workDir: dirA, env: []string{"HOME=" + dirA, "CLAUDE_SECURESTORAGE_CONFIG_DIR=.claude-config"},
 	}, keychainRead)
-	require.Empty(t, failRelA.status)
+	require.Empty(t, failRelA.Status)
 	relB, failRelB := claudeCredentialFrom(t.Context(), credentialSource{
 		root: dirB, workDir: dirB, env: []string{"HOME=" + dirB, "CLAUDE_SECURESTORAGE_CONFIG_DIR=.claude-config"},
 	}, keychainRead)
-	require.Empty(t, failRelB.status)
+	require.Empty(t, failRelB.Status)
 	assert.Equal(t, fakeUserHome, relA.native.lockDir)
 	assert.Equal(t, relA.native.lockDir, relB.native.lockDir)
 
@@ -509,26 +530,25 @@ func TestQuotaClaudeKeychainFailureIsNotMissingLogin(t *testing.T) {
 	// than falling back to a request-local HOME directory.
 	osUserHome = func() string { return filepath.Join(fakeUserHome, "nonexistent") }
 	noLockAuth, failNoLock := claudeCredentialFrom(t.Context(), keychainSource, keychainRead)
-	require.Empty(t, failNoLock.status)
+	require.Empty(t, failNoLock.Status)
 	assert.Nil(t, noLockAuth.native)
 }
 
-func TestQuotaClaudeRenewalRejectsAccountRotationWithoutOrg(t *testing.T) {
+func TestClaudeRenewalRejectsAccountRotationWithoutOrg(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, claudeCredentials)
 	writeFixture(t, path, `{"claudeAiOauth":{"accessToken":"tok-1","accountUuid":"acct-1"}}`)
-	req := Request{WorkDir: dir}
-	source := Source{Agent: agentClaude, File: path}
-	prior, fail := loadCredential(t.Context(), req, source)
-	require.Empty(t, fail.status)
+	req := Request{Agent: agentClaude, WorkDir: dir, File: path}
+	prior, fail := Load(t.Context(), req)
+	require.Empty(t, fail.Status)
 
 	writeFixture(t, path, `{"claudeAiOauth":{"accessToken":"tok-2","accountUuid":"acct-2"}}`)
-	_, _, errFail := reloadCredential(t.Context(), req, source, prior, fixedTime, true)
-	assert.Equal(t, statusMismatch, errFail.status)
-	assert.Equal(t, "credential_scope_mismatch", errFail.reason)
+	_, _, errFail := reloadCredential(t.Context(), req, prior, fixedTime, true)
+	assert.Equal(t, StatusAccountMismatch, errFail.Status)
+	assert.Equal(t, ReasonCredentialScopeMismatch, errFail.Reason)
 }
 
-func TestQuotaKeyringLockUsesOSUserHome(t *testing.T) {
+func TestKeyringLockUsesOSUserHome(t *testing.T) {
 	realOSUserHome := osUserHome
 	t.Cleanup(func() { osUserHome = realOSUserHome })
 	fakeUserHome := t.TempDir()
@@ -542,21 +562,21 @@ func TestQuotaKeyringLockUsesOSUserHome(t *testing.T) {
 	require.NotNil(t, native)
 	assert.Equal(t, fakeUserHome, native.lockDir)
 
-	isolateCredentialSeams(t, func(context.Context, string, string) ([]byte, failure) {
-		return []byte(`{"auth_method":"consumer","token":{"access_token":"agy","refresh_token":"ref"}}`), failure{}
+	isolateCredentialSeams(t, func(context.Context, string, string) ([]byte, Failure) {
+		return []byte(`{"auth_method":"consumer","token":{"access_token":"agy","refresh_token":"ref"}}`), Failure{}
 	})
 	agy, _, _, fail := antigravityCredential(t.Context(), s)
-	require.Empty(t, fail.status)
+	require.Empty(t, fail.Status)
 	assert.Equal(t, fakeUserHome, agy.native.lockDir)
 
 	osUserHome = func() string { return filepath.Join(fakeUserHome, "nonexistent") }
 	assert.Nil(t, s.native(existingDirOrFallback(missingCodexHome, osUserLockDir()), codexHomeEnv, missingCodexHome))
 	agy, _, _, fail = antigravityCredential(t.Context(), s)
-	require.Empty(t, fail.status)
+	require.Empty(t, fail.Status)
 	assert.Equal(t, requestHome, agy.native.lockDir)
 }
 
-func TestQuotaGrokExternalAuthRenewalEnsuresPrivateHome(t *testing.T) {
+func TestGrokExternalAuthRenewalEnsuresPrivateHome(t *testing.T) {
 	old, fresh := fixedTime().Add(-time.Hour), fixedTime().Add(time.Hour)
 	grokLogin := func(token string, expires time.Time) string {
 		return fmt.Sprintf(`{"https://auth.x.ai::public-client":{"key":%q,"auth_mode":"oidc","refresh_token":"fixture-refresh","expires_at":%q,"principal_id":"seat1","team_id":"team1"}}`, token, expires.Format(time.RFC3339))
@@ -570,8 +590,9 @@ func TestQuotaGrokExternalAuthRenewalEnsuresPrivateHome(t *testing.T) {
 	_, err := os.Stat(grokHome)
 	require.ErrorIs(t, err, os.ErrNotExist)
 
-	out := query(t.Context(), req, renewalFixtureHTTP(t, fakeToken))
-	require.Equal(t, ResponseComplete, out.Status, out.Results)
+	auth, fail := loadAndRenew(t.Context(), req)
+	require.Empty(t, fail.Status, fail)
+	assert.Equal(t, fakeToken, auth.Token())
 	assert.FileExists(t, attempts)
 	info, err := os.Stat(grokHome)
 	require.NoError(t, err)

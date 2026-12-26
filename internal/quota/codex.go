@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
 const codexUsage = "https://chatgpt.com/backend-api/wham/usage"
@@ -71,10 +73,10 @@ type codexWindow struct {
 	Started  *bool           `json:"has_started"`
 }
 
-func readCodex(ctx context.Context, h *httpReader, auth credential, r *Result) failure {
+func readCodex(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
 	headers := http.Header{userAgentHeader: {"codex_cli_rs"}}
-	if auth.account != "" {
-		headers.Set("ChatGPT-Account-Id", auth.account)
+	if auth.Account != "" {
+		headers.Set("ChatGPT-Account-Id", auth.Account)
 	}
 	var data codexUsageResponse
 	at, fail := h.fetch(ctx, auth, http.MethodGet, codexUsage, "", headers, &data)
@@ -82,10 +84,10 @@ func readCodex(ctx context.Context, h *httpReader, auth credential, r *Result) f
 	if fail.status != "" {
 		return fail
 	}
-	r.Subscription = codexSubscription(data, auth.identity)
-	if data.AccountID != "" && auth.account != "" && data.AccountID != auth.account {
+	r.Subscription = codexSubscription(data, subscriptionFromAuth(auth.Identity))
+	if data.AccountID != "" && auth.Account != "" && data.AccountID != auth.Account {
 		// The service reached a different workspace than the selected launch.
-		return failure{status: statusMismatch, reason: reasonScopeMismatch, reauth: ptr(false)}
+		return failure{status: statusMismatch, reason: providerauth.ReasonCredentialScopeMismatch, reauth: ptr(false)}
 	}
 	r.ModelCoverage = coverageComplete
 	if !data.Additional.reported {

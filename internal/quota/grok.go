@@ -6,7 +6,11 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
+
+const grokBase = "https://cli-chat-proxy.grok.com/v1"
 
 type grokAccount struct {
 	HasBuildAccess *bool             `json:"hasGrokCodeAccess"`
@@ -60,7 +64,7 @@ type grokTopUp struct {
 	CapReached *bool `json:"capReached"`
 }
 
-func readGrok(ctx context.Context, h *httpReader, auth credential, r *Result) failure {
+func readGrok(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
 	headers := http.Header{userAgentHeader: {"grok-build"}}
 	var billing struct {
 		Config *grokBilling `json:"config"`
@@ -195,7 +199,7 @@ func grokOnDemand(cfg *grokBilling) *bool {
 	}
 }
 
-func grokPrepaid(ctx context.Context, h *httpReader, auth credential, cfg *grokBilling, headers http.Header, exhausted bool, r *Result) *bool {
+func grokPrepaid(ctx context.Context, h *httpReader, auth providerauth.Credential, cfg *grokBilling, headers http.Header, exhausted bool, r *Result) *bool {
 	if cfg.SpendCapped != nil && *cfg.SpendCapped {
 		// The cap can clear on a different schedule than included usage.
 		return nil
@@ -221,4 +225,15 @@ func grokPrepaid(ctx context.Context, h *httpReader, auth credential, cfg *grokB
 		return ptr(false)
 	}
 	return nil
+}
+
+func grokPrincipal(user, principal, team string) string {
+	id := textFrom(principal, user)
+	if id == "" {
+		return ""
+	}
+	if team != "" {
+		return team + "/" + id
+	}
+	return id
 }

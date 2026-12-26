@@ -3,12 +3,14 @@ package quota
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
+
+const museBase = "https://api.meta.ai"
 
 type museUsage struct {
 	Active *bool  `json:"is_subs_active"`
@@ -29,10 +31,10 @@ type museWindow struct {
 	State   string          `json:"window_state"`
 }
 
-func readMuse(ctx context.Context, h *httpReader, auth credential, r *Result) failure {
+func readMuse(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
 	// Only Keychain-backed logins delegate token access to Muse.
-	if auth.token == "" {
-		return readMuseUsage(ctx, h, *auth.native, r)
+	if auth.Token() == "" {
+		return readMuseUsage(ctx, h, auth.RunMuseUsage, r)
 	}
 	headers := http.Header{userAgentHeader: {"muse-build/0.1.0"}}
 	headers.Set("x-api-version", "1.0.0")
@@ -69,30 +71,10 @@ type museCLIWindow struct {
 	Reset   int64           `json:"resetsAtMs"`
 }
 
-func readMuseUsage(ctx context.Context, h *httpReader, n nativeCredential, r *Result) failure {
-	release, err := n.lock(ctx)
-	if err != nil {
-		if ctx.Err() != nil {
-			return contextFailure(ctx)
-		}
-		return unavailable("muse_usage_failed")
-	}
-	defer release()
-	n.cleanNetworkEnv()
-	var stdout cappedWriter
-	err = n.museUsage(ctx, &stdout)
-	if ctx.Err() != nil {
-		return contextFailure(ctx)
-	}
-	if errors.Is(err, exec.ErrNotFound) {
-		return unsupportedAuth("muse_cli_unavailable")
-	}
-	if err != nil {
-		// A joined error can include both an exit status and a cleanup failure.
-		exit, ok := err.(*exec.ExitError)
-		if !ok || !exit.Exited() {
-			return unavailable("muse_usage_failed")
-		}
+func readMuseUsage(ctx context.Context, h *httpReader, run func(context.Context) ([]byte, bool, providerauth.Failure), r *Result) failure {
+	raw, exitedNonZero, authFail := run(ctx)
+	if authFail.Status != "" {
+		return fromAuthFailure(authFail)
 	}
 	var data struct {
 		Version   int    `json:"schemaVersion"`
@@ -105,8 +87,8 @@ func readMuseUsage(ctx context.Context, h *httpReader, n nativeCredential, r *Re
 		} `json:"allowance"`
 	}
 	// Muse can report a structured reason even on a non-zero exit.
-	decodeErr := json.Unmarshal(stdout.Bytes(), &data)
-	if err != nil && (decodeErr != nil || data.Version != 1 || data.Allowance != nil || data.Reason == "") {
+	decodeErr := json.Unmarshal(raw, &data)
+	if exitedNonZero && (decodeErr != nil || data.Version != 1 || data.Allowance != nil || data.Reason == "") {
 		return unavailable("muse_usage_failed")
 	}
 	if decodeErr != nil {

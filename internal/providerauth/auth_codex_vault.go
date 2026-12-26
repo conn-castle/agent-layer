@@ -1,4 +1,4 @@
-package quota
+package providerauth
 
 import (
 	"bytes"
@@ -20,7 +20,7 @@ const (
 	codexVaultMaxWork = 20
 )
 
-type keyringReader func(context.Context, string, string) ([]byte, failure)
+type keyringReader func(context.Context, string, string) ([]byte, Failure)
 
 // age's scrypt operation cannot be canceled. Limit it to one active
 // derivation and let the caller stop waiting when its context expires.
@@ -39,16 +39,16 @@ func (i codexVaultIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
 	return i.ScryptIdentity.Unwrap(stanzas)
 }
 
-func readCodexVault(ctx context.Context, path, home string, read keyringReader) ([]byte, failure) {
+func readCodexVault(ctx context.Context, path, home string, read keyringReader) ([]byte, Failure) {
 	ciphertext, fail := credentialFile(path)
-	if fail.status != "" {
+	if fail.Status != "" {
 		return nil, fail
 	}
 	key, fail := read(ctx, "codex", codexKeyringAccount(home, "secrets"))
 	if ctx.Err() != nil {
 		return nil, contextFailure(ctx)
 	}
-	if fail.status != "" || len(key) == 0 {
+	if fail.Status != "" || len(key) == 0 {
 		// A vault with an inaccessible key may still be the active login.
 		return nil, unsupportedAuth(codexVaultUnavailable)
 	}
@@ -64,7 +64,7 @@ func readCodexVault(ctx context.Context, path, home string, read keyringReader) 
 
 	type result struct {
 		auth []byte
-		fail failure
+		fail Failure
 	}
 	finished := make(chan result, 1)
 	go func() {
@@ -80,8 +80,8 @@ func readCodexVault(ctx context.Context, path, home string, read keyringReader) 
 	}
 }
 
-func decryptCodexVault(ciphertext, key []byte) ([]byte, failure) {
-	unreadable := failure{status: statusCredentials, reason: "codex_vault_unreadable"}
+func decryptCodexVault(ciphertext, key []byte) ([]byte, Failure) {
+	unreadable := Failure{Status: StatusCredentialsUnavailable, Reason: "codex_vault_unreadable"}
 	identity, err := age.NewScryptIdentity(string(key))
 	if err != nil {
 		return nil, unreadable
@@ -112,5 +112,5 @@ func decryptCodexVault(ciphertext, key []byte) ([]byte, failure) {
 	if !exists {
 		return nil, missingCredentials()
 	}
-	return []byte(auth), failure{}
+	return []byte(auth), Failure{}
 }

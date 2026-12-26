@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
 const agyBase = "https://daily-cloudcode-pa.googleapis.com/v1internal:"
@@ -84,7 +86,7 @@ type agyUser struct {
 	Verified bool   `json:"verified_email"`
 }
 
-func readAntigravity(ctx context.Context, h *httpReader, auth credential, r *Result) failure {
+func readAntigravity(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
 	headers := http.Header{userAgentHeader: {agyUserAgent}}
 	var summary agySummary
 	var perModel agyLegacy
@@ -148,9 +150,9 @@ func antigravityQuotaFailure(summary, perModel failure) failure {
 	return summary
 }
 
-func normalizeAntigravity(summary agySummary, legacy agyLegacy, catalog agyCatalog, credits agyCredits, auth credential, r *Result) {
+func normalizeAntigravity(summary agySummary, legacy agyLegacy, catalog agyCatalog, credits agyCredits, auth providerauth.Credential, r *Result) {
 	r.ModelCoverage = coveragePartial
-	creditBypass := agyCreditBypass(credits, auth.useCredits)
+	creditBypass := agyCreditBypass(credits, auth.UseCredits)
 	covered := make(map[string]bool)
 	explicitAllowed := make(map[string]bool)
 	addSummary := func(group, description string, modelIDs []string, bucket agyQuota) {

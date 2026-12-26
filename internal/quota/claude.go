@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
 const (
@@ -60,7 +62,7 @@ type claudeExtra struct {
 	CreditsCanPay string `json:"credits_can_pay"`
 }
 
-func readClaude(ctx context.Context, h *httpReader, auth credential, r *Result) failure {
+func readClaude(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
 	headers := http.Header{}
 	headers.Set("anthropic-beta", "oauth-2025-04-20")
 	headers.Set(userAgentHeader, "claude-code/2.1.207")
@@ -238,7 +240,7 @@ func makeClaudeWindow(id string, used *float64, length time.Duration, reset *tim
 	}
 	w := newWindow(id, used, length, reset, state)
 	enforced := extra != nil && (extra.Enabled != nil && !*extra.Enabled || extra.UserDisabled || extra.SpendLimit || extra.CreditsCanPay == "no")
-	canPay := !scoped && extra != nil && extra.Enabled != nil && *extra.Enabled && !extra.UserDisabled && !extra.SpendLimit && extra.CreditsCanPay == flagYes
+	canPay := !scoped && extra != nil && extra.Enabled != nil && *extra.Enabled && !extra.UserDisabled && !extra.SpendLimit && extra.CreditsCanPay == "yes"
 	rejected := claudeWindowRejected(locked, severity)
 	switch {
 	case state == windowPending, canPay:
@@ -260,6 +262,13 @@ func claudeDuration(kind, group string) time.Duration {
 	default:
 		return 0
 	}
+}
+
+func claudePrincipal(org, account string) string {
+	if org == "" || account == "" {
+		return ""
+	}
+	return org + "/" + account
 }
 
 func modelName(display string) string { return strings.ToLower(strings.TrimSpace(display)) }

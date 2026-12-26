@@ -25,7 +25,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/projection"
-	"github.com/conn-castle/agent-layer/internal/quota"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
@@ -662,14 +662,14 @@ func selectIsolatedRunCredential(
 	workDir string,
 	env []string,
 	model string,
-) (quota.IsolatedCredential, error) {
-	var cred quota.IsolatedCredential
+) (providerauth.IsolatedCredential, error) {
+	var cred providerauth.IsolatedCredential
 	if project != nil && config.UsesAPIKeyAuth(project.Config, agent) {
 		return cred, nil // The bridge receives the key directly, without reading a stored login.
 	}
 	err := withIsolatedCancelWatch(root, runID, func(ctx context.Context) error {
 		var err error
-		cred, err = quota.SelectIsolatedCredential(ctx, quota.IsolatedCredentialRequest{
+		cred, err = providerauth.SelectIsolatedCredential(ctx, providerauth.IsolatedCredentialRequest{
 			Agent:        agent,
 			Project:      project,
 			WorkDir:      workDir,
@@ -681,7 +681,7 @@ func selectIsolatedRunCredential(
 			if refused := dispatchLaunchRefused(root, runID); refused != nil {
 				return refused
 			}
-			var credErr *quota.IsolatedCredentialError
+			var credErr *providerauth.IsolatedCredentialError
 			if errors.As(err, &credErr) && credErr.IsAuthRequired() {
 				return withFailureKind(exitError(ExitTargetFailure, err.Error()), FailureKindAuthRequired)
 			}
@@ -701,14 +701,14 @@ func provisionIsolatedRun(
 	workDir string,
 	env []string,
 	model string,
-) (isolatedImage, quota.IsolatedCredential, error) {
+) (isolatedImage, providerauth.IsolatedCredential, error) {
 	image, err := provisionIsolatedImage(root, runID, agent, alVersion, env)
 	if err != nil {
-		return isolatedImage{}, quota.IsolatedCredential{}, err
+		return isolatedImage{}, providerauth.IsolatedCredential{}, err
 	}
 	cred, err := selectIsolatedRunCredential(root, runID, agent, project, workDir, env, model)
 	if err != nil {
-		return isolatedImage{}, quota.IsolatedCredential{}, err
+		return isolatedImage{}, providerauth.IsolatedCredential{}, err
 	}
 	return image, cred, nil
 }
@@ -726,7 +726,7 @@ func buildIsolatedProviderCommand(
 	overrides sessionOverrides,
 	run *dispatchRun,
 	image isolatedImage,
-	cred quota.IsolatedCredential,
+	cred providerauth.IsolatedCredential,
 ) (providerCommand, error) {
 	if err := validateProviderCommandInputs(project, target, prompt, overrides, run); err != nil {
 		return providerCommand{}, err

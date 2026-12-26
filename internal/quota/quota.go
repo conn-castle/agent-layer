@@ -3,9 +3,7 @@ package quota
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -14,45 +12,41 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
 const (
-	agentCodex              = "codex"
-	agentClaude             = "claude"
-	agentGrok               = "grok"
-	agentMuse               = "muse"
-	agentAntigravity        = "antigravity"
-	coverageComplete        = "complete"
-	coveragePartial         = "partial"
-	weeklyID                = "weekly"
-	monthlyID               = "monthly"
-	fiveHourID              = "five_hour"
-	scopeOther              = "other_surface"
-	userAgentHeader         = "User-Agent"
-	reasonMissingCredential = "missing_credentials"
-	platformDarwin          = "darwin"
-	reasonAPIKey            = "api_key"
-	reasonCustomEndpoint    = "custom_endpoint"
-	reasonCredentialPath    = "credential_path_unavailable" // #nosec G101 -- sanitized status reason.
-	statusOK                = "ok"
-	statusUnsupported       = "unsupported"
-	statusNonSubscription   = "non_subscription"
-	statusCredentials       = "credentials_unavailable"
-	statusLoginExpired      = "login_expired"
-	statusMismatch          = "account_mismatch"
-	statusUnavailable       = "unavailable"
+	agentCodex            = "codex"
+	agentClaude           = "claude"
+	agentGrok             = "grok"
+	agentMuse             = "muse"
+	agentAntigravity      = "antigravity"
+	coverageComplete      = "complete"
+	coveragePartial       = "partial"
+	weeklyID              = "weekly"
+	monthlyID             = "monthly"
+	fiveHourID            = "five_hour"
+	scopeOther            = "other_surface"
+	userAgentHeader       = "User-Agent"
+	reasonAPIKey          = providerauth.ReasonAPIKey
+	statusOK              = "ok"
+	statusUnsupported     = providerauth.StatusUnsupported
+	statusNonSubscription = providerauth.StatusNonSubscription
+	statusCredentials     = providerauth.StatusCredentialsUnavailable
+	statusLoginExpired    = providerauth.StatusLoginExpired
+	statusMismatch        = providerauth.StatusAccountMismatch
+	statusUnavailable     = providerauth.StatusUnavailable
 
-	reasonCustomAuth = "custom_auth"
-	reasonNoUsage    = "no_usage"
-	scopeAll         = "all"
-	scopeModels      = "models"
-	scopeUnknown     = "unknown"
-	windowFixed      = "fixed"
-	windowRolling    = "rolling"
-	windowPending    = "not_started"
-	windowUnknown    = "unknown"
-	hours5           = 5 * time.Hour
-	week             = 7 * 24 * time.Hour
+	reasonNoUsage = "no_usage"
+	scopeAll      = "all"
+	scopeModels   = "models"
+	scopeUnknown  = "unknown"
+	windowFixed   = "fixed"
+	windowRolling = "rolling"
+	windowPending = "not_started"
+	windowUnknown = "unknown"
+	hours5        = 5 * time.Hour
+	week          = 7 * 24 * time.Hour
 )
 
 const (
@@ -179,7 +173,7 @@ type Model struct {
 	bypassesIncluded bool
 }
 
-type reader func(context.Context, *httpReader, credential, *Result) failure
+type reader func(context.Context, *httpReader, providerauth.Credential, *Result) failure
 
 func provider(agent string) reader {
 	switch agent {
@@ -289,49 +283,57 @@ func readSource(ctx context.Context, req Request, source Source, http *httpReade
 }
 
 func readWithCredential(ctx context.Context, req Request, source Source, read reader, http *httpReader, result *Result) failure {
-	auth, fail := loadCredential(ctx, req, source)
+	authReq := providerauth.Request{
+		Agent:           source.Agent,
+		Project:         req.Project,
+		WorkDir:         req.WorkDir,
+		Env:             req.Env,
+		File:            source.File,
+		ConfiguredModel: source.ConfiguredModel,
+	}
+	auth, authFail := providerauth.Load(ctx, authReq)
 	// A renewal or an external rotation can replace the login even on failure.
-	defer func() { result.LoginExpiresAt = auth.loginExpires }()
-	if fail.status != "" {
-		return fail
+	defer func() { result.LoginExpiresAt = auth.LoginExpiresAt }()
+	if authFail.Status != "" {
+		return fromAuthFailure(authFail)
 	}
-	if auth.noQuotaScope {
-		return unsupportedAuth("oauth_scope_unavailable")
+	if auth.NoQuotaScope {
+		return unsupportedAuth(providerauth.ReasonOAuthScopeUnavailable)
 	}
-	result.Subscription = auth.identity
-	wasExpired := auth.expired(http.now())
+	result.Subscription = subscriptionFromAuth(auth.Identity)
+	wasExpired := auth.Expired(http.now())
 	if wasExpired {
-		var renewal failure
-		auth, renewal = renewCredential(ctx, req, source, auth, http.now)
-		if renewal.status != "" {
-			return renewal
+		var renewal providerauth.Failure
+		auth, renewal = providerauth.Renew(ctx, authReq, auth, http.now)
+		if renewal.Status != "" {
+			return fromAuthFailure(renewal)
 		}
 	}
 	beforeRead := *result
-	result.Subscription, result.modelAuth = auth.identity, auth.modelAuth
-	fail = read(ctx, http, auth, result)
+	result.Subscription, result.modelAuth = subscriptionFromAuth(auth.Identity), auth.ModelAuth
+	fail := read(ctx, http, auth, result)
 	if !fail.isAuth() || !fail.remote {
 		return fail
 	}
-	auth, rotated, reload := reloadCredential(ctx, req, source, auth, http.now, false)
-	if reload.status != "" {
-		return reload
+	auth, rotated, reload := providerauth.Reload(ctx, authReq, auth, http.now)
+	if reload.Status != "" {
+		return fromAuthFailure(reload)
 	}
 	if !rotated {
-		if wasExpired || auth.native == nil || !auth.canRenew(http.now()) || fail.reauth != nil && *fail.reauth {
+		if wasExpired || !auth.CanRenewNative(http.now()) || fail.reauth != nil && *fail.reauth {
 			return fail
 		}
-		auth, reload = renewCredential(ctx, req, source, auth, http.now)
-		if reload.status != "" {
-			if reload.reason == reasonAccessExpired && fail.reason != reasonAccessExpired {
-				fail.retryable = reload.retryable
+		auth, reload = providerauth.Renew(ctx, authReq, auth, http.now)
+		if reload.Status != "" {
+			if reload.Reason == providerauth.ReasonAccessTokenExpired && fail.reason != providerauth.ReasonAccessTokenExpired {
+				fail.retryable = reload.Retryable
 				return fail
 			}
-			return reload
+			return fromAuthFailure(reload)
 		}
 	}
 	*result = beforeRead
-	result.Subscription, result.modelAuth = auth.identity, auth.modelAuth
+	result.Subscription, result.modelAuth = subscriptionFromAuth(auth.Identity), auth.ModelAuth
 	return read(ctx, http, auth, result)
 }
 
@@ -342,7 +344,18 @@ type failure struct {
 	retryable bool
 	retryAt   *time.Time
 	remote    bool
-	renewal   string // Why native renewal could not finish, without credential content.
+}
+
+func fromAuthFailure(f providerauth.Failure) failure {
+	return failure{status: f.Status, reason: f.Reason, reauth: f.Reauth, retryable: f.Retryable}
+}
+
+func nonSubscription(reason string) failure {
+	return failure{status: statusNonSubscription, reason: reason, reauth: ptr(false)}
+}
+
+func unsupportedAuth(reason string) failure {
+	return failure{status: statusUnsupported, reason: reason}
 }
 
 func unavailable(reason string) failure { return failure{status: statusUnavailable, reason: reason} }
@@ -366,12 +379,27 @@ func (r *Result) hasUsage() bool {
 	return false
 }
 
+func subscriptionFromAuth(id *providerauth.Identity) *Subscription {
+	if id == nil {
+		return nil
+	}
+	return &Subscription{ID: id.ID, Tier: id.Tier}
+}
+
 func subscription(agent, principal, tier string, verified bool, aliases ...string) *Subscription {
 	if principal == "" {
 		return &Subscription{Tier: tier}
 	}
-	sum := sha256.Sum256([]byte(principal))
-	return &Subscription{ID: fmt.Sprintf("%s:%x", agent, sum[:]), Verified: verified, Tier: tier, aliases: aliases}
+	return &Subscription{ID: providerauth.HashPrincipal(agent, principal), Verified: verified, Tier: tier, aliases: aliases}
+}
+
+func textFrom(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func (r *Result) checkAccount(want string, now time.Time) {

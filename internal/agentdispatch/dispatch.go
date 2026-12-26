@@ -18,7 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
-	"github.com/conn-castle/agent-layer/internal/quota"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
@@ -87,7 +87,7 @@ func executeDispatch(request dispatchExecution) error {
 	separateFork := request.Run.Record.usesForkHost()
 	var (
 		isolatedImg  isolatedImage
-		isolatedCred quota.IsolatedCredential
+		isolatedCred providerauth.IsolatedCredential
 	)
 	if separateFork && request.Run.Record.Sandbox == SandboxIsolated {
 		var provErr error
