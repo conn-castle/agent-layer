@@ -1,4 +1,5 @@
-// Package vscodesettings identifies Agent Layer's root-level block in VS Code settings.
+// Package vscodesettings locates and merges Agent Layer's root-level managed
+// block in VS Code JSONC settings files.
 package vscodesettings
 
 import "strings"

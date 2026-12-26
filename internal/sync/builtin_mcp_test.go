@@ -13,6 +13,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
@@ -238,7 +239,7 @@ func TestCodexRemovesAgentLayerDirectNamespaceWhenDispatchIsNotProjected(t *test
 	if err := toml.Unmarshal([]byte(merged), &decoded); err != nil {
 		t.Fatalf("parse merged Codex config: %v\n%s", err, merged)
 	}
-	if _, ok := valueAtPath(decoded, []string{codexFeaturesKey, codexCodeModeKey, codexDirectOnlyToolNamespacesKey}); ok {
+	if _, ok := tomlpatch.ValueAtPath(decoded, []string{codexFeaturesKey, codexCodeModeKey, codexDirectOnlyToolNamespacesKey}); ok {
 		t.Fatalf("stale Agent Layer direct-only namespace remains after dispatch removal:\n%s", merged)
 	}
 }

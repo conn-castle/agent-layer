@@ -1,11 +1,9 @@
-package sync
+package vscodesettings
 
 import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/conn-castle/agent-layer/internal/vscodesettings"
 )
 
 func TestRenderVSCodeSettingsIgnoresMarkerExamples(t *testing.T) {
@@ -17,15 +15,15 @@ func TestRenderVSCodeSettingsIgnoresMarkerExamples(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			existing := test.prefix + "{\n" + test.body + "  \"editor.wordWrap\": \"on\"\n}\n"
-			settings := &vscodeSettings{ChatAgentSkillsLocations: map[string]bool{".agents/skills": true}}
-			updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings)
+			settings := Settings{ChatAgentSkillsLocations: map[string]bool{".agents/skills": true}}
+			updated, err := Merge(existing, settings)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !strings.HasPrefix(updated, test.prefix+"{\n  // >>> agent-layer\n") || !strings.Contains(updated, test.body) {
 				t.Fatalf("root settings must precede preserved user examples:\n%s", updated)
 			}
-			repeated, err := renderVSCodeSettingsContent(RealSystem{}, updated, settings)
+			repeated, err := Merge(updated, settings)
 			if err != nil || repeated != updated {
 				t.Fatalf("repeated render changed preserved settings: %v", err)
 			}
@@ -35,14 +33,14 @@ func TestRenderVSCodeSettingsIgnoresMarkerExamples(t *testing.T) {
 
 func TestRenderVSCodeSettingsContentPreservesBOMAndNewlines(t *testing.T) {
 	t.Parallel()
-	settings := &vscodeSettings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
 	existing := "\ufeff\r\n"
 
-	updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings)
+	updated, err := Merge(existing, settings)
 	if err != nil {
-		t.Fatalf("renderVSCodeSettingsContent error: %v", err)
+		t.Fatalf("Merge error: %v", err)
 	}
 	if !strings.HasPrefix(updated, "\ufeff") {
 		t.Fatalf("expected BOM to be preserved")
@@ -56,15 +54,15 @@ func TestRenderVSCodeSettingsContentPreservesBOMAndNewlines(t *testing.T) {
 
 func TestRenderVSCodeSettingsContentEmpty(t *testing.T) {
 	t.Parallel()
-	settings := &vscodeSettings{}
-	updated, err := renderVSCodeSettingsContent(RealSystem{}, " \n", settings)
+	settings := Settings{}
+	updated, err := Merge(" \n", settings)
 	if err != nil {
-		t.Fatalf("renderVSCodeSettingsContent error: %v", err)
+		t.Fatalf("Merge error: %v", err)
 	}
 	if !strings.HasPrefix(updated, "{") {
 		t.Fatalf("expected output to start with root object")
 	}
-	if !strings.Contains(updated, vscodesettings.ManagedBlockStart) {
+	if !strings.Contains(updated, ManagedBlockStart) {
 		t.Fatalf("expected managed block markers")
 	}
 	if strings.Contains(updated, "chat.tools.terminal.autoApprove") {
@@ -75,13 +73,13 @@ func TestRenderVSCodeSettingsContentEmpty(t *testing.T) {
 func TestRenderVSCodeSettingsContentReplaceManagedBlockFallbackIndent(t *testing.T) {
 	t.Parallel()
 	existing := "{\n// >>> agent-layer\n// Managed by Agent Layer. To customize, edit .agent-layer/config.toml\n// and .agent-layer/commands.allow, then re-run `al sync`.\n//\n\"chat.tools.terminal.autoApprove\": {\n  \"/^old(\\\\b.*)?$/\": true\n}\n// <<< agent-layer\n}\n"
-	settings := &vscodeSettings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
 
-	updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings)
+	updated, err := Merge(existing, settings)
 	if err != nil {
-		t.Fatalf("renderVSCodeSettingsContent error: %v", err)
+		t.Fatalf("Merge error: %v", err)
 	}
 	if !strings.Contains(updated, "\n  // >>> agent-layer") {
 		t.Fatalf("expected fallback indent for managed block")
@@ -94,15 +92,15 @@ func TestRenderVSCodeSettingsContentReplaceManagedBlockFallbackIndent(t *testing
 func TestRenderVSCodeSettingsContentInsertBlockComplexJSONC(t *testing.T) {
 	t.Parallel()
 	existing := "{\n  // line comment\n  \"path\": \"C:\\tmp\\\"{\\\"}\",\n  /* block comment { } */\n  \"nested\": {\"inner\": \"value\"}\n}\n"
-	settings := &vscodeSettings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
 
-	updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings)
+	updated, err := Merge(existing, settings)
 	if err != nil {
-		t.Fatalf("renderVSCodeSettingsContent error: %v", err)
+		t.Fatalf("Merge error: %v", err)
 	}
-	idxBlock := strings.Index(updated, vscodesettings.ManagedBlockStart)
+	idxBlock := strings.Index(updated, ManagedBlockStart)
 	idxPath := strings.Index(updated, "\"path\":")
 	if idxBlock == -1 || idxPath == -1 || idxBlock > idxPath {
 		t.Fatalf("expected managed block to be inserted before existing fields")
@@ -115,8 +113,8 @@ func TestRenderVSCodeSettingsContentInsertBlockComplexJSONC(t *testing.T) {
 func TestRenderVSCodeSettingsContentManagedBlockMalformed(t *testing.T) {
 	t.Parallel()
 	existing := "{\n  // >>> agent-layer\n  \"editor.tabSize\": 2\n}\n"
-	settings := &vscodeSettings{}
-	if _, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings); err == nil {
+	settings := Settings{}
+	if _, err := Merge(existing, settings); err == nil {
 		t.Fatalf("expected error for malformed managed block")
 	}
 }
@@ -317,10 +315,10 @@ func TestDetectVSCodeIndentBounds(t *testing.T) {
 
 func TestBuildVSCodeManagedBlockTrailingComma(t *testing.T) {
 	t.Parallel()
-	settings := &vscodeSettings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
-	block, err := buildVSCodeManagedBlock(RealSystem{}, settings, "  ", "  ", true)
+	block, err := buildVSCodeManagedBlock(settings, "  ", "  ", true)
 	if err != nil {
 		t.Fatalf("buildVSCodeManagedBlock error: %v", err)
 	}
@@ -332,7 +330,7 @@ func TestBuildVSCodeManagedBlockTrailingComma(t *testing.T) {
 
 func TestBuildVSCodeManagedBlockEmptySettings(t *testing.T) {
 	t.Parallel()
-	block, err := buildVSCodeManagedBlock(RealSystem{}, &vscodeSettings{}, "  ", "", false)
+	block, err := buildVSCodeManagedBlock(Settings{}, "  ", "", false)
 	if err != nil {
 		t.Fatalf("buildVSCodeManagedBlock error: %v", err)
 	}
@@ -388,8 +386,8 @@ func TestInsertVSCodeManagedBlockEmptyLine(t *testing.T) {
 func TestRenderVSCodeSettingsContentUnexpectedContentBefore(t *testing.T) {
 	t.Parallel()
 	existing := "garbage { \"editor.tabSize\": 2 }"
-	settings := &vscodeSettings{}
-	_, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings)
+	settings := Settings{}
+	_, err := Merge(existing, settings)
 	if err == nil {
 		t.Fatalf("expected error for content before root object")
 	}
@@ -401,8 +399,8 @@ func TestRenderVSCodeSettingsContentUnexpectedContentBefore(t *testing.T) {
 func TestRenderVSCodeSettingsContentUnexpectedContentAfter(t *testing.T) {
 	t.Parallel()
 	existing := "{ \"editor.tabSize\": 2 } garbage"
-	settings := &vscodeSettings{}
-	_, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings)
+	settings := Settings{}
+	_, err := Merge(existing, settings)
 	if err == nil {
 		t.Fatalf("expected error for content after root object")
 	}
@@ -456,10 +454,10 @@ func TestDetectVSCodeIndentAllComments(t *testing.T) {
 func TestRenderVSCodeSettingsTrailingCommaNeeded(t *testing.T) {
 	t.Parallel()
 	existing := "{\n  \"editor.tabSize\": 2\n}\n"
-	settings := &vscodeSettings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
-	updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings)
+	updated, err := Merge(existing, settings)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -511,8 +509,8 @@ func TestRenderVSCodeSettingsNoTrailingNewline(t *testing.T) {
 	t.Parallel()
 	// Input without trailing newline
 	existing := "{}"
-	settings := &vscodeSettings{}
-	updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings)
+	settings := Settings{}
+	updated, err := Merge(existing, settings)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -524,10 +522,10 @@ func TestRenderVSCodeSettingsNoTrailingNewline(t *testing.T) {
 func TestRenderVSCodeSettingsExistingBlockNoIndent(t *testing.T) {
 	t.Parallel()
 	existing := "{\n// >>> agent-layer\n// <<< agent-layer\n}\n"
-	settings := &vscodeSettings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
-	updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings)
+	updated, err := Merge(existing, settings)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -538,7 +536,7 @@ func TestRenderVSCodeSettingsExistingBlockNoIndent(t *testing.T) {
 
 func TestRenderVSCodeSettingsContentMovesUserSettingsOutOfManagedBlock(t *testing.T) {
 	t.Parallel()
-	settings := &vscodeSettings{
+	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
 	header := "  // >>> agent-layer\n" +
@@ -646,16 +644,16 @@ func TestRenderVSCodeSettingsContentMovesUserSettingsOutOfManagedBlock(t *testin
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			updated, err := renderVSCodeSettingsContent(RealSystem{}, tt.existing, settings)
+			updated, err := Merge(tt.existing, settings)
 			if err != nil {
-				t.Fatalf("renderVSCodeSettingsContent error: %v", err)
+				t.Fatalf("Merge error: %v", err)
 			}
 			if updated != tt.want {
 				t.Fatalf("unexpected output:\n%s\nwant:\n%s", updated, tt.want)
 			}
-			again, err := renderVSCodeSettingsContent(RealSystem{}, updated, settings)
+			again, err := Merge(updated, settings)
 			if err != nil {
-				t.Fatalf("second renderVSCodeSettingsContent error: %v", err)
+				t.Fatalf("second Merge error: %v", err)
 			}
 			if again != updated {
 				t.Fatalf("second sync changed output:\n%s", again)
@@ -673,9 +671,9 @@ func TestRenderVSCodeSettingsContentMovesUserSettingsWithBOMAndCRLF(t *testing.T
 		"  //\r\n" +
 		"  // <<< agent-layer\r\n  \"editor.formatOnSave\": true\r\n}\r\n"
 
-	updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, &vscodeSettings{})
+	updated, err := Merge(existing, Settings{})
 	if err != nil {
-		t.Fatalf("renderVSCodeSettingsContent error: %v", err)
+		t.Fatalf("Merge error: %v", err)
 	}
 	if updated != want {
 		t.Fatalf("unexpected output:\n%q\nwant:\n%q", updated, want)
@@ -691,9 +689,9 @@ func TestRenderVSCodeSettingsContentMovesUserSettingsFromEmptyManagedBlock(t *te
 		"  //\n" +
 		"  // <<< agent-layer\n  \"a\": 1,\n  // note\n  \"b\": 2\n}\n"
 
-	updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, &vscodeSettings{})
+	updated, err := Merge(existing, Settings{})
 	if err != nil {
-		t.Fatalf("renderVSCodeSettingsContent error: %v", err)
+		t.Fatalf("Merge error: %v", err)
 	}
 	if updated != want {
 		t.Fatalf("unexpected output:\n%s\nwant:\n%s", updated, want)
@@ -730,8 +728,8 @@ func TestRenderVSCodeSettingsContentRejectsInvalidManagedBlockContent(t *testing
 		t.Run(inner, func(t *testing.T) {
 			t.Parallel()
 			existing := "{\n  // >>> agent-layer\n" + inner + "\n  // <<< agent-layer\n}\n"
-			updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, &vscodeSettings{})
-			if !errors.Is(err, errInvalidVSCodeSettings) {
+			updated, err := Merge(existing, Settings{})
+			if !errors.Is(err, ErrInvalidSettings) {
 				t.Fatalf("block %q: expected invalid settings error, got %v", inner, err)
 			}
 			if updated != "" {
@@ -744,7 +742,7 @@ func TestRenderVSCodeSettingsContentRejectsInvalidManagedBlockContent(t *testing
 func TestRenderVSCodeSettingsContentSeparatesPropertyBeforeManagedBlock(t *testing.T) {
 	t.Parallel()
 	skip := true
-	settings := &vscodeSettings{ClaudeCodeAllowDangerouslySkipPerms: &skip}
+	settings := Settings{ClaudeCodeAllowDangerouslySkipPerms: &skip}
 	block := "  // >>> agent-layer\n" +
 		"  // Managed by Agent Layer. To customize, edit .agent-layer/config.toml\n" +
 		"  // and .agent-layer/commands.allow, then re-run `al sync`.\n" +
@@ -795,16 +793,16 @@ func TestRenderVSCodeSettingsContentSeparatesPropertyBeforeManagedBlock(t *testi
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			updated, err := renderVSCodeSettingsContent(RealSystem{}, tt.existing, settings)
+			updated, err := Merge(tt.existing, settings)
 			if err != nil {
-				t.Fatalf("renderVSCodeSettingsContent error: %v", err)
+				t.Fatalf("Merge error: %v", err)
 			}
 			if updated != tt.want {
 				t.Fatalf("unexpected output:\n%s\nwant:\n%s", updated, tt.want)
 			}
-			again, err := renderVSCodeSettingsContent(RealSystem{}, updated, settings)
+			again, err := Merge(updated, settings)
 			if err != nil {
-				t.Fatalf("second renderVSCodeSettingsContent error: %v", err)
+				t.Fatalf("second Merge error: %v", err)
 			}
 			if again != updated {
 				t.Fatalf("second sync changed output:\n%s", again)
@@ -820,9 +818,9 @@ func TestRenderVSCodeSettingsContentKeepsPropertyBeforeEmptyManagedBlock(t *test
 		"  // and .agent-layer/commands.allow, then re-run `al sync`.\n" +
 		"  //\n  // <<< agent-layer\n}\n"
 
-	updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, &vscodeSettings{})
+	updated, err := Merge(existing, Settings{})
 	if err != nil {
-		t.Fatalf("renderVSCodeSettingsContent error: %v", err)
+		t.Fatalf("Merge error: %v", err)
 	}
 	if updated != existing {
 		t.Fatalf("unexpected output:\n%s", updated)
@@ -832,7 +830,7 @@ func TestRenderVSCodeSettingsContentKeepsPropertyBeforeEmptyManagedBlock(t *test
 func TestRenderVSCodeSettingsContentInsertsBlockSeparatorOnlyBeforeProperties(t *testing.T) {
 	t.Parallel()
 	skip := true
-	settings := &vscodeSettings{ClaudeCodeAllowDangerouslySkipPerms: &skip}
+	settings := Settings{ClaudeCodeAllowDangerouslySkipPerms: &skip}
 	block := "  // >>> agent-layer\n" +
 		"  // Managed by Agent Layer. To customize, edit .agent-layer/config.toml\n" +
 		"  // and .agent-layer/commands.allow, then re-run `al sync`.\n" +
@@ -858,9 +856,9 @@ func TestRenderVSCodeSettingsContentInsertsBlockSeparatorOnlyBeforeProperties(t 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			updated, err := renderVSCodeSettingsContent(RealSystem{}, tt.existing, settings)
+			updated, err := Merge(tt.existing, settings)
 			if err != nil {
-				t.Fatalf("renderVSCodeSettingsContent error: %v", err)
+				t.Fatalf("Merge error: %v", err)
 			}
 			if updated != tt.want {
 				t.Fatalf("unexpected output:\n%s\nwant:\n%s", updated, tt.want)
@@ -906,9 +904,9 @@ func TestRenderVSCodeSettingsContentRejectsMalformedSettings(t *testing.T) {
 		t.Run(existing, func(t *testing.T) {
 			t.Parallel()
 			skip := true
-			for _, settings := range []*vscodeSettings{{}, {ClaudeCodeAllowDangerouslySkipPerms: &skip}} {
-				updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings)
-				if !errors.Is(err, errInvalidVSCodeSettings) {
+			for _, settings := range []Settings{{}, {ClaudeCodeAllowDangerouslySkipPerms: &skip}} {
+				updated, err := Merge(existing, settings)
+				if !errors.Is(err, ErrInvalidSettings) {
 					t.Fatalf("settings %+v: expected invalid settings error, got %v", settings, err)
 				}
 				if updated != "" {
@@ -922,20 +920,20 @@ func TestRenderVSCodeSettingsContentRejectsMalformedSettings(t *testing.T) {
 func TestRenderVSCodeSettingsContentPreservesStrictJSONCValues(t *testing.T) {
 	t.Parallel()
 	skip := true
-	for _, settings := range []*vscodeSettings{{}, {ClaudeCodeAllowDangerouslySkipPerms: &skip}} {
+	for _, settings := range []Settings{{}, {ClaudeCodeAllowDangerouslySkipPerms: &skip}} {
 		// Every primitive form, comments at token boundaries, and trailing commas are valid.
 		existing := "\ufeff/* before */\r\n{\r\n\t\"values\": [null, true, false, 0, -0, 12, -3, 1.25, 2e3, -4.5E-6, 7e+8,],\r\n" +
 			"\t\"nested\" /* key */: {\"a\": 1/* value */, \"b\": [\"escaped\\\"quote\", \"\\u0061\"],},\r\n}\r\n/* after */\r\n"
-		updated, err := renderVSCodeSettingsContent(RealSystem{}, existing, settings)
+		updated, err := Merge(existing, settings)
 		if err != nil {
-			t.Fatalf("renderVSCodeSettingsContent error: %v", err)
+			t.Fatalf("Merge error: %v", err)
 		}
 		_, properties, _ := strings.Cut(existing, "{\r\n")
 		if !strings.HasPrefix(updated, "\ufeff/* before */\r\n{\r\n\t// >>> agent-layer\r\n") ||
 			!strings.HasSuffix(updated, properties) {
 			t.Fatalf("expected BOM, CRLF, indentation, and user content to survive, got %q", updated)
 		}
-		again, err := renderVSCodeSettingsContent(RealSystem{}, updated, settings)
+		again, err := Merge(updated, settings)
 		if err != nil || again != updated {
 			t.Fatalf("second sync changed output: %q, error: %v", again, err)
 		}

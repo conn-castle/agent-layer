@@ -11,27 +11,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/vscodesettings"
 )
-
-type vscodeSettings struct {
-	ChatToolsTerminalAutoApprove        map[string]bool `json:"chat.tools.terminal.autoApprove,omitempty"`
-	ChatAgentSkillsLocations            map[string]bool `json:"chat.agentSkillsLocations,omitempty"`
-	ClaudeCodeAllowDangerouslySkipPerms *bool           `json:"claudeCode.allowDangerouslySkipPermissions,omitempty"`
-}
-
-// vscodeRetiredManagedKeys lists settings that earlier releases wrote inside the managed block.
-// Sync drops them from the block instead of preserving them as user settings.
-var vscodeRetiredManagedKeys = []string{
-	"chat.tools.global.autoApprove",
-}
-
-var vscodeSettingsManagedHeader = []string{
-	"// Managed by Agent Layer. To customize, edit .agent-layer/config.toml",
-	"// and .agent-layer/commands.allow, then re-run `al sync`.",
-	"//",
-}
-
-var errInvalidVSCodeSettings = errors.New("invalid vscode settings.json")
 
 // writeVSCodeSettings generates .vscode/settings.json.
 func writeVSCodeSettings(sys System, root string, project *config.ProjectConfig) error {
@@ -48,9 +29,9 @@ func writeVSCodeSettings(sys System, root string, project *config.ProjectConfig)
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 	}
 
-	updated, err := renderVSCodeSettingsContent(sys, string(existing), settings)
+	updated, err := vscodesettings.Merge(string(existing), settings)
 	if err != nil {
-		if errors.Is(err, errInvalidVSCodeSettings) {
+		if errors.Is(err, vscodesettings.ErrInvalidSettings) {
 			return fmt.Errorf(messages.SyncInvalidVSCodeSettingsFmt, path, err)
 		}
 		return err
@@ -63,9 +44,9 @@ func writeVSCodeSettings(sys System, root string, project *config.ProjectConfig)
 	return nil
 }
 
-func buildVSCodeSettings(project *config.ProjectConfig) *vscodeSettings {
+func buildVSCodeSettings(project *config.ProjectConfig) vscodesettings.Settings {
 	approvals := projection.BuildApprovals(project.Config, project.CommandsAllow)
-	settings := &vscodeSettings{}
+	var settings vscodesettings.Settings
 
 	vscodeEnabled := config.IsAgentEnabled(project.Config.Agents.VSCode.Enabled)
 	claudeVSCodeEnabled := config.IsAgentEnabled(project.Config.Agents.ClaudeVSCode.Enabled)

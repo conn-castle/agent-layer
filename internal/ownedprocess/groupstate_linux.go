@@ -10,14 +10,44 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
+
+func childSubreaperState() (uint32, error) {
+	var state uint32
+	_, _, err := unix.Syscall6(unix.SYS_PRCTL, unix.PR_GET_CHILD_SUBREAPER, uintptr(unsafe.Pointer(&state)), 0, 0, 0, 0) // #nosec G103 -- prctl synchronously writes the local 32-bit flag.
+	if err != 0 {
+		return 0, fmt.Errorf("read owned child subreaper state: %w", err)
+	}
+	return state, nil
+}
+
+// RetainChildProcesses adopts orphaned descendants until restore is called.
+// This process-wide setting assumes a single owner and no other orphan reaper.
+func RetainChildProcesses() (func() error, error) {
+	state, err := childSubreaperState()
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		return nil, fmt.Errorf("retain owned child processes: %w", err)
+	}
+	return func() error {
+		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, uintptr(state), 0, 0, 0); err != nil {
+			return fmt.Errorf("restore owned child subreaper state: %w", err)
+		}
+		return nil
+	}, nil
+}
 
 func pidLive(pid int) (bool, error) {
 	content, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")) // #nosec G304 -- /proc path built from a numeric PID.
 	if err != nil {
 		return false, fmt.Errorf("observe process %d (requires /proc): %w", pid, err)
 	}
-	statPID, state, _, ok := parseProcStat(string(content))
+	statPID, state, _, _, ok := parseProcStat(string(content))
 	if !ok || statPID != pid {
 		return false, fmt.Errorf("observe process %d: malformed stat", pid)
 	}
@@ -25,13 +55,24 @@ func pidLive(pid int) (bool, error) {
 }
 
 // groupState observes the leader and its original group without reaping.
-func groupState(pgid int) (leaderLive, groupLive bool, err error) {
-	return scanProc("/proc", pgid)
+// During a confirmation pass without child-subreaper retention, any vanished
+// non-leader PID conservatively treats the group as still active so a member
+// that forked and was reaped by init mid-scan cannot pass confirmation.
+func groupState(pgid int, dead map[int]string, confirm bool) (leaderLive, groupLive bool, err error) {
+	rejectVanished := false
+	if confirm {
+		subreaper, err := childSubreaperState()
+		if err != nil {
+			return false, false, err
+		}
+		rejectVanished = subreaper == 0
+	}
+	return scanProc("/proc", pgid, dead, rejectVanished)
 }
 
 // scanProc skips unobservable unrelated processes, but fails closed for members
 // of the owned group or an unreaped leader that has moved to another group.
-func scanProc(root string, pgid int) (leaderLive, groupLive bool, err error) {
+func scanProc(root string, pgid int, dead map[int]string, rejectVanished bool) (leaderLive, groupLive bool, err error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return false, false, fmt.Errorf("observe owned process group: %w", err)
@@ -44,14 +85,23 @@ func scanProc(root string, pgid int) (leaderLive, groupLive bool, err error) {
 		// Group lookup avoids opening stat for every unrelated process on a
 		// busy host. The unreaped leader is always observed, even if it moved.
 		actualGroup, groupErr := syscall.Getpgid(pid)
-		if errors.Is(groupErr, syscall.ESRCH) || (groupErr == nil && actualGroup != pgid && pid != pgid) {
+		if errors.Is(groupErr, syscall.ESRCH) {
+			if rejectVanished && pid != pgid {
+				return false, true, nil
+			}
+			continue
+		}
+		if groupErr == nil && actualGroup != pgid && pid != pgid {
 			continue
 		}
 		content, readErr := os.ReadFile(filepath.Join(root, strconv.Itoa(pid), "stat")) // #nosec G304 -- /proc path built from a numeric PID.
 		if processVanished(readErr) {
+			if rejectVanished && pid != pgid {
+				return false, true, nil
+			}
 			continue
 		}
-		statPID, state, pgrp, parsed := parseProcStat(string(content))
+		statPID, state, pgrp, start, parsed := parseProcStat(string(content))
 		if readErr != nil || !parsed || statPID != pid {
 			if readErr == nil {
 				readErr = errors.New("malformed stat")
@@ -68,6 +118,11 @@ func scanProc(root string, pgid int) (leaderLive, groupLive bool, err error) {
 		if live {
 			leaderLive = leaderLive || pid == pgid
 			groupLive = groupLive || pgrp == pgid
+		} else if dead != nil {
+			if start == "" {
+				return false, false, fmt.Errorf("observe owned process %d: missing start time in stat", pid)
+			}
+			dead[pid] = start
 		}
 	}
 	return leaderLive, groupLive, nil
@@ -99,7 +154,7 @@ func procProcessLive(root string, pid int, state byte) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("observe owned thread %d: %w", tid, err)
 		}
-		statPID, threadState, _, ok := parseProcStat(string(content))
+		statPID, threadState, _, _, ok := parseProcStat(string(content))
 		if !ok || statPID != tid {
 			return false, fmt.Errorf("observe owned thread %d: malformed stat", tid)
 		}
@@ -135,21 +190,25 @@ func procPID(value string) (int, bool) {
 }
 
 // parseProcStat splits after the last ')' because comm can contain spaces and
-// closing parentheses. Only PID, state, parent PID and process group are needed.
-func parseProcStat(content string) (pid int, state byte, pgrp int, ok bool) {
+// closing parentheses. startTime is empty when fewer than 20 post-comm fields
+// are present.
+func parseProcStat(content string) (pid int, state byte, pgrp int, startTime string, ok bool) {
 	open, close := strings.IndexByte(content, '('), strings.LastIndexByte(content, ')')
 	if open < 0 || close <= open {
-		return 0, 0, 0, false
+		return 0, 0, 0, "", false
 	}
 	pid, ok = procPID(strings.TrimSpace(content[:open]))
 	fields := strings.Fields(content[close+1:])
 	if !ok || len(fields) < 3 || len(fields[0]) != 1 {
-		return 0, 0, 0, false
+		return 0, 0, 0, "", false
 	}
 	ppid, parentErr := strconv.Atoi(fields[1])
 	pgrp, groupErr := strconv.Atoi(fields[2])
 	if parentErr != nil || ppid < 0 || groupErr != nil || pgrp < 0 {
-		return 0, 0, 0, false
+		return 0, 0, 0, "", false
 	}
-	return pid, fields[0][0], pgrp, true
+	if len(fields) >= 20 {
+		startTime = fields[19]
+	}
+	return pid, fields[0][0], pgrp, startTime, true
 }

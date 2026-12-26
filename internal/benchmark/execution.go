@@ -79,8 +79,8 @@ type parsedSelection struct {
 	effort string
 }
 
-// TaskExecutor is the testable boundary around one paid task execution.
-type TaskExecutor interface {
+// taskExecutor is the package-internal testable boundary around one paid task execution.
+type taskExecutor interface {
 	Execute(context.Context, ExecutionRequest) (AttemptResult, error)
 }
 

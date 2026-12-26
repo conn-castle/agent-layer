@@ -689,7 +689,7 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	policyEnv := []string{
-		config.EnvBenchmarkDispatchTargets + `=[{"agent":"codex","model":"gpt-luna","reasoning_effort":"high"},{"agent":"antigravity","model":"gemini-locked","reasoning_effort":"low"}]`,
+		config.EnvBenchmarkDispatchTargets + `=[{"agent":" codex ","model":" gpt-luna ","reasoning_effort":" high "},{"agent":"antigravity","model":"gemini-locked","reasoning_effort":"low"}]`,
 	}
 	var lookedUpMu sync.Mutex
 	var lookedUp []string

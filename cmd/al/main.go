@@ -17,6 +17,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/quietflag"
 	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -210,7 +211,7 @@ func hasUserConfigFlag(args []string) bool {
 func isDispatchQuota(args []string) bool {
 	dispatch := false
 	for _, arg := range args {
-		if isQuietFlagArg(arg) {
+		if _, valid, _ := quietflag.Parse(arg); valid {
 			continue
 		}
 		if dispatch {
@@ -232,33 +233,14 @@ func isDispatchMCPServer(args []string) bool {
 	if len(args) < 2 {
 		return false
 	}
-	var path []string
-	for idx, arg := range args[1:] {
-		if arg == "--" {
-			path = append(path, args[idx+2:]...)
-			break
-		}
-		if !isQuietFlagArg(arg) {
-			path = append(path, arg)
-		}
-	}
-	return slices.Equal(path, []string{commandDispatch, dispatchMCPServerCommand})
-}
-
-// isQuietFlagArg reports one argument cobra parses as the --quiet flag.
-func isQuietFlagArg(arg string) bool {
-	if arg == flagQuiet || arg == flagQuietShort {
-		return true
-	}
-	value, ok := strings.CutPrefix(arg, flagQuietPrefix)
-	if !ok {
-		value, ok = strings.CutPrefix(arg, flagQuietShort+"=")
-	}
-	if !ok {
+	path, err := quietflag.Strip(args[1:])
+	if err != nil {
 		return false
 	}
-	_, err := strconv.ParseBool(value)
-	return err == nil
+	if i := slices.Index(path, "--"); i >= 0 {
+		path = slices.Delete(path, i, i+1)
+	}
+	return slices.Equal(path, []string{commandDispatch, dispatchMCPServerCommand})
 }
 
 // firstCommandArg extracts the first non-flag token from root command arguments.
@@ -283,30 +265,29 @@ func firstCommandArg(args []string) string {
 }
 
 func hasQuietFlag(args []string) bool {
-	for i, arg := range args {
-		if i == 0 {
-			continue
-		}
-		trimmed := strings.TrimSpace(arg)
-		if trimmed == "" {
-			continue
-		}
-		if trimmed == "--" {
+	if len(args) < 2 {
+		return false
+	}
+	args = args[1:]
+	for _, arg := range args {
+		if arg == "--" {
 			break
 		}
-		if trimmed == flagQuiet || trimmed == flagQuietShort {
-			return true
+		if _, valid, _ := quietflag.Parse(arg); !valid {
+			continue
 		}
-		if strings.HasPrefix(trimmed, flagQuietPrefix) {
-			value := strings.TrimPrefix(trimmed, flagQuietPrefix)
-			parsed, err := strconv.ParseBool(value)
-			if err != nil {
-				continue
-			}
-			if parsed {
-				return true
-			}
+
+		// Let Cobra consume values such as --prompt "--quiet=false".
+		// Only inspect flags here. The selected binary reports parse errors.
+		cmd, rest, err := newRootCmd().Find(args)
+		if err == nil && !cmd.DisableFlagParsing {
+			_ = cmd.ParseFlags(rest)
+			quiet, _ := cmd.Flags().GetBool("quiet")
+			return quiet
 		}
+		// Launchers parse their own arguments, including flags after the command.
+		_, quiet, _, _ := splitLaunchArgs(args, false)
+		return quiet
 	}
 	return false
 }

@@ -102,7 +102,7 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 		preflightTreatmentRuntime = originalRuntimePreflight
 	})
 
-	dry, err := RunStudy(context.Background(), StudyOptions{
+	dry, err := runStudyWithExecutor(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1, DryRun: true,
 	}, &postInferenceReplayExecutor{rejectCalls: true})
 	if err != nil {
@@ -130,7 +130,7 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 	}
 
 	executor := &postInferenceReplayExecutor{}
-	outcome, err := RunStudy(context.Background(), StudyOptions{
+	outcome, err := runStudyWithExecutor(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1,
 	}, executor)
 	if err != nil {
@@ -194,7 +194,7 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 		return errors.New("cached replay reached runtime preflight")
 	}
 	cachedExecutor := &postInferenceReplayExecutor{rejectCalls: true}
-	cached, err := RunStudy(context.Background(), StudyOptions{
+	cached, err := runStudyWithExecutor(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1,
 	}, cachedExecutor)
 	if err != nil {

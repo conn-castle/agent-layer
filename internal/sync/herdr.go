@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
@@ -426,11 +427,11 @@ func injectMuseHerdRHook(document map[string]any, enabled bool, configRoot strin
 	return nil
 }
 
-func (e *codexTomlEditor) applyCodexHerdRHook(path string, enabled bool, roots ...string) (bool, error) {
+func applyCodexHerdRHook(editor *tomlpatch.Editor, path string, enabled bool, roots ...string) (bool, error) {
 	// Markers inside multiline strings are user content, not an owned block.
 	start, end := -1, -1
 	var markerErr error
-	tomlpatch.WalkLinesOutsideMultiline(e.lines, func(index int, line string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
+	tomlpatch.WalkLinesOutsideMultiline(editor.Lines, func(index int, line string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
 		switch strings.TrimSpace(line) {
 		case codexHerdRBeginMarker:
 			if start >= 0 {
@@ -456,17 +457,17 @@ func (e *codexTomlEditor) applyCodexHerdRHook(path string, enabled bool, roots .
 	changed := false
 	var preserved []string
 	if start >= 0 {
-		preserved = preserveCodexNativeHookState(e.lines[start+1 : end])
-		e.removeRanges([]lineRange{{start: start, end: end}})
+		preserved = preserveCodexNativeHookState(editor.Lines[start+1 : end])
+		editor.Lines = slices.Delete(editor.Lines, start, end+1)
 		changed = true
 	}
 	if !enabled {
 		if len(preserved) > 0 {
-			e.appendBlock(preserved)
+			editor.AppendBlock(preserved)
 		}
 		return changed, nil
 	}
-	if e.rootInlineTableExists(hooksKey) {
+	if editor.HasRootAssignment(hooksKey) {
 		return false, fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, hooksKey)
 	}
 	var args []string
@@ -477,12 +478,12 @@ func (e *codexTomlEditor) applyCodexHerdRHook(path string, enabled bool, roots .
 	if err != nil {
 		return false, err
 	}
-	e.appendBlock([]string{codexHerdRBeginMarker,
+	editor.AppendBlock([]string{codexHerdRBeginMarker,
 		"[[hooks.SessionStart]]", "[[hooks.SessionStart.hooks]]", herdrCommandHookType, fmt.Sprintf("command = %q", command), fmt.Sprintf("timeout = %d", herdrTimeout),
 		"[[hooks.UserPromptSubmit]]", "[[hooks.UserPromptSubmit.hooks]]", herdrCommandHookType, fmt.Sprintf("command = %q", command), fmt.Sprintf("timeout = %d", herdrTimeout),
 		codexHerdREndMarker})
 	if len(preserved) > 0 {
-		e.appendBlock(preserved)
+		editor.AppendBlock(preserved)
 	}
 	return true, nil
 }

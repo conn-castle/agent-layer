@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
@@ -32,14 +33,14 @@ const (
 )
 
 const (
-	dispatchStateReserved    = "reserved"
-	dispatchStatePending     = "pending"
-	dispatchStateStarting    = "starting"
-	dispatchStateRunning     = "running"
-	dispatchStateCompleted   = "completed"
-	dispatchStateFailed      = "failed"
-	dispatchStateCancelled   = "cancelled"
-	dispatchStateInterrupted = "interrupted"
+	dispatchStateReserved    = dispatchcontract.StateReserved
+	dispatchStatePending     = dispatchcontract.StatePending
+	dispatchStateStarting    = dispatchcontract.StateStarting
+	dispatchStateRunning     = dispatchcontract.StateRunning
+	dispatchStateCompleted   = dispatchcontract.StateCompleted
+	dispatchStateFailed      = dispatchcontract.StateFailed
+	dispatchStateCancelled   = dispatchcontract.StateCancelled
+	dispatchStateInterrupted = dispatchcontract.StateInterrupted
 
 	recoveryRetrySafe         = "retry_safe"
 	recoveryResumeRequired    = "resume_required"
@@ -88,16 +89,11 @@ type Session struct {
 type RunRecord struct {
 	Fork *forkSource `json:"fork,omitempty"`
 
-	ID                      string     `json:"id"`
+	dispatchcontract.RunEvidence
+
 	Name                    string     `json:"name"`
-	Agent                   string     `json:"agent"`
 	ProviderVersion         string     `json:"provider_version"`
-	Model                   string     `json:"model,omitempty"`
-	ReasoningEffort         string     `json:"reasoning_effort,omitempty"`
-	Role                    string     `json:"role,omitempty"`
 	Skill                   string     `json:"skill,omitempty"`
-	Mode                    string     `json:"mode"`
-	State                   string     `json:"state"`
 	RecoveryState           string     `json:"recovery_state"`
 	Revision                uint64     `json:"revision"`
 	Attempt                 int        `json:"attempt"`
@@ -111,11 +107,8 @@ type RunRecord struct {
 	StartedAt               time.Time  `json:"started_at"`
 	UpdatedAt               time.Time  `json:"updated_at"`
 	CompletedAt             *time.Time `json:"completed_at,omitempty"`
-	ProviderSessionID       string     `json:"provider_session_id,omitempty"`
 	PreviousRunID           string     `json:"previous_run_id,omitempty"`
-	ParentRunID             string     `json:"parent_run_id,omitempty"`
 	NotResumable            bool       `json:"not_resumable,omitempty"`
-	TerminalReason          string     `json:"terminal_reason,omitempty"`
 	TerminalExitCode        int        `json:"terminal_exit_code,omitempty"`
 	FailureKind             string     `json:"failure_kind,omitempty"`
 	LastOutputAt            *time.Time `json:"last_output_at,omitempty"`
@@ -235,15 +228,17 @@ func createDispatchRun(root string, agent string, version string, mode string, s
 	}
 	now := time.Now().UTC()
 	record := RunRecord{
-		ID:                id,
-		Name:              session.Name,
-		ProviderSessionID: session.ProviderSessionID,
-		Agent:             agent,
-		ProviderVersion:   version,
-		Mode:              mode,
-		State:             dispatchStatePending,
-		RecoveryState:     recoveryRetrySafe,
-		PreviousRunID:     previousRunID,
+		RunEvidence: dispatchcontract.RunEvidence{
+			ID:                id,
+			ProviderSessionID: session.ProviderSessionID,
+			Agent:             agent,
+			Mode:              mode,
+			State:             dispatchStatePending,
+		},
+		Name:            session.Name,
+		ProviderVersion: version,
+		RecoveryState:   recoveryRetrySafe,
+		PreviousRunID:   previousRunID,
 		// The launcher identity is the only crash evidence for the window
 		// before a worker identity is published; without it a run abandoned
 		// there could never be reconciled.

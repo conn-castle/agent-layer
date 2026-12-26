@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/pricing"
-
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 func TestNormalizePierPreservesOutcomeCostAndDiagnostics(t *testing.T) {
@@ -390,16 +390,16 @@ func TestDispatchConformanceMatchesRequiredTargetMultiset(t *testing.T) {
 	}
 	shared := defaultTreatmentDispatchConfig(model, effort)
 	threeRoles := []string{requiredRolePlanReviewer, requiredRoleImplementer, requiredRoleCodeReviewer}
-	completed := func(id, agent, modelName, reasoning, role string) dispatchConformanceRecord {
-		return dispatchConformanceRecord{
+	completed := func(id, agent, modelName, reasoning, role string) dispatchcontract.RunEvidence {
+		return dispatchcontract.RunEvidence{
 			ID: id, Agent: agent, Model: modelName, ReasoningEffort: reasoning,
-			Role: role, Mode: dispatchRunModeFresh, State: "completed",
+			Role: role, Mode: dispatchcontract.ModeFresh, State: dispatchcontract.StateCompleted,
 		}
 	}
-	lunaRecord := func(id, role string) dispatchConformanceRecord {
+	lunaRecord := func(id, role string) dispatchcontract.RunEvidence {
 		return completed(id, luna.Agent, luna.Model, luna.ReasoningEffort, role)
 	}
-	protocol := []dispatchConformanceRecord{
+	protocol := []dispatchcontract.RunEvidence{
 		lunaRecord("run-0", requiredRolePlanReviewer),
 		lunaRecord("run-1", requiredRoleImplementer),
 		lunaRecord("run-2", requiredRoleCodeReviewer),
@@ -485,8 +485,8 @@ func TestDispatchConformanceMatchesRequiredTargetMultiset(t *testing.T) {
 	nested.ParentRunID = "run-0"
 	continued := lunaRecord("continued", requiredRoleCodeReviewer)
 	continued.Mode = "continued"
-	protocolWith := func(extras ...dispatchConformanceRecord) []dispatchConformanceRecord {
-		return append(append([]dispatchConformanceRecord{}, protocol...), extras...)
+	protocolWith := func(extras ...dispatchcontract.RunEvidence) []dispatchcontract.RunEvidence {
+		return append(append([]dispatchcontract.RunEvidence{}, protocol...), extras...)
 	}
 	writeDispatchRecords(t, dispatchDir, protocolWith(nested, continued, completed("extra", opus.Agent, opus.Model, opus.ReasoningEffort, requiredRolePlanReviewer))...)
 	if conformant, err := dispatchConformance(stage, request); err != nil || !conformant {
@@ -567,7 +567,7 @@ func TestNormalizePierRetainsScoreWhenDispatchIsNonconformant(t *testing.T) {
 	}
 }
 
-func writeDispatchRecords(t *testing.T, dir string, records ...dispatchConformanceRecord) {
+func writeDispatchRecords(t *testing.T, dir string, records ...dispatchcontract.RunEvidence) {
 	t.Helper()
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)

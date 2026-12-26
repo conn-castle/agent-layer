@@ -20,7 +20,7 @@ var errNotMocked = errors.New("testSystem: method not mocked")
 //   - UserCacheDir, ExecBinary, LookPath: Return errNotMocked (fail-fast). These operations
 //     have side effects or return values that should never come from the real OS
 //     in tests.
-//   - ReadFile, Getenv, Environ, FindAgentLayerRoot: Fall back to RealSystem.
+//   - ReadFile, Getenv, Environ, FindProjectRoots: Fall back to RealSystem.
 //     This enables tests to use t.TempDir() for filesystem fixtures and t.Setenv()
 //     for environment variables without requiring explicit mocks for every call.
 //   - Stat, Chmod, Rename, CreateTemp, FileSync, PlatformStrings: Fall back to
@@ -94,13 +94,6 @@ func (s *testSystem) LookPath(file string) (string, error) {
 		return s.LookPathFunc(file)
 	}
 	return "", fmt.Errorf("%w: LookPath", errNotMocked)
-}
-
-func (s *testSystem) FindAgentLayerRoot(start string) (string, bool, error) {
-	if s.FindAgentLayerRootFunc != nil {
-		return s.FindAgentLayerRootFunc(start)
-	}
-	return s.RealSystem.FindAgentLayerRoot(start)
 }
 
 func (s *testSystem) FindProjectRoots(start string) (root.ProjectRoots, bool, error) {

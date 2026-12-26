@@ -17,6 +17,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
@@ -34,7 +35,7 @@ const (
 	acpCancelPollInterval     = 200 * time.Millisecond
 	acpClientName             = "agent-layer"
 	acpClientVersion          = "1.0"
-	acpStopReasonEndTurn      = "end_turn"
+	acpStopReasonEndTurn      = dispatchcontract.ACPStopReasonEndTurn
 	acpMethodInitialize       = "initialize"
 	acpMethodAuthenticate     = "authenticate"
 	acpRPCAuthRequired        = -32000
@@ -1174,13 +1175,7 @@ func appendRetainedTextLimit(builder *strings.Builder, chunk string, limit int) 
 }
 
 func (c *acpClient) finishPrompt(raw json.RawMessage) error {
-	var resp struct {
-		StopReason string          `json:"stopReason"`
-		Usage      json.RawMessage `json:"usage"`
-		Meta       struct {
-			Usage json.RawMessage `json:"usage"`
-		} `json:"_meta"`
-	}
+	var resp dispatchcontract.ACPPromptResult[json.RawMessage]
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
 	}

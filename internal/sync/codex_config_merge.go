@@ -59,10 +59,6 @@ type codexManagedConfig struct {
 	HerdREnabled       bool
 }
 
-type codexTomlEditor struct {
-	lines []string
-}
-
 type codexPathValue struct {
 	path  []string
 	value any
@@ -79,10 +75,10 @@ func codexManagedTerminalTitle(agentSpecific, existingNative map[string]any) ([]
 		}
 	}
 	path := []string{codexTUIKey, codexTerminalTitleKey}
-	if value, exists := valueAtPath(agentSpecific, path); exists {
+	if value, exists := tomlpatch.ValueAtPath(agentSpecific, path); exists {
 		return codexTitleWithThreadID(value)
 	}
-	if value, exists := valueAtPath(existingNative, path); exists {
+	if value, exists := tomlpatch.ValueAtPath(existingNative, path); exists {
 		return codexTitleWithThreadID(value)
 	}
 	return []string{codexTitleActivity, codexTitleThreadID, codexTitleThreadName, codexTitleProjectName}, nil
@@ -156,11 +152,11 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 		return "", nil, err
 	}
 
-	editor := newCodexTomlEditor(existing)
-	editor.replaceAgentLayerHeader()
+	editor := tomlpatch.NewEditor(existing)
+	replaceAgentLayerHeader(editor)
 	var warning *warnings.Warning
 	if managed.PruneWorktreeTrust && strings.Contains(existing, codexWorktreeTrustMarker) {
-		if err := editor.pruneWorktreeTrust(existingMap, managed); err != nil {
+		if err := pruneWorktreeTrust(editor, existingMap, managed); err != nil {
 			warning = &warnings.Warning{
 				Code:     warnings.CodeCodexWorktreeTrustPruneFailed,
 				Subject:  path,
@@ -174,57 +170,57 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	}
 	// Strip the managed chime before comparing managed paths so hooks.Stop compares
 	// only user entries and [[hooks.Stop]] replacement cannot split a marker region.
-	if _, err := editor.removeCodexChimeHook(path); err != nil {
+	if _, err := removeCodexChimeHook(editor, path); err != nil {
 		return "", nil, err
 	}
 	// Strip the managed HerdR block for the same reason: hooks.SessionStart then
 	// compares only user entries, and the block is re-appended below.
-	if _, err := editor.applyCodexHerdRHook(path, false); err != nil {
+	if _, err := applyCodexHerdRHook(editor, path, false); err != nil {
 		return "", nil, err
 	}
 	existingMap = nil
-	if err := toml.Unmarshal([]byte(editor.render()), &existingMap); err != nil {
+	if err := toml.Unmarshal([]byte(editor.Render()), &existingMap); err != nil {
 		return "", nil, fmt.Errorf(messages.SyncCodexExistingConfigInvalidFmt, path, err)
 	}
 
 	for _, key := range codexManagedRootScalarKeys {
 		pathParts := []string{key}
-		if value, ok := valueAtPath(managedMap, pathParts); ok {
+		if value, ok := tomlpatch.ValueAtPath(managedMap, pathParts); ok {
 			if err := setManagedCodexPath(editor, existingMap, pathParts, value); err != nil {
 				return "", nil, err
 			}
 			continue
 		}
-		editor.removePath(pathParts)
+		editor.RemovePath(pathParts)
 	}
 
 	for _, key := range config.CodexKnownManagedFeatureKeys() {
 		pathParts := []string{codexFeaturesKey, key}
-		if value, ok := valueAtPath(managedMap, pathParts); ok {
+		if value, ok := tomlpatch.ValueAtPath(managedMap, pathParts); ok {
 			if err := setManagedCodexPath(editor, existingMap, pathParts, value); err != nil {
 				return "", nil, err
 			}
 			continue
 		}
-		editor.removePath(pathParts)
+		editor.RemovePath(pathParts)
 	}
 
 	directOnlyNamespacesPath := []string{codexFeaturesKey, codexCodeModeKey, codexDirectOnlyToolNamespacesKey}
-	if value, ok := valueAtPath(managedMap, directOnlyNamespacesPath); ok {
+	if value, ok := tomlpatch.ValueAtPath(managedMap, directOnlyNamespacesPath); ok {
 		if err := setManagedCodexPath(editor, existingMap, directOnlyNamespacesPath, value); err != nil {
 			return "", nil, err
 		}
 	} else {
-		editor.removePath(directOnlyNamespacesPath)
+		editor.RemovePath(directOnlyNamespacesPath)
 	}
 
 	statuslinePath := []string{codexTUIKey, codexStatusLineKey}
-	if value, ok := valueAtPath(managedMap, statuslinePath); ok {
+	if value, ok := tomlpatch.ValueAtPath(managedMap, statuslinePath); ok {
 		if err := setManagedCodexPath(editor, existingMap, statuslinePath, value); err != nil {
 			return "", nil, err
 		}
 	} else {
-		editor.removePath(statuslinePath)
+		editor.RemovePath(statuslinePath)
 	}
 	if managed.HerdREnabled {
 		titlePath := []string{codexTUIKey, codexTerminalTitleKey}
@@ -250,7 +246,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 			continue
 		}
 		value := item.value
-		if parsed, ok := valueAtPath(managedMap, item.path); ok {
+		if parsed, ok := tomlpatch.ValueAtPath(managedMap, item.path); ok {
 			value = parsed
 		}
 		if slices.Equal(item.path, []string{hooksKey, codexStopKey}) {
@@ -262,7 +258,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 		// An empty user list beside a managed hook block adds nothing; writing it
 		// would only declare a [hooks] parent that the expansion below leaves empty.
 		if len(item.path) == 2 && item.path[0] == hooksKey && slices.Contains(managedHookEvents, item.path[1]) && isEmptyCodexHookList(value) {
-			if _, exists := valueAtPath(existingMap, item.path); !exists {
+			if _, exists := tomlpatch.ValueAtPath(existingMap, item.path); !exists {
 				continue
 			}
 		}
@@ -274,31 +270,31 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	// Seed missing projects before re-appending the managed mcp_servers block so
 	// the emitted block order (projects, then mcp_servers) is stable across
 	// repeated syncs regardless of whether the trusted-root project was present.
-	editor.removeNamespace([]string{config.CodexMCPServersKey})
-	if err := editor.appendMissingProjects(path, existingMap, managedMap, managed); err != nil {
+	editor.RemoveNamespace([]string{config.CodexMCPServersKey})
+	if err := appendMissingProjects(editor, path, existingMap, managedMap, managed); err != nil {
 		return "", nil, err
 	}
 	if managed.HerdREnabled {
 		// Expand before the chime block is appended so user SessionStart groups
 		// keep a stable position ahead of both managed hook blocks.
-		if err := editor.expandCodexHookAssignment(path, codexSessionStartKey); err != nil {
+		if err := expandCodexHookAssignment(editor, path, codexSessionStartKey); err != nil {
 			return "", nil, err
 		}
-		if err := editor.expandCodexHookAssignment(path, codexUserPromptKey); err != nil {
+		if err := expandCodexHookAssignment(editor, path, codexUserPromptKey); err != nil {
 			return "", nil, err
 		}
 	}
-	if _, err := editor.applyCodexChimeHook(path, managed.ChimeEnabled); err != nil {
+	if _, err := applyCodexChimeHook(editor, path, managed.ChimeEnabled); err != nil {
 		return "", nil, err
 	}
-	if _, err := editor.applyCodexHerdRHook(path, managed.HerdREnabled, managed.ProjectRoot, managed.WorkspaceRoot); err != nil {
+	if _, err := applyCodexHerdRHook(editor, path, managed.HerdREnabled, managed.ProjectRoot, managed.WorkspaceRoot); err != nil {
 		return "", nil, err
 	}
-	if fragment := extractNamespaceLines(managed.Content, []string{config.CodexMCPServersKey}); len(fragment) > 0 {
-		editor.appendBlock(fragment)
+	if fragment := tomlpatch.NewEditor(managed.Content).ExtractNamespace([]string{config.CodexMCPServersKey}); len(fragment) > 0 {
+		editor.AppendBlock(fragment)
 	}
 
-	out := editor.render()
+	out := editor.Render()
 	var renderCheck map[string]any
 	if err := toml.Unmarshal([]byte(out), &renderCheck); err != nil {
 		return "", nil, fmt.Errorf("merged Codex config is invalid TOML: %w", err)
@@ -306,15 +302,14 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 	return out, warning, nil
 }
 
-func setManagedCodexPath(editor *codexTomlEditor, existing map[string]any, path []string, value any) error {
-	if current, ok := valueAtPath(existing, path); ok && reflect.DeepEqual(current, value) {
+func setManagedCodexPath(editor *tomlpatch.Editor, existing map[string]any, path []string, value any) error {
+	if current, ok := tomlpatch.ValueAtPath(existing, path); ok && reflect.DeepEqual(current, value) {
 		return nil
 	}
-	literal, err := tomlLiteral(value)
-	if err != nil {
-		return err
+	if _, ok := value.(map[string]any); ok {
+		return fmt.Errorf("cannot render TOML table as scalar literal")
 	}
-	editor.setPathValue(path, literal, value)
+	editor.SetPathValue(path, value)
 	return nil
 }
 
@@ -339,12 +334,12 @@ func cleanCodexChimeHook(sys System, root string) error {
 	if strings.TrimSpace(existing) == "" {
 		return nil
 	}
-	editor := newCodexTomlEditor(existing)
-	changed, err := editor.applyCodexChimeHook(path, false)
+	editor := tomlpatch.NewEditor(existing)
+	changed, err := applyCodexChimeHook(editor, path, false)
 	if err != nil {
 		return err
 	}
-	if herdRChanged, herdRErr := editor.applyCodexHerdRHook(path, false); herdRErr != nil {
+	if herdRChanged, herdRErr := applyCodexHerdRHook(editor, path, false); herdRErr != nil {
 		return herdRErr
 	} else {
 		changed = changed || herdRChanged
@@ -355,7 +350,7 @@ func cleanCodexChimeHook(sys System, root string) error {
 	if err := target.checkWritable(); err != nil {
 		return err
 	}
-	out := editor.render()
+	out := editor.Render()
 	var renderCheck map[string]any
 	if err := toml.Unmarshal([]byte(out), &renderCheck); err != nil {
 		return fmt.Errorf("merged Codex config is invalid TOML: %w", err)
@@ -368,7 +363,7 @@ func cleanCodexChimeHook(sys System, root string) error {
 
 func validateCodexExistingShapes(path string, existing map[string]any, managed map[string]any, trustedRoots ...string) error {
 	for _, managedPath := range [][]string{{codexFeaturesKey}, {codexTUIKey}, {codexProjectsKey}} {
-		if value, ok := valueAtPath(existing, managedPath); ok {
+		if value, ok := tomlpatch.ValueAtPath(existing, managedPath); ok {
 			if _, table := value.(map[string]any); !table {
 				return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, strings.Join(managedPath, "."))
 			}
@@ -378,7 +373,7 @@ func validateCodexExistingShapes(path string, existing map[string]any, managed m
 		if rootPath == "" {
 			continue
 		}
-		if value, ok := valueAtPath(existing, []string{codexProjectsKey, rootPath}); ok {
+		if value, ok := tomlpatch.ValueAtPath(existing, []string{codexProjectsKey, rootPath}); ok {
 			if _, table := value.(map[string]any); !table {
 				return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, "projects."+tomlpatch.FormatKey(rootPath))
 			}
@@ -388,10 +383,10 @@ func validateCodexExistingShapes(path string, existing map[string]any, managed m
 	// existing table of the same name (a [model] header); emit the actionable shape
 	// message instead of the opaque go-toml render-check error.
 	for _, key := range codexManagedRootScalarKeys {
-		if _, willSet := valueAtPath(managed, []string{key}); !willSet {
+		if _, willSet := tomlpatch.ValueAtPath(managed, []string{key}); !willSet {
 			continue
 		}
-		if value, ok := valueAtPath(existing, []string{key}); ok {
+		if value, ok := tomlpatch.ValueAtPath(existing, []string{key}); ok {
 			if _, table := value.(map[string]any); table {
 				return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, key)
 			}
@@ -400,208 +395,75 @@ func validateCodexExistingShapes(path string, existing map[string]any, managed m
 	return nil
 }
 
-func newCodexTomlEditor(content string) *codexTomlEditor {
-	return &codexTomlEditor{lines: strings.Split(content, "\n")}
-}
-
-func (e *codexTomlEditor) render() string {
-	lines := collapseConsecutiveBlankLines(tomlpatch.TrimTrailingEmptyLines(e.lines))
-	return strings.Join(lines, "\n") + "\n"
-}
-
-func (e *codexTomlEditor) replaceAgentLayerHeader() {
+func replaceAgentLayerHeader(editor *tomlpatch.Editor) {
 	newHeaderLines := headerLines(codexPartialHeader)
-	preambleEnd := e.leadingPreambleEnd()
+	lines := editor.Lines
+	preambleEnd := leadingPreambleEnd(lines)
 	for _, known := range []string{codexHeader, codexHeaderWithStatusline, codexPartialHeader} {
 		knownLines := headerLines(known)
-		if start, ok := findLineSequence(e.lines[:preambleEnd], knownLines); ok {
-			e.lines = replaceLineRange(e.lines, start, start+len(knownLines), newHeaderLines)
+		if start, ok := findLineSequence(lines[:preambleEnd], knownLines); ok {
+			editor.Lines = slices.Replace(lines, start, start+len(knownLines), newHeaderLines...)
 			return
 		}
 	}
-	e.lines = append(append([]string{}, newHeaderLines...), e.lines...)
+	editor.Lines = slices.Insert(lines, 0, newHeaderLines...)
 }
 
-func (e *codexTomlEditor) leadingPreambleEnd() int {
-	for i, line := range e.lines {
+func leadingPreambleEnd(lines []string) int {
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
 		return i
 	}
-	return len(e.lines)
+	return len(lines)
 }
 
-func (e *codexTomlEditor) setPathValue(path []string, literal string, value any) {
-	if len(path) > 1 && e.mutateRootInlineTable(path[0], func(table map[string]any) {
-		setNestedValue(table, path[1:], literalValue{literal: literal})
-	}) {
-		return
-	}
-	// Update an existing key line in place so repeated syncs stay byte-stable and a
-	// user's inline comment and the surrounding blank lines are preserved. Only
-	// fall through to a fresh insert when the key is absent.
-	if ranges := e.rangesForExactPath(path); len(ranges) > 0 {
-		e.replaceAssignmentValue(ranges, literal)
-		return
-	}
-	// A value stored as [[path]] array tables has no assignment line. Replace those
-	// tables (and their descendants) in place, without declaring a parent table.
-	if ranges := e.rangesForArrayTablePath(path); len(ranges) > 0 {
-		first := ranges[0].start
-		e.removeRanges(ranges)
-		if replacement := arrayTableLines(path, value); len(replacement) > 0 {
-			e.lines = replaceLineRange(e.lines, first, first, replacement)
-			return
-		}
-		// Empty arrays and scalars need an assignment in an existing ancestor's
-		// context, or at the root. A new parent header could redeclare a table
-		// already defined by a dotted sibling assignment.
-		tableStart, prefixLen := -1, 0
-		for _, header := range e.headerLines() {
-			if header.parsed && len(header.path) > prefixLen && len(header.path) < len(path) && pathHasPrefix(path, header.path) {
-				tableStart, prefixLen = header.index, len(header.path)
-			}
-		}
-		line := tomlpatch.FormatDottedKeyPath(path[prefixLen:]) + " = " + literal
-		if tableStart >= 0 {
-			e.lines = replaceLineRange(e.lines, tableStart+1, tableStart+1, []string{line})
-		} else {
-			e.insertRootLine(line)
-		}
-		return
-	}
-	if len(path) == 1 {
-		e.insertRootLine(tomlpatch.FormatDottedKeyPath(path) + " = " + literal)
-		return
-	}
-	tablePath := path[:len(path)-1]
-	key := path[len(path)-1]
-	tableStart, ok := e.tableHeaderIndex(tablePath)
-	if !ok {
-		// A [tablePath] header would redeclare a table that dotted keys already
-		// define, so extend those dotted keys in their own context instead.
-		if sibling, ok := e.dottedAncestorAssignment(tablePath); ok {
-			startLine := e.lines[sibling.start]
-			indent := startLine[:len(startLine)-len(strings.TrimLeft(startLine, " \t"))]
-			line := indent + tomlpatch.FormatDottedKeyPath(path[len(sibling.tablePath):]) + " = " + literal
-			e.lines = replaceLineRange(e.lines, sibling.end+1, sibling.end+1, []string{line})
-			return
-		}
-		e.appendBlock([]string{"[" + tomlpatch.FormatDottedKeyPath(tablePath) + "]"})
-		tableStart = len(e.lines) - 1
-	}
-	insertAt := tableStart + 1
-	e.lines = append(e.lines[:insertAt], append([]string{tomlpatch.FormatKey(key) + " = " + literal}, e.lines[insertAt:]...)...)
-}
-
-// replaceAssignmentValue rewrites the first assignment range's value with literal
-// (keeping its left-hand side, and any inline comment when it is a single line)
-// and deletes any duplicate ranges for the same key.
-func (e *codexTomlEditor) replaceAssignmentValue(ranges []lineRange, literal string) {
-	for i := len(ranges) - 1; i >= 1; i-- {
-		r := ranges[i]
-		e.lines = append(e.lines[:r.start], e.lines[r.end+1:]...)
-	}
-	e.rewriteAssignment(ranges[0].start, ranges[0].end, literal)
-}
-
-// rewriteAssignment replaces the assignment spanning lines start..end with a
-// single line that keeps its left-hand side, and any inline comment when it is
-// a single line, followed by value.
-func (e *codexTomlEditor) rewriteAssignment(start int, end int, value string) {
-	startLine := e.lines[start]
-	// Callers pass assignment lines only, so the key/value `=` is always
-	// present; Cut returns the whole (comment-stripped) line as lhs otherwise.
-	lhs, _, _ := strings.Cut(stripLineComment(startLine), "=")
-	newLine := strings.TrimRight(lhs, " \t") + " = " + value
-	if start == end {
-		if comment := tomlpatch.InlineComment(startLine, tomlpatch.StateNone); comment != "" {
-			newLine += " " + comment
-		}
-	}
-	e.lines = replaceLineRange(e.lines, start, end+1, []string{newLine})
-}
-
-func stripLineComment(line string) string {
-	commentPos, _ := tomlpatch.ScanLineForComment(line, tomlpatch.StateNone)
-	if commentPos < 0 {
-		return line
-	}
-	return line[:commentPos]
-}
-
-func (e *codexTomlEditor) removePath(path []string) {
-	if len(path) > 1 && e.mutateRootInlineTable(path[0], func(table map[string]any) {
-		deleteNestedValue(table, path[1:])
-	}) {
-		return
-	}
-	ranges := e.rangesForExactPath(path)
-	e.removeRanges(ranges)
-}
-
-func (e *codexTomlEditor) removeNamespace(path []string) {
-	ranges := e.rangesForNamespace(path)
-	e.removeRanges(ranges)
-}
-
-func (e *codexTomlEditor) appendBlock(block []string) {
-	block = tomlpatch.TrimEmptyLines(block)
-	if len(block) == 0 {
-		return
-	}
-	e.lines = tomlpatch.TrimTrailingEmptyLines(e.lines)
-	if len(e.lines) > 0 && strings.TrimSpace(e.lines[len(e.lines)-1]) != "" {
-		e.lines = append(e.lines, "")
-	}
-	e.lines = append(e.lines, block...)
-}
-
-func (e *codexTomlEditor) applyCodexChimeHook(path string, enabled bool) (bool, error) {
-	changed, err := e.removeCodexChimeHook(path)
+func applyCodexChimeHook(editor *tomlpatch.Editor, path string, enabled bool) (bool, error) {
+	changed, err := removeCodexChimeHook(editor, path)
 	if err != nil {
 		return false, err
 	}
 	if !enabled {
 		return changed, nil
 	}
-	if err := e.expandCodexHookAssignment(path, codexStopKey); err != nil {
+	if err := expandCodexHookAssignment(editor, path, codexStopKey); err != nil {
 		return false, err
 	}
-	if e.rootInlineTableExists(hooksKey) {
+	if editor.HasRootAssignment(hooksKey) {
 		return false, fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, hooksKey)
 	}
 	var builder strings.Builder
 	appendCodexChimeBlock(&builder)
-	e.appendBlock(strings.Split(strings.TrimSuffix(builder.String(), "\n"), "\n"))
+	editor.AppendBlock(strings.Split(strings.TrimSuffix(builder.String(), "\n"), "\n"))
 	return true, nil
 }
 
 // expandCodexHookAssignment converts an existing hooks.<event> assignment into
 // array-table blocks so a managed hook block can be appended without creating a
 // duplicate TOML path.
-func (e *codexTomlEditor) expandCodexHookAssignment(path string, event string) error {
+func expandCodexHookAssignment(editor *tomlpatch.Editor, path string, event string) error {
 	eventPath := hooksKey + "." + event
 	eventHooksPath := eventPath + "." + hooksKey
-	var assignment assignmentInfo
+	var assignment tomlpatch.AssignmentInfo
 	var found bool
-	e.walkAssignments(func(info assignmentInfo) {
-		if slices.Equal(info.fullPath, []string{hooksKey, event}) {
+	for info := range tomlpatch.Assignments(editor.Lines) {
+		if slices.Equal(info.FullPath, []string{hooksKey, event}) {
 			assignment = info
 			found = true
+			break
 		}
-	})
+	}
 	if !found {
 		return nil
 	}
-	fragment := strings.Join(e.lines[assignment.start:assignment.end+1], "\n")
+	fragment := strings.Join(editor.Lines[assignment.Start:assignment.End+1], "\n")
 	var parsed map[string]any
 	if err := toml.Unmarshal([]byte(fragment), &parsed); err != nil {
 		return fmt.Errorf(messages.SyncCodexExistingConfigInvalidFmt, path, err)
 	}
-	value, _ := valueAtPath(parsed, assignment.keyPath)
+	value, _ := tomlpatch.ValueAtPath(parsed, assignment.KeyPath)
 	entries, ok := value.([]any)
 	if !ok {
 		return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, eventPath)
@@ -621,7 +483,7 @@ func (e *codexTomlEditor) expandCodexHookAssignment(path string, event string) e
 		}
 		sort.Strings(entryKeys)
 		for _, key := range entryKeys {
-			lines = append(lines, tomlpatch.FormatKey(key)+" = "+formatInlineValue(entryMap[key]))
+			lines = append(lines, tomlpatch.FormatKey(key)+" = "+tomlpatch.FormatValue(entryMap[key]))
 		}
 		if hooksValue, ok := entryMap[hooksKey]; ok {
 			hooks, ok := hooksValue.([]any)
@@ -640,32 +502,32 @@ func (e *codexTomlEditor) expandCodexHookAssignment(path string, event string) e
 				lines = append(lines, "[["+eventHooksPath+"]]")
 				hookKeys := slices.Sorted(maps.Keys(hookMap))
 				for _, key := range hookKeys {
-					lines = append(lines, tomlpatch.FormatKey(key)+" = "+formatInlineValue(hookMap[key]))
+					lines = append(lines, tomlpatch.FormatKey(key)+" = "+tomlpatch.FormatValue(hookMap[key]))
 				}
 			}
 		}
 	}
-	e.removeRanges([]lineRange{{start: assignment.start, end: assignment.end}})
-	e.appendBlock(lines)
+	editor.Lines = slices.Delete(editor.Lines, assignment.Start, assignment.End+1)
+	editor.AppendBlock(lines)
 	return nil
 }
 
-func (e *codexTomlEditor) removeCodexChimeHook(path string) (bool, error) {
-	ranges, err := e.managedCodexChimeRegions(path)
+func removeCodexChimeHook(editor *tomlpatch.Editor, path string) (bool, error) {
+	ranges, err := managedCodexChimeRegions(editor, path)
 	if err != nil {
 		return false, err
 	}
 	changed := false
 	if len(ranges) > 0 {
-		e.removeRanges(ranges)
+		editor.RemoveRanges(ranges)
 		changed = true
 	}
-	unmarked := e.unmarkedCodexChimeStopGroupRanges()
+	unmarked := unmarkedCodexChimeStopGroupRanges(editor)
 	if len(unmarked) > 0 {
-		e.removeRanges(unmarked)
+		editor.RemoveRanges(unmarked)
 		changed = true
 	}
-	if err := e.rejectAmbiguousCodexChimeHook(path); err != nil {
+	if err := rejectAmbiguousCodexChimeHook(editor, path); err != nil {
 		return false, err
 	}
 	return changed, nil
@@ -673,11 +535,11 @@ func (e *codexTomlEditor) removeCodexChimeHook(path string) (bool, error) {
 
 // rejectAmbiguousCodexChimeHook reports remaining exact chime commands that
 // cannot be proven to belong to an Agent Layer-managed hook region.
-func (e *codexTomlEditor) rejectAmbiguousCodexChimeHook(path string) error {
-	if !e.containsActiveCodexChimeCommand() {
+func rejectAmbiguousCodexChimeHook(editor *tomlpatch.Editor, path string) error {
+	if !containsActiveCodexChimeCommand(editor.Lines) {
 		return nil
 	}
-	content := e.render()
+	content := editor.Render()
 	var parsed map[string]any
 	if err := toml.Unmarshal([]byte(content), &parsed); err != nil {
 		return fmt.Errorf(messages.SyncCodexExistingConfigInvalidFmt, path, err)
@@ -694,10 +556,10 @@ func (e *codexTomlEditor) rejectAmbiguousCodexChimeHook(path string) error {
 
 // containsActiveCodexChimeCommand finds an uncommented command assignment
 // whose complete string value is an Agent Layer-managed Codex chime command.
-func (e *codexTomlEditor) containsActiveCodexChimeCommand() bool {
+func containsActiveCodexChimeCommand(lines []string) bool {
 	commands := managedChimeCommandVariants(agentLayerCodexChimeCommand)
 	found := false
-	tomlpatch.WalkLinesOutsideMultiline(e.lines, func(_ int, line string, state tomlpatch.StringState) tomlpatch.LineWalkResult {
+	tomlpatch.WalkLinesOutsideMultiline(lines, func(_ int, line string, state tomlpatch.StringState) tomlpatch.LineWalkResult {
 		_, literal, ok := tomlpatch.ParseKeyValueWithState(line, chimeHandlerCommandKey, state)
 		if !ok {
 			return tomlpatch.LineWalkResult{}
@@ -715,12 +577,14 @@ func (e *codexTomlEditor) containsActiveCodexChimeCommand() bool {
 	return found
 }
 
-func (e *codexTomlEditor) managedCodexChimeRegions(path string) ([]lineRange, error) {
+func managedCodexChimeRegions(editor *tomlpatch.Editor, path string) ([]tomlpatch.LineRange, error) {
+	lines := editor.Lines
+	headers := editor.Tables()
 	open := -1
 	var invalid bool
 	markerCount := 0
-	var ranges []lineRange
-	tomlpatch.WalkLinesOutsideMultiline(e.lines, func(i int, line string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
+	var ranges []tomlpatch.LineRange
+	tomlpatch.WalkLinesOutsideMultiline(lines, func(i int, line string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
 		trimmed := strings.TrimSpace(line)
 		switch trimmed {
 		case codexChimeBeginMarker:
@@ -734,11 +598,11 @@ func (e *codexTomlEditor) managedCodexChimeRegions(path string) ([]lineRange, er
 				invalid = true
 				return tomlpatch.LineWalkResult{Stop: true}
 			}
-			if e.codexChimeRegionHasTrailingContent(i + 1) {
+			if codexChimeRegionHasTrailingContent(lines, i+1) {
 				invalid = true
 				return tomlpatch.LineWalkResult{Stop: true}
 			}
-			removalRanges, ok := e.codexChimeRegionRemovalRanges(lineRange{start: open, end: i})
+			removalRanges, ok := codexChimeRegionRemovalRanges(lines, headers, tomlpatch.LineRange{Start: open, End: i})
 			if !ok {
 				invalid = true
 				return tomlpatch.LineWalkResult{Stop: true}
@@ -755,45 +619,28 @@ func (e *codexTomlEditor) managedCodexChimeRegions(path string) ([]lineRange, er
 	return ranges, nil
 }
 
-func (e *codexTomlEditor) codexChimeRegionRemovalRanges(marker lineRange) ([]lineRange, bool) {
-	ranges := []lineRange{
-		{start: marker.start, end: marker.start},
-		{start: marker.end, end: marker.end},
+func codexChimeRegionRemovalRanges(lines []string, headers []tomlpatch.Table, marker tomlpatch.LineRange) ([]tomlpatch.LineRange, bool) {
+	ranges := []tomlpatch.LineRange{
+		{Start: marker.Start, End: marker.Start},
+		{Start: marker.End, End: marker.End},
 	}
 	removedChimeGroup := false
-	headers := e.headerLines()
 	for i, header := range headers {
-		if header.index <= marker.start || header.index >= marker.end {
+		if header.Start <= marker.Start || header.Start >= marker.End {
 			continue
 		}
-		if !header.parsed {
+		if !header.Parsed {
 			return nil, false
 		}
-		if !header.isArray || !slices.Equal(header.path, []string{hooksKey, codexStopKey}) {
+		if !header.IsArray || !slices.Equal(header.Path, []string{hooksKey, codexStopKey}) {
 			continue
 		}
 		if removedChimeGroup {
 			return nil, false
 		}
-		groupEnd := marker.end - 1
-		for j := i + 1; j < len(headers); j++ {
-			next := headers[j]
-			if next.index >= marker.end {
-				break
-			}
-			if next.index <= header.index {
-				continue
-			}
-			if !next.parsed {
-				return nil, false
-			}
-			if slices.Equal(next.path, []string{hooksKey, codexStopKey}) || !pathHasPrefix(next.path, []string{hooksKey, codexStopKey}) {
-				groupEnd = next.index - 1
-				break
-			}
-		}
-		group := lineRange{start: header.index, end: groupEnd}
-		if !e.codexStopGroupIsExactChimeOnly(group) {
+		group := codexStopGroupRange(headers[i:])
+		group.End = min(group.End, marker.End-1)
+		if !codexStopGroupIsExactChimeOnly(lines, group) {
 			return nil, false
 		}
 		ranges = append(ranges, group)
@@ -805,13 +652,13 @@ func (e *codexTomlEditor) codexChimeRegionRemovalRanges(marker lineRange) ([]lin
 	return ranges, true
 }
 
-func (e *codexTomlEditor) codexChimeRegionHasTrailingContent(start int) bool {
-	for i := start; i < len(e.lines); i++ {
-		line := e.lines[i]
+func codexChimeRegionHasTrailingContent(lines []string, start int) bool {
+	for i := start; i < len(lines); i++ {
+		line := lines[i]
 		if _, _, ok := tomlpatch.ParseHeader(line); ok {
 			return false
 		}
-		trimmed := strings.TrimSpace(stripLineComment(line))
+		trimmed := strings.TrimSpace(tomlpatch.StripLineComment(line))
 		if trimmed == "" {
 			continue
 		}
@@ -820,35 +667,36 @@ func (e *codexTomlEditor) codexChimeRegionHasTrailingContent(start int) bool {
 	return false
 }
 
-func (e *codexTomlEditor) unmarkedCodexChimeStopGroupRanges() []lineRange {
-	headers := e.headerLines()
-	var ranges []lineRange
+func unmarkedCodexChimeStopGroupRanges(editor *tomlpatch.Editor) []tomlpatch.LineRange {
+	lines := editor.Lines
+	headers := editor.Tables()
+	var ranges []tomlpatch.LineRange
 	for i, header := range headers {
-		if !header.parsed || !header.isArray || !slices.Equal(header.path, []string{hooksKey, codexStopKey}) {
+		if !header.Parsed || !header.IsArray || !slices.Equal(header.Path, []string{hooksKey, codexStopKey}) {
 			continue
 		}
-		end := len(e.lines)
-		for j := i + 1; j < len(headers); j++ {
-			next := headers[j]
-			if !next.parsed {
-				end = next.index
-				break
-			}
-			if slices.Equal(next.path, []string{hooksKey, codexStopKey}) || !pathHasPrefix(next.path, []string{hooksKey, codexStopKey}) {
-				end = next.index
-				break
-			}
-		}
-		r := lineRange{start: header.index, end: end - 1}
-		if e.codexStopGroupIsExactChimeOnly(r) {
+		r := codexStopGroupRange(headers[i:])
+		if codexStopGroupIsExactChimeOnly(lines, r) {
 			ranges = append(ranges, r)
 		}
 	}
 	return ranges
 }
 
-func (e *codexTomlEditor) codexStopGroupIsExactChimeOnly(r lineRange) bool {
-	fragment := strings.Join(e.lines[r.start:r.end+1], "\n")
+// A Stop group includes its consecutive nested tables, up to the next event.
+func codexStopGroupRange(tables []tomlpatch.Table) tomlpatch.LineRange {
+	group := tables[0].LineRange
+	for _, next := range tables[1:] {
+		if !next.Parsed || len(next.Path) <= len(tables[0].Path) || !tomlpatch.PathHasPrefix(next.Path, tables[0].Path) {
+			break
+		}
+		group.End = next.End
+	}
+	return group
+}
+
+func codexStopGroupIsExactChimeOnly(lines []string, r tomlpatch.LineRange) bool {
+	fragment := strings.Join(lines[r.Start:r.End+1], "\n")
 	var parsed map[string]any
 	if err := toml.Unmarshal([]byte(fragment), &parsed); err != nil {
 		return false
@@ -900,268 +748,7 @@ func withoutCodexHerdRSessionStartEntries(value any) any {
 	return entries
 }
 
-func (e *codexTomlEditor) insertRootLine(line string) {
-	insertAt := e.firstTableIndex()
-	if insertAt < len(e.lines) {
-		for insertAt > 0 && strings.HasPrefix(strings.TrimSpace(e.lines[insertAt-1]), "#") {
-			insertAt--
-		}
-	}
-	if insertAt > 0 && strings.TrimSpace(e.lines[insertAt-1]) != "" {
-		e.lines = append(e.lines[:insertAt], append([]string{"", line}, e.lines[insertAt:]...)...)
-		return
-	}
-	e.lines = append(e.lines[:insertAt], append([]string{line}, e.lines[insertAt:]...)...)
-}
-
-// codexHeaderLine is a real TOML table header line (outside any multiline
-// string) with its parsed dotted path.
-type codexHeaderLine struct {
-	index   int
-	path    []string
-	parsed  bool
-	isArray bool
-}
-
-// headerLines returns every real table-header line in order. Header-looking
-// lines inside multiline string bodies are skipped so shared user config that
-// embeds such text (e.g. a "[mcp_servers.x]" line in a triple-quoted value) is
-// not misparsed as a table and corrupted on sync.
-func (e *codexTomlEditor) headerLines() []codexHeaderLine {
-	var out []codexHeaderLine
-	tomlpatch.WalkLinesOutsideMultiline(e.lines, func(i int, line string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
-		name, isArray, ok := tomlpatch.ParseHeader(line)
-		if !ok {
-			return tomlpatch.LineWalkResult{}
-		}
-		path, parsed := tomlpatch.ParseKeyPath(name)
-		out = append(out, codexHeaderLine{index: i, path: path, parsed: parsed, isArray: isArray})
-		return tomlpatch.LineWalkResult{}
-	})
-	return out
-}
-
-func (e *codexTomlEditor) firstTableIndex() int {
-	if headers := e.headerLines(); len(headers) > 0 {
-		return headers[0].index
-	}
-	return len(e.lines)
-}
-
-func (e *codexTomlEditor) tableHeaderIndex(path []string) (int, bool) {
-	for _, header := range e.headerLines() {
-		if header.isArray || !header.parsed {
-			continue
-		}
-		if slices.Equal(header.path, path) {
-			return header.index, true
-		}
-	}
-	return 0, false
-}
-
-// dottedAncestorAssignment finds an assignment whose dotted key defines
-// tablePath or one of its ancestors, such as `features.multi_agent = true` at
-// the root for tablePath [features]. Only the context of the deepest ancestor
-// header (or the root) can hold one, because a dotted key in a shallower
-// context cannot define a table that a deeper header declares.
-func (e *codexTomlEditor) dottedAncestorAssignment(tablePath []string) (assignmentInfo, bool) {
-	var context []string
-	for _, header := range e.headerLines() {
-		if header.parsed && !header.isArray && len(header.path) > len(context) && len(header.path) < len(tablePath) && pathHasPrefix(tablePath, header.path) {
-			context = header.path
-		}
-	}
-	var found assignmentInfo
-	ok := false
-	e.walkAssignments(func(info assignmentInfo) {
-		if ok || !info.standardContext || !slices.Equal(info.tablePath, context) {
-			return
-		}
-		depth := len(info.tablePath)
-		for depth < len(tablePath) && depth < len(info.fullPath)-1 && info.fullPath[depth] == tablePath[depth] {
-			depth++
-		}
-		if depth > len(info.tablePath) {
-			found, ok = info, true
-		}
-	})
-	return found, ok
-}
-
-func (e *codexTomlEditor) rangesForExactPath(path []string) []lineRange {
-	var ranges []lineRange
-	e.walkAssignments(func(info assignmentInfo) {
-		if slices.Equal(info.fullPath, path) {
-			ranges = append(ranges, lineRange{start: info.start, end: info.end})
-		}
-	})
-	return ranges
-}
-
-// arrayTableLines renders a non-empty array of tables as [[path]] blocks with
-// inline values, or returns nil when value is not an array of tables.
-func arrayTableLines(path []string, value any) []string {
-	entries, ok := value.([]any)
-	if !ok || len(entries) == 0 {
-		return nil
-	}
-	var lines []string
-	for _, entry := range entries {
-		entryMap, ok := entry.(map[string]any)
-		if !ok {
-			return nil
-		}
-		lines = append(lines, "[["+tomlpatch.FormatDottedKeyPath(path)+"]]")
-		keys := slices.Sorted(maps.Keys(entryMap))
-		for _, key := range keys {
-			lines = append(lines, tomlpatch.FormatKey(key)+" = "+formatInlineValue(entryMap[key]))
-		}
-	}
-	return lines
-}
-
-// rangesForArrayTablePath returns the blocks of every header at or below path
-// when path is stored as [[path]] array tables. Trailing blank and comment lines
-// are left in place because they lead the following table.
-func (e *codexTomlEditor) rangesForArrayTablePath(path []string) []lineRange {
-	headers := e.headerLines()
-	found := false
-	for _, header := range headers {
-		if header.parsed && header.isArray && slices.Equal(header.path, path) {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return nil
-	}
-	var ranges []lineRange
-	for i, header := range headers {
-		if !header.parsed || !pathHasPrefix(header.path, path) {
-			continue
-		}
-		end := len(e.lines)
-		if i+1 < len(headers) {
-			end = headers[i+1].index
-		}
-		ranges = append(ranges, lineRange{start: header.index, end: end - 1})
-	}
-	ranges = mergeLineRanges(ranges)
-	// Lines inside a multiline string body are value content, never trimmable comments.
-	outsideMultiline := make([]bool, len(e.lines))
-	tomlpatch.WalkLinesOutsideMultiline(e.lines, func(i int, _ string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
-		outsideMultiline[i] = true
-		return tomlpatch.LineWalkResult{}
-	})
-	for i := range ranges {
-		for ranges[i].end > ranges[i].start && outsideMultiline[ranges[i].end] {
-			line := strings.TrimSpace(e.lines[ranges[i].end])
-			if line != "" && !strings.HasPrefix(line, "#") {
-				break
-			}
-			ranges[i].end--
-		}
-	}
-	return ranges
-}
-
-func (e *codexTomlEditor) rangesForNamespace(path []string) []lineRange {
-	var ranges []lineRange
-	headers := e.headerLines()
-	for k, header := range headers {
-		if !header.parsed || !pathHasPrefix(header.path, path) {
-			continue
-		}
-		// The block runs from this header to the line before the next real header
-		// (or end of file). Using the multiline-aware header list means a
-		// header-looking line inside a string body cannot truncate the block early.
-		end := len(e.lines)
-		if k+1 < len(headers) {
-			end = headers[k+1].index
-		}
-		ranges = append(ranges, lineRange{start: header.index, end: end - 1})
-	}
-	e.walkAssignments(func(info assignmentInfo) {
-		if pathHasPrefix(info.fullPath, path) {
-			ranges = append(ranges, lineRange{start: info.start, end: info.end})
-		}
-	})
-	return ranges
-}
-
-func (e *codexTomlEditor) removeRanges(ranges []lineRange) {
-	if len(ranges) == 0 {
-		return
-	}
-	ranges = mergeLineRanges(ranges)
-	for i := len(ranges) - 1; i >= 0; i-- {
-		r := ranges[i]
-		e.lines = append(e.lines[:r.start], e.lines[r.end+1:]...)
-	}
-}
-
-func (e *codexTomlEditor) walkAssignments(fn func(assignmentInfo)) {
-	var tablePath []string
-	standardContext := true
-	tomlpatch.WalkLinesOutsideMultiline(e.lines, func(i int, line string, state tomlpatch.StringState) tomlpatch.LineWalkResult {
-		if name, isArray, ok := tomlpatch.ParseHeader(line); ok {
-			var parsedOK bool
-			tablePath, parsedOK = tomlpatch.ParseKeyPath(name)
-			standardContext = parsedOK && !isArray
-			return tomlpatch.LineWalkResult{}
-		}
-		keyPath, ok := tomlpatch.AssignmentKeyPath(line, state)
-		if !ok {
-			return tomlpatch.LineWalkResult{}
-		}
-		end := tomlpatch.MultilineValueEndIndex(e.lines, i)
-		fullPath := append(append([]string(nil), tablePath...), keyPath...)
-		fn(assignmentInfo{start: i, end: end, fullPath: fullPath, keyPath: keyPath, tablePath: tablePath, standardContext: standardContext})
-		return tomlpatch.LineWalkResult{AdvanceTo: end}
-	})
-}
-
-func (e *codexTomlEditor) mutateRootInlineTable(top string, mutate func(map[string]any)) bool {
-	var target *assignmentInfo
-	e.walkAssignments(func(info assignmentInfo) {
-		if target != nil || len(info.tablePath) != 0 || len(info.keyPath) != 1 || info.keyPath[0] != top {
-			return
-		}
-		target = &info
-	})
-	if target == nil {
-		return false
-	}
-	assignment := strings.Join(e.lines[target.start:target.end+1], "\n")
-	var parsed map[string]any
-	if err := toml.Unmarshal([]byte(assignment), &parsed); err != nil {
-		return false
-	}
-	table, ok := parsed[top].(map[string]any)
-	if !ok {
-		return false
-	}
-	mutate(table)
-	replacement := []string{}
-	if len(table) > 0 {
-		startLine := e.lines[target.start]
-		indent := startLine[:len(startLine)-len(strings.TrimLeft(startLine, " \t"))]
-		newLine := indent + tomlpatch.FormatKey(top) + " = " + formatInlineValue(table)
-		// Preserve a single-line inline table's trailing comment; a multiline inline
-		// table has no single unambiguous comment line to carry over.
-		if target.start == target.end {
-			if comment := tomlpatch.InlineComment(startLine, tomlpatch.StateNone); comment != "" {
-				newLine += " " + comment
-			}
-		}
-		replacement = []string{newLine}
-	}
-	e.lines = replaceLineRange(e.lines, target.start, target.end+1, replacement)
-	return true
-}
-
-func (e *codexTomlEditor) appendMissingProjects(path string, existing, managedMap map[string]any, managed codexManagedConfig) error {
+func appendMissingProjects(editor *tomlpatch.Editor, path string, existing, managedMap map[string]any, managed codexManagedConfig) error {
 	managedProjects, ok := managedMap[config.CodexProjectsKey].(map[string]any)
 	if !ok || len(managedProjects) == 0 {
 		return nil
@@ -1179,46 +766,46 @@ func (e *codexTomlEditor) appendMissingProjects(path string, existing, managedMa
 		// A new [projects."<path>"] header cannot extend a root inline-table
 		// `projects = { ... }`; fail with the actionable shape message rather than
 		// the opaque go-toml render-check error.
-		if e.rootInlineTableExists(config.CodexProjectsKey) {
+		if editor.HasRootAssignment(config.CodexProjectsKey) {
 			return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, config.CodexProjectsKey)
 		}
-		_, explicit := valueAtPath(managed.AgentSpecific, []string{config.CodexProjectsKey, projectPath})
+		_, explicit := tomlpatch.ValueAtPath(managed.AgentSpecific, []string{config.CodexProjectsKey, projectPath})
 		tracked := projectPath == managed.WorktreeTrustRoot && projectPath != managed.TrustedRoot && !explicit
-		e.appendBlock(renderProjectBlock(projectPath, entry, tracked))
+		editor.AppendBlock(renderProjectBlock(projectPath, entry, tracked))
 	}
 	return nil
 }
 
-func (e *codexTomlEditor) pruneWorktreeTrust(existing map[string]any, managed codexManagedConfig) error {
+func pruneWorktreeTrust(editor *tomlpatch.Editor, existing map[string]any, managed codexManagedConfig) error {
 	// The marker is attached only to seeded trust assignments. An unmarked
 	// entry may predate tracking or belong to the user, even at a worktree path.
-	var grants []assignmentInfo
-	e.walkAssignments(func(info assignmentInfo) {
-		if !info.standardContext || len(info.tablePath) != 2 || info.tablePath[0] != config.CodexProjectsKey ||
-			!slices.Equal(info.keyPath, []string{codexTrustLevelKey}) || info.start != info.end {
-			return
+	var grants []tomlpatch.AssignmentInfo
+	for info := range tomlpatch.Assignments(editor.Lines) {
+		if !info.StandardContext || len(info.TablePath) != 2 || info.TablePath[0] != config.CodexProjectsKey ||
+			!slices.Equal(info.KeyPath, []string{codexTrustLevelKey}) || info.Start != info.End {
+			continue
 		}
-		line := e.lines[info.start]
+		line := editor.Lines[info.Start]
 		comment := tomlpatch.InlineComment(line, tomlpatch.StateNone)
 		if strings.TrimSpace(strings.TrimPrefix(comment, "#")) != codexWorktreeTrustMarker {
-			return
+			continue
 		}
-		level, _ := valueAtPath(existing, info.fullPath)
-		if explicitLevel, explicit := valueAtPath(managed.AgentSpecific, info.fullPath); explicit {
+		level, _ := tomlpatch.ValueAtPath(existing, info.FullPath)
+		if explicitLevel, explicit := tomlpatch.ValueAtPath(managed.AgentSpecific, info.FullPath); explicit {
 			if !reflect.DeepEqual(level, explicitLevel) {
 				// Only the original generated grant can be replaced here.
 				if level != codexTrustLevelTrusted {
-					return
+					continue
 				}
-				e.rewriteAssignment(info.start, info.end, formatInlineValue(explicitLevel))
+				editor.RewriteAssignment(info.LineRange, tomlpatch.FormatValue(explicitLevel))
 			}
-			e.lines[info.start] = strings.TrimRight(stripLineComment(e.lines[info.start]), " \t")
-			return
+			editor.Lines[info.Start] = strings.TrimRight(tomlpatch.StripLineComment(editor.Lines[info.Start]), " \t")
+			continue
 		}
 		if level == codexTrustLevelTrusted {
 			grants = append(grants, info)
 		}
-	})
+	}
 	if len(grants) == 0 {
 		return nil
 	}
@@ -1242,72 +829,25 @@ func (e *codexTomlEditor) pruneWorktreeTrust(existing map[string]any, managed co
 			live = append(live, filepath.Join(root, rel))
 		}
 	}
-	var remove []lineRange
+	var remove []tomlpatch.LineRange
 	for _, grant := range grants {
 		if slices.ContainsFunc(live, func(path string) bool {
-			return providerhome.SamePath(path, grant.tablePath[1])
+			return providerhome.SamePath(path, grant.TablePath[1])
 		}) {
 			continue
 		}
-		remove = append(remove, lineRange{start: grant.start, end: grant.end})
-		value, _ := valueAtPath(existing, grant.tablePath)
+		remove = append(remove, grant.LineRange)
+		value, _ := tomlpatch.ValueAtPath(existing, grant.TablePath)
 		entry, _ := value.(map[string]any)
 		// Drop the empty table, keeping user keys and adjacent comments in place.
 		if len(entry) == 1 {
-			if header, ok := e.tableHeaderIndex(grant.tablePath); ok {
-				remove = append(remove, lineRange{start: header, end: header})
+			if table, ok := editor.FindTable(grant.TablePath); ok {
+				remove = append(remove, tomlpatch.LineRange{Start: table.Start, End: table.Start})
 			}
 		}
 	}
-	e.removeRanges(remove)
+	editor.RemoveRanges(remove)
 	return nil
-}
-
-// rootInlineTableExists reports whether top is defined as a single root-level
-// assignment (an inline table such as `projects = { ... }`), which forbids a
-// later `[top.<key>]` table header.
-func (e *codexTomlEditor) rootInlineTableExists(top string) bool {
-	found := false
-	e.walkAssignments(func(info assignmentInfo) {
-		if len(info.tablePath) == 0 && len(info.keyPath) == 1 && info.keyPath[0] == top {
-			found = true
-		}
-	})
-	return found
-}
-
-type assignmentInfo struct {
-	start     int
-	end       int
-	fullPath  []string
-	keyPath   []string
-	tablePath []string
-	// standardContext reports that the assignment is at the root or under a
-	// parsed [table] header, not an array table or an unparsable header.
-	standardContext bool
-}
-
-type lineRange struct {
-	start int
-	end   int
-}
-
-type literalValue struct {
-	literal string
-}
-
-func extractNamespaceLines(content string, namespace []string) []string {
-	editor := newCodexTomlEditor(content)
-	ranges := editor.rangesForNamespace(namespace)
-	ranges = mergeLineRanges(ranges)
-	var out []string
-	for _, r := range ranges {
-		if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) != "" {
-			out = append(out, "")
-		}
-		out = append(out, tomlpatch.TrimEmptyLines(editor.lines[r.start:r.end+1])...)
-	}
-	return out
 }
 
 func renderProjectBlock(projectPath string, entry map[string]any, trackedWorktreeTrust bool) []string {
@@ -1315,7 +855,7 @@ func renderProjectBlock(projectPath string, entry map[string]any, trackedWorktre
 	lines := make([]string, 0, 1+len(keys))
 	lines = append(lines, "[projects."+tomlpatch.FormatKey(projectPath)+"]")
 	for _, key := range keys {
-		line := tomlpatch.FormatKey(key) + " = " + formatInlineValue(entry[key])
+		line := tomlpatch.FormatKey(key) + " = " + tomlpatch.FormatValue(entry[key])
 		if trackedWorktreeTrust && key == codexTrustLevelKey {
 			line += " # " + codexWorktreeTrustMarker
 		}
@@ -1364,92 +904,6 @@ func codexPathHandledElsewhere(path []string) bool {
 	}
 }
 
-func valueAtPath(root map[string]any, path []string) (any, bool) {
-	var current any = root
-	for _, part := range path {
-		table, ok := current.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		current, ok = table[part]
-		if !ok {
-			return nil, false
-		}
-	}
-	return current, true
-}
-
-func setNestedValue(table map[string]any, path []string, value literalValue) {
-	if len(path) == 1 {
-		table[path[0]] = value
-		return
-	}
-	next, ok := table[path[0]].(map[string]any)
-	if !ok {
-		next = map[string]any{}
-	}
-	table[path[0]] = next
-	setNestedValue(next, path[1:], value)
-}
-
-func deleteNestedValue(table map[string]any, path []string) {
-	if len(path) == 1 {
-		delete(table, path[0])
-		return
-	}
-	next, ok := table[path[0]].(map[string]any)
-	if !ok {
-		return
-	}
-	deleteNestedValue(next, path[1:])
-	if len(next) == 0 {
-		delete(table, path[0])
-	}
-}
-
-func tomlLiteral(value any) (string, error) {
-	if _, ok := value.(map[string]any); ok {
-		return "", fmt.Errorf("cannot render TOML table as scalar literal")
-	}
-	return formatInlineValue(value), nil
-}
-
-func formatInlineValue(value any) string {
-	switch v := value.(type) {
-	case literalValue:
-		return v.literal
-	case string:
-		return fmt.Sprintf("%q", v)
-	case bool:
-		return strconv.FormatBool(v)
-	case int64:
-		return fmt.Sprintf("%d", v)
-	case float64:
-		return fmt.Sprintf("%v", v)
-	case []any:
-		parts := make([]string, 0, len(v))
-		for _, item := range v {
-			parts = append(parts, formatInlineValue(item))
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
-	case []string:
-		parts := make([]string, 0, len(v))
-		for _, item := range v {
-			parts = append(parts, formatInlineValue(item))
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
-	case map[string]any:
-		keys := slices.Sorted(maps.Keys(v))
-		parts := make([]string, 0, len(keys))
-		for _, key := range keys {
-			parts = append(parts, tomlpatch.FormatKey(key)+" = "+formatInlineValue(v[key]))
-		}
-		return "{ " + strings.Join(parts, ", ") + " }"
-	default:
-		return fmt.Sprintf("%v", v)
-	}
-}
-
 func headerLines(header string) []string {
 	return strings.Split(strings.TrimSuffix(header, "\n"), "\n")
 }
@@ -1464,57 +918,4 @@ func findLineSequence(lines []string, seq []string) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-func replaceLineRange(lines []string, start int, end int, replacement []string) []string {
-	out := make([]string, 0, len(lines)-(end-start)+len(replacement))
-	out = append(out, lines[:start]...)
-	out = append(out, replacement...)
-	out = append(out, lines[end:]...)
-	return out
-}
-
-func mergeLineRanges(ranges []lineRange) []lineRange {
-	if len(ranges) == 0 {
-		return nil
-	}
-	sort.Slice(ranges, func(i, j int) bool {
-		if ranges[i].start == ranges[j].start {
-			return ranges[i].end < ranges[j].end
-		}
-		return ranges[i].start < ranges[j].start
-	})
-	merged := []lineRange{ranges[0]}
-	for _, r := range ranges[1:] {
-		last := &merged[len(merged)-1]
-		if r.start <= last.end+1 {
-			if r.end > last.end {
-				last.end = r.end
-			}
-			continue
-		}
-		merged = append(merged, r)
-	}
-	return merged
-}
-
-func collapseConsecutiveBlankLines(lines []string) []string {
-	out := make([]string, 0, len(lines))
-	previousBlank := false
-	for _, line := range lines {
-		blank := strings.TrimSpace(line) == ""
-		if blank && previousBlank {
-			continue
-		}
-		out = append(out, line)
-		previousBlank = blank
-	}
-	return out
-}
-
-func pathHasPrefix(path []string, prefix []string) bool {
-	if len(path) < len(prefix) {
-		return false
-	}
-	return slices.Equal(path[:len(prefix)], prefix)
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/vscode"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/quietflag"
 )
 
 // Client names reported in enabled/disabled errors.
@@ -138,15 +139,16 @@ func splitLaunchArgs(args []string, acceptNoSync bool) (noSync, quiet bool, pass
 			if noSync, err = strconv.ParseBool(value); err != nil {
 				return false, false, nil, fmt.Errorf(messages.NoSyncInvalidFmt, value)
 			}
-		case arg == flagQuiet || arg == flagQuietShort:
-			quiet = true
-		case strings.HasPrefix(arg, flagQuietPrefix):
-			value := strings.TrimPrefix(arg, flagQuietPrefix)
-			if quiet, err = strconv.ParseBool(value); err != nil {
-				return false, false, nil, fmt.Errorf(messages.QuietInvalidFmt, value)
-			}
 		default:
-			passArgs = append(passArgs, arg)
+			enabled, valid, err := quietflag.Parse(arg)
+			if err != nil {
+				return false, false, nil, err
+			}
+			if valid {
+				quiet = enabled
+			} else {
+				passArgs = append(passArgs, arg)
+			}
 		}
 	}
 	return noSync, quiet, passArgs, nil

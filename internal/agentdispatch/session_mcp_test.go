@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 )
 
@@ -639,7 +640,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := releaseConversation(root, RunRecord{Name: reservation.Handle, ID: contRes.InvocationID}); err != nil {
+	if err := releaseConversation(root, RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: contRes.InvocationID}, Name: reservation.Handle}); err != nil {
 		t.Fatal(err)
 	}
 	if err := Continue(ContinueOptions{

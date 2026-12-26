@@ -147,7 +147,7 @@ func xdgDataHome() (string, error) {
 
 // xdgConfigHome resolves the XDG config home directory.
 func xdgConfigHome() (string, error) {
-	if value := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); value != "" {
+	if value := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); filepath.IsAbs(value) {
 		return value, nil
 	}
 	home, err := os.UserHomeDir()
