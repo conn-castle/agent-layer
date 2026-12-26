@@ -47,8 +47,8 @@ var execFunc = clients.ExecHandoff
 // ConfigureEnvironment stores Muse sessions in the main checkout when
 // agents.muse.local_config_dir is true. Login and settings stay in user storage
 // because only XDG_CONFIG_HOME moves them, and Muse's child processes would
-// inherit it. A caller's own MUSE_SESSIONS_DIR outside the repository is
-// preserved with a warning; linked-worktree paths redirect to the main checkout.
+// inherit it. Any other inherited MUSE_SESSIONS_DIR is preserved with a
+// warning; linked-worktree paths redirect to the main checkout.
 func ConfigureEnvironment(project *config.ProjectConfig, env []string, warning io.Writer) ([]string, error) {
 	configRoot := project.Root
 	workspaceRoot := project.EffectiveWorkspaceRoot()
