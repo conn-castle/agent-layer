@@ -978,6 +978,8 @@ type claudeDenialTracker struct {
 	expectedSession string
 	// events holds the session's permission_denied events by tool-use ID.
 	events map[string]*claudeDenialEvent
+	// resultSeen reports a successful terminal result.
+	resultSeen bool
 }
 
 type claudeDenialEvent struct {
@@ -1007,6 +1009,7 @@ func (t *claudeDenialTracker) observe(record structuredRecord) {
 // An event has to be listed only once, because Claude does not document whether
 // each result's list covers earlier results in the same stream.
 func (t *claudeDenialTracker) reduce(denials []claudePermissionDenial) (events []providerEvent, tolerated bool) {
+	t.resultSeen = true
 	for _, denial := range denials {
 		event := t.events[denial.ToolUseID.Value]
 		if !t.yolo || event == nil || event.other {
@@ -1454,10 +1457,16 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 			if len(claudeSessionMCP.expected) > 0 && !claudeSessionMCP.confirmed {
 				return consume(providerEvent{Kind: eventFailure, Reason: fmt.Sprintf("Claude completed without confirming startup of required session MCP servers (%s)", strings.Join(claudeSessionMCP.expected, ", "))})
 			}
-			// No result can list a denial reported since the latest one.
+		}
+		// No result can list a denial reported since the latest one. A stream
+		// without a result already fails for that reason, which a denial must
+		// not hide.
+		if claudeDenials.resultSeen {
 			if failure, tolerated := claudeDenials.reduce(nil); !tolerated {
 				return consume(failure[0])
 			}
+		}
+		if claudeTasks.completionPending {
 			// The stream ended without a later result, so the latest
 			// successful result is the final answer.
 			return consume(providerEvent{Kind: eventComplete})

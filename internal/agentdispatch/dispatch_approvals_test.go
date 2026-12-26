@@ -429,27 +429,29 @@ func TestClaudeSafetyCheckDenials(t *testing.T) {
 		notYOLO bool
 		want    string
 	}{
-		"only safety checks":      {stream: safe + result(both, "done", runtimeSessionID), want: "a b complete"},
-		"outside yolo":            {stream: safe + result(both, "done", runtimeSessionID), notYOLO: true, want: blocked},
-		"other denial last":       {stream: mixed + result(both, "done", runtimeSessionID), want: blocked},
-		"other denial first":      {stream: mixed + result("["+entryB+","+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"missing reason type":     {stream: denied("a", "", runtimeSessionID) + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"unlisted other denial":   {stream: mixed + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"unlisted safety check":   {stream: safe + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"other denial, no list":   {stream: denied("a", rule, runtimeSessionID) + result("[]", "done", runtimeSessionID), want: blocked},
-		"no list outside yolo":    {stream: safe + result("[]", "done", runtimeSessionID), notYOLO: true, want: blocked},
-		"listed per result":       {stream: denied("a", safety, runtimeSessionID) + result("["+entryA+"]", "done", runtimeSessionID) + denied("b", safety, runtimeSessionID) + result("["+entryB+"]", "done", runtimeSessionID), want: "a complete b complete"},
-		"other reason after list": {stream: safe + result(both, "done", runtimeSessionID) + denied("a", rule, runtimeSessionID) + result("[]", "done", runtimeSessionID), want: "a b complete failure:Claude denied"},
-		"denied after result":     {stream: `{"type":"system","subtype":"task_started","task_id":"t"}` + "\n" + result("[]", "started", runtimeSessionID) + denied("a", rule, runtimeSessionID), want: blocked},
-		"tool name from event":    {stream: denied("a", safety, runtimeSessionID) + result(`[{"tool_use_id":"a"}]`, "done", runtimeSessionID), want: "a complete"},
-		"no matching event":       {stream: denied("a", safety, runtimeSessionID) + result(both, "done", runtimeSessionID), want: blocked},
-		"event in other session":  {stream: denied("a", safety, other) + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"event session in array":  {stream: strings.Replace(denied("a", safety, runtimeSessionID), `"`+runtimeSessionID+`"`, `["x","`+runtimeSessionID+`"]`, 1) + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"missing ID":              {stream: safe + result(`[{},`+entryA+`]`, "done", runtimeSessionID), want: blocked},
-		"malformed ID":            {stream: safe + result(`[{"tool_use_id":["a"]}]`, "done", runtimeSessionID), want: blocked},
-		"malformed list":          {stream: safe + result(entryA, "done", runtimeSessionID), want: blocked},
-		"empty answer":            {stream: safe + result(both, "", runtimeSessionID), want: "a b failure:Claude terminal result did not contain"},
-		"wrong session":           {stream: safe + result(both, "done", other), want: "a b failure:Claude terminal result did not return"},
+		"only safety checks":       {stream: safe + result(both, "done", runtimeSessionID), want: "a b complete"},
+		"outside yolo":             {stream: safe + result(both, "done", runtimeSessionID), notYOLO: true, want: blocked},
+		"other denial last":        {stream: mixed + result(both, "done", runtimeSessionID), want: blocked},
+		"other denial first":       {stream: mixed + result("["+entryB+","+entryA+"]", "done", runtimeSessionID), want: blocked},
+		"missing reason type":      {stream: denied("a", "", runtimeSessionID) + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
+		"unlisted other denial":    {stream: mixed + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
+		"unlisted safety check":    {stream: safe + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
+		"other denial, no list":    {stream: denied("a", rule, runtimeSessionID) + result("[]", "done", runtimeSessionID), want: blocked},
+		"no list outside yolo":     {stream: safe + result("[]", "done", runtimeSessionID), notYOLO: true, want: blocked},
+		"listed per result":        {stream: denied("a", safety, runtimeSessionID) + result("["+entryA+"]", "done", runtimeSessionID) + denied("b", safety, runtimeSessionID) + result("["+entryB+"]", "done", runtimeSessionID), want: "a complete b complete"},
+		"other reason after list":  {stream: safe + result(both, "done", runtimeSessionID) + denied("a", rule, runtimeSessionID) + result("[]", "done", runtimeSessionID), want: "a b complete failure:Claude denied"},
+		"denied after last result": {stream: result("[]", "done", runtimeSessionID) + denied("a", rule, runtimeSessionID), want: "complete failure:Claude denied"},
+		"denied without a result":  {stream: denied("a", rule, runtimeSessionID), want: ""},
+		"denied after result":      {stream: `{"type":"system","subtype":"task_started","task_id":"t"}` + "\n" + result("[]", "started", runtimeSessionID) + denied("a", rule, runtimeSessionID), want: blocked},
+		"tool name from event":     {stream: denied("a", safety, runtimeSessionID) + result(`[{"tool_use_id":"a"}]`, "done", runtimeSessionID), want: "a complete"},
+		"no matching event":        {stream: denied("a", safety, runtimeSessionID) + result(both, "done", runtimeSessionID), want: blocked},
+		"event in other session":   {stream: denied("a", safety, other) + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
+		"event session in array":   {stream: strings.Replace(denied("a", safety, runtimeSessionID), `"`+runtimeSessionID+`"`, `["x","`+runtimeSessionID+`"]`, 1) + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
+		"missing ID":               {stream: safe + result(`[{},`+entryA+`]`, "done", runtimeSessionID), want: blocked},
+		"malformed ID":             {stream: safe + result(`[{"tool_use_id":["a"]}]`, "done", runtimeSessionID), want: blocked},
+		"malformed list":           {stream: safe + result(entryA, "done", runtimeSessionID), want: blocked},
+		"empty answer":             {stream: safe + result(both, "", runtimeSessionID), want: "a b failure:Claude terminal result did not contain"},
+		"wrong session":            {stream: safe + result(both, "done", other), want: "a b failure:Claude terminal result did not return"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -472,7 +474,7 @@ func TestClaudeSafetyCheckDenials(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if joined := strings.Join(got, " "); !strings.HasPrefix(joined, test.want) {
+			if joined := strings.Join(got, " "); !strings.HasPrefix(joined, test.want) || test.want == "" && joined != "" {
 				t.Errorf("events = %q, want prefix %q", joined, test.want)
 			}
 		})
