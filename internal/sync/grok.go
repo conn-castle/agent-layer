@@ -33,14 +33,14 @@ func writeGrokConfig(sys System, root string, project *config.ProjectConfig) err
 	}
 
 	grokDir := filepath.Join(root, ".grok")
-	if err := ensureGrokConfigTarget(sys, grokDir, filepath.Join(root, filepath.FromSlash(projection.GrokConfigPath))); err != nil {
+	if err := ensureGrokConfigTarget(sys, grokDir, filepath.Join(root, projection.GrokConfigPath)); err != nil {
 		return err
 	}
 	if err := sys.MkdirAll(grokDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, grokDir, err)
 	}
 
-	path := filepath.Join(root, filepath.FromSlash(projection.GrokConfigPath))
+	path := filepath.Join(root, projection.GrokConfigPath)
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
@@ -235,7 +235,7 @@ func cleanGrokOutputs(sys System, root string) error {
 		return cleanGrokChimeHook(sys, root)
 	}
 
-	path := filepath.Join(root, filepath.FromSlash(projection.GrokConfigPath))
+	path := filepath.Join(root, projection.GrokConfigPath)
 	exists, err = validateGrokConfigFile(sys, path)
 	if err != nil {
 		return err

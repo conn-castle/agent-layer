@@ -40,7 +40,7 @@ func writeVSCodeMCPConfig(sys System, root string, project *config.ProjectConfig
 	}
 	data = append(data, '\n')
 
-	path := filepath.Join(root, filepath.FromSlash(projection.VSCodeMCPConfigPath))
+	path := filepath.Join(root, projection.VSCodeMCPConfigPath)
 	if err := sys.WriteFileAtomic(path, data, 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}

@@ -260,9 +260,8 @@ func (t chimeCleanupTarget) checkWritable() error {
 // Missing paths and dangling symlinks are reported as not existing so cleanup
 // remains idempotent for disabled providers.
 func existingChimeCleanupTarget(sys System, root string, relPath string) (chimeCleanupTarget, bool, error) {
-	rel := filepath.FromSlash(relPath)
-	dir := filepath.Join(root, filepath.Dir(rel))
-	target := chimeCleanupTarget{path: filepath.Join(dir, filepath.Base(rel))}
+	target := chimeCleanupTarget{path: filepath.Join(root, relPath)}
+	dir := filepath.Dir(target.path)
 	dirInfo, dirLinked, err := statChimeCleanupEntry(sys, dir)
 	if err != nil || dirInfo == nil {
 		return target, false, err

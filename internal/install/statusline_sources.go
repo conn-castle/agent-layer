@@ -105,11 +105,11 @@ func (inst *installer) writeStatuslineSource(source StatuslineSourceTemplate) er
 		return nil
 	}
 	if inst.policy.NonInteractive {
-		if !inst.statuslineSourceSkipAnnounced {
+		if !inst.statuslineSkipAnnounced {
 			if _, err := fmt.Fprintln(inst.warnOutput(), messages.UpgradeSkipStatuslineSourceUpdatesInfo); err != nil {
 				return err
 			}
-			inst.statuslineSourceSkipAnnounced = true
+			inst.statuslineSkipAnnounced = true
 		}
 		return nil
 	}

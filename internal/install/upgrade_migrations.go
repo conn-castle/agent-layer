@@ -619,13 +619,9 @@ func (inst *installer) executeConfigSetDefaultMigration(op upgradeMigrationOpera
 		if f, found := config.LookupField(keyPath); found {
 			fieldPtr = &f
 		}
-		value := decoded
-		if !inst.policy.NonInteractive {
-			var promptErr error
-			value, promptErr = inst.prompter.configSetDefault(keyPath, decoded, op.Rationale, fieldPtr)
-			if promptErr != nil {
-				return false, fmt.Errorf("prompt for config key %s: %w", keyPath, promptErr)
-			}
+		value, promptErr := inst.prompter.configSetDefault(keyPath, decoded, op.Rationale, fieldPtr)
+		if promptErr != nil {
+			return false, fmt.Errorf("prompt for config key %s: %w", keyPath, promptErr)
 		}
 		if setErr := setNestedConfigValue(cfg, parts, value, true); setErr != nil {
 			return false, setErr

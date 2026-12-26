@@ -40,12 +40,8 @@ func (inst *installer) scanUnknowns() error {
 // early scanUnknowns call captures unknowns for snapshot/rollback safety but
 // may include paths that migrations have since moved or deleted).
 //
-// Tmp paths under `.agent-layer/tmp/` are routed exclusively through
-// handleTmpUnknowns — they are never deleted via the bulk "delete all" path,
-// nor via the per-file DeleteUnknown loop, so the destructive-action
-// confirmation cannot be bypassed regardless of which top-level option the
-// user picks. Listing `.agent-layer/tmp` in the upgrade keep list omits those
-// paths from this flow entirely, including the grouped tmp prompt.
+// Tmp paths are never part of a bulk or per-file deletion. They require
+// their own apply flag or grouped confirmation and respect the keep list.
 func (inst *installer) handleUnknowns() error {
 	if !inst.overwrite {
 		return nil
@@ -57,12 +53,24 @@ func (inst *installer) handleUnknowns() error {
 	if len(unknowns) == 0 {
 		return nil
 	}
-	interactiveDeletions := !inst.policy.NonInteractive && (!inst.policy.ExplicitCategories() || inst.policy.ApplyDeletions)
-	if interactiveDeletions && inst.prompter == nil {
-		return fmt.Errorf(messages.InstallDeleteUnknownPromptRequired)
-	}
 	tmpUnknowns, otherUnknowns := inst.partitionTmpUnknowns(unknowns)
-	if interactiveDeletions {
+	policy := inst.policy
+	if policy.NonInteractive {
+		if policy.ApplyDeletions {
+			if err := inst.deleteUnknowns(otherUnknowns); err != nil {
+				return err
+			}
+		}
+		if policy.ApplyTmpDeletions {
+			return inst.deleteUnknowns(tmpUnknowns)
+		}
+		return nil
+	}
+	all := !policy.ExplicitCategories()
+	if all || policy.ApplyDeletions {
+		if inst.prompter == nil {
+			return fmt.Errorf(messages.InstallDeleteUnknownPromptRequired)
+		}
 		if err := inst.offerUnknownsToKeep(otherUnknowns); err != nil {
 			return err
 		}
@@ -72,14 +80,12 @@ func (inst *installer) handleUnknowns() error {
 		}
 		otherUnknowns = inst.filterKeptAbsolutePaths(otherUnknowns, kept)
 		tmpUnknowns = inst.filterKeptAbsolutePaths(tmpUnknowns, kept)
-	}
-	if err := inst.handleNonTmpUnknowns(tmpUnknowns, otherUnknowns); err != nil {
-		return err
-	}
-	if len(tmpUnknowns) > 0 {
-		if err := inst.handleTmpUnknowns(tmpUnknowns); err != nil {
+		if err := inst.handleNonTmpUnknowns(tmpUnknowns, otherUnknowns); err != nil {
 			return err
 		}
+	}
+	if all || policy.ApplyTmpDeletions {
+		return inst.handleTmpUnknowns(tmpUnknowns)
 	}
 	return nil
 }
@@ -125,14 +131,6 @@ func (inst *installer) handleNonTmpUnknowns(tmpUnknowns, otherUnknowns []string)
 	if len(otherUnknowns) == 0 {
 		return nil
 	}
-	if inst.policy.NonInteractive || inst.policy.ExplicitCategories() {
-		if !inst.policy.ApplyDeletions {
-			return nil
-		}
-		if inst.policy.NonInteractive {
-			return inst.deleteUnknowns(otherUnknowns)
-		}
-	}
 	rel := inst.collapsedRelativePathList(tmpUnknowns, otherUnknowns)
 	deleteAll, err := inst.prompter.deleteUnknownAll(rel)
 	if err != nil {
@@ -166,14 +164,6 @@ func (inst *installer) handleNonTmpUnknowns(tmpUnknowns, otherUnknowns []string)
 func (inst *installer) handleTmpUnknowns(tmpUnknowns []string) error {
 	if len(tmpUnknowns) == 0 {
 		return nil
-	}
-	if inst.policy.NonInteractive || inst.policy.ExplicitCategories() {
-		if !inst.policy.ApplyTmpDeletions {
-			return nil
-		}
-		if inst.policy.NonInteractive {
-			return inst.deleteUnknowns(tmpUnknowns)
-		}
 	}
 	rel := inst.relativePathList(tmpUnknowns)
 	deleteTmp, err := inst.prompter.deleteUnknownTmpAll(rel)
@@ -344,9 +334,6 @@ func (inst *installer) relativePathList(paths []string) []string {
 	return rel
 }
 
-// syncLockFileName aliases the shared project lock filename so it remains known.
-const syncLockFileName = projectlock.FileName
-
 func (inst *installer) buildKnownPaths() (map[string]struct{}, error) {
 	known := make(map[string]struct{})
 	add := func(path string) {
@@ -381,7 +368,7 @@ func (inst *installer) buildKnownPaths() (map[string]struct{}, error) {
 	// `al upgrade` never flags it as an unknown file (deleting it while a sync holds
 	// the lock would let a concurrent sync acquire a fresh flock and defeat
 	// serialization).
-	add(filepath.Join(root, ".agent-layer", syncLockFileName))
+	add(filepath.Join(root, ".agent-layer", projectlock.FileName))
 	// Machine-managed skill import state. The lockfile and the entire imported
 	// tree are Agent Layer-owned, but their contents are not upgrade templates:
 	// they are registered as known so `al upgrade` never offers to delete a

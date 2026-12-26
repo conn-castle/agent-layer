@@ -11,11 +11,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
-// The checks below validate recorded baseline and manifest evidence for a
-// differing or removable managed file so corrupt managed-baseline.json,
-// unreadable source or pin files, invalid pinned manifests, or malformed
-// legacy docs snapshots fail loudly before planning or overwrite review.
-
+// Only a pinned memory document needs a local comparison. For other paths
+// the baseline and manifest readers already validate the recorded evidence.
 func (inst *installer) checkTemplateDiffEvidence(relPath, templatePath string) error {
 	return inst.checkTemplateDiffEvidenceAtPath(relPath, filepath.Join(inst.root, filepath.FromSlash(relPath)), templatePath)
 }
@@ -29,11 +26,10 @@ func (inst *installer) checkTemplateDiffEvidenceAtPath(relPath, localPath, templ
 	if err != nil {
 		return err
 	}
-	if reasonCode, err := validateComparable(relPath, templateBytes); err != nil {
-		return fmt.Errorf("parse target comparable for %s (%s): %w", relPath, reasonCode, err)
+	if err := validateMemorySection(relPath, templateBytes, "target"); err != nil {
+		return err
 	}
-	localComp, hasLocalComp := parseLocalComparable(relPath, localBytes)
-	return inst.checkBaselineEvidence(relPath, localComp, hasLocalComp)
+	return inst.checkBaselineEvidence(relPath, localBytes)
 }
 
 func (inst *installer) checkRemovalEvidence(relPath string) error {
@@ -56,18 +52,16 @@ func (inst *installer) checkRemovalEvidence(relPath string) error {
 	if strings.HasPrefix(relPath, ".agent-layer/templates/docs/") {
 		return nil
 	}
-	localComp, hasLocalComp := parseLocalComparable(relPath, localBytes)
-	return inst.checkBaselineEvidence(relPath, localComp, hasLocalComp)
+	return inst.checkBaselineEvidence(relPath, localBytes)
 }
 
-func (inst *installer) checkBaselineEvidence(relPath string, localComp ownershipComparable, hasLocalComp bool) error {
+func (inst *installer) checkBaselineEvidence(relPath string, localBytes []byte) error {
 	canonicalState, err := readManagedBaselineState(inst.root, inst.sys)
-	if err == nil {
-		if entry, ok := findManifestFileEntry(canonicalState.Files, relPath); ok {
-			_, parseErr := comparableFromManifestEntry(entry)
-			return parseErr
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if entry, ok := findManifestFileEntry(canonicalState.Files, relPath); ok {
+		_, err := comparableFromManifestEntry(entry)
 		return err
 	}
 
@@ -76,42 +70,30 @@ func (inst *installer) checkBaselineEvidence(relPath string, localComp ownership
 	if pinErr != nil && !errors.As(pinErr, new(invalidPinError)) {
 		return pinErr
 	}
+	var manifest templateManifest
 	if pinVersion != "" {
-		manifest, manifestErr := loadTemplateManifestByVersion(pinVersion)
-		switch {
-		case manifestErr == nil:
-			if entry, ok := findManifestFileEntry(manifest.Files, relPath); ok {
-				comp, parseErr := comparableFromManifestEntry(entry)
-				if parseErr != nil {
-					return parseErr
-				}
-				if hasLocalComp && comp.PolicyID == localComp.PolicyID && comparableKey(comp) == comparableKey(localComp) {
-					return nil
-				}
-			}
-		case !errors.Is(manifestErr, os.ErrNotExist):
-			return manifestErr
+		manifest, err = loadTemplateManifestByVersion(pinVersion)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 	}
-	return inst.checkLegacyDocsBaseline(relPath)
-}
 
-func parseLocalComparable(relPath string, content []byte) (ownershipComparable, bool) {
-	if !strings.HasPrefix(relPath, "docs/agent-layer/") {
-		return ownershipComparable{}, false
+	// A matching pin supersedes the legacy snapshot. Changed headers and
+	// policy mismatches still need the snapshot checked for corruption.
+	suffix, memory := strings.CutPrefix(relPath, docsAgentLayerDir+"/")
+	if entry, ok := findManifestFileEntry(manifest.Files, relPath); ok {
+		pinned, err := comparableFromManifestEntry(entry)
+		if err != nil || !memory {
+			return err
+		}
+		local, ok := parseOwnershipComparable(relPath, localBytes)
+		if ok && pinned.PolicyID == local.PolicyID && comparableKey(pinned) == comparableKey(local) {
+			return nil
+		}
 	}
-	comp, err := buildOwnershipComparable(relPath, content)
-	if err != nil {
-		return ownershipComparable{}, false
-	}
-	return comp, true
-}
-
-func (inst *installer) checkLegacyDocsBaseline(relPath string) error {
-	if !strings.HasPrefix(relPath, "docs/agent-layer/") {
+	if !memory {
 		return nil
 	}
-	suffix := strings.TrimPrefix(relPath, "docs/agent-layer/")
 	legacyPath := filepath.Join(inst.root, ".agent-layer", "templates", "docs", filepath.FromSlash(suffix))
 	legacyBytes, err := inst.sys.ReadFile(legacyPath)
 	if err != nil {
@@ -120,14 +102,12 @@ func (inst *installer) checkLegacyDocsBaseline(relPath string) error {
 		}
 		return err
 	}
-	reasonCode, compErr := validateComparable(relPath, legacyBytes)
-	if compErr != nil {
-		if reasonCode == "" {
-			reasonCode = ownershipReasonPolicyPayloadInvalid
-		}
-		return fmt.Errorf("parse legacy baseline comparable for %s (%s): %w", relPath, reasonCode, compErr)
-	}
-	return nil
+	return validateMemorySection(relPath, legacyBytes, "legacy baseline")
+}
+
+func parseOwnershipComparable(relPath string, content []byte) (ownershipComparable, bool) {
+	comp, err := buildOwnershipComparable(relPath, content)
+	return comp, err == nil
 }
 
 func findManifestFileEntry(entries []manifestFileEntry, relPath string) (manifestFileEntry, bool) {
@@ -139,13 +119,13 @@ func findManifestFileEntry(entries []manifestFileEntry, relPath string) (manifes
 	return manifestFileEntry{}, false
 }
 
-func validateComparable(relPath string, content []byte) (string, error) {
-	if _, err := buildOwnershipComparable(relPath, content); err != nil {
-		var compErr ownershipComparableError
-		if errors.As(err, &compErr) {
-			return compErr.reasonCode, compErr
-		}
-		return ownershipReasonPolicyPayloadInvalid, err
+func validateMemorySection(relPath string, content []byte, source string) error {
+	marker, ok := sectionAwareMarkerForPath(relPath)
+	if !ok {
+		return nil
 	}
-	return "", nil
+	if _, reason, err := managedMarkerSection(string(content), marker); err != nil {
+		return fmt.Errorf("parse %s comparable for %s (%s): %w", source, relPath, reason, err)
+	}
+	return nil
 }

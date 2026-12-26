@@ -338,10 +338,9 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	)
 
 	sharedSkills := config.SharedAgentSkillsEnabled(agents)
-	claudeEnabled := config.IsAgentEnabled(agents.Claude.Enabled)
-	claudeVSCodeEnabled := config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
+	claudeEnabled := projection.ClaudeEnabled(agents)
 	var skillFiles []string
-	if automaticLinkedSync && (sharedSkills || claudeEnabled || claudeVSCodeEnabled) {
+	if automaticLinkedSync && (sharedSkills || claudeEnabled) {
 		skills, err := validateProjectionSkills(project.Skills)
 		if err != nil {
 			return nil, err
@@ -349,12 +348,12 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		if sharedSkills {
 			skillFiles = skillProjectionPaths(projection.SharedSkillsDir, skills, false)
 		}
-		if claudeEnabled || claudeVSCodeEnabled {
+		if claudeEnabled {
 			skillFiles = append(skillFiles, skillProjectionPaths(projection.ClaudeSkillsDir, skills, sharedSkills)...)
 		}
 		outputs = append(outputs, skillFiles...)
 	}
-	steps = appendSkillRootSteps(steps, sys, workspaceRoot, project.Skills, sharedSkills, claudeEnabled || claudeVSCodeEnabled)
+	steps = appendSkillRootSteps(steps, sys, workspaceRoot, project.Skills, sharedSkills, claudeEnabled)
 	if len(skillFiles) > 0 {
 		// Recheck skill coverage before the client writers run. Publishing a
 		// skill tree can replace the .gitignore files inside that tree.
@@ -367,7 +366,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	// (desktop launchers are skipped in linked worktrees).
 	vscodeEnabled := config.IsAgentEnabled(agents.VSCode.Enabled)
 
-	if vscodeEnabled || claudeVSCodeEnabled {
+	if projection.VSCodeSettingsEnabled(agents) {
 		projectFiles(func() error { return writeVSCodeSettings(sys, workspaceRoot, project) }, projection.VSCodeSettingsPath)
 	}
 	if vscodeEnabled {
@@ -439,7 +438,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	}
 
 	// Claude settings fire when claude OR claude_vscode is enabled.
-	if claudeEnabled || claudeVSCodeEnabled {
+	if claudeEnabled {
 		outputs = append(outputs, projection.ClaudeSettingsPath)
 		if project.Config.StatuslineEnabled(agents.Claude.Statusline) {
 			outputs = append(outputs, claudeStatuslinePath(""))

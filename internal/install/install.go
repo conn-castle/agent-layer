@@ -66,7 +66,7 @@ type Options struct {
 	Context      context.Context // nil preserves context-free callers.
 	Overwrite    bool
 	ApplyPolicy  ApplyPolicy
-	Prompter     *PromptFuncs // nil is valid when Overwrite is false or ApplyPolicy.NonInteractive is true.
+	Prompter     *PromptFuncs // ignored in non-interactive mode.
 	OutWriter    io.Writer    // optional stdout writer for non-interactive announcements.
 	WarnWriter   io.Writer
 	PinVersion   string
@@ -77,27 +77,27 @@ type Options struct {
 }
 
 type installer struct {
-	ctx                           context.Context
-	root                          string
-	overwrite                     bool
-	policy                        ApplyPolicy
-	overwriteAll                  bool
-	overwriteAllDecided           bool
-	overwriteMemoryAll            bool
-	statuslineSourceSkipAnnounced bool
-	prompter                      *PromptFuncs
-	outWriter                     io.Writer
-	warnWriter                    io.Writer
-	diffs                         []string
-	unknowns                      []string
-	pinVersion                    string
-	templateEntries               map[string][]templateEntry
-	templateMatchCache            map[string]matchCacheEntry
-	diffMaxLines                  int
-	managedDiffPreviews           map[string]DiffPreview
-	memoryDiffPreviews            map[string]DiffPreview
-	pendingMigrationOps           []upgradeMigrationOperation
-	migrationRollbackTargets      []string
+	ctx                      context.Context
+	root                     string
+	overwrite                bool
+	policy                   ApplyPolicy
+	overwriteAll             bool
+	overwriteAllDecided      bool
+	overwriteMemoryAll       bool
+	statuslineSkipAnnounced  bool
+	prompter                 *PromptFuncs
+	outWriter                io.Writer
+	warnWriter               io.Writer
+	diffs                    []string
+	unknowns                 []string
+	pinVersion               string
+	templateEntries          map[string][]templateEntry
+	templateMatchCache       map[string]matchCacheEntry
+	diffMaxLines             int
+	managedDiffPreviews      map[string]DiffPreview
+	memoryDiffPreviews       map[string]DiffPreview
+	pendingMigrationOps      []upgradeMigrationOperation
+	migrationRollbackTargets []string
 	// Non-rename coverage filters managed reviews built after migrations run.
 	migrationManifestCoverage map[string]struct{}
 	migrationConfigMigrations []ConfigKeyMigration
@@ -171,7 +171,10 @@ func run(root string, opts Options) error {
 	}
 
 	overwrite := opts.Overwrite
-	if err := validateUpgradeOptions(opts.Prompter, overwrite, opts.ApplyPolicy); err != nil {
+	if opts.ApplyPolicy.NonInteractive {
+		opts.Prompter = nil // Use the headless defaults for config and conversions.
+	}
+	if err := opts.validatePrompter(); err != nil {
 		return err
 	}
 
@@ -348,13 +351,6 @@ func runSteps(steps []func() error) error {
 		}
 	}
 	return nil
-}
-
-func validateUpgradeOptions(prompter *PromptFuncs, overwrite bool, policy ApplyPolicy) error {
-	if !overwrite || policy.NonInteractive {
-		return nil
-	}
-	return prompter.validateForPolicy(policy)
 }
 
 func (inst *installer) ensureBaseDirs() error {

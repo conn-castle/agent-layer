@@ -15,14 +15,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
-func manifestFileMap(entries []manifestFileEntry) map[string]manifestFileEntry {
-	out := make(map[string]manifestFileEntry, len(entries))
-	for _, entry := range entries {
-		out[entry.Path] = entry
-	}
-	return out
-}
-
 func TestLoadTemplateManifestByVersion_BackfillTags(t *testing.T) {
 	versions := []string{"0.6.0", "0.6.1", "0.7.0"}
 	excludedPaths := []string{".agent-layer/.env", ".agent-layer/.gitignore", ".agent-layer/config.toml"}
@@ -37,13 +29,12 @@ func TestLoadTemplateManifestByVersion_BackfillTags(t *testing.T) {
 		if len(manifest.Files) == 0 {
 			t.Fatalf("manifest %s has no files", ver)
 		}
-		entries := manifestFileMap(manifest.Files)
 		for _, excluded := range excludedPaths {
-			if _, ok := entries[excluded]; ok {
+			if _, ok := findManifestFileEntry(manifest.Files, excluded); ok {
 				t.Fatalf("manifest %s unexpectedly includes excluded path %s", ver, excluded)
 			}
 		}
-		allowEntry, ok := entries[commandsAllowRelPath]
+		allowEntry, ok := findManifestFileEntry(manifest.Files, commandsAllowRelPath)
 		if !ok {
 			t.Fatalf("manifest %s missing commands.allow entry", ver)
 		}
@@ -301,7 +292,7 @@ func TestUpgradePreservesUserOwnedCommandsAllow(t *testing.T) {
 	sys := RealSystem{}
 	manifest, err := loadTemplateManifestByVersion("1.9.0")
 	require.NoError(t, err)
-	legacyEntry, ok := manifestFileMap(manifest.Files)[commandsAllowRelPath]
+	legacyEntry, ok := findManifestFileEntry(manifest.Files, commandsAllowRelPath)
 	require.True(t, ok, "historical manifest must contain the legacy allowlist policy")
 
 	for _, tc := range []struct {
@@ -316,7 +307,8 @@ func TestUpgradePreservesUserOwnedCommandsAllow(t *testing.T) {
 			require.NoError(t, Run(root, Options{System: sys, PinVersion: "1.9.0"}))
 			state, err := readManagedBaselineState(root, sys)
 			require.NoError(t, err)
-			require.NotContains(t, manifestFileMap(state.Files), commandsAllowRelPath)
+			_, found := findManifestFileEntry(state.Files, commandsAllowRelPath)
+			require.False(t, found)
 			state.Files = append(state.Files, legacyEntry)
 			require.NoError(t, writeManagedBaselineState(root, sys, state))
 
@@ -342,7 +334,8 @@ func TestUpgradePreservesUserOwnedCommandsAllow(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, baselineStateSourceWrittenByUpgrade, state.Source)
 			require.Equal(t, "1.9.1", state.BaselineVersion)
-			require.NotContains(t, manifestFileMap(state.Files), commandsAllowRelPath)
+			_, found = findManifestFileEntry(state.Files, commandsAllowRelPath)
+			require.False(t, found)
 		})
 	}
 }

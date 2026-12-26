@@ -24,36 +24,36 @@ const (
 // WriteAgentSkills replaces the exclusively owned .agents/skills projection
 // with the complete canonical skill snapshot.
 func WriteAgentSkills(sys System, root string, skills []config.Skill) error {
-	return writeSkillRoot(sys, filepath.Join(root, filepath.FromSlash(projection.SharedSkillsDir)), skills, "", false)
+	return writeSkillRoot(sys, filepath.Join(root, projection.SharedSkillsDir), skills, "", false)
 }
 
 // WriteClaudeSkills replaces the exclusively owned .claude/skills projection
 // with the complete canonical skill snapshot.
 func WriteClaudeSkills(sys System, root string, skills []config.Skill) error {
-	return writeSkillRoot(sys, filepath.Join(root, filepath.FromSlash(projection.ClaudeSkillsDir)), skills, "", false)
+	return writeSkillRoot(sys, filepath.Join(root, projection.ClaudeSkillsDir), skills, "", false)
 }
 
 func writeClaudeSkillLinksWithDiscard(sys System, root string, skills []config.Skill, retainPrevious bool) error {
 	claudeDir := filepath.Join(root, ".claude")
-	linkRoot := filepath.Join("..", "..", filepath.FromSlash(projection.SharedSkillsDir))
+	linkRoot := filepath.Join("..", "..", projection.SharedSkillsDir)
 	info, err := sys.Lstat(claudeDir)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("inspect Claude skill directory %s: %w", claudeDir, err)
 	}
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
 		// A relocated .claude directory changes the base of relative links.
-		linkRoot, err = filepath.Abs(filepath.Join(root, filepath.FromSlash(projection.SharedSkillsDir)))
+		linkRoot, err = filepath.Abs(filepath.Join(root, projection.SharedSkillsDir))
 		if err != nil {
 			return fmt.Errorf("resolve shared skill directory: %w", err)
 		}
 	}
-	return writeSkillRoot(sys, filepath.Join(root, filepath.FromSlash(projection.ClaudeSkillsDir)), skills, linkRoot, retainPrevious)
+	return writeSkillRoot(sys, filepath.Join(root, projection.ClaudeSkillsDir), skills, linkRoot, retainPrevious)
 }
 
 // writeLinkedSkillRoots retains the old shared root while Claude links are
 // replaced, so a failed Claude write can restore their previous targets.
 func writeLinkedSkillRoots(sys System, root string, skills []config.Skill) error {
-	sharedRoot := filepath.Join(root, filepath.FromSlash(projection.SharedSkillsDir))
+	sharedRoot := filepath.Join(root, projection.SharedSkillsDir)
 	sharedChanged, err := publishSkillRoot(sys, sharedRoot, skills, "", true)
 	if err != nil {
 		return err
@@ -69,7 +69,7 @@ func writeLinkedSkillRoots(sys System, root string, skills []config.Skill) error
 	if err := sys.RemoveAll(sharedRoot + projectionDiscardSuffix); err != nil {
 		return fmt.Errorf(messages.SyncRemoveFailedFmt, sharedRoot+projectionDiscardSuffix, err)
 	}
-	claudeRoot := filepath.Join(root, filepath.FromSlash(projection.ClaudeSkillsDir))
+	claudeRoot := filepath.Join(root, projection.ClaudeSkillsDir)
 	if err := sys.RemoveAll(claudeRoot + projectionDiscardSuffix); err != nil {
 		return fmt.Errorf(messages.SyncRemoveFailedFmt, claudeRoot+projectionDiscardSuffix, err)
 	}
@@ -259,12 +259,12 @@ func materializeSkillTree(sys System, dir string, tree skilltree.Tree) error {
 
 // cleanSharedAgentSkills removes every disposable shared-skill projection path.
 func cleanSharedAgentSkills(sys System, root string) error {
-	return removeSkillRoot(sys, filepath.Join(root, filepath.FromSlash(projection.SharedSkillsDir)))
+	return removeSkillRoot(sys, filepath.Join(root, projection.SharedSkillsDir))
 }
 
 // cleanClaudeSkills removes every disposable Claude skill projection path.
 func cleanClaudeSkills(sys System, root string) error {
-	return removeSkillRoot(sys, filepath.Join(root, filepath.FromSlash(projection.ClaudeSkillsDir)))
+	return removeSkillRoot(sys, filepath.Join(root, projection.ClaudeSkillsDir))
 }
 
 func removeSkillRoot(sys System, liveRoot string) error {

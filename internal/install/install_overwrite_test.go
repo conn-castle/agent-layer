@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
@@ -286,8 +288,11 @@ func TestShouldOverwrite_UnifiedDecisionCachedAcrossManagedAndMemory(t *testing.
 			wantPath := paths[perFileCalls]
 			perFileCalls++
 			cache := inst.managedDiffPreviews
-			if inst.isMemoryPath(filepath.Join(root, filepath.FromSlash(wantPath))) {
+			if strings.HasPrefix(wantPath, "docs/") {
+				require.Equal(t, DiffPreviewCategoryMemory, preview.Category)
 				cache = inst.memoryDiffPreviews
+			} else {
+				require.Equal(t, DiffPreviewCategoryManaged, preview.Category)
 			}
 			cached, ok := cache[wantPath]
 			if !ok || preview != cached || preview.Path != wantPath || preview.UnifiedDiff == "" {
@@ -359,116 +364,55 @@ func TestDiffPreviewCategoryForPath(t *testing.T) {
 }
 
 func TestRun_ApplyPolicyMatrix(t *testing.T) {
-	cases := []struct {
-		name           string
-		policy         ApplyPolicy
-		prompter       *PromptFuncs
-		wantManaged    bool
-		wantMemory     bool
-		wantUnknownDel bool
-		wantTmpDel     bool
-		wantPrompted   bool
+	for _, tc := range []struct {
+		name                                  string
+		policy                                ApplyPolicy
+		managed, memory, other, tmp, prompted bool
 	}{
+		{name: "managed", policy: ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true}, managed: true},
+		{name: "memory", policy: ApplyPolicy{NonInteractive: true, ApplyMemoryUpdates: true}, memory: true},
+		{name: "deletions", policy: ApplyPolicy{NonInteractive: true, ApplyDeletions: true}, other: true},
+		{name: "tmp", policy: ApplyPolicy{NonInteractive: true, ApplyTmpDeletions: true}, tmp: true},
 		{
-			name:        "managed only non-interactive",
-			policy:      ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true},
-			wantManaged: true,
+			name:    "all",
+			policy:  ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true, ApplyMemoryUpdates: true, ApplyDeletions: true, ApplyTmpDeletions: true},
+			managed: true, memory: true, other: true, tmp: true,
 		},
-		{
-			name:       "memory only non-interactive",
-			policy:     ApplyPolicy{NonInteractive: true, ApplyMemoryUpdates: true},
-			wantMemory: true,
-		},
-		{
-			name:           "deletions without tmp preserves tmp",
-			policy:         ApplyPolicy{NonInteractive: true, ApplyDeletions: true},
-			wantUnknownDel: true,
-		},
-		{
-			name:       "tmp deletions alone leaves non-tmp unknowns",
-			policy:     ApplyPolicy{NonInteractive: true, ApplyTmpDeletions: true},
-			wantTmpDel: true,
-		},
-		{
-			name:           "all categories non-interactive",
-			policy:         ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true, ApplyMemoryUpdates: true, ApplyDeletions: true, ApplyTmpDeletions: true},
-			wantManaged:    true,
-			wantMemory:     true,
-			wantUnknownDel: true,
-			wantTmpDel:     true,
-		},
-		{
-			name:        "interactive managed only skips prompts",
-			policy:      ApplyPolicy{ApplyManagedUpdates: true},
-			wantManaged: true,
-		},
-		{
-			name:           "interactive deletions prompts for non-tmp and skips tmp",
-			policy:         ApplyPolicy{ApplyDeletions: true},
-			wantUnknownDel: true,
-			wantPrompted:   true,
-		},
-	}
-	for _, tc := range cases {
+		{name: "interactive managed", policy: ApplyPolicy{ApplyManagedUpdates: true}, managed: true},
+		{name: "interactive deletions", policy: ApplyPolicy{ApplyDeletions: true}, other: true, prompted: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			if err := Run(root, Options{System: RealSystem{}}); err != nil {
-				t.Fatalf("seed repo: %v", err)
-			}
-			seedWorkflowBundleForTest(t, root)
-			managedPath := filepath.Join(root, ".agent-layer", "gitignore.block")
-			memoryPath := filepath.Join(root, "docs", "agent-layer", "ISSUES.md")
-			unknownPath := filepath.Join(root, ".agent-layer", "extra.txt")
-			tmpPath := filepath.Join(root, ".agent-layer", "tmp", "scratch.txt")
-			if err := os.WriteFile(managedPath, []byte("# custom block\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(memoryPath, []byte("# custom header\n<!-- ENTRIES START -->\n- keep\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(unknownPath, []byte("extra\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Dir(tmpPath), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(tmpPath, []byte("tmp\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-
+			inst, tmp, other := setupTmpAndOtherUnknowns(t)
+			const managed = ".agent-layer/gitignore.block"
+			writeTransitionFile(t, inst.root, managed, []byte("# custom block\n"))
+			writeTransitionFile(t, inst.root, issuesPath, []byte("# custom header\n<!-- ENTRIES START -->\n- keep\n"))
+			opts := Options{System: RealSystem{}, Overwrite: true, ApplyPolicy: tc.policy}
 			prompted := false
-			prompter := tc.prompter
-			if tc.wantPrompted {
-				prompter = &PromptFuncs{
-					DeleteUnknownAllFunc: func([]string) (bool, error) { prompted = true; return true, nil },
-					DeleteUnknownFunc:    func(string) (bool, error) { return true, nil },
-					DeleteUnknownTmpAllFunc: func([]string) (bool, error) {
-						t.Fatal("tmp prompt must not run without ApplyTmpDeletions")
-						return false, nil
+			if !tc.policy.NonInteractive {
+				opts.Prompter = &PromptFuncs{
+					DeleteUnknownAllFunc: func([]string) (bool, error) {
+						prompted = true
+						return true, nil
 					},
+					DeleteUnknownFunc:       func(string) (bool, error) { return false, errors.New("unexpected individual prompt") },
+					DeleteUnknownTmpAllFunc: func([]string) (bool, error) { return false, errors.New("unexpected tmp prompt") },
 				}
 			}
-			if err := Run(root, Options{Overwrite: true, ApplyPolicy: tc.policy, Prompter: prompter, System: RealSystem{}}); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if prompted != tc.wantPrompted {
-				t.Errorf("prompted = %v, want %v", prompted, tc.wantPrompted)
-			}
-			managedData, _ := os.ReadFile(managedPath) // #nosec G304 -- test temporary file.
-			if got := string(managedData) != "# custom block\n"; got != tc.wantManaged {
-				t.Errorf("managed updated = %v, want %v", got, tc.wantManaged)
-			}
-			memoryData, _ := os.ReadFile(memoryPath) // #nosec G304 -- test temporary file.
-			if got := string(memoryData) != "# custom header\n<!-- ENTRIES START -->\n- keep\n"; got != tc.wantMemory {
-				t.Errorf("memory updated = %v, want %v", got, tc.wantMemory)
-			}
-			_, unknownErr := os.Stat(unknownPath)
-			if got := errors.Is(unknownErr, os.ErrNotExist); got != tc.wantUnknownDel {
-				t.Errorf("unknown deleted = %v, want %v", got, tc.wantUnknownDel)
-			}
-			_, tmpErr := os.Stat(tmpPath)
-			if got := errors.Is(tmpErr, os.ErrNotExist); got != tc.wantTmpDel {
-				t.Errorf("tmp deleted = %v, want %v", got, tc.wantTmpDel)
+			require.NoError(t, Run(inst.root, opts))
+			require.Equal(t, tc.prompted, prompted)
+			block, err := inst.sys.ReadFile(filepath.Join(inst.root, managed))
+			require.NoError(t, err)
+			require.Equal(t, tc.managed, string(block) != "# custom block\n")
+			memory, err := inst.sys.ReadFile(filepath.Join(inst.root, issuesPath))
+			require.NoError(t, err)
+			require.Equal(t, tc.memory, !strings.HasPrefix(string(memory), "# custom header"))
+			require.Contains(t, string(memory), "- keep")
+			for path, deleted := range map[string]bool{tmp: tc.tmp, other: tc.other} {
+				if deleted {
+					require.NoFileExists(t, path)
+				} else {
+					require.FileExists(t, path)
+				}
 			}
 		})
 	}
@@ -476,30 +420,12 @@ func TestRun_ApplyPolicyMatrix(t *testing.T) {
 
 func TestWriteStatuslineSources_NonInteractiveSkipsAndWarnsOnce(t *testing.T) {
 	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatal(err)
-	}
-	cfgPath := filepath.Join(root, ".agent-layer", "config.toml")
-	if err := os.WriteFile(cfgPath, []byte("[agents.claude]\nenabled = true\nstatusline = true\n[agents.codex]\nenabled = true\nstatusline = true\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeStatuslineConfigForTest(t, root, true, true)
 	for _, rel := range []string{claudeStatuslineSourceRelPath, codexStatuslineSourceRelPath} {
-		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), []byte("# custom\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeTransitionFile(t, root, rel, []byte("# custom\n"))
 	}
-	buf := &strings.Builder{}
-	inst := &installer{
-		root:       root,
-		overwrite:  true,
-		policy:     ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true},
-		warnWriter: buf,
-		sys:        RealSystem{},
-	}
-	if err := inst.writeStatuslineSources(); err != nil {
-		t.Fatalf("writeStatuslineSources: %v", err)
-	}
-	if got := strings.Count(buf.String(), messages.UpgradeSkipStatuslineSourceUpdatesInfo); got != 1 {
-		t.Fatalf("skip note count = %d, want 1 in %q", got, buf.String())
-	}
+	var warnings strings.Builder
+	inst := &installer{root: root, sys: RealSystem{}, policy: ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true}, warnWriter: &warnings}
+	require.NoError(t, inst.writeStatuslineSources())
+	require.Equal(t, 1, strings.Count(warnings.String(), messages.UpgradeSkipStatuslineSourceUpdatesInfo))
 }

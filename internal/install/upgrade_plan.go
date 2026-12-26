@@ -794,13 +794,13 @@ func (inst *installer) sectionAwareTemplateMatch(relPath string, absPath string,
 		return false, err
 	}
 
-	localComp, err := buildOwnershipComparable(relPath, localBytes)
-	if err != nil {
-		return false, nil //nolint:nilerr // Parse error means local file differs; report a template update.
+	localComp, ok := parseOwnershipComparable(relPath, localBytes)
+	if !ok {
+		return false, nil // parse error; report a template update
 	}
-	targetComp, err := buildOwnershipComparable(relPath, templateBytes)
-	if err != nil {
-		return false, nil //nolint:nilerr // Unparseable template falls back to update reporting.
+	targetComp, ok := parseOwnershipComparable(relPath, templateBytes)
+	if !ok {
+		return false, nil
 	}
 	return comparableKey(localComp) == comparableKey(targetComp), nil
 }

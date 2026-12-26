@@ -53,17 +53,14 @@ func (inst *installer) preparePristineConversions() error {
 	// always removed: sync cannot load it beside its import.
 	imports := pendingImports(items)
 	if len(imports) > 0 {
-		accepted := true
-		if inst.policy.NonInteractive {
-			if err := writePristineConversionAnnouncement(inst.outWriter, imports); err != nil {
+		if inst.policy.NonInteractive && inst.outWriter != nil {
+			if err := WritePristineConversionAnnouncement(inst.outWriter, imports); err != nil {
 				return err
 			}
-		} else {
-			var err error
-			accepted, err = inst.prompter.convertPristineCopies(imports)
-			if err != nil {
-				return err
-			}
+		}
+		accepted, err := inst.prompter.convertPristineCopies(imports)
+		if err != nil {
+			return err
 		}
 		if !accepted {
 			_, _ = fmt.Fprintln(inst.warnOutput(), messages.UpgradeConvertPristineDeclined)
@@ -344,10 +341,8 @@ func (inst *installer) closePreparedConversion() {
 	}
 }
 
-func writePristineConversionAnnouncement(out io.Writer, items []PristineConversion) error {
-	if out == nil || len(items) == 0 {
-		return nil
-	}
+// WritePristineConversionAnnouncement lists proposed imports before consent or automatic conversion.
+func WritePristineConversionAnnouncement(out io.Writer, items []PristineConversion) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, messages.UpgradeConvertPristineHeaderFmt, len(items))
 	for _, item := range items {

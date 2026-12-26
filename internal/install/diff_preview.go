@@ -9,6 +9,7 @@ import (
 	"github.com/aymanbagabas/go-udiff"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -45,7 +46,7 @@ func diffPreviewCategoryForPath(relPath string) DiffPreviewCategory {
 	if _, ok := statuslineSourceByRelPath(normalized); ok {
 		return DiffPreviewCategoryStatusline
 	}
-	if isMemoryRelPath(normalized) {
+	if projectpaths.Contains(docsAgentLayerDir, normalized) {
 		return DiffPreviewCategoryMemory
 	}
 	return DiffPreviewCategoryManaged
@@ -434,14 +435,7 @@ func hasUnifiedDiffChangeLine(lines []string) bool {
 }
 
 func sectionAwareMarkerForPath(relPath string) (string, bool) {
-	switch ownershipPolicyForPath(relPath) {
-	case ownershipPolicyMemoryEntries:
-		return ownershipMarkerEntriesStart, true
-	case ownershipPolicyMemoryRoadmap:
-		return ownershipMarkerPhasesStart, true
-	default:
-		return "", false
-	}
+	return memorySectionMarker(ownershipPolicyForPath(relPath))
 }
 
 func splitSectionAwareContent(relPath string, marker string, content []byte) (managed string, user string, err error) {

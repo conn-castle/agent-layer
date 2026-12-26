@@ -215,7 +215,7 @@ func TestUpgradeCmd_NonInteractiveApplyWithoutYesErrors(t *testing.T) {
 	})
 }
 
-func TestUpgradeCmd_NonInteractiveYesApplyManagedRunsInstallWithPrompter(t *testing.T) {
+func TestUpgradeCmd_NonInteractiveYesApplyManagedRunsInstallWithoutPrompter(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
 		t.Fatalf("mkdir .agent-layer: %v", err)
@@ -961,8 +961,12 @@ func TestWriteMigrationReportSection_BreakingAnnotation(t *testing.T) {
 		},
 	}
 
-	var buf strings.Builder
-	writeMigrationReportSection(&buf, report)
+	var buf bytes.Buffer
+	ew := &errWriter{w: &buf}
+	writeMigrationReportSection(ew, report)
+	if ew.err != nil {
+		t.Fatalf("writeMigrationReportSection: %v", ew.err)
+	}
 
 	out := buf.String()
 	if !strings.Contains(out, "BREAKING CHANGE: Slash-commands are being renamed") {
@@ -991,8 +995,12 @@ func TestWriteMigrationReportSection_NonBreakingNoAnnotation(t *testing.T) {
 		},
 	}
 
-	var buf strings.Builder
-	writeMigrationReportSection(&buf, report)
+	var buf bytes.Buffer
+	ew := &errWriter{w: &buf}
+	writeMigrationReportSection(ew, report)
+	if ew.err != nil {
+		t.Fatalf("writeMigrationReportSection: %v", ew.err)
+	}
 
 	out := buf.String()
 	if strings.Contains(out, "BREAKING") {
@@ -1018,8 +1026,12 @@ func TestWriteMigrationReportSection_SkippedBreakingNoAnnotation(t *testing.T) {
 		},
 	}
 
-	var buf strings.Builder
-	writeMigrationReportSection(&buf, report)
+	var buf bytes.Buffer
+	ew := &errWriter{w: &buf}
+	writeMigrationReportSection(ew, report)
+	if ew.err != nil {
+		t.Fatalf("writeMigrationReportSection: %v", ew.err)
+	}
 
 	out := buf.String()
 	if strings.Contains(out, "BREAKING") {
@@ -1048,8 +1060,12 @@ func TestWriteMigrationReportSection_SkippedSourceTooOldBreakingNoAnnotation(t *
 		},
 	}
 
-	var buf strings.Builder
-	writeMigrationReportSection(&buf, report)
+	var buf bytes.Buffer
+	ew := &errWriter{w: &buf}
+	writeMigrationReportSection(ew, report)
+	if ew.err != nil {
+		t.Fatalf("writeMigrationReportSection: %v", ew.err)
+	}
 
 	out := buf.String()
 	if strings.Contains(out, "BREAKING") {

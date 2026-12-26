@@ -119,7 +119,7 @@ func cleanMuseSettings(sys System, root string) error {
 }
 
 func museSettingsPath(root string) string {
-	return filepath.Join(root, filepath.FromSlash(projection.MuseSettingsPath))
+	return filepath.Join(root, projection.MuseSettingsPath)
 }
 
 // museLocalOwnershipEvidence inspects only an ordinary local file. Evidence is

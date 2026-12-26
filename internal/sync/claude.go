@@ -36,7 +36,7 @@ func writeClaudeSettingsForWorkspace(sys System, configRoot, workspaceRoot strin
 	}
 	data = append(data, '\n')
 
-	path := filepath.Join(workspaceRoot, filepath.FromSlash(projection.ClaudeSettingsPath))
+	path := filepath.Join(workspaceRoot, projection.ClaudeSettingsPath)
 	if err := sys.WriteFileAtomic(path, data, 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}

@@ -14,7 +14,7 @@ import (
 )
 
 func grokChimeHookPath(root string) string {
-	return filepath.Join(root, filepath.FromSlash(projection.GrokChimeHookPath))
+	return filepath.Join(root, projection.GrokChimeHookPath)
 }
 
 func writeGrokChimeHook(sys System, root string, project *config.ProjectConfig) error {

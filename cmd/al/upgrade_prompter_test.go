@@ -299,9 +299,13 @@ func TestPrintDiffPreviews_NoColorFallback(t *testing.T) {
 func TestWriteSinglePreviewBlock_ColorizedWhenInteractive(t *testing.T) {
 	enableTestColorOutput(t)
 
-	var buf strings.Builder
+	var buf bytes.Buffer
 	preview := install.DiffPreview{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"}
-	writeSinglePreviewBlock(&buf, preview)
+	ew := &errWriter{w: &buf}
+	writeSinglePreviewBlock(ew, preview)
+	if ew.err != nil {
+		t.Fatalf("writeSinglePreviewBlock colorized: %v", ew.err)
+	}
 	output := buf.String()
 	if !strings.Contains(output, "\x1b[") {
 		t.Fatalf("expected ANSI color sequences in output:\n%s", output)
@@ -328,7 +332,7 @@ func TestRenderUpgradePlanText_ConfigMigrationEntries(t *testing.T) {
 }
 
 func TestWriteMigrationReportSection_WithEntries(t *testing.T) {
-	var buf strings.Builder
+	var buf bytes.Buffer
 	report := install.UpgradeMigrationReport{
 		TargetVersion:       "0.7.0",
 		SourceVersion:       "unknown",
@@ -343,7 +347,11 @@ func TestWriteMigrationReportSection_WithEntries(t *testing.T) {
 			},
 		},
 	}
-	writeMigrationReportSection(&buf, report)
+	ew := &errWriter{w: &buf}
+	writeMigrationReportSection(ew, report)
+	if ew.err != nil {
+		t.Fatalf("writeMigrationReportSection: %v", ew.err)
+	}
 	output := buf.String()
 	if !strings.Contains(output, "Migrations:") {
 		t.Fatalf("expected section title in output:\n%s", output)
@@ -428,7 +436,7 @@ func TestBuildUpgradePrompter_ConfigSetDefaultFallbackAcceptDecline(t *testing.T
 }
 
 func TestWriteReadinessSection_TruncatesDetails(t *testing.T) {
-	var buf strings.Builder
+	var buf bytes.Buffer
 	checks := []install.UpgradeReadinessCheck{
 		{
 			ID:      "unrecognized_config_keys",
@@ -438,7 +446,11 @@ func TestWriteReadinessSection_TruncatesDetails(t *testing.T) {
 		},
 	}
 
-	writeReadinessSection(&buf, checks)
+	ew := &errWriter{w: &buf}
+	writeReadinessSection(ew, checks)
+	if ew.err != nil {
+		t.Fatalf("writeReadinessSection: %v", ew.err)
+	}
 	output := buf.String()
 	if !strings.Contains(output, "check summary") {
 		t.Fatalf("expected check summary, got:\n%s", output)
@@ -452,7 +464,7 @@ func TestWriteReadinessSection_TruncatesDetails(t *testing.T) {
 }
 
 func TestWriteUpgradeSummary_NoReadinessWarnings(t *testing.T) {
-	var buf strings.Builder
+	var buf bytes.Buffer
 	plan := install.UpgradePlan{
 		MigrationReport: install.UpgradeMigrationReport{
 			Entries: []install.UpgradeMigrationEntry{
@@ -461,7 +473,11 @@ func TestWriteUpgradeSummary_NoReadinessWarnings(t *testing.T) {
 			},
 		},
 	}
-	writeUpgradeSummary(&buf, plan)
+	ew := &errWriter{w: &buf}
+	writeUpgradeSummary(ew, plan)
+	if ew.err != nil {
+		t.Fatalf("writeUpgradeSummary: %v", ew.err)
+	}
 	output := buf.String()
 	if !strings.Contains(output, "migrations planned: 1") {
 		t.Fatalf("expected planned migration count, got:\n%s", output)

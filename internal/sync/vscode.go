@@ -42,7 +42,7 @@ func writeVSCodeSettings(sys System, root string, project *config.ProjectConfig)
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, vscodeDir, err)
 	}
 
-	path := filepath.Join(root, filepath.FromSlash(projection.VSCodeSettingsPath))
+	path := filepath.Join(root, projection.VSCodeSettingsPath)
 	existing, err := readRegularFile(sys, path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)

@@ -34,9 +34,9 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	path := filepath.Join(workspaceRoot, filepath.FromSlash(projection.MuseHooksPath))
+	path := filepath.Join(workspaceRoot, projection.MuseHooksPath)
 	herdROwned := false
-	receiptPath := filepath.Join(workspaceRoot, filepath.FromSlash(projection.MusePolicyReceiptPath))
+	receiptPath := filepath.Join(workspaceRoot, projection.MusePolicyReceiptPath)
 	_, receiptErr := sys.Lstat(receiptPath)
 	if receiptErr != nil && !os.IsNotExist(receiptErr) {
 		return musePolicyReceiptReadError(receiptPath, receiptErr)

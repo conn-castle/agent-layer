@@ -1,11 +1,10 @@
 package install
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,144 +12,69 @@ import (
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
-func TestCheckBaselineEvidence_TargetedValidation(t *testing.T) {
-	t.Run("corrupt canonical baseline fails loudly", func(t *testing.T) {
-		root := t.TempDir()
-		statePath := filepath.Join(root, filepath.FromSlash(baselineStateRelPath))
-		require.NoError(t, os.MkdirAll(filepath.Dir(statePath), 0o700))
-		require.NoError(t, os.WriteFile(statePath, []byte("{bad-json"), 0o600))
+func TestCheckBaselineEvidence(t *testing.T) {
+	root := t.TempDir()
+	sys := newFaultSystem(RealSystem{})
+	inst := &installer{root: root, sys: sys}
+	const path = ".agent-layer/gitignore.block"
+	failure := errors.New("pin read denied")
+	sys.readErrs[filepath.Join(root, pinVersionRelPath)] = failure
+	require.ErrorIs(t, inst.checkBaselineEvidence(path, nil), failure)
 
-		err := (&installer{root: root, sys: RealSystem{}}).checkBaselineEvidence(".agent-layer/gitignore.block", ownershipComparable{}, false)
-		require.ErrorContains(t, err, "decode managed baseline state")
-	})
+	// A canonical entry takes precedence, even when the pin is unreadable.
+	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	require.NoError(t, inst.checkBaselineEvidence(path, nil))
+	writeTransitionFile(t, root, baselineStateRelPath, []byte("{bad-json"))
+	require.ErrorContains(t, inst.checkBaselineEvidence(path, nil), "decode managed baseline state")
+}
 
-	t.Run("canonical entry short-circuits pin read", func(t *testing.T) {
-		root := t.TempDir()
-		require.NoError(t, Run(root, Options{System: RealSystem{}}))
-		sys := newFaultSystem(RealSystem{})
-		sys.readErrs[filepath.Join(root, ".agent-layer", "al.version")] = errors.New("pin must not be read")
-
-		err := (&installer{root: root, sys: sys}).checkBaselineEvidence(".agent-layer/gitignore.block", ownershipComparable{}, false)
-		require.NoError(t, err)
-	})
-
-	for _, gate := range []string{"equal pinned key", "different pinned key", "different pinned policy"} {
-		t.Run("pinned manifest "+gate+" without scanning other manifests", func(t *testing.T) {
-			root := t.TempDir()
-			require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700))
-			require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("0.7.0\n"), 0o600))
-			manifest, err := loadTemplateManifestByVersion("0.7.0")
-			require.NoError(t, err)
-			relPath := "docs/agent-layer/BACKLOG.md"
-			entry, ok := findManifestFileEntry(manifest.Files, relPath)
-			require.True(t, ok)
-			comp, err := comparableFromManifestEntry(entry)
-			require.NoError(t, err)
-			switch gate {
-			case "different pinned key":
-				comp.ManagedHash = strings.Repeat("f", 64)
-			case "different pinned policy":
-				comp.PolicyID = ""
-			}
-
-			sys := newFaultSystem(RealSystem{})
-			failure := errors.New("legacy read denied")
-			sys.readErrs[filepath.Join(root, ".agent-layer", "templates", "docs", "BACKLOG.md")] = failure
-
-			origWalk := templates.WalkFunc
-			templates.WalkFunc = func(string, fs.WalkDirFunc) error {
-				return errors.New("must not scan all manifests")
-			}
-			t.Cleanup(func() { templates.WalkFunc = origWalk })
-
-			err = (&installer{root: root, sys: sys}).checkBaselineEvidence(relPath, comp, true)
-			if gate == "equal pinned key" {
-				require.NoError(t, err)
-			} else {
-				require.ErrorIs(t, err, failure)
-			}
-		})
+func TestPinnedMemoryEvidence(t *testing.T) {
+	root := t.TempDir()
+	inst := &installer{root: root, sys: RealSystem{}}
+	writeTransitionFile(t, root, pinVersionRelPath, []byte("1.0.0\n"))
+	writeTransitionFile(t, root, ".agent-layer/templates/docs/BACKLOG.md", []byte("missing marker"))
+	header := []byte("# BACKLOG\n\n" + ownershipMarkerEntriesStart + "\n")
+	writeTransitionFile(t, root, backlogPath, header)
+	entry, err := templateManifestEntry(backlogPath, header, nil)
+	require.NoError(t, err)
+	manifest := templateManifest{SchemaVersion: 1, Version: "1.0.0", GeneratedAt: "2026-02-09T00:00:00Z", Files: []manifestFileEntry{entry}}
+	read, walk := templates.ReadFunc, templates.WalkFunc
+	t.Cleanup(func() { templates.ReadFunc, templates.WalkFunc = read, walk })
+	templates.WalkFunc = func(string, fs.WalkDirFunc) error { return errors.New("unexpected manifest scan") }
+	templates.ReadFunc = func(name string) ([]byte, error) {
+		if name == "manifests/1.0.0.json" {
+			return json.Marshal(manifest)
+		}
+		return read(name)
 	}
+	check := func() error { return inst.checkTemplateDiffEvidence(backlogPath, backlogPath) }
+	require.NoError(t, check(), "matching pin skips malformed legacy snapshot")
+	writeTransitionFile(t, root, backlogPath, append([]byte("modified\n"), header...))
+	require.ErrorContains(t, check(), "parse legacy baseline comparable")
 
-	t.Run("modified memory header under pinned version fails loudly on malformed legacy snapshot", func(t *testing.T) {
-		root := t.TempDir()
-		require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("1.0.0\n"), 0o600))
-		localPath := filepath.Join(root, "docs", "agent-layer", "BACKLOG.md")
-		require.NoError(t, os.MkdirAll(filepath.Dir(localPath), 0o700))
-		require.NoError(t, os.WriteFile(localPath, []byte("# BACKLOG\n\nlocally modified header\n\n"+ownershipMarkerEntriesStart+"\n"), 0o600))
-		legacyPath := filepath.Join(root, ".agent-layer", "templates", "docs", "BACKLOG.md")
-		require.NoError(t, os.MkdirAll(filepath.Dir(legacyPath), 0o700))
-		require.NoError(t, os.WriteFile(legacyPath, []byte("# BACKLOG\n\nmissing marker\n"), 0o600))
-
-		origWalk := templates.WalkFunc
-		templates.WalkFunc = func(string, fs.WalkDirFunc) error {
-			return errors.New("must not scan all manifests")
-		}
-		t.Cleanup(func() { templates.WalkFunc = origWalk })
-
-		err := (&installer{root: root, sys: RealSystem{}}).checkTemplateDiffEvidence("docs/agent-layer/BACKLOG.md", "docs/agent-layer/BACKLOG.md")
-		require.ErrorContains(t, err, "parse legacy baseline comparable")
-	})
-
-	t.Run("invalid pinned manifest fails loudly", func(t *testing.T) {
-		root := t.TempDir()
-		require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("0.7.0\n"), 0o600))
-
-		origRead := templates.ReadFunc
-		templates.ReadFunc = func(name string) ([]byte, error) {
-			if name == "manifests/0.7.0.json" {
-				return []byte("{bad-manifest"), nil
-			}
-			return origRead(name)
-		}
-		t.Cleanup(func() { templates.ReadFunc = origRead })
-
-		err := (&installer{root: root, sys: RealSystem{}}).checkBaselineEvidence(".agent-layer/gitignore.block", ownershipComparable{}, false)
-		require.ErrorContains(t, err, "decode template manifest")
-	})
-
-	t.Run("missing pinned manifest tolerates unknown version and checks legacy docs", func(t *testing.T) {
-		root := t.TempDir()
-		pinPath := filepath.Join(root, ".agent-layer", "al.version")
-		require.NoError(t, os.MkdirAll(filepath.Dir(pinPath), 0o700))
-		require.NoError(t, os.WriteFile(pinPath, []byte("9.9.9\n"), 0o600))
-
-		inst := &installer{root: root, sys: RealSystem{}}
-		require.NoError(t, inst.checkBaselineEvidence(".agent-layer/gitignore.block", ownershipComparable{}, false))
-
-		legacyPath := filepath.Join(root, ".agent-layer", "templates", "docs", "BACKLOG.md")
-		require.NoError(t, os.MkdirAll(filepath.Dir(legacyPath), 0o700))
-		require.NoError(t, os.WriteFile(legacyPath, []byte("# BACKLOG\n\nmissing marker\n"), 0o600))
-		err := inst.checkBaselineEvidence("docs/agent-layer/BACKLOG.md", ownershipComparable{}, false)
-		require.ErrorContains(t, err, "parse legacy baseline comparable")
-	})
-
-	t.Run("pin read failure fails loudly", func(t *testing.T) {
-		root := t.TempDir()
-		sys := newFaultSystem(RealSystem{})
-		pinPath := filepath.Join(root, ".agent-layer", "al.version")
-		sys.readErrs[normalizePath(pinPath)] = errors.New("read boom")
-
-		err := (&installer{root: root, sys: sys}).checkBaselineEvidence(".agent-layer/gitignore.block", ownershipComparable{}, false)
-		require.ErrorContains(t, err, "read boom")
-	})
+	// The full hash also matches the header, but the policy must match too.
+	writeTransitionFile(t, root, backlogPath, header)
+	manifest.Files[0].PolicyID, manifest.Files[0].PolicyPayload = "", nil
+	require.ErrorContains(t, check(), "parse legacy baseline comparable")
+	manifest.Files = nil
+	require.ErrorContains(t, check(), "validate template manifest")
+	templates.ReadFunc = func(string) ([]byte, error) { return []byte("{bad-manifest"), nil }
+	require.ErrorContains(t, inst.checkBaselineEvidence(backlogPath, header), "decode template manifest")
+	templates.ReadFunc = read
+	writeTransitionFile(t, root, pinVersionRelPath, []byte("9.9.9\n"))
+	require.NoError(t, inst.checkBaselineEvidence(".agent-layer/gitignore.block", nil))
+	require.ErrorContains(t, check(), "parse legacy baseline comparable")
 }
 
 func TestCheckRemovalEvidence_ReadsAndShortcuts(t *testing.T) {
 	root := t.TempDir()
-	relPath := ".agent-layer/templates/docs/ROADMAP.md"
-	path := filepath.Join(root, filepath.FromSlash(relPath))
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	require.NoError(t, os.WriteFile(path, []byte("snapshot\n"), 0o600))
-
-	inst := &installer{root: root, sys: RealSystem{}}
-	require.NoError(t, inst.checkRemovalEvidence(relPath))
-	require.NoError(t, inst.checkRemovalEvidence("docs/agent-layer/absent.md"))
-
+	const path = ".agent-layer/templates/docs/ROADMAP.md"
+	writeTransitionFile(t, root, path, []byte("snapshot\n"))
 	sys := newFaultSystem(RealSystem{})
+	inst := &installer{root: root, sys: sys}
+	require.NoError(t, inst.checkRemovalEvidence(path))
+	require.NoError(t, inst.checkRemovalEvidence("docs/agent-layer/absent.md"))
 	failure := errors.New("snapshot read denied")
-	sys.readErrs[path] = failure
-	require.ErrorIs(t, (&installer{root: root, sys: sys}).checkRemovalEvidence(relPath), failure)
+	sys.readErrs[filepath.Join(root, path)] = failure
+	require.ErrorIs(t, inst.checkRemovalEvidence(path), failure)
 }

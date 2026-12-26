@@ -19,24 +19,16 @@ func (inst *installer) shouldOverwrite(path string) (bool, error) {
 	if err := inst.resolveOverwriteAllDecisions(); err != nil {
 		return false, err
 	}
-	if inst.isMemoryPath(path) {
-		if inst.overwriteMemoryAll {
-			return true, nil
-		}
-	} else if inst.overwriteAll {
-		return true, nil
+	rel := inst.relativePath(path)
+	apply := inst.overwriteAll
+	if diffPreviewCategoryForPath(rel) == DiffPreviewCategoryMemory {
+		apply = inst.overwriteMemoryAll
 	}
-	if inst.policy.NonInteractive || inst.policy.ExplicitCategories() {
-		return false, nil
+	if apply || inst.policy != (ApplyPolicy{}) {
+		return apply, nil
 	}
 	if inst.prompter == nil {
 		return false, fmt.Errorf(messages.InstallOverwritePromptRequired)
-	}
-	rel := path
-	if inst.root != "" {
-		if candidate, err := filepath.Rel(inst.root, path); err == nil {
-			rel = candidate
-		}
 	}
 	preview, err := inst.lookupDiffPreview(rel)
 	if err != nil {
@@ -49,8 +41,8 @@ func (inst *installer) resolveOverwriteAllDecisions() error {
 	if inst.overwriteAllDecided {
 		return nil
 	}
-	policyDecidesOverwrites := inst.policy.NonInteractive || inst.policy.ExplicitCategories()
-	if !policyDecidesOverwrites && (inst.prompter == nil || inst.prompter.OverwriteAllUnifiedPreviewFunc == nil) {
+	prompt := inst.policy == (ApplyPolicy{})
+	if prompt && (inst.prompter == nil || inst.prompter.OverwriteAllUnifiedPreviewFunc == nil) {
 		return fmt.Errorf(messages.InstallOverwritePromptRequired)
 	}
 
@@ -74,45 +66,17 @@ func (inst *installer) resolveOverwriteAllDecisions() error {
 	}
 	inst.memoryDiffPreviews = memoryIndex
 
-	if len(managedPreviews) == 0 && len(memoryPreviews) == 0 {
-		inst.overwriteAll = false
-		inst.overwriteMemoryAll = false
-		inst.overwriteAllDecided = true
-		return nil
-	}
-
-	if policyDecidesOverwrites {
-		inst.overwriteAll = inst.policy.ApplyManagedUpdates
-		inst.overwriteMemoryAll = inst.policy.ApplyMemoryUpdates
-		inst.overwriteAllDecided = true
-		return nil
-	}
-
-	managed, memory, err := inst.prompter.OverwriteAllUnifiedPreviewFunc(managedPreviews, memoryPreviews)
-	if err != nil {
-		return err
+	managed, memory := inst.policy.ApplyManagedUpdates, inst.policy.ApplyMemoryUpdates
+	if prompt && (len(managedPreviews) > 0 || len(memoryPreviews) > 0) {
+		managed, memory, err = inst.prompter.OverwriteAllUnifiedPreviewFunc(managedPreviews, memoryPreviews)
+		if err != nil {
+			return err
+		}
 	}
 	inst.overwriteAll = managed
 	inst.overwriteMemoryAll = memory
 	inst.overwriteAllDecided = true
 	return nil
-}
-
-// isMemoryPath reports whether the path is under docs/agent-layer.
-func (inst *installer) isMemoryPath(path string) bool {
-	if inst.root == "" {
-		return false
-	}
-	rel, err := filepath.Rel(inst.root, path)
-	if err != nil {
-		return false
-	}
-	return isMemoryRelPath(rel)
-}
-
-func isMemoryRelPath(rel string) bool {
-	clean := normalizeRelPath(filepath.Clean(filepath.FromSlash(strings.TrimSpace(rel))))
-	return clean == docsAgentLayerDir || strings.HasPrefix(clean, docsAgentLayerDir+"/")
 }
 
 func (inst *installer) relativePath(path string) string {
@@ -136,16 +100,14 @@ func (inst *installer) lookupDiffPreview(relPath string) (DiffPreview, error) {
 	if preview, ok := inst.memoryDiffPreviews[relPath]; ok {
 		return preview, nil
 	}
-	absPath := filepath.Join(inst.root, filepath.FromSlash(relPath))
-	templatePathByRel, err := inst.managedTemplatePathByRel()
+	category := diffPreviewCategoryForPath(relPath)
+	paths := inst.managedTemplatePathByRel
+	if category == DiffPreviewCategoryMemory {
+		paths = inst.memoryTemplatePathByRel
+	}
+	templatePathByRel, err := paths()
 	if err != nil {
 		return DiffPreview{}, err
-	}
-	if inst.isMemoryPath(absPath) {
-		templatePathByRel, err = inst.memoryTemplatePathByRel()
-		if err != nil {
-			return DiffPreview{}, err
-		}
 	}
 	if relPath != pinVersionRelPath {
 		templatePath := templatePathByRel[relPath]
@@ -163,8 +125,5 @@ func (inst *installer) lookupDiffPreview(relPath string) (DiffPreview, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return DiffPreview{}, err
 	}
-	return DiffPreview{
-		Path:     relPath,
-		Category: diffPreviewCategoryForPath(relPath),
-	}, nil
+	return DiffPreview{Path: relPath, Category: category}, nil
 }

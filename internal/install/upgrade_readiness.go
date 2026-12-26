@@ -355,8 +355,7 @@ func decodeConfigLoose(data []byte) (config.Config, string) {
 
 func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath string, configMTime time.Time) (*UpgradeReadinessCheck, error) {
 	vscodeEnabled := config.IsAgentEnabled(cfg.Agents.VSCode.Enabled)
-	claudeVSCodeEnabled := config.IsAgentEnabled(cfg.Agents.ClaudeVSCode.Enabled)
-	if !vscodeEnabled && !claudeVSCodeEnabled {
+	if !projection.VSCodeSettingsEnabled(cfg.Agents) {
 		return nil, nil
 	}
 
@@ -365,7 +364,8 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 
 	// noteGeneratedOutput records a missing generated file as a detail, or
 	// tracks the modification time of an existing one.
-	noteGeneratedOutput := func(path string) error {
+	noteGeneratedOutput := func(relPath string) error {
+		path := filepath.Join(inst.root, relPath)
 		info, err := inst.sys.Stat(path)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
@@ -382,13 +382,13 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 
 	// .vscode/mcp.json is only generated when agents.vscode is enabled (Codex MCP config).
 	if vscodeEnabled {
-		if err := noteGeneratedOutput(filepath.Join(inst.root, filepath.FromSlash(projection.VSCodeMCPConfigPath))); err != nil {
+		if err := noteGeneratedOutput(projection.VSCodeMCPConfigPath); err != nil {
 			return nil, err
 		}
 	}
 
 	// .vscode/settings.json managed block is generated when either agent is enabled.
-	settingsPath := filepath.Join(inst.root, filepath.FromSlash(projection.VSCodeSettingsPath))
+	settingsPath := filepath.Join(inst.root, projection.VSCodeSettingsPath)
 	settingsInfo, err := inst.sys.Stat(settingsPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -418,7 +418,7 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 		}
 		if skillCount > 0 {
 			// Current skill projections preserve source bytes without a generated marker.
-			sharedSkillsDir := filepath.Join(inst.root, filepath.FromSlash(projection.SharedSkillsDir))
+			sharedSkillsDir := filepath.Join(inst.root, projection.SharedSkillsDir)
 			skillFiles, newestSkill, skillsErr := listReadinessFilesWithSuffix(inst, sharedSkillsDir, skillManifestFileName, false)
 			if skillsErr != nil {
 				return nil, skillsErr
@@ -433,14 +433,13 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 
 	// VS Code also imports the shared root MCP file when Muse generates it.
 	// Claude settings remain specific to the Claude integrations.
-	claudeEnabled := projection.ClaudeEnabled(cfg.Agents)
-	if claudeEnabled || (vscodeEnabled && config.IsAgentEnabled(cfg.Agents.Muse.Enabled)) {
-		if err := noteGeneratedOutput(filepath.Join(inst.root, filepath.FromSlash(projection.ProjectMCPPath))); err != nil {
+	if projection.ProjectMCPEnabled(cfg.Agents) {
+		if err := noteGeneratedOutput(projection.ProjectMCPPath); err != nil {
 			return nil, err
 		}
 	}
-	if claudeEnabled {
-		if err := noteGeneratedOutput(filepath.Join(inst.root, filepath.FromSlash(projection.ClaudeSettingsPath))); err != nil {
+	if projection.ClaudeEnabled(cfg.Agents) {
+		if err := noteGeneratedOutput(projection.ClaudeSettingsPath); err != nil {
 			return nil, err
 		}
 	}
@@ -486,81 +485,66 @@ func floatingDetails(serverIndex int, serverID string, field string, value strin
 
 func detectDisabledAgentArtifacts(inst *installer, cfg *config.Config) (*UpgradeReadinessCheck, error) {
 	details := make([]string, 0)
-	for _, group := range projection.ClientArtifactGroups() {
-		if group.Enabled(*cfg) {
-			continue
+	for _, artifact := range projection.DisabledClientArtifacts(cfg.Agents) {
+		found, err := inst.hasDisabledArtifact(artifact)
+		if err != nil {
+			return nil, err
 		}
-		for _, file := range group.Files {
-			absPath := filepath.Join(inst.root, filepath.FromSlash(file.RelPath))
-			if err := appendDisabledArtifactDetail(inst, &details, group.ID, absPath, file.Evidence); err != nil {
-				return nil, err
-			}
-		}
-		for _, dir := range group.Dirs {
-			absDir := filepath.Join(inst.root, filepath.FromSlash(dir.RelPath))
-			if dir.Exclusive {
-				if _, err := inst.sys.Lstat(absDir); err != nil {
-					if errors.Is(err, os.ErrNotExist) {
-						continue
-					}
-					return nil, readinessErr("lstat", absDir, err)
-				}
-				details = append(details, fmt.Sprintf("%s: %s", group.ID, filepath.ToSlash(inst.relativePath(absDir))))
-				continue
-			}
-			paths, _, err := listReadinessFilesWithSuffix(inst, absDir, dir.Suffix, true, dir.PreservedEntries...)
-			if err != nil {
-				return nil, err
-			}
-			for _, path := range paths {
-				details = append(details, fmt.Sprintf("%s: %s", group.ID, filepath.ToSlash(inst.relativePath(path))))
-			}
+		if found {
+			details = append(details, fmt.Sprintf("%s: %s", artifact.Client, artifact.RelPath))
 		}
 	}
-
+	for _, legacy := range config.LegacySkillProjections {
+		dir := filepath.Join(inst.root, filepath.Join(legacy.Dir...))
+		paths, _, err := listReadinessFilesWithSuffix(inst, dir, legacy.Suffix, true, legacy.PreservedEntries...)
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range paths {
+			details = append(details, "legacy-skills: "+filepath.ToSlash(inst.relativePath(path)))
+		}
+	}
 	return newReadinessCheck(readinessCheckDisabledArtifacts, details), nil
 }
 
-// appendDisabledArtifactDetail reports absPath only when it is a regular file
-// reached through real in-repo directories. Sync writes these artifacts as
-// regular files and never cleans through a link: depending on the path it
-// refuses, skips, or removes only the link. Linked or special entries are
-// therefore never read, which also keeps readiness from blocking on a FIFO.
-func appendDisabledArtifactDetail(inst *installer, details *[]string, agent string, absPath string, evidence func([]byte) (bool, error)) error {
-	rel, err := filepath.Rel(inst.root, absPath)
-	if err != nil {
-		return readinessErr("resolve", absPath, err)
+// Exclusive skill roots need only an Lstat. Read file contents only through
+// real directories and only for regular files, never symlinks or FIFOs.
+func (inst *installer) hasDisabledArtifact(artifact projection.ClientArtifact) (bool, error) {
+	if artifact.Evidence == nil {
+		path := filepath.Join(inst.root, artifact.RelPath)
+		_, err := inst.sys.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, readinessErr("lstat", path, err)
+		}
+		return true, nil
 	}
 	current := inst.root
-	parts := strings.Split(rel, string(filepath.Separator))
+	parts := strings.Split(artifact.RelPath, "/")
 	for i, part := range parts {
 		current = filepath.Join(current, part)
 		info, err := inst.sys.Lstat(current)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return nil
+				return false, nil
 			}
-			return readinessErr("lstat", current, err)
+			return false, readinessErr("lstat", current, err)
 		}
 		if leaf := i == len(parts)-1; (leaf && !info.Mode().IsRegular()) || (!leaf && !info.IsDir()) {
-			return nil
+			return false, nil
 		}
 	}
-	if evidence != nil {
-		data, readErr := inst.sys.ReadFile(absPath)
-		if readErr != nil {
-			return readinessErr("read", absPath, readErr)
-		}
-		matched, evidenceErr := evidence(data)
-		if evidenceErr != nil {
-			return fmt.Errorf("readiness check failed: %w", evidenceErr)
-		}
-		if !matched {
-			return nil
-		}
+	data, err := inst.sys.ReadFile(current)
+	if err != nil {
+		return false, readinessErr("read", current, err)
 	}
-	*details = append(*details, fmt.Sprintf("%s: %s", agent, filepath.ToSlash(inst.relativePath(absPath))))
-	return nil
+	matched, err := artifact.Evidence(data)
+	if err != nil {
+		return false, fmt.Errorf("readiness check failed: %w", err)
+	}
+	return matched, nil
 }
 
 func sortReadinessChecks(checks []UpgradeReadinessCheck) {

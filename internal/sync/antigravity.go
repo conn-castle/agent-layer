@@ -36,7 +36,7 @@ type antigravityMCPServer struct {
 // native .agy/antigravity-cli/settings.json, preserving native state and the
 // file's existing permissions.
 func writeAntigravitySettings(sys System, root string, project *config.ProjectConfig) error {
-	path := filepath.Join(root, filepath.FromSlash(projection.AntigravitySettingsPath))
+	path := filepath.Join(root, projection.AntigravitySettingsPath)
 	if err := ensureAntigravityPathRealParentContained(root, path); err != nil {
 		return err
 	}
@@ -266,8 +266,8 @@ func ensureAntigravityHome(root string) error {
 }
 
 func antigravityMCPConfigWritePath(sys System, root string) (string, error) {
-	legacyPath := filepath.Join(root, filepath.FromSlash(projection.AntigravityMCPConfigPath))
-	migratedPath := filepath.Join(root, filepath.FromSlash(projection.AntigravityMigratedMCPConfigPath))
+	legacyPath := filepath.Join(root, projection.AntigravityMCPConfigPath)
+	migratedPath := filepath.Join(root, projection.AntigravityMigratedMCPConfigPath)
 
 	info, err := sys.Lstat(legacyPath)
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
