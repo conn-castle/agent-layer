@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 func injectClaudeChimeHook(settings map[string]any) error {
@@ -46,7 +47,7 @@ func appendClaudeChimeStopHook(existing any) []any {
 // path is left alone unless it holds the hook, which fails instead of
 // rewriting a file outside the repository.
 func cleanClaudeChimeHook(sys System, root string) error {
-	target, exists, err := existingChimeCleanupTarget(sys, root, ".claude", "settings.json")
+	target, exists, err := existingChimeCleanupTarget(sys, root, projection.ClaudeSettingsPath)
 	if err != nil {
 		return err
 	}

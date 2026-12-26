@@ -21,7 +21,8 @@ func (inst *installer) checkTemplateDiffEvidence(relPath, templatePath string) e
 }
 
 func (inst *installer) checkTemplateDiffEvidenceAtPath(relPath, localPath, templatePath string) error {
-	if _, err := inst.sys.ReadFile(localPath); err != nil {
+	localBytes, err := inst.sys.ReadFile(localPath)
+	if err != nil {
 		return err
 	}
 	templateBytes, err := templates.Read(templatePath)
@@ -31,7 +32,8 @@ func (inst *installer) checkTemplateDiffEvidenceAtPath(relPath, localPath, templ
 	if reasonCode, err := validateComparable(relPath, templateBytes); err != nil {
 		return fmt.Errorf("parse target comparable for %s (%s): %w", relPath, reasonCode, err)
 	}
-	return inst.checkBaselineEvidence(relPath)
+	localComp, hasLocalComp := parseLocalComparable(relPath, localBytes)
+	return inst.checkBaselineEvidence(relPath, localComp, hasLocalComp)
 }
 
 func (inst *installer) checkRemovalEvidence(relPath string) error {
@@ -47,16 +49,18 @@ func (inst *installer) checkRemovalEvidence(relPath string) error {
 	if !info.Mode().IsRegular() {
 		return nil
 	}
-	if _, err := inst.sys.ReadFile(localPath); err != nil {
+	localBytes, err := inst.sys.ReadFile(localPath)
+	if err != nil {
 		return err
 	}
 	if strings.HasPrefix(relPath, ".agent-layer/templates/docs/") {
 		return nil
 	}
-	return inst.checkBaselineEvidence(relPath)
+	localComp, hasLocalComp := parseLocalComparable(relPath, localBytes)
+	return inst.checkBaselineEvidence(relPath, localComp, hasLocalComp)
 }
 
-func (inst *installer) checkBaselineEvidence(relPath string) error {
+func (inst *installer) checkBaselineEvidence(relPath string, localComp ownershipComparable, hasLocalComp bool) error {
 	canonicalState, err := readManagedBaselineState(inst.root, inst.sys)
 	if err == nil {
 		if entry, ok := findManifestFileEntry(canonicalState.Files, relPath); ok {
@@ -77,14 +81,30 @@ func (inst *installer) checkBaselineEvidence(relPath string) error {
 		switch {
 		case manifestErr == nil:
 			if entry, ok := findManifestFileEntry(manifest.Files, relPath); ok {
-				_, parseErr := comparableFromManifestEntry(entry)
-				return parseErr
+				comp, parseErr := comparableFromManifestEntry(entry)
+				if parseErr != nil {
+					return parseErr
+				}
+				if hasLocalComp && comp.PolicyID == localComp.PolicyID && comparableKey(comp) == comparableKey(localComp) {
+					return nil
+				}
 			}
 		case !errors.Is(manifestErr, os.ErrNotExist):
 			return manifestErr
 		}
 	}
 	return inst.checkLegacyDocsBaseline(relPath)
+}
+
+func parseLocalComparable(relPath string, content []byte) (ownershipComparable, bool) {
+	if !strings.HasPrefix(relPath, "docs/agent-layer/") {
+		return ownershipComparable{}, false
+	}
+	comp, err := buildOwnershipComparable(relPath, content)
+	if err != nil {
+		return ownershipComparable{}, false
+	}
+	return comp, true
 }
 
 func (inst *installer) checkLegacyDocsBaseline(relPath string) error {
