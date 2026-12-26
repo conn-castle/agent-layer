@@ -174,6 +174,8 @@ func TestLoginFileMissingDefersWithoutClaudeCredentialDirectory(t *testing.T) {
 	t.Setenv("HOME", "")
 	dir := t.TempDir()
 	env := []string{"CLAUDE_CONFIG_DIR=" + dir, "CLAUDE_SECURESTORAGE_CONFIG_DIR="}
+	assert.False(t, LoginFileMissing(agentClaude, nil, dir, env),
+		"a nil project must defer to the provider")
 	assert.False(t, LoginFileMissing(agentClaude, &config.ProjectConfig{Root: dir}, dir, env),
 		"an unresolved credential directory must defer to the provider")
 }

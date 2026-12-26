@@ -12,11 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 )

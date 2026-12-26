@@ -19,8 +19,10 @@ func ProbeCommand(ctx context.Context, path string) *exec.Cmd {
 }
 
 // Probe initializes Claude, closes stdin to allow credential persistence, and
-// waits for native exit. A caller may consume the catalog before shutdown.
-// Keep shutdown errors separate for callers that own background cleanup.
+// waits for native exit. cmd must be created by ProbeCommand or
+// exec.CommandContext because Probe sets cmd.Cancel. A caller may consume the
+// catalog before shutdown. Keep shutdown errors separate for callers that own
+// background cleanup.
 func Probe(ctx context.Context, cmd *exec.Cmd, ready func([]string) error) (lookupErr, shutdownErr error) {
 	stdout, stdoutWriter, err := os.Pipe()
 	if err != nil {
