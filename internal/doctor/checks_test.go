@@ -2,13 +2,14 @@ package doctor
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -192,10 +193,8 @@ func TestCheckConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	// Missing config
-	results, load := CheckConfig(tmpDir)
-	if load.Config != nil || load.EnvAvailable || load.SkillsAvailable || load.InstructionsErr != nil {
-		t.Errorf("Expected empty load status for missing file, got %+v", load)
-	}
+	results, load := CheckConfigForWorkspace(tmpDir, tmpDir)
+	require.Empty(t, load)
 	if len(results) != 1 || results[0].Status != StatusFail {
 		t.Error("Expected failure for missing config")
 	}
@@ -208,7 +207,7 @@ func TestCheckConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	results, load = CheckConfig(tmpDir)
+	results, load = CheckConfigForWorkspace(tmpDir, tmpDir)
 	if load.Config != nil {
 		t.Error("Expected nil config for invalid file")
 	}
@@ -260,10 +259,12 @@ enabled = false
 		t.Fatal(err)
 	}
 
-	results, load = CheckConfig(tmpDir)
-	if load.Config == nil || load.LenientFallback || !load.EnvAvailable || !load.SkillsAvailable || load.InstructionsErr != nil {
-		t.Errorf("Expected valid config load status, got %+v", load)
-	}
+	results, load = CheckConfigForWorkspace(tmpDir, tmpDir)
+	require.NotNil(t, load.Config)
+	require.False(t, load.LenientFallback)
+	require.True(t, load.EnvAvailable)
+	require.True(t, load.SkillsAvailable)
+	require.NoError(t, load.InstructionsErr)
 	if len(results) != 1 || results[0].Status != StatusOK {
 		t.Errorf("Expected success for valid config, got %v", results)
 	}
@@ -415,12 +416,8 @@ func TestCheckUserConfig(t *testing.T) {
 	}
 	stagingXDG := t.TempDir()
 	stagingDir := filepath.Join(stagingXDG, "agent-layer")
-	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stagingDir, "config.toml"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(stagingDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(stagingDir, "config.toml"), nil, 0o600))
 	staging := filepath.Join(stagingDir, "skills-imported", ".staging")
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		t.Fatal(err)
@@ -445,16 +442,15 @@ func TestCheckUserConfig(t *testing.T) {
 		{"project opt-out", activeXDG, "", "", config.UserConfigSettings{Enabled: &f}, StatusOK, 0, []string{"enabled = false"}},
 		{"not configured", t.TempDir(), "", "", config.UserConfigSettings{}, StatusOK, 0, []string{"Not configured"}},
 		{"disallowed section", brokenXDG, "", "", config.UserConfigSettings{}, StatusFail, 0, []string{"[mcp]"}},
-		{"pending staging read-only", stagingXDG, "", "", config.UserConfigSettings{}, StatusFail, 0, []string{"Unfinished User Config import"}},
+		{"pending staging read-only", stagingXDG, "", "", config.UserConfigSettings{}, StatusFail, 0, []string{"Unfinished User Config import", "--user-config"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(config.EnvXDGConfigHome, tc.xdg)
 			t.Setenv(config.EnvNoUserConfig, tc.noUser)
 			t.Setenv(config.EnvBenchmarkWorkspace, tc.benchWS)
 			results, userErr := CheckUserConfig(t.Context(), makeProj(tc.uc))
-			if wantErr := tc.wantStatus == StatusFail; (userErr != nil) != wantErr {
-				t.Fatalf("err = %v, wantErr=%v (results=%+v)", userErr, wantErr, results)
-			}
+			require.Equal(t, tc.wantStatus == StatusFail, userErr != nil)
+			require.NoFileExists(t, projectlock.DirPath(filepath.Join(tc.xdg, "agent-layer")))
 			var msgs []string
 			warns := 0
 			for _, r := range results {
@@ -463,7 +459,7 @@ func TestCheckUserConfig(t *testing.T) {
 				} else if r.Status != tc.wantStatus {
 					t.Fatalf("unexpected status %v in %+v", r.Status, results)
 				}
-				msgs = append(msgs, r.Message)
+				msgs = append(msgs, r.Message, r.Recommendation)
 			}
 			all := strings.Join(msgs, "\n")
 			if warns != tc.wantWarns {
@@ -476,27 +472,27 @@ func TestCheckUserConfig(t *testing.T) {
 			}
 		})
 	}
-	for _, dir := range []string{activeDir, brokenDir, stagingDir} {
-		if _, err := os.Lstat(projectlock.DirPath(dir)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("read-only CheckUserConfig created sync.lock in %s (err=%v)", dir, err)
-		}
-	}
-	if _, err := os.Stat(staging); err != nil {
-		t.Fatalf("doctor must not mutate pending staging directory: %v", err)
-	}
-
-	// Canceled ctx stops a bounded read-lock wait and drops partial results.
-	t.Setenv(config.EnvXDGConfigHome, activeXDG)
+	require.DirExists(t, staging)
 	t.Setenv(config.EnvNoUserConfig, "")
-	t.Setenv(config.EnvBenchmarkWorkspace, "")
-	if err := projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, activeDir, func() error {
-		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	t.Setenv("HOME", "")
+	t.Setenv(config.EnvXDGConfigHome, "")
+	results, err := CheckUserConfig(t.Context(), &config.ProjectConfig{})
+	require.NoError(t, err) // Missing HOME does not prevent project-only sizing.
+	require.Equal(t, StatusFail, results[0].Status)
+	require.Contains(t, results[0].Recommendation, "XDG_CONFIG_HOME")
+
+	t.Setenv(config.EnvXDGConfigHome, activeXDG)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = CheckUserConfig(ctx, &config.ProjectConfig{})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoFileExists(t, projectlock.DirPath(activeDir))
+	require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, activeDir, func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
-		if results, err := CheckUserConfig(ctx, makeProj(config.UserConfigSettings{})); !errors.Is(err, context.DeadlineExceeded) || len(results) != 0 {
-			t.Fatalf("expected (nil, context.DeadlineExceeded) on canceled ctx, got (%+v, %v)", results, err)
-		}
+		results, err := CheckUserConfig(ctx, makeProj(config.UserConfigSettings{}))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Empty(t, results)
 		return nil
-	}); err != nil {
-		t.Fatalf("hold user lock: %v", err)
-	}
+	}))
 }

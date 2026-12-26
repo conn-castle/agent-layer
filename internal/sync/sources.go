@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -101,11 +102,34 @@ func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectC
 
 func composeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string, readOnly bool) error {
 	return config.LoadAndComposeUserConfig(ctx, project, config.UserConfigLoadOptions{
-		ReadOnly:   readOnly,
-		LockSystem: sys,
-		Env:        env,
-		Disabled:   sys.DisableUserConfig(),
+		ReadOnly:      readOnly,
+		LockSystem:    sys,
+		Env:           env,
+		DisabledByEnv: userConfigDisabled(sys, env),
 	})
+}
+
+func userConfigDisabled(sys System, env []string) bool {
+	if env != nil {
+		if hasBenchmarkEnvMarker(env) {
+			return true
+		}
+		if disabled, set := config.UserConfigDisabledInEnviron(env); set {
+			return disabled
+		}
+	}
+	return sys.DisableUserConfig()
+}
+
+func hasBenchmarkEnvMarker(env []string) bool {
+	for _, entry := range env {
+		for _, key := range []string{config.EnvBenchmarkWorkspace, config.EnvBenchmarkDispatchTargets} {
+			if val, ok := strings.CutPrefix(entry, key+"="); ok && strings.TrimSpace(val) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // removeEmptyDeployedSkillDirs removes empty immediate children from the

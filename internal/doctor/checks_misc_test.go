@@ -58,18 +58,15 @@ enabled = true
 		t.Fatal(err)
 	}
 
-	results, load := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
 	cfg := load.Config
 
 	configResult := requireResultByCheckName(t, results, messages.DoctorCheckNameConfig)
 	if configResult.Status != StatusFail {
 		t.Fatalf("expected config FAIL result, got %v", results)
 	}
-	if !load.LenientFallback || !load.EnvAvailable {
-		t.Fatalf("expected LenientFallback and EnvAvailable, got %+v", load)
-	}
-	if cfg == nil {
-		t.Fatal("expected non-nil config from lenient fallback")
+	if cfg == nil || !load.LenientFallback || !load.EnvAvailable {
+		t.Fatalf("expected a lenient config with usable env, got %+v", load)
 	}
 
 	// AL_REPO_ROOT must still be injected even when .env is missing.
@@ -121,7 +118,7 @@ enabled = true
 		t.Fatal(err)
 	}
 
-	results, load := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
 	cfg := load.Config
 
 	secretsResult := requireResultByCheckName(t, results, messages.DoctorCheckNameSecrets)

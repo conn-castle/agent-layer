@@ -45,23 +45,13 @@ type LoadedUserConfig struct {
 	Skills       []Skill
 }
 
-// UserConfigLoadOptions configures locked machine-level User Config loading
-// and composition.
+// UserConfigLoadOptions controls lock acquisition and environment overrides.
 type UserConfigLoadOptions struct {
-	// ReadOnly acquires a shared, non-creating read lock instead of an exclusive
-	// writer lock. Read-only callers never create sync.lock in User Config.
-	ReadOnly bool
-	// LockSystem overrides the lock system implementation (defaults to projectlock.RealSystem{}).
-	LockSystem projectlock.System
-	// Env overrides process environment lookups for XDG_CONFIG_HOME, HOME,
-	// AL_NO_USER_CONFIG, and benchmark isolation markers when non-nil.
-	Env []string
-	// Disabled forces User Config disabled when Env does not explicitly set
-	// AL_NO_USER_CONFIG (for example benchmark isolation).
-	Disabled bool
-	// FailOnDirError returns a *UserConfigPathError instead of treating an
-	// unresolvable HOME/XDG_CONFIG_HOME directory as not configured.
-	FailOnDirError bool
+	ReadOnly       bool
+	LockSystem     projectlock.System // defaults to projectlock.RealSystem
+	Env            []string           // nil uses the process environment
+	DisabledByEnv  bool
+	FailOnDirError bool // doctor diagnoses missing HOME/XDG_CONFIG_HOME
 }
 
 // UserConfigPendingStagingError reports an unfinished User Config import
@@ -75,79 +65,53 @@ func (e *UserConfigPendingStagingError) Error() string {
 	return fmt.Sprintf("unfinished User Config import transaction at %s; run an 'al skills' or 'al instructions' command with '--user-config' to recover", e.StagingDir)
 }
 
-// UserConfigPathError reports a failure resolving or validating the User Config
-// directory or config.toml path before acquiring its lock.
+// UserConfigPathError distinguishes invalid paths from errors inside the lock.
 type UserConfigPathError struct {
-	// UnresolvedDir is true when neither HOME nor an absolute XDG_CONFIG_HOME
-	// could be resolved.
-	UnresolvedDir bool
-	Err           error
+	Err error
 }
 
-// Error returns the underlying path error message.
 func (e *UserConfigPathError) Error() string { return e.Err.Error() }
-
-// Unwrap returns the underlying path error.
 func (e *UserConfigPathError) Unwrap() error { return e.Err }
 
-// LoadAndComposeUserConfig resolves, locks, loads, and composes machine-level
-// User Config into project while honoring ctx cancellation and opts.
-// Callers already holding a project lock preserve ProjectLock -> UserLock
-// ordering. Read-only callers (opts.ReadOnly = true) never create sync.lock.
+// LoadAndComposeUserConfig loads a snapshot under the User Config lock.
+// Callers needing both locks must acquire the project lock first.
 func LoadAndComposeUserConfig(ctx context.Context, project *ProjectConfig, opts UserConfigLoadOptions) error {
-	if project == nil {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	userDir, dirErr := resolveUserConfigDirFromOptions(opts.Env)
-	disabledByEnv := resolveUserConfigDisabled(opts)
-	if disabledByEnv || !UserConfigEnabled(project.Config) {
-		ComposeUserConfig(project, nil, userDir, disabledByEnv)
+	userDir, dirErr := UserConfigDirFromEnviron(opts.Env)
+	if opts.DisabledByEnv || !UserConfigEnabled(project.Config) {
+		ComposeUserConfig(project, nil, userDir, opts.DisabledByEnv)
 		return nil
 	}
+
+	// Missing HOME/XDG means no User Config for ordinary sync and warnings.
+	project.UserConfig = UserConfigReport{Path: userDir}
 	if dirErr != nil {
-		ComposeUserConfig(project, nil, "", false)
 		if opts.FailOnDirError {
-			return &UserConfigPathError{UnresolvedDir: true, Err: dirErr}
+			return &UserConfigPathError{dirErr}
 		}
 		return nil
 	}
-
-	project.UserConfig = UserConfigReport{Path: userDir}
-	resolvedDir, dirExists, err := ResolveUserConfigDir(userDir)
-	if err != nil {
-		return &UserConfigPathError{Err: err}
+	resolvedDir, exists, err := ResolveUserConfigDir(userDir)
+	if err == nil && exists {
+		exists, err = userConfigFileExists(resolvedDir)
 	}
-	if !dirExists {
-		ComposeUserConfig(project, nil, userDir, false)
-		return nil
-	}
-	exists, err := UserConfigExists(resolvedDir)
 	if err != nil {
-		return &UserConfigPathError{Err: err}
+		return &UserConfigPathError{err}
 	}
 	if !exists {
-		ComposeUserConfig(project, nil, userDir, false)
 		return nil
 	}
-
-	lockSys := opts.LockSystem
-	if lockSys == nil {
-		lockSys = projectlock.RealSystem{}
+	if opts.LockSystem == nil {
+		opts.LockSystem = projectlock.RealSystem{}
 	}
 	lockUser := projectlock.WithDirContext
 	if opts.ReadOnly {
 		lockUser = projectlock.WithReadOnlyDir
 	}
-
 	var loadedUser *LoadedUserConfig
-	if err := lockUser(ctx, lockSys, resolvedDir, func() error {
+	if err := lockUser(ctx, opts.LockSystem, resolvedDir, func() error {
 		pending, stagingErr := skilljournal.HasPendingStagingInDir(resolvedDir)
 		if stagingErr != nil {
 			return stagingErr
@@ -168,34 +132,6 @@ func LoadAndComposeUserConfig(ctx context.Context, project *ProjectConfig, opts 
 
 	ComposeUserConfig(project, loadedUser, userDir, false)
 	return nil
-}
-
-func resolveUserConfigDirFromOptions(env []string) (string, error) {
-	if env != nil {
-		return UserConfigDirFromEnviron(env)
-	}
-	return UserConfigDir()
-}
-
-func resolveUserConfigDisabled(opts UserConfigLoadOptions) bool {
-	if opts.Env != nil {
-		if userConfigDisabledByBenchmarkInEnviron(opts.Env) {
-			return true
-		}
-		if disabled, set := UserConfigDisabledInEnviron(opts.Env); set {
-			return disabled
-		}
-	}
-	return opts.Disabled || UserConfigDisabledByEnv()
-}
-
-func userConfigDisabledByBenchmarkInEnviron(env []string) bool {
-	for _, key := range []string{EnvBenchmarkWorkspace, EnvBenchmarkDispatchTargets} {
-		if val, ok := lookupEnviron(env, key); ok && strings.TrimSpace(val) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // UserConfigDisabledByEnv reports whether machine-level User Config is disabled
@@ -244,6 +180,9 @@ func UserConfigDirFromEnv(getenv func(string) string, userHomeDir func() (string
 // from a KEY=VALUE environment slice, honoring XDG_CONFIG_HOME and HOME from
 // that slice before falling back to os.UserHomeDir.
 func UserConfigDirFromEnviron(env []string) (string, error) {
+	if env == nil {
+		return UserConfigDir()
+	}
 	return UserConfigDirFromEnv(
 		func(key string) string {
 			val, _ := lookupEnviron(env, key)
@@ -315,6 +254,10 @@ func UserConfigExists(dir string) (bool, error) {
 	if err != nil || !exists {
 		return false, err
 	}
+	return userConfigFileExists(resolved)
+}
+
+func userConfigFileExists(resolved string) (bool, error) {
 	configPath := UserPaths(resolved).ConfigPath
 	cfgInfo, err := os.Lstat(configPath)
 	if errors.Is(err, os.ErrNotExist) {

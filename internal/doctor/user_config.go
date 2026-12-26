@@ -10,23 +10,12 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
-// CheckUserConfig inspects machine-level User Config without mutating it,
-// composes effective User Config instructions and skills into cfg, and returns
-// diagnostic results covering active path, composed items, shadowed items,
-// unmatched project exclusions, and opt-out/env disablement. The returned error
-// is nil when User Config composition completed cleanly (active, disabled, or
-// not configured), or the underlying load/lock/context error so callers do not
-// repeat failed User Config reads or lock waits. Canceling ctx stops any
-// bounded read-lock wait and drops partial results.
+// CheckUserConfig inspects User Config read-only and composes it into cfg.
+// The error reports whether instruction sizing can use the composed sources.
+// An unresolved home is a doctor failure but leaves project sizing available.
 func CheckUserConfig(ctx context.Context, cfg *config.ProjectConfig) ([]Result, error) {
 	if cfg == nil {
 		return nil, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
 	}
 	result := func(status Status, message, recommendation string) Result {
 		return Result{Status: status, CheckName: messages.DoctorCheckNameUserConfig, Message: message, Recommendation: recommendation}
@@ -34,6 +23,7 @@ func CheckUserConfig(ctx context.Context, cfg *config.ProjectConfig) ([]Result, 
 
 	err := config.LoadAndComposeUserConfig(ctx, cfg, config.UserConfigLoadOptions{
 		ReadOnly:       true,
+		DisabledByEnv:  config.UserConfigDisabledByEnv(),
 		FailOnDirError: true,
 	})
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -41,18 +31,16 @@ func CheckUserConfig(ctx context.Context, cfg *config.ProjectConfig) ([]Result, 
 	}
 	report := cfg.UserConfig
 	if err != nil {
-		var pendingErr *config.UserConfigPendingStagingError
-		if errors.As(err, &pendingErr) {
+		if pendingErr, ok := errors.AsType[*config.UserConfigPendingStagingError](err); ok {
 			return []Result{result(StatusFail,
 				fmt.Sprintf("Unfinished User Config import transaction at %s", pendingErr.StagingDir),
 				"Run an `al skills` or `al instructions` command with `--user-config` to recover the interrupted import, then rerun `al doctor`.")}, err
 		}
-		var pathErr *config.UserConfigPathError
-		if errors.As(err, &pathErr) {
-			if pathErr.UnresolvedDir {
+		if pathErr, ok := errors.AsType[*config.UserConfigPathError](err); ok {
+			if report.Path == "" {
 				return []Result{result(StatusFail,
 					fmt.Sprintf("Failed to resolve User Config path: %v", pathErr.Err),
-					"Set HOME or an absolute XDG_CONFIG_HOME, or disable User Config with AL_NO_USER_CONFIG=1.")}, err
+					"Set HOME or an absolute XDG_CONFIG_HOME, or disable User Config with AL_NO_USER_CONFIG=1.")}, nil
 			}
 			return []Result{result(StatusFail,
 				fmt.Sprintf("Invalid User Config at %s: %v", report.Path, pathErr.Err),

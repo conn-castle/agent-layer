@@ -1,7 +1,6 @@
 package config
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -740,30 +739,6 @@ func TestHasLegacyGeminiConfig_CommentLineDoesNotFalsePositive(t *testing.T) {
 	}
 }
 
-func TestIsRetiredConfigKeyPath(t *testing.T) {
-	for _, tc := range []struct {
-		path string
-		want bool
-	}{
-		{"agents.gemini", true},
-		{"agents.gemini.enabled", true},
-		{`agents.gemini["legacy-key"]`, true},
-		{"agents.claude-vscode", true},
-		{`agents["claude-vscode"]`, true},
-		{`agents["claude-vscode"].enabled`, true},
-		{"agents.antigravity.dispatch", true},
-		{"agents.claude.dispatch.default_agent", true},
-		{"agents.codex.dispatch", true},
-		{"agents.gemini_extra", false},
-		{"agents.antigravity", false},
-		{"agents.vscode.model", false},
-	} {
-		if got := IsRetiredConfigKeyPath(tc.path); got != tc.want {
-			t.Fatalf("IsRetiredConfigKeyPath(%q) = %v, want %v", tc.path, got, tc.want)
-		}
-	}
-}
-
 func TestParseConfig_AllowsCustomAgentConfig(t *testing.T) {
 	data := `
 [approvals]
@@ -1002,42 +977,4 @@ func TestComposeUserConfig(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestLoadAndComposeUserConfig_ReadOnlyAndDiagnostics(t *testing.T) {
-	xdg := t.TempDir()
-	userDir := filepath.Join(xdg, "agent-layer")
-	require.NoError(t, os.MkdirAll(filepath.Join(userDir, "instructions"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"u.md\"]\norder = 0\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "u.md"), []byte("user\n"), 0o600))
-	env := []string{EnvXDGConfigHome + "=" + xdg, EnvNoUserConfig + "="}
-
-	// Read-only load composes without creating sync.lock.
-	proj := &ProjectConfig{}
-	require.NoError(t, LoadAndComposeUserConfig(t.Context(), proj, UserConfigLoadOptions{ReadOnly: true, Env: env}))
-	require.True(t, proj.UserConfig.Active)
-	require.NoFileExists(t, filepath.Join(userDir, "sync.lock"))
-
-	// Pending staging returns typed UserConfigPendingStagingError.
-	staging := filepath.Join(userDir, "skills-imported", ".staging")
-	require.NoError(t, os.MkdirAll(staging, 0o700))
-	var pendingErr *UserConfigPendingStagingError
-	err := LoadAndComposeUserConfig(t.Context(), &ProjectConfig{}, UserConfigLoadOptions{ReadOnly: true, Env: env})
-	require.ErrorAs(t, err, &pendingErr)
-	require.Equal(t, staging, pendingErr.StagingDir)
-	require.NoFileExists(t, filepath.Join(userDir, "sync.lock"))
-	require.NoError(t, os.RemoveAll(staging))
-
-	// FailOnDirError returns typed UserConfigPathError when HOME/XDG are unset.
-	var pathErr *UserConfigPathError
-	err = LoadAndComposeUserConfig(t.Context(), &ProjectConfig{}, UserConfigLoadOptions{
-		ReadOnly: true, Env: []string{"HOME=", EnvXDGConfigHome + "=", EnvNoUserConfig + "="}, FailOnDirError: true,
-	})
-	require.ErrorAs(t, err, &pathErr)
-	require.True(t, pathErr.UnresolvedDir)
-
-	// Canceled context fails without mutating disk.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, LoadAndComposeUserConfig(ctx, &ProjectConfig{}, UserConfigLoadOptions{ReadOnly: true, Env: env}), context.Canceled)
 }

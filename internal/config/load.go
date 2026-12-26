@@ -114,83 +114,26 @@ func ParseConfig(data []byte, source string) (*Config, error) {
 	return &cfg, nil
 }
 
-var (
-	legacyGeminiKeyPath    = []string{agentsSectionKey, "gemini"}
-	retiredAliasKeyPaths   = [][]string{{agentsSectionKey, "claude-vscode"}}
-	legacyDispatchKeyPaths = [][]string{
-		{agentsSectionKey, agentAntigravity, dispatchKey},
-		{agentsSectionKey, agentClaude, dispatchKey},
-		{agentsSectionKey, agentCodex, dispatchKey},
-	}
+const (
+	legacyGemini       = "gemini"
+	legacyClaudeVSCode = "claude-vscode"
 )
 
-// IsRetiredConfigKeyPath reports whether a formatted config key path (such as
-// "agents.gemini.enabled" or `agents["claude-vscode"]`) names or descends from
-// a retired config key handled by an upgrade migration.
+var legacyDispatchAgents = []string{agentAntigravity, agentClaude, agentCodex}
+
+// IsRetiredConfigKeyPath recognizes migration keys and their descendants.
+// Doctor quotes the hyphenated alias in its displayed paths.
 func IsRetiredConfigKeyPath(path string) bool {
-	for _, segs := range retiredUpgradeKeyPaths() {
-		if matchesConfigKeyPath(path, strings.Join(segs, ".")) ||
-			matchesConfigKeyPath(path, formatConfigKeyPath(segs)) {
+	matches := func(key string) bool {
+		return path == key || strings.HasPrefix(path, key+".") || strings.HasPrefix(path, key+"[")
+	}
+	if matches("agents."+legacyGemini) || matches("agents."+legacyClaudeVSCode) || matches(`agents["`+legacyClaudeVSCode+`"]`) {
+		return true
+	}
+	for _, agent := range legacyDispatchAgents {
+		if matches("agents." + agent + ".dispatch") {
 			return true
 		}
-	}
-	return false
-}
-
-func retiredUpgradeKeyPaths() [][]string {
-	paths := make([][]string, 0, 1+len(retiredAliasKeyPaths)+len(legacyDispatchKeyPaths))
-	paths = append(paths, legacyGeminiKeyPath)
-	paths = append(paths, retiredAliasKeyPaths...)
-	paths = append(paths, legacyDispatchKeyPaths...)
-	return paths
-}
-
-func matchesConfigKeyPath(path, prefix string) bool {
-	return path == prefix || strings.HasPrefix(path, prefix+".") || strings.HasPrefix(path, prefix+"[")
-}
-
-func formatConfigKeyPath(segments []string) string {
-	var b strings.Builder
-	for i, seg := range segments {
-		if isSimpleConfigKeySegment(seg) {
-			if i > 0 {
-				b.WriteByte('.')
-			}
-			b.WriteString(seg)
-			continue
-		}
-		_, _ = fmt.Fprintf(&b, "[%q]", seg)
-	}
-	return b.String()
-}
-
-func isSimpleConfigKeySegment(key string) bool {
-	return key != "" && strings.IndexFunc(key, func(r rune) bool {
-		return r != '_' &&
-			(r < 'a' || r > 'z') &&
-			(r < 'A' || r > 'Z') &&
-			(r < '0' || r > '9')
-	}) == -1
-}
-
-func hasRawTOMLKeyPath(raw map[string]any, path []string) bool {
-	if len(path) == 0 {
-		return false
-	}
-	current := raw
-	for i, segment := range path {
-		val, ok := current[segment]
-		if !ok {
-			return false
-		}
-		if i == len(path)-1 {
-			return true
-		}
-		next, ok := val.(map[string]any)
-		if !ok {
-			return false
-		}
-		current = next
 	}
 	return false
 }
@@ -204,7 +147,12 @@ func HasLegacyGeminiConfig(data []byte) bool {
 	if err := toml.Unmarshal(data, &raw); err != nil {
 		return false
 	}
-	return hasRawTOMLKeyPath(raw, legacyGeminiKeyPath)
+	agents, ok := raw["agents"].(map[string]any)
+	if !ok {
+		return false
+	}
+	_, ok = agents[legacyGemini]
+	return ok
 }
 
 // HasLegacyDispatchConfig reports whether data contains retired per-agent
@@ -214,8 +162,16 @@ func HasLegacyDispatchConfig(data []byte) bool {
 	if err := toml.Unmarshal(data, &raw); err != nil {
 		return false
 	}
-	for _, path := range legacyDispatchKeyPaths {
-		if hasRawTOMLKeyPath(raw, path) {
+	agents, ok := raw["agents"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, agent := range legacyDispatchAgents {
+		config, ok := agents[agent].(map[string]any)
+		if !ok {
+			continue
+		}
+		if _, ok := config["dispatch"]; ok {
 			return true
 		}
 	}
@@ -260,10 +216,9 @@ func HasRetiredConfigAliases(data []byte) bool {
 	if toml.Unmarshal(data, &raw) != nil {
 		return false
 	}
-	for _, path := range retiredAliasKeyPaths {
-		if hasRawTOMLKeyPath(raw, path) {
-			return true
-		}
+	agents, _ := raw["agents"].(map[string]any)
+	if _, ok := agents[legacyClaudeVSCode]; ok {
+		return true
 	}
 	mcp, _ := raw["mcp"].(map[string]any)
 	servers, _ := mcp["servers"].([]any)

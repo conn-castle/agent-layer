@@ -56,7 +56,7 @@ enabled = false
 		t.Fatal(err)
 	}
 
-	results, load := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
 	cfg := load.Config
 	if !load.LenientFallback || load.InstructionsErr == nil {
 		t.Fatalf("expected LenientFallback=true and InstructionsErr!=nil, got %+v", load)
@@ -142,8 +142,7 @@ enabled = false
 		t.Fatal(err)
 	}
 
-	results, load := CheckConfig(root)
-	cfg := load.Config
+	results, cfg := CheckConfig(root)
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -231,8 +230,7 @@ enabled = false
 		t.Fatal(err)
 	}
 
-	results, load := CheckConfig(root)
-	cfg := load.Config
+	results, cfg := CheckConfig(root)
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -289,8 +287,7 @@ enabled = true
 		t.Fatal(err)
 	}
 
-	results, load := CheckConfig(root)
-	cfg := load.Config
+	results, cfg := CheckConfig(root)
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -351,8 +348,7 @@ enabled = true
 		t.Fatal(err)
 	}
 
-	results, load := CheckConfig(root)
-	cfg := load.Config
+	results, cfg := CheckConfig(root)
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -377,6 +373,12 @@ func TestConfigUnknownKeyNeedsUpgrade(t *testing.T) {
 	for _, path := range []string{
 		"agents.gemini",
 		"agents.gemini.enabled",
+		"agents.claude-vscode",
+		`agents["claude-vscode"]`,
+		`agents["claude-vscode"].enabled`,
+		"agents.antigravity.dispatch",
+		"agents.claude.dispatch.default_agent",
+		"agents.codex.dispatch",
 		`agents.gemini["legacy-key"]`,
 	} {
 		if !allConfigUnknownKeysNeedUpgrade([]configUnknownKeyDetail{{Path: path}}) {
@@ -450,8 +452,7 @@ Body.
 		t.Fatal(err)
 	}
 
-	_, load := CheckConfig(root)
-	cfg := load.Config
+	_, cfg := CheckConfig(root)
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -494,8 +495,7 @@ enabled = false
 		t.Fatal(err)
 	}
 
-	results, load := CheckConfig(root)
-	cfg := load.Config
+	results, cfg := CheckConfig(root)
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -544,8 +544,7 @@ enabled = false
 		t.Fatal(err)
 	}
 
-	results, load := CheckConfig(root)
-	cfg := load.Config
+	results, cfg := CheckConfig(root)
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -618,8 +617,7 @@ enabled = false
 		t.Fatal(err)
 	}
 
-	results, load := CheckConfig(root)
-	cfg := load.Config
+	results, cfg := CheckConfig(root)
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
