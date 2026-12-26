@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/skilljournal"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -31,6 +32,12 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Exit(m.Run())
+}
+
+func fixedProjectRoots(dir string) func(string) (root.ProjectRoots, bool, error) {
+	return func(string) (root.ProjectRoots, bool, error) {
+		return root.ProjectRoots{ConfigRoot: dir, WorkspaceRoot: dir}, true, nil
+	}
 }
 
 func TestReadPinnedVersion(t *testing.T) {
@@ -465,9 +472,7 @@ func TestMaybeExec_OverrideWarnsWhenPinExists(t *testing.T) {
 	t.Setenv(EnvVersionOverride, "1.0.0")
 	var stderr bytes.Buffer
 	sys := &testSystem{
-		FindAgentLayerRootFunc: func(string) (string, bool, error) {
-			return root, true, nil
-		},
+		FindProjectRootsFunc: fixedProjectRoots(root),
 		StderrFunc: func() io.Writer {
 			return &stderr
 		},
@@ -499,9 +504,7 @@ func TestMaybeExec_OverrideReadsPinOnce(t *testing.T) {
 			}
 			return ""
 		},
-		FindAgentLayerRootFunc: func(string) (string, bool, error) {
-			return root, true, nil
-		},
+		FindProjectRootsFunc: fixedProjectRoots(root),
 		ReadFileFunc: func(name string) ([]byte, error) {
 			readCount++
 			return []byte("0.9.0\n"), nil
@@ -580,9 +583,9 @@ func TestMaybeExec_DevelopmentBypassSkipsVersionResolution(t *testing.T) {
 			}
 			return ""
 		},
-		FindAgentLayerRootFunc: func(string) (string, bool, error) {
+		FindProjectRootsFunc: func(string) (root.ProjectRoots, bool, error) {
 			t.Fatal("development bypass must not inspect a repository version pin")
-			return "", false, nil
+			return root.ProjectRoots{}, false, nil
 		},
 	}
 
@@ -685,10 +688,8 @@ func TestMaybeExec_PinMatchPrintsVersionSourceOnce(t *testing.T) {
 
 	var stderr bytes.Buffer
 	sys := &testSystem{
-		FindAgentLayerRootFunc: func(string) (string, bool, error) {
-			return root, true, nil
-		},
-		StderrFunc: func() io.Writer { return &stderr },
+		FindProjectRootsFunc: fixedProjectRoots(root),
+		StderrFunc:           func() io.Writer { return &stderr },
 	}
 
 	err := maybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
@@ -741,18 +742,14 @@ func TestMaybeExec_DispatchRoundTrip_PrintsVersionSourceOnce(t *testing.T) {
 	var stderr bytes.Buffer
 
 	sys := &testSystem{
-		FindAgentLayerRootFunc: func(string) (string, bool, error) {
-			return root, true, nil
-		},
-		StderrFunc: func() io.Writer { return &stderr },
+		FindProjectRootsFunc: fixedProjectRoots(root),
+		StderrFunc:           func() io.Writer { return &stderr },
 		ExecBinaryFunc: func(path string, args []string, env []string) error {
 			// Simulate the dispatched binary: it runs MaybeExec with
 			// current == pinned (1.0.0) and AL_SHIM_ACTIVE=1 in the env.
 			childSys := &testSystem{
-				FindAgentLayerRootFunc: func(string) (string, bool, error) {
-					return root, true, nil
-				},
-				StderrFunc: func() io.Writer { return &stderr },
+				FindProjectRootsFunc: fixedProjectRoots(root),
+				StderrFunc:           func() io.Writer { return &stderr },
 				GetenvFunc: func(key string) string {
 					if key == EnvShimActive {
 						return "1"
@@ -819,10 +816,8 @@ func TestMaybeExec_DispatchRoundTrip_OverrideWithPin_PrintsOnce(t *testing.T) {
 	var stderr bytes.Buffer
 
 	sys := &testSystem{
-		FindAgentLayerRootFunc: func(string) (string, bool, error) {
-			return root, true, nil
-		},
-		StderrFunc: func() io.Writer { return &stderr },
+		FindProjectRootsFunc: fixedProjectRoots(root),
+		StderrFunc:           func() io.Writer { return &stderr },
 		GetenvFunc: func(key string) string {
 			switch key {
 			case EnvVersionOverride:
@@ -836,10 +831,8 @@ func TestMaybeExec_DispatchRoundTrip_OverrideWithPin_PrintsOnce(t *testing.T) {
 		ExecBinaryFunc: func(path string, args []string, env []string) error {
 			// Dispatched binary: current=1.0.0, AL_VERSION=1.0.0, AL_SHIM_ACTIVE=1
 			childSys := &testSystem{
-				FindAgentLayerRootFunc: func(string) (string, bool, error) {
-					return root, true, nil
-				},
-				StderrFunc: func() io.Writer { return &stderr },
+				FindProjectRootsFunc: fixedProjectRoots(root),
+				StderrFunc:           func() io.Writer { return &stderr },
 				GetenvFunc: func(key string) string {
 					switch key {
 					case EnvVersionOverride:
@@ -875,39 +868,6 @@ func TestMaybeExec_DispatchRoundTrip_OverrideWithPin_PrintsOnce(t *testing.T) {
 	}
 }
 
-func TestStripQuietFlags(t *testing.T) {
-	cases := []struct {
-		name string
-		args []string
-		want []string
-	}{
-		{
-			name: "removes quiet flags",
-			args: []string{"al", "--quiet", "-q", "--quiet=true", "--quiet=false", "--foo"},
-			want: []string{"al", "--foo"},
-		},
-		{
-			name: "respects separator",
-			args: []string{"al", "--quiet", "--", "--quiet", "-q"},
-			want: []string{"al", "--", "--quiet", "-q"},
-		},
-		{
-			name: "no quiet flags",
-			args: []string{"al", "--foo", "bar"},
-			want: []string{"al", "--foo", "bar"},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := stripQuietFlags(tc.args)
-			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
-				t.Fatalf("expected %v, got %v", tc.want, got)
-			}
-		})
-	}
-}
-
 func TestArgsForRequestedVersion(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -918,14 +878,20 @@ func TestArgsForRequestedVersion(t *testing.T) {
 		{
 			name:      "keeps quiet flags for supported target",
 			requested: "0.8.7",
-			args:      []string{"al", "--quiet", "--foo"},
-			want:      []string{"al", "--quiet", "--foo"},
+			args:      []string{"al", "--quiet", "-q=true", "--foo"},
+			want:      []string{"al", "--quiet", "-q=true", "--foo"},
 		},
 		{
 			name:      "strips quiet flags for older target",
 			requested: "0.8.6",
-			args:      []string{"al", "--quiet", "--foo"},
-			want:      []string{"al", "--foo"},
+			args:      []string{"al", "--quiet", "-q", "--quiet=false", "-q=true", "-q=0", "--quiet=bad", "--foo", "--", "-q"},
+			want:      []string{"al", "--quiet=bad", "--foo", "--", "-q"},
+		},
+		{
+			name:      "older target without quiet flags",
+			requested: "0.8.6",
+			args:      []string{"al", "--foo", "bar"},
+			want:      []string{"al", "--foo", "bar"},
 		},
 		{
 			name:      "keeps quiet flags for newer target",

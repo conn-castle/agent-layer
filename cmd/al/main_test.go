@@ -291,6 +291,8 @@ func TestHasQuietFlag(t *testing.T) {
 		{name: "quiet long", args: []string{"al", "--quiet"}, want: true},
 		{name: "quiet short", args: []string{"al", "-q"}, want: true},
 		{name: "quiet true", args: []string{"al", "--quiet=true"}, want: true},
+		{name: "short true", args: []string{"al", "-q=true"}, want: true},
+		{name: "last flag wins", args: []string{"al", "--quiet", "-q=false"}},
 		{name: "quiet one", args: []string{"al", "--quiet=1"}, want: true},
 		{name: "quiet false", args: []string{"al", "--quiet=false"}, want: false},
 		{name: "quiet zero", args: []string{"al", "--quiet=0"}, want: false},

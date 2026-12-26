@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/quietflag"
 	"github.com/conn-castle/agent-layer/internal/skillmigration"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
@@ -248,7 +249,7 @@ func argsForRequestedVersion(args []string, requested string) []string {
 	if supportsQuietFlag(requested) {
 		return args
 	}
-	return stripQuietFlags(args)
+	return quietflag.Strip(args)
 }
 
 func supportsQuietFlag(rawVersion string) bool {
@@ -265,25 +266,6 @@ func semverAtLeast(versionA string, versionB string) bool {
 		return false
 	}
 	return comparison >= 0
-}
-
-func stripQuietFlags(args []string) []string {
-	if len(args) == 0 {
-		return nil
-	}
-	stripped := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			stripped = append(stripped, args[i:]...)
-			break
-		}
-		if arg == quietFlag || arg == "-q" || strings.HasPrefix(arg, "--quiet=") {
-			continue
-		}
-		stripped = append(stripped, arg)
-	}
-	return stripped
 }
 
 // normalizeCurrentVersion validates the running build version and returns it in X.Y.Z form.

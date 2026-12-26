@@ -63,8 +63,13 @@ func TestAcquireFileLock_LockError(t *testing.T) {
 	path := filepath.Join(tmp, "test.lock")
 
 	expectedErr := fmt.Errorf("lock error")
+	interrupted := false
 	sys := &testSystem{
 		FlockFunc: func(fd int, how int) error {
+			if !interrupted {
+				interrupted = true
+				return unix.EINTR
+			}
 			return expectedErr
 		},
 	}

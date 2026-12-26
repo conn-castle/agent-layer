@@ -20,7 +20,7 @@ var errNotMocked = errors.New("testSystem: method not mocked")
 //   - UserCacheDir, ExecBinary, LookPath: Return errNotMocked (fail-fast). These operations
 //     have side effects or return values that should never come from the real OS
 //     in tests.
-//   - ReadFile, Getenv, Environ, FindAgentLayerRoot: Fall back to RealSystem.
+//   - ReadFile, Getenv, Environ, FindProjectRoots: Fall back to RealSystem.
 //     This enables tests to use t.TempDir() for filesystem fixtures and t.Setenv()
 //     for environment variables without requiring explicit mocks for every call.
 //   - Stat, Chmod, Rename, CreateTemp, FileSync, PlatformStrings: Fall back to
@@ -37,21 +37,20 @@ type testSystem struct {
 	// first and delegate to RealSystem if nil.
 	RealSystem
 
-	UserCacheDirFunc       func() (string, error)
-	ReadFileFunc           func(name string) ([]byte, error)
-	GetenvFunc             func(key string) string
-	EnvironFunc            func() []string
-	ExecBinaryFunc         func(path string, args []string, env []string) error
-	LookPathFunc           func(file string) (string, error)
-	FindAgentLayerRootFunc func(start string) (string, bool, error)
-	FindProjectRootsFunc   func(start string) (root.ProjectRoots, bool, error)
-	StderrFunc             func() io.Writer
-	StatFunc               func(name string) (os.FileInfo, error)
-	RenameFunc             func(oldpath, newpath string) error
-	CreateTempFunc         func(dir, pattern string) (*os.File, error)
-	SleepFunc              func(d time.Duration)
-	HTTPClientFunc         func() *http.Client
-	FlockFunc              func(fd int, how int) error
+	UserCacheDirFunc     func() (string, error)
+	ReadFileFunc         func(name string) ([]byte, error)
+	GetenvFunc           func(key string) string
+	EnvironFunc          func() []string
+	ExecBinaryFunc       func(path string, args []string, env []string) error
+	LookPathFunc         func(file string) (string, error)
+	FindProjectRootsFunc func(start string) (root.ProjectRoots, bool, error)
+	StderrFunc           func() io.Writer
+	StatFunc             func(name string) (os.FileInfo, error)
+	RenameFunc           func(oldpath, newpath string) error
+	CreateTempFunc       func(dir, pattern string) (*os.File, error)
+	SleepFunc            func(d time.Duration)
+	HTTPClientFunc       func() *http.Client
+	FlockFunc            func(fd int, how int) error
 }
 
 func (s *testSystem) UserCacheDir() (string, error) {
@@ -96,23 +95,9 @@ func (s *testSystem) LookPath(file string) (string, error) {
 	return "", fmt.Errorf("%w: LookPath", errNotMocked)
 }
 
-func (s *testSystem) FindAgentLayerRoot(start string) (string, bool, error) {
-	if s.FindAgentLayerRootFunc != nil {
-		return s.FindAgentLayerRootFunc(start)
-	}
-	return s.RealSystem.FindAgentLayerRoot(start)
-}
-
 func (s *testSystem) FindProjectRoots(start string) (root.ProjectRoots, bool, error) {
 	if s.FindProjectRootsFunc != nil {
 		return s.FindProjectRootsFunc(start)
-	}
-	if s.FindAgentLayerRootFunc != nil {
-		rootDir, found, err := s.FindAgentLayerRootFunc(start)
-		if err != nil || !found {
-			return root.ProjectRoots{}, false, err
-		}
-		return root.ProjectRoots{ConfigRoot: rootDir, WorkspaceRoot: rootDir}, true, nil
 	}
 	return s.RealSystem.FindProjectRoots(start)
 }

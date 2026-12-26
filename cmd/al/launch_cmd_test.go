@@ -133,6 +133,7 @@ func TestSplitLaunchArgs(t *testing.T) {
 	}{
 		{name: "quiet flag", args: []string{"--quiet", "--foo"}, wantQuiet: true, wantArgs: []string{"--foo"}},
 		{name: "quiet shorthand", args: []string{"-q", "--foo"}, wantQuiet: true, wantArgs: []string{"--foo"}},
+		{name: "short assignment", args: []string{"-q=true", "--foo"}, wantQuiet: true, wantArgs: []string{"--foo"}},
 		{name: "quiet value true", args: []string{"--quiet=true", "--foo"}, wantQuiet: true, wantArgs: []string{"--foo"}},
 		{name: "quiet value false consumed", args: []string{"--quiet=false", "--foo"}, wantArgs: []string{"--foo"}},
 		{name: "quiet invalid value", args: []string{"--quiet=maybe"}, wantErr: true},
