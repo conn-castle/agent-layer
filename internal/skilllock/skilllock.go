@@ -647,8 +647,7 @@ func (f *File) Marshal() ([]byte, error) {
 	if document.Skills == nil {
 		document.Skills = []Entry{}
 	}
-	label := f.noun() + " lock"
-	if err := validate(&document, label); err != nil {
+	if err := validate(&document, "skill lock"); err != nil {
 		return nil, err
 	}
 	var value any = document
@@ -660,7 +659,7 @@ func (f *File) Marshal() ([]byte, error) {
 	}
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
-		return nil, fmt.Errorf("failed to encode %s: %w", label, err)
+		return nil, fmt.Errorf("failed to encode skill lock: %w", err)
 	}
 	return append(data, '\n'), nil
 }

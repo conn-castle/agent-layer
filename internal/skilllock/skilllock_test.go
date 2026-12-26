@@ -731,6 +731,6 @@ func TestInstructionLockValidationReportsInstructionsField(t *testing.T) {
 	file.Upsert(entry)
 	_, err := file.Marshal()
 	require.ErrorIs(t, err, ErrMalformed)
-	require.ErrorContains(t, err, "instruction lock: instructions[0]: commit is required")
+	require.ErrorContains(t, err, "skill lock: instructions[0]: commit is required")
 	require.NotContains(t, err.Error(), "skills[")
 }

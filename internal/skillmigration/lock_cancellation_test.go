@@ -29,12 +29,12 @@ func TestCheckVersion(t *testing.T) {
 	require.NoError(t, os.Mkdir(paths.BaseDir, 0o700))
 	require.NoError(t, os.WriteFile(paths.ConfigPath, []byte("[[instructions.local]]\nselectors = [\"rules.md\"]\norder = 0\n"), 0o600))
 
-	for _, target := range []string{"dev", " dev ", MinimumCLI, "v1.14.0"} {
+	for _, target := range []string{"", "dev", " dev ", MinimumCLI, "v1.14.0"} {
 		require.NoError(t, CheckVersion(t.Context(), root, target), target)
 		_, err := os.Stat(filepath.Join(paths.BaseDir, "sync.lock"))
 		require.ErrorIs(t, err, os.ErrNotExist, target)
 	}
-	require.ErrorContains(t, CheckVersion(t.Context(), root, ""), "version is required")
+	require.ErrorContains(t, CheckVersion(t.Context(), root, "   "), "version is required")
 	require.ErrorContains(t, CheckVersion(t.Context(), root, "not-a-version"), "must be in the form")
 	require.ErrorContains(t, CheckVersion(t.Context(), root, "0.23.1"), "explicitly ordered instructions")
 }
