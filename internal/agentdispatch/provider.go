@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -975,31 +976,41 @@ type toleratedClaudeDenial struct {
 type claudeDenialTracker struct {
 	yolo            bool
 	expectedSession string
-	// safetyChecks maps each denied tool-use ID to whether every
-	// permission_denied event for it reported a safety check.
-	safetyChecks map[string]bool
+	// safetyChecks maps the tool-use ID of each safety-check denial to its tool name.
+	safetyChecks map[string]string
+	// otherDenied reports a permission_denied event that was not a well-formed
+	// safety check, and otherTool names its tool.
+	otherDenied bool
+	otherTool   string
 }
 
 func (t *claudeDenialTracker) observe(record structuredRecord) {
 	session, _ := firstStringV013(record.Fields, "session_id", jsonSessionIDCamelKey)
-	id, reason := record.Claude.ToolUseID, record.Claude.DecisionReasonType
-	if record.Fields[jsonTypeKey] != claudeSystemEventType || record.Fields["subtype"] != "permission_denied" ||
-		session != t.expectedSession || record.Claude.InvalidReason != "" || strings.TrimSpace(id.Value) == "" {
+	if record.Fields[jsonTypeKey] != claudeSystemEventType || record.Fields["subtype"] != "permission_denied" || session != t.expectedSession {
 		return
 	}
-	previous, seen := t.safetyChecks[id.Value]
-	t.safetyChecks[id.Value] = reason.Valid && reason.Value == claudeSafetyCheckReason && (previous || !seen)
+	claude := record.Claude
+	if claude.InvalidReason != "" || strings.TrimSpace(claude.ToolUseID.Value) == "" || claude.DecisionReasonType.Value != claudeSafetyCheckReason {
+		t.otherDenied, t.otherTool = true, claude.ToolName.Value
+		return
+	}
+	t.safetyChecks[claude.ToolUseID.Value] = claude.ToolName.Value
 }
 
 // reduce returns one progress event per denial when all are tolerated, or a
 // single failure. permission_denials is authoritative and permission_denied
-// events are best-effort, so a denial without a matching event fails.
+// events are best-effort, so a denial without a matching event fails. An event
+// for any other denial also fails, even if the list omits it. A safety check
+// missing from the list does not: Claude does not document whether each
+// result's list covers earlier results in the same stream.
 func (t *claudeDenialTracker) reduce(denials []claudePermissionDenial) (events []providerEvent, tolerated bool) {
 	for _, denial := range denials {
-		if !t.yolo || !denial.ToolUseID.Valid || !t.safetyChecks[denial.ToolUseID.Value] {
-			example := ""
-			if denial.ToolName.Value != "" {
-				example = fmt.Sprintf(" (for example %s)", denial.ToolName.Value)
+		eventTool, matched := t.safetyChecks[denial.ToolUseID.Value]
+		tool := cmp.Or(denial.ToolName.Value, eventTool)
+		if !t.yolo || !matched || t.otherDenied {
+			example := cmp.Or(t.otherTool, tool)
+			if example != "" {
+				example = fmt.Sprintf(" (for example %s)", example)
 			}
 			// The remedy is not always a wider allowlist: a deny rule or managed
 			// policy denies a call whatever approvals.mode says, and Agent Layer
@@ -1009,7 +1020,7 @@ func (t *claudeDenialTracker) reduce(denials []claudePermissionDenial) (events [
 			return []providerEvent{{Kind: eventFailure, Reason: reason}}, false
 		}
 		events = append(events, providerEvent{Kind: eventProgress, Activity: "claude_safety_check_denial_tolerated", ToleratedDenial: &toleratedClaudeDenial{
-			ToolName: denial.ToolName.Value, ToolUseID: denial.ToolUseID.Value, ReasonType: claudeSafetyCheckReason,
+			ToolName: tool, ToolUseID: denial.ToolUseID.Value, ReasonType: claudeSafetyCheckReason,
 		}})
 	}
 	return events, true
@@ -1419,7 +1430,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 	claudeTasks := claudeTaskTracker{outstanding: make(map[string]struct{})}
 	claudeSessionMCP := claudeSessionMCPTracker{expected: expectedSessionMCP}
 	claudeAuthFailure := claudeAuthFailureTracker{expectedSession: expectedSession}
-	claudeDenials := claudeDenialTracker{yolo: claudeYOLO, expectedSession: expectedSession, safetyChecks: make(map[string]bool)}
+	claudeDenials := claudeDenialTracker{yolo: claudeYOLO, expectedSession: expectedSession, safetyChecks: make(map[string]string)}
 	finish := func() error {
 		if agent == AgentMuse && museState.awaitingBackground {
 			return consume(providerEvent{Kind: eventFailure, Reason: "Muse completed without a final answer"})
