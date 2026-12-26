@@ -19,21 +19,30 @@ type InstructionSummary struct {
 	Subject string
 }
 
+// InstructionFallback supplies an already-evaluated source instruction snapshot
+// (or its load error) so callers such as al doctor do not re-read project
+// instruction files or re-acquire the User Config lock when AGENTS.md is absent.
+// Generated AGENTS.md in workspaceRoot still takes precedence when present.
+type InstructionFallback struct {
+	Instructions []config.InstructionFile
+	Err          error
+}
+
 // MeasureInstructionsContext sizes the generated AGENTS.md in workspaceRoot
 // when present, falling back to the ordered instruction sources in configRoot
 // and read-only User Config composition while honoring ctx cancellation.
 func MeasureInstructionsContext(ctx context.Context, configRoot, workspaceRoot string) (int, string, error) {
-	return measureInstructionsWithSnapshot(ctx, configRoot, workspaceRoot, nil)
+	return measureInstructionsWithFallback(ctx, configRoot, workspaceRoot, nil)
 }
 
-func measureInstructionsWithSnapshot(ctx context.Context, configRoot, workspaceRoot string, snapshot *config.ProjectConfig) (int, string, error) {
+func measureInstructionsWithFallback(ctx context.Context, configRoot, workspaceRoot string, fallback *InstructionFallback) (int, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	content, subject, err := getInstructionPayloadForWorkspace(ctx, configRoot, workspaceRoot, snapshot)
+	content, subject, err := getInstructionPayloadForWorkspace(ctx, configRoot, workspaceRoot, fallback)
 	if err != nil {
 		return 0, "", err
 	}
@@ -42,11 +51,11 @@ func measureInstructionsWithSnapshot(ctx context.Context, configRoot, workspaceR
 
 // CheckInstructionsContext measures instructions once and evaluates threshold
 // when non-nil, returning any warnings alongside the measurement summary.
-// When workspaceRoot's generated AGENTS.md is absent and snapshot is non-nil,
-// it reuses snapshot.Instructions instead of re-reading project instruction
-// files and re-acquiring the User Config lock.
-func CheckInstructionsContext(ctx context.Context, configRoot, workspaceRoot string, threshold *int, snapshot *config.ProjectConfig) ([]Warning, InstructionSummary, error) {
-	tokens, subject, err := measureInstructionsWithSnapshot(ctx, configRoot, workspaceRoot, snapshot)
+// When workspaceRoot's generated AGENTS.md is absent and fallback is non-nil,
+// it reuses fallback's composed instructions or load error instead of re-reading
+// project instruction files or re-acquiring the User Config lock.
+func CheckInstructionsContext(ctx context.Context, configRoot, workspaceRoot string, threshold *int, fallback *InstructionFallback) ([]Warning, InstructionSummary, error) {
+	tokens, subject, err := measureInstructionsWithFallback(ctx, configRoot, workspaceRoot, fallback)
 	if err != nil {
 		return nil, InstructionSummary{}, err
 	}
@@ -80,7 +89,7 @@ func checkInstructionThreshold(tokens int, subject string, threshold *int) []War
 	}}
 }
 
-func getInstructionPayloadForWorkspace(ctx context.Context, configRoot, workspaceRoot string, snapshot *config.ProjectConfig) (string, string, error) {
+func getInstructionPayloadForWorkspace(ctx context.Context, configRoot, workspaceRoot string, fallback *InstructionFallback) (string, string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
@@ -95,12 +104,15 @@ func getInstructionPayloadForWorkspace(ctx context.Context, configRoot, workspac
 		return string(content), "AGENTS.md", nil
 	}
 
-	// 2. Reuse the caller's already-loaded, User-Config-composed snapshot when available.
-	if snapshot != nil {
-		return joinInstructionContents(snapshot.Instructions), "local and imported", nil
+	// 2. Reuse the caller's already-evaluated source snapshot (or its error) when provided.
+	if fallback != nil {
+		if fallback.Err != nil {
+			return "", "", fallback.Err
+		}
+		return joinInstructionContents(fallback.Instructions), "local and imported", nil
 	}
 
-	// 3. Without AGENTS.md or a composed snapshot, size the ordered source snapshot as sync does.
+	// 3. Without AGENTS.md or a caller snapshot, size the ordered source snapshot as sync does.
 	cfg, err := config.LoadConfigLenient(config.DefaultPaths(configRoot).ConfigPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", err

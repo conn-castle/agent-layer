@@ -246,6 +246,13 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, Config
 		}
 		partial.Env = config.WithBuiltInEnv(env, workspaceRoot)
 
+		// Best-effort: load project instructions so CheckUserConfig sees project
+		// instruction shadowing and doctor can reuse the result when AGENTS.md is absent.
+		instructions, instructionsErr := config.LoadOrderedInstructionsFS(os.DirFS(configRoot), configRoot, partial.Config.Instructions)
+		if instructionsErr == nil {
+			partial.Instructions = instructions
+		}
+
 		// Best-effort: load skills so CheckSkills does not incorrectly report
 		// "No skills configured" when lenient config fallback is active.
 		paths := config.DefaultPaths(configRoot)
@@ -293,6 +300,7 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, Config
 			LenientFallback: true,
 			EnvAvailable:    envAvailable,
 			SkillsAvailable: skillsAvailable,
+			InstructionsErr: instructionsErr,
 		}
 	}
 
@@ -304,10 +312,9 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, Config
 	results = appendLinkedWorktreeConfigWarnings(results, cfg, configRoot, workspaceRoot)
 	results, skillsAvailable := appendImportedSkills(results, cfg)
 	return results, ConfigLoadStatus{
-		Config:                cfg,
-		EnvAvailable:          true,
-		SkillsAvailable:       skillsAvailable,
-		InstructionsAvailable: true,
+		Config:          cfg,
+		EnvAvailable:    true,
+		SkillsAvailable: skillsAvailable,
 	}
 }
 

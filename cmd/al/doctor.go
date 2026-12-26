@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -83,10 +84,10 @@ func newDoctorCmd() *cobra.Command {
 			cfg := cfgLoad.Config
 
 			// 2b. Check User Config (composes effective user instructions/skills into cfg)
-			userConfigOK := false
+			var userConfigErr error
 			if cfg != nil {
 				var userConfigResults []doctor.Result
-				userConfigResults, userConfigOK = doctor.CheckUserConfig(ctx, cfg)
+				userConfigResults, userConfigErr = doctor.CheckUserConfig(ctx, cfg)
 				report(userConfigResults...)
 				if err := ctx.Err(); err != nil {
 					return err
@@ -173,13 +174,19 @@ func newDoctorCmd() *cobra.Command {
 					_, _ = fmt.Fprintln(out, messages.DoctorWarningSystemHeader)
 				}
 
-				// Instructions check and sizing (single read; reuses composed strict
-				// snapshot when AGENTS.md is absent).
-				var instSnapshot *config.ProjectConfig
-				if cfgLoad.InstructionsAvailable && userConfigOK {
-					instSnapshot = cfg
+				// Instructions check and sizing (single read; reuses already-evaluated
+				// project instructions and User Config results/errors when AGENTS.md is absent).
+				instFallback := &warnings.InstructionFallback{
+					Instructions: cfg.Instructions,
+					Err:          cfgLoad.InstructionsErr,
 				}
-				instWarnings, instSummary, err := checkInstructions(ctx, roots.ConfigRoot, roots.WorkspaceRoot, cfg.Config.Warnings.InstructionTokenThreshold, instSnapshot)
+				if instFallback.Err == nil && userConfigErr != nil {
+					var pathErr *config.UserConfigPathError
+					if !errors.As(userConfigErr, &pathErr) || !pathErr.UnresolvedDir {
+						instFallback.Err = userConfigErr
+					}
+				}
+				instWarnings, instSummary, err := checkInstructions(ctx, roots.ConfigRoot, roots.WorkspaceRoot, cfg.Config.Warnings.InstructionTokenThreshold, instFallback)
 				if err := ctx.Err(); err != nil {
 					return err
 				}

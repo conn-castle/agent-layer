@@ -193,7 +193,7 @@ func TestCheckConfig(t *testing.T) {
 
 	// Missing config
 	results, load := CheckConfig(tmpDir)
-	if load.Config != nil || load.EnvAvailable || load.SkillsAvailable || load.InstructionsAvailable {
+	if load.Config != nil || load.EnvAvailable || load.SkillsAvailable || load.InstructionsErr != nil {
 		t.Errorf("Expected empty load status for missing file, got %+v", load)
 	}
 	if len(results) != 1 || results[0].Status != StatusFail {
@@ -261,7 +261,7 @@ enabled = false
 	}
 
 	results, load = CheckConfig(tmpDir)
-	if load.Config == nil || load.LenientFallback || !load.EnvAvailable || !load.SkillsAvailable || !load.InstructionsAvailable {
+	if load.Config == nil || load.LenientFallback || !load.EnvAvailable || !load.SkillsAvailable || load.InstructionsErr != nil {
 		t.Errorf("Expected valid config load status, got %+v", load)
 	}
 	if len(results) != 1 || results[0].Status != StatusOK {
@@ -451,9 +451,9 @@ func TestCheckUserConfig(t *testing.T) {
 			t.Setenv(config.EnvXDGConfigHome, tc.xdg)
 			t.Setenv(config.EnvNoUserConfig, tc.noUser)
 			t.Setenv(config.EnvBenchmarkWorkspace, tc.benchWS)
-			results, ok := CheckUserConfig(t.Context(), makeProj(tc.uc))
-			if wantOK := tc.wantStatus != StatusFail; ok != wantOK {
-				t.Fatalf("ok = %v, want %v (results=%+v)", ok, wantOK, results)
+			results, userErr := CheckUserConfig(t.Context(), makeProj(tc.uc))
+			if wantErr := tc.wantStatus == StatusFail; (userErr != nil) != wantErr {
+				t.Fatalf("err = %v, wantErr=%v (results=%+v)", userErr, wantErr, results)
 			}
 			var msgs []string
 			warns := 0
@@ -492,8 +492,8 @@ func TestCheckUserConfig(t *testing.T) {
 	if err := projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, activeDir, func() error {
 		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 		defer cancel()
-		if results, ok := CheckUserConfig(ctx, makeProj(config.UserConfigSettings{})); ok || len(results) != 0 {
-			t.Fatalf("expected (nil, false) on canceled ctx, got (%+v, %v)", results, ok)
+		if results, err := CheckUserConfig(ctx, makeProj(config.UserConfigSettings{})); !errors.Is(err, context.DeadlineExceeded) || len(results) != 0 {
+			t.Fatalf("expected (nil, context.DeadlineExceeded) on canceled ctx, got (%+v, %v)", results, err)
 		}
 		return nil
 	}); err != nil {

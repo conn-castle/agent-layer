@@ -2,6 +2,7 @@ package warnings
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -212,18 +213,22 @@ order = 0
 		_, _, err := MeasureInstructionsContext(ctx, tmpDir, tmpDir)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 
-		// Providing an already-composed snapshot reuses it without re-acquiring the User Config lock.
+		// Providing an already-composed fallback (or its error) reuses it without re-acquiring the User Config lock.
 		snapCtx, snapCancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 		defer snapCancel()
-		snap := &config.ProjectConfig{Instructions: []config.InstructionFile{{Content: "snap user"}, {Content: "snap project"}}}
+		snap := &InstructionFallback{Instructions: []config.InstructionFile{{Content: "snap user"}, {Content: "snap project"}}}
 		_, summary, err := CheckInstructionsContext(snapCtx, tmpDir, tmpDir, nil, snap)
 		require.NoError(t, err)
 		assert.Equal(t, "local and imported", summary.Subject)
 		assert.Equal(t, EstimateTokens("snap user\n\nsnap project"), summary.Tokens)
 
-		// Generated AGENTS.md still takes precedence over snapshot when present.
+		cachedErr := errors.New("cached user config failure")
+		_, _, err = CheckInstructionsContext(snapCtx, tmpDir, tmpDir, nil, &InstructionFallback{Err: cachedErr})
+		require.ErrorIs(t, err, cachedErr)
+
+		// Generated AGENTS.md still takes precedence over fallback (including fallback errors) when present.
 		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "AGENTS.md"), []byte("generated agents"), 0o600))
-		_, summary, err = CheckInstructionsContext(snapCtx, tmpDir, tmpDir, nil, snap)
+		_, summary, err = CheckInstructionsContext(snapCtx, tmpDir, tmpDir, nil, &InstructionFallback{Err: cachedErr})
 		require.NoError(t, err)
 		assert.Equal(t, "AGENTS.md", summary.Subject)
 		assert.Equal(t, EstimateTokens("generated agents"), summary.Tokens)

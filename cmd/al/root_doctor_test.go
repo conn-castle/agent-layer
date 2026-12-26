@@ -118,7 +118,7 @@ func TestDoctorCommand_UpdateSkippedNoNetwork(t *testing.T) {
 		checkInstructions = origInstructions
 		checkMCPServers = origMCP
 	})
-	checkInstructions = func(context.Context, string, string, *int, *config.ProjectConfig) ([]warnings.Warning, warnings.InstructionSummary, error) {
+	checkInstructions = func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		return nil, warnings.InstructionSummary{}, nil
 	}
 	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
@@ -148,7 +148,7 @@ func TestDoctorCommand_UpdateCheckRateLimitedIsMinimized(t *testing.T) {
 		checkInstructions = origInstructions
 		checkMCPServers = origMCP
 	})
-	checkInstructions = func(context.Context, string, string, *int, *config.ProjectConfig) ([]warnings.Warning, warnings.InstructionSummary, error) {
+	checkInstructions = func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		return nil, warnings.InstructionSummary{}, nil
 	}
 	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
@@ -204,7 +204,7 @@ func TestDoctorCommand_ConfigErrorSkipsWarningSystem(t *testing.T) {
 		checkInstructions = origInstructions
 		checkMCPServers = origMCP
 	})
-	checkInstructions = func(context.Context, string, string, *int, *config.ProjectConfig) ([]warnings.Warning, warnings.InstructionSummary, error) {
+	checkInstructions = func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		calledInstructions = true
 		return nil, warnings.InstructionSummary{}, nil
 	}
@@ -439,7 +439,7 @@ func TestDoctorCommand_MCPWarningFails(t *testing.T) {
 		checkMCPServers = origMCP
 	})
 
-	checkInstructions = func(context.Context, string, string, *int, *config.ProjectConfig) ([]warnings.Warning, warnings.InstructionSummary, error) {
+	checkInstructions = func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		return nil, warnings.InstructionSummary{}, nil
 	}
 	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
@@ -844,7 +844,7 @@ func TestDoctorCommand_SizeSummaryAlwaysPrinted(t *testing.T) {
 				checkPolicy = origPolicy
 			})
 			instructionCalls := 0
-			checkInstructions = func(context.Context, string, string, *int, *config.ProjectConfig) ([]warnings.Warning, warnings.InstructionSummary, error) {
+			checkInstructions = func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
 				instructionCalls++
 				return nil, warnings.InstructionSummary{Tokens: 1234, Subject: "AGENTS.md"}, nil
 			}
@@ -1030,46 +1030,70 @@ func TestDoctorCommand_UserConfigReadOnlyAndCancellation(t *testing.T) {
 	xdg := t.TempDir()
 	userDir := filepath.Join(xdg, "agent-layer")
 	require.NoError(t, os.MkdirAll(filepath.Join(userDir, "instructions"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"u.md\"]\norder = 0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"u.md\"]\norder = 0\n[[instructions.local]]\nselectors = [\"00_rules.md\"]\norder = 10\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "u.md"), []byte("user rules\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "00_rules.md"), []byte(strings.Repeat("shadowed ", 500)), 0o600))
 	t.Setenv(config.EnvXDGConfigHome, xdg)
 	t.Setenv(config.EnvNoUserConfig, "")
 
 	testutil.WithWorkingDir(t, root, func() {
-		// Strict load with AGENTS.md absent reuses the composed snapshot instead of re-reading sources or User Config.
 		origModels := checkModels
 		t.Cleanup(func() { checkModels = origModels })
+		cfgPath := config.DefaultPaths(root).ConfigPath
+		strictCfg, err := os.ReadFile(cfgPath) // #nosec G304 -- test repo.
+		require.NoError(t, err)
+		wantTokens := warnings.EstimateTokens("user rules\n\n\nbase")
+
+		// Both strict and lenient loads reuse the composed snapshot (with project-wins shadowing)
+		// instead of re-reading project instructions or User Config when AGENTS.md is absent.
+		for _, tc := range []struct {
+			name    string
+			cfg     []byte
+			wantErr bool
+		}{
+			{name: "strict", cfg: strictCfg, wantErr: false},
+			{name: "lenient", cfg: append([]byte("unknown_lenient_key = true\n"), strictCfg...), wantErr: true},
+		} {
+			require.NoError(t, os.WriteFile(cfgPath, tc.cfg, 0o600)) // #nosec G703 -- test repo.
+			require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "u.md"), []byte("user rules\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "instructions", "00_rules.md"), []byte("base"), 0o600))
+			checkModels = func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result {
+				// Overwrite sources after CheckConfig/CheckUserConfig; a second read would inflate tokens.
+				_ = os.WriteFile(filepath.Join(userDir, "instructions", "u.md"), []byte(strings.Repeat("x", 8000)), 0o600)
+				_ = os.WriteFile(filepath.Join(root, ".agent-layer", "instructions", "00_rules.md"), []byte(strings.Repeat("y", 8000)), 0o600)
+				return nil
+			}
+			var out bytes.Buffer
+			cmd := newDoctorCmd()
+			cmd.SetOut(&out)
+			err := cmd.RunE(cmd, nil)
+			if tc.wantErr {
+				require.Error(t, err, tc.name)
+			} else {
+				require.NoError(t, err, tc.name+": "+out.String())
+			}
+			require.NoFileExists(t, projectlock.DirPath(userDir))
+			require.Contains(t, out.String(), fmt.Sprintf("Instructions (local and imported): %d tokens", wantTokens), tc.name)
+			require.Contains(t, out.String(), `User instruction "00_rules.md" is shadowed`, tc.name)
+		}
+		require.NoError(t, os.WriteFile(cfgPath, strictCfg, 0o600)) // #nosec G703 -- restore strict test repo.
+
+		// Failed User Config check reuses its error without re-reading User Config when AGENTS.md is absent.
+		staging := filepath.Join(userDir, "skills-imported", ".staging")
+		require.NoError(t, os.MkdirAll(staging, 0o700))
 		checkModels = func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result {
-			// Overwrite sources after CheckConfig/CheckUserConfig; a duplicate read would inflate tokens.
-			_ = os.WriteFile(filepath.Join(userDir, "instructions", "u.md"), []byte(strings.Repeat("x", 8000)), 0o600)
-			_ = os.WriteFile(filepath.Join(root, ".agent-layer", "instructions", "00_rules.md"), []byte(strings.Repeat("y", 8000)), 0o600)
+			// Clear staging after CheckUserConfig; a second User Config read would erroneously succeed.
+			_ = os.RemoveAll(staging)
 			return nil
 		}
 		var out bytes.Buffer
 		cmd := newDoctorCmd()
 		cmd.SetOut(&out)
-		require.NoError(t, cmd.RunE(cmd, nil))
-		require.NoFileExists(t, projectlock.DirPath(userDir))
-		wantTokens := warnings.EstimateTokens("user rules\n\n\nbase")
-		require.Contains(t, out.String(), fmt.Sprintf("Instructions (local and imported): %d tokens", wantTokens))
-
-		// Lenient load (unknown key) still sizes disk sources when AGENTS.md is absent.
-		cfgPath := config.DefaultPaths(root).ConfigPath
-		raw, err := os.ReadFile(cfgPath) // #nosec G304 -- test repo.
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(cfgPath, append([]byte("unknown_lenient_key = true\n"), raw...), 0o600)) // #nosec G703 -- test repo.
-		checkModels = func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result {
-			return nil
-		}
-		out.Reset()
-		cmd = newDoctorCmd()
-		cmd.SetOut(&out)
 		require.Error(t, cmd.RunE(cmd, nil))
 		require.NoFileExists(t, projectlock.DirPath(userDir))
-		wantLenient := warnings.EstimateTokens(strings.Repeat("x", 8000) + "\n\n" + strings.Repeat("y", 8000))
-		require.Contains(t, out.String(), fmt.Sprintf("Instructions (local and imported): %d tokens", wantLenient))
-		require.NoError(t, os.WriteFile(cfgPath, raw, 0o600)) // #nosec G703 -- restore strict test repo.
+		require.Contains(t, out.String(), "Instructions: size unavailable (unfinished User Config import transaction")
 
+		checkModels = origModels
 		require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, userDir, func() error {
 			ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 			defer cancel()
