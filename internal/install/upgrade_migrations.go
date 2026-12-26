@@ -650,8 +650,8 @@ func (inst *installer) executeConfigSetDefaultMigration(op upgradeMigrationOpera
 }
 
 // mutateMigrationConfig applies mutate to the decoded config.toml map and
-// writes the result back when mutate reports a change. A missing config file
-// is a no-op and mutate is not called.
+// writes the result back with the file's existing permissions when mutate
+// reports a change. A missing config file is a no-op and mutate is not called.
 // NOTE: The write uses tomlv2.Marshal which does not preserve user comments
 // or key ordering. This destructive formatting is currently intentional to ensure
 // deterministic migration output.
@@ -682,7 +682,11 @@ func (inst *installer) mutateMigrationConfig(mutate func(cfg map[string]any) (bo
 	if len(encoded) == 0 || encoded[len(encoded)-1] != '\n' {
 		encoded = append(encoded, '\n')
 	}
-	if writeErr := inst.sys.WriteFileAtomic(cfgPath, encoded, 0o644); writeErr != nil {
+	info, err := inst.sys.Stat(cfgPath)
+	if err != nil {
+		return false, fmt.Errorf(messages.InstallFailedStatFmt, cfgPath, err)
+	}
+	if writeErr := inst.sys.WriteFileAtomic(cfgPath, encoded, info.Mode().Perm()); writeErr != nil {
 		return false, fmt.Errorf(messages.InstallFailedWriteFmt, cfgPath, writeErr)
 	}
 	return true, nil

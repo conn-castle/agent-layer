@@ -10,16 +10,18 @@ import (
 
 func TestGrokUpgradePreservesRepoLocalHome(t *testing.T) {
 	for _, tc := range []struct {
-		name, pin, setting string
-		want               bool
+		name, pin, grok string
+		want            any
 	}{
-		{name: "existing repo keeps local home", pin: "1.13.1", want: true},
-		{name: "unknown source keeps local home", want: true},
-		{name: "explicit choice is preserved", pin: "1.13.1", setting: "local_config_dir = false\n"},
+		{name: "existing repo keeps local home", pin: "1.13.1", grok: "enabled = true\n", want: true},
+		{name: "disabled Grok keeps local home", pin: "1.13.1", grok: "enabled = false\n", want: true},
+		{name: "unknown source keeps local home", grok: "enabled = true\n", want: true},
+		{name: "explicit choice is preserved", pin: "1.13.1", grok: "enabled = true\nlocal_config_dir = false\n", want: false},
+		{name: "new repo keeps shared default", pin: "1.14.0", grok: "enabled = true\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			path := writeMigrationConfigForTest(t, root, "[agents.grok]\nenabled = true\n"+tc.setting)
+			path := writeMigrationConfigForTest(t, root, "[agents.grok]\n"+tc.grok)
 			if tc.pin != "" {
 				writePinForTest(t, root, tc.pin)
 			}
@@ -35,8 +37,19 @@ func TestGrokUpgradePreservesRepoLocalHome(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := cfg.Agents.Grok.LocalConfigDir; got == nil || *got != tc.want {
+			var got any
+			if value := cfg.Agents.Grok.LocalConfigDir; value != nil {
+				got = *value
+			}
+			if got != tc.want {
 				t.Fatalf("local_config_dir = %v, want %v", got, tc.want)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0o600 {
+				t.Fatalf("config mode = %o, want 600", info.Mode().Perm())
 			}
 		})
 	}
