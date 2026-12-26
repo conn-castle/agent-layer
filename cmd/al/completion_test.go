@@ -193,13 +193,14 @@ func TestXdgDataHomeFallback(t *testing.T) {
 }
 
 func TestXdgConfigHomeFallback(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", "")
-	got, err := xdgConfigHome()
-	if err != nil {
-		t.Fatalf("xdgConfigHome error: %v", err)
-	}
-	if !strings.Contains(got, ".config") {
-		t.Errorf("expected fallback path to contain .config, got %s", got)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, xdg := range []string{"", "relative"} {
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		got, err := xdgConfigHome()
+		if err != nil || got != filepath.Join(home, ".config") {
+			t.Errorf("XDG_CONFIG_HOME=%q: got %q, %v", xdg, got, err)
+		}
 	}
 }
 

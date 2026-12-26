@@ -65,7 +65,8 @@ func lockFile(ctx context.Context, sys System, file *os.File, waitTimeout time.D
 		if err == nil {
 			return nil
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+		interrupted := errors.Is(err, unix.EINTR)
+		if !interrupted && !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
@@ -74,7 +75,9 @@ func lockFile(ctx context.Context, sys System, file *os.File, waitTimeout time.D
 		if time.Now().After(deadline) {
 			return fmt.Errorf(messages.DispatchLockTimeoutFmt, waitTimeout)
 		}
-		sys.Sleep(lockPollEvery)
+		if !interrupted {
+			sys.Sleep(lockPollEvery)
+		}
 	}
 }
 

@@ -12,9 +12,6 @@ const (
 	noSyncFlag      = "--no-sync"
 	noSyncPrefix    = "--no-sync="
 
-	flagQuiet            = "--quiet"
-	flagQuietShort       = "-q"
-	flagQuietPrefix      = "--quiet="
 	flagUserConfig       = "--user-config"
 	flagUserConfigPrefix = "--user-config="
 )
