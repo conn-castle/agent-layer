@@ -3,6 +3,13 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+- Optional `local_config_dir = true` under `[agents.muse]` stores Muse sessions in `<repo>/.muse-data` for `al muse` and host dispatch, and `al wizard` offers it. The default is `false`. Muse login and settings stay in user storage, and existing sessions are not moved.
+
+### Upgrade notes
+- Scripted `al wizard --answers` files that enable Muse must include the new `confirm` key `"Store Muse sessions in this repo? (login and settings stay shared)"`.
+- Before downgrading, remove `local_config_dir` from `[agents.muse]` in `.agent-layer/config.toml`. Older versions reject unknown keys.
+
 ## v1.13.1 - 2026-12-26
 
 ### Changed

@@ -89,7 +89,7 @@ Grok uses the repo-local `.grok-config/` directory as `GROK_HOME` for `al grok`,
 
 When Grok is disabled, `al vscode` clears only inherited `GROK_HOME` values selecting this repo’s home, including shorthand fallback from subfolders, and makes other relative overrides absolute.
 
-Muse uses native user storage; Agent Layer leaves `HOME` and XDG variables unchanged. If upgrading from repo-local Muse storage, sign in with `muse login` if native storage is not authenticated. Historical `.muse-config/` and `.muse-data/` are retained, but sessions are not migrated. Start a new dispatch if an old Muse session cannot be resumed. Project MCP is generated in private, gitignored `.mcp.json`, shared with Claude.
+Muse uses native user storage; Agent Layer leaves `HOME` and XDG variables unchanged. If upgrading from repo-local Muse storage, sign in with `muse login` if native storage is not authenticated. Historical `.muse-config/` and `.muse-data/` are retained, but sessions are not migrated. `[agents.muse] local_config_dir = true` selects sessions in `.muse-data/`, including historical ones; changing it hides sessions stored in the other location until you change it back. Start a new dispatch if an old Muse session cannot be resumed. Project MCP is generated in private, gitignored `.mcp.json`, shared with Claude.
 
 If sync reports that an MCP server in the generated root `.mcp.json` excludes VS Code, `agents.vscode.enabled` is true and the server is selected for Claude (with `claude` or `claude_vscode` enabled) or Muse (with Muse enabled), so VS Code's root-file importer cannot enforce its `clients` filter. Add `vscode` to that server's `clients` (or omit the list to share with all clients), or disable every enabled Muse, Claude, or Claude VS Code integration selecting the server.
 
@@ -102,7 +102,7 @@ The credential-bearing `.grok-config/` home must be a real directory rather than
 Agent Layer owns the project `.grok/config.toml` it generates. If that path already contains a user-owned file, sync refuses to overwrite it. Move project plugin settings under `[agents.grok.agent_specific.plugins]` in `.agent-layer/config.toml`; put Grok's user-level UI, memory, model, and terminal settings in `.grok-config/config.toml`. Then move the conflicting `.grok/config.toml` aside and run `al sync` again. Agent Layer also rejects a symlink or special file at `.grok/config.toml` instead of writing through it.
 
 :::caution
-`.codex/config.toml` and `.agy/antigravity-cli/settings.json` contain shared native state patched by `al sync`. Historical `.muse-config/` and `.muse-data/` may also contain native settings, credentials, and non-reproducible sessions. Treat these paths as private and keep them gitignored. Agent Layer-managed MCP output remains safe to regenerate.
+`.codex/config.toml` and `.agy/antigravity-cli/settings.json` contain shared native state patched by `al sync`. `.muse-data/` and a historical `.muse-config/` may also contain native settings, credentials, and non-reproducible sessions. Treat these paths as private and keep them gitignored. Agent Layer-managed MCP output remains safe to regenerate.
 :::
 
 ### "gitignore block must not include managed markers or template hash"

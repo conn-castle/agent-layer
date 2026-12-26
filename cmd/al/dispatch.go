@@ -136,7 +136,7 @@ func rootedMCPWorkspace(configRoot, fallbackWorkspace, fallbackWorkDir string, f
 
 func isSharedProviderHomeDir(configRoot, dir string) bool {
 	canonicalDir := clients.ResolvePath(dir)
-	for _, homeName := range []string{".agy", ".codex", ".grok-config", ".claude-config"} {
+	for _, homeName := range []string{".agy", ".codex", ".grok-config", ".claude-config", ".muse-data"} {
 		homePath := clients.ResolvePath(filepath.Join(configRoot, homeName))
 		rel, err := filepath.Rel(homePath, canonicalDir)
 		if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))) {

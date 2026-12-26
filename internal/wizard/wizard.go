@@ -261,6 +261,9 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 	if cfg.Config.Agents.Codex.LocalConfigDir != nil {
 		choices.CodexLocalConfigDir = *cfg.Config.Agents.Codex.LocalConfigDir
 	}
+	if cfg.Config.Agents.Muse.LocalConfigDir != nil {
+		choices.MuseLocalConfigDir = *cfg.Config.Agents.Muse.LocalConfigDir
+	}
 	choices.CodexApps = readCodexFeatureValueOr(cfg.Config.Agents.Codex.AgentSpecific, config.CodexFeatureAppsKey, codexFeatureDefaultApps)
 	choices.CodexPlugins = readCodexFeatureValueOr(cfg.Config.Agents.Codex.AgentSpecific, config.PluginsKey, codexFeatureDefaultPlugins)
 	choices.CodexDisableBrowser = readCodexBrowserDisabled(cfg.Config.Agents.Codex.AgentSpecific)
@@ -610,6 +613,10 @@ func promptEnabledAgents(ui UI, choices *Choices) error {
 		choices.GrokDisableMemory = false
 		choices.GrokDisableMemoryTouched = false
 	}
+	if !choices.EnabledAgents[AgentMuse] {
+		choices.MuseLocalConfigDir = false
+		choices.MuseLocalConfigDirTouched = false
+	}
 	return nil
 }
 
@@ -759,6 +766,12 @@ func promptModels(ui UI, choices *Choices) error {
 		if err := promptAgentModel(ui, choices, AgentMuse); err != nil {
 			return err
 		}
+		museLocalConfigDir := choices.MuseLocalConfigDir
+		if err := ui.Confirm(messages.WizardMuseLocalConfigDirPrompt, &museLocalConfigDir); err != nil {
+			return err
+		}
+		choices.MuseLocalConfigDir = museLocalConfigDir
+		choices.MuseLocalConfigDirTouched = true
 	}
 
 	return nil

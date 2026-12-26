@@ -313,7 +313,7 @@ func TestMuseFirstPromptRootHookStoresRetainedSessionWithDevelopmentCommand(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(argv, []string{commandEnv, envRecoveryGeneration + "=" + launchGeneration(os.Getpid(), start), EnvDevBypass + "=1", EnvDevExecutable + "=" + canonicalDev, canonicalDev, providerMuse, resumeVerb, "retained-muse-id"}) {
+	if !slices.Equal(argv, []string{commandEnv, "-u", "MUSE_SESSIONS_DIR", commandEnv, envRecoveryGeneration + "=" + launchGeneration(os.Getpid(), start), EnvDevBypass + "=1", EnvDevExecutable + "=" + canonicalDev, canonicalDev, providerMuse, resumeVerb, "retained-muse-id"}) {
 		t.Fatalf("retained Muse development argv = %#v", argv)
 	}
 }
@@ -394,7 +394,7 @@ func TestMuseCurrentLaunchDoesNotTrustIdenticalResumeFromEarlierLaunch(t *testin
 	if len(reports) != 2 {
 		t.Fatalf("reports = %d, want stale rejection then fresh current-launch registration", len(reports))
 	}
-	want := []string{commandEnv, envRecoveryGeneration + "=" + launchGeneration(os.Getpid(), start), "al", providerMuse, resumeVerb, "retained-muse-id"}
+	want := []string{commandEnv, "-u", "MUSE_SESSIONS_DIR", commandEnv, envRecoveryGeneration + "=" + launchGeneration(os.Getpid(), start), "al", providerMuse, resumeVerb, "retained-muse-id"}
 	var previousSequence float64
 	for index := range 2 {
 		params := (<-reports)["params"].(map[string]any)
@@ -833,7 +833,7 @@ func TestReleaseLaunchRecordIgnoresAmbientDevelopmentHookEnvironment(t *testing.
 	}
 	waitFakeHerdR(t, done)
 	argv := interfaceStrings((<-reports)["params"].(map[string]any)["resume_argv"])
-	want := []string{commandEnv, envRecoveryGeneration + "=" + launchGeneration(os.Getpid(), start), "al", providerMuse, resumeVerb, "release-id"}
+	want := []string{commandEnv, "-u", "MUSE_SESSIONS_DIR", commandEnv, envRecoveryGeneration + "=" + launchGeneration(os.Getpid(), start), "al", providerMuse, resumeVerb, "release-id"}
 	if !slices.Equal(argv, want) {
 		t.Fatalf("release record inherited ambient identity or generation: %#v", argv)
 	}
@@ -883,7 +883,8 @@ func TestHandleForRootStoresAndExecutesLaunchIdentity(t *testing.T) {
 		{"Claude unset home", providerClaude, `{"hook_event_name":"SessionStart","session_id":"native-id"}`, true, []string{"al", "claude", "--resume", "native-id"}},
 		{"Codex selected home", providerCodex, `{"hook_event_name":"SessionStart","session_id":"01a1138f-7df0-7fa0-94ae-820334783a29"}`, false, []string{"al", "codex", "resume", "01a1138f-7df0-7fa0-94ae-820334783a29"}},
 		{"Grok selected home", providerGrok, `{"hookEventName":"SessionStart","sessionId":"native-id"}`, false, []string{"al", "grok", "--resume", "native-id"}},
-		{"Muse generation", providerMuse, `{"hook_event_name":"SessionStart","session_id":"native-id"}`, false, []string{"al", "muse", "resume", "native-id"}},
+		{"Muse selected home", providerMuse, `{"hook_event_name":"SessionStart","session_id":"native-id"}`, false, []string{"al", "muse", "resume", "native-id"}},
+		{"Muse unset home", providerMuse, `{"hook_event_name":"SessionStart","session_id":"native-id"}`, true, []string{"al", "muse", "resume", "native-id"}},
 		{"Agy identity", providerAgy, `{"conversationId":"native-id"}`, false, []string{"al", "agy", "--conversation", "native-id"}},
 	}
 	for _, tc := range cases {
@@ -937,19 +938,10 @@ func TestHandleForRootStoresAndExecutesLaunchIdentity(t *testing.T) {
 				params := (<-reports)["params"].(map[string]any)
 				argv := interfaceStrings(params[requestResumeArgvKey])
 				want := slices.Clone(tc.want)
-				wantEnv := map[string]string{"CODEX_HOME": "conflicting-codex", "CLAUDE_CONFIG_DIR": "conflicting-claude", "GROK_HOME": "conflicting-grok", envRecoveryGeneration: "<unset>", EnvDevBypass: "<unset>"}
+				wantEnv := map[string]string{"CODEX_HOME": "conflicting-codex", "CLAUDE_CONFIG_DIR": "conflicting-claude", "GROK_HOME": "conflicting-grok", "MUSE_SESSIONS_DIR": "conflicting-muse", envRecoveryGeneration: "<unset>", EnvDevBypass: "<unset>"}
 				if dev {
 					want = append([]string{commandEnv, EnvDevBypass + "=1", EnvDevExecutable + "=" + canonicalDev, canonicalDev}, want[1:]...)
 					wantEnv[EnvDevBypass] = "1"
-				}
-				if key != "" {
-					if tc.unset {
-						want = append([]string{commandEnv, "-u", key}, want...)
-						wantEnv[key] = "<unset>"
-					} else {
-						want = append([]string{commandEnv, key + "=" + home}, want...)
-						wantEnv[key] = home
-					}
 				}
 				if tc.provider == providerMuse {
 					_, start, err := processLineage(os.Getpid())
@@ -962,6 +954,15 @@ func TestHandleForRootStoresAndExecutesLaunchIdentity(t *testing.T) {
 						want = append([]string{commandEnv, envRecoveryGeneration + "=" + generation}, want[1:]...)
 					} else {
 						want = append([]string{commandEnv, envRecoveryGeneration + "=" + generation}, want...)
+					}
+				}
+				if key != "" {
+					if tc.unset {
+						want = append([]string{commandEnv, "-u", key}, want...)
+						wantEnv[key] = "<unset>"
+					} else {
+						want = append([]string{commandEnv, key + "=" + home}, want...)
+						wantEnv[key] = home
 					}
 				}
 				if !slices.Equal(argv, want) {

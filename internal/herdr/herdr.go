@@ -168,12 +168,12 @@ func HandleForRoot(provider, root string, in io.Reader, out, errOut io.Writer, e
 	if err != nil {
 		return fmt.Errorf("build %s HerdR resume command: %w", provider, err)
 	}
-	argv = withLaunchHome(argv, launch)
 	if provider == providerMuse && root != "" {
 		// Do not trust an inbound value: the current, validated launch record
 		// is the only authority for this inert resume-command annotation.
 		argv = withRecoveryGeneration(argv, launchGeneration(launch.PID, launch.ProcessStart))
 	}
+	argv = withLaunchHome(argv, launch)
 	// Native Muse does not emit SessionStart when opening a retained native
 	// conversation in a new pane. Its documented first prompt event carries
 	// the real session ID. The generation above makes a command from an
@@ -441,6 +441,8 @@ func providerHomeKey(provider string) string {
 		return "CLAUDE_CONFIG_DIR"
 	case providerGrok:
 		return "GROK_HOME"
+	case providerMuse:
+		return "MUSE_SESSIONS_DIR"
 	default:
 		return ""
 	}

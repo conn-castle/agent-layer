@@ -64,7 +64,7 @@ When you run `al sync` or `al <client>`, Agent Layer generates client-specific c
 - `.github/copilot-instructions.md`
 - repo-local VS Code launchers under `.agent-layer/` when VS Code is enabled (for example `open-vscode.command`, `open-vscode.sh`, and `open-vscode.app/`)
 
-Generated outputs are safe to delete and regenerate, except for shared native state. `al sync` patches `.codex/config.toml` and `.agy/antigravity-cli/settings.json` in place while preserving native values it does not manage. Historical Muse settings and credentials under `.muse-config/`, and sessions under `.muse-data/`, are also not reproducible. Keep these paths gitignored, but preserve them during cleanup.
+Generated outputs are safe to delete and regenerate, except for shared native state. `al sync` patches `.codex/config.toml` and `.agy/antigravity-cli/settings.json` in place while preserving native values it does not manage. Muse sessions under `.muse-data/`, and historical Muse settings and credentials under `.muse-config/`, are also not reproducible. Keep these paths gitignored, but preserve them during cleanup.
 
 This split is deliberate. You can wipe generated files and rebuild them when something feels off, without losing the `.agent-layer/` files you maintain.
 
@@ -133,17 +133,20 @@ On macOS, Claude Code keys its Keychain entry to `CLAUDE_CONFIG_DIR` and falls b
 
 Enabling Codex home isolation means auth, sessions, logs, and other Codex runtime state are scoped to the repository. Enabling Claude isolation scopes settings, caches, and `/login` credentials to the repository; other authentication methods may use external credential sources.
 
-Codex and Claude isolation are opt-in (default `false`) because always-on isolation duplicates config and runtime state in every existing repo. Teams that want per-repo state can enable it per repo; teams that prefer shared global config keep the default.
+Muse supports the same `local_config_dir = true` setting under `[agents.muse]`, but it stores only sessions in the repository. Login and settings stay in Muse's user storage.
+
+Codex, Claude, and Muse isolation are opt-in (default `false`) because always-on isolation duplicates config and runtime state in every existing repo. Teams that want per-repo state can enable it per repo; teams that prefer shared global config keep the default.
 
 ### When to enable it
 
 - You want per-repo Codex auth, sessions, logs, or runtime state
+- You want per-repo Muse sessions
 - You want per-repo Claude settings, caches, and `/login` credential isolation
 - You want different provider defaults or cache state per repository
 
 If none of these apply, the default shared provider config works fine and keeps one shared profile across repositories.
 
-In linked Git worktrees (`git worktree add`), repo-local provider homes (`.claude-config/`, `.codex/`, `.agy/`, `.grok-config/`), `.agent-layer/` configuration, and `.agent-layer/state/` remain anchored to the main checkout so logins and history stay shared while each worktree gets isolated generated workspace files. See [Linked Git worktrees](./reference.mdx#linked-git-worktrees).
+In linked Git worktrees (`git worktree add`), repo-local provider homes (`.claude-config/`, `.codex/`, `.agy/`, `.grok-config/`, `.muse-data/`), `.agent-layer/` configuration, and `.agent-layer/state/` remain anchored to the main checkout so logins and history stay shared while each worktree gets isolated generated workspace files. See [Linked Git worktrees](./reference.mdx#linked-git-worktrees).
 
 ## Approvals and safety
 
