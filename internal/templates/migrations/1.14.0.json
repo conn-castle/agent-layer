@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "target_version": "1.14.0",
+  "min_prior_version": "1.0.0",
+  "operations": [
+    {
+      "id": "set-default-agents-grok-local-config-dir",
+      "kind": "config_set_default",
+      "key": "agents.grok.local_config_dir",
+      "value": true,
+      "rationale": "Agent Layer now sets GROK_HOME=<repo>/.grok-config only when agents.grok.local_config_dir is true. Choose true to keep this repository's existing Grok login, sessions, folder trust, and status line in .grok-config/. Choose false to use the shared ~/.grok home, which needs its own Grok login and folder trust (run grok --trust once in this repository).",
+      "source_agnostic": true
+    }
+  ]
+}
