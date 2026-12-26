@@ -950,7 +950,7 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 	case jsonResultKey:
 		isErr, _ := fields["is_error"].(bool)
 		turnsOK := !claude.NumTurns.Present || (claude.NumTurns.Valid && (claude.NumTurns.Value == "0" || claude.NumTurns.Value == "1"))
-		rejected := t.authFailedSeen && isErr && fields["subtype"] == "success" && len(claude.PermissionDenials) == 0 && turnsOK &&
+		rejected := t.authFailedSeen && isErr && fields["subtype"] == "success" && len(claude.Denials) == 0 && turnsOK &&
 			len(events) == 1 && events[0].Kind == eventFailure
 		if rejected {
 			events[0].preExecutionRejection = true
@@ -969,66 +969,29 @@ type toleratedClaudeDenial struct {
 	ReasonType string
 }
 
-// claudeDenialTracker decides whether a terminal result's denials fail the
-// dispatch. Claude Code's built-in safety check can block one call even under
-// YOLO; Claude sees that as a tool error and can carry on, so it says nothing
-// about misconfigured approvals. Whether Claude did recover is not inferred.
-type claudeDenialTracker struct {
-	yolo            bool
+type claudeReducer struct {
 	expectedSession string
-	// events holds the session's permission_denied events by tool-use ID.
-	events map[string]*claudeDenialEvent
-	// resultSeen reports a successful terminal result.
-	resultSeen bool
+	yolo            bool
+	acceptedResult  bool
+	denials         map[string]*claudeDenialEvent
 }
 
 type claudeDenialEvent struct {
-	tool   string
-	other  bool // Not a well-formed safety check.
-	listed bool // Listed by a terminal result.
+	tool    string
+	blocked bool // A single non-safety denial disqualifies this ID.
+	listed  bool // A previous result may already have listed this call.
 }
 
-func (t *claudeDenialTracker) observe(record structuredRecord) {
-	session, _ := firstStringV013(record.Fields, "session_id", jsonSessionIDCamelKey)
-	if record.Fields[jsonTypeKey] != claudeSystemEventType || record.Fields["subtype"] != "permission_denied" || session != t.expectedSession {
-		return
-	}
-	claude := record.Claude
-	event := t.events[claude.ToolUseID.Value]
-	if event == nil {
-		event = &claudeDenialEvent{tool: claude.ToolName.Value}
-		t.events[claude.ToolUseID.Value] = event
-	}
-	if claude.InvalidReason != "" || strings.TrimSpace(claude.ToolUseID.Value) == "" || claude.DecisionReasonType.Value != claudeSafetyCheckReason {
-		event.other = true
-	}
-}
-
-// reduce returns one progress event per listed denial when all are tolerated,
-// or a single failure. Listed denials and permission_denied events must line up.
-// An event has to be listed only once, because Claude does not document whether
-// each result's list covers earlier results in the same stream.
-func (t *claudeDenialTracker) reduce(denials []claudePermissionDenial) (events []providerEvent, tolerated bool) {
-	t.resultSeen = true
-	for _, denial := range denials {
-		event := t.events[denial.ToolUseID.Value]
-		if !t.yolo || event == nil || event.other {
-			return claudeDenialFailure(denial.ToolName.Value), false
-		}
-		event.listed = true
-		events = append(events, providerEvent{Kind: eventProgress, Activity: "claude_safety_check_denial_tolerated", ToleratedDenial: &toleratedClaudeDenial{
-			ToolName: cmp.Or(denial.ToolName.Value, event.tool), ToolUseID: denial.ToolUseID.Value, ReasonType: claudeSafetyCheckReason,
-		}})
-	}
-	for _, event := range t.events {
-		if event.other || !event.listed {
-			return claudeDenialFailure(event.tool), false
+func (c *claudeReducer) unmatchedDenial() *claudeDenialEvent {
+	for _, denial := range c.denials {
+		if denial.blocked || !denial.listed {
+			return denial
 		}
 	}
-	return events, true
+	return nil
 }
 
-func claudeDenialFailure(tool string) []providerEvent {
+func claudeDenialFailure(tool string) providerEvent {
 	example := ""
 	if tool != "" {
 		example = fmt.Sprintf(" (for example %s)", tool)
@@ -1038,12 +1001,20 @@ func claudeDenialFailure(tool string) []providerEvent {
 	// itself denies AskUserQuestion, so the message points at the effective
 	// permissions rather than prescribing one fix.
 	reason := fmt.Sprintf("Claude denied at least one tool call%s, so the dispatch could not do the requested work. Check the effective Claude permissions before dispatching again: approvals.mode and .agent-layer/commands.allow decide what is allowed, and a deny rule or managed policy overrides both.", example)
-	return []providerEvent{{Kind: eventFailure, Reason: reason}}
+	return providerEvent{Kind: eventFailure, Reason: reason}
 }
 
-func reduceClaudeEvent(expected string, record structuredRecord, denials *claudeDenialTracker) []providerEvent {
-	value := record.Fields
-	denials.observe(record)
+func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEvent {
+	value, claude := record.Fields, record.Claude
+	if id == c.expectedSession && value[jsonTypeKey] == claudeSystemEventType && value["subtype"] == "permission_denied" {
+		key := claude.ToolUseID.Value
+		if c.denials[key] == nil {
+			c.denials[key] = &claudeDenialEvent{tool: claude.ToolName.Value}
+		}
+		if !c.yolo || claude.InvalidReason != "" || strings.TrimSpace(key) == "" || claude.ReasonType.Value != claudeSafetyCheckReason {
+			c.denials[key].blocked = true
+		}
+	}
 	events := make([]providerEvent, 0, 2)
 	if text, ok := claudeTextDeltaV013(value); ok && text != "" {
 		events = append(events, providerEvent{Kind: eventProgress, Activity: textDeltaActivity})
@@ -1061,6 +1032,7 @@ func reduceClaudeEvent(expected string, record structuredRecord, denials *claude
 		}
 		return events
 	}
+	c.acceptedResult = false
 	if claudeResultIsErrorV013(value) {
 		reason, _ := value[jsonResultKey].(string)
 		if reason == "" {
@@ -1068,22 +1040,31 @@ func reduceClaudeEvent(expected string, record structuredRecord, denials *claude
 		}
 		return append(events, providerEvent{Kind: eventFailure, Reason: reason})
 	}
-	// Claude reports a run whose tool calls were all denied as a success, with
-	// is_error false and a fluent final answer. Treating that as completion
-	// hides work that never happened, so only tolerated denials get past here.
-	denialEvents, tolerated := denials.reduce(record.Claude.PermissionDenials)
-	events = append(events, denialEvents...)
-	if !tolerated {
-		return events
+	// Match both ways. Claude can report success even when it denied every call.
+	// Only publish tolerated denials once the whole result checks out.
+	tolerated := events
+	for _, denial := range claude.Denials {
+		match := c.denials[denial.ToolUseID.Value]
+		if match == nil || match.blocked {
+			return append(events, claudeDenialFailure(denial.ToolName.Value))
+		}
+		match.listed = true
+		tolerated = append(tolerated, providerEvent{Kind: eventProgress, Activity: "claude_safety_check_denial_tolerated", ToleratedDenial: &toleratedClaudeDenial{
+			ToolName: cmp.Or(denial.ToolName.Value, match.tool), ToolUseID: denial.ToolUseID.Value, ReasonType: claudeSafetyCheckReason,
+		}})
 	}
-	id, _ := firstStringV013(value, "session_id", jsonSessionIDCamelKey)
-	if id == "" || id != expected {
+	if unmatched := c.unmatchedDenial(); unmatched != nil {
+		return append(events, claudeDenialFailure(unmatched.tool))
+	}
+	events = tolerated
+	if id == "" || id != c.expectedSession {
 		return append(events, providerEvent{Kind: eventFailure, Reason: "Claude terminal result did not return the caller-assigned session ID"})
 	}
 	answer, _ := value[jsonResultKey].(string)
 	if answer == "" {
 		return append(events, providerEvent{Kind: eventFailure, Reason: "Claude terminal result did not contain a final answer"})
 	}
+	c.acceptedResult = true
 	events = append(events, providerEvent{Kind: eventSession, SessionID: id}, providerEvent{Kind: eventAnswer, Answer: answer}, providerEvent{Kind: eventComplete})
 	return events
 }
@@ -1400,7 +1381,7 @@ func readStructuredEventsWithLineage(reader io.Reader, rawWriter io.Writer, agen
 	return readStructuredEventsWithSessionMCP(reader, rawWriter, agent, expectedSession, claudeLineage, false, nil, consume, consumeLineage, recovery...)
 }
 
-func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, agent string, expectedSession string, claudeLineage bool, claudeYOLO bool, expectedSessionMCP []string, consume func(providerEvent) error, consumeLineage func(claudeLineageEvidence) error, recovery ...*museRecoveryBaseline) error {
+func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, agent string, expectedSession string, claudeLineage, claudeYOLO bool, expectedSessionMCP []string, consume func(providerEvent) error, consumeLineage func(claudeLineageEvidence) error, recovery ...*museRecoveryBaseline) error {
 	source := bufio.NewReaderSize(io.TeeReader(reader, rawWriter), structuredJSONBufferBytes)
 	parser := newSelectiveJSONReader()
 	if len(expectedSessionMCP) > 0 {
@@ -1445,7 +1426,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 	claudeTasks := claudeTaskTracker{outstanding: make(map[string]struct{})}
 	claudeSessionMCP := claudeSessionMCPTracker{expected: expectedSessionMCP}
 	claudeAuthFailure := claudeAuthFailureTracker{expectedSession: expectedSession}
-	claudeDenials := claudeDenialTracker{yolo: claudeYOLO, expectedSession: expectedSession, events: make(map[string]*claudeDenialEvent)}
+	claude := claudeReducer{yolo: claudeYOLO, expectedSession: expectedSession, denials: make(map[string]*claudeDenialEvent)}
 	finish := func() error {
 		if agent == AgentMuse && museState.awaitingBackground {
 			return consume(providerEvent{Kind: eventFailure, Reason: "Muse completed without a final answer"})
@@ -1458,13 +1439,9 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 				return consume(providerEvent{Kind: eventFailure, Reason: fmt.Sprintf("Claude completed without confirming startup of required session MCP servers (%s)", strings.Join(claudeSessionMCP.expected, ", "))})
 			}
 		}
-		// No result can list a denial reported since the latest one. A stream
-		// without a result already fails for that reason, which a denial must
-		// not hide.
-		if claudeDenials.resultSeen {
-			if failure, tolerated := claudeDenials.reduce(nil); !tolerated {
-				return consume(failure[0])
-			}
+		// A denial after the last accepted result cannot be listed.
+		if denial := claude.unmatchedDenial(); claude.acceptedResult && denial != nil {
+			return consume(claudeDenialFailure(denial.tool))
 		}
 		if claudeTasks.completionPending {
 			// The stream ended without a later result, so the latest
@@ -1547,7 +1524,7 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 				}
 			}
 			id, _ := firstStringV013(record.Fields, "session_id", jsonSessionIDCamelKey)
-			events = reduceClaudeEvent(expectedSession, record, &claudeDenials)
+			events = claude.reduce(record, id)
 			assistant := id != "" && id == expectedSession && claudeAssistantTurn(record)
 			if assistant && len(events) > 0 {
 				id, _ := firstStringV013(record.Fields, "uuid")

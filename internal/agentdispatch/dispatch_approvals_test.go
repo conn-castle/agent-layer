@@ -44,6 +44,9 @@ func dispatchCommandForMode(t *testing.T, agent string, mode string, dispatchMod
 	if err != nil {
 		t.Fatalf("build %s command: %v", agent, err)
 	}
+	if agent == AgentClaude && command.ClaudeYOLO != (mode == config.ApprovalModeYOLO) {
+		t.Errorf("Claude %s/%s: ClaudeYOLO = %t", mode, dispatchMode, command.ClaudeYOLO)
+	}
 	return command
 }
 
@@ -84,11 +87,7 @@ func TestDispatchGrantsWriteCapabilityOnlyWhenCommandsAreApproved(t *testing.T) 
 				t.Errorf("Codex %s/%s args %q escalated to full access", testCase.mode, dispatchMode, codexArgs)
 			}
 
-			claudeCmd := dispatchCommandForMode(t, AgentClaude, testCase.mode, dispatchMode)
-			if claudeCmd.ClaudeYOLO {
-				t.Errorf("Claude %s/%s was marked as yolo", testCase.mode, dispatchMode)
-			}
-			claudeArgs := strings.Join(claudeCmd.Args, " ")
+			claudeArgs := dispatchArgsForMode(t, AgentClaude, testCase.mode, dispatchMode)
 			wantClaude := "--permission-mode " + testCase.claudePermMode
 			if !strings.Contains(claudeArgs, wantClaude) {
 				t.Errorf("Claude %s/%s args %q omitted %q", testCase.mode, dispatchMode, claudeArgs, wantClaude)
@@ -140,11 +139,7 @@ func TestYOLODispatchKeepsFullBypassWithoutSandboxDowngrade(t *testing.T) {
 			t.Errorf("Codex yolo/%s args %q downgraded the sandbox", dispatchMode, codexArgs)
 		}
 
-		claudeCmd := dispatchCommandForMode(t, AgentClaude, config.ApprovalModeYOLO, dispatchMode)
-		if !claudeCmd.ClaudeYOLO {
-			t.Errorf("Claude yolo/%s was not marked as yolo", dispatchMode)
-		}
-		claudeArgs := strings.Join(claudeCmd.Args, " ")
+		claudeArgs := dispatchArgsForMode(t, AgentClaude, config.ApprovalModeYOLO, dispatchMode)
 		if !strings.Contains(claudeArgs, "--dangerously-skip-permissions") {
 			t.Errorf("Claude yolo/%s args %q dropped the bypass flag", dispatchMode, claudeArgs)
 		}
@@ -403,81 +398,71 @@ func TestClaudeDeniedToolCallsFailDispatch(t *testing.T) {
 	}
 }
 
-// TestClaudeSafetyCheckDenials covers the one denial a YOLO dispatch tolerates.
-// Every other combination, including evidence that does not line up, must fail.
 func TestClaudeSafetyCheckDenials(t *testing.T) {
 	t.Parallel()
-	denied := func(id, reason, session string) string {
-		return `{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"` + id + `",` + reason + `"session_id":"` + session + `"}` + "\n"
-	}
-	result := func(denials, answer, session string) string {
-		return `{"type":"result","is_error":false,"result":"` + answer + `","permission_denials":` + denials + `,"session_id":"` + session + `"}` + "\n"
-	}
 	const (
+		session = `"session_id":"` + runtimeSessionID + `"`
 		safety  = `"decision_reason_type":"safetyCheck",`
-		rule    = `"decision_reason_type":"rule",`
-		entryA  = `{"tool_name":"Bash","tool_use_id":"a","tool_input":{"tool_use_id":"x"}}`
-		entryB  = `{"tool_name":"Bash","tool_use_id":"b"}`
-		other   = "22222222-2222-4222-8222-222222222222"
-		blocked = "failure:Claude denied"
+		a       = `{"tool_name":"Bash","tool_use_id":"a","tool_input":{"tool_use_id":"x"}}`
+		b       = `{"tool_use_id":"b"}`
+		blocked = "Claude denied"
 	)
-	safe := denied("a", safety, runtimeSessionID) + denied("b", safety, runtimeSessionID)
-	mixed := denied("a", safety, runtimeSessionID) + denied("b", rule, runtimeSessionID)
-	both := "[" + entryA + "," + entryB + "]"
-	for name, test := range map[string]struct {
-		stream  string
-		notYOLO bool
-		want    string
-	}{
-		"only safety checks":       {stream: safe + result(both, "done", runtimeSessionID), want: "a b complete"},
-		"outside yolo":             {stream: safe + result(both, "done", runtimeSessionID), notYOLO: true, want: blocked},
-		"other denial last":        {stream: mixed + result(both, "done", runtimeSessionID), want: blocked},
-		"other denial first":       {stream: mixed + result("["+entryB+","+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"missing reason type":      {stream: denied("a", "", runtimeSessionID) + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"unlisted other denial":    {stream: mixed + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"unlisted safety check":    {stream: safe + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"other denial, no list":    {stream: denied("a", rule, runtimeSessionID) + result("[]", "done", runtimeSessionID), want: blocked},
-		"no list outside yolo":     {stream: safe + result("[]", "done", runtimeSessionID), notYOLO: true, want: blocked},
-		"listed per result":        {stream: denied("a", safety, runtimeSessionID) + result("["+entryA+"]", "done", runtimeSessionID) + denied("b", safety, runtimeSessionID) + result("["+entryB+"]", "done", runtimeSessionID), want: "a complete b complete"},
-		"other reason after list":  {stream: safe + result(both, "done", runtimeSessionID) + denied("a", rule, runtimeSessionID) + result("[]", "done", runtimeSessionID), want: "a b complete failure:Claude denied"},
-		"denied after last result": {stream: result("[]", "done", runtimeSessionID) + denied("a", rule, runtimeSessionID), want: "complete failure:Claude denied"},
-		"denied without a result":  {stream: denied("a", rule, runtimeSessionID), want: ""},
-		"denied after result":      {stream: `{"type":"system","subtype":"task_started","task_id":"t"}` + "\n" + result("[]", "started", runtimeSessionID) + denied("a", rule, runtimeSessionID), want: blocked},
-		"tool name from event":     {stream: denied("a", safety, runtimeSessionID) + result(`[{"tool_use_id":"a"}]`, "done", runtimeSessionID), want: "a complete"},
-		"no matching event":        {stream: denied("a", safety, runtimeSessionID) + result(both, "done", runtimeSessionID), want: blocked},
-		"event in other session":   {stream: denied("a", safety, other) + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"event session in array":   {stream: strings.Replace(denied("a", safety, runtimeSessionID), `"`+runtimeSessionID+`"`, `["x","`+runtimeSessionID+`"]`, 1) + result("["+entryA+"]", "done", runtimeSessionID), want: blocked},
-		"missing ID":               {stream: safe + result(`[{},`+entryA+`]`, "done", runtimeSessionID), want: blocked},
-		"malformed ID":             {stream: safe + result(`[{"tool_use_id":["a"]}]`, "done", runtimeSessionID), want: blocked},
-		"malformed list":           {stream: safe + result(entryA, "done", runtimeSessionID), want: blocked},
-		"empty answer":             {stream: safe + result(both, "", runtimeSessionID), want: "a b failure:Claude terminal result did not contain"},
-		"wrong session":            {stream: safe + result(both, "done", other), want: "a b failure:Claude terminal result did not return"},
+	denied := func(id, reason string) string {
+		return `{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"` + id + `",` + reason + session + `}` + "\n"
+	}
+	result := func(entries string) string {
+		return `{"type":"result","is_error":false,"result":"done","permission_denials":[` + entries + `],` + session + `}` + "\n"
+	}
+	first, second := denied("a", safety), denied("b", safety)
+	rule := denied("b", `"decision_reason_type":"rule",`)
+	both := result(a + "," + b)
+	success := first + second + both
+	check := func(t *testing.T, yolo bool, stream, wantEvents, wantFailure string) {
+		t.Helper()
+		var got []string
+		var failure string
+		err := readStructuredEventsWithSessionMCP(strings.NewReader(stream), io.Discard, AgentClaude, runtimeSessionID, false, yolo, nil, func(event providerEvent) error {
+			if d := event.ToleratedDenial; d != nil {
+				if d.ToolName != "Bash" || d.ReasonType != "safetyCheck" {
+					t.Errorf("tolerated denial = %#v", d)
+				}
+				got = append(got, d.ToolUseID)
+			}
+			if event.Kind == eventComplete || event.Kind == eventFailure {
+				got = append(got, event.Kind)
+				failure = event.Reason
+			}
+			return nil
+		}, nil)
+		if err != nil || strings.Join(got, " ") != wantEvents || !strings.Contains(failure, wantFailure) {
+			t.Errorf("got events %q, failure %q, error %v, want %q with %q", got, failure, err, wantEvents, wantFailure)
+		}
+	}
+	check(t, true, success, "a b complete", "")
+	check(t, false, success, "failure", blocked)
+	check(t, false, first+result(""), "failure", blocked)
+	check(t, true, first+result(a)+second+result(b), "a complete b complete", "")
+	check(t, true, success+rule+result(""), "a b complete failure", blocked)
+	check(t, true, result("")+rule, "complete failure", blocked)
+	check(t, true, rule, "", "")
+	check(t, true, strings.Replace(success, "done", "", 1), "a b failure", "final answer")
+	check(t, true, first+second+strings.Replace(both, runtimeSessionID, "other", 1), "a b failure", "session ID")
+	for name, stream := range map[string]string{
+		"other last":            first + rule + both,
+		"other first":           first + rule + result(b+","+a),
+		"missing reason":        denied("a", "") + result(a),
+		"unlisted rule":         first + rule + result(a),
+		"unlisted safety check": first + second + result(a),
+		"empty list":            rule + result(""),
+		"pending task":          `{"type":"system","subtype":"task_started","task_id":"t"}` + "\n" + result("") + rule,
+		"missing event":         first + both,
+		"other session":         strings.Replace(first, runtimeSessionID, "other", 1) + result(a),
+		"session array":         strings.Replace(first, session, `"session_id":["`+runtimeSessionID+`"]`, 1) + result(a),
+		"missing ID":            first + result(`{},`+a),
+		"malformed ID":          first + result(`{"tool_use_id":["a"]}`),
+		"malformed list":        first + strings.Replace(result(a), "["+a+"]", a, 1),
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var got []string
-			err := readStructuredEventsWithSessionMCP(strings.NewReader(test.stream), io.Discard, AgentClaude, runtimeSessionID, false, !test.notYOLO, nil, func(event providerEvent) error {
-				if denial := event.ToleratedDenial; denial != nil {
-					if denial.ToolName != "Bash" || denial.ReasonType != "safetyCheck" {
-						t.Errorf("tolerated denial = %#v", denial)
-					}
-					got = append(got, denial.ToolUseID)
-				}
-				switch event.Kind {
-				case eventFailure:
-					got = append(got, "failure:"+event.Reason)
-				case eventComplete:
-					got = append(got, eventComplete)
-				}
-				return nil
-			}, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if joined := strings.Join(got, " "); !strings.HasPrefix(joined, test.want) || test.want == "" && joined != "" {
-				t.Errorf("events = %q, want prefix %q", joined, test.want)
-			}
-		})
+		t.Run(name, func(t *testing.T) { check(t, true, stream, "failure", blocked) })
 	}
 }
 

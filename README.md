@@ -616,17 +616,12 @@ Explicit provider settings stay authoritative: `agents.codex.agent_specific.sand
 and `agents.claude.agent_specific.permissions.defaultMode` are never overridden by
 dispatch.
 
-If a dispatched Claude agent is denied a tool call, the dispatch fails with the denied
-tool name. Claude itself reports such a run as a success with a plausible final answer, so
-Agent Layer treats a denial as a failure rather than passing that answer through.
-
-The one exception is Claude Code's built-in safety check, which can block a single shell
-command, such as `rm -f $L/*.log`, even under `yolo`. A `yolo` dispatch can still complete
-when Claude reported every denied call as a safety check, both when it happened and in its
-result; each one is recorded in the run's `provider.events`. Agent Layer does not judge
-whether Claude found another way, so a turn that ends by explaining it could not run the
-blocked command completes with that answer.
-Isolated dispatches do not use `approvals.mode` and still fail on any denial.
+Claude can report success even when a tool call was denied. Dispatch normally fails
+and names the denied tool. Under `yolo`, Claude Code's built-in safety check can still
+block a command such as `rm -f $L/*.log`. If every denial in the result matches a
+safety check in the same session and none are missing, dispatch records each in
+`provider.events` and accepts the final answer. That answer may simply explain why
+the command could not run. Isolated dispatches still fail on any denial.
 
 ### Secrets: `.agent-layer/.env`
 
