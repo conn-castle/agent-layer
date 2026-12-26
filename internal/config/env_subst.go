@@ -10,7 +10,6 @@ import (
 
 	"github.com/mitchellh/go-homedir"
 
-	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
@@ -72,7 +71,7 @@ const EnvWorkspaceRoot = "AL_WORKSPACE_ROOT"
 const EnvBenchmarkWorkspace = "AL_BENCHMARK_WORKSPACE"
 
 // EnvBenchmarkDispatchTargets carries the target policy exported by the benchmark dispatch gate.
-const EnvBenchmarkDispatchTargets = dispatchcontract.EnvBenchmarkDispatchTargets
+const EnvBenchmarkDispatchTargets = "AL_BENCHMARK_DISPATCH_TARGETS"
 
 // WithBuiltInEnv returns a copy of env with built-in values added.
 // env is the parsed .env map; repoRoot should be the absolute repo root path.

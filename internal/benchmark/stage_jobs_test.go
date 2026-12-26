@@ -193,7 +193,7 @@ func TestDispatchProviderSessionsPreservesPartialMapAndFirstError(t *testing.T) 
 					t.Fatal(err)
 				}
 			}
-			sessions, err := dispatchProviderSessions(stage)
+			sessions, _, err := dispatchProviderSessions(stage)
 			want := map[string][]dispatchcontract.RunEvidence{
 				"session-a": {{ProviderSessionID: "session-a", State: dispatchcontract.StateCompleted, TerminalReason: "success"}},
 			}
@@ -220,7 +220,7 @@ func TestDispatchProviderSessionsPreservesPartialMapAndFirstError(t *testing.T) 
 }
 
 func TestDispatchProviderSessionsMissingJobsRoot(t *testing.T) {
-	sessions, err := dispatchProviderSessions(t.TempDir())
+	sessions, _, err := dispatchProviderSessions(t.TempDir())
 	if sessions == nil || len(sessions) != 0 || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing jobs root returned %#v, %v; want non-nil empty map and os.ErrNotExist", sessions, err)
 	}

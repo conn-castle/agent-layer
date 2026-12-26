@@ -29,10 +29,6 @@ func defaultTreatmentDispatchConfig(model Model, effort string) TreatmentDispatc
 	}
 }
 
-func dispatchTargetConfigured(target TreatmentDispatchTarget) bool {
-	return target.Complete()
-}
-
 func configuredDispatchTargets(config TreatmentDispatchConfig) ([]TreatmentDispatchTarget, error) {
 	candidates := make([]TreatmentDispatchTarget, 0, len(config.PlanReviewers)+2)
 	candidates = append(candidates, config.PlanReviewers...)
@@ -40,7 +36,7 @@ func configuredDispatchTargets(config TreatmentDispatchConfig) ([]TreatmentDispa
 	var unique []TreatmentDispatchTarget
 	seen := make(map[TreatmentDispatchTarget]bool, len(candidates))
 	for _, target := range candidates {
-		if !dispatchTargetConfigured(target) {
+		if !target.Complete() {
 			return nil, fmt.Errorf("dispatch config contains an incomplete target")
 		}
 		if seen[target] {
@@ -69,18 +65,18 @@ func expectedDispatchSlots(roles []string, config TreatmentDispatchConfig) ([]di
 				return nil, fmt.Errorf("required dispatch role %q has no configured plan-reviewer target", role)
 			}
 			for _, target := range config.PlanReviewers {
-				if !dispatchTargetConfigured(target) {
+				if !target.Complete() {
 					return nil, fmt.Errorf("required dispatch role %q has no configured plan-reviewer target", role)
 				}
 				slots = append(slots, dispatchSlot{role: role, target: target})
 			}
 		case requiredRoleImplementer:
-			if !dispatchTargetConfigured(config.Implementer) {
+			if !config.Implementer.Complete() {
 				return nil, fmt.Errorf("required dispatch role %q has no configured implementer target", role)
 			}
 			slots = append(slots, dispatchSlot{role: role, target: config.Implementer})
 		case requiredRoleCodeReviewer:
-			if !dispatchTargetConfigured(config.CodeReviewer) {
+			if !config.CodeReviewer.Complete() {
 				return nil, fmt.Errorf("required dispatch role %q has no configured code-reviewer target", role)
 			}
 			slots = append(slots, dispatchSlot{role: role, target: config.CodeReviewer})

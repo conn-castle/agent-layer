@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 const antigravityExecutorErrorPrefix = "⚠ agent executor error:"
@@ -1174,16 +1175,21 @@ func appendRetainedTextLimit(builder *strings.Builder, chunk string, limit int) 
 }
 
 func (c *acpClient) finishPrompt(raw json.RawMessage) error {
-	var resp dispatchcontract.ACPPromptResult
+	var resp dispatchcontract.ACPPromptResult[json.RawMessage]
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
 	}
 	// Antigravity reports usage on the result and Grok under _meta. Record it
 	// before validating the stop reason, because a failed turn still has usage.
-	if reported, hasUsage, err := resp.ParseDirectUsage(); err != nil {
-		appendWorkerLog(c.runDir, "dispatch: invalid "+c.provider+" ACP prompt usage: "+err.Error())
-	} else if hasUsage {
-		if usage := streamUsage(c.provider, c.model, reported.StreamUsage(c.provider), reported.ReportedCost()); usage != nil {
+	rawUsage := resp.Usage
+	if len(rawUsage) == 0 {
+		rawUsage = resp.Meta.Usage
+	}
+	if len(rawUsage) > 0 {
+		var reported pricing.ACPUsage
+		if err := json.Unmarshal(rawUsage, &reported); err != nil {
+			appendWorkerLog(c.runDir, "dispatch: invalid "+c.provider+" ACP prompt usage: "+err.Error())
+		} else if usage := streamUsage(c.provider, c.model, reported.StreamUsage(c.provider), reported.ReportedCost()); usage != nil {
 			if err := c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: usage}); err != nil {
 				return err
 			}

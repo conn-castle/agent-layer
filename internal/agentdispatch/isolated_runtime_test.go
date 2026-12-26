@@ -1086,8 +1086,17 @@ func TestIsolatedTerminationProof(t *testing.T) {
 	}
 
 	// Host records omit all isolated fields.
-	hostBytes, err := json.Marshal(RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "id", State: dispatchStateCompleted}})
+	const evidence = `{"id":"id","agent":"codex","model":"gpt-5","reasoning_effort":"high","role":"implementer",
+		"mode":"fresh","state":"completed","provider_session_id":"sess","parent_run_id":"parent","terminal_reason":"success"}`
+	var host RunRecord
+	mustNoErr(t, json.Unmarshal([]byte(evidence), &host))
+	hostBytes, err := json.Marshal(host)
 	mustNoErr(t, err)
+	var decoded dispatchcontract.RunEvidence
+	mustNoErr(t, json.Unmarshal(hostBytes, &decoded))
+	raw, err := json.Marshal(decoded)
+	mustNoErr(t, err)
+	require.JSONEq(t, evidence, string(raw))
 	for _, key := range []string{"sandbox", "isolated_home_id", "isolated_container_id", "isolated_daemon_id", "isolated_create_intent"} {
 		if strings.Contains(string(hostBytes), key) {
 			t.Fatalf("host RunRecord unexpectedly serialized %q: %s", key, hostBytes)

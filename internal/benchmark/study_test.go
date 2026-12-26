@@ -159,24 +159,20 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 
 	executor := &studyWorkflowExecutor{}
 	var observed []ObservedCostRange
-	var cellStarted, cellCompleted int
+	events := make(map[StudyProgressKind]int)
 	outcome, err := runStudyWithExecutor(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1,
-		OnProgress: func(event StudyProgress) {
-			switch event.Kind {
-			case StudyProgressCellStarted:
-				cellStarted++
-			case StudyProgressCellCompleted:
-				cellCompleted++
-			}
-		},
+		OnProgress:     func(event StudyProgress) { events[event.Kind]++ },
 		OnCellComplete: func(cost ObservedCostRange) { observed = append(observed, cost) },
 	}, executor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome.Completed != 2 || outcome.Missing != 0 || outcome.ObservedInvocationCost.Midpoint != .2 || len(observed) != 2 || cellStarted != 2 || cellCompleted != 2 {
-		t.Fatalf("paid outcome=%#v observed=%#v started=%d completed=%d", outcome, observed, cellStarted, cellCompleted)
+	if outcome.Completed != 2 || outcome.Missing != 0 || outcome.ObservedInvocationCost.Midpoint != .2 || len(observed) != 2 {
+		t.Fatalf("paid outcome=%#v observed=%#v", outcome, observed)
+	}
+	if events[StudyProgressCellStarted] != 2 || events[StudyProgressCellCompleted] != 2 {
+		t.Fatalf("unexpected cell events: %v", events)
 	}
 	calls := executor.requests()
 	if len(calls) != 2 || calls[0].Task != "first-task" || calls[1].Task != "second-task" {
@@ -319,6 +315,11 @@ func TestPrepareBenchmarkTasksValidatesBeforeCertification(t *testing.T) {
 	if certifications != 1 {
 		t.Fatalf("invalid task tree reached certification %d times", certifications)
 	}
+}
+
+func runTestStudy(t *testing.T, root string) (StudyOutcome, error) {
+	options := StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}
+	return runStudyWithExecutor(t.Context(), options, &studyWorkflowExecutor{})
 }
 
 type studyWorkflowExecutor struct {

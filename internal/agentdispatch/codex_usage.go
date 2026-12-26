@@ -3,7 +3,9 @@ package agentdispatch
 import (
 	"cmp"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -184,15 +186,34 @@ func findCodexRollout(command providerCommand, sessionID string) (string, error)
 // readCodexRollout passes each session token count recorded after offset to
 // consume, with the model of its turn, and returns the offset it read up to.
 func readCodexRollout(path string, offset int64, checkpoint *string, consume func(model string, count pricing.CodexTokenCount)) (int64, error) {
-	return dispatchcontract.ScanCodexRolloutFile(path, offset, nil, func(model string, event dispatchcontract.CodexRolloutEvent) error {
-		if checkpoint != nil {
-			if turnID, ok := event.CheckpointUpdate(); ok {
-				*checkpoint = turnID
+	file, err := os.Open(path) // #nosec G304 -- path matches a validated session ID in the provider's sessions directory.
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	scanner := dispatchcontract.NewCodexScanner(io.NewSectionReader(file, offset, info.Size()-offset))
+	for scanner.Scan() {
+		event, err := scanner.Event()
+		// An interrupted append leaves an undecodable line. Skipping one is
+		// safe because estimates require the requests to match the totals.
+		if err != nil {
+			continue
+		}
+		if checkpoint != nil && event.Type == "event_msg" {
+			switch event.Payload.Type {
+			case "task_started":
+				*checkpoint = ""
+			case "task_complete":
+				*checkpoint = event.Payload.TurnID
 			}
 		}
-		if info, ok := event.TokenCount(); ok && info != nil && info.Total != nil {
-			consume(model, *info)
+		if count := event.TokenCount(); count != nil && count.Total != nil {
+			consume(scanner.Model, *count)
 		}
-		return nil
-	})
+	}
+	return info.Size(), scanner.Err()
 }

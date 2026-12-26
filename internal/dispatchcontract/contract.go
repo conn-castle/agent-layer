@@ -8,10 +8,6 @@ import (
 	"strings"
 )
 
-// EnvBenchmarkDispatchTargets carries the JSON-encoded target policy exported
-// by the benchmark dispatch gate into al.
-const EnvBenchmarkDispatchTargets = "AL_BENCHMARK_DISPATCH_TARGETS"
-
 // Dispatch run lifecycle states persisted in RunRecord JSON files.
 const (
 	StateReserved    = "reserved"
@@ -50,27 +46,18 @@ func (t Target) Complete() bool {
 		strings.TrimSpace(t.ReasoningEffort) != ""
 }
 
-// Constraints is the JSON document written for al_dispatch_gate.py to export
-// into EnvBenchmarkDispatchTargets.
-type Constraints struct {
-	Targets []Target `json:"targets"`
-}
-
-// ParseTargets decodes and validates a JSON array of benchmark dispatch targets
-// from EnvBenchmarkDispatchTargets, trimming whitespace from each field.
+// ParseTargets decodes the AL_BENCHMARK_DISPATCH_TARGETS array exported by the gate.
 func ParseTargets(raw string) ([]Target, error) {
-	encoded := strings.TrimSpace(raw)
 	var targets []Target
-	if encoded == "" || json.Unmarshal([]byte(encoded), &targets) != nil || len(targets) == 0 {
+	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &targets) != nil || len(targets) == 0 {
 		return nil, errors.New("benchmark dispatch target policy must be a non-empty JSON array")
 	}
 	for i := range targets {
-		targets[i] = Target{
-			Agent:           strings.TrimSpace(targets[i].Agent),
-			Model:           strings.TrimSpace(targets[i].Model),
-			ReasoningEffort: strings.TrimSpace(targets[i].ReasoningEffort),
-		}
-		if !targets[i].Complete() {
+		target := &targets[i]
+		target.Agent = strings.TrimSpace(target.Agent)
+		target.Model = strings.TrimSpace(target.Model)
+		target.ReasoningEffort = strings.TrimSpace(target.ReasoningEffort)
+		if !target.Complete() {
 			return nil, errors.New("benchmark dispatch target policy contains an incomplete target")
 		}
 	}
@@ -92,27 +79,7 @@ type RunEvidence struct {
 	TerminalReason    string `json:"terminal_reason,omitempty"`
 }
 
-// IsCompleted reports whether the dispatch invocation reached StateCompleted.
-func (r RunEvidence) IsCompleted() bool {
-	return r.State == StateCompleted
-}
-
-// IsFreshTopLevel reports whether the dispatch invocation is a fresh root-level
-// run without a parent invocation.
-func (r RunEvidence) IsFreshTopLevel() bool {
-	return r.Mode == ModeFresh && r.ParentRunID == ""
-}
-
-// IsCallerCancelled reports whether the dispatch invocation was explicitly
-// cancelled by its caller.
-func (r RunEvidence) IsCallerCancelled() bool {
-	return r.State == StateCancelled && r.TerminalReason == TerminalReasonCancelledByCaller
-}
-
-// MatchesTarget reports whether the dispatch invocation ran with target's exact
-// agent, model, and reasoning effort.
-func (r RunEvidence) MatchesTarget(target Target) bool {
-	return r.Agent == target.Agent &&
-		r.Model == target.Model &&
-		r.ReasoningEffort == target.ReasoningEffort
+// Target returns the execution identity recorded for the run.
+func (r RunEvidence) Target() Target {
+	return Target{Agent: r.Agent, Model: r.Model, ReasoningEffort: r.ReasoningEffort}
 }

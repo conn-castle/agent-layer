@@ -511,6 +511,26 @@ func TestGrokStreamCostRejectsInvalidReportedTotalAndSupportsLegacyFallback(t *t
 	if cost.providerReported || cost.invocations != 1 || cost.total.Minimum <= 0 {
 		t.Fatalf("legacy Grok token-pricing fallback = %#v", cost)
 	}
+
+	// Billing uses complete provider metadata even when direct usage is partial.
+	for _, tc := range []struct {
+		direct, ticks string
+		want          float64
+	}{
+		{`{"inputTokens":90,"outputTokens":10,"cachedReadTokens":0,"cacheCreationTokens":0}`, `,"costUsdTicks":500000000`, .05},
+		{`{"inputTokens":90}`, "", (40*2 + 80*0.3 + 30*6) / 1e6},
+		{`{}`, "", (40*2 + 80*0.3 + 30*6) / 1e6},
+		{`null`, "", (40*2 + 80*0.3 + 30*6) / 1e6},
+	} {
+		stream := `{"jsonrpc":"2.0","result":{"sessionId":"coordinator","stopReason":"end_turn","usage":` + tc.direct +
+			`,"_meta":{"usage":{"inputTokens":120,"outputTokens":30,"cachedReadTokens":80,"cacheCreationTokens":0,"reasoningTokens":10` + tc.ticks + `}}}}`
+		require.NoError(t, os.WriteFile(path, []byte(stream), 0o600))
+		cost, err := streamProviderAttemptCost(stage, adapterGrok, modelGrok45)
+		require.NoError(t, err)
+		require.Equal(t, tc.ticks != "", cost.providerReported)
+		require.InDelta(t, tc.want, cost.total.Minimum, 1e-12)
+		require.InDelta(t, tc.want, cost.total.Maximum, 1e-12)
+	}
 }
 
 func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
@@ -521,6 +541,8 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 		stream   string
 		want     string
 	}{
+		{"malformed ACP usage", adapterGrok, `{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":"bad"}}`, "decode grok usage"},
+		{"null ACP usage", adapterGrok, `{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":null,"_meta":{"usage":null}}}`, "no single successful terminal"},
 		{"malformed JSON", adapterGrok, "{not-json}\n", "decode grok usage"},
 		{"abnormal Grok end", adapterGrok, `{"type":"usage","usage":{"input_tokens":1,"output_tokens":1}}` + "\n" + `{"type":"end","sessionId":"id","stopReason":"error"}` + "\n", "ended with"},
 		{"usage after Grok end", adapterGrok, `{"type":"usage","usage":{"input_tokens":1,"output_tokens":1}}` + "\n" + `{"type":"end","sessionId":"id","stopReason":"end_turn"}` + "\n" + `{"type":"usage","usage":{"input_tokens":1,"output_tokens":1}}` + "\n", "records after the terminal end event"},
@@ -590,44 +612,6 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	}
 	if id, u, _, err := parseStreamProviderUsage(path, adapterGrok); err != nil || id != "44444444-4444-4444-8444-444444444444" || len(u) != 1 || *u[0].InputTokens != 90 {
 		t.Fatalf("grok ACP result.usage = id=%q usage=%#v err=%v", id, u, err)
-	}
-
-	// Dual-payload Grok ACP prefers _meta.usage: both when direct usage omits
-	// costUsdTicks and when direct usage lacks outputTokens needed by PriceStream.
-	for _, tc := range []struct {
-		name         string
-		resultJSON   string
-		wantReported bool
-		wantCost     float64
-	}{
-		{
-			name:         "preserves_meta_cost_ticks",
-			resultJSON:   `{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":0,"cacheCreationTokens":0},"_meta":{"usage":{"inputTokens":120,"outputTokens":30,"cachedReadTokens":80,"cacheCreationTokens":0,"reasoningTokens":10,"costUsdTicks":500000000}}}`,
-			wantReported: true,
-			wantCost:     0.05,
-		},
-		{
-			name:         "prefers_complete_meta_over_partial_direct",
-			resultJSON:   `{"stopReason":"end_turn","usage":{"inputTokens":90},"_meta":{"usage":{"inputTokens":120,"outputTokens":30,"cachedReadTokens":80,"cacheCreationTokens":0,"reasoningTokens":10}}}`,
-			wantReported: false,
-			wantCost:     (40*2 + 80*0.3 + 30*6) / 1e6,
-		},
-	} {
-		dualStage := t.TempDir()
-		dualLog := filepath.Join(dualStage, "jobs", "task", "agent", "grok.jsonl")
-		if err := os.MkdirAll(filepath.Dir(dualLog), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		dualStream := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"55555555-5555-4555-8555-555555555555"}}` + "\n" +
-			`{"jsonrpc":"2.0","id":3,"result":` + tc.resultJSON + `}` + "\n"
-		if err := os.WriteFile(dualLog, []byte(dualStream), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		dualCost, err := streamProviderAttemptCost(dualStage, adapterGrok, modelGrok45)
-		require.NoError(t, err, tc.name)
-		require.Equal(t, tc.wantReported, dualCost.providerReported, tc.name)
-		require.InDelta(t, tc.wantCost, dualCost.total.Minimum, 1e-12, tc.name)
-		require.InDelta(t, tc.wantCost, dualCost.total.Maximum, 1e-12, tc.name)
 	}
 
 	// Resumed ACP conversation (fresh + continue sharing one provider_session_id) sums both invocations.

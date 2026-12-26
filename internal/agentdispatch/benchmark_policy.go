@@ -24,7 +24,7 @@ type benchmarkPolicy struct {
 // A malformed or empty exported value is a benchmark installation defect and
 // fails loudly rather than silently permitting arbitrary model overrides.
 func loadBenchmarkPolicy(env []string) (benchmarkPolicy, error) {
-	encodedTargets, hasTargets := clients.GetEnv(env, dispatchcontract.EnvBenchmarkDispatchTargets)
+	encodedTargets, hasTargets := clients.GetEnv(env, config.EnvBenchmarkDispatchTargets)
 	if !hasTargets {
 		return benchmarkPolicy{}, nil
 	}
@@ -33,8 +33,7 @@ func loadBenchmarkPolicy(env []string) (benchmarkPolicy, error) {
 		return benchmarkPolicy{}, exitError(ExitConfig, err.Error())
 	}
 	seen := make(map[dispatchcontract.Target]bool, len(targets))
-	for i := range targets {
-		target := targets[i]
+	for i, target := range targets {
 		meta, ok := lookupTarget(target.Agent)
 		if !ok {
 			return benchmarkPolicy{}, exitError(ExitConfig, fmt.Sprintf("benchmark dispatch target policy contains unknown agent %q", target.Agent))

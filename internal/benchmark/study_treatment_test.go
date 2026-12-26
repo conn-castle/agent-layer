@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
@@ -412,6 +413,54 @@ else:
 	}
 	if strings.Contains(contents, "--sandbox workspace --print-timeout") {
 		t.Fatal("Antigravity adapter passes Grok-style sandbox profile to boolean --sandbox flag")
+	}
+}
+
+func TestBenchmarkDispatchGateWireContractParity(t *testing.T) {
+	const script = `
+import os, sys
+from pathlib import Path
+sys.path.insert(0, "assets")
+import al_dispatch_gate as gate
+gate.CONSTRAINTS = Path(sys.argv[1])
+gate.os.execv = lambda *_: print(os.environ[sys.argv[2]])
+gate.main()
+`
+	path := filepath.Join(t.TempDir(), "constraints.json")
+	t.Setenv(config.EnvBenchmarkDispatchTargets, "")
+	runGate := func(document string) ([]byte, error) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(document), 0o600))
+		return exec.CommandContext(t.Context(), "python3", "-ISB", "-c", script, path, config.EnvBenchmarkDispatchTargets).CombinedOutput()
+	}
+
+	targets := []TreatmentDispatchTarget{
+		{Agent: "codex", Model: "gpt-5", ReasoningEffort: "low"},
+		{Agent: "claude", Model: "opus", ReasoningEffort: "high"},
+	}
+	for _, want := range [][]TreatmentDispatchTarget{targets[:1], targets} {
+		raw, err := json.Marshal(want)
+		require.NoError(t, err)
+		exported, err := runGate(`{"targets":` + string(raw) + "}")
+		require.NoError(t, err, "%s", exported)
+		got, err := dispatchcontract.ParseTargets(string(exported))
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	for _, raw := range []string{
+		"", "{", "[]", "[null]", `[{"agent":"a","model":"m"}]`,
+		`[{"agent":"a","model":" ","reasoning_effort":"low"}]`,
+		`[{"agent":"a","model":1,"reasoning_effort":"low"}]`,
+	} {
+		document := `{"targets":` + raw + "}"
+		if raw == "" {
+			document = "{}"
+		}
+		out, err := runGate(document)
+		require.Error(t, err, document)
+		require.Contains(t, string(out), "cannot load constraints")
+		_, err = dispatchcontract.ParseTargets(raw)
+		require.Error(t, err, raw)
 	}
 }
 
