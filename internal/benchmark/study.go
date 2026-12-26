@@ -48,8 +48,20 @@ type StudyOptions struct {
 	OnCellComplete func(ObservedCostRange)
 }
 
+// StudyProgressKind classifies the lifecycle event carried by StudyProgress.
+type StudyProgressKind uint8
+
+// Study progress kinds distinguish stage updates from individual cell events.
+const (
+	StudyProgressStage StudyProgressKind = iota
+	StudyProgressCellStarted
+	StudyProgressCellPhase
+	StudyProgressCellCompleted
+)
+
 // StudyProgress is an operator-facing stage or cell update.
 type StudyProgress struct {
+	Kind                             StudyProgressKind
 	Phase, Message, Task, Experiment string
 	Attempt                          int
 	Completed, Required              int
@@ -258,7 +270,11 @@ func studyManifestHasTemplateProvenance(manifest immutableStudyManifest) bool {
 
 // RunStudy is intentionally the only paid public entry point. The command itself
 // is authorization unless DryRun or RecoveryOnly selects a no-inference path.
-func RunStudy(ctx context.Context, options StudyOptions, executor TaskExecutor) (outcome StudyOutcome, returnErr error) {
+func RunStudy(ctx context.Context, options StudyOptions) (StudyOutcome, error) {
+	return runStudyWithExecutor(ctx, options, PierExecutor{})
+}
+
+func runStudyWithExecutor(ctx context.Context, options StudyOptions, executor taskExecutor) (outcome StudyOutcome, returnErr error) {
 	if options.DryRun && options.RecoveryOnly {
 		return StudyOutcome{}, fmt.Errorf("benchmark study cannot combine dry-run and recovery-only modes")
 	}
@@ -324,9 +340,6 @@ func RunStudy(ctx context.Context, options StudyOptions, executor TaskExecutor) 
 	if options.DryRun {
 		return outcome, nil
 	}
-	if executor == nil {
-		executor = PierExecutor{}
-	}
 	executor = &studyProgressExecutor{delegate: executor, options: options}
 	priorCost, err := studyStoredCostChecked(preparation)
 	if err != nil {
@@ -365,7 +378,10 @@ func RunStudy(ctx context.Context, options StudyOptions, executor TaskExecutor) 
 		executor = reclaimingExecutor
 	}
 	executionErr := executeMatrix(ctx, options.RepoRoot, preparation.checksums, preparation.environments, preparation.arms, options.Tasks, preparation.taskConcurrency, executor, func(job matrixJob) {
-		emitStudyProgress(options, StudyProgress{Phase: "run", Message: "Running benchmark cell", Task: job.cell.task, Experiment: job.arm.Label, Attempt: job.cell.attempt, Completed: completedCells, Required: outcome.Required})
+		emitStudyProgress(options, StudyProgress{
+			Kind: StudyProgressCellStarted, Phase: "run", Message: "Running benchmark cell",
+			Task: job.cell.task, Experiment: job.arm.Label, Attempt: job.cell.attempt, Completed: completedCells, Required: outcome.Required,
+		})
 	}, func(job matrixJob, result AttemptResult) {
 		if invocationCost.add(result) != nil {
 			return
@@ -374,7 +390,10 @@ func RunStudy(ctx context.Context, options StudyOptions, executor TaskExecutor) 
 			options.OnCellComplete(addObservedCost(priorCost, invocationCost))
 		}
 		completedCells++
-		emitStudyProgress(options, StudyProgress{Phase: "run", Message: "Completed benchmark cell", Task: result.Task, Experiment: job.arm.Label, Attempt: job.cell.attempt, Completed: completedCells, Required: outcome.Required})
+		emitStudyProgress(options, StudyProgress{
+			Kind: StudyProgressCellCompleted, Phase: "run", Message: "Completed benchmark cell",
+			Task: result.Task, Experiment: job.arm.Label, Attempt: job.cell.attempt, Completed: completedCells, Required: outcome.Required,
+		})
 	})
 	if reclaimingExecutor != nil {
 		cleanupCtx, cancelCleanup := detachedBenchmarkCleanupContext(ctx)
@@ -538,13 +557,13 @@ var (
 // adjacent cells, then reclaims it before the serial scheduler starts the next
 // task. executeMatrix deliberately orders serial jobs by task.
 type serialTaskReclaimingExecutor struct {
-	delegate   TaskExecutor
+	delegate   taskExecutor
 	readiness  map[string]loadedTaskReadiness
 	activeTask string
 }
 
 type studyProgressExecutor struct {
-	delegate TaskExecutor
+	delegate taskExecutor
 	options  StudyOptions
 }
 
@@ -559,7 +578,7 @@ func (executor *studyProgressExecutor) Execute(ctx context.Context, request Exec
 			message = "Running benchmark cell"
 		}
 		emitStudyProgress(executor.options, StudyProgress{
-			Phase: progress.Phase, Message: message, Task: request.Task, Experiment: request.Experiment,
+			Kind: StudyProgressCellPhase, Phase: progress.Phase, Message: message, Task: request.Task, Experiment: request.Experiment,
 			Attempt:   request.Attempt,
 			StartedAt: progress.StartedAt, EffectiveTimeout: progress.EffectiveTimeout, MaximumAttempts: progress.MaximumAttempts,
 		})
@@ -1403,7 +1422,7 @@ func stageStudyExperimentBundles(repoRoot string, prepared *preparedStudy) ([]*T
 		if !experimentUsesAgentLayer(experiment.studyExperiment) {
 			continue
 		}
-		bundle, err := BuildStudyTreatmentBundle(repoRoot, experiment)
+		bundle, err := buildStudyTreatmentBundle(repoRoot, experiment)
 		if err != nil {
 			return nil, fmt.Errorf("stage experiment %q: %w", experiment.Name, err)
 		}

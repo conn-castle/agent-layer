@@ -88,9 +88,9 @@ runner = "runner"
 		t.Fatalf("custom-runner progress = %#v", progress.Experiments[0])
 	}
 
-	bundle, err := BuildStudyTreatmentBundle(repo, prepared.experiments[0])
+	bundle, err := buildStudyTreatmentBundle(repo, prepared.experiments[0])
 	if err != nil {
-		t.Fatalf("BuildStudyTreatmentBundle: %v", err)
+		t.Fatalf("buildStudyTreatmentBundle: %v", err)
 	}
 	defer func() { _ = os.RemoveAll(bundle.Root) }()
 	if bundle.Manifest.Mode != TreatmentCustomRunner || len(bundle.Manifest.RequiredRoles) != 0 {

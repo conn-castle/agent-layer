@@ -298,11 +298,11 @@ func validatePinnedStudyBundle(bundle *TreatmentBundle) error {
 	return nil
 }
 
-// BuildStudyTreatmentBundle stages the immutable input snapshot prepared for
+// buildStudyTreatmentBundle stages the immutable input snapshot prepared for
 // an experiment. A distributed study is reproducible from those declared bytes
 // and the runner assets embedded in this executable alone. Its runtime target
 // is the certified task container, not the machine preparing the study.
-func BuildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperiment) (*TreatmentBundle, error) {
+func buildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperiment) (*TreatmentBundle, error) {
 	targetArch := benchmarkTaskContainerArchitecture
 	mode := TreatmentInstructionsOnly
 	switch {

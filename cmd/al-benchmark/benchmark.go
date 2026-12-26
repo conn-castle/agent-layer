@@ -18,7 +18,6 @@ const (
 	benchmarkRunName       = "run"
 	benchmarkReadinessName = "readiness"
 	benchmarkHeartbeatWait = time.Minute
-	benchmarkCellCompleted = "Completed benchmark cell"
 )
 
 var (
@@ -133,7 +132,7 @@ func (state *benchmarkProgressState) observe(progress bench.StudyProgress) {
 		return
 	}
 	key := benchmarkProgressKey{experiment: progress.Experiment, task: progress.Task, attempt: progress.Attempt}
-	if progress.Message == benchmarkCellCompleted {
+	if progress.Kind == bench.StudyProgressCellCompleted {
 		delete(state.active, key)
 		return
 	}
@@ -372,7 +371,7 @@ func newBenchmarkRunCmd() *cobra.Command {
 					_, _ = fmt.Fprint(cmd.OutOrStdout(), message)
 				})
 			}()
-			outcome, err := runStudy(cmd.Context(), options, nil)
+			outcome, err := runStudy(cmd.Context(), options)
 			close(heartbeatStop)
 			<-heartbeatDone
 			if err != nil {

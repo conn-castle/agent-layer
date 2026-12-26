@@ -604,7 +604,7 @@ func missingStudyJobs(checksums, environments map[string]string, arms []matrixAr
 	return jobs, nil
 }
 
-func executeMatrix(ctx context.Context, repoRoot string, checksums, environments map[string]string, arms []matrixArm, tasks []string, concurrency int, executor TaskExecutor, onCellStart func(matrixJob), onCellComplete ...func(matrixJob, AttemptResult)) (returnErr error) {
+func executeMatrix(ctx context.Context, repoRoot string, checksums, environments map[string]string, arms []matrixArm, tasks []string, concurrency int, executor taskExecutor, onCellStart func(matrixJob), onCellComplete ...func(matrixJob, AttemptResult)) (returnErr error) {
 	if concurrency < 1 {
 		return fmt.Errorf("study execution requires at least one task worker, got %d", concurrency)
 	}

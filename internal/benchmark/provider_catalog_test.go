@@ -511,6 +511,28 @@ func TestGrokStreamCostRejectsInvalidReportedTotalAndSupportsLegacyFallback(t *t
 	if cost.providerReported || cost.invocations != 1 || cost.total.Minimum <= 0 {
 		t.Fatalf("legacy Grok token-pricing fallback = %#v", cost)
 	}
+
+	// Billing uses complete provider metadata even when direct usage is partial
+	// or _meta.usage carries unrelated legacy-named extension fields.
+	for _, tc := range []struct {
+		direct, extra string
+		wantReported  bool
+		want          float64
+	}{
+		{`{"inputTokens":90,"outputTokens":10,"cachedReadTokens":0,"cacheCreationTokens":0}`, `,"costUsdTicks":500000000`, true, .05},
+		{`{"inputTokens":90}`, "", false, (40*2 + 80*0.3 + 30*6) / 1e6},
+		{`{}`, `,"input_tokens":"120"`, false, (40*2 + 80*0.3 + 30*6) / 1e6},
+		{`null`, "", false, (40*2 + 80*0.3 + 30*6) / 1e6},
+	} {
+		stream := `{"jsonrpc":"2.0","result":{"sessionId":"coordinator","stopReason":"end_turn","usage":` + tc.direct +
+			`,"_meta":{"usage":{"inputTokens":120,"outputTokens":30,"cachedReadTokens":80,"cacheCreationTokens":0,"reasoningTokens":10` + tc.extra + `}}}}`
+		require.NoError(t, os.WriteFile(path, []byte(stream), 0o600))
+		cost, err := streamProviderAttemptCost(stage, adapterGrok, modelGrok45)
+		require.NoError(t, err)
+		require.Equal(t, tc.wantReported, cost.providerReported)
+		require.InDelta(t, tc.want, cost.total.Minimum, 1e-12)
+		require.InDelta(t, tc.want, cost.total.Maximum, 1e-12)
+	}
 }
 
 func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
@@ -521,6 +543,8 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 		stream   string
 		want     string
 	}{
+		{"malformed ACP usage", adapterGrok, `{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":"bad"}}`, "decode grok usage"},
+		{"null ACP usage", adapterGrok, `{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":null,"_meta":{"usage":null}}}`, "no single successful terminal"},
 		{"malformed JSON", adapterGrok, "{not-json}\n", "decode grok usage"},
 		{"abnormal Grok end", adapterGrok, `{"type":"usage","usage":{"input_tokens":1,"output_tokens":1}}` + "\n" + `{"type":"end","sessionId":"id","stopReason":"error"}` + "\n", "ended with"},
 		{"usage after Grok end", adapterGrok, `{"type":"usage","usage":{"input_tokens":1,"output_tokens":1}}` + "\n" + `{"type":"end","sessionId":"id","stopReason":"end_turn"}` + "\n" + `{"type":"usage","usage":{"input_tokens":1,"output_tokens":1}}` + "\n", "records after the terminal end event"},
@@ -765,7 +789,7 @@ func TestRunStudyPricingPreflightFailsFastBeforeExecution(t *testing.T) {
 			}
 			writeBareStudy(t, root, tc.model, tc.reasoning)
 			exec := &studyWorkflowExecutor{}
-			_, err := RunStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: tc.dryRun}, exec)
+			_, err := runStudyWithExecutor(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: tc.dryRun}, exec)
 			require.Error(t, err)
 			require.ErrorContains(t, err, `"Bare"`)
 			require.ErrorContains(t, err, tc.provider)
@@ -784,7 +808,7 @@ func TestRunStudyPricingPreflightFailsFastBeforeExecution(t *testing.T) {
 		}
 		writeBareStudy(t, root, "codex/gpt-99-missing", "high")
 		exec := &studyWorkflowExecutor{}
-		_, err := RunStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), RecoveryOnly: true}, exec)
+		_, err := runStudyWithExecutor(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), RecoveryOnly: true}, exec)
 		require.ErrorContains(t, err, "recovery-only mode found no retained terminal verifier timeout or complete study to recover")
 		require.NotContains(t, err.Error(), "pricing")
 		require.Zero(t, *preparedCalls)

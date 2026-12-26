@@ -432,7 +432,7 @@ func TestStudyTaskPreparationEmitsItsOwnStage(t *testing.T) {
 	}
 	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ResourcePreflight: true, OnProgress: func(event StudyProgress) {
 		progress = append(progress, event)
-	}}, nil); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -494,7 +494,7 @@ func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) 
 		reclaimed = append(reclaimed, readiness.pinnedImage)
 		return nil
 	}
-	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ReclaimTaskImages: true}, nil); err != nil {
+	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ReclaimTaskImages: true}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := strings.Join(preflights, ","), "control:first-task,treatment:first-task,control:second-task,treatment:second-task"; got != want {
