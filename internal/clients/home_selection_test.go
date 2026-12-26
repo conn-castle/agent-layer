@@ -27,8 +27,8 @@ func TestDanglingCallerHomeShorthand(t *testing.T) {
 		{"CLAUDE_CONFIG_DIR", ".claude-config", []bool{true, false}, func(root string, env []string, enabled bool, warning io.Writer) []string {
 			return claude.ConfigureEnvironment(root, env, config.ClaudeConfig{LocalConfigDir: &enabled}, warning)
 		}},
-		{"GROK_HOME", ".grok-config", []bool{false}, func(root string, env []string, _ bool, _ io.Writer) []string {
-			return grok.ClearStaleHome(root, env)
+		{"GROK_HOME", ".grok-config", []bool{true, false}, func(root string, env []string, enabled bool, warning io.Writer) []string {
+			return grok.ConfigureEnvironment(root, env, config.GrokConfig{LocalConfigDir: &enabled}, warning)
 		}},
 	} {
 		for _, enabled := range provider.enabled {
@@ -71,6 +71,11 @@ func TestDanglingCallerHomeShorthand(t *testing.T) {
 					}
 					if provider.key == "CODEX_HOME" {
 						if err := codex.EnsureSelectedHome(root, env, config.CodexConfig{LocalConfigDir: &enabled}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if provider.key == "GROK_HOME" {
+						if err := grok.EnsureSelectedHome(root, env, config.GrokConfig{LocalConfigDir: &enabled}); err != nil {
 							t.Fatal(err)
 						}
 					}

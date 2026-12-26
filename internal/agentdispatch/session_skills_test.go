@@ -123,6 +123,8 @@ func TestSessionSkillsOptionsAndValidation(t *testing.T) {
 
 	project, err := loadWorkerProject(root)
 	mustNoErr(t, err)
+	grokLocal := true
+	project.Config.Agents.Grok.LocalConfigDir = &grokLocal
 	codexTarget, _ := lookupTarget(AgentCodex)
 	unsupported := codexTarget
 	unsupported.SessionSkillsSupported = false
@@ -222,6 +224,8 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 
 	project, err := loadWorkerProject(root)
 	mustNoErr(t, err)
+	grokLocal := true
+	project.Config.Agents.Grok.LocalConfigDir = &grokLocal
 
 	// Omitted (nil) emits zero extra skill flags or overlays on any provider.
 	for _, agent := range []string{AgentCodex, AgentClaude, AgentMuse, AgentAntigravity, AgentGrok} {
@@ -432,6 +436,8 @@ func TestSessionSkillsCodexLargeCatalogAndInlineLimit(t *testing.T) {
 	}
 	project, err := loadWorkerProject(root)
 	mustNoErr(t, err)
+	grokLocal := true
+	project.Config.Agents.Grok.LocalConfigDir = &grokLocal
 
 	// 96 skills projected at root+deep (9 levels down, empty intermediates) stays well under 64 KiB inline.
 	inlineCfg := argAfterPrefix(buildSkillCmd(t, AgentCodex, project, deep, []string{}, dispatchModeFresh, "", sessionOverrides{Skills: skillListPtr()}, newSkillTestRun(t, root, AgentCodex, dispatchModeFresh)).Args, "skills.config=")

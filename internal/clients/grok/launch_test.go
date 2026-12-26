@@ -32,10 +32,11 @@ func TestLaunchGrokExecHandoff(t *testing.T) {
 	call := testutil.CaptureExec(t, &execFunc, nil)
 	env := []string{"PATH=" + filepath.Dir(grokPath), "CUSTOM=1"}
 
+	local := true
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
 			Agents: config.AgentsConfig{
-				Grok: config.GrokConfig{Model: "grok-4.6", ReasoningEffort: "high"},
+				Grok: config.GrokConfig{Model: "grok-4.6", ReasoningEffort: "high", LocalConfigDir: &local},
 			},
 		},
 		Root: root,
@@ -214,31 +215,48 @@ func TestEnsureHomeRejectsSymlinkWithoutDuplicatingPath(t *testing.T) {
 	}
 }
 
-func TestConfigureEnvironmentAlwaysSetsHome(t *testing.T) {
+func TestConfigureEnvironmentRespectsLocalConfigDir(t *testing.T) {
 	root := t.TempDir()
 	expected := HomeDir(root)
+	on := true
 
-	t.Run("sets GROK_HOME when unset", func(t *testing.T) {
-		env := ConfigureEnvironment(root, []string{"A=1"}, config.GrokConfig{}, nil)
-		val, ok := clients.GetEnv(env, EnvHome)
-		if !ok || val != expected {
-			t.Fatalf("expected GROK_HOME=%s, got %s (ok=%v)", expected, val, ok)
+	t.Run("default off omits GROK_HOME and clears stale repo home", func(t *testing.T) {
+		env := ConfigureEnvironment(root, []string{"A=1", EnvHome + "=" + expected}, config.GrokConfig{}, nil)
+		if _, ok := clients.GetEnv(env, EnvHome); ok {
+			t.Fatal("expected stale repo-local GROK_HOME to be cleared when local_config_dir is false")
 		}
 		if val, ok := clients.GetEnv(env, EnvClaudeAgents); !ok || val != "false" {
 			t.Fatalf("expected %s=false, got %s (ok=%v)", EnvClaudeAgents, val, ok)
 		}
+		if _, err := os.Lstat(expected); !os.IsNotExist(err) {
+			t.Fatalf("shared default unexpectedly created %s", expected)
+		}
 	})
 
-	t.Run("warns and replaces conflicting inherited home", func(t *testing.T) {
-		var warn bytes.Buffer
-		other := filepath.Join(t.TempDir(), "other-grok")
-		env := ConfigureEnvironment(root, []string{EnvHome + "=" + other}, config.GrokConfig{}, &warn)
+	t.Run("sets GROK_HOME when local_config_dir is true and unset", func(t *testing.T) {
+		env := ConfigureEnvironment(root, []string{"A=1"}, config.GrokConfig{LocalConfigDir: &on}, nil)
 		val, ok := clients.GetEnv(env, EnvHome)
 		if !ok || val != expected {
-			t.Fatalf("expected GROK_HOME to be replaced with %s, got %s", expected, val)
+			t.Fatalf("expected GROK_HOME=%s, got %s (ok=%v)", expected, val, ok)
 		}
-		if !strings.Contains(warn.String(), "Warning: overriding inherited GROK_HOME=") {
+	})
+
+	t.Run("warns and preserves foreign inherited home when local_config_dir is true", func(t *testing.T) {
+		var warn bytes.Buffer
+		other := filepath.Join(t.TempDir(), "other-grok")
+		env := ConfigureEnvironment(root, []string{EnvHome + "=" + other}, config.GrokConfig{LocalConfigDir: &on}, &warn)
+		val, ok := clients.GetEnv(env, EnvHome)
+		if !ok || val != other {
+			t.Fatalf("expected foreign GROK_HOME %s to be preserved, got %s", other, val)
+		}
+		if !strings.Contains(warn.String(), "Warning: GROK_HOME is set to ") {
 			t.Fatalf("expected warning message, got: %s", warn.String())
+		}
+		if err := EnsureSelectedHome(root, env, config.GrokConfig{LocalConfigDir: &on}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(expected); !os.IsNotExist(err) {
+			t.Fatalf("foreign home created repo home: %v", err)
 		}
 	})
 
@@ -318,7 +336,8 @@ func TestLaunchCapturesSelectedHomeInsteadOfInheritedRelativeHome(t *testing.T) 
 		t.Fatal(err)
 	}
 	env := []string{EnvHome + "=relative-home", EnvHome + "=" + filepath.Join(t.TempDir(), "second-home"), herdr.EnvEnabled + "=1", herdr.EnvSocketPath + "=/fixture/socket", herdr.EnvPaneID + "=w1:p1"}
-	if err := Launch(&config.ProjectConfig{Root: root}, &run.Info{Dir: runDir}, env, nil); err != nil {
+	on := true
+	if err := Launch(&config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Grok: config.GrokConfig{LocalConfigDir: &on}}}}, &run.Info{Dir: runDir}, env, nil); err != nil {
 		t.Fatal(err)
 	}
 	paths, err := filepath.Glob(filepath.Join(runDir, "herdr-launch-*.json"))
@@ -345,8 +364,9 @@ func TestLaunchCapturesSelectedHomeInsteadOfInheritedRelativeHome(t *testing.T) 
 		t.Fatalf("exec received %d home entries: %v", count, call.Env)
 	}
 	childHome, _ := clients.GetEnv(call.Env, EnvHome)
-	if record.Home != HomeDir(root) || record.Home != childHome {
-		t.Fatalf("captured=%q child=%q", record.Home, childHome)
+	wantAbs := filepath.Join(testutil.PhysicalPath(t, root), "relative-home")
+	if record.Home != wantAbs || record.Home != childHome {
+		t.Fatalf("captured=%q child=%q want=%q", record.Home, childHome, wantAbs)
 	}
 }
 
@@ -370,11 +390,17 @@ func TestConfigureEnvironmentSubfolderHomeShorthandWarning(t *testing.T) {
 				}
 			}
 			t.Chdir(caller)
+			on := true
 			for _, value := range []string{name, "./" + name, name + "/", ".//" + name, name + "/."} {
 				var warning bytes.Buffer
-				env := ConfigureEnvironment(root, []string{EnvHome + "=" + value}, config.GrokConfig{}, &warning)
-				if got, _ := clients.GetEnv(env, EnvHome); got != HomeDir(root) {
-					t.Fatalf("selected home=%q", got)
+				env := ConfigureEnvironment(root, []string{EnvHome + "=" + value}, config.GrokConfig{LocalConfigDir: &on}, &warning)
+				got, _ := clients.GetEnv(env, EnvHome)
+				if entry == "missing" {
+					if got != HomeDir(root) {
+						t.Fatalf("selected home=%q, want %q", got, HomeDir(root))
+					}
+				} else if !strings.HasPrefix(got, testutil.PhysicalPath(t, caller)) {
+					t.Fatalf("entry=%s value=%q selected home=%q, want caller-relative", entry, value, got)
 				}
 				if (warning.Len() > 0) != (entry != "missing") {
 					t.Fatalf("entry=%s value=%q warning=%q", entry, value, warning.String())

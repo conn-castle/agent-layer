@@ -261,6 +261,9 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 	if cfg.Config.Agents.Codex.LocalConfigDir != nil {
 		choices.CodexLocalConfigDir = *cfg.Config.Agents.Codex.LocalConfigDir
 	}
+	if cfg.Config.Agents.Grok.LocalConfigDir != nil {
+		choices.GrokLocalConfigDir = *cfg.Config.Agents.Grok.LocalConfigDir
+	}
 	if cfg.Config.Agents.Muse.LocalConfigDir != nil {
 		choices.MuseLocalConfigDir = *cfg.Config.Agents.Muse.LocalConfigDir
 	}
@@ -610,6 +613,8 @@ func promptEnabledAgents(ui UI, choices *Choices) error {
 		choices.ClaudeDisableQuestionToolTouched = false
 	}
 	if !choices.EnabledAgents[AgentGrok] {
+		choices.GrokLocalConfigDir = false
+		choices.GrokLocalConfigDirTouched = false
 		choices.GrokDisableMemory = false
 		choices.GrokDisableMemoryTouched = false
 	}
@@ -756,6 +761,12 @@ func promptModels(ui UI, choices *Choices) error {
 		if err := promptAgentModel(ui, choices, AgentGrok); err != nil {
 			return err
 		}
+		grokLocalConfigDir := choices.GrokLocalConfigDir
+		if err := ui.Confirm(messages.WizardGrokLocalConfigDirPrompt, &grokLocalConfigDir); err != nil {
+			return err
+		}
+		choices.GrokLocalConfigDir = grokLocalConfigDir
+		choices.GrokLocalConfigDirTouched = true
 		if err := promptFeatureToggles(ui, messages.WizardGrokFeaturesTitle, []featureToggle{
 			{label: messages.WizardGrokFeatureMemoryLabel, field: &choices.GrokDisableMemory, touched: &choices.GrokDisableMemoryTouched},
 		}); err != nil {

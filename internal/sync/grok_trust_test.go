@@ -2,11 +2,13 @@ package sync
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
@@ -434,6 +436,53 @@ func TestWriteGrokHomeClaudeCompatFailsLoudly(t *testing.T) {
 		}
 		if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err == nil || !strings.Contains(err.Error(), "regular file") {
 			t.Fatalf("symlink config error = %v", err)
+		}
+	})
+}
+
+func TestCheckGrokTrust(t *testing.T) {
+	t.Parallel()
+	trueVal := true
+
+	t.Run("shared home requires trust entry", func(t *testing.T) {
+		root, home := t.TempDir(), t.TempDir()
+		env := []string{"HOME=" + home}
+		if got := CheckGrokTrust(root, root, env, nil, config.GrokConfig{}); got == nil || got.Untrusted || got.ManagedMainHome {
+			t.Fatalf("missing trust file: got %+v", got)
+		}
+		trustPath := filepath.Join(home, ".grok", "trusted_folders.toml")
+		if err := os.MkdirAll(filepath.Dir(trustPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = true\n", cleanTrustPath(root))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := CheckGrokTrust(root, root, env, nil, config.GrokConfig{}); got != nil {
+			t.Fatalf("trusted repo: got %+v, want nil", got)
+		}
+		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = false\n", cleanTrustPath(root))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := CheckGrokTrust(root, root, env, nil, config.GrokConfig{}); got == nil || !got.Untrusted || got.ManagedMainHome {
+			t.Fatalf("untrusted repo: got %+v", got)
+		}
+	})
+
+	t.Run("managed local home skips missing and warns on explicit untrusted", func(t *testing.T) {
+		root := t.TempDir()
+		cfg := config.GrokConfig{LocalConfigDir: &trueVal}
+		if got := CheckGrokTrust(root, root, nil, nil, cfg); got != nil {
+			t.Fatalf("managed missing trust: got %+v, want nil", got)
+		}
+		trustPath := filepath.Join(root, ".grok-config", "trusted_folders.toml")
+		if err := os.MkdirAll(filepath.Dir(trustPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = false\n", cleanTrustPath(root))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := CheckGrokTrust(root, root, nil, nil, cfg); got == nil || !got.Untrusted || !got.ManagedMainHome {
+			t.Fatalf("managed untrusted repo: got %+v", got)
 		}
 	})
 }

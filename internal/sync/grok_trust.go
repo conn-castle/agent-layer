@@ -8,9 +8,13 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
+	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 const grokTrustedFoldersHeader = `# Seeded by Agent Layer so project hooks, MCP, and LSP load without /hooks-trust.
@@ -33,6 +37,132 @@ const grokCompatKeyAgents = "agents"
 
 type grokTrustedFoldersFile struct {
 	Folders map[string]any `toml:"folders"`
+}
+
+// GrokTrustPrerequisite describes a missing or untrusted folder-trust entry in
+// the effective Grok home's trusted_folders.toml.
+type GrokTrustPrerequisite struct {
+	GrokHome, TrustPath, WorkspaceRoot string
+	Untrusted, ManagedMainHome         bool
+}
+
+// Message returns a concise explanation of the Grok trust prerequisite.
+func (p *GrokTrustPrerequisite) Message() string {
+	if p == nil {
+		return ""
+	}
+	if p.Untrusted {
+		return fmt.Sprintf(messages.WarningsGrokTrustUntrustedFmt, p.TrustPath, p.WorkspaceRoot)
+	}
+	return fmt.Sprintf(messages.WarningsGrokTrustRequiredFmt, p.TrustPath, p.WorkspaceRoot)
+}
+
+// Fix returns remediation instructions naming the exact action or config path.
+func (p *GrokTrustPrerequisite) Fix() string {
+	if p == nil {
+		return ""
+	}
+	if p.ManagedMainHome {
+		return fmt.Sprintf(messages.WarningsGrokTrustManagedMainFixFmt, p.WorkspaceRoot, p.TrustPath)
+	}
+	return fmt.Sprintf(messages.WarningsGrokTrustRequiredFixFmt, p.WorkspaceRoot)
+}
+
+// Error formats the prerequisite as a single actionable error string.
+func (p *GrokTrustPrerequisite) Error() string {
+	if p == nil {
+		return ""
+	}
+	return p.Message() + " " + p.Fix()
+}
+
+// Warning converts the prerequisite into a structured sync/doctor warning.
+func (p *GrokTrustPrerequisite) Warning() warnings.Warning {
+	return warnings.Warning{
+		Code: warnings.CodeGrokTrustRequired, Subject: p.TrustPath,
+		Message: p.Message(), Fix: p.Fix(), Source: warnings.SourceInternal, Severity: warnings.SeverityWarning,
+	}
+}
+
+// CheckGrokTrust verifies that the effective GROK_HOME trusts workspaceRoot (or
+// its Git root). When local_config_dir is true and selects main's managed
+// .grok-config, sync seeds missing entries, so only an explicit untrusted entry
+// is reported; for shared ~/.grok or foreign GROK_HOME, missing entries are
+// reported because Agent Layer does not edit external Grok homes.
+func CheckGrokTrust(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.GrokConfig) *GrokTrustPrerequisite {
+	if configRoot == "" || workspaceRoot == "" {
+		return nil
+	}
+	home := effectiveGrokHome(configRoot, workspaceRoot, env, projectEnv, cfg)
+	if home == "" {
+		return nil
+	}
+	managedMain := config.GrokLocalConfigDirEnabled(cfg) && providerhome.SamePath(home, filepath.Join(configRoot, providerhome.GrokDirName))
+	canonicalWS := cleanTrustPath(workspaceRoot)
+	chain := []string{canonicalWS}
+	if gitRoot, found, err := projectroot.FindGitRoot(canonicalWS); err == nil && found {
+		canonicalGit := cleanTrustPath(gitRoot)
+		if canonicalGit != canonicalWS {
+			chain = append(chain, canonicalGit)
+		}
+	}
+	trustPath := filepath.Join(home, "trusted_folders.toml")
+	prereq := func(untrusted bool) *GrokTrustPrerequisite {
+		return &GrokTrustPrerequisite{
+			GrokHome: home, TrustPath: trustPath, WorkspaceRoot: chain[0],
+			Untrusted: untrusted, ManagedMainHome: managedMain,
+		}
+	}
+	data, err := os.ReadFile(trustPath) // #nosec G304 -- inspects effective GROK_HOME/trusted_folders.toml read-only.
+	if err != nil {
+		if managedMain {
+			return nil
+		}
+		return prereq(false)
+	}
+	var parsed grokTrustedFoldersFile
+	if err := toml.Unmarshal(data, &parsed); err != nil {
+		if managedMain {
+			return nil
+		}
+		return prereq(false)
+	}
+	byPath := make(map[string]bool, len(parsed.Folders))
+	for rawKey, rawVal := range parsed.Folders {
+		if entry, ok := rawVal.(map[string]any); ok {
+			if trusted, ok := entry["trusted"].(bool); ok {
+				byPath[cleanTrustPath(rawKey)] = trusted
+			}
+		}
+	}
+	for _, candidate := range chain {
+		if trusted, ok := byPath[candidate]; ok {
+			if trusted {
+				return nil
+			}
+			return prereq(true)
+		}
+	}
+	if managedMain {
+		return nil
+	}
+	return prereq(false)
+}
+
+func effectiveGrokHome(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.GrokConfig) string {
+	current := lookupEnvWithProject(env, projectEnv, "GROK_HOME")
+	selection := providerhome.SelectGrok(configRoot, workspaceRoot, current, current != "", config.GrokLocalConfigDirEnabled(cfg))
+	if selection.Export && selection.Home != "" {
+		return cleanTrustPath(selection.Home)
+	}
+	homeDir := lookupEnvWithProject(env, projectEnv, "HOME")
+	if strings.TrimSpace(homeDir) == "" {
+		var err error
+		if homeDir, err = os.UserHomeDir(); err != nil || strings.TrimSpace(homeDir) == "" {
+			return ""
+		}
+	}
+	return cleanTrustPath(filepath.Join(homeDir, ".grok"))
 }
 
 func writeGrokTrustedFolders(sys System, root string) error {

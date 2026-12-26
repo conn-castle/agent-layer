@@ -431,30 +431,48 @@ func replaceGeminiDirArg(args []string, overlayDir string) []string {
 
 // stageGrokSessionSkillsHome creates a per-run GROK_HOME overlay symlinking
 // canonical state stores, copying sandbox-verified hook/policy files as regular
-// files, and merging [skills].ignore into config.toml.
-func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, scope resolvedSessionSkillScope) ([]string, error) {
-	canonicalHome := grok.HomeDir(configRoot)
-	if err := grok.EnsureHome(configRoot); err != nil {
-		return nil, wrapExitError(ExitConfig, "prepare canonical Grok home", err)
-	}
-	if err := ensureCanonicalGrokProtectedEntries(canonicalHome); err != nil {
+// files, and merging [skills].ignore into config.toml. Only a repo-managed
+// .grok-config home is created or prepared; external/user homes (~/.grok) are
+// read-only.
+func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg config.GrokConfig, scope resolvedSessionSkillScope) ([]string, error) {
+	canonicalHome, err := resolveCanonicalGrokHome(env)
+	if err != nil {
 		return nil, err
+	}
+	managedHome := config.GrokLocalConfigDirEnabled(cfg) && clients.SamePath(canonicalHome, grok.HomeDir(configRoot))
+	if managedHome {
+		if err := grok.EnsureHome(configRoot); err != nil {
+			return nil, wrapExitError(ExitConfig, "prepare canonical Grok home", err)
+		}
+		if err := ensureCanonicalGrokProtectedEntries(canonicalHome); err != nil {
+			return nil, err
+		}
 	}
 	overlayHome, err := resetOverlayDir(runDir, sessionSkillsGrokDir, "", "Grok session skills overlay")
 	if err != nil {
 		return nil, err
 	}
 	for _, name := range grokPersistedDirs {
-		src := filepath.Join(canonicalHome, name)
-		if err := os.MkdirAll(src, 0o700); err != nil {
-			return nil, wrapExitError(ExitConfig, "prepare canonical Grok directory", err)
+		src, dst := filepath.Join(canonicalHome, name), filepath.Join(overlayHome, name)
+		if managedHome {
+			if err := os.MkdirAll(src, 0o700); err != nil {
+				return nil, wrapExitError(ExitConfig, "prepare canonical Grok directory", err)
+			}
+			if err := os.Symlink(src, dst); err != nil {
+				return nil, wrapExitError(ExitConfig, "link canonical Grok directory", err)
+			}
+			continue
 		}
-		if err := os.Symlink(src, filepath.Join(overlayHome, name)); err != nil {
-			return nil, wrapExitError(ExitConfig, "link canonical Grok directory", err)
+		if _, statErr := os.Stat(src); statErr == nil {
+			if err := os.Symlink(src, dst); err != nil {
+				return nil, wrapExitError(ExitConfig, "link canonical Grok directory", err)
+			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, wrapExitError(ExitConfig, "stat canonical Grok directory", statErr)
 		}
 	}
 	entries, err := os.ReadDir(canonicalHome)
-	if err != nil {
+	if err != nil && (!errors.Is(err, os.ErrNotExist) || managedHome) {
 		return nil, wrapExitError(ExitConfig, "read canonical Grok home", err)
 	}
 	for _, entry := range entries {
@@ -478,7 +496,7 @@ func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, scope r
 			}
 		}
 	}
-	if err := writeGrokOverlayHooksPaths(canonicalHome, overlayHome); err != nil {
+	if err := writeGrokOverlayHooksPaths(canonicalHome, overlayHome, managedHome); err != nil {
 		return nil, err
 	}
 	mergedTOML, err := buildGrokMergedConfigTOML(filepath.Join(canonicalHome, grokConfigFileName), scope)
@@ -497,6 +515,20 @@ func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, scope r
 		}
 	}
 	return updatedEnv, nil
+}
+
+func resolveCanonicalGrokHome(env []string) (string, error) {
+	if current, ok := clients.GetEnv(env, grok.EnvHome); ok && strings.TrimSpace(current) != "" {
+		return clients.ResolveHome(current), nil
+	}
+	if homeDir, ok := clients.GetEnv(env, envHome); ok && strings.TrimSpace(homeDir) != "" {
+		return filepath.Join(clients.ResolveHome(homeDir), ".grok"), nil
+	}
+	homeDir, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(homeDir) == "" {
+		return "", wrapExitError(ExitConfig, "resolve default Grok home", err)
+	}
+	return filepath.Join(homeDir, ".grok"), nil
 }
 
 // ensureCanonicalGrokProtectedEntries ensures canonical hook/policy files exist
@@ -521,21 +553,24 @@ func ensureCanonicalGrokProtectedEntries(canonicalHome string) error {
 }
 
 // writeGrokOverlayHooksPaths preserves canonical hooks-paths (failing closed on
-// symlinks) and appends canonical .grok-config hook and policy paths for bwrap RO mounts.
-func writeGrokOverlayHooksPaths(canonicalHome, overlayHome string) error {
+// symlinks) and appends canonical hook and policy paths for bwrap RO mounts.
+func writeGrokOverlayHooksPaths(canonicalHome, overlayHome string, managedHome bool) error {
+	var lines []string
 	f, err := openNoFollowRegularFile(filepath.Join(canonicalHome, grokHooksPathsFile))
 	if err != nil {
-		return wrapExitError(ExitConfig, "read canonical Grok hooks-paths", err)
-	}
-	raw, readErr := io.ReadAll(f)
-	_ = f.Close()
-	if readErr != nil {
-		return wrapExitError(ExitConfig, "read canonical Grok hooks-paths", readErr)
-	}
-	var lines []string
-	for _, rawLine := range strings.Split(string(raw), "\n") {
-		if line := strings.TrimSpace(rawLine); line != "" && !slices.Contains(lines, line) {
-			lines = append(lines, line)
+		if managedHome || !errors.Is(err, os.ErrNotExist) {
+			return wrapExitError(ExitConfig, "read canonical Grok hooks-paths", err)
+		}
+	} else {
+		raw, readErr := io.ReadAll(f)
+		_ = f.Close()
+		if readErr != nil {
+			return wrapExitError(ExitConfig, "read canonical Grok hooks-paths", readErr)
+		}
+		for _, rawLine := range strings.Split(string(raw), "\n") {
+			if line := strings.TrimSpace(rawLine); line != "" && !slices.Contains(lines, line) {
+				lines = append(lines, line)
+			}
 		}
 	}
 	resolvedHome := clients.ResolvePath(canonicalHome)

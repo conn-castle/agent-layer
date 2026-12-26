@@ -536,15 +536,14 @@ func TestGrokDiscoveryDistinguishesLoginFileObservations(t *testing.T) {
 			req.Env = append(req.Env, "HOME="+userHome)
 			switch tc.selection {
 			case "project", "project-key", "project-override":
-				req.Project = &config.ProjectConfig{Root: grokFixtureDir(t), Env: map[string]string{grok.EnvHome: grokFixtureDir(t)}}
+				on := true
+				req.Project = &config.ProjectConfig{
+					Root:   grokFixtureDir(t),
+					Config: config.Config{Agents: config.AgentsConfig{Grok: config.GrokConfig{LocalConfigDir: &on}}},
+					Env:    map[string]string{},
+				}
 				home = grok.HomeDir(req.Project.Root)
 				childHome = home
-				// An inherited login must not classify an empty project home.
-				inherited := grokFixtureDir(t)
-				if err := os.WriteFile(filepath.Join(inherited, "auth.json"), []byte("{}"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				req.Env = append(req.Env, grok.EnvHome+"="+inherited)
 				if tc.selection == "project-key" {
 					req.Project.Env[grok.EnvAPIKey] = "dummy-marker"
 				}
@@ -966,7 +965,12 @@ func TestDiscoveryUsesProjectLaunchContextWithoutSync(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req.Project = &config.ProjectConfig{Root: root, Env: map[string]string{"AL_TEST_PROJECT_VALUE": "project-value"}}
+			on := true
+			req.Project = &config.ProjectConfig{
+				Root:   root,
+				Config: config.Config{Agents: config.AgentsConfig{Grok: config.GrokConfig{LocalConfigDir: &on}}},
+				Env:    map[string]string{"AL_TEST_PROJECT_VALUE": "project-value"},
+			}
 			// No config.toml or sync inputs exist. Discovery must still work from
 			// the supplied snapshot using normal provider launch preparation.
 			if _, err := DiscoverModels(agent, req); err != nil {

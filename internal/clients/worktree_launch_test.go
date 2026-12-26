@@ -63,8 +63,14 @@ func TestBuildEnvAndHomeSelectionInLinkedWorktree(t *testing.T) {
 	if _, ok := clients.GetEnv(claude.ConfigureEnvironmentForWorkspace(mainDir, wtDir, []string{"CLAUDE_CONFIG_DIR=" + filepath.Join(wtDir, ".claude-config")}, config.ClaudeConfig{LocalConfigDir: testutil.BoolPtr(false)}, nil), "CLAUDE_CONFIG_DIR"); ok {
 		t.Fatal("stale CLAUDE_CONFIG_DIR not cleared")
 	}
-	if _, ok := clients.GetEnv(grok.ClearStaleHomeForWorkspace(mainDir, wtDir, []string{"GROK_HOME=" + filepath.Join(wtDir, ".grok-config")}), "GROK_HOME"); ok {
+	if _, ok := clients.GetEnv(grok.ConfigureEnvironmentForWorkspace(mainDir, wtDir, []string{"GROK_HOME=" + filepath.Join(wtDir, ".grok-config")}, config.GrokConfig{LocalConfigDir: testutil.BoolPtr(false)}, nil), "GROK_HOME"); ok {
 		t.Fatal("stale GROK_HOME not cleared")
+	}
+	for _, raw := range []string{".grok-config", filepath.Join(wtDir, ".grok-config")} {
+		env := grok.ConfigureEnvironmentForWorkspace(mainDir, wtDir, []string{"GROK_HOME=" + raw}, config.GrokConfig{LocalConfigDir: testutil.BoolPtr(true)}, &bytes.Buffer{})
+		if got, _ := clients.GetEnv(env, "GROK_HOME"); got != filepath.Join(mainDir, ".grok-config") {
+			t.Fatalf("GROK_HOME(%q) = %q, want main", raw, got)
+		}
 	}
 }
 
@@ -102,7 +108,7 @@ func TestAllSevenLaunchersInLinkedWorktree(t *testing.T) {
 	if err := install.Run(mainDir, install.Options{System: install.RealSystem{}}); err != nil {
 		t.Fatal(err)
 	}
-	cfg := "[approvals]\nmode = \"all\"\n[agents.claude]\nenabled = true\nlocal_config_dir = true\n[agents.claude_vscode]\nenabled = true\n[agents.codex]\nenabled = true\nlocal_config_dir = true\n[agents.antigravity]\nenabled = true\n[agents.grok]\nenabled = true\n[agents.muse]\nenabled = true\n[agents.vscode]\nenabled = true\n[agents.copilot_cli]\nenabled = true\n"
+	cfg := "[approvals]\nmode = \"all\"\n[agents.claude]\nenabled = true\nlocal_config_dir = true\n[agents.claude_vscode]\nenabled = true\n[agents.codex]\nenabled = true\nlocal_config_dir = true\n[agents.antigravity]\nenabled = true\n[agents.grok]\nenabled = true\nlocal_config_dir = true\n[agents.muse]\nenabled = true\n[agents.vscode]\nenabled = true\n[agents.copilot_cli]\nenabled = true\n"
 	if err := os.WriteFile(filepath.Join(mainDir, ".agent-layer", "config.toml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}

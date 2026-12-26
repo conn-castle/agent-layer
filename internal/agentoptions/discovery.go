@@ -267,10 +267,10 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 				return nil, "", err
 			}
 		case agentGrok:
-			if err := grok.EnsureHome(project.Root); err != nil {
+			env = grok.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Grok, nil)
+			if err := grok.EnsureSelectedHome(project.Root, env, project.Config.Agents.Grok); err != nil {
 				return nil, "", err
 			}
-			env = grok.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Grok, nil)
 		}
 	}
 	switch agent {
@@ -301,6 +301,9 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 		args = []string{"--no-auto-update", modelsCommand}
 		if apiKey != "" {
 			grokHome, _ := clients.GetEnv(env, grok.EnvHome)
+			if strings.TrimSpace(grokHome) == "" && req.Project != nil {
+				grokHome = filepath.Join(req.Project.Root, ".grok")
+			}
 			env = grok.ApplyAPIKeyEnv(env, grokHome, apiKey)
 		}
 	case agentMuse:

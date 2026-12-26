@@ -362,18 +362,20 @@ func TestQuotaAuthUsesLaunchEnvironmentWithoutCreatingHomes(t *testing.T) {
 	useClaudeManagedSettings(t, "")
 	root := t.TempDir()
 	foreign := t.TempDir()
+	foreignGrok := t.TempDir()
 	project := &config.ProjectConfig{Root: root}
 	project.Config.Agents.Codex.LocalConfigDir = ptr(true)
 	project.Config.Agents.Claude.LocalConfigDir = ptr(true)
+	project.Config.Agents.Grok.LocalConfigDir = ptr(true)
 	codexFile := filepath.Join(foreign, authFilename)
 	writeFixture(t, codexFile, codexCredentialFixture("foreign"))
-	modelAuthFile := filepath.Join(root, ".grok-config", nativeConfig)
+	modelAuthFile := filepath.Join(foreignGrok, nativeConfig)
 	writeFixture(t, modelAuthFile, "[model.external]\nenv_key = 'OTHER_API_KEY'\n")
-	grokFile := filepath.Join(root, ".grok-config", authFilename)
+	grokFile := filepath.Join(foreignGrok, authFilename)
 	writeFixture(t, grokFile, `{"https://auth.x.ai::primary":{"key":"fixture-token","auth_mode":"oidc"}}`)
 	req := Request{Project: project, WorkDir: root, Env: []string{
 		codexHomeEnv + "=" + foreign, "OPENAI_API_KEY=unselected",
-		"GROK_HOME=" + foreign, "XAI_API_KEY=unselected", "GEMINI_API_KEY=unselected",
+		"GROK_HOME=" + foreignGrok, "XAI_API_KEY=unselected", "GEMINI_API_KEY=unselected",
 	}}
 	auth, fail := loadCredential(t.Context(), req, Source{Agent: agentCodex})
 	assert.Empty(t, fail.status)
@@ -386,6 +388,8 @@ func TestQuotaAuthUsesLaunchEnvironmentWithoutCreatingHomes(t *testing.T) {
 	assert.Equal(t, fakeToken, auth.token)
 	_, fail = loadCredential(t.Context(), req, Source{Agent: agentGrok, ConfiguredModel: "external"})
 	assert.Equal(t, statusNonSubscription, fail.status)
+	_, err = os.Stat(filepath.Join(root, ".grok-config"))
+	assert.True(t, errors.Is(err, os.ErrNotExist))
 	_, fail = loadCredential(t.Context(), req, Source{Agent: agentClaude})
 	assert.Equal(t, reasonMissingCredential, fail.reason)
 	_, err = os.Stat(filepath.Join(root, ".claude-config"))
