@@ -23,6 +23,7 @@ enabled = true
 
 [agents.grok]
 enabled = true
+local_config_dir = true
 
 [mcp]
 [[mcp.servers]]

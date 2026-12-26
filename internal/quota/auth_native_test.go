@@ -548,7 +548,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		claudeFile = "home/.claude/.credentials.json"
 		codexFile  = "home/.codex/auth.json"
 		agyFile    = "root/.agy/antigravity-cli/antigravity-oauth-token"
-		grokFile   = "root/.grok-config/auth.json"
+		grokFile   = "home/.grok/auth.json"
 		museFile   = "home/.config/muse/auth.json"
 	)
 	type files = map[string]string

@@ -45,6 +45,7 @@ local_config_dir = true
 enabled = true
 [agents.grok]
 enabled = true
+local_config_dir = true
 [agents.muse]
 enabled = true
 [agents.vscode]

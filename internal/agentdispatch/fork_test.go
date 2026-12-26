@@ -399,6 +399,13 @@ func TestForkReadsNativeCheckpoints(t *testing.T) {
 	if _, err := grokPromptIndex(providerCommand{Env: []string{"GROK_HOME=" + linkHome}}, "/work", grokChildID); err == nil {
 		t.Fatal("host Grok accepted symlinked chat_history.jsonl")
 	}
+	// Shared-home mode leaves GROK_HOME unset and reads $HOME/.grok/sessions.
+	userHome := t.TempDir()
+	sharedHistory, _ := grokHistoryForTest(filepath.Join(userHome, ".grok"), grokChildID)
+	writeTestFile(t, sharedHistory, `{"type":"user","prompt_index":7}`+"\n", 0o600)
+	if got, err := grokPromptIndex(providerCommand{Env: []string{"HOME=" + userHome}}, "/work", grokChildID); err != nil || got != 7 {
+		t.Fatalf("shared-home Grok prompt index = %d, %v; want 7", got, err)
+	}
 }
 
 const grokChildID = "12345678-1234-4234-8234-123456789abc"

@@ -84,7 +84,9 @@ func renewalTestRequest(t *testing.T, agent, binary, relative string, old, fresh
 	store, attempts, replacement := filepath.Join(root, relative), filepath.Join(root, "attempts"), filepath.Join(root, "replacement")
 	writeFixture(t, store, old)
 	writeFixture(t, replacement, fresh)
-	project := &config.ProjectConfig{Root: root, Env: map[string]string{
+	project := &config.ProjectConfig{Root: root, Config: config.Config{
+		Agents: config.AgentsConfig{Grok: config.GrokConfig{LocalConfigDir: ptr(true)}},
+	}, Env: map[string]string{
 		"AL_TEST_QUOTA_STORE": store, "AL_TEST_QUOTA_REPLACEMENT": replacement, "AL_TEST_QUOTA_ATTEMPTS": attempts,
 		claudeConfigEnv: filepath.Join(root, ".claude-config"), codexHomeEnv: filepath.Join(root, ".codex"),
 		"XDG_CONFIG_HOME": filepath.Join(root, ".config"),

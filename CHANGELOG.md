@@ -5,13 +5,17 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 - Optional `local_config_dir = true` under `[agents.muse]` stores Muse sessions in `<repo>/.muse-data` for `al muse` and host dispatch, and `al wizard` offers it. The default is `false`. Muse login and settings stay in user storage, and existing sessions are not moved.
+- Opt-in `[agents.grok] local_config_dir` setting (boolean, default `false`), matching Claude and Codex. When `false` or omitted, `al grok`, Grok dispatch, model discovery, quota checks, and `al vscode` leave `GROK_HOME` unset so Grok uses `~/.grok` (clearing only stale repo-local `GROK_HOME` values and preserving foreign overrides). When `true`, Agent Layer sets `GROK_HOME=<repo>/.grok-config`, seeds `.grok-config/trusted_folders.toml`, sets `[compat.claude] agents = false`, and manages `[ui.status_line]` in `.grok-config/config.toml`.
+- Read-only Grok folder-trust checks in `al sync`, `al doctor`, and host `al dispatch` (`GROK_TRUST_REQUIRED`), warning or failing fast with instructions to run `grok --trust` (or `/hooks-trust`) when the effective `~/.grok/trusted_folders.toml` does not trust the workspace or explicitly marks it untrusted.
 
 ### Fixed
 - Under `approvals.mode = "yolo"`, Claude dispatches now keep the final answer when every denial matches a built-in safety check. Each is recorded in `provider.events`. Other denials and mismatches between events and results fail dispatch in every mode.
 
 ### Upgrade notes
+- **Release migration required:** Add a `config_set_default` migration in the release manifest setting `agents.grok.local_config_dir = true` for existing repositories that already have Grok enabled (or `.grok-config/`), so upgrading repos preserve their existing per-repo `.grok-config/` auth, sessions, trust seeding, and status line without changing behavior silently. New repositories default to `false` (shared `~/.grok`).
 - Scripted `al wizard --answers` files that enable Muse must include the new `confirm` key `"Store Muse sessions in this repo? (login and settings stay shared)"`.
-- Before downgrading, remove `local_config_dir` from `[agents.muse]` in `.agent-layer/config.toml`. Older versions reject unknown keys.
+- Scripted `al wizard --answers` files that enable Grok must include the new `confirm` key `"Use repo-local Grok home (.grok-config/) for auth, sessions, trust seeding, and status line?"`.
+- Before downgrading to a release that does not recognize `agents.muse.local_config_dir` or `agents.grok.local_config_dir`, remove `local_config_dir` from `[agents.muse]` and `[agents.grok]` in `.agent-layer/config.toml` and User Config. Older versions reject unknown keys.
 
 ## v1.13.1 - 2026-12-26
 

@@ -144,15 +144,27 @@ func verifyLiveLinkedWorktree(configRoot, workspaceRoot string) (projectroot.Pro
 	return roots, nil
 }
 
-func checkCodexLinkedWorktreeTrust(project *config.ProjectConfig, agent string, env []string) error {
-	if project == nil || !project.IsLinkedWorktree() || agent != AgentCodex {
+func checkProviderTrust(project *config.ProjectConfig, agent string, env []string) error {
+	if project == nil {
 		return nil
 	}
 	if env == nil {
 		env = os.Environ()
 	}
-	if prereq := sync.CheckLinkedWorktreeCodexTrust(project.Root, project.EffectiveWorkspaceRoot(), env, project.Env, project.Config.Agents.Codex); prereq != nil {
-		return exitError(ExitConfig, prereq.Error())
+	switch agent {
+	case AgentCodex:
+		if !project.IsLinkedWorktree() {
+			return nil
+		}
+		if prereq := sync.CheckLinkedWorktreeCodexTrust(project.Root, project.EffectiveWorkspaceRoot(), env, project.Env, project.Config.Agents.Codex); prereq != nil {
+			return exitError(ExitConfig, prereq.Error())
+		}
+	case AgentGrok:
+		// Merge project.Env before stripping parent overlay vars to match dispatchEnvironment.
+		checkEnv := withoutInjectedGrokSessionEnv(clients.BuildEnv(env, project.Env, nil))
+		if prereq := sync.CheckGrokTrust(project.Root, project.EffectiveWorkspaceRoot(), checkEnv, nil, project.Config.Agents.Grok); prereq != nil {
+			return exitError(ExitConfig, prereq.Error())
+		}
 	}
 	return nil
 }

@@ -197,8 +197,10 @@ func (n nativeCredential) refresh(ctx context.Context, agent, root string) error
 	case agentCodex:
 		return refreshCodex(ctx, &n)
 	case agentGrok:
-		if err := grok.EnsureHome(root); err != nil {
-			return err
+		if current, ok := clients.GetEnv(n.env, grok.EnvHome); ok && clients.SamePath(current, grok.HomeDir(root)) {
+			if err := grok.EnsureHome(root); err != nil {
+				return err
+			}
 		}
 		// Grok's model catalog command completes native sign-in renewal
 		// before it exits, even when its catalog reports the old auth state.

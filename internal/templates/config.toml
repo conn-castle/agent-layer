@@ -141,8 +141,11 @@ enabled = false
 # model = "..."
 # reasoning_effort is optional; Grok applies it where the active model supports it.
 # reasoning_effort = "high" # none | minimal | low | medium | high | xhigh | max
-# statusline = true # overrides [statusline].enabled
-# GROK_HOME is always set to <repo>/.grok-config for al grok, dispatch, and al vscode.
+# statusline = true # overrides [statusline].enabled (applies when local_config_dir = true)
+# local_config_dir sets GROK_HOME=<repo>/.grok-config for per-repo auth, sessions,
+# folder-trust seeding, and managed statusline config. When false (default), Grok
+# uses its shared user home (~/.grok); trust the repo once with `grok --trust` or `/hooks-trust`.
+# local_config_dir = false
 # disable_memory = true   # force --no-memory / GROK_MEMORY=0
 # Optional project-scoped Grok plugin settings. Grok only loads plugins,
 # permission, and mcp_servers from .grok/config.toml; Agent Layer owns the last

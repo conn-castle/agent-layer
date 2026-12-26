@@ -1020,7 +1020,7 @@ func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.
 				t.Fatal(err)
 			}
 			enabledCfg := strings.Replace(
-				strings.Replace(string(rawCfg), "[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true", 1),
+				strings.Replace(string(rawCfg), "[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true\nlocal_config_dir = true", 1),
 				"[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true", 1,
 			)
 			if err := os.WriteFile(cfgPath, []byte(enabledCfg), 0o600); err != nil { // #nosec G703 -- test config path.

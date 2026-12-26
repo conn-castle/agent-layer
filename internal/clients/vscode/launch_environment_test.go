@@ -20,6 +20,7 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 		claudeEnabled    bool
 		claudeLocal      bool
 		grokEnabled      bool
+		grokLocal        bool
 		inherited        func(string) map[string]string
 		want             func(string) map[string]string
 		absent           []string
@@ -31,7 +32,7 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 	}{
 		{
 			name:          "enabled providers receive repository homes",
-			vscodeEnabled: true, codexLocal: true, claudeEnabled: true, claudeLocal: true, grokEnabled: true,
+			vscodeEnabled: true, codexLocal: true, claudeEnabled: true, claudeLocal: true, grokEnabled: true, grokLocal: true,
 			inherited: func(string) map[string]string {
 				return map[string]string{"CODEX_HOME": "/outside/codex", "CLAUDE_CONFIG_DIR": "/outside/claude", "GROK_HOME": "/outside/grok"}
 			},
@@ -158,6 +159,23 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 			want:       func(string) map[string]string { return nil },
 			absent:     []string{"CODEX_HOME"},
 		},
+		{
+			name:        "enabled Grok with local_config_dir false clears stale repo home",
+			grokEnabled: true,
+			inherited: func(root string) map[string]string {
+				return map[string]string{"GROK_HOME": filepath.Join(root, ".grok-config")}
+			},
+			want:   func(string) map[string]string { return map[string]string{"GROK_CLAUDE_AGENTS_ENABLED": "false"} },
+			absent: []string{"GROK_HOME"},
+		},
+		{
+			name:        "enabled Grok with local_config_dir false preserves foreign GROK_HOME",
+			grokEnabled: true,
+			inherited:   func(string) map[string]string { return map[string]string{"GROK_HOME": "/external/grok"} },
+			want: func(string) map[string]string {
+				return map[string]string{"GROK_HOME": "/external/grok", "GROK_CLAUDE_AGENTS_ENABLED": "false"}
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -195,6 +213,7 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 			cfg.Config.Agents.ClaudeVSCode.Enabled = &test.claudeEnabled
 			cfg.Config.Agents.Claude.LocalConfigDir = &test.claudeLocal
 			cfg.Config.Agents.Grok.Enabled = &test.grokEnabled
+			cfg.Config.Agents.Grok.LocalConfigDir = &test.grokLocal
 
 			env := []string{"PATH=" + os.Getenv("PATH"), "AL_TEST_ENV_FILE=" + envPath}
 			for key, value := range test.inherited(root) {
