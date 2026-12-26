@@ -161,8 +161,11 @@ func runDetachedInstaller(ctx context.Context, stdout, stderr io.Writer, args ..
 		} else {
 			failures++
 			exitCh = nil // Pace observation retries even during a burst of SIGCHLD.
+			if failures < 3 {
+				err = nil
+			}
 		}
-		if ctx.Err() != nil || failures >= 3 {
+		if ctx.Err() != nil || err != nil {
 			shutdownErr = errors.Join(ctx.Err(), err, ownedprocess.TerminateGroup(command.Process))
 			break
 		}

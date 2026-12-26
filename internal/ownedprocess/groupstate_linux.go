@@ -15,13 +15,21 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// RetainChildProcesses adopts orphaned descendants until restore is called.
-// This process-wide setting assumes a single owner and no other orphan reaper.
-func RetainChildProcesses() (func() error, error) {
+func childSubreaperState() (uint32, error) {
 	var state uint32
 	_, _, err := unix.Syscall6(unix.SYS_PRCTL, unix.PR_GET_CHILD_SUBREAPER, uintptr(unsafe.Pointer(&state)), 0, 0, 0, 0) // #nosec G103 -- prctl synchronously writes the local 32-bit flag.
 	if err != 0 {
-		return nil, fmt.Errorf("read owned child subreaper state: %w", err)
+		return 0, fmt.Errorf("read owned child subreaper state: %w", err)
+	}
+	return state, nil
+}
+
+// RetainChildProcesses adopts orphaned descendants until restore is called.
+// This process-wide setting assumes a single owner and no other orphan reaper.
+func RetainChildProcesses() (func() error, error) {
+	state, err := childSubreaperState()
+	if err != nil {
+		return nil, err
 	}
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		return nil, fmt.Errorf("retain owned child processes: %w", err)
@@ -47,13 +55,24 @@ func pidLive(pid int) (bool, error) {
 }
 
 // groupState observes the leader and its original group without reaping.
-func groupState(pgid int, dead map[int]string) (leaderLive, groupLive bool, err error) {
-	return scanProc("/proc", pgid, dead)
+// During a confirmation pass without child-subreaper retention, any vanished
+// non-leader PID conservatively treats the group as still active so a member
+// that forked and was reaped by init mid-scan cannot pass confirmation.
+func groupState(pgid int, dead map[int]string, confirm bool) (leaderLive, groupLive bool, err error) {
+	rejectVanished := false
+	if confirm {
+		subreaper, err := childSubreaperState()
+		if err != nil {
+			return false, false, err
+		}
+		rejectVanished = subreaper == 0
+	}
+	return scanProc("/proc", pgid, dead, rejectVanished)
 }
 
 // scanProc skips unobservable unrelated processes, but fails closed for members
 // of the owned group or an unreaped leader that has moved to another group.
-func scanProc(root string, pgid int, dead map[int]string) (leaderLive, groupLive bool, err error) {
+func scanProc(root string, pgid int, dead map[int]string, rejectVanished bool) (leaderLive, groupLive bool, err error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return false, false, fmt.Errorf("observe owned process group: %w", err)
@@ -66,11 +85,20 @@ func scanProc(root string, pgid int, dead map[int]string) (leaderLive, groupLive
 		// Group lookup avoids opening stat for every unrelated process on a
 		// busy host. The unreaped leader is always observed, even if it moved.
 		actualGroup, groupErr := syscall.Getpgid(pid)
-		if errors.Is(groupErr, syscall.ESRCH) || (groupErr == nil && actualGroup != pgid && pid != pgid) {
+		if errors.Is(groupErr, syscall.ESRCH) {
+			if rejectVanished && pid != pgid {
+				return false, true, nil
+			}
+			continue
+		}
+		if groupErr == nil && actualGroup != pgid && pid != pgid {
 			continue
 		}
 		content, readErr := os.ReadFile(filepath.Join(root, strconv.Itoa(pid), "stat")) // #nosec G304 -- /proc path built from a numeric PID.
 		if processVanished(readErr) {
+			if rejectVanished && pid != pgid {
+				return false, true, nil
+			}
 			continue
 		}
 		statPID, state, pgrp, start, parsed := parseProcStat(string(content))

@@ -38,12 +38,27 @@ func TestPIDLiveRejectsInvalidPIDs(t *testing.T) {
 	if err := signalGroup(1, 0); err == nil || !strings.Contains(err.Error(), "invalid process group ID") {
 		t.Fatalf("signalGroup(1, 0) = %v, want rejection before kill(-1)", err)
 	}
+	if err := TerminateGroup(nil); err == nil || !strings.Contains(err.Error(), "invalid process leader") {
+		t.Fatalf("TerminateGroup(nil) = %v, want invalid leader error", err)
+	}
+	if err := TerminateGroup(&os.Process{Pid: 1}); err == nil || !strings.Contains(err.Error(), "invalid process group ID") {
+		t.Fatalf("TerminateGroup(pid 1) = %v, want invalid PGID error", err)
+	}
 	if err := signalGroup(math.MaxInt32, 0); err != nil {
 		t.Fatalf("absent group: %v", err)
 	}
 }
 
 func TestTerminateGroup(t *testing.T) {
+	release, err := RetainChildProcesses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	}()
 	cmd := exec.Command("/bin/sleep", "30")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
@@ -55,14 +70,14 @@ func TestTerminateGroup(t *testing.T) {
 	if stopped, err := GroupStopped(pgid); err != nil || stopped {
 		t.Fatalf("GroupStopped(%d) = %t, %v; want running group", pgid, stopped, err)
 	}
-	if err := stopGroup(cmd.Process, 0); err == nil || !strings.Contains(err.Error(), "remained running") {
-		t.Fatalf("stopGroup on running group = %v, want timeout error", err)
+	if err := stopGroup(cmd.Process, 0); err == nil {
+		t.Fatal("stopGroup(0) on running group unexpectedly succeeded")
 	}
 	if err := TerminateGroup(cmd.Process); err != nil {
 		t.Fatalf("TerminateGroup(%d) = %v", pgid, err)
 	}
 	if stopped, err := GroupStopped(pgid); err != nil || !stopped {
-		t.Fatalf("GroupStopped(%d) after SIGTERM = %t, %v; want stopped", pgid, stopped, err)
+		t.Fatalf("GroupStopped(%d) after TerminateGroup = %t, %v; want stopped", pgid, stopped, err)
 	}
 }
 

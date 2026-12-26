@@ -211,7 +211,7 @@ func TestDetachedInstallerCancellationStopsDownloadChild(t *testing.T) {
 			var child, leader int
 			for {
 				data, _ := os.ReadFile(pidFile) // #nosec G304 -- owned fixture identity.
-				if n, _ := fmt.Sscan(string(data), &child, &leader); n == 2 && child > 0 && leader > 0 && (mode != "exited" || stopped(leader)) {
+				if n, _ := fmt.Sscan(string(data), &child, &leader); strings.HasSuffix(string(data), "\n") && n == 2 && child > 0 && leader > 0 && (mode != "exited" || stopped(leader)) {
 					break
 				}
 				select {
