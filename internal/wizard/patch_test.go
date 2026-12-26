@@ -317,6 +317,11 @@ mcp_schema_tokens_server_threshold = 20000
 	}
 	require.NoError(t, toml.Unmarshal([]byte(out), &parsed))
 	assert.Equal(t, map[string]any{"version_update_on_sync": true, "noise_mode": "quiet"}, parsed.Warnings)
+
+	quotedOut, err := PatchConfig("\n[warnings]\n# keep note\n\"custom=key\" = true\ninstruction_token_threshold = 100\n", choices)
+	require.NoError(t, err)
+	assert.Contains(t, quotedOut, "# keep note")
+	assert.Contains(t, quotedOut, `"custom=key" = true`)
 }
 
 func TestPatchConfig_WarningsDisabledWithoutSectionAddsNone(t *testing.T) {

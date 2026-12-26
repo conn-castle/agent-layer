@@ -858,11 +858,19 @@ func TestBlockDocumentAndActiveKeyHelpers(t *testing.T) {
 		`"""`,
 		`features.apps = false`,
 	}
-	if !HasAnyActiveKey(lines) || HasAnyActiveKey([]string{"[empty]", "# k = 1"}) {
+	if !HasAnyActiveKey(lines) || HasAnyActiveKey([]string{"[empty]", "# k = 1"}) || HasAnyActiveKey([]string{`[warnings."a=b"]`}) {
 		t.Fatal("HasAnyActiveKey mismatch")
+	}
+	for _, quotedLine := range []string{`"custom=key" = true`, `'custom=key' = true`, `"" = true`, `a."b=c" = "x=y"`} {
+		if !HasAnyActiveKey([]string{quotedLine}) {
+			t.Fatalf("HasAnyActiveKey(%q) = false, want true", quotedLine)
+		}
 	}
 	if !HasActiveKey(lines, "features.apps") || HasActiveKey(lines, "features.hidden") || HasActiveKey(lines, "features") || HasActiveKey(lines, "") {
 		t.Fatal("HasActiveKey mismatch")
+	}
+	if !HasActiveKey([]string{`"custom=key" = true`}, `"custom=key"`) || !HasActiveSubKey([]string{`"features"."a=b" = true`}, "features") {
+		t.Fatal("quoted-equals key matching failed")
 	}
 	if !HasActiveSubKey(lines, "features") || HasActiveSubKey([]string{`features = { apps = true }`}, "features") || !HasActiveSubKey(lines) {
 		t.Fatal("HasActiveSubKey mismatch")
@@ -911,6 +919,23 @@ func TestEditor_SetPathAndComments(t *testing.T) {
 		t.Fatalf("unexpected root/table insertion:\n%s", out)
 	}
 	parseTOMLMap(t, out)
+
+	commented := NewEditor("[compat.claude]\n  # agents = true # local policy\n")
+	if !commented.SetSectionKey([]string{"compat", "claude"}, "agents", false) {
+		t.Fatal("SetSectionKey returned false for existing section")
+	}
+	if got, want := commented.String(), "[compat.claude]\n  agents = false # local policy\n"; got != want {
+		t.Fatalf("SetSectionKey = %q, want %q", got, want)
+	}
+	if commented.SetSectionKey([]string{"missing"}, "k", true) {
+		t.Fatal("SetSectionKey returned true for missing section")
+	}
+
+	quotedEq := NewEditor("\"custom=key\" = \"old\" # keep\n")
+	quotedEq.SetPathValue([]string{"custom=key"}, "new")
+	if got, want := quotedEq.String(), "\"custom=key\" = \"new\" # keep\n"; got != want {
+		t.Fatalf("quoted-equals SetPathValue = %q, want %q", got, want)
+	}
 }
 
 func TestEditor_RootInsertPreservesLeadingComments(t *testing.T) {

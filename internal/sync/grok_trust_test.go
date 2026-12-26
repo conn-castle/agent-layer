@@ -282,6 +282,22 @@ func TestWriteGrokHomeClaudeCompatSetsExistingTrue(t *testing.T) {
 	if err != nil || !disabled {
 		t.Fatalf("compat not applied: disabled=%v err=%v\n%s", disabled, err, got)
 	}
+
+	// Commented key inside [compat.claude] is uncommented in place with indent and comment preserved.
+	const commented = "[compat.claude]\n  # agents = true # local policy\n"
+	if err := os.WriteFile(path, []byte(commented), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err != nil {
+		t.Fatalf("writeGrokHomeClaudeCompat commented: %v", err)
+	}
+	data, err = os.ReadFile(path) // #nosec G304 -- test-controlled path.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "[compat.claude]\n  agents = false # local policy\n"; string(data) != want {
+		t.Fatalf("commented compat = %q, want %q", string(data), want)
+	}
 }
 
 func TestWriteGrokHomeClaudeCompatUpdatesExistingInlineAndDottedForms(t *testing.T) {

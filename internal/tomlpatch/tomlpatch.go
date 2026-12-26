@@ -268,7 +268,7 @@ func parseDottedPrefixLine(line string, key string) (KeyLine, bool) {
 	if commentPos >= 0 {
 		clean = strings.TrimSpace(trimmed[:commentPos])
 	}
-	left, _, ok := strings.Cut(clean, "=")
+	left, _, ok := splitAssignment(clean)
 	if !ok {
 		return KeyLine{}, false
 	}
@@ -286,7 +286,7 @@ func MultilineValueEndIndex(lines []string, startIdx int) int {
 		return startIdx
 	}
 	line := lines[startIdx]
-	eqIdx := strings.Index(line, "=")
+	eqIdx := assignmentEqualsIndex(line)
 	if eqIdx < 0 {
 		return startIdx
 	}
@@ -372,7 +372,7 @@ func ParseKeyValueWithState(line string, key string, state StringState) (string,
 	if !ok || !slices.Equal(path, wantPath) {
 		return "", "", false
 	}
-	_, value, _ := strings.Cut(clean, "=")
+	_, value, _ := splitAssignment(clean)
 	value = strings.TrimSpace(value)
 	return key, value, true
 }
@@ -732,7 +732,7 @@ func ParseKeyPath(input string) ([]string, bool) {
 		var part string
 		var ok bool
 		part, rest, ok = parseKeyPathSegment(rest)
-		if !ok || part == "" {
+		if !ok {
 			return nil, false
 		}
 		parts = append(parts, part)
@@ -859,11 +859,52 @@ func AssignmentKeyPath(line string, state StringState) ([]string, bool) {
 }
 
 func assignmentKeyPath(clean string) ([]string, bool) {
-	left, _, ok := strings.Cut(clean, "=")
+	left, _, ok := splitAssignment(clean)
 	if !ok {
 		return nil, false
 	}
 	return ParseKeyPath(strings.TrimSpace(left))
+}
+
+// assignmentEqualsIndex returns the byte index of the key/value '=' separator
+// outside single-line quoted key segments, or -1 if none is found.
+func assignmentEqualsIndex(line string) int {
+	state := StateNone
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		switch state {
+		case StateNone:
+			switch ch {
+			case '=':
+				return i
+			case '"':
+				state = StateBasic
+			case '\'':
+				state = StateLiteral
+			}
+		case StateBasic:
+			if ch == '\\' {
+				i++
+				continue
+			}
+			if ch == '"' {
+				state = StateNone
+			}
+		case StateLiteral:
+			if ch == '\'' {
+				state = StateNone
+			}
+		}
+	}
+	return -1
+}
+
+func splitAssignment(clean string) (left, right string, ok bool) {
+	eq := assignmentEqualsIndex(clean)
+	if eq < 0 {
+		return "", "", false
+	}
+	return clean[:eq], clean[eq+1:], true
 }
 
 // EnsureSection returns the named section block, creating and recording an

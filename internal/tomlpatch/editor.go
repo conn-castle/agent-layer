@@ -142,6 +142,36 @@ func (e *Editor) SetPathValue(path []string, value any) {
 	e.lines = append(e.lines[:insertAt], append([]string{FormatKey(key) + " = " + literal}, e.lines[insertAt:]...)...)
 }
 
+// SetSectionKey updates or inserts key = value inside an existing standard
+// [section] table using SetKeyValue (uncommenting and preserving indentation
+// and inline comments on a matching commented line). It returns false if no
+// standard [section] header exists.
+func (e *Editor) SetSectionKey(section []string, key string, value any) bool {
+	headers := e.Headers()
+	start := -1
+	end := len(e.lines)
+	for i, header := range headers {
+		if header.IsArray || !header.Parsed || !slices.Equal(header.Path, section) {
+			continue
+		}
+		start = header.Index
+		if i+1 < len(headers) {
+			end = headers[i+1].Index
+		}
+		break
+	}
+	if start < 0 {
+		return false
+	}
+	block := &Block{
+		Name:  FormatDottedKeyPath(section),
+		Lines: CloneLines(e.lines[start:end]),
+	}
+	SetKeyValue(block, nil, key, FormatInlineValue(value), "")
+	e.lines = replaceLineRange(e.lines, start, end, block.Lines)
+	return true
+}
+
 // RemovePath deletes an assignment at exact path or removes the nested key from
 // an enclosing inline table, dropping the inline table if it becomes empty.
 func (e *Editor) RemovePath(path []string) {
@@ -216,7 +246,11 @@ func (e *Editor) ReplaceLines(start, end int, replacement []string) {
 // single line keeping its left-hand side and any inline comment when start == end.
 func (e *Editor) RewriteAssignment(start, end int, literal string) {
 	startLine := e.lines[start]
-	lhs, _, _ := strings.Cut(StripLineComment(startLine), "=")
+	stripped := StripLineComment(startLine)
+	lhs, _, ok := splitAssignment(stripped)
+	if !ok {
+		lhs = stripped
+	}
 	newLine := strings.TrimRight(lhs, " \t") + " = " + literal
 	if start == end {
 		if comment := InlineComment(startLine, StateNone); comment != "" {
