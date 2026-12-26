@@ -12,6 +12,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
 func TestHerdRCommandPinsDevelopmentExecutableAtSync(t *testing.T) {
@@ -92,7 +93,7 @@ func TestHerdRCommandUsesReleaseResolutionWithoutDevelopmentContext(t *testing.T
 }
 
 func TestCodexHerdRReplacementPreservesNativeTrustStateInsideOldMarker(t *testing.T) {
-	editor := newCodexTomlEditor(strings.Join([]string{
+	editor := tomlpatch.NewEditor(strings.Join([]string{
 		codexHerdRBeginMarker,
 		"[[hooks.SessionStart]]",
 		"[[hooks.SessionStart.hooks]]",
@@ -103,10 +104,10 @@ func TestCodexHerdRReplacementPreservesNativeTrustStateInsideOldMarker(t *testin
 		`trusted_hash = "sha256:keep"`,
 		codexHerdREndMarker,
 	}, "\n"))
-	if _, err := editor.applyCodexHerdRHook("config.toml", true); err != nil {
+	if _, err := applyCodexHerdRHook(editor, "config.toml", true); err != nil {
 		t.Fatal(err)
 	}
-	output := editor.render()
+	output := editor.Render()
 	if !strings.Contains(output, "[hooks.state]\ntrusted_hash = \"sha256:keep\"") || strings.Count(output, codexHerdRBeginMarker) != 1 {
 		t.Fatalf("native trust state was not preserved during replacement:\n%s", output)
 	}
@@ -116,10 +117,10 @@ func TestCodexHerdRReplacementPreservesNativeTrustStateInsideOldMarker(t *testin
 	if strings.Contains(output, "PermissionRequest") {
 		t.Fatalf("Codex HerdR must not infer blocked from permission requests:\n%s", output)
 	}
-	if _, err := editor.applyCodexHerdRHook("config.toml", false); err != nil {
+	if _, err := applyCodexHerdRHook(editor, "config.toml", false); err != nil {
 		t.Fatal(err)
 	}
-	output = editor.render()
+	output = editor.Render()
 	if strings.Contains(output, codexHerdRBeginMarker) || !strings.Contains(output, "trusted_hash = \"sha256:keep\"") {
 		t.Fatalf("native trust state was not preserved during cleanup:\n%s", output)
 	}
@@ -507,22 +508,22 @@ func TestCodexHerdRIgnoresMarkersInsideMultilineStrings(t *testing.T) {
 		codexHerdREndMarker,
 		`"""`,
 	}, "\n")
-	managedEditor := newCodexTomlEditor("")
-	if _, err := managedEditor.applyCodexHerdRHook("config.toml", true); err != nil {
+	managedEditor := tomlpatch.NewEditor("")
+	if _, err := applyCodexHerdRHook(managedEditor, "config.toml", true); err != nil {
 		t.Fatal(err)
 	}
-	managed := managedEditor.render()
+	managed := managedEditor.Render()
 	for name, content := range map[string]string{
 		"string only":        notes,
 		"string and managed": notes + "\n\n" + managed,
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, enabled := range []bool{true, false} {
-				editor := newCodexTomlEditor(content)
-				if _, err := editor.applyCodexHerdRHook("config.toml", enabled); err != nil {
+				editor := tomlpatch.NewEditor(content)
+				if _, err := applyCodexHerdRHook(editor, "config.toml", enabled); err != nil {
 					t.Fatalf("enabled=%t: %v", enabled, err)
 				}
-				output := editor.render()
+				output := editor.Render()
 				if !strings.HasPrefix(output, notes+"\n") {
 					t.Fatalf("enabled=%t: multiline string content changed:\n%s", enabled, output)
 				}

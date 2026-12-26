@@ -672,7 +672,7 @@ enabled = false
 	assert.Contains(t, string(data), "browser_use = false")
 	codexBlock, exists := tomlpatch.ParseDocument(string(data)).Sections[codexSection]
 	require.True(t, exists)
-	assert.False(t, hasUncommentedKeyLine(codexBlock.Lines, "statusline"))
+	assert.False(t, tomlpatch.HasActiveKey(codexBlock.Lines, "statusline"))
 }
 
 // TestPromptModels_FeatureTogglesPreSelectAndRoundTrip proves the checkbox->

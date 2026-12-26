@@ -7,6 +7,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
 // writeGrokStatusline sets or clears ui.status_line in the repo-local GROK_HOME
@@ -24,24 +25,24 @@ func writeGrokStatusline(sys System, root string, enabled bool) error {
 		return fmt.Errorf(messages.SyncGrokHomeConfigParseFailedFmt, path, err)
 	}
 	key := []string{"ui", "status_line"}
-	current, exists := valueAtPath(parsed, key)
+	current, exists := tomlpatch.ValueAtPath(parsed, key)
 	if exists && !isSharedStatusline(current) {
 		return nil
 	}
 
-	editor := newCodexTomlEditor(string(existing))
+	editor := tomlpatch.NewEditor(string(existing))
 	if exists {
-		editor.removePath(key)
-		editor.removeNamespace(key)
+		editor.RemovePath(key)
+		editor.RemoveNamespace(key)
 	}
 	if enabled {
 		statusline, err := sharedStatusline(sys, root)
 		if err != nil {
 			return err
 		}
-		editor.setPathValue(key, formatInlineValue(statusline), statusline)
+		editor.SetPathValue(key, statusline)
 	}
-	updated := renderUpdatedTOML(editor.lines)
+	updated := editor.String()
 	if updated == string(existing) {
 		return nil
 	}

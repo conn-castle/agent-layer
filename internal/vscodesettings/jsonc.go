@@ -1,28 +1,49 @@
-package sync
+package vscodesettings
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/vscodesettings"
 )
 
-// renderVSCodeSettingsContent merges the managed settings block into existing JSONC content.
-// Args: sys marshals settings, existing is the current file contents, settings is the managed config.
-// Returns: updated content with a trailing newline, or an error for malformed content.
+// Settings represents Agent Layer's managed subset of .vscode/settings.json.
+type Settings struct {
+	ChatToolsTerminalAutoApprove        map[string]bool `json:"chat.tools.terminal.autoApprove,omitempty"`
+	ChatAgentSkillsLocations            map[string]bool `json:"chat.agentSkillsLocations,omitempty"`
+	ClaudeCodeAllowDangerouslySkipPerms *bool           `json:"claudeCode.allowDangerouslySkipPermissions,omitempty"`
+}
+
+// ErrInvalidSettings reports malformed JSONC content or invalid managed block
+// markers in .vscode/settings.json.
+var ErrInvalidSettings = errors.New("invalid vscode settings.json")
+
+// vscodeRetiredManagedKeys lists settings that earlier releases wrote inside the managed block.
+// Sync drops them from the block instead of preserving them as user settings.
+var vscodeRetiredManagedKeys = []string{
+	"chat.tools.global.autoApprove",
+}
+
+var vscodeSettingsManagedHeader = []string{
+	"// Managed by Agent Layer. To customize, edit .agent-layer/config.toml",
+	"// and .agent-layer/commands.allow, then re-run `al sync`.",
+	"//",
+}
+
+// Merge merges Agent Layer's managed settings block into existing JSONC content.
 // Existing blocks retain recovery of bare literals and missing object-property separators.
-func renderVSCodeSettingsContent(sys System, existing string, settings *vscodeSettings) (string, error) {
+func Merge(existing string, settings Settings) (string, error) {
 	newline := detectNewline(existing)
 	normalized := normalizeNewlines(existing)
 	bom, stripped := stripUTF8BOM(normalized)
 	normalized = stripped
 
 	if strings.TrimSpace(normalized) == "" {
-		blockLines, err := buildVSCodeManagedBlock(sys, settings, "  ", "  ", false)
+		blockLines, err := buildVSCodeManagedBlock(settings, "  ", "  ", false)
 		if err != nil {
 			return "", err
 		}
@@ -62,7 +83,7 @@ func renderVSCodeSettingsContent(sys System, existing string, settings *vscodeSe
 			return "", invalidVSCodeSettingsError("managed block: " + err.Error())
 		}
 
-		blockLines, err := buildVSCodeManagedBlock(sys, settings, indentBase, indentUnit, needsTrailingComma || movesProperty)
+		blockLines, err := buildVSCodeManagedBlock(settings, indentBase, indentUnit, needsTrailingComma || movesProperty)
 		if err != nil {
 			return "", err
 		}
@@ -108,7 +129,7 @@ func renderVSCodeSettingsContent(sys System, existing string, settings *vscodeSe
 	}
 	needsTrailingComma := normalized[firstToken] != '}'
 
-	blockLines, err := buildVSCodeManagedBlock(sys, settings, indentBase, indentUnit, needsTrailingComma)
+	blockLines, err := buildVSCodeManagedBlock(settings, indentBase, indentUnit, needsTrailingComma)
 	if err != nil {
 		return "", err
 	}
@@ -220,7 +241,7 @@ func indexToLineCol(content string, idx int) (int, int) {
 // Args: lines are normalized content lines, startLine/endLine bound the scan range.
 // Returns: block start/end line indices, indent, found flag, or error if malformed.
 func findVSCodeManagedBlock(lines []string, startLine, endLine int) (int, int, string, bool, error) {
-	starts, ends := vscodesettings.ManagedMarkerLines(lines)
+	starts, ends := ManagedMarkerLines(lines)
 	if len(starts) > 1 {
 		return -1, -1, "", false, fmt.Errorf("duplicate managed block start")
 	}
@@ -324,14 +345,14 @@ func leadingWhitespace(line string) string {
 }
 
 // buildVSCodeManagedBlock builds the managed block lines for VS Code settings JSONC.
-// Args: sys marshals settings, indentBase is the root-level indent, indentUnit is one indent level,
+// Args: settings is the managed config, indentBase is the root-level indent, indentUnit is one indent level,
 // needsTrailingComma indicates whether a trailing comma is required after the managed block.
 // Returns: block lines including start/end markers, or an error.
-func buildVSCodeManagedBlock(sys System, settings *vscodeSettings, indentBase, indentUnit string, needsTrailingComma bool) ([]string, error) {
+func buildVSCodeManagedBlock(settings Settings, indentBase, indentUnit string, needsTrailingComma bool) ([]string, error) {
 	if indentUnit == "" {
 		indentUnit = "  "
 	}
-	data, err := sys.MarshalIndent(settings, "", indentUnit)
+	data, err := json.MarshalIndent(settings, "", indentUnit)
 	if err != nil {
 		return nil, fmt.Errorf(messages.SyncMarshalVSCodeSettingsFailedFmt, err)
 	}
@@ -349,7 +370,7 @@ func buildVSCodeManagedBlock(sys System, settings *vscodeSettings, indentBase, i
 		innerLines = lines[1 : len(lines)-1]
 	}
 
-	block := []string{indentBase + vscodesettings.ManagedBlockStart}
+	block := []string{indentBase + ManagedBlockStart}
 	for _, line := range vscodeSettingsManagedHeader {
 		block = append(block, indentBase+line)
 	}
@@ -368,7 +389,7 @@ func buildVSCodeManagedBlock(sys System, settings *vscodeSettings, indentBase, i
 		}
 		block = append(block, managed...)
 	}
-	block = append(block, indentBase+vscodesettings.ManagedBlockEnd)
+	block = append(block, indentBase+ManagedBlockEnd)
 
 	return block, nil
 }
@@ -495,7 +516,7 @@ func renderVSCodeUserEntries(entries []vscodeBlockEntry, indent string, needsTra
 // writes plus the retired keys earlier releases wrote.
 func vscodeManagedKeys() map[string]bool {
 	keys := make(map[string]bool)
-	settingsType := reflect.TypeOf(vscodeSettings{})
+	settingsType := reflect.TypeOf(Settings{})
 	for i := 0; i < settingsType.NumField(); i++ {
 		name, _, _ := strings.Cut(settingsType.Field(i).Tag.Get("json"), ",")
 		keys[name] = true
@@ -763,5 +784,5 @@ func insertVSCodeManagedBlock(lines []string, startLine, startCol int, blockLine
 // Args: message describes the parsing error.
 // Returns: a wrapped error tagged as invalid VS Code settings.
 func invalidVSCodeSettingsError(message string) error {
-	return fmt.Errorf("%w: %s", errInvalidVSCodeSettings, message)
+	return fmt.Errorf("%w: %s", ErrInvalidSettings, message)
 }
