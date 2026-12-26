@@ -118,7 +118,7 @@ func TestDoctorCommand_UpdateSkippedNoNetwork(t *testing.T) {
 		checkInstructions = origInstructions
 		checkMCPServers = origMCP
 	})
-	checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
+	checkInstructions = func(context.Context, string, string, *int, *config.ProjectConfig) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		return nil, warnings.InstructionSummary{}, nil
 	}
 	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
@@ -148,7 +148,7 @@ func TestDoctorCommand_UpdateCheckRateLimitedIsMinimized(t *testing.T) {
 		checkInstructions = origInstructions
 		checkMCPServers = origMCP
 	})
-	checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
+	checkInstructions = func(context.Context, string, string, *int, *config.ProjectConfig) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		return nil, warnings.InstructionSummary{}, nil
 	}
 	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
@@ -204,7 +204,7 @@ func TestDoctorCommand_ConfigErrorSkipsWarningSystem(t *testing.T) {
 		checkInstructions = origInstructions
 		checkMCPServers = origMCP
 	})
-	checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
+	checkInstructions = func(context.Context, string, string, *int, *config.ProjectConfig) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		calledInstructions = true
 		return nil, warnings.InstructionSummary{}, nil
 	}
@@ -379,33 +379,51 @@ func TestDoctorCommand_QuietFlagPreservesFailures(t *testing.T) {
 }
 
 func TestDoctorCommand_InstructionsError(t *testing.T) {
-	root := t.TempDir()
-	writeDoctorTestRepo(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	for _, tc := range []struct {
+		name         string
+		threshold    bool
+		wantErr      bool
+		wantFailLine bool
+	}{
+		{name: "threshold disabled keeps summary unavailable without failing", threshold: false, wantErr: false, wantFailLine: false},
+		{name: "threshold enabled fails doctor on read error", threshold: true, wantErr: true, wantFailLine: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeDoctorTestRepo(t, root)
+			if tc.threshold {
+				cfgPath := config.DefaultPaths(root).ConfigPath
+				raw, err := os.ReadFile(cfgPath) // #nosec G304 -- test repo.
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(cfgPath, append(raw, "\n[warnings]\ninstruction_token_threshold = 4000\n"...), 0o600)) // #nosec G703 -- test repo.
+			}
+			// Make AGENTS.md unreadable with the real reader (directory instead of file).
+			require.NoError(t, os.Mkdir(filepath.Join(root, "AGENTS.md"), 0o700))
 
-	origInstructions := checkInstructions
-	origMCP := checkMCPServers
-	t.Cleanup(func() {
-		checkInstructions = origInstructions
-		checkMCPServers = origMCP
-	})
+			calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+			stubNoMCPServerWarnings(t)
 
-	checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
-		return nil, warnings.InstructionSummary{}, errors.New("instructions failed")
-	}
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
-		return nil, warnings.MCPSummary{}
-	}
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd()
-		err := cmd.RunE(cmd, nil)
-		if err == nil {
-			t.Fatal("expected doctor error")
-		}
-	})
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
+			var out bytes.Buffer
+			testutil.WithWorkingDir(t, root, func() {
+				cmd := newDoctorCmd()
+				cmd.SetOut(&out)
+				err := cmd.RunE(cmd, nil)
+				if tc.wantErr {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err, out.String())
+				}
+			})
+			output := out.String()
+			require.Contains(t, output, "Instructions: size unavailable (")
+			if tc.wantFailLine {
+				require.Contains(t, output, "Failed to check instructions:")
+			} else {
+				require.NotContains(t, output, "Failed to check instructions:")
+				require.Contains(t, output, messages.DoctorSuccessSummary)
+			}
+			require.Positive(t, *calls)
+		})
 	}
 }
 
@@ -421,7 +439,7 @@ func TestDoctorCommand_MCPWarningFails(t *testing.T) {
 		checkMCPServers = origMCP
 	})
 
-	checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
+	checkInstructions = func(context.Context, string, string, *int, *config.ProjectConfig) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		return nil, warnings.InstructionSummary{}, nil
 	}
 	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
@@ -826,7 +844,7 @@ func TestDoctorCommand_SizeSummaryAlwaysPrinted(t *testing.T) {
 				checkPolicy = origPolicy
 			})
 			instructionCalls := 0
-			checkInstructions = func(context.Context, string, string, *int) ([]warnings.Warning, warnings.InstructionSummary, error) {
+			checkInstructions = func(context.Context, string, string, *int, *config.ProjectConfig) ([]warnings.Warning, warnings.InstructionSummary, error) {
 				instructionCalls++
 				return nil, warnings.InstructionSummary{Tokens: 1234, Subject: "AGENTS.md"}, nil
 			}
@@ -1018,10 +1036,39 @@ func TestDoctorCommand_UserConfigReadOnlyAndCancellation(t *testing.T) {
 	t.Setenv(config.EnvNoUserConfig, "")
 
 	testutil.WithWorkingDir(t, root, func() {
+		// Strict load with AGENTS.md absent reuses the composed snapshot instead of re-reading sources or User Config.
+		origModels := checkModels
+		t.Cleanup(func() { checkModels = origModels })
+		checkModels = func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result {
+			// Overwrite sources after CheckConfig/CheckUserConfig; a duplicate read would inflate tokens.
+			_ = os.WriteFile(filepath.Join(userDir, "instructions", "u.md"), []byte(strings.Repeat("x", 8000)), 0o600)
+			_ = os.WriteFile(filepath.Join(root, ".agent-layer", "instructions", "00_rules.md"), []byte(strings.Repeat("y", 8000)), 0o600)
+			return nil
+		}
+		var out bytes.Buffer
 		cmd := newDoctorCmd()
-		cmd.SetOut(io.Discard)
+		cmd.SetOut(&out)
 		require.NoError(t, cmd.RunE(cmd, nil))
 		require.NoFileExists(t, projectlock.DirPath(userDir))
+		wantTokens := warnings.EstimateTokens("user rules\n\n\nbase")
+		require.Contains(t, out.String(), fmt.Sprintf("Instructions (local and imported): %d tokens", wantTokens))
+
+		// Lenient load (unknown key) still sizes disk sources when AGENTS.md is absent.
+		cfgPath := config.DefaultPaths(root).ConfigPath
+		raw, err := os.ReadFile(cfgPath) // #nosec G304 -- test repo.
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(cfgPath, append([]byte("unknown_lenient_key = true\n"), raw...), 0o600)) // #nosec G703 -- test repo.
+		checkModels = func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result {
+			return nil
+		}
+		out.Reset()
+		cmd = newDoctorCmd()
+		cmd.SetOut(&out)
+		require.Error(t, cmd.RunE(cmd, nil))
+		require.NoFileExists(t, projectlock.DirPath(userDir))
+		wantLenient := warnings.EstimateTokens(strings.Repeat("x", 8000) + "\n\n" + strings.Repeat("y", 8000))
+		require.Contains(t, out.String(), fmt.Sprintf("Instructions (local and imported): %d tokens", wantLenient))
+		require.NoError(t, os.WriteFile(cfgPath, raw, 0o600)) // #nosec G703 -- restore strict test repo.
 
 		require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, userDir, func() error {
 			ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)

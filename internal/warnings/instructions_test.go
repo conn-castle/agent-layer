@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 )
 
@@ -35,7 +36,7 @@ func TestCheckInstructions_AgentsMD(t *testing.T) {
 	err = os.WriteFile(filepath.Join(tmpDir, "AGENTS.md"), largeContent, 0600)
 	require.NoError(t, err)
 
-	warnings, summary, err := CheckInstructionsContext(t.Context(), tmpDir, tmpDir, &threshold)
+	warnings, summary, err := CheckInstructionsContext(t.Context(), tmpDir, tmpDir, &threshold, nil)
 	require.NoError(t, err)
 	assert.Len(t, warnings, 1)
 	assert.Equal(t, CodeInstructionsTooLarge, warnings[0].Code)
@@ -59,7 +60,7 @@ func TestCheckInstructions_Fallback(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".agent-layer", "config.toml"), []byte("[[instructions.local]]\nselectors = [\"02_b.md\"]\norder = 0\n[[instructions.local]]\nselectors = [\"01_a.md\"]\norder = 10\n"), 0o600))
-	payload, _, err := getInstructionPayloadForWorkspace(t.Context(), tmpDir, tmpDir)
+	payload, _, err := getInstructionPayloadForWorkspace(t.Context(), tmpDir, tmpDir, nil)
 	require.NoError(t, err)
 	require.Equal(t, "part two\n\npart one", payload)
 	warnings, err := CheckInstructionsForWorkspace(t.Context(), tmpDir, tmpDir, &threshold)
@@ -210,6 +211,22 @@ order = 0
 		defer cancel()
 		_, _, err := MeasureInstructionsContext(ctx, tmpDir, tmpDir)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
+
+		// Providing an already-composed snapshot reuses it without re-acquiring the User Config lock.
+		snapCtx, snapCancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+		defer snapCancel()
+		snap := &config.ProjectConfig{Instructions: []config.InstructionFile{{Content: "snap user"}, {Content: "snap project"}}}
+		_, summary, err := CheckInstructionsContext(snapCtx, tmpDir, tmpDir, nil, snap)
+		require.NoError(t, err)
+		assert.Equal(t, "local and imported", summary.Subject)
+		assert.Equal(t, EstimateTokens("snap user\n\nsnap project"), summary.Tokens)
+
+		// Generated AGENTS.md still takes precedence over snapshot when present.
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "AGENTS.md"), []byte("generated agents"), 0o600))
+		_, summary, err = CheckInstructionsContext(snapCtx, tmpDir, tmpDir, nil, snap)
+		require.NoError(t, err)
+		assert.Equal(t, "AGENTS.md", summary.Subject)
+		assert.Equal(t, EstimateTokens("generated agents"), summary.Tokens)
 		return nil
 	}))
 }

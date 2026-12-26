@@ -304,9 +304,10 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, Config
 	results = appendLinkedWorktreeConfigWarnings(results, cfg, configRoot, workspaceRoot)
 	results, skillsAvailable := appendImportedSkills(results, cfg)
 	return results, ConfigLoadStatus{
-		Config:          cfg,
-		EnvAvailable:    true,
-		SkillsAvailable: skillsAvailable,
+		Config:                cfg,
+		EnvAvailable:          true,
+		SkillsAvailable:       skillsAvailable,
+		InstructionsAvailable: true,
 	}
 }
 

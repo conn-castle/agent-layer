@@ -23,13 +23,17 @@ type InstructionSummary struct {
 // when present, falling back to the ordered instruction sources in configRoot
 // and read-only User Config composition while honoring ctx cancellation.
 func MeasureInstructionsContext(ctx context.Context, configRoot, workspaceRoot string) (int, string, error) {
+	return measureInstructionsWithSnapshot(ctx, configRoot, workspaceRoot, nil)
+}
+
+func measureInstructionsWithSnapshot(ctx context.Context, configRoot, workspaceRoot string, snapshot *config.ProjectConfig) (int, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	content, subject, err := getInstructionPayloadForWorkspace(ctx, configRoot, workspaceRoot)
+	content, subject, err := getInstructionPayloadForWorkspace(ctx, configRoot, workspaceRoot, snapshot)
 	if err != nil {
 		return 0, "", err
 	}
@@ -38,8 +42,11 @@ func MeasureInstructionsContext(ctx context.Context, configRoot, workspaceRoot s
 
 // CheckInstructionsContext measures instructions once and evaluates threshold
 // when non-nil, returning any warnings alongside the measurement summary.
-func CheckInstructionsContext(ctx context.Context, configRoot, workspaceRoot string, threshold *int) ([]Warning, InstructionSummary, error) {
-	tokens, subject, err := MeasureInstructionsContext(ctx, configRoot, workspaceRoot)
+// When workspaceRoot's generated AGENTS.md is absent and snapshot is non-nil,
+// it reuses snapshot.Instructions instead of re-reading project instruction
+// files and re-acquiring the User Config lock.
+func CheckInstructionsContext(ctx context.Context, configRoot, workspaceRoot string, threshold *int, snapshot *config.ProjectConfig) ([]Warning, InstructionSummary, error) {
+	tokens, subject, err := measureInstructionsWithSnapshot(ctx, configRoot, workspaceRoot, snapshot)
 	if err != nil {
 		return nil, InstructionSummary{}, err
 	}
@@ -54,7 +61,7 @@ func CheckInstructionsForWorkspace(ctx context.Context, configRoot, workspaceRoo
 	if threshold == nil {
 		return nil, nil
 	}
-	warns, _, err := CheckInstructionsContext(ctx, configRoot, workspaceRoot, threshold)
+	warns, _, err := CheckInstructionsContext(ctx, configRoot, workspaceRoot, threshold, nil)
 	return warns, err
 }
 
@@ -73,7 +80,7 @@ func checkInstructionThreshold(tokens int, subject string, threshold *int) []War
 	}}
 }
 
-func getInstructionPayloadForWorkspace(ctx context.Context, configRoot, workspaceRoot string) (string, string, error) {
+func getInstructionPayloadForWorkspace(ctx context.Context, configRoot, workspaceRoot string, snapshot *config.ProjectConfig) (string, string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
@@ -88,7 +95,12 @@ func getInstructionPayloadForWorkspace(ctx context.Context, configRoot, workspac
 		return string(content), "AGENTS.md", nil
 	}
 
-	// Without a generated artifact, size the same ordered source snapshot as sync from configRoot.
+	// 2. Reuse the caller's already-loaded, User-Config-composed snapshot when available.
+	if snapshot != nil {
+		return joinInstructionContents(snapshot.Instructions), "local and imported", nil
+	}
+
+	// 3. Without AGENTS.md or a composed snapshot, size the ordered source snapshot as sync does.
 	cfg, err := config.LoadConfigLenient(config.DefaultPaths(configRoot).ConfigPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", err
@@ -104,12 +116,16 @@ func getInstructionPayloadForWorkspace(ctx context.Context, configRoot, workspac
 	if err := config.LoadAndComposeUserConfig(ctx, project, config.UserConfigLoadOptions{ReadOnly: true}); err != nil {
 		return "", "", err
 	}
+	return joinInstructionContents(project.Instructions), "local and imported", nil
+}
+
+func joinInstructionContents(files []config.InstructionFile) string {
 	var sb strings.Builder
-	for i, file := range project.Instructions {
+	for i, file := range files {
 		if i > 0 {
 			sb.WriteString("\n\n")
 		}
 		sb.WriteString(file.Content)
 	}
-	return sb.String(), "local and imported", nil
+	return sb.String()
 }

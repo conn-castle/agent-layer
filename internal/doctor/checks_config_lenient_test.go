@@ -58,6 +58,9 @@ enabled = false
 
 	results, load := CheckConfig(root)
 	cfg := load.Config
+	if !load.LenientFallback || load.InstructionsAvailable {
+		t.Fatalf("expected LenientFallback=true and InstructionsAvailable=false, got %+v", load)
+	}
 
 	// Should report a FAIL result for the validation error.
 	result := requireResultByCheckName(t, results, messages.DoctorCheckNameConfig)

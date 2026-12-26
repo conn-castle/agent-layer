@@ -36,4 +36,8 @@ type ConfigLoadStatus struct {
 	// SkillsAvailable is true when user-managed and imported skills loaded
 	// cleanly so CheckSkills and the size summary can inspect them.
 	SkillsAvailable bool
+	// InstructionsAvailable is true when strict config loading populated
+	// Config.Instructions so doctor can reuse that snapshot after User Config
+	// composition without re-reading instruction sources.
+	InstructionsAvailable bool
 }
