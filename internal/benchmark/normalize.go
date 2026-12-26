@@ -3,6 +3,7 @@ package benchmark
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
@@ -554,17 +556,6 @@ func buildErrorExcerpt(data []byte) string {
 	return strings.Join(lines, "\n")
 }
 
-type dispatchConformanceRecord struct {
-	ID              string `json:"id"`
-	Agent           string `json:"agent"`
-	Model           string `json:"model"`
-	ReasoningEffort string `json:"reasoning_effort"`
-	Role            string `json:"role,omitempty"`
-	Mode            string `json:"mode"`
-	State           string `json:"state"`
-	ParentRunID     string `json:"parent_run_id"`
-}
-
 func dispatchConformance(stage string, request ExecutionRequest) (bool, error) {
 	if request.Arm != ArmTreatment {
 		return true, nil
@@ -597,25 +588,25 @@ func dispatchConformance(stage string, request ExecutionRequest) (bool, error) {
 	if len(paths) == 0 {
 		return false, nil
 	}
-	var eligible []dispatchConformanceRecord
+	var eligible []dispatchcontract.RunEvidence
 	seenIDs := make(map[string]bool, len(paths))
 	for _, path := range paths {
 		data, err := os.ReadFile(path) // #nosec G122,G304 -- path was discovered below the restricted attempt stage.
 		if err != nil {
 			return false, fmt.Errorf("read treatment dispatch evidence: %w", err)
 		}
-		var record dispatchConformanceRecord
+		var record dispatchcontract.RunEvidence
 		if err := json.Unmarshal(data, &record); err != nil {
 			return false, fmt.Errorf("decode treatment dispatch evidence: %w", err)
 		}
-		if record.ID == "" || record.State != dispatchRunStateCompleted {
+		if record.ID == "" || !record.IsCompleted() {
 			return false, nil
 		}
 		if seenIDs[record.ID] {
 			return false, fmt.Errorf("treatment dispatch lifecycle %q is duplicated", record.ID)
 		}
 		seenIDs[record.ID] = true
-		if record.Mode != dispatchRunModeFresh || record.ParentRunID != "" {
+		if !record.IsFreshTopLevel() {
 			continue
 		}
 		eligible = append(eligible, record)
@@ -638,9 +629,8 @@ func dispatchConformance(stage string, request ExecutionRequest) (bool, error) {
 	return true, nil
 }
 
-func dispatchRecordMatchesSlot(record dispatchConformanceRecord, slot dispatchSlot) bool {
-	return record.Role == slot.role && record.Agent == slot.target.Agent &&
-		record.Model == slot.target.Model && record.ReasoningEffort == slot.target.ReasoningEffort
+func dispatchRecordMatchesSlot(record dispatchcontract.RunEvidence, slot dispatchSlot) bool {
+	return record.Role == slot.role && record.MatchesTarget(slot.target)
 }
 
 func customRunnerDispatchConformance(paths, required []string, config TreatmentDispatchConfig) (bool, error) {
@@ -658,11 +648,11 @@ func customRunnerDispatchConformance(paths, required []string, config TreatmentD
 		if err != nil {
 			return false, fmt.Errorf("read treatment dispatch evidence: %w", err)
 		}
-		var record dispatchConformanceRecord
+		var record dispatchcontract.RunEvidence
 		if err := json.Unmarshal(data, &record); err != nil {
 			return false, fmt.Errorf("decode treatment dispatch evidence: %w", err)
 		}
-		if record.ID == "" || record.State != dispatchRunStateCompleted {
+		if record.ID == "" || !record.IsCompleted() {
 			return false, nil
 		}
 		if seenIDs[record.ID] {
@@ -672,20 +662,20 @@ func customRunnerDispatchConformance(paths, required []string, config TreatmentD
 		if !dispatchRecordMatchesAgent(record, targets) {
 			return false, nil
 		}
-		if (record.Model != "" || record.Mode == dispatchRunModeFresh) && !dispatchRecordMatchesTarget(record, targets) {
+		if (record.Model != "" || record.Mode == dispatchcontract.ModeFresh) && !dispatchRecordMatchesTarget(record, targets) {
 			return false, nil
 		}
 		if record.Model == "" && record.ReasoningEffort != "" && !dispatchRecordMatchesAgentEffort(record, targets) {
 			return false, nil
 		}
-		if record.Mode == dispatchRunModeFresh && record.ParentRunID == "" && dispatchRecordMatchesTarget(record, targets) {
+		if record.IsFreshTopLevel() && dispatchRecordMatchesTarget(record, targets) {
 			hasFreshTopLevel = true
 		}
 	}
 	return hasFreshTopLevel, nil
 }
 
-func dispatchRecordMatchesAgent(record dispatchConformanceRecord, targets []TreatmentDispatchTarget) bool {
+func dispatchRecordMatchesAgent(record dispatchcontract.RunEvidence, targets []TreatmentDispatchTarget) bool {
 	for _, target := range targets {
 		if record.Agent == target.Agent {
 			return true
@@ -694,7 +684,7 @@ func dispatchRecordMatchesAgent(record dispatchConformanceRecord, targets []Trea
 	return false
 }
 
-func dispatchRecordMatchesAgentEffort(record dispatchConformanceRecord, targets []TreatmentDispatchTarget) bool {
+func dispatchRecordMatchesAgentEffort(record dispatchcontract.RunEvidence, targets []TreatmentDispatchTarget) bool {
 	for _, target := range targets {
 		if record.Agent == target.Agent && record.ReasoningEffort == target.ReasoningEffort {
 			return true
@@ -703,9 +693,9 @@ func dispatchRecordMatchesAgentEffort(record dispatchConformanceRecord, targets 
 	return false
 }
 
-func dispatchRecordMatchesTarget(record dispatchConformanceRecord, targets []TreatmentDispatchTarget) bool {
+func dispatchRecordMatchesTarget(record dispatchcontract.RunEvidence, targets []TreatmentDispatchTarget) bool {
 	for _, target := range targets {
-		if record.Agent == target.Agent && record.Model == target.Model && record.ReasoningEffort == target.ReasoningEffort {
+		if record.MatchesTarget(target) {
 			return true
 		}
 	}
@@ -1086,8 +1076,8 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 					return treatmentCost{}, fmt.Errorf("%s ACP dispatch run %q is duplicated with different usage", provider, runID)
 				}
 				for _, rec := range records {
-					if rec.state != dispatchRunStateCompleted {
-						return treatmentCost{}, fmt.Errorf("%s dispatch session %q has record in state %q, not completed", provider, id, rec.state)
+					if !rec.IsCompleted() {
+						return treatmentCost{}, fmt.Errorf("%s dispatch session %q has record in state %q, not completed", provider, id, rec.State)
 					}
 				}
 				seenDispatchRuns[runID] = string(encoded)
@@ -1107,8 +1097,8 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 				if len(records) != 1 {
 					return treatmentCost{}, fmt.Errorf("%s dispatch session %q has %d records; expected exactly one", provider, id, len(records))
 				}
-				if records[0].state != dispatchRunStateCompleted {
-					return treatmentCost{}, fmt.Errorf("%s dispatch session %q is %q, not completed", provider, id, records[0].state)
+				if !records[0].IsCompleted() {
+					return treatmentCost{}, fmt.Errorf("%s dispatch session %q is %q, not completed", provider, id, records[0].State)
 				}
 				child = true
 			}
@@ -1223,47 +1213,32 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 			StopReason     string              `json:"stopReason"`
 			TotalCostUSD   *float64            `json:"total_cost_usd"`
 			Usage          pricing.StreamUsage `json:"usage"`
-			Result         struct {
-				SessionID      string `json:"sessionId"`
-				ConversationID string `json:"conversation_id"`
-				Status         string `json:"status"`
-				StopReason     string `json:"stopReason"`
-				// ACP responses use camelCase names; the historical Antigravity
-				// stream uses snake_case names in the same object.
-				Usage struct {
-					pricing.ACPUsage
-					InputTokens     *int `json:"input_tokens"`
-					OutputTokens    *int `json:"output_tokens"`
-					ThinkingTokens  *int `json:"thinking_tokens"`
-					CacheReadTokens *int `json:"cache_read_tokens"`
-				} `json:"usage"`
-				Meta struct {
-					SessionID string           `json:"sessionId"`
-					Usage     pricing.ACPUsage `json:"usage"`
-				} `json:"_meta"`
-			} `json:"result"`
+			Result         json.RawMessage     `json:"result"`
 		}
 		if err := json.Unmarshal(line, &event); err != nil {
 			return "", nil, nil, false, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
 		}
 		if event.JSONRPC == "2.0" {
 			isACP = true
-			if event.Result.SessionID != "" && id == "" {
-				id = event.Result.SessionID
+			var acpResult dispatchcontract.ACPPromptResult
+			if len(event.Result) > 0 {
+				if err := json.Unmarshal(event.Result, &acpResult); err != nil {
+					return "", nil, nil, true, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
+				}
 			}
-			if event.Result.Meta.SessionID != "" && id == "" {
-				id = event.Result.Meta.SessionID
+			if id == "" {
+				id = cmp.Or(acpResult.SessionID, acpResult.Meta.SessionID)
 			}
-			if event.Result.StopReason != "" {
-				if event.Result.StopReason != "end_turn" {
-					return "", nil, nil, true, fmt.Errorf("%s usage %s ended with %q", provider, filepath.Base(path), event.Result.StopReason)
+			if acpResult.StopReason != "" {
+				if acpResult.StopReason != dispatchcontract.ACPStopReasonEndTurn {
+					return "", nil, nil, true, fmt.Errorf("%s usage %s ended with %q", provider, filepath.Base(path), acpResult.StopReason)
 				}
 				terminals++
-				acp := event.Result.Meta.Usage
-				if acp.InputTokens == nil {
-					acp = event.Result.Usage.ACPUsage
+				acp, hasUsage, err := acpResult.ParseUsage()
+				if err != nil {
+					return "", nil, nil, true, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
 				}
-				if acp.InputTokens != nil {
+				if hasUsage && acp.InputTokens != nil {
 					usage = append(usage, acp.StreamUsage(provider))
 					if cost := acp.ReportedCost(); cost != nil {
 						reportedCost = cost
@@ -1283,22 +1258,34 @@ func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID stri
 			if event.Type == "end" {
 				terminals++
 				reportedCost = event.TotalCostUSD
-				id = event.SessionID
-				if id == "" {
-					id = event.SessionIDSnake
-				}
-				if event.StopReason != "end_turn" {
+				id = cmp.Or(event.SessionID, event.SessionIDSnake)
+				if event.StopReason != dispatchcontract.ACPStopReasonEndTurn {
 					return "", nil, nil, false, fmt.Errorf("grok usage %s ended with %q", filepath.Base(path), event.StopReason)
 				}
 			}
 		case adapterAntigravity:
 			if event.Event == "result" {
-				terminals++
-				id = event.Result.ConversationID
-				if event.Result.Status != "SUCCESS" {
-					return "", nil, nil, false, fmt.Errorf("antigravity usage %s ended with %q", filepath.Base(path), event.Result.Status)
+				var legacyResult struct {
+					ConversationID string `json:"conversation_id"`
+					Status         string `json:"status"`
+					Usage          struct {
+						InputTokens     *int `json:"input_tokens"`
+						OutputTokens    *int `json:"output_tokens"`
+						ThinkingTokens  *int `json:"thinking_tokens"`
+						CacheReadTokens *int `json:"cache_read_tokens"`
+					} `json:"usage"`
 				}
-				legacy := event.Result.Usage
+				if len(event.Result) > 0 {
+					if err := json.Unmarshal(event.Result, &legacyResult); err != nil {
+						return "", nil, nil, false, fmt.Errorf("decode %s usage %s: %w", provider, filepath.Base(path), err)
+					}
+				}
+				terminals++
+				id = legacyResult.ConversationID
+				if legacyResult.Status != "SUCCESS" {
+					return "", nil, nil, false, fmt.Errorf("antigravity usage %s ended with %q", filepath.Base(path), legacyResult.Status)
+				}
+				legacy := legacyResult.Usage
 				usage = append(usage, pricing.StreamUsage{
 					InputTokens:            legacy.InputTokens,
 					OutputTokens:           legacy.OutputTokens,
@@ -1392,13 +1379,8 @@ func validateStudyPricing(prepared preparedStudy) error {
 	return nil
 }
 
-type dispatchProviderSession struct {
-	state          string
-	terminalReason string
-}
-
-func dispatchProviderSessions(stage string) (map[string][]dispatchProviderSession, error) {
-	sessions := make(map[string][]dispatchProviderSession)
+func dispatchProviderSessions(stage string) (map[string][]dispatchcontract.RunEvidence, error) {
+	sessions := make(map[string][]dispatchcontract.RunEvidence)
 	err := walkStageJobFiles(stage, false, func(path string, entry fs.DirEntry) error {
 		if !isDispatchRecord(path, entry) {
 			return nil
@@ -1407,21 +1389,14 @@ func dispatchProviderSessions(stage string) (map[string][]dispatchProviderSessio
 		if err != nil {
 			return err
 		}
-		var record struct {
-			ProviderSessionID string `json:"provider_session_id"`
-			State             string `json:"state"`
-			TerminalReason    string `json:"terminal_reason"`
-		}
+		var record dispatchcontract.RunEvidence
 		if err := json.Unmarshal(data, &record); err != nil {
 			return err
 		}
 		if record.ProviderSessionID == "" {
 			return nil
 		}
-		sessions[record.ProviderSessionID] = append(sessions[record.ProviderSessionID], dispatchProviderSession{
-			state:          record.State,
-			terminalReason: record.TerminalReason,
-		})
+		sessions[record.ProviderSessionID] = append(sessions[record.ProviderSessionID], record)
 		return nil
 	})
 	return sessions, err
@@ -1437,10 +1412,7 @@ func dispatchRunToSessionMap(stage string) (map[string]string, error) {
 		if err != nil {
 			return err
 		}
-		var record struct {
-			ID                string `json:"id"`
-			ProviderSessionID string `json:"provider_session_id"`
-		}
+		var record dispatchcontract.RunEvidence
 		if err := json.Unmarshal(data, &record); err != nil {
 			return err
 		}
@@ -1461,7 +1433,7 @@ func dispatchRunToSessionMap(stage string) (map[string]string, error) {
 // transcript whose filename stem is not a dispatched session ID is a genuine
 // sidechain subagent log whose events belong exclusively to a dispatched parent
 // session.
-func isClaudeDispatchedSidechainFile(path string, dispatchSessions map[string][]dispatchProviderSession) (bool, error) {
+func isClaudeDispatchedSidechainFile(path string, dispatchSessions map[string][]dispatchcontract.RunEvidence) (bool, error) {
 	file, err := os.Open(path) // #nosec G304 -- path was discovered below the restricted attempt stage.
 	if err != nil {
 		return false, err
@@ -1511,12 +1483,12 @@ func isDispatchPreflightEvidence(name string) bool {
 	}
 }
 
-func dispatchRecordsProveCallerCancellation(records []dispatchProviderSession) bool {
+func dispatchRecordsProveCallerCancellation(records []dispatchcontract.RunEvidence) bool {
 	if len(records) == 0 {
 		return false
 	}
 	for _, record := range records {
-		if record.state != "cancelled" || record.terminalReason != "cancelled by caller" {
+		if !record.IsCallerCancelled() {
 			return false
 		}
 	}
@@ -1524,85 +1496,48 @@ func dispatchRecordsProveCallerCancellation(records []dispatchProviderSession) b
 }
 
 func parseCodexSessionCost(path string, table pricing.Table) (codexSessionUsage, error) {
-	file, err := os.Open(path) // #nosec G304 -- path was discovered below the restricted attempt stage.
-	if err != nil {
-		return codexSessionUsage{}, err
-	}
-	defer func() { _ = file.Close() }()
 	var result codexSessionUsage
-	model := ""
 	seen := make(map[[2]int]bool)
 	var cost pricing.CodexCost
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		var event struct {
-			Type    string `json:"type"`
-			Payload struct {
-				ID     string                   `json:"id"`
-				Source any                      `json:"source"`
-				Model  string                   `json:"model"`
-				Type   string                   `json:"type"`
-				Name   string                   `json:"name"`
-				Item   json.RawMessage          `json:"item"`
-				Info   *pricing.CodexTokenCount `json:"info"`
-			} `json:"payload"`
+	onDecodeError := func(line []byte, err error) error {
+		// Codex can leave an interrupted response-item append before writing
+		// the complete replacement event. Response items never carry billing
+		// identity or token usage, so their malformed copies are irrelevant to
+		// cost reconstruction. Billing-bearing event types remain strict.
+		if bytes.Contains(line, []byte(`"type":"`+dispatchcontract.CodexEventResponseItem+`"`)) {
+			return nil
 		}
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			// Codex can leave an interrupted response-item append before writing
-			// the complete replacement event. Response items never carry billing
-			// identity or token usage, so their malformed copies are irrelevant to
-			// cost reconstruction. Billing-bearing event types remain strict.
-			if bytes.Contains(scanner.Bytes(), []byte(`"type":"response_item"`)) {
-				continue
-			}
-			return codexSessionUsage{}, fmt.Errorf("decode codex session %s: %w", filepath.Base(path), err)
-		}
+		return fmt.Errorf("decode codex session %s: %w", filepath.Base(path), err)
+	}
+	_, err := dispatchcontract.ScanCodexRolloutFile(path, 0, onDecodeError, func(model string, event dispatchcontract.CodexRolloutEvent) error {
 		if codexEventUsedWebSearch(event.Type, event.Payload.Type, event.Payload.Name, event.Payload.Item) {
 			result.usedWebSearch = true
 		}
-		switch event.Type {
-		case "session_meta":
-			if result.id == "" {
-				result.id = event.Payload.ID
-				source, _ := event.Payload.Source.(map[string]any)
-				if subagent, ok := source["subagent"].(map[string]any); ok {
-					if spawn, ok := subagent["thread_spawn"].(map[string]any); ok {
-						result.isChild = true
-						result.isNativeSubagent = true
-						if parentID, ok := spawn["parent_thread_id"].(string); ok {
-							result.parentThreadID = parentID
-						}
-					} else if _, ok := subagent["thread_spawn"]; ok {
-						result.isChild = true
-						result.isNativeSubagent = true
-					}
-				}
+		if event.Type == dispatchcontract.CodexEventSessionMeta && result.id == "" {
+			result.id = event.Payload.ID
+			if isSubagent, parentID := event.SubagentParent(); isSubagent {
+				result.isChild = true
+				result.isNativeSubagent = true
+				result.parentThreadID = parentID
 			}
-		case "turn_context":
-			model = event.Payload.Model
-		case "event_msg":
-			if event.Payload.Type != "token_count" {
-				continue
-			}
-			if event.Payload.Info == nil {
-				continue
-			}
-			if event.Payload.Info.Last == nil || event.Payload.Info.Total == nil {
-				return codexSessionUsage{}, fmt.Errorf("codex session %s has incomplete request-level token usage", filepath.Base(path))
-			}
-			last, cumulative := *event.Payload.Info.Last, *event.Payload.Info.Total
-			signature := cumulative.RequestKey()
-			if seen[signature] {
-				continue
-			}
-			seen[signature] = true
-			if err := cost.AddRequest(table, filepath.Base(path), model, last); err != nil {
-				return codexSessionUsage{}, err
-			}
+			return nil
 		}
-	}
-	if err := scanner.Err(); err != nil {
+		info, ok := event.TokenCount()
+		if !ok || info == nil {
+			return nil
+		}
+		if info.Last == nil || info.Total == nil {
+			return fmt.Errorf("codex session %s has incomplete request-level token usage", filepath.Base(path))
+		}
+		last, cumulative := *info.Last, *info.Total
+		signature := cumulative.RequestKey()
+		if seen[signature] {
+			return nil
+		}
+		seen[signature] = true
+		return cost.AddRequest(table, filepath.Base(path), model, last)
+	})
+	if err != nil {
 		return codexSessionUsage{}, err
 	}
 	if result.id == "" {
@@ -1620,14 +1555,14 @@ const codexWebSearchToolName = "web_search"
 // completed web.search extension items (emitted for code-mode tools.web__run).
 func codexEventUsedWebSearch(eventType, payloadType, toolName string, rawItem json.RawMessage) bool {
 	switch eventType {
-	case "response_item":
+	case dispatchcontract.CodexEventResponseItem:
 		switch payloadType {
 		case "web_search_call", codexWebSearchToolName:
 			return true
 		case "function_call", "custom_tool_call":
 			return toolName == codexWebSearchToolName || strings.HasPrefix(toolName, "web__")
 		}
-	case "event_msg":
+	case dispatchcontract.CodexEventMsg:
 		switch payloadType {
 		case "web_search_begin", "web_search_end":
 			return true

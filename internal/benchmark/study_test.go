@@ -107,7 +107,7 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 
 	dryExecutor := &studyWorkflowExecutor{}
 	preparedCalls := 0
-	dryOutcome, err := RunStudy(context.Background(), StudyOptions{
+	dryOutcome, err := runStudyWithExecutor(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true,
 		OnPrepared: func(outcome StudyOutcome) error {
 			preparedCalls++
@@ -125,7 +125,7 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 	}
 	preparedErr := errors.New("progress output unavailable")
 	blockedExecutor := &studyWorkflowExecutor{}
-	if _, err := RunStudy(context.Background(), StudyOptions{
+	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"),
 		OnPrepared: func(StudyOutcome) error { return preparedErr },
 	}, blockedExecutor); !errors.Is(err, preparedErr) {
@@ -138,7 +138,7 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 	preflightErr := errors.New("provider prerequisites unavailable")
 	preflightBenchmark = func([]parsedSelection) error { return preflightErr }
 	preflightBlockedExecutor := &studyWorkflowExecutor{}
-	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, preflightBlockedExecutor); !errors.Is(err, preflightErr) {
+	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, preflightBlockedExecutor); !errors.Is(err, preflightErr) {
 		t.Fatalf("preflight error=%v", err)
 	}
 	if calls := preflightBlockedExecutor.requests(); len(calls) != 0 {
@@ -149,7 +149,7 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 	pierErr := errors.New("pinned Pier unavailable")
 	verifyBenchmarkPier = func(context.Context) error { return pierErr }
 	pierBlockedExecutor := &studyWorkflowExecutor{}
-	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, pierBlockedExecutor); !errors.Is(err, pierErr) {
+	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, pierBlockedExecutor); !errors.Is(err, pierErr) {
 		t.Fatalf("Pier verification error=%v", err)
 	}
 	if calls := pierBlockedExecutor.requests(); len(calls) != 0 {
@@ -159,15 +159,24 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 
 	executor := &studyWorkflowExecutor{}
 	var observed []ObservedCostRange
-	outcome, err := RunStudy(context.Background(), StudyOptions{
+	var cellStarted, cellCompleted int
+	outcome, err := runStudyWithExecutor(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1,
+		OnProgress: func(event StudyProgress) {
+			switch event.Kind {
+			case StudyProgressCellStarted:
+				cellStarted++
+			case StudyProgressCellCompleted:
+				cellCompleted++
+			}
+		},
 		OnCellComplete: func(cost ObservedCostRange) { observed = append(observed, cost) },
 	}, executor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome.Completed != 2 || outcome.Missing != 0 || outcome.ObservedInvocationCost.Midpoint != .2 || len(observed) != 2 {
-		t.Fatalf("paid outcome=%#v observed=%#v", outcome, observed)
+	if outcome.Completed != 2 || outcome.Missing != 0 || outcome.ObservedInvocationCost.Midpoint != .2 || len(observed) != 2 || cellStarted != 2 || cellCompleted != 2 {
+		t.Fatalf("paid outcome=%#v observed=%#v started=%d completed=%d", outcome, observed, cellStarted, cellCompleted)
 	}
 	calls := executor.requests()
 	if len(calls) != 2 || calls[0].Task != "first-task" || calls[1].Task != "second-task" {
@@ -187,7 +196,7 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 	}
 
 	resumeExecutor := &studyWorkflowExecutor{}
-	resumed, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, resumeExecutor)
+	resumed, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, resumeExecutor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,14 +221,14 @@ func TestRunStudyTaskFilterPreflightsOnlyRequestedTaskAndPreservesIdentity(t *te
 		return nil
 	}
 	studyPath := filepath.Join(root, "study.toml")
-	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, Tasks: []string{"unknown"}}, nil); err == nil || len(preflighted) != 0 {
+	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, Tasks: []string{"unknown"}}); err == nil || len(preflighted) != 0 {
 		t.Fatalf("unknown task filter: err=%v preflighted=%v", err, preflighted)
 	}
-	filtered, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, Tasks: []string{"second-task"}, TaskConcurrency: 2, ResourcePreflight: true}, nil)
+	filtered, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, Tasks: []string{"second-task"}, TaskConcurrency: 2, ResourcePreflight: true})
 	if err != nil || strings.Join(preflighted, ",") != "second-task" {
 		t.Fatalf("filtered dry run: err=%v preflighted=%v", err, preflighted)
 	}
-	full, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, TaskConcurrency: 1}, nil)
+	full, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, TaskConcurrency: 1})
 	if err != nil || full.StudyID != filtered.StudyID || strings.Join(preflighted, ",") != "second-task,first-task" {
 		t.Fatalf("full dry run: err=%v filtered=%s full=%s preflighted=%v", err, filtered.StudyID, full.StudyID, preflighted)
 	}
@@ -257,7 +266,7 @@ func TestRecoveryOnlyFailsWithoutPreparingTasksWhenNoRecoverableStudyExists(t *t
 
 	_, err = RunStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), RecoveryOnly: true, ResourcePreflight: true,
-	}, nil)
+	})
 	if err == nil || !strings.Contains(err.Error(), "no retained terminal verifier timeout or complete study to recover") {
 		t.Fatalf("recovery-only without retained study = %v", err)
 	}
@@ -265,7 +274,7 @@ func TestRecoveryOnlyFailsWithoutPreparingTasksWhenNoRecoverableStudyExists(t *t
 
 func TestRunStudyRejectsMissingManifestBeforeProviderWork(t *testing.T) {
 	executor := &studyWorkflowExecutor{}
-	if _, err := RunStudy(context.Background(), StudyOptions{}, executor); err == nil || !strings.Contains(err.Error(), "requires one study.toml path") {
+	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{}, executor); err == nil || !strings.Contains(err.Error(), "requires one study.toml path") {
 		t.Fatalf("missing study error=%v", err)
 	}
 	if calls := executor.requests(); len(calls) != 0 {
@@ -950,7 +959,7 @@ func TestStudySnapshotsDeclaredInputsBeforeStagingTreatment(t *testing.T) {
 	if hashes, err := validateExperimentInputs(experiment.inputs); err != nil || hashes["config"] != experiment.inputHashes["config"] {
 		t.Fatalf("immutable report inputs changed after source mutation: %#v, %v", hashes, err)
 	}
-	bundle, err := BuildStudyTreatmentBundle(root, experiment)
+	bundle, err := buildStudyTreatmentBundle(root, experiment)
 	if err != nil {
 		t.Fatal(err)
 	}

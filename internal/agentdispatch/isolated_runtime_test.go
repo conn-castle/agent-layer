@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/quota"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
@@ -929,8 +930,10 @@ done
 	// Isolated Codex has no persisted thread, so continue is refused outright: after a
 	// finished turn and after a failure before the prompt, which a host conversation could retry.
 	finished := RunRecord{
-		ID: "run", Agent: AgentCodex, Sandbox: SandboxIsolated, Mode: dispatchModeFresh, State: dispatchStateCompleted,
-		TerminationConfirmed: true, PromptDelivery: promptDelivered, ProviderSessionID: "t1",
+		RunEvidence: dispatchcontract.RunEvidence{
+			ID: "run", Agent: AgentCodex, Mode: dispatchModeFresh, State: dispatchStateCompleted, ProviderSessionID: "t1",
+		},
+		Sandbox: SandboxIsolated, TerminationConfirmed: true, PromptDelivery: promptDelivered,
 	}
 	unprompted := finished
 	unprompted.State, unprompted.PromptDelivery, unprompted.ProviderSessionID = dispatchStateFailed, promptNotDelivered, ""
@@ -986,7 +989,8 @@ func TestIsolatedTerminationProof(t *testing.T) {
 			writeExecutable(t, filepath.Join(binDir, "docker"), tc.script)
 			t.Setenv("PATH", testPath(binDir))
 			rec := RunRecord{
-				ID: "00000000-0000-4000-8000-000000000001", Sandbox: SandboxIsolated,
+				RunEvidence:    dispatchcontract.RunEvidence{ID: "00000000-0000-4000-8000-000000000001"},
+				Sandbox:        SandboxIsolated,
 				LaunchProtocol: launchProtocolIntentBeforeStart, LaunchFenced: true,
 				IsolatedCreateIntent: tc.createIntent, IsolatedDaemonID: tc.daemonID,
 				TerminationConfirmed: tc.alreadyConfirmed,
@@ -1042,7 +1046,8 @@ func TestIsolatedTerminationProof(t *testing.T) {
 			t.Setenv(isolatedDockerHost, remoteHost)
 
 			prelaunch := RunRecord{
-				ID: "00000000-0000-4000-8000-000000000002", Sandbox: SandboxIsolated,
+				RunEvidence:    dispatchcontract.RunEvidence{ID: "00000000-0000-4000-8000-000000000002"},
+				Sandbox:        SandboxIsolated,
 				LaunchProtocol: launchProtocolIntentBeforeStart, LaunchFenced: true,
 				IsolatedCreateIntent: true, IsolatedDaemonID: "daemon-1",
 			}
@@ -1081,7 +1086,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 	}
 
 	// Host records omit all isolated fields.
-	hostBytes, err := json.Marshal(RunRecord{ID: "id", State: dispatchStateCompleted})
+	hostBytes, err := json.Marshal(RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "id", State: dispatchStateCompleted}})
 	mustNoErr(t, err)
 	for _, key := range []string{"sandbox", "isolated_home_id", "isolated_container_id", "isolated_daemon_id", "isolated_create_intent"} {
 		if strings.Contains(string(hostBytes), key) {

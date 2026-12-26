@@ -206,7 +206,7 @@ func TestRunStudyRejectsAuthenticationFailuresBeforeTaskSetup(t *testing.T) {
 		preparedCalls := stubStudyInfrastructure(t, root)
 		writeParsedBareStudy(t, root, "luna:low")
 		installAuthCommandStubs(t, successfulCodexStatusScript(), "")
-		_, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+		_, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 		if err == nil || !strings.Contains(err.Error(), "must be a non-empty JSON file") {
 			t.Fatalf("error=%v", err)
 		}
@@ -220,7 +220,7 @@ func TestRunStudyRejectsAuthenticationFailuresBeforeTaskSetup(t *testing.T) {
 		writeParsedBareStudy(t, root, "luna:low")
 		writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 		installAuthCommandStubs(t, "printf 'Not logged in "+authPreflightSecret+"\\n' >&2\nexit 1\n", "")
-		_, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+		_, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 		if err == nil || !strings.Contains(err.Error(), "command failed") {
 			t.Fatalf("error=%v", err)
 		}
@@ -237,7 +237,7 @@ func TestRunStudyRejectsAuthenticationFailuresBeforeTaskSetup(t *testing.T) {
 		writeParsedBareStudy(t, root, "opus:high")
 		writeJSONCredential(t, filepath.Join(root, ".claude-config", ".credentials.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 		logDir := installAuthCommandStubs(t, successfulCodexStatusScript(), "echo invoked\nexit 0\n")
-		_, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+		_, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 		if err == nil || !strings.Contains(err.Error(), "cannot be validated before task setup") {
 			t.Fatalf("error=%v", err)
 		}
@@ -265,7 +265,7 @@ func TestRunStudyRecordsAuthenticationPreflightWithoutChangingIdentity(t *testin
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	baseline, err := RunStudy(context.Background(), StudyOptions{RepoRoot: baselineRoot, StudyPath: filepath.Join(baselineRoot, "study.toml"), DryRun: true}, &studyWorkflowExecutor{})
+	baseline, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: baselineRoot, StudyPath: filepath.Join(baselineRoot, "study.toml"), DryRun: true}, &studyWorkflowExecutor{})
 	validateBenchmarkAuthentication = originalAuth
 	if err != nil {
 		t.Fatal(err)
@@ -274,7 +274,7 @@ func TestRunStudyRecordsAuthenticationPreflightWithoutChangingIdentity(t *testin
 	root := writeStudy(t)
 	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
 	executor := &studyWorkflowExecutor{}
-	outcome, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+	outcome, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestRunStudyRegeneratesCompleteCachedStudiesWithoutAuthentication(t *testin
 				installAuthCommandStubs(t, successfulCodexStatusScript(), "")
 				validateBenchmarkAuthentication = originalAuth
 			}
-			first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+			first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -368,7 +368,7 @@ func TestRunStudyRegeneratesCompleteCachedStudiesWithoutAuthentication(t *testin
 				writeJSONCredential(t, filepath.Join(root, ".claude-config", ".credentials.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 			}
 
-			second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+			second, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -416,7 +416,7 @@ func TestRunStudyRejectsCorruptCachedEvidenceWithoutTaskSetup(t *testing.T) {
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +433,7 @@ func TestRunStudyRejectsCorruptCachedEvidenceWithoutTaskSetup(t *testing.T) {
 	prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		return nil, nil, fmt.Errorf("corrupt cached evidence reached task preparation")
 	}
-	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{}); err == nil || !strings.Contains(err.Error(), "inspect immutable study cell") {
+	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{}); err == nil || !strings.Contains(err.Error(), "inspect immutable study cell") {
 		t.Fatalf("corrupt cached error=%v", err)
 	}
 	if *preparedCalls != 1 {
@@ -481,7 +481,7 @@ func TestRunStudyRejectsMissingAndConflictingCachedArmManifests(t *testing.T) {
 			validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 				return map[string]AuthenticationPreflight{}, nil
 			}
-			first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+			first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -512,7 +512,7 @@ func TestRunStudyRejectsMissingAndConflictingCachedArmManifests(t *testing.T) {
 			prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 				return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
 			}
-			if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{}); err == nil || !strings.Contains(err.Error(), test.want) {
+			if _, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{}); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("error=%v", err)
 			}
 			if *preparedCalls != 1 {
@@ -534,7 +534,7 @@ func TestRunStudyIgnoresUnrelatedMalformedReportsDuringCheapNarrowing(t *testing
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +555,7 @@ func TestRunStudyIgnoresUnrelatedMalformedReportsDuringCheapNarrowing(t *testing
 	prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
 	}
-	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	second, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +582,7 @@ func TestRunStudyRejectsUnboundedHistoricalStudyInspection(t *testing.T) {
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return nil, fmt.Errorf("unbounded inspection reached authentication")
 	}
-	_, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	_, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exceeded %d historical study directories", maxHistoricalStudyDirectories)) {
 		t.Fatalf("error=%v", err)
 	}
@@ -603,7 +603,7 @@ func TestRunStudyAuthenticatesBeforeTreatmentBundleStagingWhenNoCachedCandidate(
 	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		return nil, fmt.Errorf("bundle staging reached before authentication")
 	}
-	_, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	_, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "must be a non-empty JSON file") {
 		t.Fatalf("error=%v", err)
 	}
@@ -637,7 +637,7 @@ func TestRunStudyStagesTreatmentBundlesAfterAuthenticationForMissingWork(t *test
 		order = append(order, "stage")
 		return nil, fmt.Errorf("stop after staging observation")
 	}
-	_, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	_, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "stop after staging observation") {
 		t.Fatalf("error=%v", err)
 	}
@@ -662,7 +662,7 @@ func TestRunStudyRegeneratesCompleteTreatmentStudyWithoutAuthentication(t *testi
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +693,7 @@ func TestRunStudyRegeneratesCompleteTreatmentStudyWithoutAuthentication(t *testi
 	prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
 	}
-	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	second, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +724,7 @@ func TestRunStudyDoesNotUseCachedPathForIncompleteReports(t *testing.T) {
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return nil, fmt.Errorf("missing-cell run reached authentication")
 	}
-	_, err = RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	_, err = runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "missing-cell run reached authentication") {
 		t.Fatalf("error=%v", err)
 	}
@@ -749,7 +749,7 @@ func TestRunStudyFailsClosedWhenCompletedReportLacksStudyManifest(t *testing.T) 
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return nil, fmt.Errorf("corrupt cached candidate reached authentication")
 	}
-	_, err = RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	_, err = runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "missing its immutable manifest") {
 		t.Fatalf("error=%v", err)
 	}
@@ -783,7 +783,7 @@ func TestRunStudyRegeneratesCompletedStudyWithoutReportOrAuthentication(t *testi
 				installAuthCommandStubs(t, successfulCodexStatusScript(), "")
 				validateBenchmarkAuthentication = originalAuth
 			}
-			first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+			first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -802,7 +802,7 @@ func TestRunStudyRegeneratesCompletedStudyWithoutReportOrAuthentication(t *testi
 				writeJSONCredential(t, filepath.Join(root, ".claude-config", ".credentials.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 			}
 			executor := &studyWorkflowExecutor{}
-			second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+			second, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -844,7 +844,7 @@ func TestRunStudyRetainsAuthenticationProvenanceFromIncompletePriorReport(t *tes
 	t.Cleanup(func() { validateBenchmarkAuthentication = originalAuth })
 	writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -864,7 +864,7 @@ func TestRunStudyRetainsAuthenticationProvenanceFromIncompletePriorReport(t *tes
 	}
 
 	blockCachedStudySidecars(t)
-	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	second, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -889,7 +889,7 @@ func TestRunStudyRejectsAuthenticationProvenanceFromUnrelatedPriorReport(t *test
 	t.Cleanup(func() { validateBenchmarkAuthentication = originalAuth })
 	writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -907,7 +907,7 @@ func TestRunStudyRejectsAuthenticationProvenanceFromUnrelatedPriorReport(t *test
 	}
 
 	blockCachedStudySidecars(t)
-	_, err = RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	_, err = runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "report declaration does not match its immutable study") {
 		t.Fatalf("error=%v", err)
 	}
@@ -932,7 +932,7 @@ func TestRunStudyRegeneratesCompletedTreatmentStudyWithoutReport(t *testing.T) {
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -948,7 +948,7 @@ func TestRunStudyRegeneratesCompletedTreatmentStudyWithoutReport(t *testing.T) {
 	}
 	blockCachedStudySidecars(t)
 	executor := &studyWorkflowExecutor{}
-	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+	second, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -991,7 +991,7 @@ func TestRunStudySkipsDeclarationCompatibleSiblingWithDifferentIdentity(t *testi
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1006,7 +1006,7 @@ func TestRunStudySkipsDeclarationCompatibleSiblingWithDifferentIdentity(t *testi
 	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		return nil, fmt.Errorf("declaration-compatible sibling reached bundle staging")
 	}
-	_, err = RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	_, err = runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "declaration-compatible sibling reached authentication") {
 		t.Fatalf("error=%v", err)
 	}
@@ -1036,7 +1036,7 @@ func TestRunStudyFallsThroughWhenCurrentTreatmentPinsDoNotMatch(t *testing.T) {
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1050,7 +1050,7 @@ func TestRunStudyFallsThroughWhenCurrentTreatmentPinsDoNotMatch(t *testing.T) {
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return nil, fmt.Errorf("current pin mismatch reached authentication")
 	}
-	_, err = RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	_, err = runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "current pin mismatch reached authentication") {
 		t.Fatalf("error=%v", err)
 	}
@@ -1075,7 +1075,7 @@ func TestRunStudyAuthenticatesBeforeStagingIncompleteTreatmentWithoutReport(t *t
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, &studyWorkflowExecutor{}); err != nil {
+	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, &studyWorkflowExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1090,7 +1090,7 @@ func TestRunStudyAuthenticatesBeforeStagingIncompleteTreatmentWithoutReport(t *t
 		order = append(order, "stage")
 		return nil, fmt.Errorf("stop after staging observation")
 	}
-	_, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	_, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "stop after staging observation") {
 		t.Fatalf("error=%v", err)
 	}
@@ -1111,7 +1111,7 @@ func TestRunStudyRejectsCorruptManifestOnlyEvidenceWithoutTaskSetup(t *testing.T
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1126,7 +1126,7 @@ func TestRunStudyRejectsCorruptManifestOnlyEvidenceWithoutTaskSetup(t *testing.T
 	removeStudyReport(t, root, first.StudyID)
 
 	blockCachedStudySidecars(t)
-	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{}); err == nil || !strings.Contains(err.Error(), "inspect immutable study cell") {
+	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{}); err == nil || !strings.Contains(err.Error(), "inspect immutable study cell") {
 		t.Fatalf("corrupt cached error=%v", err)
 	}
 	if *preparedCalls != 1 {
@@ -1143,7 +1143,7 @@ func TestRunStudyAuthenticatesWhenManifestOnlyCellsAreMissing(t *testing.T) {
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1165,7 +1165,7 @@ func TestRunStudyAuthenticatesWhenManifestOnlyCellsAreMissing(t *testing.T) {
 	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		return nil, fmt.Errorf("missing-cell run reached bundle staging")
 	}
-	_, err = RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	_, err = runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "missing-cell run reached authentication") {
 		t.Fatalf("error=%v", err)
 	}
@@ -1186,7 +1186,7 @@ func TestManifestOnlyCachedStudyCompleteDoesNotMutateCallerStudyID(t *testing.T)
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1226,7 +1226,7 @@ func TestRecoveryOnlyRegeneratesCompletedHistoricalTreatmentReportWithoutRestagi
 
 	recovered, err := RunStudy(context.Background(), StudyOptions{
 		RepoRoot: fixture.root, StudyPath: filepath.Join(fixture.root, "study.toml"), RecoveryOnly: true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1268,7 +1268,7 @@ func TestRecoveryOnlyRejectsPinTemplateProvenanceThatConflictsWithStudyContract(
 
 	_, err := RunStudy(context.Background(), StudyOptions{
 		RepoRoot: fixture.root, StudyPath: filepath.Join(fixture.root, "study.toml"), RecoveryOnly: true,
-	}, nil)
+	})
 	if err == nil || !strings.Contains(err.Error(), "conflicts with its immutable arm contract") {
 		t.Fatalf("conflicting pin template provenance = %v", err)
 	}
@@ -1303,7 +1303,7 @@ func TestRecoveryOnlyOmitsUnauthenticatedLegacyTemplateProvenance(t *testing.T) 
 
 	recovered, err := RunStudy(context.Background(), StudyOptions{
 		RepoRoot: fixture.root, StudyPath: filepath.Join(fixture.root, "study.toml"), RecoveryOnly: true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1339,7 +1339,7 @@ func TestRunStudyRejectsMultipleCompleteManifestOnlyMatches(t *testing.T) {
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1349,7 +1349,7 @@ func TestRunStudyRejectsMultipleCompleteManifestOnlyMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	tag = "two"
-	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	second, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1363,7 +1363,7 @@ func TestRunStudyRejectsMultipleCompleteManifestOnlyMatches(t *testing.T) {
 	removeStudyReport(t, root, second.StudyID)
 
 	blockCachedStudySidecars(t)
-	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{}); err == nil || !strings.Contains(err.Error(), "matches more than one historical state directory") {
+	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{}); err == nil || !strings.Contains(err.Error(), "matches more than one historical state directory") {
 		t.Fatalf("error=%v", err)
 	}
 	if *preparedCalls != 2 {
@@ -1380,7 +1380,7 @@ func TestListPlausibleCompletedCachedStudiesDeduplicatesReportAndManifest(t *tes
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1399,7 +1399,7 @@ func TestListPlausibleCompletedCachedStudiesDeduplicatesReportAndManifest(t *tes
 
 	blockCachedStudySidecars(t)
 	executor := &studyWorkflowExecutor{}
-	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+	second, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1426,7 +1426,7 @@ func TestRunStudyIgnoresUnrelatedMalformedStateDuringManifestOnlyRecovery(t *tes
 	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{}, nil
 	}
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1443,7 +1443,7 @@ func TestRunStudyIgnoresUnrelatedMalformedStateDuringManifestOnlyRecovery(t *tes
 	}
 
 	blockCachedStudySidecars(t)
-	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	second, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1637,7 +1637,7 @@ func setupCompletedHistoricalTreatmentStudyForRecovery(t *testing.T) completedHi
 	}
 	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalBundles })
 
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	first, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1765,7 +1765,7 @@ func TestBareCustomProviderDryRunPreflightsAndRecordsAdapter(t *testing.T) {
 	}
 
 	dryExecutor := &studyWorkflowExecutor{}
-	dry, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, dryExecutor)
+	dry, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, dryExecutor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1801,7 +1801,7 @@ func TestBareCustomProviderDryRunPreflightsAndRecordsAdapter(t *testing.T) {
 		t.Fatalf("bare custom arm manifest = %#v", armManifest)
 	}
 
-	paid, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	paid, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}

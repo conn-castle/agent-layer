@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 )
 
 func unreadableStageJobDir(t *testing.T, stage, name string) string {
@@ -192,8 +194,8 @@ func TestDispatchProviderSessionsPreservesPartialMapAndFirstError(t *testing.T) 
 				}
 			}
 			sessions, err := dispatchProviderSessions(stage)
-			want := map[string][]dispatchProviderSession{
-				"session-a": {{state: "completed", terminalReason: "success"}},
+			want := map[string][]dispatchcontract.RunEvidence{
+				"session-a": {{ProviderSessionID: "session-a", State: dispatchcontract.StateCompleted, TerminalReason: "success"}},
 			}
 			if sessions == nil || !reflect.DeepEqual(sessions, want) {
 				t.Fatalf("sessions = %#v, want %#v alongside error %v", sessions, want, err)

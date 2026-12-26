@@ -1,18 +1,15 @@
 package agentdispatch
 
 import (
-	"bufio"
 	"cmp"
-	"encoding/json"
 	"fmt"
-	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
@@ -187,47 +184,15 @@ func findCodexRollout(command providerCommand, sessionID string) (string, error)
 // readCodexRollout passes each session token count recorded after offset to
 // consume, with the model of its turn, and returns the offset it read up to.
 func readCodexRollout(path string, offset int64, checkpoint *string, consume func(model string, count pricing.CodexTokenCount)) (int64, error) {
-	file, err := os.Open(path) // #nosec G304 -- path matches a validated session ID in the provider's sessions directory.
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return 0, err
-	}
-	scanner := bufio.NewScanner(io.NewSectionReader(file, offset, info.Size()-offset))
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	model := ""
-	for scanner.Scan() {
-		var event struct {
-			Type    string `json:"type"`
-			Payload struct {
-				TurnID string                   `json:"turn_id"`
-				Model  string                   `json:"model"`
-				Type   string                   `json:"type"`
-				Info   *pricing.CodexTokenCount `json:"info"`
-			} `json:"payload"`
-		}
-		// An interrupted append leaves an undecodable line. Skipping one is
-		// safe because estimates require the requests to match the totals.
-		if json.Unmarshal(scanner.Bytes(), &event) != nil {
-			continue
-		}
-		if checkpoint != nil && event.Type == "event_msg" {
-			switch event.Payload.Type {
-			case "task_started":
-				*checkpoint = ""
-			case "task_complete":
-				*checkpoint = event.Payload.TurnID
+	return dispatchcontract.ScanCodexRolloutFile(path, offset, nil, func(model string, event dispatchcontract.CodexRolloutEvent) error {
+		if checkpoint != nil {
+			if turnID, ok := event.CheckpointUpdate(); ok {
+				*checkpoint = turnID
 			}
 		}
-		switch {
-		case event.Type == "turn_context":
-			model = event.Payload.Model
-		case event.Type == "event_msg" && event.Payload.Type == "token_count" && event.Payload.Info != nil && event.Payload.Info.Total != nil:
-			consume(model, *event.Payload.Info)
+		if info, ok := event.TokenCount(); ok && info != nil && info.Total != nil {
+			consume(model, *info)
 		}
-	}
-	return info.Size(), scanner.Err()
+		return nil
+	})
 }

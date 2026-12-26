@@ -1,15 +1,15 @@
 package benchmark
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
+)
 
 const treatmentDispatchConfigSchema = "agent-layer-benchmark-dispatch-v2"
 
 // TreatmentDispatchTarget is one exact Agent Dispatch execution identity.
-type TreatmentDispatchTarget struct {
-	Agent           string `toml:"agent" json:"agent"`
-	Model           string `toml:"model" json:"model"`
-	ReasoningEffort string `toml:"reasoning_effort" json:"reasoning_effort"`
-}
+type TreatmentDispatchTarget = dispatchcontract.Target
 
 // TreatmentDispatchConfig assigns exact execution targets to workflow roles.
 type TreatmentDispatchConfig struct {
@@ -30,7 +30,7 @@ func defaultTreatmentDispatchConfig(model Model, effort string) TreatmentDispatc
 }
 
 func dispatchTargetConfigured(target TreatmentDispatchTarget) bool {
-	return target.Agent != "" && target.Model != "" && target.ReasoningEffort != ""
+	return target.Complete()
 }
 
 func configuredDispatchTargets(config TreatmentDispatchConfig) ([]TreatmentDispatchTarget, error) {

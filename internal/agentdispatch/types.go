@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 )
 
 const (
@@ -310,7 +311,7 @@ const (
 	terminationProofGroupDead             = "process_group_dead"
 	terminationProofGroupReused           = "process_group_reused"
 	terminationProofPrelaunchNoIntent     = "prelaunch_no_intent"
-	terminalReasonCancelledByCaller       = "cancelled by caller"
+	terminalReasonCancelledByCaller       = dispatchcontract.TerminalReasonCancelledByCaller
 	artifactFinalAnswer                   = "final_answer"
 	artifactEvents                        = "events"
 )

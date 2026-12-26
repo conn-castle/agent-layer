@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 )
 
 func TestACPPermissionPolicySelectiveApprovalAcrossModes(t *testing.T) {
@@ -712,12 +713,12 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	run := &dispatchRun{Dir: t.TempDir(), Record: RunRecord{ID: "run-acp-hardening"}}
+	run := &dispatchRun{Dir: t.TempDir(), Record: RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "run-acp-hardening"}}}
 
 	// 1. tool_call with array content must decode cleanly and seed toolCallId metadata
 	// for a subsequent session/request_permission that omits name/kind.
 	t.Run("tool_call_array_content_and_metadata_merge", func(t *testing.T) {
-		subRun := &dispatchRun{Dir: t.TempDir(), Record: RunRecord{ID: "run-acp-merge"}}
+		subRun := &dispatchRun{Dir: t.TempDir(), Record: RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "run-acp-merge"}}}
 		writeTestHandshakeReady(t, subRun.Dir, "wf", "merge-nonce")
 		clientInR, clientInW := io.Pipe()
 		clientOutR, clientOutW := io.Pipe()
@@ -809,7 +810,7 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 	// 2. When policy allows a tool but provider offers only allow_always (no allow_once),
 	// client must cancel AND fail finishPrompt with an actionable denial error.
 	t.Run("missing_allow_once_fails_dispatch", func(t *testing.T) {
-		subRun := &dispatchRun{Dir: t.TempDir(), Record: RunRecord{ID: "run-acp-no-once"}}
+		subRun := &dispatchRun{Dir: t.TempDir(), Record: RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "run-acp-no-once"}}}
 		writeTestHandshakeReady(t, subRun.Dir, "wf", "no-once-nonce")
 		clientInR, clientInW := io.Pipe()
 		clientOutR, clientOutW := io.Pipe()

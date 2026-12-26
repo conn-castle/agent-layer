@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 )
 
 // Use the public MCP surface and detached workers. The provider reports
@@ -318,7 +320,7 @@ func TestForkMuseRetriesOnlyRejectedCut(t *testing.T) {
 	} {
 		var sent bytes.Buffer
 		_, err := forkMuse(json.NewEncoder(&sent), json.NewDecoder(strings.NewReader(initReply+reply)),
-			&forkSource{SessionID: "source", Checkpoint: "turn"}, RunRecord{ID: "12345678-1234-4234-8234-123456789abc", StartedAt: time.Unix(0, 0)})
+			&forkSource{SessionID: "source", Checkpoint: "turn"}, RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "12345678-1234-4234-8234-123456789abc"}, StartedAt: time.Unix(0, 0)})
 		if err == nil || strings.Count(sent.String(), `"commandId":"00000000-0000-7234-8234-123456789abc"`) != count ||
 			strings.Count(sent.String(), `"lastTurnId":"turn"`) != count {
 			t.Fatalf("unexpected Muse fork attempts for %q: %v %s", reply, err, &sent)
@@ -344,7 +346,7 @@ func TestForkHostsRejectMissingOrWrongProvenance(t *testing.T) {
 		if tc.agent == AgentCodex {
 			id, err = forkCodex(enc, dec, source, "/work", "")
 		} else {
-			id, err = forkMuse(enc, dec, source, RunRecord{ID: "12345678-1234-4234-8234-123456789abc"})
+			id, err = forkMuse(enc, dec, source, RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "12345678-1234-4234-8234-123456789abc"}})
 		}
 		if id != tc.want || (err == nil) != (tc.want != "") || !strings.Contains(sent.String(), `"lastTurnId":"turn"`) {
 			t.Fatalf("%s failed to enforce the cut for %s: %q %v %s", tc.agent, tc.response, id, err, &sent)

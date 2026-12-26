@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/pricing"
-
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 func TestNormalizePierPreservesOutcomeCostAndDiagnostics(t *testing.T) {
@@ -390,16 +390,16 @@ func TestDispatchConformanceMatchesRequiredTargetMultiset(t *testing.T) {
 	}
 	shared := defaultTreatmentDispatchConfig(model, effort)
 	threeRoles := []string{requiredRolePlanReviewer, requiredRoleImplementer, requiredRoleCodeReviewer}
-	completed := func(id, agent, modelName, reasoning, role string) dispatchConformanceRecord {
-		return dispatchConformanceRecord{
+	completed := func(id, agent, modelName, reasoning, role string) dispatchcontract.RunEvidence {
+		return dispatchcontract.RunEvidence{
 			ID: id, Agent: agent, Model: modelName, ReasoningEffort: reasoning,
-			Role: role, Mode: dispatchRunModeFresh, State: "completed",
+			Role: role, Mode: dispatchcontract.ModeFresh, State: dispatchcontract.StateCompleted,
 		}
 	}
-	lunaRecord := func(id, role string) dispatchConformanceRecord {
+	lunaRecord := func(id, role string) dispatchcontract.RunEvidence {
 		return completed(id, luna.Agent, luna.Model, luna.ReasoningEffort, role)
 	}
-	protocol := []dispatchConformanceRecord{
+	protocol := []dispatchcontract.RunEvidence{
 		lunaRecord("run-0", requiredRolePlanReviewer),
 		lunaRecord("run-1", requiredRoleImplementer),
 		lunaRecord("run-2", requiredRoleCodeReviewer),
@@ -485,8 +485,8 @@ func TestDispatchConformanceMatchesRequiredTargetMultiset(t *testing.T) {
 	nested.ParentRunID = "run-0"
 	continued := lunaRecord("continued", requiredRoleCodeReviewer)
 	continued.Mode = "continued"
-	protocolWith := func(extras ...dispatchConformanceRecord) []dispatchConformanceRecord {
-		return append(append([]dispatchConformanceRecord{}, protocol...), extras...)
+	protocolWith := func(extras ...dispatchcontract.RunEvidence) []dispatchcontract.RunEvidence {
+		return append(append([]dispatchcontract.RunEvidence{}, protocol...), extras...)
 	}
 	writeDispatchRecords(t, dispatchDir, protocolWith(nested, continued, completed("extra", opus.Agent, opus.Model, opus.ReasoningEffort, requiredRolePlanReviewer))...)
 	if conformant, err := dispatchConformance(stage, request); err != nil || !conformant {
@@ -567,7 +567,7 @@ func TestNormalizePierRetainsScoreWhenDispatchIsNonconformant(t *testing.T) {
 	}
 }
 
-func writeDispatchRecords(t *testing.T, dir string, records ...dispatchConformanceRecord) {
+func writeDispatchRecords(t *testing.T, dir string, records ...dispatchcontract.RunEvidence) {
 	t.Helper()
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
@@ -1407,4 +1407,88 @@ func writePierStage(t *testing.T, checksum string, score, cost float64) string {
 		t.Fatal(err)
 	}
 	return stage
+}
+
+func TestBenchmarkDispatchGateWireContractParity(t *testing.T) {
+	python3, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is unavailable")
+	}
+	gateData, err := treatmentAssets.ReadFile("assets/al_dispatch_gate.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	gatePath := filepath.Join(dir, "al_dispatch_gate.py")
+	if err := os.WriteFile(gatePath, gateData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGate := func(constraintsJSON []byte) (string, error) {
+		constraintsPath := filepath.Join(dir, "constraints.json")
+		if err := os.WriteFile(constraintsPath, constraintsJSON, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		harness := `
+import importlib.util, os, sys
+from pathlib import Path
+gate_file, constraints_file, env_key = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = importlib.util.spec_from_file_location("al_dispatch_gate", gate_file)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.CONSTRAINTS = Path(constraints_file)
+os.environ.pop(env_key, None)
+mod.os.execv = lambda path, argv: print(os.environ[env_key], end="")
+sys.argv = ["al", "dispatch", "options"]
+mod.main()
+`
+		out, err := exec.Command(python3, "-IS", "-c", harness, gatePath, constraintsPath, dispatchcontract.EnvBenchmarkDispatchTargets).CombinedOutput()
+		return string(out), err
+	}
+
+	for _, tc := range []struct {
+		name    string
+		targets []dispatchcontract.Target
+	}{
+		{"single", []dispatchcontract.Target{{Agent: "codex", Model: "gpt-5.6-luna", ReasoningEffort: "low"}}},
+		{"multi", []dispatchcontract.Target{
+			{Agent: "codex", Model: "gpt-5.6-luna", ReasoningEffort: "low"},
+			{Agent: "claude", Model: "claude-opus-4-7", ReasoningEffort: "high"},
+		}},
+	} {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(dispatchcontract.Constraints{Targets: tc.targets})
+			if err != nil {
+				t.Fatal(err)
+			}
+			exported, err := runGate(raw)
+			if err != nil {
+				t.Fatalf("gate failed: %v (%s)", err, exported)
+			}
+			got, err := dispatchcontract.ParseTargets(exported)
+			if err != nil || !reflect.DeepEqual(got, tc.targets) {
+				t.Fatalf("ParseTargets(%q) = %#v, %v; want %#v", exported, got, err, tc.targets)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name           string
+		constraintsRaw string
+		targetsRaw     string
+	}{
+		{"empty_list", `{"targets":[]}`, `[]`},
+		{"missing_targets", `{}`, ``},
+		{"missing_effort", `{"targets":[{"agent":"codex","model":"m"}]}`, `[{"agent":"codex","model":"m"}]`},
+		{"blank_model", `{"targets":[{"agent":"codex","model":"  ","reasoning_effort":"low"}]}`, `[{"agent":"codex","model":"  ","reasoning_effort":"low"}]`},
+		{"non_string_model", `{"targets":[{"agent":"codex","model":123,"reasoning_effort":"low"}]}`, `[{"agent":"codex","model":123,"reasoning_effort":"low"}]`},
+		{"malformed", `{`, `{`},
+	} {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			if out, err := runGate([]byte(tc.constraintsRaw)); err == nil {
+				t.Fatalf("gate accepted invalid constraints %s: %q", tc.constraintsRaw, out)
+			}
+			if _, err := dispatchcontract.ParseTargets(tc.targetsRaw); err == nil {
+				t.Fatalf("ParseTargets accepted invalid targets %s", tc.targetsRaw)
+			}
+		})
+	}
 }

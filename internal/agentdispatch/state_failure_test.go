@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"encoding/json"
 	"math"
 	"os"
 	"os/exec"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 )
 
 func TestStateAPIsRejectMissingAndInvalidInputs(t *testing.T) {
@@ -33,8 +36,23 @@ func TestStateAPIsRejectMissingAndInvalidInputs(t *testing.T) {
 		requireDispatchExitCode(t, err, ExitUsage)
 	}
 	now := time.Now().UTC()
-	kinded := RunRecord{ID: "11111111-1111-4111-8111-111111111111", State: dispatchStateFailed, RecoveryState: recoveryResumeRequired, CompletedAt: &now, FailureKind: FailureKindAuthRequired}
+	kinded := RunRecord{
+		RunEvidence: dispatchcontract.RunEvidence{
+			ID: "11111111-1111-4111-8111-111111111111", Agent: AgentCodex, Model: "gpt-5",
+			ReasoningEffort: "high", Role: "implementer", Mode: dispatchModeFresh,
+			State: dispatchStateFailed, ProviderSessionID: "sess-1", ParentRunID: "parent-1",
+			TerminalReason: "failed",
+		},
+		RecoveryState: recoveryResumeRequired, CompletedAt: &now, FailureKind: FailureKindAuthRequired,
+	}
 	mustNoErr(t, validateRunRecord(kinded))
+	encoded, err := json.Marshal(kinded)
+	mustNoErr(t, err)
+	var decodedEvidence dispatchcontract.RunEvidence
+	mustNoErr(t, json.Unmarshal(encoded, &decodedEvidence))
+	if decodedEvidence != kinded.RunEvidence {
+		t.Fatalf("RunEvidence JSON round-trip = %#v, want %#v", decodedEvidence, kinded.RunEvidence)
+	}
 	// Future failure_kind values from newer binaries remain readable on failed runs.
 	kinded.FailureKind = "quota_exceeded"
 	mustNoErr(t, validateRunRecord(kinded))
