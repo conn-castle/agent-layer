@@ -620,6 +620,13 @@ If a dispatched Claude agent is denied a tool call, the dispatch fails with the 
 tool name. Claude itself reports such a run as a success with a plausible final answer, so
 Agent Layer treats a denial as a failure rather than passing that answer through.
 
+The one exception is Claude Code's built-in safety check, which can block a single shell
+command, such as `rm -f $L/*.log`, even under `yolo`. A `yolo` dispatch can still complete
+when Claude reported every denied call as a safety check; each one is recorded in the run's
+`provider.events`. Agent Layer does not judge whether Claude found another way, so a turn
+that ends by explaining it could not run the blocked command completes with that answer.
+Isolated dispatches do not use `approvals.mode` and still fail on any denial.
+
 ### Secrets: `.agent-layer/.env`
 
 API tokens and other secrets live in `.agent-layer/.env` (always gitignored). The file is optional: when no secrets are needed, it can be absent.

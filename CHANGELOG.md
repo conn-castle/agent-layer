@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+- Host Claude dispatches with `approvals.mode = "yolo"` no longer fail when Claude Code's built-in safety check blocked individual tool calls and nothing else was denied. Each blocked call is recorded in `provider.events` with its tool name, tool-use ID, and reason type. Dispatch does not judge whether Claude recovered, so a turn that ends by explaining it could not run the blocked command completes with that answer. Any other denial still fails the dispatch.
+
 ## v1.13.1 - 2026-12-26
 
 ### Changed

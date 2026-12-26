@@ -424,7 +424,7 @@ func TestClaudeSessionMCPNoSilentDegradation(t *testing.T) {
 
 	runStream := func(stream string, expected []string) []providerEvent {
 		var events []providerEvent
-		err := readStructuredEventsWithSessionMCP(strings.NewReader(stream), io.Discard, AgentClaude, runtimeSessionID, false, expected, func(event providerEvent) error {
+		err := readStructuredEventsWithSessionMCP(strings.NewReader(stream), io.Discard, AgentClaude, runtimeSessionID, false, false, expected, func(event providerEvent) error {
 			events = append(events, event)
 			return nil
 		}, nil)
