@@ -158,7 +158,9 @@ enabled = false
 # model and reasoning_effort are optional; Muse uses its native defaults when omitted.
 # model = "..."
 # reasoning_effort = "high" # none | minimal | low | medium | high | xhigh | max | ultra
-# Muse uses native user storage; Agent Layer does not provide storage isolation.
+# local_config_dir stores Muse sessions in <repo>/.muse-data. Login and settings
+# stay in Muse's user storage. Existing sessions are not moved.
+# local_config_dir = false
 # HOME and XDG variables are unchanged. Project MCP shares private .mcp.json.
 
 [skills]

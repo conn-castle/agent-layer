@@ -28,6 +28,12 @@ Maintainability refactors belong in [GitHub Issues](https://github.com/conn-cast
 
 <!-- ENTRIES START -->
 
+- Backlog 2026-12-25 antigravity-local-config-dir: Add opt-in `local_config_dir` toggle for Antigravity
+    Priority: Medium. Area: providers / antigravity / config
+    Description: Allow `[agents.antigravity] local_config_dir = false` (default for new repos, preserving `true` on `al upgrade`) so Antigravity can share `~/.gemini` across repos like Claude, Codex, Muse, and Grok while keeping repo-specific MCP servers, permissions, hooks, and model settings isolated per repository.
+    Acceptance criteria: `agy` supports standalone workspace `mcp_config.json` (without plugin tool-name prefixing or placing resolved secrets inside `.agents/plugins/`) and workspace `settings.json`, and `al agy`, `al sync`, `al dispatch`, and `al dispatch quota` work cleanly with both `local_config_dir = false` and `true`.
+    Notes: Blocked on upstream `agy` (verified against `agy 1.6.4` on 2026-12-25; see `DECISIONS.md` `provider-auth-and-local-dir-boundaries`).
+
 - Backlog 2026-11-10 muse-session-approval-rules: Use session approval rules for Muse dispatch
     Priority: Medium. Area: Muse / dispatch / approvals
     Description: Adopt client-supplied per-session command approval rules once Muse serves experimental `session/start.approvalRules`, so dispatch can stop persisting global command grants.

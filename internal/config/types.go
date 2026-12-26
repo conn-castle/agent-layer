@@ -205,7 +205,10 @@ type MuseConfig struct {
 	AuthMethod      *string `toml:"auth_method"`
 	Model           string  `toml:"model"`
 	ReasoningEffort string  `toml:"reasoning_effort"`
-	Statusline      *bool   `toml:"statusline"`
+	// LocalConfigDir, when true, stores Muse sessions under the project. Unlike
+	// Claude and Codex, Muse login and settings stay in user storage.
+	LocalConfigDir *bool `toml:"local_config_dir"`
+	Statusline     *bool `toml:"statusline"`
 }
 
 // MCPConfig contains the external MCP servers configuration.

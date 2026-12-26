@@ -1,6 +1,7 @@
 package muse
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,74 @@ func TestLaunchPreservesNativeEnvironment(t *testing.T) {
 			t.Fatalf("unexpected isolated root %s: %v", name, err)
 		}
 	}
+}
+
+func TestConfigureEnvironmentSelectsSessionsDir(t *testing.T) {
+	root, wt, foreign := t.TempDir(), t.TempDir(), t.TempDir()
+	local, wtLocal := filepath.Join(root, ".muse-data", "muse", "sessions"), filepath.Join(wt, ".muse-data", "muse", "sessions")
+	on, off := true, false
+	for _, tc := range []struct {
+		setting          *bool
+		inherit, wantDir string
+		wantWarn         string
+	}{
+		{nil, local, "", ""},
+		{nil, wtLocal, "", ""},
+		{&off, foreign, foreign, ""},
+		{&on, foreign, foreign, "MUSE_SESSIONS_DIR is set to"},
+		{&on, wtLocal, local, "redirecting worktree"},
+		{&on, "", local, ""},
+	} {
+		project := &config.ProjectConfig{Root: root, WorkspaceRoot: wt, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: tc.setting}}}}
+		env := []string{"HOME=/native/home"}
+		if tc.inherit != "" {
+			env = append(env, "MUSE_SESSIONS_DIR="+tc.inherit)
+		}
+		var warn bytes.Buffer
+		got, err := ConfigureEnvironment(project, env, &warn)
+		require.NoError(t, err)
+		want := []string{"HOME=/native/home"}
+		if tc.wantDir != "" {
+			want = append(want, "MUSE_SESSIONS_DIR="+tc.wantDir)
+		}
+		require.ElementsMatch(t, want, got)
+		require.Contains(t, warn.String(), tc.wantWarn)
+	}
+	info, err := os.Stat(filepath.Join(root, ".muse-data"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+
+	// Multi-segment shorthand and explicit relative override from subfolder and linked worktree.
+	sub := filepath.Join(root, "sub")
+	require.NoError(t, os.MkdirAll(sub, 0o700))
+	t.Chdir(sub)
+	realRoot, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		setting          *bool
+		inherit, wantDir string
+		wantWarn         string
+	}{
+		{&on, ".muse-data/muse/sessions", local, ""},
+		{nil, ".muse-data/muse/sessions", "", ""},
+		{&on, "../other-sessions", filepath.Join(realRoot, "other-sessions"), "MUSE_SESSIONS_DIR is set to"},
+	} {
+		var warn bytes.Buffer
+		got, err := ConfigureEnvironment(&config.ProjectConfig{Root: root, WorkspaceRoot: root, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: tc.setting}}}}, []string{"MUSE_SESSIONS_DIR=" + tc.inherit}, &warn)
+		require.NoError(t, err)
+		var want []string
+		if tc.wantDir != "" {
+			want = []string{"MUSE_SESSIONS_DIR=" + tc.wantDir}
+		}
+		require.ElementsMatch(t, want, got)
+		require.Contains(t, warn.String(), tc.wantWarn)
+	}
+	t.Chdir(wt)
+	var warn bytes.Buffer
+	got, err := ConfigureEnvironment(&config.ProjectConfig{Root: root, WorkspaceRoot: wt, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: &on}}}}, []string{"MUSE_SESSIONS_DIR=.muse-data/muse/sessions"}, &warn)
+	require.NoError(t, err)
+	require.Equal(t, []string{"MUSE_SESSIONS_DIR=" + local}, got)
+	require.Empty(t, warn.String())
 }
 
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {

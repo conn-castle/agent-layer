@@ -49,7 +49,7 @@ Agent Layer keeps `.agent-layer/config.toml` free of secret values and uses plac
 Treat generated client outputs as build artifacts and keep them gitignored.
 
 - `.codex/config.toml` may contain resolved MCP server URLs, commands, or environment variables. When `[agents.codex] local_config_dir = true`, `.codex/` is also used as `CODEX_HOME` and may contain Codex auth, sessions, logs, and other runtime state.
-- `.mcp.json` contains resolved Muse MCP values when Muse is enabled and is written with owner-only permissions (`0600`). Sync refuses to write it when tracked or unignored in a Git worktree. Muse authentication and sessions use native user storage; Agent Layer does not isolate them. Historical `.muse-config/` and `.muse-data/` may still contain sensitive state and should be preserved.
+- `.mcp.json` contains resolved Muse MCP values when Muse is enabled and is written with owner-only permissions (`0600`). Sync refuses to write it when tracked or unignored in a Git worktree. Muse authentication and settings use native user storage. Sessions do too, unless `[agents.muse] local_config_dir = true` stores them in `.muse-data/`. That directory and a historical `.muse-config/` may contain sensitive state and should be preserved.
 - When `[agents.claude] local_config_dir = true`, `.claude-config/` is used as `CLAUDE_CONFIG_DIR` and may contain user-level settings and caches.
 
 Treat `.codex/`, `.claude-config/`, `.muse-config/`, and `.muse-data/` as sensitive local state and keep them out of Git. The default template ignores these directories; preserve those rules if you customize the managed gitignore block.

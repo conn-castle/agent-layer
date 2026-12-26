@@ -21,6 +21,7 @@ const (
 	WizardGrokReasoningEffortTitle   = "Grok Reasoning Effort"
 	WizardMuseModelTitle             = "Muse Model"
 	WizardMuseReasoningEffortTitle   = "Muse Reasoning Effort"
+	WizardMuseLocalConfigDirPrompt   = "Store Muse sessions in this repo? (login and settings stay shared)"
 	WizardGrokFeatureMemoryLabel     = "Experimental memory"
 	WizardGrokFeaturesTitle          = "Grok features (checked = keep enabled; uncheck to disable)" +
 		"\n  Experimental memory: Grok memory is off by default; uncheck to force --no-memory even if enabled elsewhere."

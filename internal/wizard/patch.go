@@ -288,6 +288,9 @@ func applySectionUpdates(name string, block *tomlpatch.Block, templateBlock *tom
 		}
 	case museSection:
 		applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentMuse])
+		if choices.MuseLocalConfigDirTouched {
+			writeOrCommentKey(block, templateBlock, "local_config_dir", tomlpatch.FormatValue(true), choices.MuseLocalConfigDir, "reasoning_effort")
+		}
 	case warningsSection:
 		if choices.WarningsEnabledTouched && choices.WarningsEnabled {
 			tomlpatch.SetKeyValue(block, templateBlock, "instruction_token_threshold", tomlpatch.FormatValue(choices.InstructionTokenThreshold), "")

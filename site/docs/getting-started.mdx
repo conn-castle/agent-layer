@@ -214,7 +214,7 @@ If you prefer to launch VS Code without the repo-local launcher, see the Codex a
 
 ### Safe to delete
 
-You can delete generated outputs at any time. Running `al sync` or `al <client>` will recreate them from `.agent-layer/`. The exceptions are shared native state: `.codex/config.toml` and `.agy/antigravity-cli/settings.json` are patched in place and can contain preserved native values; historical `.muse-config/` and `.muse-data/` can contain credentials, settings, and non-reproducible sessions. Keep these paths gitignored, but do not delete them as part of cleanup. Agent Layer-managed MCP output remains disposable.
+You can delete generated outputs at any time. Running `al sync` or `al <client>` will recreate them from `.agent-layer/`. The exceptions are shared native state: `.codex/config.toml` and `.agy/antigravity-cli/settings.json` are patched in place and can contain preserved native values; `.muse-data/` and a historical `.muse-config/` can contain credentials, settings, and non-reproducible sessions. Keep these paths gitignored, but do not delete them as part of cleanup. Agent Layer-managed MCP output remains disposable.
 
 If you keep your own files under `.vscode/`, delete only the Agent Layer-managed files (`.vscode/mcp.json` and the managed block in `.vscode/settings.json`). Agent Layer also projects VS Code/GitHub Copilot skills through `.agents/skills/`.
 
