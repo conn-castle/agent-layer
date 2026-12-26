@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -64,6 +65,13 @@ func TestPinnedMemoryEvidence(t *testing.T) {
 	writeTransitionFile(t, root, pinVersionRelPath, []byte("9.9.9\n"))
 	require.NoError(t, inst.checkBaselineEvidence(".agent-layer/gitignore.block", nil))
 	require.ErrorContains(t, check(), "parse legacy baseline comparable")
+
+	// A local memory file without its marker still validates baseline evidence:
+	// corrupt legacy snapshots fail loudly, while absent/valid baselines succeed.
+	writeTransitionFile(t, root, backlogPath, []byte("# BACKLOG\n\nno marker\n"))
+	require.ErrorContains(t, check(), "parse legacy baseline comparable")
+	require.NoError(t, os.Remove(filepath.Join(root, ".agent-layer", "templates", "docs", "BACKLOG.md")))
+	require.NoError(t, check())
 }
 
 func TestCheckRemovalEvidence_ReadsAndShortcuts(t *testing.T) {

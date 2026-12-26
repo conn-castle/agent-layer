@@ -3,7 +3,6 @@ package projection
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -146,7 +145,7 @@ func DisabledClientArtifacts(agents config.AgentsConfig) []ClientArtifact {
 			artifacts = append(artifacts, ClientArtifact{ClientVSCode, filepath.ToSlash(launcher.Path), func(data []byte) (bool, error) {
 				want, err := templates.Read(launcher.TemplatePath)
 				if err != nil {
-					return false, fmt.Errorf("read embedded template %s: %w", launcher.TemplatePath, err)
+					return false, err
 				}
 				return bytes.Equal(data, want), nil
 			}})

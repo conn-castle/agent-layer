@@ -111,9 +111,15 @@ func (p *PromptFuncs) hasStatuslineSource() bool {
 	return p != nil && p.StatuslineSourcePreviewFunc != nil
 }
 
-// validatePrompter checks only the callbacks needed for interactive review.
+// validatePrompter checks policy invariants and the callbacks needed for interactive review.
 func (opts Options) validatePrompter() error {
-	if !opts.Overwrite || opts.ApplyPolicy.NonInteractive {
+	if !opts.Overwrite {
+		return nil
+	}
+	if opts.ApplyPolicy.NonInteractive {
+		if !opts.ApplyPolicy.ExplicitCategories() {
+			return fmt.Errorf(messages.UpgradeYesRequiresApply)
+		}
 		return nil
 	}
 	p := opts.Prompter

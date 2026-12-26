@@ -3,6 +3,7 @@ package install
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -813,5 +814,97 @@ func TestScanUnknowns_WizardBackupsArePreserved(t *testing.T) {
 	}
 	if paths := inst.relativePathList(inst.unknowns); len(paths) != 0 {
 		t.Fatalf("backups offered for deletion: %v", paths)
+	}
+}
+
+type midScanKeepListSystem struct {
+	System
+	scanRoot  string
+	keepPath  string
+	content   []byte
+	written   bool
+	keepReads int
+}
+
+func (s *midScanKeepListSystem) ReadFile(name string) ([]byte, error) {
+	if filepath.Clean(name) == filepath.Clean(s.keepPath) {
+		s.keepReads++
+	}
+	return s.System.ReadFile(name)
+}
+
+func (s *midScanKeepListSystem) WalkDir(root string, fn fs.WalkDirFunc) error {
+	if !s.written && filepath.Clean(root) == filepath.Clean(s.scanRoot) {
+		s.written = true
+		if err := os.WriteFile(s.keepPath, s.content, 0o600); err != nil {
+			return err
+		}
+	}
+	return s.System.WalkDir(root, fn)
+}
+
+func TestHandleUnknowns_MidScanKeepListProtectsUnknowns(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		policy         ApplyPolicy
+		deleteUnkept   bool
+		interactiveTmp bool
+	}{
+		{
+			name:   "non-interactive tmp deletions",
+			policy: ApplyPolicy{NonInteractive: true, ApplyTmpDeletions: true},
+		},
+		{
+			name:         "non-interactive all deletions",
+			policy:       ApplyPolicy{NonInteractive: true, ApplyDeletions: true, ApplyTmpDeletions: true},
+			deleteUnkept: true,
+		},
+		{
+			name:           "interactive tmp-only prompt",
+			policy:         ApplyPolicy{ApplyTmpDeletions: true},
+			interactiveTmp: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst, tmpFile, otherFile := setupTmpAndOtherUnknowns(t)
+			unkeptFile := filepath.Join(inst.root, ".agent-layer", "unkept.txt")
+			if err := os.WriteFile(unkeptFile, []byte("delete me\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			inst.policy = tc.policy
+			midSys := &midScanKeepListSystem{
+				System:   RealSystem{},
+				scanRoot: filepath.Join(inst.root, ".agent-layer"),
+				keepPath: inst.upgradeKeepListPath(),
+				content:  []byte(".agent-layer/tmp\n" + filepath.ToSlash(inst.relativePath(otherFile)) + "\n"),
+			}
+			inst.sys = midSys
+			if tc.interactiveTmp {
+				inst.prompter = &PromptFuncs{
+					DeleteUnknownTmpAllFunc: func(paths []string) (bool, error) {
+						t.Fatalf("kept tmp paths must not be prompted: %v", paths)
+						return true, nil
+					},
+				}
+			}
+			if err := inst.handleUnknowns(); err != nil {
+				t.Fatalf("handleUnknowns: %v", err)
+			}
+			if !midSys.written || midSys.keepReads < 2 {
+				t.Fatalf("expected mid-scan write and post-scan keep-list reload, got written=%v reads=%d", midSys.written, midSys.keepReads)
+			}
+			for _, keptPath := range []string{tmpFile, otherFile} {
+				if _, err := os.Stat(keptPath); err != nil {
+					t.Fatalf("mid-scan kept path %s was removed: %v", keptPath, err)
+				}
+			}
+			_, err := os.Stat(unkeptFile)
+			if tc.deleteUnkept && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected unkept file %s to be deleted, stat err=%v", unkeptFile, err)
+			}
+			if !tc.deleteUnkept && err != nil {
+				t.Fatalf("expected unkept file %s to remain, stat err=%v", unkeptFile, err)
+			}
+		})
 	}
 }

@@ -542,7 +542,7 @@ func (inst *installer) hasDisabledArtifact(artifact projection.ClientArtifact) (
 	}
 	matched, err := artifact.Evidence(data)
 	if err != nil {
-		return false, fmt.Errorf("readiness check failed: %w", err)
+		return false, readinessErr("evaluate", current, err)
 	}
 	return matched, nil
 }

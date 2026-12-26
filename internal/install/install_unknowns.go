@@ -55,36 +55,43 @@ func (inst *installer) handleUnknowns() error {
 	}
 	tmpUnknowns, otherUnknowns := inst.partitionTmpUnknowns(unknowns)
 	policy := inst.policy
-	if policy.NonInteractive {
-		if policy.ApplyDeletions {
-			if err := inst.deleteUnknowns(otherUnknowns); err != nil {
-				return err
-			}
-		}
-		if policy.ApplyTmpDeletions {
-			return inst.deleteUnknowns(tmpUnknowns)
-		}
+	all := !policy.NonInteractive && !policy.ExplicitCategories()
+	deleteOther := all || policy.ApplyDeletions
+	deleteTmp := all || policy.ApplyTmpDeletions
+	if !deleteOther && !deleteTmp {
 		return nil
 	}
-	all := !policy.ExplicitCategories()
-	if all || policy.ApplyDeletions {
+	if !policy.NonInteractive && deleteOther {
 		if inst.prompter == nil {
 			return fmt.Errorf(messages.InstallDeleteUnknownPromptRequired)
 		}
 		if err := inst.offerUnknownsToKeep(otherUnknowns); err != nil {
 			return err
 		}
-		kept, err := inst.loadUpgradeKeepList()
-		if err != nil {
-			return err
+	}
+	kept, err := inst.loadUpgradeKeepList()
+	if err != nil {
+		return err
+	}
+	otherUnknowns = inst.filterKeptAbsolutePaths(otherUnknowns, kept)
+	tmpUnknowns = inst.filterKeptAbsolutePaths(tmpUnknowns, kept)
+	if policy.NonInteractive {
+		if deleteOther {
+			if err := inst.deleteUnknowns(otherUnknowns); err != nil {
+				return err
+			}
 		}
-		otherUnknowns = inst.filterKeptAbsolutePaths(otherUnknowns, kept)
-		tmpUnknowns = inst.filterKeptAbsolutePaths(tmpUnknowns, kept)
+		if deleteTmp {
+			return inst.deleteUnknowns(tmpUnknowns)
+		}
+		return nil
+	}
+	if deleteOther {
 		if err := inst.handleNonTmpUnknowns(tmpUnknowns, otherUnknowns); err != nil {
 			return err
 		}
 	}
-	if all || policy.ApplyTmpDeletions {
+	if deleteTmp {
 		return inst.handleTmpUnknowns(tmpUnknowns)
 	}
 	return nil

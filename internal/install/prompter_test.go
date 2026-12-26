@@ -83,4 +83,10 @@ func TestPromptFuncs_Validate(t *testing.T) {
 			}
 		})
 	}
+	if err := (Options{Overwrite: true, ApplyPolicy: ApplyPolicy{NonInteractive: true}}).validatePrompter(); err == nil || err.Error() != messages.UpgradeYesRequiresApply {
+		t.Fatalf("non-interactive without categories = %v, want %q", err, messages.UpgradeYesRequiresApply)
+	}
+	if err := (Options{Overwrite: true, ApplyPolicy: ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true}}).validatePrompter(); err != nil {
+		t.Fatalf("non-interactive with category: %v", err)
+	}
 }
