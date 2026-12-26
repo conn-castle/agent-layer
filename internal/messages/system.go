@@ -159,6 +159,7 @@ const (
 	WarningsGrokTrustRequiredFmt                      = "Grok home trust store %s does not trust %s; Grok skips project hooks and .grok/config.toml MCP servers until this folder is trusted"
 	WarningsGrokTrustUntrustedFmt                     = "Grok home trust store %s marks %s as untrusted; Grok skips project hooks and .grok/config.toml MCP servers"
 	WarningsGrokTrustRequiredFixFmt                   = "Run `grok --trust` (or `/hooks-trust` in `al grok`) from %s, or set agents.grok.local_config_dir = true in .agent-layer/config.toml so Agent Layer seeds folder trust in .grok-config/."
+	WarningsGrokTrustForeignHomeFixFmt                = "Run `grok --trust` (or `/hooks-trust` in `al grok`) from %s, or unset GROK_HOME so Agent Layer uses .grok-config/."
 	WarningsGrokTrustManagedMainFixFmt                = "Update [folders.%q] to trusted = true (or remove the untrusted entry and run al sync) in %s."
 	WarningsGrokTrustManagedMainSyncFixFmt            = "Run `al sync` in %s to seed Grok folder trust in %s."
 	WarningsLinkedWorktreeSyncStaleFmt                = "main checkout %s .agent-layer inputs changed (or this worktree predates sync tracking) since it was last synced (workspace-root generated files and .gitignore were left untouched)"

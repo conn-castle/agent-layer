@@ -160,7 +160,9 @@ func checkProviderTrust(project *config.ProjectConfig, agent string, env []strin
 			return exitError(ExitConfig, prereq.Error())
 		}
 	case AgentGrok:
-		if prereq := sync.CheckGrokTrust(project.Root, project.EffectiveWorkspaceRoot(), withoutInjectedGrokSessionEnv(env), project.Env, project.Config.Agents.Grok); prereq != nil {
+		// Merge project.Env before stripping parent overlay vars to match dispatchEnvironment.
+		checkEnv := withoutInjectedGrokSessionEnv(clients.BuildEnv(env, project.Env, nil))
+		if prereq := sync.CheckGrokTrust(project.Root, project.EffectiveWorkspaceRoot(), checkEnv, nil, project.Config.Agents.Grok); prereq != nil {
 			return exitError(ExitConfig, prereq.Error())
 		}
 	}

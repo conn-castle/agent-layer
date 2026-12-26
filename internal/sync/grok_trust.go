@@ -41,8 +41,8 @@ type grokTrustedFoldersFile struct {
 // GrokTrustPrerequisite describes a missing or untrusted folder-trust entry in
 // the effective Grok home's trusted_folders.toml.
 type GrokTrustPrerequisite struct {
-	GrokHome, TrustPath, WorkspaceRoot string
-	Untrusted, ManagedMainHome         bool
+	GrokHome, TrustPath, WorkspaceRoot                string
+	Untrusted, ManagedMainHome, LocalConfigDirEnabled bool
 }
 
 // Message returns a concise explanation of the Grok trust prerequisite.
@@ -66,6 +66,9 @@ func (p *GrokTrustPrerequisite) Fix() string {
 			return fmt.Sprintf(messages.WarningsGrokTrustManagedMainFixFmt, p.WorkspaceRoot, p.TrustPath)
 		}
 		return fmt.Sprintf(messages.WarningsGrokTrustManagedMainSyncFixFmt, p.WorkspaceRoot, p.TrustPath)
+	}
+	if p.LocalConfigDirEnabled {
+		return fmt.Sprintf(messages.WarningsGrokTrustForeignHomeFixFmt, p.WorkspaceRoot)
 	}
 	return fmt.Sprintf(messages.WarningsGrokTrustRequiredFixFmt, p.WorkspaceRoot)
 }
@@ -96,13 +99,14 @@ func CheckGrokTrust(configRoot, workspaceRoot string, env []string, projectEnv m
 	if home == "" {
 		return nil
 	}
-	managedMain := config.GrokLocalConfigDirEnabled(cfg) && providerhome.SamePath(home, filepath.Join(configRoot, providerhome.GrokDirName))
+	localEnabled := config.GrokLocalConfigDirEnabled(cfg)
+	managedMain := localEnabled && providerhome.SamePath(home, filepath.Join(configRoot, providerhome.GrokDirName))
 	canonicalWS := cleanTrustPath(workspaceRoot)
 	trustPath := filepath.Join(home, "trusted_folders.toml")
 	prereq := func(untrusted bool) *GrokTrustPrerequisite {
 		return &GrokTrustPrerequisite{
 			GrokHome: home, TrustPath: trustPath, WorkspaceRoot: canonicalWS,
-			Untrusted: untrusted, ManagedMainHome: managedMain,
+			Untrusted: untrusted, ManagedMainHome: managedMain, LocalConfigDirEnabled: localEnabled,
 		}
 	}
 	data, err := fsutil.ReadRegularFile(trustPath)
@@ -121,7 +125,8 @@ func CheckGrokTrust(configRoot, workspaceRoot string, env []string, projectEnv m
 			}
 		}
 	}
-	// Grok trusts a folder when it or any ancestor directory has trusted = true.
+	// Empirically verified on Grok 1.0.25 (`grok inspect --json`): any trusted
+	// ancestor grants trust even when a child folder has trusted = false.
 	for dir := canonicalWS; ; {
 		if byPath[dir] {
 			return nil
