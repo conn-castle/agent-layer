@@ -3,11 +3,23 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.13.1 - 2026-12-25
+
+### Changed
+- Shortened and standardized the managed `dispatch-agent` and `skill-sync` skill catalog descriptions for lower prompt overhead.
+
 ### Fixed
-- Antigravity now uses `dispatch.mcp_tool_timeout_minutes` for the built-in `agent-layer` MCP server so long `dispatch_wait` calls can run past its three-minute default.
-- Isolated dispatch now renews expired or nearly expired Claude, Codex, Antigravity and Grok logins on the host. Concurrent launches and quota checks share the renewal. A refused login requires sign-in (`auth_required`), while an interrupted renewal can be retried. Muse 1.5.1 still requires sign-in after expiry.
-- Antigravity keyring renewals now share a lock across home directories. Quota checks report `login_expired` when Grok removes a refused login even if an API key is set.
-- Isolated dispatches now save the Agent Layer build identity in `dispatch.json` when container creation begins. The identity remains available if creation fails or the run is cancelled after that point. Isolated Muse continuations also retain their recovery baseline.
+- Antigravity now uses `dispatch.mcp_tool_timeout_minutes` for the built-in `agent-layer` MCP server so long `dispatch_wait` calls can run past its three-minute default (#701).
+- Isolated dispatch now renews expired or nearly expired Claude, Codex, Antigravity and Grok logins on the host. Concurrent launches and quota checks share the renewal. A refused login requires sign-in (`auth_required`), while an interrupted renewal can be retried. Muse 1.5.1 still requires sign-in after expiry (#700).
+- Antigravity keyring renewals now share a lock across home directories. Quota checks report `login_expired` when Grok removes a refused login even if an API key is set (#700).
+- Isolated dispatches now save the Agent Layer build identity in `dispatch.json` when container creation begins. The identity remains available if creation fails or the run is cancelled after that point. Isolated Muse continuations also retain their recovery baseline (#699).
+
+### Upgrade notes
+- `safe auto` from v1.13.0. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers. No migration operations are required.
+- `needs review` for Antigravity users. Running `al sync` (or `al upgrade`) now projects `timeoutSeconds` from `dispatch.mcp_tool_timeout_minutes` into Antigravity's `agent-layer` MCP server config so `dispatch_wait` does not time out at three minutes.
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.13.1` (Go 1.27.5 or newer). The new binary changes treatment arm identities. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
+- `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow the applicable earlier upgrade guide rows.
+- Before downgrading to v1.12.1 or earlier, follow the v1.13.0 downgrade notes (remove every `auth_method` setting from `.agent-layer/config.toml` and User Config).
 
 ## v1.13.0 - 2026-12-24
 
