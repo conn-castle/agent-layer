@@ -256,12 +256,8 @@ func TestRunMigrations_AppliesAndReportsStatus(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, ".agent-layer", "legacy.md")); !os.IsNotExist(err) {
 		t.Fatalf("expected legacy source to be removed, stat err = %v", err)
 	}
-	if len(inst.migrationReport.Entries) != 1 {
-		t.Fatalf("expected one migration report entry, got %d", len(inst.migrationReport.Entries))
-	}
-	if inst.migrationReport.Entries[0].Status != UpgradeMigrationStatusApplied {
-		t.Fatalf("migration status = %q, want %q", inst.migrationReport.Entries[0].Status, UpgradeMigrationStatusApplied)
-	}
+	require.Len(t, inst.migrations.report.Entries, 1)
+	require.Equal(t, UpgradeMigrationStatusApplied, inst.migrations.report.Entries[0].Status)
 	if !containsAll(warn.String(), "Migration report:", "rename_managed") {
 		t.Fatalf("expected migration report output in warnings, got %q", warn.String())
 	}
@@ -1550,7 +1546,7 @@ func TestMigration_0_17_1_DeletesGeneratedRootClaudeShim(t *testing.T) {
 	if _, err := os.Stat(claudePath); !os.IsNotExist(err) {
 		t.Fatalf("expected generated CLAUDE.md to be removed, got %v", err)
 	}
-	if entry, ok := migrationReportEntryByID(inst.migrationReport.Entries, "l-delete-root-claude-md-shim"); !ok || entry.Status != UpgradeMigrationStatusApplied {
+	if entry, ok := migrationReportEntryByID(inst.migrations.report.Entries, "l-delete-root-claude-md-shim"); !ok || entry.Status != UpgradeMigrationStatusApplied {
 		t.Fatalf("expected applied Claude shim deletion entry, got %#v ok=%v", entry, ok)
 	}
 }
@@ -1579,7 +1575,7 @@ func TestMigration_0_17_1_PreservesHandAuthoredRootClaude(t *testing.T) {
 	if string(got) != string(content) {
 		t.Fatalf("hand-authored content changed: %q", got)
 	}
-	if entry, ok := migrationReportEntryByID(inst.migrationReport.Entries, "l-delete-root-claude-md-shim"); !ok || entry.Status != UpgradeMigrationStatusNoop {
+	if entry, ok := migrationReportEntryByID(inst.migrations.report.Entries, "l-delete-root-claude-md-shim"); !ok || entry.Status != UpgradeMigrationStatusNoop {
 		t.Fatalf("expected no-op Claude shim deletion entry, got %#v ok=%v", entry, ok)
 	}
 }
@@ -1620,7 +1616,7 @@ func TestMigration_0_17_0_AddsGrokEnabledDefault(t *testing.T) {
 	if err := inst.runMigrations(); err != nil {
 		t.Fatalf("runMigrations: %v", err)
 	}
-	if entry, ok := migrationReportEntryByID(inst.migrationReport.Entries, "add-grok-enabled"); !ok || entry.Status != UpgradeMigrationStatusApplied {
+	if entry, ok := migrationReportEntryByID(inst.migrations.report.Entries, "add-grok-enabled"); !ok || entry.Status != UpgradeMigrationStatusApplied {
 		t.Fatalf("expected applied add-grok-enabled entry, got %#v ok=%v", entry, ok)
 	}
 
@@ -1818,7 +1814,7 @@ func TestMigration_0_13_0_PreservesCustomizedInstructionResources(t *testing.T) 
 				t.Fatalf("obsolete resource %s still exists, stat err = %v", obsolete, err)
 			}
 		}
-		entry, ok := migrationReportEntryByID(inst.migrationReport.Entries, resource.operationID)
+		entry, ok := migrationReportEntryByID(inst.migrations.report.Entries, resource.operationID)
 		if !ok || entry.Status != UpgradeMigrationStatusApplied {
 			t.Fatalf("migration %s entry = %#v, present = %v; want applied", resource.operationID, entry, ok)
 		}
@@ -1875,7 +1871,7 @@ default_agent = "claude"
 		"b-delete-retired-claude-dispatch-default",
 		"c-delete-retired-codex-dispatch-default",
 	} {
-		entry, ok := migrationReportEntryByID(inst.migrationReport.Entries, id)
+		entry, ok := migrationReportEntryByID(inst.migrations.report.Entries, id)
 		if !ok || entry.Status != UpgradeMigrationStatusApplied {
 			t.Fatalf("migration %s entry = %#v, present = %v; want applied", id, entry, ok)
 		}

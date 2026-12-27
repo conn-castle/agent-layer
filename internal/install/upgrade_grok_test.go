@@ -35,6 +35,9 @@ func TestGrokUpgradePreservesRepoLocalHome(t *testing.T) {
 				writePinForTest(t, root, tc.pin)
 			}
 			inst := &installer{root: root, pinVersion: "1.14.0", sys: RealSystem{}, warnWriter: &bytes.Buffer{}}
+			if err := inst.prepareUpgradeMigrations(); err != nil {
+				t.Fatal(err)
+			}
 			if err := inst.runMigrations(); err != nil {
 				t.Fatal(err)
 			}

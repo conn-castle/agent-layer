@@ -152,12 +152,7 @@ func (inst *installer) prepareUpgradeMigrations() error {
 	if err != nil {
 		return err
 	}
-	inst.pendingMigrationOps = plan.executable
-	inst.migrationRollbackTargets = plan.rollbackTargets
-	inst.migrationManifestCoverage = plan.postMigrationCoveredPaths
-	inst.migrationConfigMigrations = plan.configMigrations
-	inst.migrationReport = plan.report
-	inst.migrationsPrepared = true
+	inst.migrations = &plan
 	return nil
 }
 
@@ -313,21 +308,17 @@ func (inst *installer) upgradeMigrationTargetVersion() (string, error) {
 }
 
 func (inst *installer) runMigrations() error {
-	if !inst.migrationsPrepared {
-		if err := inst.prepareUpgradeMigrations(); err != nil {
-			return err
-		}
+	plan := inst.migrations
+	if plan == nil {
+		return errors.New("upgrade migrations were not prepared before execution")
 	}
-	if len(inst.migrationReport.Entries) == 0 {
-		return nil
-	}
-
-	entryIndex := make(map[string]int, len(inst.migrationReport.Entries))
-	for idx, entry := range inst.migrationReport.Entries {
+	entries := plan.report.Entries
+	entryIndex := make(map[string]int, len(entries))
+	for idx, entry := range entries {
 		entryIndex[entry.ID] = idx
 	}
 
-	for _, op := range inst.pendingMigrationOps {
+	for _, op := range plan.executable {
 		changed, err := inst.executeUpgradeMigrationOperation(op)
 		if err != nil {
 			return fmt.Errorf("execute migration %s (%s): %w", op.ID, op.Kind, err)
@@ -337,13 +328,13 @@ func (inst *installer) runMigrations() error {
 			continue
 		}
 		if changed {
-			inst.migrationReport.Entries[idx].Status = UpgradeMigrationStatusApplied
+			entries[idx].Status = UpgradeMigrationStatusApplied
 			continue
 		}
-		inst.migrationReport.Entries[idx].Status = UpgradeMigrationStatusNoop
+		entries[idx].Status = UpgradeMigrationStatusNoop
 	}
 
-	return writeUpgradeMigrationReport(inst.warnOutput(), inst.migrationReport)
+	return writeUpgradeMigrationReport(inst.warnOutput(), plan.report)
 }
 
 func writeUpgradeMigrationReport(out io.Writer, report UpgradeMigrationReport) error {
