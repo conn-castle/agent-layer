@@ -72,32 +72,34 @@ func (c *pristineConversionStep) prepare(ctx context.Context, converter Pristine
 	}
 	// Only new imports are a choice. A leftover copy of an intact import is
 	// always removed: sync cannot load it beside its import.
+	var leftovers, imports []PristineConversion
 	for _, item := range items {
 		if item.DeleteOnly {
-			c.leftovers = append(c.leftovers, item)
+			leftovers = append(leftovers, item)
 		} else {
-			c.imports = append(c.imports, item)
+			imports = append(imports, item)
 		}
 	}
-	if len(c.imports) > 0 {
-		accepted, err := prompt(c.imports)
+	if len(imports) > 0 {
+		accepted, err := prompt(slices.Clone(imports))
 		if err != nil {
 			return err
 		}
 		if !accepted {
 			_, _ = fmt.Fprintln(warn, messages.UpgradeConvertPristineDeclined)
-			c.imports = nil
+			imports = nil
 		}
 	}
-	if len(c.imports) > 0 {
+	if len(imports) > 0 {
 		if converter == nil {
 			return errors.New("converting unmodified shipped copies requires an import converter")
 		}
-		c.prepared, err = converter.Prepare(ctx, c.root, slices.Concat(c.leftovers, c.imports))
+		c.prepared, err = converter.Prepare(ctx, c.root, slices.Concat(leftovers, imports))
 		if err != nil {
-			return fmt.Errorf(messages.UpgradeConvertPristineFetchFmt, len(c.imports), err)
+			return fmt.Errorf(messages.UpgradeConvertPristineFetchFmt, len(imports), err)
 		}
 	}
+	c.leftovers, c.imports = leftovers, imports
 	// Announce leftover removals only once the preflight can no longer fail.
 	for _, item := range c.leftovers {
 		_, _ = fmt.Fprintf(warn, messages.UpgradeConvertPristineLeftoverFmt, item.Path, item.Selector)
@@ -156,7 +158,8 @@ func (c *pristineConversionStep) run(ctx context.Context, seedConfig func() erro
 	if err := seedConfig(); err != nil {
 		return err
 	}
-	return c.prepared.Import(ctx, c.imports, c.removePristineCopy)
+	// Keep the original list for preserveEdits even if Import reuses its input.
+	return c.prepared.Import(ctx, slices.Clone(c.imports), c.removePristineCopy)
 }
 
 // preserveEdits moves local copies edited since the snapshot out of rollback's

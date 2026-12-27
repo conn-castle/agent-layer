@@ -146,7 +146,7 @@ type fakeConverter struct {
 	t          *testing.T
 	root       string
 	prepareErr error
-	// importErr fails after the first import committed and its local copy was removed.
+	// importErr fails after the first import commits.
 	importErr  error
 	prepared   [][]PristineConversion
 	atPrepare  map[string]string
@@ -554,6 +554,11 @@ func (e editingConverter) Import(_ context.Context, items []PristineConversion, 
 	for _, item := range items {
 		writeFakeImport(e.t, e.root, item)
 		e.edit(item)
+		if e.importErr != nil {
+			// Compact the work list in place before reporting failure.
+			copy(items, items[1:])
+			return e.importErr
+		}
 		if err := removeLocal(item); err != nil {
 			return err
 		}
@@ -573,19 +578,24 @@ func preservedCopy(t *testing.T, root, rel string) string {
 func TestUpgradeConversionNeverDeletesCopyEditedDuringImport(t *testing.T) {
 	for _, scenario := range []struct {
 		name, rel, edited string
+		importErr         error
 	}{
-		{"added skill file", ".agent-layer/skills/implement", ".agent-layer/skills/implement/notes.md"},
-		{"edited instruction", ".agent-layer/instructions/00_rules.md", ".agent-layer/instructions/00_rules.md"},
+		{"added skill file", ".agent-layer/skills/implement", ".agent-layer/skills/implement/notes.md", nil},
+		{"edited instruction", ".agent-layer/instructions/00_rules.md", ".agent-layer/instructions/00_rules.md", nil},
+		{"compacted import list", ".agent-layer/skills/implement", ".agent-layer/skills/implement/SKILL.md", errors.New("import interrupted")},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			root := pristineProject(t, "1.0.0")
 			shipped := testutil.SnapshotEvidence(t, filepath.Join(root, filepath.FromSlash(scenario.rel)))
-			converter := editingConverter{&fakeConverter{t: t, root: root}, func(item PristineConversion) {
+			converter := editingConverter{&fakeConverter{t: t, root: root, importErr: scenario.importErr}, func(item PristineConversion) {
 				if item.Path == scenario.rel {
 					writeTransitionFile(t, root, scenario.edited, []byte("my edit\n"))
 				}
 			}}
 			err := conversionUpgrade(root, converter, autoApprovePrompter(), &bytes.Buffer{})
+			if scenario.importErr != nil {
+				require.ErrorIs(t, err, scenario.importErr)
+			}
 			require.ErrorContains(t, err, scenario.rel+" changed during the upgrade, so it was not deleted")
 			require.ErrorContains(t, err, "rolled back")
 			// Rollback restores the shipped copy; the edit survives outside it.
