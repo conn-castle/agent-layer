@@ -280,6 +280,12 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	testutil.ForbidExec(t, &mcpExecSyscall)
 	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "codex", "--server", "repo-fs")
 	require.ErrorContains(t, err, "not enabled for client")
+	base := config.DefaultPaths(mainDir).BaseDir
+	external := filepath.Join(t.TempDir(), "external")
+	require.NoError(t, os.Rename(base, external))
+	require.NoError(t, os.Symlink(external, base))
+	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
+	require.ErrorContains(t, err, ".agent-layer must be a real unlinked directory")
 }
 
 func TestWorktreeCLI_MCPExecSources(t *testing.T) {
