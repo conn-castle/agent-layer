@@ -179,7 +179,7 @@ func (r taskReadiness) checkAllTaskReadiness(ctx context.Context, options Readin
 				pending = append(pending, task)
 			}
 		}
-		if err := preflightReadinessDisk(ctx, pending, !options.RemoveTaskImages); err != nil {
+		if err := preflightReadinessDisk(ctx, r.diskCapacity, pending, !options.RemoveTaskImages); err != nil {
 			return ReadinessAuditOutcome{}, err
 		}
 	}

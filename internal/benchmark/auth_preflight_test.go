@@ -1516,8 +1516,10 @@ func removeStudyReport(t *testing.T, root, studyID string) {
 func blockStudyPreparation(t *testing.T) studyChecks {
 	t.Helper()
 	return studyChecks{
-		preflight:  func([]parsedSelection) error { return fmt.Errorf("unexpected prerequisite discovery") },
-		verifyPier: func(context.Context) error { return fmt.Errorf("unexpected Pier verification") },
+		diskCapacity:     unexpectedDiskCapacity,
+		hostArchitecture: func(context.Context) (string, error) { return "", fmt.Errorf("unexpected Docker architecture check") },
+		preflight:        func([]parsedSelection) error { return fmt.Errorf("unexpected prerequisite discovery") },
+		verifyPier:       func(context.Context) error { return fmt.Errorf("unexpected Pier verification") },
 		validateAuthentication: func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 			return nil, fmt.Errorf("unexpected authentication")
 		},
@@ -1636,10 +1638,10 @@ func TestBareCustomProviderDryRunPreflightsAndRecordsAdapter(t *testing.T) {
 
 func stubStudyInfrastructure(t *testing.T, root string) (studyChecks, *int) {
 	t.Helper()
-	originalArchitecture := dockerHostArchitecture
-	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 	preparedCalls := 0
 	var checks studyChecks
+	checks.diskCapacity = unexpectedDiskCapacity
+	checks.hostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 	checks.preflight = func([]parsedSelection) error { return nil }
 	checks.verifyPier = func(context.Context) error { return nil }
 	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
@@ -1659,9 +1661,6 @@ func stubStudyInfrastructure(t *testing.T, root string) (studyChecks, *int) {
 		return checksums, environments, nil
 	}
 	checks.preflightRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	t.Cleanup(func() {
-		dockerHostArchitecture = originalArchitecture
-	})
 	return checks, &preparedCalls
 }
 

@@ -107,6 +107,7 @@ func TestVersionPinnedAptOverlaysUseImmutableSnapshots(t *testing.T) {
 func readinessForCheckout(checkout string, contracts fs.FS, run func(context.Context, ...string) ([]byte, error)) taskReadiness {
 	return taskReadiness{
 		contracts:      contracts,
+		diskCapacity:   unexpectedDiskCapacity,
 		runDocker:      run,
 		ensureTaskRoot: func(context.Context, string, string, string) (string, error) { return checkout, nil },
 	}
