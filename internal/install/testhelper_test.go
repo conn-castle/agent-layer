@@ -15,6 +15,7 @@ import (
 // installer System interface without chmod-based permission tricks.
 type faultSystem struct {
 	base       System
+	privateErr error
 	lstatErrs  map[string]error
 	statErrs   map[string]error
 	readErrs   map[string]error
@@ -42,6 +43,9 @@ func (f *faultSystem) Chmod(name string, mode os.FileMode) error {
 }
 
 func (f *faultSystem) EnsurePrivateDir(path string) error {
+	if f.privateErr != nil {
+		return f.privateErr
+	}
 	return f.base.EnsurePrivateDir(path)
 }
 

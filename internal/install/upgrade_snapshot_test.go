@@ -1454,6 +1454,14 @@ func TestRollbackUpgradeSnapshot_RetriesPartialRestoreFailure(t *testing.T) {
 		t.Fatalf("corrupt partially restored file: %v", err)
 	}
 
+	// A retry already has targets, but must still secure storage before resetting them.
+	denied := newFaultSystem(RealSystem{})
+	denied.privateErr = os.ErrPermission
+	before := testutil.SnapshotEvidence(t, root)
+	err = RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: denied})
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.Equal(t, before, testutil.SnapshotEvidence(t, root))
+
 	retryFaults := &writeFailOnceSystem{
 		base:     RealSystem{},
 		failPath: secondPath,
@@ -1823,7 +1831,7 @@ func TestPruneUpgradeSnapshots_KeepNewest(t *testing.T) {
 	if len(files) != 2 {
 		t.Fatalf("snapshot count = %d, want 2", len(files))
 	}
-	if files[0].id != "s-3" || files[1].id != "s-4" {
+	if files[0].metadata.ID != "s-3" || files[1].metadata.ID != "s-4" {
 		t.Fatalf("unexpected snapshots after prune: %+v", files)
 	}
 }
@@ -1845,16 +1853,17 @@ func TestPruneUpgradeSnapshots_RetainZero(t *testing.T) {
 		}
 	}
 
-	if err := inst.pruneUpgradeSnapshots(0); err != nil {
-		t.Fatalf("prune snapshots: %v", err)
-	}
-	files, err := inst.listUpgradeSnapshotFiles()
-	if err != nil {
-		t.Fatalf("list snapshots: %v", err)
-	}
-	if len(files) != 0 {
-		t.Fatalf("snapshot count = %d, want 0", len(files))
-	}
+	var warnings bytes.Buffer
+	denied := newFaultSystem(RealSystem{})
+	private := filepath.Join(inst.upgradeSnapshotDirPath(), "zero-2.json")
+	denied.readErrs[private] = os.ErrPermission
+	inst.sys, inst.warnWriter = denied, &warnings
+	require.NoError(t, inst.pruneUpgradeSnapshots(0))
+	require.Contains(t, warnings.String(), private)
+	remaining, err := ListUpgradeSnapshots(root, RealSystem{})
+	require.NoError(t, err)
+	require.Len(t, remaining, 1)
+	require.Equal(t, "zero-2", remaining[0].ID)
 }
 
 func TestPruneUpgradeSnapshots_RetainCountNoOp(t *testing.T) {
@@ -1884,7 +1893,7 @@ func TestPruneUpgradeSnapshots_RetainCountNoOp(t *testing.T) {
 	if len(files) != 3 {
 		t.Fatalf("snapshot count = %d, want 3", len(files))
 	}
-	if files[0].id != "retain-0" || files[1].id != "retain-1" || files[2].id != "retain-2" {
+	if files[0].metadata.ID != "retain-0" || files[1].metadata.ID != "retain-1" || files[2].metadata.ID != "retain-2" {
 		t.Fatalf("unexpected snapshot order after no-op prune: %+v", files)
 	}
 }
@@ -1918,7 +1927,7 @@ func TestListUpgradeSnapshotFiles_SortsByIDWhenCreatedAtEqual(t *testing.T) {
 	if len(files) != 2 {
 		t.Fatalf("snapshot count = %d, want 2", len(files))
 	}
-	if files[0].id != "aaa" || files[1].id != "zzz" {
+	if files[0].metadata.ID != "aaa" || files[1].metadata.ID != "zzz" {
 		t.Fatalf("unexpected ordering for equal timestamps: %+v", files)
 	}
 }

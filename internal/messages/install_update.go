@@ -33,6 +33,7 @@ const (
 	InstallInvalidUpgradeKeepListEntryFmt            = "invalid upgrade keep-list entry in %s at line %d: %w"
 	InstallUpgradeKeepListSelectionInvalidFmt        = "upgrade keep-list selection %q was not an offered unknown path"
 	InstallUpgradeSnapshotCreatedFmt                 = "Created upgrade snapshot: %s\nIf the upgrade completes, restore with: al upgrade rollback %s\n"
+	InstallUpgradeSnapshotSkippedFmt                 = "Warning: skipping upgrade snapshot %q (permission denied)\n"
 	InstallUpgradeSnapshotRolledBackFmt              = "Upgrade failed during %s. Changes were rolled back using snapshot %s.\n"
 	InstallUpgradeSnapshotRollbackFailedFmt          = "Upgrade failed during %[1]s. Rollback using snapshot %[2]s failed: %[3]v\nRetry with: al upgrade rollback %[2]s\n"
 	InstallUpgradeRollbackSnapshotIDRequired         = "upgrade rollback requires a snapshot id"

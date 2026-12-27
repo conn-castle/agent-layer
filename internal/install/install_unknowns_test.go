@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -333,28 +335,18 @@ func TestHandleUnknowns_IndividualDeleteError(t *testing.T) {
 	}
 }
 
-func TestBuildKnownPaths_IncludesUpgradeSnapshots(t *testing.T) {
+func TestUpgradeScansSkipPrivateSnapshots(t *testing.T) {
 	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
+	require.NoError(t, Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}))
 	snapshotDir := filepath.Join(root, filepath.FromSlash(upgradeSnapshotDirRelPath))
-	if err := os.MkdirAll(snapshotDir, 0o700); err != nil {
-		t.Fatalf("mkdir snapshot dir: %v", err)
-	}
-	snapshotPath := filepath.Join(snapshotDir, "example.json")
-	if err := os.WriteFile(snapshotPath, []byte("{}"), 0o600); err != nil {
-		t.Fatalf("write snapshot file: %v", err)
-	}
+	require.NoError(t, os.Mkdir(snapshotDir, 0))
 
+	_, err := BuildUpgradePlan(root, UpgradePlanOptions{System: RealSystem{}, TargetPinVersion: "1.1.0"})
+	require.NoError(t, err)
 	inst := &installer{root: root, sys: RealSystem{}}
-	known, err := inst.buildKnownPaths()
-	if err != nil {
-		t.Fatalf("buildKnownPaths: %v", err)
-	}
-	if _, ok := known[filepath.Clean(snapshotPath)]; !ok {
-		t.Fatalf("expected snapshot file path %s to be known", snapshotPath)
-	}
+	unknowns, err := inst.scanCurrentUnknowns()
+	require.NoError(t, err)
+	require.Empty(t, unknowns)
 }
 
 func TestBuildKnownPaths_PreservesDispatchRuntimeState(t *testing.T) {
