@@ -147,8 +147,9 @@ func (inst *installer) writeUpgradeSnapshot(snapshot upgradeSnapshot, pruneBefor
 		}
 	}
 	dir := inst.upgradeSnapshotDirPath()
-	if err := inst.sys.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf(messages.InstallFailedCreateDirForFmt, dir, err)
+	parent := filepath.Dir(dir)
+	if err := inst.sys.MkdirAll(parent, 0o755); err != nil {
+		return fmt.Errorf(messages.InstallFailedCreateDirForFmt, parent, err)
 	}
 	path := filepath.Join(dir, snapshot.SnapshotID+".json")
 	if err := writeUpgradeSnapshotFile(path, snapshot, inst.sys); err != nil {
@@ -166,12 +167,17 @@ func writeUpgradeSnapshotFile(path string, snapshot upgradeSnapshot, sys System)
 	if err := validateUpgradeSnapshot(snapshot); err != nil {
 		return fmt.Errorf("validate upgrade snapshot: %w", err)
 	}
+	// Snapshots contain private file bytes. Tighten legacy storage on every
+	// write, including status updates made directly by manual rollback.
+	if err := sys.EnsurePrivateDir(filepath.Dir(path)); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal upgrade snapshot: %w", err)
 	}
 	data = append(data, '\n')
-	if err := sys.WriteFileAtomic(path, data, 0o644); err != nil {
+	if err := sys.WriteFileAtomic(path, data, 0o600); err != nil {
 		return fmt.Errorf(messages.InstallFailedWriteFmt, path, err)
 	}
 	return nil

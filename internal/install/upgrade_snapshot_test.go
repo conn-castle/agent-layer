@@ -17,6 +17,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/launchers"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestRunWithOverwrite_WritesAppliedUpgradeSnapshot(t *testing.T) {
@@ -181,17 +182,13 @@ func TestRunWithOverwrite_RollbackRestoresStatuslineSourceOnFailure(t *testing.T
 
 func TestRunWithOverwrite_RollbackRestoresDeletedUnknownPath(t *testing.T) {
 	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
+	require.NoError(t, Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}))
+	require.NoError(t, os.Mkdir(filepath.Join(root, upgradeSnapshotDirRelPath), 0o755)) // #nosec G301 -- legacy storage.
 	unknownA := filepath.Join(root, ".agent-layer", "a-unknown.txt")
 	unknownB := filepath.Join(root, ".agent-layer", "b-unknown.txt")
-	if err := os.WriteFile(unknownA, []byte("a"), 0o600); err != nil {
-		t.Fatalf("write unknownA: %v", err)
-	}
-	if err := os.WriteFile(unknownB, []byte("b"), 0o600); err != nil {
-		t.Fatalf("write unknownB: %v", err)
-	}
+	require.NoError(t, os.WriteFile(unknownA, []byte("a"), 0o600))
+	require.NoError(t, os.WriteFile(unknownB, []byte("b"), 0o600))
+	before := testutil.SnapshotEvidence(t, unknownA, unknownB)
 
 	deletePromptCount := 0
 	err := Run(root, Options{
@@ -204,36 +201,22 @@ func TestRunWithOverwrite_RollbackRestoresDeletedUnknownPath(t *testing.T) {
 			DeleteUnknownFunc: func(path string) (bool, error) {
 				deletePromptCount++
 				if strings.HasSuffix(path, "a-unknown.txt") {
+					require.Equal(t, upgradeSnapshotStatusCreated, latestSnapshot(t, root).Status)
 					return true, nil
 				}
+				require.NoFileExists(t, unknownA)
 				return false, fmt.Errorf("prompt failed for %s", path)
 			},
 		},
 		PinVersion: "1.1.0",
 	})
-	if err == nil {
-		t.Fatal("expected upgrade failure")
-	}
-	if !strings.Contains(err.Error(), "handleUnknowns") {
-		t.Fatalf("expected failure in handleUnknowns, got %v", err)
-	}
-	if deletePromptCount < 2 {
-		t.Fatalf("expected per-path delete prompts for both unknown paths, got %d", deletePromptCount)
-	}
-	if _, statErr := os.Stat(unknownA); statErr != nil {
-		t.Fatalf("unknownA not restored: %v", statErr)
-	}
-	if _, statErr := os.Stat(unknownB); statErr != nil {
-		t.Fatalf("unknownB not restored: %v", statErr)
-	}
+	require.ErrorContains(t, err, "handleUnknowns")
+	require.GreaterOrEqual(t, deletePromptCount, 2)
+	require.Equal(t, before, testutil.SnapshotEvidence(t, unknownA, unknownB))
 
 	snapshot := latestSnapshot(t, root)
-	if snapshot.Status != upgradeSnapshotStatusAutoRolledBack {
-		t.Fatalf("snapshot status = %q, want %q", snapshot.Status, upgradeSnapshotStatusAutoRolledBack)
-	}
-	if snapshot.FailureStep != "handleUnknowns" {
-		t.Fatalf("snapshot failure_step = %q, want handleUnknowns", snapshot.FailureStep)
-	}
+	require.Equal(t, upgradeSnapshotStatusAutoRolledBack, snapshot.Status)
+	require.Equal(t, "handleUnknowns", snapshot.FailureStep)
 }
 
 func TestRunWithOverwrite_SnapshotMarksRollbackFailed(t *testing.T) {
@@ -414,6 +397,10 @@ func TestRollbackUpgradeSnapshot_RestoresAppliedSnapshot(t *testing.T) {
 		t.Fatalf("write snapshot: %v", err)
 	}
 
+	// Simulate storage created by an older release.
+	dir := inst.upgradeSnapshotDirPath()
+	require.NoError(t, os.Chmod(dir, 0o755))                                             // #nosec G302 -- legacy snapshot directory fixture.
+	require.NoError(t, os.Chmod(filepath.Join(dir, snapshot.SnapshotID+".json"), 0o644)) // #nosec G302 -- legacy snapshot fixture.
 	if err := RollbackUpgradeSnapshot(root, "manual-restore-1", RollbackUpgradeSnapshotOptions{System: RealSystem{}}); err != nil {
 		t.Fatalf("manual rollback: %v", err)
 	}
@@ -2399,7 +2386,13 @@ func latestSnapshot(t *testing.T, root string) upgradeSnapshot {
 	if len(files) == 0 {
 		t.Fatal("expected at least one snapshot")
 	}
-	snapshot, err := readUpgradeSnapshot(files[len(files)-1].path, inst.sys)
+	path := files[len(files)-1].path
+	for name, perm := range map[string]os.FileMode{filepath.Dir(path): 0o700, path: 0o600} {
+		info, err := os.Lstat(name)
+		require.NoError(t, err)
+		require.Equal(t, perm, info.Mode().Perm(), name)
+	}
+	snapshot, err := readUpgradeSnapshot(path, inst.sys)
 	if err != nil {
 		t.Fatalf("read snapshot: %v", err)
 	}
@@ -2488,6 +2481,10 @@ func (s *requireWritableDirectoriesBeforeRemoveSystem) RemoveAll(path string) er
 
 func (s *writeFailOnceSystem) Chmod(name string, mode os.FileMode) error {
 	return s.base.Chmod(name, mode)
+}
+
+func (s *writeFailOnceSystem) EnsurePrivateDir(path string) error {
+	return s.base.EnsurePrivateDir(path)
 }
 
 func (s *writeFailOnceSystem) EvalSymlinks(path string) (string, error) {

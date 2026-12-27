@@ -41,6 +41,10 @@ func (f *faultSystem) Chmod(name string, mode os.FileMode) error {
 	return f.base.Chmod(name, mode)
 }
 
+func (f *faultSystem) EnsurePrivateDir(path string) error {
+	return f.base.EnsurePrivateDir(path)
+}
+
 func (f *faultSystem) EvalSymlinks(path string) (string, error) {
 	return f.base.EvalSymlinks(path)
 }
