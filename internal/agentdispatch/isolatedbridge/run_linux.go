@@ -38,7 +38,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "%s may only run from %s\n", Command, BinaryPath)
 		return 1
 	}
-	if len(args) == 2 && args[0] == MCPSocketFlag && args[1] != "" {
+	if len(args) == 2 && args[0] == mcpSocketFlag && args[1] != "" {
 		return RelayMCPSocket(ctx, args[1], os.Stdin, os.Stdout, stderr)
 	}
 	if len(args) == 2 && args[0] == MuseMCPAllowFlag {
@@ -50,7 +50,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 0
 	}
 	if len(args) != 0 {
-		_, _ = fmt.Fprintf(stderr, "usage: %s [%s <path> | %s <servers>]\n", Command, MCPSocketFlag, MuseMCPAllowFlag)
+		_, _ = fmt.Fprintf(stderr, "usage: %s [%s <path> | %s <servers>]\n", Command, mcpSocketFlag, MuseMCPAllowFlag)
 		return 2
 	}
 	transport, err := openNonblockingBridgeStdio(os.Stdin, os.Stdout)
@@ -58,17 +58,13 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "prepare isolated bridge stdio: %v\n", err)
 		return 1
 	}
-	return Serve(ctx, defaultConfig(), transport, stderr)
-}
-
-func defaultConfig() Config {
-	return Config{
+	return Serve(ctx, Config{
 		HomeDir:         HomeDir,
 		WorkDir:         WorkspaceDir,
 		SessionMountDir: SessionDir,
-		MCPSocketDir:    MCPDir,
+		MCPSocketDir:    mcpDir,
 		HomeSeedDir:     ConfigDir + "/" + HomeSeedSubdir,
-	}
+	}, transport, stderr)
 }
 
 // openNonblockingBridgeStdio duplicates stdin and stdout with O_NONBLOCK so Go's

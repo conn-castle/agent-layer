@@ -200,7 +200,7 @@ func (launch *isolatedProviderLaunch) handleContainerStream(ctx context.Context,
 			select {
 			case mcpSem <- struct{}{}:
 				defer func() { <-mcpSem }()
-				handleMCPStream(ctx, stream, hdr.Server, launch)
+				isolatedbridge.RelayMCP(ctx, stream, launch.mcpCommand(hdr.Server))
 			default:
 			}
 		}
@@ -212,20 +212,6 @@ func (launch *isolatedProviderLaunch) mcpCommand(serverName string) *exec.Cmd {
 	cmd := exec.CommandContext(context.Background(), launch.StagedMCP.Executable, args...) // #nosec G204 -- Agent Layer session MCP wrapper executable.
 	cmd.Env = launch.HostMCPEnv
 	return cmd
-}
-
-func handleMCPStream(ctx context.Context, stream *yamux.Stream, serverName string, launch *isolatedProviderLaunch) {
-	cmd := launch.mcpCommand(serverName)
-	// Leave cmd.Stderr nil so os/exec attaches os.DevNull directly without a
-	// stderr pipe copy goroutine that could block cmd.Wait on inherited fds.
-	child, err := isolatedbridge.StartChild(cmd, stream)
-	if err != nil {
-		return
-	}
-	stopCancel := context.AfterFunc(ctx, child.Abort)
-	defer stopCancel()
-	_ = cmd.Wait()
-	child.Drain(ctx.Done(), 0)
 }
 
 // finish runs after the provider exits and the RPC writer has closed. Unblock

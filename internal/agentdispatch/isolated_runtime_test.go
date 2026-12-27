@@ -54,33 +54,7 @@ func TestIsolatedMuxHalfCloseMCPRelayAndChildKill(t *testing.T) {
 	mcpDir, err := os.MkdirTemp("/tmp", "al-mcp-")
 	mustNoErr(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(mcpDir) })
-	mustNoErr(t, os.MkdirAll(homeDir, 0o700))
 	mustNoErr(t, os.MkdirAll(sessDir, 0o700))
-
-	// The bridge rejects unsafe paths before staging anything, and the host
-	// reports why without exposing the credential.
-	for _, bad := range []isolatedbridge.Handshake{
-		{ProviderPath: "sh"},
-		{ProviderPath: "/bin/sh", SessionSubdir: ".claude/projects", CredentialRelPath: ".claude/projects/.credentials.json"},
-		{ProviderPath: "/bin/sh", SessionSubdir: "."},
-		{ProviderPath: "/bin/sh", CredentialRelPath: "."},
-		{ProviderPath: "/bin/sh", CredentialRelPath: "../escape"},
-	} {
-		bad.CredentialBytes = []byte("private-credential")
-		client, server := net.Pipe()
-		done := make(chan int, 1)
-		go func() {
-			done <- isolatedbridge.Serve(t.Context(), isolatedbridge.Config{HomeDir: homeDir}, server, nil)
-		}()
-		_, err := startIsolatedMuxHost(t.Context(), client, &isolatedProviderLaunch{Handshake: bad}, nil, nil, nil, nil)
-		require.ErrorContains(t, err, "isolated container bridge setup failed: ")
-		require.NotContains(t, err.Error(), "private-credential")
-		require.Equal(t, 1, <-done)
-		staged, err := os.ReadDir(homeDir)
-		mustNoErr(t, err)
-		require.Empty(t, staged)
-		require.NoFileExists(t, filepath.Join(dir, "escape"))
-	}
 
 	// Stub host MCP wrapper script that echoes stdin lines with a prefix.
 	fakeAl := filepath.Join(dir, "fake-al")
@@ -95,11 +69,12 @@ func TestIsolatedMuxHalfCloseMCPRelayAndChildKill(t *testing.T) {
 	provider := filepath.Join(dir, "provider.sh")
 	writeExecutable(t, provider, fmt.Sprintf(`#!/bin/sh
 set -eu
+[ -z "${AL_TEST_BRIDGE_SECRET+x}" ]
 prompt="$(cat)"
 cred="$(cat "$HOME/.claude/.credentials.json")"
 link="$(readlink "$HOME/.claude/projects")"
 mcp="$(printf 'ping\n' | AL_TEST_ISOLATED_BRIDGE=1 %q --mcp-socket %q)"
-printf 'prompt=%%s|cred=%%s|link=%%s|mcp=%%s|env=%%s\n' "$prompt" "$cred" "$link" "$mcp" "${AL_TEST_BRIDGE_SECRET-unset}"
+printf 'prompt=%%s|cred=%%s|link=%%s|mcp=%%s\n' "$prompt" "$cred" "$link" "$mcp"
 exit 7
 `, selfExe, sockPath))
 
@@ -107,14 +82,37 @@ exit 7
 	seedDir := filepath.Join(dir, "seed")
 	writeTestFile(t, filepath.Join(seedDir, ".claude", "skills", "seeded.md"), "seed", 0o600)
 	cfg := isolatedbridge.Config{HomeDir: homeDir, HomeSeedDir: seedDir, WorkDir: dir, SessionMountDir: sessDir, MCPSocketDir: mcpDir, ProxyListenAddr: "127.0.0.1:0"}
+	serve := func(stderr io.Writer) (net.Conn, <-chan int) {
+		client, server := net.Pipe()
+		done := make(chan int, 1)
+		go func() { done <- isolatedbridge.Serve(t.Context(), cfg, server, stderr) }()
+		return client, done
+	}
+
+	// Reject unsafe paths before seeding the home or exposing credentials.
+	for _, bad := range []isolatedbridge.Handshake{
+		{ProviderPath: "sh"},
+		{ProviderPath: "/bin/sh", SessionSubdir: ".claude/projects", CredentialRelPath: ".claude/projects/.credentials.json"},
+		{ProviderPath: "/bin/sh", SessionSubdir: "."},
+		{ProviderPath: "/bin/sh", CredentialRelPath: "."},
+		{ProviderPath: "/bin/sh", CredentialRelPath: "../escape"},
+	} {
+		bad.CredentialBytes = []byte("private-credential")
+		client, done := serve(nil)
+		_, err := startIsolatedMuxHost(t.Context(), client, &isolatedProviderLaunch{Handshake: bad}, nil, nil, nil, nil)
+		require.ErrorContains(t, err, "isolated container bridge setup failed: ")
+		require.NotContains(t, err.Error(), "private-credential")
+		require.Equal(t, 1, <-done)
+		require.NoDirExists(t, homeDir)
+		require.NoFileExists(t, filepath.Join(dir, "escape"))
+	}
+
 	startMux := func(handshake isolatedbridge.Handshake, wrapper string, prompt []byte, rpc *os.File, onErr func(error)) (*os.File, func() int) {
 		t.Helper()
-		client, server := net.Pipe()
+		client, done := serve(os.Stderr)
 		out, writer, err := os.Pipe()
 		mustNoErr(t, err)
 		t.Cleanup(func() { _ = out.Close(); _ = writer.Close() })
-		done := make(chan int, 1)
-		go func() { done <- isolatedbridge.Serve(t.Context(), cfg, server, os.Stderr) }()
 		launch := &isolatedProviderLaunch{
 			Handshake: handshake, Proxy: connectproxy.New("api.anthropic.com"), RunDir: dir, HostMCPEnv: os.Environ(),
 			StagedMCP: stagedSessionMCP{Executable: wrapper, SpecPath: "/unused", Digest: "unused"},
@@ -153,7 +151,7 @@ exit 7
 	if code := stop(); code != 7 {
 		t.Fatalf("bridge exit code = %d, want 7", code)
 	}
-	want := fmt.Sprintf("prompt=hello-prompt|cred={\"ok\":true}|link=%s|mcp=mcp-reply:ping|env=unset\n", sessDir)
+	want := fmt.Sprintf("prompt=hello-prompt|cred={\"ok\":true}|link=%s|mcp=mcp-reply:ping\n", sessDir)
 	if string(out) != want {
 		t.Fatalf("bridge output = %q, want %q", string(out), want)
 	}

@@ -1,9 +1,12 @@
+// Package isolatedbridge runs the container side of isolated dispatch and
+// defines the yamux protocol shared with the host runner.
 package isolatedbridge
 
 import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +28,37 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 )
 
+// Hidden command and mode flags used inside the container.
+const (
+	Command          = "__dispatch-isolated-bridge"
+	mcpSocketFlag    = "--mcp-socket"
+	MuseMCPAllowFlag = "--muse-mcp-allow"
+)
+
+// Container paths provided by the image and the host's mounts.
+const (
+	BinaryPath   = "/opt/al/bin/al"
+	HomeDir      = "/home/agent"
+	WorkspaceDir = "/workspace"
+	SessionDir   = "/run/al-session"
+	mcpDir       = "/run/al-isolated/mcp"
+	ConfigDir    = "/run/al-isolated/config"
+	// HomeSeedSubdir of the read-only config mount is copied into the
+	// ephemeral home, where Docker cannot bind-mount files with writable parents.
+	HomeSeedSubdir = "home"
+)
+
+// Protocol values and limits that both ends apply.
+const (
+	StreamKindProxy = "proxy"
+	StreamKindMCP   = "mcp"
+	// OutputDrained follows the Ack on the control stream once all provider
+	// output has been delivered.
+	OutputDrained    = "output-drained"
+	HandshakeTimeout = 30 * time.Second
+	DrainGrace       = 2 * time.Second
+)
+
 const (
 	isolatedProxyListenAddr      = "127.0.0.1:3128"
 	isolatedMuxMaxHandshakeBytes = 1 << 20 // 1 MiB
@@ -40,6 +74,63 @@ type Config struct {
 	ProxyListenAddr string
 	// HomeSeedDir, when set, must exist; its tree is copied into HomeDir.
 	HomeSeedDir string
+}
+
+// Handshake is the host's only message on the control stream, which it then
+// half-closes.
+type Handshake struct {
+	CredentialRelPath string   `json:"credential_rel_path,omitempty"`
+	CredentialBytes   []byte   `json:"credential_bytes,omitempty"`
+	SessionSubdir     string   `json:"session_subdir,omitempty"`
+	ProviderPath      string   `json:"provider_path"`
+	ProviderArgs      []string `json:"provider_args,omitempty"`
+	ExtraEnv          []string `json:"extra_env,omitempty"`
+	AllowedMCPServers []string `json:"allowed_mcp_servers,omitempty"`
+}
+
+// Ack is the bridge's newline-terminated reply to the Handshake.
+type Ack struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// StreamHeader is the newline-terminated first line of each stream the bridge
+// opens to the host.
+type StreamHeader struct {
+	Kind   string `json:"kind"`
+	Server string `json:"server,omitempty"`
+}
+
+// Stdio joins the two pipe ends that carry the mux.
+type Stdio struct {
+	io.ReadCloser
+	io.WriteCloser
+}
+
+// Close closes both ends.
+func (c *Stdio) Close() error {
+	return errors.Join(c.ReadCloser.Close(), c.WriteCloser.Close())
+}
+
+// NewMuxConfig returns the yamux settings both ends use.
+func NewMuxConfig() *yamux.Config {
+	cfg := yamux.DefaultConfig()
+	// The single provider stream stays half-closed for the entire provider run
+	// after prompt delivery; disabling yamux's half-close timeout avoids an RST.
+	cfg.StreamCloseTimeout = 0
+	cfg.LogOutput = io.Discard
+	return cfg
+}
+
+// MCPSocketPath is where the bridge listens for one session MCP server.
+func MCPSocketPath(mcpDir, serverName string) string {
+	sum := sha256.Sum256([]byte(serverName))
+	return filepath.Join(mcpDir, fmt.Sprintf("%x.sock", sum[:16]))
+}
+
+// MCPArgs selects the stdio relay for one session MCP server.
+func MCPArgs(server string) []string {
+	return []string{Command, mcpSocketFlag, MCPSocketPath(mcpDir, server)}
 }
 
 func validateHandshake(h Handshake) error {
@@ -124,7 +215,7 @@ func Serve(ctx context.Context, cfg Config, transport io.ReadWriteCloser, stderr
 	}
 	cmd.WaitDelay = DrainGrace
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	child, err := StartChild(cmd, providerStream)
+	child, err := startBridgeChild(cmd, providerStream)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "start isolated provider %s: %v\n", handshake.ProviderPath, err)
 		return 1
@@ -156,7 +247,7 @@ func Serve(ctx context.Context, cfg Config, transport io.ReadWriteCloser, stderr
 	exitCode, exited := exitStatus(waitErr)
 	// A local mux close also looks like EOF to the host, and Docker reports
 	// a numeric status even for a killed child. Confirm a clean drain here.
-	if child.Drain(session.CloseChan(), pgid) && !muxKilled && exited {
+	if child.drain(session.CloseChan(), pgid) && !muxKilled && exited {
 		_ = control.SetWriteDeadline(time.Now().Add(DrainGrace))
 		if _, err := io.WriteString(control, OutputDrained); err != nil {
 			_, _ = fmt.Fprintf(stderr, "confirm isolated provider output drain: %v\n", err)
@@ -355,8 +446,7 @@ func exitStatus(err error) (code int, exited bool) {
 	return 1, false
 }
 
-// RelayMCPSocket implements container bridge Mode 2: it relays stdio to a
-// bridge-managed Unix domain socket with half-close propagation.
+// RelayMCPSocket forwards stdio to a Unix socket and propagates half-close.
 func RelayMCPSocket(ctx context.Context, socketPath string, stdin io.Reader, stdout, stderr io.Writer) int {
 	signal.Ignore(syscall.SIGPIPE)
 	if stderr == nil {
@@ -387,4 +477,84 @@ func acceptStreamWithTimeout(ctx context.Context, session *yamux.Session, timeou
 	acceptCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return session.AcceptStreamWithContext(acceptCtx)
+}
+
+// RelayMCP runs a host-supplied MCP command over a single mux stream.
+func RelayMCP(ctx context.Context, stream *yamux.Stream, cmd *exec.Cmd) {
+	// Leave cmd.Stderr nil so os/exec attaches os.DevNull directly without a
+	// stderr pipe copy goroutine that could block cmd.Wait on inherited fds.
+	child, err := startBridgeChild(cmd, stream)
+	if err != nil {
+		return
+	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = stream.SetDeadline(time.Now())
+		_ = stream.Close()
+		_ = child.stdin.Close()
+	})
+	defer stopCancel()
+	_ = cmd.Wait()
+	child.drain(ctx.Done(), 0)
+}
+
+// Own stdout independently of cmd.Wait so a fast exit cannot truncate a
+// response. Descendants may inherit the writer and keep it open after exit.
+type bridgeChild struct {
+	stream                *yamux.Stream
+	stdin                 io.WriteCloser
+	stdout                *os.File
+	stdoutErr             error
+	stdinDone, stdoutDone chan struct{}
+}
+
+func startBridgeChild(cmd *exec.Cmd, stream *yamux.Stream) (*bridgeChild, error) {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("open stdin: %w", err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("open stdout: %w", err)
+	}
+	cmd.Stdout = w
+	err = cmd.Start()
+	_ = w.Close()
+	if err != nil {
+		_ = stdin.Close()
+		_ = r.Close()
+		return nil, err
+	}
+	child := &bridgeChild{stream: stream, stdin: stdin, stdout: r, stdinDone: make(chan struct{}), stdoutDone: make(chan struct{})}
+	go func() {
+		defer close(child.stdinDone)
+		_, _ = io.Copy(stdin, stream)
+		_ = stdin.Close()
+	}()
+	go func() {
+		defer close(child.stdoutDone)
+		_, child.stdoutErr = io.Copy(stream, r)
+		_ = r.Close()
+		_ = stream.Close()
+	}()
+	return child, nil
+}
+
+func (c *bridgeChild) drain(cancelled <-chan struct{}, containerPGID int) bool {
+	var drained bool
+	select {
+	case <-c.stdoutDone:
+		drained = c.stdoutErr == nil
+	case <-cancelled:
+	case <-time.After(DrainGrace):
+		if containerPGID > 0 {
+			_ = syscall.Kill(-containerPGID, syscall.SIGKILL)
+		}
+	}
+	_ = c.stream.SetDeadline(time.Now())
+	_ = c.stdout.Close()
+	_ = c.stdin.Close()
+	<-c.stdoutDone
+	<-c.stdinDone
+	return drained
 }

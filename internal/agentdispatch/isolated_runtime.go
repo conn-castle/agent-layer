@@ -933,16 +933,10 @@ func writeIsolatedFile(dir, rel string, data []byte) error {
 	return nil
 }
 
-// isolatedMCPBridgeArgs is the in-container stdio command that relays one
-// session MCP server's socket to its host wrapper.
-func isolatedMCPBridgeArgs(server string) []string {
-	return []string{isolatedbridge.Command, isolatedbridge.MCPSocketFlag, isolatedbridge.MCPSocketPath(isolatedbridge.MCPDir, server)}
-}
-
 func isolatedACPConfig(servers []string, nonce string, authenticate bool) *acpLaunchConfig {
 	specs := make([]acpMCPServerSpec, 0, len(servers))
 	for _, name := range servers {
-		specs = append(specs, acpMCPServerSpec{Name: name, Command: isolatedbridge.BinaryPath, Args: isolatedMCPBridgeArgs(name), Env: []acpEnvVar{}})
+		specs = append(specs, acpMCPServerSpec{Name: name, Command: isolatedbridge.BinaryPath, Args: isolatedbridge.MCPArgs(name), Env: []acpEnvVar{}})
 	}
 	return &acpLaunchConfig{
 		WorkDir: isolatedbridge.WorkspaceDir, Isolated: true, SessionMCPServers: servers,
@@ -954,7 +948,7 @@ func stageIsolatedClaudeConfig(cfgDir string, h *isolatedbridge.Handshake, args 
 	servers := h.AllowedMCPServers
 	mcpDoc := claudeSessionMCPConfigDoc{MCPServers: make(map[string]claudeSessionMCPEntry, len(servers))}
 	for _, name := range servers {
-		mcpDoc.MCPServers[name] = claudeSessionMCPEntry{Type: config.TransportStdio, Command: isolatedbridge.BinaryPath, Args: isolatedMCPBridgeArgs(name)}
+		mcpDoc.MCPServers[name] = claudeSessionMCPEntry{Type: config.TransportStdio, Command: isolatedbridge.BinaryPath, Args: isolatedbridge.MCPArgs(name)}
 	}
 	if err := writeJSONAtomic(filepath.Join(cfgDir, isolatedClaudeMCPFile), mcpDoc); err != nil {
 		return wrapExitError(ExitConfig, "write isolated Claude MCP config", err)
@@ -1069,7 +1063,7 @@ func stageIsolatedMuseConfig(cfgDir string, h *isolatedbridge.Handshake, command
 	args = appendFlag(args, "--reasoning-effort", command.Effort)
 	servers := h.AllowedMCPServers
 	for _, name := range servers {
-		entry, err := museSessionMCPConfigArg(name, isolatedbridge.BinaryPath, isolatedMCPBridgeArgs(name))
+		entry, err := museSessionMCPConfigArg(name, isolatedbridge.BinaryPath, isolatedbridge.MCPArgs(name))
 		if err != nil {
 			return err
 		}
