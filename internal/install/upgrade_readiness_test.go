@@ -1,6 +1,7 @@
 package install
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -254,7 +255,7 @@ mcp.servers = [{id = "sample", enabled = true, transport = "stdio", command = "$
 	want := [][]string{
 		{"floating_external_dependency_specs", `mcp.servers[0] id="sample" args[0]="tool@latest"`},
 		{"missing_required_config_fields", ".agent-layer/config.toml: approvals.mode must be one of all, mcp, commands, none, yolo"},
-		{"path_expansion_anomalies", `mcp.servers[0] id="sample" command expands to missing path "` + filepath.Join(root, "missing") + `"`},
+		{"path_expansion_anomalies", fmt.Sprintf(`mcp.servers[0] id="sample" command expands to missing path %q`, filepath.Join(root, "missing"))},
 		{"stale_disabled_agent_artifacts", "claude: .claude/skills", "legacy-skills: .codex/skills/old/SKILL.md", "legacy-skills: .vscode/prompts/old.prompt.md"},
 		{"unrecognized_config_keys", "strict mode: fields in the document are missing in the target struct"},
 	}
