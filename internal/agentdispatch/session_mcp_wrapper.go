@@ -17,8 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcprelay"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -26,26 +25,12 @@ import (
 )
 
 const (
-	sessionMCPProcsFile      = "session-mcp-procs.json"
-	sessionMCPProcsLockFile  = ".session-mcp-procs.lock"
-	sessionMCPClosedFile     = "session-mcp.closed"
 	sessionMCPHandshakeDir   = "session-mcp-handshake"
 	sessionMCPEnvStripPrefix = "AL_SESSION_MCP_"
 )
 
 // sessionMCPExec is a narrow seam around syscall.Exec for unit testing.
 var sessionMCPExec = syscall.Exec
-
-type sessionMCPProcess struct {
-	Server               string `json:"server"`
-	PID                  int    `json:"pid"`
-	ProcessGroupID       int    `json:"process_group_id"`
-	ProcessStartIdentity string `json:"process_start_identity"`
-}
-
-type sessionMCPProcsDocument struct {
-	Processes []sessionMCPProcess `json:"processes"`
-}
 
 type sessionMCPHandshakeStatus struct {
 	Server               string `json:"server"`
@@ -179,13 +164,9 @@ func checkSessionMCPHandshakesReady(runDir string, servers []string, expectedNon
 	if err != nil {
 		return false, nil, err
 	}
-	var registered sessionMCPProcsDocument
-	if _, statErr := os.Stat(filepath.Join(rtDir, sessionMCPProcsFile)); statErr == nil {
-		loaded, readErr := readSessionMCPProcsLocked(rtDir)
-		if readErr != nil {
-			return false, nil, readErr
-		}
-		registered = loaded
+	registered, err := mcpprocs.Snapshot(rtDir)
+	if err != nil {
+		return false, nil, wrapExitError(ExitConfig, err.Error(), err)
 	}
 	var pending []string
 	for _, name := range servers {
@@ -218,7 +199,7 @@ func checkSessionMCPHandshakesReady(runDir string, servers []string, expectedNon
 				return false, nil, err
 			}
 		}
-		if !sessionMCPProcessRegistered(registered.Processes, name, status.PID, status.ProcessStartIdentity) {
+		if !sessionMCPProcessRegistered(registered, name, status.PID, status.ProcessStartIdentity) {
 			pending = append(pending, name)
 			continue
 		}
@@ -255,7 +236,7 @@ func verifySessionMCPProcessLive(pid int, startIdentity, serverName, role string
 	return fmt.Errorf("cannot verify live ownership of %s before inference", subject)
 }
 
-func sessionMCPProcessRegistered(procs []sessionMCPProcess, server string, pid int, startIdentity string) bool {
+func sessionMCPProcessRegistered(procs []mcpprocs.Process, server string, pid int, startIdentity string) bool {
 	for _, proc := range procs {
 		if proc.Server == server && proc.PID == pid && proc.ProcessGroupID == pid && proc.ProcessStartIdentity == startIdentity {
 			return true
@@ -470,78 +451,37 @@ func resolveSessionMCPCommand(command string, env []string) (string, error) {
 	return "", fmt.Errorf("executable %q not found in PATH", command)
 }
 
-func withSessionMCPProcsLock(rtDir string, fn func() error) error {
-	acquired, err := flockAndRun(
-		filepath.Join(rtDir, sessionMCPProcsLockFile),
-		unix.LOCK_EX,
-		"open session MCP process lock",
-		"lock session MCP process list",
-		fn,
-	)
-	if err != nil {
-		return err
-	}
-	if !acquired {
-		return exitError(ExitConfig, "session MCP process lock was not acquired")
-	}
-	return nil
-}
-
-func tryWithSessionMCPProcsLock(rtDir string, fn func() error) (bool, error) {
-	return flockAndRun(
-		filepath.Join(rtDir, sessionMCPProcsLockFile),
-		unix.LOCK_EX|unix.LOCK_NB,
-		"open session MCP process lock",
-		"try-lock session MCP process list",
-		fn,
-	)
-}
-
+// registerSessionMCPProcess isolates this wrapper in its own process group and
+// records it, unless the invocation is already terminating.
 func registerSessionMCPProcess(rtDir string, serverName string) error {
-	return withSessionMCPProcsLock(rtDir, func() error {
-		if _, err := os.Lstat(filepath.Join(rtDir, sessionMCPClosedFile)); err == nil {
-			return exitError(ExitUnavailable, "dispatch invocation is terminating; refusing to start session MCP server")
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return wrapExitError(ExitConfig, "check session MCP close fence", err)
-		}
+	err := mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
 		pid := os.Getpid()
 		if err := syscall.Setpgid(0, 0); err != nil {
 			pgid, pgErr := syscall.Getpgid(0)
 			if pgErr != nil || pgid != pid {
-				return wrapExitError(ExitTargetFailure, "isolate session MCP process group", err)
+				return mcpprocs.Process{}, wrapExitError(ExitTargetFailure, "isolate session MCP process group", err)
 			}
 		}
 		startIdentity := processStartIdentity(pid)
 		if startIdentity == "" {
-			return exitError(ExitTargetFailure, "capture session MCP process start identity")
+			return mcpprocs.Process{}, exitError(ExitTargetFailure, "capture session MCP process start identity")
 		}
-		doc, err := readSessionMCPProcsLocked(rtDir)
-		if err != nil {
-			return err
-		}
-		doc.Processes = append(doc.Processes, sessionMCPProcess{
+		return mcpprocs.Process{
 			Server:               serverName,
 			PID:                  pid,
 			ProcessGroupID:       pid,
 			ProcessStartIdentity: startIdentity,
-		})
-		if err := writeJSONAtomic(filepath.Join(rtDir, sessionMCPProcsFile), doc); err != nil {
-			return wrapExitError(ExitConfig, "record session MCP process ownership", err)
-		}
-		return nil
+		}, nil
 	})
-}
-
-func readSessionMCPProcsLocked(rtDir string) (sessionMCPProcsDocument, error) {
-	var doc sessionMCPProcsDocument
-	path := filepath.Join(rtDir, sessionMCPProcsFile)
-	if err := readJSON(path, &doc); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return sessionMCPProcsDocument{}, nil
-		}
-		return sessionMCPProcsDocument{}, wrapExitError(ExitConfig, "read session MCP process list", err)
+	var isolateErr *ExitError
+	switch {
+	case err == nil || errors.As(err, &isolateErr):
+		return err
+	case errors.Is(err, mcpprocs.ErrClosed):
+		return exitError(ExitUnavailable, "dispatch invocation is terminating; refusing to start session MCP server")
+	default:
+		return wrapExitError(ExitConfig, err.Error(), err)
 	}
-	return doc, nil
 }
 
 // closeAndTerminateSessionMCPProcesses fences any new session MCP wrapper
@@ -555,26 +495,9 @@ func closeAndTerminateSessionMCPProcesses(runDir string, grace time.Duration) er
 	if err != nil {
 		return err
 	}
-	if _, statErr := os.Stat(rtDir); errors.Is(statErr, fs.ErrNotExist) {
-		return nil
-	} else if statErr != nil {
-		return wrapExitError(ExitConfig, "inspect session MCP runtime directory", statErr)
-	}
-	var procs []sessionMCPProcess
-	err = withSessionMCPProcsLock(rtDir, func() error {
-		closedPath := filepath.Join(rtDir, sessionMCPClosedFile)
-		if err := publishBytes(closedPath, []byte("closed\n"), os.Rename); err != nil {
-			return wrapExitError(ExitConfig, "write session MCP close fence", err)
-		}
-		doc, readErr := readSessionMCPProcsLocked(rtDir)
-		if readErr != nil {
-			return readErr
-		}
-		procs = doc.Processes
-		return nil
-	})
+	procs, err := mcpprocs.Close(rtDir)
 	if err != nil {
-		return err
+		return wrapExitError(ExitConfig, err.Error(), err)
 	}
 	var errs []error
 	for _, proc := range procs {
@@ -585,7 +508,7 @@ func closeAndTerminateSessionMCPProcesses(runDir string, grace time.Duration) er
 	return errors.Join(errs...)
 }
 
-func terminateSessionMCPProcess(proc sessionMCPProcess, grace time.Duration) error {
+func terminateSessionMCPProcess(proc mcpprocs.Process, grace time.Duration) error {
 	if proc.PID <= 0 || proc.ProcessGroupID <= 0 || proc.PID != proc.ProcessGroupID || proc.ProcessStartIdentity == "" {
 		return fmt.Errorf("session MCP server %q has invalid process group ownership identity", proc.Server)
 	}
@@ -632,39 +555,12 @@ func trySessionMCPProcessesStoppedAndFenced(runDir string, fence bool) bool {
 	if err != nil {
 		return false
 	}
-	if _, statErr := os.Stat(rtDir); errors.Is(statErr, fs.ErrNotExist) {
-		return true
-	}
-	_, activeErr := os.Lstat(filepath.Join(rtDir, sessionMCPActiveFile))
-	_, procsErr := os.Lstat(filepath.Join(rtDir, sessionMCPProcsFile))
-	if errors.Is(activeErr, fs.ErrNotExist) && errors.Is(procsErr, fs.ErrNotExist) {
-		return true
-	}
-	var doc sessionMCPProcsDocument
-	stopped := false
-	acquired, err := tryWithSessionMCPProcsLock(rtDir, func() error {
-		if fence {
-			closedPath := filepath.Join(rtDir, sessionMCPClosedFile)
-			if _, statErr := os.Lstat(closedPath); errors.Is(statErr, fs.ErrNotExist) {
-				if writeErr := publishBytes(closedPath, []byte("closed\n"), os.Rename); writeErr != nil {
-					return writeErr
-				}
-			} else if statErr != nil {
-				return statErr
-			}
-		}
-		loaded, readErr := readSessionMCPProcsLocked(rtDir)
-		if readErr != nil {
-			return readErr
-		}
-		doc = loaded
-		stopped = true
-		return nil
-	})
-	if err != nil || !acquired || !stopped {
+	procs, err := mcpprocs.TrySnapshot(rtDir, fence)
+	if err != nil {
+		// A busy or unreadable list cannot prove that the servers stopped.
 		return false
 	}
-	for _, proc := range doc.Processes {
+	for _, proc := range procs {
 		if proc.PID <= 0 || proc.ProcessGroupID <= 0 || proc.PID != proc.ProcessGroupID || proc.ProcessStartIdentity == "" {
 			return false
 		}

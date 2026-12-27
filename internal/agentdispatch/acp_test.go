@@ -260,17 +260,7 @@ func writeTestHandshakeReady(t *testing.T, runDir string, server string, nonce s
 	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runDir) })
 	pid := os.Getpid()
 	startID := processStartIdentity(pid)
-	doc := sessionMCPProcsDocument{
-		Processes: []sessionMCPProcess{{
-			Server:               server,
-			PID:                  pid,
-			ProcessGroupID:       pid,
-			ProcessStartIdentity: startID,
-		}},
-	}
-	if err := writeJSONAtomic(filepath.Join(rtDir, sessionMCPProcsFile), doc); err != nil {
-		t.Fatal(err)
-	}
+	registerTestSessionMCPProcess(t, rtDir, server, pid, startID)
 	if err := writeSessionMCPHandshakeStatus(rtDir, sessionMCPHandshakeStatus{
 		Server:               server,
 		Nonce:                nonce,
