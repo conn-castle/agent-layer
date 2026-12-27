@@ -149,14 +149,33 @@ func recv[T any](t *testing.T, ch <-chan T, desc string) T {
 	}
 }
 
-func readLine(t *testing.T, r *bufio.Reader, desc string) string {
+func readBounded(t *testing.T, closer io.Closer, desc string, fn func() ([]byte, error)) []byte {
 	t.Helper()
-	ch := make(chan string, 1)
+	type result struct {
+		data []byte
+		err  error
+	}
+	ch := make(chan result, 1)
 	go func() {
-		line, _ := r.ReadString('\n')
-		ch <- line
+		data, err := fn()
+		ch <- result{data, err}
 	}()
-	return recv(t, ch, desc)
+	select {
+	case got := <-ch:
+		if got.err != nil {
+			t.Fatalf("%s: %v", desc, got.err)
+		}
+		return got.data
+	case <-time.After(10 * time.Second):
+		_ = closer.Close()
+		t.Fatalf("timed out waiting for %s", desc)
+		panic("unreachable")
+	}
+}
+
+func readLine(t *testing.T, r *bufio.Reader, closer io.Closer, desc string) string {
+	t.Helper()
+	return string(readBounded(t, closer, desc, func() ([]byte, error) { return r.ReadBytes('\n') }))
 }
 
 func TestHandshakeMatchingAndProtocolValidation(t *testing.T) {
@@ -173,6 +192,8 @@ func TestHandshakeMatchingAndProtocolValidation(t *testing.T) {
 	}{
 		{"mcp_2025_11_25_initialize", nil, []string{`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}`}, 1, ""},
 		{"mcp_2026_07_28_server_discover", []string{`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}`}, []string{`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28"}}`}, 1, ""},
+		{"32601_method_not_found_ignored", []string{`{"jsonrpc":"2.0","id":1,"method":"server/discover"}`}, []string{`{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}`}, 0, ""},
+		{"32601_with_null_result_ignored", []string{`{"jsonrpc":"2.0","id":1,"method":"server/discover"}`}, []string{`{"jsonrpc":"2.0","id":1,"result":null,"error":{"code":-32601,"message":"Method not found"}}`}, 0, ""},
 		{"version_negotiation_32601_fallback", []string{`{"jsonrpc":"2.0","id":1,"method":"server/discover"}`, `{"jsonrpc":"2.0","id":2,"method":"server/discover"}`, `{"jsonrpc":"2.0","id":3,"method":"initialize"}`}, []string{`{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}`, `{"jsonrpc":"2.0","id":2,"result":null,"error":{"code":-32601,"message":"Method not found"}}`, `{"jsonrpc":"2.0","id":3,"result":{"protocolVersion":"2025-11-25"}}`}, 1, ""},
 		{"server_to_client_request_does_not_spoof_or_evict", nil, []string{`{"jsonrpc":"2.0","id":1,"method":"sampling/createMessage","params":{}}`, `{"jsonrpc":"2.0","id":1,"result":{}}`}, 1, ""},
 		{"canonical_escaped_string_id", []string{`{"jsonrpc":"2.0","id":"a","method":"initialize"}`}, []string{`{"jsonrpc":"2.0","id":"\u0061","result":{}}`}, 1, ""},
@@ -274,12 +295,14 @@ func TestRelayPassthroughArmingAndReadinessOrdering(t *testing.T) {
 		}
 
 		clientReader := bufio.NewReader(rig.stdoutR)
-		if got := readLine(t, clientReader, "startup response"); got != discoverResp {
+		if got := readLine(t, clientReader, rig.stdoutR, "startup response"); got != discoverResp {
 			t.Fatalf("unexpected startup response: %q", got)
 		}
 		recv(t, rig.readyCh, "Ready callback")
-		if got, err := io.ReadAll(clientReader); err != nil || string(got) != largeResp {
-			t.Fatalf("large stdout len=%d want=%d err=%v", len(got), len(largeResp), err)
+		if got := readBounded(t, rig.stdoutR, "large stdout response", func() ([]byte, error) {
+			return io.ReadAll(clientReader)
+		}); string(got) != largeResp {
+			t.Fatalf("large stdout len=%d, want %d", len(got), len(largeResp))
 		}
 		recv(t, rig.stdinDone, "stdin relay exit")
 		recv(t, done, "stdout relay exit")
@@ -309,7 +332,7 @@ func TestRelayPassthroughArmingAndReadinessOrdering(t *testing.T) {
 		recv(t, serverGot, "server reading initialize")
 		_, _ = io.WriteString(rig.clientW, prefix)
 		_, _ = io.WriteString(rig.childOutW, testOKResp+"\n")
-		readLine(t, bufio.NewReader(rig.stdoutR), "ready response")
+		readLine(t, bufio.NewReader(rig.stdoutR), rig.stdoutR, "ready response")
 		recv(t, rig.readyCh, "Ready callback")
 
 		_, _ = io.WriteString(rig.clientW, suffix)
@@ -400,7 +423,7 @@ func TestRelayStartupLimitsWriteFailuresAndAbortShutdown(t *testing.T) {
 			_, _ = io.Copy(io.Discard, rig.childInR)
 			_, _ = io.WriteString(rig.childOutW, testOKResp+"\nnoise\n")
 		}()
-		readLine(t, bufio.NewReader(rig.stdoutR), "ready response")
+		readLine(t, bufio.NewReader(rig.stdoutR), rig.stdoutR, "ready response")
 		recv(t, rig.readyCh, "Ready callback")
 		// The relay is now blocked writing "noise" to a client that goes away.
 		_ = rig.stdoutR.Close()
