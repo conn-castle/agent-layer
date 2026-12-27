@@ -36,9 +36,9 @@ const (
 	EnvAPIKey = "META_API_KEY" // #nosec G101 -- environment variable name, not a credential.
 	// EnvSessionsDir selects the directory holding Muse's sessions; Muse keeps
 	// its session index beside that directory.
-	EnvSessionsDir = "MUSE_SESSIONS_DIR"
+	EnvSessionsDir = providerhome.MuseSessionsEnv
 
-	dataDirName = ".muse-data"
+	dataDirName = providerhome.MuseDataDirName
 	// sessionsDirName matches the layout Muse uses under XDG_DATA_HOME.
 	sessionsDirName = dataDirName + "/muse/sessions"
 )

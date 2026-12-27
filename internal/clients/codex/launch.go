@@ -27,7 +27,7 @@ const HomeDirName = providerhome.CodexDirName
 
 const (
 	// EnvHome is Codex's home directory environment variable.
-	EnvHome = "CODEX_HOME"
+	EnvHome = providerhome.CodexEnv
 	// EnvAPIKey is Codex's non-interactive API-key environment variable (codex exec).
 	EnvAPIKey = "CODEX_API_KEY" // #nosec G101 -- environment variable name, not a credential.
 	// EnvOpenAIAPIKey is the OpenAI API-key variable consumed by the interactive

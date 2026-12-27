@@ -32,7 +32,7 @@ const (
 	// SupportedVersion is the Grok CLI version Agent Layer tests against.
 	SupportedVersion = "1.0.25"
 	// EnvHome is the Grok home directory override.
-	EnvHome = "GROK_HOME"
+	EnvHome = providerhome.GrokEnv
 	// EnvAuth supplies an inline Grok session.
 	EnvAuth = "GROK_AUTH"
 	// EnvAuthPath selects Grok's stored login file path.

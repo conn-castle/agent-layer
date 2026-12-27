@@ -19,6 +19,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 const (
@@ -309,7 +310,7 @@ func museSessionSkillsConfigArg(workspaceRoot string, configuredSkills []config.
 // so acp-auth-state.json never leaks into canonical .agy, merged modelProvider
 // settings, and excluded OAuth token files).
 func stageAntigravityGeminiDirOverlay(configRoot, runDir string, skillsScope resolvedSessionSkillScope, apiKeyAuth bool) (string, error) {
-	canonicalAgy := filepath.Join(configRoot, ".agy")
+	canonicalAgy := filepath.Join(configRoot, providerhome.AntigravityDirName)
 	canonicalAppData, canonicalConfig := filepath.Join(canonicalAgy, "antigravity-cli"), filepath.Join(canonicalAgy, agyConfigDirName)
 	if err := fsutil.EnsurePrivateDir(canonicalAgy); err != nil {
 		return "", wrapExitError(ExitConfig, "prepare canonical Antigravity home", err)

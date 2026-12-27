@@ -51,6 +51,18 @@ func TestRootedMCPWorkspace(t *testing.T) {
 		}
 	}
 
+	for _, home := range []string{".agy", ".codex", ".grok-config", ".claude-config", ".muse-data", ".muse-data/muse/sessions"} {
+		dir := filepath.Join(root, home)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		for _, sharedHome := range []bool{false, true} {
+			if ws, wd, err := rootedMCPWorkspace(root, root, root, false, sharedHome, "", dir); err != nil || ws != root || wd != root {
+				t.Fatalf("%s sharedHome=%t: got (%q, %q, %v), want fallback %q", home, sharedHome, ws, wd, err, root)
+			}
+		}
+	}
+
 	brokenWT := t.TempDir()
 	if err := os.WriteFile(filepath.Join(brokenWT, ".git"), []byte("gitdir: /nonexistent/.git/worktrees/broken\n"), 0o600); err != nil {
 		t.Fatal(err)

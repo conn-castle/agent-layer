@@ -11,6 +11,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
 
@@ -99,7 +100,7 @@ func BaseArgs(root string, cfg config.Config) ([]string, error) {
 	if !filepath.IsAbs(root) {
 		return nil, fmt.Errorf(messages.ClientsAntigravityRelativeRootFmt, root)
 	}
-	geminiDir := filepath.Join(root, ".agy")
+	geminiDir := filepath.Join(root, providerhome.AntigravityDirName)
 	if err := fsutil.EnsurePrivateDir(geminiDir); err != nil {
 		return nil, fmt.Errorf(messages.SyncAntigravityHomeEnsureFailedFmt, err)
 	}
