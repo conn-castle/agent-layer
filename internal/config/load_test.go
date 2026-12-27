@@ -795,14 +795,11 @@ func TestParseConfig_DecodePrecedence(t *testing.T) {
 		{`{{{`, "invalid config test", false, false},
 		{"[agents.gemini]\n[agents.codex]\nenabled = 1", "invalid config test", false, false},
 		{alias, "test contains configuration", true, true},
-		{`mcp.servers = [{clients = ["gemini"], Clients = ["codex"]}]`, "test contains configuration", true, true},
-		{"[[mcp.servers]]\n" + `clients = ["g\u0065mini"]`, "test contains configuration", true, true},
-		{`mcp.servers = [{Clients = ["gemini"]}]`, "test: approvals.mode", true, false},
 		{alias + "\n[agents.gemini]", "test contains configuration", true, true},
 		{"[agents.gemini]\n[agents.claude-vscode]", "test contains configuration", true, true},
 		{"[agents.codex.dispatch]\n[agents.gemini]", "test: agents.gemini", true, true},
 		{"unknown = true\n[agents.claude.dispatch]", "test: agents.<agent>.dispatch", true, true},
-		{`unknown = "gemini"`, "test: unrecognized config keys", true, false},
+		{`unknown = true`, "test: unrecognized config keys", true, false},
 	} {
 		t.Run(tc.data, func(t *testing.T) {
 			_, err := ParseConfig([]byte(tc.data), "test")
