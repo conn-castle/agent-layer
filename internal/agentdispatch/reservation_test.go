@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,7 +11,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 )
 
 // TestReservedStartInterruptedMidLaunchIsNeverRelaunched covers the crash
@@ -102,7 +106,7 @@ func reserveInTest(t *testing.T, root string) Result {
 	return reservation
 }
 
-func TestMalformedClaudeEnvironmentLeavesReservationStartable(t *testing.T) {
+func TestPreparationFailuresLeaveReservationStartable(t *testing.T) {
 	t.Parallel()
 	for _, command := range []string{"start", "continue"} {
 		t.Run(command, func(t *testing.T) {
@@ -110,12 +114,12 @@ func TestMalformedClaudeEnvironmentLeavesReservationStartable(t *testing.T) {
 			var stdout bytes.Buffer
 			var launches atomic.Int32
 			launcher := fakeWorkerLauncher(&launches)
-			var launch func() error
+			var launch func(context.Context) error
 			if command == "start" {
 				reservation := reserveInTest(t, root)
-				launch = func() error {
+				launch = func(ctx context.Context) error {
 					return Start(StartOptions{
-						Root: root, Agent: AgentClaude, Reservation: &reservation.Handle, Prompt: "Reserved work",
+						Context: ctx, Root: root, Agent: AgentClaude, Reservation: &reservation.Handle, Prompt: "Reserved work",
 						Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
 						VersionLookup: supportedVersionsLookup, launchWorker: launcher,
 					})
@@ -123,25 +127,42 @@ func TestMalformedClaudeEnvironmentLeavesReservationStartable(t *testing.T) {
 			} else {
 				session, _ := completedConversationForTest(t, root, AgentClaude, runtimeSessionID, false)
 				reservation := reserveContinuationInTest(t, root, session.Name)
-				launch = func() error {
+				launch = func(ctx context.Context) error {
 					return Continue(ContinueOptions{
-						Root: root, Reservation: &reservation.InvocationID, Prompt: "Reserved work",
+						Context: ctx, Root: root, Reservation: &reservation.InvocationID, Prompt: "Reserved work",
 						Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
 						VersionLookup: supportedVersionsLookup, launchWorker: launcher,
 					})
 				}
 			}
+			synctest.Test(t, func(t *testing.T) {
+				mustNoErr(t, projectlock.With(projectlock.RealSystem{}, root, func() error {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+					start := time.Now()
+					err := launch(ctx)
+					if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
+						t.Fatalf("dispatch behind writer returned after %s: %v", time.Since(start), err)
+					}
+					requireDispatchExitCode(t, err, ExitUnavailable)
+					return nil
+				}))
+			})
+			if _, err := os.Stat(filepath.Join(root, "AGENTS.md")); !os.IsNotExist(err) || launches.Load() != 0 || stdout.Len() != 0 {
+				t.Fatalf("cancelled dispatch: projection error=%v launches=%d stdout=%q", err, launches.Load(), stdout.String())
+			}
+
 			path := filepath.Join(root, ".agent-layer", "config.toml")
 			original := readTestFile(t, path)
 			malformed := original + "\n[agents.claude.agent_specific.env]\nDISPATCH_FIXTURE = 123\n"
 			mustNoErr(t, os.WriteFile(path, []byte(malformed), 0o600)) // #nosec G703 -- test-owned config path.
-			requireDispatchExitCode(t, launch(), ExitConfig)
+			requireDispatchExitCode(t, launch(t.Context()), ExitConfig)
 			if launches.Load() != 0 || stdout.Len() != 0 {
 				t.Fatalf("malformed config published a launch: launches=%d stdout=%q", launches.Load(), stdout.String())
 			}
 
 			mustNoErr(t, os.WriteFile(path, []byte(original), 0o600)) // #nosec G703 -- test-owned config path.
-			if err := launch(); err != nil {
+			if err := launch(t.Context()); err != nil {
 				t.Fatalf("retry after repairing config: %v", err)
 			}
 			if launches.Load() != 1 {
@@ -242,7 +263,7 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	reservation := reserveInTest(t, root)
-	if _, claimed, err := claimReservation(root, reservation.InvocationID, func(current *RunRecord) {
+	if _, claimed, err := claimReservation(t.Context(), root, reservation.InvocationID, func(current *RunRecord) {
 		current.Agent = AgentCodex
 	}); err != nil || !claimed {
 		t.Fatalf("claim reservation = %t, %v", claimed, err)
@@ -292,7 +313,7 @@ func TestRepeatedStartAfterInterruptedClaimGuidesInspect(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	reservation := reserveInTest(t, root)
-	if _, claimed, err := claimReservation(root, reservation.InvocationID, func(current *RunRecord) {
+	if _, claimed, err := claimReservation(t.Context(), root, reservation.InvocationID, func(current *RunRecord) {
 		current.Agent = AgentCodex
 	}); err != nil || !claimed {
 		t.Fatalf("claim reservation = %t, %v", claimed, err)

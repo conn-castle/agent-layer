@@ -470,8 +470,6 @@ func TestContinueFailureBeforeResponsePreservesCurrentInvocation(t *testing.T) {
 	}
 }
 
-// TestStartCancelledDuringPreparationLaunchesNothing proves cancellation during
-// version lookup is observed at the publication check and no worker is launched.
 func TestStartCancelledDuringPreparationLaunchesNothing(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -495,22 +493,14 @@ func TestStartCancelledDuringPreparationLaunchesNothing(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("cancelled start published a response: %s", stdout.String())
 	}
-	runs, err := os.ReadDir(dispatchRunPath(root))
-	if err != nil || len(runs) != 1 {
-		t.Fatalf("dispatch runs = %v, %v; want the one failed start", runs, err)
+	if _, err := os.Stat(filepath.Join(root, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("cancelled start projected instructions: %v", err)
 	}
-	record, err := loadRunRecord(root, runs[0].Name())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if record.State != dispatchStateFailed {
-		t.Fatalf("cancelled start state = %q, want failed", record.State)
+	if runs, err := os.ReadDir(dispatchRunPath(root)); !os.IsNotExist(err) && (err != nil || len(runs) != 0) {
+		t.Fatalf("cancelled start created runs: %v, %v", runs, err)
 	}
 }
 
-// TestContinueCancelledDuringPreparationKeepsCurrentInvocation proves cancellation
-// during version lookup is observed at the publication check, launches no worker,
-// and keeps the current invocation available for a retry.
 func TestContinueCancelledDuringPreparationKeepsCurrentInvocation(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	current, session := terminalConversationForAsyncTest(t, root)
@@ -540,14 +530,7 @@ func TestContinueCancelledDuringPreparationKeepsCurrentInvocation(t *testing.T) 
 	}
 
 	options.Context = nil
-	options.launchWorker = func(string, string, string) (launchedWorker, error) {
-		read, write, err := os.Pipe()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		go func() { defer func() { _ = read.Close() }(); var token [1]byte; _, _ = read.Read(token[:]) }()
-		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
-	}
+	options.launchWorker = fakeWorkerLauncher(nil)
 	if err := Continue(options); err != nil {
 		t.Fatalf("retried continue failed: %v", err)
 	}

@@ -740,7 +740,7 @@ func checkDispatchOperationAllowed(root string, env []string, extraCaps ...int) 
 	return state, nil
 }
 
-func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOptions) (targetMeta, string, []byte, error) {
+func prepareFresh(ctx context.Context, project *config.ProjectConfig, target targetMeta, opts runOptions) (targetMeta, string, []byte, error) {
 	if strings.TrimSpace(opts.Model) != "" && !agentoptions.Supports(target.Name, agentoptions.KindModel) {
 		return targetMeta{}, "", nil, exitError(ExitUsage, fmt.Sprintf("%s does not support --model", target.Name))
 	}
@@ -793,7 +793,7 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	if err != nil {
 		return targetMeta{}, "", nil, exitError(ExitUnavailable, providerLookupMessage(target.Name, target.Binary, path, err))
 	}
-	target, version, err := compatibleTargetVersionCached(project.Root, path, target, opts.VersionLookup)
+	target, version, err := compatibleTargetVersionCached(ctx, project.Root, path, target, opts.VersionLookup)
 	if err != nil {
 		return targetMeta{}, "", nil, redactError(err, config.CollectAPIKeySecrets(opts.Env, project.Env)...)
 	}
@@ -804,13 +804,13 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	return target, version, prompt, nil
 }
 
-func prepareProjection(project *config.ProjectConfig, configRoot string, workspaceRoot string, policy sync.Policy, stderr io.Writer) error {
+func prepareProjection(ctx context.Context, project *config.ProjectConfig, configRoot string, workspaceRoot string, policy sync.Policy, stderr io.Writer) error {
 	// The caller holds the project lock and passes the one canonical snapshot
 	// used for prompt construction and every dispatch projection. In linked
 	// Git worktrees this runs full workspace sync only on initial use so
 	// workspace-root generated files and .gitignore are not rewritten mid-flight;
 	// explicit `al sync` refreshes them.
-	result, err := policy.EnsureLockedProjectForWorkspace(context.Background(), sync.RealSystem{}, configRoot, workspaceRoot, project)
+	result, err := policy.EnsureLockedProjectForWorkspace(ctx, sync.RealSystem{}, configRoot, workspaceRoot, project)
 	if err != nil {
 		return syncRunExitError(err)
 	}
