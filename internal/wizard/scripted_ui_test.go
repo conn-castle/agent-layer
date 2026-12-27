@@ -366,16 +366,23 @@ func TestScriptedUIUnusedAnswersDetectedAcrossAllKinds(t *testing.T) {
 	}
 }
 
+type recordingModelUI struct {
+	UI
+	title string
+}
+
+func (ui *recordingModelUI) Select(title string, options []string, current *string) error {
+	ui.title = title
+	return ui.UI.Select(title, options, current)
+}
+
 func TestScriptedModelSelectionAcceptsExplicitValue(t *testing.T) {
-	ui := &ScriptedUI{answers: scriptedAnswers{Select: map[string]string{messages.WizardAntigravityModelTitle: "future-native-model"}}, used: map[string]struct{}{}}
+	title := messages.WizardAntigravityModelTitle
+	answers := scriptedAnswers{Select: map[string]string{title: "future-native-model"}}
+	ui := &recordingModelUI{UI: &ScriptedUI{answers: answers, used: map[string]struct{}{}}}
 	var value string
-	if err := selectModel(ui, messages.WizardAntigravityModelTitle, &value); err != nil {
-		t.Fatal(err)
-	}
-	if value != "future-native-model" {
-		t.Fatalf("configured value = %q", value)
-	}
-	if err := ui.AssertComplete(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, selectModel(ui, title, &value))
+	require.Equal(t, title, ui.title)
+	require.Equal(t, "future-native-model", value)
+	require.NoError(t, ui.Script().AssertComplete())
 }

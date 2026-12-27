@@ -58,13 +58,14 @@ func (ui *ScriptedUI) Script() Script { return ui }
 // SetOutput directs informational notes to the wizard's output stream.
 func (ui *ScriptedUI) SetOutput(out io.Writer) { ui.out = out }
 
-// SelectModel accepts explicit model names as well as the usual optional choices.
-func (ui *ScriptedUI) SelectModel(title string, value *string) error {
+// ModelOptions offers the explicit model without consuming it. Select handles
+// missing answers and records usage through the normal prompt path.
+func (ui *ScriptedUI) ModelOptions(title string) []string {
 	answer, _, found := lookupScriptedAnswer(ui.answers.Select, title)
 	if !found {
-		return missingScriptedAnswer("select", title)
+		return nil
 	}
-	return selectOptionalValue(ui, title, []string{answer}, value)
+	return []string{answer}
 }
 
 // AssertComplete returns an error when the answer file contains unused prompts.

@@ -17,7 +17,8 @@ import (
 
 // UI defines the interaction methods.
 type UI interface {
-	// Script returns the fixed answers for this run, or nil for interactive prompts.
+	// Script returns nil for interactive prompts. For scripted runs, every
+	// call must share the answer usage tracked by the UI's prompt methods.
 	Script() Script
 	Select(title string, options []string, current *string) error
 	MultiSelect(title string, options []string, selected *[]string) error
@@ -31,7 +32,7 @@ type UI interface {
 // before any writes and on successful early exits. Blank secrets cannot be retried.
 type Script interface {
 	SetOutput(io.Writer)
-	SelectModel(title string, value *string) error
+	ModelOptions(title string) []string
 	AssertComplete() error
 }
 

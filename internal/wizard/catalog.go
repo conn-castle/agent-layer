@@ -65,11 +65,10 @@ func ApprovalModeFieldOptions() []config.FieldOption {
 }
 
 func selectModel(ui UI, title string, value *string) error {
-	if script := ui.Script(); script != nil {
-		return script.SelectModel(title, value)
-	}
 	var options []string
-	if *value != "" {
+	if script := ui.Script(); script != nil {
+		options = script.ModelOptions(title)
+	} else if *value != "" {
 		options = []string{*value}
 	}
 	return selectOptionalValue(ui, title, options, value)
