@@ -215,7 +215,7 @@ func (c *ConversionSource) ImportSkillsLocked(ctx context.Context, selectors []s
 		return err
 	}
 	report := &Report{}
-	return withReportDetail(c.service(NewSourceOnly(c.root)).commitAdd(ctx, st, plan, report), report)
+	return withReportDetail(c.service(newSourceOnly(c.root, false)).commitAdd(ctx, st, plan, report), report)
 }
 
 // planSkills runs every check ImportSkillsLocked applies before its commit,
@@ -256,7 +256,7 @@ func (c *ConversionSource) ImportInstructionLocked(ctx context.Context, selector
 		return err
 	}
 	report := &Report{instructions: true}
-	return withReportDetail(c.service(NewInstructionsSourceOnly(c.root)).commitAdd(ctx, st, plan, report), report)
+	return withReportDetail(c.service(newSourceOnly(c.root, true)).commitAdd(ctx, st, plan, report), report)
 }
 
 // planInstruction runs every check ImportInstructionLocked applies before its

@@ -62,7 +62,7 @@ func (s *Service) Status() (*Status, error) {
 func buildStatus(st *state) (*Status, error) {
 	status := &Status{instructions: st.instructions}
 
-	for _, block := range st.cfg.Skills.Imports {
+	for _, block := range st.blocks {
 		repository := config.NormalizeSkillRepository(block.Repository)
 		for _, selector := range block.ExclusionSelectors() {
 			status.Exclusions = append(status.Exclusions, StatusExclusion{Repository: repository, Selector: selector})

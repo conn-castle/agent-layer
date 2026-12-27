@@ -97,18 +97,22 @@ func ActiveNames(root string) (map[string]bool, error) {
 	return active, nil
 }
 
-// CheckVersionLocked refuses a CLI that can recreate converted local templates.
-// Callers hold the project lock and have recovered imports before invoking it.
-func CheckVersionLocked(root, target string) error {
+func isCapableTarget(target string) (bool, error) {
 	if target == "" || version.IsDev(target) {
-		return nil
+		return true, nil
 	}
 	cmp, err := version.Compare(target, MinimumCLI)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if cmp >= 0 {
-		return nil
+	return cmp >= 0, nil
+}
+
+// CheckVersionLocked refuses a CLI that can recreate converted local templates.
+// Callers hold the project lock and have recovered imports before invoking it.
+func CheckVersionLocked(root, target string) error {
+	if capable, err := isCapableTarget(target); err != nil || capable {
+		return err
 	}
 	cfg, err := config.LoadConfigLenient(config.DefaultPaths(root).ConfigPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -131,12 +135,8 @@ func CheckVersionLocked(root, target string) error {
 func CheckVersion(ctx context.Context, root, target string) error {
 	// A capable target must receive its own recovery evidence, including schemas
 	// this reader does not yet understand. Install/rollback still use WithRecoveredContext.
-	cmp, err := version.Compare(target, MinimumCLI)
-	if err != nil {
+	if capable, err := isCapableTarget(target); err != nil || capable {
 		return err
-	}
-	if cmp >= 0 {
-		return nil
 	}
 	return WithRecoveredContext(ctx, root, func() error { return CheckVersionLocked(root, target) })
 }

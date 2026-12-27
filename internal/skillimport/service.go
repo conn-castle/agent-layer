@@ -18,9 +18,8 @@ import (
 
 // Service performs skill import operations for one repository root or User Config directory.
 type Service struct {
-	root            string
-	instructions    bool
-	userConfig      bool
+	root string
+	importScope
 	sys             sync.System
 	deferProjection bool
 	// newRunner is injected so tests can exercise reporting without git. It
@@ -40,9 +39,10 @@ func New(root string) *Service {
 	return &Service{root: root, sys: sync.RealSystem{}, newRunner: gitrepo.NewRunner, newTransaction: newTransaction}
 }
 
-// NewSourceOnly commits imports for a caller that owns the final project sync.
-func NewSourceOnly(root string) *Service {
+// newSourceOnly commits imports for a caller that owns the final project sync.
+func newSourceOnly(root string, instructions bool) *Service {
 	s := New(root)
+	s.instructions = instructions
 	s.deferProjection = true
 	return s
 }
@@ -50,10 +50,8 @@ func NewSourceOnly(root string) *Service {
 // NewUserConfig returns a skills or instructions service bound to a
 // machine-level User Config directory.
 func NewUserConfig(dir string, instructions bool) *Service {
-	s := New(dir)
+	s := newSourceOnly(dir, instructions)
 	s.userConfig = true
-	s.instructions = instructions
-	s.deferProjection = true
 	return s
 }
 
@@ -101,7 +99,7 @@ func (s *Service) withLockedState(ctx context.Context, fn func(st *state) error)
 				return err
 			}
 		}
-		st, err := loadStateForScope(root, s.instructions, s.userConfig, stateView{})
+		st, err := s.loadState(paths, stateView{})
 		if err != nil {
 			return err
 		}
@@ -308,13 +306,6 @@ func blockedByUserSkill(st *state, name string) (string, bool) {
 
 // NewInstructions uses the same lifecycle with regular Markdown file nodes.
 func NewInstructions(root string) *Service { s := New(root); s.instructions = true; return s }
-
-// NewInstructionsSourceOnly leaves final projection to the caller.
-func NewInstructionsSourceOnly(root string) *Service {
-	s := NewInstructions(root)
-	s.deferProjection = true
-	return s
-}
 
 func importKind(instructions bool) string {
 	if instructions {

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func validEntry(name string) Entry {
@@ -702,4 +704,33 @@ func TestInstructionLockPreservesUnicodeRefs(t *testing.T) {
 	if !ok || !got.Equal(entry) {
 		t.Fatalf("round-trip entry = %+v, want %+v", got, entry)
 	}
+}
+
+func TestInstructionLockValidationReportsInstructionsField(t *testing.T) {
+	t.Parallel()
+	check := func(version int, want string, entries ...Entry) {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{"version": version, "instructions": entries})
+		require.NoError(t, err)
+		_, err = ParseInstructions(data, "instructions.lock.json")
+		require.ErrorIs(t, err, ErrMalformed)
+		require.ErrorContains(t, err, want)
+		require.NotContains(t, err.Error(), "skills[")
+	}
+
+	entry := validEntry("rules.md")
+	other := entry
+	other.Selector, other.SelectedPath = "other/rules.md", "other/rules.md"
+	check(Version, `instructions[1]: instruction name "rules.md" is already recorded by instructions[0]`, entry, other)
+	other.Publication = &Publication{Repository: other.Repository, Branch: "updates", Commit: other.Commit, TreeHash: other.TreeHash}
+	check(1, "instructions[0]: publication requires schema version 2", other)
+	entry.Commit = ""
+	check(Version, "instructions[0]: commit is required", entry)
+
+	file := NewInstructions()
+	file.Upsert(entry)
+	_, err := file.Marshal()
+	require.ErrorIs(t, err, ErrMalformed)
+	require.ErrorContains(t, err, "skill lock: instructions[0]: commit is required")
+	require.NotContains(t, err.Error(), "skills[")
 }

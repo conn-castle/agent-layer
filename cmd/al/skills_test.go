@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/skillimport"
@@ -455,7 +456,7 @@ func TestFinishSkillsOperationExitsNonZeroOnPartialFailure(t *testing.T) {
 // error rather than a silent exit.
 func TestFinishSkillsOperationReturnsSetupFailuresDirectly(t *testing.T) {
 	t.Parallel()
-	cmd := newSkillsPullCmd()
+	cmd := newImportPullCmd(commandSkills)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
@@ -486,9 +487,10 @@ func TestInstructionsCommandRequiresOrderAndAcceptsZero(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if len(newInstructionsCmd().Commands()) != len(newSkillsCmd().Commands()) {
-		t.Fatal("instruction command parity lost")
-	}
+	instructions := newInstructionsCmd()
+	require.Len(t, instructions.Commands(), len(newSkillsCmd().Commands()))
+	require.Contains(t, instructions.Short, "instruction")
+	require.NotContains(t, instructions.Short, "Agent Instruction")
 	run := func(args ...string) (string, error) {
 		cmd := newRootCmd()
 		var out bytes.Buffer
@@ -497,6 +499,19 @@ func TestInstructionsCommandRequiresOrderAndAcceptsZero(t *testing.T) {
 		cmd.SetArgs(append([]string{"instructions"}, args...))
 		err := cmd.Execute()
 		return out.String(), err
+	}
+	for _, tc := range []struct{ sub, want, forbid string }{
+		{"add", "add <repository> <path.md>", "Agent Instruction"},
+		{"remove", "order block", "adopt"},
+		{"pull", "skill-conflicts/<name>/", "'al skills resolve'"},
+		{"reset", "instruction filename", "wildcard"},
+		{"resolve", "'al instructions push'", "'al skills"},
+		{"push", "'al instructions resolve'", "'al skills"},
+	} {
+		help, err := run(tc.sub, "--help")
+		require.NoError(t, err)
+		require.Contains(t, help, tc.want)
+		require.NotContains(t, help, tc.forbid)
 	}
 	if _, err := run("add", templates.GeneralSkillsRepository, "instructions/rules.md", "--yes"); err == nil || !strings.Contains(err.Error(), "order") {
 		t.Fatalf("missing --order: %v", err)

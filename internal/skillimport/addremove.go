@@ -113,7 +113,7 @@ func planAdd(st *state, opts AddOptions) (addPlan, error) {
 
 	requested := opts.importBlock(st.instructions)
 	identity := requested.Identity()
-	existing, existingIndex, hasExisting := findBlockByIdentity(st.cfg, identity)
+	existing, existingIndex, hasExisting := findBlockByIdentity(st.blocks, identity)
 	var nextConfig string
 	var err error
 	if st.instructions {
@@ -142,10 +142,7 @@ func planAdd(st *state, opts AddOptions) (addPlan, error) {
 	if err != nil {
 		return addPlan{}, err
 	}
-	if st.instructions {
-		instructionBlocks(proposed)
-	}
-	block, blockIndex, ok := findBlockByIdentity(proposed, identity)
+	block, blockIndex, ok := findBlockByIdentity(proposed.ImportBlocks(st.instructions), identity)
 	if !ok {
 		return addPlan{}, fmt.Errorf("the updated configuration does not contain the expected import block")
 	}
@@ -246,9 +243,9 @@ func (s *Service) removeSelectorsLocked(ctx context.Context, st *state, block co
 		return s.commitSelectorEdit(txn, report)
 	}
 
-	nextBlock, _, ok := findBlockByIdentity(proposed, block.Identity())
+	nextBlock, _, ok := findBlockByIdentity(proposed.ImportBlocks(st.instructions), block.Identity())
 	if !ok {
-		return fmt.Errorf("the updated configuration does not contain the expected skills.imports block")
+		return fmt.Errorf("the updated configuration does not contain the expected %s.imports block", importKind(st.instructions))
 	}
 	return s.applySelectorEdit(ctx, st, txn, selectorEdit{
 		op:            selectorEditRemove,
@@ -362,8 +359,8 @@ func abortUnapplied(report *Report) error {
 }
 
 // findBlockByIdentity returns the configured block with a policy identity.
-func findBlockByIdentity(cfg *config.Config, identity config.SkillImportBlockIdentity) (config.SkillImport, int, bool) {
-	for i, block := range cfg.Skills.Imports {
+func findBlockByIdentity(blocks []config.SkillImport, identity config.SkillImportBlockIdentity) (config.SkillImport, int, bool) {
+	for i, block := range blocks {
 		if block.Identity() == identity {
 			return block, i, true
 		}

@@ -894,21 +894,23 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "commands.allow"), []byte(""), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "gitignore.block"), []byte("/.agents/\n/.claude/\n"), 0o600))
 	require.NoError(t, os.WriteFile(config.DefaultPaths(repo).ConfigPath, []byte(scaffoldConfig("codex", "gpt-5.6-luna", "")+"\n[[instructions.local]]\nselectors = [\"style.md\"]\norder = 40\n"), 0o600))
+	xdgRoot := t.TempDir()
+	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
+	t.Setenv(config.EnvNoUserConfig, "")
+
 	order := 10
-	_, err := skillimport.NewInstructionsSourceOnly(repo).Add(context.Background(), skillimport.AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"instructions/rules.md"}, Order: &order})
+	report, err := skillimport.NewInstructions(repo).Add(context.Background(), skillimport.AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"instructions/rules.md"}, Order: &order})
 	require.NoError(t, err)
+	require.False(t, report.Failed(), report.Render("add"))
 
 	// Run an ordinary composed sync with an active User Config skill and instruction
 	// so .agents/skills/ and AGENTS.md contain personal files on disk before InitStudy.
-	xdgRoot := t.TempDir()
 	userDir := filepath.Join(xdgRoot, "agent-layer")
 	require.NoError(t, config.InitUserConfig(userDir))
 	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"personal-rule.md\"]\norder = 0\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "personal-rule.md"), []byte("PERSONAL_RULE\n"), 0o600))
 	require.NoError(t, os.MkdirAll(filepath.Join(userDir, "skills", "personal-skill"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(userDir, "skills", "personal-skill", "SKILL.md"), []byte("---\nname: personal-skill\ndescription: Personal user skill.\n---\npersonal\n"), 0o600))
-	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
-	t.Setenv(config.EnvNoUserConfig, "")
 	_, err = alsync.Run(repo)
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(repo, ".agents", "skills", "personal-skill", "SKILL.md"))

@@ -88,17 +88,31 @@ func TestUpgradeConversionMatchesFreshSetupImports(t *testing.T) {
 
 	fresh := t.TempDir()
 	require.NoError(t, install.Run(fresh, install.Options{System: install.RealSystem{}, PinVersion: "1.1.0"}))
-	_, err := NewSourceOnly(fresh).Add(t.Context(), AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"skills/development/implement", "skills/development/ship-pr"}})
+	_, err := newSourceOnly(fresh, false).Add(t.Context(), AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"skills/development/implement", "skills/development/ship-pr"}})
 	require.NoError(t, err)
 	for i, name := range []string{"rules.md", "memory.md"} {
 		order := i * 10
-		_, err := NewInstructionsSourceOnly(fresh).Add(t.Context(), AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"instructions/" + name}, Order: &order})
+		_, err := newSourceOnly(fresh, true).Add(t.Context(), AddOptions{Repository: templates.GeneralSkillsRepository, Selectors: []string{"instructions/" + name}, Order: &order})
 		require.NoError(t, err)
 	}
 	converted, err := config.LoadConfigFS(os.DirFS(root), root, config.DefaultPaths(root).ConfigPath)
 	require.NoError(t, err)
 	want, err := config.LoadConfigFS(os.DirFS(fresh), fresh, config.DefaultPaths(fresh).ConfigPath)
 	require.NoError(t, err)
+	// Loading instructions must leave the skill imports and paths intact.
+	st, err := loadState(fresh, true)
+	require.NoError(t, err)
+	paths := config.DefaultPaths(fresh)
+	require.Equal(t, paths, st.paths)
+	require.Equal(t, want.Skills.Imports, st.cfg.Skills.Imports)
+	require.Len(t, st.blocks, 2)
+	require.True(t, st.blocks[0].ExactFile)
+	require.Equal(t, want.Instructions.Imports[0].Repository, st.blocks[0].Repository)
+	require.Equal(t, want.Instructions.Imports[0].Selectors, st.blocks[0].Selectors)
+	require.Equal(t, filepath.Join(paths.ImportedInstructionsDir, "missing.md"), st.skill("missing.md").Dir)
+	require.Equal(t, pathSet{ConfigPath: paths.ConfigPath, LocalSkillsDir: paths.InstructionsDir,
+		ImportedSkillsDir: paths.ImportedInstructionsDir, SkillsLockPath: paths.InstructionsLockPath, ExactFiles: true}, pathSetFor(st))
+
 	require.Equal(t, want.Skills.Imports, converted.Skills.Imports)
 	require.Equal(t, want.Instructions, converted.Instructions)
 	for _, lock := range []func(config.Paths) string{

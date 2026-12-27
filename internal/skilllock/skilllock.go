@@ -193,7 +193,7 @@ func parse(data []byte, source string, instructions bool) (*File, error) {
 	if file.Version < Version {
 		for i, entry := range file.Skills {
 			if entry.Publication != nil {
-				return nil, fmt.Errorf("%w: %s: skills[%d]: publication requires schema version %d", ErrMalformed, source, i, Version)
+				return nil, fmt.Errorf("%w: %s: %s[%d]: publication requires schema version %d", ErrMalformed, source, file.noun()+"s", i, Version)
 			}
 		}
 	}
@@ -211,15 +211,17 @@ func parse(data []byte, source string, instructions bool) (*File, error) {
 // comparisons. Anything that would make one of those unsafe or meaningless is
 // malformed state, so it fails loudly here instead of being trusted later.
 func validate(file *File, source string) error {
+	noun := file.noun()
+	field := noun + "s"
 	names := make(map[string]int, len(file.Skills))
 	pathsByRepository := make(map[string][]string, len(file.Skills))
 	for i, entry := range file.Skills {
 		if err := validateEntry(entry, file.instructions); err != nil {
-			return fmt.Errorf("%w: %s: skills[%d]: %w", ErrMalformed, source, i, err)
+			return fmt.Errorf("%w: %s: %s[%d]: %w", ErrMalformed, source, field, i, err)
 		}
 		key := skilltree.NormalizeName(entry.Name)
 		if first, duplicate := names[key]; duplicate {
-			return fmt.Errorf("%w: %s: skills[%d]: skill name %q is already recorded by skills[%d]", ErrMalformed, source, i, entry.Name, first)
+			return fmt.Errorf("%w: %s: %s[%d]: %s name %q is already recorded by %s[%d]", ErrMalformed, source, field, i, noun, entry.Name, field, first)
 		}
 		names[key] = i
 		pathsByRepository[entry.Repository] = append(pathsByRepository[entry.Repository], entry.SelectedPath)
@@ -660,6 +662,13 @@ func (f *File) Marshal() ([]byte, error) {
 		return nil, fmt.Errorf("failed to encode skill lock: %w", err)
 	}
 	return append(data, '\n'), nil
+}
+
+func (f *File) noun() string {
+	if f.instructions {
+		return "instruction"
+	}
+	return "skill"
 }
 
 // Save writes the lock document to path atomically.
