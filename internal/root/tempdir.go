@@ -27,7 +27,8 @@ func ContainingWorkspace(path string) (string, error) {
 	return workspace, err
 }
 
-// CreateTempOutside tries temporary directories outside the given workspaces.
+// CreateTempOutside tries temporary directories outside the given workspaces,
+// which must be physical paths, as ContainingWorkspace returns.
 // It discards the result and retries if the created path resolves inside one.
 func CreateTempOutside(workspaces []string, create func(parent string) (path string, discard func(), err error)) (string, error) {
 	inside := func(path string) bool {
