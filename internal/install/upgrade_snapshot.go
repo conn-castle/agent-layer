@@ -70,7 +70,7 @@ type upgradeSnapshot struct {
 type upgradeSnapshotFile struct {
 	path      string
 	createdAt time.Time
-	id        string
+	metadata  UpgradeSnapshotMetadata
 }
 
 // UpgradeSnapshotMetadata provides lightweight snapshot listing fields.
@@ -96,16 +96,7 @@ func ListUpgradeSnapshots(root string, sys System) ([]UpgradeSnapshotMetadata, e
 	// listUpgradeSnapshotFiles returns oldest first; we want newest first.
 	out := make([]UpgradeSnapshotMetadata, 0, len(files))
 	for i := len(files) - 1; i >= 0; i-- {
-		snapshot, err := readUpgradeSnapshot(files[i].path, sys)
-		if err != nil {
-			// Skip unreadable/malformed snapshots instead of aborting the list.
-			continue
-		}
-		out = append(out, UpgradeSnapshotMetadata{
-			ID:           snapshot.SnapshotID,
-			CreatedAtUTC: snapshot.CreatedAtUTC,
-			Status:       string(snapshot.Status),
-		})
+		out = append(out, files[i].metadata)
 	}
 	return out, nil
 }
@@ -147,8 +138,9 @@ func (inst *installer) writeUpgradeSnapshot(snapshot upgradeSnapshot, pruneBefor
 		}
 	}
 	dir := inst.upgradeSnapshotDirPath()
-	if err := inst.sys.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf(messages.InstallFailedCreateDirForFmt, dir, err)
+	parent := filepath.Dir(dir)
+	if err := inst.sys.MkdirAll(parent, 0o755); err != nil {
+		return fmt.Errorf(messages.InstallFailedCreateDirForFmt, parent, err)
 	}
 	path := filepath.Join(dir, snapshot.SnapshotID+".json")
 	if err := writeUpgradeSnapshotFile(path, snapshot, inst.sys); err != nil {
@@ -166,12 +158,17 @@ func writeUpgradeSnapshotFile(path string, snapshot upgradeSnapshot, sys System)
 	if err := validateUpgradeSnapshot(snapshot); err != nil {
 		return fmt.Errorf("validate upgrade snapshot: %w", err)
 	}
+	// Snapshots contain private file bytes. Restrict the directory on every
+	// write, including manual rollback. Only the file being published gets a new mode.
+	if err := sys.EnsurePrivateDir(filepath.Dir(path)); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal upgrade snapshot: %w", err)
 	}
 	data = append(data, '\n')
-	if err := sys.WriteFileAtomic(path, data, 0o644); err != nil {
+	if err := sys.WriteFileAtomic(path, data, 0o600); err != nil {
 		return fmt.Errorf(messages.InstallFailedWriteFmt, path, err)
 	}
 	return nil
@@ -317,11 +314,13 @@ func (inst *installer) listUpgradeSnapshotFiles() ([]upgradeSnapshotFile, error)
 		if !strings.HasSuffix(path, ".json") {
 			return nil
 		}
-		snapshot, ok := readUpgradeSnapshotIfValid(path, inst.sys)
-		if !ok {
-			// Skip unreadable/malformed snapshots to ensure the list/prune
-			// operations can continue. Malformed snapshots are rare and
-			// should not block the entire upgrade lifecycle.
+		snapshot, err := readUpgradeSnapshot(path, inst.sys)
+		if err != nil {
+			// Keep listing and pruning valid snapshots, but flag private files
+			// that this account cannot read.
+			if errors.Is(err, os.ErrPermission) {
+				_, _ = fmt.Fprintf(inst.warnOutput(), messages.InstallUpgradeSnapshotSkippedFmt, path)
+			}
 			return nil
 		}
 		createdAt, parseErr := time.Parse(time.RFC3339, snapshot.CreatedAtUTC)
@@ -331,7 +330,11 @@ func (inst *installer) listUpgradeSnapshotFiles() ([]upgradeSnapshotFile, error)
 		files = append(files, upgradeSnapshotFile{
 			path:      path,
 			createdAt: createdAt,
-			id:        snapshot.SnapshotID,
+			metadata: UpgradeSnapshotMetadata{
+				ID:           snapshot.SnapshotID,
+				CreatedAtUTC: snapshot.CreatedAtUTC,
+				Status:       string(snapshot.Status),
+			},
 		})
 		return nil
 	}); err != nil {
@@ -339,19 +342,11 @@ func (inst *installer) listUpgradeSnapshotFiles() ([]upgradeSnapshotFile, error)
 	}
 	sort.Slice(files, func(i, j int) bool {
 		if files[i].createdAt.Equal(files[j].createdAt) {
-			return files[i].id < files[j].id
+			return files[i].metadata.ID < files[j].metadata.ID
 		}
 		return files[i].createdAt.Before(files[j].createdAt)
 	})
 	return files, nil
-}
-
-func readUpgradeSnapshotIfValid(path string, sys System) (upgradeSnapshot, bool) {
-	snapshot, err := readUpgradeSnapshot(path, sys)
-	if err != nil {
-		return upgradeSnapshot{}, false
-	}
-	return snapshot, true
 }
 
 func (inst *installer) rollbackUpgradeSnapshot(snapshot *upgradeSnapshot, targets []string) error {
@@ -616,7 +611,7 @@ func (inst *installer) isSnapshotExcluded(path string) bool {
 	return snapshotExcludesPath(inst.relativePath(path))
 }
 
-var localStorageDirs = [...]string{projectpaths.Working, projectpaths.Cache, projectpaths.Worktrees, projectpaths.Runs}
+var localStorageDirs = [...]string{projectpaths.Working, projectpaths.Cache, projectpaths.Worktrees, projectpaths.Runs, upgradeSnapshotDirRelPath}
 
 func isLocalStoragePath(path string) bool {
 	for _, directory := range localStorageDirs {

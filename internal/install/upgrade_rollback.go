@@ -147,6 +147,9 @@ func rollbackUpgradeSnapshot(root string, snapshotID string, opts RollbackUpgrad
 		if err := writeUpgradeSnapshotFile(snapshotPath, snapshot, sys); err != nil {
 			return fmt.Errorf("persist rollback targets before rollback snapshot %s: %w", snapshotID, err)
 		}
+	} else if err := sys.EnsurePrivateDir(snapshotDir); err != nil {
+		// Retries skip the target write that normally secures storage before restore.
+		return fmt.Errorf("prepare snapshot %s for rollback: %w", snapshotID, err)
 	}
 	if err := rollbackUpgradeSnapshotState(root, sys, snapshot, targets); err != nil {
 		if snapshot.Status == upgradeSnapshotStatusRollbackFailed && strings.TrimSpace(snapshot.FailureError) != "" {

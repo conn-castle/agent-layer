@@ -14,6 +14,7 @@ import (
 // sync) define their own System interfaces with operations specific to their needs.
 type System interface {
 	Chmod(name string, mode os.FileMode) error
+	EnsurePrivateDir(path string) error
 	EvalSymlinks(path string) (string, error)
 	Lstat(name string) (os.FileInfo, error)
 	Stat(name string) (os.FileInfo, error)
@@ -34,6 +35,11 @@ type RealSystem struct{}
 // Chmod changes the mode of the named file or directory.
 func (RealSystem) Chmod(name string, mode os.FileMode) error {
 	return os.Chmod(name, mode)
+}
+
+// EnsurePrivateDir creates or tightens a real directory for owner-only access.
+func (RealSystem) EnsurePrivateDir(path string) error {
+	return fsutil.EnsurePrivateDir(path)
 }
 
 // EvalSymlinks returns the path after evaluating symbolic links.
