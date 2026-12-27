@@ -1329,6 +1329,7 @@ esac
 	// Only a proven rejection allows a fresh retry after an interrupted write.
 	for _, tc := range []struct{ script, reason, delivery string }{
 		{"exit 0", "isolated provider input", statusUnknown},
+		{stubClaudeOK, "isolated provider input", promptDelivered},
 		{stubClaudeSession + claudeAuthFailureSequence, "Failed to authenticate", promptNotDelivered},
 	} {
 		run, cmd := prepare(t, start("early exit"), dispatchModeFresh, runtimeSessionID)

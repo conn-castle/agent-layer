@@ -468,6 +468,7 @@ type isolatedMuxHost struct {
 	session      *yamux.Session
 	cancel       context.CancelFunc
 	acpStdinRead *os.File
+	inputDone    chan struct{}
 	wg           sync.WaitGroup
 	closeOnce    sync.Once
 }
@@ -513,7 +514,9 @@ func startIsolatedMuxHost(
 		return nil, fmt.Errorf("open isolated provider stream: %w", err)
 	}
 
+	host.inputDone = make(chan struct{})
 	host.wg.Go(func() {
+		defer close(host.inputDone)
 		defer func() { _ = providerStream.Close() }()
 		// Copy handles short writes and treats source EOF as a clean half-close.
 		var input io.Reader = bytes.NewReader(prompt)
@@ -524,9 +527,11 @@ func startIsolatedMuxHost(
 		if err == nil || muxCtx.Err() != nil || onMuxErr == nil {
 			return
 		}
-		// A provider may exit after writing a rejection without reading the
-		// entire prompt. A closed session still has buffered output to drain.
-		if acpStdinRead == nil && session.IsClosed() {
+		if acpStdinRead == nil {
+			// Yamux can return a transport write error before it closes the
+			// session. Close it here so buffered rejection output drains to EOF
+			// even if the write failed while the session was still live.
+			_ = session.Close()
 			onMuxErr(fmt.Errorf("%w (wrote %d of %d bytes)", errIsolatedPromptClosed, n, len(prompt)))
 			return
 		}
@@ -686,6 +691,18 @@ func (c *bridgeChild) drain(cancelled <-chan struct{}, containerPGID int) {
 	_ = c.stdin.Close()
 	<-c.stdoutDone
 	<-c.stdinDone
+}
+
+// finish runs after the provider exits and the RPC writer has closed. Unblock
+// pending writes and join input reporting before cancelling the remaining work.
+// An explicit stop still calls close directly to cancel blocked reads and writes.
+func (h *isolatedMuxHost) finish() {
+	if h == nil {
+		return
+	}
+	_ = h.session.Close()
+	<-h.inputDone
+	h.close()
 }
 
 func (h *isolatedMuxHost) close() {

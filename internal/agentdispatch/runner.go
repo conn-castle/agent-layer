@@ -876,7 +876,7 @@ func executeProviderWithTermination(
 		stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, terminal, setFailure, semanticTerminal, reportLifecycle, stopSessionMCPAsync,
 	)
 	host := pipes.bridge.Load()
-	host.close()
+	host.finish()
 	stopSessionMCPAsync()
 	<-sessionMCPDone
 	if host != nil {
