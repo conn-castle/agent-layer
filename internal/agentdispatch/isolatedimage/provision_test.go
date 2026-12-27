@@ -26,7 +26,7 @@ import (
 
 func TestIsolatedManifestComplete(t *testing.T) {
 	hexDigest := regexp.MustCompile(`^[0-9a-f]{64}$`)
-	require.NotEmpty(t, isolatedManifest)
+	require.Len(t, isolatedManifest, 5*2, "expected five providers on amd64 and arm64")
 	for key, a := range isolatedManifest {
 		if a.Version == "" || a.Version != PinnedVersion(key.Agent) || !strings.HasPrefix(a.URL, "https://") || !hexDigest.MatchString(a.SHA256) || (a.TarMember != "" && !fs.ValidPath(a.TarMember)) {
 			t.Errorf("%v: invalid entry %+v", key, a)
@@ -143,10 +143,10 @@ func TestEnsureIsolatedProviderImageFakeDocker(t *testing.T) {
 	require.NoError(t, fsutil.WriteFileAtomic(filepath.Join(dir, "docker"), []byte(`#!/bin/sh
 set -eu
 cd "$AL_CACHE_DIR"
-if [ "$1" = "${FAIL_DOCKER:-}" ]; then echo "$1 failed" >&2; exit 1; fi
+if [ "$1" = "$FAIL_DOCKER" ]; then echo "$1 failed" >&2; exit 1; fi
 case "$1" in
 info)
-  printf '%s\n%s\n%s\n' "$ARCH" "${DAEMON_ID-daemon-1}" "${SEC_OPTS:-}" ;;
+  printf '%s\n%s\n%s\n' "$ARCH" "$DAEMON_ID" "$SEC_OPTS" ;;
 context) echo desktop-linux ;;
 image)
   tag="${6#reference=}"
@@ -157,6 +157,9 @@ esac
 `), 0o700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv(versiondispatch.EnvCacheDir, dir)
+	t.Setenv("FAIL_DOCKER", "")
+	t.Setenv("DAEMON_ID", "daemon-1")
+	t.Setenv("SEC_OPTS", "")
 	docker := isolateddocker.CLI{}
 	for _, host := range []string{"tcp://10.0.0.1:2376", "ssh://user@host"} {
 		t.Setenv("DOCKER_HOST", host)
@@ -165,6 +168,8 @@ esac
 		}
 	}
 	t.Setenv("DOCKER_HOST", "")
+	_, err := docker.Create(nil)
+	require.ErrorContains(t, err, "missing Docker command")
 	for raw, want := range map[string]string{"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64", "riscv64": ""} {
 		t.Setenv("ARCH", raw)
 		if got, err := docker.Info(t.Context()); got.Arch != want || (want == "") != (err != nil) {

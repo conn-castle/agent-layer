@@ -49,6 +49,9 @@ func (docker CLI) Run(ctx context.Context, stdin io.Reader, args ...string) (str
 	if err := docker.CheckLocal(); err != nil {
 		return "", err
 	}
+	if len(args) == 0 {
+		return "", errors.New("missing Docker command")
+	}
 	cmd := exec.CommandContext(ctx, "docker", args...) // #nosec G204 -- fixed Docker commands with Agent Layer-built arguments.
 	cmd.WaitDelay = time.Second
 	cmd.Env = docker.Env
