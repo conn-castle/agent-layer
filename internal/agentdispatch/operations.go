@@ -253,7 +253,7 @@ func cancelInvocation(request CancelRequest) (*Result, error) {
 	}
 	var terminateErr error
 	if ownedGroup != nil {
-		terminateErr = ownedGroup.terminateReverified(providerTerminationGrace)
+		terminateErr = ownedGroup.terminate(providerTerminationGrace)
 	}
 	if isolatedContainerTracked(record) {
 		if containerErr := removeIsolatedContainers(context.Background(), request.Env, record); containerErr != nil {

@@ -35,7 +35,10 @@ type dispatchCLIResult struct {
 
 func newReservationTestRepo(t *testing.T, dispatchConfig string) string {
 	t.Helper()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeTestRepo(t, root)
 	if dispatchConfig != "" {
 		path := config.DefaultPaths(root).ConfigPath

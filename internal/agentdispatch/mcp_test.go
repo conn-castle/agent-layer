@@ -497,8 +497,9 @@ func TestMCPContinueStartsTheNextInvocation(t *testing.T) {
 	promptPath := filepath.Join(t.TempDir(), "prompt.txt")
 	writeDispatchStub(t, binDir, "codex", "exec sleep 60")
 	t.Setenv("PATH", testPath(binDir))
-	env := append(os.Environ(), "AL_TEST_LOG="+logPath, "AL_TEST_PROMPT="+promptPath)
-	session := newMCPTestSession(t, newMCPTestTools(root, env...))
+	t.Setenv("AL_TEST_LOG", logPath)
+	t.Setenv("AL_TEST_PROMPT", promptPath)
+	session := newMCPTestSession(t, newMCPTestTools(root, os.Environ()...))
 	t.Cleanup(func() {
 		current, err := resolveWaitRun(root, dispatchSession.Name)
 		if err != nil {
