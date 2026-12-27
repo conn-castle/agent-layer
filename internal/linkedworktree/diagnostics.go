@@ -63,8 +63,8 @@ type Conflict struct {
 func (c *Conflict) Error() string { return c.Message + " " + c.Fix }
 
 // InspectEntry reports a Conflict for unsafe entries. Only preflight and
-// doctor may pass nil mainInfo, when mainDir has yet to be created.
-func InspectEntry(fsys FS, linkPath, mainDir string, mainInfo os.FileInfo) (EntryState, error) {
+// doctor may set allowMissingMain, because sync creates mainDir after them.
+func InspectEntry(fsys FS, linkPath, mainDir string, allowMissingMain bool) (EntryState, error) {
 	info, err := fsys.Lstat(linkPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return Missing, nil
@@ -76,7 +76,7 @@ func InspectEntry(fsys FS, linkPath, mainDir string, mainInfo os.FileInfo) (Entr
 		return &Conflict{fmt.Sprintf(format, linkPath, mainDir), fix}
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		if sharedLinkTargetsMain(fsys, linkPath, mainDir, mainInfo) {
+		if sharedLinkTargetsMain(fsys, linkPath, mainDir, allowMissingMain) {
 			return Linked, nil
 		}
 		return Missing, conflict(messages.WarningsLinkedWorktreeSharedStorageSymlinkFmt, messages.WarningsLinkedWorktreeSharedStorageReplaceFix)
@@ -94,10 +94,19 @@ func InspectEntry(fsys FS, linkPath, mainDir string, mainInfo os.FileInfo) (Entr
 	return EmptyDir, nil
 }
 
-func sharedLinkTargetsMain(fsys FS, linkPath, mainDir string, mainInfo os.FileInfo) bool {
-	if mainInfo != nil {
+func sharedLinkTargetsMain(fsys FS, linkPath, mainDir string, allowMissingMain bool) bool {
+	// Inspect mainDir here rather than trusting the caller's earlier look, so a
+	// symlink that has since replaced it is refused before sync writes.
+	mainInfo, mainExists, err := fsutil.InspectRealDirectory(fsys.Lstat, mainDir)
+	if err != nil {
+		return false
+	}
+	if mainExists {
 		targetInfo, statErr := fsys.Stat(linkPath)
 		return statErr == nil && os.SameFile(targetInfo, mainInfo)
+	}
+	if !allowMissingMain {
+		return false
 	}
 	target, err := fsys.Readlink(linkPath)
 	if err != nil || target == "" {
@@ -130,8 +139,8 @@ func InspectWarnings(configRoot, workspaceRoot string) []warnings.Warning {
 	unreadable := func(subject, path string, err error) {
 		conflict(subject, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, path, err), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix)
 	}
-	inspectDir := func(subject, path, invalid, fix string) (os.FileInfo, error) {
-		info, exists, err := fsutil.InspectRealDirectory(os.Lstat, path)
+	inspectDir := func(subject, path, invalid, fix string) (bool, error) {
+		_, exists, err := fsutil.InspectRealDirectory(os.Lstat, path)
 		if err != nil {
 			if exists {
 				conflict(subject, fmt.Sprintf(invalid, path), fix)
@@ -139,20 +148,20 @@ func InspectWarnings(configRoot, workspaceRoot string) []warnings.Warning {
 				unreadable(subject, path, err)
 			}
 		}
-		return info, err
+		return exists, err
 	}
 
-	parent, parentErr := inspectDir(".agent-layer", filepath.Join(workspaceRoot, ".agent-layer"),
+	parentExists, parentErr := inspectDir(".agent-layer", filepath.Join(workspaceRoot, ".agent-layer"),
 		messages.WarningsLinkedWorktreeAgentLayerInvalidFmt, messages.WarningsLinkedWorktreeSharedStorageReplaceFix)
 	for _, rel := range SharedDirs() {
 		mainDir := filepath.Join(configRoot, rel)
-		mainInfo, err := inspectDir(rel, mainDir,
+		_, err := inspectDir(rel, mainDir,
 			messages.WarningsLinkedWorktreeSharedStorageMainInvalidFmt, messages.WarningsLinkedWorktreeSharedStorageMainInvalidFix)
-		if err != nil || parentErr != nil || parent == nil {
+		if err != nil || parentErr != nil || !parentExists {
 			continue
 		}
 		link := filepath.Join(workspaceRoot, rel)
-		state, err := InspectEntry(osFS{}, link, mainDir, mainInfo)
+		state, err := InspectEntry(osFS{}, link, mainDir, true)
 		if c, ok := errors.AsType[*Conflict](err); ok {
 			conflict(rel, c.Message, c.Fix)
 		} else if err != nil {
@@ -187,6 +196,7 @@ func IgnoredPaths(ctx context.Context, workspaceRoot string, paths []string, emp
 			pattern, err = runner.WorktreeIgnorePattern(ctx, workspaceRoot, filepath.Dir(path))
 		}
 		if err != nil || pattern == "" {
+			// Unconfirmed coverage counts as missing so the warning still appears.
 			return false, nil
 		}
 	}

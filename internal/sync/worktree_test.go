@@ -1137,15 +1137,35 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 
 	// Main storage removed mid-check leaves a dangling link, which is not a completed sync.
 	mainCache := filepath.Join(mainDir, ".agent-layer", "cache")
-	ok, err := isLinkedWorktreeSynced(&MockSystem{Fallback: RealSystem{}, LstatFunc: func(name string) (os.FileInfo, error) {
-		if name == filepath.Join(extWT, ".agent-layer", "cache") {
-			require.NoError(t, os.RemoveAll(mainCache))
-		}
-		return os.Lstat(name)
-	}}, mainDir, extWT)
+	duringLinkCheck := func(change func()) System {
+		return &MockSystem{Fallback: RealSystem{}, LstatFunc: func(name string) (os.FileInfo, error) {
+			if name == filepath.Join(extWT, ".agent-layer", "cache") {
+				change()
+			}
+			return os.Lstat(name)
+		}}
+	}
+	ok, err := isLinkedWorktreeSynced(duringLinkCheck(func() { require.NoError(t, os.RemoveAll(mainCache)) }), mainDir, extWT)
 	require.NoError(t, err)
 	require.False(t, ok)
 	require.NoError(t, os.Mkdir(mainCache, 0o750))
+
+	// Main storage replaced mid-preflight by a symlink to the same directory
+	// must stop sync before it rewrites workspace files.
+	instructions, moved := filepath.Join(extWT, "AGENTS.md"), filepath.Join(t.TempDir(), "cache")
+	original := readTestFile(t, instructions)
+	require.NoError(t, os.WriteFile(instructions, []byte("stale"), 0o600))
+	before := testutil.SnapshotEvidence(t, extWT)
+	_, err = runForWorkspace(t.Context(), duringLinkCheck(sync.OnceFunc(func() {
+		require.NoError(t, os.Rename(mainCache, moved))
+		require.NoError(t, os.Symlink(moved, mainCache))
+	})), mainDir, extWT, false)
+	require.Error(t, err)
+	require.Equal(t, before, testutil.SnapshotEvidence(t, extWT))
+	require.NoError(t, os.Remove(mainCache))
+	require.NoError(t, os.Rename(moved, mainCache))
+	require.NoError(t, os.WriteFile(instructions, []byte(original), 0o600))
+
 	hasWarn := func(res *Result, code string) bool {
 		for _, w := range res.AllWarnings {
 			if w.Code == code {
