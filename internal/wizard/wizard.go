@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/aymanbagabas/go-udiff"
@@ -506,25 +507,10 @@ func promptWizardFlow(root string, ui UI, choices *Choices) error {
 	}
 }
 
-// secretsStepHasPrompts reports whether promptSecrets would render at least one
-// prompt for the current choices. The secrets step is a no-op when no enabled
-// default MCP server has a required-env key still missing from choices.Secrets;
-// in that case it must be skipped in both directions so it does not trap back
-// navigation (the same reason wizardFlowStepCustomMCP is skipped). This must
-// stay in sync with the gating
-// conditions at the top of promptSecrets's loop.
+// Skip an empty secrets step in both directions so Esc reaches the previous prompt.
 func secretsStepHasPrompts(choices *Choices) bool {
 	for _, server := range choices.DefaultMCPServers {
-		if !choices.EnabledMCPServers[server.ID] || len(server.RequiredEnv) == 0 {
-			continue
-		}
-		for _, key := range server.RequiredEnv {
-			if key == "" {
-				continue
-			}
-			if existing, ok := choices.Secrets[key]; ok && existing != "" {
-				continue
-			}
+		if choices.EnabledMCPServers[server.ID] && slices.ContainsFunc(server.RequiredEnv, choices.needsSecret) {
 			return true
 		}
 	}
@@ -946,19 +932,16 @@ func promptSecrets(root string, ui UI, choices *Choices) error {
 		}
 		disableServer := false
 		for _, key := range server.RequiredEnv {
-			if key == "" {
+			if !choices.needsSecret(key) {
 				continue
 			}
-			if existing, ok := choices.Secrets[key]; ok && existing != "" {
-				continue
-			}
-			if value, ok := envValues[key]; ok && value != "" {
+			if envValues[key] != "" {
 				override := false
 				if err := ui.Confirm(fmt.Sprintf(messages.WizardSecretAlreadySetPromptFmt, key), &override); err != nil {
 					return err
 				}
 				if !override {
-					choices.Secrets[key] = value
+					choices.keptSecrets[key] = true
 					continue
 				}
 			} else if value := os.Getenv(key); value != "" {

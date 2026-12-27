@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -78,36 +79,20 @@ enabled = false
 
 func TestRun_SecretsExisting(t *testing.T) {
 	t.Setenv("AL_TAVILY_API_KEY", "")
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
+	const original = "export AL_TAVILY_API_KEY='stale-token' # mine\nAL_TAVILY_API_KEY=\"old-token\"\n"
+	edited := strings.Replace(original, "old-token", "edited-token", 1)
 
-	initialConfig := `[approvals]
-mode = "all"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0600))
-	// Pre-existing secret
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte("AL_TAVILY_API_KEY=old-token"), 0600))
+	for _, override := range []bool{false, true} {
+		root := t.TempDir()
+		setupRepo(t, root)
+		configDir := filepath.Join(root, ".agent-layer")
+		envPath := filepath.Join(configDir, ".env")
+		require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(basicAgentConfig()), 0600))
+		require.NoError(t, os.WriteFile(envPath, []byte(original), 0600))
 
-	// Case 1: Do NOT override
-	t.Run("no override", func(t *testing.T) {
+		notes := map[string]string{}
 		ui := &MockUI{
-			NoteFunc:   func(title, body string) error { return nil },
-			SelectFunc: func(title string, options []string, current *string) error { return nil },
+			NoteFunc: func(title, body string) error { notes[title] = body; return nil },
 			MultiSelectFunc: func(title string, options []string, selected *[]string) error {
 				if title == messages.WizardEnableDefaultMCPServersTitle {
 					*selected = []string{"tavily"}
@@ -117,42 +102,10 @@ enabled = false
 			ConfirmFunc: func(title string, value *bool) error {
 				switch title {
 				case fmt.Sprintf(messages.WizardSecretAlreadySetPromptFmt, "AL_TAVILY_API_KEY"):
-					*value = false // No
+					*value = override
 				case messages.WizardApplyChangesPrompt:
 					*value = true
-				default:
-					*value = true // restore
-				}
-				return nil
-			},
-		}
-
-		err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-		require.NoError(t, err)
-
-		envData, _ := os.ReadFile(filepath.Join(configDir, ".env"))
-		assert.Contains(t, string(envData), `AL_TAVILY_API_KEY=old-token`)
-	})
-
-	// Case 2: Override
-	t.Run("override", func(t *testing.T) {
-		ui := &MockUI{
-			NoteFunc:   func(title, body string) error { return nil },
-			SelectFunc: func(title string, options []string, current *string) error { return nil },
-			MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-				if title == messages.WizardEnableDefaultMCPServersTitle {
-					*selected = []string{"tavily"}
-				}
-				return nil
-			},
-			ConfirmFunc: func(title string, value *bool) error {
-				switch title {
-				case fmt.Sprintf(messages.WizardSecretAlreadySetPromptFmt, "AL_TAVILY_API_KEY"):
-					*value = true // Yes
-				case messages.WizardApplyChangesPrompt:
-					*value = true
-				default:
-					*value = true
+					return os.WriteFile(envPath, []byte(edited), 0600)
 				}
 				return nil
 			},
@@ -165,9 +118,20 @@ enabled = false
 		err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
 		require.NoError(t, err)
 
-		envData, _ := os.ReadFile(filepath.Join(configDir, ".env"))
-		assert.Contains(t, string(envData), `AL_TAVILY_API_KEY=new-token`)
-	})
+		envData, err := os.ReadFile(envPath)
+		require.NoError(t, err)
+		summary, preview := notes[messages.WizardSummaryTitle], notes[messages.WizardRewritePreviewTitle]
+		assert.Equal(t, override, strings.Contains(preview, ".agent-layer/.env (proposed)"))
+		assert.Equal(t, override, strings.Contains(preview, "<redacted proposed>"))
+		assert.NotContains(t, preview, "-token")
+		if override {
+			assert.Contains(t, summary, messages.WizardSummarySecretsHeader+"- AL_TAVILY_API_KEY\n")
+			assert.Equal(t, "export AL_TAVILY_API_KEY=new-token\n", string(envData))
+		} else {
+			assert.Contains(t, summary, messages.WizardSummarySecretsHeader+messages.WizardSummaryNone)
+			assert.Equal(t, edited, string(envData))
+		}
+	}
 }
 
 func TestRun_SecretFromEnv(t *testing.T) {
