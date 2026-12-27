@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -12,12 +13,13 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/executableimage"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -26,6 +28,7 @@ import (
 
 const (
 	isolatedBridgeBinEnv = "AL_ISOLATED_BRIDGE_BIN"
+	isolatedDockerHost   = "DOCKER_HOST"
 	// isolatedMaxArtifactBytes bounds downloads and extraction; Muse is the largest.
 	isolatedMaxArtifactBytes = int64(1 << 30)
 	isolatedProbeTimeout     = 5 * time.Second
@@ -126,6 +129,22 @@ func ensureIsolatedProviderImage(ctx context.Context, env []string, agent, alVer
 	return image, nil
 }
 
+func checkLocalDockerHost(raw string) error {
+	host := strings.ToLower(strings.TrimSpace(raw))
+	if strings.HasPrefix(host, "tcp://") || strings.HasPrefix(host, "ssh://") {
+		return errors.New("isolated dispatch requires a local Docker daemon; DOCKER_HOST is remote")
+	}
+	return nil
+}
+
+func checkLocalDockerHostEnv(env []string) error {
+	if env == nil {
+		return checkLocalDockerHost(os.Getenv(isolatedDockerHost))
+	}
+	host, _ := clients.GetEnv(env, isolatedDockerHost)
+	return checkLocalDockerHost(host)
+}
+
 func normalizeDockerArch(raw string) (string, error) {
 	switch raw {
 	case "x86_64", isolatedArchAMD64:
@@ -150,7 +169,7 @@ func checkSupportedLinuxDockerSecurity(goos, securityOptions string) error {
 }
 
 func localDockerInfo(ctx context.Context, env []string) (isolatedDockerInfo, error) {
-	out, err := isolateddocker.Run(ctx, env, nil, "info", "--format", "{{.Architecture}}\n{{.ID}}\n{{range .SecurityOptions}}{{.}} {{end}}")
+	out, err := runDocker(ctx, env, nil, "info", "--format", "{{.Architecture}}\n{{.ID}}\n{{range .SecurityOptions}}{{.}} {{end}}")
 	if err != nil {
 		return isolatedDockerInfo{}, err
 	}
@@ -357,7 +376,7 @@ func extractTarMember(r io.Reader, member string, dst io.Writer) error {
 // ensureDockerImage builds only on a confirmed miss and returns the immutable ID.
 func ensureDockerImage(ctx context.Context, env []string, tag string, build func() error) (string, error) {
 	lookup := func() (string, error) {
-		out, err := isolateddocker.Run(ctx, env, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
+		out, err := runDocker(ctx, env, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 		if err != nil {
 			return "", err
 		}
@@ -391,7 +410,7 @@ func ensureDockerImage(ctx context.Context, env []string, tag string, build func
 // bypass the inspected daemon's image store. Large build contexts stay beside
 // the cached provider, off the system temp volume.
 func dockerBuild(ctx context.Context, env []string, tag, arch, dockerfile, parent string, files map[string]string) error {
-	builder, err := isolateddocker.Run(ctx, env, nil, "context", "show")
+	builder, err := runDocker(ctx, env, nil, "context", "show")
 	if err != nil {
 		return err
 	}
@@ -405,7 +424,7 @@ func dockerBuild(ctx context.Context, env []string, tag, arch, dockerfile, paren
 			return err
 		}
 	}
-	_, err = isolateddocker.Run(ctx, env, strings.NewReader(dockerfile), "build", "--quiet", "--tag", tag, "--file", "-",
+	_, err = runDocker(ctx, env, strings.NewReader(dockerfile), "build", "--quiet", "--tag", tag, "--file", "-",
 		"--builder", builder, "--platform", "linux/"+arch, dir)
 	return err
 }
@@ -422,4 +441,22 @@ func copyBuildFile(src, dst string) error {
 	}
 	_, err = io.Copy(out, in)
 	return errors.Join(err, out.Close())
+}
+
+func runDocker(ctx context.Context, env []string, stdin io.Reader, args ...string) (string, error) {
+	if err := checkLocalDockerHostEnv(env); err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, "docker", args...) // #nosec G204 -- fixed Docker commands with Agent Layer-built arguments.
+	cmd.WaitDelay = time.Second
+	if env != nil {
+		cmd.Env = env
+	}
+	var stderr bytes.Buffer
+	cmd.Stdin, cmd.Stderr = stdin, &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(string(out)), nil
 }

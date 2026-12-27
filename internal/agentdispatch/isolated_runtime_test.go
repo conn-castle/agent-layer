@@ -28,7 +28,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy/proxytest"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
-	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
@@ -1082,7 +1081,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 			calledMarker := filepath.Join(binDir, "docker-called")
 			writeExecutable(t, filepath.Join(binDir, "docker"), fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 0\n", calledMarker))
 			t.Setenv("PATH", testPath(binDir))
-			t.Setenv("DOCKER_HOST", remoteHost)
+			t.Setenv(isolatedDockerHost, remoteHost)
 
 			prelaunch := RunRecord{
 				RunEvidence:    dispatchcontract.RunEvidence{ID: "00000000-0000-4000-8000-000000000002"},
@@ -1612,10 +1611,8 @@ esac
 		require.True(t, failed.TerminationConfirmed)
 	})
 
-	// Docker may allocate a container without returning an ID. In both
-	// failure cases cleanup must be retried by label before releasing the claim.
-	// Until the originating daemon answers, neither the failed launch nor a
-	// cancellation can confirm termination.
+	// A failed create can leave a container without returning its ID.
+	// Keep the claim until cleanup by label succeeds on the original daemon.
 	for _, tc := range []struct{ stage, fault, wantErr string }{
 		{"create", "fail-rm", "transient rm failure"},
 		{"create", "unreachable", "daemon unreachable"},
@@ -1624,13 +1621,7 @@ esac
 	} {
 		stage := tc.stage
 		t.Run(stage+"/"+tc.fault, func(t *testing.T) {
-			run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
-			mustNoErr(t, err)
-			run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, rec.IsolatedHomeID
-			mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-			session, err := reserveSession(root, run, testDispatchSessionRetention)
-			mustNoErr(t, err)
-			run, cmd := prepare(t, run.Record, dispatchModeFresh, "sess-fail")
+			run, cmd := prepare(t, start("hello"), dispatchModeFresh, "sess-fail")
 			var factory CommandFactory
 			var wantID string
 			if stage == "create" {
@@ -1643,13 +1634,11 @@ esac
 			}
 			fault := filepath.Join(stateDir, tc.fault)
 			writeTestFile(t, fault, "1", 0o600)
-			_, err = executeProvider(cmd, []byte("hello"), run, root, factory, func(string) error { return nil })
+			_, err := executeProvider(cmd, []byte("hello"), run, root, factory, func(string) error { return nil })
 			var unproven *unprovenProviderTerminationError
-			if !errors.As(err, &unproven) {
-				t.Fatalf("expected unproven termination, got %v", err)
-			}
+			require.ErrorAs(t, err, &unproven)
 			require.ErrorContains(t, err, tc.wantErr)
-			_ = recordDispatchFailure(dispatchExecution{Root: root, Run: run, Session: session}, err)
+			require.ErrorIs(t, recordDispatchFailure(dispatchExecution{Root: root, Run: run, Env: env}, err), err)
 			failed, err := loadRunRecord(root, run.Record.ID)
 			mustNoErr(t, err)
 			require.Equal(t, currentBuildIdentity(), failed.AgentLayerBuild)
@@ -1659,7 +1648,7 @@ esac
 			var out bytes.Buffer
 			require.ErrorContains(t, Cancel(CancelRequest{Root: root, InvocationID: failed.ID, Stdout: &out, Env: env}), tc.wantErr)
 			require.False(t, decodeResultJSON(t, out.Bytes()).TerminationConfirmed)
-			claimed, err := loadSession(root, session.Name)
+			claimed, err := loadSession(root, failed.Name)
 			mustNoErr(t, err)
 			require.Equal(t, failed.ID, claimed.ActiveRunID)
 			require.FileExists(t, filepath.Join(stateDir, "cid-"+failed.ID+".run"))
@@ -1670,11 +1659,9 @@ esac
 			if result := cancel(t, failed.ID); stage == "start" && result.PromptDelivery != promptNotDelivered {
 				t.Fatalf("unexpected prompt delivery: %+v", result)
 			}
-			released, err := loadSession(root, session.Name)
+			released, err := loadSession(root, failed.Name)
 			mustNoErr(t, err)
-			if released.ActiveRunID != "" {
-				t.Fatalf("conversation claim not released after recovery: %+v", released)
-			}
+			require.Empty(t, released.ActiveRunID)
 		})
 	}
 
@@ -1712,7 +1699,7 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	arch := info.Arch
 	const baseDebian = "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
 	if versiondispatch.NoNetwork() {
-		ids, lsErr := isolateddocker.Run(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", baseDebian)
+		ids, lsErr := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", baseDebian)
 		if lsErr != nil || strings.TrimSpace(ids) == "" {
 			t.Skip("base image not cached locally and AL_NO_NETWORK is set")
 		}
@@ -1744,8 +1731,8 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	tag := "al-isolated-test:" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	dockerfile := fmt.Sprintf("FROM %s\nRUN mkdir -p /home/agent /workspace /run/al-isolated /run/al-session /opt/al/bin\nCOPY --chmod=0755 claude al /opt/al/bin/\nWORKDIR /workspace\n", baseDebian)
 	mustNoErr(t, dockerBuild(t.Context(), nil, tag, arch, dockerfile, buildDir, map[string]string{"claude": probeBin, "al": alBin}))
-	t.Cleanup(func() { _, _ = isolateddocker.Run(context.Background(), nil, nil, "image", "rm", "-f", tag) })
-	imgID, err := isolateddocker.Run(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
+	t.Cleanup(func() { _, _ = runDocker(context.Background(), nil, nil, "image", "rm", "-f", tag) })
+	imgID, err := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 	mustNoErr(t, err)
 
 	testProxy := proxytest.Echo(t, "api.anthropic.com")
@@ -1772,7 +1759,8 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	claudeTarget, _ := lookupTarget(AgentClaude)
 
 	var forkSrc *forkSource
-	runTurn := func(mode, prompt string) (executionResult, RunRecord) {
+	runTurn := func(mode, prompt, wantAnswer string) RunRecord {
+		t.Helper()
 		run, rerr := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, mode)
 		mustNoErr(t, rerr)
 		t.Cleanup(func() {
@@ -1793,13 +1781,13 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 		mustNoErr(t, completeDispatchSuccess(dispatchExecution{Root: root, Run: run, Stdout: io.Discard, Stderr: io.Discard}, res, Session{Name: "live", ProviderSessionID: sid}))
 		finalRec, lerr := loadRunRecord(root, run.Record.ID)
 		mustNoErr(t, lerr)
-		return res, finalRec
+		require.Equal(t, wantAnswer, res.Answer)
+		require.True(t, finalRec.TerminationConfirmed)
+		mustNoErr(t, isolatedRunContainers(nil, finalRec).VerifyAbsent())
+		return finalRec
 	}
 
-	res1, rec1 := runTurn(dispatchModeFresh, "turn1")
-	if absentErr := isolatedRunContainers(nil, rec1).VerifyAbsent(); res1.Answer != "turn1-verified" || !rec1.TerminationConfirmed || absentErr != nil {
-		t.Fatalf("turn 1 failed: answer=%q confirmed=%v absent=%v", res1.Answer, rec1.TerminationConfirmed, absentErr)
-	}
+	rec1 := runTurn(dispatchModeFresh, "turn1", "turn1-verified")
 	// Verify host session dir holds turn1 marker and zero credentials.
 	sessDir, err := isolatedSessionDirPath(root, homeID)
 	mustNoErr(t, err)
@@ -1810,10 +1798,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 		t.Fatal("credential leaked into persistent /run/al-session")
 	}
 
-	res2, rec2 := runTurn(dispatchModeResume, "turn2")
-	if res2.Answer != "turn2-verified:persisted-across-turns" || !rec2.TerminationConfirmed || isolatedRunContainers(nil, rec2).VerifyAbsent() != nil {
-		t.Fatalf("turn 2 failed: answer=%q confirmed=%v", res2.Answer, rec2.TerminationConfirmed)
-	}
+	runTurn(dispatchModeResume, "turn2", "turn2-verified:persisted-across-turns")
 
 	// A fork of turn 1 runs in its own home under the same sandbox guarantees
 	// and never sees the marker turn 2 left in the parent's home.
@@ -1823,10 +1808,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	sid, err = newUUID()
 	mustNoErr(t, err)
 	mustNoErr(t, seedIsolatedSessionDir(t.Context(), root, homeID, filepathForRun(root, rec1.ID)))
-	resFork, recFork := runTurn(dispatchModeFork, "fork1")
-	if resFork.Answer != "fork1-verified:persisted-across-turns" || !recFork.TerminationConfirmed || isolatedRunContainers(nil, recFork).VerifyAbsent() != nil {
-		t.Fatalf("isolated fork failed: answer=%q confirmed=%v", resFork.Answer, recFork.TerminationConfirmed)
-	}
+	runTurn(dispatchModeFork, "fork1", "fork1-verified:persisted-across-turns")
 }
 
 func TestAPIKeyDispatchCredentials(t *testing.T) {

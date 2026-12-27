@@ -524,9 +524,14 @@ func isolatedContainerTracked(record RunRecord) bool {
 		(record.IsolatedCreateIntent || record.IsolatedContainerID != "" || record.ProviderLaunchIntent || record.PID != 0)
 }
 
-// isolatedRunContainers locates the record's containers through docker as env configures it.
+func isolatedDocker(env []string) isolateddocker.CLI {
+	return func(ctx context.Context, args ...string) (string, error) {
+		return runDocker(ctx, env, nil, args...)
+	}
+}
+
 func isolatedRunContainers(env []string, record RunRecord) isolateddocker.RunContainers {
-	return isolateddocker.RunContainers{Env: env, DaemonID: record.IsolatedDaemonID, RunID: record.ID}
+	return isolateddocker.RunContainers{Docker: isolatedDocker(env), DaemonID: record.IsolatedDaemonID, RunID: record.ID}
 }
 
 func withIsolatedCancelWatch(root, runID string, fn func(context.Context) error) error {
@@ -1064,7 +1069,7 @@ func syncIsolatedMuseForkSessions(runDir, forkDataDir, sessionDir string) error 
 // config has no login, MCP servers, or proxy. Release removes it after exit.
 func isolatedMuseServeCommand(ctx context.Context, command providerCommand, root string) (*exec.Cmd, func() error, error) {
 	launch := command.Isolated
-	if err := isolateddocker.CheckLocalHost(command.Env); err != nil {
+	if err := checkLocalDockerHostEnv(command.Env); err != nil {
 		return nil, nil, err
 	}
 	suffix, err := newUUID()
@@ -1073,7 +1078,8 @@ func isolatedMuseServeCommand(ctx context.Context, command providerCommand, root
 	}
 	name := "al-isolated-" + launch.RunID + "-muse-serve-" + suffix[:8]
 	args := isolatedMuseServeCreateArgs(launch, name)
-	release := func() error { return isolateddocker.RemoveNamed(command.Env, name) }
+	docker := isolatedDocker(command.Env)
+	release := func() error { return docker.RemoveNamed(name) }
 	// Create under the run lock with the launch fence checked inside it, as
 	// the provider launch does: cancellation either fences first and prevents
 	// this container, or finds it by its run label.
@@ -1089,7 +1095,7 @@ func isolatedMuseServeCommand(ctx context.Context, command providerCommand, root
 		if terminalDispatchState(current.State) {
 			return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is already %s", current.ID, current.State))
 		}
-		containerID, err = isolateddocker.Create(command.Env, args)
+		containerID, err = docker.Create(args)
 		return err
 	})
 	if err != nil {
