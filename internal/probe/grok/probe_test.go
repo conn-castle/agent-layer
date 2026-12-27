@@ -294,39 +294,156 @@ func TestProbeReportsProviderExitWithValidStream(t *testing.T) {
 }
 
 func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
-	for _, stream := range []string{"stdout", "stderr"} {
-		t.Run(stream, func(t *testing.T) {
+	const (
+		outputLimit = 256
+		fixtureKey  = "fixture+grok=secret-token-99"
+		validStream = "echo '{\"type\":\"text\",\"data\":\"ok\"}'\necho '{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"probe\"}'\n"
+		emit256KiB  = `s="0123456789abcdef"; i=0; while [ "$i" -lt 14 ]; do s="$s$s"; i=$((i + 1)); done; printf '%s' "$s"`
+	)
+	marker := probe.TruncationMarker("Grok")
+	prefixLimit := outputLimit - len(marker)
+
+	if _, err := probeWithOutputLimit(t.Context(), t.TempDir(), "", len(marker)-1, probe.Auth{}); err == nil {
+		t.Fatal("expected error when output limit is smaller than truncation marker")
+	}
+
+	cases := []struct {
+		name         string
+		versionBody  string
+		runBody      string
+		useAuthHome  bool
+		timeout      time.Duration
+		wantVersion  string
+		wantExit     int
+		wantTimedOut bool
+		wantStreamOK bool
+		wantErrSubs  []string
+		wantOverflow string
+		markOut      bool
+		markErr      bool
+		wantOutRed   bool
+	}{
+		{
+			name:         "normal output",
+			runBody:      "printf '{\"type\":\"text\",\"data\":\"key=%s\"}\\n' \"$XAI_API_KEY\"\necho '{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"probe\"}'\nprintf 'err=%s\\n' \"$XAI_API_KEY\" >&2\n",
+			wantVersion:  "grok 1.0.25",
+			wantStreamOK: true,
+			wantOutRed:   true,
+		},
+		{
+			name:         "stdout overflow drains and redacts cutoff secret",
+			runBody:      "printf '" + strings.Repeat("a", prefixLimit-12) + "%s' \"$XAI_API_KEY\"\n" + emit256KiB + "\nprintf 'ok\\n' >&2\n",
+			wantVersion:  "grok 1.0.25",
+			wantOverflow: "grok probe output exceeded the 256-byte retention limit: stdout",
+			markOut:      true,
+			wantOutRed:   true,
+		},
+		{
+			name:         "stderr overflow preserves exit and redacts cutoff secret",
+			runBody:      validStream + "printf '" + strings.Repeat("e", prefixLimit-5) + "%s' \"$XAI_API_KEY\" >&2\n" + emit256KiB + " >&2\nexit 5\n",
+			wantVersion:  "grok 1.0.25",
+			wantExit:     5,
+			wantStreamOK: true,
+			wantErrSubs:  []string{"exit status 5"},
+			wantOverflow: "grok probe output exceeded the 256-byte retention limit: stderr",
+			markErr:      true,
+		},
+		{
+			name:         "both streams overflow",
+			runBody:      emit256KiB + "\n" + emit256KiB + " >&2\n",
+			wantVersion:  "grok 1.0.25",
+			wantOverflow: "grok probe output exceeded the 256-byte retention limit: stdout, stderr",
+			markOut:      true,
+			markErr:      true,
+		},
+		{
+			name:         "truncated version rejected",
+			versionBody:  emit256KiB + "; exit 0",
+			runBody:      validStream,
+			wantStreamOK: true,
+		},
+		{
+			name:         "timeout after overflow preserves deadline and cleans auth",
+			runBody:      "printf '" + strings.Repeat("a", prefixLimit-12) + "%s' \"$XAI_API_KEY\"\n" + emit256KiB + "\nexec /bin/sleep 30\n",
+			useAuthHome:  true,
+			timeout:      300 * time.Millisecond,
+			wantVersion:  "grok 1.0.25",
+			wantExit:     124,
+			wantTimedOut: true,
+			wantErrSubs:  []string{"deadline exceeded"},
+			wantOverflow: "grok probe output exceeded the 256-byte retention limit: stdout",
+			markOut:      true,
+			wantOutRed:   true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			versionBody := tc.versionBody
+			if versionBody == "" {
+				versionBody = "echo 'grok 1.0.25'; exit 0"
+			}
 			binDir := t.TempDir()
-			stub := filepath.Join(binDir, "grok")
-			redirect := ""
-			if stream == "stderr" {
-				redirect = " >&2"
-			}
-			script := "#!/bin/sh\n" +
-				"if [ \"$1\" = \"--version\" ]; then echo 'grok 1.0.5'; exit 0; fi\n" +
-				"echo '{\"type\":\"text\",\"data\":\"partial\"}'\n" +
-				"echo '{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"probe\"}'\n" +
-				"i=0; while [ \"$i\" -lt 20 ]; do printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'" + redirect + "; i=$((i + 1)); done\n"
-			if err := os.WriteFile(stub, []byte(script), 0o700); err != nil { // #nosec G306 -- test stub.
-				t.Fatal(err)
-			}
+			stageRecord := filepath.Join(binDir, "stage-home")
+			script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then " + versionBody + "; fi\nprintf '%s' \"$GROK_HOME\" > \"" + stageRecord + "\"\n" + tc.runBody
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, "grok"), []byte(script), 0o700)) // #nosec G306 -- test stub.
 			t.Setenv("PATH", binDir)
 
-			const outputLimit = 256
-			result, err := probeWithOutputLimit(context.Background(), t.TempDir(), "", outputLimit, probe.Auth{})
-			if err != nil {
-				t.Fatal(err)
+			authHome, auth := "", probe.Auth{APIKey: fixtureKey}
+			if tc.useAuthHome {
+				authHome = t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(authHome, "auth.json"), []byte(`{"token":"sub-only"}`), 0o600))
+				t.Setenv(clientgrok.EnvAPIKey, fixtureKey)
+				auth = probe.Auth{}
 			}
-			if !strings.Contains(result.Error, stream) {
-				t.Fatalf("overflow result error = %q, want %s", result.Error, stream)
+			ctx := t.Context()
+			if tc.timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.timeout)
+				defer cancel()
 			}
-			artifact, err := os.ReadFile(filepath.Join(result.ProbeDir, stream+".txt")) // #nosec G304 -- result path is probe-owned.
-			if err != nil {
-				t.Fatal(err)
+			result, err := probeWithOutputLimit(ctx, t.TempDir(), authHome, outputLimit, auth)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantVersion, result.GrokVersion)
+			require.Equal(t, tc.wantExit, result.ExitCode)
+			require.Equal(t, tc.wantTimedOut, result.TimedOut)
+			require.Equal(t, tc.wantStreamOK, result.Capabilities.StreamingJSONUsed)
+			if tc.wantOverflow == "" && len(tc.wantErrSubs) == 0 {
+				require.Empty(t, result.Error)
+			} else {
+				for _, sub := range append(tc.wantErrSubs, tc.wantOverflow) {
+					if sub != "" {
+						require.Contains(t, result.Error, sub)
+					}
+				}
 			}
-			if len(artifact) > outputLimit || !strings.Contains(string(artifact), probeOutputTruncatedMark) {
-				t.Fatalf("bounded %s artifact length=%d content=%q", stream, len(artifact), artifact)
+			if tc.wantOverflow != "" {
+				require.Contains(t, result.Evidence, tc.wantOverflow)
 			}
+			require.NotContains(t, result.Error, fixtureKey)
+
+			for _, f := range []struct {
+				name            string
+				wantMark, wantR bool
+			}{{"stdout.txt", tc.markOut, tc.wantOutRed}, {"stderr.txt", tc.markErr, false}} {
+				data, readErr := os.ReadFile(filepath.Join(result.ProbeDir, f.name)) // #nosec G304 -- result path is probe-owned.
+				require.NoError(t, readErr)
+				text := string(data)
+				require.LessOrEqual(t, len(data), outputLimit)
+				require.Equal(t, f.wantMark, strings.Contains(text, marker))
+				if f.wantR {
+					require.Contains(t, text, "[REDACTED]")
+				}
+				for _, leak := range []string{fixtureKey, fixtureKey[:12], fixtureKey[:5], fixtureKey[12:]} {
+					require.NotContains(t, text, leak)
+				}
+			}
+
+			stageHomeBytes, readErr := os.ReadFile(stageRecord) // #nosec G304 -- test-owned path.
+			require.NoError(t, readErr)
+			require.NotEmpty(t, stageHomeBytes)
+			require.NoDirExists(t, filepath.Dir(string(stageHomeBytes)))
+			require.NoFileExists(t, filepath.Join(result.GrokHomeDir, "auth.json"))
 		})
 	}
 }
