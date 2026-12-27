@@ -7,13 +7,18 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
+	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 const (
@@ -279,47 +284,86 @@ func removeSkillRoot(sys System, liveRoot string) error {
 // cleanLegacySkillOutputs removes retired projections while preserving native
 // client entries. Shared native roots are never removed recursively: a client
 // may install its cache after our directory snapshot.
-func cleanLegacySkillOutputs(sys System, root string) error {
-	for _, projection := range config.LegacySkillProjections {
-		path := filepath.Join(append([]string{root}, projection.Dir...)...)
-		if err := cleanLegacySkillOutput(sys, path, projection.PreservedEntries); err != nil {
-			return fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
+func cleanLegacySkillOutputs(root string) ([]warnings.Warning, error) {
+	workspace, err := os.Open(root) // #nosec G304 -- trusted workspace root. All descendants are opened relative to this descriptor.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = workspace.Close() }()
+	var skipped []warnings.Warning
+	for _, legacy := range config.LegacySkillProjections {
+		path := filepath.Join(root, legacy.Parent, legacy.Name)
+		parent, err := fsutil.OpenDirAt(workspace, legacy.Parent)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if fsutil.IsNoFollowTypeError(err) {
+			skipped = append(skipped, warnings.Warning{
+				Code:     warnings.CodeLegacySkillCleanupSkipped,
+				Subject:  path,
+				Message:  fmt.Sprintf(messages.WarningsLegacySkillCleanupSkippedFmt, filepath.Dir(path)),
+				Fix:      messages.WarningsLegacySkillCleanupSkippedFix,
+				Source:   warnings.SourceInternal,
+				Severity: warnings.SeverityWarning,
+			})
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		err = cleanLegacySkillOutput(parent, legacy.Name, legacy.PreservedEntries)
+		_ = parent.Close()
+		if err != nil {
+			return nil, fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
+		}
+	}
+	return skipped, nil
+}
+
+// Only resolve one name relative to an open directory at a time. A replacement
+// link can be unlinked, but cannot redirect traversal or removal.
+func cleanLegacySkillOutput(parent *os.File, name string, preserved []string) error {
+	dir, err := fsutil.OpenDirAt(parent, name)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case fsutil.IsNoFollowTypeError(err):
+		return unlinkLegacyEntry(parent, name, 0)
+	case err != nil:
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	if err := cleanLegacyChildren(dir, names, preserved); err != nil {
+		return err
+	}
+	if len(preserved) > 0 {
+		return nil // Keep the shared root even if the native cache appeared after enumeration.
+	}
+	return unlinkLegacyEntry(parent, name, unix.AT_REMOVEDIR)
+}
+
+func cleanLegacyChildren(dir *os.File, names, preserved []string) error {
+	for _, child := range names {
+		if slices.Contains(preserved, child) {
+			continue
+		}
+		if err := cleanLegacySkillOutput(dir, child, nil); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func cleanLegacySkillOutput(sys System, path string, preserved []string) error {
-	if len(preserved) == 0 {
-		return sys.RemoveAll(path)
+func unlinkLegacyEntry(parent *os.File, name string, flags int) error {
+	err := unix.Unlinkat(int(parent.Fd()), name, flags) //nolint:gosec // File descriptors fit in int on Unix.
+	runtime.KeepAlive(parent)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return &os.PathError{Op: "unlinkat", Path: filepath.Join(parent.Name(), name), Err: err}
 	}
-	info, err := sys.Lstat(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return sys.Remove(path) // Remove a link/file without touching its target.
-	}
-	entries, err := sys.ReadDir(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if slices.Contains(preserved, entry.Name()) {
-			continue
-		}
-		if err := sys.RemoveAll(filepath.Join(path, entry.Name())); err != nil {
-			return err
-		}
-	}
-	// Keep the shared root even when empty; native cache creation can overlap
-	// cleanup and its .system namespace must never be removed by Agent Layer.
 	return nil
 }
 

@@ -334,7 +334,11 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 	steps = append(steps,
 		func() error { return cleanCodexInstructions(sys, workspaceRoot) },
 		func() error { return cleanClaudeRootInstructions(sys, workspaceRoot) },
-		func() error { return cleanLegacySkillOutputs(sys, workspaceRoot) },
+		func() error {
+			skipped, err := cleanLegacySkillOutputs(workspaceRoot)
+			extraWarnings = append(extraWarnings, skipped...)
+			return err
+		},
 	)
 
 	sharedSkills := config.SharedAgentSkillsEnabled(agents)

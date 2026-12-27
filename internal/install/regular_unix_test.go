@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
@@ -161,6 +163,32 @@ func TestDisabledAgentArtifactsIgnoreLinkedAndSpecialCandidates(t *testing.T) {
 			if check != nil {
 				t.Fatalf("linked or special hook reported although sync will not clean it: %+v", check.Details)
 			}
+		})
+	}
+}
+
+func TestLegacyReadinessIgnoresRedirectedAndSpecialFiles(t *testing.T) {
+	for _, tc := range []struct{ dir, linked, fifo string }{
+		{".codex/skills", "linked/SKILL.md", "special/SKILL.md"},
+		{".vscode/prompts", "linked.prompt.md", "special.prompt.md"},
+	} {
+		t.Run(tc.dir, func(t *testing.T) {
+			root, outside := t.TempDir(), t.TempDir()
+			writeTransitionFile(t, outside, "skills/old/SKILL.md", []byte("GENERATED FILE"))
+			require.NoError(t, os.Symlink(outside, filepath.Join(root, ".gemini")))
+			linked, special := filepath.Join(root, tc.dir, tc.linked), filepath.Join(root, tc.dir, tc.fifo)
+			require.NoError(t, os.MkdirAll(filepath.Dir(linked), 0o700))
+			require.NoError(t, os.MkdirAll(filepath.Dir(special), 0o700))
+			require.NoError(t, os.Symlink(filepath.Join(outside, "skills/old/SKILL.md"), linked))
+			fifo := testutil.MakeFIFO(t, special, false)
+			var check *UpgradeReadinessCheck
+			err := testutil.BoundedFIFO(t, fifo, func() error {
+				var err error
+				check, err = detectDisabledAgentArtifacts(&installer{root: root, sys: RealSystem{}}, &config.Config{})
+				return err
+			})
+			require.NoError(t, err)
+			require.Nil(t, check)
 		})
 	}
 }

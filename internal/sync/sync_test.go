@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
+	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 func TestMain(m *testing.M) {
@@ -283,9 +285,22 @@ func TestRunWithAgentsDisabledIgnoresChimeFreeSymlinkedConfigDirs(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	if _, err := Run(root); err != nil {
-		t.Fatalf("disabled sync rejected chime-free symlinked config dirs: %v", err)
+	require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(root, ".gemini")))
+	for _, parent := range []string{".codex", ".gemini", ".github"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, parent, "skills"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(root, parent, "skills", "keep"), []byte("manual"), 0o600))
 	}
+
+	result, err := Run(root)
+	require.NoError(t, err)
+	for _, parent := range []string{".codex", ".gemini"} {
+		skills := filepath.Join(root, parent, "skills")
+		require.Equal(t, "manual", readFileForTest(t, filepath.Join(skills, "keep")))
+		require.True(t, slices.ContainsFunc(result.Warnings, func(w warnings.Warning) bool {
+			return w.Code == warnings.CodeLegacySkillCleanupSkipped && w.Subject == skills
+		}), "missing warning for %s: %v", skills, result.Warnings)
+	}
+	require.NoDirExists(t, filepath.Join(root, ".github", "skills"))
 	if got := readFileForTest(t, claudeSettings); got != `{"model":"opus"}` {
 		t.Fatalf("outside Claude settings changed: %q", got)
 	}

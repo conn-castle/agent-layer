@@ -51,13 +51,13 @@ func splitPrivateDirPath(path string) (parent, name string, err error) {
 	cleaned := filepath.Clean(path)
 	name = filepath.Base(cleaned)
 	parent = filepath.Dir(cleaned)
-	if !validPrivateDirName(name) {
+	if !validPathComponent(name) {
 		return "", "", fmt.Errorf(messages.FsutilPrivateDirInvalidPathFmt, path)
 	}
 	return parent, name, nil
 }
 
-func validPrivateDirName(name string) bool {
+func validPathComponent(name string) bool {
 	if name == "" || name == "." || name == ".." {
 		return false
 	}

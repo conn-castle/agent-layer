@@ -135,6 +135,8 @@ const (
 	WarningsCodexHerdRTitleDisabledFix                = "Set agents.codex.agent_specific.tui.terminal_title to a non-empty list, or remove the empty tui.terminal_title from .codex/config.toml, then run al sync."
 	WarningsCodexWorktreeTrustPruneFailed             = "Agent Layer could not verify Git worktrees, so existing managed Codex worktree trust grants were kept"
 	WarningsCodexWorktreeTrustPruneFailedFix          = "Resolve the Git or filesystem error in the details, then run `al sync` again to retry trust cleanup."
+	WarningsLegacySkillCleanupSkippedFmt              = "Skipped legacy skill cleanup because %s is a symlink or file"
+	WarningsLegacySkillCleanupSkippedFix              = "If the link is intentional, review obsolete skills or prompts manually. To enable cleanup, use a real directory and run `al sync` again."
 	WarningsLinkedWorktreeSharedStorageConflictFmt    = "linked worktree directory %s is non-empty and was not linked to main checkout %s; files written there will remain local to this worktree"
 	WarningsLinkedWorktreeSharedStorageConflictFix    = "Move any needed files into the main checkout directory, remove (and untrack if Git-tracked) the worktree directory, then re-run `al sync`."
 	WarningsLinkedWorktreeSharedStorageSymlinkFmt     = "linked worktree path %s is an unmanaged or dangling symlink, not a link to main checkout %s; al sync refuses to overwrite it"
