@@ -1636,10 +1636,9 @@ func TestBareCustomProviderDryRunPreflightsAndRecordsAdapter(t *testing.T) {
 
 func stubStudyInfrastructure(t *testing.T, root string) (studyChecks, *int) {
 	t.Helper()
-	originalArchitecture := dockerHostArchitecture
-	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 	preparedCalls := 0
 	var checks studyChecks
+	checks.hostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 	checks.preflight = func([]parsedSelection) error { return nil }
 	checks.verifyPier = func(context.Context) error { return nil }
 	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
@@ -1659,9 +1658,6 @@ func stubStudyInfrastructure(t *testing.T, root string) (studyChecks, *int) {
 		return checksums, environments, nil
 	}
 	checks.preflightRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	t.Cleanup(func() {
-		dockerHostArchitecture = originalArchitecture
-	})
 	return checks, &preparedCalls
 }
 

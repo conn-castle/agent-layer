@@ -157,7 +157,7 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 }
 
 func TestConcurrentStudyPreparationsUseOnlyTheirOwnChecks(t *testing.T) {
-	stages := []string{"preflight", "pier", "authentication", "tasks"}
+	stages := []string{"preflight", "pier", "authentication", "disk", "tasks", "architecture", "runtime"}
 	for i, failAt := range stages {
 		t.Run(failAt, func(t *testing.T) {
 			root := t.TempDir()
@@ -171,6 +171,7 @@ func TestConcurrentStudyPreparationsUseOnlyTheirOwnChecks(t *testing.T) {
 				}
 				return nil
 			}
+			stub, _ := stubStudyInfrastructure(t, root)
 			checks := studyChecks{
 				preflight: func([]parsedSelection) error {
 					t.Parallel() // Resume only after every study has entered preparation.
@@ -180,12 +181,18 @@ func TestConcurrentStudyPreparationsUseOnlyTheirOwnChecks(t *testing.T) {
 				validateAuthentication: func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 					return nil, check("authentication")
 				},
-				prepareTasks: func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-					return nil, nil, check("tasks")
+				diskCapacity: func(context.Context) (int64, error) { return 8 << 30, check("disk") },
+				prepareTasks: func(ctx context.Context, root string, target benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+					if err := check("tasks"); err != nil {
+						return nil, nil, err
+					}
+					return stub.prepareTasks(ctx, root, target, tasks)
 				},
+				hostArchitecture: func(context.Context) (string, error) { return "amd64", check("architecture") },
+				preflightRuntime: func(context.Context, ExecutionRequest) error { return check("runtime") },
 			}
 			executor := &studyWorkflowExecutor{}
-			_, err := checks.runStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+			_, err := checks.runStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), ResourcePreflight: true}, executor)
 			if !errors.Is(err, failure) || !slices.Equal(calls, stages[:i+1]) || len(executor.requests()) != 0 {
 				t.Fatalf("checks=%v error=%v provider calls=%v", calls, err, executor.requests())
 			}
@@ -262,9 +269,7 @@ func TestRunStudyTaskFilterPreflightsOnlyRequestedTaskAndPreservesIdentity(t *te
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
 	checks, _ := stubStudyInfrastructure(t, root)
-	origDisk := readinessDiskCapacity
-	t.Cleanup(func() { readinessDiskCapacity = origDisk })
-	readinessDiskCapacity = func(context.Context) (int64, error) { return 5 << 30, nil }
+	checks.diskCapacity = func(context.Context) (int64, error) { return 5 << 30, nil }
 	var preflighted []string
 	checks.preflightRuntime = func(_ context.Context, req ExecutionRequest) error {
 		preflighted = append(preflighted, req.Task)

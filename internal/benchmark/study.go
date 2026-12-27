@@ -269,6 +269,8 @@ func studyManifestHasTemplateProvenance(manifest immutableStudyManifest) bool {
 }
 
 type studyChecks struct {
+	diskCapacity           dockerDiskProbe
+	hostArchitecture       func(context.Context) (string, error)
 	preflight              func([]parsedSelection) error
 	verifyPier             func(context.Context) error
 	validateAuthentication func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error)
@@ -284,6 +286,8 @@ func RunStudy(ctx context.Context, options StudyOptions) (StudyOutcome, error) {
 	readiness := defaultReadiness()
 	executor := PierExecutor{}
 	checks := studyChecks{
+		diskCapacity:           readiness.diskCapacity,
+		hostArchitecture:       readiness.detectDockerHostArchitecture,
 		preflight:              preflight,
 		verifyPier:             verifyPinnedPier,
 		validateAuthentication: validateAuthentication,
@@ -712,11 +716,7 @@ func (checks studyChecks) prepareStudyExecution(ctx context.Context, options Stu
 		// Serial readiness certification reclaims each image immediately, so when
 		// runtime preflight also reclaims images we only require 1-image capacity
 		// upfront; parallel runtime preflight checks uncached-group capacity later.
-		initialMaxConcurrent := options.TaskConcurrency
-		if reclaimPreflightImages {
-			initialMaxConcurrent = 1
-		}
-		if err := preflightStudyDisk(ctx, preflightTasks, reclaimPreflightImages, initialMaxConcurrent); err != nil {
+		if err := checks.diskCapacity.preflightImages(ctx, len(preflightTasks), reclaimPreflightImages); err != nil {
 			return matrixPreparation{}, err
 		}
 	}
@@ -821,14 +821,6 @@ func filterBenchmarkPlanTasks(tasks []benchmarkPlanTask, filter []string) []benc
 	return filtered
 }
 
-func preflightStudyDisk(ctx context.Context, tasks []benchmarkPlanTask, reclaimTaskImages bool, maxConcurrent int) error {
-	imageCount := len(tasks)
-	if reclaimTaskImages {
-		imageCount = min(imageCount, max(1, maxConcurrent))
-	}
-	return preflightDiskForImages(ctx, len(tasks), imageCount)
-}
-
 // scheduleStudyRuntimePreflights preserves per-arm environment deduplication,
 // then arranges the resulting work by selected task so serial reclamation can
 // retain each task image for every applicable arm.
@@ -871,7 +863,7 @@ func (checks studyChecks) preflightStudyRuntimes(ctx context.Context, options St
 	if required == 0 {
 		return "", nil, nil
 	}
-	hostArchitecture, err := dockerHostArchitecture(ctx)
+	hostArchitecture, err := checks.hostArchitecture(ctx)
 	if err != nil {
 		return "", nil, err
 	}
@@ -1006,7 +998,7 @@ func (r *runtimePreflightRunner) runParallel(ctx context.Context, tasks []benchm
 		return nil
 	}
 	if r.options.ResourcePreflight && r.reclaimTaskImages {
-		nextConcurrency, err := resolveParallelPreflightConcurrency(ctx, len(groups), taskConcurrency, r.options.AutomaticTaskConcurrency)
+		nextConcurrency, err := r.checks.resolveParallelPreflightConcurrency(ctx, len(groups), taskConcurrency, r.options.AutomaticTaskConcurrency)
 		if err != nil {
 			return err
 		}
@@ -1084,12 +1076,12 @@ send:
 	return nil
 }
 
-func resolveParallelPreflightConcurrency(ctx context.Context, groupCount, taskConcurrency int, automatic bool) (int, error) {
+func (checks studyChecks) resolveParallelPreflightConcurrency(ctx context.Context, groupCount, taskConcurrency int, automatic bool) (int, error) {
 	maxLive := min(groupCount, taskConcurrency)
 	if maxLive <= 1 {
 		return taskConcurrency, nil
 	}
-	available, err := readinessDiskCapacity(ctx)
+	available, err := checks.diskCapacity(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("determine Docker disk capacity before pulling benchmark images: %w", err)
 	}

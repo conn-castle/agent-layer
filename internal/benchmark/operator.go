@@ -178,14 +178,12 @@ type dockerDesktopSettings struct {
 	DiskSizeMiB int64 `json:"DiskSizeMiB"`
 }
 
-var (
-	readinessDiskCapacity  = detectDockerDiskAvailable
-	dockerHostArchitecture = detectDockerHostArchitecture
-	hostTotalMemoryBytes   = detectHostTotalMemoryBytes
-)
+var hostTotalMemoryBytes = detectHostTotalMemoryBytes
 
-func detectDockerHostArchitecture(ctx context.Context) (string, error) {
-	output, err := runBenchmarkDockerCommand(ctx, "version", "--format", "{{.Server.Arch}}")
+type dockerDiskProbe func(context.Context) (int64, error)
+
+func (r taskReadiness) detectDockerHostArchitecture(ctx context.Context) (string, error) {
+	output, err := r.runDocker(ctx, "version", "--format", "{{.Server.Arch}}")
 	if err != nil {
 		return "", fmt.Errorf("determine Docker host architecture: %w: %s", err, string(bytes.TrimSpace(output)))
 	}
@@ -196,19 +194,15 @@ func detectDockerHostArchitecture(ctx context.Context) (string, error) {
 	return architecture, nil
 }
 
-func preflightReadinessDisk(ctx context.Context, tasks []benchmarkPlanTask, keepImages bool) error {
-	imageCount := len(tasks)
-	if !keepImages && imageCount > 1 {
-		imageCount = 1
-	}
-	return preflightDiskForImages(ctx, len(tasks), imageCount)
-}
-
-func preflightDiskForImages(ctx context.Context, taskCount, imageCount int) error {
-	if taskCount == 0 || imageCount == 0 {
+func (diskCapacity dockerDiskProbe) preflightImages(ctx context.Context, taskCount int, reclaim bool) error {
+	if taskCount == 0 {
 		return nil
 	}
-	available, err := readinessDiskCapacity(ctx)
+	imageCount := taskCount
+	if reclaim {
+		imageCount = 1
+	}
+	available, err := diskCapacity(ctx)
 	if err != nil {
 		return fmt.Errorf("determine Docker disk capacity before pulling benchmark images: %w", err)
 	}
@@ -306,6 +300,10 @@ type TaskImageRetentionPolicy struct {
 // has at least 80 GiB of free headroom remaining after the study's task images,
 // unless forceReclaim is set or disk capacity cannot be checked.
 func ResolveStudyTaskImageRetention(ctx context.Context, studyPath string, selectedTasks []string, forceReclaim bool) TaskImageRetentionPolicy {
+	return resolveStudyTaskImageRetention(ctx, studyPath, selectedTasks, forceReclaim, detectDockerDiskAvailable)
+}
+
+func resolveStudyTaskImageRetention(ctx context.Context, studyPath string, selectedTasks []string, forceReclaim bool, diskCapacity dockerDiskProbe) TaskImageRetentionPolicy {
 	if forceReclaim {
 		return TaskImageRetentionPolicy{Reclaim: true, Forced: true}
 	}
@@ -317,7 +315,7 @@ func ResolveStudyTaskImageRetention(ctx context.Context, studyPath string, selec
 		}
 		taskCount = len(studyTasks)
 	}
-	available, err := readinessDiskCapacity(ctx)
+	available, err := diskCapacity(ctx)
 	if err != nil {
 		return TaskImageRetentionPolicy{Reclaim: true}
 	}
