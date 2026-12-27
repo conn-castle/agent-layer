@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -51,14 +50,7 @@ var ErrDispatched = errors.New(messages.DispatchErrDispatched)
 // MaybeExec checks for a pinned version and dispatches to it when needed.
 // It returns ErrDispatched if execution was handed off. Canceling ctx stops a
 // pending download or cache-lock wait and prevents the hand-off.
-func MaybeExec(ctx context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
-	return maybeExec(ctx, RealSystem{StderrWriter: stderr}, args, currentVersion, cwd)
-}
-
-// maybeExec checks for a pinned version and dispatches to it when needed.
-// It returns ErrDispatched if execution was handed off. Canceling ctx stops a
-// pending download or cache-lock wait and prevents the hand-off.
-func maybeExec(ctx context.Context, sys System, args []string, currentVersion string, cwd string) error {
+func MaybeExec(ctx context.Context, sys System, args []string, currentVersion string, cwd string) error {
 	return maybeExecWithOptions(ctx, sys, args, currentVersion, cwd, execOptions{})
 }
 

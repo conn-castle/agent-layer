@@ -13,7 +13,7 @@ import (
 // invokes a nested al through PATH. No installed al or provider is involved.
 func TestMain(m *testing.M) {
 	if os.Getenv("AL_TEST_PROJECTED_SOURCE") == "1" {
-		if err := versiondispatch.ConfigureDevelopmentEnvironment(); err != nil {
+		if err := versiondispatch.ConfigureDevelopmentEnvironment(versiondispatch.RealSystem{}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

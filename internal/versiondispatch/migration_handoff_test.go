@@ -36,7 +36,7 @@ func TestDispatchRefusesUnsafeReaderBeforeLookingForBinary(t *testing.T) {
 		t.Setenv(EnvVersionOverride, "0.99.0")
 		t.Setenv(EnvShimActive, "")
 		sys := &testSystem{ExecBinaryFunc: func(string, []string, []string) error { t.Fatal("unsafe reader dispatched"); return nil }}
-		err := maybeExec(context.Background(), sys, []string{"al", "sync"}, "1.0.0", root)
+		err := MaybeExec(context.Background(), sys, []string{"al", "sync"}, "1.0.0", root)
 		if future {
 			require.ErrorContains(t, err, "unsupported schema version 3")
 		} else {

@@ -73,14 +73,14 @@ func imageHelper() {
 		}
 		// Use the real MCP entry point, including selections that do not enter
 		// handOffToImage (dev/current and already-active shim markers).
-		fail(MaybeExecMCPServer(context.Background(), []string{os.Args[0], "dispatch", "mcp-server"}, "dev", os.Getenv(EnvCacheDir), os.Stderr))
+		fail(MaybeExecMCPServer(context.Background(), RealSystem{}, []string{os.Args[0], "dispatch", "mcp-server"}, "dev", os.Getenv(EnvCacheDir)))
 		LeaseRunningImage() // Repeated startup calls must not repeat diagnostics.
 		if (imagelease.Current() != nil) != (mode == "direct") {
 			fail(fmt.Errorf("direct startup lease = %v", imagelease.Current()))
 		}
 	case "startup-wait", "startup-timeout":
 		fmt.Println("STARTING")
-		fail(MaybeExecMCPServer(context.Background(), []string{os.Args[0], "dispatch", "mcp-server"}, "dev", os.Getenv(EnvCacheDir), os.Stderr))
+		fail(MaybeExecMCPServer(context.Background(), RealSystem{}, []string{os.Args[0], "dispatch", "mcp-server"}, "dev", os.Getenv(EnvCacheDir)))
 		RetryRunningImageLease()
 		RetryRunningImageLease()
 		if (imagelease.Current() != nil) != (mode == "startup-wait") {

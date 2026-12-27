@@ -47,7 +47,7 @@ func TestMaybeExec_LinkedWorktreePinAndDevBypass(t *testing.T) {
 		}
 	}
 
-	err := maybeExec(context.Background(), newSys(func(string, []string, []string) error {
+	err := MaybeExec(context.Background(), newSys(func(string, []string, []string) error {
 		t.Fatal("ExecBinary must not run for old main pin")
 		return nil
 	}), []string{"al", "sync"}, "1.6.0", wtDir)
@@ -70,7 +70,7 @@ func TestMaybeExec_LinkedWorktreePinAndDevBypass(t *testing.T) {
 		t.Fatal(err)
 	}
 	var execPath string
-	err = maybeExec(context.Background(), newSys(func(path string, _ []string, _ []string) error {
+	err = MaybeExec(context.Background(), newSys(func(path string, _ []string, _ []string) error {
 		execPath = path
 		return ErrDispatched
 	}), []string{"al", "sync"}, "1.7.0", wtDir)
@@ -89,7 +89,7 @@ func TestMaybeExec_LinkedWorktreePinAndDevBypass(t *testing.T) {
 	if got := DevelopmentExecutableForRoots(mainDir, wtDir); got != testutil.PhysicalPath(t, devBin) {
 		t.Fatalf("DevelopmentExecutableForRoots = %q", got)
 	}
-	if err := maybeExec(context.Background(), &testSystem{
+	if err := MaybeExec(context.Background(), &testSystem{
 		RealSystem: RealSystem{StderrWriter: &bytes.Buffer{}},
 		ExecBinaryFunc: func(string, []string, []string) error {
 			t.Fatal("dev build should bypass exec")
