@@ -106,7 +106,9 @@ func (d *templateDiscovery) userOwnedStatuslineSourceFiles() []templateFile {
 	return out
 }
 
-// managedTemplateDirs lists template-managed directories under .agent-layer.
+// managedTemplateDirs lists the memory template directories under .agent-layer.
+// Existing files in them count as memory evidence, and they are written only
+// when such evidence exists, so directories unrelated to memory do not belong here.
 func (d *templateDiscovery) managedTemplateDirs() []templateDir {
 	root := d.root
 	return []templateDir{
