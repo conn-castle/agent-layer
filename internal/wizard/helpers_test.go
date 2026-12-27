@@ -65,9 +65,12 @@ func TestAgentModelSummary(t *testing.T) {
 }
 
 func TestGrokHelpers(t *testing.T) {
-	assert.True(t, grokToggleVisible(&Choices{}))
-	assert.True(t, grokToggleVisible(&Choices{EnabledAgentsTouched: true, EnabledAgents: map[string]bool{AgentGrok: true}}))
-	assert.False(t, grokToggleVisible(&Choices{EnabledAgentsTouched: true, EnabledAgents: map[string]bool{}}))
+	c := NewChoices()
+	assert.True(t, grokToggleVisible(c))
+	c.EnabledAgentsTouched = true
+	assert.False(t, grokToggleVisible(c))
+	c.EnabledAgents[AgentGrok] = true
+	assert.True(t, grokToggleVisible(c))
 }
 
 func TestSelectOptionalValue_Custom(t *testing.T) {

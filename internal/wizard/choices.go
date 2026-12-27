@@ -1,7 +1,7 @@
 package wizard
 
 import (
-	"slices"
+	"maps"
 
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
@@ -15,8 +15,21 @@ type AgentModelChoice struct {
 	ReasoningTouched bool
 }
 
-// Choices tracks user selections in the wizard.
+// Choices pairs the fixed inputs for a wizard run with the answers Esc restores.
 type Choices struct {
+	wizardInputs
+	wizardAnswers
+}
+
+// wizardInputs is loaded once before prompting and stays fixed across steps.
+type wizardInputs struct {
+	CLISkillsCatalog  []templates.CLISkillCatalogEntry
+	CLISkillStatus    string
+	DefaultMCPServers []DefaultMCPServer
+	CustomMCPServers  []string // non-catalog IDs in config order
+}
+
+type wizardAnswers struct {
 	// Approvals
 	ApprovalMode        string
 	ApprovalModeTouched bool
@@ -76,22 +89,13 @@ type Choices struct {
 	GrokDisableMemoryTouched bool
 
 	EnabledCLISkills map[string]bool
-	CLISkillsCatalog []templates.CLISkillCatalogEntry
-	CLISkillStatus   string
+
 	// MCP
 	EnabledMCPServers        map[string]bool
 	EnabledMCPServersTouched bool
 	DisabledMCPServers       map[string]bool
-	DefaultMCPServers        []DefaultMCPServer
 
-	// Custom (non-catalog) MCP servers found in config.toml.
-	// CustomMCPServers holds their ids in config order; the wizard surfaces them
-	// for keep/disable separately from catalog defaults. CustomMCPServersEnabled
-	// records the per-id decision: true keeps the server enabled, false sets
-	// enabled = false while preserving the entry (a custom server has no catalog
-	// template to restore from, so it is never deleted). CustomMCPServersTouched
-	// is true once the user has answered the custom-server step.
-	CustomMCPServers        []string
+	// A false selection disables a custom server without deleting its definition.
 	CustomMCPServersEnabled map[string]bool
 	CustomMCPServersTouched bool
 
@@ -111,7 +115,7 @@ type Choices struct {
 
 // NewChoices returns a Choices struct initialized with defaults.
 func NewChoices() *Choices {
-	return &Choices{
+	return &Choices{wizardAnswers: wizardAnswers{
 		AgentModels:             make(map[string]AgentModelChoice),
 		EnabledAgents:           make(map[string]bool),
 		EnabledCLISkills:        make(map[string]bool),
@@ -120,60 +124,22 @@ func NewChoices() *Choices {
 		CustomMCPServersEnabled: make(map[string]bool),
 		Secrets:                 make(map[string]string),
 		keptSecrets:             make(map[string]bool),
-	}
+	}}
 }
 
-// Clone returns a deep copy of the choices state for step-level rollback.
-func (c *Choices) Clone() *Choices {
-	if c == nil {
-		return nil
-	}
-	clone := *c
-	clone.AgentModels = cloneMap(c.AgentModels)
-	clone.EnabledAgents = cloneMap(c.EnabledAgents)
-	clone.EnabledCLISkills = cloneMap(c.EnabledCLISkills)
-	clone.EnabledMCPServers = cloneMap(c.EnabledMCPServers)
-	clone.DisabledMCPServers = cloneMap(c.DisabledMCPServers)
-	clone.Secrets = cloneMap(c.Secrets)
-	clone.keptSecrets = cloneMap(c.keptSecrets)
-	clone.DefaultMCPServers = cloneDefaultMCPServers(c.DefaultMCPServers)
-	clone.CustomMCPServers = cloneStringSlice(c.CustomMCPServers)
-	clone.CustomMCPServersEnabled = cloneMap(c.CustomMCPServersEnabled)
-	clone.CLISkillsCatalog = slices.Clone(c.CLISkillsCatalog)
-	return &clone
+// snapshotAnswers copies answer maps so a partially completed step can be undone.
+func (a wizardAnswers) snapshotAnswers() wizardAnswers {
+	a.AgentModels = maps.Clone(a.AgentModels)
+	a.EnabledAgents = maps.Clone(a.EnabledAgents)
+	a.EnabledCLISkills = maps.Clone(a.EnabledCLISkills)
+	a.EnabledMCPServers = maps.Clone(a.EnabledMCPServers)
+	a.DisabledMCPServers = maps.Clone(a.DisabledMCPServers)
+	a.Secrets = maps.Clone(a.Secrets)
+	a.keptSecrets = maps.Clone(a.keptSecrets)
+	a.CustomMCPServersEnabled = maps.Clone(a.CustomMCPServersEnabled)
+	return a
 }
 
-func (c *Choices) needsSecret(key string) bool {
-	return key != "" && c.Secrets[key] == "" && !c.keptSecrets[key]
-}
-
-func cloneMap[K comparable, V any](in map[K]V) map[K]V {
-	out := make(map[K]V, len(in))
-	for key, value := range in {
-		out[key] = value
-	}
-	return out
-}
-
-func cloneStringSlice(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]string, len(in))
-	copy(out, in)
-	return out
-}
-
-func cloneDefaultMCPServers(in []DefaultMCPServer) []DefaultMCPServer {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]DefaultMCPServer, len(in))
-	for i := range in {
-		out[i] = DefaultMCPServer{
-			ID:          in[i].ID,
-			RequiredEnv: cloneStringSlice(in[i].RequiredEnv),
-		}
-	}
-	return out
+func (a *wizardAnswers) needsSecret(key string) bool {
+	return key != "" && a.Secrets[key] == "" && !a.keptSecrets[key]
 }

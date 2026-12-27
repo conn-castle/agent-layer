@@ -449,6 +449,7 @@ func TestPromptWizardFlow_BackFromWarningsSkipsNoOpSecretsStep(t *testing.T) {
 	err := promptWizardFlow(root, ui, choices)
 	require.NoError(t, err)
 	require.Equal(t, []string{keep, change}, prompts)
+	require.Equal(t, map[string]string{"CHANGE": "new"}, choices.Secrets)
 	require.Equal(t, 2, warningsCalls, "expected warnings to be revisited after going forward from the previous step")
 	require.Equal(t, 2, mcpDefaultsCalls, "back from warnings should reach the MCP defaults step, not bounce off the no-op secrets step")
 }

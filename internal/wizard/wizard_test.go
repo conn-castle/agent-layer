@@ -35,9 +35,8 @@ func TestAgentModelPromptTitlesMatchSupportedOptions(t *testing.T) {
 }
 
 func TestPromptAgentModel_ReasoningErrorPreservesModelAnswer(t *testing.T) {
-	choices := &Choices{AgentModels: map[string]AgentModelChoice{
-		AgentClaude: {Model: "old-model", Reasoning: "high"},
-	}}
+	choices := NewChoices()
+	choices.AgentModels[AgentClaude] = AgentModelChoice{Model: "old-model", Reasoning: "high"}
 	ui := &ScriptedUI{answers: scriptedAnswers{Select: map[string]string{
 		messages.WizardClaudeModelTitle: "new-model",
 	}}, used: map[string]struct{}{}}

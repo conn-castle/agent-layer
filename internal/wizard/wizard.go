@@ -437,7 +437,7 @@ func promptWizardFlow(root string, ui UI, choices *Choices) error {
 	skipCustomMCPStep := len(choices.CustomMCPServers) == 0
 	step := wizardFlowStepApproval
 	for {
-		snapshot := choices.Clone()
+		snapshot := choices.snapshotAnswers()
 		var err error
 
 		switch step {
@@ -482,9 +482,7 @@ func promptWizardFlow(root string, ui UI, choices *Choices) error {
 			return err
 		}
 
-		if snapshot != nil {
-			*choices = *snapshot
-		}
+		choices.wizardAnswers = snapshot
 
 		if step == wizardFlowStepApproval {
 			exit, confirmErr := confirmWizardExitOnFirstStepEscape(ui)

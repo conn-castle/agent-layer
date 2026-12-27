@@ -22,10 +22,8 @@ func TestPatchConfig_Errors(t *testing.T) {
 	})
 
 	t.Run("no default servers for mcp toggle", func(t *testing.T) {
-		choices := &Choices{
-			EnabledMCPServersTouched: true,
-			DefaultMCPServers:        []DefaultMCPServer{},
-		}
+		choices := NewChoices()
+		choices.EnabledMCPServersTouched = true
 		_, err := PatchConfig("[mcp]", choices)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "default MCP servers are required")
@@ -870,12 +868,8 @@ func TestExtraArrayBlocks(t *testing.T) {
 }
 
 func TestDefaultServerIDs_SkipsEmptyIDs(t *testing.T) {
-	choices := &Choices{
-		DefaultMCPServers: []DefaultMCPServer{
-			{ID: ""},
-			{ID: "github"},
-		},
-	}
+	choices := NewChoices()
+	choices.DefaultMCPServers = []DefaultMCPServer{{ID: ""}, {ID: "github"}}
 
 	ids := defaultServerIDs(choices, nil)
 	assert.Equal(t, []string{"github"}, ids)
