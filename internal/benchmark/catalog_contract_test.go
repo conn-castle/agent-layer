@@ -102,6 +102,7 @@ func TestPinnedTaskCatalogMustAgreeWithItsManifest(t *testing.T) {
 }
 
 func TestTaskReadinessContractMustPinTheTaskItCertifies(t *testing.T) {
+	t.Parallel()
 	const task = "first-task"
 	base := map[string]any{
 		"schema": readinessContractSchema, "task": task,
@@ -142,16 +143,16 @@ func TestTaskReadinessContractMustPinTheTaskItCertifies(t *testing.T) {
 			root := "readiness/" + DeepSWECommit + "/" + task + "/"
 			checkout := t.TempDir()
 			writeAuditCatalogFixture(t, checkout, task)
-			installReadinessTestBoundaries(t, fstest.MapFS{
+			r := taskReadiness{contracts: fstest.MapFS{
 				root + "contract.json": {Data: data},
 				root + "check.sh":      {Data: []byte("#!/bin/bash\ncheck-tools\n")},
-			}, func(context.Context, ...string) ([]byte, error) { return nil, nil })
+			}}
 
 			// The contract is what pins the exact image digest a paid run
 			// executes against. A contract that describes a different task,
 			// image, or an unpinned digest would certify something other than
 			// what the campaign actually runs.
-			if _, err := loadTaskReadiness(BenchmarkSourceDeepSWE, checkout, task); err == nil ||
+			if _, err := r.load(BenchmarkSourceDeepSWE, checkout, task); err == nil ||
 				!strings.Contains(err.Error(), test.wanted) {
 				t.Fatalf("%s contract error = %v", test.name, err)
 			}
@@ -161,11 +162,10 @@ func TestTaskReadinessContractMustPinTheTaskItCertifies(t *testing.T) {
 	t.Run("no contract at all", func(t *testing.T) {
 		checkout := t.TempDir()
 		writeAuditCatalogFixture(t, checkout, task)
-		installReadinessTestBoundaries(t, fstest.MapFS{},
-			func(context.Context, ...string) ([]byte, error) { return nil, nil })
+		r := taskReadiness{contracts: fstest.MapFS{}}
 		// Certification is mandatory, so an uncontracted task must fail rather
 		// than fall back to running an unverified environment.
-		if _, err := loadTaskReadiness(BenchmarkSourceDeepSWE, checkout, task); err == nil ||
+		if _, err := r.load(BenchmarkSourceDeepSWE, checkout, task); err == nil ||
 			!strings.Contains(err.Error(), "no mandatory environment readiness contract") {
 			t.Fatalf("uncontracted task error = %v", err)
 		}
@@ -173,22 +173,22 @@ func TestTaskReadinessContractMustPinTheTaskItCertifies(t *testing.T) {
 }
 
 func TestCertifiedTaskEnvironmentIsNotReCertifiedForTheSameContract(t *testing.T) {
+	t.Parallel()
 	const task = "first-task"
 	repository, checkout := t.TempDir(), t.TempDir()
 	writeAuditCatalogFixture(t, checkout, task)
 	runs := 0
-	installReadinessTestBoundaries(t, auditContractsFixture(task),
-		func(context.Context, ...string) ([]byte, error) {
-			runs++
-			return nil, nil
-		})
+	r := taskReadiness{contracts: auditContractsFixture(task), runDocker: func(context.Context, ...string) ([]byte, error) {
+		runs++
+		return nil, nil
+	}}
 	checksum := strings.Repeat("1", 64)
 
-	first, err := certifyTaskEnvironment(context.Background(), repository, benchmarkTarget{}, checkout, task, checksum)
+	first, err := r.certify(context.Background(), repository, benchmarkTarget{}, checkout, task, checksum)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := certifyTaskEnvironment(context.Background(), repository, benchmarkTarget{}, checkout, task, checksum)
+	second, err := r.certify(context.Background(), repository, benchmarkTarget{}, checkout, task, checksum)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestCertifiedTaskEnvironmentIsNotReCertifiedForTheSameContract(t *testing.T
 
 	// A different task tree is a different environment claim, so the identity
 	// must change and the check must run again.
-	other, err := certifyTaskEnvironment(context.Background(), repository, benchmarkTarget{}, checkout, task, strings.Repeat("2", 64))
+	other, err := r.certify(context.Background(), repository, benchmarkTarget{}, checkout, task, strings.Repeat("2", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,15 +211,15 @@ func TestCertifiedTaskEnvironmentIsNotReCertifiedForTheSameContract(t *testing.T
 }
 
 func TestUncertifiableTaskEnvironmentFailsBeforeProviderExecution(t *testing.T) {
+	t.Parallel()
 	const task = "first-task"
 	repository, checkout := t.TempDir(), t.TempDir()
 	writeAuditCatalogFixture(t, checkout, task)
-	installReadinessTestBoundaries(t, auditContractsFixture(task),
-		func(context.Context, ...string) ([]byte, error) {
-			return []byte("bash: node: command not found"), errors.New("exit status 127")
-		})
+	r := taskReadiness{contracts: auditContractsFixture(task), runDocker: func(context.Context, ...string) ([]byte, error) {
+		return []byte("bash: node: command not found"), errors.New("exit status 127")
+	}}
 
-	_, err := certifyTaskEnvironment(context.Background(), repository, benchmarkTarget{}, checkout, task, strings.Repeat("1", 64))
+	_, err := r.certify(context.Background(), repository, benchmarkTarget{}, checkout, task, strings.Repeat("1", 64))
 	if err == nil || !strings.Contains(err.Error(), "readiness failed before provider execution") {
 		t.Fatalf("unready environment error = %v", err)
 	}
@@ -230,7 +230,7 @@ func TestUncertifiableTaskEnvironmentFailsBeforeProviderExecution(t *testing.T) 
 		t.Fatalf("failed certification wrote %d receipts", len(entries))
 	}
 
-	if _, err := certifyTaskEnvironment(context.Background(), repository, benchmarkTarget{}, checkout, task, "short"); err == nil ||
+	if _, err := r.certify(context.Background(), repository, benchmarkTarget{}, checkout, task, "short"); err == nil ||
 		!strings.Contains(err.Error(), "no valid task checksum") {
 		t.Fatalf("unchecksummed certification error = %v", err)
 	}

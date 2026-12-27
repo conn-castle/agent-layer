@@ -219,8 +219,8 @@ func preflightDiskForImages(ctx context.Context, taskCount, imageCount int) erro
 	return nil
 }
 
-func taskReadinessAlreadyCertified(repoRoot string, target benchmarkTarget, checkout, task, checksum string) (bool, error) {
-	readiness, err := loadTaskReadiness(target.source, checkout, task)
+func (r taskReadiness) alreadyCertified(repoRoot string, target benchmarkTarget, checkout, task, checksum string) (bool, error) {
+	readiness, err := r.load(target.source, checkout, task)
 	if err != nil {
 		return false, err
 	}

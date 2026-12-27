@@ -33,17 +33,15 @@ var (
 	preflightTreatmentRuntime = func(ctx context.Context, request ExecutionRequest) error {
 		return (PierExecutor{}).Preflight(ctx, request)
 	}
-	validateBenchmarkAuthentication  = validateAuthentication
-	ensurePinnedBenchmarkCheckout    = ensurePinnedCheckout
-	preflightTaskStartups            = validatePlanTaskStartups
-	certifyBenchmarkTaskEnvironments = certifyPlanTaskEnvironmentsWithCleanup
-	prepareBenchmarkTaskSet          = prepareBenchmarkTasks
-	verifyBenchmarkPier              = verifyPinnedPier
-	runBenchmarkDockerCommand        = runDockerCommand
-	readAntigravitySystemCredential  = readSystemAntigravityOAuthCredential
-	antigravityKeyringCommand        = exec.CommandContext
-	authenticationPreflightTimeout   = 15 * time.Second
-	benchmarkHostOS                  = runtime.GOOS
+	validateBenchmarkAuthentication = validateAuthentication
+	ensurePinnedBenchmarkCheckout   = ensurePinnedCheckout
+	prepareBenchmarkTaskSet         = defaultReadiness().prepareBenchmarkTasks
+	verifyBenchmarkPier             = verifyPinnedPier
+	runBenchmarkDockerCommand       = runDockerCommand
+	readAntigravitySystemCredential = readSystemAntigravityOAuthCredential
+	antigravityKeyringCommand       = exec.CommandContext
+	authenticationPreflightTimeout  = 15 * time.Second
+	benchmarkHostOS                 = runtime.GOOS
 )
 
 const (

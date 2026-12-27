@@ -70,9 +70,11 @@ one`,
 	}
 }
 
+const embeddedReadinessImage = "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh71gkadwafw4ry4r6g37era0182qpms-v1.1"
+
 func TestPrepareTaskStartupUsesPinnedVerifierAsSingleSource(t *testing.T) {
 	checkout := t.TempDir()
-	task := "expr-try-catch-errors"
+	task := testReadinessTask
 	verifier := `#!/bin/bash
 # --- Service startup ---
 custom-dependency --listen 127.0.0.1:4321 &
@@ -80,9 +82,9 @@ until custom-ready; do sleep 1; done
 # --- Tests ---
 hidden-test-command
 `
-	writeReadinessTaskFixture(t, checkout, task, "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh71gkadwafw4ry4r6g37era0182qpms-v1.1", verifier)
+	writeReadinessTaskFixture(t, checkout, task, embeddedReadinessImage, verifier)
 	stage := t.TempDir()
-	arguments, err := prepareTaskStartup(checkout, task, stage)
+	arguments, err := defaultReadiness().prepareTaskStartup(checkout, task, stage)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,10 +210,10 @@ go test -json ./other/... | grep -v '"Action":"build-' | tee -a "$RUN_LOG"
 
 func TestPrepareTaskStartupAlwaysCertifiesTaskWithoutExposingVerifier(t *testing.T) {
 	checkout := t.TempDir()
-	task := "expr-try-catch-errors"
-	writeReadinessTaskFixture(t, checkout, task, "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh71gkadwafw4ry4r6g37era0182qpms-v1.1", "#!/bin/bash\nhidden-verifier-command\n")
+	task := testReadinessTask
+	writeReadinessTaskFixture(t, checkout, task, embeddedReadinessImage, "#!/bin/bash\nhidden-verifier-command\n")
 	stage := t.TempDir()
-	arguments, err := prepareTaskStartup(checkout, task, stage)
+	arguments, err := defaultReadiness().prepareTaskStartup(checkout, task, stage)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +240,7 @@ func TestValidatePlanTaskStartupsChecksEveryTaskWithoutExecuting(t *testing.T) {
 		t.Helper()
 		writeReadinessTaskFixture(t, checkout, task, image, body)
 	}
-	writeVerifier("expr-try-catch-errors", "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh71gkadwafw4ry4r6g37era0182qpms-v1.1", `# --- Service startup ---
+	writeVerifier(testReadinessTask, embeddedReadinessImage, `# --- Service startup ---
 touch `+marker+`
 # --- Tests ---
 run-tests
@@ -247,8 +249,8 @@ run-tests
 unterminated
 `)
 
-	err := validatePlanTaskStartups(BenchmarkSourceDeepSWE, checkout, []benchmarkPlanTask{
-		{ID: "expr-try-catch-errors"},
+	err := defaultReadiness().validatePlanTaskStartups(BenchmarkSourceDeepSWE, checkout, []benchmarkPlanTask{
+		{ID: testReadinessTask},
 		{ID: "testem-bail-on-test-failure"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "testem-bail-on-test-failure") {

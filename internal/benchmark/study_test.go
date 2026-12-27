@@ -279,40 +279,35 @@ func TestRunStudyRejectsMissingManifestBeforeProviderWork(t *testing.T) {
 }
 
 func TestPrepareBenchmarkTasksValidatesBeforeCertification(t *testing.T) {
+	t.Parallel()
 	repoRoot, checkout := t.TempDir(), t.TempDir()
 	writeAuditCatalogFixture(t, checkout, "first-task", "second-task")
-	installAuditCheckout(t, checkout)
-	installReadinessTestBoundaries(t, auditContractsFixture("first-task", "second-task"), func(context.Context, ...string) ([]byte, error) {
+	certifications := 0
+	r := readinessForCheckout(checkout, auditContractsFixture("first-task", "second-task"), func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == commandRun {
+			certifications++
+		}
 		return nil, nil
 	})
 
-	originalCertify := certifyBenchmarkTaskEnvironments
-	certifications := 0
-	certifyBenchmarkTaskEnvironments = func(_ context.Context, gotRoot string, _ benchmarkTarget, gotCheckout string, tasks []benchmarkPlanTask, checksums map[string]string) (map[string]string, error) {
-		certifications++
-		if gotRoot != repoRoot || gotCheckout != checkout || len(tasks) != 2 || len(checksums["first-task"]) != 64 || len(checksums["second-task"]) != 64 {
-			return nil, fmt.Errorf("unexpected certification boundary: root=%q checkout=%q tasks=%#v checksums=%#v", gotRoot, gotCheckout, tasks, checksums)
-		}
-		return map[string]string{"first-task": "env-1", "second-task": "env-2"}, nil
-	}
-	t.Cleanup(func() { certifyBenchmarkTaskEnvironments = originalCertify })
-
 	tasks := []benchmarkPlanTask{{ID: "first-task", RepetitionsPerArm: 1}, {ID: "second-task", RepetitionsPerArm: 1}}
-	checksums, environments, err := prepareBenchmarkTasks(context.Background(), repoRoot, benchmarkTarget{}, tasks)
+	checksums, environments, err := r.prepareBenchmarkTasks(context.Background(), repoRoot, benchmarkTarget{}, tasks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if certifications != 1 || len(checksums) != 2 || environments["first-task"] != "env-1" || environments["second-task"] != "env-2" {
+	if certifications != 2 || len(checksums["first-task"]) != 64 || len(checksums["second-task"]) != 64 ||
+		environments["first-task"] == "" || environments["second-task"] == "" {
 		t.Fatalf("checksums=%#v environments=%#v certifications=%d", checksums, environments, certifications)
 	}
 
+	certifications = 0
 	if err := os.Remove(filepath.Join(checkout, "tasks", "second-task", taskInstructionFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := prepareBenchmarkTasks(context.Background(), repoRoot, benchmarkTarget{}, tasks); err == nil || !strings.Contains(err.Error(), "selected benchmark tasks failed static validation") || !strings.Contains(err.Error(), taskInstructionFile) {
+	if _, _, err := r.prepareBenchmarkTasks(context.Background(), t.TempDir(), benchmarkTarget{}, tasks); err == nil || !strings.Contains(err.Error(), "selected benchmark tasks failed static validation") || !strings.Contains(err.Error(), taskInstructionFile) {
 		t.Fatalf("invalid task-tree error=%v", err)
 	}
-	if certifications != 1 {
+	if certifications != 0 {
 		t.Fatalf("invalid task tree reached certification %d times", certifications)
 	}
 }

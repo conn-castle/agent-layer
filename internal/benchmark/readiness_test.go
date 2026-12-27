@@ -66,27 +66,16 @@ func readinessOverlayTestFS() fs.FS {
 	}
 }
 
-func installReadinessTestBoundaries(t *testing.T, contractFS fs.FS, run func(context.Context, ...string) ([]byte, error)) {
-	t.Helper()
-	originalFS := readinessContracts
-	originalRun := runTaskReadinessCommand
-	readinessContracts = contractFS
-	runTaskReadinessCommand = run
-	t.Cleanup(func() {
-		readinessContracts = originalFS
-		runTaskReadinessCommand = originalRun
-	})
-}
-
 func TestTaskReadinessRejectsMissingContractBeforeDockerOrProviderWork(t *testing.T) {
+	t.Parallel()
 	runs := 0
-	installReadinessTestBoundaries(t, fstest.MapFS{}, func(context.Context, ...string) ([]byte, error) {
+	r := taskReadiness{contracts: fstest.MapFS{}, runDocker: func(context.Context, ...string) ([]byte, error) {
 		runs++
 		return nil, nil
-	})
+	}}
 	checkout := t.TempDir()
 	writeReadinessTaskFixture(t, checkout, "missing-task", testReadinessImage, "#!/bin/bash\nhidden-tests\n")
-	_, err := certifyTaskEnvironment(context.Background(), t.TempDir(), benchmarkTarget{}, checkout, "missing-task", strings.Repeat("1", 64))
+	_, err := r.certify(context.Background(), t.TempDir(), benchmarkTarget{}, checkout, "missing-task", strings.Repeat("1", 64))
 	if err == nil || !strings.Contains(err.Error(), "no mandatory environment readiness contract") {
 		t.Fatalf("missing readiness contract error = %v", err)
 	}
@@ -119,48 +108,59 @@ func TestTaskDockerImageDefinitionFailsExplicitly(t *testing.T) {
 }
 
 func TestTaskReadinessFailureIsHarnessFailureBeforeProviderWork(t *testing.T) {
-	installReadinessTestBoundaries(t, readinessTestFS("#!/bin/bash\nexit 19\n"), func(context.Context, ...string) ([]byte, error) {
-		return []byte("firefox is unavailable"), errors.New("exit status 19")
-	})
-	checkout := t.TempDir()
-	writeReadinessTaskFixture(t, checkout, testReadinessTask, testReadinessImage, "#!/bin/bash\nhidden-tests\n")
-	_, err := certifyTaskEnvironment(context.Background(), t.TempDir(), benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64))
-	if err == nil || !strings.Contains(err.Error(), "environment readiness failed before provider execution") ||
-		!strings.Contains(err.Error(), "firefox is unavailable") {
-		t.Fatalf("readiness failure = %v", err)
+	for _, test := range []struct{ task, diagnostic string }{
+		{"browser-task", "firefox is unavailable"},
+		{"server-task", "node is unavailable"},
+	} {
+		t.Run(test.task, func(t *testing.T) {
+			checkout := t.TempDir()
+			writeAuditCatalogFixture(t, checkout, test.task)
+			r := readinessForCheckout(checkout, auditContractsFixture(test.task), func(context.Context, ...string) ([]byte, error) {
+				return []byte(test.diagnostic), errors.New("exit status 19")
+			})
+			// Both fixtures must be live before either audit starts.
+			t.Parallel()
+			outcome, err := r.checkAllTaskReadiness(t.Context(), ReadinessAuditOptions{RepoRoot: t.TempDir(), TaskConcurrency: 1})
+			if err != nil || outcome.Failed != 1 || outcome.Tasks[0].Task != test.task ||
+				!strings.Contains(outcome.Tasks[0].Error, "environment readiness failed before provider execution") ||
+				!strings.Contains(outcome.Tasks[0].Error, test.diagnostic) {
+				t.Fatalf("readiness failure = %+v, err = %v", outcome, err)
+			}
+		})
 	}
 }
 
 func TestTaskReadinessCertificationReuseAndInvalidation(t *testing.T) {
+	t.Parallel()
 	runs := 0
-	installReadinessTestBoundaries(t, readinessTestFS("#!/bin/bash\ntrue\n"), func(_ context.Context, arguments ...string) ([]byte, error) {
+	r := taskReadiness{contracts: readinessTestFS("#!/bin/bash\ntrue\n"), runDocker: func(_ context.Context, arguments ...string) ([]byte, error) {
 		runs++
 		joined := strings.Join(arguments, " ")
 		if !strings.Contains(joined, testReadinessImage+"@"+testReadinessDigest) || !strings.Contains(joined, "--network none") {
 			t.Fatalf("readiness Docker arguments = %#v", arguments)
 		}
 		return nil, nil
-	})
+	}}
 	repoRoot := t.TempDir()
 	checkout := t.TempDir()
 	writeReadinessTaskFixture(t, checkout, testReadinessTask, testReadinessImage, "#!/bin/bash\nhidden-tests\n")
 
 	for range 2 {
-		if _, err := certifyTaskEnvironment(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64)); err != nil {
+		if _, err := r.certify(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if runs != 1 {
 		t.Fatalf("identical certification ran %d times, want 1", runs)
 	}
-	if _, err := certifyTaskEnvironment(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("2", 64)); err != nil {
+	if _, err := r.certify(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("2", 64)); err != nil {
 		t.Fatal(err)
 	}
 	if runs != 2 {
 		t.Fatalf("task checksum change ran %d certifications, want 2", runs)
 	}
-	readinessContracts = readinessTestFS("#!/bin/bash\necho changed\n")
-	if _, err := certifyTaskEnvironment(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("2", 64)); err != nil {
+	r.contracts = readinessTestFS("#!/bin/bash\necho changed\n")
+	if _, err := r.certify(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("2", 64)); err != nil {
 		t.Fatal(err)
 	}
 	if runs != 3 {
@@ -169,10 +169,11 @@ func TestTaskReadinessCertificationReuseAndInvalidation(t *testing.T) {
 }
 
 func TestPlanTaskCertificationReturnsOnlyCompleteEnvironmentSet(t *testing.T) {
+	t.Parallel()
 	repoRoot, checkout := t.TempDir(), t.TempDir()
 	writeAuditCatalogFixture(t, checkout, "first-task", "second-task")
 	runs, imageRemovals := 0, 0
-	installReadinessTestBoundaries(t, auditContractsFixture("first-task", "second-task"), func(_ context.Context, arguments ...string) ([]byte, error) {
+	r := taskReadiness{contracts: auditContractsFixture("first-task", "second-task"), runDocker: func(_ context.Context, arguments ...string) ([]byte, error) {
 		if len(arguments) > 0 && arguments[0] == dockerImageResource {
 			if len(arguments) > 1 && arguments[1] == "rm" {
 				imageRemovals++
@@ -184,32 +185,32 @@ func TestPlanTaskCertificationReturnsOnlyCompleteEnvironmentSet(t *testing.T) {
 			t.Fatalf("unexpected readiness command: %#v", arguments)
 		}
 		return nil, nil
-	})
+	}}
 	tasks := []benchmarkPlanTask{{ID: "first-task", RepetitionsPerArm: 1}, {ID: "second-task", RepetitionsPerArm: 1}}
 	checksums := map[string]string{"first-task": strings.Repeat("1", 64), "second-task": strings.Repeat("2", 64)}
 
-	identities, err := certifyPlanTaskEnvironmentsWithCleanup(context.Background(), repoRoot, benchmarkTarget{}, checkout, tasks, checksums)
+	identities, err := r.certifyPlan(context.Background(), repoRoot, benchmarkTarget{}, checkout, tasks, checksums)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(identities) != 2 || identities["first-task"] == "" || identities["second-task"] == "" || runs != 2 || imageRemovals != 2 {
 		t.Fatalf("identities=%#v readiness runs=%d image removals=%d", identities, runs, imageRemovals)
 	}
-	if _, err := certifyPlanTaskEnvironmentsWithCleanup(withTaskCertificationRetention(context.Background(), false, nil), repoRoot, benchmarkTarget{}, checkout, tasks, checksums); err != nil {
+	if _, err := r.certifyPlan(withTaskCertificationRetention(context.Background(), false, nil), repoRoot, benchmarkTarget{}, checkout, tasks, checksums); err != nil {
 		t.Fatal(err)
 	}
 	if imageRemovals != 2 {
 		t.Fatalf("retained certification still removed images: imageRemovals=%d", imageRemovals)
 	}
 	// Already-certified unselected task is NOT wiped in filtered retain mode.
-	if _, err := certifyPlanTaskEnvironmentsWithCleanup(withTaskCertificationRetention(context.Background(), false, []string{"first-task"}), repoRoot, benchmarkTarget{}, checkout, tasks, checksums); err != nil {
+	if _, err := r.certifyPlan(withTaskCertificationRetention(context.Background(), false, []string{"first-task"}), repoRoot, benchmarkTarget{}, checkout, tasks, checksums); err != nil {
 		t.Fatal(err)
 	}
 	if imageRemovals != 2 {
 		t.Fatalf("cached unselected task was wiped in filtered retain mode: imageRemovals=%d", imageRemovals)
 	}
 	// Uncertified unselected task IS reclaimed in filtered retain mode (distinct base).
-	if _, err := certifyPlanTaskEnvironmentsWithCleanup(withTaskCertificationRetention(context.Background(), false, []string{"first-task"}), t.TempDir(), benchmarkTarget{}, checkout, tasks, checksums); err != nil {
+	if _, err := r.certifyPlan(withTaskCertificationRetention(context.Background(), false, []string{"first-task"}), t.TempDir(), benchmarkTarget{}, checkout, tasks, checksums); err != nil {
 		t.Fatal(err)
 	}
 	if imageRemovals != 3 {
@@ -225,16 +226,16 @@ func TestPlanTaskCertificationReturnsOnlyCompleteEnvironmentSet(t *testing.T) {
 		Data: []byte(`{"schema":"deepswe-task-readiness-v1","task":"second-task","image":"` + sharedImage + `","image_digest":"` + testReadinessDigest + `","check":"check.sh"}`),
 	}
 	sharedFS["readiness/"+DeepSWECommit+"/second-task/check.sh"] = &fstest.MapFile{Data: []byte("#!/bin/bash\ntrue\n")}
-	readinessContracts = sharedFS
-	if _, err := certifyPlanTaskEnvironmentsWithCleanup(withTaskCertificationRetention(context.Background(), false, []string{"first-task"}), t.TempDir(), benchmarkTarget{}, sharedCheckout, tasks, checksums); err != nil {
+	r.contracts = sharedFS
+	if _, err := r.certifyPlan(withTaskCertificationRetention(context.Background(), false, []string{"first-task"}), t.TempDir(), benchmarkTarget{}, sharedCheckout, tasks, checksums); err != nil {
 		t.Fatal(err)
 	}
 	if imageRemovals != 3 {
 		t.Fatalf("shared base image with selected task was removed: imageRemovals=%d, want 3", imageRemovals)
 	}
 
-	readinessContracts = fstest.MapFS{}
-	if _, err := certifyPlanTaskEnvironmentsWithCleanup(context.Background(), repoRoot, benchmarkTarget{}, checkout, tasks, checksums); err == nil ||
+	r.contracts = fstest.MapFS{}
+	if _, err := r.certifyPlan(context.Background(), repoRoot, benchmarkTarget{}, checkout, tasks, checksums); err == nil ||
 		!strings.Contains(err.Error(), "selected benchmark tasks failed readiness certification") ||
 		!strings.Contains(err.Error(), "first-task") || !strings.Contains(err.Error(), "second-task") {
 		t.Fatalf("partial certification error=%v", err)
@@ -242,11 +243,12 @@ func TestPlanTaskCertificationReturnsOnlyCompleteEnvironmentSet(t *testing.T) {
 }
 
 func TestQuillReadinessChecksDisplayDependencies(t *testing.T) {
+	t.Parallel()
 	const task = "quill-shared-toolbar-focus"
 	const image = "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh73sgee6751fmh72hwwctyscx832frj-v1.1"
 	checkout := t.TempDir()
 	writeReadinessTaskFixture(t, checkout, task, image, "#!/bin/bash\n")
-	readiness, err := loadTaskReadiness(BenchmarkSourceDeepSWE, checkout, task)
+	readiness, err := defaultReadiness().load(BenchmarkSourceDeepSWE, checkout, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,6 +260,7 @@ func TestQuillReadinessChecksDisplayDependencies(t *testing.T) {
 }
 
 func TestTaskReadinessOverlayBuildsAndRunsIdenticallyThroughPier(t *testing.T) {
+	t.Parallel()
 	builds := 0
 	readinessRuns := 0
 	failReadiness := false
@@ -266,7 +269,7 @@ func TestTaskReadinessOverlayBuildsAndRunsIdenticallyThroughPier(t *testing.T) {
 		"sha256:" + strings.Repeat("c", 64),
 		"sha256:" + strings.Repeat("d", 64),
 	}
-	installReadinessTestBoundaries(t, readinessOverlayTestFS(), func(_ context.Context, arguments ...string) ([]byte, error) {
+	r := taskReadiness{contracts: readinessOverlayTestFS(), runDocker: func(_ context.Context, arguments ...string) ([]byte, error) {
 		switch arguments[0] {
 		case "image":
 			t.Fatalf("mutable overlay tag was trusted: %#v", arguments)
@@ -299,15 +302,15 @@ func TestTaskReadinessOverlayBuildsAndRunsIdenticallyThroughPier(t *testing.T) {
 			t.Fatalf("unexpected Docker command %#v", arguments)
 			return nil, nil
 		}
-	})
+	}}
 	repoRoot := t.TempDir()
 	checkout := t.TempDir()
 	writeReadinessTaskFixture(t, checkout, testReadinessTask, testReadinessImage, "#!/bin/bash\nhidden-tests\n")
-	identity, err := certifyTaskEnvironment(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64))
+	identity, err := r.certify(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
-	reusedIdentity, err := certifyTaskEnvironment(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64))
+	reusedIdentity, err := r.certify(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +318,7 @@ func TestTaskReadinessOverlayBuildsAndRunsIdenticallyThroughPier(t *testing.T) {
 		t.Fatalf("overlay certification reuse identity=%q builds=%d readiness runs=%d", reusedIdentity, builds, readinessRuns)
 	}
 	failReadiness = true
-	if _, err := certifyTaskEnvironment(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64)); err == nil ||
+	if _, err := r.certify(context.Background(), repoRoot, benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64)); err == nil ||
 		!strings.Contains(err.Error(), "rebuilt overlay is unusable") {
 		t.Fatalf("rebuilt overlay readiness error = %v", err)
 	}
@@ -330,7 +333,7 @@ func TestTaskReadinessOverlayBuildsAndRunsIdenticallyThroughPier(t *testing.T) {
 		strings.Contains(receipt.PinnedImage, strings.TrimPrefix(buildImageIDs[0], "sha256:")) {
 		t.Fatalf("certified overlay identity follows Docker build metadata: %#v", receipt)
 	}
-	arguments, err := prepareTaskStartup(checkout, testReadinessTask, t.TempDir())
+	arguments, err := r.prepareTaskStartup(checkout, testReadinessTask, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,6 +344,7 @@ func TestTaskReadinessOverlayBuildsAndRunsIdenticallyThroughPier(t *testing.T) {
 }
 
 func TestTaskReadinessOverlayRequiresDockerBuildIdentity(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		imageID  string
@@ -353,7 +357,7 @@ func TestTaskReadinessOverlayRequiresDockerBuildIdentity(t *testing.T) {
 		{name: "non-hex iid", imageID: "sha256:" + strings.Repeat("z", 64), want: "invalid immutable identity"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			installReadinessTestBoundaries(t, readinessOverlayTestFS(), func(_ context.Context, arguments ...string) ([]byte, error) {
+			r := taskReadiness{contracts: readinessOverlayTestFS(), runDocker: func(_ context.Context, arguments ...string) ([]byte, error) {
 				if len(arguments) == 0 || arguments[0] != "build" {
 					t.Fatalf("unexpected Docker command: %#v", arguments)
 				}
@@ -367,10 +371,10 @@ func TestTaskReadinessOverlayRequiresDockerBuildIdentity(t *testing.T) {
 					}
 				}
 				return []byte("build diagnostics"), test.buildErr
-			})
+			}}
 			checkout := t.TempDir()
 			writeReadinessTaskFixture(t, checkout, testReadinessTask, testReadinessImage, "#!/bin/bash\nhidden-tests\n")
-			if _, err := certifyTaskEnvironment(context.Background(), t.TempDir(), benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64)); err == nil || !strings.Contains(err.Error(), test.want) {
+			if _, err := r.certify(context.Background(), t.TempDir(), benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64)); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("overlay identity error=%v, want %q", err, test.want)
 			}
 		})
@@ -378,14 +382,15 @@ func TestTaskReadinessOverlayRequiresDockerBuildIdentity(t *testing.T) {
 }
 
 func TestTaskReadinessImageMustMatchPinnedTaskDefinition(t *testing.T) {
+	t.Parallel()
 	runs := 0
-	installReadinessTestBoundaries(t, readinessTestFS("#!/bin/bash\ntrue\n"), func(context.Context, ...string) ([]byte, error) {
+	r := taskReadiness{contracts: readinessTestFS("#!/bin/bash\ntrue\n"), runDocker: func(context.Context, ...string) ([]byte, error) {
 		runs++
 		return nil, nil
-	})
+	}}
 	checkout := t.TempDir()
 	writeReadinessTaskFixture(t, checkout, testReadinessTask, "registry.example/changed:v2", "#!/bin/bash\nhidden-tests\n")
-	_, err := certifyTaskEnvironment(context.Background(), t.TempDir(), benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64))
+	_, err := r.certify(context.Background(), t.TempDir(), benchmarkTarget{}, checkout, testReadinessTask, strings.Repeat("1", 64))
 	if err == nil || !strings.Contains(err.Error(), "does not match task.toml") {
 		t.Fatalf("image drift error = %v", err)
 	}
@@ -395,16 +400,15 @@ func TestTaskReadinessImageMustMatchPinnedTaskDefinition(t *testing.T) {
 }
 
 func TestTaskReadinessPierArgumentsAreIdenticalAcrossArms(t *testing.T) {
-	installReadinessTestBoundaries(t, readinessTestFS("#!/bin/bash\ncheck-runtime\n"), func(context.Context, ...string) ([]byte, error) {
-		return nil, nil
-	})
+	t.Parallel()
+	r := taskReadiness{contracts: readinessTestFS("#!/bin/bash\ncheck-runtime\n")}
 	checkout := t.TempDir()
 	writeReadinessTaskFixture(t, checkout, testReadinessTask, testReadinessImage, "#!/bin/bash\nrun-hidden-tests\n")
-	baseline, err := prepareTaskStartup(checkout, testReadinessTask, t.TempDir())
+	baseline, err := r.prepareTaskStartup(checkout, testReadinessTask, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	treatment, err := prepareTaskStartup(checkout, testReadinessTask, t.TempDir())
+	treatment, err := r.prepareTaskStartup(checkout, testReadinessTask, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

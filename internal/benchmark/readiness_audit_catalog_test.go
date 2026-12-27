@@ -66,14 +66,14 @@ func auditContractsFixture(tasks ...string) fs.FS {
 func TestVersionPinnedAptOverlaysUseImmutableSnapshots(t *testing.T) {
 	root := "readiness/" + DeepSWECommit
 	var pinnedOverlays int
-	err := fs.WalkDir(readinessContracts, root, func(path string, entry fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(embeddedReadinessContracts, root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.IsDir() || entry.Name() != "agent.Dockerfile" {
 			return nil
 		}
-		data, err := fs.ReadFile(readinessContracts, path)
+		data, err := fs.ReadFile(embeddedReadinessContracts, path)
 		if err != nil {
 			return err
 		}
@@ -104,27 +104,26 @@ func TestVersionPinnedAptOverlaysUseImmutableSnapshots(t *testing.T) {
 	}
 }
 
-// installAuditCheckout points the audit at a fixture checkout instead of
-// cloning the pinned DeepSWE repository.
-func installAuditCheckout(t *testing.T, checkout string) {
-	t.Helper()
-	original := ensurePinnedBenchmarkCheckout
-	ensurePinnedBenchmarkCheckout = func(context.Context, string) (string, error) { return checkout, nil }
-	t.Cleanup(func() { ensurePinnedBenchmarkCheckout = original })
+func readinessForCheckout(checkout string, contracts fs.FS, run func(context.Context, ...string) ([]byte, error)) taskReadiness {
+	return taskReadiness{
+		contracts:      contracts,
+		runDocker:      run,
+		ensureTaskRoot: func(context.Context, string, string, string) (string, error) { return checkout, nil },
+	}
 }
 
 func TestReadinessAuditCertifiesEveryTaskInThePinnedCatalog(t *testing.T) {
+	t.Parallel()
 	repository, checkout := t.TempDir(), t.TempDir()
 	writeAuditCatalogFixture(t, checkout, "first-task", "second-task")
-	installAuditCheckout(t, checkout)
 	var readinessRuns int
-	installReadinessTestBoundaries(t, auditContractsFixture("first-task", "second-task"),
+	r := readinessForCheckout(checkout, auditContractsFixture("first-task", "second-task"),
 		func(context.Context, ...string) ([]byte, error) {
 			readinessRuns++
 			return nil, nil
 		})
 
-	outcome, err := CheckAllTaskReadiness(context.Background(), ReadinessAuditOptions{
+	outcome, err := r.checkAllTaskReadiness(context.Background(), ReadinessAuditOptions{
 		RepoRoot: repository, TaskConcurrency: 1,
 	})
 	if err != nil {
@@ -152,20 +151,20 @@ func TestReadinessAuditCertifiesEveryTaskInThePinnedCatalog(t *testing.T) {
 }
 
 func TestReadinessAuditReportsStaticFailuresBeforeAnyDockerWork(t *testing.T) {
+	t.Parallel()
 	repository, checkout := t.TempDir(), t.TempDir()
 	writeAuditCatalogFixture(t, checkout, "first-task", "second-task")
 	if err := os.Remove(filepath.Join(checkout, "tasks", "second-task", taskInstructionFile)); err != nil {
 		t.Fatal(err)
 	}
-	installAuditCheckout(t, checkout)
 	var readinessRuns int
-	installReadinessTestBoundaries(t, auditContractsFixture("first-task", "second-task"),
+	r := readinessForCheckout(checkout, auditContractsFixture("first-task", "second-task"),
 		func(context.Context, ...string) ([]byte, error) {
 			readinessRuns++
 			return nil, nil
 		})
 
-	outcome, err := CheckAllTaskReadiness(context.Background(), ReadinessAuditOptions{
+	outcome, err := r.checkAllTaskReadiness(context.Background(), ReadinessAuditOptions{
 		RepoRoot: repository, TaskConcurrency: 2,
 	})
 	if err != nil {
@@ -189,11 +188,11 @@ func TestReadinessAuditReportsStaticFailuresBeforeAnyDockerWork(t *testing.T) {
 }
 
 func TestReadinessAuditSeparatesTaskDefectsFromSharedInfrastructureFailures(t *testing.T) {
+	t.Parallel()
 	t.Run("task defect fails only that task", func(t *testing.T) {
 		repository, checkout := t.TempDir(), t.TempDir()
 		writeAuditCatalogFixture(t, checkout, "first-task", "second-task")
-		installAuditCheckout(t, checkout)
-		installReadinessTestBoundaries(t, auditContractsFixture("first-task", "second-task"),
+		r := readinessForCheckout(checkout, auditContractsFixture("first-task", "second-task"),
 			func(_ context.Context, arguments ...string) ([]byte, error) {
 				if strings.Contains(strings.Join(arguments, " "), auditTaskImage("first-task")) {
 					return []byte("missing required command: node"), errors.New("exit status 127")
@@ -201,7 +200,7 @@ func TestReadinessAuditSeparatesTaskDefectsFromSharedInfrastructureFailures(t *t
 				return nil, nil
 			})
 
-		outcome, err := CheckAllTaskReadiness(context.Background(), ReadinessAuditOptions{
+		outcome, err := r.checkAllTaskReadiness(context.Background(), ReadinessAuditOptions{
 			RepoRoot: repository, TaskConcurrency: 1,
 		})
 		if err != nil {
@@ -217,9 +216,8 @@ func TestReadinessAuditSeparatesTaskDefectsFromSharedInfrastructureFailures(t *t
 	t.Run("infrastructure failure blocks the remaining tasks", func(t *testing.T) {
 		repository, checkout := t.TempDir(), t.TempDir()
 		writeAuditCatalogFixture(t, checkout, "first-task", "second-task")
-		installAuditCheckout(t, checkout)
 		runs := 0
-		installReadinessTestBoundaries(t, auditContractsFixture("first-task", "second-task"),
+		r := readinessForCheckout(checkout, auditContractsFixture("first-task", "second-task"),
 			func(ctx context.Context, _ ...string) ([]byte, error) {
 				if err := ctx.Err(); err != nil {
 					return nil, fmt.Errorf("docker run interrupted: %w", err)
@@ -231,7 +229,7 @@ func TestReadinessAuditSeparatesTaskDefectsFromSharedInfrastructureFailures(t *t
 				return nil, nil
 			})
 
-		outcome, err := CheckAllTaskReadiness(context.Background(), ReadinessAuditOptions{
+		outcome, err := r.checkAllTaskReadiness(context.Background(), ReadinessAuditOptions{
 			RepoRoot: repository, TaskConcurrency: 1,
 		})
 		if err != nil {
@@ -252,6 +250,7 @@ func TestReadinessAuditSeparatesTaskDefectsFromSharedInfrastructureFailures(t *t
 }
 
 func TestReadinessAuditRejectsUnusableOptions(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		options ReadinessAuditOptions

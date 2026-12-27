@@ -963,9 +963,8 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 	writeParsedBareStudy(t, root, "luna:low")
 	tasks := []string{"first-task", "second-task"}
 	writeAuditCatalogFixture(t, checkout, tasks...)
-	installAuditCheckout(t, checkout)
 	overlayBuildSequence := 1
-	installReadinessTestBoundaries(t, studyOverlayContractsFixture(tasks...), func(_ context.Context, arguments ...string) ([]byte, error) {
+	r := readinessForCheckout(checkout, studyOverlayContractsFixture(tasks...), func(_ context.Context, arguments ...string) ([]byte, error) {
 		switch arguments[0] {
 		case "build":
 			for index, argument := range arguments {
@@ -999,11 +998,11 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 		dockerHostArchitecture = originalArchitecture
 	})
 
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true})
+	first, err := runStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{}, r.prepareBenchmarkTasks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true})
+	second, err := runStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{}, r.prepareBenchmarkTasks)
 	if err != nil {
 		t.Fatal(err)
 	}

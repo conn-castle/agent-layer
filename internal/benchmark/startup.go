@@ -139,8 +139,12 @@ func prepareSWERebenchStagedTask(checkout, task, expectedTaskChecksum, stage str
 }
 
 func prepareTaskExecution(source, checkout, task, expectedTaskChecksum, stage string) (tasksRoot, expectedPierChecksum string, arguments []string, err error) {
+	return defaultReadiness().prepareTaskExecution(source, checkout, task, expectedTaskChecksum, stage)
+}
+
+func (r taskReadiness) prepareTaskExecution(source, checkout, task, expectedTaskChecksum, stage string) (tasksRoot, expectedPierChecksum string, arguments []string, err error) {
 	if !isSWERebenchSource(source) {
-		args, startupErr := prepareTaskStartup(checkout, task, stage)
+		args, startupErr := r.prepareTaskStartup(checkout, task, stage)
 		if startupErr != nil {
 			return "", "", nil, startupErr
 		}
@@ -176,8 +180,8 @@ func prepareTaskExecution(source, checkout, task, expectedTaskChecksum, stage st
 // prepareTaskStartup materializes the mandatory task-owned readiness program
 // and any startup program shared with the selected task's verifier. It also
 // pins Pier to the readiness contract's immutable image identity.
-func prepareTaskStartup(checkout, task, stage string) ([]string, error) {
-	readiness, err := loadTaskReadiness(BenchmarkSourceDeepSWE, checkout, task)
+func (r taskReadiness) prepareTaskStartup(checkout, task, stage string) ([]string, error) {
+	readiness, err := r.load(BenchmarkSourceDeepSWE, checkout, task)
 	if err != nil {
 		return nil, err
 	}
@@ -308,10 +312,10 @@ func instrumentVerifierBuildEvidence(path string) error {
 
 // validatePlanTaskStartups parses every selected task's mandatory readiness
 // contract and optional startup definition without executing either program.
-func validatePlanTaskStartups(source, checkout string, tasks []benchmarkPlanTask) error {
+func (r taskReadiness) validatePlanTaskStartups(source, checkout string, tasks []benchmarkPlanTask) error {
 	var failures []error
 	for _, task := range tasks {
-		if _, err := loadTaskReadiness(source, checkout, task.ID); err != nil {
+		if _, err := r.load(source, checkout, task.ID); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", task.ID, err))
 			continue
 		}

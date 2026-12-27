@@ -11,11 +11,11 @@ import (
 )
 
 func TestReadinessAuditRemovesEachImageBeforeStartingTheNextTask(t *testing.T) {
+	t.Parallel()
 	repository, checkout := t.TempDir(), t.TempDir()
 	writeAuditCatalogFixture(t, checkout, "first-task", "second-task", "third-task")
-	installAuditCheckout(t, checkout)
 	var events []string
-	installReadinessTestBoundaries(t, auditContractsFixture("first-task", "second-task", "third-task"),
+	r := readinessForCheckout(checkout, auditContractsFixture("first-task", "second-task", "third-task"),
 		func(_ context.Context, arguments ...string) ([]byte, error) {
 			switch {
 			case len(arguments) > 2 && arguments[0] == commandRun:
@@ -30,7 +30,7 @@ func TestReadinessAuditRemovesEachImageBeforeStartingTheNextTask(t *testing.T) {
 			return nil, nil
 		})
 
-	outcome, err := CheckAllTaskReadiness(context.Background(), ReadinessAuditOptions{
+	outcome, err := r.checkAllTaskReadiness(context.Background(), ReadinessAuditOptions{
 		RepoRoot: repository, TaskConcurrency: 1, RemoveTaskImages: true,
 	})
 	if err != nil {
@@ -53,9 +53,10 @@ func TestReadinessAuditRemovesEachImageBeforeStartingTheNextTask(t *testing.T) {
 }
 
 func TestReadinessAuditReportsCleanupFailureImmediately(t *testing.T) {
+	t.Parallel()
 	checkout := t.TempDir()
 	writeAuditCatalogFixture(t, checkout, "first-task", "second-task")
-	installReadinessTestBoundaries(t, auditContractsFixture("first-task", "second-task"),
+	r := readinessForCheckout(checkout, auditContractsFixture("first-task", "second-task"),
 		func(_ context.Context, arguments ...string) ([]byte, error) {
 			if len(arguments) > 3 && arguments[0] == "image" && arguments[1] == "rm" {
 				return []byte("permission denied"), errors.New("exit status 1")
@@ -63,17 +64,9 @@ func TestReadinessAuditReportsCleanupFailureImmediately(t *testing.T) {
 			return nil, nil
 		})
 
-	outcome, err := checkTaskReadinessWithBoundedDisk(
-		context.Background(),
-		ReadinessAuditOptions{RepoRoot: t.TempDir()},
-		checkout,
-		[]benchmarkPlanTask{{ID: "first-task"}, {ID: "second-task"}},
-		[]string{strings.Repeat("1", 64), strings.Repeat("2", 64)},
-		[]ReadinessAuditTask{
-			{Task: "first-task", Status: readinessStatusValidated},
-			{Task: "second-task", Status: readinessStatusValidated},
-		},
-	)
+	outcome, err := r.checkAllTaskReadiness(t.Context(), ReadinessAuditOptions{
+		RepoRoot: t.TempDir(), TaskConcurrency: 1, RemoveTaskImages: true,
+	})
 	if err == nil ||
 		!strings.Contains(err.Error(), "reclaim benchmark readiness Docker images") ||
 		!strings.Contains(err.Error(), "permission denied") {
@@ -85,38 +78,38 @@ func TestReadinessAuditReportsCleanupFailureImmediately(t *testing.T) {
 }
 
 func TestReadinessAuditImageRemovalFailsLoudly(t *testing.T) {
-	installReadinessTestBoundaries(t, auditContractsFixture(),
-		func(context.Context, ...string) ([]byte, error) {
-			return []byte("permission denied"), errors.New("exit status 1")
-		})
-	err := removeTaskReadinessImages(context.Background(), loadedTaskReadiness{pinnedImage: "registry.example/task@sha256:" + strings.Repeat("1", 64)})
+	t.Parallel()
+	r := taskReadiness{runDocker: func(context.Context, ...string) ([]byte, error) {
+		return []byte("permission denied"), errors.New("exit status 1")
+	}}
+	err := r.removeImages(context.Background(), loadedTaskReadiness{pinnedImage: "registry.example/task@sha256:" + strings.Repeat("1", 64)})
 	if err == nil || !strings.Contains(err.Error(), "remove exact task images") || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("image removal error = %v", err)
 	}
 }
 
 func TestRemoveTaskReadinessImagesReclaimsExactCachedTags(t *testing.T) {
+	t.Parallel()
 	digest := strings.Repeat("a", 24)
 	mainPrefix := cachedTaskImageTagPrefix(cachedMainImageRepository, "foo")
 	verifierPrefix := cachedTaskImageTagPrefix(cachedVerifierImageRepository, "foo")
 	siblingPrefix := cachedTaskImageTagPrefix(cachedMainImageRepository, "foo-bar")
 	var removed []string
-	installReadinessTestBoundaries(t, auditContractsFixture(),
-		func(_ context.Context, args ...string) ([]byte, error) {
-			if len(args) > 3 && args[0] == "image" && args[1] == "ls" {
-				if strings.Contains(args[3], cachedMainImageRepository) {
-					return []byte(mainPrefix + digest + "\n" + siblingPrefix + digest + "\n"), nil
-				}
-				return []byte(verifierPrefix + digest + "\n"), nil
+	r := taskReadiness{runDocker: func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) > 3 && args[0] == "image" && args[1] == "ls" {
+			if strings.Contains(args[3], cachedMainImageRepository) {
+				return []byte(mainPrefix + digest + "\n" + siblingPrefix + digest + "\n"), nil
 			}
-			if len(args) > 3 && args[0] == "image" && args[1] == "rm" {
-				removed = append(removed, args[3:]...)
-				return nil, nil
-			}
+			return []byte(verifierPrefix + digest + "\n"), nil
+		}
+		if len(args) > 3 && args[0] == "image" && args[1] == "rm" {
+			removed = append(removed, args[3:]...)
 			return nil, nil
-		})
+		}
+		return nil, nil
+	}}
 	pinned := "registry.example/task@sha256:" + strings.Repeat("1", 64)
-	if err := removeTaskReadinessImages(context.Background(), loadedTaskReadiness{
+	if err := r.removeImages(context.Background(), loadedTaskReadiness{
 		contract: taskReadinessContract{Task: "foo"}, pinnedImage: pinned,
 	}); err != nil {
 		t.Fatal(err)
@@ -235,10 +228,10 @@ func taskIDs(tasks []benchmarkPlanTask) []string {
 }
 
 func TestReadinessAuditReportsProgressAndBoundsTaskRuntime(t *testing.T) {
+	t.Parallel()
 	repository, checkout := t.TempDir(), t.TempDir()
 	writeAuditCatalogFixture(t, checkout, "first-task", "second-task")
-	installAuditCheckout(t, checkout)
-	installReadinessTestBoundaries(t, auditContractsFixture("first-task", "second-task"),
+	r := readinessForCheckout(checkout, auditContractsFixture("first-task", "second-task"),
 		func(ctx context.Context, arguments ...string) ([]byte, error) {
 			if len(arguments) > 1 && arguments[0] == "image" && (arguments[1] == "rm" || arguments[1] == "ls") {
 				return nil, nil
@@ -247,7 +240,7 @@ func TestReadinessAuditReportsProgressAndBoundsTaskRuntime(t *testing.T) {
 			return nil, ctx.Err()
 		})
 	var progress []ReadinessAuditProgress
-	outcome, err := CheckAllTaskReadiness(context.Background(), ReadinessAuditOptions{
+	outcome, err := r.checkAllTaskReadiness(context.Background(), ReadinessAuditOptions{
 		RepoRoot: repository, TaskConcurrency: 1, RemoveTaskImages: true,
 		TaskTimeout: 10 * time.Millisecond,
 		OnTaskProgress: func(event ReadinessAuditProgress) {
