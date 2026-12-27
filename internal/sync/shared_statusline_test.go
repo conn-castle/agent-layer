@@ -21,7 +21,7 @@ type statuslineSyncHarness struct {
 	t                 *testing.T
 	root              string
 	agyPath, grokPath string
-	sync              func() error
+	project           *config.ProjectConfig
 }
 
 func newStatuslineSyncHarness(t *testing.T, defaultOn bool) (*statuslineSyncHarness, *config.Config) {
@@ -39,14 +39,16 @@ func newStatuslineSyncHarness(t *testing.T, defaultOn bool) (*statuslineSyncHarn
 		root:     root,
 		agyPath:  filepath.Join(root, ".agy", "antigravity-cli", "settings.json"),
 		grokPath: filepath.Join(root, ".grok-config", "config.toml"),
-		sync: func() error {
-			_, err := RunWithProject(RealSystem{}, root, project)
-			return err
-		},
+		project:  project,
 	}
 	require.NoError(t, os.MkdirAll(filepath.Dir(h.agyPath), 0o700))
 	require.NoError(t, os.MkdirAll(filepath.Dir(h.grokPath), 0o700))
 	return h, cfg
+}
+
+func (h *statuslineSyncHarness) sync() error {
+	_, err := RunWithProject(RealSystem{}, h.root, h.project)
+	return err
 }
 
 func (h *statuslineSyncHarness) agy() map[string]any {
@@ -115,6 +117,23 @@ func TestSyncStatuslinePreservesNativeStatusLines(t *testing.T) {
 		assert.Equal(t, float64(1), h.agy()["statusLine"].(map[string]any)["padding"])
 		assert.Contains(t, h.agy()["statusLine"].(map[string]any)["command"], "/repo/.agent-layer/")
 		assert.Equal(t, grok, readFileForTest(t, h.grokPath))
+	}
+}
+
+func TestStatuslineRelativeRoot(t *testing.T) {
+	h, cfg := newStatuslineSyncHarness(t, true)
+	t.Chdir(h.root)
+	require.NoError(t, os.WriteFile(h.grokPath, nil, 0o600))
+	for _, enabled := range []bool{true, false} {
+		cfg.Statusline.Enabled = testutil.BoolPtr(enabled)
+		require.NoError(t, writeAntigravitySettings(RealSystem{}, ".", h.project))
+		require.NoError(t, writeGrokStatusline(RealSystem{}, ".", enabled))
+		var want any
+		if enabled {
+			want = map[string]any{"type": "command", "command": "bash '" + filepath.Join(h.root, ".agent-layer", "claude-statusline.sh") + "'"}
+		}
+		assert.Equal(t, want, h.agy()["statusLine"])
+		assert.Equal(t, want, h.grokUI()["status_line"])
 	}
 }
 
