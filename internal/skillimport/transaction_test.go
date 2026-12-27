@@ -9,7 +9,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/skilljournal"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
-	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
 // newTestTransaction returns a transaction bound to a project's real paths.
@@ -244,8 +243,8 @@ func TestTransactionSurfacesARollbackFailure(t *testing.T) {
 
 	// Recovery is exactly what those backups are for: it restores the
 	// configuration the failed rollback could not.
-	if recoverErr := sync.RecoverInterruptedImport(proj.root); recoverErr != nil {
-		t.Fatalf("RecoverInterruptedImport: %v", recoverErr)
+	if recoverErr := skilljournal.RecoverBoth(proj.root); recoverErr != nil {
+		t.Fatalf("RecoverBoth: %v", recoverErr)
 	}
 	if got := proj.ConfigContent(); got != original {
 		t.Fatalf("recovery did not restore the configuration:\n%q", got)

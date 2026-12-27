@@ -61,7 +61,6 @@ const (
 	SyncCodexAuthorizationPlaceholderUnsupportedFmt = "authorization header must be literal, ${VAR}, or Bearer ${VAR}"
 	SyncSystemRequired                              = "sync system is required"
 	SyncProjectRequired                             = "sync project is required"
-	SyncConfigFSRequired                            = "sync config filesystem is required"
 	SyncFailedReadGitignoreBlockFmt                 = "failed to read gitignore block %s: %w"
 	SyncOpenLockFmt                                 = "failed to open sync lock %s: %w"
 	SyncLockFmt                                     = "failed to lock sync %s: %w"

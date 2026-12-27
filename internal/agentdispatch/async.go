@@ -775,7 +775,7 @@ func loadWorkerProjectForWorkspace(ctx context.Context, configRoot, workspaceRoo
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	project, err := sync.LoadLockedSourcesForWorkspace(ctx, sync.RealSystem{}, configRoot, workspaceRoot, env)
+	project, err := sync.PolicyForEnv(env).LoadProjectForWorkspace(ctx, configRoot, workspaceRoot)
 	if err != nil {
 		return nil, wrapExitError(ExitConfig, err.Error(), err)
 	}

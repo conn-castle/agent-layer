@@ -15,38 +15,13 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 	"github.com/conn-castle/agent-layer/internal/templates"
-	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 var errConcurrentSyncOverlap = errors.New("concurrent sync writer overlap")
 
-func TestRunWithProjectSerializesConcurrentRuns(t *testing.T) {
-	// RunWithProject is the shared generated-write coordinator reached by both
-	// `al sync` and `al dispatch`; blocking its atomic skill write proves the
-	// concrete boundary that prevents their temporary-rename collision.
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), []byte("/.agent-layer/\n"), 0o600); err != nil {
-		t.Fatalf("write gitignore block: %v", err)
-	}
-
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(false)},
-				Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(true)},
-				ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
-				Codex:        config.CodexConfig{Enabled: testutil.BoolPtr(false)},
-				VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
-				CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(false)},
-			},
-		},
-		Instructions: []config.InstructionFile{{Name: "00_rules.md", Content: "Follow the rules."}},
-		Skills:       []config.Skill{projectionSkill(t, "alpha", projectionManifest("alpha"))},
-		Root:         root,
-	}
+func TestSyncSerializesConcurrentRuns(t *testing.T) {
+	root := newSourcesTestRoot(t)
+	writeSkillDir(t, filepath.Join(root, ".agent-layer", "skills", "alpha"), "alpha", "Body")
 
 	// Projection stages each skill off-path before publishing it, so the
 	// contended generated write is the staged manifest.
@@ -56,7 +31,7 @@ func TestRunWithProjectSerializesConcurrentRuns(t *testing.T) {
 
 	firstErr := make(chan error, 1)
 	go func() {
-		_, err := RunWithProject(sys, root, project)
+		_, err := runForWorkspace(t.Context(), sys, root, root, false)
 		firstErr <- err
 	}()
 
@@ -68,7 +43,7 @@ func TestRunWithProjectSerializesConcurrentRuns(t *testing.T) {
 
 	secondErr := make(chan error, 1)
 	go func() {
-		_, err := RunWithProject(sys, root, project)
+		_, err := runForWorkspace(t.Context(), sys, root, root, true)
 		secondErr <- err
 	}()
 
@@ -92,15 +67,15 @@ func TestRunWithProjectSerializesConcurrentRuns(t *testing.T) {
 	err1 := receiveSyncRunError(t, firstErr)
 	err2 := receiveSyncRunError(t, secondErr)
 	if overlapped {
-		t.Fatalf("concurrent RunWithProject calls overlapped generated-file writers: first=%v second=%v", err1, err2)
+		t.Fatalf("concurrent syncs overlapped generated-file writers: first=%v second=%v", err1, err2)
 	}
 	if err1 != nil || err2 != nil {
-		t.Fatalf("concurrent RunWithProject calls should both succeed after serialization: first=%v second=%v", err1, err2)
+		t.Fatalf("concurrent syncs should both succeed after serialization: first=%v second=%v", err1, err2)
 	}
 }
 
 func TestWithProjectSyncLockTimeoutDiagnosticsAndRecovery(t *testing.T) {
-	root := newSyncLockTestRoot(t)
+	root := newSourcesTestRoot(t)
 	lockPath := projectlock.Path(root)
 	now := time.Date(2026, time.July, 11, 12, 0, 0, 0, time.UTC)
 	contended := true
@@ -116,9 +91,7 @@ func TestWithProjectSyncLockTimeoutDiagnosticsAndRecovery(t *testing.T) {
 		SleepFunc: func(d time.Duration) { now = now.Add(d) },
 	}
 
-	result, err := withProjectSyncLock(sys, root, func() (*Result, error) {
-		return &Result{}, nil
-	})
+	result, err := runForWorkspace(t.Context(), sys, root, root, false)
 	if result != nil {
 		t.Fatalf("timed-out lock returned result %#v", result)
 	}
@@ -132,20 +105,13 @@ func TestWithProjectSyncLockTimeoutDiagnosticsAndRecovery(t *testing.T) {
 	}
 
 	contended = false
-	want := &Result{}
-	result, err = withProjectSyncLock(sys, root, func() (*Result, error) {
-		return want, nil
-	})
-	if err != nil {
-		t.Fatalf("lock did not recover after timeout: %v", err)
-	}
-	if result != want {
-		t.Fatalf("result = %#v, want original populated result", result)
-	}
+	result, err = runForWorkspace(t.Context(), sys, root, root, false)
+	require.NoError(t, err)
+	require.NotNil(t, result)
 }
 
 func TestWithProjectSyncLockRetriesEINTRWithNonBlockingFlock(t *testing.T) {
-	root := newSyncLockTestRoot(t)
+	root := newSourcesTestRoot(t)
 	now := time.Date(2026, time.July, 11, 12, 0, 0, 0, time.UTC)
 	var flockCalls []int
 	acquisitionCalls := 0
@@ -170,7 +136,7 @@ func TestWithProjectSyncLockRetriesEINTRWithNonBlockingFlock(t *testing.T) {
 		SleepFunc: func(d time.Duration) { now = now.Add(d) },
 	}
 
-	if _, err := withProjectSyncLock(sys, root, func() (*Result, error) { return &Result{}, nil }); err != nil {
+	if _, err := runForWorkspace(t.Context(), sys, root, root, false); err != nil {
 		t.Fatalf("withProjectSyncLock: %v", err)
 	}
 	if len(flockCalls) != 4 {
@@ -187,7 +153,7 @@ func TestWithProjectSyncLockRetriesEINTRWithNonBlockingFlock(t *testing.T) {
 }
 
 func TestWithProjectSyncLockReturnsNonContentionFlockErrorImmediately(t *testing.T) {
-	root := newSyncLockTestRoot(t)
+	root := newSourcesTestRoot(t)
 	now := time.Date(2026, time.July, 11, 12, 0, 0, 0, time.UTC)
 	flockErr := unix.EPERM
 	slept := false
@@ -198,7 +164,7 @@ func TestWithProjectSyncLockReturnsNonContentionFlockErrorImmediately(t *testing
 		SleepFunc: func(time.Duration) { slept = true },
 	}
 
-	_, err := withProjectSyncLock(sys, root, func() (*Result, error) { return &Result{}, nil })
+	_, err := runForWorkspace(t.Context(), sys, root, root, false)
 	if !errors.Is(err, flockErr) {
 		t.Fatalf("error = %v, want flock error %v", err, flockErr)
 	}
@@ -207,7 +173,7 @@ func TestWithProjectSyncLockReturnsNonContentionFlockErrorImmediately(t *testing
 	}
 }
 
-func TestWithProjectSyncLockPreservesSuccessfulResultOnCleanupFailure(t *testing.T) {
+func TestSyncLockCleanupPreservesResultOrWorkError(t *testing.T) {
 	tests := []struct {
 		name      string
 		configure func(*MockSystem, error)
@@ -238,16 +204,13 @@ func TestWithProjectSyncLockPreservesSuccessfulResultOnCleanupFailure(t *testing
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			root := newSyncLockTestRoot(t)
+			root := newSourcesTestRoot(t)
 			cleanupErr := errors.New(tt.name + " cleanup failure")
 			sys := &MockSystem{Fallback: RealSystem{}}
 			tt.configure(sys, cleanupErr)
-			want := &Result{}
-
-			result, err := withProjectSyncLock(sys, root, func() (*Result, error) { return want, nil })
-			if result != want {
-				t.Fatalf("result = %#v, want populated successful result", result)
-			}
+			result, err := runForWorkspace(t.Context(), sys, root, root, false)
+			require.NotNil(t, result)
+			require.FileExists(t, filepath.Join(root, "AGENTS.md"))
 			if !errors.Is(err, ErrPostWriteLockCleanup) {
 				t.Fatalf("error = %v, want ErrPostWriteLockCleanup", err)
 			}
@@ -256,48 +219,9 @@ func TestWithProjectSyncLockPreservesSuccessfulResultOnCleanupFailure(t *testing
 					t.Fatalf("cleanup error %q does not contain %q", err, wantText)
 				}
 			}
-		})
-	}
-}
 
-func TestWithProjectSyncLockKeepsWorkFailurePrimaryWhenCleanupAlsoFails(t *testing.T) {
-	tests := []struct {
-		name      string
-		configure func(*MockSystem, error)
-	}{
-		{
-			name: "unlock",
-			configure: func(sys *MockSystem, cleanupErr error) {
-				sys.FlockFunc = func(_ int, how int) error {
-					if how == unix.LOCK_UN {
-						return cleanupErr
-					}
-					return nil
-				}
-			},
-		},
-		{
-			name: "close",
-			configure: func(sys *MockSystem, cleanupErr error) {
-				sys.CloseFunc = func(file *os.File) error {
-					if err := file.Close(); err != nil {
-						return err
-					}
-					return cleanupErr
-				}
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			root := newSyncLockTestRoot(t)
 			workErr := errors.New("generated write failure")
-			cleanupErr := errors.New(tt.name + " cleanup failure")
-			sys := &MockSystem{Fallback: RealSystem{}}
-			tt.configure(sys, cleanupErr)
-
-			_, err := withProjectSyncLock(sys, root, func() (*Result, error) { return nil, workErr })
+			err = PolicyForEnv(nil).WithLockedProjectForWorkspace(t.Context(), sys, root, root, func(*config.ProjectConfig) error { return workErr })
 			if !errors.Is(err, workErr) {
 				t.Fatalf("error = %v, want primary work error %v", err, workErr)
 			}
@@ -309,15 +233,6 @@ func TestWithProjectSyncLockKeepsWorkFailurePrimaryWhenCleanupAlsoFails(t *testi
 			}
 		})
 	}
-}
-
-func newSyncLockTestRoot(t *testing.T) string {
-	t.Helper()
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-	return root
 }
 
 type overlapDetectingSystem struct {
@@ -431,7 +346,7 @@ func TestSyncSerializesAgainstUserConfigLock(t *testing.T) {
 	<-userLockHeld
 
 	syncDone := make(chan error, 1)
-	go func() { _, err := Run(root); syncDone <- err }()
+	go func() { _, err := RunContext(t.Context(), root); syncDone <- err }()
 	select {
 	case err := <-syncDone:
 		t.Fatalf("sync completed while User Config lock was held (err=%v)", err)

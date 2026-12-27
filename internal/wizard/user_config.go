@@ -7,7 +7,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
-	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
 // effectiveUserSkills returns the normalized names of
@@ -31,7 +30,9 @@ func effectiveUserSkills(ctx context.Context, project *config.ProjectConfig) (ma
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := sync.ComposeUserConfig(ctx, sync.RealSystem{}, composed, nil); err != nil {
+	if err := config.LoadAndComposeUserConfig(ctx, composed, config.UserConfigLoadOptions{
+		DisabledByEnv: config.UserConfigDisabledByEnv(),
+	}); err != nil {
 		return nil, err
 	}
 	skills := make(map[string]bool, len(composed.UserConfig.ComposedSkills))

@@ -34,7 +34,7 @@ func newSyncCmd() *cobra.Command {
 			}
 			quietFlag, _ := cmd.Flags().GetBool("quiet")
 			// Only base configuration is read here. The skill sources sync
-			// projects are loaded inside the project lock by sync.Run so a
+			// projects are loaded under the project lock so a
 			// concurrent `al skills` mutation cannot be observed half-applied.
 			cfg, err := config.LoadConfigFS(os.DirFS(roots.ConfigRoot), roots.ConfigRoot, config.DefaultPaths(roots.ConfigRoot).ConfigPath)
 			if err != nil {

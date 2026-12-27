@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLoadSourcesRejectsEmptyDeployedSkillDirectory(t *testing.T) {
@@ -17,79 +17,38 @@ func TestLoadSourcesRejectsEmptyDeployedSkillDirectory(t *testing.T) {
 		t.Fatalf("create empty skill directory: %v", err)
 	}
 
-	_, err := LoadSources(os.DirFS(root), root)
+	_, err := loadSourcesForWorkspace(os.DirFS(root), root, root, nil)
 	if err == nil || !strings.Contains(err.Error(), "abandoned") || !strings.Contains(err.Error(), "has no SKILL.md") {
-		t.Fatalf("expected LoadSources to reject empty skill directory, got %v", err)
+		t.Fatalf("expected raw load to reject empty skill directory, got %v", err)
 	}
 	if _, statErr := os.Stat(emptyDir); statErr != nil {
-		t.Fatalf("direct LoadSources must not remove the empty directory: %v", statErr)
+		t.Fatalf("raw load must not remove the empty directory: %v", statErr)
 	}
 }
 
-func TestWithLockedProjectRemovesEmptyDeployedSkillDirectoryBeforeLoadingSources(t *testing.T) {
-	root := newSourcesTestRoot(t)
-	emptyDir := filepath.Join(root, ".agent-layer", "skills", "abandoned")
-	if err := os.Mkdir(emptyDir, 0o750); err != nil {
-		t.Fatalf("create empty skill directory: %v", err)
-	}
+func TestLockedLoadsRemoveEmptyDeployedSkillDirectory(t *testing.T) {
+	for _, operation := range []string{"load", "import", "sync"} {
+		t.Run(operation, func(t *testing.T) {
+			root := newSourcesTestRoot(t)
+			emptyDir := filepath.Join(root, ".agent-layer", "skills", "abandoned")
+			require.NoError(t, os.Mkdir(emptyDir, 0o750))
 
-	if err := WithLockedProject(RealSystem{}, root, func(*config.ProjectConfig) error {
-		return nil
-	}); err != nil {
-		t.Fatalf("WithLockedProject with empty skill directory: %v", err)
-	}
-	if _, err := os.Stat(emptyDir); !os.IsNotExist(err) {
-		t.Fatalf("empty skill directory still exists after locked load: %v", err)
-	}
-}
-
-func TestProjectLockedRemovesEmptyDeployedSkillDirectoryBeforeLoadingSources(t *testing.T) {
-	fixtureRoot := filepath.Join("testdata", "fixture-repo")
-	root := t.TempDir()
-	if err := copyFixtureRepo(fixtureRoot, root); err != nil {
-		t.Fatalf("copy fixture: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", ".env"), []byte("AL_EXAMPLE_TOKEN=token123\n"), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
-	}
-	writeTemplateToFixtureSource(t, root, "claude-statusline.sh", filepath.Join(".agent-layer", "claude-statusline.sh"), 0o755)
-	writeTemplateToFixtureSource(t, root, "codex-statusline.toml", filepath.Join(".agent-layer", "codex-statusline.toml"), 0o644)
-
-	emptyDir := filepath.Join(root, ".agent-layer", "skills", "abandoned")
-	if err := os.Mkdir(emptyDir, 0o750); err != nil {
-		t.Fatalf("create empty skill directory: %v", err)
-	}
-
-	if _, err := ProjectLocked(RealSystem{}, root); err != nil {
-		t.Fatalf("ProjectLocked with empty skill directory: %v", err)
-	}
-	if _, err := os.Stat(emptyDir); !os.IsNotExist(err) {
-		t.Fatalf("empty skill directory still exists after locked projection: %v", err)
-	}
-}
-
-func TestRunRemovesEmptyDeployedSkillDirectoryBeforeLoadingSources(t *testing.T) {
-	fixtureRoot := filepath.Join("testdata", "fixture-repo")
-	root := t.TempDir()
-	if err := copyFixtureRepo(fixtureRoot, root); err != nil {
-		t.Fatalf("copy fixture: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", ".env"), []byte("AL_EXAMPLE_TOKEN=token123\n"), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
-	}
-	writeTemplateToFixtureSource(t, root, "claude-statusline.sh", filepath.Join(".agent-layer", "claude-statusline.sh"), 0o755)
-	writeTemplateToFixtureSource(t, root, "codex-statusline.toml", filepath.Join(".agent-layer", "codex-statusline.toml"), 0o644)
-
-	emptyDir := filepath.Join(root, ".agent-layer", "skills", "abandoned")
-	if err := os.Mkdir(emptyDir, 0o750); err != nil {
-		t.Fatalf("create empty skill directory: %v", err)
-	}
-
-	if _, err := Run(root); err != nil {
-		t.Fatalf("sync with empty skill directory: %v", err)
-	}
-	if _, err := os.Stat(emptyDir); !os.IsNotExist(err) {
-		t.Fatalf("empty skill directory still exists after sync: %v", err)
+			sys := RealSystem{}
+			switch operation {
+			case "load":
+				_, err := PolicyForEnv(nil).LoadProjectForWorkspace(t.Context(), root, root)
+				require.NoError(t, err)
+			case "import":
+				require.NoError(t, withProjectSyncLock(t.Context(), sys, root, func() error {
+					_, err := ProjectLocked(sys, root)
+					return err
+				}))
+			case "sync":
+				_, err := RunContext(t.Context(), root)
+				require.NoError(t, err)
+			}
+			require.NoDirExists(t, emptyDir)
+		})
 	}
 }
 

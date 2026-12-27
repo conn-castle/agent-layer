@@ -403,7 +403,7 @@ func buildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 		for _, name := range credentialNames {
 			project.PlaceholderEnvOverride[name] = "benchmark-placeholder"
 		}
-		_, err := policy.RunLockedProjectForWorkspace(sys, root, root, project)
+		_, err := policy.RunLockedProjectForWorkspace(context.Background(), sys, root, root, project)
 		return err
 	}); err != nil {
 		return nil, fmt.Errorf("synchronize staged study inputs: %w", err)

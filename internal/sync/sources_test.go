@@ -33,6 +33,9 @@ order = 0
 [approvals]
 mode = "none"
 
+[user_config]
+enabled = false
+
 [agents.antigravity]
 enabled = false
 
@@ -97,9 +100,9 @@ func TestLoadSourcesCombinesBothTiers(t *testing.T) {
 	writeSkillDir(t, filepath.Join(root, ".agent-layer", "skills-imported", "remote"), "remote", "Remote body")
 	writeSkillsLock(t, root, "remote")
 
-	project, err := LoadSources(os.DirFS(root), root)
+	project, err := PolicyForEnv(nil).LoadProjectForWorkspace(t.Context(), root, root)
 	if err != nil {
-		t.Fatalf("LoadSources: %v", err)
+		t.Fatalf("load project: %v", err)
 	}
 	if len(project.Skills) != 2 {
 		t.Fatalf("skills = %+v, want both tiers", project.Skills)
@@ -119,7 +122,7 @@ func TestLoadSourcesRejectsOrphanImportedDirectories(t *testing.T) {
 	root := newSourcesTestRoot(t)
 	writeSkillDir(t, filepath.Join(root, ".agent-layer", "skills-imported", "stray"), "stray", "Body")
 
-	_, err := LoadSources(os.DirFS(root), root)
+	_, err := PolicyForEnv(nil).LoadProjectForWorkspace(t.Context(), root, root)
 	if err == nil {
 		t.Fatal("expected an orphan imported directory to fail")
 	}
@@ -139,7 +142,7 @@ func TestLoadSourcesRejectsCollidingNames(t *testing.T) {
 	writeSkillDir(t, filepath.Join(root, ".agent-layer", "skills-imported", "alpha"), "alpha", "Imported")
 	writeSkillsLock(t, root, "alpha")
 
-	_, err := LoadSources(os.DirFS(root), root)
+	_, err := PolicyForEnv(nil).LoadProjectForWorkspace(t.Context(), root, root)
 	if err == nil {
 		t.Fatal("expected a cross-tier name collision to fail")
 	}
@@ -160,7 +163,7 @@ func TestLoadSourcesFailsOnAMalformedLock(t *testing.T) {
 		t.Fatalf("write lock: %v", err)
 	}
 
-	if _, err := LoadSources(os.DirFS(root), root); err == nil {
+	if _, err := PolicyForEnv(nil).LoadProjectForWorkspace(t.Context(), root, root); err == nil {
 		t.Fatal("expected a malformed lock to fail source loading")
 	}
 }
@@ -174,37 +177,13 @@ func TestRunProjectsBothTiersWithoutNetworkAccess(t *testing.T) {
 	writeSkillDir(t, filepath.Join(root, ".agent-layer", "skills-imported", "remote"), "remote", "Remote body")
 	writeSkillsLock(t, root, "remote")
 
-	if _, err := Run(root); err != nil {
-		t.Fatalf("Run: %v", err)
+	if _, err := RunContext(t.Context(), root); err != nil {
+		t.Fatalf("RunContext: %v", err)
 	}
 	for _, name := range []string{"local", "remote"} {
 		if _, err := os.Stat(filepath.Join(root, ".claude", "skills", name, "SKILL.md")); err != nil {
 			t.Fatalf("%s was not projected: %v", name, err)
 		}
-	}
-}
-
-// TestLoadLockedSourcesReturnsTheValidatedSnapshot proves callers that need the
-// combined snapshot without doing their own writes get it through the lock.
-func TestLoadLockedSourcesReturnsTheValidatedSnapshot(t *testing.T) {
-	t.Parallel()
-	root := newSourcesTestRoot(t)
-	writeSkillDir(t, filepath.Join(root, ".agent-layer", "skills", "local"), "local", "Local body")
-	writeSkillDir(t, filepath.Join(root, ".agent-layer", "skills-imported", "remote"), "remote", "Remote body")
-	writeSkillsLock(t, root, "remote")
-
-	project, err := LoadLockedSources(RealSystem{}, root)
-	if err != nil {
-		t.Fatalf("LoadLockedSources: %v", err)
-	}
-	if len(project.Skills) != 2 {
-		t.Fatalf("skills = %+v, want both tiers", project.Skills)
-	}
-
-	// A source-loading failure inside the lock is surfaced, not swallowed.
-	writeSkillDir(t, filepath.Join(root, ".agent-layer", "skills-imported", "stray"), "stray", "Body")
-	if _, err := LoadLockedSources(RealSystem{}, root); err == nil {
-		t.Fatal("expected orphan imported state to fail the locked load")
 	}
 }
 
@@ -216,18 +195,18 @@ func TestWithLockedProjectRunsInsideTheCriticalSection(t *testing.T) {
 	writeSkillDir(t, filepath.Join(root, ".agent-layer", "skills", "local"), "local", "Local body")
 
 	var seen int
-	if err := WithLockedProject(RealSystem{}, root, func(project *config.ProjectConfig) error {
+	if err := PolicyForEnv(nil).WithLockedProjectForWorkspace(t.Context(), RealSystem{}, root, root, func(project *config.ProjectConfig) error {
 		seen = len(project.Skills)
 		return nil
 	}); err != nil {
-		t.Fatalf("WithLockedProject: %v", err)
+		t.Fatalf("WithLockedProjectForWorkspace: %v", err)
 	}
 	if seen != 1 {
 		t.Fatalf("callback saw %d skills, want 1", seen)
 	}
 
 	callbackErr := errors.New("callback failed")
-	if err := WithLockedProject(RealSystem{}, root, func(*config.ProjectConfig) error {
+	if err := PolicyForEnv(nil).WithLockedProjectForWorkspace(t.Context(), RealSystem{}, root, root, func(*config.ProjectConfig) error {
 		return callbackErr
 	}); !errors.Is(err, callbackErr) {
 		t.Fatalf("error = %v, want the callback error", err)
@@ -247,9 +226,9 @@ func TestLoadSourcesAcceptsUnknownImportedFrontmatter(t *testing.T) {
 	}
 	writeSkillsLock(t, root, "remote")
 
-	project, err := LoadSources(os.DirFS(root), root)
+	project, err := PolicyForEnv(nil).LoadProjectForWorkspace(t.Context(), root, root)
 	if err != nil {
-		t.Fatalf("LoadSources: %v", err)
+		t.Fatalf("load project: %v", err)
 	}
 	file, ok := project.Skills[0].Tree.File("SKILL.md")
 	if !ok || string(file.Data) != manifest {
@@ -269,7 +248,7 @@ func TestLoadSourcesRejectsAnImportedSkillWithALowercaseManifest(t *testing.T) {
 	}
 	writeSkillsLock(t, root, "remote")
 
-	_, err := LoadSources(os.DirFS(root), root)
+	_, err := PolicyForEnv(nil).LoadProjectForWorkspace(t.Context(), root, root)
 	if err == nil {
 		t.Fatal("expected a lowercase imported manifest to fail source loading")
 	}
@@ -289,7 +268,7 @@ func TestLoadSourcesRejectsAUserManagedLowercaseManifest(t *testing.T) {
 		t.Fatalf("rename manifest: %v", err)
 	}
 
-	_, err := LoadSources(os.DirFS(root), root)
+	_, err := PolicyForEnv(nil).LoadProjectForWorkspace(t.Context(), root, root)
 	if err == nil || !strings.Contains(err.Error(), "rename") || !strings.Contains(err.Error(), "SKILL.md") {
 		t.Fatalf("expected canonical rename guidance, got %v", err)
 	}
@@ -320,7 +299,7 @@ func TestLoadSourcesRejectsSymlinksInBothTiers(t *testing.T) {
 				writeSkillsLock(t, root, "alpha")
 			}
 
-			_, err := LoadSources(os.DirFS(root), root)
+			_, err := PolicyForEnv(nil).LoadProjectForWorkspace(t.Context(), root, root)
 			if err == nil || !strings.Contains(err.Error(), "symbolic link") || !strings.Contains(err.Error(), link) {
 				t.Fatalf("expected path-specific symlink rejection, got %v", err)
 			}
@@ -351,7 +330,7 @@ func TestLoadSourcesRejectsTopLevelSymlinksInBothTiers(t *testing.T) {
 				t.Skipf("symlinks unavailable: %v", err)
 			}
 
-			_, err := LoadSources(os.DirFS(root), root)
+			_, err := PolicyForEnv(nil).LoadProjectForWorkspace(t.Context(), root, root)
 			if err == nil || !strings.Contains(err.Error(), "symlink") || !strings.Contains(err.Error(), link) {
 				t.Fatalf("expected path-specific top-level symlink rejection, got %v", err)
 			}

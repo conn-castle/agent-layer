@@ -161,7 +161,7 @@ func TestInterruptedImportRecoveryPrecedesOrdinaryProjection(t *testing.T) {
 		t.Fatal("the fixture did not actually remove the skill")
 	}
 
-	if _, err := sync.Run(proj.root); err != nil {
+	if _, err := sync.RunContext(t.Context(), proj.root); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
 	if !strings.Contains(proj.ImportedFile("alpha", "SKILL.md"), "Alpha body") {
