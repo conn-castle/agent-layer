@@ -9,10 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
@@ -198,6 +200,7 @@ type boundedOutput struct {
 	buffer    bytes.Buffer
 	limit     int
 	truncated bool
+	redacted  bool
 }
 
 // Write drains the pipe even after the retained prefix is full.
@@ -210,13 +213,22 @@ func (w *boundedOutput) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-// Redacted returns the publishable streams after ownedprocess.Run has joined
-// both writers.
+// Truncated reports whether the stream exceeded its retention limit.
+func (w *boundedOutput) Truncated() bool {
+	return w.truncated
+}
+
+// Redacted finalizes and returns the publishable streams after ownedprocess.Run
+// has joined both writers. Subsequent calls return the already-redacted buffers.
 func (o *Output) Redacted(secrets []string) ([]byte, []byte) {
 	return o.Stdout.redact(o.marker, secrets), o.Stderr.redact(o.marker, secrets)
 }
 
 func (w *boundedOutput) redact(marker string, secrets []string) []byte {
+	if w.redacted {
+		return w.buffer.Bytes()
+	}
+	w.redacted = true
 	raw := w.buffer.Bytes()
 	cut := len(raw)
 	if w.truncated {
@@ -225,15 +237,17 @@ func (w *boundedOutput) redact(marker string, secrets []string) []byte {
 
 	// Look past the marker boundary for a whole key. If the raw capture
 	// itself ends mid-key, redact the possible prefix conservatively.
-	// Expand escaped spellings like config.RedactSecrets and try longer
-	// keys first when two share a prefix.
+	// Expand escaped spellings like config.RedactSecrets without trimming
+	// whitespace, and try longer keys first when two share a prefix.
 	var candidates [256][][]byte
-	for _, key := range config.CollectAPIKeySecrets(nil, nil, secrets...) {
+	hasCandidates := false
+	for _, key := range redactionForms(secrets) {
 		candidates[key[0]] = append(candidates[key[0]], []byte(key))
+		hasCandidates = true
 	}
 	clean := boundedOutput{limit: w.limit}
 	start := 0
-	for i := 0; len(secrets) > 0 && i < cut && !clean.truncated; i++ {
+	for i := 0; hasCandidates && i < cut && !clean.truncated; i++ {
 		for _, key := range candidates[raw[i]] {
 			if bytes.HasPrefix(raw[i:], key) || w.truncated && bytes.HasPrefix(key, raw[i:]) {
 				_, _ = clean.Write(raw[start:i])
@@ -257,6 +271,34 @@ func (w *boundedOutput) redact(marker string, secrets []string) []byte {
 		_, _ = w.buffer.WriteString(marker)
 	}
 	return w.buffer.Bytes()
+}
+
+func redactionForms(secrets []string) []string {
+	if len(secrets) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(secrets))
+	for _, key := range secrets {
+		if key == "" {
+			continue
+		}
+		for _, form := range envref.RedactionForms(key) {
+			if form != "" {
+				seen[form] = struct{}{}
+			}
+		}
+	}
+	forms := make([]string, 0, len(seen))
+	for form := range seen {
+		forms = append(forms, form)
+	}
+	slices.SortFunc(forms, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+	return forms
 }
 
 // ReportOverflow preserves any provider failure alongside the affected streams.

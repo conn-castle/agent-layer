@@ -113,5 +113,28 @@ func TestBoundedOutput(t *testing.T) {
 			clear(buf)
 		}
 		require.Equal(t, tc.want, string(out.redact("...", secrets)))
+		require.Equal(t, tc.want, string(out.redact("...", secrets)))
 	}
+
+	// Preserve leading/trailing whitespace in expanded forms (e.g. %20end%20 -> " end ").
+	const encodedSpace = "%20end%20"
+	_, envSecrets := Auth{APIKey: encodedSpace}.Environment()
+	out, err := NewOutput("Grok", 128)
+	require.NoError(t, err)
+	_, err = out.Stdout.Write([]byte(`{"type":"end"} and ` + encodedSpace + ` and  end `))
+	require.NoError(t, err)
+	gotOut, _ := out.Redacted(envSecrets)
+	require.Equal(t, `{"type":"end"} and [REDACTED] and [REDACTED]`, string(gotOut))
+}
+
+func TestDetectVersionRedactsAndRejectsExpansionOverflow(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "fake-cli")
+	script := "#!/bin/sh\n" +
+		"if [ \"$TEST_MODE\" = expand ]; then s=\"xy\"; i=0; while [ \"$i\" -lt 13 ]; do s=\"$s$s\"; i=$((i + 1)); done; printf '%s' \"$s\"; exit 0; fi\n" +
+		"echo 'cli 1.0 secret-val'\n"
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0o700)) // #nosec G306 -- test stub.
+
+	require.Equal(t, "cli 1.0 [REDACTED]", DetectVersion(t.Context(), bin, []string{"secret-val"}))
+	t.Setenv("TEST_MODE", "expand")
+	require.Empty(t, DetectVersion(t.Context(), bin, []string{"xy"}))
 }

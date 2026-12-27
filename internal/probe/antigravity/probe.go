@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -171,6 +172,13 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 	}
 
 	result.Capabilities, result.Evidence = ParseCapabilities(logText, redactedStdout)
+	if output.Stdout.Truncated() && result.Capabilities.SharedSkillDedupObserved {
+		// Uniqueness cannot be proven when a second occurrence may lie past the stdout cutoff.
+		result.Capabilities.SharedSkillDedupObserved = false
+		result.Evidence = slices.DeleteFunc(result.Evidence, func(item string) bool {
+			return item == sharedSkillDedupEvidence
+		})
+	}
 	for i := range result.Evidence {
 		result.Evidence[i] = config.RedactSecrets(result.Evidence[i], secrets...)
 	}

@@ -306,6 +306,20 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 		require.Equal(t, exit == 124, result.TimedOut)
 		return result.ProbeDir, result.Error, result.Evidence
 	})
+
+	t.Run("decoded secret whitespace is preserved", func(t *testing.T) {
+		bin := t.TempDir()
+		script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'grok 1.0.25'; exit 0; fi\n" +
+			"echo '{\"type\":\"text\",\"data\":\"ok\"}'\n" +
+			"echo '{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"probe\"}'\n"
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "grok"), []byte(script), 0o700)) // #nosec G306 -- test stub.
+		t.Setenv("PATH", bin)
+		t.Setenv("AL_CLAUDE_API_KEY", "%20end%20")
+		result, err := Probe(t.Context(), t.TempDir(), "")
+		require.NoError(t, err)
+		require.Empty(t, result.Error)
+		require.True(t, result.Capabilities.StreamingJSONUsed)
+	})
 }
 
 func TestProbeAPIKeyAuthSkipsStoredLoginAndRedactsOutputs(t *testing.T) {
