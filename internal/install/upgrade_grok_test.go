@@ -3,25 +3,34 @@ package install
 import (
 	"bytes"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 )
 
 func TestGrokUpgradePreservesRepoLocalHome(t *testing.T) {
+	const section = "[agents.grok]\n"
+	const setting = "local_config_dir = true"
+	// The marker locates the only bytes the upgrade should insert.
 	for _, tc := range []struct {
-		name, pin, grok string
-		want            any
+		name, pin, input, insert string
+		want                     any
 	}{
-		{name: "existing repo keeps local home", pin: "1.13.1", grok: "enabled = true\n", want: true},
-		{name: "disabled Grok keeps local home", pin: "1.13.1", grok: "enabled = false\n", want: true},
-		{name: "unknown source keeps local home", grok: "enabled = true\n", want: true},
-		{name: "explicit choice is preserved", pin: "1.13.1", grok: "enabled = true\nlocal_config_dir = false\n", want: false},
-		{name: "new repo keeps shared default", pin: "1.14.0", grok: "enabled = true\n"},
+		{"existing repo keeps local home", "1.13.1", "# custom\nz = '''first\n[agents.grok]\n\nlast'''\na = 2\n\n\n" + section + "|enabled = true # keep\n", setting + "\n", true},
+		{"disabled Grok keeps local home", "1.13.1", section + "|enabled = false\n", setting + "\n", true},
+		{"unknown source keeps local home", "", section + "|enabled = true\n", setting + "\n", true},
+		{"dotted", "1.13.1", "agents.grok.enabled = true # keep\n|[other]\n", "agents.grok." + setting + "\n", true},
+		{"array element", "1.13.1", "agents.grok.enabled = true\n|values = [\n ['agents']\n]\n", "agents.grok." + setting + "\n", true},
+		{"inline", "1.13.1", "agents = { grok = { |model='''first\nlast''', enabled=true } } # keep\n", setting + ", ", true},
+		{"CRLF section", "1.13.1", "[agents.grok]\r\n|enabled = true\r\n", setting + "\r\n", true},
+		{"CRLF inline", "1.13.1", "[agents]\r\ngrok = {|} # keep\r\n", setting, true},
+		{"explicit choice is preserved", "1.13.1", section + "enabled = true\nlocal_config_dir=false # keep", "", false},
+		{"new repo keeps shared default", "1.14.0", section + "enabled = true\n", "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			path := writeMigrationConfigForTest(t, root, "[agents.grok]\n"+tc.grok)
+			path := writeMigrationConfigForTest(t, root, strings.Replace(tc.input, "|", "", 1))
 			if tc.pin != "" {
 				writePinForTest(t, root, tc.pin)
 			}
@@ -32,6 +41,9 @@ func TestGrokUpgradePreservesRepoLocalHome(t *testing.T) {
 			data, err := os.ReadFile(path) // #nosec G304 -- test-controlled configuration path.
 			if err != nil {
 				t.Fatal(err)
+			}
+			if want := strings.Replace(tc.input, "|", tc.insert, 1); string(data) != want {
+				t.Fatalf("config = %q, want %q", data, want)
 			}
 			cfg, err := config.ParseConfigLenient(data, path)
 			if err != nil {

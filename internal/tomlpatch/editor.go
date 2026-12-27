@@ -2,12 +2,14 @@ package tomlpatch
 
 import (
 	"cmp"
+	"fmt"
 	"iter"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/unstable"
 )
 
 // Editor performs comment- and formatting-preserving path, table, and line
@@ -122,6 +124,66 @@ func (e *Editor) SetPathValue(path []string, value any) {
 		}
 		return
 	}
+	e.insertAssignment(path, literal)
+}
+
+// InsertPathValue adds a known missing key to a validated document without
+// reformatting the other entries in an enclosing inline table.
+func (e *Editor) InsertPathValue(path []string, value any) error {
+	if len(path) == 0 {
+		return fmt.Errorf("empty TOML path")
+	}
+	literal := FormatValue(value)
+	target := e.ancestorAssignment(path)
+	if len(target.FullPath) == 0 {
+		e.insertAssignment(path, literal)
+		return nil
+	}
+	lines := e.Lines[target.Start : target.End+1]
+	source := strings.Join(lines, "\n")
+	var parser unstable.Parser
+	// Restore the line terminator for parsing so CRLF never ends in a bare CR.
+	parser.Reset([]byte(source + "\n"))
+	if !parser.NextExpression() {
+		return fmt.Errorf("parse inline assignment: %w", parser.Error())
+	}
+	parent := parser.Expression().Value()
+	if parent.Kind != unstable.InlineTable {
+		return fmt.Errorf("expected inline table at %s", FormatDottedKeyPath(target.FullPath))
+	}
+	table, rest := inlineParent(parent, path[len(target.FullPath):])
+	// Insert before the first key, or just inside the opening brace if empty.
+	pos := int(table.Raw.Offset) + 1
+	insert := FormatDottedKeyPath(rest) + " = " + literal
+	if first := table.Child(); first != nil {
+		key := first.Key()
+		key.Next()
+		pos = int(key.Node().Raw.Offset)
+		insert += ", "
+	}
+	copy(lines, strings.Split(source[:pos]+insert+source[pos:], "\n"))
+	return nil
+}
+
+// Descend through explicit inline tables. Any remaining path can be dotted.
+func inlineParent(table *unstable.Node, path []string) (*unstable.Node, []string) {
+	for entries := table.Children(); entries.Next(); {
+		entry := entries.Node()
+		if entry.Value().Kind != unstable.InlineTable {
+			continue
+		}
+		var prefix []string
+		for key := entry.Key(); key.Next(); {
+			prefix = append(prefix, string(key.Node().Data))
+		}
+		if PathHasPrefix(path, prefix) {
+			return inlineParent(entry.Value(), path[len(prefix):])
+		}
+	}
+	return table, path
+}
+
+func (e *Editor) insertAssignment(path []string, literal string) {
 	line := FormatKey(path[len(path)-1]) + " = " + literal
 	if len(path) == 1 {
 		e.insertRootLine(line)
@@ -242,13 +304,19 @@ func (e *Editor) RewriteAssignment(r LineRange, literal string) {
 			newLine += " " + comment
 		}
 	}
+	if strings.HasSuffix(e.Lines[r.End], "\r") {
+		newLine += "\r"
+	}
 	e.Lines = slices.Replace(e.Lines, r.Start, r.End+1, newLine)
 }
 
-// Tables returns all tables in document order, skipping header-like text in strings.
+// Tables returns all tables in document order, skipping header-like text in values.
 func (e *Editor) Tables() []Table {
 	var tables []Table
-	WalkLinesOutsideMultiline(e.Lines, func(i int, line string, _ StringState) LineWalkResult {
+	WalkLinesOutsideMultiline(e.Lines, func(i int, line string, state StringState) LineWalkResult {
+		if _, ok := AssignmentKeyPath(line, state); ok {
+			return LineWalkResult{AdvanceTo: MultilineValueEndIndex(e.Lines, i)}
+		}
 		if name, isArray, ok := ParseHeader(line); ok {
 			if len(tables) > 0 {
 				tables[len(tables)-1].End = i - 1
@@ -413,13 +481,7 @@ func (e *Editor) rangesForNamespace(path []string) []LineRange {
 	return ranges
 }
 
-// mutateInlineTablePrefix locates the deepest standard-context inline table
-// assignment whose full path is a proper prefix of path, invokes mutate on the
-// parsed inline table, and rewrites or removes the assignment when modified.
-func (e *Editor) mutateInlineTablePrefix(path []string, mutate func(table map[string]any, rest []string) bool) bool {
-	if len(path) < 2 {
-		return false
-	}
+func (e *Editor) ancestorAssignment(path []string) AssignmentInfo {
 	var target AssignmentInfo
 	for info := range Assignments(e.Lines) {
 		if info.StandardContext && len(info.FullPath) > len(target.FullPath) &&
@@ -427,12 +489,24 @@ func (e *Editor) mutateInlineTablePrefix(path []string, mutate func(table map[st
 			target = info
 		}
 	}
+	return target
+}
+
+// mutateInlineTablePrefix locates the deepest standard-context inline table
+// assignment whose full path is a proper prefix of path, invokes mutate on the
+// parsed inline table, and rewrites or removes the assignment when modified.
+func (e *Editor) mutateInlineTablePrefix(path []string, mutate func(table map[string]any, rest []string) bool) bool {
+	if len(path) < 2 {
+		return false
+	}
+	target := e.ancestorAssignment(path)
 	if len(target.FullPath) == 0 {
 		return false
 	}
 	assignment := strings.Join(e.Lines[target.Start:target.End+1], "\n")
 	var parsed map[string]any
-	if err := toml.Unmarshal([]byte(assignment), &parsed); err != nil {
+	// Restore the line terminator so a CRLF document does not end in a bare CR.
+	if err := toml.Unmarshal([]byte(assignment+"\n"), &parsed); err != nil {
 		return false
 	}
 	value, _ := ValueAtPath(parsed, target.KeyPath)

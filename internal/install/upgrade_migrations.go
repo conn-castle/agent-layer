@@ -23,6 +23,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/skillmigration"
 	"github.com/conn-castle/agent-layer/internal/templates"
+	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
@@ -601,19 +602,19 @@ func (inst *installer) executeConfigDeleteKeyMigration(key string) (bool, error)
 
 func (inst *installer) executeConfigSetDefaultMigration(op upgradeMigrationOperation) (bool, error) {
 	keyPath := op.Key
-	return inst.mutateMigrationConfig(func(cfg map[string]any) (bool, error) {
+	return inst.editMigrationConfig(func(data []byte, cfg map[string]any) ([]byte, error) {
 		parts, err := splitMigrationKeyPath(keyPath)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		if _, keyExists, getErr := getNestedConfigValue(cfg, parts); getErr != nil {
-			return false, getErr
+			return nil, getErr
 		} else if keyExists {
-			return false, nil
+			return nil, nil
 		}
 		var decoded any
 		if unmarshalErr := json.Unmarshal(op.Value, &decoded); unmarshalErr != nil {
-			return false, fmt.Errorf("decode default value for key %s: %w", keyPath, unmarshalErr)
+			return nil, fmt.Errorf("decode default value for key %s: %w", keyPath, unmarshalErr)
 		}
 		var fieldPtr *config.FieldDef
 		if f, found := config.LookupField(keyPath); found {
@@ -621,22 +622,55 @@ func (inst *installer) executeConfigSetDefaultMigration(op upgradeMigrationOpera
 		}
 		value, promptErr := inst.prompter.configSetDefault(keyPath, decoded, op.Rationale, fieldPtr)
 		if promptErr != nil {
-			return false, fmt.Errorf("prompt for config key %s: %w", keyPath, promptErr)
+			return nil, fmt.Errorf("prompt for config key %s: %w", keyPath, promptErr)
 		}
-		if setErr := setNestedConfigValue(cfg, parts, value, true); setErr != nil {
-			return false, setErr
+		source := string(data)
+		crlf := strings.Contains(source, "\r\n") && strings.Count(source, "\n") == strings.Count(source, "\r\n")
+		if crlf {
+			source = strings.ReplaceAll(source, "\r\n", "\n")
 		}
-		return true, nil
+		editor := tomlpatch.NewEditor(source)
+		if err := editor.InsertPathValue(parts, value); err != nil {
+			return nil, fmt.Errorf("insert config default %s: %w", keyPath, err)
+		}
+		result := editor.String()
+		if crlf {
+			result = strings.ReplaceAll(result, "\n", "\r\n")
+		}
+		output := []byte(result)
+		var patched map[string]any
+		if err := tomlv2.Unmarshal(output, &patched); err != nil {
+			return nil, fmt.Errorf("validate config default %s: %w", keyPath, err)
+		}
+		if _, ok := tomlpatch.ValueAtPath(patched, parts); !ok {
+			return nil, fmt.Errorf("config default %s missing after insertion", keyPath)
+		}
+		return output, nil
 	})
 }
 
-// mutateMigrationConfig applies mutate to the decoded config.toml map and
-// writes the result back with the file's existing permissions when mutate
-// reports a change. A missing config file is a no-op and mutate is not called.
-// NOTE: The write uses tomlv2.Marshal which does not preserve user comments
-// or key ordering. This destructive formatting is currently intentional to ensure
-// deterministic migration output.
+// mutateMigrationConfig re-encodes the mutated map for rename and delete
+// migrations, which drops user comments and key ordering.
 func (inst *installer) mutateMigrationConfig(mutate func(cfg map[string]any) (bool, error)) (bool, error) {
+	return inst.editMigrationConfig(func(_ []byte, cfg map[string]any) ([]byte, error) {
+		changed, err := mutate(cfg)
+		if err != nil || !changed {
+			return nil, err
+		}
+		encoded, err := tomlv2.Marshal(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("encode config migration output: %w", err)
+		}
+		if len(encoded) == 0 || encoded[len(encoded)-1] != '\n' {
+			encoded = append(encoded, '\n')
+		}
+		return encoded, nil
+	})
+}
+
+// editMigrationConfig skips missing files and writes atomically only when edit
+// returns replacement bytes.
+func (inst *installer) editMigrationConfig(edit func([]byte, map[string]any) ([]byte, error)) (bool, error) {
 	cfgPath := filepath.Join(inst.root, filepath.FromSlash(upgradeMigrationConfigPath))
 	data, err := inst.sys.ReadFile(cfgPath)
 	if err != nil {
@@ -652,16 +686,9 @@ func (inst *installer) mutateMigrationConfig(mutate func(cfg map[string]any) (bo
 	if cfg == nil {
 		cfg = make(map[string]any)
 	}
-	changed, err := mutate(cfg)
-	if err != nil || !changed {
+	encoded, err := edit(data, cfg)
+	if err != nil || encoded == nil {
 		return false, err
-	}
-	encoded, err := tomlv2.Marshal(cfg)
-	if err != nil {
-		return false, fmt.Errorf("encode config migration output: %w", err)
-	}
-	if len(encoded) == 0 || encoded[len(encoded)-1] != '\n' {
-		encoded = append(encoded, '\n')
 	}
 	info, err := inst.sys.Stat(cfgPath)
 	if err != nil {
