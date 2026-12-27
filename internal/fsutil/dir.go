@@ -11,6 +11,18 @@ import (
 
 const privateDirPerm os.FileMode = 0o700
 
+// RequireRealDirectory checks that the final path component is a directory without following a symlink.
+func RequireRealDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf(messages.TransitionRealDirectoryFmt, path)
+	}
+	return nil
+}
+
 // EnsurePrivateDir creates path as a real owner-only directory (0700).
 // An existing directory that grants group or other access is tightened to
 // 0700. Symlinks and non-directories fail rather than being followed or

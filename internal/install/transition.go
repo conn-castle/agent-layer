@@ -273,7 +273,7 @@ func intactImport(root string, cfg *config.Config, item PristineConversion) erro
 		}
 		lock, err = skilllock.Load(paths.SkillsLockPath)
 		if err == nil {
-			err = requireRealDirectory(imported)
+			err = fsutil.RequireRealDirectory(imported)
 		}
 		if err == nil {
 			tree, err = skilltree.Read(skilltree.OSFS{}, imported)
@@ -288,17 +288,6 @@ func intactImport(root string, cfg *config.Config, item PristineConversion) erro
 	entry, ok := lock.Entry(item.Name)
 	if !ok || tree.Hash() != entry.TreeHash {
 		return errors.New("imported content does not match its lock entry")
-	}
-	return nil
-}
-
-func requireRealDirectory(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf(messages.TransitionRealDirectoryFmt, path)
 	}
 	return nil
 }

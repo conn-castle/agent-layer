@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -214,6 +216,9 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 
 	call := testutil.CaptureExec(t, &mcpExecSyscall, nil)
 	t.Setenv(config.EnvWorkspaceRoot, wtDir)
+	// Built-ins beat the process environment; an empty process value does not beat .env.
+	t.Setenv(config.BuiltinRepoRootEnvVar, "stale-root")
+	t.Setenv("AL_SECRET_TOKEN", "")
 	t.Setenv("AL_CLAUDE_API_KEY", "fixture-al-claude-secret")
 	t.Setenv("AL_ANTIGRAVITY_API_KEY", "fixture-al-agy-secret")
 	t.Setenv("OPENAI_API_KEY", "fixture-native-openai")
@@ -226,7 +231,7 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	call.AssertCalled(t, "/bin/echo", []string{"/bin/echo", wtDir})
 	subEnv := strings.Join(call.Env, "\n")
 	for _, want := range []string{"TOKEN=cli-secret", "OPENAI_API_KEY=fixture-native-openai", "GEMINI_API_KEY=fixture-native-gemini"} {
-		if !strings.Contains(subEnv, want) {
+		if !slices.Contains(call.Env, want) {
 			t.Fatalf("__mcp-exec subscription env missing %s", want)
 		}
 	}
@@ -249,13 +254,14 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(updatedCfg), 0o600); err != nil { // #nosec G703 -- test-owned fixture path.
 		t.Fatal(err)
 	}
+	t.Setenv("AL_SECRET_TOKEN", "process-secret")
 	apiCall := testutil.CaptureExec(t, &mcpExecSyscall, nil)
 	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
 		t.Fatalf("__mcp-exec api_key mode failed: %v", err)
 	}
 	apiEnv := strings.Join(apiCall.Env, "\n")
-	if !strings.Contains(apiEnv, "TOKEN=cli-secret") {
-		t.Fatalf("__mcp-exec api_key env missing resolved secret TOKEN=cli-secret")
+	if !slices.Contains(apiCall.Env, "TOKEN=process-secret") {
+		t.Fatalf("__mcp-exec api_key env missing process-precedence TOKEN=process-secret")
 	}
 	for _, forbidden := range []string{
 		"fixture-al-claude-secret", "fixture-al-agy-secret",
@@ -266,5 +272,43 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 		if strings.Contains(apiEnv, forbidden) {
 			t.Fatalf("__mcp-exec api_key env leaked key (%s)", forbidden)
 		}
+	}
+
+	testutil.CaptureExec(t, &mcpExecSyscall, errors.New("exec failed: fixture-al-agy-secret"))
+	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
+	require.EqualError(t, err, "exec failed: [REDACTED]")
+	testutil.ForbidExec(t, &mcpExecSyscall)
+	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "codex", "--server", "repo-fs")
+	require.ErrorContains(t, err, "not enabled for client")
+	base := config.DefaultPaths(mainDir).BaseDir
+	external := filepath.Join(t.TempDir(), "external")
+	require.NoError(t, os.Rename(base, external))
+	require.NoError(t, os.Symlink(external, base))
+	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
+	require.ErrorContains(t, err, ".agent-layer must be a real unlinked directory")
+}
+
+func TestWorktreeCLI_MCPExecSources(t *testing.T) {
+	for _, name := range []string{"skills", "instructions", "commands.allow", "config.toml", ".env"} {
+		t.Run(name, func(t *testing.T) {
+			mainDir, wtDir := setupWorktreeCLIRepo(t)
+			path := filepath.Join(mainDir, ".agent-layer", name)
+			require.NoError(t, os.Rename(path, path+".bak"))
+			if name != "commands.allow" {
+				require.NoError(t, os.WriteFile(path, []byte("INVALID LINE"), 0o600))
+			}
+			_, err := config.LoadProjectConfigForWorkspace(mainDir, wtDir)
+			require.ErrorContains(t, err, path)
+
+			call := testutil.CaptureExec(t, &mcpExecSyscall, nil)
+			_, _, err = runCLICmd(t, wtDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
+			if name == "config.toml" || name == ".env" {
+				require.ErrorContains(t, err, path)
+				require.False(t, call.Called)
+				return
+			}
+			require.NoError(t, err)
+			call.AssertCalled(t, "/bin/echo", []string{"/bin/echo", wtDir})
+		})
 	}
 }
