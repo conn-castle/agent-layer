@@ -155,22 +155,25 @@ func TestAuthenticationPreflightEqualityIncludesEveryRecordedField(t *testing.T)
 	}
 }
 
+// keyringOutput stands in for a keyring utility using only the shell's built-in printf.
+func keyringOutput(ctx context.Context, output string) *exec.Cmd {
+	return exec.CommandContext(ctx, "/bin/sh", "-c", `printf '%s\n' "$1"`, "sh", output) // #nosec G204 -- fixed script printing a test-owned value.
+}
+
 func TestProviderAuthenticationPreflightUsesMinimalProviderBoundariesOnce(t *testing.T) {
+	t.Parallel()
 	repository := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repository, ".grok-config"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repository, ".grok-config", "auth.json"), []byte(`{"token":"test-only"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	originalReader := readAntigravitySystemCredential
+	writeJSONCredential(t, filepath.Join(repository, ".grok-config", "auth.json"), []byte(`{"token":"test-only"}`))
 	reads := 0
-	readAntigravitySystemCredential = func(context.Context) ([]byte, error) {
+	checks := defaultBenchmarkAuthentication()
+	checks.hostOS = platformDarwin
+	checks.keyringCommand = func(ctx context.Context, name string, _ ...string) *exec.Cmd {
+		require.Equal(t, "/usr/bin/security", name)
 		reads++
-		return []byte(`{"auth_method":"oauth","token":{"access_token":"test-access","refresh_token":"test-refresh"}}`), nil
+		return keyringOutput(ctx, `{"auth_method":"oauth","token":{"access_token":"test-access","refresh_token":"test-refresh"}}`)
 	}
-	t.Cleanup(func() { readAntigravitySystemCredential = originalReader })
-	evidence, err := validateAuthentication(t.Context(), repository, []parsedSelection{
+	evidence, err := checks.validate(t.Context(), repository, []parsedSelection{
+		{model: Model{Adapter: adapterAntigravity}},
 		{model: Model{Adapter: adapterAntigravity}},
 		{model: Model{Adapter: adapterGrok}},
 		{model: Model{Adapter: adapterGrok}},
@@ -181,28 +184,25 @@ func TestProviderAuthenticationPreflightUsesMinimalProviderBoundariesOnce(t *tes
 	if len(evidence) != 2 || reads != 1 || evidence[adapterAntigravity].Check != authCheckOAuthProfilePresence || evidence[adapterGrok].Check != authCheckJSONFilePresence {
 		t.Fatalf("provider authentication evidence = %#v", evidence)
 	}
-	if _, err := validateProviderAuthentication(t.Context(), repository, "unsupported"); err == nil || !strings.Contains(err.Error(), "unsupported benchmark provider") {
+	if _, err := checks.validateProvider(t.Context(), repository, "unsupported"); err == nil || !strings.Contains(err.Error(), "unsupported benchmark provider") {
 		t.Fatalf("unsupported provider authentication error = %v", err)
 	}
 }
 
 func TestAntigravityOAuthCredentialUsesRepoFileThenSystemKeyring(t *testing.T) {
+	t.Parallel()
 	repository := t.TempDir()
-	credentialPath := filepath.Join(repository, antigravityOAuthRelativePath)
-	if err := os.MkdirAll(filepath.Dir(credentialPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	fileCredential := []byte(`{"auth_method":"oauth","token":{"access_token":"file-access","refresh_token":"file-refresh"}}`)
-	if err := os.WriteFile(credentialPath, fileCredential, 0o600); err != nil {
-		t.Fatal(err)
+	credentialPath := writeJSONCredential(t, filepath.Join(repository, antigravityOAuthRelativePath), fileCredential)
+	checks := defaultBenchmarkAuthentication()
+	checks.hostOS = platformLinux
+	var output string
+	checks.keyringCommand = func(ctx context.Context, name string, _ ...string) *exec.Cmd {
+		require.Equal(t, "/usr/bin/secret-tool", name)
+		require.NotEmpty(t, output, "system keyring read despite repo-local OAuth profile")
+		return keyringOutput(ctx, output)
 	}
-	originalReader := readAntigravitySystemCredential
-	readAntigravitySystemCredential = func(context.Context) ([]byte, error) {
-		t.Fatal("system keyring read despite repo-local OAuth profile")
-		return nil, nil
-	}
-	t.Cleanup(func() { readAntigravitySystemCredential = originalReader })
-	credential, err := benchmarkAntigravityOAuthCredential(t.Context(), repository)
+	credential, err := checks.antigravityOAuthCredential(t.Context(), repository)
 	if err != nil || !strings.Contains(string(credential), "file-refresh") {
 		t.Fatalf("repo-local Antigravity OAuth profile = %q, %v", credential, err)
 	}
@@ -210,7 +210,7 @@ func TestAntigravityOAuthCredentialUsesRepoFileThenSystemKeyring(t *testing.T) {
 	mustWriteFile(t, unifiedPath, []byte(`{"auth_method":"consumer","unified":true,"token":{"access_token":"unified-access","refresh_token":"unified-refresh"}}`), 0o600)
 	// The unified profile wins while both exist and still loads once the legacy file is gone.
 	for _, remove := range []string{credentialPath, unifiedPath} {
-		credential, err = benchmarkAntigravityOAuthCredential(t.Context(), repository)
+		credential, err = checks.antigravityOAuthCredential(t.Context(), repository)
 		if err != nil || !strings.Contains(string(credential), "unified-refresh") {
 			t.Fatalf("unified Antigravity OAuth profile = %q, %v", credential, err)
 		}
@@ -218,20 +218,19 @@ func TestAntigravityOAuthCredentialUsesRepoFileThenSystemKeyring(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	wrapped := "go-keyring-base64:" + base64.StdEncoding.EncodeToString([]byte(`{"auth_method":"oauth","token":{"access_token":"keyring-access","refresh_token":"keyring-refresh"}}`))
-	readAntigravitySystemCredential = func(context.Context) ([]byte, error) { return []byte(wrapped), nil }
-	credential, err = benchmarkAntigravityOAuthCredential(t.Context(), repository)
+	output = "go-keyring-base64:" + base64.StdEncoding.EncodeToString([]byte(`{"auth_method":"oauth","token":{"access_token":"keyring-access","refresh_token":"keyring-refresh"}}`))
+	credential, err = checks.antigravityOAuthCredential(t.Context(), repository)
 	if err != nil || !strings.Contains(string(credential), "keyring-refresh") {
 		t.Fatalf("system Antigravity OAuth profile = %q, %v", credential, err)
 	}
-	readAntigravitySystemCredential = func(context.Context) ([]byte, error) { return []byte("invalid"), nil }
-	if _, err := benchmarkAntigravityOAuthCredential(t.Context(), repository); err == nil || !strings.Contains(err.Error(), "invalid") {
+	output = "invalid"
+	if _, err := checks.antigravityOAuthCredential(t.Context(), repository); err == nil || !strings.Contains(err.Error(), "invalid") {
 		t.Fatalf("malformed Antigravity OAuth profile error = %v", err)
 	}
 	if err := os.Mkdir(credentialPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := benchmarkAntigravityOAuthCredential(t.Context(), repository); err == nil || !strings.Contains(err.Error(), "read Antigravity OAuth profile") {
+	if _, err := checks.antigravityOAuthCredential(t.Context(), repository); err == nil || !strings.Contains(err.Error(), "read Antigravity OAuth profile") {
 		t.Fatalf("unreadable repo-local Antigravity OAuth profile error = %v", err)
 	}
 	if _, err := normalizeAntigravityOAuthCredential([]byte("go-keyring-base64:not-base64")); err == nil || !strings.Contains(err.Error(), "malformed") {
@@ -243,17 +242,15 @@ func TestSystemAntigravityOAuthCredentialUsesNativeKeyringWithoutLeakingOutput(t
 	if runtime.GOOS == "windows" {
 		t.Skip("native keyring stubs require a POSIX shell")
 	}
-	originalOS, originalCommand, originalTimeout := benchmarkHostOS, antigravityKeyringCommand, authenticationPreflightTimeout
-	t.Cleanup(func() {
-		benchmarkHostOS, antigravityKeyringCommand, authenticationPreflightTimeout = originalOS, originalCommand, originalTimeout
-	})
+	t.Parallel()
+	checks := defaultBenchmarkAuthentication()
 	check := func(ctx context.Context, binary, script, want, wantErr string) {
 		t.Helper()
-		antigravityKeyringCommand = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		checks.keyringCommand = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 			require.Equal(t, binary, name)
 			return exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", script, name}, args...)...) // #nosec G204 -- test-owned script.
 		}
-		got, err := readSystemAntigravityOAuthCredential(ctx)
+		got, err := checks.readSystemAntigravityOAuthCredential(ctx)
 		if wantErr != "" {
 			require.ErrorContains(t, err, wantErr)
 			require.NotContains(t, err.Error(), "must-not-leak")
@@ -263,11 +260,11 @@ func TestSystemAntigravityOAuthCredentialUsesNativeKeyringWithoutLeakingOutput(t
 		require.Equal(t, want, string(got))
 	}
 	const keychain, keyring, signIn = "/usr/bin/security", "/usr/bin/secret-tool", "sign in with `al antigravity`"
-	benchmarkHostOS = platformDarwin
+	checks.hostOS = platformDarwin
 	check(t.Context(), keychain, `echo "$5"`, "antigravity-unified", "")
 	check(t.Context(), keychain, `[ "$5" = antigravity-unified ] && exit 44; echo "$5"`, "antigravity", "")
 	check(t.Context(), keychain, `[ "$5" = antigravity-unified ] && { echo must-not-leak >&2; exit 51; }; echo "$5"`, "", signIn)
-	benchmarkHostOS = platformLinux
+	checks.hostOS = platformLinux
 	check(t.Context(), keyring, `echo "$5"`, "antigravity", "")
 	check(t.Context(), keyring, `echo must-not-leak >&2; exit 1`, "", signIn)
 	expired, stop := context.WithTimeout(t.Context(), 0)
@@ -277,21 +274,22 @@ func TestSystemAntigravityOAuthCredentialUsesNativeKeyringWithoutLeakingOutput(t
 	cancel()
 	check(canceled, keyring, `exec sleep 5`, "", "lookup interrupted: context canceled")
 	// The background child keeps stdout open after the utility is killed.
-	authenticationPreflightTimeout = 200 * time.Millisecond
+	defaultTimeout := checks.timeout
+	checks.timeout = 200 * time.Millisecond
 	started := time.Now()
 	check(t.Context(), keyring, `sleep 5 & wait`, "", "credential store lookup timed out")
 	require.Less(t, time.Since(started), 4*time.Second)
-	authenticationPreflightTimeout = originalTimeout
+	checks.timeout = defaultTimeout
 	missing := filepath.Join(t.TempDir(), "secret-tool")
-	antigravityKeyringCommand = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+	checks.keyringCommand = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
 		return exec.CommandContext(ctx, missing, args...) // #nosec G204 -- test-owned missing path.
 	}
-	_, err := readSystemAntigravityOAuthCredential(t.Context())
+	_, err := checks.readSystemAntigravityOAuthCredential(t.Context())
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.ErrorContains(t, err, missing)
 	require.NotContains(t, err.Error(), signIn)
-	benchmarkHostOS = "unsupported"
-	_, err = readSystemAntigravityOAuthCredential(t.Context())
+	checks.hostOS = "unsupported"
+	_, err = checks.readSystemAntigravityOAuthCredential(t.Context())
 	require.ErrorContains(t, err, "not supported")
 }
 

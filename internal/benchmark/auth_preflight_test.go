@@ -133,21 +133,27 @@ func TestCodexAuthenticationPreflightFailuresStayPrivate(t *testing.T) {
 	for _, test := range []struct {
 		name, script, want string
 		timeout            bool
+		preflightTimeout   time.Duration
 	}{
 		{name: "unauthenticated", script: "printf 'Not logged in " + authPreflightSecret + "\\n' >&2\nexit 1\n", want: "command failed"},
 		{name: "command failed", script: "printf 'Error checking login status: " + authPreflightSecret + "\\n' >&2\nexit 2\n", want: "command failed"},
 		{name: "unrecognized", script: "printf 'unexpected status " + authPreflightSecret + "\\n' >&2\nexit 0\n", want: "unrecognized"},
 		{name: "timeout", script: "sleep 5\nexit 0\n", want: "timed out", timeout: true},
+		{name: "preflight timeout", script: "sleep 5\nexit 0\n", want: "timed out", preflightTimeout: 200 * time.Millisecond},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			installAuthCommandStubs(t, test.script, "")
+			authentication := defaultBenchmarkAuthentication()
+			if test.preflightTimeout > 0 {
+				authentication.timeout = test.preflightTimeout
+			}
 			ctx := context.Background()
 			if test.timeout {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, 200*time.Millisecond)
 				defer cancel()
 			}
-			_, err := validateAuthentication(ctx, repository, selection)
+			_, err := authentication.validate(ctx, repository, selection)
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("error=%v", err)
 			}
