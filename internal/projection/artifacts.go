@@ -127,11 +127,8 @@ type ClientArtifact struct {
 // returns nil info and identifies the parent that blocked inspection. The leaf
 // itself may be a link, which cleanup can unlink without following it.
 func InspectArtifact(root, relPath string, lstat func(string) (os.FileInfo, error)) (info os.FileInfo, blockedParent string, err error) {
-	if !filepath.IsLocal(relPath) {
-		return nil, "", fmt.Errorf("invalid workspace artifact path %q", relPath)
-	}
 	current := root
-	parts := strings.Split(filepath.ToSlash(filepath.Clean(relPath)), "/")
+	parts := strings.Split(filepath.ToSlash(relPath), "/")
 	for i, part := range parts {
 		current = filepath.Join(current, part)
 		info, err = lstat(current)

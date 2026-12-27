@@ -418,7 +418,8 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 		}
 		if skillCount > 0 {
 			// Current skill projections preserve source bytes without a generated marker.
-			skillFiles, newestSkill, skillsErr := listReadinessFilesWithSuffix(inst, projection.SharedSkillsDir, skillManifestFileName, false)
+			sharedSkillsDir := filepath.Join(inst.root, projection.SharedSkillsDir)
+			skillFiles, newestSkill, skillsErr := listReadinessFilesWithSuffix(inst, sharedSkillsDir, skillManifestFileName, false)
 			if skillsErr != nil {
 				return nil, skillsErr
 			}
@@ -494,7 +495,7 @@ func detectDisabledAgentArtifacts(inst *installer, cfg *config.Config) (*Upgrade
 		}
 	}
 	for _, legacy := range config.LegacySkillProjections {
-		dir := filepath.Join(legacy.Dir...)
+		dir := filepath.Join(inst.root, filepath.Join(legacy.Dir...))
 		paths, _, err := listReadinessFilesWithSuffix(inst, dir, legacy.Suffix, true, legacy.PreservedEntries...)
 		if err != nil {
 			return nil, err
@@ -509,24 +510,29 @@ func detectDisabledAgentArtifacts(inst *installer, cfg *config.Config) (*Upgrade
 // Exclusive skill roots need only an Lstat. Read file contents only through
 // real directories and only for regular files, never symlinks or FIFOs.
 func (inst *installer) hasDisabledArtifact(artifact projection.ClientArtifact) (bool, error) {
-	info, _, err := projection.InspectArtifact(inst.root, artifact.RelPath, inst.sys.Lstat)
-	if err != nil || info == nil {
-		return false, err
-	}
 	if artifact.Evidence == nil {
+		path := filepath.Join(inst.root, artifact.RelPath)
+		_, err := inst.sys.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, readinessErr("lstat", path, err)
+		}
 		return true, nil
 	}
-	if !info.Mode().IsRegular() {
-		return false, nil
+	info, _, err := projection.InspectArtifact(inst.root, artifact.RelPath, inst.sys.Lstat)
+	if err != nil || info == nil || !info.Mode().IsRegular() {
+		return false, err
 	}
-	path := filepath.Join(inst.root, artifact.RelPath)
-	data, err := inst.sys.ReadFile(path)
+	current := filepath.Join(inst.root, artifact.RelPath)
+	data, err := inst.sys.ReadFile(current)
 	if err != nil {
-		return false, readinessErr("read", path, err)
+		return false, readinessErr("read", current, err)
 	}
 	matched, err := artifact.Evidence(data)
 	if err != nil {
-		return false, readinessErr("evaluate", path, err)
+		return false, readinessErr("evaluate", current, err)
 	}
 	return matched, nil
 }
@@ -564,13 +570,12 @@ func countMarkdownFiles(inst *installer, root string) (int, error) {
 	return count, nil
 }
 
-func listReadinessFilesWithSuffix(inst *installer, relDir string, suffix string, requireMarker bool, preservedEntries ...string) ([]string, time.Time, error) {
-	info, _, err := projection.InspectArtifact(inst.root, relDir, inst.sys.Lstat)
-	if err != nil || info == nil || !info.IsDir() {
+func listReadinessFilesWithSuffix(inst *installer, root string, suffix string, requireMarker bool, preservedEntries ...string) ([]string, time.Time, error) {
+	rootInfo, _, err := projection.InspectArtifact(inst.root, inst.relativePath(root), inst.sys.Lstat)
+	if err != nil || rootInfo == nil || !rootInfo.IsDir() {
 		return nil, time.Time{}, err
 	}
 
-	root := filepath.Join(inst.root, relDir)
 	paths := make([]string, 0)
 	latest := time.Time{}
 	err = inst.sys.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
@@ -583,14 +588,10 @@ func listReadinessFilesWithSuffix(inst *installer, relDir string, suffix string,
 			}
 			return nil
 		}
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), suffix) {
+		if !entry.Type().IsRegular() {
 			return nil
 		}
-		info, err := inst.sys.Lstat(path)
-		if err != nil {
-			return readinessErr("lstat", path, err)
-		}
-		if !info.Mode().IsRegular() {
+		if !strings.HasSuffix(entry.Name(), suffix) {
 			return nil
 		}
 		if requireMarker {
@@ -601,6 +602,10 @@ func listReadinessFilesWithSuffix(inst *installer, relDir string, suffix string,
 			if !projection.HasGeneratedFileMarker(data) {
 				return nil
 			}
+		}
+		info, err := inst.sys.Stat(path)
+		if err != nil {
+			return readinessErr("stat", path, err)
 		}
 		paths = append(paths, path)
 		latest = maxModTime(latest, info.ModTime())

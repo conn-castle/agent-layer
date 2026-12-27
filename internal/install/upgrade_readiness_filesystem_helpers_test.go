@@ -12,8 +12,7 @@ import (
 
 func TestListGeneratedFilesWithSuffix_ErrorBranches(t *testing.T) {
 	root := t.TempDir()
-	const relDir = ".vscode/prompts"
-	promptRoot := filepath.Join(root, relDir)
+	promptRoot := filepath.Join(root, ".vscode", "prompts")
 	if err := os.MkdirAll(promptRoot, 0o700); err != nil {
 		t.Fatalf("mkdir prompts root: %v", err)
 	}
@@ -27,7 +26,7 @@ func TestListGeneratedFilesWithSuffix_ErrorBranches(t *testing.T) {
 		sys.readErrs[normalizePath(promptPath)] = errors.New("read boom")
 		inst := &installer{root: root, sys: sys}
 
-		_, _, err := listReadinessFilesWithSuffix(inst, relDir, ".prompt.md", true)
+		_, _, err := listReadinessFilesWithSuffix(inst, promptRoot, ".prompt.md", true)
 		if err == nil || !strings.Contains(err.Error(), "read boom") {
 			t.Fatalf("expected read error, got %v", err)
 		}
@@ -35,10 +34,10 @@ func TestListGeneratedFilesWithSuffix_ErrorBranches(t *testing.T) {
 
 	t.Run("stat error", func(t *testing.T) {
 		sys := newFaultSystem(RealSystem{})
-		sys.lstatErrs[normalizePath(promptPath)] = errors.New("stat boom")
+		sys.statErrs[normalizePath(promptPath)] = errors.New("stat boom")
 		inst := &installer{root: root, sys: sys}
 
-		_, _, err := listReadinessFilesWithSuffix(inst, relDir, ".prompt.md", true)
+		_, _, err := listReadinessFilesWithSuffix(inst, promptRoot, ".prompt.md", true)
 		if err == nil || !strings.Contains(err.Error(), "stat boom") {
 			t.Fatalf("expected stat error, got %v", err)
 		}
@@ -49,7 +48,7 @@ func TestListGeneratedFilesWithSuffix_ErrorBranches(t *testing.T) {
 		sys.walkErrs[normalizePath(promptRoot)] = errors.New("walk boom")
 		inst := &installer{root: root, sys: sys}
 
-		_, _, err := listReadinessFilesWithSuffix(inst, relDir, ".prompt.md", true)
+		_, _, err := listReadinessFilesWithSuffix(inst, promptRoot, ".prompt.md", true)
 		if err == nil || !strings.Contains(err.Error(), "walk boom") {
 			t.Fatalf("expected walk error, got %v", err)
 		}
@@ -57,7 +56,7 @@ func TestListGeneratedFilesWithSuffix_ErrorBranches(t *testing.T) {
 
 	t.Run("missing root", func(t *testing.T) {
 		inst := &installer{root: root, sys: RealSystem{}}
-		paths, latest, err := listReadinessFilesWithSuffix(inst, ".vscode/missing-prompts", ".prompt.md", true)
+		paths, latest, err := listReadinessFilesWithSuffix(inst, filepath.Join(root, ".vscode", "missing-prompts"), ".prompt.md", true)
 		if err != nil {
 			t.Fatalf("listGeneratedFilesWithSuffix: %v", err)
 		}
@@ -73,7 +72,7 @@ func TestListGeneratedFilesWithSuffix_ErrorBranches(t *testing.T) {
 		sys := newFaultSystem(RealSystem{})
 		sys.lstatErrs[normalizePath(promptRoot)] = errors.New("stat boom")
 		inst := &installer{root: root, sys: sys}
-		_, _, err := listReadinessFilesWithSuffix(inst, relDir, ".prompt.md", true)
+		_, _, err := listReadinessFilesWithSuffix(inst, promptRoot, ".prompt.md", true)
 		if err == nil || !strings.Contains(err.Error(), "stat boom") {
 			t.Fatalf("expected root stat error, got %v", err)
 		}
@@ -94,7 +93,7 @@ func TestListGeneratedFilesWithSuffix_ErrorBranches(t *testing.T) {
 		}
 
 		inst := &installer{root: root, sys: RealSystem{}}
-		paths, latest, err := listReadinessFilesWithSuffix(inst, relDir, ".prompt.md", true)
+		paths, latest, err := listReadinessFilesWithSuffix(inst, promptRoot, ".prompt.md", true)
 		if err != nil {
 			t.Fatalf("listGeneratedFilesWithSuffix: %v", err)
 		}

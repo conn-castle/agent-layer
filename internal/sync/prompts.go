@@ -284,11 +284,11 @@ func cleanLegacySkillOutputs(sys System, root string) ([]warnings.Warning, error
 	var skipped []warnings.Warning
 	for _, legacy := range config.LegacySkillProjections {
 		rel := filepath.Join(legacy.Dir...)
-		info, blocked, err := projection.InspectArtifact(root, rel, sys.Lstat)
+		path := filepath.Join(root, rel)
+		_, blocked, err := projection.InspectArtifact(root, rel, sys.Lstat)
 		if err != nil {
 			return nil, err
 		}
-		path := filepath.Join(root, rel)
 		if blocked != "" {
 			skipped = append(skipped, warnings.Warning{
 				Code:     warnings.CodeLegacySkillCleanupSkipped,
@@ -300,22 +300,26 @@ func cleanLegacySkillOutputs(sys System, root string) ([]warnings.Warning, error
 			})
 			continue
 		}
-		if info == nil {
-			continue
-		}
-		if err := cleanLegacySkillOutput(sys, path, info, legacy.PreservedEntries); err != nil {
+		if err := cleanLegacySkillOutput(sys, path, legacy.PreservedEntries); err != nil {
 			return nil, fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
 		}
 	}
 	return skipped, nil
 }
 
-func cleanLegacySkillOutput(sys System, path string, info os.FileInfo, preserved []string) error {
-	if !info.IsDir() {
-		return sys.Remove(path) // Remove a link/file without touching its target.
-	}
+func cleanLegacySkillOutput(sys System, path string, preserved []string) error {
 	if len(preserved) == 0 {
 		return sys.RemoveAll(path)
+	}
+	info, err := sys.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return sys.Remove(path) // Remove a link/file without touching its target.
 	}
 	entries, err := sys.ReadDir(path)
 	if os.IsNotExist(err) {
