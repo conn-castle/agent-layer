@@ -31,7 +31,7 @@ var (
 	errWizardCancelled    = errors.New("wizard cancelled")
 )
 
-// RunWithWriter starts the wizard and writes user-facing output to out.
+// RunWithWriter starts the interactive wizard and writes user-facing output to out.
 // pinVersion is written to .agent-layer/al.version when install is needed.
 func RunWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pinVersion string, out io.Writer) error {
 	return runWithWriter(ctx, root, ui, runSync, pinVersion, out, false)

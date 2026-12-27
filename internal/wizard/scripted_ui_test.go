@@ -31,7 +31,7 @@ func TestScriptedUIAppliesAnswersAndRequiresAllUsed(t *testing.T) {
 	}
 
 	var output bytes.Buffer
-	ui.SetOutput(&output)
+	ui.out = &output
 
 	selected := "all"
 	if err := ui.Select("Mode", []string{"all", "none"}, &selected); err != nil {
@@ -100,21 +100,13 @@ func TestScriptedUIMissingAnswerFails(t *testing.T) {
 }
 
 func TestRun_ScriptedDeclineInstallChecksUnusedAnswers(t *testing.T) {
-	for _, extra := range []bool{false, true} {
-		root := t.TempDir()
-		confirm := map[string]bool{messages.WizardInstallPrompt: false}
-		if extra {
-			confirm[messages.WizardApplyChangesPrompt] = true
-		}
-		ui := &ScriptedUI{answers: scriptedAnswers{Confirm: confirm}, used: map[string]struct{}{}}
-		err := RunWithWriter(t.Context(), root, ui, nil, "0.0.0", &bytes.Buffer{})
-		if extra {
-			require.ErrorContains(t, err, "unused prompt(s): [confirm: "+messages.WizardApplyChangesPrompt+"]")
-		} else {
-			require.NoError(t, err)
-		}
-		require.NoDirExists(t, filepath.Join(root, ".agent-layer"))
-	}
+	root := t.TempDir()
+	ui := &ScriptedUI{answers: scriptedAnswers{Confirm: map[string]bool{messages.WizardInstallPrompt: false}}, used: map[string]struct{}{}}
+	require.NoError(t, RunWithWriter(t.Context(), root, ui, nil, "0.0.0", &bytes.Buffer{}))
+	ui.answers.Confirm[messages.WizardApplyChangesPrompt] = true
+	err := RunWithWriter(t.Context(), root, ui, nil, "0.0.0", &bytes.Buffer{})
+	require.ErrorContains(t, err, "unused prompt(s): [confirm: "+messages.WizardApplyChangesPrompt+"]")
+	require.NoDirExists(t, filepath.Join(root, ".agent-layer"))
 }
 
 func TestScriptedUIAcceptsFullTitleBeforeStatusSummary(t *testing.T) {
