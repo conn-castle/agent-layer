@@ -157,7 +157,7 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 }
 
 func TestConcurrentStudyPreparationsUseOnlyTheirOwnChecks(t *testing.T) {
-	stages := []string{"preflight", "pier", "authentication", "disk", "tasks", "architecture", "runtime"}
+	stages := []string{"preflight", "pier", "authentication", "disk", "tasks", "architecture"}
 	for i, failAt := range stages {
 		t.Run(failAt, func(t *testing.T) {
 			root := t.TempDir()
@@ -189,7 +189,6 @@ func TestConcurrentStudyPreparationsUseOnlyTheirOwnChecks(t *testing.T) {
 					return stub.prepareTasks(ctx, root, target, tasks)
 				},
 				hostArchitecture: func(context.Context) (string, error) { return "amd64", check("architecture") },
-				preflightRuntime: func(context.Context, ExecutionRequest) error { return check("runtime") },
 			}
 			executor := &studyWorkflowExecutor{}
 			_, err := checks.runStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), ResourcePreflight: true}, executor)

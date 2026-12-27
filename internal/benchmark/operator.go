@@ -182,8 +182,8 @@ var hostTotalMemoryBytes = detectHostTotalMemoryBytes
 
 type dockerDiskProbe func(context.Context) (int64, error)
 
-func (r taskReadiness) detectDockerHostArchitecture(ctx context.Context) (string, error) {
-	output, err := r.runDocker(ctx, "version", "--format", "{{.Server.Arch}}")
+func detectDockerHostArchitecture(ctx context.Context) (string, error) {
+	output, err := runBenchmarkDockerCommand(ctx, "version", "--format", "{{.Server.Arch}}")
 	if err != nil {
 		return "", fmt.Errorf("determine Docker host architecture: %w: %s", err, string(bytes.TrimSpace(output)))
 	}
@@ -194,13 +194,17 @@ func (r taskReadiness) detectDockerHostArchitecture(ctx context.Context) (string
 	return architecture, nil
 }
 
-func (diskCapacity dockerDiskProbe) preflightImages(ctx context.Context, taskCount int, reclaim bool) error {
-	if taskCount == 0 {
-		return nil
-	}
-	imageCount := taskCount
-	if reclaim {
+func preflightReadinessDisk(ctx context.Context, diskCapacity dockerDiskProbe, tasks []benchmarkPlanTask, keepImages bool) error {
+	imageCount := len(tasks)
+	if !keepImages && imageCount > 1 {
 		imageCount = 1
+	}
+	return preflightDiskForImages(ctx, diskCapacity, len(tasks), imageCount)
+}
+
+func preflightDiskForImages(ctx context.Context, diskCapacity dockerDiskProbe, taskCount, imageCount int) error {
+	if taskCount == 0 || imageCount == 0 {
+		return nil
 	}
 	available, err := diskCapacity(ctx)
 	if err != nil {

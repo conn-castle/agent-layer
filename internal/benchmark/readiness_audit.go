@@ -169,17 +169,17 @@ func (r taskReadiness) checkAllTaskReadiness(ctx context.Context, options Readin
 	}
 	if options.ResourcePreflight {
 		emit("resources", "Checking Docker disk capacity before image pulls")
-		pending := 0
+		pending := make([]benchmarkPlanTask, 0, len(tasks))
 		for index, task := range tasks {
 			certified, err := r.alreadyCertified(options.RepoRoot, target, checkout, task.ID, checksums[index])
 			if err != nil {
 				return ReadinessAuditOutcome{}, err
 			}
 			if !certified {
-				pending++
+				pending = append(pending, task)
 			}
 		}
-		if err := r.diskCapacity.preflightImages(ctx, pending, options.RemoveTaskImages); err != nil {
+		if err := preflightReadinessDisk(ctx, r.diskCapacity, pending, !options.RemoveTaskImages); err != nil {
 			return ReadinessAuditOutcome{}, err
 		}
 	}
