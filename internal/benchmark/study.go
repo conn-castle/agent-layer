@@ -274,13 +274,7 @@ func RunStudy(ctx context.Context, options StudyOptions) (StudyOutcome, error) {
 	return runStudyWithExecutor(ctx, options, PierExecutor{})
 }
 
-func runStudyWithExecutor(ctx context.Context, options StudyOptions, executor taskExecutor) (StudyOutcome, error) {
-	return runStudy(ctx, options, executor, prepareBenchmarkTaskSet)
-}
-
-type taskPreparer func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error)
-
-func runStudy(ctx context.Context, options StudyOptions, executor taskExecutor, prepareTasks taskPreparer) (outcome StudyOutcome, returnErr error) {
+func runStudyWithExecutor(ctx context.Context, options StudyOptions, executor taskExecutor) (outcome StudyOutcome, returnErr error) {
 	if options.DryRun && options.RecoveryOnly {
 		return StudyOutcome{}, fmt.Errorf("benchmark study cannot combine dry-run and recovery-only modes")
 	}
@@ -291,7 +285,7 @@ func runStudy(ctx context.Context, options StudyOptions, executor taskExecutor, 
 	}
 	defer prepared.cleanupInputs()
 	emitStudyProgress(options, StudyProgress{Phase: "preflight", Message: "Checking tools, authentication, treatment, and task readiness"})
-	preparation, err := prepareStudyExecution(ctx, options, &prepared, prepareTasks)
+	preparation, err := prepareStudyExecution(ctx, options, &prepared)
 	if err != nil {
 		return StudyOutcome{}, err
 	}
@@ -631,7 +625,7 @@ type studyRuntimePreflight struct {
 	request    ExecutionRequest
 }
 
-func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *preparedStudy, prepareTasks taskPreparer) (matrixPreparation, error) {
+func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *preparedStudy) (matrixPreparation, error) {
 	if options.TaskConcurrency == 0 {
 		options.TaskConcurrency = 1
 	}
@@ -711,7 +705,7 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 	emitStudyProgress(options, StudyProgress{Phase: "tasks", Message: "Preparing and certifying task environments"})
 	source := prepared.selection.benchmarkSource()
 	dataset := prepared.selection.benchmarkDataset()
-	checksums, environments, err := prepareTasks(withTaskCertificationRetention(ctx, options.ReclaimTaskImages, options.Tasks), options.RepoRoot, benchmarkTarget{source: source, dataset: dataset}, tasks)
+	checksums, environments, err := prepareBenchmarkTaskSet(withTaskCertificationRetention(ctx, options.ReclaimTaskImages, options.Tasks), options.RepoRoot, benchmarkTarget{source: source, dataset: dataset}, tasks)
 	if err != nil {
 		return matrixPreparation{}, err
 	}

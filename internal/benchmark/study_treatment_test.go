@@ -984,7 +984,8 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 
 	originalPreflight, originalVerify := preflightBenchmark, verifyBenchmarkPier
 	originalAuth, originalRuntime := validateBenchmarkAuthentication, preflightTreatmentRuntime
-	originalArchitecture := dockerHostArchitecture
+	originalArchitecture, originalPrepare := dockerHostArchitecture, prepareBenchmarkTaskSet
+	prepareBenchmarkTaskSet = r.prepareBenchmarkTasks
 	preflightBenchmark = func([]parsedSelection) error { return nil }
 	verifyBenchmarkPier = func(context.Context) error { return nil }
 	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
@@ -995,14 +996,14 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 	t.Cleanup(func() {
 		preflightBenchmark, verifyBenchmarkPier = originalPreflight, originalVerify
 		validateBenchmarkAuthentication, preflightTreatmentRuntime = originalAuth, originalRuntime
-		dockerHostArchitecture = originalArchitecture
+		dockerHostArchitecture, prepareBenchmarkTaskSet = originalArchitecture, originalPrepare
 	})
 
-	first, err := runStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{}, r.prepareBenchmarkTasks)
+	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := runStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{}, r.prepareBenchmarkTasks)
+	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
