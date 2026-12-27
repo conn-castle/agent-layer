@@ -3,6 +3,7 @@
 package fsutil
 
 import (
+	"errors"
 	"io"
 	"os"
 
@@ -30,7 +31,15 @@ func ReadRegularFileAt(parent *os.File, name string) ([]byte, error) {
 }
 
 func openRegularFile(path string) (*os.File, error) {
-	fd, err := unix.Open(path, regularOpenFlags, 0)
+	var fd int
+	var err error
+	// Unlike os.Open, unix.Open does not retry when a signal interrupts it.
+	for {
+		fd, err = unix.Open(path, regularOpenFlags, 0)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
 	if err != nil {
 		// Some special files (such as sockets) cannot be opened at all.
 		if info, statErr := os.Stat(path); statErr == nil {
