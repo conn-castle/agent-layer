@@ -554,14 +554,25 @@ cat > "$trial/result.json" <<EOF
 {"task_checksum":"checksum","trial_name":"`+testReadinessTask+`__Abc1234",
  "exception_info":{"exception_type":"`+tc.kind+`","auth":$auth,"exception_message":"$AL_TEST_TOKEN `+tc.message+`"}}
 EOF
+if [ `+tc.exit+` != 0 ]; then
+    mkdir "$DOCKER_CONFIG/locked"
+    touch "$DOCKER_CONFIG/locked/$AL_REMOVED_TOKEN"
+    printf %s "$DOCKER_CONFIG/locked" > locked-dir
+    chmod 500 "$DOCKER_CONFIG/locked"
+fi
 exit `+tc.exit)
 		err := (PierExecutor{}).Preflight(t.Context(), request)
+		if cleanupErr != nil && os.Geteuid() != 0 { // root can delete files in read-only directories
+			require.NoError(t, os.Chmod(readStubFile(t, root, "locked-dir"), 0o700)) // #nosec G302 -- restore test directory for cleanup.
+			require.ErrorContains(t, err, "remove transient benchmark Docker configuration")
+			require.ErrorIs(t, err, os.ErrPermission)
+		}
 		require.ErrorContains(t, err, tc.want)
+		require.NotErrorAs(t, err, new(*os.PathError))
 		if tc.message == submissionFailurePublished {
 			require.ErrorIs(t, err, errIncompletePierSubmissionEvidence)
 			require.ErrorIs(t, err, os.ErrNotExist)
 			require.ErrorContains(t, err, "submission digest")
-			require.NotErrorAs(t, err, new(*os.PathError))
 		}
 		if cleanupErr != nil {
 			var exit *exec.ExitError

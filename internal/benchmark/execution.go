@@ -517,11 +517,11 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 		return AttemptResult{}, fmt.Errorf("finalize persisted provider output: %w; cleanup: %v", err, cleanupErr)
 	}
 	if err := os.RemoveAll(dockerConfig); err != nil {
-		err = fmt.Errorf("remove transient benchmark Docker configuration: %w", err)
+		const operation = "remove transient benchmark Docker configuration"
 		if !request.PreflightOnly {
-			return AttemptResult{}, err
+			return AttemptResult{}, fmt.Errorf("%s: %w", operation, err)
 		}
-		cleanupErr = errors.Join(cleanupErr, err)
+		cleanupErr = errors.Join(cleanupErr, preflightTrialError(operation, err))
 	}
 	if request.PreflightOnly {
 		if err := errors.Join(cleanupErr, removeCredentialErr); err != nil {
@@ -751,7 +751,7 @@ func retainPersistedProviderFailure(request ExecutionRequest, failure, cleanupEr
 	)
 }
 
-// Trial directory names are untrusted. Keep the filesystem cause without
+// Names inside the staging directory are untrusted. Keep the filesystem cause without
 // returning the path, even through an unwrapped or joined error.
 func preflightTrialError(operation string, err error) error {
 	pathErr, ok := errors.AsType[*os.PathError](err)
