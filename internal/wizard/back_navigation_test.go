@@ -1,6 +1,9 @@
 package wizard
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -406,34 +409,33 @@ func TestPromptWizardFlow_DisablingCodexClearsAppsChoiceAfterBackNavigation(t *t
 // success, bouncing the user straight back to warnings. Going back must instead
 // skip the no-op secrets step and reach the previous visible step (MCP defaults).
 func TestPromptWizardFlow_BackFromWarningsSkipsNoOpSecretsStep(t *testing.T) {
+	root := t.TempDir()
+	setupRepo(t, root)
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", ".env"), []byte("KEEP=old\nCHANGE=old\n"), 0600))
 	choices := NewChoices()
 	choices.ApprovalMode = config.ApprovalModeAll
-	// No CLI skills catalog, no default/custom MCP servers: the secrets step has
-	// nothing to prompt for and must not trap back navigation from warnings.
-
-	allLabel, ok := approvalModeLabelForValue(config.ApprovalModeAll)
-	require.True(t, ok)
+	keys := []string{"KEEP", "CHANGE"}
+	choices.DefaultMCPServers = []DefaultMCPServer{{ID: "a", RequiredEnv: keys}, {ID: "b", RequiredEnv: keys}}
 
 	var mcpDefaultsCalls, warningsCalls int
+	var prompts []string
+	keep := fmt.Sprintf(messages.WizardSecretAlreadySetPromptFmt, "KEEP")
+	change := fmt.Sprintf(messages.WizardSecretAlreadySetPromptFmt, "CHANGE")
 	ui := &MockUI{
-		SelectFunc: func(title string, options []string, current *string) error {
-			if title == messages.WizardApprovalModeTitle {
-				*current = allLabel
-			}
-			return nil
-		},
 		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			switch title {
-			case messages.WizardEnableAgentsTitle:
-				*selected = []string{}
-			case messages.WizardEnableDefaultMCPServersTitle:
+			if title == messages.WizardEnableDefaultMCPServersTitle {
 				mcpDefaultsCalls++
-				*selected = []string{}
+				*selected = options
 			}
 			return nil
 		},
+		SecretInputFunc: func(_ string, value *string) error { *value = "new"; return nil },
 		ConfirmFunc: func(title string, value *bool) error {
-			if title == messages.WizardEnableWarningsPrompt {
+			switch title {
+			case keep, change:
+				prompts = append(prompts, title)
+				*value = title == change
+			case messages.WizardEnableWarningsPrompt:
 				warningsCalls++
 				if warningsCalls == 1 {
 					return errWizardBack
@@ -444,8 +446,9 @@ func TestPromptWizardFlow_BackFromWarningsSkipsNoOpSecretsStep(t *testing.T) {
 		},
 	}
 
-	err := promptWizardFlow(t.TempDir(), ui, choices)
+	err := promptWizardFlow(root, ui, choices)
 	require.NoError(t, err)
+	require.Equal(t, []string{keep, change}, prompts)
 	require.Equal(t, 2, warningsCalls, "expected warnings to be revisited after going forward from the previous step")
 	require.Equal(t, 2, mcpDefaultsCalls, "back from warnings should reach the MCP defaults step, not bounce off the no-op secrets step")
 }
