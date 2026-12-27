@@ -13,40 +13,31 @@ import (
 // that processes with different environments agree on the same directory.
 func CanonicalTempDir() string {
 	if resolved, err := filepath.EvalSymlinks("/tmp"); err == nil && resolved != "" {
-		return filepath.Clean(resolved)
+		return resolved
 	}
 	return "/tmp"
 }
 
-// ResolveThroughExistingAncestors makes path absolute and resolves symlinks in
-// its deepest existing ancestor, then appends the components that do not exist
-// yet. A dangling symlink fails because its eventual target is unknown.
+// ResolveThroughExistingAncestors makes path absolute and resolves existing
+// components, preserving any missing suffix and rejecting dangling links.
 func ResolveThroughExistingAncestors(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
-	cur := filepath.Clean(abs)
-	var missing []string
+	cur := abs
 	for {
-		resolved, evalErr := filepath.EvalSymlinks(cur)
-		if evalErr == nil {
-			for i := len(missing) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, missing[i])
-			}
-			return filepath.Clean(resolved), nil
-		}
-		if !errors.Is(evalErr, fs.ErrNotExist) {
-			return "", evalErr
-		}
-		if info, lerr := os.Lstat(cur); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("dangling symlink %q", cur)
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			return filepath.Join(resolved, strings.TrimPrefix(abs, cur)), nil
 		}
 		parent := filepath.Dir(cur)
-		if parent == cur {
-			return "", evalErr
+		if !errors.Is(err, fs.ErrNotExist) || parent == cur {
+			return "", err
 		}
-		missing = append(missing, filepath.Base(cur))
+		if info, err := os.Lstat(cur); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("dangling symlink %q", cur)
+		}
 		cur = parent
 	}
 }

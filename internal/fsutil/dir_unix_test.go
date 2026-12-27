@@ -25,14 +25,28 @@ func TestEnsurePrivateDirReportsChmodFailure(t *testing.T) {
 	require.Contains(t, err.Error(), "restrict")
 }
 
-func TestEnsureOwnedPrivateDirRequiresExactMode(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "store")
-	require.NoError(t, EnsureOwnedPrivateDir(path))
-
-	link := path + "-link"
-	require.NoError(t, os.Symlink(path, link))
+func TestPrivateDirectorySymlinks(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	store, link := filepath.Join(root, "store"), filepath.Join(root, "link")
+	require.NoError(t, EnsureOwnedPrivateDir(store))
+	require.NoError(t, os.Symlink(store, link))
 	require.ErrorContains(t, EnsureOwnedPrivateDir(link), "must be a real directory")
 
+	leaf := filepath.Join(link, "missing", "leaf")
+	resolved, err := ResolveThroughExistingAncestors(leaf)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(store, "missing", "leaf"), resolved)
+
+	require.NoError(t, os.Remove(store))
+	for _, path := range []string{link, leaf} {
+		_, err = ResolveThroughExistingAncestors(path)
+		require.ErrorContains(t, err, "dangling symlink")
+	}
+}
+
+func TestEnsureOwnedPrivateDirRequiresExactMode(t *testing.T) {
+	path := t.TempDir()
 	require.NoError(t, os.Chmod(path, 0o500)) // #nosec G302 -- owner-only but not the exact required mode.
 	require.NoError(t, EnsurePrivateDir(path))
 	require.ErrorContains(t, EnsureOwnedPrivateDir(path), "want 0700")

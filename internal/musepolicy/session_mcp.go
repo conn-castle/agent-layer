@@ -24,10 +24,6 @@ type SessionMCPGrant struct {
 	ServerIDs []string `json:"server_ids"`
 }
 
-func canonicalGrantRoot(root string) (string, error) {
-	return fsutil.ResolveThroughExistingAncestors(root)
-}
-
 func grantPathWithinRoot(candidate string, canonicalRoot string) bool {
 	if strings.TrimSpace(candidate) == "" || strings.TrimSpace(canonicalRoot) == "" {
 		return true
@@ -47,7 +43,7 @@ func grantPathWithinRoot(candidate string, canonicalRoot string) bool {
 // Muse session MCP approval grants so workspace-writable agents cannot forge
 // grants for arbitrary MCP servers.
 func sessionMCPGrantDirPath(root string) (string, error) {
-	canonical, err := canonicalGrantRoot(root)
+	canonical, err := fsutil.ResolveThroughExistingAncestors(root)
 	if err != nil {
 		return "", fmt.Errorf("resolve Muse session MCP grant root: %w", err)
 	}
@@ -83,7 +79,7 @@ func sessionMCPGrantPath(root string, sessionID string) (string, error) {
 // WriteSessionMCPGrant atomically persists the session-scoped MCP server IDs
 // authorized for one exact Muse provider session UUID outside the workspace.
 func WriteSessionMCPGrant(root string, sessionID string, serverIDs []string) error {
-	canonical, err := canonicalGrantRoot(root)
+	canonical, err := fsutil.ResolveThroughExistingAncestors(root)
 	if err != nil {
 		return fmt.Errorf("write Muse session MCP grant: %w", err)
 	}
