@@ -19,7 +19,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/providertrust"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/warnings"
-	"github.com/conn-castle/agent-layer/internal/worktreestate"
 )
 
 const codexHeader = `# ` + projection.GeneratedFileMarker + ` — MAY CONTAIN SECRETS
@@ -62,7 +61,7 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 
 func shouldWriteMainCodexHome(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, vscodeEnabled bool) bool {
 	cfg := project.Config.Agents.Codex
-	if !worktreestate.IsLinked(configRoot, workspaceRoot) || !config.CodexLocalConfigDirEnabled(cfg) {
+	if !isLinkedWorktreeRoots(configRoot, workspaceRoot) || !config.CodexLocalConfigDirEnabled(cfg) {
 		return false
 	}
 	_, err := sys.Stat(filepath.Join(configRoot, ".codex"))

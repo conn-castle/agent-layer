@@ -10,6 +10,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/providertrust"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
+	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
 func effectiveWorkspaceRoot(configRoot, workspaceRoot string) string {
@@ -156,7 +157,7 @@ func checkProviderTrust(project *config.ProjectConfig, agent string, env []strin
 		if !project.IsLinkedWorktree() {
 			return nil
 		}
-		if prereq := providertrust.CheckLinkedWorktreeCodexTrust(project.Root, project.EffectiveWorkspaceRoot(), env, project.Env, project.Config.Agents.Codex); prereq != nil {
+		if prereq := providertrust.CheckLinkedWorktreeCodexTrust(project, env, sync.IsLinkedWorktreeSynced); prereq != nil {
 			return exitError(ExitConfig, prereq.Error())
 		}
 	case AgentGrok:

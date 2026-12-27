@@ -20,7 +20,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/warnings"
-	"github.com/conn-castle/agent-layer/internal/worktreestate"
 )
 
 const (
@@ -60,7 +59,7 @@ func withSharedSkills(sys System, workspace string, create bool, run func(skillF
 	if create {
 		info, err = ensureRealDirectory(sys, parent)
 	} else {
-		info, _, err = worktreestate.InspectRealDirectory(sys, parent)
+		info, _, err = inspectRealDirectory(sys, parent)
 	}
 	if err != nil {
 		return fmt.Errorf("prepare %s: %w", path, err)

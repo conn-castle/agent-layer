@@ -2,9 +2,7 @@ package providertrust
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -78,13 +76,15 @@ func CheckGrokTrust(configRoot, workspaceRoot string, env []string, projectEnv m
 	if configRoot == "" || workspaceRoot == "" {
 		return nil
 	}
-	home := effectiveGrokHome(configRoot, workspaceRoot, env, projectEnv, cfg)
+	localEnabled := config.GrokLocalConfigDirEnabled(cfg)
+	current := lookupEnvWithProject(env, projectEnv, providerhome.GrokEnv)
+	selection := providerhome.SelectGrok(configRoot, workspaceRoot, current, current != "", localEnabled)
+	home := effectiveHome(selection, ".grok", env, projectEnv)
 	if home == "" {
 		return nil
 	}
-	localEnabled := config.GrokLocalConfigDirEnabled(cfg)
 	managedMain := localEnabled && providerhome.SamePath(home, filepath.Join(configRoot, providerhome.GrokDirName))
-	canonicalWS := cleanTrustPath(workspaceRoot)
+	canonicalWS := providerhome.Canonical(workspaceRoot)
 	trustPath := filepath.Join(home, "trusted_folders.toml")
 	prereq := func(untrusted bool) *GrokTrustPrerequisite {
 		return &GrokTrustPrerequisite{
@@ -104,7 +104,7 @@ func CheckGrokTrust(configRoot, workspaceRoot string, env []string, projectEnv m
 	for rawKey, rawVal := range parsed.Folders {
 		if entry, ok := rawVal.(map[string]any); ok {
 			if trusted, ok := entry["trusted"].(bool); ok {
-				byPath[cleanTrustPath(rawKey)] = trusted
+				byPath[providerhome.Canonical(rawKey)] = trusted
 			}
 		}
 	}
@@ -124,20 +124,4 @@ func CheckGrokTrust(configRoot, workspaceRoot string, env []string, projectEnv m
 		return prereq(true)
 	}
 	return prereq(false)
-}
-
-func effectiveGrokHome(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.GrokConfig) string {
-	current := lookupEnvWithProject(env, projectEnv, "GROK_HOME")
-	selection := providerhome.SelectGrok(configRoot, workspaceRoot, current, current != "", config.GrokLocalConfigDirEnabled(cfg))
-	if selection.Export && selection.Home != "" {
-		return cleanTrustPath(selection.Home)
-	}
-	homeDir := lookupEnvWithProject(env, projectEnv, "HOME")
-	if strings.TrimSpace(homeDir) == "" {
-		var err error
-		if homeDir, err = os.UserHomeDir(); err != nil || strings.TrimSpace(homeDir) == "" {
-			return ""
-		}
-	}
-	return cleanTrustPath(filepath.Join(homeDir, ".grok"))
 }

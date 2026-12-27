@@ -1,5 +1,5 @@
 // Package providertrust checks whether the Codex or Grok home a launch will use
-// already trusts the workspace. Checks only read; sync owns seeding trust.
+// already trusts the workspace. Sync owns trust seeding.
 package providertrust
 
 import (
@@ -15,7 +15,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/warnings"
-	"github.com/conn-castle/agent-layer/internal/worktreestate"
 )
 
 // Keys and levels Codex uses in a [projects."<path>"] trust entry.
@@ -84,16 +83,18 @@ func (p *CodexTrustPrerequisite) Warning() warnings.Warning {
 // in the managed Codex home before its first dispatch, so a workspace that has
 // not been synced yet is ready there. Other homes must already trust it or the
 // main Git root.
-func CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) *CodexTrustPrerequisite {
+func CheckLinkedWorktreeCodexTrust(project *config.ProjectConfig, env []string, isSynced func(configRoot, workspaceRoot string) (bool, error)) *CodexTrustPrerequisite {
+	configRoot, workspaceRoot := project.Root, project.EffectiveWorkspaceRoot()
+	cfg := project.Config.Agents.Codex
 	if configRoot == "" || workspaceRoot == "" {
 		return nil
 	}
-	home := effectiveCodexHome(configRoot, workspaceRoot, env, projectEnv, cfg)
+	home := effectiveCodexHome(configRoot, workspaceRoot, env, project.Env, cfg)
 	if home == "" {
 		return nil
 	}
 	if config.CodexLocalConfigDirEnabled(cfg) && providerhome.SamePath(home, filepath.Join(configRoot, providerhome.CodexDirName)) {
-		if synced, err := worktreestate.IsSynced(worktreestate.OSFS{}, configRoot, workspaceRoot); err == nil && !synced {
+		if synced, err := isSynced(configRoot, workspaceRoot); err == nil && !synced {
 			return nil
 		}
 	}
@@ -117,7 +118,7 @@ func CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot string, en
 		}
 	}
 	if vscodeEnabled && config.CodexLocalConfigDirEnabled(agents.Codex) {
-		if mainHome := cleanTrustPath(filepath.Join(configRoot, providerhome.CodexDirName)); len(homes) == 0 || !providerhome.SamePath(homes[0], mainHome) {
+		if mainHome := providerhome.Canonical(filepath.Join(configRoot, providerhome.CodexDirName)); len(homes) == 0 || !providerhome.SamePath(homes[0], mainHome) {
 			homes = append(homes, mainHome)
 		}
 	}
@@ -134,13 +135,13 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 	mainCheckout := filepath.Clean(configRoot) == filepath.Clean(workspaceRoot)
 	var chain []string
 	if !mainCheckout {
-		canonicalWS := cleanTrustPath(workspaceRoot)
+		canonicalWS := providerhome.Canonical(workspaceRoot)
 		chain = append(chain, canonicalWS)
 		if roots, _, err := projectroot.FindProjectRoots(canonicalWS); err == nil && roots.LinkedWorktree && roots.WorktreeRoot != "" {
-			chain = append(chain, cleanTrustPath(roots.WorktreeRoot))
+			chain = append(chain, providerhome.Canonical(roots.WorktreeRoot))
 		}
 	}
-	mainRoot := cleanTrustPath(configRoot)
+	mainRoot := providerhome.Canonical(configRoot)
 	if gitRoot, found, err := projectroot.FindGitRoot(mainRoot); err == nil && found {
 		mainRoot = gitRoot
 	} else if err == nil && mainCheckout {
@@ -170,7 +171,7 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 	for rawKey, rawVal := range projects {
 		if entry, ok := rawVal.(map[string]any); ok {
 			if level, _ := entry[CodexTrustLevelKey].(string); strings.TrimSpace(level) != "" {
-				byPath[cleanTrustPath(rawKey)] = strings.TrimSpace(level)
+				byPath[providerhome.Canonical(rawKey)] = strings.TrimSpace(level)
 			}
 		}
 	}
@@ -203,10 +204,14 @@ func CodexHomeTargetsMain(configRoot, workspaceRoot string, env []string, projec
 func effectiveCodexHome(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) string {
 	// BuildEnv lets a non-empty process value win and fills a missing or empty
 	// one from the project env, so an empty result means CODEX_HOME is unset.
-	current := lookupEnvWithProject(env, projectEnv, "CODEX_HOME")
+	current := lookupEnvWithProject(env, projectEnv, providerhome.CodexEnv)
 	selection := providerhome.SelectCodex(configRoot, workspaceRoot, current, current != "", config.CodexLocalConfigDirEnabled(cfg))
+	return effectiveHome(selection, providerhome.CodexDirName, env, projectEnv)
+}
+
+func effectiveHome(selection providerhome.Selection, defaultDir string, env []string, projectEnv map[string]string) string {
 	if selection.Export && selection.Home != "" {
-		return cleanTrustPath(selection.Home)
+		return providerhome.Canonical(selection.Home)
 	}
 	homeDir := lookupEnvWithProject(env, projectEnv, "HOME")
 	if strings.TrimSpace(homeDir) == "" {
@@ -215,7 +220,7 @@ func effectiveCodexHome(configRoot, workspaceRoot string, env []string, projectE
 			return ""
 		}
 	}
-	return cleanTrustPath(filepath.Join(homeDir, providerhome.CodexDirName))
+	return providerhome.Canonical(filepath.Join(homeDir, defaultDir))
 }
 
 func lookupEnvWithProject(env []string, projectEnv map[string]string, key string) string {
@@ -228,10 +233,4 @@ func lookupEnvWithProject(env []string, projectEnv map[string]string, key string
 		}
 	}
 	return projectEnv[key]
-}
-
-// cleanTrustPath canonicalizes a path for trust comparisons, resolving symlinks
-// in every existing component, including the parents of a missing leaf.
-func cleanTrustPath(path string) string {
-	return providerhome.Canonical(path)
 }
