@@ -25,14 +25,27 @@ import (
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
-var (
-	checkInstructions = warnings.CheckInstructionsContext
-	checkMCPServers   = warnings.CheckMCPServers
-	checkPolicy       = warnings.CheckPolicy
-	checkModels       = doctor.CheckModelsWithProgress
-)
+type doctorChecks struct {
+	instructions func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error)
+	mcpServers   func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary)
+	policy       func(*config.ProjectConfig) []warnings.Warning
+	models       func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result
+}
+
+func defaultDoctorChecks() doctorChecks {
+	return doctorChecks{
+		instructions: warnings.CheckInstructionsContext,
+		mcpServers:   warnings.CheckMCPServers,
+		policy:       warnings.CheckPolicy,
+		models:       doctor.CheckModelsWithProgress,
+	}
+}
 
 func newDoctorCmd() *cobra.Command {
+	return newDoctorCmdWithChecks(defaultDoctorChecks())
+}
+
+func newDoctorCmdWithChecks(checks doctorChecks) *cobra.Command {
 	return &cobra.Command{
 		Use:   messages.DoctorUse,
 		Short: messages.DoctorShort,
@@ -105,7 +118,7 @@ func newDoctorCmd() *cobra.Command {
 				go func() {
 					req := agentoptions.DefaultDiscoveryRequest()
 					req.Context = ctx
-					checkModels(cfg, req, func(result doctor.Result) { modelResults <- result })
+					checks.models(cfg, req, func(result doctor.Result) { modelResults <- result })
 					close(modelResults)
 				}()
 			}
@@ -168,7 +181,7 @@ func newDoctorCmd() *cobra.Command {
 				}
 
 				threshold := cfg.Config.Warnings.InstructionTokenThreshold
-				warningList, inst, instErr := checkInstructions(ctx, roots.ConfigRoot, roots.WorkspaceRoot, threshold, &warnings.InstructionFallback{
+				warningList, inst, instErr := checks.instructions(ctx, roots.ConfigRoot, roots.WorkspaceRoot, threshold, &warnings.InstructionFallback{
 					Instructions: cfg.Instructions,
 					Err:          cfgLoad.InstructionsErr,
 				})
@@ -192,11 +205,11 @@ func newDoctorCmd() *cobra.Command {
 					}
 				}
 				reportProgress, stopProgress := startMCPDiscoveryReporter(enabledServerIDs, progressOut)
-				mcpWarnings, mcpSummary := checkMCPServers(ctx, cfg, nil, reportProgress)
+				mcpWarnings, mcpSummary := checks.mcpServers(ctx, cfg, nil, reportProgress)
 				stopProgress()
 				warningList = append(warningList, mcpWarnings...)
 
-				warningList = append(warningList, checkPolicy(cfg)...)
+				warningList = append(warningList, checks.policy(cfg)...)
 				noiseMode := cfg.Config.Warnings.NoiseMode
 				if quiet {
 					noiseMode = warnings.NoiseModeQuiet
