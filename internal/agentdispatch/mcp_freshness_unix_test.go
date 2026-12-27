@@ -49,7 +49,7 @@ func TestDevelopmentStartupRefusesUnusableSources(t *testing.T) {
 // TestImageSHA256RefusesFIFO bounds a regressed blocking open, including startup path replacement races.
 func TestImageSHA256RefusesFIFO(t *testing.T) {
 	path := testutil.MakeFIFO(t, filepath.Join(t.TempDir(), "al"), false)
-	err := testutil.BoundedFIFO(t, path, func() error { _, err := imageSHA256(path); return err })
+	err := testutil.BoundedFIFO(t, path, func() error { _, err := fsutil.SHA256File(path); return err })
 	if !errors.Is(err, fsutil.ErrNotRegularFile) {
 		t.Fatalf("hashing FIFO: %v", err)
 	}

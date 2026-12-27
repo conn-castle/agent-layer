@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -87,7 +88,7 @@ func executeDispatch(request dispatchExecution) error {
 	assignID := (request.Mode == dispatchModeFresh && callerAssignsSessionID(request.Target.Name)) || (request.Mode == dispatchModeFork && request.Target.Name == AgentClaude)
 	separateFork := request.Run.Record.usesForkHost()
 	var (
-		isolatedImg  isolatedImage
+		isolatedImg  isolatedimage.Image
 		isolatedCred providerauth.IsolatedCredential
 	)
 	if separateFork && request.Run.Record.Sandbox == SandboxIsolated {
@@ -770,9 +771,6 @@ func prepareFresh(ctx context.Context, project *config.ProjectConfig, target tar
 		version, err := isolatedPinnedProviderVersion(target.Name)
 		if err != nil {
 			return targetMeta{}, "", nil, err
-		}
-		if _, compatErr := providerVersionCompatibility(target.Name, version); compatErr != nil {
-			return targetMeta{}, "", nil, exitError(ExitUnavailable, compatErr.Error())
 		}
 		prompt, err := BuildChildPrompt(project, target.Name, opts.Prompt, opts.Skill)
 		if err != nil {

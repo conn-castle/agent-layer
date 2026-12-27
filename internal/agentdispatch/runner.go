@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
 
@@ -193,7 +194,8 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		current.MuseRecovery = run.Record.MuseRecovery
 		path := filepath.Join(run.Dir, dispatchRunFile)
 		if command.Isolated != nil {
-			if err := checkLocalDockerHostEnv(command.Env); err != nil {
+			docker := isolateddocker.CLI{Env: command.Env}
+			if err := docker.CheckLocal(); err != nil {
 				return &preStartFailure{err: wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)}
 			}
 			now := time.Now().UTC()
@@ -208,7 +210,7 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 				return &preStartFailure{err: wrapExitError(ExitConfig, "write isolated container create intent", err)}
 			}
 			run.Record = current
-			containerID, err := isolatedDocker(command.Env).Create(command.Isolated.CreateArgs)
+			containerID, err := docker.Create(command.Isolated.CreateArgs)
 			if err != nil {
 				primary := wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)
 				return failLaunch(primary, "create", true)

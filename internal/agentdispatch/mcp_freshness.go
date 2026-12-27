@@ -153,7 +153,7 @@ func verifyDevelopmentExecutable(path, sha string) (os.FileInfo, error) {
 	if err := fsutil.RequireExecutable(path, info); err != nil {
 		return nil, err
 	}
-	sum, err := imageSHA256(path)
+	sum, err := fsutil.SHA256File(path)
 	switch {
 	case err != nil:
 		return nil, err

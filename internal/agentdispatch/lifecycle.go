@@ -1,9 +1,6 @@
 package agentdispatch
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"io"
 	"os"
 	"runtime/debug"
 	"sync"
@@ -30,7 +27,7 @@ func currentBuildIdentity() agentLayerBuildIdentity {
 	buildIdentityOnce.Do(func() {
 		executingBuild.Executable, _ = os.Executable()
 		executable, _ := executableimage.Self()
-		executingBuild.SHA256, _ = imageSHA256(executable)
+		executingBuild.SHA256, _ = fsutil.SHA256File(executable)
 		if info, ok := debug.ReadBuildInfo(); ok {
 			executingBuild.ModuleVersion = info.Main.Version
 			executingBuild.GoVersion = info.GoVersion
@@ -45,21 +42,6 @@ func currentBuildIdentity() agentLayerBuildIdentity {
 		}
 	})
 	return executingBuild
-}
-
-// imageSHA256 streams a regular executable file into its hex SHA-256 identity.
-// Nonblocking regular-file opening prevents a replaced source from becoming a FIFO hang.
-func imageSHA256(path string) (string, error) {
-	file, err := fsutil.OpenRegularFile(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = file.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, file); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // Fixed categories, IDs and local observations only. Never copy a provider

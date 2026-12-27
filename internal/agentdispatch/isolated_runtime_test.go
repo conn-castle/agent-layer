@@ -28,12 +28,28 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy/proxytest"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
+
+func TestIsolatedPinnedProviderVersion(t *testing.T) {
+	for _, target := range targetRegistry() {
+		version, err := isolatedPinnedProviderVersion(target.Name)
+		require.NoError(t, err, target.Name)
+		if target.Name == AgentMuse {
+			require.Equal(t, "1.5.1", version)
+		}
+	}
+	for _, bad := range []string{"", "latest", "0.0.1"} {
+		_, err := validateIsolatedVersion(AgentClaude, bad)
+		requireDispatchExitCode(t, err, ExitUnavailable)
+	}
+}
 
 func TestIsolatedAllowedHost(t *testing.T) {
 	for _, target := range targetRegistry() {
@@ -403,13 +419,13 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	mustNoErr(t, err)
 	homeID, err := newUUID()
 	mustNoErr(t, err)
-	run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
+	run, err := newDispatchRun(root, AgentClaude, isolatedimage.PinnedVersion(AgentClaude), dispatchModeFresh)
 	mustNoErr(t, err)
 	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
 	run.Record.Sandbox = SandboxIsolated
 	run.Record.IsolatedHomeID = homeID
 	cred := providerauth.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
-	img := isolatedImage{ImageID: "sha256:abc123", ProviderVersion: isolatedClaudeVersion, Arch: "amd64", DaemonID: "daemon-1"}
+	img := isolatedimage.Image{ImageID: "sha256:abc123", ProviderVersion: isolatedimage.PinnedVersion(AgentClaude), Arch: "amd64", DaemonID: "daemon-1"}
 	mcpSrv := SessionMCPServer{Name: "my-tool", Command: "/bin/echo", Env: map[string]string{"SECRET_TOKEN": "top-secret"}}
 	claudeTarget, _ := lookupTarget(AgentClaude)
 	childEnv := append(os.Environ(), "AL_RUN_ID="+run.Record.ID)
@@ -539,7 +555,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 		}
 		target, _ := lookupTarget(agent)
 		cmd, err := buildIsolatedProviderCommand(target, project, root, os.Environ(), os.Environ(), []byte("hello"), "", "", false, mode, sessionID,
-			overrides, run, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"}, providerauth.IsolatedCredential{RelativePath: "login.json"})
+			overrides, run, isolatedimage.Image{ImageID: "sha256:abc123", DaemonID: "daemon-1"}, providerauth.IsolatedCredential{RelativePath: "login.json"})
 		rtDir, dirErr := sessionMCPRuntimeDirPath(run.Dir)
 		mustNoErr(t, dirErr)
 		return cmd, filepath.Join(rtDir, isolatedConfigSubdir), err
@@ -734,7 +750,7 @@ esac
 		_, rerr = reserveSession(root, run, testDispatchSessionRetention)
 		mustNoErr(t, rerr)
 		return run, func() (string, error) {
-			return materializeFork(dispatchExecution{Root: root, Project: project, Target: museTarget, Run: run, Env: os.Environ()}, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"})
+			return materializeFork(dispatchExecution{Root: root, Project: project, Target: museTarget, Run: run, Env: os.Environ()}, isolatedimage.Image{ImageID: "sha256:abc123", DaemonID: "daemon-1"})
 		}
 	}
 	forkRun, materialize := fork()
@@ -819,7 +835,7 @@ esac
 
 	// runForkHost itself refuses isolated non-Muse targets even if called directly.
 	codexTarget, _ := lookupTarget(AgentCodex)
-	_, err = runForkHost(dispatchExecution{Root: root, Project: project, Target: codexTarget, Run: forkRun, Env: os.Environ()}, forkRun.Record.Fork, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"})
+	_, err = runForkHost(dispatchExecution{Root: root, Project: project, Target: codexTarget, Run: forkRun, Env: os.Environ()}, forkRun.Record.Fork, isolatedimage.Image{ImageID: "sha256:abc123", DaemonID: "daemon-1"})
 	requireDispatchExitCode(t, err, ExitUnavailable)
 
 	// Isolated start writes its stderr identity before provisioning fails, and an isolated
@@ -830,7 +846,7 @@ esac
 	t.Setenv("MUSE_API_BASE_URL", "")
 	bridgeBin := filepath.Join(filepath.Dir(dockerLog), "fake-al")
 	writeExecutable(t, bridgeBin, "#!/bin/sh\nexit 0\n")
-	t.Setenv(isolatedBridgeBinEnv, bridgeBin)
+	t.Setenv("AL_ISOLATED_BRIDGE_BIN", bridgeBin)
 	credRun, _ := fork()
 	credSess, err := loadSession(root, credRun.Record.Name)
 	mustNoErr(t, err)
@@ -986,7 +1002,7 @@ done
 
 func isolatedOrphan(t *testing.T, root string) RunRecord {
 	t.Helper()
-	run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
+	run, err := newDispatchRun(root, AgentClaude, isolatedimage.PinnedVersion(AgentClaude), dispatchModeFresh)
 	mustNoErr(t, err)
 	_, err = reserveSession(root, run, testDispatchSessionRetention)
 	mustNoErr(t, err)
@@ -1051,7 +1067,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 	// must NOT skip the provider check or falsely succeed.
 	t.Run("host-uncertain-launch-cancel", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{})
-		run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
+		run, err := newDispatchRun(root, AgentClaude, isolatedimage.PinnedVersion(AgentClaude), dispatchModeFresh)
 		mustNoErr(t, err)
 		_, err = reserveSession(root, run, testDispatchSessionRetention)
 		mustNoErr(t, err)
@@ -1081,7 +1097,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 			calledMarker := filepath.Join(binDir, "docker-called")
 			writeExecutable(t, filepath.Join(binDir, "docker"), fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 0\n", calledMarker))
 			t.Setenv("PATH", testPath(binDir))
-			t.Setenv(isolatedDockerHost, remoteHost)
+			t.Setenv("DOCKER_HOST", remoteHost)
 
 			prelaunch := RunRecord{
 				RunEvidence:    dispatchcontract.RunEvidence{ID: "00000000-0000-4000-8000-000000000002"},
@@ -1239,7 +1255,7 @@ rm)
 esac
 `, stateDir, bridgeHome, bridgeMCP, fakeDir, bridgeMCP, selfExe))
 	t.Setenv("PATH", testPath(fakeDir))
-	t.Setenv(isolatedBridgeBinEnv, fakeClaude)
+	t.Setenv("AL_ISOLATED_BRIDGE_BIN", fakeClaude)
 
 	// Fresh isolated credential on host HOME (isolated from host env and macOS Keychain).
 	hostHome := t.TempDir()
@@ -1280,14 +1296,6 @@ esac
 	mustNoErr(t, err)
 	project, err := config.LoadProjectConfig(root)
 	mustNoErr(t, err)
-	pinKey := isolatedArtifactKey{AgentClaude, isolatedArchAMD64}
-	pin := isolatedManifest[pinKey]
-	for _, bad := range []string{"", "latest", "0.0.1"} {
-		isolatedManifest[pinKey] = isolatedArtifact{Version: bad}
-		_, _, _, err = prepareFresh(t.Context(), project, claudeTarget, runOptions{Sandbox: SandboxIsolated, Prompt: "hello"})
-		isolatedManifest[pinKey] = pin
-		requireDispatchExitCode(t, err, ExitUnavailable)
-	}
 	img, cred, err := provisionIsolatedRun(root, rec.ID, AgentClaude, "dev", project, root, env, "")
 	mustNoErr(t, err)
 	prepare := func(t *testing.T, rec RunRecord, mode, sid string) (*dispatchRun, providerCommand) {
@@ -1302,12 +1310,14 @@ esac
 	sess.ProviderSessionID, err = newUUID()
 	mustNoErr(t, err)
 	run, cmd := prepare(t, rec, dispatchModeFresh, sess.ProviderSessionID)
+	require.Contains(t, cmd.Isolated.CreateArgs, "sha256:fakeimage0000")
 	res, err := executeProvider(cmd, []byte("hello"), run, root, nil, func(id string) error {
 		sess.ProviderSessionID = id
 		sess.State = sessionStateDurable
 		return persistSession(root, sess)
 	})
 	mustNoErr(t, err)
+	require.Equal(t, "daemon-1", run.Record.IsolatedDaemonID)
 	if res.Answer != "fresh-ok" || run.Record.IsolatedContainerID != "cid-"+rec.ID {
 		t.Fatalf("fresh result=%+v container=%q", res, run.Record.IsolatedContainerID)
 	}
@@ -1692,14 +1702,15 @@ esac
 }
 
 func TestIsolatedLiveDockerContract(t *testing.T) {
-	info, err := localDockerInfo(t.Context(), nil)
+	docker := isolateddocker.CLI{}
+	info, err := docker.Info(t.Context())
 	if err != nil {
 		t.Skipf("Docker daemon unavailable: %v", err)
 	}
 	arch := info.Arch
 	const baseDebian = "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
 	if versiondispatch.NoNetwork() {
-		ids, lsErr := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", baseDebian)
+		ids, lsErr := docker.Run(t.Context(), nil, "image", "ls", "-q", "--no-trunc", baseDebian)
 		if lsErr != nil || strings.TrimSpace(ids) == "" {
 			t.Skip("base image not cached locally and AL_NO_NETWORK is set")
 		}
@@ -1730,9 +1741,9 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 
 	tag := "al-isolated-test:" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	dockerfile := fmt.Sprintf("FROM %s\nRUN mkdir -p /home/agent /workspace /run/al-isolated /run/al-session /opt/al/bin\nCOPY --chmod=0755 claude al /opt/al/bin/\nWORKDIR /workspace\n", baseDebian)
-	mustNoErr(t, dockerBuild(t.Context(), nil, tag, arch, dockerfile, buildDir, map[string]string{"claude": probeBin, "al": alBin}))
-	t.Cleanup(func() { _, _ = runDocker(context.Background(), nil, nil, "image", "rm", "-f", tag) })
-	imgID, err := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
+	mustNoErr(t, docker.Build(t.Context(), tag, arch, dockerfile, buildDir, map[string]string{"claude": probeBin, "al": alBin}))
+	t.Cleanup(func() { _, _ = docker.Run(context.Background(), nil, "image", "rm", "-f", tag) })
+	imgID, err := docker.Run(t.Context(), nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 	mustNoErr(t, err)
 
 	testProxy := proxytest.Echo(t, "api.anthropic.com")
@@ -1755,13 +1766,13 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	cred := providerauth.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
 	// Build stripped credential through quota JSON payload shape.
 	rawCred := []byte(`{"claudeAiOauth":{"accessToken":"ephemeral-tok","expiresAt":9999999999000}}`)
-	img := isolatedImage{ImageID: strings.TrimSpace(imgID), ProviderVersion: isolatedClaudeVersion, Arch: arch, DaemonID: info.DaemonID}
+	img := isolatedimage.Image{ImageID: strings.TrimSpace(imgID), ProviderVersion: isolatedimage.PinnedVersion(AgentClaude), Arch: arch, DaemonID: info.DaemonID}
 	claudeTarget, _ := lookupTarget(AgentClaude)
 
 	var forkSrc *forkSource
 	runTurn := func(mode, prompt, wantAnswer string) RunRecord {
 		t.Helper()
-		run, rerr := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, mode)
+		run, rerr := newDispatchRun(root, AgentClaude, isolatedimage.PinnedVersion(AgentClaude), mode)
 		mustNoErr(t, rerr)
 		t.Cleanup(func() {
 			_ = isolatedRunContainers(nil, run.Record).Remove()
@@ -1883,10 +1894,10 @@ func TestAPIKeyDispatchCredentials(t *testing.T) {
 			isolatedRun.Record.IsolatedHomeID, err = newUUID()
 			require.NoError(t, err)
 
-			_, err = buildIsolatedProviderCommand(target, project, root, nil, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedImage{ImageID: "img"}, providerauth.IsolatedCredential{})
+			_, err = buildIsolatedProviderCommand(target, project, root, nil, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedimage.Image{ImageID: "img"}, providerauth.IsolatedCredential{})
 			requireDispatchExitCode(t, err, ExitConfig)
 
-			cmd, err := buildIsolatedProviderCommand(target, project, root, env, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedImage{ImageID: "img"}, providerauth.IsolatedCredential{RelativePath: ".sub/login.json"})
+			cmd, err := buildIsolatedProviderCommand(target, project, root, env, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedimage.Image{ImageID: "img"}, providerauth.IsolatedCredential{RelativePath: ".sub/login.json"})
 			require.NoError(t, err)
 			require.Equal(t, tc.apiHost, cmd.Isolated.Proxy.AllowedHost())
 			require.NotContains(t, strings.Join(cmd.Isolated.CreateArgs, " "), testKey)
