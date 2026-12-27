@@ -30,7 +30,6 @@ type doctorChecks struct {
 	mcpServers   func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary)
 	policy       func(*config.ProjectConfig) []warnings.Warning
 	models       func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result
-	update       func(context.Context, string) (update.CheckResult, error)
 }
 
 func defaultDoctorChecks() doctorChecks {
@@ -39,7 +38,6 @@ func defaultDoctorChecks() doctorChecks {
 		mcpServers:   warnings.CheckMCPServers,
 		policy:       warnings.CheckPolicy,
 		models:       doctor.CheckModelsWithProgress,
-		update:       update.Check,
 	}
 }
 
@@ -126,7 +124,7 @@ func newDoctorCmdWithChecks(checks doctorChecks) *cobra.Command {
 			}
 
 			updateResults := make(chan doctor.Result, 1)
-			go func() { updateResults <- checks.checkDoctorUpdate(ctx) }()
+			go func() { updateResults <- checkDoctorUpdate(ctx) }()
 
 			// 3. Check for stale flat-format skills (runs regardless of config load
 			// state, since flat-format skills cause config loading to fail).
@@ -580,14 +578,14 @@ func formatMCPDiscoveryEvent(event warnings.MCPDiscoveryEvent) string {
 	}
 }
 
-func (checks doctorChecks) checkDoctorUpdate(ctx context.Context) doctor.Result {
+func checkDoctorUpdate(ctx context.Context) doctor.Result {
 	updateResult := doctor.Result{CheckName: messages.DoctorCheckNameUpdate}
 	if strings.TrimSpace(os.Getenv(versiondispatch.EnvNoNetwork)) != "" {
 		updateResult.Status = doctor.StatusWarn
 		updateResult.Message = fmt.Sprintf(messages.DoctorUpdateSkippedFmt, versiondispatch.EnvNoNetwork)
 		updateResult.Recommendation = fmt.Sprintf(messages.DoctorUpdateSkippedRecommendFmt, versiondispatch.EnvNoNetwork)
 	} else {
-		result, err := checks.update(ctx, Version)
+		result, err := checkForUpdate(ctx, Version)
 		switch {
 		case err != nil && update.IsRateLimitError(err):
 			updateResult.Status = doctor.StatusWarn
