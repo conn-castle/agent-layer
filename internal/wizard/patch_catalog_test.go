@@ -110,14 +110,14 @@ env = { CONTEXT7_API_KEY = "${AL_CONTEXT7_API_KEY}" }
 func TestPatchConfig_Catalog_PreservesCustomServerThroughEnableDisable(t *testing.T) {
 	defaults := catalogTestDefaults(t)
 	const catalog = `[["mcp".'servers']]
-id = "context\u0037"`
+id = """
+context\u0037"""`
 	const custom = `[[mcp . servers]] # local
 id = "my\u002dcustom-server"`
 	const unrelated = `[["mcp.servers"]]
 id = "my-custom-server"
 enabled = true`
 	const content = catalog + `
-enabled = false
 transport = "stdio"
 command = "npx"
 
@@ -177,7 +177,10 @@ id = "%s"
 enabled = false
 transport = "stdio"
 command = "npx"
+[mcp.servers.env]
+TOKEN = "keep"
 `, id)
+	content = strings.ReplaceAll(content, "\n", "\r\n")
 	choices := NewChoices()
 	choices.DefaultMCPServers = defaults
 	choices.EnabledMCPServersTouched = false

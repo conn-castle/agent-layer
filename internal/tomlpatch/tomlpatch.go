@@ -500,7 +500,10 @@ func FindInsertIndex(lines []string, afterKey string) int {
 	if afterKey != "" {
 		insertAt := -1
 		WalkLinesOutsideMultiline(lines, func(i int, line string, state StringState) LineWalkResult {
-			if _, ok := ParseKeyLineWithState(line, afterKey, state); ok {
+			if parsed, ok := ParseKeyLineWithState(line, afterKey, state); ok {
+				if !parsed.Commented {
+					i = MultilineValueEndIndex(lines, i)
+				}
 				insertAt = i + 1
 				return LineWalkResult{Stop: true}
 			}

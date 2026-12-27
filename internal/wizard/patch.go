@@ -489,7 +489,9 @@ func parseMCPBlocks(blocks []*tomlpatch.Block) ([]mcpBlock, error) {
 		var server struct {
 			ID string `toml:"id"`
 		}
-		if err := toml.Unmarshal([]byte(strings.Join(block.Lines[1:], "\n")), &server); err != nil {
+		// Restore the final newline so a CRLF block cannot end in a bare CR.
+		body := strings.Join(block.Lines[1:], "\n") + "\n"
+		if err := toml.Unmarshal([]byte(body), &server); err != nil {
 			return nil, fmt.Errorf("mcp.servers[%d]: %w", i, err)
 		}
 		result = append(result, mcpBlock{id: server.ID, Block: block})
