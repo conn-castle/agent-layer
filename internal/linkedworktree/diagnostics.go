@@ -54,7 +54,8 @@ func InspectWarnings(configRoot, workspaceRoot string) []warnings.Warning {
 	for _, relPath := range SharedDirs {
 		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
 		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
-		if _, mainExists, mainErr := fsutil.InspectRealDirectory(fsys.Lstat, mainDir); mainErr != nil {
+		mainInfo, mainExists, mainErr := fsutil.InspectRealDirectory(fsys.Lstat, mainDir)
+		if mainErr != nil {
 			if mainExists {
 				out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageMainInvalidFmt, mainDir), messages.WarningsLinkedWorktreeSharedStorageMainInvalidFix))
 			} else {
@@ -65,7 +66,7 @@ func InspectWarnings(configRoot, workspaceRoot string) []warnings.Warning {
 		if !wsValid {
 			continue
 		}
-		state, err := ClassifySharedEntry(fsys, linkPath, mainDir)
+		state, err := ClassifySharedEntry(fsys, linkPath, mainDir, mainInfo)
 		if err != nil {
 			out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, linkPath, err), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
 			continue

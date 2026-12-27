@@ -1133,6 +1133,18 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	_, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, synced())
+
+	// Main storage removed mid-check leaves a dangling link, which is not a completed sync.
+	mainCache := filepath.Join(mainDir, ".agent-layer", "cache")
+	ok, err := isLinkedWorktreeSynced(&MockSystem{Fallback: RealSystem{}, LstatFunc: func(name string) (os.FileInfo, error) {
+		if name == filepath.Join(extWT, ".agent-layer", "cache") {
+			require.NoError(t, os.RemoveAll(mainCache))
+		}
+		return os.Lstat(name)
+	}}, mainDir, extWT)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.NoError(t, os.Mkdir(mainCache, 0o750))
 	hasWarn := func(res *Result, code string) bool {
 		return slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == code })
 	}

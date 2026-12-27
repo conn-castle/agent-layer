@@ -32,14 +32,15 @@ func preflightLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot 
 	var emptyDirs []string
 	for _, relPath := range linkedworktree.SharedDirs {
 		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
-		if _, _, mainErr := fsutil.InspectRealDirectory(sys.Lstat, mainDir); mainErr != nil {
+		mainInfo, _, mainErr := fsutil.InspectRealDirectory(sys.Lstat, mainDir)
+		if mainErr != nil {
 			return nil, fmt.Errorf("prepare main shared storage %s: %w", mainDir, mainErr)
 		}
 		if !wsExists {
 			continue
 		}
 		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
-		state, err := linkedworktree.ClassifySharedEntry(sys, linkPath, mainDir)
+		state, err := linkedworktree.ClassifySharedEntry(sys, linkPath, mainDir, mainInfo)
 		if err != nil {
 			return nil, err
 		}
@@ -86,7 +87,7 @@ func isLinkedWorktreeSynced(sys System, configRoot, workspaceRoot string) (bool,
 	}
 	for _, relPath := range linkedworktree.SharedDirs {
 		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
-		_, mainExists, mainErr := fsutil.InspectRealDirectory(sys.Lstat, mainDir)
+		mainInfo, mainExists, mainErr := fsutil.InspectRealDirectory(sys.Lstat, mainDir)
 		if mainErr != nil {
 			if mainExists {
 				return false, nil
@@ -97,7 +98,7 @@ func isLinkedWorktreeSynced(sys System, configRoot, workspaceRoot string) (bool,
 			return false, nil
 		}
 		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
-		state, err := linkedworktree.ClassifySharedEntry(sys, linkPath, mainDir)
+		state, err := linkedworktree.ClassifySharedEntry(sys, linkPath, mainDir, mainInfo)
 		if err != nil {
 			return false, err
 		}
@@ -363,14 +364,15 @@ func syncLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot strin
 	}
 	for _, relPath := range linkedworktree.SharedDirs {
 		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
-		if _, err := ensureRealDirectory(sys, mainDir); err != nil {
+		mainInfo, err := ensureRealDirectory(sys, mainDir)
+		if err != nil {
 			return fmt.Errorf("prepare main shared storage %s: %w", mainDir, err)
 		}
 		canonicalTarget, err := filepath.EvalSymlinks(mainDir)
 		if err != nil {
 			return fmt.Errorf("resolve main shared storage %s: %w", mainDir, err)
 		}
-		if err := publishLinkedWorktreeSharedLink(sys, filepath.Join(workspaceRoot, filepath.FromSlash(relPath)), filepath.Clean(canonicalTarget)); err != nil {
+		if err := publishLinkedWorktreeSharedLink(sys, filepath.Join(workspaceRoot, filepath.FromSlash(relPath)), filepath.Clean(canonicalTarget), mainInfo); err != nil {
 			return err
 		}
 	}
@@ -392,8 +394,8 @@ func ensureRealDirectory(sys System, dir string) (os.FileInfo, error) {
 	return info, err
 }
 
-func publishLinkedWorktreeSharedLink(sys System, linkPath, canonicalTarget string) error {
-	state, err := linkedworktree.ClassifySharedEntry(sys, linkPath, canonicalTarget)
+func publishLinkedWorktreeSharedLink(sys System, linkPath, canonicalTarget string, mainInfo os.FileInfo) error {
+	state, err := linkedworktree.ClassifySharedEntry(sys, linkPath, canonicalTarget, mainInfo)
 	if err != nil {
 		return err
 	}

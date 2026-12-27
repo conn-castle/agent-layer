@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
@@ -49,9 +48,11 @@ const (
 
 // ClassifySharedEntry is the single definition of which entries
 // `al sync` accepts, replaces, or refuses, so `al doctor` reports exactly the
-// conflicts sync fails closed on. mainDir is the main checkout's directory that
-// a symlink at linkPath must resolve to.
-func ClassifySharedEntry(fsys FS, linkPath, mainDir string) (SharedEntryState, error) {
+// conflicts sync fails closed on. mainInfo is the caller's inspection of mainDir,
+// the directory a symlink at linkPath must resolve to. Pass nil only when
+// mainDir is missing and sync has yet to create it; a dangling link that names
+// mainDir is then accepted.
+func ClassifySharedEntry(fsys FS, linkPath, mainDir string, mainInfo os.FileInfo) (SharedEntryState, error) {
 	info, err := fsys.Lstat(linkPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return SharedEntryMissing, nil
@@ -60,7 +61,7 @@ func ClassifySharedEntry(fsys FS, linkPath, mainDir string) (SharedEntryState, e
 		return SharedEntryMissing, fmt.Errorf("inspect linked worktree shared storage %s: %w", linkPath, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		if sharedLinkTargetsMain(fsys, linkPath, mainDir) {
+		if sharedLinkTargetsMain(fsys, linkPath, mainDir, mainInfo) {
 			return SharedEntryLinked, nil
 		}
 		return SharedEntryForeignSymlink, nil
@@ -94,16 +95,10 @@ func (state SharedEntryState) Conflict(linkPath, mainDir string) (message, fix s
 }
 
 // sharedLinkTargetsMain reports whether the symlink at linkPath
-// is the link `al sync` manages. Sync requires mainDir to be a real directory
-// (rejecting symlinks and non-directories) and creates it when missing, so a
-// link targeting a missing mainDir is accepted while a symlink or non-directory
-// at mainDir is rejected.
-func sharedLinkTargetsMain(fsys FS, linkPath, mainDir string) bool {
-	mainInfo, mainExists, err := fsutil.InspectRealDirectory(fsys.Lstat, mainDir)
-	if err != nil {
-		return false
-	}
-	if mainExists {
+// is the link `al sync` manages: it resolves to the inspected main directory,
+// or names mainDir when that directory is missing (nil mainInfo).
+func sharedLinkTargetsMain(fsys FS, linkPath, mainDir string, mainInfo os.FileInfo) bool {
+	if mainInfo != nil {
 		targetInfo, statErr := fsys.Stat(linkPath)
 		return statErr == nil && os.SameFile(targetInfo, mainInfo)
 	}
