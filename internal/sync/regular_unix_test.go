@@ -47,11 +47,8 @@ func TestNativeConfigReadersRefuseFIFO(t *testing.T) {
 				if !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), path) {
 					t.Fatalf("error = %v, want non-regular path %s", err, path)
 				}
-				if relative == ".agent-layer/claude-statusline.sh" {
-					err = testutil.BoundedFIFO(t, fifo, func() error { _, err := sharedStatusline(RealSystem{}, root); return err })
-					if !errors.Is(err, fsutil.ErrNotRegularFile) {
-						t.Fatalf("shared command error = %v", err)
-					}
+				if _, err := sharedStatusline(RealSystem{}, root); relative == ".agent-layer/claude-statusline.sh" && !errors.Is(err, fsutil.ErrNotRegularFile) {
+					t.Fatalf("shared command error = %v", err)
 				}
 				info, err := os.Stat(path)
 				if err != nil || info.Mode()&os.ModeNamedPipe == 0 {

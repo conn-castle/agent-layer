@@ -59,11 +59,12 @@ func TestWizardInputReadersRefuseFIFO(t *testing.T) {
 					choices.EnabledAgentsTouched = true
 					choices.Statusline = true
 					choices.StatuslineTouched = true
-					if reader == "statusline" {
+					switch reader {
+					case "statusline":
 						path = filepath.Join(root, ".agent-layer", "claude-statusline.sh")
-					} else if reader == "legacy-statusline" {
+					case "legacy-statusline":
 						path = filepath.Join(root, ".agent-layer", "statusline.sh")
-					} else {
+					default:
 						skillDir := filepath.Join(root, ".agent-layer", "skills", "skill-sync")
 						require.NoError(t, os.MkdirAll(skillDir, 0o750))
 						path = filepath.Join(skillDir, "SKILL.md")

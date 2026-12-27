@@ -159,7 +159,7 @@ func (inst *installer) writeStatuslineSourceBytes(path string, data []byte, perm
 
 func (inst *installer) buildStatuslineSourceDiffPreview(source StatuslineSourceTemplate) (DiffPreview, error) {
 	path := filepath.Join(inst.root, filepath.FromSlash(source.RelPath))
-	localBytes, err := inst.readStatuslineSource(path)
+	localBytes, err := inst.sys.ReadFile(path)
 	if err != nil {
 		return DiffPreview{}, fmt.Errorf(messages.InstallFailedReadFmt, path, err)
 	}
