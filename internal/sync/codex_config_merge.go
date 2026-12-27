@@ -741,7 +741,7 @@ func withoutCodexChimeStopEntries(value any) any {
 // withoutCodexHerdRSessionStartEntries drops managed HerdR handlers merged into
 // managed.Content so agent-specific SessionStart writes only user entries.
 func withoutCodexHerdRSessionStartEntries(value any) any {
-	entries, err := removeManagedHandlers(value)
+	entries, _, err := removeManagedHandlers(value)
 	if err != nil {
 		return value
 	}

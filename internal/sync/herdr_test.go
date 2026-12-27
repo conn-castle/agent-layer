@@ -328,22 +328,59 @@ func TestHerdRHooksLeaveSymlinkedHookFilesUntouched(t *testing.T) {
 	}
 }
 
-func TestCleanAgyHerdRHookIgnoresUnownedUnparseableFile(t *testing.T) {
-	for _, content := range []string{"", "{not json"} {
-		root := t.TempDir()
-		path := filepath.Join(root, ".agy", "config", "hooks.json")
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := cleanAgyHerdRHook(RealSystem{}, root); err != nil {
-			t.Fatalf("cleanup of unowned hooks.json %q failed: %v", content, err)
-		}
-		if got, err := os.ReadFile(path); err != nil || string(got) != content { // #nosec G304 -- test-owned path.
-			t.Fatalf("unowned hooks.json changed: %q %v", got, err)
-		}
+func TestHerdRJSONCleanup(t *testing.T) {
+	const user = `{"id":9007199254740993,"type":"command","command":"echo keep-user > agent-layer-herdr-observer.log"}`
+	const managed = `{"type":"command","command":"al hook # agent-layer-herdr"},`
+	const mixed = `{"hooks":{"SessionStart":[{"hooks":[]},{"hooks":[` + managed + user + `]}],"Stop":[]}}`
+	const agy = `"agent-layer-herdr":{},`
+	for _, tc := range []struct {
+		path, input, owned string
+		clean              func(System, string) error
+	}{
+		{".claude/settings.json", mixed, managed, cleanClaudeHerdRHook},
+		{".grok/hooks/agent-layer-herdr.json", mixed, managed, func(sys System, root string) error {
+			return cleanProviderHerdRHook(sys, root, herdrGrokProvider)
+		}},
+		{".agy/config/hooks.json", `{` + agy + `"user":` + user + `}`, agy, cleanAgyHerdRHook},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, tc.path)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			escaped := strings.ReplaceAll(tc.input, "agent-layer-herdr", `agent-layer-\u0068erdr`)
+			if err := os.WriteFile(path, []byte(escaped), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.clean(RealSystem{}, root); err != nil {
+				t.Fatal(err)
+			}
+			cleaned := readTestFile(t, path)
+			if !strings.Contains(cleaned, "9007199254740993") {
+				t.Fatalf("cleanup changed user ID: %s", cleaned)
+			}
+			var got, want any
+			if json.Unmarshal([]byte(cleaned), &got) != nil ||
+				json.Unmarshal([]byte(strings.Replace(tc.input, tc.owned, "", 1)), &want) != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %#v, want %#v", got, want)
+			}
+			sys := &MockSystem{Fallback: RealSystem{},
+				WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { t.Fatal("unexpected write"); return nil },
+				RemoveFunc:          func(string) error { t.Fatal("unexpected removal"); return nil },
+			}
+			diagnostics := map[string]string{cleaned: "", "": "", "{not json": "", "{agent-layer-herdr": "invalid", tc.input + " {}": "invalid"}
+			if path == providerHerdRHookPath(root, herdrGrokProvider) {
+				diagnostics[strings.Replace(escaped, `"Stop":[]`, `"Stop":{}`, 1)] = "clean grok hooks.Stop: must be an array"
+			}
+			for content, diagnostic := range diagnostics {
+				sys.ReadFileFunc = func(string) ([]byte, error) { return []byte(content), nil }
+				err := tc.clean(sys, root)
+				if (err != nil) != (diagnostic != "") || err != nil && !strings.Contains(err.Error(), diagnostic) {
+					t.Fatalf("cleanup of %q returned %v", content, err)
+				}
+			}
+		})
 	}
 }
 

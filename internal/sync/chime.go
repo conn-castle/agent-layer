@@ -154,7 +154,7 @@ func chimeHandlerMatchesAny(value any, commands map[string]struct{}) bool {
 
 // filterHookGroupHandlers removes handlers matching drop from every hook
 // group whose hooks value is a list, updating kept groups in place. Groups
-// left with no handlers and no other keys are dropped; other entries are kept
+// emptied by filtering with no other keys are dropped; other entries are kept
 // unchanged. When nonListHooksErr is non-nil, a group whose present hooks
 // value is not a list stops filtering with that error, leaving groups already
 // filtered as updated. It reports whether any handler or group was removed.
@@ -184,8 +184,7 @@ func filterHookGroupHandlers(entries []any, drop func(any) bool, nonListHooksErr
 			}
 			kept = append(kept, handler)
 		}
-		if len(kept) == 0 && len(group) == 1 {
-			changed = true
+		if len(handlers) > 0 && len(kept) == 0 && len(group) == 1 {
 			continue
 		}
 		group[hooksKey] = kept

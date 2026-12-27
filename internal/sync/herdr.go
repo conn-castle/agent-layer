@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,7 +132,7 @@ func injectEventHook(settings map[string]any, event, command string) error {
 			return fmt.Errorf("hooks must be a table")
 		}
 	}
-	entries, err := removeManagedHandlers(hooks[event])
+	entries, _, err := removeManagedHandlers(hooks[event])
 	if err != nil {
 		return fmt.Errorf("hooks.%s: %w", event, err)
 	}
@@ -139,16 +140,39 @@ func injectEventHook(settings map[string]any, event, command string) error {
 	return nil
 }
 
-func removeManagedHandlers(value any) ([]any, error) {
+func removeManagedHandlers(value any) ([]any, bool, error) {
 	if value == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	entries, ok := value.([]any)
 	if !ok {
-		return nil, fmt.Errorf("must be an array")
+		return nil, false, fmt.Errorf("must be an array")
 	}
-	result, _, _ := filterHookGroupHandlers(entries, isHerdRHandler, nil)
-	return result, nil
+	return filterHookGroupHandlers(entries, isHerdRHandler, nil)
+}
+
+// Keep user numbers exact when rewriting a file to remove managed hooks.
+func decodeHerdRCleanupDocument(data []byte) (map[string]any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var document map[string]any
+	if err := decoder.Decode(&document); err != nil {
+		return nil, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, errors.New("trailing data after JSON value")
+	}
+	return document, nil
+}
+
+// Preserve diagnostics for malformed files bearing the literal marker. Only
+// decoded handlers or keys establish ownership for cleanup.
+func herdrCleanupDiagnostic(data []byte, err error) error {
+	if !bytes.Contains(data, []byte(agentLayerHerdRMarker)) {
+		return nil
+	}
+	return err
 }
 
 func cleanClaudeHerdRHook(sys System, root string) error {
@@ -158,20 +182,23 @@ func cleanClaudeHerdRHook(sys System, root string) error {
 	}
 	path := target.path
 	data, err := sys.ReadFile(path)
-	if err != nil || !strings.Contains(string(data), agentLayerHerdRMarker) {
+	if err != nil {
 		return err
 	}
-	var settings map[string]any
-	if err := json.Unmarshal(data, &settings); err != nil {
-		return fmt.Errorf("invalid Claude settings %s: %w", path, err)
+	settings, err := decodeHerdRCleanupDocument(data)
+	if err != nil {
+		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid Claude settings %s: %w", path, err))
 	}
 	hooks, ok := settings[hooksKey].(map[string]any)
 	if !ok {
 		return nil
 	}
-	entries, err := removeManagedHandlers(hooks["SessionStart"])
+	entries, changed, err := removeManagedHandlers(hooks["SessionStart"])
 	if err != nil {
-		return err
+		return herdrCleanupDiagnostic(data, err)
+	}
+	if !changed {
+		return nil
 	}
 	if len(entries) == 0 {
 		delete(hooks, "SessionStart")
@@ -240,12 +267,9 @@ func cleanAgyHerdRHook(sys System, root string) error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(string(data), agentLayerHerdRMarker) {
-		return nil
-	}
-	var document map[string]any
-	if err := json.Unmarshal(data, &document); err != nil {
-		return fmt.Errorf("invalid Antigravity hooks %s: %w", path, err)
+	document, err := decodeHerdRCleanupDocument(data)
+	if err != nil {
+		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid Antigravity hooks %s: %w", path, err))
 	}
 	if _, ok := document[agentLayerHerdRMarker]; !ok {
 		return nil
@@ -312,29 +336,38 @@ func cleanProviderHerdRHook(sys System, root, provider string) error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(string(data), agentLayerHerdRMarker) {
-		return nil
-	}
-	var document map[string]any
-	if err := json.Unmarshal(data, &document); err != nil || document == nil {
-		return fmt.Errorf("invalid %s HerdR hooks %s", provider, path)
+	document, err := decodeHerdRCleanupDocument(data)
+	if err != nil || document == nil {
+		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid %s HerdR hooks %s", provider, path))
 	}
 	hooks, ok := document[hooksKey].(map[string]any)
 	if !ok {
-		return fmt.Errorf("%s HerdR hooks must be an object: %s", provider, path)
+		return herdrCleanupDiagnostic(data, fmt.Errorf("%s HerdR hooks must be an object: %s", provider, path))
 	}
+	// Scan every event: any of them may hold the handler that establishes ownership.
+	var malformed error
+	changed := false
 	for event, entries := range hooks {
-		var kept []any
-		var err error
-		kept, err = removeManagedHandlers(entries)
+		kept, removed, err := removeManagedHandlers(entries)
 		if err != nil {
-			return fmt.Errorf("clean %s hooks.%s: %w", provider, event, err)
+			malformed = fmt.Errorf("clean %s hooks.%s: %w", provider, event, err)
+			continue
 		}
+		if !removed {
+			continue
+		}
+		changed = true
 		if len(kept) == 0 {
 			delete(hooks, event)
 		} else {
 			hooks[event] = kept
 		}
+	}
+	if !changed {
+		return herdrCleanupDiagnostic(data, malformed)
+	}
+	if malformed != nil {
+		return malformed
 	}
 	if len(hooks) == 0 {
 		onlyManaged := true
@@ -401,7 +434,7 @@ func injectMuseHerdRHook(document map[string]any, enabled bool, configRoot strin
 		}
 	}
 	for _, event := range []string{herdrMuseEvent, herdrMuseFirstTurnEvent} {
-		entries, err := removeManagedHandlers(hooks[event])
+		entries, _, err := removeManagedHandlers(hooks[event])
 		if err != nil {
 			return fmt.Errorf("muse hooks.%s: %w", event, err)
 		}
