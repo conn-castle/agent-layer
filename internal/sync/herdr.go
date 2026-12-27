@@ -328,11 +328,16 @@ func cleanProviderHerdRHook(sys System, root, provider string) error {
 	if !ok {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("%s HerdR hooks must be an object: %s", provider, path))
 	}
+	// A later event may establish ownership even without a literal marker.
+	var firstErr error
 	changed := false
 	for event, entries := range hooks {
 		kept, removed, err := removeManagedHandlers(entries)
 		if err != nil {
-			return herdrCleanupDiagnostic(data, fmt.Errorf("clean %s hooks.%s: %w", provider, event, err))
+			if firstErr == nil {
+				firstErr = fmt.Errorf("clean %s hooks.%s: %w", provider, event, err)
+			}
+			continue
 		}
 		if !removed {
 			continue
@@ -343,6 +348,12 @@ func cleanProviderHerdRHook(sys System, root, provider string) error {
 		} else {
 			hooks[event] = kept
 		}
+	}
+	if firstErr != nil {
+		if changed {
+			return firstErr
+		}
+		return herdrCleanupDiagnostic(data, firstErr)
 	}
 	if !changed {
 		return nil

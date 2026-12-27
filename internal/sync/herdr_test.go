@@ -368,7 +368,11 @@ func TestHerdRJSONCleanup(t *testing.T) {
 			if err := tc.clean(sys, root); err != nil {
 				t.Fatal(err)
 			}
-			for content, diagnostic := range map[string]string{"": "", "{not json": "", "{agent-layer-herdr": tc.diagnostic} {
+			malformed := map[string]string{"": "", "{not json": "", "{agent-layer-herdr": tc.diagnostic}
+			if path == providerHerdRHookPath(root, herdrGrokProvider) {
+				malformed[strings.Replace(escaped, `"Stop":[]`, `"Stop":{}`, 1)] = "clean grok hooks.Stop: must be an array"
+			}
+			for content, diagnostic := range malformed {
 				sys.ReadFileFunc = func(string) ([]byte, error) { return []byte(content), nil }
 				err := tc.clean(sys, root)
 				if (err != nil) != (diagnostic != "") || err != nil && !strings.Contains(err.Error(), diagnostic) {
