@@ -74,19 +74,19 @@ printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s/%s/%s"}
 	client := newMCPTestSession(t, newMCPTestTools(root, os.Environ()...))
 	hold := filepath.Join(root, "hold")
 	writeTestFile(t, hold, "busy", 0o600)
-	next := decodeToolResult(t, callMCPTool(t, client, ToolContinue, ContinueInput{Handle: source.Name, Prompt: "second"}))
-	if !callMCPTool(t, client, ToolFork, ForkInput{Handle: source.Name, FromInvocationID: &next.InvocationID, Prompt: "x"}).IsError {
+	next := decodeToolResult(t, callMCPTool(t, client, ToolContinue, continueInput{Handle: source.Name, Prompt: "second"}))
+	if !callMCPTool(t, client, ToolFork, forkInput{Handle: source.Name, FromInvocationID: &next.InvocationID, Prompt: "x"}).IsError {
 		t.Fatal("accepted in-flight turn")
 	}
-	active := decodeToolResult(t, callMCPTool(t, client, ToolFork, ForkInput{Handle: source.Name, Prompt: "while-active"}))
+	active := decodeToolResult(t, callMCPTool(t, client, ToolFork, forkInput{Handle: source.Name, Prompt: "while-active"}))
 	done(active)
 	if active.ForkedFrom == nil || active.ForkedFrom.InvocationID != initial.InvocationID {
 		t.Fatal("did not select the last completed turn during a continuation")
 	}
 	mustNoErr(t, os.Remove(hold))
 	done(next)
-	a := decodeToolResult(t, callMCPTool(t, client, ToolFork, ForkInput{Handle: source.Name, FromInvocationID: &initial.InvocationID, Prompt: "child-a"}))
-	b := decodeToolResult(t, callMCPTool(t, client, ToolFork, ForkInput{Handle: source.Name, Prompt: "child-b"}))
+	a := decodeToolResult(t, callMCPTool(t, client, ToolFork, forkInput{Handle: source.Name, FromInvocationID: &initial.InvocationID, Prompt: "child-a"}))
+	b := decodeToolResult(t, callMCPTool(t, client, ToolFork, forkInput{Handle: source.Name, Prompt: "child-b"}))
 	if a.Handle == b.Handle || a.InvocationID == b.InvocationID || a.ForkedFrom == nil || a.ForkedFrom.Handle != source.Name || a.ForkedFrom.InvocationID != initial.InvocationID || b.ForkedFrom == nil || b.ForkedFrom.InvocationID != next.InvocationID {
 		t.Fatalf("bad fork identities %+v %+v", a, b)
 	}
@@ -102,20 +102,20 @@ printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s/%s/%s"}
 		if len(s.SessionMCPServers) != 1 || s.SessionMCPServers[0].Name != "fixture" {
 			t.Fatal("missing session server")
 		}
-		result := decodeToolResult(t, callMCPTool(t, client, ToolWait, WaitInput{InvocationID: tc.r.InvocationID}))
+		result := decodeToolResult(t, callMCPTool(t, client, ToolWait, waitInput{InvocationID: tc.r.InvocationID}))
 		if ans := strings.TrimSpace(readTestFile(t, result.ResultPath)); ans != "yes/"+source.ProviderSessionID+"/"+tc.cut {
 			t.Fatalf("wrong native branch: %q", ans)
 		}
 	}
-	continued := decodeToolResult(t, callMCPTool(t, client, ToolContinue, ContinueInput{Handle: a.Handle, Prompt: "follow-up"}))
+	continued := decodeToolResult(t, callMCPTool(t, client, ToolContinue, continueInput{Handle: a.Handle, Prompt: "follow-up"}))
 	child := done(continued)
 	if continued.ForkedFrom == nil || *continued.ForkedFrom != *a.ForkedFrom || child.ProviderSessionID == source.ProviderSessionID {
 		t.Fatalf("lost branch ancestry on continuation: %+v", continued)
 	}
-	if !callMCPTool(t, client, ToolFork, ForkInput{Handle: a.Handle, Prompt: "x"}).IsError {
+	if !callMCPTool(t, client, ToolFork, forkInput{Handle: a.Handle, Prompt: "x"}).IsError {
 		t.Fatal("fork used a partial answer when the last answer lacked a checkpoint")
 	}
-	if got := decodeToolResult(t, callMCPTool(t, client, ToolInspect, HandleInput{Handle: source.Name})); got.InvocationID != next.InvocationID {
+	if got := decodeToolResult(t, callMCPTool(t, client, ToolInspect, selectorInput{Handle: source.Name})); got.InvocationID != next.InvocationID {
 		t.Fatal("fork advanced parent")
 	}
 	for _, input := range []map[string]any{

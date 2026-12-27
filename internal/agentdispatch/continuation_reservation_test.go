@@ -950,7 +950,7 @@ func TestPendingContinuationReservationProtectedFromRetentionPruning(t *testing.
 func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	options, err := BuildOptions(OptionsRequest{
+	options, err := buildOptions(OptionsRequest{
 		Root: root, Env: []string{"DOCKER_HOST=tcp://docker.example:2375"}, LookPath: alwaysFound,
 		VersionLookup: func(_ string, agent string) (string, error) { return supportedProviderVersions[agent], nil },
 	})

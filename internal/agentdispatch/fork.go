@@ -56,19 +56,24 @@ type forkCheckpoint struct {
 // Fork pins the source under its mapping lock. The worker needs only the
 // resolved native boundary, even if the source advances or expires.
 func Fork(opts ForkOptions) error {
+	_, err := forkConversation(opts, writeResultHook(opts.Stdout))
+	return err
+}
+
+func forkConversation(opts ForkOptions, onPublish publishHook) (*Result, error) {
 	_, env, depth, err := dispatchRuntimeInputs(opts.Stderr, opts.Env)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkDispatchStateAllowed(opts.Root, depth); err != nil {
-		return err
+		return nil, err
 	}
 	handle := strings.TrimSpace(opts.Handle)
 	if !validDispatchName(handle) {
-		return exitError(ExitUsage, "dispatch fork requires a valid conversation handle")
+		return nil, exitError(ExitUsage, "dispatch fork requires a valid conversation handle")
 	}
 	if _, err := normalizeSandbox(opts.Sandbox); err != nil {
-		return err
+		return nil, err
 	}
 	var parent Session
 	var record RunRecord
@@ -105,13 +110,13 @@ func Fork(opts ForkOptions) error {
 		return hydrateSessionMCPServers(opts.Root, &parent)
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	start := StartOptions{
 		Context: opts.Context, Root: opts.Root, WorkspaceRoot: parent.OriginWorkspaceRoot, WorkDir: cut.WorkDir,
 		Agent: parent.Agent, Sandbox: parent.Sandbox, Model: record.Model, ReasoningEffort: record.ReasoningEffort,
 		AllowedSkills: parent.SessionSkills, SessionMCPServers: parent.SessionMCPServers,
-		Prompt: opts.Prompt, PromptFile: opts.PromptFile, Stdout: opts.Stdout, Stderr: opts.Stderr, Env: env,
+		Prompt: opts.Prompt, PromptFile: opts.PromptFile, Stderr: opts.Stderr, Env: env,
 		beforeProvider: opts.beforeProvider, launchWorker: opts.launchWorker,
 	}
 	if parent.MaxDepth > 0 {
@@ -120,7 +125,7 @@ func Fork(opts ForkOptions) error {
 	return startConversation(start, &forkSource{
 		ForkOrigin: ForkOrigin{Handle: handle, InvocationID: record.ID},
 		SessionID:  record.ProviderSessionID, Checkpoint: cut.Boundary,
-	})
+	}, onPublish)
 }
 
 func resolveForkRecord(root string, s Session, from *string) (RunRecord, error) {

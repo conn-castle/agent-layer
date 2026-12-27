@@ -113,7 +113,7 @@ func TestMCPLifecycleRealTransport(t *testing.T) {
 			if err != nil || len(listed.Tools) != 8 {
 				t.Fatalf("discovery: %v %v", listed, err)
 			}
-			result, err := client.CallTool(clientCtx, &mcp.CallToolParams{Name: ToolStart, Arguments: StartInput{Agent: "private-provider-canary", Prompt: "private-prompt-canary"}})
+			result, err := client.CallTool(clientCtx, &mcp.CallToolParams{Name: ToolStart, Arguments: startInput{Agent: "private-provider-canary", Prompt: "private-prompt-canary"}})
 			if err != nil || !result.IsError || !strings.Contains(toolResultText(result), "private-provider-canary") {
 				t.Fatalf("tool response: %v %v", result, err)
 			}
@@ -454,7 +454,7 @@ func testMCPLifecycleInflightShutdown(t *testing.T, compete bool) {
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	defer unblock()
-	mcp.AddTool(server, &mcp.Tool{Name: "hold", Description: "test in-flight shutdown"}, func(context.Context, *mcp.CallToolRequest, OptionsInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "hold", Description: "test in-flight shutdown"}, func(context.Context, *mcp.CallToolRequest, optionsInput) (*mcp.CallToolResult, any, error) {
 		close(entered)
 		<-release
 		return &mcp.CallToolResult{}, nil, nil
@@ -482,7 +482,7 @@ func testMCPLifecycleInflightShutdown(t *testing.T, compete bool) {
 	}()
 	callDone := make(chan error, 1)
 	go func() {
-		_, err := client.CallTool(clientCtx, &mcp.CallToolParams{Name: "hold", Arguments: OptionsInput{}})
+		_, err := client.CallTool(clientCtx, &mcp.CallToolParams{Name: "hold", Arguments: optionsInput{}})
 		callDone <- err
 	}()
 	select {
@@ -839,7 +839,7 @@ func TestDispatchPreservesLiteralRootWhitespace(t *testing.T) {
 	if tools.root != root || tools.workDir != root {
 		t.Fatalf("server root=%q workDir=%q, want %q", tools.root, tools.workDir, root)
 	}
-	if _, err := BuildOptions(OptionsRequest{Root: root, Env: []string{"AL_NO_NETWORK=1"}, LookPath: alwaysFound,
+	if _, err := buildOptions(OptionsRequest{Root: root, Env: []string{"AL_NO_NETWORK=1"}, LookPath: alwaysFound,
 		VersionLookup: func(_ string, agent string) (string, error) { return supportedProviderVersions[agent], nil }}); err != nil {
 		t.Fatal(err)
 	}

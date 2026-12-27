@@ -113,7 +113,7 @@ exit 0
 
 	client := newMCPTestSession(t, newMCPTestTools(req.Root))
 	for _, name := range []string{ToolWait, ToolInspect} {
-		got := decodeToolResult(t, callMCPTool(t, client, name, SelectorInput{InvocationID: session.RunID}))
+		got := decodeToolResult(t, callMCPTool(t, client, name, selectorInput{InvocationID: session.RunID}))
 		require.Equal(t, usage, got.Usage, name)
 	}
 

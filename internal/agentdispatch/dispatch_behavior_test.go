@@ -25,7 +25,7 @@ func TestOptionsCancellationStopsVersionProbes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	options, err := BuildOptions(OptionsRequest{
+	options, err := buildOptions(OptionsRequest{
 		Root: root, Context: ctx, Env: []string{},
 		LookPath: func(string) (string, error) { return binary, nil },
 	})
@@ -39,7 +39,7 @@ func TestOptionsCancellationStopsVersionProbes(t *testing.T) {
 
 func TestOptionsExposeSelectionFactsAndQuotaCapability(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	options, err := BuildOptions(OptionsRequest{
+	options, err := buildOptions(OptionsRequest{
 		Root: root,
 		Env:  []string{},
 		LookPath: func(name string) (string, error) {
@@ -79,7 +79,7 @@ func TestOptionsReportExactUnsupportedInstalledVersion(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	binary := filepath.Join(t.TempDir(), "claude")
 	writeExecutable(t, binary, "#!/bin/sh\necho 1.0.0\n")
-	options, err := BuildOptions(OptionsRequest{
+	options, err := buildOptions(OptionsRequest{
 		Root: root,
 		Env:  []string{},
 		LookPath: func(name string) (string, error) {
@@ -153,7 +153,7 @@ func TestNewerProviderVersionsRemainDispatchable(t *testing.T) {
 		}
 		return supportedProviderVersions[agent], nil
 	}
-	options, err := BuildOptions(OptionsRequest{
+	options, err := buildOptions(OptionsRequest{
 		Root:          root,
 		Env:           []string{},
 		LookPath:      alwaysFound,
@@ -222,7 +222,7 @@ func TestBuildOptionsResolvesEachProviderBinaryOnce(t *testing.T) {
 	replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
 	lookups := map[string]int{}
 	var mu sync.Mutex
-	_, err := BuildOptions(OptionsRequest{
+	_, err := buildOptions(OptionsRequest{
 		Root: root,
 		Env:  []string{},
 		LookPath: func(binary string) (string, error) {
@@ -253,7 +253,7 @@ func TestOptionsVersionQueriesRunConcurrently(t *testing.T) {
 	release := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		_, err := BuildOptions(OptionsRequest{Root: root, Env: []string{"AL_NO_NETWORK=1"}, LookPath: alwaysFound,
+		_, err := buildOptions(OptionsRequest{Root: root, Env: []string{"AL_NO_NETWORK=1"}, LookPath: alwaysFound,
 			VersionLookup: func(_ string, agent string) (string, error) {
 				started <- agent
 				<-release
@@ -338,6 +338,6 @@ func TestFieldOptionsRejectUnknownTarget(t *testing.T) {
 	if option.OverrideSupported || option.AllowCustom || len(option.Suggestions) != 0 {
 		t.Fatalf("unknown target option = %#v", option)
 	}
-	_, err := BuildOptions(OptionsRequest{Root: ""})
+	_, err := buildOptions(OptionsRequest{Root: ""})
 	requireDispatchExitCode(t, err, ExitConfig)
 }

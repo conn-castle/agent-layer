@@ -1332,7 +1332,7 @@ esac
 		cliFork = decodeResultJSON(t, out.Bytes())
 	})
 	forkWG.Go(func() {
-		mcpFork = decodeToolResult(t, callMCPTool(t, mcpClient, ToolFork, ForkInput{Handle: rec.Name, Prompt: "mcp"}))
+		mcpFork = decodeToolResult(t, callMCPTool(t, mcpClient, ToolFork, forkInput{Handle: rec.Name, Prompt: "mcp"}))
 	})
 	forkWG.Wait()
 	require.NotEqual(t, cliFork.Handle, mcpFork.Handle)
@@ -1369,7 +1369,7 @@ esac
 		require.Equal(t, "resume-ok:turn1-marker", finish(child.InvocationID, dispatchModeFork, child.Handle))
 	}
 	// MCP dispatch_continue keeps the child's sandbox, provenance and own history.
-	mcpCont := decodeToolResult(t, callMCPTool(t, mcpClient, ToolContinue, ContinueInput{Handle: mcpFork.Handle, Prompt: "next"}))
+	mcpCont := decodeToolResult(t, callMCPTool(t, mcpClient, ToolContinue, continueInput{Handle: mcpFork.Handle, Prompt: "next"}))
 	require.Equal(t, mcpFork.ForkedFrom, mcpCont.ForkedFrom)
 	require.Equal(t, "resume-ok:"+mcpFork.Handle+"-marker", finish(mcpCont.InvocationID, dispatchModeResume, "next"))
 

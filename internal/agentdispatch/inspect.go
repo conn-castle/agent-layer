@@ -53,9 +53,17 @@ type OutputResult struct {
 // Inspect returns a non-blocking observation of one invocation. It never
 // signals processes or waits for a busy run lock.
 func Inspect(request InspectRequest) error {
-	record, err := resolveInvocationSelector(request.Root, request.ID, request.Handle, request.InvocationID)
+	result, err := inspectInvocation(request)
 	if err != nil {
 		return err
+	}
+	return writeJSONResult(writerOrDiscard(request.Stdout), *result)
+}
+
+func inspectInvocation(request InspectRequest) (*InspectResult, error) {
+	record, err := resolveInvocationSelector(request.Root, request.ID, request.Handle, request.InvocationID)
+	if err != nil {
+		return nil, err
 	}
 	dir := filepathForRun(request.Root, record.ID)
 	acquired, lockErr := tryWithRunLock(dir, func() error {
@@ -74,21 +82,22 @@ func Inspect(request InspectRequest) error {
 		return nil
 	})
 	if lockErr != nil {
-		return lockErr
+		return nil, lockErr
 	}
 	if !acquired {
 		current, loadErr := loadRunRecord(request.Root, record.ID)
 		if loadErr != nil {
-			return loadErr
+			return nil, loadErr
 		}
 		record = current
 	}
 	if record.TerminationConfirmed {
 		if releaseErr := tryReleaseIfConfirmed(request.Root, record); releaseErr != nil {
-			return releaseErr
+			return nil, releaseErr
 		}
 	}
-	return writeJSONResult(writerOrDiscard(request.Stdout), inspectResultFromRecord(request.Root, record))
+	result := inspectResultFromRecord(request.Root, record)
+	return &result, nil
 }
 
 func inspectResultFromRecord(root string, record RunRecord) InspectResult {
@@ -124,38 +133,46 @@ func inspectResultFromRecord(root string, record RunRecord) InspectResult {
 // Output returns bounded text for a completed final answer or the captured
 // event stream that may contain partial output from any invocation state.
 func Output(request OutputRequest) error {
+	result, err := outputInvocation(request)
+	if err != nil {
+		return err
+	}
+	return writeJSONResult(writerOrDiscard(request.Stdout), *result)
+}
+
+func outputInvocation(request OutputRequest) (*OutputResult, error) {
 	if request.Offset < 0 || (request.Tail && request.Offset != 0) {
-		return exitError(ExitUsage, "output offset must be nonnegative and cannot be combined with tail")
+		return nil, exitError(ExitUsage, "output offset must be nonnegative and cannot be combined with tail")
 	}
 	artifact := strings.TrimSpace(request.Artifact)
 	if artifact != artifactFinalAnswer && artifact != artifactEvents {
-		return exitError(ExitUsage, fmt.Sprintf("dispatch output %q is invalid; use final_answer or events", artifact))
+		return nil, exitError(ExitUsage, fmt.Sprintf("dispatch output %q is invalid; use final_answer or events", artifact))
 	}
 	record, err := resolveInvocationSelector(request.Root, request.ID, request.Handle, request.InvocationID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var path string
 	if artifact == artifactFinalAnswer {
 		if record.State != dispatchStateCompleted {
-			return exitError(ExitUnavailable, fmt.Sprintf("dispatch invocation %s did not produce a final answer", record.ID))
+			return nil, exitError(ExitUnavailable, fmt.Sprintf("dispatch invocation %s did not produce a final answer", record.ID))
 		}
 		path = record.AnswerPath
 	} else {
 		path = record.EventsPath
 		if !record.ProviderLaunchIntent && !readableOwnedOutput(filepathForRun(request.Root, record.ID), path) {
-			return exitError(ExitUnavailable, fmt.Sprintf("dispatch invocation %s has not produced partial output", record.ID))
+			return nil, exitError(ExitUnavailable, fmt.Sprintf("dispatch invocation %s has not produced partial output", record.ID))
 		}
 	}
 	page, err := readOutputPage(filepathForRun(request.Root, record.ID), path, request.Offset, request.Tail)
 	if err != nil {
-		return wrapExitError(ExitConfig, "read dispatch output", err)
+		return nil, wrapExitError(ExitConfig, "read dispatch output", err)
 	}
-	return writeJSONResult(writerOrDiscard(request.Stdout), OutputResult{
+	return &OutputResult{
 		Handle: record.Name, InvocationID: record.ID, Artifact: artifact,
 		Content: page.Content, Truncated: page.Truncated, Offset: page.Offset, NextOffset: page.NextOffset, SizeBytes: page.SizeBytes,
 		State: inspectResultFromRecord(request.Root, record).State, FailureKind: record.FailureKind, TerminationConfirmed: record.TerminationConfirmed,
-	})
+	}, nil
 }
 
 // Pages are byte slices of captured text; JSONL records may span pages. The

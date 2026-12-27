@@ -24,8 +24,10 @@ type dispatchCLIResult struct {
 	Handle               string     `json:"handle"`
 	InvocationID         string     `json:"invocation_id"`
 	State                string     `json:"state"`
+	ResultPath           string     `json:"result_path"`
 	Error                string     `json:"error"`
 	TerminationConfirmed bool       `json:"termination_confirmed"`
+	ConditionMet         *bool      `json:"condition_met"`
 	ReservationExpiresAt *time.Time `json:"reservation_expires_at"`
 }
 

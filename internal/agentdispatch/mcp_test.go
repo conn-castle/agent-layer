@@ -149,15 +149,47 @@ func TestMCPToolsDeclareTheCanonicalDispatchSurface(t *testing.T) {
 	}
 }
 
-// TestDecodeResultDoesNotHideLaunchFailureBehindRunningState proves a worker
-// authorization failure remains a tool error even when startup already wrote
-// its provisional running acknowledgement.
-func TestDecodeResultDoesNotHideLaunchFailureBehindRunningState(t *testing.T) {
-	out := bytes.NewBufferString(`{"handle":"example","state":"running"}`)
-	_, result, err := decodeResult(out, errors.New("authorize dispatch worker: broken pipe"))
-	if err == nil || result != nil {
-		t.Fatalf("decodeResult() = (%#v, %v), want tool error with no running result", result, err)
+// TestMCPStartLaunchFailureRemainsToolError proves a worker authorization
+// failure stays an MCP tool error rather than leaking a provisional running
+// result.
+func TestMCPStartLaunchFailureRemainsToolError(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	binDir := t.TempDir()
+	writeDispatchStub(t, binDir, "codex", "exit 0")
+	t.Setenv("PATH", testPath(binDir))
+	tools := newMCPTestTools(root)
+	tools.launchWorker = func(string, string, string) (launchedWorker, error) {
+		read, write, err := os.Pipe()
+		if err != nil {
+			return launchedWorker{}, err
+		}
+		_ = read.Close()
+		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
 	}
+	session := newMCPTestSession(t, tools)
+	callResult := callMCPTool(t, session, ToolStart, startInput{Agent: AgentCodex, Prompt: "hello"})
+	if !callResult.IsError || !strings.Contains(toolResultText(callResult), "authorize dispatch worker") {
+		t.Fatalf("dispatch_start = (isError=%t, text=%q, content=%#v), want worker authorization tool error",
+			callResult.IsError, toolResultText(callResult), callResult.StructuredContent)
+	}
+	if code := toolErrorExitCode(t, callResult); code != ExitUnavailable {
+		t.Fatalf("dispatch_start exit_code = %d, want %d", code, ExitUnavailable)
+	}
+}
+
+func toolErrorExitCode(t *testing.T, result *mcp.CallToolResult) int {
+	t.Helper()
+	data, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal error structured content: %v", err)
+	}
+	var payload struct {
+		ExitCode int `json:"exit_code"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatalf("decode error structured content: %v", err)
+	}
+	return payload.ExitCode
 }
 
 // TestMCPToolDescriptionsComeFromTheEditableCatalog proves the dedicated TOML
@@ -303,7 +335,7 @@ func TestMCPOptionsReportsDiscovery(t *testing.T) {
 	if response.Server.Development != nil || response.Server.Snapshot {
 		t.Fatalf("in-place non-dev server reported dev/snapshot identity: %+v", response.Server)
 	}
-	expected, err := BuildOptions(OptionsRequest{Root: root})
+	expected, err := buildOptions(OptionsRequest{Root: root})
 	if err != nil {
 		t.Fatalf("build reference options: %v", err)
 	}
@@ -334,7 +366,7 @@ func TestMCPWaitReportsRunningWithoutTouchingTheDispatch(t *testing.T) {
 	run, dispatchSession := newRunningMCPTestRun(t, root)
 	session := newMCPTestSession(t, newMCPTestTools(root))
 
-	result := decodeToolResult(t, callMCPTool(t, session, ToolWait, HandleInput{Handle: dispatchSession.Name}))
+	result := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: dispatchSession.Name}))
 	if result.Handle != dispatchSession.Name || result.State != dispatchStateRunning {
 		t.Fatalf("dispatch_wait result = %#v, want running handle %q", result, dispatchSession.Name)
 	}
@@ -367,7 +399,7 @@ func TestMCPWaitReturnsTheDurableCompletedResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := newMCPTestSession(t, newMCPTestTools(root))
-	callResult := callMCPTool(t, session, ToolWait, HandleInput{Handle: dispatchSession.Name})
+	callResult := callMCPTool(t, session, ToolWait, waitInput{Handle: dispatchSession.Name})
 	result := decodeToolResult(t, callResult)
 	if result.State != dispatchStateCompleted || result.ResultPath != run.Record.AnswerPath {
 		t.Fatalf("dispatch_wait result = %#v, want completed result path %q", result, run.Record.AnswerPath)
@@ -392,9 +424,129 @@ func TestMCPWaitReportsTerminalFailureAsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := newMCPTestSession(t, newMCPTestTools(root))
-	result := decodeToolResult(t, callMCPTool(t, session, ToolWait, HandleInput{Handle: dispatchSession.Name}))
+	result := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: dispatchSession.Name}))
 	if result.State != dispatchStateFailed || result.Error != "authentication failed" {
 		t.Fatalf("dispatch_wait result = %#v, want failed with the recorded reason", result)
+	}
+}
+
+// TestCLIAndMCPWaitOutcomeParity proves CLI Wait and MCP dispatch_wait share
+// the exact same typed outcomes while differing only at the transport boundary:
+// terminal failures exit non-zero on CLI after writing JSON but return as data
+// on MCP, timeouts and confirmed termination succeed on both, and invalid
+// requests fail as tool errors with no CLI stdout.
+func TestCLIAndMCPWaitOutcomeParity(t *testing.T) {
+	now := time.Now().UTC()
+	tests := []struct {
+		name         string
+		setup        func(t *testing.T, root string) string
+		condition    string
+		wantCLIExit  int
+		wantMCPError bool
+		wantState    string
+		wantError    string
+		wantMet      bool
+		wantConfirm  bool
+	}{
+		{
+			name: "terminal failure",
+			setup: func(t *testing.T, root string) string {
+				run, s := newWaitTestRun(t, root)
+				run.Record.State, run.Record.CompletedAt, run.Record.TerminalReason, run.Record.TerminalExitCode = dispatchStateFailed, &now, "authentication failed", ExitUnavailable
+				mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+				return s.Name
+			},
+			wantCLIExit: ExitUnavailable, wantState: dispatchStateFailed, wantError: "authentication failed", wantMet: true, wantConfirm: true,
+		},
+		{
+			name: "interrupted default exit",
+			setup: func(t *testing.T, root string) string {
+				run, s := newWaitTestRun(t, root)
+				run.Record.State, run.Record.CompletedAt = dispatchStateInterrupted, &now
+				mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+				return s.Name
+			},
+			wantCLIExit: ExitTargetFailure, wantState: dispatchStateFailed, wantError: "dispatch invocation failed without a recorded reason", wantMet: true, wantConfirm: true,
+		},
+		{
+			name: "timeout running",
+			setup: func(t *testing.T, root string) string {
+				_, s := newRunningMCPTestRun(t, root)
+				return s.Name
+			},
+			wantState: dispatchStateRunning,
+		},
+		{
+			name: "termination_confirmed failed",
+			setup: func(t *testing.T, root string) string {
+				run, s := newWaitTestRun(t, root)
+				run.Record.State, run.Record.CompletedAt, run.Record.TerminalReason, run.Record.TerminalExitCode = dispatchStateFailed, &now, "provider crashed", ExitTargetFailure
+				mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+				_, err := persistConfirmedTermination(run.Dir, nil)
+				mustNoErr(t, err)
+				return s.Name
+			},
+			condition: waitConditionTerminationConfirmed, wantState: dispatchStateFailed, wantError: "provider crashed", wantMet: true, wantConfirm: true,
+		},
+		{
+			name: "termination_confirmed timeout",
+			setup: func(t *testing.T, root string) string {
+				run, s := newWaitTestRun(t, root)
+				id := processStartIdentity(os.Getpid())
+				run.Record.State, run.Record.CompletedAt, run.Record.TerminalReason = dispatchStateFailed, &now, "still stopping"
+				run.Record.SupervisorPID, run.Record.SupervisorStartIdentity = os.Getpid(), id
+				run.Record.PID, run.Record.ProcessGroupID, run.Record.ProcessStartIdentity, run.Record.ProviderLaunchIntent = os.Getpid(), os.Getpid(), id, true
+				mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+				return s.Name
+			},
+			condition: waitConditionTerminationConfirmed, wantState: dispatchStateFailed, wantError: "still stopping",
+		},
+		{
+			name: "invalid condition",
+			setup: func(t *testing.T, root string) string {
+				_, s := newWaitTestRun(t, root)
+				return s.Name
+			},
+			condition: "invalid", wantCLIExit: ExitUsage, wantMCPError: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			handle := tc.setup(t, root)
+			var stdout bytes.Buffer
+			cliErr := Wait(WaitRequest{Root: root, Handle: handle, Condition: tc.condition, Stdout: &stdout, Timeout: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+			tools := newMCPTestTools(root)
+			tools.waitTimeout = 20 * time.Millisecond
+			mcpCall := callMCPTool(t, newMCPTestSession(t, tools), ToolWait, waitInput{Handle: handle, Condition: tc.condition})
+
+			if tc.wantMCPError {
+				requireDispatchExitCode(t, cliErr, tc.wantCLIExit)
+				if stdout.Len() != 0 || !mcpCall.IsError || toolErrorExitCode(t, mcpCall) != tc.wantCLIExit {
+					t.Fatalf("stdout=%q isError=%t exit=%d", stdout.String(), mcpCall.IsError, toolErrorExitCode(t, mcpCall))
+				}
+				return
+			}
+			if tc.wantCLIExit != 0 {
+				requireDispatchExitCode(t, cliErr, tc.wantCLIExit)
+			} else {
+				mustNoErr(t, cliErr)
+			}
+			var cliResult Result
+			mustNoErr(t, json.Unmarshal(stdout.Bytes(), &cliResult))
+			mcpResult := decodeToolResult(t, mcpCall)
+			if cliResult.State != tc.wantState || cliResult.Error != tc.wantError ||
+				cliResult.TerminationConfirmed != tc.wantConfirm || cliResult.ConditionMet == nil || *cliResult.ConditionMet != tc.wantMet {
+				t.Fatalf("CLI result = %+v", cliResult)
+			}
+			if mcpResult.Handle != cliResult.Handle || mcpResult.InvocationID != cliResult.InvocationID ||
+				mcpResult.State != cliResult.State || mcpResult.Error != cliResult.Error ||
+				mcpResult.TerminationConfirmed != cliResult.TerminationConfirmed ||
+				mcpResult.ConditionMet == nil || *mcpResult.ConditionMet != *cliResult.ConditionMet {
+				t.Fatalf("MCP %+v != CLI %+v", mcpResult, cliResult)
+			}
+		})
 	}
 }
 
@@ -402,7 +554,7 @@ func TestMCPWaitReportsTerminalFailureAsData(t *testing.T) {
 // input is a tool error, keeping it distinct from a real dispatch failure.
 func TestMCPWaitRejectsUnknownHandleAsToolError(t *testing.T) {
 	session := newMCPTestSession(t, newMCPTestTools(writeDispatchRepo(t, dispatchRepoConfig{})))
-	result := callMCPTool(t, session, ToolWait, HandleInput{Handle: "missing-handle"})
+	result := callMCPTool(t, session, ToolWait, waitInput{Handle: "missing-handle"})
 	if !result.IsError {
 		t.Fatalf("expected a tool error for an unknown handle, got %#v", result.StructuredContent)
 	}
@@ -457,13 +609,13 @@ func TestMCPContinueStartsTheNextInvocation(t *testing.T) {
 		if t.Failed() && current.TerminationConfirmed {
 			return
 		}
-		cancelled := decodeToolResult(t, callMCPTool(t, session, ToolCancel, HandleInput{Handle: dispatchSession.Name}))
+		cancelled := decodeToolResult(t, callMCPTool(t, session, ToolCancel, selectorInput{Handle: dispatchSession.Name}))
 		if cancelled.State != dispatchStateCancelled {
 			t.Fatalf("dispatch_cancel result = %#v, want cancelled cleanup", cancelled)
 		}
 	})
 
-	started := decodeToolResult(t, callMCPTool(t, session, ToolContinue, ContinueInput{
+	started := decodeToolResult(t, callMCPTool(t, session, ToolContinue, continueInput{
 		Handle: dispatchSession.Name,
 		Prompt: "follow up",
 	}))
@@ -527,7 +679,7 @@ func TestMCPRequestCancellationLeavesTheDispatchRunning(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		_, err := session.CallTool(ctx, &mcp.CallToolParams{
-			Name: ToolWait, Arguments: HandleInput{Handle: dispatchSession.Name},
+			Name: ToolWait, Arguments: waitInput{Handle: dispatchSession.Name},
 		})
 		done <- err
 	}()
@@ -557,7 +709,7 @@ func TestMCPCancelTerminatesTheDispatch(t *testing.T) {
 	run, dispatchSession := newRunningMCPTestRun(t, root)
 	session := newMCPTestSession(t, newMCPTestTools(root))
 
-	result := decodeToolResult(t, callMCPTool(t, session, ToolCancel, HandleInput{Handle: dispatchSession.Name}))
+	result := decodeToolResult(t, callMCPTool(t, session, ToolCancel, selectorInput{Handle: dispatchSession.Name}))
 	if result.State != dispatchStateCancelled || result.Handle != dispatchSession.Name {
 		t.Fatalf("dispatch_cancel result = %#v, want cancelled", result)
 	}
@@ -583,7 +735,7 @@ func TestMCPCancelRefusesCompletedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := newMCPTestSession(t, newMCPTestTools(root))
-	result := callMCPTool(t, session, ToolCancel, HandleInput{Handle: dispatchSession.Name})
+	result := callMCPTool(t, session, ToolCancel, selectorInput{Handle: dispatchSession.Name})
 	if !result.IsError {
 		t.Fatalf("expected cancelling completed work to fail, got %#v", result.StructuredContent)
 	}
@@ -600,7 +752,7 @@ func TestMCPCancelRefusesCompletedWork(t *testing.T) {
 // CLI's exactly-one-prompt-source contract instead of silently picking one.
 func TestMCPStartRejectsAmbiguousPromptSource(t *testing.T) {
 	session := newMCPTestSession(t, newMCPTestTools(writeDispatchRepo(t, dispatchRepoConfig{})))
-	result := callMCPTool(t, session, ToolStart, StartInput{
+	result := callMCPTool(t, session, ToolStart, startInput{
 		Agent: AgentCodex, Prompt: "hello", PromptFile: "/tmp/prompt.md",
 	})
 	if !result.IsError {
@@ -624,8 +776,8 @@ func TestMCPPromptFileKeepsLiteralPath(t *testing.T) {
 	}
 	session := newMCPTestSession(t, newMCPTestTools(writeDispatchRepo(t, dispatchRepoConfig{})))
 	for name, args := range map[string]any{
-		ToolStart:    StartInput{Agent: AgentCodex, PromptFile: literal},
-		ToolContinue: ContinueInput{Handle: "missing-handle", PromptFile: literal},
+		ToolStart:    startInput{Agent: AgentCodex, PromptFile: literal},
+		ToolContinue: continueInput{Handle: "missing-handle", PromptFile: literal},
 	} {
 		result := callMCPTool(t, session, name, args)
 		if !result.IsError || !strings.Contains(toolResultText(result), "empty or whitespace") {
@@ -663,7 +815,7 @@ func TestMCPBenchmarkPolicyLocksTheExecutionTarget(t *testing.T) {
 		t.Fatalf("MCP dispatch_options unexpectedly exposed reservations: %#v", options.Reservations)
 	}
 
-	for _, input := range []StartInput{
+	for _, input := range []startInput{
 		{Agent: AgentCodex, Prompt: "hello"},
 		{Agent: AgentClaude, Model: "other", Prompt: "hello"},
 	} {
@@ -693,7 +845,7 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 	}
 	var lookedUpMu sync.Mutex
 	var lookedUp []string
-	opts, err := BuildOptions(OptionsRequest{
+	opts, err := buildOptions(OptionsRequest{
 		Root: root,
 		Env:  policyEnv,
 		LookPath: func(binary string) (string, error) {
@@ -843,7 +995,7 @@ func TestMCPWaitRelaysProgressWhenTheClientAsksForIt(t *testing.T) {
 	})
 	session := newMCPTestSessionWithClient(t, tools, client)
 
-	params := &mcp.CallToolParams{Name: ToolWait, Arguments: HandleInput{Handle: dispatchSession.Name}}
+	params := &mcp.CallToolParams{Name: ToolWait, Arguments: waitInput{Handle: dispatchSession.Name}}
 	params.SetProgressToken("probe-token")
 	if _, err := session.CallTool(context.Background(), params); err != nil {
 		t.Fatalf("dispatch_wait: %v", err)
@@ -870,7 +1022,7 @@ func TestMCPHardGuardReleasesAWedgedHandler(t *testing.T) {
 
 	start := time.Now()
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: ToolWait, Arguments: HandleInput{Handle: dispatchSession.Name},
+		Name: ToolWait, Arguments: waitInput{Handle: dispatchSession.Name},
 	})
 	if err != nil {
 		t.Fatalf("dispatch_wait: %v", err)
@@ -894,11 +1046,11 @@ func TestMCPGuardDoesNotCallHandlerWithCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	called := make(chan struct{}, 1)
-	handler := guard(time.Second, func(context.Context, *mcp.CallToolRequest, OptionsInput) (*mcp.CallToolResult, *OptionsResponse, error) {
+	handler := guard(time.Second, func(context.Context, *mcp.CallToolRequest, optionsInput) (*mcp.CallToolResult, *OptionsResponse, error) {
 		called <- struct{}{}
 		return nil, &OptionsResponse{}, nil
 	})
-	result, output, err := handler(ctx, nil, OptionsInput{})
+	result, output, err := handler(ctx, nil, optionsInput{})
 	if result != nil || output != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled guard returned %v, %v, %v", result, output, err)
 	}
@@ -914,13 +1066,13 @@ func TestMCPGuardDoesNotCallHandlerWithCancelledContext(t *testing.T) {
 func TestMCPHardGuardBoundsAContextFreeHandler(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	handler := guard(25*time.Millisecond, func(context.Context, *mcp.CallToolRequest, OptionsInput) (*mcp.CallToolResult, *OptionsResponse, error) {
+	handler := guard(25*time.Millisecond, func(context.Context, *mcp.CallToolRequest, optionsInput) (*mcp.CallToolResult, *OptionsResponse, error) {
 		<-release
 		return nil, &OptionsResponse{}, nil
 	})
 
 	started := time.Now()
-	_, _, err := handler(context.Background(), nil, OptionsInput{})
+	_, _, err := handler(context.Background(), nil, optionsInput{})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("guard error = %v, want context deadline exceeded", err)
 	}

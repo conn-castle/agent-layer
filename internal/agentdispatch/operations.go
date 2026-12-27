@@ -204,13 +204,23 @@ const (
 
 // Cancel terminates only the exact Agent Layer-owned process group.
 func Cancel(request CancelRequest) error {
+	result, err := cancelInvocation(request)
+	if result != nil {
+		if writeErr := writeJSONResult(writerOrDiscard(request.Stdout), *result); writeErr != nil && err == nil {
+			return writeErr
+		}
+	}
+	return err
+}
+
+func cancelInvocation(request CancelRequest) (*Result, error) {
 	depthState, err := checkDispatchOperationAllowed(request.Root, request.Env)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	record, err := resolveInvocationSelector(request.Root, request.ID, request.Handle, request.InvocationID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Depth 0 is never blocked by a positive depth cap, so avoid letting a
 	// corrupt session mapping block top-level cancellation; nested callers
@@ -219,26 +229,26 @@ func Cancel(request CancelRequest) error {
 	if depthState.Depth > 0 && record.Name != "" {
 		if session, loadErr := loadSession(request.Root, record.Name); loadErr == nil {
 			if err := checkDispatchStateAllowed(request.Root, depthState, session.MaxDepth); err != nil {
-				return err
+				return nil, err
 			}
 		} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
-			return loadErr
+			return nil, loadErr
 		}
 	}
 	record, ownedGroup, alreadyConfirmedCancelled, err := beginCancellation(request.Root, record.ID, request.Env)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if alreadyConfirmedCancelled {
 		runDir := filepathForRun(request.Root, record.ID)
 		_ = removeSessionMCPArtifacts(runDir)
 		_ = removeSessionMCPRuntimeDir(runDir)
 		if err := releaseIfConfirmed(request.Root, record); err != nil {
-			return err
+			return nil, err
 		}
 		result := publicResult(request.Root, record)
 		result.Error = ""
-		return writeJSONResult(writerOrDiscard(request.Stdout), result)
+		return &result, nil
 	}
 	var terminateErr error
 	if ownedGroup != nil {
@@ -256,35 +266,35 @@ func Cancel(request CancelRequest) error {
 	confirm := terminateErr == nil
 	updated, persistErr := persistTerminationEvidence(runDir, request.Env, terminateErr, confirm)
 	if persistErr != nil {
-		return persistErr
+		return nil, persistErr
 	}
 	record = updated
 	if terminateErr != nil {
 		if (!record.beforeLaunch() && !processProvenDead(record.PID, record.ProcessStartIdentity)) || !providerProcessGroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) || (isolatedContainerTracked(record) && !isolatedContainersAbsentEnv(request.Env, record)) {
-			_ = writeJSONResult(writerOrDiscard(request.Stdout), publicResult(request.Root, record))
-			return wrapExitError(ExitTargetFailure, "cancel dispatch process group", terminateErr)
+			result := publicResult(request.Root, record)
+			return &result, wrapExitError(ExitTargetFailure, "cancel dispatch process group", terminateErr)
 		}
 		record, persistErr = persistTerminationEvidence(runDir, request.Env, terminateErr, true)
 		if persistErr != nil {
-			return persistErr
+			return nil, persistErr
 		}
 	}
 	if record.TerminationConfirmed {
 		if removeErr := removeSessionMCPArtifacts(runDir); removeErr != nil {
-			return removeErr
+			return nil, removeErr
 		}
 		if removeErr := removeSessionMCPRuntimeDir(runDir); removeErr != nil {
-			return removeErr
+			return nil, removeErr
 		}
 	}
 	if err := releaseIfConfirmed(request.Root, record); err != nil {
-		return err
+		return nil, err
 	}
 	result := publicResult(request.Root, record)
 	if record.State == dispatchStateCancelled {
 		result.Error = ""
 	}
-	return writeJSONResult(writerOrDiscard(request.Stdout), result)
+	return &result, nil
 }
 
 // beginCancellation publishes cancellation while holding the run lock. The

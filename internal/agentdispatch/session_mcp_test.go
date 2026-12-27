@@ -70,7 +70,7 @@ func sessionMCPFakeWorkerLauncher(t *testing.T) workerLauncher {
 
 func TestBuildOptionsReportsSessionMCPServerSupport(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	options, err := BuildOptions(OptionsRequest{
+	options, err := buildOptions(OptionsRequest{
 		Root:          root,
 		Env:           []string{"AL_NO_NETWORK=1"},
 		LookPath:      alwaysFound,

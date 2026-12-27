@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -62,6 +63,39 @@ func TestStartPublishesHandleBeforeAuthorizingWorker(t *testing.T) {
 	}
 	if record.Role != "plan-reviewer" {
 		t.Fatalf("dispatch role = %q", record.Role)
+	}
+}
+
+func TestStartFailedCLIWriteDoesNotAuthorizeWorker(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	var gateRead *os.File
+	var capturedRunID string
+	launcher := func(_ string, runID string, _ string) (launchedWorker, error) {
+		read, write, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gateRead = read
+		capturedRunID = runID
+		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
+	}
+	err := Start(StartOptions{
+		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review this", Stdout: failingWriter{},
+		Env: []string{}, LookPath: alwaysFound,
+		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		launchWorker:  launcher,
+	})
+	requireDispatchExitCode(t, err, ExitTargetFailure)
+	if gateRead == nil {
+		t.Fatal("launcher was not invoked")
+	}
+	defer func() { _ = gateRead.Close() }()
+	var token [1]byte
+	if n, readErr := gateRead.Read(token[:]); n != 0 || !errors.Is(readErr, io.EOF) {
+		t.Fatalf("failed CLI write authorized worker: n=%d token=%v err=%v", n, token, readErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(filepathForRun(root, capturedRunID), workerRequestFile)); !os.IsNotExist(statErr) {
+		t.Fatalf("worker request survived failed CLI publication: %v", statErr)
 	}
 }
 

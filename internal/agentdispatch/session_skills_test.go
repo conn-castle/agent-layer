@@ -112,7 +112,7 @@ func TestSessionSkillsOptionsAndValidation(t *testing.T) {
 		{"AL_NO_NETWORK=1"},
 		{config.EnvBenchmarkDispatchTargets + `=[{"agent":"codex","model":"m","reasoning_effort":"low"},{"agent":"grok","model":"g","reasoning_effort":"high"}]`},
 	} {
-		opts, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
+		opts, err := buildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
 		mustNoErr(t, err)
 		for _, a := range opts.Agents {
 			if !a.SessionSkills.Supported || a.SessionSkills.Reason != "" {
