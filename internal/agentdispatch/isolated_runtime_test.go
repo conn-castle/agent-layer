@@ -154,8 +154,7 @@ exit 7
 			stopped := make(chan int, 1)
 			go func() {
 				cancel()
-				_, inputErr := host.Finish()
-				if inputErr != nil {
+				if _, inputErr := host.Finish(); inputErr != nil {
 					unexpected(inputErr)
 				}
 				stopped <- <-done
@@ -229,15 +228,10 @@ exit 7
 	// A local read failure must request a stop without exposing its cause.
 	broken, writer := io.Pipe()
 	mustNoErr(t, writer.CloseWithError(errors.New("private-input")))
-	failed, stopFailed := context.WithCancel(t.Context())
-	defer stopFailed()
-	_, host, done = startMux(failed, isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", broken, stopFailed)
-	select {
-	case <-failed.Done():
-	case <-time.After(3 * time.Second):
-		t.Fatal("input failure did not request a stop")
-	}
+	stopRequested := false
+	_, host, done = startMux(t.Context(), isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", broken, func() { stopRequested = true })
 	_, inputErr = host.Finish()
+	require.True(t, stopRequested)
 	require.EqualError(t, inputErr, "isolated provider input transfer failed after 0 bytes")
 	<-done
 

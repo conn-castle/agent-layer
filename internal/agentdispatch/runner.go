@@ -431,26 +431,23 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir stri
 func (p *providerPipes) startMux(
 	ctx context.Context, command providerCommand, prompt []byte, requestStop func(), setFailure func(error),
 ) (*isolatedbridge.Host, error) {
+	if command.Provider == AgentMuse {
+		// stageIsolatedMuseConfig supplies the entire prompt via --prompt-file.
+		prompt = nil
+	}
 	launch := command.Isolated
 	cfg := isolatedbridge.HostConfig{
-		Handshake: launch.Handshake, Proxy: launch.Proxy, Stdout: p.stdoutWrite,
+		Handshake: launch.Handshake, Proxy: launch.Proxy,
+		Stdin: io.NopCloser(bytes.NewReader(prompt)), Stdout: p.stdoutWrite,
 		RequestStop: requestStop, OutputError: setFailure,
 	}
 	if p.acpRead != nil {
 		cfg.Stdin = p.acpRead
-	} else {
-		if command.Provider == AgentMuse {
-			// stageIsolatedMuseConfig supplies the prompt via --prompt-file.
-			prompt = nil
-		}
-		cfg.Stdin = io.NopCloser(bytes.NewReader(prompt))
 	}
 	if launch.StagedMCP.Executable != "" {
 		cfg.MCPCommand = launch.mcpCommand
 	}
-	transport := p.transport
-	p.transport, p.acpRead, p.stdoutWrite = nil, nil, nil
-	return isolatedbridge.StartHost(ctx, transport, cfg)
+	return isolatedbridge.StartHost(ctx, p.transport, cfg)
 }
 
 // Sanitize before persisting or interpreting events. Rewriting an identifier
@@ -600,13 +597,11 @@ func executeProviderWithTermination(
 			wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err),
 			"verify dispatch provider process-group ownership and prove group death")
 	}
-	var muxCtx context.Context
+	// Install cancellation before starting the handshake.
+	muxCtx, cancelMux := context.WithCancel(context.Background())
+	defer cancelMux()
 	if command.Isolated != nil {
-		// Install cancellation before starting the handshake.
-		var cancel context.CancelFunc
-		muxCtx, cancel = context.WithCancel(context.Background())
-		defer cancel()
-		termination.onBeforeStop = cancel
+		termination.onBeforeStop = cancelMux
 		termination.onStop = func() error {
 			return isolatedRunContainers(command.Env, run.Record).Remove()
 		}
