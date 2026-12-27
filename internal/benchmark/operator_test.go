@@ -572,26 +572,25 @@ func TestStudyTaskIDsReadsSelectionWithoutTreatmentSetup(t *testing.T) {
 }
 
 func TestDetectDockerHostArchitecture(t *testing.T) {
-	original := runBenchmarkDockerCommand
-	t.Cleanup(func() { runBenchmarkDockerCommand = original })
-	runBenchmarkDockerCommand = func(context.Context, ...string) ([]byte, error) {
+	var r taskReadiness
+	r.runDocker = func(context.Context, ...string) ([]byte, error) {
 		return []byte("  arm64\n"), nil
 	}
-	got, err := detectDockerHostArchitecture(context.Background())
+	got, err := r.detectDockerHostArchitecture(t.Context())
 	if err != nil || got != "arm64" {
 		t.Fatalf("architecture = %q err %v", got, err)
 	}
-	runBenchmarkDockerCommand = func(context.Context, ...string) ([]byte, error) {
+	r.runDocker = func(context.Context, ...string) ([]byte, error) {
 		return []byte("denied"), errors.New("daemon unavailable")
 	}
-	if _, err := detectDockerHostArchitecture(context.Background()); err == nil || !strings.Contains(err.Error(), "daemon unavailable") {
+	if _, err := r.detectDockerHostArchitecture(t.Context()); err == nil || !strings.Contains(err.Error(), "daemon unavailable") {
 		t.Fatalf("command failure = %v", err)
 	}
 	for _, output := range []string{"\n", "<no value>\n"} {
-		runBenchmarkDockerCommand = func(context.Context, ...string) ([]byte, error) {
+		r.runDocker = func(context.Context, ...string) ([]byte, error) {
 			return []byte(output), nil
 		}
-		if _, err := detectDockerHostArchitecture(context.Background()); err == nil || !strings.Contains(err.Error(), "did not report a server architecture") {
+		if _, err := r.detectDockerHostArchitecture(t.Context()); err == nil || !strings.Contains(err.Error(), "did not report a server architecture") {
 			t.Fatalf("missing architecture %q = %v", output, err)
 		}
 	}

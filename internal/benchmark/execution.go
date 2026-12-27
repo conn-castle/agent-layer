@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -27,11 +28,6 @@ import (
 var errProviderCapacity = errors.New("provider model is at capacity")
 
 const providerCapacityMessage = "Selected model is at capacity. Please try a different model."
-
-var (
-	runBenchmarkDockerCommand = runDockerCommand
-	benchmarkHostOS           = runtime.GOOS
-)
 
 const (
 	benchmarkDockerCleanupTimeout = 3 * time.Minute
@@ -324,18 +320,22 @@ func (request ExecutionRequest) pinnedDatasets() pinnedDatasets {
 }
 
 // PierExecutor invokes the pinned official Pier adapter once.
-type PierExecutor struct{}
+// The zero value uses the host OS and Docker CLI for cleanup.
+type PierExecutor struct {
+	hostOS    string
+	runDocker func(context.Context, ...string) ([]byte, error)
+}
 
 // Preflight executes the real Pier container and treatment setup without
 // invoking the provider model.
-func (PierExecutor) Preflight(ctx context.Context, request ExecutionRequest) error {
+func (executor PierExecutor) Preflight(ctx context.Context, request ExecutionRequest) error {
 	request.PreflightOnly = true
-	_, err := (PierExecutor{}).Execute(ctx, request)
+	_, err := executor.Execute(ctx, request)
 	return err
 }
 
 // Execute runs one task and promotes sanitized evidence before returning.
-func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (result AttemptResult, returnErr error) {
+func (executor PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (result AttemptResult, returnErr error) {
 	if request.RepoRoot == "" || request.EvidenceDir == "" || request.EventID == "" ||
 		request.Attempt < 1 || !validTaskName(request.BenchmarkSource, request.Task) ||
 		(request.Arm != ArmBaseline && request.Arm != ArmTreatment) {
@@ -347,9 +347,9 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 		} else if found {
 			replayRequest := request
 			replayRequest.EventID = checkpoint.EventID
-			return (PierExecutor{}).replayVerifier(ctx, replayRequest, checkpoint)
+			return executor.replayVerifier(ctx, replayRequest, checkpoint)
 		}
-		if recovered, found, err := recoverCompletedPierExecution(request); err != nil {
+		if recovered, found, err := executor.recoverCompletedPierExecution(request); err != nil {
 			return AttemptResult{}, err
 		} else if found {
 			return recovered, nil
@@ -530,7 +530,7 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			removeCredentialErr = fmt.Errorf("remove staged Antigravity OAuth profile: %w", err)
 		}
 	}
-	cleanupErr := cleanupPierDockerResources(stage, request)
+	cleanupErr := executor.cleanupPierDockerResources(stage, request)
 	if err := errors.Join(durableProviderErr, removeCredentialErr); err != nil && !request.PreflightOnly {
 		return AttemptResult{}, fmt.Errorf("finalize persisted provider output: %w; cleanup: %v", err, cleanupErr)
 	}
@@ -881,7 +881,11 @@ func runDockerCommand(ctx context.Context, arguments ...string) ([]byte, error) 
 // cleanupPierDockerResources removes only the Compose resources owned by the
 // exact Pier trial that just exited. Pier 0.3.1 can abandon its shielded
 // teardown when cancellation closes the Python event loop.
-func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
+func (executor PierExecutor) cleanupPierDockerResources(stage string, request ExecutionRequest) error {
+	hostOS := cmp.Or(executor.hostOS, runtime.GOOS)
+	if executor.runDocker == nil {
+		executor.runDocker = runDockerCommand
+	}
 	project, err := identifyPierComposeProject(stage, request)
 	if err != nil {
 		if request.PreflightOnly {
@@ -916,7 +920,7 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 		{name: dockerNetworkResource, list: []string{dockerNetworkResource, "ls", dockerFormatFlag, dockerComposeOwnershipIDFormat}, removeBase: []string{dockerNetworkResource, "rm"}, validName: dockerResourceIDPattern},
 		{name: dockerVolumeResource, list: []string{dockerVolumeResource, "ls", dockerFormatFlag, dockerComposeOwnershipNameFormat}, removeBase: []string{dockerVolumeResource, "rm", dockerForceFlag}, validName: dockerVolumeNamePattern},
 	} {
-		output, listErr := runBenchmarkDockerCommand(ctx, resource.list...)
+		output, listErr := executor.runDocker(ctx, resource.list...)
 		if listErr != nil {
 			return commandFailure("list Pier "+resource.name+"s", "for project "+project, listErr, output)
 		}
@@ -941,10 +945,10 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 			}
 			ids = append(ids, fields[0])
 		}
-		if resource.name == "container" && benchmarkHostOS == platformLinux {
+		if resource.name == "container" && hostOS == platformLinux {
 			owner := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
 			for _, id := range ids {
-				inspectOutput, inspectErr := runBenchmarkDockerCommand(ctx, "inspect", dockerFormatFlag, `{{.State.Running}}{{"\t"}}{{.Image}}`, id)
+				inspectOutput, inspectErr := executor.runDocker(ctx, "inspect", dockerFormatFlag, `{{.State.Running}}{{"\t"}}{{.Image}}`, id)
 				if inspectErr != nil {
 					return commandFailure("inspect Pier container", id+" before ownership repair", inspectErr, inspectOutput)
 				}
@@ -956,9 +960,9 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 				var repairOutput []byte
 				var repairErr error
 				if fields[0] == booleanTrue {
-					repairOutput, repairErr = runBenchmarkDockerCommand(ctx, "exec", "--user", "0", id, "chown", "-R", owner, "/logs")
+					repairOutput, repairErr = executor.runDocker(ctx, "exec", "--user", "0", id, "chown", "-R", owner, "/logs")
 				} else {
-					repairOutput, repairErr = runBenchmarkDockerCommand(
+					repairOutput, repairErr = executor.runDocker(
 						ctx, "run", "--rm", "--network", "none", "--user", "0", "--volumes-from", id,
 						"--entrypoint", "chown", fields[1], "-R", owner, "/logs",
 					)
@@ -972,7 +976,7 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 			continue
 		}
 		arguments := append(append([]string{}, resource.removeBase...), ids...)
-		removeOutput, removeErr := runBenchmarkDockerCommand(ctx, arguments...)
+		removeOutput, removeErr := executor.runDocker(ctx, arguments...)
 		if removeErr != nil {
 			return commandFailure("remove Pier "+resource.name+"s", "for project "+project, removeErr, removeOutput)
 		}
@@ -989,7 +993,7 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 		project + "-pier-egress-proxy:latest",
 		project + "__verifier__*-pier-egress-proxy:latest",
 	} {
-		output, listErr := runBenchmarkDockerCommand(
+		output, listErr := executor.runDocker(
 			ctx,
 			dockerImageResource, "ls", "--filter", "reference="+imageReference,
 			dockerFormatFlag, "{{.Repository}}:{{.Tag}}",
@@ -1013,7 +1017,7 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 	}
 	if len(imageRefs) > 0 {
 		arguments := append([]string{dockerImageResource, "rm"}, imageRefs...)
-		removeOutput, removeErr := runBenchmarkDockerCommand(ctx, arguments...)
+		removeOutput, removeErr := executor.runDocker(ctx, arguments...)
 		if removeErr != nil {
 			return commandFailure("remove Pier images", "for project "+project, removeErr, removeOutput)
 		}

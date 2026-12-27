@@ -29,7 +29,7 @@ func (executor *postInferenceReplayExecutor) Execute(_ context.Context, request 
 	if executor.rejectCalls {
 		return AttemptResult{}, errors.New("cached replay reached the provider boundary")
 	}
-	result, found, err := recoverCompletedPierExecution(request)
+	result, found, err := (PierExecutor{}).recoverCompletedPierExecution(request)
 	if err != nil {
 		return AttemptResult{}, err
 	}

@@ -8,8 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
 func TestArtifactPromotionReplacesPriorPartialEventTree(t *testing.T) {
@@ -155,7 +161,7 @@ func TestFailedPierExecutionIsNotSilentlyRetriedAtProviderExpense(t *testing.T) 
 	// The provider was already paid for this cell and it failed. Re-running
 	// automatically would spend again and could quietly turn a reproducible
 	// failure into a passing arm, so the operator has to decide.
-	_, found, err := recoverCompletedPierExecution(retry)
+	_, found, err := (PierExecutor{}).recoverCompletedPierExecution(retry)
 	if err == nil || !strings.Contains(err.Error(), "refusing an automatic paid retry") {
 		t.Fatalf("failed-cell recovery error = %v, found = %t", err, found)
 	}
@@ -172,7 +178,7 @@ func TestFailedPierExecutionResumesOnlyThroughANewStudyInvocation(t *testing.T) 
 	resume := request
 	resume.EventID = "fresh-event"
 	resume.ResumeFailedInfrastructure = true
-	if _, found, err := recoverCompletedPierExecution(resume); err != nil || found {
+	if _, found, err := (PierExecutor{}).recoverCompletedPierExecution(resume); err != nil || found {
 		t.Fatalf("explicit resume recovery = found=%t err=%v", found, err)
 	}
 	failed, err := failedPierExecutionIDs(resume)
@@ -232,7 +238,7 @@ func TestCompletedPierExecutionIsNotSharedAcrossArmsOrConfigurations(t *testing.
 			// Recovery is keyed on the full execution identity. Reusing a result
 			// recorded under a different arm or configuration would fabricate
 			// evidence for a cell that was never executed.
-			_, found, err := recoverCompletedPierExecution(retry)
+			_, found, err := (PierExecutor{}).recoverCompletedPierExecution(retry)
 			if err != nil || found {
 				t.Fatalf("%s recovered foreign evidence: found=%t err=%v", test.name, found, err)
 			}
@@ -261,7 +267,7 @@ func TestPierExecutionReceiptMustDescribeTheCellItSitsIn(t *testing.T) {
 	// A receipt that does not describe its own directory means the evidence tree
 	// was edited or copied between campaigns. Skipping it would re-run a paid
 	// cell; trusting it would attribute someone else's result to this one.
-	if _, _, err := recoverCompletedPierExecution(request); err == nil ||
+	if _, _, err := (PierExecutor{}).recoverCompletedPierExecution(request); err == nil ||
 		!strings.Contains(err.Error(), "does not match its benchmark cell") {
 		t.Fatalf("mismatched receipt error = %v", err)
 	}
@@ -277,7 +283,7 @@ func TestPierArtifactsWithoutAReceiptAreNotTreatedAsCompleted(t *testing.T) {
 	// Artifacts are promoted before the receipt is written, so a run interrupted
 	// in that window has partial evidence. Only the receipt proves the provider
 	// call actually completed.
-	_, found, err := recoverCompletedPierExecution(request)
+	_, found, err := (PierExecutor{}).recoverCompletedPierExecution(request)
 	if err != nil || found {
 		t.Fatalf("receiptless artifacts recovered: found=%t err=%v", found, err)
 	}
@@ -295,7 +301,7 @@ func TestIncompletePierCheckpointBlocksAnotherPaidAttemptAndReportsStage(t *test
 
 	retry := request
 	retry.EventID = "would-have-called-provider"
-	_, found, err := recoverCompletedPierExecution(retry)
+	_, found, err := (PierExecutor{}).recoverCompletedPierExecution(retry)
 	if err == nil || found || !strings.Contains(err.Error(), "refusing a paid retry") ||
 		!strings.Contains(err.Error(), stage) {
 		t.Fatalf("incomplete execution recovery = found=%t err=%v", found, err)
@@ -424,13 +430,12 @@ func TestVerifierFailureAfterProviderCompletionIsRetainedAndNeverRetriedAtProvid
 	// A later invocation of the same cell, which the scheduler always marks as
 	// allowed to resume failed infrastructure, must route to verifier-only
 	// replay and never start a new paid Pier run.
-	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) { return nil, nil })
 	retry := request
 	retry.datasets = &pinnedDatasets{preparedDeepSWE: t.TempDir()}
 	retry.EventID = "would-have-called-provider"
 	retry.ResumeFailedInfrastructure = true
 	retry.executionCheckpointed = false
-	_, err = (PierExecutor{}).Execute(context.Background(), retry)
+	_, err = PierExecutor{runDocker: noDockerResources}.Execute(context.Background(), retry)
 	if err == nil || !strings.Contains(err.Error(), "retained verifier replay staging directory") {
 		t.Fatalf("subsequent invocation did not take the verifier-only replay path: %v", err)
 	}
@@ -618,9 +623,6 @@ func TestSuccessfulVerifierWithCleanupFailureRecordsASucceededReceipt(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	originalOS := benchmarkHostOS
-	benchmarkHostOS = platformDarwin
-	t.Cleanup(func() { benchmarkHostOS = originalOS })
 	request := recoveryRequestFixture(t)
 	request.Model, request.Effort = model, effort
 	stage := filepath.Join(request.RepoRoot, ".agent-layer", "tmp", "benchmark-"+request.EventID+"-success")
@@ -713,18 +715,18 @@ func TestPierCleanupRefusesResourcesItCannotAttribute(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			stage := writePierStage(t, "task-checksum", .5, 1)
 			var removals int
-			installDockerCleanupStub(t, func(_ context.Context, arguments ...string) ([]byte, error) {
+			executor := PierExecutor{runDocker: func(_ context.Context, arguments ...string) ([]byte, error) {
 				if arguments[0] == "ps" {
 					return []byte(test.response), nil
 				}
 				removals++
 				return nil, nil
-			})
+			}}
 
 			// Cleanup issues forced removals, so an ownership record it cannot
 			// parse must stop the sweep rather than guess which resources belong
 			// to this trial.
-			err := cleanupPierDockerResources(stage, ExecutionRequest{
+			err := executor.cleanupPierDockerResources(stage, ExecutionRequest{
 				Task: "example-task", TaskChecksum: "task-checksum",
 			})
 			if err == nil || !strings.Contains(err.Error(), test.wanted) {
@@ -737,40 +739,124 @@ func TestPierCleanupRefusesResourcesItCannotAttribute(t *testing.T) {
 	}
 }
 
-func TestPierCleanupSurfacesDockerFailures(t *testing.T) {
-	t.Run("listing", func(t *testing.T) {
-		stage := writePierStage(t, "task-checksum", .5, 1)
-		installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) {
-			return []byte("Cannot connect to the Docker daemon"), errors.New("exit status 1")
-		})
-		err := cleanupPierDockerResources(stage, ExecutionRequest{
-			Task: "example-task", TaskChecksum: "task-checksum",
-		})
-		if err == nil || !strings.Contains(err.Error(), "list Pier containers") {
-			t.Fatalf("list failure error = %v", err)
-		}
-	})
+func TestOverlappingInvocationsCleanUpWithTheirOwnExecutor(t *testing.T) {
+	bin := t.TempDir()
+	writeExecutable(t, filepath.Join(bin, commandDocker), "#!/bin/sh\nexit 99\n")
+	writeExecutable(t, filepath.Join(bin, commandUVX), "#!/bin/sh\necho launch >> launches\ncp -R trial/jobs \"$DOCKER_CONFIG/..\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	t.Run("removal", func(t *testing.T) {
-		stage := writePierStage(t, "task-checksum", .5, 1)
-		originalOS := benchmarkHostOS
-		benchmarkHostOS = platformDarwin
-		t.Cleanup(func() { benchmarkHostOS = originalOS })
-		installDockerCleanupStub(t, func(_ context.Context, arguments ...string) ([]byte, error) {
-			if arguments[0] == "ps" {
-				return []byte("0123456789ab\texample-task__abc1234\n"), nil
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel() // Recovery cleanup must outlive the caller.
+	meet := make(chan struct{})
+	var running sync.WaitGroup
+	const removed = "rm network volume image image image image "
+	const linuxLog = "ps inspect exec " + removed
+	for _, tc := range []struct {
+		host, retainedLog, wantLog string
+		failure                    error
+	}{
+		{platformLinux, linuxLog, linuxLog, nil},
+		{platformDarwin, "ps " + removed, "ps rm ", errors.New("container removal failed")},
+	} {
+		trial := launchablePierRequest(t, false)
+		replay := launchablePierRequest(t, true)
+		receipt := completedPierFixture(t, errors.New("cleanup failed"))
+		retained, _ := terminalVerifierTimeoutFixture(t)
+		timeout, _ := terminalVerifierTimeoutFixture(t)
+		running.Go(func() {
+			var log string
+			executor := PierExecutor{hostOS: tc.host, runDocker: func(ctx context.Context, args ...string) ([]byte, error) {
+				_, bounded := ctx.Deadline()
+				assert.True(t, bounded)
+				assert.NoError(t, ctx.Err())
+				log += args[0] + " "
+				switch args[0] {
+				case "ps":
+					select { // Neither invocation can complete cleanup before the other starts.
+					case meet <- struct{}{}:
+					case <-meet:
+					case <-time.After(10 * time.Second):
+						return nil, errors.New("the other cleanup did not start")
+					}
+					return []byte("0123456789ab\t" + testReadinessTask + "__abc1234\n" +
+						"abcdef012345\texample-task__abc1234\n" +
+						"111111111111\t" + testReadinessTask + "__old1234\n"), nil
+				case "inspect":
+					return []byte("true\tsha256:" + strings.Repeat("a", 64)), nil
+				case "rm":
+					// Both hosts must remove the old container to reach replay cleanup.
+					if strings.Join(args, " ") != "rm --force 111111111111" {
+						return nil, tc.failure
+					}
+				}
+				return nil, nil
+			}}
+			check := func(name string, request ExecutionRequest, err error, launches int, wantReceipt bool, wantLog string) {
+				assert.ErrorIs(t, err, tc.failure, name)
+				if tc.failure != nil {
+					assert.ErrorContains(t, err, "remove Pier containers", name)
+				}
+				assert.Equal(t, wantLog, log, name)
+				log = ""
+				data, readErr := os.ReadFile(filepath.Join(request.RepoRoot, "launches"))
+				assert.True(t, readErr == nil || errors.Is(readErr, os.ErrNotExist))
+				assert.Equal(t, strings.Repeat("launch\n", launches), string(data), name)
+				records, readErr := matchingPierExecutions(request)
+				assert.NoError(t, readErr)
+				if !wantReceipt {
+					assert.Empty(t, records, name)
+				} else if assert.Len(t, records, 1, name) {
+					assert.Equal(t, tc.failure == nil, records[0].receipt.CleanupSucceeded, name)
+				}
 			}
-			return []byte("device or resource busy"), errors.New("exit status 1")
+
+			check("preflight", trial, executor.Preflight(t.Context(), trial), 1, false, tc.wantLog)
+			_, err := executor.Execute(t.Context(), trial)
+			check("execution", trial, err, 2, true, tc.wantLog)
+			_, err = executor.Execute(canceled, receipt)
+			check("completed receipt", receipt, err, 0, true, tc.wantLog)
+			_, err = executor.Execute(canceled, retained)
+			check("retained stage", retained, err, 0, tc.failure == nil, tc.wantLog)
+			checks := studyChecks{datasets: defaultPinnedDatasets(), replayVerifier: executor.replayVerifier}
+			_, err = checks.recoverTerminalVerifierTimeoutCells(canceled, timeout.RepoRoot, timeoutRecoveryPreparation(timeout), nil)
+			check("recovery only", timeout, err, 0, tc.failure == nil, tc.wantLog)
+
+			_, err = executor.Execute(t.Context(), replay)
+			check("verifier replay", replay, err, 1, tc.failure == nil, tc.retainedLog+tc.wantLog)
 		})
-		// A container that survives cleanup keeps a Docker network and volume
-		// alive; reporting success would let the next trial inherit them.
-		err := cleanupPierDockerResources(stage, ExecutionRequest{
-			Task: "example-task", TaskChecksum: "task-checksum",
-		})
-		if err == nil || !strings.Contains(err.Error(), "remove Pier containers") {
-			t.Fatalf("removal failure error = %v", err)
-		}
-	})
+	}
+	running.Wait()
+}
+
+func launchablePierRequest(t *testing.T, replay bool) ExecutionRequest {
+	t.Helper()
+	request := recoveryRequestFixture(t)
+	var err error
+	request.Model, request.Effort, err = ParseModelSelection("fable:high")
+	require.NoError(t, err)
+	request.Task = testReadinessTask
+	request.datasets = &pinnedDatasets{preparedDeepSWE: request.RepoRoot}
+	writeReadinessTaskFixture(t, request.RepoRoot, request.Task, embeddedReadinessImage, "#!/bin/bash\ntrue\n")
+	writeVerifierStageFile(t, request.RepoRoot, ".claude-config/.credentials.json", "{}")
+	trial := filepath.Join(request.RepoRoot, "trial")
+	require.NoError(t, copyRequiredTree(writePierStage(t, request.TaskChecksum, .5, 1.25), trial))
+	const resultPath = "jobs/one/result.json"
+	var result map[string]any
+	require.NoError(t, readStudyJSON(filepath.Join(trial, resultPath), &result))
+	result["trial_name"] = request.Task + "__Abc1234"
+	require.NoError(t, writeJSON(filepath.Join(trial, resultPath), result))
+	writeVerifierStageFile(t, trial, filepath.Join("jobs", "one", benchmarkAgentDir, submissionDigestFile), digestBytes([]byte("diff --git a/a b/a\n")))
+	if replay {
+		stage := filepath.Join(request.RepoRoot, projectpaths.Working, "benchmark-"+request.EventID+"-retained")
+		require.NoError(t, copyRequiredTree(trial, stage))
+		result["trial_name"] = request.Task + "__Old1234"
+		result["verifier_result"] = nil
+		result["exception_info"] = map[string]any{"exception_type": "RewardFileNotFoundError"}
+		require.NoError(t, writeJSON(filepath.Join(stage, resultPath), result))
+		require.NoError(t, writePierExecutionCheckpoint(request, stage))
+		require.NoError(t, markPierProviderCompleted(request, time.Now().UTC()))
+	}
+	return request
 }
 
 func TestPierCleanupCannotIdentifyAnAmbiguousTrial(t *testing.T) {
@@ -898,12 +984,8 @@ func TestBenchmarkAuthenticationRejectsUnusableCredentials(t *testing.T) {
 	}
 }
 
-func installDockerCleanupStub(t *testing.T, run func(context.Context, ...string) ([]byte, error)) {
-	t.Helper()
-	original := runBenchmarkDockerCommand
-	runBenchmarkDockerCommand = run
-	t.Cleanup(func() { runBenchmarkDockerCommand = original })
-}
+// noDockerResources is a Docker runner that reports nothing to clean up.
+func noDockerResources(context.Context, ...string) ([]byte, error) { return nil, nil }
 
 func TestBenchmarkDockerConfigWithholdsRegistryCredentials(t *testing.T) {
 	host := t.TempDir()

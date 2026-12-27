@@ -383,7 +383,7 @@ func matchingPierExecutions(request ExecutionRequest) ([]completedPierExecution,
 	return candidates, nil
 }
 
-func recoverCompletedPierExecution(request ExecutionRequest) (AttemptResult, bool, error) {
+func (executor PierExecutor) recoverCompletedPierExecution(request ExecutionRequest) (AttemptResult, bool, error) {
 	if checkpoint, found, err := matchingPierExecutionCheckpoint(request); err != nil {
 		return AttemptResult{}, false, err
 	} else if found {
@@ -416,7 +416,7 @@ func recoverCompletedPierExecution(request ExecutionRequest) (AttemptResult, boo
 	recoveredRequest.EventID = selected.receipt.EventID
 	recoveredRequest.expectedPierTaskChecksum = selected.receipt.PierTaskChecksum
 	if !selected.receipt.CleanupSucceeded {
-		if err := cleanupPierDockerResources(selected.root, recoveredRequest); err != nil {
+		if err := executor.cleanupPierDockerResources(selected.root, recoveredRequest); err != nil {
 			return AttemptResult{}, false, fmt.Errorf(
 				"clean resources for completed Pier execution %s without a provider retry: %w",
 				selected.receipt.EventID, err,
