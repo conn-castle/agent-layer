@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -442,6 +443,49 @@ func TestMCPWaitTerminationTimeoutKeepsFailure(t *testing.T) {
 	require.Equal(t, "still stopping", got.Error)
 	require.Equal(t, new(false), got.ConditionMet)
 	require.False(t, got.TerminationConfirmed)
+}
+
+// TestWaitHonorsTransitionDuringFinalPoll changes the record while the CLI wait
+// sleeps in its only poll. The result must match the MCP wait that follows,
+// which starts after the transition.
+func TestWaitHonorsTransitionDuringFinalPoll(t *testing.T) {
+	for _, tc := range []struct {
+		name, condition, state string
+		exit                   int
+		confirmed, met         bool
+	}{
+		{"completed", waitConditionTerminal, dispatchStateCompleted, 0, false, true},
+		{"failed", waitConditionTerminal, dispatchStateFailed, ExitUnavailable, false, true},
+		{"termination confirmed", waitConditionTerminationConfirmed, dispatchStateCompleted, 0, true, true},
+		{"termination unconfirmed", waitConditionTerminationConfirmed, dispatchStateFailed, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				root := writeDispatchRepo(t, dispatchRepoConfig{})
+				run, session := newRunningMCPTestRun(t, root)
+				mustNoErr(t, os.WriteFile(run.Record.AnswerPath, []byte("done"), 0o600))
+				// A live provider keeps termination unconfirmed unless the record says otherwise.
+				run.Record.PID, run.Record.ProcessGroupID = os.Getpid(), os.Getpid()
+				run.Record.ProcessStartIdentity, run.Record.ProviderLaunchIntent = processStartIdentity(os.Getpid()), true
+				time.AfterFunc(25*time.Millisecond, func() {
+					now := time.Now().UTC()
+					run.Record.State, run.Record.CompletedAt, run.Record.RecoveryState = tc.state, &now, recoveryResumeRequired
+					run.Record.TerminalExitCode = tc.exit
+					if tc.confirmed {
+						run.Record.LaunchFenced, run.Record.TerminationConfirmed, run.Record.TerminationConfirmedAt = true, true, &now
+					}
+					if err := writeRunRecord(run.Dir, &run.Record); err != nil {
+						t.Error(err)
+					}
+				})
+				got := checkWaitParity(t, root, session.Name, tc.condition, tc.exit)
+				require.Equal(t, tc.state, got.State)
+				require.Equal(t, &tc.met, got.ConditionMet)
+				require.Equal(t, tc.confirmed, got.TerminationConfirmed)
+				require.Equal(t, tc.state == dispatchStateCompleted, got.ResultPath == run.Record.AnswerPath)
+			})
+		})
+	}
 }
 
 func TestWaitRejectsInvalidCondition(t *testing.T) {

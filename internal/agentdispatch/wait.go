@@ -66,6 +66,11 @@ func waitInvocation(request WaitRequest) (waitOutcome, error) {
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
+			// The final poll reloads the record at the deadline, so it may show
+			// a transition that no earlier check has seen.
+			if waitConditionSatisfied(record, condition) {
+				return resolveWaitOutcome(request.Root, record, condition)
+			}
 			result := publicResult(request.Root, record)
 			if !terminalDispatchState(record.State) && record.State != dispatchStateReserved {
 				result.State = dispatchStateRunning
