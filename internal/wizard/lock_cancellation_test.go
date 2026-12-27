@@ -14,6 +14,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
+	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -41,7 +42,15 @@ func TestWizardCancellationStopsProjectLockWait(t *testing.T) {
 			setupRepo(t, root)
 			require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(basicAgentConfig()), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", ".env"), []byte("AL_EXAMPLE=before\n"), 0o600))
-			var ui UI = &MockUI{}
+			var applyPrompted atomic.Bool
+			var ui UI = &MockUI{
+				ConfirmFunc: func(title string, _ *bool) error {
+					if title == messages.WizardApplyChangesPrompt {
+						applyPrompted.Store(true)
+					}
+					return nil
+				},
+			}
 			if mode == "answers" {
 				label, _ := approvalModeLabelForValue(config.ApprovalModeAll)
 				ui = &ScriptedUI{used: map[string]struct{}{}, answers: scriptedAnswers{
@@ -64,6 +73,9 @@ func TestWizardCancellationStopsProjectLockWait(t *testing.T) {
 					return &alsync.Result{}, nil
 				}, "", io.Discard)
 			})
+			if mode != "answers" {
+				require.True(t, applyPrompted.Load(), "prompts must run outside the project lock")
+			}
 			require.False(t, syncCalled.Load())
 		})
 	}
@@ -76,9 +88,20 @@ func TestApplyChangesCancellationStopsProjectLockWait(t *testing.T) {
 	envPath := filepath.Join(root, ".agent-layer", ".env")
 	require.NoError(t, os.WriteFile(configPath, []byte(basicAgentConfig()), 0o600))
 	require.NoError(t, os.WriteFile(envPath, []byte("AL_EXAMPLE=before\n"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer", "skills", "dispatch-agent"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "skills", "dispatch-agent", "SKILL.md"), []byte("keep\n"), 0o600))
+	catalog, err := templates.LoadCLISkillCatalog()
+	require.NoError(t, err)
 	choices := NewChoices()
 	choices.ApprovalMode = config.ApprovalModeAll
 	choices.Secrets["AL_EXAMPLE"] = "after"
+	choices.EnabledAgents[AgentClaude] = true
+	choices.EnabledAgentsTouched = true
+	choices.Statusline = true
+	choices.StatuslineTouched = true
+	choices.CLISkillsCatalog = catalog
+	choices.EnabledCLISkills["skill-sync"] = true
+	choices.EnabledCLISkills["dispatch-agent"] = false
 	var syncCalled atomic.Bool
 	testutil.AssertCanceledLockWaitPreservesProject(t, root, func(ctx context.Context) error {
 		return applyChanges(ctx, root, configPath, envPath, choices, func(context.Context, string) (*alsync.Result, error) {

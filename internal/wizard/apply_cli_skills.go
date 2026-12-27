@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -116,7 +115,7 @@ func copySkillDirToDisk(root string, templateRoot string, destID string) error {
 		if mkErr := os.MkdirAll(filepath.Dir(destPath), 0o750); mkErr != nil {
 			return mkErr
 		}
-		if writeErr := fsutil.WriteFileAtomic(destPath, data, 0o600); writeErr != nil {
+		if writeErr := writeFileAtomic(destPath, data, 0o600); writeErr != nil {
 			return writeErr
 		}
 		wrote = true
@@ -174,7 +173,7 @@ func copyTemplateDirMissing(templateRoot string, destRoot string) error {
 		if mkErr := os.MkdirAll(filepath.Dir(destPath), 0o750); mkErr != nil {
 			return mkErr
 		}
-		if writeErr := fsutil.WriteFileAtomic(destPath, data, 0o600); writeErr != nil {
+		if writeErr := writeFileAtomic(destPath, data, 0o600); writeErr != nil {
 			return writeErr
 		}
 		wroteOrSkipped = true

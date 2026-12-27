@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/install"
 )
 
@@ -47,7 +46,7 @@ func applyStatuslineSourceChanges(root string, changes statuslineSourceChangeSet
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			return err
 		}
-		if err := fsutil.WriteFileAtomic(path, data, file.Perm); err != nil {
+		if err := writeFileAtomic(path, data, file.Perm); err != nil {
 			return err
 		}
 	}

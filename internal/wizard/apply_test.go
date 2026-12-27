@@ -7,13 +7,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
+	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
@@ -719,4 +725,251 @@ mode = "none"
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), messages.WizardRunningSync)
 	assert.Contains(t, out.String(), "Test warning message")
+}
+
+func probeProjectLockHeld(t *testing.T, root string) bool {
+	t.Helper()
+	f, err := os.OpenFile(projectlock.Path(root), os.O_CREATE|os.O_RDWR, 0o600)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) //nolint:gosec // Unix file descriptors are small non-negative ints.
+	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+		return true
+	}
+	require.NoError(t, err)
+	require.NoError(t, unix.Flock(int(f.Fd()), unix.LOCK_UN)) //nolint:gosec // Unix file descriptors are small non-negative ints.
+	return false
+}
+
+func TestApplyChanges_LocksSourceWritesAndReleasesBeforeSync(t *testing.T) {
+	t.Setenv("AL_NO_USER_CONFIG", "1")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", "")
+	root := t.TempDir()
+	require.NoError(t, install.Run(root, install.Options{System: install.RealSystem{}, PinVersion: "1.1.0"}))
+
+	configPath := filepath.Join(root, ".agent-layer", "config.toml")
+	envPath := filepath.Join(root, ".agent-layer", ".env")
+	skillsDir := filepath.Join(root, ".agent-layer", "skills")
+	customBenchmark := "---\nname: benchmark\ndescription: custom.\n---\ncustom\n"
+	userSkill := "---\nname: instruction-sync\ndescription: user.\n---\nuser\n"
+	customCodex := "[tui]\nstatus_line = [\"model-with-reasoning\"]\n"
+	writeFixture := func(path, content string) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	writeFixture(filepath.Join(skillsDir, "benchmark", "SKILL.md"), customBenchmark)
+	writeFixture(filepath.Join(skillsDir, "dispatch-agent", "SKILL.md"), "old\n")
+	writeFixture(filepath.Join(skillsDir, "instruction-sync", "SKILL.md"), userSkill)
+	codexStatusline := filepath.Join(root, ".agent-layer", "codex-statusline.toml")
+	writeFixture(codexStatusline, customCodex)
+
+	catalog, err := templates.LoadCLISkillCatalog()
+	require.NoError(t, err)
+	choices := NewChoices()
+	choices.CLISkillsCatalog = catalog
+	choices.EnabledCLISkills["skill-sync"] = true
+	choices.EnabledCLISkills["benchmark"] = true
+	choices.EnabledCLISkills["dispatch-agent"] = false
+	choices.EnabledCLISkills["instruction-sync"] = false
+	choices.Statusline = true
+	choices.StatuslineTouched = true
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	contenderStarted := make(chan struct{})
+	contenderErr := make(chan error, 1)
+	contenderLaunched := false
+	defer func() {
+		if contenderLaunched {
+			cancel()
+			<-contenderErr
+		}
+	}()
+	lockedWrites := map[string]bool{}
+	origWrite := writeFileAtomic
+	t.Cleanup(func() { writeFileAtomic = origWrite })
+	writeFileAtomic = func(path string, data []byte, perm os.FileMode) error {
+		assert.True(t, probeProjectLockHeld(t, root), "project lock must be held while writing %s", path)
+		rel, relErr := filepath.Rel(root, path)
+		require.NoError(t, relErr)
+		rel = filepath.ToSlash(rel)
+		lockedWrites[rel] = true
+		if rel == ".agent-layer/claude-statusline.sh" {
+			assert.NoDirExists(t, filepath.Join(skillsDir, "dispatch-agent"))
+			select {
+			case syncErr := <-contenderErr:
+				t.Fatalf("concurrent sync completed before statusline seeding finished: %v", syncErr)
+			default:
+			}
+		}
+		if err := origWrite(path, data, perm); err != nil {
+			return err
+		}
+		if path == configPath {
+			contenderLaunched = true
+			go func() {
+				close(contenderStarted)
+				_, syncErr := alsync.RunContext(ctx, root)
+				contenderErr <- syncErr
+			}()
+			<-contenderStarted
+		}
+		return nil
+	}
+
+	syncCalled := false
+	runSync := func(syncCtx context.Context, r string) (*alsync.Result, error) {
+		syncCalled = true
+		return alsync.RunContext(syncCtx, r)
+	}
+
+	require.NoError(t, applyChanges(ctx, root, configPath, envPath, choices, runSync, io.Discard))
+	require.True(t, contenderLaunched)
+	require.NoError(t, <-contenderErr, "concurrent sync must wait for complete source updates")
+	contenderLaunched = false
+	assert.True(t, syncCalled)
+	assert.False(t, probeProjectLockHeld(t, root))
+
+	for _, rel := range []string{
+		".agent-layer/config.toml",
+		".agent-layer/skills/skill-sync/SKILL.md",
+		".agent-layer/skills/benchmark/references/results-and-artifacts.md",
+		".agent-layer/claude-statusline.sh",
+	} {
+		assert.True(t, lockedWrites[rel], "expected locked write for %s", rel)
+	}
+	assert.FileExists(t, filepath.Join(skillsDir, "skill-sync", "SKILL.md"))
+	assert.FileExists(t, filepath.Join(skillsDir, "benchmark", "references", "results-and-artifacts.md"))
+	assert.NoDirExists(t, filepath.Join(skillsDir, "dispatch-agent"))
+	assert.FileExists(t, filepath.Join(root, ".agent-layer", "claude-statusline.sh"))
+	for path, want := range map[string]string{
+		filepath.Join(skillsDir, "benchmark", "SKILL.md"):        customBenchmark,
+		filepath.Join(skillsDir, "instruction-sync", "SKILL.md"): userSkill,
+		codexStatusline: customCodex,
+	} {
+		data, readErr := os.ReadFile(path)
+		require.NoError(t, readErr)
+		assert.Equal(t, want, string(data))
+	}
+}
+
+func TestApplyChanges_SourceErrorsReleaseLockAndPreserveDiagnostics(t *testing.T) {
+	catalog, err := templates.LoadCLISkillCatalog()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name      string
+		setup     func(t *testing.T, root string, choices *Choices)
+		failWrite func(path string) error
+		wantErrs  []string
+		check     func(t *testing.T, root string)
+	}{
+		{
+			name: "unmanaged skill ownership conflict",
+			setup: func(t *testing.T, root string, choices *Choices) {
+				dir := filepath.Join(root, ".agent-layer", "skills", "skill-sync")
+				require.NoError(t, os.MkdirAll(dir, 0o750))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# user-owned\n"), 0o600))
+				choices.EnabledCLISkills["skill-sync"] = true
+			},
+			wantErrs: []string{
+				"failed to apply skill changes",
+				"already exists and is not catalog-managed",
+				"config/env writes were applied; statusline source updates and sync were not run",
+			},
+			check: func(t *testing.T, root string) {
+				data, readErr := os.ReadFile(filepath.Join(root, ".agent-layer", "skills", "skill-sync", "SKILL.md"))
+				require.NoError(t, readErr)
+				assert.Equal(t, "# user-owned\n", string(data))
+				assert.NoFileExists(t, filepath.Join(root, ".agent-layer", "claude-statusline.sh"))
+			},
+		},
+		{
+			name: "skill write failure",
+			setup: func(_ *testing.T, _ string, choices *Choices) {
+				choices.EnabledCLISkills["skill-sync"] = true
+			},
+			failWrite: func(path string) error {
+				if strings.Contains(path, filepath.Join("skills", "skill-sync")) {
+					return errors.New("skill write boom")
+				}
+				return nil
+			},
+			wantErrs: []string{
+				"failed to apply skill changes",
+				"add catalog skill skill-sync",
+				"skill write boom",
+				"config/env writes were applied; statusline source updates and sync were not run",
+			},
+			check: func(t *testing.T, root string) {
+				assert.NoFileExists(t, filepath.Join(root, ".agent-layer", "claude-statusline.sh"))
+			},
+		},
+		{
+			name: "statusline directory check failure",
+			setup: func(t *testing.T, root string, _ *Choices) {
+				require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer", "claude-statusline.sh"), 0o750))
+			},
+			wantErrs: []string{".agent-layer/claude-statusline.sh is a directory"},
+		},
+		{
+			name: "statusline write failure",
+			failWrite: func(path string) error {
+				if filepath.Base(path) == "claude-statusline.sh" {
+					return errors.New("statusline write boom")
+				}
+				return nil
+			},
+			wantErrs: []string{"statusline write boom"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			setupRepo(t, root)
+			configPath := filepath.Join(root, ".agent-layer", "config.toml")
+			envPath := filepath.Join(root, ".agent-layer", ".env")
+			require.NoError(t, os.WriteFile(configPath, []byte(basicAgentConfig()), 0o600))
+			require.NoError(t, os.WriteFile(envPath, []byte(""), 0o600))
+
+			choices := NewChoices()
+			choices.CLISkillsCatalog = catalog
+			choices.EnabledAgents[AgentClaude] = true
+			choices.EnabledAgentsTouched = true
+			choices.Statusline = true
+			choices.StatuslineTouched = true
+			if tc.setup != nil {
+				tc.setup(t, root, choices)
+			}
+			if tc.failWrite != nil {
+				origWrite := writeFileAtomic
+				t.Cleanup(func() { writeFileAtomic = origWrite })
+				writeFileAtomic = func(path string, data []byte, perm os.FileMode) error {
+					if err := tc.failWrite(path); err != nil {
+						return err
+					}
+					return origWrite(path, data, perm)
+				}
+			}
+
+			syncCalled := false
+			err := applyChanges(t.Context(), root, configPath, envPath, choices, func(context.Context, string) (*alsync.Result, error) {
+				syncCalled = true
+				return &alsync.Result{}, nil
+			}, io.Discard)
+			require.Error(t, err)
+			for _, want := range tc.wantErrs {
+				assert.ErrorContains(t, err, want)
+			}
+			assert.False(t, syncCalled)
+			assert.False(t, probeProjectLockHeld(t, root))
+			require.NoError(t, projectlock.WithContext(t.Context(), projectlock.RealSystem{}, root, func() error { return nil }))
+			if tc.check != nil {
+				tc.check(t, root)
+			}
+		})
+	}
 }
