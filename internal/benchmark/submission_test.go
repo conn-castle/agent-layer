@@ -526,17 +526,23 @@ func TestPierPreflightKeepsDiagnosticsPrivate(t *testing.T) {
 		Attempt: 1, EventID: "trial", Model: Model{Adapter: adapterCodex}, Arm: ArmTreatment, AgentTimeoutMultiplier: 1,
 		Bundle: &TreatmentBundle{AdapterPath: root, CredentialNames: []string{"AL_TEST_TOKEN", "AL_REMOVED_TOKEN"}},
 	}
-	for _, tc := range []struct{ kind, message, exit, want string }{
-		{"$AL_TEST_TOKEN", "raw-message", "7", "pier treatment runtime preflight failed: exit status 7"},
-		{"$AL_TEST_TOKEN", "raw-message", "0", "runtime preflight failed: Pier recorded a trial exception"},
-		{"RuntimeError", "raw-message", "0", "runtime preflight failed: RuntimeError"},
-		{"VerifierTimeoutError", "raw-message", "0", "runtime preflight failed: VerifierTimeoutError"},
-		{"AgentSetupTimeoutError", "raw-message", "0", "runtime preflight failed: AgentSetupTimeoutError"},
-		{"NonZeroAgentExitCodeError", submissionFailurePublished, "0", "collect benchmark submission: git failed: [REDACTED] [REDACTED] [REDACTED] [REDACTED]"},
+	for _, tc := range []struct{ adapter, kind, message, exit, want string }{
+		{adapterCodex, "$AL_TEST_TOKEN", "raw-message", "7", "pier treatment runtime preflight failed: exit status 7"},
+		{adapterCodex, "$AL_TEST_TOKEN", "raw-message", "0", "runtime preflight failed: Pier recorded a trial exception"},
+		{adapterCodex, "RuntimeError", "raw-message", "0", "runtime preflight failed: RuntimeError"},
+		{adapterCodex, "VerifierTimeoutError", "raw-message", "0", "runtime preflight failed: VerifierTimeoutError"},
+		{adapterCodex, "AgentSetupTimeoutError", "raw-message", "0", "runtime preflight failed: AgentSetupTimeoutError"},
+		{adapterCodex, "NonZeroAgentExitCodeError", submissionFailurePublished, "0", "collect benchmark submission: git failed: [REDACTED] [REDACTED] [REDACTED] [REDACTED]"},
+		{adapterAntigravity, "NonZeroAgentExitCodeError", submissionFailurePublished, "0", "OAuth: [REDACTED] [REDACTED]"},
 	} {
 		cleanupErr = nil
 		if tc.exit != "0" {
 			cleanupErr = context.DeadlineExceeded
+		}
+		trialRequest := request
+		trialRequest.Model.Adapter = tc.adapter
+		if tc.adapter == adapterAntigravity {
+			writeVerifierStageFile(t, root, antigravityOAuthRelativePath, `{"auth_method":"oauth","token":{"access_token":"original-secret","refresh_token":"refresh-secret"}}`)
 		}
 		writeVerifierStageFile(t, root, ".codex/auth.json", `{"token":"provider-secret"}`)
 		writeVerifierStageFile(t, root, ".agent-layer/.env", "AL_TEST_TOKEN=launch-secret\nAL_REMOVED_TOKEN=removed-secret")
@@ -550,6 +556,13 @@ rm .codex/auth.json
 echo "AL_TEST_TOKEN=$AL_TEST_TOKEN-raw-suffix" > .agent-layer/.env
 echo "raw-output $auth $AL_TEST_TOKEN"
 echo "git failed: $auth $AL_REMOVED_TOKEN $AL_TEST_TOKEN $AL_TEST_TOKEN-raw-suffix" > "$trial/agent/submission-error.txt"
+for arg do
+    case "$arg" in antigravity_credentials_path=*)
+        rm `+antigravityOAuthRelativePath+`
+        echo '{"auth_method":"oauth","token":{"access_token":"rotated-secret","refresh_token":"refresh-secret"}}' > "${arg#*=}"
+        echo "OAuth: original-secret rotated-secret" >> "$trial/agent/submission-error.txt"
+    esac
+done
 cat > "$trial/result.json" <<EOF
 {"task_checksum":"checksum","trial_name":"`+testReadinessTask+`__Abc1234",
  "exception_info":{"exception_type":"`+tc.kind+`","auth":$auth,"exception_message":"$AL_TEST_TOKEN `+tc.message+`"}}
@@ -561,7 +574,7 @@ if [ `+tc.exit+` != 0 ]; then
     chmod 500 "$DOCKER_CONFIG/locked"
 fi
 exit `+tc.exit)
-		err := (PierExecutor{}).Preflight(t.Context(), request)
+		err := (PierExecutor{}).Preflight(t.Context(), trialRequest)
 		if cleanupErr != nil && os.Geteuid() != 0 { // root can delete files in read-only directories
 			require.NoError(t, os.Chmod(readStubFile(t, root, "locked-dir"), 0o700)) // #nosec G302 -- restore test directory for cleanup.
 			require.ErrorContains(t, err, "remove transient benchmark Docker configuration")

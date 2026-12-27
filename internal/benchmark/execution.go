@@ -508,6 +508,11 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 	}
 	var removeCredentialErr error
 	if request.antigravityCredentialsPath != "" {
+		if request.PreflightOnly && snapshotErr == nil {
+			// The staged profile may have refreshed since launch. Capture it
+			// before removal so the submission diagnostic redacts both versions.
+			request.artifactSecrets, snapshotErr = appendStagedAntigravitySecrets(request.artifactSecrets, request.antigravityCredentialsPath)
+		}
 		if err := os.Remove(request.antigravityCredentialsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			removeCredentialErr = fmt.Errorf("remove staged Antigravity OAuth profile: %w", err)
 		}

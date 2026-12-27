@@ -135,15 +135,25 @@ func replacePierArtifactDestination(stage, destination string) error {
 	return nil
 }
 
+func appendStagedAntigravitySecrets(secrets [][]byte, path string) ([][]byte, error) {
+	data, err := fsutil.ReadRegularFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return secrets, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read staged Antigravity OAuth profile for artifact sanitization: %w", err)
+	}
+	return append(secrets, credentialSecretValues(data)...), nil
+}
+
 func pierArtifactSecrets(request ExecutionRequest, stage string, values map[string]string) ([][]byte, error) {
 	secrets := append([][]byte(nil), request.artifactSecrets...)
 	for _, value := range values {
 		secrets = append(secrets, []byte(value))
 	}
-	if data, err := fsutil.ReadRegularFile(filepath.Join(stage, antigravityOAuthStageFile)); err == nil {
-		secrets = append(secrets, credentialSecretValues(data)...)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read staged Antigravity OAuth profile for artifact sanitization: %w", err)
+	secrets, err := appendStagedAntigravitySecrets(secrets, filepath.Join(stage, antigravityOAuthStageFile))
+	if err != nil {
+		return nil, err
 	}
 	for _, path := range []string{
 		filepath.Join(request.RepoRoot, antigravityUnifiedOAuthPath),
