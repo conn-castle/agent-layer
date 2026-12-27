@@ -14,24 +14,6 @@ import (
 
 const museDirectoryName = "muse"
 
-// trackedMuseMCPNames returns the mcpServers names a previous sync recorded
-// as Agent Layer-owned. A missing or malformed record means no names are
-// known-owned, in which case callers preserve rather than delete: an absent
-// record is not proof that an entry is unmanaged.
-func trackedMuseMCPNames(settings map[string]any) map[string]bool {
-	tracked := make(map[string]bool)
-	raw, ok := settings[projection.MuseManagedMCPKey].([]any)
-	if !ok {
-		return tracked
-	}
-	for _, name := range raw {
-		if id, ok := name.(string); ok && id != "" {
-			tracked[id] = true
-		}
-	}
-	return tracked
-}
-
 func readMuseSettings(sys System, path string) (map[string]any, error) {
 	info, err := sys.Lstat(path)
 	if os.IsNotExist(err) {
@@ -89,12 +71,13 @@ func cleanMuseSettings(sys System, root string) error {
 	if err != nil {
 		return err
 	}
-	if _, tracked := settings[projection.MuseManagedMCPKey]; !tracked {
+	names := projection.MuseManagedMCPNames(settings[projection.MuseManagedMCPKey])
+	if len(names) == 0 {
 		return nil
 	}
 	changed := false
 	if servers, ok := settings["mcpServers"].(map[string]any); ok {
-		for name := range trackedMuseMCPNames(settings) {
+		for _, name := range names {
 			if _, exists := servers[name]; exists {
 				delete(servers, name)
 				changed = true
