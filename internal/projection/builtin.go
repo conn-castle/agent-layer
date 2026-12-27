@@ -40,23 +40,23 @@ const (
 	builtInDispatchCommand = "al"
 	builtInDispatchSubject = "dispatch"
 	builtInDispatchAction  = "mcp-server"
-	builtInDispatchShell   = "/bin/sh"
-	// The release branch prefers the al entry that sync resolved, exports it as
-	// AL_INSTALLED_EXECUTABLE so in-server regeneration records it again, and
-	// appends its directory to PATH so GUI and background clients that never
-	// inherited the terminal PATH can start the server. Nested al calls find
-	// that directory only when no other al precedes it on the client PATH.
-	// Clients expand ${...} in argv, so the script avoids it.
-	builtInDispatchScript       = `AL_MCP_WORKING_DIR=$PWD; export AL_MCP_WORKING_DIR; cd "$1" || exit; if [ -n "$2" ]; then AL_DEV_EXECUTABLE=$2; AL_DEV_BYPASS_VERSION_DISPATCH=1; AL_DEV_SOURCE_ROOT=$1; export AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; exec "$2" dispatch mcp-server; fi; unset AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; if [ -x "$3" ]; then case ":$PATH:" in *":$4:"*) ;; "::") PATH=$4 ;; *) PATH=$PATH:$4 ;; esac; AL_INSTALLED_EXECUTABLE=$3; export PATH AL_INSTALLED_EXECUTABLE; exec "$3" dispatch mcp-server; fi; exec al dispatch mcp-server`
-	builtInDispatchSharedScript = `AL_MCP_SHARED_HOME=1; export AL_MCP_SHARED_HOME; ` + builtInDispatchScript
-	builtInDispatchArgZero      = "agent-layer-mcp"
-	// mcpExecScript wraps workspace-aware stdio MCP servers inside shared-home
-	// configs (such as Antigravity's .agy/antigravity-cli/mcp_config.json) so
-	// ${AL_REPO_ROOT} resolves per-session without leaking secrets into argv.
-	// Clients expand ${...} in argv, so the script avoids ${...}.
-	mcpExecScript  = `AL_MCP_SHARED_HOME=1; AL_MCP_WORKING_DIR=$PWD; export AL_MCP_SHARED_HOME AL_MCP_WORKING_DIR; cd "$1" || exit; if [ -n "$2" ]; then AL_DEV_EXECUTABLE=$2; AL_DEV_BYPASS_VERSION_DISPATCH=1; AL_DEV_SOURCE_ROOT=$1; export AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; exec "$2" __mcp-exec --client "$5" --server "$6"; fi; unset AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; if [ -x "$3" ]; then case ":$PATH:" in *":$4:"*) ;; "::") PATH=$4 ;; *) PATH=$PATH:$4 ;; esac; AL_INSTALLED_EXECUTABLE=$3; export PATH AL_INSTALLED_EXECUTABLE; exec "$3" __mcp-exec --client "$5" --server "$6"; fi; exec al __mcp-exec --client "$5" --server "$6"`
-	mcpExecArgZero = "agent-layer-mcp-exec"
+	mcpShell               = "/bin/sh"
+	builtInDispatchArgZero = "agent-layer-mcp"
+	mcpExecArgZero         = "agent-layer-mcp-exec"
 )
+
+// mcpBootstrap takes only fixed shell text. Client and server IDs stay in
+// positional parameters, and clients expand ${...} so the script avoids it.
+// Export the recorded entry for regeneration and append its directory so
+// nested al calls respect any earlier al on the client's PATH.
+func mcpBootstrap(args string) string {
+	return `cd "$1" || exit; ` +
+		`if [ -n "$2" ]; then AL_DEV_EXECUTABLE=$2; AL_DEV_BYPASS_VERSION_DISPATCH=1; AL_DEV_SOURCE_ROOT=$1; ` +
+		`export AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; exec "$2" ` + args + `; fi; ` +
+		`unset AL_DEV_EXECUTABLE AL_DEV_BYPASS_VERSION_DISPATCH AL_DEV_SOURCE_ROOT; ` +
+		`if [ -x "$3" ]; then case ":$PATH:" in *":$4:"*) ;; "::") PATH=$4 ;; *) PATH=$PATH:$4 ;; esac; ` +
+		`AL_INSTALLED_EXECUTABLE=$3; export PATH AL_INSTALLED_EXECUTABLE; exec "$3" ` + args + `; fi; exec al ` + args
+}
 
 // BuiltInDispatchServer returns the derived Agent Dispatch MCP server for one
 // client, or false when that client is not an enabled dispatch caller. It is
@@ -108,25 +108,19 @@ func RootedBuiltInDispatchServerForRoots(cfg config.Config, client string, targe
 		return ResolvedMCPServer{}, false, nil
 	}
 	if targetRoot != "" {
-		if err := versiondispatch.ValidateDevelopmentExecutableForRoots(targetRoot, configRoot); err != nil {
-			return ResolvedMCPServer{}, false, err
-		}
 		// Preserve the caller cwd for current binaries while keeping the actual al
 		// arguments compatible with cached older binaries, which ignore the extra
 		// environment variable and run safely from the canonical root.
-		builtIn.Command = builtInDispatchShell
-		installed, installedDir := "", ""
-		if !options.OmitInstalledExecutable {
-			installed = InstalledExecutable()
-		}
-		if installed != "" {
-			installedDir = filepath.Dir(installed)
-		}
-		script := builtInDispatchScript
+		script := `AL_MCP_WORKING_DIR=$PWD; export AL_MCP_WORKING_DIR; ` + mcpBootstrap(builtInDispatchSubject+" "+builtInDispatchAction)
 		if options.SharedHome {
-			script = builtInDispatchSharedScript
+			script = `AL_MCP_SHARED_HOME=1; export AL_MCP_SHARED_HOME; ` + script
 		}
-		builtIn.Args = []string{"-c", script, builtInDispatchArgZero, targetRoot, versiondispatch.DevelopmentExecutableForRoots(targetRoot, configRoot), installed, installedDir}
+		args, err := rootedMCPArgs(targetRoot, configRoot, script, builtInDispatchArgZero, options)
+		if err != nil {
+			return ResolvedMCPServer{}, false, err
+		}
+		builtIn.Command = mcpShell
+		builtIn.Args = args
 	}
 	return builtIn, true, nil
 }
@@ -136,8 +130,24 @@ func RootedBuiltInDispatchServerForRoots(cfg config.Config, client string, targe
 // configRoot so shared-home MCP configs resolve ${AL_REPO_ROOT} per active
 // session without embedding secrets into argv or the shared MCP config file.
 func RootedMCPExecServer(client, serverID, configRoot, workspaceRoot string, options DispatchLauncherOptions) (ResolvedMCPServer, error) {
-	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(configRoot, workspaceRoot); err != nil {
+	script := `AL_MCP_SHARED_HOME=1; AL_MCP_WORKING_DIR=$PWD; export AL_MCP_SHARED_HOME AL_MCP_WORKING_DIR; ` +
+		mcpBootstrap(`__mcp-exec --client "$5" --server "$6"`)
+	args, err := rootedMCPArgs(configRoot, workspaceRoot, script, mcpExecArgZero, options)
+	if err != nil {
 		return ResolvedMCPServer{}, err
+	}
+	return ResolvedMCPServer{
+		ID:        serverID,
+		Transport: config.TransportStdio,
+		Command:   mcpShell,
+		Args:      append(args, client, serverID),
+	}, nil
+}
+
+// rootedMCPArgs supplies $0 through $4 for the shell bootstrap.
+func rootedMCPArgs(targetRoot, alternateRoot, script, argZero string, options DispatchLauncherOptions) ([]string, error) {
+	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(targetRoot, alternateRoot); err != nil {
+		return nil, err
 	}
 	installed, installedDir := "", ""
 	if !options.OmitInstalledExecutable {
@@ -146,22 +156,8 @@ func RootedMCPExecServer(client, serverID, configRoot, workspaceRoot string, opt
 	if installed != "" {
 		installedDir = filepath.Dir(installed)
 	}
-	return ResolvedMCPServer{
-		ID:        serverID,
-		Transport: config.TransportStdio,
-		Command:   builtInDispatchShell,
-		Args: []string{
-			"-c",
-			mcpExecScript,
-			mcpExecArgZero,
-			configRoot,
-			versiondispatch.DevelopmentExecutableForRoots(configRoot, workspaceRoot),
-			installed,
-			installedDir,
-			client,
-			serverID,
-		},
-	}, nil
+	dev := versiondispatch.DevelopmentExecutableForRoots(targetRoot, alternateRoot)
+	return []string{"-c", script, argZero, targetRoot, dev, installed, installedDir}, nil
 }
 
 // ServerReferencesRepoRoot reports whether any field of server references the
