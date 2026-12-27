@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedsession"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
@@ -203,7 +204,7 @@ func recordCheckpoint(command providerCommand, run *dispatchRun) {
 		if command.Isolated == nil || command.Isolated.SessionDir == "" {
 			return
 		}
-		if err := saveIsolatedCheckpoint(run.Dir, command.Isolated.SessionDir); err != nil {
+		if err := isolatedsession.SaveCheckpoint(run.Dir, command.Isolated.SessionDir); err != nil {
 			appendWorkerLog(run.Dir, "dispatch: cannot save isolated fork checkpoint: "+err.Error())
 			return
 		}
@@ -230,7 +231,7 @@ func grokPromptIndex(command providerCommand, cwd, id string) (int, error) {
 		}
 		// Isolated mounts are container-writable, so reject symlinks at every
 		// component inside the session directory.
-		file, err = openRegularNoFollow(command.Isolated.SessionDir, url.PathEscape(isolatedbridge.WorkspaceDir), id, "chat_history.jsonl")
+		file, err = isolatedsession.OpenRegular(command.Isolated.SessionDir, url.PathEscape(isolatedbridge.WorkspaceDir), id, "chat_history.jsonl")
 	} else {
 		home, homeErr := resolveCanonicalGrokHome(command.Env)
 		if homeErr != nil || home == "" {

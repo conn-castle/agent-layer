@@ -30,6 +30,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedsession"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
@@ -1193,6 +1194,51 @@ func TestIsolatedTerminationProof(t *testing.T) {
 	}
 }
 
+func TestIsolatedCheckpoint(t *testing.T) {
+	run, session := t.TempDir(), t.TempDir()
+	history := filepath.Join("nested", "history")
+	writeTestFile(t, filepath.Join(session, history), "first", 0o644)
+	checkpoint := filepath.Join(run, "isolated-checkpoint")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, isolatedsession.CopyTree(ctx, session, run), context.Canceled)
+
+	// A bad entry after valid history must leave neither a checkpoint nor staging files.
+	fifo := testutil.MakeFIFO(t, filepath.Join(session, "pipe"), false)
+	err := testutil.BoundedFIFO(t, fifo, func() error { return isolatedsession.SaveCheckpoint(run, session) })
+	require.ErrorContains(t, err, "special file")
+	entries, err := os.ReadDir(run)
+	mustNoErr(t, err)
+	require.Empty(t, entries)
+	mustNoErr(t, os.Remove(fifo))
+	mustNoErr(t, isolatedsession.SaveCheckpoint(run, session))
+	for path, mode := range map[string]fs.FileMode{".": 0o700, "nested": 0o700, history: 0o600} {
+		info, err := os.Stat(filepath.Join(checkpoint, path))
+		mustNoErr(t, err)
+		require.Equal(t, mode, info.Mode().Perm(), path)
+	}
+
+	// A failed rename must leave the published snapshot intact.
+	writeTestFile(t, filepath.Join(session, history), "second", 0o600)
+	require.Error(t, isolatedsession.SaveCheckpoint(run, session))
+	entries, err = os.ReadDir(run)
+	mustNoErr(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "first", readTestFile(t, filepath.Join(checkpoint, history)))
+
+	// Retention removes the marker first. Even a successful copy must then fail.
+	root := t.TempDir()
+	id, err := newUUID()
+	mustNoErr(t, err)
+	err = seedIsolatedSessionDir(t.Context(), root, id, run)
+	requireDispatchExitCode(t, err, ExitUnavailable)
+	require.ErrorContains(t, err, "expired during the fork")
+	home, err := isolatedSessionDirPath(root, id)
+	mustNoErr(t, err)
+	require.Equal(t, "first", readTestFile(t, filepath.Join(home, history)))
+}
+
 func TestIsolatedRunnerLifecycleFakeDocker(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	fakeDir := t.TempDir()
@@ -1368,7 +1414,7 @@ esac
 	mustNoErr(t, completeDispatchSuccess(dispatchExecution{Root: root, Run: run, Stdout: io.Discard, Stderr: io.Discard}, res, sess))
 	requireDispatchExitCode(t, Fork(ForkOptions{Root: root, Handle: rec.Name, Prompt: "early", Env: env, launchWorker: fakeWorkerLauncher(nil)}), ExitUnavailable)
 	recordCheckpoint(cmd, run)
-	require.DirExists(t, filepath.Join(run.Dir, isolatedCheckpointDir))
+	require.DirExists(t, filepath.Join(run.Dir, isolatedsession.CheckpointDir))
 	finished, err := loadRunRecord(root, rec.ID)
 	mustNoErr(t, err)
 	require.Equal(t, currentBuildIdentity(), finished.AgentLayerBuild)
