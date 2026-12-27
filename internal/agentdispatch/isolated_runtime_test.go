@@ -28,12 +28,28 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy/proxytest"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
+
+func TestIsolatedPinnedProviderVersion(t *testing.T) {
+	for _, target := range targetRegistry() {
+		version, err := isolatedPinnedProviderVersion(target.Name)
+		require.NoError(t, err, target.Name)
+		if target.Name == AgentMuse {
+			require.Equal(t, "1.5.1", version)
+		}
+	}
+	for _, bad := range []string{"", "latest", "0.0.1"} {
+		_, err := validateIsolatedVersion(AgentClaude, bad)
+		requireDispatchExitCode(t, err, ExitUnavailable)
+	}
+}
 
 func TestIsolatedAllowedHost(t *testing.T) {
 	for _, target := range targetRegistry() {
@@ -99,7 +115,8 @@ exit 7
 	} {
 		bad.CredentialBytes = []byte("private-credential")
 		client, done := serve(nil)
-		_, err := startIsolatedMuxHost(t.Context(), client, &isolatedProviderLaunch{Handshake: bad}, nil, nil, nil, nil)
+		in, out := io.Pipe()
+		_, err := isolatedbridge.StartHost(t.Context(), client, isolatedbridge.HostConfig{Handshake: bad, Stdin: in, Stdout: out})
 		require.ErrorContains(t, err, "isolated container bridge setup failed: ")
 		require.NotContains(t, err.Error(), "private-credential")
 		require.Equal(t, 1, <-done)
@@ -107,23 +124,39 @@ exit 7
 		require.NoFileExists(t, filepath.Join(dir, "escape"))
 	}
 
-	startMux := func(handshake isolatedbridge.Handshake, wrapper string, prompt []byte, rpc *os.File, onErr func(error)) (*os.File, func() int) {
+	unexpectedStop := func() { t.Error("unexpected mux stop request") }
+	unexpected := func(err error) { t.Errorf("unexpected mux failure: %v", err) }
+	startMux := func(
+		ctx context.Context, handshake isolatedbridge.Handshake, wrapper string, input io.ReadCloser, requestStop func(),
+	) (*os.File, *isolatedbridge.Host, <-chan int) {
 		t.Helper()
 		client, done := serve(os.Stderr)
 		out, writer, err := os.Pipe()
 		mustNoErr(t, err)
-		t.Cleanup(func() { _ = out.Close(); _ = writer.Close() })
-		launch := &isolatedProviderLaunch{
-			Handshake: handshake, Proxy: connectproxy.New("api.anthropic.com"), RunDir: dir, HostMCPEnv: os.Environ(),
-			StagedMCP: stagedSessionMCP{Executable: wrapper, SpecPath: "/unused", Digest: "unused"},
+		t.Cleanup(func() { _ = out.Close() })
+		cfg := isolatedbridge.HostConfig{
+			Handshake: handshake, Proxy: connectproxy.New("api.anthropic.com"),
+			Stdin: input, Stdout: writer, RequestStop: requestStop, OutputError: unexpected,
 		}
-		host, err := startIsolatedMuxHost(t.Context(), client, launch, prompt, writer, rpc, onErr)
+		if wrapper != "" {
+			cfg.MCPCommand = func(server string) *exec.Cmd {
+				return exec.CommandContext(context.Background(), wrapper, server)
+			}
+		}
+		host, err := isolatedbridge.StartHost(ctx, client, cfg)
 		mustNoErr(t, err)
+		return out, host, done
+	}
+	start := func(handshake isolatedbridge.Handshake, wrapper string) (*os.File, func() int) {
+		ctx, cancel := context.WithCancel(t.Context())
+		out, host, done := startMux(ctx, handshake, wrapper, io.NopCloser(strings.NewReader("hello-prompt")), unexpectedStop)
 		stop := sync.OnceValue(func() int {
 			stopped := make(chan int, 1)
 			go func() {
-				host.close()
-				host.wg.Wait()
+				cancel()
+				if _, inputErr := host.Finish(); inputErr != nil {
+					unexpected(inputErr)
+				}
 				stopped <- <-done
 			}()
 			select {
@@ -136,10 +169,6 @@ exit 7
 		})
 		t.Cleanup(func() { stop() })
 		return out, stop
-	}
-	unexpected := func(err error) { t.Errorf("unexpected mux failure: %v", err) }
-	start := func(handshake isolatedbridge.Handshake, wrapper string) (*os.File, func() int) {
-		return startMux(handshake, wrapper, []byte("hello-prompt"), nil, unexpected)
 	}
 	outR, stop := start(isolatedbridge.Handshake{ // #nosec G101 -- synthetic credential.
 		CredentialRelPath: ".claude/.credentials.json", CredentialBytes: []byte(`{"ok":true}`),
@@ -171,41 +200,62 @@ exit 7
 		go func() { _, _ = io.WriteString(w, data); _ = w.Close() }()
 		return r
 	}
-	echo, stopEcho := startMux(isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", nil, rpcInput("rpc"), unexpected)
+	// The reply fits in yamux but backs up the stdout pipe. Cleanup after a
+	// successful exit must leave it available to a slow reader.
+	echoCtx, cancelEcho := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelEcho()
+	final := strings.Repeat("x", 128<<10) + "final\n"
+	echo, host, done := startMux(echoCtx, isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", rpcInput(final), unexpectedStop)
+	require.Zero(t, <-done)
+	cancelEcho()
 	mustNoErr(t, echo.SetReadDeadline(time.Now().Add(3*time.Second)))
 	replyRPC, err := io.ReadAll(echo)
 	mustNoErr(t, err)
-	require.Equal(t, "rpc", string(replyRPC))
-	require.Zero(t, stopEcho())
+	require.Equal(t, len(final), len(replyRPC))
+	require.Equal(t, final, string(replyRPC))
+	drained, inputErr := host.Finish()
+	mustNoErr(t, inputErr)
+	require.True(t, drained)
 
 	// Exit after one line with more than a full yamux window still pending.
 	input := "private-input\n" + strings.Repeat("x", 2<<20)
 	earlyExit := isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "read -r line"}}
-	for _, tc := range []struct {
-		prompt []byte
-		rpc    *os.File
-	}{{[]byte(input), nil}, {nil, rpcInput(input)}} {
-		failures := make(chan error, 2)
-		_, stopInput := startMux(earlyExit, "", tc.prompt, tc.rpc, func(err error) { failures <- err })
-		select {
-		case failure := <-failures:
-			require.ErrorContains(t, failure, "isolated provider input")
-			require.NotContains(t, failure.Error(), "private-input")
-		case <-time.After(3 * time.Second):
-			t.Fatalf("input interruption was not reported (RPC=%t)", tc.rpc != nil)
-		}
-		stopInput()
+	for _, source := range []io.ReadCloser{io.NopCloser(strings.NewReader(input)), rpcInput(input)} {
+		out, host, done := startMux(t.Context(), earlyExit, "", source, unexpectedStop)
+		mustNoErr(t, out.SetReadDeadline(time.Now().Add(3*time.Second)))
+		_, err := io.ReadAll(out)
+		mustNoErr(t, err)
+		drained, failure := host.Finish()
+		require.ErrorContains(t, failure, "isolated provider input")
+		require.NotContains(t, failure.Error(), "private-input")
+		require.True(t, drained)
+		require.Zero(t, <-done)
 	}
+
+	// A local read failure must request a stop without exposing its cause.
+	broken, writer := io.Pipe()
+	mustNoErr(t, writer.CloseWithError(errors.New("private-input")))
+	stopRequested := false
+	_, host, done = startMux(t.Context(), isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", broken, func() { stopRequested = true })
+	_, inputErr = host.Finish()
+	require.True(t, stopRequested)
+	require.EqualError(t, inputErr, "isolated provider input transfer failed after 0 bytes")
+	<-done
 
 	// Child process group is killed promptly when the mux closes.
 	pidFile := filepath.Join(dir, "child.pid")
 	sleeper := filepath.Join(dir, "sleep.sh")
 	writeExecutable(t, sleeper, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nsleep 60\n", pidFile))
-	_, stopSleeper := startMux(isolatedbridge.Handshake{ProviderPath: sleeper}, "", []byte(input), nil, unexpected)
+	ctx, cancel := context.WithCancel(t.Context())
+	_, host, done = startMux(ctx, isolatedbridge.Handshake{ProviderPath: sleeper}, "", io.NopCloser(strings.NewReader(input)), unexpectedStop)
 	waitForTestPath(t, pidFile)
 	pid, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, pidFile)))
 	mustNoErr(t, err)
-	stopSleeper()
+	cancel()
+	drained, inputErr = host.Finish()
+	mustNoErr(t, inputErr)
+	require.False(t, drained)
+	require.NotZero(t, <-done)
 	if !providerProcessGroupDead(pid) {
 		t.Fatalf("child process group %d survived mux close", pid)
 	}
@@ -233,6 +283,13 @@ exit 7
 			stop()
 		}
 	}
+	// A socket alone cannot launch a server without a staged wrapper.
+	denied, stopDenied := request("")
+	response, err := io.ReadAll(denied)
+	mustNoErr(t, err)
+	require.Empty(t, response)
+	stopDenied()
+
 	mcpConn, stopFast := request(fastMCP)
 	// Confirm the fast MCP server has written and exited under backpressure before reading.
 	waitForTestPath(t, exitedMarker)
@@ -299,30 +356,26 @@ exit 7
 	}
 	stopHalfClosed()
 
-	// Concurrent host MCP stream spawns are bounded by isolatedMuxMaxMCPStreams.
-	savedCap := isolatedMuxMaxMCPStreams
-	isolatedMuxMaxMCPStreams = 1
-	t.Cleanup(func() { isolatedMuxMaxMCPStreams = savedCap })
-	spawnCount := filepath.Join(dir, "mcp-spawns")
+	// Keep all 32 wrapper slots busy. The next request must close without
+	// launching a wrapper, even while the other connections remain open.
 	blockingMCP := filepath.Join(dir, "blocking-mcp")
-	writeExecutable(t, blockingMCP, fmt.Sprintf("#!/bin/sh\necho x >> %q\ncat >/dev/null\n", spawnCount))
-	mcp1, stopCap := request(blockingMCP)
-	waitForTestPath(t, spawnCount)
-	mcp2, err := net.Dial("unix", sockPath)
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = mcp2.Close() })
-	mustNoErr(t, mcp2.SetDeadline(time.Now().Add(2*time.Second)))
-	_, _ = io.WriteString(mcp2, "{}\n")
-	extra, err := io.ReadAll(mcp2)
-	mustNoErr(t, err)
-	if len(extra) != 0 {
-		t.Fatalf("capped MCP stream returned unexpected bytes %q", extra)
+	writeExecutable(t, blockingMCP, "#!/bin/sh\necho ready\nexec cat >/dev/null\n")
+	_, stopCap := start(isolatedbridge.Handshake{ProviderPath: sleeper, AllowedMCPServers: []string{"tools"}}, blockingMCP)
+	for i := range 33 {
+		conn, err := net.Dial("unix", sockPath)
+		mustNoErr(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		mustNoErr(t, conn.SetDeadline(time.Now().Add(2*time.Second)))
+		line, err := bufio.NewReader(conn).ReadString('\n')
+		if i == 32 {
+			require.ErrorIs(t, err, io.EOF)
+			require.Empty(t, line)
+		} else {
+			mustNoErr(t, err)
+			require.Equal(t, "ready\n", line)
+		}
 	}
-	_ = mcp1.Close()
 	stopCap()
-	if n := len(strings.Fields(readTestFile(t, spawnCount))); n != 1 {
-		t.Fatalf("MCP wrapper spawns = %d, want 1", n)
-	}
 }
 
 // failSignal reports a failed write after giving the session time to close.
@@ -377,19 +430,19 @@ func TestIsolatedMuxKeepsOutputWhenInputWriteFails(t *testing.T) {
 					_ = relay.Close()
 				}
 			}()
-			launch := &isolatedProviderLaunch{Handshake: isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "printf kept"}}}
-			failures := make(chan error, 2)
-			host, err := startIsolatedMuxHost(t.Context(), &isolatedbridge.Stdio{ReadCloser: hostIn, WriteCloser: signal}, launch, nil, stdoutWrite, input, func(err error) { failures <- err })
+			host, err := isolatedbridge.StartHost(t.Context(), &isolatedbridge.Stdio{ReadCloser: hostIn, WriteCloser: signal}, isolatedbridge.HostConfig{
+				Handshake: isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "printf kept"}},
+				Stdin:     input, Stdout: stdoutWrite,
+				RequestStop: func() { t.Error("disconnect requested provider termination") },
+				OutputError: func(err error) { t.Error(err) },
+			})
 			mustNoErr(t, err)
-			t.Cleanup(host.close)
 			out, err := io.ReadAll(stdout)
 			mustNoErr(t, err)
 			require.Equal(t, "kept", string(out))
-			var failure *isolatedInputError
-			require.ErrorAs(t, <-failures, &failure)
-			require.True(t, failure.sessionEnded, "a timeout replaced the write error")
-			require.True(t, host.finish(), "drain confirmation was lost")
-			host.wg.Wait()
+			drained, failure := host.Finish()
+			require.ErrorContains(t, failure, "isolated provider input")
+			require.True(t, drained, "drain confirmation was lost")
 		})
 	}
 }
@@ -403,13 +456,13 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	mustNoErr(t, err)
 	homeID, err := newUUID()
 	mustNoErr(t, err)
-	run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
+	run, err := newDispatchRun(root, AgentClaude, isolatedimage.PinnedVersion(AgentClaude), dispatchModeFresh)
 	mustNoErr(t, err)
 	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
 	run.Record.Sandbox = SandboxIsolated
 	run.Record.IsolatedHomeID = homeID
 	cred := providerauth.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
-	img := isolatedImage{ImageID: "sha256:abc123", ProviderVersion: isolatedClaudeVersion, Arch: "amd64", DaemonID: "daemon-1"}
+	img := isolatedimage.Image{ImageID: "sha256:abc123", ProviderVersion: isolatedimage.PinnedVersion(AgentClaude), Arch: "amd64", DaemonID: "daemon-1"}
 	mcpSrv := SessionMCPServer{Name: "my-tool", Command: "/bin/echo", Env: map[string]string{"SECRET_TOKEN": "top-secret"}}
 	claudeTarget, _ := lookupTarget(AgentClaude)
 	childEnv := append(os.Environ(), "AL_RUN_ID="+run.Record.ID)
@@ -539,7 +592,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 		}
 		target, _ := lookupTarget(agent)
 		cmd, err := buildIsolatedProviderCommand(target, project, root, os.Environ(), os.Environ(), []byte("hello"), "", "", false, mode, sessionID,
-			overrides, run, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"}, providerauth.IsolatedCredential{RelativePath: "login.json"})
+			overrides, run, isolatedimage.Image{ImageID: "sha256:abc123", DaemonID: "daemon-1"}, providerauth.IsolatedCredential{RelativePath: "login.json"})
 		rtDir, dirErr := sessionMCPRuntimeDirPath(run.Dir)
 		mustNoErr(t, dirErr)
 		return cmd, filepath.Join(rtDir, isolatedConfigSubdir), err
@@ -734,7 +787,7 @@ esac
 		_, rerr = reserveSession(root, run, testDispatchSessionRetention)
 		mustNoErr(t, rerr)
 		return run, func() (string, error) {
-			return materializeFork(dispatchExecution{Root: root, Project: project, Target: museTarget, Run: run, Env: os.Environ()}, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"})
+			return materializeFork(dispatchExecution{Root: root, Project: project, Target: museTarget, Run: run, Env: os.Environ()}, isolatedimage.Image{ImageID: "sha256:abc123", DaemonID: "daemon-1"})
 		}
 	}
 	forkRun, materialize := fork()
@@ -819,7 +872,7 @@ esac
 
 	// runForkHost itself refuses isolated non-Muse targets even if called directly.
 	codexTarget, _ := lookupTarget(AgentCodex)
-	_, err = runForkHost(dispatchExecution{Root: root, Project: project, Target: codexTarget, Run: forkRun, Env: os.Environ()}, forkRun.Record.Fork, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"})
+	_, err = runForkHost(dispatchExecution{Root: root, Project: project, Target: codexTarget, Run: forkRun, Env: os.Environ()}, forkRun.Record.Fork, isolatedimage.Image{ImageID: "sha256:abc123", DaemonID: "daemon-1"})
 	requireDispatchExitCode(t, err, ExitUnavailable)
 
 	// Isolated start writes its stderr identity before provisioning fails, and an isolated
@@ -830,7 +883,7 @@ esac
 	t.Setenv("MUSE_API_BASE_URL", "")
 	bridgeBin := filepath.Join(filepath.Dir(dockerLog), "fake-al")
 	writeExecutable(t, bridgeBin, "#!/bin/sh\nexit 0\n")
-	t.Setenv(isolatedBridgeBinEnv, bridgeBin)
+	t.Setenv("AL_ISOLATED_BRIDGE_BIN", bridgeBin)
 	credRun, _ := fork()
 	credSess, err := loadSession(root, credRun.Record.Name)
 	mustNoErr(t, err)
@@ -986,7 +1039,7 @@ done
 
 func isolatedOrphan(t *testing.T, root string) RunRecord {
 	t.Helper()
-	run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
+	run, err := newDispatchRun(root, AgentClaude, isolatedimage.PinnedVersion(AgentClaude), dispatchModeFresh)
 	mustNoErr(t, err)
 	_, err = reserveSession(root, run, testDispatchSessionRetention)
 	mustNoErr(t, err)
@@ -1051,7 +1104,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 	// must NOT skip the provider check or falsely succeed.
 	t.Run("host-uncertain-launch-cancel", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{})
-		run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
+		run, err := newDispatchRun(root, AgentClaude, isolatedimage.PinnedVersion(AgentClaude), dispatchModeFresh)
 		mustNoErr(t, err)
 		_, err = reserveSession(root, run, testDispatchSessionRetention)
 		mustNoErr(t, err)
@@ -1081,7 +1134,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 			calledMarker := filepath.Join(binDir, "docker-called")
 			writeExecutable(t, filepath.Join(binDir, "docker"), fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 0\n", calledMarker))
 			t.Setenv("PATH", testPath(binDir))
-			t.Setenv(isolatedDockerHost, remoteHost)
+			t.Setenv("DOCKER_HOST", remoteHost)
 
 			prelaunch := RunRecord{
 				RunEvidence:    dispatchcontract.RunEvidence{ID: "00000000-0000-4000-8000-000000000002"},
@@ -1239,7 +1292,7 @@ rm)
 esac
 `, stateDir, bridgeHome, bridgeMCP, fakeDir, bridgeMCP, selfExe))
 	t.Setenv("PATH", testPath(fakeDir))
-	t.Setenv(isolatedBridgeBinEnv, fakeClaude)
+	t.Setenv("AL_ISOLATED_BRIDGE_BIN", fakeClaude)
 
 	// Fresh isolated credential on host HOME (isolated from host env and macOS Keychain).
 	hostHome := t.TempDir()
@@ -1280,14 +1333,6 @@ esac
 	mustNoErr(t, err)
 	project, err := config.LoadProjectConfig(root)
 	mustNoErr(t, err)
-	pinKey := isolatedArtifactKey{AgentClaude, isolatedArchAMD64}
-	pin := isolatedManifest[pinKey]
-	for _, bad := range []string{"", "latest", "0.0.1"} {
-		isolatedManifest[pinKey] = isolatedArtifact{Version: bad}
-		_, _, _, err = prepareFresh(t.Context(), project, claudeTarget, runOptions{Sandbox: SandboxIsolated, Prompt: "hello"})
-		isolatedManifest[pinKey] = pin
-		requireDispatchExitCode(t, err, ExitUnavailable)
-	}
 	img, cred, err := provisionIsolatedRun(root, rec.ID, AgentClaude, "dev", project, root, env, "")
 	mustNoErr(t, err)
 	prepare := func(t *testing.T, rec RunRecord, mode, sid string) (*dispatchRun, providerCommand) {
@@ -1302,12 +1347,14 @@ esac
 	sess.ProviderSessionID, err = newUUID()
 	mustNoErr(t, err)
 	run, cmd := prepare(t, rec, dispatchModeFresh, sess.ProviderSessionID)
+	require.Contains(t, cmd.Isolated.CreateArgs, "sha256:fakeimage0000")
 	res, err := executeProvider(cmd, []byte("hello"), run, root, nil, func(id string) error {
 		sess.ProviderSessionID = id
 		sess.State = sessionStateDurable
 		return persistSession(root, sess)
 	})
 	mustNoErr(t, err)
+	require.Equal(t, "daemon-1", run.Record.IsolatedDaemonID)
 	if res.Answer != "fresh-ok" || run.Record.IsolatedContainerID != "cid-"+rec.ID {
 		t.Fatalf("fresh result=%+v container=%q", res, run.Record.IsolatedContainerID)
 	}
@@ -1692,14 +1739,15 @@ esac
 }
 
 func TestIsolatedLiveDockerContract(t *testing.T) {
-	info, err := localDockerInfo(t.Context(), nil)
+	docker := isolateddocker.CLI{}
+	info, err := docker.Info(t.Context())
 	if err != nil {
 		t.Skipf("Docker daemon unavailable: %v", err)
 	}
 	arch := info.Arch
 	const baseDebian = "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
 	if versiondispatch.NoNetwork() {
-		ids, lsErr := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", baseDebian)
+		ids, lsErr := docker.Run(t.Context(), nil, "image", "ls", "-q", "--no-trunc", baseDebian)
 		if lsErr != nil || strings.TrimSpace(ids) == "" {
 			t.Skip("base image not cached locally and AL_NO_NETWORK is set")
 		}
@@ -1730,9 +1778,9 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 
 	tag := "al-isolated-test:" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	dockerfile := fmt.Sprintf("FROM %s\nRUN mkdir -p /home/agent /workspace /run/al-isolated /run/al-session /opt/al/bin\nCOPY --chmod=0755 claude al /opt/al/bin/\nWORKDIR /workspace\n", baseDebian)
-	mustNoErr(t, dockerBuild(t.Context(), nil, tag, arch, dockerfile, buildDir, map[string]string{"claude": probeBin, "al": alBin}))
-	t.Cleanup(func() { _, _ = runDocker(context.Background(), nil, nil, "image", "rm", "-f", tag) })
-	imgID, err := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
+	mustNoErr(t, docker.Build(t.Context(), tag, arch, dockerfile, buildDir, map[string]string{"claude": probeBin, "al": alBin}))
+	t.Cleanup(func() { _, _ = docker.Run(context.Background(), nil, "image", "rm", "-f", tag) })
+	imgID, err := docker.Run(t.Context(), nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 	mustNoErr(t, err)
 
 	testProxy := proxytest.Echo(t, "api.anthropic.com")
@@ -1755,13 +1803,13 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	cred := providerauth.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
 	// Build stripped credential through quota JSON payload shape.
 	rawCred := []byte(`{"claudeAiOauth":{"accessToken":"ephemeral-tok","expiresAt":9999999999000}}`)
-	img := isolatedImage{ImageID: strings.TrimSpace(imgID), ProviderVersion: isolatedClaudeVersion, Arch: arch, DaemonID: info.DaemonID}
+	img := isolatedimage.Image{ImageID: strings.TrimSpace(imgID), ProviderVersion: isolatedimage.PinnedVersion(AgentClaude), Arch: arch, DaemonID: info.DaemonID}
 	claudeTarget, _ := lookupTarget(AgentClaude)
 
 	var forkSrc *forkSource
 	runTurn := func(mode, prompt, wantAnswer string) RunRecord {
 		t.Helper()
-		run, rerr := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, mode)
+		run, rerr := newDispatchRun(root, AgentClaude, isolatedimage.PinnedVersion(AgentClaude), mode)
 		mustNoErr(t, rerr)
 		t.Cleanup(func() {
 			_ = isolatedRunContainers(nil, run.Record).Remove()
@@ -1883,10 +1931,10 @@ func TestAPIKeyDispatchCredentials(t *testing.T) {
 			isolatedRun.Record.IsolatedHomeID, err = newUUID()
 			require.NoError(t, err)
 
-			_, err = buildIsolatedProviderCommand(target, project, root, nil, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedImage{ImageID: "img"}, providerauth.IsolatedCredential{})
+			_, err = buildIsolatedProviderCommand(target, project, root, nil, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedimage.Image{ImageID: "img"}, providerauth.IsolatedCredential{})
 			requireDispatchExitCode(t, err, ExitConfig)
 
-			cmd, err := buildIsolatedProviderCommand(target, project, root, env, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedImage{ImageID: "img"}, providerauth.IsolatedCredential{RelativePath: ".sub/login.json"})
+			cmd, err := buildIsolatedProviderCommand(target, project, root, env, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedimage.Image{ImageID: "img"}, providerauth.IsolatedCredential{RelativePath: ".sub/login.json"})
 			require.NoError(t, err)
 			require.Equal(t, tc.apiHost, cmd.Isolated.Proxy.AllowedHost())
 			require.NotContains(t, strings.Join(cmd.Isolated.CreateArgs, " "), testKey)

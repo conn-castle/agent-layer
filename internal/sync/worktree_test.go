@@ -19,6 +19,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
+	"github.com/conn-castle/agent-layer/internal/linkedworktree"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providertrust"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -183,7 +184,8 @@ func TestSyncLinkedWorktreeSharedStorageConflictAndWarnings(t *testing.T) {
 		t.Fatalf("conflict must preserve local file: got %q", got)
 	}
 	var hasConflict, hasGitignore bool
-	for _, w := range InspectLinkedWorktreeWarnings(mainDir, extWT) {
+	for _, w := range linkedworktree.InspectWarnings(mainDir, extWT) {
+		require.Equal(t, warnings.SeverityWarning, w.Severity)
 		hasConflict = hasConflict || w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict
 		hasGitignore = hasGitignore || w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
 	}
@@ -851,7 +853,7 @@ func TestInspectLinkedWorktreeWarningsMatchesSyncRefusals(t *testing.T) {
 	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
 	cache := filepath.Join(extWT, ".agent-layer", "cache")
 	conflict := func() bool {
-		for _, w := range InspectLinkedWorktreeWarnings(mainDir, extWT) {
+		for _, w := range linkedworktree.InspectWarnings(mainDir, extWT) {
 			if w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict {
 				return true
 			}
@@ -1044,7 +1046,7 @@ func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
 			require.NoError(t, install.EnsureGitignore(RealSystem{}, gitignore, worktreeBlock))
 			testutil.RunGit(t, wt, "add", ".gitignore")
 			testutil.RunGit(t, wt, "commit", "-qm", "use worktree ignore rules")
-			require.Equal(t, tc.directoryOnly, slices.ContainsFunc(InspectLinkedWorktreeWarnings(mainDir, wt), func(w warnings.Warning) bool {
+			require.Equal(t, tc.directoryOnly, slices.ContainsFunc(linkedworktree.InspectWarnings(mainDir, wt), func(w warnings.Warning) bool {
 				return w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
 			}))
 			require.DirExists(t, cache)
@@ -1132,8 +1134,46 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	_, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, synced())
+
+	// Main storage removed mid-check leaves a dangling link, which is not a completed sync.
+	mainCache := filepath.Join(mainDir, ".agent-layer", "cache")
+	duringLinkCheck := func(change func()) System {
+		return &MockSystem{Fallback: RealSystem{}, LstatFunc: func(name string) (os.FileInfo, error) {
+			if name == filepath.Join(extWT, ".agent-layer", "cache") {
+				change()
+			}
+			return os.Lstat(name)
+		}}
+	}
+	ok, err := isLinkedWorktreeSynced(duringLinkCheck(func() { require.NoError(t, os.RemoveAll(mainCache)) }), mainDir, extWT)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.NoError(t, os.Mkdir(mainCache, 0o750))
+
+	// Main storage replaced mid-preflight by a symlink to the same directory
+	// must stop sync before it rewrites workspace files.
+	instructions, moved := filepath.Join(extWT, "AGENTS.md"), filepath.Join(t.TempDir(), "cache")
+	original := readTestFile(t, instructions)
+	require.NoError(t, os.WriteFile(instructions, []byte("stale"), 0o600))
+	before := testutil.SnapshotEvidence(t, extWT)
+	_, err = runForWorkspace(t.Context(), duringLinkCheck(sync.OnceFunc(func() {
+		require.NoError(t, os.Rename(mainCache, moved))
+		require.NoError(t, os.Symlink(moved, mainCache))
+	})), mainDir, extWT, false)
+	require.Error(t, err)
+	require.Equal(t, before, testutil.SnapshotEvidence(t, extWT))
+	require.NoError(t, os.Remove(mainCache))
+	require.NoError(t, os.Rename(moved, mainCache))
+	require.NoError(t, os.WriteFile(instructions, []byte(original), 0o600))
+
 	hasWarn := func(res *Result, code string) bool {
-		return slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == code })
+		for _, w := range res.AllWarnings {
+			if w.Code == code {
+				require.Equal(t, warnings.SeverityWarning, w.Severity, code)
+				return true
+			}
+		}
+		return false
 	}
 
 	// Unchanged main inputs emit no staleness warning and write no state inside the worktree.

@@ -294,7 +294,7 @@ func buildCurrentTemplateManifest(inst *installer, generatedAt time.Time) (templ
 	if err != nil {
 		return templateManifest{}, err
 	}
-	entries, err := inst.currentTemplateEntries()
+	entries, err := inst.templates().currentTemplateEntries()
 	if err != nil {
 		return templateManifest{}, err
 	}

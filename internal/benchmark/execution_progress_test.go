@@ -95,7 +95,7 @@ build_timeout_sec = 180
 		arms: []matrixArm{arm}, checksums: map[string]string{"first-task": "one", "second-task": "two"},
 		environments: map[string]string{"first-task": "env-one", "second-task": "env-two"},
 	}
-	ceiling, err := missingStudyCellsTimeoutSum(repoRoot, preparation)
+	ceiling, err := missingStudyCellsTimeoutSum(checkout, preparation)
 	if err != nil {
 		t.Fatal(err)
 	}

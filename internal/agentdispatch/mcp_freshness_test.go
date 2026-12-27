@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
 func freshnessWrite(t *testing.T, path, value string) {
@@ -400,7 +402,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 	t.Run("development snapshot with unverifiable startup identity", func(t *testing.T) {
 		t.Parallel()
 		root, cache := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
-		sum, err := imageSHA256(a)
+		sum, err := fsutil.SHA256File(a)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -660,7 +662,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 			}
 		}
 		// The actual executing snapshot remains the freshness boundary.
-		snapshotID, err := imageSHA256(a)
+		snapshotID, err := fsutil.SHA256File(a)
 		if err != nil {
 			t.Fatal(err)
 		}

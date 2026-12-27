@@ -7,12 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/gitrepo"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/launchers"
+	"github.com/conn-castle/agent-layer/internal/linkedworktree"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projection"
@@ -80,7 +80,7 @@ func (p Policy) EnsureLockedProjectForWorkspace(ctx context.Context, sys System,
 	if err != nil {
 		return nil, err
 	}
-	linked := isLinkedWorktreeRoots(configRoot, ws)
+	linked := linkedworktree.IsLinked(configRoot, ws)
 	if linked {
 		synced, err := isLinkedWorktreeSynced(sys, configRoot, ws)
 		if err != nil {
@@ -212,7 +212,7 @@ func preflightInstructionAndSkillParents(sys System, workspaceRoot string) error
 // create missing directories and recheck them immediately before use.
 func preflightOutputParent(sys System, workspaceRoot, output string) error {
 	dir := filepath.Dir(filepath.Join(workspaceRoot, output))
-	if _, _, err := inspectRealDirectory(sys, dir); err != nil {
+	if _, _, err := fsutil.InspectRealDirectory(sys.Lstat, dir); err != nil {
 		return fmt.Errorf("prepare %s: %w", output, err)
 	}
 	return nil
@@ -222,7 +222,7 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	linked := isLinkedWorktreeRoots(configRoot, workspaceRoot)
+	linked := linkedworktree.IsLinked(configRoot, workspaceRoot)
 
 	if err := runReadOnlyPreflights(configRoot, workspaceRoot, project); err != nil {
 		return nil, err
@@ -248,7 +248,7 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 			return nil
 		}
 		if automaticLinkedSync {
-			ignored, _ := gitIgnoresWorkspacePaths(ctx, workspaceRoot, paths)
+			ignored, _ := linkedworktree.IgnoredPaths(ctx, workspaceRoot, paths)
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -476,7 +476,7 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 	}
 
 	if linked {
-		outputs = append(outputs, linkedWorktreeSharedDirs...)
+		outputs = append(outputs, linkedworktree.SharedDirs()...)
 		// Commit shared working/cache symlinks last so a failed or interrupted
 		// initial sync leaves isLinkedWorktreeSynced false and is retried on
 		// the next launch or dispatch.
@@ -528,11 +528,11 @@ func collectPostSyncResult(ctx context.Context, sys System, configRoot, workspac
 		}
 	}
 	if linked {
-		if w := checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot); w != nil {
+		if w := linkedworktree.GitignoreWarning(configRoot, workspaceRoot); w != nil {
 			extraWarnings = append(extraWarnings, *w)
 		}
 	}
-	extraWarnings = append(extraWarnings, AntigravityHTTPMCPWorktreeWarnings(project)...)
+	extraWarnings = append(extraWarnings, linkedworktree.AntigravityHTTPMCPWarnings(project)...)
 	rawWarnings, err := collectWarnings(ctx, project, extraWarnings)
 	if err != nil {
 		return nil, err
@@ -652,14 +652,4 @@ func updateGitignoreForWorkspace(sys System, workspaceRoot, block string) error 
 		return install.EnsureGitignore(sys, gitignorePath, block)
 	}
 	return nil
-}
-
-func gitIgnoresWorkspacePaths(ctx context.Context, workspaceRoot string, paths []string) (bool, error) {
-	runner, err := gitrepo.NewRunner(nil)
-	if err != nil {
-		return false, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return runner.IgnoredWorktreePaths(ctx, workspaceRoot, paths)
 }

@@ -1,8 +1,8 @@
-package agentdispatch
+// Package isolatedimage provisions pinned provider images on the local Docker daemon.
+package isolatedimage
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -13,13 +13,12 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/executableimage"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -28,10 +27,8 @@ import (
 
 const (
 	isolatedBridgeBinEnv = "AL_ISOLATED_BRIDGE_BIN"
-	isolatedDockerHost   = "DOCKER_HOST"
 	// isolatedMaxArtifactBytes bounds downloads and extraction; Muse is the largest.
 	isolatedMaxArtifactBytes = int64(1 << 30)
-	isolatedProbeTimeout     = 5 * time.Second
 )
 
 // isolatedDownloadStall bounds how long a provider download may go without data.
@@ -63,8 +60,8 @@ USER 1000:1000
 WORKDIR /workspace
 `
 
-// isolatedImage identifies a locally built provider image by its immutable ID.
-type isolatedImage struct {
+// Image identifies a locally built provider image by its immutable ID.
+type Image struct {
 	ImageID         string
 	ProviderVersion string
 	ProviderSHA256  string
@@ -72,47 +69,44 @@ type isolatedImage struct {
 	DaemonID        string
 }
 
-type isolatedDockerInfo struct {
-	Arch     string
-	DaemonID string
-}
-
-// ensureIsolatedProviderImage builds missing layers for the Docker daemon's architecture.
-func ensureIsolatedProviderImage(ctx context.Context, env []string, agent, alVersion string) (isolatedImage, error) {
-	info, err := localDockerInfo(ctx, env)
+// Ensure builds missing layers for the Docker daemon's architecture.
+func Ensure(ctx context.Context, env []string, agent, alVersion string) (Image, error) {
+	docker := isolateddocker.CLI{Env: env}
+	info, err := docker.Info(ctx)
 	if err != nil {
-		return isolatedImage{}, err
+		return Image{}, err
 	}
 	arch := info.Arch
 	artifact, ok := isolatedManifest[isolatedArtifactKey{agent, arch}]
 	if !ok {
-		return isolatedImage{}, fmt.Errorf("isolated dispatch has no pinned %s binary for linux/%s", agent, arch)
+		return Image{}, fmt.Errorf("isolated dispatch has no pinned %s binary for linux/%s", agent, arch)
 	}
 	bridge, err := resolveIsolatedBridgeBinary(ctx, alVersion, arch)
 	if err != nil {
-		return isolatedImage{}, err
+		return Image{}, err
 	}
-	bridgeSHA, err := imageSHA256(bridge)
+	bridgeSHA, err := fsutil.SHA256File(bridge)
 	if err != nil {
-		return isolatedImage{}, fmt.Errorf("hash isolated al bridge binary %s: %w", bridge, err)
+		return Image{}, fmt.Errorf("hash isolated al bridge binary %s: %w", bridge, err)
 	}
-	baseTag := "al-isolated-base:" + sha256Hex([]byte(arch+"\n"+isolatedBaseDockerfile))
-	baseID, err := ensureDockerImage(ctx, env, baseTag, func() error {
+	baseTag := fmt.Sprintf("al-isolated-base:%x", sha256.Sum256([]byte(arch+"\n"+isolatedBaseDockerfile)))
+	baseID, err := ensureDockerImage(ctx, docker, baseTag, func() error {
 		if versiondispatch.NoNetwork() {
 			return fmt.Errorf("isolated base image %s is not built locally and %s is set", baseTag, versiondispatch.EnvNoNetwork)
 		}
-		return dockerBuild(ctx, env, baseTag, arch, isolatedBaseDockerfile, "", nil)
+		return docker.Build(ctx, baseTag, arch, isolatedBaseDockerfile, "", nil)
 	})
 	if err != nil {
-		return isolatedImage{}, err
+		return Image{}, err
 	}
 
 	// BuildKit treats a local ID in FROM as a registry reference. Use the
 	// base tag there and include its resolved ID in the provider tag.
 	dockerfile := fmt.Sprintf("FROM %s\nCOPY --chmod=0755 %s al /opt/al/bin/\n", baseTag, agent)
-	image := isolatedImage{ProviderVersion: artifact.Version, ProviderSHA256: artifact.SHA256, Arch: arch, DaemonID: info.DaemonID}
-	tag := "al-isolated-" + agent + ":" + sha256Hex([]byte(baseID+"\n"+artifact.SHA256+"\n"+bridgeSHA+"\n"+arch+"\n"+dockerfile))
-	image.ImageID, err = ensureDockerImage(ctx, env, tag, func() error {
+	image := Image{ProviderVersion: artifact.Version, ProviderSHA256: artifact.SHA256, Arch: arch, DaemonID: info.DaemonID}
+	key := baseID + "\n" + artifact.SHA256 + "\n" + bridgeSHA + "\n" + arch + "\n" + dockerfile
+	tag := fmt.Sprintf("al-isolated-%s:%x", agent, sha256.Sum256([]byte(key)))
+	image.ImageID, err = ensureDockerImage(ctx, docker, tag, func() error {
 		cacheRoot, err := versiondispatch.CacheRoot()
 		if err != nil {
 			return err
@@ -121,88 +115,12 @@ func ensureIsolatedProviderImage(ctx context.Context, env []string, agent, alVer
 		if err != nil {
 			return err
 		}
-		return dockerBuild(ctx, env, tag, arch, dockerfile, filepath.Dir(provider), map[string]string{agent: provider, "al": bridge})
+		return docker.Build(ctx, tag, arch, dockerfile, filepath.Dir(provider), map[string]string{agent: provider, "al": bridge})
 	})
 	if err != nil {
-		return isolatedImage{}, err
+		return Image{}, err
 	}
 	return image, nil
-}
-
-func checkLocalDockerHost(raw string) error {
-	host := strings.ToLower(strings.TrimSpace(raw))
-	if strings.HasPrefix(host, "tcp://") || strings.HasPrefix(host, "ssh://") {
-		return errors.New("isolated dispatch requires a local Docker daemon; DOCKER_HOST is remote")
-	}
-	return nil
-}
-
-func checkLocalDockerHostEnv(env []string) error {
-	if env == nil {
-		return checkLocalDockerHost(os.Getenv(isolatedDockerHost))
-	}
-	host, _ := clients.GetEnv(env, isolatedDockerHost)
-	return checkLocalDockerHost(host)
-}
-
-func normalizeDockerArch(raw string) (string, error) {
-	switch raw {
-	case "x86_64", isolatedArchAMD64:
-		return isolatedArchAMD64, nil
-	case "aarch64", isolatedArchARM64:
-		return isolatedArchARM64, nil
-	}
-	return "", fmt.Errorf("isolated dispatch does not support Docker daemon architecture %q", raw)
-}
-
-func checkSupportedLinuxDockerSecurity(goos, securityOptions string) error {
-	if goos != isolatedOSLinux {
-		return nil
-	}
-	for _, opt := range strings.Fields(securityOptions) {
-		if opt == "name=rootless" || strings.HasPrefix(opt, "name=rootless,") ||
-			opt == "name=userns" || strings.HasPrefix(opt, "name=userns,") {
-			return fmt.Errorf("isolated dispatch does not support %s Linux Docker daemons because host UIDs do not match the non-root container user; use standard local Docker Engine", opt)
-		}
-	}
-	return nil
-}
-
-func localDockerInfo(ctx context.Context, env []string) (isolatedDockerInfo, error) {
-	out, err := runDocker(ctx, env, nil, "info", "--format", "{{.Architecture}}\n{{.ID}}\n{{range .SecurityOptions}}{{.}} {{end}}")
-	if err != nil {
-		return isolatedDockerInfo{}, err
-	}
-	lines := strings.Split(out, "\n")
-	arch, err := normalizeDockerArch(strings.TrimSpace(lines[0]))
-	if err != nil {
-		return isolatedDockerInfo{}, err
-	}
-	var daemonID, secOpts string
-	if len(lines) >= 2 {
-		daemonID = strings.TrimSpace(lines[1])
-	}
-	if daemonID == "" {
-		return isolatedDockerInfo{}, errors.New("docker info returned an empty daemon ID")
-	}
-	if len(lines) >= 3 {
-		secOpts = strings.TrimSpace(lines[2])
-	}
-	if err := checkSupportedLinuxDockerSecurity(runtime.GOOS, secOpts); err != nil {
-		return isolatedDockerInfo{}, err
-	}
-	return isolatedDockerInfo{Arch: arch, DaemonID: daemonID}, nil
-}
-
-// probeIsolatedSandbox reports whether isolated dispatch can reach a supported
-// local Docker daemon.
-func probeIsolatedSandbox(ctx context.Context, env []string) CapabilityOption {
-	ctx, cancel := context.WithTimeout(ctx, isolatedProbeTimeout)
-	defer cancel()
-	if _, err := localDockerInfo(ctx, env); err != nil {
-		return CapabilityOption{Reason: "isolated dispatch requires a reachable local Docker daemon: " + err.Error()}
-	}
-	return CapabilityOption{Supported: true}
 }
 
 // resolveIsolatedBridgeBinary returns a Linux al binary for targetArch.
@@ -237,7 +155,7 @@ func ensureIsolatedProviderBinary(ctx context.Context, client *http.Client, cach
 		}
 		// Extracted members are only committed after their archive verified.
 		if artifact.TarMember == "" {
-			actual, err := imageSHA256(target)
+			actual, err := fsutil.SHA256File(target)
 			if err != nil {
 				return "", err
 			}
@@ -374,9 +292,9 @@ func extractTarMember(r io.Reader, member string, dst io.Writer) error {
 }
 
 // ensureDockerImage builds only on a confirmed miss and returns the immutable ID.
-func ensureDockerImage(ctx context.Context, env []string, tag string, build func() error) (string, error) {
+func ensureDockerImage(ctx context.Context, docker isolateddocker.CLI, tag string, build func() error) (string, error) {
 	lookup := func() (string, error) {
-		out, err := runDocker(ctx, env, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
+		out, err := docker.Run(ctx, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 		if err != nil {
 			return "", err
 		}
@@ -403,60 +321,4 @@ func ensureDockerImage(ctx context.Context, env []string, tag string, build func
 		return "", fmt.Errorf("docker image ls %s returned unexpected ID %q", tag, id)
 	}
 	return id, nil
-}
-
-// dockerBuild builds for linux/arch on the current context's built-in docker
-// builder, so a selected docker-container or remote buildx builder cannot
-// bypass the inspected daemon's image store. Large build contexts stay beside
-// the cached provider, off the system temp volume.
-func dockerBuild(ctx context.Context, env []string, tag, arch, dockerfile, parent string, files map[string]string) error {
-	builder, err := runDocker(ctx, env, nil, "context", "show")
-	if err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp(parent, ".build-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	for name, src := range files {
-		if err := copyBuildFile(src, filepath.Join(dir, name)); err != nil {
-			return err
-		}
-	}
-	_, err = runDocker(ctx, env, strings.NewReader(dockerfile), "build", "--quiet", "--tag", tag, "--file", "-",
-		"--builder", builder, "--platform", "linux/"+arch, dir)
-	return err
-}
-
-func copyBuildFile(src, dst string) error {
-	in, err := fsutil.OpenRegularFile(src)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-	out, err := os.Create(dst) // #nosec G304 -- fixed filenames in a private build context.
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(out, in)
-	return errors.Join(err, out.Close())
-}
-
-func runDocker(ctx context.Context, env []string, stdin io.Reader, args ...string) (string, error) {
-	if err := checkLocalDockerHostEnv(env); err != nil {
-		return "", err
-	}
-	cmd := exec.CommandContext(ctx, "docker", args...) // #nosec G204 -- fixed Docker commands with Agent Layer-built arguments.
-	cmd.WaitDelay = time.Second
-	if env != nil {
-		cmd.Env = env
-	}
-	var stderr bytes.Buffer
-	cmd.Stdin, cmd.Stderr = stdin, &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
-	}
-	return strings.TrimSpace(string(out)), nil
 }

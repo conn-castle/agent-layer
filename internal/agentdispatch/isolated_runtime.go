@@ -21,6 +21,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
@@ -132,6 +133,13 @@ type isolatedProviderLaunch struct {
 	CodexInstructions  string
 }
 
+func (launch *isolatedProviderLaunch) mcpCommand(serverName string) *exec.Cmd {
+	args := sessionMCPWrapperArgsWithSpec(launch.RunDir, serverName, launch.StagedMCP.SpecPath, launch.StagedMCP.Digest, launch.VerifyMCPHandshake)
+	cmd := exec.CommandContext(context.Background(), launch.StagedMCP.Executable, args...) // #nosec G204 -- Agent Layer session MCP wrapper executable.
+	cmd.Env = launch.HostMCPEnv
+	return cmd
+}
+
 func normalizeSandbox(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", SandboxHost:
@@ -158,13 +166,22 @@ func validateSandboxAssertion(raw string, session Session, action string) error 
 	return nil
 }
 
+// probeIsolatedSandbox reports whether isolated dispatch can reach a supported
+// local Docker daemon.
+func probeIsolatedSandbox(ctx context.Context, env []string) CapabilityOption {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	docker := isolateddocker.CLI{Env: env}
+	if _, err := docker.Info(ctx); err != nil {
+		return CapabilityOption{Reason: "isolated dispatch requires a reachable local Docker daemon: " + err.Error()}
+	}
+	return CapabilityOption{Supported: true}
+}
+
 // isolatedCapabilities reports isolated lifecycle support from the pinned
 // provider release rather than the host CLI.
 func isolatedCapabilities(agent string) IsolatedCapabilities {
 	version, err := isolatedPinnedProviderVersion(agent)
-	if err == nil {
-		_, err = providerVersionCompatibility(agent, version)
-	}
 	if err != nil {
 		unavailable := CapabilityOption{Reason: err.Error()}
 		return IsolatedCapabilities{Continue: unavailable, Fork: unavailable}
@@ -197,8 +214,10 @@ func newIsolatedHomeID(sandbox string) (string, error) {
 }
 
 func isolatedPinnedProviderVersion(agent string) (string, error) {
-	// Both architectures pin the same release, which may include a build suffix.
-	pinned := isolatedManifest[isolatedArtifactKey{agent, isolatedArchAMD64}].Version
+	return validateIsolatedVersion(agent, isolatedimage.PinnedVersion(agent))
+}
+
+func validateIsolatedVersion(agent, pinned string) (string, error) {
 	if pinned == "" {
 		return "", exitError(ExitUnavailable, fmt.Sprintf("isolated dispatch has no pinned version for %s", agent))
 	}
@@ -206,11 +225,14 @@ func isolatedPinnedProviderVersion(agent string) (string, error) {
 	if err != nil {
 		return "", wrapExitError(ExitUnavailable, "invalid isolated dispatch pin", err)
 	}
+	if _, err := providerVersionCompatibility(agent, version); err != nil {
+		return "", exitError(ExitUnavailable, err.Error())
+	}
 	return version, nil
 }
 
 func isolatedContainerUser() (int, int) {
-	if runtime.GOOS == isolatedOSLinux {
+	if runtime.GOOS == "linux" {
 		if uid := os.Getuid(); uid > 0 {
 			return uid, os.Getgid()
 		}
@@ -500,7 +522,7 @@ func seedIsolatedSessionDir(ctx context.Context, root, homeID, sourceRunDir stri
 }
 
 func chownForRootLinuxContainer(rootPath string) error {
-	if runtime.GOOS != isolatedOSLinux || os.Getuid() != 0 {
+	if runtime.GOOS != "linux" || os.Getuid() != 0 {
 		return nil
 	}
 	if err := os.Chown(rootPath, isolatedDefaultContainerUID, isolatedDefaultContainerGID); err != nil {
@@ -524,14 +546,8 @@ func isolatedContainerTracked(record RunRecord) bool {
 		(record.IsolatedCreateIntent || record.IsolatedContainerID != "" || record.ProviderLaunchIntent || record.PID != 0)
 }
 
-func isolatedDocker(env []string) isolateddocker.CLI {
-	return func(ctx context.Context, args ...string) (string, error) {
-		return runDocker(ctx, env, nil, args...)
-	}
-}
-
 func isolatedRunContainers(env []string, record RunRecord) isolateddocker.RunContainers {
-	return isolateddocker.RunContainers{Docker: isolatedDocker(env), DaemonID: record.IsolatedDaemonID, RunID: record.ID}
+	return isolateddocker.RunContainers{Docker: isolateddocker.CLI{Env: env}, DaemonID: record.IsolatedDaemonID, RunID: record.ID}
 }
 
 func withIsolatedCancelWatch(root, runID string, fn func(context.Context) error) error {
@@ -563,14 +579,14 @@ func withIsolatedCancelWatch(root, runID string, fn func(context.Context) error)
 	return fn(ctx)
 }
 
-func provisionIsolatedImage(root, runID, agent, alVersion string, env []string) (isolatedImage, error) {
+func provisionIsolatedImage(root, runID, agent, alVersion string, env []string) (isolatedimage.Image, error) {
 	if strings.TrimSpace(alVersion) == "" {
 		alVersion = "dev"
 	}
-	var image isolatedImage
+	var image isolatedimage.Image
 	err := withIsolatedCancelWatch(root, runID, func(ctx context.Context) error {
 		var err error
-		image, err = ensureIsolatedProviderImage(ctx, env, agent, alVersion)
+		image, err = isolatedimage.Ensure(ctx, env, agent, alVersion)
 		if err != nil {
 			if refused := dispatchLaunchRefused(root, runID); refused != nil {
 				return refused
@@ -627,14 +643,14 @@ func provisionIsolatedRun(
 	workDir string,
 	env []string,
 	model string,
-) (isolatedImage, providerauth.IsolatedCredential, error) {
+) (isolatedimage.Image, providerauth.IsolatedCredential, error) {
 	image, err := provisionIsolatedImage(root, runID, agent, alVersion, env)
 	if err != nil {
-		return isolatedImage{}, providerauth.IsolatedCredential{}, err
+		return isolatedimage.Image{}, providerauth.IsolatedCredential{}, err
 	}
 	cred, err := selectIsolatedRunCredential(root, runID, agent, project, workDir, env, model)
 	if err != nil {
-		return isolatedImage{}, providerauth.IsolatedCredential{}, err
+		return isolatedimage.Image{}, providerauth.IsolatedCredential{}, err
 	}
 	return image, cred, nil
 }
@@ -651,7 +667,7 @@ func buildIsolatedProviderCommand(
 	mode, sessionID string,
 	overrides sessionOverrides,
 	run *dispatchRun,
-	image isolatedImage,
+	image isolatedimage.Image,
 	cred providerauth.IsolatedCredential,
 ) (providerCommand, error) {
 	if err := validateProviderCommandInputs(project, target, prompt, overrides, run); err != nil {
@@ -1069,7 +1085,8 @@ func syncIsolatedMuseForkSessions(runDir, forkDataDir, sessionDir string) error 
 // config has no login, MCP servers, or proxy. Release removes it after exit.
 func isolatedMuseServeCommand(ctx context.Context, command providerCommand, root string) (*exec.Cmd, func() error, error) {
 	launch := command.Isolated
-	if err := checkLocalDockerHostEnv(command.Env); err != nil {
+	docker := isolateddocker.CLI{Env: command.Env}
+	if err := docker.CheckLocal(); err != nil {
 		return nil, nil, err
 	}
 	suffix, err := newUUID()
@@ -1078,7 +1095,6 @@ func isolatedMuseServeCommand(ctx context.Context, command providerCommand, root
 	}
 	name := "al-isolated-" + launch.RunID + "-muse-serve-" + suffix[:8]
 	args := isolatedMuseServeCreateArgs(launch, name)
-	docker := isolatedDocker(command.Env)
 	release := func() error { return docker.RemoveNamed(name) }
 	// Create under the run lock with the launch fence checked inside it, as
 	// the provider launch does: cancellation either fences first and prevents

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
 
@@ -490,7 +491,7 @@ func TestMuseLocalConfigDirAppliesToDispatchAndHostFork(t *testing.T) {
 		t.Fatal(err)
 	}
 	forkRun, _ := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFork)
-	if _, err = runForkHost(dispatchExecution{Root: root, WorkDir: root, Project: project, Target: target, Run: forkRun, Stderr: io.Discard}, &forkSource{Handle: "src", SessionID: runtimeSessionID}, isolatedImage{}); err == nil || !strings.Contains(err.Error(), "prepare repo-local Muse data directory") {
+	if _, err = runForkHost(dispatchExecution{Root: root, WorkDir: root, Project: project, Target: target, Run: forkRun, Stderr: io.Discard}, &forkSource{Handle: "src", SessionID: runtimeSessionID}, isolatedimage.Image{}); err == nil || !strings.Contains(err.Error(), "prepare repo-local Muse data directory") {
 		t.Fatalf("host fork error = %v", err)
 	}
 }

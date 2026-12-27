@@ -16,8 +16,7 @@ func TestNewestSharedSkillErrors(t *testing.T) {
 	dir := filepath.Join(root, ".agents", "skills")
 	path := filepath.Join(dir, "alpha", "SKILL.md")
 	sys := newFaultSystem(RealSystem{})
-	inst := &installer{root: root, sys: sys}
-	latest, err := newestSharedSkill(inst, dir)
+	latest, err := newestSharedSkill(sys, dir)
 	require.NoError(t, err)
 	require.True(t, latest.IsZero())
 	writeTransitionFile(t, dir, "alpha/SKILL.md", []byte("skill"))
@@ -27,7 +26,7 @@ func TestNewestSharedSkillErrors(t *testing.T) {
 	}{{sys.statErrs, dir}, {sys.walkErrs, dir}, {sys.statErrs, path}} {
 		failure := errors.New("access failed")
 		tc.faults[tc.path] = failure
-		_, err := newestSharedSkill(inst, dir)
+		_, err := newestSharedSkill(sys, dir)
 		require.ErrorIs(t, err, failure)
 		delete(tc.faults, tc.path)
 	}
@@ -44,11 +43,10 @@ func TestLegacyReadinessUsesOpenParent(t *testing.T) {
 	defer func() { _ = dir.Close() }()
 	require.NoError(t, os.Rename(parent, parent+".moved"))
 	require.NoError(t, os.Symlink(outside, parent))
-	inst := &installer{root: root, sys: RealSystem{}}
 	var details []string
-	require.NoError(t, inst.scanLegacySkills(dir, "prompts", ".prompt.md", nil, &details))
+	require.NoError(t, scanLegacySkills(dir, ".vscode", "prompts", ".prompt.md", nil, &details))
 	require.Equal(t, []string{"legacy-skills: .vscode/prompts/local.prompt.md"}, details)
-	check, err := detectDisabledAgentArtifacts(inst, &config.Config{})
+	check, err := detectDisabledAgentArtifacts(readinessProject{root, RealSystem{}}, &config.Config{})
 	require.NoError(t, err)
 	require.Nil(t, check)
 }

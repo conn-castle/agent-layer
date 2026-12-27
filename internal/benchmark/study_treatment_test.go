@@ -974,6 +974,7 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 	})
 
 	checks, _ := stubStudyInfrastructure(t, root)
+	checks.datasets = r.datasets
 	checks.prepareTasks = r.prepareBenchmarkTasks
 
 	first, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{})
@@ -983,6 +984,9 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 	second, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if first.ExecutionTimeoutSum == 0 {
+		t.Fatal("dry run omitted the timeout estimate for the prepared checkout")
 	}
 	if overlayBuildSequence != 5 {
 		t.Fatalf("overlay builds = %d, want four byte-distinct rebuilds", overlayBuildSequence-1)

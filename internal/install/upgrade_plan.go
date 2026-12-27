@@ -126,7 +126,7 @@ func BuildUpgradePlan(root string, opts UpgradePlanOptions) (UpgradePlan, error)
 		return UpgradePlan{}, err
 	}
 
-	templateEntries, err := inst.currentTemplateEntries()
+	templateEntries, err := inst.templates().currentTemplateEntries()
 	if err != nil {
 		return UpgradePlan{}, err
 	}
@@ -200,7 +200,7 @@ func BuildUpgradePlan(root string, opts UpgradePlanOptions) (UpgradePlan, error)
 	}
 
 	regularUpdates, sectionUpdates := splitSectionAwareUpdates(updates)
-	readinessChecks, err := buildUpgradeReadinessChecks(inst)
+	readinessChecks, err := buildUpgradeReadinessChecks(readinessProject{root, opts.System})
 	if err != nil {
 		return UpgradePlan{}, err
 	}
@@ -260,7 +260,7 @@ func (inst *installer) movedFileUpdates(plan migrationPlan, effects migrationPat
 	if !hasRenameMigration(plan.executable) {
 		return additions, updates, nil
 	}
-	templatePaths, err := inst.ungatedTemplatePathByRel()
+	templatePaths, err := inst.templates().ungatedTemplatePathByRel()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -590,28 +590,28 @@ func toUpgradeChanges(changes []upgradeChangeWithTemplate) []UpgradeChange {
 	return out
 }
 
-func (inst *installer) currentTemplateEntries() ([]templatedPath, error) {
-	files := inst.managedTemplateFiles()
+func (d *templateDiscovery) currentTemplateEntries() ([]templatedPath, error) {
+	files := d.managedTemplateFiles()
 	entries := make([]templatedPath, 0, len(files))
 	for _, file := range files {
 		entries = append(entries, templatedPath{
-			relPath:      filepath.ToSlash(inst.relativePath(file.path)),
+			relPath:      filepath.ToSlash(relativePath(d.root, file.path)),
 			templatePath: file.template,
 		})
 	}
 
-	allDirs, err := inst.activeAllTemplateDirs()
+	allDirs, err := d.activeAllTemplateDirs()
 	if err != nil {
 		return nil, err
 	}
 	for _, dir := range allDirs {
-		dirEntries, err := inst.templateDirEntries(dir)
+		dirEntries, err := d.templateDirEntries(dir)
 		if err != nil {
 			return nil, err
 		}
 		for _, entry := range dirEntries {
 			entries = append(entries, templatedPath{
-				relPath:      filepath.ToSlash(inst.relativePath(entry.destPath)),
+				relPath:      filepath.ToSlash(relativePath(d.root, entry.destPath)),
 				templatePath: entry.templatePath,
 			})
 		}
@@ -629,7 +629,7 @@ func (inst *installer) templateOrphans(templateEntries []templatedPath) ([]upgra
 		templatePaths[entry.relPath] = struct{}{}
 	}
 
-	dirs, err := inst.activeAllTemplateDirs()
+	dirs, err := inst.templates().activeAllTemplateDirs()
 	if err != nil {
 		return nil, err
 	}

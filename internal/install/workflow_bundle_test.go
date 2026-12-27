@@ -8,12 +8,12 @@ import (
 func seedWorkflowBundleForTest(t *testing.T, root string) {
 	t.Helper()
 	inst := &installer{root: root, sys: RealSystem{}}
-	for _, dir := range inst.managedTemplateDirs() {
+	for _, dir := range inst.templates().managedTemplateDirs() {
 		if err := inst.writeTemplateDirCached(dir); err != nil {
 			t.Fatalf("seed managed workflow dir %s: %v", dir.destRoot, err)
 		}
 	}
-	for _, dir := range inst.memoryTemplateDirs() {
+	for _, dir := range inst.templates().memoryTemplateDirs() {
 		if err := inst.writeTemplateDirCached(dir); err != nil {
 			t.Fatalf("seed memory workflow dir %s: %v", dir.destRoot, err)
 		}

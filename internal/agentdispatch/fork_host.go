@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
@@ -25,7 +26,7 @@ func (r RunRecord) usesForkHost() bool {
 
 // Codex and Muse expose exact fork points through a separate stdio host.
 // Only the existing supervised resume path may receive the child prompt.
-func materializeFork(req dispatchExecution, isolatedImg isolatedImage) (string, error) {
+func materializeFork(req dispatchExecution, isolatedImg isolatedimage.Image) (string, error) {
 	source := req.Run.Record.Fork
 	var id string
 	create := func() error {
@@ -53,7 +54,7 @@ func materializeFork(req dispatchExecution, isolatedImg isolatedImage) (string, 
 	return id, err
 }
 
-func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolatedImage) (string, error) {
+func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolatedimage.Image) (string, error) {
 	if req.Run.Record.Sandbox == SandboxIsolated && req.Target.Name != AgentMuse {
 		return "", exitError(ExitUnavailable, isolatedCapabilities(req.Target.Name).Fork.Reason)
 	}

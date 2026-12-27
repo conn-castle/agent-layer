@@ -62,7 +62,7 @@ func TestBuildPlanChangeDiffPreview_Modes(t *testing.T) {
 	if err := os.WriteFile(blockPath, []byte("# custom block\n"), 0o600); err != nil {
 		t.Fatalf("write managed customization: %v", err)
 	}
-	templatePathByRel, err := inst.allTemplatePathByRel()
+	templatePathByRel, err := inst.templates().allTemplatePathByRel()
 	if err != nil {
 		t.Fatalf("allTemplatePathByRel: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestBuildPlanChangeDiffPreview_Errors(t *testing.T) {
 		sys:          RealSystem{},
 		diffMaxLines: 20,
 	}
-	templatePathByRel, err := inst.allTemplatePathByRel()
+	templatePathByRel, err := inst.templates().allTemplatePathByRel()
 	if err != nil {
 		t.Fatalf("allTemplatePathByRel: %v", err)
 	}

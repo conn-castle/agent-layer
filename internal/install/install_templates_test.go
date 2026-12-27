@@ -574,7 +574,8 @@ func TestWriteTemplateFiles_OverwritePolicyPerFileClass(t *testing.T) {
 		t.Run(map[bool]string{false: "keep", true: "overwrite"}[overwrite], func(t *testing.T) {
 			root := t.TempDir()
 			inst := &installer{root: root, sys: RealSystem{}, overwrite: overwrite, overwriteAll: true, overwriteAllDecided: true}
-			seed, agentOnly, managed := inst.userOwnedSeedFiles(), inst.agentOnlyFiles(), inst.managedTemplateFiles()
+			d := inst.templates()
+			seed, agentOnly, managed := d.userOwnedSeedFiles(), d.agentOnlyFiles(), d.managedTemplateFiles()
 			for _, files := range [][]templateFile{seed, agentOnly, managed} {
 				for _, file := range files {
 					if err := os.MkdirAll(filepath.Dir(file.path), 0o700); err != nil {

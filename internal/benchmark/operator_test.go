@@ -21,21 +21,24 @@ import (
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
+func unexpectedDiskCapacity(context.Context) (int64, error) {
+	return 0, errors.New("unexpected Docker disk capacity check")
+}
+
 func TestReadinessDiskPreflightRefusesImpossiblePlanBeforePulls(t *testing.T) {
-	original := readinessDiskCapacity
-	readinessDiskCapacity = func(context.Context) (int64, error) { return 2 << 30, nil }
-	t.Cleanup(func() { readinessDiskCapacity = original })
+	free := func(bytes int64) dockerDiskProbe {
+		return func(context.Context) (int64, error) { return bytes, nil }
+	}
 	tasks := make([]benchmarkPlanTask, 113)
-	if err := preflightReadinessDisk(context.Background(), tasks, true); err == nil ||
+	if err := preflightReadinessDisk(context.Background(), free(2<<30), tasks, true); err == nil ||
 		!strings.Contains(err.Error(), "113 benchmark task image") ||
 		!strings.Contains(err.Error(), "452.0 GiB") || !strings.Contains(err.Error(), "2.0 GiB available") {
 		t.Fatalf("capacity error = %v", err)
 	}
-	if err := preflightReadinessDisk(context.Background(), tasks, false); err == nil || !strings.Contains(err.Error(), "need about 4.0 GiB") {
+	if err := preflightReadinessDisk(context.Background(), free(2<<30), tasks, false); err == nil || !strings.Contains(err.Error(), "need about 4.0 GiB") {
 		t.Fatalf("bounded capacity error = %v", err)
 	}
-	readinessDiskCapacity = func(context.Context) (int64, error) { return 5 << 30, nil }
-	if err := preflightReadinessDisk(context.Background(), tasks, false); err != nil {
+	if err := preflightReadinessDisk(context.Background(), free(5<<30), tasks, false); err != nil {
 		t.Fatalf("bounded plan rejected: %v", err)
 	}
 }
@@ -51,17 +54,15 @@ func TestTaskContainerEmulationWarningOnlyForNonAMD64Hosts(t *testing.T) {
 }
 
 func TestStudyDiskPreflightAccountsForDisabledReclamation(t *testing.T) {
-	original := readinessDiskCapacity
-	readinessDiskCapacity = func(context.Context) (int64, error) { return 5 << 30, nil }
-	t.Cleanup(func() { readinessDiskCapacity = original })
+	free := func(context.Context) (int64, error) { return 5 << 30, nil }
 	tasks := make([]benchmarkPlanTask, 3)
-	if err := preflightStudyDisk(context.Background(), tasks, true, 1); err != nil {
+	if err := preflightStudyDisk(context.Background(), free, tasks, true, 1); err != nil {
 		t.Fatalf("bounded serial plan rejected: %v", err)
 	}
-	if err := preflightStudyDisk(context.Background(), tasks, true, 2); err == nil || !strings.Contains(err.Error(), "need about 8.0 GiB") {
+	if err := preflightStudyDisk(context.Background(), free, tasks, true, 2); err == nil || !strings.Contains(err.Error(), "need about 8.0 GiB") {
 		t.Fatalf("bounded parallel dry-run capacity error = %v", err)
 	}
-	if err := preflightStudyDisk(context.Background(), tasks[:2], false, 2); err == nil || !strings.Contains(err.Error(), "need about 8.0 GiB") {
+	if err := preflightStudyDisk(context.Background(), free, tasks[:2], false, 2); err == nil || !strings.Contains(err.Error(), "need about 8.0 GiB") {
 		t.Fatalf("retained parallel plan capacity error = %v", err)
 	}
 }
@@ -140,18 +141,16 @@ func (execute taskExecutorFunc) Execute(ctx context.Context, request ExecutionRe
 }
 
 func TestReadinessDiskPreflightPropagatesCancellationContext(t *testing.T) {
-	original := readinessDiskCapacity
 	type contextKeyType string
 	const contextKey contextKeyType = "readiness caller"
 	ctx := context.WithValue(context.Background(), contextKey, "caller")
-	readinessDiskCapacity = func(got context.Context) (int64, error) {
+	diskCapacity := func(got context.Context) (int64, error) {
 		if got.Value(contextKey) != "caller" {
 			t.Fatal("disk capacity check lost its caller context")
 		}
 		return estimatedTaskImageBytes, nil
 	}
-	t.Cleanup(func() { readinessDiskCapacity = original })
-	if err := preflightReadinessDisk(ctx, []benchmarkPlanTask{{ID: "first-task"}}, false); err != nil {
+	if err := preflightReadinessDisk(ctx, diskCapacity, []benchmarkPlanTask{{ID: "first-task"}}, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -315,11 +314,7 @@ func TestStudyTreatmentPreflightReclaimsImageAfterCancellation(t *testing.T) {
 
 func TestStudyRuntimePreflightsGroupArmsByTaskAndReclaimOnce(t *testing.T) {
 	var checks studyChecks
-	originalArchitecture := dockerHostArchitecture
-	t.Cleanup(func() {
-		dockerHostArchitecture = originalArchitecture
-	})
-	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
+	checks.hostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 	tasks := []benchmarkPlanTask{{ID: "first"}, {ID: "duplicate"}, {ID: "second"}}
 	checksums := map[string]string{"first": "first-checksum", "duplicate": "duplicate-checksum", "second": "second-checksum"}
 	environments := map[string]string{"first": "shared", "duplicate": "shared", "second": "second"}
@@ -380,11 +375,7 @@ func TestStudyTaskPreparationEmitsItsOwnStage(t *testing.T) {
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
 	checks, _ := stubStudyInfrastructure(t, root)
-	originalDiskCapacity := readinessDiskCapacity
-	t.Cleanup(func() {
-		readinessDiskCapacity = originalDiskCapacity
-	})
-	readinessDiskCapacity = func(context.Context) (int64, error) { return 9 << 30, nil }
+	checks.diskCapacity = func(context.Context) (int64, error) { return 9 << 30, nil }
 	var progress []StudyProgress
 	prepareTasks := checks.prepareTasks
 	checks.prepareTasks = func(ctx context.Context, gotRoot string, target benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
@@ -423,17 +414,15 @@ func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) 
 	writeStudyInputFixture(t, root, "study.toml", "selection = \"selection.json\"\n[[experiments]]\nname = \"control\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\ninstructions = \"control-instructions\"\n[[experiments]]\nname = \"treatment\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\ninstructions = \"treatment-instructions\"\n")
 	checks, _ := stubStudyInfrastructure(t, root)
 	originalBundles := stageBenchmarkExperimentBundles
-	originalCheckout := ensurePinnedBenchmarkCheckout
 	t.Cleanup(func() {
 		stageBenchmarkExperimentBundles = originalBundles
-		ensurePinnedBenchmarkCheckout = originalCheckout
 	})
 	controlBundle, treatmentBundle := fakeStudyTreatmentBundle(), fakeStudyTreatmentBundle()
 	controlBundle.ManifestHash, treatmentBundle.ManifestHash = "control", "treatment"
 	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		return []*TreatmentBundle{controlBundle, treatmentBundle}, nil
 	}
-	ensurePinnedBenchmarkCheckout = func(context.Context, string) (string, error) { return "checkout", nil }
+	checks.datasets.preparedDeepSWE = "checkout"
 	var preflights, reclaimed []string
 	checks.preflightRuntime = func(_ context.Context, request ExecutionRequest) error {
 		preflights = append(preflights, request.Bundle.ManifestHash+":"+request.Task)
@@ -495,8 +484,6 @@ func TestAutomaticTaskConcurrencyIsAlwaysSafe(t *testing.T) {
 }
 
 func TestResolveStudyTaskImageRetentionPolicy(t *testing.T) {
-	origDisk := readinessDiskCapacity
-	t.Cleanup(func() { readinessDiskCapacity = origDisk })
 	root := t.TempDir()
 	data, err := json.Marshal(matrixSelectionFixture())
 	require.NoError(t, err)
@@ -504,8 +491,10 @@ func TestResolveStudyTaskImageRetentionPolicy(t *testing.T) {
 	studyPath := filepath.Join(root, "study.toml")
 	require.NoError(t, os.WriteFile(studyPath, []byte("selection = \"selection.json\"\n"), 0o600))
 
-	readinessDiskCapacity = func(context.Context) (int64, error) { return 90 << 30, nil }
-	policy := ResolveStudyTaskImageRetention(context.Background(), studyPath, nil, false)
+	resolve := func(free int64, err error) TaskImageRetentionPolicy {
+		return resolveStudyTaskImageRetention(context.Background(), studyPath, nil, false, func(context.Context) (int64, error) { return free, err })
+	}
+	policy := resolve(90<<30, nil)
 	if policy.Reclaim || !strings.Contains(FormatTaskImageRetentionSetup(policy), "retained across runs") {
 		t.Fatalf("ample disk policy = %#v (%q)", policy, FormatTaskImageRetentionSetup(policy))
 	}
@@ -513,13 +502,11 @@ func TestResolveStudyTaskImageRetentionPolicy(t *testing.T) {
 	if !forced.Reclaim || !forced.Forced || !strings.Contains(FormatTaskImageRetentionSetup(forced), "--reclaim-task-images") {
 		t.Fatalf("forced policy = %#v", forced)
 	}
-	readinessDiskCapacity = func(context.Context) (int64, error) { return 80 << 30, nil }
-	tight := ResolveStudyTaskImageRetention(context.Background(), studyPath, nil, false)
+	tight := resolve(80<<30, nil)
 	if !tight.Reclaim || !tight.HasDiskInfo || !strings.Contains(FormatTaskImageRetentionSetup(tight), "88.0 GiB") {
 		t.Fatalf("tight disk policy = %#v (%q)", tight, FormatTaskImageRetentionSetup(tight))
 	}
-	readinessDiskCapacity = func(context.Context) (int64, error) { return 0, errors.New("no docker") }
-	unknown := ResolveStudyTaskImageRetention(context.Background(), studyPath, nil, false)
+	unknown := resolve(0, errors.New("no docker"))
 	if !unknown.Reclaim || unknown.HasDiskInfo {
 		t.Fatalf("unknown disk policy = %#v", unknown)
 	}
@@ -527,9 +514,7 @@ func TestResolveStudyTaskImageRetentionPolicy(t *testing.T) {
 
 func TestPreflightDefersReclaimToPaidExecutionWithoutLeaking(t *testing.T) {
 	var checks studyChecks
-	origArch := dockerHostArchitecture
-	t.Cleanup(func() { dockerHostArchitecture = origArch })
-	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
+	checks.hostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 	checks.preflightRuntime = func(context.Context, ExecutionRequest) error { return nil }
 	checks.loadTaskReadiness = func(_, _ string, task string) (loadedTaskReadiness, error) {
 		return loadedTaskReadiness{contract: taskReadinessContract{Task: task}, pinnedImage: "img-" + task}, nil
@@ -620,12 +605,8 @@ func TestDetectDockerHostArchitecture(t *testing.T) {
 
 func TestStudyRuntimePreflightsFailWhenDockerArchitectureIsUnknown(t *testing.T) {
 	var checks studyChecks
-	originalArchitecture := dockerHostArchitecture
-	t.Cleanup(func() {
-		dockerHostArchitecture = originalArchitecture
-	})
 	lookupErr := errors.New("daemon architecture unavailable")
-	dockerHostArchitecture = func(context.Context) (string, error) { return "", lookupErr }
+	checks.hostArchitecture = func(context.Context) (string, error) { return "", lookupErr }
 	called := false
 	checks.preflightRuntime = func(context.Context, ExecutionRequest) error {
 		called = true
@@ -645,11 +626,7 @@ func TestStudyRuntimePreflightsFailWhenDockerArchitectureIsUnknown(t *testing.T)
 
 func TestStudyRuntimePreflightsKeyReceiptsByDockerHostArchitecture(t *testing.T) {
 	var checks studyChecks
-	originalArchitecture := dockerHostArchitecture
-	t.Cleanup(func() {
-		dockerHostArchitecture = originalArchitecture
-	})
-	dockerHostArchitecture = func(context.Context) (string, error) { return "s390x", nil }
+	checks.hostArchitecture = func(context.Context) (string, error) { return "s390x", nil }
 	checks.preflightRuntime = func(context.Context, ExecutionRequest) error { return nil }
 	request := ExecutionRequest{EvidenceDir: t.TempDir(), Arm: "arm", Task: "task"}
 	if _, _, err := checks.preflightStudyRuntimes(context.Background(), StudyOptions{}, []benchmarkPlanTask{{ID: "task"}}, [][]studyRuntimePreflight{{{
@@ -669,12 +646,8 @@ func TestStudyRuntimePreflightsKeyReceiptsByDockerHostArchitecture(t *testing.T)
 
 func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 	var checks studyChecks
-	origArch, origDisk := dockerHostArchitecture, readinessDiskCapacity
-	t.Cleanup(func() {
-		dockerHostArchitecture, readinessDiskCapacity = origArch, origDisk
-	})
-	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
-	readinessDiskCapacity = func(context.Context) (int64, error) { return 16 << 30, nil }
+	checks.hostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
+	checks.diskCapacity = func(context.Context) (int64, error) { return 16 << 30, nil }
 
 	tasks := []benchmarkPlanTask{{ID: "t1"}, {ID: "t2"}, {ID: "t3"}}
 	mkWork := func(dir string) [][]studyRuntimePreflight {
@@ -748,19 +721,19 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 
 	// Automatic concurrency fails when <1 image fits, scales down on tight disk
 	// and non-amd64 daemon; explicit parallel concurrency fails loudly.
-	readinessDiskCapacity = func(context.Context) (int64, error) { return 2 << 30, nil }
+	checks.diskCapacity = func(context.Context) (int64, error) { return 2 << 30, nil }
 	checks.preflightRuntime = func(context.Context, ExecutionRequest) error { return nil }
 	if _, _, err := checks.preflightStudyRuntimes(context.Background(), StudyOptions{ResourcePreflight: true, AutomaticTaskConcurrency: true}, tasks, mkWork(t.TempDir()), 2, true, "checkout", ""); err == nil || !strings.Contains(err.Error(), "1 benchmark task image") {
 		t.Fatalf("auto fit==0 err = %v", err)
 	}
-	readinessDiskCapacity = func(context.Context) (int64, error) { return 5 << 30, nil }
+	checks.diskCapacity = func(context.Context) (int64, error) { return 5 << 30, nil }
 	if _, _, err := checks.preflightStudyRuntimes(context.Background(), StudyOptions{ResourcePreflight: true}, tasks, mkWork(t.TempDir()), 2, true, "checkout", ""); err == nil || !strings.Contains(err.Error(), "--task-concurrency 1") {
 		t.Fatalf("explicit tight-disk err = %v", err)
 	}
 	if _, _, err := checks.preflightStudyRuntimes(context.Background(), StudyOptions{ResourcePreflight: true, AutomaticTaskConcurrency: true}, tasks, mkWork(t.TempDir()), 2, true, "checkout", ""); err != nil {
 		t.Fatalf("auto tight-disk fallback err = %v", err)
 	}
-	dockerHostArchitecture = func(context.Context) (string, error) { return "arm64", nil }
+	checks.hostArchitecture = func(context.Context) (string, error) { return "arm64", nil }
 	var armOrder []string
 	checks.preflightRuntime = func(_ context.Context, req ExecutionRequest) error {
 		armOrder = append(armOrder, req.Task)
@@ -769,7 +742,7 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 	if _, _, err := checks.preflightStudyRuntimes(context.Background(), StudyOptions{AutomaticTaskConcurrency: true}, tasks, mkWork(t.TempDir()), 2, false, "", ""); err != nil || strings.Join(armOrder, ",") != "t1,t2,t3" {
 		t.Fatalf("arm64 daemon serial cap: err=%v order=%v", err, armOrder)
 	}
-	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
+	checks.hostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 
 	// Worker failure cancels sibling and preserves completed receipt; parent
 	// cancellation preserves both cause and cleanup error.
