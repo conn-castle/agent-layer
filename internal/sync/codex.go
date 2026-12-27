@@ -13,9 +13,11 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/envref"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -108,12 +110,10 @@ func (p Policy) writeCodexConfigAtTarget(
 		return nil, err
 	}
 
-	codexDir := filepath.Join(targetRoot, ".codex")
-	if err := sys.MkdirAll(codexDir, 0o700); err != nil {
-		return nil, fmt.Errorf(messages.SyncCreateDirFailedFmt, codexDir, err)
+	path, err := codexFilePath(sys, targetRoot, projection.CodexConfigPath, true)
+	if err != nil {
+		return nil, err
 	}
-
-	path := filepath.Join(targetRoot, projection.CodexConfigPath)
 	existing, err := readExistingCodexConfig(sys, path)
 	if err != nil {
 		return nil, err
@@ -159,52 +159,105 @@ const codexRulesGeneratedPrefix = "# " + projection.GeneratedFileMarker + "\n# S
 
 // writeCodexRules generates .codex/rules/default.rules.
 func writeCodexRules(sys System, root string, project *config.ProjectConfig) error {
+	path, err := codexFilePath(sys, root, projection.CodexRulesPath, true)
+	if err != nil {
+		return err
+	}
 	content := buildCodexRules(project)
-	codexDir := filepath.Join(root, ".codex")
-	if err := sys.MkdirAll(codexDir, 0o700); err != nil {
-		return fmt.Errorf(messages.SyncCreateDirFailedFmt, codexDir, err)
-	}
-	rulesDir := filepath.Join(codexDir, "rules")
-	if err := sys.MkdirAll(rulesDir, 0o755); err != nil {
-		return fmt.Errorf(messages.SyncCreateDirFailedFmt, rulesDir, err)
-	}
-	path := filepath.Join(root, projection.CodexRulesPath)
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
 	return nil
 }
 
-// cleanCodexRules removes an Agent Layer-generated .codex/rules/default.rules
-// file, following in-root directory symlinks without deleting outside root,
-// failing on broken/unreadable symlinks, or removing file symlinks or
-// user-authored rules.
-func cleanCodexRules(sys System, root string) error {
-	realRoot, err := filepath.EvalSymlinks(root)
+// codexFilePath checks each directory before creating anything beneath it.
+// Cleanup skips missing or unsafe parents and leaves file ownership checks
+// (including rejecting file links) to the caller.
+func codexFilePath(sys System, root, relative string, write bool) (string, error) {
+	root, err := filepath.Abs(root)
 	if err != nil {
-		realRoot = filepath.Clean(root)
+		return "", fmt.Errorf("locate Codex checkout: %w", err)
 	}
-	codexDir := filepath.Join(root, ".codex")
-	rulesDir := filepath.Join(codexDir, "rules")
-	for _, dir := range []string{codexDir, rulesDir} {
-		info, err := sys.Lstat(dir)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return fmt.Errorf(messages.InstallFailedStatFmt, dir, err)
+	path := root
+	parts := strings.Split(relative, "/")
+	for i, part := range parts {
+		path = filepath.Join(path, part)
+		leaf := i == len(parts)-1
+		if leaf && !write {
+			return path, nil
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			if !isInRootSymlinkDir(sys, realRoot, dir) {
-				return nil
+		info, err := sys.Lstat(path)
+		if os.IsNotExist(err) {
+			if !write {
+				return "", nil
+			}
+			if leaf {
+				return path, nil
+			}
+			mode := os.FileMode(0o755)
+			if part == ".codex" {
+				mode = 0o700
+			}
+			if err := sys.MkdirAll(path, mode); err != nil {
+				return "", fmt.Errorf(messages.SyncCreateDirFailedFmt, path, err)
 			}
 			continue
 		}
+		if err != nil {
+			return "", fmt.Errorf(messages.InstallFailedStatFmt, path, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			resolved, err := resolveCodexLink(root, path)
+			if err != nil {
+				if !write {
+					return "", nil
+				}
+				return "", err
+			}
+			// Native config merges read through file links but publish
+			// atomically at the original filename.
+			if !leaf {
+				path = resolved
+			}
+			info, err = sys.Stat(resolved)
+			if err != nil {
+				return "", fmt.Errorf(messages.InstallFailedStatFmt, path, err)
+			}
+		}
+		if leaf {
+			return path, fsutil.RequireRegularFile(info, path)
+		}
 		if !info.IsDir() {
-			return nil
+			if !write {
+				return "", nil
+			}
+			return "", fmt.Errorf("expected a directory at Codex path %s", path)
 		}
 	}
-	path := filepath.Join(root, projection.CodexRulesPath)
+	return path, nil
+}
+
+func resolveCodexLink(root, path string) (string, error) {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve Codex checkout %s: %w", root, err)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve Codex symlink %s: %w", path, err)
+	}
+	if !projectpaths.Contains(realRoot, resolved) {
+		return "", fmt.Errorf("refusing Codex symlink %s which resolves outside checkout %s: %s", path, root, resolved)
+	}
+	return resolved, nil
+}
+
+// cleanCodexRules removes only Agent Layer-generated approval rules.
+func cleanCodexRules(sys System, root string) error {
+	path, err := codexFilePath(sys, root, projection.CodexRulesPath, false)
+	if err != nil || path == "" {
+		return err
+	}
 	info, err := sys.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -229,18 +282,6 @@ func cleanCodexRules(sys System, root string) error {
 		return fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
 	}
 	return nil
-}
-
-func isInRootSymlinkDir(sys System, realRoot, dir string) bool {
-	resolved, evalErr := filepath.EvalSymlinks(dir)
-	if evalErr != nil {
-		return false
-	}
-	statInfo, statErr := sys.Stat(dir)
-	if statErr != nil || !statInfo.IsDir() {
-		return false
-	}
-	return resolved == realRoot || strings.HasPrefix(resolved, realRoot+string(os.PathSeparator))
 }
 
 func buildCodexManagedConfigWithSystem(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) (codexManagedConfig, error) {

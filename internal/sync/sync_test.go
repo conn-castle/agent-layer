@@ -306,6 +306,8 @@ func TestRunWithAgentsDisabledIgnoresChimeFreeSymlinkedConfigDirs(t *testing.T) 
 	outsideCodex := t.TempDir()
 	claudeSettings := filepath.Join(outsideClaude, "settings.json")
 	codexConfig := filepath.Join(outsideCodex, "config.toml")
+	legacy := filepath.Join(outsideCodex, "AGENTS.md")
+	require.NoError(t, os.WriteFile(legacy, []byte(instructionHeader+"keep"), 0o600))
 	if err := os.WriteFile(claudeSettings, []byte(`{"model":"opus"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -328,6 +330,7 @@ func TestRunWithAgentsDisabledIgnoresChimeFreeSymlinkedConfigDirs(t *testing.T) 
 
 	result, err := Run(root)
 	require.NoError(t, err)
+	require.Equal(t, instructionHeader+"keep", readFileForTest(t, legacy))
 	for _, parent := range []string{".codex", ".gemini"} {
 		skills := filepath.Join(root, parent, "skills")
 		require.Equal(t, "manual", readFileForTest(t, filepath.Join(skills, "keep")))
