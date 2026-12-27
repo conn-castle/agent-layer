@@ -26,13 +26,13 @@ import (
 
 func TestIsolatedManifestComplete(t *testing.T) {
 	hexDigest := regexp.MustCompile(`^[0-9a-f]{64}$`)
-	require.NotEmpty(t, manifest)
-	for key, a := range manifest {
+	require.NotEmpty(t, isolatedManifest)
+	for key, a := range isolatedManifest {
 		if a.Version == "" || a.Version != PinnedVersion(key.Agent) || !strings.HasPrefix(a.URL, "https://") || !hexDigest.MatchString(a.SHA256) || (a.TarMember != "" && !fs.ValidPath(a.TarMember)) {
 			t.Errorf("%v: invalid entry %+v", key, a)
 		}
 		require.Contains(t, []string{"amd64", "arm64"}, key.Arch)
-		require.Contains(t, manifest, artifactKey{key.Agent, "arm64"})
+		require.Contains(t, isolatedManifest, isolatedArtifactKey{key.Agent, "arm64"})
 	}
 }
 
@@ -68,7 +68,7 @@ func TestEnsureIsolatedProviderBinary(t *testing.T) {
 	}))
 	defer server.Close()
 	client := server.Client()
-	client.CheckRedirect = httpClient.CheckRedirect
+	client.CheckRedirect = isolatedHTTPClient.CheckRedirect
 	digest := fmt.Sprintf("%x", sha256.Sum256(tgz.Bytes()))
 	for _, tc := range []struct{ name, path, sha, member, offline, want, wantErr string }{
 		{"raw", "/", digest, "", "", tgz.String(), ""},
@@ -83,15 +83,15 @@ func TestEnsureIsolatedProviderBinary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "stall" {
-				saved := downloadStall
-				downloadStall = 100 * time.Millisecond
-				t.Cleanup(func() { downloadStall = saved })
+				saved := isolatedDownloadStall
+				isolatedDownloadStall = 100 * time.Millisecond
+				t.Cleanup(func() { isolatedDownloadStall = saved })
 			}
 			t.Setenv(versiondispatch.EnvNoNetwork, tc.offline)
 			root := t.TempDir()
-			pin := artifact{URL: server.URL + tc.path, SHA256: tc.sha, TarMember: tc.member}
+			artifact := isolatedArtifact{URL: server.URL + tc.path, SHA256: tc.sha, TarMember: tc.member}
 			fetch := func() (string, error) {
-				return ensureProviderBinary(t.Context(), client, root, "tool", "amd64", pin)
+				return ensureIsolatedProviderBinary(t.Context(), client, root, "tool", "amd64", artifact)
 			}
 			target := filepath.Join(root, "isolated", "tool", "amd64", tc.sha, "tool")
 			got, err := fetch()
@@ -123,17 +123,17 @@ func TestResolveIsolatedBridgeBinary(t *testing.T) {
 	}
 	exe := filepath.Join(t.TempDir(), "al")
 	require.NoError(t, fsutil.WriteFileAtomic(exe, []byte("bridge"), 0o700))
-	t.Setenv(bridgeBinEnv, exe)
-	if got, err := resolveBridgeBinary(t.Context(), "dev", arch); err != nil || got != exe {
+	t.Setenv(isolatedBridgeBinEnv, exe)
+	if got, err := resolveIsolatedBridgeBinary(t.Context(), "dev", arch); err != nil || got != exe {
 		t.Fatalf("override = %q, %v", got, err)
 	}
 	require.NoError(t, os.Chmod(exe, 0o600))
-	if _, err := resolveBridgeBinary(t.Context(), "dev", arch); err == nil {
+	if _, err := resolveIsolatedBridgeBinary(t.Context(), "dev", arch); err == nil {
 		t.Fatal("expected non-executable override error")
 	}
-	t.Setenv(bridgeBinEnv, "")
-	_, err := resolveBridgeBinary(t.Context(), "dev", arch)
-	if err == nil || !strings.Contains(err.Error(), "GOARCH="+arch) || !strings.Contains(err.Error(), bridgeBinEnv) {
+	t.Setenv(isolatedBridgeBinEnv, "")
+	_, err := resolveIsolatedBridgeBinary(t.Context(), "dev", arch)
+	if err == nil || !strings.Contains(err.Error(), "GOARCH="+arch) || !strings.Contains(err.Error(), isolatedBridgeBinEnv) {
 		t.Fatalf("dev build error = %v", err)
 	}
 }
@@ -146,7 +146,7 @@ cd "$AL_CACHE_DIR"
 if [ "$1" = "${FAIL_DOCKER:-}" ]; then echo "$1 failed" >&2; exit 1; fi
 case "$1" in
 info)
-  printf '%s\n%s\n%s\n' "$ARCH" "$DAEMON_ID" "${SEC_OPTS:-}" ;;
+  printf '%s\n%s\n%s\n' "$ARCH" "${DAEMON_ID-daemon-1}" "${SEC_OPTS:-}" ;;
 context) echo desktop-linux ;;
 image)
   tag="${6#reference=}"
@@ -157,9 +157,6 @@ esac
 `), 0o700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv(versiondispatch.EnvCacheDir, dir)
-	t.Setenv("DAEMON_ID", "daemon-1")
-	t.Setenv("SEC_OPTS", "")
-	t.Setenv("FAIL_DOCKER", "")
 	docker := isolateddocker.CLI{}
 	for _, host := range []string{"tcp://10.0.0.1:2376", "ssh://user@host"} {
 		t.Setenv("DOCKER_HOST", host)
@@ -178,16 +175,16 @@ esac
 	for _, opt := range []string{"name=rootless", "name=userns"} {
 		t.Setenv("SEC_OPTS", "name=seccomp "+opt)
 		_, err := docker.Info(t.Context())
-		if runtime.GOOS == osLinux {
+		if runtime.GOOS == isolatedOSLinux {
 			require.ErrorContains(t, err, opt)
 		} else {
 			require.NoError(t, err)
 		}
 	}
 	t.Setenv("SEC_OPTS", "")
-	t.Setenv(bridgeBinEnv, filepath.Join(dir, "al"))
+	t.Setenv(isolatedBridgeBinEnv, filepath.Join(dir, "al"))
 	require.NoError(t, fsutil.WriteFileAtomic(filepath.Join(dir, "al"), []byte("bridge"), 0o700))
-	pin := manifest[artifactKey{"codex", "arm64"}]
+	pin := isolatedManifest[isolatedArtifactKey{"codex", "arm64"}]
 	cached := filepath.Join(dir, "isolated", "codex", "arm64", pin.SHA256, "codex")
 	require.NoError(t, os.MkdirAll(filepath.Dir(cached), 0o700))
 	require.NoError(t, fsutil.WriteFileAtomic(cached, []byte("codex"), 0o700))

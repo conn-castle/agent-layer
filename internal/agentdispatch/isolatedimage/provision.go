@@ -26,18 +26,18 @@ import (
 )
 
 const (
-	bridgeBinEnv = "AL_ISOLATED_BRIDGE_BIN"
-	// maxArtifactBytes bounds downloads and extraction; Muse is the largest.
-	maxArtifactBytes = int64(1 << 30)
+	isolatedBridgeBinEnv = "AL_ISOLATED_BRIDGE_BIN"
+	// isolatedMaxArtifactBytes bounds downloads and extraction; Muse is the largest.
+	isolatedMaxArtifactBytes = int64(1 << 30)
 )
 
-// downloadStall bounds how long a provider download may go without data.
-var downloadStall = 30 * time.Second
+// isolatedDownloadStall bounds how long a provider download may go without data.
+var isolatedDownloadStall = 30 * time.Second
 
-var errDownloadStalled = errors.New("download stalled")
+var errIsolatedDownloadStalled = errors.New("download stalled")
 
-// httpClient refuses redirects that would leave HTTPS.
-var httpClient = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+// isolatedHTTPClient refuses redirects that would leave HTTPS.
+var isolatedHTTPClient = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 	if req.URL.Scheme != "https" {
 		return fmt.Errorf("refusing non-HTTPS redirect to %s", req.URL.Redacted())
 	}
@@ -47,8 +47,8 @@ var httpClient = &http.Client{CheckRedirect: func(req *http.Request, via []*http
 	return nil
 }}
 
-// baseDockerfile is the shared runtime layer for every provider image.
-const baseDockerfile = `FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+// isolatedBaseDockerfile is the shared runtime layer for every provider image.
+const isolatedBaseDockerfile = `FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
@@ -60,8 +60,7 @@ USER 1000:1000
 WORKDIR /workspace
 `
 
-// Image identifies the immutable local image, its provider release and its daemon.
-// ProviderSHA256 covers the downloaded artifact, including the archive for bundled CLIs.
+// Image identifies a locally built provider image by its immutable ID.
 type Image struct {
 	ImageID         string
 	ProviderVersion string
@@ -78,11 +77,11 @@ func Ensure(ctx context.Context, env []string, agent, alVersion string) (Image, 
 		return Image{}, err
 	}
 	arch := info.Arch
-	pin, ok := manifest[artifactKey{agent, arch}]
+	artifact, ok := isolatedManifest[isolatedArtifactKey{agent, arch}]
 	if !ok {
 		return Image{}, fmt.Errorf("isolated dispatch has no pinned %s binary for linux/%s", agent, arch)
 	}
-	bridge, err := resolveBridgeBinary(ctx, alVersion, arch)
+	bridge, err := resolveIsolatedBridgeBinary(ctx, alVersion, arch)
 	if err != nil {
 		return Image{}, err
 	}
@@ -90,12 +89,12 @@ func Ensure(ctx context.Context, env []string, agent, alVersion string) (Image, 
 	if err != nil {
 		return Image{}, fmt.Errorf("hash isolated al bridge binary %s: %w", bridge, err)
 	}
-	baseTag := fmt.Sprintf("al-isolated-base:%x", sha256.Sum256([]byte(arch+"\n"+baseDockerfile)))
+	baseTag := fmt.Sprintf("al-isolated-base:%x", sha256.Sum256([]byte(arch+"\n"+isolatedBaseDockerfile)))
 	baseID, err := ensureDockerImage(ctx, docker, baseTag, func() error {
 		if versiondispatch.NoNetwork() {
 			return fmt.Errorf("isolated base image %s is not built locally and %s is set", baseTag, versiondispatch.EnvNoNetwork)
 		}
-		return docker.Build(ctx, baseTag, arch, baseDockerfile, "", nil)
+		return docker.Build(ctx, baseTag, arch, isolatedBaseDockerfile, "", nil)
 	})
 	if err != nil {
 		return Image{}, err
@@ -104,15 +103,15 @@ func Ensure(ctx context.Context, env []string, agent, alVersion string) (Image, 
 	// BuildKit treats a local ID in FROM as a registry reference. Use the
 	// base tag there and include its resolved ID in the provider tag.
 	dockerfile := fmt.Sprintf("FROM %s\nCOPY --chmod=0755 %s al /opt/al/bin/\n", baseTag, agent)
-	image := Image{ProviderVersion: pin.Version, ProviderSHA256: pin.SHA256, Arch: arch, DaemonID: info.DaemonID}
-	key := baseID + "\n" + pin.SHA256 + "\n" + bridgeSHA + "\n" + arch + "\n" + dockerfile
+	image := Image{ProviderVersion: artifact.Version, ProviderSHA256: artifact.SHA256, Arch: arch, DaemonID: info.DaemonID}
+	key := baseID + "\n" + artifact.SHA256 + "\n" + bridgeSHA + "\n" + arch + "\n" + dockerfile
 	tag := fmt.Sprintf("al-isolated-%s:%x", agent, sha256.Sum256([]byte(key)))
 	image.ImageID, err = ensureDockerImage(ctx, docker, tag, func() error {
 		cacheRoot, err := versiondispatch.CacheRoot()
 		if err != nil {
 			return err
 		}
-		provider, err := ensureProviderBinary(ctx, httpClient, cacheRoot, agent, arch, pin)
+		provider, err := ensureIsolatedProviderBinary(ctx, isolatedHTTPClient, cacheRoot, agent, arch, artifact)
 		if err != nil {
 			return err
 		}
@@ -124,44 +123,44 @@ func Ensure(ctx context.Context, env []string, agent, alVersion string) (Image, 
 	return image, nil
 }
 
-// resolveBridgeBinary returns a Linux al binary for targetArch.
-func resolveBridgeBinary(ctx context.Context, alVersion, targetArch string) (string, error) {
-	if override := strings.TrimSpace(os.Getenv(bridgeBinEnv)); override != "" {
+// resolveIsolatedBridgeBinary returns a Linux al binary for targetArch.
+func resolveIsolatedBridgeBinary(ctx context.Context, alVersion, targetArch string) (string, error) {
+	if override := strings.TrimSpace(os.Getenv(isolatedBridgeBinEnv)); override != "" {
 		info, err := os.Stat(override) // #nosec G703 -- developer-selected bridge binary; only validated and copied into a local image.
 		if err == nil {
 			err = fsutil.RequireExecutable(override, info)
 		}
 		if err != nil {
-			return "", fmt.Errorf("%s=%s must name an executable regular file: %w", bridgeBinEnv, override, err)
+			return "", fmt.Errorf("%s=%s must name an executable regular file: %w", isolatedBridgeBinEnv, override, err)
 		}
 		return override, nil
 	}
-	if runtime.GOOS == osLinux && runtime.GOARCH == targetArch {
+	if runtime.GOOS == isolatedOSLinux && runtime.GOARCH == targetArch {
 		return executableimage.Self()
 	}
 	if !version.IsDev(alVersion) {
-		return versiondispatch.EnsureCachedBinaryForPlatform(ctx, alVersion, osLinux, targetArch, io.Discard)
+		return versiondispatch.EnsureCachedBinaryForPlatform(ctx, alVersion, isolatedOSLinux, targetArch, io.Discard)
 	}
-	return "", fmt.Errorf("isolated dispatch needs a linux/%[1]s al binary, which a development build cannot download; build one with `CGO_ENABLED=0 GOOS=linux GOARCH=%[1]s go build -o <path> ./cmd/al` and set %[2]s=<path>", targetArch, bridgeBinEnv)
+	return "", fmt.Errorf("isolated dispatch needs a linux/%[1]s al binary, which a development build cannot download; build one with `CGO_ENABLED=0 GOOS=linux GOARCH=%[1]s go build -o <path> ./cmd/al` and set %[2]s=<path>", targetArch, isolatedBridgeBinEnv)
 }
 
-// ensureProviderBinary returns the verified provider executable from
+// ensureIsolatedProviderBinary returns the verified provider executable from
 // <cacheRoot>/isolated/<agent>/<arch>/<sha256>/<agent>, downloading it when absent.
-func ensureProviderBinary(ctx context.Context, client *http.Client, cacheRoot, agent, arch string, pin artifact) (string, error) {
-	dir := filepath.Join(cacheRoot, "isolated", agent, arch, pin.SHA256)
+func ensureIsolatedProviderBinary(ctx context.Context, client *http.Client, cacheRoot, agent, arch string, artifact isolatedArtifact) (string, error) {
+	dir := filepath.Join(cacheRoot, "isolated", agent, arch, artifact.SHA256)
 	target := filepath.Join(dir, agent)
 	if info, err := os.Lstat(target); err == nil {
 		if err := fsutil.RequireExecutable(target, info); err != nil {
 			return "", fmt.Errorf("cached isolated %s binary %s is unusable: %w", agent, target, err)
 		}
 		// Extracted members are only committed after their archive verified.
-		if pin.TarMember == "" {
+		if artifact.TarMember == "" {
 			actual, err := fsutil.SHA256File(target)
 			if err != nil {
 				return "", err
 			}
-			if actual != pin.SHA256 {
-				return "", fmt.Errorf("%s SHA-256 %s does not match pinned %s", target, actual, pin.SHA256)
+			if actual != artifact.SHA256 {
+				return "", fmt.Errorf("%s SHA-256 %s does not match pinned %s", target, actual, artifact.SHA256)
 			}
 		}
 		return target, nil
@@ -169,14 +168,14 @@ func ensureProviderBinary(ctx context.Context, client *http.Client, cacheRoot, a
 		return "", fmt.Errorf("check cached isolated %s binary %s: %w", agent, target, err)
 	}
 	if versiondispatch.NoNetwork() {
-		return "", fmt.Errorf("isolated %s %s binary is not cached at %s and %s is set", agent, pin.Version, target, versiondispatch.EnvNoNetwork)
+		return "", fmt.Errorf("isolated %s %s binary is not cached at %s and %s is set", agent, artifact.Version, target, versiondispatch.EnvNoNetwork)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- user cache directory holding executables copied into local images.
 		return "", fmt.Errorf("create isolated cache directory: %w", err)
 	}
 	err := fsutil.WriteFileAtomicFunc(target, 0o755, func(dst io.Writer) error {
-		if pin.TarMember == "" {
-			return pin.downloadVerified(ctx, client, dst)
+		if artifact.TarMember == "" {
+			return artifact.downloadVerified(ctx, client, dst)
 		}
 		// Verify the entire archive before decompressing the selected member.
 		archive, err := os.CreateTemp(dir, ".download-*")
@@ -184,13 +183,13 @@ func ensureProviderBinary(ctx context.Context, client *http.Client, cacheRoot, a
 			return err
 		}
 		defer func() { _ = archive.Close(); _ = os.Remove(archive.Name()) }()
-		if err := pin.downloadVerified(ctx, client, archive); err != nil {
+		if err := artifact.downloadVerified(ctx, client, archive); err != nil {
 			return err
 		}
 		if _, err := archive.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		return extractTarMember(archive, pin.TarMember, dst)
+		return extractTarMember(archive, artifact.TarMember, dst)
 	})
 	if err != nil {
 		return "", err
@@ -199,15 +198,15 @@ func ensureProviderBinary(ctx context.Context, client *http.Client, cacheRoot, a
 }
 
 // downloadVerified streams the artifact into dst, failing if no data arrives
-// for downloadStall or the bytes do not match the pinned SHA-256.
-func (a artifact) downloadVerified(ctx context.Context, client *http.Client, dst io.Writer) error {
+// for isolatedDownloadStall or the bytes do not match the pinned SHA-256.
+func (a isolatedArtifact) downloadVerified(ctx context.Context, client *http.Client, dst io.Writer) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	stall := time.AfterFunc(downloadStall, func() { cancel(errDownloadStalled) })
+	stall := time.AfterFunc(isolatedDownloadStall, func() { cancel(errIsolatedDownloadStalled) })
 	defer stall.Stop()
 	fail := func(err error) error {
-		if cause := context.Cause(ctx); errors.Is(cause, errDownloadStalled) {
-			err = fmt.Errorf("%w: no data for %s", cause, downloadStall)
+		if cause := context.Cause(ctx); errors.Is(cause, errIsolatedDownloadStalled) {
+			err = fmt.Errorf("%w: no data for %s", cause, isolatedDownloadStall)
 		}
 		return fmt.Errorf("download %s: %w", a.URL, err)
 	}
@@ -228,12 +227,12 @@ func (a artifact) downloadVerified(ctx context.Context, client *http.Client, dst
 	}
 	h := sha256.New()
 	body := stallResetReader{r: resp.Body, timer: stall}
-	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(body, maxArtifactBytes+1))
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(body, isolatedMaxArtifactBytes+1))
 	if err != nil {
 		return fail(err)
 	}
-	if n > maxArtifactBytes {
-		return fmt.Errorf("download %s exceeds %d bytes", a.URL, maxArtifactBytes)
+	if n > isolatedMaxArtifactBytes {
+		return fmt.Errorf("download %s exceeds %d bytes", a.URL, isolatedMaxArtifactBytes)
 	}
 	if actual := hex.EncodeToString(h.Sum(nil)); actual != a.SHA256 {
 		// Cancellation closes the connection, and the server's reply to that can
@@ -254,7 +253,7 @@ type stallResetReader struct {
 func (s stallResetReader) Read(p []byte) (int, error) {
 	n, err := s.r.Read(p)
 	if n > 0 {
-		s.timer.Reset(downloadStall)
+		s.timer.Reset(isolatedDownloadStall)
 	}
 	return n, err
 }
@@ -284,8 +283,8 @@ func extractTarMember(r io.Reader, member string, dst io.Writer) error {
 		if hdr.Typeflag != tar.TypeReg {
 			return fmt.Errorf("archive member %q is not a regular file", member)
 		}
-		if hdr.Size > maxArtifactBytes {
-			return fmt.Errorf("member %q exceeds %d bytes", member, maxArtifactBytes)
+		if hdr.Size > isolatedMaxArtifactBytes {
+			return fmt.Errorf("member %q exceeds %d bytes", member, isolatedMaxArtifactBytes)
 		}
 		_, err = io.CopyN(dst, tr, hdr.Size)
 		return err
